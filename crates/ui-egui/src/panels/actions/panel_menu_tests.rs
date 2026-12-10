@@ -256,3 +256,37 @@ fn menu_chooser_authorizes_the_selected_command_without_default_probe() {
     assert!(error.contains("choice denied"), "{error}");
     assert_eq!(steps(h.state()), inserted);
 }
+
+/// #14209 review (autocraft-bot): an Auto-Blend step an action plays after it resumed from a paused
+/// step dialog is what the Auto-Blend dialog reopens with, like one played before the pause.
+#[test]
+fn an_auto_blend_step_played_after_a_paused_dialog_is_remembered() {
+    use craft::ui::patterns::form_dialogs::HostedParamDialog;
+
+    let mut h = harness();
+    {
+        let app = h.state_mut();
+        app.run("select.rect", json!({"x": 0, "y": 0, "width": 10, "height": 12})).unwrap();
+        app.run("edit.fill", json!({"color": "#cc3311"})).unwrap();
+        let first = app.session.active().unwrap().active_layer.unwrap();
+        app.run("layer.new.layer", json!({})).unwrap();
+        app.run("select.rect", json!({"x": 6, "y": 0, "width": 10, "height": 12})).unwrap();
+        app.run("edit.fill", json!({"color": "#1133cc"})).unwrap();
+        app.run("select.deselect", json!({})).unwrap();
+        app.run("layer.select", json!({"layer": first.0, "mode": "add"})).unwrap();
+        let list = &mut app.session.actions.list;
+        list.insert_step(0, 0, ActionStep::new(atn_cmds::MENU_ITEM, json!({"id":"filter.blur.gaussianBlur","eventKind":"name"}))).unwrap();
+        list.insert_step(0, 1, ActionStep::new("edit.autoBlendLayers", json!({"method": "stack", "seamlessTones": false}))).unwrap();
+    }
+    let paused = h.state_mut().run("actions.play", json!({"action":"A"})).unwrap();
+    let dialog = paused_dialog(&paused);
+    assert_eq!(dialog_key(h.state(), dialog).as_deref(), Some("filter.blur.gaussianBlur"));
+    confirm(&mut h, dialog).unwrap();
+    // Open the Auto-Blend dialog and read what it shows.
+    let ctx = h.ctx.clone();
+    let reply = crate::menus::invoke(h.state_mut(), &ctx, "edit.autoBlendLayers", json!({})).unwrap();
+    let want = reply["dialog"].as_str().unwrap().to_owned();
+    let id = h.state().framework.dialogs.open_dialogs().into_iter().map(|d| d.id).find(|d| d.value().to_string() == want).unwrap();
+    let shown = serde_json::to_value(h.state().framework.dialogs.get_by_id::<HostedParamDialog>(id).unwrap().fields()).unwrap();
+    assert_eq!((shown["method"].clone(), shown["seamlessTones"].clone()), (json!("stack"), json!(false)), "the step after the pause is remembered: {shown}");
+}

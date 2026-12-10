@@ -1105,7 +1105,11 @@ pub fn resume(app: &mut PhotocraftApp, token: u64) -> Result<(), String> {
     // A dialog's own step runs on its confirm; a paced wait's step already ran and was counted.
     let own = u64::from(!paused.timed);
     app.session.authorize = gate;
+    let journal_from = app.session.journal.len();
     let mut played = play_owned(app, &params, owner, inner, &mut PlaybackBudget::new());
+    // The steps played after the pause run outside `PhotocraftApp::run`, so the dialogs they skipped
+    // are updated here, as for a step played before it (#14209). A failed step journaled nothing.
+    crate::filter_dialog::remember_runs(app, journal_from);
     // Paused again at a later dialog of the same call: that dialog carries the rest of the set.
     if let Ok(v) = &played
         && let Some(dialog) = v.get("paused").and_then(waiting_dialog)
