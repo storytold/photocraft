@@ -1358,6 +1358,8 @@ mod object_transparent_layer_tests;
 #[cfg(test)]
 mod object_uniform_target_tests;
 #[cfg(test)]
+mod refine_edge_workspace_selection_tests;
+#[cfg(test)]
 mod tests;
 
 #[cfg(test)]

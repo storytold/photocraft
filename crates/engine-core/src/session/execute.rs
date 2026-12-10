@@ -193,6 +193,11 @@ impl Session {
         if spec.id == crate::background_cmds::CMD && params.get("layer").is_some_and(|l| !l.is_null()) {
             return crate::background_cmds::can_convert_active(self);
         }
+        // Select and Mask opened with no selection or layer mask makes its selection with the workspace's tools; OK
+        // sends those edits, and they are what the command selects. The parameterless menu entry keeps its rule.
+        if spec.id == "select.refineEdge" && makes_selection(params) {
+            return self.active().map(|_| ()).ok_or_else(|| "no document open".into());
+        }
         channel_cmds::mask_target_enabled(self, spec.id, params).unwrap_or_else(|| (spec.enabled)(self))
     }
 
@@ -421,6 +426,15 @@ impl Session {
 /// A Bitmap document holds only black and white, so Photoshop greys out its filters and its
 /// Image › Adjustments, all but Invert (#10484), filter plug-ins included (`plugin.run`; the
 /// other `plugin.*` commands manage plug-ins). Catalogue queries still answer.
+/// Whether `params` (a `select.refineEdge` call) carry a Select and Mask workspace edit that draws a selection: Quick
+/// Selection, Brush, Lasso, Object Selection or Select Subject. Clear and Invert alone make none.
+fn makes_selection(params: &Value) -> bool {
+    params
+        .get("edits")
+        .and_then(Value::as_array)
+        .is_some_and(|edits| edits.iter().any(|e| matches!(e.get("tool").and_then(Value::as_str), Some("quick" | "brush" | "lasso" | "object" | "subject"))))
+}
+
 fn bitmap_mode_refusal(s: &Session, id: &str, params: &Value) -> Option<&'static str> {
     let edits = (id.starts_with("filter.") || id.starts_with("image.adjustments.") || id == "plugin.run")
         && id != "image.adjustments.invert"
