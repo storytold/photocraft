@@ -212,10 +212,18 @@ class RuntimeReads(unittest.TestCase):
         self.assertEqual(reads['photocraft-engine'], set())
 
     def test_a_declared_read_selects_the_reader(self):
-        packages = [dict(p) for p in self.PACKAGES]
-        packages[-2] = dict(packages[-2], metadata={'craft': {'reads': ['crates/raster/tables/']}})
-        reads = select.member_reads(packages, ROOT, [])
-        self.assertNotIn('photocraft-engine', select.linux_to_skip(['crates/raster/tables/a.bin'], packages, ROOT, reads))
+        # A path no package owns, so only the declaration can select the reader.
+        declared = [dict(p) for p in self.PACKAGES]
+        declared[-2] = dict(declared[-2], metadata={'craft': {'reads': ['docs/declared/']}})
+        reads = select.member_reads(declared, ROOT, [])
+        self.assertNotIn('photocraft-engine', select.linux_to_skip(['docs/declared/a.bin'], declared, ROOT, reads))
+        undeclared = [dict(p) for p in self.PACKAGES]
+        reads = select.member_reads(undeclared, ROOT, [])
+        self.assertIn('photocraft-engine', select.linux_to_skip(['docs/declared/a.bin'], undeclared, ROOT, reads))
+
+    def test_a_raw_string_include_of_documentation_selects_the_includer(self):
+        packages, root, reads = self.tree({'crates/engine/src/lib.rs': 'const D: &str = include_str!(r#"./../../../docs/mcp.md"#);'}, ['docs/mcp.md'])
+        self.assertNotIn('photocraft-engine', select.linux_to_skip(['docs/mcp.md'], packages, root, reads))
 
 
 if __name__ == '__main__':

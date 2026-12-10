@@ -74,7 +74,9 @@ NEUTRAL = (
 # CARGO_MANIFEST_DIR) or `"../.."`.
 CLIMB = re.compile(r'"(/?\.\.(?:/[^"\\\n]*)?)"')
 # The literal path of an include_str!, include_bytes! or include! call, relative to the file.
-INCLUDE = re.compile(r'\binclude(?:_str|_bytes)?!\s*[(\[{]\s*"([^"\\\n]+)"')
+# The path of an include_str!, include_bytes! or include! call, as an ordinary or raw string
+# (r"..", r#".."#), relative to the source file.
+INCLUDE = re.compile(r'\binclude(?:_str|_bytes)?!\s*[(\[{]\s*(?:r(#*)"(.*?)"\1|"([^"\\\n]+)")')
 # A path segment other than `.` or `..`.
 NAMED = re.compile(r'(?:\A|/)(?!\.\.?(?:/|\Z))[^/]')
 # The repository root as a read: every file.
@@ -122,7 +124,7 @@ def member_reads(packages, root, files):
         except OSError:
             continue
         here = posixpath.dirname(f)
-        candidates = [_norm(posixpath.join(here, lit)) for lit in INCLUDE.findall(text)]
+        candidates = [_norm(posixpath.join(here, a or b)) for _, a, b in INCLUDE.findall(text)]
         for line in text.splitlines():
             for lit in CLIMB.findall(line):
                 lit = lit.lstrip('/')
