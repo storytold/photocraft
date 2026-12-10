@@ -144,3 +144,18 @@ fn empty_or_unknown_header_cells_may_repeat() {
     let text = "Headline,Notes,Notes\nA,x,y\n";
     assert_eq!(import_data_sets_text(&mut session, text, &json!({})).unwrap()["imported"], 1);
 }
+
+#[test]
+fn repeated_empty_cells_are_accepted_even_when_a_variable_has_an_empty_name() {
+    let mut session = template();
+    let defs = &session.active().unwrap().doc.variables.defs;
+    let layer = defs[0].layer.0;
+    let mut all: Vec<serde_json::Value> =
+        vec![json!({"name": "Headline", "layer": layer, "type": "textReplacement"}), json!({"name": "", "layer": layer, "type": "textReplacement"})];
+    all.push(json!({"name": "Badge", "layer": defs[1].layer.0, "type": "visibility"}));
+    session.execute("image.variables.define", json!({"defs": all})).unwrap();
+    let text = "Headline,Badge,,
+A,true,,
+";
+    assert_eq!(import_data_sets_text(&mut session, text, &json!({})).unwrap()["imported"], 1);
+}
