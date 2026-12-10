@@ -203,19 +203,58 @@ fn ok_hands_the_list_to_the_settings_form_as_paths() {
     assert!(!app.ui.status_error, "{}", app.ui.status);
 }
 
+/// The hosted parameter dialogs open, by key, bottom first.
+fn open_keys(app: &PhotocraftApp) -> Vec<String> {
+    let host = &app.framework.dialogs;
+    host.open_dialogs().into_iter().filter(|d| host.get_by_id::<HostedParamDialog>(d.id).is_some()).filter_map(|d| d.key).collect()
+}
+
 #[test]
-fn sources_of_different_sizes_are_refused_and_leave_no_document() {
+fn sources_of_different_sizes_are_refused_and_return_to_the_same_list() {
     let (_, mut p) = pngs("size", &[("a.png", 40), ("b.png", 200)], 8, 6);
     let (_, small) = pngs("size-small", &[("c.png", 120)], 4, 3);
     p.extend(small);
     let mut app = app_answering([]);
     let id = open_from_menu(&mut app);
     set(&mut app, id, FILES, json!(p));
+    set(&mut app, id, USE, json!("folder"));
+    set(&mut app, id, ALIGN, json!(false));
     crate::dialogs::testing::confirm(&mut app, id).unwrap();
+    crate::dialogs::testing::show(&mut app);
     // Since #14013 the sources are read at OK, so the alert comes before any settings.
-    assert_eq!(alert_message(&app).as_deref(), Some("Images to be merged must be the same size"));
-    assert!(app.framework.dialogs.get::<HostedParamDialog>().is_none(), "no settings form");
+    assert_eq!(alert_message(&app).as_deref(), Some(DIFFERENT_SIZES));
+    assert_eq!(DIFFERENT_SIZES, "Images to be merged must be the same size");
+    assert_eq!(open_keys(&app), [KEY.to_owned()], "the source dialog under the alert: no Manually Set EV, no settings form");
     assert!(app.session.documents().is_empty(), "no document is left open");
+
+    // OK on the alert leaves the source dialog with the list, Use: and the align box as they were confirmed.
+    let ctx = app.ctx().clone();
+    assert!(app.framework.dialogs.confirm::<HostedAlert>(&ctx), "the alert's OK");
+    crate::dialogs::testing::show(&mut app);
+    assert!(alert_message(&app).is_none(), "one alert");
+    let sources = app.framework.dialogs.get::<HostedParamDialog>().expect("the source dialog is open again");
+    assert_eq!(StackDialog::key(sources), Some(KEY));
+    let fields = sources.fields().clone();
+    assert_eq!(files(&fields), p, "the same list, in order");
+    assert_eq!(fields.text(USE), Some("folder"));
+    assert_eq!(fields.bool(ALIGN), Some(false));
+    assert_eq!(open_keys(&app), [KEY.to_owned()]);
+    assert!(app.session.documents().is_empty());
+}
+
+#[test]
+fn a_source_that_cannot_be_read_is_alerted_and_closes_the_dialog_as_before() {
+    let (_, mut p) = pngs("unreadable", &[("a.png", 40)], 8, 6);
+    p.push(std::env::temp_dir().join(format!("photocraft-hdr-sources-none-{}.png", std::process::id())).to_string_lossy().into_owned());
+    let mut app = app_answering([]);
+    let id = open_from_menu(&mut app);
+    set(&mut app, id, FILES, json!(p));
+    crate::dialogs::testing::confirm(&mut app, id).unwrap();
+    crate::dialogs::testing::show(&mut app);
+    let message = alert_message(&app).expect("an alert");
+    assert_ne!(message, DIFFERENT_SIZES);
+    assert!(open_keys(&app).is_empty(), "only the alert: the not-measured case keeps today's behaviour");
+    assert!(app.session.documents().is_empty());
 }
 
 #[test]

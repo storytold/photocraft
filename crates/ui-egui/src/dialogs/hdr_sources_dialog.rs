@@ -9,7 +9,8 @@
 //! - OK and the align box are greyed while the list holds fewer than two files.
 //!
 //! OK hands the list to the command's settings form (`open_merge_hdr_settings`) as its `paths`; the command and its
-//! params are unchanged, so agents and the CLI keep passing `paths`.
+//! params are unchanged, so agents and the CLI keep passing `paths`. Sources of different sizes raise "Images to be
+//! merged must be the same size" over the source dialog, open again with the same list (#22453).
 
 use std::borrow::Cow;
 use std::path::Path;
@@ -49,6 +50,9 @@ pub const ADD_OPEN: &str = "addOpenFiles";
 pub const UNSAVED: &str = "Documents must be saved before they can be merged.";
 /// The error for Browse… answered with file contents instead of paths (a browser's picker).
 pub const CONTENTS: &str = "Merge to HDR Pro needs source files with a path on disk";
+/// The alert OK raises for sources of different pixel sizes (the merge's own refusal); the source dialog opens again
+/// under it with the same list.
+pub const DIFFERENT_SIZES: &str = "Images to be merged must be the same size";
 /// How many files the merge needs before OK takes the list.
 pub const MIN_FILES: usize = 2;
 /// The list shows this many rows, then scrolls.
@@ -198,8 +202,13 @@ fn list_row(ui: &mut egui::Ui, fields: &mut DialogFields, cx: &mut craft::ui::pa
 
 /// Opens the source dialog with an empty list, Use: Files and the align box as it was last confirmed (on at first).
 pub fn open(app: &mut PhotocraftApp) -> DialogId {
+    open_with(app, DialogFields::new())
+}
+
+/// Opens the source dialog over `fields`: empty for a new run, the confirmed values when OK was refused.
+fn open_with(app: &mut PhotocraftApp, fields: DialogFields) -> DialogId {
     let rows = rows(!app.session.documents().is_empty());
-    params::open_param(app, KEY, DialogFields::new(), Value::Null, move |fields: &mut DialogFields| {
+    params::open_param(app, KEY, fields, Value::Null, move |fields: &mut DialogFields| {
         let ready = files(fields).len() >= MIN_FILES;
         let mut rows = rows.clone();
         // The align box greys (keeping its tick) and OK stays disabled below two files.
@@ -287,7 +296,8 @@ pub fn listing(dir: &str) -> Result<Vec<String>, String> {
     photocraft_engine::file_cmds::list_images(dir).map_err(|error| error.to_string())
 }
 
-/// OK: reads the sources; different sizes are refused with an alert. Sources without exposure data go to Manually
+/// OK: reads the sources; different sizes are refused with an alert over the source dialog, open again with the same
+/// list (#22453), and any other read error with an alert alone. Sources without exposure data go to Manually
 /// Set EV (#14013), the others straight to the merge's settings.
 pub(crate) fn run(app: &mut PhotocraftApp, _ctx: &egui::Context, result: ParamResult) {
     let list = files(&result.fields);
@@ -299,7 +309,12 @@ pub(crate) fn run(app: &mut PhotocraftApp, _ctx: &egui::Context, result: ParamRe
     let sources = match photocraft_engine::photo_cmds::hdr_sources::hdr_sources(&app.session, &list, PREVIEW_SIDE) {
         Ok(sources) => sources,
         Err(error) => {
-            crate::dialogs::alerts::alert(app, error.to_string());
+            let message = error.to_string();
+            // Different sizes send the user back to the same list, as the reference does (#22453); the alert opens over it.
+            if message == DIFFERENT_SIZES {
+                open_with(app, result.fields);
+            }
+            crate::dialogs::alerts::alert(app, message);
             return;
         }
     };
