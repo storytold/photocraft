@@ -694,40 +694,42 @@ fn finish(app: &mut PhotocraftApp, answer: PrintAnswer) {
 /// size that followed Scale.
 const PRINT_SIZE_SHOWN: &str = "print-size-shown";
 
-/// Keeps Width and Height (`PRINT_SIZE_KEYS`, inches) and Scale linked over the engine's layout of `doc`. `shown` is
-/// the size the rows showed last: a row that differs from it was typed, and Scale is set so the printed size has that
-/// width or height, the other side following. The rows then show the layout's size (the fitted one under Scale to Fit
-/// Media). Returns the size now shown, or `None` when the fields describe no layout.
+/// Keeps Width and Height (`PRINT_SIZE_KEYS`, inches) and Scale linked. `shown` is the size the rows showed last: a row
+/// that differs from it was typed, and Scale is set so the printed size has that width or height, the other side
+/// following. The rows then show the printed size: `doc` at Scale, or the engine's fitted size under Scale to Fit
+/// Media. Returns the size now shown, or `None` under Scale to Fit Media when the fields describe no layout.
 fn sync_print_size(fields: &mut DialogFields, doc: &photocraft_doc::Document, shown: Option<(f64, f64)>) -> Option<(f64, f64)> {
-    let size = |fields: &DialogFields| {
-        let l = photocraft_engine::print_cmds::layout(doc, &print_params(fields), COMMAND).ok()?;
-        Some((l.rect.2 / 72.0, l.rect.3 / 72.0, l.scale))
-    };
-    let (width, height, scale) = size(fields)?;
+    let lays_out = |fields: &DialogFields| photocraft_engine::print_cmds::layout(doc, &print_params(fields), COMMAND);
+    if fields.bool("scaleToFit") == Some(true) {
+        let l = lays_out(fields).ok()?;
+        let (width, height) = (l.rect.2 / 72.0, l.rect.3 / 72.0);
+        fields.set("printWidth", FieldValue::Number(width));
+        fields.set("printHeight", FieldValue::Number(height));
+        return Some((width, height));
+    }
+    // The printed size at 100 %, as the engine lays it out: the document at its resolution.
+    let dpi = f64::from(doc.resolution_dpi.max(1.0));
+    let (natural_width, natural_height) = (f64::from(doc.size.width) / dpi, f64::from(doc.size.height) / dpi);
     let typed = |key: &str, last: f64| fields.number(key).filter(|value| (value - last).abs() > 1e-9);
-    let mut before = None;
-    if let Some((last_width, last_height)) = shown
-        && fields.bool("scaleToFit") != Some(true)
-    {
-        // The side typed, over the same side at 100 %.
-        let natural = typed("printWidth", last_width).map(|w| (w, width)).or_else(|| typed("printHeight", last_height).map(|h| (h, height)));
-        if let Some((wanted, now)) = natural.filter(|(_, now)| *now > 0.0) {
-            let percent = (wanted / (now / scale) * 100.0).clamp(0.01, 1500.0);
-            before = fields.get("scale").cloned();
-            fields.set("scale", FieldValue::Number(percent));
+    if let Some((last_width, last_height)) = shown {
+        let factor = typed("printWidth", last_width).map(|w| w / natural_width).or_else(|| typed("printHeight", last_height).map(|h| h / natural_height));
+        if let Some(factor) = factor.filter(|f| f.is_finite() && *f > 0.0) {
+            let worked = lays_out(fields).is_ok();
+            let before = fields.get("scale").cloned();
+            fields.set("scale", FieldValue::Number((factor * 100.0).clamp(0.01, 1500.0)));
+            // A typed size that breaks a layout that worked (crop marks with a bleed wider than the printed image) is
+            // refused: Scale goes back. One that mends a failing layout, or leaves it failing for another reason, stays.
+            if worked
+                && lays_out(fields).is_err()
+                && let Some(before) = before
+            {
+                fields.set("scale", before);
+            }
         }
     }
-    // A typed size whose layout fails (crop marks with a bleed wider than the printed image) is refused: Scale goes
-    // back and both rows show the size that prints, so the rows never claim a size `file.print` would not use.
-    let (width, height) = match size(fields) {
-        Some((width, height, _)) => (width, height),
-        None => {
-            if let Some(scale) = before {
-                fields.set("scale", scale);
-            }
-            (width, height)
-        }
-    };
+    // The rows always show the size Scale prints at, so they never claim a size `file.print` would not use.
+    let scale = fields.number("scale").filter(|s| *s > 0.0).unwrap_or(100.0) / 100.0;
+    let (width, height) = (natural_width * scale, natural_height * scale);
     fields.set("printWidth", FieldValue::Number(width));
     fields.set("printHeight", FieldValue::Number(height));
     Some((width, height))

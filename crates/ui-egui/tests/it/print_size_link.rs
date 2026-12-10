@@ -75,18 +75,32 @@ fn width_and_height_follow_scale_and_a_typed_width_sets_scale() {
     assert!((number(&typed, "printHeight") / height - 0.5).abs() < 1e-3, "Height follows Width: {typed:?}");
 }
 
-/// A typed size the marks leave no room in (corner crop marks with a bleed wider than half the printed side) does not
-/// print, so it is refused: Scale stays and both rows go back to the size that prints, rather than the rows showing a
-/// size `file.print` ignores.
+/// Sets the Print dialog's field `key` through the control API, as a script does.
+fn set_field(h: &mut H, key: &str, value: Value) {
+    let (request, _) = ControlRequest::new("ui.inspect", json!({}));
+    let ctx = h.ctx.clone();
+    let Reply::Done(reply) = photocraft_ui_egui::control::handle(h.state_mut(), &ctx, &request) else { panic!("ui.inspect did not answer") };
+    let dialogs = reply["result"]["dialogs"].as_array().cloned().unwrap_or_default();
+    let id = dialogs.iter().find(|d| d["fields"].get("printWidth").is_some()).map(|d| d["id"].clone()).expect("the Print dialog is listed");
+    let (request, _) = ControlRequest::new("ui.dialog.set", json!({"dialog": id, "field": key, "value": value}));
+    let Reply::Done(reply) = photocraft_ui_egui::control::handle(h.state_mut(), &ctx, &request) else { panic!("ui.dialog.set did not answer") };
+    assert!(reply.get("error").is_none() && reply["ok"] != json!(false), "the dialog takes `{key}`: {reply}");
+    h.run_steps(4);
+}
+
+/// Corner crop marks with a 0.1 in bleed: the printed image needs a side wider than 0.2 in.
+fn with_bleed() -> H {
+    let mut h = harness();
+    set_field(&mut h, "cornerCropMarks", json!(true));
+    set_field(&mut h, "bleed", json!(0.1));
+    h
+}
+
+/// A typed size the marks leave no room in does not print, so it is refused: Scale stays and both rows go back to the
+/// size that prints, rather than the rows showing a size `file.print` ignores.
 #[test]
 fn a_size_the_bleed_does_not_fit_is_refused() {
-    let mut h = harness();
-    let id = h.state().framework.dialogs.stack().top().expect("the Print dialog is open");
-    let ctx = h.state().ctx().clone();
-    for (key, value) in [("cornerCropMarks", json!(true)), ("bleed", json!(0.1))] {
-        h.state_mut().framework.dialogs.set_json_field(&ctx, id, key, value).unwrap_or_else(|e| panic!("the dialog takes `{key}`: {e}"));
-    }
-    h.run_steps(4);
+    let mut h = with_bleed();
     let start = fields(&mut h);
 
     type_into(&mut h, "Height", "0.1");
@@ -94,4 +108,20 @@ fn a_size_the_bleed_does_not_fit_is_refused() {
     assert!((number(&refused, "scale") - number(&start, "scale")).abs() < 1e-9, "Scale stays: {refused:?}");
     assert!((number(&refused, "printHeight") - number(&start, "printHeight")).abs() < 1e-6, "Height shows the printed size again: {refused:?}");
     assert!((number(&refused, "printWidth") - number(&start, "printWidth")).abs() < 1e-6, "Width is unchanged: {refused:?}");
+}
+
+/// A Scale the bleed leaves no room at is mended by typing a size that fits: the size sets Scale even though the
+/// layout before it failed.
+#[test]
+fn a_size_that_fits_mends_a_scale_the_bleed_does_not_fit() {
+    let mut h = with_bleed();
+    let natural = number(&fields(&mut h), "printHeight") / (number(&fields(&mut h), "scale") / 100.0);
+    type_into(&mut h, "Scale (%)", "5");
+    let small = fields(&mut h);
+    assert!(number(&small, "printHeight") < 0.2, "at 5 % the bleed leaves no room: {small:?}");
+
+    // Three quarters of the height at 100 %, in the dialog's Units (Centimeters).
+    type_into(&mut h, "Height", &format!("{:.4}", natural * 0.75 * 2.54));
+    let mended = fields(&mut h);
+    assert!((number(&mended, "scale") - 75.0).abs() < 0.01, "the typed Height sets Scale: {mended:?}");
 }
