@@ -289,7 +289,17 @@ pub fn adjustment_program(adj: &Adjustment, transfer: Transfer, depth: photocraf
                 (8, p, None)
             }
         }
-        Adjustment::Vibrance { vibrance, saturation, temperature, tint } => {
+        Adjustment::Vibrance { vibrance, saturation, temperature, tint, use_legacy }
+            if adjust::vibrance_modern::applies(*vibrance, *saturation, *use_legacy, Some(depth), mode)
+                && let Some(table) = adjust::vibrance_modern::rows(*temperature, *tint, *vibrance, *saturation) =>
+        {
+            // The current method (#18837): one measured table (Temperature, Tint and the slider) in
+            // the LUT rows, as for Temperature and Tint alone, with the older maths' sliders at 0.
+            p[0] = [0.0, 0.0, transfer_exponent(transfer), 1.0];
+            p[3][0] = 1.0;
+            (9, p, Some(table))
+        }
+        Adjustment::Vibrance { vibrance, saturation, temperature, tint, .. } => {
             // compose::adjust::vibrance_px; 32-bit samples aren't clipped at 1.
             let hi = if depth == photocraft_color::SampleType::F32 { f32::MAX } else { 1.0 };
             p[0] = [vibrance / 100.0, saturation / 100.0, transfer_exponent(transfer), hi];

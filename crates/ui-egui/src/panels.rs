@@ -2,6 +2,8 @@
 
 use craft::ui::patterns::blend_keys::{BlendKeyEntry, BlendShortcut};
 #[cfg(test)]
+mod arrow_after_row_click_tests;
+#[cfg(test)]
 use egui::{Rect, vec2};
 use photocraft_color::BlendMode;
 use photocraft_doc::LayerId;
@@ -48,6 +50,7 @@ pub(super) mod layer_reveal;
 pub mod layer_row_ui;
 pub(super) mod layer_transfer;
 mod layers;
+pub(crate) use layers::{HeldArrows as LayersHeldArrows, arrows_to_tool as layers_arrows_to_tool};
 pub(crate) mod layers_events;
 #[cfg(test)]
 mod layers_eye_menu_tests;
@@ -189,6 +192,9 @@ mod type_flyout_tests;
 
 #[cfg(test)]
 mod clipping_indicator_tests;
+
+#[cfg(test)]
+mod curves_points_mode_tests;
 
 #[cfg(test)]
 mod mask_properties_tests;
