@@ -124,8 +124,9 @@ pub(crate) fn bar(app: &mut PhotocraftApp, ui: &mut egui::Ui) {
                 let decimal = reader.decimal_separator();
                 // Three decimals, as the field writes without a codec.
                 let codec = NumberCodec::new(reader, 3).parse_with(move |text| opacity_typed(text, decimal));
-                // The overlay layer takes Escape out of the input, so a close with no pointer press and no Enter is the
-                // Escape. The value to restore is the one shown while no keys popup was open: the value at the moment it opened (#18643).
+                // The overlay layer takes Escape and a press outside out of the input, so a close with no Enter and no
+                // press outside the popup is the Escape (the press is read from the pointer's own record, not egui's).
+                // The value to restore is the one shown while no keys popup was open: the value at the moment it opened (#18643).
                 let escape_key = ui.make_persistent_id("classic_gradient_opacity_escape");
                 let keys_filter = craft::ui::runtime::overlay::OpenFilter::Keys;
                 let enter = ui.input(|i| i.raw.events.iter().any(|e| matches!(e, egui::Event::Key { key: egui::Key::Enter, pressed: true, .. })));
@@ -146,17 +147,27 @@ pub(crate) fn bar(app: &mut PhotocraftApp, ui: &mut egui::Ui) {
                 }
                 if open_after && !held.was_open {
                     held.ours = true;
+                    held.popup = craft::ui::runtime::overlay::top(ui.ctx());
+                    held.clicked_away = false;
+                }
+                // A press outside the popup closes it a pass later, with the press already out of egui's input.
+                if held.ours && open_after && pressed_outside(ui.ctx(), held.popup) {
+                    held.clicked_away = true;
+                }
+                // An edit after Enter is a new one: Escape restores the value at popup open again.
+                if held.ours && !enter && shown.value().copied().flatten().is_some() {
+                    held.accepted = false;
                 }
                 // Enter accepts the slider value. The popup may close a pass after the key that asked for it.
                 held.accepted |= held.ours && enter;
                 if held.ours && !open_after {
-                    // The popup closes by Escape without a press anywhere; a click away or Enter keeps the slider value.
-                    let pointer = ui.ctx().input(|i| i.pointer.any_click() || i.pointer.any_pressed() || i.pointer.any_released());
-                    if !pointer && !held.accepted {
+                    // The popup closes by Escape without a press outside it; a click away or Enter keeps the slider value.
+                    if !held.clicked_away && !held.accepted {
                         app.ui.tool_options.fill_opacity = held.at_open;
                     }
                     held.ours = false;
                     held.accepted = false;
+                    held.clicked_away = false;
                 }
                 held.was_open = open_after;
                 ui.data_mut(|d| d.insert_temp(escape_key, held));
@@ -193,6 +204,18 @@ struct OpacityBeforePopup {
     accepted: bool,
     /// A keys popup was open at the end of the last pass.
     was_open: bool,
+    /// The slider popup's layer, to find where a press landed against it.
+    popup: Option<egui::Id>,
+    /// A primary press landed outside the popup while it was open.
+    clicked_away: bool,
+}
+
+/// Whether this pass brought a primary press outside the layer `popup`.
+fn pressed_outside(ctx: &egui::Context, popup: Option<egui::Id>) -> bool {
+    let Some(rect) = popup.and_then(|id| craft::ui::runtime::overlay::entry(ctx, id)).map(|entry| entry.rect) else { return false };
+    craft::ui::runtime::pointer::press_state(ctx)
+        .press
+        .is_some_and(|press| press.button == craft::behavior::PointerButton::Primary && !rect.contains(press.origin))
 }
 
 #[cfg(test)]

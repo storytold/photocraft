@@ -129,3 +129,47 @@ fn enter_keeps_the_slider_value() {
     h.run_steps(4);
     assert_eq!(opacity(&h), dragged, "Enter keeps the dragged value");
 }
+
+/// A click away keeps the slider value; only Escape restores (#18643 review). The press is taken out of egui's input
+/// and the popup closes a pass later, with the release frames after that.
+#[test]
+fn a_click_away_keeps_the_slider_value() {
+    let mut h = bar();
+    h.get_by_role_and_label(Role::Button, "Slider").click();
+    h.run();
+    assert_eq!(h.query_all_by_role(Role::Slider).count(), 1, "arrow opens the slider");
+    drag_track_to(&mut h, 0.4);
+    let dragged = opacity(&h);
+    assert!(dragged < 100.0, "drag moved the value: {dragged}");
+
+    let away = egui::pos2(3190.0, 290.0);
+    h.hover_at(away);
+    h.drag_at(away);
+    h.run_steps(5);
+    h.drop_at(away);
+    h.run_steps(4);
+    assert_eq!(h.query_all_by_role(Role::Slider).count(), 0, "the click away closed the popup");
+    assert_eq!(opacity(&h), dragged, "the click away keeps the dragged value");
+    assert!((f64::from(h.state().ui.tool_options.fill_opacity) - dragged).abs() < 0.01, "and so does the stored opacity");
+}
+
+/// Enter leaves the popup open, so an edit made after it is not accepted: Escape still restores the value the popup
+/// opened with (#18643 review).
+#[test]
+fn escape_after_enter_and_another_drag_restores_the_value_at_open() {
+    let mut h = bar();
+    let at_open = opacity(&h);
+    h.get_by_role_and_label(Role::Button, "Slider").click();
+    h.run();
+    drag_track_to(&mut h, 0.4);
+    h.key_press(Key::Enter);
+    h.run_steps(4);
+    assert_eq!(h.query_all_by_role(Role::Slider).count(), 1, "the popup is still open after Enter");
+    let accepted = opacity(&h);
+    drag_track_to(&mut h, 0.7);
+    assert_ne!(opacity(&h), accepted, "the second drag moved the value");
+    h.key_press(Key::Escape);
+    h.run_steps(4);
+    assert_eq!(h.query_all_by_role(Role::Slider).count(), 0);
+    assert_eq!(opacity(&h), at_open, "Escape restores the value at popup open");
+}
