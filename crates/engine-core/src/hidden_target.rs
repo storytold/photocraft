@@ -61,15 +61,18 @@ const GATED: &[&str] = &[
 /// Commands refused on a hidden layer only while there is a selection (#10476).
 const GATED_WITH_SELECTION: &[&str] = &["edit.cut", "edit.clear"];
 
-/// Does command `id` change the target layer's pixels through a filter. Convert for Smart Filters
-/// only wraps the layer, so it is not one.
-fn is_filter(id: &str) -> bool {
-    id.starts_with("filter.") && id != "filter.convertForSmartFilters"
+/// Does command `id` with `params` change the target layer's pixels through a filter. Convert for
+/// Smart Filters only wraps the layer, so it is not one, and the Filter Gallery's catalogue query
+/// (`{"list": true}`) reads nothing, as the Bitmap-mode check also lets it through.
+fn is_filter(id: &str, params: &Value) -> bool {
+    id.starts_with("filter.")
+        && id != "filter.convertForSmartFilters"
+        && !(id == "filter.filterGallery" && params.get("list").and_then(Value::as_bool) == Some(true))
 }
 
-/// Is command `id` refused on a hidden layer, given whether the document has a selection.
-fn gated(id: &str, has_selection: bool) -> bool {
-    GATED.contains(&id) || is_filter(id) || (has_selection && GATED_WITH_SELECTION.contains(&id))
+/// Is command `id` with `params` refused on a hidden layer, given whether the document has a selection.
+fn gated(id: &str, params: &Value, has_selection: bool) -> bool {
+    GATED.contains(&id) || is_filter(id, params) || (has_selection && GATED_WITH_SELECTION.contains(&id))
 }
 
 /// The filters that edit the layer whatever is targeted, so a channel target in their params
@@ -124,7 +127,7 @@ fn shown(doc: &Document, id: LayerId) -> bool {
 /// targets, and visible layers.
 pub fn refusal(s: &Session, id: &str, params: &Value) -> Option<&'static str> {
     let st = s.active()?;
-    if !gated(id, st.doc.selection.is_some()) {
+    if !gated(id, params, st.doc.selection.is_some()) {
         return None;
     }
     let params = crate::channel_cmds::inject_target(s, id, params.clone());
@@ -188,7 +191,7 @@ pub fn color_replacement_target(s: &Session, params: &Value) -> Option<&'static 
 /// [`refusal`] for menu enablement: Photoshop greys a filter out on a hidden layer, while the
 /// other gated commands stay enabled and are refused when they run.
 pub fn menu_refusal(s: &Session, id: &str, params: &Value) -> Option<&'static str> {
-    if is_filter(id) { refusal(s, id, params) } else { None }
+    if is_filter(id, params) { refusal(s, id, params) } else { None }
 }
 
 #[cfg(test)]

@@ -237,3 +237,16 @@ fn a_visible_layer_still_takes_every_command_the_hidden_one_refuses() {
     }
     assert!(s.is_enabled("filter.blur.gaussianBlur"), "and the filter is not greyed out for it");
 }
+
+/// autocraft-bot on #10495: the Filter Gallery's catalogue query reads no pixels, so a hidden
+/// layer doesn't refuse it, as the Bitmap-mode check already lets it through; running the gallery
+/// is still refused.
+#[test]
+fn the_filter_gallery_catalogue_still_answers_on_a_hidden_layer() {
+    let (mut s, id) = session();
+    s.execute("layer.setProps", json!({"layer": id, "visible": false})).unwrap();
+    let list = s.execute("filter.filterGallery", json!({"list": true}));
+    assert!(list.is_ok(), "the catalogue query answers on a hidden layer: {list:?}");
+    let run = s.execute("filter.filterGallery", json!({})).unwrap_err().to_string();
+    assert!(run.contains(HIDDEN), "running the gallery is still refused: {run}");
+}
