@@ -41,7 +41,8 @@ fn panel_toggles_and_the_preset_picker_move_the_options_bar_version() {
     let app = h.state_mut();
     super::panel_docking::show_panel(app, "brushSettings", Some(true)).unwrap();
     let open = region_versions::options_bar(app);
-    super::panel_docking::show_panel(app, "brushSettings", Some(false)).unwrap();
+    super::panel_docking::show_panel(app, "brushSettings", None).unwrap();
+    assert!(!super::panel_docking::is_shown(app, "brushSettings"), "the tab's toggle closes Brush Settings");
     assert_ne!(region_versions::options_bar(app), open, "the Brush Settings button is released");
     let closed = region_versions::options_bar(app);
     app.ui.tool_preset_picker = true;

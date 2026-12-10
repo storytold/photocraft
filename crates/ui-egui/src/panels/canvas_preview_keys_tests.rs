@@ -208,6 +208,8 @@ const TRIALS: [Trial; 14] = [
         source: "rulers: New Guide Layout's preview",
         name: "the columns of New Guide Layout",
         open: |app| {
+            // The default layout's gutters fit no columns in the trials' small document.
+            app.run("file.new", json!({"width": 1200, "height": 800})).unwrap();
             crate::guide_layout_ui::open(app).expect("New Guide Layout opens");
         },
         change: |app| {

@@ -506,7 +506,12 @@ fn a_tool_switch_a_layer_click_and_an_opacity_step_replay_the_library_panels_and
     for name in ["A", "B"] {
         h.state_mut().run("layer.new.layer", json!({"name": name})).unwrap();
     }
-    h.run_steps(4);
+    // The Brush tool's first showing in a session stores the brush picker's view in the preferences, which runs every
+    // region once; the trials measure the switches after it.
+    for key in [Key::B, Key::V] {
+        h.key_press(key);
+        h.run_steps(4);
+    }
     let ctx = h.ctx.clone();
     let tools = [(Key::B, crate::state::Tool::Brush), (Key::V, crate::state::Tool::Move)];
     for (at, panel) in ["color", "swatches", "gradients", "patterns"].into_iter().enumerate() {
