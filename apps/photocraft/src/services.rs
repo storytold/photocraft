@@ -512,21 +512,36 @@ fn svg_clipboard_source(text: Option<String>) -> Result<Option<Vec<u8>>, String>
     Ok(Some(text.into_bytes()))
 }
 
-/// Decode a Windows CF_DIB or CF_DIBV5 clipboard image. DIB has no BMP file header, so add one
-/// before passing the bytes through our bounded image decoder. BITMAPV4/V5 headers carry masks
-/// inline; BITMAPINFOHEADER BI_BITFIELDS masks and optional color tables follow the header.
-/// Some 32-bit BI_RGB producers use the reserved high byte for alpha, so promote it only when
-/// the bytes contain non-trivial alpha.
 #[cfg(any(target_os = "windows", test))]
-fn image_from_cf_dib(dib: &[u8]) -> Option<(u32, u32, Vec<u8>)> {
-    const MAX_DIB_BYTES: usize = 256 * 1024 * 1024;
-    const FILE_HEADER: usize = 14;
-    const INFO_HEADER_SIZE: usize = 40;
-    const V3_HEADER_SIZE: usize = 56;
-    const BI_RGB: u32 = 0;
-    const BI_BITFIELDS: u32 = 3;
+const DIB_FILE_HEADER: usize = 14;
+#[cfg(any(target_os = "windows", test))]
+const DIB_INFO_HEADER_SIZE: usize = 40;
+#[cfg(any(target_os = "windows", test))]
+const BI_RGB: u32 = 0;
+#[cfg(any(target_os = "windows", test))]
+const BI_BITFIELDS: u32 = 3;
 
-    if dib.len() < INFO_HEADER_SIZE || dib.len() > MAX_DIB_BYTES {
+/// Where the parts of a CF_DIB / CF_DIBV5 payload sit.
+#[cfg(any(target_os = "windows", test))]
+struct DibLayout {
+    header_size: usize,
+    bit_count: u16,
+    compression: u32,
+    /// Bytes of BI_BITFIELDS masks stored after a plain BITMAPINFOHEADER.
+    external_masks: usize,
+    color_table_bytes: usize,
+    row_bytes: usize,
+    stride: usize,
+    pixel_offset: usize,
+    pixel_end: usize,
+}
+
+/// The header of `dib` checked and bounded: 16, 24 or 32 bits, BI_RGB or BI_BITFIELDS, pixel
+/// data inside the payload. `None` for anything else.
+#[cfg(any(target_os = "windows", test))]
+fn dib_layout(dib: &[u8]) -> Option<DibLayout> {
+    const MAX_DIB_BYTES: usize = 256 * 1024 * 1024;
+    if dib.len() < DIB_INFO_HEADER_SIZE || dib.len() > MAX_DIB_BYTES {
         return None;
     }
     let read_u16 = |offset: usize| -> Option<u16> { Some(u16::from_le_bytes(dib.get(offset..offset.checked_add(2)?)?.try_into().ok()?)) };
@@ -548,47 +563,68 @@ fn image_from_cf_dib(dib: &[u8]) -> Option<(u32, u32, Vec<u8>)> {
     {
         return None;
     }
-    let (width, rows) = (u32::try_from(width).ok()?, height.unsigned_abs());
+    let rows = height.unsigned_abs();
     let row_bytes = usize::try_from(width).ok()?.checked_mul(usize::from(bit_count / 8))?;
     let stride = row_bytes.checked_add(3)? & !3;
     let pixel_bytes = stride.checked_mul(usize::try_from(rows).ok()?)?;
-    let colors_used = usize::try_from(read_u32(32)?).ok()?;
-    let external_masks = if compression == BI_BITFIELDS && header_size == INFO_HEADER_SIZE { 12 } else { 0 };
-    let color_table_bytes = colors_used.checked_mul(4)?;
+    let external_masks = if compression == BI_BITFIELDS && header_size == DIB_INFO_HEADER_SIZE { 12 } else { 0 };
+    let color_table_bytes = usize::try_from(read_u32(32)?).ok()?.checked_mul(4)?;
     let pixel_offset = header_size.checked_add(external_masks)?.checked_add(color_table_bytes)?;
     let pixel_end = pixel_offset.checked_add(pixel_bytes)?;
-    if pixel_end > dib.len() {
-        return None;
+    (pixel_end <= dib.len()).then_some(DibLayout {
+        header_size,
+        bit_count,
+        compression,
+        external_masks,
+        color_table_bytes,
+        row_bytes,
+        stride,
+        pixel_offset,
+        pixel_end,
+    })
+}
+
+/// Whether a plain 32-bit BI_RGB payload uses its reserved high byte as alpha: only when the
+/// bytes hold some alpha above zero and some below full.
+#[cfg(any(target_os = "windows", test))]
+fn dib_reserved_byte_is_alpha(dib: &[u8], layout: &DibLayout) -> Option<bool> {
+    let pixels = dib.get(layout.pixel_offset..layout.pixel_end)?;
+    let (mut saw_nonzero, mut saw_transparent) = (false, false);
+    for row in pixels.chunks_exact(layout.stride) {
+        for pixel in row.get(..layout.row_bytes)?.as_chunks::<4>().0 {
+            let alpha = pixel[3];
+            saw_nonzero |= alpha > 0;
+            saw_transparent |= alpha < 255;
+        }
     }
+    Some(saw_nonzero && saw_transparent)
+}
+
+/// Decode a Windows CF_DIB or CF_DIBV5 clipboard image. DIB has no BMP file header, so add one
+/// before passing the bytes through our bounded image decoder. BITMAPV4/V5 headers carry masks
+/// inline; BITMAPINFOHEADER BI_BITFIELDS masks and optional color tables follow the header.
+/// Some 32-bit BI_RGB producers use the reserved high byte for alpha, so promote it only when
+/// the bytes contain non-trivial alpha.
+#[cfg(any(target_os = "windows", test))]
+fn image_from_cf_dib(dib: &[u8]) -> Option<(u32, u32, Vec<u8>)> {
+    const V3_HEADER_SIZE: usize = 56;
+    let layout = dib_layout(dib)?;
+    let DibLayout { header_size, bit_count, compression, external_masks, color_table_bytes, .. } = layout;
+    let read_u32 = |offset: usize| -> Option<u32> { Some(u32::from_le_bytes(dib.get(offset..offset.checked_add(4)?)?.try_into().ok()?)) };
 
     let has_v5_alpha = header_size == 124 && bit_count == 32 && read_u32(52)? != 0;
-    let has_alpha = if has_v5_alpha {
-        true
-    } else if bit_count == 32 && compression == BI_RGB && header_size == INFO_HEADER_SIZE {
-        let pixels = dib.get(pixel_offset..pixel_end)?;
-        let (mut saw_nonzero, mut saw_transparent) = (false, false);
-        for row in pixels.chunks_exact(stride) {
-            for pixel in row.get(..row_bytes)?.as_chunks::<4>().0 {
-                let alpha = pixel[3];
-                saw_nonzero |= alpha > 0;
-                saw_transparent |= alpha < 255;
-            }
-        }
-        saw_nonzero && saw_transparent
-    } else {
-        false
-    };
+    let plain_32_bit = bit_count == 32 && compression == BI_RGB && header_size == DIB_INFO_HEADER_SIZE;
+    let has_alpha = has_v5_alpha || (plain_32_bit && dib_reserved_byte_is_alpha(dib, &layout)?);
 
     // CF_DIBV5 can set an explicit alpha mask while still declaring BI_RGB. Normalize that
     // combination for the BMP decoder and supply the conventional RGB masks when they are absent.
     let v5_rgb_masks_missing = header_size == 124 && read_u32(40)? == 0 && read_u32(44)? == 0 && read_u32(48)? == 0;
-    let promote_bi_rgb_alpha = bit_count == 32 && compression == BI_RGB && has_alpha && header_size == INFO_HEADER_SIZE;
-    let promoted_header = promote_bi_rgb_alpha;
+    let promoted_header = plain_32_bit && has_alpha;
     let bitmap_header_size = if promoted_header { V3_HEADER_SIZE } else { header_size };
     let promoted_mask_bytes = if promoted_header { 16 } else { 0 };
-    let bmp_size = FILE_HEADER.checked_add(dib.len())?.checked_add(promoted_mask_bytes)?;
+    let bmp_size = DIB_FILE_HEADER.checked_add(dib.len())?.checked_add(promoted_mask_bytes)?;
     let file_size = u32::try_from(bmp_size).ok()?;
-    let bmp_pixel_offset = u32::try_from(FILE_HEADER.checked_add(bitmap_header_size)?.checked_add(external_masks)?.checked_add(color_table_bytes)?).ok()?;
+    let bmp_pixel_offset = u32::try_from(DIB_FILE_HEADER.checked_add(bitmap_header_size)?.checked_add(external_masks)?.checked_add(color_table_bytes)?).ok()?;
 
     let mut bmp = Vec::with_capacity(bmp_size);
     bmp.extend_from_slice(b"BM");
@@ -597,18 +633,17 @@ fn image_from_cf_dib(dib: &[u8]) -> Option<(u32, u32, Vec<u8>)> {
     bmp.extend_from_slice(&bmp_pixel_offset.to_le_bytes());
     bmp.extend_from_slice(dib.get(..header_size)?);
     if promoted_header {
-        bmp.get_mut(FILE_HEADER..FILE_HEADER + 4)?.copy_from_slice(&56u32.to_le_bytes());
-        bmp.get_mut(FILE_HEADER + 16..FILE_HEADER + 20)?.copy_from_slice(&BI_BITFIELDS.to_le_bytes());
-        bmp.extend_from_slice(&0x00ff_0000u32.to_le_bytes());
-        bmp.extend_from_slice(&0x0000_ff00u32.to_le_bytes());
-        bmp.extend_from_slice(&0x0000_00ffu32.to_le_bytes());
-        bmp.extend_from_slice(&0xff00_0000u32.to_le_bytes());
+        bmp.get_mut(DIB_FILE_HEADER..DIB_FILE_HEADER + 4)?.copy_from_slice(&56u32.to_le_bytes());
+        bmp.get_mut(DIB_FILE_HEADER + 16..DIB_FILE_HEADER + 20)?.copy_from_slice(&BI_BITFIELDS.to_le_bytes());
+        for mask in [0x00ff_0000u32, 0x0000_ff00, 0x0000_00ff, 0xff00_0000] {
+            bmp.extend_from_slice(&mask.to_le_bytes());
+        }
     } else if has_v5_alpha {
-        bmp.get_mut(FILE_HEADER + 16..FILE_HEADER + 20)?.copy_from_slice(&BI_BITFIELDS.to_le_bytes());
+        bmp.get_mut(DIB_FILE_HEADER + 16..DIB_FILE_HEADER + 20)?.copy_from_slice(&BI_BITFIELDS.to_le_bytes());
         if v5_rgb_masks_missing {
-            bmp.get_mut(FILE_HEADER + 40..FILE_HEADER + 44)?.copy_from_slice(&0x00ff_0000u32.to_le_bytes());
-            bmp.get_mut(FILE_HEADER + 44..FILE_HEADER + 48)?.copy_from_slice(&0x0000_ff00u32.to_le_bytes());
-            bmp.get_mut(FILE_HEADER + 48..FILE_HEADER + 52)?.copy_from_slice(&0x0000_00ffu32.to_le_bytes());
+            for (at, mask) in [(40, 0x00ff_0000u32), (44, 0x0000_ff00), (48, 0x0000_00ff)] {
+                bmp.get_mut(DIB_FILE_HEADER + at..DIB_FILE_HEADER + at + 4)?.copy_from_slice(&mask.to_le_bytes());
+            }
         }
     }
     bmp.extend_from_slice(dib.get(header_size..)?);
