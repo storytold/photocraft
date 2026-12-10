@@ -37,7 +37,13 @@ jobs:
       dry-run: ${{ github.event_name == 'schedule' }}
       app-name: photocraft
       app-title: PhotoCraft
-      craft-fonts-ref: b076417b5880bd4154bd22f00695b1d28c6bea83
+      # Standard runner: free for a public repository; the shared default (macos-15-xlarge) is billed.
+      macos-runner: macos-15
+      # Each architecture compiles on its own runner, in parallel: one universal job on the standard runner takes hours.
+      macos-split-build: true
+      # package.sh builds with heif; the split compile jobs need it passed explicitly.
+      macos-cargo-features: heif
+      craft-fonts-ref: cc9269cd8d8258785dac603fba3122e5d2556795
       version: ${{ inputs.version }}
       contributors-artifact: ${{ needs.credits.outputs.artifact-name }}
     secrets:
@@ -56,3 +62,4 @@ jobs:
       AZURE_SIGNING_ACCOUNT: ${{ secrets.AZURE_SIGNING_ACCOUNT }}
       AZURE_CERT_PROFILE: ${{ secrets.AZURE_CERT_PROFILE }}
       LINUX_SIGNING_KEY: ${{ secrets.LINUX_SIGNING_KEY }}
+      ARTCRAFT_SERVICES_DISPATCH_TOKEN: ${{ secrets.ARTCRAFT_SERVICES_DISPATCH_TOKEN }}
