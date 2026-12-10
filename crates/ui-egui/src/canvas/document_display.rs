@@ -9,7 +9,8 @@ use craft::behavior::{CanvasView, PixelSize};
 use craft::imaging::ui::SelectionOverlay;
 use craft::ui::canvas::{
     Canvas, CanvasOutput, CanvasScrollbars, CanvasSpace, CoveredEdges, Extent, NavigationOptions, PageBorder, PageFrame, Pasteboard, PasteboardColor,
-    PixelRect, RasterDisplay, RasterSource, RotateView, ToolHost, ToolHostResponse, ViewTarget, WheelScheme, canvas_space, easing_view, ruler_guide, tool_pass,
+    PixelRect, RasterDisplay, RasterSource, RotateView, ScrollBounds, ToolHost, ToolHostResponse, ViewTarget, WheelScheme, canvas_space, easing_view,
+    ruler_guide, tool_pass,
 };
 use craft::ui::canvas_controls::{GuidesOutput, path_runs};
 use craft::ui::contract::{Bind, Props, Show, ShowContainer};
@@ -26,6 +27,9 @@ use super::{Document, PhotocraftApp, View, tools};
 use photocraft_doc::LayerId;
 use photocraft_geom::Rect as DRect;
 
+#[cfg(test)]
+#[path = "image_scroll_bounds_tests.rs"]
+mod image_scroll_bounds_tests;
 #[cfg(test)]
 #[path = "layer_edges_drawing_tests.rs"]
 mod layer_edges_drawing_tests;
@@ -231,7 +235,9 @@ pub(crate) fn view_target(app: &PhotocraftApp, idx: usize, pixels_per_point: f32
     let pages = super::artboard_ui::pages(app, idx);
     let screen_ppi = app.session.prefs().units_and_rulers.screen_resolution;
     // Print Size uses whole screen ppi. Keep sub-1 values from older settings usable.
+    // Image navigation and its scrollbars share the pasteboard limits with Overscroll off.
     let mut target = ViewTarget::new(Size::new(f64::from(doc.size.width), f64::from(doc.size.height)))
+        .scroll(ScrollBounds::Image)
         .ppi(f64::from(doc.resolution_dpi))
         .screen_ppi(if screen_ppi >= 1.0 { screen_ppi.floor() } else { screen_ppi })
         .fit_margin(f64::from(margin_px / pixels_per_point))
@@ -784,6 +790,7 @@ fn canvas_controls(
         let size = app.session.documents()[host.idx].doc.size;
         let bounds = Rect64::from_origin_size(Point::ZERO, Size::new(f64::from(size.width), f64::from(size.height)));
         CanvasScrollbars::new("Scroll bars", Bind::bound(&mut shown), bounds)
+            .scroll_bounds(ScrollBounds::Image)
             .overscroll(app.session.prefs().tools.overscroll)
             .covered(CoveredEdges::new(0.0, 0.0, thickness, thickness))
             .document_chrome()
