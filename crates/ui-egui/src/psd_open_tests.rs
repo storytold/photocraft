@@ -1055,6 +1055,8 @@ fn memory_prompt_dont_show_again_opens_the_next_file_without_asking() {
             assert_eq!(res["ok"], true, "{res}");
             assert_eq!(app.session.documents().len(), 1, "Open opened it");
             assert!(alerts::dismissed(&app, crate::open_prompt::MEMORY_PREF), "the choice is kept");
+            // Kept across a restart (the dialog-memory migration keeps registered keys) and reset with the others.
+            assert!(photocraft_engine::prefs::WARNING_DIALOG_KEYS.contains(&crate::open_prompt::MEMORY_PREF));
 
             app.open_bytes_from("second.psd", &psd, Some("/test/second.psd")).unwrap();
             assert!(no_dialog(&app), "no prompt the second time");
