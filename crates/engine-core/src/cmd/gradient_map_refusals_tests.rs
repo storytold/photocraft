@@ -330,3 +330,47 @@ fn gradient_map_on_an_empty_layer_leaves_a_floating_piece_floating() {
     assert!(s.active().unwrap().floating.is_some(), "the piece still floats");
     assert_eq!(s.active().unwrap().history.past_len(), steps, "no Move step");
 }
+
+#[test]
+fn gradient_map_on_a_named_layer_is_enabled_by_that_layer_not_the_active_group() {
+    // The query and the call agree: a visible painted layer named by `"layer"` enables Gradient
+    // Map while a group is active.
+    let mut s = new_doc(8, "rgb");
+    let raster = s.execute("layer.new.layer", json!({})).unwrap()["layer"].as_u64().unwrap();
+    paint(&mut s, [0.5, 0.5, 0.5]);
+    s.execute("layer.new.group", json!({})).unwrap();
+    let d = s.active().unwrap();
+    assert!(matches!(d.doc.layer(d.active_layer.unwrap()).unwrap().content, LayerContent::Group(_)), "a group is active");
+    assert!(!s.is_enabled("image.adjustments.gradientMap"), "the active group greys the menu item");
+
+    let mut params = gradient_params();
+    params["layer"] = json!(raster);
+    assert!(s.is_enabled_with("image.adjustments.gradientMap", &params), "the named raster enables the call");
+    let before = layer_rgba(&s, raster, 8, 8);
+    s.execute("image.adjustments.gradientMap", params).unwrap();
+    assert_ne!(layer_rgba(&s, raster, 8, 8), before, "the named raster is edited");
+}
+
+#[test]
+fn gradient_map_refuses_a_layer_left_empty_by_its_own_floating_piece_before_it_drops() {
+    // An empty piece floats on its own empty layer, which is still empty once it drops.
+    let mut s = new_doc(8, "rgb");
+    s.execute("layer.new.layer", json!({})).unwrap();
+    s.execute("select.rect", json!({"x": 4, "y": 4, "width": 8, "height": 8})).unwrap();
+    s.execute("select.float", json!({"dx": 2, "dy": 0})).unwrap();
+    let steps = s.active().unwrap().history.past_len();
+
+    let err = s.execute("image.adjustments.gradientMap", gradient_params()).unwrap_err();
+    assert_eq!(err.to_string(), "Could not complete the Gradient Map command because the active layer is empty.");
+    assert!(s.active().unwrap().floating.is_some(), "the piece still floats");
+    assert_eq!(s.active().unwrap().history.past_len(), steps, "no Move step");
+
+    // A piece cut from all of its layer's pixels fills the layer again once it drops, so the
+    // command runs.
+    let mut s = new_doc(8, "rgb");
+    s.execute("layer.new.layer", json!({})).unwrap();
+    paint(&mut s, [0.5, 0.5, 0.5]);
+    s.execute("select.rect", json!({"x": 4, "y": 4, "width": 8, "height": 8})).unwrap();
+    s.execute("select.float", json!({"dx": 2, "dy": 0})).unwrap();
+    s.execute("image.adjustments.gradientMap", gradient_params()).unwrap();
+}

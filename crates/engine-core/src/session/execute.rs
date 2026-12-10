@@ -99,15 +99,10 @@ impl Session {
         if let Some(why) = self.job_conflict(id, spec.journal) {
             return Err(EngineError::Disabled(id.to_string(), why));
         }
-        // Gradient Map refuses an empty pixel layer before a floating selection on another layer
-        // drops, so the refusal leaves it floating (#14696). A piece floating on the target layer
-        // is judged after it drops, when the run checks again.
+        // Gradient Map refuses an empty pixel layer, judged as it will be once a floating
+        // selection drops, before the drop, so the refusal leaves the piece floating (#14696).
         if id == crate::adjust_cmds::GRADIENT_MAP_ID {
-            let target = commands::layer_param(self, &run_params).ok();
-            let floats_on_target = self.active().and_then(crate::float_cmds::floating).is_some_and(|f| Some(f.layer) == target);
-            if !floats_on_target {
-                crate::adjust_cmds::gradient_map_empty_refusal(self, &run_params)?;
-            }
+            crate::adjust_cmds::gradient_map_empty_refusal(self, &run_params)?;
         }
         // Painting on or moving a hidden layer is refused, as in Photoshop (#571).
         if let Some(why) = hidden_target::refusal(self, id, params) {

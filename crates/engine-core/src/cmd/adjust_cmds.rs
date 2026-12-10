@@ -436,14 +436,19 @@ fn has_pixels(s: &Session) -> std::result::Result<(), String> {
 /// Image › Adjustments targets: a pixel layer, a smart object (the adjustment is recorded as a
 /// smart filter, as in Photoshop), or a targeted alpha channel / Quick Mask.
 pub(crate) fn has_adjustable(s: &Session) -> std::result::Result<(), String> {
+    adjustable_layer(s, s.active().and_then(|d| d.active_layer))
+}
+
+/// [`has_adjustable`] judged on layer `id` rather than the active layer.
+fn adjustable_layer(s: &Session, id: Option<photocraft_doc::LayerId>) -> std::result::Result<(), String> {
     if crate::channel_cmds::edits_channel(s) {
         return Ok(());
     }
-    if let Some(why) = crate::ink_background_refusal(s) {
-        return Err(why.into());
-    }
     let d = s.active().ok_or("no document open")?;
-    let l = d.active_layer.and_then(|id| d.doc.layer(id)).ok_or("no active layer")?;
+    if d.doc.is_multichannel_inks_only() && id.is_some_and(|id| d.doc.is_background(id)) {
+        return Err("the image of a Multichannel document is in its channels; target a channel to edit it".into());
+    }
+    let l = id.and_then(|id| d.doc.layer(id)).ok_or("no active layer")?;
     match &l.content {
         LayerContent::Raster(_) => Ok(()),
         LayerContent::Smart(sm) if sm.cache.is_some() => Ok(()),
@@ -586,19 +591,28 @@ fn gradient_map_pixels_enabled(s: &Session, p: &Value) -> std::result::Result<()
     if layer.is_some_and(|l| matches!(l.content, LayerContent::Raster(_)) && !l.visible) {
         return Err("Gradient Map is not available on a hidden layer".into());
     }
-    has_adjustable(s)
+    // A `"layer"` param names the layer the run edits, so that layer must be adjustable; without
+    // one, the active layer.
+    match crate::commands::explicit_layer(s, p).ok().flatten().filter(|id| d.doc.layer(*id).is_some()) {
+        Some(id) => adjustable_layer(s, Some(id)),
+        None => has_adjustable(s),
+    }
 }
 
 /// Gradient Map with `p` (its target filled in) stops on an empty pixel layer, one with no pixel
-/// of alpha above 0, before it edits anything (#14696). Other targets are `Ok`.
+/// of alpha above 0, before it edits anything (#14696). The layer is judged as it will be once a
+/// floating piece drops, which the run does first, so the refusal comes before the drop and
+/// leaves the piece floating. Other targets are `Ok`.
 pub(crate) fn gradient_map_empty_refusal(s: &Session, p: &Value) -> Result<()> {
     if crate::channel_cmds::target_of(p) != crate::channel_cmds::Target::Pixels || crate::color_channels::target(s, p)?.is_some() {
         return Ok(());
     }
     let Ok(id) = crate::commands::layer_param(s, p) else { return Ok(()) };
     let d = s.active().ok_or(EngineError::NoDocument)?;
-    if let Some(LayerContent::Raster(surface)) = d.doc.layer(id).map(|l| &l.content)
-        && !has_visible_pixels(surface, d.doc.bounds())?
+    let dropped = crate::float_cmds::displayed(d, (0, 0));
+    let doc = dropped.as_ref().unwrap_or(&d.doc);
+    if let Some(LayerContent::Raster(surface)) = doc.layer(id).map(|l| &l.content)
+        && !has_visible_pixels(surface, doc.bounds())?
     {
         return Err(EngineError::Other(GRADIENT_MAP_EMPTY.into()));
     }
