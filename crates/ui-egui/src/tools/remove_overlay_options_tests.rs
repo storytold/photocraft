@@ -265,12 +265,12 @@ fn chosen_ink(share: f32) -> Color32 {
     Color32::from_rgb(byte(CHOSEN[0]), byte(CHOSEN[1]), byte(CHOSEN[2])).gamma_multiply(share)
 }
 
-/// Walks a frame's shapes, flattening the groups.
+/// Walks a frame's shapes, flattening the groups and the paint a replayed view adds again.
 fn flatten<'a>(shape: &'a Shape, out: &mut Vec<&'a Shape>) {
-    if let Shape::Vec(v) = shape {
-        v.iter().for_each(|s| flatten(s, out));
-    } else {
-        out.push(shape);
+    match shape {
+        Shape::Vec(v) => v.iter().for_each(|s| flatten(s, out)),
+        Shape::PaintChunk(shapes) => shapes.iter().for_each(|clipped| flatten(&clipped.shape, out)),
+        _ => out.push(shape),
     }
 }
 
