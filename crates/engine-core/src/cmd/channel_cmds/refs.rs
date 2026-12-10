@@ -168,11 +168,12 @@ pub(super) fn names_missing_layer(s: &Session, p: &Value) -> Result<bool> {
     Ok(named && source_layer(doc, p, "").is_err())
 }
 
-/// Apply Image reads "RGB" or an RGB colour channel of a Grayscale source as its Gray (#14506).
-fn gray_for_rgb_name(cmd: &str, doc: &Document, v: &Value) -> Option<ChanRef> {
+/// Apply Image reads "RGB" or an RGB colour channel of a Grayscale source as its Gray (#14506). Only the source:
+/// `rgb_as_gray` is off for its mask, which is not measured and keeps refusing them.
+fn gray_for_rgb_name(cmd: &str, rgb_as_gray: bool, doc: &Document, v: &Value) -> Option<ChanRef> {
     let name = v.as_str().or_else(|| v.get("color").and_then(Value::as_str))?;
     let rgb = ["rgb", "red", "green", "blue"].iter().any(|n| n.eq_ignore_ascii_case(name));
-    (cmd == "image.applyImage" && doc.mode == ColorMode::Grayscale && rgb).then_some(ChanRef::Composite)
+    (rgb_as_gray && cmd == "image.applyImage" && doc.mode == ColorMode::Grayscale && rgb).then_some(ChanRef::Composite)
 }
 
 /// Planes of channel `r` from document `doc` (`layer` = None: merged). A composite gives one
@@ -320,6 +321,11 @@ pub(super) struct ResolvedSource {
 }
 
 pub(super) fn resolve_source(s: &Session, p: &Value, cmd: &str, gray: bool) -> Result<ResolvedSource> {
+    resolve_source_as(s, p, cmd, gray, true)
+}
+
+/// [`resolve_source`]; `rgb_as_gray` off keeps refusing RGB channel names on a Grayscale document (an Apply Image mask).
+fn resolve_source_as(s: &Session, p: &Value, cmd: &str, gray: bool, rgb_as_gray: bool) -> Result<ResolvedSource> {
     let di = doc_index(s, p, "document")?;
     let st = &s.documents()[di];
     let target = s.active().ok_or(EngineError::NoDocument)?;
@@ -349,7 +355,7 @@ pub(super) fn resolve_source(s: &Session, p: &Value, cmd: &str, gray: bool) -> R
         }
     } else {
         p.get("channel")
-            .map_or(Some(ChanRef::Composite), |v| parse_ref(v, &st.doc).or_else(|| gray_for_rgb_name(cmd, &st.doc, v)))
+            .map_or(Some(ChanRef::Composite), |v| parse_ref(v, &st.doc).or_else(|| gray_for_rgb_name(cmd, rgb_as_gray, &st.doc, v)))
             .ok_or_else(|| bad(cmd, "unknown `channel`"))?
     };
     let layer = source_layer(&st.doc, p, cmd)?;
@@ -552,7 +558,8 @@ pub(super) fn mask_plane(s: &Session, p: &Value, cmd: &str) -> Result<Option<Vec
             if cmd == "image.applyImage" && size != s.active().map(|d| d.doc.size) {
                 return Ok(None);
             }
-            Ok(Some(source(s, &m, cmd, true)?.remove(0)))
+            let planes = resolve_source_as(s, &m, cmd, true, false)?.planes(cmd)?;
+            Ok(Some(planes.into_iter().next().ok_or_else(|| bad(cmd, "the mask has no channel to read"))?))
         }
     }
 }

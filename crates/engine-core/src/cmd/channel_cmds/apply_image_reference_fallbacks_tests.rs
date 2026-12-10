@@ -151,3 +151,17 @@ fn an_unknown_source_layer_still_checks_the_mask() {
     s.execute("image.applyImage", json!({"source": {"document": SOURCE, "layer": "Nope"}, "mask": {"document": SOURCE, "channel": "composite"}})).unwrap();
     assert_eq!((steps(&s), pixels(&s)), (before.0 + 1, before.1));
 }
+
+#[test]
+fn rgb_names_for_a_grayscale_mask_stay_unknown() {
+    // The Gray fallback is the source's: a mask is not measured and keeps today's error.
+    let mut s = fixture();
+    let before = (steps(&s), pixels(&s));
+    for channel in [json!("RGB"), json!("red"), json!({"color": "green"})] {
+        let e = s.execute("image.applyImage", json!({"source": {"document": SOURCE}, "mask": {"document": GRAY, "channel": channel}})).unwrap_err().to_string();
+        assert!(e.contains("unknown `channel`"), "{channel}: {e}");
+    }
+    assert_eq!((steps(&s), pixels(&s)), before);
+    // Its own name still masks.
+    s.execute("image.applyImage", json!({"source": {"document": SOURCE}, "mask": {"document": GRAY, "channel": "Gray"}})).unwrap();
+}
