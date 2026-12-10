@@ -7,13 +7,18 @@ const H: usize = 144;
 
 /// A textured grey image: deterministic blobs on a gradient, in 0..1.
 fn texture() -> Vec<f32> {
+    texture_of(120)
+}
+
+/// [`texture`] with `blobs` blobs: few of them is sparse texture, many dense.
+fn texture_of(blobs: usize) -> Vec<f32> {
     let mut z = 12345u64;
     let mut rnd = || {
         z = z.wrapping_mul(6364136223846793005).wrapping_add(1442695040888963407);
         (z >> 33) as f64 / (1u64 << 31) as f64
     };
     let mut g: Vec<f32> = (0..W * H).map(|i| 0.3 + 0.3 * (i % W) as f32 / W as f32).collect();
-    for _ in 0..120 {
+    for _ in 0..blobs {
         let (cx, cy, r, v) = (rnd() * W as f64, rnd() * H as f64, 3.0 + rnd() * 9.0, rnd() as f32);
         for y in 0..H {
             for x in 0..W {
@@ -73,5 +78,41 @@ fn an_axis_the_content_does_not_vary_along_gets_no_offset() {
         let base = bars(false);
         let found = mtb_offset(W, H, &base, &moved_and_lit(&base, shift, 2.0), 5);
         assert_eq!(found, (0, -shift.1), "a vertical shift of {shift:?} must not gain a horizontal offset");
+    }
+}
+
+/// `img` with a `size` x `size` patch at `(x0, y0)` replaced by the content of the same place `(16, 11)` px away in
+/// `base`, lit as `img` is: an object that moved between the frames.
+fn with_moved_patch(mut img: Vec<f32>, base: &[f32], (x0, y0): (usize, usize), size: usize) -> Vec<f32> {
+    let moved = moved_and_lit(base, (16, 11), 2.0);
+    for y in y0..(y0 + size).min(H) {
+        for x in x0..(x0 + size).min(W) {
+            img[y * W + x] = moved[y * W + x];
+        }
+    }
+    img
+}
+
+/// Something moved in the frame as well as the frame itself: the ghost's mismatch is no reason to leave a frame that
+/// really shifted unaligned (the first version of the #15236 gate did).
+#[test]
+fn a_frame_that_shifted_is_aligned_although_something_moved_in_it() {
+    for (blobs, patch) in [(40, 70), (120, 70), (120, 90), (300, 90)] {
+        let base = texture_of(blobs);
+        for shift in [(2, 1), (-1, -2)] {
+            let img = with_moved_patch(moved_and_lit(&base, shift, 2.0), &base, (70, 40), patch);
+            let found = mtb_offset(W, H, &base, &img, 5);
+            assert_eq!(found, (-shift.0, -shift.1), "{blobs} blobs, a {patch} px patch moved, a real shift of {shift:?}");
+        }
+    }
+}
+
+/// Frames that did not shift, with something that moved: the ghost's edge does not become an alignment.
+#[test]
+fn a_frame_that_did_not_shift_stays_put_although_something_moved_in_it() {
+    for (blobs, patch) in [(40, 70), (120, 70), (120, 90), (300, 90)] {
+        let base = texture_of(blobs);
+        let img = with_moved_patch(moved_and_lit(&base, (0, 0), 2.0), &base, (70, 40), patch);
+        assert_eq!(mtb_offset(W, H, &base, &img, 5), (0, 0), "{blobs} blobs, a {patch} px patch moved");
     }
 }

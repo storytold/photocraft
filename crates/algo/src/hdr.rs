@@ -105,17 +105,67 @@ fn mismatch(w: usize, h: usize, (tr, er): (&[bool], &[bool]), (ti, ei): (&[bool]
     err as f64 / seen.max(1) as f64
 }
 
-/// The share of the unshifted mismatch a shift must remove to be taken: the majority. A real shift
-/// removes nearly all of it (a frame shifted 1 to 2 px: the rate falls to 0 from 0.04 to 0.08); a
-/// ghost leaves a mismatch that no shift removes, and a spurious shift removes a fraction of it
-/// (the #15236 frames: 0.090 to 0.067, a quarter). A shift that removes less than half is more
-/// likely the ghost's edge than the frame's motion.
+/// Tiles per side of the grid a found shift is judged on.
+const GATE_TILES: usize = 8;
+
+/// The share of a tile's unshifted mismatch a shift must remove for the tile to count as explained by it:
+/// the majority. A real shift removes nearly all of it (a frame shifted 1 to 2 px: the rate falls to 0 from
+/// 0.04 to 0.08).
 const MIN_EXPLAINED: f64 = 0.5;
 
+/// The mismatch rate and its compared pixels of each tile of the grid, as [`mismatch`] counts them, for `img`
+/// shifted by `(ox, oy)` onto `reference`.
+fn tile_mismatch(w: usize, h: usize, (tr, er): (&[bool], &[bool]), (ti, ei): (&[bool], &[bool]), (ox, oy): (i32, i32)) -> Vec<(u64, u64)> {
+    let (tw, th) = (w.div_ceil(GATE_TILES), h.div_ceil(GATE_TILES));
+    let mut tiles = vec![(0u64, 0u64); GATE_TILES * GATE_TILES];
+    for y in 0..h as i32 {
+        let sy = y - oy;
+        if sy < 0 || sy >= h as i32 {
+            continue;
+        }
+        for x in 0..w as i32 {
+            let sx = x - ox;
+            if sx < 0 || sx >= w as i32 {
+                continue;
+            }
+            let tile = &mut tiles[(y as usize / th).min(GATE_TILES - 1) * GATE_TILES + (x as usize / tw).min(GATE_TILES - 1)];
+            tile.1 += 1;
+            let (a, b) = ((y as usize) * w + x as usize, (sy as usize) * w + sx as usize);
+            if (tr[a] != ti[b]) && er[a] && ei[b] {
+                tile.0 += 1;
+            }
+        }
+    }
+    tiles
+}
+
+/// Whether most of the frame, tile by tile, is explained by the shift `found`: of the tiles that disagree
+/// without a shift, more than half must lose at least [`MIN_EXPLAINED`] of their mismatch. A real shift
+/// disagrees everywhere there is texture and removes it everywhere; a ghost disagrees in the few tiles it
+/// covers and no shift removes that, and a spurious shift that scores a little better on the ghost's edge
+/// removes nothing from the rest of the frame, where the frames agree already (#15236). Judging by tiles, not by
+/// the mismatch as a whole, keeps a real shift when something also moved: the mass of the ghost's mismatch
+/// can't outvote the rest of the frame.
+fn explained_by(w: usize, h: usize, r: (&[bool], &[bool]), i: (&[bool], &[bool]), found: (i32, i32)) -> bool {
+    let (none, shifted) = (tile_mismatch(w, h, r, i, (0, 0)), tile_mismatch(w, h, r, i, found));
+    // A tile disagrees when 2 % of its compared pixels do.
+    let (mut disagree, mut explained) = (0usize, 0usize);
+    for ((err0, seen0), (err, seen)) in none.into_iter().zip(shifted) {
+        if seen0 == 0 || seen == 0 || err0 * 50 < seen0 {
+            continue;
+        }
+        disagree += 1;
+        if (err as f64 / seen as f64) <= (1.0 - MIN_EXPLAINED) * (err0 as f64 / seen0 as f64) {
+            explained += 1;
+        }
+    }
+    explained >= 2 && explained * 2 > disagree
+}
+
 /// Translation `(dx, dy)` that aligns grey image `img` to `reference` (Ward's MTB), searching
-/// up to `2^levels` px. A shift that doesn't beat no shift by a clear margin is not taken: where
-/// something moved between the frames (a ghost), the mismatch left by the moved part can score
-/// a spurious shift slightly better, and it would misalign the whole frame (#15236).
+/// up to `2^levels` px. A shift that most of the frame doesn't confirm ([`explained_by`]) is not
+/// taken: where something moved between the frames (a ghost), the mismatch left by the moved part
+/// can score a spurious shift slightly better, and it would misalign the whole frame (#15236).
 pub fn mtb_offset(w: usize, h: usize, reference: &[f32], img: &[f32], levels: usize) -> (i32, i32) {
     let found = mtb_search(w, h, reference, img, levels);
     if found == (0, 0) || w < 16 || h < 16 {
@@ -123,7 +173,7 @@ pub fn mtb_offset(w: usize, h: usize, reference: &[f32], img: &[f32], levels: us
     }
     let (r, i) = (bitmaps(reference), bitmaps(img));
     let (r, i) = ((r.0.as_slice(), r.1.as_slice()), (i.0.as_slice(), i.1.as_slice()));
-    if mismatch(w, h, r, i, found) < (1.0 - MIN_EXPLAINED) * mismatch(w, h, r, i, (0, 0)) { found } else { (0, 0) }
+    if explained_by(w, h, r, i, found) { found } else { (0, 0) }
 }
 
 fn mtb_search(w: usize, h: usize, reference: &[f32], img: &[f32], levels: usize) -> (i32, i32) {
