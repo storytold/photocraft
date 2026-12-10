@@ -10,7 +10,7 @@ use crate::{PhotocraftApp, Services};
 const RED: [f32; 4] = [1.0, 0.0, 0.0, 1.0];
 
 /// Select the Eyedropper and target a fully revealed mask on a red pixel layer or an Invert adjustment above it.
-fn app_with_mask(adjustment: bool) -> PhotocraftApp {
+fn app_with_mask(adjustment: bool) -> Box<PhotocraftApp> {
     let mut app = PhotocraftApp::new(photocraft_engine::Session::new(), Services::default());
     app.run("file.new", json!({"width": 8, "height": 8, "background": "transparent"})).unwrap();
     app.session
@@ -180,4 +180,27 @@ fn invalid_mask_samples_leave_both_swatches_unchanged() {
         assert_eq!(super::pick(&mut app, at, options.size, options.source), None, "{at:?}");
     }
     assert_unchanged(&app);
+}
+
+#[test]
+fn inactive_shown_mask_obeys_sample_source() {
+    let mut app = app_with_mask(false);
+    paint_mask(&mut app, Rect::new(2, 2, 3, 3), 0.5);
+    let layer = app.session.active().unwrap().active_layer.unwrap();
+    app.run(photocraft_engine::mask_view_cmds::ID, json!({"layer": layer.0, "mode": "gray"})).unwrap();
+    for mode in ["current", "currentAndBelow"] {
+        set_source(&mut app, mode);
+        let (rgb, inks) = super::inactive_pick(&app, 0, [2.5, 2.5]).unwrap();
+        assert!((rgb[0] - 0.5).abs() < 0.01 && rgb[0] == rgb[1] && rgb[1] == rgb[2], "{mode}: {rgb:?}");
+        assert!(inks.is_none());
+    }
+    for mode in ["all", "allNoAdjustments", "currentAndBelowNoAdjustments"] {
+        set_source(&mut app, mode);
+        let sampled = app.run("document.sampleColor", json!({"x": 2.5, "y": 2.5, "sampleLayer": mode})).unwrap();
+        let [r, g, b, _]: [f32; 4] = serde_json::from_value(sampled).unwrap();
+        let expected = photocraft_color::convert::rgb_to_gray([r, g, b]);
+        let (rgb, inks) = super::inactive_pick(&app, 0, [2.5, 2.5]).unwrap();
+        assert!((rgb[0] - expected).abs() < 0.01 && rgb[0] == rgb[1] && rgb[1] == rgb[2], "{mode}: {rgb:?} expected {expected}");
+        assert!(inks.is_none());
+    }
 }
