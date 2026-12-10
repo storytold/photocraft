@@ -292,7 +292,13 @@ fn from_layers_geometry(bounds: photocraft_geom::Rect, p: &Value) -> Result<Fram
     // The source can span more than a valid frame. Size the safe unit outline first,
     // then validate the final clipping frame; the embedded content is never resized.
     let mut frame = geometry(&json!({"x":0,"y":0,"width":1,"height":1}))?;
-    frame.transform.m = [w, 0.0, 0.0, h, f64::from(bounds.x0) + (old_w - w) / 2.0, f64::from(bounds.y0) + (old_h - h) / 2.0];
+    // Keep integer sizes on pixel boundaries; a half-pixel origin would add a pixel
+    // to the reported bounds. Keep exact centering for fractional sizes.
+    let offset = |old: f64, new: f64| {
+        let centered = (old - new) / 2.0;
+        if new.fract() == 0.0 { centered.round() } else { centered }
+    };
+    frame.transform.m = [w, 0.0, 0.0, h, f64::from(bounds.x0) + offset(old_w, w), f64::from(bounds.y0) + offset(old_h, h)];
     if !frame.valid() {
         return Err(bad("invalid frame size or position"));
     }
