@@ -685,3 +685,19 @@ fn select_all_under_an_adjustment_that_keeps_the_default_stores_no_default_tiles
     assert_eq!(s.rgba(1500, 1500), [1.0, 1.0, 1.0, 1.0], "white stays white");
     assert_eq!(s.tiles().count(), 1, "only the stroke's tile is stored");
 }
+
+/// A dithered adjustment through a selection whose default is selected (Select › Inverse) leaves
+/// the default as it is everywhere, not in square pieces around the selection's holes.
+#[test]
+fn a_dithered_adjustment_through_a_selected_default_changes_no_piece_of_it() {
+    let fmt = PixelFormat::new(ColorMode::Rgb, SampleType::F32, true);
+    let mut s = Surface::with_default(fmt, &[1.0, 1.0, 1.0, 1.0]);
+    s.fill_rect(Rect::new(0, 0, 4, 4), &[1.0, 0.0, 0.0, 1.0]);
+    let mut sel = Surface::with_default(PixelFormat::GRAY8, &[1.0]);
+    sel.fill_rect(Rect::new(2000, 2000, 2010, 2010), &[0.0]);
+    let map = Adjustment::GradientMap { stops: vec![(0.0, [0.5; 3]), (1.0, [0.5; 3])], reverse: false, dither: true, source: None };
+    adjust_surface(&mut s, &map, Some(&sel), ColorMode::Rgb).unwrap();
+    assert_eq!(s.rgba(100, 100), [1.0, 1.0, 1.0, 1.0], "the default beside the stroke");
+    assert_eq!(s.rgba(1900, 1900), [1.0, 1.0, 1.0, 1.0], "the default beside the hole");
+    assert_ne!(s.rgba(1, 1), [1.0, 0.0, 0.0, 1.0], "the stroke is mapped");
+}

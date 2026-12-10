@@ -125,7 +125,8 @@ pub fn adjust_surface(s: &mut Surface, adj: &Adjustment, selection: Option<&Surf
     // The tiles the selection stores beyond the layer's content bounds, one by one: the rect
     // between distant islands holds nothing to adjust, so it is neither taken nor counted. Only
     // when the adjustment changes a selected default pixel (Select All under Levels that keep
-    // white white leaves them as they are).
+    // white white leaves them as they are). Through a selected default only for a new default:
+    // otherwise (a dither) the default keeps its values, and the selection's holes with it.
     let grid = r;
     let mut islands = Vec::new();
     let changes_default = || {
@@ -135,7 +136,7 @@ pub fn adjust_surface(s: &mut Surface, adj: &Adjustment, selection: Option<&Surf
     };
     if opaque
         && let Some(sel) = selection
-        && (dithered || changes_default())
+        && (new_default.is_some() || (unselected && (dithered || changes_default())))
         && let b = sel.content_bounds()
         && !b.is_empty()
     {
