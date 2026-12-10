@@ -75,16 +75,16 @@ fn apply_oracle(oracle: &mut HashMap<(i32, i32), OraclePixel>, dab: &DabInput) {
             }
             let old = p.cov;
             let new = if dab.ceil > old { old + v * (dab.ceil - old) } else { old };
-            if new > old {
-                if let Some(color) = &dab.color {
-                    let k = (new - old) / (1.0 - old);
-                    for (channel, out) in p.color.iter_mut().enumerate() {
-                        *out = color[channel] * k + *out * (1.0 - k);
-                    }
-                    p.has_color = true;
+            if let Some(color) = &dab.color {
+                let (under_a, w) = if dab.ceil > old { (old / dab.ceil, v) } else { (1.0, if old > 0.0 { v * dab.ceil.max(0.0) / old } else { 0.0 }) };
+                let k = if old > 0.0 { w / (w + under_a * (1.0 - w)) } else { 1.0 };
+                for (channel, out) in p.color.iter_mut().enumerate() {
+                    let under = if old > 0.0 { *out / old } else { 0.0 };
+                    *out = (under + (color[channel] - under) * k) * new;
                 }
-                p.cov = new;
+                p.has_color = true;
             }
+            p.cov = new;
         }
     }
 }
@@ -165,6 +165,54 @@ fn overlapping_accumulation_matches_dense_pixel_oracle_and_serial_path() {
     assert_eq!(repeated.depth(x, y), Some(0.8));
 }
 
+/// Issue #14289: with per-dab colour, a later dab paints over the stroke's earlier dabs also where
+/// coverage already reached the opacity ceiling, instead of leaving the first colour on top.
+#[test]
+fn later_dab_colour_lies_over_earlier_dabs_at_the_ceiling() {
+    let px = Rect::new(3, 3, 4, 4);
+    let colour = |map: &CoverageMap| {
+        let t = &map.tiles[&tile_key((0, 0))];
+        let i = pixel_index_for_tile(3, 3);
+        [t.col[i * 2] / t.cov[i], t.col[i * 2 + 1] / t.cov[i]]
+    };
+    for ceil in [1.0, 0.5] {
+        let mut map = CoverageMap::new(2);
+        map.accumulate(px, &[1.0], ceil, Some(&[1.0, 0.0]), None);
+        map.accumulate(px, &[1.0], ceil, Some(&[0.0, 1.0]), None);
+        assert_eq!(map.get(3, 3), ceil, "a full dab at the ceiling keeps the coverage");
+        let [old, new] = colour(&map);
+        assert!(new > 0.99 && old < 0.01, "a full later dab covers the earlier colour (ceiling {ceil}): {old}, {new}");
+
+        // A half-strength dab mixes in, so the earlier colour still shows through.
+        map.accumulate(px, &[0.5], ceil, Some(&[1.0, 0.0]), None);
+        let [old, new] = colour(&map);
+        assert!(old > 0.1 && new > 0.1, "a soft later dab mixes over the earlier colour (ceiling {ceil}): {old}, {new}");
+    }
+
+    // Below the ceiling, the same soft dabs mix the same colour at any opacity.
+    let soft_mix = |ceil: f32| {
+        let mut map = CoverageMap::new(2);
+        map.accumulate(px, &[0.5], ceil, Some(&[1.0, 0.0]), None);
+        map.accumulate(px, &[0.5], ceil, Some(&[0.0, 1.0]), None);
+        colour(&map)[1]
+    };
+    let (full, half) = (soft_mix(1.0), soft_mix(0.5));
+    assert!((full - half).abs() < 1e-5, "the mix below the ceiling does not depend on the opacity: {full} vs {half}");
+
+    // A dab faded below the coverage (Transfer) counts only by its opacity: none at 0 %.
+    let faded = |ceil: f32| {
+        let mut map = CoverageMap::new(2);
+        map.accumulate(px, &[1.0], 1.0, Some(&[1.0, 0.0]), None);
+        map.accumulate(px, &[1.0], ceil, Some(&[0.0, 1.0]), None);
+        assert_eq!(map.get(3, 3), 1.0, "a fainter dab keeps the coverage");
+        colour(&map)
+    };
+    let [old, new] = faded(0.0);
+    assert!(old > 0.99 && new < 0.01, "a 0 % dab leaves the colour: {old}, {new}");
+    let [old, new] = faded(0.3);
+    assert!(old > 0.1 && new > 0.1 && new < 0.99, "a faint dab mixes in only partly: {old}, {new}");
+}
+
 fn pixel_index_for_tile(x: i32, y: i32) -> usize {
     (y.rem_euclid(COV_TILE) * COV_TILE + x.rem_euclid(COV_TILE)) as usize
 }
@@ -187,4 +235,27 @@ fn sparse_large_footprint_only_allocates_and_dirties_nonzero_tiles() {
     let bounds = map.bounds();
     map.accumulate(Rect::new(0, 0, 0, 0), &[], 0.8, None, None);
     assert_eq!(map.bounds(), bounds);
+}
+
+/// `texture_at` at a scale other than 100 % is the bilinear value of the four wrapped texels around
+/// the sample: x and y are not swapped, and a different fraction on each axis is honoured.
+#[test]
+fn texture_at_scaled_is_the_bilinear_of_the_wrapped_texels() {
+    let (w, h) = (4usize, 3usize);
+    let data: Vec<f32> = (0..w * h).map(|i| (i * i) as f32 / 100.0).collect();
+    let mut brush = BrushSettings::default();
+    brush.texture.scale = 4.0;
+    let mut ctx = BrushContext::new(&brush);
+    ctx.texture = Some(Arc::new(PatternImage { width: w, height: h, data: data.clone() }));
+    let texel = |x: i64, y: i64| data[y.rem_euclid(h as i64) as usize * w + x.rem_euclid(w as i64) as usize];
+    for (x, y) in [(5, 2), (2, 5), (-3, 7), (0, 0), (-9, -4)] {
+        let (fx, fy) = ((x as f32 + 0.5) / 4.0 - 0.5, (y as f32 + 0.5) / 4.0 - 0.5);
+        let (x0, y0) = (fx.floor() as i64, fy.floor() as i64);
+        let (tx, ty) = (fx - fx.floor(), fy - fy.floor());
+        let top = texel(x0, y0) + (texel(x0 + 1, y0) - texel(x0, y0)) * tx;
+        let bottom = texel(x0, y0 + 1) + (texel(x0 + 1, y0 + 1) - texel(x0, y0 + 1)) * tx;
+        let want = top + (bottom - top) * ty;
+        let got = ctx.texture_at(x, y);
+        assert!((got - want).abs() < 1e-5, "({x}, {y}): {got} vs {want}");
+    }
 }
