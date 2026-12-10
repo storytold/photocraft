@@ -179,25 +179,39 @@ fn converter(app: &PhotocraftApp, target: &PickTarget) -> CmykConverter {
         PickTarget::Background => (1, app.session.tools.background),
         _ => return working(),
     };
-    let Some(state) = app.session.active().filter(|st| st.doc.mode == photocraft_doc::ColorMode::Cmyk) else {
-        return working();
-    };
-    let document = CmykConverter::new(app.session.color().document_profile(&state.doc)).unwrap_or_else(|_| CmykConverter::coated().clone());
+    let document = app
+        .session
+        .active()
+        .filter(|st| st.doc.mode == photocraft_doc::ColorMode::Cmyk)
+        .map(|state| CmykConverter::new(app.session.color().document_profile(&state.doc)).unwrap_or_else(|_| CmykConverter::coated().clone()));
 
-    // Colours entered through the working profile can still be held in the tool swatches.
+    // Inks held in the tool swatches open through the profile they were entered in (the picker that stored them
+    // recorded it), then the active document's, then the working one; the first that gives back the swatch's RGB.
     if let Some(inks) = app.session.tools.picked_role_cmyk(role) {
         let values = inks_model(inks);
         let rgb = Srgba::rgb(r, g, b);
         let matches = |converter: &CmykConverter| CmykModel::new(converter.clone()).to_srgb(&values.values).same_rgb8(rgb);
-        if !matches(&document) {
-            let working = working();
-            if matches(&working) {
-                return working;
-            }
+        let stored = app.tool_ink_converters.iter().rev().find(|(c, k, _)| *c == [r, g, b] && same_inks(*k, inks)).map(|(.., converter)| converter.clone());
+        if let Some(found) = stored.into_iter().chain(document.clone()).chain(std::iter::once_with(working)).find(|converter| matches(converter)) {
+            return found;
         }
     }
 
-    document
+    document.unwrap_or_else(working)
+}
+
+/// Remembers that the inks of tool colour `target` were entered through the converter its picker opened with.
+fn remember_ink_converter(app: &mut PhotocraftApp, target: &PickTarget, converter: CmykConverter) {
+    let color = match target {
+        PickTarget::Background => app.session.tools.background,
+        _ => app.session.tools.foreground,
+    };
+    let Some(inks) = app.session.tools.picked_role_cmyk(usize::from(matches!(target, PickTarget::Background))) else { return };
+    let rgb = [color[0], color[1], color[2]];
+    app.tool_ink_converters.retain(|(c, k, _)| *c != rgb || !same_inks(*k, inks));
+    app.tool_ink_converters.push((rgb, inks, converter));
+    let extra = app.tool_ink_converters.len().saturating_sub(photocraft_engine::ToolState::CMYK_PICKS);
+    app.tool_ink_converters.drain(..extra);
 }
 
 /// Opens `dialog` for `target` with the app's picker features, under `parent` when it has one. No screen eyedropper
@@ -470,7 +484,13 @@ fn set_tool_color(app: &mut PhotocraftApp, which: &str, picked: &PickedColor) ->
     if let Some(m) = picked.model.as_ref().filter(|m| m.model == "lab" && lab_document(app)) {
         params[format!("{which}Lab")] = json!(&m.values[..3]);
     }
+    let target = if which == "foreground" { PickTarget::Foreground } else { PickTarget::Background };
+    // Typed inks stay tied to the profile the picker converted them with, so another document's profile never reinterprets them.
+    let entered_through = inks_of(picked).map(|_| converter(app, &target));
     let r = app.run("tools.setColors", params)?;
+    if let Some(entered_through) = entered_through {
+        remember_ink_converter(app, &target, entered_through);
+    }
     if which == "foreground" {
         crate::apply_color::foreground_changed(app, None);
     }

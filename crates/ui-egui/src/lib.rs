@@ -514,6 +514,9 @@ pub struct PhotocraftApp {
     pub(crate) layer_style_child: Option<(craft::ui::dialog::DialogId, dialogs::layer_style::Child)>,
     /// What each open Color Picker edits (`color_picker_ui`).
     pub(crate) color_targets: HashMap<craft::ui::dialog::DialogId, color_picker_ui::PickTarget>,
+    /// The CMYK converter the tool colours' inks were entered through, newest last, with their RGB and inks: the
+    /// picker reopens them with the profile they were typed in, whichever document is active then.
+    pub(crate) tool_ink_converters: Vec<([f32; 3], [f32; 4], craft::cms::convert::CmykConverter)>,
     /// Colours a Color Picker answered with OK, waiting for their owner: (dialog, field, colour).
     pub(crate) color_answers: Vec<(craft::ui::dialog::DialogId, String, craft::theme::Srgba)>,
     /// The operating system's colour dialogs open in place of a Color Picker (`system_color_picker`).

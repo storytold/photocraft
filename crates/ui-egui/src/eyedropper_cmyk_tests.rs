@@ -143,3 +143,32 @@ fn foreground_picker_shows_and_keeps_inks_from_an_embedded_cmyk_profile() {
     h.run_steps(6);
     assert_eq!(shown(&h), [20, 40, 60, 30]);
 }
+
+#[test]
+fn typed_inks_reopen_in_another_document_whose_profile_differs() {
+    use photocraft_engine::color_cmds::ColorExt;
+
+    let mut app = chart(8);
+    app.run("edit.colorSettings", json!({"workingCmyk": "coated-cmyk"})).unwrap();
+    app.run("edit.assignProfile", json!({"profile": "coated-fogra39"})).unwrap();
+    let typed = [1.0, 0.6, 0.1, 0.35];
+    let tagged = craft::cms::convert::CmykConverter::new(app.session.color().document_profile(&app.session.active().unwrap().doc)).unwrap();
+    let color = craft::theme::Srgba::from_rgb_array(tagged.to_srgb(typed).map(|v| v.clamp(0.0, 1.0)));
+    let picker = color_picker_ui::open(&mut app, "foreground");
+    app.framework
+        .dialogs
+        .get_mut_by_id::<craft::color_ui::ui::ColorPickerDialog>(picker)
+        .unwrap()
+        .set_color(craft::color_ui::ui::PickedColor::cmyk(color, typed.map(|v| v * 100.)));
+    crate::dialogs::testing::confirm(&mut app, picker).unwrap();
+    assert!(color_picker_ui::same_inks(app.session.tools.picked_role_cmyk(0).unwrap(), typed));
+
+    for mode in ["cmyk", "rgb"] {
+        app.run("file.new", json!({"width": 8, "height": 8, "mode": mode, "depth": 8, "background": "white"})).unwrap();
+        let picker = color_picker_ui::open(&mut app, "foreground");
+        let picked = color_picker_ui::testing::current(&app, picker).unwrap();
+        let shown = color_picker_ui::inks_of(&picked).unwrap_or_else(|| panic!("{mode} document: the typed inks are not shown"));
+        assert!(color_picker_ui::same_inks(shown, typed), "{mode} document: {shown:?}");
+        crate::dialogs::testing::cancel(&mut app, picker).unwrap();
+    }
+}
