@@ -1,6 +1,6 @@
 //! #14419: Image › Adjustments › Color Lookup interpolates tetrahedrally and dithers unless the call says
-//! otherwise, as the reference application does. Explicit values still apply, and the adjustment layer keeps
-//! trilinear and no dither.
+//! otherwise, as the reference application does. Explicit values still apply. #18364: a new Color Lookup layer starts
+//! the same way, and an edit of a layer keeps the interpolation and dither it holds.
 
 use super::*;
 
@@ -133,17 +133,24 @@ fn by_default_a_fraction_is_dithered_over_its_two_levels() {
     assert_eq!((low, high), (0, n), "an explicit `dither: false` rounds every pixel");
 }
 
-#[test]
-fn the_adjustment_layer_keeps_trilinear_and_no_dither() {
-    let mut s = strips(&[[128, 128, 128]]);
-    let id = photocraft_doc::LayerId(s.execute(LAYER, json!({"data": rg2(), "fileName": "rg2.cube"})).unwrap()["layer"].as_u64().unwrap());
-    let d = s.active().unwrap();
-    match &d.doc.layer(id).unwrap().content {
-        LayerContent::Adjustment(Adjustment::ColorLookup { tetrahedral, dither, .. }) => {
-            assert!(!tetrahedral && !dither, "tetrahedral {tetrahedral}, dither {dither}");
-        }
+/// The interpolation and dither of the Color Lookup layer `id`.
+fn layer_look(s: &Session, id: photocraft_doc::LayerId) -> (bool, bool) {
+    match &s.active().unwrap().doc.layer(id).unwrap().content {
+        LayerContent::Adjustment(Adjustment::ColorLookup { tetrahedral, dither, .. }) => (*tetrahedral, *dither),
         other => panic!("{other:?}"),
     }
+}
+
+#[test]
+fn a_new_adjustment_layer_is_tetrahedral_and_dithered_and_an_edit_keeps_what_it_holds() {
+    let mut s = strips(&[[128, 128, 128]]);
+    let new = |s: &mut Session, p: Value| photocraft_doc::LayerId(s.execute(LAYER, p).unwrap()["layer"].as_u64().unwrap());
+    let id = new(&mut s, json!({}));
+    assert_eq!(layer_look(&s, id), (true, true), "a new layer starts tetrahedral with Dither on");
+    let id = new(&mut s, json!({"interpolation": "trilinear", "dither": false}));
+    assert_eq!(layer_look(&s, id), (false, false), "explicit values win");
+    s.execute("layer.setAdjustment", json!({"layer": id.0, "data": rg2(), "fileName": "rg2.cube"})).unwrap();
+    assert_eq!(layer_look(&s, id), (false, false), "an edit that names neither keeps the layer's values");
 }
 
 /// The params line is what agents read and what the dialog opens with, so Dither opens checked there.
@@ -153,7 +160,7 @@ fn each_commands_params_name_its_own_defaults() {
     let image = crate::registry::find(IMAGE).unwrap().params;
     assert!(image.contains(r#""interpolation":"trilinear|tetrahedral"="tetrahedral""#) && image.contains(r#""dither":bool=true"#), "{image}");
     let layer = crate::registry::find(LAYER).unwrap().params;
-    assert!(layer.contains(r#""interpolation":"trilinear|tetrahedral"="trilinear""#) && layer.contains(r#""dither":bool=false"#), "{layer}");
+    assert!(layer.contains(r#""interpolation":"trilinear|tetrahedral"="tetrahedral""#) && layer.contains(r#""dither":bool=true"#), "{layer}");
 }
 
 /// A Smart Filter's editor opens on `lookup_filter_params`, so params the filter would refuse must reach it as

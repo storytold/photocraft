@@ -13,11 +13,11 @@ use craft::ui::canvas::{CanvasTool, ToolAction, ToolContext, ToolHostResponse, T
 use craft::ui::primitives::{Draw, PaintShape, StrokeColor, StrokeWidth};
 use craft::ui::style::DataColor;
 
-use super::defaults::{default_style_params, mask_style_from_active_layer};
+use super::defaults::{default_style_params, mask_style_from_active_layer, type_style_from_active_layer};
 use super::editing::begin_edit;
 use super::layout::{hit_layer, offset_at};
 
-use super::{LayerId, PLACEHOLDER, PhotocraftApp, Point, TextEdit, active_doc_id, json, session_key, text_layer};
+use super::{LayerId, PARAGRAPH_PLACEHOLDER, PLACEHOLDER, PhotocraftApp, Point, TextEdit, active_doc_id, json, session_key, text_layer};
 use crate::canvas::document_display::CanvasHost;
 use crate::canvas::tools::{FamilyTool, ToolScope};
 
@@ -37,6 +37,8 @@ pub(crate) struct TypeState {
     /// Whether ⌥ was held at the press of the running gesture. Set with `press`, taken by its release: an Alt+drag
     /// opens the Paragraph Text Size dialog instead of making the box (#12044), the modifier read at the press.
     pub(super) press_alt: bool,
+    /// A Shift-only press can place new point text above the selection.
+    press_shift: bool,
     /// The press of this pass ended an open session (the editor commits on a background press): it starts no new
     /// text, as in Photoshop. Set by the canvas controls before the tool runs, taken by the press, cleared by `drain`.
     pub(super) began_with_session: bool,
@@ -63,6 +65,7 @@ pub(crate) fn drain(app: &mut PhotocraftApp, state: &mut TypeState, _response: &
     if !crate::canvas::tools::in_gesture(app) {
         state.press = None;
         state.press_alt = false;
+        state.press_shift = false;
     }
 }
 
@@ -233,7 +236,7 @@ impl TypeSnapshot {
     /// Read from the app as it stands at this moment: today's live reading, what the plain drag and
     /// the click create with.
     pub(crate) fn live(app: &PhotocraftApp) -> Self {
-        Self { tool: app.ui.tool, options: app.ui.tool_options.clone(), placeholder: app.session.prefs().type_.fill_new_type_layers_with_placeholder }
+        Self { tool: app.ui.tool, options: (*app.ui.tool_options).clone(), placeholder: app.session.prefs().type_.fill_new_type_layers_with_placeholder }
     }
 }
 
@@ -248,16 +251,25 @@ pub(crate) fn create_params(app: &PhotocraftApp, is_box: bool, s: &TypeSnapshot)
     // Horizontal Type Mask gets the Type tool's placeholder, as Photoshop's does (#12072); the
     // vertical mask's placeholder is not measured yet, so it keeps starting empty.
     let placeholder = s.tool != crate::state::Tool::VerticalTypeMask && s.placeholder;
-    let text = if placeholder { PLACEHOLDER } else { "" };
+    // A dragged box gets the whole Lorem ipsum paragraph (#12046); the Horizontal Type Mask's box follows the Type
+    // tool's, as #12072 measured.
+    let text = match (placeholder, is_box) {
+        (false, _) => "",
+        (true, true) => PARAGRAPH_PLACEHOLDER,
+        (true, false) => PLACEHOLDER,
+    };
     let mut p = default_style_params(app, &s.options);
     // #12077: the measured case - a click, not a paragraph box, with the Horizontal Type Mask over
     // a horizontal text layer - starts the mask in that layer's font, style and size, as the
     // options bar shows them for the layer. The vertical mask and a box drag are not measured in
-    // the issue, so they keep today's tool options.
-    if mask
-        && !is_box
-        && s.tool == crate::state::Tool::HorizontalTypeMask
-        && let Some(style) = mask_style_from_active_layer(app)
+    // the issue, so they keep today's tool options. #17913: a Type tool click does the same.
+    let style = match s.tool {
+        _ if is_box => None,
+        crate::state::Tool::HorizontalTypeMask if mask => mask_style_from_active_layer(app),
+        crate::state::Tool::Type => type_style_from_active_layer(app),
+        _ => None,
+    };
+    if let Some(style) = style
         && let (Some(params), Some(style)) = (p.as_object_mut(), style.as_object())
     {
         params.extend(style.clone());
@@ -279,7 +291,13 @@ pub(crate) fn create_layer(app: &mut PhotocraftApp, mut p: serde_json::Value, ta
     let n = p.get("text").and_then(serde_json::Value::as_str).unwrap_or("").chars().count();
     let key = session_key(app);
     p["coalesce"] = json!(key);
-    let v = app.run("type.create", p)?;
+    // #17921: `type.create` is refused in Indexed Color, Bitmap and Multichannel documents, but the
+    // tools still edit and show their text on this working layer there; the commit decides what it
+    // becomes. Only this call makes it past the refusal.
+    app.session.type_tool_working_layer = true;
+    let made = app.run("type.create", p);
+    app.session.type_tool_working_layer = false;
+    let v = made?;
     let Some(id) = v.get("layer").and_then(serde_json::Value::as_u64) else {
         return Err("type.create returned no layer".to_string());
     };
@@ -312,7 +330,7 @@ pub(crate) fn create_layer(app: &mut PhotocraftApp, mut p: serde_json::Value, ta
 /// A release that makes new text: from `start` to `end` in document units. A drag of at least 4 screen pixels both
 /// ways makes a paragraph box; anything less is a click, which makes point text, or text on or in the path under it.
 /// `alt_at_press` is ⌥ held at the press of the gesture.
-fn create_text(app: &mut PhotocraftApp, start: [f64; 2], end: [f64; 2], alt_at_press: bool) {
+fn create_text(app: &mut PhotocraftApp, start: [f64; 2], end: [f64; 2], alt_at_press: bool, shift_at_press: bool) {
     let (w, h) = ((end[0] - start[0]).abs(), (end[1] - start[1]).abs());
     let is_box = makes_box(app, start, end);
     // Photoshop (#12044): Alt+drag with the Type tool sizes the new paragraph box in the
@@ -349,6 +367,9 @@ fn create_text(app: &mut PhotocraftApp, start: [f64; 2], end: [f64; 2], alt_at_p
     } else {
         p["x"] = json!(start[0].round());
         p["y"] = json!(start[1].round());
+        if shift_at_press && snapshot.tool == crate::state::Tool::Type && target.is_none() {
+            p["aboveSelected"] = json!(true);
+        }
     }
     let _ = create_layer(app, p, target, &snapshot);
 }
@@ -365,13 +386,14 @@ impl CanvasTool for TypeTool<'_> {
         let action = self.scope.with_app(|app| press_at(app, &ctx, at.x, at.y, pointer.mods));
         self.state.press = (action == ToolAction::Claimed).then_some(at);
         self.state.press_alt = action == ToolAction::Claimed && pointer.mods.alt;
+        self.state.press_shift = action == ToolAction::Claimed && pointer.mods.shift && !pointer.mods.alt && !pointer.mods.cmd && !pointer.mods.ctrl;
         action
     }
 
     /// With an edit open and the type box hidden, another type layer is the tool's over the edit's move reach and
     /// caret: a press there commits the edit (`claimed_regions`). With ⌘ held the box shows, and its own reach rules.
     fn regions(&self) -> Vec<ToolRegion> {
-        let mods = craft::ui::runtime::pointer::frame(self.scope.ctx()).mods;
+        let mods = craft::ui::runtime::pointer::mods(self.scope.ctx());
         let regions = self.scope.with_app(|app| {
             let box_shown = app.ui.tool.is_type() && crate::type_transform::whole_box(app, mods);
             if crate::type_transform::active(app) || box_shown {
@@ -387,11 +409,12 @@ impl CanvasTool for TypeTool<'_> {
     fn release(&mut self, pointer: &ToolPointer, cx: &mut ToolContext<'_>) {
         let Some(start) = self.state.press.take() else { return };
         let alt = std::mem::take(&mut self.state.press_alt);
+        let shift = std::mem::take(&mut self.state.press_shift);
         let Some(space) = cx.space() else { return };
         let end = space.view.to_doc(pointer.pos);
         let ctx = self.scope.ctx().clone();
         self.scope.with_app(|app| {
-            create_text(app, [start.x, start.y], [end.x, end.y], alt);
+            create_text(app, [start.x, start.y], [end.x, end.y], alt, shift);
             // The new session's editor takes the keyboard from the pass it opens, as an edit of existing text does.
             if app.ui.text_edit.is_some() {
                 super::editing::focus_editor(&ctx);
@@ -402,6 +425,7 @@ impl CanvasTool for TypeTool<'_> {
     fn cancel(&mut self, _reason: CancelReason, _cx: &mut ToolContext<'_>) {
         self.state.press = None;
         self.state.press_alt = false;
+        self.state.press_shift = false;
         self.state.began_with_session = false;
     }
 
@@ -433,7 +457,7 @@ impl CanvasTool for TypeTool<'_> {
             Some(PathClick::OnPath { .. }) => Cursor::from(PaintedCursor::type_on(true)),
             // The Vertical Type tool's I-beam lies on its side inside a dotted box, over text too; the
             // Vertical Type Mask tool's has no box (#12063).
-            None if app.ui.tool == crate::state::Tool::VerticalType => Cursor::from(PaintedCursor::outline(super::vertical_cursor::rings())),
+            None if app.ui.tool == crate::state::Tool::VerticalType => Cursor::from(PaintedCursor::strokes(super::vertical_cursor::rings())),
             None if app.ui.tool.is_vertical_type() => Cursor::System(CursorIcon::VerticalText),
             None => Cursor::System(CursorIcon::Text),
         })
@@ -449,9 +473,21 @@ impl CanvasTool for TypeTool<'_> {
 mod mask_placeholder_tests;
 
 #[cfg(test)]
+#[path = "paragraph_placeholder_tests.rs"]
+mod paragraph_placeholder_tests;
+
+#[cfg(test)]
 #[path = "mask_click_text_layer_tests.rs"]
 mod mask_click_text_layer_tests;
 
 #[cfg(test)]
 #[path = "mask_active_layer_style_tests.rs"]
 mod mask_active_layer_style_tests;
+
+#[cfg(test)]
+#[path = "new_text_active_style_tests.rs"]
+mod new_text_active_style_tests;
+
+#[cfg(test)]
+#[path = "new_text_topmost_selected_tests.rs"]
+mod new_text_topmost_selected_tests;
