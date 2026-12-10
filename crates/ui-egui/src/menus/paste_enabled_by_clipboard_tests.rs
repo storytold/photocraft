@@ -179,3 +179,25 @@ fn the_edit_menu_paste_row_follows_the_os_clipboard_after_the_window_regains_foc
     crate::menus::forget_clipboard_kinds(&ctx);
     assert_eq!(model_row(&mut app), Some(true), "the menu model is rebuilt once the probe answers differently");
 }
+
+#[test]
+fn a_text_copy_inside_the_app_refreshes_the_probed_clipboard_kinds() {
+    use std::cell::Cell;
+    use std::rc::Rc;
+
+    // The first probe sees a bitmap; the app then copies text (Copy Color's Hex Code) without touching its own clipboard.
+    let has_text = Rc::new(Cell::new(false));
+    let probe = has_text.clone();
+    let services =
+        Services { clipboard_get_image: Some(Box::new(|| Ok(None))), clipboard_has_text: Some(Box::new(move || probe.get())), ..Services::default() };
+    let mut app = doc_app(services);
+    assert!(!paste_row(&app, "edit.paste") || app.ui.text_edit.is_none());
+    start_type_edit(&mut app);
+    assert!(!paste_row(&app, "edit.paste"), "no text on the clipboard: Paste is greyed while editing type");
+    has_text.set(true);
+    assert!(!paste_row(&app, "edit.paste"), "kept until something says the clipboard changed");
+    let ctx = app.ctx().clone();
+    ctx.copy_text("#ff0000".into());
+    crate::menus::forget_clipboard_kinds_after_copy(&ctx);
+    assert!(paste_row(&app, "edit.paste"), "the text the app copied can be pasted into the type edit");
+}

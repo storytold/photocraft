@@ -357,6 +357,7 @@ impl eframe::App for PhotocraftApp {
             self.ui.status_error = true;
         }
         self.ui_frame(ui, frame);
+        crate::menus::forget_clipboard_kinds_after_copy(ui.ctx());
     }
 }
 

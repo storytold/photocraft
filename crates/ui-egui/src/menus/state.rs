@@ -31,6 +31,14 @@ pub(crate) fn forget_clipboard_kinds(ctx: &egui::Context) {
     ctx.data_mut(|d| d.remove::<ClipboardKinds>(kinds_id()));
 }
 
+/// [`forget_clipboard_kinds`] when this pass copied text or an image to the OS clipboard (Copy Color's Hex Code, a
+/// copied system report, the runtime's own copies): the kinds probed before no longer describe it (#18253).
+pub(crate) fn forget_clipboard_kinds_after_copy(ctx: &egui::Context) {
+    if ctx.output(|o| o.commands.iter().any(|c| matches!(c, egui::OutputCommand::CopyText(_) | egui::OutputCommand::CopyImage(_)))) {
+        forget_clipboard_kinds(ctx);
+    }
+}
+
 /// Whether the OS clipboard holds (text, content the image getter pastes beside text). The probes read the OS
 /// clipboard, so the answer is kept until the window gains focus or the app's own copy changes: the menu model is
 /// built from it (`MenuFacts`), and the clipboard is never read on idle frames (#18253).
