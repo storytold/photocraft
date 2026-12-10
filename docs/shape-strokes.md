@@ -90,7 +90,7 @@ zero. The shape tools keep their own Fill and Stroke colours: `tools.setColors` 
 foreground and background, and there is no automation setter for the tools' colours yet.
 `ui.inspect` reports them as `toolOptions.shape_fill_color` and `toolOptions.shape_stroke_color`,
 along with `toolOptions.shape_stroke`, `toolOptions.stroke_width`, and the transient
-`strokeEditor`. Keyboard focus, standard number
+`strokeOptionsOpen`. Keyboard focus, standard number
 fields, colour pickers, and ComboBoxes remain native egui controls.
 
 ## Paint
