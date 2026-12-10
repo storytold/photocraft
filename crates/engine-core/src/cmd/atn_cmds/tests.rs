@@ -3885,6 +3885,8 @@ fn a_folder_copy_with_save_options_is_not_exported_without_them() {
     use super::steps_doc::save_to;
     assert!(save_to("file.saveACopy", &json!({"folder": "/out", "extension": "tiff", "tiffLayers": true})).is_none());
     assert!(save_to("file.saveACopy", &json!({"folder": "/out", "extension": "tiff"})).is_some(), "the option-free copy still round-trips");
+    // A recorded Save As into a folder carries its format options and still exports, as it did before (#17197).
+    assert!(save_to("file.saveAs", &json!({"folder": "/out", "extension": "png", "interlaced": true})).is_some());
 }
 
 #[test]

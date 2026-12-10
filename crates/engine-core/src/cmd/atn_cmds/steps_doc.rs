@@ -96,9 +96,10 @@ pub(super) fn save_to(id: &str, p: &Value) -> Option<Descriptor> {
         if id != "file.saveAs" && id != "file.saveACopy" {
             return None;
         }
-        // The descriptor holds the folder and the format only: a step with any other save option (a layered TIFF, a
-        // quality) would play back without it, so it is not exported rather than exported wrong.
-        if p.as_object().is_some_and(|o| o.keys().any(|k| k != "folder" && k != "extension")) {
+        // A Save a Copy's descriptor holds the folder and the format only: a copy with any other save option (a layered
+        // TIFF, a quality) would play back without it, so it is not exported rather than exported wrong. Save As keeps
+        // exporting as it did, with the options dropped like its path form (#17197).
+        if id == "file.saveACopy" && p.as_object().is_some_and(|o| o.keys().any(|k| k != "folder" && k != "extension")) {
             return None;
         }
         let (class, _) = SAVE_FORMATS.iter().find(|(_, exts)| exts.contains(&ext.as_str()))?;
