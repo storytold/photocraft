@@ -101,7 +101,8 @@ pub(super) fn pen_history_name<'a>(p: &Value, cmd: &str, default: &'a str) -> Re
             bad(
                 cmd,
                 "`historyName` must be \"Freeform Pen\", \"Line Tool\", \"Triangle Tool\", \"Ellipse Tool\" or a Pen step name: \
-                     \"New Work Path\", \"New Anchor Point\", \"Close Path\", \"New Path Component\", \"Pick-up Path\", \"Drag Anchor Point\"",
+                     \"New Work Path\", \"New Anchor Point\", \"Close Path\", \"New Path Component\", \"Pick-up Path\", \"Drag Anchor Point\", \
+                     \"Drag Direction Point\", \"Delete Anchor Point\", \"Add Anchor Point\"",
             )
         }),
     }
