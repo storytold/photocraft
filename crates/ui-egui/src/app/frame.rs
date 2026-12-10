@@ -279,11 +279,9 @@ impl PhotocraftApp {
         self.ui.view.screen_mode = mode;
         // The Properties Reset session starts anew once the panel was not shown (`properties_hidden`).
         // Home shows no dock, so no Properties panel either.
-        let properties_shown = !home && crate::panel_docking::is_front(self, "properties");
-        if !properties_shown {
+        if home || !crate::panel_docking::is_front(self, "properties") {
             self.properties_hidden = self.properties_hidden.saturating_add(2);
         }
-        crate::adjustment_bottom_row::release_unshown(self, ui.ctx(), properties_shown);
         if home || !crate::blend_preview::layers_shown(self) {
             crate::blend_preview::clear(self);
         }

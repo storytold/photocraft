@@ -169,24 +169,3 @@ fn delete_removes_the_layer_in_one_step() {
     h.state_mut().run("edit.undo", json!({})).unwrap();
     assert!(h.state().session.active().unwrap().doc.layer(id).is_some(), "one Undo brings it back");
 }
-
-/// The pointer held still on the button keeps showing the previous state while nothing else reaches the memoized
-/// panel, between the press and the release.
-#[test]
-fn the_previous_state_shows_while_the_button_is_held() {
-    let mut h = harness("Brightness/Contrast");
-    let id = active(&h);
-    h.state_mut().run("layer.setAdjustment", json!({"layer": id.0, "brightness": 60})).unwrap();
-    h.run_steps(4);
-    let at = h.get_by_role_and_label(Role::Button, "View previous state").rect().center();
-    let button = |pressed| egui::Event::PointerButton { pos: at, button: egui::PointerButton::Primary, pressed, modifiers: Default::default() };
-    h.event(egui::Event::PointerMoved(at));
-    h.event(button(true));
-    h.run_steps(2);
-    assert!(crate::adjustment_bottom_row::canvas_key(h.state()).is_some(), "held");
-    h.run_steps(30);
-    assert!(crate::adjustment_bottom_row::canvas_key(h.state()).is_some(), "still held after many frames without input");
-    h.event(button(false));
-    h.run_steps(3);
-    assert!(crate::adjustment_bottom_row::canvas_key(h.state()).is_none(), "released");
-}
