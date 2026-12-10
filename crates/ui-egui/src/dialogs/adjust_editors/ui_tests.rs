@@ -734,3 +734,64 @@ fn black_white_presets_distinguish_manual_edits_from_named_choices() {
     assert_black_white_preset(&h, "Default");
     assert_eq!(layer(&h).1, defaults);
 }
+
+/// #21931 review: a Levels layer replaced by a Curves adjustment while its Gamma handle is dragged (automation's
+/// `layer.replaceAdjustment` keeps the layer and the preview) shows the Curves editor with its controls, not the
+/// Levels value the drag proposed, which the Curves editor can't show.
+#[test]
+fn an_adjustment_replaced_during_a_levels_drag_shows_the_new_kinds_editor() {
+    let mut h = app_harness("levels", "rgb", 8);
+    let (id, _) = layer(&h);
+    let r = h.query_all_by_role(Role::Slider).find(|n| n.accesskit_node().label().as_deref() == Some("Input Levels, Gamma")).unwrap().rect();
+    h.hover_at(r.center());
+    h.run_steps(1);
+    h.drag_at(r.center());
+    h.run_steps(1);
+    h.hover_at(r.center() + vec2(10.0, 0.0));
+    h.run_steps(1);
+    assert!(h.state().live_adjust.is_some(), "the drag previews");
+    h.state_mut().run("layer.replaceAdjustment", json!({"layer": id.0, "kind": "curves"})).unwrap();
+    h.hover_at(r.center() + vec2(20.0, 0.0));
+    h.run_steps(2);
+    assert!(matches!(layer(&h).1, Adjustment::Curves { .. }), "the layer is a Curves adjustment now");
+    assert!(h.query_by_label("Draw to modify the curve").is_some(), "the Curves editor shows its controls");
+    h.drop_at(r.center() + vec2(20.0, 0.0));
+    h.run_steps(3);
+}
+
+/// #21931: the Levels Gamma handle in the Properties panel follows a drag. Its values are finer than the layer stores
+/// (0.89 is kept as 0.8899999856948853), so the preview read back from the layer differed from what the editor had set,
+/// and the editor ended the drag after its first step: the layer kept gamma 1. The black and white handles move in
+/// whole steps and were not affected; they are dragged too, as a check that the change keeps them working.
+#[test]
+fn levels_handles_in_properties_follow_a_drag() {
+    for (name, dx) in [("Input Levels, Gamma", 30.0), ("Input Levels, Input black", 30.0), ("Input Levels, Input white", -30.0)] {
+        let mut h = app_harness("levels", "rgb", 8);
+        let handle = |h: &Harness<'_, Box<PhotocraftApp>>| {
+            h.query_all_by_role(Role::Slider).find(|n| n.accesskit_node().label().as_deref() == Some(name)).map(|n| n.rect())
+        };
+        let r = handle(&h).unwrap_or_else(|| panic!("{name}: the handle"));
+        let steps = history_len(&h);
+        let (from, to) = (r.center(), r.center() + vec2(dx, 0.0));
+        h.hover_at(from);
+        h.run_steps(1);
+        h.drag_at(from);
+        h.run_steps(1);
+        for i in 1..=3 {
+            h.hover_at(from + (to - from) * (i as f32 / 3.0));
+            h.run_steps(1);
+            assert!(h.state().live_adjust.is_some(), "{name}: the drag is still previewing after step {i}");
+        }
+        h.drop_at(to);
+        h.run_steps(3);
+        let Adjustment::Levels { master, .. } = layer(&h).1 else { panic!("{name}: a Levels layer") };
+        let moved = match name {
+            "Input Levels, Gamma" => master.gamma < 0.85,
+            "Input Levels, Input black" => master.in_black > 0.1,
+            _ => master.in_white < 0.9,
+        };
+        assert!(moved, "{name}: the drag's whole distance reached the layer: {master:?}");
+        assert_eq!(history_len(&h), steps + 1, "{name}: one history step");
+        assert!(h.state().live_adjust.is_none(), "{name}: the preview ended with the gesture");
+    }
+}
