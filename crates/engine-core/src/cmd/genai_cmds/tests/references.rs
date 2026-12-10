@@ -95,14 +95,14 @@ fn fit_scales_the_longest_side_down_and_never_up() {
 
 #[test]
 fn a_reference_is_sent_as_a_png_of_its_pixels_only() {
-    // A PNG carrying text (as a camera or editor might write a location into it) and a JPEG:
-    // both come back as PNG with the same pixels and no metadata.
+    // A PNG carrying text (as a camera or editor might write a location into it), a JPEG and a
+    // WebP: each comes back as PNG with the same pixels and no metadata.
     let px: Vec<u8> = (0..6 * 4).flat_map(|_| [200, 40, 10]).collect();
     let mut meta = codecs::Metadata::default();
     meta.text.push(("Comment".into(), "51.5072 N, 0.1276 W".into()));
     let tagged = codecs::encode(&Image::from_u8(6, 4, ChannelLayout::Rgb, px).unwrap().with_meta(meta), Format::Png, &Default::default()).unwrap();
     assert!(!codecs::decode(&tagged).unwrap().meta.text.is_empty(), "the fixture carries text");
-    for bytes in [tagged, picture(6, 4, [200, 40, 10], Format::Jpeg)] {
+    for bytes in [tagged, picture(6, 4, [200, 40, 10], Format::Jpeg), picture(6, 4, [200, 40, 10], Format::WebP)] {
         let out = prepare(&bytes, 1, 2048).unwrap();
         assert_eq!(codecs::detect(&out), Some(Format::Png));
         let img = codecs::decode(&out).unwrap();
@@ -119,6 +119,16 @@ fn a_reference_is_sent_as_a_png_of_its_pixels_only() {
 fn a_large_reference_is_scaled_to_the_request_side() {
     let out = prepare(&picture(300, 120, [0, 0, 255], Format::Png), 1, 100).unwrap();
     assert_eq!(codecs::decode(&out).unwrap().dimensions(), (100, 40));
+}
+
+#[test]
+fn a_reference_wider_than_the_decoder_allows_fails_and_names_the_picture() {
+    // One pixel past the 8192-pixel side: the picture is a real PNG, so only the size refuses it.
+    let wide = picture(8193, 1, [9, 9, 9], Format::Png);
+    assert_eq!(codecs::detect(&wide), Some(Format::Png));
+    let e = prepare(&wide, 2, 2048).unwrap_err().to_string();
+    assert!(e.contains("reference picture 2"), "{e}");
+    prepare(&picture(8192, 1, [9, 9, 9], Format::Png), 2, 2048).unwrap();
 }
 
 #[test]
@@ -169,6 +179,23 @@ fn generate_more_sends_the_same_references_again() {
     assert_eq!(sent.len(), 2);
     assert_eq!(sent[1], sent[0], "the same request, references included");
     assert_eq!(sent[1].references.len(), 1);
+}
+
+#[test]
+fn retry_sends_the_same_references_again() {
+    let offline = AiFailure::new(AiErrorKind::Network, "Could not reach the service: offline");
+    let (mut s, failing) = selected(Fake { fail: Some(offline), ..fake([0, 0, 0]) });
+    let (a, b) = (picture(8, 8, [255, 0, 0], Format::Png), picture(5, 9, [0, 255, 0], Format::Jpeg));
+    assert!(s.execute(FILL, json!({"prompt": "a boat", "variations": 1, "references": [entry(&a), entry(&b)]})).is_err());
+    let first = failing.sent.lock().unwrap()[0].references.clone();
+    assert_eq!(first.len(), 2);
+    let id = s.generative_fills()[0].id;
+    // Retry plans again with the model chosen now, and takes no `references` of its own.
+    let f = install(&mut s, fake([0, 255, 0]));
+    s.execute(RETRY, json!({"fill": id})).unwrap();
+    let sent = f.sent.lock().unwrap();
+    assert_eq!(sent.len(), 1);
+    assert_eq!(sent[0].references, first, "the same pictures, in the same order");
 }
 
 #[test]

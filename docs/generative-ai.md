@@ -106,9 +106,10 @@ variation (three requests by default; a metered service bills each one):
   (square, 3:2 or 2:3, so a model that returns one of those isn't stretched) and kept inside the
   canvas, rendered from all visible layers in sRGB and scaled to at most 2048 px on the long side.
   The selected area itself is replaced by a dimmed soft blur of the colours around it: the model
-  never sees the replaced content, as Photoshop's fill doesn't, so it can't paint it back. Every
-  pixel the selection touches, even faintly along a feathered edge, is replaced whole, and only
-  unselected pixels feed the blur; the feather lives in the mask alone.
+  never sees the replaced content in this picture, as Photoshop's fill doesn't, so it can't paint
+  it back. (A reference picture is sent as given, so one that shows that content does show it to
+  the model.) Every pixel the selection touches, even faintly along a feathered edge, is replaced
+  whole, and only unselected pixels feed the blur; the feather lives in the mask alone.
 - **The selection's shape**: a PNG the size of that picture, transparent (and white) where the
   fill goes, opaque black where the picture is kept, partly transparent along a feathered edge.
   Transparent-means-edit is the convention mask-based image models read (OpenAI's image edits,

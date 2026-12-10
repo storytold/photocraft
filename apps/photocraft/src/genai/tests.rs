@@ -412,11 +412,13 @@ fn reference_pictures_are_sent_after_the_rest_and_disclosed_one_by_one() {
 fn a_model_that_takes_no_references_refuses_them_before_consent() {
     let scene = Scene::new(true, true);
     let ai = scene.ai(Some(Answer::Picture(png(4, 4, [255, 0, 0]))));
-    assert!(ai.plan(request_with_references(1)).is_err(), "planned with a reference the model can't take");
+    let Err(e) = ai.plan(request_with_references(1)) else { panic!("planned with a reference the model can't take") };
+    assert!(e.kind == AiErrorKind::Unsupported && e.message.contains("reference"), "the refusal says why: {e:?}");
     assert!(!scene.consent_path().exists());
     // Too many for the model is refused too, not cut short.
     let scene = Scene::with_model(true, true, inpaint_model_with_references(1));
     let ai = scene.ai(Some(Answer::Picture(png(4, 4, [255, 0, 0]))));
     assert!(ai.plan(request_with_references(1)).is_ok());
-    assert!(ai.plan(request_with_references(2)).is_err(), "planned with more references than the model takes");
+    let Err(e) = ai.plan(request_with_references(2)) else { panic!("planned with more references than the model takes") };
+    assert!(e.kind == AiErrorKind::Unsupported && e.message.contains("reference"), "the refusal says why: {e:?}");
 }
