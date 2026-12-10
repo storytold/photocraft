@@ -151,6 +151,9 @@ fn body(app: &mut PhotocraftApp, ui: &mut egui::Ui) -> bool {
         if selected > 1 && matches!(shown, Body::Document | Body::Layer) {
             crate::layer_props_ui::combine_shapes(app, ui);
         }
+        // Path components selected with Path Selection: their Transform comes first, whatever the body below is, as
+        // the saved and work paths they may belong to do not depend on the active layer (#13296).
+        let components = crate::layer_props_ui::components_transform(app, ui);
         let Some(layer) = layer else {
             if shown == Body::Document {
                 document_body(app, ui, selected);
@@ -162,7 +165,7 @@ fn body(app: &mut PhotocraftApp, ui: &mut egui::Ui) -> bool {
             Body::Mask => crate::mask_props_ui::properties(app, ui, layer),
             Body::VectorMask => crate::mask_props_ui::vector_properties(app, ui, layer),
             Body::Document => document_body(app, ui, selected),
-            Body::Layer => layer_body(app, ui, layer),
+            Body::Layer => layer_body(app, ui, layer, components),
         }
     });
     adjustment
@@ -176,8 +179,9 @@ fn document_body(app: &mut PhotocraftApp, ui: &mut egui::Ui, selected: usize) {
     crate::doc_props_ui::properties(app, ui);
 }
 
-/// The controls of the active layer by kind. A frame comes before the kind sections.
-fn layer_body(app: &mut PhotocraftApp, ui: &mut egui::Ui, layer: &Layer) {
+/// The controls of the active layer by kind. A frame comes before the kind sections. `components`: the Transform
+/// of selected path components is already shown, in place of the layer's.
+fn layer_body(app: &mut PhotocraftApp, ui: &mut egui::Ui, layer: &Layer, components: bool) {
     if let LayerContent::Adjustment(adj) = &layer.content {
         adjustment_controls(app, ui, layer.id, adj);
     } else if layer.artboard().is_some() {
@@ -186,7 +190,7 @@ fn layer_body(app: &mut PhotocraftApp, ui: &mut egui::Ui, layer: &Layer) {
         crate::frame_tool::properties(app, ui, layer);
     } else {
         // Transform, Align, the kind's sections and Quick Actions.
-        crate::layer_props_ui::properties(app, ui, layer);
+        crate::layer_props_ui::properties(app, ui, layer, components);
     }
 }
 
