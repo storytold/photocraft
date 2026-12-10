@@ -420,6 +420,7 @@ fn the_command_stand_in_rule_is_the_table() {
         Tool::MagicEraser,
         Tool::Gradient,
         Tool::PaintBucket,
+        Tool::OutlineFill,
         Tool::SpotHealing,
         Tool::Remove,
         Tool::Healing,

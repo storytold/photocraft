@@ -69,6 +69,8 @@ pub(crate) enum ToolCommand {
     Gradient,
     #[command(label = "Paint Bucket Tool", icon = "paint_bucket", kind = "tool", group = "G", default = "G", alias = "tools.select.paintBucket")]
     PaintBucket,
+    #[command(label = "Outline Fill Tool", icon = "outline-fill", kind = "tool", group = "G", default = "G", alias = "tools.select.outlineFill")]
+    OutlineFill,
     #[command(label = "Horizontal Type Tool", icon = "type", kind = "tool", group = "T", default = "T", alias = "tools.select.type")]
     Type,
     #[command(label = "Vertical Type Tool", icon = "type-vertical", kind = "tool", group = "T", default = "T", alias = "tools.select.verticalType")]
@@ -206,6 +208,7 @@ pub(crate) fn command_of(tool: Tool) -> ToolCommand {
         Tool::MagicEraser => ToolCommand::MagicEraser,
         Tool::Gradient => ToolCommand::Gradient,
         Tool::PaintBucket => ToolCommand::PaintBucket,
+        Tool::OutlineFill => ToolCommand::OutlineFill,
         Tool::Type => ToolCommand::Type,
         Tool::VerticalType => ToolCommand::VerticalType,
         Tool::HorizontalTypeMask => ToolCommand::HorizontalTypeMask,
@@ -284,6 +287,7 @@ pub(crate) fn tool_of(command: ToolCommand) -> Tool {
         ToolCommand::MagicEraser => Tool::MagicEraser,
         ToolCommand::Gradient => Tool::Gradient,
         ToolCommand::PaintBucket => Tool::PaintBucket,
+        ToolCommand::OutlineFill => Tool::OutlineFill,
         ToolCommand::Type => Tool::Type,
         ToolCommand::VerticalType => Tool::VerticalType,
         ToolCommand::HorizontalTypeMask => Tool::HorizontalTypeMask,

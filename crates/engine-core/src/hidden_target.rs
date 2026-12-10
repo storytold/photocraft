@@ -50,6 +50,7 @@ const GATED: &[&str] = &[
     "paint.mixerBrush",
     "paint.colorReplacement",
     "paint.bucket",
+    "paint.outlineFill",
     "paint.gradient",
     "paint.magicEraser",
     "paint.backgroundEraser",
@@ -109,6 +110,10 @@ fn hidden_alpha(st: &DocState, index: usize) -> bool {
 /// the Eraser targets, or a Color Replacement target it can't recolour ([`color_replacement_target`]).
 pub fn refusal(s: &Session, id: &str, params: &Value) -> Option<&'static str> {
     if !GATED.contains(&id) {
+        return None;
+    }
+    // An Outline Fill on a new layer paints that layer, above the target, not the hidden target itself.
+    if id == "paint.outlineFill" && params.get("newLayer").and_then(Value::as_bool) == Some(true) {
         return None;
     }
     let params = crate::channel_cmds::inject_target(s, id, params.clone());
