@@ -49,24 +49,23 @@ pub(crate) struct EyedropperState {
 
 /// How Escape undoes a Shift drag on a colour sampler: `index` is the sampler the press grabbed
 /// (`original` is where it was) or added (`original` is `None`), `at` is where the drag last left
-/// it and `moved` whether it has moved at all. `others` are the document's other samplers as the
-/// press left them: once they differ (a command deleted, added or moved one meanwhile) `index` may
-/// name another sampler, so the drag lets go of the gesture and Escape touches nothing.
-#[derive(Debug, Clone)]
+/// it and `moved` whether it has moved at all. `revision` is the document's revision as the gesture
+/// itself last left it: every sampler command bumps it, so once it differs another command ran
+/// (deleted, added or moved a sampler) and `index` may name another one. Positions alone cannot
+/// tell, as samplers may share a pixel. The drag then lets go and Escape touches nothing.
+#[derive(Debug, Clone, Copy)]
 struct SamplerUndo {
     index: usize,
     original: Option<[f64; 2]>,
     at: [f64; 2],
     moved: bool,
-    others: Vec<[f64; 2]>,
+    revision: u64,
 }
 
 impl SamplerUndo {
-    /// Whether the document's samplers other than the grabbed one are as the press left them.
-    fn holds(&self, samplers: &[[f64; 2]]) -> bool {
-        samplers.len() == self.others.len() + 1
-            && self.index < samplers.len()
-            && samplers.iter().enumerate().filter(|(i, _)| *i != self.index).map(|(_, q)| q).eq(self.others.iter())
+    /// Whether nothing but this gesture has changed the document since it last did.
+    fn holds(&self, doc: &photocraft_engine::DocState) -> bool {
+        doc.revision == self.revision && self.index < doc.color_samplers.len()
     }
 }
 
@@ -178,7 +177,7 @@ impl<'a> PcEyedropper<'a> {
         let p = space.view.to_doc(pointer.pos);
         // A command that changed the list since the press leaves `index` naming another sampler (or
         // none): the gesture lets go instead of dragging that one.
-        let intact = self.state.undo.as_ref().is_none_or(|undo| self.scope.with_app(|app| app.session.active().is_some_and(|d| undo.holds(&d.color_samplers))));
+        let intact = self.state.undo.is_none_or(|undo| self.scope.with_app(|app| app.session.active().is_some_and(|d| undo.holds(d))));
         if !intact {
             self.state.grabbed = None;
             self.state.undo = None;
@@ -186,11 +185,12 @@ impl<'a> PcEyedropper<'a> {
         }
         let at = self.scope.with_app(|app| {
             let _ = app.run("view.colorSamplers.move", json!({"index": index, "x": p.x, "y": p.y}));
-            app.session.active().and_then(|d| d.color_samplers.get(index).copied())
+            app.session.active().and_then(|d| Some((d.color_samplers.get(index).copied()?, d.revision)))
         });
-        if let (Some(undo), Some(at)) = (self.state.undo.as_mut(), at) {
+        if let (Some(undo), Some((at, revision))) = (self.state.undo.as_mut(), at) {
             undo.at = at;
             undo.moved = true;
+            undo.revision = revision;
         }
     }
 
@@ -268,10 +268,8 @@ impl CanvasTool for PcEyedropper<'_> {
             let before = self.scope.with_app(|app| app.session.active().map(|d| d.color_samplers.clone()).unwrap_or_default());
             self.state.grabbed = self.shift_press(pointer, cx);
             self.state.undo = self.state.grabbed.and_then(|index| {
-                let now = self.scope.with_app(|app| app.session.active().map(|d| d.color_samplers.clone()))?;
-                let at = now.get(index).copied()?;
-                let others = now.iter().enumerate().filter(|(i, _)| *i != index).map(|(_, q)| *q).collect();
-                Some(SamplerUndo { index, original: before.get(index).copied(), at, moved: false, others })
+                let (at, revision) = self.scope.with_app(|app| app.session.active().and_then(|d| Some((d.color_samplers.get(index).copied()?, d.revision))))?;
+                Some(SamplerUndo { index, original: before.get(index).copied(), at, moved: false, revision })
             });
             self.state.sampler_added = true;
             return ToolAction::Claimed;
@@ -304,7 +302,7 @@ impl CanvasTool for PcEyedropper<'_> {
         // A drag that moved the sampler ends on the release pixel, also when the last move and the
         // release came in one frame (the host calls `drag` once for a gesture that has dragged). A
         // click that never moved it leaves it where it was.
-        if let (Some(index), Some(undo)) = (self.state.grabbed, self.state.undo.as_ref())
+        if let (Some(index), Some(undo)) = (self.state.grabbed, self.state.undo)
             && undo.moved
         {
             self.move_grabbed(index, pointer, cx);
@@ -320,9 +318,9 @@ impl CanvasTool for PcEyedropper<'_> {
         self.state.grabbed = None;
         // Escape leaves the document as it was before the press; any other cancel (a tool or
         // document change) leaves the sampler where the drag put it.
-        if let (CancelReason::Escape, Some(undo)) = (reason, self.state.undo.as_ref()) {
+        if let (CancelReason::Escape, Some(undo)) = (reason, self.state.undo) {
             self.scope.with_app(|app| {
-                let still_there = app.session.active().is_some_and(|d| undo.holds(&d.color_samplers) && d.color_samplers[undo.index] == undo.at);
+                let still_there = app.session.active().is_some_and(|d| undo.holds(d) && d.color_samplers[undo.index] == undo.at);
                 if !still_there {
                     return;
                 }

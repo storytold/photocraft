@@ -321,3 +321,23 @@ fn a_drag_after_the_list_changed_moves_no_other_sampler() {
     crate::canvas::testing::key(&mut app, egui::Key::Escape, Modifiers::NONE);
     assert_eq!(samplers(&app), before);
 }
+
+/// CodeRabbit on #17994 (third round): deleting the grabbed sampler and adding one on the pixel the
+/// list would otherwise show again must still count as a change, since samplers may share a pixel.
+#[test]
+fn escape_after_a_delete_and_an_add_that_restore_the_positions_touches_nothing() {
+    let mut app = app();
+    for x in [50.3, 100.3, 150.3] {
+        click(&mut app, x, 50.3, SHIFT);
+    }
+    crate::canvas::tool_event(&mut app, ToolEvent::Down { x: 100.5, y: 50.5, pressure: 1.0 }, SHIFT);
+    // The drag leaves the grabbed sampler on the third one: [A, C, C].
+    crate::canvas::tool_event(&mut app, ToolEvent::Move { x: 150.2, y: 50.2, pressure: 1.0 }, SHIFT);
+    // Delete it and add a sampler where it sits: the positions read [A, C, C] again.
+    app.run("view.colorSamplers.delete", json!({"index": 1})).unwrap();
+    app.run("view.colorSamplers.add", json!({"x": 150.2, "y": 50.2})).unwrap();
+    let before = samplers(&app);
+    assert_eq!(before, vec![[50.5, 50.5], [150.5, 50.5], [150.5, 50.5]]);
+    crate::canvas::testing::key(&mut app, egui::Key::Escape, Modifiers::NONE);
+    assert_eq!(samplers(&app), before, "another command changed the list, so Escape replays nothing");
+}
