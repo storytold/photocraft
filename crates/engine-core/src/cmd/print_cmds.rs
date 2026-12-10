@@ -850,10 +850,14 @@ fn print_image(doc: &Document, p: &Value, cmd: &str) -> Result<(PrintImage, Valu
         let layers = tiles.saturating_mul(tile_px).saturating_mul(20).saturating_mul(conversions);
         // A Multichannel document's mode change builds one canvas-sized RGB surface from its
         // channels, whatever layers it has (the other modes convert layer by layer): charged by
-        // its whole tiles at the document's depth, once per conversion as the layers are (a
-        // profile conversion after it converts that surface, beside the one kept as history).
+        // its whole tiles at the document's depth. A profile conversion after it converts that
+        // surface beside the one kept as history, at the profile's width: charged as CMYK (five
+        // channels), the widest it can be.
         let canvas = if doc.mode == ColorMode::Multichannel {
-            photocraft_raster::tile_storage_bytes(doc.bounds(), &Document::pixel_format_for(ColorMode::Rgb, doc.depth)).saturating_mul(conversions)
+            let rgb = photocraft_raster::tile_storage_bytes(doc.bounds(), &Document::pixel_format_for(ColorMode::Rgb, doc.depth));
+            let profiled =
+                if managed { photocraft_raster::tile_storage_bytes(doc.bounds(), &Document::pixel_format_for(ColorMode::Cmyk, doc.depth)) } else { 0 };
+            rgb.saturating_add(profiled)
         } else {
             0
         };
