@@ -30,8 +30,8 @@ fn layered(w: u32, h: u32, depth: SampleType, alpha: f32) -> Document {
     d
 }
 
-fn composite_q(doc: &Document, scale: f32) -> Vec<f32> {
-    photocraft_compose::flatten(doc).px.iter().flat_map(|p| [p[0], p[1], p[2], p[3]]).map(|v| (v.clamp(0.0, 1.0) * scale).round()).collect()
+fn quantized_composite(pixels: &[[f32; 4]], scale: f32) -> impl Iterator<Item = f32> + '_ {
+    pixels.iter().flatten().map(move |v| (v.clamp(0.0, 1.0) * scale).round())
 }
 
 #[test]
@@ -43,13 +43,10 @@ fn layered_png_export_spans_bands() {
             let r = export(&d, "x.png", &ExportOptions::default()).unwrap();
             let img = photocraft_codecs::decode(&r.bytes).unwrap();
             assert_eq!(img.layout().has_alpha(), alpha < 1.0, "{depth:?} alpha {alpha}");
-            let got: Vec<f32> = img
-                .to_rgba_f32(&photocraft_codecs::Limits::default())
-                .expect("the fixture fits the default decoded-image limits")
-                .iter()
-                .map(|v| (v * scale).round())
-                .collect();
-            assert!(got == composite_q(&d, scale), "{depth:?} alpha {alpha}: pixels differ");
+            let got = img.to_rgba_f32(&photocraft_codecs::Limits::default()).expect("the fixture fits the default decoded-image limits");
+            let composite = photocraft_compose::flatten(&d);
+            // Compare every sample in order without allocating two more full-image buffers.
+            assert!(got.iter().map(|v| (v * scale).round()).eq(quantized_composite(&composite.px, scale)), "{depth:?} alpha {alpha}: pixels differ");
         }
     }
 }
@@ -81,7 +78,8 @@ fn single_layer_native_export_strips_opaque_alpha() {
         .iter()
         .map(|v| (v * 65535.0).round())
         .collect();
-    assert_eq!(got, composite_q(&d, 65535.0), "active vector mask: pixels differ");
+    let composite = photocraft_compose::flatten(&d);
+    assert_eq!(got, quantized_composite(&composite.px, 65535.0).collect::<Vec<_>>(), "active vector mask: pixels differ");
 }
 
 #[test]
