@@ -4,7 +4,8 @@
 //! The source rectangle is subdivided into a fine grid whose vertices are mapped forward; each
 //! cell's two triangles are rasterized in destination space with the source position
 //! interpolated barycentrically, then the source is sampled there (premultiplied, nearest /
-//! bilinear / Photoshop's Keys bicubic, like Free Transform). Cells are a few pixels across in
+//! bilinear / Keys bicubic; Edit › Transform › Warp and smart objects pick theirs with
+//! [`warp_interp`]). Cells are a few pixels across in
 //! both the source and the destination (a thin layer stretched far gets as many cells as its
 //! warped size needs), so the piecewise-affine inverse is within a small fraction of a pixel of
 //! the true one; affine
@@ -15,7 +16,7 @@
 //! the layers composite; for other mesh maps (lens corrections, distortions) the later
 //! (lower-right) cell wins. Work is split per destination tile (parallel on native).
 
-use photocraft_color::PixelFormat;
+use photocraft_color::{ColorMode, PixelFormat, SampleType};
 use photocraft_geom::{Rect, TileCoord};
 use photocraft_raster::{Interrupt, Surface, Tile};
 use std::sync::Arc;
@@ -38,6 +39,17 @@ pub enum Fold<'a> {
     Stack(&'a (dyn Fn(f64, f64) -> (f64, f64) + Sync)),
 }
 
+/// How the warped picture's outline meets the transparency around it.
+#[derive(Clone, Copy, PartialEq, Eq, Debug)]
+pub enum Outline {
+    /// Pixels the outline crosses blend with the transparency (partial alpha).
+    Antialiased,
+    /// Each pixel whose centre the warp covers takes the picture's value, the others stay
+    /// transparent: sampling reads the edge pixels in place of what lies past them. Inside the
+    /// picture the result is the same as [`Outline::Antialiased`]'s.
+    Hard,
+}
+
 impl Fold<'_> {
     /// [`Fold::Stack`] about the identity: a warp of a layer where it is.
     pub const IN_PLACE: Fold<'static> = Fold::Stack(&|x: f64, y: f64| (x, y));
@@ -46,11 +58,28 @@ impl Fold<'_> {
 /// Most subsamples per axis when a warp shrinks the source; also the longest source step per
 /// destination pixel the filter follows (bounds the footprint each tile reads).
 const MAX_SS: f64 = 8.0;
+/// Bounding-box pixels scanned per destination pixel of a tile, across all its triangles.
+const MAX_SCAN_PER_PIXEL: usize = 256;
+
+/// The kernel Edit › Transform › Warp samples with for an interpolation choice on a surface of
+/// format `fmt`. The reference application's Warp knows two: Nearest Neighbor, and one smooth
+/// kernel that does not ring next to an edge, which Bilinear and every Bicubic give alike (Free
+/// Transform without warp honours each choice and keeps its own kernels). That was measured on RGB
+/// at 8 and 16 bits; other modes and 32 bits keep the choice as it is.
+pub fn warp_interp(choice: Interp, fmt: PixelFormat) -> Interp {
+    let measured = fmt.mode == ColorMode::Rgb && matches!(fmt.sample, SampleType::U8 | SampleType::U16);
+    match choice {
+        Interp::Nearest => Interp::Nearest,
+        _ if measured => Interp::Bilinear,
+        other => other,
+    }
+}
 
 /// Places a smart object's source image (`src`, its pixels in `src_rect`) in the document:
 /// through `warp` (source space) and then the affine `t` (source → document) in one resampling
 /// pass, an exact shift for whole-pixel translations (so conversions and re-renders are
-/// lossless), bicubic otherwise. Shared by the engine's re-render and PSD export's filter cache.
+/// lossless), bicubic otherwise. A warp ignores the interpolation choice and always samples with
+/// the smooth kernel of [`warp_interp`], as the reference application's smart-object warps do. Shared by the engine's re-render and PSD export's filter cache.
 pub fn place_source(
     src: &Surface,
     src_rect: Rect,
@@ -65,7 +94,7 @@ pub fn place_source(
         };
         // A fold's layers are ordered by how far the warp moved them, not the placement.
         let rest = |x: f64, y: f64| (a * x + c * y + e, b * x + d * y + f);
-        return Ok(mesh(src, src_rect, &map, Fold::Stack(&rest), Interp::Bicubic, &Interrupt::NONE));
+        return Ok(mesh(src, src_rect, &map, Fold::Stack(&rest), warp_interp(Interp::Bicubic, src.format()), &Interrupt::NONE));
     }
     let near = |x: f64, y: f64| (x - y).abs() < 1e-9;
     if near(a, 1.0) && near(b, 0.0) && near(c, 0.0) && near(d, 1.0) && near(e, e.round()) && near(f, f.round()) {
@@ -88,7 +117,7 @@ pub fn place_source_projective(
             h.apply(u, v)
         };
         let rest = |x: f64, y: f64| h.apply(x, y);
-        return Ok(mesh(src, src_rect, &map, Fold::Stack(&rest), Interp::Bicubic, &Interrupt::NONE));
+        return Ok(mesh(src, src_rect, &map, Fold::Stack(&rest), warp_interp(Interp::Bicubic, src.format()), &Interrupt::NONE));
     }
     crate::transform::warp_surface(src, src_rect, h, Interp::Bicubic)
 }
@@ -110,7 +139,20 @@ pub fn warp_mesh_surface_with(
     interp: Interp,
     ctl: &Interrupt,
 ) -> Option<Surface> {
-    let out = mesh(src, src_rect, f, fold, interp, ctl);
+    warp_mesh_surface_outline(src, src_rect, f, fold, interp, Outline::Antialiased, ctl)
+}
+
+/// [`warp_mesh_surface_with`] with the outline drawn as `outline` says.
+pub fn warp_mesh_surface_outline(
+    src: &Surface,
+    src_rect: Rect,
+    f: &(dyn Fn(f64, f64) -> (f64, f64) + Sync),
+    fold: Fold,
+    interp: Interp,
+    outline: Outline,
+    ctl: &Interrupt,
+) -> Option<Surface> {
+    let out = mesh_outline(src, src_rect, f, fold, interp, outline, ctl);
     (!ctl.cancelled()).then_some(out)
 }
 
@@ -156,6 +198,19 @@ pub fn cell_order(pos: &[[f64; 2]], rest: &[[f64; 2]], row: usize) -> Vec<usize>
 
 /// Folds stack as `fold` says.
 fn mesh(src: &Surface, src_rect: Rect, f: &(dyn Fn(f64, f64) -> (f64, f64) + Sync), fold: Fold, interp: Interp, ctl: &Interrupt) -> Surface {
+    mesh_outline(src, src_rect, f, fold, interp, Outline::Antialiased, ctl)
+}
+
+/// [`mesh`] with the outline drawn as `outline` says.
+fn mesh_outline(
+    src: &Surface,
+    src_rect: Rect,
+    f: &(dyn Fn(f64, f64) -> (f64, f64) + Sync),
+    fold: Fold,
+    interp: Interp,
+    outline: Outline,
+    ctl: &Interrupt,
+) -> Surface {
     if src_rect.is_empty() {
         let fmt = src.format();
         return Surface::new(PixelFormat::new(fmt.mode, fmt.sample, true));
@@ -209,7 +264,7 @@ fn mesh(src: &Surface, src_rect: Rect, f: &(dyn Fn(f64, f64) -> (f64, f64) + Syn
         rank
     };
     let stack: Option<&(dyn Fn() -> Vec<u32> + Sync)> = matches!(fold, Fold::Stack(_)).then_some(&rank);
-    triangles(src, src_rect, &verts, &tris, interp, ctl, stack)
+    triangles(src, src_rect, &verts, &tris, (interp, outline), ctl, stack)
 }
 
 /// Probe lines per axis [`mapped_lengths`] follows through the map.
@@ -254,7 +309,7 @@ fn mapped_lengths(src_rect: Rect, f: &(dyn Fn(f64, f64) -> (f64, f64) + Sync)) -
 /// interpolation of its source positions. Later triangles in `tris` draw over earlier ones (the
 /// order is the depth order). Output has `src`'s format with alpha added.
 pub fn warp_triangles(src: &Surface, src_rect: Rect, verts: &[([f64; 2], [f64; 2])], tris: &[[usize; 3]], interp: Interp) -> Surface {
-    triangles(src, src_rect, verts, tris, interp, &Interrupt::NONE, None)
+    triangles(src, src_rect, verts, tris, (interp, Outline::Antialiased), &Interrupt::NONE, None)
 }
 
 /// [`warp_triangles`], reporting progress per destination tile to `ctl`. A cancelled `ctl` skips
@@ -403,7 +458,7 @@ fn triangles(
     src_rect: Rect,
     verts: &[([f64; 2], [f64; 2])],
     tris: &[[usize; 3]],
-    interp: Interp,
+    (interp, outline): (Interp, Outline),
     ctl: &Interrupt,
     stack: Option<&(dyn Fn() -> Vec<u32> + Sync)>,
 ) -> Surface {
@@ -462,6 +517,11 @@ fn triangles(
         let by0 = ps.iter().map(|p| p[1]).fold(f64::MAX, f64::min).floor() as i32;
         let bx1 = ps.iter().map(|p| p[0]).fold(f64::MIN, f64::max).ceil() as i32;
         let by1 = ps.iter().map(|p| p[1]).fold(f64::MIN, f64::max).ceil() as i32;
+        // Degenerate triangles draw nothing (`work` skips them the same way): do not bin them.
+        let det = (ps[1][0] - ps[0][0]) * (ps[2][1] - ps[0][1]) - (ps[2][0] - ps[0][0]) * (ps[1][1] - ps[0][1]);
+        if det.is_nan() || det.abs() < 1e-12 {
+            continue;
+        }
         let (cx0, cy0) = ((bx0.max(dst.x0) - tx0).div_euclid(ts), (by0.max(dst.y0) - ty0).div_euclid(ts));
         let (cx1, cy1) = ((bx1.min(dst.x1 - 1) - tx0).div_euclid(ts), (by1.min(dst.y1 - 1) - ty0).div_euclid(ts));
         for cy in cy0.max(0)..=cy1 {
@@ -515,6 +575,9 @@ fn triangles(
         let mut under_at: Vec<u32> = Vec::new();
         let mut jac: Vec<([f64; 4], usize, usize)> = Vec::with_capacity(order.len());
         'pass: loop {
+            // Folded warps pile thousands of triangles over the same pixels: the bounding boxes
+            // scanned per tile are capped (a sound warp scans a small multiple of the tile's area).
+            let mut scan_left = w * h * MAX_SCAN_PER_PIXEL + (1 << 16);
             for (k, tri) in order.iter().enumerate() {
                 let [(p0, s0), (p1, s1), (p2, s2)] = tri.map(|v| verts[v]);
                 let det = (p1[0] - p0[0]) * (p2[1] - p0[1]) - (p2[0] - p0[0]) * (p1[1] - p0[1]);
@@ -538,6 +601,12 @@ fn triangles(
                 let bx1 = (p0[0].max(p1[0]).max(p2[0]) + 0.5).ceil().min(f64::from(t.x1)) as i32;
                 let by1 = (p0[1].max(p1[1]).max(p2[1]) + 0.5).ceil().min(f64::from(t.y1)) as i32;
                 let eps = -1e-9;
+                let scan = (bx1 - bx0).max(0) as usize * (by1 - by0).max(0) as usize;
+                // A triangle that no longer fits is skipped, not the end of the tile: later (smaller) ones still draw.
+                if scan > scan_left {
+                    continue;
+                }
+                scan_left -= scan;
                 for y in by0..by1 {
                     let py = f64::from(y) + 0.5;
                     for x in bx0..bx1 {
@@ -668,6 +737,12 @@ fn triangles(
         let top_win = |q: [f64; 2]| top_regions.of(q).and_then(|r| top.get(r)).and_then(Option::as_ref);
         let below_win = |q: [f64; 2]| below_regions.of(q).and_then(|r| below.get(r)).and_then(Option::as_ref);
         let at = |win: &Win, x: i32, y: i32, c: usize| -> f64 {
+            // A hard outline reads the picture's edge pixels past its edge, so a pixel the warp
+            // covers takes no transparency in (the windows lie inside `src_rect`).
+            let (x, y) = match outline {
+                Outline::Hard => (x.clamp(src_rect.x0, src_rect.x1 - 1), y.clamp(src_rect.y0, src_rect.y1 - 1)),
+                Outline::Antialiased => (x, y),
+            };
             let foot = win.foot;
             if x < foot.x0 || y < foot.y0 || x >= foot.x1 || y >= foot.y1 {
                 0.0
@@ -858,6 +933,19 @@ pub fn warp_mesh_gray(s: &Surface, f: &(dyn Fn(f64, f64) -> (f64, f64) + Sync), 
 /// [`warp_mesh_gray`] with folds stacked as `fold` says: a layer's mask and its selection follow
 /// the layer's pixels, the part on top of a fold included.
 pub fn warp_mesh_gray_with(s: &Surface, f: &(dyn Fn(f64, f64) -> (f64, f64) + Sync), fold: Fold, interp: Interp) -> Surface {
+    gray_mesh(s, f, fold, interp, &Interrupt::NONE)
+}
+
+/// [`warp_mesh_gray_with`], reporting progress per destination tile to `ctl`; `None` once it is
+/// cancelled.
+pub fn warp_mesh_gray_ctl(s: &Surface, f: &(dyn Fn(f64, f64) -> (f64, f64) + Sync), fold: Fold, interp: Interp, ctl: &Interrupt) -> Option<Surface> {
+    let out = gray_mesh(s, f, fold, interp, ctl);
+    (!ctl.cancelled()).then_some(out)
+}
+
+/// The mask warp behind [`warp_mesh_gray_with`] and [`warp_mesh_gray_ctl`]; stops after the mesh,
+/// unflattened, once `ctl` is cancelled.
+fn gray_mesh(s: &Surface, f: &(dyn Fn(f64, f64) -> (f64, f64) + Sync), fold: Fold, interp: Interp, ctl: &Interrupt) -> Surface {
     let default = s.default_pixel().first().copied().unwrap_or(0.0);
     let fmt = s.format();
     let src = s.content_bounds();
@@ -869,7 +957,10 @@ pub fn warp_mesh_gray_with(s: &Surface, f: &(dyn Fn(f64, f64) -> (f64, f64) + Sy
     let mut tmp = Surface::new(with_alpha);
     let v = s.read_region(src);
     tmp.write_region(src, &v.iter().flat_map(|g| [*g, 1.0]).collect::<Vec<f32>>());
-    let w = mesh(&tmp, src, f, fold, interp, &Interrupt::NONE);
+    let w = mesh(&tmp, src, f, fold, interp, ctl);
+    if ctl.cancelled() {
+        return out;
+    }
     // Clear the old region and write the warped one separately, as `warp_gray` does: one dense
     // `src ∪ warped` buffer grows with the square of how far a mesh moves the content (#995).
     // `Surface` is tile-sparse, so a distant region costs only its own tiles.
@@ -885,8 +976,24 @@ pub fn warp_mesh_gray_with(s: &Surface, f: &(dyn Fn(f64, f64) -> (f64, f64) + Sy
 }
 
 #[cfg(test)]
+#[path = "warp_smooth_kernel_tests.rs"]
+mod smooth_kernel_tests;
+
+#[cfg(test)]
 mod tests {
     use super::*;
+
+    /// A cancelled `ctl` stops a mask warp: no result, rather than a full warp to throw away.
+    #[test]
+    fn a_cancelled_gray_mesh_warp_returns_nothing() {
+        let mut m = Surface::with_default(PixelFormat::new(ColorMode::Grayscale, SampleType::F32, false), &[0.0]);
+        m.write_region(Rect::new(0, 0, 8, 8), &[1.0; 64]);
+        let shift = |x: f64, y: f64| (x + 3.0, y);
+        let (yes, no, progress) = (|| true, || false, |_: f32| {});
+        assert!(warp_mesh_gray_ctl(&m, &shift, Fold::Rows, Interp::Bilinear, &Interrupt::new(&yes, &progress)).is_none());
+        let done = warp_mesh_gray_ctl(&m, &shift, Fold::Rows, Interp::Bilinear, &Interrupt::new(&no, &progress)).expect("not cancelled");
+        assert_eq!(done.read_region(done.content_bounds()), warp_mesh_gray(&m, &shift, Interp::Bilinear).read_region(done.content_bounds()));
+    }
 
     /// Edit › Transform › Warp folding the picture over itself (#8927): the layers stack as the
     /// preview draws them, the part dragged furthest on top, and composite, so a transparent part on top
@@ -1239,25 +1346,36 @@ mod tests {
     /// another folded tile (it would wait on itself, and every tile after it for ever): a warp
     /// that folds some of its tiles, with a mesh big enough to be worth sorting on several
     /// threads, finishes every time.
+    ///
+    /// A stall is one warp that never ends, so the time limit is per warp: it does not depend on
+    /// how many warps run or how loaded the machine is.
     #[cfg(not(target_arch = "wasm32"))]
     #[test]
     fn a_fold_never_stalls_the_thread_pool() {
+        const WARPS: usize = 12;
         let mut src = Surface::new(PixelFormat::RGBA8);
         src.fill_rect(Rect::new(0, 0, 64, 64), &[1.0, 0.0, 0.0, 1.0]);
         let r = Rect::new(0, 0, 2048, 2048);
         // The left quarter folded over the next: a quarter of the tiles hold two layers.
         let fold = |x: f64, y: f64| (if x < 512.0 { 1024.0 - x } else { x }, y);
         let (tx, rx) = std::sync::mpsc::channel();
+        let pools = [8, 16];
         // Pools of its own, so a stall can't take the other tests' pool with it.
         std::thread::spawn(move || {
-            for threads in [8, 16] {
+            for threads in pools {
                 let Ok(pool) = rayon::ThreadPoolBuilder::new().num_threads(threads).build() else { return };
-                for _ in 0..12 {
+                for _ in 0..WARPS {
                     pool.install(|| warp_mesh_surface_with(&src, r, &fold, Fold::IN_PLACE, Interp::Nearest, &Interrupt::NONE));
+                    let _ = tx.send(());
                 }
             }
-            let _ = tx.send(());
         });
-        assert!(rx.recv_timeout(std::time::Duration::from_secs(120)).is_ok(), "the warp never finished");
+        for n in 0..pools.len() * WARPS {
+            match rx.recv_timeout(std::time::Duration::from_secs(120)) {
+                Ok(()) => {}
+                Err(std::sync::mpsc::RecvTimeoutError::Timeout) => panic!("warp {n} stalled"),
+                Err(std::sync::mpsc::RecvTimeoutError::Disconnected) => panic!("the warp thread ended before warp {n}"),
+            }
+        }
     }
 }
