@@ -118,7 +118,7 @@ fn png_interlaced_sets_the_interlace_flag() {
     assert_eq!(plain[28], 0);
     let (r, laced) = export("png24", json!({"pngInterlaced": true}));
     assert_eq!(laced[28], 1, "Adam7");
-    assert_eq!(r["warnings"], json!([]));
+    assert!(!r["warnings"].to_string().contains("interlac"), "interlaced as asked: {r}");
     // PNG-8 has no interlacing writer: the file is written without and the run says so.
     let (r, png8) = export("png8", json!({"pngInterlaced": true}));
     assert_eq!(png8[28], 0);
@@ -225,4 +225,49 @@ fn bad_option_values_are_errors_that_write_nothing() {
         assert!(r.is_err(), "{key}: {value} is refused");
         assert_eq!(std::fs::read_dir(&dir.0).unwrap().count(), 0, "{key}: {value} writes nothing");
     }
+}
+
+/// What a run warns, for `format` with `options`, over `s`.
+fn warnings_of(mut s: Session, format: &str, options: Value) -> Vec<String> {
+    let dir = out_dir();
+    let mut p = json!({"dir": dir.0.to_string_lossy(), "format": format});
+    for (k, v) in options.as_object().unwrap() {
+        p[k] = v.clone();
+    }
+    let r = s.execute("file.export.layerCompsToFiles", p).unwrap();
+    r["warnings"].as_array().unwrap().iter().map(|w| w.as_str().unwrap().to_owned()).collect()
+}
+
+/// A PDF with JPEG encoding and PNG-8 hold no profile, and the JPEG page no spot plates: a request for them is
+/// reported, not dropped silently. Without the request nothing is said.
+#[test]
+fn types_that_drop_the_profile_or_spot_plates_say_so() {
+    let has = |w: &[String], text: &str| w.iter().any(|w| w.contains(text));
+    for (format, options) in [("pdf", json!({"encoding": "jpeg"})), ("png8", json!({}))] {
+        let mut on = options.clone();
+        on["iccProfile"] = json!(true);
+        assert!(has(&warnings_of(session(), format, on), "without an ICC profile"), "{format}: a requested profile is reported");
+        let mut off = options.clone();
+        off["iccProfile"] = json!(false);
+        assert_eq!(warnings_of(session(), format, off), Vec::<String>::new(), "{format}: none asked, none said");
+        assert_eq!(warnings_of(session(), format, options), Vec::<String>::new(), "{format}: unset says nothing");
+    }
+    let spotted = || {
+        let mut s = session();
+        s.execute("channel.newSpot", json!({"name": "Varnish", "color": "#ffffff"})).unwrap();
+        s
+    };
+    assert!(has(&warnings_of(spotted(), "pdf", json!({"encoding": "jpeg"})), "spot channels not written"));
+    assert_eq!(warnings_of(session(), "pdf", json!({"encoding": "jpeg"})), Vec::<String>::new(), "no spot channel, nothing said");
+}
+
+/// PNG-24 passes on its encoder's warnings: a PNG too big to hold whole is written without interlacing, and says so.
+#[test]
+fn png24_reports_the_encoders_warnings() {
+    let mut s = crate::session();
+    // 32-bit RGBA past 256 MiB of pixels: the PNG is written a band of rows at a time.
+    s.execute("file.new", json!({"width": 4200, "height": 4000, "depth": 32, "background": "transparent"})).unwrap();
+    s.execute("layerComp.new", json!({"name": "Big"})).unwrap();
+    let w = warnings_of(s, "png24", json!({"pngInterlaced": true}));
+    assert!(w.iter().any(|w| w.contains("without interlacing")), "{w:?}");
 }

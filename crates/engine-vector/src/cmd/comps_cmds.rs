@@ -539,24 +539,32 @@ fn comps_to_files(s: &mut Session, p: &Value) -> Result<Value> {
         let warned = match png_kind {
             // PDF with JPEG encoding: one JPEG page, flattened over white. ZIP encoding, or none given, is the PDF writer's
             // lossless page, as before.
+            // That page holds no profile and no spot plates: a request for either is said, not dropped silently.
             PngKind::Plain if ext == "pdf" && pdf_jpeg == Some(true) => {
                 artboard_cmds::write_jpeg_pdf(&one, &path, save.quality.unwrap_or(PDF_JPEG_QUALITY), cmd)?;
-                Vec::new()
+                let mut warned = Vec::new();
+                if save.embed_icc == Some(true) {
+                    warned.push("written without an ICC profile: a PDF with JPEG encoding embeds none".to_owned());
+                }
+                if one.channels.iter().any(|ch| ch.spot.is_some()) {
+                    warned.push("spot channels not written: a PDF with JPEG encoding holds no spot plates".to_owned());
+                }
+                warned
             }
             PngKind::Plain => save_doc(&one, &path, save)?,
-            // The PNG-8 writer does not interlace; say so, as Artboards to Files does.
+            // The PNG-8 writer neither interlaces nor embeds a profile; say so, as Artboards to Files does for interlacing.
             PngKind::Indexed => {
                 artboard_cmds::write_png8(&one, &path, cmd)?;
+                let mut warned = Vec::new();
                 if save.png_interlaced == Some(true) {
-                    vec!["written without interlacing: the PNG-8 exporter does not interlace".to_owned()]
-                } else {
-                    Vec::new()
+                    warned.push("written without interlacing: the PNG-8 exporter does not interlace".to_owned());
                 }
+                if save.embed_icc == Some(true) {
+                    warned.push("written without an ICC profile: the PNG-8 exporter embeds none".to_owned());
+                }
+                warned
             }
-            PngKind::Truecolour => {
-                artboard_cmds::write_png24(&one, &path, save)?;
-                Vec::new()
-            }
+            PngKind::Truecolour => artboard_cmds::write_png24(&one, &path, save)?,
         };
         warnings.extend(warned.into_iter().map(|w| format!("{name}: {w}")));
         files.push(path);
@@ -698,7 +706,7 @@ pub fn specs() -> Vec<CommandSpec> {
             "file.export.layerCompsToFiles",
             "Layer Comps to Files…",
             &["File", "Export"],
-            r##"{"dir":folder (must be given and exist, or the run fails and writes nothing; no folder is created),"format":"bmp|jpg|pdf|psd|tga|tiff|png8|png24"="png" (the dialog's File Type list: PDF one file per comp, png8 an indexed PNG that keeps transparency, png24 a truecolour PNG; targa, jpeg, png-8 and png-24 are accepted too, as are other extensions the encoder writes; an unknown type is an error and writes nothing; the dialog starts at psd, scripts at png),"prefix":str=document name,"index":bool=true (the running number after the prefix; off, \"<prefix>_<comp name>…\" names, and two comps with one resulting name are an error that writes nothing),"selectedOnly":bool=false (without comps, only the last applied comp; the dialog sends the comp selected in the Layer Comps panel as comps),"comps":[id]? (these comps, whatever selectedOnly says),"quality":0..12? (JPEG, PDF with JPEG encoding (default 8) and TIFF with JPEG compression; a number outside 0..12 is clamped and anything else is ignored),"iccProfile":bool? (Include ICC Profile; true embeds the document's profile, or the working profile of an untagged RGB or Gray document, in every type that holds one, PSD included; false embeds none; unset, flat files embed one and a PSD only when tagged, as before),"bmpBits":24|32? (BMP depth: 24 composites transparent areas over white, 32 keeps alpha; 16 is not supported and is an error; unset, 32 with transparency, else 24),"tgaBits":24|32? (Targa depth, as bmpBits),"tiffCompression":"none|lzw|zip"? ("jpeg" is not supported yet and is an error; unset, none),"transparency":bool=true (PNG-8, PNG-24 and PNG: false composites over white, no alpha),"pngInterlaced":bool=false (PNG-24 and PNG: Adam7 interlacing; PNG-8 is written without it, with a warning),"maximizeCompatibility":bool? (PSD: write the merged image; unset, the File Handling preference),"encoding":"jpeg|zip"? (PDF: jpeg writes one JPEG page flattened over white at the document's resolution; zip, or unset, the lossless page as before),"tiffLayers":bool=true (TIFF: keep the layers and layer comps, with the first page the comp's flattened image; false writes a flat TIFF)} → {files, warnings} (warnings: what a file could not hold, each "<file name>: <warning>") (one "<prefix>_<index>_<comp name>[_<comment>].<ext>" per comp, the index 4 digits from 0000 in panel order and the comment only when not blank: spaces in the name and comment become "-" in PNG and stay in other formats, characters a file name can't hold become "_", and TIFF and JPEG are written as .tif and .jpg; a name past 255 bytes is cut from the end of the comment first, then of the comp name, then of the prefix, keeping the index and extension)"##,
+            r##"{"dir":folder (must be given and exist, or the run fails and writes nothing; no folder is created),"format":"bmp|jpg|pdf|psd|tga|tiff|png8|png24"="png" (the dialog's File Type list: PDF one file per comp, png8 an indexed PNG that keeps transparency, png24 a truecolour PNG; targa, jpeg, png-8 and png-24 are accepted too, as are other extensions the encoder writes; an unknown type is an error and writes nothing; the dialog starts at psd, scripts at png),"prefix":str=document name,"index":bool=true (the running number after the prefix; off, \"<prefix>_<comp name>…\" names, and two comps with one resulting name are an error that writes nothing),"selectedOnly":bool=false (without comps, only the last applied comp; the dialog sends the comp selected in the Layer Comps panel as comps),"comps":[id]? (these comps, whatever selectedOnly says),"quality":0..12? (JPEG, PDF with JPEG encoding (default 8) and TIFF with JPEG compression; a number outside 0..12 is clamped and anything else is ignored),"iccProfile":bool? (Include ICC Profile; true embeds the document's profile, or the working profile of an untagged RGB or Gray document, in every type that holds one, PSD included (PNG-8 and a PDF with JPEG encoding hold none and warn); false embeds none; unset, flat files embed one and a PSD only when tagged, as before),"bmpBits":24|32? (BMP depth: 24 composites transparent areas over white, 32 keeps alpha; 16 is not supported and is an error; unset, 32 with transparency, else 24),"tgaBits":24|32? (Targa depth, as bmpBits),"tiffCompression":"none|lzw|zip"? ("jpeg" is not supported yet and is an error; unset, none),"transparency":bool=true (PNG-8, PNG-24 and PNG: false composites over white, no alpha),"pngInterlaced":bool=false (PNG-24 and PNG: Adam7 interlacing, except for a PNG too big to hold whole, which is written without it with a warning; PNG-8 is written without it, with a warning),"maximizeCompatibility":bool? (PSD: write the merged image; unset, the File Handling preference),"encoding":"jpeg|zip"? (PDF: jpeg writes one JPEG page flattened over white at the document's resolution, without spot plates (a warning when the document has spot channels); zip, or unset, the lossless page as before),"tiffLayers":bool=true (TIFF: keep the layers and layer comps, with the first page the comp's flattened image; false writes a flat TIFF)} → {files, warnings} (warnings: what a file could not hold, each "<file name>: <warning>") (one "<prefix>_<index>_<comp name>[_<comment>].<ext>" per comp, the index 4 digits from 0000 in panel order and the comment only when not blank: spaces in the name and comment become "-" in PNG and stay in other formats, characters a file name can't hold become "_", and TIFF and JPEG are written as .tif and .jpg; a name past 255 bytes is cut from the end of the comment first, then of the comp name, then of the prefix, keeping the index and extension)"##,
             export_comps,
             comps_to_files
         ),
