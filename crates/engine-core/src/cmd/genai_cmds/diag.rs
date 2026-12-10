@@ -213,19 +213,19 @@ fn capture_files(doc: &Document, c: &Capture, prefix: &str) -> Result<(Files, Va
     Ok((files, summary))
 }
 
-/// `text` with any address in it cut to scheme, host and path: a person may name a connection
-/// after an address that carries a user name and password (`https://user:key@host`) or a key in
-/// its query (`?key=...`), and the summary is meant to be shared.
+/// `text` with any address in it cut to scheme and host: a person may name a connection after an
+/// address that carries a user name and password (`https://user:key@host`), a key in its query
+/// (`?key=...`) or a token in its path (`/token/...`), and the summary is meant to be shared. The
+/// host is enough to say where the picture went.
 fn without_credentials(text: &str) -> String {
     let words: Vec<String> = text
         .split(' ')
         .map(|word| {
             let Some(at) = word.find("://") else { return word.to_owned() };
             let (scheme, rest) = word.split_at(at + 3);
-            let rest = rest.split(['?', '#']).next().unwrap_or("");
-            let (authority, path) = rest.split_at(rest.find('/').unwrap_or(rest.len()));
+            let authority = rest.split(['/', '?', '#']).next().unwrap_or("");
             let host = authority.rsplit('@').next().unwrap_or(authority);
-            format!("{scheme}{host}{path}")
+            format!("{scheme}{host}")
         })
         .collect();
     words.join(" ")
@@ -282,11 +282,13 @@ mod credential_tests {
     use super::without_credentials;
 
     #[test]
-    fn addresses_lose_their_user_names_passwords_and_queries() {
+    fn addresses_keep_only_their_scheme_and_host() {
         assert_eq!(without_credentials("OpenAI"), "OpenAI");
         assert_eq!(without_credentials("https://api.example.com"), "https://api.example.com");
-        assert_eq!(without_credentials("Mine https://me:sk-secret@host.example:8443/v1?x=1"), "Mine https://host.example:8443/v1");
-        assert_eq!(without_credentials("http://host/path?key=abc#frag"), "http://host/path");
+        assert_eq!(without_credentials("Mine https://me:sk-secret@host.example:8443/v1?x=1"), "Mine https://host.example:8443");
+        assert_eq!(without_credentials("http://host/path?key=abc#frag"), "http://host");
+        assert_eq!(without_credentials("https://host.example/token/EXAMPLE_SECRET"), "https://host.example");
+        assert_eq!(without_credentials("https://host.example?key=abc"), "https://host.example");
         assert_eq!(without_credentials("ws://a@b@host"), "ws://host");
         assert_eq!(without_credentials("://"), "://");
     }
