@@ -312,3 +312,14 @@ fn every_canvas_preview_changes_the_canvas_version() {
          the old picture: {missing:?}. Add each preview's state to the canvas version (a `canvas_key` in its module)"
     );
 }
+
+/// The Navigator's thumbnail composites the canvas's display document, so a preview the canvas shows moves the
+/// Navigator's version too.
+#[test]
+fn a_canvas_preview_moves_the_navigator_version() {
+    let mut h = harness();
+    let before = super::region_versions::panel(h.state(), "navigator");
+    let layer = active_layer(h.state());
+    crate::blend_preview::hover(h.state_mut(), &[layer], Some(BlendMode::Multiply));
+    assert_ne!(super::region_versions::panel(h.state(), "navigator"), before, "the thumbnail shows the previewed blend mode");
+}

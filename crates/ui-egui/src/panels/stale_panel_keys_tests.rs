@@ -1,8 +1,8 @@
 //! Panels and controls that replay a memoized view must follow state no command changes: the toolbar chips' channel
 //! target, the options bar's panel toggles, the Layers panel's font scan and its rollover on the canvas.
 
-use egui_kittest::Harness;
 use egui::accesskit::Role;
+use egui_kittest::Harness;
 use egui_kittest::kittest::{NodeT, Queryable};
 use serde_json::json;
 
