@@ -154,7 +154,16 @@ pub fn stroke_coverage(stroke: &Stroke) -> (Rect, Vec<f32>) {
 /// real extent rather than an estimate from the input points. Only then is the `width × height`
 /// buffer allocated, which is what callers need bounded.
 pub fn stroke_coverage_within(stroke: &Stroke, max_pixels: u64) -> Option<(Rect, Vec<f32>)> {
-    let mut r = crate::StrokeRenderer::new(&stroke.brush, None, 1.0);
+    coverage_with_renderer(stroke, max_pixels, crate::StrokeRenderer::new(&stroke.brush, None, 1.0))
+}
+
+/// History Brush's coverage with the same extent admission as [`stroke_coverage_within`].
+/// Live strokes use [`crate::StrokeRenderer::for_history_brush`] for the identical dab policy.
+pub fn history_brush_coverage_within(stroke: &Stroke, max_pixels: u64) -> Option<(Rect, Vec<f32>)> {
+    coverage_with_renderer(stroke, max_pixels, crate::StrokeRenderer::for_history_brush(&stroke.brush))
+}
+
+fn coverage_with_renderer(stroke: &Stroke, max_pixels: u64, mut r: crate::StrokeRenderer) -> Option<(Rect, Vec<f32>)> {
     r.push(&stroke.points);
     r.finish();
     let b = r.bounds();
@@ -163,6 +172,10 @@ pub fn stroke_coverage_within(stroke: &Stroke, max_pixels: u64) -> Option<(Rect,
     }
     Some(r.dense_coverage())
 }
+
+#[cfg(test)]
+#[path = "history_brush_light_pressure_tests.rs"]
+mod history_brush_light_pressure_tests;
 
 /// Index of the alpha channel, if the format has one.
 #[inline]
@@ -204,6 +217,15 @@ pub fn over_native(fmt: &PixelFormat, dst: &mut [f32], src: &[f32], k: f32, lock
     }
 }
 
+/// Parameters for compositing a coverage map onto a target surface.
+pub struct CoverageMix<'a> {
+    pub rect: Rect,
+    pub cov: &'a [f32],
+    pub opacity: f32,
+    pub selection: Option<&'a Surface>,
+    pub lock_transparency: bool,
+}
+
 /// Composite a paint image through a coverage map onto `target`.
 ///
 /// `paint` must cover `rect`; `cov` has one value per pixel of `rect`. The per-pixel weight is
@@ -219,7 +241,7 @@ pub fn apply_coverage(
     paint: &Region,
     blend: BlendMode,
 ) -> Rect {
-    composite_coverage(target, rect, cov, opacity, selection, lock_transparency, paint, blend, false)
+    composite_coverage(target, &CoverageMix { rect, cov, opacity, selection, lock_transparency }, paint, blend, false, false)
 }
 
 /// [`apply_coverage`] for the History Brush (#14701): in Normal mode the paint image *replaces*
@@ -237,21 +259,18 @@ pub fn restore_coverage(
     paint: &Region,
     blend: BlendMode,
 ) -> Rect {
-    composite_coverage(target, rect, cov, opacity, selection, lock_transparency, paint, blend, true)
+    composite_coverage(target, &CoverageMix { rect, cov, opacity, selection, lock_transparency }, paint, blend, true, false)
 }
 
-#[allow(clippy::too_many_arguments)]
-fn composite_coverage(
-    target: &mut Surface,
-    rect: Rect,
-    cov: &[f32],
-    opacity: f32,
-    selection: Option<&Surface>,
-    lock_transparency: bool,
-    paint: &Region,
-    blend: BlendMode,
-    replace: bool,
-) -> Rect {
+/// [`restore_coverage`] with a 50 % all-or-nothing threshold for Indexed Color and Bitmap
+/// documents (#17837): pixels whose effective weight `cov × opacity × selection` is below 0.5 are
+/// left untouched; pixels at 0.5 or above composite at full weight `1.0`, never partially blended.
+pub fn restore_coverage_threshold(target: &mut Surface, mix: &CoverageMix<'_>, paint: &Region, blend: BlendMode) -> Rect {
+    composite_coverage(target, mix, paint, blend, true, true)
+}
+
+fn composite_coverage(target: &mut Surface, mix: &CoverageMix<'_>, paint: &Region, blend: BlendMode, replace: bool, threshold: bool) -> Rect {
+    let CoverageMix { rect, cov, opacity, selection, lock_transparency } = *mix;
     if rect.is_empty() {
         return Rect::EMPTY;
     }
@@ -276,8 +295,13 @@ fn composite_coverage(
             }
             None => 1.0,
         };
-        let k = (c * opacity * sel).min(1.0);
-        if k <= 0.0 {
+        let mut k = (c * opacity * sel).min(1.0);
+        if threshold {
+            if k < 0.5 {
+                continue;
+            }
+            k = 1.0;
+        } else if k <= 0.0 {
             continue;
         }
         let px = &mut region[i * n..(i + 1) * n];
@@ -754,8 +778,8 @@ mod tests {
         assert!(ctx.footprint(&d, 0).mods.is_none(), "the plain footprint pays no second pass");
         let asked = ctx.footprint_with_mods(&d, 0);
         assert!(asked.mods.is_some(), "the asked footprint carries the wet modulation");
-        // At a dab's centre Wet Edges keep half the paint: wet factor 0.5 times the dab's alpha.
-        assert_eq!(asked.modulated_at(40, 40), 0.25);
+        // At a dab's centre Wet Edges keep 59 % of the paint (#17316): that factor times the dab's alpha.
+        assert_eq!(asked.modulated_at(40, 40), 0.59 * 0.5);
         // A brush with neither modulation keeps no map even when asked: factor 1, the dab's alpha.
         let plain = crate::BrushContext::new(&BrushSettings::default());
         assert!(plain.footprint_with_mods(&d, 0).mods.is_none(), "no modulation on this brush");
