@@ -256,6 +256,10 @@ pub fn checked_feathered_pixel_mask(mask: &photocraft_doc::LayerMask, canvas: Re
             return Err(CheckedMaskError::BlurScratch);
         }
         out.try_write_region(area, &values).map_err(CheckedMaskError::Raster)?;
+        // Writing can reload a newly spilled tile. Do not return its placeholder if the
+        // reload fails after the initial allocation check.
+        photocraft_raster::spill::check_since(generation).map_err(scratch_error)?;
+        out.scratch_health().map_err(scratch_error)?;
     }
     Ok(Some(out))
 }

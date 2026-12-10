@@ -471,6 +471,7 @@ pub fn puppet_masked_source(src: &Surface, layer: &Layer) -> Result<Surface> {
     if mask.surface.tile_count() == 0 && mask.value(0, 0) >= 1.0 {
         return Ok(src.clone());
     }
+    let generation = photocraft_raster::spill::read_error_generation();
     let bounds = src.content_bounds();
     let feathered = puppet_feathered_mask(mask, bounds)?;
     let fmt = src.format();
@@ -490,8 +491,8 @@ pub fn puppet_masked_source(src: &Surface, layer: &Layer) -> Result<Surface> {
         if coverage.iter().all(|&v| v <= 0.0) {
             continue;
         }
-        let pixels = src.read_region(area);
-        let mut masked = Vec::with_capacity(coverage.len() * (alpha + 1));
+        let pixels = src.try_read_region(area)?;
+        let mut masked = crate::allocation::capacity(coverage.len() * (alpha + 1), "Puppet Warp masked pixels")?;
         for (pixel, &weight) in pixels.chunks_exact(fmt.channels()).zip(&coverage) {
             let a = pixel.get(alpha).copied().unwrap_or(1.0) * weight;
             if a > 0.0 {
@@ -501,9 +502,18 @@ pub fn puppet_masked_source(src: &Surface, layer: &Layer) -> Result<Surface> {
                 masked.resize(masked.len() + alpha + 1, 0.0);
             }
         }
-        out.write_region(area, &masked);
+        out.try_write_region(area, &masked)?;
     }
     out.prune();
+    // This also runs before creating the UI preview, outside the engine job's spill guard.
+    let scratch_error = photocraft_raster::AllocationError::ScratchRead;
+    photocraft_raster::spill::check_since(generation).map_err(scratch_error)?;
+    src.scratch_health().map_err(scratch_error)?;
+    mask.surface.scratch_health().map_err(scratch_error)?;
+    if let Some(feathered) = &feathered {
+        feathered.scratch_health().map_err(scratch_error)?;
+    }
+    out.scratch_health().map_err(scratch_error)?;
     Ok(out)
 }
 
