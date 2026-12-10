@@ -91,3 +91,15 @@ fn home_stats_a_bounded_number_of_recent_files_per_pass() {
     assert_eq!(statted(&h).len(), 100, "later passes stat the rest");
     assert_eq!((1..=100).filter(|i| h.query_by_label(&format!("full{i:03}.psd")).is_some()).count(), 100, "all 100 are listed");
 }
+
+/// With Recent File List Contains at 0, Home lists no files but keeps the drop card, as with Show
+/// Home Recent Files off.
+#[test]
+fn home_keeps_the_drop_card_with_a_recent_file_count_of_zero() {
+    let mut h = home();
+    h.state_mut().0.run("prefs.set", serde_json::json!({"values": {"fileHandling.recentFileCount": 0}})).unwrap();
+    h.state_mut().0.sync_recent();
+    h.run_steps(3);
+    assert_eq!(listed(&h), 0, "no files are listed");
+    assert!(h.query_by_label_contains("Drop an image or PSD anywhere to open it.").is_some(), "the drop card stays");
+}

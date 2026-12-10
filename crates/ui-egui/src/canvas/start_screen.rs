@@ -32,7 +32,9 @@ pub(super) fn start_screen(app: &mut PhotocraftApp, ui: &mut egui::Ui) {
             .thumbnails(&thumbs, &source)
             .links(&links[..])
             .home_layout(Label::from(crate::native_menu::APP_NAME), &footer[..])
-            .max_recent(cap)
+            // The framework draws the drop card inside the Recent block, which a cap of 0 leaves out; the list itself is
+            // capped above.
+            .max_recent(cap.max(1))
             .card_zoom(HOME_CARD_ZOOM)
             .drop_hint(Label::from(tl!("Drop an image or PSD anywhere to open it.")))
             .show(ui)
