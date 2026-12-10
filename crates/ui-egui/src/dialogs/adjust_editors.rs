@@ -24,6 +24,7 @@ use craft::imaging::ui::adjust::{
 use craft::imaging::ui::histogram::{ChannelColor, HistogramData};
 use craft::theme::Srgba;
 use craft::ui::buttons::{IconButton, PopupMark, ToggleButton};
+use craft::ui::choice::Checkbox;
 use craft::ui::contract::{Bind, Entry, PopupKind, Props as _, Show as _, ShowContainer as _, Trigger};
 use craft::ui::form::SliderField;
 use craft::ui::layout_components::Row;
@@ -105,10 +106,13 @@ pub enum AdjustValue {
         /// The three rows.
         values: Vec<f64>,
     },
-    /// Vibrance: Vibrance, Saturation.
+    /// Vibrance: Temperature, Tint, Vibrance, Saturation and Use Legacy.
     Vibrance {
-        /// The two rows.
+        /// The four rows.
         values: Vec<f64>,
+        /// Use Legacy (#18837): the older Vibrance and Saturation method.
+        #[serde(default)]
+        use_legacy: bool,
     },
     /// Posterize: Levels.
     Posterize {
@@ -388,7 +392,7 @@ fn show(kind: &str, setup: &EditorSetup, ui: &mut Ui, value: &mut AdjustValue, c
             let out = AdjustSliders::new("Exposure", &fields, Bind::bound(values)).context(context).show(ui);
             lifted(out.events, |values| AdjustValue::Exposure { values })
         }
-        ("vibrance", AdjustValue::Vibrance { values }) => {
+        ("vibrance", AdjustValue::Vibrance { values, use_legacy }) => {
             // The reference app's "Color and vibrance" Properties order (#18836): Temperature,
             // Tint, Vibrance, Saturation; the values vector is in the same order.
             let words = Env::of(ui).words::<AdjustWords>();
@@ -399,9 +403,24 @@ fn show(kind: &str, setup: &EditorSetup, ui: &mut Ui, value: &mut AdjustValue, c
             ];
             fields.extend(AdjustField::vibrance(&words));
             let out = AdjustSliders::new("Vibrance", &fields, Bind::bound(values)).context(context).show(ui);
-            let mut out = lifted(out.events, |values| AdjustValue::Vibrance { values });
-            // The White balance eyedropper below the sliders (#18838), in the Properties panel only.
+            let legacy = *use_legacy;
+            let mut out = lifted(out.events, |values| AdjustValue::Vibrance { values, use_legacy: legacy });
+            // Use Legacy (#18837) and the White balance eyedropper below the sliders (#18838), in the
+            // Properties panel only: Image › Adjustments › Vibrance always uses the older method.
             if !context.is_dialog() {
+                let check = Checkbox::new(Bind::given(legacy)).label(tl!("Use Legacy").to_string()).show(ui);
+                if let Some(&on) = check.events.value()
+                    && on != legacy
+                {
+                    let from = AdjustValue::Vibrance { values: values.clone(), use_legacy: legacy };
+                    *use_legacy = on;
+                    out.edit.push(EditEvent::set(
+                        Mixed::Same(from),
+                        AdjustValue::Vibrance { values: values.clone(), use_legacy: on },
+                        Arc::from("Use Legacy"),
+                        None,
+                    ));
+                }
                 let toggle = ToggleButton::new(tl!("White balance"), Bind::given(setup.white_balance == Some(true)))
                     .icon(IconId::new("eyedropper"))
                     .enabled(setup.white_balance.is_some())
