@@ -280,12 +280,13 @@ fn postscript_name(family: &str, style: Option<&str>) -> String {
 /// shows (`shown`). `None` when neither is installed.
 fn face_of(name: &str, shown: Option<&str>) -> Option<(String, Option<String>)> {
     let mut text = photocraft_text::shared().lock().unwrap_or_else(|e| e.into_inner());
-    if text.fonts.has_family(name) {
-        return Some((name.to_string(), None));
-    }
     let style_in = |text: &mut photocraft_text::TextEngine, family: &str| {
         text.fonts.faces(family).into_iter().find(|face| face.postscript_name.as_deref() == Some(name)).map(|face| face.style)
     };
+    // A face whose PostScript name is its family's name still names that face's style.
+    if text.fonts.has_family(name) {
+        return Some((name.to_string(), style_in(&mut text, name)));
+    }
     if let Some(family) = shown
         && let Some(style) = style_in(&mut text, family)
     {
