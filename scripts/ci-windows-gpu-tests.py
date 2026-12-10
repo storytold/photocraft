@@ -21,7 +21,8 @@ a file outside the packages that is not documentation). They have no `cfg(window
 `cfg(target_os ...)` in their sources, so Windows adds no coverage over the Linux gate for them.
 
 The Linux gate skips by the same rule for every package except photocraft-gpu, whose tests the Linux
-gate runs on every pull request (`--skip-linux`).
+gate runs on every pull request (`--skip-linux`). It also keeps an I/O package when the selected
+packages do not provide the gate's HEIF feature.
 
 Usage:
   ci-windows-gpu-tests.py BASE               prints `true` (run photocraft-gpu's tests) or `false`.
@@ -139,13 +140,20 @@ def neutral_to_skip(changed, packages, root):
 
 def linux_to_skip(changed, packages, root):
     """Every workspace package but photocraft-gpu whose tests the Linux gate skips for these changed
-    files, sorted: nothing it depends on (itself included) has a changed file, and nothing shared
-    changed."""
+    files, sorted. Keep a package that supplies the HEIF feature required by the gate."""
     owners = changed_packages(changed, packages, root)
     if owners is None:
         return []
     deps = workspace_deps(packages)
-    return sorted(n for n in deps if n != GPU and not (inputs_of(n, deps) & owners))
+    selected = {n for n in deps if n == GPU or inputs_of(n, deps) & owners}
+    heif_packages = {p['name'] for p in packages if 'heif' in p['features']}
+    if selected.isdisjoint(heif_packages):
+        # Cargo applies the gate's unqualified `--features heif` to the selected packages.
+        # Keep the I/O crate when none of the affected packages can supply that feature.
+        if 'photocraft-io' not in heif_packages:
+            return []
+        selected.add('photocraft-io')
+    return sorted(deps.keys() - selected)
 
 
 def changed_files(base, cwd=None):

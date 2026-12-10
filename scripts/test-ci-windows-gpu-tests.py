@@ -11,8 +11,9 @@ spec.loader.exec_module(select)
 ROOT = '/w'
 
 
-def pkg(name, path, deps=()):
-    return {'name': name, 'manifest_path': f'{ROOT}/{path}/Cargo.toml', 'dependencies': [{'name': d} for d in deps]}
+def pkg(name, path, deps=(), features=()):
+    return {'name': name, 'manifest_path': f'{ROOT}/{path}/Cargo.toml',
+            'dependencies': [{'name': d} for d in deps], 'features': {feature: [] for feature in features}}
 
 
 # gpu builds on compose (directly) and raster (through compose, and as a dev-dependency kind:
@@ -22,7 +23,8 @@ PACKAGES = [
     pkg('photocraft-compose', 'crates/compose', ['photocraft-raster', 'serde']),
     pkg('photocraft-gpu', 'crates/gpu', ['photocraft-compose', 'wgpu']),
     pkg('photocraft-ui-egui', 'crates/ui-egui', ['photocraft-gpu']),
-    pkg('photocraft', 'apps/photocraft', ['photocraft-ui-egui']),
+    pkg('photocraft', 'apps/photocraft', ['photocraft-ui-egui'], features=['heif']),
+    pkg('photocraft-io', 'crates/io', features=['heif', 'corpus']),
 ]
 
 
@@ -137,19 +139,30 @@ class TestLinuxSkip(unittest.TestCase):
         return select.linux_to_skip(list(changed), PACKAGES, ROOT)
 
     def test_a_leaf_change_skips_what_does_not_build_on_it(self):
-        self.assertEqual(self.skipped('crates/ui-egui/src/lib.rs'), ['photocraft-compose', 'photocraft-raster'])
+        self.assertEqual(self.skipped('crates/ui-egui/src/lib.rs'), ['photocraft-compose', 'photocraft-io', 'photocraft-raster'])
 
     def test_a_change_reaches_the_packages_built_on_it_but_never_skips_gpu(self):
-        self.assertEqual(self.skipped('crates/compose/src/lib.rs'), ['photocraft-raster'])
+        self.assertEqual(self.skipped('crates/compose/src/lib.rs'), ['photocraft-io', 'photocraft-raster'])
         self.assertNotIn('photocraft-gpu', self.skipped('crates/ui-egui/src/lib.rs'))
 
     def test_shared_inputs_skip_nothing(self):
-        for path in ['crates/raster/Cargo.toml', 'Cargo.lock', '.github/workflows/ci.yml']:
+        for path in ['crates/raster/Cargo.toml', 'Cargo.lock', '.github/workflows/ci.yml', 'assets/unowned.bin']:
             with self.subTest(path=path):
                 self.assertEqual(self.skipped('crates/ui-egui/src/lib.rs', path), [])
 
-    def test_documentation_only_skips_everything_but_gpu(self):
-        self.assertEqual(self.skipped('docs/a.md'), ['photocraft', 'photocraft-compose', 'photocraft-raster', 'photocraft-ui-egui'])
+    def test_no_code_change_keeps_gpu_and_a_heif_package(self):
+        for changed in ([], ['docs/a.md']):
+            with self.subTest(changed=changed):
+                self.assertEqual(self.skipped(*changed), ['photocraft', 'photocraft-compose', 'photocraft-raster', 'photocraft-ui-egui'])
+
+    def test_a_change_without_a_heif_owner_keeps_its_own_tests(self):
+        packages = PACKAGES + [pkg('photocraft-format', 'crates/format')]
+        skipped = select.linux_to_skip(['crates/format/src/lib.rs'], packages, ROOT)
+        self.assertEqual(skipped, ['photocraft', 'photocraft-compose', 'photocraft-raster', 'photocraft-ui-egui'])
+
+    def test_unavailable_io_feature_falls_back_to_all_tests(self):
+        packages = [dict(p, features={}) if p['name'] == 'photocraft-io' else p for p in PACKAGES]
+        self.assertEqual(select.linux_to_skip([], packages, ROOT), [])
 
 
 if __name__ == '__main__':
