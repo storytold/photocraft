@@ -423,18 +423,17 @@ impl Session {
     }
 }
 
+/// Whether `params` (a `select.refineEdge` call) carry a Select and Mask workspace edit that draws a selection: Quick
+/// Selection, Brush, Lasso, Object Selection, Select Subject or Invert (of nothing: the whole canvas). Clear makes none.
+fn makes_selection(params: &Value) -> bool {
+    params.get("edits").and_then(Value::as_array).is_some_and(|edits| {
+        edits.iter().any(|e| matches!(e.get("tool").and_then(Value::as_str), Some("quick" | "brush" | "lasso" | "object" | "subject" | "invert")))
+    })
+}
+
 /// A Bitmap document holds only black and white, so Photoshop greys out its filters and its
 /// Image › Adjustments, all but Invert (#10484), filter plug-ins included (`plugin.run`; the
 /// other `plugin.*` commands manage plug-ins). Catalogue queries still answer.
-/// Whether `params` (a `select.refineEdge` call) carry a Select and Mask workspace edit that draws a selection: Quick
-/// Selection, Brush, Lasso, Object Selection or Select Subject. Clear and Invert alone make none.
-fn makes_selection(params: &Value) -> bool {
-    params
-        .get("edits")
-        .and_then(Value::as_array)
-        .is_some_and(|edits| edits.iter().any(|e| matches!(e.get("tool").and_then(Value::as_str), Some("quick" | "brush" | "lasso" | "object" | "subject"))))
-}
-
 fn bitmap_mode_refusal(s: &Session, id: &str, params: &Value) -> Option<&'static str> {
     let edits = (id.starts_with("filter.") || id.starts_with("image.adjustments.") || id == "plugin.run")
         && id != "image.adjustments.invert"

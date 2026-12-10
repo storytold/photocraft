@@ -30,6 +30,13 @@ fn the_menu_entry_and_a_call_with_no_drawing_edit_still_refuse_with_no_selection
     let mut s = session_without_selection();
     assert!(!s.is_enabled("select.refineEdge"), "the Select menu entry stays greyed");
     assert!(s.execute("select.refineEdge", json!({})).is_err());
-    assert!(s.execute("select.refineEdge", json!({"edits": [{"tool": "invert"}]})).is_err());
+    assert!(s.execute("select.refineEdge", json!({"edits": [{"tool": "clear"}]})).is_err());
     assert!(s.active().unwrap().doc.selection.is_none());
+}
+
+#[test]
+fn invert_in_the_workspace_is_committed_when_nothing_was_selected() {
+    let mut s = session_without_selection();
+    s.execute("select.refineEdge", json!({"edits": [{"tool": "invert"}]})).expect("inverting nothing selects the canvas");
+    assert!(s.active().unwrap().doc.selection.is_some(), "the canvas became the selection");
 }
