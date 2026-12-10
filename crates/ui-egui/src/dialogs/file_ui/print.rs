@@ -705,6 +705,7 @@ fn sync_print_size(fields: &mut DialogFields, doc: &photocraft_doc::Document, sh
     };
     let (width, height, scale) = size(fields)?;
     let typed = |key: &str, last: f64| fields.number(key).filter(|value| (value - last).abs() > 1e-9);
+    let mut before = None;
     if let Some((last_width, last_height)) = shown
         && fields.bool("scaleToFit") != Some(true)
     {
@@ -712,10 +713,21 @@ fn sync_print_size(fields: &mut DialogFields, doc: &photocraft_doc::Document, sh
         let natural = typed("printWidth", last_width).map(|w| (w, width)).or_else(|| typed("printHeight", last_height).map(|h| (h, height)));
         if let Some((wanted, now)) = natural.filter(|(_, now)| *now > 0.0) {
             let percent = (wanted / (now / scale) * 100.0).clamp(0.01, 1500.0);
+            before = fields.get("scale").cloned();
             fields.set("scale", FieldValue::Number(percent));
         }
     }
-    let (width, height, _) = size(fields)?;
+    // A typed size whose layout fails (crop marks with a bleed wider than the printed image) is refused: Scale goes
+    // back and both rows show the size that prints, so the rows never claim a size `file.print` would not use.
+    let (width, height) = match size(fields) {
+        Some((width, height, _)) => (width, height),
+        None => {
+            if let Some(scale) = before {
+                fields.set("scale", scale);
+            }
+            (width, height)
+        }
+    };
     fields.set("printWidth", FieldValue::Number(width));
     fields.set("printHeight", FieldValue::Number(height));
     Some((width, height))

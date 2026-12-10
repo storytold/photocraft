@@ -74,3 +74,24 @@ fn width_and_height_follow_scale_and_a_typed_width_sets_scale() {
     assert!((number(&typed, "scale") - 50.0).abs() < 0.01, "half the width is half the scale: {typed:?}");
     assert!((number(&typed, "printHeight") / height - 0.5).abs() < 1e-3, "Height follows Width: {typed:?}");
 }
+
+/// A typed size the marks leave no room in (corner crop marks with a bleed wider than half the printed side) does not
+/// print, so it is refused: Scale stays and both rows go back to the size that prints, rather than the rows showing a
+/// size `file.print` ignores.
+#[test]
+fn a_size_the_bleed_does_not_fit_is_refused() {
+    let mut h = harness();
+    let id = h.state().framework.dialogs.stack().top().expect("the Print dialog is open");
+    let ctx = h.state().ctx().clone();
+    for (key, value) in [("cornerCropMarks", json!(true)), ("bleed", json!(0.1))] {
+        h.state_mut().framework.dialogs.set_json_field(&ctx, id, key, value).unwrap_or_else(|e| panic!("the dialog takes `{key}`: {e}"));
+    }
+    h.run_steps(4);
+    let start = fields(&mut h);
+
+    type_into(&mut h, "Height", "0.1");
+    let refused = fields(&mut h);
+    assert!((number(&refused, "scale") - number(&start, "scale")).abs() < 1e-9, "Scale stays: {refused:?}");
+    assert!((number(&refused, "printHeight") - number(&start, "printHeight")).abs() < 1e-6, "Height shows the printed size again: {refused:?}");
+    assert!((number(&refused, "printWidth") - number(&start, "printWidth")).abs() < 1e-6, "Width is unchanged: {refused:?}");
+}
