@@ -65,7 +65,8 @@ folder (where its preferences are: `PHOTOCRAFT_CONFIG_DIR` when that is set, `Ph
 beside the app in portable mode, otherwise the platform's settings location), each by its name,
 with the scripts that come with the app. Choosing one runs that file, as Browse… would. PhotoCraft
 makes the folder at launch; a script added to it shows up within a couple of seconds. Hidden files,
-folders and other files are left out, and at most 200 scripts are listed.
+folders and other files are left out, and at most 200 scripts are listed. A link in the folder
+runs the file it points to.
 
 The web build has no scripts folder: a browser can't list a folder on the disk, so File › Scripts
 lists none there. Automation runs a script with `file.scripts.run` and its `path` (or `name`

@@ -193,8 +193,6 @@ fn decorate(row: &mut Row) {
     }
 }
 
-/// The rows before Edit › Menus customization: every command with its label, shortcut and state.
-/// The Keyboard Shortcuts Menus tab reads these, so hidden rows can be unhidden.
 /// File › Scripts: the scripts in the scripts folder, with the scripts that come with the app.
 fn folder_scripts(app: &PhotocraftApp, rows: &mut Vec<Row>, perspective_crop: bool) {
     let Some(after) = rows.iter().position(|i| i.command.id == "file.scripts.flattenAllMasks") else { return };
@@ -202,14 +200,20 @@ fn folder_scripts(app: &PhotocraftApp, rows: &mut Vec<Row>, perspective_crop: bo
     let runs = crate::scripts::can_run(app);
     let listed: Vec<Row> = crate::scripts::folder_scripts(app)
         .iter()
-        .enumerate()
-        .map(|(i, (name, _))| Row::new(&sp, format!("{}{i}", crate::scripts::FOLDER_ITEM).as_str(), name.clone()).enabled(runs && !perspective_crop))
+        .map(|(name, path)| {
+            // A label of dashes would be drawn as a separator.
+            let label =
+                if name.chars().all(|c| c == '-') { path.file_name().map_or_else(|| name.clone(), |n| n.to_string_lossy().into_owned()) } else { name.clone() };
+            Row::new(&sp, crate::scripts::folder_item(path).as_str(), label).enabled(runs && !perspective_crop)
+        })
         .collect();
     for (k, it) in listed.into_iter().enumerate() {
         rows.insert(after + 1 + k, it);
     }
 }
 
+/// The rows before Edit › Menus customization: every command with its label, shortcut and state.
+/// The Keyboard Shortcuts Menus tab reads these, so hidden rows can be unhidden.
 pub fn base_rows(app: &PhotocraftApp) -> Vec<Row> {
     // 1) Photoshop's full menu tree, in Photoshop order; live where we implement the command.
     let perspective_crop = crate::perspective_crop_ui::menu_document(app).is_some();
