@@ -27,15 +27,16 @@ pub fn clip_from_svg(bytes: &[u8]) -> Result<Clip> {
 }
 
 /// Photoshop's layer-based copy (CC 2018 on): with no selection, Copy takes the active layer
-/// whole when it is a smart object (#2428), a type or shape layer, or a group (its whole subtree)
-/// (#2670), so Paste recreates it instead of its pixels. Fill and adjustment layers have no
-/// pixels of their own, so they are taken whole too rather than refused (#2344). Pixel layers
-/// still copy their pixels; several selected layers are [`multi_copy_ids`].
+/// whole when there is only one selected layer and the mode supports layers (#2428, #2670, #2344).
+/// Smart objects, type, shape, group, fill and adjustment layers are taken whole so Paste
+/// recreates them instead of their pixels. Pixel layers are also taken whole (UI-217-23):
+/// Paste recreates them with their mask, styles and effects intact. Several selected layers
+/// are [`multi_copy_ids`].
 fn takes_whole(d: &crate::DocState, id: LayerId) -> bool {
     d.doc.selection.is_none()
         && d.selected_layers().len() <= 1
         && crate::layer_copy_cmds::layered(d.doc.mode)
-        && d.doc.layer(id).is_some_and(|l| !matches!(l.content, LayerContent::Raster(_)))
+        && d.doc.layer(id).is_some()
 }
 
 /// A scratch document in the source's colour, to hold copied layers.

@@ -1055,6 +1055,42 @@ fn several_adjustment_layers_copy_together() {
     assert!(d.layers[3..].iter().all(|l| matches!(l.content, LayerContent::Adjustment(_))));
 }
 
+/// UI-217-23: a single pixel layer with mask and styles copies whole; Paste recreates it
+/// with mask and effects intact, not as pixels only.
+#[test]
+fn copy_single_pixel_layer_keeps_mask_and_styles() {
+    let mut s = crate::session();
+    s.execute("file.new", json!({"width": 60, "height": 40})).unwrap();
+    // Add a drop shadow style to the only pixel layer.
+    s.execute("layer.layerStyle.dropShadow", json!({"size": 4, "distance": 3, "opacity": 80})).unwrap();
+    // Add a layer mask that hides the left half.
+    s.execute("layer.layerMask.revealAll", json!({})).unwrap();
+    let src = s.active().unwrap().active_layer.unwrap();
+    let src_layer = s.active().unwrap().doc.layer(src).unwrap();
+    assert!(src_layer.mask.is_some(), "the layer has a mask");
+    assert!(src_layer.effects.enabled, "the layer has effects");
+    let src_mask = src_layer.mask.as_ref().unwrap().value(30, 20);
+    let src_effects = src_layer.effects.items.clone();
+    // Copy with no selection: the whole layer should be copied.
+    assert!(s.is_enabled("edit.copy"));
+    let bounds = s.execute("edit.copy", json!({})).unwrap()["bounds"].clone();
+    assert_eq!(bounds, json!([0, 0, 60, 40]), "copy takes the whole layer bounds");
+    let clip = s.clipboard.as_ref().cloned().unwrap();
+    assert!(clip.layers.is_some(), "the clipboard holds the layer whole, not just pixels");
+    // Paste into a fresh document.
+    s.execute("file.new", json!({"width": 80, "height": 60})).unwrap();
+    s.execute("edit.paste", json!({})).unwrap();
+    let d = &s.active().unwrap().doc;
+    assert_eq!(d.layers.len(), 2, "pasted above Background");
+    let pasted = d.layers[1].id;
+    let pasted_layer = d.layer(pasted).unwrap();
+    assert!(pasted_layer.mask.is_some(), "the pasted layer has its mask");
+    assert_eq!(pasted_layer.mask.as_ref().unwrap().value(30, 20), src_mask, "mask values match");
+    assert!(pasted_layer.effects.enabled, "the pasted layer has effects enabled");
+    assert_eq!(pasted_layer.effects.items, src_effects, "effects items match");
+    assert_ne!(pasted, src, "a new layer id");
+}
+
 #[test]
 fn merge_visible_keeps_hidden_layers() {
     let mut s = session();
