@@ -200,7 +200,16 @@ pub fn clipboard_keys(ctx: &egui::Context, typing: bool, raw: &mut egui::RawInpu
         }
         raw.events = out;
     }
+    // The clipboard key the last fire ran for (#21320): a held shortcut's auto-repeats arrive as
+    // more clipboard events with no key event between them, and add nothing while this matches.
+    let last_clipboard = egui::Id::unique("pc-last-clipboard-key");
     if typing {
+        // A key or modifier event inside the text field ends the hold the last fire ran for, as
+        // it does outside: the field's own typing must not leave the marker stale, or the next
+        // paste outside the field reads as a repeat of a fire that already ran (#21320).
+        if raw.events.iter().any(|e| matches!(e, egui::Event::ModifiersChanged(_) | egui::Event::Key { .. })) {
+            ctx.data_mut(|d| d.remove::<Key>(last_clipboard));
+        }
         // A text field copies and pastes on egui's Copy / Cut / Paste events, which egui-winit
         // makes from the window's key and so never sends as key presses. A ⌘C / ⌘X / ⌘V press
         // here is the Mac menu's key equivalent (AppKit takes the key while Edit › Copy, Cut or
@@ -230,9 +239,6 @@ pub fn clipboard_keys(ctx: &egui::Context, typing: bool, raw: &mut egui::RawInpu
     let plain_v = egui::Id::unique("pc-plain-v-down");
     // ⌘ was held since the last key press without it: a swallowed ⌘V can be under way.
     let command_lately = egui::Id::unique("pc-paste-command-lately");
-    // The clipboard key the last fire ran for (#21320): a held shortcut's auto-repeats arrive as
-    // more clipboard events with no key event between them, and add nothing while this matches.
-    let last_clipboard = egui::Id::unique("pc-last-clipboard-key");
     // The modifiers held at each event: last frame's, updated as the events report changes.
     let mut mods = ctx.input(|i| i.modifiers);
     if mods.command {

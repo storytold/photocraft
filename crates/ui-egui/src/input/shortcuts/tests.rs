@@ -213,6 +213,30 @@ fn a_held_clipboard_shortcut_fires_once() {
     assert_eq!(presses(&r, Key::C), 1, "another clipboard key is not a repeat");
 }
 
+/// #21320: a key typed in a text field is a real key event like any other: it ends the hold the
+/// last fire ran for, so a paste outside the field afterwards is a fresh press, not a repeat.
+#[test]
+fn a_key_typed_in_a_text_field_rearms_the_held_shortcut() {
+    let ctx = egui::Context::default();
+    let cmd = Modifiers::COMMAND;
+    let paste = || egui::Event::Paste("x".into());
+    let presses = |r: &egui::RawInput, k| r.events.iter().filter(|e| matches!(e, egui::Event::Key { key, pressed: true, .. } if *key == k)).count();
+    // A paste outside the field runs; its auto-repeat adds nothing while the hold lasts.
+    let mut r = egui::RawInput { events: vec![egui::Event::ModifiersChanged(cmd), paste(), paste()], ..Default::default() };
+    clipboard_keys(&ctx, false, &mut r);
+    assert_eq!(presses(&r, Key::V), 1, "one paste per hold");
+    // The user types in a text field while ⌘ stays held.
+    let mut r = egui::RawInput {
+        events: vec![egui::Event::Key { key: Key::A, physical_key: None, pressed: true, repeat: false, modifiers: cmd }],
+        ..Default::default()
+    };
+    clipboard_keys(&ctx, true, &mut r);
+    // ⌘ never changed: the next paste outside the field is a fresh press, not the hold's repeat.
+    let mut r = egui::RawInput { events: vec![paste()], ..Default::default() };
+    clipboard_keys(&ctx, false, &mut r);
+    assert_eq!(presses(&r, Key::V), 1, "a key typed in a text field re-arms the next paste");
+}
+
 /// #21320 end to end: holding Ctrl+V pastes one layer, not one per auto-repeat. The repeats of
 /// the held shortcut arrive as more Paste events with no key event between them.
 #[test]
