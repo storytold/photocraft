@@ -1196,6 +1196,8 @@ mod gradient_behind_mode_bar_tests;
 
 #[cfg(test)]
 mod options_bar_percent_arrow_repeat_tests;
+#[cfg(test)]
+mod options_bar_percent_slider_popup_tests;
 
 #[cfg(test)]
 mod field_wheel_app_tests;
@@ -1288,6 +1290,8 @@ mod layer_comps_to_files_index_dialog_tests;
 mod layer_comps_to_files_selected_tests;
 #[cfg(test)]
 mod select_and_mask_button_tests;
+#[cfg(test)]
+mod select_mask_wheel_zoom_tests;
 #[cfg(test)]
 mod wand_tolerance_field_tests;
 
