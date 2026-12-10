@@ -194,6 +194,9 @@ mod type_flyout_tests;
 mod clipping_indicator_tests;
 
 #[cfg(test)]
+mod curves_points_mode_tests;
+
+#[cfg(test)]
 mod mask_properties_tests;
 
 #[cfg(test)]

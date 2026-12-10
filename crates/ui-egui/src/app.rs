@@ -208,6 +208,7 @@ impl PhotocraftApp {
             raw_reply: None,
             raw_shelf: Vec::new(),
             raw_redevelop: Vec::new(),
+            raw_save: None,
             wide_angle: None,
             color_picker_live: Vec::new(),
             after_transform_commit: None,
@@ -320,7 +321,8 @@ impl eframe::App for PhotocraftApp {
     /// Drain the platform's tablet reader (WinTab, Wayland) before the frame's input is processed.
     fn raw_input_hook(&mut self, ctx: &egui::Context, raw_input: &mut egui::RawInput) {
         let frame_start = gpu_canvas::now_ms();
-        self.framework_before_input(ctx);
+        let brush_repeats = crate::shortcut_dispatch::brush_shortcut_repeats(self, raw_input);
+        self.framework_before_input_with_repeat(ctx, brush_repeats);
         #[cfg(not(target_arch = "wasm32"))]
         crate::text::installed_fonts::on_input(raw_input);
         if let Some(tablet_poll) = self.services.tablet_poll.as_mut() {
