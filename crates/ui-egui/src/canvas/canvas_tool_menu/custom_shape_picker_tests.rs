@@ -80,6 +80,17 @@ fn command_right_click_does_not_open_the_picker() {
     assert!(!picker_open(&h), "no Shape picker");
 }
 
+/// autocraft-bot review on #16181: only the on-image states were measured, so a right-click outside the image keeps
+/// today's behaviour, the canvas-colour (pasteboard) menu, and opens no Shape picker.
+#[test]
+fn a_right_click_outside_the_image_keeps_the_pasteboard_menu() {
+    let mut h = custom_shape();
+    let p = screen_of(h.state(), [-40.0, 100.0]);
+    right_click(&mut h, p, Modifiers::NONE);
+    assert!(!picker_open(&h), "no Shape picker outside the image");
+    assert!(h.state().ui.canvas_tool_menu.as_ref().is_some_and(|m| m.kind == super::MenuKind::Pasteboard), "the pasteboard colour menu");
+}
+
 #[test]
 fn the_line_tool_keeps_its_menu() {
     let mut h = custom_shape();

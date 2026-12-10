@@ -1415,7 +1415,8 @@ pub fn open_at(app: &mut PhotocraftApp, tool: Tool, mods: Mods, at: Pos2, doc: [
     use crate::paint_mouse::ContextPopup;
     // The Custom Shape tool's right-click opens its Shape picker at the pointer, never a menu (#13463).
     // Command / Ctrl keep the layer picker, as for every tool (CodeRabbit on #16181).
-    if tool == Tool::CustomShape && !mods.cmd && at.x.is_finite() && at.y.is_finite() {
+    // Outside the image it was not measured, so it keeps today's pasteboard colour menu.
+    if tool == Tool::CustomShape && !mods.cmd && at.x.is_finite() && at.y.is_finite() && !pasteboard_at(app, tool, doc) {
         crate::panels::preset_browser::open_shape_popover(app, [at.x, at.y]);
         return true;
     } // PLAN: assumed `context_popup(app, tool, mods, doc) -> Option<ContextPopup>` with `Menu(MenuKind)` and `BrushPicker` (cw.P8)
