@@ -612,13 +612,19 @@ fn dimension_edit_between_resolution_edits_sets_a_new_print_size() {
 
 #[test]
 fn resolution_edits_respect_the_engine_resolution_limit() {
-    for (resample, expected) in [("bicubic", (1667, 833)), ("none", (12, 6))] {
+    // 14,400 ppi is within the engine's limit and is kept; anything above 30,000 is capped.
+    for (resample, typed, resolution, expected) in [
+        ("bicubic", "14400", 14_400.0, (2400, 1200)),
+        ("none", "14400", 14_400.0, (12, 6)),
+        ("bicubic", "40000", 30_000.0, (5000, 2500)),
+        ("none", "40000", 30_000.0, (12, 6)),
+    ] {
         let (mut h, id) = resolution_dialog((12, 6), 72.0, "in", resample);
-        type_into(&mut h, 2, "14400");
-        assert_eq!(num(&fields(&h), "resolution"), 10_000.0, "{resample}");
+        type_into(&mut h, 2, typed);
+        assert_eq!(num(&fields(&h), "resolution"), resolution, "{resample} {typed}");
         crate::dialogs::confirm(h.state_mut(), id).unwrap();
         let doc = &h.state().session.active().unwrap().doc;
-        assert_eq!((doc.size, doc.resolution_dpi), (photocraft_doc::Size::new(expected.0, expected.1), 10_000.0), "{resample}");
+        assert_eq!((doc.size, doc.resolution_dpi), (photocraft_doc::Size::new(expected.0, expected.1), resolution as f32), "{resample} {typed}");
     }
 }
 

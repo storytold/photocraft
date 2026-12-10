@@ -11,8 +11,8 @@ use crate::state::DialogKind;
 use crate::theme::Tokens;
 
 const MAX_PIXEL_DIMENSION: f64 = 300_000.0;
-/// `image.imageSize` stores at most this, so a higher value here would scale pixels for a resolution it never saves.
-const MAX_RESOLUTION: f64 = 10_000.0;
+/// `image.imageSize` stores at most this (the engine's resolution limit, as in File › New), so a higher value here would scale pixels for a resolution it never saves.
+const MAX_RESOLUTION: f64 = 30_000.0;
 
 const UNITS: [(&str, &str); 7] =
     [("px", "Pixels"), ("percent", "Percent"), ("in", "Inches"), ("cm", "Centimeters"), ("mm", "Millimeters"), ("pt", "Points"), ("pica", "Picas")];
