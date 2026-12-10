@@ -105,6 +105,9 @@ fn mismatch(w: usize, h: usize, (tr, er): (&[bool], &[bool]), (ti, ei): (&[bool]
     err as f64 / seen.max(1) as f64
 }
 
+/// A shift may add at most this fraction (1 in 4) of the mismatches it removes to the tiles that agreed without it.
+const MAX_ADDED_SHARE_INV: u64 = 4;
+
 /// Tiles per side of the grid a found shift is judged on.
 const GATE_TILES: usize = 8;
 
@@ -143,23 +146,33 @@ fn tile_mismatch(w: usize, h: usize, (tr, er): (&[bool], &[bool]), (ti, ei): (&[
 /// without a shift, more than half must lose at least [`MIN_EXPLAINED`] of their mismatch. A real shift
 /// disagrees everywhere there is texture and removes it everywhere; a ghost disagrees in the few tiles it
 /// covers and no shift removes that, and a spurious shift that scores a little better on the ghost's edge
-/// removes nothing from the rest of the frame, where the frames agree already (#15236). Judging by tiles, not by
+/// removes nothing from the rest of the frame, where the frames agree already (#15236), and a shift that
+/// disagrees with the tiles that agreed before it is no alignment either. Judging by tiles, not by
 /// the mismatch as a whole, keeps a real shift when something also moved: the mass of the ghost's mismatch
 /// can't outvote the rest of the frame.
 fn explained_by(w: usize, h: usize, r: (&[bool], &[bool]), i: (&[bool], &[bool]), found: (i32, i32)) -> bool {
     let (none, shifted) = (tile_mismatch(w, h, r, i, (0, 0)), tile_mismatch(w, h, r, i, found));
     // A tile disagrees when 2 % of its compared pixels do.
     let (mut disagree, mut explained) = (0usize, 0usize);
+    // Mismatches the shift removes from the tiles that disagree, and adds to the tiles that agreed without it.
+    let (mut removed, mut added) = (0u64, 0u64);
     for ((err0, seen0), (err, seen)) in none.into_iter().zip(shifted) {
-        if seen0 == 0 || seen == 0 || err0 * 50 < seen0 {
+        if seen0 == 0 || seen == 0 {
+            continue;
+        }
+        if err0 * 50 < seen0 {
+            added += err.saturating_sub(err0);
             continue;
         }
         disagree += 1;
+        removed += err0.saturating_sub(err);
         if (err as f64 / seen as f64) <= (1.0 - MIN_EXPLAINED) * (err0 as f64 / seen0 as f64) {
             explained += 1;
         }
     }
-    explained >= 2 && explained * 2 > disagree
+    // A moving object can explain every tile that disagrees while the shift misaligns the static rest of the
+    // frame: what it adds there must stay small beside what it removes.
+    explained >= 2 && explained * 2 > disagree && added * MAX_ADDED_SHARE_INV <= removed
 }
 
 /// Translation `(dx, dy)` that aligns grey image `img` to `reference` (Ward's MTB), searching

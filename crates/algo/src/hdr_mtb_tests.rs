@@ -116,3 +116,29 @@ fn a_frame_that_did_not_shift_stays_put_although_something_moved_in_it() {
         assert_eq!(mtb_offset(W, H, &base, &img, 5), (0, 0), "{blobs} blobs, a {patch} px patch moved");
     }
 }
+
+/// A 64 x 64 static background with a 16 x 16 object at `object` (the model of the #21154 review): no camera
+/// motion. The object's texture is a fixed function of its own pixel, so it is the same whatever its position.
+fn background_with_object(object: (usize, usize)) -> Vec<f32> {
+    let mut g: Vec<f32> = (0..64 * 64)
+        .map(|i| {
+            let (x, y) = ((i % 64) as f32, (i / 64) as f32);
+            let bar = if x == 10.0 || x == 50.0 { 0.2 } else { 0.0 };
+            0.8 * (0.25 + 0.5 * x / 63.0 + 0.3 * y / 63.0 + bar)
+        })
+        .collect();
+    for y in 0..16 {
+        for x in 0..16 {
+            g[(object.1 + y) * 64 + object.0 + x] = 0.8 * (0.2 + 0.6 * ((x * 7 + y * 13) % 17) as f32 / 16.0);
+        }
+    }
+    g
+}
+
+/// An object that moved explains the tiles it covers, but a shift that misaligns the static background is no
+/// alignment (#21154 review).
+#[test]
+fn a_moving_object_does_not_make_a_shift_that_misaligns_the_static_background() {
+    let (base, img) = (background_with_object((20, 20)), background_with_object((19, 18)));
+    assert_eq!(mtb_offset(64, 64, &base, &img, 5), (0, 0), "the camera did not move");
+}
