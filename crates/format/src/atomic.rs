@@ -24,6 +24,14 @@
 //! - **Hidden flags (network shares):** the temporary file's name never starts with a dot. An SMB
 //!   server that hides dot files marks one hidden when it is created, the mark survives the
 //!   rename, and the saved document then doesn't show in Finder (#11624). See [`temp_name`].
+//! - **Document portal (Flatpak, Linux):** a sandboxed app reaches a file outside its own folders
+//!   through the portal's mount (`/run/user/<uid>/doc/<id>/`). For a single-file grant (its Save
+//!   dialog) the portal writes through to the host only under the granted file name; a whole-folder
+//!   grant maps every name one to one and is unaffected. Any other name under a single-file
+//!   grant is kept on the host as a hidden `.xdp-…` staging file, and every step still succeeds,
+//!   so the saved file never appears under its name (#20872). After the rename the save asks the
+//!   portal where the file went; a staging file is removed and the save fails with an error that
+//!   says why.
 //!
 //! On the web there is no file system: writes go through the platform services (downloads), so
 //! this module is never reached there; on `wasm32` every call returns the `std` "unsupported"
@@ -83,6 +91,14 @@ pub trait AtomicFs {
     /// failure-injecting test file systems want.
     fn replace_existing(&self, from: &Path, to: &Path) -> io::Result<()> {
         self.rename(from, to)
+    }
+    /// Where the document portal keeps `path` on the host, when `path` is a file in the portal's
+    /// mount (see the module docs); `None` for any other file, and also for a file in the mount
+    /// for which no host path was reported (the attribute is absent, empty or unreadable). By
+    /// default no file is in the portal.
+    fn portal_host_path(&self, path: &Path) -> Option<PathBuf> {
+        let _ = path;
+        None
     }
 }
 
@@ -165,6 +181,68 @@ impl AtomicFs for RealFs {
     fn is_readonly(&self, path: &Path) -> bool {
         std::fs::metadata(path).is_ok_and(|m| m.is_file() && m.permissions().readonly())
     }
+    fn portal_host_path(&self, path: &Path) -> Option<PathBuf> {
+        portal_host_path(path)
+    }
+}
+
+/// Whether `path` is in the document portal's mount: `/run/user/<uid>/doc/…` on the host and in a
+/// Flatpak sandbox, or `/run/flatpak/doc/…` in the sandbox. Only Linux has the portal.
+#[cfg(any(target_os = "linux", test))]
+pub(crate) fn in_document_portal(path: &Path) -> bool {
+    use std::path::Component;
+    // `..` would lead out of the mount while the path still starts in it.
+    if path.components().any(|c| c == Component::ParentDir) {
+        return false;
+    }
+    let mut parts = path.components();
+    if parts.next() != Some(Component::RootDir) {
+        return false;
+    }
+    let mut next = || match parts.next() {
+        Some(Component::Normal(name)) => name.to_str(),
+        _ => None,
+    };
+    match (next(), next()) {
+        (Some("run"), Some("flatpak")) => next() == Some("doc"),
+        (Some("run"), Some("user")) => next().is_some_and(|uid| !uid.is_empty() && uid.bytes().all(|b| b.is_ascii_digit())) && next() == Some("doc"),
+        _ => false,
+    }
+}
+
+/// The extended attribute in which the document portal reports where it keeps a file on the host.
+/// The portal refuses to let the app set it.
+#[cfg(target_os = "linux")]
+const PORTAL_HOST_PATH: &str = "user.document-portal.host-path";
+
+/// Where the document portal keeps `path` on the host, read from [`PORTAL_HOST_PATH`]; `None`
+/// outside the portal's mount or when the portal does not say. Only the mount is asked: a file
+/// copied out of it with its attributes would carry a stale value. A portal that does not report
+/// the attribute leaves the save as it was: failing every save there would also refuse the
+/// granted names, which work.
+#[cfg(target_os = "linux")]
+fn portal_host_path(path: &Path) -> Option<PathBuf> {
+    use std::os::unix::ffi::OsStrExt;
+    // Checked where the folder really is: a relative path, `..` or a symlinked folder that leads
+    // into the mount counts, and one that only reads as if it started there does not.
+    let dir = path.parent().filter(|d| !d.as_os_str().is_empty()).unwrap_or(Path::new("."));
+    let path = std::fs::canonicalize(dir).ok()?.join(path.file_name()?);
+    if !in_document_portal(&path) {
+        return None;
+    }
+    let mut value = vec![0u8; 4096];
+    let len = rustix::fs::getxattr(&path, PORTAL_HOST_PATH, value.as_mut_slice()).ok()?;
+    value.truncate(len.min(value.len()));
+    while value.last() == Some(&0) {
+        value.pop();
+    }
+    (!value.is_empty()).then(|| PathBuf::from(std::ffi::OsStr::from_bytes(&value)))
+}
+
+/// The document portal is a Linux service: nothing elsewhere is in it.
+#[cfg(not(target_os = "linux"))]
+fn portal_host_path(_path: &Path) -> Option<PathBuf> {
+    None
 }
 
 /// Flush `file` to stable storage (`sync_all`). On Apple platforms that is a full flush
@@ -236,7 +314,14 @@ pub fn atomic_write_with(fs: &dyn AtomicFs, retry: RenameRetry, path: &Path, byt
 
 /// [`atomic_write_with`] reporting write progress (see [`atomic_write_progress`]).
 pub fn atomic_write_with_progress(fs: &dyn AtomicFs, retry: RenameRetry, path: &Path, bytes: &[u8], progress: &dyn Fn(f32)) -> io::Result<()> {
-    replace_with(fs, retry, path, &mut |tmp| fs.write_new_progress(tmp, bytes, progress))
+    replace_with(fs, retry, path, true, &mut |tmp| fs.write_new_progress(tmp, bytes, progress))
+}
+
+/// [`atomic_write`] that never follows a symlink at `path`: a link there is replaced by the new
+/// file (the rename swaps the directory entry), so a link planted between a caller's own check
+/// and this write cannot carry it outside the folder (a store managing its own entries).
+pub fn atomic_write_no_follow(path: &Path, bytes: &[u8]) -> io::Result<()> {
+    replace_with(&RealFs, RenameRetry::platform(), path, false, &mut |tmp| RealFs.write_new_progress(tmp, bytes, &|_| {}))
 }
 
 /// [`atomic_write`] for a file serialized as it is written (#6607): `write` fills the temporary
@@ -261,7 +346,7 @@ pub fn atomic_write_stream_progress(path: &Path, expected_len: u64, progress: &d
 
 /// [`atomic_write_stream`] through an explicit file system and retry policy.
 pub fn atomic_write_stream_with(fs: &dyn AtomicFs, retry: RenameRetry, path: &Path, write: &mut StreamWriter<'_>) -> io::Result<()> {
-    replace_with(fs, retry, path, &mut |tmp| fs.write_new_stream(tmp, write))
+    replace_with(fs, retry, path, true, &mut |tmp| fs.write_new_stream(tmp, write))
 }
 
 /// A stream reporting how far it has got (see [`atomic_write_stream_progress`]), every
@@ -304,8 +389,8 @@ impl Seek for Progress<'_, '_> {
 
 /// The steps every atomic write shares: `write_tmp` fills a fresh temporary file beside the
 /// target, which is then renamed over it.
-fn replace_with(fs: &dyn AtomicFs, retry: RenameRetry, path: &Path, write_tmp: &mut dyn FnMut(&Path) -> io::Result<()>) -> io::Result<()> {
-    let target = resolve_symlink(path).map_err(|e| context(e, format!("cannot save {}", path.display())))?;
+fn replace_with(fs: &dyn AtomicFs, retry: RenameRetry, path: &Path, follow: bool, write_tmp: &mut dyn FnMut(&Path) -> io::Result<()>) -> io::Result<()> {
+    let target = if follow { resolve_symlink(path).map_err(|e| context(e, format!("cannot save {}", path.display())))? } else { path.to_path_buf() };
     let name = target.file_name().ok_or_else(|| io::Error::new(io::ErrorKind::InvalidInput, format!("{}: not a file path", path.display())))?;
     let dir = match target.parent() {
         Some(d) if !d.as_os_str().is_empty() => d.to_path_buf(),
@@ -340,7 +425,10 @@ fn replace_with(fs: &dyn AtomicFs, retry: RenameRetry, path: &Path, write_tmp: &
     // default, its extended attributes, and its ACL. Best effort, and before the swap, so the
     // file the user ends up with never passes through a more permissive state.
     let replacing = target.exists();
-    if replacing {
+    // A link that is replaced rather than followed has nothing to carry over: reading the target's
+    // attributes would open whatever it points at (a FIFO with no writer blocks there).
+    let replaced_link = !follow && std::fs::symlink_metadata(&target).is_ok_and(|m| m.file_type().is_symlink());
+    if replacing && !replaced_link {
         let _ = fs.copy_metadata(&target, &tmp);
     }
 
@@ -352,13 +440,25 @@ fn replace_with(fs: &dyn AtomicFs, retry: RenameRetry, path: &Path, write_tmp: &
         let _ = fs.remove(&tmp);
         return Err(rename_error(e, path));
     }
+    // In the document portal a name its Save dialog did not grant is only a hidden `.xdp-` staging
+    // file on the host, though the rename succeeded (#20872): remove it and say so, instead of
+    // reporting a save that left no file under its name. A granted name is the host file itself.
+    if let Some(host) = fs.portal_host_path(&target)
+        && host.file_name() != Some(name)
+    {
+        let leftover = match fs.remove(&target) {
+            Err(e) if e.kind() != io::ErrorKind::NotFound => Some((target.as_path(), e)),
+            _ => None,
+        };
+        return Err(portal_name_error(path, leftover));
+    }
     // The new bytes are in place, but until the directory is flushed the rename may not survive
     // a power loss (#4968). Windows fails the save on any failed flush (#7858). Elsewhere a file
     // system that can't flush directories at all counts as done; any other failure is reported,
     // so the caller keeps the document unsaved and its recovery data instead of discarding them
     // on a save that may not last.
     #[cfg(windows)]
-    fs.sync_dir(&dir).map_err(|e| publication_error(e, path))?;
+    dir_synced(fs.sync_dir(&dir)).map_err(|e| publication_error(e, path))?;
     #[cfg(not(windows))]
     dir_synced(fs.sync_dir(&dir)).map_err(|e| unconfirmed_error(e, path))?;
     Ok(())
@@ -379,9 +479,10 @@ fn open_dir_for_sync(dir: &Path) -> io::Result<Option<std::fs::File>> {
 /// `result` of flushing a directory, with "this file system can't flush directories" counted as
 /// success: `EINVAL` (Linux file systems without directory fsync), `ENOTSUP`/`EOPNOTSUPP` and,
 /// on Apple platforms, `ENOTTY`, or [`io::ErrorKind::Unsupported`]. Waiting or retrying won't
-/// change those, and failing every save there would make saving impossible. Any other error is
-/// returned: the flush was attempted and failed.
-#[cfg(not(windows))]
+/// change those, and failing every save there would make saving impossible. On Windows that is
+/// `ERROR_INVALID_FUNCTION` (1) and `ERROR_NOT_SUPPORTED` (50), which network shares (SMB, #9440)
+/// return when asked to flush a directory handle; access denied and I/O errors stay failures.
+/// Any other error is returned: the flush was attempted and failed.
 pub(crate) fn dir_synced(result: io::Result<()>) -> io::Result<()> {
     match result {
         Err(e) if dir_sync_unsupported(&e) => Ok(()),
@@ -389,10 +490,13 @@ pub(crate) fn dir_synced(result: io::Result<()>) -> io::Result<()> {
     }
 }
 
-#[cfg(not(windows))]
 fn dir_sync_unsupported(e: &io::Error) -> bool {
     if e.kind() == io::ErrorKind::Unsupported {
         return true;
+    }
+    // Win32 codes, not errno: ERROR_INVALID_FUNCTION and ERROR_NOT_SUPPORTED.
+    if cfg!(windows) {
+        return matches!(e.raw_os_error(), Some(1 | 50));
     }
     // errno values: EINVAL is 22 everywhere; ENOTSUP and EOPNOTSUPP are 95 on Linux and
     // Android, 45 and 102 on Apple platforms, 45 on the BSDs; ENOTTY is 25. Elsewhere 45 means
@@ -606,6 +710,20 @@ fn rename_error(e: io::Error, path: &Path) -> io::Error {
         format!("cannot save {}: {e}; {UNCHANGED}", path.display())
     };
     io::Error::new(e.kind(), msg)
+}
+
+/// The error for a save into the document portal under a name the portal did not grant (#20872).
+/// `leftover` is the staging file whose removal failed, with the error, so the message names it.
+fn portal_name_error(path: &Path, leftover: Option<(&Path, io::Error)>) -> io::Error {
+    let mut msg = format!(
+        "cannot save {}: the document portal lets the app write only the file name chosen in the save dialog, so no file was saved under this name; \
+         save again and choose this name in the dialog, or give the app access to the folder",
+        path.display()
+    );
+    if let Some((staging, cleanup)) = leftover {
+        msg.push_str(&format!("; the portal's staging file {} could not be removed and remains ({cleanup})", staging.display()));
+    }
+    io::Error::new(io::ErrorKind::PermissionDenied, msg)
 }
 
 fn is_cross_device(e: &io::Error) -> bool {
