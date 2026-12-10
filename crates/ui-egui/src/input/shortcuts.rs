@@ -407,7 +407,7 @@ fn handle_escape_and_view_keys(app: &mut PhotocraftApp, ctx: &egui::Context) {
                 }
                 app.ui.direct_selection.escape_hidden = Some(index);
             } else {
-                app.ui.selected_path = None;
+                app.select_path(None);
                 app.ui.direct_selection.escape_hidden = None;
             }
             return;

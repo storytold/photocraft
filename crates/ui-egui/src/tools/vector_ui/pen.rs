@@ -112,14 +112,14 @@ fn commit_path_current(app: &mut PhotocraftApp, pen: &PenPath, closed: bool, fre
             // #12890: a live Work Path draft's clicks are History steps of their own, so ↩ and Esc add none; the finish
             // records only what the path does not hold yet.
             Some(LiveFinish::Skip) => {
-                app.ui.selected_path = Some(name);
+                app.select_path(Some(name.as_str()));
                 return true;
             }
             Some(LiveFinish::Close) => Some("Close Path"),
             Some(LiveFinish::Rest) => None,
             None => freeform.then_some("Freeform Pen"),
         };
-        app.run("path.set", json!({"name": name, "path": p, "historyName": label})).inspect(|_| app.ui.selected_path = Some(name))
+        app.run("path.set", json!({"name": name, "path": p, "historyName": label})).inspect(|_| app.select_path(Some(name.as_str())))
     } else if let Some((id, existing)) = targeted_vector_mask(app) {
         // A targeted vector mask takes the new subpath (#196), as in Photoshop.
         let mut p = path_json(&existing);
@@ -142,7 +142,7 @@ fn commit_path_current(app: &mut PhotocraftApp, pen: &PenPath, closed: bool, fre
         if target.is_some() {
             params["op"] = json!(op.unwrap_or("combine"));
         }
-        app.run("path.set", params).inspect(|_| app.ui.selected_path = Some(name))
+        app.run("path.set", params).inspect(|_| app.select_path(Some(name.as_str())))
     };
     if let Err(e) = r {
         app.ui.status = e;
@@ -957,7 +957,7 @@ fn commit_path_named(app: &mut PhotocraftApp, pen: &PenPath, closed: bool, freef
     let result = as_owner(app, &owner, |app| {
         let result = commit_path_current(app, pen, closed, freeform);
         if result && matches!(owner.target, super::PenTarget::Shape { .. } | super::PenTarget::VectorMask(_)) {
-            app.ui.selected_path = Some("layer".into());
+            app.select_path(Some("layer"));
         }
         result
     });
@@ -970,10 +970,10 @@ fn commit_path_named(app: &mut PhotocraftApp, pen: &PenPath, closed: bool, freef
 fn as_owner<R>(app: &mut PhotocraftApp, owner: &PenOwner, f: impl FnOnce(&mut PhotocraftApp) -> R) -> R {
     let options = std::mem::replace(&mut *app.ui.tool_options, owner.options.clone());
     let vector_mask = std::mem::replace(&mut app.ui.vector_mask_target, owner.vector_mask);
-    app.ui.selected_path = match &owner.target {
-        super::PenTarget::Path { name, append } => append.then(|| name.clone()),
+    app.select_path(match &owner.target {
+        super::PenTarget::Path { name, append } => append.then(|| name.as_str()),
         _ => None,
-    };
+    });
     app.session.set_active_layer(owner.layer);
     let foreground = std::mem::replace(&mut app.session.tools.foreground, owner.foreground);
     let background = std::mem::replace(&mut app.session.tools.background, owner.background);
@@ -1008,7 +1008,7 @@ pub(super) fn make_shape_from_draft(app: &mut PhotocraftApp, pen: &PenPath) -> R
     if owner.as_ref().is_some_and(|o| matches!(o.target, super::PenTarget::Shape { .. })) {
         return try_pen_commit(app, false).map(|()| Value::Null);
     }
-    let selected = app.ui.selected_path.clone();
+    let selected = (app.ui.selected_path.clone(), app.ui.selected_path_ref);
     let params = |app: &mut PhotocraftApp| {
         let (path, consume) = draft_shape_path(app, pen).ok_or_else(|| tl!("No document").to_string())?;
         let params = json!({"path": path, "consumeWorkPath": consume, "useAlignedRendering": app.ui.tool_options.align_edges, "fill": fill_param(app), "stroke": stroke_param(app)});
@@ -1018,11 +1018,12 @@ pub(super) fn make_shape_from_draft(app: &mut PhotocraftApp, pen: &PenPath) -> R
         Some(o) => as_owner(app, o, params),
         None => params(app),
     };
-    app.ui.selected_path = selected;
+    app.ui.selected_path = selected.0;
+    app.ui.selected_path_ref = selected.1;
     let (params, consume) = made?;
     let r = app.run("path.toShape", params);
     if r.is_ok() && consume && app.ui.selected_path.as_deref() == Some("work") {
-        app.ui.selected_path = None;
+        app.select_path(None);
     }
     r
 }

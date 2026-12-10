@@ -356,6 +356,27 @@ impl PhotocraftApp {
         r
     }
 
+    /// Selects a path by the name the path commands address it with: "work" (in any spelling)
+    /// is the work path, "layer" the active layer's path, any other name a saved path.
+    ///
+    /// The row the selection means travels with the name (`selected_path_ref`): a saved path may
+    /// carry a name the path commands read as another path, and then the name alone does not say
+    /// which row was picked (#10482).
+    pub fn select_path(&mut self, name: Option<&str>) {
+        let row = name.and_then(|name| {
+            let st = self.session.active()?;
+            if photocraft_engine::vector_cmds::is_work(Some(name)) {
+                Some(crate::direct_select::PathRef::Work)
+            } else if name == "layer" {
+                Some(crate::direct_select::PathRef::Layer(st.active_layer.map_or(0, |id| id.0)))
+            } else {
+                st.doc.paths.iter().position(|p| p.name == name).map(crate::direct_select::PathRef::Saved)
+            }
+        });
+        self.ui.selected_path = name.map(str::to_owned);
+        self.ui.selected_path_ref = row;
+    }
+
     /// Keep one view per document, in tab order: a view and its windows stay with their document
     /// when tabs move (`document.move`) or close.
     /// Selects the newly attached type path on composite channel target so the path becomes immediately editable.
@@ -368,7 +389,7 @@ impl PhotocraftApp {
         if attached.is_some() && attached == active {
             // New path text becomes the editable target; its source work path stays intact.
             let _ = self.session.execute("channel.target.composite", json!({}));
-            self.ui.selected_path = Some("layer".into());
+            self.select_path(Some("layer"));
             self.ui.vector_mask_target = false;
             self.ui.mask_target = false;
         }
@@ -439,12 +460,12 @@ impl PhotocraftApp {
         self.select_attached_type_path(id, result);
         if result.is_ok() && id == "select.toWorkPath" {
             // Make Work Path selects the new work path in the Paths panel, as in Photoshop.
-            self.ui.selected_path = Some("work".into());
+            self.select_path(Some("work"));
         }
         if result.is_ok() && path_mask {
             // The new layer's vector mask becomes the active path, as in Photoshop: the path it
             // was made from is no longer selected, so the next fill layer isn't masked by it too.
-            self.ui.selected_path = Some("layer".into());
+            self.select_path(Some("layer"));
         }
         if result.is_ok() && creates_active_mask {
             // Adding a mask selects its thumbnail: the next brush or footer Delete targets it.
@@ -458,7 +479,7 @@ impl PhotocraftApp {
             self.ui.vector_mask_target = true;
             self.ui.mask_target = false;
             if matches!(id, "layer.vectorMask.currentPath" | "layer.vectorMask.fromPath") {
-                self.ui.selected_path = Some("layer".into());
+                self.select_path(Some("layer"));
             }
         }
         // A copy that runs as a background job is mirrored when it lands (`jobs_ui`).
@@ -542,7 +563,7 @@ impl PhotocraftApp {
             _ => false,
         };
         if !same_document {
-            self.ui.selected_path = None;
+            self.select_path(None);
             self.ui.canvas_tool_menu = None;
         }
         self.path_document = document;

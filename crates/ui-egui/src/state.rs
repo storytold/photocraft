@@ -384,6 +384,11 @@ pub struct UiState {
     /// Selected row in the Paths panel ("work" or a saved path name).
     #[serde(default)]
     pub selected_path: Option<String>,
+    /// The row that selection means: a saved path may carry a name the path commands resolve
+    /// to another path ("work" in any spelling, "layer"), and then the name alone does not say
+    /// which row was picked.
+    #[serde(default)]
+    pub selected_path_ref: Option<crate::direct_select::PathRef>,
     /// The document and Work Path deselected by making a selection from it with the Pen or Path
     /// Selection tool (#6079): the canvas hides that path until a path is selected again or the
     /// Work Path changes.
@@ -652,6 +657,7 @@ impl Default for UiState {
             direct_selection: Default::default(),
             type_path_geometry_cache: Default::default(),
             selected_path: None,
+            selected_path_ref: None,
             hidden_work_path: None,
             panels: Panels::default(),
             views: Vec::new(),

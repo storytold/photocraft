@@ -398,12 +398,12 @@ fn target_on_click(app: &mut PhotocraftApp, l: &Layer, was_active: bool, part: O
         // Paths drops the mask's path (#16783). The layer mask stays targeted instead.
         Some(LayerPart::VectorMask) if was_active && app.ui.vector_mask_target => {
             if app.ui.selected_path.as_deref() == Some("layer") {
-                app.ui.selected_path = None;
+                app.select_path(None);
             }
             actions.push(("ui.vectorMaskTarget".into(), json!(false)));
         }
         Some(LayerPart::VectorMask) => {
-            app.ui.selected_path = Some("layer".into());
+            app.select_path(Some("layer"));
             actions.push(("ui.vectorMaskTarget".into(), json!(true)));
         }
         Some(LayerPart::LayerMask) => {

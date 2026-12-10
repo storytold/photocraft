@@ -491,7 +491,7 @@ fn end_keeping(app: &mut PhotocraftApp) {
     let path = photocraft_engine::vector_cmds::path_json(&pen_path(&pen));
     let kept = app.run("path.set", json!({"name": "work", "op": "combine", "path": path})).is_ok();
     if kept {
-        app.ui.selected_path = Some("work".into());
+        app.select_path(Some("work"));
         // Undo gives the path back to the Pen here too (`pen_resume_on_undo`).
         remember_finish(app, draft, &before);
     }

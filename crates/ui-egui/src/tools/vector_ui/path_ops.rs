@@ -109,7 +109,7 @@ pub fn make_shape(app: &mut PhotocraftApp) -> Result<Value, String> {
         "useAlignedRendering": app.ui.tool_options.align_edges}),
     )?;
     if name == "work" && app.ui.selected_path.as_deref() == Some("work") {
-        app.ui.selected_path = None;
+        app.select_path(None);
     }
     Ok(r)
 }
@@ -136,7 +136,7 @@ pub(crate) fn deselect_loaded_path(app: &mut PhotocraftApp, name: &str) {
     if name == "layer" {
         return;
     }
-    app.ui.selected_path = None;
+    app.select_path(None);
     // Whichever path was loaded, nothing is the target path afterwards: a shown Work Path would
     // otherwise become the active path (a second ⌘↩ or the canvas menu's Delete Path acting on it).
     app.ui.hidden_work_path = app.session.active().and_then(|st| st.doc.work_path.clone().map(|p| (st.doc.id.0, p)));

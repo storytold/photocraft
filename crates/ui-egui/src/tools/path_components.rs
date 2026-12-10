@@ -39,7 +39,7 @@ pub(crate) fn untarget_saved_path_off(app: &mut PhotocraftApp, at: [f64; 2], tol
     if let Some((PathRef::Saved(_), path)) = target(app)
         && component_at(&path, at, tol).is_none()
     {
-        app.ui.selected_path = None;
+        app.select_path(None);
     }
 }
 

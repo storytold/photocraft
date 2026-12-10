@@ -269,7 +269,7 @@ pub(crate) fn select_result(app: &mut PhotocraftApp, id: LayerId, target: Target
     app.ui.frame_tool.selected = Some(id.0);
     app.ui.mask_target = false;
     app.ui.vector_mask_target = false;
-    app.ui.selected_path = None;
+    app.select_path(None);
     Ok(())
 }
 pub(crate) fn target(app: &PhotocraftApp, l: &Layer) -> Target {

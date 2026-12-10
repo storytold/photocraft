@@ -135,6 +135,55 @@ fn key_of_name(doc: &Document, name: &str, active: Option<photocraft_doc::LayerI
     }
 }
 
+/// The row the panel's selection means: the identity that travelled with the name, when that
+/// row is still there, else the name's own row. A saved path may carry the name the path
+/// commands read as another path ("work" in any spelling, "layer"), and then the name alone
+/// points at the wrong row.
+fn selected_key(doc: &Document, active: Option<photocraft_doc::LayerId>, name: Option<&str>, selected: Option<PathRef>) -> Option<PathRef> {
+    match selected_ref(doc, name, selected) {
+        // The layer's path row is the active layer's, as it is now: the id it was selected with
+        // may belong to a layer that is no longer active.
+        Some(PathRef::Layer(_)) | Some(PathRef::TypePath(_)) => active.map(|id| PathRef::Layer(id.0)),
+        Some(key) => Some(key),
+        None => name.and_then(|n| key_of_name(doc, n, active)),
+    }
+}
+
+/// The row the panel's selection means, when the identity still fits the name. A stale one (the
+/// name was set on its own) says nothing about the rows.
+///
+/// A saved path may carry the name the path commands read as another path ("work" in any
+/// spelling, "layer"), and then the name alone does not say which row was picked: the panel's
+/// row says it.
+pub(crate) fn selected_ref(doc: &Document, name: Option<&str>, selected: Option<PathRef>) -> Option<PathRef> {
+    let name = name?;
+    match selected {
+        // The saved row, as long as it still carries the name.
+        Some(PathRef::Saved(i)) => doc.paths.get(i).filter(|p| p.name == name).map(|_| PathRef::Saved(i)),
+        // The work path row, as long as the name is the work path's.
+        Some(PathRef::Work) => photocraft_engine::vector_cmds::is_work(Some(name)).then_some(PathRef::Work),
+        // The layer's path row, as long as the name is the layer's.
+        Some(key @ (PathRef::Layer(_) | PathRef::TypePath(_))) => (name == "layer").then_some(key),
+        _ => None,
+    }
+}
+
+/// Whether the row `key` is the selected one. The row's identity decides: a saved path may
+/// carry the name the path commands read as another path ("work" in any spelling, "layer"), and
+/// then the name alone marks two rows at once.
+fn row_is_selected(key: &PathRef, selected: Option<PathRef>) -> bool {
+    match selected {
+        None => true,
+        Some(selected) => matches!(
+            (selected, key),
+            (PathRef::Work, PathRef::Work)
+                | (PathRef::Layer(_), PathRef::Layer(_))
+                | (PathRef::TypePath(_), PathRef::TypePath(_))
+                | (PathRef::Saved(_), PathRef::Saved(_))
+        ),
+    }
+}
+
 /// The engine command the row menu's Make Symmetry Path runs on its row's path (#17383).
 pub(crate) const MAKE_SYMMETRY_PATH: &str = "paint.symmetryFromPath";
 /// The engine command the row menu's Disable Symmetry Path runs.
@@ -234,13 +283,21 @@ pub(crate) fn apply(app: &mut PhotocraftApp, event: PathsEvent<PathRef>) {
     let Some(st) = app.session.active() else { return };
     let (doc, active) = (st.doc.clone(), st.active_layer);
     match event {
-        PathsEvent::Select(None) => app.ui.selected_path = None,
+        PathsEvent::Select(None) => {
+            app.ui.selected_path = None;
+            app.ui.selected_path_ref = None;
+        }
         PathsEvent::Select(Some(key)) => {
             // Selecting the Work Path ends the hide from Make Selection (#6079).
             if key == PathRef::Work {
                 app.ui.hidden_work_path = None;
             }
-            app.ui.selected_path = name_of(&doc, &key);
+            let name = name_of(&doc, &key);
+            // The row the selection means: a saved path may carry a name the path commands
+            // resolve to another path ("work" in any spelling, "layer"), and then the name
+            // alone does not say which row was picked.
+            app.ui.selected_path_ref = if name.is_some() { Some(key) } else { None };
+            app.ui.selected_path = name;
         }
         PathsEvent::LoadSelection { key, operation, .. } => {
             let Some(name) = name_of(&doc, &key) else { return };
@@ -256,11 +313,15 @@ pub(crate) fn apply(app: &mut PhotocraftApp, event: PathsEvent<PathRef>) {
             let Some(name) = name_of(&doc, &key) else { return };
             // The renamed (or just saved) path stays the panel's target.
             if run(app, "path.rename", json!({"name": name, "to": text})).is_some() {
+                // The renamed path is a saved path now, even when the work path was saved under
+                // a new name: the row it is, not the name it carries.
+                let saved = app.session.active().and_then(|st| st.doc.paths.iter().position(|p| p.name == text));
                 app.ui.selected_path = Some(text);
+                app.ui.selected_path_ref = saved.map(PathRef::Saved);
             }
         }
         PathsEvent::Command { command, key, .. } => {
-            let target = key.or_else(|| app.ui.selected_path.as_deref().and_then(|n| key_of_name(&doc, n, active)));
+            let target = key.or_else(|| selected_key(&doc, active, app.ui.selected_path.as_deref(), app.ui.selected_path_ref));
             let Some(target) = target else { return };
             if command == PathsCommands::StrokePath {
                 // Stroke Path… asks for the tool first, as in Photoshop (#2978).
@@ -282,8 +343,11 @@ pub(crate) fn apply(app: &mut PhotocraftApp, event: PathsEvent<PathRef>) {
             }
         }
         PathsEvent::Footer { button, rows, mods, .. } => {
-            let selected =
-                rows.first().cloned().or_else(|| app.ui.selected_path.as_deref().and_then(|n| key_of_name(&doc, n, active))).unwrap_or(PathRef::Work);
+            let selected = rows
+                .first()
+                .cloned()
+                .or_else(|| selected_key(&doc, active, app.ui.selected_path.as_deref(), app.ui.selected_path_ref))
+                .unwrap_or(PathRef::Work);
             let name = name_of(&doc, &selected).unwrap_or_else(|| "work".into());
             match button {
                 PathsFooterButton::Fill => {
@@ -352,6 +416,7 @@ pub fn paths_panel(app: &mut PhotocraftApp, ui: &mut egui::Ui) {
     let doc = st.doc.clone();
     let can_fill = st.active_layer.and_then(|id| doc.layer(id)).is_some_and(|l| l.surface().is_some());
     let selected = app.ui.selected_path.clone();
+    let selected_ref = selected_ref(&doc, selected.as_deref(), app.ui.selected_path_ref);
     let rows: Vec<FwRow<PathRef>> = keyed_rows(&doc, st.active_layer)
         .into_iter()
         .map(|(key, entry)| {
@@ -360,7 +425,7 @@ pub fn paths_panel(app: &mut PhotocraftApp, ui: &mut egui::Ui) {
             let name = if entry.kind == PathRow::Work { tl!("Work Path").to_string() } else { entry.name.clone() };
             let symmetry = is_active_symmetry(st, &key);
             let mut row = FwRow::new(key, kind, name, outline(&entry.path));
-            row.selected = selected.is_some() && selected == engine_name;
+            row.selected = selected.is_some() && selected == engine_name && row_is_selected(&key, selected_ref);
             row.symmetry = symmetry;
             row
         })
