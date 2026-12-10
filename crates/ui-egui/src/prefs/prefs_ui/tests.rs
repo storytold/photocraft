@@ -158,7 +158,7 @@ fn edit(app: &mut PhotocraftApp, key: &str, value: PrefValue) {
 }
 
 /// A kittest harness on an app (built inside it, on the harness's context) with Preferences open on `section`.
-fn prefs_harness(
+pub(super) fn prefs_harness(
     files: &Arc<MemoryFiles>,
     section: &'static str,
     size: egui::Vec2,
@@ -568,6 +568,29 @@ fn a_wrongly_typed_value_resets_only_itself_and_is_repaired_on_disk() {
     tick(&mut next, &ctx);
     assert!(next.ui.notices.iter().all(|n| n.title != "Some preferences were reset"));
     assert_eq!(next.session.prefs().file_handling.autosave_minutes, 5);
+}
+
+/// Another instance saves a change after this one opened a spelled-out file (#20819) with a
+/// wrongly typed value; the repair of that value saves this instance's settings, and the other
+/// instance's change survives it and comes back into the session.
+#[test]
+fn a_repair_after_launch_keeps_another_instances_change() {
+    use photocraft_engine::presets::PresetsExt;
+    let fresh = photocraft_engine::Session::new();
+    let spelled_out = fresh.presets().to_json(&fresh)["tool_presets"].clone();
+    let files = Arc::new(MemoryFiles::new());
+    let saved = json!({"fileHandling": {"recentFileCount": "ten"}, "presets": {"tool_presets": spelled_out}});
+    seed(&files, &saved, Some(<prefs::SavedPrefs as Settings>::SCHEMA_VERSION));
+    let services = services_on(&files);
+    let other = OpenOptions::new(Location::Dir(DIR.into())).debounce(Duration::ZERO).files(files.clone());
+    let mut other = SettingsStore::<prefs::SavedPrefs>::open_with(other).0;
+    other.update(|p| p.prefs.performance.history_states = 33);
+    other.flush().unwrap();
+    let mut app = PhotocraftApp::new(photocraft_engine::Session::new(), services);
+    tick(&mut app, &egui::Context::default());
+    assert_eq!(stored(&files)["performance"]["historyStates"], 33, "the repair's save keeps the other instance's change");
+    assert_eq!(stored(&files)["fileHandling"]["recentFileCount"], 20, "and repairs the bad value");
+    assert_eq!(app.session.prefs().performance.history_states, 33, "the session takes the merged change in");
 }
 
 #[test]
@@ -1644,7 +1667,9 @@ fn tool_colors_first_saves_keep_other_instances_separate_edits() {
 fn tool_colors_preserve_finite_hdr_components() {
     let (mut app, store) = app_with_store();
     let fg = [1.5, -0.1, 0.6, 1.0];
-    app.run("tools.setColors", json!({"foreground": fg})).unwrap();
+    // `tools.setColors` clamps array components to 0..1 (#19691), so set the HDR colour on the
+    // session directly: this test is about saving and restoring it, not about the command.
+    app.session.tools.foreground = fg;
     crate::tool_memory::save_on_exit(&mut app).unwrap();
     let restored = app_on(&store);
     assert_eq!(restored.session.tools.foreground, fg);
@@ -1909,6 +1934,36 @@ fn self_labelled_performance_rows_show_their_label_once() {
     assert_eq!(count(&|t| t == "memory usage percent"), 1, "Memory Usage Percent is labelled once: {texts:?}");
 }
 
+/// #18831: Performance shows the Graphics block, and its Advanced section the GPU Backend choice, on every system, not
+/// only on Linux where the adapter choice lives. The choice lists the backends the system can use; choosing one and
+/// pressing OK saves it.
+#[test]
+fn the_gpu_backend_choice_shows_on_every_system() {
+    use egui::accesskit::Role;
+    use egui_kittest::kittest::Queryable;
+    // A backend this system lists, and one it doesn't (startup turns it into Automatic).
+    let (label, backend, unlisted) = if cfg!(windows) {
+        ("DirectX 12", prefs::GpuBackend::Dx12, "Metal")
+    } else if cfg!(target_os = "macos") {
+        ("Metal", prefs::GpuBackend::Metal, "DirectX 12")
+    } else {
+        ("Vulkan", prefs::GpuBackend::Vulkan, "DirectX 12")
+    };
+    let (_, files) = app_with_store();
+    let mut h = prefs_harness(&files, "performance", vec2(1280.0, 800.0), |_| {});
+    assert!(painted_texts(&h).iter().any(|(text, _)| text == "Graphics"), "the Graphics block is shown");
+    h.get_by_role_and_label(Role::Button, "Advanced").click();
+    h.run_steps(3);
+    h.get_by_role_and_label(Role::ComboBox, "GPU Backend").click();
+    h.run_steps(3);
+    assert!(h.query_by_label(unlisted).is_none(), "{unlisted} is not offered on this system");
+    h.get_by_label(label).click();
+    h.run_steps(3);
+    h.get_by_label("OK").click();
+    h.run_steps(4);
+    assert_eq!(h.state().session.prefs().performance.gpu_backend, backend, "the chosen backend is saved");
+}
+
 // --- the window's frame (#17014) -----------------------------------------------------------------------------------
 
 /// The page the open Preferences window shows, as `ui.inspect` reads it.
@@ -1916,6 +1971,31 @@ fn shown_page(app: &PhotocraftApp) -> String {
     use craft::ui::dialog::StackDialog as _;
     let dialog = app.framework.dialogs.get::<super::dialogs::PrefsDialog>().expect("Preferences is open");
     dialog.json_fields().and_then(|fields| fields["page"].as_str().map(str::to_string)).unwrap_or_default()
+}
+
+/// #18850: OK, Cancel, Prev and Next stand in one column at the right of the page, top to bottom, as in the reference
+/// application; they stood in a row there, whose width squeezed the page.
+#[test]
+fn preferences_buttons_stand_in_a_column_beside_the_page() {
+    use egui_kittest::kittest::Queryable;
+    let (_, files) = app_with_store();
+    let h = prefs_harness(&files, "performance", vec2(1280.0, 800.0), |_| {});
+    let rect = |label: &str| h.get_by_label(label).rect();
+    let (ok, cancel, prev, next) = (rect("OK"), rect("Cancel"), rect("Prev"), rect("Next"));
+    assert!(ok.bottom() <= cancel.top() && cancel.bottom() <= prev.top() && prev.bottom() <= next.top(), "top to bottom: {ok:?} {cancel:?} {prev:?} {next:?}");
+    for button in [cancel, prev, next] {
+        assert!((button.left() - ok.left()).abs() < 1.0, "one column under OK: {button:?} vs {ok:?}");
+    }
+    // The page is the body labelled with its title that holds its rows; a row's text alone can end well short of the
+    // page's right edge.
+    let row = painted_texts(&h).into_iter().find(|(text, _)| text == "History states").map(|(_, rect)| rect).expect("the page is shown");
+    let page = h
+        .query_all_by_label("Performance")
+        .map(|node| node.rect())
+        .filter(|rect| rect.contains_rect(row))
+        .reduce(|widest, rect| if rect.right() > widest.right() { rect } else { widest })
+        .expect("the page's body is labelled with its title");
+    assert!(ok.left() >= page.right(), "the buttons stand beside the page: {ok:?} {page:?}");
 }
 
 #[test]
@@ -1935,4 +2015,35 @@ fn preferences_steps_pages_with_prev_and_next_and_has_no_apply() {
     h.run_steps(2);
     assert_ne!(shown_page(h.state()), next, "Prev on the first page wraps to the last, not the second");
     assert_ne!(shown_page(h.state()), "general");
+}
+
+/// #18833: Memory Usage Percent keeps its label whole, on one line, after the Preferences window is made wider. The
+/// check box went into the control column of the label column without room for its label, which then broke one
+/// letter per line and was clipped to the row: only "M" showed.
+#[test]
+fn memory_usage_percent_keeps_its_label_whole_in_a_wider_window() {
+    use egui_kittest::kittest::Queryable;
+    let (_, files) = app_with_store();
+    let size = vec2(1280.0, 800.0);
+    let mut h = prefs_harness(&files, "performance", size, |_| {});
+    let frame =
+        h.query_all_by_label("Preferences").map(|node| node.rect()).max_by(|a, b| a.area().total_cmp(&b.area())).expect("the Preferences window is shown");
+    // Drag its bottom-right corner towards the window's.
+    let (from, to) = (frame.max - vec2(2.0, 2.0), size.to_pos2() - vec2(4.0, 4.0));
+    let primary = |pos, pressed| egui::Event::PointerButton { pos, button: egui::PointerButton::Primary, pressed, modifiers: Default::default() };
+    h.event(egui::Event::PointerMoved(from));
+    h.run_steps(1);
+    h.event(primary(from, true));
+    h.run_steps(1);
+    for step in 1..=10 {
+        h.event(egui::Event::PointerMoved(from + (to - from) * (step as f32 / 10.0)));
+        h.run_steps(1);
+    }
+    h.event(primary(to, false));
+    h.run_steps(4);
+    let texts = painted_texts(&h);
+    let rect = |name: &str| texts.iter().find(|(text, _)| text == name).map(|(_, rect)| *rect).unwrap_or_else(|| panic!("{name:?} is painted"));
+    let line = rect("History states").height();
+    let label = rect("Memory Usage Percent");
+    assert!(label.height() < line * 1.5, "Memory Usage Percent stays on one line: {label:?}, a line is {line}");
 }

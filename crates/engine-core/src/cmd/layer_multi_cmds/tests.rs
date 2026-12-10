@@ -2060,6 +2060,45 @@ fn duplicate_hide_lock_and_reverse_selected() {
     assert_eq!(s.active().unwrap().history.entries().last().map(|e| e.as_str()), Some("Reverse"));
 }
 
+#[test]
+fn lock_layers_rejects_unknown_params_without_changing_locks_or_history() {
+    let mut s = session(8);
+    let a = rect_layer(&mut s, Rect::new(0, 0, 5, 5));
+    let b = rect_layer(&mut s, Rect::new(10, 0, 15, 5));
+    let other = rect_layer(&mut s, Rect::new(20, 0, 25, 5));
+    select_all(&mut s, &[a, b]);
+    let locks = |s: &Session| [a, b, other].map(|id| doc(s).layer(id).unwrap().locks);
+    let original = locks(&s);
+    s.execute("layer.lockLayers", json!({"position": true})).unwrap();
+    let partial = locks(&s);
+    let mut expected = original;
+    expected[0].position = true;
+    expected[1].position = true;
+    assert_eq!(partial, expected);
+    s.execute("edit.undo", json!({})).unwrap();
+    let history = s.active().unwrap().history.entries();
+    let history_rows: Vec<_> = s.active().unwrap().history.row_ids().collect();
+
+    for (key, params) in
+        [("positon", json!({"positon": true})), ("positon", json!({"positon": true, "pixels": true})), ("layer", json!({"layer": other.0, "position": true}))]
+    {
+        let err = s.execute("layer.lockLayers", params).unwrap_err().to_string();
+        assert!(err.contains(&format!("unknown parameter `{key}`")), "{err}");
+        assert_eq!(locks(&s), original);
+        assert_eq!(s.active().unwrap().history.entries(), history);
+        assert!(s.active().unwrap().history.row_ids().eq(history_rows.iter().copied()));
+    }
+
+    s.execute("edit.redo", json!({})).unwrap();
+    assert_eq!(locks(&s), partial);
+    s.execute("layer.lockLayers", Value::Null).unwrap();
+    let toggled = locks(&s);
+    assert!(toggled[0].all && toggled[1].all);
+    assert_eq!(toggled[2], original[2]);
+    s.execute("layer.lockLayers", json!({})).unwrap();
+    assert_eq!(locks(&s), partial);
+}
+
 /// #4892: Lock Image Pixels includes Lock Transparent Pixels, so the two are never both on:
 /// locking the pixels clears the transparency lock, which stays off while they are locked,
 /// through both `layer.setProps` and `layer.lockLayers`.

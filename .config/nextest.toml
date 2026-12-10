@@ -34,6 +34,19 @@ heavy-filter = { max-threads = 1 }
 filter = 'package(photocraft-gpu) | test(/(^|::|_)gpu_tests::/)'
 test-group = 'gpu'
 
+# These CLI integration cases composite documents through wgpu child processes.
+# Schedule them under the existing device limit and on the Linux lavapipe shard.
+[[profile.default.overrides]]
+filter = '''
+  package(photocraft-cli) & binary(it) & (
+    test(=gpu::explicit_flags_override_environment) |
+    test(=gpu::convert_and_run_honor_gpu_flag_and_preserve_stdout_protocol) |
+    test(=gpu::batch_recovers_renderer_after_failed_item_and_preserves_gpu_policy) |
+    test(=gpu::serve_gpu_preserves_clean_protocol_stdout_and_drains_diagnostics_to_stderr)
+  )
+'''
+test-group = 'gpu'
+
 [[profile.default.overrides]]
 filter = 'package(photocraft-automation) & test(/^mcp_wait::/)'
 test-group = 'heavy-filter'

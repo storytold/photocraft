@@ -186,6 +186,7 @@ pub(super) fn members(app: &mut PhotocraftApp, ui: &mut egui::Ui) {
     let opacity = number(tl!("Opacity"), bind_tracked!(app.ui.tool_options => fill_opacity), 1.0..=100.0)
         .whole()
         .unit("%")
+        .popup_slider()
         .tooltip(tl!("Set opacity for fill"))
         .show(ui)
         .out_of_range;
@@ -212,3 +213,7 @@ pub(super) fn members(app: &mut PhotocraftApp, ui: &mut egui::Ui) {
 #[cfg(test)]
 #[path = "paint_bucket_indexed_bar_tests.rs"]
 mod paint_bucket_indexed_bar_tests;
+
+#[cfg(test)]
+#[path = "fill_opacity_slider_tests.rs"]
+mod fill_opacity_slider_tests;

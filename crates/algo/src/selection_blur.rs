@@ -542,8 +542,7 @@ impl CosKernel {
     }
 }
 
-/// The feather's Gaussian σ for `radius`, capped at [`MAX_SIGMA`]. Below 0.1 the feather leaves
-/// the mask as it is.
+/// The feather's Gaussian σ, capped at [`MAX_SIGMA`]. Below 0.1 the feather leaves the mask as it is.
 fn feather_sigma(radius: f32) -> f32 {
     let sigma = if radius.is_finite() {
         radius.max(0.0)
@@ -552,7 +551,13 @@ fn feather_sigma(radius: f32) -> f32 {
     } else {
         0.0
     };
-    sigma.min(MAX_SIGMA)
+    if (0.1..1.0).contains(&sigma) {
+        // Fit the sampled Gaussian's edge coverage to the 0.2 and 0.5 px measurements
+        // (#18108). The mapping increases smoothly to the existing 1 px endpoint.
+        sigma.powf(0.57)
+    } else {
+        sigma.min(MAX_SIGMA)
+    }
 }
 
 /// How far [`feather`] spreads, in pixels: its kernel's truncation radius `⌈3σ⌉`, or 0 when it
@@ -562,11 +567,8 @@ pub(crate) fn feather_reach(radius: f32) -> usize {
     if sigma < 0.1 { 0 } else { (sigma * 3.0).ceil() as usize }
 }
 
-/// Select › Modify › Feather: Gaussian blur of the mask with `σ = radius`, the kernel truncated
-/// at `⌈3σ⌉` and normalized, zero beyond the canvas. Photoshop's feather radius is the Gaussian's
-/// σ (measured on Photoshop 27.11; the same mapping the mask feather uses, fitted on the
-/// psd-tools corpus in `photocraft_compose::masks::feather_sigma`). It was `radius / 2`: half
-/// as wide as Photoshop's.
+/// Select › Modify › Feather: Gaussian blur of the mask, normalized and truncated at `⌈3σ⌉`,
+/// with zero coverage beyond the canvas. Use the requested radius as σ from 1 px onward.
 pub(crate) fn feather(m: &[f32], w: usize, h: usize, radius: f32) -> Vec<f32> {
     let n = w.saturating_mul(h);
     let sigma = feather_sigma(radius);
@@ -748,7 +750,7 @@ mod tests {
         for (w, h, seed) in [(97, 61, 1), (40, 150, 2), (13, 7, 3)] {
             for (kind, m) in masks(w, h, seed) {
                 for radius in [0.1, 0.3, 1.0, 2.5, 8.0, 9.0, 17.0, 25.0, 50.0, 120.0, 1000.0] {
-                    let d = max_diff(&feather(&m, w, h, radius), &oracle::feather(&m, w, h, radius));
+                    let d = max_diff(&feather(&m, w, h, radius), &oracle::feather(&m, w, h, feather_sigma(radius)));
                     assert!(d <= 1.0 / 255.0, "{kind} {w}x{h} r {radius}: {d}");
                 }
             }

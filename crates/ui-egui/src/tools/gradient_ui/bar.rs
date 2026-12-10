@@ -130,10 +130,11 @@ pub(crate) fn bar(app: &mut PhotocraftApp, ui: &mut egui::Ui) {
             labelled(ui, tl!("Opacity"), |ui| {
                 let reader = Env::of(ui).units().reader(None);
                 let decimal = reader.decimal_separator();
-                // Three decimals, as the field writes without a codec.
+                // The codec displays existing fractional values; the field rounds typed commits.
                 let codec = NumberCodec::new(reader, 3).parse_with(move |text| opacity_typed(text, decimal));
                 let field = NumberField::new(tl!("Opacity").to_owned(), Bind::given(Some(f64::from(fill_opacity))))
                     .range(1.0..=100.0)
+                    .commit_decimals(0)
                     .unit("%")
                     .scrub_by_label()
                     .codec(codec);
@@ -217,6 +218,10 @@ fn preset_picker(app: &mut PhotocraftApp, ui: &mut egui::Ui, at: egui::Pos2) {
         keep_popup(ui, PresetPopup { open: false, ..popup });
     }
 }
+
+#[cfg(test)]
+#[path = "../../gradient_opacity_whole_numbers_tests.rs"]
+mod gradient_opacity_whole_numbers_tests;
 
 #[cfg(test)]
 #[path = "../../gradient_mask_target_greyed_modes_tests.rs"]
