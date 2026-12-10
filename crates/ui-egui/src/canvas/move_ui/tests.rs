@@ -809,11 +809,7 @@ fn a_costly_drag_shows_a_snapshot_and_its_drop_redraws_where_the_layers_land() {
     assert_eq!(r, Some(landed.inflate(reach)));
 }
 
-/// A release after the canvas showed one of the drag's previews, but not its final offset,
-/// redraws the move's own damage and where that preview drew the layers, not the whole canvas:
-/// the pointer went past both places before coming back.
-#[test]
-fn a_release_after_an_overshooting_preview_redraws_the_move_and_that_preview() {
+fn overshooting_move() -> (PhotocraftApp, u64) {
     let mut app = PhotocraftApp::new(photocraft_engine::Session::new(), crate::Services::default());
     app.session.execute("file.new", json!({"width": 128, "height": 128})).unwrap();
     app.sync_views();
@@ -829,6 +825,15 @@ fn a_release_after_an_overshooting_preview_redraws_the_move_and_that_preview() {
     crate::canvas::tool_event(&mut app, ToolEvent::Move { x: 96.0, y: 96.0, pressure: 1.0 }, m);
     let (_, key) = super::display_doc(&mut app, 0).expect("a live drag");
     assert!(super::is_preview_key(key));
+    (app, key)
+}
+
+/// A release after the canvas showed one of the drag's previews, but not its final offset,
+/// redraws the move's own damage and where that preview drew the layers, not the whole canvas:
+/// the pointer went past both places before coming back.
+#[test]
+fn a_release_after_an_overshooting_preview_redraws_the_move_and_that_preview() {
+    let (mut app, key) = overshooting_move();
     let before = app.session.active().unwrap().revision;
     // Released at (20, 9), far from the (80, 80) the canvas showed.
     super::finish(&mut app, 20.0, 9.0);
@@ -839,6 +844,46 @@ fn a_release_after_an_overshooting_preview_redraws_the_move_and_that_preview() {
     assert_eq!(r.union(&moved), r, "where the layer was and is");
     assert_eq!(r.union(&Rect::new(90, 90, 102, 102)), r, "where the preview drew it");
     assert_ne!(r, Rect::new(0, 0, 128, 128), "not the whole canvas");
+}
+
+/// Even when the release offset was previewed, an output that still shows the overshoot must clear it.
+#[test]
+fn a_release_only_reuses_the_preview_that_matches_the_committed_move() {
+    for saw_final_preview in [false, true] {
+        let (mut app, overshoot_key) = overshooting_move();
+        let m = egui::Modifiers::NONE;
+        crate::canvas::tool_event(&mut app, ToolEvent::Move { x: 36.0, y: 25.0, pressure: 1.0 }, m);
+        let (_, final_key) = super::display_doc(&mut app, 0).expect("a preview at the release offset");
+        assert_ne!(overshoot_key, final_key);
+
+        let st = app.session.active().unwrap();
+        let before = st.revision;
+        let cache_id = (st.doc.id, crate::canvas::GPU_OUTPUT);
+        let (display, _) = crate::canvas::display::canvas_display(&app, &st.doc, None);
+        let display_key = crate::canvas::display::texture_key(display.as_deref(), &st.doc);
+        let seen_key = if saw_final_preview { final_key } else { overshoot_key };
+        app.canvases.insert(cache_id, crate::canvas::CanvasCache { revision: before, preview_key: seen_key ^ display_key, on_gpu: true });
+
+        crate::canvas::tool_event(&mut app, ToolEvent::Up { x: 36.0, y: 25.0 }, m);
+
+        let st = app.session.active().unwrap();
+        assert_eq!(st.revision, before + 1, "the release committed the move");
+        let overshoot = Rect::new(90, 90, 102, 102);
+        let moved = st.last_damage.expect("the command's move damage");
+        assert!(moved.intersect(&overshoot).is_empty(), "the command alone cannot clear the overshoot");
+        let cache = &app.canvases[&cache_id];
+        let seen = (cache.revision, cache.preview_key);
+        let redraw = crate::canvas::textures::damage_since(&app, 0, seen, (st.revision, 0), display_key, (st.damage_from(), Some(moved)))
+            .expect("the release redraw stays bounded");
+        if saw_final_preview {
+            assert_eq!(seen.1, display_key, "the final preview is reusable");
+            assert_eq!(redraw, moved);
+        } else {
+            assert_eq!(seen.1, overshoot_key ^ display_key, "the older preview keeps its identity");
+            assert_eq!(redraw.union(&moved).union(&overshoot), redraw, "redraw clears both the move and the overshoot");
+            assert_ne!(redraw, st.doc.bounds(), "the whole canvas need not be redrawn");
+        }
+    }
 }
 
 /// A snapshot shows only what lies on the canvas, sampling the matching part of its texture.
