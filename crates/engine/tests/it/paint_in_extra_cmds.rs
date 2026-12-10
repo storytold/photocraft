@@ -32,21 +32,20 @@ fn equalize_average_and_clouds_edit_the_targeted_channel() {
                 let mut p = match target {
                     "quickMask" => {
                         s.execute("select.editInQuickMaskMode", json!({"on": true})).unwrap();
-                        json!({"seed": 1})
+                        json!({})
                     }
                     "alpha" => {
                         s.execute("channel.new", json!({"fill": "white"})).unwrap();
                         s.execute("channel.target", json!({"channel": 0})).unwrap();
-                        json!({"seed": 1})
+                        json!({})
                     }
                     _ => {
                         s.execute("layer.layerMask.revealAll", json!({})).unwrap();
-                        json!({"seed": 1, "target": "mask"})
+                        json!({"target": "mask"})
                     }
                 };
-                // Average has no seed parameter; only Clouds uses it.
-                if cmd == "filter.blur.average" {
-                    p.as_object_mut().unwrap().remove("seed");
+                if matches!(cmd, "filter.render.clouds" | "filter.render.differenceClouds") {
+                    p["seed"] = json!(1);
                 }
                 // Two levels in the target, so Equalize and Average have something to change.
                 let edit_target = json!({ "target": if target == "alpha" { json!({"channel": 0}) } else { json!(target) } });

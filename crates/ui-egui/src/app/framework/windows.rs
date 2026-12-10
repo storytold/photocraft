@@ -1,10 +1,10 @@
-//! The window system PhotoCraft installs in the runtime: the platform's own ([`SystemWindows`]),
-//! with the connected monitors listed (#13599).
+//! The window system PhotoCraft installs in the runtime: the one the app picks for the platform
+//! (the system's own, or none for a headless context), with the connected monitors listed (#13599).
 //!
 //! The runtime records the monitor each OS window is on and fits a saved window to the monitors
 //! connected when it opens again: a native dock window left on a monitor that is still there
 //! opens where it was left, one left on a monitor that is gone opens on the main window's monitor,
-//! wholly on it. `SystemWindows` lists no monitors, and without them the runtime keeps every saved
+//! wholly on it. The platform's window system lists no monitors, and without them the runtime keeps every saved
 //! position as it is, also one on a monitor that is no longer connected, where the window opens
 //! out of reach. winit lists them; the app reads them from its main window ([`refresh`]) into the
 //! list this window system reports.
@@ -12,12 +12,18 @@
 use std::sync::{Arc, Mutex, PoisonError};
 
 use craft::behavior::monitor::{Monitor, MonitorKey};
-use craft::window::system::{SystemWindows, WindowSystem};
+use craft::window::system::{HeldButtons, WindowSystem};
 
-/// [`SystemWindows`] with the monitors the app last read.
-#[derive(Debug, Default)]
+/// The platform's window system with the monitors the app last read.
 pub(crate) struct DesktopWindows {
+    platform: Arc<dyn WindowSystem>,
     monitors: Mutex<Vec<Monitor>>,
+}
+
+impl std::fmt::Debug for DesktopWindows {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.debug_struct("DesktopWindows").field("monitors", &self.monitors).finish_non_exhaustive()
+    }
 }
 
 impl DesktopWindows {
@@ -29,19 +35,23 @@ impl DesktopWindows {
 
 impl WindowSystem for DesktopWindows {
     fn desktop_pointer(&self) -> Option<[f32; 2]> {
-        SystemWindows.desktop_pointer()
+        self.platform.desktop_pointer()
     }
 
-    fn primary_held(&self) -> Option<bool> {
-        SystemWindows.primary_held()
+    fn buttons_held(&self) -> Option<HeldButtons> {
+        self.platform.buttons_held()
+    }
+
+    fn discard_marked_text(&self) -> bool {
+        self.platform.discard_marked_text()
     }
 
     fn command_held(&self) -> Option<bool> {
-        SystemWindows.command_held()
+        self.platform.command_held()
     }
 
     fn warp_pointer(&self, to: [f32; 2]) -> bool {
-        SystemWindows.warp_pointer(to)
+        self.platform.warp_pointer(to)
     }
 
     fn monitors(&self) -> Vec<Monitor> {
@@ -54,10 +64,11 @@ fn key() -> egui::Id {
     egui::Id::unique("photocraft-desktop-windows")
 }
 
-/// The window system for the runtime installed on `ctx`, made on the first call; [`of`] finds it
-/// again. A second install on the same context (which the runtime refuses) gets the same one.
-pub(crate) fn for_context(ctx: &egui::Context) -> Arc<DesktopWindows> {
-    ctx.data_mut(|data| data.get_temp_mut_or_insert_with(key(), || Arc::new(DesktopWindows::default())).clone())
+/// The window system for the runtime installed on `ctx`, over `platform`, made on the first call;
+/// [`of`] finds it again. A second install on the same context (which the runtime refuses) gets the
+/// same one.
+pub(crate) fn for_context(ctx: &egui::Context, platform: Arc<dyn WindowSystem>) -> Arc<DesktopWindows> {
+    ctx.data_mut(|data| data.get_temp_mut_or_insert_with(key(), || Arc::new(DesktopWindows { platform, monitors: Mutex::default() })).clone())
 }
 
 /// The window system installed on `ctx`, once the runtime is.
@@ -104,6 +115,7 @@ pub(crate) fn refresh(ctx: &egui::Context, frame: &eframe::Frame) {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use craft::window::system::NoWindows;
 
     #[test]
     fn a_monitor_keeps_winits_pixels_name_and_scale() {
@@ -124,7 +136,7 @@ mod tests {
     #[test]
     fn the_installed_system_lists_the_monitors_set_on_it() {
         let ctx = egui::Context::default();
-        let installed: Arc<dyn WindowSystem> = for_context(&ctx);
+        let installed: Arc<dyn WindowSystem> = for_context(&ctx, Arc::new(NoWindows));
         assert!(installed.monitors().is_empty());
         let main = monitor(Some("main".into()), [0, 0], [1920, 1080], 1.0).unwrap();
         of(&ctx).unwrap().set_monitors(vec![main.clone()]);
