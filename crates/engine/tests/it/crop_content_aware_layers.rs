@@ -271,10 +271,16 @@ fn background_active_is_not_a_second_target() {
 /// group) and Delete Cropped Pixels off, its own branch of `fill_uncovered`.
 #[test]
 fn unmeasured_active_targets_and_delete_off_keep_the_legacy_target() {
+    let (source, ids) = scene();
     for turned in [false, true] {
         let (x, y) = extension_sample();
         for (text, locked_group, delete) in [(true, false, true), (false, true, true), (false, false, false)] {
-            let (mut s, ids) = scene();
+            // Reuse the fixture pixels while giving each pair of crops independent history.
+            let mut original = doc(&source).clone();
+            original.id = photocraft_doc::DocId::fresh();
+            let mut s = Session::new();
+            s.add_document(original, None);
+            s.tools.background = source.tools.background;
             let active = if text { ids.text } else { ids.quads };
             if locked_group {
                 s.edit("Group active", |d, _| {
