@@ -1191,6 +1191,10 @@ impl PhotocraftApp {
         if r.is_ok() && id == "select.toWorkPath" {
             // Make Work Path selects the new work path in the Paths panel, as in Photoshop.
             self.ui.selected_path = Some("work".into());
+            // It must also show it, in case it was hidden (#7461), whichever route ran the command.
+            if let Some(doc) = self.session.active().map(|st| st.doc.id) {
+                vector_ui::show_work_path(self, doc);
+            }
         }
         if r.is_ok() && path_mask {
             // The new layer's vector mask becomes the active path, as in Photoshop: the path it

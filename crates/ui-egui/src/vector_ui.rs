@@ -1902,16 +1902,11 @@ pub fn paths_panel(app: &mut PhotocraftApp, ui: &mut egui::Ui) {
     if let Some(name) = stroke_dialog {
         crate::canvas_tool_menu::stroke_path_dialog(app, &name);
     }
-    if let Some((cmd, p)) = action {
-        match app.run(cmd, p) {
-            // Making a new work path from the selection must show it, in case it was hidden (#7461).
-            Ok(_) if cmd == "select.toWorkPath" => show_work_path(app, doc.id),
-            Ok(_) => {}
-            Err(e) => {
-                app.ui.status = e;
-                app.ui.status_error = true;
-            }
-        }
+    if let Some((cmd, p)) = action
+        && let Err(e) = app.run(cmd, p)
+    {
+        app.ui.status = e;
+        app.ui.status_error = true;
     }
 }
 
