@@ -343,3 +343,24 @@ fn save_as_tiff_is_a_copy_when_the_tiff_cant_keep_the_layers() {
         }
     }
 }
+
+/// The same through TIFF Options, as interactive Save As asks it: OK writes the parked save as a
+/// copy for a layered Lab document, and as the document's file for a layered RGB one.
+#[test]
+fn save_as_tiff_through_tiff_options_is_a_copy_when_the_tiff_cant_keep_the_layers() {
+    for (mode, keeps) in [("lab", false), ("rgb", true)] {
+        let mut app = app();
+        app.run("file.new", json!({"width": 4, "height": 4, "name": "Untitled-2", "mode": mode})).unwrap();
+        app.run("layer.new.layer", json!({})).unwrap();
+        let ctx = app.ctx().clone();
+        let before = identity(&app);
+        app.save_as(Some("art.tif".into())).unwrap();
+        crate::format_prompts::confirm(&mut app, &ctx);
+        let st = app.session.active().unwrap();
+        if keeps {
+            assert_eq!((st.path.as_deref(), st.saved_revision), (Some("art.tif"), st.revision), "{mode}");
+        } else {
+            assert_eq!(identity(&app), before, "{mode}: the flat TIFF is a copy");
+        }
+    }
+}
