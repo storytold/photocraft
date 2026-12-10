@@ -840,12 +840,8 @@ fn check_windowed_tool_feather(tool: &str) {
     soft_selection.fill_rect(Rect::new(70, 60, 90, 80), &[1.0]);
     for (case, r) in shapes.into_iter().enumerate() {
         for aa in [false, true] {
-            let pts = [
-                (r.x0 as f32 + 0.125, r.y0 as f32 + 0.375),
-                (r.x1 as f32, r.y0 as f32),
-                (r.x1 as f32 - 0.25, r.y1 as f32 + 0.125),
-                (r.x0 as f32, r.y1 as f32),
-            ];
+            let pts =
+                [(r.x0 as f32 + 0.125, r.y0 as f32 + 0.375), (r.x1 as f32, r.y0 as f32), (r.x1 as f32 - 0.25, r.y1 as f32 + 0.125), (r.x0 as f32, r.y1 as f32)];
             let input = if tool == "lasso" {
                 sel::polygon(&pts, area, aa)
             } else {
