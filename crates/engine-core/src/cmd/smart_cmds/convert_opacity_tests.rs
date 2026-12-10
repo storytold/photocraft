@@ -158,3 +158,63 @@ fn a_comp_saved_before_conversion_keeps_its_effective_opacity() {
         assert!((a.opacity * inside - saved).abs() < 1e-5, "{}: {} x {inside} should stay {saved}", comp.name, a.opacity);
     }
 }
+
+fn comp_with_opacity(id: LayerId, opacity: f32) -> photocraft_doc::LayerComp {
+    use photocraft_doc::{CompAppearance, CompLayerState, LayerComp};
+    LayerComp {
+        id: 1,
+        name: "Comp 1".into(),
+        comment: String::new(),
+        apply_visibility: true,
+        apply_position: false,
+        apply_appearance: true,
+        states: vec![CompLayerState {
+            layer: id,
+            visible: Some(true),
+            position: None,
+            appearance: Some(CompAppearance { blend: BlendMode::Normal, opacity, fill_opacity: 1.0, effects: Default::default() }),
+        }],
+    }
+}
+
+/// Applying the comp after conversion must show the layer at its saved opacity.
+fn effective_saved_opacity(s: &Session, so: LayerId) -> f32 {
+    let doc = &s.active().unwrap().doc;
+    let a = doc.layer_comps[0].states[0].appearance.as_ref().unwrap();
+    assert_eq!(doc.layer_comps[0].states[0].layer, so, "the comp follows the smart object");
+    a.opacity * inner_doc(s, so).layers[0].opacity
+}
+
+#[test]
+fn a_comp_with_a_higher_opacity_than_the_layer_can_still_restore_it() {
+    let mut s = crate::session();
+    s.execute("file.new", json!({"width": 64, "height": 48})).unwrap();
+    s.execute("layer.new.layer", json!({})).unwrap();
+    paint_active(&mut s, [0.8, 0.2, 0.1, 1.0]);
+    let id = s.active().unwrap().active_layer.unwrap();
+    s.execute("layer.setProps", json!({"layer": id, "opacity": 0.5})).unwrap();
+    s.edit("comps", |doc, _| {
+        doc.layer_comps = vec![comp_with_opacity(id, 0.9)];
+        Ok(())
+    })
+    .unwrap();
+    let so = convert_one(&mut s);
+    assert!((effective_saved_opacity(&s, so) - 0.9).abs() < 1e-5, "the saved 90 % is reachable");
+}
+
+#[test]
+fn a_comp_can_show_a_layer_converted_at_zero_opacity() {
+    let mut s = crate::session();
+    s.execute("file.new", json!({"width": 64, "height": 48})).unwrap();
+    s.execute("layer.new.layer", json!({})).unwrap();
+    paint_active(&mut s, [0.8, 0.2, 0.1, 1.0]);
+    let id = s.active().unwrap().active_layer.unwrap();
+    s.execute("layer.setProps", json!({"layer": id, "opacity": 0.0})).unwrap();
+    s.edit("comps", |doc, _| {
+        doc.layer_comps = vec![comp_with_opacity(id, 0.8)];
+        Ok(())
+    })
+    .unwrap();
+    let so = convert_one(&mut s);
+    assert!((effective_saved_opacity(&s, so) - 0.8).abs() < 1e-5, "the saved 80 % is reachable");
+}

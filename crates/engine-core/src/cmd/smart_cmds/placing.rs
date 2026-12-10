@@ -359,9 +359,14 @@ pub(super) fn convert(s: &mut Session, p: &Value) -> Result<Value> {
         let ids = crate::layer_multi_cmds::top_level(doc, &ids);
         let top = *ids.last().ok_or_else(|| other("no layer selected"))?;
         let l = doc.layer(top).ok_or(EngineError::NoLayer(top))?;
-        let source_opacity = l.opacity;
-        let so = if ids.len() == 1 {
+        // A comp that saved a higher opacity than the layer has now could not be restored once
+        // the opacity lives inside the contents, so such a layer keeps it on the smart object.
+        let fold = ids.len() == 1 && !comp_saves_higher_opacity(doc, top, l.opacity);
+        let source_opacity = if fold { l.opacity } else { 1.0 };
+        let so = if fold {
             layer_to_smart_folding_presentation(doc, l)?
+        } else if ids.len() == 1 {
+            layer_to_smart(doc, l)?
         } else {
             let children = ids.iter().map(|id| doc.layer(*id).cloned().ok_or(EngineError::NoLayer(*id))).collect::<Result<Vec<_>>>()?;
             layers_to_smart(doc, &l.name, children)?
@@ -381,6 +386,15 @@ pub(super) fn convert(s: &mut Session, p: &Value) -> Result<Value> {
     })?;
     crate::layer_multi_cmds::reselect(s, vec![new_id], Some(new_id));
     Ok(json!({"layer": new_id.0}))
+}
+
+/// Whether a layer comp (or the last document state) records `layer` with an opacity above
+/// `opacity`. That includes every nonzero saved opacity of a layer at 0 %.
+fn comp_saves_higher_opacity(doc: &Document, layer: LayerId, opacity: f32) -> bool {
+    doc.layer_comps
+        .iter()
+        .chain(doc.last_document_state.as_ref())
+        .any(|comp| comp.states.iter().any(|st| st.layer == layer && st.appearance.as_ref().is_some_and(|a| a.opacity > opacity + 1e-6)))
 }
 
 /// Points comps, variables and slices at the smart object that replaced layer `from`. The
