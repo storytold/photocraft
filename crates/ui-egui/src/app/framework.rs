@@ -129,13 +129,14 @@ pub struct Framework {
     /// The app's command catalog, built from `catalog_rows`.
     catalog: Option<AppCatalog>,
     /// The rows `catalog` was built from ([`command_rows`](crate::shortcut_dispatch::command_rows)), the action
-    /// names they were built from (their one input that changes at run time), the actions list's revision those names
-    /// were last read at, and the catalog's generation: the runtime rebuilds its keymap when the generation changes,
-    /// so it advances only when the names change. The revision is the fast check; it assumes the list is edited in
-    /// place or through `ActionList::replace`, which keep it moving forward.
+    /// names they were built from, the actions list's revision and the preferences' catalog revision those were last
+    /// read at (the rows' inputs that change at run time), and the catalog's generation: the runtime rebuilds its
+    /// keymap when the generation changes, so it advances only when the rows change. The revisions are the fast
+    /// check; the actions list is assumed edited in place or through `ActionList::replace`, which keep its revision
+    /// moving forward.
     catalog_rows: Vec<craft::keymap::CommandDef>,
     catalog_actions: Vec<String>,
-    catalog_rows_rev: Option<u64>,
+    catalog_rows_rev: Option<(u64, u64)>,
     catalog_generation: u64,
     /// How many times the rows and the overrides were built, for the count trials.
     #[cfg(test)]
@@ -579,19 +580,20 @@ impl Framework {
         (self.overrides_generation, self.catalog_generation)
     }
 
-    /// The catalog's rows when they were built at actions list revision `actions_rev`, else `None`.
-    pub(crate) fn catalog_rows_at(&self, actions_rev: u64) -> Option<&[craft::keymap::CommandDef]> {
-        (self.catalog_rows_rev == Some(actions_rev)).then_some(self.catalog_rows.as_slice())
+    /// The catalog's rows when they were built at actions list revision `actions_rev` and the preferences' catalog
+    /// revision `prefs_rev`, else `None`.
+    pub(crate) fn catalog_rows_at(&self, actions_rev: u64, prefs_rev: u64) -> Option<&[craft::keymap::CommandDef]> {
+        (self.catalog_rows_rev == Some((actions_rev, prefs_rev))).then_some(self.catalog_rows.as_slice())
     }
 
-    /// Takes `rows`, built from the action names `actions` at actions list revision `actions_rev`, as the catalog's
-    /// rows: a new catalog generation.
-    fn set_catalog(&mut self, actions_rev: u64, actions: Vec<String>, rows: Vec<craft::keymap::CommandDef>) {
+    /// Takes `rows`, built from the action names `actions` at the revisions `rows_key` (the actions list's and the
+    /// preferences' catalog revision), as the catalog's rows: a new catalog generation.
+    fn set_catalog(&mut self, rows_key: (u64, u64), actions: Vec<String>, rows: Vec<craft::keymap::CommandDef>) {
         self.catalog_generation += 1;
         self.catalog = crate::shortcut_dispatch::catalog(rows.clone(), self.catalog_generation);
         self.catalog_rows = rows;
         self.catalog_actions = actions;
-        self.catalog_rows_rev = Some(actions_rev);
+        self.catalog_rows_rev = Some(rows_key);
         #[cfg(test)]
         {
             self.catalog_builds += 1;
@@ -748,19 +750,25 @@ impl PhotocraftApp {
     /// runs them), the commands the canvas ran (`record_view_commands`, in `logic`) and whether a
     /// component refused its input.
     pub(crate) fn framework_before_input(&mut self, ctx: &egui::Context) {
-        // The catalog's rows change only with the action names; the bindings with the rows and the
-        // shortcut preferences.
+        // The catalog's rows change with the action names and the shortcut preferences (the letters users share
+        // between tools give rows of their own, #14208); the bindings with the rows and the shortcut preferences.
         let list = &self.session.actions().list;
-        let actions_rev = list.revision();
-        if self.framework.catalog_rows_rev != Some(actions_rev) {
-            let same = self.framework.catalog_rows_rev.is_some()
-                && self.framework.catalog_actions.iter().map(String::as_str).eq(list.actions().iter().map(|action| action.name.as_str()));
-            if same {
-                self.framework.catalog_rows_rev = Some(actions_rev);
+        let rows_key = (list.revision(), self.session.prefs.catalog_rev());
+        if self.framework.catalog_rows_rev != Some(rows_key) {
+            let seen = self.framework.catalog_rows_rev;
+            let same_names =
+                seen.is_some() && self.framework.catalog_actions.iter().map(String::as_str).eq(list.actions().iter().map(|action| action.name.as_str()));
+            if same_names && seen.is_some_and(|(_, prefs_rev)| prefs_rev == rows_key.1) {
+                self.framework.catalog_rows_rev = Some(rows_key);
             } else {
-                let actions = list.actions().iter().map(|action| action.name.clone()).collect();
+                let actions: Vec<String> = list.actions().iter().map(|action| action.name.clone()).collect();
                 let rows = crate::shortcut_dispatch::command_rows(self);
-                self.framework.set_catalog(actions_rev, actions, rows);
+                if seen.is_some() && rows == self.framework.catalog_rows {
+                    // A shortcut edit that leaves the rows as they are keeps the catalog's generation.
+                    self.framework.catalog_rows_rev = Some(rows_key);
+                } else {
+                    self.framework.set_catalog(rows_key, actions, rows);
+                }
             }
         }
         let overrides_key = (self.session.prefs.catalog_rev(), self.framework.catalog_generation, crate::shortcut_dispatch::legacy_channel_keys_on(self));

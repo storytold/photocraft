@@ -72,6 +72,30 @@ fn a_held_shared_letter_springs_back() {
     assert_eq!(h.state().ui.spring, None);
 }
 
+/// Q given to the lassos after the app has run frames (what OK in the dialog does): Shift+Q cycles them at once, the
+/// dialog lists the row, and the row goes when the letter is no longer shared.
+#[test]
+fn a_letter_shared_while_the_app_runs_gets_its_row_at_once() {
+    let mut h = app_harness(PhotocraftApp::new(photocraft_engine::Session::new(), Default::default()));
+    h.state_mut().ui.tool = Tool::Brush;
+    let id = crate::shortcut_dispatch::next_in_group_id('Q');
+    let listed = |app: &PhotocraftApp| crate::prefs_ui::shortcuts::draft_keymap(app).catalog().iter().any(|row| row.command.id == id);
+    assert!(!listed(h.state()));
+
+    h.state_mut().run("prefs.set", json!({"path": "shortcuts.select.editInQuickMaskMode", "value": ""})).unwrap();
+    assign(h.state_mut(), "Q", &[Tool::Lasso, Tool::PolygonLasso, Tool::MagneticLasso]);
+    h.run_steps(2);
+    assert!(listed(h.state()), "the dialog lists the new row");
+    tap(&mut h, Key::Q, Modifiers::NONE);
+    assert_eq!(h.state().ui.tool, Tool::Lasso);
+    tap(&mut h, Key::Q, Modifiers::SHIFT);
+    assert_eq!(h.state().ui.tool, Tool::PolygonLasso);
+
+    assign(h.state_mut(), "", &[Tool::PolygonLasso, Tool::MagneticLasso]);
+    h.run_steps(2);
+    assert!(!listed(h.state()), "the row goes with the shared letter");
+}
+
 /// A key only one tool has selects just that tool (#4086), and its default letter skips it.
 #[test]
 fn a_letter_one_tool_has_selects_only_it() {
