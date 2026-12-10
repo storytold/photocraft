@@ -19,6 +19,42 @@ fn layer_count(s: &Session) -> usize {
     s.active().unwrap().doc.layers.len()
 }
 
+#[test]
+fn gradient_set_rejects_the_stop_color_gesture() {
+    let mut s = session(8, "white");
+    s.execute(CREATE, json!({"from": [0, 0], "to": [48, 0]})).unwrap();
+    let original = active_fill(&s);
+    let history = s.active().unwrap().history.past_len();
+
+    let result = s.execute(SET, json!({"to": [40, 4], "gesture": "changeStopColor"}));
+    assert!(matches!(&result, Err(EngineError::BadParams { cmd, .. }) if cmd == SET), "{result:?}");
+    assert_eq!(active_fill(&s), original);
+    assert_eq!(s.active().unwrap().history.past_len(), history);
+
+    s.execute(SET, json!({"to": [40, 4], "gesture": "moveEndpoint"})).unwrap();
+    assert_ne!(active_fill(&s), original);
+    assert_eq!(s.active().unwrap().history.past_len(), history + 1);
+}
+
+#[test]
+fn gradient_stop_rejects_the_six_set_gestures() {
+    let mut s = session(8, "white");
+    s.execute(CREATE, json!({"from": [0, 0], "to": [48, 0], "stops": [[0, "#000000"], [1, "#ffffff"]]})).unwrap();
+    let original = active_fill(&s);
+    let history = s.active().unwrap().history.past_len();
+
+    for gesture in ["moveEndpoint", "moveGradient", "newColorStop", "moveColorStop", "deleteColorStop", "changeColorSpread"] {
+        let result = s.execute(STOP, json!({"action": "color", "index": 0, "color": "#ff0000", "gesture": gesture}));
+        assert!(matches!(&result, Err(EngineError::BadParams { cmd, .. }) if cmd == STOP), "{gesture}: {result:?}");
+        assert_eq!(active_fill(&s), original, "{gesture} changed the fill");
+        assert_eq!(s.active().unwrap().history.past_len(), history, "{gesture} added a History step");
+    }
+
+    s.execute(STOP, json!({"action": "color", "index": 0, "color": "#ff0000", "gesture": "changeStopColor"})).unwrap();
+    assert_ne!(active_fill(&s), original);
+    assert_eq!(s.active().unwrap().history.past_len(), history + 1);
+}
+
 const STYLES: [&str; 5] = ["linear", "radial", "angle", "reflected", "diamond"];
 
 #[test]

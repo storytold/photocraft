@@ -74,6 +74,7 @@ fn canvas_mips_preserve_opaque_pixels_and_partial_updates() {
     for separate in [false, true] {
         gpu.rs.renderer.write().callback_resources.get_mut::<Resources>().unwrap().separate_mip_targets = separate;
         check_mips(&gpu);
+        odd_sides_average_every_texel(&gpu);
     }
     // On the same device (see the top of the file).
     canvas_textures_the_gpu_refuses_leave_it_working(&gpu);
@@ -179,6 +180,34 @@ fn check_mips(gpu: &GpuCanvas) {
     }
 }
 
+/// #17425: a level after an odd side averages the texels it covers. One bilinear tap at the texel centre drifted
+/// onto a single source texel across the middle of such a level, so 1 px stripes came out as solid 0 or 1 there
+/// (a zoomed-out view aliased). Red stripes across x, green across y; both sides odd down the chain (767, 383, 191,
+/// 95 and 431, 215, 107, 53). An area average of the stripes stays between 1/3 (three texels, two dark) and 2/3.
+fn odd_sides_average_every_texel(gpu: &GpuCanvas) {
+    let (w, h) = (767u32, 431u32);
+    let mut stripes = Buffer::filled(Rect::from_xywh(0, 0, w, h), [0.0, 0.0, 0.5, 1.0]);
+    for (i, px) in stripes.px.iter_mut().enumerate() {
+        let (x, y) = (i as u32 % w, i as u32 / w);
+        px[0] = (x % 2) as f32;
+        px[1] = (y % 2) as f32;
+    }
+    for depth in [SampleType::U8, SampleType::F32] {
+        gpu.upload_buffer_full(1, &stripes, depth);
+        for (level, pixels) in read_mips(gpu, 1).iter().enumerate().skip(1) {
+            let lw = (w >> level).max(1) as usize;
+            for (i, p) in pixels.iter().enumerate() {
+                assert!(
+                    (0.3..=0.7).contains(&p[0]) && (0.3..=0.7).contains(&p[1]),
+                    "{depth:?} mip {level} at ({}, {}) is not the stripes' average: {p:?}",
+                    i % lw,
+                    i / lw
+                );
+            }
+        }
+    }
+}
+
 /// #6418: on AMD's Vulkan driver, a pass that drew only part of a small mip level corrupted texels
 /// outside its scissor, at the level's top-left (RX 6900 XT, driver 26.8.1). Whether a texture is
 /// hit depends on where the driver placed it, so this paints dabs on canvases of several sizes at
@@ -228,6 +257,59 @@ fn partial_updates_match_a_full_rebuild_at_every_mip_level() {
                         i / lw
                     );
                 }
+            }
+        }
+    }
+}
+
+/// #9561: on an Intel Arc 140V (DX12, driver 32.0.101.9150) a texture copy into a mip level that
+/// follows an odd-width level landed 16 texels to the left, so zoomed out, a 6466 px wide canvas
+/// was drawn shifted with a transparent strip at its right edge. A flat colour can't show a
+/// shift; this fills the canvas with a sawtooth across x and compares every level's middle row
+/// with the same area averages (#17425) computed on the CPU, on both mip paths and at every depth.
+#[test]
+fn mip_levels_after_an_odd_width_stay_in_place() {
+    let _gpu = photocraft_testkit::gpu_lock();
+    let rs = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| egui_kittest::wgpu::create_render_state(wgpu_setup(), Default::default())));
+    let Ok(rs) = rs else {
+        eprintln!("skipping mip placement check: no GPU adapter");
+        return;
+    };
+    let gpu = GpuCanvas::new(&rs);
+    let (w, h) = (6466u32, 64u32);
+    if gpu.tile < w {
+        // `read_mips` reads one tile; a smaller tile (`PHOTOCRAFT_GPU_TILE`) splits this canvas.
+        eprintln!("skipping mip placement check: a {}-px tile splits the {w}-px canvas", gpu.tile);
+        return;
+    }
+    let tooth = |x: u32| (x % 256) as f64 / 255.0;
+    let mut full = Buffer::filled(Rect::from_xywh(0, 0, w, h), [0.0; 4]);
+    for (i, px) in full.px.iter_mut().enumerate() {
+        *px = [tooth(i as u32 % w) as f32, 0.0, 0.0, 1.0];
+    }
+    for (separate, depth) in [false, true].into_iter().flat_map(|s| [SampleType::U8, SampleType::U16, SampleType::F32].map(|d| (s, d))) {
+        gpu.rs.renderer.write().callback_resources.get_mut::<Resources>().unwrap().separate_mip_targets = separate;
+        gpu.upload_buffer_full(1, &full, depth);
+        let mips = read_mips(&gpu, 1);
+        // The red channel of one row through the chain, as the mip shader averages it: each
+        // texel is the area average of the span [x·sw/lw, (x+1)·sw/lw) of the level above.
+        let mut row: Vec<f64> = (0..w).map(tooth).collect();
+        for (level, pixels) in mips.iter().enumerate().take(6).skip(1) {
+            let (sw, lw, lh) = (row.len(), (w >> level).max(1) as usize, (h >> level).max(1) as usize);
+            row = (0..lw)
+                .map(|x| {
+                    let (a, b) = (x as f64 * sw as f64 / lw as f64, (x + 1) as f64 * sw as f64 / lw as f64);
+                    let span = a.floor() as usize..(b.ceil() as usize).min(sw);
+                    let sum: f64 = span.map(|k| row[k] * ((b.min(k as f64 + 1.0) - a.max(k as f64)).max(0.0))).sum();
+                    sum / (b - a)
+                })
+                .collect();
+            let mid = &pixels[(lh / 2) * lw..(lh / 2 + 1) * lw];
+            for (x, (pixel, expected)) in mid.iter().zip(&row).enumerate() {
+                assert!(
+                    (pixel[3] - 1.0).abs() < 0.001 && (f64::from(pixel[0]) - expected).abs() < 0.02,
+                    "separate {separate}, {depth:?}: mip {level} ({lw} wide) at x {x}: {pixel:?}, expected red {expected:.3}"
+                );
             }
         }
     }
