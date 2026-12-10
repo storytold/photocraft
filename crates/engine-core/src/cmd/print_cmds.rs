@@ -543,6 +543,39 @@ pub const PAPERS: &[(&str, f64, f64)] = &[
     ("4cut", 720.00, 864.57),
 ];
 
+/// The name the Print dialog's Paper menu shows for the built-in paper `name` (a key of [`PAPERS`]), `None` for
+/// another name. A saved paper preset may not take one of these, so the menu never lists two papers under one name.
+pub fn paper_label(name: &str) -> Option<&'static str> {
+    Some(match name {
+        "letter" => "Letter",
+        "legal" => "Legal",
+        "tabloid" => "Tabloid",
+        "a3" => "A3",
+        "a4" => "A4",
+        "a5" => "A5",
+        "a6" => "A6",
+        "4x6" => "4 × 6 in",
+        "5x7" => "5 × 7 in",
+        "postcard" => "はがき (100 × 148 mm)",
+        "double-postcard" => "往復はがき (148 × 200 mm)",
+        "b5" => "JIS B5 (182 × 257 mm)",
+        "b4" => "JIS B4 (257 × 364 mm)",
+        "l" => "L判 (89 × 127 mm)",
+        "2l" => "2L判 (127 × 178 mm)",
+        "kg" => "KG判 (102 × 152 mm)",
+        "6cut" => "六切 (203 × 254 mm)",
+        "4cut" => "四切 (254 × 305 mm)",
+        _ => return None,
+    })
+}
+
+/// Whether `name` names a built-in paper: its key, an alias, or the label the Paper menu shows for it, ignoring case,
+/// spaces and punctuation as [`paper_size`] does.
+pub fn is_built_in_paper_name(name: &str) -> bool {
+    let n = normalize_paper(name);
+    paper_size(name).is_some() || (!n.is_empty() && PAPERS.iter().filter_map(|p| paper_label(p.0)).any(|label| normalize_paper(label) == n))
+}
+
 /// Japanese customary names and other spellings for the papers in [`PAPERS`], matched after
 /// [`normalize_paper`]: `はがき` is `postcard`, `L判` is `l`, `JIS B5` is `b5`, and so on.
 const PAPER_ALIASES: &[(&str, &str)] = &[

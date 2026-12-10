@@ -37,9 +37,9 @@ fn checked_name(name: &str) -> std::result::Result<String, String> {
     if name.is_empty() || name.chars().count() > crate::brush_preset_cmds::MAX_NAME {
         return Err("Preset names must contain 1–255 characters after trimming".into());
     }
-    // A built-in paper (or one of its aliases) and the dialog's Custom entry keep their own names,
-    // so the Paper menu never lists two papers under one name.
-    if crate::print_cmds::paper_size(name).is_some() || name.eq_ignore_ascii_case("custom") {
+    // A built-in paper (its key, an alias or the label the Paper menu shows) and the dialog's Custom entry keep their
+    // own names, so the Paper menu never lists two papers under one name.
+    if crate::print_cmds::is_built_in_paper_name(name) || name.eq_ignore_ascii_case("custom") {
         return Err(format!("`{name}` is the name of a built-in paper"));
     }
     Ok(name.into())
@@ -231,12 +231,16 @@ mod tests {
         assert!(save(&mut s, json!({"name": "  ", "width": 300, "height": 400})).is_err());
         assert!(save(&mut s, json!({"name": "a4", "width": 300, "height": 400})).is_err(), "a built-in paper's name");
         assert!(save(&mut s, json!({"name": "はがき", "width": 300, "height": 400})).is_err(), "a built-in paper's alias");
+        assert!(save(&mut s, json!({"name": "4 × 6 in", "width": 300, "height": 400})).is_err(), "a built-in paper's menu label");
+        assert!(save(&mut s, json!({"name": "JIS B5 (182 × 257 mm)", "width": 300, "height": 400})).is_err(), "a built-in paper's menu label");
         assert!(save(&mut s, json!({"name": "Custom", "width": 300, "height": 400})).is_err());
         assert!(save(&mut s, json!({"name": "x", "width": 36, "height": 400})).is_err(), "smaller than file.print prints");
         assert!(save(&mut s, json!({"name": "x", "width": 300, "height": 20_000})).is_err());
         assert!(save(&mut s, json!({"name": "x", "width": "300", "height": 400})).is_err());
         assert!(save(&mut s, json!({"name": "x", "width": 300})).is_err());
         assert!(s.presets().paper_presets.is_empty());
+        save(&mut s, json!({"name": "4 × 6 in card", "width": 300, "height": 400})).expect("a name that only contains a paper's label is free");
+        s.execute("file.print.paperPresets.delete", json!({"name": "4 × 6 in card"})).unwrap();
         assert!(s.execute("file.print.paperPresets.delete", json!({"name": "missing"})).is_err());
 
         let loaded = load(json!([

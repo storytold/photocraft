@@ -29,15 +29,18 @@ given as points (`[width, height]`), which is what the dialog's Custom row does.
 ### Paper presets
 
 A custom size can be kept as a named paper preset. In the Print dialog choose Custom, type the
-size and a Preset Name, then press Save Paper Preset in the Position and Size heading. Saved
-presets are listed in the Paper menu between the built-in papers and Custom, and are kept with the
-other presets in the preferences. Delete Paper Preset removes the chosen preset and leaves its size
-chosen as Custom. A preset prints as its `[width, height]`: `file.print` and recorded actions never
-depend on a preset being saved, and a remembered size that matches a preset reopens as that preset.
+size and a Preset Name, then press Save Paper Preset under the Preset Name box. Saved presets are
+listed in the Paper menu between the built-in papers and Custom, and are kept with the other
+presets in the preferences. With a saved preset chosen, Delete Paper Preset under the Paper menu
+removes it and leaves its size chosen as Custom; built-in papers show neither button. A preset
+prints as its `[width, height]`: `file.print` and recorded actions never depend on a preset being
+saved. A remembered size that matches a preset reopens as that preset; when several presets have
+that size, it reopens as the first of them in the Paper menu, which may not be the one you chose.
 
 Agents and scripts manage the presets with `file.print.paperPresets.list`, `.get`, `.save`
 (`{"name", "width", "height"}` in portrait points, each side more than 36 and at most 14400),
-`.rename` and `.delete`. A preset may not take a built-in paper's name or alias, or `Custom`.
+`.rename` and `.delete`. A preset may not take a built-in paper's name, alias or Paper menu label
+(such as `4 × 6 in`), or `Custom`.
 
 ## Positioning the preview
 

@@ -544,27 +544,7 @@ fn refresh_printers(app: &mut PhotocraftApp, ctx: &egui::Context) {
 /// The print dialog's label for a paper: the familiar name and, for the Japanese papers, the
 /// customary name with its metric size.
 fn print_paper_label(name: &'static str) -> &'static str {
-    match name {
-        "letter" => "Letter",
-        "legal" => "Legal",
-        "tabloid" => "Tabloid",
-        "a3" => "A3",
-        "a4" => "A4",
-        "a5" => "A5",
-        "a6" => "A6",
-        "4x6" => "4 × 6 in",
-        "5x7" => "5 × 7 in",
-        "postcard" => "はがき (100 × 148 mm)",
-        "double-postcard" => "往復はがき (148 × 200 mm)",
-        "b5" => "JIS B5 (182 × 257 mm)",
-        "b4" => "JIS B4 (257 × 364 mm)",
-        "l" => "L判 (89 × 127 mm)",
-        "2l" => "2L判 (127 × 178 mm)",
-        "kg" => "KG判 (102 × 152 mm)",
-        "6cut" => "六切 (203 × 254 mm)",
-        "4cut" => "四切 (254 × 305 mm)",
-        other => other,
-    }
+    photocraft_engine::print_cmds::paper_label(name).unwrap_or(name)
 }
 
 /// Unrotated paper dimensions in points, for either the current preset or a custom array.
