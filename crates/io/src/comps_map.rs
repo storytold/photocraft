@@ -152,6 +152,11 @@ struct Setting {
 }
 
 impl Setting {
+    /// Whether the entry holds any appearance key.
+    fn records_appearance(&self) -> bool {
+        self.blend.is_some() || self.opacity.is_some() || self.fill_opacity.is_some() || self.effects.is_some()
+    }
+
     /// The appearance this entry records for `l`: keys Photoshop left out are the defaults
     /// (Normal, or Pass Through for a group; 100 %; no layer style).
     fn appearance(&self, l: &Layer) -> CompAppearance {
@@ -295,7 +300,9 @@ pub(crate) fn decode_comps(resource: Option<&[u8]>, doc: &Document) -> (Vec<Laye
                 let visible = if *id != 0 && c.apply_visibility { Some(resolved) } else { s.visible };
                 // A comp's entry holds only what differs from the defaults: what the comp captures
                 // and the entry leaves out is the default (a plain look).
-                let appearance = (*id != 0 && c.apply_appearance).then(|| s.appearance(l));
+                // The Last Document State entry (comp 0) holds an appearance only when one was recorded: restoring it
+                // must not reset a layer to a default look it never had.
+                let appearance = if *id == 0 { s.records_appearance().then(|| s.appearance(l)) } else { c.apply_appearance.then(|| s.appearance(l)) };
                 if visible.is_none() && s.offset.is_none() && appearance.is_none() {
                     continue;
                 }
@@ -344,7 +351,8 @@ fn setting_value(ids: &[u32], st: Option<&CompLayerState>, here: Option<(i32, i3
             s = s.with("Ofst", Value::Descriptor(obj("null").with("Hrzn", Value::Integer(dx)).with("Vrtc", Value::Integer(dy))));
         }
         if let Some(a) = &st.appearance {
-            if !a.effects.items.is_empty() {
+            // A master switch that is off is a state of its own even with no effects listed.
+            if !a.effects.items.is_empty() || !a.effects.enabled {
                 s = s.with("Lefx", Value::Descriptor(effects_descriptor(a.effects.enabled, &a.effects.items)));
             }
             let pct = |v: f32| Value::UnitFloat { unit: *b"#Prc", value: f64::from(v) * 100.0 };

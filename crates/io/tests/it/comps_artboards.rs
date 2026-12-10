@@ -340,3 +340,57 @@ fn out_of_range_comp_offsets_import_and_export_without_panic() {
     assert!(!imported.warnings.iter().any(|w| w.contains("layer comp")), "{:?}", imported.warnings);
     assert_eq!(imported.document.layer_comps[0].states[0].position, Some((10, 4)));
 }
+
+/// The comp state the document holds for the layer called `name`.
+fn state_of<'a>(doc: &'a Document, comp: &'a LayerComp, name: &str) -> &'a photocraft_doc::CompLayerState {
+    comp.states.iter().find(|s| doc.layer(s.layer).is_some_and(|l| l.name == name)).unwrap_or_else(|| panic!("no state for {name}"))
+}
+
+#[test]
+fn a_disabled_effects_switch_without_effects_survives_a_comp_round_trip() {
+    let mut d = synthetic(SampleType::U8);
+    if let Some(ch) = d.layers[0].children_mut() {
+        ch[0].effects = Effects { enabled: false, items: Vec::new(), psd_raw: None, reference: None };
+    }
+    let states = capture_states(&d);
+    d.layer_comps[1].states = states.into_iter().filter(|s| s.layer != d.layers[0].id).collect();
+    let back = import("x.psd", &to_psd(&d)).unwrap().document;
+    let a = state_of(&back, &back.layer_comps[1], "A").appearance.as_ref().expect("appearance recorded");
+    assert!(!a.effects.enabled, "the master effects switch stays off");
+    assert!(a.effects.items.is_empty());
+}
+
+#[test]
+fn last_document_state_keeps_the_appearance_it_recorded() {
+    let mut d = synthetic(SampleType::U8);
+    // Live look differs from what the comp records: applying the comp backs the live look up here.
+    let states = capture_states(&d);
+    d.last_document_state = Some(LayerComp {
+        id: 0,
+        name: "Last Document State".into(),
+        comment: String::new(),
+        apply_visibility: true,
+        apply_position: true,
+        apply_appearance: false,
+        states,
+    });
+    let back = import("x.psd", &to_psd(&d)).unwrap().document;
+    let last = back.last_document_state.as_ref().expect("last document state");
+    let a = state_of(&back, last, "A").appearance.as_ref().expect("the backup's appearance is read back");
+    assert_eq!((a.blend, a.opacity > 0.39 && a.opacity < 0.41), (BlendMode::Multiply, true));
+    // A comp that records no backup appearance gets none made up.
+    let mut plain = synthetic(SampleType::U8);
+    plain.last_document_state = Some(LayerComp {
+        states: capture_states(&plain)
+            .into_iter()
+            .map(|mut s| {
+                s.appearance = None;
+                s
+            })
+            .collect(),
+        ..last.clone()
+    });
+    let back = import("x.psd", &to_psd(&plain)).unwrap().document;
+    let last = back.last_document_state.as_ref().expect("last document state");
+    assert!(last.states.iter().all(|s| s.appearance.is_none()));
+}

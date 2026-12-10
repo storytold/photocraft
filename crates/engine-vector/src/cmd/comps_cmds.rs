@@ -97,7 +97,12 @@ pub fn apply_comp(doc: &mut Document, comp: &LayerComp, all: bool) {
             l.blend = a.blend;
             l.opacity = a.opacity;
             l.fill_opacity = a.fill_opacity;
+            // The comp format holds no effects reference point (`Lefx` has no such key): keep the layer's own.
+            let reference = l.effects.reference;
             l.effects = a.effects.clone();
+            if a.effects.reference.is_none() {
+                l.effects.reference = reference;
+            }
         }
     }
 }
