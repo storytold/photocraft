@@ -1653,6 +1653,27 @@ fn clouds_dialog_previews_only_a_chosen_seed() {
     assert!(previewing(&app, id), "Fibers previews at seed 0");
 }
 
+/// Editing a Clouds smart filter recorded with seed 0 (or none) keeps its preview: OK stores seed 0
+/// as it is and the object re-renders the same fixed clouds, which the preview shows.
+#[test]
+fn editing_a_clouds_smart_filter_at_seed_0_keeps_its_preview() {
+    for command in ["filter.render.clouds", "filter.render.differenceClouds"] {
+        let mut app = new_app();
+        app.run("file.new", json!({"width": 32, "height": 32})).unwrap();
+        app.run("layer.new.layer", json!({})).unwrap();
+        app.run("edit.fill", json!({"contents": "black"})).unwrap();
+        app.run("layer.smartObjects.convertToSmartObject", json!({})).unwrap();
+        app.run(command, json!({})).unwrap();
+        let layer = app.session.active().unwrap().active_layer.unwrap();
+        let target = crate::smart_filter_dialog::target(&app, layer, 0).unwrap();
+        let id = open_smart_edit(&mut app, command, &Map::new(), target).unwrap();
+        passes(&mut app, 2);
+        assert_eq!(field_json(&app, id, "seed").as_f64(), Some(0.0), "{command}");
+        let dialog = app.framework.dialogs.get_by_id::<HostedParamDialog>(id).expect("open dialog");
+        assert!(dialog.is_previewing(), "{command}: a smart filter edit at seed 0 previews");
+    }
+}
+
 /// The table behind [`every_preview_shows_what_ok_applies`]: every previewed command at a
 /// plain 1/4 proxy and at its chosen factor, on each test image.
 /// `cargo test -p photocraft-ui-egui --lib filter_dialog::tests::sweep_all_previews -- --ignored --nocapture`

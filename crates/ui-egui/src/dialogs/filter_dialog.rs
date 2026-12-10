@@ -705,6 +705,7 @@ fn builder(
     params: Vec<Param>,
     reset: DialogFields,
     preview: bool,
+    smart_edit: bool,
 ) -> impl for<'b> Fn(&'b mut DialogFields) -> ParamDialog<'b> + Send + 'static {
     let key = command.to_owned();
     let canvas = app.session.active_index().map(|idx| crate::canvas::document_display::CanvasHost::primary(app, idx).canvas_id());
@@ -724,7 +725,8 @@ fn builder(
             listed.1.clone()
         };
         let params = if key == "edit.colorSettings" { color_settings_greying(&params, fields) } else { params };
-        let previewing = preview && !draws_new_clouds(&key, || command_params(&key, fields));
+        // A smart-filter edit stores seed 0 as it is and re-renders the fixed seed-0 clouds, so its preview stays.
+        let previewing = preview && (smart_edit || !draws_new_clouds(&key, || command_params(&key, fields)));
         let mut dialog = ParamDialog::command(key.clone(), title.clone(), params)
             .values(Bind::bound(fields))
             .reset_to(reset.clone())
@@ -887,7 +889,7 @@ fn open_as(app: &mut PhotocraftApp, command: &str, preview: bool) -> Result<Dial
     } else {
         dialog_title(command, spec.label)
     };
-    let build = builder(app, command, title, params, reset, preview);
+    let build = builder(app, command, title, params, reset, preview, false);
     let id = if command == SCALE_EFFECTS {
         // Its scale always opens at the schema default of 100 (#14994).
         crate::dialogs::params::open_param_unsaved(app, command, fields, captured, build)
@@ -912,7 +914,7 @@ pub fn open_with_spec(app: &mut PhotocraftApp, command: &str, label: &str, spec:
         fields.set("target", FieldValue::Json(target));
     }
     let reset = reset_values(&params, &fields);
-    let build = builder(app, command, title_of(label), params, reset, previews(command));
+    let build = builder(app, command, title_of(label), params, reset, previews(command), false);
     // PLAN: assumed `open_param_unsaved(app, key, fields, captured, build) -> DialogId` (dialogs-w19): `open_param` without the remember key.
     crate::dialogs::params::open_param_unsaved(app, command, fields, Value::Null, build)
 }
@@ -937,7 +939,7 @@ pub fn open_smart_edit(app: &mut PhotocraftApp, command: &str, recorded: &Map<St
     };
     overlay(&params, recorded, &mut opening);
     crate::blur_pins::seed_saved_space(&mut opening, command, recorded);
-    let build = builder(app, command, dialog_title(command, spec.label), params, reset, previews(command));
+    let build = builder(app, command, dialog_title(command, spec.label), params, reset, previews(command), true);
     // PLAN: assumed `open_param_unsaved`, as in `open_with_spec`.
     Ok(crate::dialogs::params::open_param_unsaved(app, command, opening, target, build))
 }
