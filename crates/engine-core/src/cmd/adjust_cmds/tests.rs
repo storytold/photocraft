@@ -1442,3 +1442,22 @@ fn rgba_adjustments_keep_unselected_pixels_of_an_opaque_default() {
     let surf = d.doc.layer(d.active_layer.unwrap()).unwrap().surface().unwrap();
     assert_eq!(surf.pixel(12, 12), k_only.to_vec(), "not selected, between the selected squares");
 }
+
+/// Pixels the edit leaves as they were keep their stored values bit for bit, selected or not: a
+/// Replace Color that matches nothing leaves a CMYK black of K alone as it was, and untiled.
+#[test]
+fn rgba_adjustments_keep_pixels_they_do_not_change() {
+    let mut s = session(8, "cmyk");
+    let k_only = [0.0, 0.0, 0.0, 1.0, 1.0];
+    s.edit("K-only default", |doc, active| {
+        let surf = doc.layer_mut(active.unwrap()).unwrap().surface_mut().unwrap();
+        *surf = photocraft_raster::Surface::with_default(surf.format(), &k_only);
+        Ok(())
+    })
+    .unwrap();
+    s.execute("image.adjustments.replaceColor", json!({"color": "#ffffff", "fuzziness": 40, "lightness": 50})).unwrap();
+    let d = s.active().unwrap();
+    let surf = d.doc.layer(d.active_layer.unwrap()).unwrap().surface().unwrap();
+    assert_eq!(surf.pixel(12, 12), k_only.to_vec(), "black doesn't match white");
+    assert_eq!(surf.tiles().count(), 0, "nothing changed, nothing stored");
+}

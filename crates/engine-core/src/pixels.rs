@@ -401,8 +401,9 @@ fn adjusted_cmy(s: &Surface, r: Rect, adj: &Adjustment, selection: Option<&Surfa
 
 /// `edited` mixed back over `orig` (straight RGBA over `r`, row-major) by the selection's
 /// coverage, encoded in `fmt`: what a destructive edit writes back through a selection. With
-/// `stored` (`orig` as `fmt` encodes it), an unselected pixel keeps those values exactly: the trip
-/// through RGB would change a colour RGB can't hold (a Lab one outside sRGB).
+/// `stored` (`orig` as `fmt` encodes it), an unselected pixel, or one the edit left as it was,
+/// keeps those values exactly: the trip through RGB would change a colour RGB can't hold (a Lab
+/// one outside sRGB, a CMYK black of K alone).
 pub(crate) fn mix_through_selection(
     fmt: &photocraft_color::PixelFormat,
     r: Rect,
@@ -422,7 +423,7 @@ pub(crate) fn mix_through_selection(
             sel.sample_row_strided(r.y0.saturating_add(j as i32), r.x0, 1, 0, &mut coverage);
         }
         for (i, ((a, o), k)) in edited_row.iter().zip(orig_row).zip(&coverage).enumerate() {
-            if *k <= 0.0
+            if (*k <= 0.0 || a == o)
                 && let Some(p) = stored.and_then(|s| s.get((j * w + i) * n..(j * w + i + 1) * n))
             {
                 out.extend_from_slice(p);
