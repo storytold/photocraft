@@ -131,8 +131,12 @@ pub(super) fn open_raw_with(app: &mut PhotocraftApp, ctx: &egui::Context, mut ra
     if let Some((loaded, report, file)) = raw.path.as_deref().and_then(|path| read_configured_sidecar(app, path)) {
         params = loaded;
         raw.crop = report.crop;
-        raw.marks = report.marks.clone();
-        raw.read_marks = report.marks.clone();
+        // A filmstrip raw keeps the marks its queueing read (`queue_open_dialog`): its tile shows
+        // them, and Open compares the tile's with those, so a sidecar saved elsewhere since is kept.
+        if !app.raw_shelf.iter().any(|h| h.raw.document == raw.document) {
+            raw.marks = report.marks.clone();
+            raw.read_marks = report.marks.clone();
+        }
         from_sidecar = true;
         app.ui.status = if report.ignored.is_empty() {
             crate::i18n::fmt(tl!("Settings from {name}"), &[("name", &file)])

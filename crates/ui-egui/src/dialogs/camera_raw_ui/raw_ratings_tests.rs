@@ -144,3 +144,19 @@ fn open_without_changes_keeps_a_sidecar_saved_meanwhile() {
     assert!(written.lock().unwrap().is_empty(), "nothing changed in this dialog: the newer sidecar is not overwritten");
     let _ = std::fs::remove_dir_all(&dir);
 }
+
+#[test]
+fn open_without_changes_keeps_a_sidecar_saved_before_a_queued_raw_is_shown() {
+    let (mut app, dng, dir, raw_path, written) = raw_with_sidecar("open-saved-while-queued", Some(&own_sidecar(10.0, 2, None)));
+    let ctx = app.ctx().clone();
+    app.open_bytes("IMG_0100.cr2", &dng).unwrap();
+    let raw = take_queued(&mut app).unwrap();
+    // Queued with the sidecar's rating 2: its filmstrip tile shows that.
+    super::super::open::queue_open_dialog(&mut app, raw.document, &raw.name, Some(&raw_path), raw.bytes.as_ref(), &[]).unwrap();
+    // Another PhotoCraft saves rating 4 before the raw is shown.
+    std::fs::write(sidecar_path(&raw_path), own_sidecar(10.0, 4, None)).unwrap();
+    super::super::filmstrip::open_held(&mut app, &ctx, 0).unwrap();
+    menu(&mut app, &ctx, "filter.cameraRaw", &json!({"ui": {"commit": true}})).unwrap().unwrap();
+    assert!(written.lock().unwrap().is_empty(), "nothing changed in this dialog: the newer sidecar is not overwritten");
+    let _ = std::fs::remove_dir_all(&dir);
+}
