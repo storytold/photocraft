@@ -164,9 +164,15 @@ in `ci.yml`. Build option: `docs/development.md` › Fonts.
   `photocraft-cli` on `PATH`. Finder drag-and-drop onto droplets still requires an app wrapper.
   The universal standalone `photocraft-cli` is signed with the same Developer ID, the hardened
   runtime and a secure timestamp (identifier `ai.storyteller.photocraft-cli`), zipped, and the zip
-  is sent to `notarytool`. Only `.app`, `.dmg` and `.pkg` can hold a stapled ticket, not a bare
-  Mach-O, so Gatekeeper looks the CLI's ticket up online the first time a downloaded
-  (quarantined) copy runs. Offline, that first run can be refused until the Mac is online again.
+  is sent to `notarytool`. The zip also holds the CLI's man pages and bash, zsh and fish
+  completions (`man/man1/`, `share/`, as in the FreeBSD tarball), written by the
+  `man-and-completions` example built for the packaging Mac's own architecture. Without that
+  build (a `--skip-build` run whose prebuilt binaries came without
+  `target/<host triple>/release/examples/man-and-completions`, or an `--arch` the Mac can't run),
+  `package.sh` warns and leaves them out. Only `.app`, `.dmg` and `.pkg` can hold a stapled
+  ticket, not a bare Mach-O, so Gatekeeper looks the CLI's ticket up online the first time a
+  downloaded (quarantined) copy runs. Offline, that first run can be refused until the Mac is
+  online again.
 - **Verification:** `packaging/macos/verify.sh` checks the artifacts as users download them. It
   unpacks the CLI zip and requires, for the binary inside, `codesign --verify --strict`, both
   architectures, the hardened runtime flag, a `Developer ID Application` authority from

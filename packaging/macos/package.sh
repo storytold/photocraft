@@ -2,7 +2,8 @@
 # Build, sign and (optionally) notarize the macOS release artifacts:
 #
 #   $DIST/photocraft-<version>-macos-<arch>.dmg          PhotoCraft.app on a drag-to-Applications DMG
-#   $DIST/photocraft-cli-<version>-macos-<arch>.zip      the headless CLI
+#   $DIST/photocraft-cli-<version>-macos-<arch>.zip      the headless CLI, its man pages and its
+#                                                        bash, zsh and fish completions
 #
 # Usage: packaging/macos/package.sh [--arch universal|aarch64|x86_64] [--skip-build]
 #
@@ -42,6 +43,10 @@ WORK="$CARGO_TARGET_DIR/macos-package"
 APP="$WORK/PhotoCraft.app"
 DMG="$DIST/photocraft-$VERSION-macos-$ARCH.dmg"
 CLI_ZIP="$DIST/photocraft-cli-$VERSION-macos-$ARCH.zip"
+# The man-and-completions example writes photocraft-cli's man pages and shell completions. They
+# don't depend on the architecture, so it is built for this Mac's own target only, where it can run.
+HOST_TARGET="$(uname -m | sed 's/^arm64$/aarch64/')-apple-darwin"
+CLI_DOCS="$CARGO_TARGET_DIR/$HOST_TARGET/release/examples/man-and-completions"
 
 NOTARIZE=0
 if [[ "$IDENTITY" = "-" ]]; then
@@ -59,6 +64,11 @@ if [[ "$SKIP_BUILD" = 0 ]]; then
   args=()
   for t in "${TARGETS[@]}"; do args+=(--target "$t"); done
   (cd "$ROOT" && cargo build --release --locked -p photocraft -p photocraft-cli --features heif "${args[@]}")
+  # In its own cargo run: built with the binaries, its dev-dependencies' features would be unified
+  # into them.
+  if [[ " ${TARGETS[*]} " = *" $HOST_TARGET "* ]]; then
+    (cd "$ROOT" && cargo build --release --locked -p photocraft-cli --features heif --example man-and-completions --target "$HOST_TARGET")
+  fi
 fi
 
 rm -rf "$WORK"
@@ -183,6 +193,20 @@ CLI_DIR="$WORK/photocraft-cli-$VERSION-macos-$ARCH"
 mkdir -p "$CLI_DIR"
 cp "$WORK/bin/photocraft-cli" "$CLI_DIR/"
 copy_docs "$CLI_DIR"
+# Man pages and completions, laid out like the FreeBSD tarball's (man/man1, share/...). A build
+# for another Mac's architecture leaves them out, as does a --skip-build run whose prebuilt
+# binaries came without the example.
+if [[ ! -x "$CLI_DOCS" ]]; then
+  warn "$CLI_DOCS is not built, so photocraft-cli's man pages and completions are left out of $(basename "$CLI_ZIP")"
+else
+  "$CLI_DOCS" "$WORK/cli-docs"
+  mkdir -p "$CLI_DIR/man/man1" "$CLI_DIR/share/bash-completion/completions" \
+    "$CLI_DIR/share/zsh/site-functions" "$CLI_DIR/share/fish/vendor_completions.d"
+  install -m 644 "$WORK"/cli-docs/*.1 "$CLI_DIR/man/man1/"
+  install -m 644 "$WORK/cli-docs/photocraft-cli.bash" "$CLI_DIR/share/bash-completion/completions/photocraft-cli"
+  install -m 644 "$WORK/cli-docs/_photocraft-cli" "$CLI_DIR/share/zsh/site-functions/_photocraft-cli"
+  install -m 644 "$WORK/cli-docs/photocraft-cli.fish" "$CLI_DIR/share/fish/vendor_completions.d/photocraft-cli.fish"
+fi
 # Same Developer ID and hardened runtime as the app, with an explicit reverse-DNS identifier
 # (codesign would otherwise use the bare file name).
 sign --options runtime --identifier ai.storyteller.photocraft-cli "$CLI_DIR/photocraft-cli"
