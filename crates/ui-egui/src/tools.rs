@@ -111,6 +111,8 @@ mod path_selection_ctrl_direct_tests;
 #[cfg(test)]
 mod path_selection_options_checkboxes_tests;
 #[cfg(test)]
+mod path_selection_select_mode_tests;
+#[cfg(test)]
 mod path_selection_shape_over_saved_path_tests;
 #[cfg(test)]
 mod symmetry_unsupported_alert_tests;
