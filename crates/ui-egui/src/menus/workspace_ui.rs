@@ -7,13 +7,14 @@
 
 use craft::behavior::dock::{NamedWorkspace, WorkspaceChrome, WorkspaceError, WorkspaceKeeps, WorkspaceSet};
 use craft::keymap::{CommandRef, Mods};
-use craft::ui::contract::{Bind, CommandSet as _};
+use craft::ui::contract::{Bind, CommandSet as _, Entry};
 use craft::ui::dialog::DialogResult;
 use craft::ui::docking::{WorkspaceAsk, WorkspaceCommands, run_workspace, workspace_states};
 use craft::ui::patterns::dock::{HostedDeleteWorkspace, HostedNewWorkspace, NewWorkspace};
 use craft::ui::patterns::form_dialogs::{DialogFields, FieldValue, Param, ParamDialog, ParamKind, ParamLayout, ParamResult};
 use craft::ui::runtime::commands::CommandState;
 use craft::ui::value_drag::SliderScale;
+use photocraft_engine::color_cmds::ColorExt;
 use photocraft_engine::prefs::Preferences;
 use serde::{Deserialize, Serialize};
 use serde_json::{Map, Value, json};
@@ -39,9 +40,10 @@ pub struct ShellUi {
 }
 
 /// The workspaces of the app.
-#[derive(Clone, Debug, Default)]
+#[derive(Clone, Debug, Default, PartialEq, craft::ui::contract::PlainData)]
 pub struct Workspaces {
     /// Built-in and saved workspaces, the current one, the lock.
+    #[plain_data(assume = "craft-behavior workspace data: plain values and strings")]
     pub set: WorkspaceSet<String>,
 }
 
@@ -73,7 +75,8 @@ pub fn handles(id: &str) -> bool {
 /// The check mark of a menu id of this module.
 pub fn checked(app: &PhotocraftApp, id: &str) -> Option<bool> {
     match id {
-        "window.panel.modifierKeys" => Some(panel_docking::is_shown(app, "modifierKeys")),
+        // Ticked as every panel's Window row is: while it is the front tab of its group (#19813).
+        "window.panel.modifierKeys" => Some(panel_docking::window_menu_checked(app, "modifierKeys")),
         CUSTOM_PAR => Some(app.ui.view.pixel_aspect.starts_with("custom:")),
         _ => None,
     }
@@ -99,11 +102,21 @@ fn refused(error: WorkspaceError) -> String {
 /// Builds `app.workspaces` from the preferences: the built-ins from code, the saved part from
 /// `workspace_set`. Saves of the earlier format (`workspaces`, `workspace_locked`, the current name in
 /// `panel_layout`) move into the set once and are cleared.
+static DEFAULT_BUILTIN_EN: std::sync::OnceLock<Vec<NamedWorkspace<String>>> = std::sync::OnceLock::new();
+
+fn builtin_workspaces() -> Vec<NamedWorkspace<String>> {
+    let build = || BUILTIN.iter().map(|&(id, english)| NamedWorkspace::new(id, tl!(english).to_string(), crate::panels::registry::preset(english))).collect();
+    if crate::i18n::current().code() == "en" { DEFAULT_BUILTIN_EN.get_or_init(build).clone() } else { build() }
+}
+
 pub fn load(app: &mut PhotocraftApp) {
-    let prefs = app.session.prefs().clone();
-    let mut set = WorkspaceSet::new(
-        BUILTIN.iter().map(|&(id, english)| NamedWorkspace::new(id, tl!(english).to_string(), crate::panels::registry::preset(english))).collect(),
-    );
+    let prefs = app.session.prefs();
+    let mut set = WorkspaceSet::new(builtin_workspaces());
+    if prefs.workspace_set.is_null() && prefs.workspaces.is_empty() && !prefs.workspace_locked && prefs.panel_layout.get("workspace").is_none() {
+        *app.workspaces = Workspaces { set };
+        return;
+    }
+    let prefs = prefs.clone();
     let stored = (!prefs.workspace_set.is_null()).then(|| serde_json::from_value::<WorkspaceSet<String>>(prefs.workspace_set.clone()).ok()).flatten();
     match stored {
         Some(stored) => {
@@ -113,11 +126,11 @@ pub fn load(app: &mut PhotocraftApp) {
             if set.find(&stored.current).is_some() {
                 set.current = stored.current;
             }
-            app.workspaces = Workspaces { set };
+            *app.workspaces = Workspaces { set };
         }
         None => {
             let moved = migrate(app, &prefs, &mut set);
-            app.workspaces = Workspaces { set };
+            *app.workspaces = Workspaces { set };
             if moved {
                 store(app);
             }
@@ -139,7 +152,7 @@ fn migrate(app: &mut PhotocraftApp, prefs: &Preferences, set: &mut WorkspaceSet<
         let layout = std::mem::replace(&mut app.ui.docking, live);
         let has = |key: &str| entry.get(key).is_some();
         let keeps = WorkspaceKeeps::new(has("shortcuts"), has("menus"), has("toolbar"));
-        let Ok(id) = set.save(name, layout, WorkspaceChrome::default(), keeps) else { continue };
+        let Ok(id) = set.save(name, std::sync::Arc::unwrap_or_clone(layout), WorkspaceChrome::default(), keeps) else { continue };
         let captured: Map<String, Value> = EXTRAS.iter().filter_map(|key| entry.get(*key).map(|value| ((*key).to_owned(), value.clone()))).collect();
         if !captured.is_empty() {
             extras.insert(id, Value::Object(captured));
@@ -200,13 +213,27 @@ fn restore_extras(app: &mut PhotocraftApp, id: &str) {
 }
 
 /// Makes workspace `id` current: its layout replaces the live one, its captured extras are restored, the dock's
-/// layout is remembered. The host's chrome flags (menu bar, rail) stay as the host has them.
+/// layout is remembered. The host's chrome flags (menu bar, rail) stay as the host has them. A built-in workspace
+/// takes the toolbar's current width in tool columns over (#13045); a saved one keeps its own.
 pub fn select(app: &mut PhotocraftApp, id: &str) -> Result<(), String> {
-    app.workspaces.set.select(id, &mut app.ui.docking).map_err(refused)?;
+    let toolbar_steps = toolbar_steps(&app.ui.docking);
+    let locked = app.workspaces.set.locked;
+    app.workspaces.set.select(id, std::sync::Arc::make_mut(&mut app.ui.docking)).map_err(refused)?;
+    if let Some(steps) = toolbar_steps.filter(|_| app.workspaces.set.builtin.iter().any(|w| w.id == id)) {
+        let action = craft::behavior::dock::Action::set_column_steps(crate::panels::registry::TOOLBAR.to_owned(), steps);
+        // A workspace whose toolbar is closed or not in a column keeps its own toolbar.
+        let _ = std::sync::Arc::make_mut(&mut app.ui.docking).apply(action, locked, |panel: &String| crate::panels::registry::permissions(panel));
+    }
     restore_extras(app, id);
     crate::dock::persist(app);
     store(app);
     Ok(())
+}
+
+/// The toolbar's width in tool columns: the steps of its column; `None` while it is closed or has no column.
+fn toolbar_steps(docking: &craft::behavior::dock::Workspace<String>) -> Option<u16> {
+    let layout = docking.layout();
+    layout.place(&crate::panels::registry::TOOLBAR.to_owned()).and_then(|place| layout.column(&place)).and_then(|column| column.steps)
 }
 
 /// Saves the live layout under `name` and makes it current; no extras are captured. Returns its id.
@@ -215,7 +242,7 @@ pub fn save(app: &mut PhotocraftApp, name: &str) -> Result<String, String> {
 }
 
 fn save_keeping(app: &mut PhotocraftApp, name: &str, keeps: WorkspaceKeeps) -> Result<String, String> {
-    let live = app.ui.docking.clone();
+    let live = craft::behavior::dock::Workspace::clone(&app.ui.docking);
     let id = app.workspaces.set.save(name, live, WorkspaceChrome::default(), keeps).map_err(refused)?;
     let extras = captured(app.session.prefs(), keeps);
     app.session.prefs.edit(|p| {
@@ -254,7 +281,7 @@ fn delete_id(app: &mut PhotocraftApp, id: &str) -> Result<(), String> {
 
 /// Runs a workspace command. New and Delete without a name open their hosted dialog and return its id.
 pub fn run(app: &mut PhotocraftApp, _ctx: &egui::Context, command: WorkspaceCommands) -> Result<Value, String> {
-    let ask = run_workspace(&mut app.workspaces.set, &mut app.ui.docking, command);
+    let ask = run_workspace(&mut app.workspaces.set, std::sync::Arc::make_mut(&mut app.ui.docking), command);
     match ask {
         Some(WorkspaceAsk::Name) => {
             let dialog = HostedNewWorkspace::new(&app.workspaces.set).offered(WorkspaceKeeps::new(true, true, true));
@@ -268,6 +295,8 @@ pub fn run(app: &mut PhotocraftApp, _ctx: &egui::Context, command: WorkspaceComm
         Some(_) | None => {}
     }
     if command == WorkspaceCommands::Reset {
+        let current = app.workspaces.set.current.clone();
+        restore_extras(app, &current);
         crate::dock::persist(app);
     }
     store(app);
@@ -315,9 +344,60 @@ pub fn take(app: &mut PhotocraftApp, _ctx: &egui::Context) {
     }
 }
 
+/// A row of the options bar's workspace switcher. Each runs the Window › Workspace command of the same row.
+#[derive(Clone, Debug, PartialEq, Eq, Hash)]
+pub(crate) enum SwitcherPick {
+    /// Make workspace `id` current (`window.workspace.<id>`).
+    Workspace(String),
+    /// Reset the current workspace (`workspace.reset`).
+    Reset,
+    /// New Workspace… (`workspace.new`).
+    New,
+    /// Delete Workspace… (`workspace.delete`).
+    Delete,
+}
+
+impl SwitcherPick {
+    /// The id of the Window › Workspace command the row runs.
+    pub(crate) fn command(&self) -> String {
+        match self {
+            SwitcherPick::Workspace(id) => format!("window.workspace.{id}"),
+            SwitcherPick::Reset => "workspace.reset".into(),
+            SwitcherPick::New => "workspace.new".into(),
+            SwitcherPick::Delete => "workspace.delete".into(),
+        }
+    }
+}
+
+/// The rows of the options bar's workspace switcher, as in the reference application: the built-in workspaces sorted
+/// by name with the current one checked, the saved ones after them as Window › Workspace lists them, then Reset with
+/// the current workspace's name, New Workspace… and Delete Workspace…. Lock Workspace and Keyboard Shortcuts stay in
+/// the Window menu.
+pub(crate) fn switcher_entries(set: &WorkspaceSet<String>) -> Vec<Entry<SwitcherPick>> {
+    let row = |w: &NamedWorkspace<String>| Entry::new(SwitcherPick::Workspace(w.id.clone()), w.name.clone()).checked(set.current == w.id);
+    let mut builtin: Vec<&NamedWorkspace<String>> = set.builtin.iter().collect();
+    builtin.sort_by_cached_key(|w| w.name.to_lowercase());
+    let mut rows: Vec<Entry<SwitcherPick>> = builtin.into_iter().map(row).collect();
+    if !set.saved.is_empty() {
+        rows.push(Entry::separator());
+        rows.extend(set.saved.iter().map(row));
+    }
+    rows.push(Entry::separator());
+    let current = set.find(&set.current).map_or("", |w| w.name.as_str());
+    rows.push(Entry::new(SwitcherPick::Reset, tl!("Reset {}").replacen("{}", current, 1)));
+    rows.push(Entry::new(SwitcherPick::New, tl!("New Workspace…").to_owned()));
+    rows.push(Entry::new(SwitcherPick::Delete, tl!("Delete Workspace…").to_owned()));
+    rows
+}
+
 /// The state of each workspace command, for the command source.
 pub fn states(app: &PhotocraftApp) -> Vec<(CommandRef, CommandState)> {
     workspace_states(&app.workspaces.set).into_iter().map(|(command, state)| (CommandRef::from(command), state)).collect()
+}
+
+/// [`states`], derived from the workspaces.
+pub fn source_states(app: &PhotocraftApp, name: &'static str) -> std::sync::Arc<crate::app::framework::SourceStates> {
+    crate::app::framework::derived_states(app, name, &app.workspaces, || states(app))
 }
 
 // ---------------------------------------------------------------------------------------------------------------
@@ -374,7 +454,7 @@ fn open_extras(app: &mut PhotocraftApp) -> Result<Value, String> {
 
 fn open_preview32(app: &mut PhotocraftApp) -> Option<Result<Value, String>> {
     let d = app.session.active()?;
-    let h = app.session.color.hdr.get(&d.doc.id).copied().unwrap_or_default();
+    let h = app.session.color().hdr.get(&d.doc.id).copied().unwrap_or_default();
     let method = if h.highlight_compression { "highlightCompression" } else { "exposureGamma" };
     let fields = DialogFields::from_pairs([
         ("method", FieldValue::Text(method.into())),
@@ -508,6 +588,10 @@ fn extras_options() -> [(&'static str, &'static str); 13] {
 }
 
 #[cfg(test)]
+#[path = "workspace_reset_captured_toolbar_tests.rs"]
+mod workspace_reset_captured_toolbar_tests;
+
+#[cfg(test)]
 mod tests {
     use super::*;
 
@@ -618,7 +702,7 @@ mod tests {
         }
         crate::dialogs::confirm(&mut app, &ctx, id).unwrap();
         let d = app.session.active().unwrap().doc.id;
-        assert_eq!((app.session.color.hdr[&d].exposure, app.session.color.hdr[&d].gamma), (1.5, 1.5));
+        assert_eq!((app.session.color().hdr[&d].exposure, app.session.color().hdr[&d].gamma), (1.5, 1.5));
 
         // Highlight Compression disables the two ranges.
         menu(&mut app, PREVIEW32, &json!({})).expect("handled").unwrap();

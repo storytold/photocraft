@@ -2,30 +2,25 @@
 //! individual tool; unchanged tools keep Photoshop's shared keys and Shift cycling.
 
 use craft::keymap::{Binding, CommandDef, CommandKind, Scope};
-use craft::ui::runtime::commands::CommandRef;
+use craft::ui::runtime::commands::{CommandRef, FirePhase};
 
 use crate::{PhotocraftApp, state::Tool};
 
 /// The id of the command that selects `tool`.
 pub(crate) fn id(tool: Tool) -> String {
-    let mut name = format!("{tool:?}");
-    if let Some(first) = name.get_mut(..1) {
-        first.make_ascii_lowercase();
-    }
-    format!("tools.select.{name}")
+    format!("tools.select.{}", tool.id())
 }
 
 pub(crate) fn tool(id: &str) -> Option<Tool> {
     let name = id.strip_prefix("tools.select.")?;
-    let tool = Tool::from_name(name)?;
-    (id == self::id(tool)).then_some(tool)
+    Tool::from_id(name)
 }
 
 pub(crate) fn default(tool: Tool) -> Option<String> {
     (tool.key() != '\0').then(|| tool.key().to_string())
 }
 
-#[cfg(test)]
+/// The key that selects `tool` now: the user's own, else its letter.
 pub(crate) fn shortcut(app: &PhotocraftApp, tool: Tool) -> Option<String> {
     crate::shortcuts::effective_shortcut(app, &id(tool), default(tool).as_deref())
 }
@@ -51,6 +46,38 @@ pub(crate) fn defs(_app: &PhotocraftApp) -> Vec<CommandDef> {
             def
         })
         .collect()
+}
+
+/// The id of Keyboard Shortcuts › Tools › Toggle Preview Mode (#18431).
+pub(crate) const PREVIEW_MODE: &str = "tools.togglePreviewMode";
+
+/// The Toggle Preview Mode row: a held key (N by default) in the Tools set, in no menu, as in the reference
+/// application. It shows the Object Selection tool's all-objects preview while it is down ([`preview_mode_key`]).
+pub(crate) fn preview_mode_def() -> CommandDef {
+    let label = "Toggle Preview Mode";
+    let mut def =
+        CommandDef::new(CommandRef::new(PREVIEW_MODE), label, Scope::app()).with_kind(CommandKind::Momentary).with_path(vec!["Tools".into(), label.into()]);
+    def.defaults.extend(Binding::parse("N").ok());
+    def
+}
+
+/// The Toggle Preview Mode key going down or up (#18431). With the Object Selection tool active and a document open,
+/// key down turns Show all objects on and key up turns it off, whatever it was before, as the reference application
+/// does; a repeat of the held key changes nothing. With another tool or no document the key does nothing. A tool
+/// held over Object Selection for the moment (a held tool letter, e.g. H) still lets the key up turn it off, so the
+/// overlay does not stay on once that tool springs back. The drain calls it for every fired command, so the runtime's
+/// typing rule already kept text fields out.
+pub(crate) fn preview_mode_key(app: &mut PhotocraftApp, phase: FirePhase) {
+    let held_over = app.ui.spring.as_ref().is_some_and(|s| s.tool == app.ui.tool && s.previous == Tool::ObjectSelection);
+    let object_selection = app.ui.tool == Tool::ObjectSelection || (phase == FirePhase::Release && held_over);
+    if !object_selection || app.session.active().is_none() {
+        return;
+    }
+    match phase {
+        FirePhase::Press => app.ui.tool_options.object_show_all_objects = true,
+        FirePhase::Release => app.ui.tool_options.object_show_all_objects = false,
+        FirePhase::Repeat => {}
+    }
 }
 
 /// Each tool letter with the first tool of its group in toolbar order, in the order the letters first appear.
@@ -116,5 +143,23 @@ mod engine_table_tests {
         let engine: Vec<(String, &str, Option<String>)> =
             photocraft_engine::shell_commands::TOOLS.iter().map(|(i, n, k)| (i.to_string(), *n, k.map(str::to_string))).collect();
         assert_eq!(ours, engine, "update photocraft_engine::shell_commands::TOOLS");
+    }
+}
+
+#[cfg(test)]
+mod id_tests {
+    use super::*;
+
+    #[test]
+    fn selection_ids_preserve_debug_names_and_resolve_exactly() {
+        for tool_value in Tool::ALL {
+            let mut old_name = format!("{tool_value:?}");
+            old_name.get_mut(..1).unwrap().make_ascii_lowercase();
+            let old_id = format!("tools.select.{old_name}");
+            assert_eq!(id(tool_value), old_id);
+            assert_eq!(tool(&old_id), Tool::from_name(&old_name).filter(|found| *found == tool_value));
+        }
+        assert_eq!(tool("tools.select.Brush"), None);
+        assert_eq!(tool("tools.select.notATool"), None);
     }
 }

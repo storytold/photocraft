@@ -332,6 +332,7 @@ fn a_run_of_arrow_nudges_is_one_history_step_zoomed_out() {
 #[test]
 fn a_pause_ends_the_run() {
     let mut app = app_with_layer();
+    app.session.edit_prefs(|p| p.tools.nudge_bundle_pause_ms = 1000);
     let id = app.session.active().unwrap().active_layer.unwrap();
     let h0 = history(&app);
     press_at(&mut app, egui::Key::ArrowRight, egui::Modifiers::NONE, 1.0);
@@ -472,9 +473,10 @@ fn arrow_keys_ignored_during_text_edit() {
 /// 100 % and above, up to 1600 %); ⇧ is 10 document pixels at any zoom.
 #[test]
 fn a_nudge_is_one_screen_pixel() {
-    let lowest = craft::behavior::canvas::ZoomLadder::min(craft::behavior::kurbo::Size::new(12_000.0, 12_000.0));
-    // Below 0.1 % a large document still nudges one screen pixel: 6000 document pixels at a
-    // 12,000 × 12,000 px document's lowest zoom, and the ladder's f32 rungs (0.1 %, 0.2 %) give
+    let lowest = craft::behavior::canvas::ZoomScheme::PHOTOSHOP.min(craft::behavior::kurbo::Size::new(12_000.0, 12_000.0));
+    // At 0.1 % and below a large document still nudges one screen pixel: 1000 document pixels at a
+    // 12,000 × 12,000 px document's lowest zoom (the 0.1 % floor, #17925), 2000 at 0.05 % (a zoom set below the
+    // floor), and the ladder's f32 rungs (0.1 %, 0.2 %) give
     // whole steps (1000, not 999). 0.3333334 is just above a third, off the ladder (pinch, Zoom
     // tool drag): 2.9999994 screen pixels' worth floors to 2, while the ladder's own third gives 3.
     let rows: [(f64, i32); 12] = [
@@ -487,7 +489,7 @@ fn a_nudge_is_one_screen_pixel() {
         (0.002, 500),
         (0.001, 1000),
         (0.0005, 2000),
-        (lowest, 6000),
+        (lowest, 1000),
         (0.333_333_4, 2),
         (1.0 / 3.0, 3),
     ];
