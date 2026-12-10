@@ -179,13 +179,18 @@ fn percent(x: f32, lo: f32, hi: f32) -> Value {
 
 /// Vibrance payload. Photoshop omits a key whose value is 0, so the `temperature` and `tint`
 /// keys (#18836) are written only when non-zero: a layer without them keeps its old block bytes.
-pub(super) fn vibrance(vibrance: f32, saturation: f32, temperature: f32, tint: f32) -> Vec<u8> {
+/// A layer on the current method carries `useLegacy` false (#18837); a legacy layer has no
+/// `useLegacy` key at all, the layout older files have, so its bytes stay as before.
+pub(super) fn vibrance(vibrance: f32, saturation: f32, temperature: f32, tint: f32, use_legacy: bool) -> Vec<u8> {
     let mut d = Descriptor::new("null").with("vibrance", percent(vibrance, -100.0, 100.0)).with("Strt", percent(saturation, -100.0, 100.0));
     if temperature != 0.0 {
         d = d.with("temperature", percent(temperature, -100.0, 100.0));
     }
     if tint != 0.0 {
         d = d.with("tint", percent(tint, -100.0, 100.0));
+    }
+    if !use_legacy {
+        d = d.with("useLegacy", Value::Boolean(false));
     }
     VersionedDescriptor::new(d).to_bytes()
 }

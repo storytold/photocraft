@@ -126,8 +126,9 @@ cp "$WORK/bin/photocraft-cli" "$APP/Contents/MacOS/photocraft-cli"
 # The script host the app starts for each script run, from next to its own executable.
 cp "$WORK/bin/photocraft-script-host" "$APP/Contents/MacOS/photocraft-script-host"
 cp "$ROOT/assets/app-icon/photocraft.icns" "$APP/Contents/Resources/PhotoCraft.icns"
-# Notices for the bundled font fallback, included before the bundle is signed.
-cp "$ROOT/NOTICE" "$ROOT/ATTRIBUTION.md" "$APP/Contents/Resources/"
+# The licences, and the notices for the bundled font fallback, included before the bundle is signed.
+cp "$ROOT/LICENSE-MIT" "$ROOT/LICENSE-APACHE" "$ROOT/NOTICE" "$ROOT/ATTRIBUTION.md" \
+  "$APP/Contents/Resources/"
 # Licences of the embedded craft-fonts fonts (only when built with CRAFT_FONTS_DIR).
 if [[ -n "${CRAFT_FONTS_DIR:-}" ]]; then
   mkdir -p "$APP/Contents/Resources/Licenses"
