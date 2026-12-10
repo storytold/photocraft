@@ -277,12 +277,6 @@ fn composite_surface(doc: &Document, r: Rect) -> (Surface, bool, bool) {
     composite_surface_visibility_in_bands(doc, r, (BAND_PIXELS / r.width().max(1)).max(1))
 }
 
-/// [`composite_surface`], `band_rows` rows at a time.
-fn composite_surface_in_bands(doc: &Document, r: Rect, band_rows: u32) -> (Surface, bool) {
-    let (s, opaque, _) = composite_surface_visibility_in_bands(doc, r, band_rows);
-    (s, opaque)
-}
-
 /// [`composite_surface`], `band_rows` rows at a time. Rendering and converting one band at a
 /// time, and noting opacity and visibility as it goes, keeps an 8000 × 8000 pattern (64 MP, about
 /// 1 GB per full `f32` copy) from holding several full-size copies at once. Opacity is judged on
@@ -731,9 +725,9 @@ mod tests {
                 let doc = &s.active().unwrap().doc;
                 let area = Rect::new(2, 1, 38, 29);
                 let all = Rect::new(0, 0, 36, 28);
-                let (whole, whole_opaque) = composite_surface_in_bands(doc, area, 28);
+                let (whole, whole_opaque, _) = composite_surface_visibility_in_bands(doc, area, 28);
                 for band_rows in [1, 5, 27] {
-                    let (banded, opaque) = composite_surface_in_bands(doc, area, band_rows);
+                    let (banded, opaque, _) = composite_surface_visibility_in_bands(doc, area, band_rows);
                     assert_eq!(opaque, whole_opaque, "depth {depth}, transparent {transparent}, bands of {band_rows}");
                     assert_eq!(banded.read_region(all), whole.read_region(all), "depth {depth}, transparent {transparent}, bands of {band_rows}");
                 }
@@ -751,7 +745,7 @@ mod tests {
             s.execute("file.new", json!({"width": 8, "height": 8, "depth": depth, "background": "transparent"})).unwrap();
             s.execute("edit.fill", json!({"color": "#336699"})).unwrap();
             s.execute("layer.setProps", json!({"opacity": 0.999})).unwrap();
-            let (_, all_opaque) = composite_surface_in_bands(&s.active().unwrap().doc, Rect::new(0, 0, 8, 8), 3);
+            let (_, all_opaque, _) = composite_surface_visibility_in_bands(&s.active().unwrap().doc, Rect::new(0, 0, 8, 8), 3);
             assert_eq!(all_opaque, opaque, "depth {depth}");
         }
     }

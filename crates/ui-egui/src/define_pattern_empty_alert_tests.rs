@@ -6,7 +6,7 @@ use crate::state::DialogKind;
 #[test]
 fn empty_area_shows_error_alert_with_ok_not_only_status_bar() {
     let ctx = egui::Context::default();
-    let mut app = PhotocraftApp::default();
+    let mut app = PhotocraftApp::new(photocraft_engine::Session::new(), crate::Services::default());
     app.run("file.new", serde_json::json!({"width": 40, "height": 30, "depth": 8, "background": "transparent"})).unwrap();
     let before = app.session.patterns.items.len();
 
