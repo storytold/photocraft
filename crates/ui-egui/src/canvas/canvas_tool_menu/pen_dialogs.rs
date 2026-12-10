@@ -197,12 +197,16 @@ fn command_params(app: &PhotocraftApp, result: &ParamResult) -> Option<Value> {
     let name = f.text("name").unwrap_or_default().to_string();
     let round1 = |v: f64| (v * 10.0).round() / 10.0;
     let params = match key {
-        // This family also confirms the Edit menu's dialog, which leaves path resolution to
-        // the command. Only the Pen opener supplies an explicit path; do not invent an empty name.
-        "edit.defineCustomShape" => match f.text("path") {
-            Some(path) => json!({"path": path, "name": name}),
-            None => json!({"name": name}),
-        },
+        // Pen's canvas menu supplies `"path"` in the form's fields; Edit › Define Custom Shape…
+        // captures the active path at open time so the preview and OK use the same target (#14284).
+        "edit.defineCustomShape" => {
+            let captured = crate::dialogs::params::captured(app, key);
+            let path = f.text("path").or_else(|| captured.get("path").and_then(Value::as_str));
+            match path {
+                Some(path) => json!({"path": path, "name": name}),
+                None => json!({"name": name}),
+            }
+        }
         "path.toSelection" => {
             let has_selection = app.session.active().is_some_and(|st| st.doc.selection.is_some());
             let mode = f.text("mode").filter(|_| has_selection).unwrap_or("replace");
