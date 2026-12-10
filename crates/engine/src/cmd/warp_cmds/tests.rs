@@ -582,7 +582,7 @@ fn warp_keeps_the_placement_of_a_smart_object_under_any_transform() {
             // its placed render covered, up to the anti-aliased edge.
             let doc = &s.active().unwrap().doc;
             let placed = crate::smart_cmds::render(doc, sm).unwrap().unwrap();
-            let shown = warp_mesh_surface_with(&placed, rect, &|x: f64, y: f64| w.map(x, y), Interp::Bicubic, &Interrupt::NONE).unwrap();
+            let shown = warp_mesh_surface_with(&placed, rect, &|x: f64, y: f64| w.map(x, y), Fold::IN_PLACE, Interp::Bicubic, &Interrupt::NONE).unwrap();
             let rendered = crate::smart_cmds::render(doc, csm).unwrap().unwrap();
             let area = shown.content_bounds().union(&rendered.content_bounds());
             let alpha = |surf: &Surface, x: i32, y: i32| surf.pixel(x, y).last().copied().unwrap_or(0.0);
