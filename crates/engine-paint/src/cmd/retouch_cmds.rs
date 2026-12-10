@@ -402,7 +402,9 @@ pub fn specs() -> Vec<CommandSpec> {
             label: "Blur",
             menu: &[],
             shortcut: None,
-            params: brush_params!(r#","strength":1..100=50,"sampleAllLayers":bool=false"#),
+            params: brush_params!(
+                r#","mode":"normal|darken|lighten|hue|saturation|color|luminosity"="normal","strength":1..100=50,"sampleAllLayers":bool=false"#
+            ),
             enabled: has_pixel_layer,
             run: |s, p| dab_cmd(s, p, "paint.blur"),
             journal: true,
