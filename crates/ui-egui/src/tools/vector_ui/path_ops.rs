@@ -999,8 +999,8 @@ fn preview_kind(app: &PhotocraftApp, doc: &Document, target: PathRef, path: &Pat
 /// Anything else (another tool, a move of some of its components, a vector mask, a saved or work path, Align
 /// Edges off) keeps `offset`, as before.
 fn aligned_offset(app: &PhotocraftApp, offset: [f64; 2]) -> [f64; 2] {
-    // Some but not all components selected: only those move (`path_components::move_selected`).
-    let some_components = crate::path_components::selected(app).is_some_and(|(_, path, heads)| heads.len() < path.components().len());
+    // Some but not all of the target's components selected: only those move (`path_components::move_selected`).
+    let some_components = crate::path_components::moves_some(app);
     if app.ui.tool != Tool::PathSelection || targeted_vector_mask(app).is_some() || some_components {
         return offset;
     }

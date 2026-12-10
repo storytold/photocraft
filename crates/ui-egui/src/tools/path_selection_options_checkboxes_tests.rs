@@ -124,6 +124,32 @@ fn a_move_with_align_edges_on_lands_on_whole_pixels() {
     }
 }
 
+/// A component selection left on another shape layer doesn't stop the targeted shape's whole move from snapping. A
+/// Shift press off every component keeps that selection, and the drag still moves the targeted shape.
+#[test]
+fn a_component_selected_on_another_shape_keeps_align_edges() {
+    let mut app = PhotocraftApp::new(photocraft_engine::Session::new(), crate::Services::default());
+    app.run("file.new", json!({"width": 200, "height": 100})).unwrap();
+    app.ui.tool = Tool::PathSelection;
+    let r = app.run("shape.create", json!({"kind": "rect", "rect": [100, 10, 20, 20], "fill": "#c02050"})).unwrap();
+    let other = LayerId(r["layer"].as_u64().unwrap());
+    app.run("shape.create", json!({"kind": "rect", "rect": [150, 10, 20, 20], "addTo": other.0})).unwrap();
+    let id = shape(&mut app, true);
+    app.run("layer.select", json!({"layer": other.0})).unwrap();
+    crate::path_components::press(&mut app, [110.0, 10.0], false);
+    app.run("layer.select", json!({"layer": id.0})).unwrap();
+    let shift = Modifiers::SHIFT;
+    tool_event(&mut app, ToolEvent::Down { x: 5.0, y: 60.0, pressure: 1.0 }, shift);
+    tool_event(&mut app, ToolEvent::Move { x: 6.5, y: 60.0, pressure: 1.0 }, shift);
+    tool_event(&mut app, ToolEvent::Move { x: 8.0, y: 60.0, pressure: 1.0 }, shift);
+    let (r, path, heads) = crate::path_components::selected(&app).expect("the other shape keeps one component selected");
+    assert_eq!(r, crate::direct_select::PathRef::Layer(other.0));
+    assert!(heads.len() < path.components().len());
+    tool_event(&mut app, ToolEvent::Up { x: 8.0, y: 60.0 }, shift);
+    let got = bounds(&app, id);
+    assert!((got.0 - 13.0).abs() < 1e-9 && (got.1 - 11.0).abs() < 1e-9, "{got:?}");
+}
+
 #[test]
 fn constrain_path_dragging_is_off_by_default_and_reset_tool_clears_it() {
     assert!(!ToolOptions::default().path_constrain_dragging, "off by default");
