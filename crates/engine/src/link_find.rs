@@ -38,7 +38,12 @@ pub fn moved_links(doc: &Document, doc_path: &str) -> Vec<(LayerId, String)> {
         let LayerContent::Smart(sm) = &l.content else { continue };
         let SmartSource::Linked { path } = &sm.source else { continue };
         // Empty, still there, or a Photoshop link whose data the PSD itself holds (its uuid).
-        if path.is_empty() || Path::new(path).exists() || photocraft_io::linked::find_linked_file(&doc.metadata, path).is_some() {
+        if path.is_empty() || photocraft_io::linked::find_linked_file(&doc.metadata, path).is_some() {
+            continue;
+        }
+        // The stored path reaches the file system only as the stored-path policy returns it; a
+        // refused one (a network path off the document's share, say) counts as missing.
+        if crate::doc_path::resolve_in(path, Some(Path::new(doc_path))).is_ok_and(|p| p.exists()) {
             continue;
         }
         if let Some(file) = candidates(dir, path).into_iter().find(|c| c.is_file())
