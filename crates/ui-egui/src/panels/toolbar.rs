@@ -370,11 +370,17 @@ fn footer_now(app: &mut PhotocraftApp, ui: &mut egui::Ui, columns: usize, measur
         }
         row().show(ui, |ui, _| add_image_button(app, ui, measuring));
     } else {
-        row().show(ui, |ui, _| {
-            Stack::new().gap(Gap::Tight).show(ui, |ui, _| {
-                modes(ui, app);
-                add_image_button(app, ui, measuring);
-            });
+        // The mode and image buttons can have different widths. Give each its own centered row.
+        Stack::new().fill_width().gap(Gap::Tight).show(ui, |ui, _| {
+            if show_quick_mask {
+                row().show(ui, |ui, _| quick_mask_button(app, ui));
+            }
+            if show_screen_mode {
+                row().show(ui, |ui, _| {
+                    ScreenModeButton::new(app.ui.view.screen_mode).show(ui);
+                });
+            }
+            row().show(ui, |ui, _| add_image_button(app, ui, measuring));
         });
     }
 }
