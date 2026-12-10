@@ -118,6 +118,16 @@ fn browse_in_folder_mode_appends_the_folders_images_by_name_and_keeps_the_list_a
     assert_eq!(files(&values(&app, id)).len(), 3, "back to Files keeps the list");
 }
 
+#[test]
+fn browse_answered_with_file_contents_is_reported_not_silently_dropped() {
+    let mut app = app_answering([Picked::Contents(vec![("a.png".into(), vec![1]), ("b.png".into(), vec![2])])]);
+    let id = open_from_menu(&mut app);
+    act(&mut app, id, BROWSE);
+    assert!(files(&values(&app, id)).is_empty(), "contents have no path to list");
+    assert!(app.ui.status_error, "the error is shown: {}", app.ui.status);
+    assert!(app.ui.status.contains(CONTENTS), "{}", app.ui.status);
+}
+
 /// A document as if opened from `path`, then saved (`clean`) or edited since.
 fn opened(app: &mut PhotocraftApp, path: &str, clean: bool) {
     app.run("file.new", json!({"width": 8, "height": 6})).unwrap();
