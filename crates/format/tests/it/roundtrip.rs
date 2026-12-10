@@ -1287,7 +1287,10 @@ fn a_non_finite_float_is_refused_at_save_rather_than_breaking_every_later_load()
 /// save goes ahead.
 #[test]
 fn directory_save_waits_for_the_bundle_lock() {
-    let doc = rich_doc(ColorMode::Rgb, SampleType::U8);
+    let mut doc = Document::new("Bundle lock", photocraft_geom::Size::new(8, 8), ColorMode::Rgb, SampleType::U8);
+    let mut layer = Layer::raster("Pixels", doc.pixel_format());
+    layer.surface_mut().unwrap().write_pixel(3, 4, &[1.0, 0.0, 0.0, 1.0]);
+    doc.layers.push(layer);
     let dir = temp_dir("lock");
     let other = std::fs::OpenOptions::new().read(true).write(true).create(true).truncate(false).open(dir.join("save.lock")).unwrap();
     // A file system without file locks saves unlocked (`lock_bundle`), so there's nothing to test.
@@ -1304,7 +1307,8 @@ fn directory_save_waits_for_the_bundle_lock() {
     assert!(!dir.join("manifest.json").exists(), "nothing written while locked");
     assert!(!dir.join("tiles").exists() || std::fs::read_dir(dir.join("tiles")).unwrap().count() == 0);
     other.unlock().unwrap();
-    w.save_dir(&doc, &dir, &SaveOptions::default()).unwrap();
+    let saved = w.save_dir(&doc, &dir, &SaveOptions::default()).unwrap();
+    assert_eq!(saved.tiles_written, 1);
     assert_eq!(load_path(&dir).unwrap(), doc);
     drop(other);
     std::fs::remove_dir_all(dir).unwrap();
