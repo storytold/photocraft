@@ -739,7 +739,7 @@ fn contact_sheet(s: &mut Session, p: &Value) -> Result<Value> {
         // Thumbnails go into the profile the sheet is read in: an RGB sheet's own, otherwise the
         // working profile Image › Mode converts to (#13703).
         let to = match crate::color_cmds::mode_space(fmt.mode) {
-            craft_cms::ColorSpace::Rgb => crate::color_cmds::document_profile(sheet),
+            craft_cms::ColorSpace::Rgb => s.color().document_profile(sheet),
             _ => s.color().working(fmt.mode),
         };
         let opts = craft_cms::TransformOptions { intent: s.color().settings.intent(), bpc: s.color().settings.bpc, ..Default::default() };
@@ -797,7 +797,7 @@ fn contact_sheet(s: &mut Session, p: &Value) -> Result<Value> {
                     t.convert_f32(buf.px.as_flattened(), 4, &mut data, n, true).map_err(crate::color_cmds::cms_err)?;
                     Ok(data)
                 };
-                let data = convert(&crate::color_cmds::composite_profile(d)).or_else(|_| convert(&builtin))?;
+                let data = convert(&s.color().composite_profile(d)).or_else(|_| convert(&builtin))?;
                 let mut surf = photocraft_doc::Surface::new(fmt);
                 surf.write_region(photocraft_geom::Rect::new(ox, oy, ox + tw as i32, oy + th as i32), &data);
                 Ok(surf)

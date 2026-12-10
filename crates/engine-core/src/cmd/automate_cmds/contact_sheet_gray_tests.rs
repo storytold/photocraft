@@ -98,15 +98,37 @@ fn an_rgb_sheet_keeps_the_file_colours() {
 
 #[test]
 fn an_rgb_sheet_keeps_srgb_file_colours_whatever_the_working_rgb() {
-    // The sheet is untagged, so it is read as sRGB; converting into Working RGB would shift it.
-    let dir = colour_files("rgb-working");
+    // The untagged sheet is shown in Working RGB, so the sRGB files are converted into it; read back
+    // as Working RGB, each thumbnail is the file's colour.
+    let dir = colour_files("rgb-working-srgb");
     let mut s = crate::session();
     s.execute("edit.colorSettings", json!({"workingRgb": "adobe-rgb-compat"})).unwrap();
     let centres = sheet_centres(&mut s, &dir, "rgb", 8);
+    let opts = craft_cms::TransformOptions { intent: s.color().settings.intent(), bpc: s.color().settings.bpc, ..Default::default() };
+    let back = craft_cms::cached(&s.color().working(photocraft_color::ColorMode::Rgb), craft_cms::Builtin::Srgb.profile(), opts).unwrap();
     for (name, rgb) in COLOURS {
-        let [r, g, b] = rgb.map(|v| f32::from(v) / 255.0);
-        assert_eq!(centre_of(&centres, name), [r, g, b, 1.0], "{name}");
+        let got = centre_of(&centres, name);
+        let mut out = [0.0f32; 3];
+        back.eval(&[got[0], got[1], got[2]], &mut out).unwrap();
+        assert!(out.iter().zip(rgb).all(|(g, w)| (g - f32::from(w) / 255.0).abs() <= 0.02), "{name}: sheet {got:?} reads as sRGB {out:?}");
     }
+}
+
+#[test]
+fn an_untagged_rgb_file_keeps_its_numbers_on_a_sheet_shown_in_the_working_rgb() {
+    // The untagged sheet is shown in Working RGB and so is an untagged file, so the file's numbers carry over;
+    // converting the file into the built-in sRGB instead would shift them.
+    let dir = tmp("rgb-working");
+    let path = format!("{dir}/rust.ppm");
+    std::fs::write(&path, [b"P6 24 24 255\n".as_slice(), &[200u8, 30, 30].repeat(24 * 24)].concat()).unwrap();
+    let file = import(&file_name(&path), &read_file(&path).unwrap()).unwrap();
+    assert!(file.icc_profile.is_none(), "the test file must be untagged");
+    let want = file.layers[0].surface().unwrap().pixel(12, 12);
+    let mut s = crate::session();
+    s.execute("edit.colorSettings", json!({"workingRgb": "adobe-rgb-compat"})).unwrap();
+    let centres = sheet_centres(&mut s, &dir, "rgb", 8);
+    let got = centre_of(&centres, "rust");
+    assert!(got.iter().zip(&want).all(|(g, w)| (g - w).abs() <= 0.5 / 255.0), "sheet {got:?}, file {want:?}");
 }
 
 #[test]
