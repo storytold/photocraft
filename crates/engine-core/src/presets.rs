@@ -287,6 +287,12 @@ impl PresetsExt for Session {
         // The file can't hold the null that selects the Default curve: no key selects it here.
         st.curves_preset = None;
         self.load_presets_json(v);
+        // A file with no presets at all (not an object) skips the loader's own sort: the built-in
+        // set comes back sorted while the session's sort is on.
+        let st = &mut **self.presets_mut();
+        if st.tool_presets_sorted {
+            tools::sort(&mut st.tool_presets);
+        }
     }
     fn load_presets_json(&mut self, v: Value) {
         let Value::Object(mut m) = v else { return };

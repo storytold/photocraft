@@ -130,3 +130,14 @@ fn a_saved_sort_without_its_list_sorts_the_built_in_set() {
     s.load_saved_presets_json(json!({"tool_presets_sorted": true}));
     assert!(at(&s, "Selection 1920 x 1080 px") < at(&s, "Square Selection"), "{:?}", names(&s));
 }
+
+/// A settings file with no presets at all restores the built-in set: with the sort already on in
+/// the session, that set comes back sorted too.
+#[test]
+fn a_settings_file_without_presets_sorts_the_built_in_set_while_on() {
+    let mut s = crate::session();
+    s.execute("tool.presets.sortByTool", json!({"on": true})).unwrap();
+    s.load_saved_presets_json(serde_json::Value::Null);
+    assert_eq!(s.execute("tool.presets.list", json!({})).unwrap()["sortByTool"], true);
+    assert!(at(&s, "Selection 1920 x 1080 px") < at(&s, "Square Selection"), "{:?}", names(&s));
+}
