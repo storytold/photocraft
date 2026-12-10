@@ -361,6 +361,8 @@ pub struct AutomationServices {
     pub write: Option<AutomationWriteFn>,
     pub open_pcraft: Option<AutomationOpenPcraftFn>,
     pub locate: Option<AutomationLocateFn>,
+    /// Where a write of a path lands below the write root ([`Services::automation_write_location`]).
+    pub write_location: Option<AutomationLocateFn>,
     pub save: Option<SaveFileFn>,
     pub command: Option<AutomationCommandFn>,
     pub authorize: Option<AutomationAuthorizeFn>,
@@ -578,6 +580,10 @@ pub struct Services {
     /// Where an automation open's file is on disk, for Open Recent. Without it an automation
     /// open is not listed there.
     pub automation_locate: Option<AutomationLocateFn>,
+    /// Where an automation save's file is on disk (absolute, below the write root), recorded as
+    /// the document's file: File › Save writes there, where a root-relative request path would
+    /// name a file in the working directory (#21863). Without it the request path is recorded.
+    pub automation_write_location: Option<AutomationLocateFn>,
     pub automation_command: Option<AutomationCommandFn>,
     /// Same policy as [`Self::automation_command`], as a function pointer the engine calls for
     /// each step of `actions.play`. Installed on the session only while a control request or
@@ -700,6 +706,7 @@ impl Services {
         self.automation_write = a.write;
         self.automation_open_pcraft = a.open_pcraft;
         self.automation_locate = a.locate;
+        self.automation_write_location = a.write_location;
         self.automation_save = a.save;
         self.automation_command = a.command;
         self.automation_authorize = a.authorize;

@@ -115,6 +115,16 @@ impl AuthorizedWorkspace {
         })
     }
 
+    /// Where a [`Self::write`] of `path` lands on disk: below the write root as configured at
+    /// launch, whether or not the file exists yet. A save records this as the document's file,
+    /// since the window's own Save resolves a root-relative request path against the working
+    /// directory (#21863). It grants no access. `None` without a write root or for a path the
+    /// write would refuse.
+    pub fn write_location(&self, path: &str) -> Option<PathBuf> {
+        let root = self.write.as_ref()?;
+        Some(root.configured_path.join(scoped_path(path, root).ok()??))
+    }
+
     fn open_read(&self, path: &str) -> Result<(cap_std::fs::File, &RootCapability), AutomationError> {
         if self.read.is_empty() {
             return Err(AutomationError::BadRequest(format!("{DENIED}: read authority is absent")));

@@ -151,6 +151,22 @@ fn location_names_the_file_below_the_root_that_holds_it() {
 }
 
 #[test]
+fn write_location_names_the_file_below_the_write_root() {
+    let (library, work, _) = roots("write-location");
+    std::fs::write(library.join("same.psd"), b"first").unwrap();
+    let workspace = AuthorizedWorkspace::with_read_roots([library.as_path()], Some(&work)).unwrap();
+    // Where the write lands, even when a read root holds the same name and the file is new.
+    assert_eq!(workspace.write_location("same.psd"), Some(work.join("same.psd")));
+    workspace.write("same.psd", b"saved").unwrap();
+    assert_eq!(std::fs::read(workspace.write_location("same.psd").unwrap()).unwrap(), b"saved");
+    // An absolute request below the write root names the same file.
+    assert_eq!(workspace.write_location(&work.join("same.psd").to_string_lossy()), Some(work.join("same.psd")));
+    assert_eq!(workspace.write_location("../outside.psd"), None, "a path the write refuses has no location");
+    assert_eq!(workspace.write_location(&library.join("same.psd").to_string_lossy()), None, "a read root is not the write root");
+    assert_eq!(AuthorizedWorkspace::with_read_roots([library.as_path()], None).unwrap().write_location("same.psd"), None, "no write root");
+}
+
+#[test]
 fn open_pcraft_loads_a_directory_below_the_read_root() {
     let (inside, _, workspace) = roots("pcraft-dir");
     let doc = photocraft_doc::Document::new("Native", photocraft_doc::Size::new(16, 12), photocraft_doc::ColorMode::Rgb, photocraft_doc::SampleType::U8);
