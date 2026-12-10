@@ -21,6 +21,8 @@ mod color_range_window_tests;
 #[cfg(test)]
 mod wand_color_mode_tests;
 #[cfg(test)]
+mod wand_group_target_tests;
+#[cfg(test)]
 mod wand_sample_size_tests;
 #[cfg(test)]
 mod wand_seed_outside_tests;
@@ -126,7 +128,11 @@ fn shown_gray(s: &Session) -> Option<(Rect, Vec<[u8; 4]>)> {
     Some((area, sel::rgba8_image(surf, area)))
 }
 
-/// 8-bit RGBA of the active layer (or the composite with `all_layers`) over the canvas.
+/// 8-bit RGBA of the active layer (or the composite with `all_layers`) over the canvas. A layer
+/// with no surface of its own -- a group, an adjustment -- reads as the composite whatever
+/// `all_layers` says; the Magic Wand refuses its group case itself ([`WAND_GROUP_TARGET_ERROR`]),
+/// and only when `sampleAllLayers` is off and no gray plane is shown, because the Paint Bucket and
+/// the Background Eraser rely on this fallback (#11784).
 pub fn sample_rgba8(s: &Session, all_layers: bool) -> Result<(Rect, Vec<[u8; 4]>)> {
     let d = s.active().ok_or(EngineError::NoDocument)?;
     let area = d.doc.bounds();
@@ -244,6 +250,20 @@ fn wand_average(px: &sel::WandPixels, (x, y): (i32, i32), size: u32) -> Option<[
     })
 }
 
+/// The reference's refusal of a Magic Wand click whose target is a layer group with Sample All
+/// Layers off (#11784). The UI shows it in an error dialog with an OK button.
+pub const WAND_GROUP_TARGET_ERROR: &str = "Could not use the magic wand because the target is a group.";
+
+/// Is the targeted layer the group the reference case measured: a group with layers in it, not
+/// inside another group and with no group inside it? An empty group and nested groups were not
+/// measured and keep reading the composite, as before (#11784).
+fn group_target(s: &Session) -> bool {
+    s.active().is_some_and(|d| {
+        let top = d.active_layer.and_then(|id| d.doc.layers.iter().find(|l| l.id == id));
+        top.and_then(|l| l.children()).is_some_and(|c| !c.is_empty() && !c.iter().any(|l| l.is_group()))
+    })
+}
+
 fn magic_wand(s: &mut Session, p: &Value) -> Result<Value> {
     let (x, y) = (f(p, "x", 0.0).floor() as i32, f(p, "y", 0.0).floor() as i32);
     let size = wand_sample_size(p)?;
@@ -252,14 +272,25 @@ fn magic_wand(s: &mut Session, p: &Value) -> Result<Value> {
     // document's own channels where the reference measures them there (#11785), else the 8-bit
     // RGBA `sample_rgba8` also hands the Paint Bucket and the Magic Eraser.
     let picture = match shown_gray(s) {
+        // A gray plane on show (a shown alpha, the Quick Mask or a layer mask) is the picture the
+        // canvas is showing and the picture the wand reads. That is unchanged for a group target,
+        // which the reference case did not measure.
         Some((area, img)) => WandPicture::Rgba(area, img),
-        None => match wand_document_channels(s, all_layers) {
-            Some(d) => WandPicture::Channels(d),
-            None => {
-                let (area, img) = sample_rgba8(s, all_layers)?;
-                WandPicture::Rgba(area, img)
+        None => {
+            // Check first, before anything is sampled: a refused click changes neither the
+            // selection nor the history. `sample_rgba8`'s composite fallback stays as it is for
+            // the Paint Bucket and the Background Eraser, which share it (#11784).
+            if !all_layers && group_target(s) {
+                return Err(EngineError::Other(WAND_GROUP_TARGET_ERROR.into()));
             }
-        },
+            match wand_document_channels(s, all_layers) {
+                Some(d) => WandPicture::Channels(d),
+                None => {
+                    let (area, img) = sample_rgba8(s, all_layers)?;
+                    WandPicture::Rgba(area, img)
+                }
+            }
+        }
     };
     let (pixels, bound) = match &picture {
         WandPicture::Rgba(area, img) => (sel::WandPixels::rgba(*area, img.as_flattened()), sel::WandBound::AtMost),
@@ -603,7 +634,7 @@ fn modify(s: &mut Session, p: &Value, op: &str) -> Result<Value> {
     if canvas.size().area() > MAX_MODIFY_PIXELS as u64 {
         return Err(EngineError::BadParams { cmd: format!("select.modify.{op}"), msg: "the selection is too large to modify".into() });
     }
-    // Feather reaches ⌈3σ⌉ (σ = r, as in Photoshop); the others reach at most ceil(r).
+    // Feather's reach comes from its kernel. The other operations reach at most ceil(r).
     let reach = if op == "feather" { sel::feather_reach(r) } else { r.ceil() as usize };
     // Keep both mask conversion and tiled replacement within the affected region. The
     // zero halo makes internal window edges inert; nonzero edges can only be canvas edges,
@@ -760,8 +791,9 @@ fn lasso(s: &mut Session, p: &Value) -> Result<Value> {
         .and_then(Value::as_array)
         .map(|a| a.iter().filter_map(|q| Some((q.get(0)?.as_f64()? as f32, q.get(1)?.as_f64()? as f32))).collect())
         .unwrap_or_default();
-    if pts.len() < 3 {
-        return Err(EngineError::BadParams { cmd: "select.lasso".into(), msg: "needs at least 3 points".into() });
+    // The Polygonal Lasso closes two points into a line that selects nothing (#18113); other outlines need an area.
+    if pts.len() < 3 && !(pts.len() == 2 && b(p, "polygonal", false)) {
+        return Err(EngineError::BadParams { cmd: "select.lasso".into(), msg: "needs at least 3 points (2 with polygonal)".into() });
     }
     // The History step is named after the tool: the Polygonal Lasso sends `polygonal` (Photoshop).
     // The Patch and Content-Aware Move tools draw with this command and send their own name as
@@ -824,15 +856,61 @@ pub(crate) fn polygon_selection(s: &mut Session, cmd: &str, label: &str, pts: &[
     }
     // Only the rows the polygon spans (#4532): rows outside it are empty, and full-width rows
     // keep `polygon`'s coverage bit-identical (its x arithmetic is relative to the area's left
-    // edge; its y samples are whole rows plus the same sub-row fractions).
-    let band = polygon_rows(pts, area);
-    let mask = sel::polygon(pts, band, b(p, "antiAlias", true));
+    // edge; its y samples are whole rows plus the same sub-row fractions). Points on the
+    // pasteboard widen the area, so the part past the canvas edge stays selected (#18117).
+    let band = polygon_rows(pts, lasso_area(pts, area));
+    let anti_alias = b(p, "antiAlias", true);
+    let mut mask = sel::polygon(pts, band, anti_alias);
+    // Past the left or top edge the wider area moves the rasteriser's origin, which can shift an
+    // anti-aliased edge pixel by one level. The canvas part is rasterised over the canvas as
+    // before, so Fill and Delete keep today's result there.
+    if band.x0 < area.x0 || band.y0 < area.y0 {
+        let inner = polygon_rows(pts, area);
+        if !inner.is_empty() {
+            let (w, iw) = (band.width() as usize, inner.width() as usize);
+            let (dx, dy) = ((inner.x0 - band.x0) as usize, (inner.y0 - band.y0) as usize);
+            for (r, row) in sel::polygon(pts, inner, anti_alias).chunks_exact(iw).enumerate() {
+                let at = (dy + r) * w + dx;
+                mask[at..at + iw].copy_from_slice(row);
+            }
+        }
+    }
     let m = mode(p);
     let selected = s.edit(label, |doc, _| {
         doc.selection = combine_band(doc.selection.as_ref(), &mask, band, m);
         Ok(doc.selection.is_some())
     })?;
     Ok(json!({ "selected": selected }))
+}
+
+/// How far past each canvas edge a lasso selection reaches, at least: the pasteboard around a small
+/// canvas at 100 % zoom.
+const LASSO_REACH_MIN: i32 = 1024;
+/// How far past each canvas edge a lasso selection reaches, at most, so a polygon far off the
+/// canvas keeps its mask bounded.
+const LASSO_REACH_MAX: i32 = 8192;
+
+/// The area a lasso polygon `pts` is rasterised over (#18117): `canvas` widened to the polygon's
+/// points, up to the canvas's own width and height past each edge (within
+/// [`LASSO_REACH_MIN`]..=[`LASSO_REACH_MAX`]). A polygon inside the canvas gets the canvas itself,
+/// and one past its right or bottom edge keeps the canvas's left and top edges, so their coverage
+/// stays bit-identical.
+fn lasso_area(pts: &[(f32, f32)], canvas: Rect) -> Rect {
+    let reach = |side: u32| i32::try_from(side).unwrap_or(i32::MAX).clamp(LASSO_REACH_MIN, LASSO_REACH_MAX);
+    let (rx, ry) = (reach(canvas.width()), reach(canvas.height()));
+    let limit = Rect::new(canvas.x0.saturating_sub(rx), canvas.y0.saturating_sub(ry), canvas.x1.saturating_add(rx), canvas.y1.saturating_add(ry));
+    let finite = pts.iter().filter(|q| q.0.is_finite() && q.1.is_finite());
+    let (lo, hi) = finite.fold(((f32::INFINITY, f32::INFINITY), (f32::NEG_INFINITY, f32::NEG_INFINITY)), |(lo, hi), &(x, y)| {
+        ((lo.0.min(x), lo.1.min(y)), (hi.0.max(x), hi.1.max(y)))
+    });
+    if lo.0 > hi.0 {
+        return canvas;
+    }
+    // Clamped before the cast, so a point far past the limit can't wrap.
+    let clamp = |v: f32, a: i32, b: i32| v.clamp(a as f32, b as f32) as i32;
+    let x = |v: f32| clamp(v, limit.x0, limit.x1);
+    let y = |v: f32| clamp(v, limit.y0, limit.y1);
+    canvas.union(&Rect::new(x(lo.0.floor()), y(lo.1.floor()), x(hi.0.ceil()), y(hi.1.ceil())))
 }
 
 /// The full-width rows of `area` that points `pts` span (empty when none are finite).
@@ -878,7 +956,7 @@ pub fn specs() -> Vec<CommandSpec> {
             "select.magicWand",
             "Magic Wand",
             [],
-            r##"{"x":px,"y":px,"tolerance":0..255=32,"contiguous":bool=true,"antiAlias":bool=true,"sampleAllLayers":bool=false,"sampleSize":1|3|5|11|31|51|101=1,"mode":"replace|add|subtract|intersect"="replace"} (samples the visible alpha, Quick Mask, or layer mask when that is the picture; an 8-bit Lab or CMYK document with sampleAllLayers off measures it on the active layer's own stored channels: Lightness/a/b, or the four inks with the largest difference counting; sampleAllLayers samples the RGB composite; sampleSize 1 is Point Sample, else the side of the averaged square)"##,
+            r##"{"x":px,"y":px,"tolerance":0..255=32,"contiguous":bool=true,"antiAlias":bool=true,"sampleAllLayers":bool=false,"sampleSize":1|3|5|11|31|51|101=1,"mode":"replace|add|subtract|intersect"="replace"} (samples the visible alpha, Quick Mask, or layer mask when that is the picture; an 8-bit Lab or CMYK document with sampleAllLayers off measures it on the active layer's own stored channels: Lightness/a/b, or the four inks with the largest difference counting; sampleAllLayers samples the RGB composite; a top-level group target that holds layers and no nested group, with sampleAllLayers false and no alpha, Quick Mask or layer mask shown as the picture, is refused, and the selection and history stay as they are (an empty or nested group still selects, not measured); sampleSize 1 is Point Sample, else the side of the averaged square)"##,
             has_doc,
             magic_wand
         ),
@@ -930,3 +1008,7 @@ pub fn specs() -> Vec<CommandSpec> {
 
 #[cfg(test)]
 mod tests;
+
+#[cfg(test)]
+#[path = "polygon_lasso_off_canvas_selection_tests.rs"]
+mod polygon_lasso_off_canvas_selection_tests;
