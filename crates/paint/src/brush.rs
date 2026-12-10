@@ -577,6 +577,11 @@ pub struct BrushSettings {
     /// Shortcut for Shape Dynamics › Size › Pen Pressure (the options-bar button).
     #[serde(alias = "pressure_size")]
     pub pressure_size: bool,
+    /// Transient Background Eraser preparation: retain its pre-Pencil-floor dab sizes.
+    /// Never persisted in a brush preset or exposed as a user setting.
+    #[doc(hidden)]
+    #[serde(skip)]
+    pub pencil_pressure_floor_disabled: bool,
     /// Shortcut for Transfer › Opacity › Pen Pressure.
     #[serde(alias = "pressure_opacity")]
     pub pressure_opacity: bool,
@@ -651,6 +656,7 @@ impl Default for BrushSettings {
             flow: 1.0,
             // Off, as the reference application leaves it after Reset Tool (#11809).
             pressure_size: false,
+            pencil_pressure_floor_disabled: false,
             pressure_opacity: false,
             color: [0.0, 0.0, 0.0, 1.0],
             color_cmyk: None,
