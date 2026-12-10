@@ -560,6 +560,29 @@ fn a_still_gif_is_one_frame_at_the_default_rate() {
     assert_eq!(s.active().unwrap().doc.layer(id).unwrap().video.as_ref().unwrap().fps, 10.0);
 }
 
+#[test]
+fn interpret_footage_rejects_an_unknown_frame_rate_key_before_editing() {
+    let mut s = session();
+    let command = "layer.videoLayers.interpretFootage";
+    let id = LayerId(s.execute("layer.videoLayers.newBlankVideoLayer", json!({})).unwrap()["layer"].as_u64().unwrap());
+    let before = s.active().unwrap();
+    let (doc, history) = (before.doc.clone(), before.history.past_len());
+
+    let err = s.execute(command, json!({"fpx": 24})).unwrap_err().to_string();
+    assert!(err.contains("unknown parameter `fpx`") && err.contains("expected: fps"), "{err}");
+    let after = s.active().unwrap();
+    assert!(std::sync::Arc::ptr_eq(&after.doc, &doc), "the rejected command never edits the document");
+    assert_eq!(after.history.past_len(), history);
+
+    let fps = |s: &Session| s.active().unwrap().doc.layer(id).unwrap().video.as_ref().unwrap().fps;
+    for params in [json!({}), json!({"fps": null})] {
+        s.execute(command, params).unwrap();
+        assert_eq!(fps(&s), 30.0);
+    }
+    s.execute(command, json!({"fps": 24})).unwrap();
+    assert_eq!(fps(&s), 24.0);
+}
+
 /// Interpret Footage and New Video Layer from File reject an fps that isn't a finite number in
 /// `(0, MAX_FPS]` and keep the layer as it was (#5657). 1e39 used to become an infinite rate the
 /// next `.pcraft` save refused.
