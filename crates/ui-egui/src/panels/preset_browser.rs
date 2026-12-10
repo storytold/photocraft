@@ -71,11 +71,26 @@ pub(crate) const SHAPES: PresetPanel =
 pub(crate) const TOOL_PRESETS: PresetPanel =
     PresetPanel { id: "toolPresets", label: "Tool Presets", prefix: "tool.presets", new_params: || json!({}), rename_new: true };
 
-/// A folder of a panel: its name and its presets as (key, name).
+/// A folder of a panel: its name, the label it shows and its presets as (key, name). The name is what the panel's
+/// commands and folder order use; the label is only what is drawn, so a translation never reaches the stored name.
 #[derive(MemoProps)]
 pub(crate) struct Folder {
     pub(crate) name: String,
+    pub(crate) label: String,
     pub(crate) items: Vec<(String, String)>,
+}
+
+impl Folder {
+    /// A folder that shows its own name.
+    pub(crate) fn new(name: String, items: Vec<(String, String)>) -> Self {
+        Folder { label: name.clone(), name, items }
+    }
+
+    /// The same folder drawn as `label`.
+    pub(crate) fn labelled(mut self, label: String) -> Self {
+        self.label = label;
+        self
+    }
 }
 
 /// What a panel's presets are built from: its folders, their display order (library indices) and what its
@@ -99,7 +114,7 @@ impl<T: MemoProps> PanelInputs<T> {
 fn panel_rows<T>(inputs: &PanelInputs<T>, _: &Env) -> Vec<PresetRow<PresetKey>> {
     let mut rows = Vec::new();
     for folder in inputs.order.iter().filter_map(|&at| inputs.folders.get(at)) {
-        rows.push(PresetRow::group(PresetKey::Group(folder.name.clone()), folder.name.clone(), 0));
+        rows.push(PresetRow::group(PresetKey::Group(folder.name.clone()), folder.label.clone(), 0));
         rows.extend(folder.items.iter().map(|(key, name)| PresetRow::item(PresetKey::Item(key.clone()), name.clone(), 1)));
     }
     rows
@@ -332,7 +347,12 @@ pub(crate) fn pattern_texture_handle(ctx: &egui::Context, pattern: &photocraft_d
 
 /// The swatch of `pattern`, keyed by its id and named by its display name.
 fn pattern_swatch(pattern: &Arc<photocraft_doc::Pattern>) -> Swatch {
-    Swatch { key: pattern.id.clone(), name: pattern.display_name().to_string(), picture: pattern_key(pattern), art: Art::Pattern(Arc::clone(pattern)) }
+    Swatch {
+        key: pattern.id.clone(),
+        name: crate::pattern_names::pattern_label(pattern),
+        picture: pattern_key(pattern),
+        art: Art::Pattern(Arc::clone(pattern)),
+    }
 }
 
 /// Paints the whole of `texture` into `rect`.
@@ -441,7 +461,7 @@ fn gradient_inputs(app: &PhotocraftApp) -> (Vec<String>, PanelInputs<Vec<Resolve
     let groups = &app.session.presets().gradients;
     let folders: Vec<Folder> = groups
         .iter()
-        .map(|group| Folder { name: group.name.clone(), items: group.items.iter().map(|preset| (preset.name.clone(), preset.name.clone())).collect() })
+        .map(|group| Folder::new(group.name.clone(), group.items.iter().map(|preset| (preset.name.clone(), preset.name.clone())).collect()))
         .collect();
     let names = names_of(&folders);
     let stops: Vec<ResolvedGradient> = groups.iter().flat_map(|group| &group.items).map(|preset| (preset.name.clone(), preset.resolve(fg, bg))).collect();
@@ -484,14 +504,14 @@ pub fn patterns_panel(app: &mut PhotocraftApp, ui: &mut egui::Ui) {
         .presets()
         .pattern_groups
         .iter()
-        .map(|group| Folder {
-            name: group.name.clone(),
-            items: group
+        .map(|group| {
+            let items = group
                 .items
                 .iter()
                 .filter_map(|id| library.iter().find(|pattern| &pattern.id == id))
-                .map(|pattern| (pattern.id.clone(), pattern.display_name().to_string()))
-                .collect(),
+                .map(|pattern| (pattern.id.clone(), crate::pattern_names::pattern_label(pattern)))
+                .collect();
+            Folder::new(group.name.clone(), items).labelled(crate::pattern_names::group_label(&group.name))
         })
         .collect();
     let names = names_of(&folders);
@@ -588,10 +608,7 @@ pub fn styles_panel(app: &mut PhotocraftApp, ui: &mut egui::Ui) {
 /// The Styles folders: each style group with its styles, keyed and named by the style's name.
 fn style_folders(app: &PhotocraftApp) -> Vec<Folder> {
     let groups = &app.session.presets().styles;
-    groups
-        .iter()
-        .map(|group| Folder { name: group.name.clone(), items: group.items.iter().map(|style| (style.name.clone(), style.name.clone())).collect() })
-        .collect()
+    groups.iter().map(|group| Folder::new(group.name.clone(), group.items.iter().map(|style| (style.name.clone(), style.name.clone())).collect())).collect()
 }
 
 /// The pick purpose of the style library files, which keeps their last folder.
@@ -762,7 +779,7 @@ pub fn shapes_panel(app: &mut PhotocraftApp, ui: &mut egui::Ui) {
     let groups = photocraft_engine::presets::shapes::all_groups(&app.session);
     let folders: Vec<Folder> = groups
         .iter()
-        .map(|group| Folder { name: group.name.clone(), items: group.items.iter().map(|shape| (shape.name.clone(), shape.name.clone())).collect() })
+        .map(|group| Folder::new(group.name.clone(), group.items.iter().map(|shape| (shape.name.clone(), shape.name.clone())).collect()))
         .collect();
     let names = names_of(&folders);
     let swatches: Vec<Swatch> = groups.into_iter().flat_map(|group| group.items).map(shape_swatch).collect();
