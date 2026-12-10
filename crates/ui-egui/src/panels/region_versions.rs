@@ -64,7 +64,8 @@ pub(crate) fn options_bar_layout(app: &PhotocraftApp) -> u64 {
 
 /// [`options_bar`] with `transform` as the open Free Transform's key.
 fn options_bar_of(app: &PhotocraftApp, transform: Option<u64>) -> u64 {
-    let sessions = (transform, crate::puppet_ui::bar_key(app), crate::perspective_ui::bar_key(app), crate::crop_ui::bar::bar_key(app));
+    let panels = (super::panel_docking::is_shown(app, "brushSettings"), super::panel_docking::is_shown(app, "cloneSource"), app.ui.tool_preset_picker);
+    let sessions = (panels, transform, crate::puppet_ui::bar_key(app), crate::perspective_ui::bar_key(app), crate::crop_ui::bar::bar_key(app));
     let shown = (app.ui.tool_options.revision(), super::options_bar::edit_key(app), text_target(app), crate::type_tool::families_key());
     // A canvas gesture's start and end change what the bar enables (the symmetry menu's Transform entry), and ⇧ held
     // over the canvas the mode a marquee shows (#18124): a key held there is no input to the bar. The Selection
@@ -101,7 +102,9 @@ pub(crate) fn status_bar(app: &PhotocraftApp) -> u64 {
 pub(crate) fn toolbar_footer(app: &PhotocraftApp) -> u64 {
     let quick_mask = super::toolbar::QuickMaskState::of(app);
     let place = (app.session.active().is_some(), app.services.files.is_some(), crate::menus::is_enabled(app, super::toolbar::PLACE_IMAGE));
-    chrome(app, (colours(app), quick_mask, app.ui.view.screen_mode, place))
+    // The chips show `chip_colors`, which also follows the document mode and the channel targeted, none of which runs a command.
+    let chips = super::toolbar::chip_colors(app).map(|c| c.map(f32::to_bits));
+    chrome(app, (colours(app), chips, quick_mask, app.ui.view.screen_mode, place))
 }
 
 /// The version of the toolbar's group view, which the dock keys the toolbar's column by: the rail's slots (in the
@@ -164,7 +167,9 @@ pub(crate) fn panel(app: &PhotocraftApp, id: &str) -> u64 {
             // The platform can report a new monitor profile without running an editor command.
             let monitor =
                 app.session.active().filter(|st| super::layers_tree::uses_thumbnail_display(&st.doc)).map(|_| app.session.color().monitor().content_hash());
-            version(app, (app.canvas_hover_layer, app.session.active_tracked().map(|st| st.revision().count), requests, crop, monitor))
+            // The missing-font badges need the scan's result (#18326).
+            let fonts = crate::type_tool::families_key();
+            version(app, (app.canvas_hover_layer, fonts, app.session.active_tracked().map(|st| st.revision().count), requests, crop, monitor))
         }
         "info" => {
             let crop = crate::crop_ui::info_size(app).map(|size| size.map(f64::to_bits));
