@@ -112,6 +112,19 @@ pub(crate) fn display_doc_live(app: &mut PhotocraftApp, idx: usize, live: LivePr
     if let Some(shown) = crate::frame_tool::display_doc(app, idx) {
         return shown;
     }
+    if let Some(layer) = crate::type_tool::special_mode_mask_layer(app, idx) {
+        // The Type Mask overlay reads glyph coverage from the live edit. Only the canvas
+        // composite hides the working layer, so commits and the document retain its visibility.
+        let snapshot = app.session.documents()[idx].doc.clone();
+        let key = (1 << 52) | (layer.0 & ((1 << 40) - 1));
+        if let Some(doc) = memo_display(app, &snapshot, key, || {
+            let mut shown = (*snapshot).clone();
+            shown.layer_mut(layer)?.visible = false;
+            Some(shown)
+        }) {
+            return (doc, key);
+        }
+    }
     if let Some(shown) = crate::type_panels_ui::color_picker::display_doc(app, idx) {
         return shown;
     }
@@ -186,6 +199,7 @@ pub(crate) fn display_doc_live(app: &mut PhotocraftApp, idx: usize, live: LivePr
     }
     if let (Some(t), Some(pv)) = (&app.ui.transform, &app.transform_preview)
         && app.session.active_index() == Some(idx)
+        && pv.ready()
         && pv.doc.id == st.doc.id
         && st.doc.layer(photocraft_doc::LayerId(t.layer)).is_some()
     {

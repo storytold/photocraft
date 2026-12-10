@@ -123,6 +123,8 @@ fn collect(dir: &Path, depth: usize, files: &mut Vec<PathBuf>) {
 }
 
 fn read_one(path: &Path) -> Option<InstalledProfile> {
+    // Regular files only, read no further than the limit: a `.icc` link to a device or a named
+    // pipe must not hang the scan the dialogs run.
     let bytes = photocraft_format::read_file_limited(path, MAX_BYTES).ok()?;
     let p = Profile::parse(&bytes).ok()?;
     let path = path.to_string_lossy().into_owned();
@@ -156,6 +158,8 @@ impl Cache {
         let mut state = self.state();
         state.generation = state.generation.wrapping_add(1);
         state.entry = None;
+        // Counted under the lock, so a scan that started before this change cannot publish its listing after it.
+        CHANGES.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
     }
 
     fn get_or_scan(&self, scan: impl FnOnce() -> Vec<InstalledProfile>) -> Vec<InstalledProfile> {
@@ -184,6 +188,15 @@ fn cache() -> &'static Cache {
     CACHE.get_or_init(Default::default)
 }
 
+/// Counts the changes [`import_bytes`] and [`set_user_dir`] made to the listed profiles.
+static CHANGES: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(0);
+
+/// A number that changes when this process imports a profile or moves the Profiles folder, so an
+/// open dialog can list the new profile without scanning the folders every frame.
+pub fn changes() -> u64 {
+    CHANGES.load(std::sync::atomic::Ordering::Relaxed)
+}
+
 fn invalidate_cache() {
     cache().invalidate();
 }
@@ -193,7 +206,15 @@ pub fn installed() -> Vec<InstalledProfile> {
     if cfg!(target_arch = "wasm32") {
         return Vec::new();
     }
-    cache().get_or_scan(|| scan(&profile_dirs()))
+    // A change during the scan may have missed the new profile: scan again rather than keep the old listing.
+    for _ in 0..3 {
+        let before = changes();
+        let list = cache().get_or_scan(|| scan(&profile_dirs()));
+        if changes() == before {
+            return list;
+        }
+    }
+    scan(&profile_dirs())
 }
 
 /// Copy `bytes` into [`user_dir`] under a single-component `.icc` name and return the listing
@@ -217,6 +238,11 @@ pub fn import_bytes(bytes: &[u8], name: Option<&str>) -> Result<InstalledProfile
             class_id(parsed.class),
             space_id(parsed.color_space)
         )));
+    }
+    // A profile with no transform in either direction for any intent cannot be used in any role.
+    let usable = craft_cms::Intent::ALL.iter().any(|&i| parsed.device_to_pcs(i).is_ok() || parsed.pcs_to_device(i).is_ok());
+    if !usable {
+        return Err(import_err("the profile has no colour transform PhotoCraft can use"));
     }
     let dir = user_dir().ok_or_else(|| {
         import_err("no profile folder is configured; PhotoCraft stores imported profiles in the Profiles folder under its settings directory")
@@ -299,6 +325,8 @@ fn store_profile(dir: &Path, stem: &str, bytes: &[u8]) -> Result<PathBuf> {
         match photocraft_format::write_noreplace(&path, bytes) {
             Ok(()) => return Ok(path),
             Err(e) if !e.published && e.error.kind() == std::io::ErrorKind::AlreadyExists => continue,
+            // The complete profile is in place; only the cleanup or the folder flush after it failed.
+            Err(e) if e.published => return Ok(path),
             Err(e) => return Err(import_err(format!("{}: {e}", path.display()))),
         }
     }
@@ -535,6 +563,12 @@ mod tests {
             let mut abstract_rgb = Builtin::Srgb.profile().to_bytes().as_ref().clone();
             abstract_rgb[12..16].copy_from_slice(b"abst");
             assert!(import_bytes(&abstract_rgb, Some("abstract")).is_err());
+            // A display profile that parses but has no transform in either direction is refused too.
+            let mut bare = Builtin::Srgb.profile().clone();
+            (bare.matrix, bare.trc, bare.a2b, bare.b2a) = (None, None, Default::default(), Default::default());
+            let bare = bare.with_encoded_bytes().to_bytes();
+            assert!(Profile::parse(bare.as_ref()).is_ok());
+            assert!(import_bytes(bare.as_ref(), Some("bare")).is_err());
             assert!(import_bytes(&vec![0u8; MAX_BYTES as usize + 1], Some("huge")).is_err());
             let big = dir.join("big.icc");
             std::fs::File::create(&big).unwrap().set_len(MAX_BYTES + 1).unwrap();
