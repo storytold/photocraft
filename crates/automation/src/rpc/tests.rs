@@ -1039,6 +1039,19 @@ fn tcp_serves_loopback() {
     assert!(v["result"].as_array().unwrap().iter().any(|m| m == "batch"));
 }
 
+/// #22717: the loopback refusal must come before the socket exists. 192.0.2.54 (RFC 5737
+/// TEST-NET-1) is never assigned to an interface, so a bind-first order reports the bind
+/// failure; the refusal of the address has to win, with no listener ever opened.
+#[test]
+fn tcp_refuses_non_loopback_before_binding() {
+    let h = Arc::new(Mutex::new(Headless::new()));
+    let err = serve_tcp("192.0.2.54:1", h, "unused".into(), |_| {}).unwrap_err();
+    match err {
+        AutomationError::BadRequest(m) => assert!(m.contains("not a loopback"), "{m}"),
+        other => panic!("expected the loopback refusal before any bind, got: {other}"),
+    }
+}
+
 /// #4965: a connection that keeps sending without authenticating is closed at the deadline,
 /// and one that authenticated in time keeps being served after it.
 #[test]
