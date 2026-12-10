@@ -210,8 +210,22 @@ fn run_footer_cases(cases: &[Case]) {
 fn new_group_footer_button_runs_photocraft_commands() {
     let none: fn(&mut H) = |_| {};
     run_footer_cases(&[
-        Case { case: "New Group, two selected", doc: |docs| reopen(docs.both_selected.get_or_init(|| two(true))), before: none, button: "Create a new group", mods: Modifiers::NONE, after: grouped },
-        Case { case: "Shift New Group, two selected", doc: |docs| reopen(docs.both_selected.get_or_init(|| two(true))), before: none, button: "Create a new group", mods: Modifiers::SHIFT, after: grouped },
+        Case {
+            case: "New Group, two selected",
+            doc: |docs| reopen(docs.both_selected.get_or_init(|| two(true))),
+            before: none,
+            button: "Create a new group",
+            mods: Modifiers::NONE,
+            after: grouped,
+        },
+        Case {
+            case: "Shift New Group, two selected",
+            doc: |docs| reopen(docs.both_selected.get_or_init(|| two(true))),
+            before: none,
+            button: "Create a new group",
+            mods: Modifiers::SHIFT,
+            after: grouped,
+        },
         Case {
             case: "New Group, one selected: an empty group above it",
             doc: |docs| reopen(docs.one_selected.get_or_init(|| two(false))),
