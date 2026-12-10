@@ -205,6 +205,12 @@ class RuntimeReads(unittest.TestCase):
         # Documentation is not what a tree walk of sources reads.
         self.assertIn('photocraft-engine', select.linux_to_skip(['docs/development.md'], packages, root, reads))
 
+    def test_a_manifest_dir_join_across_a_line_break_is_a_tree_walk(self):
+        packages, root, reads = self.tree({
+            'crates/engine/tests/it/prefs_usage.rs': 'let root = Path::new(env!("CARGO_MANIFEST_DIR"))\n    .join("../..");',
+        }, ['crates/automation/src/lib.rs'])
+        self.assertNotIn('photocraft-engine', select.linux_to_skip(['crates/automation/src/lib.rs'], packages, root, reads))
+
     def test_dot_dot_data_is_not_a_read(self):
         packages, root, reads = self.tree({
             'crates/engine/src/video.rs': 'for hostile in ["..", "../..", "a/.."] { assert_eq!(safe_stem(hostile), "x"); }\nsafe_stem("../../outside/clip.png");',

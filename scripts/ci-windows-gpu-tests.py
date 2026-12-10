@@ -125,7 +125,8 @@ def member_reads(packages, root, files):
             continue
         here = posixpath.dirname(f)
         candidates = [_norm(posixpath.join(here, a or b)) for _, a, b in INCLUDE.findall(text)]
-        for line in text.splitlines():
+        # A method chain may put `.join("../..")` on the line after `env!("CARGO_MANIFEST_DIR")`.
+        for line in re.sub(r'\n[ \t]*\.', '.', text).splitlines():
             for lit in CLIMB.findall(line):
                 lit = lit.lstrip('/')
                 # `..` steps alone name a directory only when joined onto the package's directory;
