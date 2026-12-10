@@ -5,8 +5,9 @@ use craft::ui::choice::Checkbox;
 use craft::ui::contract::{Bind, Outcome as _, Props as _, Show as _};
 use craft::ui::dialog::DialogId;
 use craft::ui::patterns::form_dialogs::{DialogFields, FieldValue, Param, ParamDialog, ParamKind, ParamResult};
-use craft::ui::runtime::env::Label;
+use craft::ui::runtime::env::{Label, UnitKind};
 use craft::ui::runtime::requests::PathKind;
+use craft::ui::value_drag::SliderScale;
 
 #[path = "artboard_export_options.rs"]
 mod artboard_export_options;
@@ -97,6 +98,7 @@ fn derive(id: &str, fields: &mut DialogFields) {
         artboard_name_options::derive(fields);
     }
     if id == "image.applyImage" {
+        apply_image_additive_derive(fields);
         apply_image_source_derive(fields);
         apply_image_mask_derive(fields);
     }
@@ -794,7 +796,6 @@ fn channel_form(app: &PhotocraftApp, id: &str) -> Option<(Vec<Param>, DialogFiel
             let layers: Vec<(String, Label)> = entries.iter().map(|(id, label, _)| (id.clone(), label.clone())).collect();
             let on_target = |row: Param| row.visible_when(SOURCE_IS_TARGET, true);
             let mut rows = apply_image_source_rows(app);
-            // Scale and Offset only affect Add and Subtract.
             rows.push(on_target(choice("sourceLayer", tl!("Layer"), layers, &layer)));
             // The Channel list follows the chosen source layer (#14484): the layer the dialog opens on keeps
             // `sourceChannel`, every other layer has a row of its own, and only the chosen layer's is shown.
@@ -814,10 +815,16 @@ fn channel_form(app: &PhotocraftApp, id: &str) -> Option<(Vec<Param>, DialogFiel
                 Param::new("sourceInvert", tl!("Invert"), ParamKind::bool(false)),
                 Param::read_only_text("__target", tl!("Target"), d.name.clone()),
                 choice("blending", tl!("Blending"), blend_modes(), "multiply"),
-                Param::new("opacity", tl!("Opacity"), ParamKind::number(Some(0.0), Some(100.0), 100.0, 1.0, 0)),
-                Param::new("scale", tl!("Scale"), ParamKind::number(Some(0.001), Some(2.0), 1.0, 0.1, 3)),
-                Param::new("offset", tl!("Offset"), ParamKind::int(Some(-255), Some(255), 0)),
-                Param::new("preserveTransparency", tl!("Preserve Transparency"), ParamKind::bool(false)),
+                // A whole percent with "%" and an arrow that opens a 0-100 slider (#14488).
+                Param::new("opacity", tl!("Opacity"), ParamKind::range(0.0, 100.0, 100.0, SliderScale::Linear))
+                    .decimals(0)
+                    .unit(UnitKind::Percent)
+                    .popup_slider(),
+                // Scale and Offset only affect Add and Subtract, so only those show them; hidden, OK sends 1 and 0
+                // (`apply_image_additive_derive`).
+                Param::new("scale", tl!("Scale"), ParamKind::number(Some(0.001), Some(2.0), 1.0, 0.1, 3)).visible_when_in("blending", ADDITIVE),
+                Param::new("offset", tl!("Offset"), ParamKind::int(Some(-255), Some(255), 0)).visible_when_in("blending", ADDITIVE),
+                apply_image_preserve_row(app),
             ]);
             rows.extend(apply_image_mask_rows(app));
             rows
@@ -1283,6 +1290,34 @@ fn apply_image_mask_derive(fields: &mut DialogFields) {
 #[cfg(test)]
 #[path = "../../dialogs/apply_image_mask_group_tests.rs"]
 mod apply_image_mask_group_tests;
+
+/// The blend modes that show Apply Image's Scale and Offset rows (#14488).
+const ADDITIVE: [&str; 2] = ["add", "subtract"];
+
+/// Scale and Offset only take part in Add and Subtract: with any other blending they are hidden, and OK sends Scale 1
+/// and Offset 0 (#14488).
+fn apply_image_additive_derive(fields: &mut DialogFields) {
+    if fields.text("blending").is_some_and(|mode| !ADDITIVE.contains(&mode)) {
+        fields.set("scale", FieldValue::Number(1.0));
+        fields.set("offset", FieldValue::Int(0));
+    }
+}
+
+/// Apply Image's Preserve Transparency row, greyed where the target has no transparency to keep (#14488): the
+/// Background layer, and a single targeted channel (one colour channel or an alpha channel).
+fn apply_image_preserve_row(app: &PhotocraftApp) -> Param {
+    use photocraft_engine::channel_cmds::ChannelTarget;
+    let row = Param::new("preserveTransparency", tl!("Preserve Transparency"), ParamKind::bool(false));
+    let Some(st) = app.session.active() else { return row };
+    let background = st.active_layer.is_some_and(|id| st.doc.background().is_some_and(|bg| bg.id == id));
+    let one_channel =
+        photocraft_engine::color_channels::selected(&app.session).is_some_and(|c| c.len() == 1) || matches!(st.channel_view.target, ChannelTarget::Alpha(_));
+    if background || one_channel { row.disabled() } else { row }
+}
+
+#[cfg(test)]
+#[path = "../../dialogs/apply_image_layout_tests.rs"]
+mod apply_image_layout_tests;
 
 /// The Channel options of one Image ▸ Calculations source (#14521), in the reference application's
 /// order: the composite read as "Gray", the mode's colour channels, then the source layer's Layer
