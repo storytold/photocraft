@@ -92,6 +92,64 @@ fn native_baseline_chords_raise_and_lower_by_one_or_five_points() {
 }
 
 #[test]
+fn native_leading_and_baseline_keep_fine_steps_across_unrelated_styles() {
+    let (mut h, id) = native_editing(120.0);
+    h.state_mut().run("type.setStyle", json!({"layer": id.0, "range": [0, 1], "fauxBold": true, "kerning": 20})).unwrap();
+    h.state_mut().run("type.setStyle", json!({"layer": id.0, "range": [9, 17], "align": "center"})).unwrap();
+    h.run_steps(2);
+    self::key(&mut h, Key::ArrowDown, Modifiers::ALT);
+    self::key(&mut h, Key::ArrowUp, Modifiers::ALT | Modifiers::SHIFT | Modifiers::COMMAND);
+
+    let runs = styles(h.state(), id);
+    assert!(runs[0].faux_bold && !runs.last().unwrap().faux_bold);
+    close(runs[0].kern, 20.0);
+    for style in runs {
+        close(style.leading_pt.unwrap(), 48.0 * 1.2 + 1.0);
+        close(style.baseline_shift_pt, 5.0);
+    }
+}
+
+#[test]
+fn only_the_metric_being_stepped_can_make_its_selection_mixed() {
+    let selection = TextSelection::new(0, TEXT.chars().count());
+    let (mut app, id) = editing(false, 120.0);
+    app.run("type.setStyle", json!({"layer": id.0, "range": [0, 3], "baselineShift": 7})).unwrap();
+    let mut host = super::LayerHost::new(&mut app, id);
+    assert!(host.style_key(StyleKey::Leading(2.0), selection));
+    assert!(host.style_key(StyleKey::BaselineShift(10.0), selection));
+    let runs = styles(&app, id);
+    assert_eq!((runs[0].baseline_shift_pt, runs.last().unwrap().baseline_shift_pt), (17.0, 10.0));
+    for style in runs {
+        close(style.leading_pt.unwrap(), 48.0 * 1.2 + 1.0);
+    }
+
+    let (mut app, id) = editing(false, 120.0);
+    app.run("type.setStyle", json!({"layer": id.0, "range": [9, 17], "autoLeading": 150})).unwrap();
+    let mut host = super::LayerHost::new(&mut app, id);
+    assert!(host.style_key(StyleKey::Leading(2.0), selection));
+    assert!(host.style_key(StyleKey::BaselineShift(10.0), selection));
+    let runs = styles(&app, id);
+    close(runs[0].leading_pt.unwrap(), 48.0 * 1.2 + 2.0);
+    close(runs.last().unwrap().leading_pt.unwrap(), 48.0 * 1.5 + 2.0);
+    assert!(runs.iter().all(|style| style.baseline_shift_pt == 5.0));
+}
+
+#[test]
+fn size_only_changes_the_leading_step_for_auto_leading() {
+    let selection = TextSelection::new(0, TEXT.chars().count());
+    let (mut app, id) = editing(false, 120.0);
+    app.run("type.setStyle", json!({"layer": id.0, "range": [0, 3], "size": 40})).unwrap();
+    assert!(super::LayerHost::new(&mut app, id).style_key(StyleKey::Leading(2.0), selection));
+    let runs = styles(&app, id);
+    close(runs[0].leading_pt.unwrap(), 40.0 * 1.2 + 2.0);
+    close(runs.last().unwrap().leading_pt.unwrap(), 48.0 * 1.2 + 2.0);
+
+    app.run("type.setStyle", json!({"layer": id.0, "leading": 60})).unwrap();
+    assert!(super::LayerHost::new(&mut app, id).style_key(StyleKey::Leading(2.0), selection));
+    assert!(styles(&app, id).iter().all(|style| style.leading_pt == Some(61.0)));
+}
+
+#[test]
 fn native_tracking_and_caret_kerning_keep_twenty_and_one_hundred() {
     let (mut h, id) = native_editing(120.0);
     for (key, far, expected) in [(Key::ArrowRight, false, 20.0), (Key::ArrowLeft, false, 0.0), (Key::ArrowRight, true, 100.0), (Key::ArrowLeft, true, 0.0)] {

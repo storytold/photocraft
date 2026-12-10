@@ -250,6 +250,7 @@ pub(crate) const FIELD_KEYS: &[FieldKey] = &[
     prompt!(crate::dialogs::preset_group_prompt::PresetClash, &[("new", "proceed"), ("replace", "alternate"), CANCEL]),
     prompt!(crate::dialogs::live_shape_prompt::LiveShapeAsk, &[("yes", "proceed"), ("no", "cancel"), CANCEL]),
     prompt!(crate::dialogs::assign_profile_layers_alert::AssignProfileAsk, &[("ok", "proceed"), CANCEL]),
+    prompt!(crate::dialogs::delete_group_alert::PendingGroupDelete, &[("groupAndContents", "proceed"), ("groupOnly", "alternate"), CANCEL]),
     prompt!(crate::dialogs::delete_layer_prompt::PendingDelete, &[("delete", "proceed"), CANCEL]),
     prompt!(crate::dialogs::open_prompt::DamageTag, &[("continue", "proceed"), ("open", "proceed"), CANCEL]),
     prompt!(crate::dialogs::open_prompt::MemoryTag, &[("continue", "proceed"), ("open", "proceed"), CANCEL]),
@@ -339,8 +340,10 @@ fn command_of(app: &PhotocraftApp, id: DialogId, choice: &str) -> Option<(String
 /// engine command or a shell one such as `file.save`). Automation is judged for it when the dialog is confirmed.
 pub(crate) fn hosted_command(app: &PhotocraftApp, id: DialogId) -> Option<(String, Value)> {
     let key = key_of(app, id)?;
-    (host(app).get_by_id::<craft::ui::patterns::form_dialogs::HostedParamDialog>(id).is_some() && crate::menus::is_live(&key))
-        .then(|| (key, fields_of(app, id)))
+    (host(app).get_by_id::<craft::ui::patterns::form_dialogs::HostedParamDialog>(id).is_some() && crate::menus::is_live(&key)).then(|| {
+        let params = crate::dialogs::filter_dialog::with_exr_parts_source(app, &key, fields_of(app, id));
+        (key, params)
+    })
 }
 
 // ---- ui.dialog.* ----
@@ -348,8 +351,23 @@ pub(crate) fn hosted_command(app: &PhotocraftApp, id: DialogId) -> Option<(Strin
 /// Answers `ui.dialog.{open, set, confirm, cancel, apply}`; `None` for any other method.
 pub(crate) fn method(app: &mut PhotocraftApp, ctx: &egui::Context, req: &ControlRequest) -> Option<Reply> {
     let p = &req.params;
+    use crate::dialogs::find_replace_ui as find;
     if req.method == "ui.dialog.open" {
+        if p.get("kind").and_then(Value::as_str).is_some_and(|kind| kind.eq_ignore_ascii_case(find::CONTROL_ID)) {
+            return Some(Reply::from_result(find::open(app)));
+        }
         return Some(open(app, ctx, p));
+    }
+    if p.get("dialog").and_then(Value::as_str) == Some(find::CONTROL_ID) {
+        return Some(match req.method.as_str() {
+            "ui.dialog.set" => match p.get("field").and_then(Value::as_str) {
+                Some(field) => Reply::from_result(find::set_field(app, field, p.get("value").cloned().unwrap_or(Value::Null))),
+                None => err("need `dialog` and `field`"),
+            },
+            "ui.dialog.confirm" => Reply::from_result(find::command(app, p.get("action").and_then(Value::as_str).unwrap_or("done"))),
+            "ui.dialog.cancel" => Reply::from_result(find::close(app)),
+            _ => err("unknown Find and Replace dialog method"),
+        });
     }
     if !matches!(req.method.as_str(), "ui.dialog.set" | "ui.dialog.confirm" | "ui.dialog.cancel" | "ui.dialog.apply") {
         return None;
