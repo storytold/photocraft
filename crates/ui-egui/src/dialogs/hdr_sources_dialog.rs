@@ -47,6 +47,8 @@ pub const BROWSE: &str = "browse";
 pub const ADD_OPEN: &str = "addOpenFiles";
 /// The alert Add Open Files raises for an open document that is new or modified.
 pub const UNSAVED: &str = "Documents must be saved before they can be merged.";
+/// The error for Browse… answered with file contents instead of paths (a browser's picker).
+pub const CONTENTS: &str = "Merge to HDR Pro needs source files with a path on disk";
 /// How many files the merge needs before OK takes the list.
 pub const MIN_FILES: usize = 2;
 /// The list shows this many rows, then scrolls.
@@ -261,7 +263,12 @@ fn browse(app: &mut PhotocraftApp, ctx: &egui::Context, id: DialogId) -> Result<
     let request = if folder { PickRequest::folder("hdr-sources").title(tl!("Select folder")) } else { PickRequest::open_many("hdr-sources") };
     let ctx = ctx.clone();
     app.ask_file(request, move |app, picked| {
-        let Picked::Paths(paths) = picked else { return Ok(Value::Null) };
+        let paths = match picked {
+            Picked::Paths(paths) => paths,
+            // A browser's picked files have no path the merge could read again; say so rather than list nothing.
+            Picked::Contents(_) => return Err(CONTENTS.into()),
+            _ => return Ok(Value::Null),
+        };
         let paths: Vec<String> = paths.iter().map(|path| path.to_string_lossy().into_owned()).collect();
         let found = match (folder, paths.first()) {
             (true, Some(dir)) => listing(dir)?,
