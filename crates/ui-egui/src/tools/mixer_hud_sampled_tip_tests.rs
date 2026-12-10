@@ -79,13 +79,15 @@ fn round_mixer_tip_keeps_hardness_drag() {
     readout(&mut a, ToolEvent::Up { x: 100.0, y: 70.0 });
 }
 
+/// The old check looked at a coverage closure the falloff never consults for its core ring, which is always full
+/// (it passed while the preview was a filled disc). What matters is what the falloff covers.
 #[test]
 fn mixer_sampled_preview_is_an_outline_without_fill() {
-    let coverage = outline_coverage(20.0);
-    assert_eq!(coverage(0.0), 0.0, "the centre is not filled");
-    assert!(coverage(10.0) < coverage(20.0), "inside the rim is emptier than the rim");
-    assert!(coverage(20.0) > 0.0, "the rim is drawn");
-    assert!(coverage(30.0) < coverage(20.0), "outside the rim is emptier than the rim");
+    let sampled = preview_falloff(true, 20.0, 0.5);
+    assert_eq!(sampled.reach(), 0.0, "the falloff covers no area, so only the preview's ring at the diameter is drawn");
+    assert_eq!(sampled.core(), 0.0, "and has no solid core");
+    let round = preview_falloff(false, 20.0, 0.5);
+    assert!(round.reach() > 0.0 && round.core() > 0.0, "a round tip still previews its falloff");
 }
 
 #[test]

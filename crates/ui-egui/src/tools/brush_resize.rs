@@ -58,9 +58,17 @@ fn brushlike(tool: Tool) -> bool {
     tool.is_brushlike() || tool == Tool::QuickSelection
 }
 
-/// The coverage of the outline-only preview of a Mixer sampled tip: a thin ring at `rim`, nothing inside or outside it.
-fn outline_coverage(rim: f64) -> impl Fn(f64) -> f32 {
-    move |d| if (d - rim).abs() <= 1.5 { 1.0 } else { 0.0 }
+/// The falloff the HUD preview draws at the press point. A Mixer sampled tip gets outline only, no fill (#17737):
+/// the preview's own ring at the current diameter is the outline, so the falloff is empty (non-finite sizes draw
+/// nothing; a ring-0 coverage of 1 would fill the disc whatever the coverage says beyond it). Any other tip draws
+/// the engine's falloff for `radius` and `hardness`.
+fn preview_falloff(sampled_at_press: bool, radius: f32, hardness: f32) -> TipFalloff {
+    if sampled_at_press {
+        return TipFalloff::sampled(f64::NAN, f64::NAN, |_| 0.0);
+    }
+    let (core, _) = photocraft_paint::tip_shape(radius, hardness);
+    let reach = photocraft_paint::tip_reach(radius, hardness).max(core);
+    TipFalloff::sampled(f64::from(core), f64::from(reach), |d| photocraft_paint::tip_falloff(d as f32, radius, hardness))
 }
 
 /// Whether the live tip is a sampled (image) tip.
@@ -238,16 +246,7 @@ impl PaintResize {
     pub(crate) fn show_preview(&self, ui: &mut egui::Ui, app: &PhotocraftApp, rect: egui::Rect) {
         // The brush already holds the resize's current values: each step is applied as it comes.
         let brush = &app.session.tools.brush;
-        let (radius, hardness) = (brush.size / 2.0, brush.hardness);
-        let (core, _) = photocraft_paint::tip_shape(radius, hardness);
-        let reach = photocraft_paint::tip_reach(radius, hardness).max(core);
-        // Mixer sampled tip: outline only, no fill (#17737); the tip the drag began on, as `apply` keeps it.
-        let falloff = if self.sampled_at_press {
-            let rim = f64::from(reach);
-            TipFalloff::sampled(rim, rim, outline_coverage(rim))
-        } else {
-            TipFalloff::sampled(f64::from(core), f64::from(reach), |d| photocraft_paint::tip_falloff(d as f32, radius, hardness))
-        };
+        let falloff = preview_falloff(self.sampled_at_press, brush.size / 2.0, brush.hardness);
         if let Some(preview) = self.resize.preview(&falloff) {
             preview.show_at(ui, rect);
         }
