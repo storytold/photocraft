@@ -4,12 +4,13 @@
 //! versioned slots ([`title_bar`], [`options_bar`]); the status bar ([`status_bar`]) is a `MemoView` at the bottom of
 //! the document area, or the shell's status slot in n-up layouts; each panel body and the document area is a `MemoView`
 //! whose key is its version. A version covers the app data its region shows that
-//! can change while no input reaches the region: the active document and layer, the targets, the tool and the
-//! preferences in every version (`chrome`); what a command changes (the commands run and the active document's
-//! revision) in the versions of the regions that show the document, which `version` builds on `chrome`; the
-//! `chrome` regions (the title bar, the toolbar, the toolbar footer and a hidden panel) hold neither, so they follow
-//! the narrower `chrome` set (the title bar adds both while one of its menus is open); what the region shows of the
-//! canvas view, a job or the brush and colours; and what an edit elsewhere changes without a command, such as a box or
+//! can change while no input reaches the region: the preferences and the active document in every version
+//! (`settings`); the active layer, the targets and the tool in the versions of the regions that may show them
+//! (`chrome`); what a command changes (the commands run and the active document's revision) in the versions of the
+//! regions that show the document, which `version` builds on `chrome`. The toolbar and its footer follow `chrome`; the
+//! title bar (`version` while one of its menus is open), the status bar, a hidden panel and the panels that show a
+//! library follow `settings` with what each shows of the rest. A version also holds what the region shows of the
+//! canvas view, a job or the brush and colours, and what an edit elsewhere changes without a command, such as a box or
 //! pin dragged on the canvas. Input inside a region runs it whatever its version, and so does a repaint it asks for
 //! itself.
 
@@ -35,8 +36,24 @@ struct PanelBody<'a> {
 pub(crate) fn show_panel(app: &mut PhotocraftApp, ui: &mut egui::Ui, id: &str) {
     let version = panel(app, id);
     let body = PanelBody { id, version, app };
-    let _ =
-        MemoView::new(("photocraft.panel", id), body, |body: &mut PanelBody<'_>, ui: &mut egui::Ui| super::panel_docking::body(body.app, ui, body.id)).show(ui);
+    let _ = MemoView::new(("photocraft.panel", id), body, |body: &mut PanelBody<'_>, ui: &mut egui::Ui| {
+        #[cfg(test)]
+        PANEL_RUNS.with_borrow_mut(|runs| runs.push(body.id.to_owned()));
+        super::panel_docking::body(body.app, ui, body.id)
+    })
+    .show(ui);
+}
+
+#[cfg(test)]
+thread_local! {
+    /// The panel bodies that ran on this thread, by id, since [`take_panel_runs`] last took them.
+    static PANEL_RUNS: std::cell::RefCell<Vec<String>> = const { std::cell::RefCell::new(Vec::new()) };
+}
+
+/// The ids of the panel bodies that ran on this thread since the last call, in order.
+#[cfg(test)]
+pub(crate) fn take_panel_runs() -> Vec<String> {
+    PANEL_RUNS.take()
 }
 
 /// The version of the options bar: every tool option (`app.ui.tool_options`, all of which the bar shows; keys, the
@@ -82,16 +99,17 @@ fn options_bar_of(app: &PhotocraftApp, transform: Option<u64>) -> u64 {
     version(app, (bar_view(app), sessions, shown, brush(app), colours(app), gesture, paths, right_end, app.session.prefs().workspace.narrow_options_bar()))
 }
 
-/// The version of the status bar: the readout's item and the zoom of the active canvas, the status message, the
-/// render-path note, and the background redraw's and the job's progress. The readout's document values follow the
-/// active document and its revision and name the tool, which every version holds; the language its labels are in
-/// reaches the slot's view through its place.
+/// The version of the status bar: the readout's values (the active document's, cached by its revision, and the tool's
+/// name), its item and the zoom of the active canvas, the status message, the render-path note, and the background
+/// redraw's and the job's progress. A command that changes none of them, such as one step of an opacity scrub, runs no
+/// status bar. The language its labels are in reaches the slot's view through its place.
 pub(crate) fn status_bar(app: &PhotocraftApp) -> u64 {
+    let values = MemoKey::of(&super::chrome_ui::status_values(app));
     let item = MemoKey::of(&super::chrome_ui::status_item(&app.ui.chrome));
     let zoom = crate::canvas::active_view(app).map(|view| view.zoom.to_bits());
     let message = (&app.ui.status, app.ui.status_error);
     let progress = MemoKey::of(&(crate::background_redraw::progress(app), crate::jobs_ui::status_job(app).map(|(_, progress)| progress)));
-    version(app, (item, zoom, message, super::chrome_ui::render_path_label(app), progress))
+    settings(app, (values, item, zoom, message, super::chrome_ui::render_path_label(app), progress))
 }
 
 /// The version of the toolbar's footer: the colour chips, the active document's Quick Mask state and the screen mode.
@@ -120,15 +138,15 @@ pub(crate) fn toolbar(app: &PhotocraftApp) -> u64 {
 /// runs no command, and the bar registers for the keys again only when it runs. An open menu is an overlay, so the
 /// view runs for pointer contact, a press or a key while one is shown, but not on every frame. View › Zoom Out changes
 /// state at the document's minimum. A closed menu shows only its title, so while none is open a command that edits the
-/// document runs no title bar: the menus' rows follow it when one opens. While a menu is open its rows (enabled states,
-/// labels) come from the menu model, which is built only when the bar runs, so the commands run and the active
-/// document's revision join the version then: a command that arrives with no input at the bar (the control channel,
-/// action playback, a finishing job) runs the bar and refreshes the rows.
+/// document, a tool switch, a layer click or a new target runs no title bar: the menus' rows follow them when one
+/// opens. While a menu is open its rows (enabled states, labels) come from the menu model, which is built only when the
+/// bar runs, so everything [`version`] holds joins the version then: a command that arrives with no input at the bar
+/// (the control channel, action playback, a finishing job) runs the bar and refreshes the rows.
 pub(crate) fn title_bar(app: &PhotocraftApp) -> u64 {
     let (gate, _) = crate::menus::menu_gate(app);
     let keys = (gate.modal, gate.recording_shortcut);
-    let rows = craft::ui::menu::bar::is_open(app.ctx()).then(|| (app.commands_run, app.session.active().map(|st| st.revision)));
-    chrome(
+    let rows = craft::ui::menu::bar::is_open(app.ctx()).then(|| version(app, ()));
+    settings(
         app,
         (
             super::title_bar::title_text(app),
@@ -155,7 +173,14 @@ pub(crate) fn title_bar(app: &PhotocraftApp) -> u64 {
 /// Background stops, the adjustment editors' swatches) and Character (the colour of new type is the foreground).
 /// Character and Paragraph show the type defaults, and they and Properties the values at the caret or selection of the
 /// type being edited, which Glyphs inserts at; Character, Properties and Glyphs list the font families
-/// ([`families_key`](crate::type_tool::families_key)). Every other panel shows only what every version holds.
+/// ([`families_key`](crate::type_tool::families_key)).
+///
+/// Modifier Keys, Brush Settings, Brushes, Color, Swatches, Gradients, Patterns, Styles, Shapes, Tool Presets and Glyphs
+/// show no document state beyond what their own keys name (Color the targeted alpha channel, Glyphs the active type
+/// layer's font), so a command, a layer click or a target runs none of them, and a tool switch only those that show the
+/// tool (Brush Settings' Transfer section, Brushes' size field, Tool Presets' list). Each holds the state of its own
+/// that its panel menu, a picker in the options bar or the control channel changes without running the panel. Every
+/// other panel shows only what [`version`] holds.
 pub(crate) fn panel(app: &PhotocraftApp, id: &str) -> u64 {
     match id {
         // The thumbnail composites the same display document as the canvas, so every canvas preview shows in it.
@@ -184,24 +209,31 @@ pub(crate) fn panel(app: &PhotocraftApp, id: &str) -> u64 {
             version(app, (pointer, sample, crop, app.ui.analysis.hide_color_samplers, hints))
         }
         "cloneSource" => version(app, app.ui.presets_ui.clone_cursor.map(|(document, at)| (document, at.map(f64::to_bits)))),
-        "modifierKeys" => version(app, app.ui.shell.latched),
+        "modifierKeys" => settings(app, app.ui.shell.latched),
         "properties" => version(
             app,
             (crate::color_picker_ui::window_picker_state(app, PickWindow::Properties), colours(app), text_target(app), crate::type_tool::families_key()),
         ),
-        "brushSettings" | "brushes" => version(app, brush(app)),
+        // Brush Settings' Transfer section follows the tool, and its Texture section picks from the library's patterns.
+        "brushSettings" => settings(app, (brush(app), app.ui.tool, app.ui.brush_section, super::preset_browser::pattern_picker_key(app))),
+        "brushes" => settings(app, (brush(app), crate::paint_mouse::has_brush_picker(app.ui.tool), app.ui.brushes_panel.revision())),
         "histogram" => version(app, (adjustment_preview(app), histograms(app))),
         "character" => version(app, (colours(app), type_defaults(app), text_target(app), crate::type_tool::families_key())),
         "paragraph" => version(app, (type_defaults(app), text_target(app))),
-        "glyphs" => version(app, (text_target(app), crate::type_tool::families_key())),
-        "color" | "swatches" | "gradients" | "gradientEditor" => version(app, colours(app)),
+        "glyphs" => settings(app, (text_target(app), crate::type_tool::families_key(), super::type_panels_ui::glyphs::panel_key(app))),
+        "color" => settings(app, (colours(app), super::color::panel_key(app))),
+        "swatches" => settings(app, (colours(app), super::swatches_ui::panel_key(app))),
+        "gradients" => settings(app, (colours(app), super::preset_browser::panel_key(app, id))),
+        "patterns" | "styles" | "shapes" | "toolPresets" => settings(app, super::preset_browser::panel_key(app, id)),
+        // With a gradient fill layer selected, the editor shows that layer's Properties.
+        "gradientEditor" => version(app, colours(app)),
         _ => version(app, ()),
     }
 }
 
-/// The version of a panel in the dock whose body does not show: its title and icon, which every version holds.
+/// The version of a panel in the dock whose body does not show: its title, in the UI language, and its icon.
 pub(crate) fn hidden_panel(app: &PhotocraftApp) -> u64 {
-    chrome(app, ())
+    settings(app, crate::i18n::current().code())
 }
 
 /// Whether running command `id` leaves every settling region's version as it is: a view command (zoom, fit, print size,
@@ -223,22 +255,29 @@ fn version(app: &PhotocraftApp, extra: impl Hash) -> u64 {
 }
 
 /// What [`version`] holds less the commands run and the active document's revision, joined with `extra`: the version of
-/// a region that shows nothing a command changes in the document (the title bar, the toolbar, a panel whose body does
-/// not show), so it replays while commands edit the document, such as one per step of an opacity scrub.
+/// a region that shows nothing a command changes in the document but may show the tool, the active layer or a target
+/// (the toolbar and its footer: the chips draw in grey on a targeted layer mask), so it replays while commands edit the
+/// document, such as one per step of an opacity scrub.
 fn chrome(app: &PhotocraftApp, extra: impl Hash) -> u64 {
+    let targets = (app.ui.mask_target, app.ui.vector_mask_target, app.ui.filter_mask_target, &app.ui.selected_path);
+    settings(app, (app.session.active_layer_changes(), targets, app.ui.tool, extra))
+}
+
+/// The preferences and which document is active, joined with `extra`: the version of a region that shows neither the
+/// tool, the active layer, the targets nor what a command changes in the document (the title bar with its menus
+/// closed, the status bar, a hidden panel, the panels that show a library), so it replays through a tool switch, a
+/// layer click and an opacity scrub. `extra` holds what the region shows of those, if anything.
+fn settings(app: &PhotocraftApp, extra: impl Hash) -> u64 {
     let mut hasher = std::collections::hash_map::DefaultHasher::new();
     app.session.prefs.settings_rev().hash(&mut hasher);
     app.session.active_generation().hash(&mut hasher);
-    app.session.active_layer_changes().hash(&mut hasher);
-    (app.ui.mask_target, app.ui.vector_mask_target, app.ui.filter_mask_target, &app.ui.selected_path).hash(&mut hasher);
-    app.ui.tool.hash(&mut hasher);
     extra.hash(&mut hasher);
     hasher.finish()
 }
 
 /// A hash of `value` through its serialized form, which holds every stored field: for app state whose type has no
 /// `Hash` (floats, framework types).
-fn serialized(value: &impl serde::Serialize) -> u64 {
+pub(crate) fn serialized(value: &impl serde::Serialize) -> u64 {
     struct HashWriter<'a>(&'a mut std::collections::hash_map::DefaultHasher);
     impl std::io::Write for HashWriter<'_> {
         fn write(&mut self, bytes: &[u8]) -> std::io::Result<usize> {
@@ -529,12 +568,12 @@ mod tests {
         assert_ne!(panel(&app, "layers"), before, "closing the effects list moves the Layers version");
     }
 
-    /// What every slot may show moves every version: the tool, a targeted layer mask or a selected path (panels and the
-    /// canvas set them without a command).
+    /// The tool, a targeted layer mask or a selected path (panels and the canvas set them without a command) move the
+    /// version of every region that shows the document.
     #[test]
     fn the_tool_and_the_target_move_every_version() {
         let mut app = PhotocraftApp::new(photocraft_engine::Session::new(), Default::default());
-        let all = |app: &PhotocraftApp| (options_bar(app), panel(app, "layers"), title_bar(app));
+        let all = |app: &PhotocraftApp| (options_bar(app), panel(app, "layers"), toolbar(app));
         let every = |app: &mut PhotocraftApp, name: &str, change: &dyn Fn(&mut PhotocraftApp)| {
             let before = all(app);
             change(app);
@@ -547,6 +586,64 @@ mod tests {
         every(&mut app, "a preference written", &|app| {
             app.session.prefs.edit(|p| p.general.image_interpolation = photocraft_engine::prefs::Interpolation::Nearest)
         });
+    }
+
+    /// A tool switch, a layer click, a new target and a command that edits the document (one step of an opacity scrub)
+    /// leave the versions of the regions that show none of them, so those replay; what each of them shows still moves
+    /// its version. A version that held through a change it shows would replay a stale region.
+    #[test]
+    fn a_tool_switch_a_layer_click_and_a_command_hold_the_regions_that_show_none_of_them() {
+        use photocraft_engine::presets::PresetsExt;
+        let mut app = PhotocraftApp::new(photocraft_engine::Session::new(), Default::default());
+        app.session.execute("file.new", serde_json::json!({"width": 64, "height": 64})).unwrap();
+        let first = app.session.execute("layer.new.layer", serde_json::json!({})).unwrap()["layer"].as_u64().unwrap();
+        app.session.execute("layer.new.layer", serde_json::json!({})).unwrap();
+        app.ui.tool = Tool::Brush;
+        const PANELS: [&str; 11] =
+            ["modifierKeys", "brushSettings", "brushes", "color", "swatches", "gradients", "patterns", "styles", "shapes", "toolPresets", "glyphs"];
+        let regions = |app: &PhotocraftApp| -> Vec<(&'static str, u64)> {
+            let mut all: Vec<(&'static str, u64)> = PANELS.into_iter().map(|id| (id, panel(app, id))).collect();
+            all.extend([("titleBar", title_bar(app)), ("statusBar", status_bar(app)), ("hiddenPanel", hidden_panel(app))]);
+            all
+        };
+        let moved = |app: &mut PhotocraftApp, change: &dyn Fn(&mut PhotocraftApp)| -> Vec<&'static str> {
+            let before = regions(app);
+            change(app);
+            regions(app).into_iter().zip(before).filter(|((_, now), (_, was))| now != was).map(|((id, _), _)| id).collect()
+        };
+        let click = moved(&mut app, &|app| {
+            app.session.execute("layer.select", serde_json::json!({"layer": first})).unwrap();
+        });
+        assert_eq!(click, Vec::<&str>::new(), "a layer click");
+        assert_eq!(moved(&mut app, &|app| app.ui.mask_target = true), Vec::<&str>::new(), "a layer mask targeted");
+        assert_eq!(moved(&mut app, &|app| app.ui.selected_path = Some("work".into())), Vec::<&str>::new(), "a path selected");
+        let step = moved(&mut app, &|app| {
+            app.session.execute("layer.setProps", serde_json::json!({"opacity": 0.5})).unwrap();
+            app.commands_run += 1;
+        });
+        assert_eq!(step, Vec::<&str>::new(), "an opacity step");
+        let tool = moved(&mut app, &|app| app.ui.tool = Tool::Move);
+        assert_eq!(tool, ["brushSettings", "brushes", "toolPresets", "statusBar"], "a tool switch moves the regions that show the tool");
+
+        let library = moved(&mut app, &|app| app.session.presets_mut().edit(|_| ()));
+        assert_eq!(library, ["swatches", "gradients", "patterns", "styles", "shapes", "toolPresets"], "a preset library change");
+        assert_eq!(moved(&mut app, &|app| app.session.tools.foreground[0] = 0.25), ["color", "swatches", "gradients"], "the colours");
+        assert_eq!(moved(&mut app, &|app| app.ui.shell.latched.shift = true), ["modifierKeys"], "a latched key");
+        let picked = moved(&mut app, &|app| {
+            app.ui.presets_ui.selected.insert("gradients".into(), "Custom".into());
+        });
+        assert_eq!(picked, ["gradients"], "a gradient picked in the options bar's picker");
+        let saved = moved(&mut app, &|app| {
+            let st = app.session.active_mut().unwrap();
+            st.saved_revision = st.revision;
+        });
+        assert_eq!(saved, ["titleBar"], "the document saved: the unsaved mark goes");
+        let layers = moved(&mut app, &|app| {
+            app.session.execute("layer.new.layer", serde_json::json!({})).unwrap();
+        });
+        assert_eq!(layers, ["titleBar", "statusBar"], "a new layer: the unsaved mark and the layer count");
+        let preference = moved(&mut app, &|app| app.session.prefs.edit(|p| p.general.image_interpolation = photocraft_engine::prefs::Interpolation::Nearest));
+        assert_eq!(preference.len(), PANELS.len() + 3, "a preference moves every version: {preference:?}");
     }
 
     /// The UI language moves the title bar's version (its menu titles).
