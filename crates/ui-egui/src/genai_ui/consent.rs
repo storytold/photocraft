@@ -53,7 +53,7 @@ fn waiting(app: &PhotocraftApp) -> Option<(Vec<u64>, Vec<Disclosure>)> {
         .iter()
         .filter(|f| f.state == "consent")
         .filter_map(|f| app.session.generative_fill_disclosure(f.id).map(|d| (f.id, d)))
-        .filter(|(_, d)| d.destination == disclosure.destination && d.connection == disclosure.connection)
+        .filter(|(_, d)| d.destination == disclosure.destination && d.connection == disclosure.connection && d.model == disclosure.model)
         .unzip();
     Some((ids, disclosures))
 }
@@ -92,6 +92,8 @@ pub fn ask_if_waiting(app: &mut PhotocraftApp) {
     if super::open_dialog(app, KEY).is_some() {
         if let Ok(mut open) = app.genai.consent.asked.lock()
             && open.destination == next.destination
+            && open.connection == next.connection
+            && open.model == next.model
             && *open != next
         {
             *open = next;

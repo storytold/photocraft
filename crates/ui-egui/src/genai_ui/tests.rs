@@ -124,7 +124,11 @@ impl GenerativeAi for Ai {
             SentItem { input: SentInput::Mask, kind: SentKind::Image, bytes: Some(request.mask_png.len() as u64) },
             SentItem { input: SentInput::Prompt, kind: SentKind::Text, bytes: Some(request.prompt.len() as u64) },
         ];
-        let disclosure = Disclosure { destination: "https://fake.example".into(), connection: "Fake".into(), model: "Fill One".into(), local: false, items };
+        let model = match &*self.0.status.lock().unwrap() {
+            AiStatus::Ready { model, .. } => model.clone(),
+            _ => "Fill One".into(),
+        };
+        let disclosure = Disclosure { destination: "https://fake.example".into(), connection: "Fake".into(), model, local: false, items };
         Ok(Arc::new(Plan { fake: Arc::clone(&self.0), request, disclosure, agreed: AtomicBool::new(false) }))
     }
     fn setup(&self) -> Result<SetupView, AiFailure> {
@@ -319,6 +323,30 @@ fn dont_send_discards_the_fill_and_nothing_is_sent() {
     assert!(app.session.generative_fills().is_empty(), "discarded");
     assert!(open_dialog(&app, consent::KEY).is_none(), "not asked again");
     assert!(groups(&app).is_empty());
+}
+
+#[test]
+fn different_models_require_separate_consent() {
+    let (mut app, f) = app_with(Fake { remote: true, ..fake() });
+    app.run("select.rect", json!({"x": 8, "y": 8, "width": 16, "height": 16})).unwrap();
+    generate(&mut app, "first");
+    let first = consent::asked_fills(&app);
+    {
+        let AiStatus::Ready { model, .. } = &mut *f.status.lock().unwrap() else { panic!("expected a ready model") };
+        *model = "Fill Two".into();
+    }
+    generate(&mut app, "second");
+
+    assert_eq!(consent::asked_fills(&app), first);
+    let ctx = app.ctx().clone();
+    let dialog = open_dialog(&app, consent::KEY).unwrap();
+    crate::dialogs::confirm(&mut app, &ctx, dialog).unwrap();
+    assert_eq!(groups(&app).len(), 1);
+    feed(&mut app, &ctx);
+    assert!(open_dialog(&app, consent::KEY).is_some());
+    let second = consent::asked_fills(&app);
+    assert_eq!(second.len(), 1);
+    assert_ne!(second, first);
 }
 
 #[test]
