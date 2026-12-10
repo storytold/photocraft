@@ -314,13 +314,28 @@ pub(crate) struct Runtime {
     dialogs: u64,
     /// The scripts File › Scripts lists from the scripts folder, and when the folder was last read.
     folder: Vec<(String, std::path::PathBuf)>,
+    /// Moves when `folder` changes, so the menu is built again ([`crate::menus`]' facts).
+    folder_revision: u64,
     #[cfg(not(target_arch = "wasm32"))]
     folder_read: Option<std::time::Instant>,
 }
 
-/// The prefix of File › Scripts's items for the scripts in the scripts folder: the item for the
-/// `i`th is `file.scripts.folder.{i}`. They aren't engine commands, so automation can't run one.
+/// The prefix of File › Scripts's items for the scripts in the scripts folder ([`folder_item`]).
+/// They aren't engine commands, so automation can't run one.
 pub(crate) const FOLDER_ITEM: &str = "file.scripts.folder.";
+
+/// The menu item for the script at `path` in the scripts folder: [`FOLDER_ITEM`] and a hash of its
+/// path (FNV-1a, the same in every build), so the item stays with its script as others come and go,
+/// and a menu hidden, coloured or given a shortcut keeps it on that script.
+pub(crate) fn folder_item(path: &std::path::Path) -> String {
+    let hash = path.to_string_lossy().bytes().fold(0xcbf2_9ce4_8422_2325_u64, |h, b| (h ^ u64::from(b)).wrapping_mul(0x0100_0000_01b3));
+    format!("{FOLDER_ITEM}{hash:016x}")
+}
+
+/// Moves when the scripts File › Scripts lists change.
+pub(crate) fn folder_revision(app: &PhotocraftApp) -> u64 {
+    app.scripts.folder_revision
+}
 
 /// How often File › Scripts reads its scripts folder again, so a script added there shows up.
 #[cfg(not(target_arch = "wasm32"))]
@@ -339,7 +354,11 @@ fn refresh_folder(app: &mut PhotocraftApp) {
             return;
         }
         app.scripts.folder_read = Some(std::time::Instant::now());
-        app.scripts.folder = app.services.scripts_folder.as_deref().map(photocraft_engine::script_cmds::folder_scripts).unwrap_or_default();
+        let listed = app.services.scripts_folder.as_deref().map(photocraft_engine::script_cmds::folder_scripts).unwrap_or_default();
+        if listed != app.scripts.folder {
+            app.scripts.folder = listed;
+            app.scripts.folder_revision += 1;
+        }
     }
     #[cfg(target_arch = "wasm32")]
     let _ = app;
@@ -555,8 +574,8 @@ pub(crate) fn intercept(app: &mut PhotocraftApp, id: &str, params: &Value) -> Op
 /// folder: its run. `None` when the engine handles it.
 pub(crate) fn menu(app: &mut PhotocraftApp, id: &str, params: &Value) -> Option<Result<Value, String>> {
     // A script listed from the scripts folder runs as Browse… would run that file.
-    if let Some(i) = id.strip_prefix(FOLDER_ITEM) {
-        let path = i.parse::<usize>().ok().and_then(|i| app.scripts.folder.get(i)).map(|(_, path)| path.to_string_lossy().into_owned());
+    if id.starts_with(FOLDER_ITEM) {
+        let path = app.scripts.folder.iter().find(|(_, path)| folder_item(path) == id).map(|(_, path)| path.to_string_lossy().into_owned());
         let missing = "That script is no longer in the scripts folder.";
         return Some(match path {
             Some(path) => resolve_and_start(app, &serde_json::json!({ "path": path })),

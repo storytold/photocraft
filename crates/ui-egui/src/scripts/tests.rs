@@ -731,7 +731,7 @@ fn file_scripts_lists_the_scripts_folder_and_runs_a_listed_script() {
     super::refresh_folder(&mut app);
     let rows = crate::menus::menu_rows(&app);
     let at = |id: &str| rows.iter().position(|r| r.command.id == id);
-    let item = format!("{FOLDER_ITEM}0");
+    let item = folder_item(&dir.join("Tidy.jsx"));
     let listed = at(&item).expect("the folder's script is listed");
     assert_eq!(rows[listed].label, "Tidy");
     assert_eq!(rows[listed].path, ["File", "Scripts"]);
@@ -741,7 +741,12 @@ fn file_scripts_lists_the_scripts_folder_and_runs_a_listed_script() {
     settle(&mut app);
     let names: Vec<String> = log.starts.borrow().iter().map(|s| s.name.clone()).collect();
     assert_eq!(names, ["Tidy.jsx"]);
-    assert!(crate::menus::invoke(&mut app, &ctx, &format!("{FOLDER_ITEM}5"), json!({})).is_err(), "not listed");
+    // The item stays with its script when another one comes before it in the folder.
+    std::fs::write(dir.join("Aaa.jsx"), "1").unwrap();
+    app.scripts.folder_read = None;
+    super::refresh_folder(&mut app);
+    assert_eq!(crate::menus::menu_rows(&app).iter().find(|r| r.command.id == item).map(|r| r.label.clone()).as_deref(), Some("Tidy"));
+    assert!(crate::menus::invoke(&mut app, &ctx, &format!("{FOLDER_ITEM}0"), json!({})).is_err(), "not a listed script");
     let _ = std::fs::remove_dir_all(&dir);
 }
 
