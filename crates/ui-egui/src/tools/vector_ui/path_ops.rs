@@ -849,11 +849,12 @@ impl PathSelectionPass<'_> {
             if !drag.owner.as_ref().is_some_and(|owner| owner.valid(app)) {
                 return None;
             }
-            // With nothing targeted, the release selects the shape under the press and moves that one.
+            // With nothing targeted, the release selects the shape under the press and moves that one: the same pick,
+            // so Select: Active Layers skips the unselected shapes here too.
             let target = target_path_ref(app).or_else(|| {
                 let st = app.session.active()?;
                 let tol = crate::path_components::press_tolerance(app);
-                let layer = pick_shape_at(&st.doc, drag.start, tol)?;
+                let layer = path_selection_pick(app, drag.start, tol)?;
                 match &st.doc.layer(layer)?.content {
                     LayerContent::Shape(sh) => Some((PathRef::Layer(layer.0), &sh.path)),
                     _ => None,
