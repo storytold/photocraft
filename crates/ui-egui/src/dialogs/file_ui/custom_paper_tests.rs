@@ -92,35 +92,33 @@ pub(super) fn click(h: &mut Harness<'_, Box<PhotocraftApp>>, label: &str) {
     h.run_steps(3);
 }
 
-/// Scrolls the open paper list until the row `label` is shown: the list draws only the rows in view, so a row near
-/// the end is not in the access tree until the wheel has brought it into view.
-fn reveal(h: &mut Harness<'_, Box<PhotocraftApp>>, label: &str) {
-    // Reopening preserves the list offset: the next option may be above or below it.
-    for delta in [3.0, -3.0] {
-        for _ in 0..40 {
-            if h.query_by_label(label).is_some() {
-                return;
-            }
-            let list = h.query_all_by_role(egui::accesskit::Role::ListBox).last().expect("an open list").rect();
-            h.hover_at(list.center());
-            h.event(Event::MouseWheel {
-                source: egui::MouseWheelSource::Unknown,
-                unit: egui::MouseWheelUnit::Line,
-                delta: vec2(0.0, delta),
-                phase: egui::TouchPhase::Move,
-                modifiers: Modifiers::NONE,
-            });
-            h.run_steps(2);
-        }
-    }
-    panic!("the row {label} never came into view");
+enum PaperMenuDirection {
+    TowardEarlierSizes,
+    TowardLaterSizes,
 }
 
-/// Chooses an option from the open paper menu. The Japanese presets made the list longer than
-/// the dropdown shows, so it scrolls (and reopens where it was left): bring the row into view
-/// before clicking it.
-fn choose_paper(h: &mut Harness<'_, Box<PhotocraftApp>>, label: &str) {
-    reveal(h, label);
+/// The dropdown virtualizes its rows. Wheel toward the wanted option in the print catalog order
+/// until its access node is visible, then choose it through the actual popup.
+fn choose_paper(h: &mut Harness<'_, Box<PhotocraftApp>>, label: &str, direction: PaperMenuDirection) {
+    let lines = match direction {
+        PaperMenuDirection::TowardEarlierSizes => 3.0,
+        PaperMenuDirection::TowardLaterSizes => -3.0,
+    };
+    for _ in 0..40 {
+        if h.query_by_label(label).is_some() {
+            break;
+        }
+        let list = h.query_all_by_role(egui::accesskit::Role::ListBox).last().expect("an open list").rect();
+        h.hover_at(list.center());
+        h.event(Event::MouseWheel {
+            source: egui::MouseWheelSource::Unknown,
+            unit: egui::MouseWheelUnit::Line,
+            delta: vec2(0.0, lines),
+            phase: egui::TouchPhase::Move,
+            modifiers: Modifiers::NONE,
+        });
+        h.run_steps(2);
+    }
     h.get_by_label(label).click();
     h.run_steps(3);
 }
@@ -160,8 +158,7 @@ fn custom_paper_ui_edits_reach_preview_and_pdf_and_restore_when_reopened() {
     // ("Letter", "A4", …), while the dialog stores the engine key ("letter", "a4", …).
     click(&mut h, "Letter");
     assert!(shown(&h, "A4"), "the real preset menu must be open");
-    reveal(&mut h, "Custom");
-    choose_paper(&mut h, "Custom");
+    choose_paper(&mut h, "Custom", PaperMenuDirection::TowardLaterSizes);
     assert_eq!(fields(&h, id)["paper"], json!([612.0, 792.0]), "Custom starts at the current preset dimensions");
     click(&mut h, "Centimeters");
     click(&mut h, "Inches");
@@ -170,11 +167,11 @@ fn custom_paper_ui_edits_reach_preview_and_pdf_and_restore_when_reopened() {
     let edited = fields(&h, id);
     assert_eq!(edited["paper"], json!([522.0, 666.0]), "the engine takes points, not the displayed units");
     click(&mut h, "Custom");
-    choose_paper(&mut h, "A4");
+    choose_paper(&mut h, "A4", PaperMenuDirection::TowardEarlierSizes);
     assert_eq!(fields(&h, id)["paper"], "a4");
     assert!(!shown(&h, "Paper Width"));
     click(&mut h, "A4");
-    choose_paper(&mut h, "Custom");
+    choose_paper(&mut h, "Custom", PaperMenuDirection::TowardLaterSizes);
     assert_eq!(fields(&h, id)["paper"], edited["paper"], "returning from a preset restores the custom dimensions");
     click(&mut h, "Inches");
     click(&mut h, "Millimeters");
@@ -212,7 +209,7 @@ fn japanese_postcard_preset_is_chosen_from_the_paper_menu() {
     let mut h = harness(app);
     click(&mut h, "Letter");
     assert!(shown(&h, "はがき (100 × 148 mm)"), "the paper menu must list the Japanese postcard");
-    choose_paper(&mut h, "はがき (100 × 148 mm)");
+    choose_paper(&mut h, "はがき (100 × 148 mm)", PaperMenuDirection::TowardLaterSizes);
     assert_eq!(fields(&h, id)["paper"], "postcard", "the preset is stored by its engine name");
     assert!(shown(&h, "はがき (100 × 148 mm)"), "the paper control must show the chosen preset");
     assert!(!shown(&h, "Paper Width"), "a preset is not editable custom paper");
@@ -249,7 +246,7 @@ fn invalid_custom_paper_is_rejected_without_printing_or_changing_the_document() 
     let before = app.session.active().unwrap().doc.clone();
     let mut h = harness(app);
     click(&mut h, "Letter");
-    choose_paper(&mut h, "Custom");
+    choose_paper(&mut h, "Custom", PaperMenuDirection::TowardLaterSizes);
     enter_length(&mut h, "Paper Width", "0");
     let edited = fields(&h, id);
     assert!(photocraft_engine::print_cmds::layout(&h.state().session.active().unwrap().doc, &Value::Object(edited), "file.print").is_err());
