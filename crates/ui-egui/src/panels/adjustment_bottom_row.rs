@@ -31,8 +31,9 @@ pub(crate) struct PreviousState {
     /// Whether the settings changed since the record started; it stays set (Color Balance's second Reset step
     /// needs Reset after the first one returned to `found`).
     changed: bool,
-    /// The frame View previous state was last held in; `None` while it is not held.
-    held: Option<u64>,
+    /// Whether View previous state is held. The memoized panel runs on the press and the release, not between, so
+    /// the hold lasts until one of them reports it ended ([`release_unshown`] ends it when the row goes).
+    held: bool,
     /// The document shown while held, with its key.
     shown: Option<(u64, Arc<Document>)>,
 }
@@ -54,7 +55,7 @@ fn follow(app: &mut PhotocraftApp, id: LayerId) -> bool {
         }
         None => {
             let found = adj.clone();
-            app.adjust_previous = Some(PreviousState { doc, layer: id, hidden, found, seen: revision, changed: false, held: None, shown: None });
+            app.adjust_previous = Some(PreviousState { doc, layer: id, hidden, found, seen: revision, changed: false, held: false, shown: None });
             false
         }
     }
@@ -115,16 +116,23 @@ pub(crate) fn row(app: &mut PhotocraftApp, ui: &mut egui::Ui, id: LayerId, adj: 
 }
 
 /// What the canvas shows of View previous state (`region_versions::canvas`): the layer whose previous state is held,
-/// `None` while it is not held, also once its row is no longer drawn.
+/// `None` while it is not held.
 pub(crate) fn canvas_key(app: &PhotocraftApp) -> Option<u64> {
-    app.adjust_previous.as_ref().filter(|p| p.held.is_some_and(|f| f + 1 >= app.frame)).map(|p| p.layer.0)
+    app.adjust_previous.as_ref().filter(|p| p.held).map(|p| p.layer.0)
+}
+
+/// Ends a hold whose row is no longer drawn: Properties is not shown, or shows another layer.
+pub(crate) fn release_unshown(app: &mut PhotocraftApp, properties_shown: bool) {
+    let active = app.session.active().and_then(|st| st.active_layer);
+    if app.adjust_previous.as_ref().is_some_and(|p| p.held && (!properties_shown || active != Some(p.layer))) {
+        hold(app, false);
+    }
 }
 
 /// Starts or ends showing the previous state.
 fn hold(app: &mut PhotocraftApp, held: bool) {
-    let frame = app.frame;
     if let Some(p) = app.adjust_previous.as_mut() {
-        p.held = held.then_some(frame);
+        p.held = held;
         if !held {
             p.shown = None;
         }
@@ -134,14 +142,11 @@ fn hold(app: &mut PhotocraftApp, held: bool) {
 /// The document to show while View previous state is held in document `idx` (`canvas::display_doc`): the layer with
 /// the settings the panel found. A row no longer drawn shows nothing.
 pub(crate) fn display_doc(app: &mut PhotocraftApp, idx: usize) -> Option<(Arc<Document>, u64)> {
-    let frame = app.frame;
     let st = app.session.documents().get(idx)?;
     let p = app.adjust_previous.as_mut().filter(|p| p.doc == st.doc.id)?;
-    // A hold whose row is no longer drawn ends here, with the document it kept.
-    if p.held.is_some_and(|f| f + 1 < frame) {
-        (p.held, p.shown) = (None, None);
+    if !p.held {
+        return None;
     }
-    p.held?;
     let key = preview_key(st.revision, p.layer);
     if let Some((k, shown)) = &p.shown
         && *k == key

@@ -52,6 +52,8 @@ pub(super) mod layer_reveal;
 pub mod layer_row_ui;
 pub(super) mod layer_transfer;
 mod layers;
+#[cfg(test)]
+mod stale_panel_keys_tests;
 pub(crate) use layers::{HeldArrows as LayersHeldArrows, arrows_to_tool as layers_arrows_to_tool};
 pub(crate) mod layers_events;
 #[cfg(test)]
