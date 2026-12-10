@@ -394,6 +394,7 @@ fn angle_gradient_seam_is_anti_aliased() {
         offset,
         dither: false,
         align: true,
+        interpolation: None,
     };
     let px = grad(g((0.0, -0.05)), Rect::new(0, 0, 100, 10));
     let at = |x: usize, y: usize| px[y * 100 + x][0];
@@ -421,6 +422,7 @@ fn angle_gradient_seam_mixes_premultiplied() {
         offset: (0.0, -0.05),
         dither: false,
         align: true,
+        interpolation: None,
     };
     let px = grad(g, Rect::new(0, 0, 100, 10));
     for x in 51..70 {
