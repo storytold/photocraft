@@ -185,8 +185,6 @@ mod tests {
         let _ = std::fs::remove_dir_all(&dir);
     }
 
-    use serde_json::json;
-
     use super::*;
 
     #[test]
