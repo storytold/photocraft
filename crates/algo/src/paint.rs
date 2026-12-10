@@ -642,7 +642,8 @@ mod tests {
     fn angle_gradient_paint_seam_is_anti_aliased() {
         let stops = &[(0.0, [0.0, 0.0, 0.0, 1.0]), (1.0, [1.0, 1.0, 1.0, 1.0])];
         let mut s = Surface::new(PixelFormat::RGBA8);
-        // Centre the sweep at (8, 7.5): the seam (the +x ray) runs through row 7's pixel centres.
+        // Centre the sweep at (8, 7.5): the seam (the +x ray) runs through the sample points of row 8,
+        // which are taken one pixel up and left of the pixel centre (#12018).
         paint_gradient(
             &mut s,
             Rect::new(0, 0, 17, 16),
@@ -658,20 +659,20 @@ mod tests {
             false,
         );
         let at = |x: i32, y: i32| s.pixel(x, y)[0];
-        for x in 8..17 {
+        for x in 9..17 {
             // On the seam the two sides weigh the same (before the fix: the start value, 0).
-            assert!((at(x, 7) - 0.5).abs() < 0.51 / 255.0, "seam pixel ({x},7): {}", at(x, 7));
+            assert!((at(x, 8) - 0.5).abs() < 0.51 / 255.0, "seam pixel ({x},8): {}", at(x, 8));
             // No adjacent pair measures the full ramp (before the fix: up to 0.96 across it).
-            let step = (at(x, 6) - at(x, 7)).abs().max((at(x, 7) - at(x, 8)).abs());
-            assert!(step < 0.55, "step at ({x},7): {step}");
+            let step = (at(x, 7) - at(x, 8)).abs().max((at(x, 8) - at(x, 9)).abs());
+            assert!(step < 0.55, "step at ({x},8): {step}");
         }
         // Away from the seam the paint is unchanged: exactly the ramp at the pixel's position.
         for y in 0..16 {
             for x in 0..17 {
-                if y == 7 && x >= 8 {
+                if y == 8 && x >= 9 {
                     continue;
                 }
-                let t = tool_gradient_t(GradientShape::Angle, (8.0, 7.5), (18.0, 7.5), x as f32 + 0.5, y as f32 + 0.5);
+                let t = tool_gradient_t(GradientShape::Angle, (8.0, 7.5), (18.0, 7.5), x as f32 - 0.5, y as f32 - 0.5);
                 assert!((at(x, y) - t).abs() < 0.51 / 255.0, "({x},{y}) left the plain ramp: {} vs {t}", at(x, y));
             }
         }
@@ -719,9 +720,9 @@ mod tests {
             None,
             false,
         );
-        for x in 8..17 {
-            let p = s.pixel(x, 7);
-            assert!((p[3] - 0.5).abs() < 0.51 / 255.0 && p[0] > 0.99, "seam pixel ({x},7): {p:?}");
+        for x in 9..17 {
+            let p = s.pixel(x, 8);
+            assert!((p[3] - 0.5).abs() < 0.51 / 255.0 && p[0] > 0.99, "seam pixel ({x},8): {p:?}");
         }
     }
 
