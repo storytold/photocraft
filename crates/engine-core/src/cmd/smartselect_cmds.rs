@@ -498,6 +498,34 @@ fn has_sloped_edge(at: &impl Fn(i32, i32) -> f64, x: i32, y: i32) -> bool {
     has_step(rows) || has_step(columns)
 }
 
+/// How far along a boundary [`sloped_edge_weight`] looks for the steps of a shallow slope.
+const SLOPE_REACH: i32 = 16;
+
+/// How much of the wider ramp the pixel at `x`, `y` takes, 0..=1. A pixel next to a one-pixel
+/// step takes all of it. On a shallow slope the steps are further apart than the window of
+/// [`has_sloped_edge`], so a pixel between two steps takes a share that falls with its distance
+/// to the nearest sloped neighbourhood along the boundary, as long as the boundary steps on both
+/// sides of it. A straight edge that merely ends at a slope has a step on one side only, and
+/// stays at 0.
+fn sloped_edge_weight(at: &impl Fn(i32, i32) -> f64, x: i32, y: i32) -> f64 {
+    if has_sloped_edge(at, x, y) {
+        return 1.0;
+    }
+    let nearest = |dx: i32, dy: i32| (1..=SLOPE_REACH).find(|k| has_sloped_edge(at, x.saturating_add(k * dx), y.saturating_add(k * dy)));
+    // The boundary runs along a row when the pixel's column crosses it, and along a column when
+    // its row does; a step seen across the boundary says nothing about its run.
+    let crosses = |dx: i32, dy: i32| {
+        let first = at(x.saturating_add(-3 * dx), y.saturating_add(-3 * dy)) >= 0.5;
+        (-2..=3).any(|k| (at(x.saturating_add(k * dx), y.saturating_add(k * dy)) >= 0.5) != first)
+    };
+    [(1, 0), (0, 1)]
+        .into_iter()
+        .filter(|&(dx, dy)| crosses(dy, dx))
+        .filter_map(|(dx, dy)| Some(nearest(dx, dy)?.min(nearest(-dx, -dy)?)))
+        .min()
+        .map_or(0.0, |d| f64::from(SLOPE_REACH + 1 - d) / f64::from(SLOPE_REACH))
+}
+
 /// Object Selection with Hard Edge off (#12855): `region` with the reference application's
 /// softer rim. A four-tap filter runs across ([`SOFT_EDGE_ACROSS`]) and then down
 /// ([`SOFT_EDGE_DOWN`]), and a ramp maps the filtered coverage to 0..1. The wider ramp
@@ -546,10 +574,12 @@ fn soften_edge(region: &Region, canvas: Rect) -> Region {
         across(y.saturating_add(1), &mut rows[3]);
         mask.extend((bbox.x0..).take(w).enumerate().map(|(i, x)| {
             let v = SOFT_EDGE_DOWN.iter().zip(&rows).map(|(k, row)| k * row[i]).sum::<f64>();
-            let coverage = if v > sloped_lo && v < sloped_hi && has_sloped_edge(&at, x, y) {
-                ((v - sloped_lo) / (sloped_hi - sloped_lo)).sqrt()
+            let straight = ((v - lo) / (hi - lo)).clamp(0.0, 1.0);
+            let coverage = if v > sloped_lo && v < sloped_hi {
+                let sloped = ((v - sloped_lo) / (sloped_hi - sloped_lo)).sqrt();
+                straight + sloped_edge_weight(&at, x, y) * (sloped - straight)
             } else {
-                ((v - lo) / (hi - lo)).clamp(0.0, 1.0)
+                straight
             };
             (coverage * 255.0).round() as u8
         }));

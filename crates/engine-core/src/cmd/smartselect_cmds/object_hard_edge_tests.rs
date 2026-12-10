@@ -365,6 +365,21 @@ fn a_nearby_slope_does_not_widen_the_rim_of_a_straight_edge() {
     assert_eq!(edge(true).at(9, 12), edge(false).at(9, 12));
 }
 
+#[test]
+fn a_shallow_slope_gets_an_even_rim_not_a_dashed_one() {
+    // An edge that rises one pixel every ten columns: its steps are further apart than the
+    // window that spots a step, so the rim must not drop out between them.
+    let canvas = Rect::new(0, 0, 80, 60);
+    let top = |x: i32| 40 - x / 10;
+    let mut mask: Vec<u8> = (0..60).flat_map(|y| (0..80).map(move |x| if y >= top(x) { 255 } else { 0 })).collect();
+    photocraft_algo::segment::antialias_u8(&mut mask, 80, 60);
+    let hard = photocraft_algo::segment::trim_region(Region { bbox: canvas, mask }).unwrap();
+    let soft = soften_edge(&hard, canvas);
+    for x in 12..68 {
+        assert!(soft.at(x, top(x) - 1) > 0.0, "the rim outside the edge is unbroken at x = {x}");
+    }
+}
+
 /// Hard Edge on is left as it is (#12855): the tool is driven by a segmentation model, so the
 /// reference's own figures (rectangle 99,99,300,250 · 29651 · 700; disc 423,99,578,252 · 17305 ·
 /// 1569) are not a target, only the difference Hard Edge makes.
