@@ -254,7 +254,7 @@ pub fn park_dialog(app: &mut PhotocraftApp, path: String, copy: bool, record: &'
     let mut options = JpegOptions::new(quality.min(MAX_QUALITY));
     options.format = ui_format(format);
     let dialog = HostedFormatOptions::new(app.ctx(), ExportOptionsKind::Jpeg).initial(FormatOptions::Jpeg(options));
-    format_prompts::park(app, ParkedSave { doc, path, copy, record, format: ParkedFormat::Jpeg(Parked::new(own_quality)) }, dialog)
+    format_prompts::park(app, ParkedSave { doc, path, copy, record, action_token: None, format: ParkedFormat::Jpeg(Parked::new(own_quality)) }, dialog)
 }
 
 /// Answers the hosted dialog's request for the size of its current settings, once the worker has
