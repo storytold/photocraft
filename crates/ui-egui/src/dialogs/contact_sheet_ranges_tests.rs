@@ -176,3 +176,16 @@ fn the_size_range_follows_the_units_list() {
     assert_eq!(rows("inches"), [(Some(0.333), Some(96.667)); 2], "the ends as the reference shows them");
     assert_eq!(rows("cm"), [(Some(0.0), Some(300_000.0)); 2], "not measured: as before");
 }
+
+/// A range alert from an edit of a field outside the five (one with a range of its own) keeps the form's wording, even
+/// with one of the five at an end.
+#[test]
+fn an_edit_of_another_field_keeps_the_forms_alert() {
+    let (h, _) = opened();
+    let mut fields = craft::ui::patterns::form_dialogs::DialogFields::new();
+    fields.set("units", "inches".to_owned());
+    fields.set("columns", craft::ui::patterns::form_dialogs::FieldValue::Number(1.0));
+    assert_eq!(super::range_message(&h.ctx, &fields, &["fontSize".to_owned()]), None);
+    let unchanged = super::range_message(&h.ctx, &fields, &[]).map(|m| m.replace(',', "."));
+    assert_eq!(unchanged, Some(alert("1", "100")), "a commit that changed nothing still finds the field at an end");
+}
