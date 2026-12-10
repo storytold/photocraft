@@ -441,6 +441,7 @@ fn split_csv(line: &str, delim: u8) -> Vec<String> {
     let mut cur = String::new();
     let mut in_q = false;
     let mut quoted = false;
+    let mut held = 0usize;
     let field = |cur: &mut String, quoted: bool| {
         let text = std::mem::take(cur);
         if quoted { text } else { text.trim_matches(' ').to_string() }
@@ -464,14 +465,21 @@ fn split_csv(line: &str, delim: u8) -> Vec<String> {
                 // Spaces before the opening quote are not part of the value.
                 cur.clear();
             }
+            cur.extend(std::iter::repeat_n(' ', held));
+            held = 0;
             in_q = true;
             quoted = true;
         } else if quoted && c == ' ' {
-            // Spaces after the closing quote are not part of the value either.
+            // Spaces after a closing quote are held: kept if more text follows, dropped at the
+            // separator or the end of the line.
+            held = held.saturating_add(1);
         } else if c == delim {
             out.push(field(&mut cur, quoted));
             quoted = false;
+            held = 0;
         } else {
+            cur.extend(std::iter::repeat_n(' ', held));
+            held = 0;
             cur.push(c);
         }
     }

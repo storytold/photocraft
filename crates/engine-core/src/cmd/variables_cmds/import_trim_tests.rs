@@ -71,3 +71,10 @@ fn spaces_outside_the_quotes_are_ignored() {
     assert_eq!(split_csv(r#"Title, "Hello, world" , "Badge" "#, b','), ["Title", "Hello, world", "Badge"]);
     assert_eq!(split_csv(r#"  " a "  ,  "b""#, b','), [" a ", "b"]);
 }
+
+#[test]
+fn spaces_after_a_closing_quote_are_kept_when_text_follows() {
+    assert_eq!(split_csv(r#""Hello" world"#, b','), ["Hello world"]);
+    assert_eq!(split_csv(r#"Joe "JJ" Smith, x"#, b','), ["Joe JJ Smith", "x"]);
+    assert_eq!(split_csv(r#""a" "b"  ,c"#, b','), ["a b", "c"]);
+}
