@@ -519,6 +519,14 @@ impl ColorState {
         }
     }
 
+    /// Whether this session takes `doc` in a working space that is a profile file: the document
+    /// has no usable embedded profile, so [`Self::untagged_profile`] falls back to Color Settings'
+    /// working space of its mode, and that setting is not built in (see
+    /// [`Self::working_reads_file`]). Automation sessions refuse to read it.
+    pub fn untagged_reads_file(&self, doc: &Document) -> bool {
+        matches!(doc.mode, ColorMode::Rgb | ColorMode::Grayscale) && embedded_profile(doc).is_none() && self.working_reads_file(None, doc.mode)
+    }
+
     /// The working-space spec Color Settings holds for `mode`, with the intent that spec is
     /// validated against: the cheap stand-in for [`Self::working`] in the display cache key,
     /// which runs on every frame and would otherwise clone the profile's tables (or read its
@@ -1403,6 +1411,15 @@ pub fn convert_mode(s: &mut Session, mode: ColorMode, p: &Value) -> Result<Value
         return Err(EngineError::Other(format!(
             "the working {mode:?} space in Color Settings is a profile file, which automation can't read; pass a built-in `profile` (for example `{}`)",
             example.id()
+        )));
+    }
+    // The conversion also starts from the document's profile, which for an untagged RGB or
+    // Grayscale document is Color Settings' working space (`untagged_profile` below).
+    let untagged_indexed_rgb = preserve_indexed_rgb && embedded_profile(doc).is_none() && s.color().working_reads_file(None, ColorMode::Rgb);
+    if s.authorize.is_some() && (s.color().untagged_reads_file(doc) || untagged_indexed_rgb) {
+        return Err(EngineError::Other(format!(
+            "the document has no profile, so it is taken in the working {:?} space in Color Settings, which is a profile file that automation can't read; assign a built-in profile first (`edit.assignProfile`)",
+            if untagged_indexed_rgb { ColorMode::Rgb } else { doc.mode }
         )));
     }
     let dst = match spec {

@@ -1031,6 +1031,39 @@ fn desktop_mode_changes_never_read_a_working_space_file() {
 }
 
 #[test]
+fn desktop_mode_changes_of_an_untagged_document_never_read_a_working_space_file() {
+    // An untagged RGB or Grayscale document is taken in Color Settings' working space, so a
+    // conversion with a built-in destination would still read a file-backed one as its source.
+    let outside = tempfile::Builder::new().prefix("photocraft-desktop-untagged-").tempdir().unwrap();
+    let icc = |name: &str, builtin: craft_cms::Builtin| {
+        let path = outside.path().join(name);
+        std::fs::write(&path, builtin.profile().to_bytes().as_slice()).unwrap();
+        path.to_string_lossy().into_owned()
+    };
+    let mut session = photocraft_engine::Session::new();
+    session.color_mut().settings.working_rgb = icc("rgb.icc", craft_cms::Builtin::ProPhotoCompat);
+    session.execute("file.new", serde_json::json!({"width": 16, "height": 16, "profile": "srgb"})).unwrap();
+    session.execute("edit.assignProfile", serde_json::json!({"profile": "none"})).unwrap();
+    session.authorize = Some(authorize_desktop_engine_step);
+    let mode = |session: &photocraft_engine::Session| session.active().unwrap().doc.mode;
+    let refused = |session: &mut photocraft_engine::Session, id: &str, params: serde_json::Value| {
+        let error = session.execute(id, params.clone()).unwrap_err().to_string();
+        assert!(error.contains("profile file"), "{id} {params}: {error}");
+    };
+    refused(&mut session, "image.mode.grayscale", serde_json::json!({"profile": "sgray"}));
+    refused(&mut session, "image.mode.indexedColor", serde_json::json!({"matte": "foreground"}));
+    assert_eq!(mode(&session), photocraft_engine::doc::ColorMode::Rgb);
+    // A literal matte reads nothing; going back from an untagged Indexed document would take the
+    // working RGB file as its profile, so that is refused too.
+    session.execute("image.mode.indexedColor", serde_json::json!({"matte": "#808080"})).unwrap();
+    refused(&mut session, "image.mode.rgb", serde_json::json!({}));
+    assert_eq!(mode(&session), photocraft_engine::doc::ColorMode::Indexed);
+    session.execute("edit.assignProfile", serde_json::json!({"profile": "srgb"})).unwrap();
+    session.execute("image.mode.rgb", serde_json::json!({"profile": "srgb"})).unwrap();
+    session.execute("image.mode.grayscale", serde_json::json!({"profile": "sgray"})).unwrap();
+}
+
+#[test]
 fn built_in_working_spaces_convert_without_a_profile_under_the_desktop_gate() {
     // Desktop Color Settings that name built-in profiles (the usual case) read no file, so a
     // mode change without `profile` converts to them, as Halftone Preview's Bitmap → Grayscale does.

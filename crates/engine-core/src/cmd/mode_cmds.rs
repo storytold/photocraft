@@ -474,6 +474,15 @@ fn parse_dither(s: &str) -> Option<Dither> {
 /// flattened document. RGB and Indexed documents keep their own document profile;
 /// grayscale output is a scalar sample replicated into the flattened RGB view.
 fn working_matte_color(s: &Session, doc: &Document, color: [f32; 4]) -> Result<[f32; 3]> {
+    // As `convert_mode`: under an automation gate a working RGB, or the working space an untagged
+    // document is taken in, stored as an .icc path is outside the caller's directory capabilities,
+    // so it is refused before either is read.
+    if s.authorize.is_some() && (s.color().working_reads_file(None, ColorMode::Rgb) || s.color().untagged_reads_file(doc)) {
+        return Err(bad(
+            "image.mode.indexedColor",
+            "the working space in Color Settings is a profile file, which automation can't read; pass the matte as #rrggbb",
+        ));
+    }
     let destination = match crate::color_cmds::mode_space(doc.mode) {
         // An untagged RGB or Grayscale document is taken in Color Settings' working space (#14224),
         // which is where the tool colour above already lives.
@@ -481,14 +490,6 @@ fn working_matte_color(s: &Session, doc: &Document, color: [f32; 4]) -> Result<[
         // CMYK and Lab flatten through the compositor's sRGB view on the pinned main path.
         _ => crate::color_cmds::composite_profile(doc),
     };
-    // As `convert_mode`: under an automation gate a working RGB stored as an .icc path is outside
-    // the caller's directory capabilities, so it is refused before it is read.
-    if s.authorize.is_some() && s.color().working_reads_file(None, ColorMode::Rgb) {
-        return Err(bad(
-            "image.mode.indexedColor",
-            "the working RGB space in Color Settings is a profile file, which automation can't read; pass the matte as #rrggbb",
-        ));
-    }
     let source = s.color().working(ColorMode::Rgb);
     let options = TransformOptions { intent: s.color().settings.intent(), bpc: s.color().settings.bpc, ..Default::default() };
     let transform = craft_cms::transform::cached(&source, &destination, options)
