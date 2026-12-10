@@ -170,7 +170,7 @@ fn droplet_output_row(default: String) -> Param {
 
 /// Where the folder Choose… picked last is kept, so a pick of the default folder shows too.
 fn droplet_output_chosen_id() -> egui::Id {
-    egui::Id::new("pc-droplet-output-chosen")
+    egui::Id::unique("pc-droplet-output-chosen")
 }
 
 /// A chosen folder as the dialog shows it: its path with a trailing path separator.
