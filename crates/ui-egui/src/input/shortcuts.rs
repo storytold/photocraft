@@ -171,6 +171,13 @@ fn plain_copy(e: &egui::Event, mods: Modifiers) -> bool {
 /// winit's repeat flag and sends a new Copy, Cut or Paste event for each repeat while the shortcut
 /// is held, so the key the last fire ran for is remembered, and its repeated events add nothing
 /// until a real key event or a change of modifiers re-arms it (#21320).
+///
+/// The re-arm needs an event egui can see, and the letter of a clipboard shortcut gives none on
+/// Windows and Linux: its press becomes the clipboard event and its release finds the swallowed
+/// press's marker, so egui-winit emits no key event for it. A second tap of the letter while the
+/// modifier stays held is therefore another event the hold cannot tell from an auto-repeat, and
+/// adds nothing until the modifiers change or another key is pressed. Telling a fresh press from
+/// an auto-repeat needs winit's repeat flag, which egui-winit drops.
 pub fn clipboard_keys(ctx: &egui::Context, typing: bool, raw: &mut egui::RawInput) {
     let text_selected = label_text_selected(ctx);
     let press = |key, modifiers| egui::Event::Key { key, physical_key: None, pressed: true, repeat: false, modifiers };
