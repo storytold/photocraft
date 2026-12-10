@@ -34,7 +34,10 @@ fn autosave_then_recover() {
 #[test]
 fn recovery_keeps_the_source_image_count() {
     let dir = temp_dir("recovery-source-images");
-    let mut doc = rich_doc(ColorMode::Rgb, SampleType::U8);
+    let mut doc = Document::new("Animation recovery", photocraft_geom::Size::new(8, 8), ColorMode::Rgb, SampleType::U8);
+    let mut layer = photocraft_doc::Layer::raster("Pixels", doc.pixel_format());
+    layer.surface_mut().unwrap().write_pixel(3, 4, &[1.0, 0.0, 0.0, 1.0]);
+    doc.layers.push(layer);
     doc.file_encoding.source_images = Some(4);
     let saver = Autosaver::new(&dir, "gif-1");
     saver.request(Arc::new(doc), 1, Some("/work/anim.gif".into()), SaveOptions::default());
