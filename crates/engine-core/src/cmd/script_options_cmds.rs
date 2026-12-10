@@ -27,8 +27,6 @@ pub const MAX_PERSISTENT_BYTES: usize = 256 << 10;
 #[derive(Clone, Debug, Default, PartialEq, serde::Serialize, serde::Deserialize)]
 #[serde(default, rename_all = "camelCase")]
 pub struct ScriptPrefs {
-    /// The Scripts Manager's list (`crate::script_list_cmds`).
-    pub entries: Vec<crate::script_list_cmds::LoadedScript>,
     /// What scripts keep with `app.putCustomOptions`.
     pub custom_options: CustomOptions,
 }
@@ -83,12 +81,10 @@ impl CustomOptions {
     }
 }
 
-/// Read the preferences' script settings cut to their limits ([`CustomOptions::within_limits`],
-/// [`crate::script_list_cmds::within_limits`]).
+/// Read the preferences' script settings cut to their limits ([`CustomOptions::within_limits`]).
 pub(crate) fn bounded<'de, D: serde::Deserializer<'de>>(d: D) -> std::result::Result<ScriptPrefs, D::Error> {
     use serde::Deserialize;
-    ScriptPrefs::deserialize(d)
-        .map(|p| ScriptPrefs { entries: crate::script_list_cmds::within_limits(p.entries), custom_options: p.custom_options.within_limits() })
+    ScriptPrefs::deserialize(d).map(|p| ScriptPrefs { custom_options: p.custom_options.within_limits() })
 }
 
 fn bad(cmd: &str, msg: impl Into<String>) -> EngineError {

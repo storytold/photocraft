@@ -312,8 +312,37 @@ pub(crate) struct Runtime {
     output_open: bool,
     /// Numbers the dialogs, so each one's answer is kept apart from every other prompt's.
     dialogs: u64,
-    /// File › Scripts › Scripts Manager….
-    pub(crate) manager: manager::ManagerUi,
+    /// The scripts File › Scripts lists from the scripts folder, and when the folder was last read.
+    folder: Vec<(String, std::path::PathBuf)>,
+    #[cfg(not(target_arch = "wasm32"))]
+    folder_read: Option<std::time::Instant>,
+}
+
+/// The prefix of File › Scripts's items for the scripts in the scripts folder: the item for the
+/// `i`th is `file.scripts.folder.{i}`. They aren't engine commands, so automation can't run one.
+pub(crate) const FOLDER_ITEM: &str = "file.scripts.folder.";
+
+/// How often File › Scripts reads its scripts folder again, so a script added there shows up.
+#[cfg(not(target_arch = "wasm32"))]
+const FOLDER_READ_EVERY: std::time::Duration = std::time::Duration::from_secs(2);
+
+/// The scripts File › Scripts lists from its scripts folder (none on the web).
+pub(crate) fn folder_scripts(app: &PhotocraftApp) -> &[(String, std::path::PathBuf)] {
+    &app.scripts.folder
+}
+
+/// Read the scripts folder again if it was read longer ago than [`FOLDER_READ_EVERY`].
+fn refresh_folder(app: &mut PhotocraftApp) {
+    #[cfg(not(target_arch = "wasm32"))]
+    {
+        if app.scripts.folder_read.is_some_and(|at| at.elapsed() < FOLDER_READ_EVERY) {
+            return;
+        }
+        app.scripts.folder_read = Some(std::time::Instant::now());
+        app.scripts.folder = app.services.scripts_folder.as_deref().map(photocraft_engine::script_cmds::folder_scripts).unwrap_or_default();
+    }
+    #[cfg(target_arch = "wasm32")]
+    let _ = app;
 }
 
 struct Active {
@@ -470,17 +499,15 @@ fn resolve(app: &PhotocraftApp, params: &Value) -> Result<ScriptStart, String> {
     if app.services.scripts.is_none() {
         return Err(tl!(NO_SCRIPTS).into());
     }
-    // A script from the Scripts Manager's list runs with its first tag as `app.name`.
-    let (name, source, app_name) = photocraft_engine::script_cmds::resolve_in(&app.session, params).map_err(|e| e.to_string())?;
-    Ok(ScriptStart { name, source, app_name })
+    let (name, source) = photocraft_engine::script_cmds::resolve(params).map_err(|e| e.to_string())?;
+    Ok(ScriptStart { name, source, app_name: None })
 }
 
-/// Read the script `params` name (`{"path"}`, `{"name", "source"}` or a listed one's
-/// `{"index"}`) and start it. A run that started is journaled, so an action being recorded keeps
-/// it as a step (a listed script by its file or text, not its place in the list); one whose text
-/// is too large to keep in an action isn't, and says so.
+/// Read the script `params` name (`{"path"}` or `{"name", "source"}`) and start it. A run that
+/// started is journaled, so an action being recorded keeps it as a step; one whose text is too
+/// large to keep in an action isn't, and says so.
 fn resolve_and_start(app: &mut PhotocraftApp, params: &Value) -> Result<Value, String> {
-    let large = params.get("source").and_then(Value::as_str).is_some_and(|t| t.len() > photocraft_engine::script_list_cmds::MAX_STORED_SOURCE);
+    let large = params.get("source").and_then(Value::as_str).is_some_and(|t| t.len() > photocraft_engine::script_cmds::MAX_RECORDED_SOURCE);
     let started = resolve(app, params).and_then(|start_with| start(app, start_with))?;
     if large {
         if app.session.recording.target.is_some() {
@@ -524,13 +551,17 @@ pub(crate) fn intercept(app: &mut PhotocraftApp, id: &str, params: &Value) -> Op
     }
 }
 
-/// File › Scripts › Browse… with no file named: its picker; Scripts Manager… opens its window.
-/// `None` when the engine handles it.
+/// File › Scripts › Browse… with no file named: its picker; a script listed from the scripts
+/// folder: its run. `None` when the engine handles it.
 pub(crate) fn menu(app: &mut PhotocraftApp, id: &str, params: &Value) -> Option<Result<Value, String>> {
-    // The Scripts Manager opens; the engine's command reports the list.
-    if id == "file.scripts.manager" {
-        app.scripts.manager.open = true;
-        return None;
+    // A script listed from the scripts folder runs as Browse… would run that file.
+    if let Some(i) = id.strip_prefix(FOLDER_ITEM) {
+        let path = i.parse::<usize>().ok().and_then(|i| app.scripts.folder.get(i)).map(|(_, path)| path.to_string_lossy().into_owned());
+        let missing = "That script is no longer in the scripts folder.";
+        return Some(match path {
+            Some(path) => resolve_and_start(app, &serde_json::json!({ "path": path })),
+            None => Err(tl!(missing).into()),
+        });
     }
     (id == "file.scripts.browse" && can_run(app) && params.as_object().is_none_or(|m| m.is_empty())).then(|| browse(app))
 }
@@ -1204,7 +1235,7 @@ fn take_windows(app: &mut PhotocraftApp) {
 
 /// Draw what scripts wrote, and a way to stop a run that is busy without a dialog.
 pub(crate) fn show(app: &mut PhotocraftApp, ctx: &egui::Context) {
-    manager::show(app, ctx);
+    refresh_folder(app);
     output_window(app, ctx);
     if let Some(a) = app.scripts.run.as_ref() {
         for (window, tree) in &a.palettes {
@@ -1280,7 +1311,6 @@ fn stop_window(ctx: &egui::Context, active: &mut Active) {
     }
 }
 
-mod manager;
 mod window;
 
 #[cfg(test)]

@@ -2019,12 +2019,11 @@ impl Preferences {
         check_value(path, &value)?;
         let mut root = self.to_json();
         set_path(&mut root, path, value)?;
-        // Script options and the Scripts Manager's list load cut to their limits; a set past them
-        // is refused instead.
+        // Script options load cut to their limits; a set past them is refused instead.
         if path == "scripts" || path.starts_with("scripts.") {
             let scripts: crate::script_options_cmds::ScriptPrefs =
                 serde_json::from_value(root.get("scripts").cloned().unwrap_or_default()).map_err(|e| format!("invalid value for `{path}`: {e}"))?;
-            if let Some(why) = scripts.custom_options.over_limits().or_else(|| crate::script_list_cmds::over_limits(&scripts.entries)) {
+            if let Some(why) = scripts.custom_options.over_limits() {
                 return Err(format!("invalid value for `{path}`: {why}"));
             }
         }

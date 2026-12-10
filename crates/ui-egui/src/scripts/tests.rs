@@ -716,6 +716,35 @@ fn the_run_command_starts_a_script_and_says_when_none_can_run() {
     assert_eq!(r.unwrap_err(), NO_SCRIPTS);
 }
 
+/// File › Scripts lists the scripts in the scripts folder by name, with the scripts that come
+/// with the app; choosing one runs that file. Automation's synthetic input can't, as the items
+/// aren't engine commands.
+#[test]
+fn file_scripts_lists_the_scripts_folder_and_runs_a_listed_script() {
+    let dir = std::env::temp_dir().join(format!("pc-scripts-menu-{}", std::process::id()));
+    let _ = std::fs::remove_dir_all(&dir);
+    std::fs::create_dir_all(&dir).unwrap();
+    std::fs::write(dir.join("Tidy.jsx"), "1").unwrap();
+    let log = Log::default();
+    let mut app = app(vec![vec![]], &log);
+    app.services.scripts_folder = Some(dir.clone());
+    super::refresh_folder(&mut app);
+    let rows = crate::menus::menu_rows(&app);
+    let at = |id: &str| rows.iter().position(|r| r.command.id == id);
+    let item = format!("{FOLDER_ITEM}0");
+    let listed = at(&item).expect("the folder's script is listed");
+    assert_eq!(rows[listed].label, "Tidy");
+    assert_eq!(rows[listed].path, ["File", "Scripts"]);
+    assert!(at("file.scripts.flattenAllMasks") < Some(listed) && Some(listed) < at("file.scripts.scriptEventsManager"), "with the app's own scripts");
+    let ctx = egui::Context::default();
+    crate::menus::invoke(&mut app, &ctx, &item, json!({})).unwrap();
+    settle(&mut app);
+    let names: Vec<String> = log.starts.borrow().iter().map(|s| s.name.clone()).collect();
+    assert_eq!(names, ["Tidy.jsx"]);
+    assert!(crate::menus::invoke(&mut app, &ctx, &format!("{FOLDER_ITEM}5"), json!({})).is_err(), "not listed");
+    let _ = std::fs::remove_dir_all(&dir);
+}
+
 /// An agent's policy decides whether it may start a script at all.
 #[test]
 fn an_agents_policy_decides_whether_it_starts_a_script() {
@@ -1266,59 +1295,6 @@ fn stop_script_on_a_lower_window_closes_the_dialog_the_run_waits_at() {
     assert_eq!(log.cancels.get(), 1);
     assert!(!h.state().scripts.running() && !h.state().dialog_open(), "the alert went with the run");
 }
-
-/// The Scripts Manager: File › Scripts › Scripts Manager… opens it, Load… lists the scripts
-/// picked, a listed script runs with its first tag as `app.name`, and Remove takes it off the list.
-#[test]
-fn the_scripts_manager_loads_runs_and_removes_a_listed_script() {
-    let dir = tempfile::tempdir().unwrap();
-    let path = dir.path().join("tool.jsx");
-    std::fs::write(&path, "1").unwrap();
-    let log = Log::default();
-    let mut h = harness(vec![vec![]], &log, vec![Picked::Paths(vec![path.clone()])]);
-    let ctx = h.ctx.clone();
-    crate::menus::invoke(h.state_mut(), &ctx, "file.scripts.manager", json!({})).unwrap();
-    h.run_steps(2);
-    shown(&h, "Load…").click();
-    h.run_steps(4);
-    assert_eq!(h.state().session.prefs().scripts.entries.len(), 1, "the picked script is listed");
-    h.state_mut().run("file.scripts.setTags", json!({"index": 0, "tags": "Tagged, Other"})).unwrap();
-    h.run_steps(2);
-    shown(&h, "Run").click();
-    h.run_steps(4);
-    {
-        let starts = log.starts.borrow();
-        assert_eq!(starts.len(), 1, "the listed script ran");
-        assert_eq!((starts[0].name.as_str(), starts[0].app_name.as_deref()), ("tool.jsx", Some("Tagged")));
-    }
-    shown(&h, "Remove").click();
-    h.run_steps(2);
-    assert!(h.state().session.prefs().scripts.entries.is_empty(), "removed from the list");
-    assert!(path.exists(), "the file stays");
-}
-
-/// The selection is the script picked, not a place in the list: a script taken off above it
-/// (by automation, while the window is open) doesn't move the selection onto the next one.
-#[test]
-fn the_scripts_managers_selection_stays_with_its_script() {
-    let log = Log::default();
-    let mut h = harness(vec![vec![]], &log, vec![]);
-    let ctx = h.ctx.clone();
-    for name in ["a.js", "b.js", "c.js"] {
-        h.state_mut().run("file.scripts.load", json!({"name": name, "source": "1"})).unwrap();
-    }
-    crate::menus::invoke(h.state_mut(), &ctx, "file.scripts.manager", json!({})).unwrap();
-    h.run_steps(2);
-    shown(&h, "b.js").click();
-    h.run_steps(2);
-    h.state_mut().run("file.scripts.remove", json!({"index": 0})).unwrap();
-    h.run_steps(2);
-    shown(&h, "Run").click();
-    h.run_steps(4);
-    let starts = log.starts.borrow();
-    assert_eq!(starts.iter().map(|s| s.name.as_str()).collect::<Vec<_>>(), ["b.js"], "the picked script ran");
-}
-
 /// A script file the tests run by path.
 fn script_file(dir: &tempfile::TempDir, name: &str) -> String {
     let path = dir.path().join(name);
@@ -1357,7 +1333,7 @@ fn a_script_too_large_to_record_says_so_in_the_output() {
     let mut app = app(vec![vec![]], &log);
     app.run("file.new", json!({"width": 8, "height": 8})).unwrap();
     app.run("actions.record", json!({"name": "Big"})).unwrap();
-    let source = format!("//{}", "x".repeat(photocraft_engine::script_list_cmds::MAX_STORED_SOURCE));
+    let source = format!("//{}", "x".repeat(photocraft_engine::script_cmds::MAX_RECORDED_SOURCE));
     app.run("file.scripts.run", json!({"name": "big.jsx", "source": source})).unwrap();
     settle(&mut app);
     app.run("actions.stop", json!({})).unwrap();

@@ -138,7 +138,6 @@ mod vibrance_use_legacy_tests;
 mod rotate_canvas_guides_tests;
 pub mod sample_cmds;
 pub mod script_cmds;
-pub mod script_list_cmds;
 pub mod script_options_cmds;
 
 pub mod select_extra_cmds;
