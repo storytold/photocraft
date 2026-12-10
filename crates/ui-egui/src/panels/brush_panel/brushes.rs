@@ -65,6 +65,7 @@ pub(super) fn builtin_name(name: &str) -> Option<&str> {
         "Hard Round Pressure Opacity" => tl!("Hard Round Pressure Opacity"),
         "Soft Round Pressure Opacity" => tl!("Soft Round Pressure Opacity"),
         "Hard Round Pressure Opacity and Flow" => tl!("Hard Round Pressure Opacity and Flow"),
+        "Soft Round Pressure Opacity and Flow" => tl!("Soft Round Pressure Opacity and Flow"),
         "Airbrush Soft" => tl!("Airbrush Soft"),
         "Airbrush Pressure Flow" => tl!("Airbrush Pressure Flow"),
         "Calligraphy Flat" => tl!("Calligraphy Flat"),
@@ -99,10 +100,10 @@ pub(super) fn builtin_name(name: &str) -> Option<&str> {
 /// The display name of a built-in preset group, as [`builtin_name`]; `None` for a user's group.
 pub(super) fn builtin_group(name: &str) -> Option<&str> {
     Some(match name {
-        "General" => tl!("General"),
-        "Dry Media" => tl!("Dry Media"),
-        "Wet Media" => tl!("Wet Media"),
-        "Special Effects" => tl!("Special Effects"),
+        "General Brushes" => tl!("General Brushes"),
+        "Dry Media Brushes" => tl!("Dry Media Brushes"),
+        "Wet Media Brushes" => tl!("Wet Media Brushes"),
+        "Special Effects Brushes" => tl!("Special Effects Brushes"),
         _ => return None,
     })
 }

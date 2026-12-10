@@ -957,9 +957,9 @@ fn builtin_brush_names_are_translatable_and_rows_keep_the_english_key() {
 /// a built-in preset takes the translated group name.
 #[test]
 fn a_user_group_named_like_a_builtin_group_is_not_translated() {
-    let mut presets = vec![kit("Mine", "General", &[]), kit("Other", "Dry Media", &[])];
-    assert!(!group_holds_builtin(&presets, "General") && !group_holds_builtin(&presets, "Dry Media"));
+    let mut presets = vec![kit("Mine", "General Brushes", &[]), kit("Other", "Dry Media Brushes", &[])];
+    assert!(!group_holds_builtin(&presets, "General Brushes") && !group_holds_builtin(&presets, "Dry Media Brushes"));
     presets.extend(paint::presets::builtin());
-    assert!(group_holds_builtin(&presets, "General"), "the built-in General group is translated");
+    assert!(group_holds_builtin(&presets, "General Brushes"), "the built-in General Brushes group is translated");
     assert!(!group_holds_builtin(&presets, "My Group"));
 }
