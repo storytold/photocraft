@@ -56,6 +56,8 @@ mod gradient_method_tests;
 #[cfg(test)]
 mod outer_glow_last_values_tests;
 #[cfg(test)]
+mod pattern_overlay_link_toggle_tests;
+#[cfg(test)]
 mod pattern_overlay_picker_tests;
 #[cfg(test)]
 mod picker_canvas_sample_tests;
@@ -926,6 +928,33 @@ fn light_to_apply(style: &LayerStyle, initial: Option<f64>) -> Option<f64> {
     light_angle
 }
 
+/// The point a linked Pattern Overlay's phase is measured from, as the renderer anchors it
+/// (`Placement::anchored`): the layer's effects reference point, else the top-left of its effects frame.
+fn pattern_anchor(doc: &Document, layer: LayerId) -> Option<(f64, f64)> {
+    let layer = doc.layer(layer)?;
+    let sb = photocraft_compose::effects_frame(layer, doc.bounds());
+    let fallback = if sb.is_empty() { (0.0, 0.0) } else { (f64::from(sb.x0), f64::from(sb.y0)) };
+    Some(layer.effects.reference.unwrap_or(fallback))
+}
+
+/// `style` with the phase of each loaded Pattern Overlay whose Link with Layer the dialog changed
+/// moved into the other space (#14963): a linked phase is relative to `anchor`, an unlinked one is in
+/// canvas space, so the flag alone would make the pattern jump by the anchor.
+fn relinked(style: &LayerStyle, anchor: (f64, f64)) -> LayerStyle {
+    let mut style = style.clone();
+    for e in style.effects.iter_mut().filter(|e| e.kind == EffectKind::PatternOverlay) {
+        let Some(Effect::PatternOverlay { link: opened, .. }) = fx_of(&e.params).and_then(|fx| serde_json::from_value(fx).ok()) else { continue };
+        let Some(link) = e.params.bool("link").filter(|link| *link != opened) else { continue };
+        let (px, py) = (e.params.number("phaseX").unwrap_or(0.0), e.params.number("phaseY").unwrap_or(0.0));
+        let (x, y) = if link { (px - anchor.0, py - anchor.1) } else { (px + anchor.0, py + anchor.1) };
+        if x.is_finite() && y.is_finite() {
+            e.params.0.insert("phaseX".into(), StyleValue::Number(x));
+            e.params.0.insert("phaseY".into(), StyleValue::Number(y));
+        }
+    }
+    style
+}
+
 /// Applies blending, the ordered effect snapshots, and any shared light change in one edit.
 pub(crate) fn apply(style: &LayerStyle, layer: LayerId, light: Option<f64>, run: impl FnOnce(&str, Value) -> Result<Value, String>) -> Result<Value, String> {
     let entries: Vec<Value> = style
@@ -1055,10 +1084,12 @@ pub(crate) fn take(app: &mut PhotocraftApp, ctx: &egui::Context) {
 
 /// OK: replaces the layer's effects with the style's, as one history step.
 fn finish(app: &mut PhotocraftApp, doc: photocraft_doc::DocId, layer: LayerId, style: &LayerStyle) {
-    let Some(light) = app.session.active().filter(|s| s.doc.id == doc).map(|s| f64::from(s.doc.global_light.angle)) else {
+    let Some((light, anchor)) = app.session.active().filter(|s| s.doc.id == doc).map(|s| (f64::from(s.doc.global_light.angle), pattern_anchor(&s.doc, layer)))
+    else {
         return fail(app, "Layer Style target document changed".into());
     };
-    if let Err(error) = apply(style, layer, Some(light), |id, p| app.run(id, p)) {
+    let applied = anchor.map(|anchor| relinked(style, anchor));
+    if let Err(error) = apply(applied.as_ref().unwrap_or(style), layer, Some(light), |id, p| app.run(id, p)) {
         return fail(app, error);
     }
     keep_last_committed(app, style);
@@ -1161,10 +1192,11 @@ fn preview_source(app: &PhotocraftApp, idx: usize) -> Option<(LayerStyle, LayerI
 fn build_preview(app: &PhotocraftApp, style: &LayerStyle, layer: LayerId) -> Result<Document, String> {
     let st = app.session.active().ok_or("no active document")?;
     let light = f64::from(st.doc.global_light.angle);
+    let applied = pattern_anchor(&st.doc, layer).map(|anchor| relinked(style, anchor));
     let mut s = Session::new();
     s.patterns = app.session.patterns.clone();
     s.add_document((*st.doc).clone(), None);
-    apply(style, layer, Some(light), |id, p| s.execute(id, p).map_err(|e| e.to_string()))?;
+    apply(applied.as_ref().unwrap_or(style), layer, Some(light), |id, p| s.execute(id, p).map_err(|e| e.to_string()))?;
     s.active().map(|d| (*d.doc).clone()).ok_or_else(|| "no preview document".into())
 }
 
