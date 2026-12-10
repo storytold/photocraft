@@ -11,10 +11,22 @@ fn gradient_params() -> Value {
 }
 
 fn new_doc(depth: u64, mode: &str) -> Session {
-    let mut s = Session::new();
+    let mut s = crate::session();
     s.execute("file.new", json!({"width": 16, "height": 16, "depth": depth, "mode": mode, "background": "white"})).unwrap();
-    s.execute("paint.stroke", json!({"points": [[2, 2], [14, 14]], "color": "#408040", "size": 6})).unwrap();
+    paint(&mut s, [0.25, 0.5, 0.25]);
     s
+}
+
+/// Paints a `rgb` square at 4,4 to 12,12 on the active layer, directly, since the paint
+/// commands live in photocraft-engine-paint.
+fn paint(s: &mut Session, rgb: [f32; 3]) {
+    s.edit("paint", |doc, active| {
+        let surf = doc.layer_mut(active.unwrap()).unwrap().surface_mut().unwrap();
+        let px = photocraft_raster::from_rgba(&surf.format(), [rgb[0], rgb[1], rgb[2], 1.0]);
+        surf.fill_rect(photocraft_geom::Rect::new(4, 4, 12, 12), &px);
+        Ok(())
+    })
+    .unwrap();
 }
 
 fn active_rgba(s: &Session, x: i32, y: i32) -> [f32; 4] {
@@ -62,7 +74,7 @@ fn gradient_map_disabled_and_refused_on_layer_mask_in_32bit_documents() {
 fn gradient_map_disabled_and_refused_on_hidden_pixel_layer() {
     let mut s = new_doc(8, "rgb");
     let id = s.execute("layer.new.layer", json!({})).unwrap()["layer"].as_u64().unwrap();
-    s.execute("paint.stroke", json!({"points": [[2, 2], [14, 14]], "color": "#808080", "size": 6})).unwrap();
+    paint(&mut s, [0.5, 0.5, 0.5]);
     s.execute("layer.setProps", json!({"layer": id, "visible": false})).unwrap();
 
     let steps = s.active().unwrap().history.past_len();
@@ -82,7 +94,7 @@ fn gradient_map_refusal_follows_the_addressed_layer() {
     let mut s = new_doc(8, "rgb");
     let bg = s.active().unwrap().active_layer.unwrap().0;
     let hidden = s.execute("layer.new.layer", json!({})).unwrap()["layer"].as_u64().unwrap();
-    s.execute("paint.stroke", json!({"points": [[2, 2], [14, 14]], "color": "#808080", "size": 6})).unwrap();
+    paint(&mut s, [0.5, 0.5, 0.5]);
     s.execute("layer.setProps", json!({"layer": hidden, "visible": false})).unwrap();
     s.execute("layer.select", json!({"layer": bg})).unwrap();
     let steps = s.active().unwrap().history.past_len();
@@ -98,7 +110,7 @@ fn gradient_map_refusal_follows_the_addressed_layer() {
     let mut s = new_doc(8, "rgb");
     let bg = s.active().unwrap().active_layer.unwrap().0;
     let shown = s.execute("layer.new.layer", json!({})).unwrap()["layer"].as_u64().unwrap();
-    s.execute("paint.stroke", json!({"points": [[2, 2], [14, 14]], "color": "#808080", "size": 6})).unwrap();
+    paint(&mut s, [0.5, 0.5, 0.5]);
     s.execute("layer.setProps", json!({"layer": bg, "visible": false})).unwrap();
     s.execute("layer.select", json!({"layer": bg})).unwrap();
     let steps = s.active().unwrap().history.past_len();
@@ -110,6 +122,25 @@ fn gradient_map_refusal_follows_the_addressed_layer() {
     s.execute("image.adjustments.gradientMap", params).unwrap();
     assert_eq!(s.active().unwrap().history.past_len(), steps + 1, "the visible addressed layer is edited");
     assert_ne!(layer_rgba(&s, shown, 8, 8), before, "the visible addressed layer changes");
+}
+
+#[test]
+fn gradient_map_on_a_named_hidden_layer_follows_the_channels_panel_mask_target() {
+    // The Channels panel targets the hidden layer's mask: naming the layer edits the mask, as the
+    // same call without `"layer"` does, instead of refusing the hidden pixel layer.
+    let mut s = new_doc(8, "rgb");
+    let id = s.execute("layer.new.layer", json!({})).unwrap()["layer"].as_u64().unwrap();
+    paint(&mut s, [0.5, 0.5, 0.5]);
+    s.execute("layer.layerMask.revealAll", json!({})).unwrap();
+    s.execute("layer.setProps", json!({"layer": id, "visible": false})).unwrap();
+    s.active_mut().unwrap().channel_view.target = crate::channel_cmds::ChannelTarget::LayerMask;
+    assert!(s.is_enabled("image.adjustments.gradientMap"), "the targeted mask of a hidden layer enables Gradient Map");
+
+    let steps = s.active().unwrap().history.past_len();
+    let mut params = gradient_params();
+    params["layer"] = json!(id);
+    s.execute("image.adjustments.gradientMap", params).unwrap();
+    assert_eq!(s.active().unwrap().history.past_len(), steps + 1, "the named layer's mask is edited");
 }
 
 #[test]
@@ -178,7 +209,7 @@ fn gradient_map_works_on_supported_modes_depths_locks_and_smart_objects() {
     // Lock Transparent Pixels
     let mut s = new_doc(8, "rgb");
     let id = s.execute("layer.new.layer", json!({})).unwrap()["layer"].as_u64().unwrap();
-    s.execute("paint.stroke", json!({"points": [[2, 2], [14, 14]], "color": "#408040", "size": 6})).unwrap();
+    paint(&mut s, [0.25, 0.5, 0.25]);
     s.execute("layer.setProps", json!({"layer": id, "locks": {"transparency": true}})).unwrap();
     assert!(s.active().unwrap().doc.layer(photocraft_doc::LayerId(id)).unwrap().locks.transparency, "Lock Transparent Pixels must be enabled");
     let steps = s.active().unwrap().history.past_len();
