@@ -1387,3 +1387,18 @@ fn history_budget_bytes_uses_this_machine() {
         assert!(p.history_budget_bytes() as u64 <= ram / 100 * 70);
     }
 }
+
+/// The menu-key rule (#14307) reads modifiers glued to the key as glyphs, as the setter did before the rule: `⌘A` holds
+/// Cmd and `⇧F5` is an F-key, so a menu command takes both. `⇧A` still has neither.
+#[test]
+fn a_menu_command_takes_glued_modifier_glyphs() {
+    assert!(menu_key_allowed("⌘A"));
+    assert!(menu_key_allowed("⇧F5"));
+    assert!(!menu_key_allowed("⇧A"));
+    let mut s = session();
+    for key in ["⌘A", "⇧F5"] {
+        s.execute("edit.keyboardShortcuts", json!({"set": {"file.open": key}})).unwrap_or_else(|e| panic!("{key}: {e}"));
+    }
+    let e = s.execute("edit.keyboardShortcuts", json!({"set": {"file.open": "⇧A"}})).unwrap_err().to_string();
+    assert!(e.contains("is an invalid shortcut"), "{e}");
+}

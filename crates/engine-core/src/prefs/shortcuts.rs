@@ -240,6 +240,11 @@ pub const INVALID_MENU_KEY: &str = "{key} is an invalid shortcut.  Menu commands
 /// Whether `sc` (our notation) may be a menu command's key: it holds Ctrl (`Cmd`, or the Mac's own `Ctrl`) or its key
 /// is an F-key, with or without modifiers (#14307). Text that is no key at all is left to the other checks.
 pub fn menu_key_allowed(sc: &str) -> bool {
+    // The shared chord parser also reads modifiers glued to the key as glyphs (`⌘A`, `⇧F5`), which
+    // `normalize_shortcut` keeps as one key name.
+    if craft::keymap::Chord::parse(sc).is_ok_and(|c| c.mods.cmd || c.mods.ctrl || c.is_function_key()) {
+        return true;
+    }
     let Some(n) = normalize_shortcut(sc) else { return true };
     let mut key = n.as_str();
     let mut ctrl = false;
