@@ -708,6 +708,38 @@ fn preferences_persist_through_services_and_theme_follows() {
     assert_eq!(stored(&store)["interface"]["lightTheme"], "craft.classic");
 }
 
+#[test]
+fn normal_exit_flushes_tablet_preference_and_document_preset_to_disk() {
+    let folder = tempfile::tempdir().unwrap();
+    let open_app = || {
+        let options = prefs::store_options(Some(folder.path()));
+        let services = crate::Services { settings: Some(SettingsStore::open_with(options)), ..Default::default() };
+        PhotocraftApp::new(photocraft_engine::Session::new(), services)
+    };
+
+    let mut app = open_app();
+    app.run("prefs.set", json!({"path": "tools.tabletInput", "value": "winTab"})).unwrap();
+    app.run(
+        "document.presets.save",
+        json!({
+            "name": "Test Canvas",
+            "settings": {"width": 1152, "height": 864, "resolution": 96}
+        }),
+    )
+    .unwrap();
+    // Quit before another frame can write the pending preference and preset.
+    crate::tool_memory::save_on_exit(&mut app).unwrap();
+    drop(app);
+
+    assert!(folder.path().join("config.toml").is_file());
+    let mut reopened = open_app();
+    assert_eq!(reopened.run("prefs.get", json!({"path": "tools.tabletInput"})).unwrap(), "winTab");
+    let saved = reopened.run("document.presets.get", json!({"name": "Test Canvas"})).unwrap();
+    assert_eq!(saved["params"]["width"], 1152);
+    assert_eq!(saved["params"]["height"], 864);
+    assert_eq!(saved["params"]["resolution"].as_f64(), Some(96.0));
+}
+
 // --- scale and fonts -----------------------------------------------------------------------------------------------
 
 #[test]
@@ -1039,7 +1071,8 @@ fn restart_cases() -> Vec<Case> {
             name: "View Show items",
             seed: None,
             set: Box::new(|app, ctx| {
-                // The menu commands, as a user toggles them (#3762: Pixel Grid off).
+                // The menu commands, as a user toggles them (#3762: Pixel Grid off). Extras needs an open document (#19551).
+                app.run("file.new", json!({"width": 40, "height": 30})).unwrap();
                 for id in ["view.show.pixelGrid", "view.show.grid", "view.snapTo.layers", "view.extras"] {
                     crate::menus::invoke(app, ctx, id, json!({})).unwrap();
                 }
@@ -1917,6 +1950,23 @@ fn scratch_disk_browse_sets_only_its_draft_entry_and_cancel_keeps_it() {
     assert_eq!(paths, ["(system temp)", "/tmp/scratch"], "the pick lands in its own entry and a cancelled Browse keeps it");
     let asked = scripted.requests();
     assert_eq!(asked.iter().map(|r| r.kind).collect::<Vec<_>>(), [PickKind::Folder, PickKind::Folder]);
+}
+
+/// #17132: the system's temporary folder entry names the folder it resolves to, which on Linux is a disk-backed one
+/// in place of a /tmp kept in memory.
+#[test]
+fn scratch_disks_page_names_the_system_temp_folder() {
+    use egui_kittest::kittest::Queryable;
+    let store = Arc::new(MemoryFiles::new());
+    let mut h = egui_kittest::Harness::builder().with_size(vec2(1280.0, 800.0)).build_eframe(move |cc| {
+        PhotocraftApp::setup_context(&cc.egui_ctx, Default::default());
+        let mut app = PhotocraftApp::with_context(cc.egui_ctx.clone(), photocraft_engine::Session::new(), services_on(&store));
+        open_prefs(&mut app, "scratchDisks");
+        app
+    });
+    h.run_steps(4);
+    let line = format!("System temp folder: {}", photocraft_engine::system_temp_dir().display());
+    assert!(h.query_by_label(&line).is_some(), "the page shows {line:?}");
 }
 
 /// The agent settings apply at once, so none of them says "Applies at next launch." (they did before the agent link
