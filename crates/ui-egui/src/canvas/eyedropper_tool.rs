@@ -42,6 +42,16 @@ pub(crate) struct EyedropperState {
     sampler_added: bool,
     /// The colour sampler the running Shift press grabbed or placed; its drags move it (#11748).
     grabbed: Option<usize>,
+    /// What Escape does to that sampler: a grabbed one goes back where it was, an added one is
+    /// removed (#17994 review).
+    undo: Option<SamplerUndo>,
+}
+
+/// How Escape undoes a Shift drag on a colour sampler.
+#[derive(Debug, Clone, Copy)]
+enum SamplerUndo {
+    Back(usize, [f64; 2]),
+    Remove(usize),
 }
 
 /// The Eyedropper over PhotoCraft's sampling, options and colours. A pick applies only in the
@@ -224,8 +234,11 @@ impl CanvasTool for PcEyedropper<'_> {
     fn press(&mut self, pointer: &ToolPointer, cx: &mut ToolContext<'_>) -> ToolAction {
         self.state.sampler_added = false;
         self.state.grabbed = None;
+        self.state.undo = None;
         if self.shift_edits_samplers() && pointer.mods.shift {
+            let before = self.scope.with_app(|app| app.session.active().map(|d| d.color_samplers.clone()).unwrap_or_default());
             self.state.grabbed = self.shift_press(pointer, cx);
+            self.state.undo = self.state.grabbed.map(|i| before.get(i).map_or(SamplerUndo::Remove(i), |at| SamplerUndo::Back(i, *at)));
             self.state.sampler_added = true;
             return ToolAction::Claimed;
         }
@@ -256,12 +269,24 @@ impl CanvasTool for PcEyedropper<'_> {
     fn release(&mut self, pointer: &ToolPointer, cx: &mut ToolContext<'_>) {
         self.state.sampler_added = false;
         self.state.grabbed = None;
+        self.state.undo = None;
         self.inner.release(pointer, cx);
     }
 
     fn cancel(&mut self, reason: CancelReason, cx: &mut ToolContext<'_>) {
         self.state.sampler_added = false;
         self.state.grabbed = None;
+        // Escape leaves the document as it was before the press; any other cancel (a tool or
+        // document change) leaves the sampler where the drag put it.
+        if let (CancelReason::Escape, Some(undo)) = (reason, self.state.undo) {
+            self.scope.with_app(|app| {
+                let _ = match undo {
+                    SamplerUndo::Back(index, [x, y]) => app.run("view.colorSamplers.move", json!({"index": index, "x": x, "y": y})),
+                    SamplerUndo::Remove(index) => app.run("view.colorSamplers.delete", json!({"index": index})),
+                };
+            });
+        }
+        self.state.undo = None;
         self.inner.cancel(reason, cx);
     }
 

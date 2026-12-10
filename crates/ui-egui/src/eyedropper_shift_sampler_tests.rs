@@ -217,3 +217,31 @@ fn a_shift_drag_off_the_canvas_keeps_the_sampler_inside() {
     drag(&mut app, [50.3, 50.3], &[([120.2, 90.2], SHIFT), ([-30.0, 90.2], SHIFT)], [-30.0, 90.2], SHIFT);
     assert_eq!(samplers(&app), vec![[120.5, 90.5]]);
 }
+
+/// #17994 review (autocraft-bot): Escape in the middle of a Shift drag puts a grabbed sampler back
+/// where it was and removes the one the press added, as the Color Sampler tool's Escape does.
+#[test]
+fn escape_during_a_shift_drag_puts_a_grabbed_sampler_back() {
+    let mut app = app();
+    click(&mut app, 50.3, 50.3, SHIFT);
+    crate::canvas::tool_event(&mut app, ToolEvent::Down { x: 50.5, y: 50.5, pressure: 1.0 }, SHIFT);
+    crate::canvas::tool_event(&mut app, ToolEvent::Move { x: 200.2, y: 120.2, pressure: 1.0 }, SHIFT);
+    assert_eq!(samplers(&app), vec![[200.5, 120.5]], "the drag moved it");
+    crate::canvas::testing::key(&mut app, egui::Key::Escape, Modifiers::NONE);
+    assert_eq!(samplers(&app), vec![[50.5, 50.5]], "Escape puts it back");
+    crate::canvas::tool_event(&mut app, ToolEvent::Up { x: 200.2, y: 120.2 }, SHIFT);
+    assert_eq!(samplers(&app), vec![[50.5, 50.5]], "and the release moves nothing");
+}
+
+#[test]
+fn escape_during_a_shift_drag_removes_the_sampler_the_press_added() {
+    let mut app = app();
+    click(&mut app, 50.3, 50.3, SHIFT);
+    crate::canvas::tool_event(&mut app, ToolEvent::Down { x: 300.3, y: 300.3, pressure: 1.0 }, SHIFT);
+    crate::canvas::tool_event(&mut app, ToolEvent::Move { x: 320.2, y: 330.2, pressure: 1.0 }, SHIFT);
+    assert_eq!(samplers(&app).len(), 2, "the press added one that follows the pointer");
+    crate::canvas::testing::key(&mut app, egui::Key::Escape, Modifiers::NONE);
+    assert_eq!(samplers(&app), vec![[50.5, 50.5]], "Escape drops the new one and keeps the old");
+    crate::canvas::tool_event(&mut app, ToolEvent::Up { x: 320.2, y: 330.2 }, SHIFT);
+    assert_eq!(samplers(&app), vec![[50.5, 50.5]]);
+}
