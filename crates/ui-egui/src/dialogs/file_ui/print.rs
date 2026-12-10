@@ -27,9 +27,12 @@ const PRESET_PREFIX: &str = "preset:";
 /// The dialog's own row with the name Save Paper Preset saves under; it is not a `file.print` parameter.
 const PRESET_NAME: &str = "paperPresetName";
 
-/// The Position and Size buttons that save the custom paper as a preset and delete the chosen preset.
+/// The buttons that save the custom paper as a preset (under Preset Name, shown for Custom) and delete the chosen saved
+/// preset (under Paper, shown for a saved preset), and the rows that hold them.
 const SAVE_PRESET: &str = "savePaperPreset";
 const DELETE_PRESET: &str = "deletePaperPreset";
+const SAVE_ROW: &str = "savePaperPresetRow";
+const DELETE_ROW: &str = "deletePaperPresetRow";
 
 /// Number fields: a remembered whole number (`100`) is still a number field's value.
 const NUMERIC_KEYS: [&str; 4] = ["top", "left", "scale", "bleed"];
@@ -221,21 +224,6 @@ fn sync_preset_size(fields: &mut DialogFields, presets: &[PaperPreset]) {
     }
 }
 
-/// What the Paper menu and the preset buttons were last built for: the saved presets and which kind of paper is chosen.
-#[derive(Clone, PartialEq)]
-struct PaperRows {
-    presets: Vec<PaperPreset>,
-    custom: bool,
-    preset: bool,
-}
-
-impl PaperRows {
-    fn of(fields: &DialogFields, presets: &[PaperPreset]) -> Self {
-        let paper = fields.text("paper").unwrap_or_default();
-        PaperRows { presets: presets.to_vec(), custom: paper == "custom", preset: paper.starts_with(PRESET_PREFIX) }
-    }
-}
-
 /// Save Paper Preset and Delete Paper Preset, run as their engine commands. Saving names the custom size by the
 /// Preset Name row and chooses the new preset; deleting the chosen preset leaves its size chosen as Custom. A refusal
 /// shows under the preview.
@@ -277,19 +265,18 @@ fn paper_preset_action(app: &mut PhotocraftApp, action: &str) {
     dialog.set_sections(sections);
 }
 
-/// Keeps the open dialog's Paper rows in step with the saved presets (another window or an agent can change them) and
-/// with the chosen paper, which enables Save Paper Preset or Delete Paper Preset.
+/// Keeps the open dialog's Paper menu and its Delete Paper Preset row in step with the saved presets (another window
+/// or an agent can change them). The preset rows show and hide with the chosen paper by themselves.
 fn refresh_paper_rows(app: &mut PhotocraftApp, ctx: &egui::Context) {
     let presets = app.session.presets().paper_presets.clone();
     let profile = document_profile(app);
     let Some(dialog) = app.framework.dialogs.get_mut::<HostedPrint>() else { return };
     sync_preset_size(dialog.fields_mut(), &presets);
-    let rows = PaperRows::of(dialog.fields(), &presets);
-    let slot = egui::Id::new("print-paper-rows");
-    if ctx.data(|d| d.get_temp::<PaperRows>(slot)).as_ref() != Some(&rows) {
+    let slot = egui::Id::unique("print-paper-rows");
+    if ctx.data(|d| d.get_temp::<Vec<PaperPreset>>(slot)).as_ref() != Some(&presets) {
         let sections = sections(dialog.fields(), profile, &presets);
         dialog.set_sections(sections);
-        ctx.data_mut(|d| d.insert_temp(slot, rows));
+        ctx.data_mut(|d| d.insert_temp(slot, presets));
     }
 }
 
@@ -372,7 +359,6 @@ fn sections(fields: &DialogFields, document_profile: Option<Label>, presets: &[P
     if !presets.is_empty() {
         paper = paper.separated_at(built_in);
     }
-    let chosen = fields.text("paper").unwrap_or_default();
 
     // The rows are shown in the section's Units menu; stored values keep their units (paper in points, position in
     // inches). A typed zero reaches the value, and the engine refuses a paper that small.
@@ -471,10 +457,17 @@ fn sections(fields: &DialogFields, document_profile: Option<Label>, presets: &[P
                     ),
                 ),
                 paper,
+                // Only a saved preset can be deleted: the row is not shown for a built-in paper or Custom.
+                Param::read_only_text(DELETE_ROW, "", "")
+                    .action(DELETE_PRESET, tl!("Delete Paper Preset"))
+                    .visible_when_in("paper", presets.iter().map(|p| FieldValue::Text(preset_key(p)))),
                 pt("paperWidth", tl!("Paper Width")),
                 pt("paperHeight", tl!("Paper Height")),
                 Param::new(PRESET_NAME, tl!("Preset Name"), ParamKind::text(""))
                     .hint(tl!("(name to save this paper size as)"))
+                    .visible_when("paper", FieldValue::Text("custom".into())),
+                Param::read_only_text(SAVE_ROW, "", "")
+                    .action(SAVE_PRESET, tl!("Save Paper Preset"))
                     .visible_when("paper", FieldValue::Text("custom".into())),
                 Param::new("orientation", tl!("Orientation"), choice(&[("portrait", tl!("Portrait")), ("landscape", tl!("Landscape"))], "portrait")),
                 Param::new("center", tl!("Center"), ParamKind::bool(true)),
@@ -485,9 +478,7 @@ fn sections(fields: &DialogFields, document_profile: Option<Label>, presets: &[P
                 Param::new("scale", tl!("Scale (%)"), ParamKind::number(Some(0.01), Some(1500.0), 100.0, 1.0, 2))
                     .enabled_when("scaleToFit", FieldValue::Bool(false)),
             ],
-        )
-        .button(SAVE_PRESET, tl!("Save Paper Preset"), chosen == "custom")
-        .button(DELETE_PRESET, tl!("Delete Paper Preset"), chosen.starts_with(PRESET_PREFIX)),
+        ),
         PrintSection::new(
             tl!("Printing Marks"),
             vec![

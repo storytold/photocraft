@@ -271,15 +271,27 @@ fn enter_text(h: &mut Harness<'_, Box<PhotocraftApp>>, label: &str, text: &str) 
     h.run_steps(3);
 }
 
+/// The Paper menu's chosen key. The dialog's listing shows a custom or preset paper as its `[width, height]`, as
+/// `file.print` takes it, so which menu entry is chosen is read from the dialog's own fields.
+fn chosen_paper(h: &Harness<'_, Box<PhotocraftApp>>, id: DialogId) -> String {
+    h.state().framework.dialogs.get_by_id::<HostedPrint>(id).expect("the Print dialog is open").fields().text("paper").unwrap_or_default().to_string()
+}
+
 /// Save Paper Preset keeps the custom size under the typed name: the preset joins the Paper menu, prints at its size,
 /// is chosen again when the dialog reopens on that size, and Delete Paper Preset leaves the size chosen as Custom.
 #[test]
 fn custom_paper_saved_as_a_preset_is_listed_chosen_and_deleted() {
     let (app, id) = app();
     let mut h = harness(app);
+    let buttons = |h: &Harness<'_, Box<PhotocraftApp>>| (shown(h, "Save Paper Preset"), shown(h, "Delete Paper Preset"));
+    assert_eq!(buttons(&h), (false, false), "a built-in paper shows neither preset button");
     click(&mut h, "Letter");
     reveal(&mut h, "Custom");
     choose_paper(&mut h, "Custom");
+    assert_eq!(buttons(&h), (true, false), "Custom paper can be saved, and there is no preset to delete");
+    let name_box = h.get_by_role_and_label(egui::accesskit::Role::TextInput, "Preset Name").rect();
+    let save = h.get_by_role_and_label(egui::accesskit::Role::Button, "Save Paper Preset").rect();
+    assert!(name_box.bottom() <= save.top(), "Save Paper Preset is under the Preset Name box");
     click(&mut h, "Centimeters");
     click(&mut h, "Inches");
     enter_length(&mut h, "Paper Width", "7.25");
@@ -291,11 +303,13 @@ fn custom_paper_saved_as_a_preset_is_listed_chosen_and_deleted() {
     let saved = &h.state().session.presets().paper_presets;
     assert_eq!(saved.len(), 1);
     assert_eq!((saved[0].name.as_str(), saved[0].width, saved[0].height), ("Photo card", 522.0, 666.0));
-    assert_eq!(fields(&h, id)["paper"], "preset:Photo card", "the saved preset becomes the chosen paper");
+    assert_eq!(chosen_paper(&h, id), "preset:Photo card", "the saved preset becomes the chosen paper");
     assert!(!shown(&h, "Paper Width"), "a preset is not editable custom paper");
+    assert_eq!(buttons(&h), (false, true), "a saved preset can be deleted, not saved again");
 
     click(&mut h, "Photo card");
     choose_paper(&mut h, "A4");
+    assert_eq!(buttons(&h), (false, false), "a built-in paper shows neither preset button");
     click(&mut h, "A4");
     choose_paper(&mut h, "Photo card");
     let params = super::print_params(h.state().framework.dialogs.get_by_id::<HostedPrint>(id).unwrap().fields());
@@ -308,11 +322,11 @@ fn custom_paper_saved_as_a_preset_is_listed_chosen_and_deleted() {
     let id = open_print(h.state_mut());
     set_fields(h.state_mut(), id, json!({"dryRun": true}));
     h.run_steps(4);
-    assert_eq!(fields(&h, id)["paper"], "preset:Photo card", "the remembered size reopens as its preset");
+    assert_eq!(chosen_paper(&h, id), "preset:Photo card", "the remembered size reopens as its preset");
 
     click(&mut h, "Delete Paper Preset");
     assert!(h.state().session.presets().paper_presets.is_empty());
-    assert_eq!(fields(&h, id)["paper"], "custom", "the deleted preset's size stays chosen as Custom");
+    assert_eq!(chosen_paper(&h, id), "custom", "the deleted preset's size stays chosen as Custom");
     assert!(h.query_by_role_and_label(egui::accesskit::Role::SpinButton, "Paper Width").is_some());
     let params = super::print_params(h.state().framework.dialogs.get_by_id::<HostedPrint>(id).unwrap().fields());
     assert_eq!(params["paper"], json!([522.0, 666.0]));
