@@ -79,3 +79,32 @@ fn a_targeted_vector_mask_keeps_its_stationary_outline_during_a_drag() {
     assert!(path_selection_preview(&app, &state.doc).is_none());
     assert!(overlay_paths(&app, state.doc.id).iter().any(|(which, ..)| *which == PathRef::Layer(layer.0)));
 }
+
+/// #13280: an ⌥-drag of two selected components of one shape layer previews both copies beside their sources, and the
+/// release commits that outline.
+#[test]
+fn an_alt_drag_of_two_shape_components_previews_both_copies() {
+    let alt = Modifiers { alt: true, ..Modifiers::NONE };
+    let mut app = app();
+    let id = app.run("shape.create", json!({"kind": "rect", "rect": [20, 20, 40, 40], "fill": "#ff0000"})).unwrap()["layer"].as_u64().unwrap();
+    app.run("shape.create", json!({"kind": "rect", "rect": [120, 20, 40, 40], "addTo": id, "op": "combine"})).unwrap();
+    testing::click(&mut app, [40.0, 40.0], Modifiers::NONE);
+    testing::click(&mut app, [140.0, 40.0], Modifiers::SHIFT);
+    assert_eq!(crate::path_components::selected(&app).map(|(.., heads)| heads), Some(vec![0, 1]), "both components are selected");
+    let shape = |app: &PhotocraftApp| {
+        let LayerContent::Shape(sh) = &app.session.active().unwrap().doc.layer(LayerId(id)).unwrap().content else { panic!("shape") };
+        sh.path.clone()
+    };
+    let before = shape(&app);
+
+    tool_event(&mut app, ToolEvent::Down { x: 40.0, y: 40.0, pressure: 1.0 }, alt);
+    tool_event(&mut app, ToolEvent::Move { x: 40.0, y: 140.0, pressure: 1.0 }, alt);
+    let state = app.session.active().unwrap();
+    let (which, preview) = path_selection_preview(&app, &state.doc).expect("the copies have a drag outline");
+    assert_eq!(which, MovedPath::Shape(id));
+    assert_eq!(preview.subpaths.len(), 4, "both sources and both copies");
+    assert_eq!(preview.subpaths[..2], before.subpaths[..], "the sources stay");
+
+    tool_event(&mut app, ToolEvent::Up { x: 40.0, y: 140.0 }, alt);
+    assert_eq!(shape(&app), preview, "the release commits what the preview showed");
+}

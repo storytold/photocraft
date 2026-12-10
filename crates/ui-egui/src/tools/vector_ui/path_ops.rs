@@ -964,17 +964,20 @@ pub(crate) fn path_selection_preview(app: &PhotocraftApp, doc: &Document) -> Opt
     if duplicates(d.mods)
         && let Some((r, path)) = crate::path_components::duplicated_selected(app, [dx, dy])
     {
-        return Some((preview_kind(app, doc, r, &path)?, path));
+        // The copies of every selected component are what the release appends, so they all show (#13280).
+        return Some((preview_kind(app, doc, r, &path, true)?, path));
     }
     if let Some((r, path)) = crate::path_components::moved_selected(app, [dx, dy]) {
-        return Some((preview_kind(app, doc, r, &path)?, path));
+        return Some((preview_kind(app, doc, r, &path, false)?, path));
     }
     let (target, path) = target_path(app)?;
-    let moved = preview_kind(app, doc, target, &path)?;
+    let moved = preview_kind(app, doc, target, &path, false)?;
     Some((moved, path.transform(&Affine::translate(dx, dy))))
 }
 
-fn preview_kind(app: &PhotocraftApp, doc: &Document, target: PathRef, path: &Path) -> Option<MovedPath> {
+/// What the preview of `path` moves. A move of several selected components of one shape layer shows its original
+/// outline; `duplicate` (an ⌥-drag, whose preview holds the sources and their copies) shows them all.
+fn preview_kind(app: &PhotocraftApp, doc: &Document, target: PathRef, path: &Path, duplicate: bool) -> Option<MovedPath> {
     match target {
         PathRef::Work => Some(MovedPath::Work),
         PathRef::Saved(_) => Some(MovedPath::Saved),
@@ -984,7 +987,7 @@ fn preview_kind(app: &PhotocraftApp, doc: &Document, target: PathRef, path: &Pat
                 return None;
             }
             let selection = &app.ui.direct_selection;
-            if selection.target == Some(target) && path.subpaths.len() > 1 {
+            if !duplicate && selection.target == Some(target) && path.subpaths.len() > 1 {
                 let components = path.components();
                 let mut selected = components.iter().filter(|component| selection.anchors.iter().any(|[subpath, _]| component.contains(subpath)));
                 if selected.nth(1).is_some() {
