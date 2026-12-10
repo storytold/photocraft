@@ -212,17 +212,16 @@ fn new_vertical() -> (Box<PhotocraftApp>, LayerId) {
     (app, LayerId(id))
 }
 
-/// The plain Type tool is not a Type Mask: with the same 80 pt layer active its click still uses
-/// the tool options (#10824 covers the settings of a type target, not this). Guard test: passes
-/// before and after the change.
+/// The plain Type tool makes a type layer, not a mask, and since #17913 its click starts in the
+/// same 80 pt layer's settings too.
 #[test]
-fn the_plain_type_tool_still_starts_at_the_tool_options() {
+fn the_plain_type_tool_also_starts_at_the_active_layers_style() {
     let (mut app, _) = txt_active(80.0);
     app.ui.tool = Tool::Type;
     click(&mut app, 60.0, 300.0, Modifiers::NONE);
     let ed = app.ui.text_edit.clone().expect("a new type session");
     assert!(!ed.mask, "a type layer, not a mask");
-    assert_eq!(mask_style(&app), ("Tool Font".into(), "Regular".into(), 48.0), "the Type tool's own defaults");
+    assert_eq!(mask_style(&app), ("Inter".into(), "Bold".into(), 80.0), "the active layer's settings");
 }
 
 /// The zero case: a text layer with no characters still shows its font, style and size in the bar

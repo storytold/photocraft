@@ -11,6 +11,8 @@ pub enum Tool {
     SingleRowMarquee,
     /// Selects one pixel column down the whole canvas at the clicked x.
     SingleColumnMarquee,
+    /// Paints the selection with a round brush (#20339), the first tool of the lasso slot.
+    SelectionBrush,
     Lasso,
     PolygonLasso,
     MagneticLasso,
@@ -80,6 +82,10 @@ pub enum Tool {
     Slice,
     SliceSelect,
     Frame,
+    /// The toolbar's "•••" button made current by a plain click while Extra Tools is empty (#17833): a tool that does
+    /// nothing on the canvas and has no options or letter. It is not in [`Tool::ALL`], so no toolbar slot, Edit Toolbar
+    /// list or shortcut page shows it.
+    EditToolbar,
 }
 
 impl Tool {
@@ -92,6 +98,7 @@ impl Tool {
             Self::EllipseMarquee => "ellipseMarquee",
             Self::SingleRowMarquee => "singleRowMarquee",
             Self::SingleColumnMarquee => "singleColumnMarquee",
+            Self::SelectionBrush => "selectionBrush",
             Self::Lasso => "lasso",
             Self::PolygonLasso => "polygonLasso",
             Self::MagneticLasso => "magneticLasso",
@@ -156,24 +163,29 @@ impl Tool {
             Self::Slice => "slice",
             Self::SliceSelect => "sliceSelect",
             Self::Frame => "frame",
+            Self::EditToolbar => "editToolbar",
         }
     }
 
-    /// Resolve an exact tool identifier.
+    /// Resolve an exact tool identifier, the Edit Toolbar pseudo-tool's too.
     pub fn from_id(id: &str) -> Option<Self> {
+        if id == Self::EditToolbar.id() {
+            return Some(Self::EditToolbar);
+        }
         static IDS: std::sync::OnceLock<std::collections::HashMap<&'static str, Tool>> = std::sync::OnceLock::new();
         IDS.get_or_init(|| Self::ALL.into_iter().filter(|tool| Self::from_name(tool.id()) == Some(*tool)).map(|tool| (tool.id(), tool)).collect())
             .get(id)
             .copied()
     }
 
-    pub const ALL: [Tool; 70] = [
+    pub const ALL: [Tool; 71] = [
         Tool::Move,
         Tool::Artboard,
         Tool::RectMarquee,
         Tool::EllipseMarquee,
         Tool::SingleRowMarquee,
         Tool::SingleColumnMarquee,
+        Tool::SelectionBrush,
         Tool::Lasso,
         Tool::PolygonLasso,
         Tool::MagneticLasso,
@@ -260,6 +272,7 @@ impl Tool {
             Tool::Ruler => "Ruler Tool",
             Tool::Note => "Note Tool",
             Tool::Count => "Count Tool",
+            Tool::SelectionBrush => "Selection Brush Tool",
             Tool::Lasso => "Lasso Tool",
             Tool::PolygonLasso => "Polygonal Lasso Tool",
             Tool::MagneticLasso => "Magnetic Lasso Tool",
@@ -312,6 +325,7 @@ impl Tool {
             Tool::Star => "Star Tool",
             Tool::Line => "Line Tool",
             Tool::CustomShape => "Custom Shape Tool",
+            Tool::EditToolbar => "Edit Toolbar",
         }
     }
     pub fn is_type(self) -> bool {
@@ -360,7 +374,7 @@ impl Tool {
             Tool::Brush | Tool::Pencil | Tool::MixerBrush | Tool::ColorReplacement => 'B',
             Tool::Eraser | Tool::BackgroundEraser | Tool::MagicEraser => 'E',
             Tool::Eyedropper | Tool::ColorSampler | Tool::Ruler | Tool::Note | Tool::Count => 'I',
-            Tool::Lasso | Tool::PolygonLasso | Tool::MagneticLasso => 'L',
+            Tool::SelectionBrush | Tool::Lasso | Tool::PolygonLasso | Tool::MagneticLasso => 'L',
             Tool::MagicWand => 'W',
             Tool::Crop | Tool::PerspectiveCrop | Tool::Slice | Tool::SliceSelect => 'C',
             Tool::Frame => 'K',
@@ -384,6 +398,7 @@ impl Tool {
             Tool::AddAnchorPoint | Tool::DeleteAnchorPoint | Tool::ConvertPoint => ' ',
             Tool::PathSelection | Tool::DirectSelection => 'A',
             Tool::Rectangle | Tool::EllipseShape | Tool::Triangle | Tool::Polygon | Tool::Star | Tool::Line | Tool::CustomShape => 'U',
+            Tool::EditToolbar => ' ',
         }
     }
     /// Glyph drawn in the toolbar (vector icons come later).
@@ -397,7 +412,7 @@ impl Tool {
             Tool::Eraser => "⌫",
             Tool::Eyedropper => "💧",
             Tool::ColorSampler => "◎",
-            Tool::Lasso | Tool::PolygonLasso | Tool::MagneticLasso => "L",
+            Tool::SelectionBrush | Tool::Lasso | Tool::PolygonLasso | Tool::MagneticLasso => "L",
             Tool::MagicWand => "W",
             Tool::Crop => "C",
             Tool::Gradient | Tool::PaintBucket => "G",
@@ -409,14 +424,15 @@ impl Tool {
         }
     }
     /// The tool `s` names: its variant name, that name without "marquee", or its label, in any case and with spaces,
-    /// `_` and `-` ignored. The first tool of [`Tool::ALL`] a spelling names wins.
+    /// `_` and `-` ignored. The first tool of [`Tool::ALL`] a spelling names wins; the Edit Toolbar pseudo-tool resolves
+    /// too, after them, so a tool preset made while it is current reads back (#17833).
     pub fn from_name(s: &str) -> Option<Tool> {
         // Panels resolve tool names per row as they draw, and the command gate per tool command: one table instead of
         // formatting every tool's names per lookup.
         static NAMES: std::sync::OnceLock<std::collections::HashMap<String, Tool>> = std::sync::OnceLock::new();
         let names = NAMES.get_or_init(|| {
             let mut names = std::collections::HashMap::new();
-            for t in Tool::ALL {
+            for t in Tool::ALL.into_iter().chain([Tool::EditToolbar]) {
                 let a = format!("{t:?}").to_ascii_lowercase();
                 for spelling in [a.replace("marquee", ""), t.label().to_ascii_lowercase().replace(' ', ""), a] {
                     names.entry(spelling).or_insert(t);

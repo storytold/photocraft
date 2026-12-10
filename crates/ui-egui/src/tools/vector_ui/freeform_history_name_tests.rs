@@ -116,6 +116,15 @@ fn pen_and_curvature_keep_default_history_names_even_with_freeform_selected_at_c
                 assert!(!app.ui.status_error, "{}", app.ui.status);
                 continue;
             }
+            if mode == VectorMode::Path && !curvature {
+                // #12890: the Pen draws live into the Work Path, one step per click, and the commit adds none; none of
+                // those steps takes the Freeform name either.
+                let h = &app.session.active().unwrap().history;
+                assert_eq!(h.past_len(), n + 3);
+                assert_eq!(h.undo_label(), Some("New Anchor Point"));
+                assert!(!app.ui.status_error, "{}", app.ui.status);
+                continue;
+            }
             assert_step(&app, n, if mode == VectorMode::Path { "Work Path" } else { "New Shape Layer" });
         }
     }
@@ -175,6 +184,7 @@ fn history_name_is_validated_before_mutation_and_defaults_are_preserved() {
     let path = json!({"subpaths": [{"knots": [[20, 20], [80, 80]]}]});
     for cmd in ["path.set", "shape.create"] {
         let mut app = app(VectorMode::Path);
+        let params = if cmd == "path.set" { json!({"path": path}) } else { json!({"kind": "path", "path": path}) };
         for bad in [
             json!(""),
             json!("Work Path"),
@@ -188,12 +198,14 @@ fn history_name_is_validated_before_mutation_and_defaults_are_preserved() {
         ] {
             let before = app.session.active().unwrap().doc.clone();
             let n = steps(&app);
-            assert!(app.run(cmd, json!({"kind": "path", "path": path, "historyName": bad})).is_err(), "{cmd}: {bad}");
+            let mut invalid_params = params.clone();
+            invalid_params["historyName"] = bad.clone();
+            assert!(app.run(cmd, invalid_params).is_err(), "{cmd}: {bad}");
             assert_eq!(steps(&app), n);
             assert!(std::sync::Arc::ptr_eq(&before, &app.session.active().unwrap().doc));
         }
         for label in [None, Some(Value::Null), Some(json!("Freeform Pen"))] {
-            let mut p = json!({"kind": "path", "path": path});
+            let mut p = params.clone();
             if let Some(label) = &label {
                 p["historyName"] = label.clone();
             }

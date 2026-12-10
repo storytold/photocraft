@@ -144,7 +144,7 @@ fn new_adjustment_layer_docs_keep_composed_options_in_front_of_notes() {
     assert!(schema.has_key("clipToPrevious"), "{}", spec.params);
     assert!(schema.has_key("stops"), "{}", spec.params);
     let plus = spec.params.find(" + {").expect("composed object");
-    let notes = spec.params.find("(stops").expect("gradientMap notes");
+    let notes = spec.params.find("stops [[").expect("gradientMap notes");
     assert!(plus < notes, "composition must precede notes: {}", spec.params);
 }
 
