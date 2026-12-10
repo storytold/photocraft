@@ -1,4 +1,4 @@
-//! #17369: New Layer keeps every mode listed and refuses the unavailable modes in measured document types.
+//! #17369, #18166: New Layer keeps every mode listed and refuses the unavailable modes in measured document types.
 
 use craft::ui::patterns::form_dialogs::ParamKind;
 use egui::accesskit::Role;
@@ -29,6 +29,8 @@ const RGB_32: &[&str] = &[
     "Exclusion",
 ];
 const LAB_8: &[&str] = &["Darken", "Color Burn", "Lighten", "Color Dodge", "Difference", "Exclusion", "Subtract", "Divide"];
+// #18166: Grayscale at 8 and 16 bits; Lab 16-bit greys as Lab 8-bit.
+const GRAY: &[&str] = &["Darker Color", "Lighter Color", "Hue", "Saturation", "Color", "Luminosity"];
 
 fn document(mode: &str, depth: u32) -> Session {
     let mut session = Session::new();
@@ -41,11 +43,13 @@ fn the_mode_row_greys_only_the_measured_unavailable_modes() {
     for (mode, depth, unavailable) in [
         ("rgb", 32, RGB_32),
         ("lab", 8, LAB_8),
-        ("grayscale", 8, &[][..]),
-        ("lab", 16, &[][..]),
+        ("grayscale", 8, GRAY),
+        ("grayscale", 16, GRAY),
+        ("lab", 16, LAB_8),
         ("rgb", 8, &[][..]),
         ("rgb", 16, &[][..]),
         ("cmyk", 8, &[][..]),
+        ("cmyk", 16, &[][..]),
         ("bitmap", 1, &[][..]),
     ] {
         let session = document(mode, depth);
@@ -123,8 +127,8 @@ fn the_new_layer_command_refuses_greyed_modes_and_keeps_other_modes_available() 
     for (mode, depth, unavailable, allowed) in [
         ("rgb", 32, RGB_32, BlendMode::LinearDodge),
         ("lab", 8, LAB_8, BlendMode::Multiply),
-        ("lab", 16, &[][..], BlendMode::Darken),
-        ("grayscale", 8, &[][..], BlendMode::Hue),
+        ("lab", 16, LAB_8, BlendMode::Multiply),
+        ("grayscale", 8, GRAY, BlendMode::Multiply),
         ("rgb", 8, &[][..], BlendMode::Overlay),
         ("rgb", 16, &[][..], BlendMode::Overlay),
         ("cmyk", 8, &[][..], BlendMode::ColorBurn),

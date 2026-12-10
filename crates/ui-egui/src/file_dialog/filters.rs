@@ -9,22 +9,27 @@ use photocraft_color::{ColorMode, SampleType};
 /// Everything File › Open reads: PhotoCraft, Photoshop, OpenRaster, Krita and Affinity documents, flat images, and
 /// Photoshop brushes (.abr), gradients (.grd), layer styles (.asl), patterns (.pat), swatches (.aco, .act, .ase) and
 /// keyboard shortcut sets (.kys), which go to the preset libraries and Edit › Keyboard Shortcuts.
+/// The named Open filters cover this list. All Formats itself is [`ALL_FORMATS`], not this list (#5126).
+/// Compiled for the open-filter coverage tests only: the native picker uses `*`, so a non-test build
+/// would otherwise warn that this list is unused.
+#[cfg(test)]
 pub(super) const OPEN_EXTS: &[&str] = &[
     "pcraft", "pdn", "ora", "xcf", "xcfgz", "gz", "kra", "krz", "psd", "psb", "psdt", "png", "jpg", "jpeg", "tif", "tiff", "tx", "webp", "gif", "bmp", "dib",
     "tga", "ico", "qoi", "exr", "hdr", "pbm", "pgm", "ppm", "pnm", "pam", "pfm", "pcx", "dds", "xpm", "fits", "fit", "fts", "dpx", "cin", "dcm", "dicom",
     "dc3", "iff", "lbm", "ilbm", "heic", "heif", "hif", "dng", "cr2", "cr3", "nef", "nrw", "arw", "pef", "orf", "rw2", "raf", "abr", "grd", "asl", "svg",
     "svgz", "aco", "act", "ase", "kys", "af", "afdesign", "afphoto", "afpub", "apng", "jpe", "jfif", "icb", "vda", "vst", "sr2", "3fr", "fff", "pat", "jp2",
-    "j2k", "j2c", "jpf", "jpx", "jls",
+    "j2k", "j2c", "jpf", "jpx", "jls", "raw",
 ];
 const SVG_EXTS: &[&str] = &["svg", "svgz"];
 
 /// File › Open's file types after All Formats, as Photoshop lists them: one per format, so a folder
 /// of mixed files can be narrowed to one kind (#6337). The document formats, the rest by name as in
 /// [`SAVE_FILTERS`], then the app's own resources. Together they cover every extension of
-/// [`OPEN_EXTS`]. An explicit SVG filter also keeps vector artwork discoverable when a native
+/// the open-extension list. An explicit SVG filter also keeps vector artwork discoverable when a native
 /// picker defaults to another filter.
 pub(super) const OPEN_FILTERS: &[(&str, &[&str])] = &[
-    ("Photoshop", &["psd", "psb", "psdt"]),
+    ("Photoshop", &["psd", "psdt"]),
+    ("Large Document Format", &["psb"]),
     ("PhotoCraft", &["pcraft"]),
     ("Affinity", &["af", "afdesign", "afphoto", "afpub"]),
     ("Amiga IFF", &["iff", "lbm", "ilbm"]),
@@ -45,6 +50,8 @@ pub(super) const OPEN_FILTERS: &[(&str, &[&str])] = &[
     ("OpenRaster", &["ora"]),
     ("Paint.NET", &["pdn"]),
     ("PCX", &["pcx"]),
+    // Any file read as pixel bytes after Raw Options says how (#14051).
+    ("Photoshop Raw", &["raw"]),
     ("PNG", &["png", "apng"]),
     ("Portable Bitmap", &["pbm", "pgm", "ppm", "pnm", "pam", "pfm"]),
     ("QOI", &["qoi"]),
@@ -65,41 +72,7 @@ pub(super) const OPEN_FILTERS: &[(&str, &[&str])] = &[
     ("Keyboard Shortcuts", &["kys"]),
 ];
 
-/// File › Save As formats: (filter name, extensions). PSD, PSB and PhotoCraft's own format, which
-/// keep the most of a document, then the rest by name, so a long list stays easy to search. The
-/// filter matching the suggested name's extension comes first, so a .pcraft document saves as
-/// .pcraft by default and everything else keeps defaulting to PSD. The PSD type takes `.psb` too:
-/// Windows adds the selected type's extension to a name whose extension isn't one of the type's,
-/// so `art.psb` typed under the PSD type would come back as `art.psb.psd`.
-pub(super) const SAVE_FILTERS: &[(&str, &[&str])] = &[
-    ("PSD Document", &["psd", "psb"]),
-    ("PSB Large Document", &["psb"]),
-    ("PhotoCraft", &["pcraft"]),
-    ("Amiga IFF", &["iff"]),
-    ("BMP", &["bmp", "dib"]),
-    ("Cineon", &["cin"]),
-    // Game and 3D textures; DDS Options asks for the compression and mipmaps (#1327).
-    ("DDS", &["dds"]),
-    ("DPX", &["dpx"]),
-    ("FITS", &["fits", "fit"]),
-    ("GIF", &["gif"]),
-    // BMP and GIF are also in Photoshop's Save As list; ICO is PhotoCraft's own (#4357): up to
-    // 256×256, with alpha.
-    ("ICO", &["ico"]),
-    ("JPEG", &["jpg", "jpeg"]),
-    ("JPEG XL", &["jxl"]),
-    // The encoder picks P5, P6, P7 or PFM from the image, not from the name, so only the neutral
-    // .pnm is offered: a .pbm or .pgm name would hold pixmap data (CodeRabbit on #9775).
-    ("Netpbm", &["pnm"]),
-    ("OpenEXR", &["exr"]),
-    ("OpenRaster", &["ora"]),
-    ("PDF", &["pdf"]),
-    ("PNG", &["png"]),
-    ("Radiance HDR", &["hdr"]),
-    ("Targa", &["tga"]),
-    ("TIFF", &["tif", "tiff"]),
-    ("WebP", &["webp"]),
-];
+pub(super) use photocraft_engine::prefs::save_formats::SAVE_FILTERS;
 
 /// Save a Copy has measured type lists for these mode/depth combinations.
 #[derive(Clone, Copy)]
@@ -152,6 +125,10 @@ const OTHER_SAVE_FILTERS: &[(&str, &[&str])] = &[("Color Swatches", &["aco"]), (
 /// The extensions a Netpbm subtype's name carries; the save types offer only the neutral `.pnm`.
 const NETPBM_SUBTYPES: &[&str] = &["pbm", "pgm", "ppm", "pam", "pfm"];
 
+/// All Formats must not list every openable extension: the native dropdown concatenates
+/// `*.pcraft;*.pdn;…` into the combo label and hangs on Windows (#5126). `*` shows every file.
+const ALL_FORMATS: &[&str] = &["*"];
+
 /// `req` with the Open picker's types: All Formats then one type per format, or, for a command
 /// that reads one kind of file (`extensions` given), only those as "Supported Files", so it does
 /// not inherit the image formats.
@@ -159,7 +136,7 @@ pub(super) fn open_filters(req: PickRequest, extensions: &[&str]) -> PickRequest
     if !extensions.is_empty() {
         return req.filter("Supported Files", extensions);
     }
-    OPEN_FILTERS.iter().fold(req.filter("All Formats", OPEN_EXTS), |req, (name, exts)| req.filter(*name, exts))
+    OPEN_FILTERS.iter().fold(req.filter("All Formats", ALL_FORMATS), |req, (name, exts)| req.filter(*name, exts))
 }
 
 /// `suggested` with a Netpbm subtype's extension (an opened .pgm) as the neutral .pnm, the name

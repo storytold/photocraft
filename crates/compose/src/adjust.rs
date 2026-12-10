@@ -12,7 +12,9 @@ use crate::Buffer;
 
 mod channels;
 mod color;
+pub mod temperature_tint;
 mod tone;
+pub mod vibrance_modern;
 
 #[cfg(test)]
 use channels::lab_denorm;
@@ -196,10 +198,20 @@ fn apply_depth_mode(adj: &Adjustment, buf: &mut Buffer, transfer: Transfer, dept
                 range_lightness(out, dl)
             })
         }
-        Adjustment::Vibrance { vibrance, saturation } => {
+        Adjustment::Vibrance { vibrance, saturation, temperature, tint, use_legacy }
+            if vibrance_modern::applies(*vibrance, *saturation, *use_legacy, depth, mode)
+                && let Some(table) = vibrance_modern::rows(*temperature, *tint, *vibrance, *saturation) =>
+        {
+            // The current method (#18837): Temperature, Tint and the one slider in a measured table.
+            map_rgb(buf, |c| temperature_tint::sample(&table, c));
+        }
+        Adjustment::Vibrance { vibrance, saturation, temperature, tint, .. } => {
             let (v, s) = (*vibrance / 100.0, *saturation / 100.0);
             let hi = if depth == Some(SampleType::F32) { f32::INFINITY } else { 1.0 };
-            map_rgb(buf, |c| vibrance_px(c, v, s, transfer, hi))
+            // Temperature and Tint (#18836) first, on the encoded samples; at 0 (and where they
+            // weren't measured) they leave the colour alone, so such a Vibrance renders as before.
+            let tt = if temperature_tint::applies(*temperature, *tint, depth, mode) { temperature_tint::rows(*temperature, *tint) } else { None };
+            map_rgb(buf, |c| vibrance_px(tt.as_ref().map_or(c, |t| temperature_tint::sample(t, c)), v, s, transfer, hi))
         }
         Adjustment::ChannelMixer { cmyk: Some(rows), monochrome, .. } => {
             // A CMYK mixer outside a CMYK document: on the screen colour's separation.
@@ -302,7 +314,9 @@ fn apply_depth_mode(adj: &Adjustment, buf: &mut Buffer, transfer: Transfer, dept
                     continue;
                 }
                 let mut o = lut3d_sample(table, n, [p[0], p[1], p[2]], *tetrahedral);
-                if *dither {
+                // An 8-bit step of noise is coarse in deeper documents, which Photoshop 27.11
+                // leaves flat (#9115).
+                if *dither && matches!(depth, None | Some(SampleType::U8)) {
                     let d = bayer4(x0 + (i % w) as i32, y0 + (i / w) as i32) / 255.0;
                     o = o.map(|v| (v + d).clamp(0.0, 1.0));
                 }
