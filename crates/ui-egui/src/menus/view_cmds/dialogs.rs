@@ -1484,8 +1484,9 @@ pub(crate) fn data_sets_job_ended(app: &mut PhotocraftApp, e: &photocraft_engine
 pub(crate) fn keep_prompt_params_out_of_the_journal(app: &mut PhotocraftApp, from: usize, resumed: Option<usize>) {
     // The run's own step: the newest export step since the run started that still carries the question's parameters
     // as this run sent them (`missingImage: "stop"`, and `start` at the set a resumed run went on from). A background
-    // export journals its step as its job ends, so other exports' steps can stand after `from` too; theirs are left
-    // as they are (each export's end cleans its own).
+    // export journals its step as its job ends; Data Sets as Files runs one at a time across documents
+    // (`Session::job_conflict`), so no other export journals between this run's start and its end, and an older
+    // export's step before `from` is never touched.
     let own = |params: &Value| {
         params.get("missingImage") == Some(&json!("stop"))
             && match resumed {

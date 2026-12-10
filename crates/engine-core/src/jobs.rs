@@ -1718,6 +1718,13 @@ impl Session {
 
     /// Why command `id` can't run now because of a background job (None = no conflict).
     pub(crate) fn job_conflict(&self, id: &str, journal: bool) -> Option<String> {
+        // Data Sets as Files runs one at a time across documents: a form's run and its resumed run each find their
+        // journal step by its parameters once the job ends, so no other export may journal a step between.
+        if id == "file.export.dataSetsAsFiles"
+            && let Some(other) = self.jobs.running.iter().find(|r| r.command == id)
+        {
+            return Some(format!("“{}” is still running; wait for it to finish or cancel it (Esc)", other.label));
+        }
         if !journal || independent_of_document(id) {
             return None;
         }

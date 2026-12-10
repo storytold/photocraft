@@ -6,7 +6,11 @@ use serde_json::json;
 
 /// A 40 × 30 document with a `Badge` layer whose visibility two data sets, `one` and `two`, set.
 fn session() -> photocraft_engine::Session {
-    let mut s = photocraft_engine::Session::new();
+    session_with(photocraft_engine::Session::new())
+}
+
+/// `s` with a new document (now the active one) that has a Badge layer, its visibility variable and two data sets.
+fn session_with(mut s: photocraft_engine::Session) -> photocraft_engine::Session {
     s.execute("file.new", json!({"width": 40, "height": 30})).unwrap();
     let badge = s.execute("layer.new.layer", json!({"name": "Badge"})).unwrap()["layer"].as_u64().unwrap();
     s.execute("image.variables.define", json!({"defs": [{"name": "showBadge", "layer": badge, "type": "visibility"}]})).unwrap();
@@ -55,6 +59,34 @@ fn a_cancelled_export_stays_running_until_its_worker_stops() {
     assert!(matches!(s.wait_job(job), Err(photocraft_engine::EngineError::Cancelled)), "it ends cancelled");
     let written = std::fs::read_dir(dir.path()).unwrap().count();
     assert!(written < 400, "it stopped early: {written} files");
+}
+
+/// #22217 review: Data Sets as Files runs one at a time across documents, so a run's end finds its own journal step: a
+/// second export on another document waits for the first.
+#[test]
+fn a_second_export_on_another_document_waits_for_the_first() {
+    let dir = tempfile::tempdir().unwrap();
+    let path = dir.path().to_string_lossy().into_owned();
+    let mut s = session();
+    let sets: Vec<serde_json::Value> =
+        (0..400).map(|i| json!({"name": format!("set{i}"), "values": [{"variable": "showBadge", "kind": "visibility", "value": i % 2 == 0}]})).collect();
+    s.execute("image.variables.dataSets", json!({"dataSets": sets})).unwrap();
+    let photocraft_engine::jobs::Started::Job(job) = s.start("file.export.dataSetsAsFiles", json!({"dir": path, "format": "png"})).unwrap() else {
+        panic!("the export runs on a worker");
+    };
+    // A second document with data sets of its own, now the active one.
+    let mut s = session_with(s);
+    let second = tempfile::tempdir().unwrap();
+    let err = s.start("file.export.dataSetsAsFiles", json!({"dir": second.path().to_string_lossy(), "format": "png"}));
+    assert!(err.is_err(), "the second export waits for the first");
+    assert!(s.cancel_job(job));
+    assert!(s.wait_job(job).is_err(), "the first ends cancelled");
+    let photocraft_engine::jobs::Started::Job(next) =
+        s.start("file.export.dataSetsAsFiles", json!({"dir": second.path().to_string_lossy(), "format": "png"})).unwrap()
+    else {
+        panic!("the export runs on a worker");
+    };
+    assert_eq!(s.wait_job(next).unwrap()["count"], 2, "then it runs");
 }
 
 #[test]
