@@ -3,7 +3,7 @@
 use std::sync::Arc;
 
 use egui::accesskit::Role;
-use egui::{Modifiers, vec2};
+use egui::{Modifiers, Rect, Shape, vec2};
 use egui_kittest::Harness;
 use egui_kittest::kittest::{NodeT, Queryable};
 use serde_json::{Value, json};
@@ -183,6 +183,23 @@ fn first_line_in_view(h: &H, label: &str) -> Option<usize> {
     input.children().position(|run| run.bounding_box().is_some_and(|line| line.y1 > top + 0.5))
 }
 
+/// The bounds of the History galley if some of it is painted inside the scroll viewport.
+fn painted_history_bounds(h: &H, history: &str) -> Rect {
+    fn find(shape: &Shape, clip: Rect, history: &str) -> Option<Rect> {
+        match shape {
+            Shape::Text(text) if text.galley.text() == history => {
+                let bounds = text.visual_bounding_rect();
+                bounds.intersect(clip).is_positive().then_some(bounds)
+            }
+            Shape::Vec(shapes) => shapes.iter().find_map(|shape| find(shape, clip, history)),
+            Shape::PaintChunk(shapes) => shapes.iter().find_map(|part| find(&part.shape, clip.intersect(part.clip_rect), history)),
+            _ => None,
+        }
+    }
+
+    h.output().shapes.iter().find_map(|part| find(&part.shape, part.clip_rect, history)).expect("the History viewport paints part of the selectable value")
+}
+
 #[test]
 fn file_info_history_shows_selectable_text_and_keeps_it_through_ok() {
     let mut h = harness(vec2(1200.0, 900.0), false);
@@ -215,6 +232,7 @@ fn file_info_history_shows_selectable_text_and_keeps_it_through_ok() {
             let text = h.get_by(|node| camera_value_node(node, "History")).rect();
             let footer = h.get_by_role_and_label(Role::Button, "OK").rect();
             let top_line = first_line_in_view(&h, "History").expect("the History text has lines");
+            let painted_before = painted_history_bounds(&h, &history);
             h.hover_at(text.left_top() + vec2(10.0, 10.0));
             for _ in 0..4 {
                 h.event(egui::Event::MouseWheel {
@@ -228,6 +246,8 @@ fn file_info_history_shows_selectable_text_and_keeps_it_through_ok() {
             }
             let scrolled_to = first_line_in_view(&h, "History").expect("the History text has lines");
             assert!(scrolled_to > top_line, "the History field really scrolled: line {top_line} -> {scrolled_to}");
+            let painted_after = painted_history_bounds(&h, &history);
+            assert!(painted_after.top() < painted_before.top(), "the wheel moves the painted History: {painted_before:?} to {painted_after:?}");
             assert_eq!(h.get_by_role_and_label(Role::Button, "OK").rect(), footer);
         }
         let rejected = call(&mut h, "ui.dialog.set", json!({"dialog": "top", "field": "history", "value": "replacement"}));
