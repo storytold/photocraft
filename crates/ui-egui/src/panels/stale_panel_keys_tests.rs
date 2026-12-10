@@ -54,6 +54,7 @@ fn panel_toggles_and_the_preset_picker_move_the_options_bar_version() {
 fn a_font_scan_result_moves_the_layers_version() {
     let h = harness();
     let before = region_versions::panel(h.state(), "layers");
+    let _catalog = crate::served_fonts::changing_catalog();
     photocraft_text::served::add_families(["Stale Panel Keys Test Family".to_owned()]);
     assert_ne!(region_versions::panel(h.state(), "layers"), before);
 }

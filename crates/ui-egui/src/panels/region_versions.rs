@@ -183,7 +183,8 @@ pub(crate) fn title_bar(app: &PhotocraftApp) -> u64 {
 /// other panel shows only what [`version`] holds.
 pub(crate) fn panel(app: &PhotocraftApp, id: &str) -> u64 {
     match id {
-        // The thumbnail composites the same display document as the canvas, so every canvas preview shows in it.
+        // The thumbnail composites the same display document as the canvas, so it follows the previews of `previews`: the
+        // dialogs' and panels' (a canvas drag's preview is not in them).
         "navigator" => version(app, (view(app), previews(app))),
         "layers" => {
             let filter_pick = app.session.active().and_then(|st| app.smart_filter_picks.get(&st.doc.id).copied());
