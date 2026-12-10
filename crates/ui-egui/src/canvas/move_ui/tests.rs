@@ -809,7 +809,7 @@ fn a_costly_drag_shows_a_snapshot_and_its_drop_redraws_where_the_layers_land() {
     assert_eq!(r, Some(landed.inflate(reach)));
 }
 
-fn overshooting_move() -> (PhotocraftApp, u64) {
+fn overshooting_move() -> (Box<PhotocraftApp>, u64) {
     let mut app = PhotocraftApp::new(photocraft_engine::Session::new(), crate::Services::default());
     app.session.execute("file.new", json!({"width": 128, "height": 128})).unwrap();
     app.sync_views();
