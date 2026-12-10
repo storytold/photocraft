@@ -138,3 +138,32 @@ fn other_save_dialogs_keep_every_type() {
     menus::invoke(&mut app, &ctx, "file.save", json!({})).unwrap();
     assert_eq!(types(&files).len(), SAVE_FILTERS.len());
 }
+
+/// [`app`] with the measured layered document: 64x48 RGB 8-bit, a Background and one pixel layer.
+fn layered_app() -> (Box<PhotocraftApp>, Arc<ScriptedFiles>) {
+    let files = Arc::new(ScriptedFiles::held());
+    let services = Services { files: Some(files.clone()), ..Default::default() };
+    let mut app = PhotocraftApp::new(photocraft_engine::Session::new(), services);
+    app.run("file.new", json!({"width": 64, "height": 48, "name": "Sample", "mode": "rgb", "depth": 8})).unwrap();
+    app.run("layer.new.layer", json!({})).unwrap();
+    assert_eq!(app.session.active().unwrap().doc.layers.len(), 2);
+    (app, files)
+}
+
+#[test]
+fn layered_documents_follow_the_custom_list_and_save_as_hides_the_types_that_drop_layers() {
+    // Measured on #18241 (2026-12-10): the list JPEG, PSD, TIFF, PSB. Save As lists PSD, TIFF, PSB
+    // (JPEG can't keep the layers); Save a Copy keeps JPEG. Both preselect PSD, which comes first
+    // here because the picker preselects its first type.
+    let (mut app, files) = layered_app();
+    customize(&mut app, &["jpg", "psd", "tif", "psb"]);
+    assert_eq!(ask(&mut app, &files, "file.saveAs"), (vec!["psd".into(), "tif".into(), "psb".into()], "Sample.psd".into()));
+    assert_eq!(ask(&mut app, &files, "file.saveACopy"), (vec!["psd".into(), "jpg".into(), "tif".into(), "psb".into()], "Sample.psd".into()));
+}
+
+#[test]
+fn a_layered_document_keeps_every_save_as_type_with_the_default_list() {
+    let (mut app, files) = layered_app();
+    let default: Vec<&str> = SAVE_FILTERS.iter().map(|(_, exts)| exts[0]).collect();
+    assert_eq!(ask(&mut app, &files, "file.saveAs").0, default);
+}
