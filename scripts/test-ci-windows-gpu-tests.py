@@ -152,5 +152,62 @@ class TestLinuxSkip(unittest.TestCase):
         self.assertEqual(self.skipped('docs/a.md'), ['photocraft', 'photocraft-compose', 'photocraft-raster', 'photocraft-ui-egui'])
 
 
+class RuntimeReads(unittest.TestCase):
+    """Packages that read another package's files at run time or through include_str!."""
+
+    PACKAGES = PACKAGES + [
+        pkg('photocraft-automation', 'crates/automation', ['photocraft-raster']),
+        pkg('photocraft-engine', 'crates/engine', ['photocraft-compose']),
+        pkg('photocraft-cli', 'apps/photocraft-cli', ['photocraft-engine']),
+    ]
+
+    def tree(self, sources, extra=()):
+        d = tempfile.mkdtemp()
+        for path, text in {**sources, **{p: '' for p in extra}}.items():
+            (Path(d) / path).parent.mkdir(parents=True, exist_ok=True)
+            (Path(d) / path).write_text(text)
+        packages = [dict(p, manifest_path=p['manifest_path'].replace(ROOT, d)) for p in self.PACKAGES]
+        return packages, d, select.member_reads(packages, d, sorted([*sources, *extra]))
+
+    def test_a_read_of_another_packages_source_selects_the_reader_and_its_dependents(self):
+        packages, root, reads = self.tree({
+            'crates/automation/tests/it/mcp.rs': 'fs::read_to_string(Path::new(env!("CARGO_MANIFEST_DIR")).join("../ui-egui/src/control/params.rs"))',
+        }, ['crates/ui-egui/src/control/params.rs'])
+        skip = select.linux_to_skip(['crates/ui-egui/src/control/params.rs'], packages, root, reads)
+        self.assertNotIn('photocraft-automation', skip)
+        self.assertIn('photocraft-engine', skip)
+        # Without the read the dependency graph alone leaves automation out.
+        self.assertIn('photocraft-automation', select.linux_to_skip(['crates/ui-egui/src/control/params.rs'], packages, root))
+
+    def test_documentation_a_package_includes_runs_its_tests(self):
+        packages, root, reads = self.tree({'crates/engine/src/lib.rs': 'const D: &str = include_str!("../../../docs/mcp.md");'}, ['docs/mcp.md'])
+        skip = select.linux_to_skip(['docs/mcp.md'], packages, root, reads)
+        self.assertNotIn('photocraft-engine', skip)
+        self.assertNotIn('photocraft-cli', skip)
+        self.assertIn('photocraft-automation', skip)
+
+    def test_a_tree_walk_runs_only_the_walkers_own_tests(self):
+        packages, root, reads = self.tree({
+            'crates/engine/tests/it/prefs_usage.rs': 'let root = Path::new(env!("CARGO_MANIFEST_DIR")).join("../..");',
+        }, ['crates/automation/src/lib.rs'])
+        skip = select.linux_to_skip(['crates/automation/src/lib.rs'], packages, root, reads)
+        self.assertNotIn('photocraft-engine', skip)
+        self.assertIn('photocraft-cli', skip)
+        # Documentation is not what a tree walk of sources reads.
+        self.assertIn('photocraft-engine', select.linux_to_skip(['docs/development.md'], packages, root, reads))
+
+    def test_dot_dot_data_is_not_a_read(self):
+        packages, root, reads = self.tree({
+            'crates/engine/src/video.rs': 'for hostile in ["..", "../..", "a/.."] { assert_eq!(safe_stem(hostile), "x"); }\nsafe_stem("../../outside/clip.png");',
+        })
+        self.assertEqual(reads['photocraft-engine'], set())
+
+    def test_a_declared_read_selects_the_reader(self):
+        packages = [dict(p) for p in self.PACKAGES]
+        packages[-2] = dict(packages[-2], metadata={'craft': {'reads': ['crates/raster/tables/']}})
+        reads = select.member_reads(packages, ROOT, [])
+        self.assertNotIn('photocraft-engine', select.linux_to_skip(['crates/raster/tables/a.bin'], packages, ROOT, reads))
+
+
 if __name__ == '__main__':
     unittest.main()
