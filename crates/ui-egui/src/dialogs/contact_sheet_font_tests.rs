@@ -200,3 +200,18 @@ fn text_corrected_before_leaving_the_field_raises_no_alert() {
     assert!(messages(&h).is_empty(), "{:?}", messages(&h));
     assert_eq!(field(&h, id, "fontSize"), json!(30.0));
 }
+
+#[test]
+fn save_and_load_keep_the_chosen_style() {
+    let (family, other) = family_with_faces();
+    let (mut h, id) = opened();
+    set(&mut h, id, "font", json!(family));
+    set(&mut h, id, "fontStyle", json!(other));
+    let xml = super::settings_text(h.state(), id).expect("the dialog is open");
+    set(&mut h, id, "fontStyle", json!(super::first_style(&family)));
+    let ctx = h.ctx.clone();
+    super::load(h.state_mut(), &ctx, id, "Contact Sheet II.xml", xml.as_bytes());
+    h.run_steps(3);
+    assert_eq!(field(&h, id, "font"), json!(family), "{xml}");
+    assert_eq!(field(&h, id, "fontStyle"), json!(other), "{xml}");
+}
