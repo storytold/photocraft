@@ -354,9 +354,13 @@ jobs:
   # cache entry without saving one: the dependencies are the same, and the 10 GB cache budget is
   # tight (#2688). Its sources keep their checkout mtimes, so the workspace crates it builds are
   # rebuilt.
+  # Runs photocraft-io's tests without heif. A pull request runs it only when its changes reach
+  # photocraft-io: when select platforms put photocraft-io in linux_skip, the job is skipped, just as
+  # the Linux gate skips photocraft-io's tests. If select platforms did not succeed, it runs.
+  # Pushes to main and full-ci have an empty linux_skip, so they always run it.
   test-without-heif:
-    needs: turn
-    if: ${{ !cancelled() && needs.turn.result != 'cancelled' && needs.turn.outputs.run != 'false' && github.event_name != 'schedule' && (github.event.action != 'labeled' || github.event.label.name == 'full-ci') }}
+    needs: [turn, platforms]
+    if: ${{ !cancelled() && needs.turn.result != 'cancelled' && needs.turn.outputs.run != 'false' && github.event_name != 'schedule' && (github.event.action != 'labeled' || github.event.label.name == 'full-ci') && !(needs.platforms.result == 'success' && contains(format(' {0} ', needs.platforms.outputs.linux_skip), ' photocraft-io ')) }}
     timeout-minutes: 60
     name: test (without heif)
     # The gate's runner: its cache entry is keyed on the OS.
