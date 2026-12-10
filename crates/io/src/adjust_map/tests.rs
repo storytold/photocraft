@@ -212,8 +212,8 @@ fn roundtrips() {
     rt(Adjustment::GradientMap { stops: vec![(0.0, [0.0, 0.0, 0.0]), (1.0, [1.0, 1.0, 1.0])], reverse: false, dither: true, source: None });
     rt(Adjustment::SelectiveColor { relative: true, adjustments: std::array::from_fn(|r| [r as f32 * 10.0 - 40.0, 5.0, -100.0, 100.0]) });
     rt(Adjustment::SelectiveColor { relative: false, adjustments: [[0.0; 4]; 9] });
-    rt(Adjustment::Vibrance { vibrance: 35.0, saturation: -12.0 });
-    rt(Adjustment::Vibrance { vibrance: 0.0, saturation: 0.0 });
+    rt(Adjustment::Vibrance { vibrance: 35.0, saturation: -12.0, temperature: 60.0, tint: -40.0, use_legacy: true });
+    rt(Adjustment::Vibrance { vibrance: 0.0, saturation: 0.0, temperature: 0.0, tint: 0.0, use_legacy: true });
     rt(Adjustment::ColorBalance { shadows: [20.0, -10.0, 5.0], midtones: [-15.0, 10.0, 30.0], highlights: [0.0, 5.0, -100.0], preserve_luminosity: true });
     rt(Adjustment::ColorBalance { shadows: [0.0; 3], midtones: [100.0, 0.0, 0.0], highlights: [0.0; 3], preserve_luminosity: false });
     rt(Adjustment::BlackWhite { weights: [40.0, 60.0, 40.0, 60.0, 20.0, 80.0], tint: None });
@@ -221,11 +221,11 @@ fn roundtrips() {
     let q = |v: u16| f32::from(v) / 65535.0;
     rt(Adjustment::PhotoFilter { color: [q(60000), q(30000), q(0)], density: 0.25, preserve_luminosity: true });
     rt(Adjustment::PhotoFilter { color: [q(0), q(40000), q(65535)], density: 1.0, preserve_luminosity: false });
-    rt(Adjustment::ChannelMixer { matrix: [[0.5, 0.3, 0.2, 0.0], [0.1, 0.8, 0.1, 0.05], [0.0, 0.2, 0.9, -0.05]], monochrome: false });
-    rt(Adjustment::ChannelMixer { matrix: [[0.4, 0.4, 0.2, 0.1], [0.0, 1.0, 0.0, 0.0], [-2.0, 0.0, 2.0, 0.0]], monochrome: true });
+    rt(Adjustment::ChannelMixer { matrix: [[0.5, 0.3, 0.2, 0.0], [0.1, 0.8, 0.1, 0.05], [0.0, 0.2, 0.9, -0.05]], monochrome: false, cmyk: None });
+    rt(Adjustment::ChannelMixer { matrix: [[0.4, 0.4, 0.2, 0.1], [0.0, 1.0, 0.0, 0.0], [-2.0, 0.0, 2.0, 0.0]], monochrome: true, cmyk: None });
     let id = craft_cms::lutfile::LutFile::identity(5).unwrap();
     let cube = craft_cms::lutfile::write_cube(&id).into_bytes();
-    let source = Some(LutSource { format: LutFormat::Cube, bytes: std::sync::Arc::new(cube) });
+    let source = Some(LutSource { format: LutFormat::Cube, bytes: std::sync::Arc::new(cube), data_order_bgr: false, table_order_rgb: false });
     rt(Adjustment::ColorLookup { name: "Look.cube".into(), lut: Some(std::sync::Arc::new(id.data)), size: 5, tetrahedral: false, dither: true, source });
 }
 
@@ -344,7 +344,12 @@ fn color_lookup_table_without_matching_file_is_saved_as_cube_named_to_match() {
         size: 2,
         tetrahedral: false,
         dither: false,
-        source: Some(LutSource { format: LutFormat::ThreeDl, bytes: std::sync::Arc::new(b"\xFF not a lut".to_vec()) }),
+        source: Some(LutSource {
+            format: LutFormat::ThreeDl,
+            bytes: std::sync::Arc::new(b"\xFF not a lut".to_vec()),
+            data_order_bgr: false,
+            table_order_rgb: false,
+        }),
     };
     assert_eq!(desc_text(&written_clrl(&junk), "LUT3DFileName").as_deref(), Some("Junk.cube"));
     assert_eq!(cube_file_name("a.b.3dl"), "a.b.cube");
@@ -452,17 +457,35 @@ fn malformed_adjustments_are_unsupported() {
 }
 
 fn malformed_channel_mixers_are_unsupported() {
+    // A CMYK mixer (black source used) maps to ink outputs in CMYK documents and stays raw
+    // in modes without inks; our own RGB layout maps there.
     let mut cmyk = i16s(&[1, 0]);
     for r in 0..4 {
         cmyk.extend(i16s(&std::array::from_fn::<i16, 5, _>(|k| if k == r { 100 } else { 0 })));
     }
-    for channels in [Channels::Cmyk, Channels::Other] {
-        assert!(matches!(parse(b"mixr", &cmyk, None, channels), Adjustment::Unsupported { .. }));
-    }
-    let ours = write(&Adjustment::ChannelMixer { matrix: [[1.0, 0.0, 0.0, 0.0], [0.0, 1.0, 0.0, 0.0], [0.0, 0.0, 1.0, 0.0]], monochrome: false });
-    for channels in [Channels::Cmyk, Channels::Other] {
-        assert!(matches!(parse(b"mixr", &ours[0].1, None, channels), Adjustment::ChannelMixer { .. }));
-    }
+    assert!(
+        matches!(parse(b"mixr", &cmyk, None, Channels::Cmyk), Adjustment::ChannelMixer { cmyk: Some(rows), .. } if rows == photocraft_doc::adjust::CMYK_MIXER_IDENTITY)
+    );
+    assert!(matches!(parse(b"mixr", &cmyk, None, Channels::Other), Adjustment::Unsupported { .. }));
+    // Truncated CMYK blocks stay raw (a monochrome one may carry its first record alone).
+    assert!(matches!(parse(b"mixr", &cmyk[..4 + 3 * 10], None, Channels::Cmyk), Adjustment::Unsupported { .. }));
+    assert!(matches!(parse(b"mixr", &[0, 1, 0, 1, 0, 100], None, Channels::Cmyk), Adjustment::Unsupported { .. }));
+    let mut mono = i16s(&[1, 1]);
+    mono.extend(i16s(&[30, 30, 30, 100, 0]));
+    assert!(
+        matches!(parse(b"mixr", &mono, None, Channels::Cmyk), Adjustment::ChannelMixer { cmyk: Some(rows), monochrome: true, .. } if rows[0] == [0.3, 0.3, 0.3, 1.0, 0.0])
+    );
+    let ours = write(&Adjustment::ChannelMixer { matrix: [[1.0, 0.0, 0.0, 0.0], [0.0, 1.0, 0.0, 0.0], [0.0, 0.0, 1.0, 0.0]], monochrome: false, cmyk: None });
+    assert!(matches!(parse(b"mixr", &ours[0].1, None, Channels::Other), Adjustment::ChannelMixer { .. }));
+    // Our RGB layout in a CMYK document (written before CMYK mixers were read: its fourth record
+    // repeats the red row) keeps its RGB reading: read as ink rows, the black ink became the cyan mix.
+    let legacy = [[0.8, 0.2, 0.0, 0.05], [0.1, 0.9, 0.0, 0.0], [0.0, 0.3, 0.7, 0.0]];
+    let block = write(&Adjustment::ChannelMixer { matrix: legacy, monochrome: false, cmyk: None });
+    assert!(
+        matches!(parse(b"mixr", &block[0].1, None, Channels::Cmyk), Adjustment::ChannelMixer { cmyk: None, matrix, .. } if matrix == legacy),
+        "{:?}",
+        parse(b"mixr", &block[0].1, None, Channels::Cmyk)
+    );
     assert!(matches!(parse(b"mixr", &[0, 1, 0, 0, 0, 100], None, Channels::Rgb), Adjustment::Unsupported { .. }));
 }
 
@@ -608,7 +631,7 @@ fn channel_mixer_golden_blocks() {
     let mut d = i16s(&[1, 0]);
     d.extend(i16s(&[100, 0, 0, 0, 20, 50, 50, 0, 0, 0, 0, -50, 150, 0, -10]));
     let a = parse(b"mixr", &d, None, Channels::Rgb);
-    assert_eq!(a, Adjustment::ChannelMixer { matrix: [[1.0, 0.0, 0.0, 0.2], [0.5, 0.5, 0.0, 0.0], [0.0, -0.5, 1.5, -0.1]], monochrome: false });
+    assert_eq!(a, Adjustment::ChannelMixer { matrix: [[1.0, 0.0, 0.0, 0.2], [0.5, 0.5, 0.0, 0.0], [0.0, -0.5, 1.5, -0.1]], monochrome: false, cmyk: None });
     // Written with the trailing gray record (a copy of the first row).
     let w = write(&a);
     assert_eq!(w[0].1[..d.len()], d[..]);
@@ -616,22 +639,128 @@ fn channel_mixer_golden_blocks() {
     // Monochrome with only the gray record: 30/59/11.
     let mut m = i16s(&[1, 1]);
     m.extend(i16s(&[30, 59, 11, 0, 0]));
-    let Adjustment::ChannelMixer { matrix, monochrome: true } = parse(b"mixr", &m, None, Channels::Rgb) else { panic!() };
+    let Adjustment::ChannelMixer { matrix, monochrome: true, .. } = parse(b"mixr", &m, None, Channels::Rgb) else { panic!() };
     assert_eq!(matrix[0], [0.3, 0.59, 0.11, 0.0]);
+}
+
+/// CMYK `mixr` blocks hold four ink records (cyan, magenta, yellow, black), each C, M, Y, K and
+/// constant, and are written back in Photoshop's own 44-byte layout (photoshop corpus cmyk8 and
+/// cmyk16 channel-mixer.psd), monochrome or not.
+#[test]
+fn cmyk_channel_mixer_blocks_round_trip_with_four_ink_outputs() {
+    // Cyan = 100 % C + 20 % K - 10 % const; magenta = 50 % M + 50 % Y; yellow = 100 % Y;
+    // black = 30 % C + 30 % M + 30 % Y + 100 % K.
+    let rows = [[1.0, 0.0, 0.0, 0.2, -0.1], [0.0, 0.5, 0.5, 0.0, 0.0], [0.0, 0.0, 1.0, 0.0, 0.0], [0.3, 0.3, 0.3, 1.0, 0.0]];
+    let mut d = i16s(&[1, 0]);
+    d.extend(i16s(&[100, 0, 0, 20, -10, 0, 50, 50, 0, 0, 0, 0, 100, 0, 0, 30, 30, 30, 100, 0]));
+    let a = parse(b"mixr", &d, None, Channels::Cmyk);
+    let Adjustment::ChannelMixer { cmyk: Some(got), monochrome: false, .. } = &a else { panic!("{a:?}") };
+    assert_eq!(*got, rows);
+    // Written as the same four ink records, and read back.
+    let w = write(&a);
+    assert_eq!(w[0].0, *b"mixr");
+    assert_eq!(w[0].1, d);
+    assert_eq!(parse(b"mixr", &w[0].1, None, Channels::Cmyk), a);
+    // Photoshop's block (photoshop corpus cmyk8 channel-mixer.psd, set to cyan 80/30/-10,
+    // magenta 10/90/0 +5, yellow 0/20/70 and no black record): read as four ink rows, the black
+    // one empty (the file's merged image has no black ink), and written back byte for byte.
+    let mut ps = i16s(&[1, 0]);
+    ps.extend(i16s(&[80, 30, -10, 0, 0, 10, 90, 0, 0, 5, 0, 20, 70, 0, 0, 0, 0, 0, 0, 0]));
+    assert_eq!(ps.len(), 44);
+    let a = parse(b"mixr", &ps, None, Channels::Cmyk);
+    let Adjustment::ChannelMixer { cmyk: Some(got), monochrome: false, .. } = &a else { panic!("{a:?}") };
+    assert_eq!(*got, [[0.8, 0.3, -0.1, 0.0, 0.0], [0.1, 0.9, 0.0, 0.0, 0.05], [0.0, 0.2, 0.7, 0.0, 0.0], [0.0; 5]]);
+    assert_eq!(write(&a)[0].1, ps);
+    for mono in [false, true] {
+        let m = Adjustment::ChannelMixer {
+            matrix: [[1.0, 0.0, 0.0, 0.0], [0.0, 1.0, 0.0, 0.0], [0.0, 0.0, 1.0, 0.0]],
+            monochrome: mono,
+            cmyk: Some([[0.3, 0.3, 0.3, 1.0, 0.05], [0.0, 1.0, 0.0, 0.0, 0.0], [0.0, 0.0, 1.0, 0.0, 0.0], [-2.0, 0.0, 0.0, 2.0, 0.0]]),
+        };
+        let b = write(&m);
+        assert_eq!(parse(&b[0].0, &b[0].1, None, Channels::Cmyk), m, "monochrome {mono}");
+    }
+}
+
+/// A mixer whose outputs don't match the document's mode is reshaped to the mode's own before it
+/// is written, so the reopened `mixr` block reads back as what was saved (no black output
+/// borrowed from the gray record, no CMYK block kept raw in an RGB file).
+#[test]
+fn channel_mixers_are_reshaped_to_the_document_mode() {
+    let rgb = Adjustment::ChannelMixer { matrix: [[0.0, 1.0, 0.0, 0.1], [1.0, 0.0, 0.0, 0.0], [0.0, 0.0, 1.0, -0.2]], monochrome: false, cmyk: None };
+    let Some(ink) = mixer_for(&rgb, Channels::Cmyk) else { panic!("an RGB mixer in CMYK is reshaped") };
+    let Adjustment::ChannelMixer { cmyk: Some(rows), .. } = &ink else { panic!("{ink:?}") };
+    // Ink = 1 - light, so each constant becomes 1 - sources - constant.
+    assert_eq!(*rows, [[0.0, 1.0, 0.0, 0.0, -0.1], [1.0, 0.0, 0.0, 0.0, 0.0], [0.0, 0.0, 1.0, 0.0, 0.2], [0.0, 0.0, 0.0, 1.0, 0.0]]);
+    let b = write(&ink);
+    assert_eq!(parse(&b[0].0, &b[0].1, None, Channels::Cmyk), ink);
+    let cmyk = Adjustment::ChannelMixer {
+        matrix: [[1.0, 0.0, 0.0, 0.0], [0.0, 1.0, 0.0, 0.0], [0.0, 0.0, 1.0, 0.0]],
+        monochrome: true,
+        cmyk: Some([[0.3, 0.3, 0.2, 1.0, 0.05], [0.0, 1.0, 0.0, 0.0, 0.0], [0.0, 0.0, 1.0, 0.0, 0.0], [0.0, 0.0, 0.0, 1.0, 0.0]]),
+    };
+    let Some(screen) = mixer_for(&cmyk, Channels::Rgb) else { panic!("a CMYK mixer in RGB is reshaped") };
+    assert_eq!(screen, Adjustment::ChannelMixer { matrix: [[0.3, 0.3, 0.2, 0.15], [0.0, 1.0, 0.0, 0.0], [0.0, 0.0, 1.0, 0.0]], monochrome: true, cmyk: None });
+    let b = write(&screen);
+    assert_eq!(parse(&b[0].0, &b[0].1, None, Channels::Rgb), screen);
+    // Matching shapes and other adjustments are left alone.
+    assert_eq!(mixer_for(&rgb, Channels::Rgb), None);
+    assert_eq!(mixer_for(&cmyk, Channels::Cmyk), None);
+    assert_eq!(mixer_for(&Adjustment::Invert, Channels::Cmyk), None);
 }
 
 fn vdesc(d: Descriptor) -> Vec<u8> {
     VersionedDescriptor::new(d).to_bytes()
 }
 
+/// #18837: `useLegacy` false (what a layer on the current method stores) reads as Use Legacy off and
+/// is written back; Use Legacy on writes no key, the layout of older files, and reads back on.
+#[test]
+fn vibrance_use_legacy_key() {
+    let current =
+        vdesc(Descriptor::new("null").with("vibrance", Value::Integer(40)).with("Strt", Value::Integer(-20)).with("useLegacy", Value::Boolean(false)));
+    let adj = Adjustment::Vibrance { vibrance: 40.0, saturation: -20.0, temperature: 0.0, tint: 0.0, use_legacy: false };
+    assert_eq!(parse(b"vibA", &current, None, Channels::Rgb), adj);
+    assert_eq!(write(&adj), vec![(*b"vibA", current)]);
+    let legacy = Adjustment::Vibrance { vibrance: 40.0, saturation: -20.0, temperature: 0.0, tint: 0.0, use_legacy: true };
+    let [(_, bytes)] = write(&legacy).try_into().unwrap_or_else(|w: Vec<_>| panic!("one block, got {}", w.len()));
+    assert_eq!(parse(b"vibA", &bytes, None, Channels::Rgb), legacy);
+    let flagged = vdesc(Descriptor::new("null").with("vibrance", Value::Integer(40)).with("useLegacy", Value::Boolean(true)));
+    assert!(matches!(parse(b"vibA", &flagged, None, Channels::Rgb), Adjustment::Vibrance { use_legacy: true, .. }));
+    // An empty descriptor in a file is a legacy layer too.
+    assert!(matches!(parse(b"vibA", &vdesc(Descriptor::new("null")), None, Channels::Rgb), Adjustment::Vibrance { use_legacy: true, .. }));
+}
+
 #[test]
 fn vibrance_golden_block() {
     let d = vdesc(Descriptor::new("null").with("vibrance", Value::Integer(-40)).with("Strt", Value::Integer(25)));
     assert_eq!(&d[..4], &[0, 0, 0, 16], "descriptor version 16");
-    assert_eq!(parse(b"vibA", &d, None, Channels::Rgb), Adjustment::Vibrance { vibrance: -40.0, saturation: 25.0 });
+    assert_eq!(
+        parse(b"vibA", &d, None, Channels::Rgb),
+        Adjustment::Vibrance { vibrance: -40.0, saturation: 25.0, temperature: 0.0, tint: 0.0, use_legacy: true }
+    );
     // Photoshop omits zero values.
     let only = vdesc(Descriptor::new("null").with("Strt", Value::Integer(10)));
-    assert_eq!(parse(b"vibA", &only, None, Channels::Rgb), Adjustment::Vibrance { vibrance: 0.0, saturation: 10.0 });
+    assert_eq!(
+        parse(b"vibA", &only, None, Channels::Rgb),
+        Adjustment::Vibrance { vibrance: 0.0, saturation: 10.0, temperature: 0.0, tint: 0.0, use_legacy: true }
+    );
+    // #18836: a `vibA` that carries temperature and tint reads both, and the writer puts them back.
+    let warm = vdesc(
+        Descriptor::new("null")
+            .with("vibrance", Value::Integer(20))
+            .with("Strt", Value::Integer(-5))
+            .with("temperature", Value::Integer(60))
+            .with("tint", Value::Integer(-40)),
+    );
+    let adj = Adjustment::Vibrance { vibrance: 20.0, saturation: -5.0, temperature: 60.0, tint: -40.0, use_legacy: true };
+    assert_eq!(parse(b"vibA", &warm, None, Channels::Rgb), adj);
+    assert_eq!(write(&adj), vec![(*b"vibA", warm)]);
+    // Zeros keep the old two-key bytes: an untouched Vibrance layer writes exactly what it did before.
+    assert_eq!(
+        write(&Adjustment::Vibrance { vibrance: 20.0, saturation: -5.0, temperature: 0.0, tint: 0.0, use_legacy: true }),
+        vec![(*b"vibA", vdesc(Descriptor::new("null").with("vibrance", Value::Integer(20)).with("Strt", Value::Integer(-5))))]
+    );
     // Other descriptor versions are rejected (kept raw).
     let mut v = d.clone();
     v[3] = 17;
@@ -700,17 +829,93 @@ fn non_rgb_ignores_channel_records() {
 }
 
 #[test]
-fn gray_uses_first_channel_record_for_all() {
-    let lc = LevelsChannel { in_black: 44.0 / 255.0, ..Default::default() };
-    let a = Adjustment::Levels {
+fn gray_levels_reads_first_channel_record_into_master() {
+    let lc = LevelsChannel { in_black: 44.0 / 255.0, in_white: 214.0 / 255.0, gamma: 1.3, out_black: 10.0 / 255.0, out_white: 245.0 / 255.0 };
+    let stray = LevelsChannel { in_black: 20.0 / 255.0, ..Default::default() };
+    // Photoshop stores Grayscale Levels in record 1 with a neutral record 0.
+    let ps = Adjustment::Levels {
         master: LevelsChannel::default(),
-        per_channel: [lc.clone(), Default::default(), Default::default()],
+        per_channel: [lc.clone(), stray.clone(), Default::default()],
         space: ToneSpace::Rgb,
         black: LevelsChannel::default(),
     };
-    let b = write(&a);
+    let b = write(&ps);
     match parse(&b[0].0, &b[0].1, None, Channels::Gray) {
-        Adjustment::Levels { per_channel, .. } => assert_eq!(per_channel, [lc.clone(), lc.clone(), lc]),
+        Adjustment::Levels { master, per_channel, .. } => {
+            assert_eq!(master, lc);
+            assert_eq!(per_channel, <[LevelsChannel; 3]>::default());
+        }
+        other => panic!("{other:?}"),
+    }
+    // A file that already stores the gray adjustment in record 0 keeps it in `master`.
+    let pc = Adjustment::Levels {
+        master: lc.clone(),
+        per_channel: [Default::default(), stray, Default::default()],
+        space: ToneSpace::Rgb,
+        black: LevelsChannel::default(),
+    };
+    let b = write(&pc);
+    match parse(&b[0].0, &b[0].1, None, Channels::Gray) {
+        Adjustment::Levels { master, per_channel, .. } => {
+            assert_eq!(master, lc);
+            assert_eq!(per_channel, <[LevelsChannel; 3]>::default());
+        }
+        other => panic!("{other:?}"),
+    }
+    // If both record 0 and record 1 are non-default, keep both so rendering matches.
+    let extra = LevelsChannel { in_white: 230.0 / 255.0, ..Default::default() };
+    let both = Adjustment::Levels {
+        master: lc.clone(),
+        per_channel: [extra.clone(), Default::default(), Default::default()],
+        space: ToneSpace::Rgb,
+        black: LevelsChannel::default(),
+    };
+    let b = write(&both);
+    match parse(&b[0].0, &b[0].1, None, Channels::Gray) {
+        Adjustment::Levels { master, per_channel, .. } => {
+            assert_eq!(master, lc);
+            assert_eq!(per_channel, [extra.clone(), extra.clone(), extra]);
+        }
+        other => panic!("{other:?}"),
+    }
+}
+
+#[test]
+fn gray_curves_reads_first_channel_record_into_master() {
+    let pts = |v: &[(u8, u8)]| v.iter().map(|&(i, o)| CurvePoint { input: f32::from(i) / 255.0, output: f32::from(o) / 255.0 }).collect::<Vec<_>>();
+    let line = || pts(&[(0, 0), (255, 255)]);
+    let gray = pts(&[(0, 20), (128, 160), (255, 240)]);
+    let curves = |master: Vec<CurvePoint>, first: Vec<CurvePoint>| Adjustment::Curves {
+        master,
+        per_channel: [first, pts(&[(0, 40), (255, 255)]), line()],
+        space: ToneSpace::Rgb,
+        black: Vec::new(),
+        pencil: false,
+    };
+    let read = |a: &Adjustment| {
+        let b = write(a);
+        match parse(&b[0].0, &b[0].1, None, Channels::Gray) {
+            Adjustment::Curves { master, per_channel, .. } => (master, per_channel),
+            other => panic!("{other:?}"),
+        }
+    };
+    // Photoshop's layout: the gray curve in record 1 behind a straight record 0.
+    assert_eq!(read(&curves(line(), gray.clone())), (gray.clone(), [line(), line(), line()]));
+    // A gray curve already in record 0 stays there.
+    assert_eq!(read(&curves(gray.clone(), line())), (gray.clone(), [line(), line(), line()]));
+    // Both records bent: both kept, so the rendering does not change.
+    let extra = pts(&[(0, 0), (200, 255)]);
+    assert_eq!(read(&curves(gray.clone(), extra.clone())), (gray, [extra.clone(), extra.clone(), extra]));
+    // A pencil-drawn map: a straight 256-entry record 0 counts as neutral too.
+    let mut block = vec![1, 0, 1, 0, 0, 0, 0b11];
+    block.extend(0..=255u8);
+    let drawn: Vec<u8> = (0..=255u8).map(|k| k / 2 + 64).collect();
+    block.extend_from_slice(&drawn);
+    match parse(b"curv", &block, None, Channels::Gray) {
+        Adjustment::Curves { master, per_channel, .. } => {
+            assert_eq!(master, curve_map(&drawn.iter().map(|&b| f32::from(b) / 255.0).collect::<Vec<_>>()));
+            assert_eq!(per_channel, [line(), line(), line()]);
+        }
         other => panic!("{other:?}"),
     }
 }

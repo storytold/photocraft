@@ -64,9 +64,9 @@ pub(crate) struct Ctx<'a> {
     pub txt2: Option<photocraft_text::engine_data::Value>,
     /// Smart-filter caches from the global `FEid`/`FXid` blocks (filter masks, by placed id).
     pub filter_effects: Vec<craft_psd::filter_effects::FilterEffectsItem>,
-    /// Filter masks already decoded, by placed id: every layer of a source reads the same item, and
-    /// a surface clones by sharing its tiles.
-    pub filter_masks: std::collections::HashMap<String, Option<LayerMask>>,
+    /// Filter-mask pixels decoded once per placed id. Each layer applies its own switches to a
+    /// surface clone, sharing tile storage even when its enabled/linked state differs.
+    pub filter_masks: std::collections::HashMap<String, Option<Surface>>,
     /// The same for the unfiltered pixels the mask mixes back in.
     pub unfiltered: std::collections::HashMap<String, Option<Surface>>,
     /// Pixel bytes retained in [`Self::unfiltered`], held under [`MAX_UNFILTERED_BYTES`].
@@ -403,21 +403,23 @@ impl Ctx<'_> {
 
     /// The filter mask of the smart object whose `placed` id is `placed`, from the `FEid` cache:
     /// document coordinates, white beyond its bounds (`filterMaskExtendWithWhite`). An all-white
-    /// mask is no mask.
+    /// mask with default enabled/unlinked switches is no mask.
     fn filter_mask(&mut self, placed: &str, stack: &crate::smart_map::FilterStack, name: &str) -> Option<LayerMask> {
-        if let Some(done) = self.filter_masks.get(placed) {
-            return done.clone();
-        }
-        let item = self.filter_effects.iter().find(|i| i.id == placed)?;
-        let mask = match crate::smart_map::mask_from_item(item, self.mask_fmt.sample, stack) {
-            Ok(m) => m,
-            Err(e) => {
-                self.warn(format!("layer \"{name}\": {e}; the filter mask was ignored"));
-                None
-            }
+        let surface = if let Some(done) = self.filter_masks.get(placed) {
+            done.clone()
+        } else {
+            let item = self.filter_effects.iter().find(|i| i.id == placed);
+            let surface = match item.map(|item| crate::smart_map::mask_surface_from_item(item, self.mask_fmt.sample)).transpose() {
+                Ok(surface) => surface.flatten(),
+                Err(e) => {
+                    self.warn(format!("layer \"{name}\": {e}; the filter mask was ignored"));
+                    None
+                }
+            };
+            self.filter_masks.insert(placed.to_string(), surface.clone());
+            surface
         };
-        self.filter_masks.insert(placed.to_string(), mask.clone());
-        mask
+        crate::smart_map::mask_from_surface(surface, self.mask_fmt.sample, stack)
     }
 
     fn apply_common(&mut self, l: &mut Layer, rec: &LayerRecord, blend_override: Option<craft_psd::BlendMode>) {
@@ -479,7 +481,7 @@ impl Ctx<'_> {
         // Advanced Blending channel restrictions (`brst`: the u32 ids of channels left out);
         // also kept in `psd_blocks`, where export rewrites it from the field.
         if let Some(b) = rec.block(b"brst") {
-            l.excluded_channels = crate::blocks::parse_brst(&b.data);
+            l.excluded_channels = craft_psd::tagged::channel_restrictions(&b.data);
         }
         // Advanced Blending (`knko`, `infx`, `clbl`, `tsly`, `lmgm`, `vmgm`); the blocks stay in
         // `psd_blocks`, where export rewrites them from the field in place.
@@ -544,6 +546,13 @@ impl Ctx<'_> {
                 self.warn(format!(
                     "layer \"{name}\": its {} settings could not be read{why}; the layer is kept as saved but has no effect",
                     if light { "Light" } else { adjust_map::label(k) }
+                ));
+            }
+            // Photoshop's CMYK Channel Mixer is checked against its own files, but not yet with
+            // Monochrome on (#8047): say so. Unedited, its block is saved back as it was read.
+            if matches!(adj, photocraft_doc::Adjustment::ChannelMixer { cmyk: Some(_), monochrome: true, .. }) {
+                self.warn(format!(
+                    "layer \"{name}\": a monochrome CMYK Channel Mixer may not render as in Photoshop yet; unless edited, it is saved back unchanged"
                 ));
             }
             LayerContent::Adjustment(adj)
@@ -676,7 +685,8 @@ impl Ctx<'_> {
         // ones (`FEid`) back in through it; our smart objects hold the mixed result.
         let stored = self.record_surface(rec, name);
         let shown = stack.enabled && stack.filters.iter().any(|f| f.visible);
-        let cache = match (&placed, filter_mask.as_ref().filter(|m| m.enabled && shown)) {
+        // A pruned white mask leaves the stored filtered pixels unchanged and needs no source.
+        let cache = match (&placed, filter_mask.as_ref().filter(|m| m.enabled && shown && m.surface.tile_count() != 0)) {
             (Some(p), Some(m)) => {
                 let unfiltered = match self.unfiltered.get(&p.placed) {
                     Some(done) => done.clone(),
@@ -978,13 +988,9 @@ fn write_rgba8(s: &mut Surface, canvas: Rect, data: &[u8]) -> Result<(), String>
 }
 
 pub(crate) fn parse_guides(data: &[u8], doc: &mut Document) {
-    let rd = |at: usize| data.get(at..at + 4).map(|b| u32::from_be_bytes([b[0], b[1], b[2], b[3]]));
-    let Some(count) = rd(12) else { return };
-    for i in 0..count as usize {
-        let at = 16 + i * 5;
-        let (Some(loc), Some(&dir)) = (rd(at), data.get(at + 4)) else { break };
-        let pos = f64::from(loc as i32) / 32.0;
-        if dir == 1 {
+    for g in craft_psd::guides::parse_v1_prefix(data) {
+        let pos = f64::from(g.location) / 32.0;
+        if g.direction == 1 {
             doc.guides.horizontal.push(pos);
         } else {
             doc.guides.vertical.push(pos);
@@ -1031,6 +1037,22 @@ fn mark_background(file: &PsdFile, layers: &mut [Layer]) {
         bottom.locks.transparency = true;
         bottom.locks.position = true;
     }
+}
+
+/// Layer Mask Display Options from the global layer mask info: colour space 0 (RGB) with 16-bit
+/// components, and the opacity in percent. Another colour space, or a short or out-of-range record,
+/// gives `None`: the document then opens with the value last confirmed.
+fn mask_overlay(file: &PsdFile) -> Option<photocraft_doc::MaskOverlay> {
+    let m = file.global_layer_mask.as_ref()?;
+    if m.overlay_color_space()? != 0 {
+        return None;
+    }
+    let [r, g, b, _] = m.color_components()?;
+    let opacity = m.opacity().filter(|&o| o <= 100)?;
+    // The kind byte ends the required record; one cut before it is short.
+    m.kind()?;
+    let c = |v: u16| f32::from(v) / 65535.0;
+    Some(photocraft_doc::MaskOverlay { color: photocraft_doc::Color::rgb(c(r), c(g), c(b)), opacity: f32::from(opacity) / 100.0 })
 }
 
 /// Converts a parsed PSD into a document, preserving best-effort recovery warnings.
@@ -1188,14 +1210,14 @@ fn read_initial_metadata(
                     name: String::from_utf8_lossy(&resource.name).into_owned(),
                     path,
                     psd_raw: Some(Arc::new(resource.data.clone())),
+                    symmetry: None,
                 }),
                 None => doc.metadata.psd_resources.push((id, String::from_utf8_lossy(&resource.name).into_owned(), Arc::new(resource.data.clone()))),
             },
             crate::vector_map::WORK_PATH => doc.work_path = crate::vector_map::path_from_resource(&resource.data, header.width, header.height),
             crate::vector_map::CLIPPING_PATH => {
-                let len = usize::from(resource.data.first().copied().unwrap_or(0));
-                let name = resource.data.get(1..1 + len).map(|bytes| String::from_utf8_lossy(bytes).into_owned()).unwrap_or_default();
-                doc.clipping_path = Some(photocraft_doc::ClippingPath { name, flatness: 0.0 });
+                let name = String::from_utf8_lossy(craft_psd::path::clipping_path_name(&resource.data).unwrap_or_default()).into_owned();
+                doc.clipping_path = Some(photocraft_doc::ClippingPath { name, flatness: crate::vector_map::clipping_flatness(&resource.data) });
                 doc.metadata.psd_resources.push((resource.id, String::from_utf8_lossy(&resource.name).into_owned(), Arc::new(resource.data.clone())));
             }
             crate::channel_map::ALPHA_IDENTIFIERS if !multichannel => {}
@@ -1317,6 +1339,7 @@ fn psd_to_document_global(
         warnings.push(format!("unknown color mode {}; importing as RGB", h.color_mode.as_u16()));
     }
     let mut doc = Document::new("Untitled", Size::new(h.width, h.height), mode, depth);
+    doc.mask_overlay = mask_overlay(file);
     let (damaged, pattern_error) = read_initial_metadata(file, &global, &mut doc, layered, multichannel, &mut warnings);
 
     let fmt = doc.pixel_format();
@@ -1451,7 +1474,7 @@ fn import_layered(import: DecodedImport<'_>, doc: &mut Document, cx: &mut Ctx<'_
     let cc = fmt.mode.color_channels();
     let tree = file.layer_tree_max_depth(photocraft_doc::MAX_GROUP_DEPTH);
     let space = photocraft_compose::cmyk_space(doc);
-    doc.layers = photocraft_color::convert::with_cmyk_space(space.as_ref(), || cx.build(&tree, 0));
+    doc.layers = photocraft_color::convert::with_cmyk_space(space.as_ref(), || cx.build(&tree, 0)).into();
     mark_background(file, &mut doc.layers);
     if let Some(Ok(craft_psd::resources::ResourceData::LayerGroupInfo(groups))) =
         file.resources.iter().find(|r| r.id == ids::LAYER_GROUP_INFO).and_then(craft_psd::resources::ImageResource::parsed)
@@ -1577,6 +1600,46 @@ fn import_flattened(
         Err(_) if matches!(merged, Some(Err(_))) => {}
         Err(error) => cx.warn_unreadable_data(format!("the image could not be read: {error}")),
     }
+    if h.color_mode == PsdMode::Indexed && cx.fatal_error.is_none() {
+        import_indexed_quick_mask(file, merged, sizes, canvas, doc, cx);
+    }
+}
+
+/// The Quick Mask of an Indexed file: the extra channel resource 1022 names, past the index
+/// plane, with its DisplayInfo record (colour, opacity, kind). Other extra channels of these
+/// files are not read.
+fn import_indexed_quick_mask(
+    file: &PsdFile,
+    merged: &Option<craft_psd::Result<Vec<u8>>>,
+    sizes: Option<(usize, usize)>,
+    canvas: Rect,
+    doc: &mut Document,
+    cx: &mut Ctx<'_>,
+) {
+    let (Some(r), Some(Ok(all)), Some((_, plane))) = (file.resource(crate::channel_map::QUICK_MASK_INFO), merged, sizes) else { return };
+    let Some(&[hi, lo]) = r.data.get(..2) else { return };
+    let idx = usize::from(u16::from_be_bytes([hi, lo]));
+    if idx < 1 || idx >= usize::from(file.header.channels) || file.header.depth != 8 {
+        return;
+    }
+    let Some(p) = merged_plane(all, idx, plane) else {
+        return cx.warn_unreadable_data(format!("merged extra channel {idx} is incomplete and was not imported"));
+    };
+    let mut s = Surface::new(cx.mask_fmt);
+    if let Err(error) = s.try_write_interleaved(canvas, p) {
+        return cx.allocation_failed(format!("extra channel {idx}: {error}"));
+    }
+    s.prune();
+    let name = file.alpha_channel_names().get(idx - 1).cloned().unwrap_or_else(|| "Quick Mask".into());
+    let mut channel = [AlphaChannel::new(name, s)];
+    if let Some(r) = file.resource(crate::channel_map::DISPLAY_INFO) {
+        crate::channel_map::apply_display_info(&r.data, true, idx - 1, &mut channel);
+    } else if let Some(r) = file.resource(crate::channel_map::DISPLAY_INFO_OLD) {
+        crate::channel_map::apply_display_info(&r.data, false, idx - 1, &mut channel);
+    }
+    let [mut channel] = channel;
+    channel.spot = None;
+    doc.quick_mask = Some(channel);
 }
 
 /// Spot inks whose DisplayInfo colour is in a space PhotoCraft doesn't read take their colour

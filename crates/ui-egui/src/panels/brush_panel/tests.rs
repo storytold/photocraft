@@ -160,12 +160,12 @@ fn edit_section(i: usize, b: &mut BrushSettings) {
 fn every_section_round_trips_through_set_brush() {
     for (i, (name, _)) in SECTIONS.iter().enumerate() {
         let mut app = app();
-        let before = app.session.tools.brush.clone();
+        let before = (*app.session.tools.brush).clone();
         let mut after = before.clone();
         edit_section(i, &mut after);
         assert_ne!(before, after, "section {i} edits nothing");
         commit(&mut app, &before, &after);
-        assert_eq!(app.session.tools.brush, after, "section {i} ({name})");
+        assert_eq!(*app.session.tools.brush, after, "section {i} ({name})");
         // Through the command, with only the changed fields.
         let (id, p) = last_journal(&app).expect("journaled");
         assert_eq!(id, "tools.setBrush");
@@ -177,7 +177,7 @@ fn every_section_round_trips_through_set_brush() {
         // Replaying the journaled call onto a fresh session gives the same brush (drivable).
         let mut s = photocraft_engine::Session::new();
         s.execute(&id, p).unwrap();
-        assert_eq!(s.tools.brush, after, "replay of section {i}");
+        assert_eq!(*s.tools.brush, after, "replay of section {i}");
     }
 }
 
@@ -185,7 +185,7 @@ fn every_section_round_trips_through_set_brush() {
 fn patches_are_minimal_and_skip_unchanged_bitmaps() {
     let tip = TipShape::Sampled(GrayTile::from_fn(400, 300, |x, y| ((x * y) % 7) as f32 / 7.0));
     let old = BrushSettings {
-        tip: tip.clone(),
+        tip: tip.clone().into(),
         texture: paint::Texture { pattern: Pattern::Tile(GrayTile::from_fn(64, 64, |x, _| x as f32 / 64.0)), ..Default::default() },
         ..Default::default()
     };
@@ -195,14 +195,14 @@ fn patches_are_minimal_and_skip_unchanged_bitmaps() {
     assert_eq!(brush_patch(&old, &new), json!({"shapeDynamics": {"enabled": true}}));
     assert_eq!(brush_patch(&old, &old), json!({}));
     // A changed tip is sent whole.
-    let new = BrushSettings { tip: TipShape::Round, ..old.clone() };
+    let new = BrushSettings { tip: TipShape::Round.into(), ..old.clone() };
     assert_eq!(brush_patch(&old, &new), json!({"tip": "round"}));
     // Applying any of these through the engine gives back `new`.
     let mut app = app();
-    app.session.tools.brush = old.clone();
+    *app.session.tools.brush = old.clone();
     let new = BrushSettings { size: 9.0, roundness: 0.5, ..old.clone() };
     commit(&mut app, &old, &new);
-    assert_eq!(app.session.tools.brush, new);
+    assert_eq!(*app.session.tools.brush, new);
     // No change, no command.
     let n = app.session.journal.len();
     commit(&mut app, &new, &new);
@@ -212,14 +212,14 @@ fn patches_are_minimal_and_skip_unchanged_bitmaps() {
 #[test]
 fn bad_patches_fail_without_touching_the_brush() {
     let mut app = app();
-    let before = app.session.tools.brush.clone();
+    let before = (*app.session.tools.brush).clone();
     for bad in [
         json!({"brush": {"size": "huge"}}),
         json!({"brush": {"shapeDynamics": {"size": {"control": "telepathy"}}}}),
         json!({"brush": {"tip": {"sampled": {"width": 0}}}}),
     ] {
         assert!(app.run("tools.setBrush", bad).is_err());
-        assert_eq!(app.session.tools.brush, before);
+        assert_eq!(*app.session.tools.brush, before);
     }
 }
 
@@ -230,7 +230,7 @@ fn section_locks_round_trip_and_survive_preset_picks() {
         assert_eq!(section_lock(&mut b, i).is_some(), i > 0, "{name} has a lock");
     }
     let mut app = app();
-    let before = app.session.tools.brush.clone();
+    let before = (*app.session.tools.brush).clone();
     let mut after = before.clone();
     edit_section(2, &mut after);
     for i in [2, 6, 8] {
@@ -273,6 +273,7 @@ fn options_bar_edits_are_one_set_brush_per_gesture() {
     let n = h.state().session.journal.len();
     h.run_steps(3);
     assert_eq!(h.state().session.journal.len(), n, "showing the bar issues nothing");
+    let initial_brush = (*h.state().session.tools.brush).clone();
     // Drag the Opacity field left: many frames, one journal entry.
     let label = caption_rect(&h, "Opacity");
     let start = egui::pos2(label.right() + 40.0, label.center().y);
@@ -306,12 +307,13 @@ fn options_bar_edits_are_one_set_brush_per_gesture() {
     assert_eq!(h.state().session.tools.brush.pressure_size, !was);
     assert_eq!(h.state().session.journal.len(), n + 2);
     assert_eq!(h.state().session.journal.last().unwrap().1["brush"], json!({"pressureSize": !was}));
-    // Replaying the journal gives the same brush.
+    // Replay the two sparse brush edits from the same preset the Options bar started with.
     let mut s = photocraft_engine::Session::new();
-    for (id, p) in &h.state().session.journal {
+    *s.tools.brush = initial_brush;
+    for (id, p) in &h.state().session.journal[n..] {
         s.execute(id, p.clone()).unwrap();
     }
-    assert_eq!(s.tools.brush, h.state().session.tools.brush);
+    assert_eq!(*s.tools.brush, *h.state().session.tools.brush);
 }
 
 #[test]
@@ -431,8 +433,13 @@ fn editing_the_options_bar_amount_reenables_smoothing() {
 
 #[test]
 fn every_section_draws_without_issuing_commands() {
-    for (panel, view) in [("brushSettings", None), ("brushes", Some(PresetView::List)), ("brushes", Some(PresetView::Grid))] {
-        for section in 0..SECTIONS.len() {
+    // Brush Settings draws the selected section's controls, but only up to `CHECKBOX_ONLY_START`: a later section is
+    // reset to 0 before drawing (`brush_settings.rs`, tested by `checkbox_only_rows_cannot_restore_an_empty_properties_pane`).
+    // The Brushes panel does not read the section at all, so one run per view covers it (#15652).
+    for (panel, view, sections) in
+        [("brushSettings", None, 0..CHECKBOX_ONLY_START), ("brushes", Some(PresetView::List), 0..1), ("brushes", Some(PresetView::Grid), 0..1)]
+    {
+        for section in sections {
             let mut h = harness(panel, section);
             if let Some(view) = view {
                 h.state_mut().ui.brushes_panel.view = view;
@@ -442,13 +449,13 @@ fn every_section_draws_without_issuing_commands() {
             for i in 0..SECTIONS.len() {
                 edit_section(i, &mut b);
             }
-            b.tip = TipShape::Sampled(GrayTile::from_fn(50, 40, |x, y| ((x ^ y) & 1) as f32));
-            h.state_mut().session.tools.brush = b.clone();
+            b.tip = TipShape::Sampled(GrayTile::from_fn(50, 40, |x, y| ((x ^ y) & 1) as f32)).into();
+            *h.state_mut().session.tools.brush = b.clone();
             let n = h.state().session.journal.len();
             h.run_steps(4);
             // Merely showing the panel must not rewrite the brush (no rounding drift, no commands).
             assert_eq!(h.state().session.journal.len(), n, "{panel} {view:?} section {section}");
-            assert_eq!(h.state().session.tools.brush, b, "{panel} {view:?} section {section}");
+            assert_eq!(*h.state().session.tools.brush, b, "{panel} {view:?} section {section}");
         }
     }
 }
@@ -468,7 +475,7 @@ fn kit(name: &str, group: &str, folder: &[&str]) -> paint::BrushPreset {
 fn rows_of(app: Box<PhotocraftApp>, view: PresetView) -> Vec<PresetRow<BrushKey>> {
     let mut h = Harness::builder().with_size(vec2(200.0, 200.0)).with_context(app.ctx().clone()).build_ui_state(
         move |ui, st: &mut (Box<PhotocraftApp>, Vec<PresetRow<BrushKey>>)| {
-            st.1 = preset_rows(&st.0, &Env::of(ui), parts_of(view));
+            st.1 = preset_rows(st.0.session.tools.presets.as_slice(), &Env::of(ui), parts_of(view));
         },
         (app, Vec::new()),
     );
@@ -482,14 +489,14 @@ fn preset_rows_nest_presets_in_panel_order() {
     let max = photocraft_engine::brush_preset_cmds::MAX_FOLDER_DEPTH;
     let deep: Vec<&str> = vec!["d"; max + 5];
     let mut app = app();
-    app.session.tools.presets = vec![
+    *app.session.tools.presets = std::sync::Arc::new(vec![
         kit("Top", "Kit", &[]),
         kit("Pen", "Kit", &["Inks"]),
         kit("Chalk", "Kit", &["Dry"]),
         kit("Nib", "Kit", &["Inks", "Fine"]),
         kit("Quill", "Kit", &["Inks"]),
         kit("Deep", "Kit", &deep),
-    ];
+    ]);
     let out: Vec<String> = rows_of(app, PresetView::List)
         .iter()
         .map(|r| match r.count {
@@ -504,7 +511,7 @@ fn preset_rows_nest_presets_in_panel_order() {
 
 fn fixture() -> Box<PhotocraftApp> {
     let mut app = app();
-    app.session.tools.presets = vec![
+    *app.session.tools.presets = std::sync::Arc::new(vec![
         kit("A1", "Alpha", &[]),
         kit("A2", "Alpha", &[]),
         kit("A3", "Alpha", &[]),
@@ -513,7 +520,7 @@ fn fixture() -> Box<PhotocraftApp> {
         kit("Kit Pen", "Kit", &["Inks"]),
         kit("Kit Nib", "Kit", &["Inks", "Fine"]),
         kit("Kit Chalk", "Kit", &["Dry"]),
-    ];
+    ]);
     app
 }
 
@@ -553,7 +560,7 @@ fn brushes_panel_events_run_their_commands() {
         (
             "reorder a preset into a folder",
             reorder(preset("A1"), 9, Some(folder("Kit", &["Inks"]))),
-            ("brush.presets.move", json!({"name": "A1", "group": "Kit", "folder": ["Inks"], "index": 1})),
+            ("brush.presets.move", json!({"name": "A1", "group": "Kit", "folder": ["Inks"], "index": 2})),
         ),
         ("reorder a group before another", reorder(folder("Kit", &[]), 0, None), ("brush.presets.moveGroup", json!({"group": "Kit", "before": "Alpha"}))),
         (
@@ -628,6 +635,7 @@ fn collect_text(shape: &egui::Shape, out: &mut Vec<String>) {
     match shape {
         egui::Shape::Text(text) => out.push(text.galley.job.text.clone()),
         egui::Shape::Vec(shapes) => shapes.iter().for_each(|s| collect_text(s, out)),
+        egui::Shape::PaintChunk(shapes) => shapes.iter().map(|clipped| &clipped.shape).for_each(|s| collect_text(s, out)),
         _ => {}
     }
 }
@@ -666,11 +674,13 @@ fn options_pane_does_not_repeat_the_selected_sections_name() {
 }
 
 #[test]
-fn f5_edits_the_default_brush_with_every_section() {
+fn f5_edits_a_brush_with_disabled_sections() {
     let mut h = app_harness();
+    // This test exercises enabling a section; the Brush preset enables it by default (#17626).
+    h.state_mut().run("tools.setBrush", json!({"brush": {"shapeDynamics": {"enabled": false}}})).unwrap();
     assert!(!crate::panels::panel_docking::is_shown(h.state(), "brushSettings"));
-    let fresh = h.state().session.tools.brush.clone();
-    assert!(!fresh.shape_dynamics.enabled && !fresh.transfer.enabled, "the default round brush has no dynamics yet");
+    let fresh = (*h.state().session.tools.brush).clone();
+    assert!(!fresh.shape_dynamics.enabled && !fresh.transfer.enabled, "the fixture starts with both tested sections disabled");
     h.key_press(egui::Key::F5);
     h.run_steps(3);
     assert!(crate::panels::panel_docking::is_shown(h.state(), "brushSettings"), "F5 shows Brush Settings");
@@ -716,7 +726,7 @@ fn update_current_brush_button_overwrites_the_picked_preset_in_place() {
     h.run_steps(2);
     let n = h.state().session.tools.presets.len();
     let at = h.state().session.tools.presets.iter().position(|p| p.name == "Chalk").unwrap();
-    h.get_by_role_and_label(egui::accesskit::Role::Switch, "Enable Scattering").click();
+    h.get_by_role_and_label(egui::accesskit::Role::CheckBox, "Enable Scattering").click();
     h.run_steps(3);
     assert!(h.state().session.tools.brush.scattering.enabled);
     // The update button overwrites the picked preset in place: no new preset, position kept.
@@ -770,7 +780,7 @@ fn fixed_size_shows_and_takes_the_unit_picked_on_its_fields() {
     let has = |h: &Harness<'static, Box<PhotocraftApp>>, v: f64| h.query_all_by_role(Role::SpinButton).any(|n| n.accesskit_node().numeric_value() == Some(v));
     assert!(has(&h, 100.0) && has(&h, 50.0));
 
-    // A right-click on Width lists the units; Millimeters shows both sides in mm.
+    // A right-click on Width lists the units; Millimeters shows Width in mm, Height keeps its own unit (#18145).
     h.query_all_by_role(Role::SpinButton).find(|n| n.accesskit_node().numeric_value() == Some(100.0)).unwrap().click_secondary();
     h.run_steps(3);
     h.get_by_label("Millimeters").click();
@@ -778,7 +788,7 @@ fn fixed_size_shows_and_takes_the_unit_picked_on_its_fields() {
     let o = &h.state().ui.tool_options;
     assert_eq!(o.marquee_unit, "mm");
     assert_eq!((o.marquee_width, o.marquee_height), (100.0, 50.0), "the size itself stays in pixels");
-    assert!(has(&h, 10.0) && has(&h, 5.0), "100 x 50 px at 254 ppi is 10 x 5 mm");
+    assert!(has(&h, 10.0) && has(&h, 50.0), "100 px at 254 ppi is 10 mm; Height stays 50 px");
 
     // A number typed now is in mm.
     let field = h.query_all_by_role(Role::SpinButton).position(|n| n.accesskit_node().numeric_value() == Some(10.0)).unwrap();
@@ -794,7 +804,7 @@ fn fixed_size_shows_and_takes_the_unit_picked_on_its_fields() {
 
     // Entering and leaving a field without an edit keeps the pixels, even where the unit rounds
     // them (50 px at 254 ppi is 0.197 in, which reads back as 50.038 px).
-    h.query_all_by_role(Role::SpinButton).find(|n| n.accesskit_node().numeric_value() == Some(5.0)).unwrap().click_secondary();
+    h.query_all_by_role(Role::SpinButton).find(|n| n.accesskit_node().numeric_value() == Some(50.0)).unwrap().click_secondary();
     h.run_steps(3);
     h.get_by_label("Inches").click();
     h.run_steps(4);
@@ -803,7 +813,7 @@ fn fixed_size_shows_and_takes_the_unit_picked_on_its_fields() {
     h.run_steps(2);
     h.key_press(egui::Key::Enter);
     h.run_steps(3);
-    assert_eq!(h.state().ui.tool_options.marquee_unit, "inches");
+    assert_eq!(h.state().ui.tool_options.marquee_height_unit(), "inches");
     assert_eq!(h.state().ui.tool_options.marquee_height, 50.0);
 }
 
@@ -886,7 +896,7 @@ fn panel_events_map_to_their_commands() {
         (BrushSectionEvent::switch(11, false), json!({"smoothing": {"enabled": false}})),
     ];
     for (event, patch) in cases {
-        let before = app.session.tools.brush.clone();
+        let before = (*app.session.tools.brush).clone();
         let mut after = before.clone();
         let mut shown = 0;
         assert!(!apply_section_events(&mut after, &mut shown, vec![event]));
@@ -899,15 +909,15 @@ fn panel_events_map_to_their_commands() {
 
     // Select shows the pane and runs no command; the Brushes link asks to open the Brushes panel.
     let journal = app.session.journal.len();
-    let mut brush = app.session.tools.brush.clone();
+    let mut brush = (*app.session.tools.brush).clone();
     let mut shown = 0;
     assert!(!apply_section_events(&mut brush, &mut shown, vec![BrushSectionEvent::Select(2)]));
-    assert_eq!((shown, &brush), (2, &app.session.tools.brush));
+    assert_eq!((shown, &brush), (2, &*app.session.tools.brush));
     assert!(apply_section_events(&mut brush, &mut shown, vec![BrushSectionEvent::OpenLink]));
     assert_eq!((shown, app.session.journal.len()), (2, journal));
 
     // Reset keeps the colours, smoothing and locks.
-    let mut brush = app.session.tools.brush.clone();
+    let mut brush = (*app.session.tools.brush).clone();
     brush.size = 99.0;
     brush.locks.texture = true;
     apply_action(&mut app, &mut brush, BrushPanelAction::Reset);
