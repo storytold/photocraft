@@ -849,12 +849,18 @@ impl PathSelectionPass<'_> {
             if !drag.owner.as_ref().is_some_and(|owner| owner.valid(app)) {
                 return None;
             }
-            let target = target_path_ref(app).map(|(target, _)| target).or_else(|| {
+            // With nothing targeted, the release selects the shape under the press and moves that one.
+            let target = target_path_ref(app).or_else(|| {
                 let st = app.session.active()?;
                 let tol = crate::path_components::press_tolerance(app);
-                pick_shape_at(&st.doc, drag.start, tol).map(|layer| PathRef::Layer(layer.0))
+                let layer = pick_shape_at(&st.doc, drag.start, tol)?;
+                match &st.doc.layer(layer)?.content {
+                    LayerContent::Shape(sh) => Some((PathRef::Layer(layer.0), &sh.path)),
+                    _ => None,
+                }
             });
-            target.is_some_and(|target| crate::direct_select::writable(app, &target)).then(|| aligned_offset(app, offset))
+            let target = target.filter(|(target, _)| crate::direct_select::writable(app, target))?;
+            Some(aligned_offset_on(app, Some(target), offset))
         });
         if let Some(offset) = moved {
             cx.readout(path_selection_readout(&cx.units(), offset));
@@ -999,12 +1005,17 @@ fn preview_kind(app: &PhotocraftApp, doc: &Document, target: PathRef, path: &Pat
 /// Anything else (another tool, a move of some of its components, a vector mask, a saved or work path, Align
 /// Edges off) keeps `offset`, as before.
 fn aligned_offset(app: &PhotocraftApp, offset: [f64; 2]) -> [f64; 2] {
+    aligned_offset_on(app, target_path_ref(app), offset)
+}
+
+/// [`aligned_offset`] for the move of `target`, which the release targets.
+fn aligned_offset_on(app: &PhotocraftApp, target: Option<(PathRef, &Path)>, offset: [f64; 2]) -> [f64; 2] {
     // Some but not all of the target's components selected: only those move (`path_components::move_selected`).
     let some_components = crate::path_components::moves_some(app);
     if app.ui.tool != Tool::PathSelection || targeted_vector_mask(app).is_some() || some_components {
         return offset;
     }
-    let Some((crate::direct_select::PathRef::Layer(id), path)) = target_path_ref(app) else { return offset };
+    let Some((crate::direct_select::PathRef::Layer(id), path)) = target else { return offset };
     let aligned = app
         .session
         .active()
