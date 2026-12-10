@@ -493,10 +493,11 @@ impl CanvasTool for Preflight<'_, '_> {
 
     /// A quick-pick chord keeps the pointer: the press is the preflight's. Otherwise the Adjustment
     /// Brush keeps its own ⌥-press but lends the pointer to the Eyedropper stand-in while "Choose an
-    /// object" is on, so ⌥ shows the eyedropper (#20043).
+    /// object" is on, so ⌥ shows the eyedropper (#20043); a dialog's canvas pick keeps its own ⌥.
     fn lends(&self, cx: &ToolContext<'_>) -> bool {
         (self.dialog || !self.scope.with_app(|app| super::quick_pick::takes(app, cx.mods)))
-            && (self.inner.lends(cx) || (self.alt_stand_in && self.scope.with_app(|app| super::cursor_policy::adjustment_brush_alt_samples(app, cx.mods))))
+            && (self.inner.lends(cx)
+                || (self.own_tool && self.alt_stand_in && self.scope.with_app(|app| super::cursor_policy::adjustment_brush_alt_samples(app, cx.mods))))
     }
 
     fn autoscrolls(&self) -> bool {
