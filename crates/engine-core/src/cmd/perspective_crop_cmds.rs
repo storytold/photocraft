@@ -20,7 +20,9 @@
 //! notes, slices and guides follow the affine map closest to the homography (exact when the quad
 //! is a parallelogram).
 
-use photocraft_algo::transform::{Homography, Interp, convex_quad_any_winding, quad_free_size, quad_size, quad_to_rect, warp_surface_clipped_for_crop};
+use photocraft_algo::transform::{
+    Homography, Interp, convex_quad_any_winding, quad_free_size, quad_to_rect, warp_surface_clipped_for_crop, warp_surface_clipped_for_crop_in_canvas,
+};
 use photocraft_color::{ColorMode, PixelFormat};
 use photocraft_doc::{Document, Fill, Layer, LayerContent, LayerId, LiveShape, Size};
 use photocraft_geom::{Affine, Rect};
@@ -30,14 +32,14 @@ use serde_json::{Value, json};
 use crate::commands::CommandSpec;
 use crate::{EngineError, Result, Session};
 
-const CMD: &str = "image.perspectiveCrop";
+pub(crate) const CMD: &str = "image.perspectiveCrop";
 /// The largest output side (the `file.new`, Canvas Size and Crop limit).
-const MAX_SIDE: u32 = 300_000;
+pub(crate) const MAX_SIDE: u32 = 300_000;
 /// Corner coordinates beyond this are refused (far past any canvas).
 const MAX_COORD: f64 = 1e7;
 /// The highest resolution (ppi) the crop may set: the Perspective Crop resolution field's limit
 /// (#11977).
-const MAX_RESOLUTION: f64 = 29_999.999;
+pub(crate) const MAX_RESOLUTION: f64 = 29_999.999;
 
 /// The reference's alert when the document holds a layer the tool can't map (#11799): an alert with
 /// only an OK button on the tool's first press. The UI shows this text through `tl!` (English is
@@ -112,8 +114,9 @@ fn crop_center(p: &Value, doc: Option<&Document>) -> Result<[f64; 2]> {
     Ok([x, y])
 }
 
-/// Output size: `width`/`height` in whole px; one alone keeps the quad's proportions; neither
-/// takes the rectangle the quad shows in perspective around the supplied optical centre.
+/// Output size: `width`/`height` in whole px; neither takes the rectangle the quad shows in
+/// perspective around the supplied optical centre ([`quad_free_size`]), and one alone keeps
+/// that rectangle's proportions (#18080).
 fn out_size(p: &Value, q: &[[f64; 2]; 4], center: [f64; 2]) -> Result<(u32, u32)> {
     let side = |key: &str| -> Result<Option<f64>> {
         match p.get(key) {
@@ -125,12 +128,12 @@ fn out_size(p: &Value, q: &[[f64; 2]; 4], center: [f64; 2]) -> Result<(u32, u32)
                 .ok_or_else(|| bad(format!("`{key}` = {v} must be a number of pixels from 1 to {MAX_SIDE}"))),
         }
     };
-    let (qw, qh) = quad_size(q);
+    let (fw, fh) = quad_free_size(q, center);
     let (w, h) = match (side("width")?, side("height")?) {
         (Some(w), Some(h)) => (w, h),
-        (Some(w), None) => (w, w * qh / qw),
-        (None, Some(h)) => (h * qw / qh, h),
-        (None, None) => quad_free_size(q, center),
+        (Some(w), None) => (w, w * fh / fw),
+        (None, Some(h)) => (h * fw / fh, h),
+        (None, None) => (fw, fh),
     };
     let px = |v: f64| -> Result<u32> {
         let v = v.round().max(1.0);
@@ -142,12 +145,12 @@ fn out_size(p: &Value, q: &[[f64; 2]; 4], center: [f64; 2]) -> Result<(u32, u32)
     Ok((px(w)?, px(h)?))
 }
 
-fn resolution(p: &Value) -> Result<Option<f32>> {
+fn resolution(p: &Value, max: f64) -> Result<Option<f32>> {
     match p.get("resolution") {
         None | Some(Value::Null) => Ok(None),
         Some(v) => {
-            let r = v.as_f64().filter(|r| r.is_finite() && (1.0..=MAX_RESOLUTION).contains(r));
-            Ok(Some(r.ok_or_else(|| bad(format!("`resolution` = {v} must be a number of pixels per inch from 1 to {MAX_RESOLUTION}")))? as f32))
+            let r = v.as_f64().filter(|r| r.is_finite() && (1.0..=max).contains(r));
+            Ok(Some(r.ok_or_else(|| bad(format!("`resolution` = {v} must be a number of pixels per inch from 1 to {max}")))? as f32))
         }
     }
 }
@@ -246,16 +249,24 @@ fn warp_gray(s: &Surface, h: &Homography, interp: Interp, clip: Rect) -> Result<
     Ok(out)
 }
 
-/// Maps every layer's pixels and masks through `h` into `clip`.
+/// Maps every layer's pixels and masks through `h` into `clip`. A pixel layer that lies inside (or
+/// flush with) the document's old `canvas` is warped with it, so a reduction up to a canvas edge
+/// repeats that edge instead of losing colour and opacity there (#18072); a layer whose pixels reach
+/// past the canvas, masks and channels keep today's behaviour.
 /// `background_id` is the id of the document's Background, if it has one.
-fn warp_layers(layers: &mut [Layer], h: &Homography, interp: Interp, clip: Rect, bg: &[f32], background_id: Option<LayerId>) -> Result<()> {
+fn warp_layers(layers: &mut [Layer], h: &Homography, interp: Interp, clip: Rect, canvas: Rect, bg: &[f32], background_id: Option<LayerId>) -> Result<()> {
     for l in layers {
         crate::allocation::checkpoint("a perspective crop")?;
         let background = background_id == Some(l.id);
         match &mut l.content {
-            LayerContent::Group(g) => warp_layers(&mut g.children, h, interp, clip, bg, None)?,
+            LayerContent::Group(g) => warp_layers(&mut g.children, h, interp, clip, canvas, bg, None)?,
             LayerContent::Raster(surf) => {
-                let warped = warp_surface_clipped_for_crop(surf, surf.content_bounds(), h, interp, clip)?;
+                let bounds = surf.content_bounds();
+                let warped = if canvas.contains_rect(&bounds) {
+                    warp_surface_clipped_for_crop_in_canvas(surf, bounds, h, interp, clip, canvas)?
+                } else {
+                    warp_surface_clipped_for_crop(surf, bounds, h, interp, clip)?
+                };
                 *surf = if background {
                     // The Background stays opaque: the mapped pixels over the background colour.
                     let mut base = Surface::new(surf.format());
@@ -284,7 +295,9 @@ fn apply(doc: &mut Document, q: &[[f64; 2]; 4], h: &Homography, size: (u32, u32)
     // The Background stays opaque, whatever the background colour's alpha.
     let bg = photocraft_raster::from_rgba(&doc.pixel_format(), [bg[0], bg[1], bg[2], 1.0]);
     let background_id = doc.background().map(|l| l.id);
-    warp_layers(&mut doc.layers, h, interp, clip, &bg, background_id)?;
+    // The document's canvas BEFORE the crop, the one a layer's edge pixels repeat up to.
+    let canvas = Rect::from_xywh(0, 0, doc.size.width, doc.size.height);
+    warp_layers(&mut doc.layers, h, interp, clip, canvas, &bg, background_id)?;
     for ch in doc.channels.iter_mut().chain(doc.quick_mask.as_mut()) {
         ch.surface = warp_gray(&ch.surface, h, interp, clip)?;
     }
@@ -310,10 +323,21 @@ fn map_samplers(points: &[[f64; 2]], h: &Homography, (w, ht): (u32, u32)) -> Vec
 }
 
 fn perspective_crop(s: &mut Session, p: &Value) -> Result<Value> {
+    let recorded;
+    let (p, max_resolution) = if p.get(crate::atn_cmds::CROP_SOURCE).is_some() {
+        if s.recording.playing == 0 {
+            return Err(bad("a recorded Perspective Crop descriptor may only run during action playback"));
+        }
+        let dpi = s.active().ok_or(EngineError::NoDocument)?.doc.resolution_dpi;
+        recorded = crate::atn_cmds::crop_playback_params(p, f64::from(dpi)).ok_or_else(|| bad("unsupported recorded Perspective Crop settings"))?;
+        (&recorded, crate::atn_cmds::CROP_MAX_RESOLUTION)
+    } else {
+        (p, MAX_RESOLUTION)
+    };
     let q = corners(p)?;
     let center = crop_center(p, s.active().map(|d| d.doc.as_ref()))?;
     let (w, h) = out_size(p, &q, center)?;
-    let res = resolution(p)?;
+    let res = resolution(p, max_resolution)?;
     let interp = interpolation(p)?;
     let d = s.active().ok_or(EngineError::NoDocument)?;
     // #11799: what the reference answers with an alert, it answers before it touches anything: no
@@ -393,8 +417,16 @@ mod perspective_crop_artboard_rects_tests;
 mod perspective_crop_size_tests;
 
 #[cfg(test)]
+#[path = "perspective_crop_one_side_tests.rs"]
+mod perspective_crop_one_side_tests;
+
+#[cfg(test)]
 #[path = "perspective_crop_center_tests.rs"]
 mod perspective_crop_center_tests;
+
+#[cfg(test)]
+#[path = "perspective_crop_edge_reduction_tests.rs"]
+mod perspective_crop_edge_reduction_tests;
 
 #[cfg(test)]
 mod tests {
