@@ -936,17 +936,26 @@ fn vignette(px: &mut [[f32; 4]], w: usize, h: usize, p: &CameraRaw) {
     let hl = p.vignette_highlights.clamp(0.0, 100.0) / 100.0;
     let style = p.vignette_style.as_str();
     let (cx, cy) = (w as f32 / 2.0, h as f32 / 2.0);
-    // Roundness: 0 follows the frame's aspect, +1 a circle (frame inside the circle, corners at r≈1),
-    // −1 a rounded rectangle.
+    // Roundness: 0 follows the frame's aspect, +1 a circle, −1 a rounded rectangle.
     let (ax, ay) = if round >= 0.0 {
-        let circ = (cx - 0.5).hypot(cy - 0.5);
-        (cx + (circ - cx) * round, cy + (circ - cy) * round)
+        let r = cx.min(cy) + (cx.max(cy) - cx.min(cy)) * (1.0 - round);
+        (if cx >= cy { r } else { cx }, if cy > cx { r } else { cy })
     } else {
         (cx, cy)
     };
     let pw = 2.0 + (-round).max(0.0) * 6.0;
-    // Midpoint 0: falloff circle larger than the frame (corners only); 100: tight to the centre.
-    let inner = 1.4 - mid * 1.2;
+    // Midpoint 50 and above keep the original curve. Below 50 the falloff starts between the
+    // frame's edge midpoints and its corners (measured at pixel centres, in the shape's own
+    // radius), so Midpoint 0 darkens only the corners at any Roundness and Feather.
+    let inner = if mid >= 0.5 {
+        1.0 - mid * 0.8
+    } else {
+        let (ex, ey) = ((cx - 0.5) / ax, (cy - 0.5) / ay);
+        let edge = ex.max(ey);
+        let corner = (ex.powf(pw) + ey.powf(pw)).powf(1.0 / pw);
+        let tight = (edge + (corner - edge) * 0.6).max(0.6);
+        tight + (0.6 - tight) * (mid * 2.0)
+    };
     let edge0 = inner - feather * 0.5 * inner;
     let edge1 = inner + feather * 0.5 * (1.4 - inner) + 0.02;
     par_rows(px, w, 1, |y, row| {
@@ -1160,6 +1169,50 @@ mod tests {
         develop(&mut out, w, h, &CameraRaw { vignette_amount: -80.0, vignette_roundness: 100.0, vignette_feather: 50.0, ..Default::default() }, false);
         assert!(out[0][0] < 0.35, "corner should darken with roundness 100");
         assert!((out[(h / 2) * w + w / 2][0] - 0.5).abs() < 0.01, "centre should stay neutral");
+    }
+
+    #[test]
+    fn vignette_default_midpoint_look_is_unchanged() {
+        // Midpoint 50, Feather 50, Roundness 0: falloff band 0.45..0.82 of the frame radius.
+        let (w, h) = (200usize, 100usize);
+        let mut out = vec![[0.5f32, 0.5, 0.5, 1.0]; w * h];
+        develop(&mut out, w, h, &CameraRaw { vignette_amount: -80.0, ..Default::default() }, false);
+        // Left-edge middle sits at r≈1: fully inside the vignette, same as the corner.
+        assert!((out[(h / 2) * w][0] - out[0][0]).abs() < 0.02, "{} {}", out[(h / 2) * w][0], out[0][0]);
+        // A point at r≈0.4 is still untouched.
+        assert!((out[(h / 2) * w + w / 2 + 40][0] - 0.5).abs() < 1e-4);
+    }
+
+    #[test]
+    fn vignette_tiny_frames_stay_finite() {
+        for round in [-100.0f32, 0.0, 100.0] {
+            for mid in [0.0f32, 50.0, 100.0] {
+                let mut out = vec![[0.5f32, 0.5, 0.5, 1.0]; 1];
+                develop(&mut out, 1, 1, &CameraRaw { vignette_amount: -80.0, vignette_roundness: round, vignette_midpoint: mid, ..Default::default() }, false);
+                assert!(out[0].iter().all(|v| v.is_finite()), "round {round} mid {mid}: {:?}", out[0]);
+            }
+        }
+    }
+
+    #[test]
+    fn vignette_low_midpoint_still_darkens_corners() {
+        let (w, h) = (200usize, 100usize);
+        for round in [-100.0f32, 0.0, 100.0] {
+            for feather in [0.0f32, 50.0] {
+                for mid in [0.0f32, 5.0] {
+                    let mut out = vec![[0.5f32, 0.5, 0.5, 1.0]; w * h];
+                    let p = CameraRaw {
+                        vignette_amount: -80.0,
+                        vignette_midpoint: mid,
+                        vignette_feather: feather,
+                        vignette_roundness: round,
+                        ..Default::default()
+                    };
+                    develop(&mut out, w, h, &p, false);
+                    assert!(out[0][0] < 0.4, "round {round} feather {feather} mid {mid}: corner {}", out[0][0]);
+                }
+            }
+        }
     }
 
     #[test]
