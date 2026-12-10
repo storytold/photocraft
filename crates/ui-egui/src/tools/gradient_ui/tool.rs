@@ -5,7 +5,7 @@
 
 use craft::behavior::kurbo::Point;
 use craft::behavior::{CancelReason, Cursor, CursorIcon, GesturePhase, PointerButton};
-use craft::keymap::Mods;
+use craft::keymap::{Key, Mods};
 use craft::ui::canvas::{CanvasTool, ContextSource, ToolAccess, ToolAction, ToolContext, ToolHostResponse, ToolPath, ToolPointer};
 use craft::ui::primitives::{DataWidth, Draw, PaintShape};
 use craft::ui::style::DataColor;
@@ -47,14 +47,18 @@ pub(crate) struct GradientDraw {
     pub(crate) redraw: Option<LayerId>,
     /// Whether the last sample snapped to 45°.
     pub(crate) shift: bool,
+    /// Whether this press draws or redraws a live fill, which Space can translate.
+    live: bool,
+    /// The previous unsnapped pointer sample, for translating both endpoints by the same delta.
+    last_pointer: [f32; 2],
     /// Whether the pointer has moved `MIN_DRAG` screen pixels from the press: only then does the release draw (unless
     /// it ends back on the press point).
     pub(crate) started: bool,
     /// Whether the drag has started and is not back on its press point, so a right press that ends it makes the
     /// gradient, as a release there would.
     far: bool,
-    /// Where the pointer was when the drag started: the end a new fill keeps on Escape (#17522).
-    first: Option<[f32; 2]>,
+    /// The first qualifying line, before any Space translation: a new fill keeps it on Escape (#17522).
+    first: Option<([f32; 2], [f32; 2])>,
     /// Whether this pass's right press ended the drag, so the canvas menu stays closed for it.
     ended_by_right_press: bool,
 }
@@ -181,15 +185,24 @@ fn report<T, E: std::fmt::Display>(app: &mut PhotocraftApp, result: Result<T, E>
 impl CanvasTool for GradientTool<'_> {
     fn press(&mut self, pointer: &ToolPointer, cx: &mut ToolContext<'_>) -> ToolAction {
         let Some(at) = doc_at(cx, pointer.pos) else { return ToolAction::Ignored };
-        self.state.redraw = self.scope.with_app(|app| if live_mode(app) { active_gradient(app).map(|(layer, ..)| layer.id) } else { None });
+        let (live, redraw) = self.scope.with_app(|app| {
+            let live = live_mode(app);
+            (live, if live { active_gradient(app).map(|(layer, ..)| layer.id) } else { None })
+        });
+        self.state.live = live;
+        self.state.redraw = redraw;
         self.state.from = Some(at);
         self.state.to = at;
+        self.state.last_pointer = at;
+        self.state.started = false;
         self.state.shift = pointer.mods.shift;
         ToolAction::Claimed
     }
 
     fn drag(&mut self, pointer: &ToolPointer, cx: &mut ToolContext<'_>) {
-        let (Some(from), Some(at)) = (self.state.from, doc_at(cx, pointer.pos)) else { return };
+        let (Some(mut from), Some(at)) = (self.state.from, doc_at(cx, pointer.pos)) else { return };
+        let previous = std::mem::replace(&mut self.state.last_pointer, at);
+        let translate_live = self.state.live && self.state.started && cx.held(Key::Space);
         if !self.state.started {
             let Some(space) = cx.space() else { return };
             let press = space.view.to_screen(Point::new(f64::from(from[0]), f64::from(from[1])));
@@ -201,10 +214,18 @@ impl CanvasTool for GradientTool<'_> {
             }
             self.state.started = true;
         }
-        self.state.shift = pointer.mods.shift;
-        self.state.to = snapped(from, at, pointer.mods.shift);
+        if translate_live {
+            let delta = [at[0] - previous[0], at[1] - previous[1]];
+            let translate = |p: [f32; 2]| [p[0] + delta[0], p[1] + delta[1]];
+            from = translate(from);
+            self.state.from = Some(from);
+            self.state.to = translate(self.state.to);
+        } else {
+            self.state.shift = pointer.mods.shift;
+            self.state.to = snapped(from, at, pointer.mods.shift);
+        }
         self.state.far = from != self.state.to;
-        self.state.first.get_or_insert(self.state.to);
+        self.state.first.get_or_insert((from, self.state.to));
     }
 
     fn release(&mut self, pointer: &ToolPointer, cx: &mut ToolContext<'_>) {
@@ -226,7 +247,7 @@ impl CanvasTool for GradientTool<'_> {
     fn cancel(&mut self, reason: CancelReason, _cx: &mut ToolContext<'_>) {
         let state = std::mem::take(&mut *self.state);
         let (CancelReason::Escape, Some(from), Some(first)) = (reason, state.from, state.first) else { return };
-        let to = if state.redraw.is_some() { state.to } else { first };
+        let (from, to) = if state.redraw.is_some() { (from, state.to) } else { first };
         if from != to {
             self.scope.with_app(|app| {
                 if live_mode(app) {
@@ -281,3 +302,7 @@ mod drag_threshold_tests;
 #[cfg(test)]
 #[path = "escape_drag_tests.rs"]
 mod escape_drag_tests;
+
+#[cfg(test)]
+#[path = "space_move_tests.rs"]
+mod space_move_tests;
