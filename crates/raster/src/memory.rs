@@ -144,9 +144,12 @@ fn apply(sample: Snapshot) -> Budgets {
     let tiles = std::env::var("PHOTOCRAFT_TILE_BUDGET_MB").ok().and_then(|s| s.parse::<u64>().ok()).map_or(b.tile_bytes, |mb| mb.saturating_mul(MIB));
     // A buffer making room ([`make_room`]) keeps its lower target until it has its room: the
     // residency worker's refresh in between set the budget back, and the tiles it had to move
-    // stayed.
-    let tiles = ADMISSIONS.lock().unwrap_or_else(PoisonError::into_inner).iter().fold(tiles, |t, &a| t.min(a));
+    // stayed. The lock is held through the publication, as in `Admission::set`: a target read
+    // before a buffer's lower one was added can't be published after it.
+    let admissions = ADMISSIONS.lock().unwrap_or_else(PoisonError::into_inner);
+    let tiles = admissions.iter().fold(tiles, |t, &a| t.min(a));
     crate::spill::set_budget(usize::try_from(tiles).unwrap_or(usize::MAX));
+    drop(admissions);
     b
 }
 
@@ -167,8 +170,8 @@ impl Admission {
         all.push(target);
         self.0 = Some(target);
         let lowest = all.iter().copied().min().unwrap_or(target);
-        drop(all);
         crate::spill::set_budget(usize::try_from(lowest).unwrap_or(usize::MAX).max(1));
+        drop(all);
     }
 }
 
@@ -204,8 +207,13 @@ pub fn heap_bytes() -> Option<u64> {
 /// memory move to the scratch disk first, as many as it takes. `Err` ("not enough memory") only
 /// when that can't make enough room: the buffer is larger than the memory limit leaves for it,
 /// or the tiles in the way can't move (the scratch disk is off, paused after a failure or full).
+/// A buffer within the working-set allowance left (`transient_bytes` less what is reserved) is
+/// never refused, as [`try_reserve_operation`] never refuses one: tiles still move for it first.
 pub fn make_room(bytes: u64) -> Result<(), String> {
-    let refused = |why: &str| format!("not enough memory for {} MB ({why})", bytes.div_ceil(MIB));
+    let floor = |b: &Budgets, reserved: u64| bytes <= b.transient_bytes.saturating_sub(reserved);
+    let refused = |b: &Budgets, reserved: u64, why: &str| {
+        if floor(b, reserved) { Ok(()) } else { Err(format!("not enough memory for {} MB ({why})", bytes.div_ceil(MIB))) }
+    };
     let mut admission = Admission(None);
     let mut moved = false;
     // Each pass moves a bounded number of tiles; a few passes cover several gigabytes. A pass that
@@ -224,19 +232,25 @@ pub fn make_room(bytes: u64) -> Result<(), String> {
         }
         // Every tile in memory moved out still wouldn't leave enough.
         if bytes > free.saturating_add(tiles) {
-            return Err(refused("the memory limit, after moving every image tile to the scratch disk"));
+            return refused(&b, reserved, "the memory limit, after moving every image tile to the scratch disk");
         }
         if !crate::spill::enabled() {
-            return Err(refused("no scratch disk to move image tiles to"));
+            return refused(&b, reserved, "no scratch disk to move image tiles to");
         }
         if crate::spill::paused() {
-            return Err(refused("the scratch disk is full or failing"));
+            return refused(&b, reserved, "the scratch disk is full or failing");
         }
         admission.set(tiles.saturating_sub(bytes - free).max(1));
         crate::spill::maintain_budget();
         moved |= (crate::spill::stats().resident_bytes as u64) < tiles;
     }
-    Err(refused(if moved { "the scratch disk couldn't take the image tiles fast enough" } else { "no image tile could move to the scratch disk" }))
+    // The last pass may have made the room: measure once more.
+    let b = if heap_bytes().is_some() { refresh_fast() } else { refresh() };
+    let (sample, _, reserved) = stats();
+    if bytes <= b.effective_process_bytes.saturating_sub(sample.process_resident_bytes.saturating_add(reserved)) {
+        return Ok(());
+    }
+    refused(&b, reserved, if moved { "the scratch disk couldn't take the image tiles fast enough" } else { "no image tile could move to the scratch disk" })
 }
 
 pub fn configure(policy: Policy) -> Budgets {
