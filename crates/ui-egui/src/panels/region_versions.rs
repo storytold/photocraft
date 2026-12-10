@@ -155,7 +155,8 @@ pub(crate) fn title_bar(app: &PhotocraftApp) -> u64 {
 /// ([`families_key`](crate::type_tool::families_key)). Every other panel shows only what every version holds.
 pub(crate) fn panel(app: &PhotocraftApp, id: &str) -> u64 {
     match id {
-        "navigator" => version(app, (view(app), adjustment_preview(app))),
+        // The thumbnail composites the same display document as the canvas, so every canvas preview shows in it.
+        "navigator" => version(app, (view(app), adjustment_preview(app), canvas(app))),
         "layers" => {
             let filter_pick = app.session.active().and_then(|st| app.smart_filter_picks.get(&st.doc.id).copied());
             let requests = (app.layers_rename, app.find_layers_focus, app.pending_reveal.as_ref().map(|(layer, _)| *layer), app.move_pick, filter_pick);
@@ -382,6 +383,15 @@ pub(crate) fn canvas(app: &PhotocraftApp) -> u64 {
         crate::prefs_ui::overlay_preview_key(app),
         crate::filter_dialog::convert_profile_previewing(app),
         crate::blend_preview::canvas_key(app),
+        // Previews that no input reaches the canvas for: a dialog's guides, a panel's gradient stop drag, a layer drag
+        // over the Layers panel and a Content-Aware Move box's result.
+        (
+            crate::new_guide_ui::canvas_key(app),
+            crate::guide_layout_ui::canvas_key(app),
+            crate::gradient_ui::canvas_key(app),
+            crate::layers_panel_ui::reorder_canvas_key(app),
+            crate::cam_preview::canvas_key(app),
+        ),
     );
     let opening: Vec<_> = crate::jobs_ui::open_tabs(app).into_iter().map(|(job, _, fraction)| (job, fraction.map(f32::to_bits))).collect();
     let display = crate::monitor_status::view_display(app, app.ctx());
