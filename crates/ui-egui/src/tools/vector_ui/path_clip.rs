@@ -37,9 +37,14 @@ enum PanelTarget {
     None,
     /// The row addresses a path, as the engine's path commands address it.
     Path(Value),
-    /// The selection names a saved path that the path commands read as the active layer's
-    /// path: the components would land in the layer instead, so the paste is refused.
-    Ambiguous(String),
+    /// The selection names a saved path that the path commands read as another path: the
+    /// components would land in that one instead, so the paste is refused.
+    Ambiguous {
+        /// The saved path's name.
+        name: String,
+        /// The path the name stands for.
+        taken_by: &'static str,
+    },
 }
 
 /// The Paths panel's explicit selection — where Edit › Paste puts the copied components, as
@@ -60,10 +65,13 @@ fn panel_target(app: &PhotocraftApp) -> PanelTarget {
         PathRow::Work => PanelTarget::Path(json!({"name": "work"})),
         // The layer row addresses the active layer's shape path (or its vector mask).
         PathRow::Layer => PanelTarget::Path(json!({"name": "layer"})),
-        // A saved path named "layer" (a PSD can carry one) has no address of its own: the
-        // path commands read that name as the active layer's path, so the paste would land
-        // in the layer instead of the path the row names.
-        PathRow::Saved if row.name == "layer" => PanelTarget::Ambiguous(row.name.clone()),
+        // A saved path whose name the path commands read as another path has no address of
+        // its own: the paste would land in the work path or in the active layer's path
+        // instead of the path the row names. A PSD can carry such a name.
+        PathRow::Saved if row.name == "layer" => PanelTarget::Ambiguous { name: row.name.clone(), taken_by: "the active layer's path" },
+        PathRow::Saved if photocraft_engine::vector_cmds::is_work(Some(&row.name)) => {
+            PanelTarget::Ambiguous { name: row.name.clone(), taken_by: "the work path" }
+        }
         PathRow::Saved => PanelTarget::Path(json!({"name": row.name})),
     }
 }
@@ -110,14 +118,17 @@ pub(crate) fn intercept(app: &mut PhotocraftApp, id: &str, params: &Value) -> Op
             }
             // Photoshop pastes into the path selected in the Paths panel; only with nothing
             // selected does the paste become a new saved "Pasted Path" (selected afterwards).
+            //
+            // An explicit destination wins: the panel's selection is only the target when the
+            // caller named none — and only then is an ambiguous row refused, because the
+            // paste would land in the path the name stands for.
             let target = match panel_target(app) {
                 PanelTarget::None => None,
                 PanelTarget::Path(t) => Some(t),
-                // A saved path named "layer" has no address of its own: the paste would
-                // land in the active layer's path instead of the path the row names.
-                PanelTarget::Ambiguous(name) => {
-                    return Some(Err(format!("the saved path \"{name}\" cannot be addressed: \"layer\" is the active layer's path")));
+                PanelTarget::Ambiguous { name, taken_by } if p.get("name").is_none() => {
+                    return Some(Err(format!("the saved path \"{name}\" cannot be addressed: the path commands read that name as {taken_by}")));
                 }
+                PanelTarget::Ambiguous { .. } => None,
             };
             // An explicit destination wins: the panel's selection is only the target when the
             // caller named none.
@@ -518,5 +529,67 @@ mod tests {
         assert_eq!(shape(&app).1.path.subpaths.len(), 2, "the shape is untouched");
         assert!(saved(&app, "Pasted Path").is_none(), "no path was pasted");
         assert!(app.session.path_clipboard.is_some(), "the path clip is untouched");
+    }
+
+    /// A saved path named like the work path has no address of its own: the path commands
+    /// read that name (in any spelling) as the work path, so the paste would land there
+    /// instead of in the path the row names.
+    #[test]
+    fn a_saved_path_named_work_is_refused() {
+        let (mut app, _) = two_squares_inner_selected();
+        app.run("edit.copy", json!({})).unwrap();
+        app.run("path.set", json!({"name": "work", "path": {"subpaths": [{"closed": true, "knots": [[150, 20], [190, 20], [190, 60], [150, 60]]}]}})).unwrap();
+        // A saved path named "WORK", as a PSD can carry beside the work path.
+        app.session
+            .edit("Add path", |doc, _| {
+                doc.paths.push(photocraft_doc::NamedPath {
+                    name: "WORK".into(),
+                    path: photocraft_doc::Path::new(vec![photocraft_doc::vector::Subpath::polygon(&[(20.0, 20.0), (60.0, 20.0), (60.0, 60.0), (20.0, 60.0)])]),
+                    psd_raw: None,
+                    symmetry: None,
+                });
+                Ok(())
+            })
+            .unwrap();
+        app.ui.selected_path = Some("WORK".into());
+        let r = app.run("edit.paste", json!({}));
+        assert!(r.is_err(), "the ambiguous paste is refused: {r:?}");
+        let work = app.session.active().unwrap().doc.work_path.clone().expect("the work path");
+        assert_eq!(work.subpaths.len(), 1, "the work path is untouched");
+        assert!(app.session.path_clipboard.is_some(), "the path clip survives the refusal");
+    }
+
+    /// An explicit destination wins over the panel's selection: the ambiguous row is refused
+    /// only when the caller named no path itself.
+    #[test]
+    fn an_explicit_destination_wins_over_an_ambiguous_row() {
+        let (mut app, _) = two_squares_inner_selected();
+        app.run("edit.copy", json!({})).unwrap();
+        // A saved path named "layer", as a PSD can carry: the path commands cannot address it.
+        app.session
+            .edit("Add path", |doc, _| {
+                doc.paths.push(photocraft_doc::NamedPath {
+                    name: "layer".into(),
+                    path: photocraft_doc::Path::new(vec![photocraft_doc::vector::Subpath::polygon(&[
+                        (150.0, 20.0),
+                        (190.0, 20.0),
+                        (190.0, 60.0),
+                        (150.0, 60.0),
+                    ])]),
+                    psd_raw: None,
+                    symmetry: None,
+                });
+                Ok(())
+            })
+            .unwrap();
+        app.ui.selected_path = Some("layer".into());
+        // The same row refuses a plain paste: the components would land in the layer.
+        assert!(app.run("edit.paste", json!({})).is_err(), "the plain paste into the ambiguous row is refused");
+        let rect = json!({"subpaths": [{"closed": true, "knots": [[5, 5], [15, 5], [15, 15], [5, 15]]}]});
+        app.run("path.set", json!({"name": "Destination", "path": rect})).unwrap();
+        // The paste names its destination: the panel's row is not its target and does not
+        // refuse it.
+        app.run("edit.paste", json!({"name": "Destination"})).unwrap();
+        assert_eq!(saved(&app, "Destination").unwrap().subpaths.len(), 2, "the named path received the component");
     }
 }
