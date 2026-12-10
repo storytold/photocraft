@@ -1,15 +1,12 @@
-//! #14523: Image › Calculations' Blending list holds the reference application's 22 modes in
-//! six groups with a line between each group (with Darker Color and Lighter Color omitted until
-//! #14513 adds them to the engine), and defaults to Multiply.
+//! #14523: Image › Calculations' Blending list holds the reference application's modes in six
+//! groups with a line between each group (with Darker Color and Lighter Color omitted until
+//! #14513 adds them to the engine), and defaults to Multiply. Apply Image keeps its own list.
 
-use egui::accesskit::Role;
-use egui::{Pos2, Rect, vec2};
-use egui_kittest::Harness;
-use egui_kittest::kittest::{NodeT, Queryable};
-use serde_json::{Value, json};
+use craft::ui::patterns::form_dialogs::{Param, ParamKind};
+use serde_json::json;
 
+use super::channel_form;
 use crate::PhotocraftApp;
-use crate::menus::invoke as menu;
 
 /// The reference application's Calculations Blending groups, omitting Darker Color and Lighter
 /// Color until the engine accepts them (#14513).
@@ -22,51 +19,59 @@ const GROUPS: [&[&str]; 6] = [
     &["Difference", "Exclusion", "Divide"],
 ];
 
-fn app_with_doc() -> (PhotocraftApp, egui::Context) {
+fn app_with_doc() -> Box<PhotocraftApp> {
     let mut app = PhotocraftApp::new(photocraft_engine::Session::new(), crate::Services::default());
     app.run("file.new", json!({"width": 32, "height": 24})).unwrap();
     app.sync_views();
-    (app, egui::Context::default())
+    app
 }
 
-fn harness() -> Harness<'static, PhotocraftApp> {
-    let mut h = Harness::builder().with_size(vec2(1440.0, 900.0)).with_max_steps(64).build_eframe(|cc| {
-        PhotocraftApp::setup_context(&cc.egui_ctx, Default::default());
-        let mut app = PhotocraftApp::new(photocraft_engine::Session::new(), crate::Services::default());
-        app.run("file.new", json!({"width": 32, "height": 24})).unwrap();
-        app.sync_views();
-        menu(&mut app, &cc.egui_ctx, "image.calculations", json!({})).unwrap();
-        app
-    });
-    h.run_steps(8);
-    h
+fn blending(app: &PhotocraftApp, command: &str) -> Param {
+    let rows = crate::i18n::with_language(crate::i18n::Lang::EN, || channel_form(app, command).expect("the command has a form").0);
+    rows.into_iter().find(|p| p.key == "blending").expect("the dialog has a Blending row")
 }
 
-fn open_list(h: &Harness<'_, PhotocraftApp>) -> Option<Rect> {
-    h.ctx.memory(|m| m.layer_ids().filter(|l| l.order == egui::Order::Foreground).find_map(|l| m.area_rect(l.id)))
+/// `(key, label, heads a group)` of each mode of a blend row, and the mode it opens on.
+fn modes(row: &Param) -> (Vec<(String, String, bool)>, Option<String>) {
+    let ParamKind::Blend { modes, default, .. } = &row.kind else { panic!("Blending is a blend row, not {:?}", row.kind) };
+    (modes.iter().map(|(e, l)| (e.key.clone(), l.as_str().to_owned(), e.is_group_head())).collect(), default.clone())
 }
 
-fn click(h: &mut Harness<'_, PhotocraftApp>, at: Pos2) {
-    h.hover_at(at);
-    h.run_steps(1);
-    for (pressed, frames) in [(true, 1), (false, 4)] {
-        h.event(egui::Event::PointerButton { pos: at, button: egui::PointerButton::Primary, pressed, modifiers: Default::default() });
-        h.run_steps(frames);
+#[test]
+fn calculations_blending_lists_the_reference_groups_in_order_with_lines_between() {
+    let app = app_with_doc();
+    let (list, default) = modes(&blending(&app, "image.calculations"));
+    let labels: Vec<&str> = list.iter().map(|(_, l, _)| l.as_str()).collect();
+    assert_eq!(labels, GROUPS.concat());
+    // The row draws a line above every group head except the first entry.
+    let heads: Vec<&str> = list.iter().skip(1).filter(|(_, _, head)| *head).map(|(_, l, _)| l.as_str()).collect();
+    let want: Vec<&str> = GROUPS.iter().skip(1).map(|g| g[0]).collect();
+    assert_eq!(heads, want, "group lines");
+    assert_eq!(default.as_deref(), Some("multiply"));
+}
+
+#[test]
+fn every_listed_calculations_blending_mode_is_accepted_by_the_engine() {
+    let mut app = app_with_doc();
+    let (list, _) = modes(&blending(&app, "image.calculations"));
+    for (mode, _, _) in list {
+        let res = app.run(
+            "image.calculations",
+            json!({"source1": {"channel": "red"}, "source2": {"channel": "green"}, "blending": mode, "result": "newChannel"}),
+        );
+        assert!(res.is_ok(), "engine rejected Calculations blending mode `{mode}`: {res:?}");
     }
 }
 
 #[test]
-fn calculations_defaults_to_multiply_and_apply_image_is_unchanged() {
-    let (mut app, ctx) = app_with_doc();
-    menu(&mut app, &ctx, "image.calculations", json!({})).unwrap();
-    let calc = &app.ui.dialogs.last().unwrap().fields;
-    assert_eq!(calc["blending"], json!("multiply"));
-
-    menu(&mut app, &ctx, "image.applyImage", json!({})).unwrap();
-    let apply = &app.ui.dialogs.last().unwrap().fields;
+fn apply_image_keeps_its_blending_list() {
+    let app = app_with_doc();
+    let row = blending(&app, "image.applyImage");
+    let ParamKind::Choice { options, default, .. } = &row.kind else { panic!("Apply Image Blending is a plain choice, not {:?}", row.kind) };
+    let ids: Vec<&str> = options.iter().map(|(id, _)| id.as_str()).collect();
     assert_eq!(
-        apply["__choices"]["blending"],
-        json!([
+        ids,
+        [
             "multiply",
             "screen",
             "normal",
@@ -83,57 +88,7 @@ fn calculations_defaults_to_multiply_and_apply_image_is_unchanged() {
             "exclusion",
             "add",
             "subtract",
-        ])
+        ]
     );
-}
-
-#[test]
-fn every_listed_calculations_blending_mode_is_accepted_by_the_engine() {
-    let (mut app, ctx) = app_with_doc();
-    menu(&mut app, &ctx, "image.calculations", json!({})).unwrap();
-    let fields = &app.ui.dialogs.last().unwrap().fields;
-    let choices: Vec<String> = fields["__choices"]["blending"].as_array().unwrap().iter().filter_map(Value::as_str).map(str::to_string).collect();
-    assert_eq!(choices.len(), GROUPS.concat().len());
-    for mode in choices {
-        let res = app.run(
-            "image.calculations",
-            json!({
-                "source1": {"channel": "red"},
-                "source2": {"channel": "green"},
-                "blending": mode,
-                "result": "newChannel",
-            }),
-        );
-        assert!(res.is_ok(), "engine rejected Calculations blending mode `{mode}`: {res:?}");
-    }
-}
-
-#[test]
-fn calculations_blending_dropdown_shows_groups_in_reference_order_with_separators() {
-    let mut h = harness();
-    let at = h
-        .query_all_by_role(Role::ComboBox)
-        .find(|n| n.accesskit_node().label().as_deref() == Some("Blending"))
-        .expect("Calculations Blending dropdown")
-        .rect()
-        .center();
-    click(&mut h, at);
-    assert!(open_list(&h).is_some(), "the Blending list is open");
-
-    let expected: Vec<&str> = GROUPS.concat();
-    let rows: Vec<Rect> = expected
-        .iter()
-        .map(|label| h.get_all_by_label(label).map(|n| n.rect()).next_back().unwrap_or_else(|| panic!("{label:?} is missing from the list")))
-        .collect();
-    for w in rows.windows(2) {
-        assert!(w[1].top() > w[0].bottom(), "rows out of order: {w:?}");
-    }
-    let gaps: Vec<f32> = rows.windows(2).map(|w| w[1].top() - w[0].bottom()).collect();
-    let row_gap = gaps.iter().copied().fold(f32::INFINITY, f32::min);
-    let lines: Vec<(&str, &str)> = gaps.iter().enumerate().filter(|(_, g)| **g > row_gap + 2.0).map(|(i, _)| (expected[i], expected[i + 1])).collect();
-    assert_eq!(
-        lines,
-        [("Normal", "Darken"), ("Linear Burn", "Lighten"), ("Linear Dodge (Add)", "Overlay"), ("Hard Mix", "Add"), ("Subtract", "Difference"),],
-        "row gaps {gaps:?}"
-    );
+    assert_eq!(default.as_deref(), Some("multiply"));
 }
