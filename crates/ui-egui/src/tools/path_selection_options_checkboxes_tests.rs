@@ -12,7 +12,7 @@ use photocraft_doc::{LayerContent, LayerId};
 use serde_json::{Value, json};
 
 use crate::PhotocraftApp;
-use crate::canvas::{ToolEvent, tool_event};
+use crate::canvas::{ToolEvent, tool_event, tool_event_response};
 use crate::control::{ControlRequest, Reply, handle};
 use crate::state::{Tool, ToolOptions};
 
@@ -124,6 +124,32 @@ fn a_move_with_align_edges_on_lands_on_whole_pixels() {
     }
 }
 
+/// A component selection left on another shape layer doesn't stop the targeted shape's whole move from snapping. A
+/// Shift press off every component keeps that selection, and the drag still moves the targeted shape.
+#[test]
+fn a_component_selected_on_another_shape_keeps_align_edges() {
+    let mut app = PhotocraftApp::new(photocraft_engine::Session::new(), crate::Services::default());
+    app.run("file.new", json!({"width": 200, "height": 100})).unwrap();
+    app.ui.tool = Tool::PathSelection;
+    let r = app.run("shape.create", json!({"kind": "rect", "rect": [100, 10, 20, 20], "fill": "#c02050"})).unwrap();
+    let other = LayerId(r["layer"].as_u64().unwrap());
+    app.run("shape.create", json!({"kind": "rect", "rect": [150, 10, 20, 20], "addTo": other.0})).unwrap();
+    let id = shape(&mut app, true);
+    app.run("layer.select", json!({"layer": other.0})).unwrap();
+    crate::path_components::press(&mut app, [110.0, 10.0], false);
+    app.run("layer.select", json!({"layer": id.0})).unwrap();
+    let shift = Modifiers::SHIFT;
+    tool_event(&mut app, ToolEvent::Down { x: 5.0, y: 60.0, pressure: 1.0 }, shift);
+    tool_event(&mut app, ToolEvent::Move { x: 6.5, y: 60.0, pressure: 1.0 }, shift);
+    tool_event(&mut app, ToolEvent::Move { x: 8.0, y: 60.0, pressure: 1.0 }, shift);
+    let (r, path, heads) = crate::path_components::selected(&app).expect("the other shape keeps one component selected");
+    assert_eq!(r, crate::direct_select::PathRef::Layer(other.0));
+    assert!(heads.len() < path.components().len());
+    tool_event(&mut app, ToolEvent::Up { x: 8.0, y: 60.0 }, shift);
+    let got = bounds(&app, id);
+    assert!((got.0 - 13.0).abs() < 1e-9 && (got.1 - 11.0).abs() < 1e-9, "{got:?}");
+}
+
 #[test]
 fn constrain_path_dragging_is_off_by_default_and_reset_tool_clears_it() {
     assert!(!ToolOptions::default().path_constrain_dragging, "off by default");
@@ -167,6 +193,26 @@ fn the_drag_preview_lands_where_the_release_does() {
     let anchors = || path.subpaths.iter().flat_map(|s| s.knots.iter()).map(|k| k.anchor);
     let (x0, y0) = (anchors().map(|p| p.x).fold(f64::MAX, f64::min), anchors().map(|p| p.y).fold(f64::MAX, f64::min));
     assert!((x0 - 13.0).abs() < 1e-9 && (y0 - 13.0).abs() < 1e-9, "the preview starts at ({x0}, {y0})");
+}
+
+/// The drag readout shows the distance the release will move the shape, Align Edges included.
+#[test]
+fn the_drag_readout_shows_the_aligned_offset() {
+    use craft::ui::runtime::env::{Env, UnitKind};
+    for (aligned, expected) in [(true, [2.7, 2.4]), (false, [3.0, 2.0])] {
+        let mut app = PhotocraftApp::new(photocraft_engine::Session::new(), crate::Services::default());
+        app.run("file.new", json!({"width": 200, "height": 100})).unwrap();
+        app.ui.tool = Tool::PathSelection;
+        app.ui.extras.snap = false;
+        shape(&mut app, aligned);
+        tool_event(&mut app, ToolEvent::Down { x: 20.0, y: 20.0, pressure: 1.0 }, Modifiers::NONE);
+        tool_event(&mut app, ToolEvent::Move { x: 21.5, y: 21.0, pressure: 1.0 }, Modifiers::NONE);
+        let response = tool_event_response(&mut app, ToolEvent::Move { x: 23.0, y: 22.0, pressure: 1.0 }, Modifiers::NONE);
+        let readout = response.readout.expect("the moved shape requests a readout");
+        let units = Env::of_root(app.ctx()).units();
+        let values = readout.rows.iter().map(|(_, value)| value.clone()).collect::<Vec<_>>();
+        assert_eq!(values, expected.map(|v: f64| units.text(UnitKind::Pixels, v, 1..=1)).to_vec(), "Align Edges {aligned}");
+    }
 }
 
 /// Constrain Path Dragging is not part of a Path Selection tool preset, as in the reference
