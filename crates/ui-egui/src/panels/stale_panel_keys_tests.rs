@@ -2,7 +2,8 @@
 //! target, the options bar's panel toggles, the Layers panel's font scan and its rollover on the canvas.
 
 use egui_kittest::Harness;
-use egui_kittest::kittest::Queryable;
+use egui::accesskit::Role;
+use egui_kittest::kittest::{NodeT, Queryable};
 use serde_json::json;
 
 use super::region_versions;
@@ -56,12 +57,22 @@ fn a_font_scan_result_moves_the_layers_version() {
     assert_ne!(region_versions::panel(h.state(), "layers"), before);
 }
 
+/// The centre of the Background's row in the Layers panel (the name also labels other controls).
+fn background_row(h: &Harness<'static, Box<PhotocraftApp>>) -> egui::Pos2 {
+    let row = h
+        .query_all_by_label("Background")
+        .find(|n| matches!(n.accesskit_node().role(), Role::Row | Role::ListItem | Role::TreeItem | Role::ListBoxOption))
+        .expect("a Layers row named Background");
+    let b = row.accesskit_node().bounding_box().expect("a laid out row");
+    egui::pos2(((b.x0 + b.x1) / 2.0) as f32, ((b.y0 + b.y1) / 2.0) as f32)
+}
+
 /// A layer hovered in the Layers panel stays outlined on the canvas while the pointer rests or moves within its row,
 /// where the memoized panel does not run, and ends when the pointer leaves the panel.
 #[test]
 fn the_layers_rollover_lasts_while_the_pointer_stays_on_the_row() {
     let mut h = harness();
-    let row = h.get_by_label("Background").rect().center();
+    let row = background_row(&h);
     h.hover_at(row);
     h.run_steps(4);
     let hovered = h.state().hover_layer;

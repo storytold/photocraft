@@ -4,6 +4,7 @@
 
 use craft::imaging::layer_style::StyleValue;
 use craft::imaging::ui::layer_style::HostedLayerStyle;
+use craft::ui::dialog::StackDialog as _;
 use egui_kittest::Harness;
 use photocraft_color::BlendMode;
 use photocraft_doc::LayerId;
@@ -14,33 +15,38 @@ use crate::state::Tool;
 
 /// A preview the canvas shows that a change outside the canvas drives.
 struct Trial {
-    /// The step of `canvas::display_doc` that shows it.
+    /// The step of `canvas::display_doc` that shows it, or the canvas code that draws it.
     source: &'static str,
     name: &'static str,
     /// Puts the app where the preview shows: a dialog open on its opening value, a layer to preview on.
     open: fn(&mut PhotocraftApp),
     /// Changes what the preview shows, with no command and no input to the canvas.
     change: fn(&mut PhotocraftApp),
+    /// What the canvas draws of the preview, as the code that draws it reads it.
+    shown: fn(&mut PhotocraftApp) -> String,
 }
 
 /// The steps of `canvas::display_doc` whose preview changes only with input to the canvas itself (a drag or a box on
 /// it), which runs the canvas, or with state the canvas version already holds that a trial can't set without that
 /// input.
-const CANVAS_DRIVEN: [(&str, &str); 11] = [
+const CANVAS_DRIVEN: [(&str, &str); 10] = [
     ("frame_tool::display_doc", "a Frame tool drag or a frame's box on the canvas"),
     ("type_tool::special_mode_mask_layer", "the Type Mask being typed on the canvas (the caret)"),
     ("type_path_placement::display_doc", "the handles of type on a path, dragged on the canvas"),
     ("type_transform::display_doc", "a type transform box dragged on the canvas"),
     ("type_box_preview::display_doc", "a paragraph box handle dragged on the canvas; its render polls through the framework"),
     ("distort_ui::display_doc", "Puppet and Perspective Warp pins dragged on the canvas (their bars are in the version)"),
-    ("gradient_ui::display_doc", "a Gradient tool drag on the canvas"),
     ("move_ui::display_doc", "a Move tool drag on the canvas"),
     ("patch_preview::display_doc", "a Patch tool drag on the canvas"),
-    ("cam_preview::display_doc", "a Content-Aware Move drag or box on the canvas"),
+    (
+        "cam_preview::display_doc",
+        "a Content-Aware Move drag or box on the canvas; the worker's result lands with neither, and \
+         `cam_preview`'s own test sees it change the version",
+    ),
     ("adjustment_bottom_row::display_doc", "View previous state, held from the Properties panel while its button draws"),
 ];
 
-const TRIALS: [Trial; 11] = [
+const TRIALS: [Trial; 14] = [
     Trial {
         source: "layer_style::display_doc",
         name: "Layer Style effects",
@@ -53,6 +59,7 @@ const TRIALS: [Trial; 11] = [
             let shadow = draft.style.effects[0].id;
             draft.set_param(shadow, "distance", StyleValue::Number(24.0));
         },
+        shown: document_shown,
     },
     Trial {
         source: "solid_fill_ui::display_doc",
@@ -62,6 +69,7 @@ const TRIALS: [Trial; 11] = [
             crate::solid_fill_ui::open(app).expect("the fill's picker opens");
         },
         change: pick_orange,
+        shown: document_shown,
     },
     Trial {
         source: "shape_fill_ui::display_doc",
@@ -71,6 +79,7 @@ const TRIALS: [Trial; 11] = [
             crate::shape_fill_ui::open(app).expect("the shape's picker opens");
         },
         change: pick_orange,
+        shown: document_shown,
     },
     Trial {
         source: "color_picker_preview::display_doc",
@@ -81,6 +90,7 @@ const TRIALS: [Trial; 11] = [
             crate::type_tool::open_color_picker(app, [0.0; 3]);
         },
         change: pick_orange,
+        shown: document_shown,
     },
     Trial {
         source: "type_panels_ui::color_picker::display_doc",
@@ -93,6 +103,7 @@ const TRIALS: [Trial; 11] = [
                 .expect("the style's picker opens");
         },
         change: pick_orange,
+        shown: document_shown,
     },
     Trial {
         source: "pattern_fill_ui::display_doc",
@@ -105,6 +116,7 @@ const TRIALS: [Trial; 11] = [
             let ctx = app.ctx().clone();
             app.framework.dialogs.set_json_field(&ctx, id, "scale", json!(300.0)).unwrap();
         },
+        shown: document_shown,
     },
     Trial {
         source: "type_font_preview::display_doc",
@@ -114,6 +126,7 @@ const TRIALS: [Trial; 11] = [
             app.run("type.create", json!({"text": "Sample", "font": "Inter", "size": 18})).unwrap();
         },
         change: |app| crate::type_font_preview::follow(app, Some("JetBrains Mono"), None),
+        shown: document_shown,
     },
     Trial {
         source: "adjust_preview::display_doc",
@@ -129,6 +142,7 @@ const TRIALS: [Trial; 11] = [
             params["brightness"] = json!(40);
             dialog.value_mut().value = crate::adjust_editors::values::from_params(&kind, &params, &dialog.value().cx).unwrap();
         },
+        shown: document_shown,
     },
     Trial {
         source: "live_adjust",
@@ -137,6 +151,7 @@ const TRIALS: [Trial; 11] = [
             app.run("layer.newAdjustmentLayer.levels", json!({})).unwrap();
         },
         change: |app| app.live_adjust = Some((active_layer(app), json!({"outWhite": 100}))),
+        shown: document_shown,
     },
     Trial {
         source: "blend_preview::display_doc",
@@ -146,6 +161,7 @@ const TRIALS: [Trial; 11] = [
             let layer = active_layer(app);
             crate::blend_preview::hover(app, &[layer], Some(BlendMode::Multiply));
         },
+        shown: document_shown,
     },
     Trial {
         source: "layers_panel_ui::display_reorder",
@@ -160,11 +176,67 @@ const TRIALS: [Trial; 11] = [
             let target = st.doc.layers.iter().map(|l| l.id).find(|&id| id != moved && Some(id) != st.doc.layers.first().map(|l| l.id)).unwrap();
             crate::layers_panel_ui::preview_reorder(app, &json!({"layer": moved.0, "target": target.0, "position": "below"}));
         },
+        shown: document_shown,
+    },
+    Trial {
+        source: "gradient_ui::display_doc",
+        name: "a gradient stop dragged in Properties",
+        open: |app| {
+            app.run("layer.newFillLayer.gradient", json!({"from": "#0000ff", "to": "#00ff00", "angle": 0})).unwrap();
+        },
+        change: |app| {
+            let layer = active_layer(app);
+            crate::gradient_ui::testing::drag_in_panel(app, layer, json!({"angle": 90}));
+        },
+        shown: document_shown,
+    },
+    Trial {
+        source: "rulers: Edit Selected Guides' draft",
+        name: "a guide's position typed in Edit Selected Guides",
+        open: |app| {
+            app.run("view.newGuide", json!({"orientation": "vertical", "position": 10})).unwrap();
+            crate::guide_select::select(app, true, 0);
+            crate::new_guide_ui::open_edit(app).expect("Edit Selected Guides opens on the guide");
+        },
+        change: |app| {
+            let id = crate::new_guide_ui::dialog_id(app).expect("the dialog is open");
+            crate::new_guide_ui::set_field(app, id, "position", json!(30.0)).unwrap();
+        },
+        shown: guides_shown,
+    },
+    Trial {
+        source: "rulers: New Guide Layout's preview",
+        name: "the columns of New Guide Layout",
+        open: |app| {
+            crate::guide_layout_ui::open(app).expect("New Guide Layout opens");
+        },
+        change: |app| {
+            let id = app.framework.dialogs.stack().top().expect("the dialog is open");
+            let ctx = app.ctx().clone();
+            let dialog = app.framework.dialogs.get_by_id::<craft::ui::patterns::form_dialogs::HostedGuideLayoutDialog>(id).expect("the hosted dialog");
+            let mut columns = dialog.json_fields().unwrap()["columns"].clone();
+            columns["enabled"] = json!(true);
+            columns["number"] = json!(columns["number"].as_u64().unwrap_or(1) + 3);
+            app.framework.dialogs.set_json_field(&ctx, id, "columns", columns).unwrap();
+        },
+        shown: guides_shown,
     },
 ];
 
 fn active_layer(app: &PhotocraftApp) -> LayerId {
     app.session.active().unwrap().active_layer.unwrap()
+}
+
+/// What the canvas shows of the document: the compositor key of `canvas::display_doc`.
+fn document_shown(app: &mut PhotocraftApp) -> String {
+    crate::canvas::display_doc(app, 0).1.to_string()
+}
+
+/// The guides the canvas draws over the document, read as `canvas::rulers` reads them: Edit Selected Guides' draft,
+/// else New Guide Layout's preview.
+fn guides_shown(app: &mut PhotocraftApp) -> String {
+    let doc = app.session.active().unwrap().doc.clone();
+    format!("{:?}{:?}", crate::new_guide_ui::edit_preview(app, &doc), crate::guide_layout_ui::preview(app, &doc))
 }
 
 /// Moves the Color Picker on top to orange, as a drag in its field does.
@@ -222,12 +294,12 @@ fn every_canvas_preview_changes_the_canvas_version() {
         let before = super::region_versions::canvas(h.state());
         h.run_steps(2);
         assert_eq!(super::region_versions::canvas(h.state()), before, "{}: the canvas version settles before the change", trial.name);
-        let shown_before = crate::canvas::display_doc(h.state_mut(), 0).1;
+        let shown_before = (trial.shown)(h.state_mut());
 
         (trial.change)(h.state_mut());
         h.run_steps(4);
         let after = super::region_versions::canvas(h.state());
-        assert_ne!(crate::canvas::display_doc(h.state_mut(), 0).1, shown_before, "{}: the trial changes what the canvas shows", trial.name);
+        assert_ne!((trial.shown)(h.state_mut()), shown_before, "{}: the trial changes what the canvas shows", trial.name);
         if after == before {
             missing.push(trial.name);
         }
