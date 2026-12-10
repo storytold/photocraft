@@ -476,6 +476,9 @@ pub(crate) const SAVE_FOR_WEB: &str = "file.export.saveForWebLegacy";
 /// Layer › Copy CSS: refused under an open box too, as it would copy the bounds from before it.
 const COPY_CSS: &str = photocraft_engine::layer_css_cmds::ID;
 
+/// Layer › Copy SVG: refused under an open box for the same reason (#18300).
+const COPY_SVG: &str = photocraft_engine::layer_svg_cmds::ID;
+
 /// File › Share: refused under an open box too, as it would share the committed pixels without the box.
 /// Both ids: the menu and options-bar one, and the engine command the control channel can call.
 const SHARE_MENU: &str = "file.export.shareJpg";
@@ -517,8 +520,8 @@ pub fn is_enabled(app: &PhotocraftApp, id: &str) -> Option<bool> {
         // No Toggle Last State or history jump under the box, and one box at a time.
         "edit.toggleLastState" | "history.selectState" | "edit.contentAwareScale" | "edit.puppetWarp" => Some(false),
         // Save for Web exports the committed document and would ignore the pending box (#6737).
-        // Copy CSS, likewise, would copy the layers' bounds from before the box.
-        SAVE_FOR_WEB | COPY_CSS | SHARE_MENU | SHARE => Some(false),
+        // Copy CSS and Copy SVG, likewise, would copy the layers' bounds from before the box.
+        SAVE_FOR_WEB | COPY_CSS | COPY_SVG | SHARE_MENU | SHARE => Some(false),
         // Rotate and Flip turn the box (not while warping, where the mesh is the box).
         _ if preset_for_command(id).is_some() => Some(t.session.warp().is_none()),
         // Editable type can't be distorted (#2630, as #2701 rules for the menus outside a box).

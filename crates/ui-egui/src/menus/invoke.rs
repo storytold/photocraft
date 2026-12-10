@@ -213,6 +213,14 @@ fn invoke_early_commands(app: &mut PhotocraftApp, ctx: &egui::Context, id: &str,
             }
         }));
     }
+    // Layer › Copy SVG, likewise, as plain text (#18300).
+    if id == photocraft_engine::layer_svg_cmds::ID {
+        return Some(app.run(id, params.clone()).inspect(|r| {
+            if let Some(svg) = r.get("svg").and_then(Value::as_str) {
+                ctx.copy_text(svg.to_string());
+            }
+        }));
+    }
     if id == "ui.symmetryTransform" {
         return Some(crate::symmetry_ui::begin(app).map(|_| Value::Null));
     }

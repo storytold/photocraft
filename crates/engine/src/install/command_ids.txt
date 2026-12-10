@@ -781,6 +781,7 @@ layer.quickExportAsPng
 layer.exportAs
 layer.setLabelColor
 layer.copyCSS
+layer.copySvg
 layer.copyShapeAttributes
 layer.pasteShapeAttributes
 layer.xmpMetadata
