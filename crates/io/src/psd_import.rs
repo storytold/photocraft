@@ -732,6 +732,7 @@ impl Ctx<'_> {
             filter_mask,
             warp,
             stack_mode: None,
+            interpolation: None,
             perspective,
         };
         crate::smart_map::pin_puppet_meshes(&mut sm);

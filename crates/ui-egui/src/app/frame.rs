@@ -284,6 +284,9 @@ impl PhotocraftApp {
         if home || !crate::panel_docking::is_front(self, "properties") {
             self.properties_hidden = self.properties_hidden.saturating_add(2);
         }
+        if home || !crate::blend_preview::layers_shown(self) {
+            crate::blend_preview::clear(self);
+        }
         // Over the window: the background job and update dialogs before the host runs, then every
         // hosted dialog, then the other OS windows' contents.
         jobs_ui::dialog(self, ui);
