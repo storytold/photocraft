@@ -170,7 +170,7 @@ pub(crate) fn title_bar(app: &PhotocraftApp) -> u64 {
 /// pass (open a row for renaming, focus its Name filter, reveal a layer, follow the Move tool's pick), the Info panel the pointer's document pixel, the zoom and the Eyedropper's Sample
 /// Size it samples at, the Crop tool's frame size, the Zoom tool's hint inputs and whether the Type tool has a text edit open, the Clone Source panel the pairing at the last hover point, the
 /// Modifier Keys panel the latched keys, which their use releases, the Properties panel the colour its well's open
-/// Color Picker previews and the answer that picker left, the Histogram the adjustment preview it counts and the
+/// Color Picker previews, the answer that picker left and whether a job holds the active document, the Histogram the adjustment preview it counts and the
 /// histograms its worker lands (`histogram_panel::update`, with no command). Brush
 /// Settings and Brushes show the brush and its presets; Color, Swatches, Gradients and the Gradient Editor show the
 /// colours, and so do Properties (a shape layer's fill and stroke swatches, a gradient fill's Foreground and
@@ -215,10 +215,17 @@ pub(crate) fn panel(app: &PhotocraftApp, id: &str) -> u64 {
         }
         "cloneSource" => version(app, app.ui.presets_ui.clone_cursor.map(|(document, at)| (document, at.map(f64::to_bits)))),
         "modifierKeys" => settings(app, app.ui.shell.latched),
+        // A job on the active document greys the commands it would conflict with, and Quick Actions lists only the
+        // enabled ones; the job starts and ends without a command.
         "properties" => version(
             app,
-            (crate::color_picker_ui::window_picker_state(app, PickWindow::Properties), colours(app), text_target(app), crate::type_tool::families_key()),
-        ),
+            (
+                crate::color_picker_ui::window_picker_state(app, PickWindow::Properties),
+                colours(app),
+                text_target(app),
+                crate::type_tool::families_key(),
+                app.session.active_job().is_some(),
+            ),
         ),
         // Brush Settings' Transfer section follows the tool, and its Texture section picks from the library's patterns.
         "brushSettings" => settings(app, (brush(app), app.ui.tool, app.ui.brush_section, super::preset_browser::pattern_picker_key(app))),
@@ -597,6 +604,38 @@ mod tests {
         let on_base = click(&mut app, base);
         assert_eq!(click(&mut app, free), on_base, "a click between two unclipped layers");
         assert_ne!(click(&mut app, clipped), on_base, "a click on the clipped layer");
+    }
+
+    /// A job on the active document greys the commands it conflicts with, which Properties' Quick Actions leave out; it
+    /// starts and ends with no command run.
+    #[test]
+    fn a_job_on_the_active_document_moves_the_properties_version() {
+        use std::sync::Arc;
+        use std::sync::atomic::{AtomicBool, Ordering};
+        let mut app = PhotocraftApp::new(photocraft_engine::Session::new(), Default::default());
+        app.session.execute("file.new", serde_json::json!({"width": 64, "height": 64})).unwrap();
+        let before = panel(&app, "properties");
+        let open = Arc::new(AtomicBool::new(false));
+        let gate = Arc::clone(&open);
+        app.session
+            .start_job(
+                "test.slow",
+                serde_json::json!({}),
+                "Slow",
+                true,
+                move |ctx| {
+                    while !gate.load(Ordering::Relaxed) {
+                        ctx.check()?;
+                        std::thread::sleep(std::time::Duration::from_millis(1));
+                    }
+                    Ok(())
+                },
+                |_, ()| Ok(serde_json::json!({})),
+            )
+            .unwrap();
+        let during = panel(&app, "properties");
+        open.store(true, Ordering::Relaxed);
+        assert_ne!(during, before, "a job on the active document");
     }
 
     /// The tool, a targeted layer mask or a selected path (panels and the canvas set them without a command) move the
