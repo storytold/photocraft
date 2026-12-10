@@ -153,6 +153,35 @@ fn shape_mask_params(rec: &LayerRecord) -> (f32, f32) {
     (density, feather)
 }
 
+/// Multiplies a shape layer's stored alpha by the mask rendered from its path when the pixels are
+/// opaque all over, the fill alone. Pixels that already hold the shape are left as they are.
+fn clip_to_rendered_mask(cache: &mut Surface, mask: &Surface) -> Result<(), photocraft_raster::AllocationError> {
+    let bounds = cache.content_bounds();
+    if bounds.is_empty() {
+        return Ok(());
+    }
+    let channels = cache.channels();
+    let bands = || {
+        let next = |top: i32| top - top.rem_euclid(TILE_SIZE) + TILE_SIZE;
+        std::iter::successors(Some(bounds.y0), move |&top| Some(next(top)).filter(|&t| t < bounds.y1))
+            .map(move |top| Rect::new(bounds.x0, top, bounds.x1, next(top).min(bounds.y1)))
+    };
+    for band in bands() {
+        if cache.try_read_region(band)?.chunks_exact(channels).any(|px| px[channels - 1] < 1.0) {
+            return Ok(());
+        }
+    }
+    for band in bands() {
+        let (mut pixels, coverage) = (cache.try_read_region(band)?, mask.try_read_region(band)?);
+        for (px, &m) in pixels.chunks_exact_mut(channels).zip(&coverage) {
+            px[channels - 1] *= m.clamp(0.0, 1.0);
+        }
+        cache.try_write_region(band, &pixels)?;
+    }
+    cache.prune();
+    Ok(())
+}
+
 /// The fill of a plain shape layer (fill block + vector path, no stroke) to import as a fill layer
 /// with a vector mask: when it fills with a pattern, which the shape renderer can't draw (`.1`
 /// true when its vector mask is also soft: a density below 100 % or a feather). Other soft
@@ -651,10 +680,16 @@ impl Ctx<'_> {
         l.fill_cache = fill_cache;
         self.apply_common(&mut l, rec, None);
         // Mask flag bit 3: the user mask was rendered from vector data. For
-        // shape/text/smart layers the cached pixels already include that
+        // shape/text/smart layers the cached pixels usually include that
         // coverage, so applying it again would double-mask.
         if rendered && selected_real_mask(rec).is_none() && rec.layer_mask().is_some_and(|m| m.flags & 8 != 0) {
-            l.mask = None;
+            let mask = l.mask.take();
+            // Photoshop 7-era shape layers store their fill over the whole layer: the shape is only in that mask (#21673).
+            if let (LayerContent::Shape(ShapeLayer { cache: Some(cache), .. }), Some(mask)) = (&mut l.content, mask.filter(|m| m.enabled))
+                && let Err(error) = clip_to_rendered_mask(cache, &mask.surface)
+            {
+                self.allocation_failed(format!("layer \"{}\": {error}", l.name));
+            }
         }
         if !matches!(l.content, LayerContent::Shape(_)) {
             self.apply_vector_mask(&mut l, rec);
