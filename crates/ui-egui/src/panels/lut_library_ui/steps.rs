@@ -11,8 +11,9 @@ use super::scans::Scans;
 use super::{Pick, memory, pick_of, remember};
 use crate::PhotocraftApp;
 
-/// Files added or removed by hand show up without a restart. The check lists the whole library, so
-/// a worker thread does it; this thread only starts it (every two seconds) and reads the answer.
+/// Files added or removed by hand show up without a restart, and a favourite or recent entry whose
+/// file went while the list was closed is dropped. The check lists the whole library, so a worker
+/// thread does it; this thread only starts it (every two seconds) and reads the answer.
 pub(super) fn watch_hand_edits(app: &mut PhotocraftApp, ui: &Ui, scans: &Scans) {
     let Some(root) = app.session.lut_library().map(|lib| lib.root().to_path_buf()) else { return };
     let Some(l) = rows::listing(app, ui) else { return };
@@ -22,7 +23,8 @@ pub(super) fn watch_hand_edits(app: &mut PhotocraftApp, ui: &Ui, scans: &Scans) 
     let (now, scan_id) = (ui.input(|i| i.time), Id::unique("lutlib-scan"));
     if now - memory::<f64>(ui, scan_id).unwrap_or(0.0) > 2.0 {
         remember(ui, scan_id, now);
-        scans.start_stale_check(ui.ctx(), root, l.rev, l.packs.clone());
+        let marked = app.session.lut_library().map(|lib| [lib.favorites(), lib.recent()].concat()).unwrap_or_default();
+        scans.start_stale_check(ui.ctx(), root, l.rev, l.packs.clone(), marked);
     }
     ui.ctx().request_repaint_after(std::time::Duration::from_secs(2));
 }

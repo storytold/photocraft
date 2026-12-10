@@ -26,11 +26,17 @@ fn packs_differ(fresh: &[PackInfo], shown: &[Pack]) -> bool {
     fresh.len() != shown.len() || fresh.iter().zip(shown).any(|(a, b)| *a != b.info)
 }
 
-/// The check itself: list the library at `root` and compare it with `shown`. This is the slow part
-/// (a walk and a stat per file), so only a worker calls it. A missing or unreadable library lists
-/// as empty, the same as when the list was built.
-fn differs_on_disk(root: &Path, shown: &[Pack]) -> bool {
-    packs_differ(&LutLibrary::new(root).list().unwrap_or_default(), shown)
+/// The check itself: list the library at `root` and compare it with `shown`, then look for a
+/// `marked` LUT (a favourite or recent entry) whose file is gone. This is the slow part (a walk and
+/// a stat per file), so only a worker calls it. A missing or unreadable library lists as empty, the
+/// same as when the list was built.
+///
+/// The listing alone misses a file removed before the list was first built (with the app closed,
+/// or before the browser was opened): the list never showed it, yet its favourite and recent
+/// entries are still saved.
+fn differs_on_disk(root: &Path, shown: &[Pack], marked: &[String]) -> bool {
+    let lib = LutLibrary::new(root);
+    packs_differ(&lib.list().unwrap_or_default(), shown) || marked.iter().any(|id| !lib.is_installed(id))
 }
 
 /// Clears `running` when the worker ends, even if it panics, so checks cannot stop for good.
@@ -43,10 +49,10 @@ impl Drop for Finished {
 }
 
 impl Scans {
-    /// Start a check of the library at `root` against `shown` (the listing of revision `rev`),
-    /// unless one is already running. Returns at once; [`take_stale`](Self::take_stale) has the
+    /// Start a check of the library at `root` against `shown` (the listing of revision `rev`) and
+    /// `marked` (its favourite and recent ids), unless one is already running. Returns at once; [`take_stale`](Self::take_stale) has the
     /// answer once the worker has finished, and the context repaints when it finds a difference.
-    pub(in crate::panels::lut_library_ui) fn start_stale_check(&self, ctx: &Context, root: PathBuf, rev: u64, shown: Arc<Vec<Pack>>) {
+    pub(in crate::panels::lut_library_ui) fn start_stale_check(&self, ctx: &Context, root: PathBuf, rev: u64, shown: Arc<Vec<Pack>>, marked: Vec<String>) {
         {
             let mut inner = self.inner();
             if inner.stale.running {
@@ -57,7 +63,7 @@ impl Scans {
         let (shared, ctx) = (self.clone(), ctx.clone());
         let work = move || {
             let _finished = Finished(shared.clone());
-            if differs_on_disk(&root, &shown) {
+            if differs_on_disk(&root, &shown, &marked) {
                 shared.inner().stale.found = Some(rev);
                 ctx.request_repaint();
             }
@@ -117,23 +123,34 @@ mod tests {
         let lib = library("compare");
         let shown = Listing::build(&lib);
         let root = lib.root().to_path_buf();
-        assert!(!differs_on_disk(&root, &shown.packs), "nothing changed");
+        assert!(!differs_on_disk(&root, &shown.packs, &[]), "nothing changed");
 
         let new = root.join("Pack").join("b.cube");
         fs::write(&new, write_cube(&LutFile::identity(3).unwrap())).unwrap();
-        assert!(differs_on_disk(&root, &shown.packs), "a file added by hand");
+        assert!(differs_on_disk(&root, &shown.packs, &[]), "a file added by hand");
         fs::remove_file(&new).unwrap();
-        assert!(!differs_on_disk(&root, &shown.packs), "and removed again");
+        assert!(!differs_on_disk(&root, &shown.packs, &[]), "and removed again");
 
         fs::write(root.join("Pack").join("a.cube"), write_cube(&LutFile::identity(5).unwrap())).unwrap();
-        assert!(differs_on_disk(&root, &shown.packs), "a file edited in place changes its size");
+        assert!(differs_on_disk(&root, &shown.packs, &[]), "a file edited in place changes its size");
         fs::write(root.join("Pack").join("a.cube"), write_cube(&LutFile::identity(3).unwrap())).unwrap();
 
         fs::create_dir_all(root.join("Other")).unwrap();
         fs::write(root.join("Other").join("c.cube"), write_cube(&LutFile::identity(3).unwrap())).unwrap();
-        assert!(differs_on_disk(&root, &shown.packs), "a new pack");
+        assert!(differs_on_disk(&root, &shown.packs, &[]), "a new pack");
         fs::remove_dir_all(&root).unwrap();
-        assert!(differs_on_disk(&root, &shown.packs), "a library that vanished lists as empty");
+        assert!(differs_on_disk(&root, &shown.packs, &[]), "a library that vanished lists as empty");
+    }
+
+    #[test]
+    fn a_favourite_whose_file_went_before_the_list_was_built_counts_as_a_change() {
+        let lib = library("marked");
+        let root = lib.root().to_path_buf();
+        // The list is built after the file went, so the packs on disk match what it shows.
+        let shown = Listing::build(&lib);
+        let (kept, gone) = ("Pack/a.cube".to_string(), "Pack/gone.cube".to_string());
+        assert!(!differs_on_disk(&root, &shown.packs, std::slice::from_ref(&kept)), "its file is there");
+        assert!(differs_on_disk(&root, &shown.packs, &[kept, gone]), "its file is gone");
     }
 
     #[test]
@@ -143,16 +160,16 @@ mod tests {
         let scans = Scans::default();
         let ctx = Context::default();
 
-        scans.start_stale_check(&ctx, lib.root().to_path_buf(), 7, shown.packs.clone());
+        scans.start_stale_check(&ctx, lib.root().to_path_buf(), 7, shown.packs.clone(), Vec::new());
         settled(&scans);
         assert!(!scans.take_stale(7), "unchanged library: nothing found");
 
         fs::write(lib.root().join("Pack").join("b.cube"), write_cube(&LutFile::identity(3).unwrap())).unwrap();
-        scans.start_stale_check(&ctx, lib.root().to_path_buf(), 7, shown.packs.clone());
+        scans.start_stale_check(&ctx, lib.root().to_path_buf(), 7, shown.packs.clone(), Vec::new());
         assert!(wait_for(&scans, 7), "the new file is noticed");
         assert!(!scans.take_stale(7), "an answer is used up by taking it");
 
-        scans.start_stale_check(&ctx, lib.root().to_path_buf(), 7, shown.packs.clone());
+        scans.start_stale_check(&ctx, lib.root().to_path_buf(), 7, shown.packs.clone(), Vec::new());
         settled(&scans);
         assert!(!scans.take_stale(8), "the library moved on to revision 8, so the old answer is dropped");
         assert!(!scans.take_stale(7), "and it is gone, not kept for later");
@@ -165,7 +182,7 @@ mod tests {
         let scans = Scans::default();
         scans.inner().stale.running = true;
         fs::write(lib.root().join("Pack").join("b.cube"), write_cube(&LutFile::identity(3).unwrap())).unwrap();
-        scans.start_stale_check(&Context::default(), lib.root().to_path_buf(), 1, shown.packs.clone());
+        scans.start_stale_check(&Context::default(), lib.root().to_path_buf(), 1, shown.packs.clone(), Vec::new());
         std::thread::sleep(Duration::from_millis(100));
         assert!(!scans.take_stale(1), "a check already in flight means no second worker");
         scans.inner().stale.running = false;
