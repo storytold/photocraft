@@ -168,7 +168,15 @@ fn same(mut doc: Document) -> Document {
 #[test]
 fn recovered_entries_survive_a_second_crash_until_saved_or_closed() {
     let dir = temp_dir("second-crash");
-    let (a, b) = (version(1, 3, ColorMode::Rgb), version(2, 5, ColorMode::Grayscale));
+    let snapshot = |id, x, mode| {
+        let mut doc = Document::new("Second crash", photocraft_geom::Size::new(12, 8), mode, SampleType::U8);
+        doc.id = DocId(id);
+        let mut layer = photocraft_doc::Layer::raster("Pixels", doc.pixel_format());
+        layer.surface_mut().unwrap().write_pixel(x, 0, &[1.0; 4]);
+        doc.layers.push(layer);
+        doc
+    };
+    let (a, b) = (snapshot(1, 3, ColorMode::Rgb), snapshot(2, 5, ColorMode::Grayscale));
     // Launch 1 autosaves two unsaved documents, then crashes (dropping waits for the writes).
     {
         let mut launch = RecoveryStore::new(&dir);
@@ -188,7 +196,9 @@ fn recovered_entries_survive_a_second_crash_until_saved_or_closed() {
         docs.into_keys().collect()
     };
     // Launch 3 still has both, pixels intact; one is edited and autosaved, the other closed.
-    let edited = edit(a.clone(), 20, 9);
+    let mut edited = a.clone();
+    edited.id = DocId(20);
+    edited.layers[0].surface_mut().unwrap().write_pixel(9, 0, &[1.0; 4]);
     {
         let mut launch = RecoveryStore::new(&dir);
         let docs = recovered(&launch);
