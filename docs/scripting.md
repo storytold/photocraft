@@ -158,8 +158,8 @@ breaks its own host process.
 ## Still to do
 
 - Run the tests on macOS and FreeBSD, and by hand on every platform.
-- The Scripts Manager, script steps in actions, and scripts in the browser, each in its own pull
-  request.
+- File › Scripts listing a scripts folder, script steps in actions, and scripts in the browser,
+  each in its own pull request.
 - Interactive palettes (their handlers don't run), and ScriptUI's `tabbedpanel`, `treeview` and
   `image` controls (adding one is an error; `iconbutton` is drawn as a plain button).
 - Text file reads and writes for scripts, within the files the user chose in the run; the Action
