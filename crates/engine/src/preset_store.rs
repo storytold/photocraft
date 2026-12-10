@@ -84,6 +84,8 @@ pub const LEGACY_PATTERNS_FILE: &str = "patterns.pat";
 pub const MAX_PATTERNS_BYTES: u64 = 256 << 20;
 /// The whole store never grows beyond this; further groups are skipped with a warning.
 pub const MAX_STORE_BYTES: u64 = 2 << 30;
+/// Start of the error of a group write that would take the store past [`MAX_STORE_BYTES`].
+const STORE_FULL: &str = "the preset store is full";
 /// Largest tip side accepted from disk.
 pub const MAX_TIP_SIDE: u32 = 16384;
 /// Largest tip sample count accepted from disk (64 Mi samples).
@@ -949,6 +951,7 @@ impl PresetStore {
         // changed on disk: the old files may be the only copy of the presets that failed, and the
         // next sync retries the rest.
         let mut failed = false;
+        let mut full = false;
         let mut pending = false;
         for k in writes {
             let (group, idx) = &order[k];
@@ -961,7 +964,6 @@ impl PresetStore {
                 continue;
             }
             if self.skipped.contains(&file) {
-                failed = true;
                 self.warnings.push(format!(
                     "Couldn't save brush presets `{}`: {file} could not be read, so it was left unchanged",
                     if group.is_empty() { "(ungrouped)" } else { group }
@@ -971,6 +973,7 @@ impl PresetStore {
             let mut items: Vec<&mut BrushPreset> = presets.iter_mut().filter(|p| !p.builtin && p.group == *group).collect();
             if let Err(e) = self.write_group(&file, group, &mut items) {
                 failed = true;
+                full = e.starts_with(STORE_FULL);
                 pending = true;
                 let message = format!("Couldn't save brush presets `{}`: {e}", if group.is_empty() { "(ungrouped)" } else { group });
                 if self.sync_warned.insert(message.clone()) {
@@ -978,8 +981,16 @@ impl PresetStore {
                 }
             }
         }
-        // Groups that are gone, unless a write failed above.
-        let gone: Vec<String> = self.groups.keys().filter(|f| !failed && !files.contains(f)).cloned().collect();
+        // Groups that are gone, unless a write failed above. When the write failed because the store
+        // is full, the groups whose presets were all deleted (none moved elsewhere) are still removed:
+        // that is what frees the space the pending write needs.
+        let kept: HashSet<&str> = if full { presets.iter().filter(|p| !p.builtin).map(|p| p.name.as_str()).collect() } else { HashSet::new() };
+        let gone: Vec<String> = self
+            .groups
+            .iter()
+            .filter(|(f, g)| !files.contains(f) && (!failed || (full && !g.presets.iter().any(|p| kept.contains(p.name.as_str())))))
+            .map(|(f, _)| f.clone())
+            .collect();
         for f in gone {
             match self.backend.remove(&f) {
                 Ok(()) => drop(self.groups.remove(&f)),
@@ -1040,7 +1051,7 @@ impl PresetStore {
         }
         *new_bytes += bytes.len() as u64;
         if others + *new_bytes > MAX_STORE_BYTES {
-            return Err(format!("the preset store is full ({} MB limit)", MAX_STORE_BYTES >> 20));
+            return Err(format!("{STORE_FULL} ({} MB limit)", MAX_STORE_BYTES >> 20));
         }
         self.backend.write(&tip_file(h), &bytes)?;
         self.tips.insert(h.to_string(), bytes.len() as u64);
@@ -1109,7 +1120,7 @@ impl PresetStore {
             return Err(format!("the group is too large to save ({} MB limit)", MAX_GROUP_BYTES >> 20));
         }
         if others + new_bytes + bytes.len() as u64 > MAX_STORE_BYTES {
-            return Err(format!("the preset store is full ({} MB limit)", MAX_STORE_BYTES >> 20));
+            return Err(format!("{STORE_FULL} ({} MB limit)", MAX_STORE_BYTES >> 20));
         }
         self.backend.write(file, &bytes)?;
         for (p, refs) in items.iter_mut().zip(tiles) {

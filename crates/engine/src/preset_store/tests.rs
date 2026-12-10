@@ -1274,3 +1274,55 @@ fn a_failed_group_write_is_warned_once_not_at_every_retry() {
     s.sync_preset_store();
     assert_eq!(s.preset_store.as_mut().unwrap().take_warnings().len(), 1);
 }
+
+#[test]
+fn an_unreadable_group_file_does_not_stop_the_other_groups_from_being_saved() {
+    let dir = TempDir::new("skipped-group");
+    let (mut s, _) = session(&dir);
+    s.tools.presets.push(sampled("Other1", "Other", tip8(8, 8, 1)));
+    s.tools.presets.push(sampled("Gone", "Doomed", tip8(8, 8, 2)));
+    s.tools.presets.push(sampled("Skip1", "Skip", tip8(8, 8, 3)));
+    s.brush_presets_changed();
+    s.sync_preset_store();
+    DirBackend::new(&dir.0).write(&group_file_name("Skip"), b"{not json").unwrap();
+    let (mut s, w) = session(&dir);
+    assert_eq!(w.len(), 1, "{w:?}");
+    // A new preset goes to the unreadable group; the other groups change too.
+    s.tools.presets.push(sampled("New", "Skip", tip8(8, 8, 4)));
+    s.tools.presets.retain(|p| p.name != "Gone");
+    for p in s.tools.presets.iter_mut().filter(|p| p.name == "Other1") {
+        p.brush.size = 77.0;
+    }
+    s.brush_presets_changed();
+    s.sync_preset_store();
+    assert_eq!(s.preset_store.as_ref().unwrap().synced_rev, Some(s.tools.presets_rev), "nothing is left pending");
+    let (t, _) = session(&dir);
+    assert_eq!(photocraft_paint::presets::find(&t.tools.presets, "Other1").map(|p| p.brush.size), Some(77.0));
+    assert!(photocraft_paint::presets::find(&t.tools.presets, "Gone").is_none(), "the deleted group is removed");
+    assert!(dir.files().contains(&group_file_name("Skip")), "the unreadable file is left alone");
+}
+
+#[test]
+fn deleting_presets_frees_the_space_a_full_store_needs() {
+    let dir = TempDir::new("full-store");
+    let (mut s, _) = session(&dir);
+    s.tools.presets.push(sampled("Big", "Old", tip8(8, 8, 1)));
+    s.tools.presets.push(sampled("Stay", "Kept", tip8(8, 8, 2)));
+    s.brush_presets_changed();
+    s.sync_preset_store();
+    // The whole group "Old" is deleted; a preset in a new group does not fit while it exists.
+    s.preset_store.as_mut().unwrap().groups.get_mut(&group_file_name("Old")).unwrap().bytes = MAX_STORE_BYTES;
+    s.tools.presets.retain(|p| p.name != "Big");
+    s.tools.presets.push(sampled("Fresh", "New", tip8(8, 8, 3)));
+    s.brush_presets_changed();
+    s.sync_preset_store();
+    assert!(!dir.files().contains(&group_file_name("Old")), "the deleted group is removed although the write failed");
+    s.sync_preset_store();
+    assert_eq!(s.preset_store.as_ref().unwrap().synced_rev, Some(s.tools.presets_rev), "the next sync saves the new group");
+    let (t, w) = session(&dir);
+    assert!(w.is_empty(), "{w:?}");
+    for name in ["Fresh", "Stay"] {
+        assert!(photocraft_paint::presets::find(&t.tools.presets, name).is_some(), "{name}");
+    }
+    assert!(photocraft_paint::presets::find(&t.tools.presets, "Big").is_none());
+}
