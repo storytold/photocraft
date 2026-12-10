@@ -133,3 +133,14 @@ S,A,true,B
         assert_eq!(state.history.entries(), history);
     }
 }
+
+#[test]
+fn empty_or_unknown_header_cells_may_repeat() {
+    // Spreadsheet exports end lines with trailing commas, and a column that is no variable is ignored on import.
+    let mut session = template();
+    let text = "Headline,Badge,,\nA,true,,\nB,false,,\n";
+    assert_eq!(import_data_sets_text(&mut session, text, &json!({})).unwrap()["imported"], 2);
+    let mut session = template();
+    let text = "Headline,Notes,Notes\nA,x,y\n";
+    assert_eq!(import_data_sets_text(&mut session, text, &json!({})).unwrap()["imported"], 1);
+}
