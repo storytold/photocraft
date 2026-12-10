@@ -249,12 +249,13 @@ pub(crate) fn lens_blur_channels(app: &PhotocraftApp, fields: &mut DialogFields)
 
 // --- Color Settings: Gray and Spot -----------------------------------------------------------------------------
 
-/// Only these two working-space controls change; installed profiles are appended by the existing path below.
+/// Only these two working-space controls change; retain the installed profiles already appended by params().
 fn color_settings_gray_spot(params: &mut [Param]) {
     if let Some(gray) = row(params, "workingGray")
         && let ParamKind::Choice { options, .. } = &mut gray.kind
     {
-        *options = Builtin::GRAY_WORKING_SPACES.into_iter().map(|b| (b.id().to_owned(), Label::from(b.description()))).collect();
+        let installed: Vec<_> = options.iter().filter(|(id, _)| is_installed_id(id)).cloned().collect();
+        *options = Builtin::GRAY_WORKING_SPACES.into_iter().map(|b| (b.id().to_owned(), Label::from(b.description()))).chain(installed).collect();
     }
     if let Some(spot) = row(params, "spotDotGain") {
         *spot = spot_dot_gain_row(spot.label.clone());
@@ -706,6 +707,31 @@ mod color_settings_gray_spot_list_tests {
         for ((id, label), builtin) in options.iter().zip(Builtin::GRAY_WORKING_SPACES) {
             assert_eq!(id, builtin.id());
             assert_eq!(label.as_str(), builtin.description());
+        }
+    }
+
+    #[test]
+    fn gray_first_open_keeps_installed_profiles_after_builtins_without_duplication() {
+        let installed =
+            vec![("D:/Profiles/Studio Gray.ICC".to_owned(), Label::from("Studio Gray")), ("/profiles/press-gray.icm".to_owned(), Label::from("Press Gray"))];
+        let mut options = vec![("sgray".into(), Label::from("old builtin label"))];
+        options.extend(installed.clone());
+        // params() has already appended installed_choices before custom_rows is called.
+        let selected = installed[0].0.clone();
+        let mut params = vec![Param::new("workingGray", "Gray", ParamKind::choice(options, Some(selected.clone())))];
+        for _ in 0..2 {
+            color_settings_gray_spot(&mut params);
+            let ParamKind::Choice { options, default, .. } = &params[0].kind else { panic!("Gray remains a choice") };
+            assert_eq!(default.as_deref(), Some(selected.as_str()), "the installed selection is preserved");
+            assert_eq!(options.len(), Builtin::GRAY_WORKING_SPACES.len() + installed.len());
+            for ((id, label), builtin) in options.iter().zip(Builtin::GRAY_WORKING_SPACES) {
+                assert_eq!(id, builtin.id());
+                assert_eq!(label.as_str(), builtin.description());
+            }
+            for ((id, label), (path, description)) in options[Builtin::GRAY_WORKING_SPACES.len()..].iter().zip(&installed) {
+                assert_eq!(id, path);
+                assert_eq!(label.as_str(), description.as_str());
+            }
         }
     }
 
