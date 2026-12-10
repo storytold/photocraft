@@ -5,6 +5,13 @@ name: CI
 # gate's jobs); the test variant, web and fuzz jobs are PhotoCraft's own. Every night
 # the Linux gate alone runs a cold build: the safety net for the workspace crates it keeps between
 # runs (`cache-workspace-crates`), and a fresh start for that cache entry.
+#
+# Draft pull requests run the light legs of ci.yml only (git sources, platform selection): the
+# heavy legs (gate, windows, test (without heif), web) wait for the PR to be marked ready for
+# review, which starts the full run, or for the `full-ci` label on a draft. Separate workflows
+# such as sonarcloud.yml still run on their own schedule/triggers. This keeps ci.yml WIP pushes at
+# a few runner minutes instead of a full gate; a ready PR's checks are complete, so branch
+# protection and the nightly candidate policy see whole runs only.
 on:
   push:
     branches: [main]
@@ -12,7 +19,8 @@ on:
     - cron: "11 3 * * *"
   pull_request:
     # `labeled` so that adding `full-ci` to an open PR starts a run with Windows in it.
-    types: [opened, synchronize, reopened, labeled]
+    # `ready_for_review` starts the full run a draft skipped (the heavy legs wait for it).
+    types: [opened, synchronize, reopened, labeled, ready_for_review]
   workflow_dispatch:
     inputs:
       full_sweep:
@@ -178,7 +186,9 @@ jobs:
     # `platforms` is skipped on the nightly run, which tests everything. When it fails, its outputs
     # are empty (`linux_skip` included), so the gate still runs and tests everything.
     needs: platforms
-    if: ${{ !cancelled() && (github.event.action != 'labeled' || github.event.label.name == 'full-ci') }}
+    # Drafts skip the whole gate until the PR is ready (`ready_for_review` re-runs it) or a
+    # maintainer asks for `full-ci` on the draft.
+    if: ${{ !cancelled() && (github.event.action != 'labeled' || github.event.label.name == 'full-ci') && (github.event.pull_request.draft != true || contains(github.event.pull_request.labels.*.name, 'full-ci')) }}
     # Tracks @main so suite-wide CI fixes reach every app without a PR in each repository.
     uses: storytold/craft-common-actions/.github/workflows/gate.yml@main
     with:
@@ -220,7 +230,7 @@ jobs:
       # fmt, egui-fork, clippy, layers, panel-commands, scorecard, the wasm32 check and the
       # missing-translations report (`cargo xtask ci lint`, xtask/src/main.rs), and the CI scripts'
       # own tests.
-      lint-command: python3 scripts/test-ci-gpu-lavapipe.py && python3 scripts/test-ci-windows-gpu-tests.py && python3 scripts/test-ci-test-times.py && python3 scripts/test-ci-toolchain-bump.py && python3 scripts/test-ci-clear-rolling-cache.py && cargo xtask ci lint
+      lint-command: python3 scripts/test-ci-gpu-lavapipe.py && python3 scripts/test-ci-windows-gpu-tests.py && python3 scripts/test-ci-draft-fast-path.py && python3 scripts/test-ci-test-times.py && python3 scripts/test-ci-toolchain-bump.py && python3 scripts/test-ci-clear-rolling-cache.py && cargo xtask ci lint
       archive-command: cargo xtask-gate archive --gpu-shard
       after-archive-command: cargo xtask-gate doctest
       test-shards: 4
@@ -243,7 +253,8 @@ jobs:
   # The nightly run skips this job, so `cold-cache-clear` leaves the Windows entry alone.
   windows:
     needs: platforms
-    if: needs.platforms.outputs.windows == 'true'
+    # Drafts run the Windows legs only on `full-ci` (see the header comment).
+    if: needs.platforms.outputs.windows == 'true' && (github.event.pull_request.draft != true || contains(github.event.pull_request.labels.*.name, 'full-ci'))
     # Tracks @main so suite-wide CI fixes reach every app without a PR in each repository.
     uses: storytold/craft-common-actions/.github/workflows/gate.yml@main
     with:
@@ -356,7 +367,8 @@ jobs:
   # rebuilt.
   test-without-heif:
     needs: turn
-    if: ${{ !cancelled() && needs.turn.result != 'cancelled' && needs.turn.outputs.run != 'false' && github.event_name != 'schedule' && (github.event.action != 'labeled' || github.event.label.name == 'full-ci') }}
+    # Drafts skip it like the gate (see the header comment).
+    if: ${{ !cancelled() && needs.turn.result != 'cancelled' && needs.turn.outputs.run != 'false' && github.event_name != 'schedule' && (github.event.action != 'labeled' || github.event.label.name == 'full-ci') && (github.event.pull_request.draft != true || contains(github.event.pull_request.labels.*.name, 'full-ci')) }}
     timeout-minutes: 60
     name: test (without heif)
     # The gate's runner: its cache entry is keyed on the OS.
@@ -418,7 +430,8 @@ jobs:
     name: web build and wasm size gate
     # PRs run it only when web-relevant files change (see `platforms`); main always does.
     needs: [platforms, turn]
-    if: ${{ !cancelled() && needs.turn.result != 'cancelled' && needs.turn.outputs.run != 'false' && needs.platforms.outputs.web == 'true' }}
+    # Drafts run the web build only on `full-ci` (see the header comment).
+    if: ${{ !cancelled() && needs.turn.result != 'cancelled' && needs.turn.outputs.run != 'false' && needs.platforms.outputs.web == 'true' && (github.event.pull_request.draft != true || contains(github.event.pull_request.labels.*.name, 'full-ci')) }}
     runs-on: ${{ github.ref == 'refs/heads/main' && github.event_name != 'pull_request' && 'artcraft-k8s-main' || 'ubuntu-latest' }}
     env:
       # Match release.yml so PR results reflect what would actually ship.
