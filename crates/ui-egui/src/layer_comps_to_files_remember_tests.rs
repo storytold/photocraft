@@ -163,3 +163,37 @@ fn a_stored_quality_that_is_no_quality_is_ignored() {
         crate::dialogs::cancel(&mut app, &ctx, dialog).unwrap();
     }
 }
+
+/// CodeRabbit on #22825: the remembered quality seeds the dialog once. Unticking Custom must stay unticked on the
+/// following frames instead of the row's default ticking it again.
+#[test]
+fn custom_stays_off_after_it_is_cleared_on_a_reopened_dialog() {
+    use egui::accesskit::{Role, Toggled};
+    use egui_kittest::Harness;
+    use egui_kittest::kittest::{NodeT, Queryable};
+
+    let (app, _) = app();
+    let mut h = Harness::builder()
+        .with_size(egui::vec2(1440.0, 900.0))
+        .with_max_steps(64)
+        .with_context(app.ctx().clone())
+        .build_ui_state(|ui, app: &mut Box<PhotocraftApp>| crate::dialogs::run(app, ui), app);
+    PhotocraftApp::setup_context(&h.ctx, Default::default());
+    h.state_mut().session.edit_prefs(|prefs| {
+        prefs.dialogs.insert(COMMAND.into(), json!({"quality": 7}));
+    });
+    let ctx = h.ctx.clone();
+    let dialog = open(h.state_mut(), &ctx, COMMAND);
+    set(h.state_mut(), &ctx, dialog, "format", json!("jpg"));
+    h.run_steps(4);
+    assert_eq!(field(h.state(), dialog, "quality").as_f64(), Some(7.0), "reopened with the remembered quality");
+
+    fn custom<S>(h: &Harness<'_, S>) -> Option<Toggled> {
+        h.get_all_by_role_and_label(Role::CheckBox, "Custom").next().unwrap().accesskit_node().toggled()
+    }
+    assert_eq!(custom(&h), Some(Toggled::True), "Custom is ticked with a remembered quality");
+    h.get_all_by_role_and_label(Role::CheckBox, "Custom").next().unwrap().click();
+    h.run_steps(4);
+    assert_eq!(field(h.state(), dialog, "quality"), Value::Null, "clearing Custom leaves no quality");
+    assert_eq!(custom(&h), Some(Toggled::False), "Custom stays off on the frames after");
+}

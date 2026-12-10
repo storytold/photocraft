@@ -367,7 +367,13 @@ pub(super) fn params_for(app: &mut PhotocraftApp, id: &str) -> Option<(Vec<Param
         }
         LAYER_COMPS_TO_FILES => {
             let (_, _, name) = doc?;
-            plain(vec![
+            // The remembered quality seeds the opening fields once. As the row's default it would come back after the
+            // Custom box is cleared, which removes the key and lets the next pass fill the default again.
+            let mut opening = DialogFields::new();
+            if let Some(quality) = kept_comps_quality(app) {
+                opening.set("quality", FieldValue::Number(quality));
+            }
+            let rows = vec![
                 // The folder of the last successful run, as the other rows (#13954); one that is gone is dropped on open
                 // ([`drop_gone_destination`]). The prefix isn't kept: it is the document's name on each open.
                 folder("dir", tl!("Destination"), dir).remember_text(),
@@ -378,8 +384,9 @@ pub(super) fn params_for(app: &mut PhotocraftApp, id: &str) -> Option<(Vec<Param
                 Param::new("selectedOnly", tl!("Selected Layer Comp Only"), ParamKind::bool(false)),
                 // The reference application's list, PSD chosen when the dialog opens (#13947); scripts still default to png.
                 choice("format", tl!("File Type:"), artboard_formats(), "psd"),
-                Param::new("quality", tl!("Quality"), ParamKind::optional_number(0.0, 12.0, kept_comps_quality(app), 10.0, 0)).enabled_when("format", "jpg"),
-            ])
+                export_quality(),
+            ];
+            Some((rows, opening))
         }
         "file.export.artboardsToFiles" => {
             let (_, _, name) = doc?;
