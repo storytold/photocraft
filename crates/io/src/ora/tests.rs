@@ -86,6 +86,23 @@ fn default_filled_raster_layers_round_trip_over_the_whole_canvas() {
 }
 
 #[test]
+fn default_filled_16_bit_layers_keep_their_sample_values() {
+    let mut d = Document::new("default16.ora", Size { width: 4, height: 3 }, ColorMode::Rgb, SampleType::U16);
+    let background = Surface::with_default(PixelFormat::RGBA16, &[0.5, 0.25, 0.75, 1.0]);
+    d.layers = vec![Layer::new("Background", LayerContent::Raster(background))].into();
+
+    let (back, _, _) = round_trip(&d);
+
+    let (a, b) = (photocraft_compose::flatten(&d), photocraft_compose::flatten(&back));
+    assert_eq!(a.px.len(), b.px.len());
+    for (x, y) in a.px.iter().zip(&b.px) {
+        for (x, y) in x.iter().zip(y) {
+            assert!((x - y).abs() < 1e-3, "{x} vs {y}");
+        }
+    }
+}
+
+#[test]
 fn alpha_less_black_default_round_trips_as_opaque_canvas() {
     let mut d = Document::new("gray-default.ora", Size { width: 4, height: 3 }, ColorMode::Rgb, SampleType::U8);
     let background = Surface::with_default(PixelFormat::GRAY8, &[0.0]);

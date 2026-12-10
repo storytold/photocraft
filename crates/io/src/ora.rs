@@ -506,7 +506,14 @@ where
             for y in rect.y0..rect.y1 {
                 let row = Rect::new(rect.x0, y, rect.x1, y + 1);
                 read_row(row, &mut pixels);
-                stream.write_all(&encode_rgba(&pixels, sample)).map_err(|e| invalid(e.to_string()))?;
+                let mut bytes = encode_rgba(&pixels, sample);
+                if matches!(sample, CSample::U16) && cfg!(target_endian = "little") {
+                    // `encode_rgba` yields native-order samples; PNG stores them big-endian.
+                    for sample_bytes in bytes.as_chunks_mut::<2>().0 {
+                        sample_bytes.swap(0, 1);
+                    }
+                }
+                stream.write_all(&bytes).map_err(|e| invalid(e.to_string()))?;
             }
             stream.finish().map_err(|e| invalid(e.to_string()))?;
         }
