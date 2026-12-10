@@ -289,8 +289,8 @@ pub(crate) fn source_states(app: &PhotocraftApp, name: &'static str) -> std::syn
     crate::app::framework::derived_states(app, name, &crate::menus::facts::RuleFacts::of(app), || command_states(app))
 }
 
-/// The Select and Mask… button; enabled from [`command_states`]. A click opens the workspace through
-/// `menus::invoke` so a missing selection (which greys the Select menu) does not block it. The narrow
+/// The Select and Mask… button; enabled from [`command_states`]. A click opens the workspace
+/// even with no selection (which greys the Select menu): with one it goes through `menus::invoke`. The narrow
 /// options bar keeps the icon form.
 fn select_and_mask(app: &mut PhotocraftApp, ui: &mut egui::Ui) {
     let enabled = command_states(app).into_iter().find(|(c, _)| *c == CommandRef::new(SELECT_AND_MASK)).is_some_and(|(_, s)| s.is_enabled());
@@ -300,8 +300,15 @@ fn select_and_mask(app: &mut PhotocraftApp, ui: &mut egui::Ui) {
         Button::new(label("Select and Mask…")).enabled(enabled).show(ui)
     };
     if clicked(&out.response) {
-        let ctx = app.ctx().clone();
-        if let Err(e) = crate::menus::invoke(app, &ctx, SELECT_AND_MASK, serde_json::json!({})) {
+        // With a selection or a layer mask it is the Select menu's own path. With neither, the menu is greyed and
+        // its path refuses, so the button opens the workspace itself (#18178).
+        let opened = if crate::menus::is_enabled(app, SELECT_AND_MASK) {
+            let ctx = app.ctx().clone();
+            crate::menus::invoke(app, &ctx, SELECT_AND_MASK, serde_json::json!({})).map(|_| ())
+        } else {
+            crate::select_mask_ui::open_without_selection(app).map(|_| ())
+        };
+        if let Err(e) = opened {
             app.ui.status = crate::app::refusal_status(&e);
             app.ui.status_error = true;
         }

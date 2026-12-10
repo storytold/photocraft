@@ -64,3 +64,15 @@ fn marquee_options_bar_button_is_live_without_a_selection() {
     let button = h.get_by_role_and_label(egui::accesskit::Role::Button, "Select and Mask…");
     assert!(!button.accesskit_node().is_disabled(), "Single Row Marquee: button is enabled with no selection");
 }
+
+/// The review of #18178: an enabled button that only put a refusal in the status bar was not what the issue asks.
+#[test]
+fn clicking_the_marquee_button_without_a_selection_opens_the_workspace() {
+    let mut h = harness();
+    assert!(h.state().session.active().unwrap().doc.selection.is_none());
+    assert!(!crate::menus::is_enabled(h.state(), SELECT_AND_MASK), "the Select menu is greyed in this state");
+    h.get_by_role_and_label(egui::accesskit::Role::Button, "Select and Mask…").click();
+    h.run_steps(8);
+    assert!(h.state().select_mask_target.is_some(), "the workspace opened: {:?}", h.state().ui.status);
+    assert!(!h.state().ui.status_error, "no refusal in the status bar: {:?}", h.state().ui.status);
+}
