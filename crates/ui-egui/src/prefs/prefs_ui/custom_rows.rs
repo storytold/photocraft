@@ -14,6 +14,8 @@ use craft::ui::contract::{Bind, Entry, FieldLayout, Props as _, Show as _, ShowC
 use craft::ui::display::{Picture, PictureSize, Text};
 use craft::ui::form::Field;
 use craft::ui::layout_components::{Row, Stack};
+#[cfg(not(target_arch = "wasm32"))]
+use craft::ui::notices::{Notice, NoticeLayout};
 use craft::ui::patterns::preferences::PathSetting;
 use craft::ui::pickers::Select;
 use craft::ui::primitives::painted_image;
@@ -152,7 +154,7 @@ impl CustomSettings<PrefPages> for PrefsCustom {
         if page == AGENTS_PAGE {
             // With the flag the ArtCraft Launcher's switch decides, and the page says so.
             if !self.mcp_flag {
-                connect_agents_row(ui, draft);
+                connect_agents_row(ui, draft, &self.agent_status);
             }
             craft::automation::ui::agents::AgentsPage::new(AGENTS_PAGE, draft, &self.agent_status).mcp_flag(self.mcp_flag).show(ui);
         }
@@ -167,7 +169,7 @@ impl CustomSettings<PrefPages> for PrefsCustom {
 /// Let Agents Connect, over the Agents page's own rows: without the suite's `AI-MCP` flag nothing else lets agents in
 /// (Allow Agent Control can only refuse them). Off by default; OK or Apply starts or stops the agent link at once.
 #[cfg(not(target_arch = "wasm32"))]
-fn connect_agents_row(ui: &mut egui::Ui, draft: &mut SettingsDraft) {
+fn connect_agents_row(ui: &mut egui::Ui, draft: &mut SettingsDraft, status: &craft::automation::agents::AgentLinkStatus) {
     let on: bool = draft.get(CONNECT_AGENTS).unwrap_or(false);
     let mut next = on;
     Field::new(tl!("Let Agents Connect")).id_salt("connect-agents").layout(craft::ui::contract::FieldLayout::After).show(ui, |ui, _| {
@@ -177,6 +179,19 @@ fn connect_agents_row(ui: &mut egui::Ui, draft: &mut SettingsDraft) {
         draft.set(CONNECT_AGENTS, &next);
     }
     help(ui, tl!("AI apps such as Claude can open, edit and save documents in this window. Only programs on this computer can connect."));
+    // The page draws its own status line only with the flag, so say here why the link is not up (Allow Agent Control
+    // off, a busy Control Port, an unwritable token file) or where it listens. Nothing while the box is unticked, or
+    // ticked but not applied yet.
+    if next {
+        let env = Env::of(ui);
+        let words = env.words::<craft::automation::ui::agents::AgentsWords>();
+        let app = env.view().host().map_or("", |host| host.app().name);
+        if let Some(problem) = &status.problem {
+            Notice::new(Tone::Bad, Label::from(words.problem(problem, app))).layout(NoticeLayout::Inline).show(ui);
+        } else if let Some(port) = status.port {
+            Text::new(words.listening.fill(&[("port", &port.to_string())])).show(ui);
+        }
+    }
 }
 
 pub(super) fn reset_warning_dialogs_id() -> egui::Id {
