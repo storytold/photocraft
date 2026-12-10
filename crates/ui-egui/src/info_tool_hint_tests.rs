@@ -67,6 +67,11 @@ fn count_announcements(h: &mut Harness<'_, Box<PhotocraftApp>>, expected: &str) 
 fn info_gradient_hint_tracks_modifiers_and_leaves_other_tools_alone() {
     let _language = crate::i18n::language_scope(crate::i18n::Lang::EN);
     let mut h = info_harness();
+    // A floating Info panel tall enough for the readouts and both hint lines: a node out of the panel's view reports
+    // only the part of it that shows.
+    let ctx = h.ctx.clone();
+    crate::menus::invoke(h.state_mut(), &ctx, "window.panel.float", json!({"panel": "info", "x": 400, "y": 120, "width": 320, "height": 520})).unwrap();
+    h.run_steps(4);
     assert!(h.query_by_role_and_label(Role::Label, GRADIENT).is_some());
 
     for mods in [Modifiers::SHIFT, Modifiers::ALT] {
