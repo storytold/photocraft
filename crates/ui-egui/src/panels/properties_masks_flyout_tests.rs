@@ -40,7 +40,7 @@ fn properties_lists_and_enables_only_the_targeted_pixel_mask_commands() {
     );
     let states = (panel.states)(&app, panel.id);
     for ((command, state), label) in
-        states.iter().zip(["Mask Options…", "Add Mask to Selection", "Subtract Mask from Selection", "Intersect Mask with Selection"])
+        states.iter().zip(["Mask Options…", "Add Mask To Selection", "Subtract Mask From Selection", "Intersect Mask With Selection"])
     {
         assert!(ids.contains(&Some(command.id.as_str())));
         assert_eq!(*state, CommandState::new().title(label));
