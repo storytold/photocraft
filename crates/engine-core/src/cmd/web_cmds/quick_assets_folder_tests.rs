@@ -110,3 +110,14 @@ fn an_unsaved_documents_target_follows_a_redirected_documents_folder() {
     assert_eq!(target.map(std::path::PathBuf::from), Some(Path::new("/work/sketch-assets/sketch.png").to_path_buf()));
     assert!(!asked.get(), "a saved document does not look the Documents folder up");
 }
+
+/// CodeRabbit on #15082: with the assets-folder location, a missing target is not reported as "ask".
+#[test]
+fn a_missing_target_names_the_location_it_came_from() {
+    let dir = scratch("reason");
+    let ask = session(&dir.join("photo.psd"), "ask", "png");
+    assert!(no_target_reason(&ask).contains("\"ask\""));
+    let same = session(&dir.join("photo.psd"), "sameFolder", "png");
+    let reason = no_target_reason(&same);
+    assert!(reason.contains("sameFolder") && !reason.contains("\"ask\""), "{reason}");
+}

@@ -109,6 +109,16 @@ pub fn quick_export_target_is_own_file(s: &Session) -> bool {
     quick_export_target(s).zip(own).is_some_and(|(target, own)| crate::file_cmds::same_file(&target, own))
 }
 
+/// Why a Quick Export with no `path` has no target (CodeRabbit on #15082): "ask" always needs one, but with the
+/// assets-folder location an unsaved document may have no Documents or home folder to name the folder after.
+fn no_target_reason(s: &Session) -> &'static str {
+    if s.prefs().export.quick_export_location == crate::prefs::ExportLocation::SameFolder {
+        "missing `path` (Export Preferences › Location is \"sameFolder\", but no assets folder can be named for this document)"
+    } else {
+        "missing `path` (Export Preferences › Location is \"ask\")"
+    }
+}
+
 /// File › Export › Quick Export as <format>: the format, quality, metadata, colour space and
 /// location from Export Preferences. `path` overrides the location ("ask" needs one).
 pub(super) fn quick_export(s: &mut Session, p: &Value) -> Result<Value> {
@@ -119,7 +129,7 @@ pub(super) fn quick_export(s: &mut Session, p: &Value) -> Result<Value> {
         Some(v) => v.to_string(),
         None => {
             let Some(target) = quick_export_target(s) else {
-                return Err(bad(cmd, "missing `path` (Export Preferences › Location is \"ask\")"));
+                return Err(bad(cmd, no_target_reason(s)));
             };
             // The document's own file is never replaced by an export the user didn't name (#6599).
             if quick_export_target_is_own_file(s) {
