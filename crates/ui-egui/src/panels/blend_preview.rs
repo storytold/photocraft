@@ -32,10 +32,12 @@ pub(crate) struct BlendPreview {
     covered: Option<(u64, Rect, Vec<Rect>)>,
 }
 
-/// Whether the Layers panel's blend-mode list can currently be showing.
+/// Whether the Layers panel's blend-mode list can currently be showing. Hiding everything, the chrome or the
+/// panels keeps its state set while an edge reveal (Auto-Show Hidden Panels) shows the dock again.
 pub(crate) fn layers_shown(app: &PhotocraftApp) -> bool {
     let chrome = craft::ui::shell::chrome_state(app.ctx(), egui::ViewportId::ROOT);
-    !(chrome.chrome_hidden || chrome.panels_hidden) && crate::panel_docking::is_front(app, "layers") && !crate::crop_ui::pending(app)
+    let hidden = chrome.hidden || chrome.chrome_hidden || chrome.panels_hidden;
+    (!hidden || chrome.revealed.is_some()) && crate::panel_docking::is_front(app, "layers") && !crate::crop_ui::pending(app)
 }
 
 /// Ends any active preview while keeping its bounds so the canvas restores just that area.
