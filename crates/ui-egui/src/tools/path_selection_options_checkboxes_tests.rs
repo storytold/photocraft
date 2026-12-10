@@ -124,6 +124,30 @@ fn a_move_with_align_edges_on_lands_on_whole_pixels() {
     }
 }
 
+/// With a raster layer active and nothing targeted, the readout shows the aligned distance of the shape the release
+/// picks and moves.
+#[test]
+fn the_drag_readout_aligns_the_shape_the_release_picks() {
+    use craft::ui::runtime::env::{Env, UnitKind};
+    let mut app = PhotocraftApp::new(photocraft_engine::Session::new(), crate::Services::default());
+    app.run("file.new", json!({"width": 200, "height": 100})).unwrap();
+    app.ui.tool = Tool::PathSelection;
+    app.ui.extras.snap = false;
+    let background = app.session.active().unwrap().doc.layers[0].id;
+    let id = shape(&mut app, true);
+    app.run("layer.select", json!({"layer": background.0})).unwrap();
+    tool_event(&mut app, ToolEvent::Down { x: 20.0, y: 20.0, pressure: 1.0 }, Modifiers::NONE);
+    tool_event(&mut app, ToolEvent::Move { x: 21.5, y: 21.0, pressure: 1.0 }, Modifiers::NONE);
+    let response = tool_event_response(&mut app, ToolEvent::Move { x: 23.0, y: 22.0, pressure: 1.0 }, Modifiers::NONE);
+    let readout = response.readout.expect("the picked shape requests a readout");
+    let units = Env::of_root(app.ctx()).units();
+    let values = readout.rows.iter().map(|(_, value)| value.clone()).collect::<Vec<_>>();
+    assert_eq!(values, [2.7, 2.4].map(|v: f64| units.text(UnitKind::Pixels, v, 1..=1)).to_vec());
+    tool_event(&mut app, ToolEvent::Up { x: 23.0, y: 22.0 }, Modifiers::NONE);
+    let got = bounds(&app, id);
+    assert!((got.0 - 13.0).abs() < 1e-9 && (got.1 - 13.0).abs() < 1e-9, "the release moves it the same: {got:?}");
+}
+
 /// A component selection left on another shape layer doesn't stop the targeted shape's whole move from snapping. A
 /// Shift press off every component keeps that selection, and the drag still moves the targeted shape.
 #[test]
