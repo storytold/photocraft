@@ -3,7 +3,7 @@ use super::*;
 use crate::canvas::{ToolEvent, testing, tool_event, tool_event_response};
 use crate::i18n::Lang;
 use egui_kittest::Harness;
-use egui_kittest::kittest::Queryable;
+use egui_kittest::kittest::{NodeT, Queryable};
 
 #[test]
 fn frame_stroke_picker_applies_only_to_the_next_frame() {
