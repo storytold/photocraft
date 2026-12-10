@@ -767,6 +767,8 @@ pub(crate) fn run(app: &mut PhotocraftApp, ui: &egui::Ui, host: CanvasHost, out:
     // A tool switch ends the other lassos' outlines between presses; a gesture keeps its tool (`ToolHost`).
     if primary && !ToolHost::in_gesture(&ctx, host.canvas_id()) {
         tools.selection.end_outlines_but(tool);
+        // A canvas hidden by a tab switch or screen mode change can no longer finish its Lasso outline.
+        tools.selection.retain_lasso_canvas(|doc, window| crate::canvas::document_area::canvas_is_shown(app, doc, window));
     }
     let navigation = document_display::navigation(app);
     // A pick a dialog arms on the canvas stands in for the selected tool, so the Hand's Cmd and Alt zoom is not in effect.

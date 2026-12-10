@@ -148,3 +148,17 @@ fn closing_another_document_keeps_the_lasso_on_its_window() {
     let view = ToolHost::shown_space(&h.ctx, owner.canvas_id()).expect("the drawing window is still shown").view;
     assert_only_one_outline(&h, view.rect);
 }
+
+#[test]
+fn hiding_the_owning_canvas_ends_the_open_outline() {
+    let mut h = floating_documents();
+    start_lasso(&mut h, true);
+    assert!(h.state().canvas_tools.selection.outline_open());
+
+    // Full Screen Mode with every document floating shows only the active one, in the main document area.
+    h.state_mut().ui.view.screen_mode = craft::ui::shell::ScreenMode::FullScreen;
+    h.run_steps(3);
+
+    assert!(!h.state().canvas_tools.selection.outline_open(), "the outline's canvas is no longer shown");
+    assert!(h.query_all_by_label("Selection outline").next().is_none());
+}
