@@ -77,6 +77,28 @@ fn seeded_editor_cancels_or_updates_only_the_original_step() {
     assert!(h.state().session.active().unwrap().doc.selection.is_none());
 }
 
+/// Record Again on a one-sided, percent or print-size step stores it in the same form, not as both
+/// sides in pixels taken from the current image.
+#[test]
+fn recording_a_one_sided_resize_again_keeps_its_form() {
+    for (recorded, keys) in [
+        (json!({"percent":50,"resample":"bicubic","resolution":72}), vec!["percent"]),
+        (json!({"width":4,"resample":"bicubic","resolution":72}), vec!["width"]),
+        (json!({"height":3,"resample":"bicubic","resolution":72}), vec!["height"]),
+        (json!({"keepPrintSize":true,"resample":"bicubic","resolution":144}), vec!["keepPrintSize"]),
+    ] {
+        let mut h = harness("image.imageSize", recorded.clone());
+        open(&mut h);
+        h.get_by_label("OK").click();
+        h.run_steps(3);
+        assert!(h.state().ui.dialogs.is_empty(), "{recorded}");
+        let step = &h.state().session.actions.list[0].steps[0];
+        assert_eq!(step.0, "image.imageSize", "{recorded}");
+        let found: Vec<&str> = ["width", "height", "percent", "keepPrintSize"].into_iter().filter(|k| step.1.get(*k).is_some()).collect();
+        assert_eq!(found, keys, "{recorded}: re-recorded as {}", step.1);
+    }
+}
+
 /// Permit initial settings while denying a later edit even if the current gate is removed.
 fn limited_resize(id: &str, params: &Value) -> photocraft_engine::Result<()> {
     if id == "image.imageSize" && params.get("width").and_then(Value::as_f64).is_some_and(|w| w >= 10.0) {

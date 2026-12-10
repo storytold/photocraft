@@ -103,7 +103,7 @@ pub(crate) fn confirm(app: &mut PhotocraftApp, dialog: u64, fields: &Map<String,
     {
         return Err(tl!("The Record Again command changed.").into());
     }
-    let params = crate::filter_dialog::params_of(fields);
+    let params = crate::sizing::command_params(fields, crate::filter_dialog::params_of(fields));
     let mut request = held.selection.clone();
     request["params"] = params.clone();
     authorize(app, &held, COMMAND, &request)?;
