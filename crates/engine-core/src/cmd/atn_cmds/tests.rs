@@ -260,6 +260,23 @@ fn batch_override_open_and_unrepresented_open_settings_round_trip() {
     assert!(super::steps_doc::open_to("file.openAs", &json!({"path":"/recorded.png","as":"png"})).is_none());
 }
 
+#[test]
+fn cs6_open_with_the_event_class_and_a_localised_name_imports_as_open() {
+    // #17196: Photoshop CS6 gives the Open descriptor the event's class and a localised name.
+    let mut cs6 = desc("Opn ").with("null", path_value("C:\\in\\photo.psd"));
+    cs6.name = UnicodeString::new_nul("開く");
+    let mut other = cs6.clone();
+    other.class_id = Id::new("Plc ");
+    let file = one_action(vec![item("Opn ", "Open", Some(cs6.clone())), item("Opn ", "Open", Some(other))]);
+    let imp = import(&atn::write(&file).unwrap()).unwrap();
+    assert_eq!(imp.actions[0].steps[0], ActionStep::new("file.openAs", json!({"path": "C:\\in\\photo.psd"})));
+    // Any other class still keeps the step.
+    assert_eq!(imp.actions[0].steps[1].command, PHOTOSHOP_STEP);
+    let (out, skipped) = export("S", &[&imp.actions[0]], &[], false).unwrap();
+    assert!(skipped.is_empty());
+    assert_eq!(import(&out).unwrap().actions[0].steps, imp.actions[0].steps);
+}
+
 /// Unsupported modes and misplaced fields must not lose data through a partial conversion.
 #[test]
 fn batch_unknown_components_wrong_start_placement_and_unsupported_modes_stay_whole() {
