@@ -37,8 +37,11 @@ pub(crate) fn show_panel(app: &mut PhotocraftApp, ui: &mut egui::Ui, id: &str) {
     let version = panel(app, id);
     let body = PanelBody { id, version, app };
     let _ = MemoView::new(("photocraft.panel", id), body, |body: &mut PanelBody<'_>, ui: &mut egui::Ui| {
+        // The replay audit runs a view that replays to compare the two; that run is the replay, not a run.
         #[cfg(test)]
-        PANEL_RUNS.with_borrow_mut(|runs| runs.push(body.id.to_owned()));
+        if !craft::ui::testing::in_audit_run(ui.ctx()) {
+            PANEL_RUNS.with_borrow_mut(|runs| runs.push(body.id.to_owned()));
+        }
         super::panel_docking::body(body.app, ui, body.id)
     })
     .show(ui);
