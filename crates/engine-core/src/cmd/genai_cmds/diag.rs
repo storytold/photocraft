@@ -15,7 +15,7 @@
 use std::collections::VecDeque;
 use std::sync::Arc;
 
-use photocraft_doc::{Document, LayerId};
+use photocraft_doc::{DocId, Document, LayerId};
 use photocraft_geom::Rect;
 use serde_json::{Value, json};
 
@@ -41,6 +41,8 @@ pub(super) struct Returned {
 
 /// What one fill (or Generate More) sent and got back.
 pub(super) struct Capture {
+    /// The document the fill ran on.
+    pub(super) doc: DocId,
     pub(super) prepared: Arc<Prepared>,
     /// The area sent, in document pixels.
     pub(super) area: Rect,
@@ -68,17 +70,26 @@ impl Captures {
         }
     }
 
-    /// The captures of generative layer `group`, oldest first.
-    pub(super) fn of(&self, group: LayerId) -> Vec<Arc<Capture>> {
-        self.0.iter().filter(|c| c.group == Some(group)).cloned().collect()
+    /// The captures of generative layer `group` in document `doc`, oldest first.
+    pub(super) fn of(&self, doc: DocId, group: LayerId) -> Vec<Arc<Capture>> {
+        self.0.iter().filter(|c| c.doc == doc && c.group == Some(group)).cloned().collect()
+    }
+
+    pub(super) fn is_empty(&self) -> bool {
+        self.0.is_empty()
+    }
+
+    pub(super) fn retain(&mut self, mut keep: impl FnMut(&Capture) -> bool) {
+        self.0.retain(|c| keep(c));
     }
 }
 
 impl Session {
     /// Can Save Fill Diagnostics write something for generative layer `layer` (the group or one
-    /// of its variations)?
+    /// of its variations) in the active document?
     pub fn generative_has_diagnostics(&self, layer: LayerId) -> bool {
-        super::generative_target(self, &json!({"layer": layer.0})).is_some_and(|g| !self.genai_state.captures.of(g).is_empty())
+        let Some(doc) = self.active().map(|st| st.doc.id) else { return false };
+        super::generative_target(self, &json!({"layer": layer.0})).is_some_and(|g| !self.genai_state.captures.of(doc, g).is_empty())
     }
 }
 
@@ -90,8 +101,9 @@ fn captures(s: &Session, p: &Value) -> Result<Vec<Arc<Capture>>> {
         let fill = s.genai_state.fills.iter().find(|f| f.id == id).ok_or_else(|| bad(format!("no Generative Fill {id} is waiting")))?;
         return fill.status.capture().map(|c| vec![c]).ok_or_else(|| bad(format!("Generative Fill {id} has nothing to save yet")));
     }
+    let doc = s.active().map(|st| st.doc.id).ok_or(EngineError::NoDocument)?;
     let group = super::generative_target(s, p).ok_or_else(|| bad("select a generative layer first".into()))?;
-    let found = s.genai_state.captures.of(group);
+    let found = s.genai_state.captures.of(doc, group);
     if found.is_empty() {
         return Err(bad(format!("nothing is kept for this generative layer: only the last {KEEP} fills of this session keep what they sent and got back")));
     }
@@ -100,8 +112,8 @@ fn captures(s: &Session, p: &Value) -> Result<Vec<Arc<Capture>>> {
 
 /// On for an active generative layer that kept its capture, or while a failed fill keeps one.
 pub(super) fn save_enabled(s: &Session) -> std::result::Result<(), String> {
-    match s.generative_layer() {
-        Some(g) if !s.genai_state.captures.of(g).is_empty() => Ok(()),
+    match s.active().map(|st| st.doc.id).zip(s.generative_layer()) {
+        Some((doc, g)) if !s.genai_state.captures.of(doc, g).is_empty() => Ok(()),
         // Whatever layer is active: the failed fill's row offers it (with `fill`).
         _ if s.genai_state.fills.iter().any(|f| f.status.capture().is_some()) => Ok(()),
         Some(_) => Err(format!("nothing is kept for this generative layer: only the last {KEEP} fills of this session keep what they sent and got back")),
@@ -114,7 +126,14 @@ pub(super) fn save(s: &mut Session, p: &Value) -> Result<Value> {
     let bad = |msg: &str| EngineError::BadParams { cmd: SAVE_DIAGNOSTICS.into(), msg: msg.into() };
     let folder = p.get("folder").and_then(Value::as_str).filter(|f| !f.is_empty()).ok_or_else(|| bad("missing `folder` (the app asks for one)"))?;
     let found = captures(s, p)?;
-    let doc = s.active().map(|st| Arc::clone(&st.doc)).ok_or(EngineError::NoDocument)?;
+    let doc_id = found[0].doc;
+    let doc = s
+        .documents()
+        .iter()
+        .find(|st| st.doc.id == doc_id)
+        .map(|st| Arc::clone(&st.doc))
+        .or_else(|| s.active().map(|st| Arc::clone(&st.doc)))
+        .ok_or(EngineError::NoDocument)?;
     let mut files = Vec::new();
     let mut parts = Vec::new();
     for (i, c) in found.iter().enumerate() {

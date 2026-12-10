@@ -143,16 +143,17 @@ impl Session {
 /// The session's generative state.
 #[derive(Default)]
 pub(crate) struct GenState {
-    /// What each generative layer made in this session was generated from.
-    sources: std::collections::HashMap<LayerId, Arc<Source>>,
+    /// What each generative layer made in this session was generated from, keyed by document and
+    /// layer id (layer ids are per-document).
+    sources: std::collections::HashMap<(DocId, LayerId), Arc<Source>>,
     /// Fills that haven't landed.
     fills: Vec<Fill>,
     next_fill: u64,
     /// Turns at the service, shared by every fill and Generate More.
     turns: Arc<queue::Turns>,
-    /// How each variation made in this session was lined up and colour-matched, by its
+    /// How each variation made in this session was lined up and colour-matched, by its document,
     /// generative layer and its place among the layer's variations.
-    notes: std::collections::HashMap<(LayerId, usize), VariationNote>,
+    notes: std::collections::HashMap<(DocId, LayerId, usize), VariationNote>,
     /// What the last few landed fills sent and got back, for Save Fill Diagnostics (memory only).
     captures: diag::Captures,
 }
@@ -601,6 +602,7 @@ fn fill_work(ctx: &JobCtx, input: &FillInput, ai: &dyn crate::genai::GenerativeA
     }
     let _turn = turns.take(ctx, &status.queued)?;
     let mut capture = diag::Capture {
+        doc: input.doc.id,
         prepared: Arc::clone(&prepared),
         area: input.area,
         typed: input.prompt.clone(),
@@ -678,8 +680,8 @@ fn land(s: &mut Session, id: u64, made: Made) -> Result<Value> {
             *l.surface_mut().ok_or_else(|| other("the generative layer has no pixels"))? = shown;
             Ok(first)
         })?;
-        let matching = note_variations(s, layer, first, &placed);
-        keep_capture(s, capture, layer, first);
+        let matching = note_variations(s, fill.doc, layer, first, &placed);
+        keep_capture(s, capture, fill.doc, layer, first);
         forget_gone(s);
         let indices: Vec<usize> = (first..first + placed.len()).collect();
         return Ok(json!({"layer": layer.0, "variations": indices, "matching": matching, "fill": id}));
@@ -699,9 +701,9 @@ fn land(s: &mut Session, id: u64, made: Made) -> Result<Value> {
         Ok(id)
     })?;
     let area = input.area;
-    s.genai_state.sources.insert(layer, Arc::new(Source { area, selected: input.selected, prepared }));
-    let matching = note_variations(s, layer, 0, &placed);
-    keep_capture(s, capture, layer, 0);
+    s.genai_state.sources.insert((fill.doc, layer), Arc::new(Source { area, selected: input.selected, prepared }));
+    let matching = note_variations(s, fill.doc, layer, 0, &placed);
+    keep_capture(s, capture, fill.doc, layer, 0);
     forget_gone(s);
     let indices: Vec<usize> = (0..placed.len()).collect();
     Ok(json!({
@@ -720,23 +722,27 @@ fn land(s: &mut Session, id: u64, made: Made) -> Result<Value> {
 /// session's fills don't keep their requests' pixels after their layers are gone for good.
 pub(crate) fn forget_gone(s: &mut Session) {
     let g = &s.genai_state;
-    if g.sources.is_empty() && g.notes.is_empty() {
+    if g.sources.is_empty() && g.notes.is_empty() && g.captures.is_empty() {
         return;
     }
-    let docs: Vec<Arc<Document>> = s
+    let docs: Vec<(DocId, Arc<Document>)> = s
         .documents()
         .iter()
-        .flat_map(|st| std::iter::once(&st.doc).chain(st.history.held_docs()).chain(st.snapshots().iter().map(|x| &x.doc)))
-        .cloned()
+        .flat_map(|st| {
+            let doc_id = st.doc.id;
+            std::iter::once(&st.doc).chain(st.history.held_docs()).chain(st.snapshots().iter().map(|x| &x.doc)).map(move |d| (doc_id, Arc::clone(d)))
+        })
         .collect();
-    let held = |id: &LayerId| docs.iter().any(|d| d.layer(*id).is_some());
-    s.genai_state.sources.retain(|id, _| held(id));
-    s.genai_state.notes.retain(|(id, _), _| held(id));
+    let held = |doc_id: DocId, id: LayerId| docs.iter().any(|(d_id, d)| *d_id == doc_id && d.layer(id).is_some());
+    s.genai_state.sources.retain(|&(doc_id, id), _| held(doc_id, id));
+    s.genai_state.notes.retain(|&(doc_id, id, _), _| held(doc_id, id));
+    s.genai_state.captures.retain(|c| c.group.is_some_and(|id| held(c.doc, id)));
 }
 
-/// Keep what the fill that landed in generative layer `layer` sent and got back, each placed
-/// picture tied to its variation (from `first` on), for Save Fill Diagnostics.
-fn keep_capture(s: &mut Session, mut capture: diag::Capture, layer: LayerId, first: usize) {
+/// Keep what the fill that landed in generative layer `layer` of `doc` sent and got back, each
+/// placed picture tied to its variation (from `first` on), for Save Fill Diagnostics.
+fn keep_capture(s: &mut Session, mut capture: diag::Capture, doc: DocId, layer: LayerId, first: usize) {
+    capture.doc = doc;
     capture.group = Some(layer);
     for (k, r) in capture.returned.iter_mut().filter(|r| r.outcome.is_ok()).enumerate() {
         r.variation = Some(first + k);
@@ -744,12 +750,12 @@ fn keep_capture(s: &mut Session, mut capture: diag::Capture, layer: LayerId, fir
     s.genai_state.captures.push(capture);
 }
 
-/// Keep how each new variation of `layer` (from `first` on, in `placed`'s order) was placed, for
-/// Properties, and return it for the command's result.
-fn note_variations(s: &mut Session, layer: LayerId, first: usize, placed: &[Placed]) -> Vec<VariationNote> {
+/// Keep how each new variation of `layer` in `doc` (from `first` on, in `placed`'s order) was
+/// placed, for Properties, and return it for the command's result.
+fn note_variations(s: &mut Session, doc: DocId, layer: LayerId, first: usize, placed: &[Placed]) -> Vec<VariationNote> {
     let notes: Vec<VariationNote> = placed.iter().map(VariationNote::of).collect();
     for (k, note) in notes.iter().enumerate() {
-        s.genai_state.notes.insert((layer, first + k), note.clone());
+        s.genai_state.notes.insert((doc, layer, first + k), note.clone());
     }
     notes
 }
@@ -885,10 +891,11 @@ impl Session {
         self.active()?.doc.layer(id)?.generative.as_ref().map(|g| g.prompt.as_str())
     }
 
-    /// How variation `index` of generative layer `id` was placed (lined up and colour-matched),
-    /// when it was made in this session.
+    /// How variation `index` of generative layer `id` of the active document was placed (lined up
+    /// and colour-matched), when it was made in this session.
     pub fn generative_variation_note(&self, id: LayerId, index: usize) -> Option<&VariationNote> {
-        self.genai_state.notes.get(&(id, index))
+        let doc = self.active()?.doc.id;
+        self.genai_state.notes.get(&(doc, id, index))
     }
 }
 
@@ -934,9 +941,9 @@ fn more(s: &mut Session, p: &Value) -> Result<Value> {
     // The layer asked for (`layer`), else the active one: not only the active one.
     let layer = generative_target(s, p).ok_or_else(|| bad("select a generative layer first".into()))?;
     ai_ready(s).map_err(bad)?;
-    let source = s.genai_state.sources.get(&layer).cloned();
     let st = s.active().ok_or(EngineError::NoDocument)?;
     let doc = st.doc.clone();
+    let source = s.genai_state.sources.get(&(doc.id, layer)).cloned();
     let canvas = doc.bounds();
     let l = doc.layer(layer).ok_or_else(|| bad("select a generative layer first".into()))?;
     // Its shape on the canvas while it generates: the generative layer's mask.

@@ -265,3 +265,76 @@ fn only_so_many_fills_are_kept_waiting() {
     s.execute(DISCARD, json!({"fill": id})).unwrap();
     assert!(s.is_enabled(FILL));
 }
+
+#[test]
+fn two_documents_with_the_same_layer_id_do_not_collide() {
+    let mut s = session(160, 160);
+    // Document 0: white canvas, matched colour note, saved to disk so reopening keeps the same manifest LayerId.
+    let f_a = install(&mut s, Fake { echo: Some(-40), ..fake([0, 0, 0]) });
+    s.execute("select.rect", json!({"x": 10, "y": 10, "width": 30, "height": 30})).unwrap();
+    let r_a = s.execute(FILL, json!({"prompt": "doc a", "variations": 1})).unwrap();
+    let layer_a = photocraft_doc::LayerId(r_a["layer"].as_u64().unwrap());
+    let req_a = f_a.sent.lock().unwrap()[0].clone();
+    let doc_a = s.active().unwrap().doc.id;
+
+    let dir = tempfile::tempdir().unwrap();
+    // Save and reopen as a second open document: the loader preserves the manifest's LayerId.
+    let bytes = photocraft_format::save_to_bytes(doc(&s), &Default::default()).unwrap();
+    let reopened = photocraft_format::load_from_bytes(&bytes).unwrap();
+    s.add_document(reopened, None);
+    let doc_b = s.active().unwrap().doc.id;
+    let layer_b = doc(&s).layers.iter().find(|l| l.generative.is_some()).unwrap().id;
+
+    assert_ne!(doc_a, doc_b);
+    assert_eq!(layer_a, layer_b, "both open documents hold a generative layer with the same LayerId");
+
+    // Reopened doc B has no session note or diagnostics yet and must not borrow doc A's.
+    assert!(s.generative_variation_note(layer_b, 0).is_none(), "doc B must not inherit doc A's note");
+    assert!(!s.generative_has_diagnostics(layer_b), "doc B must not inherit doc A's diagnostics");
+
+    // Change doc B's background to red so a fresh render differs from doc A's cached source.
+    let bg_b = doc(&s).layers[0].id;
+    s.execute("layer.select", json!({"layer": bg_b.0})).unwrap();
+    s.execute("select.all", json!({})).unwrap();
+    super::fill_selection(&mut s, "#ff0000");
+    s.execute("layer.select", json!({"layer": layer_b.0})).unwrap();
+
+    // Generate More on doc B must re-render doc B (red background), not reuse doc A's cached source.
+    let f_more = install(&mut s, fake([0, 0, 255]));
+    s.execute(MORE, json!({"count": 1})).unwrap();
+    let sent_b = f_more.sent.lock().unwrap()[0].clone();
+    assert_ne!(sent_b.source_png, req_a.source_png, "doc B must not send doc A's cached pixels");
+    assert!(s.generative_variation_note(layer_b, 1).unwrap().colour.skipped(), "doc B keeps its own variation note");
+    assert!(s.generative_has_diagnostics(layer_b));
+
+    // Doc A keeps its own note, diagnostics (only doc A's fill), and cached source.
+    assert!(s.set_active(0));
+    assert!(!s.generative_variation_note(layer_a, 0).unwrap().colour.skipped(), "doc A note intact");
+    assert!(s.generative_variation_note(layer_a, 1).is_none(), "doc A must not see doc B's variation 1 note");
+
+    let saved_a = s.execute(SAVE_DIAGNOSTICS, json!({"folder": dir.path().to_string_lossy()})).unwrap();
+    let summary_a: Value =
+        serde_json::from_slice(&std::fs::read(std::path::PathBuf::from(saved_a["folder"].as_str().unwrap()).join("summary.json")).unwrap()).unwrap();
+    assert_eq!(summary_a["fills"].as_array().unwrap().len(), 1);
+    assert_eq!(summary_a["fills"][0]["generateMore"], false);
+
+    assert!(s.set_active(1));
+    let saved_b = s.execute(SAVE_DIAGNOSTICS, json!({"folder": dir.path().to_string_lossy()})).unwrap();
+    let summary_b: Value =
+        serde_json::from_slice(&std::fs::read(std::path::PathBuf::from(saved_b["folder"].as_str().unwrap()).join("summary.json")).unwrap()).unwrap();
+    assert_eq!(summary_b["fills"].as_array().unwrap().len(), 1);
+    assert_eq!(summary_b["fills"][0]["generateMore"], true);
+
+    // Generate More on doc A still reuses doc A's cached request.
+    assert!(s.set_active(0));
+    s.execute(MORE, json!({"count": 1})).unwrap();
+    let sent_a = f_more.sent.lock().unwrap()[1].clone();
+    assert_eq!(sent_a.source_png, req_a.source_png);
+    assert_eq!(sent_a.mask_png, req_a.mask_png);
+
+    // Closing doc A forgets doc A's entries without losing doc B's notes or diagnostics.
+    s.close(0);
+    assert_eq!(s.active().unwrap().doc.id, doc_b);
+    assert!(s.generative_variation_note(layer_b, 1).unwrap().colour.skipped());
+    assert!(s.generative_has_diagnostics(layer_b));
+}
