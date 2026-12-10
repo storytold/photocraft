@@ -484,9 +484,18 @@ fn copy_file(from: &Path, to: &Path) -> std::io::Result<()> {
 /// Create the new folder `to` with the permissions of `from` (a private recovery folder stays
 /// private under a permissive umask), always keeping the owner able to fill it.
 fn create_dir_like(from: &Path, to: &Path) -> std::io::Result<()> {
-    let mut builder = std::fs::DirBuilder::new();
+    let builder = std::fs::DirBuilder::new();
     #[cfg(unix)]
-    std::os::unix::fs::DirBuilderExt::mode(&mut builder, (std::os::unix::fs::PermissionsExt::mode(&std::fs::metadata(from)?.permissions()) & 0o777) | 0o700);
+    let builder = {
+        let mut builder = builder;
+        std::os::unix::fs::DirBuilderExt::mode(
+            &mut builder,
+            (std::os::unix::fs::PermissionsExt::mode(&std::fs::metadata(from)?.permissions()) & 0o777) | 0o700,
+        );
+        builder
+    };
+    #[cfg(not(unix))]
+    let _ = from;
     builder.create(to)
 }
 
