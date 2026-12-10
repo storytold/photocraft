@@ -552,6 +552,13 @@ pub(crate) fn params(app: &mut PhotocraftApp, command: &str, spec: &str) -> Vec<
             if command == "image.rotation.arbitrary" && p.key == "angle" {
                 p = p.decimals(ARBITRARY_ANGLE_DECIMALS);
             }
+            if command == "image.adjustments.hdrToning" {
+                p = match p.key.as_str() {
+                    "radius" => p.truncated_range_display(0),
+                    "strength" => p.truncated_range_display(2),
+                    _ => p,
+                };
+            }
             if p.key == "seed" && matches!(p.kind, ParamKind::Int { .. }) {
                 p = p.randomize();
             }
