@@ -1906,11 +1906,11 @@ mod artboards_to_pdf_mode_tests;
 #[path = "../../artboards_to_pdf_selected_tests.rs"]
 mod artboards_to_pdf_selected_tests;
 #[cfg(test)]
-#[path = "calculations_channel_list_tests.rs"]
-mod calculations_channel_list_tests;
-#[cfg(test)]
 #[path = "calculations_blending_list_tests.rs"]
 mod calculations_blending_list_tests;
+#[cfg(test)]
+#[path = "calculations_channel_list_tests.rs"]
+mod calculations_channel_list_tests;
 
 #[cfg(test)]
 #[path = "../../export_data_sets_folder_tests.rs"]

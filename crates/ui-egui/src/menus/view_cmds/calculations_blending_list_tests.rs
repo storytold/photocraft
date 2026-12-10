@@ -55,10 +55,8 @@ fn every_listed_calculations_blending_mode_is_accepted_by_the_engine() {
     let mut app = app_with_doc();
     let (list, _) = modes(&blending(&app, "image.calculations"));
     for (mode, _, _) in list {
-        let res = app.run(
-            "image.calculations",
-            json!({"source1": {"channel": "red"}, "source2": {"channel": "green"}, "blending": mode, "result": "newChannel"}),
-        );
+        let res =
+            app.run("image.calculations", json!({"source1": {"channel": "red"}, "source2": {"channel": "green"}, "blending": mode, "result": "newChannel"}));
         assert!(res.is_ok(), "engine rejected Calculations blending mode `{mode}`: {res:?}");
     }
 }
