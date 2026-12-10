@@ -89,6 +89,13 @@ pub fn begin(app: &mut PhotocraftApp, ctx: &egui::Context) -> Result<(), String>
     }
     crate::type_tool::commit(app);
     let rect = [b.x0 as f64, b.y0 as f64, b.x1 as f64, b.y1 as f64];
+    // Point type is framed by its text box, but its ink can reach past it (faux italic, baseline
+    // shift, overhanging glyphs): the moving texture covers both, so none of it vanishes from the
+    // preview while the box is open (#20036).
+    let tex = match photocraft_engine::transform_cmds::transform_bounds(&doc, layer) {
+        ink if matches!(layer.content, LayerContent::Text(_)) && !ink.is_empty() => b.union(&ink),
+        _ => b,
+    };
     let session = app.ui.alloc_id();
     // Preview document: the moving pixels removed (layer hidden, or the selection lifted out).
     let mut pd = (*doc).clone();
@@ -136,7 +143,7 @@ pub fn begin(app: &mut PhotocraftApp, ctx: &egui::Context) -> Result<(), String>
     // of megapixels on a large canvas. Done on the UI thread, the window stopped answering for
     // long enough that a Wayland compositor dropped it, so a large layer prepares as a job
     // (with the jobs window's progress) and the box opens when it lands (`on_prepared`).
-    let big = plan_pixels(&plan).saturating_add(b.size().area()) >= PREPARE_IN_BACKGROUND_PX;
+    let big = plan_pixels(&plan).saturating_add(tex.size().area()) >= PREPARE_IN_BACKGROUND_PX;
     let source = doc.clone();
     let doc_id = doc.id;
     let selected = selected_now(app);
@@ -160,6 +167,7 @@ pub fn begin(app: &mut PhotocraftApp, ctx: &egui::Context) -> Result<(), String>
             above: (!frame_only).then_some(above),
             styled: (styled && !frame_only).then(|| StyledPreview::new(format!("transform-{session}-styled"))),
             follow: Some(Follow { revision, hidden: if whole && !frame_only { vec![id] } else { Vec::new() }, selected: selected_now(app) }),
+            texture_rect: (tex != b).then_some(tex),
             ..OpenPreview::new(session, shown, textures, app.ui.tool)
         });
         app.ui.transform = Some(FreeTransform {
@@ -182,7 +190,7 @@ pub fn begin(app: &mut PhotocraftApp, ctx: &egui::Context) -> Result<(), String>
         if canceled() {
             return None;
         }
-        Some(Prepared { above, image: preview_image(&source, id, lifted.as_ref(), b, max_side, styled), plan })
+        Some(Prepared { above, image: preview_image(&source, id, lifted.as_ref(), tex, max_side, styled), plan })
     };
     if !(big && app.background_jobs) {
         let prepared = prepare(&|| false).ok_or("Free Transform: nothing was prepared")?;
@@ -352,7 +360,7 @@ fn begin_several(app: &mut PhotocraftApp, ctx: &egui::Context, doc: Arc<Document
 pub(crate) fn moving_texel(app: &PhotocraftApp, p: [i32; 2]) -> (Option<Color32>, [[f64; 2]; 4]) {
     let (Some(t), Some(pv)) = (&app.ui.transform, &app.transform_preview) else { return (None, [[0.0; 2]; 4]) };
     let a = t.rect_array();
-    let r = pv.several.as_ref().map_or(photocraft_geom::Rect::new(a[0] as i32, a[1] as i32, a[2] as i32, a[3] as i32), |sv| sv.rect);
+    let r = pv.several.as_ref().map(|sv| sv.rect).or(pv.texture_rect).unwrap_or(photocraft_geom::Rect::new(a[0] as i32, a[1] as i32, a[2] as i32, a[3] as i32));
     let texel = pv.textures.level_image(0).and_then(|(image, _)| {
         let (x, y) = (usize::try_from(p[0] - r.x0).ok()?, usize::try_from(p[1] - r.y0).ok()?);
         (x < image.size[0] && y < image.size[1]).then(|| image.pixels[y * image.size[0] + x])

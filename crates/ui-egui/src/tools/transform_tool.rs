@@ -146,6 +146,9 @@ pub struct OpenPreview {
     other_texels: Option<OtherTexels>,
     /// A box over several layers (#6501): their composite, which `textures` holds.
     several: Option<Several>,
+    /// The document area a lone layer's `textures` cover when it is more than the box's frame:
+    /// point type's ink past its text box (faux italic, baseline shift, overhanging glyphs, #20036).
+    texture_rect: Option<photocraft_geom::Rect>,
 }
 
 impl OpenPreview {
@@ -168,6 +171,7 @@ impl OpenPreview {
             content_aware: None,
             other_texels: None,
             several: None,
+            texture_rect: None,
         }
     }
 }

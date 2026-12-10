@@ -255,13 +255,13 @@ fn gesture_open<T>(events: &EditEvents<T>) -> bool {
 }
 
 /// Where the box puts the moving texture's corners: the box's own, or, when the texture covers
-/// more than the frame (the styles of a box over several layers reach past it), where the frame's
-/// transform takes the texture's rect.
+/// more than the frame (the styles of a box over several layers reach past it, or point type's
+/// ink its text box), where the frame's transform takes the texture's rect.
 pub(super) fn texture_quad(t: &FreeTransform, pv: &OpenPreview) -> [Point; 4] {
     let quad = t.session.quad();
-    let Some(sv) = pv.several.as_ref().filter(|sv| sv.rect != sv.frame) else { return quad };
+    let wider = pv.several.as_ref().filter(|sv| sv.rect != sv.frame).map(|sv| sv.rect).or(pv.texture_rect);
+    let Some(r) = wider else { return quad };
     let Some(h) = t.session.homography() else { return quad };
-    let r = sv.rect;
     [(r.x0, r.y0), (r.x1, r.y0), (r.x1, r.y1), (r.x0, r.y1)].map(|(x, y)| h.apply(Point::new(f64::from(x), f64::from(y))))
 }
 

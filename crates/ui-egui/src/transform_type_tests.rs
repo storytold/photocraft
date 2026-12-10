@@ -115,3 +115,28 @@ fn distort_and_perspective_corner_drags_scale_editable_type() {
         assert!(matches!(st.doc.layer(st.active_layer.unwrap()).unwrap().content, photocraft_doc::LayerContent::Text(_)), "still editable type");
     }
 }
+
+/// Point type is framed by its text box (#20036), but ink raised past it by baseline shift stays
+/// in the moving preview while the box is open instead of vanishing with the hidden layer.
+#[test]
+fn free_transform_previews_point_type_ink_past_its_text_box() {
+    let mut app = PhotocraftApp::new(photocraft_engine::Session::new(), crate::Services::default());
+    app.run("file.new", json!({"width": 240, "height": 160})).unwrap();
+    app.sync_views();
+    app.run("type.create", json!({"x": 20, "y": 110, "text": "Hello", "size": 36, "baselineShift": 30})).unwrap();
+    let ink = type_bounds(&app);
+    let text_box = {
+        let st = app.session.active().unwrap();
+        photocraft_engine::transform_cmds::transform_frame(&st.doc, st.doc.layer(st.active_layer.unwrap()).unwrap())
+    };
+    assert!(ink.y0 < text_box.y0, "the raised ink reaches above the text box: {ink:?} vs {text_box:?}");
+    let ctx = app.ctx().clone();
+    crate::menus::invoke(&mut app, &ctx, "edit.freeTransform", json!({})).unwrap();
+    let r = app.ui.transform.as_ref().unwrap().session.rect();
+    assert_eq!(r.y0, f64::from(text_box.y0), "the box frames the text box");
+    let above_box = (ink.y0..text_box.y0).flat_map(|y| (ink.x0..ink.x1).map(move |x| [x, y]));
+    let shown = above_box.filter(|p| crate::transform_tool::moving_texel(&app, *p).0.is_some_and(|c| c.a() > 0)).count();
+    assert!(shown > 0, "ink above the text box is in the moving preview");
+    let (_, quad) = crate::transform_tool::moving_texel(&app, [ink.x0, ink.y0]);
+    assert!(quad.iter().any(|p| p[1] < r.y0), "the preview's texture reaches past the box: {quad:?}");
+}
