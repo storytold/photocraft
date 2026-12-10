@@ -167,10 +167,13 @@ pub fn open_print(app: &mut PhotocraftApp) -> DialogId {
     let sections = sections(&fields, document_profile);
     // Properties… opens the printer driver's own settings where craft-print can show them (Windows, #21486).
     let driver = if craft_print::HAS_DRIVER_SETTINGS_DIALOG { DriverControls::Properties } else { DriverControls::None };
-    if let Some(doc) = app.session.active().map(|state| &state.doc) {
-        sync_print_size(&mut fields, doc, None);
-    }
-    app.ctx().data_mut(|d| d.remove_temp::<(f64, f64)>(egui::Id::unique(PRINT_SIZE_SHOWN)));
+    // The size the rows open with is the baseline the first edit is told apart from, so a size set before the first
+    // pass (a script's `ui.dialog.set`) sets Scale too.
+    let shown = app.session.active().and_then(|state| sync_print_size(&mut fields, &state.doc, None));
+    app.ctx().data_mut(|d| match shown {
+        Some(shown) => d.insert_temp(egui::Id::unique(PRINT_SIZE_SHOWN), shown),
+        None => d.remove_temp::<(f64, f64)>(egui::Id::unique(PRINT_SIZE_SHOWN)),
+    });
     app.framework.dialogs.open(HostedPrint::new(state, fields, sections).layout(PrintLayout::Panes).driver(driver).json_form(|fields, listing| {
         if fields.text("paper") == Some("custom") {
             listing.insert("paper".into(), print_params(fields)["paper"].clone());

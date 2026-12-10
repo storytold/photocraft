@@ -11,13 +11,22 @@ use serde_json::{Map, Value, json};
 
 type H = Harness<'static, Box<PhotocraftApp>>;
 
-fn harness() -> H {
+/// A 600 × 400 px document at 300 dpi with File › Print open, before the dialog's first pass.
+fn app_with_print() -> PhotocraftApp {
     let mut app = PhotocraftApp::new(photocraft_engine::Session::new(), photocraft_ui_egui::Services::default());
     // Print lists this printer and does not ask the spooler.
     *app.session.printer_source_mut() =
         Some(std::sync::Arc::new(|| vec![craft::print::Printer { name: "Test printer".into(), default: true, two_sided: None, description: String::new() }]));
     app.run("file.new", json!({"width": 600, "height": 400, "resolution": 300})).unwrap();
     photocraft_engine::print_cmds::with_spooler(|| photocraft_ui_egui::file_ui::open_print(&mut app));
+    app
+}
+
+fn harness() -> H {
+    harness_of(app_with_print())
+}
+
+fn harness_of(app: PhotocraftApp) -> H {
     let mut h = Harness::builder()
         .with_size(egui::vec2(1200.0, 1000.0))
         .with_max_steps(64)
@@ -77,15 +86,19 @@ fn width_and_height_follow_scale_and_a_typed_width_sets_scale() {
 
 /// Sets the Print dialog's field `key` through the control API, as a script does.
 fn set_field(h: &mut H, key: &str, value: Value) {
+    set_field_of(h.state_mut(), key, value);
+    h.run_steps(4);
+}
+
+fn set_field_of(app: &mut PhotocraftApp, key: &str, value: Value) {
     let (request, _) = ControlRequest::new("ui.inspect", json!({}));
-    let ctx = h.ctx.clone();
-    let Reply::Done(reply) = photocraft_ui_egui::control::handle(h.state_mut(), &ctx, &request) else { panic!("ui.inspect did not answer") };
+    let ctx = app.ctx().clone();
+    let Reply::Done(reply) = photocraft_ui_egui::control::handle(app, &ctx, &request) else { panic!("ui.inspect did not answer") };
     let dialogs = reply["result"]["dialogs"].as_array().cloned().unwrap_or_default();
     let id = dialogs.iter().find(|d| d["fields"].get("printWidth").is_some()).map(|d| d["id"].clone()).expect("the Print dialog is listed");
     let (request, _) = ControlRequest::new("ui.dialog.set", json!({"dialog": id, "field": key, "value": value}));
-    let Reply::Done(reply) = photocraft_ui_egui::control::handle(h.state_mut(), &ctx, &request) else { panic!("ui.dialog.set did not answer") };
+    let Reply::Done(reply) = photocraft_ui_egui::control::handle(app, &ctx, &request) else { panic!("ui.dialog.set did not answer") };
     assert!(reply.get("error").is_none() && reply["ok"] != json!(false), "the dialog takes `{key}`: {reply}");
-    h.run_steps(4);
 }
 
 /// Corner crop marks with a 0.1 in bleed: the printed image needs a side wider than 0.2 in.
@@ -124,4 +137,17 @@ fn a_size_that_fits_mends_a_scale_the_bleed_does_not_fit() {
     type_into(&mut h, "Height", &format!("{:.4}", natural * 0.75 * 2.54));
     let mended = fields(&mut h);
     assert!((number(&mended, "scale") - 75.0).abs() < 0.01, "the typed Height sets Scale: {mended:?}");
+}
+
+/// A script that sets a size before the dialog's first pass sets Scale too: the size the dialog opened with is the
+/// baseline the edit is told apart from.
+#[test]
+fn a_size_set_before_the_first_pass_sets_scale() {
+    let mut app = app_with_print();
+    // The printed height at 100 % is 400 px / 300 dpi; three quarters of it, in inches.
+    set_field_of(&mut app, "printHeight", json!(1.0));
+    let mut h = harness_of(app);
+    let set = fields(&mut h);
+    assert!((number(&set, "scale") - 75.0).abs() < 0.01, "the Height set before the first pass sets Scale: {set:?}");
+    assert!((number(&set, "printHeight") - 1.0).abs() < 1e-6, "Height keeps the size set: {set:?}");
 }
