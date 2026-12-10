@@ -541,6 +541,8 @@ impl PhotocraftApp {
             image_previews: previews,
             psd_maximize_compatibility: maximize,
             pcraft_full_composite: file_handling.pcraft_full_composite,
+            // Save, Save As and Save a Copy say when a document's Content Credentials could not be attached (#16838).
+            document_save: true,
             ..ExportSettings::default()
         };
         if let Some(st) = self.session.active() {

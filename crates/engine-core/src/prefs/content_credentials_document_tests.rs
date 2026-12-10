@@ -115,21 +115,40 @@ fn pcraft_keeps_the_flag_and_older_files_open_with_it_off() {
 }
 
 #[test]
-fn a_save_with_credentials_on_says_they_could_not_be_attached() {
+fn new_from_clipboard_starts_with_credentials_off_whatever_the_preference() {
+    let mut s = crate::session();
+    set(&mut s, "historyLog.contentCredentials.document", json!("all")).unwrap();
+    s.execute("file.new", json!({"width": 8, "height": 8})).unwrap();
+    s.execute("select.all", json!({})).unwrap();
+    s.execute("edit.copy", json!({})).unwrap();
+    s.execute("file.newFromClipboard", json!({})).unwrap();
+    assert!(!s.active().unwrap().doc.content_credentials, "as on main: the preference applies to File › New only");
+}
+
+#[test]
+fn only_a_document_save_says_credentials_could_not_be_attached() {
     let mut s = crate::session();
     set(&mut s, "historyLog.contentCredentials.document", json!("all")).unwrap();
     s.execute("file.new", json!({"width": 8, "height": 8})).unwrap();
     let on = (*s.active().unwrap().doc).clone();
-    let opts = photocraft_io::ExportOptions::default();
+    let has = |r: &photocraft_io::ExportResult| r.warnings.iter().any(|w| w == photocraft_io::CONTENT_CREDENTIALS_NOT_ATTACHED);
+    let save = photocraft_io::ExportOptions { document_save: true, ..Default::default() };
     for name in ["a.psd", "a.png", "a.jpg", "a.tif"] {
-        let r = photocraft_io::export(&on, name, &opts).unwrap();
-        assert!(r.warnings.iter().any(|w| w == photocraft_io::CONTENT_CREDENTIALS_NOT_ATTACHED), "{name}: {:?}", r.warnings);
+        let r = photocraft_io::export(&on, name, &save).unwrap();
+        assert!(has(&r), "Save of {name}: {:?}", r.warnings);
     }
-    // With the flag off, saving is as before: no such warning.
+    // A .pcraft save keeps the flag itself, so nothing is lost.
+    assert!(!has(&photocraft_io::export(&on, "a.pcraft", &save).unwrap()));
+    // Export As, Quick Export and batch outputs are not saves: no warning, as on main.
+    let export = photocraft_io::ExportOptions::default();
+    for name in ["a.psd", "a.png", "a.jpg", "a.tif"] {
+        let r = photocraft_io::export(&on, name, &export).unwrap();
+        assert!(!has(&r), "export of {name}: {:?}", r.warnings);
+    }
+    // With the flag off, a save is as before.
     let mut off = on;
     off.content_credentials = false;
     for name in ["a.psd", "a.png"] {
-        let r = photocraft_io::export(&off, name, &opts).unwrap();
-        assert!(r.warnings.iter().all(|w| w != photocraft_io::CONTENT_CREDENTIALS_NOT_ATTACHED), "{name}");
+        assert!(!has(&photocraft_io::export(&off, name, &save).unwrap()), "{name}");
     }
 }

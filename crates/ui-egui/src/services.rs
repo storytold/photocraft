@@ -146,6 +146,9 @@ pub struct ExportSettings {
     /// Read and embed the files linked smart objects name ([`photocraft_io::ExportOptions::read_linked_files`]).
     /// Off for automation saves, which are granted only their target.
     pub read_linked_files: bool,
+    /// A document save, not an export ([`photocraft_io::ExportOptions::document_save`]): set by
+    /// [`PhotocraftApp::save_settings`] only.
+    pub document_save: bool,
 }
 
 impl Default for ExportSettings {
@@ -171,6 +174,7 @@ impl Default for ExportSettings {
             document_path: None,
             pcraft_cache: None,
             read_linked_files: true,
+            document_save: false,
         }
     }
 }
@@ -204,6 +208,7 @@ impl ExportSettings {
         opts.document_path = self.document_path.clone();
         opts.pcraft_cache = self.pcraft_cache.clone();
         opts.read_linked_files = self.read_linked_files;
+        opts.document_save = self.document_save;
         opts
     }
 }

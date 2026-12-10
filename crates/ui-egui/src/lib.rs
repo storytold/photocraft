@@ -1073,6 +1073,8 @@ mod transform_several_tests;
 mod transform_selection_rules_tests;
 
 #[cfg(test)]
+mod content_credentials_save_tests;
+#[cfg(test)]
 mod psd_open_tests;
 #[cfg(test)]
 mod save_identity_tests;
