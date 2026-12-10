@@ -810,6 +810,10 @@ pub(super) fn open_on_double_click(app: &mut PhotocraftApp, ui: &egui::Ui, area:
 /// Extra OS windows showing documents (multi-window / multi-monitor).
 pub fn extra_windows(app: &mut PhotocraftApp, ctx: &egui::Context) {
     let wins = app.ui.windows.clone();
+    // Windows asked to close this frame. They close after the loop: closing a floating window's
+    // document (File › Close) shifts the document indices that the later windows in `wins` still
+    // hold, so they would draw, and keep, another document's view.
+    let mut to_close = Vec::new();
     for w in wins.into_iter().filter(|w| w.open) {
         let Some(st) = app.session.documents().get(w.document) else { continue };
         let title = format!("{} — window {}", st.doc.name, w.id);
@@ -850,8 +854,11 @@ pub fn extra_windows(app: &mut PhotocraftApp, ctx: &egui::Context) {
             win.focused = focused;
         }
         if close {
-            close_window(app, ctx, w.id);
+            to_close.push(w.id);
         }
+    }
+    for id in to_close {
+        close_window(app, ctx, id);
     }
     app.ui.windows.retain(|w| w.open);
 }
