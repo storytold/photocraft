@@ -2037,7 +2037,7 @@ pub fn choose(app: &mut PhotocraftApp, ctx: &Context, command: &str) {
             MenuKind::Pasteboard => choose_pasteboard(app, &menu, command),
             MenuKind::View => choose_view(app, ctx, command),
             MenuKind::TypeEdit { .. } if is_spelling(&menu, command) => choose_spelling(app, &menu, command),
-            MenuKind::TypeEdit { .. } | MenuKind::TypeLayer { .. } => choose_type(app, ctx, command),
+            MenuKind::TypeEdit { .. } | MenuKind::TypeLayer { .. } => choose_type(app, ctx, command, matches!(menu.kind, MenuKind::TypeEdit { .. })),
             MenuKind::Layers { .. } | MenuKind::BrushMode { .. } => Ok(()),
             // The shape menu's path rows run as the Pen's; its layer rows as the menu bar's, below.
             MenuKind::Tool if path_menu(menu.tool) || (shape_tool_menu(menu.tool) && !shape_layer_row(command)) => choose_pen(app, ctx, &menu, command),
@@ -2125,19 +2125,27 @@ fn choose_spelling(app: &mut PhotocraftApp, menu: &CanvasToolMenu, command: &str
     Ok(())
 }
 
-/// A type edit row. Undo, Cut, Copy, Paste and Select All run as their Edit and Select menu items,
-/// which act on the text while it is being edited (Paste asks the window for the clipboard text).
-fn choose_type(app: &mut PhotocraftApp, ctx: &Context, command: &str) -> Result<(), String> {
+/// A type row. The live edit uses its own history key and accepts clipboard text in the Type editor.
+fn choose_type(app: &mut PhotocraftApp, ctx: &Context, command: &str, editing: bool) -> Result<(), String> {
+    let format_edit = editing && (matches!(command, FAUX_BOLD | FAUX_ITALIC) || command.starts_with("type.antiAlias."));
+    if (format_edit || (editing && command == "edit.paste")) && crate::type_tool::active_edit(app).is_none() {
+        return Err(tl!("No active type edit").into());
+    }
     match command {
         FAUX_BOLD | FAUX_ITALIC => {
             let bold = command == FAUX_BOLD;
             let on = !type_checked(app, command);
             // While editing, the selection's characters are styled; over a committed type layer
             // the same run takes the whole layer, which is what formatting_params scopes to with
-            // no selection (#12043). Either way one `type.setStyle` run is one history state.
+            // no selection (#12043).
             let mut p = crate::type_tool::formatting_params(app).ok_or("No type to format")?;
             p[if bold { "fauxBold" } else { "fauxItalic" }] = json!(on);
             app.run("type.setStyle", p)?;
+        }
+        "edit.paste" if editing => {
+            if !crate::type_tool::paste_from_menu(ctx) {
+                return Err(tl!("The Type editor could not paste").into());
+            }
         }
         // #19575: Clear deletes the selected characters as the Delete key does; the edit stays live.
         EDIT_CLEAR if app.ui.text_edit.is_some() => clear_selected_text(app)?,
@@ -2147,6 +2155,9 @@ fn choose_type(app: &mut PhotocraftApp, ctx: &Context, command: &str) -> Result<
             }
             crate::menus::invoke(app, ctx, command, json!({}))?;
         }
+    }
+    if format_edit {
+        crate::type_tool::name_edit_history(app);
     }
     Ok(())
 }

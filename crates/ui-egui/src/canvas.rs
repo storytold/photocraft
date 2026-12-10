@@ -278,6 +278,9 @@ mod tests;
 mod transform_controls_tests;
 
 #[cfg(test)]
+mod type_edit_session_history_tests;
+
+#[cfg(test)]
 mod layer_edges_tests;
 
 #[cfg(test)]
