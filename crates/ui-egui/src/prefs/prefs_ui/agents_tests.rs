@@ -180,6 +180,20 @@ fn harness_port(h: &egui_kittest::Harness<'static, Box<PhotocraftApp>>) -> Optio
     port(h.state())
 }
 
+/// `tick_to_start` for the window: more passes while the start failed, each over a fresh link in `dir` (#21400). A
+/// link that fails every start still fails the check.
+fn steps_to_start(h: &mut egui_kittest::Harness<'static, Box<PhotocraftApp>>, dir: &std::path::Path) {
+    h.run_steps(4);
+    for _ in 1..STARTS {
+        let failed = h.state().services.agent_link.as_ref().is_some_and(|link| link.status().port.is_none() && link.status().problem.is_some());
+        if !failed {
+            return;
+        }
+        h.state_mut().services.agent_link = Some(link_over(dir));
+        h.run_steps(4);
+    }
+}
+
 /// Without the AI-MCP flag the page offers Let Agents Connect, off on a fresh install; ticking it
 /// and pressing OK starts the agent link at once, and unticking it stops the link again.
 #[test]
@@ -198,9 +212,10 @@ fn let_agents_connect_turns_the_agent_link_on_and_off_without_the_flag() {
     assert!(checked(&h));
     assert!(!h.state().session.prefs().integrations.connect_agents, "only the draft changes before OK");
     h.get_by_label("OK").click();
-    h.run_steps(4);
+    h.run_steps(1);
     assert!(h.state().session.prefs().integrations.connect_agents, "OK saves the consent");
-    assert!(harness_port(&h).is_some() && h.state().control.is_some(), "the link starts at once");
+    steps_to_start(&mut h, dir.path());
+    assert!(harness_port(&h).is_some() && h.state().control.is_some(), "the link starts at once: {:?}", link_status(h.state()));
 
     open_preferences(h.state_mut(), "integrations");
     h.run_steps(4);
@@ -225,6 +240,32 @@ fn with_the_flag_the_page_has_no_let_agents_connect_box() {
     h.run_steps(2);
     assert!(harness_port(&h).is_none());
     h.state_mut().services.agent_switch = Some(AgentSwitch::fixed(true, true));
+    steps_to_start(&mut h, dir.path());
+    assert!(harness_port(&h).is_some(), "the launcher's switch alone starts it: {:?}", link_status(h.state()));
+}
+
+/// Without the AI-MCP flag the page draws no link status of its own, so a link the box turned on that can't start
+/// says why under the box; with the box off, nothing is said.
+#[test]
+fn let_agents_connect_names_why_the_link_did_not_start() {
+    let (_, files) = super::tests::app_with_store();
+    let dir = tempfile::tempdir().unwrap();
+    let refused = "Allow Agent Control is off";
+    let mut h = agents_page(&files, dir.path(), AgentSwitch::fixed(false, false));
+    h.state_mut().run("prefs.set", json!({"values": {"integrations.allowAgentControl": false}})).unwrap();
     h.run_steps(4);
-    assert!(harness_port(&h).is_some(), "the launcher's switch alone starts it");
+    assert!(h.query_by_label_contains(refused).is_none(), "the box is off: no message");
+
+    // Saved on, with Allow Agent Control off: the window opens over both.
+    let link_dir = dir.path().to_path_buf();
+    let mut h = super::tests::prefs_harness(&files, "integrations", egui::vec2(1280.0, 800.0), move |app| {
+        app.services.agent_link = Some(AgentLink::new(Some(link_dir), "PhotoCraft test"));
+        app.services.agent_switch = Some(AgentSwitch::fixed(false, false));
+        app.services.agent_automation = Some(Box::new(|_: &AgentSettings| (crate::AutomationServices::default(), None)));
+        app.run("prefs.set", json!({"values": {"integrations.allowAgentControl": false, "integrations.connectAgents": true}})).unwrap();
+    });
+    h.run_steps(4);
+    assert!(checked(&h));
+    assert!(harness_port(&h).is_none(), "Allow Agent Control refuses the link");
+    assert!(h.query_by_label_contains(refused).is_some(), "the page says why: {:?}", link_status(h.state()));
 }
