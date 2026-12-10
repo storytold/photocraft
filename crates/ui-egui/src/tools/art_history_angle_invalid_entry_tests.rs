@@ -2,7 +2,7 @@
 
 use egui::accesskit::Role;
 use egui::{Key, Modifiers, vec2};
-use egui_kittest::Harness;
+use egui_kittest::{Harness, Node};
 use egui_kittest::kittest::{NodeT, Queryable};
 use serde_json::{Value, json};
 
@@ -21,7 +21,10 @@ fn bar(angle: f32) -> H {
     crate::theme::apply(app.ctx(), &crate::theme::AppTheme::pro());
     let mut h = Harness::builder().with_context(app.ctx().clone()).with_size(vec2(1800.0, 300.0)).with_step_dt(1.0 / 60.0).build_ui_state(
         |ui, app: &mut Box<PhotocraftApp>| {
-            crate::panels::options_bar(app, ui);
+            let _ = craft::ui::shell::AppShell::embedded(craft::ui::runtime::env::WindowKey::new("options"))
+                .options_bar(true, |app| Some(crate::panels::region_versions::options_bar(app)), |ui, _, app| crate::panels::options_bar(app, ui))
+                .options_bar_layout(|app| Some(crate::panels::region_versions::options_bar_layout(app)))
+                .show(ui, app);
             crate::dialogs::run(app, ui);
         },
         app,
@@ -33,12 +36,20 @@ fn bar(angle: f32) -> H {
     h
 }
 
-fn draft(h: &mut H, text: &str) {
+fn angle(h: &H) -> Node<'_> {
     h.query_all_by_role(Role::SpinButton)
         .find(|node| node.accesskit_node().label().is_some_and(|label| label.trim_end_matches(':') == "Angle"))
         .expect("the Art History Brush Angle field")
-        .click();
+}
+
+fn draft(h: &mut H, text: &str) {
+    angle(h).click();
     h.run_steps(1);
+    replace_draft(h, text);
+    h.run_steps(2);
+}
+
+fn replace_draft(h: &mut H, text: &str) {
     h.key_press_modifiers(Modifiers::COMMAND, Key::A);
     if text.is_empty() {
         h.key_press(Key::Backspace);
@@ -46,7 +57,6 @@ fn draft(h: &mut H, text: &str) {
         let decimal = craft::i18n::Region::system().decimal.filter(|mark| *mark == ',').unwrap_or('.');
         h.event(egui::Event::Text(text.replace('.', &decimal.to_string())));
     }
-    h.run_steps(2);
 }
 
 fn edit_key(h: &mut H, key: Key) {
@@ -105,6 +115,27 @@ fn blank_and_out_of_bounds_commits_keep_the_range_alert() {
 }
 
 #[test]
+fn rejected_tab_keeps_the_last_live_angle_with_or_without_an_intermediate_frame() {
+    for same_frame in [false, true] {
+        let mut h = bar(45.0);
+        draft(&mut h, "12");
+        assert_eq!(h.state().session.tools.brush.angle, 12.0);
+        replace_draft(&mut h, "abc");
+        if !same_frame {
+            h.run_steps(2);
+            assert_no_alert(&h);
+        }
+        // In the same-frame case, the replacement and Tab are queued before the harness runs a frame.
+        edit_key(&mut h, Key::Tab);
+        assert_alert(&mut h, INVALID);
+        assert_eq!(h.state().session.tools.brush.angle, 12.0, "same_frame={same_frame}");
+        edit_key(&mut h, Key::Enter);
+        assert_no_alert(&h);
+        assert_eq!(angle(&h).accesskit_node().numeric_value(), Some(12.0), "same_frame={same_frame}");
+    }
+}
+
+#[test]
 fn tab_click_and_escape_have_the_same_commit_or_cancel_behavior() {
     let mut h = bar(45.0);
     draft(&mut h, ".");
@@ -127,8 +158,17 @@ fn tab_click_and_escape_have_the_same_commit_or_cancel_behavior() {
     assert_no_alert(&h);
     assert_eq!(h.state().session.tools.brush.angle, 12.0);
 
-    draft(&mut h, "abc");
+    draft(&mut h, "80");
+    assert_eq!(h.state().session.tools.brush.angle, 80.0);
+    replace_draft(&mut h, "abc");
+    h.run_steps(2);
+    assert_eq!(h.state().session.tools.brush.angle, 80.0);
     edit_key(&mut h, Key::Escape);
     assert_no_alert(&h);
     assert_eq!(h.state().session.tools.brush.angle, 12.0);
+
+    draft(&mut h, "36");
+    edit_key(&mut h, Key::Enter);
+    assert_no_alert(&h);
+    assert_eq!(h.state().session.tools.brush.angle, 36.0);
 }

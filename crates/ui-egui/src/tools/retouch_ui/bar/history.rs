@@ -148,12 +148,10 @@ fn art_history_angle_pressure(ui: &mut egui::Ui, app: &mut PhotocraftApp) -> Opt
     alert
 }
 
-/// In RGB/8, valid numbers apply as whole degrees while typing. The shared field signals an
-/// out-of-range or fractional commit, and a blank commit carries no number.
+/// In RGB/8, valid numbers apply as whole degrees while typing. A rejected commit keeps the last live angle.
 fn art_history_angle(ui: &mut egui::Ui, app: &mut PhotocraftApp, angle: &mut f32) -> (Option<String>, Option<RangeAlert>) {
     let range = -180.0..=180.0;
     let mut value = Some(f64::from(*angle));
-    let escape = ui.input(|i| i.key_pressed(egui::Key::Escape));
     let shown = Field::new(tl!("Angle"))
         .side(SideLabel::new().scrub(true).icon(IconSpec::svg(IconId::new("rotate_cw"))).layout(FieldLayout::Inside))
         .sizing(Sizing::Content)
@@ -164,6 +162,7 @@ fn art_history_angle(ui: &mut egui::Ui, app: &mut PhotocraftApp, angle: &mut f32
                 .codec(NumberCodec::new(Env::of(ui).units().reader(None), 0))
                 .whole_only(true)
                 .truncate_typed()
+                .cancel_rejected_submit()
                 .unit("°")
                 .scrub_by_label()
                 .tooltip(tl!("Set the brush angle"))
@@ -171,24 +170,26 @@ fn art_history_angle(ui: &mut egui::Ui, app: &mut PhotocraftApp, angle: &mut f32
         })
         .inner;
     let Some(shown) = shown else { return (None, None) };
-    if let Some(value) = value {
-        *angle = value as f32;
-    }
     let edit = shown.edit;
     // Coalesce live updates and Escape with the original edit gesture.
     let key = edit.events.iter().find_map(|e| crate::history_keys::coalesce("brush", e));
-    let id = edit.response.id.with("invalid_angle_entry");
-    let was_unparsed = ui.data(|data| data.get_temp::<bool>(id)).unwrap_or(false);
-    let entered = edit.unparsed && ui.input(|i| i.key_pressed(egui::Key::Enter));
-    if entered && !escape {
-        ui.memory_mut(|memory| memory.surrender_focus(edit.response.id));
+    // The field restores its focus-start value on rejection. Keep the angle already applied to the brush.
+    if edit.rejected {
+        if value != Some(f64::from(*angle)) {
+            // Refresh the memoized bar if this pass drew the restored value.
+            craft::ui::runtime::frame::request_repaint(ui.ctx());
+        }
+        super::tone::show_invalid_angle_alert(ui, app);
+        return (key, None);
     }
-    ui.data_mut(|data| data.insert_temp(id, edit.unparsed && !escape && !entered && !edit.text_lost_focus));
-    if escape {
+    if let Some(value) = value {
+        *angle = value as f32;
+    }
+    if edit.escaped {
         return (key, None);
     }
     let fractional = shown.out_of_range.as_ref().is_some_and(|alert| range.contains(&alert.typed));
-    if entered || (was_unparsed && edit.text_lost_focus && edit.events.committed().is_none()) || fractional {
+    if fractional {
         super::tone::show_invalid_angle_alert(ui, app);
         return (key, None);
     }
