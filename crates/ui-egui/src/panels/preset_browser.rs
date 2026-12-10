@@ -814,11 +814,7 @@ fn keep_picker_state(presets: &mut PresetUi, id: &str, state: PresetState<String
 /// Options-bar shape picker for the Custom Shape tool.
 pub fn shape_picker(app: &mut PhotocraftApp, ui: &mut egui::Ui) {
     const ID: &str = "shapePicker";
-    let groups: Vec<(String, Vec<Swatch>)> = photocraft_engine::presets::shapes::all_groups(&app.session)
-        .into_iter()
-        .map(|group| (group.name, group.items.into_iter().map(shape_swatch).collect()))
-        .collect();
-    let source = PresetSource::new(groups, PresetFns::new(shape_rows));
+    let source = PresetSource::new(shape_picker_data(&app.session), PresetFns::new(shape_rows));
     let mut value = Some(app.ui.presets_ui.shape().to_string());
     let before = value.clone();
     let mut state = picker_state(&app.ui.presets_ui, ID);
@@ -833,14 +829,27 @@ pub fn shape_picker(app: &mut PhotocraftApp, ui: &mut egui::Ui) {
 const SHAPE_GROUP: &str = "group:";
 
 /// The shape picker's rows: each group, then its shapes with their rasters, named in their tooltips.
-fn shape_rows(groups: &Vec<(String, Vec<Swatch>)>, _: &Env) -> Vec<PresetRow<String>> {
+/// What the Shape picker lists: the library's groups with their swatches, and the Define Custom Shape results, which sit
+/// at the top level after the last group, as in the reference application (#14296). They come from their own list, not
+/// from a group's name, so a library group named like them keeps its folder.
+fn shape_picker_data(session: &photocraft_engine::Session) -> (Vec<(String, Vec<Swatch>)>, Vec<Swatch>) {
+    let swatches = |group: &photocraft_engine::presets::Group<ShapePreset>| (group.name.clone(), group.items.iter().cloned().map(shape_swatch).collect());
+    let groups = session.presets().shapes.iter().map(swatches).collect();
+    let top = photocraft_engine::presets::shapes::custom_shapes(session).into_iter().map(shape_swatch).collect();
+    (groups, top)
+}
+
+/// The Shape picker's rows: each library group with its shapes, then the defined shapes at the top level.
+fn shape_rows((groups, top): &(Vec<(String, Vec<Swatch>)>, Vec<Swatch>), _: &Env) -> Vec<PresetRow<String>> {
+    let row = |shape: &Swatch, depth| {
+        PresetRow::item(shape.key.clone(), shape.name.clone(), depth).tooltip(shape.name.clone()).preview_face(ThumbAspect::SQUARE, shape.face(2.0))
+    };
     let mut rows = Vec::new();
     for (group, shapes) in groups {
         rows.push(PresetRow::group(format!("{SHAPE_GROUP}{group}"), group.clone(), 0));
-        for shape in shapes {
-            rows.push(PresetRow::item(shape.key.clone(), shape.name.clone(), 1).tooltip(shape.name.clone()).preview_face(ThumbAspect::SQUARE, shape.face(2.0)));
-        }
+        rows.extend(shapes.iter().map(|shape| row(shape, 1)));
     }
+    rows.extend(top.iter().map(|shape| row(shape, 0)));
     rows
 }
 
@@ -1261,6 +1270,10 @@ pub(crate) fn gradient_picker_at(app: &mut PhotocraftApp, ui: &mut egui::Ui, at:
 
 #[cfg(test)]
 mod tests;
+
+#[cfg(test)]
+#[path = "shape_picker_groups_tests.rs"]
+mod shape_picker_groups_tests;
 
 #[cfg(test)]
 #[path = "tool_presets_delete_confirm_tests.rs"]

@@ -246,18 +246,16 @@ pub(crate) fn family(tool: Tool) -> Family {
 }
 
 /// Whether holding ⌘ (Ctrl off the Mac) over `tool` makes the Move tool take the press: every tool but the ones ⌘ means
-/// something else to (Hand, Zoom, the crops, Slice, the path and shape tools, the Type tools) and the Edit Toolbar
-/// pseudo-tool, which does nothing on the canvas. Rotate View hands off
+/// something else to (Hand, Rotate View, the crops, Slice, the path and shape tools, the Type tools) and the Edit
+/// Toolbar pseudo-tool, which does nothing on the canvas. The Zoom tool is not one of them (#9931): ⌘ alone means
+/// nothing to it, and ⌘Space is the momentary Zoom's key, which wins. Rotate View hands off
 /// only drags, so it keeps the ordinary press behavior around guides and other controls. Perspective Crop hands off
 /// only while nothing is pending (`perspective_crop_ui::hands_command_to_move`), so `run` reads its state. The
 /// selection tools read ⌘ per press themselves and hand the press to the stand-in (`Ignored`) where ⌘ moves the layer.
 /// `run` installs the Command stand-in by it. Snapping also considers the Rotate View and Perspective Crop handoffs.
 pub(crate) fn takes_command_stand_in(tool: Tool) -> bool {
     !tool.is_type()
-        && !matches!(
-            family(tool),
-            Family::Move | Family::Hand | Family::Zoom | Family::RotateView | Family::Crop | Family::PerspectiveCrop | Family::Slice | Family::Inert
-        )
+        && !matches!(family(tool), Family::Move | Family::Hand | Family::RotateView | Family::Crop | Family::PerspectiveCrop | Family::Slice | Family::Inert)
         && family(tool) != Family::Vector
 }
 
@@ -374,6 +372,9 @@ struct Preflight<'a, 'x> {
     outline_open: bool,
     /// The pass has an Alt stand-in, so a press the preflight hands on (`Ignored`) reaches it.
     alt_stand_in: bool,
+    /// The pass's tool is the framework's Zoom tool, which takes every primary press, and the pass has a Command
+    /// stand-in: a ⌘ primary press is the Move tool's (#9931).
+    command_yields: bool,
     /// Rotate View's primary drag can go to Move when the unmodified Command chord is held.
     rotate_view_stand_in: bool,
     /// Only the active docked document owns the selected Rotate View tool's idle Escape. Other picks and floating
@@ -490,6 +491,9 @@ impl CanvasTool for Preflight<'_, '_> {
         }
         if !self.dialog && self.scope.with_app(|app| super::quick_pick::takes(app, mods)) {
             return true;
+        }
+        if self.command_yields && button == PointerButton::Primary && mods.cmd {
+            return false;
         }
         if self.rotate_view_stand_in && button == PointerButton::Primary && mods == Mods::CMD {
             return false;
@@ -746,6 +750,7 @@ fn with_rig<R>(
             alt_t = Some(retouch::source_tool(&scope, state, host));
         }
         let alt_stand_in = alt_t.is_some();
+        let command_yields = command_t.is_some() && fam == Family::Zoom;
         let rotate_view_stand_in = rotate_view && command_t.is_some();
         let idle_rotation_document =
             (rotate_view && !dialog_picked && !transform_picked && !symmetry_picked && !scale_ruler && host.window.is_none()).then_some(host.idx);
@@ -758,6 +763,7 @@ fn with_rig<R>(
             selected_canvas: primary && !(dialog_picked || scale_ruler || transform_picked || symmetry_picked),
             outline_open,
             alt_stand_in,
+            command_yields,
             rotate_view_stand_in,
             idle_rotation_document,
             perspective_stand_in,
