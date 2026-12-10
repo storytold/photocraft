@@ -188,6 +188,62 @@ fn pixel_layers_and_the_background_are_empty_images() {
     assert_eq!(size(&svg), (200, 140));
     assert!(svg.contains("<image x=\"0px\" y=\"0px\" width=\"200px\" height=\"140px\" xlink:href=\"data:image/png;base64,\"/>\n"), "{svg}");
     assert_well_formed(&svg);
+    // A clear pixel that keeps a colour, as an imported PNG's do, shows nothing and leaves the bounds alone.
+    s.edit("clear red", |doc, active| {
+        doc.layer_mut(active.unwrap()).unwrap().surface_mut().unwrap().fill_rect(Rect::new(0, 0, 1, 1), &[1.0, 0.0, 0.0, 0.0]);
+        Ok(())
+    })
+    .unwrap();
+    assert_eq!(size(&copy(&mut s)), (200, 140));
+}
+
+/// Moves the root layers `ids` into a new group at the top, in that order (bottom first), and returns its id.
+fn group_of(s: &mut Session, ids: &[u64]) -> u64 {
+    s.edit("group", |doc, _| {
+        let children: Vec<Layer> = ids
+            .iter()
+            .map(|id| {
+                let at = doc.layers.iter().position(|l| l.id == LayerId(*id)).unwrap();
+                doc.layers.remove(at)
+            })
+            .collect();
+        let group = Layer::group("Group 1", children);
+        let id = group.id.0;
+        doc.layers.push(group);
+        Ok(id)
+    })
+    .unwrap()
+}
+
+/// Not measured: a group's own Drop Shadow wraps its children's elements in one filtered `<g>`.
+#[test]
+fn a_groups_own_drop_shadow_wraps_its_children() {
+    let mut s = document();
+    let a = rectangle(&mut s);
+    let b = shape(&mut s, json!({"rect": [100, 20, 30, 30], "fill": "#0000ff"}));
+    let group = group_of(&mut s, &[a, b]);
+    s.execute("layer.select", json!({"layer": group})).unwrap();
+    s.execute("layer.layerStyle.dropShadow", json!({"distance": 10, "size": 4})).unwrap();
+    let svg = copy_layer(&mut s, group);
+    assert_eq!(svg.matches("<g filter=\"url(#Filter_0)\">").count(), 1, "{svg}");
+    let inside = svg.split("<g filter=\"url(#Filter_0)\">\n").nth(1).unwrap();
+    assert_eq!(inside.matches("<path ").count(), 2, "both children inside it: {svg}");
+    assert!(inside.ends_with("</g>\n</svg>"), "{svg}");
+    assert_well_formed(&svg);
+}
+
+/// Not measured: a stroke's own opacity and the alpha of a fill colour reach the SVG; a stroke at 0 % draws nothing.
+#[test]
+fn stroke_opacity_and_fill_alpha_are_written() {
+    let mut s = document();
+    shape(&mut s, json!({"rect": [10, 20, 60, 40], "fill": [1, 0, 0, 0.5], "stroke": {"width": 4, "color": "#0000ff", "opacity": 40}}));
+    let svg = copy(&mut s);
+    assert!(svg.contains(" stroke-opacity=\"0.400\""), "{svg}");
+    assert!(svg.contains(" fill-opacity=\"0.502\""), "{svg}");
+    let id = shape(&mut s, json!({"rect": [10, 20, 60, 40], "fill": "#ff0000", "stroke": {"width": 4, "color": "#0000ff", "opacity": 0}}));
+    let svg = copy_layer(&mut s, id);
+    assert!(!svg.contains("stroke"), "{svg}");
+    assert_eq!(size(&svg), (60, 40), "nothing of the stroke shows");
 }
 
 /// Measured: a group writes its visible children bottom first, each on its own, with no wrapper; a hidden child is
@@ -270,6 +326,14 @@ fn paragraph_type_has_a_tspan_per_line_and_its_text_once() {
     let written = written.join(" ").replace("&#32;", " ");
     assert_eq!(written.split_whitespace().collect::<Vec<_>>(), words.split(' ').collect::<Vec<_>>(), "each word once, in order: {svg}");
     assert_well_formed(&svg);
+    // Inside a group whose bounds start further left, each next line starts at the paragraph's own left edge.
+    let paragraph = s.active().unwrap().active_layer.unwrap().0;
+    let left = shape(&mut s, json!({"rect": [2, 150, 10, 10], "fill": "#ff0000"}));
+    let group = group_of(&mut s, &[left, paragraph]);
+    let svg = copy_layer(&mut s, group);
+    let next: Vec<&str> = svg.split(" dy=\"1.2em\"").filter_map(|t| t.rsplit(" x=\"").next()).take(lines - 1).collect();
+    assert_eq!(next.len(), lines - 1, "{svg}");
+    assert!(next.iter().all(|x| *x != "0px\"" && x.ends_with("px\"")), "the paragraph's offset in the group, not 0: {svg}");
 }
 
 /// Running it changes nothing: the same document and no history state.

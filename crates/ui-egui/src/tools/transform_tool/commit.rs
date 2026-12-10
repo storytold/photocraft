@@ -544,7 +544,16 @@ pub(super) fn moves_type(app: &PhotocraftApp, t: &FreeTransform) -> bool {
 fn box_command(id: &str) -> bool {
     matches!(
         id,
-        "edit.undo" | "edit.redo" | "edit.toggleLastState" | "edit.contentAwareScale" | "edit.puppetWarp" | SAVE_FOR_WEB | COPY_CSS | SHARE_MENU | SHARE
+        "edit.undo"
+            | "edit.redo"
+            | "edit.toggleLastState"
+            | "edit.contentAwareScale"
+            | "edit.puppetWarp"
+            | SAVE_FOR_WEB
+            | COPY_CSS
+            | COPY_SVG
+            | SHARE_MENU
+            | SHARE
     ) || preset_for_command(id).is_some()
 }
 
@@ -557,9 +566,15 @@ pub fn intercept(app: &mut PhotocraftApp, id: &str) -> Option<Result<serde_json:
     match id {
         "edit.undo" => Some(Ok(step(app, false))),
         "edit.redo" => Some(Ok(step(app, true))),
-        "edit.toggleLastState" | "history.selectState" | "edit.contentAwareScale" | "edit.puppetWarp" | SAVE_FOR_WEB | COPY_CSS | SHARE_MENU | SHARE => {
-            Some(Err("Commit or cancel the transform first".into()))
-        }
+        "edit.toggleLastState"
+        | "history.selectState"
+        | "edit.contentAwareScale"
+        | "edit.puppetWarp"
+        | SAVE_FOR_WEB
+        | COPY_CSS
+        | COPY_SVG
+        | SHARE_MENU
+        | SHARE => Some(Err("Commit or cancel the transform first".into())),
         _ => {
             let preset = preset_for_command(id)?;
             if warping {

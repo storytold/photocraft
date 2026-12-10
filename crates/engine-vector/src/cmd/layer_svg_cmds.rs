@@ -16,15 +16,16 @@
 //! - a pixel layer or the Background: an `<image>` at its bounds whose PNG data URI is empty;
 //! - a group: its visible children, bottom first, each as its own element, with no wrapper.
 //!   Smart objects and adjustment layers inside it write nothing (smart objects still count
-//!   towards the bounds);
+//!   towards the bounds). A group's own Drop Shadow (not measured) wraps them in one `<g>`;
 //! - a Drop Shadow: a `<filter>` in `<defs>` (offset, blur, flood, opacity, merge) and the element
 //!   inside a `<g>` that uses it.
 //!
 //! Not measured, and written as the closest plain SVG: gradient and pattern fills (their first
-//! colour), effects other than Drop Shadow, several styles in one type layer (the first run's),
-//! vertical or warped type (as horizontal), open paths and several subpaths (as they are),
-//! artboards and frames (as groups), clipping masks (as plain layers), a group's own opacity and
-//! a smart object selected on its own (as an `<image>`).
+//! colour), the alpha of a fill or stroke colour and a stroke's own opacity (`fill-opacity` and
+//! `stroke-opacity`; a stroke at 0 % is left out), effects other than Drop Shadow, several styles
+//! in one type layer (the first run's), vertical or warped type (as horizontal), open paths and
+//! several subpaths (as they are), artboards and frames (as groups), clipping masks (as plain
+//! layers), a group's own opacity and a smart object selected on its own (as an `<image>`).
 
 use std::fmt::Write as _;
 use std::sync::PoisonError;
@@ -143,6 +144,8 @@ fn shown_bounds(doc: &Document, l: &Layer, depth: usize) -> Rect {
             }
             g.children.iter().filter(|c| c.visible).map(|c| shown_bounds(doc, c, depth + 1)).fold(Rect::EMPTY, union)
         }
+        // A clear pixel shows nothing whatever colour it keeps (an imported PNG keeps one).
+        LayerContent::Raster(surface) => surface.covered_bounds().intersect(&canvas),
         _ => photocraft_compose::layer_bounds(l, canvas).intersect(&canvas),
     }
 }
@@ -268,14 +271,6 @@ impl Writer<'_> {
         if nested && (!l.visible || matches!(l.content, LayerContent::Smart(_))) {
             return;
         }
-        if let Some(children) = l.children() {
-            if depth < MAX_DEPTH {
-                for c in children {
-                    self.layer(c, true, depth + 1);
-                }
-            }
-            return;
-        }
         let shadow = photocraft_compose::effects::has_effects(l)
             .then(|| {
                 l.effects.items.iter().find_map(|e| match e {
@@ -285,6 +280,16 @@ impl Writer<'_> {
             })
             .flatten();
         let mut element = String::new();
+        if let Some(children) = l.children()
+            && depth < MAX_DEPTH
+        {
+            // The children's elements, each on its own; only a group's own Drop Shadow wraps them.
+            let before = std::mem::take(&mut self.out);
+            for c in children {
+                self.layer(c, true, depth + 1);
+            }
+            element = std::mem::replace(&mut self.out, before);
+        }
         match &l.content {
             LayerContent::Shape(sh) => self.path(&mut element, l, &sh.path, sh.fill.as_ref(), sh.stroke.as_ref()),
             LayerContent::Fill(f) => {
@@ -337,8 +342,10 @@ impl Writer<'_> {
 
     fn path(&self, out: &mut String, l: &Layer, path: &Path, fill: Option<&Fill>, stroke: Option<&ShapeStroke>) {
         let mut attrs = vec![("fill-rule", "evenodd".to_string())];
-        if let Some(s) = stroke.filter(|s| s.width > 0.0) {
-            let color = paint_color(&s.paint).map_or_else(|| "none".into(), |c| rgb(&c));
+        // A stroke at 0 % draws nothing, as on the canvas.
+        if let Some(s) = stroke.filter(|s| s.width > 0.0 && s.opacity > 0.0) {
+            let paint = paint_color(&s.paint);
+            let color = paint.map_or_else(|| "none".into(), |c| rgb(&c));
             let cap = match s.cap {
                 LineCap::Butt => "butt",
                 LineCap::Round => "round",
@@ -353,14 +360,22 @@ impl Writer<'_> {
             attrs.push(("stroke-width", px(f64::from(s.width))));
             attrs.push(("stroke-linecap", cap.into()));
             attrs.push(("stroke-linejoin", join.into()));
+            // Not measured: the stroke's own opacity and its colour's alpha.
+            let stroke_alpha = s.opacity * paint.map_or(1.0, |c| c.alpha);
+            if stroke_alpha < 1.0 {
+                attrs.push(("stroke-opacity", opacity(stroke_alpha)));
+            }
         }
-        if l.fill_opacity < 1.0 {
-            attrs.push(("fill-opacity", opacity(l.fill_opacity)));
+        let paint = fill.and_then(paint_color);
+        // The layer's Fill, and (not measured) the fill colour's own alpha, which apply to the fill alone.
+        let fill_alpha = l.fill_opacity * paint.map_or(1.0, |c| c.alpha);
+        if fill_alpha < 1.0 {
+            attrs.push(("fill-opacity", opacity(fill_alpha)));
         }
         if l.opacity < 1.0 {
             attrs.push(("opacity", opacity(l.opacity)));
         }
-        attrs.push(("fill", fill.and_then(paint_color).map_or_else(|| "none".into(), |c| rgb(&c))));
+        attrs.push(("fill", paint.map_or_else(|| "none".into(), |c| rgb(&c))));
         let attrs: Vec<String> = attrs.into_iter().map(|(k, v)| format!("{k}=\"{v}\"")).collect();
         let _ = writeln!(out, "<path {}", attrs.join(" "));
         let _ = writeln!(out, "d=\"{}\"/>", path_data(path, self.origin));
@@ -418,13 +433,15 @@ impl Writer<'_> {
             px(first.y - self.origin.y)
         );
         let paragraph = matches!(t.shape, TextShape::Box { .. });
+        // The left edge of the type's own bounds: 0 for type copied on its own, its offset inside a group.
+        let left = if paragraph { px(f64::from(visible_bounds(self.doc, l).x0) - self.origin.x) } else { String::new() };
         for (i, (text, at)) in lines.iter().enumerate() {
             // A wrapped line keeps the space it broke at out of the text.
             let text = if paragraph { text.trim_end_matches([' ', '\r', '\n']) } else { text.trim_end_matches(['\r', '\n']) };
             let placed = match i {
                 0 => String::new(),
-                // Paragraph type starts each next line at the bounds' left edge, a line lower.
-                _ if paragraph => " x=\"0px\" dy=\"1.2em\"".into(),
+                // Paragraph type starts each next line at its bounds' left edge, a line lower.
+                _ if paragraph => format!(" x=\"{left}\" dy=\"1.2em\""),
                 _ => format!(" x=\"{}\" y=\"{}\"", px(at.x - self.origin.x), px(at.y - self.origin.y)),
             };
             let _ = write!(out, "<tspan{placed} fill=\"{}\">{}</tspan>", hex(&color), escape(text, true));
