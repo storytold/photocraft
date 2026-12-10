@@ -198,8 +198,8 @@ fn ranges(fields: &DialogFields, key: &str) -> Option<(std::ops::RangeInclusive<
 /// The message of the range alert the form raised for a value it clamped, as the reference words it: "A value between
 /// {low} and {high} is required. Closest value inserted.", the ends plain numbers (100 and 29000, 0.333 and 96.667,
 /// 13.78 and 472.441) where the form writes the number sentence, digit groups or a unit (#13691). The clamped field
-/// sits at an end of its range: the one edited in the pass (`edited`), else, when the commit left its value as it was,
-/// every field at an end. `None` when they would word it differently or the reference's range is not known, and the
+/// sits at an end of its range: the one edited in the pass (`edited`), else, when the commit left its value as it was
+/// (nothing edited), every field at an end. `None` when another field was edited, when they would word it differently or the reference's range is not known, and the
 /// form's own alert stands.
 pub(crate) fn range_message(ctx: &egui::Context, fields: &DialogFields, edited: &[String]) -> Option<String> {
     let at_end = |key: &&str| {
@@ -210,6 +210,10 @@ pub(crate) fn range_message(ctx: &egui::Context, fields: &DialogFields, edited: 
     };
     let candidates: Vec<&str> = RANGED.into_iter().filter(|key| at_end(key) == Some(true)).collect();
     let in_pass: Vec<&str> = candidates.iter().copied().filter(|key| edited.iter().any(|e| e == key)).collect();
+    // An edit of a field none of these is (a field with a range of its own): its alert is the form's.
+    if in_pass.is_empty() && !edited.is_empty() {
+        return None;
+    }
     let picked = if in_pass.is_empty() { candidates } else { in_pass };
     let env = craft::ui::runtime::env::Env::of_root(ctx);
     let mut messages = picked.into_iter().map(|key| {
