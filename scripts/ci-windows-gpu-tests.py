@@ -290,7 +290,9 @@ def main(argv):
     meta = json.loads(subprocess.run(['cargo', 'metadata', '--no-deps', '--format-version', '1'], check=True, capture_output=True, text=True).stdout)
     packages, root = meta['packages'], meta['workspace_root']
     files = subprocess.run(['git', 'ls-files', '-z'], check=True, capture_output=True, text=True, cwd=root).stdout.split('\0')
-    reads = member_reads(packages, root, [f for f in files if f])
+    # A read of a file the pull request deletes or moves still counts: the reader's test fails
+    # without it, so the changed paths join the tracked ones.
+    reads = member_reads(packages, root, sorted({f for f in files if f} | set(changed)))
     if skip_linux:
         print(' '.join(linux_to_skip(changed, packages, root, reads)))
     elif skip_neutral:

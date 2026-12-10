@@ -179,6 +179,15 @@ class RuntimeReads(unittest.TestCase):
         # Without the read the dependency graph alone leaves automation out.
         self.assertIn('photocraft-automation', select.linux_to_skip(['crates/ui-egui/src/control/params.rs'], packages, root))
 
+    def test_a_read_of_a_file_the_change_deletes_still_selects_the_reader(self):
+        # main() passes the changed paths with the tracked ones, so a deleted target still names a file.
+        packages, root, reads = self.tree({
+            'crates/automation/tests/it/mcp.rs': 'fs::read_to_string(Path::new(env!("CARGO_MANIFEST_DIR")).join("../ui-egui/src/control/params.rs"))',
+        })
+        self.assertEqual(reads['photocraft-automation'], set())
+        reads = select.member_reads(packages, root, ['crates/automation/tests/it/mcp.rs', 'crates/ui-egui/src/control/params.rs'])
+        self.assertNotIn('photocraft-automation', select.linux_to_skip(['crates/ui-egui/src/control/params.rs'], packages, root, reads))
+
     def test_documentation_a_package_includes_runs_its_tests(self):
         packages, root, reads = self.tree({'crates/engine/src/lib.rs': 'const D: &str = include_str!("../../../docs/mcp.md");'}, ['docs/mcp.md'])
         skip = select.linux_to_skip(['docs/mcp.md'], packages, root, reads)
