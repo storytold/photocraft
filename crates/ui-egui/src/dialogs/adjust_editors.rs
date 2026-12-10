@@ -357,6 +357,18 @@ mod tests {
     }
 
     #[test]
+    fn hue_range_params_stay_below_400() {
+        use super::hue_saturation::range_params;
+        let moved = move_hue_range_handle([255.0, 285.0, 315.0, 345.0], 3, 50.0);
+        assert_eq!(moved, [255.0, 285.0, 315.0, 410.0]);
+        let params = range_params(moved);
+        assert_eq!(params, json!([-105.0, -75.0, -45.0, 50.0]));
+        let back: Vec<f32> = params.as_array().unwrap().iter().map(|v| v.as_f64().unwrap() as f32).collect();
+        assert_eq!(HueRange::canonical_bounds([back[0], back[1], back[2], back[3]]), moved);
+        assert_eq!(range_params([-45.0, -15.0, 15.0, 45.4]), json!([-45.0, -15.0, 15.0, 45.0]));
+    }
+
+    #[test]
     fn curve_endpoint_handles_fit_inside_the_allocated_area() {
         for side in [120.0, 200.0, 300.0] {
             let full = Rect::from_min_size(pos2(100.0, 50.0), vec2(side, side + 14.0));

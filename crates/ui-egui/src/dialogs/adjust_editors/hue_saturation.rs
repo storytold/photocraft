@@ -22,6 +22,15 @@ pub(super) fn lightness_track() -> [Color32; 3] {
     [Color32::BLACK, Color32::from_gray(128), Color32::WHITE]
 }
 
+/// The range bounds as the params carry them: whole degrees, moved down one turn when the
+/// normalised form runs to 400 or more (the engine refuses raw values that large; the same
+/// bounds normalise back to this form).
+pub(super) fn range_params(b: [f32; 4]) -> Value {
+    let b = b.map(f32::round);
+    let b = if b.iter().any(|&x| x >= 400.0) { b.map(|x| x - 360.0) } else { b };
+    json!(b)
+}
+
 pub(super) fn move_hue_range_handle(bounds: [f32; 4], k: usize, deg: f32) -> [f32; 4] {
     let mut b = HueRange::canonical_bounds(bounds);
     if k >= b.len() {
@@ -261,7 +270,7 @@ pub(super) fn hue_saturation(ui: &mut egui::Ui, v: &mut Value, cx: &EditorCx) ->
             let before = b;
             b = move_hue_range_zone(start, z, (pos.x - x0) / w * 360.0);
             if b != before {
-                v[key]["range"] = json!(b.map(|x| x.round()));
+                v[key]["range"] = range_params(b);
                 e.changed = true;
             }
         }
@@ -276,7 +285,7 @@ pub(super) fn hue_saturation(ui: &mut egui::Ui, v: &mut Value, cx: &EditorCx) ->
             let before = b;
             b = move_hue_range_handle(b, k, deg);
             if b != before {
-                v[key]["range"] = json!(b.map(|x| x.round()));
+                v[key]["range"] = range_params(b);
                 e.changed = true;
             }
         }
