@@ -26,6 +26,19 @@ are aliases: `はがき`/`ハガキ`/`葉書`/`ポストカード`, `往復は�
 `L判`/`Lサイズ`/`L-size`, `2L判`, `KG判`, `六切`/`6切`, `四切`/`4切`. A size not in the table can be
 given as points (`[width, height]`), which is what the dialog's Custom row does.
 
+### Paper presets
+
+A custom size can be kept as a named paper preset. In the Print dialog choose Custom, type the
+size and a Preset Name, then press Save Paper Preset in the Position and Size heading. Saved
+presets are listed in the Paper menu between the built-in papers and Custom, and are kept with the
+other presets in the preferences. Delete Paper Preset removes the chosen preset and leaves its size
+chosen as Custom. A preset prints as its `[width, height]`: `file.print` and recorded actions never
+depend on a preset being saved, and a remembered size that matches a preset reopens as that preset.
+
+Agents and scripts manage the presets with `file.print.paperPresets.list`, `.get`, `.save`
+(`{"name", "width", "height"}` in portrait points, each side more than 36 and at most 14400),
+`.rename` and `.delete`. A preset may not take a built-in paper's name or alias, or `Custom`.
+
 ## Positioning the preview
 
 Drag the visible image on the paper to change Top and Left. Starting a drag switches Center
@@ -121,5 +134,9 @@ job went) and `pdf` (the page's path, only when `output` named one).
   `lp` taking the job when it is on the path; the IPP route when it is not (a child process
   with an empty path); the app's spooler when preferred, as the fallback without a printer, and
   skipped when a server is named; print to PDF untouched.
+- `crates/engine-core/src/cmd/paper_preset_cmds.rs`: paper presets saved, renamed, refused and
+  read back from the preferences; a preset's paper laid out by `file.print`.
+- `crates/ui-egui/src/dialogs/file_ui/custom_paper_tests.rs`: Save and Delete Paper Preset through
+  the real dialog, the preset in the Paper menu and a remembered size reopening as its preset.
 - `apps/photocraft/src/print_portal.rs`: the request path rule and the paper/copies seeding of
   the dialog (PWG names for the standard papers, millimetres for custom sizes).

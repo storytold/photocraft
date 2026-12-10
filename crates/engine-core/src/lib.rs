@@ -138,6 +138,7 @@ pub use cmd::perspective_crop_cmds;
 pub use cmd::photo_cmds;
 pub use cmd::plugin_cmds;
 pub use cmd::preset_import_cmds;
+pub use cmd::paper_preset_cmds;
 pub use cmd::print_cmds;
 pub use cmd::render_cmds;
 pub use cmd::sample_cmds;

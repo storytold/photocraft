@@ -878,6 +878,9 @@ fn print_image(doc: &Document, p: &Value, cmd: &str) -> Result<(PrintImage, Valu
     Ok((PrintImage { width: d.size.width, height: d.size.height, channels: k, data, icc }, info))
 }
 
+/// A paper must be larger than this on each side, in points (half an inch).
+pub const MIN_PAPER_SIDE: f64 = 36.0;
+
 fn paper(p: &Value, cmd: &str) -> Result<(f64, f64)> {
     let (w, h) = match p.get("paper") {
         None => (612.0, 792.0),
@@ -887,7 +890,7 @@ fn paper(p: &Value, cmd: &str) -> Result<(f64, f64)> {
         Some(Value::Array(a)) if a.len() == 2 => (a[0].as_f64().unwrap_or(0.0), a[1].as_f64().unwrap_or(0.0)),
         _ => return Err(bad(cmd, "paper is a name or [width, height] in points")),
     };
-    if !(w > 36.0 && h > 36.0) {
+    if !(w > MIN_PAPER_SIDE && h > MIN_PAPER_SIDE) {
         return Err(bad(cmd, "paper is too small"));
     }
     Ok(if p.get("orientation").and_then(Value::as_str) == Some("landscape") { (h.max(w), w.min(h)) } else { (w, h) })

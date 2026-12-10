@@ -5,6 +5,7 @@ use craft::ui::dialog::DialogId;
 use craft::ui::patterns::form_dialogs::{DialogFields, FieldValue};
 use egui::{Event, Key, Modifiers, PointerButton, vec2};
 use egui_kittest::{Harness, kittest::Queryable};
+use photocraft_engine::presets::PresetsExt;
 use photocraft_engine::print_cmds::PrintExt;
 use serde_json::{Map, Value, json};
 
@@ -259,4 +260,60 @@ fn invalid_custom_paper_is_rejected_without_printing_or_changing_the_document() 
     assert_eq!(h.state().session.active().unwrap().doc, before);
     assert!(h.state().session.file_menu.last_print.is_none());
     assert!(!output.exists());
+}
+
+/// Types `text` into the text row `label`, replacing what it held.
+fn enter_text(h: &mut Harness<'_, Box<PhotocraftApp>>, label: &str, text: &str) {
+    h.get_by_role_and_label(egui::accesskit::Role::TextInput, label).click();
+    h.run_steps(1);
+    h.key_press_modifiers(Modifiers::COMMAND, Key::A);
+    h.event(Event::Text(text.into()));
+    h.run_steps(3);
+}
+
+/// Save Paper Preset keeps the custom size under the typed name: the preset joins the Paper menu, prints at its size,
+/// is chosen again when the dialog reopens on that size, and Delete Paper Preset leaves the size chosen as Custom.
+#[test]
+fn custom_paper_saved_as_a_preset_is_listed_chosen_and_deleted() {
+    let (app, id) = app();
+    let mut h = harness(app);
+    click(&mut h, "Letter");
+    reveal(&mut h, "Custom");
+    choose_paper(&mut h, "Custom");
+    click(&mut h, "Centimeters");
+    click(&mut h, "Inches");
+    enter_length(&mut h, "Paper Width", "7.25");
+    enter_length(&mut h, "Paper Height", "9.25");
+    click(&mut h, "Save Paper Preset");
+    assert!(h.state().session.presets().paper_presets.is_empty(), "no preset is saved without a name");
+    enter_text(&mut h, "Preset Name", "Photo card");
+    click(&mut h, "Save Paper Preset");
+    let saved = &h.state().session.presets().paper_presets;
+    assert_eq!(saved.len(), 1);
+    assert_eq!((saved[0].name.as_str(), saved[0].width, saved[0].height), ("Photo card", 522.0, 666.0));
+    assert_eq!(fields(&h, id)["paper"], "preset:Photo card", "the saved preset becomes the chosen paper");
+    assert!(!shown(&h, "Paper Width"), "a preset is not editable custom paper");
+
+    click(&mut h, "Photo card");
+    choose_paper(&mut h, "A4");
+    click(&mut h, "A4");
+    choose_paper(&mut h, "Photo card");
+    let params = super::print_params(h.state().framework.dialogs.get_by_id::<HostedPrint>(id).unwrap().fields());
+    assert_eq!(params["paper"], json!([522.0, 666.0]), "file.print gets the preset's size, not its name");
+    assert!(params.get("paperPresetName").is_none());
+    let layout = photocraft_engine::print_cmds::layout(&h.state().session.active().unwrap().doc, &params, "file.print").unwrap();
+    assert_eq!(layout.paper, (522.0, 666.0));
+
+    click(&mut h, "Print");
+    let id = open_print(h.state_mut());
+    set_fields(h.state_mut(), id, json!({"dryRun": true}));
+    h.run_steps(4);
+    assert_eq!(fields(&h, id)["paper"], "preset:Photo card", "the remembered size reopens as its preset");
+
+    click(&mut h, "Delete Paper Preset");
+    assert!(h.state().session.presets().paper_presets.is_empty());
+    assert_eq!(fields(&h, id)["paper"], "custom", "the deleted preset's size stays chosen as Custom");
+    assert!(h.query_by_role_and_label(egui::accesskit::Role::SpinButton, "Paper Width").is_some());
+    let params = super::print_params(h.state().framework.dialogs.get_by_id::<HostedPrint>(id).unwrap().fields());
+    assert_eq!(params["paper"], json!([522.0, 666.0]));
 }
