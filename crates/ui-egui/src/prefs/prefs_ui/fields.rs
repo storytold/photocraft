@@ -172,6 +172,9 @@ pub(super) fn rules(ctx: &egui::Context) -> Vec<SettingRule> {
         "performance.useGpu",
         "performance.gpuAdapter",
         "rawDefaults.ignoreXmpSidecars",
+        // The Content Credentials (Beta): Document Settings group (#16838) is drawn by a later part of the issue; until
+        // then prefs.set and Reset Section reach it.
+        "historyLog.contentCredentials",
     ] {
         tweak(&mut rules, path, |r| r.hidden());
     }
