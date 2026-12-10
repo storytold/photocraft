@@ -1395,6 +1395,9 @@ fn a_menu_command_takes_glued_modifier_glyphs() {
     assert!(menu_key_allowed("⌘A"));
     assert!(menu_key_allowed("⇧F5"));
     assert!(!menu_key_allowed("⇧A"));
+    // A default key keeps its exception in any spelling the parser reads: Fill's Shift+Backspace as ⇧Backspace.
+    assert!(is_default_key("edit.fill", "⇧Backspace"));
+    assert!(!is_default_key("edit.fill", "⇧Tab"));
     let mut s = session();
     for key in ["⌘A", "⇧F5"] {
         s.execute("edit.keyboardShortcuts", json!({"set": {"file.open": key}})).unwrap_or_else(|e| panic!("{key}: {e}"));

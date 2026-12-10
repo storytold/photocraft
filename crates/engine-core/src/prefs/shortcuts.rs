@@ -275,8 +275,12 @@ pub fn is_menu_command(id: &str) -> bool {
 /// (Quick Mask's Q, Fill's Shift+Backspace) even where the rule would refuse them.
 pub fn is_default_key(id: &str, sc: &str) -> bool {
     let Some(n) = normalize_shortcut(sc) else { return false };
+    // The chord parser also matches spellings with glued glyphs (`⇧Backspace` for `Shift+Backspace`).
+    let chord = craft::keymap::Chord::parse(sc).ok();
     let main = bindable_items().find(|item| item.0 == id).and_then(|item| item.3);
-    main.into_iter().chain(default_alternates(id)).filter_map(normalize_shortcut).any(|k| k == n)
+    main.into_iter()
+        .chain(default_alternates(id))
+        .any(|k| normalize_shortcut(k).is_some_and(|k| k == n) || chord.is_some_and(|c| craft::keymap::Chord::parse(k).ok() == Some(c)))
 }
 
 /// What a bindable id is: a command (the engine's or the shell's), a tool, or a held tool.
