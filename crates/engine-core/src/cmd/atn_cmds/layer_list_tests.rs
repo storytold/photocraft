@@ -132,6 +132,27 @@ fn export_refuses_a_rename_carrying_a_layers_list() {
     assert!(e.contains("layer.setProps"), "{e}");
 }
 
+/// The opacity keys with several layers selected record the selection, not a list: that step
+/// writes as Photoshop records the keystroke, one Set of the target layers (no layer named),
+/// which Photoshop applies to every selected layer. A rename can't be aimed at several layers.
+#[test]
+fn the_current_selection_exports_as_a_set_of_the_target_layers() {
+    for key in ["opacity", "fill"] {
+        let action = Action::new("Keys", vec![ActionStep::new("layer.setProps", json!({"layers": "selectedNonBackground", key: 0.5}))]);
+        let expected = export_item("layer.setProps", &json!({key: 0.5}), "S").unwrap();
+        let (bytes, skipped) = export("S", &[&action], &[], false).unwrap();
+        assert_eq!(skipped, []);
+        let items = &atn::parse(&bytes).unwrap().actions[0].items;
+        assert_eq!(items.len(), 1, "{key}");
+        assert_eq!((&items[0].event, &items[0].descriptor), (&expected.event, &expected.descriptor), "{key}");
+        let d = items[0].descriptor.as_ref().unwrap();
+        let [ReferenceItem::Enumerated { class, type_id, value }] = get_ref(d, "null").unwrap() else { panic!("{d:?}") };
+        assert!(class.class_id.is("Lyr ") && type_id.is("Ordn") && value.is("Trgt"), "{d:?}");
+    }
+    let rename = Action::new("Keys", vec![ActionStep::new("layer.setProps", json!({"layers": "selectedNonBackground", "name": "Both"}))]);
+    assert!(export("S", &[&rename], &[], false).unwrap_err().contains("layer.setProps"));
+}
+
 /// A present `layers` that isn't an array ("7,8" etc.) can't be exact either: exporting it as
 /// one item would aim the step at the active layer instead (#7246, review).
 #[test]
