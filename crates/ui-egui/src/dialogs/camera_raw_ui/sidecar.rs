@@ -49,7 +49,7 @@ pub(super) fn read_configured_sidecar(app: &PhotocraftApp, path: &str) -> Option
 /// Keep the develop settings beside the raw file (Camera Raw Defaults › Write xmp sidecars):
 /// written when the settings aren't the defaults or PhotoCraft's own sidecar is there, so a
 /// file reopens as it was developed. `loaded` are the settings the open started from: nothing
-/// is written when they didn't change, nor the rating and label the sidecar holds. Not for DNGs, never over a sidecar another application
+/// is written when they didn't change, nor the rating and label the open read. Not for DNGs, never over a sidecar another application
 /// wrote (Lightroom's and Bridge's hold crops, masks, ratings and keywords PhotoCraft can't keep),
 /// never for a control or MCP request (it has no authority to write beside the user's files), and
 /// never fatal: a folder that can't be written to is reported in a notice.
@@ -58,16 +58,21 @@ pub(super) fn write_sidecar(app: &mut PhotocraftApp, raw: &RawOpen, params: &Cam
     if defaults.ignore_xmp_sidecars || !defaults.write_xmp_sidecars {
         return;
     }
-    // A rating or label given in the dialog is kept even when no setting moved.
-    if loaded == Some(params) && raw.marks == sidecar_marks(app, raw) {
+    // A rating or label given in the dialog is kept even when no setting moved. The marks the
+    // open read are compared as the dialog's tile shows them, so a label it has no colour for isn't
+    // a change, and a sidecar saved elsewhere since the open isn't overwritten.
+    if loaded == Some(params) && shown_marks(&raw.marks) == shown_marks(&raw.read_marks) {
         return;
     }
     store_sidecar(app, raw, params);
 }
 
-/// The rating and label of `raw`'s sidecar as the open reads it (none without one).
-fn sidecar_marks(app: &PhotocraftApp, raw: &RawOpen) -> photocraft_io::camera_raw_xmp::Marks {
-    raw.path.as_deref().and_then(|path| read_configured_sidecar(app, path)).map(|(_, report, _)| report.marks).unwrap_or_default()
+/// `marks` as the dialog's tile holds them (`filmstrip::film_item`): a label is one of its colours
+/// or none.
+fn shown_marks(marks: &photocraft_io::camera_raw_xmp::Marks) -> photocraft_io::camera_raw_xmp::Marks {
+    use craft::imaging::ui::raw_develop::RawLabel;
+    let label = marks.label.as_deref().and_then(RawLabel::from_xmp).map(|label| label.xmp_name().to_owned());
+    photocraft_io::camera_raw_xmp::Marks { rating: marks.rating.min(5), label }
 }
 
 /// What [`store_sidecar`] did.
