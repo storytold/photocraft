@@ -59,13 +59,12 @@ fn approx(v: &Value, want: f64) -> bool {
 
 #[test]
 fn a_value_past_a_range_takes_the_closest_end_with_one_alert() {
-    let third = 100.0 / 300.0;
     let cases: [(&str, &str, &str, &str, f64, String); 10] = [
         ("pixels", "Width", "width", "50", 100.0, alert("100", "29000")),
         ("pixels", "Height", "height", "50000", 29_000.0, alert("100", "29000")),
         ("pixels", "Width", "width", "-3", 100.0, alert("100", "29000")),
-        ("inches", "Width", "width", "0", third, alert("0.333", "96.667")),
-        ("inches", "Height", "height", "200", 29_000.0 / 300.0, alert("0.333", "96.667")),
+        ("inches", "Width", "width", "0", 0.333, alert("0.333", "96.667")),
+        ("inches", "Height", "height", "200", 96.667, alert("0.333", "96.667")),
         ("inches", "Resolution", "resolution", "10", 35.0, alert("35", "1200")),
         ("inches", "Resolution", "resolution", "5000", 1200.0, alert("35", "1200")),
         ("inches", "Columns", "columns", "0", 1.0, alert("1", "100")),
@@ -120,6 +119,34 @@ fn values_inside_the_ranges_are_taken_as_typed_without_an_alert() {
     }
 }
 
+/// `v` written with the locale's decimal mark, as a person would type it.
+fn typed(h: &H, v: f64) -> String {
+    craft::ui::runtime::env::Env::of_root(&h.ctx).units().number_ungrouped(v, 0..=3)
+}
+
+/// The ends the reference writes in its alerts are inside the range: typed, they are taken without an alert.
+#[test]
+fn the_written_ends_are_taken_as_typed_without_an_alert() {
+    for (units, per_cm, label, key, end, stored) in [
+        ("inches", false, "Width", "width", 0.333, 0.333),
+        ("inches", false, "Height", "height", 96.667, 96.667),
+        ("inches", true, "Resolution", "resolution", 472.441, 472.441 * 2.54),
+        ("inches", true, "Resolution", "resolution", 13.78, 13.78 * 2.54),
+    ] {
+        let (mut h, id) = opened();
+        set(&mut h, id, "units", json!(units));
+        if per_cm {
+            set(&mut h, id, "resolution.unit", json!("cm"));
+        }
+        let text = typed(&h, end);
+        type_in(&mut h, label, &text);
+        let what = format!("{label} {text} ({units}, per cm {per_cm})");
+        assert!(messages(&h).is_empty(), "{what}: {:?}", messages(&h));
+        let kept = field(&h, id, key).as_f64().unwrap_or(f64::NAN);
+        assert!((kept - stored).abs() < 1e-3, "{what}: kept {kept}");
+    }
+}
+
 /// The reference's limits in cm were not measured: Width and Height keep the form's own range there.
 #[test]
 fn centimetres_keep_the_size_range_of_before() {
@@ -146,6 +173,6 @@ fn the_size_range_follows_the_units_list() {
             .collect::<Vec<_>>()
     };
     assert_eq!(rows("pixels"), [(Some(100.0), Some(29_000.0)); 2]);
-    assert_eq!(rows("inches"), [(Some(100.0 / 300.0), Some(29_000.0 / 300.0)); 2]);
+    assert_eq!(rows("inches"), [(Some(0.333), Some(96.667)); 2], "the ends as the reference shows them");
     assert_eq!(rows("cm"), [(Some(0.0), Some(300_000.0)); 2], "not measured: as before");
 }

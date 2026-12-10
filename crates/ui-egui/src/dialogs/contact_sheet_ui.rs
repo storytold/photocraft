@@ -121,23 +121,64 @@ const PPI: std::ops::RangeInclusive<f64> = photocraft_engine::automate_cmds::CON
 /// The reference holds Width and Height in inches to its pixel range at 300 ppi, whatever the resolution (#13691).
 const INCH_PPI: f64 = 300.0;
 
+/// `v` to the three decimals the reference writes a range's ends with (0.333, 96.667, 472.441).
+fn three_places(v: f64) -> f64 {
+    (v * 1000.0).round() / 1000.0
+}
+
 /// Width and Height's range in the units `units` (#13691): the command's pixel range in pixels, and that range at
-/// [`INCH_PPI`] in inches, as the reference holds them. Other units were not measured and keep the rows' own range.
+/// [`INCH_PPI`] in inches as the reference shows and takes it, 0.333..96.667 (the command clamps the pixels it gets
+/// to its own range). Other units were not measured and keep the rows' own range.
 fn size_range(units: &str) -> Option<std::ops::RangeInclusive<f64>> {
     let (lo, hi) = photocraft_engine::automate_cmds::CONTACT_SHEET_SIZE_PX.into_inner();
     match unit_of(units) {
         Unit::Pixels => Some(lo..=hi),
-        Unit::Inches => Some(lo / INCH_PPI..=hi / INCH_PPI),
+        Unit::Inches => Some(three_places(lo / INCH_PPI)..=three_places(hi / INCH_PPI)),
         _ => None,
     }
 }
 
-/// Holds Width and Height to [`size_range`] of the units shown: the form clamps a typed value past it and says so.
-/// The rows are rebuilt each pass, so the range follows the Units list.
+/// Pixels per centimetre in one pixel per inch.
+const PER_CM: f64 = 2.54;
+
+/// The resolution's range as stored (pixels/inch): the command's in pixels/inch; in pixels/cm the top end is
+/// 472.441 as shown (#13691), a hair over 1200 pixels/inch, which the command clamps to 1200.
+fn resolution_range(per_cm: bool) -> std::ops::RangeInclusive<f64> {
+    if !per_cm {
+        return PPI;
+    }
+    let shown = three_places(PPI.end() / PER_CM);
+    // The field shows the stored number in pixels/cm; the stored end must show as no less than 472.441.
+    let mut hi = shown * PER_CM;
+    for _ in 0..8 {
+        if hi / PER_CM >= shown && hi * (1.0 / PER_CM) >= shown {
+            break;
+        }
+        hi = hi.next_up();
+    }
+    *PPI.start()..=hi
+}
+
+/// Whether the resolution is shown in pixels/cm.
+fn per_cm(fields: &DialogFields) -> bool {
+    fields.text(settings_file::RES_UNIT) == Some("cm")
+}
+
+/// Holds Width and Height to [`size_range`] of the units shown, and the resolution to [`resolution_range`] of its
+/// unit: the form clamps a typed value past it and says so. The rows are rebuilt each pass, so the ranges follow the
+/// Units and resolution unit lists.
 pub(crate) fn size_bounds(rows: &mut [Param], fields: &DialogFields) {
-    let Some(range) = fields.text("units").and_then(size_range) else { return };
-    for row in rows.iter_mut().filter(|row| row.key == "width" || row.key == "height") {
-        if let ParamKind::Number { min, max, .. } = &mut row.kind {
+    let size = fields.text("units").and_then(size_range);
+    let resolution = resolution_range(per_cm(fields));
+    for row in rows.iter_mut() {
+        let range = match row.key.as_str() {
+            "width" | "height" => size.clone(),
+            "resolution" => Some(resolution.clone()),
+            _ => None,
+        };
+        if let Some(range) = range
+            && let ParamKind::Number { min, max, .. } = &mut row.kind
+        {
             (*min, *max) = (Some(*range.start()), Some(*range.end()));
         }
     }
@@ -281,9 +322,8 @@ fn ranges(fields: &DialogFields, key: &str) -> Option<(std::ops::RangeInclusive<
         "width" | "height" => Some(size_range(units).map_or((0.0..=300_000.0, None), |r| (r.clone(), Some(r)))),
         // Stored in pixels/inch; shown and worded in the resolution's unit.
         "resolution" => {
-            let per_cm = fields.text(settings_file::RES_UNIT) == Some("cm");
-            let factor = if per_cm { 2.54 } else { 1.0 };
-            Some((PPI, Some(PPI.start() / factor..=PPI.end() / factor)))
+            let factor = if per_cm(fields) { PER_CM } else { 1.0 };
+            Some((resolution_range(per_cm(fields)), Some(PPI.start() / factor..=PPI.end() / factor)))
         }
         "columns" | "rows" => {
             let grid = photocraft_engine::automate_cmds::CONTACT_SHEET_GRID;
