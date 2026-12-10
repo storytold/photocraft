@@ -760,7 +760,7 @@ fn batch_quiet_raw_applies_prior_settings_and_workflow_without_touching_inputs()
     assert!(s.batch_open_notices.is_none());
 }
 
-/// #9985: quiet RAW opening crops to the sidecar's crop, as the interactive open does.
+/// Quiet RAW opening applies a saved crop unless RAW Defaults ignores sidecars.
 #[test]
 fn batch_quiet_raw_applies_the_sidecar_crop() {
     use photocraft_raw::testgen::{DngSpec, mosaic, scene};
@@ -771,14 +771,27 @@ fn batch_quiet_raw_applies_the_sidecar_crop() {
     std::fs::write(&path, &bytes).unwrap();
     let crop = photocraft_io::camera_raw_xmp::Crop { top: 0.25, left: 0.125, bottom: 0.75, right: 0.625 };
     let xmp = photocraft_io::camera_raw_xmp::save_with_crop(&photocraft_algo::camera_raw::CameraRaw::default(), Some(crop));
-    std::fs::write(join(&dir, "raw.xmp"), &xmp).unwrap();
+    let sidecar = join(&dir, "raw.xmp");
+    std::fs::write(&sidecar, &xmp).unwrap();
     let mut s = crate::session();
     let output = join(&dir, "out");
-    let p = json!({"input":[path],"output":output,"format":"psd","suppressOpenOptions":true,"suppressWarnings":true,"steps":[]});
-    let result = s.execute("file.automate.batch", p).unwrap();
+    let mut p = json!({"input":[path],"output":output,"format":"psd","suppressOpenOptions":true,"suppressWarnings":true,"steps":[]});
+    let result = s.execute("file.automate.batch", p.clone()).unwrap();
     assert!(result["errors"].as_array().unwrap().is_empty(), "{result}");
     let actual = photocraft_io::import("raw.psd", &std::fs::read(join(&output, "raw.psd")).unwrap()).unwrap().document;
     assert_eq!((actual.size.width, actual.size.height), (12, 8), "the 24x16 frame cropped to x 3..15, y 4..12");
+
+    let ignored = join(&dir, "ignored");
+    p["output"] = json!(ignored);
+    // A directory at the sidecar path is refused by the ordinary reader even before XML is parsed.
+    std::fs::rename(&sidecar, join(&dir, "original.xmp")).unwrap();
+    std::fs::create_dir(&sidecar).unwrap();
+    s.execute("prefs.set", json!({"path":"rawDefaults.ignoreXmpSidecars","value":true})).unwrap();
+    let result = s.execute("file.automate.batch", p).unwrap();
+    assert!(result["errors"].as_array().unwrap().is_empty(), "{result}");
+    let actual = photocraft_io::import("raw.psd", &std::fs::read(join(&ignored, "raw.psd")).unwrap()).unwrap().document;
+    assert_eq!((actual.size.width, actual.size.height), (24, 16), "ignoring sidecars keeps the full RAW extent");
+    assert!(std::path::Path::new(&sidecar).is_dir());
 }
 
 fn tmp(name: &str) -> String {
@@ -1793,7 +1806,14 @@ fn save_a_copy_writes_the_dds_options_asked_for() {
     let mut s = session(8, 8, 8);
     let state = |s: &Session| s.active().map(|st| (st.revision, st.path.clone(), st.is_dirty()));
     let before = state(&s);
-    for bad in [json!({"ddsCompression": "bc7"}), json!({"ddsCompression": 1}), json!({"ddsMipmaps": "yes"}), json!({"ddsMipmaps": 1})] {
+    for bad in [
+        json!({"ddsCompression": "bc7"}),
+        json!({"ddsCompression": "bc4"}),
+        json!({"ddsCompression": "ati2"}),
+        json!({"ddsCompression": 1}),
+        json!({"ddsMipmaps": "yes"}),
+        json!({"ddsMipmaps": 1}),
+    ] {
         let out = join(&dir, "bad.dds");
         let mut p = bad.clone();
         p["path"] = json!(out);
@@ -2876,7 +2896,8 @@ fn load_files_into_stack_and_image_processor_and_batch() {
     let r = s.execute("file.scripts.loadFilesIntoStack", json!({"paths": [a, b]})).unwrap();
     assert_eq!(r["layers"], 2);
     assert_eq!((doc(&s).size.width, doc(&s).size.height), (40, 30));
-    assert_eq!(doc(&s).layers[0].name, "a.png");
+    // The first file is the top layer (#13995): b.png, the last, is the bottom one.
+    assert_eq!(doc(&s).layers[0].name, "b.png");
     // Image Processor: fit into 20×20 JPEGs.
     let out = join(&dir, "jpg");
     let r = s.execute("file.scripts.imageProcessor", json!({"input": input, "output": out, "format": "jpg", "width": 20, "height": 20})).unwrap();
@@ -4581,5 +4602,46 @@ fn save_and_close_refuses_a_read_only_source() {
         let error = result["errors"][0]["error"].as_str().unwrap_or_default();
         assert!(error.contains("cannot replace this source"), "overrideOpen {override_open}: {result}");
         assert_eq!(std::fs::read(&source).unwrap(), bytes, "overrideOpen {override_open}: the source is unchanged");
+    }
+}
+
+/// #14119: Batch uses the current input name and the action step's explicit format for RAW refusals.
+#[test]
+fn batch_raw_open_as_reports_decode_and_preview_refusals() {
+    use photocraft_raw::testgen::{DngSpec, cr3_preview, mosaic, scene};
+    let dir = tmp("batch-raw-open-as");
+    let (w, h) = (24, 16);
+    let mut truncated = DngSpec::cfa(w, h, mosaic(&scene(w, h), w, [0, 1, 1, 2], 0, 65535)).build();
+    truncated.truncate(400);
+    let img = photocraft_codecs::Image::from_u8(32, 20, photocraft_codecs::ChannelLayout::Rgb, vec![180; 32 * 20 * 3]).unwrap();
+    let jpeg = photocraft_codecs::encode(&img, photocraft_codecs::Format::Jpeg, &Default::default()).unwrap();
+    let preview = cr3_preview(&jpeg, 6);
+    for (name, bytes, format, expected) in [
+        ("first.dng", truncated, "dng", "\"first.dng\" could not be opened as DNG: unsupported camera raw"),
+        ("second.cr3", preview, "cr3", "\"second.cr3\" could not be opened as CR3: complete RAW development is required"),
+    ] {
+        assert!(photocraft_io::raw::is_raw(&bytes), "the input must reach the RAW path");
+        let input = join(&dir, name);
+        std::fs::write(&input, bytes).unwrap();
+        let output = join(&dir, "out");
+        let recorded = join(&dir, "recorded-but-missing.raw");
+        let result = crate::session()
+            .execute(
+                "file.automate.batch",
+                json!({
+                    "input": [input],
+                    "output": output,
+                    "format": "psd",
+                    "overrideOpen": true,
+                    "suppressOpenOptions": true,
+                    "steps": [["file.openAs", {"path": recorded, "as": format}]],
+                }),
+            )
+            .unwrap();
+        let errors = result["errors"].as_array().unwrap();
+        assert_eq!(errors.len(), 1, "{result}");
+        let error = errors[0]["error"].as_str().unwrap();
+        assert!(error.starts_with(expected), "{result}");
+        assert!(!error.contains("recorded-but-missing"), "{result}");
     }
 }

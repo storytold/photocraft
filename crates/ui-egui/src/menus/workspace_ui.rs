@@ -75,7 +75,8 @@ pub fn handles(id: &str) -> bool {
 /// The check mark of a menu id of this module.
 pub fn checked(app: &PhotocraftApp, id: &str) -> Option<bool> {
     match id {
-        "window.panel.modifierKeys" => Some(panel_docking::is_shown(app, "modifierKeys")),
+        // Ticked as every panel's Window row is: while it is the front tab of its group (#19813).
+        "window.panel.modifierKeys" => Some(panel_docking::window_menu_checked(app, "modifierKeys")),
         CUSTOM_PAR => Some(app.ui.view.pixel_aspect.starts_with("custom:")),
         _ => None,
     }
@@ -101,11 +102,21 @@ fn refused(error: WorkspaceError) -> String {
 /// Builds `app.workspaces` from the preferences: the built-ins from code, the saved part from
 /// `workspace_set`. Saves of the earlier format (`workspaces`, `workspace_locked`, the current name in
 /// `panel_layout`) move into the set once and are cleared.
+static DEFAULT_BUILTIN_EN: std::sync::OnceLock<Vec<NamedWorkspace<String>>> = std::sync::OnceLock::new();
+
+fn builtin_workspaces() -> Vec<NamedWorkspace<String>> {
+    let build = || BUILTIN.iter().map(|&(id, english)| NamedWorkspace::new(id, tl!(english).to_string(), crate::panels::registry::preset(english))).collect();
+    if crate::i18n::current().code() == "en" { DEFAULT_BUILTIN_EN.get_or_init(build).clone() } else { build() }
+}
+
 pub fn load(app: &mut PhotocraftApp) {
-    let prefs = app.session.prefs().clone();
-    let mut set = WorkspaceSet::new(
-        BUILTIN.iter().map(|&(id, english)| NamedWorkspace::new(id, tl!(english).to_string(), crate::panels::registry::preset(english))).collect(),
-    );
+    let prefs = app.session.prefs();
+    let mut set = WorkspaceSet::new(builtin_workspaces());
+    if prefs.workspace_set.is_null() && prefs.workspaces.is_empty() && !prefs.workspace_locked && prefs.panel_layout.get("workspace").is_none() {
+        *app.workspaces = Workspaces { set };
+        return;
+    }
+    let prefs = prefs.clone();
     let stored = (!prefs.workspace_set.is_null()).then(|| serde_json::from_value::<WorkspaceSet<String>>(prefs.workspace_set.clone()).ok()).flatten();
     match stored {
         Some(stored) => {
@@ -202,13 +213,27 @@ fn restore_extras(app: &mut PhotocraftApp, id: &str) {
 }
 
 /// Makes workspace `id` current: its layout replaces the live one, its captured extras are restored, the dock's
-/// layout is remembered. The host's chrome flags (menu bar, rail) stay as the host has them.
+/// layout is remembered. The host's chrome flags (menu bar, rail) stay as the host has them. A built-in workspace
+/// takes the toolbar's current width in tool columns over (#13045); a saved one keeps its own.
 pub fn select(app: &mut PhotocraftApp, id: &str) -> Result<(), String> {
+    let toolbar_steps = toolbar_steps(&app.ui.docking);
+    let locked = app.workspaces.set.locked;
     app.workspaces.set.select(id, std::sync::Arc::make_mut(&mut app.ui.docking)).map_err(refused)?;
+    if let Some(steps) = toolbar_steps.filter(|_| app.workspaces.set.builtin.iter().any(|w| w.id == id)) {
+        let action = craft::behavior::dock::Action::set_column_steps(crate::panels::registry::TOOLBAR.to_owned(), steps);
+        // A workspace whose toolbar is closed or not in a column keeps its own toolbar.
+        let _ = std::sync::Arc::make_mut(&mut app.ui.docking).apply(action, locked, |panel: &String| crate::panels::registry::permissions(panel));
+    }
     restore_extras(app, id);
     crate::dock::persist(app);
     store(app);
     Ok(())
+}
+
+/// The toolbar's width in tool columns: the steps of its column; `None` while it is closed or has no column.
+fn toolbar_steps(docking: &craft::behavior::dock::Workspace<String>) -> Option<u16> {
+    let layout = docking.layout();
+    layout.place(&crate::panels::registry::TOOLBAR.to_owned()).and_then(|place| layout.column(&place)).and_then(|column| column.steps)
 }
 
 /// Saves the live layout under `name` and makes it current; no extras are captured. Returns its id.

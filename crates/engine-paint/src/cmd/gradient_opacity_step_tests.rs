@@ -80,12 +80,12 @@ fn only_explicit_classic_uses_the_half_opacity_step() {
 }
 
 #[test]
-fn the_half_opacity_pixel_step_does_not_change_layer_masks() {
-    let mut s = document("rgb", 32);
+fn the_half_opacity_pixel_step_does_not_change_deep_cmyk_layer_masks() {
+    let mut s = document("cmyk", 16);
     s.execute("layer.layerMask.revealAll", json!({})).unwrap();
     s.execute("paint.gradient", json!({"from": [2, 3], "to": [9, 3], "colors": ["#000000", "#ffffff"], "opacity": 50, "target": "mask", "dither": false}))
         .unwrap();
     let state = s.active().unwrap();
     let mask = &state.doc.layer(state.active_layer.unwrap()).unwrap().mask.as_ref().unwrap().surface;
-    assert_eq!((mask.pixel(2, 3)[0] * 255.0).round(), 128.0);
+    assert_eq!((mask.pixel(2, 3)[0] * 65535.0).round(), 32768.0);
 }

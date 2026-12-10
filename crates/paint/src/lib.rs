@@ -42,7 +42,7 @@ pub use brush::{
 pub use curve::ResponseCurve;
 pub use mip_cache::{mip_cache_bytes, purge_mip_cache};
 pub use mixer::MixerSettings;
-pub use render::{BrushContext, StrokeRenderer, UnionLive, grid_center, grid_square, render_stroke, render_stroke_clipped};
+pub use render::{BrushContext, StrokeRenderer, UnionLive, block_square, grid_center, grid_square, render_stroke, render_stroke_clipped};
 pub use tile::{GrayTile, StoredTile};
 
 /// One input sample. Missing stylus data paints at full pressure unless Brush Pose supplies it.
@@ -250,13 +250,33 @@ pub(crate) struct TipProfile {
     core: f32,
     shoulder: f32,
     reach: f32,
+    /// Shoulder exponent: 2 is the Gaussian every tip uses; the soft Eraser under Airbrush is steeper.
+    power: f32,
 }
+
+/// The measured soft Eraser tip held still under Airbrush (#17663): the shoulder width as a share of
+/// the radius and its exponent. Mid radius erases more than the Gaussian (+16 px of a 40 px tip
+/// removes about a third of Flow per dab, not a fifth) while the rim still fades as before.
+const ERASER_BUILD_UP_SHOULDER: f32 = 0.75;
+const ERASER_BUILD_UP_POWER: f32 = 2.3;
 
 impl TipProfile {
     #[inline]
     pub(crate) fn new(radius: f32, hardness: f32) -> Self {
         let (core, shoulder) = tip_shape(radius, hardness);
-        Self { core, shoulder, reach: core + 2.6 * shoulder }
+        Self { core, shoulder, reach: core + 2.6 * shoulder, power: 2.0 }
+    }
+
+    /// The round tip of an Eraser with Airbrush on: a hardness-0 tip takes the measured steeper
+    /// shoulder ([`ERASER_BUILD_UP_SHOULDER`]); every other hardness keeps [`Self::new`] (not measured).
+    #[inline]
+    pub(crate) fn eraser_build_up(radius: f32, hardness: f32) -> Self {
+        if hardness != 0.0 {
+            return Self::new(radius, hardness);
+        }
+        let shoulder = (ERASER_BUILD_UP_SHOULDER * radius.max(0.0)).max(tip_shape(radius, hardness).1);
+        // Where `exp(-x^power)` drops below ~0.1 %, as `tip_reach` does for the Gaussian.
+        Self { core: 0.0, shoulder, reach: shoulder * 6.76f32.powf(1.0 / ERASER_BUILD_UP_POWER), power: ERASER_BUILD_UP_POWER }
     }
 
     #[inline]
@@ -271,7 +291,7 @@ impl TipProfile {
         }
         // Keep division: multiplying by a cached reciprocal changes coverage bits.
         let x = (d - self.core) / self.shoulder;
-        soft_exp(x * x)
+        if self.power == 2.0 { soft_exp(x * x) } else { soft_exp(x.powf(self.power)) }
     }
 
     #[inline]
@@ -483,8 +503,11 @@ mod tests {
 
 #[cfg(test)]
 mod airbrush_rate_tests;
+
 #[cfg(test)]
 mod brush_tests;
+#[cfg(test)]
+mod eraser_soft_build_up_falloff_tests;
 #[cfg(test)]
 mod mixer_click_empty_layer_tests;
 #[cfg(test)]
@@ -497,6 +520,9 @@ mod smoothing_catch_up_default_tests;
 mod brush_texture_hard_mix_tests;
 
 #[cfg(test)]
+mod brush_dual_hard_mix_tests;
+
+#[cfg(test)]
 mod brush_texture_depth_fade_tests;
 
 #[cfg(test)]
@@ -504,6 +530,9 @@ mod brush_spacing_elliptic_tip_tests;
 
 #[cfg(test)]
 mod brush_pose_no_pen_tests;
+
+#[cfg(test)]
+mod brush_pose_tilt_rotation_fallback_tests;
 
 #[cfg(test)]
 mod brush_flip_jitter_tests;
@@ -519,3 +548,15 @@ mod brush_noise_strength_tests;
 
 #[cfg(test)]
 mod brush_size_fade_end_tests;
+
+#[cfg(test)]
+mod brush_wet_edges_profile_tests;
+
+#[cfg(test)]
+mod pressure_toggle_override_tests;
+
+#[cfg(test)]
+mod symmetry_diagonal_angle_tests;
+
+#[cfg(test)]
+mod pencil_small_tip_square_tests;
