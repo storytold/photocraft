@@ -132,3 +132,87 @@ fn opened_files_keep_saved_global_light_regardless_of_default() {
 
     let _ = std::fs::remove_dir_all(&dir);
 }
+
+#[test]
+fn prefs_set_validates_global_light_bounds_and_keeps_valid_values() {
+    let mut s = crate::session();
+
+    // Valid values including boundary values and partial updates are accepted and kept unchanged.
+    s.execute("prefs.set", json!({"path": "globalLight", "value": {"angle": 75, "altitude": 20}})).unwrap();
+    assert_eq!(s.prefs().global_light, GlobalLight { angle: 75.0, altitude: 20.0 });
+
+    for (angle, altitude) in [(-180.0, 0.0), (180.0, 90.0), (75.0, 20.0)] {
+        s.execute("prefs.set", json!({"path": "globalLight", "value": {"angle": angle, "altitude": altitude}})).unwrap();
+        assert_eq!(s.prefs().global_light, GlobalLight { angle, altitude });
+    }
+
+    s.execute("prefs.set", json!({"path": "globalLight", "value": {"angle": -45}})).unwrap();
+    assert_eq!(s.prefs().global_light, GlobalLight { angle: -45.0, altitude: 20.0 });
+
+    s.execute("file.new", json!({"width": 32, "height": 32})).unwrap();
+    assert_eq!(active_global_light(&s), GlobalLight { angle: -45.0, altitude: 20.0 });
+    s.execute("file.close", json!({"save": "discard"})).unwrap();
+
+    // Out-of-range, non-finite, and unknown-key writes are rejected without mutating stored preferences.
+    for params in [
+        json!({"path": "globalLight", "value": {"angle": 75, "altitude": 150}}),
+        json!({"path": "globalLight", "value": {"angle": 75, "altitude": -1}}),
+        json!({"path": "globalLight", "value": {"angle": 270, "altitude": 20}}),
+        json!({"path": "globalLight", "value": {"angle": -181, "altitude": 20}}),
+        json!({"path": "globalLight", "value": {"angle": 1e39, "altitude": 20}}),
+        json!({"path": "globalLight", "value": {"angle": 75, "altitude": 20, "extra": 1}}),
+        json!({"path": "globalLight.altitude", "value": 150}),
+        json!({"path": "globalLight.angle", "value": 1e39}),
+        json!({"path": "", "value": {"globalLight": {"angle": 75, "altitude": 150}}}),
+        json!({"values": {"globalLight.angle": 75, "globalLight.altitude": 150}}),
+    ] {
+        assert!(s.execute("prefs.set", params.clone()).is_err(), "{params}");
+        assert_eq!(s.prefs().global_light, GlobalLight { angle: -45.0, altitude: 20.0 }, "{params}");
+    }
+
+    let mut prefs = s.prefs().clone();
+    assert!(prefs.set("globalLight", json!({"angle": 75, "altitude": 150})).is_err());
+    assert_eq!(prefs.global_light, GlobalLight { angle: -45.0, altitude: 20.0 });
+
+    s.execute("file.new", json!({"width": 32, "height": 32})).unwrap();
+    assert_eq!(active_global_light(&s), GlobalLight { angle: -45.0, altitude: 20.0 });
+}
+
+#[test]
+fn loaded_and_direct_global_light_preferences_normalize_before_new_document() {
+    // Loaded settings clamp/wrap out-of-range finite values and keep valid ones unchanged.
+    let mut valid = crate::session();
+    assert!(valid.load_prefs_json(r#"{"globalLight":{"angle":75,"altitude":20}}"#).unwrap().is_empty());
+    valid.execute("file.new", json!({"width": 32, "height": 32})).unwrap();
+    assert_eq!(active_global_light(&valid), GlobalLight { angle: 75.0, altitude: 20.0 });
+
+    let mut high = crate::session();
+    assert!(high.load_prefs_json(r#"{"globalLight":{"angle":75,"altitude":150}}"#).unwrap().is_empty());
+    assert_eq!(high.prefs().global_light, GlobalLight { angle: 75.0, altitude: 90.0 });
+    high.execute("file.new", json!({"width": 32, "height": 32})).unwrap();
+    assert_eq!(active_global_light(&high), GlobalLight { angle: 75.0, altitude: 90.0 });
+
+    let mut wrapped = crate::session();
+    assert!(wrapped.load_prefs_json(r#"{"globalLight":{"angle":270,"altitude":-10}}"#).unwrap().is_empty());
+    assert_eq!(wrapped.prefs().global_light, GlobalLight { angle: -90.0, altitude: 0.0 });
+    wrapped.execute("file.new", json!({"width": 32, "height": 32})).unwrap();
+    assert_eq!(active_global_light(&wrapped), GlobalLight { angle: -90.0, altitude: 0.0 });
+
+    // Non-finite numbers reset only the offending field to its default while preserving valid siblings.
+    let mut non_finite = crate::session();
+    let invalid = non_finite.load_prefs_json(r#"{"globalLight":{"angle":1e39,"altitude":20}}"#).unwrap();
+    assert_eq!(invalid.iter().map(crate::prefs::InvalidPref::path).collect::<Vec<_>>(), ["globalLight.angle"]);
+    assert_eq!(non_finite.prefs().global_light, GlobalLight { angle: 120.0, altitude: 20.0 });
+
+    // Direct SavedPrefs loading (e.g. from TOML) normalizes non-finite and out-of-bounds fields.
+    let mut saved = non_finite.saved_prefs();
+    saved.prefs.global_light = GlobalLight { angle: f32::NAN, altitude: 150.0 };
+    assert!(non_finite.set_saved_prefs(saved).is_empty());
+    assert_eq!(non_finite.prefs().global_light, GlobalLight { angle: 120.0, altitude: 90.0 });
+
+    // Direct in-memory preference edits are still normalized before entering a new document.
+    let mut direct = crate::session();
+    direct.edit_prefs(|p| p.global_light = GlobalLight { angle: 270.0, altitude: 150.0 });
+    direct.execute("file.new", json!({"width": 32, "height": 32})).unwrap();
+    assert_eq!(active_global_light(&direct), GlobalLight { angle: -90.0, altitude: 90.0 });
+}

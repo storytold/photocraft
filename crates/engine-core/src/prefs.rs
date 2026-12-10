@@ -610,7 +610,9 @@ pub use shortcuts::{
 };
 use store::read_lenient;
 pub use store::{InvalidPref, PREFS_VERSION, PrefsStore, read_section};
-pub use validate::{HIDDEN_UNTIL_IMPLEMENTED, LINUX_ONLY, SECTIONS, choices, gpu_adapter_matches, gridline_range, is_color, is_hidden, parse_hex, range};
+pub use validate::{
+    HIDDEN_UNTIL_IMPLEMENTED, LINUX_ONLY, SECTIONS, choices, gpu_adapter_matches, gridline_range, is_color, is_hidden, normalize_global_light, parse_hex, range,
+};
 #[path = "prefs/theme_ids.rs"]
 pub mod theme_ids;
 use validate::{check_value, get_path, keyed, set_path};
@@ -1948,8 +1950,16 @@ pub struct Preferences {
     /// Layer Mask Display Options: the layer mask rubylith's colour and opacity.
     pub layer_mask_overlay: LayerMaskOverlay,
     /// Layer › Layer Style › Global Light… default for new documents.
-    #[serde(default)]
+    #[serde(default, deserialize_with = "global_light")]
     pub global_light: photocraft_doc::GlobalLight,
+}
+
+fn global_light<'de, D: serde::Deserializer<'de>>(d: D) -> std::result::Result<photocraft_doc::GlobalLight, D::Error> {
+    let saved = photocraft_doc::GlobalLight::deserialize(d)?;
+    if !saved.angle.is_finite() || !saved.altitude.is_finite() {
+        return Err(serde::de::Error::custom("global light must be finite numbers"));
+    }
+    Ok(normalize_global_light(saved))
 }
 
 impl Preferences {

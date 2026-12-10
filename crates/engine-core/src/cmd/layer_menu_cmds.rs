@@ -763,7 +763,7 @@ fn global_light_enabled(s: &Session) -> Enabled {
 
 fn global_light(s: &mut Session, p: &Value) -> Result<Value> {
     let in_document = s.active().is_some();
-    let current = s.active().map_or_else(|| s.prefs().global_light, |st| st.doc.global_light);
+    let current = s.active().map_or_else(|| crate::prefs::normalize_global_light(s.prefs().global_light), |st| st.doc.global_light);
     let light = global_light_params(current, p)?;
     if in_document {
         s.edit("Global Light", |doc, _| {

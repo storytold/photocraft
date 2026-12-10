@@ -76,6 +76,27 @@ pub(super) fn check_gridline_range(grid: &super::GuidesGridAndSlices) -> std::re
     Ok(())
 }
 
+/// Normalize Global Light to finite bounds matching `layer.layerStyle.globalLight`:
+/// `angle` in `-180..=180` (wrapping 180 as 180) and `altitude` in `0..=90`, falling back
+/// to defaults for non-finite numbers.
+pub fn normalize_global_light(light: photocraft_doc::GlobalLight) -> photocraft_doc::GlobalLight {
+    let def = photocraft_doc::GlobalLight::default();
+    let angle = if !light.angle.is_finite() {
+        def.angle
+    } else if (-180.0..=180.0).contains(&light.angle) {
+        light.angle
+    } else {
+        let raw = f64::from(light.angle);
+        let mut wrapped = (raw + 180.0).rem_euclid(360.0) - 180.0;
+        if wrapped == -180.0 && raw > 0.0 {
+            wrapped = 180.0;
+        }
+        wrapped as f32
+    };
+    let altitude = if light.altitude.is_finite() { light.altitude.clamp(0.0, 90.0) } else { def.altitude };
+    photocraft_doc::GlobalLight { angle, altitude }
+}
+
 /// The Preset row tells workflow presets apart by name, so a list may hold each name once (#17777).
 pub(super) fn check_workflow_presets(presets: &[super::RawWorkflowPreset]) -> std::result::Result<(), String> {
     for (i, preset) in presets.iter().enumerate() {
@@ -163,6 +184,8 @@ pub fn range(path: &str) -> Option<(f64, f64)> {
         "guidesGridAndSlices.subdivisions" => (1.0, 100.0),
         "layerMaskOverlay.opacity" => (0.0, 100.0),
         "type.recentFonts" => (0.0, 100.0),
+        "globalLight.angle" => (-180.0, 180.0),
+        "globalLight.altitude" => (0.0, 90.0),
         "integrations.controlPort" => (0.0, 65535.0),
         _ => return None,
     })
@@ -321,6 +344,16 @@ pub(super) fn check_value(path: &str, v: &Value) -> std::result::Result<(), Stri
             let ok = p.as_array().is_some_and(|a| a.len() == 2 && a.iter().all(|x| x.as_f64().is_some_and(|x| (0.0..=1.0).contains(&x))));
             if !ok {
                 return Err(format!("`tools.pressureCurve` points are [input, output] pairs within 0..1 (got {p})"));
+            }
+        }
+    }
+    if path == "globalLight" {
+        let obj = v.as_object().ok_or("`globalLight` must be an object")?;
+        for (k, val) in obj {
+            match k.as_str() {
+                "angle" => check_value("globalLight.angle", val)?,
+                "altitude" => check_value("globalLight.altitude", val)?,
+                _ => return Err(format!("unknown preference `globalLight.{k}`")),
             }
         }
     }
