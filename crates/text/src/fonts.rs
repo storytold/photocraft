@@ -1210,7 +1210,8 @@ mod tests {
     /// The deflated fonts in the binary inflate to exactly the files in `assets/fonts`.
     #[test]
     fn bundled_fonts_inflate_to_their_files() {
-        let dir = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("../../assets/fonts");
+        let manifest_dir = std::env::var("CARGO_MANIFEST_DIR").unwrap_or_else(|_| env!("CARGO_MANIFEST_DIR").to_string());
+        let dir = std::path::Path::new(&manifest_dir).join("../../assets/fonts");
         for (name, bytes) in super::BUNDLED {
             assert_eq!(bytes.as_slice(), std::fs::read(dir.join(name)).unwrap(), "{name}");
         }
