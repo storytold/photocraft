@@ -12,7 +12,7 @@ use photocraft_doc::{LayerContent, LayerId};
 use serde_json::{Value, json};
 
 use crate::PhotocraftApp;
-use crate::canvas::{ToolEvent, tool_event};
+use crate::canvas::{ToolEvent, tool_event, tool_event_response};
 use crate::control::{ControlRequest, Reply, handle};
 use crate::state::{Tool, ToolOptions};
 
@@ -167,6 +167,26 @@ fn the_drag_preview_lands_where_the_release_does() {
     let anchors = || path.subpaths.iter().flat_map(|s| s.knots.iter()).map(|k| k.anchor);
     let (x0, y0) = (anchors().map(|p| p.x).fold(f64::MAX, f64::min), anchors().map(|p| p.y).fold(f64::MAX, f64::min));
     assert!((x0 - 13.0).abs() < 1e-9 && (y0 - 13.0).abs() < 1e-9, "the preview starts at ({x0}, {y0})");
+}
+
+/// The drag readout shows the distance the release will move the shape, Align Edges included.
+#[test]
+fn the_drag_readout_shows_the_aligned_offset() {
+    use craft::ui::runtime::env::{Env, UnitKind};
+    for (aligned, expected) in [(true, [2.7, 2.4]), (false, [3.0, 2.0])] {
+        let mut app = PhotocraftApp::new(photocraft_engine::Session::new(), crate::Services::default());
+        app.run("file.new", json!({"width": 200, "height": 100})).unwrap();
+        app.ui.tool = Tool::PathSelection;
+        app.ui.extras.snap = false;
+        shape(&mut app, aligned);
+        tool_event(&mut app, ToolEvent::Down { x: 20.0, y: 20.0, pressure: 1.0 }, Modifiers::NONE);
+        tool_event(&mut app, ToolEvent::Move { x: 21.5, y: 21.0, pressure: 1.0 }, Modifiers::NONE);
+        let response = tool_event_response(&mut app, ToolEvent::Move { x: 23.0, y: 22.0, pressure: 1.0 }, Modifiers::NONE);
+        let readout = response.readout.expect("the moved shape requests a readout");
+        let units = Env::of_root(app.ctx()).units();
+        let values = readout.rows.iter().map(|(_, value)| value.clone()).collect::<Vec<_>>();
+        assert_eq!(values, expected.map(|v: f64| units.text(UnitKind::Pixels, v, 1..=1)).to_vec(), "Align Edges {aligned}");
+    }
 }
 
 /// Constrain Path Dragging is not part of a Path Selection tool preset, as in the reference

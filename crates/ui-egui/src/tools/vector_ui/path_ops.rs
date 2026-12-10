@@ -844,18 +844,19 @@ impl PathSelectionPass<'_> {
 
     fn show_drag_readout(&self, drag: &PathSelectionDrag, cx: &mut craft::ui::canvas::ToolContext<'_>) {
         let Some(offset) = snapped_offset(drag.start, drag.last, drag.snap).filter(|o| o.iter().all(|v| v.is_finite())) else { return };
-        let can_move = self.scope.with_app(|app| {
+        // The distance the release moves the path: Align Edges can adjust it (#13279).
+        let moved = self.scope.with_app(|app| {
             if !drag.owner.as_ref().is_some_and(|owner| owner.valid(app)) {
-                return false;
+                return None;
             }
             let target = target_path_ref(app).map(|(target, _)| target).or_else(|| {
                 let st = app.session.active()?;
                 let tol = crate::path_components::press_tolerance(app);
                 pick_shape_at(&st.doc, drag.start, tol).map(|layer| PathRef::Layer(layer.0))
             });
-            target.is_some_and(|target| crate::direct_select::writable(app, &target))
+            target.is_some_and(|target| crate::direct_select::writable(app, &target)).then(|| aligned_offset(app, offset))
         });
-        if can_move {
+        if let Some(offset) = moved {
             cx.readout(path_selection_readout(&cx.units(), offset));
         }
     }
