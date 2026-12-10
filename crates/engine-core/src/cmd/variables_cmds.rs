@@ -435,7 +435,7 @@ fn csv_records(text: &str) -> impl Iterator<Item = &str> {
 
 /// Minimal CSV field splitter with double-quote support. An unquoted field loses the spaces around
 /// it, so a header `Title , Badge` names the variables `Title` and `Badge` (#13930); a quoted one
-/// is kept as it is.
+/// loses the spaces outside its quotes and keeps those inside.
 fn split_csv(line: &str, delim: u8) -> Vec<String> {
     let mut out = Vec::new();
     let mut cur = String::new();
@@ -460,8 +460,14 @@ fn split_csv(line: &str, delim: u8) -> Vec<String> {
                 cur.push(c);
             }
         } else if c == '"' {
+            if !quoted && cur.chars().all(|ch| ch == ' ') {
+                // Spaces before the opening quote are not part of the value.
+                cur.clear();
+            }
             in_q = true;
             quoted = true;
+        } else if quoted && c == ' ' {
+            // Spaces after the closing quote are not part of the value either.
         } else if c == delim {
             out.push(field(&mut cur, quoted));
             quoted = false;

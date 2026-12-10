@@ -65,3 +65,9 @@ fn quoted_values_keep_their_spaces() {
     assert_eq!(split_csv(r#"" Title ", Badge ," Sp "#, b','), [" Title ", "Badge", " Sp "]);
     assert_eq!(split_csv("\t a \t,b", b','), ["\t a \t", "b"], "only spaces are removed");
 }
+
+#[test]
+fn spaces_outside_the_quotes_are_ignored() {
+    assert_eq!(split_csv(r#"Title, "Hello, world" , "Badge" "#, b','), ["Title", "Hello, world", "Badge"]);
+    assert_eq!(split_csv(r#"  " a "  ,  "b""#, b','), [" a ", "b"]);
+}
