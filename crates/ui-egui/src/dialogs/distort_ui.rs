@@ -379,6 +379,9 @@ pub fn keys(app: &mut PhotocraftApp, ctx: &egui::Context) -> bool {
         }
         return true;
     }
+    // A pin hidden by View › Show › Edit Pins (or Extras) is not there to delete, as it is not
+    // there to click (#1119).
+    let pins_shown = app.ui.view.shows(app.ui.view.show.edit_pins);
     if let Some(p) = app.distort.puppet.as_mut() {
         let cmd_shift = egui::Modifiers::COMMAND | egui::Modifiers::SHIFT;
         if enter(ctx) {
@@ -389,7 +392,7 @@ pub fn keys(app: &mut PhotocraftApp, ctx: &egui::Context) -> bool {
             p.redo();
         } else if ctx.input_mut(|i| i.consume_key(egui::Modifiers::COMMAND, egui::Key::Z)) {
             p.undo();
-        } else if ctx.input_mut(|i| i.consume_key(Modifiers::NONE, Key::Delete) || i.consume_key(Modifiers::NONE, Key::Backspace)) {
+        } else if pins_shown && ctx.input_mut(|i| i.consume_key(Modifiers::NONE, Key::Delete) || i.consume_key(Modifiers::NONE, Key::Backspace)) {
             p.delete_selected_pin();
         }
         return true;

@@ -499,6 +499,25 @@ fn a_hidden_pin_cannot_be_dragged_or_deleted() {
     assert_eq!(count(&app), 2, "and no pin was added");
 }
 
+/// autocraft-bot on #10551: Delete and Backspace leave a selected pin alone while Edit Pins hides it,
+/// as a click does; shown again, the key deletes it.
+#[test]
+fn delete_keys_leave_a_hidden_pin_alone() {
+    let ctx = egui::Context::default();
+    let mut app = puppet_app(&ctx);
+    gesture(&mut app, [25.0, 40.0], [25.0, 40.0]);
+    let count = |app: &PhotocraftApp| app.distort.puppet.as_ref().unwrap().warp.pins.len();
+    assert!(app.distort.puppet.as_ref().unwrap().selected.is_some(), "the new pin is selected");
+    app.ui.view.show.edit_pins = false;
+    for key in [egui::Key::Delete, egui::Key::Backspace] {
+        press(&mut app, &ctx, key, egui::Modifiers::NONE);
+        assert_eq!(count(&app), 1, "{key:?} leaves the hidden pin");
+    }
+    app.ui.view.show.edit_pins = true;
+    press(&mut app, &ctx, egui::Key::Delete, egui::Modifiers::NONE);
+    assert_eq!(count(&app), 0, "shown again, Delete removes it");
+}
+
 /// CodeRabbit on #10551: View › Extras off hides the pins from the pointer too: a press on one
 /// leaves it where it is and places a new pin, as a press on the mesh does.
 #[test]
