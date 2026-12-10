@@ -224,13 +224,37 @@ fn empty_layer_cannot_be_converted() {
     assert!(s.execute("layer.smartObjects.convertToSmartObject", json!({})).is_err());
 }
 
+/// The reference keeps Convert to Smart Object live on a smart object and nests it in a new one (#18485).
 #[test]
-fn convert_to_smart_object_is_disabled_for_a_layer_that_is_already_smart() {
+fn convert_to_smart_object_nests_a_layer_that_is_already_smart() {
     let mut s = session(8);
     paint(&mut s);
+    let inner = LayerId(convert(&mut s));
     assert!(s.is_enabled("layer.smartObjects.convertToSmartObject"));
-    convert(&mut s);
-    assert!(!s.is_enabled("layer.smartObjects.convertToSmartObject"));
+    let outer = LayerId(convert(&mut s));
+    assert_ne!(outer, inner, "a new smart object wraps the old one");
+    let doc = &s.active().unwrap().doc;
+    assert!(doc.layer(inner).is_none(), "the old smart object moved inside");
+    assert!(matches!(doc.layer(outer).unwrap().content, LayerContent::Smart(_)), "the result is a smart object");
+    let (name, bytes) = contents_of(doc, outer).unwrap();
+    let nested = decode_source(&name, &bytes).unwrap();
+    assert!(matches!(nested.layers.as_slice(), [only] if matches!(only.content, LayerContent::Smart(_))), "the contents hold the old smart object");
+}
+
+/// Nesting a smart object whose contents are open would leave that document nothing to save into: refused.
+#[test]
+fn convert_to_smart_object_refuses_to_nest_a_smart_object_with_open_contents() {
+    let mut s = session(8);
+    paint(&mut s);
+    let inner = LayerId(convert(&mut s));
+    let child = s.execute("layer.smartObjects.editContents", json!({})).unwrap()["document"].as_u64().unwrap() as usize;
+    s.set_active(0);
+    let steps = s.active().unwrap().history.entries().len();
+    let err = s.execute("layer.smartObjects.convertToSmartObject", json!({})).unwrap_err().to_string();
+    assert!(err.contains(SMART_CONTENTS_OPEN), "{err}");
+    assert!(s.active().unwrap().doc.layer(inner).is_some(), "the smart object stays where it was");
+    assert_eq!(s.active().unwrap().history.entries().len(), steps, "no history step");
+    assert!(commit_child(&mut s, child).unwrap(), "the open contents still save into it");
 }
 
 #[test]
@@ -1097,6 +1121,27 @@ fn convert_to_layers_round_trips_a_layer_at_every_depth() {
         assert!(matches!(active_layer(&s).content, LayerContent::Smart(_)), "one undoable step");
         assert_eq!(flat(&s), smart);
     }
+}
+
+#[test]
+fn convert_to_layers_brings_the_contents_patterns_into_the_document() {
+    let mut s = session(8);
+    s.execute("layer.newFillLayer.pattern", json!({"pattern": "Bricks"})).unwrap();
+    let before = flat(&s);
+    let pattern_id = s.active().unwrap().doc.patterns[0].id.clone();
+    convert(&mut s);
+    // As if the smart object had been placed from another file: only its contents own the pattern.
+    s.edit("drop patterns", |doc, _| {
+        doc.patterns.clear();
+        Ok(())
+    })
+    .unwrap();
+    assert!(max_diff(&flat(&s), &before) < 1e-6, "the smart object renders from its own contents");
+    convert_to_layers(&mut s);
+    assert!(s.active().unwrap().doc.patterns.iter().any(|p| p.id == pattern_id), "the pattern resource reaches the document");
+    assert!(max_diff(&flat(&s), &before) < 1e-6, "the unpacked fill keeps its pattern");
+    s.undo();
+    assert!(s.active().unwrap().doc.patterns.is_empty(), "undo removes the imported pattern");
 }
 
 #[test]

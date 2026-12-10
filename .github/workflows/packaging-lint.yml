@@ -24,7 +24,14 @@ jobs:
     with:
       extra-checks-script: packaging/linux/package-docs-test.sh
 
+  # The gate's main CI turn for the cluster job below: on a push to main it waits for the turn and
+  # skips when a newer commit supersedes the run. Other events skip the turn.
+  turn:
+    uses: storytold/craft-common-actions/.github/workflows/main-ci-turn.yml@main
+
   verified-appimage-inputs:
+    needs: turn
+    if: ${{ !cancelled() && needs.turn.result != 'cancelled' && needs.turn.outputs.run != 'false' }}
     timeout-minutes: 10
     name: Verified AppImage inputs
     runs-on: ${{ github.ref == 'refs/heads/main' && github.event_name != 'pull_request' && 'artcraft-k8s-main' || 'ubuntu-latest' }}
