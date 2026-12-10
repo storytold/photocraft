@@ -617,3 +617,40 @@ fn an_unselected_opaque_default_keeps_its_stored_values() {
     assert_eq!(s.pixel(5, 5), before, "not selected, near the selection's tiles");
     assert_ne!(s.pixel(1005, 1005), before, "selected");
 }
+
+/// Selected islands far apart on an opaque default: only their tiles are adjusted, so the rect
+/// between them neither counts against the tile budget nor stays behind as tiles of the default.
+#[test]
+fn distant_selected_islands_on_an_opaque_default_take_only_their_tiles() {
+    let grey = PixelFormat::new(ColorMode::Rgb, SampleType::F32, true);
+    let mut s = Surface::with_default(grey, &[0.25, 0.25, 0.25, 1.0]);
+    s.fill_rect(Rect::new(0, 0, 4, 4), &[1.0, 0.0, 0.0, 1.0]);
+    let mut sel = Surface::new(PixelFormat::GRAY8);
+    sel.fill_rect(Rect::new(0, 0, 10, 10), &[1.0]);
+    sel.fill_rect(Rect::new(20_000, 20_000, 20_010, 20_010), &[1.0]);
+    adjust_surface(&mut s, &Adjustment::Invert, Some(&sel), ColorMode::Rgb).unwrap();
+    assert_eq!(s.rgba(1, 1), [0.0, 1.0, 1.0, 1.0], "the stroke, selected");
+    assert_eq!(s.rgba(20_005, 20_005), [0.75, 0.75, 0.75, 1.0], "the far island");
+
+    let mut s = Surface::with_default(PixelFormat::RGBA8, &[1.0, 1.0, 1.0, 1.0]);
+    let mut sel = Surface::new(PixelFormat::GRAY8);
+    sel.fill_rect(Rect::new(0, 0, 10, 10), &[1.0]);
+    sel.fill_rect(Rect::new(8000, 8000, 8010, 8010), &[1.0]);
+    adjust_surface(&mut s, &Adjustment::Invert, Some(&sel), ColorMode::Rgb).unwrap();
+    assert_eq!(s.rgba(8005, 8005), [0.0, 0.0, 0.0, 1.0], "selected");
+    assert_eq!(s.rgba(4000, 4000), [1.0, 1.0, 1.0, 1.0], "between the islands");
+    assert_eq!(s.tiles().count(), 2, "only the islands' tiles are stored");
+}
+
+/// A dithered Gradient Map depends on where a pixel is, so no single default pixel holds its
+/// result: the default keeps its values, and the stored pixels are mapped where they are.
+#[test]
+fn a_dithered_adjustment_leaves_an_opaque_default_as_it_is() {
+    let fmt = PixelFormat::new(ColorMode::Rgb, SampleType::F32, true);
+    let mut s = Surface::with_default(fmt, &[1.0, 1.0, 1.0, 1.0]);
+    s.fill_rect(Rect::new(300, 300, 310, 310), &[1.0, 0.0, 0.0, 1.0]);
+    let map = Adjustment::GradientMap { stops: vec![(0.0, [0.5; 3]), (1.0, [0.5; 3])], reverse: false, dither: true, source: None };
+    adjust_surface(&mut s, &map, None, ColorMode::Rgb).unwrap();
+    assert_eq!(s.default_pixel(), vec![1.0, 1.0, 1.0, 1.0], "the default is not dithered at one place for all");
+    assert_ne!(s.rgba(305, 305), [1.0, 0.0, 0.0, 1.0], "the stroke is mapped");
+}

@@ -110,7 +110,10 @@ pub fn adjust_surface(s: &mut Surface, adj: &Adjustment, selection: Option<&Surf
     // A default the selection leaves unselected keeps its stored values, as `adjust_mask` leaves
     // it: the trip through RGB would change a colour RGB can't hold (a Lab one outside sRGB).
     let unselected = selection.is_some_and(|sel| sel.default_pixel().first().is_none_or(|v| *v <= 0.0));
-    let new_default = if !opaque || unselected {
+    // A dither depends on where a pixel is, so one default pixel can't hold the result: the
+    // default keeps its values, as before, and the pixels the layer and the selection store change.
+    let dithered = matches!(adj, Adjustment::GradientMap { dither: true, .. } | Adjustment::ColorLookup { dither: true, .. });
+    let new_default = if !opaque || unselected || dithered {
         None
     } else {
         let blank = Surface::with_default(fmt, &s.default_pixel());
@@ -119,10 +122,17 @@ pub fn adjust_surface(s: &mut Surface, adj: &Adjustment, selection: Option<&Surf
         let out = Surface::with_default(fmt, &adjusted(&blank, unit, adj, sel_default.as_ref(), mode));
         (out.default_bytes() != s.default_bytes()).then_some(out)
     };
+    // The tiles the selection stores beyond the layer's content bounds, one by one: the rect
+    // between distant islands holds nothing to adjust, so it is neither taken nor counted.
+    let grid = r;
+    let mut islands = Vec::new();
     if opaque
-        && let Some(b) = selection.map(Surface::content_bounds).filter(|b| !b.is_empty())
+        && let Some(sel) = selection
+        && let b = sel.content_bounds()
+        && !b.is_empty()
     {
         r = if r.is_empty() { b } else { r.union(&b) };
+        islands = sel.tiles().map(|(c, _)| *c).filter(|c| !c.rect().intersect(&b).is_empty() && c.rect().intersect(&grid).is_empty()).collect();
     }
     if r.is_empty() {
         if let Some(out) = new_default {
@@ -134,13 +144,16 @@ pub fn adjust_surface(s: &mut Surface, adj: &Adjustment, selection: Option<&Surf
     // Past a budget a transparent default needs only the stored tiles adjusted (the gaps stay
     // transparent); an opaque default would change under the adjustment everywhere in that grid,
     // so the adjustment is refused rather than left half applied.
-    let stored: Vec<_> = s.tiles().map(|(c, _)| *c).filter(|c| !c.rect().intersect(&r).is_empty()).collect();
+    let stored: Vec<_> = s.tiles().map(|(c, _)| *c).filter(|c| !c.rect().intersect(&grid).is_empty()).collect();
     let whole_tiles = new_default.is_some();
-    let over = unstored_bytes(r, stored.len() as u64, &fmt) > MAX_UNSTORED_BYTES;
+    let tile_bytes = (TILE_SIZE as u64).pow(2) * fmt.bytes_per_pixel() as u64;
+    let unstored = if grid.is_empty() { 0 } else { unstored_bytes(grid, stored.len() as u64, &fmt) };
+    let over = unstored.saturating_add(islands.iter().filter(|c| s.tile(**c).is_none()).count() as u64 * tile_bytes) > MAX_UNSTORED_BYTES;
     if over && !transparent {
         return Err(TOO_SPARSE.into());
     }
-    let mut taken = if over { stored.into_iter().flat_map(|c| s.take_tiles(c.rect())).collect() } else { s.take_tiles(r) };
+    let mut taken = if over || grid.is_empty() { stored.into_iter().flat_map(|c| s.take_tiles(c.rect())).collect() } else { s.take_tiles(grid) };
+    taken.extend(islands.into_iter().flat_map(|c| s.take_tiles(c.rect())));
     // Curves depend only on the stored pixel. With no selection, a complete tile shared by
     // several coordinates can be adjusted once and shared again, as it was before the edit.
     let mut copies = Vec::new();
@@ -179,7 +192,8 @@ pub fn adjust_surface(s: &mut Surface, adj: &Adjustment, selection: Option<&Surf
     }
     if let Some(mut out) = new_default {
         // Stored tiles outside `r` hold only the old default: they read as the new one now.
-        out.put_tiles(s.take_tiles(r));
+        let kept: Vec<_> = s.tiles().map(|(c, _)| *c).filter(|c| !c.rect().intersect(&r).is_empty()).collect();
+        out.put_tiles(kept.into_iter().flat_map(|c| s.take_tiles(c.rect())));
         out.prune();
         *s = out;
     }
