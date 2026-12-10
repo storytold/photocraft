@@ -268,8 +268,28 @@ fn is_function_key(key: &str) -> bool {
 /// Whether `id` is a command in PhotoCraft's menus, whose keys must hold Ctrl or an F-key (#14307). Tools, held tools
 /// and commands outside the menus (Tab, D, X, the bracket keys) keep any key.
 pub fn is_menu_command(id: &str) -> bool {
-    bindable_items().any(|(b, _, menu, _, kind)| b == id && kind == BindKind::Command && menu.first().is_some_and(|top| *top != "Tools"))
+    MENU_ONLY_COMMANDS.contains(&id)
+        || bindable_items().any(|(b, _, menu, _, kind)| b == id && kind == BindKind::Command && menu.first().is_some_and(|top| *top != "Tools"))
 }
+
+/// Commands the menu bar lists (Layer › Vector Mask, Layer › Rasterize › Vector Mask and Shape, Layer › Combine Shapes,
+/// Select › Convert to Shape) whose engine definition has no menu path, so the path alone doesn't show them as menu
+/// commands.
+const MENU_ONLY_COMMANDS: [&str; 13] = [
+    "layer.vectorMask.revealAll",
+    "layer.vectorMask.hideAll",
+    "layer.vectorMask.currentPath",
+    "layer.vectorMask.enabled",
+    "layer.vectorMask.linked",
+    "layer.rasterize.vectorMask",
+    "layer.rasterize.shape",
+    "layer.combineShapes.unite",
+    "layer.combineShapes.subtractFrontShape",
+    "layer.combineShapes.intersectShapeAreas",
+    "layer.combineShapes.excludeOverlappingShapes",
+    "layer.combineShapes.mergeShapeComponents",
+    "select.convertToShape",
+];
 
 /// Whether `sc` is one of `id`'s own default keys (main or further). A menu command keeps the keys it ships with
 /// (Quick Mask's Q, Fill's Shift+Backspace) even where the rule would refuse them.

@@ -1405,3 +1405,30 @@ fn a_menu_command_takes_glued_modifier_glyphs() {
     let e = s.execute("edit.keyboardShortcuts", json!({"set": {"file.open": "⇧A"}})).unwrap_err().to_string();
     assert!(e.contains("is an invalid shortcut"), "{e}");
 }
+
+/// Commands the menus list but whose engine definition has no menu path are menu commands too, so `set` refuses them a
+/// bare key as the dialog does.
+#[test]
+fn a_menu_command_without_an_engine_menu_path_refuses_a_bare_key() {
+    for id in [
+        "layer.vectorMask.revealAll",
+        "layer.vectorMask.hideAll",
+        "layer.vectorMask.currentPath",
+        "layer.vectorMask.enabled",
+        "layer.vectorMask.linked",
+        "layer.rasterize.vectorMask",
+        "layer.rasterize.shape",
+        "layer.combineShapes.unite",
+        "layer.combineShapes.subtractFrontShape",
+        "layer.combineShapes.intersectShapeAreas",
+        "layer.combineShapes.excludeOverlappingShapes",
+        "layer.combineShapes.mergeShapeComponents",
+        "select.convertToShape",
+    ] {
+        assert!(is_menu_command(id), "{id}");
+        let mut s = session();
+        let e = s.execute("edit.keyboardShortcuts", json!({"set": {id: "A"}})).unwrap_err().to_string();
+        assert!(e.contains("A is an invalid shortcut"), "{id}: {e}");
+        s.execute("edit.keyboardShortcuts", json!({"set": {id: "Cmd+Shift+F11"}})).unwrap_or_else(|e| panic!("{id}: {e}"));
+    }
+}
