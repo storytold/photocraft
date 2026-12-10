@@ -107,8 +107,7 @@ fn a_group_with_a_copy_on_the_canvas_keeps_all_its_places() {
     assert_eq!(landed(&s, &r, 0), (20, 20));
 }
 
-/// A fill layer has no pixel bounds to measure, so it falls back to the source canvas, which meets the destination's:
-/// it keeps its place, its mask where it was.
+/// A fill whose mask meets the destination keeps its place.
 #[test]
 fn a_masked_fill_layer_keeps_its_place() {
     let (mut s, _) = docs(&[]);
@@ -119,4 +118,48 @@ fn a_masked_fill_layer_keeps_its_place() {
     let copied = LayerId(r["layers"][0].as_u64().unwrap());
     let mask = s.documents()[1].doc.layer(copied).unwrap().mask.as_ref().expect("the selection became its mask").surface.content_bounds();
     assert_eq!((mask.x0, mask.y0), (20, 20));
+}
+
+#[test]
+fn an_off_canvas_fill_with_a_pixel_mask_is_centred() {
+    let (mut s, _) = docs(&[]);
+    s.execute("select.rect", json!({"x": 175, "y": 125, "width": 50, "height": 50})).unwrap();
+    let fill = s.execute("layer.newFillLayer.solidColor", json!({"color": "#3366cc"})).unwrap();
+    let id = LayerId(fill["layer"].as_u64().unwrap());
+    let r = copy(&mut s, &[id], true);
+    let copied = LayerId(r["layers"][0].as_u64().unwrap());
+    let mask = s.documents()[1].doc.layer(copied).unwrap().mask.as_ref().unwrap();
+    assert_eq!(mask.surface.content_bounds(), Rect::new(75, 25, 125, 75));
+    assert_eq!(s.documents()[0].doc.layer(id).unwrap().mask.as_ref().unwrap().surface.content_bounds(), Rect::new(175, 125, 225, 175));
+}
+
+#[test]
+fn an_off_canvas_adjustment_with_a_vector_mask_is_centred() {
+    let (mut s, _) = docs(&[]);
+    let adjustment = s.execute("layer.newAdjustmentLayer.invert", json!({})).unwrap();
+    let id = LayerId(adjustment["layer"].as_u64().unwrap());
+    let path = json!({"subpaths": [{"closed": true, "knots": [[250, 150], [290, 150], [290, 170], [250, 170]]}]});
+    s.execute("layer.vectorMask.add", json!({"layer": id.0, "path": path})).unwrap();
+    let r = copy(&mut s, &[id], true);
+    let copied = LayerId(r["layers"][0].as_u64().unwrap());
+    let mask = s.documents()[1].doc.layer(copied).unwrap().vector_mask.as_ref().unwrap();
+    assert_eq!(mask.path.control_bounds(), Some((80.0, 40.0, 120.0, 60.0)));
+}
+
+#[test]
+fn a_mask_that_reveals_the_rest_of_the_canvas_or_is_unlinked_does_not_recentre_a_fill() {
+    for (enabled, linked, density) in [(false, true, 1.0), (true, false, 1.0), (true, true, 0.5)] {
+        let (mut s, _) = docs(&[]);
+        s.execute("select.rect", json!({"x": 175, "y": 125, "width": 50, "height": 50})).unwrap();
+        let fill = s.execute("layer.newFillLayer.solidColor", json!({"color": "#3366cc"})).unwrap();
+        let id = LayerId(fill["layer"].as_u64().unwrap());
+        s.edit("Set mask properties", |doc, _| {
+            let mask = doc.layer_mut(id).unwrap().mask.as_mut().unwrap();
+            (mask.enabled, mask.linked, mask.density) = (enabled, linked, density);
+            Ok(())
+        })
+        .unwrap();
+        let r = copy(&mut s, &[id], true);
+        assert_eq!(r["offset"], json!([0, 0]));
+    }
 }
