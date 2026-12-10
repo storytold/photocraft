@@ -457,3 +457,22 @@ fn a_pattern_fill_too_large_to_render_is_refused() {
     assert!(e.to_string().contains("working memory"), "{e}");
     assert_eq!(px(&s, 0, 0), [0.0; 4]);
 }
+
+/// The layer of #22563: 20,000 x 20,000 px of content (6.4 GB rendered) is under the dense budget
+/// of other commands but too much for the one buffer a pattern fill renders into.
+#[test]
+fn a_pattern_fill_over_the_render_budget_is_refused_below_the_dense_budget() {
+    let mut s = session();
+    s.edit("seed", |doc, _| {
+        let surf = doc.layers[0].surface_mut().unwrap();
+        surf.write_pixel(0, 0, &[1.0, 0.0, 0.0, 1.0]);
+        surf.write_pixel(19_999, 19_999, &[1.0, 0.0, 0.0, 1.0]);
+        Ok(())
+    })
+    .unwrap();
+    for p in [json!({"contents": "pattern", "pattern": "Diagonal Lines"}), json!({"contents": "pattern", "pattern": "Diagonal Lines", "script": "brickFill"})] {
+        let e = s.execute(CMD, p).unwrap_err();
+        assert!(e.to_string().contains("working memory"), "{e}");
+    }
+    assert_eq!(px(&s, 0, 0), [1.0, 0.0, 0.0, 1.0]);
+}

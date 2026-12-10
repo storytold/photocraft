@@ -87,9 +87,15 @@ pub const MAX_DENSE_BYTES: u64 = crate::image_cmds::MAX_RESAMPLE_BYTES;
 /// Refuses, before anything is allocated, an operation that would hold `bytes_per_px` bytes of
 /// dense buffers for every pixel of `area` at once.
 pub fn check_dense(area: photocraft_geom::Rect, bytes_per_px: u64, purpose: &str) -> Result<()> {
+    check_dense_within(area, bytes_per_px, MAX_DENSE_BYTES, purpose)
+}
+
+/// [`check_dense`] against a `limit` in bytes, for an operation whose one buffer must stay below
+/// what the allocator can be expected to give, not only below the budget of the whole command.
+pub fn check_dense_within(area: photocraft_geom::Rect, bytes_per_px: u64, limit: u64, purpose: &str) -> Result<()> {
     let px = u64::from(area.width()).saturating_mul(u64::from(area.height()));
     let bytes = px.saturating_mul(bytes_per_px);
-    if bytes <= MAX_DENSE_BYTES {
+    if bytes <= limit {
         return Ok(());
     }
     Err(EngineError::Other(format!(
@@ -97,7 +103,7 @@ pub fn check_dense(area: photocraft_geom::Rect, bytes_per_px: u64, purpose: &str
         bytes >> 20,
         area.width(),
         area.height(),
-        MAX_DENSE_BYTES >> 20
+        limit >> 20
     )))
 }
 

@@ -25,6 +25,10 @@ use crate::{EngineError, Result, Session};
 
 const CMD: &str = "edit.fill";
 
+/// Most bytes of the one buffer a pattern fill renders its area into (16 per pixel): 4 GiB, so the
+/// 20,000 x 20,000 px (6.4 GB) area of #22563 is refused rather than asked of the allocator.
+const MAX_PATTERN_RENDER_BYTES: u64 = 4 << 30;
+
 /// The `Preferences::dialogs` entry holding the colour of the last successful `color` fill, from any caller (the
 /// dialog, the control channel, the CLI, action playback): `{"color": "#rrggbb"}`, plus `"colorCmyk"` when the fill
 /// painted given inks. The Fill dialog's Color starts on it, as in the reference application (#17471).
@@ -222,9 +226,10 @@ pub fn fill(s: &mut Session, p: &Value) -> Result<Value> {
             let space = photocraft_compose::pattern::PatternSpace::of_pixels(&st.doc);
             let tile = photocraft_compose::pattern::Tile::new_in(&pat, space).ok_or_else(|| bad("the pattern is empty or too large to paint"))?;
             out["pattern"] = json!(pat.id);
-            // The pattern is rendered over the whole area at once (straight RGBA f32): with no
-            // selection that includes the layer's pixels off the canvas, which can be far away.
-            crate::allocation::check_dense(area, 16, "filling with a pattern")?;
+            // The pattern is rendered over the whole area at once (straight RGBA f32, one allocation
+            // that aborts the app when it fails): with no selection that includes the layer's pixels
+            // off the canvas, which can be far away. Refused over a budget below the dense one.
+            crate::allocation::check_dense_within(area, 16, MAX_PATTERN_RENDER_BYTES, "filling with a pattern")?;
             // With a script the pattern is laid out tile by tile instead of repeated.
             if let Some(script) = script(p)? {
                 out["script"] = json!(script);
