@@ -409,6 +409,68 @@ fn read_only_target_is_refused_before_anything_is_written() {
     assert_no_temp(&d.0);
 }
 
+/// The real file system as the document portal serves it: every step succeeds, and the portal
+/// reports the target's host file as itself (a granted name) or as a hidden staging file.
+struct Portal {
+    granted: bool,
+}
+
+impl AtomicFs for Portal {
+    fn write_new(&self, tmp: &Path, bytes: &[u8]) -> io::Result<()> {
+        RealFs.write_new(tmp, bytes)
+    }
+    fn rename(&self, from: &Path, to: &Path) -> io::Result<()> {
+        RealFs.rename(from, to)
+    }
+    fn remove(&self, path: &Path) -> io::Result<()> {
+        RealFs.remove(path)
+    }
+    fn sync_dir(&self, dir: &Path) -> io::Result<()> {
+        RealFs.sync_dir(dir)
+    }
+    fn copy_metadata(&self, from: &Path, to: &Path) -> io::Result<()> {
+        RealFs.copy_metadata(from, to)
+    }
+    fn portal_host_path(&self, path: &Path) -> Option<PathBuf> {
+        let name = path.file_name()?.to_string_lossy();
+        Some(if self.granted { path.to_path_buf() } else { path.with_file_name(format!(".xdp-{name}.1-0.pcsave.tmp-AbCdEf")) })
+    }
+}
+
+/// #20872: a save into the document portal under a name it did not grant fails and leaves no
+/// file, instead of succeeding into a staging file the user never sees; a granted name saves.
+#[test]
+fn a_portal_name_that_was_not_granted_fails_and_leaves_nothing() {
+    let d = TempDir::new("portal");
+    let p = d.0.join("Document Name.png");
+    let e = atomic_write_with(&Portal { granted: false }, NO_RETRY, &p, b"new").unwrap_err();
+    assert_eq!(e.kind(), io::ErrorKind::PermissionDenied);
+    assert!(e.to_string().contains("Document Name.png") && e.to_string().contains("document portal"), "{e}");
+    let left: Vec<_> = std::fs::read_dir(&d.0).unwrap().flatten().map(|e| e.file_name()).collect();
+    assert!(left.is_empty(), "nothing is left in the folder: {left:?}");
+
+    atomic_write_with(&Portal { granted: true }, NO_RETRY, &p, b"new").unwrap();
+    assert_eq!(std::fs::read(&p).unwrap(), b"new");
+    assert_no_temp(&d.0);
+}
+
+#[test]
+fn document_portal_paths_are_recognised() {
+    for inside in ["/run/user/1000/doc/a1B2/Document Name.png", "/run/flatpak/doc/a1B2/x.psd", "/run/user/0/doc/by-app/app.id/a1B2/x.psd"] {
+        assert!(in_document_portal(Path::new(inside)), "{inside}");
+    }
+    for outside in [
+        "/home/me/Downloads/x.png",
+        "/run/user/1000/x.png",
+        "/run/user/me/doc/a1B2/x.png",
+        "run/user/1000/doc/a1B2/x.png",
+        "/var/run/user/1000/doc/x",
+        "/run/user/1000/doc/../../../../tmp/x.png",
+    ] {
+        assert!(!in_document_portal(Path::new(outside)), "{outside}");
+    }
+}
+
 /// #6600 on the real file system: a file marked read-only (`chmod 444`, or the Windows read-only
 /// attribute) keeps its bytes and the save says why; a writable one still saves.
 #[test]
@@ -494,6 +556,43 @@ fn writes_through_a_symlink() {
     atomic_write(&link, b"new").unwrap();
     assert!(std::fs::symlink_metadata(&link).unwrap().file_type().is_symlink());
     assert_eq!(std::fs::read(&real).unwrap(), b"new");
+}
+
+#[cfg(unix)]
+#[test]
+fn no_follow_replaces_a_symlink_and_leaves_its_target() {
+    let d = TempDir::new("nofollow");
+    let real = d.0.join("real.psd");
+    let link = d.0.join("link.psd");
+    std::fs::write(&real, ORIGINAL).unwrap();
+    std::os::unix::fs::symlink(&real, &link).unwrap();
+    crate::atomic::atomic_write_no_follow(&link, b"new").unwrap();
+    assert!(!std::fs::symlink_metadata(&link).unwrap().file_type().is_symlink());
+    assert_eq!(std::fs::read(&link).unwrap(), b"new");
+    assert_eq!(std::fs::read(&real).unwrap(), ORIGINAL);
+}
+
+/// Replacing a link that points at a FIFO with no writer must not open the FIFO to copy its attributes.
+#[cfg(unix)]
+#[test]
+fn no_follow_never_opens_the_target_of_a_replaced_link() {
+    let d = TempDir::new("nofollow-fifo");
+    let fifo = d.0.join("pipe");
+    let link = d.0.join("link.psd");
+    let Ok(made) = std::process::Command::new("mkfifo").arg(&fifo).status() else { return };
+    if !made.success() {
+        return;
+    }
+    std::os::unix::fs::symlink(&fifo, &link).unwrap();
+    // Run apart, so a regression fails the test instead of hanging it.
+    let (tx, rx) = std::sync::mpsc::channel();
+    let path = link.clone();
+    std::thread::spawn(move || {
+        let _ = tx.send(crate::atomic::atomic_write_no_follow(&path, b"new"));
+    });
+    let r = rx.recv_timeout(std::time::Duration::from_secs(20)).expect("the write does not block on the FIFO");
+    r.unwrap();
+    assert_eq!(std::fs::read(&link).unwrap(), b"new");
 }
 
 /// #6605: saving onto a dangling symlink writes through to its target instead of replacing the
@@ -620,6 +719,41 @@ fn a_directory_flush_the_file_system_cannot_do_still_saves() {
     assert!(dir_synced(Err(io::Error::from_raw_os_error(5))).is_err());
     let fs = Faulty { fail_sync_dir: Some(Ok(5)), ..Default::default() };
     assert!(atomic_write_with(&fs, NO_RETRY, &p, b"newer").is_err());
+}
+
+/// #9440: network shares (SMB) refuse a directory flush with `ERROR_INVALID_FUNCTION` (1) or
+/// `ERROR_NOT_SUPPORTED` (50) on Windows; those count as flushed. Real failures still don't.
+#[test]
+fn windows_unsupported_directory_flush_codes_are_classified() {
+    let code = |c| dir_synced(Err(io::Error::from_raw_os_error(c)));
+    assert!(dir_synced(Err(io::Error::from(io::ErrorKind::Unsupported))).is_ok());
+    // Off Windows these are errno values (1 is EPERM): a real failure, never swallowed.
+    assert_eq!(code(1).is_ok(), cfg!(windows), "code 1 counts as flushed only on Windows");
+    assert_eq!(code(50).is_ok(), cfg!(windows), "code 50 counts as flushed only on Windows");
+    if cfg!(windows) {
+        assert!(code(5).is_err(), "ERROR_ACCESS_DENIED stays a failure");
+        assert!(code(1117).is_err(), "ERROR_IO_DEVICE stays a failure");
+    }
+    assert!(dir_synced(Err(io::Error::from(io::ErrorKind::Other))).is_err());
+}
+
+/// #9440: the Windows mirror of `a_directory_flush_the_file_system_cannot_do_still_saves`. A share
+/// refusing the directory flush with `ERROR_INVALID_FUNCTION` (1) or `ERROR_NOT_SUPPORTED` (50)
+/// still saves through `atomic_write_with`; `ERROR_ACCESS_DENIED` (5) still fails the save.
+#[cfg(windows)]
+#[test]
+fn a_share_that_cannot_flush_a_directory_still_saves() {
+    let d = TempDir::new("syncdir-smb");
+    let p = d.0.join("doc.pcraft");
+    for code in [1, 50] {
+        let fs = Faulty { fail_sync_dir: Some(Ok(code)), ..Default::default() };
+        atomic_write_with(&fs, NO_RETRY, &p, b"new").unwrap();
+        assert_eq!(fs.synced.get(), 1, "code {code}: the flush was attempted");
+        assert_eq!(std::fs::read(&p).unwrap(), b"new");
+    }
+    let fs = Faulty { fail_sync_dir: Some(Ok(5)), ..Default::default() };
+    assert!(atomic_write_with(&fs, NO_RETRY, &p, b"newer").is_err());
+    assert_no_temp(&d.0);
 }
 
 /// #9388: on macOS a save keeps the replaced file's creation time ("Created" in Finder), as
