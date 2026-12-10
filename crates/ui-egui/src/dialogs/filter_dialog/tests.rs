@@ -1,3 +1,5 @@
+use std::collections::HashMap;
+
 use craft::ui::dialog::DialogId;
 use craft::ui::patterns::form_dialogs::{DialogFields, HostedParamDialog, Param, ParamKind};
 use egui_kittest::Harness;
@@ -1531,19 +1533,38 @@ fn mean_abs(a: &[[f32; 4]], b: &[[f32; 4]]) -> f32 {
     a.iter().zip(b).map(|(p, q)| (0..3).map(|c| (p[c] - q[c]).abs()).sum::<f32>() / 3.0).sum::<f32>() / a.len().max(1) as f32
 }
 
-/// `None` when the command can't run on `doc` at all (e.g. Displace without a map).
-fn preview_error(doc: &Document, command: &str, p: &Value, k: u32) -> Option<PreviewError> {
+struct PreviewSamples {
+    full: Vec<[f32; 4]>,
+    proxy: Vec<[f32; 4]>,
+}
+
+/// An unchanged input image and its reusable reference samples at each proxy factor.
+struct PreviewSource {
+    document: Document,
+    samples: HashMap<u32, PreviewSamples>,
+}
+
+impl PreviewSource {
+    fn new(document: Document) -> Self {
+        Self { document, samples: HashMap::new() }
+    }
+}
+
+/// `None` when the command can't run on the source document (e.g. Displace without a map).
+fn preview_error(source: &mut PreviewSource, command: &str, p: &Value, k: u32) -> Option<PreviewError> {
+    let doc = &source.document;
     let bg = doc.layers[0].id;
     let applied = preview_document(doc, Some(bg), command, p, 1)?;
     let shown = preview_document(doc, Some(bg), command, p, k).unwrap_or_else(|| panic!("{command} {p}: the k = {k} preview failed"));
     let (applied, shown) = (photocraft_compose::flatten(&applied), photocraft_compose::flatten(&shown));
     let (a, s) = (sample_every_kth(&applied, k), sample_every_kth(&shown, 1));
-    let (src, src_k) = (every_kth(doc, k), every_kth(&crate::proxy::proxy_document(doc, k), 1));
-    let applied_change = mean_abs(&a, &src);
+    let samples =
+        source.samples.entry(k).or_insert_with(|| PreviewSamples { full: every_kth(doc, k), proxy: every_kth(&crate::proxy::proxy_document(doc, k), 1) });
+    let applied_change = mean_abs(&a, &samples.full);
     Some(PreviewError {
         diff: mean_abs(&a, &s),
         scale: detail(&shown) / k as f32 / detail(&applied).max(1e-5),
-        change: if applied_change > 0.01 { mean_abs(&s, &src_k) / applied_change } else { f32::NAN },
+        change: if applied_change > 0.01 { mean_abs(&s, &samples.proxy) / applied_change } else { f32::NAN },
     })
 }
 
@@ -1596,13 +1617,13 @@ fn grayscale(d: &Document) -> Document {
 }
 
 /// Smooth, sharp and noisy test images, each in RGB and grayscale (for the modes that need it).
-fn test_images(n: u32) -> [(&'static str, Document, Document); 3] {
-    let with_gray = |d: Document| (grayscale(&d), d);
+fn test_images(n: u32) -> [(&'static str, PreviewSource, PreviewSource); 3] {
+    let with_gray = |doc: Document| (PreviewSource::new(grayscale(&doc)), PreviewSource::new(doc));
     let ((ws, w), (ss, s), (ns, no)) = (with_gray(waves(n)), with_gray(sharp(n)), with_gray(noisy(n)));
     [("smooth", w, ws), ("sharp", s, ss), ("noisy", no, ns)]
 }
 
-fn image_for<'a>(command: &str, rgb: &'a Document, gray: &'a Document) -> &'a Document {
+fn image_for<'a>(command: &str, rgb: &'a mut PreviewSource, gray: &'a mut PreviewSource) -> &'a mut PreviewSource {
     if command == "image.mode.bitmap" || command == "image.mode.duotone" { gray } else { rgb }
 }
 
@@ -1639,13 +1660,13 @@ fn every_preview_shows_what_ok_applies() {
     let bad: Vec<String> = std::thread::scope(|scope| {
         let runs: Vec<_> = test_images(256)
             .into_iter()
-            .map(|(image, rgb, gray)| {
+            .map(|(image, mut rgb, mut gray)| {
                 let cases = &cases;
                 scope.spawn(move || {
                     let mut bad = Vec::new();
                     for (id, label, p) in cases {
                         let k = preview_factor(id, p, 4);
-                        if let Some(why) = preview_error(image_for(id, &rgb, &gray), id, p, k).and_then(|e| mismatch(image, &e)) {
+                        if let Some(why) = preview_error(image_for(id, &mut rgb, &mut gray), id, p, k).and_then(|e| mismatch(image, &e)) {
                             bad.push(format!("{id} ({label}) at k = {k} on the {image} image: {why}"));
                         }
                     }
@@ -1664,13 +1685,13 @@ fn every_preview_shows_what_ok_applies() {
 #[test]
 #[ignore]
 fn sweep_all_previews() {
-    let images = test_images(256);
+    let mut images = test_images(256);
     println!("command | params | image | k | diff k=4 | scale k=4 | change k=4 | diff k | scale k | change k");
     for (id, label, p) in previewed_cases() {
         let k = preview_factor(id, &p, 4);
-        for (image, rgb, gray) in &images {
-            let doc = image_for(id, rgb, gray);
-            match (preview_error(doc, id, &p, 4), preview_error(doc, id, &p, k)) {
+        for (image, rgb, gray) in &mut images {
+            let source = image_for(id, rgb, gray);
+            match (preview_error(source, id, &p, 4), preview_error(source, id, &p, k)) {
                 (Some(a), Some(b)) => println!(
                     "{id} | {label} | {image} | {k} | {:.4} | {:.2} | {:.2} | {:.4} | {:.2} | {:.2}",
                     a.diff, a.scale, a.change, b.diff, b.scale, b.change
