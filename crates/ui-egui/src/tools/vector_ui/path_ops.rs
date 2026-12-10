@@ -487,9 +487,25 @@ fn point_in_subpath(sp: &photocraft_doc::vector::Subpath, pt: [f64; 2]) -> bool 
 /// hits the shape path or anchor within `tol`, or any non-transparent pixel of the shape's raster surface,
 /// or point inside the shape's filled geometry.
 pub fn pick_shape_at(doc: &Document, at: [f64; 2], tol: f64) -> Option<photocraft_doc::LayerId> {
+    pick_shape_among(doc, at, tol, |_| true)
+}
+
+/// The shape Path Selection picks at `at`: with Select: All Layers any shape ([`pick_shape_at`]), with Active Layers
+/// only a shape of a selected layer (#13272).
+pub(crate) fn path_selection_pick(app: &PhotocraftApp, at: [f64; 2], tol: f64) -> Option<photocraft_doc::LayerId> {
+    let st = app.session.active()?;
+    if app.ui.tool_options.path_select_all_layers {
+        return pick_shape_at(&st.doc, at, tol);
+    }
+    let selected = st.selected_layers();
+    pick_shape_among(&st.doc, at, tol, |id| selected.contains(&id))
+}
+
+/// [`pick_shape_at`] among the layers `keep` accepts.
+fn pick_shape_among(doc: &Document, at: [f64; 2], tol: f64, keep: impl Fn(photocraft_doc::LayerId) -> bool) -> Option<photocraft_doc::LayerId> {
     let (x, y) = (at[0].floor() as i32, at[1].floor() as i32);
     for (path, _, l) in doc.walk().iter().rev() {
-        if !l.visible || !(1..=path.len()).all(|n| doc.layer_at(&path[..n]).is_some_and(|a| a.visible)) {
+        if !l.visible || !(1..=path.len()).all(|n| doc.layer_at(&path[..n]).is_some_and(|a| a.visible)) || !keep(l.id) {
             continue;
         }
         let board = path.first().and_then(|i| doc.layers.get(*i)).and_then(|t| t.artboard());
@@ -745,9 +761,10 @@ pub(crate) enum PathSelectionEvent {
     /// A press at the document point, with Shift held.
     Press { at: [f64; 2], shift: bool },
     /// The release: the drag from `start` to `end`, pulled `snap` further by View › Snap To, with the
-    /// press-time owner `drain` set (none when no owner was set). `duplicate` for a press with ⌥
-    /// alone ([`duplicates`]).
-    Release { start: [f64; 2], end: [f64; 2], snap: [f64; 2], owner: Option<super::VectorOwner>, duplicate: bool },
+    /// press-time owner `drain` set (none when no owner was set).
+    /// `shift` is Shift as held at the press: an empty click then keeps the selected layers.
+    /// `duplicate` for a press with ⌥ alone ([`duplicates`]).
+    Release { start: [f64; 2], end: [f64; 2], snap: [f64; 2], shift: bool, owner: Option<super::VectorOwner>, duplicate: bool },
 }
 
 /// A Path Selection drag in progress.
@@ -882,7 +899,7 @@ impl craft::ui::canvas::CanvasTool for PathSelectionPass<'_> {
         let Some(d) = self.tool.drag.take() else { return };
         let end = doc_point(pointer, cx).unwrap_or(d.last);
         let snap = self.snap_at(&d, end, cx);
-        self.tool.events.push(PathSelectionEvent::Release { start: d.start, end, snap, owner: d.owner, duplicate: duplicates(d.mods) });
+        self.tool.events.push(PathSelectionEvent::Release { start: d.start, end, snap, shift: d.mods.shift, owner: d.owner, duplicate: duplicates(d.mods) });
     }
 
     fn cancel(&mut self, _reason: craft::behavior::CancelReason, _cx: &mut craft::ui::canvas::ToolContext<'_>) {
@@ -980,8 +997,17 @@ fn preview_kind(app: &PhotocraftApp, doc: &Document, target: PathRef, path: &Pat
     }
 }
 
+/// Selects the layer a Path Selection click picked. With Select: Active Layers a pick of one of several selected layers
+/// makes it the active layer and keeps the others selected, so their shapes stay pickable (#13272); otherwise it
+/// becomes the only selected layer.
+fn select_picked_layer(app: &mut PhotocraftApp, id: photocraft_doc::LayerId) {
+    let keep = !app.ui.tool_options.path_select_all_layers
+        && app.session.active().is_some_and(|st| st.selected_layers().len() > 1 && st.selected_layers().contains(&id));
+    let _ = app.run("layer.select", if keep { json!({"layer": id.0, "mode": "add"}) } else { json!({"layer": id.0}) });
+}
+
 pub fn path_selection_finish(app: &mut PhotocraftApp, start: [f64; 2], end: [f64; 2]) {
-    path_selection_finish_snapped(app, start, end, [0.0; 2], false);
+    path_selection_finish_snapped(app, start, end, [0.0; 2], false, false);
 }
 
 /// Whether a Path Selection drag pressed with `mods` duplicates what it drags (#13280): ⌥ alone.
@@ -990,23 +1016,31 @@ pub(super) fn duplicates(mods: craft::keymap::Mods) -> bool {
     mods.alt && !mods.shift && !mods.cmd && !mods.ctrl
 }
 
-/// [`path_selection_finish`] for a drag View › Snap To pulled `snap` further than the pointer went (#19817). With
-/// `duplicate` (an ⌥-drag), copies of the selected components move instead, or of the component under `start` when
-/// none is selected (#13280).
-pub(super) fn path_selection_finish_snapped(app: &mut PhotocraftApp, start: [f64; 2], end: [f64; 2], snap: [f64; 2], duplicate: bool) {
+/// [`path_selection_finish`] for a drag View › Snap To pulled `snap` further than the pointer went (#19817), and for a
+/// press with Shift held (`shift`), whose empty click keeps the selected layers. With `duplicate` (an ⌥-drag), copies
+/// of the selected components move instead, or of the component under `start` when none is selected (#13280).
+pub(super) fn path_selection_finish_snapped(app: &mut PhotocraftApp, start: [f64; 2], end: [f64; 2], snap: [f64; 2], shift: bool, duplicate: bool) {
     let tol = 6.0 / f64::from(app.point_zoom().max(0.01));
     let Some([dx, dy]) = snapped_offset(start, end, snap) else {
-        let Some(st) = app.session.active() else { return };
-        if let Some(id) = pick_shape_at(&st.doc, start, tol) {
-            let _ = app.run("layer.select", json!({"layer": id.0}));
+        match path_selection_pick(app, start, tol) {
+            Some(id) => select_picked_layer(app, id),
+            // With Select: All Layers a click on empty canvas, off every shape and path component, also deselects
+            // every layer; with Active Layers, or with Shift held, it keeps them (#13272).
+            None if app.ui.tool_options.path_select_all_layers
+                && !shift
+                && !crate::path_components::over_component(app, start)
+                && app.session.active().is_some_and(|st| !st.selected_layers().is_empty()) =>
+            {
+                let _ = app.run("select.deselectLayers", json!({}));
+            }
+            None => {}
         }
         return;
     };
-    if target_path(app).is_none() {
-        let Some(st) = app.session.active() else { return };
-        if let Some(id) = pick_shape_at(&st.doc, start, tol) {
-            let _ = app.run("layer.select", json!({"layer": id.0}));
-        }
+    if target_path(app).is_none()
+        && let Some(id) = path_selection_pick(app, start, tol)
+    {
+        select_picked_layer(app, id);
     }
     // A snap that pulls the path back to where it started moves nothing, so it leaves no History step.
     if snap != [0.0; 2] && dx == 0.0 && dy == 0.0 {
