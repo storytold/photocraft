@@ -2,12 +2,13 @@
 //! remembered in the preferences (other documents, restarts); Reset Tool and Reset All Tools
 //! leave them alone; fresh preferences start at #97FBFD, 2, 8; an explicit `color` still wins.
 
+use photocraft_engine::prefs::SavedPrefsExt;
 use serde_json::{Value, json};
 
 use crate::PhotocraftApp;
 use crate::state::Tool;
 
-fn app() -> PhotocraftApp {
+fn app() -> Box<PhotocraftApp> {
     let mut app = PhotocraftApp::new(photocraft_engine::Session::new(), crate::Services::default());
     app.run("file.new", json!({"width": 200, "height": 100})).unwrap();
     app.ui.tool = Tool::Count;
