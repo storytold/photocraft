@@ -1,5 +1,5 @@
 use super::*;
-use photocraft_doc::{Adjustment, Color, Fill, LayerMask};
+use photocraft_doc::{Adjustment, BlendRange, Color, Fill, LayerMask};
 
 const CANVAS: Size = Size { width: 70, height: 50 };
 
@@ -42,7 +42,7 @@ fn doc(depth: SampleType) -> Document {
     through_child.blend = BlendMode::LinearLight;
     through_child.locks.all = true;
     let through = Layer::group("Pass <&> \"through\"", vec![through_child]);
-    d.layers = vec![base, off, hidden, group, through];
+    d.layers = vec![base, off, hidden, group, through].into();
     d
 }
 
@@ -93,7 +93,7 @@ fn float_documents_save_as_16_bit() {
     let mut d = doc(SampleType::U16);
     d.depth = SampleType::F32;
     let fmt = PixelFormat::RGBA32F;
-    d.layers = vec![block("Float", fmt, 0, 0, 10, 10, 9)];
+    d.layers = vec![block("Float", fmt, 0, 0, 10, 10, 9)].into();
     let (back, warnings, _) = round_trip(&d);
     assert!(warnings.iter().any(|w| w.contains("16-bit")), "{warnings:?}");
     assert_eq!(back.depth, SampleType::U16);
@@ -170,15 +170,15 @@ fn archive_layout_follows_the_specification() {
     assert_eq!(out.bytes.get(30..38), Some(&b"mimetype"[..]));
     assert_eq!(out.bytes.get(38..54), Some(MIMETYPE));
     assert!(is_ora(&out.bytes));
-    let zip = ZipReader::new(&out.bytes).unwrap();
+    let mut archive = craft_ora::Archive::open(&out.bytes).unwrap();
     for entry in ["stack.xml", "mergedimage.png", "Thumbnails/thumbnail.png"] {
-        assert!(zip.find(entry).is_some(), "{entry}");
+        assert!(archive.entry(entry, 1 << 20).unwrap().is_some(), "{entry}");
     }
-    let thumb = codecs::decode(&zip.read_by_name("Thumbnails/thumbnail.png", 1 << 20).unwrap()).unwrap();
+    let thumb = codecs::decode(&archive.entry("Thumbnails/thumbnail.png", 1 << 20).unwrap().unwrap()).unwrap();
     assert!(thumb.dimensions().0 <= 256 && thumb.dimensions().1 <= 256);
-    let merged = codecs::decode(&zip.read_by_name("mergedimage.png", 1 << 20).unwrap()).unwrap();
+    let merged = codecs::decode(&archive.entry("mergedimage.png", 1 << 20).unwrap().unwrap()).unwrap();
     assert_eq!(merged.dimensions(), (70, 50));
-    let xml = String::from_utf8(zip.read_by_name("stack.xml", 1 << 20).unwrap()).unwrap();
+    let xml = String::from_utf8(archive.entry("stack.xml", 1 << 20).unwrap().unwrap()).unwrap();
     assert!(xml.contains("name=\"Pass &lt;&amp;&gt; &quot;through&quot;\""), "{xml}");
     assert!(xml.contains("isolation=\"auto\""), "{xml}");
     assert!(xml.contains("composite-op=\"krita:linear light\""), "{xml}");
@@ -193,6 +193,16 @@ fn archive(stack: &str, images: &[(&str, Vec<u8>)]) -> Vec<u8> {
         z.add(name, data).unwrap();
     }
     z.finish().unwrap()
+}
+
+/// A stack.xml nested 20 000 deep overflowed the XML parser's recursion (an abort nothing can
+/// catch); it is an error now. The small stack makes a regression abort instead of passing.
+#[test]
+fn deeply_nested_stack_xml_is_an_error_not_a_stack_overflow() {
+    let stack = format!("<image w=\"4\" h=\"4\">{}{}</image>", "<stack>".repeat(20_000), "</stack>".repeat(20_000));
+    let bytes = archive(&stack, &[]);
+    let e = std::thread::Builder::new().stack_size(512 * 1024).spawn(move || crate::import("deep.ora", &bytes).err()).unwrap().join().unwrap();
+    assert!(matches!(&e, Some(IoError::Ora(m)) if m.contains("nested")), "{e:?}");
 }
 
 fn solid_png(w: u32, h: u32, rgba: [u8; 4]) -> Vec<u8> {
@@ -360,7 +370,8 @@ fn soft_light_exports_as_svg_soft_light() {
     soft.blend = BlendMode::SoftLight;
     d.layers.push(soft);
     let out = export(&d).unwrap();
-    let xml = String::from_utf8(ZipReader::new(&out.bytes).unwrap().read_by_name("stack.xml", 1 << 20).unwrap()).unwrap();
+    let mut archive = craft_ora::Archive::open(&out.bytes).unwrap();
+    let xml = String::from_utf8(archive.entry("stack.xml", 1 << 20).unwrap().unwrap()).unwrap();
     assert!(xml.contains("name=\"Soft\"") && xml.contains("composite-op=\"svg:soft-light\""), "{xml}");
     assert!(!xml.contains("soft_light"), "{xml}");
     let (back, exported, imported) = round_trip(&d);
@@ -458,13 +469,13 @@ fn truncated_and_corrupted_files_never_panic() {
 
 #[test]
 fn zip_mimetype_reads_only_a_leading_stored_entry() {
-    assert_eq!(zip_mimetype(&archive("<image/>", &[])), Some(MIMETYPE));
-    assert_eq!(zip_mimetype(b"PK\x03\x04"), None);
-    assert_eq!(zip_mimetype(&[]), None);
+    assert_eq!(craft_ora::zip_mimetype(&archive("<image/>", &[])), Some(MIMETYPE));
+    assert_eq!(craft_ora::zip_mimetype(b"PK\x03\x04"), None);
+    assert_eq!(craft_ora::zip_mimetype(&[]), None);
     let mut z = ZipWriter::new();
     z.add("stack.xml", b"x").unwrap();
     z.add("mimetype", MIMETYPE).unwrap();
-    assert_eq!(zip_mimetype(&z.finish().unwrap()), None);
+    assert_eq!(craft_ora::zip_mimetype(&z.finish().unwrap()), None);
 }
 
 #[test]
@@ -529,12 +540,14 @@ fn lossy_documents() -> Vec<(&'static str, Document)> {
             with(&move |d| d.layers.push(l.clone()))
         }),
         ("clipped", with(&|d| d.layers[1].clipped = true)),
+        ("channel blending", with(&|d| d.layers[0].excluded_channels = 1)),
+        ("Blend If", with(&|d| d.layers[0].blend_if.set(0, [BlendRange { black: [128, 128], ..BlendRange::FULL }, BlendRange::FULL]))),
         ("fill opacity", with(&|d| d.layers[0].fill_opacity = 0.5)),
         ("pixel lock", with(&|d| d.layers[0].locks.pixels = true)),
         // Not the bottom layer: with its transparency lock, `Base` would become the Background.
         ("position lock", with(&|d| d.layers[1].locks.position = true)),
         ("float", doc(SampleType::F32)),
-        ("profile", with(&|d| d.icc_profile = Some(photocraft_cms::Builtin::DisplayP3.profile().to_bytes()))),
+        ("profile", with(&|d| d.icc_profile = Some(craft_cms::Builtin::DisplayP3.profile().to_bytes()))),
         ("metadata", with(&|d| d.metadata.xmp = Some("<x/>".into()))),
     ]
 }
@@ -556,7 +569,9 @@ fn plain_documents_lose_nothing() {
     for depth in [SampleType::U8, SampleType::U16] {
         let mut d = doc(depth);
         assert_eq!(losses(&d), Vec::<String>::new(), "{depth:?}");
-        d.icc_profile = Some(photocraft_cms::Builtin::Srgb.profile().to_bytes());
+        d.layers[0].blend_if.ranges = vec![[BlendRange::FULL; 2]; 4];
+        assert_eq!(losses(&d), Vec::<String>::new(), "{depth:?} full Blend If ranges");
+        d.icc_profile = Some(craft_cms::Builtin::Srgb.profile().to_bytes());
         assert_eq!(losses(&d), Vec::<String>::new(), "{depth:?} tagged sRGB");
         assert_eq!(export(&d).unwrap().warnings, Vec::<String>::new());
         // OpenRaster's edit-locked and alpha-preserve hold Lock All and Lock Transparent Pixels.
@@ -572,4 +587,99 @@ fn plain_documents_lose_nothing() {
     let mut cmyk = doc(SampleType::U8);
     cmyk.mode = ColorMode::Cmyk;
     assert_eq!(losses(&cmyk).len(), 1, "a document OpenRaster can't hold at all");
+}
+
+/// Matching and converted PNG layers still become independent, editable tile storage.
+#[test]
+fn imported_images_keep_their_samples_and_independent_layers() {
+    for (sample, layout, promote) in [
+        (CSample::U8, ChannelLayout::Rgba, false),
+        (CSample::U16, ChannelLayout::Rgba, false),
+        (CSample::U8, ChannelLayout::Rgb, false),
+        (CSample::U16, ChannelLayout::Gray, false),
+        (CSample::U8, ChannelLayout::Rgba, true),
+    ] {
+        let values = if sample == CSample::U8 { [40u16, 80, 120, 160] } else { [1000, 20000, 40000, 50000] };
+        let mut pixel = Vec::new();
+        for &value in values.iter().take(layout.channels()) {
+            if sample == CSample::U8 {
+                pixel.push(value as u8);
+            } else {
+                pixel.extend_from_slice(&value.to_ne_bytes());
+            }
+        }
+        let image = Image::from_raw(17, 9, layout, sample, pixel.repeat(17 * 9)).unwrap();
+        let png = codecs::encode(&image, Format::Png, &Default::default()).unwrap();
+        let extra = if promote { "<layer name='Depth' src='depth.png'/>" } else { "" };
+        let xml = format!(
+            "<image w='20' h='20'><stack><layer name='First' src='a.png' x='-3' y='2'/><layer name='Second' src='a.png' x='-3' y='2'/>{extra}</stack></image>"
+        );
+        let mut entries = vec![("a.png", png)];
+        if promote {
+            entries.push(("depth.png", gray16_png(1, 1)));
+        }
+        let mut result = crate::import("samples.ora", &archive(&xml, &entries)).unwrap();
+        assert!(result.warnings.is_empty(), "{:?}", result.warnings);
+        let depth = if sample == CSample::U16 || promote { SampleType::U16 } else { SampleType::U8 };
+        assert_eq!(result.document.depth, depth);
+        let scale = if sample == CSample::U8 && promote { 257u16 } else { 1 };
+        let color = if layout == ChannelLayout::Gray { [values[0]; 3] } else { [values[0], values[1], values[2]] };
+        let alpha = if layout == ChannelLayout::Rgba {
+            values[3] * scale
+        } else if depth == SampleType::U8 {
+            255
+        } else {
+            65535
+        };
+        let rgba = [color[0] * scale, color[1] * scale, color[2] * scale, alpha];
+        let expected: Vec<u8> = rgba.iter().flat_map(|v| if depth == SampleType::U8 { vec![*v as u8] } else { v.to_ne_bytes().to_vec() }).collect();
+        let rect = Rect::from_xywh(-3, 2, 17, 9);
+        let fmt = result.document.pixel_format();
+        for name in ["First", "Second"] {
+            let surface = result.document.layers.iter().find(|l| l.name == name).unwrap().surface().unwrap();
+            assert_eq!(surface.format(), fmt);
+            assert_eq!(surface.content_bounds(), rect);
+            assert_eq!(surface.to_interleaved(rect), expected.repeat(17 * 9));
+        }
+        let first = result.document.layers.iter_mut().find(|l| l.name == "First").unwrap().surface_mut().unwrap();
+        first.write_interleaved(Rect::from_xywh(-3, 2, 1, 1), &px(fmt, [1.0, 0.0, 0.0, 1.0]));
+        let second = result.document.layers.iter().find(|l| l.name == "Second").unwrap().surface().unwrap();
+        assert_eq!(second.to_interleaved(rect), expected.repeat(17 * 9), "editing one imported layer changed another");
+    }
+}
+
+/// Distinct rows and columns exercise source strides across positive and negative tile boundaries.
+#[test]
+fn imported_images_preserve_distinct_samples_across_tile_boundaries() {
+    let side = photocraft_geom::TILE_SIZE as u32 + 8;
+    for layout in [ChannelLayout::Rgba, ChannelLayout::Rgb] {
+        let mut source = Vec::new();
+        let mut expected = Vec::new();
+        for y in 0..side {
+            for x in 0..side {
+                let rgb = [(x % 251) as u8, (y % 251) as u8, ((x * 3 + y * 7) % 251) as u8];
+                source.extend_from_slice(&rgb);
+                if layout == ChannelLayout::Rgba {
+                    source.push(255);
+                }
+                expected.extend_from_slice(&[rgb[0], rgb[1], rgb[2], 255]);
+            }
+        }
+        let image = Image::from_raw(side, side, layout, CSample::U8, source).unwrap();
+        let png = codecs::encode(&image, Format::Png, &Default::default()).unwrap();
+        let xml = format!(
+            "<image w='{side}' h='{side}'><stack><layer name='First' src='a.png' x='-3' y='-2'/><layer name='Second' src='a.png' x='-3' y='-2'/></stack></image>"
+        );
+        let mut result = crate::import("tiles.ora", &archive(&xml, &[("a.png", png)])).unwrap();
+        let rect = Rect::from_xywh(-3, -2, side, side);
+        for name in ["First", "Second"] {
+            let surface = result.document.layers.iter().find(|layer| layer.name == name).unwrap().surface().unwrap();
+            assert_eq!(surface.to_interleaved(rect), expected, "{layout:?} {name}");
+        }
+        let fmt = result.document.pixel_format();
+        let first = result.document.layers.iter_mut().find(|layer| layer.name == "First").unwrap().surface_mut().unwrap();
+        first.write_interleaved(Rect::from_xywh(photocraft_geom::TILE_SIZE, photocraft_geom::TILE_SIZE, 1, 1), &px(fmt, [1.0, 0.0, 0.0, 1.0]));
+        let second = result.document.layers.iter().find(|layer| layer.name == "Second").unwrap().surface().unwrap();
+        assert_eq!(second.to_interleaved(rect), expected, "{layout:?}: independent tiles");
+    }
 }

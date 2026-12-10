@@ -61,7 +61,8 @@ pub type Steps = Vec<(String, Value)>;
 /// The steps `batch` plays on each file, and the actions they can call. An Actions set (the
 /// Actions panel's `actions.json`: `{"actions": [{"name", "steps"}…]}`, or the bare list) plays
 /// the action `name` picks (optional when the set holds one) with the whole set loaded, as
-/// Photoshop's Batch does; anything else is one action's steps ([`parse_actions`]) (#2786).
+/// Photoshop's Batch does (#2786). A droplet plays its steps with the dependencies it captured.
+/// Other inputs supply only one action's steps ([`parse_actions`]).
 pub fn load_actions(text: &str, name: Option<&str>) -> Result<(Steps, Vec<Action>), ActionsError> {
     let v: Value = serde_json::from_str(text).map_err(ActionsError::Json)?;
     let list = v.get("actions").unwrap_or(&v);
@@ -70,7 +71,10 @@ pub fn load_actions(text: &str, name: Option<&str>) -> Result<(Steps, Vec<Action
         if name.is_some() {
             return Err(ActionsError::NotASet);
         }
-        return Ok((steps_of(&v)?, Vec::new()));
+        let steps = steps_of(&v)?;
+        let called = v.get("photocraftDroplet").and_then(|_| v.get("calledActions"));
+        let set = photocraft_engine::automate_cmds::parse_called_actions(called, "batch --actions")?.unwrap_or_default();
+        return Ok((steps, set));
     }
     let set: Vec<Action> = serde_json::from_value(list.clone()).map_err(ActionsError::Set)?;
     let action = match (name, set.as_slice()) {
@@ -83,14 +87,15 @@ pub fn load_actions(text: &str, name: Option<&str>) -> Result<(Steps, Vec<Action
 }
 
 /// [`load_actions`] for a file on disk: a Photoshop Actions file (`.atn`, by extension or by
-/// its version word) is converted first; the played action's steps with no PhotoCraft
+/// its version word, 12 or 16) is converted first; the played action's steps with no PhotoCraft
 /// equivalent come back as warnings (they fail at playback, as in Photoshop when a step can't run).
 pub fn load_actions_file(path: &Path, name: Option<&str>) -> Result<(Steps, Vec<Action>, Vec<String>), ActionsError> {
     let bytes = std::fs::read(path).map_err(|source| ActionsError::Read { path: path.to_path_buf(), source })?;
-    let is_atn = path.extension().is_some_and(|e| e.eq_ignore_ascii_case("atn")) || bytes.starts_with(&[0, 0, 0, 16]);
+    let is_atn = path.extension().is_some_and(|e| e.eq_ignore_ascii_case("atn")) || matches!(bytes.get(..4), Some([0, 0, 0, 12 | 16]));
     if !is_atn {
         let text = String::from_utf8(bytes).map_err(|source| ActionsError::Utf8 { path: path.to_path_buf(), source })?;
-        let (steps, set) = load_actions(&text, name)?;
+        let text = text.strip_prefix('\u{feff}').unwrap_or(&text);
+        let (steps, set) = load_actions(text, name)?;
         return Ok((steps, set, Vec::new()));
     }
     let imp = photocraft_engine::atn_cmds::import(&bytes).map_err(|message| ActionsError::Atn { path: path.to_path_buf(), message })?;
@@ -113,4 +118,38 @@ pub fn load_actions_file(path: &Path, name: Option<&str>) -> Result<(Steps, Vec<
         .collect();
     let play = vec![("actions.play".to_string(), json!({"action": action.name}))];
     Ok((play, imp.actions, warnings))
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn batch_validates_called_actions_only_for_a_droplet() {
+        let mut action = json!({"steps": ["actions.play"], "calledActions": {"name": "Not an array"}});
+        assert!(load_actions(&action.to_string(), None).unwrap().1.is_empty());
+        action["photocraftDroplet"] = json!(1);
+        let error = load_actions(&action.to_string(), None).unwrap_err();
+        assert!(error.to_string().contains("calledActions"), "{error}");
+        action["calledActions"] = json!(null);
+        assert!(load_actions(&action.to_string(), None).unwrap().1.is_empty());
+        action["calledActions"] = json!(vec![json!({"name": "Child", "steps": []}); 4097]);
+        let error = load_actions(&action.to_string(), None).unwrap_err();
+        assert!(error.to_string().contains("more than 4096"), "{error}");
+    }
+
+    #[test]
+    fn load_actions_file_accepts_utf8_bom() {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("actions.json");
+
+        std::fs::write(&path, b"\xEF\xBB\xBF[\"image.adjustments.invert\"]").unwrap();
+        let (steps, set, warnings) = load_actions_file(&path, None).unwrap();
+        assert_eq!(steps, vec![("image.adjustments.invert".to_owned(), json!({}))]);
+        assert!(set.is_empty());
+        assert!(warnings.is_empty());
+
+        std::fs::write(&path, b"\xEF\xBB\xBF[").unwrap();
+        assert!(matches!(load_actions_file(&path, None), Err(ActionsError::Json(_))));
+    }
 }
