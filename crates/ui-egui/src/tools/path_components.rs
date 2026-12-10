@@ -43,19 +43,20 @@ pub(crate) fn untarget_saved_path_off(app: &mut PhotocraftApp, at: [f64; 2], tol
     }
 }
 
-/// The selected components: their path and the first subpath of each, in order. `None` with
-/// nothing selected, a selection on a path that is not an active one any more, or a tool other
-/// than Path Selection (the only one that shows it, so the only one that acts on it).
+/// The selected components: their path and the first subpath of each, in order. With Direct
+/// Selection, the components that have a selected anchor (#13219), on whichever path its marquee
+/// reached. `None` with nothing selected, a selection on a path that is gone or locked, or another
+/// tool (they show no selection, so they act on none).
 pub(crate) fn selected(app: &PhotocraftApp) -> Option<(PathRef, Path, Vec<usize>)> {
-    if app.ui.tool != Tool::PathSelection {
+    if !matches!(app.ui.tool, Tool::PathSelection | Tool::DirectSelection) {
         return None;
     }
     let sel = &app.ui.direct_selection;
     if !crate::direct_select::still_valid(app, sel) {
         return None;
     }
-    let r = sel.target.filter(|r| *r != PathRef::Pen)?;
-    let (_, path) = active_paths(app).into_iter().find(|(p, _)| *p == r)?;
+    let r = sel.target.filter(|r| *r != PathRef::Pen && crate::direct_select::writable(app, r))?;
+    let (_, path) = crate::direct_select::candidates(app).into_iter().find(|(p, _)| *p == r)?;
     let components = path.components();
     let mut heads: Vec<usize> = sel.anchors.iter().filter_map(|[s, _]| components.iter().find(|c| c.contains(s)).map(|c| c.start)).collect();
     heads.sort_unstable();
@@ -176,11 +177,25 @@ fn subpath_id(sp: &photocraft_doc::vector::Subpath) -> u64 {
     h
 }
 
+/// How far off a component's outline a press still lands on it, in document pixels: 6 screen points.
+pub(crate) fn press_tolerance(app: &PhotocraftApp) -> f64 {
+    6.0 / f64::from(app.point_zoom().max(0.01))
+}
+
+/// Whether a Path Selection press at `at` would land on a component: of a shape layer there (the
+/// press selects that layer first) or of the path it selects in. Where its cursor shows ⌥'s solid
+/// arrow (#13295).
+pub(crate) fn over_component(app: &PhotocraftApp, at: [f64; 2]) -> bool {
+    let tol = press_tolerance(app);
+    app.session.active().is_some_and(|st| crate::vector_ui::pick_shape_at(&st.doc, at, tol).is_some())
+        || target(app).is_some_and(|(_, path)| component_at(&path, at, tol).is_some())
+}
+
 /// Path Selection's press at `at`: selects the component there (⇧ adds or removes it). Pressing a
 /// selected component keeps the selection, so the drag moves all of it; pressing off every
 /// component deselects, unless ⇧ is held.
 pub(crate) fn press(app: &mut PhotocraftApp, at: [f64; 2], shift: bool) {
-    let tol = 6.0 / f64::from(app.point_zoom().max(0.01));
+    let tol = press_tolerance(app);
     let Some((r, path)) = target(app) else {
         app.ui.direct_selection = DirectSelection::default();
         return;
@@ -242,6 +257,44 @@ fn moving_selected(app: &PhotocraftApp) -> Option<(PathRef, Path)> {
     (target(app).map(|(t, _)| t) == Some(r) && heads.len() < path.components().len()).then_some((r, path))
 }
 
+/// The selected components' subpath indices, in order.
+fn selected_subpaths(path: &Path, heads: &[usize]) -> Vec<usize> {
+    path.components().into_iter().filter(|c| heads.contains(&c.start)).flatten().collect()
+}
+
+/// The selected components' box `[x0, y0, x1, y1]` (their anchors and handles, document pixels) and their path: what
+/// Properties shows and edits for them (#13296). `None` with no component selected, or for a Type Path's, which
+/// `path.transform` does not reach.
+pub(crate) fn selected_bounds(app: &PhotocraftApp) -> Option<(PathRef, [f64; 4])> {
+    let (r, path, heads) = selected(app).filter(|(r, ..)| !matches!(r, PathRef::TypePath(_)))?;
+    let mut picked = path.clone();
+    picked.subpaths = selected_subpaths(&path, &heads).into_iter().map(|s| path.subpaths[s].clone()).collect();
+    let (x0, y0, x1, y1) = picked.control_bounds()?;
+    Some((r, [x0, y0, x1, y1]))
+}
+
+/// Maps the selected components through `matrix` (`[a, b, c, d, e, f]`), each anchor with its handles, in one History
+/// step (`path.transform` with `anchors`), keeping them selected (#13296). `None` with no component selected, or for a
+/// Type Path's: `path.transform` would reach the layer's vector mask instead.
+pub(crate) fn transform_selected(app: &mut PhotocraftApp, matrix: [f64; 6]) -> Option<Result<(), String>> {
+    let (r, path, heads) = selected(app).filter(|(r, ..)| !matches!(r, PathRef::TypePath(_)))?;
+    let anchors: Vec<[usize; 2]> = selected_subpaths(&path, &heads).into_iter().flat_map(|s| (0..path.subpaths[s].knots.len()).map(move |k| [s, k])).collect();
+    let mut params = r.params(app);
+    params["anchors"] = json!(anchors);
+    params["matrix"] = json!(matrix);
+    if let PathRef::Layer(id) = r
+        && crate::vector_ui::targeted_vector_mask(app).is_some_and(|(mask, _)| mask == id)
+    {
+        params["vectorMask"] = json!(true);
+    }
+    let result = run_selected_command(app, "path.transform", params);
+    if result.is_ok() {
+        // The geometry changed: re-sign the selection, as `move_selected` does, so it stays.
+        app.ui.direct_selection.signature = crate::direct_select::path_of(app, &r).map(|p| selection_signature(&p));
+    }
+    Some(result)
+}
+
 /// The path [`move_selected`] leaves after a drag by `d`, for the drag's live preview: the
 /// selected components moved with their handles, as `path.moveAnchors` moves them.
 pub(crate) fn moved_selected(app: &PhotocraftApp, d: [f64; 2]) -> Option<(PathRef, Path)> {
@@ -293,3 +346,7 @@ mod tests;
 #[cfg(test)]
 #[path = "path_selection_enter_escape_tests.rs"]
 mod path_selection_enter_escape_tests;
+
+#[cfg(test)]
+#[path = "path_selection_delete_key_tests.rs"]
+mod path_selection_delete_key_tests;
