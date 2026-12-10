@@ -1,5 +1,6 @@
 use craft_psd::atn::{self, AtnAction, AtnEvent, AtnFile, AtnItem};
 use craft_psd::descriptor::{Class, Descriptor, Id, ReferenceItem, UnicodeString, Value as D};
+use photocraft_engine::actions_cmds::ActionsExt;
 use photocraft_engine::{
     Session,
     actions_cmds::{Action, ActionList, ActionStep, ActionsFile},
@@ -17,7 +18,7 @@ fn ordinal(name: &str) -> ReferenceItem {
 
 fn load(s: &mut Session, reference: ReferenceItem) {
     let descriptor = Descriptor::new("null").with("null", D::Reference(vec![reference]));
-    s.actions.list = ActionList::from_file(ActionsFile::new(vec![imported(AtnEvent::Code(*b"slct"), descriptor)], Vec::new()));
+    s.actions_mut().list = ActionList::from_file(ActionsFile::new(vec![imported(AtnEvent::Code(*b"slct"), descriptor)], Vec::new()));
 }
 
 fn bytes(event: AtnEvent, descriptor: Descriptor) -> Vec<u8> {
@@ -53,7 +54,7 @@ fn roundtrip(action: &Action, reference: &ReferenceItem, target: Option<&Referen
 }
 
 fn replay(s: &mut Session, action: &Action) {
-    s.actions.list = ActionList::from_file(ActionsFile::new(vec![action.clone()], Vec::new()));
+    s.actions_mut().list = ActionList::from_file(ActionsFile::new(vec![action.clone()], Vec::new()));
     let result = s.execute("actions.play", json!({"action":"Select"})).unwrap();
     assert_eq!(result["ran"], 1, "{result}");
     assert!(result.get("failed").is_none(), "{result}");
@@ -77,6 +78,9 @@ fn scene(background: bool) -> Session {
         s.execute("layer.new.layer", json!({"name":name})).unwrap();
     }
     s.execute("layer.groupLayers", json!({"name":"G"})).unwrap();
+    // Group Layers opens a one-layer group; the measured stack keeps it collapsed.
+    let g = layer(&s, "G");
+    s.execute("layer.setExpanded", json!({"layer":g,"expanded":false})).unwrap();
     s.execute("layer.new.layer", json!({"name":"L3"})).unwrap();
     assert_eq!(s.active().unwrap().doc.background().is_some(), background);
     s
@@ -101,6 +105,8 @@ fn fixture() -> (Session, u64, u64, u64) {
     let l2 = s.execute("layer.new.layer", json!({"name": "L2"})).unwrap()["layer"].as_u64().unwrap();
     let child = s.execute("layer.new.layer", json!({"name": "Gchild"})).unwrap()["layer"].as_u64().unwrap();
     let group = s.execute("layer.groupLayers", json!({"name": "G"})).unwrap()["layer"].as_u64().unwrap();
+    // Group Layers opens a one-layer group; close it so Gchild is hidden and L3 lands above it.
+    s.execute("layer.setExpanded", json!({"layer": group, "expanded": false})).unwrap();
     s.execute("layer.new.layer", json!({"name": "L3"})).unwrap();
     (s, l2, child, group)
 }
@@ -126,7 +132,8 @@ fn indexes_and_ordinals_use_the_recorded_stack_with_or_without_background() {
         let first = u32::from(!background);
         let expected = [Some("Base"), Some("L1"), Some("L2"), None, Some("Gchild"), Some("G"), Some("L3")];
         for (offset, name) in expected.into_iter().enumerate() {
-            s.execute("layer.select", json!({"layer":layer(&s,"L2")})).unwrap();
+            let pick = json!({"layer":layer(&s,"L2")});
+            s.execute("layer.select", pick).unwrap();
             let reference = index("Lyr ", first + offset as u32);
             let action = select(reference.clone());
             roundtrip(&action, &reference, None);
@@ -134,7 +141,8 @@ fn indexes_and_ordinals_use_the_recorded_stack_with_or_without_background() {
             assert_eq!(s.active().unwrap().active_layer.unwrap().0, layer(&s, name.unwrap_or("L2")));
         }
         for (code, expected) in [("Trgt", "L2"), ("Frwr", "Gchild"), ("Bckw", "L1"), ("Frnt", "L3"), ("Back", "Base")] {
-            s.execute("layer.select", json!({"layer":layer(&s,"L2")})).unwrap();
+            let pick = json!({"layer":layer(&s,"L2")});
+            s.execute("layer.select", pick).unwrap();
             let reference = ordinal(code);
             let action = select(reference.clone());
             roundtrip(&action, &reference, None);
@@ -154,8 +162,10 @@ fn indexes_and_ordinals_use_the_recorded_stack_with_or_without_background() {
 #[test]
 fn group_end_does_not_replace_the_current_selection() {
     let mut s = scene(true);
-    s.execute("layer.select", json!({"layer":layer(&s,"L1")})).unwrap();
-    s.execute("layer.select", json!({"layer":layer(&s,"L2"),"mode":"add"})).unwrap();
+    let pick = json!({"layer":layer(&s,"L1")});
+    s.execute("layer.select", pick).unwrap();
+    let pick = json!({"layer":layer(&s,"L2"),"mode":"add"});
+    s.execute("layer.select", pick).unwrap();
     for modifier in [None, Some("addToSelection"), Some("removeFromSelection"), Some("addToSelectionContinuous")] {
         let mut d = Descriptor::new("null").with("null", D::Reference(vec![index("Lyr ", 3)]));
         if let Some(modifier) = modifier {
@@ -233,8 +243,10 @@ fn indexed_moves_follow_the_measured_boundary_table() {
 #[test]
 fn indexed_move_preserves_multiple_selected_sources() {
     let mut s = scene(true);
-    s.execute("layer.select", json!({"layer":layer(&s,"L1")})).unwrap();
-    s.execute("layer.select", json!({"layer":layer(&s,"L2"),"mode":"add"})).unwrap();
+    let pick = json!({"layer":layer(&s,"L1")});
+    s.execute("layer.select", pick).unwrap();
+    let pick = json!({"layer":layer(&s,"L2"),"mode":"add"});
+    s.execute("layer.select", pick).unwrap();
     let before = selection(&s);
     let action = moved(ordinal("Trgt"), index("Lyr ", 6));
     roundtrip(&action, &ordinal("Trgt"), Some(&index("Lyr ", 6)));
@@ -256,6 +268,9 @@ fn nested_empty_group_boundaries_reparent_at_the_correct_level() {
         s.execute("file.new", json!({"width":4,"height":4,"background":"white"})).unwrap();
         s.execute("layer.new.group", json!({"name":"Inner"})).unwrap();
         s.execute("layer.groupLayers", json!({"name":"Outer"})).unwrap();
+        // Group Layers opens a one-layer group; close it so Top lands at the root.
+        let outer_id = layer(&s, "Outer");
+        s.execute("layer.setExpanded", json!({"layer":outer_id,"expanded":false})).unwrap();
         s.execute("layer.new.layer", json!({"name":"Top"})).unwrap();
         let outer = photocraft_doc::LayerId(layer(&s, "Outer"));
         let inner = photocraft_doc::LayerId(layer(&s, "Inner"));
@@ -427,7 +442,7 @@ fn unrepresentable_comp_indexes_are_rejected_before_recording() {
     }
     s.execute("actions.stop", json!({})).unwrap();
     assert!(accepted.is_empty(), "unrepresentable indexes were accepted: {accepted:?}");
-    assert!(s.actions.list.actions().last().unwrap().steps.is_empty());
+    assert!(s.actions().list.actions().last().unwrap().steps.is_empty());
 }
 
 /// Valid extreme indexes survive recording and export as ATN Index references.
@@ -439,7 +454,7 @@ fn accepted_comp_boundary_indexes_record_and_export() {
         s.execute("layerComp.apply", json!({"comp":{"index":valid}})).unwrap();
     }
     s.execute("actions.stop", json!({})).unwrap();
-    let action = s.actions.list.actions().last().unwrap();
+    let action = s.actions().list.actions().last().unwrap();
     assert_eq!(action.steps.len(), 2);
     let (saved, skipped) = atn_cmds::export("References", &[action], &[], false).unwrap();
     assert!(skipped.is_empty());
@@ -480,15 +495,17 @@ fn empty_comp_list_index_is_noop() {
 #[test]
 fn group_end_index_never_targets_the_selection() {
     let mut s = scene(true);
-    s.execute("layer.select", json!({"layer":layer(&s,"L1")})).unwrap();
-    s.execute("layer.select", json!({"layer":layer(&s,"L2"),"mode":"add"})).unwrap();
+    let pick = json!({"layer":layer(&s,"L1")});
+    s.execute("layer.select", pick).unwrap();
+    let pick = json!({"layer":layer(&s,"L2"),"mode":"add"});
+    s.execute("layer.select", pick).unwrap();
     let past = s.active().unwrap().history.past_len();
     let doc = s.active().unwrap().doc.clone();
     assert!(s.execute("layer.translate", json!({"layer":{"index":3},"dx":1,"dy":0})).is_err());
     let offset = Descriptor::new("Ofst").with("Hrzn", D::UnitFloat { unit: *b"#Pxl", value: 1.0 }).with("Vrtc", D::UnitFloat { unit: *b"#Pxl", value: 0.0 });
     let action =
         imported(AtnEvent::Code(*b"move"), Descriptor::new("null").with("null", D::Reference(vec![index("Lyr ", 3)])).with("T   ", D::Descriptor(offset)));
-    s.actions.list = ActionList::from_file(ActionsFile::new(vec![action], Vec::new()));
+    s.actions_mut().list = ActionList::from_file(ActionsFile::new(vec![action], Vec::new()));
     let result = s.execute("actions.play", json!({"action":"Select"})).unwrap();
     assert!(result.get("failed").is_some(), "{result}");
     assert_eq!(s.active().unwrap().history.past_len(), past);
@@ -506,7 +523,8 @@ fn forward_ordinal_precondition_checks_the_resolved_layer() {
     s.execute("edit.fill", json!({"contents":"color","color":"#000000"})).unwrap();
     s.execute("type.create", json!({"text":"C","size":2})).unwrap();
     s.execute("layer.renameLayer", json!({"name":"C"})).unwrap();
-    s.execute("layer.select", json!({"layer":layer(&s,"A")})).unwrap();
+    let pick = json!({"layer":layer(&s,"A")});
+    s.execute("layer.select", pick).unwrap();
     s.execute("channel.target", json!({"colors":[0]})).unwrap();
     let b = photocraft_doc::LayerId(layer(&s, "B"));
     let before = s.active().unwrap().doc.layer(b).cloned();
