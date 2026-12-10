@@ -89,6 +89,10 @@ pub fn is_enabled(app: &PhotocraftApp, id: &str) -> bool {
     if crate::rasterize_prompt::filter_needs(app, id).is_some() {
         return true;
     }
+    // Rulers, Flip Horizontal, Pattern Preview, Extras and Pixel Aspect Ratio are greyed with no document open (#19551).
+    if crate::view_cmds::needs_document(id) {
+        return app.session.active().is_some();
+    }
     if let Some(e) = crate::workspace_ui::is_enabled(app, id) {
         return e;
     }
@@ -250,6 +254,11 @@ pub(super) fn checked(app: &PhotocraftApp, id: &str) -> Option<bool> {
     if id == "select.isolateLayers" {
         return Some(app.session.active().is_some_and(|d| !d.isolated_layers.is_empty()));
     }
+    // Select › Edit in Quick Mask Mode carries a check while the active document is in Quick Mask;
+    // the mode is the document's, so switching documents switches the mark (#17792).
+    if id == "select.editInQuickMaskMode" {
+        return Some(app.session.active().is_some_and(|d| d.doc.quick_mask.is_some()));
+    }
     if matches!(
         id,
         "edit.freeTransform"
@@ -260,7 +269,7 @@ pub(super) fn checked(app: &PhotocraftApp, id: &str) -> Option<bool> {
             | "edit.transform.perspective"
     ) {
         // Keep the selected menu mode after Done or Cancel, independently of enablement.
-        // Scale and Free Transform share the session's Free mode, so retain the menu id.
+        // The menu id, not the session's mode, says which item was picked last.
         let last = last_transform_mode(app);
         let free_controls = last.is_none() && crate::canvas::transform_controls_frame(app).is_some();
         return Some(last.is_some_and(|command| command == id) || (free_controls && id == "edit.freeTransform"));
