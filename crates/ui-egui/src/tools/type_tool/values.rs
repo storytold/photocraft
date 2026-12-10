@@ -77,8 +77,8 @@ fn runs_at_target(app: &PhotocraftApp) -> Option<(Vec<CharStyle>, Vec<ParagraphS
         if let Some([a, b]) = range {
             let t = text_layer(&st.doc, LayerId(layer))?;
             let (a, b) = (byte_of(&t.text, a), byte_of(&t.text, b));
-            let chars = covering(t.char_runs().into_iter().map(|r| (r.len, r.style.clone())), a, b);
-            let paras = covering(t.paragraph_runs().into_iter().map(|r| (r.len, r.style.clone())), a, b);
+            let chars = covering(t.char_runs().into_iter().map(|r| (r.len, r.style)), a, b);
+            let paras = covering(t.paragraph_runs().into_iter().map(|r| (r.len, r.style)), a, b);
             return (!chars.is_empty() && !paras.is_empty()).then_some((chars, paras));
         }
         let (mut c, p) = styles_at(app)?;
@@ -94,8 +94,8 @@ fn runs_at_target(app: &PhotocraftApp) -> Option<(Vec<CharStyle>, Vec<ParagraphS
         let (c, p) = styles_at(app)?;
         return Some((vec![c], vec![p]));
     }
-    let chars: Vec<CharStyle> = texts.iter().flat_map(|t| t.char_runs().into_iter().map(|r| r.style.clone())).collect();
-    let paras: Vec<ParagraphStyle> = texts.iter().flat_map(|t| t.paragraph_runs().into_iter().map(|r| r.style.clone())).collect();
+    let chars: Vec<CharStyle> = texts.iter().flat_map(|t| t.char_runs().into_iter().map(|r| r.style)).collect();
+    let paras: Vec<ParagraphStyle> = texts.iter().flat_map(|t| t.paragraph_runs().into_iter().map(|r| r.style)).collect();
     (!chars.is_empty() && !paras.is_empty()).then_some((chars, paras))
 }
 
