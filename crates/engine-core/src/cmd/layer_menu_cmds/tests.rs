@@ -521,10 +521,21 @@ fn export_layer_resamples_with_the_chosen_method() {
                 assert_eq!(surf.rgba(x, y), want, "{depth}-bit pixel {x},{y}");
             }
         }
-        for bad in [json!("lanczos"), json!("Nearest"), json!(""), json!(2)] {
+        for bad in [json!("sinc"), json!("Nearest"), json!(""), json!(2)] {
             let err = s.execute("layer.exportAs", json!({"path": path, "scale": 200, "resample": bad})).unwrap_err().to_string();
             assert!(err.contains("resample"), "{depth}-bit {bad}: {err}");
         }
+        // The filters Image Size has beyond the dialog's menu reach the export by name too.
+        let mitchell = dir.join(format!("mitchell-{depth}.png"));
+        let mitchell = mitchell.to_string_lossy();
+        s.execute("layer.exportAs", json!({"path": mitchell, "scale": 200, "resample": "mitchell"})).unwrap();
+        let out = photocraft_io::import("x.png", &std::fs::read(&*mitchell).unwrap()).unwrap().document;
+        let surf = out.layers[0].surface().unwrap();
+        let blended = (0..60).flat_map(|y| (0..80).map(move |x| (x, y))).any(|(x, y)| {
+            let p = surf.rgba(x, y);
+            p != [1.0, 0.0, 0.0, 1.0] && p != [0.0, 0.0, 1.0, 1.0]
+        });
+        assert!(blended, "{depth}-bit: Mitchell blends neighbours where Nearest Neighbor copies them");
         assert!(std::sync::Arc::ptr_eq(&s.active().unwrap().doc, &before), "{depth}-bit: exporting never edits the document");
     }
     let _ = std::fs::remove_dir_all(&dir);

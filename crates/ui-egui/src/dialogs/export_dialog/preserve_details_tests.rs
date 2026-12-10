@@ -68,9 +68,9 @@ fn presets_and_recorded_steps_accept_preserve_details_and_unknown_names_still_fa
     assert!(valid_setting("resample", &json!("preserveDetails")));
     let mut s = photocraft_engine::Session::new();
     s.execute("file.export.presets.save", json!({"name": "Detail", "settings": {"format": "png", "resample": "preserveDetails"}})).unwrap();
-    let err = photocraft_engine::export_preset_cmds::export_resample("lanczos").unwrap_err();
+    let err = photocraft_engine::export_preset_cmds::export_resample("sinc").unwrap_err();
     assert!(err.contains("preserveDetails") && err.contains("bicubicAutomatic"), "{err}");
-    assert!(!valid_setting("resample", &json!("lanczos")));
+    assert!(!valid_setting("resample", &json!("sinc")));
 }
 
 /// The framework's Export As dialog offers Preserve Details (the host hands it `RESAMPLE_CHOICES`), and picking it

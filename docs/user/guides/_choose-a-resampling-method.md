@@ -10,7 +10,8 @@ is resized; see [Choose a resampling method](choose-a-resampling-method.md)."), 
 to that release. The Image Size and Export As dialogs come from craft-libs' shared form dialogs,
 whose `Resample` list has only Photoshop's methods and Lanczos: the dialogs offer the new methods
 once that list has them, and Export As keeps its seven until then. Until then they are only in the
-`image.imageSize`, `image.crop` and `file.automate.fitImage` commands. -->
+`image.imageSize`, `image.crop` and `file.automate.fitImage` commands, and by name in Export As
+presets and `layer.exportAs` (Export As can't show one in its menu yet). -->
 
 When you make an image bigger or smaller, the **Resample** method decides how new pixels are worked out. Pick it in **Image › Image Size…** (it changes the document) or in **File › Export › Export As…** (it changes only the exported copy). For photos, try **Lanczos 3** or **Spline36**; for pixel art, use **Nearest Neighbor**.
 
@@ -73,5 +74,6 @@ The sharper a method is, the more it tends to **ring**: thin light and dark outl
 ## Things to know
 
 - **Image Size** changes the document. Choose **Edit › Undo** to go back.
-- Masks and selections are always resized with **Bilinear**, whatever method you pick, so their edges stay smooth.
+- Layer masks and channels are always resized with **Bilinear**, whatever method you pick, so their edges stay smooth.
+- When **Image Size** changes the pixel size, it removes the selection instead of resizing it. **Edit › Undo** brings the selection back.
 - The method you pick in **Export As** is remembered for next time and saved with export presets.

@@ -1097,9 +1097,10 @@ macro_rules! spec {
     };
 }
 
-/// `layer.exportAs`' params: its `resample` offers the methods of [`crate::export_preset_cmds::RESAMPLE`], in its order.
+/// `layer.exportAs`' params: its `resample` offers the methods of
+/// [`crate::export_preset_cmds::export_resample_names`], in its order.
 fn export_as_params() -> &'static str {
-    let methods: Vec<&str> = crate::export_preset_cmds::RESAMPLE.iter().map(|(key, _)| *key).collect();
+    let methods: Vec<&str> = crate::export_preset_cmds::export_resample_names().collect();
     crate::vector_cmds::leak(format!(
         r##"{{"layer":id?,"path":text,"scale":1..1000=100,"resample":"{}"="{}"}} (format from the path's extension; the document is not resampled)"##,
         methods.join("|"),

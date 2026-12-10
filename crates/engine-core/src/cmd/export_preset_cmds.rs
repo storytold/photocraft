@@ -27,14 +27,26 @@ pub const RESAMPLE: [(&str, &str); 7] = [
     ("preserveDetails", "Preserve Details"),
 ];
 
+/// The other `image.imageSize` filters Export As, its presets and Export Layer accept by name
+/// (presets, recorded steps, the CLI and MCP). The dialog's menu lists only [`RESAMPLE`].
+pub const MORE_RESAMPLE: [&str; 10] = ["lanczos", "lanczos2", "lanczos4", "mitchell", "catmullRom", "bSpline", "gaussian", "hermite", "spline16", "spline36"];
+
 /// Photoshop's Export As default: Bicubic Automatic.
 pub const DEFAULT_RESAMPLE: &str = "bicubicAutomatic";
 
-/// `v` when it names one of [`RESAMPLE`]; otherwise an error listing the choices. Export As
-/// never falls back silently: Image Size would quietly use Bicubic for an unknown name.
+/// Every name [`export_resample`] accepts, except the `lanczos3` alias: [`RESAMPLE`]'s, then
+/// [`MORE_RESAMPLE`].
+pub fn export_resample_names() -> impl Iterator<Item = &'static str> {
+    RESAMPLE.iter().map(|(k, _)| *k).chain(MORE_RESAMPLE)
+}
+
+/// `v` when it names one of [`RESAMPLE`] or [`MORE_RESAMPLE`] (`lanczos3` is `lanczos`);
+/// otherwise an error listing the choices. Export As never falls back silently: Image Size
+/// would quietly use Bicubic for an unknown name.
 pub fn export_resample(v: &str) -> std::result::Result<&'static str, String> {
-    RESAMPLE.iter().map(|(k, _)| *k).find(|k| *k == v).ok_or_else(|| {
-        let names: Vec<&str> = RESAMPLE.iter().map(|(k, _)| *k).collect();
+    let v = if v == "lanczos3" { "lanczos" } else { v };
+    export_resample_names().find(|k| *k == v).ok_or_else(|| {
+        let names: Vec<&str> = export_resample_names().collect();
         format!("resample must be one of {}", names.join(", "))
     })
 }
@@ -64,7 +76,7 @@ pub struct ExportPresetSettings {
     pub embed_profile: bool,
     /// `"auto"`, `"24"` or `"32"`.
     pub tga_bits: String,
-    /// One of [`RESAMPLE`]; presets saved before the choice existed load as the default.
+    /// One of [`RESAMPLE`] or [`MORE_RESAMPLE`]; presets saved before the choice existed load as the default.
     #[serde(default = "default_resample")]
     pub resample: String,
 }
@@ -249,7 +261,7 @@ pub fn specs() -> Vec<CommandSpec> {
             label: "Save Export Preset",
             menu: &[],
             shortcut: None,
-            params: r#"{"name":str,"settings":{"format":"png|jpg|webp|tif|tga|ico","quality":1..100,"lossless":bool,"transparency":bool,"scale":1..1000,"width":px,"height":px,"lockAspect":bool,"sizing":"scale|pixels","metadata":"none|exif|all","profile":"document|srgb","embedProfile":bool,"tgaBits":"auto|24|32","resample":"bicubic|bicubicAutomatic|bicubicSharper|bicubicSmoother|bilinear|nearest|preserveDetails"="bicubicAutomatic"}} (a saved name is replaced)"#,
+            params: r#"{"name":str,"settings":{"format":"png|jpg|webp|tif|tga|ico","quality":1..100,"lossless":bool,"transparency":bool,"scale":1..1000,"width":px,"height":px,"lockAspect":bool,"sizing":"scale|pixels","metadata":"none|exif|all","profile":"document|srgb","embedProfile":bool,"tgaBits":"auto|24|32","resample":"bicubic|bicubicAutomatic|bicubicSharper|bicubicSmoother|bilinear|nearest|preserveDetails|lanczos|lanczos2|lanczos4|mitchell|catmullRom|bSpline|gaussian|hermite|spline16|spline36"="bicubicAutomatic" (lanczos3 is lanczos)}} (a saved name is replaced)"#,
             enabled: always,
             run: save,
             journal: false,
@@ -349,6 +361,19 @@ mod tests {
     }
 
     #[test]
+    fn presets_accept_every_image_size_filter_and_the_lanczos3_alias() {
+        let mut s = crate::session();
+        for method in MORE_RESAMPLE.into_iter().chain(["lanczos3"]) {
+            let saved = s.execute("file.export.presets.save", json!({"name": method, "settings": {"resample": method}})).unwrap();
+            assert_eq!(saved["preset"]["settings"]["resample"], method);
+        }
+        let raw = s.prefs_to_json();
+        let mut restored = crate::session();
+        restored.load_prefs_json(&raw).unwrap();
+        assert_eq!(restored.presets().export_presets.len(), MORE_RESAMPLE.len() + 1, "none is dropped as damaged on reload");
+    }
+
+    #[test]
     fn bad_presets_are_rejected_and_a_damaged_entry_is_dropped() {
         let mut s = crate::session();
         assert!(s.execute("file.export.presets.save", json!({})).is_err());
@@ -358,7 +383,7 @@ mod tests {
         assert!(s.execute("file.export.presets.save", json!({"name": "x", "settings": {"scale": 0}})).is_err());
         assert!(s.execute("file.export.presets.save", json!({"name": "x", "settings": {"metadata": "copyright"}})).is_err());
         assert!(s.execute("file.export.presets.save", json!({"name": "x", "settings": {"profile": "fogra39"}})).is_err());
-        let err = s.execute("file.export.presets.save", json!({"name": "x", "settings": {"resample": "lanczos"}})).unwrap_err().to_string();
+        let err = s.execute("file.export.presets.save", json!({"name": "x", "settings": {"resample": "sinc"}})).unwrap_err().to_string();
         assert!(err.contains("resample must be one of"), "{err}");
         assert!(s.execute("file.export.presets.save", json!({"name": "x", "settings": {"resample": 3}})).is_err());
         assert!(s.execute("file.export.presets.delete", json!({"name": "missing"})).is_err());

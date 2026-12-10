@@ -834,9 +834,9 @@ fn extra_filters_are_not_sharpened_or_deringed() {
     }
 }
 
-/// The added filters: every one keeps a flat image flat and its size at any scale, the
-/// interpolating ones reproduce a ramp when enlarging, and a hard edge stays in range only
-/// for the ones that never ring.
+/// The added filters: every one's weights keep a flat image flat at any scale; on real F32
+/// pixels a hard edge stays in range only for the ones that never ring (the others overshoot
+/// when enlarging), and the ones that should reproduce a ramp when enlarging do.
 #[test]
 fn extra_filters_keep_flat_images_flat_and_ramps_straight() {
     let extras = [
@@ -892,6 +892,57 @@ fn extra_filters_keep_flat_images_flat_and_ramps_straight() {
     // Lanczos-3 is the same as before, weight for weight
     for x in [0.0, 0.3, 1.0, 1.5, 2.7, 3.2] {
         assert_eq!(Shape::Lanczos(3.0).weight(x), lanczos_weight(x));
+    }
+
+    // The pixels themselves, in F32 so nothing clips. A hard edge between two greys: the
+    // filters with no negative lobes never leave its range at any scale, and the others
+    // overshoot both sides when enlarging.
+    let fmt = PixelFormat::new(ColorMode::Rgb, SampleType::F32, true);
+    let mut step = Surface::new(fmt);
+    let (dark, light) = (0.2f32, 0.8f32);
+    let v: Vec<f32> = (0..32)
+        .flat_map(|_| {
+            (0..64).flat_map(|x| {
+                let c = if x < 32 { dark } else { light };
+                [c, c, c, 1.0]
+            })
+        })
+        .collect();
+    step.write_region(Rect::new(0, 0, 64, 32), &v);
+    let ramp = ramp(SampleType::F32);
+    let never_ring = [Resample::BSpline, Resample::Gaussian, Resample::Hermite];
+    for f in extras {
+        for scale in [0.37, 0.5, 1.7, 2.0, 3.0] {
+            let out = resize_surface(&step, scale, scale, f);
+            let b = out.content_bounds();
+            let row: Vec<f32> = (b.x0..b.x1).map(|x| out.pixel(x, b.y0 + b.height() as i32 / 2)[0]).collect();
+            let lo = row.iter().copied().fold(f32::MAX, f32::min);
+            let hi = row.iter().copied().fold(f32::MIN, f32::max);
+            if never_ring.contains(&f) {
+                assert!(lo >= dark - 1e-5 && hi <= light + 1e-5, "{f:?} at {scale}: [{lo}, {hi}] leaves [{dark}, {light}]");
+            } else if scale > 1.0 {
+                assert!(lo < dark - 1e-3 && hi > light + 1e-3, "{f:?} at {scale}: [{lo}, {hi}] should ring past [{dark}, {light}]");
+            }
+
+            // Enlarging, the cubic splines and Mitchell rebuild a straight ramp exactly and
+            // Lanczos 2 and 4 nearly; Gaussian and Hermite are not expected to.
+            let tolerance = match f {
+                Resample::Mitchell | Resample::CatmullRom | Resample::BSpline | Resample::Spline16 | Resample::Spline36 => 1e-4,
+                Resample::Lanczos2 | Resample::Lanczos4 => 1e-3,
+                _ => continue,
+            };
+            if scale <= 1.0 {
+                continue;
+            }
+            let out = resize_surface(&ramp, scale, scale, f);
+            let b = out.content_bounds();
+            let w = b.width() as i32;
+            for x in w / 4..3 * w / 4 {
+                let want = ((f64::from(x) + 0.5) / scale - 0.5) / 63.0;
+                let got = f64::from(out.pixel(x, b.height() as i32 / 2)[0]);
+                assert!((got - want).abs() < tolerance, "{f:?} at {scale}: ramp pixel {x} is {got}, want {want}");
+            }
+        }
     }
 }
 
