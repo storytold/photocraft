@@ -141,3 +141,30 @@ fn the_blend_allowance_leaves_room_for_the_unplaced_sources() {
     // Never negative.
     assert_eq!(blend_band_budget(1000, 900, 200), 0);
 }
+
+/// CodeRabbit on #16071: a sliver of a source still occupies whole tiles, and the memory estimate charges them.
+#[test]
+fn an_unplaced_source_is_charged_whole_tiles() {
+    let bpp = 4;
+    let sliver = unplaced_source_bytes([(1usize, 30_000usize)].into_iter(), bpp);
+    assert!(sliver > 30_000 * bpp * 100, "a 1 x 30000 source occupies far more than its pixels: {sliver}");
+    assert_eq!(sliver, surface_bytes(1, 30_000, bpp));
+    // A tile-aligned source is charged as before, and the sum saturates.
+    let side = TILE_SIZE as usize;
+    assert_eq!(unplaced_source_bytes([(side, side)].into_iter(), bpp), side * side * bpp);
+    assert_eq!(unplaced_source_bytes([(usize::MAX, usize::MAX), (side, side)].into_iter(), bpp), usize::MAX);
+}
+
+/// CodeRabbit on #16071: with nothing aligned, a cancelled inline call stops instead of opening a panorama.
+#[test]
+fn a_cancelled_inline_call_opens_no_panorama_when_nothing_aligns() {
+    let (a, b) = (noise(300, 300, 11), noise(300, 300, 23));
+    let mut s = session(vec![tile("t1", &a, 300, 0, 300, 300), tile("far", &b, 300, 0, 300, 300)]);
+    let before = s.documents().len();
+    let ctx = crate::jobs::JobCtx::new();
+    ctx.cancel();
+    s.set_inline_job_ctx(Some(ctx));
+    let r = s.execute("file.automate.photomerge", json!({"useOpenDocuments": true}));
+    assert!(matches!(r, Err(EngineError::Cancelled)), "{r:?}");
+    assert_eq!(s.documents().len(), before, "no panorama was opened");
+}

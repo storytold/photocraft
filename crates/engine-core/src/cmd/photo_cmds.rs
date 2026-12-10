@@ -87,6 +87,12 @@ fn surface_bytes(w: usize, h: usize, bpp: usize) -> usize {
     w.div_ceil(side).saturating_mul(h.div_ceil(side)).saturating_mul(side.saturating_mul(side)).saturating_mul(bpp)
 }
 
+/// Bytes the sources that could not be aligned keep allocated through the blend: whole tiles each, as [`Surface`] stores
+/// them (CodeRabbit on #16071), so a 1 x 30000 source is charged its 118 tiles, not its 120,000 pixel bytes.
+fn unplaced_source_bytes(sizes: impl Iterator<Item = (usize, usize)>, bpp: usize) -> usize {
+    sizes.fold(0usize, |n, (w, h)| n.saturating_add(surface_bytes(w, h, bpp)))
+}
+
 /// `bytes` for people ("12 MiB", "900 KiB", "17 B").
 fn bytes_text(bytes: usize) -> String {
     if bytes >= 1 << 20 {
@@ -1173,6 +1179,8 @@ fn photomerge(s: &mut Session, p: &Value) -> Result<Value> {
             let images: Vec<(&Surface, Rect)> = srcs.iter().map(|s| (&s.surf, Rect::new(0, 0, s.w as i32, s.h as i32))).collect();
             // No image aligns: the unaligned layout, with the reference's warning (#14095).
             let Some(al) = register(&images, layout, None, geometric, focal35) else {
+                // A cancelled inline call must not open a panorama (CodeRabbit on #16071): the later checks are skipped here.
+                ctx.check()?;
                 return unaligned_merge(&srcs, fmt, icc, doc_name, layout);
             };
             let t_reg = t0.ms() / 1000.0;
@@ -1213,7 +1221,7 @@ fn photomerge(s: &mut Session, p: &Value) -> Result<Value> {
                 if keep_aligned { warped_sizes.iter().map(|&(w, h)| w.saturating_mul(h)).fold(0usize, usize::saturating_add).saturating_mul(bpp) } else { 0 };
             let (est_needed, fixed_during_bands) = (est_needed.saturating_add(kept), fixed_during_bands.saturating_add(kept));
             // The sources that could not be aligned stay as layers of their own (#14095), at their own size.
-            let unplaced_bytes: usize = (0..srcs.len()).filter(|i| !placed.contains(i)).map(|i| srcs[i].w * srcs[i].h * bpp).sum();
+            let unplaced_bytes = unplaced_source_bytes((0..srcs.len()).filter(|i| !placed.contains(i)).map(|i| (srcs[i].w, srcs[i].h)), bpp);
             let est_needed = est_needed.saturating_add(unplaced_bytes);
             if est_needed > budget {
                 let mb_est = est_needed / (1 << 20);
