@@ -1,13 +1,13 @@
 //! #11936: Reset Tool gives the Eraser the reference application's tip, a 13 px hard round at
-//! 25 % spacing, with Smoothing 0 % and both pressure controls off; Reset All Tools and a first
-//! use do too. The Brush and Pencil keep their 10 % smoothing, and `paint.stroke` without a
+//! 25 % spacing, with Smoothing 0 %, and leaves both pressure controls as they were (#17700);
+//! Reset All Tools and a first use give the same tip with both pressure controls off. The Brush and Pencil keep their 10 % smoothing, and `paint.stroke` without a
 //! `brush` keeps today's defaults.
 
 use photocraft_ui_egui::control::{ControlRequest, handle};
 use photocraft_ui_egui::{PhotocraftApp, Tool};
 use serde_json::{Value, json};
 
-fn app() -> PhotocraftApp {
+fn app() -> Box<PhotocraftApp> {
     let mut app = PhotocraftApp::new(photocraft_engine::Session::new(), Default::default());
     app.run("file.new", json!({"width": 200, "height": 200})).unwrap();
     app.sync_views();
@@ -63,7 +63,7 @@ fn reset_tool_gives_the_eraser_a_13_px_hard_tip_without_smoothing() {
     scramble(&mut app);
     control(&mut app, "ui.menu.invoke", json!({"id": "tool.reset"}));
     assert_eq!(tip(&mut app), ERASER);
-    assert_eq!(pressures(&mut app), (false, false), "pressure for size and opacity off");
+    assert_eq!(pressures(&mut app), (true, true), "pressure for size and opacity kept as they were (#17700)");
     // The options-bar brush chip and Smoothing field show the brush's size and smoothing.
     assert_eq!(app.session.tools.brush.size.round(), 13.0);
     assert_eq!(app.session.tools.brush.smoothing.amount, 0.0);

@@ -155,6 +155,18 @@ pub(crate) fn destructive(doc: &Document, target: LayerId, kind: &str, params: &
     Some((*s.active()?.doc).clone())
 }
 
+/// The hosted dialog supplies the default Gradient Map before it sends parameters to the preview
+/// layer. Match the initial swatches of the Session used by `destructive`.
+fn preview_params(kind: &str, params: &Value) -> Value {
+    use photocraft_engine::adjust_params::{gradient_map_default_source, gradient_map_swatches, supply_gradient_map_source};
+
+    let mut params = params.clone();
+    if kind == "gradientMap" {
+        supply_gradient_map_source(&mut params, || gradient_map_default_source(gradient_map_swatches(&photocraft_engine::ToolState::default())));
+    }
+    params
+}
+
 /// Largest premultiplied difference between two composites.
 pub(crate) fn max_diff(a: &Document, b: &Document) -> f32 {
     let (ra, rb) = (photocraft_compose::render(a, a.bounds()), photocraft_compose::render(b, b.bounds()));
@@ -178,7 +190,7 @@ fn preview_composite_matches_the_destructive_command() {
                     for params in [sample(kind), json!({})] {
                         let what = format!("{kind} {mode:?} {depth:?} selection {selection} {params}");
                         let want = destructive(&doc, target, kind, &params);
-                        let got = preview_document(&doc, target, kind, &params);
+                        let got = preview_document(&doc, target, kind, &preview_params(kind, &params));
                         let gray_colour = mode == ColorMode::Grayscale && GRAY_COLOUR.contains(&kind);
                         let (Some(want), Ok(got)) = (want, got) else {
                             assert!(gray_colour, "{what}: command and preview disagree on validity");
@@ -217,7 +229,7 @@ fn a_clipped_target_previews_like_the_destructive_command() {
                     for params in [sample(kind), json!({})] {
                         let what = format!("{kind} {mode:?} {depth:?} selection {selection} {params}");
                         let want = destructive(&doc, target, kind, &params);
-                        let got = preview_document(&doc, target, kind, &params);
+                        let got = preview_document(&doc, target, kind, &preview_params(kind, &params));
                         let gray_colour = mode == ColorMode::Grayscale && GRAY_COLOUR.contains(&kind);
                         let (Some(want), Ok(got)) = (want, got) else {
                             assert!(gray_colour, "{what}: command and preview disagree on validity");
@@ -423,7 +435,7 @@ fn preview_changes_nothing_outside_its_region() {
     }
 }
 
-fn app_with(doc: Document, target: LayerId) -> PhotocraftApp {
+fn app_with(doc: Document, target: LayerId) -> Box<PhotocraftApp> {
     let mut s = photocraft_engine::Session::new();
     s.add_document(doc, None);
     s.select_layer(target).unwrap();

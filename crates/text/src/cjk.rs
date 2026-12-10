@@ -76,9 +76,16 @@ pub fn locale_script(locale: Option<&str>) -> Option<CjkScript> {
         "ja" => Some(Japanese),
         "ko" => Some(Korean),
         "zh" | "yue" => {
-            let hant = rest.iter().any(|p| matches!(*p, "hant" | "tw" | "hk" | "mo"));
-            let hans = rest.iter().any(|p| matches!(*p, "hans" | "cn" | "sg"));
-            if (hant || lang == "yue") && !hans { Some(TraditionalChinese) } else { Some(SimplifiedChinese) }
+            // An explicit script subtag decides; the region is only a fallback without one.
+            if rest.contains(&"hans") {
+                Some(SimplifiedChinese)
+            } else if rest.contains(&"hant") {
+                Some(TraditionalChinese)
+            } else {
+                let hant = rest.iter().any(|p| matches!(*p, "tw" | "hk" | "mo"));
+                let hans = rest.iter().any(|p| matches!(*p, "cn" | "sg"));
+                if (hant || lang == "yue") && !hans { Some(TraditionalChinese) } else { Some(SimplifiedChinese) }
+            }
         }
         _ => None,
     }
@@ -116,7 +123,12 @@ fn detect_locale() -> Option<String> {
     if let Some(v) = env("PHOTOCRAFT_LOCALE") {
         return Some(v);
     }
-    if let Some(v) = os_locale() {
+    // Test processes run by cargo-nextest (`NEXTEST` set) skip the OS query: each test is its own
+    // process, and on Windows the query starts a `reg.exe` child every time (#15377 did the same
+    // for the system font scan). They then see the same locale on every machine.
+    if std::env::var_os("NEXTEST").is_none()
+        && let Some(v) = os_locale()
+    {
         return Some(v);
     }
     ["LC_ALL", "LC_MESSAGES", "LANG", "LANGUAGE"].iter().find_map(|k| env(k)).map(|v| v.split(':').next().unwrap_or("").to_string())
@@ -643,6 +655,11 @@ mod tests {
         assert_eq!(locale_script(Some("zh_CN")), Some(SimplifiedChinese));
         assert_eq!(locale_script(Some("zh-Hant-TW")), Some(TraditionalChinese));
         assert_eq!(locale_script(Some("yue-HK")), Some(TraditionalChinese));
+        // An explicit script subtag decides; the region only matters when no script is given.
+        assert_eq!(locale_script(Some("zh-Hant-CN")), Some(TraditionalChinese));
+        assert_eq!(locale_script(Some("zh-Hant-SG")), Some(TraditionalChinese));
+        assert_eq!(locale_script(Some("zh-Hans-TW")), Some(SimplifiedChinese));
+        assert_eq!(locale_script(Some("zh-Hans-HK")), Some(SimplifiedChinese));
         for unknown in [None, Some(""), Some("en_US.UTF-8"), Some("C"), Some("de"), Some("!!@@")] {
             assert_eq!(locale_script(unknown), None, "{unknown:?}");
         }

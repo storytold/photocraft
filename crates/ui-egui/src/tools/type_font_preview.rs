@@ -11,7 +11,6 @@ use crate::PhotocraftApp;
 const TAG: u64 = 1 << 60;
 
 /// The live preview of a hovered family: the layer as it would look in that family.
-#[derive(Clone)]
 pub struct TypeFontPreview {
     document: DocId,
     revision: u64,
@@ -43,7 +42,7 @@ pub(crate) fn follow(app: &mut PhotocraftApp, preview: Option<&str>, rested: Opt
 }
 
 pub(crate) fn display_doc(app: &mut PhotocraftApp, idx: usize) -> Option<(Arc<Document>, u64)> {
-    let p = app.type_font_preview.as_ref()?.clone();
+    let p = app.type_font_preview.as_ref()?;
     let family = p.family.as_deref()?;
     let st = app.session.documents().get(idx)?;
     if st.doc.id != p.document || st.revision != p.revision {
@@ -156,7 +155,7 @@ mod tests {
         app.type_font_preview.as_ref().and_then(|p| p.family.as_deref())
     }
 
-    fn app_with_type_layer() -> PhotocraftApp {
+    fn app_with_type_layer() -> Box<PhotocraftApp> {
         let mut app = PhotocraftApp::new(photocraft_engine::Session::new(), Services::default());
         app.run("file.new", json!({"width": 200, "height": 100})).unwrap();
         app.run("type.create", json!({"text": "Sample", "font": "Inter", "size": 18})).unwrap();

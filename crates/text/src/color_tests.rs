@@ -248,7 +248,10 @@ fn scaled_bitmap_glyph_uses_the_larger_strike_for_paint_and_bounds() {
     for (scale, side, channel) in [(1.0, 8, 0), (2.0, 24, 2)] {
         let transform = Affine::scale(scale);
         let r = rasterize(&layout, &transform, PixelFormat::RGBA8, AntiAlias::Smooth);
-        assert_eq!(r.surface.content_bounds().width(), side, "strike width at {scale}×");
+        assert_eq!(r.surface.content_bounds().width(), side, "painted ink width at {scale}×");
+        // The raster pads the ink by a pixel at each edge, but a larger strike would widen it further.
+        let raster = r.rect.width() as u32;
+        assert!((side..=side + 2).contains(&raster), "raster width at {scale}×: {raster}");
         assert!(r.surface.read_region(r.rect).as_chunks::<4>().0.iter().any(|p| p[3] > 0.99 && p[channel] > 0.99), "strike colour at {scale}×");
     }
 }
