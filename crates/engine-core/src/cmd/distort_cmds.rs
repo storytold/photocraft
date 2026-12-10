@@ -472,7 +472,7 @@ pub fn puppet_masked_source(src: &Surface, layer: &Layer) -> Result<Surface> {
         return Ok(src.clone());
     }
     let bounds = src.content_bounds();
-    let feathered = puppet_feathered_mask(layer, mask, bounds)?;
+    let feathered = puppet_feathered_mask(mask, bounds)?;
     let fmt = src.format();
     let alpha = fmt.mode.color_channels();
     let mut out = Surface::new(PixelFormat { alpha: true, ..fmt });
@@ -507,19 +507,16 @@ pub fn puppet_masked_source(src: &Surface, layer: &Layer) -> Result<Surface> {
     Ok(out)
 }
 
-fn puppet_feathered_mask(layer: &Layer, mask: &photocraft_doc::LayerMask, bounds: Rect) -> Result<Option<Surface>> {
+fn puppet_feathered_mask(mask: &photocraft_doc::LayerMask, bounds: Rect) -> Result<Option<Surface>> {
     use photocraft_vector::feather::{feather_sigma, grow};
     let sigma = feather_sigma(mask.feather);
     if sigma <= 0.0 {
         return Ok(None);
     }
-    let mut raster_mask = layer.clone();
-    raster_mask.mask = Some(mask.clone());
-    raster_mask.vector_mask = None;
     // Sample the halo around the raster too: the blur must see nearby painted mask pixels
     // instead of repeating the clipped raster-edge value.
-    photocraft_compose::masks::checked_feathered_pixel_mask(&raster_mask, grow(bounds, sigma))
-        .map_err(|_| EngineError::Other("Puppet Warp cannot compute the feathered linked mask within its working memory limit".into()))
+    photocraft_compose::masks::checked_feathered_pixel_mask(mask, grow(bounds, sigma))
+        .map_err(|error| EngineError::Other(format!("Puppet Warp cannot compute the feathered linked mask: {error}")))
 }
 
 /// Subtract alpha within a mesh footprint. Keep pixels and tiles outside that footprint intact.
@@ -595,8 +592,8 @@ fn puppet(s: &mut Session, p: &Value, cmd: &str) -> Result<Value> {
                 after_mask.surface = surface.clone();
             }
             let bounds = rest.content_bounds();
-            let before_feather = puppet_feathered_mask(layer, mask, bounds)?;
-            let after_feather = puppet_feathered_mask(layer, &after_mask, bounds)?;
+            let before_feather = puppet_feathered_mask(mask, bounds)?;
+            let after_feather = puppet_feathered_mask(&after_mask, bounds)?;
             puppet_subtract(&mut rest, &destination, |x, y, a| {
                 let coverage = |m: &photocraft_doc::LayerMask, feather: Option<&Surface>| {
                     feather.map_or_else(|| m.value(x, y), |s| s.sample_channel(x, y, 0)).clamp(0.0, 1.0)

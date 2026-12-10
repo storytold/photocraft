@@ -201,26 +201,68 @@ pub fn combined_mask(layer: &Layer, canvas: Rect) -> Option<Surface> {
     Some(cached_mask(cache(), key(layer, canvas), || (build_mask(layer, canvas), layer.mask.as_ref().map(|m| m.surface.clone()))))
 }
 
-/// The feathered pixel mask would exceed the shared mask builder's working limit.
-#[derive(Clone, Copy, Debug)]
-pub struct PixelMaskBudgetExceeded;
+/// Why a checked feathered mask could not be produced.
+#[derive(Debug)]
+pub enum CheckedMaskError {
+    WorkingLimit,
+    BlurScratch,
+    Raster(photocraft_raster::AllocationError),
+}
 
-/// Build just the feathered pixel mask for an operation that needs exact coverage.
-/// Display rendering can fall back to the default mask above the working limit; editing
-/// callers receive an error instead so they cannot mistake that fallback for real coverage.
-pub fn checked_feathered_pixel_mask(layer: &Layer, canvas: Rect) -> Result<Option<Surface>, PixelMaskBudgetExceeded> {
-    let Some(mask) = layer.mask.as_ref().filter(|m| m.enabled && feather_sigma(m.feather) > 0.0) else { return Ok(None) };
-    let area = pixel_feather_area(mask, feather_sigma(mask.feather)).intersect(&canvas);
+impl std::fmt::Display for CheckedMaskError {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        match self {
+            Self::WorkingLimit => f.write_str("the feathered mask exceeds the working memory limit"),
+            Self::BlurScratch => f.write_str("not enough memory for the feather blur"),
+            Self::Raster(error) => std::fmt::Display::fmt(error, f),
+        }
+    }
+}
+
+/// Build the feathered pixel mask for an edit that needs valid coverage. Do not read the
+/// display cache: it can hold constant or unblurred fallback coverage.
+pub fn checked_feathered_pixel_mask(mask: &photocraft_doc::LayerMask, canvas: Rect) -> Result<Option<Surface>, CheckedMaskError> {
+    let sigma = feather_sigma(mask.feather);
+    if !mask.enabled || sigma <= 0.0 {
+        return Ok(None);
+    }
+    let generation = photocraft_raster::spill::read_error_generation();
+    let area = pixel_feather_area(mask, sigma).intersect(&canvas);
+    // Bounds scanning can read spill tiles too. Do not let a failed read masquerade as
+    // a solid default mask (an empty area would otherwise skip try_read_region).
+    let scratch_error = |error| CheckedMaskError::Raster(photocraft_raster::AllocationError::ScratchRead(error));
+    photocraft_raster::spill::check_since(generation).map_err(scratch_error)?;
+    mask.surface.scratch_health().map_err(scratch_error)?;
     if !mask_work_fits(area) {
-        return Err(PixelMaskBudgetExceeded);
+        return Err(CheckedMaskError::WorkingLimit);
     }
-    if layer.vector_mask.is_some() {
-        let mut raster = layer.clone();
-        raster.vector_mask = None;
-        Ok(combined_mask(&raster, canvas))
-    } else {
-        Ok(combined_mask(layer, canvas))
+    let mut out = Surface::with_default(FORMAT, &[pixel_mask_default(mask)]);
+    if !area.is_empty() {
+        let (w, h) = (area.width() as usize, area.height() as usize);
+        let mut values = mask.surface.try_read_region(area).map_err(CheckedMaskError::Raster)?;
+        let channels = mask.surface.channels();
+        if channels > 1 {
+            for i in 0..w * h {
+                values[i] = values[i * channels];
+            }
+            values.truncate(w * h);
+        }
+        if mask.density < 1.0 {
+            for value in &mut values {
+                *value = 1.0 - mask.density * (1.0 - *value);
+            }
+        }
+        if !photocraft_vector::feather::try_gaussian(&mut values, w, h, sigma) {
+            return Err(CheckedMaskError::BlurScratch);
+        }
+        out.try_write_region(area, &values).map_err(CheckedMaskError::Raster)?;
     }
+    Ok(Some(out))
+}
+
+fn pixel_mask_default(mask: &photocraft_doc::LayerMask) -> f32 {
+    let d = mask.surface.default_pixel().first().copied().unwrap_or(1.0);
+    1.0 - mask.density * (1.0 - d)
 }
 
 fn pixel_feather_area(mask: &photocraft_doc::LayerMask, sigma: f32) -> Rect {
@@ -241,10 +283,7 @@ fn build_mask(layer: &Layer, canvas: Rect) -> Surface {
     // Far outside the path the vector mask is constant.
     let far = Rect::from_xywh(canvas.x0 - 1_000_000, canvas.y0 - 1_000_000, 1, 1);
     let v_out = compiled.as_ref().map_or(1.0, |vm| vm.render_sequential(far)[0]);
-    let p_def = pixel.map_or(1.0, |m| {
-        let d = m.surface.default_pixel().first().copied().unwrap_or(1.0);
-        1.0 - m.density * (1.0 - d)
-    });
+    let p_def = pixel.map_or(1.0, pixel_mask_default);
     // Where the product can differ from `p_def × v_out`: the path's bounds, plus the pixel
     // mask's painted tiles when the vector mask lets them through outside the path, each grown
     // by its feather.

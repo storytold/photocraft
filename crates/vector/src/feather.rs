@@ -223,27 +223,37 @@ fn transpose_into(v: &[f32], out: &mut [f32], w: usize, h: usize) {
 /// axes are processed in parallel on bounded OS threads, preserving each line's floating-point
 /// operation order.
 pub fn gaussian(v: &mut [f32], w: usize, h: usize, sigma: f32) {
-    if w == 0 || h == 0 || v.len() != w.saturating_mul(h) {
-        return;
+    let _ = try_gaussian(v, w, h, sigma);
+}
+
+/// Apply [`gaussian`] and report whether it completed. If the plane shape is invalid or
+/// neither blur can reserve its scratch buffers, the input is left untouched.
+#[must_use]
+pub fn try_gaussian(v: &mut [f32], w: usize, h: usize, sigma: f32) -> bool {
+    if v.len() != w.saturating_mul(h) {
+        return false;
     }
-    let Some(pass) = BoxPass::for_sigma(sigma) else { return };
+    if v.is_empty() {
+        return true;
+    }
+    let Some(pass) = BoxPass::for_sigma(sigma) else { return true };
     // Each pass reads `r + 1` samples past a pixel, so three see `3(r + 1)` past the edge. Clamping
     // every pass at the edge instead repeated the blurred values there, which brightened a 32 px
     // feather by up to 12 levels where the canvas cut it off.
     let m = pass.r.saturating_add(1).saturating_mul(3);
-    blur_plane(v, w, h, pass, m);
+    blur_plane(v, w, h, pass, m)
 }
 
 /// Three box passes along each axis of the `w`×`h` plane, every line continued `halo` samples
 /// past its ends ([`blur_padded_line`]).
-fn blur_plane(v: &mut [f32], w: usize, h: usize, pass: BoxPass, halo: usize) {
+fn blur_plane(v: &mut [f32], w: usize, h: usize, pass: BoxPass, halo: usize) -> bool {
     // Reserve everything before modifying the input, so an allocation failure can use the
     // sequential fallback (which also reserves first) and never leaves a half-blurred mask.
     let mut transposed = Vec::new();
     let buffers = if transposed.try_reserve_exact(v.len()).is_ok() { worker_buffers(h, w, halo).zip(worker_buffers(w, h, halo)) } else { None };
     let Some((mut rows, mut columns)) = buffers else {
-        gaussian_sequential(v, w, h, pass, halo);
-        return;
+        drop(transposed);
+        return gaussian_sequential(v, w, h, pass, halo);
     };
     transposed.resize(v.len(), 0.0);
     note_buffer(v.len());
@@ -251,19 +261,20 @@ fn blur_plane(v: &mut [f32], w: usize, h: usize, pass: BoxPass, halo: usize) {
     transpose_into(v, &mut transposed, w, h);
     blur_rows(&mut transposed, h, pass, halo, &mut columns);
     transpose_into(&transposed, v, h, w);
+    true
 }
 
 /// Allocation-light reference path used if parallel transpose storage cannot be reserved. It
 /// reserves its lines before touching `v`: without them the plane is left as it was, never half
 /// blurred.
-fn gaussian_sequential(v: &mut [f32], w: usize, h: usize, pass: BoxPass, halo: usize) {
+fn gaussian_sequential(v: &mut [f32], w: usize, h: usize, pass: BoxPass, halo: usize) -> bool {
     let mut line = Vec::new();
     let len = w.max(h);
     if line.try_reserve_exact(len).is_err() {
-        return;
+        return false;
     }
     line.resize(len, 0.0);
-    let Some((mut padded, mut scratch)) = line_buffers(len, halo) else { return };
+    let Some((mut padded, mut scratch)) = line_buffers(len, halo) else { return false };
     for axis in [false, true] {
         let (lines, line_len) = if axis { (w, h) } else { (h, w) };
         for k in 0..lines {
@@ -280,6 +291,7 @@ fn gaussian_sequential(v: &mut [f32], w: usize, h: usize, pass: BoxPass, halo: u
             }
         }
     }
+    true
 }
 
 #[cfg(test)]
@@ -447,9 +459,12 @@ mod tests {
         for fail in [w, h] {
             FAIL_LINE_BUFFERS.store(fail, std::sync::atomic::Ordering::Relaxed);
             let mut got = source.clone();
-            gaussian(&mut got, w, h, sigma);
+            let blurred = try_gaussian(&mut got, w, h, sigma);
             FAIL_LINE_BUFFERS.store(0, std::sync::atomic::Ordering::Relaxed);
-            assert!(got == want || got == source, "lines of {fail} failing left a partly blurred plane");
+            // Failing the shorter buffer can use the sequential path. Failing the longer
+            // buffer also blocks the sequential path and must not report success.
+            assert_eq!(blurred, fail == h);
+            assert_eq!(&got, if blurred { &want } else { &source });
         }
     }
 }
