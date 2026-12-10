@@ -117,6 +117,14 @@ impl Desktop {
     fn active(&self) -> Option<usize> {
         self.h.state().session.active_index()
     }
+    fn new_view(&mut self) -> ViewportId {
+        let before: HashSet<ViewportId> = self.host.borrow().windows.keys().copied().collect();
+        let state = self.h.state_mut();
+        let ctx = state.ctx().clone();
+        crate::menus::invoke(state, &ctx, "window.arrange.newWindowForDocument", json!({})).unwrap();
+        self.steps(3);
+        self.host.borrow().windows.keys().copied().find(|id| !before.contains(id)).expect("the second view's OS window")
+    }
     /// Gives `name`'s window OS focus (`None`: the main window), as a click on it does.
     fn focus(&mut self, name: Option<&str>) {
         let viewport = name.map(|name| self.viewport(name));
@@ -128,7 +136,9 @@ impl Desktop {
     }
     /// Minimises `name`'s window as the OS – button does: the window loses focus, which goes to no window of the app.
     fn minimise(&mut self, name: &str) {
-        let viewport = self.viewport(name);
+        self.minimise_viewport(self.viewport(name));
+    }
+    fn minimise_viewport(&mut self, viewport: ViewportId) {
         let mut host = self.host.borrow_mut();
         host.minimized.insert(viewport);
         host.focused = Some(ViewportId::from_hash_of("outside the app"));
@@ -150,6 +160,68 @@ impl Desktop {
         self.host.borrow_mut().closing.clear();
         self.steps(2);
     }
+}
+
+#[test]
+fn minimising_a_second_view_keeps_the_document_active_in_the_main_window() {
+    let mut desktop = Desktop::new(&["Other", "Docked"], &["Docked"]);
+    let docked = desktop.index("Docked");
+    assert_eq!(desktop.active(), Some(docked));
+    let second = desktop.new_view();
+    desktop.focus(Some("Other"));
+    desktop.focus_viewport(Some(second));
+    assert_eq!(desktop.active(), Some(docked));
+    desktop.minimise_viewport(second);
+    assert_eq!(desktop.active(), Some(docked), "the main view keeps its document active even behind Other");
+
+    let app = desktop.h.state();
+    let canvas = super::CanvasHost::main(docked).canvas_id();
+    assert!(super::ToolHost::shown_space(app.ctx(), canvas).is_some(), "the document is still drawn in the main window");
+}
+
+#[test]
+fn minimising_a_duplicate_keeps_the_document_active_in_a_floating_window_behind_another_document() {
+    let mut desktop = Desktop::new(&["Other", "Front"], &[]);
+    let front = desktop.index("Front");
+    desktop.focus(Some("Front"));
+    let primary = desktop.viewport("Front");
+    let second = desktop.new_view();
+    desktop.focus(Some("Other"));
+    desktop.focus_viewport(Some(second));
+    assert_eq!(desktop.active(), Some(front));
+    desktop.minimise_viewport(second);
+    assert_eq!(desktop.active(), Some(front), "the original floating view is still visible behind Other");
+    desktop.minimise_viewport(primary);
+    assert_eq!(desktop.active(), Some(desktop.index("Other")), "minimising the last view hands off to Other");
+}
+
+#[test]
+fn a_minimised_main_window_does_not_keep_its_document_active() {
+    let mut desktop = Desktop::new(&["Other", "Docked"], &["Docked"]);
+    let docked = desktop.index("Docked");
+    let second = desktop.new_view();
+    desktop.focus(Some("Other"));
+    desktop.focus_viewport(Some(second));
+    assert_eq!(desktop.active(), Some(docked));
+    desktop.minimise_viewport(ViewportId::ROOT);
+    desktop.minimise_viewport(second);
+    assert_eq!(desktop.active(), Some(desktop.index("Other")), "the minimised docked view is no successor");
+}
+
+#[test]
+fn home_does_not_count_as_a_visible_document_view() {
+    let mut desktop = Desktop::new(&["Other", "Docked"], &["Docked"]);
+    let docked = desktop.index("Docked");
+    let second = desktop.new_view();
+    desktop.focus(Some("Other"));
+    desktop.focus_viewport(Some(second));
+    assert_eq!(desktop.active(), Some(docked));
+    let ctx = desktop.h.ctx.clone();
+    crate::menus::invoke(desktop.h.state_mut(), &ctx, "window.home", json!({})).unwrap();
+    desktop.steps(2);
+    assert!(desktop.h.state().drop_canvas_rect.is_none(), "Home covers the docked view");
+    desktop.minimise_viewport(second);
+    assert_eq!(desktop.active(), Some(desktop.index("Other")));
 }
 
 #[test]
@@ -211,14 +283,7 @@ fn a_second_view_closed_in_the_same_pass_does_not_keep_the_document_active() {
     // Front with no visible window, so Behind takes over.
     let mut desktop = Desktop::new(&["Behind", "Front"], &[]);
     let primary = desktop.viewport("Front");
-    let before: HashSet<ViewportId> = desktop.host.borrow().windows.keys().copied().collect();
-    let front_id = desktop.h.state().session.documents()[desktop.index("Front")].doc.id;
-    let view = desktop.h.state().ui.views[desktop.index("Front")].clone();
-    let state = desktop.h.state_mut();
-    let window = state.ui.document_windows.new_window_for(&front_id, Rect::from_min_size(pos2(300.0, 200.0), vec2(400.0, 300.0)));
-    state.ui.window_views.insert(window, view);
-    desktop.steps(3);
-    let second = desktop.host.borrow().windows.keys().copied().find(|id| !before.contains(id)).expect("the second view's OS window");
+    let second = desktop.new_view();
     desktop.focus(Some("Behind"));
     desktop.focus_viewport(Some(second));
     desktop.focus_viewport(Some(primary));
