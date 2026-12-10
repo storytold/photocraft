@@ -121,10 +121,14 @@ pub(crate) fn canvas_key(app: &PhotocraftApp) -> Option<u64> {
     app.adjust_previous.as_ref().filter(|p| p.held).map(|p| p.layer.0)
 }
 
-/// Ends a hold whose row is no longer drawn: Properties is not shown, or shows another layer.
-pub(crate) fn release_unshown(app: &mut PhotocraftApp, properties_shown: bool) {
-    let active = app.session.active().and_then(|st| st.active_layer);
-    if app.adjust_previous.as_ref().is_some_and(|p| p.held && (!properties_shown || active != Some(p.layer))) {
+/// Ends a hold that no longer has its input: Properties is not shown or shows another layer or document, or neither a
+/// pointer button nor Space is down. A replayed panel does not run on a release away from the button (over the canvas, or
+/// after the window lost focus), and a mask body of the same layer never ends the hold, so the panel can't be relied on.
+pub(crate) fn release_unshown(app: &mut PhotocraftApp, ctx: &egui::Context, properties_shown: bool) {
+    let Some(p) = app.adjust_previous.as_ref().filter(|p| p.held) else { return };
+    let active = app.session.active().map(|st| (st.doc.id, st.active_layer));
+    let input_down = ctx.input(|i| i.pointer.any_down() || i.key_down(egui::Key::Space));
+    if !properties_shown || !input_down || active != Some((p.doc, Some(p.layer))) {
         hold(app, false);
     }
 }

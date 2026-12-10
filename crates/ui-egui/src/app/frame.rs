@@ -283,7 +283,7 @@ impl PhotocraftApp {
         if !properties_shown {
             self.properties_hidden = self.properties_hidden.saturating_add(2);
         }
-        crate::adjustment_bottom_row::release_unshown(self, properties_shown);
+        crate::adjustment_bottom_row::release_unshown(self, ui.ctx(), properties_shown);
         if home || !crate::blend_preview::layers_shown(self) {
             crate::blend_preview::clear(self);
         }
