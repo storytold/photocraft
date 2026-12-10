@@ -423,7 +423,7 @@ pub(crate) fn mix_through_selection(
             sel.sample_row_strided(r.y0.saturating_add(j as i32), r.x0, 1, 0, &mut coverage);
         }
         for (i, ((a, o), k)) in edited_row.iter().zip(orig_row).zip(&coverage).enumerate() {
-            if (*k <= 0.0 || a == o)
+            if photocraft_raster::keeps_stored(*k, o, a)
                 && let Some(p) = stored.and_then(|s| s.get((j * w + i) * n..(j * w + i + 1) * n))
             {
                 out.extend_from_slice(p);
