@@ -247,16 +247,6 @@ pub(crate) fn canvas_key(app: &PhotocraftApp) -> Option<(u64, String)> {
     app.gradient.panel.as_ref().map(|(layer, params)| (layer.0, params.to_string()))
 }
 
-#[cfg(test)]
-pub(crate) mod testing {
-    use super::*;
-
-    /// Sets the edit that a drag in the Properties panel's gradient rows previews on `layer`.
-    pub(crate) fn drag_in_panel(app: &mut PhotocraftApp, layer: LayerId, params: Value) {
-        app.gradient.panel = Some((layer, params));
-    }
-}
-
 /// Pixels of a gradient fill's Layers-panel thumbnail, `side` pixels square: the fill as it lays out (style, angle,
 /// scale, offset, reverse, stops, midpoints and opacity) in a square, as Photoshop shows it.
 /// `None` for other fills.
@@ -313,4 +303,14 @@ pub fn options_changed(app: &mut PhotocraftApp, before: &crate::state::ToolOptio
 /// Properties panel for a live gradient. Every change uses the existing gradient commands.
 pub fn properties(app: &mut PhotocraftApp, ui: &mut egui::Ui, layer: &Layer) {
     properties_panel::show(app, ui, layer);
+}
+
+#[cfg(test)]
+pub(crate) mod testing {
+    use super::*;
+
+    /// Sets the edit that a drag in the Properties panel's gradient rows previews on `layer`.
+    pub(crate) fn drag_in_panel(app: &mut PhotocraftApp, layer: LayerId, params: Value) {
+        app.gradient.panel = Some((layer, params));
+    }
 }
