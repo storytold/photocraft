@@ -16,6 +16,7 @@
 use std::hash::{Hash, Hasher};
 
 use craft::ui::contract::{MemoKey, MemoProps, MemoView};
+use photocraft_engine::color_cmds::ColorExt;
 
 use super::PhotocraftApp;
 use crate::color_picker_ui::PickWindow;
@@ -142,7 +143,7 @@ pub(crate) fn title_bar(app: &PhotocraftApp) -> u64 {
 /// rollover outlines on the canvas, which effects lists and groups are open (view state off the document's revision,
 /// the active document's `Tracked` revision, #15709), a pending crop's rows and the background colour they show, the Smart Filter row picked on its own and what it is asked to do in its next
 /// pass (open a row for renaming, focus its Name filter, reveal a layer, follow the Move tool's pick), the Info panel the pointer's document pixel, the zoom and the Eyedropper's Sample
-/// Size it samples at, the Crop tool's frame size and the Zoom tool's hint inputs, the Clone Source panel the pairing at the last hover point, the
+/// Size it samples at, the Crop tool's frame size, the Zoom tool's hint inputs and whether the Type tool has a text edit open, the Clone Source panel the pairing at the last hover point, the
 /// Modifier Keys panel the latched keys, which their use releases, the Properties panel the colour its well's open
 /// Color Picker previews and the answer that picker left, the Histogram the adjustment preview it counts and the
 /// histograms its worker lands (`histogram_panel::update`, with no command). Brush
@@ -160,14 +161,21 @@ pub(crate) fn panel(app: &PhotocraftApp, id: &str) -> u64 {
             let requests = (app.layers_rename, app.find_layers_focus, app.pending_reveal.as_ref().map(|(layer, _)| *layer), app.move_pick, filter_pick);
             // A pending crop's rows, and the background colour its Background row shows (#17661).
             let crop = crate::layer_row_ui::CropRows::of(app).map(|rows| (rows, app.session.tools.background.map(f32::to_bits)));
-            version(app, (app.canvas_hover_layer, app.session.active_tracked().map(|st| st.revision().count), requests, crop))
+            // The platform can report a new monitor profile without running an editor command.
+            let monitor =
+                app.session.active().filter(|st| super::layers_tree::uses_thumbnail_display(&st.doc)).map(|_| app.session.color().monitor().content_hash());
+            version(app, (app.canvas_hover_layer, app.session.active_tracked().map(|st| st.revision().count), requests, crop, monitor))
         }
         "info" => {
             let crop = crate::crop_ui::info_size(app).map(|size| size.map(f64::to_bits));
             let pointer = app.hover_doc.map(|at| at.map(f64::to_bits));
             let sample = (app.current_zoom().to_bits(), app.ui.tool_options.eyedropper.size.pixels());
-            // The Zoom tool's hint reads the options bar's direction and a drag's end (#17963).
-            version(app, (pointer, sample, crop, app.ui.analysis.hide_color_samplers, super::info::zoom_hint_inputs(app)))
+            // The Zoom tool's hint reads the options bar's direction and a drag's end (#17963); the Type tool's
+            // whether a text edit is open (#17908). Only the Type tool's hint shows the edit, so the key is
+            // Type-tool scoped: a text edit opened by another tool (Vertical Type, a Type Mask session, the Move
+            // tool's double-click, the paragraph dialog) leaves the Info body alone.
+            let hints = (super::info::zoom_hint_inputs(app), app.ui.tool == Tool::Type && app.ui.text_edit.is_some());
+            version(app, (pointer, sample, crop, app.ui.analysis.hide_color_samplers, hints))
         }
         "cloneSource" => version(app, app.ui.presets_ui.clone_cursor.map(|(document, at)| (document, at.map(f64::to_bits)))),
         "modifierKeys" => version(app, app.ui.shell.latched),

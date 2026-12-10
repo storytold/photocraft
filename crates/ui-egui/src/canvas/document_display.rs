@@ -356,6 +356,9 @@ pub(crate) fn show(app: &mut PhotocraftApp, ui: &mut egui::Ui, view: &mut View, 
     if let Some((from, anchor)) = ease {
         canvas = canvas.ease_from(from, anchor);
     }
+    if let Some((x, y)) = super::rulers::texts(app, idx) {
+        canvas = canvas.rulers(x, y);
+    }
     let mut guides = None;
     let mut turned = None;
     // What the CPU display read from the composite this pass, and how long its pass took.
