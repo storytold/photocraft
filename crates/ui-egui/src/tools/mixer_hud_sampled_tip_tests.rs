@@ -114,3 +114,31 @@ fn a_tip_swapped_to_sampled_mid_drag_keeps_setting_hardness_not_opacity() {
     assert_eq!(a.session.tools.brush.opacity, opacity, "the hardness level is not copied into the opacity");
     readout(&mut a, ToolEvent::Up { x: 100.0, y: 70.0 });
 }
+
+/// A drag that began on a sampled tip keeps its two rows, Diameter and Opacity, when the tip is swapped to a round one
+/// mid-drag: the round-tip Opacity row is for a drag that began varying hardness (#19335 review).
+#[test]
+fn a_sampled_drag_keeps_two_rows_after_a_swap_to_a_round_tip() {
+    let mut a = app(Tool::MixerBrush);
+    readout(&mut a, ToolEvent::Down { x: 100.0, y: 50.0, pressure: 1.0 });
+    *a.session.tools.brush.tip = TipShape::Round;
+    let rows = readout(&mut a, ToolEvent::Move { x: 110.0, y: 50.0, pressure: 1.0 });
+    let labels: Vec<&str> = rows.iter().map(|(label, _)| label.as_str()).collect();
+    assert_eq!(labels, ["Diameter:", "Opacity:"], "no repeated Opacity row");
+    readout(&mut a, ToolEvent::Up { x: 110.0, y: 50.0 });
+}
+
+/// A drag that began on a round tip keeps its three rows, Diameter, Hardness and Opacity, when the tip is swapped to a
+/// sampled one mid-drag (#19335 review).
+#[test]
+fn a_round_drag_keeps_three_rows_after_a_swap_to_a_sampled_tip() {
+    let mut a = app(Tool::MixerBrush);
+    *a.session.tools.brush.tip = TipShape::Round;
+    readout(&mut a, ToolEvent::Down { x: 100.0, y: 50.0, pressure: 1.0 });
+    *a.session.tools.brush.tip = chalk_tip();
+    let rows = readout(&mut a, ToolEvent::Move { x: 110.0, y: 50.0, pressure: 1.0 });
+    let labels: Vec<&str> = rows.iter().map(|(label, _)| label.as_str()).collect();
+    assert_eq!(labels.len(), 3, "the rows of a round-tip gesture: {labels:?}");
+    assert_eq!(labels[2], "Opacity:");
+    readout(&mut a, ToolEvent::Up { x: 110.0, y: 50.0 });
+}

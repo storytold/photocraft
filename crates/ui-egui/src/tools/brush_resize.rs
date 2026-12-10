@@ -218,8 +218,9 @@ impl PaintResize {
         let words = cx.words::<CanvasControlWords>();
         let mut rows = self.resize.readout_rows(&cx.units(), &words);
         // The reference's third row is there beside a Hardness row; with "Vary Round Brush Hardness on HUD" off the
-        // level row is already Opacity, and a second one would repeat it.
-        if varies_hardness(app) {
+        // level row is already Opacity, and a second one would repeat it. The gesture's own kind decides, as at the
+        // press: a tip swapped mid-drag does not turn its second row into a third.
+        if self.hardness_at_press {
             let brush = &app.session.tools.brush;
             let stored_opacity = (f64::from(brush.opacity) * 100.0).round();
             let opacity = match app.ui.tool {
@@ -227,14 +228,16 @@ impl PaintResize {
                 Tool::BackgroundEraser => Some(f64::from(app.ui.tool_options.bg_tolerance)),
                 Tool::ArtHistoryBrush => Some(stored_opacity),
                 // A sampled tip's readout is #17617's, so only the round tip gets the row (#16792, #17736).
-                Tool::Brush | Tool::MixerBrush => brush.tip.bitmap().is_none().then_some(stored_opacity),
+                Tool::Brush => brush.tip.bitmap().is_none().then_some(stored_opacity),
+                // The Mixer Brush decides at the press (`hardness_at_press` is false for a sampled tip), so a swap either way keeps its rows.
+                Tool::MixerBrush => Some(stored_opacity),
                 _ => None,
             };
             if let Some(opacity) = opacity {
                 rows.push((words.opacity.clone(), cx.units().percent(opacity)));
             }
         }
-        if levels_tolerance(app) && varies_hardness(app) {
+        if levels_tolerance(app) && self.hardness_at_press {
             let tolerance = cx.units().text(UnitKind::Percent, f64::from(app.ui.tool_options.cr_tolerance), 0..=0);
             rows.push((words.opacity.clone(), tolerance));
         }
