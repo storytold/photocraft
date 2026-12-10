@@ -157,7 +157,10 @@ fn move_anchors(s: &mut Session, p: &Value) -> Result<Value> {
                     return Err("`duplicate` takes every anchor of each subpath it copies".into());
                 }
             }
-            return edit::duplicate_subpaths(path, &anchors, d).map(|_| ());
+            edit::duplicate_subpaths(path, &anchors, d)?;
+            // The copies can take the path past the knot limit `path.set` enforces: refuse that here, before the edit
+            // commits.
+            return photocraft_vector::flatten::validate_path(path).map_err(str::to_string);
         }
         if curvature { edit::move_anchors_curvature(path, &anchors, d) } else { edit::move_anchors(path, &anchors, d) }
     })
@@ -965,6 +968,25 @@ mod tests {
         }
         assert_eq!(work(&s), before, "the path is unchanged");
         assert_eq!(s.active().unwrap().history.entries().len(), steps);
+    }
+
+    /// A duplicate whose result would pass the 4096-knot limit is refused with no edit, so it never commits a path that
+    /// a later `path.set` refuses.
+    #[test]
+    fn duplicate_past_the_knot_limit_is_refused() {
+        let mut s = session();
+        let sub = |y: usize| json!({"closed": true, "knots": (0..1100).map(|i| [i as f64 * 0.5, y as f64]).collect::<Vec<_>>()});
+        s.execute("path.set", json!({"path": {"subpaths": [sub(10), sub(40)]}})).unwrap();
+        let (before, steps) = (work(&s), s.active().unwrap().history.entries().len());
+        let anchors: Vec<[usize; 2]> = (0..2).flat_map(|sp| (0..1100).map(move |k| [sp, k])).collect();
+        let e = s.execute("path.moveAnchors", json!({"anchors": anchors, "move": [5, 5], "duplicate": true})).unwrap_err().to_string();
+        assert!(e.contains("4096"), "{e}");
+        assert_eq!(work(&s), before, "the path is unchanged");
+        assert_eq!(s.active().unwrap().history.entries().len(), steps);
+        // Within the limit the same duplicate still works.
+        let anchors: Vec<[usize; 2]> = (0..1100).map(|k| [0, k]).collect();
+        s.execute("path.moveAnchors", json!({"anchors": anchors, "move": [5, 5], "duplicate": true})).unwrap();
+        assert_eq!(work(&s).subpaths.len(), 3);
     }
 
     /// Two closed squares; the second subtracts.
