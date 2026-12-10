@@ -790,7 +790,8 @@ pub(crate) fn finish(app: &mut PhotocraftApp, dx: f64, dy: f64) {
     // A layer that changed board is clipped by its new board, not the old one the preview showed,
     // so the canvas recomposites instead of keeping the preview.
     let Some(p) = shown.filter(|_| result.get("nested").is_none()) else { return };
-    crate::canvas::shown_as_document(app, p.doc, is_preview_key);
+    // An output that missed the last preview still needs to redraw where it saw the layer.
+    crate::canvas::shown_as_document(app, p.doc, |key| key == p.key());
 }
 
 #[cfg(test)]
