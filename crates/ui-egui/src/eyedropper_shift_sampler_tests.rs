@@ -216,6 +216,8 @@ fn a_shift_drag_off_the_canvas_keeps_the_sampler_inside() {
     let mut app = app();
     drag(&mut app, [50.3, 50.3], &[([120.2, 90.2], SHIFT), ([-30.0, 90.2], SHIFT)], [-30.0, 90.2], SHIFT);
     assert_eq!(samplers(&app), vec![[120.5, 90.5]]);
+    // CodeRabbit on #17994: leaving the canvas, and releasing there, is a supported gesture; it reports no error.
+    assert!(!app.ui.status_error, "no error status after the drag left the canvas: {:?}", app.ui.status);
 }
 
 /// #17994 review (autocraft-bot): Escape in the middle of a Shift drag puts a grabbed sampler back

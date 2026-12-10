@@ -356,7 +356,13 @@ impl<'a> PcEyedropper<'a> {
             return;
         }
         let at = self.scope.with_app(|app| {
-            let _ = app.run("view.colorSamplers.move", json!({"index": index, "x": p.x, "y": p.y}));
+            // Off the canvas the sampler stays on its last pixel. The command would refuse, and the refusal shows as an
+            // error in the status bar for a gesture that is allowed, so it isn't sent.
+            let inside =
+                app.session.active().is_some_and(|d| (0.0..f64::from(d.doc.size.width)).contains(&p.x) && (0.0..f64::from(d.doc.size.height)).contains(&p.y));
+            if inside {
+                let _ = app.run("view.colorSamplers.move", json!({"index": index, "x": p.x, "y": p.y}));
+            }
             app.session.active().and_then(|d| Some((d.color_samplers.get(index).copied()?, d.revision)))
         });
         if let (Some(undo), Some((at, revision))) = (self.state.undo.as_mut(), at) {
