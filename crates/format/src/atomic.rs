@@ -349,7 +349,7 @@ fn replace_with(fs: &dyn AtomicFs, retry: RenameRetry, path: &Path, follow: bool
             Err(e) => {
                 // A partial temp file may exist; the destination was never touched.
                 let _ = fs.remove(&candidate);
-                return Err(write_error(e, path, &dir));
+                return Err(write_error(e, &target, &dir));
             }
         }
     }
@@ -372,7 +372,7 @@ fn replace_with(fs: &dyn AtomicFs, retry: RenameRetry, path: &Path, follow: bool
     let swap = || if replacing { fs.replace_existing(&tmp, &target) } else { fs.rename(&tmp, &target) };
     if let Err(e) = retry_rename(retry, swap) {
         let _ = fs.remove(&tmp);
-        return Err(rename_error(e, path));
+        return Err(rename_error(e, &target));
     }
     // The new bytes are in place, but until the directory is flushed the rename may not survive
     // a power loss (#4968). Windows fails the save on any failed flush (#7858). Elsewhere a file
@@ -380,9 +380,9 @@ fn replace_with(fs: &dyn AtomicFs, retry: RenameRetry, path: &Path, follow: bool
     // so the caller keeps the document unsaved and its recovery data instead of discarding them
     // on a save that may not last.
     #[cfg(windows)]
-    dir_synced(fs.sync_dir(&dir)).map_err(|e| publication_error(e, path))?;
+    dir_synced(fs.sync_dir(&dir)).map_err(|e| publication_error(e, &target))?;
     #[cfg(not(windows))]
-    dir_synced(fs.sync_dir(&dir)).map_err(|e| unconfirmed_error(e, path))?;
+    dir_synced(fs.sync_dir(&dir)).map_err(|e| unconfirmed_error(e, &target))?;
     Ok(())
 }
 
