@@ -78,13 +78,24 @@ pub fn warp_interp(choice: Interp, fmt: PixelFormat) -> Interp {
 /// Places a smart object's source image (`src`, its pixels in `src_rect`) in the document:
 /// through `warp` (source space) and then the affine `t` (source → document) in one resampling
 /// pass, an exact shift for whole-pixel translations (so conversions and re-renders are
-/// lossless), bicubic otherwise. A warp ignores the interpolation choice and always samples with
-/// the smooth kernel of [`warp_interp`], as the reference application's smart-object warps do. Shared by the engine's re-render and PSD export's filter cache.
+/// lossless), bicubic otherwise.
 pub fn place_source(
     src: &Surface,
     src_rect: Rect,
     t: &photocraft_geom::Affine,
     warp: Option<&photocraft_geom::warp::Warp>,
+) -> Result<Surface, photocraft_raster::AllocationError> {
+    place_source_sampled(src, src_rect, t, warp, Interp::Bicubic)
+}
+
+/// [`place_source`] with an explicit placement sampler. Non-identity mesh warps
+/// use their smooth kernel, as the reference application's Smart Object warps do.
+pub fn place_source_sampled(
+    src: &Surface,
+    src_rect: Rect,
+    t: &photocraft_geom::Affine,
+    warp: Option<&photocraft_geom::warp::Warp>,
+    interpolation: Interp,
 ) -> Result<Surface, photocraft_raster::AllocationError> {
     let [a, b, c, d, e, f] = t.m;
     if let Some(w) = warp.filter(|w| !w.is_identity()) {
@@ -100,7 +111,7 @@ pub fn place_source(
     if near(a, 1.0) && near(b, 0.0) && near(c, 0.0) && near(d, 1.0) && near(e, e.round()) && near(f, f.round()) {
         return Ok(crate::resample::translate_surface(src, e.round() as i32, f.round() as i32));
     }
-    crate::transform::warp_surface(src, src_rect, &crate::transform::Homography([a, c, e, b, d, f, 0.0, 0.0, 1.0]), Interp::Bicubic)
+    crate::transform::warp_surface(src, src_rect, &crate::transform::Homography([a, c, e, b, d, f, 0.0, 0.0, 1.0]), interpolation)
 }
 
 /// [`place_source`] through a projective map `h` (source → document; Distort, Perspective): the
@@ -111,6 +122,18 @@ pub fn place_source_projective(
     h: &crate::transform::Homography,
     warp: Option<&photocraft_geom::warp::Warp>,
 ) -> Result<Surface, photocraft_raster::AllocationError> {
+    place_source_projective_sampled(src, src_rect, h, warp, Interp::Bicubic)
+}
+
+/// [`place_source_projective`] with an explicit placement sampler. Non-identity mesh warps
+/// use their smooth kernel, as the reference application's Smart Object warps do.
+pub fn place_source_projective_sampled(
+    src: &Surface,
+    src_rect: Rect,
+    h: &crate::transform::Homography,
+    warp: Option<&photocraft_geom::warp::Warp>,
+    interpolation: Interp,
+) -> Result<Surface, photocraft_raster::AllocationError> {
     if let Some(w) = warp.filter(|w| !w.is_identity()) {
         let map = |x: f64, y: f64| {
             let (u, v) = w.map(x, y);
@@ -119,7 +142,7 @@ pub fn place_source_projective(
         let rest = |x: f64, y: f64| h.apply(x, y);
         return Ok(mesh(src, src_rect, &map, Fold::Stack(&rest), warp_interp(Interp::Bicubic, src.format()), &Interrupt::NONE));
     }
-    crate::transform::warp_surface(src, src_rect, h, Interp::Bicubic)
+    crate::transform::warp_surface(src, src_rect, h, interpolation)
 }
 
 /// Warps the content of `src` inside `src_rect` through the forward map `f` (source document
