@@ -584,6 +584,14 @@ fn unsharp_mask_keeps_the_typed_fractional_radius_through_apply() {
     h.key_press(Key::Tab);
     h.run_steps(4);
     assert_eq!(command_params(command, &fields_of(h.state(), id))["radius"], json!(1.5), "the preview receives the typed radius");
+    let shown = h
+        .query_all_by_role(Role::SpinButton)
+        .find(|node| node.accesskit_node().label().as_deref().is_some_and(|label| label.trim_end_matches(':') == "Radius"))
+        .expect("the Radius field")
+        .accesskit_node()
+        .value()
+        .unwrap_or_default();
+    assert!(shown.contains("1.5") || shown.contains("1,5"), "the field shows the typed tenths, not a rounded pixel: {shown:?}");
     assert!(ok(h.state_mut(), id), "OK applies the filter");
     let (_, applied) = h.state().session.journal.iter().rev().find(|(name, _)| name == command).expect("the applied filter command");
     assert_eq!(applied["radius"], json!(1.5), "the applied command keeps the fraction");
