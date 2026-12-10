@@ -425,7 +425,16 @@ fn write_start_marker(sentinel: &gpu_startup::SharedSentinel, plan: &gpu_startup
 /// (`photocraft_raster::memory::set_heap_counter`): buffers outside the tile store then push
 /// image tiles to the scratch disk as they are allocated, not two seconds later. No limit is set
 /// here; the budget decides.
-#[cfg(not(target_arch = "wasm32"))]
+///
+/// It wraps the allocator each platform already uses. On Windows that is mimalloc instead of the
+/// system heap: the UI builds and frees many small values every frame, and the system heap's alloc
+/// and free took about 14 % of the UI thread (#15493). Linux keeps glibc, which `malloc_tuning`
+/// tunes to give closed documents' memory back (#8743); macOS keeps its system allocator.
+#[cfg(all(not(target_arch = "wasm32"), windows))]
+#[global_allocator]
+static ALLOCATOR: cap::Cap<mimalloc::MiMalloc> = cap::Cap::new(mimalloc::MiMalloc, usize::MAX);
+
+#[cfg(all(not(target_arch = "wasm32"), not(windows)))]
 #[global_allocator]
 static ALLOCATOR: cap::Cap<std::alloc::System> = cap::Cap::new(std::alloc::System, usize::MAX);
 
@@ -497,13 +506,6 @@ fn prepare_launch() -> Option<Vec<std::ffi::OsString>> {
 
     Some(launch_profile::app_args(early))
 }
-
-/// The allocator on Windows: mimalloc instead of the system heap. The UI builds and frees many small values every
-/// frame, and the system heap's alloc and free took about 14 % of the UI thread (#15493). Linux keeps glibc, which
-/// `malloc_tuning` tunes to give closed documents' memory back (#8743); macOS keeps its system allocator.
-#[cfg(windows)]
-#[global_allocator]
-static ALLOCATOR: mimalloc::MiMalloc = mimalloc::MiMalloc;
 
 fn main() -> eframe::Result {
     #[cfg(not(target_arch = "wasm32"))]
