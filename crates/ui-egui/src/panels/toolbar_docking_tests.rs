@@ -116,7 +116,7 @@ fn migrated_start_toolbar_follows_the_shell_direction() {
         let saved = json!({"panels": {"toolbar": true, "toolbar_side": "start"}});
         crate::dock::apply(h.state_mut(), &saved);
         h.run_steps(4);
-        let x = rect_of(&h, "Lasso Tool").expect("the migrated toolbar is drawn").center().x;
+        let x = rect_of(&h, "Selection Brush Tool").expect("the migrated toolbar is drawn").center().x;
         assert!(if right { x > SIZE.x - 80.0 } else { x < 80.0 }, "{dir:?}: toolbar at x={x}");
     }
 }
