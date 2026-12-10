@@ -195,6 +195,21 @@ fn decorate(row: &mut Row) {
 
 /// The rows before Edit › Menus customization: every command with its label, shortcut and state.
 /// The Keyboard Shortcuts Menus tab reads these, so hidden rows can be unhidden.
+/// File › Scripts: the scripts in the scripts folder, with the scripts that come with the app.
+fn folder_scripts(app: &PhotocraftApp, rows: &mut Vec<Row>, perspective_crop: bool) {
+    let Some(after) = rows.iter().position(|i| i.command.id == "file.scripts.flattenAllMasks") else { return };
+    let sp = ["File", "Scripts"];
+    let runs = crate::scripts::can_run(app);
+    let listed: Vec<Row> = crate::scripts::folder_scripts(app)
+        .iter()
+        .enumerate()
+        .map(|(i, (name, _))| Row::new(&sp, format!("{}{i}", crate::scripts::FOLDER_ITEM).as_str(), name.clone()).enabled(runs && !perspective_crop))
+        .collect();
+    for (k, it) in listed.into_iter().enumerate() {
+        rows.insert(after + 1 + k, it);
+    }
+}
+
 pub fn base_rows(app: &PhotocraftApp) -> Vec<Row> {
     // 1) Photoshop's full menu tree, in Photoshop order; live where we implement the command.
     let perspective_crop = crate::perspective_crop_ui::menu_document(app).is_some();
@@ -324,6 +339,7 @@ pub fn base_rows(app: &PhotocraftApp) -> Vec<Row> {
             rows.insert(after + 1 + k, it);
         }
     }
+    folder_scripts(app, &mut rows, perspective_crop);
     // Window › Workspace: saved workspaces follow the presets, checked while current.
     let set = &app.workspaces.set;
     if !set.saved.is_empty()

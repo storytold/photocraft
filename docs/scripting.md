@@ -1,7 +1,8 @@
 # Scripting: what runs where, and how it is tested
 
-PhotoCraft runs `.js` / `.jsx` automation scripts (`crates/script-js`) from **File › Scripts ›
-Browse…** and **File › Scripts › Scripts Manager…** on the desktop. This page says how a script runs, what it can do so far, and what is
+PhotoCraft runs `.js` / `.jsx` automation scripts (`crates/script-js`) from **File › Scripts**
+on the desktop: the scripts in its scripts folder, and **Browse…** for any other file. This page
+says how a script runs, what it can do so far, and what is
 tested, platform by platform, so nobody mistakes a compile check for a test. Update it when a
 platform gains a test run or a feature.
 
@@ -56,6 +57,19 @@ the automation channel. An agent under a workspace policy can't start one yet: t
 script, so such an agent can't answer one either. `file.scripts.browse` of a `.js` or `.jsx` file
 runs it the same way. The headless engine (`photocraft-cli`) has no script host, so
 there the command fails and says the run needs the app.
+
+## The scripts folder
+
+File › Scripts lists the `.js` and `.jsx` files in the `Scripts` folder of PhotoCraft's settings
+folder (where its preferences are: `PHOTOCRAFT_CONFIG_DIR` when that is set, `PhotoCraftData`
+beside the app in portable mode, otherwise the platform's settings location), each by its name,
+with the scripts that come with the app. Choosing one runs that file, as Browse… would. PhotoCraft
+makes the folder at launch; a script added to it shows up within a couple of seconds. Hidden files,
+folders and other files are left out, and at most 200 scripts are listed.
+
+The web build has no scripts folder: a browser can't list a folder on the disk, so File › Scripts
+lists none there. Automation runs a script with `file.scripts.run` and its `path` (or `name`
+and `source`); the folder's menu items are for the person at the app, like Open Recent's.
 
 ## How a script runs
 
@@ -127,25 +141,10 @@ Windows, a junction or other reparse point) and, on Windows, a name with an alte
 between the check and the write redirects the write. A script has no other way to touch the file
 system, so it can't arrange that by itself.
 
-## The Scripts Manager
-
-**File › Scripts › Scripts Manager…** keeps a list of scripts to run again without browsing for
-them, in the preferences (`scripts.entries`). Load… adds `.js` and `.jsx` files; a file is read
-again for every run, so editing it changes what runs. On the web, where a picked file has no path,
-the list keeps the script's text (at most 256 KiB a script, 512 KiB in all, and 256 scripts).
-Each script can have tags; the first is the `app.name` it sees when it runs from the list.
-
-Everything the window does is a command: `file.scripts.manager` (the list),
-`file.scripts.load`, `file.scripts.remove`, `file.scripts.setTags`, and `file.scripts.run` with
-the script's `index`, so the command line and the control channel can do it too. An agent's
-policy refuses them, as it refuses other File commands, and it may not set the list in the
-preferences either: a script an agent put there would later run as the user's own.
-
 ## Scripts that check the app's name
 
 `app.name` is "PhotoCraft" and `app.version` is "15.0.0", the scripting interface's
-compatibility level, so version checks pass. A script run from the Scripts Manager sees its first
-tag as `app.name` instead, for scripts written to check for another application's name.
+compatibility level, so version checks pass.
 
 ## The Boa engine
 
@@ -159,7 +158,8 @@ breaks its own host process.
 ## Still to do
 
 - Run the tests on macOS and FreeBSD, and by hand on every platform.
-- Script steps in actions, and scripts in the browser, each in its own pull request.
+- The Scripts Manager, script steps in actions, and scripts in the browser, each in its own pull
+  request.
 - Interactive palettes (their handlers don't run), and ScriptUI's `tabbedpanel`, `treeview` and
   `image` controls (adding one is an error; `iconbutton` is drawn as a plain button).
 - Text file reads and writes for scripts, within the files the user chose in the run; the Action

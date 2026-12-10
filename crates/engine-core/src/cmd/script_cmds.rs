@@ -36,6 +36,27 @@ pub fn runnable(cmd: &str, name: &str) -> Result<()> {
     }
 }
 
+/// The most scripts File › Scripts lists from its scripts folder.
+pub const MAX_FOLDER_SCRIPTS: usize = 200;
+
+/// The scripts File › Scripts lists from the folder `dir`: its `.js` and `.jsx` files (not
+/// hidden ones or folders), each by its name without the extension, in name order, at most
+/// [`MAX_FOLDER_SCRIPTS`]. A folder that is missing or can't be read lists none.
+pub fn folder_scripts(dir: &std::path::Path) -> Vec<(String, std::path::PathBuf)> {
+    let Ok(entries) = std::fs::read_dir(dir) else { return Vec::new() };
+    let mut scripts: Vec<(String, std::path::PathBuf)> = entries
+        .filter_map(|entry| {
+            let path = entry.ok()?.path();
+            let name = path.file_name()?.to_str()?;
+            let stem = path.file_stem()?.to_str()?;
+            (!name.starts_with('.') && runnable("file.scripts.run", name).is_ok() && path.is_file()).then(|| (stem.to_owned(), path.clone()))
+        })
+        .collect();
+    scripts.sort_by(|a, b| a.0.to_lowercase().cmp(&b.0.to_lowercase()).then_with(|| a.1.cmp(&b.1)));
+    scripts.truncate(MAX_FOLDER_SCRIPTS);
+    scripts
+}
+
 /// The text of the script file at `path`: at most [`MAX_SCRIPT_BYTES`], UTF-8, without a
 /// byte-order mark.
 ///
@@ -78,27 +99,9 @@ pub fn resolve(p: &Value) -> Result<(String, String)> {
     }
 }
 
-/// What a run of the script `p` names needs, a listed one too: its name, its text, and the
-/// `app.name` it runs with. `p` is `{"index"}` (a script in the Scripts Manager's list, which
-/// runs with its first tag as `app.name`) or what [`resolve`] takes.
-///
-/// # Errors
-/// The parameters name no script, or the script can't be read.
-pub fn resolve_in(s: &Session, p: &Value) -> Result<(String, String, Option<String>)> {
-    let cmd = "file.scripts.run";
-    if p.get("index").is_some() {
-        if p.get("path").is_some() || p.get("source").is_some() {
-            return Err(bad(cmd, "give \"index\", \"path\", or \"name\" and \"source\": one of them"));
-        }
-        let i = crate::script_list_cmds::index(cmd, s, p)?;
-        return crate::script_list_cmds::listed_run(cmd, s, i);
-    }
-    resolve(p).map(|(name, source)| (name, source, None))
-}
-
 /// `file.scripts.run` where the app did not take it: the script is checked, and the run refused.
-fn run(s: &mut Session, p: &Value) -> Result<Value> {
-    resolve_in(s, p)?;
+fn run(_: &mut Session, p: &Value) -> Result<Value> {
+    resolve(p)?;
     Err(EngineError::Other(NEEDS_THE_APP.into()))
 }
 
@@ -112,7 +115,7 @@ pub fn specs() -> Vec<CommandSpec> {
         label: "Run Script",
         menu: &[],
         shortcut: None,
-        params: r#"{"index":int? (a script in the Scripts Manager's list; its first tag is app.name),"path":str? (a .js or .jsx file),"name":str? (with source),"source":str?} (index, path, or name with source) → {script, running} (the app starts the run; without the app this is an error)"#,
+        params: r#"{"path":str? (a .js or .jsx file),"name":str? (with source),"source":str?} (path, or name with source) → {script, running} (the app starts the run; without the app this is an error)"#,
         enabled: always,
         journal: false,
         run,
@@ -121,6 +124,22 @@ pub fn specs() -> Vec<CommandSpec> {
 
 #[cfg(test)]
 mod tests {
+    /// File › Scripts lists a folder's scripts by name, in name order, leaving out what isn't
+    /// one it runs: other files, hidden files and folders.
+    #[test]
+    fn a_scripts_folder_lists_its_scripts_by_name() {
+        let dir = std::env::temp_dir().join(format!("pc-scripts-folder-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        std::fs::create_dir_all(dir.join("Sub.jsx")).unwrap();
+        for name in ["b Tidy.jsx", "a export.JS", "notes.txt", ".hidden.jsx", "old.jsxbin"] {
+            std::fs::write(dir.join(name), "1").unwrap();
+        }
+        let listed: Vec<String> = super::folder_scripts(&dir).into_iter().map(|(name, _)| name).collect();
+        assert_eq!(listed, ["a export", "b Tidy"]);
+        assert!(super::folder_scripts(&dir.join("missing")).is_empty());
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
     use serde_json::json;
 
     use super::*;

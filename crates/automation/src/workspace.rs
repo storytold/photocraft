@@ -865,9 +865,6 @@ fn preference_uses_ambient_filesystem(path: &str) -> bool {
     matches!(section, "colorSettings" | "scriptEvents" | "historyLog" | "plugIns" | "scratchDisks")
         || (section == "fileHandling" && key.is_none_or(|key| key == "lutFolder"))
         || (section == "integrations" && key.is_none_or(|key| matches!(key, "readRoot" | "writeRoot")))
-        // The Scripts Manager's list names files, and holds scripts the user runs later as their
-        // own: an agent may not add to it (its `file.scripts.*` commands are refused too).
-        || (section == "scripts" && key.is_none_or(|key| key == "entries"))
 }
 
 fn command_uses_ambient_path(id: &str, params: &Value) -> bool {
