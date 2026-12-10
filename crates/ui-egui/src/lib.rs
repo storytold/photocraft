@@ -634,9 +634,8 @@ pub struct PhotocraftApp {
     pub(crate) after_transform_commit: Option<(String, serde_json::Value)>,
     /// The file Raw Options waits to have checked for a camera raw before it opens.
     pub(crate) raw_options_check: Option<crate::dialogs::raw_options_ui::Check>,
-    /// Last mirrored or imported OS image; this can predate the current internal copy. An SVG
-    /// import records `Unknown` when no bitmap signature could be read.
-    os_clip_sig: Option<app::OsClipSignature>,
+    /// Last mirrored or imported OS image; this can predate the current internal copy.
+    os_clip_sig: Option<u64>,
     /// Last observed SVG bytes, to distinguish an unchanged OS source from a newer internal copy.
     os_clip_svg: Option<std::sync::Arc<Vec<u8>>>,
     /// The session copy, if any, need not track the OS clipboard. An older OS signature is kept
@@ -654,10 +653,6 @@ pub struct PhotocraftApp {
     /// The OS clipboard was already read for the paste in flight (Edit › Paste positions it first),
     /// so `run` doesn't read it a second time.
     pub(crate) clip_read_for_paste: bool,
-    /// The OS clipboard bitmap the paste in flight read: the pixels, their absence, or the
-    /// failure of the read. One paste reads the clipboard image once — every step of it takes
-    /// the outcome from here.
-    pub(crate) paste_bitmap_read: Option<app::BitmapRead>,
     pub(crate) smart_svg: smart_svg_ui::State,
     /// Pointer position over the canvas (document px), for the Info panel and status bar.
     pub(crate) hover_doc: Option<[f64; 2]>,

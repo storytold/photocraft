@@ -877,7 +877,19 @@ impl PhotocraftApp {
     /// The read is a plain look: the question must not replace the path clip or move Paste's
     /// freshness baseline.
     pub(crate) fn new_document_clipboard(&mut self) -> Option<PixelSize> {
-        self.clipboard_image_size()
+        // A copy that is still running holds the clipboard in flux: the size on offer would be
+        // the one that copy replaces.
+        self.clipboard_not_busy().ok()?;
+        // What a paste would lay down: the app's own copy first — it is known to be fresh,
+        // while an image on the OS clipboard is of unknown age until it is observed to change.
+        if let Some(clip) = self.session.clipboard.as_ref().filter(|c| !c.bounds.is_empty()) {
+            return Some(PixelSize::new(clip.bounds.width(), clip.bounds.height()));
+        }
+        // Only then the OS clipboard, and only looked at: importing it here would replace the
+        // path clip and move Paste's freshness baseline before the user pasted anything.
+        let get = self.services.clipboard_get_image.as_mut()?;
+        let (w, h, _bytes) = get().ok().flatten()?;
+        (w > 0 && h > 0).then(|| PixelSize::new(w, h))
     }
 }
 

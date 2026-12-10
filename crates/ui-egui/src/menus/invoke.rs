@@ -647,10 +647,10 @@ pub(crate) fn invoke_unguarded(app: &mut PhotocraftApp, ctx: &egui::Context, id:
         "select.transformSelection" if params.as_object().is_none_or(|o| o.is_empty()) => {
             crate::transform_tool::begin_selection(app, ctx).map(|_| transform_reply(app))
         }
-        // A path component clip pastes in place into its source path (Photoshop). The refresh
-        // of the OS clipboard comes first: a newer OS image may replace the path clip, and then
-        // the pixel rule below applies (the view centre) instead of the in-place rule of a path
-        // clip. The clip that survives decides.
+        // A path component clip pastes in place into its source path (Photoshop). The OS
+        // clipboard is read first: an image copied in another app may replace the path clip,
+        // and then the pixel rule below applies (the view centre) instead of the in-place rule
+        // of a path clip. The clip that survives decides.
         "edit.paste" if app.session.active().is_some() && params.as_object().is_none_or(|o| o.is_empty()) => {
             // A stale Pen draft that failed to commit refuses the paste. The check comes
             // before the OS clipboard is read: a paste that is refused afterwards must not
@@ -660,7 +660,7 @@ pub(crate) fn invoke_unguarded(app: &mut PhotocraftApp, ctx: &egui::Context, id:
             }
             // A read that fails does not stop a paste the path clip can serve: the components
             // are our own data, the OS clipboard is only the rival that may replace them.
-            if let Err(error) = app.import_os_clipboard(None, None)
+            if let Err(error) = app.import_os_clipboard()
                 && app.session.path_clipboard.is_none()
             {
                 return Err(error);

@@ -7,7 +7,6 @@ use super::{
 };
 
 mod clipboard;
-pub(crate) use clipboard::BitmapRead;
 mod commands;
 pub(crate) use commands::{refusal_status, translated_refusal};
 #[cfg(not(target_arch = "wasm32"))]
@@ -23,18 +22,6 @@ mod targets;
 pub(crate) mod thumbs;
 mod view;
 
-/// The last observed OS bitmap, or an explicit unknown after an SVG import without a readable
-/// accompanying bitmap. Unknown never equals a real bitmap.
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
-pub(super) enum OsClipSignature {
-    /// The OS clipboard holds the image with this signature.
-    Bitmap(u64),
-    /// The OS clipboard was observed and holds no image. An image copied after this is newer
-    /// than what the app has, so it may replace it.
-    Empty,
-}
-
-pub(crate) use clipboard::SvgImport;
 pub(crate) use targets::adjustment_layer_active;
 pub(crate) use thumbs::layer_thumb_frame;
 
@@ -200,7 +187,6 @@ impl PhotocraftApp {
             os_clip_export_again: false,
             clip_external: false,
             clip_read_for_paste: false,
-            paste_bitmap_read: None,
             smart_svg: Default::default(),
             transform_preview: None,
             transform_area: None,

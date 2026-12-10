@@ -1,6 +1,6 @@
 use super::{
-    DocId, PhotocraftApp, SvgImport, Value, actions, canvas, delete_layer_prompt, gpu_canvas, jobs_ui, json, mask_trash_prompt, notices, panel_docking,
-    smart_svg_ui, state, transform_tool, type_transform, vector_ui,
+    DocId, PhotocraftApp, Value, actions, canvas, delete_layer_prompt, gpu_canvas, jobs_ui, json, mask_trash_prompt, notices, panel_docking, smart_svg_ui,
+    state, transform_tool, type_transform, vector_ui,
 };
 
 /// What an explicit Paste asks for: the pixels of the clipboard or its vectors.
@@ -120,9 +120,6 @@ impl PhotocraftApp {
     pub(crate) fn run_command(&mut self, id: &str, params: Value) -> Result<Value, String> {
         let selected = crate::tool_feedback::has_selection(self);
         self.run_depth += 1;
-        // A command reads the OS clipboard for itself: the read of a finished paste does not
-        // carry over to the next one.
-        self.paste_bitmap_read = None;
         let r = self.run_command_at_depth(id, params);
         self.run_depth -= 1;
         // A new symmetry ends the sessions that frame the one it replaced, so their move can't land
@@ -135,9 +132,6 @@ impl PhotocraftApp {
         }
         // One-shot state must not survive an early intercept/authorization return either.
         self.clip_read_for_paste = false;
-        // The staged read of the paste in flight is released with the command: the raw RGBA
-        // buffer would stay beside the imported surface until the next command starts.
-        self.paste_bitmap_read = None;
         // A command that took the selection away puts the Selection Brush's bar back on Add at once, so a later
         // step of the same action that selects again doesn't find Subtract left on (#16848).
         if selected && !crate::tool_feedback::has_selection(self) {
@@ -232,31 +226,15 @@ impl PhotocraftApp {
         if matches!(id, "edit.paste" | "edit.pasteSpecial.pasteInPlace" | "file.newFromClipboard") {
             if let Some(mode) = paste_as {
                 // Pixels can come from the bitmap when the SVG can't be read; vectors can't.
-                // A refresh above (the path clipboard's intercept or the menu) already read the
-                // OS clipboard: for pixels its import stands, and an unchanged older SVG must
-                // not replace the clip it installed. Vectors still read the OS SVG — a changed
-                // OS bitmap installed by the refresh carries none, while the clipboard may
-                // still hold the vector source this mode asks for.
-                //
-                // The SVG import reads the OS bitmap before the SVG (the freshness guard needs
-                // that order) and keeps that read for the paste in flight: the pixel import
-                // below reuses it, so one paste reads and hashes the clipboard image once,
-                // not twice. The SVG it verified goes with it: the clipboard is not read a
-                // second time to find out whether the vectors are still there.
-                let import = if clip_read && mode == PasteAs::Pixels {
-                    SvgImport { imported: true, error: None, read: None, svg: None }
-                } else {
-                    self.import_os_svg_clipboard(mode == PasteAs::Pixels)
-                };
-                let (imported, svg_error) = match import.error {
-                    Some(error) if mode == PasteAs::Pixels => (false, Some(error)),
-                    Some(error) => return Err(error),
-                    None => (import.imported, None),
+                let (imported, svg_error) = match self.import_os_svg_clipboard() {
+                    Ok(imported) => (imported, None),
+                    Err(error) if mode == PasteAs::Pixels => (false, Some(error)),
+                    Err(error) => return Err(error),
                 };
                 if mode == PasteAs::Pixels
                     && !imported
                     && !clip_read
-                    && let Err(error) = self.import_os_clipboard(import.read, import.svg)
+                    && let Err(error) = self.import_os_clipboard()
                 {
                     return Err(svg_error.unwrap_or(error));
                 }
@@ -268,10 +246,7 @@ impl PhotocraftApp {
                     self.ui.status_error = false;
                 }
             } else if !clip_read {
-                // The staged read of the refresh above (the path clipboard's intercept) is
-                // taken, not repeated: one paste reads the clipboard image once.
-                let read = self.take_paste_bitmap_read();
-                self.import_os_clipboard(read, None)?;
+                self.import_os_clipboard()?;
             }
             if paste_as.is_none() && self.session.clipboard.is_none() && self.services.clipboard_get_image.is_some() {
                 if self.services.clipboard_unreadable.as_ref().is_some_and(|unreadable| unreadable()) {
