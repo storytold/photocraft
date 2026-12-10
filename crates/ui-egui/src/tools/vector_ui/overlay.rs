@@ -91,7 +91,7 @@ fn shown_paths(app: &PhotocraftApp, doc: &Document) -> Vec<(PathRef, EditPath)> 
             let transforming_this_shape =
                 app.ui.transform.as_ref().is_some_and(|t| t.layer == l.id.0 && !t.selection && t.target.is_none() && t.path.is_none());
             if !transforming_this_shape {
-                add(PathRef::Layer(l.id.0), &sh.path);
+                add(PathRef::Layer(l.id.0), moved(MovedPath::Shape(l.id.0)).unwrap_or(&sh.path));
             }
         }
         if active {

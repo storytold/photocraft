@@ -39,7 +39,7 @@ pub(super) fn doc_with(paths: Vec<(&str, Vec<Subpath>)>) -> Document {
     s.edit("paths", |d, _| {
         d.resolution_dpi = 72.0;
         for (name, subs) in paths {
-            d.paths.push(NamedPath { name: name.into(), path: Path::new(subs), psd_raw: None });
+            d.paths.push(NamedPath { name: name.into(), path: Path::new(subs), psd_raw: None, symmetry: None });
         }
         Ok(())
     })
