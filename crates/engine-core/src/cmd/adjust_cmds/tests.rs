@@ -1461,3 +1461,21 @@ fn rgba_adjustments_keep_pixels_they_do_not_change() {
     assert_eq!(surf.pixel(12, 12), k_only.to_vec(), "black doesn't match white");
     assert_eq!(surf.tiles().count(), 0, "nothing changed, nothing stored");
 }
+
+/// Content beyond the canvas (a KRA layer can hold it) widens the region to the rect around both,
+/// but the opaque default between them, off the canvas and outside the content, stays as it was.
+#[test]
+fn rgba_adjustments_leave_the_off_canvas_gap_alone() {
+    let mut s = session(8, "rgb");
+    s.edit("opaque white, a black pixel off the canvas", |doc, active| {
+        let surf = doc.layer_mut(active.unwrap()).unwrap().surface_mut().unwrap();
+        let fmt = surf.format();
+        *surf = photocraft_raster::Surface::with_default(fmt, &photocraft_raster::from_rgba(&fmt, [1.0, 1.0, 1.0, 1.0]));
+        surf.fill_rect(Rect::new(1024, 0, 1025, 1), &photocraft_raster::from_rgba(&fmt, [0.0, 0.0, 0.0, 1.0]));
+        Ok(())
+    })
+    .unwrap();
+    s.execute("image.adjustments.replaceColor", json!({"color": "#ffffff", "fuzziness": 40, "lightness": -100})).unwrap();
+    assert_eq!(rgba(&s, 10, 10), [0.0, 0.0, 0.0, 1.0], "the canvas");
+    assert_eq!(rgba(&s, 500, 0), [1.0, 1.0, 1.0, 1.0], "off the canvas, between it and the content");
+}

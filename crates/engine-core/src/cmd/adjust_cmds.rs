@@ -400,7 +400,20 @@ fn process_surface(surf: &mut Surface, selection: Option<&Surface>, extent: Rect
     let orig = px.clone();
     f(&mut px, r);
     // Unselected pixels keep their stored values exactly (no trip through RGB).
-    surf.write_region(r, &crate::pixels::mix_through_selection(&fmt, r, &orig, &px, selection, Some(&raw)));
+    let mut out = crate::pixels::mix_through_selection(&fmt, r, &orig, &px, selection, Some(&raw));
+    // The rect around the content and `extent` can span pixels in neither (content off the
+    // canvas): they keep their stored values.
+    if !extent.is_empty() && !content.is_empty() {
+        let w = r.width() as usize;
+        let inside = |b: &Rect, x: i32, y: i32| x >= b.x0 && x < b.x1 && y >= b.y0 && y < b.y1;
+        for (i, (o, q)) in out.chunks_exact_mut(n).zip(raw.chunks_exact(n)).enumerate() {
+            let (x, y) = (r.x0 + (i % w) as i32, r.y0 + (i / w) as i32);
+            if !inside(&content, x, y) && !inside(&extent, x, y) {
+                o.copy_from_slice(q);
+            }
+        }
+    }
+    surf.write_region(r, &out);
     Ok(())
 }
 
