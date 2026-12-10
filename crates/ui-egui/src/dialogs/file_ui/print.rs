@@ -170,9 +170,13 @@ pub fn open_print(app: &mut PhotocraftApp) -> DialogId {
     // The size the rows open with is the baseline the first edit is told apart from, so a size set before the first
     // pass (a script's `ui.dialog.set`) sets Scale too.
     let shown = app.session.active().and_then(|state| sync_print_size(&mut fields, &state.doc, None));
-    app.ctx().data_mut(|d| match shown {
-        Some(shown) => d.insert_temp(egui::Id::unique(PRINT_SIZE_SHOWN), shown),
-        None => d.remove_temp::<(f64, f64)>(egui::Id::unique(PRINT_SIZE_SHOWN)),
+    let shown_slot = egui::Id::unique(PRINT_SIZE_SHOWN);
+    app.ctx().data_mut(|d| {
+        if let Some(shown) = shown {
+            d.insert_temp(shown_slot, shown);
+        } else {
+            d.remove_temp::<(f64, f64)>(shown_slot);
+        }
     });
     app.framework.dialogs.open(HostedPrint::new(state, fields, sections).layout(PrintLayout::Panes).driver(driver).json_form(|fields, listing| {
         if fields.text("paper") == Some("custom") {

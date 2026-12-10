@@ -12,8 +12,14 @@ use serde_json::{Map, Value, json};
 type H = Harness<'static, Box<PhotocraftApp>>;
 
 /// A 600 × 400 px document at 300 dpi with File › Print open, before the dialog's first pass.
-fn app_with_print() -> PhotocraftApp {
+fn app_with_print() -> Box<PhotocraftApp> {
+    app_with_print_after(None)
+}
+
+/// As `app_with_print`, with `last` as the settings of the last print, which Print opens with.
+fn app_with_print_after(last: Option<Value>) -> Box<PhotocraftApp> {
     let mut app = PhotocraftApp::new(photocraft_engine::Session::new(), photocraft_ui_egui::Services::default());
+    app.session.file_menu.last_print = last;
     // Print lists this printer and does not ask the spooler.
     *app.session.printer_source_mut() =
         Some(std::sync::Arc::new(|| vec![craft::print::Printer { name: "Test printer".into(), default: true, two_sided: None, description: String::new() }]));
@@ -26,7 +32,7 @@ fn harness() -> H {
     harness_of(app_with_print())
 }
 
-fn harness_of(app: PhotocraftApp) -> H {
+fn harness_of(app: Box<PhotocraftApp>) -> H {
     let mut h = Harness::builder()
         .with_size(egui::vec2(1200.0, 1000.0))
         .with_max_steps(64)
@@ -85,11 +91,6 @@ fn width_and_height_follow_scale_and_a_typed_width_sets_scale() {
 }
 
 /// Sets the Print dialog's field `key` through the control API, as a script does.
-fn set_field(h: &mut H, key: &str, value: Value) {
-    set_field_of(h.state_mut(), key, value);
-    h.run_steps(4);
-}
-
 fn set_field_of(app: &mut PhotocraftApp, key: &str, value: Value) {
     let (request, _) = ControlRequest::new("ui.inspect", json!({}));
     let ctx = app.ctx().clone();
@@ -101,12 +102,10 @@ fn set_field_of(app: &mut PhotocraftApp, key: &str, value: Value) {
     assert!(reply.get("error").is_none() && reply["ok"] != json!(false), "the dialog takes `{key}`: {reply}");
 }
 
-/// Corner crop marks with a 0.1 in bleed: the printed image needs a side wider than 0.2 in.
+/// Corner crop marks with a 0.1 in bleed: the printed image needs a side wider than 0.2 in. The dialog has no Bleed
+/// row, so both come with the settings of the last print, which Print opens with.
 fn with_bleed() -> H {
-    let mut h = harness();
-    set_field(&mut h, "cornerCropMarks", json!(true));
-    set_field(&mut h, "bleed", json!(0.1));
-    h
+    harness_of(app_with_print_after(Some(json!({"cornerCropMarks": true, "bleed": 0.1}))))
 }
 
 /// A typed size the marks leave no room in does not print, so it is refused: Scale stays and both rows go back to the
