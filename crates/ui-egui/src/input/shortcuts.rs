@@ -9,53 +9,20 @@ use serde_json::json;
 use crate::PhotocraftApp;
 use crate::state::Tool;
 
-/// Clipboard text for a type-edit paste: the installed craft clipboard, else the OS (#18254). Call it only
-/// when a paste key or command asks for the text: it reads the clipboard each time.
-pub(crate) fn type_edit_clipboard_text(ctx: &egui::Context) -> Option<String> {
+/// Clipboard text for a type-edit paste: the installed craft clipboard, else what the host's reader finds (#18254).
+/// Call it only when a paste key or command asks for the text: it reads the clipboard each time.
+pub(crate) fn type_edit_clipboard_text(ctx: &egui::Context, read: &mut dyn FnMut() -> Option<String>) -> Option<String> {
     if let Ok(Some(text)) = ClipboardHandle::of(ctx).read_text()
         && !text.is_empty()
     {
         return Some(text);
     }
-    #[cfg(test)]
-    if let Some(reader) = ctx.data(|d| d.get_temp::<test_reader::Reader>(egui::Id::unique(test_reader::KEY))) {
-        return (reader.0)().filter(|text| !text.is_empty());
-    }
-    os_clipboard_text().filter(|text| !text.is_empty())
+    read().filter(|text| !text.is_empty())
 }
 
-/// A per-context stand-in for the OS clipboard, so a test neither reads the real one nor shares state with
-/// another test: the reader's result wins over the OS, `None` included.
-#[cfg(test)]
-pub(crate) mod test_reader {
-    use std::sync::Arc;
-
-    pub(super) const KEY: &str = "photocraft-type-edit-clipboard-text";
-
-    #[derive(Clone)]
-    pub(super) struct Reader(pub(super) Arc<dyn Fn() -> Option<String> + Send + Sync>);
-
-    /// Make type-edit paste on `ctx` read `text` (`None`: an empty clipboard).
-    pub(crate) fn set(ctx: &egui::Context, text: Option<&str>) {
-        let text = text.map(str::to_owned);
-        ctx.data_mut(|d| d.insert_temp(egui::Id::unique(KEY), Reader(Arc::new(move || text.clone()))));
-    }
-}
-
-/// Plain text on the system clipboard, when this crate can read it without a window paste reply.
-fn os_clipboard_text() -> Option<String> {
-    #[cfg(all(target_os = "windows", not(target_arch = "wasm32")))]
-    {
-        use winsafe::{HWND, prelude::*};
-        let clip = HWND::NULL.OpenClipboard().ok()?;
-        let bytes = clip.GetClipboardData(winsafe::co::CF::UNICODETEXT).ok()?;
-        let units: Vec<u16> = bytes.as_chunks::<2>().0.iter().map(|pair| u16::from_le_bytes(*pair)).take_while(|unit| *unit != 0).collect();
-        String::from_utf16(&units).ok()
-    }
-    #[cfg(not(all(target_os = "windows", not(target_arch = "wasm32"))))]
-    {
-        None
-    }
+/// The host's clipboard text reader as `type_edit_clipboard_text` takes it: a read that fails is no text.
+pub(crate) fn services_text_reader(services: &mut crate::Services) -> impl FnMut() -> Option<String> + '_ {
+    move || services.clipboard_get_text.as_mut().and_then(|get| get().ok().flatten())
 }
 
 /// Ask the window for clipboard text; a real key press gets `Event::Paste` next frame.
@@ -217,7 +184,9 @@ fn plain_copy(e: &egui::Event, mods: Modifiers) -> bool {
 ///
 /// With text selected in a label ([`label_text_selected`]) ⌘C copies the text; ⌘X and ⌘V stay
 /// the document's.
-pub fn clipboard_keys(ctx: &egui::Context, typing: bool, raw: &mut egui::RawInput) {
+///
+/// `read` gives the clipboard text a type-edit paste inserts when the window has no reply to give (#18254).
+pub fn clipboard_keys(ctx: &egui::Context, typing: bool, raw: &mut egui::RawInput, read: &mut dyn FnMut() -> Option<String>) {
     let text_selected = label_text_selected(ctx);
     let press = |key, modifiers| egui::Event::Key { key, physical_key: None, pressed: true, repeat: false, modifiers };
     if cfg!(target_os = "linux") {
@@ -227,7 +196,7 @@ pub fn clipboard_keys(ctx: &egui::Context, typing: bool, raw: &mut egui::RawInpu
                 (true, false) => *e = egui::Event::Copy,
                 // Text fields need the clipboard text: read it now when a host can (#18254), else ask the window.
                 (false, true) if typing => {
-                    if let Some(text) = type_edit_clipboard_text(ctx) {
+                    if let Some(text) = type_edit_clipboard_text(ctx, read) {
                         *e = egui::Event::Paste(text);
                         return true;
                     }
@@ -257,7 +226,7 @@ pub fn clipboard_keys(ctx: &egui::Context, typing: bool, raw: &mut egui::RawInpu
                 Key::C => *e = egui::Event::Copy,
                 Key::X => *e = egui::Event::Cut,
                 Key::V => {
-                    if let Some(text) = type_edit_clipboard_text(ctx) {
+                    if let Some(text) = type_edit_clipboard_text(ctx, read) {
                         *e = egui::Event::Paste(text);
                         return true;
                     }

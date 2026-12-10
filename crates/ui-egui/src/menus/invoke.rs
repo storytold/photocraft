@@ -817,7 +817,7 @@ fn paste_into_type_edit(app: &mut PhotocraftApp, ctx: &egui::Context) -> Result<
 pub(crate) fn paste_clipboard_text_into_type_edit(app: &mut PhotocraftApp, ctx: &egui::Context) -> Option<Result<Value, String>> {
     use craft::text::ui::editor::TextEditorHost as _;
 
-    let text = crate::shortcuts::type_edit_clipboard_text(ctx)?;
+    let text = crate::shortcuts::type_edit_clipboard_text(ctx, &mut crate::shortcuts::services_text_reader(&mut app.services))?;
     let Some(ed) = app.ui.text_edit.as_ref() else { return Some(Err("no type is being edited".into())) };
     let layer = photocraft_doc::LayerId(ed.layer);
     let range = ed.caret.min(ed.anchor)..ed.caret.max(ed.anchor);

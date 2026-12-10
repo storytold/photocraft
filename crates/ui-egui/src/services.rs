@@ -381,6 +381,10 @@ pub type ClipboardGetFn = Box<dyn FnMut() -> Result<Option<(u32, u32, Vec<u8>)>,
 /// Read original SVG markup for an explicit Paste As. A read error preserves the internal copy.
 pub type ClipboardGetSvgFn = Box<dyn FnMut() -> Result<Option<Vec<u8>>, String>>;
 
+/// Read plain text from the OS clipboard for a type-edit paste that no window paste reply answers (automation).
+/// `Ok(None)`: no text there.
+pub type ClipboardGetTextFn = Box<dyn FnMut() -> Result<Option<String>, String>>;
+
 /// Whether the last clipboard read found no way to reach the OS clipboard at all.
 pub type ClipboardUnreadableFn = Box<dyn Fn() -> bool>;
 
@@ -609,6 +613,10 @@ pub struct Services {
     /// SVG text copied by another app: imported only by an explicit pixels/path/shape paste,
     /// and read after an ordinary paste too, only to remember which SVG came with that image.
     pub clipboard_get_svg: Option<ClipboardGetSvgFn>,
+    /// Plain text on the OS clipboard, read by a type-edit paste that no window paste reply answers: `ui.key` Ctrl+V and
+    /// `ui.menu.invoke edit.paste` under automation (#18254). `None` where the host has no reader: the paste then asks
+    /// the window.
+    pub clipboard_get_text: Option<ClipboardGetTextFn>,
     /// True when the last `clipboard_get_image` read had no clipboard to read, as in a Flatpak on
     /// Wayland (#5031), rather than a clipboard that holds no image. `None` where that can't happen.
     pub clipboard_unreadable: Option<ClipboardUnreadableFn>,

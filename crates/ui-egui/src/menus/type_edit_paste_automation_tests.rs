@@ -7,8 +7,13 @@ use serde_json::{Value, json};
 
 use crate::control::{ControlRequest, Reply};
 use crate::lifecycle_tests::answered;
-use crate::shortcuts::test_reader;
 use crate::{PhotocraftApp, Services, state::Tool};
+
+/// Services whose OS clipboard holds `text` (`None`: nothing readable), as the desktop shell's reader would give it.
+fn services_with_text(text: Option<&str>) -> Services {
+    let text = text.map(str::to_owned);
+    Services { clipboard_get_text: Some(Box::new(move || Ok(text.clone()))), ..Services::default() }
+}
 
 fn layer_text(app: &PhotocraftApp, id: LayerId) -> Option<String> {
     match &app.session.active()?.doc.layer(id)?.content {
@@ -34,9 +39,8 @@ fn assert_text_paste_reply(reply: &Value) {
 
 #[test]
 fn menu_invoke_pastes_clipboard_text_at_the_caret() {
-    let mut app = PhotocraftApp::new(Session::new(), Services::default());
+    let mut app = PhotocraftApp::new(Session::new(), services_with_text(Some("Hello")));
     let ctx = app.ctx().clone();
-    test_reader::set(&ctx, Some("Hello"));
     app.run("file.new", json!({"width": 200, "height": 100, "background": "white"})).unwrap();
     app.sync_views();
     let layer = begin_editing_world(&mut app, &ctx);
@@ -59,7 +63,7 @@ fn ui_key_ctrl_v_pastes_clipboard_text_at_the_caret() {
     let requests = std::cell::Cell::new(Some(requests));
     let mut harness = Harness::builder().with_size(egui::vec2(1200.0, 800.0)).with_step_dt(1.0 / 60.0).with_max_steps(64).build_eframe(move |cc| {
         PhotocraftApp::setup_context(&cc.egui_ctx, Default::default());
-        let mut app = PhotocraftApp::with_context(cc.egui_ctx.clone(), Session::new(), Services::default());
+        let mut app = PhotocraftApp::with_context(cc.egui_ctx.clone(), Session::new(), services_with_text(Some("Hello")));
         app.run("file.new", json!({"width": 200, "height": 100, "background": "white"})).unwrap();
         app.control = Some(craft::automation::ControlChannel::new(requests.take().expect("one channel")));
         app
@@ -67,7 +71,6 @@ fn ui_key_ctrl_v_pastes_clipboard_text_at_the_caret() {
     harness.run_steps(8);
 
     let ctx = harness.ctx.clone();
-    test_reader::set(&ctx, Some("Hello"));
     let layer = begin_editing_world(harness.state_mut(), &ctx);
     harness.run_steps(8);
 
@@ -81,9 +84,8 @@ fn ui_key_ctrl_v_pastes_clipboard_text_at_the_caret() {
 
 #[test]
 fn menu_invoke_asks_the_window_when_clipboard_text_is_unavailable() {
-    let mut app = PhotocraftApp::new(Session::new(), Services::default());
+    let mut app = PhotocraftApp::new(Session::new(), services_with_text(None));
     let ctx = app.ctx().clone();
-    test_reader::set(&ctx, None);
     app.run("file.new", json!({"width": 200, "height": 100, "background": "white"})).unwrap();
     app.sync_views();
     let layer = begin_editing_world(&mut app, &ctx);
