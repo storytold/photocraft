@@ -2,14 +2,20 @@
 //! a 36 MP image). Built once per document revision; only adjustment parameters change while the
 //! slider moves, so the proxy's pixels stay valid and each preview frame composites ~1/k² pixels.
 
+use craft::imaging::ui::live_preview::ProxyPlan;
 use photocraft_doc::Document;
+
+use crate::PhotocraftApp;
 
 /// Target pixel count for previews (fast enough to composite every frame on CPU).
 pub const PREVIEW_PIXELS: u64 = 2_500_000;
 
 /// Downscale factor for a document, or 1 when it's already small.
 pub fn factor(doc: &Document) -> u32 {
-    let px = doc.size.area();
+    factor_for_area(doc.size.area())
+}
+
+fn factor_for_area(px: u64) -> u32 {
     if px <= PREVIEW_PIXELS * 2 {
         return 1;
     }
@@ -18,7 +24,7 @@ pub fn factor(doc: &Document) -> u32 {
 
 /// Whether live previews may run on a reduced copy (Preferences › Performance › Low Resolution
 /// Previews, on by default). Off, every live preview renders at full resolution.
-pub fn reduced_previews(app: &crate::PhotocraftApp) -> bool {
+pub fn reduced_previews(app: &PhotocraftApp) -> bool {
     app.session.prefs().performance.low_resolution_previews
 }
 
@@ -27,11 +33,25 @@ pub fn preview_factor(doc: &Document, reduced: bool) -> u32 {
     if reduced { factor(doc) } else { 1 }
 }
 
+/// Pixel count for choosing preview resolution. Tests can scale the decision's input
+/// while the fixture's real dimensions still govern rendering and allocation.
+pub(crate) fn planning_area(_app: &PhotocraftApp, doc: &Document) -> u64 {
+    let area = doc.size.area();
+    #[cfg(test)]
+    let area = area.saturating_mul(_app.preview_test_area_multiplier);
+    area
+}
+
+pub(crate) fn app_factor(app: &PhotocraftApp, doc: &Document) -> u32 {
+    if reduced_previews(app) { factor_for_area(planning_area(app, doc)) } else { 1 }
+}
+
 /// A live preview's factor `k` capped for a view at `zoom` (physical screen pixels per document
-/// pixel): never coarser than the screen ([`crate::adjust_preview::proxy_factor`]), so a view at
-/// 100 % shows full resolution instead of k-pixel blocks while a control moves (#5764).
-pub fn view_factor(k: u32, zoom: f32) -> u32 {
-    k.min(crate::adjust_preview::proxy_factor(zoom)).max(1)
+/// pixel) of a document of `document_pixels`: never coarser than the screen
+/// ([`ProxyPlan::factor`]), so a view at 100 % shows full resolution instead of k-pixel blocks while
+/// a control moves (#5764).
+pub fn view_factor(k: u32, zoom: f32, document_pixels: u64) -> u32 {
+    k.min(ProxyPlan::factor(zoom, document_pixels, true)).max(1)
 }
 
 pub use photocraft_compose::proxy::{downsample, proxy_document};
@@ -46,6 +66,10 @@ mod tests {
     fn factor_scales_with_size() {
         let small = Document::new("s", Size::new(1000, 1000), ColorMode::Rgb, SampleType::U8);
         assert_eq!(factor(&small), 1);
+        let boundary = Document::new("threshold", Size::new(2500, 2000), ColorMode::Rgb, SampleType::U8);
+        let above = Document::new("above threshold", Size::new(2501, 2000), ColorMode::Rgb, SampleType::U8);
+        assert_eq!(factor(&boundary), 1);
+        assert_eq!(factor(&above), 2);
         let big = Document::new("b", Size::new(6016, 6016), ColorMode::Rgb, SampleType::U8);
         let k = factor(&big);
         assert!((3..=5).contains(&k), "{k}");
@@ -62,14 +86,15 @@ mod tests {
         let big = Document::new("b", Size::new(6016, 6016), ColorMode::Rgb, SampleType::U8);
         let k = preview_factor(&big, true);
         assert!(k > 2, "{k}");
-        assert_eq!(view_factor(k, 1.0), 1, "100 %: full resolution");
-        assert_eq!(view_factor(k, 2.0), 1, "zoomed in: full resolution");
-        assert_eq!(view_factor(k, 0.6), 1);
-        assert_eq!(view_factor(k, 0.5), 2);
-        assert_eq!(view_factor(k, 0.1), k, "far out: the document's proxy");
-        assert_eq!(view_factor(1, 0.1), 1, "small documents stay full size");
-        assert_eq!(view_factor(k, f32::NAN), 1);
-        assert_eq!(view_factor(0, 0.1), 1);
+        let area = big.size.area();
+        assert_eq!(view_factor(k, 1.0, area), 1, "100 %: full resolution");
+        assert_eq!(view_factor(k, 2.0, area), 1, "zoomed in: full resolution");
+        assert_eq!(view_factor(k, 0.6, area), 1);
+        assert_eq!(view_factor(k, 0.5, area), 2);
+        assert_eq!(view_factor(k, 0.1, area), k, "far out: the document's proxy");
+        assert_eq!(view_factor(1, 0.1, area), 1, "small documents stay full size");
+        assert_eq!(view_factor(k, f32::NAN, area), 1);
+        assert_eq!(view_factor(0, 0.1, area), 1);
     }
 
     #[test]
