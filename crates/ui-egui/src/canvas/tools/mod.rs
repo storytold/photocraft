@@ -496,8 +496,7 @@ impl CanvasTool for Preflight<'_, '_> {
     /// object" is on, so ⌥ shows the eyedropper (#20043).
     fn lends(&self, cx: &ToolContext<'_>) -> bool {
         (self.dialog || !self.scope.with_app(|app| super::quick_pick::takes(app, cx.mods)))
-            && (self.inner.lends(cx)
-                || (self.alt_stand_in && self.scope.with_app(|app| super::cursor_policy::adjustment_brush_alt_samples(app, cx.mods))))
+            && (self.inner.lends(cx) || (self.alt_stand_in && self.scope.with_app(|app| super::cursor_policy::adjustment_brush_alt_samples(app, cx.mods))))
     }
 
     fn autoscrolls(&self) -> bool {
