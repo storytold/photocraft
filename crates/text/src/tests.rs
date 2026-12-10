@@ -2481,6 +2481,54 @@ fn indic_scripts_fall_back_to_installed_fonts() {
     }
 }
 
+/// Signs no text face has: ⌖ (U+2316, Miscellaneous Technical) and ⤒ (U+2912, Supplemental
+/// Arrows-B). They drew as .notdef boxes because no symbol font was a fallback candidate (#8689).
+const SYMBOLS: [char; 2] = ['\u{2316}', '\u{2912}'];
+
+#[test]
+fn symbols_fall_back_to_installed_symbol_fonts() {
+    let mut e = TextEngine::with_system_fonts();
+    for c in SYMBOLS {
+        // Layer 1: an installed symbol family, asked for by name, draws the sign. A character no
+        // installed symbol family has is skipped, as the script tests skip a missing script font.
+        let sample = c.to_string();
+        let Some(hit) = fonts::SYMBOL_FAMILIES.iter().copied().find(|f| {
+            e.fonts.has_family(f) && {
+                let direct = TextLayer { text: sample.clone(), font_family: (*f).to_string(), size_pt: 24.0, ..Default::default() };
+                let l = e.layout(&direct, 72.0);
+                !l.glyphs.is_empty() && l.glyphs.iter().all(|g| g.id != 0)
+            }
+        }) else {
+            eprintln!("skipped U+{:04X}: no installed symbol font has it", c as u32);
+            continue;
+        };
+        // Layer 2, selection: after a Latin letter in a font without the sign, it falls back
+        // instead of drawing a box, and the Latin keeps the chosen face.
+        let l = e.layout(&point(&format!("A {c}"), 24.0), 72.0);
+        assert!(l.glyphs.iter().all(|g| g.id != 0), "U+{:04X} drawn with .notdef although {hit} is installed", c as u32);
+        let latin = l.glyphs.first().map(|g| g.face);
+        assert!(l.glyphs.iter().any(|g| Some(g.face) != latin), "Latin and U+{:04X} drawn with the same face", c as u32);
+    }
+}
+
+#[test]
+fn symbol_fallback_candidates_cover_every_platform() {
+    // Logic-level half of #8689 (runs without these fonts): Windows (Segoe UI Symbol), macOS
+    // (Apple Symbols) and Linux (the Noto symbol and math fonts, under the names fontconfig gives
+    // and the "Symbols2" spelling some packages use) each have a symbol font in the candidates,
+    // after the text faces and the emoji fonts, so a symbol font only draws what they lack.
+    for order in [crate::cjk::script_order(None), crate::cjk::script_order(Some("ja"))] {
+        let fb = fonts::fallback_candidates(&order);
+        let earlier = ["Noto Sans", "Segoe UI", "DejaVu Sans", "Apple Color Emoji", "Segoe UI Emoji", "Noto Color Emoji"]
+            .map(|f| fb.iter().position(|x| *x == f).unwrap_or_else(|| panic!("{f} missing from {fb:?}")));
+        for fam in ["Segoe UI Symbol", "Apple Symbols", "Noto Sans Symbols", "Noto Sans Symbols 2", "Noto Sans Symbols2", "Noto Sans Math"] {
+            assert!(fonts::SYMBOL_FAMILIES.contains(&fam), "{fam} not a symbol family");
+            let i = fb.iter().position(|f| *f == fam).unwrap_or_else(|| panic!("{fam} missing from {fb:?}"));
+            assert!(earlier.iter().all(|t| *t < i), "{fam} ahead of a text or emoji face in {fb:?}");
+        }
+    }
+}
+
 #[test]
 fn indic_fallback_candidates_cover_every_platform() {
     // Logic-level half (runs without these fonts): every script has a Windows, macOS and Linux
@@ -2656,6 +2704,23 @@ fn test_processes_under_nextest_skip_the_system_font_scan() {
     assert!(!crate::scans_system_fonts(true, with(&["NEXTEST"])), "a nextest test process doesn't");
     assert!(!crate::scans_system_fonts(true, with(&["PHOTOCRAFT_NO_SYSTEM_FONTS"])), "the opt-out still works");
     assert!(!crate::scans_system_fonts(false, with(&[])), "the web build and this crate's tests never scan");
+}
+
+#[test]
+fn transform_tysh_composes_only_the_transform() {
+    let mut t = point("Hello!", 26.0);
+    t.transform = Affine { m: [1.5, 0.0, 0.0, 1.5, 80.0, 340.0] };
+    let tysh = crate::psd::build_tysh(&t, 72.0, Some([0.0, -20.0, 300.0, 4.0])).unwrap();
+    let a = Affine { m: [0.0, 2.0, -2.0, 0.0, 12.5, -7.0] };
+    let turned = crate::psd::transform_tysh(&tysh, &a).unwrap();
+    // The change is applied to the record's own transform, not written over it.
+    assert_eq!(crate::psd::parse_tysh(&turned).unwrap().transform.m, a.mul(&t.transform).m);
+    // Everything but the 48 transform bytes is unchanged.
+    assert_eq!(turned.len(), tysh.len());
+    assert_eq!((&turned[..2], &turned[50..]), (&tysh[..2], &tysh[50..]));
+    assert!(crate::psd::transform_tysh(&tysh[..40], &a).is_none(), "a truncated block is refused");
+    let blown = Affine { m: [f64::MAX, 0.0, 0.0, f64::MAX, 0.0, 0.0] };
+    assert!(crate::psd::transform_tysh(&tysh, &blown).is_none(), "a transform past i32 is refused, as translate_tysh's");
 }
 
 #[test]
@@ -3403,12 +3468,18 @@ fn per_colour_passes_match_full_size_passes() {
             assert_eq!(fast.rect, full.rect, "case {k}");
             let (a, b) = (fast.surface.read_region(fast.rect), full.surface.read_region(full.rect));
             assert!(!a.is_empty());
-            // Compare what shows: colour weighted by alpha (a fully transparent pixel's colour is moot).
+            assert_eq!(a.len(), b.len(), "case {k} {format:?}");
+            // Compare what shows: alpha and each colour weighted by alpha.
             let ch = format.channels();
-            let shown = |px: &[f32]| {
-                px.chunks_exact(ch).flat_map(|p| p[..ch - 1].iter().map(|c| c * p[ch - 1]).chain([p[ch - 1]]).collect::<Vec<_>>()).collect::<Vec<_>>()
-            };
-            let worst = shown(&a).iter().zip(&shown(&b)).map(|(x, y)| (x - y).abs()).fold(0.0f32, f32::max);
+            let mut worst = 0.0f32;
+            for (a, b) in a.chunks_exact(ch).zip(b.chunks_exact(ch)) {
+                let alpha_a = a[ch - 1];
+                let alpha_b = b[ch - 1];
+                for (color_a, color_b) in a[..ch - 1].iter().zip(&b[..ch - 1]) {
+                    worst = worst.max((color_a * alpha_a - color_b * alpha_b).abs());
+                }
+                worst = worst.max((alpha_a - alpha_b).abs());
+            }
             // Colour channels are 8-bit samples, so one step is 1/255. Coverage is accumulated in
             // f32 from a buffer whose origin differs between the two paths, and a pixel sitting on
             // a rounding tie then lands a step further out (measured 1.65/255 on the warped

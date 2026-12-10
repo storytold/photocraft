@@ -23,40 +23,46 @@ use crate::PhotocraftApp;
 use crate::state::{FreeTransform, MadeLayer, SessionWarp, Tool};
 
 mod begin;
+pub(crate) use begin::video_layer_to_convert;
+#[cfg(test)]
+pub(crate) use begin::{SMART_FILTERS_ONE, SMART_FILTERS_PREF, SMART_FILTERS_SEVERAL};
 mod commit;
 mod draw;
 mod options_bar;
 mod preview;
 mod warp;
 
-pub(crate) use begin::begin_content_aware;
 pub(crate) use begin::moving_layers;
 #[cfg(test)]
 pub(crate) use begin::moving_texel;
+pub(crate) use begin::show_held_notice;
 pub use begin::{
-    WARP_ONE_LAYER, begin, begin_copy, begin_from_frame, begin_placed, begin_selection, begin_warp, enter_warp, leave_warp, warps_active_layer, warps_type,
+    WARP_ONE_LAYER, begin, begin_copy, begin_from_frame, begin_placed, begin_selection, begin_symmetry, begin_warp, enter_warp, leave_warp, warps_active_layer,
+    warps_type,
 };
+pub(crate) use begin::{begin_content_aware, begin_from_controls};
 pub(crate) use commit::{SAVE_FOR_WEB, committing};
 pub use commit::{apply_click, auto_commit, cancel, commit, end_if_left, follow_edits, intercept, is_enabled, on_job_event};
 #[cfg(test)]
 pub(crate) use draw::styled_composite;
 pub use draw::{SessionShown, show_in_canvas};
 pub(crate) use draw::{moves_selection, selection_map};
+pub(crate) use options_bar::{bar_key, bar_layout_key};
 pub use options_bar::{options_bar, reset_warp};
-pub(crate) use preview::read_surface;
 pub(crate) use preview::solo_layer;
 use preview::{Above, composite_image, show_only};
 #[cfg(test)]
 use preview::{covering, preview_image};
-pub use warp::{edit_session_warp, split};
+pub(crate) use preview::{poll_preview, read_surface};
+pub use warp::{edit_session_warp, picked_inner_anchor, split};
 
 /// Opens a prepared box once its job has landed (see [`Preparing`]).
-type FinishPrepared = Box<dyn FnOnce(&mut PhotocraftApp, begin::Prepared) -> Result<(), String>>;
+type FinishPrepared = Box<dyn FnOnce(&mut PhotocraftApp, preview::Prepared) -> Result<(), String>>;
 
 /// A large layer's box being prepared as a job (`begin::on_prepared` opens it when it lands).
 pub(crate) struct Preparing {
     job: JobId,
-    out: Arc<std::sync::Mutex<Option<begin::Prepared>>>,
+    out: Arc<std::sync::Mutex<Option<preview::Prepared>>>,
     finish: FinishPrepared,
     /// The document and layer the box is for.
     layer: (DocId, LayerId),
@@ -114,6 +120,7 @@ pub struct OpenPreview {
     pub doc: Arc<Document>,
     pub textures: PreviewTextures,
     pub opacity: f32,
+    preparation: preview::Preparation,
     /// The layers stacked over the moving one, drawn over its pixels ([`Above`]).
     above: Option<Above>,
     /// A layer with a style: its pixels composited with the style as the box has them now,
@@ -122,10 +129,14 @@ pub struct OpenPreview {
     /// The armed split tool of the Warp phase, one-shot (#12498). Hover, placing and the quick split are the
     /// warp grid's.
     split: Option<WarpSplit>,
+    warp_grid: warp::GridSelection,
     /// The tool the session began with: picking another one applies the transform.
     tool: Tool,
     /// Free Transform Path: the path as it was, drawn through the box instead of pixels.
     path: Option<photocraft_doc::vector::Path>,
+    /// Free Transform Points (#13209): the anchors of that path the box moves, `[subpath, knot]`.
+    /// Set, the outline follows the box only there and the rest of the path stays put.
+    path_points: Option<Vec<[usize; 2]>>,
     /// A layer's session keeps `doc` and `opacity` up to date with edits made while the box is
     /// open ([`follow_edits`]); `None` for a lone mask or channel and Transform Selection.
     follow: Option<Follow>,
@@ -143,7 +154,16 @@ pub struct OpenPreview {
     several: Option<Several>,
 }
 
+/// Whether the open box can draw its moving pixels and the document underneath them.
+pub fn preview_ready(app: &PhotocraftApp) -> bool {
+    app.transform_preview.as_ref().is_some_and(OpenPreview::ready)
+}
+
 impl OpenPreview {
+    pub(crate) fn ready(&self) -> bool {
+        matches!(self.preparation, preview::Preparation::Ready)
+    }
+
     /// A preview of `doc` with `textures` as the moving pixels, with nothing else shown or running.
     fn new(session: u64, doc: Arc<Document>, textures: PreviewTextures, tool: Tool) -> Self {
         Self {
@@ -151,11 +171,14 @@ impl OpenPreview {
             doc,
             textures,
             opacity: 1.0,
+            preparation: preview::Preparation::Ready,
             above: None,
             styled: None,
             split: None,
+            warp_grid: warp::GridSelection::default(),
             tool,
             path: None,
+            path_points: None,
             follow: None,
             committing: None,
             content_aware: None,
@@ -212,10 +235,14 @@ impl Several {
     }
 
     /// Composite the moving layers over their frame and their styles' reach.
-    fn render(&mut self) -> PreviewTextures {
+    fn render(&mut self, serials: &mut craft::ui::primitives::Serials) -> PreviewTextures {
+        PreviewTextures::new(serials, self.name.clone(), self.pixels())
+    }
+
+    fn pixels(&mut self) -> PreviewPixels {
         self.rect = self.frame.inflate(style_reach(&self.moving, &self.ids));
         let (image, uv) = composite_image(&self.moving, self.rect, self.max_side);
-        PreviewTextures::new(self.name.clone(), PreviewPixels::new(image, uv))
+        PreviewPixels::new(image, uv)
     }
 }
 
@@ -293,11 +320,34 @@ pub(crate) fn default_interpolation(app: &PhotocraftApp) -> Interpolation {
 /// The mode an `edit.transform.*` / `edit.freeTransform` menu id starts.
 pub fn mode_for_command(id: &str) -> TransformMode {
     match id {
+        "edit.transform.scale" => TransformMode::Scale,
         "edit.transform.rotate" => TransformMode::Rotate,
         "edit.transform.skew" => TransformMode::Skew,
         "edit.transform.distort" => TransformMode::Distort,
         "edit.transform.perspective" => TransformMode::Perspective,
         _ => TransformMode::Free,
+    }
+}
+
+/// Sets the mode on an open box, or adds it to the job's box-opening callback.
+pub(crate) fn apply_menu_mode(app: &mut PhotocraftApp, ctx: &egui::Context, mode: TransformMode) {
+    let apply = move |app: &mut PhotocraftApp, ctx: &egui::Context| {
+        if let Some(transform) = app.ui.transform.as_mut() {
+            let now = ctx.input(|input| input.time);
+            let _ = transform.session.apply(craft::draw::ui::transform::TransformEdit::Mode(mode), now);
+        }
+    };
+    if app.ui.transform.is_some() {
+        apply(app, ctx);
+    } else if let Some(preparing) = app.transform_preparing.take() {
+        let ctx = ctx.clone();
+        let open = preparing.finish;
+        let finish = Box::new(move |app: &mut PhotocraftApp, prepared| {
+            open(app, prepared)?;
+            apply(app, &ctx);
+            Ok(())
+        });
+        app.transform_preparing = Some(Preparing { finish, ..preparing });
     }
 }
 
@@ -325,14 +375,29 @@ pub fn split_for_command(id: &str) -> Option<WarpSplit> {
 
 /// The id salt the session's `TransformOverlay` and the Move tool's transform controls share in the canvas body, so
 /// a drag begun on the controls carries on in the session's box.
-pub(crate) const BOX_ID_SALT: &str = "transform-box";
+const BOX_ID_SALT: &str = "transform-box";
 
-/// The persisted Free Transform settings: the stored section with Use Legacy Free Transform from the preferences.
+/// The id the session's `TransformOverlay` and the Move tool's transform controls share, resolved against the canvas
+/// body's `ui`. It is passed as an explicit id, so a child `Ui` (the session's scoped words) does not change it.
+pub(crate) fn box_id(ui: &egui::Ui) -> egui::Id {
+    ui.scope_id().with(BOX_ID_SALT)
+}
+
+/// The Free Transform settings, including the two choices shared with Preferences.
 pub(crate) fn settings(app: &PhotocraftApp) -> TransformSettings {
     // PLAN: `ToolOptions::transform: TransformSettings` is written by tools-w71 (M14); the errors in this set come from it and from hub-w1's `state.rs` re-exports, not from this file.
     let mut settings = app.ui.tool_options.transform.clone();
     settings.legacy = app.session.prefs().general.use_legacy_free_transform;
+    settings.show_reference_point = app.session.prefs().tools.show_reference_point;
     settings
+}
+
+/// Change the shared preference as part of a tool reset or preset selection command.
+pub(crate) fn set_reference_point(app: &mut PhotocraftApp, show: bool) {
+    if app.session.prefs().tools.show_reference_point != show {
+        app.session.prefs.edit(|p| p.tools.show_reference_point = show);
+        app.ctx().request_repaint();
+    }
 }
 
 /// The canvas tool of an open session (Enter and Escape in the Warp phase), with the box's snap lines of this frame's
@@ -352,3 +417,9 @@ pub fn tool_keys(app: &mut PhotocraftApp, (apply, discard): (bool, bool)) {
 
 #[cfg(test)]
 mod tests;
+
+#[cfg(test)]
+mod reference_point_pref_tests;
+
+#[cfg(test)]
+mod smart_object_bar_tests;
