@@ -600,7 +600,25 @@ fn snapshot_composites_alike(doc: &Document, ids: &[LayerId], moving: &[LayerId]
             }
     }
     let walk = doc.walk();
-    let at = |path: &[usize]| walk.iter().find(|(p, _, _)| p.as_slice() == path).map(|(_, _, l)| *l);
+    let moving: std::collections::HashSet<LayerId> = moving.iter().copied().collect();
+    let index: std::collections::HashMap<&[usize], usize> = walk.iter().enumerate().map(|(i, (p, _, _))| (p.as_slice(), i)).collect();
+    let at = |path: &[usize]| index.get(path).map(|&i| walk[i].2);
+    // Each clipped layer's clipping base (the nearest unclipped sibling below it), and whether a
+    // base has a visible clipped layer above it that stays put. The walk lists a layer's lower
+    // siblings before it, so one pass settles both.
+    let mut base_of: Vec<Option<usize>> = vec![None; walk.len()];
+    let mut stationary_clipped: Vec<bool> = vec![false; walk.len()];
+    for (i, (path, _, l)) in walk.iter().enumerate() {
+        let Some((&k, parent)) = path.split_last() else { continue };
+        if !l.clipped || k == 0 {
+            continue;
+        }
+        let Some(&below) = index.get([parent, &[k - 1]].concat().as_slice()) else { continue };
+        base_of[i] = if walk[below].2.clipped { base_of[below] } else { Some(below) };
+        if let Some(b) = base_of[i].filter(|_| l.visible && !moving.contains(&l.id)) {
+            stationary_clipped[b] = true;
+        }
+    }
     for (i, (path, _, l)) in walk.iter().enumerate().filter(|(_, (_, _, l))| ids.contains(&l.id)) {
         if !blends_normally(l) {
             return false;
@@ -613,14 +631,12 @@ fn snapshot_composites_alike(doc: &Document, ids: &[LayerId], moving: &[LayerId]
         // base, so the compositor skips its clipping group), or the base of clipped layers that
         // stay put (the snapshot leaves them out, and hiding the base hides them on the canvas).
         for n in 1..=path.len() {
-            let (Some(g), Some((index, parent))) = (at(&path[..n]), path[..n].split_last()) else { continue };
-            let sibling = |j: usize| at(&[parent, &[j]].concat());
-            if g.clipped {
-                let base = (0..*index).rev().filter_map(sibling).find(|s| !s.clipped);
-                if base.is_some_and(|b| !moving.contains(&b.id)) {
+            let Some(&g) = index.get(&path[..n]) else { continue };
+            if walk[g].2.clipped {
+                if base_of[g].is_some_and(|b| !moving.contains(&walk[b].2.id)) {
                     return false;
                 }
-            } else if (*index + 1..).map_while(sibling).take_while(|s| s.clipped).any(|s| s.visible && !moving.contains(&s.id)) {
+            } else if stationary_clipped[g] {
                 return false;
             }
         }

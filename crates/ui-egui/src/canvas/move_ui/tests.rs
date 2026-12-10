@@ -757,6 +757,45 @@ fn a_costly_drag_of_a_layer_blending_with_the_layers_around_it_keeps_its_outline
     }
 }
 
+/// A base with a run of clipped layers above it: a snapshot shows them as they'll look only when
+/// every visible layer of the clipping group moves along, however deep in the run a stationary
+/// clipped layer sits, and a layer just above the run isn't part of it.
+#[test]
+fn a_snapshot_needs_the_whole_clipping_group_to_move() {
+    let mut app = PhotocraftApp::new(photocraft_engine::Session::new(), crate::Services::default());
+    app.session.execute("file.new", json!({"width": 16, "height": 16})).unwrap();
+    for _ in 0..5 {
+        app.session.execute("layer.new.layer", json!({})).unwrap();
+    }
+    app.session
+        .edit("clip", |doc, _| {
+            // Background, base, three clipped layers, then an unclipped layer on top.
+            let ids: Vec<_> = doc.walk().iter().map(|(_, _, l)| l.id).collect();
+            for &id in &ids[2..5] {
+                doc.layer_mut(id).unwrap().clipped = true;
+            }
+            Ok(())
+        })
+        .unwrap();
+    let ids: Vec<_> = app.session.active().unwrap().doc.walk().iter().map(|(_, _, l)| l.id).collect();
+    let alike = |app: &PhotocraftApp, moving: &[usize]| {
+        let moving: Vec<_> = moving.iter().map(|&i| ids[i]).collect();
+        super::snapshot_composites_alike(&app.session.active().unwrap().doc, &moving, &moving)
+    };
+    assert!(alike(&app, &[1, 2, 3, 4]), "the whole clipping group moves");
+    assert!(!alike(&app, &[1, 2, 3]), "the top clipped layer stays put");
+    assert!(!alike(&app, &[4]), "the top clipped layer's base, below two clipped layers, stays put");
+    assert!(alike(&app, &[5]), "the layer above the run isn't clipped");
+    assert!(alike(&app, &[0]), "the background isn't a base: the layer above it isn't clipped");
+    app.session
+        .edit("hide", |doc, _| {
+            doc.layer_mut(ids[4]).unwrap().visible = false;
+            Ok(())
+        })
+        .unwrap();
+    assert!(alike(&app, &[1, 2, 3]), "the stationary clipped layer is hidden");
+}
+
 /// Pattern Preview tiles the canvas, which one picture can't follow: a costly drag there keeps its
 /// outline and arrow, and the layers stay in every copy.
 #[test]
