@@ -201,6 +201,9 @@ pub fn reset_options(o: &mut ToolOptions, tool: Tool) {
     // size unit, which Reset Tool never touched: relative position and interpolation go back
     // here, and reset_tool handles the shared visibility preference.
     let transform_before = (tool == Tool::Move).then(|| o.transform.clone());
+    // The round trip clears what serde skips. Path Selection keeps the Adjustment Brush's followed
+    // adjustment, as it did while Reset Tool rebuilt none of its options (#13272).
+    let followed = o.adjustment_brush_followed;
     for k in keys.iter().filter(|k| !kept.contains(k)) {
         if let Some(v) = d.get(*k) {
             cur.insert((*k).to_string(), v.clone());
@@ -208,6 +211,9 @@ pub fn reset_options(o: &mut ToolOptions, tool: Tool) {
     }
     if let Ok(n) = serde_json::from_value(Value::Object(cur)) {
         *o = n;
+    }
+    if tool == Tool::PathSelection {
+        o.adjustment_brush_followed = followed;
     }
     if let Some(before) = transform_before {
         o.transform.legacy = before.legacy;
