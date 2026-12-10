@@ -120,9 +120,18 @@ pub fn check_layer_tiles(area: photocraft_geom::Rect, format: &photocraft_color:
     )))
 }
 
+/// [`check_dense`] with `extra` bytes held beside the area's (such as converted layers).
+pub fn check_dense_with(area: photocraft_geom::Rect, bytes_per_px: u64, extra: u64, purpose: &str) -> Result<()> {
+    check_budget_with(area, bytes_per_px, extra, MAX_DENSE_BYTES, purpose)
+}
+
 fn check_budget(area: photocraft_geom::Rect, bytes_per_px: u64, limit: u64, purpose: &str) -> Result<()> {
+    check_budget_with(area, bytes_per_px, 0, limit, purpose)
+}
+
+fn check_budget_with(area: photocraft_geom::Rect, bytes_per_px: u64, extra: u64, limit: u64, purpose: &str) -> Result<()> {
     let px = u64::from(area.width()).saturating_mul(u64::from(area.height()));
-    let bytes = px.saturating_mul(bytes_per_px);
+    let bytes = px.saturating_mul(bytes_per_px).saturating_add(extra);
     if bytes <= limit {
         return Ok(());
     }
