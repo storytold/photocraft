@@ -648,6 +648,11 @@ fn readout(ui: &mut egui::Ui, label: &str, value: Option<String>) {
 /// as the app's other numeric fields show numbers.
 fn fixed(v: f64, decimals: usize) -> String {
     let s = format!("{v:.decimals$}");
+    // A value that rounds to zero is zero: no "-0.0" for atan2(-0.0, dx) or an angle of -0.03°.
+    let s = match s.strip_prefix('-') {
+        Some(rest) if rest.chars().all(|c| c == '0' || c == '.') => rest.to_string(),
+        _ => s,
+    };
     match crate::i18n::decimal_separator() {
         Some(c) if c != '.' => s.replace('.', &c.to_string()),
         _ => s,

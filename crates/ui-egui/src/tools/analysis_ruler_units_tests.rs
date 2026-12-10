@@ -67,6 +67,19 @@ fn with_the_measurement_scale_the_values_keep_two_decimals() {
 }
 
 #[test]
+fn a_horizontal_ruler_reads_zero_degrees_never_minus_zero() {
+    // Review on #14974: atan2(-0.0, dx) is -0.0, which printed "-0.0°" for a Shift-constrained
+    // horizontal drag, and so did any angle that rounds to zero.
+    let mut app = app("pixels");
+    app.run("image.analysis.rulerTool", json!({"start": [100, 100], "end": [300, 100]})).unwrap();
+    assert_eq!(shown(&app)[4], s("0.0°"));
+    app.run("image.analysis.rulerTool", json!({"start": [100, 100], "end": [700, 100.4]})).unwrap();
+    assert_eq!(shown(&app)[4], s("0.0°"), "an angle that rounds to zero is zero");
+    app.run("image.analysis.rulerTool", json!({"start": [100, 100], "end": [300, 150]})).unwrap();
+    assert_eq!(shown(&app)[4], s("-14.0°"), "a real angle keeps its sign");
+}
+
+#[test]
 fn the_systems_decimal_separator_is_used() {
     let app = app("inches");
     let v = crate::i18n::with_decimal_separator(Some(','), || shown(&app));
