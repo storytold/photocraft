@@ -294,7 +294,7 @@ pub fn open_preferences(app: &mut PhotocraftApp, section: &str) {
             return;
         }
     };
-    let pages: Vec<PageInfo> = StandardPage::ALL.into_iter().map(StandardPage::info).collect();
+    let pages: Vec<PageInfo> = StandardPage::ALL.into_iter().map(page_info).collect();
     let doc = doc.pages(pages).rules(rules(app.ctx())).custom_page("cursors");
     // Agents reach the desktop app only; the web build shows the settings it had before as rows.
     #[cfg(not(target_arch = "wasm32"))]
@@ -479,3 +479,28 @@ mod find_replace_empty_tests {
 #[cfg(test)]
 #[path = "grid_live_preview_tests.rs"]
 mod grid_live_preview_tests;
+
+/// The framework's page, under the title PhotoCraft gives it: History Log is History & Content Credentials, as the
+/// page also holds the Content Credentials settings (#16838). Translated under the same `settingsPage.<id>` key.
+fn page_info(page: StandardPage) -> PageInfo {
+    let mut info = page.info();
+    if info.id == "historyLog" {
+        info.title = "History & Content Credentials".into();
+    }
+    info
+}
+
+#[cfg(test)]
+mod page_title_tests {
+    use super::{StandardPage, page_info};
+
+    #[test]
+    fn the_history_log_page_reads_history_and_content_credentials() {
+        let info = page_info(StandardPage::HistoryLog);
+        assert_eq!((info.id.as_str(), info.title.as_str()), ("historyLog", "History & Content Credentials"));
+        // The other pages keep the framework's titles.
+        for page in StandardPage::ALL.into_iter().filter(|p| *p != StandardPage::HistoryLog) {
+            assert_eq!(page_info(page), page.info());
+        }
+    }
+}
