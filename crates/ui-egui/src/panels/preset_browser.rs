@@ -8,7 +8,7 @@ use craft::keymap::CommandRef;
 use craft::theme::Srgba;
 use craft::ui::buttons::IconButton;
 use craft::ui::choice::Checkbox;
-use craft::ui::contract::{Bind, DropZone, Entry, MemoProps, PlainData, Props as _, Revision, Show as _, Tracked, Trigger};
+use craft::ui::contract::{Bind, DropZone, Entry, MemoProps, PlainData, Props as _, ReorderMove, Revision, Show as _, Tracked, Trigger};
 use craft::ui::dialog::{PromptAnswer, PromptChoice, StandardPrompt};
 use craft::ui::list::ThumbAspect;
 use craft::ui::menu::{Menu, PanelRow};

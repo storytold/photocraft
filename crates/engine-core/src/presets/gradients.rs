@@ -768,10 +768,9 @@ pub fn apply_preset_stop(g: &GradientPreset, p: &Value, fg: [f32; 4], bg: [f32; 
         if os.len() > 1024 {
             return Err(bad(cmd, "too many opacity stops (max 1024)"));
         }
-        // Fully opaque again (the materialized ends left after edits, say): store as no opacity
-        // stops, like `fill_stops` reads them. A no-op move must leave explicit imported stops
-        // with midpoint values intact even when they produce a fully opaque gradient.
-        let keeps_imported_stops = action == "move" && !topology_changed && !out.opacity.is_empty() && !out.opacity_midpoints.is_empty();
+        // Fully opaque stops normally collapse to an empty list. Keep explicit imported stops
+        // and their midpoints while the stop positions stay the same.
+        let keeps_imported_stops = !topology_changed && !out.opacity.is_empty() && !out.opacity_midpoints.is_empty();
         if !keeps_imported_stops && os.iter().all(|o| (o.1 - 1.0).abs() < 1e-6) {
             os.clear();
         }
@@ -1035,6 +1034,25 @@ mod midpoint_tests {
         session.presets_mut().gradient = opaque.clone();
         session.execute(STOP, json!({"action": "move", "kind": "opacity", "index": 1, "location": 0.5})).unwrap();
         assert_eq!(session.presets().gradient, opaque);
+
+        let mut partly_transparent = opaque.clone();
+        partly_transparent.opacity[1].1 = 0.625;
+        let make_opaque = json!({"action": "opacity", "kind": "opacity", "index": 1, "opacity": 100});
+        session.presets_mut().gradient = partly_transparent.clone();
+        session.execute(STOP, make_opaque.clone()).unwrap();
+        assert_eq!(session.presets().gradient, opaque, "a value edit keeps explicit imported stops and their midpoints");
+
+        let mut collapsed = opaque.clone();
+        collapsed.opacity.clear();
+        collapsed.opacity_midpoints.clear();
+        partly_transparent.opacity_midpoints.clear();
+        session.presets_mut().gradient = partly_transparent;
+        session.execute(STOP, make_opaque).unwrap();
+        assert_eq!(session.presets().gradient, collapsed, "ordinary fully opaque stops collapse");
+
+        session.presets_mut().gradient = opaque;
+        session.execute(STOP, json!({"action": "move", "kind": "opacity", "index": 1, "location": 0.75})).unwrap();
+        assert_eq!(session.presets().gradient, collapsed, "changing stop positions discards their midpoint mapping");
     }
 
     #[test]
