@@ -54,7 +54,7 @@ Triangle and Curvature Pen (minus legacy Rounded Rectangle and Targeted Adjustme
 | Letter shortcuts, ⇧+letter cycles the group, "Use Shift Key for Tool Switch" (on by default, as in Photoshop) | done | `shortcuts.rs` `select_tool_by_key` |
 | Alt/Option-click a toolbar button cycles its flyout slot (including tools with no letter key) | done | `toolbar.rs` `next_slot_tool`; `type_flyout_tests.rs` `alt_click_cycles_the_tool_flyout_slot` |
 | Group remembers the last tool used: its toolbar slot shows it and its key brings it back, also after quitting and relaunching; temporary tool switches excluded | done | `state.rs` `group_tools`, `tool_memory.rs`; `shortcuts::tests::tool_key_brings_back_the_groups_last_used_tool`, `prefs_ui::tests::group_tools_survive_a_restart`, `group_tools_exclude_temporary_switches`, `type_flyout_tests::slots_come_back_on_their_last_tool_after_a_restart` |
-| Press-and-hold or click-drag opens the flyout | done | `toolbar.rs`; right-click, long-press, press-drag |
+| Press-and-hold or click-drag opens the flyout | done | `panels/toolbar.rs`: a press held 0.35 s or dragged off the button opens it, and releasing over a row picks that tool (`tool_flyout_drag_open`; tests `flyout_drag_only_opens_after_a_primary_press_leaves_its_button` and `flyout_press_drag_release_selects_the_row_without_long_press` in `panels.rs`, `long_press_type_button_selects_type_then_vertical_from_the_flyout` in `panels/type_flyout_tests.rs`; #2324, #2301) |
 | Edit Toolbar customization | done | `edit.toolbar` |
 | Last selected tool restored after quitting and relaunching; temporary tool switches excluded | done | `tool_memory.rs`; `prefs_ui::tests::selected_tool_survives_a_restart_without_option_changes`, `selected_tool_excludes_temporary_switches` |
 | Foreground/background colours restored across launches, including separate mask colours, HDR/alpha and exact CMYK picks | done | `tool_memory.rs`; `prefs/prefs_ui/tests.rs`: `tool_colors_survive_restart_before_the_first_frame`, `tool_colors_keep_pixel_and_mask_pairs_when_exiting_on_a_mask`, `tool_colors_restore_cmyk_inks_for_picker_and_fill_after_swapping_and_exiting_on_a_mask`, `tool_colors_preserve_finite_hdr_components` |
@@ -97,7 +97,7 @@ Triangle and Curvature Pen (minus legacy Rounded Rectangle and Targeted Adjustme
 | Arrow 1 px, ⇧-arrow 10 px for layers | done | `move_mods.rs` |
 | Arrow nudge of a selection outline (selection tools) | done | #1502 |
 | Arrow nudge of the crop box, X swaps orientation | done | TOOL-214-19 |
-| Arrow nudge of path points with Direct Selection | missing | no arrow handling in `direct_select.rs` |
+| Arrow nudge of path points with Direct Selection | partial | `direct_select.rs` `arrow_keys`: the selected anchors move 1 px, ⇧ 10 px, one History step per press (`direct_select/tests.rs` `arrow_keys_nudge_the_selected_anchors`, #4486); a selected segment is not nudged, which Photoshop's arrow keys also move |
 | ⌘-arrow nudges the layer from any tool | done | #2474, #2556 |
 | ⌥-drag duplicates, ⇧ constrains to 45° | done | `move_mods.rs` |
 | Dragging selected pixels shrinks the selection to them (the selection limited to where the layer has pixels, so moving again leaves no edge behind) as the drag starts, also with ⌥; the move box, snapping and Show Transform Controls use the moved pixels' bounds | done | #7538, `canvas.rs` `floating_outline` and `transform_controls_rect`, `snap_ui.rs` `follow_cut`, engine `float_cmds.rs` `CutParts::outline` |
@@ -169,7 +169,7 @@ Triangle and Curvature Pen (minus legacy Rounded Rectangle and Targeted Adjustme
 | Snap to guides, grid, layers, document bounds and centre, selection, slices; Ctrl disables other gestures, while Distort corners snap to guides and intersections | done | `engine/src/snap.rs`, `snap_ui.rs` (actual-corner grab-offset regressions, #3632) |
 | Snap vector tools and transforms to the pixel grid | done | `snap_ui.rs:196` |
 | Smart guides (magenta alignment lines) | done | |
-| Smart guide distance and spacing labels | missing | |
+| Smart guide distance and spacing labels | partial | distances: with the Move tool, holding ⌘ over another layer or the canvas labels the distances in the ruler unit, and an ⌥-drag shows the distance to the copy (`move_distance.rs`, #4946); no distances during an ordinary Move drag, and no spacing labels |
 | Ruler units px/in/cm/mm/pt/pica/% | done | |
 | ⇧-drag a guide out of a ruler, or move one already placed: it lands on the nearest ruler tick, in a pixel ruler on whole pixels at least | done | `rulers.rs` `snap_to_tick`, `snap_tick`, `GuideDrag::follow_pointer` (#3770) |
 | A dragged guide shows its position beside the pointer (X for vertical, Y for horizontal, in the ruler unit) | done | `rulers.rs` `guide_drag_readout` (#7680) |
@@ -219,6 +219,7 @@ for partial sets; [scope, tests and visual evidence](multi-channel-editing.md).
 | Shortcut audit | 214 → 0 failures (2026-10-07) | measured then; not re-run here |
 | `.kys` import | done (`engine/src/kys.rs`) | |
 | Shortcut sets: Set menu, New Set…, Save, Delete, `.kys` Export…, Summarize… | done (`engine/src/shortcut_sets.rs`, `prefs_ui::set_row`); sets live in the preferences. Photoshop reading our exported `.kys` is unverified | `shortcut_sets` tests, `shortcut_set_tests.rs` |
+| Content-Aware Scale shortcut explains Background and pending edits | done (#7107, 2026-11-07). Resolve pending edits first. On the Background without selected pixels, select pixels or convert the layer. Engine lock and layer-kind reasons are preserved. | `tools/cas_transform.rs`, `input/shortcut_dispatch/tests.rs::content_aware_scale_*` |
 | Shortcut glyphs per platform | done (UI-217-19) | |
 | Toolbar tool shortcut editing | done (#4086): each tool has a row under Tools; assignments persist, removed tools leave the default key group, and unchanged tools keep Shift cycling. Toolbar and flyout hints follow the binding | `tool_shortcuts.rs`, `shortcut_capture_tests.rs` |
 | Brush size/hardness keys on non-US layouts | done (#3109): `[` `]` need AltGr on many layouts, so Photoshop uses other keys there (German: Ö / #, ⇧ for hardness). `layout_keys.rs` has a data table of such layouts (`LAYOUTS`, add rows to support one more) and a fallback for all others: the keys at the US `[` / `]` positions act as `[` / `]` when they don't type brackets. Off once a real bracket is typed; Edit › Keyboard Shortcuts overrides still apply | |
@@ -234,13 +235,15 @@ for partial sets; [scope, tests and visual evidence](multi-channel-editing.md).
 
 ## Panels and workspace
 
-30 of 35 Window-menu panels exist (measured). Missing: Libraries, Comments, Contextual Task Bar,
-Discover, Generative variations. Dock tabs: Layers, Channels, Paths, History, Actions, Layer
-Comps, Properties, Adjustments, Navigator, Histogram, Info, Color, Swatches, Character,
-Paragraph; the rest open as in-app floating windows.
+Missing Window-menu panels: Libraries, Comments, Discover, Generative variations. Contextual
+Task Bar is partially implemented for Crop, Frame and ordinary Free Transform (see below).
+Dock tabs: Layers, Channels, Paths, History, Actions, Layer Comps, Properties, Adjustments,
+Navigator, Histogram, Info, Color, Swatches, Character, Paragraph; the rest open as in-app
+floating windows.
 
 | Behaviour | Status | Evidence |
 |---|---|---|
+| Contextual Task Bar for Crop, Frame and ordinary Free Transform | partial | Crop: presets, Straighten and pending Cancel/Done; Frame: Import/Replace Image and Fit Content to Frame; Free Transform: quarter-turn rotations, flips and Cancel/Done (#11104). These contexts follow the Window toggle and hide for dialogs; Free Transform draws on the active document's primary canvas. Crop Generative Expand is still absent. The Free Transform bar is limited to the ordinary Box phase; Warp, Transform Selection and Content-Aware Scale retain their existing controls. `crop_task_bar.rs`, `frame_tool/task_bar.rs`, `transform_task_bar.rs`, `canvas/document_display.rs` |
 | Character and Paragraph controls without a type target | done | #5556; persistent Type tool defaults feed new point, box and mask text; existing text still edits in its selected scope (`type_tool.rs`, `type_tool_tests.rs`) |
 | Panel groups float and tear off into OS windows | missing | UI-217-5, #1828, #1213 |
 | Drag panels to reorder and regroup | partial | dock tabs reorder within their group (#2272, #2774); regrouping open (#2305) |
@@ -392,5 +395,6 @@ Paragraph; the rest open as in-app floating windows.
 | 2026-11-08 | minor | Tool inventory: Color Replacement listed in the Brush group, Star (#11377) in Shapes; the `Tool` enum count is now 69; tools present 56/68 → 68/68 (Star counted separately) |
 | 2026-11-04 | minor | Unsaved-changes prompt on macOS: ⌘D presses Don't Save, as in Photoshop (#11282); no percentage changed |
 | 2026-11-11 | minor | Space's Hand view menu (#11271, after #11292): a plain Esc under it closes only the menu and a plain Enter does nothing, so neither reaches a pending crop (in Photoshop, Esc with a context menu open only closes the menu); outside the image Space's Hand opens the pasteboard menu over the selected tool, which stays open after Space is released; no percentage changed |
+| 2026-11-07 | minor | Content-Aware Scale shortcut gives ordered recovery steps (#7107) |
 
 
