@@ -131,50 +131,70 @@ fn undo_redo(s: &mut Session, before: &Document) {
     assert_eq!(s.active().unwrap().history.undo_label(), Some("Content-aware Crop"));
 }
 
-/// Matches the three measured rows: bounds and sample points, at half the measured size.
+enum StraightCropCase {
+    Quadrants,
+    EdgeRaster,
+    UnlockedBackground,
+}
+
 #[test]
-fn measured_straight_rows_fill_background_and_only_the_active_raster() {
+fn straight_crop_fills_the_background_and_the_active_quadrant_layer() {
+    check_straight_crop(StraightCropCase::Quadrants);
+}
+
+#[test]
+fn straight_crop_fills_the_background_and_the_active_edge_layer() {
+    check_straight_crop(StraightCropCase::EdgeRaster);
+}
+
+#[test]
+fn straight_crop_leaves_unlocked_background_pixels_like_plain_crop() {
+    check_straight_crop(StraightCropCase::UnlockedBackground);
+}
+
+/// Checks a measured straight crop at half the measured size.
+fn check_straight_crop(case: StraightCropCase) {
     let (mut s, ids) = scene();
-    for row in 0..3 {
-        let active = if row == 1 { ids.edge } else { ids.quads };
-        if row == 2 {
-            s.edit("Layer 0", |d, _| {
-                let bg = d.layer_mut(ids.background).unwrap();
-                bg.name = "Layer 0".into();
-                bg.locks = Default::default();
-                Ok(())
-            })
-            .unwrap();
-        }
-        select(&mut s, active);
-        let before = doc(&s).clone();
-        let p = frame(false);
-        let plain = plain_control(&mut s, &p);
-        let past = s.active().unwrap().history.past_len();
-        crop(&mut s, p, true);
-        let d = doc(&s);
-        assert_eq!((d.size.width, d.size.height), (900 / DIVISOR as u32, 500 / DIVISOR as u32));
-        let mut untouched = vec![ids.small, ids.hidden, ids.text];
-        untouched.push(if row == 1 { ids.quads } else { ids.edge });
-        if row == 2 {
-            assert!(d.background().is_none());
-            untouched.push(ids.background);
-        } else {
-            assert_eq!(d.layer(ids.background).unwrap().surface().unwrap().content_bounds(), Rect::new(0, 0, 900 / DIVISOR, 500 / DIVISOR));
-            pixel(d, ids.background, 850 / DIVISOR, 400 / DIVISOR, WHITE);
-        }
-        let bounds = if row == 1 { Rect::new(600 / DIVISOR, 0, 900 / DIVISOR, 500 / DIVISOR) } else { Rect::new(0, 0, 900 / DIVISOR, 500 / DIVISOR) };
-        assert_eq!(d.layer(active).unwrap().surface().unwrap().content_bounds(), bounds);
-        pixel(d, active, 850 / DIVISOR, if row == 1 { 400 / DIVISOR } else { 125 / DIVISOR }, if row == 1 { BLUE } else { GREEN });
-        // The fill adds pixels only where the crop uncovered the canvas: the active layer's own
-        // pixels inside the old canvas are the plain crop's.
-        covered_as_plain(d, &plain, active, Rect::new(0, 0, 800 / DIVISOR, 500 / DIVISOR));
-        unchanged(d, &plain, &untouched);
-        named_one_step(&s, past, "Content-aware Crop");
-        undo_redo(&mut s, &before);
-        s.execute("edit.undo", json!({})).unwrap();
-        assert_eq!(doc(&s), &before);
+    let edge_raster = matches!(case, StraightCropCase::EdgeRaster);
+    let unlocked_background = matches!(case, StraightCropCase::UnlockedBackground);
+    let active = if edge_raster { ids.edge } else { ids.quads };
+    if unlocked_background {
+        s.edit("Layer 0", |d, _| {
+            let bg = d.layer_mut(ids.background).unwrap();
+            bg.name = "Layer 0".into();
+            bg.locks = Default::default();
+            Ok(())
+        })
+        .unwrap();
     }
+    select(&mut s, active);
+    let before = doc(&s).clone();
+    let p = frame(false);
+    let plain = plain_control(&mut s, &p);
+    let past = s.active().unwrap().history.past_len();
+    crop(&mut s, p, true);
+    let d = doc(&s);
+    assert_eq!((d.size.width, d.size.height), (900 / DIVISOR as u32, 500 / DIVISOR as u32));
+    let mut untouched = vec![ids.small, ids.hidden, ids.text];
+    untouched.push(if edge_raster { ids.quads } else { ids.edge });
+    if unlocked_background {
+        assert!(d.background().is_none());
+        untouched.push(ids.background);
+    } else {
+        assert_eq!(d.layer(ids.background).unwrap().surface().unwrap().content_bounds(), Rect::new(0, 0, 900 / DIVISOR, 500 / DIVISOR));
+        pixel(d, ids.background, 850 / DIVISOR, 400 / DIVISOR, WHITE);
+    }
+    let bounds = if edge_raster { Rect::new(600 / DIVISOR, 0, 900 / DIVISOR, 500 / DIVISOR) } else { Rect::new(0, 0, 900 / DIVISOR, 500 / DIVISOR) };
+    assert_eq!(d.layer(active).unwrap().surface().unwrap().content_bounds(), bounds);
+    pixel(d, active, 850 / DIVISOR, if edge_raster { 400 / DIVISOR } else { 125 / DIVISOR }, if edge_raster { BLUE } else { GREEN });
+    // The fill adds pixels only where the crop uncovered the canvas: the active layer's own
+    // pixels inside the old canvas are the plain crop's.
+    covered_as_plain(d, &plain, active, Rect::new(0, 0, 800 / DIVISOR, 500 / DIVISOR));
+    unchanged(d, &plain, &untouched);
+    named_one_step(&s, past, "Content-aware Crop");
+    undo_redo(&mut s, &before);
+    s.execute("edit.undo", json!({})).unwrap();
+    assert_eq!(doc(&s), &before);
 }
 
 /// Checks own-layer donors and exact non-target parity after rotation.
