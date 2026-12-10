@@ -1,7 +1,7 @@
 //! Float mask inputs meet stored GRAY8 selections at the tile boundary. No dense copy of
 //! the previous selection or of the combined result is needed.
 
-use super::{SelectionMode, coverage8, out_of_memory, try_combine, try_zeroed};
+use super::{SelectionMode, coverage8, recover, try_combine, try_zeroed};
 use crate::photo_util::try_par_map;
 use photocraft_color::PixelFormat;
 use photocraft_geom::{Rect, TILE_SIZE, TileCoord};
@@ -12,10 +12,11 @@ use std::sync::Arc;
 /// selection outside it, including pixels sharing a tile with the band's edges. Replace
 /// and Intersect return only the selection inside the band. Missing mask samples read zero.
 ///
-/// Running out of memory aborts, as any allocation does; a band the canvas does not bound goes
+/// Running out of memory aborts, as any allocation does (an unreadable scratch tile does not: the
+/// selection is returned as it was); a band the canvas does not bound goes
 /// through [`try_combine_band`].
 pub fn combine_band(old: Option<&Surface>, mask: &[f32], band: Rect, mode: SelectionMode) -> Option<Surface> {
-    try_combine_band(old, mask, band, mode).unwrap_or_else(|e| out_of_memory(e))
+    try_combine_band(old, mask, band, mode).unwrap_or_else(|e| recover(e, || old.cloned()))
 }
 
 /// [`combine_band`] for a band of any size: every buffer and tile of pixels it needs is reserved
@@ -94,7 +95,7 @@ pub(super) fn try_gray8(old: Option<&Surface>, mask: &[f32], area: Rect, mode: S
 }
 
 pub(super) fn gray8_with(old: Option<&Surface>, mask: &[f32], area: Rect, mode: SelectionMode, keep_outside: bool, arithmetic: Arithmetic) -> Option<Surface> {
-    build(old, area, mode, keep_outside, arithmetic, |i| coverage8(mask.get(i).copied().unwrap_or(0.0))).unwrap_or_else(|e| out_of_memory(e))
+    build(old, area, mode, keep_outside, arithmetic, |i| coverage8(mask.get(i).copied().unwrap_or(0.0))).unwrap_or_else(|e| recover(e, || old.cloned()))
 }
 
 pub(super) fn gray8_bytes(old: Option<&Surface>, mask: &[u8], area: Rect, mode: SelectionMode) -> Option<Surface> {
@@ -102,7 +103,7 @@ pub(super) fn gray8_bytes(old: Option<&Surface>, mask: &[u8], area: Rect, mode: 
     if area.is_empty() {
         return if keep { old.cloned().filter(|s| !s.content_bounds().is_empty()) } else { None };
     }
-    build(old, area, mode, keep, Arithmetic::Extremes, |i| mask.get(i).copied().unwrap_or(0)).unwrap_or_else(|e| out_of_memory(e))
+    build(old, area, mode, keep, Arithmetic::Extremes, |i| mask.get(i).copied().unwrap_or(0)).unwrap_or_else(|e| recover(e, || old.cloned()))
 }
 
 /// One tile's outcome: its coordinate and the tile to keep there (`None`: leave it out).

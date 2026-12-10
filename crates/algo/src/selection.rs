@@ -35,11 +35,18 @@ impl SelectionMode {
     }
 }
 
-/// What the infallible entry points do when their fallible twin runs out of memory: what the
-/// allocator would have done. Their areas are bounded by the canvas; a band that is not (a Type
-/// Mask past the pasteboard) goes through the `try_` entry points instead.
-fn out_of_memory(_: AllocationError) -> ! {
-    std::alloc::handle_alloc_error(std::alloc::Layout::new::<Tile>())
+/// What the infallible entry points do when their fallible twin fails. Running out of memory
+/// aborts, as the allocator would have; their areas are bounded by the canvas, and a band that is
+/// not (a Type Mask past the pasteboard) goes through the `try_` entry points instead. Any other
+/// failure (an unreadable scratch tile) is not an allocation failure: they carry on with what
+/// `scratch` gives, as they did before the `try_` twins existed. The unreadable tile keeps its
+/// storage and has already marked the scratch as failed, so the transaction's scratch-health
+/// check still refuses the edit.
+pub(crate) fn recover<T>(error: AllocationError, scratch: impl FnOnce() -> T) -> T {
+    match error {
+        AllocationError::NotEnoughMemory { .. } | AllocationError::SizeOverflow => std::alloc::handle_alloc_error(std::alloc::Layout::new::<Tile>()),
+        AllocationError::ScratchRead(_) | AllocationError::LengthMismatch { .. } => scratch(),
+    }
 }
 
 /// A zeroed `f32` buffer of `n`, or the error when it cannot be had.
@@ -52,7 +59,7 @@ fn try_zeroed(n: usize) -> Result<Vec<f32>, AllocationError> {
 
 /// Reads a selection surface over `area` (no selection → all zero).
 pub fn mask_from_surface(s: Option<&Surface>, area: Rect) -> Vec<f32> {
-    try_mask_from_surface(s, area).unwrap_or_else(|e| out_of_memory(e))
+    try_mask_from_surface(s, area).unwrap_or_else(|e| recover(e, || vec![0.0; (area.width() as usize).saturating_mul(area.height() as usize)]))
 }
 
 /// [`mask_from_surface`] that reports a buffer it cannot have instead of aborting.
@@ -115,7 +122,7 @@ fn coverage8(v: f32) -> u8 {
 /// would leave them), and fully selected tiles share one tile (copy-on-write), so the inside of a
 /// large selection costs no memory per tile (#211).
 fn surface_from_masks(area: Rect, new: &[f32], prev: Option<&[f32]>, f: impl Fn(f32, f32) -> f32 + Sync + Send) -> Surface {
-    try_surface_from_masks(area, new, prev, f).unwrap_or_else(|e| out_of_memory(e))
+    try_surface_from_masks(area, new, prev, f).unwrap_or_else(|e| recover(e, || Surface::new(PixelFormat::GRAY8)))
 }
 
 /// [`surface_from_masks`] that reports tiles it cannot have instead of aborting.
@@ -180,7 +187,7 @@ pub use combine_mask::{combine_band, try_combine_band};
 
 /// Combines `new` with `old` by `mode`. Returns `None` when nothing is selected.
 pub fn combine(old: Option<&Surface>, new: &[f32], area: Rect, mode: SelectionMode) -> Option<Surface> {
-    try_combine(old, new, area, mode).unwrap_or_else(|e| out_of_memory(e))
+    try_combine(old, new, area, mode).unwrap_or_else(|e| recover(e, || old.cloned()))
 }
 
 /// [`combine`] that reports buffers and tiles it cannot have instead of aborting.

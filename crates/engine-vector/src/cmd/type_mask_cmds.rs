@@ -64,6 +64,16 @@ fn coverage(doc: &Document, t: &TextLayer) -> Result<(Vec<f32>, Rect)> {
     Ok((alpha, area))
 }
 
+/// A failed combine: an unreadable scratch tile is not a shortage of memory.
+fn selection_error(e: photocraft_raster::AllocationError) -> EngineError {
+    match e {
+        photocraft_raster::AllocationError::ScratchRead(detail) => {
+            EngineError::Other(format!("the earlier selection could not be read from the scratch file ({detail}); the document was not changed"))
+        }
+        e => crate::allocation::error(PURPOSE, &e.to_string()),
+    }
+}
+
 fn create_selection(s: &mut Session, p: &Value) -> Result<Value> {
     let mode = match p.get("operation").map(|v| v.as_str()) {
         None | Some(Some("new" | "replace")) => SelectionMode::Replace,
@@ -133,7 +143,7 @@ fn create_selection(s: &mut Session, p: &Value) -> Result<Value> {
             let clip = doc.selection.clone();
             photocraft_engine_core::multichannel_cmds::fill_inks_with_coverage(doc, inks, &mask, text_area, clip.as_ref());
         }
-        doc.selection = sel::try_combine_band(doc.selection.as_ref(), &mask, text_area, mode).map_err(|e| crate::allocation::error(PURPOSE, &e.to_string()))?;
+        doc.selection = sel::try_combine_band(doc.selection.as_ref(), &mask, text_area, mode).map_err(selection_error)?;
         if let (true, Some(id)) = (remove, layer) {
             let neighbours = crate::layer_multi_cmds::deletion_neighbours(doc, id);
             doc.remove(id).ok_or(EngineError::NoLayer(id))?;
