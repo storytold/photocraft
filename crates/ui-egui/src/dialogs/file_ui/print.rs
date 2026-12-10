@@ -666,8 +666,8 @@ pub(super) fn print_params(f: &DialogFields) -> Value {
 
 /// The label's text with Labels on: the title of the document being printed (the active one), as its tab shows it at
 /// its view's zoom (#14142). `None` with Labels off or without a view; `file.print` then names the document itself.
-pub(super) fn label_title(app: &PhotocraftApp, f: &DialogFields) -> Option<String> {
-    let i = app.session.active_index().filter(|_| f.bool("labels") == Some(true))?;
+pub(super) fn label_title(app: &PhotocraftApp, labels: bool) -> Option<String> {
+    let i = app.session.active_index().filter(|_| labels)?;
     let view = app.ui.views.get(i)?;
     Some(crate::canvas::tabs::tab_title_at(app, i, view.zoom * 100.0))
 }
@@ -676,7 +676,7 @@ pub(super) fn label_title(app: &PhotocraftApp, f: &DialogFields) -> Option<Strin
 /// Updates the status for completed results only; pending jobs report completion later.
 pub(super) fn print_confirm(app: &mut PhotocraftApp, f: &DialogFields) -> Result<Value, String> {
     let mut params = print_params(f);
-    if let Some(title) = label_title(app, f) {
+    if let Some(title) = label_title(app, f.bool("labels") == Some(true)) {
         params["labelText"] = json!(title);
     }
     let r = app.run("file.print", params)?;

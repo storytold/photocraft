@@ -1,8 +1,10 @@
+use craft::behavior::geometry::TransformMode;
 use craft::behavior::{RulerUnits, Ticks};
 use craft::draw::ui::transform::{BarSlot, TransformBar, TransformEdit, TransformGroups, TransformRequest};
 use craft::imaging::ui::warp::{CylinderValues, WarpFieldValues, WarpFields, WarpFieldsEdit, WarpFieldsOutput, WarpGridChoice, WarpStyleEntry};
 use craft::ui::canvas::RulerText;
-use craft::ui::contract::{Bind, Entry};
+use craft::ui::choice::Checkbox;
+use craft::ui::contract::{Bind, Entry, Props as _, Show as _};
 use craft::ui::runtime::env::{Label, UnitKind};
 use photocraft_engine::prefs::Unit;
 
@@ -41,6 +43,7 @@ pub fn options_bar(app: &mut PhotocraftApp, ui: &mut egui::Ui) {
     let mut warp_out = WarpFieldsOutput::default();
     // Held outside the bar's block: the warp slot borrows them for as long as the bar lives.
     let warp = t.session.warp().map(|w| (warp_values(w), w.on_type));
+    let smart_object = transforms_smart_object(app, &t);
     let out = {
         let mut bar =
             TransformBar::new(Label::from(tl!("Free Transform").to_string()), &t.session, Bind::bound(&mut settings)).units(x_text, y_text).size_units(&units);
@@ -51,6 +54,16 @@ pub fn options_bar(app: &mut PhotocraftApp, ui: &mut egui::Ui) {
             groups.position = true;
             groups.size = true;
             bar = bar.groups(groups).extra(BarSlot::new(|ui| crate::cas_transform::fields(app, ui, &t)));
+        }
+        if smart_object && t.session.current_mode() == TransformMode::Free {
+            // A smart object has no skew fields and no Interpolation menu; a greyed Anti-alias box follows the angle
+            // instead (#17883). The handles still skew it.
+            let mut groups = TransformGroups::ALL;
+            groups.skew = false;
+            groups.interpolation = false;
+            bar = bar.groups(groups).after_fields(BarSlot::new(|ui| {
+                Checkbox::new(Bind::given(false)).label(tl!("Anti-alias").to_owned()).enabled(false).show(ui);
+            }));
         }
         if let Some((values, on_type)) = &warp {
             bar = bar.warp_fields(BarSlot::new(|ui| {
@@ -151,6 +164,19 @@ fn size_unit_entries() -> Vec<Entry<UnitKind>> {
 // PLAN: the `RulerText` construction below repeats `panels/layer_props_ui.rs` `ruler_text` (private there); panels-w36 owns the file and should expose one helper for both callers.
 /// The rulers' text for X and Y: the Units & Rulers unit at the document's resolution, with
 /// Percent measured against the document's width and height.
+fn transforms_smart_object(app: &PhotocraftApp, t: &crate::state::FreeTransform) -> bool {
+    t.layers.is_empty()
+        && !t.selection
+        && t.target.is_none()
+        && t.path.is_none()
+        && t.content_aware.is_none()
+        && app
+            .session
+            .active()
+            .and_then(|st| st.doc.layer(photocraft_doc::LayerId(t.layer)))
+            .is_some_and(|l| matches!(l.content, photocraft_doc::LayerContent::Smart(_)))
+}
+
 fn ruler_texts(app: &PhotocraftApp) -> (RulerText, RulerText) {
     let ur = &app.session.prefs().units_and_rulers;
     let dpi = app.session.active().map_or(72.0, |s| f64::from(s.doc.resolution_dpi));
