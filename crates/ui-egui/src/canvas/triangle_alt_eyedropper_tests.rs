@@ -14,6 +14,10 @@ use crate::canvas::testing::in_gesture;
 use crate::canvas::{ToolEvent, tool_event};
 use crate::state::Tool;
 
+/// The Line tool's ⌥ sampling tests (#13245), a child of this module so they reach `shape_alt_samples` through it.
+#[path = "line_alt_eyedropper_tests.rs"]
+mod line_alt_eyedropper_tests;
+
 const RED: [u8; 3] = [220, 30, 30];
 const BLACK: [u8; 3] = [0, 0, 0];
 const WHITE: [u8; 3] = [255, 255, 255];
@@ -118,6 +122,7 @@ fn a_gradient_or_no_fill_becomes_the_sampled_solid_fill() {
         offset: (0.0, 0.0),
         dither: false,
         align: true,
+        interpolation: None,
     };
     for (fill, fill_gradient) in [(true, Some(gradient)), (false, None)] {
         let mut app = app();
