@@ -357,8 +357,12 @@ fn a_new_adjustment_or_fill_layer_shows_its_settings_until_the_mask_thumbnail_is
         assert_eq!(app.ui.properties_layer, Some(id), "{command}: Properties shows the layer, not its mask");
         // Clicking the row (not a thumbnail) keeps the settings.
         click_row(&mut app, &ctx, id, None);
-        assert!(app.ui.mask_target);
-        assert_eq!(app.ui.properties_layer, Some(id), "{command}: a row click keeps the settings");
+        // A Solid Color name targets its fill content; the other rows keep their mask.
+        let solid = command == "layer.newFillLayer.solidColor";
+        assert_eq!(app.ui.mask_target, !solid, "{command}: a row click targets the mask, except a Solid Color name targets its fill");
+        // Targeting the fill clears the marker (the mask is no longer targeted, so Properties shows the layer).
+        let settings = (!solid).then_some(id);
+        assert_eq!(app.ui.properties_layer, settings, "{command}: a row click keeps the settings");
         // The mask thumbnail switches Properties to the mask.
         click_row(&mut app, &ctx, id, Some(LayerPart::LayerMask));
         assert!(app.ui.mask_target);
