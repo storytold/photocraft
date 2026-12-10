@@ -86,6 +86,13 @@ craft-i18n = { git = "https://github.com/storytold/craft-libs", rev = "16bddc30a
 craft-update = { git = "https://github.com/storytold/craft-libs", version = "=0.1.0", rev = "16bddc30a99520a1cd356cd0ffc61d7a0ecc1a7d", features = ["ui"] }
 # Self-contained nightly profile isolation, launch protocol, and security fence.
 craft-nightly = { git = "https://github.com/storytold/craft-libs", rev = "16bddc30a99520a1cd356cd0ffc61d7a0ecc1a7d" }
+# The Craft suite's shared AI layer (connections, keys, models, consent, jobs). Native only: the
+# desktop app depends on it (apps/photocraft/src/genai.rs); the engine and UI reach it through
+# `photocraft_engine::genai`. One revision for all four, never mixed with craft-libs' ai-core.
+craft-ai-client = { git = "https://github.com/storytold/craft-ai-integrations", rev = "323b2a3d9f85893c47cd57ca03008cc72b140481" }
+craft-ai-core = { git = "https://github.com/storytold/craft-ai-integrations", rev = "323b2a3d9f85893c47cd57ca03008cc72b140481" }
+craft-ai-features = { git = "https://github.com/storytold/craft-ai-integrations", rev = "323b2a3d9f85893c47cd57ca03008cc72b140481" }
+craft-ai-native = { git = "https://github.com/storytold/craft-ai-integrations", rev = "323b2a3d9f85893c47cd57ca03008cc72b140481" }
 thiserror = "2"
 serde = { version = "1", features = ["derive", "rc"] }
 serde_json = "1"

@@ -235,6 +235,7 @@ impl PhotocraftApp {
             slow_frames: Default::default(),
             prefs_rt: Default::default(),
             updates_rt: Default::default(),
+            genai: Default::default(),
             discard: None,
             close_request_active: None,
             parked_save: None,
@@ -271,6 +272,9 @@ impl PhotocraftApp {
         // Saved preferences are in place before the first frame; recovery starts in upkeep.
         prefs_ui::load(&mut app);
         paint_mouse::initialize_new_brush(&mut app);
+        // Generative Fill's link to the shared AI layer (no network, no key read).
+        let ai = app.services.genai.clone();
+        app.session.set_generative_ai(ai);
         // The workspace set reads the loaded preferences (and moves the earlier saves into it).
         crate::workspace_ui::load(&mut app);
         layers_panel_ui::restore_options(&mut app);
