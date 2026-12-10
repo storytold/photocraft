@@ -103,6 +103,30 @@ fn choose_opens_the_titled_folder_picker_and_shows_the_chosen_folder() {
     assert_eq!(field(&h, id, "output"), json!(folder));
 }
 
+/// Choose… picking the folder the row opens on still shows it: the pick is explicit.
+#[test]
+fn choosing_the_default_folder_shows_it() {
+    let files = Arc::new(ScriptedFiles::held());
+    let (mut h, id) = opened(Some(files.clone()));
+    set(&mut h, id, "destination", json!("folder"));
+    let default = field(&h, id, "output").as_str().unwrap().to_owned();
+    h.get_by_label("Choose…").click();
+    h.run_steps(4);
+    files.answer(Picked::Paths(vec![std::path::PathBuf::from(&default)])).unwrap();
+    h.state_mut().poll_file_dialog();
+    h.run_steps(4);
+    let label = format!("{default}{MAIN_SEPARATOR}");
+    assert!(h.query_by_label(&label).is_some(), "the chosen default shows: {label}");
+    // A new open has no folder chosen.
+    let ctx = h.ctx.clone();
+    crate::dialogs::cancel(h.state_mut(), &ctx, id).unwrap();
+    h.run_steps(4);
+    let id = super::open_create_droplet(h.state_mut()).unwrap();
+    h.run_steps(4);
+    set(&mut h, id, "destination", json!("folder"));
+    assert!(h.query_by_label(&label).is_none(), "nothing shows before a pick in a new open");
+}
+
 /// Automation still sets `output` directly, and the row shows it as a chosen folder.
 #[test]
 fn automation_sets_the_output_folder() {

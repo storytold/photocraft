@@ -90,6 +90,8 @@ pub(crate) fn open_create_droplet(app: &mut PhotocraftApp) -> Result<DialogId, S
         return Err("record an action in the Actions panel first".into());
     };
     let (name, set) = (action.name.clone(), action.set.clone());
+    // A folder chosen in an earlier open is not chosen in this one.
+    app.ctx().data_mut(|data| data.remove_temp::<String>(droplet_output_chosen_id()));
     let (action_names, set_names) = crate::actions::action_form_choices(app);
     let mut rows = vec![
         Param::new("path", tl!("Path"), ParamKind::text(format!("{dir}/{name}.pcdroplet"))),
@@ -148,7 +150,9 @@ fn droplet_output_row(default: String) -> Param {
                 if clicked(&button) {
                     context.request_action(CHOOSE_DROPLET_OUTPUT);
                 }
-                if let Some(folder) = fields.text("output").filter(|path| !path.is_empty() && *path != default) {
+                // The default shows only once Choose… picked it.
+                let chosen = ui.ctx().data(|data| data.get_temp::<String>(droplet_output_chosen_id()));
+                if let Some(folder) = fields.text("output").filter(|path| !path.is_empty() && (*path != default || chosen.as_deref() == Some(*path))) {
                     Text::new(folder_label(folder)).show(ui);
                 }
                 button.response.clone()
@@ -164,6 +168,11 @@ fn droplet_output_row(default: String) -> Param {
     .enabled_when("destination", "folder")
 }
 
+/// Where the folder Choose… picked last is kept, so a pick of the default folder shows too.
+fn droplet_output_chosen_id() -> egui::Id {
+    egui::Id::new("pc-droplet-output-chosen")
+}
+
 /// A chosen folder as the dialog shows it: its path with a trailing path separator.
 pub(crate) fn folder_label(path: &str) -> String {
     if path.ends_with(['/', '\\']) { path.to_owned() } else { format!("{path}{}", std::path::MAIN_SEPARATOR) }
@@ -177,7 +186,8 @@ pub(crate) fn choose_droplet_output(app: &mut PhotocraftApp, id: DialogId) {
         let Picked::Paths(paths) = picked else { return Err("no folder chosen".into()) };
         let folder = paths.first().and_then(|path| path.to_str()).ok_or("no folder chosen")?.to_owned();
         if let Some(dialog) = app.framework.dialogs.get_mut_by_id::<HostedParamDialog>(id) {
-            dialog.set_field("output", FieldValue::Text(folder));
+            dialog.set_field("output", FieldValue::Text(folder.clone()));
+            app.ctx().data_mut(|data| data.insert_temp(droplet_output_chosen_id(), folder));
         }
         Ok(Value::Null)
     });
