@@ -1086,26 +1086,32 @@ fn non_image_data_urls_remain_ignored_without_decoding() {
     }
 }
 
-/// resvg reuses one scratch surface per level of nested SVG images, so side-by-side SVG
-/// images (icons in a layout) cost one drawing-sized surface, not one each, and a drawing
-/// rendered at up to the 24 MP output limit with one level of them still renders.
+/// Sibling SVG images reuse one scratch surface, and a scaled render charges it at the output size.
 #[test]
 fn side_by_side_svg_images_need_one_scratch_surface() {
+    let pixel_budget = 240_000;
     let icon = "<svg xmlns=\"http://www.w3.org/2000/svg\" width=\"10\" height=\"10\"><rect width=\"10\" height=\"10\" fill=\"#0000ff\"/></svg>";
     let images: String = (0..12)
         .map(|i| {
             let data = icon.bytes().map(|byte| format!("%{byte:02X}")).collect::<String>();
-            format!("<image x=\"{}\" width=\"100\" height=\"100\" href=\"data:image/svg+xml,{data}\"/>", i * 150)
+            format!("<image x=\"{}\" width=\"10\" height=\"10\" href=\"data:image/svg+xml,{data}\"/>", i * 15)
         })
         .collect();
-    let layout = format!("<svg xmlns=\"http://www.w3.org/2000/svg\" width=\"1920\" height=\"1080\">{images}</svg>");
-    assert!(parse_bounded(layout.as_bytes(), 24_000_000).is_ok(), "12 icons on a 2 MP canvas");
-    let buf = rasterize_bounded(layout.as_bytes(), 2.0, 24_000_000).unwrap();
-    assert_eq!((buf.rect.width(), buf.rect.height()), (3840, 2160));
-    assert!(buf.px[100 * 3840 + 100][2] > 0.99, "the first icon draws");
-    let one = format!("<svg xmlns=\"http://www.w3.org/2000/svg\" width=\"400\" height=\"300.1\">{}</svg>", &images[..images.find("/>").unwrap() + 2]);
-    let big = rasterize_bounded(one.as_bytes(), 10.0, 24_000_000).unwrap();
-    assert_eq!((big.rect.width(), big.rect.height()), (4000, 3001), "a 12 MP render with one SVG image");
+    let layout = format!("<svg xmlns=\"http://www.w3.org/2000/svg\" width=\"192\" height=\"108\">{images}</svg>");
+    // Counting one scratch surface per sibling would exceed this budget even before scaling.
+    assert!(parse_bounded(layout.as_bytes(), pixel_budget).is_ok());
+    let buf = rasterize_bounded(layout.as_bytes(), 2.0, pixel_budget).unwrap();
+    assert_eq!((buf.rect.width(), buf.rect.height()), (384, 216));
+    for i in 0..12 {
+        assert!(buf.px[10 * 384 + 30 * i + 10][2] > 0.99, "icon {i} draws");
+    }
+    let one = format!("<svg xmlns=\"http://www.w3.org/2000/svg\" width=\"40\" height=\"30.1\">{}</svg>", &images[..images.find("/>").unwrap() + 2]);
+    // At this scale one scratch surface fits, but charging it twice exceeds the budget.
+    let single = rasterize_bounded(one.as_bytes(), 10.0, pixel_budget).unwrap();
+    assert_eq!((single.rect.width(), single.rect.height()), (400, 301));
+    let below_render_area = 400 * 301 - 1;
+    let result = rasterize_bounded(one.as_bytes(), 10.0, below_render_area);
+    assert!(matches!(result, Err(IoError::Svg(message)) if message.contains("rendered pixel budget")));
 }
 
 /// usvg parses an embedded SVG on top of the drawing's own recursion: 511 + 511 levels, each fine
