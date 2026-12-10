@@ -291,7 +291,10 @@ fn original_texture(ctx: &egui::Context, doc: &photocraft_doc::Document) -> Size
 ///
 /// `None` without a document.
 pub fn open_web(app: &mut PhotocraftApp) -> Option<DialogId> {
+    // An open dialog is kept only while the active document is the one it was opened for; otherwise the new dialog
+    // replaces it, as opening a dialog of the same type always did.
     if let Some(id) = app.ui.web_table.dialog
+        && app.ui.web_table.source == app.session.active().map(|st| st.doc.id)
         && app.framework.dialogs.get_by_id::<HostedSaveForWeb>(id).is_some()
     {
         return Some(id);
