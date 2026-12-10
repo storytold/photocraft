@@ -356,10 +356,6 @@ pub(super) fn resolve_source(s: &Session, p: &Value, cmd: &str, gray: bool) -> R
     // An explicit merged transparency source reads all visible layers. An omitted layer
     // retains the existing active-layer transparency behavior.
     let merged_transparency = r == ChanRef::Transparency && p.get("layer").is_some_and(|v| v == "merged");
-    // Apply Image refuses it on a document with a Background, whose merged alpha is solid (#14506).
-    if cmd == "image.applyImage" && merged_transparency && st.doc.background().is_some() {
-        return Err(bad(cmd, "Could not complete the command because a required channel reference was not provided."));
-    }
     Ok(ResolvedSource {
         doc: st.doc.clone(),
         r,
@@ -381,6 +377,15 @@ impl ResolvedSource {
             ChanRef::QuickMask if self.doc.quick_mask.is_none() => Err(EngineError::Other("not in Quick Mask mode".into())),
             _ => Ok(()),
         }
+    }
+
+    /// Apply Image refuses Transparency of Merged as its source on a document with a Background,
+    /// whose merged alpha is solid (#14506). Its mask keeps reading it, so only the source asks.
+    pub(super) fn refuse_merged_transparency_on_background(&self, cmd: &str) -> Result<()> {
+        if self.merged_transparency && self.doc.background().is_some() {
+            return Err(bad(cmd, "Could not complete the command because a required channel reference was not provided."));
+        }
+        Ok(())
     }
 
     /// A layer's transparency over only the part of the canvas it can cover, as `(band, plane)`:

@@ -25,12 +25,16 @@ pub(super) fn apply_image(s: &mut Session, p: &Value) -> Result<Value> {
             fields.remove("layer");
         }
         resolve_source(s, &rest, cmd, false)?.check_channel()?;
+        // The mask is checked as on the normal path, so a bad mask selector is still refused.
+        mask_plane(s, p, cmd)?;
         s.edit("Apply Image", |_, _| Ok(()))?;
         return Ok(Value::Null);
     }
     // A CMYK composite reaches a channel or a layer mask as its luminosity, as Calculations reads
     // it: its planes are ink, and an average of their tones would leave Black alone light gray.
-    let src = source(s, &src_spec, cmd, src_mode == ColorMode::Cmyk && (is_channel_target(p) || target_of(p) == Target::Mask))?;
+    let src = resolve_source(s, &src_spec, cmd, src_mode == ColorMode::Cmyk && (is_channel_target(p) || target_of(p) == Target::Mask))?;
+    src.refuse_merged_transparency_on_background(cmd)?;
+    let src = src.planes(cmd)?;
     let mask = mask_plane(s, p, cmd)?;
     let layer = s.active().and_then(|d| d.active_layer);
     // With only some colour channels targeted each one is a plane of its own.

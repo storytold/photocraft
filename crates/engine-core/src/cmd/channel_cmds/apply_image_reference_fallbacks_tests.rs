@@ -118,3 +118,36 @@ fn a_source_of_another_size_is_still_refused() {
     let e = s.execute("image.applyImage", json!({"source": {"document": OTHER}})).unwrap_err().to_string();
     assert!(e.contains("must match the target size"), "{e}");
 }
+
+#[test]
+fn a_merged_transparency_mask_with_a_background_keeps_working() {
+    // The refusal is for the source only: a mask keeps today's behaviour, where the solid merged
+    // alpha of a document with a Background masks nothing.
+    let source = json!({"document": GRAY});
+    let plain = apply(json!({"source": source, "blending": "multiply"}));
+    let mut s = fixture();
+    let before = steps(&s);
+    s.execute(
+        "image.applyImage",
+        json!({"source": source, "blending": "multiply", "mask": {"document": SOURCE, "layer": "merged", "channel": "transparency"}}),
+    )
+    .unwrap();
+    assert_eq!(steps(&s), before + 1);
+    assert_eq!(pixels(&s), plain);
+}
+
+#[test]
+fn an_unknown_source_layer_still_checks_the_mask() {
+    let mut s = fixture();
+    let before = (steps(&s), pixels(&s));
+    let e = s
+        .execute("image.applyImage", json!({"source": {"document": SOURCE, "layer": "Nope"}, "mask": {"document": SOURCE, "channel": "nope"}}))
+        .unwrap_err()
+        .to_string();
+    assert!(e.contains("unknown `channel`"), "{e}");
+    assert_eq!((steps(&s), pixels(&s)), before);
+
+    // A valid mask keeps the step that changes nothing.
+    s.execute("image.applyImage", json!({"source": {"document": SOURCE, "layer": "Nope"}, "mask": {"document": SOURCE, "channel": "composite"}})).unwrap();
+    assert_eq!((steps(&s), pixels(&s)), (before.0 + 1, before.1));
+}
