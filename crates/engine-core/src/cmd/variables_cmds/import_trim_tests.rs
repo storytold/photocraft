@@ -8,7 +8,7 @@ use photocraft_geom::Rect;
 
 /// A document with variables `Title` (text), `Badge` (visibility) and `Photo` (pixel replacement).
 fn session() -> Session {
-    let mut s = Session::new();
+    let mut s = crate::session();
     s.execute("file.new", json!({"width": 32, "height": 24})).unwrap();
     let (photo, badge, title) = s
         .edit("setup", |doc, _| {
