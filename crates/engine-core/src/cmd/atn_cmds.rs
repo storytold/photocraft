@@ -190,7 +190,7 @@ pub fn specs() -> Vec<CommandSpec> {
             label: "Photoshop Step",
             menu: &[],
             shortcut: None,
-            params: r##"{"event":id,"name":str,"descriptor":base64?} (a step from a .atn file PhotoCraft has no command for: fails at playback, written back by actions.save)"##,
+            params: r##"{"event":id,"name":str,"descriptor":base64?,"nameBytes":base64?,"nameBytesLabel":str?} (a step from a .atn file PhotoCraft has no command for: fails at playback, written back by actions.save; nameBytes are the file's own panel-name bytes, written back while name still equals nameBytesLabel)"##,
             enabled: always,
             run: photoshop_step_run,
             journal: true,
