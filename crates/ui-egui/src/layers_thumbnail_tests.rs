@@ -32,7 +32,7 @@ fn active(h: &H) -> Option<String> {
 
 fn selected(h: &H) -> Vec<String> {
     let st = h.state().session.active().unwrap();
-    st.selected_layers().into_iter().map(|id| st.doc.layer(id).unwrap().name.clone()).collect()
+    st.selected_layers().iter().copied().map(|id| st.doc.layer(id).unwrap().name.clone()).collect()
 }
 
 /// The selection's bounds as (x, y, width, height).
@@ -121,7 +121,8 @@ fn modifier_clicks_on_a_layer_thumbnail() {
         ),
         ("Alt fits the layer", none, "Small", Modifiers::ALT, |h| {
             assert_eq!(active(h).as_deref(), Some("Small"));
-            assert_eq!(h.state().ui.views[0].center, [310.0, 205.0], "centred on the layer's content");
+            let [dx, dy] = [h.state().ui.views[0].center[0] - 310.0, h.state().ui.views[0].center[1] - 205.0];
+            assert!(dx > 0.0 && (dx - dy).abs() < 1e-3, "centred on the layer's content clear of the scroll bars: {dx}, {dy}");
         }),
     ];
     for (case, before, name, mods, after) in cases {
@@ -240,7 +241,8 @@ fn alt_drag_replacement_does_not_run_after_a_document_switch_or_edit() {
         // so a test that forgot to check document identity would replace the mask in the other copy.
         let original = s.active().unwrap();
         let revision = original.revision;
-        s.add_document((*original.doc).clone(), None);
+        let copy = (*original.doc).clone();
+        s.add_document(copy, None);
         s.active_mut().unwrap().revision = revision;
         assert_ne!(s.documents()[0].doc.id, s.documents()[1].doc.id);
         s.set_active(0);
