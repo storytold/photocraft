@@ -105,14 +105,100 @@ pub fn measure() -> Snapshot {
 }
 
 pub fn refresh() -> Budgets {
-    let policy = *POLICY.lock().unwrap_or_else(PoisonError::into_inner);
     let sample = measure();
+    let heap = heap_bytes();
+    *SAMPLED.lock().unwrap_or_else(PoisonError::into_inner) = (sample, heap);
+    apply(sample)
+}
+
+/// [`refresh`] without measuring the system again: the last measurement, moved by how much the
+/// process's heap grew or shrank since (exact and cheap with the application's counting
+/// allocator, see [`set_heap_counter`]; without one this only recomputes). The residency worker
+/// calls it every tick, so the tile budget follows a large buffer within about 100 ms instead of
+/// the next measurement two seconds later, and tiles move to the scratch disk before the system
+/// runs out.
+pub fn refresh_fast() -> Budgets {
+    let (sample, heap0) = *SAMPLED.lock().unwrap_or_else(PoisonError::into_inner);
+    apply(live(sample, heap0, heap_bytes()))
+}
+
+/// `sample` moved by the heap's change since it was taken (`heap0` then, `heap` now).
+fn live(mut sample: Snapshot, heap0: Option<u64>, heap: Option<u64>) -> Snapshot {
+    if let (Some(then), Some(now)) = (heap0, heap) {
+        if now >= then {
+            sample.process_resident_bytes = sample.process_resident_bytes.saturating_add(now - then);
+            sample.available_bytes = sample.available_bytes.saturating_sub(now - then);
+        } else {
+            sample.process_resident_bytes = sample.process_resident_bytes.saturating_sub(then - now);
+            sample.available_bytes = sample.available_bytes.saturating_add(then - now);
+        }
+    }
+    sample
+}
+
+fn apply(sample: Snapshot) -> Budgets {
+    let policy = *POLICY.lock().unwrap_or_else(PoisonError::into_inner);
     let b = budgets(policy, sample, crate::spill::stats().resident_bytes as u64);
     *CURRENT.lock().unwrap_or_else(PoisonError::into_inner) = (sample, b);
     // The test override remains fixed even when process pressure changes.
     let tiles = std::env::var("PHOTOCRAFT_TILE_BUDGET_MB").ok().and_then(|s| s.parse::<u64>().ok()).map_or(b.tile_bytes, |mb| mb.saturating_mul(MIB));
     crate::spill::set_budget(usize::try_from(tiles).unwrap_or(usize::MAX));
     b
+}
+
+/// The last system measurement and the heap bytes when it was taken.
+static SAMPLED: Mutex<(Snapshot, Option<u64>)> =
+    Mutex::new((Snapshot { total_bytes: 0, available_bytes: 0, process_resident_bytes: 0, process_virtual_bytes: 0 }, None));
+
+/// The application's live heap count (its counting global allocator), when it installed one.
+static HEAP: std::sync::OnceLock<fn() -> u64> = std::sync::OnceLock::new();
+
+/// Install the application's live heap count: every byte the process allocates from Rust code,
+/// whoever allocates it. The memory budget then follows buffers outside the tile store as they
+/// are allocated (see [`refresh_fast`] and [`make_room`]). Only the first call counts.
+pub fn set_heap_counter(counter: fn() -> u64) {
+    let _ = HEAP.set(counter);
+}
+
+/// The process's live heap bytes, when the application counts them.
+pub fn heap_bytes() -> Option<u64> {
+    HEAP.get().map(|count| count())
+}
+
+/// Make room for a buffer of `bytes` about to be allocated outside the tile store: tiles in
+/// memory move to the scratch disk first, as many as it takes. `Err` ("not enough memory") only
+/// when that can't make enough room: the buffer is larger than the memory limit leaves for it,
+/// or the tiles in the way can't move (the scratch disk is off, paused after a failure or full).
+pub fn make_room(bytes: u64) -> Result<(), String> {
+    let refused = |why: &str| format!("not enough memory for {} MB ({why})", bytes.div_ceil(MIB));
+    // Each pass moves a bounded number of tiles; a few passes cover several gigabytes.
+    for _ in 0..16 {
+        let b = refresh_fast();
+        let (sample, _, reserved) = stats();
+        let tiles = crate::spill::stats().resident_bytes as u64;
+        let used = sample.process_resident_bytes.saturating_add(reserved);
+        let free = b.effective_process_bytes.saturating_sub(used);
+        if bytes <= free || sample.total_bytes == 0 {
+            return Ok(());
+        }
+        // Every tile in memory moved out still wouldn't leave enough.
+        if bytes > free.saturating_add(tiles) {
+            return Err(refused("the memory limit, after moving every image tile to the scratch disk"));
+        }
+        if !crate::spill::enabled() {
+            return Err(refused("no scratch disk to move image tiles to"));
+        }
+        if crate::spill::paused() {
+            return Err(refused("the scratch disk is full or failing"));
+        }
+        let target = tiles.saturating_sub(bytes - free);
+        crate::spill::set_budget(usize::try_from(target).unwrap_or(usize::MAX).max(1));
+        if crate::spill::maintain_budget() == 0 && crate::spill::stats().resident_bytes as u64 >= tiles {
+            // Nothing could move (every tile in use, say): don't spin.
+            return Err(refused("no image tile could move to the scratch disk"));
+        }
+    }
+    Err(refused("the scratch disk couldn't take the image tiles fast enough"))
 }
 
 pub fn configure(policy: Policy) -> Budgets {
@@ -232,6 +318,24 @@ mod tests {
         assert!(b.process_ceiling_bytes > 57 << 30);
         assert!(b.effective_process_bytes < 30 << 30);
         assert!(b.tile_bytes + (5 << 30) + b.transient_bytes <= b.effective_process_bytes);
+    }
+    #[test]
+    fn a_live_sample_follows_the_heap() {
+        let s = Snapshot { total_bytes: 32 << 30, available_bytes: 10 << 30, process_resident_bytes: 4 << 30, process_virtual_bytes: 0 };
+        let grown = live(s, Some(1 << 30), Some(3 << 30));
+        assert_eq!(grown.process_resident_bytes, 6 << 30);
+        assert_eq!(grown.available_bytes, 8 << 30);
+        let shrunk = live(s, Some(3 << 30), Some(1 << 30));
+        assert_eq!(shrunk.process_resident_bytes, 2 << 30);
+        assert_eq!(shrunk.available_bytes, 12 << 30);
+        assert_eq!(live(s, None, Some(9 << 30)).process_resident_bytes, s.process_resident_bytes, "no count when it was taken");
+    }
+    #[test]
+    fn room_beyond_every_tile_is_refused() {
+        let _turn = reserving();
+        refresh();
+        assert!(make_room(u64::MAX / 2).is_err(), "more than the memory limit allows");
+        assert!(make_room(0).is_ok());
     }
     #[test]
     fn old_absolute_setting_and_missing_measurements_work() {
