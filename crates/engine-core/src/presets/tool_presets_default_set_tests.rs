@@ -81,3 +81,7 @@ fn presets_a_user_saved_are_kept() {
     assert_eq!(names, ["My Soft Round", "My Marquee"], "the saved presets load unchanged");
     assert_eq!(listed(&mut s, Some("brush")).len(), 1, "the saved Brush preset is kept");
 }
+
+/// #19810's bundled print-size set, whose tests sit beside the default set's.
+#[path = "tool_presets_print_size_set_tests.rs"]
+mod tool_presets_print_size_set_tests;
