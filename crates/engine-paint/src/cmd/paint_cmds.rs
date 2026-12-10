@@ -1,6 +1,7 @@
 //! Paint helpers: Paint Bucket and Gradient tool.
 
 use photocraft_algo::paint::{FillMode, GradientShape, bucket_fill_inks, bucket_fill_region_inks, paint_gradient};
+use photocraft_color::{ColorMode, SampleType};
 use serde_json::{Value, json};
 
 use crate::commands::{CommandSpec, parse_blend};
@@ -41,18 +42,20 @@ fn opacity(p: &Value, cmd: &str) -> Result<f32> {
     Ok(crate::eraser_cmds::number(p, cmd, "opacity", 100.0, 1.0..=100.0)? as f32 / 100.0)
 }
 
-/// The Paint Bucket's `mode`: a blend mode (not Pass Through, a group's), `behind` or `clear`.
-fn fill_mode(p: &Value) -> Result<FillMode> {
-    let bad = |msg: String| EngineError::BadParams { cmd: "paint.bucket".into(), msg };
+/// The `mode` of `cmd`: a blend mode (not Pass Through, a group's), `behind`, or `clear` where
+/// `clear` is true (the Paint Bucket's; the Classic gradient's list has no Clear, #12011).
+fn fill_mode(p: &Value, cmd: &str, clear: bool) -> Result<FillMode> {
+    let bad = |msg: String| EngineError::BadParams { cmd: cmd.into(), msg };
     match p.get("mode") {
         None | Some(Value::Null) => Ok(FillMode::Blend(photocraft_color::BlendMode::Normal)),
-        Some(Value::String(m)) if m.eq_ignore_ascii_case("clear") => Ok(FillMode::Clear),
+        Some(Value::String(m)) if clear && m.eq_ignore_ascii_case("clear") => Ok(FillMode::Clear),
         Some(Value::String(m)) if m.eq_ignore_ascii_case("behind") => Ok(FillMode::Behind),
         Some(Value::String(m)) => parse_blend(m)
             .filter(|m| *m != photocraft_color::BlendMode::PassThrough)
             .map(FillMode::Blend)
             .ok_or_else(|| bad(format!("unknown blend mode `{m}`"))),
-        Some(v) => Err(bad(format!("`mode` must be a blend mode name, `behind` or `clear`, not {v}"))),
+        Some(v) if clear => Err(bad(format!("`mode` must be a blend mode name, `behind` or `clear`, not {v}"))),
+        Some(v) => Err(bad(format!("`mode` must be a blend mode name or `behind`, not {v}"))),
     }
 }
 
@@ -65,7 +68,7 @@ fn bucket(s: &mut Session, p: &Value) -> Result<Value> {
     let (x, y) = (f(p, "x", 0.0).floor() as i32, f(p, "y", 0.0).floor() as i32);
     let (tol, contiguous, aa) = (f(p, "tolerance", 32.0), b(p, "contiguous", true), b(p, "antiAlias", true));
     let opacity = opacity(p, "paint.bucket")?;
-    let mode = fill_mode(p)?;
+    let mode = fill_mode(p, "paint.bucket", true)?;
     let all = b(p, "sampleAllLayers", false) && crate::channel_cmds::target_of(p) == crate::channel_cmds::Target::Pixels;
     // Before the region, the target and the document copy: a Bitmap click changes nothing.
     if s.active().is_some_and(|d| d.doc.mode == photocraft_color::ColorMode::Bitmap) {
@@ -170,20 +173,37 @@ fn gradient(s: &mut Session, p: &Value) -> Result<Value> {
     // Photoshop's interpolation (`method`, with `smoothness` 0..=100, default 100) baked into dense
     // stops, as for Gradient Overlay: Photoshop 27.11's Classic black → white is 0.037 at t = 1/16
     // where straight stops give 0.0625.
-    let stops = match p.get("method").and_then(Value::as_str).and_then(photocraft_io::GradientMethod::from_name) {
+    let method_param = p.get("method");
+    let method = method_param.and_then(Value::as_str).and_then(photocraft_io::GradientMethod::from_name);
+    let stops = match method {
         Some(m) if stops.len() >= 2 => {
             let smoothness = (f(p, "smoothness", 100.0) / 100.0).clamp(0.0, 1.0);
             // Smooth at 100 % Smoothness bakes the colour and opacity stops apart: the colours by
             // the method, the opacity by Smooth's measured transparency curve (#12010). Merged
-            // stops would take the nearest stop's alpha. The other methods and Smoothness values
-            // were not measured in the Gradient tool and keep the merged stops.
+            // stops would take the nearest stop's alpha. Other Smoothness values keep that path;
+            // the other methods use straight opacity between the merged stops until measured.
             let split = if m == photocraft_io::GradientMethod::Smooth && smoothness >= 1.0 { split_stops(s, p, fg)? } else { None };
             match split {
+                Some(split)
+                    if crate::channel_cmds::target_of(p) == crate::channel_cmds::Target::Mask
+                        && s.active().is_some_and(|st| {
+                            use photocraft_color::{ColorMode, SampleType};
+                            matches!(st.doc.mode, ColorMode::Rgb | ColorMode::Grayscale | ColorMode::Cmyk | ColorMode::Lab)
+                                && matches!(st.doc.depth, SampleType::U8 | SampleType::U16)
+                        }) =>
+                {
+                    smooth_split_stops_with(split, photocraft_io::gradient_bake::bake_smooth_mask_opacity)
+                }
                 Some(split) => smooth_split_stops(split),
                 None => {
                     let colors = stops.iter().map(|(t, c)| (*t, photocraft_color::Color::rgba(c[0], c[1], c[2], c[3]))).collect();
                     let mids = vec![0.5; stops.len() - 1];
-                    photocraft_io::bake_gradient(colors, &mids, smoothness, m)
+                    let baked = if m == photocraft_io::GradientMethod::Smooth {
+                        photocraft_io::bake_gradient(colors, &mids, smoothness, m)
+                    } else {
+                        photocraft_io::gradient_bake::bake_with_linear_alpha(colors, &mids, smoothness, m)
+                    };
+                    baked
                         .into_iter()
                         .map(|(t, c)| {
                             let rgb = c.to_rgb();
@@ -197,14 +217,45 @@ fn gradient(s: &mut Session, p: &Value) -> Result<Value> {
     };
     let reverse = b(p, "reverse", false);
     let opacity = opacity(p, "paint.gradient")?;
-    let blend = p.get("mode").and_then(Value::as_str).and_then(parse_blend).unwrap_or(photocraft_color::BlendMode::Normal);
+    let mode = fill_mode(p, "paint.gradient", false)?;
+    let target = crate::channel_cmds::target_of(p);
+    // Masks and channels have no transparency to paint behind: Behind would change nothing there.
+    if mode == FillMode::Behind && target != crate::channel_cmds::Target::Pixels {
+        return Err(EngineError::BadParams { cmd: "paint.gradient".into(), msg: "mode `behind` paints only a layer's pixels, not a mask or channel".into() });
+    }
     let dither = b(p, "dither", true); // Photoshop dithers gradients by default (reduces banding).
     let layer = if p.get("layer").is_some() { Some(crate::commands::layer_param(s, p)?) } else { s.active().and_then(|st| st.active_layer) };
     s.edit(step_name(p), |doc, _| {
+        // The measured 50% setting uses 8-bit source coverage for these layer masks and Classic pixel gradients.
+        let opacity = if p.get("opacity").and_then(Value::as_f64) == Some(50.0)
+            && match target {
+                crate::channel_cmds::Target::Mask => {
+                    matches!((doc.mode, doc.depth), (ColorMode::Rgb | ColorMode::Grayscale, _) | (ColorMode::Cmyk | ColorMode::Lab, SampleType::U8))
+                }
+                crate::channel_cmds::Target::Pixels => {
+                    (method_param.is_none() || method == Some(photocraft_io::GradientMethod::Classic))
+                        && matches!((doc.mode, doc.depth), (ColorMode::Rgb, SampleType::U16 | SampleType::F32) | (ColorMode::Cmyk, SampleType::U16))
+                }
+                _ => false,
+            } {
+            128.0 / 255.0
+        } else {
+            opacity
+        };
         let sel = doc.selection.clone();
         let area = sel.as_ref().map(|m| m.content_bounds()).filter(|r| !r.is_empty()).unwrap_or_else(|| doc.bounds()).intersect(&doc.bounds());
+        // The RGB 8- and 16-bit layer mask uses Normal for modes that need a colour backdrop.
+        let mode = if matches!(mode, FillMode::Blend(blend) if !blend.is_separable())
+            && crate::channel_cmds::target_of(p) == crate::channel_cmds::Target::Mask
+            && doc.mode == photocraft_color::ColorMode::Rgb
+            && matches!(doc.depth, photocraft_color::SampleType::U8 | photocraft_color::SampleType::U16)
+        {
+            FillMode::Blend(photocraft_color::BlendMode::Normal)
+        } else {
+            mode
+        };
         let (surf, lock) = crate::channel_cmds::target_surface(doc, layer, p)?;
-        paint_gradient(surf, area, from, to, shape, &stops, reverse, opacity, blend, dither, sel.as_ref(), lock);
+        paint_gradient(surf, area, from, to, shape, &stops, reverse, opacity, mode, dither, sel.as_ref(), lock);
         Ok(())
     })?;
     Ok(Value::Null)
@@ -228,7 +279,11 @@ pub(crate) const GRADIENT_MASK_STEP: &str = "Draw gradient on mask";
 /// positions, so the alpha is multiplied in at each one: [`gradients::apply_opacity`] would cut
 /// every interval into four (385 stops instead of 97), and `paint_gradient` scans the stops for
 /// every pixel. Positions that differ still go through `apply_opacity`.
-pub(crate) fn smooth_split_stops((cs, os): gradients::FillStops) -> gradients::Stops {
+pub(crate) fn smooth_split_stops(stops: gradients::FillStops) -> gradients::Stops {
+    smooth_split_stops_with(stops, photocraft_io::bake_gradient_smooth_opacity)
+}
+
+fn smooth_split_stops_with((cs, os): gradients::FillStops, bake_opacity: impl FnOnce(Vec<(f32, f32)>, &[f32]) -> Vec<(f32, f32)>) -> gradients::Stops {
     let mids = vec![0.5; cs.len().saturating_sub(1)];
     let colours: gradients::Stops = photocraft_io::bake_gradient(cs, &mids, 1.0, photocraft_io::GradientMethod::Smooth)
         .into_iter()
@@ -238,7 +293,7 @@ pub(crate) fn smooth_split_stops((cs, os): gradients::FillStops) -> gradients::S
         })
         .collect();
     let omids = vec![0.5; os.len().saturating_sub(1)];
-    let opacity = photocraft_io::bake_gradient_smooth_opacity(os, &omids);
+    let opacity = bake_opacity(os, &omids);
     if colours.len() != opacity.len() || colours.iter().zip(&opacity).any(|(c, o)| (c.0 - o.0).abs() > 1e-6) {
         return gradients::apply_opacity(colours, &opacity);
     }
@@ -300,7 +355,7 @@ pub fn specs() -> Vec<CommandSpec> {
             label: "Gradient",
             menu: &[],
             shortcut: None,
-            params: r##"{"from":[x,y],"to":[x,y],"style":"linear|radial|angle|reflected|diamond"="linear","colors":["#rrggbb",…]? (evenly spaced),"gradient":preset name?,"stops":[[t,"#rrggbb"|"foreground"|"background"],…]?,"transparency":[[t,0..100],…]? (default: the current gradient, see gradient.presets.select),"method":"classic|perceptual|linear|smooth"? (Photoshop's interpolation; omitted: straight stops),"smoothness":0..100=100,"reverse":bool=false,"dither":bool=true,"opacity":1..100=100,"mode":"normal|multiply|…"="normal","layer":id? (default: the active layer; a layer name also works),"target":"pixels"|"mask"|"filterMask"|"quickMask"|{"channel":i}=Channels panel target}"##,
+            params: r##"{"from":[x,y],"to":[x,y],"style":"linear|radial|angle|reflected|diamond"="linear","colors":["#rrggbb",…]? (evenly spaced),"gradient":preset name?,"stops":[[t,"#rrggbb"|"foreground"|"background"],…]?,"transparency":[[t,0..100],…]? (default: the current gradient, see gradient.presets.select),"method":"classic|perceptual|linear|smooth"? (Photoshop's interpolation; omitted: straight stops),"smoothness":0..100=100,"reverse":bool=false,"dither":bool=true,"opacity":1..100=100,"mode":"normal|multiply|…|behind (paints only transparency)"="normal","layer":id? (default: the active layer; a layer name also works),"target":"pixels"|"mask"|"filterMask"|"quickMask"|{"channel":i}=Channels panel target,"classic":bool? (the Gradient tool's mode: false = Gradient mode, whose refusals on a hidden or Lock All layer's mask use that mode's texts; true or omitted = the generic refusals)}"##,
             enabled: crate::cmd::has_paintable,
             run: gradient,
             journal: true,
@@ -312,10 +367,22 @@ pub fn specs() -> Vec<CommandSpec> {
 mod tests;
 
 #[cfg(test)]
+#[path = "gradient_mask_greyed_modes_tests.rs"]
+mod gradient_mask_greyed_modes_tests;
+
+#[cfg(test)]
 mod bucket_no_op_history_tests;
 
 #[cfg(test)]
 mod bucket_bitmap_tests;
 
 #[cfg(test)]
+#[path = "gradient_mask_smooth_transparency_tests.rs"]
+mod gradient_mask_smooth_transparency_tests;
+
+#[cfg(test)]
 mod bucket_behind_tests;
+
+#[cfg(test)]
+#[path = "gradient_opacity_step_tests.rs"]
+mod gradient_opacity_step_tests;
