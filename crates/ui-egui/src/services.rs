@@ -618,9 +618,10 @@ pub struct Services {
     /// Whether the OS clipboard holds pasteable text right now. Menu enablement uses this to tell
     /// text from image content (#18253); `None` when the host can't probe.
     pub clipboard_has_text: Option<ClipboardHasFn>,
-    /// Whether the OS clipboard holds an image right now. When `None`, enablement falls back to
-    /// `clipboard_get_image` being installed, except when [`Self::clipboard_has_text`] reports text
-    /// only (#18253).
+    /// Whether the OS clipboard holds content the image getter pastes although it also holds text (copied image
+    /// files, SVG source): a `true` keeps image Paste enabled beside text. `false` or `None`: enablement falls back
+    /// to `clipboard_get_image` being installed, except when [`Self::clipboard_has_text`] reports text (#18253).
+    /// Both probes run when the window gains focus or the app copies, never on idle frames.
     pub clipboard_has_image: Option<ClipboardHasFn>,
     /// Preferences persistence: the platform config directory on native, browser storage on
     /// the web (see `prefs_ui`).

@@ -148,3 +148,34 @@ fn text_on_the_os_clipboard_enables_paste_while_editing_type_after_an_earlier_pi
     assert!(app.session.clipboard.is_some(), "the session still holds the pixel copy");
     assert!(paste_row(&app, "edit.paste"));
 }
+
+/// The Edit menu is built from `MenuFacts`: the Paste row follows the OS clipboard only if the probed kinds are among
+/// them, and the probes run again when the window regains focus, not on every read.
+#[test]
+fn the_edit_menu_paste_row_follows_the_os_clipboard_after_the_window_regains_focus() {
+    use std::cell::Cell;
+    use std::rc::Rc;
+
+    let (has_text, reads) = (Rc::new(Cell::new(true)), Rc::new(Cell::new(0u32)));
+    let (probe_text, probe_reads) = (has_text.clone(), reads.clone());
+    let services = Services {
+        clipboard_get_image: Some(Box::new(|| Ok(None))),
+        clipboard_has_text: Some(Box::new(move || {
+            probe_reads.set(probe_reads.get() + 1);
+            probe_text.get()
+        })),
+        ..Services::default()
+    };
+    let mut app = doc_app(services);
+    let ctx = app.ctx().clone();
+    let model_row = |app: &mut PhotocraftApp| crate::menus::row(crate::menus::model(app, &ctx).rows(), "edit.paste").map(|row| row.enabled);
+    assert_eq!(model_row(&mut app), Some(false), "text only: image Paste is greyed");
+    let seen = reads.get();
+    assert!(seen > 0);
+    // Another application copies an image: nothing reads the clipboard until the window comes back to the front.
+    has_text.set(false);
+    assert_eq!(model_row(&mut app), Some(false), "the probed kinds are kept between focus changes");
+    assert_eq!(reads.get(), seen, "no idle read of the OS clipboard");
+    crate::menus::forget_clipboard_kinds(&ctx);
+    assert_eq!(model_row(&mut app), Some(true), "the menu model is rebuilt once the probe answers differently");
+}

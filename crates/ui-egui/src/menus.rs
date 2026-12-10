@@ -101,7 +101,7 @@ fn gated(gate: &Gate, rules: &ModalRules, refused: &[CommandRef], perspective: b
     !(is_live(&command.id) || recent) || gate.allows_under(rules, command)
 }
 
-pub(crate) use state::zoom_out_at_minimum;
+pub(crate) use state::{forget_clipboard_kinds, zoom_out_at_minimum};
 
 /// The framework commands PhotoCraft's state turns off now: the shell's screen modes its View › Screen Mode rows
 /// grey (no full screen without a document, #9349; none while type is edited), and the canvas colour keys of the

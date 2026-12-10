@@ -685,19 +685,13 @@ pub fn native(
             })
         }),
         clipboard_unreadable: Some(Box::new(move || clip_unreadable.get())),
-        // Menu enablement: text-only OS content greys image Paste (#18253). Cached briefly so opening
-        // the Edit menu does not re-read the clipboard for every row.
+        // Menu enablement probes (#18253). The menu reads them when the window gains focus or the app copies, not
+        // every frame (`menus::state::clipboard_kinds`). Text decides type-edit Paste; the image hint names the
+        // content the image getter pastes although the clipboard holds text too: copied files and SVG source.
         clipboard_has_text: Some({
             let clip = clip.clone();
-            let cached: Rc<Cell<Option<(std::time::Instant, bool)>>> = Rc::default();
             Box::new(move || {
-                const TTL: std::time::Duration = std::time::Duration::from_millis(250);
-                if let Some((at, value)) = cached.get()
-                    && at.elapsed() < TTL
-                {
-                    return value;
-                }
-                let value = (|| {
+                (|| {
                     let mut slot = clip.try_borrow_mut().ok()?;
                     let cb = match slot.as_mut() {
                         Some(c) => c,
@@ -705,12 +699,28 @@ pub fn native(
                     };
                     clipboard_text(cb.get_text()).ok().flatten().filter(|t| !t.is_empty())
                 })()
-                .is_some();
-                cached.set(Some((std::time::Instant::now(), value)));
-                value
+                .is_some()
             })
         }),
-        clipboard_has_image: None,
+        clipboard_has_image: Some({
+            let clip = clip.clone();
+            Box::new(move || {
+                (|| {
+                    let mut slot = clip.try_borrow_mut().ok()?;
+                    let cb = match slot.as_mut() {
+                        Some(c) => c,
+                        None => slot.insert(arboard::Clipboard::new().ok()?),
+                    };
+                    #[cfg(target_os = "linux")]
+                    let file_list = x11_clipboard_has_uri_list();
+                    #[cfg(not(target_os = "linux"))]
+                    let file_list = None;
+                    let files = read_file_list(file_list, || cb.get().file_list()).ok().flatten().is_some_and(|paths| !paths.is_empty());
+                    Some(files || clipboard_text(cb.get_text()).ok().flatten().is_some_and(|text| photocraft_io::svg::is_svg(text.as_bytes())))
+                })()
+                .unwrap_or(false)
+            })
+        }),
         photoshop_shortcuts: Some(Box::new(|| crate::photoshop_settings::live_keyboard_shortcuts(&|k| std::env::var_os(k)))),
         load_gpu_memo: Some(Box::new(load_gpu_memo_text)),
         save_gpu_memo: Some(Box::new(|text: &str| {
