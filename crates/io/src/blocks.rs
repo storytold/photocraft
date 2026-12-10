@@ -252,6 +252,7 @@ pub(crate) fn gradient_style(d: &Descriptor) -> GradientStyle {
         Some(b"Angl") => GradientStyle::Angle,
         Some(b"Rflc") => GradientStyle::Reflected,
         Some(b"Dmnd") => GradientStyle::Diamond,
+        Some(b"shapeburst") => GradientStyle::ShapeBurst,
         _ => GradientStyle::Linear,
     }
 }
@@ -263,6 +264,7 @@ pub(crate) fn gradient_style_value(s: GradientStyle) -> Value {
         GradientStyle::Angle => "Angl",
         GradientStyle::Reflected => "Rflc",
         GradientStyle::Diamond => "Dmnd",
+        GradientStyle::ShapeBurst => "shapeburst",
     };
     Value::Enumerated { type_id: Id::new("GrdT"), value: Id::new(v) }
 }

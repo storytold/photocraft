@@ -281,7 +281,7 @@ fn triangle_geometry() -> craft::draw::geometry::shape::ShapeGeometry {
 #[test]
 fn a_press_also_holding_ctrl_or_cmd_keeps_the_options_bar_rule() {
     // The issue measures Shift, Alt and Shift+Alt only, so a press that also holds Ctrl or Cmd keeps
-    // today's rule. Pinned where the app decides it - `finish_drag_with_press`, which is what
+    // today's rule. Pinned where the app decides it - `finish_drag_pressed`, which is what
     // `host::drain` calls with the press's modifiers; the same case as a gesture is pinned by
     // `a_press_holding_the_command_modifier_keeps_the_options_bar_rule`.
     let mut app = app();
@@ -289,7 +289,7 @@ fn a_press_also_holding_ctrl_or_cmd_keeps_the_options_bar_rule() {
     let (before, layers) = (history_len(&app), shape_layers(&app));
     let geometry = triangle_geometry();
     for press_mods in [Mods { shift: true, ctrl: true, ..Mods::NONE }, Mods { shift: true, cmd: true, ..Mods::NONE }] {
-        super::shapes::finish_drag_with_press(&mut app, ShapeKind::Triangle, &geometry, Mods::default(), press_mods);
+        super::shapes::finish_drag_pressed(&mut app, ShapeKind::Triangle, &geometry, Mods::default(), press_mods);
     }
     assert_eq!(shape_layers(&app), layers + 2, "each press made its own layer, as today");
     assert_eq!(shape_named(&app, "Triangle 1").subpaths.len(), 1, "and added nothing to the active layer");
@@ -310,7 +310,7 @@ fn the_press_modifiers_the_host_hands_over_decide_the_operation() {
         base_triangle(&mut app);
         let (before, layers) = (history_len(&app), shape_layers(&app));
         let geometry = triangle_geometry();
-        super::shapes::finish_drag_with_press(&mut app, ShapeKind::Triangle, &geometry, Mods::default(), press_mods);
+        super::shapes::finish_drag_pressed(&mut app, ShapeKind::Triangle, &geometry, Mods::default(), press_mods);
         assert_eq!(shape_layers(&app), layers, "{want:?}: no new layer");
         let path = shape_named(&app, "Triangle 1");
         assert_eq!(path.subpaths.len(), 2, "{want:?}: a second component");

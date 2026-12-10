@@ -276,7 +276,7 @@ fn a_dialog_blocks_the_panel_windows() {
     }
 }
 
-/// A floated toolbar stays in the main window, where its tooltips, tool flyouts and drawer have room beside the rail;
+/// A floated toolbar stays in the main window, where its tooltips and tool flyouts have room beside the rail;
 /// another panel floats in an OS window of its own.
 #[test]
 fn a_floated_toolbar_stays_in_the_main_window_while_other_panels_get_os_windows() {
