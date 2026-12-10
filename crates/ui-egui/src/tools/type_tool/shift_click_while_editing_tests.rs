@@ -135,3 +135,16 @@ fn a_shift_drag_outside_that_returns_to_its_start_only_commits() {
     assert_eq!(history(&app).len(), before.len() + 1, "only the commit");
     assert_eq!(order(&app), layers, "no new layer");
 }
+
+/// The same drag with the move out and the move back in one pass: the tool still sees the move out, so it is a drag.
+#[test]
+fn a_shift_drag_out_and_back_within_one_pass_only_commits() {
+    let (mut app, _, _) = editing_alpha(Tool::Type);
+    let (before, layers) = (history(&app), order(&app));
+    tool_event(&mut app, ToolEvent::Down { x: 200.0, y: 170.0, pressure: 1.0 }, Modifiers::SHIFT);
+    crate::canvas::testing::moves_in_one_pass(&mut app, &[[240.0, 170.0], [201.0, 170.0]]);
+    tool_event(&mut app, ToolEvent::Up { x: 201.0, y: 170.0 }, Modifiers::SHIFT);
+    assert!(app.ui.text_edit.is_none(), "the edit ended and nothing started");
+    assert_eq!(history(&app).len(), before.len() + 1, "only the commit");
+    assert_eq!(order(&app), layers, "no new layer");
+}

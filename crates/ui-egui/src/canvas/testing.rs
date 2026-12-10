@@ -281,6 +281,15 @@ pub(crate) fn lose_focus(app: &mut PhotocraftApp) {
     run_frame(app);
 }
 
+/// The pointer moves through the document points `points` within the next pass, as moves that pile up during a slow
+/// frame reach the app; the window host's injected moves come on a pass each.
+pub(crate) fn moves_in_one_pass(app: &mut PhotocraftApp, points: &[[f64; 2]]) {
+    shown(app);
+    let moves: Vec<egui::Event> = points.iter().map(|at| egui::Event::PointerMoved(to_screen(app, *at))).collect();
+    ctx(app).data_mut(|d| d.get_temp_mut_or_default::<Vec<egui::Event>>(egui::Id::unique(OS_IME_RESETS)).extend(moves));
+    run_frame(app);
+}
+
 /// One pass with no input: what a tool change cancels, a document switch drops.
 pub(crate) fn frame(app: &mut PhotocraftApp) {
     run_frame(app);

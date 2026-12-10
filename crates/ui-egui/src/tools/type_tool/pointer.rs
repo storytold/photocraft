@@ -424,6 +424,12 @@ impl CanvasTool for TypeTool<'_> {
         regions.into_iter().map(ToolRegion::polygon).collect()
     }
 
+    /// The ⇧-press that committed follows every move until it has moved, so a drag out and back within one pass still
+    /// reads as a drag, not a click.
+    fn takes_every_move(&self) -> bool {
+        self.state.shift_after_commit && !self.state.shift_after_commit_moved
+    }
+
     fn drag(&mut self, pointer: &ToolPointer, cx: &mut ToolContext<'_>) {
         let (Some(start), Some(space)) = (self.state.press, cx.space()) else { return };
         if !self.state.shift_after_commit || self.state.shift_after_commit_moved {
