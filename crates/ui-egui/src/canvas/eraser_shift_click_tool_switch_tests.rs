@@ -69,3 +69,27 @@ fn first_shift_click_on_a_fresh_document_erases_only_the_square() {
     assert!(alpha(&app, 200, 100) < 0.1, "the Shift-click square is erased");
     assert!((100..=180).all(|x| alpha(&app, x, 100) == 1.0), "nothing before the square is erased");
 }
+
+/// Presses a tool's letter key the way the shortcut runtime fires it.
+fn press_tool_letter(app: &mut PhotocraftApp, tool: Tool) {
+    use craft::ui::runtime::commands::{CommandRef, FirePhase, FireSource, Fired};
+    let ctx = app.ctx().clone();
+    let command = CommandRef::new(crate::tool_shortcuts::id(tool));
+    crate::shortcut_dispatch::run_fired(app, &ctx, &[Fired::new(command, FireSource::Key, FirePhase::Press, 0.0)]);
+    assert_eq!(app.ui.tool, tool, "the letter picked the tool");
+}
+
+#[test]
+fn tool_letter_switch_then_shift_click_erases_a_separate_square() {
+    let mut app = document();
+    testing::click(&mut app, START, Modifiers::NONE);
+    assert!(alpha(&app, 100, 100) < 0.1, "first click erases its square");
+
+    press_tool_letter(&mut app, Tool::Brush);
+    press_tool_letter(&mut app, Tool::Eraser);
+    assert!(app.last_stroke_end.is_none(), "a tool letter forgets the Shift-click anchor");
+
+    testing::click(&mut app, END, Modifiers::SHIFT);
+    assert!(alpha(&app, 200, 100) < 0.1, "Shift-click after a tool letter erases its own square");
+    assert!((120..=180).all(|x| alpha(&app, x, 100) == 1.0), "no connecting line between the squares");
+}
