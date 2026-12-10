@@ -13,8 +13,13 @@ pub const WARNING_DIALOG_KEYS: &[&str] = &[
     "edit.freeTransform.smartFilters",
     "notes.delete.confirmation",
     "contentAwareMove.noPixelsSelected",
+    "layer.blankVideo.noPixelsSelected",
     "contentAwareFill.customSampling",
     "quickMask.noPixelsSelected",
+    "ellipseMarquee.noPixelsSelected",
+    "rectMarquee.noPixelsSelected",
+    "polygonLasso.noPixelsSelected",
+    "magicWand.noPixelsSelected",
     "objectSelection.notFound",
     "adjustmentBrush.notFound",
     "layer.layerMask.replace",
@@ -22,6 +27,9 @@ pub const WARNING_DIALOG_KEYS: &[&str] = &[
     "layer.vectorMask.trash",
     "layer.vectorMask.replace",
     "smartObject.editContents.hint",
+    "findReplaceHidden",
+    "findReplaceLocked",
+    "findReplaceEnd",
     "symmetry.unsupportedTool",
 ];
 /// A restored warning starts with its checkbox checked the first time the dialog is shown.
