@@ -142,8 +142,43 @@ fn apply(sample: Snapshot) -> Budgets {
     *CURRENT.lock().unwrap_or_else(PoisonError::into_inner) = (sample, b);
     // The test override remains fixed even when process pressure changes.
     let tiles = std::env::var("PHOTOCRAFT_TILE_BUDGET_MB").ok().and_then(|s| s.parse::<u64>().ok()).map_or(b.tile_bytes, |mb| mb.saturating_mul(MIB));
+    // A buffer making room ([`make_room`]) keeps its lower target until it has its room: the
+    // residency worker's refresh in between set the budget back, and the tiles it had to move
+    // stayed.
+    let tiles = ADMISSIONS.lock().unwrap_or_else(PoisonError::into_inner).iter().fold(tiles, |t, &a| t.min(a));
     crate::spill::set_budget(usize::try_from(tiles).unwrap_or(usize::MAX));
     b
+}
+
+/// The tile targets of the buffers making room now ([`make_room`]): the budget stays at or below
+/// the lowest while they do.
+static ADMISSIONS: Mutex<Vec<u64>> = Mutex::new(Vec::new());
+
+/// One buffer's tile target in [`ADMISSIONS`], taken out when it is dropped.
+struct Admission(Option<u64>);
+
+impl Admission {
+    /// Sets this buffer's target to `target` and applies it.
+    fn set(&mut self, target: u64) {
+        let mut all = ADMISSIONS.lock().unwrap_or_else(PoisonError::into_inner);
+        if let Some(old) = self.0.and_then(|old| all.iter().position(|&t| t == old)) {
+            all.swap_remove(old);
+        }
+        all.push(target);
+        self.0 = Some(target);
+        let lowest = all.iter().copied().min().unwrap_or(target);
+        drop(all);
+        crate::spill::set_budget(usize::try_from(lowest).unwrap_or(usize::MAX).max(1));
+    }
+}
+
+impl Drop for Admission {
+    fn drop(&mut self) {
+        let mut all = ADMISSIONS.lock().unwrap_or_else(PoisonError::into_inner);
+        if let Some(i) = self.0.and_then(|t| all.iter().position(|&a| a == t)) {
+            all.swap_remove(i);
+        }
+    }
 }
 
 /// The last system measurement and the heap bytes when it was taken.
@@ -171,9 +206,15 @@ pub fn heap_bytes() -> Option<u64> {
 /// or the tiles in the way can't move (the scratch disk is off, paused after a failure or full).
 pub fn make_room(bytes: u64) -> Result<(), String> {
     let refused = |why: &str| format!("not enough memory for {} MB ({why})", bytes.div_ceil(MIB));
-    // Each pass moves a bounded number of tiles; a few passes cover several gigabytes.
+    let mut admission = Admission(None);
+    let mut moved = false;
+    // Each pass moves a bounded number of tiles; a few passes cover several gigabytes. A pass that
+    // moved nothing doesn't end it: a sweep over recently used tiles only marks them, and the next
+    // moves them. Sixteen passes bound it when every tile is in use.
     for _ in 0..16 {
-        let b = refresh_fast();
+        // Without the application's heap count the last measurement doesn't move as tiles leave:
+        // measure again.
+        let b = if heap_bytes().is_some() { refresh_fast() } else { refresh() };
         let (sample, _, reserved) = stats();
         let tiles = crate::spill::stats().resident_bytes as u64;
         let used = sample.process_resident_bytes.saturating_add(reserved);
@@ -191,14 +232,11 @@ pub fn make_room(bytes: u64) -> Result<(), String> {
         if crate::spill::paused() {
             return Err(refused("the scratch disk is full or failing"));
         }
-        let target = tiles.saturating_sub(bytes - free);
-        crate::spill::set_budget(usize::try_from(target).unwrap_or(usize::MAX).max(1));
-        if crate::spill::maintain_budget() == 0 && crate::spill::stats().resident_bytes as u64 >= tiles {
-            // Nothing could move (every tile in use, say): don't spin.
-            return Err(refused("no image tile could move to the scratch disk"));
-        }
+        admission.set(tiles.saturating_sub(bytes - free).max(1));
+        crate::spill::maintain_budget();
+        moved |= (crate::spill::stats().resident_bytes as u64) < tiles;
     }
-    Err(refused("the scratch disk couldn't take the image tiles fast enough"))
+    Err(refused(if moved { "the scratch disk couldn't take the image tiles fast enough" } else { "no image tile could move to the scratch disk" }))
 }
 
 pub fn configure(policy: Policy) -> Budgets {
