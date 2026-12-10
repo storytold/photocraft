@@ -688,7 +688,7 @@ fn new_from_clipboard(s: &mut Session) -> Result<Value> {
     let i = s.add_document(doc, None);
     // Clipboard content has never been saved; closing this tab must ask before discarding it.
     if let Some(st) = s.active_mut() {
-        st.saved_revision = 0;
+        st.mark_unsaved();
     }
     Ok(json!({"document": i, "width": w, "height": h}))
 }

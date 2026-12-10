@@ -137,7 +137,7 @@ fn start_next_recovery(app: &mut PhotocraftApp) {
                 let first = s.documents().is_empty();
                 s.add_document(doc, r.path);
                 let st = s.active_mut().ok_or(photocraft_engine::EngineError::NoDocument)?;
-                st.saved_revision = 0;
+                st.mark_unsaved();
                 let (id, revision) = (st.doc.id, st.revision);
                 if let Some(index) = active.and_then(|id| s.documents().iter().position(|st| st.doc.id == id)) {
                     s.set_active(index);

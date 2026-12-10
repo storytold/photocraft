@@ -618,8 +618,9 @@ impl PhotocraftApp {
             let done = self.with_document(id, |app| {
                 let st = app.session.active_mut().ok_or("no document")?;
                 st.path = None;
-                // No revision ever equals this, so the document reads as unsaved until saved again.
-                st.saved_revision = u64::MAX;
+                // No revision or history step ever equals this, so the document reads as unsaved
+                // until saved again.
+                st.mark_unsaved();
                 Ok(())
             });
             if done.is_ok() {

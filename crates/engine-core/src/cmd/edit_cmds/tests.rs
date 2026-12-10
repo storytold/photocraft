@@ -175,6 +175,21 @@ fn new_from_clipboard_keeps_the_source_resolution() {
     assert_eq!(s.active().unwrap().doc.resolution_dpi, 300.0);
 }
 
+/// A document made from the clipboard has never been saved: an edit followed by an undo must
+/// not read as the saved state, or closing it would skip the save prompt.
+#[test]
+fn new_from_clipboard_stays_modified_after_edit_and_undo() {
+    let mut s = crate::session();
+    s.execute("file.new", json!({"width": 8, "height": 8})).unwrap();
+    s.execute("select.all", json!({})).unwrap();
+    s.execute("edit.copy", json!({})).unwrap();
+    s.execute("file.newFromClipboard", json!({})).unwrap();
+    assert!(s.active().unwrap().is_dirty());
+    s.execute("layer.new.layer", json!({})).unwrap();
+    assert!(s.undo());
+    assert!(s.active().unwrap().is_dirty());
+}
+
 #[test]
 fn copy_paste_in_place_and_centred() {
     let mut s = session();

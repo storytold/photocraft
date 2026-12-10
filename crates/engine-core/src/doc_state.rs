@@ -321,6 +321,12 @@ impl DocState {
         self.saved_revision = self.revision;
         self.saved_history_id = self.history.current_id();
     }
+    /// Mark the document as never saved: no revision and no history step reads as the saved one,
+    /// so an edit followed by an undo stays modified.
+    pub fn mark_unsaved(&mut self) {
+        self.saved_revision = u64::MAX;
+        self.saved_history_id = u64::MAX;
+    }
     /// True when undo or redo has landed on the step last marked saved (#6867).
     pub(crate) fn landed_on_save(&self) -> bool {
         self.history.current_id() == self.saved_history_id
