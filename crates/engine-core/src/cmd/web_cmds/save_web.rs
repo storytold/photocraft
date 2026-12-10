@@ -313,12 +313,17 @@ fn save_for_web_impl(s: &mut Session, p: &Value, write: &mut dyn FnMut(&str, &[u
     let images = web_images_folder(p.get("imagesFolder").and_then(Value::as_str).unwrap_or("images"), cmd)?;
     // The slice export writes a small tree (the images folder and the HTML page) on purpose:
     // its folders are created once every slice and setting resolved, and before the first write
-    // (#6606 keeps atomic_write from creating a folder tree of a plain save).
-    if !dir.is_empty() {
-        std::fs::create_dir_all(&dir).map_err(other)?;
-    }
-    if !images.is_empty() {
-        std::fs::create_dir_all(join(&dir, &images)).map_err(other)?;
+    // (#6606 keeps atomic_write from creating a folder tree of a plain save). Only the file
+    // system writer creates them: a platform writer hands out logical paths and has no file
+    // system to create folders in (the web build's answers Unsupported), and its caller decides
+    // what a path means.
+    if native_paths {
+        if !dir.is_empty() {
+            std::fs::create_dir_all(&dir).map_err(other)?;
+        }
+        if !images.is_empty() {
+            std::fs::create_dir_all(join(&dir, &images)).map_err(other)?;
+        }
     }
     let trusted_slice_html = p.get("trustedSliceHtml").and_then(Value::as_bool).unwrap_or(false);
     let base = portable_generated_stem(single.map(stem).unwrap_or_else(|| slices::base_name(&doc)));
