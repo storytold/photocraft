@@ -135,8 +135,13 @@ impl PhotocraftApp {
     }
 }
 
-/// The control methods that only read: they answer while the person holds a painting stroke.
-const READS: &[&str] = &["engine.commands", "jobs.list", "ui.inspect", "ui.menu.list", "ui.screenshot"];
+/// The control methods that cannot land in a painting stroke: they answer while the person holds one. They read, or
+/// (`jobs.cancel`) only stop a job that would change the document.
+const READS: &[&str] = &["engine.commands", "jobs.cancel", "jobs.list", "ui.inspect", "ui.menu.list", "ui.screenshot"];
+
+/// The id prefix of the UI commands from the menu catalog (`window.panel.info`): they are not engine queries even
+/// when the id ends in a query word, so `engine.execute` does not run them while the person holds a stroke.
+const UI_COMMAND_PREFIX: &str = "window.";
 
 /// The last part of the ids of the engine's query commands (`document.inspect`, `path.info`, `notes.list`,
 /// `actions.get`): `engine.execute` runs them while the person holds a painting stroke.
@@ -151,7 +156,8 @@ fn refused_during_stroke(app: &PhotocraftApp, req: &ControlRequest) -> Option<St
         return None;
     }
     let command = req.params.get("command").and_then(serde_json::Value::as_str);
-    if req.method == "engine.execute" && command.and_then(|id| id.rsplit('.').next()).is_some_and(|verb| QUERY_VERBS.contains(&verb)) {
+    let is_query = |id: &str| !id.starts_with(UI_COMMAND_PREFIX) && id.rsplit('.').next().is_some_and(|verb| QUERY_VERBS.contains(&verb));
+    if req.method == "engine.execute" && command.is_some_and(is_query) {
         return None;
     }
     let what = command.unwrap_or(&req.method);
