@@ -21,6 +21,7 @@ use craft::ui::patterns::presets::{GroupPath, NamedPresetEvent, PresetLibrary};
 use craft::ui::runtime::requests::PathKind;
 use photocraft_doc::{ColorMode, Document, LayerId};
 use serde_json::{Map, Value, json};
+use unicode_normalization::UnicodeNormalization;
 
 use photocraft_engine::export_preset_cmds::{DEFAULT_RESAMPLE, export_resample};
 
@@ -410,10 +411,10 @@ pub fn quick_export_selected_layers_png(app: &mut PhotocraftApp) -> Result<Value
         // When a file already exists, a numbered alternative must also leave every other
         // selected layer's name available. Resolve each path just before writing it so names
         // the file system treats as aliases also get distinct destinations.
-        let reserved: std::collections::HashSet<_> = names.iter().flat_map(|name| [name.to_uppercase(), name.to_lowercase()]).collect();
+        let reserved: std::collections::HashSet<_> = names.iter().flat_map(|name| export_name_keys(name)).collect();
         let paths = names.iter().map(|name| {
             let stem = name.strip_suffix(".png").unwrap_or(name);
-            unused_export_path(dir, stem, "png", |candidate| reserved.contains(&candidate.to_uppercase()) || reserved.contains(&candidate.to_lowercase()))
+            unused_export_path(dir, stem, "png", |candidate| export_name_keys(candidate).iter().any(|key| reserved.contains(key)))
                 .to_string_lossy()
                 .into_owned()
         });
@@ -1314,6 +1315,12 @@ fn layer_file_stem(name: &str) -> String {
     if stem.chars().all(|c| c.is_whitespace() || c == '.') { "layer".into() } else { photocraft_engine::file_cmds::portable_device_name(stem) }
 }
 
+/// Compare names on case- and normalization-insensitive destinations without changing the output spelling.
+fn export_name_keys(name: &str) -> [String; 2] {
+    let normalized: String = name.nfc().collect();
+    [normalized.to_uppercase().nfc().collect(), normalized.to_lowercase().nfc().collect()]
+}
+
 /// The names several layers' files get, for `docs` in document order (bottom to top). Equal
 /// names are numbered in Layers panel order: the upper layer keeps the name, the next ones down
 /// get `-1`, `-2`, … (skipping a name another layer already has). Names are compared upper-cased and lower-cased
@@ -1324,7 +1331,7 @@ fn layer_file_names(docs: &[Document], ext: &str) -> Vec<String> {
     // A name is taken when its upper-cased or its lower-cased form is: upper-casing joins `σ` and `ς`
     // (Windows folds that way), lower-casing joins `K` and the Kelvin sign `K` (which APFS treats as
     // one name). Neither folding alone catches both.
-    let taken = |used: &std::collections::HashSet<String>, name: &str| used.contains(&name.to_uppercase()) || used.contains(&name.to_lowercase());
+    let taken = |used: &std::collections::HashSet<String>, name: &str| export_name_keys(name).iter().any(|key| used.contains(key));
     let mut used = std::collections::HashSet::new();
     let mut names = vec![String::new(); docs.len()];
     for (i, doc) in docs.iter().enumerate().rev() {
@@ -1335,8 +1342,7 @@ fn layer_file_names(docs: &[Document], ext: &str) -> Vec<String> {
             name = generated_export_name(&stem, ext, Some(n));
             n = n.saturating_add(1);
         }
-        used.insert(name.to_uppercase());
-        used.insert(name.to_lowercase());
+        used.extend(export_name_keys(&name));
         names[i] = name;
     }
     names

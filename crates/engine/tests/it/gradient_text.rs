@@ -84,11 +84,11 @@ fn gradient_selection_respects_text_locks_and_tool_only_selection() {
         let (mut s, id) = text_session();
         s.execute("layer.lockLayers", locks).unwrap();
         let before = s.presets().gradient.clone();
-        let err = s.execute("gradient.presets.select", json!({"preset": "Red 01"})).unwrap_err().to_string();
+        let err = s.execute("gradient.presets.select", json!({"preset": "Red_01"})).unwrap_err().to_string();
         assert!(err.contains("locked"), "{err}");
         assert_eq!(s.presets().gradient, before, "a refused edit leaves the current preset alone");
-        s.execute("gradient.presets.select", json!({"preset": "Red 01", "applyToLayer": false})).unwrap();
-        assert_eq!(s.presets().gradient.name, "Red 01");
+        s.execute("gradient.presets.select", json!({"preset": "Red_01", "applyToLayer": false})).unwrap();
+        assert_eq!(s.presets().gradient.name, "Red_01");
         assert!(s.active().unwrap().doc.layer(id).unwrap().effects.items.is_empty());
     }
 }
