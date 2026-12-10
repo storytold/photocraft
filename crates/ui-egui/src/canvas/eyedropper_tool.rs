@@ -47,11 +47,16 @@ pub(crate) struct EyedropperState {
     undo: Option<SamplerUndo>,
 }
 
-/// How Escape undoes a Shift drag on a colour sampler.
+/// How Escape undoes a Shift drag on a colour sampler: `index` is the sampler the press grabbed
+/// (`original` is where it was) or added (`original` is `None`), `at` is where the drag last left
+/// it and `moved` whether it has moved at all. Escape acts only while the sampler at `index` is
+/// still at `at`, so a command that changed the list meanwhile is never replayed on another one.
 #[derive(Debug, Clone, Copy)]
-enum SamplerUndo {
-    Back(usize, [f64; 2]),
-    Remove(usize),
+struct SamplerUndo {
+    index: usize,
+    original: Option<[f64; 2]>,
+    at: [f64; 2],
+    moved: bool,
 }
 
 /// The Eyedropper over PhotoCraft's sampling, options and colours. A pick applies only in the
@@ -160,9 +165,14 @@ impl<'a> PcEyedropper<'a> {
     fn move_grabbed(&mut self, index: usize, pointer: &ToolPointer, cx: &ToolContext<'_>) {
         let Some(space) = cx.space() else { return };
         let p = space.view.to_doc(pointer.pos);
-        self.scope.with_app(|app| {
+        let at = self.scope.with_app(|app| {
             let _ = app.run("view.colorSamplers.move", json!({"index": index, "x": p.x, "y": p.y}));
+            app.session.active().and_then(|d| d.color_samplers.get(index).copied())
         });
+        if let (Some(undo), Some(at)) = (self.state.undo.as_mut(), at) {
+            undo.at = at;
+            undo.moved = true;
+        }
     }
 
     /// Shift+Alt: adds a colour sampler at the clicked pixel, as the Color Sampler tool places one.
@@ -238,7 +248,10 @@ impl CanvasTool for PcEyedropper<'_> {
         if self.shift_edits_samplers() && pointer.mods.shift {
             let before = self.scope.with_app(|app| app.session.active().map(|d| d.color_samplers.clone()).unwrap_or_default());
             self.state.grabbed = self.shift_press(pointer, cx);
-            self.state.undo = self.state.grabbed.map(|i| before.get(i).map_or(SamplerUndo::Remove(i), |at| SamplerUndo::Back(i, *at)));
+            self.state.undo = self.state.grabbed.and_then(|index| {
+                let at = self.scope.with_app(|app| app.session.active().and_then(|d| d.color_samplers.get(index).copied()))?;
+                Some(SamplerUndo { index, original: before.get(index).copied(), at, moved: false })
+            });
             self.state.sampler_added = true;
             return ToolAction::Claimed;
         }
@@ -267,6 +280,14 @@ impl CanvasTool for PcEyedropper<'_> {
     }
 
     fn release(&mut self, pointer: &ToolPointer, cx: &mut ToolContext<'_>) {
+        // A drag that moved the sampler ends on the release pixel, also when the last move and the
+        // release came in one frame (the host calls `drag` once for a gesture that has dragged). A
+        // click that never moved it leaves it where it was.
+        if let (Some(index), Some(undo)) = (self.state.grabbed, self.state.undo)
+            && undo.moved
+        {
+            self.move_grabbed(index, pointer, cx);
+        }
         self.state.sampler_added = false;
         self.state.grabbed = None;
         self.state.undo = None;
@@ -280,9 +301,13 @@ impl CanvasTool for PcEyedropper<'_> {
         // document change) leaves the sampler where the drag put it.
         if let (CancelReason::Escape, Some(undo)) = (reason, self.state.undo) {
             self.scope.with_app(|app| {
-                let _ = match undo {
-                    SamplerUndo::Back(index, [x, y]) => app.run("view.colorSamplers.move", json!({"index": index, "x": x, "y": y})),
-                    SamplerUndo::Remove(index) => app.run("view.colorSamplers.delete", json!({"index": index})),
+                let still_there = app.session.active().and_then(|d| d.color_samplers.get(undo.index).copied()) == Some(undo.at);
+                if !still_there {
+                    return;
+                }
+                let _ = match undo.original {
+                    Some([x, y]) => app.run("view.colorSamplers.move", json!({"index": undo.index, "x": x, "y": y})),
+                    None => app.run("view.colorSamplers.delete", json!({"index": undo.index})),
                 };
             });
         }

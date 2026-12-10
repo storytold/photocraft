@@ -245,3 +245,42 @@ fn escape_during_a_shift_drag_removes_the_sampler_the_press_added() {
     crate::canvas::tool_event(&mut app, ToolEvent::Up { x: 320.2, y: 330.2 }, SHIFT);
     assert_eq!(samplers(&app), vec![[50.5, 50.5]]);
 }
+
+/// CodeRabbit on #17994: a release that comes with a last move in the same frame still lands the
+/// sampler on the release pixel, not on the pixel of the frame before.
+#[test]
+fn the_release_pixel_wins_over_the_last_drag_frame() {
+    let mut app = app();
+    click(&mut app, 50.3, 50.3, SHIFT);
+    crate::canvas::tool_event(&mut app, ToolEvent::Down { x: 50.5, y: 50.5, pressure: 1.0 }, SHIFT);
+    crate::canvas::tool_event(&mut app, ToolEvent::Move { x: 200.2, y: 120.2, pressure: 1.0 }, SHIFT);
+    crate::canvas::tool_event(&mut app, ToolEvent::Up { x: 300.4, y: 200.4 }, SHIFT);
+    assert_eq!(samplers(&app), vec![[300.5, 200.5]]);
+}
+
+/// A Shift click on a sampler (no drag) still leaves it exactly where it was.
+#[test]
+fn a_stationary_shift_click_does_not_move_the_sampler() {
+    let mut app = app();
+    click(&mut app, 50.3, 50.3, SHIFT);
+    // Within the reach of the point but on another pixel: a click only grabs it.
+    click(&mut app, 52.3, 50.3, SHIFT);
+    assert_eq!(samplers(&app), vec![[50.5, 50.5]]);
+}
+
+/// CodeRabbit on #17994: Escape restores by the sampler it grabbed, not by an index another command
+/// may have shifted meanwhile.
+#[test]
+fn escape_after_another_command_changed_the_list_touches_nothing() {
+    let mut app = app();
+    for x in [50.3, 100.3, 150.3] {
+        click(&mut app, x, 50.3, SHIFT);
+    }
+    assert_eq!(samplers(&app).len(), 3);
+    crate::canvas::tool_event(&mut app, ToolEvent::Down { x: 100.5, y: 50.5, pressure: 1.0 }, SHIFT);
+    crate::canvas::tool_event(&mut app, ToolEvent::Move { x: 200.2, y: 120.2, pressure: 1.0 }, SHIFT);
+    app.run("view.colorSamplers.delete", json!({"index": 0})).unwrap();
+    let before = samplers(&app);
+    crate::canvas::testing::key(&mut app, egui::Key::Escape, Modifiers::NONE);
+    assert_eq!(samplers(&app), before, "the sampler list changed under the drag, so Escape replays nothing");
+}
