@@ -148,6 +148,9 @@ pub fn specs() -> Vec<CommandSpec> {
                 if kind == "channelMixer" {
                     crate::adjust_cmds::channel_mixer_refusal(s, p)?;
                 }
+                if kind == "gradientMap" {
+                    crate::adjust_cmds::gradient_map_empty_refusal(s, p)?;
+                }
                 let filled;
                 let p = if kind == "colorLookup" {
                     filled = lookup_defaults(p);

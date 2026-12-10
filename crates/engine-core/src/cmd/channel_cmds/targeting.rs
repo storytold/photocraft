@@ -166,6 +166,12 @@ pub(crate) fn mask_target_enabled(s: &Session, id: &str, p: &Value) -> Option<st
     {
         return Some(r);
     }
+    // Gradient Map judges a pixel target on the call's own params too (#14696).
+    if id == crate::adjust_cmds::GRADIENT_MAP_ID
+        && let Some(r) = crate::adjust_cmds::gradient_map_enabled_with(s, p)
+    {
+        return Some(r);
+    }
     match target_of(p) {
         // The commands that paint, fill, filter or adjust the filter mask need a smart object with
         // smart filters, not a pixel layer. Paste keeps its own check (something to paste).

@@ -254,3 +254,79 @@ fn gradient_map_adjustment_layer_and_other_adjustments_still_work_in_32bit() {
     s.execute("image.adjustments.invert", json!({})).unwrap();
     assert_ne!(active_rgba(&s, 8, 8), before);
 }
+
+#[test]
+fn gradient_map_availability_follows_the_requested_target_not_the_channels_panel() {
+    // Composite in the Channels panel, a hidden active pixel layer: an explicit alpha channel
+    // target edits the channel, as it did before #14696.
+    let mut s = new_doc(8, "rgb");
+    s.execute("channel.new", json!({"fill": "white"})).unwrap();
+    let id = s.execute("layer.new.layer", json!({})).unwrap()["layer"].as_u64().unwrap();
+    paint(&mut s, [0.5, 0.5, 0.5]);
+    s.execute("layer.setProps", json!({"layer": id, "visible": false})).unwrap();
+    s.active_mut().unwrap().channel_view.target = crate::channel_cmds::ChannelTarget::Composite;
+    let mut params = gradient_params();
+    params["target"] = json!({"channel": 0});
+    assert!(s.is_enabled_with("image.adjustments.gradientMap", &params), "{:?}", s.disabled_reason_with("image.adjustments.gradientMap", &params));
+    let steps = s.active().unwrap().history.past_len();
+    s.execute("image.adjustments.gradientMap", params).unwrap();
+    assert_eq!(s.active().unwrap().history.past_len(), steps + 1, "the alpha channel is edited");
+
+    // An alpha channel in the Channels panel, an explicit pixel target: the hidden layer refuses.
+    s.active_mut().unwrap().channel_view.target = crate::channel_cmds::ChannelTarget::Alpha(0);
+    let mut params = gradient_params();
+    params["target"] = json!("pixels");
+    assert!(!s.is_enabled_with("image.adjustments.gradientMap", &params), "an explicit pixel target on a hidden layer greys Gradient Map out");
+    let steps = s.active().unwrap().history.past_len();
+    let before = layer_rgba(&s, id, 8, 8);
+    let err = s.execute("image.adjustments.gradientMap", params).unwrap_err();
+    assert!(err.to_string().contains("hidden"), "explicit pixel target error: {err}");
+    assert_eq!(s.active().unwrap().history.past_len(), steps, "no history");
+    assert_eq!(layer_rgba(&s, id, 8, 8), before, "the hidden layer's pixels are unchanged");
+}
+
+#[test]
+fn gradient_map_counts_a_layer_by_alpha_not_by_its_colour_bytes() {
+    // Pixels with colour under alpha 0 (an imported PNG keeps them) are an empty layer; any alpha
+    // above 0 is content.
+    for (alpha, empty) in [(0.0, true), (0.5, false)] {
+        let mut s = new_doc(8, "rgb");
+        s.execute("layer.new.layer", json!({})).unwrap();
+        s.edit("paint", |doc, active| {
+            let surf = doc.layer_mut(active.unwrap()).unwrap().surface_mut().unwrap();
+            let px = photocraft_raster::from_rgba(&surf.format(), [1.0, 0.0, 0.0, alpha]);
+            surf.fill_rect(photocraft_geom::Rect::new(4, 4, 12, 12), &px);
+            Ok(())
+        })
+        .unwrap();
+        let steps = s.active().unwrap().history.past_len();
+        let r = s.execute("image.adjustments.gradientMap", gradient_params());
+        if empty {
+            let err = r.unwrap_err();
+            assert_eq!(err.to_string(), "Could not complete the Gradient Map command because the active layer is empty.");
+            assert_eq!(s.active().unwrap().history.past_len(), steps, "alpha {alpha}: no history");
+        } else {
+            r.unwrap();
+            assert_eq!(s.active().unwrap().history.past_len(), steps + 1, "alpha {alpha}: edited");
+        }
+    }
+}
+
+#[test]
+fn gradient_map_on_an_empty_layer_leaves_a_floating_piece_floating() {
+    let mut s = new_doc(8, "rgb");
+    let bg = s.active().unwrap().active_layer.unwrap().0;
+    let empty = s.execute("layer.new.layer", json!({})).unwrap()["layer"].as_u64().unwrap();
+    s.execute("layer.select", json!({"layer": bg})).unwrap();
+    s.execute("select.rect", json!({"x": 4, "y": 4, "width": 8, "height": 8})).unwrap();
+    s.execute("select.float", json!({"dx": 2, "dy": 0})).unwrap();
+    assert!(s.is_enabled("image.adjustments.gradientMap"), "the menu item stays enabled");
+    let steps = s.active().unwrap().history.past_len();
+
+    let mut params = gradient_params();
+    params["layer"] = json!(empty);
+    let err = s.execute("image.adjustments.gradientMap", params).unwrap_err();
+    assert_eq!(err.to_string(), "Could not complete the Gradient Map command because the active layer is empty.");
+    assert!(s.active().unwrap().floating.is_some(), "the piece still floats");
+    assert_eq!(s.active().unwrap().history.past_len(), steps, "no Move step");
+}
