@@ -732,6 +732,7 @@ impl Ctx<'_> {
             filter_mask,
             warp,
             stack_mode: None,
+            interpolation: None,
             perspective,
         };
         crate::smart_map::pin_puppet_meshes(&mut sm);
@@ -1439,6 +1440,8 @@ fn decode_merged(
     }
 }
 
+/// Fill `doc` from a decoded PSD: its Multichannel planes, its layers, or its flattened
+/// composite, whichever the file holds, then the alpha and spot channels beside them.
 fn import_decoded_content(import: DecodedImport<'_>, doc: &mut Document, cx: &mut Ctx<'_>) {
     if cx.fatal_error.is_some() {
         return;
@@ -1457,6 +1460,8 @@ fn import_decoded_content(import: DecodedImport<'_>, doc: &mut Document, cx: &mu
     }
 }
 
+/// Fill `doc` from a Multichannel PSD's merged planes, with the channel names the file carries.
+/// A plane size that overflows `usize` fails the import with an error; a missing plane is a warning.
 fn import_multichannel(file: &PsdFile, merged: &Option<craft_psd::Result<Vec<u8>>>, doc: &mut Document, cx: &mut Ctx<'_>) {
     if let Some(Ok(all)) = merged {
         let names = file.alpha_channel_names();
