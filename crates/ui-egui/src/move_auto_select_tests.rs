@@ -214,6 +214,7 @@ fn every_theme_shows_the_gradient_options() {
 #[test]
 fn held_command_inverts_displayed_move_auto_select_but_does_not_change_saved_value() {
     // #5151: the toolbar reflects the same temporary inversion as canvas picks.
+    use egui_kittest::Harness;
     for saved in [true, false] {
         let (mut app, _, _) = app();
         app.ui.tool_options.move_auto_select = saved;
@@ -222,13 +223,18 @@ fn held_command_inverts_displayed_move_auto_select_but_does_not_change_saved_val
 
         // Both the standard and temporarily inverted visual states are
         // ephemeral: the actual option stays the user's stored selection.
-        let ctx = egui::Context::default();
-        PhotocraftApp::setup_context(&ctx, crate::theme::ThemeKind::ProMedium);
-        let _ = ctx.run(egui::RawInput { modifiers: egui::Modifiers::COMMAND, ..Default::default() }, |ctx| {
-            egui::CentralPanel::default().show(ctx, |ui| {
-                crate::panels::options_bar(&mut app, ui);
-            });
-        });
-        assert_eq!(app.ui.tool_options.move_auto_select, saved);
+        let mut h = Harness::builder().with_size(egui::vec2(1400.0, 60.0)).build_ui_state(
+            |ui, app: &mut PhotocraftApp| {
+                if !ui.ctx().fonts(|f| f.families().contains(&egui::FontFamily::Name("medium".into()))) {
+                    return;
+                }
+                crate::panels::options_bar(app, ui);
+            },
+            app,
+        );
+        PhotocraftApp::setup_context(&h.ctx, crate::theme::ThemeKind::ProMedium);
+        h.event(egui::Event::ModifiersChanged(egui::Modifiers::COMMAND));
+        h.run_steps(4);
+        assert_eq!(h.state().ui.tool_options.move_auto_select, saved);
     }
 }
