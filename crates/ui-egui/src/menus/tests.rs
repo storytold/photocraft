@@ -580,3 +580,69 @@ fn modal_dialog_clipboard_commands_route_to_egui_and_keep_document_unchanged() {
     assert_eq!(active.revision, rev_before, "document revision must remain unchanged");
     assert_eq!(active.doc.layers.len(), layers_before, "layer count must remain unchanged");
 }
+
+/// With a dialog open during a type edit, Edit > Cut, Copy and Select All act on the dialog's
+/// selected field, not on the canvas text behind it (#5904).
+#[test]
+fn dialog_clipboard_commands_win_over_an_active_type_edit() {
+    use std::{cell::RefCell, rc::Rc};
+    let mut app = PhotocraftApp::new(photocraft_engine::Session::new(), Default::default());
+    app.run("file.new", json!({"width": 64, "height": 48})).unwrap();
+    app.sync_views();
+    let layer = photocraft_doc::LayerId(app.run("type.create", json!({"text": "Hello", "size": 12, "x": 4, "y": 24})).unwrap()["layer"].as_u64().unwrap());
+    invoke(&mut app, &egui::Context::default(), "type.editText", json!({})).unwrap();
+    let canvas = |app: &PhotocraftApp| app.ui.text_edit.as_ref().map(|e| (e.anchor, e.caret));
+    assert_eq!(canvas(&app), Some((0, 5)), "the canvas text is selected");
+    crate::dialogs::new_layer_ui::open(&mut app).unwrap();
+
+    // Menu clicks run in the pass, before the dialog draws, as native menu clicks do.
+    let queue: Rc<RefCell<Vec<&'static str>>> = Rc::default();
+    let pending = queue.clone();
+    let mut h = egui_kittest::Harness::builder().with_size(egui::vec2(900.0, 600.0)).build_ui_state(
+        move |ui, app: &mut PhotocraftApp| {
+            let ctx = ui.ctx().clone();
+            for id in pending.borrow_mut().drain(..) {
+                invoke(app, &ctx, id, json!({})).unwrap();
+            }
+            if ctx.fonts(|f| f.families().contains(&egui::FontFamily::Name("medium".into()))) {
+                crate::dialogs::show(app, &ctx);
+            }
+        },
+        app,
+    );
+    PhotocraftApp::setup_context(&h.ctx, crate::theme::ThemeKind::ALL[0]);
+    h.run_steps(4);
+    let text = |app: &PhotocraftApp| match &app.session.active().unwrap().doc.layer(layer).unwrap().content {
+        photocraft_doc::LayerContent::Text(t) => t.text.clone(),
+        _ => panic!("type layer changed kind"),
+    };
+    let field = |app: &PhotocraftApp| app.ui.dialogs[0].fields["name"].as_str().unwrap().to_string();
+    let name = field(h.state());
+    assert!(!name.is_empty() && h.state().ui.text_edit.is_some(), "the dialog opens on its selected name, the type edit still open");
+    let run = |h: &mut egui_kittest::Harness<'_, PhotocraftApp>, id: &'static str| {
+        queue.borrow_mut().push(id);
+        h.step();
+        let copied = h.output().platform_output.commands.iter().find_map(|c| match c {
+            egui::OutputCommand::CopyText(t) => Some(t.clone()),
+            _ => None,
+        });
+        h.run_steps(2);
+        copied
+    };
+
+    assert_eq!(run(&mut h, "edit.copy"), Some(name.clone()), "Copy takes the field's text, not the canvas's");
+    assert_eq!(text(h.state()), "Hello");
+    assert_eq!(run(&mut h, "edit.cut"), Some(name.clone()), "Cut takes the field's text");
+    assert_eq!(field(h.state()), "", "and removes it from the field");
+    assert_eq!(text(h.state()), "Hello", "the canvas text behind the dialog is not cut");
+    assert_eq!(canvas(h.state()), Some((0, 5)));
+
+    // With no characters selected on the canvas, the rows stay enabled for the dialog's field.
+    if let Some(e) = h.state_mut().ui.text_edit.as_mut() {
+        (e.anchor, e.caret) = (5, 5);
+    }
+    assert!(is_enabled(h.state(), "edit.copy") && is_enabled(h.state(), "edit.cut"));
+    run(&mut h, "select.all");
+    assert_eq!(canvas(h.state()), Some((5, 5)), "Select All does not select the canvas text");
+    assert_eq!(text(h.state()), "Hello");
+}

@@ -81,14 +81,15 @@ pub fn is_enabled(app: &PhotocraftApp, id: &str) -> bool {
         "view.proofSetup.custom" => app.session.active().is_some(),
         "view.rulers" | "view.show.grid" | "view.show.guides" | "view.snap" | "view.lockGuides" => true,
         "view.editSelectedGuides" | "view.clearSelectedGuides" => crate::guide_select::selected(app).is_some(),
-        "edit.cut" | "edit.copy" if app.ui.text_edit.is_some() => crate::type_tool::selected_range(app).is_some(),
-        "edit.paste" | "select.all" if app.ui.text_edit.is_some() => true,
-        // While a dialog is open, clipboard commands are enabled for the dialog's fields (#5904).
+        // While a dialog is open, clipboard commands are enabled for the dialog's fields (#5904),
+        // even during a type edit with no characters selected on the canvas.
         "edit.cut" | "edit.copy" | "edit.paste" | "select.all"
             if !app.ui.dialogs.is_empty() || app.ui.layers_panel_dialog.is_some() || app.discard.is_some() =>
         {
             true
         }
+        "edit.cut" | "edit.copy" if app.ui.text_edit.is_some() => crate::type_tool::selected_range(app).is_some(),
+        "edit.paste" | "select.all" if app.ui.text_edit.is_some() => true,
         // An image copied in another app can only be seen by reading the OS clipboard, which happens
         // on an explicit paste: with a clipboard service these stay enabled. Paste and New from
         // Clipboard need no document (with none open, Paste makes one); Paste in Place does.

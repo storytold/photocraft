@@ -344,12 +344,8 @@ pub(crate) fn invoke_unguarded(app: &mut PhotocraftApp, ctx: &egui::Context, id:
     if let Some(result) = invoke_export_command(app, id, &params)? {
         return result;
     }
-    if let Some(result) = invoke_type_command(app, ctx, id, &params) {
-        return result;
-    }
-    if let Some(result) = invoke_view_command(app, ctx, id, &params) {
-        return result;
-    }
+    // While a dialog is open, the clipboard rows go to its focused field, even during a type
+    // edit: the canvas text behind the dialog is not what they act on (#5904).
     if !app.ui.dialogs.is_empty() || app.ui.layers_panel_dialog.is_some() || app.discard.is_some() {
         match id {
             "edit.cut" => {
@@ -378,6 +374,12 @@ pub(crate) fn invoke_unguarded(app: &mut PhotocraftApp, ctx: &egui::Context, id:
             }
             _ => {}
         }
+    }
+    if let Some(result) = invoke_type_command(app, ctx, id, &params) {
+        return result;
+    }
+    if let Some(result) = invoke_view_command(app, ctx, id, &params) {
+        return result;
     }
     match id {
         "edit.search" => {
