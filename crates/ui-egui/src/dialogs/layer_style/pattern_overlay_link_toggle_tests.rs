@@ -9,12 +9,12 @@ use photocraft_raster::Surface;
 use serde_json::json;
 
 use super::tests::{app_with_layer, edit, first_of, layer_effects, ok};
-use super::{EffectKind, StyleValue, open, preview_document};
+use super::{EffectKind, StyleValue, open, preview_document, reset_to_default};
 use crate::PhotocraftApp;
 
-/// An app whose active layer holds an orange rectangle under a linked Pattern Overlay of a 20 px
-/// tile with four coloured quadrants and a white origin pixel, so any shift of the tiling shows.
-fn app_with_overlay(phase: (f32, f32)) -> Box<PhotocraftApp> {
+/// An app whose active layer holds an orange rectangle under a Pattern Overlay of a 20 px tile
+/// with four coloured quadrants and a white origin pixel, so any shift of the tiling shows.
+fn app_with_overlay_state(link: bool, phase: (f32, f32)) -> Box<PhotocraftApp> {
     let mut app = app_with_layer(300);
     let mut tile = Surface::new(PixelFormat::RGBA8);
     tile.fill_rect(Rect::new(0, 0, 10, 10), &[1.0, 0.0, 0.0, 1.0]);
@@ -36,7 +36,7 @@ fn app_with_overlay(phase: (f32, f32)) -> Box<PhotocraftApp> {
                 id: pattern.id.clone(),
                 scale: 1.0,
                 angle: 0.0,
-                link: true,
+                link,
                 phase,
             }];
             Ok(())
@@ -44,6 +44,15 @@ fn app_with_overlay(phase: (f32, f32)) -> Box<PhotocraftApp> {
         .unwrap();
     app.session.patterns.items.push(pattern);
     app
+}
+
+/// An app whose active layer holds the test rectangle under a linked Pattern Overlay at `phase`.
+fn app_with_overlay(phase: (f32, f32)) -> Box<PhotocraftApp> {
+    app_with_overlay_state(true, phase)
+}
+
+fn save_pattern_default(app: &mut PhotocraftApp, params: serde_json::Value) {
+    app.run("layer.layerStyle.makeDefault", json!({"kind": "patternOverlay", "params": params})).unwrap();
 }
 
 fn pixels(doc: &photocraft_doc::Document) -> Vec<f32> {
@@ -102,4 +111,72 @@ fn command_link_false_without_phase_keeps_the_stored_phase() {
     let Some(Effect::PatternOverlay { link, phase, .. }) = layer_effects(&app.session).first().cloned() else { panic!("a Pattern Overlay") };
     assert!(!link);
     assert_eq!(phase, (0.0, 0.0));
+}
+
+#[test]
+fn reset_to_default_with_saved_phase_preserves_phase_in_preview_and_ok() {
+    let mut app = app_with_overlay_state(false, (20.0, 10.0));
+    let pattern_id = app.session.patterns.items.last().unwrap().id.clone();
+    save_pattern_default(
+        &mut app,
+        json!({"blend": "Normal", "opacity": 100.0, "pattern": pattern_id, "scale": 100.0, "angle": 0.0, "link": true, "phaseX": 5.0, "phaseY": 3.0}),
+    );
+    let expected_pixels = shown(&app_with_overlay((5.0, 3.0)));
+
+    let id = open(&mut app, Some(EffectKind::PatternOverlay.key())).unwrap();
+    let overlay = first_of(&app, id, EffectKind::PatternOverlay);
+    reset_to_default(&mut app, id, overlay);
+
+    let preview = preview_document(&app).expect("the dialog previews").0;
+    let preview_layer = preview.layer(app.session.active().unwrap().active_layer.unwrap()).unwrap();
+    let Some(Effect::PatternOverlay { link, phase, .. }) = preview_layer.effects.items.first().cloned() else { panic!("a Pattern Overlay") };
+    assert!(link);
+    assert_eq!(phase, (5.0, 3.0), "preview must preserve the saved default phase");
+    assert!(pixels(&preview) == expected_pixels, "preview pixels must match the saved default phase");
+
+    ok(&mut app, id);
+    let Some(Effect::PatternOverlay { link, phase, .. }) = layer_effects(&app.session).first().cloned() else { panic!("a Pattern Overlay") };
+    assert!(link);
+    assert_eq!(phase, (5.0, 3.0), "OK must preserve the saved default phase");
+    assert!(shown(&app) == expected_pixels, "committed pixels must match the saved default phase");
+}
+
+#[test]
+fn unticking_link_after_reset_to_default_keeps_pattern_in_place() {
+    let mut app = app_with_overlay_state(false, (20.0, 10.0));
+    let pattern_id = app.session.patterns.items.last().unwrap().id.clone();
+    save_pattern_default(
+        &mut app,
+        json!({"blend": "Normal", "opacity": 100.0, "pattern": pattern_id, "scale": 100.0, "angle": 0.0, "link": true, "phaseX": 5.0, "phaseY": 3.0}),
+    );
+
+    let id = open(&mut app, Some(EffectKind::PatternOverlay.key())).unwrap();
+    let overlay = first_of(&app, id, EffectKind::PatternOverlay);
+    reset_to_default(&mut app, id, overlay);
+    let after_reset = pixels(&preview_document(&app).expect("the dialog previews").0);
+
+    set_link(&mut app, id, false);
+    let preview = preview_document(&app).expect("the dialog previews").0;
+    assert!(pixels(&preview) == after_reset, "unticking Link after reset must keep preview in place");
+    ok(&mut app, id);
+
+    let Some(Effect::PatternOverlay { link, phase, .. }) = layer_effects(&app.session).first().cloned() else { panic!("a Pattern Overlay") };
+    assert!(!link);
+    assert_eq!(phase, (105.0, 78.0));
+    assert!(shown(&app) == after_reset);
+}
+
+#[test]
+fn reset_to_default_with_only_one_saved_phase_axis_converts_the_other() {
+    let mut app = app_with_overlay_state(false, (20.0, 10.0));
+    save_pattern_default(&mut app, json!({"link": true, "phaseX": 5.0}));
+
+    let id = open(&mut app, Some(EffectKind::PatternOverlay.key())).unwrap();
+    let overlay = first_of(&app, id, EffectKind::PatternOverlay);
+    reset_to_default(&mut app, id, overlay);
+    ok(&mut app, id);
+
+    let Some(Effect::PatternOverlay { link, phase, .. }) = layer_effects(&app.session).first().cloned() else { panic!("a Pattern Overlay") };
+    assert!(link);
+    assert_eq!(phase, (5.0, -65.0), "explicit phaseX is preserved while unsupplied phaseY converts by the anchor");
 }

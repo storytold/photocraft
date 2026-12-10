@@ -1129,6 +1129,42 @@ fn save_new_style(app: &mut PhotocraftApp, dialog: DialogId, layer: LayerId) {
     }
 }
 
+/// Re-anchors a loaded Pattern Overlay's snapshot after Reset to Default supplies phase
+/// coordinates: the explicit default phase is already in the reset's `link` space, so [`relinked`]
+/// must not shift it by the layer anchor while still keeping any unsupplied axis and subsequent
+/// Link toggles in place.
+fn reanchor_pattern_snapshot(draft: &mut LayerStyleDraft, instance: EffectId, has_phase_x: bool, has_phase_y: bool, anchor: Option<(f64, f64)>) {
+    let Some((mut fx, current_link, px, py)) = draft.style.effect(instance).and_then(|e| {
+        let fx: Effect = fx_of(&e.params).and_then(|fx| serde_json::from_value(fx).ok())?;
+        let Effect::PatternOverlay { link: opened, .. } = fx else { return None };
+        let current_link = e.params.bool("link").unwrap_or(opened);
+        Some((fx, current_link, e.params.number("phaseX").unwrap_or(0.0), e.params.number("phaseY").unwrap_or(0.0)))
+    }) else {
+        return;
+    };
+    let Effect::PatternOverlay { link: opened, .. } = &mut fx else { return };
+    if *opened != current_link {
+        if let Some(anchor) = anchor {
+            if !has_phase_x {
+                let x = if current_link { px - anchor.0 } else { px + anchor.0 };
+                if x.is_finite() {
+                    draft.set_param(instance, "phaseX", StyleValue::Number(x));
+                }
+            }
+            if !has_phase_y {
+                let y = if current_link { py - anchor.1 } else { py + anchor.1 };
+                if y.is_finite() {
+                    draft.set_param(instance, "phaseY", StyleValue::Number(y));
+                }
+            }
+        }
+        *opened = current_link;
+        if let Ok(text) = serde_json::to_string(&fx) {
+            draft.set_param(instance, "fx", StyleValue::Other(text));
+        }
+    }
+}
+
 /// Writes the user's default (or the factory defaults before the first Make Default) into the instance.
 /// An effect lit by the shared light takes the dialog's light angle, not the default's own `angle`
 /// (120 for the factory): the same seeding [`fresh_params`] and the draft's `add_instance` apply to a
@@ -1155,9 +1191,18 @@ fn reset_to_default(app: &mut PhotocraftApp, dialog: DialogId, instance: EffectI
         o.insert("angle".into(), json!(light));
     }
     let params = style_params(kind, &values, None);
+    let (has_phase_x, has_phase_y) = (params.number("phaseX").is_some(), params.number("phaseY").is_some());
+    let anchor = (kind == EffectKind::PatternOverlay && has_phase_x != has_phase_y)
+        .then_some(app.layer_style_target)
+        .flatten()
+        .and_then(|(id, doc, layer)| (id == dialog).then_some((doc, layer)))
+        .and_then(|(doc, layer)| app.session.active().filter(|s| s.doc.id == doc).and_then(|s| pattern_anchor(&s.doc, layer)));
     if let Some(d) = app.framework.dialogs.get_mut_by_id::<HostedLayerStyle>(dialog) {
         for (key, value) in params.0 {
             d.draft_mut().set_param(instance, &key, value);
+        }
+        if kind == EffectKind::PatternOverlay && (has_phase_x || has_phase_y) {
+            reanchor_pattern_snapshot(d.draft_mut(), instance, has_phase_x, has_phase_y, anchor);
         }
     }
 }
