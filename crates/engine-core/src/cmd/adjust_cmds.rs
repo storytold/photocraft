@@ -391,7 +391,7 @@ fn process_surface(surf: &mut Surface, selection: Option<&Surface>, f: &mut dyn 
     let mut px: Vec<[f32; 4]> = raw.chunks_exact(n).map(|q| to_rgba(&fmt, q)).collect();
     let orig = px.clone();
     f(&mut px, r);
-    surf.write_region(r, &crate::pixels::mix_through_selection(&fmt, r, &orig, &px, selection));
+    surf.write_region(r, &crate::pixels::mix_through_selection(&fmt, r, &orig, &px, selection, None));
     Ok(())
 }
 

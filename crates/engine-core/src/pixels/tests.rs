@@ -326,7 +326,7 @@ fn mixing_through_a_selection_matches_sampling_it_per_pixel() {
                 let m = photocraft_raster::from_rgba_into(&fmt, mixed, &mut enc);
                 expected.extend_from_slice(&enc[..m]);
             }
-            assert_eq!(mix_through_selection(&fmt, r, &orig, &edited, Some(&sel)), expected, "{sel_fmt:?} over {fmt:?}");
+            assert_eq!(mix_through_selection(&fmt, r, &orig, &edited, Some(&sel), None), expected, "{sel_fmt:?} over {fmt:?}");
         }
     }
     // Without a selection the edit is taken whole; an empty rectangle mixes nothing.
@@ -334,8 +334,8 @@ fn mixing_through_a_selection_matches_sampling_it_per_pixel() {
     let fmt = PixelFormat::RGBA8;
     let mut enc = [0.0f32; 8];
     let m = photocraft_raster::from_rgba_into(&fmt, px[0], &mut enc);
-    assert_eq!(mix_through_selection(&fmt, Rect::new(0, 0, 1, 1), &[[0.0; 4]], &px, None), enc[..m].to_vec());
-    assert!(mix_through_selection(&fmt, Rect::EMPTY, &[], &[], None).is_empty());
+    assert_eq!(mix_through_selection(&fmt, Rect::new(0, 0, 1, 1), &[[0.0; 4]], &px, None, None), enc[..m].to_vec());
+    assert!(mix_through_selection(&fmt, Rect::EMPTY, &[], &[], None, None).is_empty());
 }
 
 /// One `fmt` pixel holding `ch`, after `adj` through an optional `k`-strength selection.
@@ -542,7 +542,7 @@ fn a_selection_with_a_nonzero_default_over_distant_blocks_visits_only_stored_til
 fn full_coverage_keeps_the_edit_over_huge_hdr_values() {
     let fmt = PixelFormat::RGBA32F;
     for (o, a) in [(1.0e8_f32, 0.5_f32), (1.0e6, 0.1), (-1.0e6, 0.9)] {
-        let out = mix_through_selection(&fmt, Rect::new(0, 0, 1, 1), &[[o, o, o, 1.0]], &[[a, a, a, 1.0]], None);
+        let out = mix_through_selection(&fmt, Rect::new(0, 0, 1, 1), &[[o, o, o, 1.0]], &[[a, a, a, 1.0]], None, None);
         assert_eq!(out[..3], [a, a, a], "{a} over {o}");
     }
 }
@@ -700,4 +700,36 @@ fn a_dithered_adjustment_through_a_selected_default_changes_no_piece_of_it() {
     assert_eq!(s.rgba(100, 100), [1.0, 1.0, 1.0, 1.0], "the default beside the stroke");
     assert_eq!(s.rgba(1900, 1900), [1.0, 1.0, 1.0, 1.0], "the default beside the hole");
     assert_ne!(s.rgba(1, 1), [1.0, 0.0, 0.0, 1.0], "the stroke is mapped");
+}
+
+/// Unselected pixels in the tiles an adjustment visits keep their stored values bit for bit, even
+/// a Lab colour far outside sRGB that the trip through RGB would change.
+#[test]
+fn unselected_pixels_beside_the_selection_keep_their_stored_values() {
+    let lab8 = PixelFormat::new(ColorMode::Lab, SampleType::U8, true);
+    let mut s = Surface::with_default(lab8, &[128.0 / 255.0, 1.0, 1.0, 1.0]);
+    let before = s.pixel(-5000, 5000);
+    let mut sel = Surface::new(PixelFormat::GRAY8);
+    sel.fill_rect(Rect::new(1000, 1000, 1010, 1010), &[1.0]);
+    sel.fill_rect(Rect::new(5000, 5000, 5010, 5010), &[1.0]);
+    let brighter = Adjustment::Exposure { exposure: 1.0, offset: 0.0, gamma: 1.0 };
+    adjust_surface(&mut s, &brighter, Some(&sel), ColorMode::Lab).unwrap();
+    assert_ne!(s.pixel(1005, 1005), before, "selected");
+    assert_eq!(s.pixel(1020, 1020), before, "not selected, in a selected tile");
+    assert_eq!(s.pixel(4900, 4900), before, "not selected, in the other selected tile");
+}
+
+/// A selection whose default is selected only faintly (a luminosity selection): an adjustment
+/// too small to change the default at that weight still changes the fully selected pixels the
+/// selection stores beyond the layer's.
+#[test]
+fn a_faint_selected_default_still_adjusts_the_selection_s_own_tiles() {
+    let mut s = Surface::with_default(PixelFormat::RGBA8, &[0.5, 0.5, 0.5, 1.0]);
+    let before = s.rgba(5005, 5005);
+    let mut sel = Surface::with_default(PixelFormat::GRAY8, &[1.0 / 255.0]);
+    sel.fill_rect(Rect::new(5000, 5000, 5010, 5010), &[1.0]);
+    let brighter = Adjustment::Exposure { exposure: 1.0, offset: 0.0, gamma: 1.0 };
+    adjust_surface(&mut s, &brighter, Some(&sel), ColorMode::Rgb).unwrap();
+    assert_eq!(s.default_pixel(), Surface::with_default(PixelFormat::RGBA8, &[0.5, 0.5, 0.5, 1.0]).default_pixel(), "the default rounds to itself");
+    assert_ne!(s.rgba(5005, 5005), before, "the fully selected pixels are brighter");
 }
