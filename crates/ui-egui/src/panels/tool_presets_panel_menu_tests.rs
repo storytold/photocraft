@@ -24,6 +24,7 @@ fn tool_presets_menu_uses_the_footer_filter_and_cannot_delete_a_hidden_selection
     assert_eq!(state(&app, &delete), CommandState::new().enabled(false));
     assert!(crate::panels::registry::run_fired(&mut app, &ctx, &delete));
     assert_eq!(app.session.presets().tool_presets.len(), 1);
+    assert!(!app.dialog_open(), "deleting a hidden preset does not open a prompt");
 
     assert!(crate::panels::registry::run_fired(&mut app, &ctx, &show_all));
     assert!(!current_tool_only(&app));
@@ -36,6 +37,10 @@ fn tool_presets_menu_uses_the_footer_filter_and_cannot_delete_a_hidden_selection
 
     assert!(crate::panels::registry::run_fired(&mut app, &ctx, &show_all));
     assert!(crate::panels::registry::run_fired(&mut app, &ctx, &delete));
+    let question = crate::dialogs::alerts::prompt_tagged::<PendingToolPresetDelete>(&app).expect("deleting the visible preset asks for confirmation");
+    assert_eq!(app.session.presets().tool_presets.len(), 1, "the preset stays until confirmation");
+    assert!(app.ui.presets_ui.selected.contains_key(TOOL_PRESETS.id));
+    crate::dialogs::confirm(&mut app, &ctx, question).unwrap();
     assert!(app.session.presets().tool_presets.is_empty());
     assert!(!app.ui.presets_ui.selected.contains_key(TOOL_PRESETS.id));
 }
