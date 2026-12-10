@@ -107,3 +107,28 @@ fn edit_keyboard_shortcuts_set_refuses_the_same_keys_for_a_menu_command() {
         let _ = h.state_mut().run("edit.keyboardShortcuts", json!({"set": {"file.open": value}}));
     }
 }
+
+/// The dialog decides what a menu command is from where the menu catalog files its row; the engine from the command's
+/// menu path (plus the commands the catalog lists that have none). Over every command that can take a key, both refuse
+/// the same bare key, so `edit.keyboardShortcuts` can't give a key the dialog calls invalid, or the other way round.
+#[test]
+fn the_dialog_and_the_engine_refuse_the_same_commands_a_bare_key() {
+    use photocraft_engine::prefs::{bindable_items, is_default_key, is_menu_command, menu_key_allowed};
+    let h = harness();
+    let keymap = draft_keymap(h.state());
+    let mut differ = Vec::new();
+    let mut rows = 0;
+    for (id, ..) in bindable_items() {
+        let Some(def) = keymap.bindable(&CommandRef::new(id)) else { continue };
+        rows += 1;
+        for key in ["A", "Shift+J", "Alt+1"] {
+            let dialog = super::shortcuts::menu_command_key(def, &Binding::parse(key).unwrap()).is_err();
+            let engine = is_menu_command(id) && !menu_key_allowed(key) && !is_default_key(id, key);
+            if dialog != engine {
+                differ.push(format!("{id} {key}: dialog refuses {dialog}, engine refuses {engine}"));
+            }
+        }
+    }
+    assert!(rows > 500, "the dialog has a row for most commands ({rows})");
+    assert!(differ.is_empty(), "{} disagreements:\n{}", differ.len(), differ.join("\n"));
+}

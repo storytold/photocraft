@@ -251,17 +251,36 @@ pub(super) fn keyboard_shortcuts(s: &mut Session, p: &Value) -> Result<Value> {
     Ok(out)
 }
 
-/// A menu command given a key with neither Ctrl nor an F-key in `set` is refused with the reference application's
-/// message (#14307), unless the key is one of the command's own defaults. Only the call's own `set`: keys read from a
+/// A menu command given a key with neither Ctrl nor an F-key is refused with the reference application's message
+/// (#14307), unless the key is one of the command's own defaults. The rule reads every key the call itself gives a
+/// command: `set`, `alternates`, and the `shortcuts` / `alternateShortcuts` of each set in `sets`. Keys read from a
 /// `.kys` file keep today's handling (not measured), and so does `checkMenuKeys: false`, which the Keyboard Shortcuts
 /// dialog's OK sends: the dialog checks each key as it is typed, and its imported sets keep today's handling too.
 fn refuse_menu_keys(p: &Value, cmd: &str) -> Result<()> {
     if !p.get("checkMenuKeys").and_then(Value::as_bool).unwrap_or(true) {
         return Ok(());
     }
-    let Some(set) = p.get("set").and_then(Value::as_object) else { return Ok(()) };
-    for (id, v) in set {
-        let Some(key) = v.as_str() else { continue };
+    fn entries(v: Option<&Value>) -> impl Iterator<Item = (&String, &Value)> {
+        v.and_then(Value::as_object).into_iter().flatten()
+    }
+    // A main key is one text; further keys are a list (or one text). Other values are left to the later checks.
+    fn main<'a>((id, v): (&'a String, &'a Value)) -> Vec<(&'a str, &'a str)> {
+        v.as_str().map(|k| (id.as_str(), k)).into_iter().collect()
+    }
+    fn further<'a>((id, v): (&'a String, &'a Value)) -> Vec<(&'a str, &'a str)> {
+        match v {
+            Value::String(k) => vec![(id.as_str(), k.as_str())],
+            Value::Array(keys) => keys.iter().filter_map(Value::as_str).map(|k| (id.as_str(), k)).collect(),
+            _ => Vec::new(),
+        }
+    }
+    let sets: Vec<&Value> = entries(p.get("sets")).map(|(_, set)| set).collect();
+    let keys = entries(p.get("set"))
+        .flat_map(main)
+        .chain(entries(p.get("alternates")).flat_map(further))
+        .chain(sets.iter().flat_map(|set| entries(set.get("shortcuts"))).flat_map(main))
+        .chain(sets.iter().flat_map(|set| entries(set.get("alternateShortcuts"))).flat_map(further));
+    for (id, key) in keys {
         if is_menu_command(id) && !menu_key_allowed(key) && !is_default_key(id, key) {
             let shown = normalize_shortcut(key).unwrap_or_else(|| key.to_owned());
             return Err(bad(cmd, INVALID_MENU_KEY.replace("{key}", &shown)));
