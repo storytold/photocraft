@@ -20,6 +20,8 @@ fn cursor_at(h: &mut AppHarness, at: [f32; 2], mods: Modifiers) -> Option<Cursor
 fn alt_points_to_the_reference_point_without_replacing_scale_handles() {
     let mut h = harness(Tool::Move);
     let app = h.state_mut();
+    // Test the canvas outside the box without the contextual task bar taking the pointer.
+    app.ui.panels.context_task_bar = false;
     app.run("shape.create", json!({"kind": "rect", "rect": [112, 96, 112, 80], "fill": "#ff0000"})).unwrap();
     app.run("prefs.set", json!({"path": "tools.showReferencePoint", "value": true})).unwrap();
     let ctx = h.ctx.clone();
