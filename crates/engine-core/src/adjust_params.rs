@@ -11,7 +11,10 @@
 
 use photocraft_color::ColorMode;
 use photocraft_doc::Adjustment;
-use photocraft_doc::adjust::{CURVE_MAP_LEN, CurvePoint, HueRange, LevelsChannel, ToneSpace, curve_map, curve_map_outputs};
+use photocraft_doc::adjust::{
+    CURVE_MAP_LEN, CurvePoint, HUE_SATURATION_COLORIZE_DEFAULTS, HUE_SATURATION_MASTER_DEFAULTS, HueRange, LevelsChannel, ToneSpace, curve_map,
+    curve_map_outputs,
+};
 use photocraft_io::gradient_bake::Method;
 use serde_json::{Map, Value, json};
 
@@ -308,8 +311,15 @@ pub fn to_params(adj: &Adjustment) -> Value {
         Adjustment::Vibrance { vibrance, saturation, temperature, tint, use_legacy } => {
             json!({"vibrance": vibrance, "saturation": saturation, "temperature": temperature, "tint": tint, "useLegacy": use_legacy})
         }
-        Adjustment::HueSaturation { hue, saturation, lightness, colorize, ranges } => {
+        Adjustment::HueSaturation { hue, saturation, lightness, colorize, ranges, inactive } => {
             let mut v = json!({"hue": hue, "saturation": saturation, "lightness": lightness, "colorize": colorize});
+            // Both sets by name (#14747); the hidden one only once it was set.
+            let set = |[hue, saturation, lightness]: [f32; 3]| json!({"hue": hue, "saturation": saturation, "lightness": lightness});
+            let (active, hidden) = if *colorize { (HUE_SAT_COLORIZE_KEY, HUE_SAT_MASTER_KEY) } else { (HUE_SAT_MASTER_KEY, HUE_SAT_COLORIZE_KEY) };
+            v[active] = set([*hue, *saturation, *lightness]);
+            if let Some(other) = inactive {
+                v[hidden] = set(*other);
+            }
             for (key, r) in HUE_RANGES.iter().zip(ranges.iter()) {
                 v[*key] = json!({"hue": r.hue, "saturation": r.saturation, "lightness": r.lightness, "range": r.bounds});
             }
@@ -554,17 +564,49 @@ fn channel_mixer(r: &Reader<'_>, p: &Value, base: Option<&Adjustment>, mode: Col
     Ok(Adjustment::ChannelMixer { matrix, monochrome, cmyk: None })
 }
 
+/// The param holding Hue/Saturation's master hue / saturation / lightness, whichever is active.
+const HUE_SAT_MASTER_KEY: &str = "masterValues";
+/// The param holding Hue/Saturation's Colorize hue / saturation / lightness.
+const HUE_SAT_COLORIZE_KEY: &str = "colorizeValues";
+
+/// One Hue/Saturation set read from `key` over `base` (`None` when neither has it): master hue
+/// -180..180 and saturation -100..100, Colorize hue 0..360 and saturation 0..100.
+fn hue_sat_set(r: &Reader<'_>, key: &str, base: Option<[f32; 3]>, colorize: bool) -> Result<Option<[f32; 3]>> {
+    let Some(o) = r.object(key)? else { return Ok(base) };
+    let [h, s, l] = base.unwrap_or(if colorize { HUE_SATURATION_COLORIZE_DEFAULTS } else { HUE_SATURATION_MASTER_DEFAULTS });
+    let (hue, saturation) = if colorize {
+        (o.num("hue", h.rem_euclid(360.0), 0.0, 360.0)?, o.num("saturation", s, 0.0, 100.0)?)
+    } else {
+        (o.num("hue", h, -180.0, 180.0)?, o.num("saturation", s, -100.0, 100.0)?)
+    };
+    Ok(Some([hue, saturation, o.num("lightness", l, -100.0, 100.0)?]))
+}
+
 fn hue_saturation(r: &Reader<'_>, base: Option<&Adjustment>) -> Result<Adjustment> {
-    let (h, s, l, c, mut ranges) = match base {
-        Some(Adjustment::HueSaturation { hue, saturation, lightness, colorize, ranges }) => (*hue, *saturation, *lightness, *colorize, ranges.clone()),
-        _ => (0.0, 0.0, 0.0, false, HueRange::defaults()),
+    let (h, s, l, c, mut ranges, other) = match base {
+        Some(Adjustment::HueSaturation { hue, saturation, lightness, colorize, ranges, inactive }) => {
+            (*hue, *saturation, *lightness, *colorize, ranges.clone(), *inactive)
+        }
+        _ => (0.0, 0.0, 0.0, false, HueRange::defaults(), None),
     };
     let colorize = r.boolean("colorize", c)?;
+    // Master and Colorize keep their own values (#14747): the base's active set, its hidden one,
+    // then `masterValues` / `colorizeValues` over them.
+    let (master, colorized) = if c { (other, Some([h, s, l])) } else { (Some([h, s, l]), other) };
+    let master = hue_sat_set(r, HUE_SAT_MASTER_KEY, master, false)?;
+    let colorized = hue_sat_set(r, HUE_SAT_COLORIZE_KEY, colorized, true)?;
+    let (active, inactive) = if colorize { (colorized, master) } else { (master, colorized) };
+    // A hidden set at its defaults is the same as none, as the PSD reader keeps it.
+    let inactive = inactive.filter(|set| *set != if colorize { HUE_SATURATION_MASTER_DEFAULTS } else { HUE_SATURATION_COLORIZE_DEFAULTS });
+    // Switching to a set that was never given carries the values over, as before #14747.
+    let carried = active.is_none();
+    let [h, s, l] = active.unwrap_or([h, s, l]);
+    // The top-level values are the active set and win over its named object.
     // Colorize hue is 0..360, a shift is -180..180.
     let hue = if colorize { r.num("hue", h.rem_euclid(360.0), 0.0, 360.0)? } else { r.num("hue", h, -180.0, 180.0)? };
     // Turning Colorize on starts at 25% saturation unless one is given, like the dialog's
     // checkbox and Photoshop; an explicit 0 stays 0, which colorizes to grey (#2326).
-    let s = if colorize && !c { s.max(25.0) } else { s };
+    let s = if colorize && !c && carried { s.max(25.0) } else { s };
     let (saturation, lightness) = (r.num("saturation", s, if colorize { 0.0 } else { -100.0 }, 100.0)?, r.num("lightness", l, -100.0, 100.0)?);
     for (i, key) in HUE_RANGES.iter().enumerate() {
         let Some(o) = r.object(key)? else { continue };
@@ -577,7 +619,7 @@ fn hue_saturation(r: &Reader<'_>, base: Option<&Adjustment>) -> Result<Adjustmen
             range.bounds = HueRange::canonical_bounds([b[0], b[1], b[2], b[3]]);
         }
     }
-    Ok(Adjustment::HueSaturation { hue, saturation, lightness, colorize, ranges })
+    Ok(Adjustment::HueSaturation { hue, saturation, lightness, colorize, ranges, inactive })
 }
 
 /// Which tone space the params address: any channel key of a space picks it.
@@ -1520,3 +1562,6 @@ mod brightness_contrast_limits_tests;
 
 #[cfg(test)]
 mod gradient_map_default_gradient_tests;
+
+#[cfg(test)]
+mod hue_saturation_sets_tests;

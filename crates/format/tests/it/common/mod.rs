@@ -88,6 +88,8 @@ pub fn rich_doc(mode: ColorMode, depth: SampleType) -> Document {
             lightness: 5.0,
             colorize: false,
             ranges: photocraft_doc::adjust::HueRange::defaults(),
+            // The Colorize set kept while Colorize is off (#14747).
+            inactive: Some([200.0, 40.0, -10.0]),
         }),
     );
     adj.visible = false;

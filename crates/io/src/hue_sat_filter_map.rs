@@ -34,6 +34,8 @@ const FLTR_NAME: &str = "Hue/Saturation";
 const RANGES: [&str; 6] = ["reds", "yellows", "greens", "cyans", "blues", "magentas"];
 const BOUNDS: [&str; 4] = ["BgnR", "BgnS", "EndS", "EndR"];
 const SETTINGS: [(&str, &str); 3] = [("H   ", "hue"), ("Strt", "saturation"), ("Lght", "lightness")];
+/// The command's named master and Colorize sets.
+const SETS: [&str; 2] = ["masterValues", "colorizeValues"];
 
 /// A whole, finite number within `lo..=hi`, as JSON.
 fn whole(v: Option<&Value>, lo: f64, hi: f64) -> Option<J> {
@@ -155,7 +157,7 @@ pub(super) fn export_item(f: &SmartFilter) -> Result<Descriptor, String> {
         J::Null => &Map::new(),
         _ => return Err("Hue/Saturation parameters must be an object".into()),
     };
-    let known = |k: &str| ["hue", "saturation", "lightness", "colorize"].contains(&k) || RANGES.contains(&k);
+    let known = |k: &str| ["hue", "saturation", "lightness", "colorize"].contains(&k) || RANGES.contains(&k) || SETS.contains(&k);
     if let Some(k) = obj.keys().find(|k| !is_meta(k) && !known(k)) {
         return Err(format!("Hue/Saturation setting `{k}` has no PSD equivalent"));
     }
@@ -163,14 +165,33 @@ pub(super) fn export_item(f: &SmartFilter) -> Result<Descriptor, String> {
         None => false,
         Some(v) => v.as_bool().ok_or("Hue/Saturation `colorize` must be true or false")?,
     };
+    // The active set: its named object (`masterValues` / `colorizeValues`) under the top-level
+    // values, as the command reads it. `HStr` has no observed slot for the hidden set (#14747).
+    let mut active = Map::new();
+    for (key, is_active) in SETS.iter().zip([!colorize, colorize]) {
+        match p.get(*key) {
+            None | Some(J::Null) => {}
+            Some(J::Object(o)) if is_active => {
+                active.extend(o.iter().filter(|(k, _)| SETTINGS.iter().any(|(_, n)| n == k)).map(|(k, v)| (k.clone(), v.clone())))
+            }
+            Some(J::Object(_)) => {}
+            Some(_) => return Err(format!("Hue/Saturation `{key}` must be an object")),
+        }
+    }
+    for (_, k) in SETTINGS {
+        if let Some(v) = p.get(k).filter(|v| !v.is_null()) {
+            active.insert(k.into(), v.clone());
+        }
+    }
+    let a = &J::Object(active);
     // As the command: Colorize hue is 0..360 and starts at 25 % saturation unless one is given.
     let master = if colorize {
-        (long(number(p, "hue", 0.0)?.rem_euclid(360.0), 0.0, 360.0), setting(p, "saturation", 25.0, 0.0, 100.0)?)
+        (long(number(a, "hue", 0.0)?.rem_euclid(360.0), 0.0, 360.0), setting(a, "saturation", 25.0, 0.0, 100.0)?)
     } else {
-        (setting(p, "hue", 0.0, -180.0, 180.0)?, setting(p, "saturation", 0.0, -100.0, 100.0)?)
+        (setting(a, "hue", 0.0, -180.0, 180.0)?, setting(a, "saturation", 0.0, -100.0, 100.0)?)
     };
     let mut adjs = vec![Value::Descriptor(
-        Descriptor::new("Hst2").with("H   ", master.0).with("Strt", master.1).with("Lght", setting(p, "lightness", 0.0, -100.0, 100.0)?),
+        Descriptor::new("Hst2").with("H   ", master.0).with("Strt", master.1).with("Lght", setting(a, "lightness", 0.0, -100.0, 100.0)?),
     )];
     for (i, key) in RANGES.iter().enumerate() {
         // A `null` range is an untouched one, like a missing key.
@@ -362,6 +383,22 @@ mod tests {
         assert_eq!(filter_from_item(&bare).command, UNSUPPORTED_FILTER);
     }
 
+    /// The command's named sets (#14747): the active one is written as the master entry (the
+    /// top-level values win over it), the hidden one has no `HStr` slot and is left out.
+    #[test]
+    fn the_active_named_set_is_written() {
+        let export = |p: J| filter_from_item(&item_for_filter(&filter(p)).unwrap()).params;
+        let sets = json!({"masterValues": {"hue": 20, "saturation": 10, "lightness": -5}, "colorizeValues": {"hue": 200, "saturation": 50, "lightness": 0}});
+        let mut off = sets.clone();
+        off["colorize"] = json!(false);
+        assert_eq!(export(off.clone()), json!({"colorize": false, "hue": 20, "saturation": 10, "lightness": -5}));
+        let mut on = sets;
+        on["colorize"] = json!(true);
+        assert_eq!(export(on), json!({"colorize": true, "hue": 200, "saturation": 50, "lightness": 0}));
+        off["hue"] = json!(-40);
+        assert_eq!(export(off), json!({"colorize": false, "hue": -40, "saturation": 10, "lightness": -5}));
+    }
+
     #[test]
     fn bad_exports_report_errors() {
         for p in [
@@ -374,6 +411,9 @@ mod tests {
             json!({"reds": {"range": [1, 2, 3]}}),
             json!({"reds": {"range": [1, 2, 3, "x"]}}),
             json!({"reds": {"width": 2}}),
+            json!({"masterValues": 4}),
+            json!({"colorizeValues": [1, 2, 3]}),
+            json!({"colorize": true, "colorizeValues": {"hue": "x"}}),
         ] {
             assert!(item_for_filter(&filter(p.clone())).is_err(), "{p}");
         }
