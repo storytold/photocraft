@@ -555,7 +555,8 @@ pub fn automation(workspace: Option<photocraft_automation::AuthorizedWorkspace>)
         Box::new(move |path: &str| workspace.location(path).map(|location| location.to_string_lossy().into_owned())) as photocraft_ui_egui::AutomationLocateFn
     });
     let write_location = workspace.clone().map(|workspace| {
-        Box::new(move |path: &str| workspace.write_location(path).map(|location| location.to_string_lossy().into_owned()))
+        // Not lossy: a location that isn't UTF-8 would name another file, so the request path stays recorded then.
+        Box::new(move |path: &str| workspace.write_location(path).and_then(|location| location.to_str().map(str::to_owned)))
             as photocraft_ui_egui::AutomationLocateFn
     });
     let save = workspace.clone().map(|workspace| {

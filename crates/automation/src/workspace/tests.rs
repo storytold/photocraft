@@ -155,12 +155,18 @@ fn write_location_names_the_file_below_the_write_root() {
     let (library, work, _) = roots("write-location");
     std::fs::write(library.join("same.psd"), b"first").unwrap();
     let workspace = AuthorizedWorkspace::with_read_roots([library.as_path()], Some(&work)).unwrap();
-    // Where the write lands, even when a read root holds the same name and the file is new.
+    let resolved = std::fs::canonicalize(&work).unwrap();
+    // Where the write lands, as the root was configured, even when a read root holds the same name
+    // and the file is new.
     assert_eq!(workspace.write_location("same.psd"), Some(work.join("same.psd")));
     workspace.write("same.psd", b"saved").unwrap();
     assert_eq!(std::fs::read(workspace.write_location("same.psd").unwrap()).unwrap(), b"saved");
-    // An absolute request below the write root names the same file.
+    std::fs::create_dir_all(work.join("shots")).unwrap();
+    workspace.write("shots/t.psd", b"nested").unwrap();
+    assert_eq!(std::fs::read(workspace.write_location("shots/t.psd").unwrap()).unwrap(), b"nested");
+    // An absolute request below the write root, in either spelling, names the same file.
     assert_eq!(workspace.write_location(&work.join("same.psd").to_string_lossy()), Some(work.join("same.psd")));
+    assert_eq!(workspace.write_location(&resolved.join("same.psd").to_string_lossy()), Some(work.join("same.psd")));
     assert_eq!(workspace.write_location("../outside.psd"), None, "a path the write refuses has no location");
     assert_eq!(workspace.write_location(&library.join("same.psd").to_string_lossy()), None, "a read root is not the write root");
     assert_eq!(AuthorizedWorkspace::with_read_roots([library.as_path()], None).unwrap().write_location("same.psd"), None, "no write root");
@@ -1601,6 +1607,9 @@ fn retargeting_root_alias_does_not_regrant_the_held_authority() {
     assert_eq!(std::fs::read(inside.join("held-alias.bin")).unwrap(), b"original grant");
     assert!(!outside.join("held-alias.bin").exists());
     assert_eq!(std::fs::read(outside.join("secret.bin")).unwrap(), b"secret");
+    // A save's recorded file is the one the write reached, not what the alias names now (#21863).
+    assert_eq!(workspace.write_location("held.bin"), Some(resolved_inside.join("held.bin")));
+    assert_eq!(workspace.write_location(&alias.join("held-alias.bin").to_string_lossy()), Some(resolved_inside.join("held-alias.bin")));
     remove_directory_link(&alias);
 }
 

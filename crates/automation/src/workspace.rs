@@ -115,14 +115,22 @@ impl AuthorizedWorkspace {
         })
     }
 
-    /// Where a [`Self::write`] of `path` lands on disk: below the write root as configured at
-    /// launch, whether or not the file exists yet. A save records this as the document's file,
-    /// since the window's own Save resolves a root-relative request path against the working
+    /// Where a [`Self::write`] of `path` lands on disk, whether or not the file exists yet: below
+    /// the write root as configured at launch while that spelling still names the held directory,
+    /// else below the canonical root the handle was opened from, so a root given through a link
+    /// that was retargeted still names where writes go. A save records this as the document's
+    /// file, since the window's own Save resolves a root-relative request path against the working
     /// directory (#21863). It grants no access. `None` without a write root or for a path the
     /// write would refuse.
     pub fn write_location(&self, path: &str) -> Option<PathBuf> {
         let root = self.write.as_ref()?;
-        Some(root.configured_path.join(scoped_path(path, root).ok()??))
+        let relative = scoped_path(path, root).ok()??;
+        // The launch spelling reads as configured; a canonical Windows path is verbatim (`\\?\...`).
+        let held = std::fs::canonicalize(&root.configured_path).is_ok_and(|now| now == root.path);
+        let mut location = if held { root.configured_path.clone() } else { root.path.clone() };
+        // One component at a time, so a verbatim root keeps its form.
+        location.extend(relative.components());
+        Some(location)
     }
 
     fn open_read(&self, path: &str) -> Result<(cap_std::fs::File, &RootCapability), AutomationError> {
