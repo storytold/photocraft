@@ -399,7 +399,8 @@ fn process_surface(surf: &mut Surface, selection: Option<&Surface>, extent: Rect
     let mut px: Vec<[f32; 4]> = raw.chunks_exact(n).map(|q| to_rgba(&fmt, q)).collect();
     let orig = px.clone();
     f(&mut px, r);
-    surf.write_region(r, &crate::pixels::mix_through_selection(&fmt, r, &orig, &px, selection, None));
+    // Unselected pixels keep their stored values exactly (no trip through RGB).
+    surf.write_region(r, &crate::pixels::mix_through_selection(&fmt, r, &orig, &px, selection, Some(&raw)));
     Ok(())
 }
 
@@ -423,6 +424,10 @@ fn rgba_edit(s: &mut Session, label: &str, p: &Value, mut f: impl FnMut(&mut Vec
         let surf = crate::commands::paint_surface(doc, id, &Value::Null)?;
         let extent = opaque_extent(surf, sel.as_ref(), canvas);
         process_surface(surf, sel.as_ref(), extent, &mut f)?;
+        // The canvas's default pixels the edit left as they were stay untiled.
+        if !extent.is_empty() {
+            surf.prune();
+        }
         Ok(Value::Null)
     })
 }

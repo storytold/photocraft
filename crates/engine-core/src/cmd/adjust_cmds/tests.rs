@@ -1393,9 +1393,10 @@ fn black_white_auto_reads_the_whole_input() {
     assert!(s.execute("image.adjustments.blackWhite.auto", json!({"layer": id})).is_err());
 }
 
-/// Replace Color, Shadows/Highlights and Match Color on a layer whose untouched pixels are an
-/// opaque colour (an imported Background with no tiles) change those pixels too, as the other
-/// Image > Adjustments do; through a selection only the selected ones.
+/// Replace Color (which runs on straight RGBA, as Shadows/Highlights and Match Color do) on a
+/// layer whose untouched pixels are an opaque colour (an imported Background with no tiles)
+/// changes those pixels too, as the other Image > Adjustments do; through a selection only the
+/// selected ones.
 #[test]
 fn rgba_adjustments_change_an_opaque_default() {
     let opaque_white = |s: &mut Session| {
@@ -1418,4 +1419,26 @@ fn rgba_adjustments_change_an_opaque_default() {
     s.execute("image.adjustments.replaceColor", json!({"color": "#ffffff", "fuzziness": 40, "lightness": -100})).unwrap();
     assert_eq!(rgba(&s, 4, 4), [0.0, 0.0, 0.0, 1.0], "selected");
     assert_eq!(rgba(&s, 20, 20), [1.0, 1.0, 1.0, 1.0], "not selected");
+}
+
+/// Unselected pixels between the selected ones keep their stored values bit for bit: a CMYK black
+/// of K alone doesn't become a four-colour black through the trip to RGB.
+#[test]
+fn rgba_adjustments_keep_unselected_pixels_of_an_opaque_default() {
+    let mut s = session(8, "cmyk");
+    let k_only = [0.0, 0.0, 0.0, 1.0, 1.0];
+    s.edit("K-only default, two selected squares", |doc, active| {
+        let surf = doc.layer_mut(active.unwrap()).unwrap().surface_mut().unwrap();
+        *surf = photocraft_raster::Surface::with_default(surf.format(), &k_only);
+        let mut sel = Surface::new(photocraft_color::PixelFormat::GRAY8);
+        sel.fill_rect(Rect::new(2, 2, 6, 6), &[1.0]);
+        sel.fill_rect(Rect::new(20, 20, 24, 24), &[1.0]);
+        doc.selection = Some(sel);
+        Ok(())
+    })
+    .unwrap();
+    s.execute("image.adjustments.replaceColor", json!({"color": "#ffffff", "fuzziness": 40, "lightness": 50})).unwrap();
+    let d = s.active().unwrap();
+    let surf = d.doc.layer(d.active_layer.unwrap()).unwrap().surface().unwrap();
+    assert_eq!(surf.pixel(12, 12), k_only.to_vec(), "not selected, between the selected squares");
 }
