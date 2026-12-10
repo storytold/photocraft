@@ -600,3 +600,20 @@ fn an_opaque_default_is_adjusted_too() {
     assert_eq!(s.rgba(1005, 1005), [0.0, 0.0, 0.0, 1.0], "selected");
     assert_eq!(s.rgba(5, 5), [1.0, 1.0, 1.0, 1.0], "not selected");
 }
+
+/// Through a selection that leaves the default unselected, an opaque default keeps its stored
+/// values, even a colour the trip through RGB can't hold (this Lab one is far outside sRGB): only
+/// the selected pixels change.
+#[test]
+fn an_unselected_opaque_default_keeps_its_stored_values() {
+    let lab8 = PixelFormat::new(ColorMode::Lab, SampleType::U8, true);
+    let mut s = Surface::with_default(lab8, &[128.0 / 255.0, 1.0, 1.0, 1.0]);
+    let before = s.pixel(-5000, 5000);
+    let mut sel = Surface::new(PixelFormat::GRAY8);
+    sel.fill_rect(Rect::new(1000, 1000, 1010, 1010), &[1.0]);
+    let brighter = Adjustment::Exposure { exposure: 1.0, offset: 0.0, gamma: 1.0 };
+    adjust_surface(&mut s, &brighter, Some(&sel), ColorMode::Lab).unwrap();
+    assert_eq!(s.pixel(-5000, 5000), before, "not selected");
+    assert_eq!(s.pixel(5, 5), before, "not selected, near the selection's tiles");
+    assert_ne!(s.pixel(1005, 1005), before, "selected");
+}

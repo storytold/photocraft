@@ -107,7 +107,10 @@ pub fn adjust_surface(s: &mut Surface, adj: &Adjustment, selection: Option<&Surf
     // whole tiles are adjusted (their default pixels included), and the result reads as the
     // adjusted default everywhere else.
     let opaque = fmt.alpha && !transparent;
-    let new_default = if !opaque {
+    // A default the selection leaves unselected keeps its stored values, as `adjust_mask` leaves
+    // it: the trip through RGB would change a colour RGB can't hold (a Lab one outside sRGB).
+    let unselected = selection.is_some_and(|sel| sel.default_pixel().first().is_none_or(|v| *v <= 0.0));
+    let new_default = if !opaque || unselected {
         None
     } else {
         let blank = Surface::with_default(fmt, &s.default_pixel());
