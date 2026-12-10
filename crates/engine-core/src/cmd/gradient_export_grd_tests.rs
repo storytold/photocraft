@@ -129,7 +129,7 @@ fn native_export_writes_the_valid_selection_without_changing_history_or_damaging
 
 #[test]
 fn grouped_import_keeps_nested_paths_through_preferences_and_reexport() {
-    use craft_psd::grd::{GrdGradient, GrdStop, parse_with_folders, write_with_folders};
+    use craft_psd::grd::{GrdGradient, GrdStop, parse, parse_with_folders, write_with_folders};
 
     let gradient = |name: &str| GrdGradient {
         name: name.into(),
@@ -139,9 +139,14 @@ fn grouped_import_keeps_nested_paths_through_preferences_and_reexport() {
         ],
         ..Default::default()
     };
-    let source = [gradient("A chart"), gradient("A sunset"), gradient("A foreground")];
+    let mut nested = gradient("A sunset");
+    nested.stops[0].midpoint = 0.25;
+    nested.stops[1].midpoint = 0.7;
+    nested.opacity = vec![(0.0, 1.0, 0.35), (1.0, 1.0, 0.8)];
+    let source = [gradient("A chart"), nested, gradient("A foreground")];
     let folders = vec![vec!["Labels".into()], vec!["Sky".into(), "Dawn".into()], vec![]];
     let bytes = write_with_folders(&source, &folders).unwrap();
+    assert_eq!(parse(&bytes).unwrap(), source);
     let mut session = crate::session();
     let imported = session
         .execute(
