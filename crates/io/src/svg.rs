@@ -354,9 +354,10 @@ fn parse(bytes: &[u8]) -> Result<Parsed, IoError> {
 fn parse_with(bytes: &[u8], fonts: fn() -> Arc<usvg::fontdb::Database>) -> Result<Parsed, IoError> {
     let xml = inflate(bytes)?;
     // usvg parses with DTDs on, and an internal subset's entities can expand into markup the
-    // depth check below never sees (it skips quoted declarations).
+    // depth check below never sees (it skips quoted declarations). Plain-text entities, such as
+    // an SVG 1.1 export's namespace declarations, are fine.
     if crate::xml::internal_subset(&xml) {
-        return Err(IoError::Svg("internal DTD subsets aren't supported".into()));
+        return Err(IoError::Svg("the internal DTD subset declares markup or is too large to parse safely".into()));
     }
     let depth = nesting_depth(&xml, MAX_XML_DEPTH);
     if depth > MAX_XML_DEPTH {
@@ -598,7 +599,7 @@ fn parse_image_bounded_with(
     }
     let xml = inflate_with_limit(bytes, MAX_BOUNDED_SVG_BYTES).map_err(overrun)?;
     if crate::xml::internal_subset(&xml) {
-        return Err(IoError::Svg("internal DTD subsets aren't supported".into()));
+        return Err(IoError::Svg("the internal DTD subset declares markup or is too large to parse safely".into()));
     }
     // Charged before anything can leave the image out, so skipped images still use up the budget.
     let xml_len = u64::try_from(xml.len()).unwrap_or(u64::MAX);
@@ -825,6 +826,12 @@ pub(crate) fn nesting_depth(xml: &[u8], limit: usize) -> usize {
             after(at.saturating_add(9), b"]]>")
         } else if rest.starts_with(b"<?") {
             after(at.saturating_add(2), b"?>")
+        } else if rest.starts_with(b"<!DOCTYPE") {
+            // Read as the parser does: a quote in the subset's comments mustn't hide what follows.
+            match crate::xml::doctype_end(xml, at) {
+                Some(end) => end,
+                None => return limit.saturating_add(1),
+            }
         } else if rest.starts_with(b"<!") {
             tag_end(at.saturating_add(2)).0
         } else if rest.starts_with(b"</") {
