@@ -140,3 +140,15 @@ fn the_command_applies_only_the_active_set() {
     assert!(s.execute("image.adjustments.hueSaturation", json!({"masterSet": {"hue": 5}})).is_err());
     assert_eq!(pixel(&s), before);
 }
+
+#[test]
+fn a_master_set_at_its_defaults_comes_back_as_zero() {
+    // Master 0/0/0 is stored as "at its defaults"; switching back shows 0/0/0, not the Colorize values.
+    let on = hs(json!({"colorize": true, "hue": 100, "saturation": 50, "masterValues": {"hue": 0, "saturation": 0, "lightness": 0}}), None);
+    assert_eq!(active(&on), ([100.0, 50.0, 0.0], true, None));
+    let off = hs(json!({"colorize": false}), Some(&on));
+    assert_eq!(active(&off), ([0.0, 0.0, 0.0], false, Some([100.0, 50.0, 0.0])));
+    // A partial named Colorize set starts from the Colorize defaults, and a `null` component is omitted.
+    assert_eq!(active(&hs(json!({"colorize": true, "colorizeValues": {"saturation": 50}}), None)).0, [30.0, 50.0, 0.0]);
+    assert_eq!(active(&hs(json!({"masterValues": {"hue": null, "saturation": 10}}), None)).0, [0.0, 10.0, 0.0]);
+}

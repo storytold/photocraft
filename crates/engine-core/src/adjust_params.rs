@@ -598,9 +598,12 @@ fn hue_saturation(r: &Reader<'_>, base: Option<&Adjustment>) -> Result<Adjustmen
     let (active, inactive) = if colorize { (colorized, master) } else { (master, colorized) };
     // A hidden set at its defaults is the same as none, as the PSD reader keeps it.
     let inactive = inactive.filter(|set| *set != if colorize { HUE_SATURATION_MASTER_DEFAULTS } else { HUE_SATURATION_COLORIZE_DEFAULTS });
-    // Switching to a set that was never given carries the values over, as before #14747.
-    let carried = active.is_none();
-    let [h, s, l] = active.unwrap_or([h, s, l]);
+    // Switching back to a master set that was never given shows it at its defaults, as
+    // Photoshop shows the master values from before Colorize. Switching to a Colorize set that
+    // was never given carries the values over, as before #14747 (the reference takes the
+    // foreground hue there, which the dialog's checkbox will do).
+    let carried = colorize && active.is_none();
+    let [h, s, l] = active.unwrap_or(if colorize { [h, s, l] } else { HUE_SATURATION_MASTER_DEFAULTS });
     // The top-level values are the active set and win over its named object.
     // Colorize hue is 0..360, a shift is -180..180.
     let hue = if colorize { r.num("hue", h.rem_euclid(360.0), 0.0, 360.0)? } else { r.num("hue", h, -180.0, 180.0)? };
