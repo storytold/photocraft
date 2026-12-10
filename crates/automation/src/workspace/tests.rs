@@ -1064,6 +1064,65 @@ fn desktop_mode_changes_of_an_untagged_document_never_read_a_working_space_file(
 }
 
 #[test]
+fn untagged_refusals_cover_every_destination_and_grayscale_documents_and_leave_the_document_as_it_was() {
+    // Beside `desktop_mode_changes_of_an_untagged_document_never_read_a_working_space_file`: every
+    // built-in destination, an untagged Grayscale document, a refusal that leaves the document as it
+    // was, the assigned profile really being the source, and the trusted UI unchanged.
+    let outside = tempfile::Builder::new().prefix("photocraft-desktop-untagged-").tempdir().unwrap();
+    let icc = |name: &str, builtin: craft_cms::Builtin| {
+        let path = outside.path().join(name);
+        std::fs::write(&path, builtin.profile().to_bytes().as_slice()).unwrap();
+        path.to_string_lossy().into_owned()
+    };
+    let rgb_file = icc("rgb.icc", craft_cms::Builtin::ProPhotoCompat);
+    let gray_file = icc("gray.icc", craft_cms::Builtin::GrayGamma22);
+    let untagged = |mode: &str, working_rgb: &str, working_gray: &str| {
+        let mut session = photocraft_engine::Session::new();
+        session.color_mut().settings.working_rgb = working_rgb.into();
+        session.color_mut().settings.working_gray = working_gray.into();
+        let profile = if mode == "grayscale" { "sgray" } else { "srgb" };
+        session.execute("file.new", serde_json::json!({"width": 4, "height": 4, "mode": mode, "profile": profile})).unwrap();
+        session.execute("edit.fill", serde_json::json!({"color": "#808080"})).unwrap();
+        session.execute("edit.assignProfile", serde_json::json!({"profile": "none"})).unwrap();
+        assert!(session.active().unwrap().doc.icc_profile.is_none());
+        session
+    };
+    let gray_sample = |session: &photocraft_engine::Session| session.active().unwrap().doc.layers[0].surface().unwrap().rgba(1, 1)[0];
+    let refused = |session: &mut photocraft_engine::Session, id: &str, params: serde_json::Value| {
+        let before = session.active().unwrap().doc.mode;
+        let error = session.execute(id, params.clone()).unwrap_err().to_string();
+        assert!(error.contains("profile file"), "{id} {params}: {error}");
+        assert_eq!(session.active().unwrap().doc.mode, before, "{id} {params}");
+        assert!(session.active().unwrap().doc.icc_profile.is_none(), "{id} {params}");
+    };
+    let coated = craft_cms::Builtin::CoatedCmyk.id();
+    // An untagged RGB document whose working RGB is a file: every built-in destination is refused.
+    let mut rgb = untagged("rgb", &rgb_file, "sgray");
+    rgb.authorize = Some(authorize_desktop_engine_step);
+    refused(&mut rgb, "image.mode.grayscale", serde_json::json!({"profile": "sgray"}));
+    refused(&mut rgb, "image.mode.cmyk", serde_json::json!({ "profile": coated }));
+    refused(&mut rgb, "image.mode.lab", serde_json::json!({}));
+    // Assigning a built-in profile first, as the refusal says, converts from that profile.
+    rgb.execute("edit.assignProfile", serde_json::json!({"profile": "srgb"})).unwrap();
+    rgb.execute("image.mode.grayscale", serde_json::json!({"profile": "sgray"})).unwrap();
+    let mut srgb = untagged("rgb", "srgb", "sgray");
+    srgb.execute("image.mode.grayscale", serde_json::json!({"profile": "sgray"})).unwrap();
+    assert_eq!(gray_sample(&rgb), gray_sample(&srgb));
+    // An untagged Grayscale document whose working Gray is a file (working RGB built in).
+    let mut gray = untagged("grayscale", "srgb", &gray_file);
+    gray.authorize = Some(authorize_desktop_engine_step);
+    refused(&mut gray, "image.mode.rgb", serde_json::json!({"profile": "srgb"}));
+    refused(&mut gray, "image.mode.indexedColor", serde_json::json!({"matte": "foreground"}));
+    // The trusted local UI (no gate) still takes the untagged document in its working space.
+    let mut ui = untagged("rgb", &rgb_file, "sgray");
+    ui.execute("image.mode.grayscale", serde_json::json!({"profile": "sgray"})).unwrap();
+    let mut prophoto = untagged("rgb", "prophoto-compat", "sgray");
+    prophoto.execute("image.mode.grayscale", serde_json::json!({"profile": "sgray"})).unwrap();
+    assert_eq!(gray_sample(&ui), gray_sample(&prophoto));
+    assert_ne!(gray_sample(&ui), gray_sample(&srgb));
+}
+
+#[test]
 fn built_in_working_spaces_convert_without_a_profile_under_the_desktop_gate() {
     // Desktop Color Settings that name built-in profiles (the usual case) read no file, so a
     // mode change without `profile` converts to them, as Halftone Preview's Bitmap → Grayscale does.

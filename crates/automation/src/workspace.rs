@@ -788,11 +788,11 @@ pub fn authorize_desktop_engine_command(id: &str, params: &Value) -> Result<(), 
 
 /// Image › Mode commands judged safe in a desktop session, whose Color Settings may name `.icc`
 /// files. Bitmap, Indexed Color, Color Table, Duotone, Multichannel and the bit depths take no
-/// profile. RGB, Grayscale, CMYK and Lab convert from the document's embedded profile (or the
-/// mode's built-in default) to their `profile`: a path there is refused above
-/// ([`params_contain_ambient_path`]), and when they would fall back to a working space that is
-/// not built in, the engine refuses them under any automation gate before reading it
-/// (`ColorState::working_reads_file`). Any other `image.mode.*` stays denied until it is judged.
+/// profile. RGB, Grayscale, CMYK and Lab convert from the document's embedded profile (an
+/// untagged RGB or Grayscale document from its working space) to their `profile`: a path there is
+/// refused above ([`params_contain_ambient_path`]), and when either side would fall back to a
+/// working space that is not built in, the engine refuses them under any automation gate before
+/// reading it (`ColorState::working_reads_file`, `ColorState::untagged_reads_file`). Any other `image.mode.*` stays denied until it is judged.
 const DESKTOP_MODE_CHANGES: &[&str] = &[
     "image.mode.rgb",
     "image.mode.grayscale",

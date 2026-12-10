@@ -1442,8 +1442,9 @@ pub fn convert_mode(s: &mut Session, mode: ColorMode, p: &Value) -> Result<Value
     let intent = intent_or(p, s.color().settings.intent())?;
     let bpc = bool_param(p, "bpc", s.color().settings.bpc);
     // An untagged document starts in Color Settings' working space, the space the canvas shows it
-    // in, not in the mode's built-in default (#14224).
-    let untagged = s.color().untagged_profile(doc);
+    // in, not in the mode's built-in default (#14224). A tagged one converts from its embedded
+    // profile, so no working space is read for it.
+    let untagged = s.color().document_profile(doc);
     if preserve_indexed_rgb {
         s.edit("Mode Change", |doc, _| {
             doc.mode = ColorMode::Rgb;
