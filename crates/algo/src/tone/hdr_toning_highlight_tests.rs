@@ -48,11 +48,12 @@ fn with(f: impl FnOnce(&mut HdrToning)) -> HdrToning {
 
 #[test]
 fn highlight_minus_100_darkens_white_and_plus_100_brightens_it() {
-    let default = patch(&toned(&HdrToning::default()), 255);
-    let minus = patch(&toned(&with(|p| p.highlight = -100.0)), 255);
-    let plus = patch(&toned(&with(|p| p.highlight = 100.0)), 255);
-    assert!(minus < default, "Highlight -100 gives white {minus}, the default {default}");
-    assert!(plus > default, "Highlight +100 gives white {plus}, the default {default}");
+    // The white-anchored map already puts white at 255, so +100 has nothing to lift there.
+    let default = toned(&HdrToning::default());
+    let minus = toned(&with(|p| p.highlight = -100.0));
+    let plus = toned(&with(|p| p.highlight = 100.0));
+    assert!(patch(&minus, 255) < patch(&default, 255), "Highlight -100 gives white {}, the default {}", patch(&minus, 255), patch(&default, 255));
+    assert!(patch(&plus, 128) > patch(&default, 128), "Highlight +100 gives grey 128 {}, the default {}", patch(&plus, 128), patch(&default, 128));
 }
 
 fn ramp(p: &HdrToning) -> Vec<i32> {
