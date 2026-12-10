@@ -11,6 +11,55 @@ use crate::state::Tool;
 /// Gradient / Classic gradient mode sits outside the reference application's tool presets (#17494).
 const NOT_IN_PRESETS: &[&str] = &["gradient_classic"];
 
+/// Resize Windows to Fit lives in Preferences › Zoom Resizes Windows, not in [`crate::state::ToolOptions`].
+/// A Zoom preset still stores and restores it under this key (#18192).
+const ZOOM_RESIZES_WINDOWS: &str = "zoom_resizes_windows";
+
+/// A chosen tool change clears the highlight; the pen's temporary eraser end keeps the selected tool.
+/// A clicked preset already names the tool it switches to, so it stays selected.
+pub(crate) fn clear_other_tool_selection(app: &mut PhotocraftApp) {
+    let current = crate::tool_memory::selected(app);
+    let other_tool = app
+        .ui
+        .presets_ui
+        .selected
+        .get("toolPresets")
+        .and_then(|name| app.session.presets().tool_presets.iter().find(|preset| &preset.name == name))
+        .and_then(|preset| Tool::from_name(&preset.tool))
+        .is_some_and(|tool| tool != current);
+    if other_tool {
+        app.ui.presets_ui.selected.remove("toolPresets");
+    }
+}
+
+/// The tool presets the Tool Presets panel and the options bar's tool preset picker list, as (name, tool name): with
+/// Current Tool Only on, the current tool's alone.
+pub(crate) fn listed(app: &PhotocraftApp) -> Vec<(String, String)> {
+    let only = super::current_tool_only(app);
+    let current = app.ui.tool;
+    app.session
+        .presets()
+        .tool_presets
+        .iter()
+        .filter(|preset| !only || Tool::from_name(&preset.tool) == Some(current))
+        .map(|preset| (preset.name.clone(), preset.tool.clone()))
+        .collect()
+}
+
+/// What `ui.inspect` reports of the options bar's tool preset picker (#16796): whether it is open, Current Tool Only and
+/// the presets it lists. A row is applied with `ui.click` on its accessible name.
+pub(crate) fn inspect_picker(app: &PhotocraftApp) -> Value {
+    let presets: Vec<Value> = listed(app).into_iter().map(|(name, tool)| json!({"name": name, "tool": tool})).collect();
+    json!({"open": app.ui.tool_preset_picker, "currentToolOnly": super::current_tool_only(app), "presets": presets})
+}
+
+/// A pick of the preset `name` in the options bar's tool preset picker: it becomes the selected tool preset
+/// and [`select`] applies it.
+pub(crate) fn pick(app: &mut PhotocraftApp, name: &str) {
+    app.ui.presets_ui.selected.insert("toolPresets".into(), name.to_owned());
+    select(app, name);
+}
+
 /// Apply a tool preset through the same command as the control channel.
 pub fn select(app: &mut PhotocraftApp, name: &str) {
     run(app, "tool.presets.select", json!({"preset": name}));
@@ -31,8 +80,8 @@ pub(crate) fn run_selection(app: &mut PhotocraftApp, params: Value) -> Result<Va
         (std::mem::replace(&mut tools.brush, temporary), tools.brush_rev, tools.brush_gesture.take())
     });
     let outgoing = tool.and_then(|tool| {
-        let brush = crate::paint_mouse::brush_for_tool(app, tool)?;
-        Some((tool, std::mem::replace(&mut app.session.tools.brush, brush.into())))
+        let (brush, seed_outgoing) = crate::paint_mouse::brush_for_tool(app, tool)?;
+        Some((tool, std::mem::replace(&mut app.session.tools.brush, brush.into()), seed_outgoing))
     });
     let result = crate::jobs_ui::run(app, "tool.presets.select", params);
     if let Some((brush, revision, gesture)) = previous {
@@ -42,14 +91,14 @@ pub(crate) fn run_selection(app: &mut PhotocraftApp, params: Value) -> Result<Va
     let reply = match result {
         Ok(reply) => reply,
         Err(error) => {
-            if let Some((_, outgoing)) = outgoing {
+            if let Some((_, outgoing, _)) = outgoing {
                 app.session.tools.brush = outgoing;
             }
             return Err(error);
         }
     };
-    if let Some((tool, outgoing)) = outgoing {
-        crate::paint_mouse::finish_brush_switch(app, tool, outgoing.into_inner());
+    if let Some((tool, outgoing, seed_outgoing)) = outgoing {
+        crate::paint_mouse::finish_brush_switch(app, tool, outgoing.into_inner(), seed_outgoing);
     }
     if let Some(tool) = tool {
         crate::tool_memory::select(app, tool);
@@ -64,6 +113,13 @@ fn apply_tool_options(app: &mut PhotocraftApp, tool: Option<Tool>, mut stored: V
     let crop_before = app.ui.tool_options.crop.clone();
     // A preset saved by an older build holds the old option keys: read them once, here.
     crate::tool_memory::upgrade(&mut stored);
+    // Resize Windows to Fit is the preference, not a ToolOptions field (#18192).
+    let zoom_resizes = stored.as_object_mut().and_then(|o| o.remove(ZOOM_RESIZES_WINDOWS)).and_then(|v| v.as_bool());
+    let show_reference_point = stored
+        .get_mut("transform")
+        .and_then(Value::as_object_mut)
+        .and_then(|transform| transform.remove("showReferencePoint"))
+        .and_then(|value| value.as_bool());
     let mut cur = serde_json::to_value(&app.ui.tool_options).unwrap_or_default();
     if let (Some(c), Value::Object(o)) = (cur.as_object_mut(), stored) {
         let keys = tool.map(crate::tool_reset::option_keys);
@@ -86,6 +142,12 @@ fn apply_tool_options(app: &mut PhotocraftApp, tool: Option<Tool>, mut stored: V
     }
     if let Ok(opts) = serde_json::from_value(cur) {
         *app.ui.tool_options = opts;
+        if let Some(show) = show_reference_point {
+            crate::transform_tool::set_reference_point(app, show);
+        }
+    }
+    if let Some(on) = zoom_resizes {
+        app.session.prefs.edit(|p| p.general.zoom_resizes_windows = on);
     }
     // As the options bar does: a crop preset's ratio (or W x H) fits the frame at once.
     if app.ui.tool_options.crop != crop_before {
@@ -102,11 +164,18 @@ pub(crate) fn new_params(app: &PhotocraftApp, tool: Tool) -> Value {
         .filter(|k| !NOT_IN_PRESETS.contains(k))
         .filter_map(|k| Some(((*k).to_string(), all.get(*k)?.clone())))
         .collect();
+    if let Some(transform) = own.get_mut("transform").and_then(Value::as_object_mut) {
+        transform.insert("showReferencePoint".into(), json!(app.session.prefs().tools.show_reference_point));
+    }
     // Sample All Layers is each tool's own (#5524): store `tool`'s alone.
     if let Some(k) = crate::tool_reset::sample_all_key(tool)
         && let Some(v) = all.get("sample_all").and_then(|m| m.get(&k))
     {
         own.insert("sample_all".into(), json!({ k: v }));
+    }
+    // Resize Windows to Fit is Preferences › Zoom Resizes Windows (#18192).
+    if tool == Tool::Zoom {
+        own.insert(ZOOM_RESIZES_WINDOWS.into(), json!(app.session.prefs().general.zoom_resizes_windows));
     }
     json!({"name": tool.label(), "tool": tool.id(), "options": {"toolOptions": own}})
 }
@@ -137,9 +206,9 @@ mod tests {
         select(&mut app, "Radial Gradient");
         assert_eq!(app.ui.tool, Tool::Gradient);
         assert_eq!(app.ui.tool_options.gradient_style, "radial");
-        select(&mut app, "Soft Eraser 60 px");
-        assert_eq!(app.ui.tool, Tool::Eraser);
-        assert_eq!(app.session.tools.brush.size, 60.0);
+        select(&mut app, "Background Eraser Once 40 px");
+        assert_eq!(app.ui.tool, Tool::BackgroundEraser);
+        assert_eq!(app.session.tools.brush.size, 40.0);
         assert_eq!(Tool::CloneStamp.id(), "cloneStamp");
         assert_eq!(Tool::PatternStamp.id(), "patternStamp");
         assert_eq!(Tool::from_name(Tool::CustomShape.id()), Some(Tool::CustomShape));

@@ -24,7 +24,7 @@ fn quick_mask_on(app: &mut PhotocraftApp, on: bool) {
 }
 
 fn row(app: &PhotocraftApp, key: &str) -> Param {
-    rows(app, [0.0; 3], None, None).into_iter().find(|r| r.key == key).unwrap_or_else(|| panic!("a {key} row"))
+    rows(app, None, None).into_iter().find(|r| r.key == key).unwrap_or_else(|| panic!("a {key} row"))
 }
 
 /// A field of the open dialog `id`, and whether it takes `value`.

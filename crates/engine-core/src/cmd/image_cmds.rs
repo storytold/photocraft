@@ -5,8 +5,8 @@ use std::collections::HashSet;
 use std::convert::Infallible;
 
 use photocraft_algo::resample::{Resample, crop_surface, largest_resize_rect, resize_surface_in_canvas, scaled_rect, translate_surface};
-use photocraft_color::{ColorMode, SampleType};
-use photocraft_doc::{Document, Effect, Effects, FxPaint, Layer, LayerContent, LayerId, Size};
+use photocraft_color::{BlendMode, ColorMode, PixelFormat, SampleType};
+use photocraft_doc::{Adjustment, Document, Effect, Effects, FxPaint, Layer, LayerContent, LayerId, Size};
 use photocraft_geom::Rect;
 use photocraft_raster::Surface;
 use serde_json::{Value, json};
@@ -134,10 +134,63 @@ pub(crate) fn reidentify_copied_layers(doc: &mut Document) {
     }
 }
 
-/// Scale every size and distance of a style by `k` (Image Size's Scale Styles and Layer Style ›
-/// Scale Effects), with pattern scales kept within the dialog's 1..1000 %.
+/// Scale every size and distance of a style by `k` (Image Size's Scale Styles), with pattern scales
+/// kept within 1..1000 %. Layer Style › Scale Effects uses [`scale_effects_rounded`] instead.
 pub fn scale_effects(fx: &mut Effects, k: f32) {
     scale_effects_with(fx, k, true);
+}
+
+/// Layer Style › Scale Effects at `pct` percent (#14989): every size and distance is stored rounded
+/// half up to a whole pixel and held to its field's range, as the reference does (Distance 3 /
+/// Size 7 at 50 % become 2 / 4). Bevel Soften is rounded but not capped; pattern scales are held
+/// to 1..1000 % as in [`scale_effects`]. Computed as `v × pct / 100` in f64, so a whole value at
+/// a whole percent lands exactly on its half (10 at 35 % is 3.5, not 3.4999).
+/// 100 % is a no-op: nothing is rounded and psd_raw stays.
+pub fn scale_effects_rounded(fx: &mut Effects, pct: f64) {
+    // 100 % is not a change: nothing is rounded or held to a range, and psd_raw stays.
+    if pct == 100.0 {
+        return;
+    }
+    const SIZE: (f64, f64) = (0.0, 250.0);
+    const DISTANCE: (f64, f64) = (0.0, 30000.0);
+    let px = |v: &mut f32, (min, max): (f64, f64)| *v = whole_px(f64::from(*v) * pct / 100.0, min, max);
+    let k = (pct / 100.0) as f32;
+    let pattern = |scale: &mut f32| scale_pattern(scale, k, true);
+    for e in &mut fx.items {
+        match e {
+            Effect::DropShadow(s) | Effect::InnerShadow(s) => {
+                px(&mut s.distance, DISTANCE);
+                px(&mut s.size, SIZE);
+            }
+            Effect::OuterGlow(g) | Effect::InnerGlow(g) => px(&mut g.size, SIZE),
+            Effect::Stroke(s) => {
+                px(&mut s.size, (1.0, 250.0));
+                if let FxPaint::Pattern { scale, .. } = &mut s.paint {
+                    pattern(scale);
+                }
+            }
+            Effect::Satin(s) => {
+                px(&mut s.distance, SIZE);
+                px(&mut s.size, SIZE);
+            }
+            Effect::BevelEmboss(b) => {
+                px(&mut b.size, SIZE);
+                px(&mut b.soften, (0.0, f64::from(f32::MAX)));
+                if let Some(t) = &mut b.texture {
+                    pattern(&mut t.scale);
+                }
+            }
+            Effect::PatternOverlay { scale, .. } => pattern(scale),
+            Effect::GradientOverlay { .. } | Effect::ColorOverlay { .. } => {}
+        }
+    }
+    fx.psd_raw = None;
+}
+
+/// `v` rounded half up to a whole number within `min..=max`, as an f32; NaN (a zero value at an
+/// infinite scale) is `min`, and an infinite value is held to the range.
+fn whole_px(v: f64, min: f64, max: f64) -> f32 {
+    if v.is_nan() { min as f32 } else { (v + 0.5).floor().clamp(min, max) as f32 }
 }
 
 /// [`scale_effects`] for a preview that draws a style at a reduced resolution: pattern scales
@@ -598,12 +651,17 @@ pub(crate) fn crop_doc(doc: &mut Document, cmd: &str, r: Rect, delete_pixels: bo
     doc.size = Size::new(r.width(), r.height());
     // A Background cannot hold transparent pixels: like an opaque Canvas Size extension, the area
     // an extending Crop adds is filled with the extension (background) colour.
+    let bitmap = doc.mode == ColorMode::Bitmap;
     if extends
         && let Some(bg) = doc.background_mut()
         && let LayerContent::Raster(surf) = &mut bg.content
     {
         let old = old_canvas.translate(dx, dy);
-        let px = photocraft_raster::from_rgba(&surf.format(), [extension[0], extension[1], extension[2], 1.0]);
+        let mut px = photocraft_raster::from_rgba(&surf.format(), [extension[0], extension[1], extension[2], 1.0]);
+        // A Bitmap image holds only black and white: the colour's grey is thresholded at 50 % (#17679).
+        if bitmap && let Some(grey) = px.first_mut() {
+            *grey = if *grey < 0.5 { 0.0 } else { 1.0 };
+        }
         fill_background_extension(surf, Rect::from_xywh(0, 0, r.width(), r.height()), old, &px);
     }
     if extends {
@@ -811,12 +869,19 @@ fn unlock_background_for_crop(doc: &mut Document) {
     }
 }
 
+/// Indexed, Bitmap and Multichannel documents always delete what a crop cuts off: the reference application greys
+/// Delete Cropped Pixels checked there, and a crop with it off crops as with it on (#17676).
+pub fn crop_deletes_always(mode: ColorMode) -> bool {
+    matches!(mode, ColorMode::Indexed | ColorMode::Bitmap | ColorMode::Multichannel)
+}
+
 fn crop_with(s: &mut Session, p: &Value, keep_background: bool) -> Result<Value> {
     let delete = match p.get("deleteCroppedPixels") {
         None | Some(Value::Null) => true,
         Some(Value::Bool(value)) => *value,
         Some(value) => return Err(bad("image.crop", format!("`deleteCroppedPixels` must be true or false, not {value}"))),
     };
+    let delete = delete || s.active().is_some_and(|d| crop_deletes_always(d.doc.mode));
     // The Crop tool's Fill: Content-Aware Fill of what the crop uncovers (#3823).
     let content_aware = match p.get("contentAware") {
         None | Some(Value::Null) => false,
@@ -875,7 +940,7 @@ fn crop_with(s: &mut Session, p: &Value, keep_background: bool) -> Result<Value>
         return Err(EngineError::Other("nothing to crop: pass x/y/width/height or make a selection".into()));
     }
     s.set_sampler_map(target.sampler_map(r));
-    let extension = s.tools.background;
+    let extension = crop_extension(s);
     // Only the Crop tool's frame (an explicit rectangle) resizes a canvas-sized artboard; a
     // selection crop leaves boards as they are.
     let tool_frame = explicit.is_some();
@@ -883,6 +948,8 @@ fn crop_with(s: &mut Session, p: &Value, keep_background: bool) -> Result<Value>
     s.edit("Crop", |doc, active| {
         let original = doc.size;
         let board = if tool_frame { canvas_artboard(doc) } else { None };
+        // Another layer's content hidden in the added area makes it a plain crop (#17689).
+        let content_aware = content_aware && !crate::crop_fill::hidden_content_in_added_area(doc, *active, r, delete);
         if unlock {
             unlock_background_for_crop(doc);
         }
@@ -1026,6 +1093,9 @@ fn crop_angle(p: &Value) -> Result<Option<f64>> {
 /// overhang and leaving the uncovered corners transparent (#10867).
 fn rotated_crop(s: &mut Session, r: Rect, angle: f64, delete: bool, content_aware: bool, unlock: bool, crop_target: &CropTarget) -> Result<Value> {
     const CMD: &str = "image.crop";
+    // #17678, measured: a turned crop in a Bitmap document is refused with Image Rotation › Arbitrary's
+    // alert, and nothing changes.
+    crate::mode_cmds::rotate_arbitrary_enabled(s).map_err(|why| EngineError::Disabled(CMD.into(), why))?;
     let size = s.active().ok_or(EngineError::NoDocument)?.doc.size;
     let (w, h) = (f64::from(r.width()), f64::from(r.height()));
     let (cx, cy) = (f64::from(r.x0) + w / 2.0, f64::from(r.y0) + h / 2.0);
@@ -1096,10 +1166,17 @@ fn rotated_crop(s: &mut Session, r: Rect, angle: f64, delete: bool, content_awar
                 Ok(())
             })?;
         }
-        crate::mode_cmds::rotate_arbitrary_with(s, &json!({"angle": angle, "direction": "ccw"}), false, false)?;
+        // An Indexed document keeps to its colour table: the turn takes the nearest pixel, and the
+        // corners it uncovers get the border's palette colour (#17677).
+        let extension = crop_extension(s);
+        let indexed = s.active().is_some_and(|d| d.doc.mode == ColorMode::Indexed);
+        let interpolation = if indexed { "nearest" } else { "bicubic" };
+        let background = std::mem::replace(&mut s.tools.background, extension);
+        let turned = crate::mode_cmds::rotate_arbitrary_with(s, &json!({"angle": angle, "direction": "ccw", "interpolation": interpolation}), false, false);
+        s.tools.background = background;
+        turned?;
         // Color Sampler points follow the crop's origin shift too (the rotation moved them above).
         s.set_sampler_map(crop_target.sampler_map(target));
-        let extension = s.tools.background;
         s.edit("Crop", |doc, active| {
             crop_doc(doc, CMD, target, delete, extension)?;
             fit_canvas_artboard(doc, board);
@@ -1114,6 +1191,21 @@ fn rotated_crop(s: &mut Session, r: Rect, angle: f64, delete: bool, content_awar
         st.history.set_current_label("Content-aware Crop");
     }
     Ok(crop_result(s, json!({ "x": r.x0, "y": r.y0, "width": r.width(), "height": r.height(), "angle": angle })))
+}
+
+/// The colour a crop fills the area past the canvas with: the background colour, or on an Indexed
+/// Color document the colour table's entry nearest to it (Euclidean RGB, a tie to the lower index),
+/// so the table keeps its entries (#17677).
+fn crop_extension(s: &Session) -> [f32; 4] {
+    let bg = s.tools.background;
+    let Some(table) = s.active().filter(|d| d.doc.mode == ColorMode::Indexed).and_then(|d| d.doc.color_table.as_ref()) else {
+        return bg;
+    };
+    if table.colors.is_empty() {
+        return bg;
+    }
+    let [r, g, b] = table.rgb(table.nearest([bg[0], bg[1], bg[2]]));
+    [r, g, b, bg[3]]
 }
 
 /// The pixels a turned crop reads, in document coordinates before the turn: the source of the
@@ -1186,14 +1278,169 @@ fn convert_mode(s: &mut Session, mode: ColorMode, p: &Value) -> Result<Value> {
     crate::color_cmds::convert_mode(s, mode, p)
 }
 
+fn is_vibrance(layer: &Layer) -> bool {
+    matches!(layer.content, LayerContent::Adjustment(Adjustment::Vibrance { .. }))
+}
+
+fn has_vibrance(layers: &[Layer]) -> bool {
+    layers.iter().any(|layer| is_vibrance(layer) || layer.children().is_some_and(has_vibrance))
+}
+
+pub(crate) fn has_rgb8_vibrance(doc: &Document) -> bool {
+    doc.mode == ColorMode::Rgb && doc.depth == SampleType::U8 && has_vibrance(&doc.layers)
+}
+
+/// The two measured Image › Mode menu routes that ask about existing Vibrance layers.
+pub fn mode_change_warns_about_vibrance(doc: &Document, command: &str) -> bool {
+    matches!(command, "image.mode.grayscale" | "image.mode.bits32") && has_rgb8_vibrance(doc)
+}
+
+pub(crate) fn discard_mode_vibrance(doc: &mut Document, active: &mut Option<LayerId>) {
+    fn discard(layers: &mut Vec<Layer>) {
+        layers.retain_mut(|layer| {
+            if let Some(children) = layer.children_mut() {
+                discard(children);
+            }
+            !is_vibrance(layer)
+        });
+    }
+    let parent = active.and_then(|id| doc.path_of(id)).and_then(|path| doc.layer_at(path.split_last()?.1)).map(|layer| layer.id);
+    discard(&mut doc.layers);
+    if active.is_some_and(|id| doc.layer(id).is_none()) {
+        *active = parent.or_else(|| doc.layers.last().map(|layer| layer.id));
+    }
+}
+
+pub(crate) fn mode_change_flatten(p: &Value, command: &str) -> Result<bool> {
+    p.get("flatten")
+        .map_or(Ok(false), |value| value.as_bool().ok_or_else(|| EngineError::BadParams { cmd: command.into(), msg: "`flatten` must be true or false".into() }))
+}
+
+fn visible_vibrance(layer: &Layer) -> bool {
+    layer.visible && (is_vibrance(layer) || layer.children().is_some_and(|children| children.iter().any(visible_vibrance)))
+}
+
+fn isolated_vibrance_scope(layer: &Layer) -> bool {
+    layer.blend != BlendMode::PassThrough && layer.frame.is_none() && matches!(&layer.content, LayerContent::Group(group) if group.artboard.is_none())
+}
+
+/// Include a whole clipping chain with its base, as the compositor does.
+fn vibrance_backdrop_end(layers: &[Layer]) -> usize {
+    let mut end = 0;
+    let mut start = 0;
+    while let Some(base) = layers.get(start) {
+        let mut next = start + 1;
+        while !base.clipped && layers.get(next).is_some_and(|layer| layer.clipped) {
+            next += 1;
+        }
+        if base.visible && layers[start..next].iter().any(|layer| !isolated_vibrance_scope(layer) && visible_vibrance(layer)) {
+            end = next;
+        }
+        start = next;
+    }
+    end
+}
+
+fn hidden_merge_input(layer: &mut Layer) -> bool {
+    if !layer.visible {
+        return true;
+    }
+    if let Some(children) = layer.children_mut() {
+        children.retain_mut(hidden_merge_input);
+        if !children.is_empty() {
+            layer.visible = false;
+            return true;
+        }
+    }
+    false
+}
+
+fn contains_layer(layer: &Layer, id: LayerId) -> bool {
+    layer.id == id || layer.children().is_some_and(|children| children.iter().any(|child| contains_layer(child, id)))
+}
+
+fn render_vibrance_backdrop(doc: &Document, layers: &[Layer], isolated: bool) -> Result<Surface> {
+    let mut source = doc.clone();
+    source.layers = if isolated {
+        let mut group = Layer::group("", layers.to_vec());
+        group.blend = BlendMode::Normal;
+        vec![group].into()
+    } else {
+        layers.to_vec().into()
+    };
+    crate::color_cmds::prepare_profile_smart_layers(&mut source, false)?;
+    let area = crate::pixels::layer_composite_bounds_uncropped(&source);
+    if u64::from(area.width()) * u64::from(area.height()) > photocraft_compose::MAX_RENDER_PIXELS {
+        return Err(EngineError::BadParams { cmd: "image.mode.bits32".into(), msg: "the Vibrance backdrop is too large to merge".into() });
+    }
+
+    // Avoid a second 8-bit quantization. change_depth still decodes the original encoded
+    // colours to linear light alongside the untouched layers.
+    let mut pixels = Surface::new(PixelFormat::RGBA32F);
+    photocraft_compose::try_render_bands(&source, area, 0, |band| pixels.try_write_region(band.rect, band.px.as_flattened())).map_err(|error| {
+        let (photocraft_compose::RenderBandsError::Allocation(error) | photocraft_compose::RenderBandsError::Sink(error)) = error;
+        EngineError::Other(format!("could not merge the Vibrance backdrop: {error}"))
+    })?;
+    pixels.prune();
+    Ok(pixels)
+}
+
+/// Bake the affected backdrop in the original compositing scope. Pass-through groups can
+/// change layers below them. An isolated group can be merged inside its own children instead.
+fn merge_mode_vibrance(doc: &Document, layers: &mut Vec<Layer>, active: &mut Option<LayerId>, isolated: bool) -> Result<()> {
+    let end = vibrance_backdrop_end(layers);
+    if end > 0 {
+        let pixels = render_vibrance_backdrop(doc, &layers[..end], isolated)?;
+        if !pixels.content_bounds().is_empty() {
+            let replaces_active = active.is_some_and(|id| layers[..end].iter().any(|layer| contains_layer(layer, id)));
+            let mut merged = Layer::new("Merged", LayerContent::Raster(pixels));
+            if let Some(bottom) = layers.first().filter(|layer| layer.visible && matches!(layer.content, LayerContent::Raster(_))) {
+                merged.id = bottom.id;
+                merged.name.clone_from(&bottom.name);
+                merged.locks = bottom.locks;
+                merged.label = bottom.label;
+                merged.link_group = bottom.link_group;
+                merged.psd_id = bottom.psd_id;
+                merged.xmp.clone_from(&bottom.xmp);
+            }
+            let merged_id = merged.id;
+            let above = layers.split_off(end);
+            let keep_hidden_background = !isolated && doc.background().is_some_and(|layer| !layer.visible);
+            layers.retain_mut(hidden_merge_input);
+            layers.insert(usize::from(keep_hidden_background), merged);
+            layers.extend(above);
+            if replaces_active && active.is_some_and(|id| !layers.iter().any(|layer| contains_layer(layer, id))) {
+                *active = Some(merged_id);
+            }
+        }
+    }
+
+    for layer in layers.iter_mut().filter(|layer| isolated_vibrance_scope(layer) && visible_vibrance(layer)) {
+        if let Some(children) = layer.children_mut() {
+            merge_mode_vibrance(doc, children, active, true)?;
+        }
+    }
+    Ok(())
+}
+
 /// Image → Mode → 8/16/32 Bits/Channel.
-fn convert_depth(s: &mut Session, depth: SampleType) -> Result<Value> {
+fn convert_depth(s: &mut Session, depth: SampleType, p: &Value) -> Result<Value> {
     let current = s.active().ok_or(EngineError::NoDocument)?.doc.depth;
     if current == depth {
         // History::record clears redo even when an edit closure leaves the document unchanged.
         return Ok(Value::Null);
     }
-    s.edit("Bit Depth", |doc, _| {
+    s.edit("Bit Depth", |doc, active| {
+        if depth == SampleType::F32 && has_rgb8_vibrance(doc) {
+            if mode_change_flatten(p, "image.mode.bits32")? {
+                crate::color_cmds::flatten_for_conversion(doc, active, "image.mode.bits32")?;
+            } else {
+                let mut layers = doc.layers.to_vec();
+                merge_mode_vibrance(doc, &mut layers, active, false)?;
+                doc.layers = layers.into();
+                discard_mode_vibrance(doc, active);
+            }
+        }
         change_depth(doc, depth);
         Ok(())
     })?;
@@ -1260,7 +1507,9 @@ fn plan_depth_crossing(doc: &Document, current: SampleType, depth: SampleType) -
                         let c = craft_cms::curve::srgb_trc();
                         let mut q = p.clone();
                         q.trc = Some([c.clone(), c.clone(), c]);
-                        let base = p.description.strip_suffix(" (Linear)").unwrap_or(&p.description);
+                        // " (Linear)" from widening here, " (Linear RGB Profile)" from Assign Profile at 32 bits (#14239).
+                        let base =
+                            p.description.strip_suffix(" (Linear)").or_else(|| p.description.strip_suffix(" (Linear RGB Profile)")).unwrap_or(&p.description);
                         let bytes = if q.same_colors(Builtin::DisplayP3.profile()) {
                             Builtin::DisplayP3.profile().to_bytes()
                         } else {
@@ -1452,7 +1701,7 @@ pub fn specs() -> Vec<CommandSpec> {
             "image.mode.grayscale",
             "Grayscale",
             ["Image", "Mode"],
-            r##"{"profile":"<builtin id>|working|/path/to/profile.icc"=working,"intent":"perceptual|relative|saturation|absolute"="relative","bpc":bool=true}"##,
+            r##"{"profile":"<builtin id>|working|/path/to/profile.icc"=working,"intent":"perceptual|relative|saturation|absolute"="relative","bpc":bool=true,"flatten":bool=false (flatten before converting RGB 8-bit documents with a Vibrance layer)}"##,
             has_doc,
             |s, p| convert_mode(s, ColorMode::Grayscale, p)
         ),
@@ -1472,9 +1721,16 @@ pub fn specs() -> Vec<CommandSpec> {
             has_doc,
             |s, p| convert_mode(s, ColorMode::Lab, p)
         ),
-        spec!("image.mode.bits8", "8 Bits/Channel", ["Image", "Mode"], "{}", has_doc, |s, _| convert_depth(s, SampleType::U8)),
-        spec!("image.mode.bits16", "16 Bits/Channel", ["Image", "Mode"], "{}", has_doc, |s, _| convert_depth(s, SampleType::U16)),
-        spec!("image.mode.bits32", "32 Bits/Channel", ["Image", "Mode"], "{}", has_doc, |s, _| convert_depth(s, SampleType::F32)),
+        spec!("image.mode.bits8", "8 Bits/Channel", ["Image", "Mode"], "{}", has_doc, |s, p| convert_depth(s, SampleType::U8, p)),
+        spec!("image.mode.bits16", "16 Bits/Channel", ["Image", "Mode"], "{}", has_doc, |s, p| convert_depth(s, SampleType::U16, p)),
+        spec!(
+            "image.mode.bits32",
+            "32 Bits/Channel",
+            ["Image", "Mode"],
+            r##"{"flatten":bool=false (flatten before converting RGB 8-bit documents with a Vibrance layer)}"##,
+            has_doc,
+            |s, p| convert_depth(s, SampleType::F32, p)
+        ),
         spec!("image.duplicate", "Duplicate…", ["Image"], r##"{"name":str,"mergedOnly":bool=false}"##, has_doc, duplicate_with_source),
     ]
 }
@@ -1482,6 +1738,10 @@ pub fn specs() -> Vec<CommandSpec> {
 #[cfg(test)]
 #[path = "image_cmds/duplicate_selection_tests.rs"]
 mod duplicate_selection_tests;
+
+#[cfg(test)]
+#[path = "mode_change_vibrance_layer_tests.rs"]
+mod mode_change_vibrance_layer_tests;
 
 #[cfg(test)]
 mod tests;
@@ -1505,3 +1765,23 @@ mod canvas_size_noop_history_tests;
 
 #[cfg(test)]
 mod canvas_size_gray_tests;
+
+#[cfg(test)]
+#[path = "crop_delete_forced_modes_tests.rs"]
+mod crop_delete_forced_modes_tests;
+
+#[cfg(test)]
+#[path = "crop_bitmap_fill_tests.rs"]
+mod crop_bitmap_fill_tests;
+
+#[cfg(test)]
+#[path = "crop_multichannel_fill_tests.rs"]
+mod crop_multichannel_fill_tests;
+
+#[cfg(test)]
+#[path = "crop_indexed_palette_tests.rs"]
+mod crop_indexed_palette_tests;
+
+#[cfg(test)]
+#[path = "crop_bitmap_turn_tests.rs"]
+mod crop_bitmap_turn_tests;
