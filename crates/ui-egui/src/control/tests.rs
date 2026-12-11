@@ -102,10 +102,12 @@ fn engine_execute_keeps_the_command_error_and_disable_reason() {
     let reply = call(&mut app, &ctx, "engine.execute", json!({"command": "actions.play", "params": {"action": "missing"}}));
     assert_eq!(reply["errorCode"], "invalid_parameters", "{reply}");
 
-    let reply = call(&mut app, &ctx, "engine.execute", json!({"command": "edit.paste", "params": {"as": "text"}}));
-    assert_eq!(reply, json!({"ok": false, "error": "`as` must be pixels, path or shape", "errorCode": "invalid_parameters"}));
-
-    for (command, params) in [("document.inspect", json!({})), ("document.activate", json!({"document": 0})), ("file.close", json!({"save": "discard"}))] {
+    for (command, params) in [
+        ("document.inspect", json!({})),
+        ("document.activate", json!({"document": 0})),
+        ("file.close", json!({"save": "discard"})),
+        ("edit.paste", json!({"as": "text"})),
+    ] {
         let reply = call(&mut app, &ctx, "engine.execute", json!({"command": command, "params": params}));
         assert_eq!(reply["errorCode"], "no_document", "{reply}");
     }
@@ -113,6 +115,10 @@ fn engine_execute_keeps_the_command_error_and_disable_reason() {
         let reply = call(&mut app, &ctx, "ui.menu.invoke", json!({"id": id}));
         assert_eq!(reply, json!({"ok": false, "error": "no document", "errorCode": "no_document"}), "{id}");
     }
+
+    app.run("file.new", json!({"width": 64, "height": 64})).unwrap();
+    let reply = call(&mut app, &ctx, "engine.execute", json!({"command": "edit.paste", "params": {"as": "text"}}));
+    assert_eq!(reply, json!({"ok": false, "error": "`as` must be pixels, path or shape", "errorCode": "invalid_parameters"}));
 }
 
 #[test]
