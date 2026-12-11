@@ -802,9 +802,9 @@ fn a_new_satin_in_the_dialog_starts_at_the_factory_values() {
 
 /// #14944: the Outer Glow page is grouped Photoshop-style - Noise right under Opacity, the rows of
 /// the Structure, Elements and Quality blocks. The hosted page draws `specs()` rows in order, so
-/// the page order is pinned here; the group TITLES belong to the framework's page (craft-libs has
-/// no header row on an effect page yet). #14917 groups the Inner Glow page the same way; the
-/// other pages keep the framework's order.
+/// the page order is pinned here; craft-libs' spec carries that order (#18845), and the group
+/// TITLES belong to the framework's page (craft-libs has no header row on an effect page yet).
+/// #14917 groups the Inner Glow page the same way; the other pages keep the framework's order.
 #[test]
 fn the_glow_page_rows_group_noise_under_opacity() {
     let row_keys = |want: &str| {
