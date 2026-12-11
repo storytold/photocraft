@@ -2,8 +2,8 @@
 //! live mode. A drag of a handle, stop or midpoint proposes a fill for the picture of the same pass; its release (and
 //! a click that adds a stop, or a key) runs one `gradient.fill.set`, which names its gesture for the History state.
 
-use craft::behavior::EditEvent;
 use craft::behavior::kurbo::Point;
+use craft::behavior::{EditEvent, Mixed};
 use craft::color_ui::gradient::{StopRows, StopRules};
 use craft::draw::ui::gradient::{GradientLine, GradientOverlay, GradientStyle as OverlayStyle, LineGradient, LinePart};
 use craft::ui::contract::{Bind, Show as _};
@@ -19,7 +19,7 @@ use crate::state::Tool;
 /// The overlay's style for a document fill style: Radial and Angle share the circle the overlay draws.
 fn style_of(style: GradientStyle) -> OverlayStyle {
     match style {
-        GradientStyle::Linear => OverlayStyle::Linear,
+        GradientStyle::Linear | GradientStyle::ShapeBurst => OverlayStyle::Linear,
         GradientStyle::Radial => OverlayStyle::Radial,
         GradientStyle::Angle => OverlayStyle::Angle,
         GradientStyle::Reflected => OverlayStyle::Reflected,
@@ -113,8 +113,11 @@ pub(crate) fn show(app: &mut PhotocraftApp, ui: &mut Ui, at: Rect) -> Option<(La
     let Fill::Gradient { style, reverse, .. } = &fill else { return None };
     let value = LineGradient::new(GradientLine::new(point(start), point(end)), stops::of_fill(&fill));
     let sampler = stops::sampler(app.session.tools.foreground, app.session.tools.background);
-    let mut overlay =
-        GradientOverlay::new("Gradient", Bind::given(value)).style(style_of(*style)).midpoints(true).rules(StopRules::new(StopRows::Split)).sampler(&sampler);
+    let mut overlay = GradientOverlay::new("Gradient", Bind::given(value.clone()))
+        .style(style_of(*style))
+        .midpoints(true)
+        .rules(StopRules::new(StopRows::Split))
+        .sampler(&sampler);
     if *reverse {
         overlay = overlay.reverse();
     }
@@ -134,7 +137,13 @@ pub(crate) fn show(app: &mut PhotocraftApp, ui: &mut Ui, at: Rect) -> Option<(La
         }
         Some(_) => None,
         None => {
-            let proposed = events.value()?;
+            // A pass whose pointer did not move (an idle repaint, a second pass in a frame) carries no event, but the
+            // running drag still shows its value: the picture shows it too, or it flips back to the document (#21258).
+            let proposed = match (events.value(), &out.edit.shown) {
+                (Some(proposed), _) => proposed,
+                (None, Some(Mixed::Same(shown))) if **shown != value => shown,
+                _ => return None,
+            };
             let fill = edited_fill(app, &layer, canvas, cmds::SET, &set_params(layer.id, proposed, None))?;
             Some((layer.id, fill))
         }
