@@ -90,6 +90,7 @@ pub fn invoke(app: &mut PhotocraftApp, ctx: &egui::Context, id: &str, params: Va
     if matches!(id, "image.mode.grayscale" | "image.mode.bits32")
         && (params.is_null() || params.as_object().is_some_and(|object| object.is_empty()))
         && let Some(prompt) = crate::dialogs::mode_change_vibrance::ask(app, id)
+            .or_else(|| (id == "image.mode.grayscale").then(|| crate::dialogs::grayscale_mode_prompt::ask(app)).flatten())
     {
         return prompt.map(dialog_reply);
     }
@@ -101,6 +102,10 @@ pub fn invoke(app: &mut PhotocraftApp, ctx: &egui::Context, id: &str, params: Va
     // An item the menu greys for the layer selection opens nothing when invoked anyway (#18501).
     if let Some(why) = crate::enable_rules::refusal(app, id, &params) {
         return Err(why);
+    }
+    // The View items the menu greys with no document open change nothing then, so no later document opens flipped (#19551).
+    if crate::view_cmds::needs_document(id) && app.session.active().is_none() {
+        return Err(tl!("No document is open.").into());
     }
     if crate::discard_ui::intercept(app, id, &params) {
         return Ok(Value::Null);
@@ -163,6 +168,17 @@ fn frame_convert_dialog(app: &mut PhotocraftApp, id: &str) -> Result<Value, Stri
     Ok(dialog_reply(dialog))
 }
 
+fn frame_from_layers_dialog(app: &mut PhotocraftApp, id: &str, params: &Value) -> Result<Value, String> {
+    let (name, bounds) = photocraft_engine::frame_cmds::from_layers_defaults(&app.session, params).map_err(|e| e.to_string())?;
+    let mut fixed = params.as_object().cloned().unwrap_or_default();
+    fixed.insert("name".into(), json!(name));
+    fixed.insert("width".into(), json!(bounds.width()));
+    fixed.insert("height".into(), json!(bounds.height()));
+    let dialog =
+        crate::filter_dialog::open_with_spec(app, id, tl!("Add Frame to Layer"), r#"{"name":text,"width":1..300000=100,"height":1..300000=100}"#, fixed);
+    Ok(dialog_reply(dialog))
+}
+
 #[cfg(test)]
 #[path = "invoke/frame_dialog_range_tests.rs"]
 mod frame_dialog_range_tests;
@@ -179,6 +195,11 @@ fn invoke_early_commands(app: &mut PhotocraftApp, ctx: &egui::Context, id: &str,
     if id == "layer.frame.convert" && params.as_object().is_none_or(|o| o.is_empty()) {
         return Some(frame_convert_dialog(app, id));
     }
+    // Row menus may name a layer. Confirmed fields and explicit automation/replay continue to
+    // the engine; only the UI's empty or layer-only request asks for the dialog first.
+    if id == "layer.new.frameFromLayers" && (params.is_null() || params.as_object().is_some_and(|p| p.keys().all(|key| key == "layer"))) {
+        return Some(frame_from_layers_dialog(app, id, params));
+    }
     if id == crate::panels::QUICK_MASK {
         return Some(crate::panels::run_quick_mask(app, params.clone()));
     }
@@ -190,6 +211,14 @@ fn invoke_early_commands(app: &mut PhotocraftApp, ctx: &egui::Context, id: &str,
         return Some(app.run(id, params.clone()).inspect(|r| {
             if let Some(css) = r.get("css").and_then(Value::as_str) {
                 ctx.copy_text(css.to_string());
+            }
+        }));
+    }
+    // Layer › Copy SVG, likewise, as plain text (#18300).
+    if id == photocraft_engine::layer_svg_cmds::ID {
+        return Some(app.run(id, params.clone()).inspect(|r| {
+            if let Some(svg) = r.get("svg").and_then(Value::as_str) {
+                ctx.copy_text(svg.to_string());
             }
         }));
     }
@@ -374,6 +403,19 @@ fn invoke_file_commands(app: &mut PhotocraftApp, ctx: &egui::Context, id: &str, 
                 r
             })
         }
+        // File > Import > WIA Support… (#13938): with no WIA device, the reference application
+        // answers the menu item with the "WIA Support" error alert instead of nothing. A result
+        // that reports devices stays as silent as it is today, and off Windows the item keeps
+        // today's path whole (the reference was not measured there).
+        #[cfg(target_os = "windows")]
+        "file.import.wiaSupport" => {
+            let r = app.run("file.import.wiaSupport", params.clone())?;
+            if let Some((message, hint)) = wia_no_device_text(&r) {
+                let alert = craft::ui::dialog::Alert::new(tl!("WIA Support"), message).tone(craft::theme::variant::Tone::Bad, hint);
+                crate::dialogs::alerts::show(app, alert);
+            }
+            Ok(r)
+        }
         "file.save" => {
             // Writes back only to a layered file that holds the whole document; anything else
             // goes through Save As, so the original is never overwritten with less (#3806).
@@ -453,6 +495,28 @@ fn invoke_file_commands(app: &mut PhotocraftApp, ctx: &egui::Context, id: &str, 
         _ => return Ok(None),
     };
     result.map(Some)
+}
+
+/// The no-device alert's message and hint for a `file.import.wiaSupport` result, or `None` when
+/// it opens nothing: a list that names devices, or a result without one. An empty list from a
+/// real enumeration (`enumerated: true`) gets the "connect and switch it on" advice; today's
+/// Windows builds report `enumerated: false`, where a connected scanner would be missed too, so
+/// the alert says the search is not available yet instead of blaming the device. Only the
+/// Windows arm uses it; off Windows that arm is not built.
+#[cfg(target_os = "windows")]
+pub(crate) fn wia_no_device_text(result: &Value) -> Option<(&'static str, &'static str)> {
+    let devices = result.get("devices").and_then(Value::as_array)?;
+    if !devices.is_empty() {
+        return None;
+    }
+    if result.get("enumerated").and_then(Value::as_bool) == Some(true) {
+        Some((tl!("No WIA-compatible device was found."), tl!("Check that the device is connected to the computer and switched on.")))
+    } else {
+        Some((
+            tl!("PhotoCraft cannot search for WIA devices yet."),
+            tl!("A connected scanner or camera is not found either; importing through WIA is not available in this version."),
+        ))
+    }
 }
 
 /// Dispatch UI actions and dialogs, falling back to the engine for other commands.
@@ -628,8 +692,8 @@ pub(crate) fn invoke_unguarded(app: &mut PhotocraftApp, ctx: &egui::Context, id:
             crate::transform_tool::begin_selection(app, ctx).map(|_| transform_reply(app))
         }
         "edit.paste" if app.session.active().is_some() && params.as_object().is_none_or(|o| o.is_empty()) => {
-            // Photoshop: paste in place when the copied area is visible, else centred in the view;
-            // images from other apps are always centred.
+            // The engine centres on an active selection first. Without one, a visible in-app
+            // copy keeps its origin and anything else is centred in the view.
             app.import_os_clipboard()?;
             app.clip_read_for_paste = true;
             let external = app.clip_external;
@@ -643,7 +707,7 @@ pub(crate) fn invoke_unguarded(app: &mut PhotocraftApp, ctx: &egui::Context, id:
                     !clip.bounds.intersect(&r).is_empty()
                 });
             let p = match app.session.active_index() {
-                Some(i) if !visible => json!({"center": app.ui.views[i].center}),
+                Some(i) if !visible => json!({"viewportCenter": app.ui.views[i].center}),
                 _ => json!({}),
             };
             app.run("edit.paste", p)
@@ -871,10 +935,8 @@ fn invoke_view_command(app: &mut PhotocraftApp, ctx: &egui::Context, id: &str, p
                 }
                 crate::transform_tool::begin(app, ctx)?;
             }
-            let now = ctx.input(|input| input.time);
-            if let Some(transform) = app.ui.transform.as_mut() {
-                let _ = transform.session.apply(craft::draw::ui::transform::TransformEdit::Mode(crate::transform_tool::mode_for_command(id)), now);
-            }
+            let mode = crate::transform_tool::mode_for_command(id);
+            crate::transform_tool::apply_menu_mode(app, ctx, mode);
             super::state::remember_transform_mode(app, ctx, id);
             Ok(transform_reply(app))
         })()),

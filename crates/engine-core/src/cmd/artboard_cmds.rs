@@ -231,8 +231,38 @@ pub(crate) fn recorded_duplicate(s: &Session, mut p: Value) -> Value {
 /// Artboard tool draws or places (`layer.new.artboard` with `exactFit`).
 #[must_use = "pass the shift to `follow_shift`, or the Color Samplers and symmetry stay behind (#9302)"]
 pub(crate) fn fit_canvas_for_new_board(doc: &mut Document) -> (i32, i32) {
+    grow_canvas_by_steps(doc, &[])
+}
+
+/// After a move in a document with artboards, grow the canvas over the moved top-level pixel
+/// layers (pixel layers and smart objects outside every board), as the reference application's
+/// Auto-size Canvas does (#23473): a layer moved past an edge grows the canvas the way
+/// [`fit_canvas_for_new_board`] does for a board (800 x 600, a layer moved to 1100-1300 gives
+/// 1600 x 600), so it is not cut off at the old edge. Moving it back keeps the larger canvas.
+/// Layers inside a board are clipped by it and never grow the canvas; a document without
+/// artboards keeps its canvas.
+#[must_use = "pass the shift to `follow_shift`, or the Color Samplers and symmetry stay behind (#9302)"]
+pub(crate) fn fit_canvas_for_moved_layers(doc: &mut Document, ids: &[LayerId]) -> (i32, i32) {
+    if doc.artboards().is_empty() {
+        return (0, 0);
+    }
+    let canvas = doc.bounds();
+    let loose: Vec<Rect> = doc
+        .layers
+        .iter()
+        .filter(|l| ids.contains(&l.id) && !doc.is_background(l.id) && matches!(l.content, LayerContent::Raster(_) | LayerContent::Smart(_)))
+        .filter_map(crate::layer_multi_cmds::layer_bounds)
+        .collect();
+    if loose.iter().all(|r| canvas.contains_rect(r)) {
+        return (0, 0);
+    }
+    grow_canvas_by_steps(doc, &loose)
+}
+
+/// [`fit_canvas_for_new_board`]'s growth over every board and the `extra` rects.
+fn grow_canvas_by_steps(doc: &mut Document, extra: &[Rect]) -> (i32, i32) {
     let max = i64::from(crate::document_preset_cmds::MAX_DIMENSION);
-    let boards: Vec<Rect> = doc.artboards().iter().map(|b| b.2.rect).collect();
+    let boards: Vec<Rect> = doc.artboards().iter().map(|b| b.2.rect).chain(extra.iter().copied()).collect();
     // How far the canvas grows before and after its `len` on one axis, or `None` past the limit.
     let grow = |edges: &dyn Fn(&Rect) -> (i32, i32), len: u32| {
         let len = i64::from(len);
@@ -243,11 +273,11 @@ pub(crate) fn fit_canvas_for_new_board(doc: &mut Document) -> (i32, i32) {
         Some((i32::try_from(before).ok()?, total))
     };
     let (Some((sx, w)), Some((sy, h))) = (grow(&|r| (r.x0, r.x1), doc.size.width), grow(&|r| (r.y0, r.y1), doc.size.height)) else {
-        return fit_canvas(doc);
+        return fit_canvas_over(doc, extra);
     };
     // `translate_doc` checks before it moves anything, so a refusal leaves the document as is.
     if (sx, sy) != (0, 0) && crate::image_cmds::translate_doc(doc, "artboard", sx, sy).is_err() {
-        return fit_canvas(doc);
+        return fit_canvas_over(doc, extra);
     }
     let size = Size::new(w, h);
     if size != doc.size {
@@ -272,8 +302,14 @@ mod from_group_canvas_growth_tests;
 /// caller passes it on.
 #[must_use = "pass the shift to `follow_shift`, or the Color Samplers and symmetry stay behind (#9302)"]
 pub(crate) fn fit_canvas(doc: &mut Document) -> (i32, i32) {
+    fit_canvas_over(doc, &[])
+}
+
+/// [`fit_canvas`]'s exact growth over every board and the `extra` rects (moved loose layers,
+/// when growing by whole canvas steps would pass the largest canvas).
+fn fit_canvas_over(doc: &mut Document, extra: &[Rect]) -> (i32, i32) {
     let max = i64::from(crate::document_preset_cmds::MAX_DIMENSION);
-    let boards: Vec<Rect> = doc.artboards().iter().map(|b| b.2.rect).collect();
+    let boards: Vec<Rect> = doc.artboards().iter().map(|b| b.2.rect).chain(extra.iter().copied()).collect();
     // The canvas and every board, per axis (`lo` ≤ 0 is the canvas origin or a board past it).
     let span = |edges: &dyn Fn(&Rect) -> (i32, i32), len: u32| {
         boards.iter().map(edges).fold((0, i64::from(len)), |(lo, hi), (a, b)| (lo.min(i64::from(a)), hi.max(i64::from(b))))
@@ -298,15 +334,19 @@ pub(crate) fn fit_canvas(doc: &mut Document) -> (i32, i32) {
 
 /// Keep the Color Sampler points and the painting symmetry on their pixels after an edit shifted
 /// the document by `(dx, dy)` to show a board past the origin ([`fit_canvas`]), as Canvas Size's
-/// sampler map does (#9302). View state: no history step. The canvas only grew, so every point
-/// stays on it.
+/// sampler map does (#9302). The samplers are view state, no history step; the symmetry moves with
+/// the edit's step, so Undo puts it back. The canvas only grew, so every point stays on it. Call
+/// right after the edit that shifted the document.
 pub(crate) fn follow_shift(s: &mut Session, (dx, dy): (i32, i32)) {
     let Some(st) = s.active_mut().filter(|_| (dx, dy) != (0, 0)) else { return };
     for p in &mut st.color_samplers {
         *p = [p[0] + f64::from(dx), p[1] + f64::from(dy)];
     }
     let a = photocraft_geom::Affine::translate(f64::from(dx), f64::from(dy));
+    let before = st.symmetry.clone();
     st.symmetry = st.symmetry.take().and_then(|sym| sym.transform(&a));
+    st.last_symmetry = st.last_symmetry.take().and_then(|sym| sym.transform(&a));
+    crate::symmetry_cmds::edit_moved(st, before);
 }
 
 fn next_artboard_name(doc: &Document) -> String {
@@ -539,7 +579,19 @@ fn artboard_from_layers(s: &mut Session, p: &Value) -> Result<Value> {
     // left or top rounding up as in the reference application (#14568); 0 or none keeps their
     // bounds on that axis (#9087). As the dialog's fields do, a size outside 4..=32000 px is
     // clamped to it (#14577).
-    let size = [int(p, "width"), int(p, "height")].map(|v| v.filter(|v| *v != 0).map(|v| v.clamp(FROM_LAYERS_MIN, FROM_LAYERS_MAX)));
+    let mut size = [int(p, "width"), int(p, "height")].map(|v| v.filter(|v| *v != 0).map(|v| v.clamp(FROM_LAYERS_MIN, FROM_LAYERS_MAX)));
+    // A preset decides the size and its name is stored on the board; none, empty or Custom stores no name.
+    let preset = match p.get("preset") {
+        None | Some(Value::Null) => String::new(),
+        Some(Value::String(name)) if name.is_empty() || name.eq_ignore_ascii_case("custom") => String::new(),
+        Some(Value::String(name)) => {
+            let (canonical, w, h) =
+                PRESETS.iter().find(|(n, _, _)| n.eq_ignore_ascii_case(name)).ok_or_else(|| bad(cmd, format!("unknown preset `{name}`")))?;
+            size = [Some(i64::from(*w)), Some(i64::from(*h))];
+            (*canonical).to_string()
+        }
+        Some(_) => return Err(bad(cmd, "preset must be text")),
+    };
     let (gid, rect, shift) = s.edit("New Artboard From Layers", |doc, active| {
         let ids = crate::layer_multi_cmds::top_level(doc, &sel);
         if ids.is_empty() || ids.iter().any(|id| doc.artboard_of(*id).is_some()) {
@@ -553,7 +605,7 @@ fn artboard_from_layers(s: &mut Session, p: &Value) -> Result<Value> {
         let (bw, bh) = (size[0].unwrap_or(w), size[1].unwrap_or(h));
         let rect = board_rect(cmd, [centred(x, w, bw), centred(y, h, bh), bw, bh])?;
         let mut g = Layer::group(name.unwrap_or_else(|| next_artboard_name(doc)), children);
-        set_artboard(&mut g, Artboard { rect, background, preset: String::new() });
+        set_artboard(&mut g, Artboard { rect, background, preset });
         let gid = doc.insert_above(None, g);
         crate::layer_multi_cmds::check_group_depth(doc, "Artboard from Layers")?;
         let shift = fit_canvas(doc);
@@ -1592,7 +1644,7 @@ pub fn specs() -> Vec<CommandSpec> {
             "layer.new.artboardFromLayers",
             "Artboard from Layers…",
             &["Layer", "New"],
-            r##"{"name":text,"background":"white|black|transparent|custom"="white","color":color,"width":px=0,"height":px=0} (the selected layers; name: empty gives Artboard N; color: for custom; width, height: the board's size centred on the layers, 4..32000 px, a size outside is clamped to it, 0 keeps their bounds) → {layer, rect}"##,
+            r##"{"name":text,"preset":text?,"background":"white|black|transparent|custom"="white","color":color,"width":px=0,"height":px=0} (the selected layers; name: empty gives Artboard N; preset: a name of the Artboard presets, which sets the size and is stored on the board, empty or Custom stores none, an unknown name is an error; color: for custom; width, height: the board's size centred on the layers, 4..32000 px, a size outside is clamped to it, 0 keeps their bounds) → {layer, rect}"##,
             has_free_layers,
             artboard_from_layers
         ),
@@ -1600,7 +1652,7 @@ pub fn specs() -> Vec<CommandSpec> {
             "layer.artboard.set",
             "Edit Artboard",
             &[],
-            r##"{"layer":id? (default: the active artboard),"x","y","width","height"?|"rect":[x,y,w,h]?,"preset":str?,"background":"white|black|transparent|custom"?,"color":…?,"name":str?,"moveContents":bool=true} → {layer, rect}"##,
+            r##"{"layer":id? (default: the active artboard),"layers":[id,…]? (set only the background on all listed artboards),"x":px?,"y":px?,"width":px?,"height":px?,"rect":[x,y,w,h]? (takes precedence over x, y, width and height),"preset":str?,"background":"white|black|transparent|custom|other"?,"color":…?,"name":str?,"moveContents":bool=true,"recordedPreset":str?,"recordedRect":[top,left,bottom,right]?,"recordedColor":[r,g,b]?,"guideIDs":[int,…]?,"changeSizes":int?,"changeBackground":int?,"backgroundTypeOmitted":bool?} → {layer, rect} or {layers} (recorded fields preserve imported action data and do not resize or move the artboard)"##,
             has_active_artboard,
             set_props
         ),
