@@ -1,5 +1,7 @@
 use super::color::{bayer4, gradient, hue_range_tables};
 use super::tone::{LUT_SIZE, lut, map_rgb, modern_brightness, modern_contrast, modern_lut, posterize_in, tone_luts_depth};
+use photocraft_color::convert::{lab_to_linear_srgb, linear_to_srgb};
+
 use super::{Adjustment, Buffer, ColorMode, LEGACY_PIVOT, SampleType, ToneSpace, Transfer, apply_depth, lab_to_srgb, rgb_to_gray, srgb_to_lab};
 
 /// Legacy Brightness/Contrast on a 32-bit document's samples: unclipped, with contrast pivoting at
@@ -289,6 +291,12 @@ pub(super) fn lab_denorm(n: [f32; 3]) -> [f32; 3] {
     lab_to_srgb([n[0] * 100.0, n[1] * 255.0 - 128.0, n[2] * 255.0 - 128.0])
 }
 
+/// [`lab_denorm`] without the clip to display white and black, for 32-bit documents: the sRGB
+/// encode is extended linearly below 0 and as its power curve above 1.
+fn lab_denorm_unclipped(n: [f32; 3]) -> [f32; 3] {
+    lab_to_linear_srgb([n[0] * 100.0, n[1] * 255.0 - 128.0, n[2] * 255.0 - 128.0]).map(linear_to_srgb)
+}
+
 /// Neutral a or b as Lab surfaces store it ((0 + 128) / 255).
 pub const LAB_NEUTRAL: f32 = 128.0 / 255.0;
 
@@ -375,9 +383,11 @@ pub(super) fn apply_lab(adj: &Adjustment, buf: &mut Buffer, depth: Option<Sample
             })
         }
         Adjustment::HueSaturation { colorize: false, .. } => {
-            // Added as the difference of two round trips (like Brightness/Contrast above), so a
-            // 32-bit document keeps values above 1 that the clamped display round trip would cut.
+            // Added as the difference of two round trips (like Brightness/Contrast above). A
+            // 32-bit document takes them unclipped, so highlights above 1 keep their value and
+            // still turn, saturate and darken.
             let float = depth == Some(SampleType::F32);
+            let denorm = if float { lab_denorm_unclipped } else { lab_denorm };
             if let Some(op) = lab_hue_saturation_op(adj) {
                 map_rgb(buf, |c| {
                     let n = lab_norm(c);
@@ -386,7 +396,7 @@ pub(super) fn apply_lab(adj: &Adjustment, buf: &mut Buffer, depth: Option<Sample
                     if m == n {
                         return c;
                     }
-                    let (before, after) = (lab_denorm(n), lab_denorm(m));
+                    let (before, after) = (denorm(n), denorm(m));
                     std::array::from_fn(|i| {
                         let v = c[i] + after[i] - before[i];
                         if float { v } else { v.clamp(0.0, 1.0) }
