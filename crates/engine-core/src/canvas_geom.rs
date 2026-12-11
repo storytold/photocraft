@@ -185,6 +185,11 @@ pub(crate) fn transform_layer_geometry(l: &mut Layer, a: &Affine, content: bool,
 }
 
 fn transform_layer_geometry_with_artboards(l: &mut Layer, a: &Affine, content: bool, dpi: f32, artboard_rect: &impl Fn(Rect) -> Rect) {
+    // Decoded footage frames land where the stored frames are moved to (the stored ones are
+    // remapped with the other pixels by the caller).
+    if content && let Some(footage) = l.video.as_mut().and_then(|v| v.footage.as_mut()) {
+        crate::footage::transform(&mut footage.link, a);
+    }
     if content && let Some(f) = &mut l.frame {
         f.transform = a.mul(&f.transform);
         // Past `Frame::valid`'s bounds it would no longer load; the vector mask, moved below,
@@ -461,7 +466,7 @@ fn remap_pixels(doc: &mut Document, map: &dyn Fn(i32, i32) -> (i32, i32)) {
             }
             // Frames away from the playhead come back on scrubbing; they turn with the canvas (#4956).
             if let Some(v) = &mut l.video {
-                v.frames.iter_mut().chain(v.original_frames.iter_mut().flatten()).for_each(re);
+                std::sync::Arc::make_mut(&mut v.frames).iter_mut().chain(v.original_frames.iter_mut().flatten()).for_each(re);
             }
             match &mut l.content {
                 LayerContent::Raster(s) => re(s),
@@ -489,15 +494,18 @@ fn remap_pixels(doc: &mut Document, map: &dyn Fn(i32, i32) -> (i32, i32)) {
 
 /// Turns or flips the whole canvas. Pixels (and rendered caches) are remapped exactly, so nothing
 /// is re-rendered; vector geometry follows through the matching affine map.
+/// Linked footage turns with its link, so a decoded frame stays unpainted.
 pub(crate) fn turn_canvas(doc: &mut Document, turn: Turn) {
-    let (w, h) = (doc.size.width as i32, doc.size.height as i32);
-    let map = turn.pixel_map(w, h);
-    remap_pixels(doc, &map);
-    let a = turn.affine(f64::from(doc.size.width), f64::from(doc.size.height));
-    if turn.swaps() {
-        doc.size = photocraft_doc::Size::new(doc.size.height, doc.size.width);
-    }
-    transform_geometry(doc, &a);
+    crate::video_cmds::keeping_decoded_frames(doc, |doc| {
+        let (w, h) = (doc.size.width as i32, doc.size.height as i32);
+        let map = turn.pixel_map(w, h);
+        remap_pixels(doc, &map);
+        let a = turn.affine(f64::from(doc.size.width), f64::from(doc.size.height));
+        if turn.swaps() {
+            doc.size = photocraft_doc::Size::new(doc.size.height, doc.size.width);
+        }
+        transform_geometry(doc, &a);
+    })
 }
 
 #[cfg(test)]

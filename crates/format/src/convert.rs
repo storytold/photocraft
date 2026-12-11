@@ -113,21 +113,40 @@ fn opt_blob(b: &Option<Arc<Vec<u8>>>, sink: &mut dyn Sink) -> Option<Hash> {
     b.as_ref().map(|b| sink.blob(b))
 }
 
-fn video_m(v: &photocraft_doc::VideoData, sink: &mut dyn Sink) -> crate::manifest::VideoDataM {
+/// Most corners a video layer's footage crop polygon may have; crops that would need more are
+/// refused when made.
+const MAX_CLIP_CORNERS: usize = photocraft_doc::MAX_FOOTAGE_CLIP_CORNERS;
+
+/// `v` as saved, for a layer showing `content` at playhead `at`. Paint on the displayed frame of
+/// linked footage that no playhead move has stored yet is stored first, so the frame is saved as
+/// painted and a reopened document doesn't take the paint for the decoded frame.
+fn video_m(v: &photocraft_doc::VideoData, content: Option<&Surface>, at: usize, sink: &mut dyn Sink) -> crate::manifest::VideoDataM {
+    let stored;
+    let v = match content {
+        Some(c) if v.footage.is_some() && v.show_altered => {
+            let mut s = v.clone();
+            s.store(at, c);
+            stored = s;
+            &stored
+        }
+        _ => v,
+    };
     crate::manifest::VideoDataM {
         frames: v.frames.iter().map(|f| surface_m(f, sink)).collect(),
         original_frames: v.original_frames.as_ref().map(|frames| frames.iter().map(|f| surface_m(f, sink)).collect()),
         source: v.source.clone(),
         fps: v.fps,
         show_altered: v.show_altered,
+        footage: v.footage.as_ref().map(|f| crate::manifest::FootageFramesM { link: f.link.clone(), origin: f.origin.to_vec(), altered: f.altered.to_vec() }),
     }
 }
 
-fn layer_m(l: &Layer, sink: &mut dyn Sink) -> LayerM {
+/// `l` as saved; `at` is the timeline's playhead, the frame video layers display.
+fn layer_m(l: &Layer, at: usize, sink: &mut dyn Sink) -> LayerM {
     let content = match &l.content {
         LayerContent::Raster(s) => ContentM::Raster { surface: surface_m(s, sink) },
         LayerContent::Group(g) => ContentM::Group {
-            children: g.children.iter().map(|c| layer_m(c, sink)).collect(),
+            children: g.children.iter().map(|c| layer_m(c, at, sink)).collect(),
             expanded: g.expanded,
             artboard: g.artboard.clone(),
             frame_stroke: g.frame_stroke.clone(),
@@ -232,7 +251,13 @@ fn layer_m(l: &Layer, sink: &mut dyn Sink) -> LayerM {
         excluded_channels: l.excluded_channels,
         blend_if: l.blend_if.clone(),
         advanced: l.advanced,
-        video: l.video.as_ref().map(|v| video_m(v, sink)),
+        video: l.video.as_ref().map(|v| {
+            let content = match &l.content {
+                LayerContent::Raster(s) => Some(s),
+                _ => None,
+            };
+            video_m(v, content, at, sink)
+        }),
         xmp: l.xmp.as_deref().map(str::to_string),
     }
 }
@@ -265,7 +290,7 @@ pub(crate) fn doc_m(d: &Document, sink: &mut dyn Sink) -> Result<DocM> {
         mode: d.mode,
         depth: d.depth,
         icc_profile: opt_blob(&d.icc_profile, sink),
-        layers: d.layers.iter().map(|l| layer_m(l, sink)).collect(),
+        layers: d.layers.iter().map(|l| layer_m(l, d.timeline.as_ref().map_or(0, |t| t.current), sink)).collect(),
         channels: d.channels.iter().map(|c| channel_m(c, sink, true)).collect(),
         guides: d.guides.clone(),
         ruler_origin: d.ruler_origin,
@@ -381,7 +406,38 @@ impl Loader<'_> {
             return Err(FormatError::corrupt("video original frame count differs from edited frame count"));
         }
         let original_frames = m.original_frames.as_ref().map(|source| source.iter().map(|f| self.surface(f)).collect::<Result<Vec<_>>>()).transpose()?;
-        Ok(photocraft_doc::VideoData { frames, original_frames, source: m.source.clone(), fps: m.fps, show_altered: m.show_altered })
+        let footage = match &m.footage {
+            Some(f) if f.origin.len() != frames.len() || f.altered.len() != frames.len() => {
+                return Err(FormatError::corrupt("video footage frame list differs from the layer's frame count"));
+            }
+            Some(_) if m.original_frames.is_some() => {
+                return Err(FormatError::corrupt("a video layer has both linked footage and held original frames"));
+            }
+            Some(f) if !f.link.placement.m.iter().all(|v| v.is_finite()) || !f.link.info.fps.is_finite() => {
+                return Err(FormatError::corrupt("a video layer's footage placement or frame rate is not a number"));
+            }
+            Some(f) if f.origin.iter().flatten().any(|&n| n >= f.link.info.frames) => {
+                return Err(FormatError::corrupt("a video layer shows a footage frame past the end of its footage"));
+            }
+            Some(f) if f.link.clip.as_ref().is_some_and(|c| c.len() > MAX_CLIP_CORNERS || !c.iter().flatten().all(|v| v.is_finite())) => {
+                return Err(FormatError::corrupt("a video layer's footage crop is not a usable polygon"));
+            }
+            Some(f) => Some(photocraft_doc::FootageFrames {
+                link: f.link.clone(),
+                origin: std::sync::Arc::new(f.origin.clone()),
+                altered: std::sync::Arc::new(f.altered.clone()),
+            }),
+            None => None,
+        };
+        Ok(photocraft_doc::VideoData {
+            frames: std::sync::Arc::new(frames),
+            original_frames,
+            source: m.source.clone(),
+            fps: m.fps,
+            show_altered: m.show_altered,
+            footage,
+            shown: None,
+        })
     }
 
     fn surface(&mut self, m: &SurfaceM) -> Result<Surface> {
@@ -776,6 +832,7 @@ impl Loader<'_> {
             text_styles: m.text_styles.clone(),
             slices,
         };
+        adopt_loaded_video(&mut doc);
         // Saved only while they held for the layer as saved, so they pair with its pixels as
         // loaded. Optional side data: indices of a layer the file doesn't hold, or damaged ones,
         // are dropped (Color Table then maps by nearest colour) rather than failing the open.
@@ -790,6 +847,27 @@ impl Loader<'_> {
     fn channel(&mut self, c: &ChannelM) -> Result<AlphaChannel> {
         Ok(AlphaChannel { name: c.name.clone(), surface: self.surface(&c.surface)?, spot: c.spot, color: c.color, opacity: c.opacity, indicates: c.indicates })
     }
+}
+
+/// Each video layer with linked footage takes its loaded content as the frame at the playhead
+/// as last shown ([`photocraft_doc::VideoData::adopt_loaded`]), so reopening a document doesn't
+/// turn that unpainted frame into the layer's own pixels at the first edit.
+fn adopt_loaded_video(doc: &mut Document) {
+    fn walk(layers: &mut [photocraft_doc::Layer], at: usize, depth: usize) {
+        if depth > 256 {
+            return;
+        }
+        for l in layers {
+            if let (Some(v), photocraft_doc::LayerContent::Raster(content)) = (&mut l.video, &l.content) {
+                v.adopt_loaded(at, content);
+            }
+            if let Some(ch) = l.children_mut() {
+                walk(ch, at, depth + 1);
+            }
+        }
+    }
+    let at = doc.timeline.as_ref().map_or(0, |t| t.current);
+    walk(&mut doc.layers, at, 0);
 }
 
 /// Advance the global id counter past `max` so ids loaded from a file never

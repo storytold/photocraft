@@ -52,7 +52,7 @@ pub use vector::{
     ClippingPath, FillRule, Knot, LineCap, LineJoin, LiveShape, NamedPath, Path, PathOp, PathSymmetry, ShapeLayer, ShapeStroke, StrokeAlign, Subpath,
     VectorMask,
 };
-pub use video::{Timeline, VideoData, VideoSource, VideoTrack, layer_tracks};
+pub use video::{FootageFrames, FootageInfo, FootageLink, FrameView, MAX_FOOTAGE_CLIP_CORNERS, Timeline, VideoData, VideoSource, VideoTrack, layer_tracks};
 
 static NEXT_ID: AtomicU64 = AtomicU64::new(1);
 

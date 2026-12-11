@@ -381,6 +381,25 @@ impl PhotocraftApp {
         })
     }
 
+    /// Ask for a file a command reads from disk itself (footage, which may be far larger than
+    /// memory): `then` gets its path, and nothing is read here. `extensions` narrows the picker as
+    /// in [`Self::pick_file_bytes_filtered`]. The web hands over contents, not files: there the
+    /// command can't run, and says so.
+    pub(crate) fn pick_file_path_filtered(
+        &mut self,
+        extensions: &[&str],
+        then: impl FnOnce(&mut Self, String) -> Result<Value, String> + 'static,
+    ) -> Result<Value, String> {
+        let request = self.open_file_request(PickKind::Open, None, extensions);
+        self.ask_file(request, move |app, picked| match picked {
+            Picked::Contents(_) => Err(tl!("This file can only be read from disk, in the desktop app").to_string()),
+            picked => match path_strings(&picked).into_iter().next() {
+                Some(path) => then(app, path),
+                None => Err(UNEXPECTED.into()),
+            },
+        })
+    }
+
     fn open_file_request(&self, kind: PickKind, title: Option<String>, extensions: &[&str]) -> PickRequest {
         let mut request = open_filters(PickRequest::new(kind, "file"), extensions);
         if let Some(title) = title {

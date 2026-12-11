@@ -1876,3 +1876,21 @@ fn a_cancelled_liquify_leaves_the_document_unchanged() {
     assert!(Arc::ptr_eq(&st.doc, &doc_before), "the document snapshot was not replaced");
     assert_eq!(st.history.past_len(), steps);
 }
+
+/// An open approved for one file refuses a movie found at its path: the approval was for a
+/// PSD/PSB estimate of another file.
+#[cfg(not(target_arch = "wasm32"))]
+#[test]
+fn an_approved_open_refuses_a_movie_at_the_path() {
+    let p = std::env::temp_dir().join(format!("pc-approved-{}.mp4", std::process::id()));
+    std::fs::write(&p, b"whatever is here now").unwrap();
+    let path = p.to_string_lossy().into_owned();
+    let handle = std::fs::File::open(&p).unwrap();
+    let identity = photocraft_io::FileIdentity::of_handle(&handle).unwrap();
+    let expected = SourceFingerprint::path(path.clone(), identity);
+    let mut opened = None;
+    let r = import_path("approved.mp4", &path, &photocraft_io::ImportOptions::default(), Some(&expected), &photocraft_raster::Interrupt::NONE, &mut opened);
+    assert!(matches!(r, Err(photocraft_io::IoError::SourceChanged)), "{:?}", r.map(|_| ()));
+    drop(handle);
+    let _ = std::fs::remove_file(&p);
+}

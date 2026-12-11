@@ -33,7 +33,7 @@ pub(crate) fn for_each_surface(layers: &mut [Layer], masks: bool, f: &mut dyn Fn
         // The displayed content is only a copy of the frame at the playhead; the other frames
         // would keep the old geometry and depth and come back stale when scrubbing (#4956).
         if let Some(v) = &mut l.video {
-            for frame in v.frames.iter_mut().chain(v.original_frames.iter_mut().flatten()) {
+            for frame in std::sync::Arc::make_mut(&mut v.frames).iter_mut().chain(v.original_frames.iter_mut().flatten()) {
                 f(frame, false);
             }
         }
@@ -594,20 +594,29 @@ pub(crate) fn translate_doc(doc: &mut Document, cmd: &str, dx: i32, dy: i32) -> 
 /// objects move by shifting their rendered pixels, so cutting those would clip them at the old
 /// edge. A video layer's stored frames are its pixels too: the displayed content is only the frame
 /// at the playhead, so the others would bring the cropped pixels back when scrubbing (#4956).
-fn delete_cropped_pixels(layers: &mut [Layer], r: Rect) {
+/// Refused, with the layers partly cropped, when a linked movie's kept part can't be stored
+/// ([`crate::footage::clip`]): the caller's edit is then dropped whole.
+fn delete_cropped_pixels(layers: &mut [Layer], r: Rect) -> std::result::Result<(), String> {
+    let mut refused = None;
     for_each_layer(layers, &mut |l| {
         if let Some(fc) = &mut l.fill_cache {
             fc.surface = crop_surface(&fc.surface, r);
         }
         if let Some(v) = &mut l.video {
-            for frame in v.frames.iter_mut().chain(v.original_frames.iter_mut().flatten()) {
+            for frame in std::sync::Arc::make_mut(&mut v.frames).iter_mut().chain(v.original_frames.iter_mut().flatten()) {
                 *frame = crop_surface(frame, r);
+            }
+            if let Some(footage) = &mut v.footage
+                && let Err(e) = crate::footage::clip(&mut footage.link, r)
+            {
+                refused.get_or_insert(format!("the video layer `{}`: {e}", l.name));
             }
         }
         if let LayerContent::Raster(s) = &mut l.content {
             *s = crop_surface(s, r);
         }
     });
+    refused.map_or(Ok(()), Err)
 }
 
 /// The document's only artboard, when it covers exactly the canvas. The Crop tool frames that
@@ -637,7 +646,12 @@ fn fit_canvas_artboard(doc: &mut Document, id: Option<LayerId>) {
 /// Crops the document to `r` (in current document coordinates).
 /// A frame that extends past the canvas fills the Background's new area with `extension` (the
 /// background colour, as Photoshop's Crop tool does); other layers get transparent pixels there.
+/// Linked footage is cropped and moved with its link, so a decoded frame stays unpainted.
 pub(crate) fn crop_doc(doc: &mut Document, cmd: &str, r: Rect, delete_pixels: bool, extension: [f32; 4]) -> Result<()> {
+    crate::video_cmds::keeping_decoded_frames(doc, |doc| crop_doc_pixels(doc, cmd, r, delete_pixels, extension))
+}
+
+fn crop_doc_pixels(doc: &mut Document, cmd: &str, r: Rect, delete_pixels: bool, extension: [f32; 4]) -> Result<()> {
     // The origin moves to (0, 0); `-i32::MIN` has no i32 value (#959).
     let (Some(dx), Some(dy)) = (r.x0.checked_neg(), r.y0.checked_neg()) else {
         return Err(bad(cmd, format!("the crop origin ({}, {}) can't be moved to (0, 0) within the 32-bit coordinate range", r.x0, r.y0)));
@@ -645,7 +659,7 @@ pub(crate) fn crop_doc(doc: &mut Document, cmd: &str, r: Rect, delete_pixels: bo
     let old_canvas = doc.bounds();
     let extends = r.x0 < old_canvas.x0 || r.y0 < old_canvas.y0 || r.x1 > old_canvas.x1 || r.y1 > old_canvas.y1;
     if delete_pixels {
-        delete_cropped_pixels(&mut doc.layers, r);
+        delete_cropped_pixels(&mut doc.layers, r).map_err(|e| bad(cmd, e))?;
     }
     translate_doc(doc, cmd, dx, dy)?;
     doc.size = Size::new(r.width(), r.height());
@@ -1146,7 +1160,7 @@ fn rotated_crop(s: &mut Session, r: Rect, angle: f64, delete: bool, content_awar
             s.edit("Crop", |doc, _| {
                 // Type and smart objects stay whole, as in the crop itself: the rotation re-renders
                 // them, but a smart object whose source is unavailable keeps its cache.
-                delete_cropped_pixels(&mut doc.layers, keep);
+                delete_cropped_pixels(&mut doc.layers, keep).map_err(|e| bad("image.crop", e))?;
                 for_each_layer(&mut doc.layers, &mut |l| {
                     if let Some(m) = &mut l.mask {
                         m.surface = crop_surface(&m.surface, keep);
