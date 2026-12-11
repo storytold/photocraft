@@ -65,7 +65,10 @@ fn the_color_swatch_opens_the_picker_and_ok_sets_the_path_color() {
     let picker = top(h.state()).expect("the swatch opens the Color Picker");
     assert!(matches!(target(h.state(), picker), Some(PickTarget::PathColor)));
     testing::set_color(h.state_mut(), picker, "#123456");
+    // The options bar replays its last pass while its version holds: the colour OK sets must move it.
+    let bar = crate::panels::region_versions::options_bar(h.state());
     crate::dialogs::testing::confirm(h.state_mut(), picker).unwrap();
+    assert_ne!(crate::panels::region_versions::options_bar(h.state()), bar, "the options bar shows the new colour");
     assert_eq!(h.state().ui.view.path_options.color, Some([0x12, 0x34, 0x56]));
     assert_eq!(super::path_options(h.state()).color, Some([0x12, 0x34, 0x56]), "what the paths are drawn with");
 }
