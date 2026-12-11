@@ -469,6 +469,35 @@ fn presets_save_load_delete_round_trip() {
     assert!(s.execute("brush.presets.save", json!({})).is_err());
 }
 
+/// Saving or updating a preset checks the brush as `tools.setBrush` does, so a preset that could
+/// never be picked again is refused and nothing is stored.
+#[test]
+fn presets_save_and_update_refuse_brushes_set_brush_refuses() {
+    let mut s = session(10, 10);
+    s.execute("brush.presets.save", json!({"name": "Mine"})).unwrap();
+    let too_big = f64::from(photocraft_paint::MAX_BRUSH_SIZE) * 2.0;
+    let too_far = f64::from(photocraft_paint::MAX_SCATTER) * 2.0;
+    let bad = [
+        json!({"size": too_big}),
+        json!({"dualBrush": {"enabled": true, "size": too_big}}),
+        json!({"scattering": {"enabled": true, "scatter": {"jitter": too_far}}}),
+        json!({"scattering": {"enabled": true, "scatter": {"jitter": -0.5}}}),
+        json!({"dualBrush": {"enabled": true, "scatter": too_far}}),
+    ];
+    for patch in bad {
+        assert!(s.execute("tools.setBrush", json!({"brush": patch.clone()})).is_err(), "setBrush refuses {patch}");
+        let (presets, current, brush) = (s.tools.presets.clone(), s.tools.current_preset.clone(), s.tools.brush.clone());
+        assert!(s.execute("brush.presets.save", json!({"name": "Bad", "brush": patch.clone()})).is_err(), "save refuses {patch}");
+        assert!(s.execute("brush.presets.save", json!({"name": "Mine", "brush": patch.clone()})).is_err(), "replace refuses {patch}");
+        assert!(s.execute("brush.presets.update", json!({"name": "Mine", "brush": patch.clone()})).is_err(), "update refuses {patch}");
+        assert_eq!((&s.tools.presets, &s.tools.current_preset, &s.tools.brush), (&presets, &current, &brush), "nothing changed for {patch}");
+    }
+    // The limits themselves still save, and a disabled section's values are not checked.
+    let at_limit = json!({"size": photocraft_paint::MAX_BRUSH_SIZE, "dualBrush": {"enabled": false, "size": too_big}});
+    s.execute("brush.presets.save", json!({"name": "Edge", "brush": at_limit})).unwrap();
+    s.execute("tools.setBrush", json!({"preset": "Edge"})).unwrap();
+}
+
 /// The New Brush Preset dialog's boxes (#4490): a preset saved without Capture Brush Size or
 /// Include Tool Settings leaves the tool's size, mode, opacity, flow and pressure buttons as they
 /// are when picked; one saved with Include Color brings its colour back as the foreground. A preset
