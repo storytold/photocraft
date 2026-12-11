@@ -122,6 +122,61 @@ fn fractional_press_keeps_its_anchor_and_the_released_edge_matches_the_guides() 
 }
 
 #[test]
+fn paragraph_box_in_a_new_document_window_snaps_to_its_guides() {
+    use crate::canvas::{document_display::CanvasHost, extra_windows};
+    use craft::behavior::kurbo::Point;
+    use craft::ui::canvas::ToolHost;
+    use egui::{Event, PointerButton};
+    use egui_kittest::Harness;
+
+    let mut app = app(Tool::Type);
+    app.ui.extras.rulers = false;
+    app.ui.panels.context_task_bar = false;
+    guide(&mut app, "vertical", 150.25);
+    guide(&mut app, "horizontal", 144.75);
+    let ctx = app.ctx().clone();
+    crate::menus::invoke(&mut app, &ctx, "window.arrange.newWindowForDocument", json!({})).unwrap();
+    let window = app.ui.document_windows.floating.last().unwrap().0.id;
+    let window_view = app.ui.window_views.get_mut(&window).expect("New Window keeps its own view");
+    window_view.center = [200.0, 150.0];
+    window_view.zoom = 1.0;
+    window_view.clear_pending();
+    app.ui.views[0].zoom = 2.0;
+    let host = CanvasHost { idx: 0, window: Some(window) };
+    assert!(!host.is_primary(&app));
+
+    // Draw the New Window through its ordinary canvas path in the harness's embedded viewport.
+    let mut h = Harness::builder().with_size(egui::vec2(900.0, 700.0)).with_context(ctx).build_ui_state(
+        |ui, (app, ready): &mut (Box<PhotocraftApp>, bool)| {
+            if *ready {
+                extra_windows(app, ui);
+            }
+        },
+        (app, false),
+    );
+    PhotocraftApp::setup_context(&h.ctx, crate::theme::AppTheme::pro());
+    h.state_mut().1 = true;
+    h.run_steps(4);
+    let view = ToolHost::shown_space(&h.ctx, host.canvas_id()).expect("the secondary canvas was shown").view;
+    let (start, end) = (view.to_screen(Point::new(100.0, 80.0)), view.to_screen(Point::new(145.0, 140.0)));
+    assert!(view.rect.contains(start) && view.rect.contains(end));
+
+    h.event(Event::PointerMoved(start));
+    h.run_steps(2);
+    h.event(Event::PointerButton { pos: start, button: PointerButton::Primary, pressed: true, modifiers: Modifiers::NONE });
+    h.run_steps(1);
+    h.event(Event::PointerMoved(end));
+    h.run_steps(1);
+    h.event(Event::PointerButton { pos: end, button: PointerButton::Primary, pressed: false, modifiers: Modifiers::NONE });
+    h.run_steps(2);
+
+    let [x, y, width, height] = box_geometry(&h.state().0);
+    for (actual, expected) in [(x, 100.0), (y, 80.0), (x + width, 150.25), (y + height, 144.75)] {
+        assert!((actual - expected).abs() < 0.01, "{actual} should match {expected}");
+    }
+}
+
+#[test]
 fn ctrl_is_latched_at_press_and_vertical_type_and_snap_off_keep_their_raw_box() {
     let ctrl = if cfg!(target_os = "macos") { Modifiers::CTRL } else { Modifiers::COMMAND };
     for (tool, enabled, press, later, expected) in [
