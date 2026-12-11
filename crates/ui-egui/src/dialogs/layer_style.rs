@@ -44,6 +44,8 @@ use crate::{PhotocraftApp, color_picker_ui};
 
 #[cfg(test)]
 mod bevel_reset_angle_tests;
+#[cfg(test)]
+mod blend_mode_list_tests;
 pub(crate) mod color_picker;
 mod contour;
 #[cfg(test)]
@@ -550,6 +552,7 @@ pub fn open(app: &mut PhotocraftApp, select: Option<&str>) -> Option<DialogId> {
         .specs(specs)
         .blend_keys(keys)
         .blend_modes(blend_modes(&layer))
+        .blending_options_modes(blending_options_modes(&layer))
         .patterns(PresetSource::new(pattern_presets(app, &ctx), PresetFns::new(pattern_rows)))
         .user_contours(contour::user_contours(app))
         .sampler(contour::sampler)
@@ -667,12 +670,25 @@ fn specs(keys: &HashMap<String, String>, user: &Map<String, Value>, light: f32) 
         .collect()
 }
 
-/// The blend modes of the dialog's selects: Photoshop's, plus the layer's own Paint.NET mode when
-/// it has one (an imported .pdn).
+/// The blend modes of the effect pages' selects: the Layers panel's list without Pass Through, so
+/// the layer modes plus the layer's own Paint.NET mode when it has one (an imported .pdn).
 fn blend_modes(layer: &Layer) -> Vec<Entry<String>> {
-    let own = photocraft_color::BlendMode::PAINT_NET_MODES.into_iter().find(|m| m.label() == layer.blend.label());
-    let modes: Vec<_> =
-        photocraft_color::BlendMode::LAYER_MODES.into_iter().chain(own).map(|mode| crate::panels::blend_entry(mode.label().to_string(), mode)).collect();
+    mode_entries(false, layer)
+}
+
+/// The Blending Options page's Blend Mode list: the Layers panel's modes, so a group offers Pass
+/// Through first, with a separator between it and Normal (#14853).
+fn blending_options_modes(layer: &Layer) -> Vec<Entry<String>> {
+    mode_entries(layer.is_group(), layer)
+}
+
+fn mode_entries(group: bool, layer: &Layer) -> Vec<Entry<String>> {
+    use photocraft_color::BlendMode;
+    let modes: Vec<_> = crate::panels::blend_options(group, layer.blend)
+        .into_iter()
+        .map(|(mode, label)| crate::panels::blend_entry(label.to_string(), mode))
+        .map(|entry| if group && entry.key == BlendMode::Normal.label() { entry.heads_group() } else { entry })
+        .collect();
     blend_entries(&modes, |mode| Label::from(tl!(mode.key.as_str()).to_string()))
 }
 
