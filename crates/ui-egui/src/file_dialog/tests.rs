@@ -1504,12 +1504,12 @@ fn save_a_copy_appends_copy_unless_the_preference_says_not_to() {
 }
 
 #[test]
-fn import_variable_data_sets_menu_asks_for_a_csv_and_imports_it() {
+fn parameterized_import_without_a_path_keeps_the_scripted_csv_picker() {
     let (mut app, files, _) = app();
     let ctx = egui::Context::default();
     let layer = app.session.active().unwrap().doc.layers[0].id.0;
     app.run("image.variables.define", json!({"defs": [{"name": "headline", "layer": layer, "type": "textReplacement"}]})).unwrap();
-    assert_eq!(crate::menus::invoke(&mut app, &ctx, "file.import.variableDataSets", json!({})).unwrap(), json!({"fileDialog": "open"}));
+    assert_eq!(crate::menus::invoke(&mut app, &ctx, "file.import.variableDataSets", json!({"delimiter": ","})).unwrap(), json!({"fileDialog": "open"}));
     let asked = last_request(&files);
     assert_eq!((asked.kind, asked.filters), (PickKind::Open, vec![FileFilter::new("Supported Files", &["csv", "txt"])]));
     answer(&files, Picked::Contents(vec![("sets.csv".into(), b"headline\nHello\nWorld\n".to_vec())]));
@@ -1523,7 +1523,7 @@ fn import_variable_data_sets_menu_alerts_on_a_bad_file() {
     let ctx = egui::Context::default();
     let layer = app.session.active().unwrap().doc.layers[0].id.0;
     app.run("image.variables.define", json!({"defs": [{"name": "headline", "layer": layer, "type": "textReplacement"}]})).unwrap();
-    crate::menus::invoke(&mut app, &ctx, "file.import.variableDataSets", json!({})).unwrap();
+    crate::menus::invoke(&mut app, &ctx, "file.import.variableDataSets", json!({"delimiter": ","})).unwrap();
     answer(&files, Picked::Contents(vec![("sets.csv".into(), b"headline,extra\nHello,x\n".to_vec())]));
     app.poll_file_dialog();
     // Refused: nothing imported, and the user gets an alert that says why (#13923).
@@ -1540,7 +1540,7 @@ fn import_variable_data_sets_menu_alerts_on_a_bad_file() {
 fn import_variable_data_sets_menu_alerts_on_an_empty_file() {
     let (mut app, files, _) = app();
     let ctx = egui::Context::default();
-    crate::menus::invoke(&mut app, &ctx, "file.import.variableDataSets", json!({})).unwrap();
+    crate::menus::invoke(&mut app, &ctx, "file.import.variableDataSets", json!({"delimiter": ","})).unwrap();
     answer(&files, Picked::Contents(vec![("sets.csv".into(), b"\n  \n".to_vec())]));
     app.poll_file_dialog();
     // An empty file is refused like any other that does not fit: an alert, and the prefixed message (#13923).
