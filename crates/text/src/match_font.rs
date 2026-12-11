@@ -102,7 +102,7 @@ pub fn recognize_fonts(
     script: MatchScript,
     ctl: &Interrupt,
 ) -> Result<Vec<FontMatch>, MatchFontError> {
-    let candidates = candidates(engine, script);
+    let candidates = candidates(engine, script, ctl);
     recognize_among(engine, composite, canvas, area, &candidates, ctl)
 }
 
@@ -151,22 +151,12 @@ impl MatchFontJob {
                 let _ = tx.send(result);
             }
         };
-        // The closure moves into the thread; when no thread can be started it is lost with the
-        // error, so it is built once more from a shared slot.
-        let slot = Arc::new(std::sync::Mutex::new(Some(run)));
-        let thread_slot = Arc::clone(&slot);
-        let spawned = std::thread::Builder::new().name("photocraft-match-font".into()).spawn(move || {
-            let run = thread_slot.lock().ok().and_then(|mut s| s.take());
-            if let Some(run) = run {
-                run();
-            }
-        });
-        if spawned.is_err() {
-            let run = slot.lock().ok().and_then(|mut s| s.take());
-            if let Some(run) = run {
-                run();
-            }
-        }
+        #[cfg(target_arch = "wasm32")]
+        run();
+        // A thread that cannot start drops the closure and its sender with the error; the result
+        // then reads `Stopped` instead of the search running on the caller.
+        #[cfg(not(target_arch = "wasm32"))]
+        let _ = std::thread::Builder::new().name("photocraft-match-font".into()).spawn(run);
         MatchFontJob { cancel, rx }
     }
 
@@ -362,6 +352,22 @@ fn glyphs_of(cov: &Coverage, min_line: f32, min_part: f32) -> Vec<Glyph> {
             y += 1;
         }
     }
+    // A band of detached parts only (the dots over a line of i and j, accents) joins the band
+    // just below when each part sits over a glyph of it, so the parts stay with their glyphs
+    // whether or not a taller letter spans the gap.
+    let parts = |(top, bottom): (usize, usize)| comps.iter().filter(move |c| c.pixels >= 3 && c.y0 >= top && c.y1 <= bottom);
+    let mut bands: Vec<(usize, usize)> = Vec::new();
+    for line in lines {
+        if let Some(above) = bands.last_mut() {
+            let above_h = above.1 - above.0;
+            if line.0 - above.1 <= above_h && above_h * 2 <= line.1 - line.0 && parts(*above).all(|a| parts(line).any(|b| stacked(a, b))) {
+                above.1 = line.1;
+                continue;
+            }
+        }
+        bands.push(line);
+    }
+    let lines = bands;
     let tallest = lines.iter().map(|(a, b)| b - a).max().unwrap_or(0);
     let mut out = Vec::new();
     for (top, bottom) in lines {
@@ -376,10 +382,7 @@ fn glyphs_of(cov: &Coverage, min_line: f32, min_part: f32) -> Vec<Glyph> {
         let mut units: Vec<(Component, Vec<u32>)> = Vec::new();
         for k in members {
             let c = comps[k];
-            let joined = units.iter_mut().rev().take(3).find(|(u, _)| {
-                let overlap = u.x1.min(c.x1).saturating_sub(u.x0.max(c.x0));
-                overlap * 2 >= (u.x1 - u.x0).min(c.x1 - c.x0)
-            });
+            let joined = units.iter_mut().rev().take(3).find(|(u, _)| stacked(u, &c));
             match joined {
                 Some((u, ls)) => {
                     u.x0 = u.x0.min(c.x0);
@@ -401,6 +404,13 @@ fn glyphs_of(cov: &Coverage, min_line: f32, min_part: f32) -> Vec<Glyph> {
         }
     }
     out
+}
+
+/// Whether `a` and `b` overlap horizontally by at least half the narrower one (the dot of an i
+/// over its stem, an accent over its letter).
+fn stacked(a: &Component, b: &Component) -> bool {
+    let overlap = a.x1.min(b.x1).saturating_sub(a.x0.max(b.x0));
+    overlap * 2 >= (a.x1 - a.x0).min(b.x1 - b.x0)
 }
 
 /// The [`Glyph`] of the components `labels_in` inside `u`.
@@ -482,14 +492,18 @@ pub(crate) struct Candidate {
     chars: String,
 }
 
-/// The faces of `engine` that have the script's characters.
-fn candidates(engine: &mut TextEngine, script: MatchScript) -> Vec<Candidate> {
+/// The faces of `engine` that have the script's characters; fewer when `ctl` cancels the search
+/// (which then ends at its next check).
+fn candidates(engine: &mut TextEngine, script: MatchScript, ctl: &Interrupt) -> Vec<Candidate> {
     let repertoire: String = match script {
         MatchScript::Roman => LATIN.to_string(),
         MatchScript::Japanese => format!("{LATIN}{JAPANESE}"),
     };
     let mut out = Vec::new();
     for family in engine.fonts.families() {
+        if ctl.cancelled() {
+            break;
+        }
         let faces = engine.fonts.faces(&family);
         let Some(info) = engine.fonts.fcx.collection.family_by_name(&family) else {
             continue;
@@ -588,4 +602,36 @@ fn rank(engine: &mut TextEngine, glyphs: &[Glyph], candidates: &[Candidate], ctl
     scored.sort_by(|a, b| a.score.total_cmp(&b.score));
     scored.truncate(MAX_MATCHES);
     Ok(scored)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::{Coverage, glyphs_of};
+
+    /// A 40×20 box with two dotted stems (3-row dots over 12-row stems, a 2-row gap), and with
+    /// `tall` a full-height stem beside them that spans the gap.
+    fn dotted_stems(tall: bool) -> Coverage {
+        let (width, height) = (40, 20);
+        let mut ink = vec![0.0; width * height];
+        let mut fill = |x0: usize, x1: usize, y0: usize, y1: usize| (y0..y1).for_each(|y| (x0..x1).for_each(|x| ink[y * width + x] = 1.0));
+        for x in [5, 12] {
+            fill(x, x + 3, 2, 5);
+            fill(x, x + 3, 7, 19);
+        }
+        if tall {
+            fill(25, 28, 2, 19);
+        }
+        Coverage { width, height, ink }
+    }
+
+    #[test]
+    fn a_dot_band_stays_with_its_stems_without_a_taller_neighbour() {
+        let alone = glyphs_of(&dotted_stems(false), 0.7, 0.25);
+        let beside = glyphs_of(&dotted_stems(true), 0.7, 0.25);
+        assert_eq!(alone.len(), 2);
+        assert_eq!(beside.len(), 3);
+        for (a, b) in alone.iter().zip(&beside) {
+            assert_eq!(a.cells, b.cells, "the dotted stem reads differently without a taller neighbour");
+        }
+    }
 }
