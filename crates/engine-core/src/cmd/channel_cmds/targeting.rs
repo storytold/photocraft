@@ -1,15 +1,20 @@
 use super::manage::fix_view_now;
 use super::planes::{GraySurface, color_count, materialize};
 use super::refs::{ChanRef, bad, parse_ref};
-use super::view::{ChannelTarget, touch};
+use super::view::{ChannelTarget, color_names, display_mode, touch};
 use super::{ColorMode, Document, EngineError, Layer, LayerId, Rect, Result, Session, Surface, Value, from_rgba, json, list};
+use photocraft_paint::BrushSettings;
+
+#[cfg(test)]
+#[path = "../../eraser_selected_areas_channel_tests.rs"]
+mod eraser_selected_areas_channel_tests;
 
 // ---------------------------------------------------------------------------------------------
 // Targets for pixel commands
 
 /// Where a pixel command writes, from its `"target"` param.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
-pub(crate) enum Target {
+pub enum Target {
     Pixels,
     Mask,
     /// A smart object's filter mask (`"target":"filterMask"`): where it is black the smart
@@ -19,9 +24,17 @@ pub(crate) enum Target {
     QuickMask,
 }
 
+impl Target {
+    /// A gray target takes the Eraser's background as paint. A saved channel stores the gray it
+    /// shows, so the background goes in as it is under either Color Indicates (#17641).
+    pub fn erase_with_background(self, s: &Session, brush: BrushSettings) -> BrushSettings {
+        BrushSettings { erase: false, color: crate::color_cmds::swatch_in_doc(s, s.tools.background), ..brush }
+    }
+}
+
 /// An alpha index that cannot fit this platform stays an unaddressable alpha target. Using
 /// usize::MAX makes the later checked lookup fail instead of wrapping or falling back to pixels.
-pub(crate) fn target_of(p: &Value) -> Target {
+pub fn target_of(p: &Value) -> Target {
     match p.get("target") {
         Some(Value::String(s)) => match s.as_str() {
             "mask" => Target::Mask,
@@ -35,7 +48,7 @@ pub(crate) fn target_of(p: &Value) -> Target {
 }
 
 /// The target is an alpha channel or the Quick Mask (no layer involved).
-pub(crate) fn is_channel_target(p: &Value) -> bool {
+pub fn is_channel_target(p: &Value) -> bool {
     matches!(target_of(p), Target::Alpha(_) | Target::QuickMask)
 }
 
@@ -65,7 +78,7 @@ pub(crate) fn invert_region(s: &mut Surface, r: Rect) -> Result<()> {
 }
 
 /// The surface a pixel command writes to and whether the layer's transparency is locked.
-pub(crate) fn target_surface<'a>(doc: &'a mut Document, layer: Option<LayerId>, p: &Value) -> Result<(&'a mut Surface, bool)> {
+pub fn target_surface<'a>(doc: &'a mut Document, layer: Option<LayerId>, p: &Value) -> Result<(&'a mut Surface, bool)> {
     match target_of(p) {
         Target::Alpha(i) => {
             let n = doc.channels.len();
@@ -119,22 +132,40 @@ pub(crate) fn channel_surface_for_filter<'a>(doc: &'a mut Document, layer: Optio
     Ok(Some(surf))
 }
 
+/// The fill-key commands (Edit › Fill shortcuts with the foreground, background or history),
+/// routed to the Channels panel target like `edit.fill`.
+pub const FILL_KEY_IDS: [&str; 5] =
+    ["edit.fillForeground", "edit.fillBackground", "edit.fillForegroundPreserve", "edit.fillBackgroundPreserve", "edit.fillHistory"];
+
 /// Commands that edit a targeted layer mask in place of the layer: the Image › Adjustments table,
-/// the filters and the fills (Edit › Fill and its keys). A mask target enables them on any layer
-/// with a mask, so ⌘I inverts an adjustment layer's mask (#780) and Fill fills it (#2456) as in
-/// Photoshop.
+/// the filters, the fills (Edit › Fill and its keys) and Edit › Stroke. A mask target enables them
+/// on any layer with a mask, so ⌘I inverts an adjustment layer's mask (#780), Fill fills it (#2456)
+/// and Stroke strokes it (#20560) as in Photoshop.
 fn edits_mask(id: &str) -> bool {
     id.strip_prefix("image.adjustments.").is_some_and(|kind| crate::adjust_params::default_for(kind, ColorMode::Rgb).is_ok())
         || crate::filters::params_for(id, &Value::Null).is_some()
-        || id == "edit.fill"
+        || matches!(id, "edit.fill" | "edit.stroke")
         // Copying a targeted mask (#2928).
         || matches!(id, "edit.copy" | "edit.cut" | "edit.clear")
-        || crate::fill_key_cmds::IDS.contains(&id)
+        || FILL_KEY_IDS.contains(&id)
 }
 
 /// The precondition of `id` when `p` targets the active layer's mask (`"target":"mask"`): the
-/// layer needs a mask. None when another precondition applies.
+/// layer needs a mask. None when another precondition applies. Channel Mixer checks every target
+/// but the filter mask itself, a layer mask included (#14406).
 pub(crate) fn mask_target_enabled(s: &Session, id: &str, p: &Value) -> Option<std::result::Result<(), String>> {
+    // Brightness/Contrast refuses a hidden pixel layer, judged on the call's own params so that a
+    // channel target or a `"layer"` they name counts, not only the active layer (#14359).
+    if id == crate::adjust_cmds::BRIGHTNESS_CONTRAST_ID
+        && let Some(r) = crate::adjust_cmds::brightness_contrast_enabled_with(s, p)
+    {
+        return Some(r);
+    }
+    if id == crate::adjust_cmds::CHANNEL_MIXER_ID
+        && let Some(r) = crate::adjust_cmds::channel_mixer_enabled_with(s, p)
+    {
+        return Some(r);
+    }
     match target_of(p) {
         // The commands that paint, fill, filter or adjust the filter mask need a smart object with
         // smart filters, not a pixel layer. Paste keeps its own check (something to paste).
@@ -237,7 +268,7 @@ pub(crate) fn routed(id: &str) -> bool {
         || matches!(id, "paint.magicEraser" | "paint.backgroundEraser" | "paint.colorReplacement" | "shape.paint" | "path.fill" | "path.stroke" | "edit.clear" | "edit.cut")
         || id.starts_with("image.adjustments.")
         || matches!(id, "edit.fill" | "image.applyImage")
-        || crate::fill_key_cmds::IDS.contains(&id)
+        || FILL_KEY_IDS.contains(&id)
         || PAINT_IDS.contains(&id)
         // Pasting into a targeted mask or channel (#1035); Copy takes a targeted mask (#2928).
         || id == "edit.copy"
@@ -254,7 +285,7 @@ pub(crate) fn routed(id: &str) -> bool {
 }
 
 /// Fill in `"target"` from the targeted channel (or Quick Mask mode) when the caller gave none.
-pub(crate) fn inject_target(s: &Session, id: &str, params: Value) -> Value {
+pub fn inject_target(s: &Session, id: &str, params: Value) -> Value {
     if !routed(id) || params.get("target").is_some() {
         return params;
     }
@@ -307,7 +338,7 @@ pub(crate) fn filter_mask_layer(s: &Session, id: &str, params: &Value) -> Option
 }
 
 /// The colour channel pixel commands are limited to, if a single colour channel is targeted.
-pub(crate) fn color_restriction(s: &Session, id: &str, params: &Value) -> Option<crate::color_channels::Restriction> {
+pub fn color_restriction(s: &Session, id: &str, params: &Value) -> Option<crate::color_channels::Restriction> {
     if !routed(id) || is_channel_target(params) || crate::commands::is_mask_target(params) {
         return None;
     }
@@ -325,7 +356,7 @@ pub(crate) fn color_restriction(s: &Session, id: &str, params: &Value) -> Option
 
 /// After a pixel edit with colour channel `k` targeted, put the other channels (and the layer's
 /// transparency) of layer `id` back as they were. Only changed tiles are touched.
-pub(crate) fn restrict_to_color(before: &Document, after: &mut Document, id: LayerId, colors: crate::color_channels::ColorChannels) -> Result<()> {
+pub fn restrict_to_color(before: &Document, after: &mut Document, id: LayerId, colors: crate::color_channels::ColorChannels) -> Result<()> {
     let Some(old) = before.layer(id).and_then(Layer::surface) else { return Ok(()) };
     let Some(new) = after.layer_mut(id).and_then(Layer::surface_mut) else { return Ok(()) };
     let extent = before.bounds().union(&old.content_bounds()).union(&new.content_bounds());
@@ -387,12 +418,12 @@ pub(crate) fn clear_channel(doc: &mut Document, target: &Value, background: [f32
         return Ok(());
     }
     let (surf, _) = target_surface(doc, None, target)?;
-    crate::fill_cmds::fill_color(surf, area, [background[0], background[1], background[2], 1.0], sel.as_ref())
+    crate::pixel_fill::fill_color(surf, area, [background[0], background[1], background[2], 1.0], sel.as_ref())
 }
 
 /// The active document targets an alpha channel or is in Quick Mask mode, so pixel commands
 /// work without a pixel layer.
-pub(crate) fn edits_channel(s: &Session) -> bool {
+pub fn edits_channel(s: &Session) -> bool {
     s.active().is_some_and(|st| {
         st.doc.quick_mask.is_some() && st.channel_view.target == ChannelTarget::Composite
             || matches!(st.channel_view.target, ChannelTarget::Alpha(i) if i < st.doc.channels.len())
@@ -400,7 +431,7 @@ pub(crate) fn edits_channel(s: &Session) -> bool {
 }
 
 /// Target the active layer's mask, as clicking its thumbnail does.
-pub(crate) fn target_layer_mask(s: &mut Session) {
+pub fn target_layer_mask(s: &mut Session) {
     target(s, ChannelTarget::LayerMask);
 }
 
@@ -432,7 +463,7 @@ pub(super) fn target(s: &mut Session, t: ChannelTarget) {
         }
         fix_view_now(st);
     }
-    s.tools.target_mask(t == ChannelTarget::LayerMask);
+    s.set_tools_mask_target(t == ChannelTarget::LayerMask);
 }
 
 fn parse_target(s: &Session, p: &Value, cmd: &str) -> Result<ChannelTarget> {
@@ -506,11 +537,16 @@ pub(super) fn target_cmd(s: &mut Session, p: &Value) -> Result<Value> {
 /// The channel shortcuts' modifier as the platform writes it, for error messages (`⌘4`, `Ctrl+4`).
 pub(super) const SLOT_KEY: &str = if cfg!(target_os = "macos") { "⌘" } else { "Ctrl+" };
 
+/// Number of component shortcuts before the alpha shortcuts, matching the channel rows in Indexed mode.
+pub(super) fn shortcut_color_count(doc: &Document) -> usize {
+    let count = color_names(display_mode(doc)).len();
+    if count > 1 { count } else { 0 }
+}
+
 /// ⌘2 composite, ⌘3… colour channels then alpha channels (Photoshop CC defaults).
 pub(super) fn target_slot(s: &mut Session, slot: usize) -> Result<Value> {
     let doc = &s.active().ok_or(EngineError::NoDocument)?.doc;
-    let colors = color_count(doc);
-    let shown_colors = if colors > 1 { colors } else { 0 };
+    let shown_colors = shortcut_color_count(doc);
     let t = match slot {
         2 => ChannelTarget::Composite,
         n if n - 3 < shown_colors => ChannelTarget::Color(n - 3),
