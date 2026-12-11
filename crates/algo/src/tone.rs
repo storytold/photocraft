@@ -199,7 +199,7 @@ pub struct HdrToning {
     pub radius: f32,
     /// Edge glow strength 0.1..=4.
     pub strength: f32,
-    /// 0.1..=2 (1 = neutral; lower = more contrast).
+    /// 0.01..=9.99 (1 = neutral; lower = more contrast).
     pub gamma: f32,
     /// -5..=5 stops.
     pub exposure: f32,
@@ -220,8 +220,9 @@ pub mod checked_hdr;
 impl Default for HdrToning {
     fn default() -> Self {
         HdrToning {
-            radius: 30.0,
-            strength: 0.5,
+            // The reference application's factory defaults (#14720).
+            radius: 7.68,
+            strength: 0.5296,
             gamma: 1.0,
             exposure: 0.0,
             detail: 30.0,
@@ -316,7 +317,7 @@ fn local_adaptation(px: &mut [[f32; 4]], w: usize, h: usize, p: &HdrToning, anch
     };
     let detail = 1.0 + p.detail / 100.0;
     let exposure = 2f32.powf(p.exposure);
-    let gamma = p.gamma.clamp(0.1, 4.0);
+    let gamma = p.gamma.clamp(0.01, 9.99);
     let mut sorted = p.curve.clone();
     sorted.sort_by(|a, b| a.0.total_cmp(&b.0));
     // Per-pixel tone map: embarrassingly parallel (base/logl read by index).
