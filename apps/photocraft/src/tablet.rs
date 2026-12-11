@@ -1,90 +1,46 @@
-//! Pen tablet pressure, tilt, rotation and eraser end on macOS and Linux X11 (issue #79), and
+//! Pen tablet pressure, tilt, rotation and eraser end on macOS and Linux (X11 and Wayland, issue #79), and
 //! barrel button (#5905) and eraser end (#2285) on Windows.
 //!
-//! winit 0.30 drops tablet data on both macOS and X11, so `photocraft-tablet` reads it beside winit
-//! (an AppKit local event monitor; XInput2 raw events on a second X connection) and this module writes
-//! each sample into the UI's [`StylusFeed`], where the canvas reads it exactly like the web runner's
-//! Pointer Events and automation's simulated pen. On Windows, winit forwards `WM_POINTER` pressure
-//! as touch force, but drops `PEN_FLAG_BARREL` (`0x0001`) and the eraser end (`PEN_FLAG_INVERTED`);
-//! `photocraft-tablet` recovers them through thread-local message hooks beside winit. With Windows
-//! Ink disabled for the tablet, the optional WinTab mode reads pressure, tilt, rotation and the
-//! eraser end from a WinTab 1.4 system context instead ([`install_wintab`]).
-//!
-//! Wayland compositors give a pen only to clients that bind the tablet protocol
-//! (`zwp_tablet_v2`), which winit 0.30 doesn't (and binding it on winit's connection needs
-//! `unsafe`, see the crate docs): there the pen does nothing in the window, not even move the
-//! pointer (#639). Xwayland binds it and serves the pen as an XInput2 device, so with a pen
-//! attached the app opens its window through Xwayland ([`display_session`]), where the X11 reader
-//! gets pressure, tilt and the eraser end.
+//! craft-libs' `craft_tablet::egui::Tablet` starts the reader that fits the window (XInput2, Wayland tablet-v2, the
+//! AppKit monitor, the Windows pointer hooks, or WinTab when Preferences > Tools > Pen Tablet > Tablet input is set
+//! to WinTab) and, on native Wayland, turns the pen's moves and presses into the window's input (#639). This module
+//! is PhotoCraft's side: each sample goes into the UI's [`StylusFeed`], where the canvas reads it exactly like the
+//! web runner's Pointer Events and automation's simulated pen, and the Windows barrel button and pen end reach the
+//! UI as services.
 
-#[cfg(any(target_os = "linux", test))]
-use crate::linux_libs::DisplaySession;
-use photocraft_tablet::Sample;
+use craft_tablet::Sample;
 use photocraft_ui_egui::stylus::{PenSample, StylusFeed};
 
-/// A tablet sample as the UI's pen sample.
-#[allow(dead_code)]
+/// A tablet sample (radians) as the UI's pen sample (degrees, rotation 0..360 clockwise).
 pub fn pen_sample(s: Sample) -> PenSample {
-    PenSample { pressure: s.pressure, tilt_x: s.tilt_x, tilt_y: s.tilt_y, rotation: s.rotation, eraser: s.eraser }.sanitized()
+    PenSample {
+        pressure: s.pressure,
+        tilt_x: s.tilt[0].to_degrees(),
+        tilt_y: s.tilt[1].to_degrees(),
+        rotation: s.rotation.to_degrees().rem_euclid(360.0),
+        eraser: s.eraser,
+    }
+    .sanitized()
 }
 
 /// Writes tablet samples into `feed` (`None` = a mouse).
-#[allow(dead_code)]
-pub fn sink(feed: StylusFeed) -> impl Fn(Option<Sample>) + Send + 'static {
+pub fn sink(feed: StylusFeed) -> impl Fn(Option<Sample>) + Send + Sync + 'static {
     move |s| feed.set(s.map(pen_sample))
 }
 
-/// Install the Windows pointer message hooks (main thread; keep the result until the event loop
-/// returns). On failure this logs why: the pen barrel button and eraser end are then missed.
-#[cfg(target_os = "windows")]
-pub fn install_windows() -> Option<photocraft_tablet::windows::Monitor> {
-    let monitor = photocraft_tablet::windows::Monitor::install().map_err(|e| log::warn!("{e}")).ok()?;
-    if !monitor.tracks_leave() {
-        log::warn!("tablet input: the WH_CALLWNDPROC hook did not install, so the pen leaving the window may be missed");
-    }
-    Some(monitor)
-}
-
-/// Installs the WinTab backend on the real PhotoCraft window and returns its per-frame poll.
-///
-/// `enabled` is Preferences > Tools > Pen Tablet > Tablet input set to WinTab. With Windows Ink disabled there, the vendor
-/// driver still moves the cursor; this backend only supplies pressure/tilt/rotation/eraser
-/// through the normal stylus feed. On failure it logs why and leaves Windows Ink untouched.
-#[cfg(target_os = "windows")]
-pub fn install_wintab(cc: &eframe::CreationContext<'_>, feed: &StylusFeed, enabled: bool) -> Option<photocraft_ui_egui::TabletPollFn> {
-    if !enabled {
-        return None;
-    }
-    use eframe::wgpu::rwh::{HasWindowHandle, RawWindowHandle};
-    let hwnd = match cc.window_handle().ok()?.as_raw() {
-        RawWindowHandle::Win32(handle) => handle.hwnd.get(),
-        _ => return None,
-    };
-    let ctx = cc.egui_ctx.clone();
-    if let Err(error) = photocraft_tablet::wintab::install(hwnd, Box::new(move || ctx.request_repaint())) {
-        log::warn!("WinTab backend: {error}");
-        return None;
-    }
-    let sink = sink(feed.clone());
-    log::info!("WinTab backend active (system context)");
-    let logged = std::cell::Cell::new(false);
-    Some(Box::new(move |focused| {
-        photocraft_tablet::wintab::poll(focused, &|sample| {
-            if let Some(sample) = sample
-                && !logged.replace(true)
-            {
-                log::info!("WinTab sample: pressure={:.3} tilt=({:.1},{:.1}) eraser={}", sample.pressure, sample.tilt_x, sample.tilt_y, sample.eraser);
-            }
-            sink(sample);
-        });
-    }))
+/// Starts the pen reader for the main window, writing into `feed`; `wintab` is the WinTab preference (Windows).
+/// The canvas reads pressure from the feed, so the adapter hands the frame none. Keep the result until the
+/// event loop returns and call its `raw_input_hook` before each frame's input is processed.
+pub fn start(cc: &eframe::CreationContext<'_>, feed: &StylusFeed, wintab: bool) -> craft_tablet::egui::Tablet {
+    let options = craft_tablet::egui::Options::new("photocraft").frame_force(false).wintab(wintab).sink(sink(feed.clone()));
+    craft_tablet::egui::Tablet::start(&cc.egui_ctx, cc.winit_window().cloned(), options)
 }
 
 /// Stylus barrel button down check (Windows). The right mouse button is left to egui, which
 /// reports the logical secondary button (swapped buttons included) for the app's own window only.
 #[cfg(target_os = "windows")]
 pub fn right_button_service() -> Option<photocraft_ui_egui::RightButtonDownFn> {
-    Some(Box::new(photocraft_tablet::windows::is_barrel_button_down))
+    Some(Box::new(craft_tablet::windows_ink::is_barrel_button_down))
 }
 
 #[cfg(not(target_os = "windows"))]
@@ -96,7 +52,7 @@ pub fn right_button_service() -> Option<photocraft_ui_egui::RightButtonDownFn> {
 /// Eraser (#2285). Elsewhere the end arrives with the samples in the stylus feed.
 #[cfg(target_os = "windows")]
 pub fn pen_end_service() -> Option<photocraft_ui_egui::PenEndFn> {
-    Some(Box::new(photocraft_tablet::windows::take_pen_end))
+    Some(Box::new(craft_tablet::windows_ink::take_pen_end))
 }
 
 #[cfg(not(target_os = "windows"))]
@@ -104,122 +60,32 @@ pub fn pen_end_service() -> Option<photocraft_ui_egui::PenEndFn> {
     None
 }
 
-/// Install the AppKit tablet monitor (main thread, once winit created the shared application:
-/// from eframe's app creation, not before the event loop). Keep the result until the event loop
-/// returns. On failure this logs why: pens then paint like a mouse.
-#[cfg(target_os = "macos")]
-pub fn install_macos(feed: &StylusFeed) -> Option<photocraft_tablet::macos::Monitor> {
-    photocraft_tablet::macos::Monitor::install(sink(feed.clone())).map_err(|e| log::warn!("{e}")).ok()
-}
-
-/// The display server to open the window on: the session's own, except Xwayland on Wayland when
-/// a pen is attached (see the module docs) and Xwayland can run the window: `$DISPLAY` is set
-/// and the X11 libraries are installed. `PHOTOCRAFT_NATIVE_WAYLAND=1` keeps native Wayland.
-#[cfg(target_os = "linux")]
-pub fn display_session() -> DisplaySession {
-    let var = |k: &str| std::env::var(k).ok();
-    let session = crate::linux_libs::session_from_env(var);
-    let pen = || std::fs::read_to_string("/proc/bus/input/devices").is_ok_and(|d| has_pen(&d));
-    let x11_libs = || crate::linux_libs::available(DisplaySession::X11);
-    if pen_needs_xwayland(session, var, pen, x11_libs) {
-        eprintln!("photocraft: pen found; opening the window through Xwayland, where the pen works (PHOTOCRAFT_NATIVE_WAYLAND=1 keeps Wayland)");
-        return DisplaySession::X11;
-    }
-    session
-}
-
-/// [`display_session`]'s decision; the system probes run only when the session asks for them.
-#[cfg(any(target_os = "linux", test))]
-pub fn pen_needs_xwayland(session: DisplaySession, var: impl Fn(&str) -> Option<String>, pen: impl FnOnce() -> bool, x11_libs: impl FnOnce() -> bool) -> bool {
-    let set = |k: &str| var(k).is_some_and(|v| !v.is_empty() && v != "0");
-    session == DisplaySession::Wayland && !set("PHOTOCRAFT_NATIVE_WAYLAND") && set("DISPLAY") && pen() && x11_libs()
-}
-
-/// `BTN_TOOL_PEN` (linux/input-event-codes.h): the key a pen tablet's stylus, a pen display's or
-/// a pen-enabled touchscreen's reports (libinput treats such a device as a tablet tool).
-#[cfg(any(target_os = "linux", test))]
-const BTN_TOOL_PEN: u32 = 0x140;
-
-/// `ABS_X` and `ABS_Y` (linux/input-event-codes.h): the absolute axes every pen reports.
-#[cfg(any(target_os = "linux", test))]
-const ABS_X: u32 = 0x00;
-#[cfg(any(target_os = "linux", test))]
-const ABS_Y: u32 = 0x01;
-
-/// Is a pen among the input devices `/proc/bus/input/devices` lists? A pen is a device whose
-/// `B: KEY=` bitmap has `BTN_TOOL_PEN` *and* whose `B: ABS=` bitmap has `ABS_X` and `ABS_Y`
-/// (libinput asks the same of a tablet tool). The key alone is not enough: a virtual keyboard
-/// made with uinput (RustDesk's, for one) claims every key code, `BTN_TOOL_PEN` included, but
-/// has no absolute axes. Taking it for a pen sent the window through Xwayland, where a
-/// fractionally scaled Wayland desktop shows it upscaled and blurred (#1072, #639).
-#[cfg(any(target_os = "linux", test))]
-pub fn has_pen(devices: &str) -> bool {
-    devices.split("\n\n").any(|device| {
-        let bitmap = |name: &str| device.lines().find_map(|l| l.strip_prefix(name));
-        bitmap("B: KEY=").is_some_and(|keys| bit_set(keys, BTN_TOOL_PEN)) && bitmap("B: ABS=").is_some_and(|axes| bit_set(axes, ABS_X) && bit_set(axes, ABS_Y))
-    })
-}
-
-/// Bit `bit` of a `/proc/bus/input/devices` bitmap: hex words of the kernel's `long`, most
-/// significant first. Short or malformed bitmaps have no bits set.
-#[cfg(any(target_os = "linux", test))]
-fn bit_set(bitmap: &str, bit: u32) -> bool {
-    let bits = usize::BITS;
-    let word = usize::try_from(bit / bits).unwrap_or(usize::MAX);
-    bitmap.split_whitespace().rev().nth(word).and_then(|w| u64::from_str_radix(w, 16).ok()).is_some_and(|w| (w >> (bit % bits)) & 1 == 1)
-}
-
-/// Start the XInput2 reader when eframe runs on X11 (Xwayland included). On native Wayland,
-/// `$DISPLAY` is Xwayland, which sees none of this window's input (and a pen sample from another
-/// X app would outlive a mouse stroke here), so nothing starts.
-#[cfg(target_os = "linux")]
-pub fn spawn_x11(feed: &StylusFeed, display: Option<DisplayKind>) {
-    if display != Some(DisplayKind::X11) {
-        log::info!("tablet pressure: not available on this display server ({display:?})");
-        return;
-    }
-    match photocraft_tablet::x11::spawn(None, sink(feed.clone())) {
-        Ok(_) => log::info!("tablet: XInput2 background reader started"),
-        Err(e) => log::warn!("{e}"),
-    }
-}
-
-/// The windowing system eframe ended up on.
-#[cfg(target_os = "linux")]
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
-pub enum DisplayKind {
-    X11,
-    Wayland,
-    Other,
-}
-
-#[cfg(target_os = "linux")]
-impl DisplayKind {
-    /// From the creation context's display handle.
-    pub fn of(cc: &eframe::CreationContext<'_>) -> Option<Self> {
-        use eframe::wgpu::rwh::{HasDisplayHandle, RawDisplayHandle};
-        Some(match cc.display_handle().ok()?.as_raw() {
-            RawDisplayHandle::Xlib(_) | RawDisplayHandle::Xcb(_) => DisplayKind::X11,
-            RawDisplayHandle::Wayland(_) => DisplayKind::Wayland,
-            _ => DisplayKind::Other,
-        })
-    }
-}
-
 #[cfg(test)]
 mod tests {
     use super::*;
-    use photocraft_tablet::{Update, appkit, xi};
+    use craft_tablet::pen::Update;
+    use craft_tablet::{appkit, pen, xi};
+
+    /// A reading in degrees (rotation clockwise) as a tablet sample.
+    fn degrees(pressure: f32, tilt_x: f32, tilt_y: f32, rotation: f32, eraser: bool) -> Sample {
+        Sample { pressure, tilt: [tilt_x.to_radians(), tilt_y.to_radians()], rotation: rotation.to_radians(), eraser, wheel: None }
+    }
+
+    /// Equal within the rounding of a degree/radian round trip.
+    fn close(a: PenSample, b: PenSample) -> bool {
+        let near = |x: f32, y: f32| (x - y).abs() < 1e-3;
+        near(a.pressure, b.pressure) && near(a.tilt_x, b.tilt_x) && near(a.tilt_y, b.tilt_y) && near(a.rotation, b.rotation) && a.eraser == b.eraser
+    }
     use photocraft_ui_egui::PhotocraftApp;
     use photocraft_ui_egui::state::Tool;
     use serde_json::{Value, json};
 
     #[test]
     fn samples_map_and_sanitize() {
-        let p = pen_sample(Sample { pressure: 0.25, tilt_x: 30.0, tilt_y: -10.0, rotation: 90.0, eraser: true });
-        assert_eq!(p, PenSample { pressure: 0.25, tilt_x: 30.0, tilt_y: -10.0, rotation: 90.0, eraser: true });
-        let p = pen_sample(Sample { pressure: f32::NAN, tilt_x: 500.0, tilt_y: f32::NEG_INFINITY, rotation: -45.0, eraser: false });
-        assert_eq!(p, PenSample { pressure: 1.0, tilt_x: 90.0, tilt_y: 0.0, rotation: 315.0, eraser: false });
+        let p = pen_sample(degrees(0.25, 30.0, -10.0, 90.0, true));
+        assert!(close(p, PenSample { pressure: 0.25, tilt_x: 30.0, tilt_y: -10.0, rotation: 90.0, eraser: true }), "{p:?}");
+        let p = pen_sample(degrees(f32::NAN, 500.0, f32::NEG_INFINITY, -45.0, false));
+        assert!(close(p, PenSample { pressure: 1.0, tilt_x: 90.0, tilt_y: 0.0, rotation: 315.0, eraser: false }), "{p:?}");
         let feed = StylusFeed::default();
         let f = sink(feed.clone());
         f(Some(Sample { pressure: 0.5, ..Default::default() }));
@@ -293,8 +159,13 @@ mod tests {
     fn appkit_tablet_pressure_drives_stroke_width_and_opacity() {
         let mut st = appkit::State::default();
         let (light_dark, light_w, heavy_dark, heavy_w) = pressure_stroke(|p| {
-            let e =
-                appkit::RawEvent { kind: appkit::event_type::LEFT_MOUSE_DRAGGED, subtype: appkit::subtype::TABLET_POINT, pressure: p, ..Default::default() };
+            let e = {
+                let mut e = appkit::RawEvent::default();
+                e.kind = appkit::event_type::LEFT_MOUSE_DRAGGED;
+                e.subtype = appkit::subtype::TABLET_POINT;
+                e.pressure = p;
+                e
+            };
             match st.handle(&e) {
                 Update::Set(s) => s,
                 Update::Keep => None,
@@ -307,7 +178,13 @@ mod tests {
         // A mouse (non-tablet subtype) through the same path: full size and opacity throughout.
         let mut st = appkit::State::default();
         let (m_dark, m_w, _, _) = pressure_stroke(|p| {
-            let e = appkit::RawEvent { kind: appkit::event_type::LEFT_MOUSE_DRAGGED, subtype: appkit::subtype::MOUSE, pressure: p, ..Default::default() };
+            let e = {
+                let mut e = appkit::RawEvent::default();
+                e.kind = appkit::event_type::LEFT_MOUSE_DRAGGED;
+                e.subtype = appkit::subtype::MOUSE;
+                e.pressure = p;
+                e
+            };
             match st.handle(&e) {
                 Update::Set(s) => s,
                 Update::Keep => None,
@@ -322,11 +199,22 @@ mod tests {
     fn intuos_pressure_reaches_brush_with_sparse_axes_and_master_events() {
         use egui_kittest::Harness;
 
+        /// One raw event as craft-tablet's X11 reader reads it: keyed by its source, and a master's copy of the
+        /// event before it skipped.
+        fn read(state: &mut pen::State, copies: &mut xi::RawCopies, device: u16, source: u16, time: u32, valuators: &[(u16, f64)]) -> Update {
+            if copies.is_copy(device, source, time, 0) {
+                return Update::Keep;
+            }
+            state.handle_raw(source, valuators.iter().map(|&(n, v)| (n, v, v)))
+        }
+
         for master_first in [false, true] {
-            let mut state = xi::State::default();
+            let mut state = pen::State::default();
+            let mut copies = xi::RawCopies::default();
+            let mut time = 0;
             state.set_devices([
-                xi::Device::new(19, "Wacom Intuos3 6x11 Pen stylus", [(2, "Abs Pressure".into(), 0.0, 65536.0)]),
-                xi::Device::new(12, "Mouse", [(0, "Rel X".into(), -1.0, -1.0)]),
+                pen::Device::new(19, "Wacom Intuos3 6x11 Pen stylus", None, [(2, "Abs Pressure".into(), 0.0, 65536.0)]),
+                pen::Device::new(12, "Mouse", None, [(0, "Rel X".into(), -1.0, -1.0)]),
             ]);
             // Drive the current primary canvas through window pointer input, not the removed
             // direct ToolEvent dispatcher. The app and harness share the real input context.
@@ -359,15 +247,18 @@ mod tests {
             let at = |h: &Harness<'_, Box<PhotocraftApp>>, x: f64| h.state().last_canvas_rect.center() + egui::vec2((x - 60.0) as f32, -20.0);
             let raw = [53107.0, 50289.0, 17296.0];
             for (index, value) in raw.into_iter().enumerate() {
-                if master_first {
-                    dispatch(state.handle(2, [(2, value)]));
+                // The pen's event and its master's copy (device 2, the pen as source), in either order.
+                time += 1;
+                for device in if master_first { [2, 19] } else { [19, 2] } {
+                    dispatch(read(&mut state, &mut copies, device, 19, time, &[(2, value)]));
                 }
-                dispatch(state.handle(19, xi::valuators(&[1 << 2], &[value])));
-                if !master_first {
-                    dispatch(state.handle(2, [(2, value)]));
+                // A sparse motion that carries no pressure, and an unknown device.
+                time += 1;
+                for device in [19, 2] {
+                    dispatch(read(&mut state, &mut copies, device, 19, time, &[(0, 10.0)]));
                 }
-                dispatch(state.handle(19, [(0, 10.0)]));
-                dispatch(state.handle(99, [(2, value)]));
+                time += 1;
+                dispatch(read(&mut state, &mut copies, 99, 99, time, &[(2, value)]));
                 let x = 10.0 + index as f64 * 40.0;
                 let pos = at(&h, x);
                 h.event(egui::Event::PointerMoved(pos));
@@ -379,8 +270,8 @@ mod tests {
                 let pressure = h.state().stylus.pressure();
                 assert!((f64::from(pressure) - value / 65536.0).abs() < 1e-6);
             }
-            dispatch(state.handle(19, [(2, 0.0)]));
-            dispatch(state.handle(19, []));
+            dispatch(read(&mut state, &mut copies, 19, 19, time + 1, &[(2, 0.0)]));
+            dispatch(read(&mut state, &mut copies, 19, 19, time + 2, &[]));
             let pos = at(&h, 90.0);
             h.event(egui::Event::PointerButton { pos, button: egui::PointerButton::Primary, pressed: false, modifiers: egui::Modifiers::NONE });
             h.run_steps(4);
@@ -390,14 +281,14 @@ mod tests {
             for (index, value) in raw.into_iter().enumerate() {
                 assert_eq!(stroke["points"][index][2], json!((value / 65536.0) as f32 as f64));
             }
-            dispatch(state.handle(12, [(0, 1.0)]));
+            dispatch(read(&mut state, &mut copies, 12, 12, time + 3, &[(0, 1.0)]));
             let pos = at(&h, 10.0);
             h.event(egui::Event::PointerMoved(pos));
             h.event(egui::Event::PointerButton { pos, button: egui::PointerButton::Primary, pressed: true, modifiers: egui::Modifiers::NONE });
             h.run_steps(1);
             assert_eq!(h.state().stylus.pressure(), 1.0, "a genuine mouse remains full strength");
             h.state_mut().session.execute("prefs.set", json!({"path": "tools.useTabletPressure", "value": false})).unwrap();
-            dispatch(state.handle(19, [(2, 53107.0)]));
+            dispatch(read(&mut state, &mut copies, 19, 19, time + 4, &[(2, 53107.0)]));
             let pos = at(&h, 50.0);
             h.event(egui::Event::PointerMoved(pos));
             h.run_steps(1);
@@ -407,98 +298,78 @@ mod tests {
         }
     }
 
-    /// `/proc/bus/input/devices` of a laptop with a Wacom Intuos Pro attached (64-bit longs: the
-    /// pen's `KEY=1c03 0 0 0 0 0` has bit 0x140, BTN_TOOL_PEN) and of the same laptop without it.
-    const WITH_PEN: &str = "I: Bus=0011 Vendor=0001 Product=0001 Version=ab83\n\
-        N: Name=\"AT Translated Set 2 keyboard\"\n\
-        H: Handlers=sysrq kbd event3 leds\n\
-        B: KEY=402000000 3803078f800d001 feffffdfffefffff fffffffffffffffe\n\
-        \n\
-        I: Bus=0018 Vendor=06cb Product=ce26 Version=0100\n\
-        N: Name=\"SYNA2B33:00 06CB:CE26 Touchpad\"\n\
-        H: Handlers=mouse1 event7\n\
-        B: KEY=e520 10000 0 0 0 0\n\
-        B: ABS=2e0800000000003\n\
-        \n\
-        I: Bus=0003 Vendor=056a Product=0357 Version=0110\n\
-        N: Name=\"Wacom Intuos Pro M Pen\"\n\
-        H: Handlers=mouse2 event10\n\
-        B: KEY=1c03 0 0 0 0 0\n\
-        B: ABS=1000f000003\n";
-
+    /// The Wayland path end to end, minus the compositor: tool events → the crate's mapping → each move's sample into
+    /// this module's sink before the move reaches the window → the whole app → `paint.stroke` with the pen's pressure.
     #[test]
-    fn a_pen_is_found_by_its_btn_tool_pen_key() {
-        assert!(has_pen(WITH_PEN));
-        let without = WITH_PEN.split("\n\n").take(2).collect::<Vec<_>>().join("\n\n");
-        assert!(!has_pen(&without), "a touchpad's BTN_TOOL_FINGER (0x145) is not a pen");
-        // Short or malformed bitmaps are no pen, never a panic.
-        for keys in ["", "B: KEY=", "B: KEY=1", "B: KEY=zz 0 0 0 0 0", "B: KEY=ffffffffffffffffff 0 0 0 0 0", "B: KEY=0 0 0 0 0 0 0 0"] {
-            assert!(!has_pen(keys), "{keys:?}");
+    fn wayland_tool_events_paint_with_pressure() {
+        use craft_tablet::wayland::pointer::{Action, Button, Tool as WlTool, ToolEvent};
+        use egui_kittest::Harness;
+        let mut h = Harness::builder().with_size(egui::vec2(1280.0, 800.0)).with_max_steps(64).build_eframe(|cc| {
+            PhotocraftApp::setup_context(&cc.egui_ctx, Default::default());
+            PhotocraftApp::with_context(cc.egui_ctx.clone(), photocraft_engine::Session::new(), Default::default())
+        });
+        let app = h.state_mut();
+        app.session.execute("file.new", json!({"width": 120, "height": 80})).unwrap();
+        app.session.execute("layer.new.layer", json!({})).unwrap();
+        app.ui.tool = Tool::Brush;
+        app.sync_views();
+        let sink = sink(app.stylus.feed.clone());
+        h.run_steps(4);
+        h.state_mut().session.execute("tools.setBrush", json!({"brush": {"smoothing": {"amount": 0}}})).unwrap();
+        {
+            let view = &mut h.state_mut().ui.views[0];
+            view.zoom = 1.0;
+            view.center = [60.0, 40.0];
+            view.clear_pending();
         }
-        for abs in ["B: ABS=", "B: ABS=zz", "B: ABS=ffffffffffffffffff", "B: ABS=0 0"] {
-            assert!(!has_pen(&format!("B: KEY=1c03 0 0 0 0 0\n{abs}")), "{abs:?}");
-        }
-    }
-
-    /// #1072: RustDesk's uinput keyboard claims every key code, `BTN_TOOL_PEN` included, and has
-    /// no absolute axes (`EV=20013`: no `EV_ABS`, no `B: ABS=` line). It is no pen, so the window
-    /// stays on native Wayland, where the fractional display scale renders sharp. The bitmaps are
-    /// the device's own, from `/proc/bus/input/devices`.
-    const VIRTUAL_KEYBOARD: &str = "I: Bus=0003 Vendor=1234 Product=5678 Version=0111\n\
-        N: Name=\"RustDesk UInput Keyboard\"\n\
-        P: Phys=\n\
-        S: Sysfs=/devices/virtual/input/input54\n\
-        U: Uniq=\n\
-        H: Handlers=sysrq rfkill kbd event256 leds \n\
-        B: PROP=0\n\
-        B: EV=20013\n\
-        B: KEY=ffffffffff 0 7ffffff000301ff 1000f7fffffff 7fe001fffff000f 7ffffffffffffff ffffffff0003fdff 7fff8fff00ff03ff 1ffffffffffff07 ffffffffffffffff ffffffffffefffff fffffffffffffffe\n\
-        B: MSC=10\n\
-        B: LED=7\n";
-
-    #[test]
-    fn a_virtual_keyboard_claiming_btn_tool_pen_is_no_pen() {
-        assert!(
-            bit_set(
-                "ffffffffff 0 7ffffff000301ff 1000f7fffffff 7fe001fffff000f 7ffffffffffffff ffffffff0003fdff 7fff8fff00ff03ff 1ffffffffffff07 ffffffffffffffff ffffffffffefffff fffffffffffffffe",
-                BTN_TOOL_PEN
-            ),
-            "the fixture claims the key"
-        );
-        assert!(!has_pen(VIRTUAL_KEYBOARD));
-        // Beside a real pen, the pen is still found; the keyboard's key bits never leak into the
-        // pen's device and the pen's axes never into the keyboard's.
-        let both = format!("{VIRTUAL_KEYBOARD}\n{WITH_PEN}");
-        assert!(has_pen(&both));
-        let pen_without_axes = WITH_PEN.lines().filter(|l| !l.starts_with("B: ABS=1000f")).collect::<Vec<_>>().join("\n");
-        assert!(!has_pen(&pen_without_axes), "a pen reports absolute positions");
-        // A pen display or pen-enabled touchscreen reports the pen with its own axes.
-        let pen_display = "N: Name=\"Wacom One Pen\"\nB: KEY=1c03 0 0 0 0 0\nB: ABS=3\n";
-        assert!(has_pen(pen_display));
-        // Axes without `ABS_X` or `ABS_Y` don't count.
-        assert!(!has_pen("B: KEY=1c03 0 0 0 0 0\nB: ABS=1000f000002\n"));
-        assert!(!has_pen("B: KEY=1c03 0 0 0 0 0\nB: ABS=1000f000001\n"));
-    }
-
-    #[test]
-    fn a_pen_on_wayland_opens_the_window_through_xwayland() {
-        use std::collections::HashMap;
-        let env = |pairs: &[(&str, &str)]| {
-            let m: HashMap<String, String> = pairs.iter().map(|(k, v)| (k.to_string(), v.to_string())).collect();
-            move |k: &str| m.get(k).cloned()
+        h.run_steps(2);
+        let origin = h.state().last_canvas_rect.center() - egui::vec2(60.0, 40.0);
+        let mut tool = WlTool::default();
+        let mut last = None;
+        let mut frame = |h: &mut Harness<'_, Box<PhotocraftApp>>, events: &[ToolEvent]| {
+            for &event in events {
+                // What `craft_tablet::egui::Tablet` adds to the frame's input at scale 1 (its mapping is tested there).
+                for action in tool.handle(event) {
+                    match action {
+                        Action::Move { x, y, sample } => {
+                            sink(Some(sample));
+                            let pos = egui::pos2(x as f32, y as f32);
+                            last = Some(pos);
+                            h.event(egui::Event::PointerMoved(pos));
+                        }
+                        Action::Button { button: Button::Primary, pressed } => {
+                            let pos = last.expect("a press after a move");
+                            h.event(egui::Event::PointerButton { pos, button: egui::PointerButton::Primary, pressed, modifiers: egui::Modifiers::NONE });
+                        }
+                        Action::Leave => {
+                            sink(None);
+                            last = None;
+                            h.event(egui::Event::PointerGone);
+                        }
+                        _ => {}
+                    }
+                }
+            }
+            h.run_steps(1);
         };
-        let wayland = [("WAYLAND_DISPLAY", "wayland-0"), ("DISPLAY", ":0")];
-        assert!(pen_needs_xwayland(DisplaySession::Wayland, env(&wayland), || true, || true));
-        // No pen, no Xwayland, no X11 libraries, or the user keeps Wayland: native Wayland.
-        assert!(!pen_needs_xwayland(DisplaySession::Wayland, env(&wayland), || false, || true));
-        assert!(!pen_needs_xwayland(DisplaySession::Wayland, env(&[("WAYLAND_DISPLAY", "wayland-0")]), || true, || true));
-        assert!(!pen_needs_xwayland(DisplaySession::Wayland, env(&wayland), || true, || false));
-        let native = [("WAYLAND_DISPLAY", "wayland-0"), ("DISPLAY", ":0"), ("PHOTOCRAFT_NATIVE_WAYLAND", "1")];
-        assert!(!pen_needs_xwayland(DisplaySession::Wayland, env(&native), || true, || true));
-        let zero = [("WAYLAND_DISPLAY", "wayland-0"), ("DISPLAY", ":0"), ("PHOTOCRAFT_NATIVE_WAYLAND", "0")];
-        assert!(pen_needs_xwayland(DisplaySession::Wayland, env(&zero), || true, || true));
-        // X11 already gets the pen; the probes don't even run off Wayland.
-        assert!(!pen_needs_xwayland(DisplaySession::X11, env(&[("DISPLAY", ":0")]), || panic!("probed"), || panic!("probed")));
+        let at = |x: f32| (f64::from(origin.x + x), f64::from(origin.y + 20.0));
+        let (x0, y0) = at(10.0);
+        frame(&mut h, &[ToolEvent::HasPressure, ToolEvent::ProximityIn { on_window: true }, ToolEvent::Motion { x: x0, y: y0 }, ToolEvent::Frame]);
+        frame(&mut h, &[ToolEvent::Down, ToolEvent::Pressure(16384), ToolEvent::Frame]);
+        for (i, raw) in [32768, 49152, 65535].into_iter().enumerate() {
+            let (x, y) = at(10.0 + 25.0 * (i as f32 + 1.0));
+            frame(&mut h, &[ToolEvent::Motion { x, y }, ToolEvent::Pressure(raw), ToolEvent::Frame]);
+        }
+        frame(&mut h, &[ToolEvent::Up, ToolEvent::Pressure(0), ToolEvent::Frame]);
+        frame(&mut h, &[ToolEvent::ProximityOut, ToolEvent::Frame]);
+        h.run_steps(3);
+        let app = h.state_mut();
+        let (_, stroke) = app.session.journal.iter().rev().find(|(id, _)| id == "paint.stroke").expect("the pen painted a stroke");
+        let pressures: Vec<f64> = stroke["points"].as_array().unwrap().iter().map(|p| p[2].as_f64().unwrap()).collect();
+        assert!(pressures.len() >= 4, "{pressures:?}");
+        assert!(pressures.iter().all(|&p| p > 0.2 && p <= 1.0), "pen pressure, not mouse pressure 1 throughout: {pressures:?}");
+        assert!(pressures.first() < pressures.last(), "pressure rises along the stroke: {pressures:?}");
+        assert_eq!(app.stylus.feed.get(), None, "the pen left");
     }
 
     #[test]
@@ -507,7 +378,7 @@ mod tests {
         app.session.execute("prefs.set", json!({"path": "tools.useTabletPressure", "value": false})).unwrap();
         // The canvas copies the preference each frame; do what it does.
         app.stylus.use_pressure = app.session.prefs().tools.use_tablet_pressure;
-        sink(app.stylus.feed.clone())(Some(Sample { pressure: 0.2, tilt_x: 40.0, ..Default::default() }));
+        sink(app.stylus.feed.clone())(Some(degrees(0.2, 40.0, 0.0, 0.0, false)));
         assert_eq!(app.stylus.pressure(), 1.0);
         assert_eq!(app.stylus.sample(), None);
     }
@@ -522,7 +393,13 @@ mod tests {
                 sink(s);
             }
         };
-        let prox = |device, entering| appkit::RawEvent { kind: appkit::event_type::TABLET_PROXIMITY, device, entering, ..Default::default() };
+        let prox = |device, entering| {
+            let mut e = appkit::RawEvent::default();
+            e.kind = appkit::event_type::TABLET_PROXIMITY;
+            e.device = device;
+            e.entering = entering;
+            e
+        };
         app.ui.tool = Tool::Brush;
         send(prox(appkit::device::PEN, true));
         assert!(!photocraft_ui_egui::stylus::Stylus::sync_eraser_tool(&mut app));
@@ -532,7 +409,11 @@ mod tests {
         assert!(photocraft_ui_egui::stylus::Stylus::sync_eraser_tool(&mut app));
         assert_eq!(app.ui.tool, Tool::Eraser);
         // Mouse moves in between change nothing; the tip coming back restores the Brush.
-        send(appkit::RawEvent { kind: appkit::event_type::MOUSE_MOVED, ..Default::default() });
+        send({
+            let mut e = appkit::RawEvent::default();
+            e.kind = appkit::event_type::MOUSE_MOVED;
+            e
+        });
         assert!(!photocraft_ui_egui::stylus::Stylus::sync_eraser_tool(&mut app));
         send(prox(appkit::device::PEN, true));
         assert!(photocraft_ui_egui::stylus::Stylus::sync_eraser_tool(&mut app));
@@ -544,7 +425,7 @@ mod tests {
     #[cfg(target_os = "windows")]
     #[test]
     fn windows_eraser_end_switches_to_the_eraser_and_back() {
-        use photocraft_tablet::windows::{
+        use craft_tablet::windows_ink::{
             PEN_FLAG_ERASER, PEN_FLAG_INVERTED, WM_POINTERDOWN, WM_POINTERLEAVE, WM_POINTERUP, WM_POINTERUPDATE, handle_pointer_message,
         };
         use photocraft_ui_egui::stylus::Stylus;

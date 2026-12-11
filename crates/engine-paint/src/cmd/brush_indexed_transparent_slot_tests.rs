@@ -87,7 +87,8 @@ fn excluding_the_slot_keeps_the_alpha_threshold_and_opaque_palettes() {
         let mut partial = session(slot, false);
         partial.execute("paint.stroke", stroke(color, 0.4)).unwrap();
         let alpha = surface(&partial).rgba(12, 8)[3];
-        assert!(alpha > 0.0 && alpha < 0.5, "without a transparent index, low-opacity paint is retained");
+        // #17602: Indexed paints nothing below 50 % opacity (threshold, no blending), with or without a transparent index.
+        assert!(alpha == 0.0, "Indexed Brush below 50 % opacity paints nothing (#17602)");
     }
 }
 
