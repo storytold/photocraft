@@ -2,13 +2,13 @@
 //! separator before it reads the value: "a7" is 7, "1e2" is 12, "+20" is 20, and the other separator is dropped, so with
 //! a decimal comma "33.6" reads 336 and is kept as 100. Text without a digit is ignored.
 
+use craft::behavior::{Codec, NotAValue, NumberCodec, Reader};
 use egui::accesskit::Role;
 use egui::vec2;
 use egui_kittest::Harness;
 use egui_kittest::kittest::{NodeT, Queryable};
 use serde_json::json;
 
-use super::opacity_typed;
 use crate::PhotocraftApp;
 use crate::state::Tool;
 
@@ -59,12 +59,13 @@ fn typed_text_keeps_only_digits_minus_and_the_decimal_separator() {
 /// With a decimal comma the period is dropped: "33.6" reads 336, past the field's 100.
 #[test]
 fn a_decimal_comma_drops_the_period() {
+    let codec = NumberCodec::new(Reader::new().decimal(','), 3).filtered_decimal();
     for (typed, read) in [("a7", 7.0), ("5%", 5.0), ("50abc", 50.0), ("1e2", 12.0), ("+20", 20.0), ("0.4", 4.0), (" 7", 7.0), ("50,5", 50.5)] {
-        assert_eq!(opacity_typed(typed, ','), Some(read), "{typed:?}");
+        assert_eq!(codec.parse(typed, &None), Ok(Some(read)), "{typed:?}");
     }
     for (typed, read) in [("33.6", 336.0), ("99.5", 995.0), ("100.6", 1006.0), ("200%", 200.0)] {
-        assert_eq!(opacity_typed(typed, ','), Some(read), "{typed:?}");
+        assert_eq!(codec.parse(typed, &None), Ok(Some(read)), "{typed:?}");
         assert!(read > 100.0, "{typed:?} is past the range, which keeps 100");
     }
-    assert_eq!(opacity_typed("abc", ','), None, "no digit: ignored");
+    assert_eq!(codec.parse("abc", &None), Err(NotAValue), "no digit: ignored");
 }
