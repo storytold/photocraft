@@ -11,6 +11,7 @@
 //! listed by `path.info`, and the result is `{name, path}` in the compact JSON form.
 
 use photocraft_doc::{LayerContent, Path, PathOp};
+use photocraft_engine_core::symmetry_cmds;
 use photocraft_geom::Point;
 use photocraft_vector::edit::{self, Handle};
 use serde_json::{Value, json};
@@ -99,11 +100,21 @@ fn edit_path(s: &mut Session, cmd: &str, p: &Value, label: &str, f: impl FnOnce(
             sh.psd_raw = None;
             Ok(path_json(&sh.path))
         })?,
-        None => s.edit(label, |doc, _| {
-            let path = path_mut(doc, &name, layer)?;
-            f(path).map_err(|e| bad(cmd, e))?;
-            Ok(path_json(path))
-        })?,
+        None => {
+            // Editing the path the painting symmetry is taken from moves the symmetry with it, as `path.set` does.
+            // A vector mask (`layer`) is never a symmetry source.
+            let source = if crate::vector_cmds::is_work(Some(&name)) { "work" } else { name.as_str() }.to_owned();
+            let follows = layer.is_none() && symmetry_cmds::follows_path(s, &source);
+            let path = s.edit(label, |doc, _| {
+                let path = path_mut(doc, &name, layer)?;
+                f(path).map_err(|e| bad(cmd, e))?;
+                Ok(path_json(path))
+            })?;
+            if follows {
+                symmetry_cmds::follow_path_edit(s, &source);
+            }
+            path
+        }
     };
     Ok(json!({ "name": name, "path": path }))
 }
@@ -1022,3 +1033,7 @@ mod path_delete_last_anchor_tests;
 #[cfg(test)]
 #[path = "direct_select_history_names_tests.rs"]
 mod direct_select_history_names_tests;
+
+#[cfg(test)]
+#[path = "path_edit_symmetry_tests.rs"]
+mod path_edit_symmetry_tests;
