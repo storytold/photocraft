@@ -10,7 +10,7 @@ use craft::behavior::geometry::SnapLine;
 use craft::behavior::kurbo;
 use craft::behavior::{Axis, CancelReason, Cursor, CursorIcon, PaintedCursor};
 use craft::keymap::Mods;
-use craft::ui::canvas::{CanvasTool, GestureSnap, Snap, ToolAction, ToolContext, ToolHostResponse, ToolPath, ToolPointer, ToolRegion};
+use craft::ui::canvas::{CanvasTool, GestureSnap, Snap, ToolAction, ToolContext, ToolPath, ToolPointer, ToolRegion};
 use craft::ui::primitives::{Draw, PaintShape, StrokeColor, StrokeWidth};
 use craft::ui::style::DataColor;
 
@@ -66,9 +66,9 @@ pub(crate) fn tool<'a>(scope: &'a ToolScope<'a>, state: &'a mut TypeState, snap:
 
 /// Clears what no gesture is left to take: the press of a gesture that ended some other way, and the flag of a
 /// press that never reached the tool.
-pub(crate) fn drain(app: &mut PhotocraftApp, state: &mut TypeState, _response: &ToolHostResponse) {
+pub(crate) fn drain(state: &mut TypeState, in_gesture: bool) {
     state.began_with_session = false;
-    if !crate::canvas::tools::in_gesture(app) {
+    if !in_gesture {
         state.press = None;
         state.press_alt = false;
         state.press_shift = false;
@@ -412,6 +412,7 @@ fn create_text(app: &mut PhotocraftApp, start: [f64; 2], end: [f64; 2], bounds: 
 
 impl TypeTool<'_> {
     fn current_box(&self, cx: &ToolContext<'_>) -> Option<BoxDrag> {
+        cx.gesture_id()?;
         let start = self.state.press?;
         let end = cx.space()?.view.to_doc(cx.pointer?.pos);
         self.scope.with_app(|app| box_drag(app, start, end, self.state.press_alt, self.state.press_snap_mods, self.snap.as_ref()))
@@ -505,7 +506,7 @@ impl CanvasTool for TypeTool<'_> {
     fn cursor(&self, cx: &ToolContext<'_>) -> Cursor {
         let (Some(pointer), Some(space)) = (cx.pointer, cx.space()) else { return Cursor::System(CursorIcon::Text) };
         let at = space.view.to_doc(pointer.pos);
-        let press = self.state.press.map(|p| [p.x, p.y]);
+        let press = self.state.press.filter(|_| cx.gesture_id().is_some()).map(|p| [p.x, p.y]);
         self.scope.with_app(|app| match hover_path_target(app, at.x, at.y, cx.mods.shift, press) {
             Some(PathClick::Area { .. }) => Cursor::from(PaintedCursor::type_on(false)),
             Some(PathClick::OnPath { .. }) => Cursor::from(PaintedCursor::type_on(true)),

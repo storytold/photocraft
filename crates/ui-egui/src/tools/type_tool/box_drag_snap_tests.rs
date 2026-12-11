@@ -123,7 +123,7 @@ fn fractional_press_keeps_its_anchor_and_the_released_edge_matches_the_guides() 
 
 #[test]
 fn paragraph_box_in_a_new_document_window_snaps_to_its_guides() {
-    use crate::canvas::{document_display::CanvasHost, extra_windows};
+    use crate::canvas::document_display::CanvasHost;
     use craft::behavior::kurbo::Point;
     use craft::ui::canvas::ToolHost;
     use egui::{Event, PointerButton};
@@ -134,43 +134,57 @@ fn paragraph_box_in_a_new_document_window_snaps_to_its_guides() {
     app.ui.panels.context_task_bar = false;
     guide(&mut app, "vertical", 150.25);
     guide(&mut app, "horizontal", 144.75);
-    let ctx = app.ctx().clone();
-    crate::menus::invoke(&mut app, &ctx, "window.arrange.newWindowForDocument", json!({})).unwrap();
-    let window = app.ui.document_windows.floating.last().unwrap().0.id;
-    let window_view = app.ui.window_views.get_mut(&window).expect("New Window keeps its own view");
+    // Run the whole app, including the main canvas behind the embedded New Window.
+    let mut h = Harness::builder()
+        .with_size(egui::vec2(1440.0, 900.0))
+        .with_pixels_per_point(1.0)
+        .with_context(app.ctx().clone())
+        .with_max_steps(64)
+        .build_eframe(move |_cc| app);
+    h.run_steps(4);
+    let ctx = h.ctx.clone();
+    crate::menus::invoke(h.state_mut(), &ctx, "window.arrange.newWindowForDocument", json!({})).unwrap();
+    let window = h.state().ui.document_windows.floating.last().unwrap().0.id;
+    let window_view = h.state_mut().ui.window_views.get_mut(&window).expect("New Window keeps its own view");
     window_view.center = [200.0, 150.0];
     window_view.zoom = 1.0;
     window_view.clear_pending();
-    app.ui.views[0].zoom = 2.0;
+    h.state_mut().ui.views[0].zoom = 2.0;
+    h.state_mut().ui.views[0].clear_pending();
     let host = CanvasHost { idx: 0, window: Some(window) };
-    assert!(!host.is_primary(&app));
+    let primary = CanvasHost::primary(h.state(), 0);
+    assert!(!host.is_primary(h.state()));
 
-    // Draw the New Window through its ordinary canvas path in the harness's embedded viewport.
-    let mut h = Harness::builder().with_size(egui::vec2(900.0, 700.0)).with_context(ctx).build_ui_state(
-        |ui, (app, ready): &mut (Box<PhotocraftApp>, bool)| {
-            if *ready {
-                extra_windows(app, ui);
-            }
-        },
-        (app, false),
-    );
-    PhotocraftApp::setup_context(&h.ctx, crate::theme::AppTheme::pro());
-    h.state_mut().1 = true;
-    h.run_steps(4);
+    h.run_steps(6);
     let view = ToolHost::shown_space(&h.ctx, host.canvas_id()).expect("the secondary canvas was shown").view;
-    let (start, end) = (view.to_screen(Point::new(100.0, 80.0)), view.to_screen(Point::new(145.0, 140.0)));
+    let primary_view = ToolHost::shown_space(&h.ctx, primary.canvas_id()).expect("the primary canvas was shown").view;
+    assert_eq!((view.zoom, primary_view.zoom), (1.0, 2.0));
+    let anchor = Point::new(100.0, 80.0);
+    let (start, end) = (view.to_screen(anchor), view.to_screen(Point::new(145.0, 140.0)));
     assert!(view.rect.contains(start) && view.rect.contains(end));
+    let layers = h.state().session.active().unwrap().doc.walk().len();
 
     h.event(Event::PointerMoved(start));
     h.run_steps(2);
     h.event(Event::PointerButton { pos: start, button: PointerButton::Primary, pressed: true, modifiers: Modifiers::NONE });
     h.run_steps(1);
+    assert!(ToolHost::in_gesture(&h.ctx, host.canvas_id()), "the press reached the secondary Type canvas");
+    assert!(!ToolHost::in_gesture(&h.ctx, primary.canvas_id()), "the primary canvas did not take the press");
+    let press = h.state().canvas_tools.type_tool.press.expect("Type kept the secondary press");
+    assert!((press.x - anchor.x).abs() < 0.01 && (press.y - anchor.y).abs() < 0.01, "{press:?} should match {anchor:?}");
+
     h.event(Event::PointerMoved(end));
     h.run_steps(1);
+    assert!(ToolHost::in_gesture(&h.ctx, host.canvas_id()), "the secondary canvas still owns the drag");
+    assert_eq!(h.state().canvas_tools.type_tool.press, Some(press), "moving preserves the original press");
+    assert!(h.state().ui.text_edit.is_none(), "the box only creates a layer at release");
+
     h.event(Event::PointerButton { pos: end, button: PointerButton::Primary, pressed: false, modifiers: Modifiers::NONE });
     h.run_steps(2);
+    assert!(!ToolHost::in_gesture(&h.ctx, host.canvas_id()), "the secondary gesture ended on release");
+    assert_eq!(h.state().session.active().unwrap().doc.walk().len(), layers + 1, "the release created one text layer");
 
-    let [x, y, width, height] = box_geometry(&h.state().0);
+    let [x, y, width, height] = box_geometry(h.state());
     for (actual, expected) in [(x, 100.0), (y, 80.0), (x + width, 150.25), (y + height, 144.75)] {
         assert!((actual - expected).abs() < 0.01, "{actual} should match {expected}");
     }

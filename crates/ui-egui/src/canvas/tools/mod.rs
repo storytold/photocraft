@@ -930,7 +930,12 @@ pub(crate) fn after_run(app: &mut PhotocraftApp, tools: &mut CanvasTools, host: 
     selection::drain(app, &mut tools.selection, response);
     super::eyedropper_tool::drain(app, &mut tools.eyedropper, response);
     crate::vector_ui::host::drain(app, &mut tools.vector, response);
-    crate::type_tool::drain(app, &mut tools.type_tool, response);
+    // A New Window can own the Type press while the document's primary canvas also draws.
+    let type_gesture = app.ui.tool.is_type()
+        && tools.gesture_on.is_some_and(|(document, owner)| {
+            app.session.active().is_some_and(|state| state.doc.id.0 == document) && ToolHost::in_gesture(app.ctx(), owner.canvas_id())
+        });
+    crate::type_tool::drain(&mut tools.type_tool, type_gesture);
     crate::gradient_ui::tool::drain(app, &mut tools.gradient, response);
     crate::analysis::canvas::drain(app, &mut tools.analysis, response);
     crate::artboard_tool::drain(app, &mut tools.artboard, &mut tools.mover, response);
