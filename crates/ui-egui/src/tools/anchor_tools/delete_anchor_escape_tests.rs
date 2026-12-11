@@ -185,6 +185,21 @@ fn the_first_escape_without_a_selected_anchor_keeps_path_1_targeted() {
     assert_eq!(steps(&app), n, "Esc adds no History step");
 }
 
+/// After the first Esc the path's anchors are hidden, so a click at one shows it again instead of deleting it.
+#[test]
+fn a_click_at_an_anchor_after_the_first_escape_shows_it_again_and_deletes_nothing() {
+    let mut app = app();
+    let (before, n) = (path_1(&app), steps(&app));
+    escape(&mut app);
+    assert_eq!(selection(&app, BezierTool::DeleteAnchor).shown, Some(Vec::new()), "the first Esc hides the handles");
+    click(&mut app, [300.0, 300.0], Modifiers::NONE);
+    assert_eq!(path_1(&app), before, "the anchor is not deleted");
+    assert_eq!(steps(&app), n, "the click adds no History step");
+    assert_eq!(app.ui.direct_selection.anchors, vec![[0, 1]], "the anchor is selected");
+    assert_ne!(selection(&app, BezierTool::DeleteAnchor).shown, Some(Vec::new()), "its handles show again");
+    assert_eq!(app.ui.selected_path.as_deref(), Some("Path 1"), "Path 1 stays targeted");
+}
+
 #[test]
 fn an_escape_during_a_direct_selection_drag_keeps_the_anchors() {
     let mut app = app();
