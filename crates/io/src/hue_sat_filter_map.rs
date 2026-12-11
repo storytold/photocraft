@@ -176,8 +176,13 @@ pub(super) fn export_item(f: &SmartFilter) -> Result<Descriptor, String> {
                 if colorize {
                     active.insert("hue".into(), json!(HUE_SATURATION_COLORIZE_DEFAULTS[0]));
                 }
-                // A `null` component is an omitted one, as in the command.
-                active.extend(o.iter().filter(|(k, v)| !v.is_null() && SETTINGS.iter().any(|(_, n)| n == k)).map(|(k, v)| (k.clone(), v.clone())));
+                // A `null` component is an omitted one, as in the command. The command clamps a
+                // named Colorize hue to 0..360 (`hue_sat_set`), so -30 is 0, not 330.
+                let clamped = |k: &str, v: &J| match v.as_f64() {
+                    Some(hue) if colorize && k == "hue" && hue.is_finite() => json!(hue.clamp(0.0, 360.0)),
+                    _ => v.clone(),
+                };
+                active.extend(o.iter().filter(|(k, v)| !v.is_null() && SETTINGS.iter().any(|(_, n)| n == k)).map(|(k, v)| (k.clone(), clamped(k, v))));
             }
             Some(J::Object(_)) => {}
             Some(_) => return Err(format!("Hue/Saturation `{key}` must be an object")),
@@ -408,6 +413,15 @@ mod tests {
         assert_eq!(export(json!({"masterValues": {"hue": null, "saturation": 10}})), json!({"colorize": false, "hue": 0, "saturation": 10, "lightness": 0}));
         off["hue"] = json!(-40);
         assert_eq!(export(off), json!({"colorize": false, "hue": -40, "saturation": 10, "lightness": -5}));
+        // A named Colorize hue outside 0..360 is clamped as the command clamps it, not wrapped.
+        assert_eq!(
+            export(json!({"colorize": true, "colorizeValues": {"hue": -30, "saturation": 50}})),
+            json!({"colorize": true, "hue": 0, "saturation": 50, "lightness": 0})
+        );
+        assert_eq!(
+            export(json!({"colorize": true, "colorizeValues": {"hue": 390, "saturation": 50}})),
+            json!({"colorize": true, "hue": 0, "saturation": 50, "lightness": 0})
+        );
     }
 
     #[test]
