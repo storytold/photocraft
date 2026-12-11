@@ -166,8 +166,8 @@ pub fn show_picker(app: &mut PhotocraftApp, ctx: &egui::Context) {
     }
     // Escape and Enter close it once this frame's edits are in (a typed size applies), unless they
     // end a rename in its rename bar.
-    let picker_renaming = app.ui.presets_ui.renaming.as_ref().is_some_and(|(panel, _, _)| panel == "brushes")
-        || app.ui.presets_ui.group_renaming.as_ref().is_some_and(|rename| rename.panel == "brushes");
+    let picker_renaming = app.ui.presets_ui.item_renaming.as_ref().is_some_and(|rename| rename.panel == "brushes")
+        || app.ui.presets_ui.inline_group_renaming.as_ref().is_some_and(|rename| rename.panel == "brushes");
     // Both app dialogs (the brush preset preview) and egui modals (shared rename/group/delete
     // dialogs) sit above this Area. Their keys and outside clicks belong to the dialog, not the
     // picker underneath it.

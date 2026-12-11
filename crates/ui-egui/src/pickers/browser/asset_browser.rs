@@ -146,13 +146,6 @@ pub(crate) enum BrowserAction {
     NewGroup,
     /// Create a group after the user confirms its name in the New Group dialog.
     CreateGroup(String),
-    /// Create a Style preset from one specific active layer after the dedicated dialog confirms.
-    CreateStyle {
-        name: String,
-        layer: photocraft_doc::LayerId,
-        include_effects: bool,
-        include_blending: bool,
-    },
     /// Request creation of a new item.
     New,
     /// Create a new item after the shared New Preset dialog has accepted its name.
@@ -302,23 +295,36 @@ pub(super) fn selected_drag_nodes(
         .collect()
 }
 
-/// Plan item-domain callback indices against the same sequence of moves that will be persisted
-/// to the canonical hierarchy. The simulated tree makes indices advance correctly when several
-/// selected cards are inserted into one destination container.
-pub(super) fn item_node_for_identity(
-    group: &str,
-    group_path: &[String],
-    key: &str,
+/// Build the reverse item-coordinate index once so card lookups do not scan every projected node.
+fn index_item_identities(
     identities: &std::collections::BTreeMap<PickerId, PickerNodeIdentity>,
-) -> Option<PickerId> {
-    identities.iter().find_map(|(id, identity)| {
-        let matches = matches!(identity,
-            PickerNodeIdentity::Item { group: item_group, key: item_key } if group_path.is_empty() && item_group == group && item_key == key
-        ) || matches!(identity,
-            PickerNodeIdentity::FolderItem { group: item_group, path, key: item_key } if !group_path.is_empty() && item_group == group && path == group_path && item_key == key
-        );
-        matches.then(|| id.clone())
-    })
+) -> std::collections::BTreeMap<(String, Vec<String>, String), PickerId> {
+    let mut index = std::collections::BTreeMap::new();
+    for (id, identity) in identities {
+        let coordinate = match identity {
+            PickerNodeIdentity::Item { group, key } => Some((group.clone(), Vec::new(), key.clone())),
+            PickerNodeIdentity::FolderItem { group, path, key } => Some((group.clone(), path.clone(), key.clone())),
+            PickerNodeIdentity::Group(_) | PickerNodeIdentity::Folder { .. } => None,
+        };
+        if let Some(coordinate) = coordinate {
+            // Match the former ordered scan's first-match behavior if malformed input repeats an
+            // item coordinate; normal adapter projections provide unique domain coordinates.
+            index.entry(coordinate).or_insert_with(|| id.clone());
+        }
+    }
+    index
+}
+
+fn index_folder_identities(
+    identities: &std::collections::BTreeMap<PickerId, PickerNodeIdentity>,
+) -> std::collections::BTreeMap<(String, Vec<String>), PickerId> {
+    let mut index = std::collections::BTreeMap::new();
+    for (id, identity) in identities {
+        if let PickerNodeIdentity::Folder { group, path } = identity {
+            index.entry((group.clone(), path.clone())).or_insert_with(|| id.clone());
+        }
+    }
+    index
 }
 
 pub(super) fn picker_group_id(registry: &mut PickerIdRegistry, group_index: usize, keys: &PickerProjectionKeys) -> PickerId {
@@ -338,12 +344,6 @@ fn picker_folder_id(registry: &mut PickerIdRegistry, group_index: usize, keys: &
     registry.id_for(key)
 }
 
-fn folder_node_for_identity(group: &str, path: &[String], identities: &std::collections::BTreeMap<PickerId, PickerNodeIdentity>) -> Option<PickerId> {
-    identities.iter().find_map(|(id, identity)| {
-        matches!(identity, PickerNodeIdentity::Folder { group: owner, path: candidate } if owner == group && candidate == path).then(|| id.clone())
-    })
-}
-
 /// All derived model state needed by one browser frame. Keeping projection, filtering and visible
 /// selection order together prevents the rendering pass from rebuilding subtly different views of
 /// the same hierarchy.
@@ -353,13 +353,22 @@ pub(super) struct BrowserProjection {
     render_segments: Vec<GroupRenderSegment>,
     pub(super) hierarchy: PickerBrowserHierarchy,
     pub(super) hierarchy_identities: std::collections::BTreeMap<PickerId, PickerNodeIdentity>,
+    item_ids: std::collections::BTreeMap<(String, Vec<String>, String), PickerId>,
+    folder_ids: std::collections::BTreeMap<(String, Vec<String>), PickerId>,
     pub(super) visible_selection_order: Vec<PickerId>,
+}
+
+impl BrowserProjection {
+    pub(super) fn item_id(&self, group: &str, path: &[String], key: &str) -> Option<&PickerId> {
+        self.item_ids.get(&(group.to_owned(), path.to_vec(), key.to_owned()))
+    }
 }
 
 /// Borrowed hierarchy data shared by hierarchy interaction helpers for one browser frame.
 pub(super) struct BrowserHierarchyView<'a> {
     pub(super) hierarchy: &'a PickerBrowserHierarchy,
     pub(super) hierarchy_identities: &'a std::collections::BTreeMap<PickerId, PickerNodeIdentity>,
+    folder_ids: &'a std::collections::BTreeMap<(String, Vec<String>), PickerId>,
     pub(super) visible_selection_order: &'a [PickerId],
 }
 
@@ -431,6 +440,10 @@ impl BrowserProjection {
         hierarchy_orders.insert(String::new(), root_entries);
         let (render_segments, hierarchy, hierarchy_identities) =
             build_hierarchy_projection(groups, &display, &parents, &hierarchy_orders, projection_keys, picker_ids)?;
+        // Build the domain-coordinate lookup once. Searching hierarchy_identities for each item
+        // made projection quadratic and repeated that scan again during every rendered frame.
+        let item_ids = index_item_identities(&hierarchy_identities);
+        let folder_ids = index_folder_identities(&hierarchy_identities);
 
         let mut visible_selection_order = Vec::new();
         let mut hidden_groups = BTreeSet::new();
@@ -443,9 +456,9 @@ impl BrowserProjection {
                     let Some(source_group) = groups.get(*group_index) else { continue };
                     let Some(item) = source_group.items.get(*item_index) else { continue };
                     if crate::pickers::search::item_visible_for_query(item, query, crate::pickers::search::group_matches_query(source_group, query))
-                        && let Some(id) = item_node_for_identity(&source_group.name, &item.group_path, &item.key, &hierarchy_identities)
+                        && let Some(id) = item_ids.get(&(source_group.name.clone(), item.group_path.clone(), item.key.clone()))
                     {
-                        visible_selection_order.push(id);
+                        visible_selection_order.push(id.clone());
                     }
                 }
                 continue;
@@ -487,15 +500,15 @@ impl BrowserProjection {
                         && let Some(item) = source_group.items.get(*item_index).filter(|item| {
                             crate::pickers::search::item_visible_for_query(item, query, crate::pickers::search::group_matches_query(source_group, query))
                         })
-                        && let Some(id) = item_node_for_identity(&source_group.name, &item.group_path, &item.key, &hierarchy_identities)
+                        && let Some(id) = item_ids.get(&(source_group.name.clone(), item.group_path.clone(), item.key.clone()))
                     {
-                        visible_selection_order.push(id);
+                        visible_selection_order.push(id.clone());
                     }
                 }
             }
         }
 
-        Some(Self { group_names, parents, render_segments, hierarchy, hierarchy_identities, visible_selection_order })
+        Some(Self { group_names, parents, render_segments, hierarchy, hierarchy_identities, item_ids, folder_ids, visible_selection_order })
     }
 }
 
@@ -740,7 +753,7 @@ fn draw_nested_folder_row(
     if !drag.canonical_drop.group_headers.is_empty() {
         ui.add_space((GROUP_LAYOUT_GAP - ui.spacing().item_spacing.y).max(0.0));
     }
-    let Some(node_id) = folder_node_for_identity(&root_group.name, &group.path, hierarchy.hierarchy_identities) else { return };
+    let Some(node_id) = hierarchy.folder_ids.get(&(root_group.name.clone(), group.path.clone())).cloned() else { return };
     let selected = sink.is_node_selected(panel, &node_id) || sink.is_legacy_group_selected(panel, &root_group.name, &group.path);
     let (rect, response, disclosure, row_depth) = draw_nested_folder_header(ui, group, group_open, group_depth, parent_depth, selected);
     let name = group.path.last().map(String::as_str).unwrap_or("");
@@ -913,7 +926,7 @@ fn prepare_browser_item_cell<'a>(
     } else {
         response
     };
-    let node_id = item_node_for_identity(&item_group.name, &item.group_path, &item.key, &projection.hierarchy_identities);
+    let node_id = projection.item_id(&item_group.name, &item.group_path, &item.key).cloned();
     let item_depth = depth + item.group_path.len() + usize::from(!root_level);
     // The active domain preset is not the browser's transient multi-selection. Only explicit
     // browser selection should paint a card as selected.
@@ -1033,7 +1046,7 @@ pub(crate) fn browser_with_root_sequence(
                 draw_context_menu_target(ui, empty_area.clone(), compact_context_menus, |ui| {
                     sink.with_context_menu(|state, events| {
                         let selection = state.browser_selection_snapshot.get(panel).cloned().unwrap_or_default();
-                        crate::pickers::browser::context_menu::picker_context_menu(ui, panel, groups, state, &selection, events);
+                        crate::pickers::browser::context_menu::picker_context_menu(ui, panel, groups, &selection, events);
                     });
                 });
             }
@@ -1169,6 +1182,7 @@ pub(crate) fn browser_with_root_sequence(
                             let hierarchy_view = BrowserHierarchyView {
                                 hierarchy: &projection.hierarchy,
                                 hierarchy_identities: &projection.hierarchy_identities,
+                                folder_ids: &projection.folder_ids,
                                 visible_selection_order: &projection.visible_selection_order,
                             };
                             draw_nested_folder_row(
@@ -1294,26 +1308,29 @@ pub(crate) fn browser_with_root_sequence(
                                     if resp.secondary_clicked() {
                                         refresh_browser_selection_snapshot(sink.state, panel, groups, &projection.hierarchy, &projection.hierarchy_identities);
                                     }
-                                    let selected_items: Vec<(String, ItemView)> = groups
-                                        .iter()
-                                        .flat_map(|group| {
-                                            group.items.iter().filter_map(|item| {
-                                                item_node_for_identity(&group.name, &item.group_path, &item.key, &projection.hierarchy_identities)
-                                                    .filter(|id| sink.state.browser_node_selected(panel, id))
-                                                    .map(|_| (group.name.clone(), item.clone()))
-                                            })
-                                        })
-                                        .collect();
-                                    let args = ItemContextMenuArgs {
-                                        panel,
-                                        item: it,
-                                        group: painted.item.group,
-                                        group_names: &projection.group_names,
-                                        selected_items: &selected_items,
-                                    };
                                     let delete_context =
                                         BrowserDeleteContext { hierarchy: &projection.hierarchy, identities: &projection.hierarchy_identities };
                                     draw_context_menu_target(ui, resp.clone(), context_menus.compact, |ui| {
+                                        // Context-menu targets are resolved only while the menu is
+                                        // actually open; do not walk every item for every card/frame.
+                                        let selected_items: Vec<(String, ItemView)> = groups
+                                            .iter()
+                                            .flat_map(|group| {
+                                                group.items.iter().filter_map(|item| {
+                                                    projection
+                                                        .item_id(&group.name, &item.group_path, &item.key)
+                                                        .filter(|id| sink.state.browser_node_selected(panel, id))
+                                                        .map(|_| (group.name.clone(), item.clone()))
+                                                })
+                                            })
+                                            .collect();
+                                        let args = ItemContextMenuArgs {
+                                            panel,
+                                            item: it,
+                                            group: painted.item.group,
+                                            group_names: &projection.group_names,
+                                            selected_items: &selected_items,
+                                        };
                                         sink.with_context_menu(|state, events| {
                                             let start = events.len();
                                             menu(ui, state, args, events);
@@ -1419,6 +1436,45 @@ mod legacy_selection_tests {
 
         assert!(!sink.is_legacy_item_selected("gradients", "Basics", &[], "Created"));
         assert!(!sink.is_legacy_group_selected("gradients", "Basics", &[]));
+    }
+}
+
+#[cfg(test)]
+mod item_identity_index_tests {
+    use super::{index_folder_identities, index_item_identities};
+    use crate::pickers::browser::identity::PickerNodeIdentity;
+    use crate::pickers::browser::path_identity_model::PickerId;
+    use std::collections::BTreeMap;
+
+    #[test]
+    fn indexes_root_and_nested_items_by_their_full_domain_coordinate() {
+        let identities = BTreeMap::from([
+            (PickerId::from("root-card"), PickerNodeIdentity::Item { group: "Library".into(), key: "same-key".into() }),
+            (PickerId::from("root-card-z"), PickerNodeIdentity::Item { group: "Library".into(), key: "same-key".into() }),
+            (PickerId::from("nested-card"), PickerNodeIdentity::FolderItem { group: "Library".into(), path: vec!["Folder".into()], key: "same-key".into() }),
+            (PickerId::from("folder"), PickerNodeIdentity::Folder { group: "Library".into(), path: vec!["Folder".into()] }),
+        ]);
+
+        let index = index_item_identities(&identities);
+        assert_eq!(index.len(), 2);
+        assert_eq!(index.get(&("Library".into(), Vec::new(), "same-key".into())), Some(&PickerId::from("root-card")));
+        assert_eq!(index.get(&("Library".into(), vec!["Folder".into()], "same-key".into())), Some(&PickerId::from("nested-card")));
+        assert!(!index.contains_key(&("Library".into(), vec!["Other".into()], "same-key".into())));
+    }
+
+    #[test]
+    fn indexes_nested_folders_by_their_full_domain_coordinate() {
+        let identities = BTreeMap::from([
+            (PickerId::from("folder-a"), PickerNodeIdentity::Folder { group: "Library".into(), path: vec!["A".into()] }),
+            (PickerId::from("folder-b"), PickerNodeIdentity::Folder { group: "Library".into(), path: vec!["B".into()] }),
+            (PickerId::from("nested-folder"), PickerNodeIdentity::Folder { group: "Library".into(), path: vec!["A".into(), "Nested".into()] }),
+        ]);
+
+        let index = index_folder_identities(&identities);
+        assert_eq!(index.len(), 3);
+        assert_eq!(index.get(&("Library".into(), vec!["A".into()])), Some(&PickerId::from("folder-a")));
+        assert_eq!(index.get(&("Library".into(), vec!["A".into(), "Nested".into()])), Some(&PickerId::from("nested-folder")));
+        assert!(!index.contains_key(&("Other Library".into(), vec!["A".into()])));
     }
 }
 

@@ -431,7 +431,7 @@ fn brush_menu_selection(app: &PhotocraftApp, state: &mut crate::pickers::state::
         && let Some(preset) = app.session.tools.presets.iter().find(|preset| preset.name.eq_ignore_ascii_case(name))
     {
         let key = crate::pickers::adapters::brushes::preview_identity(preset);
-        let projection = crate::pickers::adapters::brush_engine_adapter::project_brush_browser(&app.session.tools.presets, state, panel);
+        let projection = crate::pickers::adapters::brush_engine_adapter::reconcile_and_project_brush_browser(&app.session.tools.presets, state, panel);
         let container = crate::pickers::adapters::brush_engine_adapter::container_key_for_preset(&projection, preset);
         selection.targets.push(crate::pickers::browser::selection::SelectionTarget::Item { group: container.clone(), path: Vec::new(), key: key.clone() });
         selection.cards.push((container, key));
@@ -473,8 +473,12 @@ fn brush_menu_leading(app: &mut PhotocraftApp, ui: &mut egui::Ui, state: &mut cr
     } else {
         Vec::new()
     };
-    let confirmed =
-        popup_dialogs::confirm_deletions(ui, panel, &crate::pickers::adapters::brushes::browser_groups(&app.session.tools.presets, state, panel), requested);
+    let confirmed = popup_dialogs::confirm_deletions(
+        ui,
+        panel,
+        &crate::pickers::adapters::brush_engine_adapter::reconcile_and_project_brush_browser(&app.session.tools.presets, state, panel).groups,
+        requested,
+    );
     if !confirmed.is_empty() {
         let actions = crate::pickers::adapters::brushes::browser_actions_to_actions_for_panel(&app.session.tools.presets, panel, confirmed, Some(&selection));
         crate::pickers::adapters::brushes::apply(app, actions);
@@ -508,7 +512,7 @@ pub(crate) fn export_selected_brushes(app: &mut PhotocraftApp, keys: &[String]) 
 pub(crate) fn append_default_brush_library(app: &mut PhotocraftApp, state: &mut crate::pickers::state::PresetUi, panel: &str) {
     use crate::pickers::state::HierarchyOrderEntry;
     // Seed the existing mixed root sequence before the engine command appends its new groups.
-    let _ = crate::pickers::adapters::brush_engine_adapter::project_brush_browser(&app.session.tools.presets, state, panel);
+    let _ = crate::pickers::adapters::brush_engine_adapter::reconcile_and_project_brush_browser(&app.session.tools.presets, state, panel);
     let result = match app.run("brush.presets.appendDefaults", json!({})) {
         Ok(result) => result,
         Err(error) => {

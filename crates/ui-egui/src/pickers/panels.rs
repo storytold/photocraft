@@ -8,7 +8,7 @@
 //! an engine command (`gradient.presets.*`, `pattern.presets.*`, `style.presets.*`,
 //! `shape.presets.*`, `tool.presets.*`, `cloneSource.*`); this module only draws and dispatches.
 
-use egui::{Align2, Color32, ColorImage, FontId, Pos2, Rect, Sense, Stroke, TextureHandle, pos2, vec2};
+use egui::{Align2, FontId, Rect, Sense, pos2, vec2};
 use serde_json::{Value, json};
 
 use crate::PhotocraftApp;
@@ -18,23 +18,26 @@ use crate::pickers::browser::asset_browser::browser;
 use crate::pickers::browser::asset_browser::last_browser_rect;
 #[cfg(test)]
 use crate::pickers::browser::asset_browser::last_group_headers;
+#[cfg(test)]
 use crate::pickers::browser::asset_browser::{BrowserAction, BrowserAdapter, BrowserCapabilities, BrowserOptions, GroupView, ItemPaintState, ItemView};
+#[cfg(test)]
 use crate::pickers::browser::asset_browser::{standard_group_context_menu, standard_item_context_menu};
+#[cfg(test)]
 use crate::pickers::browser::browser_interaction::canvas_drop_rect;
 #[cfg(test)]
 use crate::pickers::browser::hierarchy::HierarchyNode;
 #[cfg(test)]
 use crate::pickers::browser::hierarchy::hierarchy_tree;
-use crate::pickers::browser::identity::{PickerIdentityKey, PickerNodeIdentity, PickerProjectionKeys, ProjectionNodeRef};
+#[cfg(test)]
 use crate::pickers::footer::FooterOptions;
 #[cfg(test)]
 use crate::pickers::shell::{CustomShellOptions, picker_shell_custom};
+#[cfg(test)]
 use crate::pickers::shell::{ShellOptions, picker_shell};
 use crate::state::Tool;
 use crate::theme::Tokens;
 
-use crate::pickers::browser::browser_actions::{generic, run};
-use crate::pickers::preset_previews::{cached_texture, content_fingerprint};
+use crate::pickers::browser::browser_actions::run;
 #[cfg(test)]
 use crate::pickers::state::PresetUi;
 
@@ -60,54 +63,11 @@ pub fn paint_gradient(ui: &egui::Ui, rect: Rect, stops: &[(f32, [f32; 4])]) {
     crate::pickers::adapters::gradients::paint_gradient(ui, rect, stops);
 }
 
-pub(crate) fn style_texture(app: &PhotocraftApp, ctx: &egui::Context, st: &photocraft_engine::presets::styles::StylePreset) -> TextureHandle {
-    // Effects carry the actual rendered appearance; counts alone are not a valid revision.
-    let serialized = serde_json::to_string(st).unwrap_or_else(|_| format!("{:?}", st));
-    let fingerprint = content_fingerprint(&serialized);
-    cached_texture(ctx, ("style", st.name.clone()), fingerprint, || {
-        const S: u32 = 64;
-        let px = photocraft_engine::presets::styles::thumbnail(&app.session, st, S);
-        ColorImage::from_rgba_unmultiplied([S as usize, S as usize], &px)
-    })
-}
-
-fn shape_texture(ctx: &egui::Context, sh: &photocraft_engine::presets::shapes::ShapePreset) -> TextureHandle {
-    let serialized = serde_json::to_string(&sh.path).unwrap_or_else(|_| format!("{:?}", sh.path));
-    cached_texture(ctx, ("shape", sh.name.clone()), content_fingerprint(&serialized), || {
-        const S: u32 = 64;
-        let cov = photocraft_engine::presets::shapes::thumbnail(&sh.path, S);
-        ColorImage::new([S as usize, S as usize], cov.iter().map(|a| Color32::from_white_alpha((a.clamp(0.0, 1.0) * 255.0).round() as u8)).collect())
-    })
-}
-
 // ------------------------------------------------------------------ the browser
 
 fn empty(ui: &mut egui::Ui, s: &str) {
     let t = Tokens::get(ui.ctx());
     ui.label(egui::RichText::new(s).color(t.text_faint).size(11.5));
-}
-
-/// Stable adapter-owned tokens for the flat Styles and Shapes projections.
-fn flat_preset_projection_keys(groups: &[GroupView], domain: &str, custom_source_index: Option<usize>) -> PickerProjectionKeys {
-    let mut keys = PickerProjectionKeys::default();
-    for (group_index, group) in groups.iter().enumerate() {
-        let custom_source = custom_source_index == Some(group_index);
-        let group_namespace = if custom_source { "custom-source-group" } else { "group" };
-        let item_namespace = if custom_source { "custom-source-item" } else { "item" };
-        keys.insert(
-            ProjectionNodeRef::Group(group_index),
-            PickerIdentityKey::from_parts(domain, [group_namespace, group.name.as_str()]),
-            PickerNodeIdentity::Group(group.name.clone()),
-        );
-        for (item_index, item) in group.items.iter().enumerate() {
-            keys.insert(
-                ProjectionNodeRef::Item { group_index, item_index },
-                PickerIdentityKey::from_parts(domain, [item_namespace, item.key.as_str()]),
-                PickerNodeIdentity::Item { group: group.name.clone(), key: item.key.clone() },
-            );
-        }
-    }
-    keys
 }
 
 /// Draw the standard Patterns panel.
@@ -125,249 +85,8 @@ pub fn gradients_panel(app: &mut PhotocraftApp, ui: &mut egui::Ui) {
 
 // ------------------------------------------------------------------ Styles
 
-pub fn styles_panel(app: &mut PhotocraftApp, ui: &mut egui::Ui) {
-    let src = app.session.presets.styles.clone();
-    let groups: Vec<GroupView> = src
-        .iter()
-        .map(|g| GroupView {
-            label: String::new(),
-            name: g.name.clone(),
-            root_only: false,
-            items: g.items.iter().map(|i| ItemView { key: i.name.clone(), name: i.name.clone(), group_path: Vec::new() }).collect(),
-        })
-        .collect();
-    let projection_keys = flat_preset_projection_keys(&groups, "styles", None);
-    let canvas = canvas_drop_rect(app);
-    let mut st = std::mem::take(&mut app.ui.presets_ui);
-    let ctx = ui.ctx().clone();
-    let t = Tokens::get(&ctx);
-    let mut texes: Vec<Vec<TextureHandle>> = Vec::new();
-    for g in &src {
-        texes.push(g.items.iter().map(|s| style_texture(app, &ctx, s)).collect());
-    }
-    let events = {
-        let mut commit_item_move = |source_group: &str, key: &str, destination_group: &str, index: usize| {
-            run(app, "style.presets.edit", json!({"action": "move", "preset": key, "group": source_group, "to": destination_group, "index": index}))
-                .map(|_| ())
-                .ok_or_else(|| "The Style library rejected the item move.".to_owned())
-        };
-        let mut adapter = BrowserAdapter {
-            panel: "styles",
-            groups: &groups,
-            projection_keys: Some(&projection_keys),
-            options: BrowserOptions {
-                canvas,
-                flush: false,
-                center_grid: false,
-                compact_context_menus: false,
-                domain_hierarchy_actions: false,
-                root_item_group: groups.first().map(|group| group.name.clone()),
-            },
-            // Cross-group membership uses the Style domain command; sibling/group order is saved
-            // in the canonical picker layout state.
-            capabilities: BrowserCapabilities::default(),
-            item_context_menu: Some(standard_item_context_menu),
-            group_context_menu: Some(standard_group_context_menu),
-            nested_group_context_menu: None,
-            canonical_hierarchy_move: None,
-            rekey_hierarchy_after_move: None,
-            hierarchy_item_move: Some(&mut commit_item_move),
-            hierarchy_group_move: None,
-            paint_group: None,
-            paint_item: &mut |ui, rect, group_index, item_index, _paint_state: ItemPaintState| {
-                ui.painter().rect_filled(rect, 2.0, t.field);
-                ui.painter().image(texes[group_index][item_index].id(), rect, Rect::from_min_max(Pos2::ZERO, pos2(1.0, 1.0)), Color32::WHITE);
-            },
-            paint_list_item: None,
-        };
-        picker_shell(
-            ui,
-            &mut st,
-            &mut adapter,
-            ShellOptions { footer: Some(FooterOptions::standard(tl!("Create new style from the selected layer"))), ..Default::default() },
-        )
-    };
-    app.ui.presets_ui = st;
-    let mut events = events;
-    crate::pickers::browser::popup_dialogs::show_new_style_dialog(ui, app, &mut events);
-    let shift = ui.input(|i| i.modifiers.shift);
-    for e in events {
-        match &e {
-            BrowserAction::SelectItem { group, group_path, key } => {
-                app.ui.presets_ui.set_selected_item("styles", group, group_path, key);
-                run(app, "style.presets.apply", json!({"preset": key, "add": shift}));
-            }
-            BrowserAction::Drop(k, pos) => {
-                // Dropping on the canvas styles the layer under the pointer's selection: the active layer.
-                let _ = pos;
-                run(app, "style.presets.apply", json!({"preset": k}));
-            }
-            BrowserAction::CreateStyle { name, layer, include_effects, include_blending } => {
-                run(app, "style.presets.new", json!({"name": name, "layer": layer.0, "includeEffects": include_effects, "includeBlending": include_blending}));
-            }
-            _ => {
-                generic(app, "styles", "style.presets", crate::pickers::adapters::GenericBrowserAdapter::Styles, &e, json!({"name": "Style"}));
-            }
-        }
-    }
-}
-
-// ------------------------------------------------------------------ Shapes
-
-pub fn shapes_panel(app: &mut PhotocraftApp, ui: &mut egui::Ui) {
-    let src = photocraft_engine::presets::shapes::all_groups(&app.session);
-    let groups: Vec<GroupView> = src
-        .iter()
-        .map(|g| GroupView {
-            label: String::new(),
-            name: g.name.clone(),
-            root_only: false,
-            items: g.items.iter().map(|i| ItemView { key: i.name.clone(), name: i.name.clone(), group_path: Vec::new() }).collect(),
-        })
-        .collect();
-    // `Custom Shapes` is a separate engine collection and may legally contain a name also used by
-    // a saved preset. Keep its tokens in a distinct namespace rather than conflating two cards.
-    let custom_source_index = (!app.session.edit_state.custom_shapes.is_empty()).then_some(src.len().saturating_sub(1));
-    let projection_keys = flat_preset_projection_keys(&groups, "shapes", custom_source_index);
-    let canvas = canvas_drop_rect(app);
-    let mut st = std::mem::take(&mut app.ui.presets_ui);
-    let ctx = ui.ctx().clone();
-    let events = {
-        let mut commit_item_move = |source_group: &str, key: &str, destination_group: &str, index: usize| {
-            run(app, "shape.presets.edit", json!({"action": "move", "preset": key, "group": source_group, "to": destination_group, "index": index}))
-                .map(|_| ())
-                .ok_or_else(|| "The Shape library rejected the item move.".to_owned())
-        };
-        let mut adapter = BrowserAdapter {
-            panel: "shapes",
-            groups: &groups,
-            projection_keys: Some(&projection_keys),
-            options: BrowserOptions {
-                canvas,
-                flush: false,
-                center_grid: false,
-                compact_context_menus: false,
-                domain_hierarchy_actions: false,
-                root_item_group: groups.first().map(|group| group.name.clone()),
-            },
-            capabilities: BrowserCapabilities::default(),
-            item_context_menu: Some(standard_item_context_menu),
-            group_context_menu: Some(standard_group_context_menu),
-            nested_group_context_menu: None,
-            canonical_hierarchy_move: None,
-            rekey_hierarchy_after_move: None,
-            hierarchy_item_move: Some(&mut commit_item_move),
-            hierarchy_group_move: None,
-            paint_group: None,
-            paint_item: &mut |ui, rect, group_index, item_index, _paint_state: ItemPaintState| {
-                let texture = shape_texture(&ctx, &src[group_index].items[item_index]);
-                ui.painter().rect_filled(rect, egui::CornerRadius::ZERO, egui::Color32::BLACK);
-                ui.painter().image(texture.id(), rect.shrink(2.0), Rect::from_min_max(Pos2::ZERO, pos2(1.0, 1.0)), Tokens::get(ui.ctx()).text);
-            },
-            paint_list_item: None,
-        };
-        picker_shell(
-            ui,
-            &mut st,
-            &mut adapter,
-            ShellOptions { footer: Some(FooterOptions { new_item: false, ..FooterOptions::standard(tl!("Create new shape")) }), ..Default::default() },
-        )
-    };
-    app.ui.presets_ui = st;
-    let fill = shape_fill(app);
-    for e in events {
-        match &e {
-            BrowserAction::SelectItem { group, group_path, key } => {
-                app.ui.presets_ui.set_selected_item("shapes", group, group_path, key);
-                app.ui.presets_ui.custom_shape = key.clone();
-                app.ui.tool = Tool::CustomShape;
-            }
-            BrowserAction::Drop(k, pos) => {
-                app.ui.presets_ui.custom_shape = k.clone();
-                let mut p = json!({"preset": k, "fill": fill});
-                if let (Some(c), Some(d)) = (crate::canvas::doc_point_at(app, *pos), app.session.active()) {
-                    let side = (d.doc.size.width.min(d.doc.size.height) as f64 * 0.3).max(8.0);
-                    p["rect"] = json!([c[0] - side / 2.0, c[1] - side / 2.0, side, side]);
-                }
-                run(app, "shape.presets.place", p);
-            }
-            _ => {
-                generic(app, "shapes", "shape.presets", crate::pickers::adapters::GenericBrowserAdapter::Shapes, &e, json!({"name": "Shape"}));
-            }
-        }
-    }
-}
-
-fn shape_fill(app: &PhotocraftApp) -> Value {
-    let f = app.session.tools.foreground;
-    let q = |v: f32| (v.clamp(0.0, 1.0) * 255.0).round() as u8;
-    if app.ui.tool_options.shape_fill { json!(format!("#{:02x}{:02x}{:02x}", q(f[0]), q(f[1]), q(f[2]))) } else { Value::Null }
-}
-
-/// Options-bar shape picker for the Custom Shape tool.
-pub fn shape_picker(app: &mut PhotocraftApp, ui: &mut egui::Ui) {
-    let t = Tokens::get(ui.ctx());
-    ui.label(egui::RichText::new(tl!("Shape:")).color(t.text_dim).size(12.0));
-    let groups = photocraft_engine::presets::shapes::all_groups(&app.session);
-    let cur = app.ui.presets_ui.shape().to_string();
-    let ctx = ui.ctx().clone();
-    let (r, resp) = ui.allocate_exact_size(vec2(36.0, 22.0), Sense::click());
-    ui.painter().rect_filled(r, 3.0, t.field);
-    ui.painter().rect_stroke(r, 3.0, Stroke::new(1.0, t.field_border), egui::StrokeKind::Inside);
-    if let Some(sh) = groups.iter().flat_map(|g| g.items.iter()).find(|s| s.name == cur) {
-        let tex = shape_texture(&ctx, sh);
-        ui.painter().image(
-            tex.id(),
-            Rect::from_center_size(r.center() - vec2(5.0, 0.0), vec2(18.0, 18.0)),
-            Rect::from_min_max(Pos2::ZERO, pos2(1.0, 1.0)),
-            t.text,
-        );
-    }
-    crate::icons::paint(ui, Rect::from_center_size(pos2(r.right() - 8.0, r.center().y), vec2(10.0, 10.0)), "chevron-down", 9.0, t.text_dim);
-    let resp = resp.on_hover_text(&cur);
-    egui::Popup::menu(&resp).close_behavior(egui::PopupCloseBehavior::CloseOnClickOutside).show(|ui| {
-        ui.set_width(232.0);
-        egui::ScrollArea::vertical().max_height(320.0).show(ui, |ui| {
-            for g in &groups {
-                ui.label(egui::RichText::new(&g.name).color(t.text_dim).size(11.0));
-                ui.horizontal_wrapped(|ui| {
-                    ui.spacing_mut().item_spacing = vec2(3.0, 3.0);
-                    for sh in &g.items {
-                        let (cr, cresp) = ui.allocate_exact_size(vec2(32.0, 32.0), Sense::click());
-                        let on = sh.name == cur;
-                        ui.painter().rect_filled(
-                            cr,
-                            2.0,
-                            if on {
-                                t.accent_soft
-                            } else if cresp.hovered() {
-                                t.hover
-                            } else {
-                                t.field
-                            },
-                        );
-                        let tex = shape_texture(&ctx, sh);
-                        ui.painter().image(tex.id(), cr.shrink(4.0), Rect::from_min_max(Pos2::ZERO, pos2(1.0, 1.0)), t.text);
-                        if cresp.on_hover_text(&sh.name).clicked() {
-                            app.ui.presets_ui.custom_shape = sh.name.clone();
-                            ui.close();
-                        }
-                    }
-                });
-            }
-        });
-    });
-}
-
-/// Custom Shape tool drag: places the selected shape in the dragged rect (⇧ keeps proportions).
-pub fn finish_custom_shape(app: &mut PhotocraftApp, rect: [f64; 4], keep: bool, fill: Value, stroke: Value) {
-    let name = app.ui.presets_ui.shape().to_string();
-    let r = run(app, "shape.presets.place", json!({"preset": name, "rect": rect, "keepAspect": keep, "fill": fill, "stroke": stroke}));
-    if r.is_none() && !photocraft_engine::presets::shapes::all_groups(&app.session).iter().any(|g| g.items.iter().any(|s| s.name == name)) {
-        let template = "No custom shape \"{name}\": pick one in the options bar or Window › Shapes";
-        app.ui.status = crate::i18n::fmt(tl!(template), &[("name", &name)]);
-    }
-}
+pub(crate) use crate::pickers::adapters::shapes::{finish_custom_shape, shape_picker, shapes_panel};
+pub(crate) use crate::pickers::adapters::styles::{style_texture, styles_panel};
 
 // ------------------------------------------------------------------ Tool Presets
 
@@ -421,7 +140,9 @@ pub fn tool_presets_panel(app: &mut PhotocraftApp, ui: &mut egui::Ui) {
     let mut action: Option<(String, Value)> = None;
     let mut pick: Option<String> = None;
     // Rename field.
-    if let Some((_, key, mut text)) = app.ui.presets_ui.renaming.clone().filter(|r| r.0 == "toolPresets") {
+    if let Some(mut rename) = app.ui.presets_ui.item_renaming.clone().filter(|rename| rename.panel == "toolPresets") {
+        let key = rename.key.clone();
+        let mut text = rename.text.clone();
         ui.horizontal(|ui| {
             ui.label(egui::RichText::new(tl!("Name:")).color(t.text_dim).size(11.5));
             let r = ui.add(egui::TextEdit::singleline(&mut text).desired_width(ui.available_width() - 4.0));
@@ -429,12 +150,13 @@ pub fn tool_presets_panel(app: &mut PhotocraftApp, ui: &mut egui::Ui) {
                 r.request_focus();
             }
             if r.lost_focus() {
-                app.ui.presets_ui.renaming = None;
+                app.ui.presets_ui.item_renaming = None;
                 if ui.input(|i| i.key_pressed(egui::Key::Enter)) && !text.trim().is_empty() {
                     action = Some(("tool.presets.edit".into(), json!({"action": "rename", "preset": key, "name": text.trim()})));
                 }
             } else {
-                app.ui.presets_ui.renaming = Some(("toolPresets".into(), key.clone(), text.clone()));
+                rename.text = text.clone();
+                app.ui.presets_ui.item_renaming = Some(rename.clone());
             }
         });
     }
@@ -458,7 +180,14 @@ pub fn tool_presets_panel(app: &mut PhotocraftApp, ui: &mut egui::Ui) {
             }
             resp.context_menu(|ui| {
                 if ui.button(tl!("Rename Tool Preset…")).clicked() {
-                    app.ui.presets_ui.renaming = Some(("toolPresets".into(), name.clone(), name.clone()));
+                    app.ui.presets_ui.item_renaming = Some(crate::pickers::state::ItemRenameState {
+                        panel: "toolPresets".into(),
+                        group: String::new(),
+                        group_path: Vec::new(),
+                        key: name.clone(),
+                        text: name.clone(),
+                        focused: false,
+                    });
                     ui.close();
                 }
                 if ui.button(tl!("Delete Tool Preset")).clicked() {
@@ -494,7 +223,14 @@ pub fn tool_presets_panel(app: &mut PhotocraftApp, ui: &mut egui::Ui) {
         {
             let n = r["name"].as_str().unwrap_or_default().to_string();
             app.ui.presets_ui.selected.insert("toolPresets".into(), n.clone());
-            app.ui.presets_ui.renaming = Some(("toolPresets".into(), n.clone(), n));
+            app.ui.presets_ui.item_renaming = Some(crate::pickers::state::ItemRenameState {
+                panel: "toolPresets".into(),
+                group: String::new(),
+                group_path: Vec::new(),
+                key: n.clone(),
+                text: n,
+                focused: false,
+            });
         }
     }
 }
@@ -649,29 +385,6 @@ mod tests {
     use crate::pickers::adapters::patterns::{compact_pattern_browser, pattern_group_views};
     use crate::pickers::state::{HierarchyOrderEntry, MAX_GROUP_DEPTH};
     use crate::state::ToolOptions;
-
-    #[test]
-    fn shape_custom_source_has_distinct_identity_even_when_names_overlap() {
-        let groups = vec![
-            GroupView {
-                label: String::new(),
-                name: "Custom Shapes".into(),
-                root_only: false,
-                items: vec![ItemView { key: "Star".into(), name: "Star".into(), group_path: Vec::new() }],
-            },
-            GroupView {
-                label: String::new(),
-                name: "Custom Shapes".into(),
-                root_only: false,
-                items: vec![ItemView { key: "Star".into(), name: "Star".into(), group_path: Vec::new() }],
-            },
-        ];
-        let keys = flat_preset_projection_keys(&groups, "shapes", Some(1));
-
-        assert_ne!(keys.key(&ProjectionNodeRef::Group(0)), keys.key(&ProjectionNodeRef::Group(1)));
-        assert_ne!(keys.key(&ProjectionNodeRef::Item { group_index: 0, item_index: 0 }), keys.key(&ProjectionNodeRef::Item { group_index: 1, item_index: 0 }),);
-        assert_eq!(keys.all_keys().len(), 4);
-    }
 
     #[test]
     fn shape_card_background_is_full_black_in_every_theme() {
@@ -981,7 +694,17 @@ mod tests {
 
         use egui_kittest::Harness;
 
-        let mut st = PresetUi { renaming: Some(("short-rename".into(), "preset-key".into(), "Preset name".into())), ..Default::default() };
+        let mut st = PresetUi {
+            item_renaming: Some(crate::pickers::state::ItemRenameState {
+                panel: "short-rename".into(),
+                group: "Library".into(),
+                group_path: Vec::new(),
+                key: "preset-key".into(),
+                text: "Preset name".into(),
+                focused: false,
+            }),
+            ..Default::default()
+        };
         let groups = Vec::<GroupView>::new();
         let app = PhotocraftApp::new(photocraft_engine::Session::new(), crate::Services::default());
         let mut adapter = BrowserAdapter {

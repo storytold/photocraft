@@ -6,8 +6,7 @@
 use egui::{Pos2, Rect, pos2};
 
 use crate::pickers::browser::asset_browser::{
-    BrowserCtx, BrowserProjection, BrowserSink, HierarchyCommit, ItemDropRegistrationGeometry, ItemRef, item_node_for_identity, select_dropped_item,
-    selected_drag_nodes,
+    BrowserCtx, BrowserProjection, BrowserSink, HierarchyCommit, ItemDropRegistrationGeometry, ItemRef, select_dropped_item, selected_drag_nodes,
 };
 use crate::pickers::browser::browser_interaction::{AssetDrag, BrowserDragGhosts, asset_browser_item_drag_source_with_id, asset_browser_take_release};
 use crate::pickers::browser::dragging_model::{
@@ -479,13 +478,13 @@ pub(super) fn register_browser_item_drop_targets(
     let rect = painted.rect;
     let ItemRef { group: item_group, item, .. } = painted.item;
     if capabilities.item_drag
-        && let Some(source_id) = item_node_for_identity(&item_group.name, &item.group_path, &item.key, &projection.hierarchy_identities)
+        && let Some(source_id) = projection.item_id(&item_group.name, &item.group_path, &item.key)
     {
-        let selected_nodes = selected_drag_nodes(sink.state, panel, &projection.visible_selection_order, &source_id, &projection.hierarchy);
+        let selected_nodes = selected_drag_nodes(sink.state, panel, &projection.visible_selection_order, source_id, &projection.hierarchy);
         asset_browser_item_drag_source_with_id(response, panel, &item.key, source_id.clone(), &selected_nodes);
     }
-    if let Some(target_id) = item_node_for_identity(&item_group.name, &item.group_path, &item.key, &projection.hierarchy_identities) {
-        drag_state.canonical_drop.node_bounds.borrow_mut().insert(target_id, rect);
+    if let Some(target_id) = projection.item_id(&item_group.name, &item.group_path, &item.key) {
+        drag_state.canonical_drop.node_bounds.borrow_mut().insert(target_id.clone(), rect);
     }
 }
 

@@ -77,8 +77,6 @@ pub(crate) fn generic_with_state(
     }
     match e {
         BrowserAction::BeginInlineRenameItem(group, item) => {
-            state.renaming = None;
-            state.group_rename_queue.clear();
             state.item_rename_queue.clear();
             state.item_renaming = Some(crate::pickers::state::ItemRenameState {
                 panel: panel.to_owned(),
@@ -96,9 +94,6 @@ pub(crate) fn generic_with_state(
             true
         }
         BrowserAction::BeginInlineRenameGroup { group, group_path } => {
-            state.renaming = None;
-            state.group_renaming = None;
-            state.group_rename_queue.clear();
             state.item_renaming = None;
             state.item_rename_queue.clear();
             state.inline_group_renaming = Some(crate::pickers::state::InlineGroupRenameState {
@@ -195,9 +190,8 @@ pub(crate) fn generic_with_state(
                 },
             )
         }
-        BrowserAction::AppendDefault => action_adapter.append_default_command(prefix).is_some_and(|(command, params)| run(app, &command, params).is_some()),
+        BrowserAction::AppendDefault => action_adapter.append_default_command().is_some_and(|(command, params)| run(app, &command, params).is_some()),
         BrowserAction::SelectItem { .. }
-        | BrowserAction::CreateStyle { .. }
         | BrowserAction::Drop(_, _)
         | BrowserAction::Import
         | BrowserAction::ExportSelected(_)
@@ -393,7 +387,13 @@ fn execute_prepared_action(app: &mut PhotocraftApp, state: &mut crate::pickers::
                     state.selected_group.insert(panel.to_owned(), group.clone());
                     state.selected_group_path.insert(panel.to_owned(), Vec::new());
                     expand_creation_destination(state, panel, adapter, &group, &[]);
-                    state.renaming = Some((panel.to_owned(), format!("group:{group}"), group));
+                    state.inline_group_renaming = Some(crate::pickers::state::InlineGroupRenameState {
+                        panel: panel.to_owned(),
+                        group: group.clone(),
+                        group_path: Vec::new(),
+                        text: group,
+                        focused: false,
+                    });
                 }
             }
         }

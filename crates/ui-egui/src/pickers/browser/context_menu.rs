@@ -3,6 +3,7 @@
 #[cfg(test)]
 use std::collections::BTreeSet;
 
+use crate::pickers::adapters::generic_browser::GenericBrowserMenuPolicy;
 use crate::pickers::browser::asset_browser::{BrowserAction, GroupView, ItemContextMenuArgs, ItemView};
 use crate::pickers::browser::identity::PickerNodeIdentity;
 use crate::pickers::browser::inline_rename::ItemRenameState;
@@ -101,7 +102,6 @@ pub(crate) fn picker_context_menu(
     ui: &mut egui::Ui,
     panel: &str,
     groups: &[GroupView],
-    state: &PresetUi,
     selection: &crate::pickers::state::BrowserSelectionSnapshot,
     events: &mut Vec<BrowserAction>,
 ) {
@@ -109,7 +109,7 @@ pub(crate) fn picker_context_menu(
         return;
     };
     ui.separator();
-    picker_creation_actions_menu(ui, panel, asset, groups, selection, last_selected_swatch_target(state, panel), events);
+    picker_creation_actions_menu(ui, panel, asset, events);
     let move_targets = selection.selected_items.clone();
     if !move_targets.is_empty() {
         ui.separator();
@@ -135,26 +135,22 @@ fn picker_context_menu_actions(
     events: &mut Vec<BrowserAction>,
 ) -> Option<PickerAsset> {
     let asset = PickerAsset::from_panel(panel)?;
-    let (supports_append, supports_import, supports_export) = match panel {
-        "gradients" | "patterns" | "swatches" | "brushes" | "brush-picker" => (true, true, true),
-        "styles" | "shapes" => (true, false, false),
-        _ => (false, false, false),
-    };
+    let adapter = GenericBrowserMenuPolicy::for_panel(panel)?;
     let menu = SelectionMenuModel::new(asset, selection);
     let labels = menu_labels(asset);
-    if crate::menu_keys::menu_item_button(ui, &labels.append, supports_append).clicked() {
+    if crate::menu_keys::menu_item_button(ui, &labels.append, adapter.supports_append_default()).clicked() {
         events.push(BrowserAction::AppendDefault);
         ui.close();
     }
-    if crate::menu_keys::menu_item_button(ui, &labels.import, supports_import).clicked() {
+    if crate::menu_keys::menu_item_button(ui, &labels.import, adapter.supports_import()).clicked() {
         events.push(BrowserAction::Import);
         ui.close();
     }
-    if crate::menu_keys::menu_item_button(ui, &labels.export_selected, supports_export && !menu.export_items.is_empty()).clicked() {
+    if crate::menu_keys::menu_item_button(ui, &labels.export_selected, adapter.supports_export_selected() && !menu.export_items.is_empty()).clicked() {
         events.push(BrowserAction::ExportSelected(menu.export_items.clone()));
         ui.close();
     }
-    if panel == "swatches" && crate::menu_keys::menu_item_button(ui, tl!("Export Swatches for Exchange…"), true).clicked() {
+    if adapter.supports_exchange_export() && crate::menu_keys::menu_item_button(ui, tl!("Export Swatches for Exchange…"), true).clicked() {
         events.push(BrowserAction::ExportAll("ase".into()));
         ui.close();
     }
@@ -163,22 +159,20 @@ fn picker_context_menu_actions(
 }
 
 /// Keep preset creation together after the selection-dependent actions on every context surface.
-fn picker_creation_actions_menu(
-    ui: &mut egui::Ui,
-    panel: &str,
-    asset: PickerAsset,
-    _groups: &[GroupView],
-    _selection: &crate::pickers::state::BrowserSelectionSnapshot,
-    _fallback: Option<super::selection::SelectionTarget>,
-    events: &mut Vec<BrowserAction>,
-) {
-    let enabled = !matches!(panel, "patterns" | "cloneSource");
+fn picker_creation_actions_menu(ui: &mut egui::Ui, panel: &str, asset: PickerAsset, events: &mut Vec<BrowserAction>) {
+    let Some(adapter) = GenericBrowserMenuPolicy::for_panel(panel) else { return };
+    let (visible, enabled) = adapter.new_preset_menu();
     let preset_label = label(PickerAction::NewPreset, asset);
-    if panel != "shapes" && crate::menu_keys::menu_item_button(ui, &preset_label, enabled).clicked() {
-        if panel == "swatches" || panel == "styles" {
-            crate::pickers::browser::popup_dialogs::request_new_preset(ui.ctx(), panel);
-        } else {
-            events.push(BrowserAction::New);
+    if visible && crate::menu_keys::menu_item_button(ui, &preset_label, enabled).clicked() {
+        match adapter.creation_dialog() {
+            crate::pickers::adapters::generic_browser::CreationDialog::StyleFromLayer => crate::pickers::adapters::styles::request_new_style_dialog(ui.ctx()),
+            crate::pickers::adapters::generic_browser::CreationDialog::GradientNamed => {
+                crate::pickers::adapters::gradients::request_new_gradient_preset(ui.ctx())
+            }
+            crate::pickers::adapters::generic_browser::CreationDialog::SharedNamed => {
+                crate::pickers::browser::popup_dialogs::request_new_preset(ui.ctx(), panel)
+            }
+            crate::pickers::adapters::generic_browser::CreationDialog::BrowserAction => events.push(BrowserAction::New),
         }
         ui.close();
     }
@@ -288,7 +282,6 @@ pub(crate) fn begin_item_rename(state: &mut PresetUi, panel: &str, targets: &[(S
     });
     state.item_renaming = renames.next();
     state.item_rename_queue = renames.collect();
-    state.renaming = state.item_renaming.as_ref().map(|rename| (panel.to_owned(), rename.key.clone(), rename.text.clone()));
 }
 
 /// Standard item-menu policy shared by preset panels and specialised adapters.
@@ -304,7 +297,7 @@ pub(crate) fn standard_item_context_menu(ui: &mut egui::Ui, state: &mut PresetUi
     if let Some(asset) = picker_context_menu_actions(ui, panel, &selection, events) {
         ui.separator();
         let event_count = events.len();
-        picker_creation_actions_menu(ui, panel, asset, std::slice::from_ref(group), &selection, last_selected_swatch_target(state, panel), events);
+        picker_creation_actions_menu(ui, panel, asset, events);
         if events.len() > event_count && matches!(events.last(), Some(BrowserAction::New)) {
             state.browser_selection_snapshot.insert(panel.to_owned(), selection);
         }
@@ -353,7 +346,7 @@ pub(crate) fn standard_group_context_menu(ui: &mut egui::Ui, state: &mut PresetU
     if let Some(asset) = picker_context_menu_actions(ui, panel, &selection, events) {
         ui.separator();
         let event_count = events.len();
-        picker_creation_actions_menu(ui, panel, asset, std::slice::from_ref(group), &selection, last_selected_swatch_target(state, panel), events);
+        picker_creation_actions_menu(ui, panel, asset, events);
         if events.len() > event_count && matches!(events.last(), Some(BrowserAction::New)) {
             state.browser_selection_snapshot.insert(panel.to_owned(), selection);
         }
@@ -373,19 +366,6 @@ pub(crate) fn standard_group_context_menu(ui: &mut egui::Ui, state: &mut PresetU
             None => {}
         }
     }
-}
-
-fn last_selected_swatch_target(state: &PresetUi, panel: &str) -> Option<super::selection::SelectionTarget> {
-    if panel != "swatches" {
-        return None;
-    }
-    state.selected.get(panel).and_then(|key| {
-        state.selected_group.get(panel).map(|group| super::selection::SelectionTarget::Item {
-            group: group.clone(),
-            path: state.selected_group_path.get(panel).cloned().unwrap_or_default(),
-            key: key.clone(),
-        })
-    })
 }
 
 /// Attach a consumer-provided context menu to an egui response.
@@ -437,7 +417,7 @@ mod tests {
         let selection = crate::pickers::state::BrowserSelectionSnapshot::default();
         let mut harness = Harness::builder().with_size(vec2(520.0, 420.0)).build_ui(|ui| {
             ui.menu_button("Picker", |ui| {
-                picker_context_menu(ui, "patterns", &groups, &PresetUi::default(), &selection, &mut Vec::new());
+                picker_context_menu(ui, "patterns", &groups, &selection, &mut Vec::new());
             });
         });
         crate::PhotocraftApp::setup_context(&harness.ctx, crate::theme::ThemeKind::ProMedium);
@@ -468,7 +448,7 @@ mod tests {
             let selection = crate::pickers::state::BrowserSelectionSnapshot::default();
             let mut harness = Harness::builder().with_size(vec2(520.0, 420.0)).build_ui(|ui| {
                 ui.menu_button("Picker", |ui| {
-                    picker_context_menu(ui, panel, &groups, &PresetUi::default(), &selection, &mut Vec::new());
+                    picker_context_menu(ui, panel, &groups, &selection, &mut Vec::new());
                 });
             });
             crate::PhotocraftApp::setup_context(&harness.ctx, crate::theme::ThemeKind::ProMedium);
@@ -517,7 +497,7 @@ mod tests {
         };
         let mut harness = Harness::builder().with_size(vec2(520.0, 420.0)).build_ui(|ui| {
             ui.menu_button("Picker", |ui| {
-                picker_context_menu(ui, "swatches", &groups, &PresetUi::default(), &selection, &mut Vec::new());
+                picker_context_menu(ui, "swatches", &groups, &selection, &mut Vec::new());
             });
         });
         crate::PhotocraftApp::setup_context(&harness.ctx, crate::theme::ThemeKind::ProMedium);
@@ -730,7 +710,7 @@ mod tests {
         let captured = Rc::clone(&events);
         let mut harness = Harness::builder().with_size(vec2(520.0, 420.0)).build_ui(|ui| {
             ui.menu_button("Picker", |ui| {
-                picker_context_menu(ui, "gradients", &groups, &PresetUi::default(), &selection, &mut captured.borrow_mut());
+                picker_context_menu(ui, "gradients", &groups, &selection, &mut captured.borrow_mut());
             });
         });
         crate::PhotocraftApp::setup_context(&harness.ctx, crate::theme::ThemeKind::ProMedium);
@@ -801,7 +781,7 @@ mod tests {
         };
         let mut harness = Harness::builder().with_size(vec2(520.0, 420.0)).build_ui(|ui| {
             ui.menu_button("Picker", |ui| {
-                picker_context_menu(ui, "gradients", &groups, &PresetUi::default(), &selection, &mut Vec::new());
+                picker_context_menu(ui, "gradients", &groups, &selection, &mut Vec::new());
             });
         });
         crate::PhotocraftApp::setup_context(&harness.ctx, crate::theme::ThemeKind::ProMedium);
@@ -824,7 +804,7 @@ mod tests {
         };
         let mut harness = Harness::builder().with_size(vec2(520.0, 420.0)).build_ui(|ui| {
             ui.menu_button("Picker", |ui| {
-                picker_context_menu(ui, "gradients", &groups, &PresetUi::default(), &selection, &mut Vec::new());
+                picker_context_menu(ui, "gradients", &groups, &selection, &mut Vec::new());
             });
         });
         crate::PhotocraftApp::setup_context(&harness.ctx, crate::theme::ThemeKind::ProMedium);
@@ -857,7 +837,7 @@ mod tests {
         };
         let mut harness = Harness::builder().with_size(vec2(520.0, 420.0)).build_ui(|ui| {
             ui.menu_button("Picker", |ui| {
-                picker_context_menu(ui, "gradients", &groups, &PresetUi::default(), &summary, &mut Vec::new());
+                picker_context_menu(ui, "gradients", &groups, &summary, &mut Vec::new());
             });
         });
         crate::PhotocraftApp::setup_context(&harness.ctx, crate::theme::ThemeKind::ProMedium);

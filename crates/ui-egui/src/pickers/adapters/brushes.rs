@@ -4,12 +4,11 @@ use egui::Color32;
 use photocraft_engine::paint::BrushPreset;
 use std::cell::RefCell;
 
-pub(crate) use super::brush_engine_adapter::browser_groups;
 pub use super::brush_engine_adapter::{
     Action, Renaming, UNGROUPED, apply, browser_actions_to_actions_for_panel, preset_by_identity, preview_identity, run_or_status,
 };
 use super::brush_engine_adapter::{
-    ROOT_ITEMS_GROUP, active_brush_selection, brush_group_move_actions, brush_item_move_action, container_key_for_preset, project_brush_browser,
+    ROOT_ITEMS_GROUP, active_brush_selection, brush_group_move_actions, brush_item_move_action, container_key_for_preset, reconcile_and_project_brush_browser,
 };
 use crate::PhotocraftApp;
 use crate::brush_preview;
@@ -83,7 +82,7 @@ pub(crate) fn picker_browser_with_shell(
     shell: crate::pickers::shell::ShellOptions<'_>,
 ) -> Vec<Action> {
     const PANEL: &str = "brushes";
-    let projection = project_brush_browser(presets, preset_ui, PANEL);
+    let projection = reconcile_and_project_brush_browser(presets, preset_ui, PANEL);
     let groups = projection.groups.clone();
     let projection_keys = projection.keys.clone();
     let view = preset_ui.brush_picker.clone();
@@ -294,7 +293,7 @@ fn brush_item_uses_tip_only_preview(state: ItemPaintState) -> bool {
 /// Render the Brushes tab through the shared browser. `PresetUi` owns the complete picker state.
 pub fn preset_list(ui: &mut egui::Ui, presets: &[BrushPreset], current: Option<&str>, preset_ui: &mut PresetUi, layout: ListLayout) -> Vec<Action> {
     const PANEL: &str = "brushes";
-    let projection = project_brush_browser(presets, preset_ui, PANEL);
+    let projection = reconcile_and_project_brush_browser(presets, preset_ui, PANEL);
     let groups = projection.groups.clone();
     let projection_keys = projection.keys.clone();
     let view = preset_ui.brush_picker.clone();
@@ -386,10 +385,6 @@ fn apply_inline_rename_actions(state: &mut PresetUi, panel: &str, actions: &[Bro
             BrowserAction::CancelInlineRenameItem => {
                 state.item_renaming = None;
                 state.item_rename_queue.clear();
-                state.renaming = None;
-            }
-            BrowserAction::RenameItem { .. } => {
-                state.renaming = state.item_renaming.as_ref().map(|rename| (panel.to_owned(), rename.key.clone(), rename.text.clone()));
             }
             _ => {}
         }

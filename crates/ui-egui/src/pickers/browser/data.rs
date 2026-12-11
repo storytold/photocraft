@@ -102,7 +102,9 @@ impl HierarchyOrderEntryWire {
 /// `hierarchy_order` owns both sibling order and parentage. `expanded_groups` stores absolute
 /// group-open state; absence means collapsed. `toggled` remains the persisted collapsed-folder set
 /// and the legacy group-toggle field used only during migration. Parent maps and split ordering
-/// fields exist only in the serde compatibility wire format and are normalized on read.
+/// fields exist only in the serde compatibility wire format and are normalized on read. These
+/// flattened wire names are a preferences compatibility contract: rename or reshape them only
+/// together with an explicit migration.
 #[derive(Clone, Debug, Default, PartialEq)]
 pub struct PickerBrowserData {
     pub expanded_groups: BTreeSet<String>,

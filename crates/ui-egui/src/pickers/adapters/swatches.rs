@@ -24,7 +24,7 @@ use crate::pickers::browser::context_menu::SelectionMenuModel;
 use crate::pickers::browser::identity::{PickerIdentityKey, PickerNodeIdentity, PickerProjectionKeys, ProjectionNodeRef};
 use crate::pickers::browser::labels::{PickerAsset, menu_labels};
 use crate::pickers::footer::FooterOptions;
-use crate::pickers::shell::{ShellOptions, picker_shell};
+use crate::pickers::shell::{CreationWorkflow, ShellOptions, picker_shell};
 use crate::pickers::state::{PickerDisplayMode, PresetUi};
 
 /// The browser's panel key (selection, group state and thumbnail size live under it).
@@ -178,7 +178,16 @@ pub fn panel(app: &mut PhotocraftApp, ui: &mut egui::Ui) {
             },
             paint_list_item: None,
         };
-        picker_shell(ui, &mut st, &mut adapter, ShellOptions { footer: Some(FooterOptions::standard(tl!("Create new swatch"))), ..Default::default() })
+        picker_shell(
+            ui,
+            &mut st,
+            &mut adapter,
+            ShellOptions {
+                footer: Some(FooterOptions::standard(tl!("Create new swatch"))),
+                creation_workflow: CreationWorkflow::NamedPreset,
+                ..Default::default()
+            },
+        )
     };
     if compact {
         if let Some(was_visible) = search_was_visible {
@@ -276,11 +285,18 @@ fn handle(app: &mut PhotocraftApp, e: BrowserAction, background: bool) {
 fn new_swatch(app: &mut PhotocraftApp, state: &mut PresetUi) {
     let group =
         state.selected.get(PANEL).and_then(|k| app.session.presets.swatches.iter().find(|g| g.items.iter().any(|s| &s.name == k)).map(|g| g.name.clone()));
-    let p = group.map_or_else(|| json!({}), |g| json!({"group": g}));
+    let p = group.as_ref().map_or_else(|| json!({}), |g| json!({"group": g}));
     if let Some(r) = run(app, "swatches.add", p) {
         let name = r["name"].as_str().unwrap_or_default().to_string();
         state.selected.insert(PANEL.into(), name.clone());
-        state.renaming = Some((PANEL.into(), name.clone(), name));
+        state.item_renaming = Some(crate::pickers::state::ItemRenameState {
+            panel: PANEL.into(),
+            group: group.unwrap_or_default(),
+            group_path: Vec::new(),
+            key: name.clone(),
+            text: name,
+            focused: false,
+        });
     }
 }
 
@@ -586,7 +602,7 @@ mod tests {
         new_swatch(&mut app, &mut state);
         let dark = app.session.presets.swatches.iter().find(|g| g.name == "Dark").unwrap();
         assert_eq!(dark.items.last().unwrap().name, "Color Swatch 1", "into the selected swatch's group");
-        assert!(state.renaming.is_some(), "renamed in place");
+        assert!(state.item_renaming.is_some(), "renamed in place");
         let mut f = serde_json::Map::new();
         f.insert("color".into(), json!("#00ffff"));
         f.insert("__cmyk".into(), json!([1.0, 0.0, 0.0, 0.0]));
@@ -613,7 +629,7 @@ mod tests {
         let selected = group.items.iter().position(|item| item.name == "Dark Red").unwrap();
         assert_eq!(group.items.get(selected + 1).map(|item| item.name.as_str()), Some("Color Swatch 1"));
         assert_eq!(app.ui.presets_ui.selected.get(PANEL).map(String::as_str), Some("Color Swatch 1"));
-        assert!(app.ui.presets_ui.renaming.is_some());
+        assert!(app.ui.presets_ui.item_renaming.is_some());
     }
 
     #[test]

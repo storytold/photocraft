@@ -77,11 +77,8 @@ pub fn close(ui: &mut crate::state::UiState) {
         ui.presets_ui.item_renaming = None;
     }
     ui.presets_ui.item_rename_queue.retain(|rename| rename.panel != "brushes");
-    if ui.presets_ui.renaming.as_ref().is_some_and(|(panel, _, _)| panel == "brushes") {
-        ui.presets_ui.renaming = None;
-    }
-    if ui.presets_ui.group_renaming.as_ref().is_some_and(|rename| rename.panel == "brushes") {
-        ui.presets_ui.group_renaming = None;
+    if ui.presets_ui.inline_group_renaming.as_ref().is_some_and(|rename| rename.panel == "brushes") {
+        ui.presets_ui.inline_group_renaming = None;
     }
 }
 

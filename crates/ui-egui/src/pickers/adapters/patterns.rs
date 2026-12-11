@@ -16,7 +16,7 @@ use crate::pickers::browser::identity::{PickerIdentityKey, PickerNodeIdentity, P
 use crate::pickers::browser::labels::{PickerAsset, menu_labels};
 use crate::pickers::footer::FooterOptions;
 use crate::pickers::preset_previews::{c32, cached_texture, sample_fingerprint};
-use crate::pickers::shell::{ShellOptions, picker_shell};
+use crate::pickers::shell::{CreationWorkflow, ShellOptions, picker_shell};
 use crate::pickers::state::PresetUi;
 use crate::theme::Tokens;
 
@@ -191,6 +191,7 @@ pub(crate) fn patterns_panel(app: &mut PhotocraftApp, ui: &mut egui::Ui) {
             &mut adapter,
             ShellOptions {
                 footer: Some(FooterOptions { new_item_enabled: false, ..FooterOptions::standard(tl!("Create new pattern from the selection")) }),
+                creation_workflow: CreationWorkflow::NamedPreset,
                 ..Default::default()
             },
         )
@@ -315,7 +316,13 @@ pub(crate) fn compact_item_context_menu(
 
 pub(crate) fn compact_group_context_menu(ui: &mut egui::Ui, st: &mut PresetUi, panel: &str, group: &GroupView, ev: &mut Vec<BrowserAction>) {
     if crate::menu_keys::menu_item_button(ui, tl!("Rename Group…"), true).clicked() {
-        st.renaming = Some((panel.to_string(), format!("group:{}", group.name), group.name.clone()));
+        st.inline_group_renaming = Some(crate::pickers::state::InlineGroupRenameState {
+            panel: panel.to_owned(),
+            group: group.name.clone(),
+            group_path: Vec::new(),
+            text: group.name.clone(),
+            focused: false,
+        });
         compact_context_menu_close_later(ui, panel);
     } else if crate::menu_keys::menu_item_button(ui, tl!("Delete Group"), true).clicked() {
         ev.push(BrowserAction::DeleteGroup(group.name.clone()));

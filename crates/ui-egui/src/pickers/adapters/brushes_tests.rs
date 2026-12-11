@@ -1,6 +1,174 @@
 use super::super::brush_engine_adapter::brush_item_move_action;
-use super::super::brush_engine_adapter::{preview_identity, project_brush_browser, root_group_key};
+use super::super::brush_engine_adapter::{brush_group_move_actions, preview_identity, project_brush_browser, reconcile_brush_layout, root_group_key};
+use crate::pickers::browser::dragging_model::DropMoveIntent;
+use crate::pickers::browser::identity::PickerNodeIdentity;
+use crate::pickers::browser::path_identity_model::{ContainerId, DropPosition, HierarchyNode, PickerBrowserHierarchy, PickerId};
 use photocraft_engine::paint::BrushPreset;
+use std::collections::BTreeMap;
+
+fn project<'a>(presets: &'a [BrushPreset], state: &mut crate::pickers::state::PresetUi) -> super::super::brush_engine_adapter::BrushBrowserProjection<'a> {
+    reconcile_brush_layout(presets, state, "brushes");
+    project_brush_browser(presets, state, "brushes")
+}
+
+fn group_hierarchy(keys: &[&str], children: &[(&str, &[&str])]) -> (PickerBrowserHierarchy, BTreeMap<PickerId, PickerNodeIdentity>) {
+    let child_map = children.iter().copied().collect::<BTreeMap<_, _>>();
+    let mut identities = BTreeMap::new();
+    let roots = keys
+        .iter()
+        .map(|key| {
+            let id = PickerId::from(*key);
+            identities.insert(id.clone(), PickerNodeIdentity::Group((*key).to_owned()));
+            let nested = child_map
+                .get(key)
+                .copied()
+                .unwrap_or_default()
+                .iter()
+                .map(|child| {
+                    let child_id = PickerId::from(*child);
+                    identities.insert(child_id.clone(), PickerNodeIdentity::Group((*child).to_owned()));
+                    HierarchyNode::group(child_id, Vec::new())
+                })
+                .collect();
+            HierarchyNode::group(id, nested)
+        })
+        .collect();
+    (PickerBrowserHierarchy::new(roots).expect("valid brush hierarchy"), identities)
+}
+
+fn group_intent(source: &str, position: DropPosition) -> DropMoveIntent {
+    DropMoveIntent { source: PickerId::from(source), selection: Vec::new(), position }
+}
+
+#[test]
+fn brush_group_move_actions_reorder_root_groups_before_and_after_targets() {
+    let presets = vec![preset("Pen", "Pens", &[]), preset("Marker", "Markers", &[]), preset("Pencil", "Pencils", &[])];
+    let mut state = crate::pickers::state::PresetUi::default();
+    let projection = project(&presets, &mut state);
+    let pens = root_group_key("Pens");
+    let markers = root_group_key("Markers");
+    let pencils = root_group_key("Pencils");
+    let (hierarchy, identities) = group_hierarchy(&[&pens, &markers, &pencils], &[]);
+
+    for (position, expected_before) in [
+        (DropPosition::Before { target: PickerId::from(markers.as_str()) }, Some(markers.as_str())),
+        (DropPosition::After { target: PickerId::from(markers.as_str()) }, Some(pencils.as_str())),
+    ] {
+        let actions = brush_group_move_actions("brushes", &projection, &hierarchy, &identities, &group_intent(&pens, position)).unwrap();
+        assert!(matches!(actions.as_slice(), [super::super::brush_engine_adapter::Action::MoveGroup { source, destination: None, before, reorder: true, .. }]
+            if source.key == pens && before.as_ref().map(|container| container.key.as_str()) == expected_before));
+    }
+}
+
+#[test]
+fn brush_group_move_actions_reparents_nested_folder_into_another_group() {
+    let presets = vec![preset("Ink", "Pens", &["Fine"]), preset("Marker", "Markers", &[])];
+    let mut state = crate::pickers::state::PresetUi::default();
+    let projection = project(&presets, &mut state);
+    let pens = root_group_key("Pens");
+    let markers = root_group_key("Markers");
+    let fine = super::super::brush_engine_adapter::group_view_key("Pens", &["Fine".into()]);
+    let (hierarchy, identities) = group_hierarchy(&[&pens, &markers], &[(&pens, &[&fine])]);
+
+    let actions = brush_group_move_actions(
+        "brushes",
+        &projection,
+        &hierarchy,
+        &identities,
+        &group_intent(&fine, DropPosition::AppendTo { container: ContainerId::Group(PickerId::from(markers.as_str())) }),
+    )
+    .unwrap();
+
+    assert!(
+        matches!(actions.as_slice(), [super::super::brush_engine_adapter::Action::MoveGroup { source, destination: Some(destination), reorder: false, .. }]
+        if source.folder == ["Fine".to_owned()] && destination.engine_group == "Markers" && destination.folder.is_empty())
+    );
+}
+
+#[test]
+fn brush_group_move_actions_accepts_empty_destination_containers() {
+    let presets = vec![preset("Pen", "Pens", &[])];
+    let mut state = crate::pickers::state::PresetUi::default();
+    let empty = root_group_key("Empty");
+    state.layout.set_hierarchy_order(
+        "brushes",
+        "",
+        vec![crate::pickers::state::HierarchyOrderEntry::Group(root_group_key("Pens")), crate::pickers::state::HierarchyOrderEntry::Group(empty.clone())],
+    );
+    let projection = project(&presets, &mut state);
+    assert!(projection.containers.contains_key(&empty));
+    let pens = root_group_key("Pens");
+    let (hierarchy, identities) = group_hierarchy(&[&pens, &empty], &[]);
+
+    let actions = brush_group_move_actions(
+        "brushes",
+        &projection,
+        &hierarchy,
+        &identities,
+        &group_intent(&pens, DropPosition::PrependTo { group: PickerId::from(empty.as_str()) }),
+    )
+    .unwrap();
+
+    assert!(matches!(actions.as_slice(), [super::super::brush_engine_adapter::Action::MoveGroup { destination: Some(destination), reorder: false, .. }]
+        if destination.key == empty && destination.engine_group == "Empty"));
+}
+
+#[test]
+fn brush_group_move_actions_rejects_conflicting_destination_without_changing_layout() {
+    let presets = vec![preset("Ink", "Pens", &["Fine"]), preset("Marker", "Markers", &["Fine"])];
+    let mut state = crate::pickers::state::PresetUi::default();
+    let projection = project(&presets, &mut state);
+    let layout_before = state.layout.clone();
+    let pens = root_group_key("Pens");
+    let markers = root_group_key("Markers");
+    let fine = super::super::brush_engine_adapter::group_view_key("Pens", &["Fine".into()]);
+    let (hierarchy, identities) = group_hierarchy(&[&pens, &markers], &[(&pens, &[&fine])]);
+
+    let result = brush_group_move_actions(
+        "brushes",
+        &projection,
+        &hierarchy,
+        &identities,
+        &group_intent(&fine, DropPosition::AppendTo { container: ContainerId::Group(PickerId::from(markers.as_str())) }),
+    );
+
+    assert_eq!(result.unwrap_err(), "A brush folder named `Fine` already exists in the destination.");
+    assert_eq!(state.layout, layout_before, "rejected adapter translations must not mutate persisted hierarchy layout");
+}
+
+#[test]
+fn brush_group_move_actions_rejects_stale_destinations_without_changing_layout() {
+    let presets = vec![preset("Pen", "Pens", &[])];
+    let mut state = crate::pickers::state::PresetUi::default();
+    let projection = project(&presets, &mut state);
+    let layout_before = state.layout.clone();
+    let pens = root_group_key("Pens");
+    let (hierarchy, identities) = group_hierarchy(&[&pens], &[]);
+
+    let result = brush_group_move_actions(
+        "brushes",
+        &projection,
+        &hierarchy,
+        &identities,
+        &group_intent(&pens, DropPosition::Before { target: PickerId::from("missing-target") }),
+    );
+
+    assert_eq!(result.unwrap_err(), "The brush drop target no longer exists.");
+    assert_eq!(state.layout, layout_before, "stale destinations must not mutate persisted hierarchy layout");
+}
+
+#[test]
+fn brush_browser_projection_is_read_only_after_explicit_layout_reconciliation() {
+    let presets = vec![preset("Ink", "Pens", &["Fine"]), preset("Marker", "Markers", &[])];
+    let mut state = crate::pickers::state::PresetUi::default();
+    reconcile_brush_layout(&presets, &mut state, "brushes");
+    let layout_before = state.layout.clone();
+
+    let projection = project_brush_browser(&presets, &state, "brushes");
+
+    assert!(projection.containers.values().any(|container| container.engine_group == "Pens" && container.folder == ["Fine"]));
+    assert_eq!(state.layout, layout_before, "projection must not repair or persist picker layout implicitly");
+}
 
 #[test]
 fn default_brush_cards_show_tip_and_size_without_a_stroke_preview() {
@@ -52,7 +220,7 @@ fn new_brush_position_is_after_selected_item_at_group_end_or_at_ungrouped_root_e
         preset("Loose 2", "", &[]),
     ];
     let mut state = crate::pickers::state::PresetUi::default();
-    let projection = project_brush_browser(&presets, &mut state, "brushes");
+    let projection = project(&presets, &mut state);
 
     let group_selection = BrowserSelection { targets: vec![SelectionTarget::Group(root_group_key("Pens"))], ..Default::default() };
     assert_eq!(new_preset_destination(&presets, &mut state, "brushes", Some(&group_selection)), ("Pens".into(), Vec::new(), 3));
@@ -83,7 +251,7 @@ fn creating_from_each_brush_selection_context_uses_the_computed_position() {
         preset("Loose 2", "", &[]),
     ];
     let mut group_state = crate::pickers::state::PresetUi::default();
-    let group_projection = project_brush_browser(&presets, &mut group_state, "brushes");
+    let group_projection = project(&presets, &mut group_state);
     let fine = group_projection
         .containers
         .values()
@@ -138,7 +306,7 @@ fn creating_from_each_brush_selection_context_uses_the_computed_position() {
 fn folders_project_as_shared_group_views_and_items_keep_name_keys() {
     let presets = vec![preset("Ink", "Pens", &["Fine"]), preset("Marker", "Pens", &["Fine"]), preset("Pencil", "Pens", &[])];
     let mut state = crate::pickers::state::PresetUi::default();
-    let projection = project_brush_browser(&presets, &mut state, "brushes");
+    let projection = project(&presets, &mut state);
 
     let folder = projection.groups.iter().find(|group| group.label == "Fine").expect("nested folder group");
     assert!(!folder.root_only);
@@ -153,7 +321,7 @@ fn brush_card_drag_moves_a_preset_between_groups_through_the_real_picker_ui() {
     use egui_kittest::{Harness, kittest::Queryable};
 
     let mut app = crate::PhotocraftApp::new(photocraft_engine::Session::new(), crate::Services::default());
-    let groups = super::browser_groups(&app.session.tools.presets, &mut app.ui.presets_ui, "brushes");
+    let groups = super::reconcile_and_project_brush_browser(&app.session.tools.presets, &mut app.ui.presets_ui, "brushes").groups;
     let source_group = groups.iter().find(|group| !group.items.is_empty()).expect("a brush source group");
     let target_group =
         groups.iter().find(|group| group.name != source_group.name && group.items.len() >= 2).expect("a different brush destination group with two cards");
@@ -222,13 +390,13 @@ fn empty_group_is_persisted_in_shared_layout_and_reprojected() {
     );
     state.layout.set_hierarchy_order("brushes", &pens_key, vec![crate::pickers::state::HierarchyOrderEntry::Group(folder_key.clone())]);
 
-    let projection = project_brush_browser(&[], &mut state, "brushes");
+    let projection = project(&[], &mut state);
     assert!(projection.groups.iter().any(|group| group.name == empty_key && group.label == "Empty" && group.items.is_empty()));
     assert!(projection.groups.iter().any(|group| group.name == folder_key && group.label == "Fine" && group.items.is_empty()));
 
     let encoded = serde_json::to_value(&state).unwrap();
     let mut restored: crate::pickers::state::PresetUi = serde_json::from_value(encoded).unwrap();
-    let restored_projection = project_brush_browser(&[], &mut restored, "brushes");
+    let restored_projection = project(&[], &mut restored);
     assert!(restored_projection.groups.iter().any(|group| group.name == empty_key && group.items.is_empty()));
     assert!(restored_projection.groups.iter().any(|group| group.name == folder_key && group.items.is_empty()));
 }
@@ -237,7 +405,7 @@ fn empty_group_is_persisted_in_shared_layout_and_reprojected() {
 fn item_move_resolves_folder_container_and_before_anchor() {
     let presets = vec![preset("First", "Pens", &["Fine"]), preset("Second", "Pens", &["Fine"]), preset("Other", "Pens", &[])];
     let mut state = crate::pickers::state::PresetUi::default();
-    let projection = project_brush_browser(&presets, &mut state, "brushes");
+    let projection = project(&presets, &mut state);
     let folder = projection
         .containers
         .values()

@@ -19,7 +19,80 @@ pub(crate) enum GenericGroupAction {
     Create,
 }
 
+/// Adapter-selected dialog for the New Preset entry. Shared browser surfaces dispatch this
+/// contract without inferring domain behavior from a panel name.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub(crate) enum CreationDialog {
+    #[default]
+    BrowserAction,
+    SharedNamed,
+    GradientNamed,
+    StyleFromLayer,
+}
+
 impl GenericBrowserAdapter {
+    /// Resolve the browser policy at the panel boundary. Shared browser code uses the resulting
+    /// policy rather than branching on panel identifiers for domain capabilities.
+    pub(crate) fn for_panel(panel: &str) -> Option<Self> {
+        match panel {
+            "gradients" => Some(Self::Gradients),
+            "patterns" => Some(Self::Patterns),
+            "styles" => Some(Self::Styles),
+            "shapes" => Some(Self::Shapes),
+            "swatches" => Some(Self::Swatches),
+            "toolPresets" => Some(Self::ToolPresets),
+            "cloneSource" => Some(Self::OtherPresets),
+            _ => None,
+        }
+    }
+
+    pub(crate) fn command_prefix(self) -> &'static str {
+        match self {
+            Self::Gradients => "gradient.presets",
+            Self::Patterns => "pattern.presets",
+            Self::Styles => "style.presets",
+            Self::Shapes => "shape.presets",
+            Self::Swatches => "swatches",
+            Self::ToolPresets => "tool.presets",
+            Self::OtherPresets => "cloneSource",
+        }
+    }
+
+    pub(crate) fn supports_append_default(self) -> bool {
+        !matches!(self, Self::ToolPresets | Self::OtherPresets)
+    }
+
+    pub(crate) fn supports_import(self) -> bool {
+        matches!(self, Self::Gradients | Self::Patterns | Self::Swatches)
+    }
+
+    pub(crate) fn supports_export_selected(self) -> bool {
+        self.supports_import()
+    }
+
+    pub(crate) fn supports_exchange_export(self) -> bool {
+        self.is_swatches()
+    }
+
+    pub(crate) fn shows_export_all_placeholder(self) -> bool {
+        matches!(self, Self::Styles)
+    }
+
+    /// Whether the New Preset entry is present and whether it is enabled. Shapes intentionally
+    /// omit the entry; Patterns and Clone Source retain a disabled entry for menu consistency.
+    pub(crate) fn new_preset_menu(self) -> (bool, bool) {
+        (!matches!(self, Self::Shapes), !matches!(self, Self::Patterns | Self::OtherPresets))
+    }
+
+    pub(crate) fn creation_dialog(self) -> CreationDialog {
+        match self {
+            Self::Gradients => CreationDialog::GradientNamed,
+            Self::Styles => CreationDialog::StyleFromLayer,
+            Self::Swatches => CreationDialog::SharedNamed,
+            Self::Patterns | Self::Shapes | Self::ToolPresets | Self::OtherPresets => CreationDialog::BrowserAction,
+        }
+    }
+
     fn is_swatches(self) -> bool {
         matches!(self, Self::Swatches)
     }
@@ -107,8 +180,8 @@ impl GenericBrowserAdapter {
     pub(crate) fn deletes_item_by_group(self) -> bool {
         self.is_swatches()
     }
-    pub(crate) fn append_default_command(self, prefix: &str) -> Option<(String, serde_json::Value)> {
-        matches!(self, Self::Styles | Self::Shapes).then(|| (format!("{prefix}.reset"), serde_json::json!({"append":true})))
+    pub(crate) fn append_default_command(self) -> Option<(String, serde_json::Value)> {
+        matches!(self, Self::Styles | Self::Shapes).then(|| (format!("{}.reset", self.command_prefix()), serde_json::json!({"append":true})))
     }
 
     pub(crate) fn group_names(self, app: &crate::PhotocraftApp) -> Vec<String> {
@@ -204,9 +277,73 @@ impl GenericBrowserAdapter {
     }
 }
 
+/// Menu capabilities for shared context and panel menus. Brush panels use this UI policy while
+/// retaining their separate brush-engine command adapter.
+#[derive(Clone, Copy)]
+pub(crate) struct GenericBrowserMenuPolicy {
+    supports_append_default: bool,
+    supports_import: bool,
+    supports_export_selected: bool,
+    supports_exchange_export: bool,
+    new_preset_visible: bool,
+    new_preset_enabled: bool,
+    creation_dialog: CreationDialog,
+}
+
+impl GenericBrowserMenuPolicy {
+    pub(crate) fn for_panel(panel: &str) -> Option<Self> {
+        if matches!(panel, "brushes" | "brush-picker") {
+            return Some(Self {
+                supports_append_default: true,
+                supports_import: true,
+                supports_export_selected: true,
+                supports_exchange_export: false,
+                new_preset_visible: true,
+                new_preset_enabled: true,
+                creation_dialog: CreationDialog::BrowserAction,
+            });
+        }
+        let adapter = GenericBrowserAdapter::for_panel(panel)?;
+        let (new_preset_visible, new_preset_enabled) = adapter.new_preset_menu();
+        Some(Self {
+            supports_append_default: adapter.supports_append_default(),
+            supports_import: adapter.supports_import(),
+            supports_export_selected: adapter.supports_export_selected(),
+            supports_exchange_export: adapter.supports_exchange_export(),
+            new_preset_visible,
+            new_preset_enabled,
+            creation_dialog: adapter.creation_dialog(),
+        })
+    }
+
+    pub(crate) fn supports_append_default(self) -> bool {
+        self.supports_append_default
+    }
+
+    pub(crate) fn supports_import(self) -> bool {
+        self.supports_import
+    }
+
+    pub(crate) fn supports_export_selected(self) -> bool {
+        self.supports_export_selected
+    }
+
+    pub(crate) fn supports_exchange_export(self) -> bool {
+        self.supports_exchange_export
+    }
+
+    pub(crate) fn new_preset_menu(self) -> (bool, bool) {
+        (self.new_preset_visible, self.new_preset_enabled)
+    }
+
+    pub(crate) fn creation_dialog(self) -> CreationDialog {
+        self.creation_dialog
+    }
+}
+
 #[cfg(test)]
 mod generic_action_tests {
-    use super::{GenericBrowserAdapter, GenericGroupAction};
+    use super::{GenericBrowserAdapter, GenericBrowserMenuPolicy, GenericGroupAction};
     use serde_json::json;
 
     #[test]
@@ -270,9 +407,9 @@ mod generic_action_tests {
             Some(("gradient.presets.edit".into(), json!({"action":"move", "preset":"New", "group":"Basics", "to":"Basics", "index":2})))
         );
         assert_eq!(swatches.move_created_item_command("unused", "New", "Basics", 2), None);
-        assert_eq!(GenericBrowserAdapter::Styles.append_default_command("style.presets"), Some(("style.presets.reset".into(), json!({"append":true}))));
-        assert_eq!(GenericBrowserAdapter::Shapes.append_default_command("shape.presets"), Some(("shape.presets.reset".into(), json!({"append":true}))));
-        assert_eq!(GenericBrowserAdapter::Gradients.append_default_command("gradient.presets"), None);
+        assert_eq!(GenericBrowserAdapter::Styles.append_default_command(), Some(("style.presets.reset".into(), json!({"append":true}))));
+        assert_eq!(GenericBrowserAdapter::Shapes.append_default_command(), Some(("shape.presets.reset".into(), json!({"append":true}))));
+        assert_eq!(GenericBrowserAdapter::Gradients.append_default_command(), None);
     }
 
     #[test]
@@ -290,5 +427,45 @@ mod generic_action_tests {
         assert!(GenericBrowserAdapter::Gradients.moves_created_item());
         assert_eq!(adapter.creation_group(None, Some("Dark".into())).as_deref(), Some("Dark"));
         assert_eq!(GenericBrowserAdapter::Gradients.creation_group(None, Some("Dark".into())), None);
+    }
+
+    #[test]
+    fn browser_menu_capabilities_are_owned_by_the_selected_adapter() {
+        let gradients = GenericBrowserAdapter::for_panel("gradients").unwrap();
+        assert!(gradients.supports_append_default());
+        assert!(gradients.supports_import());
+        assert!(gradients.supports_export_selected());
+        assert_eq!(gradients.new_preset_menu(), (true, true));
+        assert_eq!(gradients.creation_dialog(), super::CreationDialog::GradientNamed);
+
+        let styles = GenericBrowserAdapter::for_panel("styles").unwrap();
+        assert!(styles.supports_append_default());
+        assert!(!styles.supports_import());
+        assert!(!styles.supports_export_selected());
+        assert!(styles.shows_export_all_placeholder());
+        assert_eq!(styles.creation_dialog(), super::CreationDialog::StyleFromLayer);
+
+        let shapes = GenericBrowserAdapter::for_panel("shapes").unwrap();
+        assert_eq!(shapes.new_preset_menu(), (false, true));
+        assert!(!shapes.shows_export_all_placeholder());
+
+        let patterns = GenericBrowserAdapter::for_panel("patterns").unwrap();
+        assert_eq!(patterns.new_preset_menu(), (true, false));
+
+        let swatches = GenericBrowserAdapter::for_panel("swatches").unwrap();
+        assert!(swatches.supports_exchange_export());
+        assert_eq!(swatches.creation_dialog(), super::CreationDialog::SharedNamed);
+
+        let clone_source = GenericBrowserAdapter::for_panel("cloneSource").unwrap();
+        assert_eq!(clone_source.new_preset_menu(), (true, false));
+        assert!(!clone_source.supports_append_default());
+        assert!(!clone_source.supports_import());
+
+        assert!(GenericBrowserAdapter::for_panel("unknown-picker").is_none());
+
+        let brushes = GenericBrowserMenuPolicy::for_panel("brushes").unwrap();
+        assert!(brushes.supports_import());
+        assert_eq!(brushes.new_preset_menu(), (true, true));
+        assert!(GenericBrowserMenuPolicy::for_panel("brush-picker").is_some());
     }
 }

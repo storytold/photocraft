@@ -134,6 +134,20 @@ impl PickerAsset {
         }
     }
 
+    pub(crate) fn from_singular(singular: &str) -> Option<Self> {
+        match singular {
+            "brush" => Some(Self::Brush),
+            "gradient" => Some(Self::Gradient),
+            "pattern" => Some(Self::Pattern),
+            "swatch" => Some(Self::Swatch),
+            "style" => Some(Self::Style),
+            "shape" => Some(Self::Shape),
+            "tool preset" => Some(Self::ToolPreset),
+            "clone source" => Some(Self::CloneSource),
+            _ => None,
+        }
+    }
+
     pub(crate) fn display_singular(self) -> &'static str {
         crate::i18n::t(self.singular())
     }
@@ -151,7 +165,7 @@ impl PickerAsset {
         }
     }
 
-    fn singular(self) -> &'static str {
+    pub(crate) fn singular(self) -> &'static str {
         match self {
             Self::Brush => "Brush",
             Self::Gradient => "Gradient",
@@ -164,7 +178,7 @@ impl PickerAsset {
         }
     }
 
-    fn plural(self) -> &'static str {
+    pub(crate) fn plural(self) -> &'static str {
         match self {
             Self::Brush => "Brushes",
             Self::Gradient => "Gradients",

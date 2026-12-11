@@ -10,6 +10,15 @@ pub(crate) use crate::pickers::picker_panel_menu::{picker_menu_contents, picker_
 
 const FOOTER_GUESS: f32 = 32.0;
 type UiCallback<'a> = &'a mut dyn FnMut(&mut egui::Ui);
+
+/// Creation UI selected by the panel adapter. The shared shell only presents workflows that are
+/// genuinely generic; adapters retain ownership of domain-specific creation flows.
+#[derive(Clone, Copy, Default, PartialEq, Eq)]
+pub(crate) enum CreationWorkflow {
+    NamedPreset,
+    #[default]
+    AdapterOwned,
+}
 /// Controls for the standard asset-browser shell. The standard footer belongs only to this
 /// contract because this shell owns the browser viewport and translates footer actions.
 #[derive(Default)]
@@ -26,6 +35,8 @@ pub(crate) struct ShellOptions<'a> {
     pub(crate) root_sequence: Option<Vec<HierarchyOrderEntry>>,
     /// Total height reserved for the shell, including its controls and footer.
     pub(crate) max_total_height: Option<f32>,
+    /// How the panel handles a New action emitted by the browser or footer.
+    pub(crate) creation_workflow: CreationWorkflow,
 }
 
 pub(crate) type StatefulCustomFooter<'a> = (&'a mut dyn FnMut(&mut egui::Ui, &mut PresetUi) -> Vec<BrowserAction>, f32);
@@ -110,12 +121,6 @@ pub(crate) fn picker_shell(ui: &mut egui::Ui, st: &mut PresetUi, adapter: &mut B
                         events.extend(selected);
                     }
                 }
-                crate::pickers::footer::FooterAction::New if panel == "swatches" => {
-                    crate::pickers::browser::popup_dialogs::request_new_preset(ui.ctx(), &panel);
-                }
-                crate::pickers::footer::FooterAction::New if panel == "styles" => {
-                    crate::pickers::browser::popup_dialogs::request_new_preset(ui.ctx(), &panel);
-                }
                 crate::pickers::footer::FooterAction::New => events.push(BrowserAction::New),
                 crate::pickers::footer::FooterAction::NewGroup => events.push(BrowserAction::NewGroup),
             }
@@ -130,13 +135,9 @@ pub(crate) fn picker_shell(ui: &mut egui::Ui, st: &mut PresetUi, adapter: &mut B
         ui.add_space(4.0);
         events.extend(footer(ui, st));
     }
-    if panel == "gradients" {
-        if events.iter().any(|event| matches!(event, BrowserAction::New)) {
-            events.retain(|event| !matches!(event, BrowserAction::New));
-            crate::pickers::browser::popup_dialogs::request_new_gradient_preset(ui.ctx());
-        }
-    } else if !matches!(panel.as_str(), "brushes" | "brush-picker" | "styles") {
-        crate::pickers::browser::popup_dialogs::show_new_preset_dialog(ui, &panel, &mut events);
+    match shell.creation_workflow {
+        CreationWorkflow::NamedPreset => crate::pickers::browser::popup_dialogs::show_new_preset_dialog(ui, &panel, &mut events),
+        CreationWorkflow::AdapterOwned => {}
     }
     crate::pickers::browser::popup_dialogs::show_new_group_dialog(ui, &panel, adapter.groups, &mut events);
     crate::pickers::browser::popup_dialogs::show_rename_selection_dialog(ui, &panel, adapter.groups, &mut events, adapter.paint_item);

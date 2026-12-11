@@ -1309,16 +1309,18 @@ fn dispatch(app: &mut PhotocraftApp, ctx: &egui::Context, req: &ControlRequest) 
 fn brush_picker_collapsed_paths(app: &PhotocraftApp) -> Vec<String> {
     let panel = "brushes";
     let mut preset_ui = app.ui.presets_ui.clone();
-    let collapsed: Vec<String> = crate::pickers::adapters::brushes::browser_groups(&app.session.tools.presets, &mut preset_ui, panel)
-        .into_iter()
-        .filter_map(|group| {
-            if group.root_only {
-                return None;
-            }
-            let key = format!("{panel}/{}", crate::pickers::state::escape_hierarchy_key_part(&group.name));
-            (!app.ui.presets_ui.layout.expanded_groups.contains(&key)).then_some(group.display_label().to_owned())
-        })
-        .collect();
+    let collapsed: Vec<String> =
+        crate::pickers::adapters::brush_engine_adapter::reconcile_and_project_brush_browser(&app.session.tools.presets, &mut preset_ui, panel)
+            .groups
+            .into_iter()
+            .filter_map(|group| {
+                if group.root_only {
+                    return None;
+                }
+                let key = format!("{panel}/{}", crate::pickers::state::escape_hierarchy_key_part(&group.name));
+                (!app.ui.presets_ui.layout.expanded_groups.contains(&key)).then_some(group.display_label().to_owned())
+            })
+            .collect();
     collapsed
 }
 
@@ -1349,12 +1351,20 @@ pub fn inspect(app: &PhotocraftApp, ctx: &egui::Context) -> Value {
             "list": {
                 "collapsed": brush_picker_collapsed_paths(app),
                 "filter": app.ui.presets_ui.search.get("brushes").cloned().unwrap_or_default(),
-                "renaming": app.ui.presets_ui.renaming.as_ref().filter(|(panel, _, _)| panel == "brushes").map(|(_, key, text)| {
+                // The control-channel shape remains stable while the UI stores typed rename
+                // targets. The legacy tuple is a final compatibility fallback only.
+                "renaming": app.ui.presets_ui.item_renaming.as_ref().filter(|rename| rename.panel == "brushes").map(|rename| {
+                    let preset = crate::pickers::adapters::brushes::preset_by_identity(&app.session.tools.presets, &rename.key);
+                    let name = preset.map(|preset| preset.name.clone()).unwrap_or_else(|| crate::pickers::adapters::brush_engine_adapter::group_label_for_key(&app.session.tools.presets, &rename.key).unwrap_or_else(|| rename.key.clone()));
+                    json!({"group": false, "name": name, "folder": rename.group_path, "text": rename.text})
+                }).or_else(|| app.ui.presets_ui.inline_group_renaming.as_ref().filter(|rename| rename.panel == "brushes").map(|rename| {
+                    let name = rename.group_path.last().cloned().unwrap_or_else(|| rename.group.clone());
+                    let folder = rename.group_path.get(..rename.group_path.len().saturating_sub(1)).unwrap_or_default();
+                    json!({"group": true, "name": name, "folder": folder, "text": rename.text})
+                })).or_else(|| app.ui.presets_ui.renaming.as_ref().filter(|(panel, _, _)| panel == "brushes").map(|(_, key, text)| {
                     let preset = crate::pickers::adapters::brushes::preset_by_identity(&app.session.tools.presets, key);
                     let name = preset.map(|preset| preset.name.clone()).unwrap_or_else(|| crate::pickers::adapters::brush_engine_adapter::group_label_for_key(&app.session.tools.presets, key).unwrap_or_else(|| key.clone()));
                     json!({"group": preset.is_none(), "name": name, "folder": [], "text": text})
-                }).or_else(|| app.ui.presets_ui.group_renaming.as_ref().filter(|rename| rename.panel == "brushes").map(|rename| {
-                    json!({"group": true, "name": rename.group, "folder": rename.group_path, "text": rename.text})
                 })),
                 // Shared card presentation settings used by both the tab and the picker.
                 "showName": app.ui.presets_ui.brush_picker.show_name,

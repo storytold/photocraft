@@ -4,7 +4,6 @@ use crate::pickers::browser::asset_browser::{BrowserAction, GroupView, ItemPaint
 
 const PENDING: &str = "picker-delete-confirmation";
 const NEW_GROUP: &str = "picker-new-group-dialog";
-const NEW_GRADIENT_PRESET: &str = "picker-new-gradient-preset-dialog";
 const NEW_PRESET: &str = "picker-new-preset-dialog";
 const RENAME_GROUP: &str = "picker-rename-group-dialog";
 const RENAME_CARD: &str = "picker-rename-card-dialog";
@@ -24,15 +23,6 @@ pub(crate) fn request_new_group(ctx: &egui::Context, panel: &str) {
     });
 }
 
-/// Queue the Gradient Preset name dialog from the panel menu.
-pub(crate) fn request_new_gradient_preset(ctx: &egui::Context) {
-    let request_id = egui::Id::new(NEW_GRADIENT_PRESET);
-    ctx.data_mut(|data| {
-        data.insert_temp(request_id, true);
-        data.insert_temp(request_id.with("name"), "Custom".to_owned());
-    });
-}
-
 /// Queue the shared New Preset name dialog for a picker that creates its item through the
 /// generic browser action pipeline.
 pub(crate) fn request_new_preset(ctx: &egui::Context, panel: &str) {
@@ -46,140 +36,6 @@ pub(crate) fn request_new_preset(ctx: &egui::Context, panel: &str) {
                 .unwrap_or("Custom")
                 .to_owned(),
         );
-        if panel == "styles" {
-            data.insert_temp(request_id.with("include-effects"), true);
-            data.insert_temp(request_id.with("include-blending"), true);
-            data.insert_temp(request_id.with("layer-captured"), false);
-            data.remove::<Option<photocraft_doc::LayerId>>(request_id.with("layer"));
-        }
-    });
-}
-
-/// Show the Styles-specific New dialog and capture the active layer's appearance settings.
-/// The layer id is pinned when the dialog first opens, so changing the selection while it is
-/// visible cannot silently change which layer the resulting preset is sourced from.
-pub(crate) fn show_new_style_dialog(ui: &mut egui::Ui, app: &mut crate::PhotocraftApp, actions: &mut Vec<BrowserAction>) {
-    let ctx = ui.ctx().clone();
-    let request_id = egui::Id::new((NEW_PRESET, "styles"));
-    if actions.iter().any(|action| matches!(action, BrowserAction::New)) {
-        actions.retain(|action| !matches!(action, BrowserAction::New));
-        if !ctx.data(|data| data.get_temp::<bool>(request_id).unwrap_or(false)) {
-            request_new_preset(&ctx, "styles");
-        }
-    }
-    if !ctx.data(|data| data.get_temp::<bool>(request_id).unwrap_or(false)) {
-        return;
-    }
-
-    let captured_id = request_id.with("layer-captured");
-    if !ctx.data(|data| data.get_temp::<bool>(captured_id).unwrap_or(false)) {
-        let layer = app.session.active().and_then(|document| document.active_layer);
-        ctx.data_mut(|data| {
-            data.insert_temp(request_id.with("layer"), layer);
-            data.insert_temp(captured_id, true);
-        });
-    }
-    let layer_id = ctx.data(|data| data.get_temp::<Option<photocraft_doc::LayerId>>(request_id.with("layer")).flatten());
-    let layer = layer_id.and_then(|id| app.session.active().and_then(|document| document.doc.layer(id)).cloned());
-    let name_id = request_id.with("name");
-    let mut name = ctx.data(|data| data.get_temp::<String>(name_id)).unwrap_or_else(|| "Style".to_owned());
-    let effects_id = request_id.with("include-effects");
-    let blending_id = request_id.with("include-blending");
-    let mut include_effects = ctx.data(|data| data.get_temp::<bool>(effects_id)).unwrap_or(true);
-    let mut include_blending = ctx.data(|data| data.get_temp::<bool>(blending_id)).unwrap_or(true);
-    let preview_style = layer.as_ref().map(|layer| photocraft_engine::presets::styles::StylePreset {
-        name: "__new-style-preview".into(),
-        effects: if include_effects { layer.effects.items.clone() } else { Vec::new() },
-        effects_included: include_effects,
-        effects_enabled: include_effects.then_some(layer.effects.enabled),
-        effects_reference: include_effects.then_some(layer.effects.reference),
-        blending_included: include_blending,
-        blend: include_blending.then_some(layer.blend),
-        fill_opacity: include_blending.then_some(layer.fill_opacity),
-        opacity: include_blending.then_some(layer.opacity),
-        excluded_channels: include_blending.then_some(layer.excluded_channels),
-        blend_if: include_blending.then(|| layer.blend_if.clone()),
-        advanced: include_blending.then_some(layer.advanced),
-    });
-    let preview = preview_style.as_ref().map(|style| crate::pickers::panels::style_texture(app, &ctx, style));
-    let mut decision = None;
-    show_popup_dialog(&ctx, request_id.with("modal"), tl!("New Style Preset"), egui::vec2(440.0, 100.0), |ui| {
-        ui.horizontal(|ui| {
-            ui.spacing_mut().item_spacing.x = 12.0;
-            let (preview_rect, _) = ui.allocate_exact_size(egui::vec2(88.0, 88.0), egui::Sense::hover());
-            let tokens = crate::theme::Tokens::get(ui.ctx());
-            ui.painter().rect_filled(preview_rect, tokens.radius_sm, tokens.field);
-            if let Some(texture) = &preview {
-                ui.painter().image(
-                    texture.id(),
-                    preview_rect.shrink(2.0),
-                    egui::Rect::from_min_max(egui::Pos2::ZERO, egui::pos2(1.0, 1.0)),
-                    egui::Color32::WHITE,
-                );
-            }
-            ui.allocate_ui_with_layout(egui::vec2(260.0, ui.available_height()), egui::Layout::top_down(egui::Align::Min), |ui| {
-                ui.horizontal(|ui| {
-                    ui.label(tl!("Name:"));
-                    let output = egui::TextEdit::singleline(&mut name).desired_width(ui.available_width()).cursor_at_end(true).show(ui);
-                    if !ctx.data(|data| data.get_temp::<bool>(name_id.with("focused")).unwrap_or(false)) {
-                        output.response.request_focus();
-                        let mut state = output.state;
-                        state
-                            .cursor
-                            .set_char_range(Some(egui::text::CCursorRange::two(egui::text::CCursor::new(0), egui::text::CCursor::new(name.chars().count()))));
-                        state.store(&ctx, output.response.id);
-                        ctx.data_mut(|data| data.insert_temp(name_id.with("focused"), true));
-                    }
-                });
-                ui.checkbox(&mut include_effects, tl!("Include Layer effects"));
-                ui.checkbox(&mut include_blending, tl!("Include Layer Blending options"));
-                if layer.is_none() {
-                    ui.label(egui::RichText::new(tl!("Select a layer to create a Style preset.")).color(tokens.text_dim));
-                }
-            });
-            ui.add_space(4.0);
-            ui.vertical(|ui| {
-                let ok = ui.add_enabled(
-                    !name.trim().is_empty() && (include_effects || include_blending) && layer.is_some(),
-                    egui::Button::new(tl!("OK")).min_size(egui::vec2(72.0, 24.0)),
-                );
-                if ok.clicked() {
-                    decision = Some(true);
-                }
-                let cancel = ui.add_sized(egui::vec2(72.0, 24.0), egui::Button::new(tl!("Cancel")));
-                if cancel.clicked() {
-                    decision = Some(false);
-                }
-                apply_dialog_keyboard(&ctx, &mut decision, &ok, &cancel);
-            });
-        });
-    });
-
-    match decision {
-        Some(true) => {
-            if let Some(layer) = layer_id {
-                actions.push(BrowserAction::CreateStyle { name: name.trim().to_owned(), layer, include_effects, include_blending });
-            }
-            clear_new_style_dialog(&ctx, request_id, name_id);
-        }
-        Some(false) => clear_new_style_dialog(&ctx, request_id, name_id),
-        _ => ctx.data_mut(|data| {
-            data.insert_temp(name_id, name);
-            data.insert_temp(effects_id, include_effects);
-            data.insert_temp(blending_id, include_blending);
-        }),
-    }
-}
-
-fn clear_new_style_dialog(ctx: &egui::Context, request_id: egui::Id, name_id: egui::Id) {
-    ctx.data_mut(|data| {
-        data.remove::<String>(name_id);
-        data.remove::<bool>(name_id.with("focused"));
-        data.remove::<bool>(request_id);
-        data.remove::<bool>(request_id.with("include-effects"));
-        data.remove::<bool>(request_id.with("include-blending"));
-        data.remove::<bool>(request_id.with("layer-captured"));
-        data.remove::<Option<photocraft_doc::LayerId>>(request_id.with("layer"));
     });
 }
 
@@ -212,34 +68,6 @@ pub(crate) fn show_new_preset_dialog(ui: &mut egui::Ui, panel: &str, actions: &m
         Some(false) => clear_group_name_dialog(&ctx, request_id, name_id),
         _ => {
             ctx.data_mut(|data| data.insert_temp(name_id, name));
-        }
-    }
-}
-
-/// Show the name-only Gradient Preset dialog and return its accepted name.
-/// The gradient editor remains intentionally out of scope.
-pub(crate) fn show_new_gradient_preset_dialog(ui: &mut egui::Ui) -> Option<String> {
-    let ctx = ui.ctx().clone();
-    let request_id = egui::Id::new(NEW_GRADIENT_PRESET);
-    if !ctx.data(|data| data.get_temp::<bool>(request_id).unwrap_or(false)) {
-        return None;
-    }
-    let name_id = request_id.with("name");
-    let mut name = ctx.data(|data| data.get_temp::<String>(name_id)).unwrap_or_else(|| "Custom".to_owned());
-    let mut decision = None;
-    show_group_name_editor(&ctx, request_id, tl!("Gradient Name"), &mut name, &mut decision);
-    match decision {
-        Some(true) if !name.trim().is_empty() => {
-            clear_group_name_dialog(&ctx, request_id, name_id);
-            Some(name.trim().to_owned())
-        }
-        Some(false) => {
-            clear_group_name_dialog(&ctx, request_id, name_id);
-            None
-        }
-        _ => {
-            ctx.data_mut(|data| data.insert_temp(name_id, name));
-            None
         }
     }
 }
@@ -433,6 +261,43 @@ pub(crate) fn show_rename_selection_dialog(
     show_next_group_rename(ui, panel, groups, actions);
 }
 
+/// Queue a consumer-owned name dialog while keeping its request identity and title outside the
+/// shared browser. This helper owns only the temporary name/focus state.
+pub(crate) fn request_named_dialog(ctx: &egui::Context, request_id: egui::Id, initial_name: &str) {
+    ctx.data_mut(|data| {
+        data.insert_temp(request_id, true);
+        data.insert_temp(request_id.with("name"), initial_name.to_owned());
+        data.remove::<bool>(request_id.with("name").with("focused"));
+    });
+}
+
+/// Present a generic name editor for an adapter-supplied request identity and title. Returns the
+/// accepted name, or `None` while editing/cancelled; modal and keyboard behavior stay shared.
+pub(crate) fn show_named_dialog(ui: &mut egui::Ui, request_id: egui::Id, title: &str, initial_name: &str) -> Option<String> {
+    let ctx = ui.ctx().clone();
+    if !ctx.data(|data| data.get_temp::<bool>(request_id).unwrap_or(false)) {
+        return None;
+    }
+    let name_id = request_id.with("name");
+    let mut name = ctx.data(|data| data.get_temp::<String>(name_id)).unwrap_or_else(|| initial_name.to_owned());
+    let mut decision = None;
+    show_group_name_editor(&ctx, request_id, title, &mut name, &mut decision);
+    match decision {
+        Some(true) if !name.trim().is_empty() => {
+            clear_group_name_dialog(&ctx, request_id, name_id);
+            Some(name.trim().to_owned())
+        }
+        Some(false) => {
+            clear_group_name_dialog(&ctx, request_id, name_id);
+            None
+        }
+        _ => {
+            ctx.data_mut(|data| data.insert_temp(name_id, name));
+            None
+        }
+    }
+}
+
 fn show_group_name_editor(ctx: &egui::Context, request_id: egui::Id, title: &str, name: &mut String, decision: &mut Option<bool>) {
     let name_id = request_id.with("name");
     show_popup_dialog(ctx, request_id.with("modal"), title, egui::vec2(340.0, 63.0), |ui| {
@@ -529,18 +394,11 @@ fn show_card_name_editor(
     });
 }
 
-fn card_type_name(panel: &str) -> &'static str {
-    match panel {
-        "gradients" => tl!("Gradient"),
-        "patterns" => tl!("Pattern"),
-        "swatches" => tl!("Swatch"),
-        "styles" => tl!("Style"),
-        "shapes" => tl!("Shape"),
-        "toolPresets" => tl!("Tool Preset"),
-        "cloneSource" => tl!("Clone Source"),
-        "brushes" => tl!("Brush"),
-        _ => tl!("Preset"),
-    }
+fn card_type_name(panel: &str) -> String {
+    crate::pickers::browser::labels::PickerAsset::from_panel(panel)
+        .map(crate::pickers::browser::labels::PickerAsset::display_singular)
+        .map(str::to_owned)
+        .unwrap_or_else(|| tl!("Preset").to_owned())
 }
 
 fn next_copy_name(base: &str, groups: &[GroupView]) -> String {
@@ -619,7 +477,7 @@ fn advance_group_rename(ctx: &egui::Context, request_id: egui::Id, name_id: egui
 
 /// Enter confirms the active picker dialog unless a dialog button owns keyboard focus; in that
 /// case egui's focused button handles Enter itself. Escape always aborts the dialog.
-fn apply_dialog_keyboard(ctx: &egui::Context, decision: &mut Option<bool>, confirm: &egui::Response, cancel: &egui::Response) {
+pub(crate) fn apply_dialog_keyboard(ctx: &egui::Context, decision: &mut Option<bool>, confirm: &egui::Response, cancel: &egui::Response) {
     let escape = ctx.input_mut(|input| input.consume_key(egui::Modifiers::NONE, egui::Key::Escape));
     let enter = !confirm.has_focus() && !cancel.has_focus() && ctx.input_mut(|input| input.consume_key(egui::Modifiers::NONE, egui::Key::Enter));
     if escape {
@@ -714,7 +572,7 @@ pub(crate) fn show_picker_error_dialog(ui: &mut egui::Ui, state: &mut crate::pic
 }
 
 /// Show a compact, draggable popup with the standard card frame and title band.
-fn show_popup_dialog<T>(ctx: &egui::Context, id: egui::Id, title: &str, content_size: egui::Vec2, contents: impl FnOnce(&mut egui::Ui) -> T) -> T {
+pub(crate) fn show_popup_dialog<T>(ctx: &egui::Context, id: egui::Id, title: &str, content_size: egui::Vec2, contents: impl FnOnce(&mut egui::Ui) -> T) -> T {
     const MARGIN: f32 = 12.0;
     const BORDER: f32 = 1.0;
     const TITLE_HEIGHT: f32 = 32.0;
@@ -801,17 +659,7 @@ fn is_delete(action: &BrowserAction) -> bool {
 }
 
 fn describe(actions: &[BrowserAction], groups: &[GroupView], panel: &str) -> (String, String) {
-    let kind = match panel {
-        "gradients" => "gradient",
-        "swatches" => "swatch",
-        "patterns" => "pattern",
-        "styles" => "style",
-        "shapes" => "shape",
-        "brushes" => "brush",
-        "toolPresets" => "tool preset",
-        "cloneSource" => "clone source",
-        _ => "item",
-    };
+    let kind = crate::pickers::browser::labels::PickerAsset::from_panel(panel).map_or_else(|| "item".to_owned(), |asset| asset.singular().to_lowercase());
     let name = match actions.first() {
         Some(BrowserAction::DeleteGroup(group)) if actions.len() == 1 => {
             groups.iter().find(|view| &view.name == group).map(|view| view.display_label().to_owned()).unwrap_or_else(|| group.clone())
@@ -833,17 +681,9 @@ fn groups_only(actions: &[BrowserAction]) -> bool {
 }
 
 fn delete_confirmation_messages(kind: &str, single_group: bool) -> (String, String) {
-    let (singular, plural) = match kind {
-        "gradient" => ("gradient", "gradients"),
-        "swatch" => ("swatch", "swatches"),
-        "pattern" => ("pattern", "patterns"),
-        "style" => ("style", "styles"),
-        "shape" => ("shape", "shapes"),
-        "brush" => ("brush", "brushes"),
-        "tool preset" => ("tool preset", "tool presets"),
-        "clone source" => ("clone source", "clone sources"),
-        _ => ("item", "items"),
-    };
+    let (singular, plural) = crate::pickers::browser::labels::PickerAsset::from_singular(kind)
+        .map(|asset| (asset.singular().to_lowercase(), asset.plural().to_lowercase()))
+        .unwrap_or_else(|| ("item".to_owned(), "items".to_owned()));
     if single_group {
         (format!("Delete the group \"{{name}}\" and its {plural}?"), format!("Delete the selected groups and their {plural}?"))
     } else {
@@ -858,7 +698,7 @@ mod tests {
 
     use super::{
         delete_confirmation_messages, describe, next_copy_name, next_group_number, request_new_group, request_new_preset, show_new_group_dialog,
-        show_new_preset_dialog, show_new_style_dialog, show_popup_dialog, show_rename_selection_dialog,
+        show_new_preset_dialog, show_popup_dialog, show_rename_selection_dialog,
     };
     use crate::pickers::browser::asset_browser::{BrowserAction, GroupView, ItemView};
 
@@ -1024,58 +864,26 @@ mod tests {
     }
 
     #[test]
-    fn new_preset_dialog_emits_a_named_creation_action_only_after_confirmation() {
+    fn shared_named_preset_dialog_emits_a_creation_action_only_after_confirmation() {
         let mut harness = Harness::builder().with_size(vec2(640.0, 480.0)).build_ui_state(
             |ui, actions: &mut Vec<super::BrowserAction>| {
-                show_new_preset_dialog(ui, "styles", actions);
+                show_new_preset_dialog(ui, "swatches", actions);
             },
             Vec::new(),
         );
         crate::PhotocraftApp::setup_context(&harness.ctx, crate::theme::ThemeKind::ProMedium);
-        request_new_preset(&harness.ctx, "styles");
+        request_new_preset(&harness.ctx, "swatches");
         harness.run_steps(3);
 
         assert!(harness.query_by_label("Name").is_some());
         assert!(
-            harness.output().shapes.iter().any(|shape| matches!(&shape.shape, egui::epaint::Shape::Text(text) if text.galley.text() == "New Style Preset"))
+            harness.output().shapes.iter().any(|shape| matches!(&shape.shape, egui::epaint::Shape::Text(text) if text.galley.text() == "New Swatch Preset"))
         );
         assert!(harness.state().is_empty(), "opening the dialog must not create an item");
 
         harness.get_by_label("OK").click();
         harness.run_steps(3);
-        assert!(matches!(harness.state().as_slice(), [super::BrowserAction::NewNamed(name)] if name == "Style"));
-    }
-
-    #[test]
-    fn new_style_dialog_shows_preview_and_options_then_targets_the_opening_active_layer() {
-        let mut app = crate::PhotocraftApp::new(photocraft_engine::Session::new(), crate::Services::default());
-        app.run("file.new", serde_json::json!({"width": 16, "height": 16})).unwrap();
-        app.run("layer.new.layer", serde_json::json!({})).unwrap();
-        let source_layer = app.session.active().and_then(|document| document.active_layer).unwrap();
-        let mut harness = Harness::builder().with_size(vec2(800.0, 600.0)).build_ui_state(
-            |ui, state: &mut (crate::PhotocraftApp, Vec<BrowserAction>)| show_new_style_dialog(ui, &mut state.0, &mut state.1),
-            (app, Vec::new()),
-        );
-        crate::PhotocraftApp::setup_context(&harness.ctx, crate::theme::ThemeKind::ProMedium);
-        request_new_preset(&harness.ctx, "styles");
-        harness.run_steps(3);
-
-        assert!(harness.query_by_label("Name:").is_some());
-        assert!(harness.query_by_label("Include Layer effects").is_some());
-        assert!(harness.query_by_label("Include Layer Blending options").is_some());
-        assert!(harness.query_by_label("OK").is_some());
-        assert!(harness.query_by_label("Cancel").is_some());
-        assert!(
-            harness.output().shapes.iter().any(|shape| matches!(&shape.shape, egui::epaint::Shape::Mesh(_))),
-            "the popup includes the layer-style thumbnail"
-        );
-
-        harness.state_mut().0.run("layer.new.layer", serde_json::json!({})).unwrap();
-        harness.get_by_label("OK").click();
-        harness.run_steps(3);
-        assert!(
-            matches!(harness.state().1.as_slice(), [BrowserAction::CreateStyle { name, layer, include_effects: true, include_blending: true }] if name == "Style" && *layer == source_layer)
-        );
+        assert!(matches!(harness.state().as_slice(), [super::BrowserAction::NewNamed(name)] if name == "Swatch"));
     }
 
     #[test]

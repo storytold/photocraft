@@ -55,16 +55,6 @@ impl PickerDisplayMode {
     }
 }
 
-/// Transient rename target for a nested group. Kept separate from the legacy string-keyed rename
-/// state so arbitrary group labels remain lossless.
-#[derive(Clone, Debug, Default, PartialEq)]
-pub(crate) struct NestedGroupRenameState {
-    pub(crate) panel: String,
-    pub(crate) group: String,
-    pub(crate) group_path: Vec<String>,
-    pub(crate) text: String,
-}
-
 /// Compatibility name for the browser-selection projection. Canonical opaque IDs live in
 /// `browser_selection`; this cache is rebuilt from the current hierarchy and may temporarily hold
 /// a context-menu fallback for an unselected hit target. It is invalidated when item identities
@@ -144,15 +134,10 @@ pub struct PresetUi {
     /// Visibility of the recent-items strip per picker. Missing entries default to visible.
     #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
     pub(crate) recents_visible: BTreeMap<String, bool>,
-    /// In-place rename: (panel, preset or "group:<name>", text).
+    /// Legacy rename projection retained for compatibility at the control-channel boundary.
+    /// Internal picker UI and workflows use the typed rename states below.
     #[serde(skip)]
     pub renaming: Option<(String, String, String)>,
-    /// Remaining selected top-level groups to rename sequentially.
-    #[serde(skip)]
-    pub(crate) group_rename_queue: Vec<(String, String, String)>,
-    /// Typed in-place nested-group rename. Transient and intentionally excluded from serde.
-    #[serde(skip)]
-    pub(crate) group_renaming: Option<NestedGroupRenameState>,
     /// Typed item rename target; the legacy tuple above remains for external/legacy callers.
     #[serde(skip)]
     pub(crate) item_renaming: Option<ItemRenameState>,
@@ -199,6 +184,11 @@ impl PresetUi {
             && rename.key == from
         {
             rename.key = to.to_owned();
+        }
+        if let Some((_, key, _)) = &mut self.renaming
+            && key == from
+        {
+            *key = to.to_owned();
         }
         for rename in &mut self.item_rename_queue {
             if rename.key == from {
@@ -467,7 +457,7 @@ fn migrate_legacy_brush_picker_panel(state: &mut PresetUi) {
 /// names or folder paths. Translate both the old group toggles and path-based folder collapses
 /// into the new per-node expanded state once.
 fn migrate_brush_group_expansion(presets: &[photocraft_engine::paint::BrushPreset], state: &mut PresetUi, panel: &str, legacy_all_open: bool) {
-    let projection = crate::pickers::adapters::brush_engine_adapter::project_brush_browser(presets, state, panel);
+    let projection = crate::pickers::adapters::brush_engine_adapter::reconcile_and_project_brush_browser(presets, state, panel);
     let groups = projection.groups.iter().filter(|group| !group.root_only).collect::<Vec<_>>();
     for (index, group) in groups.into_iter().enumerate() {
         let Some(container) = projection.containers.get(&group.name) else { continue };
@@ -582,7 +572,7 @@ impl PresetUi {
 
 #[cfg(test)]
 mod tests {
-    use super::{HierarchyOrderEntry, PresetUi, escape_hierarchy_key_part};
+    use super::{HierarchyOrderEntry, ItemRenameState, PresetUi, escape_hierarchy_key_part};
 
     #[test]
     fn picker_hierarchy_order_survives_preferences_restart() {
@@ -643,10 +633,15 @@ mod tests {
             ("swatches", app.session.presets.swatches.iter().map(|group| group.name.clone()).collect()),
             (
                 "brushes",
-                crate::pickers::adapters::brushes::browser_groups(&app.session.tools.presets, &mut app.ui.presets_ui, "brushes")
-                    .into_iter()
-                    .map(|group| group.name)
-                    .collect(),
+                crate::pickers::adapters::brush_engine_adapter::reconcile_and_project_brush_browser(
+                    &app.session.tools.presets,
+                    &mut app.ui.presets_ui,
+                    "brushes",
+                )
+                .groups
+                .into_iter()
+                .map(|group| group.name)
+                .collect(),
             ),
         ] {
             for group in names {
@@ -671,10 +666,12 @@ mod tests {
         }
         let first_pattern = app.session.presets.pattern_groups.first().expect("built-in pattern group").name.clone();
         let first_swatch = app.session.presets.swatches.first().expect("built-in swatch group").name.clone();
-        let first_brush_group = crate::pickers::adapters::brushes::browser_groups(&app.session.tools.presets, &mut app.ui.presets_ui, "brushes")
-            .into_iter()
-            .find(|group| !group.root_only)
-            .expect("built-in brush group");
+        let first_brush_group =
+            crate::pickers::adapters::brush_engine_adapter::reconcile_and_project_brush_browser(&app.session.tools.presets, &mut app.ui.presets_ui, "brushes")
+                .groups
+                .into_iter()
+                .find(|group| !group.root_only)
+                .expect("built-in brush group");
         let first_brush_label = first_brush_group.display_label().to_owned();
         let first_brush_key = first_brush_group.name.clone();
         let legacy_toggles = [
@@ -742,6 +739,15 @@ mod tests {
         state.layout.set_hierarchy_order("brushes", "Pens", vec![HierarchyOrderEntry::Item("Old".into())]);
         state.selected.insert("brushes".into(), "Old".into());
         state.record_recent_item("brushes", "Pens", &[], "Old");
+        state.item_renaming = Some(ItemRenameState {
+            panel: "brushes".into(),
+            group: "Pens".into(),
+            group_path: vec!["Fine".into()],
+            key: "Old".into(),
+            text: "Old".into(),
+            focused: false,
+        });
+        state.renaming = Some(("brushes".into(), "Old".into(), "Old".into()));
 
         state.rename_item_key("Old", "Renamed");
 
@@ -752,6 +758,8 @@ mod tests {
         assert_eq!(state.layout.hierarchy_order["brushes"]["Pens"], vec![HierarchyOrderEntry::Item("Renamed".into())]);
         assert_eq!(state.selected["brushes"], "Renamed");
         assert_eq!(state.recent_items["brushes"][0].key, "Renamed");
+        assert_eq!(state.item_renaming.as_ref().map(|rename| rename.key.as_str()), Some("Renamed"));
+        assert_eq!(state.renaming.as_ref().map(|(_, key, _)| key.as_str()), Some("Renamed"), "legacy compatibility projection remains coherent");
         assert!(!state.browser_selection_snapshot.contains_key("brushes"), "the derived projection is invalidated instead of patched independently");
     }
 

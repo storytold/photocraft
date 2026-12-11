@@ -16,28 +16,32 @@ fn browser_actions_menu(
     let Some(asset_kind) = PickerAsset::from_panel(panel) else {
         return;
     };
-    let Some(prefix) = (match panel {
-        "gradients" => Some("gradient.presets"),
-        "patterns" => Some("pattern.presets"),
-        "swatches" => Some("swatches"),
-        "styles" => Some("style.presets"),
-        "shapes" => Some("shape.presets"),
-        "toolPresets" => Some("tool.presets"),
-        "cloneSource" => Some("cloneSource"),
-        _ => None,
-    }) else {
-        return;
-    };
+    let prefix = action_adapter.command_prefix();
     let selection_summary = state.browser_selection_snapshot.get(panel).cloned().unwrap_or_default();
     let menu = SelectionMenuModel::new(asset_kind, &selection_summary);
 
-    let new_preset_enabled = !matches!(panel, "patterns" | "cloneSource");
+    let (show_new_preset, new_preset_enabled) = action_adapter.new_preset_menu();
     let preset_label = label(PickerAction::NewPreset, asset_kind);
-    if panel != "shapes" && crate::menu_keys::menu_item_button(ui, &preset_label, new_preset_enabled).clicked() {
-        if panel == "gradients" {
-            crate::pickers::browser::popup_dialogs::request_new_gradient_preset(ui.ctx());
-        } else {
-            crate::pickers::browser::popup_dialogs::request_new_preset(ui.ctx(), panel);
+    if show_new_preset && crate::menu_keys::menu_item_button(ui, &preset_label, new_preset_enabled).clicked() {
+        match action_adapter.creation_dialog() {
+            crate::pickers::adapters::generic_browser::CreationDialog::StyleFromLayer => crate::pickers::adapters::styles::request_new_style_dialog(ui.ctx()),
+            crate::pickers::adapters::generic_browser::CreationDialog::GradientNamed => {
+                crate::pickers::adapters::gradients::request_new_gradient_preset(ui.ctx())
+            }
+            crate::pickers::adapters::generic_browser::CreationDialog::SharedNamed => {
+                crate::pickers::browser::popup_dialogs::request_new_preset(ui.ctx(), panel)
+            }
+            crate::pickers::adapters::generic_browser::CreationDialog::BrowserAction => {
+                crate::pickers::browser::browser_actions::generic_with_state(
+                    app,
+                    state,
+                    panel,
+                    prefix,
+                    action_adapter,
+                    &BrowserAction::New,
+                    serde_json::json!({"name": asset_kind.display_singular()}),
+                );
+            }
         }
         ui.close();
     }
@@ -94,15 +98,11 @@ pub(crate) fn shared_picker_menu(app: &mut PhotocraftApp, ui: &mut egui::Ui, pan
     }
     // The panel boundary chooses the domain adapter. The shared executor receives that choice
     // explicitly and does not infer it from the command prefix.
-    let action_adapter = match panel {
-        "swatches" => crate::pickers::adapters::GenericBrowserAdapter::Swatches,
-        "gradients" => crate::pickers::adapters::GenericBrowserAdapter::Gradients,
-        "patterns" => crate::pickers::adapters::GenericBrowserAdapter::Patterns,
-        "styles" => crate::pickers::adapters::GenericBrowserAdapter::Styles,
-        "shapes" => crate::pickers::adapters::GenericBrowserAdapter::Shapes,
-        "toolPresets" => crate::pickers::adapters::GenericBrowserAdapter::ToolPresets,
-        "cloneSource" => crate::pickers::adapters::GenericBrowserAdapter::OtherPresets,
-        _ => return false,
+    let Some(action_adapter) = crate::pickers::adapters::GenericBrowserAdapter::for_panel(panel) else {
+        return false;
+    };
+    let Some(asset_kind) = PickerAsset::from_panel(panel) else {
+        return false;
     };
     let mut state = std::mem::take(&mut app.ui.presets_ui);
     let app_cell = std::cell::RefCell::new(app);
@@ -115,23 +115,16 @@ pub(crate) fn shared_picker_menu(app: &mut PhotocraftApp, ui: &mut egui::Ui, pan
             "gradients" => crate::pickers::adapters::gradients::panel_menu(&mut app, ui, state),
             "patterns" => crate::pickers::adapters::patterns::panel_menu(&mut app, ui, state),
             "swatches" => crate::pickers::adapters::swatches::panel_menu(&mut app, ui, state),
-            "styles" => {
-                let label = label(PickerAction::AppendDefault, PickerAsset::Style);
-                if crate::menu_keys::menu_item_button(ui, &label, true).clicked() {
-                    let _ = crate::pickers::browser::browser_actions::run(&mut app, "style.presets.reset", serde_json::json!({"append": true}));
-                    ui.close();
+            _ => {
+                if let Some((command, params)) = action_adapter.append_default_command() {
+                    let label = label(PickerAction::AppendDefault, asset_kind);
+                    if crate::menu_keys::menu_item_button(ui, &label, true).clicked() {
+                        let _ = crate::pickers::browser::browser_actions::run(&mut app, &command, params);
+                        ui.close();
+                    }
+                    unavailable_asset_actions_menu(ui, asset_kind, action_adapter.shows_export_all_placeholder());
                 }
-                unavailable_asset_actions_menu(ui, PickerAsset::Style, true);
             }
-            "shapes" => {
-                let label = label(PickerAction::AppendDefault, PickerAsset::Shape);
-                if crate::menu_keys::menu_item_button(ui, &label, true).clicked() {
-                    let _ = crate::pickers::browser::browser_actions::run(&mut app, "shape.presets.reset", serde_json::json!({"append": true}));
-                    ui.close();
-                }
-                unavailable_asset_actions_menu(ui, PickerAsset::Shape, false);
-            }
-            _ => {}
         }
     };
     let leading = Some(&mut leading as crate::pickers::shell::MenuContentsCallback<'_>);
@@ -436,7 +429,7 @@ mod tests {
                 crate::pickers::shell::picker_menu_popup(ui, "Panel menu", egui::Vec2::ZERO, |ui| {
                     super::browser_actions_menu(app, ui, state, "gradients", crate::pickers::adapters::GenericBrowserAdapter::Gradients);
                 });
-                let _ = crate::pickers::browser::popup_dialogs::show_new_gradient_preset_dialog(ui);
+                let _ = crate::pickers::adapters::gradients::show_new_gradient_preset_dialog(ui);
             },
             (app, PresetUi::default()),
         );
@@ -572,7 +565,7 @@ mod tests {
         assert!(harness.query_by_label("Rename Gradient…").is_none(), "group selection hides card rename");
         assert!(harness.query_by_label("Delete Gradient…").is_none(), "group selection hides card delete");
         assert!(harness.query_by_label("Name").is_some(), "group rename uses the popup name field");
-        assert!(harness.state().1.renaming.is_none(), "group rename no longer uses the old inline rename column");
+        assert!(harness.state().1.inline_group_renaming.is_none(), "group rename uses the popup editor, not the inline header editor");
         assert!(harness.output().shapes.iter().any(|shape| matches!(&shape.shape, egui::epaint::Shape::Text(text) if text.galley.text() == "Rename Group")));
     }
 

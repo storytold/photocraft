@@ -15,7 +15,7 @@ use crate::pickers::browser::inline_rename::ItemRenameState;
 use crate::pickers::browser::labels::{PickerAsset, menu_labels};
 use crate::pickers::footer::FooterOptions;
 use crate::pickers::preset_previews::c32;
-use crate::pickers::shell::{ShellOptions, picker_shell};
+use crate::pickers::shell::{CreationWorkflow, ShellOptions, picker_shell};
 use crate::pickers::state::HierarchyOrderEntry;
 
 /// The engine's fallback owner for gradients created when the library has no groups. The shared
@@ -23,6 +23,17 @@ use crate::pickers::state::HierarchyOrderEntry;
 // Keep the backing owner distinct from ordinary user-created groups. `Presets` was previously
 // used for this purpose, which made a perfectly valid user group with that name disappear.
 const ROOT_ITEMS_GROUP: &str = "__photocraft_root_items__";
+const NEW_GRADIENT_PRESET_DIALOG: &str = "picker-new-gradient-preset-dialog";
+
+/// Queue the Gradient Preset name editor. The request identity and title belong to this adapter;
+/// shared dialog infrastructure supplies only the generic name editor behavior.
+pub(crate) fn request_new_gradient_preset(ctx: &egui::Context) {
+    crate::pickers::browser::popup_dialogs::request_named_dialog(ctx, egui::Id::new(NEW_GRADIENT_PRESET_DIALOG), "Custom");
+}
+
+pub(crate) fn show_new_gradient_preset_dialog(ui: &mut egui::Ui) -> Option<String> {
+    crate::pickers::browser::popup_dialogs::show_named_dialog(ui, egui::Id::new(NEW_GRADIENT_PRESET_DIALOG), tl!("Gradient Name"), "Custom")
+}
 
 fn gradient_projection_keys(groups: &[GroupView]) -> PickerProjectionKeys {
     let mut keys = PickerProjectionKeys::default();
@@ -248,9 +259,23 @@ pub(crate) fn gradients_panel(app: &mut PhotocraftApp, ui: &mut egui::Ui) {
             },
             paint_list_item: None,
         };
-        picker_shell(ui, &mut state, &mut adapter, ShellOptions { footer: Some(FooterOptions::standard(tl!("Create new gradient"))), ..Default::default() })
+        picker_shell(
+            ui,
+            &mut state,
+            &mut adapter,
+            ShellOptions {
+                footer: Some(FooterOptions::standard(tl!("Create new gradient"))),
+                creation_workflow: CreationWorkflow::AdapterOwned,
+                ..Default::default()
+            },
+        )
     };
-    if let Some(name) = crate::pickers::browser::popup_dialogs::show_new_gradient_preset_dialog(ui) {
+    let mut events = events;
+    if events.iter().any(|event| matches!(event, BrowserAction::New)) {
+        events.retain(|event| !matches!(event, BrowserAction::New));
+        request_new_gradient_preset(ui.ctx());
+    }
+    if let Some(name) = show_new_gradient_preset_dialog(ui) {
         create_named_gradient(app, &mut state, &name);
     }
     app.ui.presets_ui = state;
@@ -409,7 +434,7 @@ pub(crate) fn new_gradient(app: &mut PhotocraftApp, state: &mut crate::pickers::
             state.item_renaming = Some(ItemRenameState {
                 panel: "gradients".into(),
                 group: destination_group,
-                group_path: Vec::new(),
+                group_path: destination_folder,
                 key: name.clone(),
                 text: name,
                 focused: false,
@@ -518,7 +543,7 @@ mod tests {
     use egui_kittest::Harness;
     use egui_kittest::kittest::Queryable;
 
-    use super::{ROOT_ITEMS_GROUP, gradients_panel};
+    use super::{ROOT_ITEMS_GROUP, gradients_panel, request_new_gradient_preset};
     use crate::PhotocraftApp;
     use crate::pickers::browser::asset_browser::last_group_headers;
     use crate::pickers::browser::browser_actions::expand_creation_destination;
@@ -854,7 +879,7 @@ mod tests {
             app,
         );
         PhotocraftApp::setup_context(&h.ctx, crate::theme::ThemeKind::ProMedium);
-        crate::pickers::browser::popup_dialogs::request_new_gradient_preset(&h.ctx);
+        request_new_gradient_preset(&h.ctx);
         h.run_steps(3);
 
         assert!(h.query_by_label("Name").is_some(), "the real gradient panel must display the name dialog");

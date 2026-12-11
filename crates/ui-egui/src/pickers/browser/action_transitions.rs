@@ -182,7 +182,14 @@ pub(super) fn apply_created_item_transition(
         state.set_selected(panel, name);
     }
     if adapter.renames_created_item() {
-        state.renaming = Some((panel.into(), name.to_owned(), name.to_owned()));
+        state.item_renaming = Some(crate::pickers::state::ItemRenameState {
+            panel: panel.to_owned(),
+            group: group.unwrap_or_default().to_owned(),
+            group_path: destination_folder.to_vec(),
+            key: name.to_owned(),
+            text: name.to_owned(),
+            focused: false,
+        });
     }
     if let Some(group) = group
         && !root_destination

@@ -860,7 +860,7 @@ fn swatches_menu_actions_request_a_new_preset_without_mutating_the_active_select
     menu.get_by_label("New Swatch Preset…").click();
     menu.run_steps(2);
     assert_eq!(menu.state().ui.presets_ui.selected.get("swatches").map(String::as_str), Some("Dark Red"));
-    assert!(menu.state().ui.presets_ui.renaming.is_none());
+    assert!(menu.state().ui.presets_ui.item_renaming.is_none());
     assert!(menu.ctx.data(|data| data.get_temp::<bool>(egui::Id::new(("picker-new-preset-dialog", "swatches"))).unwrap_or(false)));
 }
 
