@@ -1356,6 +1356,9 @@ mod zoom_mode_tests;
 mod control_ui_pointer_zoom_tests;
 
 #[cfg(test)]
+mod pattern_stamp_refusal_alert_tests;
+
+#[cfg(test)]
 mod red_eye_context_menu_tests;
 
 #[cfg(test)]
