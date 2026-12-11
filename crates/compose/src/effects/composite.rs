@@ -1,6 +1,6 @@
 use super::bevel::{BevelPaint, TextureCtx, bevel_geom, bevel_maps, satin_map};
 use super::distance::{INSIDE_EPS, Metric, dist_outside_by, local_coverage, stroke_inside_distance, stroke_outside_exact};
-use super::paint::{dissolves_in, glow_map, paint_burst, paint_color, paint_fx, paint_glow, paint_pattern, rgb, shadow_map, shape_burst_t};
+use super::paint::{dissolves_in, glow_map, paint_burst, paint_color, paint_fx, paint_glow, paint_gradient, paint_pattern, rgb, shadow_map, shape_burst_t};
 use super::{
     Bevel, BevelStyle, BlendMode, Buffer, Effect, FxArrays, FxMaps, FxPaint, GlobalLight, Layer, MAX_REACH, Map, PREPARED_PATTERN_BYTES, Pattern, Placement,
     PreparedPatterns, Rect, StrokePosition, psblend,
@@ -235,10 +235,20 @@ pub(super) fn blends_inside(layer: &Layer) -> bool {
 }
 
 /// Composites `content` (the layer's own pixels over `big`, alpha already
-/// masked, clipped layers applied) plus its effects into `backdrop`.
-pub fn composite_with_effects(layer: &Layer, content: &Buffer, backdrop: &mut Buffer, maps: &FxMaps, layer_bounds: Rect, patterns: &[Pattern]) {
+/// masked, clipped layers applied) plus its effects into `backdrop`. `quantum` is the document
+/// depth's [`crate::adjustment_quantum`], which a dithered Gradient Overlay is rounded to as in the
+/// committed render.
+pub fn composite_with_effects(
+    layer: &Layer,
+    content: &Buffer,
+    backdrop: &mut Buffer,
+    maps: &FxMaps,
+    layer_bounds: Rect,
+    patterns: &[Pattern],
+    quantum: Option<f32>,
+) {
     let prepared = PreparedPatterns::new(patterns, PREPARED_PATTERN_BYTES);
-    composite_with_effects_prepared(layer, content, backdrop, maps, layer_bounds, &prepared, None);
+    composite_with_effects_prepared(layer, content, backdrop, maps, layer_bounds, &prepared, (None, quantum));
 }
 
 pub(crate) fn composite_with_effects_prepared(
@@ -248,9 +258,9 @@ pub(crate) fn composite_with_effects_prepared(
     maps: &FxMaps,
     layer_bounds: Rect,
     patterns: &PreparedPatterns<'_>,
-    vstroke: Option<VectorStroke<'_>>,
+    (vstroke, quantum): (Option<VectorStroke<'_>>, Option<f32>),
 ) {
-    match composite_with_effects_prepared_with(layer, content, backdrop, (maps, vstroke), layer_bounds, patterns, &InfallibleBufferAlloc) {
+    match composite_with_effects_prepared_with(layer, content, backdrop, (maps, vstroke, quantum), layer_bounds, patterns, &InfallibleBufferAlloc) {
         Ok(()) => {}
         Err(never) => match never {},
     }
@@ -260,13 +270,13 @@ pub(crate) fn composite_with_effects_prepared_with<A: BufferAlloc>(
     layer: &Layer,
     content: &Buffer,
     backdrop: &mut Buffer,
-    prepared: (&FxMaps, Option<VectorStroke<'_>>),
+    prepared: (&FxMaps, Option<VectorStroke<'_>>, Option<f32>),
     layer_bounds: Rect,
     patterns: &PreparedPatterns<'_>,
     alloc: &A,
 ) -> Result<(), A::Error> {
-    let (maps, vstroke) = prepared;
-    let pass = EffectPass::new(layer, maps, content.rect, layer_bounds, patterns, vstroke.as_ref());
+    let (maps, vstroke, quantum) = prepared;
+    let pass = EffectPass::new(layer, maps, content.rect, layer_bounds, patterns, vstroke.as_ref(), quantum);
     let big = pass.big;
     let shape = pass.effect_shape(content);
     let rect = backdrop.rect;
@@ -383,6 +393,9 @@ struct EffectPass<'a> {
     anchor: (f64, f64),
     /// The enabled effects. Multiple instances: the first listed is on top, so paint in reverse.
     items: Vec<&'a Effect>,
+    /// The document depth's levels a dithered gradient is rounded to ([`crate::adjustment_quantum`]);
+    /// `None` keeps it in float.
+    quantum: Option<f32>,
 }
 
 impl<'a> EffectPass<'a> {
@@ -393,6 +406,7 @@ impl<'a> EffectPass<'a> {
         layer_bounds: Rect,
         patterns: &'a PreparedPatterns<'a>,
         vstroke: Option<&'a VectorStroke<'a>>,
+        quantum: Option<f32>,
     ) -> Self {
         let sb = layer_bounds;
         Self {
@@ -406,6 +420,7 @@ impl<'a> EffectPass<'a> {
             sb,
             anchor: layer.effects.reference.unwrap_or((f64::from(sb.x0), f64::from(sb.y0))),
             items: layer.effects.items.iter().filter(|e| e.enabled()).collect(),
+            quantum,
         }
     }
 
@@ -520,8 +535,8 @@ impl<'a> EffectPass<'a> {
             }
         }
         for (_, e) in self.rev() {
-            if let Effect::GradientOverlay { common, gradient, .. } = e {
-                paint_fx(lay, &full, &FxPaint::Gradient(gradient.clone()), sb, anchor, big, common.blend, common.opacity, patterns)
+            if let Effect::GradientOverlay { common, gradient, dither, .. } = e {
+                paint_gradient(lay, &full, gradient, dither.then_some(self.quantum), sb, common.blend, common.opacity)
             }
         }
         for (_, e) in self.rev() {
@@ -962,7 +977,7 @@ mod outside_stroke_allocation_tests {
         let patterns = PreparedPatterns::new(&[], PREPARED_PATTERN_BYTES);
         let texture = TextureCtx { rect, patterns: &[], anchor: (0.0, 0.0) };
         let maps = build_maps(&layer, shape.v.clone(), rect, &GlobalLight::default(), &texture);
-        let pass = EffectPass::new(&layer, &maps, rect, rect, &patterns, None);
+        let pass = EffectPass::new(&layer, &maps, rect, rect, &patterns, None, None);
         let strokes: Vec<_> = layer.effects.items.iter().filter_map(|effect| if let Effect::Stroke(stroke) = effect { Some(stroke) } else { None }).collect();
         assert!(strokes.iter().any(|stroke| stroke_widths(stroke).1 > 0.0));
         let fields = pass.stroke_fields(true);
@@ -1003,7 +1018,7 @@ mod outside_stroke_allocation_tests {
         let patterns = PreparedPatterns::new(&[], PREPARED_PATTERN_BYTES);
         let texture = TextureCtx { rect, patterns: &[], anchor: (0.0, 0.0) };
         let maps = build_maps(&layer, shape.v.clone(), rect, &GlobalLight::default(), &texture);
-        let pass = EffectPass::new(&layer, &maps, rect, rect, &patterns, None);
+        let pass = EffectPass::new(&layer, &maps, rect, rect, &patterns, None, None);
         let strokes: Vec<_> = layer.effects.items.iter().filter_map(|effect| if let Effect::Stroke(stroke) = effect { Some(stroke) } else { None }).collect();
         assert!(strokes.iter().any(|stroke| stroke_widths(stroke).1 > 0.0));
         let fields = pass.stroke_fields(true);

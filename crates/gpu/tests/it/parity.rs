@@ -1167,6 +1167,47 @@ fn hard_stop_effects_and_gradient_maps_request_cpu() {
     assert!(photocraft_gpu::plan(&d).is_ok());
 }
 
+/// #14901: a dithered Gradient Overlay gets the CPU's noise on the GPU. The noise is under a level,
+/// within the parity tolerance either way, so the GPU's own dithered render must also differ from
+/// its undithered one.
+#[test]
+fn gradient_overlay_dither() {
+    let Some(mut g) = gpu() else { return };
+    let mut d = Document::with_background("dither", Size::new(64, 48), ColorMode::Rgb, SampleType::U8, Color::WHITE);
+    let mut layer = Layer::raster("orange", d.pixel_format());
+    layer.surface_mut().unwrap().fill_rect(Rect::from_xywh(8, 6, 48, 36), &[1.0, 128.0 / 255.0, 0.0, 1.0]);
+    let gradient = Gradient { stops: vec![(0.0, Color::BLACK), (1.0, Color::WHITE)], angle: 90.0, ..Gradient::default() };
+    let overlay = |dither| Effect::GradientOverlay { common: FxCommon::new(BlendMode::Normal, 1.0), gradient: gradient.clone(), dither, interpolation: None };
+    layer.effects.items = vec![overlay(false)];
+    d.layers.push(layer);
+    let plain = check_full(&mut g, &d, "gradient overlay").whole;
+    d.layers[1].effects.items = vec![overlay(true)];
+    let dithered = check_full(&mut g, &d, "dithered gradient overlay").whole;
+    let level = |v: f32| (v * 255.0).round() as i32;
+    let changed = plain.iter().zip(&dithered).filter(|(p, q)| (0..3).any(|c| level(p[c]) != level(q[c]))).count();
+    assert!(changed > 0, "the GPU's dithered overlay differs from its plain one");
+}
+
+/// #14901: on an integer document the overlay's dither is rounded to the depth's levels on the GPU
+/// as on the CPU. A 247/255 Color Dodge layer above a dithered black overlay amplifies a noise left
+/// in float to some 16 levels of speckle, far past the parity tolerance.
+#[test]
+fn gradient_overlay_dither_rounds_under_color_dodge() {
+    let Some(mut g) = gpu() else { return };
+    let mut d = Document::with_background("dither dodge", Size::new(64, 48), ColorMode::Rgb, SampleType::U8, Color::WHITE);
+    let mut layer = Layer::raster("black", d.pixel_format());
+    layer.surface_mut().unwrap().fill_rect(Rect::from_xywh(0, 0, 64, 48), &[0.0, 0.0, 0.0, 1.0]);
+    let gradient = Gradient { stops: vec![(0.0, Color::BLACK), (1.0, Color::BLACK)], ..Gradient::default() };
+    layer.effects.items = vec![Effect::GradientOverlay { common: FxCommon::new(BlendMode::Normal, 1.0), gradient, dither: true, interpolation: None }];
+    d.layers.push(layer);
+    let mut dodge = Layer::raster("dodge", d.pixel_format());
+    let v = 247.0 / 255.0;
+    dodge.surface_mut().unwrap().fill_rect(Rect::from_xywh(0, 0, 64, 48), &[v, v, v, 1.0]);
+    dodge.blend = BlendMode::ColorDodge;
+    d.layers.push(dodge);
+    check_full(&mut g, &d, "dithered gradient overlay under color dodge");
+}
+
 #[test]
 fn fills_and_dissolve() {
     let Some(mut g) = gpu() else { return };

@@ -15,8 +15,8 @@ use std::sync::Arc;
 use craft::color_ui::gradient::GradientStops;
 use craft::color_ui::ui::ColorPickerDialog;
 use craft::imaging::layer_style::{
-    BlendIf, BlendIfRange, Blending, EffectId, EffectInstance, EffectKind, EffectSpec, FieldKind, Knockout, LayerStyle, LayerStyleDraft, LayerStylePage,
-    StyleParams, StyleValue,
+    BlendIf, BlendIfRange, Blending, EffectField, EffectId, EffectInstance, EffectKind, EffectSpec, FieldKind, Knockout, LayerStyle, LayerStyleDraft,
+    LayerStylePage, StyleParams, StyleValue,
 };
 use craft::imaging::ui::layer_style::{ContourEditorDialog, HostedLayerStyle, LayerStyleAsk};
 use craft::theme::Srgba;
@@ -53,6 +53,8 @@ mod effect_blend_separators_tests;
 mod gradient_field;
 #[cfg(test)]
 mod gradient_method_tests;
+#[cfg(test)]
+mod gradient_overlay_dither_tests;
 #[cfg(test)]
 mod outer_glow_last_values_tests;
 #[cfg(test)]
@@ -93,6 +95,8 @@ fn defaults(kind: &str) -> Value {
     let mut p = photocraft_engine::layer_style::effect_defaults(kind);
     if kind == "gradientOverlay" {
         drop_from_to(&mut p);
+        // Dither starts off, as in the reference application (#14901).
+        p["dither"] = json!(false);
     }
     p
 }
@@ -209,8 +213,9 @@ fn values_of(e: &Effect, light: f32) -> Value {
             set(&mut v, "opacity", json!((common.opacity * 100.0).round()));
             set(&mut v, "color", json!(hex(color)));
         }
-        Effect::GradientOverlay { common, gradient: g, interpolation, .. } => {
+        Effect::GradientOverlay { common, gradient: g, dither, interpolation } => {
             set(&mut v, "blend", json!(common.blend.label()));
+            set(&mut v, "dither", json!(dither));
             set(&mut v, "opacity", json!((common.opacity * 100.0).round()));
             let stops = interpolation.as_ref().map_or(&g.stops, |source| &source.stops);
             if let Some(source) = interpolation {
@@ -648,6 +653,12 @@ fn specs(keys: &HashMap<String, String>, user: &Map<String, Value>, light: f32) 
                     let after = spec.fields.iter().position(|f| f.key == "opacity").unwrap_or(0);
                     spec.fields.insert(after + 1, field);
                 }
+            }
+            if kind == EffectKind::GradientOverlay {
+                // #14901: the reference application's Dither check sits by Blend Mode; the hosted
+                // page draws one row per field, so it is the row right after it.
+                let after = spec.fields.iter().position(|f| f.key == "blend").map_or(0, |at| at + 1);
+                spec.fields.insert(after, EffectField { key: "dither".into(), label: tl!("Dither").to_string().into(), kind: FieldKind::Check });
             }
             let saved = if kind == EffectKind::OuterGlow { None } else { user.get(*key) };
             spec.defaults = style_params(kind, &fresh_params(key, light, saved), None).over(&spec.defaults);
