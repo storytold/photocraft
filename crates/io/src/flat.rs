@@ -2711,7 +2711,7 @@ fn export_mode_specific(doc: &Document, format: Format, opts: &ExportOptions, ct
             Ok(Some(r))
         }
         ColorMode::Bitmap if format == Format::Tiff && (opts.tiff_ccitt_g4 || opts.encode.tiff_compression == codecs::TiffCompression::None) => {
-            export_tiff_bilevel(doc, opts, ctl).map(Some)
+            export_tiff_bilevel(doc, opts, ctl)
         }
         _ => Ok(None),
     }
@@ -2738,7 +2738,14 @@ fn dpi_rational(dpi: f32) -> (u32, u32) {
 }
 
 /// Bilevel (1-bit / Bitmap mode) TIFF export, with optional CCITT Group 4 (T.6) compression (#15995).
-fn export_tiff_bilevel(doc: &Document, opts: &ExportOptions, ctl: &photocraft_raster::Interrupt) -> Result<ExportResult, IoError> {
+///
+/// Returns `Ok(None)` when `opts.tiff_ccitt_g4` is false and the document requires extra samples
+/// (named alpha/spot channels or composite transparency), allowing the caller to fall back to the
+/// general TIFF writer that preserves them.
+fn export_tiff_bilevel(doc: &Document, opts: &ExportOptions, ctl: &photocraft_raster::Interrupt) -> Result<Option<ExportResult>, IoError> {
+    if !opts.tiff_ccitt_g4 && (!doc.channels.is_empty() || doc.quick_mask.is_some() || opts.tiff_transparency == Some(true)) {
+        return Ok(None);
+    }
     if opts.encode.tiff_pyramid {
         return Err(IoError::Unsupported("TIFF image pyramid is not supported for bilevel (Bitmap mode) documents".into()));
     }
@@ -2771,14 +2778,22 @@ fn export_tiff_bilevel(doc: &Document, opts: &ExportOptions, ctl: &photocraft_ra
         None
     };
 
+    let mut fallback_to_general = false;
     photocraft_compose::render_bands(doc, doc.bounds(), 0, |band| -> Result<(), IoError> {
         ctl.check().map_err(|_| IoError::Cancelled)?;
+        if fallback_to_general {
+            return Ok(());
+        }
         let band_w = band.rect.width() as usize;
         let band_h = band.rect.height() as usize;
         for row_idx in 0..band_h {
             let row_start = row_idx * band_w;
             let row_pixels = &band.px[row_start..row_start + band_w];
             if row_pixels.iter().any(|p| p[3] < 1.0) {
+                if !opts.tiff_ccitt_g4 && opts.tiff_transparency != Some(false) {
+                    fallback_to_general = true;
+                    return Ok(());
+                }
                 if opts.tiff_transparency == Some(true) {
                     return Err(IoError::Unsupported(
                         "1-bit bilevel TIFF cannot store TIFF composite transparency; disable tiffTransparency or convert the document to Grayscale or RGB"
@@ -2814,6 +2829,9 @@ fn export_tiff_bilevel(doc: &Document, opts: &ExportOptions, ctl: &photocraft_ra
     })?;
 
     ctl.check().map_err(|_| IoError::Cancelled)?;
+    if fallback_to_general {
+        return Ok(None);
+    }
 
     let (image_data, compression, warning) = if let Some((encoder, _)) = enc {
         let g4_bytes = encoder.finish().map_err(|e| IoError::Unsupported(format!("fax encoder finish error: {e:?}")))?.finish();
@@ -2876,7 +2894,7 @@ fn export_tiff_bilevel(doc: &Document, opts: &ExportOptions, ctl: &photocraft_ra
         }
     }
 
-    Ok(ExportResult { bytes, warnings })
+    Ok(Some(ExportResult { bytes, warnings }))
 }
 
 #[cfg(test)]
@@ -3981,15 +3999,34 @@ mod bilevel_tiff_tests {
         let surface = Surface::from_interleaved(photocraft_color::PixelFormat::RGBA8, Rect::new(0, 0, 2, 1), &[0, 0, 0, 0, 0, 0, 0, 255]);
         doc.layers.push(photocraft_doc::Layer::new("Layer 1", photocraft_doc::LayerContent::Raster(surface)));
 
-        for g4 in [true, false] {
-            let opts = ExportOptions { tiff_ccitt_g4: g4, tiff_transparency: Some(true), ..Default::default() };
-            let err = export_flat(&doc, Format::Tiff, &opts).unwrap_err();
-            assert!(matches!(err, IoError::Unsupported(_)), "g4={g4}: {err}");
+        // G4 refuses explicit transparency on a transparent Bitmap document.
+        let g4_opts = ExportOptions { tiff_ccitt_g4: true, tiff_transparency: Some(true), ..Default::default() };
+        let err = export_flat(&doc, Format::Tiff, &g4_opts).unwrap_err();
+        assert!(matches!(err, IoError::Unsupported(_)), "g4=true: {err}");
 
-            // Explicit flattening remains allowed.
+        // Explicit flattening remains allowed for both G4 and uncompressed.
+        for g4 in [true, false] {
             let flat_opts = ExportOptions { tiff_ccitt_g4: g4, tiff_transparency: Some(false), ..Default::default() };
             assert!(export_flat(&doc, Format::Tiff, &flat_opts).is_ok(), "g4={g4}");
         }
+
+        // Without G4, transparent Bitmap exports fall back to the general TIFF writer and preserve transparency.
+        for transparency in [None, Some(true)] {
+            let uncomp_opts = ExportOptions { tiff_ccitt_g4: false, tiff_transparency: transparency, ..Default::default() };
+            let res = export_flat(&doc, Format::Tiff, &uncomp_opts).unwrap();
+            let reopened = import_flat("uncomp_alpha.tif", &res.bytes).unwrap().document;
+            let surf = reopened.layers[0].surface().unwrap();
+            let px = surf.pixel(0, 0);
+            assert!(px.len() >= 2 && *px.last().unwrap() < 0.01, "transparency={transparency:?} should preserve transparent pixel, got {px:?}");
+        }
+
+        // Without G4, opaque Bitmap documents with named channels fall back to the general TIFF writer and keep them.
+        let mut with_channel = import_flat("bilevel.tif", &tiff(1, 1)).unwrap().document;
+        with_channel.channels.push(photocraft_doc::AlphaChannel::new("Alpha 1", Surface::new(photocraft_color::PixelFormat::GRAY8)));
+        let ch_opts = ExportOptions { tiff_ccitt_g4: false, ..Default::default() };
+        let ch_res = export_flat(&with_channel, Format::Tiff, &ch_opts).unwrap();
+        let ch_reopened = import_flat("with_channel.tif", &ch_res.bytes).unwrap().document;
+        assert_eq!(ch_reopened.channels.len(), 1, "uncompressed Bitmap TIFF should preserve named alpha channel");
 
         // Opaque Bitmap with explicit tiff_transparency=Some(true) still succeeds.
         let opaque = import_flat("bilevel.tif", &tiff(1, 1)).unwrap().document;
