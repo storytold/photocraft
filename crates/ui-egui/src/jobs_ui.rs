@@ -225,6 +225,11 @@ pub fn run(app: &mut PhotocraftApp, id: &str, params: Value) -> Result<Value, St
     }
 }
 
+/// The background job a command's reply (from [`run`]) says is still running.
+pub(crate) fn pending_job(reply: &Value) -> Option<JobId> {
+    (reply.get("pending") == Some(&Value::Bool(true))).then(|| reply.get("job").and_then(Value::as_u64).map(JobId)).flatten()
+}
+
 /// Is a place a job? With worker threads (`background_jobs`), or where the session has none and
 /// steps the place itself a slice per frame (`cooperative_jobs`, the web build). Every other
 /// command goes by `background_jobs` alone: threads are what save, print and the rest need.
@@ -440,6 +445,11 @@ pub fn start_save(
     if app.jobs.saves.iter().any(|s| s.path == path) {
         return Err(crate::i18n::fmt(tl!("A save to {name} is still running; try again when it finishes"), &[("name", &name)]));
     }
+    // The file keeps the Layer Mask Display Options the document shows, also inherited ones.
+    if let Some(index) = app.session.active_index() {
+        app.session.own_mask_overlay(index);
+    }
+    let st = app.session.active().ok_or("no document")?;
     let (snapshot, doc, revision) = (Arc::clone(&st.doc), st.doc.id, st.revision);
     let label = crate::i18n::fmt(tl!("Saving {name}"), &[("name", &name)]);
     let target = path.clone();
@@ -630,11 +640,17 @@ pub fn try_cancel(app: &mut PhotocraftApp, id: JobId) -> Result<(), CancelRefuse
 /// the UI thread before and stayed silent, so Beep When Done doesn't beep for them.
 const QUIET_JOBS: &[&str] = &["edit.copy", "edit.copyMerged", "select.loadSelection", "select.loadLuminosity"];
 
+/// Whether `e` is a job that reports what it finished when stopped (Batch, RAW Develop's Save Images) ending with that
+/// report after a cancel: a stop the user asked for, not a finished operation.
+fn stopped_with_report(e: &JobEvent) -> bool {
+    matches!(e.command.as_str(), "file.automate.batch" | photocraft_engine::file_cmds::RAW_SAVE_IMAGES)
+        && matches!(&e.outcome, JobOutcome::Done(result) if result.get("cancelled").and_then(Value::as_bool) == Some(true))
+}
+
 /// Handles one finished job: optional completion beep, waiting control replies, and the
 /// command-specific open, save, transform and recovery paths.
 fn on_event(app: &mut PhotocraftApp, ctx: &egui::Context, e: JobEvent) {
-    let cancelled_batch =
-        e.command == "file.automate.batch" && matches!(&e.outcome, JobOutcome::Done(result) if result.get("cancelled").and_then(Value::as_bool) == Some(true));
+    let cancelled_batch = stopped_with_report(&e);
     // Preferences ▸ General ▸ Beep When Done (off by default): a finished operation beeps, like
     // the reference application's cue. Cancelling is the user's own action and stays silent.
     if matches!(e.outcome, JobOutcome::Done(_))
@@ -662,6 +678,7 @@ fn on_event(app: &mut PhotocraftApp, ctx: &egui::Context, e: JobEvent) {
     // A Free Transform commit's session ends with its job (then reported like any job).
     crate::transform_tool::on_job_event(app, &e);
     crate::caf_ui::on_job_event(app, &e);
+    crate::liquify_ui::on_job_event(app, &e);
     if ended_elsewhere(app, &e) {
         return;
     }
@@ -790,7 +807,8 @@ fn on_event(app: &mut PhotocraftApp, ctx: &egui::Context, e: JobEvent) {
 /// A job whose end its own feature reports: a recovery save, Camera Raw's open-time re-develop and its final step, and a
 /// Data Sets as Files export that may ask about a missing image.
 fn ended_elsewhere(app: &mut PhotocraftApp, e: &JobEvent) -> bool {
-    crate::prefs_ui::on_recovery_event(app, e) || crate::camera_raw_ui::on_redevelop_event(app, e) || crate::view_cmds::dialogs::data_sets_job_ended(app, e)
+    // Camera Raw's open-time re-develop and its final step, and RAW Develop's Save Images.
+    crate::prefs_ui::on_recovery_event(app, e) || crate::camera_raw_ui::on_job_event(app, e) || crate::view_cmds::dialogs::data_sets_job_ended(app, e)
 }
 
 /// What [`crate::PhotocraftApp::open_bytes`] does after decoding, for a background open's result
