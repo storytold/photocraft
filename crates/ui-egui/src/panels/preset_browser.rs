@@ -71,11 +71,13 @@ pub(crate) const SHAPES: PresetPanel =
 pub(crate) const TOOL_PRESETS: PresetPanel =
     PresetPanel { id: "toolPresets", label: "Tool Presets", prefix: "tool.presets", new_params: || json!({}), rename_new: true };
 
-/// A folder of a panel: its name and its presets as (key, name).
+/// A folder of a panel: its name and its presets as (key, name), with any subgroups (the Gradients panel's
+/// Legacy Gradients subgroups, #17550; every other panel leaves it empty).
 #[derive(MemoProps)]
 pub(crate) struct Folder {
     pub(crate) name: String,
     pub(crate) items: Vec<(String, String)>,
+    pub(crate) subgroups: Vec<Folder>,
 }
 
 /// What a panel's presets are built from: its folders, their display order (library indices) and what its
@@ -95,12 +97,19 @@ impl<T: MemoProps> PanelInputs<T> {
     }
 }
 
-/// The browser's rows: the folders in their order, each followed by its presets.
+/// The browser's rows: the folders in their order, each followed by its presets. A folder's subgroups are drawn
+/// under it first, each as a nested group with its presets one level deeper (#17550).
 fn panel_rows<T>(inputs: &PanelInputs<T>, _: &Env) -> Vec<PresetRow<PresetKey>> {
+    fn folder_rows(folder: &Folder, depth: usize, rows: &mut Vec<PresetRow<PresetKey>>) {
+        rows.push(PresetRow::group(PresetKey::Group(folder.name.clone()), folder.name.clone(), depth));
+        for subgroup in &folder.subgroups {
+            folder_rows(subgroup, depth + 1, rows);
+        }
+        rows.extend(folder.items.iter().map(|(key, name)| PresetRow::item(PresetKey::Item(key.clone()), name.clone(), depth + 1)));
+    }
     let mut rows = Vec::new();
     for folder in inputs.order.iter().filter_map(|&at| inputs.folders.get(at)) {
-        rows.push(PresetRow::group(PresetKey::Group(folder.name.clone()), folder.name.clone(), 0));
-        rows.extend(folder.items.iter().map(|(key, name)| PresetRow::item(PresetKey::Item(key.clone()), name.clone(), 1)));
+        folder_rows(folder, 0, &mut rows);
     }
     rows
 }
@@ -439,12 +448,16 @@ pub fn gradients_panel(app: &mut PhotocraftApp, ui: &mut egui::Ui) {
 fn gradient_inputs(app: &PhotocraftApp) -> (Vec<String>, PanelInputs<Vec<ResolvedGradient>>) {
     let (fg, bg) = (app.session.tools.foreground, app.session.tools.background);
     let groups = &app.session.presets().gradients;
-    let folders: Vec<Folder> = groups
-        .iter()
-        .map(|group| Folder { name: group.name.clone(), items: group.items.iter().map(|preset| (preset.name.clone(), preset.name.clone())).collect() })
-        .collect();
+    fn folder(group: &photocraft_engine::presets::Group<photocraft_engine::presets::gradients::GradientPreset>) -> Folder {
+        Folder {
+            name: group.name.clone(),
+            items: group.items.iter().map(|preset| (preset.name.clone(), preset.name.clone())).collect(),
+            subgroups: group.subgroups.iter().map(folder).collect(),
+        }
+    }
+    let folders: Vec<Folder> = groups.iter().map(folder).collect();
     let names = names_of(&folders);
-    let stops: Vec<ResolvedGradient> = groups.iter().flat_map(|group| &group.items).map(|preset| (preset.name.clone(), preset.resolve(fg, bg))).collect();
+    let stops: Vec<ResolvedGradient> = groups.iter().flat_map(|group| group.all_items()).map(|preset| (preset.name.clone(), preset.resolve(fg, bg))).collect();
     (names, PanelInputs::new(&app.ui.presets_ui, GRADIENTS, folders, stops))
 }
 
@@ -492,6 +505,7 @@ pub fn patterns_panel(app: &mut PhotocraftApp, ui: &mut egui::Ui) {
                 .filter_map(|id| library.iter().find(|pattern| &pattern.id == id))
                 .map(|pattern| (pattern.id.clone(), pattern.display_name().to_string()))
                 .collect(),
+            subgroups: Vec::new(),
         })
         .collect();
     let names = names_of(&folders);
@@ -590,7 +604,11 @@ fn style_folders(app: &PhotocraftApp) -> Vec<Folder> {
     let groups = &app.session.presets().styles;
     groups
         .iter()
-        .map(|group| Folder { name: group.name.clone(), items: group.items.iter().map(|style| (style.name.clone(), style.name.clone())).collect() })
+        .map(|group| Folder {
+            name: group.name.clone(),
+            items: group.items.iter().map(|style| (style.name.clone(), style.name.clone())).collect(),
+            subgroups: Vec::new(),
+        })
         .collect()
 }
 
@@ -762,7 +780,11 @@ pub fn shapes_panel(app: &mut PhotocraftApp, ui: &mut egui::Ui) {
     let groups = photocraft_engine::presets::shapes::all_groups(&app.session);
     let folders: Vec<Folder> = groups
         .iter()
-        .map(|group| Folder { name: group.name.clone(), items: group.items.iter().map(|shape| (shape.name.clone(), shape.name.clone())).collect() })
+        .map(|group| Folder {
+            name: group.name.clone(),
+            items: group.items.iter().map(|shape| (shape.name.clone(), shape.name.clone())).collect(),
+            subgroups: Vec::new(),
+        })
         .collect();
     let names = names_of(&folders);
     let swatches: Vec<Swatch> = groups.into_iter().flat_map(|group| group.items).map(shape_swatch).collect();

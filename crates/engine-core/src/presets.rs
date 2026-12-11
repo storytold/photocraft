@@ -47,16 +47,75 @@ use serde_json::{Value, json};
 use crate::commands::CommandSpec;
 use crate::{EngineError, Result, Session};
 
-/// A named folder of presets.
-#[derive(Clone, Debug, PartialEq, Serialize, Deserialize, craft_ui_macros::PlainData)]
+/// A named folder of presets, optionally holding one level of subgroups (the Gradients panel's
+/// Legacy Gradients set, #17550; every other kind leaves it empty).
+#[derive(Clone, Debug, PartialEq, Serialize, craft_ui_macros::PlainData)]
 pub struct Group<T> {
     pub name: String,
     pub items: Vec<T>,
+    #[serde(default)]
+    pub subgroups: Vec<Group<T>>,
+}
+
+// Manual `Deserialize`: the derived impl would require `T: Default` for the recursive `subgroups` field
+// (serde's imperfect derives), which most preset kinds do not implement.
+impl<'de, T> Deserialize<'de> for Group<T>
+where
+    T: Deserialize<'de>,
+{
+    fn deserialize<D>(deserializer: D) -> std::result::Result<Self, D::Error>
+    where
+        D: serde::Deserializer<'de>,
+    {
+        use serde::de::{Error, IgnoredAny, MapAccess, Visitor};
+        struct GroupVisitor<T>(std::marker::PhantomData<T>);
+        impl<'de, T> Visitor<'de> for GroupVisitor<T>
+        where
+            T: Deserialize<'de>,
+        {
+            type Value = Group<T>;
+
+            fn expecting(&self, f: &mut std::fmt::Formatter) -> std::fmt::Result {
+                f.write_str("a preset group")
+            }
+
+            fn visit_map<A: MapAccess<'de>>(self, mut map: A) -> std::result::Result<Group<T>, A::Error> {
+                let mut name: Option<String> = None;
+                let mut items: Vec<T> = Vec::new();
+                let mut subgroups: Vec<Group<T>> = Vec::new();
+                while let Some(key) = map.next_key::<String>()? {
+                    match key.as_str() {
+                        "name" => name = Some(map.next_value()?),
+                        "items" => items = map.next_value()?,
+                        "subgroups" => subgroups = map.next_value()?,
+                        _ => {
+                            let _ = map.next_value::<IgnoredAny>()?;
+                        }
+                    }
+                }
+                let name = name.ok_or_else(|| Error::missing_field("name"))?;
+                Ok(Group { name, items, subgroups })
+            }
+        }
+        deserializer.deserialize_map(GroupVisitor(std::marker::PhantomData))
+    }
 }
 
 impl<T> Group<T> {
     pub fn new(name: &str, items: Vec<T>) -> Self {
-        Group { name: name.into(), items }
+        Group { name: name.into(), items, subgroups: Vec::new() }
+    }
+
+    /// Every preset in this group, subgroups included.
+    pub fn item_count(&self) -> usize {
+        self.items.len() + self.subgroups.iter().map(Group::item_count).sum::<usize>()
+    }
+
+    /// Every preset in this group, subgroups included, in drawing order (subgroups first).
+    pub fn all_items(&self) -> Vec<&T> {
+        let mut out: Vec<&T> = self.subgroups.iter().flat_map(|g| g.all_items()).collect();
+        out.extend(self.items.iter());
+        out
     }
 }
 
@@ -444,6 +503,65 @@ pub(crate) fn find<T: Named>(groups: &[Group<T>], name: &str, group: Option<&str
     find_in(groups.iter().map(|g| (g.name.as_str(), g.items.iter().map(|i| i.name()))), name, group)
 }
 
+/// Where a preset lives: a group's own items, or one of its subgroups' items (group, subgroup, item).
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(crate) enum Loc {
+    Top(usize, usize),
+    Sub(usize, usize, usize),
+}
+
+impl Loc {
+    /// The item at this location.
+    pub(crate) fn item<T: Named>(self, groups: &[Group<T>]) -> &T {
+        match self {
+            Loc::Top(gi, ii) => &groups[gi].items[ii],
+            Loc::Sub(gi, si, ii) => &groups[gi].subgroups[si].items[ii],
+        }
+    }
+
+    /// The item at this location, mutably (the indices are `find_loc`'s, so they are in range).
+    pub(crate) fn item_mut<T: Named>(self, groups: &mut [Group<T>]) -> &mut T {
+        match self {
+            Loc::Top(gi, ii) => &mut groups[gi].items[ii],
+            Loc::Sub(gi, si, ii) => &mut groups[gi].subgroups[si].items[ii],
+        }
+    }
+
+    /// Remove the item at this location.
+    pub(crate) fn take<T: Named>(self, groups: &mut [Group<T>]) -> T {
+        match self {
+            Loc::Top(gi, ii) => groups[gi].items.remove(ii),
+            Loc::Sub(gi, si, ii) => groups[gi].subgroups[si].items.remove(ii),
+        }
+    }
+}
+
+/// Locate a preset by name in `groups` or their subgroups (in drawing order: a group's subgroups before its own
+/// items), optionally within `group` (a top group or subgroup name). The deep counterpart of [`find`], for the
+/// kinds that nest (#17550).
+pub(crate) fn find_loc<T: Named>(groups: &[Group<T>], name: &str, group: Option<&str>) -> Option<Loc> {
+    for (gi, g) in groups.iter().enumerate() {
+        for (si, sg) in g.subgroups.iter().enumerate() {
+            if group.is_none_or(|n| n == g.name || n == sg.name)
+                && let Some(ii) = sg.items.iter().position(|i| i.name() == name)
+            {
+                return Some(Loc::Sub(gi, si, ii));
+            }
+        }
+        if group.is_none_or(|n| n == g.name)
+            && let Some(ii) = g.items.iter().position(|i| i.name() == name)
+        {
+            return Some(Loc::Top(gi, ii));
+        }
+    }
+    None
+}
+
+/// The preset named `name` in `groups` or their subgroups, optionally within `group`.
+pub(crate) fn find_item<'a, T: Named>(groups: &'a [Group<T>], name: &str, group: Option<&str>) -> Option<&'a T> {
+    find_loc(groups, name, group).map(|loc| loc.item(groups))
+}
+
 /// [`find`] over any list of `(group name, item names)`: the one lookup rule, for libraries whose
 /// groups are not a [`Group`].
 pub(crate) fn find_in<'a, I: IntoIterator<Item = &'a str>>(
@@ -479,7 +597,7 @@ pub(crate) fn unique_group(base: &str, taken: impl Fn(&str) -> bool) -> String {
 /// `base`, or `base 2`, `base 3`… so names stay unique across all groups (Photoshop allows
 /// duplicates, but agents address presets by name).
 pub(crate) fn unique_name<T: Named>(groups: &[Group<T>], base: &str) -> String {
-    unique_name_by(base, |n| groups.iter().any(|g| g.items.iter().any(|i| i.name() == n)))
+    unique_name_by(base, |n| find_loc(groups, n, None).is_some())
 }
 
 /// Index of `group` (created at the end when missing), or the first group (created as
@@ -507,11 +625,11 @@ pub(crate) fn edit_groups<T: Named>(groups: &mut Vec<Group<T>>, action: &str, p:
         "rename" => {
             let name = req_str(p, "preset", cmd)?;
             let to = req_str(p, "name", cmd)?.to_string();
-            let (gi, ii) = find(groups, name, group).ok_or_else(|| bad(cmd, format!("no preset \"{name}\"")))?;
-            if name != to && find(groups, &to, None).is_some() {
+            let loc = find_loc(groups, name, group).ok_or_else(|| bad(cmd, format!("no preset \"{name}\"")))?;
+            if name != to && find_loc(groups, &to, None).is_some() {
                 return Err(bad(cmd, format!("a preset named \"{to}\" already exists")));
             }
-            groups[gi].items[ii].set_name(to.clone());
+            loc.item_mut(groups).set_name(to.clone());
             Ok(json!({"name": to}))
         }
         "delete" => {
@@ -520,18 +638,15 @@ pub(crate) fn edit_groups<T: Named>(groups: &mut Vec<Group<T>>, action: &str, p:
                 _ => vec![req_str(p, "preset", cmd)?.to_string()],
             };
             // All or nothing: a missing name deletes none of the others.
-            if let Some(name) = names.iter().find(|n| find(groups, n, group).is_none()) {
+            if let Some(name) = names.iter().find(|n| find_loc(groups, n, group).is_none()) {
                 return Err(bad(cmd, format!("no preset \"{name}\"")));
             }
             let mut names = names;
             names.sort();
             names.dedup();
             for name in &names {
-                if let Some((gi, ii)) = find(groups, name, group)
-                    && let Some(g) = groups.get_mut(gi)
-                    && ii < g.items.len()
-                {
-                    g.items.remove(ii);
+                if let Some(loc) = find_loc(groups, name, group) {
+                    loc.take(groups);
                 }
             }
             Ok(json!({"deleted": names.len()}))
@@ -539,8 +654,8 @@ pub(crate) fn edit_groups<T: Named>(groups: &mut Vec<Group<T>>, action: &str, p:
         "move" => {
             let name = req_str(p, "preset", cmd)?;
             let to = req_str(p, "to", cmd)?;
-            let (gi, ii) = find(groups, name, group).ok_or_else(|| bad(cmd, format!("no preset \"{name}\"")))?;
-            let item = groups[gi].items.remove(ii);
+            let loc = find_loc(groups, name, group).ok_or_else(|| bad(cmd, format!("no preset \"{name}\"")))?;
+            let item = loc.take(groups);
             let ti = group_index(groups, Some(to));
             let at = p.get("index").and_then(Value::as_u64).map_or(groups[ti].items.len(), |i| (i as usize).min(groups[ti].items.len()));
             groups[ti].items.insert(at, item);
@@ -567,7 +682,7 @@ pub(crate) fn edit_groups<T: Named>(groups: &mut Vec<Group<T>>, action: &str, p:
             let g = req_str(p, "group", cmd)?;
             let i = groups.iter().position(|x| x.name == g).ok_or_else(|| bad(cmd, format!("no group \"{g}\"")))?;
             let removed = groups.remove(i);
-            Ok(json!({"group": g, "deleted": removed.items.len()}))
+            Ok(json!({"group": g, "deleted": removed.item_count()}))
         }
         _ => Err(bad(cmd, format!("unknown action {action}"))),
     }

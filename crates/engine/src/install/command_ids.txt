@@ -889,6 +889,7 @@ gradient.presets.apply
 gradient.presets.new
 gradient.presets.edit
 gradient.presets.reset
+gradient.presets.appendLegacy
 pattern.presets.list
 pattern.presets.select
 pattern.presets.apply

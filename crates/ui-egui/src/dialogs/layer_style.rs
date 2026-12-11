@@ -721,6 +721,7 @@ pub(crate) fn pattern_presets(app: &PhotocraftApp, ctx: &egui::Context) -> Patte
         .map(|group| Folder {
             name: group.name.clone(),
             items: group.items.iter().filter_map(|id| patterns.iter().find(|pattern| &pattern.id == id)).map(shown).collect(),
+            subgroups: Vec::new(),
         })
         // A folder with none of the picker's patterns would be an empty header.
         .filter(|folder| !folder.items.is_empty())
