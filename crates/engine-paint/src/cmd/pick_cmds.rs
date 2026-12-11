@@ -3,7 +3,9 @@
 //! canvas right-click layer list). Like Photoshop, Auto-Select hits a type layer anywhere inside its
 //! text's bounds, so a click between letters picks the type rather than the layer under it (#2370).
 
-use photocraft_doc::{Document, LayerContent, LayerId};
+use std::borrow::Cow;
+
+use photocraft_doc::{Document, LayerContent, LayerId, ShapeLayer};
 use photocraft_geom::Rect;
 use serde_json::{Value, json};
 
@@ -61,20 +63,17 @@ fn layers_hit(doc: &Document, x: i32, y: i32, type_bounds: bool, pasteboard: boo
             // Fill layers cover the canvas (their mask limits them).
             LayerContent::Fill(_) if off_canvas => 0.0,
             LayerContent::Fill(_) => 1.0,
-            // A shape's rendered pixels stop at the canvas edge: off it, render the shape at the point, its
-            // gradients laid out in the document's frame as the cache does and a feather blurred over its reach
-            // around the point. A fill that shows everywhere (inverted, or below 100 % density) covers only the
-            // canvas, like a fill layer.
-            LayerContent::Shape(sh) if off_canvas => {
+            // A shape's rendered pixels stop at the canvas edge: off it, render its part there at the point in the
+            // document's format, its gradients laid out in the document's frame as the cache does and a feather
+            // blurred over its reach around the point.
+            LayerContent::Shape(sh) if off_canvas => off_canvas_part(sh).map_or(0.0, |sh| {
                 let r = Rect::from_xywh(x, y, 1, 1);
-                if sh.fill.is_some() && (sh.path.inverted || (sh.density.is_finite() && sh.density < 1.0)) {
-                    0.0
-                } else {
-                    let reach = photocraft_vector::feather::grow(r, photocraft_vector::feather::feather_sigma(sh.feather));
-                    let shape = photocraft_vector::CompiledShape::with_frames(sh, photocraft_vector::DEFAULT_TOLERANCE, reach, doc.bounds());
-                    shape.render_rgba(r).first().map_or(0.0, |p| p[3])
-                }
-            }
+                let reach = photocraft_vector::feather::grow(r, photocraft_vector::feather::feather_sigma(sh.feather));
+                let shape = photocraft_vector::CompiledShape::with_frames(&sh, photocraft_vector::DEFAULT_TOLERANCE, reach, doc.bounds());
+                let mut px = [[0.0f32; 4]; 1];
+                shape.render(doc.pixel_format(), r).read_rgba_into(r, &mut px);
+                px[0][3]
+            }),
             // Reuse the compositor's tile-identity cache for text bounds: pointer movement must not rescan unchanged glyph pixels.
             LayerContent::Text(t) if type_bounds && t.cache.as_ref().is_some_and(|c| photocraft_compose::bounds::content_bounds(c).contains(x, y)) => 1.0,
             _ => match l.surface() {
@@ -101,6 +100,16 @@ fn top_group(doc: &Document, id: LayerId) -> LayerId {
     let Some((path, _, _)) = doc.walk().into_iter().find(|(_, _, l)| l.id == id) else { return id };
     let depth = if path.get(..1).and_then(|p| doc.layer_at(p)).is_some_and(|t| t.artboard().is_some()) { 2 } else { 1 };
     path.get(..depth).and_then(|p| doc.layer_at(p)).map_or(id, |l| l.id)
+}
+
+/// The part of a shape that shows outside the canvas: all of it, or only its stroke when its fill shows
+/// everywhere (an inverted path, or below 100 % density): such a fill covers only the canvas, like a fill layer.
+fn off_canvas_part(sh: &ShapeLayer) -> Option<Cow<'_, ShapeLayer>> {
+    if sh.fill.is_some() && (sh.path.inverted || (sh.density.is_finite() && sh.density < 1.0)) {
+        sh.stroke.as_ref()?;
+        return Some(Cow::Owned(ShapeLayer { fill: None, cache: None, ..sh.clone() }));
+    }
+    Some(Cow::Borrowed(sh))
 }
 
 /// The topmost selectable layer at (x, y), or its outermost group if `group` is set.
@@ -235,16 +244,27 @@ fn layers_in_rect_with_locks(doc: &Document, r: Rect, group: bool, skip_position
         {
             continue;
         }
-        let mut b = photocraft_compose::layer_bounds(l, canvas);
-        // `layer_bounds` keeps a shape to the canvas, where it is drawn; what it draws (miters and feather
-        // included) reaches past it.
-        if let LayerContent::Shape(sh) = &l.content
-            && let Some(drawn) = crate::layer_multi_cmds::shape_pixel_bounds(sh, canvas, doc.pixel_format().sample)
+        let board = path.first().and_then(|i| doc.layers.get(*i)).and_then(|t| t.artboard()).map(|a| a.rect);
+        let shown = |b: Rect| board.map_or(b, |board| b.intersect(&board));
+        let mut b = shown(photocraft_compose::layer_bounds(l, canvas));
+        // `layer_bounds` keeps a shape to the canvas, where it is drawn; what it draws past it (a feather or
+        // miter included) is measured only when the canvas part misses the box and its reach meets it. Above
+        // the render cap the reach itself counts, so a feather still does.
+        if b.intersect(&r).is_empty()
+            && let LayerContent::Shape(sh) = &l.content
+            && let Some(part) = off_canvas_part(sh)
+            && let Some(reach) = photocraft_compose::shape_bounds(&part).map(|s| s.inflate(1))
+            && !shown(reach).intersect(&r).is_empty()
         {
-            b = if b.is_empty() { drawn } else { b.union(&drawn) };
-        }
-        if let Some(board) = path.first().and_then(|i| doc.layers.get(*i)).and_then(|t| t.artboard()) {
-            b = b.intersect(&board.rect);
+            let area = u64::from(reach.width()) * u64::from(reach.height());
+            let drawn = if area > crate::layer_multi_cmds::SHAPE_BOUNDS_MAX_PX {
+                Some(reach)
+            } else {
+                crate::layer_multi_cmds::shape_pixel_bounds(&part, canvas, doc.pixel_format().sample)
+            };
+            if let Some(drawn) = drawn.map(shown).filter(|d| !d.is_empty()) {
+                b = if b.is_empty() { drawn } else { b.union(&drawn) };
+            }
         }
         if b.is_empty() || b.intersect(&r).is_empty() {
             continue;
@@ -672,6 +692,44 @@ mod tests {
         assert_eq!(pick(&mut s, -28, 30), soft, "the feather past the path's edge");
         let in_rect = |s: &mut Session, x: f64| s.execute("layer.selectInRect", json!({"x": x, "y": 28, "width": 2, "height": 4})).unwrap()["layers"].clone();
         assert_eq!(in_rect(&mut s, -28.0), json!([soft]), "a marquee on the feather past the path's edge");
+        assert_eq!(in_rect(&mut s, -12.0), json!([]), "past the feather");
+        // Alpha the document can't store (an 8-bit document rounds 0.001 to nothing) isn't hit.
+        let faint = json!({"gradient": {"stops": [[0, "#ff0000"], [1, "#ff0000"]], "angle": 0, "opacityStops": [[0, 0.001], [1, 0.001]]}});
+        s.execute("shape.create", json!({"kind": "rect", "rect": [-60, 0, 10, 10], "fill": faint})).unwrap();
+        assert_eq!(pick(&mut s, -55, 5), Value::Null, "a faint fill the document rounds to nothing");
+        // A fill below 100 % density shows everywhere, so it covers only the canvas; its stroke still counts.
+        let stroked = s.execute("shape.create", json!({"kind": "rect", "rect": [-30, 70, 10, 20], "fill": "#0000ff"})).unwrap()["layer"].as_u64().unwrap();
+        s.edit("density and stroke", |doc, _| {
+            if let Some(LayerContent::Shape(sh)) = doc.layer_mut(LayerId(stroked)).map(|l| &mut l.content) {
+                sh.density = 0.5;
+                sh.stroke = Some(photocraft_doc::ShapeStroke { width: 4.0, ..Default::default() });
+            }
+            Ok(())
+        })
+        .unwrap();
+        assert_eq!(pick(&mut s, -30, 80), stroked, "the stroke of a fill below full density");
+        assert_eq!(pick(&mut s, -10, 80), Value::Null, "the fill below full density, off the canvas");
+        let in_rect = |s: &mut Session, x: f64| s.execute("layer.selectInRect", json!({"x": x, "y": 78, "width": 2, "height": 4})).unwrap()["layers"].clone();
+        assert_eq!(in_rect(&mut s, -31.0), json!([stroked]), "a marquee on that stroke");
+        assert_eq!(in_rect(&mut s, -12.0), json!([]), "a marquee on that fill, off the canvas");
+    }
+
+    /// Review of #23500: a shape too large to render whole for the marquee is measured by its reach,
+    /// which keeps its feather.
+    #[test]
+    fn a_marquee_meets_the_feather_of_a_shape_above_the_render_cap() {
+        let mut s = crate::session();
+        s.execute("file.new", json!({"width": 40, "height": 40, "background": "transparent"})).unwrap();
+        let huge = s.execute("shape.create", json!({"kind": "rect", "rect": [-8232, 0, 8192, 8192], "fill": "#00ff00"})).unwrap()["layer"].as_u64().unwrap();
+        s.edit("feather", |doc, _| {
+            if let Some(LayerContent::Shape(sh)) = doc.layer_mut(LayerId(huge)).map(|l| &mut l.content) {
+                sh.feather = 4.0;
+            }
+            Ok(())
+        })
+        .unwrap();
+        let in_rect = |s: &mut Session, x: f64| s.execute("layer.selectInRect", json!({"x": x, "y": 28, "width": 2, "height": 4})).unwrap()["layers"].clone();
+        assert_eq!(in_rect(&mut s, -38.0), json!([huge]), "the feather past the path's edge");
         assert_eq!(in_rect(&mut s, -12.0), json!([]), "past the feather");
     }
 
