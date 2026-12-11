@@ -27,9 +27,10 @@ fn text(app: &PhotocraftApp, id: LayerId) -> TextLayer {
     text_layer(&app.session.active().unwrap().doc, id).unwrap().clone()
 }
 
-/// A selected type layer far from where [`new_type`] clicks.
+/// A selected type layer far from where [`new_type`] clicks. It is paragraph text: a click with a point text layer
+/// active starts in that layer's font, style and size (#17913), and these tests are about the tool's defaults.
 fn selected_layer(app: &mut PhotocraftApp, props: serde_json::Value) -> LayerId {
-    let mut p = json!({"text": "Dogs", "size": 24, "x": 1200, "y": 700, "color": "#000000"});
+    let mut p = json!({"text": "Dogs", "size": 24, "box": [1200, 700, 300, 150], "color": "#000000"});
     for (k, v) in props.as_object().unwrap() {
         p[k] = v.clone();
     }
