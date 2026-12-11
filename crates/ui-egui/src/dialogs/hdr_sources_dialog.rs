@@ -202,6 +202,7 @@ fn list_row(ui: &mut egui::Ui, fields: &mut DialogFields, cx: &mut craft::ui::pa
 
 /// Opens the source dialog with an empty list, Use: Files and the align box as it was last confirmed (on at first).
 pub fn open(app: &mut PhotocraftApp) -> DialogId {
+    carry_align(app.ctx());
     open_with(app, DialogFields::new())
 }
 
@@ -221,6 +222,21 @@ fn open_with(app: &mut PhotocraftApp, fields: DialogFields) -> DialogId {
             .alt_resets(false)
             .shaped(|dialog| dialog.button_place(ButtonPlace::Side))
     })
+}
+
+/// Before this dialog the merge's settings form remembered the align box; a choice made there is carried to this
+/// dialog's memory once, while this dialog remembers nothing yet, so a saved "off" stays off.
+fn carry_align(ctx: &egui::Context) {
+    use craft::ui::runtime::memory::{SaveKey, saved_value, set_saved_value};
+    let own = SaveKey::named(params::memory_scope(KEY));
+    if saved_value::<Option<DialogFields>>(ctx, &own).is_some() {
+        return;
+    }
+    let before = saved_value::<Option<DialogFields>>(ctx, &SaveKey::named(params::memory_scope(COMMAND)));
+    let Some(align) = before.and_then(|fields| fields.bool(ALIGN)) else { return };
+    let mut fields = DialogFields::new();
+    fields.set(ALIGN, FieldValue::Bool(align));
+    set_saved_value(ctx, &own, Some(fields));
 }
 
 /// The open documents Add Open Files takes, in tab order, and whether it skipped one that is new or modified.
@@ -298,8 +314,9 @@ pub fn listing(dir: &str) -> Result<Vec<String>, String> {
 
 /// OK: reads the sources; different sizes are refused with an alert over the source dialog, open again with the same
 /// list (#22453), and any other read error with an alert alone. Sources without exposure data go to Manually
-/// Set EV (#14013), the others straight to the merge's settings.
-pub(crate) fn run(app: &mut PhotocraftApp, _ctx: &egui::Context, result: ParamResult) {
+/// Set EV (#14013), the others straight to the merge's settings. The align box is remembered once the next step opens
+/// (the list is not remembered).
+pub(crate) fn run(app: &mut PhotocraftApp, ctx: &egui::Context, result: ParamResult) {
     let list = files(&result.fields);
     if list.len() < MIN_FILES {
         crate::notices::error(app, tl!("Choose two or more files to merge").to_string());
@@ -322,7 +339,9 @@ pub(crate) fn run(app: &mut PhotocraftApp, _ctx: &egui::Context, result: ParamRe
         crate::dialogs::hdr_manual_ev::open(app, &list, align, &sources);
     } else if crate::view_cmds::dialogs::open_merge_hdr_settings(app, &list, align, None).is_none() {
         crate::notices::error(app, tl!("Merge to HDR Pro is unavailable").to_string());
+        return;
     }
+    result.remember(ctx);
 }
 
 /// The longest side of the previews Manually Set EV shows.
