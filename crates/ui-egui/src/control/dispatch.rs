@@ -1609,6 +1609,8 @@ fn app_methods(app: &mut PhotocraftApp, ctx: &egui::Context, req: &ControlReques
             }
             Err(e) => err(e),
         },
+        "app.place" => app_place(app, p),
+        "app.replaceSmartObject" => app_replace_smart_object(app, p),
         "app.quit" => {
             app.allow_close = true;
             ctx.send_viewport_cmd(egui::ViewportCommand::Close);
@@ -1643,6 +1645,101 @@ fn app_open(app: &mut PhotocraftApp, path: &str, approved: bool) -> Reply {
         }
         Ok(json!({"path": path, "name": name, "warnings": warnings}))
     }))
+}
+
+/// The lowest `scale` (percent) a place takes as given: `file.placeEmbedded` raises a lower one to it.
+const MIN_PLACE_SCALE: f64 = 0.01;
+
+/// The `app.place` control method: places a file read through the automation read capability
+/// into the active document, as headless `doc.place` does, with the same options and reply. The
+/// path-taking `file.placeEmbedded` stays refused over control. A place is a background job
+/// where the app runs them, so the reply waits for it unless `wait` is false.
+fn app_place(app: &mut PhotocraftApp, p: &Value) -> Reply {
+    let (path, options) = match scoped_read(app, p, "app.place", "file.placeEmbedded") {
+        Ok(request) => request,
+        Err(e) => return err(e),
+    };
+    if !matches!(p.get("approveHighMemory"), None | Some(Value::Null | Value::Bool(_))) {
+        return err("expected boolean for `approveHighMemory`");
+    }
+    // The command reads a `scale` that is not a number as none, and raises one below its floor.
+    if p.get("scale").is_some_and(|scale| !scale.is_null() && !scale.as_f64().is_some_and(|k| k.is_finite() && k >= MIN_PLACE_SCALE)) {
+        return err(format!("`scale` must be a percentage of {MIN_PLACE_SCALE} or more"));
+    }
+    run_waiting(app, wait_param(p), |app| {
+        // This bypasses `menus::invoke`: a Type box drag in progress applies its box first.
+        crate::type_box_preview::end_drag(app);
+        let crate::AutomationReadResult { name, bytes, .. } = automation_read(app, path)?;
+        guarded("app.place", || app.place_bytes_with(&name, bytes, None, &options))
+    })
+}
+
+/// The `app.replaceSmartObject` control method: replaces a Smart Object's contents with a file
+/// read through the automation read capability, as headless `doc.replaceSmartObject` does. The
+/// path-taking `layer.smartObjects.replaceContents` stays refused over control.
+fn app_replace_smart_object(app: &mut PhotocraftApp, p: &Value) -> Reply {
+    let (path, options) = match scoped_read(app, p, "app.replaceSmartObject", "layer.smartObjects.replaceContents") {
+        Ok(request) => request,
+        Err(e) => return err(e),
+    };
+    run_waiting(app, wait_param(p), |app| {
+        crate::type_box_preview::end_drag(app);
+        let crate::AutomationReadResult { name, bytes, .. } = automation_read(app, path)?;
+        let replaced = guarded("app.replaceSmartObject", || {
+            photocraft_engine::smart_cmds::replace_contents_from_bytes(&mut app.session, &options, &name, bytes).map_err(|e| e.to_string())
+        });
+        app.sync_views();
+        if let Ok(reply) = &replaced {
+            crate::notices::io_result_warnings(app, reply, tl!("Replaced Smart Object contents"));
+        }
+        replaced
+    })
+}
+
+/// Checks a request that edits the active document from a file beneath the read root, before the
+/// file is read: its `path`, and its other fields as the options of `command`, the path-taking
+/// command `method` stands in for. The command's body runs outside the dispatcher and the
+/// menu, so what they refuse is refused here: a modal dialog, an open Free Transform, and a
+/// background job on the document. [`guarded`] is the dispatcher's panic guard for that body.
+fn scoped_read<'a>(app: &PhotocraftApp, p: &'a Value, method: &str, command: &str) -> std::result::Result<(&'a str, Value), String> {
+    let path = str_param(p, "path").ok_or("missing `path`")?;
+    // Headless takes `index`. Here the app would have to bring that document to the front for the edit.
+    if p.get("index").is_some_and(|index| !index.is_null()) {
+        return Err(format!("`{method}` edits the active document and takes no `index`; bring the document to the front first (`window.document.<index>`)"));
+    }
+    if app.session.active().is_none() {
+        return Err(photocraft_engine::EngineError::NoDocument.to_string());
+    }
+    if !crate::menus::allows(app, &CommandRef::new(command)) {
+        return Err("command is unavailable while a modal dialog is open".into());
+    }
+    if app.ui.transform.is_some() {
+        return Err("Commit or cancel the transform first".into());
+    }
+    if let Some(job) = app.session.active_job() {
+        return Err(format!("\u{201c}{}\u{201d} is still running on this document; wait for it to finish or cancel it", job.label));
+    }
+    let mut options = p.as_object().cloned().unwrap_or_default();
+    for key in ["path", "wait"] {
+        options.remove(key);
+    }
+    Ok((path, Value::Object(options)))
+}
+
+/// The dispatcher's last-resort guard, for a command body run outside it: a panic becomes an
+/// error instead of taking the app down. `Session::edit` commits a document only after its
+/// closure returns, so the document is unchanged.
+fn guarded(method: &str, run: impl FnOnce() -> std::result::Result<Value, String>) -> std::result::Result<Value, String> {
+    std::panic::catch_unwind(std::panic::AssertUnwindSafe(run))
+        .unwrap_or_else(|_| Err(format!("`{method}` failed with an internal error (logged); the document is unchanged")))
+}
+
+/// Reads `path` through the automation read capability; without one nothing is read.
+fn automation_read(app: &mut PhotocraftApp, path: &str) -> std::result::Result<crate::AutomationReadResult, String> {
+    match app.services.automation_read.as_mut() {
+        Some(read) => read(path),
+        None => Err("automation read authority is not configured".into()),
+    }
 }
 
 /// Where the file an automation open read is on disk, for Open Recent. The request path is

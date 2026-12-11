@@ -2416,3 +2416,286 @@ fn the_unsaved_changes_prompt_is_listed_as_discard_and_answered_by_that_id() {
     crate::canvas::testing::frame(&mut app);
     assert!(app.session.documents().is_empty(), "Don't Save closed the document");
 }
+
+/// The automation policy's answer for the commands the scoped-read tests run: file commands (all
+/// but `file.new`) and Replace Contents take an ambient path and are refused. The production
+/// policy is the automation crate's; an app with a read root always has it installed.
+fn deny_ambient_reads(id: &str, _: &Value) -> photocraft_engine::Result<()> {
+    if (id.starts_with("file.") && id != "file.new") || id == "layer.smartObjects.replaceContents" {
+        Err(photocraft_engine::EngineError::Other(format!("automation command `{id}` uses ambient filesystem paths and is disabled")))
+    } else {
+        Ok(())
+    }
+}
+
+/// PNG bytes of a `w` x `h` image filled with `color`.
+fn solid_png(w: u32, h: u32, color: &str) -> Vec<u8> {
+    let mut s = photocraft_engine::Session::new();
+    s.execute("file.new", json!({"width": w, "height": h})).unwrap();
+    s.execute("edit.fill", json!({"color": color})).unwrap();
+    photocraft_io::export(&s.active().unwrap().doc, "solid.png", &Default::default()).unwrap().bytes
+}
+
+/// An app as automation sees it with a read root granted: the policy refuses the path-taking
+/// commands, and the read capability holds `art/red.png`, `art/blue.png` (both 8 x 6) and
+/// `art/notes.txt` (not an image) and refuses every other path, as the root refuses a path outside
+/// it. A 40 x 30 document is open. Also returns the paths the capability was asked to read.
+fn app_reading_art() -> (Box<PhotocraftApp>, egui::Context, std::rc::Rc<std::cell::RefCell<Vec<String>>>) {
+    let reads: std::rc::Rc<std::cell::RefCell<Vec<String>>> = std::rc::Rc::default();
+    let asked = reads.clone();
+    let services = crate::Services {
+        automation_authorize: Some(deny_ambient_reads),
+        automation_command: Some(Box::new(|id, params| deny_ambient_reads(id, params).map_err(|e| e.to_string()))),
+        automation_read: Some(Box::new(move |path: &str| {
+            asked.borrow_mut().push(path.to_string());
+            let bytes = match path {
+                "art/red.png" => solid_png(8, 6, "#ff0000"),
+                "art/blue.png" => solid_png(8, 6, "#0000ff"),
+                "art/notes.txt" => b"not an image".to_vec(),
+                _ => return Err(format!("automation path `{path}` must be inside an automation read root")),
+            };
+            Ok(crate::AutomationReadResult { name: path.rsplit('/').next().unwrap_or(path).to_string(), bytes, save_path: None })
+        })),
+        ..Default::default()
+    };
+    let mut app = PhotocraftApp::new(photocraft_engine::Session::new(), services);
+    app.run("file.new", json!({"width": 40, "height": 30})).unwrap();
+    let ctx = app.ctx().clone();
+    (app, ctx, reads)
+}
+
+/// The composite colour at a document pixel.
+fn composite_at(app: &mut PhotocraftApp, x: u32, y: u32) -> [f32; 4] {
+    serde_json::from_value(app.session.execute("document.pixel", json!({"x": x, "y": y})).unwrap()).unwrap()
+}
+
+/// The Smart Object in layer `id` of the active document.
+fn smart_object(app: &PhotocraftApp, id: u64) -> &photocraft_doc::SmartObject {
+    match &app.session.active().unwrap().doc.layer(photocraft_doc::LayerId(id)).expect("the layer exists").content {
+        photocraft_doc::LayerContent::Smart(smart) => smart,
+        _ => panic!("layer {id} is not a Smart Object"),
+    }
+}
+
+/// `app.place` is headless `doc.place` for the document in the window: the file comes through the
+/// read capability and lands as a Smart Object layer above the active one, in one history step,
+/// with the reply `doc.place` gives for the same request (`rpc::tests`). No Free Transform box
+/// opens, which a place from the menu gets.
+#[test]
+fn app_place_puts_a_file_from_the_read_root_above_the_active_layer() {
+    use photocraft_doc::{LayerId, SmartSource};
+    let (mut app, ctx, reads) = app_reading_art();
+    let below = app.run("layer.new.layer", json!({"name": "Below"})).unwrap()["layer"].as_u64().unwrap();
+    app.run("layer.new.layer", json!({"name": "Above"})).unwrap();
+    app.run("layer.select", json!({"layer": below})).unwrap();
+    let history = app.session.active().unwrap().history.past_len();
+
+    let reply = call(&mut app, &ctx, "app.place", json!({"path": "art/red.png", "scale": 50, "center": [14.0, 11.5]}));
+    assert_eq!(reply["ok"], true, "{reply}");
+    let placed = &reply["result"];
+    assert_eq!(placed["scale"].as_f64(), Some(50.0), "{placed}");
+    assert_eq!(placed["boundsLTRB"], json!([12.0, 10.0, 16.0, 13.0]), "{placed}");
+    assert_eq!(placed["bounds"], placed["boundsLTRB"], "{placed}");
+    assert_eq!(placed["smartObject"], true, "{placed}");
+    assert_eq!(*reads.borrow(), ["art/red.png"], "the file was read through the read capability, once");
+
+    let id = placed["layer"].as_u64().expect("the reply names the new layer");
+    let st = app.session.active().unwrap();
+    let order: Vec<LayerId> = st.doc.layers.iter().map(|layer| layer.id).collect();
+    let at = |id: u64| order.iter().position(|layer| *layer == LayerId(id)).expect("a top-level layer");
+    assert_eq!(at(id), at(below) + 1, "directly above the layer that was active: {order:?}");
+    assert_eq!(st.active_layer, Some(LayerId(id)), "the placed layer is the active one");
+    assert_eq!(st.history.past_len(), history + 1, "one history step");
+    assert!(matches!(&smart_object(&app, id).source, SmartSource::Embedded { file_name, .. } if file_name == "red.png"));
+    assert!(app.ui.transform.is_none(), "automation gets the layer, not a Free Transform box");
+}
+
+/// With background jobs on a place is one, as a place from the menu is: the reply waits for the
+/// layer, and `wait: false` replies with the job, whose result `jobs.list` then has.
+#[test]
+fn app_place_waits_for_its_background_job_unless_asked_not_to() {
+    let (mut app, ctx, _reads) = app_reading_art();
+    app.background_jobs = true;
+    let layers = app.session.active().unwrap().doc.layer_count();
+    let (tx, rx) = std::sync::mpsc::channel();
+    let mut app = app.with_control(rx);
+    let (mut request, reply) = ControlRequest::new("app.place", json!({"path": "art/red.png"}));
+    request.deadline = None;
+    tx.send(request).unwrap();
+    app.drain_control(&ctx);
+    assert!(reply.try_recv().is_err(), "the reply waits for the place job");
+    assert_eq!(app.session.active().unwrap().doc.layer_count(), layers, "nothing is placed before the job lands");
+    let landed = |app: &mut PhotocraftApp, done: &mut dyn FnMut(&mut PhotocraftApp) -> Option<Value>| {
+        for _ in 0..2000 {
+            crate::jobs_ui::tick(app, &ctx);
+            if let Some(value) = done(app) {
+                return value;
+            }
+            std::thread::sleep(std::time::Duration::from_millis(5));
+        }
+        panic!("the place job did not end");
+    };
+    let placed = landed(&mut app, &mut |_| reply.try_recv().ok());
+    assert_eq!(placed["ok"], true, "{placed}");
+    let id = placed["result"]["layer"].as_u64().expect("the job's result is the place reply");
+    assert!(app.session.active().unwrap().doc.layer(photocraft_doc::LayerId(id)).is_some());
+    assert_eq!(app.session.active().unwrap().doc.layer_count(), layers + 1);
+    assert!(app.ui.transform.is_none(), "automation gets the layer, not a Free Transform box");
+
+    let started = call(&mut app, &ctx, "app.place", json!({"path": "art/blue.png", "wait": false}));
+    assert_eq!(started["result"]["pending"], true, "{started}");
+    let job = started["result"]["job"].as_u64().expect("the reply names the job");
+    let ended = landed(&mut app, &mut |app| (!app.session.has_jobs()).then_some(Value::Null));
+    assert!(ended.is_null());
+    let listed = call(&mut app, &ctx, "jobs.list", json!({}));
+    let entry = listed["result"]["jobs"].as_array().and_then(|jobs| jobs.iter().find(|entry| entry["id"] == job)).unwrap_or_else(|| panic!("{listed}"));
+    assert_eq!(entry["state"], "done", "{entry}");
+    assert!(entry["result"]["layer"].as_u64().is_some(), "{entry}");
+    assert_eq!(app.session.active().unwrap().doc.layer_count(), layers + 2);
+}
+
+/// A request `app.place` refuses changes nothing and, when the request itself is wrong, reads
+/// nothing: a path the read root refuses, a file that is no image, a `scale` the command would
+/// raise to its floor or read as none, the headless-only `index`, and a non-boolean approval.
+#[test]
+fn app_place_refuses_a_bad_request_and_leaves_the_document_alone() {
+    let (mut app, ctx, reads) = app_reading_art();
+    let before = app.session.active().unwrap().doc.clone();
+    let history = app.session.active().unwrap().history.past_len();
+    for (params, names, read) in [
+        (json!({"path": "../outside/red.png"}), "must be inside an automation read root", true),
+        (json!({"path": "art/notes.txt"}), "notes.txt", true),
+        (json!({"path": "art/red.png", "scale": 0}), "`scale`", false),
+        (json!({"path": "art/red.png", "scale": "big"}), "`scale`", false),
+        (json!({"path": "art/red.png", "index": 0}), "`index`", false),
+        (json!({"path": "art/red.png", "approveHighMemory": "yes"}), "`approveHighMemory`", false),
+        (json!({"scale": 50}), "`path`", false),
+    ] {
+        reads.borrow_mut().clear();
+        let reply = call(&mut app, &ctx, "app.place", params.clone());
+        assert_eq!(reply["ok"], false, "{params}: {reply}");
+        assert!(reply["error"].as_str().is_some_and(|error| error.contains(names)), "{params}: {reply}");
+        assert_eq!(!reads.borrow().is_empty(), read, "{params}: read {:?}", reads.borrow());
+        let st = app.session.active().unwrap();
+        assert!(std::sync::Arc::ptr_eq(&before, &st.doc), "{params}: the document is unchanged");
+        assert_eq!(st.history.past_len(), history, "{params}");
+    }
+}
+
+/// Without a read root both scoped methods fail closed: there is no other way to the file.
+#[test]
+fn app_place_and_replace_fail_closed_without_a_read_root() {
+    let (mut app, ctx, smart) = smart_control_app();
+    let before = app.session.active().unwrap().doc.clone();
+    for (method, params) in [("app.place", json!({"path": "art/red.png"})), ("app.replaceSmartObject", json!({"path": "art/red.png", "layer": smart.0}))] {
+        let reply = call(&mut app, &ctx, method, params);
+        assert_eq!(reply["ok"], false, "{method}: {reply}");
+        assert!(reply["error"].as_str().is_some_and(|error| error.contains("automation read authority is not configured")), "{method}: {reply}");
+        assert!(std::sync::Arc::ptr_eq(&before, &app.session.active().unwrap().doc), "{method}: the document is unchanged");
+    }
+}
+
+/// `app.replaceSmartObject` is headless `doc.replaceSmartObject` for the document in the window:
+/// the named Smart Object shows the new file's pixels where it was, with the transform it had,
+/// in one history step, and the layer that was active stays active.
+#[test]
+fn app_replace_smart_object_shows_the_new_file_and_keeps_the_transform() {
+    use photocraft_doc::{LayerId, SmartSource};
+    let (mut app, ctx, reads) = app_reading_art();
+    let placed = call(&mut app, &ctx, "app.place", json!({"path": "art/red.png", "scale": 200, "center": [20, 15]}));
+    let id = placed["result"]["layer"].as_u64().unwrap_or_else(|| panic!("{placed}"));
+    let transform = smart_object(&app, id).transform;
+    assert_eq!(composite_at(&mut app, 20, 15), [1.0, 0.0, 0.0, 1.0]);
+    let other = app.run("layer.new.layer", json!({"name": "Other"})).unwrap()["layer"].as_u64().unwrap();
+    let st = app.session.active().unwrap();
+    let (layers, history) = (st.doc.layer_count(), st.history.past_len());
+    reads.borrow_mut().clear();
+
+    let reply = call(&mut app, &ctx, "app.replaceSmartObject", json!({"path": "art/blue.png", "layer": id}));
+    assert_eq!(reply["ok"], true, "{reply}");
+    assert_eq!(reply["result"]["layer"], id, "{reply}");
+    assert_eq!(reply["result"]["instances"], json!([id]), "{reply}");
+    assert_eq!(*reads.borrow(), ["art/blue.png"], "the file was read through the read capability, once");
+    assert_eq!(composite_at(&mut app, 20, 15), [0.0, 0.0, 1.0, 1.0], "the layer shows the new file");
+    let smart = smart_object(&app, id);
+    assert_eq!(smart.transform, transform, "the transform is kept");
+    assert!(matches!(&smart.source, SmartSource::Embedded { file_name, .. } if file_name == "blue.png"));
+    let st = app.session.active().unwrap();
+    assert_eq!((st.doc.layer_count(), st.history.past_len()), (layers, history + 1), "one history step, no new layer");
+    assert_eq!(st.active_layer, Some(LayerId(other)), "the active layer is not changed");
+}
+
+/// A request `app.replaceSmartObject` refuses changes nothing: a layer that is not a Smart Object
+/// (here the active one), a path the read root refuses, a file that is no image, and the
+/// headless-only `index`.
+#[test]
+fn app_replace_smart_object_refuses_a_bad_request_and_leaves_the_document_alone() {
+    let (mut app, ctx, _reads) = app_reading_art();
+    let placed = call(&mut app, &ctx, "app.place", json!({"path": "art/red.png"}));
+    let smart = placed["result"]["layer"].as_u64().unwrap_or_else(|| panic!("{placed}"));
+    app.run("layer.new.layer", json!({"name": "Plain"})).unwrap();
+    let before = app.session.active().unwrap().doc.clone();
+    for (params, names) in [
+        (json!({"path": "art/blue.png"}), "smart object"),
+        (json!({"path": "../outside/blue.png", "layer": smart}), "must be inside an automation read root"),
+        (json!({"path": "art/notes.txt", "layer": smart}), "notes.txt"),
+        (json!({"path": "art/blue.png", "layer": smart, "index": 0}), "`index`"),
+        (json!({"layer": smart}), "`path`"),
+    ] {
+        let reply = call(&mut app, &ctx, "app.replaceSmartObject", params.clone());
+        assert_eq!(reply["ok"], false, "{params}: {reply}");
+        assert!(reply["error"].as_str().is_some_and(|error| error.to_lowercase().contains(names)), "{params}: {reply}");
+        assert!(std::sync::Arc::ptr_eq(&before, &app.session.active().unwrap().doc), "{params}: the document is unchanged");
+    }
+}
+
+/// The scoped methods run the bodies of two menu commands, so an open dialog refuses them as it
+/// refuses those commands: the document a dialog previews does not change behind it, and the
+/// file is not read.
+#[test]
+fn app_place_and_replace_cannot_change_the_document_behind_a_dialog() {
+    let (mut app, ctx, reads) = app_reading_art();
+    let placed = call(&mut app, &ctx, "app.place", json!({"path": "art/red.png"}));
+    let smart = placed["result"]["layer"].as_u64().unwrap_or_else(|| panic!("{placed}"));
+    let opened = call(&mut app, &ctx, "ui.menu.invoke", json!({"id": "image.adjustments.hueSaturation"}));
+    let dialog = opened["result"]["dialog"].clone();
+    assert!(dialog.is_string(), "{opened}");
+    let revision = app.session.active().unwrap().revision;
+    reads.borrow_mut().clear();
+    let requests = [("app.place", json!({"path": "art/blue.png"})), ("app.replaceSmartObject", json!({"path": "art/blue.png", "layer": smart}))];
+    for (method, params) in &requests {
+        let blocked = call(&mut app, &ctx, method, params.clone());
+        assert_eq!(blocked["ok"], false, "{method}: {blocked}");
+        assert_eq!(app.session.active().unwrap().revision, revision, "{method} changed the document");
+    }
+    assert!(reads.borrow().is_empty(), "a refused request reads nothing: {:?}", reads.borrow());
+
+    assert_eq!(call(&mut app, &ctx, "ui.dialog.cancel", json!({"dialog": dialog}))["ok"], true);
+    for (method, params) in &requests {
+        let done = call(&mut app, &ctx, method, params.clone());
+        assert_eq!(done["ok"], true, "{method}: {done}");
+    }
+    assert!(app.session.active().unwrap().revision > revision);
+}
+
+/// The scoped methods are the only way to a file: in the session where they place and replace,
+/// the commands they stand in for are still refused with a path the read root holds, and read
+/// and change nothing.
+#[test]
+fn the_path_taking_place_and_replace_commands_stay_refused_over_control() {
+    let (mut app, ctx, reads) = app_reading_art();
+    let placed = call(&mut app, &ctx, "app.place", json!({"path": "art/red.png"}));
+    let smart = placed["result"]["layer"].as_u64().unwrap_or_else(|| panic!("{placed}"));
+    reads.borrow_mut().clear();
+    let before = app.session.active().unwrap().doc.clone();
+    for (command, params) in
+        [("file.placeEmbedded", json!({"path": "art/red.png"})), ("layer.smartObjects.replaceContents", json!({"path": "art/blue.png", "layer": smart}))]
+    {
+        let reply = call(&mut app, &ctx, "engine.execute", json!({"command": command, "params": params}));
+        assert_eq!(reply["ok"], false, "{command}: {reply}");
+        assert!(reply["error"].as_str().is_some_and(|error| error.contains("ambient filesystem paths")), "{command}: {reply}");
+        assert!(std::sync::Arc::ptr_eq(&before, &app.session.active().unwrap().doc), "{command}: the document is unchanged");
+    }
+    assert!(reads.borrow().is_empty(), "a refused command reads nothing: {:?}", reads.borrow());
+    assert!(app.session.authorize.is_none(), "the request gate must not remain installed");
+}

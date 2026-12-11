@@ -388,7 +388,7 @@ async fn live_file_tool_catalog_changes_when_a_resource_read_selects_headless() 
         assert!(!before.tools.iter().any(|tool| tool.name == name), "{name}");
     }
 
-    let result = call(&client, "doc_place", json!({"path": "example.png"})).await;
+    let result = call(&client, "doc_import_data_sets", json!({"path": "example.csv"})).await;
     assert_eq!(result.is_error, Some(true));
     assert!(text(&result).contains("headless"), "{}", text(&result));
     let desktop_tools = client.list_all_tools().await.unwrap();
