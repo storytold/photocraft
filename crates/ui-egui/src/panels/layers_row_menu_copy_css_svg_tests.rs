@@ -83,9 +83,7 @@ fn visible_nonempty_group_offers_and_runs_copy_css_after_update_all() {
     assert!(rows[copies].is_enabled());
     assert!(rows[copies - 1].is_separator());
     assert_eq!(copies + 1, rows.len(), "Copy CSS ends the group menu");
-    for before_css in ["layer.layerMask.enabled"] {
-        assert!(rows[..copies - 1].iter().any(|entry| entry.value().is_some_and(|id| id == before_css)));
-    }
+    assert!(rows[..copies - 1].iter().any(|entry| entry.value().is_some_and(|id| id == "layer.layerMask.enabled")));
 
     let expected = app.session.execute(COPY_CSS, json!({"layer": group.0})).unwrap()["css"].as_str().unwrap().to_owned();
     app.run("layer.select", json!({"layer": background.0, "mode": "replace"})).unwrap();
