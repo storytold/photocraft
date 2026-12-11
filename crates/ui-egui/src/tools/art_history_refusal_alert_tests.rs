@@ -126,3 +126,40 @@ fn a_release_time_refusal_of_a_mask_target_keeps_the_status_bar() {
     assert_eq!(steps(&app), before);
     assert!(app.ui.status_error && app.ui.status == BITS32, "{:?}", app.ui.status);
 }
+
+/// #18505: in a layered 16-bit RGB document a click with the tool on a hidden pixel target, Lock All
+/// or an empty group shows the 16-bit alert, as `paint.artHistoryBrush` does. Lock Image Pixels
+/// alone and a Grayscale document (not measured) keep today's alerts.
+#[test]
+fn layered_16_bit_hidden_lock_all_and_group_show_the_16_bit_alert() {
+    const BITS16: &str =
+        "Could not use the art history brush because it does not work with 16 bit per channel images (convert image to 8 bit per channel to edit).";
+    let sixteen = || {
+        let mut app = art_history();
+        app.run("image.mode.bits16", json!({})).unwrap();
+        app
+    };
+    let mut app = sixteen();
+    let id = active(&app);
+    app.run("layer.setProps", json!({"layer": id, "visible": false})).unwrap();
+    refused(&mut app, BITS16);
+
+    let mut app = sixteen();
+    app.run("layer.lockLayers", json!({"all": true})).unwrap();
+    refused(&mut app, BITS16);
+
+    let mut app = sixteen();
+    app.run("layer.new.group", json!({})).unwrap();
+    refused(&mut app, BITS16);
+
+    let mut app = sixteen();
+    app.run("layer.lockLayers", json!({"pixels": true})).unwrap();
+    refused(&mut app, "Could not use the art history brush because the layer is locked.");
+
+    // Not measured: Grayscale keeps its own alert.
+    let mut app = art_history();
+    app.run("image.mode.grayscale", json!({})).unwrap();
+    app.run("image.mode.bits16", json!({})).unwrap();
+    app.run("layer.lockLayers", json!({"all": true})).unwrap();
+    refused(&mut app, "Could not use the art history brush because the layer is locked.");
+}
