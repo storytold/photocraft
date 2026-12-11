@@ -930,7 +930,8 @@ fn has_selected_tool_preset(app: &PhotocraftApp) -> bool {
 pub(crate) fn tool_presets_source_states(app: &PhotocraftApp, name: &'static str) -> Arc<crate::app::framework::SourceStates> {
     let only = current_tool_only(app);
     let selected = has_selected_tool_preset(app);
-    crate::app::framework::derived_states(app, name, &(only, selected), || {
+    let lang = crate::i18n::current();
+    crate::app::framework::derived_states(app, name, &(only, selected, lang.code()), || {
         TOOL_PRESETS_MENU
             .iter()
             .flatten()

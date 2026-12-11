@@ -45,3 +45,33 @@ fn tool_presets_menu_uses_the_footer_filter_and_cannot_delete_a_hidden_selection
     assert!(app.session.presets().tool_presets.is_empty());
     assert!(!app.ui.presets_ui.selected.contains_key(TOOL_PRESETS.id));
 }
+
+#[test]
+fn tool_presets_menu_keeps_cached_states_until_the_language_changes() {
+    use crate::i18n::{Lang, fixture_lang, with_language};
+
+    let mut app = PhotocraftApp::new(photocraft_engine::Session::new(), Default::default());
+    app.ui.tool = Tool::Brush;
+    app.session.presets_mut().tool_presets = vec![ToolPreset { name: "Brush fixture".into(), tool: "brush".into(), options: json!({}) }];
+    app.ui.presets_ui.selected.insert(TOOL_PRESETS.id.into(), "Brush fixture".into());
+    remember_current_tool_only(&mut app, true);
+
+    let french =
+        fixture_lang("fr", "\tDelete Tool Preset\tSupprimer le préréglage d’outil\n\tShow Current Tool Presets\tAfficher les préréglages de l’outil actif\n");
+    let assert_menu = |lang, delete_title: &'static str, current_title: &'static str| {
+        with_language(lang, || {
+            let states = tool_presets_source_states(&app, TOOL_PRESETS.id);
+            let state = |command: ToolPresetsMenu| {
+                let command = CommandRef::from(command);
+                states.iter().find(|(key, _)| key.id == command.id).map(|(_, state)| state.clone()).expect("the command has a menu state")
+            };
+            assert_eq!(state(ToolPresetsMenu::Delete), CommandState::new().enabled(true).title(delete_title));
+            assert_eq!(state(ToolPresetsMenu::ShowCurrent), CommandState::new().checked(true).title(current_title));
+            assert!(Arc::ptr_eq(&states, &tool_presets_source_states(&app, TOOL_PRESETS.id)), "the same language reuses the menu states");
+        });
+    };
+
+    assert_menu(Lang::EN, "Delete Tool Preset", "Show Current Tool Presets");
+    assert_menu(french, "Supprimer le préréglage d’outil", "Afficher les préréglages de l’outil actif");
+    assert_menu(Lang::EN, "Delete Tool Preset", "Show Current Tool Presets");
+}
