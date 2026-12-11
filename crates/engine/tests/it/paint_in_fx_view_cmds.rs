@@ -106,3 +106,28 @@ fn opened_files_start_with_effects_collapsed() {
         assert!(open(&reopened, with_fx[0]) && !open(&reopened, with_fx[1]), "{ext}");
     }
 }
+
+/// A Smart Object with Smart Filters and no effects also opens with its list collapsed (#16942).
+#[test]
+fn opened_smart_filters_start_collapsed() {
+    let mut s = Session::new();
+    s.execute("file.new", json!({"width": 32, "height": 32})).unwrap();
+    s.execute("layer.new.layer", json!({"name": "a"})).unwrap();
+    s.execute("edit.fill", json!({"contents": "color", "color": "#ff0000"})).unwrap();
+    s.execute("layer.smartObjects.convertToSmartObject", json!({})).unwrap();
+    s.execute("image.adjustments.invert", json!({})).unwrap();
+    let dir = tempfile::tempdir().unwrap();
+    let path = dir.path().join("filters.pcraft");
+    s.execute("file.saveACopy", json!({"path": path})).unwrap();
+    let mut reopened = Session::new();
+    reopened.execute("file.openAs", json!({"path": path})).unwrap();
+    let doc = reopened.active().unwrap().doc.clone();
+    let smart: Vec<u64> = doc
+        .walk()
+        .iter()
+        .filter(|(_, _, l)| l.effects.items.is_empty() && matches!(&l.content, photocraft_doc::LayerContent::Smart(sm) if !sm.smart_filters.is_empty()))
+        .map(|(_, _, l)| l.id.0)
+        .collect();
+    assert_eq!(smart.len(), 1, "the smart object keeps its filter and has no effects");
+    assert!(!open(&reopened, smart[0]), "its Smart Filters list starts collapsed");
+}

@@ -2025,11 +2025,9 @@ impl ColorExt for Session {
     }
     fn open_document(&mut self, mut doc: Document, path: Option<String>) -> (usize, Value) {
         let report = self.color().open_policy(&mut doc, self.prefs().file_handling.ignore_exif_profile_tag);
-        // A file opens with every layer's effects list collapsed under its row (#16942).
-        let with_fx: Vec<_> = doc.walk().iter().filter(|(_, _, l)| !l.effects.items.is_empty()).map(|(_, _, l)| l.id).collect();
         let i = self.add_document(doc, path);
         if let Some(st) = self.active_mut() {
-            st.fx_collapsed = with_fx;
+            crate::fx_view_cmds::collapse_all(st);
         }
         (i, report)
     }
