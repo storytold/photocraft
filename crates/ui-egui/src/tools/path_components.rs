@@ -48,6 +48,18 @@ pub(crate) fn untarget_saved_path_off(app: &mut PhotocraftApp, at: [f64; 2], tol
 /// reached. `None` with nothing selected, a selection on a path that is gone or locked, or another
 /// tool (they show no selection, so they act on none).
 pub(crate) fn selected(app: &PhotocraftApp) -> Option<(PathRef, Path, Vec<usize>)> {
+    let (r, path) = selection_target(app)?;
+    let components = path.components();
+    let mut heads: Vec<usize> =
+        app.ui.direct_selection.anchors.iter().filter_map(|[s, _]| components.iter().find(|c| c.contains(s)).map(|c| c.start)).collect();
+    heads.sort_unstable();
+    heads.dedup();
+    (!heads.is_empty()).then_some((r, path, heads))
+}
+
+/// The path the component selection is on, when it may be acted on: the checks `selected` makes
+/// before it works out the components.
+fn selection_target(app: &PhotocraftApp) -> Option<(PathRef, Path)> {
     if !matches!(app.ui.tool, Tool::PathSelection | Tool::DirectSelection) {
         return None;
     }
@@ -56,12 +68,7 @@ pub(crate) fn selected(app: &PhotocraftApp) -> Option<(PathRef, Path, Vec<usize>
         return None;
     }
     let r = sel.target.filter(|r| *r != PathRef::Pen && crate::direct_select::writable(app, r))?;
-    let (_, path) = crate::direct_select::candidates(app).into_iter().find(|(p, _)| *p == r)?;
-    let components = path.components();
-    let mut heads: Vec<usize> = sel.anchors.iter().filter_map(|[s, _]| components.iter().find(|c| c.contains(s)).map(|c| c.start)).collect();
-    heads.sort_unstable();
-    heads.dedup();
-    (!heads.is_empty()).then_some((r, path, heads))
+    crate::direct_select::candidates(app).into_iter().find(|(p, _)| *p == r)
 }
 
 /// Deselects every component (and anchor), leaving the path itself as it is. Shared with Direct
@@ -242,7 +249,12 @@ fn select(app: &mut PhotocraftApp, r: PathRef, path: &Path, heads: &[usize]) {
 /// Does Edit › Copy copy path components (#7321): some are selected, on a path other than a Type
 /// Path (which holds one subpath).
 pub(crate) fn copies(app: &PhotocraftApp) -> bool {
-    selected(app).is_some_and(|(r, ..)| !matches!(r, PathRef::TypePath(_)))
+    // The menus ask every frame: stop at the first selected anchor on a component rather than
+    // working out every selected component as `selected` does.
+    selection_target(app).is_some_and(|(r, path)| {
+        let components = path.components();
+        !matches!(r, PathRef::TypePath(_)) && app.ui.direct_selection.anchors.iter().any(|[s, _]| components.iter().any(|c| c.contains(s)))
+    })
 }
 
 /// Edit › Copy with components selected: copies them (`path.copyComponents`), not the layer.
