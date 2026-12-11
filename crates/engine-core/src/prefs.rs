@@ -671,8 +671,8 @@ pub struct FileHandling {
     pub recent_file_count: u32,
     /// Most recently opened files, newest first (File › Open Recent).
     pub recent_files: Vec<String>,
-    /// When each file of `recent_files` was last opened, by path, in seconds since the Unix epoch: the Home screen's
-    /// Recent column. A path listed before these times were kept has none.
+    /// When each file of `recent_files` was last opened or saved, by path, in seconds since the Unix epoch: the Home
+    /// screen's Recent column. A path listed before these times were kept has none.
     pub recent_opened: BTreeMap<String, i64>,
     /// A folder whose `.cube`, `.3dl` and `.look` files Color Lookup lists under its built-in
     /// looks (native only, #6558). Empty lists none.

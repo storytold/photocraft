@@ -225,7 +225,7 @@ impl ThumbSource<ThumbKey> for RecentThumbs<'_> {
     }
 }
 
-/// The first `cap` recent files, newest first as the app keeps them, with when each was last opened, its format and its
+/// The first `cap` recent files, newest first as the app keeps them, with when each was last opened or saved, its format and its
 /// size for the list's columns. A file opened before open times were kept has no time, one whose extension PhotoCraft
 /// does not name shows the extension, and a missing file has no size. PhotoCraft keeps no created times.
 pub(crate) fn recent_files(app: &PhotocraftApp, cap: usize) -> Vec<RecentFile> {

@@ -12,8 +12,10 @@ impl PhotocraftApp {
     /// Record `path` as the most-recently-opened file (File › Open Recent): de-duplicated, newest
     /// first, capped at Preferences › File Handling › Recent File List Contains. The list lives in
     /// the preferences (`fileHandling.recentFiles`), so it survives a restart; `ui.recent_files`
-    /// mirrors it for the menus and the Home screen. The time it opened goes with it
-    /// (`fileHandling.recentOpened`), for the Home screen's Recent column.
+    /// mirrors it for the menus and the Home screen. The time goes with it
+    /// (`fileHandling.recentOpened`), for the Home screen's Recent column. Save calls this too
+    /// (#4400), so the time is that of the last open or save, which keeps the column in the
+    /// list's order.
     pub fn push_recent(&mut self, path: &str) {
         let cap = self.recent_cap();
         let opened = chrono::Utc::now().timestamp();
@@ -65,14 +67,23 @@ impl PhotocraftApp {
     }
 
     /// Mirror the stored recent-file list into the UI state (after loading the preferences, or
-    /// when the Preferences dialog or an agent changes the list or its length). Cheap enough to
-    /// run every frame: a slice comparison of at most 100 paths, no allocation unless it changed.
+    /// when the Preferences dialog or an agent changes the list or its length), and forget the
+    /// times of paths no longer on it, so clearing the list there clears them too. Cheap enough to
+    /// run every frame: comparisons of at most 100 paths, no allocation unless something changed.
     pub fn sync_recent(&mut self) {
         let cap = self.recent_cap();
-        let stored = &self.session.prefs().file_handling.recent_files;
+        let handling = &self.session.prefs().file_handling;
+        let stored = &handling.recent_files;
         let want = stored.get(..cap.min(stored.len())).unwrap_or_default();
         if self.ui.recent_files.as_slice() != want {
             *self.ui.recent_files = want.to_vec();
+        }
+        if handling.recent_opened.keys().any(|path| !stored.contains(path)) {
+            self.session.prefs.remember(|p| {
+                let handling = &mut p.file_handling;
+                let listed = &handling.recent_files;
+                handling.recent_opened.retain(|path, _| listed.contains(path));
+            });
         }
     }
 

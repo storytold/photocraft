@@ -97,3 +97,20 @@ fn recent_cards_show_the_name_without_its_extension_and_badge_the_type() {
     let name = card.accesskit_node().label().unwrap_or_default();
     assert!(name.starts_with("shot") && !name.starts_with("shot.tif"), "the card is named for the file without its extension: {name}");
 }
+
+/// Emptying the recent list in Preferences (or by an agent) forgets when its files were opened, not only the paths;
+/// a path still listed keeps its time.
+#[test]
+fn clearing_the_recent_list_in_preferences_forgets_the_open_times() {
+    let mut app = PhotocraftApp::new(photocraft_engine::Session::new(), Default::default());
+    app.push_recent("/work/a.psd");
+    app.push_recent("/work/b.png");
+    app.run("prefs.set", serde_json::json!({"values": {"fileHandling.recentFiles": ["/work/b.png"]}})).expect("the list is set");
+    app.sync_recent();
+    let opened = &app.session.prefs().file_handling.recent_opened;
+    assert!(!opened.contains_key("/work/a.psd"), "a path taken off the list loses its time: {opened:?}");
+    assert!(opened.contains_key("/work/b.png"), "a path still listed keeps its time: {opened:?}");
+    app.run("prefs.set", serde_json::json!({"values": {"fileHandling.recentFiles": []}})).expect("the list is cleared");
+    app.sync_recent();
+    assert!(app.session.prefs().file_handling.recent_opened.is_empty(), "an empty list keeps no times");
+}
