@@ -116,3 +116,46 @@ fn a_rolled_back_rasterize_leaves_the_recording_the_users() {
     let a = s.actions().list.actions().iter().find(|a| a.name == "A").unwrap();
     assert!(!a.automation, "the rolled-back rasterize marked the recording as automation's");
 }
+
+#[test]
+fn a_named_shape_layer_is_rasterized_while_a_pixel_layer_is_active() {
+    let mut s = blob();
+    let shape = s.active().unwrap().active_layer.unwrap();
+    s.execute("layer.new.layer", json!({})).unwrap();
+    s.execute("filter.blur.gaussianBlur", json!({"radius": 5, "rasterize": true, "layer": shape.0})).unwrap();
+    let st = s.active().unwrap();
+    assert!(matches!(st.doc.layer(shape).unwrap().content, LayerContent::Raster(_)), "the named shape was not rasterized");
+}
+
+#[test]
+fn a_locked_layer_is_refused_before_it_is_rasterized() {
+    for lock in [json!({"pixels": true}), json!({"all": true})] {
+        let mut s = blob();
+        s.execute("layer.lockLayers", lock.clone()).unwrap();
+        let before = s.journal.len();
+        let r = s.execute("filter.blur.gaussianBlur", json!({"radius": 5, "rasterize": true}));
+        assert!(r.is_err_and(|e| e.to_string().contains("locked")), "{lock}");
+        assert!(active_is_shape(&s), "{lock} rasterized the locked shape");
+        assert_eq!(s.journal.len(), before, "{lock}");
+    }
+}
+
+#[test]
+fn a_catalogue_query_does_not_rasterize() {
+    let mut s = blob();
+    let before = s.journal.len();
+    let _ = s.execute("filter.filterGallery", json!({"list": true, "rasterize": true}));
+    assert!(active_is_shape(&s), "a read-only query rasterized the shape");
+    assert_eq!(s.journal.len(), before);
+}
+
+#[test]
+fn a_rolled_back_rasterize_keeps_the_typing_fold() {
+    let mut s = blob();
+    s.execute("type.create", json!({"x": 300, "y": 100, "text": "H", "size": 60})).unwrap();
+    s.execute("type.edit", json!({"replace": "Hi", "coalesce": "k1"})).unwrap();
+    let before = s.journal.len();
+    assert!(s.execute("filter.lastFilter", json!({"rasterize": true})).is_err());
+    s.execute("type.edit", json!({"replace": "Hii", "coalesce": "k1"})).unwrap();
+    assert_eq!(s.journal.len(), before, "the next keystroke no longer folded into the typing");
+}

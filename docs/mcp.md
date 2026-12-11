@@ -201,8 +201,8 @@ result when the job ends. Meanwhile the server serves other calls (`doc_inspect`
 `notifications/progress` with the job's progress (0–1, `total` 1; for a batch, finished steps
 plus the current step's fraction, `total` the step count) and the job's `message`, increasing
 strictly and at most ten per second. `notifications/cancelled`, or the client dropping the
-request, cancels the job: the document stays unchanged and a cancelled batch runs no further
-step. A job that already finished before the cancellation arrived stays applied. Commands that
+request, cancels the job: the document stays unchanged (except for a filter's rasterize step,
+below) and a cancelled batch runs no further step. A job that already finished before the cancellation arrived stays applied. Commands that
 are not jobs still run to the end.
 
 A filter refuses a shape, type or fill layer ("filters need a pixel layer"). With

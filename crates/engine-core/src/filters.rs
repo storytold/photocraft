@@ -272,7 +272,10 @@ pub(crate) fn has_filterable_layer(s: &Session) -> std::result::Result<(), Strin
 /// A filter's `"rasterize"` param (#8490): with `true`, a shape, type or fill layer the filter can't
 /// run on is rasterized first (its `layer.rasterize.*` command), then filtered, as the reference
 /// application's Rasterize answer does. Both are their own history steps and journal entries, so a
-/// recorded action replays them as two steps. A filter that then fails leaves the layer as it was.
+/// recorded action replays them as two steps. A filter refused right after the rasterize step
+/// (inline) leaves the layer as it was; one that runs as a background job and then fails or is
+/// cancelled keeps the rasterize step, which `edit.undo` takes back. A locked layer is refused
+/// before anything is rasterized.
 /// Without the flag, or with `false`, the filter runs as it would, refused on such a layer. `None`
 /// when the call has no `rasterize` param.
 pub(crate) fn rasterize_then_filter(s: &mut Session, id: &str, params: &Value, background: bool) -> Option<Result<crate::jobs::Started>> {
@@ -295,10 +298,26 @@ pub(crate) fn rasterize_then_filter(s: &mut Session, id: &str, params: &Value, b
     if let Err(e) = crate::registry::spec(id).and_then(|spec| s.validate_params(id, spec, &params)) {
         return Some(Err(e));
     }
-    let command = if rasterize && s.precheck(id, &params).is_err() { rasterize_command(s, &params) } else { None };
+    // A read-only catalogue query has nothing to rasterize for.
+    let lists = id == "filter.filterGallery" && params.get("list").and_then(Value::as_bool) == Some(true);
+    let command = if rasterize && !lists { rasterize_command(s, &params) } else { None };
+    // Whether the filter can run on the target layer as it is: the precondition is checked on the
+    // layer the call names, not the active one, as the filter itself resolves it.
+    let command = command.filter(|&(_, layer)| !runs_on_layer(s, id, &params, layer));
     let Some((command, layer)) = command else { return Some(s.dispatch(id, params, background)) };
+    // The filter would refuse a locked layer after the rasterize step, which a background job can't
+    // take back: refuse it before anything changes.
+    if let Some(d) = s.active() {
+        let locks = d.doc.effective_locks(layer);
+        if (locks.pixels || locks.all)
+            && let Some(l) = d.doc.layer(layer)
+        {
+            return Some(Err(EngineError::Other(format!("Could not complete your request because the layer \"{}\" is locked", l.name))));
+        }
+    }
     let checkpoint = s.active.and_then(|index| s.docs.get(index).map(|state| (index, state.clone())));
     let journal = s.journal.len();
+    let typed_layer = s.typed_layer;
     // The rasterize step marks a recording automation's (`note_step_origin`); a rollback drops that step.
     let provenance = s.recording.target.and_then(|(_, idx)| crate::actions_cmds::ActionsExt::actions(s).list.action(idx).map(|a| (idx, a.automation)));
     if let Err(e) = s.dispatch(command, json!({ "layer": layer.0 }), false) {
@@ -311,11 +330,26 @@ pub(crate) fn rasterize_then_filter(s: &mut Session, id: &str, params: &Value, b
     {
         s.docs[index] = state;
         s.journal.truncate(journal);
+        s.typed_layer = typed_layer;
         if let Some((idx, automation)) = provenance {
             let _ = crate::actions_cmds::ActionsExt::actions_mut(s).list.set_automation(idx, automation);
         }
     }
     Some(result)
+}
+
+/// Whether the filter's precondition holds with `layer` as the active layer (the active layer is
+/// restored), so it can run on that layer without rasterizing it.
+fn runs_on_layer(s: &mut Session, id: &str, params: &Value, layer: photocraft_doc::LayerId) -> bool {
+    let active = s.active().and_then(|d| d.active_layer);
+    if let Some(d) = s.active_mut() {
+        d.set_active_layer(Some(layer));
+    }
+    let ok = s.precheck(id, params).is_ok();
+    if let Some(d) = s.active_mut() {
+        d.set_active_layer(active);
+    }
+    ok
 }
 
 /// The command that rasterizes the layer a filter call targets, when it is a shape, type or fill layer.
