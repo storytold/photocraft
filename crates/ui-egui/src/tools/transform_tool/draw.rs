@@ -93,7 +93,10 @@ pub fn show_in_canvas(app: &mut PhotocraftApp, ui: &mut egui::Ui, rect: egui::Re
     match apply {
         Some(ApplyBy::Key | ApplyBy::DoubleClick) => commit(app),
         Some(ApplyBy::ClickOutside { at, .. }) => commit::apply_click(app, at),
-        _ if let Some(at) = far_press => commit::apply_click(app, at),
+        _ if let Some(at) = far_press => {
+            commit::apply_click(app, at);
+            app.transform_controls_ignore_press = true;
+        }
         _ => {}
     }
     if discard {
