@@ -144,6 +144,9 @@ pub(super) fn rules(ctx: &egui::Context) -> Vec<SettingRule> {
             if prefs::LINUX_ONLY.contains(&path.as_str()) {
                 tweak(&mut rules, &path, |r| r.linux_only());
             }
+            if prefs::MAC_ONLY.contains(&path.as_str()) && !cfg!(target_os = "macos") {
+                tweak(&mut rules, &path, |r| r.hidden());
+            }
             if read_at_launch(&path) {
                 tweak(&mut rules, &path, |r| r.restart());
             }
@@ -185,6 +188,10 @@ pub(super) fn rules(ctx: &egui::Context) -> Vec<SettingRule> {
     // The browser presents frames itself: Low-Latency Drawing does nothing there.
     if cfg!(target_arch = "wasm32") {
         tweak(&mut rules, "performance.lowLatencyDrawing", |r| r.hidden());
+    }
+    // ⌘H Hides PhotoCraft is drawn with its note, which says where the other item's ⌘H went.
+    if cfg!(target_os = "macos") {
+        tweak(&mut rules, "interface.cmdHHidesApp", |r| r.custom_rows());
     }
     tweak(&mut rules, "tools.eraseWithBrushTipOnStylusEraser", |r| {
         r.label("Use Paintbrush Tip to Erase While Using a Stylus Eraser")
@@ -289,6 +296,7 @@ fn label_override(key: &str) -> Option<&'static str> {
         "lowLatencyDrawing" => "Low-Latency Drawing (vsync off, applies at next launch)",
         "sizeLimitMb" => "Scratch Size Limit (MB, 0 = No Limit)",
         "gpuMemoryMb" => "GPU Memory (MB, 0 = Automatic)",
+        "cmdHHidesApp" => "⌘H Hides PhotoCraft",
         // The Graphics block draws its own heading, the backend and the adapter; the label is what the search reads.
         "gpuBackend" => "Graphics: GPU Backend and GPU Adapter",
         "openInCameraRaw" => "Open in RAW Develop",
