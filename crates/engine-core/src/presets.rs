@@ -352,8 +352,7 @@ impl PresetsExt for Session {
         if let Some(g) = p.styles {
             st.styles = g;
         }
-        if let Some(mut g) = p.shapes {
-            shapes::rename_reserved_groups(&mut g);
+        if let Some(g) = p.shapes {
             st.shapes = g;
         }
         if let Some(g) = p.pattern_groups {

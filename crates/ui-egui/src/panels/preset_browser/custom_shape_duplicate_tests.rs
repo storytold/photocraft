@@ -414,3 +414,56 @@ fn moving_shapes_keeps_the_tool_on_its_shape() {
     assert_eq!(all_groups(&app.session)[gi].items[0].name, groups[gi].items[1].name, "the shape moved up a place");
     assert_eq!(chosen(&app), (Some((gi, 0)), Some((gi, 0))), "the tool and the selection stay on that shape");
 }
+
+/// A library group may be named "Custom Shapes", as on main (CSH import, Migrate Presets, a saved library, a new preset
+/// or a move into a group of that name). Its shapes get keys of their own, after the custom shapes' positions, so a
+/// "TriS" in it and the two custom "TriS" are three shapes, and the panel's Delete on the library one deletes only it.
+#[test]
+fn a_library_group_named_like_the_custom_shapes_is_keyed_apart() {
+    use photocraft_engine::presets::{Group, PresetsExt};
+    let mut app = app();
+    let triangle = all_groups(&app.session).pop().unwrap().items.swap_remove(0);
+    app.session.presets_mut().shapes.push(Group::new(CUSTOM_GROUP, vec![triangle]));
+    let groups = all_groups(&app.session);
+    let keys = shape_keys(&groups);
+    let mut all: Vec<&String> = keys.iter().flatten().collect();
+    let count = all.len();
+    all.sort();
+    all.dedup();
+    assert_eq!(all.len(), count, "every shape has its own key");
+    for (gi, row) in keys.iter().enumerate() {
+        for (ii, key) in row.iter().enumerate() {
+            assert_eq!(super::shape_at(&groups, key), Some((gi, ii)), "{key:?}");
+        }
+    }
+    let (saved, custom) = (groups.len() - 2, groups.len() - 1);
+    assert_eq!(keys[custom][1], shape_keys(&all_groups(&app_named("TriS", "TriS").session)).pop().unwrap()[1], "the custom keys stay");
+    perform(&mut app, PresetEvent::Delete(PresetKey::Item(keys[saved][0].clone())));
+    assert!(app.session.presets().shapes[saved].items.is_empty(), "the library TriS is deleted");
+    assert_eq!(library(&app), [("TriS".to_string(), 3), ("TriS".to_string(), 4)], "the custom shapes stay");
+}
+
+/// A Move To a group named "Custom Shapes" makes a library group of that name before the custom shapes, as on main.
+/// The Custom Shape tool on the first custom "TriS" and the selection on the second stay on their shapes.
+#[test]
+fn a_move_into_a_new_custom_shapes_group_keeps_the_tool_on_its_shape() {
+    let ctx = egui::Context::default();
+    let mut app = app();
+    let keys = custom_keys(&app);
+    app.ui.presets_ui.custom_shape = keys[0].clone();
+    app.ui.presets_ui.selected.insert(SHAPES.id.into(), keys[1].clone());
+    apply(&mut app, &ctx, SHAPES, &[], &[], vec![PresetEvent::move_to(PresetKey::Item("Star".into()), PresetKey::Group(CUSTOM_GROUP.into()))]);
+    let groups = all_groups(&app.session);
+    assert_eq!(groups[groups.len() - 2].name, CUSTOM_GROUP, "the move made a library group of that name");
+    let custom = groups.len() - 1;
+    assert_eq!(super::shape_at(&groups, &app.ui.presets_ui.custom_shape), Some((custom, 0)), "the tool stays on the first TriS");
+    let selected = app.ui.presets_ui.selected.get(SHAPES.id).and_then(|key| super::shape_at(&groups, key));
+    assert_eq!(selected, Some((custom, 1)), "the selection stays on the second");
+    // A second move into the library group, which now exists, comes after the defined shapes' group by name too.
+    apply(&mut app, &ctx, SHAPES, &[], &[], vec![PresetEvent::move_to(PresetKey::Item("Heart".into()), PresetKey::Group(CUSTOM_GROUP.into()))]);
+    let groups = all_groups(&app.session);
+    assert_eq!(groups[custom - 1].items.len(), 2, "the Heart joined the library group");
+    assert_eq!(super::shape_at(&groups, &app.ui.presets_ui.custom_shape), Some((custom, 0)), "the tool still on the first TriS");
+    let selected = app.ui.presets_ui.selected.get(SHAPES.id).and_then(|key| super::shape_at(&groups, key));
+    assert_eq!(selected, Some((custom, 1)), "the selection still on the second");
+}

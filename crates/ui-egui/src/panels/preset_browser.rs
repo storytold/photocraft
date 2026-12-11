@@ -810,12 +810,16 @@ pub(crate) fn shape_keys(groups: &[photocraft_engine::presets::Group<ShapePreset
     }
     groups
         .iter()
-        .map(|g| {
+        .enumerate()
+        .map(|(gi, g)| {
             g.items
                 .iter()
                 .enumerate()
                 .map(|(i, shape)| {
                     if count.get(shape.name.as_str()).copied().unwrap_or(0) > 1 || shape.name.contains(SHAPE_KEY_SEP) {
+                        // The position counts through every group of this name, so a library group named like the
+                        // defined custom shapes' group never shares a key with them.
+                        let i = photocraft_engine::presets::shapes::shape_position(groups, gi, i).unwrap_or(i);
                         format!("{}{SHAPE_KEY_SEP}{}{SHAPE_KEY_SEP}{i}", escape_key_part(&shape.name), escape_key_part(&g.name))
                     } else {
                         shape.name.clone()
@@ -844,8 +848,8 @@ pub(crate) fn shape_at(groups: &[photocraft_engine::presets::Group<ShapePreset>]
     let r = shape_ref(key, true);
     let name = r["preset"].as_str().unwrap_or(key);
     let exact = || {
-        let gi = groups.iter().position(|g| Some(g.name.as_str()) == r["group"].as_str())?;
-        let ii = usize::try_from(r["position"].as_u64()?).ok()?;
+        let position = usize::try_from(r["position"].as_u64()?).ok()?;
+        let (gi, ii) = photocraft_engine::presets::shapes::shape_at_position(groups, r["group"].as_str()?, position)?;
         groups.get(gi)?.items.get(ii).filter(|s| s.name == name).map(|_| (gi, ii))
     };
     exact().or_else(|| groups.iter().enumerate().find_map(|(gi, g)| g.items.iter().position(|s| s.name == name).map(|ii| (gi, ii))))
@@ -1264,6 +1268,8 @@ pub(crate) struct ChosenShapes {
 struct ShapeMove {
     from: (usize, usize),
     groups: Vec<String>,
+    /// Whether the last of `groups` is the defined custom shapes, which stay the last group after the move.
+    custom: bool,
     to: String,
     index: Option<usize>,
 }
@@ -1313,7 +1319,8 @@ fn shape_move(app: &PhotocraftApp, groups: &[photocraft_engine::presets::Group<S
         .filter(|(_, g)| group.is_none_or(|n| g.name == n))
         .find_map(|(gi, g)| Some((gi, g.items.iter().position(|s| s.name == name)?)))?;
     let index = params["index"].as_u64().map(|i| usize::try_from(i).unwrap_or(usize::MAX));
-    Some(ShapeMove { from, groups: groups.iter().map(|g| g.name.clone()).collect(), to: params["to"].as_str()?.to_string(), index })
+    let custom = groups.len() > app.session.presets().shapes.len();
+    Some(ShapeMove { from, groups: groups.iter().map(|g| g.name.clone()).collect(), custom, to: params["to"].as_str()?.to_string(), index })
 }
 
 /// A shape's place in `all_groups`: (group index, index in the group).
@@ -1358,7 +1365,9 @@ pub(crate) fn keep_chosen_shapes(app: &mut PhotocraftApp, chosen: ChosenShapes) 
             }
             let (gi, ii) = at;
             let old = m.groups.get(gi)?;
-            let group = groups.iter().position(|g| &g.name == old)?;
+            // The defined custom shapes stay the last group. A library group of their name (which a move can make)
+            // comes before them, so a lookup by name would find it instead.
+            let group = if m.custom && gi + 1 == m.groups.len() { groups.len().checked_sub(1)? } else { groups.iter().position(|g| &g.name == old)? };
             let ii = if gi == m.from.0 && ii > m.from.1 { ii - 1 } else { ii };
             Some((group, if group == to && ii >= landed { ii + 1 } else { ii }))
         };
