@@ -205,7 +205,9 @@ fn native_options(frame: &Frame) -> eframe::NativeOptions {
 }
 
 /// The window eframe restores from `ui.ron`, corrected before it is created: at least the
-/// minimum size, and never full screen. PhotoCraft always starts in Standard Screen Mode, but
+/// minimum size, and not full screen. On Windows and macOS eframe still makes a window saved full
+/// screen full screen after creating it, so `ui_state` keeps full screen out of `ui.ron` too
+/// (#19901). PhotoCraft always starts in Standard Screen Mode, but
 /// eframe also saves and restores full screen, and a window closed in a full-screen mode is
 /// saved full screen and maximized at once: the overlap the window's screen-mode sequence
 /// (`AppShell`'s `ScreenModeFollow`) keeps apart at run time. [OBSERVED 2026-10-12, Windows 11] Restored that way, View › Screen Mode ›
@@ -291,11 +293,12 @@ fn claim_single_instance(
     }
 }
 
-/// The display server to open the window on: Xwayland for a pen on Wayland, which gives this app
-/// no pen input (#639). Exits with the package to install when its libraries are missing.
+/// The display server to open the window on: the session's own (native Wayland with a pen too,
+/// see `tablet.rs`), or Xwayland by preference. Exits with the package to install when its
+/// libraries are missing.
 #[cfg(target_os = "linux")]
 fn linux_display_session(display_server: photocraft_engine::prefs::LinuxDisplayServer) -> linux_libs::DisplaySession {
-    let session = tablet::display_session();
+    let session = linux_libs::session_from_env(|name| std::env::var(name).ok());
     // Preferences › Performance › Linux display server = X11: Xwayland on a Wayland session too,
     // where native file drops work (winit 0.30 has none on Wayland, #386). Only when Xwayland can
     // run the window ($DISPLAY set, X11 libraries installed); otherwise the session's own.
@@ -594,18 +597,6 @@ fn main() -> eframe::Result {
     #[cfg(target_os = "macos")]
     let apple_events = &apple_events;
 
-    // The macOS pen tablet monitor (installed once eframe created the app, see below); it lives
-    // until the event loop returns.
-    #[cfg(target_os = "macos")]
-    let tablet_monitor = std::cell::OnceCell::new();
-    #[cfg(target_os = "macos")]
-    let tablet_monitor = &tablet_monitor;
-    // The Windows pointer message hook; dropping it unhooks when the event loop returns.
-    #[cfg(target_os = "windows")]
-    let tablet_monitor_win = std::cell::OnceCell::new();
-    #[cfg(target_os = "windows")]
-    let tablet_monitor_win = &tablet_monitor_win;
-
     // Read the displays' ICC profiles while the window opens (colour-managed canvas; `None`
     // where the platform has no reader).
     #[cfg(target_os = "linux")]
@@ -647,6 +638,9 @@ fn main() -> eframe::Result {
         log::warn!("the previous start didn't finish (GPU backend {}, adapter {:?}); {}", m.backend, m.adapter, plan.reason.as_deref().unwrap_or(""));
     }
     let sentinel: gpu_startup::SharedSentinel = std::sync::Arc::new(std::sync::Mutex::new(sentinel));
+    // Logout, `kill` or Ctrl+C before the first frames is not a driver crash (#12401).
+    #[cfg(target_os = "linux")]
+    gpu_startup::release_on_termination(sentinel.clone(), previous.crashed().cloned());
     write_start_marker(&sentinel, &plan);
     let gpu_note: std::sync::Arc<std::sync::Mutex<Option<String>>> = Default::default();
     // The adapter's real texture limits (egui asks for 8192 px), so big documents stay on the GPU.
@@ -719,10 +713,9 @@ fn main() -> eframe::Result {
             let mut services = services::native(automation, wake, settings);
             services.preset_store = presets;
             #[cfg(target_os = "linux")]
-            let display = tablet::DisplayKind::of(cc);
-            #[cfg(target_os = "linux")]
             {
-                services.is_wayland = display == Some(tablet::DisplayKind::Wayland);
+                use eframe::wgpu::rwh::{HasDisplayHandle, RawDisplayHandle};
+                services.is_wayland = matches!(cc.display_handle().map(|d| d.as_raw()), Ok(RawDisplayHandle::Wayland(_)));
                 if services.is_wayland {
                     let var = |name| std::env::var(name).ok();
                     services.xwayland_command =
@@ -878,30 +871,17 @@ fn main() -> eframe::Result {
             // The custom title bar's undecorated window must stay borderless, or its caption and
             // border offset the content and the pointer on some Windows systems (#2246).
             app.services.window_frame = window_frame::service(cc, integrated_frame);
+            // Every launch opens in Standard Screen Mode's window, also after a quit in a full-screen mode (#19901).
+            app.services.save_window = Some(Box::new(ui_state::save_window));
             // Caps Lock state (X11/Windows/macOS; `None` on native Wayland): the canvas shows the
             // precise crosshair for painting tools while it is toggled on (#1758).
             app.services.caps_lock = caps_lock::service(cc);
-            // Tablet pressure/tilt/eraser (winit drops them): the macOS monitor and the X11 reader
-            // write into the stylus feed. The monitor goes in here, not before the event loop:
-            // AppKit's shared application only exists once winit created it (#759).
-            #[cfg(target_os = "macos")]
-            if let Some(monitor) = tablet::install_macos(&app.stylus.feed) {
-                let _ = tablet_monitor.set(monitor);
-            }
-            #[cfg(target_os = "windows")]
-            if let Some(monitor) = tablet::install_windows() {
-                let _ = tablet_monitor_win.set(monitor);
-            }
-            // With Windows Ink disabled for the tablet, WinTab supplies the pen pressure, tilt,
-            // rotation and eraser end; the vendor driver still moves the cursor.
-            #[cfg(target_os = "windows")]
-            if let Some(poll) =
-                tablet::install_wintab(cc, &app.stylus.feed, app.session.prefs().tools.tablet_input == photocraft_engine::prefs::TabletInput::WinTab)
-            {
-                app.services.tablet_poll = Some(poll);
-            }
-            #[cfg(target_os = "linux")]
-            tablet::spawn_x11(&app.stylus.feed, display);
+            // Tablet pressure/tilt/eraser (winit drops them) into the stylus feed, and on native Wayland the pen's
+            // moves and presses into the window's input. It starts here, not before the event loop: AppKit's shared
+            // application only exists once winit created it (#759). The poll keeps the readers until the app drops.
+            let wintab = app.session.prefs().tools.tablet_input == photocraft_engine::prefs::TabletInput::WinTab;
+            let mut pen = tablet::start(cc, &app.stylus.feed, wintab);
+            app.services.tablet_poll = Some(Box::new(move |ctx, raw_input| pen.raw_input_hook(ctx, raw_input)));
             app.services.right_button_down = tablet::right_button_service();
             app.services.pen_end = tablet::pen_end_service();
             // Paths on the command line (Linux/Windows file associations, `photocraft a.psd`).
@@ -965,21 +945,14 @@ fn main() -> eframe::Result {
     // keeps the marker, so the next start tries a safer backend, unless there is no safer one:
     // a failed CPU start would otherwise pin every later start to CPU.
     let renderer_error = gpu_startup::keep_marker_after_run(&result);
-    if !(renderer_error && keep_marker)
-        && let Some(mut s) = sentinel.lock().unwrap_or_else(std::sync::PoisonError::into_inner).take()
+    if result.is_err() && !renderer_error {
+        // This failure supplies no new graphics-crash evidence: clear the marker, or put back a
+        // crashed previous start's, rather than recording this attempt's fallback backend.
+        gpu_startup::release_without_crash(&sentinel, previous.crashed());
+    } else if !(renderer_error && keep_marker)
+        && let Some(s) = sentinel.lock().unwrap_or_else(std::sync::PoisonError::into_inner).take()
     {
-        if result.is_err()
-            && !renderer_error
-            && let Some(marker) = previous.crashed()
-        {
-            // This failure supplies no new graphics-crash evidence: retain the previous
-            // marker, rather than recording this attempt's fallback backend.
-            if let Err(error) = s.write(marker.clone()) {
-                log::warn!("couldn't restore previous GPU startup marker: {error}");
-            }
-        } else {
-            s.finish();
-        }
+        s.finish();
     }
     // Retry in a fresh process: winit event loops cannot be recreated reliably in-process.
     // Only renderer initialization failures qualify; never restart after editing has begun.

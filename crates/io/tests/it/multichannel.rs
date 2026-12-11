@@ -178,7 +178,7 @@ fn resources_and_global_blocks_survive_a_save() {
     d.global_light.angle = 60.0;
     let path =
         Path::new(vec![Subpath { closed: true, op: PathOp::Combine, knots: vec![Knot::corner(1.0, 1.0), Knot::corner(8.0, 1.0), Knot::corner(4.0, 4.0)] }]);
-    d.paths.push(NamedPath { name: "Outline".into(), path, psd_raw: None });
+    d.paths.push(NamedPath { name: "Outline".into(), path, psd_raw: None, symmetry: None });
 
     let (back, d2) = roundtrip(&d);
     let res = |id: u16| back.resource(id).map(|r| r.data.clone());

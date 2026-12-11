@@ -161,6 +161,11 @@ pub(super) fn web_warnings(st: &WebSettings, exif: Option<&[u8]>, dpi: f32) -> V
         .collect()
 }
 
+pub(super) enum WebOutput {
+    Standard,
+    QuickExport { linear_jpeg_input: bool },
+}
+
 /// Optimises `rect` of `px` (straight RGBA, `bw` wide) with `st`. `preview` also returns what
 /// the file looks like (the dialog's panes); exports skip it.
 #[allow(clippy::too_many_arguments)]
@@ -175,11 +180,11 @@ pub fn optimize(
     dpi: f32,
     preview: bool,
 ) -> Result<Optimized> {
-    optimize_with_jpeg_transfer(px, bw, rect, st, icc, exif, xmp, dpi, preview, false)
+    optimize_for_output(px, bw, rect, st, icc, exif, xmp, dpi, preview, WebOutput::Standard)
 }
 
 #[allow(clippy::too_many_arguments)]
-pub(super) fn optimize_with_jpeg_transfer(
+pub(super) fn optimize_for_output(
     px: &[[f32; 4]],
     bw: usize,
     rect: Rect,
@@ -189,7 +194,7 @@ pub(super) fn optimize_with_jpeg_transfer(
     xmp: Option<&str>,
     dpi: f32,
     preview: bool,
-    linear_jpeg_input: bool,
+    output: WebOutput,
 ) -> Result<Optimized> {
     if bw == 0 || rect.x0 < 0 || rect.y0 < 0 || rect.is_empty() || rect.x1 as usize > bw || (rect.y1 as usize).checked_mul(bw).is_none_or(|end| end > px.len())
     {
@@ -245,7 +250,9 @@ pub(super) fn optimize_with_jpeg_transfer(
             let opts = photocraft_codecs::EncodeOptions {
                 png_interlaced: st.interlaced,
                 embed_icc: icc.is_some(),
-                embed_metadata: xmp.is_some(),
+                // Quick Export keeps the document's resolution. The metadata choice has
+                // already filtered XMP, and this branch supplies no other descriptive metadata.
+                embed_metadata: matches!(output, WebOutput::QuickExport { .. }) || xmp.is_some(),
                 ..Default::default()
             };
             (photocraft_codecs::encode(&img, photocraft_codecs::Format::Png, &opts).map_err(e)?, None)
@@ -278,7 +285,7 @@ pub(super) fn optimize_with_jpeg_transfer(
             for p in region() {
                 let [r, g, b, _] = over(p);
                 let mut channels = [r, g, b];
-                if linear_jpeg_input {
+                if matches!(output, WebOutput::QuickExport { linear_jpeg_input: true }) {
                     channels = channels.map(photocraft_color::convert::linear_to_srgb);
                 }
                 rgb.extend_from_slice(&channels.map(to8));
