@@ -748,8 +748,14 @@ class NightlyInstalledPolicy(unittest.TestCase):
     def test_platforms_equal_the_reviewed_example_and_producer(self):
         example = json.loads((ROOT / "docs/nightly-signing-policy.example.json").read_text())
         self.assertEqual(self.policy["platforms"], example["platforms"])
-        built = producer_platforms((ROOT / ".github/workflows/nightly.yml").read_text())
+        producer = (ROOT / ".github/workflows/nightly.yml").read_text()
+        built = producer_platforms(producer)
         self.assertEqual(set(self.policy["platforms"]), set(built))
+        web_setting = re.findall(r"(?m)^      web-packages: (.+)$", producer)
+        self.assertIn(web_setting, ([], ["false"], ["true"]), "use one literal web-packages switch")
+        signer_formats = self.policy["platforms"].get("linux-x86_64", {}).get("package_formats", [])
+        self.assertEqual(web_setting == ["true"], "web" in signer_formats,
+                         "producer and reviewed signer policy must opt into web together")
 
     def test_bounds(self):
         self.assertIs(type(self.policy["max_age_seconds"]), int)
