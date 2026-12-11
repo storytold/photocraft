@@ -141,6 +141,19 @@ pub(super) fn harness(app: Box<PhotocraftApp>) -> Harness<'static, Box<Photocraf
     h
 }
 
+/// The dialog's list order is the order the engine stores effects in (drop shadow last): the
+/// Layers panel's rows, the dialog and `CANONICAL_KINDS` cannot drift apart.
+#[test]
+fn the_kind_list_is_the_canonical_storage_order() {
+    assert_eq!(KINDS.iter().map(|(key, _)| *key).collect::<Vec<_>>(), KIND_KEYS);
+    assert_eq!(KIND_KEYS, photocraft_doc::CANONICAL_KINDS);
+    // …and the labels match the effects' own labels.
+    for (i, (_, label)) in KINDS.iter().enumerate() {
+        let fx = photocraft_engine::layer_style::effect_from_params(KIND_KEYS[i], &Value::Null).expect("a default effect");
+        assert_eq!(fx.label(), *label, "{}", KIND_KEYS[i]);
+    }
+}
+
 /// With the dialog's layer gone, a drag on the image has nothing to move, so the Hand tool pans as usual:
 /// `gradient_layer_bounds` finds the dialog's layer, or nothing.
 #[test]

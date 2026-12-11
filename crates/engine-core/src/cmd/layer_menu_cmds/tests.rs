@@ -871,15 +871,16 @@ fn a_dropped_effect_adds_an_instance_of_a_kind_that_allows_several() {
     let effects = |s: &Session, id| s.active().unwrap().doc.layer(id).unwrap().effects.items.clone();
     let (src, before) = (effects(&s, a), effects(&s, b));
 
-    // Alt-drag of A's Color Overlay row: B keeps its own overlay and gains A's (#16909).
-    s.execute("layer.layerStyle.transferEffects", json!({"from": a.0, "to": b.0, "effect": 0, "copy": true})).unwrap();
-    assert_eq!(effects(&s, b), [before.clone(), vec![src[0].clone()]].concat());
+    // Alt-drag of A's Color Overlay row (row 1 of the canonical list): B keeps its own overlay and
+    // gains A's (#16909).
+    s.execute("layer.layerStyle.transferEffects", json!({"from": a.0, "to": b.0, "effect": 1, "copy": true})).unwrap();
+    assert_eq!(effects(&s, b), [before[0].clone(), before[1].clone(), src[1].clone()]);
     s.execute("edit.undo", json!({})).unwrap();
     assert_eq!(effects(&s, b), before);
 
-    // A kind a layer has one of (Satin) still replaces the target's.
-    s.execute("layer.layerStyle.transferEffects", json!({"from": a.0, "to": b.0, "effect": 1, "copy": true})).unwrap();
-    assert_eq!(effects(&s, b), [before[0].clone(), src[1].clone()]);
+    // A kind a layer has one of (Satin, row 0) still replaces the target's.
+    s.execute("layer.layerStyle.transferEffects", json!({"from": a.0, "to": b.0, "effect": 0, "copy": true})).unwrap();
+    assert_eq!(effects(&s, b), [src[0].clone(), before[1].clone()]);
 
     // A layer with the most strokes refuses another, and nothing changes.
     s.execute("layer.select", json!({"layer": b.0})).unwrap();
@@ -891,7 +892,8 @@ fn a_dropped_effect_adds_an_instance_of_a_kind_that_allows_several() {
     s.execute("layer.layerStyle.stroke", json!({})).unwrap();
     let full = effects(&s, b);
     let steps = s.active().unwrap().history.past_len();
-    assert!(s.execute("layer.layerStyle.transferEffects", json!({"from": a.0, "to": b.0, "effect": 2, "copy": true})).is_err());
+    // A's stroke is row 0 of the canonical list (stroke sits above satin and the overlay).
+    assert!(s.execute("layer.layerStyle.transferEffects", json!({"from": a.0, "to": b.0, "effect": 0, "copy": true})).is_err());
     assert_eq!(effects(&s, b), full);
     assert_eq!(s.active().unwrap().history.past_len(), steps);
 }

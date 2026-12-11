@@ -911,3 +911,24 @@ fn settling_at_launch_keeps_another_instances_library_change() {
     assert!(after.presets().shapes.is_empty(), "b's shapes survive a's save");
     assert_ne!(after.prefs().general.beep_when_done, crate::session().prefs().general.beep_when_done, "and so does a's preference");
 }
+
+/// An applied style preset sits in Photoshop's canonical list order whatever order the preset
+/// stored its effects in (drop shadow last).
+#[test]
+fn an_applied_style_preset_lands_in_canonical_order() {
+    let mut s = session(8);
+    s.execute("layer.new.layer", json!({})).unwrap();
+    // Saved shadow-first, overlay-last: the reverse of the canonical list.
+    s.execute(
+        "style.presets.new",
+        json!({"name": "Shuffled", "effects": [["dropShadow", {}], ["colorOverlay", {"color": "#ff8000"}]]}),
+    )
+    .unwrap();
+    s.execute("style.presets.apply", json!({"preset": "Shuffled"})).unwrap();
+    let d = s.active().unwrap();
+    let l = d.doc.layer(d.active_layer.unwrap()).unwrap();
+    assert_eq!(
+        l.effects.items.iter().map(photocraft_doc::Effect::label).collect::<Vec<_>>(),
+        ["Color Overlay", "Drop Shadow"]
+    );
+}

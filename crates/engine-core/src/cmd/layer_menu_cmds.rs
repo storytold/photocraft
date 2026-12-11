@@ -873,6 +873,9 @@ fn transfer_effects(s: &mut Session, p: &Value) -> Result<Value> {
         } else {
             dst.effects = payload;
         }
+        // The received effects sit in Photoshop's canonical kind order, whatever order the source
+        // list or the drag held (drop shadow last); same-kind instances keep their relative order.
+        photocraft_doc::sort_effects_canonical(&mut dst.effects.items);
         if !copy {
             let src = doc.layer_mut(from).ok_or(EngineError::NoLayer(from))?;
             match index {

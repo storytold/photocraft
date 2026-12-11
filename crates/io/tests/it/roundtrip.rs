@@ -416,6 +416,9 @@ fn effects_roundtrip_typed_and_raw() {
     assert_eq!(back.global_light, d.global_light);
     let fx = &back.layers[1].effects;
     assert_eq!(fx.items.len(), 3);
+    // Imported in Photoshop's canonical list order — the strokes above the drop shadow whatever
+    // order the in-memory document held them in.
+    assert!(matches!(fx.items[0], Effect::Stroke(_)) && matches!(fx.items[1], Effect::Stroke(_)) && matches!(fx.items[2], Effect::DropShadow(_)), "{:?}", fx.items);
     let raw = fx.psd_raw.clone().expect("lfx2 kept");
     // Unchanged → the same lfx2 bytes are written again.
     let f = document_to_psd(&back).unwrap();
@@ -423,7 +426,7 @@ fn effects_roundtrip_typed_and_raw() {
     assert_eq!(rec.block(b"lfx2").unwrap().data, *raw);
     // Edited → regenerated.
     let mut edited = back.clone();
-    if let Effect::DropShadow(s) = &mut edited.layers[1].effects.items[0] {
+    if let Some(Effect::DropShadow(s)) = edited.layers[1].effects.items.last_mut() {
         s.distance = 20.0;
     }
     let f = document_to_psd(&edited).unwrap();
@@ -431,7 +434,7 @@ fn effects_roundtrip_typed_and_raw() {
     let data = &rec.block(b"lfx2").unwrap().data;
     assert_ne!(data, &*raw);
     let (_, items) = photocraft_io::effects_map::parse_lfx2(data).unwrap();
-    assert!(matches!(&items[0], Effect::DropShadow(s) if s.distance == 20.0));
+    assert!(matches!(items.last(), Some(Effect::DropShadow(s)) if s.distance == 20.0), "{items:?}");
 }
 
 #[test]

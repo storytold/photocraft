@@ -198,6 +198,9 @@ fn apply_to_layer(l: &mut Layer, style: &StylePreset, effects: &[Effect], add: b
         l.effects.items = effects.to_vec();
         l.effects.psd_raw = None;
     }
+    // A preset's effects sit in Photoshop's canonical kind order on the layer, whatever order the
+    // preset stored them in (drop shadow last); same-kind instances keep their relative order.
+    photocraft_doc::sort_effects_canonical(&mut l.effects.items);
     l.effects.psd_raw = None;
     l.effects.enabled = true;
     // Adding keeps the layer's blending unless the preset carries some: a blend mode, or

@@ -1172,7 +1172,12 @@ fn replace_effects(s: &mut Session, p: &Value) -> Result<Value> {
         // The list's master switch (`layer.setEffectsVisible`, the Layers panel's "Effects" eye)
         // survives the edit: the dialog models per-effect state, not the switch (#3648). A layer
         // with no effects yet still has the default `enabled: true`, so its style shows.
-        l.effects.items = list.into_iter().map(|e| e.in_mode(mode)).collect();
+        let mut items: Vec<Effect> = list.into_iter().map(|e| e.in_mode(mode)).collect();
+        // The dialog's draft carries existing effects in storage order and appends new ones; the
+        // stack is stored in Photoshop's canonical kind order whatever the draft held (drop shadow
+        // last), which also puts an older file's list back in order on the first style edit.
+        photocraft_doc::sort_effects_canonical(&mut items);
+        l.effects.items = items;
         Ok(())
     })?;
     Ok(json!({ "layer": id.0, "effects": count }))
@@ -1211,6 +1216,9 @@ fn set_effect(s: &mut Session, p: &Value, kind: &str) -> Result<Value> {
                 l.effects.items.push(fx);
             }
         }
+        // Whatever order they were added in, the stack sits in Photoshop's canonical kind order
+        // (drop shadow last); same-kind instances keep their relative order.
+        photocraft_doc::sort_effects_canonical(&mut l.effects.items);
         Ok(())
     })?;
     Ok(json!({ "layer": id.0 }))

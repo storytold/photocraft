@@ -412,6 +412,24 @@ impl Effect {
         }
     }
 
+    /// The kind's position in Photoshop's canonical Layer Style list order, topmost first
+    /// ([`CANONICAL_KINDS`]). A layer's effects are stored in this order whatever order they were
+    /// added in; the order within one kind is kept (a layer holds several strokes, shadows, …).
+    pub fn canonical_rank(&self) -> usize {
+        match self {
+            Effect::BevelEmboss(_) => 0,
+            Effect::Stroke(_) => 1,
+            Effect::InnerShadow(_) => 2,
+            Effect::InnerGlow(_) => 3,
+            Effect::Satin(_) => 4,
+            Effect::ColorOverlay { .. } => 5,
+            Effect::GradientOverlay { .. } => 6,
+            Effect::PatternOverlay { .. } => 7,
+            Effect::OuterGlow(_) => 8,
+            Effect::DropShadow(_) => 9,
+        }
+    }
+
     /// Photoshop's defaults for a drop shadow.
     pub fn default_drop_shadow() -> Self {
         Effect::DropShadow(Shadow {
@@ -430,6 +448,32 @@ impl Effect {
     }
 }
 
+/// Effect kinds in Photoshop's canonical Layer Style list order, topmost first — the dialog's
+/// effect list order. A layer stores its effects in this order whatever order they were added in
+/// (PSD and `.pcraft` files too: import and every edit put the stack back in order), the order
+/// within one kind kept. The index into this list is [`Effect::canonical_rank`].
+pub const CANONICAL_KINDS: [&str; 10] = [
+    "bevelEmboss",
+    "stroke",
+    "innerShadow",
+    "innerGlow",
+    "satin",
+    "colorOverlay",
+    "gradientOverlay",
+    "patternOverlay",
+    "outerGlow",
+    "dropShadow",
+];
+
+/// Puts a layer's effects into Photoshop's canonical kind order ([`CANONICAL_KINDS`],
+/// [`Effect::canonical_rank`]), stable within a kind: reordering across kinds changes nothing in
+/// the render (each kind paints at its own pipeline stage), while the order of several instances
+/// of one kind — strokes sharing coverage above all — is preserved.
+pub fn sort_effects_canonical(items: &mut [Effect]) {
+    // `sort_by_key` is stable, so same-kind instances keep their relative order.
+    items.sort_by_key(|e| e.canonical_rank());
+}
+
 /// Serde default for flags that start on.
 pub fn yes() -> bool {
     true
@@ -445,5 +489,26 @@ pub struct GlobalLight {
 impl Default for GlobalLight {
     fn default() -> Self {
         GlobalLight { angle: 120.0, altitude: 30.0 }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn overlay(n: u8) -> Effect {
+        Effect::ColorOverlay { common: FxCommon::new(BlendMode::Normal, f32::from(n) / 10.0), color: Color::rgb(0.0, 0.0, 0.0) }
+    }
+
+    /// Sorting puts the kinds in Photoshop's list order and keeps same-kind instances in their
+    /// given order (strokes sharing coverage depend on it).
+    #[test]
+    fn sorting_is_canonical_and_stable_within_a_kind() {
+        let mut items = vec![Effect::default_drop_shadow(), overlay(1), overlay(2)];
+        sort_effects_canonical(&mut items);
+        assert!(matches!(&items[0], Effect::ColorOverlay { common, .. } if common.opacity == 0.1), "{items:?}");
+        assert!(matches!(&items[1], Effect::ColorOverlay { common, .. } if common.opacity == 0.2), "{items:?}");
+        assert!(matches!(items[2], Effect::DropShadow(_)), "{items:?}");
+        assert!(Effect::default_drop_shadow().canonical_rank() > overlay(0).canonical_rank(), "a drop shadow sits below an overlay");
     }
 }

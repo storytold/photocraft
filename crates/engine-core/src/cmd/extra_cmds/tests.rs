@@ -1122,3 +1122,21 @@ fn rasterize_with_nothing_to_convert_changes_nothing() {
     assert_eq!(s.active().unwrap().history.past_len(), steps);
     assert!(!s.active().unwrap().is_dirty());
 }
+
+/// A pasted style sits in Photoshop's canonical list order whatever order the clipboard held
+/// (drop shadow last), as every other effects edit stores it.
+#[test]
+fn pasted_layer_style_lands_in_canonical_order() {
+    let mut s = session(8);
+    // Added shadow-first, overlay-last: the reverse of the canonical list.
+    s.execute("layer.layerStyle.dropShadow", json!({})).unwrap();
+    s.execute("layer.layerStyle.colorOverlay", json!({"color": "#ff8000"})).unwrap();
+    s.execute("layer.layerStyle.copyLayerStyle", json!({})).unwrap();
+    s.execute("layer.new.layer", json!({})).unwrap();
+    let target = active(&s).id;
+    s.execute("layer.layerStyle.pasteLayerStyle", json!({"layer": target.0})).unwrap();
+    assert_eq!(
+        layer_of(&s, target.0).effects.items.iter().map(photocraft_doc::Effect::label).collect::<Vec<_>>(),
+        ["Color Overlay", "Drop Shadow"]
+    );
+}

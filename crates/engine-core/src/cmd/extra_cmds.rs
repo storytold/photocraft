@@ -1237,6 +1237,9 @@ pub fn specs() -> Vec<CommandSpec> {
                     // A style copied from a document in another mode takes this one's colours.
                     let mode = doc.mode;
                     fx.items = std::mem::take(&mut fx.items).into_iter().map(|e| e.in_mode(mode)).collect();
+                    // Pasted in Photoshop's canonical kind order whatever order the clipboard held
+                    // (drop shadow last); same-kind instances keep their relative order.
+                    photocraft_doc::sort_effects_canonical(&mut fx.items);
                     // Blend If's Gray range carries over to any mode; its channel ranges and the
                     // channel restrictions only to the mode they were set in.
                     let same_mode = style.mode == mode;
