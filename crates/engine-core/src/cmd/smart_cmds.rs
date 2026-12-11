@@ -326,7 +326,7 @@ pub fn specs() -> Vec<CommandSpec> {
             "layer.smartObjects.convertToLayers",
             "Convert to Layers",
             SO,
-            r##"{"layer":id?, "retainFilters":bool?} (contents unpacked at the placement: one layer, or a group named after the smart object; smart filters are discarded unless retainFilters is true, which bakes them into the pixels of contents that are one layer and refuses several)"##,
+            r##"{"layer":id?, "retainFilters":bool?} (contents unpacked at the placement: one layer, or a group named after the smart object; smart filters are discarded unless retainFilters is true, which bakes them into the pixels of contents that are one layer; several layers drop them anyway)"##,
             has_smart,
             unpack::convert_to_layers
         ),

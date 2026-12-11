@@ -16,9 +16,6 @@ pub const PREF: &str = "layer.smartObjects.convertToLayers.smartFilters";
 
 const COMMAND: &str = "layer.smartObjects.convertToLayers";
 
-/// PhotoCraft's own wording of the reference application's question.
-const QUESTION: &str = "Keep the smart filters? Yes applies them to the pixels of the converted layers; No discards them.";
-
 /// What the question asked about: converting `layer` of `document`.
 pub(crate) struct ConvertLayersFilters {
     document: DocId,
@@ -49,7 +46,7 @@ pub(crate) fn before(app: &mut PhotocraftApp) -> Option<Result<Before, String>> 
         let retain = app.session.prefs().dialogs.get(PREF).and_then(|v| v.get("retainFilters")).and_then(Value::as_bool).unwrap_or(true);
         return Some(convert(app, layer, retain).map(Before::Ran));
     }
-    let prompt = StandardPrompt::custom(tl!(QUESTION).to_owned())
+    let prompt = StandardPrompt::custom(tl!("Keep the smart filters? Yes applies them to the pixels of the converted layers; No discards them.").to_owned())
         .title(tl!("Convert to Layers").to_owned())
         .button(PromptChoice::Proceed, tl!("Yes").to_owned())
         .button(PromptChoice::Alternate, tl!("No").to_owned())

@@ -1,6 +1,6 @@
 //! #18469: Convert to Layers on a smart object with smart filters keeps them when `retainFilters` asks to (the
 //! reference application's Yes): the filters are baked into the pixels and the composite stays the same. Without the
-//! parameter, or with it false (No), they are dropped as before.
+//! parameter, or with it false (No), they are dropped as before; so they are when the contents are several layers.
 
 use photocraft_doc::LayerContent;
 use photocraft_geom::Rect;
@@ -70,12 +70,34 @@ fn without_the_answer_or_with_no_the_filters_are_dropped() {
     }
 }
 
+/// Several layers can't keep the filters: they are not baked but dropped, as the reference does, and the command
+/// converts instead of refusing.
 #[test]
 fn several_layers_refuse_to_keep_the_filters_and_change_nothing() {
     let mut s = blurred_smart_object(2);
-    let before = (flat(&s), s.active().unwrap().history.past_len());
-    let error = s.execute("layer.smartObjects.convertToLayers", json!({"retainFilters": true})).unwrap_err();
-    assert!(error.to_string().contains("one layer"), "{error}");
-    assert_eq!((flat(&s), s.active().unwrap().history.past_len()), before);
-    assert!(any_smart(&s));
+    let patterns = s.active().unwrap().doc.patterns.len();
+    let out = convert(&mut s, json!({"retainFilters": true}));
+    assert!(!any_smart(&s), "converted");
+    assert_eq!(out["discardedSmartFilters"], json!(1), "the filters are dropped, not refused");
+    assert_eq!(s.active().unwrap().doc.patterns.len(), patterns);
+}
+
+#[test]
+fn hidden_filters_are_reported_as_discarded_when_kept() {
+    let mut s = blurred_smart_object(1);
+    s.execute("layer.smartFilter.setVisible", json!({"index": 0, "visible": false})).unwrap();
+    let before = flat(&s);
+    let out = convert(&mut s, json!({"retainFilters": true}));
+    assert_eq!(out["discardedSmartFilters"], json!(1));
+    assert!(max_diff(&flat(&s), &before) < 2.0 / 255.0, "the hidden filter was not in the look");
+}
+
+#[test]
+fn a_retain_filters_that_is_not_a_boolean_is_refused() {
+    for value in [json!("true"), json!(1)] {
+        let mut s = blurred_smart_object(1);
+        let error = s.execute("layer.smartObjects.convertToLayers", json!({"retainFilters": value})).unwrap_err();
+        assert!(error.to_string().contains("retainFilters"), "{error}");
+        assert!(any_smart(&s), "nothing changed");
+    }
 }
