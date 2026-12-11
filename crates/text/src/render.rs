@@ -254,20 +254,32 @@ fn draw(layout: &TextLayout, transform: &Xform, sink: &mut impl LineSink, only: 
 #[cfg(not(target_arch = "wasm32"))]
 const GLYPH_BATCH: usize = 2048;
 
-/// The lines one glyph draws, recorded to be handed on in order.
+/// The most lines one glyph of a batch records, so a batch holds at most [`GLYPH_BATCH`] times
+/// this many (64 MiB). A glyph that draws more, a hostile outline or a huge size, records none
+/// and is drawn straight into the sink in its turn instead.
 #[cfg(not(target_arch = "wasm32"))]
-#[derive(Default)]
-struct Lines(Vec<Line>);
+const GLYPH_LINES: usize = 1024;
+
+/// The lines one glyph draws, recorded to be handed on in order; `None` once past [`GLYPH_LINES`].
+#[cfg(not(target_arch = "wasm32"))]
+struct Lines(Option<Vec<Line>>);
 
 #[cfg(not(target_arch = "wasm32"))]
 impl LineSink for Lines {
     fn line(&mut self, p0: (f64, f64), p1: (f64, f64)) {
-        self.0.push((p0, p1));
+        if let Some(lines) = &mut self.0 {
+            if lines.len() < GLYPH_LINES {
+                lines.push((p0, p1));
+            } else {
+                self.0 = None;
+            }
+        }
     }
 }
 
 /// [`draw_one`] for each of `glyphs` into `sink`, in order: a batch of glyphs is flattened on all
-/// cores, then its lines go to [`LineSink::lines`] together, in glyph order.
+/// cores, then its lines go to [`LineSink::lines`] together, in glyph order. A glyph past
+/// [`GLYPH_LINES`] is drawn on its own between the lines before it and those after.
 #[cfg(not(target_arch = "wasm32"))]
 fn draw_glyphs<'a>(
     layout: &'a TextLayout,
@@ -282,14 +294,25 @@ fn draw_glyphs<'a>(
     while glyphs.peek().is_some() {
         batch.clear();
         batch.extend(glyphs.by_ref().take(GLYPH_BATCH));
-        let lines: Vec<Line> = batch
+        let recorded: Vec<Option<Vec<Line>>> = batch
             .par_iter()
-            .flat_map_iter(|g| {
-                let mut lines = Lines::default();
+            .map(|g| {
+                let mut lines = Lines(Some(Vec::new()));
                 draw_one(layout, transform, &mut lines, bounds_only, warp, g);
                 lines.0
             })
             .collect();
+        let mut lines = Vec::new();
+        for (g, recorded) in batch.iter().zip(recorded) {
+            match recorded {
+                Some(glyph) => lines.extend(glyph),
+                None => {
+                    sink.lines(&lines);
+                    lines.clear();
+                    draw_one(layout, transform, sink, bounds_only, warp, g);
+                }
+            }
+        }
         sink.lines(&lines);
     }
 }
@@ -954,9 +977,38 @@ mod tests {
     /// The glyphs flattened a batch at a time on all cores reach the sink as a serial walk would
     /// send them: the same coverage bit for bit, and the same ink bounds, across batch edges and
     /// for faux bold as well as plain glyphs (#7090).
+    /// `layout` drawn through [`draw`], a batch at a time, matches one glyph after another drawn
+    /// straight into the sink: the same ink bounds, and the same coverage bit for bit.
+    #[cfg(not(target_arch = "wasm32"))]
+    fn assert_batched_draw_is_serial(layout: &super::TextLayout) {
+        use super::{Bounds, Coverage, Xform, draw, draw_one};
+
+        let mut serial_bounds = Bounds::default();
+        layout.glyphs.iter().for_each(|g| draw_one(layout, &Xform::IDENTITY, &mut serial_bounds, true, None, g));
+        let mut bounds = Bounds::default();
+        draw(layout, &Xform::IDENTITY, &mut bounds, None, None);
+        let [x0, y0, x1, y1] = bounds.rect.expect("the text has ink");
+        assert_eq!(Some([x0, y0, x1, y1]), serial_bounds.rect);
+
+        let xf = Xform([1.0, 0.0, 0.0, 1.0, 1.0 - x0, 1.0 - y0]);
+        let (w, h) = ((x1 - x0).ceil() as usize + 2, (y1 - y0).ceil() as usize + 2);
+        let mut serial = Coverage::try_new(w, h).unwrap();
+        layout.glyphs.iter().for_each(|g| draw_one(layout, &xf, &mut serial, false, None, g));
+        let mut batched = Coverage::try_new(w, h).unwrap();
+        draw(layout, &xf, &mut batched, None, None);
+        let (serial, batched) = (serial.finish().unwrap(), batched.finish().unwrap());
+        assert!(serial.iter().any(|&c| c > 0.0), "the serial walk drew ink");
+        let differ = serial.iter().zip(&batched).filter(|(a, b)| a.to_bits() != b.to_bits()).count();
+        assert_eq!(differ, 0, "pixels whose coverage differs from the serial walk's");
+    }
+
+    /// The glyphs flattened a batch at a time on all cores reach the sink as a serial walk would
+    /// send them: the same coverage bit for bit, and the same ink bounds, across batch edges and
+    /// for faux bold as well as plain glyphs (#7090).
+    #[cfg(not(target_arch = "wasm32"))]
     #[test]
     fn batched_glyphs_draw_what_a_serial_walk_draws() {
-        use super::{Bounds, Coverage, GLYPH_BATCH, Xform, draw, draw_one};
+        use super::GLYPH_BATCH;
         use photocraft_doc::TextLayer;
         use photocraft_doc::text::{CharStyle, TextRun};
 
@@ -969,24 +1021,31 @@ mod tests {
         let layer = TextLayer { text, font_family: "Inter".into(), runs, ..Default::default() };
         let layout = crate::TextEngine::new().layout(&layer, 72.0);
         assert!(layout.glyphs.len() > 2 * GLYPH_BATCH, "the text spans more than two batches");
+        assert_batched_draw_is_serial(&layout);
+    }
 
-        let mut serial_bounds = Bounds::default();
-        layout.glyphs.iter().for_each(|g| draw_one(&layout, &Xform::IDENTITY, &mut serial_bounds, true, None, g));
-        let mut bounds = Bounds::default();
-        draw(&layout, &Xform::IDENTITY, &mut bounds, None, None);
-        let [x0, y0, x1, y1] = bounds.rect.expect("the text has ink");
-        assert_eq!(Some([x0, y0, x1, y1]), serial_bounds.rect);
+    /// A glyph that draws more lines than a batch records for one is still drawn, in its turn
+    /// between the small glyphs either side of it.
+    #[cfg(not(target_arch = "wasm32"))]
+    #[test]
+    fn a_glyph_past_the_line_cap_is_drawn_in_its_turn() {
+        use super::{GLYPH_LINES, Lines, Xform, draw_one};
+        use photocraft_doc::TextLayer;
+        use photocraft_doc::text::{CharStyle, TextRun};
 
-        let xf = Xform([1.0, 0.0, 0.0, 1.0, 1.0 - x0, 1.0 - y0]);
-        let (w, h) = ((x1 - x0).ceil() as usize + 2, (y1 - y0).ceil() as usize + 2);
-        let mut serial = Coverage::try_new(w, h).unwrap();
-        layout.glyphs.iter().for_each(|g| draw_one(&layout, &xf, &mut serial, false, None, g));
-        let mut batched = Coverage::try_new(w, h).unwrap();
-        draw(&layout, &xf, &mut batched, None, None);
-        let (serial, batched) = (serial.finish().unwrap(), batched.finish().unwrap());
-        assert!(serial.iter().any(|&c| c > 0.0), "the serial walk drew ink");
-        let differ = serial.iter().zip(&batched).filter(|(a, b)| a.to_bits() != b.to_bits()).count();
-        assert_eq!(differ, 0, "pixels whose coverage differs from the serial walk's");
+        let small = CharStyle { size_pt: 12.0, ..Default::default() };
+        let big = CharStyle { size_pt: 400.0, ..small.clone() };
+        let (text, runs) =
+            ("abS@cd".to_string(), vec![TextRun { len: 2, style: small.clone() }, TextRun { len: 2, style: big }, TextRun { len: 2, style: small }]);
+        let layer = TextLayer { text, font_family: "Inter".into(), runs, ..Default::default() };
+        let layout = crate::TextEngine::new().layout(&layer, 72.0);
+        let over = layout.glyphs.iter().filter(|g| {
+            let mut lines = Lines(Some(Vec::new()));
+            draw_one(&layout, &Xform::IDENTITY, &mut lines, false, None, g);
+            lines.0.is_none()
+        });
+        assert!(over.count() > 0, "a glyph draws more than {GLYPH_LINES} lines");
+        assert_batched_draw_is_serial(&layout);
     }
 
     #[test]

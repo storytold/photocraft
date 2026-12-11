@@ -118,14 +118,17 @@ impl LineSink for Coverage {
         /// Below this many lines, the bands cost more than they save.
         const PARALLEL_LINES: usize = 4096;
         let (width, height) = (self.width, self.height);
+        /// Above this many rows, rounding a row's y to f32 can move it more than the band margin.
+        const MAX_BANDED_ROWS: usize = 1 << 24;
         let threads = rayon::current_num_threads();
-        if lines.len() < PARALLEL_LINES || threads < 2 || width == 0 {
+        if lines.len() < PARALLEL_LINES || threads < 2 || width == 0 || height == 0 || height > MAX_BANDED_ROWS {
             for &(p0, p1) in lines {
                 Coverage::line(self, p0, p1);
             }
             return;
         }
-        let band_rows = height.div_ceil(threads * 4).max(16);
+        // At most `height` rows, so a band's slots never outnumber the accumulator's.
+        let band_rows = height.div_ceil(threads * 4).max(16).min(height);
         self.acc.par_chunks_mut(band_rows * width).enumerate().for_each(|(i, band)| {
             let start = i * band_rows * width;
             let end = start + band.len();
@@ -369,6 +372,16 @@ mod tests {
         assert!(one_by_one.acc[w..].chunks(w).any(|row| row[0] != 0.0), "some line spills into the next row");
         let differ = one_by_one.acc.iter().zip(&together.acc).filter(|(a, b)| a.to_bits() != b.to_bits()).count();
         assert_eq!(differ, 0, "slots whose sum differs from one line after another");
+    }
+
+    /// An accumulator with no rows takes a batch of lines as one line after another does: it
+    /// stays empty, however wide it is.
+    #[test]
+    fn lines_into_no_rows_leave_no_coverage() {
+        let lines: Vec<Line> = (0..5000).map(|i| ((0.0, f64::from(i) - 1.0), (8.0, f64::from(i) + 1.0))).collect();
+        let mut c = Coverage::try_new(usize::MAX / 16 + 1, 0).unwrap();
+        c.lines(&lines);
+        assert!(c.finish().unwrap().is_empty());
     }
 
     #[test]
