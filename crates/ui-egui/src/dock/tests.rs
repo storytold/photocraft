@@ -74,8 +74,12 @@ fn reset_workspace_restores_the_default_layout_and_new_workspaces_keep_theirs() 
 
     crate::panel_docking::apply(&mut app, vec![Action::resize_group("layers".to_owned(), Some(300.0))]).unwrap();
     assert_ne!(*app.ui.docking.layout(), default);
+    crate::panel_docking::show_panel(&mut app, registry::TOOLBAR, Some(false)).unwrap();
+    app.ui.panels.options_bar = false;
     crate::menus::invoke(&mut app, &ctx, "workspace.reset", json!({})).unwrap();
     assert_eq!(*app.ui.docking.layout(), default, "Reset Workspace restores the preset's arrangement");
+    assert!(crate::panel_docking::is_shown(&app, registry::TOOLBAR), "reset should restore the toolbar");
+    assert!(app.ui.panels.options_bar, "reset should restore the options bar");
     assert_eq!(app.workspaces.set.current, essentials, "and stays in that workspace");
 
     crate::menus::invoke(&mut app, &ctx, &format!("window.workspace.{named}"), json!({})).unwrap();
