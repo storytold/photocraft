@@ -154,6 +154,8 @@ fn drops_convert_solid_and_pattern_fills_in_place() {
 
 #[test]
 fn a_drop_between_glyphs_adds_a_smooth_gradient_overlay_and_the_next_drop_replaces_it() {
+    use photocraft_doc::Color;
+
     let mut s = session();
     let other = Effect::ColorOverlay {
         common: photocraft_doc::FxCommon::new(photocraft_doc::BlendMode::Normal, 0.5),
@@ -215,9 +217,13 @@ fn a_drop_between_glyphs_adds_a_smooth_gradient_overlay_and_the_next_drop_replac
     };
     assert_eq!(kept, &other);
     assert_eq!(trailing, &trailing_effect);
-    assert_eq!(newest.stops.first().unwrap().1.to_rgb(), [0.0, 0.0, 1.0]);
-    assert_eq!(newest.stops.last().unwrap().1.to_rgb(), [1.0, 0.0, 1.0]);
     assert_eq!(source.method, "smooth");
+    assert_eq!(source.stops, [(0.0, Color::rgb(0.0, 0.0, 1.0)), (1.0, Color::rgb(1.0, 0.0, 1.0))]);
+    // Smooth baking round-trips through Oklab. Check the render stops at RGB8 precision.
+    let (start, blue) = newest.stops.first().unwrap();
+    let (end, magenta) = newest.stops.last().unwrap();
+    assert_eq!((*start, blue.to_rgba8()), (0.0, [0, 0, 255, 255]));
+    assert_eq!((*end, magenta.to_rgba8()), (1.0, [255, 0, 255, 255]));
     s.execute("edit.undo", json!({})).unwrap();
     assert!(std::sync::Arc::ptr_eq(&s.active().unwrap().doc, &before_second));
     s.execute("edit.undo", json!({})).unwrap();
