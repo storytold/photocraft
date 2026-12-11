@@ -99,8 +99,8 @@ fn the_color_replacement_angle_scrubs_from_its_inside_glyph() {
     select(&mut h, Tool::ColorReplacement);
 
     let field = angle_field(&h);
-    let glyph = part_rect_of_node(h.state().ctx(), field.accesskit_node().id().into(), InsideLabel::PART)
-        .expect("the Color Replacement Angle has an inside scrub handle");
+    let (node, _) = field.accesskit_node().locate();
+    let glyph = part_rect_of_node(h.state().ctx(), node, InsideLabel::PART).expect("the Color Replacement Angle has an inside scrub handle");
     assert!(glyph.center().x < field.rect().center().x, "the glyph is before the number");
 
     let from = glyph.center();
