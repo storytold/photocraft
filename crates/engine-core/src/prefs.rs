@@ -1111,7 +1111,8 @@ impl UnitsAndRulers {
 #[serde(default, rename_all = "camelCase")]
 pub struct GuidesGridAndSlices {
     pub guide_color: String,
-    pub guide_style: LineStyle,
+    #[serde(deserialize_with = "guide_style")]
+    pub guide_style: GuideLineStyle,
     #[serde(deserialize_with = "artboard_guide_color")]
     pub artboard_guide_color: String,
     pub artboard_guide_style: GuideLineStyle,
@@ -1136,11 +1137,19 @@ fn artboard_guide_color<'de, D: serde::Deserializer<'de>>(deserializer: D) -> st
     Ok(value)
 }
 
+/// A saved canvas guide style. Guides once offered Dots, which they no longer do: a saved `dots` loads as Lines.
+fn guide_style<'de, D: serde::Deserializer<'de>>(deserializer: D) -> std::result::Result<GuideLineStyle, D::Error> {
+    Ok(match LineStyle::deserialize(deserializer)? {
+        LineStyle::Lines | LineStyle::Dots => GuideLineStyle::Lines,
+        LineStyle::Dashed => GuideLineStyle::Dashed,
+    })
+}
+
 impl Default for GuidesGridAndSlices {
     fn default() -> Self {
         Self {
             guide_color: "#4affff".into(),
-            guide_style: LineStyle::Lines,
+            guide_style: GuideLineStyle::Lines,
             artboard_guide_color: "#4a84ff".into(),
             artboard_guide_style: GuideLineStyle::Lines,
             show_inactive_artboard_guides: false,

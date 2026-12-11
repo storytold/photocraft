@@ -117,6 +117,9 @@ impl CustomSettings<PrefPages> for PrefsCustom {
                 }
             }
             artboard_guides::SHOW_INACTIVE => artboard_guides::rows(ui, draft, &self.pending_color),
+            artboard_guides::GUIDE_COLOR | artboard_guides::SMART_GUIDE_COLOR | artboard_guides::GRID_COLOR | artboard_guides::SLICE_COLOR => {
+                artboard_guides::color_rows(ui, key, draft, &self.pending_color)
+            }
             MEMORY_PERCENT => memory_percent_row(ui, draft),
             MEMORY_MB => self.memory_mb_row(ui, draft),
             RENDERING_MODE => rendering_mode_row(ui, draft),
@@ -406,7 +409,7 @@ fn grid_decimals(unit: prefs::Unit) -> usize {
 fn gridline_every_row(ui: &mut egui::Ui, draft: &mut SettingsDraft) {
     let grid: prefs::GuidesGridAndSlices = draft.get("guidesGridAndSlices").unwrap_or_default();
     let range = prefs::gridline_range(grid.grid_unit);
-    if let Some(value) = grid_number(ui, tl!("Gridline every"), grid.gridline_every, range, grid_decimals(grid.grid_unit)) {
+    if let Some(value) = grid_number(ui, tl!("Gridline Every"), grid.gridline_every, range, grid_decimals(grid.grid_unit)) {
         draft.set(GRIDLINE_EVERY, &value);
     }
 }

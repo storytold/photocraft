@@ -2,7 +2,7 @@
 
 use egui::{Color32, Shape, vec2};
 use egui_kittest::Harness;
-use photocraft_engine::prefs::{LineStyle, Unit};
+use photocraft_engine::prefs::{GuideLineStyle, LineStyle, Unit};
 
 use super::*;
 
@@ -62,7 +62,7 @@ fn open_preferences_redraws_grid_and_slices_until_cancel_or_ok() {
             overlay.gridline_every = 80.0;
             overlay.subdivisions = 1;
             overlay.grid_style = LineStyle::Lines;
-            overlay.guide_style = LineStyle::Lines;
+            overlay.guide_style = GuideLineStyle::Lines;
             overlay.show_slice_numbers = true;
         });
         app.run("file.new", json!({"width": 400, "height": 300, "resolution": 72})).unwrap();
