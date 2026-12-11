@@ -394,6 +394,9 @@ fn commit_in_home(app: &mut PhotocraftApp, home: Option<DocId>) {
         .and_then(|i| app.session.documents().get(i))
         .is_some_and(|st| st.doc.layer(LayerId(t.layer)).is_some() && moving_layers(t).iter().all(|id| st.doc.layer(*id).is_some()));
     let Some(index) = index.filter(|_| intact) else { return cancel(app) };
+    // The commit's view sync sees the box's document become active again. The user did not switch
+    // to it, so what a switch resets (Crop's Fill, #10894) stays as the user's document had it.
+    let (fill, viewed) = (app.ui.tool_options.crop.fill, app.path_document.clone());
     app.session.set_active(index);
     commit(app);
     if app.ui.transform.is_some() && committing(app).is_none() {
@@ -401,6 +404,8 @@ fn commit_in_home(app: &mut PhotocraftApp, home: Option<DocId>) {
     }
     if let Some(current) = current {
         app.session.set_active(current);
+        app.ui.tool_options.crop.fill = fill;
+        app.path_document = viewed;
     }
 }
 

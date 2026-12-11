@@ -1135,8 +1135,8 @@ fn closing_the_document_while_its_file_is_placed_places_nothing_elsewhere() {
     assert_eq!((layer_count(&app), history_steps(&app)), (b_layers, b_steps));
 }
 
-/// Without background jobs too: leaving A's Free Transform for B cancels that place (#1099) and A's
-/// next file waits for A instead of going into B.
+/// Without background jobs too: leaving A's Free Transform for B applies that place in A (#9735)
+/// and A's next file waits for A instead of going into B.
 #[test]
 fn inline_drops_stay_with_their_document_when_the_tab_changes() {
     let mut app = app_with_canvas();
@@ -1156,7 +1156,7 @@ fn inline_drops_stay_with_their_document_when_the_tab_changes() {
     app.sync_views();
     app.place_next_dropped(&ctx);
     assert_eq!(app.ui.transform.as_ref().and_then(|t| t.made), Some(crate::state::MadeLayer::Place));
-    assert_eq!(layer_count(&app), layers + 1, "the first was cancelled by leaving it, the second placed");
+    assert_eq!(layer_count(&app), layers + 2, "the first was applied in A on leaving it, the second placed");
     let st = app.session.active().unwrap();
     assert_eq!(st.doc.layer(st.active_layer.unwrap()).unwrap().name, "second");
 }
