@@ -389,6 +389,15 @@ impl PhotocraftApp {
                     | "select.object"
                     | "select.loadSelection"
                     | "select.loadLuminosity"
+                    | "channel.load.slot3"
+                    | "channel.load.slot4"
+                    | "channel.load.slot5"
+                    | "channel.load.slot6"
+                    | "channel.load.slot7"
+                    | "channel.load.slot8"
+                    | "channel.load.slot9"
+                    | "channel.load.slot10"
+                    | "channel.load.slot11"
                     | "path.toSelection"
                     | "path.addToSelection"
                     | "path.subtractFromSelection"
@@ -397,6 +406,10 @@ impl PhotocraftApp {
             && self.session.active().is_some_and(|st| st.doc.selection.is_some())
         {
             self.ui.view.extras = true;
+        }
+        // A legacy ⌥⌘ channel key that loaded nothing more than half selected warns (#18436); as a job, `jobs_ui` does.
+        if let Ok(result) = result {
+            crate::shortcut_dispatch::warn_weak_channel_load(self, id, result);
         }
         self.select_attached_type_path(id, result);
         if result.is_ok() && id == "select.toWorkPath" {
