@@ -160,6 +160,30 @@ fn alt_clicks_and_drags_show_an_inspectable_alert_without_paint_or_history() {
 }
 
 #[test]
+fn shift_without_an_anchor_erases_or_alerts_instead_of_connecting() {
+    for drag in [false, true] {
+        let (mut plain, _) = app(true);
+        resize(&mut plain);
+        assert!(plain.last_stroke_end.is_none());
+        let steps = plain.session.active().unwrap().history.past_len();
+        stroke(&mut plain, Modifiers::SHIFT, drag);
+        assert!(alpha(&plain, 50, 40) < 0.01);
+        assert_eq!(plain.session.active().unwrap().history.past_len(), steps + 1);
+        assert!(plain.framework.dialogs.open_dialogs().is_empty());
+
+        let (mut alt, _) = app(false);
+        resize(&mut alt);
+        assert!(alt.last_stroke_end.is_none());
+        let before = alt.session.active().unwrap().doc.clone();
+        let steps = alt.session.active().unwrap().history.past_len();
+        stroke(&mut alt, Modifiers::SHIFT | Modifiers::ALT, drag);
+        assert_eq!(alt.session.active().unwrap().doc, before);
+        assert_eq!(alt.session.active().unwrap().history.past_len(), steps);
+        assert_eq!(alt.framework.dialogs.open_dialogs().len(), 1);
+    }
+}
+
+#[test]
 fn same_size_rotation_and_resolution_changes_keep_the_option_available() {
     for (command, params) in [("image.imageRotation.180", json!({})), ("image.imageSize", json!({"resolution": 144, "resample": "none"}))] {
         let mut h = harness(app(true).0);

@@ -407,7 +407,7 @@ fn begin(app: &mut PhotocraftApp, state: &mut PaintState, pointer: &ToolPointer,
     let tool = crate::retouch_ui::alt_flipped(tool, mods.alt);
     // Erase to History (or ⌥ for this stroke): the Eraser's brush stroke paints the History
     // panel's source back.
-    let Some(tool) = crate::eraser_ui::drag_tool(app, tool, mods.alt, mods.shift) else {
+    let Some(tool) = crate::eraser_ui::drag_tool(app, tool, mods.alt, from.is_some()) else {
         return ToolAction::Done;
     };
     let mut stroke = PaintStroke::new(tool, from.map_or([x, y], |p| [p[0], p[1]]), points, mods, erase);

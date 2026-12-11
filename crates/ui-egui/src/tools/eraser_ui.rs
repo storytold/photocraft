@@ -124,9 +124,9 @@ pub(crate) fn background_eraser_params(app: &PhotocraftApp, points: &[[f64; 3]])
 
 /// The tool a drag with `tool` runs as: the History Brush for an Eraser that erases to history. ⌥
 /// at the press reverses the option for that stroke, as in Photoshop.
-pub fn drag_tool(app: &mut PhotocraftApp, tool: Tool, alt: bool, shift: bool) -> Option<Tool> {
-    // Shift lines, selections and non-pixel targets were not measured; keep their original route.
-    if tool == Tool::Eraser && !shift && !history_available(app) {
+pub fn drag_tool(app: &mut PhotocraftApp, tool: Tool, alt: bool, connecting_line: bool) -> Option<Tool> {
+    // A first Shift press has no line to preserve. Only a connection to an earlier point keeps the old route.
+    if tool == Tool::Eraser && !connecting_line && !history_available(app) {
         if alt {
             refuse(app, HISTORY_CANVAS_MISMATCH);
             return None;
