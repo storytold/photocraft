@@ -1769,3 +1769,5 @@ fn psb_is_its_own_open_type_after_the_layered_format() {
     assert!(!types[1].extensions.iter().any(|e| e == "psb"), "{:?}", types[1]);
     assert!(types[0].extensions.iter().any(|e| e == "psb"), "All Formats lost .psb");
 }
+
+mod image_sequence_tests;
