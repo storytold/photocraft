@@ -55,7 +55,7 @@ fn noise(w: usize, h: usize, seed: u64) -> Vec<[f32; 4]> {
 
 /// A session with `docs` open.
 fn session(docs: Vec<Document>) -> Session {
-    let mut s = Session::new();
+    let mut s = crate::session();
     for d in docs {
         s.add_document(d, None);
     }
