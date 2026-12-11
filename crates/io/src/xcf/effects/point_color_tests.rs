@@ -1,11 +1,11 @@
-use super::*;
+use super::{point_color::adjustment, *};
 use crate::native_xcf_tones::{
     AuthorizationError, enter_import,
     fixtures::point::{WireValue, fixture},
 };
 use photocraft_color::SampleType;
 use photocraft_doc::{
-    LayerContent,
+    Adjustment, LayerContent,
     import_conversion::{ConversionDisposition, ConversionReason, ImportConversion},
 };
 use photocraft_geom::Rect;
