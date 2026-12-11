@@ -865,6 +865,12 @@ by ID or label, and `onto` is accepted for `anchor`.
   window its own OS window. On the desktop every floating window has one, except the Studio
   themes' Properties card, which stays over the canvas, and on Wayland, where floating windows
   stay in the main window. The web refuses the command: floating panels stay in the page.
+- `window.optionsBar.float {x?, y?}` floats the options bar over the document area with its top-left corner at `x`,
+  `y` (document-area coordinates; pass both or neither, without them it floats where it last floated), or moves a
+  floating bar. `window.optionsBar.dock` docks it under the menu bar again. Both reply `{floating, at}`. The place
+  belongs to the current workspace and is kept across restarts; Window › Workspace › Reset docks the bar. Lock
+  Workspace refuses floating a docked bar, but a floating bar still moves and docks. `ui.inspect` reports
+  `optionsBar: {enabled, floating, at, gripEnabled}`, `at` being null until the bar was first placed.
 - `ui.dock {operation, …}` takes the shared `ui.dock` operations (`open`, `close`, `activate`,
   `float`, `moveFloating`, `move`, `setStackOpen`, `resizeStack`, `resizeSplit`) or `{action}`.
 - `window.workspace.lock {locked?}` sets Lock Workspace; `window.workspace {name}`,

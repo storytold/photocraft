@@ -144,6 +144,11 @@ pub fn inspect(app: &PhotocraftApp, ctx: &egui::Context) -> Value {
     // Preserve the tool option in the control response after moving its value to Preferences.
     let mut tool_options = (*app.ui.tool_options).clone();
     tool_options.transform.show_reference_point = app.session.prefs().tools.show_reference_point;
+    // Window › Options (#16795): whether the options bar is on; where it sits (docked under the menu bar, or floating
+    // with its top-left corner `at` in the document area) and whether its grip takes a drag.
+    let mut options_bar = crate::workspace_ui::options_place_json(app.workspaces.options_place);
+    options_bar["enabled"] = json!(app.ui.panels.options_bar);
+    options_bar["gripEnabled"] = json!(crate::panels::options_bar::grip_enabled(app));
     json!({
         "window": {"width": screen.width(), "height": screen.height(), "pixelsPerPoint": ctx.pixels_per_point()},
         "scratch": photocraft_raster::spill::stats(),
@@ -199,8 +204,7 @@ pub fn inspect(app: &PhotocraftApp, ctx: &egui::Context) -> Value {
             })
         }),
         "panels": legacy.get("panels").cloned().unwrap_or_else(|| json!(app.ui.panels)),
-        // Window › Options (#16795): whether the options bar is on.
-        "optionsBar": json!({"enabled": app.ui.panels.options_bar}),
+        "optionsBar": options_bar,
         "taskBar": task_bar,
         "dockTabs": legacy.get("dockTabs").cloned().unwrap_or(Value::Null),
         "docking": app.ui.docking,

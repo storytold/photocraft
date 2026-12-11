@@ -1,6 +1,7 @@
-//! The options bar: the framework's `Bar` with the Home button, the active tool's icon and the members of the active
-//! tool. The tools' own members live with their tools; this file orders them and hosts the bar's commit and cancel
-//! buttons.
+//! The options bar: the framework's `Bar` with its grip, the Home button, the active tool's icon and the members of the
+//! active tool. The tools' own members live with their tools; this file orders them and hosts the bar's commit and
+//! cancel buttons. Where the bar sits (docked under the menu bar or floating) is the workspace's
+//! ([`set_options_place`](crate::workspace_ui::set_options_place)).
 
 use std::ops::RangeInclusive;
 
@@ -14,6 +15,7 @@ use craft::ui::form::Field;
 use craft::ui::layout_components::Row;
 use craft::ui::menu::Menu;
 use craft::ui::runtime::env::{Env, Label, UnitKind, WheelScope, with_env};
+use craft::ui::shell::BarGrip;
 use craft::ui::text::{NumberField, RangeAlert};
 use photocraft_paint::BrushSettings;
 
@@ -97,6 +99,12 @@ pub(crate) fn edit_key(app: &PhotocraftApp) -> (Option<End>, bool) {
     (ending(app, app.ui.tool).map(|ending| ending.end), app.canvas_tools.selection.outline_open())
 }
 
+/// Whether the bar's grip takes a drag: Lock Workspace keeps a docked bar docked, but a floating bar still moves and
+/// docks under the lock.
+pub(crate) fn grip_enabled(app: &PhotocraftApp) -> bool {
+    !app.workspaces.set.locked || app.workspaces.options_place.floating
+}
+
 /// The options bar of the active tool. It is the same arrangement in every theme.
 ///
 /// Each pass applies the commit or cancel its own bar took; a second pass of a frame applies none of the first pass's.
@@ -107,7 +115,12 @@ pub fn options_bar(app: &mut PhotocraftApp, ui: &mut egui::Ui) {
     let searching = app.ui.palette.open;
     let workspaces = crate::workspace_ui::switcher_entries(&app.workspaces.set);
     let mut ends = Vec::new();
-    let mut bar = Bar::new(tl!("Options").to_owned(), BarKind::Options);
+    let grip = grip_enabled(app);
+    // The grip at the bar's left end, before Home: a drag on it floats the bar, moves a floating bar, and docks it in
+    // the band under the menu bar.
+    let mut bar = Bar::new(tl!("Options").to_owned(), BarKind::Options).leading(move |ui, _| {
+        BarGrip::new().enabled(grip).show(ui);
+    });
     if let Some(ending) = &ending {
         bar = bar.commit_cancel(ending.commit.clone(), ending.cancel.clone());
     }
@@ -218,7 +231,7 @@ fn answer(app: &mut PhotocraftApp, ui: &egui::Ui, tool: Tool, end: End, out: &Ba
     }
 }
 
-/// The bar's members in order: Home, the tool icon, then the active tool's options.
+/// The bar's members in order, after the grip the bar leads with: Home, the tool icon, then the active tool's options.
 fn body(app: &mut PhotocraftApp, ui: &mut egui::Ui) {
     lead(app, ui);
     // A Layer Style page a drag on the image edits says so (#14985).
