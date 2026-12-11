@@ -747,6 +747,7 @@ fn lab_hue_saturation_keeps_32_bit_highlights() {
     let grey = [2.0; 3];
     assert!(near(run(0.0, grey), grey, 1e-4), "neutral settings moved {grey:?} to {:?}", run(0.0, grey));
     let warm = [2.0, 1.6, 1.4];
+    assert!(near(run(0.0, warm), warm, 1e-3), "neutral settings moved {warm:?} to {:?}", run(0.0, warm));
     let turned = run(40.0, warm);
     assert!(turned.iter().any(|v| *v > 1.0), "a hue turn cut {warm:?} to {turned:?}");
 }

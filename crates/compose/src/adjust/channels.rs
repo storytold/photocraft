@@ -122,8 +122,13 @@ pub fn lab_hue_saturation(ch: &mut [f32; 3], hue: f32, saturation: f32, lightnes
         Some(t) => (lut(&t[0], h0), lut(&t[1], h0), lut(&t[2], h0)),
         None => (0.0, 0.0, 0.0),
     };
-    let lighten = |v: f32, l: f32| if l > 0.0 { v + (1.0 - v) * l } else { v * (1.0 + l) };
-    let l = lighten(lighten(ch[0].clamp(0.0, 1.0), lightness.clamp(-1.0, 1.0)), dl.clamp(-1.0, 1.0));
+    // A zero Lightness leaves L alone, so a 32-bit L above 1 survives a hue or saturation edit.
+    let lighten = |v: f32, l: f32| {
+        let l = l.clamp(-1.0, 1.0);
+        let v = if l == 0.0 { v } else { v.clamp(0.0, 1.0) };
+        if l > 0.0 { v + (1.0 - v) * l } else { v * (1.0 + l) }
+    };
+    let l = lighten(lighten(ch[0], lightness), dl);
     let scale = |v: f32, by: f32| {
         let by = by.clamp(-1.0, 1.0);
         if by > 0.0 { v / (1.0 - by).max(1.0 / 512.0) } else { v * (1.0 + by) }
