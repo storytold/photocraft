@@ -54,7 +54,7 @@ impl MoveTarget {
 
     pub fn bounds(self, doc: &Document) -> Option<Rect> {
         if let Some(selection) = &doc.selection {
-            return Some(if selection.default_pixel().first().is_some_and(|v| *v != 0.0) { doc.bounds() } else { selection.content_bounds() });
+            return Some(super::selection_bounds(selection, doc.bounds()));
         }
         let params = self.params();
         read_target_surface(doc, self.layer(), &params).ok().map(photocraft_compose::bounds::content_bounds)
@@ -108,7 +108,7 @@ impl MoveTarget {
         let params = self.params();
         let selected = doc.selection.as_ref();
         if let Self::Color(id, colors) = self
-            && selected.and_then(|s| s.default_pixel().first().copied()).is_some_and(|v| v != 0.0)
+            && selected.is_some_and(super::has_implicit_coverage)
         {
             source_budget(doc, Some(id), colors)?;
         }

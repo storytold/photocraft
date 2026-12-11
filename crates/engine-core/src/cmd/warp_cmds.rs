@@ -672,9 +672,6 @@ fn apply(s: &mut Session, p: &Value, cmd: &str) -> Result<Value> {
             }
             None => rect_f(bounds),
         };
-        if let Some(sel) = &st.doc.selection {
-            crate::channel_transform::validate_area(sel.content_bounds())?;
-        }
         let w = warp_from_params(cmd, p, rect)?;
         // A complete inline warp carries its source frame. An explicit rect can restrict it.
         if p.get("rect").is_none() && p.get("warp").is_some() {
@@ -696,12 +693,19 @@ fn apply(s: &mut Session, p: &Value, cmd: &str) -> Result<Value> {
                     check_scalar_budget(doc, layer, &params, frame, &w, ctl)?;
                     let planes = crate::channel_transform::planes_with_interrupt(doc, layer, &params, background, ctl)?
                         .ok_or_else(|| bad("edit.transform.warp", "missing transform channels"))?;
+                    let coverage = doc
+                        .selection
+                        .as_ref()
+                        .filter(|s| crate::channel_transform::has_implicit_coverage(s))
+                        .map(|s| crate::channel_transform::finite_selection(s, doc.bounds(), ctl))
+                        .transpose()?;
                     for plane in &planes {
                         cancelled(ctl)?;
-                        let moved = warp_scalar(&plane.surface, doc.selection.as_ref(), frame, &w, interp, ctl)?;
+                        let selection = coverage.as_ref().or(doc.selection.as_ref());
+                        let moved = warp_scalar(&plane.surface, selection, frame, &w, interp, ctl)?;
                         plane.write(doc, layer, moved, ctl)?;
                     }
-                    if let Some(sel) = &doc.selection {
+                    if let Some(sel) = coverage.as_ref().or(doc.selection.as_ref()) {
                         doc.selection = Some(warp_scalar(sel, None, frame, &w, Interp::Bilinear, ctl)?).filter(|s| !s.content_bounds().is_empty());
                     }
                     cancelled(ctl)

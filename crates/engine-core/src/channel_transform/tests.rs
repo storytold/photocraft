@@ -98,6 +98,76 @@ fn partial_selection_drag_moves_only_its_channel_values_and_fills_the_vacated_ar
 }
 
 #[test]
+fn implicit_selection_coverage_matches_explicit_pixels_for_isolated_transforms() {
+    for target in [json!({"color": 0}), json!({"colors": [0, 2]}), json!("mask")] {
+        for (command, mut params) in [
+            ("edit.transform", json!({"dx": 2, "interpolation": "nearest"})),
+            ("edit.transform.flipHorizontal", json!({})),
+            ("edit.transform.warp", json!({"style": "arc", "bend": 25, "interpolation": "nearest"})),
+        ] {
+            params["target"] = target.clone();
+            let mut s = session(ColorMode::Rgb, SampleType::F32);
+            s.edit("mask with detail", |doc, id| {
+                let mut mask = LayerMask::reveal_all();
+                mask.surface.fill_rect(Rect::new(0, 0, 3, 5), &[0.2]);
+                doc.layer_mut(id.unwrap()).unwrap().mask = Some(mask);
+                Ok(())
+            })
+            .unwrap();
+            let mut results = Vec::new();
+            for implicit in [false, true] {
+                s.edit("selection with a hole", |doc, _| {
+                    let mut sel = if implicit { Surface::with_default(PixelFormat::GRAY8, &[1.0]) } else { Surface::new(PixelFormat::GRAY8) };
+                    if !implicit {
+                        sel.fill_rect(doc.bounds(), &[1.0]);
+                    }
+                    sel.fill_rect(Rect::new(5, 3, 7, 5), &[0.0]);
+                    sel.write_pixel(7, 4, &[0.5]);
+                    if implicit {
+                        // Sparse exceptions outside the finite canvas must not expand the frame.
+                        sel.write_pixel(-100, 4, &[0.0]);
+                    }
+                    doc.selection = Some(sel);
+                    Ok(())
+                })
+                .unwrap();
+                let st = s.active().unwrap();
+                let before = st.doc.clone();
+                assert_eq!(source_bounds(&before, st.active_layer, &params).unwrap(), Some(before.bounds()));
+                s.execute(command, params.clone()).unwrap();
+                let after = &s.active().unwrap().doc;
+                assert_ne!(after.layers, before.layers, "{target}/{command}/{implicit}");
+                results.push((after.layers.clone(), after.selection.clone()));
+                s.undo();
+                assert_eq!(s.active().unwrap().doc.selection, before.selection);
+                assert_eq!(s.active().unwrap().doc.layers, before.layers);
+            }
+            assert_eq!(results[0], results[1], "{target}/{command}");
+        }
+    }
+}
+
+#[test]
+fn implicit_selection_prices_the_canvas_in_native_preview_and_commit() {
+    let mut s = session(ColorMode::Rgb, SampleType::F32);
+    s.edit("implicit Select All", |doc, _| {
+        doc.selection = Some(Surface::with_default(PixelFormat::GRAY8, &[1.0]));
+        Ok(())
+    })
+    .unwrap();
+    let st = s.active().unwrap();
+    let before = st.doc.clone();
+    let params = json!({"target":{"color":0},"matrix":[3000,0,0,3000,0,0]});
+    let mut bounds = AffinePreviewBounds::new(before.clone(), st.active_layer, &params, s.tools.background).unwrap();
+    let h = photocraft_algo::transform::Homography([3000.0, 0.0, 0.0, 0.0, 3000.0, 0.0, 0.0, 0.0, 1.0]);
+    assert!(bounds.check(&h).is_err());
+    assert!(s.execute("edit.transform", params).is_err());
+    assert!(Arc::ptr_eq(&before, &s.active().unwrap().doc));
+    let rect = s.execute("edit.transform", json!({"target":{"color":0},"dx":2})).unwrap()["rect"].clone();
+    assert_eq!(rect, json!([0.0, 0.0, 12.0, 8.0]));
+}
+
+#[test]
 fn rotate_flip_perspective_and_warp_use_the_same_colour_target() {
     for command in [
         "edit.transform.flipHorizontal",
@@ -187,7 +257,8 @@ fn invalid_targets_allocation_failure_and_locks_leave_pixels_unchanged() {
     assert!(s.execute("edit.transform", json!({"layer":"invalid","matrix":[1,0,0,1,2,0]})).is_err());
     assert!(Arc::ptr_eq(&before, &s.active().unwrap().doc));
     crate::allocation::fail_next_for_test();
-    assert!(s.execute("edit.transform", json!({"target":{"color":0},"matrix":[1,0,0,1,2,0]})).is_err());
+    let error = s.execute("edit.transform", json!({"target":{"color":0},"matrix":[1,0,0,1,2,0]})).unwrap_err();
+    assert!(matches!(error, EngineError::Other(ref message) if message.starts_with("not enough memory for extracting a transform channel")), "{error}");
     assert!(Arc::ptr_eq(&before, &s.active().unwrap().doc));
     let steps = s.active().unwrap().history.past_len();
     assert!(s.execute("edit.transform", json!({"target":{"color":0},"matrix":[1e8,0,0,1e8,0,0]})).is_err());

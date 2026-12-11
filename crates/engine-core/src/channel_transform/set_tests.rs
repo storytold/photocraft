@@ -157,9 +157,12 @@ fn invalid_set_geometry_is_atomic_and_explicit_sets_validate_before_allocation()
         let before = s.active().unwrap().doc.clone();
         let history = s.active().unwrap().history.past_len();
         crate::allocation::fail_after_for_test(skip);
-        assert!(s.execute("edit.transform", json!({"dx":2})).is_err(), "failpoint {skip}");
+        let error = s.execute("edit.transform", json!({"dx":2})).unwrap_err();
+        assert!(matches!(error, EngineError::Other(ref message) if message.starts_with("not enough memory for ")), "failpoint {skip}: {error}");
         assert!(std::sync::Arc::ptr_eq(&before, &s.active().unwrap().doc));
         assert_eq!(s.active().unwrap().history.past_len(), history);
+        s.execute("edit.transform", json!({"dx":2})).expect("the injected failure was consumed by the first transform");
+        assert_eq!(s.active().unwrap().history.past_len(), history + 1);
     }
 }
 

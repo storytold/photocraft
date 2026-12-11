@@ -44,7 +44,7 @@ impl AffinePreviewBounds {
             let surface = crate::transform_cmds::lone_target(&doc, layer, params)?.ok_or_else(|| bad("missing scalar target"))?;
             (photocraft_compose::bounds::content_bounds(surface), surface.format(), None)
         };
-        let source = doc.selection.as_ref().map_or(source, Surface::content_bounds);
+        let source = doc.selection.as_ref().map_or(source, |s| super::selection_bounds(s, doc.bounds()));
         let exact = (colors.is_none() || doc.selection.is_some()).then(|| vec![source]);
         Ok(Self { doc, layer, colors, background, format, source, original, exact, retained_source_bytes })
     }

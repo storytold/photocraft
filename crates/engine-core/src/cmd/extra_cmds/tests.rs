@@ -623,7 +623,6 @@ fn a_whole_layer_flip_carries_only_a_linked_vector_mask() {
     }
 }
 
-/// An empty targeted vector mask is refused before anything is recorded, so history is unchanged.
 #[test]
 fn vector_mask_presets_keep_explicit_whole_layer_priority() {
     for many in [false, true] {
@@ -677,6 +676,7 @@ fn an_explicit_colour_preset_wins_over_the_vector_mask_panel_target() {
     }
 }
 
+/// An empty targeted vector mask is refused before anything is recorded, so history is unchanged.
 #[test]
 fn an_empty_targeted_vector_mask_refuses_without_history() {
     let (mut s, id) = vector_mask_session(true, photocraft_doc::Path::default());

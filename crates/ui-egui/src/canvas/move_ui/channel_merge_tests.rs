@@ -94,10 +94,16 @@ fn refused_cpu_channel_move_recovers_at_the_previous_valid_offset() {
 
 #[test]
 fn selecting_several_colours_releases_a_retained_single_channel_gpu_preview() {
-    let mut app = PhotocraftApp::new(photocraft_engine::Session::new(), crate::Services::default());
-    app.session.execute("file.new", json!({"width":32,"height":32,"background":"white"})).unwrap();
-    app.sync_views();
+    let mut app = photo(100, 100, 8);
+    app.ui.tool_options.move_auto_select = false;
+    app.run("channel.target", json!({"colors":[0]})).unwrap();
+    let m = egui::Modifiers::NONE;
+    crate::canvas::tool_event(&mut app, ToolEvent::Down { x: 50.0, y: 50.0, pressure: 1.0 }, m);
+    crate::canvas::tool_event(&mut app, ToolEvent::Move { x: 55.0, y: 50.0, pressure: 1.0 }, m);
+    assert_eq!(super::super::drag_offset(&app), Some((5, 0)));
     let st = app.session.active().unwrap();
+    let layer = st.active_layer.unwrap();
+    let before = st.doc.clone();
     app.move_gpu_preview = Some(Box::new(super::super::MoveGpuPreview {
         doc: st.doc.id,
         snapshot: std::sync::Arc::downgrade(&st.doc),
@@ -110,10 +116,18 @@ fn selecting_several_colours_releases_a_retained_single_channel_gpu_preview() {
         pending: false,
         shown: true,
     }));
+    assert!(super::super::gpu_showing(&app, 0));
     app.session.execute("channel.target", json!({"colors":[0,2]})).unwrap();
+    assert_eq!(super::super::drag_offset(&app), Some((5, 0)), "the gesture is still active");
     assert!(super::super::channel_texture(&mut app, 0, None).is_none());
     assert!(app.move_gpu_preview.is_none());
-    assert!(super::super::display_doc(&mut app, 0).is_none());
+    let (shown, _) = super::super::display_doc(&mut app, 0).expect("the new target uses the CPU preview");
+    assert!(std::sync::Arc::ptr_eq(&before, &app.session.active().unwrap().doc));
+    let old = before.layer(layer).unwrap().surface().unwrap();
+    let new = shown.layer(layer).unwrap().surface().unwrap();
+    assert_ne!(new.sample_channel(2, 50, 2), old.sample_channel(2, 50, 2), "the CPU preview moves the newly targeted blue component");
+    crate::canvas::tool_event(&mut app, ToolEvent::Up { x: 55.0, y: 50.0 }, m);
+    assert_eq!(app.session.active().unwrap().doc.layer(layer).unwrap().surface(), Some(new));
 }
 
 #[test]

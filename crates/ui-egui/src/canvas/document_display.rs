@@ -441,10 +441,11 @@ pub(crate) fn show(app: &mut PhotocraftApp, ui: &mut egui::Ui, view: &mut View, 
         let doc = current.as_ref().unwrap_or(doc);
         let size = PixelSize::new(doc.size.width, doc.size.height);
         // The picture is prepared after the controls, so a gradient's live proposal shows in the pass that made it.
+        let isolated_texture = super::channel_transform_preview::texture(app, ctx, idx, output).or_else(|| super::move_ui::channel_texture(app, idx, output));
+        // Texture preparation can start validation on an otherwise idle canvas.
         if app.gpu.as_ref().is_some_and(super::channel_transform_gpu::poll_validation) {
             ctx.request_repaint();
         }
-        let isolated_texture = super::channel_transform_preview::texture(app, ctx, idx, output).or_else(|| super::move_ui::channel_texture(app, idx, output));
         let picture = (gpu_ok && isolated_texture.is_none())
             .then(|| {
                 let (xf, target) = (&drawn, &given);

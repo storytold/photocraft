@@ -155,8 +155,7 @@ pub(crate) fn moves_selected_pixels_with(app: &PhotocraftApp, tool: Tool) -> boo
 /// rather than the whole layer, with `tool` in effect? With a selection, as in Photoshop; a layer
 /// whose pixels can't float (type, shape, Smart Object, group, position-locked), a hidden layer or
 /// several selected layers still move whole, as without one. The canvas cursor asks before the
-/// press, and a pointer event passes `canvas::event_tool`, which also sees a ⌘ sent with the event
-/// (#2768).
+/// press, and the canvas tool dispatcher also sees a ⌘ sent with the pointer event (#2768).
 pub(crate) fn floats_selected_pixels_with(app: &PhotocraftApp, tool: Tool) -> bool {
     let Some(st) = app.session.active() else { return false };
     tool == Tool::Move
@@ -338,8 +337,12 @@ pub(crate) fn channel_texture(app: &mut PhotocraftApp, idx: usize, output: Optio
     if output != app.session.color().main_display {
         return None;
     }
-    if let Some(p) = app.move_gpu_preview.as_mut() {
-        p.shown = false;
+    let colors = color_target(app);
+    // Release the old capture even when the new target has only a CPU preview.
+    match app.move_gpu_preview.as_mut() {
+        Some(p) if Some(p.colors) == colors => p.shown = false,
+        Some(_) => app.move_gpu_preview = None,
+        None => {}
     }
     if offset == (0, 0)
         || app.ui.transform.is_some()
@@ -350,7 +353,7 @@ pub(crate) fn channel_texture(app: &mut PhotocraftApp, idx: usize, output: Optio
         return None;
     }
     let st = app.session.documents().get(idx)?;
-    let colors = color_target(app)?;
+    let colors = colors?;
     let layer = st.active_layer?;
     if st.doc.selection.is_some() || photocraft_engine::float_cmds::floating(st).is_some() {
         return None;
@@ -951,7 +954,7 @@ pub(crate) fn shown_layer_offset(app: &PhotocraftApp, doc: DocId, revision: u64,
     p.offsets.last().copied()
 }
 
-/// A floating selection's offset plus a drag of it in progress (`canvas::selection_drag_delta`).
+/// A floating selection's offset plus the offset of its active drag.
 pub(crate) fn floating_offset(app: &PhotocraftApp) -> Option<(i32, i32)> {
     let f = photocraft_engine::float_cmds::floating(app.session.active()?)?;
     let d = drag_delta(app);

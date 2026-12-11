@@ -33,7 +33,7 @@ Download the ZIP and adjacent checksum into the same folder, then verify with
 - Warp uses the harness's 1 × 1 affine-patch deformation. p50 is the median;
   p95 is `sorted[floor(0.95 * (n - 1))]`.
 
-## Current comparison
+## 2026-11-03 comparison
 
 All values are **p50 / p95 milliseconds**. GPU enabled means the application's
 accelerated path on the software adapter; CPU means its fallback, still presented
@@ -87,15 +87,16 @@ complete measurements remain in the archive.
 
 ## Reproduction
 
-Use the same populated `CRAFT_FONTS_DIR` checkout for both revisions; see
-[Fonts](../development.md#fonts-craft-fonts). The harness source is unchanged
-between the recorded baseline and candidate. Its SHA-256 values are:
+Use the exact baseline and candidate commits listed above with Rust 1.99.0.
+Use the same populated `CRAFT_FONTS_DIR` checkout for both runs as described in
+[Fonts](../development.md#fonts-craft-fonts). These SHA-256 values identify the
+harness files at those two historical revisions:
 
 - `channel_move_gpu_bench.rs`: `6cc17cedfe96dcd3e66527500f4269d143a54671903a3c80eccadda0d6d6ccf0`
 - `channel_transform_gpu_bench.rs`: `305f6f5f051bd7fa2773ae1030a51872814392528f90d2c7a23b11cc3916fb07`
 
-Run from each source checkout. These software-driver paths are those used on
-Ubuntu; point them at the installed Mesa manifests on other distributions.
+Run the commands below from each of the two historical checkouts. On other
+distributions, set the software-driver paths to the installed Mesa manifests.
 
 ```sh
 export CARGO_BUILD_JOBS=1 CARGO_INCREMENTAL=0

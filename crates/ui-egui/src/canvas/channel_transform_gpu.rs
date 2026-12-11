@@ -218,8 +218,8 @@ impl Preview {
         if doc.selection.as_ref().is_some_and(|s| s.default_pixel().first().copied().unwrap_or(0.0) != 0.0)
             || selection_bounds.is_some_and(|b| !doc.bounds().contains_rect(&b))
         {
-            // The CPU can lift default-valued selected samples outside the canvas. They are
-            // not in this document-sized upload and must not disappear from its preview.
+            // The GPU upload expects finite, explicitly stored coverage inside the canvas.
+            // Use the CPU preview for implicit coverage or selected samples beyond the upload.
             return None;
         }
         let size = [doc.size.width, doc.size.height];

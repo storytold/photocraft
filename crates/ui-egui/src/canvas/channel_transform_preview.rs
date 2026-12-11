@@ -859,6 +859,44 @@ mod tests {
     }
 
     #[test]
+    fn implicit_selection_previews_and_commits_the_full_canvas_frame() {
+        for warp in [false, true] {
+            let mut a = app();
+            a.session
+                .edit("implicit selection", |doc, _| {
+                    let mut selection = photocraft_raster::Surface::with_default(photocraft_color::PixelFormat::GRAY8, &[1.0]);
+                    selection.fill_rect(Rect::new(12, 12, 20, 16), &[0.0]);
+                    doc.selection = Some(selection);
+                    Ok(())
+                })
+                .unwrap();
+            a.run("channel.target", json!({"channel":"green"})).unwrap();
+            a.session.tools.background = [1.0; 4];
+            let ctx = egui::Context::default();
+            crate::transform_tool::begin(&mut a, &ctx).unwrap();
+            edit(&mut a, |t| {
+                assert_eq!(t.rect, [0.0, 0.0, 32.0, 24.0]);
+                if warp {
+                    t.warp = Some(Warp::custom(BezierMesh::identity(t.rect, 1, 1).map_points(|p| [p[0] + 4.0, p[1]]), t.rect));
+                } else {
+                    t.quad = t.quad.map(|[x, y]| [x + 4.0, y]);
+                }
+            });
+            texture(&mut a, &ctx, 0, None).unwrap();
+            assert!(!a.ui.status_error, "{}", a.ui.status);
+            let shown = a.transform_preview.as_ref().unwrap().channel.as_ref().unwrap().shown.clone();
+            let green = |x, y| shown.layers[0].surface().unwrap().sample_channel(x, y, 1);
+            assert!((green(1, 8) - 1.0).abs() < 0.001, "channel coverage well outside the hole moves");
+            assert!((green(17, 13) - 0.4).abs() < 0.001, "the hole keeps its original pixels");
+            crate::transform_tool::commit(&mut a);
+            assert!(!a.ui.status_error, "{}", a.ui.status);
+            let committed = &a.session.active().unwrap().doc;
+            assert_eq!(committed.layers, shown.layers);
+            assert_eq!(committed.selection, shown.selection);
+        }
+    }
+
+    #[test]
     fn reduced_warp_preview_preserves_samples_outside_a_fractional_selection_frame() {
         let mut session = Session::new();
         let mut doc = Document::with_background("Reduced Warp", Size::new(2400, 2400), ColorMode::Rgb, SampleType::U8, Color::WHITE);
@@ -1797,7 +1835,7 @@ mod tests {
             doc.selection = Some(photocraft_raster::Surface::with_default(photocraft_color::PixelFormat::GRAY8, &[1.0]));
             assert!(
                 crate::channel_transform_gpu::test_wait(&rs, || crate::channel_transform_gpu::Preview::new(&gpu, &doc, layer, [1.0; 4])).is_none(),
-                "unbounded selection defaults use the CPU oracle"
+                "implicit selection coverage uses the CPU oracle"
             );
             doc.selection = None;
             gpu.health().mark(photocraft_gpu::Fault::Lost("synthetic loss".into()));

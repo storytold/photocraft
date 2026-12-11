@@ -4,7 +4,7 @@
 use photocraft_color::{ColorMode, PixelFormat};
 use photocraft_doc::{Document, LayerContent, LayerId};
 use photocraft_geom::Rect;
-use photocraft_raster::{Surface, from_rgba};
+use photocraft_raster::{Interrupt, Surface, from_rgba};
 use serde_json::{Value, json};
 
 use crate::channel_cmds::ChannelTarget;
@@ -365,7 +365,8 @@ pub fn source_bounds(doc: &Document, layer: Option<LayerId>, p: &Value) -> Resul
 fn source_bounds_inner(doc: &Document, layer: Option<LayerId>, p: &Value) -> Result<Option<Rect>> {
     check_locks(doc, layer, p)?;
     if let Some(selection) = &doc.selection {
-        validate_area(selection.content_bounds())?;
+        let area = if p["target"] == "pixels" { selection.content_bounds() } else { selection_bounds(selection, doc.bounds()) };
+        validate_area(area)?;
     }
     if let Some(colors) = crate::color_channels::explicit(p, crate::channel_cmds::color_count(doc))? {
         source_budget(doc, layer, colors)?;
@@ -413,13 +414,41 @@ pub fn validate_area(r: Rect) -> Result<()> {
     Ok(())
 }
 
+pub(crate) fn selection_bounds(selection: &Surface, canvas: Rect) -> Rect {
+    if has_implicit_coverage(selection) { canvas } else { selection.content_bounds() }
+}
+
+pub(crate) fn has_implicit_coverage(selection: &Surface) -> bool {
+    selection.default_pixel().first().is_some_and(|v| *v != 0.0)
+}
+
+/// Give implicit coverage a finite domain before lifting selected samples or moving the outline.
+/// A zero-default selection already has finite coverage, including any off-canvas samples.
+pub(crate) fn finite_selection(selection: &Surface, canvas: Rect, ctl: &Interrupt) -> Result<Surface> {
+    if !has_implicit_coverage(selection) {
+        return Ok(selection.clone());
+    }
+    validate_area(canvas)?;
+    let mut bounded = Surface::new(selection.format());
+    for coord in canvas.tiles() {
+        if ctl.cancelled() {
+            return Err(EngineError::Cancelled);
+        }
+        let r = coord.rect().intersect(&canvas);
+        let bytes = selection.try_to_interleaved(r)?;
+        bounded.try_tile_mut(coord)?;
+        bounded.write_interleaved(r, &bytes);
+    }
+    Ok(bounded)
+}
+
 pub fn bounds(doc: &Document, layer: Option<LayerId>, plane: &Surface, p: &Value) -> Result<Rect> {
     Ok(if is_color(p) {
         let area = native_area(doc, layer)?;
-        doc.selection.as_ref().map_or(area, |s| s.content_bounds().intersect(&area))
+        doc.selection.as_ref().map_or(area, |s| selection_bounds(s, doc.bounds()).intersect(&area))
     } else if let Some(selection) = &doc.selection {
         // Default-valued selected mask/channel samples move too, so the frame must contain them.
-        selection.content_bounds()
+        selection_bounds(selection, doc.bounds())
     } else {
         crate::transform_cmds::target_bounds(doc, plane)
     })

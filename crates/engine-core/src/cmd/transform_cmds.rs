@@ -1149,7 +1149,7 @@ fn transform(s: &mut Session, p: &Value) -> Result<Value> {
 /// Validate the captured native planes in the worker, before any write is published.
 fn validate_planes(doc: &Document, planes: &[crate::channel_transform::Plane], h: &Homography) -> Result<()> {
     for plane in planes {
-        let source = doc.selection.as_ref().map_or_else(|| plane.surface.content_bounds(), Surface::content_bounds);
+        let source = doc.selection.as_ref().map_or_else(|| plane.surface.content_bounds(), |s| crate::channel_transform::selection_bounds(s, doc.bounds()));
         check_channel_geometry(source, plane.surface.format(), h, plane.original_area())?;
     }
     Ok(())
@@ -1213,14 +1213,16 @@ fn transform_doc(
     ctl: &Interrupt,
 ) -> Result<()> {
     let sampling = LayerInterpolation::free_transform(doc, interp);
-    let sel = doc.selection.clone();
+    let sel = doc.selection.as_ref();
     let carries = planes.is_some() || carries_selection(doc, ids);
     // The selection outline moves too: price it before anything is built.
-    if let Some(sel) = sel.as_ref().filter(|_| carries && !h.is_identity()) {
-        check_budget(sel.content_bounds(), h, "selection", sel.format())?;
+    if let Some(sel) = sel.filter(|_| carries && !h.is_identity()) {
+        let bounds = if planes.is_some() { crate::channel_transform::selection_bounds(sel, doc.bounds()) } else { sel.content_bounds() };
+        check_budget(bounds, h, "selection", sel.format())?;
     }
     if let Some(planes) = planes {
         if !h.is_identity() {
+            let sel = sel.map(|s| crate::channel_transform::finite_selection(s, doc.bounds(), ctl)).transpose()?;
             for plane in planes {
                 use crate::channel_cmds::Target;
                 let interp = match plane.target() {
@@ -1240,7 +1242,7 @@ fn transform_doc(
                 plane.write(doc, id, moved, ctl)?;
             }
             // Move the outline once, after every plane used the original coverage.
-            if let Some(sel) = &doc.selection {
+            if let Some(sel) = &sel {
                 doc.selection = Some(warp_gray_with(sel, h, Interp::Bilinear, ctl)?).filter(|s| !s.content_bounds().is_empty());
             }
         }
@@ -1249,6 +1251,7 @@ fn transform_doc(
     if ids.is_empty() {
         return Err(EngineError::Other("no active layer".into()));
     }
+    let sel = sel.cloned();
     // A group moves whole: the selection doesn't limit what is inside it.
     let layer_sel = |l: &Layer| if l.is_group() { None } else { sel.as_ref() };
     // Every layer is priced before any is built, so one that doesn't fit leaves all as they were.
