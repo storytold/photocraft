@@ -2,6 +2,25 @@
 
 Раздел 5 — хронология (новое сверху). Один датированный раздел на проход, ≤30 строк.
 
+## 5.23 — 2026-12-11 — дрейф `origin/main` cfd0d7caa9 (377 коммитов) сведён в truth 9c61f19bc2
+
+- Truth `collab/integration` `9a2232bb33` → merge `origin/main`
+  `cfd0d7caa9` (`0119347c76`, 377 коммитов) merge-коммитом `9c61f19bc2`;
+  автослияние без конфликтов, `.github` не тронут (main после merge-base
+  его не менял), по-прежнему побайтно = `fork/main`.
+- `cargo metadata --locked` проходит — `Cargo.lock` согласован без правок;
+  `cargo xtask scorecard` дал файл, побайтно равный уже слитому
+  `docs/scorecard.md`, отдельный коммит не нужен.
+- Гейт на `agents` для `9c61f19bc2`: `fmt --all --check` чисто; `xtask layers`
+  30 крейтов, нарушений нет; clippy `collab-adapter` + `engine-core`
+  `--all-targets -- -D warnings` чисто (cargo-предупреждения об unused
+  workspace-зависимостях — из upstream, не rustc-lint); адаптер 105/105
+  (15 unit + 90 it).
+- Push truth — в форк; форк-CI по-прежнему 422 (Actions выключены, пункт
+  очереди с условием снятия), прогон вспомогательный (house rule 33).
+- Дальше — `adapters.md` §0: документный кодекс на конверте для
+  structural-дельты и join из компактного журнала (`craft-crdt`/`craft-libs#160`).
+
 ## 5.22 — 2026-12-11 — замеры Next session §2: штрих 308 КиБ, clone 31 µs, 100 МП 0.53–0.76 с, digest Linux=Windows
 
 - Артефакт: `crates/engine/examples/collab_measure` (реальный `paint.stroke`
@@ -585,7 +604,9 @@
 
 ## Next session
 
-Truth `collab/integration` `9a2232bb33`: инкремент 9 втянут (2026-12-11).
+Truth `collab/integration` `9c61f19bc2`: инкремент 9 втянут, дрейф
+`origin/main` `cfd0d7caa9` (377 коммитов) сведён, гейт на `agents` зелёный
+(2026-12-11).
 
 0. Документный кодекс на конверте: structural-дельта (`Create` везёт `Layer`)
    и join из компактного журнала (`Document`). Сейчас они отвергаются
