@@ -809,6 +809,9 @@ fn a_costly_drag_shows_a_snapshot_and_its_drop_redraws_where_the_layers_land() {
     assert_eq!(r, Some(landed.inflate(reach)));
 }
 
+// The 16x16 fill at (8, 8) moves by (80, 80) in the overshoot preview.
+const OVERSHOOT_BOUNDS: Rect = Rect::new(88, 88, 104, 104);
+
 fn overshooting_move() -> (Box<PhotocraftApp>, u64) {
     let mut app = PhotocraftApp::new(photocraft_engine::Session::new(), crate::Services::default());
     app.session.execute("file.new", json!({"width": 128, "height": 128})).unwrap();
@@ -842,7 +845,7 @@ fn a_release_after_an_overshooting_preview_redraws_the_move_and_that_preview() {
     let moved = Rect::new(8, 8, 44, 33);
     let r = crate::canvas::textures::damage_since(&app, 0, (before, key), (st.revision, 0), 0, (before, Some(moved))).expect("bounded");
     assert_eq!(r.union(&moved), r, "where the layer was and is");
-    assert_eq!(r.union(&Rect::new(90, 90, 102, 102)), r, "where the preview drew it");
+    assert_eq!(r.union(&OVERSHOOT_BOUNDS), r, "where the preview drew it");
     assert_ne!(r, Rect::new(0, 0, 128, 128), "not the whole canvas");
 }
 
@@ -868,9 +871,8 @@ fn a_release_only_reuses_the_preview_that_matches_the_committed_move() {
 
         let st = app.session.active().unwrap();
         assert_eq!(st.revision, before + 1, "the release committed the move");
-        let overshoot = Rect::new(90, 90, 102, 102);
         let moved = st.last_damage.expect("the command's move damage");
-        assert!(moved.intersect(&overshoot).is_empty(), "the command alone cannot clear the overshoot");
+        assert!(moved.intersect(&OVERSHOOT_BOUNDS).is_empty(), "the command alone cannot clear the overshoot");
         let cache = &app.canvases[&cache_id];
         let seen = (cache.revision, cache.preview_key);
         let redraw = crate::canvas::textures::damage_since(&app, 0, seen, (st.revision, 0), display_key, (st.damage_from(), Some(moved)))
@@ -880,7 +882,7 @@ fn a_release_only_reuses_the_preview_that_matches_the_committed_move() {
             assert_eq!(redraw, moved);
         } else {
             assert_eq!(seen.1, overshoot_key ^ display_key, "the older preview keeps its identity");
-            assert_eq!(redraw.union(&moved).union(&overshoot), redraw, "redraw clears both the move and the overshoot");
+            assert_eq!(redraw.union(&moved).union(&OVERSHOOT_BOUNDS), redraw, "redraw clears both the move and the overshoot");
             assert_ne!(redraw, st.doc.bounds(), "the whole canvas need not be redrawn");
         }
     }
