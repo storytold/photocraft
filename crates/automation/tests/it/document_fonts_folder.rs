@@ -45,6 +45,76 @@ fn a_retargeted_root_link_does_not_grant_the_new_targets_fonts() {
     }
 }
 
+/// The folder and its fonts resolve inside the document's own folder, as the app's open does: a
+/// `Document Fonts` link to a sibling folder of the root is not read, a font linked to a file
+/// beside the document is.
+#[cfg(unix)]
+#[test]
+fn document_fonts_resolve_inside_the_documents_folder() {
+    let root = tempfile_dir();
+    for project in ["linked-folder", "linked-font"] {
+        std::fs::create_dir(root.join(project)).unwrap();
+        std::fs::write(root.join(project).join("poster.png"), png()).unwrap();
+    }
+    std::fs::create_dir(root.join("other-fonts")).unwrap();
+    std::fs::write(root.join("other-fonts").join("Inter.ttf"), photocraft_text::fonts::INTER_REGULAR.as_slice()).unwrap();
+    std::os::unix::fs::symlink("../other-fonts", root.join("linked-folder").join("Document Fonts")).unwrap();
+    std::fs::write(root.join("linked-font").join("Shared.ttf"), photocraft_text::fonts::INTER_REGULAR.as_slice()).unwrap();
+    std::fs::create_dir(root.join("linked-font").join("Document Fonts")).unwrap();
+    std::os::unix::fs::symlink("../Shared.ttf", root.join("linked-font").join("Document Fonts").join("Shared.ttf")).unwrap();
+
+    let mut headless = Headless::with_workspace(AuthorizedWorkspace::new(Some(&root), Some(&root)).unwrap());
+    let outside = headless.handle("doc.open", json!({"path": "linked-folder/poster.png"})).unwrap();
+    assert_eq!(outside["documentFonts"], json!([]), "{outside}");
+    let inside = headless.handle("doc.open", json!({"path": "linked-font/poster.png"})).unwrap();
+    assert!(inside["documentFonts"].as_array().is_some_and(|f| f.iter().any(|f| f == "Inter")), "{inside}");
+    let _ = std::fs::remove_dir_all(&root);
+}
+
+/// Folders with font names do not use up the files a folder is read for.
+#[test]
+fn folders_named_like_fonts_do_not_crowd_out_a_font() {
+    let dir = tempfile_dir();
+    std::fs::write(dir.join("poster.png"), png()).unwrap();
+    let fonts = dir.join("Document Fonts");
+    for i in 0..=photocraft_engine::document_fonts::MAX_FILES {
+        std::fs::create_dir_all(fonts.join(format!("{i:04}.ttf"))).unwrap();
+    }
+    std::fs::write(fonts.join("z.ttf"), photocraft_text::fonts::INTER_REGULAR.as_slice()).unwrap();
+
+    let mut headless = Headless::with_workspace(AuthorizedWorkspace::new(Some(&dir), Some(&dir)).unwrap());
+    let opened = headless.handle("doc.open", json!({"path": "poster.png"})).unwrap();
+    assert!(opened["documentFonts"].as_array().is_some_and(|f| f.iter().any(|f| f == "Inter")), "{opened}");
+    let _ = std::fs::remove_dir_all(&dir);
+}
+
+/// A FIFO with a font name and no writer does not hold up the open; the fonts beside it load.
+#[cfg(unix)]
+#[test]
+fn a_fifo_in_the_folder_does_not_block_the_open() {
+    let dir = tempfile_dir();
+    std::fs::write(dir.join("poster.png"), png()).unwrap();
+    let fonts = dir.join("Document Fonts");
+    std::fs::create_dir(&fonts).unwrap();
+    rustix::fs::mknodat(rustix::fs::CWD, fonts.join("000.ttf"), rustix::fs::FileType::Fifo, rustix::fs::Mode::from_raw_mode(0o600), 0).unwrap();
+    std::fs::write(fonts.join("Inter.ttf"), photocraft_text::fonts::INTER_REGULAR.as_slice()).unwrap();
+
+    let (tx, rx) = std::sync::mpsc::channel();
+    let root = dir.clone();
+    std::thread::spawn(move || {
+        let mut headless = Headless::with_workspace(AuthorizedWorkspace::new(Some(&root), Some(&root)).unwrap());
+        let _ = tx.send(headless.handle("doc.open", json!({"path": "poster.png"})).unwrap());
+    });
+    let opened = rx.recv_timeout(std::time::Duration::from_secs(60)).expect("doc.open waited on the FIFO");
+    assert!(opened["documentFonts"].as_array().is_some_and(|f| f.iter().any(|f| f == "Inter")), "{opened}");
+    let _ = std::fs::remove_dir_all(&dir);
+}
+
+fn png() -> Vec<u8> {
+    let image = photocraft_codecs::Image::from_u8(2, 2, photocraft_codecs::ChannelLayout::Rgba, [32, 64, 128, 255].repeat(4)).unwrap();
+    photocraft_codecs::encode(&image, photocraft_codecs::Format::Png, &Default::default()).unwrap()
+}
+
 fn tempfile_dir() -> std::path::PathBuf {
     let dir = std::env::temp_dir().join(format!(
         "pc-document-fonts-{}-{}",

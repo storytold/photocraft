@@ -116,9 +116,10 @@ impl AuthorizedWorkspace {
     }
 
     /// Registers the fonts in the `Document Fonts` folder beside the file `path` names and returns
-    /// their families, sorted (#5464). The folder and its fonts are read through the root
-    /// capability that holds the file, never through a pathname, so a root link retargeted after
-    /// launch grants nothing new and a font linked out of the root is not read.
+    /// their families, sorted (#5464). The folder and its fonts are read through a capability for
+    /// the file's own folder, opened through the root that holds the file, never through a
+    /// pathname: a root link retargeted after launch grants nothing new, and the folder and its
+    /// fonts resolve only inside the document's folder, as the app's open does.
     pub fn activate_document_fonts(&self, path: &str) -> Vec<String> {
         use photocraft_engine::document_fonts as fonts;
         let Some((root, relative)) = self.read.iter().find_map(|root| {
@@ -128,18 +129,24 @@ impl AuthorizedWorkspace {
         }) else {
             return Vec::new();
         };
-        let folder = relative.parent().unwrap_or(Path::new("")).join(fonts::FOLDER);
-        let Ok(dir) = root.dir.open_dir(&folder) else {
+        let parent = relative.parent().unwrap_or(Path::new(""));
+        let base = if parent.as_os_str().is_empty() { root.dir.try_clone() } else { root.dir.open_dir(parent) };
+        let Ok(base) = base else {
             return Vec::new();
         };
-        let Ok(entries) = dir.entries() else {
+        let folder = Path::new(fonts::FOLDER);
+        let Ok(entries) = base.read_dir(folder) else {
             return Vec::new();
         };
-        let mut names: Vec<String> =
-            entries.filter_map(|e| e.ok()?.file_name().into_string().ok()).filter(|name| fonts::is_font_file(Path::new(name))).collect();
+        let mut names: Vec<String> = entries
+            .filter_map(|e| e.ok()?.file_name().into_string().ok())
+            .filter(|name| fonts::is_font_file(Path::new(name)))
+            .filter(|name| base.metadata(folder.join(name)).is_ok_and(|m| m.is_file()))
+            .collect();
         names.sort();
         names.truncate(fonts::MAX_FILES);
-        let families = names.iter().flat_map(|name| fonts::register(root.path.join(&folder).join(name), || read_font_in(&dir, name))).collect();
+        let families =
+            names.iter().flat_map(|name| fonts::register(root.path.join(parent).join(folder).join(name), || read_font_in(&base, &folder.join(name)))).collect();
         fonts::sorted(families)
     }
 
@@ -395,9 +402,18 @@ const MAX_JPEG_SEGMENTS: usize = 4096;
 /// marker.
 const MAX_JPEG_PADDING: usize = 64;
 
-/// One regular font file directly in `dir`, if it is no larger than a document font may be.
-fn read_font_in(dir: &Dir, name: &str) -> Option<Vec<u8>> {
-    let mut file = dir.open(name).ok()?;
+/// One regular font file at `path` below `dir`, if it is no larger than a document font may be.
+/// The open does not wait on a FIFO or device that has no writer; the regular-file check on the
+/// opened handle then refuses it.
+fn read_font_in(dir: &Dir, path: &Path) -> Option<Vec<u8>> {
+    let mut options = OpenOptions::new();
+    options.read(true);
+    #[cfg(unix)]
+    {
+        use cap_std::fs::OpenOptionsExt;
+        options.custom_flags(rustix::fs::OFlags::NONBLOCK.bits() as i32);
+    }
+    let mut file = dir.open_with(path, &options).ok()?;
     let metadata = file.metadata().ok()?;
     if !metadata.is_file() || metadata.len() > photocraft_engine::document_fonts::MAX_FILE_BYTES {
         return None;

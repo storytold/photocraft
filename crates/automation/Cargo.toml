@@ -46,6 +46,10 @@ photocraft-gpu = { workspace = true, optional = true }
 wgpu = { version = "30", default-features = false, features = ["std", "wgsl"], optional = true }
 pollster = { version = "1", optional = true }
 
+# Opening a Document Fonts entry without waiting on a writer-less FIFO (#5464).
+[target.'cfg(unix)'.dependencies]
+rustix = { version = "1.1", default-features = false, features = ["std", "fs"] }
+
 [dev-dependencies]
 photocraft-color = { workspace = true }
 photocraft-geom = { workspace = true }
