@@ -1,6 +1,6 @@
 //! Canvas key combinations also reserved by the browser.
 
-use egui::{Key, KeyboardShortcut, Modifiers};
+use egui::{Event, Key, KeyboardShortcut, Modifiers};
 use photocraft_ui_egui::PhotocraftApp;
 use photocraft_ui_egui::shortcuts::{self, SEARCH_COMMAND};
 
@@ -16,10 +16,11 @@ impl FindBindings {
         Self { allowed: (self.ctrl || self.meta) && shortcuts::search_allowed(app), ..self }
     }
 
-    pub(crate) fn matches(self, key: &str, code: &str, mods: Modifiers, composing: bool) -> bool {
-        // eframe resolves a non-letter key (a non-Latin layout) from the physical code.
+    pub(crate) fn matches(self, resolved: &Event, key: &str, code: &str, mods: Modifiers, composing: bool) -> bool {
+        // Raw browser eligibility and eframe's resolved shortcut must agree.
         let is_f = key.eq_ignore_ascii_case("f") || (code == "KeyF" && !is_ascii_letter(key));
         self.allowed
+            && matches!(resolved, Event::Key { key: Key::F, pressed: true, .. })
             && !composing
             && !mods.alt
             && !mods.shift
@@ -56,26 +57,45 @@ fn search_find_bindings(shortcuts: impl IntoIterator<Item = KeyboardShortcut>) -
 mod tests {
     use super::*;
 
+    fn resolved_key(key: Key, pressed: bool) -> Event {
+        Event::Key { key, physical_key: None, pressed, repeat: false, modifiers: Modifiers::CTRL | Modifiers::COMMAND }
+    }
+
     #[test]
     fn browser_find_is_cancelled_for_the_canvas_search_chord() {
         let search = search_find_bindings([KeyboardShortcut::new(Modifiers::COMMAND, Key::F)]);
-        assert!(search.matches("f", "KeyF", Modifiers::CTRL, false));
-        assert!(search.matches("F", "KeyF", Modifiers::MAC_CMD, false));
-        assert!(!search.matches("f", "KeyF", Modifiers::NONE, false));
-        assert!(!search.matches("f", "KeyF", Modifiers::CTRL | Modifiers::MAC_CMD, false));
-        assert!(!search.matches("f", "KeyF", Modifiers::CTRL | Modifiers::SHIFT, false));
-        assert!(!search.matches("f", "KeyF", Modifiers::CTRL | Modifiers::ALT, false));
-        assert!(!search.matches("f", "KeyF", Modifiers::CTRL, true));
-        assert!(!search.matches("g", "KeyG", Modifiers::CTRL, false));
-        assert!(search.matches("а", "KeyF", Modifiers::CTRL, false), "non-Latin layouts resolve the key from its physical code");
-        assert!(!search.matches("u", "KeyF", Modifiers::CTRL, false), "a Latin letter on the physical key wins");
-        assert!(!search.matches("а", "KeyG", Modifiers::CTRL, false));
+        let resolved = resolved_key(Key::F, true);
+        assert!(search.matches(&resolved, "f", "KeyF", Modifiers::CTRL, false));
+        assert!(search.matches(&resolved, "F", "KeyF", Modifiers::MAC_CMD, false));
+        assert!(!search.matches(&resolved, "f", "KeyF", Modifiers::NONE, false));
+        assert!(!search.matches(&resolved, "f", "KeyF", Modifiers::CTRL | Modifiers::MAC_CMD, false));
+        assert!(!search.matches(&resolved, "f", "KeyF", Modifiers::CTRL | Modifiers::SHIFT, false));
+        assert!(!search.matches(&resolved, "f", "KeyF", Modifiers::CTRL | Modifiers::ALT, false));
+        assert!(!search.matches(&resolved, "f", "KeyF", Modifiers::CTRL, true));
+        assert!(!search.matches(&resolved, "g", "KeyG", Modifiers::CTRL, false));
+        assert!(search.matches(&resolved, "а", "KeyF", Modifiers::CTRL, false), "non-Latin layouts resolve the key from its physical code");
+        assert!(!search.matches(&resolved, "u", "KeyF", Modifiers::CTRL, false), "a Latin letter on the physical key wins");
+        assert!(!search.matches(&resolved, "а", "KeyG", Modifiers::CTRL, false));
+    }
+
+    #[test]
+    fn browser_find_requires_the_resolved_press_for_the_same_chord() {
+        let search = search_find_bindings([KeyboardShortcut::new(Modifiers::COMMAND, Key::F)]);
+        let ctrl = Modifiers::CTRL;
+        let resolved_f = resolved_key(Key::F, true);
+
+        assert!(search.matches(&resolved_f, "f", "KeyY", ctrl, false), "Dvorak F works after the layout updates");
+        assert!(!search.matches(&resolved_key(Key::Y, true), "f", "KeyY", ctrl, false), "a stale layout resolves the chord to Y");
+        assert!(!search.matches(&resolved_f, "y", "KeyF", ctrl, false), "a stale F resolution cannot claim another browser chord");
+        assert!(!search.matches(&resolved_key(Key::F, false), "f", "KeyY", ctrl, false));
+        assert!(!search.matches(&Event::Text("f".into()), "f", "KeyY", ctrl, false));
     }
 
     #[test]
     fn search_uses_the_configured_primary_and_alternate_shortcuts() {
         let mut app = PhotocraftApp::new(photocraft_engine::Session::new(), photocraft_ui_egui::Services::default());
-        let ctrl_f = |app: &PhotocraftApp| active_find_bindings(app).matches("f", "KeyF", Modifiers::CTRL, false);
+        let resolved = resolved_key(Key::F, true);
+        let ctrl_f = |app: &PhotocraftApp| active_find_bindings(app).matches(&resolved, "f", "KeyF", Modifiers::CTRL, false);
 
         assert!(ctrl_f(&app));
         app.session.prefs.edit(|prefs| {
@@ -102,7 +122,8 @@ mod tests {
         });
         let prefs_revision = app.session.prefs.rev();
         let bindings = active_find_bindings(&app);
-        let canvas_owns_find = |bindings: FindBindings| bindings.matches("f", "KeyF", Modifiers::CTRL, false);
+        let resolved = resolved_key(Key::F, true);
+        let canvas_owns_find = |bindings: FindBindings| bindings.matches(&resolved, "f", "KeyF", Modifiers::CTRL, false);
         assert!(canvas_owns_find(bindings));
 
         photocraft_ui_egui::menus::invoke(&mut app, &ctx, "help.about", serde_json::json!({}))?;

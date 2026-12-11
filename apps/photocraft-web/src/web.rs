@@ -84,6 +84,8 @@ pub fn start() {
                 (None, bridge, Vec::new())
             }
         };
+        let find_bindings = Rc::new(Cell::new(FindBindings::default()));
+        options = listen_for_search(&canvas, find_bindings.clone(), options);
         let pen_target = canvas.clone();
         let runner = eframe::WebRunner::new();
         // After the runner's own panic handler, so the message is kept and the runner's handler
@@ -109,8 +111,7 @@ pub fn start() {
                     let mut initial = Some(load_initial_preferences(&presets, database.is_some() && !session.actions().list.actions().is_empty()));
                     services.load_prefs = Some(Box::new(move || initial.take().unwrap_or_else(stored_preferences)));
                     let mut app = PhotocraftApp::with_context(cc.egui_ctx.clone(), session, services);
-                    let find_bindings = Rc::new(Cell::new(active_find_bindings(&app)));
-                    listen_for_search(&pen_target, find_bindings.clone());
+                    find_bindings.set(active_find_bindings(&app));
                     if !preset_warnings.is_empty() {
                         photocraft_ui_egui::notices::post(
                             &mut app,
@@ -155,22 +156,41 @@ pub fn start() {
     });
 }
 
-/// eframe forwards the Search shortcut to the app, but leaves the browser's Find action enabled.
-/// Cancel that action on the canvas and let the original event reach eframe.
-fn listen_for_search(target: &web_sys::HtmlCanvasElement, bindings: Rc<Cell<FindBindings>>) {
+/// Pair the canvas keydown with the logical key eframe resolves synchronously.
+fn listen_for_search(canvas: &web_sys::HtmlCanvasElement, bindings: Rc<Cell<FindBindings>>, options: eframe::WebOptions) -> eframe::WebOptions {
     use wasm_bindgen::closure::Closure;
-    let cb = Closure::<dyn FnMut(web_sys::KeyboardEvent)>::new(move |event: web_sys::KeyboardEvent| {
-        if STOPPED.load(Ordering::Relaxed) {
-            return;
-        }
-        let modifiers = egui::Modifiers { alt: event.alt_key(), ctrl: event.ctrl_key(), shift: event.shift_key(), mac_cmd: event.meta_key(), command: false };
-        if bindings.get().matches(&event.key(), &event.code(), modifiers, event.is_composing()) {
-            event.prevent_default();
+    let keydown = Rc::new(Cell::new(None));
+    let cb = Closure::<dyn FnMut(web_sys::KeyboardEvent)>::new({
+        let keydown = keydown.clone();
+        move |event: web_sys::KeyboardEvent| {
+            if !STOPPED.load(Ordering::Relaxed) {
+                keydown.set(Some(event));
+            }
         }
     });
-    if target.add_event_listener_with_callback("keydown", cb.as_ref().unchecked_ref()).is_ok() {
-        cb.forget();
+    // Capture runs before eframe's canvas keydown listener, which uses the bubble phase.
+    if canvas.add_event_listener_with_callback_and_bool("keydown", cb.as_ref().unchecked_ref(), true).is_err() {
+        return options;
     }
+    cb.forget();
+
+    let canvas: web_sys::EventTarget = canvas.clone().into();
+    let stop_propagation = options.should_stop_propagation;
+    let should_stop_propagation = Box::new(move |resolved: &egui::Event| {
+        // current_target is cleared when a dispatch ends, including keydowns eframe ignores.
+        if let Some(event) = keydown.take()
+            && event.target().as_ref() == Some(&canvas)
+            && event.current_target().as_ref() == Some(&canvas)
+        {
+            let modifiers =
+                egui::Modifiers { alt: event.alt_key(), ctrl: event.ctrl_key(), shift: event.shift_key(), mac_cmd: event.meta_key(), command: false };
+            if bindings.get().matches(resolved, &event.key(), &event.code(), modifiers, event.is_composing()) {
+                event.prevent_default();
+            }
+        }
+        stop_propagation(resolved)
+    });
+    eframe::WebOptions { should_stop_propagation, ..options }
 }
 
 /// Pen pressure, tilt, twist and the eraser button from Pointer Events (eframe forwards none of them for pens) into
