@@ -231,8 +231,38 @@ pub(crate) fn recorded_duplicate(s: &Session, mut p: Value) -> Value {
 /// Artboard tool draws or places (`layer.new.artboard` with `exactFit`).
 #[must_use = "pass the shift to `follow_shift`, or the Color Samplers and symmetry stay behind (#9302)"]
 pub(crate) fn fit_canvas_for_new_board(doc: &mut Document) -> (i32, i32) {
+    grow_canvas_by_steps(doc, &[])
+}
+
+/// After a move in a document with artboards, grow the canvas over the moved top-level pixel
+/// layers (pixel layers and smart objects outside every board), as the reference application's
+/// Auto-size Canvas does (#23473): a layer moved past an edge grows the canvas the way
+/// [`fit_canvas_for_new_board`] does for a board (800 x 600, a layer moved to 1100-1300 gives
+/// 1600 x 600), so it is not cut off at the old edge. Moving it back keeps the larger canvas.
+/// Layers inside a board are clipped by it and never grow the canvas; a document without
+/// artboards keeps its canvas.
+#[must_use = "pass the shift to `follow_shift`, or the Color Samplers and symmetry stay behind (#9302)"]
+pub(crate) fn fit_canvas_for_moved_layers(doc: &mut Document, ids: &[LayerId]) -> (i32, i32) {
+    if doc.artboards().is_empty() {
+        return (0, 0);
+    }
+    let canvas = doc.bounds();
+    let loose: Vec<Rect> = doc
+        .layers
+        .iter()
+        .filter(|l| ids.contains(&l.id) && !doc.is_background(l.id) && matches!(l.content, LayerContent::Raster(_) | LayerContent::Smart(_)))
+        .filter_map(crate::layer_multi_cmds::layer_bounds)
+        .collect();
+    if loose.iter().all(|r| canvas.contains_rect(r)) {
+        return (0, 0);
+    }
+    grow_canvas_by_steps(doc, &loose)
+}
+
+/// [`fit_canvas_for_new_board`]'s growth over every board and the `extra` rects.
+fn grow_canvas_by_steps(doc: &mut Document, extra: &[Rect]) -> (i32, i32) {
     let max = i64::from(crate::document_preset_cmds::MAX_DIMENSION);
-    let boards: Vec<Rect> = doc.artboards().iter().map(|b| b.2.rect).collect();
+    let boards: Vec<Rect> = doc.artboards().iter().map(|b| b.2.rect).chain(extra.iter().copied()).collect();
     // How far the canvas grows before and after its `len` on one axis, or `None` past the limit.
     let grow = |edges: &dyn Fn(&Rect) -> (i32, i32), len: u32| {
         let len = i64::from(len);

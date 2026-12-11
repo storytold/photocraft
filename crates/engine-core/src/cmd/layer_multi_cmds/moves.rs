@@ -206,6 +206,9 @@ pub fn translate(s: &mut Session, p: &Value) -> Result<Value> {
         // A board moved past any canvas edge grows the canvas, as a new one does (#1531, #3070).
         if ids.iter().any(|id| doc.layer(*id).is_some_and(|l| l.artboard().is_some())) {
             shift = crate::artboard_cmds::fit_canvas(doc);
+        } else {
+            // A loose layer moved past the canvas grows it too, so it isn't cut off (#23473).
+            shift = crate::artboard_cmds::fit_canvas_for_moved_layers(doc, &ids);
         }
         // The Move tool carries the selection along when it moves several layers whole, or a
         // lone shape, type or smart object, as Photoshop does (#7538, #21860): one step, so Undo
