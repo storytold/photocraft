@@ -2,6 +2,7 @@
 //! name with the current one checked, the saved ones, then Reset, New and Delete, and runs the Window › Workspace
 //! commands. It stays for every tool and hides with the bar.
 
+use craft::ui::testing::pointer::{moved, press, release};
 use egui::accesskit::{Role, Toggled};
 use egui::{Rect, vec2};
 use egui_kittest::Harness;
@@ -106,9 +107,44 @@ fn the_menu_lists_the_built_in_workspaces_sorted_then_reset_new_and_delete() {
     // The menu hangs under the button, not over the bar.
     let button = switcher(&h).unwrap();
     assert!(rows.iter().all(|(_, _, r)| r.top() >= button.bottom()), "below the button");
-    // At the window's right edge the menu ends near the button's right edge: it slides left to fit (#16799).
+    // The menu stays inside the window when the button is near its right edge (#16799).
     let right = rows.iter().map(|(_, _, r)| r.right()).fold(f32::MIN, f32::max);
     assert!((right - button.right()).abs() <= 8.0 && right <= WIDTH, "under the button's right end: rows end at {right}, {button:?}");
+}
+
+#[test]
+fn the_workspace_menu_aligns_to_the_button_away_from_the_window_edge() {
+    for opener in [0.25, 0.75] {
+        let ctx = egui::Context::default();
+        PhotocraftApp::setup_context(&ctx, Default::default());
+        let mut app = PhotocraftApp::with_context(ctx.clone(), photocraft_engine::Session::new(), crate::Services::default());
+        app.run("file.new", json!({"width": 64, "height": 48})).unwrap();
+        app.ui.tool = Tool::Move;
+        let mut h = Harness::builder().with_context(ctx.clone()).with_size(vec2(WIDTH, 900.0)).build_ui_state(
+            |ui, app| {
+                ui.allocate_ui(vec2(900.0, 64.0), |ui| {
+                    ui.set_width(900.0);
+                    crate::panels::options_bar(app, ui);
+                });
+            },
+            app,
+        );
+        h.run_steps(8);
+
+        let button = switcher(&h).expect("the narrowed options bar has a workspace switcher");
+        let at = egui::pos2(egui::lerp(button.left()..=button.right(), opener), button.center().y);
+        h.event(moved(at));
+        h.event(press(at));
+        h.run_steps(1);
+        h.event(release(at));
+        h.run_steps(6);
+
+        let menu = h.query_by_role(Role::Menu).expect("the workspace button opens a menu").rect();
+        assert!(ctx.content_rect().right() - button.right() > menu.width(), "start alignment would also fit in the window");
+        assert!(menu.top() >= button.bottom() - 1.5, "the menu opens below the switcher");
+        assert!(menu.left() < button.left(), "the menu reaches back past the switcher's left edge");
+        assert!((menu.right() - button.right()).abs() < 1.5, "the menu {menu:?} ends where the switcher {button:?} ends");
+    }
 }
 
 #[test]
