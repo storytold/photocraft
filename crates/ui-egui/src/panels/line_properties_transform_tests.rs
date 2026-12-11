@@ -186,6 +186,21 @@ fn w_scales_along_the_line_and_h_across_it_as_scale_paths_steps() {
     assert_eq!((live(&h, id), steps(&h)), before_w);
 }
 
+/// The fields show two decimals for a line, so a change of a hundredth of a pixel is an edit,
+/// while focusing and leaving a field (which re-reads 223.61 for 223.607) is not.
+#[test]
+fn a_hundredth_of_a_pixel_is_an_edit() {
+    let (mut h, id) = line();
+    let n = steps(&h);
+    // Type the decimal mark the fields show (it follows the locale the test runs in): W reads 223.61 or 223,61.
+    let w_text = try_field(&h, "Width").and_then(|node| node.value()).unwrap_or_default();
+    let typed = if w_text.contains(',') { "1,01" } else { "1.01" };
+    type_into(&mut h, "Height", typed);
+    let (_, _, weight, _, _) = live(&h, id);
+    assert!(near(weight, 1.01, 1e-9), "weight {weight}");
+    assert_eq!(steps(&h), n + 1, "one step");
+}
+
 #[test]
 fn w_of_a_plain_line_keeps_its_weight() {
     let (mut h, id) = line();

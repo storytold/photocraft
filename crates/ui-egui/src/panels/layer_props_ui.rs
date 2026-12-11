@@ -246,7 +246,9 @@ fn apply_transform(app: &mut PhotocraftApp, layer: &Layer, linked: bool, tol: (f
 fn transform_section(app: &mut PhotocraftApp, ui: &mut egui::Ui, layer: &Layer, bb: [f64; 4]) {
     let (unit, dpi, ppi) = ruler_unit(app);
     let (dw, dh) = app.session.active().map_or((1.0, 1.0), |s| (f64::from(s.doc.size.width), f64::from(s.doc.size.height)));
-    let step = |extent: f64| (unit.to_px(0.05, dpi, extent, ppi) - unit.to_px(0.0, dpi, extent, ppi)).abs();
+    // Half the last decimal the fields show: a live line shows two (#13265), so a hundredth of a pixel is an edit.
+    let half = if line_row(layer, [bb[0], bb[1]]).is_some() { 0.005 } else { 0.05 };
+    let step = |extent: f64| (unit.to_px(half, dpi, extent, ppi) - unit.to_px(0.0, dpi, extent, ppi)).abs();
     let tol = (edit_tolerance(layer, step(dw)), edit_tolerance(layer, step(dh)));
     let mut key = MemoKey::new();
     key.feed_hash(&(layer.id, bb.map(f64::to_bits), format!("{unit:?}"), [dpi, ppi, dw, dh].map(f64::to_bits), tol.0.to_bits(), tol.1.to_bits()));
