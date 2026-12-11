@@ -101,11 +101,11 @@ fn of_session(p: &Value, key: &str) -> bool {
 }
 
 /// Where session `key`'s last journal entry is, or the new text's own entry its keystrokes fold
-/// into, past the recording's start: entries journaled after it outside history (a new swatch) are
-/// passed over.
+/// into (it carries the session's key too), past the recording's start: entries journaled after it
+/// outside history (a new swatch, another document's new text) are passed over.
 fn session_entry(s: &Session, key: &str) -> Option<usize> {
     let start = s.recording.target.map_or(0, |(start, _)| start);
-    (start..s.journal.len()).rev().find(|&i| s.journal[i].0 == "type.create" || of_session(&s.journal[i].1, key))
+    (start..s.journal.len()).rev().find(|&i| of_session(&s.journal[i].1, key))
 }
 
 /// Take session `key`'s last journal entry out, with where it was: entries journaled after it

@@ -181,6 +181,47 @@ fn a_step_takes_its_own_entry_past_a_later_one() {
     assert_eq!(s.journal.last(), Some(&swatch), "the later entry stays where it was");
     step(&mut s, "type-1", "forward");
     assert_eq!(replayed(&s), [text(&s, id)], "{:?}", s.journal);
+
+    // Keystrokes folded into the new text's entry: no entry of their own to take out, so the step
+    // sets the entry's text again, past the later entry.
+    let mut s = session();
+    let id = s.execute("type.create", json!({"x": 10, "y": 50, "text": "", "size": 20, "coalesce": "type-1"})).unwrap()["layer"].as_u64().unwrap();
+    type_folded(&mut s, "type-1", "Hello");
+    type_folded(&mut s, "type-1", "X");
+    s.execute("swatches.add", json!({"color": {"model": "rgb", "values": [255, 0, 0]}})).unwrap();
+    let swatch = s.journal.last().cloned().unwrap();
+    assert_eq!(replayed(&s), ["HelloX"], "the keystrokes folded: {:?}", s.journal);
+    step(&mut s, "type-1", "back");
+    assert_eq!(text(&s, id), "Hello");
+    assert_eq!(replayed(&s), ["Hello"], "{:?}", s.journal);
+    assert_eq!(s.journal.last(), Some(&swatch), "the later entry stays where it was");
+    step(&mut s, "type-1", "forward");
+    assert_eq!(replayed(&s), ["HelloX"], "{:?}", s.journal);
+}
+
+/// Type into the active text layer the way keystrokes fold into its new text's entry: no `layer`.
+fn type_folded(s: &mut Session, key: &str, typed: &str) {
+    let id = s.active().unwrap().active_layer.unwrap().0;
+    let at = text(s, id).chars().count();
+    s.execute("type.edit", json!({"replace": {"start": at, "end": at, "text": typed}, "coalesce": key})).unwrap();
+}
+
+/// A step sets the text of its own session's new text entry, not another document's new text
+/// journaled after it.
+#[test]
+fn a_step_keeps_another_documents_new_text_entry() {
+    let mut s = session();
+    let id = s.execute("type.create", json!({"x": 10, "y": 50, "text": "", "size": 20, "coalesce": "type-A"})).unwrap()["layer"].as_u64().unwrap();
+    type_folded(&mut s, "type-A", "Hello");
+    type_folded(&mut s, "type-A", "X");
+    s.execute("file.new", json!({"width": 200, "height": 100, "background": "transparent"})).unwrap();
+    s.execute("type.create", json!({"x": 10, "y": 50, "text": "Other", "size": 20, "coalesce": "type-B"})).unwrap();
+    s.execute("document.activate", json!({"offset": -1})).unwrap();
+
+    assert_eq!(step(&mut s, "type-A", "back")["stepped"], true);
+    assert_eq!(text(&s, id), "Hello");
+    let created: Vec<_> = s.journal.iter().filter(|(c, _)| c == "type.create").map(|(_, p)| p["text"].clone()).collect();
+    assert_eq!(created, [json!("Hello"), json!("Other")], "{:?}", s.journal);
 }
 
 /// Taking back a style change made while typing a new text lets the keystrokes taken back after
