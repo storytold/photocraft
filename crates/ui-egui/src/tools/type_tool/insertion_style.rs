@@ -144,6 +144,29 @@ pub(super) fn stored_chars(text: &str) -> usize {
     text.chars().count().saturating_sub(text.matches("\r\n").count())
 }
 
+fn pending_run(p: &TypeInsertionStyle, start: usize, end: usize) -> serde_json::Value {
+    let mut run = json!({
+        "start": start,
+        "end": end,
+        "font": p.style.font_family,
+        "weight": p.style.weight,
+        "italic": p.style.italic,
+    });
+    // The engine already copies inherited metrics, including imported values outside its input limits.
+    if p.size_explicit {
+        run["size"] = json!(p.style.size_pt);
+    }
+    if p.baseline_shift_explicit {
+        run["baselineShift"] = json!(p.style.baseline_shift_pt);
+    }
+    // Setting weight clears an inherited wght axis; restore the chosen font's axes last.
+    run["variations"] = p.style.variations.iter().map(|v| (v.axis.clone(), json!(v.value))).collect::<serde_json::Map<_, _>>().into();
+    if let Some(face) = &p.style.postscript_name {
+        run["postscriptName"] = json!(face);
+    }
+    run
+}
+
 /// Replace and style the inserted characters atomically, including paste and a composition's marked text.
 pub(super) fn replace(app: &mut PhotocraftApp, start: usize, end: usize, text: &str, kind: EditKind) -> bool {
     let Some(ed) = app.ui.text_edit.clone() else { return false };
@@ -153,27 +176,7 @@ pub(super) fn replace(app: &mut PhotocraftApp, start: usize, end: usize, text: &
     if let Some(p) = &pending
         && !text.is_empty()
     {
-        let mut run = json!({
-            "start": start,
-            "end": caret,
-            "font": p.style.font_family,
-            "weight": p.style.weight,
-            "italic": p.style.italic,
-        });
-        // Inherited metrics are already copied by the text edit, including imported values
-        // outside the command's limits for authored metrics.
-        if p.size_explicit {
-            run["size"] = json!(p.style.size_pt);
-        }
-        if p.baseline_shift_explicit {
-            run["baselineShift"] = json!(p.style.baseline_shift_pt);
-        }
-        // Setting weight clears an inherited wght axis; restore the chosen font's axes last.
-        run["variations"] = p.style.variations.iter().map(|v| (v.axis.clone(), json!(v.value))).collect::<serde_json::Map<_, _>>().into();
-        if let Some(face) = &p.style.postscript_name {
-            run["postscriptName"] = json!(face);
-        }
-        params["runs"] = json!([run]);
+        params["runs"] = json!([pending_run(p, start, caret)]);
     }
     if let Err(e) = app.run("type.edit", params) {
         app.ui.status = e;
@@ -267,7 +270,7 @@ pub(crate) fn plain_paste(app: &mut PhotocraftApp) -> Result<serde_json::Value, 
     let pending = pending(app).cloned();
     crate::type_transform::finish(app);
     // Finishing this edit's box may advance its revision, but cannot transfer a typing style to another caret.
-    let pending = pending.and_then(|mut p| {
+    app.ui.type_insertion_style = pending.and_then(|mut p| {
         let st = app.session.active()?;
         let edit = app.ui.text_edit.as_ref()?;
         if st.doc.id.0 != p.document || edit.layer != p.layer || edit.session != p.session || edit.caret != edit.anchor || edit.caret != p.caret {
@@ -278,15 +281,8 @@ pub(crate) fn plain_paste(app: &mut PhotocraftApp) -> Result<serde_json::Value, 
     });
     let start = ed.caret.min(ed.anchor);
     let mut params = json!({"layer": ed.layer, "start": start, "end": ed.caret.max(ed.anchor), "text": text, "coalesce": ed.session});
-    if let Some(p) = &pending {
-        let mut run = json!({"start": start, "end": start.saturating_add(stored_chars(&text)),
-            "font": p.style.font_family, "weight": p.style.weight, "italic": p.style.italic, "size": p.style.size_pt,
-            "baselineShift": p.style.baseline_shift_pt});
-        run["variations"] = p.style.variations.iter().map(|v| (v.axis.clone(), json!(v.value))).collect::<serde_json::Map<_, _>>().into();
-        if let Some(face) = &p.style.postscript_name {
-            run["postscriptName"] = json!(face);
-        }
-        params["runs"] = json!([run]);
+    if let Some(p) = &app.ui.type_insertion_style {
+        params["runs"] = json!([pending_run(p, start, start.saturating_add(stored_chars(&text)))]);
     }
     let reply = app.run(PASTE_PLAIN, params)?;
     if let Some(caret) = reply["caret"].as_u64().and_then(|n| usize::try_from(n).ok())
@@ -295,7 +291,7 @@ pub(crate) fn plain_paste(app: &mut PhotocraftApp) -> Result<serde_json::Value, 
         edit.caret = caret;
         edit.anchor = caret;
     }
-    app.ui.type_insertion_style = pending.and_then(|mut p| {
+    app.ui.type_insertion_style = app.ui.type_insertion_style.take().and_then(|mut p| {
         p.caret = app.ui.text_edit.as_ref()?.caret;
         p.revision = app.session.active()?.revision;
         Some(p)

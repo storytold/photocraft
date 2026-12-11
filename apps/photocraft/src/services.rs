@@ -1,6 +1,7 @@
 //! Native platform services: filesystem, codecs, clipboard, crash recovery, the settings store and
 //! the file panels.
 
+use craft::platform::clipboard::{ClipboardProbe, PROBE_INTERVAL};
 use photocraft_doc::Document;
 use photocraft_format::RecoveryStore;
 use photocraft_ui_egui::{Recoverable, Services};
@@ -9,6 +10,7 @@ use std::future::Future;
 use std::path::{Path, PathBuf};
 use std::rc::Rc;
 use std::sync::Arc;
+use std::time::Instant;
 
 #[cfg(test)]
 mod recovery_tests;
@@ -257,6 +259,33 @@ fn guarded_clipboard_get(mut read: impl FnMut() -> Result<Option<(u32, u32, Vec<
 /// SVG reads use the same recovery boundary as raster clipboard reads.
 fn guarded_clipboard_svg(mut read: impl FnMut() -> Result<Option<Vec<u8>>, String> + 'static) -> photocraft_ui_egui::ClipboardGetSvgFn {
     Box::new(move || crate::crash_guard::guard("Paste", &mut read))
+}
+
+fn guarded_clipboard_text(mut read: impl FnMut() -> Result<Option<String>, String>) -> impl FnMut() -> Result<Option<String>, String> {
+    move || crate::crash_guard::guard("Paste", &mut read)
+}
+
+#[derive(Default)]
+struct TextClipboardProbe {
+    worker: Option<ClipboardProbe>,
+    last_start: Option<Instant>,
+}
+
+impl TextClipboardProbe {
+    fn pasteable(&mut self, wanted: bool, now: Instant, start: impl FnOnce() -> Option<ClipboardProbe>) -> bool {
+        if let Some(available) = self.worker.as_mut().and_then(|worker| worker.pasteable(wanted)) {
+            return available;
+        }
+        self.worker = None;
+        // A disconnected worker can be replaced. Rate-limit failed starts and keep any slow
+        // clipboard check on the worker, where an unresponsive X11 owner cannot stall a frame.
+        if !wanted || self.last_start.is_some_and(|last| now.saturating_duration_since(last) < PROBE_INTERVAL) {
+            return false;
+        }
+        self.last_start = Some(now);
+        self.worker = start();
+        self.worker.as_mut().and_then(|worker| worker.pasteable(wanted)).unwrap_or(false)
+    }
 }
 
 fn guarded_clipboard_set(mut write: impl FnMut(u32, u32, &[u8]) -> Result<(), String> + 'static) -> photocraft_ui_egui::ClipboardSetFn {
@@ -677,25 +706,22 @@ pub fn native(
         }),
         clipboard_get_text: Some({
             let clip = clip.clone();
-            Box::new(move || {
+            Box::new(guarded_clipboard_text(move || {
                 let mut slot = clip.try_borrow_mut().map_err(|_| "clipboard is busy".to_string())?;
                 let cb = match slot.as_mut() {
                     Some(c) => c,
                     None => slot.insert(arboard::Clipboard::new().map_err(|e| e.to_string())?),
                 };
                 clipboard_text(cb.get_text())
-            })
+            }))
         }),
         clipboard_has_text: Some({
-            use craft::platform::clipboard::{ClipboardProbe, SystemClipboard, TEXT};
+            use craft::platform::clipboard::{SystemClipboard, TEXT};
             // Availability checks use format metadata on a worker; only an explicit paste reads text.
-            let probe = RefCell::new(None::<ClipboardProbe>);
+            let probe = RefCell::new(TextClipboardProbe::default());
             Box::new(move |wanted| {
                 let Ok(mut slot) = probe.try_borrow_mut() else { return false };
-                if wanted && slot.is_none() {
-                    *slot = ClipboardProbe::start(Box::new(|| Box::new(SystemClipboard::new())), vec![TEXT], text_wake.clone());
-                }
-                slot.as_mut().and_then(|probe| probe.pasteable(wanted)).unwrap_or(false)
+                slot.pasteable(wanted, Instant::now(), || ClipboardProbe::start(Box::new(|| Box::new(SystemClipboard::new())), vec![TEXT], text_wake.clone()))
             })
         }),
         clipboard_get_svg: Some({

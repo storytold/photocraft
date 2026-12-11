@@ -122,6 +122,47 @@ fn paste_without_formatting_does_not_revive_stale_pending_style_after_a_changed_
 }
 
 #[test]
+fn paste_without_formatting_preserves_imported_metrics_with_a_pending_font() {
+    let mut app = app(Some("X"));
+    let id = create(&mut app, "World");
+    // Simulate the authored size and shift an importer can supply without going through type.edit.
+    let state = app.session.active_mut().unwrap();
+    let layer = Arc::make_mut(state.doc_mut()).layer_mut(LayerId(id)).unwrap();
+    let LayerContent::Text(layer) = &mut layer.content else { panic!("text layer") };
+    photocraft_engine::type_cmds::style_range(layer, 0, 5, &|style| {
+        style.size_pt = 1500.0;
+        style.baseline_shift_pt = 6000.0;
+    });
+    select(&mut app, id, 2, 2);
+    assert!(set_font(&mut app, &json!({"font":"Arial"})));
+    let chosen = pending(&app).unwrap();
+    assert!(!chosen.size_explicit && !chosen.baseline_shift_explicit);
+    let style = chosen.style.clone();
+    assert_eq!((style.size_pt, style.baseline_shift_pt), (1500.0, 6000.0));
+    paste(&mut app);
+    assert_eq!(text(&app, id).text, "WoXrld");
+    assert_eq!(style_at(&app, id, 2), style);
+}
+
+#[test]
+fn paste_without_formatting_keeps_the_pending_style_when_the_command_fails_after_finishing_a_box() {
+    let mut app = app(Some("X"));
+    let id = create(&mut app, "World");
+    select(&mut app, id, 2, 2);
+    assert!(set_font(&mut app, &json!({"font":"Arial","size":48})));
+    // Force the engine to reject the paste after preflight and the box commit.
+    app.ui.type_insertion_style.as_mut().unwrap().style.size_pt = 1500.0;
+    let style = pending(&app).unwrap().style.clone();
+    changed_box(&mut app, id);
+    let revision = app.session.active().unwrap().revision;
+    let error = plain_paste(&mut app).unwrap_err();
+    assert!(error.contains("1296"), "{error}");
+    assert!(app.session.active().unwrap().revision > revision, "the box advanced the revision");
+    assert_eq!(text(&app, id).text, "World");
+    assert_eq!(pending(&app).unwrap().style, style, "the failed paste did not clear the selected typing style");
+}
+
+#[test]
 fn paste_without_formatting_pending_font_and_size_survive_paste_and_following_typed_text() {
     let mut app = app(Some("X\r\nY"));
     let id = create(&mut app, "WéD");
