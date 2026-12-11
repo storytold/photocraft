@@ -199,7 +199,7 @@ pub(super) fn prepare_layer(
     plan.hide_in(&mut pd.layers);
     // A layer moving whole in a clipping group previews with the group (#6700); the layers
     // clipped to a moving base are drawn over the box with it.
-    let clip = (lifted.is_none() && !frame_only).then(|| super::clip::ClipPreview::of(doc, id, max_side)).flatten();
+    let clip = (lifted.is_none() && !frame_only).then(|| super::clip::ClipPreview::of(doc, id, max_side));
     check_cancel(canceled)?;
     if let Some(c) = &clip {
         c.hide_in(&mut pd);
@@ -222,7 +222,7 @@ pub(super) fn prepare_layer(
             })
         });
     let whole = lifted.is_none();
-    let styled = whole && (photocraft_compose::effects::has_effects(layer) || clip.is_some());
+    let styled = whole && (photocraft_compose::effects::has_effects(layer) || clip.as_ref().is_some_and(super::clip::ClipPreview::grouped));
     check_cancel(canceled)?;
     let above = plan.image(max_side);
     check_cancel(canceled)?;

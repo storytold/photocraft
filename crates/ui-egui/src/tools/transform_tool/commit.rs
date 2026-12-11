@@ -429,8 +429,13 @@ pub fn follow_edits(app: &mut PhotocraftApp) {
         a.rebuild(&st.doc, *top);
         a.hide_in(&mut pd.layers);
     }
-    if let Some(c) = &pv.clip {
+    // A clipping mask made or released while the box is open changes the group it previews with.
+    if let Some(c) = pv.clip.as_mut() {
+        c.follow(&st.doc, LayerId(t.layer));
         c.hide_in(&mut pd);
+        if c.grouped() && pv.styled.is_none() {
+            pv.styled = Some(craft::imaging::ui::transform_preview::StyledPreview::new(format!("transform-{}-styled", pv.session)));
+        }
     }
     // Several layers' opacity, fill, visibility and styles are in their composite: composite them
     // again when an edit changed how they look.

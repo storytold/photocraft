@@ -132,3 +132,37 @@ fn a_layer_in_no_clipping_group_draws_its_pixels() {
     begin_on(&mut app, clipped);
     assert!(crate::transform_tool::styled_composite(&app, 1.0).is_none());
 }
+
+/// Releasing the clipping mask while the box is open shows the moving layer whole, as opening the
+/// box after the release does; making it again clips it again.
+#[test]
+fn releasing_the_clipping_mask_under_the_box_shows_the_layer_whole() {
+    let (mut app, _, clipped) = app([20, 20, 30, 30]);
+    begin_on(&mut app, clipped);
+    shift(&mut app, 30.0, 30.0);
+    assert_eq!(at(&composite(&app), 55.0, 70.0)[3], 0.0, "clipped past the base's edge");
+    app.run("layer.releaseClippingMask", json!({})).unwrap();
+    assert!(app.ui.transform.is_some(), "the box stays open");
+    crate::transform_tool::follow_edits(&mut app);
+    let past = crate::transform_tool::styled_composite(&app, 1.0).map(|c| at(&c, 55.0, 70.0));
+    assert!(past.is_none_or(is_blue), "the released layer draws past the base's edge: {past:?}");
+    app.run("layer.createClippingMask", json!({})).unwrap();
+    crate::transform_tool::follow_edits(&mut app);
+    assert_eq!(at(&composite(&app), 55.0, 70.0)[3], 0.0, "clipped again");
+}
+
+/// A layer clipped while the box is open on it shows only through its base.
+#[test]
+fn clipping_the_layer_under_the_box_clips_its_preview() {
+    let (mut app, _, clipped) = app([20, 20, 30, 30]);
+    app.run("layer.releaseClippingMask", json!({})).unwrap();
+    begin_on(&mut app, clipped);
+    shift(&mut app, 30.0, 30.0);
+    assert!(crate::transform_tool::styled_composite(&app, 1.0).is_none(), "no group yet: the bare pixels");
+    app.run("layer.createClippingMask", json!({})).unwrap();
+    assert!(app.ui.transform.is_some(), "the box stays open");
+    crate::transform_tool::follow_edits(&mut app);
+    let c = composite(&app);
+    assert!(is_blue(at(&c, 70.0, 70.0)), "over the base: {:?}", at(&c, 70.0, 70.0));
+    assert_eq!(at(&c, 55.0, 70.0)[3], 0.0, "past the base's edge");
+}

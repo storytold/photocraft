@@ -9,6 +9,9 @@
 //!
 //! Like the styled preview, the composite is drawn over the canvas with Normal blending: the
 //! moving layer's blend mode shows against the layers under it only after the commit.
+//! Likewise a moving clipped layer is drawn over its base, which stays in the document under the
+//! box, rather than inside it: exact where the base is opaque, while where the base is partly
+//! transparent the base and what is under it show through a little more than after the commit.
 
 use craft::imaging::ui::transform_preview::{StylePlan, StyledContent, StyledSource};
 use egui::ColorImage;
@@ -18,17 +21,33 @@ use photocraft_doc::{Document, Layer, LayerContent, LayerId};
 use photocraft_geom::Rect;
 use photocraft_raster::Surface;
 
-use super::preview::{read_surface, solo_layer};
+use super::preview::{composite_image, solo_layer};
 use crate::PhotocraftApp;
 use crate::transform_fx;
 
+/// The clipping group of a layer that moves whole, kept up to date with edits made while the box
+/// is open ([`Self::follow`]).
+pub(crate) struct ClipPreview {
+    group: Option<Group>,
+    max_side: usize,
+}
+
 /// The clipping group a moving layer previews with.
-pub(crate) enum ClipPreview {
+enum Group {
     /// The moving layer is clipped to `base`, which stays: `shape` is the base's pixels.
     Clipped { base: LayerId, shape: Rendered },
     /// The moving layer is a clipping base: the layers clipped to it, from the bottom up, with
     /// their pixels (`None` for an adjustment layer, which has none of its own).
     Base { clipped: Vec<(LayerId, Option<Rendered>)> },
+}
+
+/// Which layers a clipping group holds besides the moving one.
+#[derive(PartialEq)]
+enum Members {
+    /// Clipped to this base.
+    Clipped(LayerId),
+    /// The base of these, from the bottom up.
+    Base(Vec<LayerId>),
 }
 
 /// A layer rendered on its own: its pixels with its masks, without its style, opacity, fill or
@@ -41,55 +60,104 @@ pub(crate) struct Rendered {
 }
 
 impl ClipPreview {
-    /// The clipping group the layer `id` of `doc` moves in, when it moves whole: `None` for a
-    /// layer in no clipping group.
-    pub(super) fn of(doc: &Document, id: LayerId, max_side: usize) -> Option<Self> {
-        let path = doc.path_of(id)?;
-        let (k, parent) = path.split_last()?;
-        let siblings: &[Layer] = if parent.is_empty() {
-            &doc.layers
-        } else {
-            match &doc.layer_at(parent)?.content {
-                LayerContent::Group(g) => &g.children,
-                _ => return None,
-            }
-        };
-        let layer = siblings.get(*k)?;
-        if layer.clipped {
-            let base = siblings.get(..*k)?.iter().rev().find(|l| !l.clipped)?;
-            return Some(Self::Clipped { base: base.id, shape: Rendered::of(doc, base.id, max_side)? });
+    /// The clipping group the layer `id` of `doc` moves in, when it moves whole.
+    pub(super) fn of(doc: &Document, id: LayerId, max_side: usize) -> Self {
+        Self { group: Group::of(doc, id, max_side), max_side }
+    }
+
+    /// Whether the moving layer is in a clipping group: the preview composites it.
+    pub(super) fn grouped(&self) -> bool {
+        self.group.is_some()
+    }
+
+    /// Follows an edit made while the box is open: the moving layer `id` clipped, released or
+    /// given other layers clipped to it in `doc` renders its group again.
+    pub(super) fn follow(&mut self, doc: &Document, id: LayerId) {
+        if members(doc, id) != self.group.as_ref().map(Group::members) {
+            self.group = Group::of(doc, id, self.max_side);
         }
-        let clipped: Vec<_> = siblings
-            .get(k + 1..)?
-            .iter()
-            .take_while(|l| l.clipped)
-            .map(|l| (l.id, (!matches!(l.content, LayerContent::Adjustment(_))).then(|| Rendered::of(doc, l.id, max_side)).flatten()))
-            .collect();
-        (!clipped.is_empty()).then_some(Self::Base { clipped })
+    }
+
+    /// The pixels preparing this preview renders for the layer `id` of `doc`, so a large group
+    /// prepares in the background with the rest.
+    pub(super) fn area(doc: &Document, id: LayerId) -> u64 {
+        let canvas = doc.bounds();
+        let ids = match members(doc, id) {
+            Some(Members::Clipped(base)) => vec![base],
+            Some(Members::Base(ids)) => ids,
+            None => Vec::new(),
+        };
+        ids.iter()
+            .filter_map(|l| doc.layer(*l))
+            .map(|l| photocraft_compose::composite_bounds(l, canvas).unwrap_or(canvas).intersect(&canvas).size().area())
+            .fold(0, u64::saturating_add)
     }
 
     /// Hide in `doc` (the document under the box) the layers this preview draws over the box.
     pub(super) fn hide_in(&self, doc: &mut Document) {
-        if let Self::Base { clipped } = self {
-            for (id, _) in clipped {
-                if let Some(l) = doc.layer_mut(*id) {
-                    l.visible = false;
-                }
+        for id in self.drawn() {
+            if let Some(l) = doc.layer_mut(id) {
+                l.visible = false;
             }
         }
     }
 
     /// The layers drawn over the box besides the moving one.
     pub(super) fn drawn(&self) -> impl Iterator<Item = LayerId> + '_ {
-        let ids: &[(LayerId, Option<Rendered>)] = match self {
-            Self::Base { clipped } => clipped,
-            Self::Clipped { .. } => &[],
+        let ids: &[(LayerId, Option<Rendered>)] = match &self.group {
+            Some(Group::Base { clipped }) => clipped,
+            _ => &[],
         };
         ids.iter().map(|(id, _)| *id)
     }
 }
 
+/// The layers in the clipping group of the layer `id` of `doc`: `None` for a layer in none.
+fn members(doc: &Document, id: LayerId) -> Option<Members> {
+    let path = doc.path_of(id)?;
+    let (k, parent) = path.split_last()?;
+    let siblings: &[Layer] = if parent.is_empty() {
+        &doc.layers
+    } else {
+        match &doc.layer_at(parent)?.content {
+            LayerContent::Group(g) => &g.children,
+            _ => return None,
+        }
+    };
+    if siblings.get(*k)?.clipped {
+        return Some(Members::Clipped(siblings.get(..*k)?.iter().rev().find(|l| !l.clipped)?.id));
+    }
+    let clipped: Vec<_> = siblings.get(k + 1..)?.iter().take_while(|l| l.clipped).map(|l| l.id).collect();
+    (!clipped.is_empty()).then_some(Members::Base(clipped))
+}
+
+impl Group {
+    fn of(doc: &Document, id: LayerId, max_side: usize) -> Option<Self> {
+        Some(match members(doc, id)? {
+            Members::Clipped(base) => Self::Clipped { base, shape: Rendered::of(doc, base, max_side)? },
+            Members::Base(ids) => Self::Base {
+                clipped: ids
+                    .into_iter()
+                    .map(|l| {
+                        let own = doc.layer(l).is_some_and(|l| !matches!(l.content, LayerContent::Adjustment(_)));
+                        (l, own.then(|| Rendered::of(doc, l, max_side)).flatten())
+                    })
+                    .collect(),
+            },
+        })
+    }
+
+    fn members(&self) -> Members {
+        match self {
+            Self::Clipped { base, .. } => Members::Clipped(*base),
+            Self::Base { clipped } => Members::Base(clipped.iter().map(|(id, _)| *id).collect()),
+        }
+    }
+}
+
 impl Rendered {
+    /// Composited at most `max_side` on a side, in bands or reduced: a large layer never takes a
+    /// full-size float copy.
     fn of(doc: &Document, id: LayerId, max_side: usize) -> Option<Self> {
         let layer = doc.layer(id)?;
         let canvas = doc.bounds();
@@ -105,12 +173,8 @@ impl Rendered {
         l.opacity = 1.0;
         l.fill_opacity = 1.0;
         l.blend = BlendMode::Normal;
-        let buf = photocraft_compose::render(&solo, rect);
-        let mut s = Surface::new(PixelFormat::RGBA8);
-        let flat: Vec<f32> = buf.px.iter().flat_map(|p| *p).collect();
-        s.write_region(rect, &flat);
-        let pixels = read_surface(&s, rect, max_side);
-        Some(Self { rect, image: pixels.image, uv: pixels.base_uv })
+        let (image, uv) = composite_image(&solo, rect, max_side);
+        Some(Self { rect, image, uv })
     }
 
     /// The straight `[r, g, b, a]` at the document point `(x, y)`, transparent outside.
@@ -158,7 +222,7 @@ pub struct ClipSource<'a> {
     /// while the box is open show.
     doc: &'a Document,
     layer: &'a Layer,
-    clip: &'a ClipPreview,
+    clip: &'a Group,
     revision: u64,
 }
 
@@ -167,7 +231,7 @@ impl<'a> ClipSource<'a> {
     /// a hidden one.
     pub fn new(app: &'a PhotocraftApp) -> Option<Self> {
         let (t, pv) = (app.ui.transform.as_ref()?, app.transform_preview.as_ref()?);
-        let clip = pv.clip.as_ref()?;
+        let clip = pv.clip.as_ref()?.group.as_ref()?;
         let st = app.session.active().filter(|st| st.doc.id == pv.doc.id)?;
         let layer = st.doc.layer(LayerId(t.layer)).filter(|l| l.visible)?;
         Some(Self { doc: &st.doc, layer, clip, revision: transform_fx::revision_of(st.revision, layer) })
@@ -176,8 +240,8 @@ impl<'a> ClipSource<'a> {
     /// The still layers of the group as they are now.
     fn clipped(&self) -> impl Iterator<Item = (&'a Layer, Option<&'a Rendered>)> + '_ {
         let ids: &'a [(LayerId, Option<Rendered>)] = match self.clip {
-            ClipPreview::Base { clipped } => clipped,
-            ClipPreview::Clipped { .. } => &[],
+            Group::Base { clipped } => clipped,
+            Group::Clipped { .. } => &[],
         };
         ids.iter().filter_map(|(id, px)| Some((self.doc.layer(*id)?, px.as_ref())))
     }
@@ -201,7 +265,7 @@ impl StyledSource for ClipSource<'_> {
     fn compose(&self, plan: &StylePlan, content: &StyledContent) -> Option<ColorImage> {
         let work = transform_fx::work_layer(self.layer, plan.scale);
         match self.clip {
-            ClipPreview::Clipped { base, shape } => {
+            Group::Clipped { base, shape } => {
                 let mut buf = transform_fx::compose(self.doc, &work, plan, content)?;
                 // The base shows its clipped layers at its opacity; hidden, it hides them.
                 let opacity = self.doc.layer(*base).map_or(0.0, |b| if b.visible { b.opacity } else { 0.0 });
@@ -213,7 +277,7 @@ impl StyledSource for ClipSource<'_> {
                 }
                 Some(transform_fx::image(&buf))
             }
-            ClipPreview::Base { .. } => self.compose_group(work, plan, content),
+            Group::Base { .. } => self.compose_group(work, plan, content),
         }
     }
 }
