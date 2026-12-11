@@ -77,7 +77,15 @@ impl B {
             GlowTechnique::Softer => {
                 // Inner glows spread 1 - alpha.
                 let src = if inner { self.shift(In::Shape, 0.0, 0.0, 0.0, true) } else { In::Shape };
-                self.spread_blur(src, (g.size, g.spread), inner, 0.0, 0.0)
+                // #14950: a Size 1 outer glow with Spread 0. `blur_kernel(1.0)` is the identity, so
+                // the glow would stay the hard layer alpha and reach no pixel outside the edge,
+                // exactly as on the CPU. Both compositors expand it by the ¼–½–¼ taps instead
+                // (`photocraft_compose::effects::size_one_kernel`, the kernel `glow_map` applies).
+                if !inner && g.size == 1.0 && g.spread == 0.0 {
+                    self.conv(src, fx::size_one_kernel())
+                } else {
+                    self.spread_blur(src, (g.size, g.spread), inner, 0.0, 0.0)
+                }
             }
         };
         // The same transfer as the CPU's `glow_map`, reach cap included (#11361).
@@ -90,9 +98,11 @@ impl B {
         // satin_map
         let (dx, dy) = offset(s.angle, fx::satin_distance(s));
         let kernel = if s.size == 1.0 { fx::size_one_kernel() } else { fx::tent_kernel(s.size) };
-        let a = self.shift(In::Shape, dx, dy, 0.0, false);
+        // #14984: the CPU's Anti-aliased sub-pixel offset on both copies, on the CPU's gate.
+        let aa = fx::satin_aa_shift(s.anti_alias, &s.contour, s.size);
+        let a = self.shift(In::Shape, dx + aa, dy + aa, 0.0, false);
         let a = self.conv(a, kernel.clone());
-        let c = self.shift(In::Shape, -dx, -dy, 0.0, false);
+        let c = self.shift(In::Shape, -dx + aa, -dy + aa, 0.0, false);
         let c = self.conv(c, kernel);
         self.finish_lut(a, Some(c), s.invert, fx::satin_lut(&s.contour), true, 0);
         1

@@ -267,6 +267,35 @@ impl SourceLoad {
     }
 }
 
+/// A lower bound on retained tiles for an all-RGB JPEG sweep. Leave other inputs to the importer.
+#[cfg(not(target_arch = "wasm32"))]
+fn jpeg_source_tile_bytes(paths: &[String], budget: usize) -> Option<usize> {
+    use std::io::Read as _;
+
+    // Give the pinned parser a bounded prefix. Large metadata or an inconclusive header
+    // falls back to the ordinary import and its existing budget checks.
+    const MAX_HEADER_BYTES: usize = 64 << 10;
+    let mut header = Vec::new();
+    paths.iter().try_fold(0usize, |total, name| {
+        let path = std::path::Path::new(name);
+        if !path.is_file() {
+            return None;
+        }
+        header.clear();
+        std::fs::File::open(path).ok()?.take(budget.min(MAX_HEADER_BYTES) as u64).read_to_end(&mut header).ok()?;
+        if photocraft_formats::detect(&file_name(name), &header) != Some(photocraft_formats::Format::Jpeg) {
+            return None;
+        }
+        let info = photocraft_codecs::jpeg_info(&header)?;
+        if info.layout != photocraft_codecs::ChannelLayout::Rgb || info.width == 0 || info.height == 0 {
+            return None;
+        }
+        // The importer retains at least four bytes per pixel for RGB plus alpha. Swapping
+        // width and height for EXIF orientation cannot change the tile count.
+        Some(total.saturating_add(surface_bytes(info.width as usize, info.height as usize, 4)))
+    })
+}
+
 /// Sources collected so far, with the common format and the first source's ICC profile.
 #[derive(Default)]
 struct Sources {
@@ -316,6 +345,23 @@ fn load_sources(s: &Session, p: &Value, cmd: &str, budget: Option<usize>) -> Res
         Some(Value::String(dir)) => list_images(dir)?,
         _ => Vec::new(),
     };
+    #[cfg(not(target_arch = "wasm32"))]
+    if src.out.is_empty()
+        && paths.len() >= 2
+        && let Some(budget) = budget
+        && let Some(minimum) = jpeg_source_tile_bytes(&paths, budget)
+        && minimum > budget
+    {
+        return Err(crate::allocation::error(
+            cmd,
+            &format!(
+                "{} JPEG sources need at least {} of retained pixels, which exceeds the {} budget before decoding; use fewer or smaller images, or raise \"memoryBudget\"",
+                paths.len(),
+                bytes_text(minimum),
+                bytes_text(budget),
+            ),
+        ));
+    }
     for path in &paths {
         let (name, doc, encoded) = load.load_file(s, path, cmd)?;
         src.add(&mut load, name, &doc, encoded, cmd)?;
@@ -488,23 +534,27 @@ pub fn plane_matrix(pl: &Placement, origin: (f64, f64)) -> Option<Homography> {
 }
 
 /// Photomerge's working-memory budget in bytes, from [`budget_from`]: the `memoryBudget` param,
-/// else `PHOTOCRAFT_PHOTOMERGE_BUDGET_MB`, else half of the machine's physical memory.
+/// else `PHOTOCRAFT_PHOTOMERGE_BUDGET_MB`, else half of physical memory bounded by the available
+/// RAM on Linux. The shared detector includes the process's memory cgroup.
 fn photomerge_memory_budget(p: &Value) -> usize {
     let env_mb = std::env::var("PHOTOCRAFT_PHOTOMERGE_BUDGET_MB").ok();
-    budget_from(p.get("memoryBudget").and_then(Value::as_u64), env_mb.as_deref(), crate::memory::physical_memory())
+    budget_from(p.get("memoryBudget").and_then(Value::as_u64), env_mb.as_deref(), crate::memory::physical_memory(), || {
+        if cfg!(target_os = "linux") { photocraft_raster::memory::system::current().available_ram } else { None }
+    })
 }
 
-/// The budget: `param` (bytes) wins, then `env_mb` (a budget in MiB), then half of `ram` bytes
-/// (4 GiB assumed when unknown) but at least 1 GiB.
-fn budget_from(param: Option<u64>, env_mb: Option<&str>, ram: Option<u64>) -> usize {
+/// Explicit limits take precedence. Cap the automatic allowance after applying the usual RAM
+/// floor, so a small or exhausted container cannot be given a budget larger than its headroom.
+fn budget_from(param: Option<u64>, env_mb: Option<&str>, ram: Option<u64>, available_ram: impl FnOnce() -> Option<u64>) -> usize {
     if let Some(b) = param {
         return usize::try_from(b).unwrap_or(usize::MAX);
     }
     if let Some(mb) = env_mb.and_then(|v| v.trim().parse::<u64>().ok()) {
         return usize::try_from(mb.saturating_mul(1 << 20)).unwrap_or(usize::MAX);
     }
-    let ram = ram.unwrap_or(4 << 30);
-    usize::try_from((ram / 2).max(1 << 30)).unwrap_or(usize::MAX)
+    let default = (ram.unwrap_or(4 << 30) / 2).max(1 << 30);
+    let budget = available_ram().map_or(default, |available| default.min(available.saturating_sub(photocraft_io::memory::RESERVE)));
+    usize::try_from(budget).unwrap_or(usize::MAX)
 }
 
 /// Estimated peak working memory of a Photomerge and the part of it that stays allocated while
@@ -627,27 +677,200 @@ fn apply_photometric(rois: &mut [RoiImage], fmt: PixelFormat, geometry: Option<B
         for y in 0..roi.h {
             for x in 0..roi.w {
                 let r2 = if vig && let Some((pl, sizes)) = geo {
-                    pl[i].inverse((roi.x0 + x as i32) as f64 + 0.5, (roi.y0 + y as i32) as f64 + 0.5).map_or(0.0, |(sx, sy)| {
-                        let (w, h) = (sizes[i].0 as f64, sizes[i].1 as f64);
-                        let (dx, dy) = (sx - w / 2.0, sy - h / 2.0);
-                        (dx * dx + dy * dy) / (w * w / 4.0 + h * h / 4.0)
-                    })
+                    source_r2(&pl[i], sizes[i], (roi.x0 + x as i32) as f64 + 0.5, (roi.y0 + y as i32) as f64 + 0.5)
                 } else {
                     0.0
                 };
                 let k = y * roi.w + x;
                 for c in 0..ch {
-                    let f = photo.factor(i, c, r2);
                     let v = &mut roi.px[k * ch + c];
-                    *v = if fmt.mode == ColorMode::Cmyk { 1.0 - (1.0 - *v) * f } else { *v * f };
-                    if fmt.sample != SampleType::F32 {
-                        *v = v.clamp(0.0, 1.0);
-                    }
+                    *v = scale_sample(*v, photo.factor(i, c, r2), fmt);
                 }
             }
         }
     }
     (photo.gains, photo.vignette)
+}
+
+/// The squared distance of panorama point (`u`, `v`) from the centre of the `size` source that `pl` placed there, over
+/// the squared half diagonal (the vignetting radius of [`panorama::Photometric`]); 0 where no source point maps there.
+fn source_r2(pl: &Placement, size: (usize, usize), u: f64, v: f64) -> f64 {
+    pl.inverse(u, v).map_or(0.0, |(sx, sy)| {
+        let (w, h) = (size.0 as f64, size.1 as f64);
+        let (dx, dy) = (sx - w / 2.0, sy - h / 2.0);
+        (dx * dx + dy * dy) / (w * w / 4.0 + h * h / 4.0)
+    })
+}
+
+/// A colour sample brightened by the factor `f` (CMYK scales the light, not the ink), within range unless float.
+fn scale_sample(v: f32, f: f32, fmt: PixelFormat) -> f32 {
+    let v = if fmt.mode == ColorMode::Cmyk { 1.0 - (1.0 - v) * f } else { v * f };
+    if fmt.sample == SampleType::F32 { v } else { v.clamp(0.0, 1.0) }
+}
+
+/// Vignette estimates read the layers box-averaged to at most this many pixels across: the falloff is smooth, and
+/// [`panorama::photometric`] samples about 40 000 points of the overlaps anyway.
+const VIGNETTE_SIDE: usize = 1024;
+
+/// The light in `surf`'s colour channels and its coverage, box-averaged over `k × k` pixels on a grid aligned to the
+/// origin. The estimate fits light: CMYK reads as the red, green and blue light its inks let through, Lab as one
+/// channel, its lightness as encoded luminance ([`lab_light`]).
+fn roi_downsampled(surf: &Surface, k: usize) -> Result<RoiImage> {
+    let fmt = surf.format();
+    let cmyk = fmt.mode == ColorMode::Cmyk;
+    let lab = fmt.mode == ColorMode::Lab;
+    let n = fmt.channels();
+    let cc = match fmt.mode {
+        ColorMode::Cmyk => 3,
+        ColorMode::Lab => 1,
+        mode => mode.color_channels(),
+    };
+    let b = surf.content_bounds();
+    if b.is_empty() {
+        return Ok(RoiImage { x0: 0, y0: 0, w: 0, h: 0, ch: cc, px: Vec::new(), alpha: Vec::new() });
+    }
+    let ki = k as i32;
+    let (gx0, gy0) = (b.x0.div_euclid(ki), b.y0.div_euclid(ki));
+    let (w, h) = (((b.x1 - gx0 * ki) as usize).div_ceil(k), ((b.y1 - gy0 * ki) as usize).div_ceil(k));
+    let overflow = || crate::allocation::error("Auto-Align", "vignette estimate size overflowed");
+    let cells = w.checked_mul(h).ok_or_else(overflow)?;
+    let samples = cells.checked_mul(cc).ok_or_else(overflow)?;
+    let mut px = crate::allocation::capacity(samples, "Auto-Align vignette estimate")?;
+    px.resize(samples, 0.0f32);
+    let mut alpha = crate::allocation::capacity(cells, "Auto-Align vignette estimate")?;
+    alpha.resize(cells, 0.0f32);
+    let mut row = vec![0.0f32; w * k * n];
+    for y in gy0 * ki..(gy0 + h as i32) * ki {
+        surf.read_region_into(Rect::new(gx0 * ki, y, (gx0 + w as i32) * ki, y + 1), &mut row);
+        let line = ((y - gy0 * ki) as usize / k) * w;
+        for (x, q) in row.chunks_exact(n).enumerate() {
+            let cell = line + x / k;
+            let a = if fmt.alpha { q[n - 1] } else { 1.0 };
+            alpha[cell] += a;
+            for c in 0..cc {
+                let light = if cmyk {
+                    (1.0 - q[c]) * (1.0 - q[3])
+                } else if lab {
+                    lab_light(q[0])
+                } else {
+                    q[c]
+                };
+                px[cell * cc + c] += light * a;
+            }
+        }
+    }
+    let area = (k * k) as f32;
+    for (cell, a) in alpha.iter_mut().enumerate() {
+        for v in &mut px[cell * cc..(cell + 1) * cc] {
+            *v = if *a > 0.0 { *v / *a } else { 0.0 };
+        }
+        *a /= area;
+    }
+    Ok(RoiImage { x0: gx0, y0: gy0, w, h, ch: cc, px, alpha })
+}
+
+/// The vignetting falloff shared by `layers`, each warped into canvas coordinates by its placement from a `size` frame
+/// (Auto-Align's Vignette Removal, #14197): Photomerge's estimate from the layers' overlaps, read at most
+/// [`VIGNETTE_SIDE`] pixels across. Exposure gains are estimated beside it, so a brighter layer isn't taken for
+/// vignetting, and then dropped. `[0, 0]` when the overlaps show none: too few, or every scene point at about the same
+/// radius in each layer (a bracket whose layers nearly coincide).
+pub fn estimate_vignette(layers: &[(&Surface, &Placement)], size: (usize, usize)) -> Result<[f64; 2]> {
+    let area = layers.iter().fold(Rect::EMPTY, |a, (s, _)| a.union(&s.content_bounds()));
+    if area.is_empty() {
+        return Ok([0.0, 0.0]);
+    }
+    let k = (area.width().max(area.height()) as usize).div_ceil(VIGNETTE_SIDE).max(1);
+    let rois = layers.iter().map(|(s, _)| roi_downsampled(s, k)).collect::<Result<Vec<_>>>()?;
+    // The same source points, landing on the `k`× smaller grid: a cell's centre is the centre of its `k × k` pixels.
+    let shrink = Homography([1.0 / k as f64, 0.0, 0.0, 0.0, 1.0 / k as f64, 0.0, 0.0, 0.0, 1.0]);
+    let placements: Vec<Placement> = layers.iter().map(|(_, pl)| Placement { h: shrink.mul(&pl.h), ..(*pl).clone() }).collect();
+    let sizes = vec![size; layers.len()];
+    Ok(panorama::photometric(&rois, Some((&placements, &sizes)), true, true).vignette)
+}
+
+/// `surf`, warped into canvas coordinates by `pl` from a `size` frame, with the falloff `vignette`
+/// ([`estimate_vignette`]) divided out of its colour channels: of the light that CMYK's inks let through
+/// ([`brighten_cmyk`]) and of Lab's lightness ([`brighten_lab`]).
+pub fn remove_vignette(surf: &Surface, pl: &Placement, size: (usize, usize), vignette: [f64; 2]) -> Surface {
+    let fmt = surf.format();
+    let (n, cc) = (fmt.channels(), fmt.mode.color_channels());
+    let photo = panorama::Photometric { gains: vec![vec![1.0; cc]], vignette };
+    let b = surf.content_bounds();
+    let mut out = surf.clone();
+    let mut row = vec![0.0f32; b.width() as usize * n];
+    for y in b.y0..b.y1 {
+        let line = Rect::new(b.x0, y, b.x1, y + 1);
+        surf.read_region_into(line, &mut row);
+        for (x, q) in (b.x0..).zip(row.chunks_exact_mut(n)) {
+            let f = photo.factor(0, 0, source_r2(pl, size, x as f64 + 0.5, y as f64 + 0.5));
+            match fmt.mode {
+                ColorMode::Cmyk => brighten_cmyk(q, f, fmt),
+                ColorMode::Lab => brighten_lab(q, f, fmt),
+                _ => {
+                    for v in &mut q[..cc] {
+                        *v = scale_sample(*v, f, fmt);
+                    }
+                }
+            }
+        }
+        out.write_region(line, &row);
+    }
+    out
+}
+
+/// CMYK pixel `q` with the red, green and blue light its inks let through brightened by the factor `f`, within range
+/// unless float. Only C, M and Y thin out while they can carry it; K thins out as far as the brightest light needs, so a
+/// grey printed in K alone still brightens.
+fn brighten_cmyk(q: &mut [f32], f: f32, fmt: PixelFormat) {
+    let float = fmt.sample == SampleType::F32;
+    let light: [f32; 3] = std::array::from_fn(|c| {
+        let l = (1.0 - q[c]) * (1.0 - q[3]) * f;
+        if float { l } else { l.clamp(0.0, 1.0) }
+    });
+    let k = q[3].min(1.0 - light.iter().fold(0.0f32, |a, l| a.max(*l))).max(0.0);
+    if k >= 1.0 {
+        return;
+    }
+    for c in 0..3 {
+        let v = 1.0 - light[c] / (1.0 - k);
+        q[c] = if float { v } else { v.clamp(0.0, 1.0) };
+    }
+    q[3] = k;
+}
+
+/// CIE L*a*b*'s companding: a tristimulus value relative to white → its `f`, a cube root above a linear toe.
+fn lab_f(t: f32) -> f32 {
+    if t > (6.0f32 / 29.0).powi(3) { t.cbrt() } else { t / (3.0 * (6.0f32 / 29.0).powi(2)) + 4.0 / 29.0 }
+}
+
+/// The inverse of [`lab_f`].
+fn lab_f_inv(f: f32) -> f32 {
+    if f > 6.0 / 29.0 { f * f * f } else { 3.0 * (6.0f32 / 29.0).powi(2) * (f - 4.0 / 29.0) }
+}
+
+/// Lab's encoded L (0..1 for L* 0..100) as the sRGB-encoded luminance the vignette is fitted to and divided out of, as
+/// RGB's encoded values are.
+fn lab_light(l: f32) -> f32 {
+    photocraft_color::convert::linear_to_srgb(lab_f_inv((l * 100.0 + 16.0) / 116.0).max(0.0))
+}
+
+/// Lab pixel `q` with its light ([`lab_light`]) brightened by the factor `f`: X, Y and Z grow by the same ratio, as they
+/// do when the light itself is brighter, so a neutral pixel stays neutral and a colour keeps its hue and saturation.
+fn brighten_lab(q: &mut [f32], f: f32, fmt: PixelFormat) {
+    let float = fmt.sample == SampleType::F32;
+    let fy = (q[0] * 100.0 + 16.0) / 116.0;
+    let (a, b) = (q[1] * 255.0 - 128.0, q[2] * 255.0 - 128.0);
+    let xyz = [lab_f_inv(fy + a / 500.0), lab_f_inv(fy), lab_f_inv(fy - b / 200.0)];
+    if xyz[1] <= 0.0 {
+        return;
+    }
+    let light = scale_sample(photocraft_color::convert::linear_to_srgb(xyz[1]), f, fmt);
+    let grow = photocraft_color::convert::srgb_to_linear(light) / xyz[1];
+    let [fx, fy, fz] = xyz.map(|t| lab_f(t * grow));
+    let lab = [(116.0 * fy - 16.0) / 100.0, (500.0 * (fx - fy) + 128.0) / 255.0, (200.0 * (fy - fz) + 128.0) / 255.0];
+    for (v, n) in q.iter_mut().zip(lab) {
+        *v = if float { n } else { n.clamp(0.0, 1.0) };
+    }
 }
 
 /// Per-image seam weights (1 inside an image's seam region, else 0) over each ROI.
@@ -1442,7 +1665,7 @@ pub fn specs() -> Vec<CommandSpec> {
             label: "Photomerge…",
             menu: &["File", "Automate"],
             shortcut: None,
-            params: r##"{"paths":[str]|folder,"useOpenDocuments":bool=false,"layout":"auto|perspective|cylindrical|spherical|collage|reposition","blend":bool=true,"vignetteRemoval":bool=false,"geometricCorrection":bool=false,"contentAwareFill":bool=false,"focalLength":mm=0 (35 mm equivalent; 0 = EXIF or estimated),"memoryBudget":bytes?=half of RAM} → new document, one masked layer per image"##,
+            params: r##"{"paths":[str]|folder,"useOpenDocuments":bool=false,"layout":"auto|perspective|cylindrical|spherical|collage|reposition","blend":bool=true,"vignetteRemoval":bool=false,"geometricCorrection":bool=false,"contentAwareFill":bool=false,"focalLength":mm=0 (35 mm equivalent; 0 = EXIF or estimated),"memoryBudget":bytes? (defaults to half of RAM, capped by available memory on Linux)} → new document, one masked layer per image"##,
             enabled: always,
             run: photomerge,
             journal: true,
