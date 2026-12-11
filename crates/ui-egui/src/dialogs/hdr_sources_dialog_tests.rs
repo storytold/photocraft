@@ -271,3 +271,41 @@ fn ok_align_remove_and_add_open_files_grey_as_measured() {
     h.run_steps(3);
     assert!(!disabled(&h, "Add Open Files"), "a document is open");
 }
+
+/// The align box confirmed with OK opens the next source dialog as it was left; the list starts empty again.
+#[test]
+fn the_confirmed_align_box_is_remembered_and_the_list_is_not() {
+    let (_, p) = pngs("remember", &[("dark.png", 40), ("bright.png", 200)], 8, 6);
+    let mut app = app_answering([]);
+    let id = open_from_menu(&mut app);
+    set(&mut app, id, FILES, json!(p));
+    set(&mut app, id, ALIGN, json!(false));
+    crate::dialogs::testing::confirm(&mut app, id).unwrap();
+    let form_id = app.framework.dialogs.get::<HostedParamDialog>().expect("the settings form opened").id();
+    crate::dialogs::testing::cancel(&mut app, form_id).unwrap();
+
+    let id = open_from_menu(&mut app);
+    let fields = values(&app, id);
+    assert_eq!(fields.bool(ALIGN), Some(false), "align stays off");
+    assert!(files(&fields).is_empty(), "the list is not remembered");
+}
+
+/// An align choice the settings form remembered before this dialog existed carries over once; after that, this
+/// dialog's own memory decides.
+#[test]
+fn an_align_choice_remembered_by_the_settings_form_carries_over() {
+    use craft::ui::runtime::memory::{SaveKey, set_saved_value};
+    let mut app = app_answering([]);
+    let mut before = DialogFields::new();
+    before.set(ALIGN, FieldValue::Bool(false));
+    set_saved_value(app.ctx(), &SaveKey::named(format!("photocraft.{COMMAND}")), Some(before));
+    let id = open_from_menu(&mut app);
+    assert_eq!(values(&app, id).bool(ALIGN), Some(false), "the old choice carries over");
+    crate::dialogs::testing::cancel(&mut app, id).unwrap();
+
+    let mut own = DialogFields::new();
+    own.set(ALIGN, FieldValue::Bool(true));
+    set_saved_value(app.ctx(), &SaveKey::named(format!("photocraft.{KEY}")), Some(own));
+    let id = open_from_menu(&mut app);
+    assert_eq!(values(&app, id).bool(ALIGN), Some(true), "this dialog's own memory wins");
+}
