@@ -83,7 +83,7 @@ impl<'a> LayerStyleSource<'a> {
 }
 
 /// The document's `revision` mixed with what the preview shows beyond the document's pixels.
-fn revision_of(revision: u64, layer: &Layer) -> u64 {
+pub(crate) fn revision_of(revision: u64, layer: &Layer) -> u64 {
     use std::hash::{Hash, Hasher};
     let mut hasher = std::collections::hash_map::DefaultHasher::new();
     (revision, layer.id.0, layer.opacity.to_bits(), layer.fill_opacity.to_bits()).hash(&mut hasher);
@@ -117,7 +117,7 @@ fn rect(r: PixelRect) -> Rect {
 /// Composite the resampled `content` with `work`'s style over `plan.shown`, on transparency.
 /// `work` is [`work_layer`] at `plan.scale`; `doc` gives the global light and the patterns. `None`
 /// when `content` does not fill its rectangle.
-fn compose(doc: &Document, work: &Layer, plan: &StylePlan, content: &StyledContent) -> Option<Buffer> {
+pub(crate) fn compose(doc: &Document, work: &Layer, plan: &StylePlan, content: &StyledContent) -> Option<Buffer> {
     let content_rect = rect(content.rect);
     if content.texels.len() != content_rect.width() as usize * content_rect.height() as usize {
         return None;
@@ -180,7 +180,7 @@ fn bands<T: Send>(out: &mut [T], len: usize, band: impl Fn(usize, &mut [T]) + Sy
 }
 
 /// `buf` as premultiplied texels.
-fn image(buf: &Buffer) -> ColorImage {
+pub(crate) fn image(buf: &Buffer) -> ColorImage {
     let (w, h) = (buf.rect.width() as usize, buf.rect.height() as usize);
     let mut px = vec![Color32::TRANSPARENT; w * h];
     bands(&mut px, w, |y, row| {

@@ -429,6 +429,9 @@ pub fn follow_edits(app: &mut PhotocraftApp) {
         a.rebuild(&st.doc, *top);
         a.hide_in(&mut pd.layers);
     }
+    if let Some(c) = &pv.clip {
+        c.hide_in(&mut pd);
+    }
     // Several layers' opacity, fill, visibility and styles are in their composite: composite them
     // again when an edit changed how they look.
     if let Some(sv) = pv.several.as_mut() {

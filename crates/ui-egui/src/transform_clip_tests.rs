@@ -1,0 +1,134 @@
+//! Free Transform keeps a clipping group clipped while the box is open (#6700), through the real
+//! session: the clipping mask made by its command, the box opened on either layer and moved, and
+//! the composite the canvas draws for the moving layer.
+
+use egui::ColorImage;
+use photocraft_doc::LayerId;
+use serde_json::json;
+
+use crate::PhotocraftApp;
+use craft::imaging::ui::transform_preview::StylePlan;
+
+/// A 200 × 160 document: a 40 × 40 red base at (60, 60) and, clipped to it, a layer of blue over
+/// `clip` (x, y, width, height). Returns the base's and the clipped layer's ids.
+fn app(clip: [u32; 4]) -> (Box<PhotocraftApp>, LayerId, LayerId) {
+    let mut app = PhotocraftApp::new(photocraft_engine::Session::new(), crate::Services::default());
+    app.run("file.new", json!({"width": 200, "height": 160, "mode": "rgb", "depth": 8})).unwrap();
+    let fill = |app: &mut PhotocraftApp, name: &str, [x, y, w, h]: [u32; 4], color: &str| {
+        app.run("layer.new.layer", json!({ "name": name })).unwrap();
+        app.run("select.rect", json!({"x": x, "y": y, "width": w, "height": h})).unwrap();
+        app.run("edit.fill", json!({ "color": color })).unwrap();
+        app.run("select.deselect", json!({})).unwrap();
+        active(app)
+    };
+    let base = fill(&mut app, "base", [60, 60, 40, 40], "#ff0000");
+    let clipped = fill(&mut app, "clipped", clip, "#0000ff");
+    app.run("layer.createClippingMask", json!({})).unwrap();
+    assert!(app.session.active().unwrap().doc.layer(clipped).unwrap().clipped, "the clipping mask is made");
+    app.sync_views();
+    (app, base, clipped)
+}
+
+fn active(app: &PhotocraftApp) -> LayerId {
+    app.session.active().unwrap().active_layer.unwrap()
+}
+
+fn begin_on(app: &mut PhotocraftApp, id: LayerId) {
+    app.run("layer.select", json!({ "layer": id.0 })).unwrap();
+    let ctx = app.ctx().clone();
+    crate::transform_tool::begin(app, &ctx).unwrap();
+}
+
+/// Move the box by `(dx, dy)`.
+fn shift(app: &mut PhotocraftApp, dx: f64, dy: f64) {
+    app.ui.transform.as_mut().unwrap().edit_box(|b| {
+        for p in &mut b.quad {
+            p.x += dx;
+            p.y += dy;
+        }
+    });
+}
+
+/// What the box draws for the moving layer.
+fn composite(app: &PhotocraftApp) -> (ColorImage, StylePlan) {
+    crate::transform_tool::styled_composite(app, 1.0).expect("the moving layer is composited with its clipping group")
+}
+
+/// The composite at a document point, as unmultiplied `[r, g, b, a]` in 0..=1.
+fn at(c: &(ColorImage, StylePlan), x: f64, y: f64) -> [f32; 4] {
+    let (image, plan) = c;
+    let px = (x * plan.scale).floor() as i32 - plan.shown.x0;
+    let py = (y * plan.scale).floor() as i32 - plan.shown.y0;
+    if px < 0 || py < 0 || px as usize >= image.size[0] || py as usize >= image.size[1] {
+        return [0.0; 4];
+    }
+    image.pixels[py as usize * image.size[0] + px as usize].to_srgba_unmultiplied().map(|v| f32::from(v) / 255.0)
+}
+
+fn is_blue(p: [f32; 4]) -> bool {
+    p[3] > 0.99 && p[2] > 0.95 && p[0] < 0.05
+}
+
+fn is_red(p: [f32; 4]) -> bool {
+    p[3] > 0.99 && p[0] > 0.95 && p[2] < 0.05
+}
+
+/// The document under the box at a point, as unmultiplied `[r, g, b, a]`.
+fn under(app: &PhotocraftApp, x: i32, y: i32) -> [f32; 4] {
+    let doc = &app.transform_preview.as_ref().unwrap().doc;
+    photocraft_compose::render(doc, photocraft_geom::Rect::new(x, y, x + 1, y + 1)).px[0]
+}
+
+/// Moving the clipping base: the clipped layer stays where it is and shows through the base where
+/// the box has taken it, as the commit leaves it.
+#[test]
+fn a_moving_base_keeps_showing_the_layer_clipped_to_it() {
+    // The clipped layer covers the canvas: only the base decides where it shows.
+    let (mut app, base, _) = app([0, 0, 200, 160]);
+    begin_on(&mut app, base);
+    shift(&mut app, 50.0, 0.0);
+    let c = composite(&app);
+    assert!(is_blue(at(&c, 130.0, 80.0)), "inside the moved base: {:?}", at(&c, 130.0, 80.0));
+    assert_eq!(at(&c, 70.0, 80.0)[3], 0.0, "where the base was, nothing is drawn over the box");
+    // The clipped layer is drawn with the base, not also under the box, clipped to nothing.
+    assert!(!is_blue(under(&app, 130, 80)), "{:?}", under(&app, 130, 80));
+    crate::transform_tool::commit(&mut app);
+    assert!(app.ui.transform.is_none(), "committed");
+    let doc = &app.session.active().unwrap().doc;
+    let done = |x, y| photocraft_compose::render(doc, photocraft_geom::Rect::new(x, y, x + 1, y + 1)).px[0];
+    assert!(is_blue(done(130, 80)) && !is_blue(done(70, 80)), "the preview showed what the commit leaves");
+}
+
+/// The clipped layer moves over the base's edge: only the part over the base shows.
+#[test]
+fn a_moving_clipped_layer_shows_only_through_its_base() {
+    let (mut app, base, clipped) = app([20, 20, 30, 30]);
+    begin_on(&mut app, clipped);
+    // Now over 50..80 × 50..80: the base starts at 60.
+    shift(&mut app, 30.0, 30.0);
+    let c = composite(&app);
+    assert!(is_blue(at(&c, 70.0, 70.0)), "over the base: {:?}", at(&c, 70.0, 70.0));
+    assert_eq!(at(&c, 55.0, 70.0)[3], 0.0, "past the base's edge");
+    assert_eq!(at(&c, 70.0, 55.0)[3], 0.0, "past the base's edge");
+    // The base itself stays in the document under the box.
+    assert!(is_red(under(&app, 90, 90)), "{:?}", under(&app, 90, 90));
+    // Hiding the base while the box is open hides what is clipped to it.
+    app.session
+        .edit("hide", |doc, _| {
+            doc.layer_mut(base).unwrap().visible = false;
+            Ok(())
+        })
+        .unwrap();
+    crate::transform_tool::follow_edits(&mut app);
+    assert_eq!(at(&composite(&app), 70.0, 70.0)[3], 0.0, "the hidden base hides its clipped layer");
+}
+
+/// A layer outside any clipping group still draws its bare pixels.
+#[test]
+fn a_layer_in_no_clipping_group_draws_its_pixels() {
+    let (mut app, _, clipped) = app([20, 20, 30, 30]);
+    app.run("layer.releaseClippingMask", json!({})).unwrap();
+    assert!(!app.session.active().unwrap().doc.layer(clipped).unwrap().clipped);
+    begin_on(&mut app, clipped);
+    assert!(crate::transform_tool::styled_composite(&app, 1.0).is_none());
+}
