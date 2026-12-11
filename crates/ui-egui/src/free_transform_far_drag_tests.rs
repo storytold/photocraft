@@ -99,3 +99,31 @@ fn free_transform_far_drag_commits_on_the_pasteboard_at_reduced_zoom() {
     assert_eq!(history.past_len(), before + 1);
     assert_eq!(history.undo_label(), Some("Free Transform"));
 }
+
+#[test]
+fn free_transform_far_drag_does_not_reopen_or_rotate_with_show_transform_controls_on() {
+    let (mut app, paint, other) = app();
+    app.ui.tool_options.move_show_transform = true;
+    testing::shown(&mut app);
+    let before = app.session.active().unwrap().history.past_len();
+    let other_bounds = bounds(&app, other);
+    let from = [570.0, 230.0];
+    let to = [560.0, 315.0];
+
+    drag(&mut app, from, to, Modifiers::NONE);
+
+    assert!(app.ui.transform.is_none(), "Show Transform Controls must not reopen Free Transform on the committing press");
+    let active = app.session.active().unwrap();
+    assert_eq!(active.history.past_len(), before + 1);
+    assert_eq!(active.history.undo_label(), Some("Free Transform"));
+    assert_eq!(active.selected_layers(), vec![paint], "the same drag cannot select or move the layer under it");
+    assert_eq!(bounds(&app, other), other_bounds);
+    assert_eq!(bounds(&app, paint), photocraft_geom::Rect::new(150, 210, 210, 270), "only the pending scale was committed");
+
+    // After releasing the committing press, a fresh drag on a Show Transform Controls handle still works.
+    let corner = [210.0, 270.0];
+    testing::press(&mut app, corner, Modifiers::NONE);
+    testing::move_to(&mut app, [235.0, 295.0], Modifiers::NONE);
+    assert!(app.ui.transform.is_some(), "a new handle drag after release still starts Free Transform");
+    testing::release(&mut app, [235.0, 295.0], Modifiers::NONE);
+}
