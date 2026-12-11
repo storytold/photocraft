@@ -231,7 +231,7 @@ fn context_enabled(app: &PhotocraftApp, item: Item) -> bool {
     }
     let Some((doc, layer)) = gradient_context_layer(app, app.ui.tool) else { return false };
     let locks = doc.effective_locks(layer.id);
-    !locks.all && !locks.transparency && !doc.is_background(layer.id) && !matches!(layer.content, LayerContent::Fill(Fill::Solid(_)))
+    !locks.all && !locks.transparency && !locks.pixels && !doc.is_background(layer.id) && !matches!(layer.content, LayerContent::Fill(Fill::Solid(_)))
 }
 
 fn on_background(app: &PhotocraftApp) -> bool {
