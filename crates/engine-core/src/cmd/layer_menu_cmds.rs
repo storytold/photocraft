@@ -1015,6 +1015,12 @@ pub fn is_empty_layer(e: &EngineError) -> bool {
     matches!(e, EngineError::Other(msg) if msg == EMPTY_LAYER)
 }
 
+/// Whether `l` draws nothing at all: no opacity, or, without effects, no fill opacity or a fill of a colour with none.
+fn draws_nothing(l: &Layer) -> bool {
+    let no_effects = !l.effects.enabled || l.effects.items.is_empty();
+    l.opacity <= 0.0 || (no_effects && (l.fill_opacity <= 0.0 || matches!(&l.content, LayerContent::Fill(photocraft_doc::Fill::Solid(c)) if c.alpha <= 0.0)))
+}
+
 pub fn layer_document(doc: &Document, id: LayerId) -> Result<Document> {
     let l = doc.layer(id).ok_or(EngineError::NoLayer(id))?;
     let layers = clipping_stack(doc, id).unwrap_or_else(|| vec![export_base(l)]);
@@ -1029,7 +1035,9 @@ pub fn layer_document(doc: &Document, id: LayerId) -> Result<Document> {
     } else {
         photocraft_compose::composite_bounds(&layers[0], canvas).unwrap_or(canvas).intersect(&canvas)
     };
-    if area.is_empty() {
+    // A layer that can't draw anything is empty whatever its bounds (a Solid Color fill with no opacity covers the
+    // canvas): said so before the size check, so Export As of several layers skips it, as it did.
+    if area.is_empty() || draws_nothing(&layers[0]) {
         return Err(other(EMPTY_LAYER));
     }
     if u64::from(area.width()) * u64::from(area.height()) > photocraft_compose::MAX_RENDER_PIXELS {

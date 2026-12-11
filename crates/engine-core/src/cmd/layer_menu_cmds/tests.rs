@@ -1013,6 +1013,17 @@ fn a_layer_on_a_canvas_over_one_render_exports_from_its_bounds() {
     assert_eq!((one.size.width, one.size.height), (100, 50));
 }
 
+/// A Solid Color fill with no opacity on a canvas over one render covers the canvas but draws nothing: it is an empty
+/// layer (Export As of several layers skips it), not one too large to export.
+#[test]
+fn a_fill_that_draws_nothing_on_a_canvas_over_one_render_is_empty() {
+    let mut d = Document::new("big", photocraft_doc::Size::new(40_000, 30_000), ColorMode::Rgb, photocraft_color::SampleType::U8);
+    let clear = Layer::new("Clear", LayerContent::Fill(photocraft_doc::Fill::Solid(photocraft_color::Color::rgba(1.0, 0.0, 0.0, 0.0))));
+    let id = d.insert_above(None, clear);
+    let err = layer_document(&d, id).unwrap_err();
+    assert!(is_empty_layer(&err), "{err}");
+}
+
 /// A converted Multichannel document's picture is in its channels and its Background row is transparent: Export As of
 /// that row still writes the printed inks across the canvas, as before the render was bounded to where layers draw.
 #[test]
