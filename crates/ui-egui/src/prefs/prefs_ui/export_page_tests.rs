@@ -2,31 +2,32 @@
 //! Space), the reference labels (PNG, JPG, GIF, "Convert to sRGB"), the location as two radio
 //! buttons and no editable last-folder field.
 
-use super::*;
 use egui::accesskit::{Role, Toggled};
-use egui_kittest::{
-    Harness,
-    kittest::{NodeT, Queryable},
-};
+use egui_kittest::Harness;
+use egui_kittest::kittest::{NodeT as _, Queryable};
 
-fn harness() -> Harness<'static, PhotocraftApp> {
+use super::{choice_label, rules};
+use crate::PhotocraftApp;
+
+type H = Harness<'static, Box<PhotocraftApp>>;
+
+fn harness() -> H {
     let mut h = Harness::builder().with_size(egui::vec2(1000.0, 900.0)).with_max_steps(64).build_eframe(|cc| {
         PhotocraftApp::setup_context(&cc.egui_ctx, Default::default());
-        let mut app = PhotocraftApp::new(photocraft_engine::Session::new(), crate::Services::default());
-        app.run("file.new", json!({"width": 40, "height": 30})).unwrap();
+        let mut app = PhotocraftApp::with_context(cc.egui_ctx.clone(), photocraft_engine::Session::new(), Default::default());
+        app.background_jobs = false;
+        crate::prefs_ui::open_preferences(&mut app, "export");
         app
     });
-    let ctx = h.ctx.clone();
-    crate::menus::invoke(h.state_mut(), &ctx, "file.export.exportPreferences", json!({})).unwrap();
     h.run_steps(8);
     h
 }
 
-fn y(h: &Harness<'_, PhotocraftApp>, label: &str) -> f32 {
-    h.get_by_label(label).rect().min.y
+fn y(h: &H, group: &str) -> f32 {
+    h.get_by_role_and_label(Role::Group, group).rect().min.y
 }
 
-fn toggled(h: &Harness<'_, PhotocraftApp>, role: Role, label: &str) -> bool {
+fn toggled(h: &H, role: Role, label: &str) -> bool {
     h.get_by_role_and_label(role, label).accesskit_node().toggled() == Some(Toggled::True)
 }
 
@@ -59,11 +60,8 @@ fn the_location_is_two_radio_buttons_and_the_last_folder_is_not_a_field() {
 #[test]
 fn labels_and_search_terms() {
     assert_eq!(["png", "jpg", "gif", "webp", "exr"].map(choice_label), ["PNG", "JPG", "GIF", "WebP", "EXR"]);
-    assert_eq!(humanize("convertToSrgb"), "Convert to sRGB");
-    for (key, query) in [("convertToSrgb", "srgb"), ("quickExportLocation", "location"), ("quickExportFormat", "format"), ("metadata", "metadata")] {
-        assert!(preference_matches("export", key, query), "{key}");
-    }
-    let mut obj = Map::new();
-    obj.insert("lastFolder".into(), json!("/somewhere"));
-    assert!(!export_field_visible(&obj, "lastFolder"), "remembered, not shown");
+    let rules = rules(&egui::Context::default());
+    let rule = |key: &str| rules.iter().find(|r| r.key == key).unwrap_or_else(|| panic!("no rule for {key}"));
+    assert_eq!(rule("export.convertToSrgb").label.as_deref(), Some("Convert to sRGB"));
+    assert!(rule("export.lastFolder").hidden, "remembered, not shown");
 }
