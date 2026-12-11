@@ -4098,8 +4098,15 @@ fn overflowing_rtl_line_with_kerning_ends_at_area_edge() {
     let area = TextShape::Area { path: area_poly(&[(0.0, 0.0), (edge, 0.0), (edge, 200.0), (0.0, 200.0)]) };
     let text = "שלום";
     let t = TextLayer { text: text.into(), runs: vec![TextRun { len: text.len(), style }], shape: area, ..Default::default() };
-    let l = e.layout(&with_para(t, ParagraphStyle { align: TextAlign::Right, ..Default::default() }), 72.0);
+    let l = e.layout(&with_para(t.clone(), ParagraphStyle { align: TextAlign::Right, ..Default::default() }), 72.0);
     let ln = &l.lines[0];
     assert!(ln.x1 - ln.x0 > edge as f32, "the word is wider than the area: {ln:?}");
     assert!((ln.x1 - edge as f32).abs() < 0.01, "the overflowing line ends at the area's right edge: {ln:?}");
+    // A justified last line takes its kerning through its own slack, not a second time.
+    let l = e.layout(&with_para(t.clone(), ParagraphStyle { align: TextAlign::JustifyRight, ..Default::default() }), 72.0);
+    let ln = &l.lines[0];
+    assert!((ln.x1 - edge as f32).abs() < 0.01, "the overflowing justify-right last line ends at the area's right edge: {ln:?}");
+    let l = e.layout(&with_para(t, ParagraphStyle { align: TextAlign::JustifyCenter, ..Default::default() }), 72.0);
+    let ln = &l.lines[0];
+    assert!(((ln.x0 + ln.x1) / 2.0 - edge as f32 / 2.0).abs() < 0.01, "the overflowing justify-center last line is centred on the area: {ln:?}");
 }

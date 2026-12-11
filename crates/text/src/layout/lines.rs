@@ -372,8 +372,11 @@ impl Para<'_> {
         // `adv + line_kern` (mixed scales break at the largest), so move it by the difference.
         // Parley puts an overflowing line at its start edge (`align_when_overflowing` is off):
         // the left one stays there, a right-to-left one ends at the right edge like `Right`.
+        // A justified last line is placed from its real width below, so it takes no correction.
         let unseen = adv + line_kern - adv * self.break_scale;
+        let own_slack = f.last && matches!(self.ps.align, TextAlign::JustifyCenter | TextAlign::JustifyRight);
         let kern_align = match (aligned, self.ps.align) {
+            _ if own_slack => 0.0,
             (false, _) if rtl => unseen,
             (false, _) => 0.0,
             (true, TextAlign::Center) => unseen / 2.0,
