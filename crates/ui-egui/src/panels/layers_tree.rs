@@ -1164,21 +1164,15 @@ impl LayerThumbDisplay {
     }
 
     fn render(&self, surface: &Surface, frame: Rect, request: &ThumbRequest) -> egui::ColorImage {
-        // Keep sampling at thumbnail size, at the same texel centres as thumb_image.
-        let (width, height) = (frame.width().max(1), frame.height().max(1));
-        let scale = f64::from(request.side.max(1)) / f64::from(width.max(height));
-        let (w, h) = ((f64::from(width) * scale).round().max(1.0) as i32, (f64::from(height) * scale).round().max(1.0) as i32);
-        let mut sampled = Buffer::transparent(Rect::new(0, 0, w, h));
         let format = surface.format();
         let mut pixel = [0.0; 4];
-        for y in 0..h {
-            let sy = frame.y0 + (((2 * i64::from(y) + 1) * i64::from(height)) / (2 * i64::from(h))) as i32;
-            for x in 0..w {
-                let sx = frame.x0 + (((2 * i64::from(x) + 1) * i64::from(width)) / (2 * i64::from(w))) as i32;
-                surface.read_pixel(sx, sy, &mut pixel[..format.channels()]);
-                sampled.px[(y * w + x) as usize] = photocraft_raster::to_rgba(&format, &pixel);
-            }
-        }
+        let (w, h, px) = reduced(frame, request.side, |x, y| {
+            surface.read_pixel(x, y, &mut pixel[..format.channels()]);
+            photocraft_raster::to_rgba(&format, &pixel)
+        });
+        let (w, h) = (w as i32, h as i32);
+        let mut sampled = Buffer::transparent(Rect::new(0, 0, w, h));
+        sampled.px = px;
 
         // The shared thumbnail painter blends its picture in sRGB. Composite the checker here
         // in linear light, including the fully transparent texels, so its grid stays continuous.
@@ -1264,6 +1258,55 @@ fn rgba8(c: [f32; 4]) -> [u8; 4] {
     c.map(|v| (v.clamp(0.0, 1.0) * 255.0 + 0.5) as u8)
 }
 
+/// The most layer pixels a thumbnail texel averages along each axis (#12055).
+const THUMB_SAMPLES: u32 = 4;
+
+/// Document area `frame` reduced to a picture `side` pixels on its longer side, at `thumb_image`'s size: each texel
+/// the premultiplied average of up to [`THUMB_SAMPLES`]² pixels spread evenly over its part of the frame, so fine
+/// detail stays legible instead of aliasing to whichever pixel sits at the texel's centre (#12055); a texel spanning
+/// one pixel or less reads the one at its centre. `read` gives the straight RGBA of the pixel at document `(x, y)`; the result is straight RGBA, by rows.
+fn reduced(frame: Rect, side: u32, mut read: impl FnMut(i32, i32) -> [f32; 4]) -> (usize, usize, Vec<[f32; 4]>) {
+    let (fw, fh) = (i64::from(frame.width().max(1)), i64::from(frame.height().max(1)));
+    let scale = f64::from(side.max(1)) / fw.max(fh) as f64;
+    let (w, h) = (((fw as f64 * scale).round() as i64).max(1), ((fh as f64 * scale).round() as i64).max(1));
+    // Samples per texel along each axis: the pixels a texel spans, at most THUMB_SAMPLES.
+    let n = ((fw + w - 1) / w).max((fh + h - 1) / h).clamp(1, i64::from(THUMB_SAMPLES));
+    // The document coordinates of the samples along an axis `len` pixels long from `origin`, `n` per texel of `count`.
+    let samples = |origin: i32, len: i64, count: i64| -> Vec<i32> {
+        (0..count * n).map(|s| origin.saturating_add(((2 * s + 1) * len / (2 * count * n)).min(len - 1) as i32)).collect()
+    };
+    let (xs, ys) = (samples(frame.x0, fw, w), samples(frame.y0, fh, h));
+    let (n, w, h) = (n as usize, w as usize, h as usize);
+    let mut out = Vec::with_capacity(w * h);
+    for rows in ys.chunks_exact(n) {
+        for cols in xs.chunks_exact(n) {
+            let mut sum = [0.0f32; 4];
+            for &y in rows {
+                for &x in cols {
+                    let [r, g, b, a] = read(x, y);
+                    let a = a.clamp(0.0, 1.0);
+                    for (total, v) in sum.iter_mut().zip([r * a, g * a, b * a, a]) {
+                        *total += v;
+                    }
+                }
+            }
+            let [r, g, b, a] = sum;
+            out.push(if a > 0.0 { [r / a, g / a, b / a, a / (n * n) as f32] } else { [0.0; 4] });
+        }
+    }
+    (w, h, out)
+}
+
+/// [`reduced`] as a picture.
+fn reduced_image(frame: Rect, side: u32, read: impl FnMut(i32, i32) -> [f32; 4]) -> egui::ColorImage {
+    let (w, h, px) = reduced(frame, side, read);
+    let pixels = px.into_iter().map(|c| {
+        let [r, g, b, a] = rgba8(c);
+        egui::Color32::from_rgba_unmultiplied(r, g, b, a)
+    });
+    egui::ColorImage::new([w, h], pixels.collect())
+}
+
 impl ThumbSource<LayerThumb<LayerId>> for PhotoThumbs<'_> {
     fn revision(&self, key: &LayerThumb<LayerId>, request: &ThumbRequest) -> Revision {
         let Some(l) = self.source(key) else { return Revision::new(0) };
@@ -1308,10 +1351,10 @@ impl ThumbSource<LayerThumb<LayerId>> for PhotoThumbs<'_> {
         let size = |r: photocraft_geom::Rect| craft::behavior::PixelSize::new(r.width().max(1), r.height().max(1));
         let gray = |surface: &photocraft_raster::Surface| {
             let mut v = [0.0f32; 1];
-            thumb_image(size(canvas), request.side, |x, y| {
-                surface.read_pixel(canvas.x0 + x as i32, canvas.y0 + y as i32, &mut v);
-                let g = (v[0].clamp(0.0, 1.0) * 255.0 + 0.5) as u8;
-                [g, g, g, 255]
+            reduced_image(canvas, request.side, |x, y| {
+                surface.read_pixel(x, y, &mut v);
+                let g = v[0].clamp(0.0, 1.0);
+                [g, g, g, 1.0]
             })
         };
         match key.kind {
@@ -1358,10 +1401,10 @@ impl ThumbSource<LayerThumb<LayerId>> for PhotoThumbs<'_> {
                     }
                     let n = surface.channels();
                     let mut px = [0.0f32; 8];
-                    ThumbRender::Ready(thumb_image(size(frame), request.side, |x, y| {
-                        let Some(px) = px.get_mut(..n) else { return [0; 4] };
-                        surface.read_pixel(frame.x0 + x as i32, frame.y0 + y as i32, px);
-                        rgba8(photocraft_raster::to_rgba(&surface.format(), px))
+                    ThumbRender::Ready(reduced_image(frame, request.side, |x, y| {
+                        let Some(px) = px.get_mut(..n) else { return [0.0; 4] };
+                        surface.read_pixel(x, y, px);
+                        photocraft_raster::to_rgba(&surface.format(), px)
                     }))
                 }
             },
@@ -1409,6 +1452,10 @@ mod layers_row_menu_type_entries_tests;
 #[cfg(test)]
 #[path = "../layers_thumbnail_display_colours_tests.rs"]
 mod layers_thumbnail_display_colours_tests;
+
+#[cfg(test)]
+#[path = "../layers_thumbnail_detail_tests.rs"]
+mod layers_thumbnail_detail_tests;
 
 #[cfg(test)]
 #[path = "../layers_frame_row_cells_tests.rs"]
