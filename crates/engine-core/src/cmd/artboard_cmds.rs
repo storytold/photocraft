@@ -1284,10 +1284,10 @@ fn artboards_to_files(s: &mut Session, p: &Value) -> Result<Value> {
 }
 
 /// The scratch state an export starts from. Building artboards copies their pixels (and the
-/// PNG-8 and PDF paths flatten them), as Render Video's PNG frames are flattened, before the
-/// encoder's own scratch check sees them, and a tile that fails to read gives placeholder pixels:
-/// [`ScratchGuard::check`] refuses them before a file is written, as the export pipeline does for
-/// a document it reads itself.
+/// PNG-8 and PDF paths flatten them), as Render Video's PNG frames are flattened and a Generate
+/// Image Assets asset is built from a copy (#15259), before the encoder's own scratch check sees
+/// them, and a tile that fails to read gives placeholder pixels: [`ScratchGuard::check`] refuses
+/// them before a file is written, as the export pipeline does for a document it reads itself.
 pub(crate) struct ScratchGuard<'a> {
     doc: &'a Document,
     generation: u64,
