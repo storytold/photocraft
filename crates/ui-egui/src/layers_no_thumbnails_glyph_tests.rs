@@ -67,3 +67,28 @@ fn the_kind_glyph_opens_the_thumbnail_menu_whose_sizes_bring_the_thumbnails_back
     h.run_steps(3);
     assert_eq!(h.state().ui.layers_settings.options.thumbnail_size, ThumbSize::Small, "the thumbnails are back");
 }
+
+/// A hidden group keeps the layer menu on its thumbnail (#16777 did not measure hidden rows), but at No Thumbnails
+/// its folder glyph opens the thumbnail menu, or the row would have no way to the sizes (#23461).
+#[test]
+fn a_hidden_groups_glyph_opens_the_thumbnail_menu_at_no_thumbnails() {
+    use crate::panels::layers_tree::{PhotoLayers, THUMB_SIZE, row_menu};
+    use craft::layers::ui::panel::MenuTarget;
+    use craft::layers::ui::tree::{LayerPart, LayerRowKey};
+
+    let mut app = PhotocraftApp::new(Session::new(), crate::Services::default());
+    app.run("file.new", json!({"width": 60, "height": 40})).unwrap();
+    app.run("layer.new.group", json!({"name": "G"})).unwrap();
+    let group = app.session.active().unwrap().active_layer.unwrap();
+    app.run("layer.setProps", json!({"layer": group.0, "visible": false})).unwrap();
+    let offers_sizes = |app: &PhotocraftApp| {
+        let st = app.session.active().unwrap();
+        let tree = PhotoLayers::new(app, st, &Default::default(), false, None);
+        let mut target = MenuTarget::new(Some(LayerRowKey::Layer(group)));
+        target.part = Some(LayerPart::Pixels);
+        row_menu(app, &tree, &target).iter().any(|e| e.value().is_some_and(|v| v.starts_with(THUMB_SIZE)))
+    };
+    assert!(!offers_sizes(&app), "with thumbnails, a hidden group's thumbnail keeps the layer menu");
+    app.ui.layers_settings.options.thumbnail_size = ThumbSize::None;
+    assert!(offers_sizes(&app), "at No Thumbnails the glyph offers the sizes");
+}
