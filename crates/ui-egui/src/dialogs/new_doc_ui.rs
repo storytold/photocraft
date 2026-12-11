@@ -57,6 +57,9 @@ pub(crate) fn open(app: &mut PhotocraftApp) -> DialogId {
             .unmanaged_profile(UNMANAGED)
             .custom_pixel_aspects(custom.clone())
             .app_name("PhotoCraft")
+            // Saved is the second tab, and Create (Enter too) is greyed while it holds no presets (#14037).
+            .saved_after_recent(true)
+            .grey_create_on_empty_saved(true)
             .remember(WINDOW);
         if let Some(size) = clipboard {
             dialog = dialog.clipboard(size);
@@ -293,3 +296,6 @@ pub(crate) fn to_options(settings: &DocumentSettings) -> DocumentOptions {
 
 #[cfg(test)]
 mod tests;
+
+#[cfg(test)]
+mod saved_tab_tests;

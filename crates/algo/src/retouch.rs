@@ -175,6 +175,50 @@ pub fn sponge_single_channel(v: f32, coverage: f32, saturate: bool) -> f32 {
     (v + delta / 255.0 * (k / SPONGE_SINGLE_CHANNEL_FLOW)).clamp(0.0, 1.0)
 }
 
+/// The gain on a colour's chroma for a Desaturate dab of `coverage` in a 32-bit or Lab document
+/// (#13036), measured at Flow 50 % with Vibrance on: `1 − 0.2·coverage`, the 0.9 that fits every
+/// measured colour within about one level in both models.
+#[inline]
+pub fn sponge_chroma_gain(coverage: f32) -> f32 {
+    1.0 - 0.2 * coverage.clamp(0.0, 1.0)
+}
+
+/// Desaturate of a linear RGB colour from a 32-bit document (#13036): the chroma of its Oklab
+/// colour is scaled by [`sponge_chroma_gain`] and lightness is kept, which fits the reference's
+/// six measured colours within one level (read as 8-bit RGB). The weak channels of a colour rise
+/// more than in the 8-bit response. Light above white and negative channels are kept, not
+/// clipped; a grey is returned as it is.
+///
+/// ```
+/// use photocraft_algo::retouch::sponge_oklab_chroma;
+/// assert_eq!(sponge_oklab_chroma([0.5; 3], 0.5), [0.5; 3]);
+/// let out = sponge_oklab_chroma([0.6, 0.02, 0.02], 0.5);
+/// assert!(out[0] < 0.6 && out[1] > 0.02);
+/// ```
+pub fn sponge_oklab_chroma(c: [f32; 3], coverage: f32) -> [f32; 3] {
+    let [r, g, b] = c;
+    let lms = [
+        0.412_221_47 * r + 0.536_332_55 * g + 0.051_445_995 * b,
+        0.211_903_5 * r + 0.680_699_5 * g + 0.107_396_96 * b,
+        0.088_302_46 * r + 0.281_718_85 * g + 0.629_978_7 * b,
+    ]
+    .map(f32::cbrt);
+    let l = 0.210_454_26 * lms[0] + 0.793_617_8 * lms[1] - 0.004_072_047 * lms[2];
+    let a = 1.977_998_5 * lms[0] - 2.428_592_2 * lms[1] + 0.450_593_7 * lms[2];
+    let bb = 0.025_904_037 * lms[0] + 0.782_771_77 * lms[1] - 0.808_675_77 * lms[2];
+    let chroma = a.hypot(bb);
+    if chroma.is_nan() || chroma <= 1e-6 {
+        return c;
+    }
+    let (a, bb) = (a * sponge_chroma_gain(coverage), bb * sponge_chroma_gain(coverage));
+    let lms = [l + 0.396_337_78 * a + 0.215_803_76 * bb, l - 0.105_561_346 * a - 0.063_854_17 * bb, l - 0.089_484_18 * a - 1.291_485_5 * bb].map(|v| v * v * v);
+    [
+        4.076_741_7 * lms[0] - 3.307_711_6 * lms[1] + 0.230_969_93 * lms[2],
+        -1.268_438 * lms[0] + 2.609_757_4 * lms[1] - 0.341_319_4 * lms[2],
+        -0.004_196_086_3 * lms[0] - 0.703_418_6 * lms[1] + 1.707_614_7 * lms[2],
+    ]
+}
+
 /// Compound a reference dab's gain, with closed forms for common spacings.
 #[inline]
 fn sponge_gain(gain: f32, steps: f32) -> f32 {
@@ -413,6 +457,90 @@ pub fn local_blur3x3(
                     if c != a {
                         *v = if av > 1e-6 { *v / av } else { data[i + c] };
                     }
+                }
+            }
+        }
+    };
+    #[cfg(not(target_arch = "wasm32"))]
+    {
+        use rayon::prelude::*;
+        out.par_chunks_mut(stride).enumerate().for_each(row);
+    }
+    #[cfg(target_arch = "wasm32")]
+    {
+        out.chunks_mut(stride).enumerate().for_each(row);
+    }
+    out
+}
+
+/// One Sharpen tool dab with Protect Detail off (#12939), at full strength: each pixel of the
+/// window `[x0, x1) × [y0, y1)` moves away from the mean of its 8 neighbours by half the
+/// difference, `v + ½ × (v − mean8)`, which is the 3x3 kernel `[-1 -1 -1; -1 24 -1; -1 -1 -1] / 16`.
+/// The buffer layout, `bounds` and the edge rule are those of [`local_blur3x3`]. With an alpha
+/// channel (`alpha = Some(index)`) the colour mean is taken premultiplied, so transparent
+/// neighbours don't pull the colour, and a pixel whose neighbours are all transparent keeps its
+/// colour; alpha follows the same rule (#12940). Neither colour nor alpha is clamped: the caller
+/// mixes by strength first and clamps after, so an opaque pixel next to a transparent one stays as
+/// it is and a partial strength keeps the full step's reach. Returns the window's sharpened
+/// pixels, the window as it is when `bounds` is empty, or nothing when the window doesn't lie
+/// inside the buffer.
+///
+/// It costs 9 multiply-adds per channel per pixel, like [`local_blur3x3`].
+#[allow(clippy::too_many_arguments)]
+pub fn local_sharpen3x3(
+    data: &[f32],
+    w: usize,
+    h: usize,
+    ch: usize,
+    alpha: Option<usize>,
+    win: (usize, usize, usize, usize),
+    bounds: (usize, usize, usize, usize),
+) -> Vec<f32> {
+    let (x0, y0, x1, y1) = win;
+    let (ow, oh) = (x1.saturating_sub(x0), y1.saturating_sub(y0));
+    if ow == 0 || oh == 0 || ch == 0 || x1 > w || y1 > h || data.len() < w * h * ch {
+        return Vec::new();
+    }
+    let stride = ow * ch;
+    let (bx0, by0, bx1, by1) = (bounds.0, bounds.1, bounds.2.min(w), bounds.3.min(h));
+    if bx0 >= bx1 || by0 >= by1 {
+        let mut out = Vec::with_capacity(stride * oh);
+        for y in y0..y1 {
+            out.extend_from_slice(&data[(y * w + x0) * ch..(y * w + x1) * ch]);
+        }
+        return out;
+    }
+    let mut out = vec![0.0f32; stride * oh];
+    let row = |(oy, dst): (usize, &mut [f32])| {
+        let y = y0 + oy;
+        for (ox, px) in dst.chunks_exact_mut(ch).enumerate() {
+            let x = x0 + ox;
+            // `px` sums the 8 neighbours first (colour premultiplied by their alpha).
+            for dy in 0..3 {
+                let sy = (y + dy).saturating_sub(1).clamp(by0, by1 - 1);
+                for dx in 0..3 {
+                    if (dx, dy) == (1, 1) {
+                        continue;
+                    }
+                    let sx = (x + dx).saturating_sub(1).clamp(bx0, bx1 - 1);
+                    let i = (sy * w + sx) * ch;
+                    let src = &data[i..i + ch];
+                    let k = alpha.map_or(1.0, |a| src[a]);
+                    for (c, (d, s)) in px.iter_mut().zip(src).enumerate() {
+                        *d += if Some(c) == alpha { *s } else { k * s };
+                    }
+                }
+            }
+            let i = (y * w + x) * ch;
+            let own = &data[i..i + ch];
+            let weight = alpha.map_or(8.0, |a| px[a]);
+            for (c, (v, &o)) in px.iter_mut().zip(own).enumerate() {
+                if Some(c) == alpha {
+                    *v = o + 0.5 * (o - *v / 8.0);
+                } else if weight > 1e-6 {
+                    *v = o + 0.5 * (o - *v / weight);
+                } else {
+                    *v = o;
                 }
             }
         }
