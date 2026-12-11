@@ -908,6 +908,24 @@ fn raise_in_stacking(ctx: &egui::Context, window: Option<u64>) {
     });
 }
 
+/// The floating windows from back to front: the windows never focused at the back in the order they stand in, then
+/// the focused ones from the one focused longest ago to the one focused last, and the window of the active document
+/// at the very front, since making a window's document active brings that window forward.
+pub(crate) fn floating_back_to_front(app: &PhotocraftApp) -> Vec<u64> {
+    let floating = &app.ui.document_windows.floating;
+    let ids: Vec<u64> = floating.iter().map(|(group, _)| group.id).collect();
+    let stacking = app.ctx().data(|d| d.get_temp::<Vec<Option<u64>>>(stacking_key())).unwrap_or_default();
+    let focused: Vec<u64> = stacking.into_iter().flatten().filter(|window| ids.contains(window)).collect();
+    let mut order: Vec<u64> = ids.into_iter().filter(|window| !focused.contains(window)).collect();
+    order.extend(focused);
+    let active = app.session.active().map(|st| st.doc.id);
+    if let Some(front) = floating.iter().find(|(group, _)| active.is_some_and(|doc| group.documents.contains(&doc))).map(|(group, _)| group.id) {
+        order.retain(|window| *window != front);
+        order.push(front);
+    }
+    order
+}
+
 /// Whether the floating window `window` (the container `container`) is minimized now and was not in the last pass. A
 /// focused window that is not minimized comes to the front of the stacking order.
 fn follow_minimized(ctx: &egui::Context, window: u64, container: egui::Id) -> bool {

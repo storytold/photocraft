@@ -44,9 +44,14 @@ fn arrange(h: &mut Area, layout: &str) {
     h.run_steps(4);
 }
 
-/// Each view's zoom and the document point at its centre.
+/// Each document's view zoom and the document point at its centre, in the order the documents were opened: Consolidate
+/// All to Tabs may move a document's tab, and its view goes with it.
 fn cameras(h: &Area) -> Vec<(f32, [f32; 2])> {
-    h.state().0.ui.views.iter().map(|view| (view.zoom, view.center)).collect()
+    let app = &h.state().0;
+    let mut views: Vec<(&str, f32, [f32; 2])> =
+        app.session.documents().iter().zip(&app.ui.views).map(|(st, view)| (st.doc.name.as_str(), view.zoom, view.center)).collect();
+    views.sort_by_key(|(name, ..)| *name);
+    views.into_iter().map(|(_, zoom, center)| (zoom, center)).collect()
 }
 
 fn assert_kept(before: &[(f32, [f32; 2])], after: &[(f32, [f32; 2])], what: &str) {

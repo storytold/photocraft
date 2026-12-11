@@ -114,6 +114,10 @@ pub(super) fn arrange(app: &mut PhotocraftApp, k: &str, p: &Value) -> Result<Val
     if matches!(command, ArrangeCommands::FloatInWindow) && (given("document") || given("position")) {
         return float_in_window(app, p);
     }
+    if matches!(command, ArrangeCommands::ConsolidateAllToTabs) {
+        consolidate_all_to_tabs(app);
+        return Ok(json!({"arrange": k}));
+    }
     let space = space(app);
     let arranged = run_arrange(&mut app.ui.document_windows, command, &space);
     crate::canvas::document_area::apply_arranged(app, arranged);
@@ -124,6 +128,61 @@ pub(super) fn arrange(app: &mut PhotocraftApp, k: &str, p: &Value) -> Result<Val
         Arranged::Views { zoom, location, rotation, .. } => match_views(app, zoom, location, rotation),
         _ => Ok(json!({"arrange": k})),
     }
+}
+
+/// Consolidate All to Tabs: the panes join one tab strip, the pane of the active document first, then the other panes
+/// in pane order (down each column of a grid, the docked panes before the floating windows, those back to front), each
+/// pane's tabs in their own order. The strip shows the session's document order, so the session takes the joined
+/// order; the active document stays active. The cases the framework joins its ordinary way (a split the user made,
+/// several docked panes beside several floating windows, a window of several tabs, a document in two windows) keep
+/// the session's order, as before.
+fn consolidate_all_to_tabs(app: &mut PhotocraftApp) {
+    let active = app.session.active().map(|st| st.doc.id);
+    let in_pane_order = joins_in_pane_order(&app.ui.document_windows, active);
+    if in_pane_order {
+        // One docked pane is the main tab strip, which shows the session's order; a tab drag moves only the
+        // session's documents, so the pane takes that order first.
+        let session: Vec<DocId> = app.session.documents().iter().map(|st| st.doc.id).collect();
+        if let [lone] = app.ui.document_windows.docked.as_mut_slice() {
+            lone.documents.sort_by_key(|id| session.iter().position(|doc| doc == id));
+        }
+        let back_to_front = crate::canvas::document_windows::floating_back_to_front(app);
+        app.ui.document_windows.floating.sort_by_key(|(group, _)| back_to_front.iter().position(|window| *window == group.id));
+    }
+    let space = space(app).consolidate_in_pane_order();
+    let arranged = run_arrange(&mut app.ui.document_windows, ArrangeCommands::ConsolidateAllToTabs, &space);
+    crate::canvas::document_area::apply_arranged(app, arranged);
+    if !in_pane_order {
+        return;
+    }
+    let joined: Vec<DocId> = app.ui.document_windows.docked.first().map(|group| group.documents.clone()).unwrap_or_default();
+    let mut moved = false;
+    for (to, id) in joined.iter().enumerate() {
+        if let Some(from) = crate::canvas::tabs::document_index(app, *id)
+            && from != to
+        {
+            app.session.move_document(from, to);
+            moved = true;
+        }
+    }
+    if moved {
+        app.sync_views();
+    }
+}
+
+/// Whether Consolidate All to Tabs joins `windows` in pane order: the active document stands in a pane, every
+/// document in one window, and the panes are an arrangement (one docked pane, or the docked panes of a layout) with
+/// at most one floating window beside several docked panes, each floating window holding one document. The
+/// framework's pane-order join falls back to its ordinary join otherwise.
+fn joins_in_pane_order(windows: &craft::behavior::dock::DocumentWindows<DocId>, active: Option<DocId>) -> bool {
+    let docked = windows.docked.iter();
+    let floating = windows.floating.iter().map(|(group, _)| group);
+    let mut seen = std::collections::HashSet::new();
+    let once = docked.clone().chain(floating.clone()).flat_map(|group| &group.documents).all(|doc| seen.insert(*doc));
+    let custom_split = windows.docked.len() > 1 && windows.arrangement.is_none();
+    let mixed = windows.docked.len() > 1 && windows.floating.len() > 1;
+    let grouped_float = floating.clone().any(|group| group.documents.len() != 1);
+    once && !custom_split && !mixed && !grouped_float && active.is_some_and(|active| seen.contains(&active))
 }
 
 /// Gives the window New Window for Document just opened its own copy of its document's view, so the two scroll and
