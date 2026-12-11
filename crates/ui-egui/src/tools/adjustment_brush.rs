@@ -4,9 +4,11 @@
 //! shows as the painting tools' trail while it is drawn and is applied on release.
 
 use craft::behavior::IconId;
-use craft::behavior::kurbo::Point;
+use craft::behavior::kurbo::{Point, Rect};
+use craft::imaging::ui::select::SelectWords;
 use craft::ui::buttons::ToggleButton;
-use craft::ui::canvas_controls::TaskBar;
+use craft::ui::canvas::ToolContext;
+use craft::ui::canvas_controls::{Marquee, TaskBar};
 use craft::ui::choice::{Checkbox, Segmented};
 use craft::ui::contract::{Bind, Entry, Props as _, Show as _, bind_tracked};
 use craft::ui::display::Divider;
@@ -69,6 +71,46 @@ pub fn press_refused(app: &mut PhotocraftApp) -> bool {
     indexed
 }
 
+/// Whether a press of `tool` is a "Choose an object" click or drag (#17619, #17620): the Adjustment
+/// Brush with its button on.
+pub fn choosing(app: &PhotocraftApp, tool: Tool) -> bool {
+    tool == Tool::AdjustmentBrush && app.ui.tool_options.adjustment_brush_choose_object
+}
+
+/// The rectangle a "Choose an object" drag spans, from its first point to its last, in document
+/// pixels; `None` for a click (under 2 px either way, as Object Selection tells a click from a
+/// rectangle).
+pub fn choose_rect(points: &[[f64; 3]]) -> Option<Rect> {
+    let (a, b) = (points.first()?, points.last()?);
+    let r = Rect::from_points(Point::new(a[0], a[1]), Point::new(b[0], b[1]));
+    (r.width() >= 2.0 && r.height() >= 2.0).then_some(r)
+}
+
+/// The W and H of a "Choose an object" drag beside the pointer (#17620), in the selection marquee's
+/// words and units; Show Transformation Values hides it, as it hides the marquee's.
+pub fn choose_readout(app: &PhotocraftApp, tool: Tool, points: &[[f64; 3]], cx: &mut ToolContext<'_>) {
+    let Some(r) = choose_rect(points).filter(|_| choosing(app, tool)) else { return };
+    let (words, units) = (cx.words::<SelectWords>(), cx.units());
+    cx.readout(vec![(words.width.clone(), units.pixels(r.width())), (words.height.clone(), units.pixels(r.height()))]);
+}
+
+/// The dashed rectangle of a "Choose an object" drag (#17620), over the canvas `canvas`.
+pub fn show_choose_rect(app: &PhotocraftApp, ui: &mut egui::Ui, canvas: egui::Rect) {
+    let Some(stroke) = crate::canvas::paint_tool::stroking(app).filter(|s| choosing(app, s.tool)) else { return };
+    if let Some(r) = choose_rect(&stroke.points) {
+        Marquee::rect(tl!("Choose an object rectangle"), r).show_at(ui, canvas);
+    }
+}
+
+/// The reference application's alert for a "Choose an object" rectangle with no object in it, in
+/// the UI language: the words of Object Selection's own alert.
+fn no_object_alert() -> &'static str {
+    tl!("Couldn't find an object to select. There might not be enough edge contrast, or the object might be too small.")
+}
+
+/// The "Don't show again" of the alert for a "Choose an object" rectangle that finds nothing.
+pub const NO_OBJECT_PREF: &str = "adjustmentBrush.notFound";
+
 /// Applies a finished drag. Returns false for another tool.
 pub fn finish_stroke(app: &mut PhotocraftApp, tool: Tool, points: &[[f64; 3]], line: bool) -> bool {
     if tool != Tool::AdjustmentBrush {
@@ -81,9 +123,14 @@ pub fn finish_stroke(app: &mut PhotocraftApp, tool: Tool, points: &[[f64; 3]], l
         "subtract": app.ui.tool_options.adjustment_brush_subtract,
         "zoom": app.point_zoom(),
     });
-    if choose {
-        // "Choose an object" (#17619): the release point, where the hover tint was last; the
-        // drag rectangle is #17620. The engine's `point` param does the work, so this is headless too.
+    let rect = choose.then(|| choose_rect(points)).flatten();
+    if let Some(r) = rect {
+        // "Choose an object" drag (#17620): the object inside the rectangle, by the engine's `rect`
+        // param, so this is headless too.
+        p["rect"] = json!([r.x0, r.y0, r.width(), r.height()]);
+    } else if choose {
+        // "Choose an object" click (#17619): the release point, where the hover tint was last. The
+        // engine's `point` param does the work, so this is headless too.
         if let Some(last) = points.last() {
             p["point"] = json!([last[0], last[1]]);
         }
@@ -100,8 +147,12 @@ pub fn finish_stroke(app: &mut PhotocraftApp, tool: Tool, points: &[[f64; 3]], l
             app.ui.tool_options.adjustment_brush_followed = app.session.active().and_then(|st| st.active_layer).map(|l| l.0);
         }
         // A click that found no object: the reference application adds one history state, targets
-        // nothing and keeps the button on.
-        Ok(_) if choose => {}
+        // nothing and keeps the button on. A rectangle also shows its alert (#17620).
+        Ok(_) if choose => {
+            if rect.is_some() {
+                let _ = crate::dialogs::alerts::alert_once(app, no_object_alert(), NO_OBJECT_PREF);
+            }
+        }
         Ok(_) => {
             // The layer painted is active with its mask targeted, as after a New Adjustment Layer.
             app.ui.mask_target = true;
@@ -310,6 +361,10 @@ mod adjustment_brush_task_bar_tests;
 #[cfg(test)]
 #[path = "../adjustment_brush_choose_object_tests.rs"]
 mod adjustment_brush_choose_object_tests;
+
+#[cfg(test)]
+#[path = "../adjustment_brush_choose_rect_tests.rs"]
+mod adjustment_brush_choose_rect_tests;
 
 #[cfg(test)]
 #[path = "../adjustment_brush_tool_tests.rs"]

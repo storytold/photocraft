@@ -203,7 +203,7 @@ fn the_toggle_on_gives_object_selections_pointer() {
     let tip = canvas_cursor(&mut h);
     assert!(tip.is_some(), "off: the tool's own brush-tip cursor");
     h.state_mut().ui.tool_options.adjustment_brush_choose_object = true;
-    let wanted = Some(craft::behavior::Cursor::Painted(craft::behavior::PaintedCursor::outline(crate::canvas::cursor_policy::object_selection_rings())));
+    let wanted = Some(craft::behavior::Cursor::Painted(craft::behavior::PaintedCursor::strokes(crate::canvas::cursor_policy::object_selection_rings())));
     assert_eq!(canvas_cursor(&mut h), wanted, "on: the crosshair with the small dotted square at its lower right");
 }
 
@@ -299,6 +299,25 @@ fn an_analysis_of_a_closed_document_is_not_brought_back() {
     app.ui.tool = Tool::ObjectSelection;
     assert!(hover(&mut app, [100.0, 80.0]).shown.is_none(), "Manual Refresh waits for Refresh on the new document");
     assert!(app.object_finder.is_none() && app.object_finder_kept.is_none(), "the closed document's analysis is gone");
+}
+
+#[test]
+fn closing_the_last_document_drops_the_analysis_put_aside() {
+    // No document is left, so no canvas passes over the finder: closing must drop it by itself.
+    let mut app = app();
+    app.ui.tool = Tool::ObjectSelection;
+    app.ui.tool_options.object_finder = true;
+    app.ui.tool_options.object_finder_mode = crate::state::ObjectFinderMode::Manual;
+    crate::object_finder::refresh(&mut app);
+    assert!(hover(&mut app, [100.0, 80.0]).shown.is_some());
+    pick(&mut app);
+    app.ui.tool_options.adjustment_brush_choose_object = true;
+    assert!(hover(&mut app, [100.0, 80.0]).shown.is_some());
+    assert!(app.object_finder_kept.is_some());
+    app.run("file.close", json!({"save": false})).unwrap();
+    app.sync_views();
+    assert!(app.session.active().is_none());
+    assert!(app.object_finder_kept.is_none(), "the closed document's analysis is gone");
 }
 
 #[test]
