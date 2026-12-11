@@ -47,7 +47,7 @@ fn a_backslash_in_a_unix_file_name_is_part_of_the_name() {
 }
 
 fn session(doc_path: &Path, location: &str, format: &str) -> Session {
-    let mut s = Session::new();
+    let mut s = crate::session();
     s.execute("file.new", json!({"width": 8, "height": 6, "name": "photo.psd"})).unwrap();
     s.active_mut().unwrap().path = Some(doc_path.to_string_lossy().into_owned());
     s.execute("file.export.exportPreferences", json!({"quickExportLocation": location, "quickExportFormat": format})).unwrap();
@@ -95,7 +95,7 @@ fn ask_still_needs_a_path_and_a_folder_that_cannot_be_made_is_an_error() {
 /// target, and a saved document never asks the lookup.
 #[test]
 fn an_unsaved_documents_target_follows_a_redirected_documents_folder() {
-    let mut s = Session::new();
+    let mut s = crate::session();
     s.execute("file.new", json!({"width": 8, "height": 6, "name": "sketch"})).unwrap();
     s.execute("file.export.exportPreferences", json!({"quickExportLocation": "sameFolder", "quickExportFormat": "png"})).unwrap();
     let redirected = || Some(Path::new("/mnt/data/Docs").to_path_buf());
