@@ -953,10 +953,10 @@ impl PresetStore {
         // from its old file before its new group is safely written.
         let files: Vec<String> = order.iter().map(|(group, _)| group_file_name(group)).collect();
         let mut writes: Vec<usize> = (0..order.len()).collect();
-        writes.sort_by_key(|&k| {
+        writes.sort_by_cached_key(|&k| {
             let idx = &order[k].1;
-            let held = self.groups.get(&files[k]).map(|s| &s.presets);
-            let gains = idx.iter().filter_map(|&i| presets.get(i)).any(|p| !held.is_some_and(|h| h.iter().any(|q| q.name == p.name)));
+            let held: Option<std::collections::HashSet<&str>> = self.groups.get(&files[k]).map(|s| s.presets.iter().map(|q| q.name.as_str()).collect());
+            let gains = idx.iter().filter_map(|&i| presets.get(i)).any(|p| !held.as_ref().is_some_and(|h| h.contains(p.name.as_str())));
             !gains
         });
         // After a write that fails (a name the file system refuses, a full disk) nothing more is
