@@ -65,7 +65,10 @@ pub(crate) fn options_bar_layout(app: &PhotocraftApp) -> u64 {
 /// [`options_bar`] with `transform` as the open Free Transform's key.
 fn options_bar_of(app: &PhotocraftApp, transform: Option<u64>) -> u64 {
     let sessions = (transform, crate::puppet_ui::bar_key(app), crate::perspective_ui::bar_key(app), crate::crop_ui::bar::bar_key(app));
-    let shown = (app.ui.tool_options.revision(), super::options_bar::edit_key(app), text_target(app), crate::type_tool::families_key());
+    // The Pen gear's Path Options show Thickness and Color, a display setting kept with the View options (#9713), which
+    // the Color Picker's OK sets with no command.
+    let path_options = (app.ui.view.path_options.color, app.ui.view.path_options.thickness.map(f32::to_bits));
+    let shown = (app.ui.tool_options.revision(), super::options_bar::edit_key(app), text_target(app), crate::type_tool::families_key(), path_options);
     // A canvas gesture's start and end change what the bar enables (the symmetry menu's Transform entry), and ⇧ held
     // over the canvas the mode a marquee shows (#18124): a key held there is no input to the bar. The Selection
     // Brush's and the Brush's Enter ask the bar's Opacity field to take the keyboard (#20341, #17611).
