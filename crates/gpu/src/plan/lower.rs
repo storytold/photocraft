@@ -210,6 +210,12 @@ pub fn adjustment_on_gpu(adj: &Adjustment, mode: photocraft_color::ColorMode) ->
     !tone_in_space && !own_channels
 }
 
+/// `adjust()` cases: Lab Levels / Curves on screen colour, a native stack's accumulator to screen
+/// colour, and the Lab tables on stored values.
+pub(crate) const KIND_LAB_TONE: i32 = 18;
+pub(crate) const KIND_LAB_DISPLAY: i32 = 19;
+pub(crate) const KIND_LAB_STORED: i32 = 20;
+
 /// A tone transfer as the shader's `t_decode`/`t_encode` exponent (0: the sRGB curve).
 fn transfer_exponent(t: Transfer) -> f32 {
     match t {
@@ -271,7 +277,7 @@ pub fn adjustment_program(adj: &Adjustment, transfer: Transfer, depth: photocraf
         }
         // The CPU's L, a and b LUTs, applied through a Lab round trip (compose::adjust::tone_in_space).
         Adjustment::Levels { space: ToneSpace::Lab, .. } | Adjustment::Curves { space: ToneSpace::Lab, .. } => {
-            (18, p, Some(cached_rows(adj, depth, || adjust::tone_luts_depth(adj, Some(depth)).iter().take(3).map(|t| to_row(t)).collect())))
+            (KIND_LAB_TONE, p, Some(cached_rows(adj, depth, || adjust::tone_luts_depth(adj, Some(depth)).iter().take(3).map(|t| to_row(t)).collect())))
         }
         // RGB space (see `adjustment_on_gpu`); the rows are the CPU's channel∘master LUTs.
         Adjustment::Levels { .. } | Adjustment::Curves { .. } => {

@@ -4278,3 +4278,70 @@ fn anti_aliased_drop_shadow_gated_neighbours_match_the_cpu() {
             .unwrap_or_else(|e| panic!("{e}"));
     }
 }
+
+/// Plain Lab stacks with adjustments composite the stored L, a and b on both sides
+/// (`compose::native_lab`): random stored values, mostly outside sRGB, through stacked curves,
+/// partial opacity, a mask and a translucent layer, at every depth.
+#[test]
+fn native_lab_stacks_match_the_cpu() {
+    let Some(mut g) = gpu() else { return };
+    let pts = |v: &[(f32, f32)]| v.iter().map(|&(input, output)| CurvePoint { input, output }).collect::<Vec<_>>();
+    let flat = pts(&[(0.0, 0.0), (1.0, 1.0)]);
+    let curve = |a: f32, b: f32| {
+        LayerContent::Adjustment(Adjustment::Curves {
+            master: Vec::new(),
+            per_channel: [flat.clone(), pts(&[(0.0, 0.0), (0.5, a), (1.0, 1.0)]), pts(&[(0.0, 0.0), (0.5, b), (1.0, 1.0)])],
+            space: photocraft_doc::adjust::ToneSpace::Lab,
+            black: Vec::new(),
+            pencil: false,
+        })
+    };
+    let (w, h) = (TILE_SIZE as u32 + 40, 90);
+    for depth in [SampleType::U8, SampleType::U16, SampleType::F32] {
+        let fmt = PixelFormat::new(ColorMode::Lab, depth, true);
+        let mut d = Document::new("lab", Size::new(w, h), ColorMode::Lab, depth);
+        d.layers.push(noise_layer("bg", fmt, Rect::from_xywh(0, 0, w, h), 1, 1.0));
+        d.layers.push(Layer::new("strong", curve(0.8, 0.3)));
+        d.layers.push(Layer::new("back", curve(0.3, 0.7)));
+        check(&mut g, &d, &format!("{depth:?} two curves"));
+
+        d.layers[2].opacity = 0.5;
+        d.layers[1].mask = Some(mask(Rect::new(0, 0, w as i32, h as i32), 3, 1.0));
+        check(&mut g, &d, &format!("{depth:?} half opacity and a mask"));
+
+        let mut top = noise_layer("top", fmt, Rect::new(10, 5, 200, 70), 7, 0.0);
+        top.opacity = 0.7;
+        d.layers.insert(2, top);
+        check(&mut g, &d, &format!("{depth:?} translucent layer between"));
+    }
+}
+
+/// The same layer textures hold stored values while a stack composites natively and screen colour
+/// otherwise: adding, moving and removing a curve on one compositor re-uploads them as needed.
+#[test]
+fn a_lab_layer_switches_between_stored_and_screen_textures() {
+    let Some(mut g) = gpu() else { return };
+    let fmt = PixelFormat::new(ColorMode::Lab, SampleType::U16, true);
+    let mut d = Document::new("lab", Size::new(60, 40), ColorMode::Lab, SampleType::U16);
+    d.layers.push(srgb_lab_layer("bg", fmt, Rect::from_xywh(0, 0, 60, 40), 1));
+    let curve = |mid: f32| {
+        let flat = vec![CurvePoint { input: 0.0, output: 0.0 }, CurvePoint { input: 1.0, output: 1.0 }];
+        let mut a = flat.clone();
+        a.insert(1, CurvePoint { input: 0.5, output: mid });
+        let adj = Adjustment::Curves {
+            master: Vec::new(),
+            per_channel: [flat.clone(), a, flat],
+            space: photocraft_doc::adjust::ToneSpace::Lab,
+            black: Vec::new(),
+            pencil: false,
+        };
+        Layer::new("curves", LayerContent::Adjustment(adj))
+    };
+    check(&mut g, &d, "no adjustment");
+    d.layers.push(curve(0.62));
+    check(&mut g, &d, "curve added");
+    d.layers[1] = curve(0.4);
+    check(&mut g, &d, "curve moved");
+    d.layers.pop();
+    check(&mut g, &d, "curve removed");
+}

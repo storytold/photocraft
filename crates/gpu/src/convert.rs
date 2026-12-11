@@ -263,6 +263,10 @@ fn convert_rows(surface: &Surface, tile: Option<&Arc<Tile>>, kind: TexKind, rect
     // The previous pixel and its colour.
     let mut last: Option<(usize, [f32; 4])> = None;
     for (i, px) in raw.chunks_exact(ch).enumerate() {
+        if kind == TexKind::LabStored {
+            out.extend(stored_lab(&fmt, px).iter().flat_map(|v| v.to_le_bytes()));
+            continue;
+        }
         let mut rgba = || -> [f32; 4] {
             if let Some((j, v)) = last
                 && raw.get(j * ch..j * ch + ch).is_some_and(|p| p.iter().zip(px).all(|(a, b)| a.to_bits() == b.to_bits()))
@@ -284,6 +288,7 @@ fn convert_rows(surface: &Surface, tile: Option<&Arc<Tile>>, kind: TexKind, rect
                     out.extend(f32_to_f16(x).to_le_bytes());
                 }
             }
+            TexKind::LabStored => {}
             TexKind::Rgba32F => {
                 for x in rgba() {
                     out.extend(x.to_le_bytes());
@@ -296,6 +301,12 @@ fn convert_rows(surface: &Surface, tile: Option<&Arc<Tile>>, kind: TexKind, rect
     }
     scratch::give(raw);
     out
+}
+
+/// A Lab pixel's stored L, a, b and its alpha (opaque without an alpha channel).
+pub(crate) fn stored_lab(fmt: &PixelFormat, px: &[f32]) -> [f32; 4] {
+    let at = |i: usize| px.get(i).copied().unwrap_or(0.0);
+    [at(0), at(1), at(2), if fmt.alpha { at(3) } else { 1.0 }]
 }
 
 /// RGBA16F texels of a 16-bit RGB or grayscale tile, through a table of every 16-bit sample's

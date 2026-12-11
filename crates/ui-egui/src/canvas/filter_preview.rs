@@ -416,9 +416,12 @@ pub(super) fn ensure_proxy_preview(app: &mut PhotocraftApp, idx: usize, zoom: f3
         {
             let (display, _) = canvas_display(app, &doc, None);
             let r = gpu.refresh(key, &gpu_doc, None, display.as_deref());
-            app.perf.record(if r.kind.starts_with("gpu") { "gpu-proxy" } else { "proxy" }, r.px, r.composite_ms, r.upload_ms);
-            app.proxy_uploaded = Some((doc_id, hash));
-            return Some((k, key, [proxy.size.width, proxy.size.height]));
+            // Over the canvas budget or on a lost device there is no texture: take the CPU path.
+            if r.kind != crate::gpu_canvas::REFRESH_OVER_BUDGET && r.kind != "lost" {
+                app.perf.record(if r.kind.starts_with("gpu") { "gpu-proxy" } else { "proxy" }, r.px, r.composite_ms, r.upload_ms);
+                app.proxy_uploaded = Some((doc_id, hash));
+                return Some((k, key, [proxy.size.width, proxy.size.height]));
+            }
         }
         let t0 = crate::gpu_canvas::now_ms();
         let buf = photocraft_compose::flatten(&p);

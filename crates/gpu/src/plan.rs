@@ -49,6 +49,8 @@ pub struct Plan<'a> {
     pub passes: Vec<Pass<'a>>,
     pub slots: u32,
     pub root: Slot,
+    /// Layer textures hold stored L, a, b ([`DocCtx::native_lab`]).
+    pub native_lab: bool,
     /// Effect layers in dependency order (a group's inner effect layers come first).
     pub fx: Vec<FxLayer<'a>>,
     /// Complete root stack units, where only the accumulated backdrop remains live.
@@ -60,7 +62,11 @@ pub fn plan(doc: &Document) -> Result<Plan<'_>, Unsupported> {
     if doc.mode == photocraft_color::ColorMode::Multichannel {
         return Err(Unsupported("Multichannel inks (printed on the CPU)".into()));
     }
-    let mut p = Planner::new(DocCtx::of(doc));
+    let mut cx = DocCtx::of(doc);
+    // A plain Lab stack with an adjustment is worked out on its stored L, a and b, as the CPU
+    // does (compose::native_lab): the accumulator holds them and only the last pass goes to RGB.
+    cx.native_lab = photocraft_compose::native_lab::LabStack::new(doc).is_some_and(|s| s.adjusts());
+    let mut p = Planner::new(cx);
     let root = p.clear();
     // Start at the topmost layer that hides everything beneath it (an opaque fill layer): the
     // layers below can't change the result, so they cost no passes or uploads.
@@ -80,6 +86,7 @@ pub fn plan(doc: &Document) -> Result<Plan<'_>, Unsupported> {
         })
         .unwrap_or(0);
     let root = p.stack_inner(doc.layers.get(start..).unwrap_or(&doc.layers), root, Some(start))?;
+    let root = p.display_lab(root);
     let plan = p.finish(root);
     // Every slot becomes a chunk-sized texture before the first pass runs: a compact document
     // of deeply nested isolated groups must not ask for hundreds of them.
