@@ -2,9 +2,16 @@ use serde_json::json;
 
 use super::*;
 
+/// Selects `area` of the active document.
+fn select(s: &mut Session, area: Rect) {
+    let mut selection = Surface::new(PixelFormat::GRAY8);
+    selection.fill_rect(area, &[1.0]);
+    std::sync::Arc::make_mut(s.active_mut().unwrap().doc_mut()).selection = Some(selection);
+}
+
 #[test]
 fn transparent_document_without_selection_is_refused() {
-    let mut s = Session::new();
+    let mut s = crate::session();
     s.execute("file.new", json!({"width": 40, "height": 30, "depth": 8, "background": "transparent"})).unwrap();
     let before = s.patterns.items.len();
     let err = s.execute("edit.definePattern", json!({})).unwrap_err().to_string();
@@ -14,9 +21,9 @@ fn transparent_document_without_selection_is_refused() {
 
 #[test]
 fn transparent_selection_over_nothing_is_refused() {
-    let mut s = Session::new();
+    let mut s = crate::session();
     s.execute("file.new", json!({"width": 40, "height": 30, "depth": 8, "background": "transparent"})).unwrap();
-    s.execute("select.rect", json!({"x": 5, "y": 5, "width": 5, "height": 5})).unwrap();
+    select(&mut s, Rect::new(5, 5, 10, 10));
     let before = s.patterns.items.len();
     let err = s.execute("edit.definePattern", json!({})).unwrap_err().to_string();
     assert!(err.contains(EMPTY_AREA_ERROR), "{err}");
@@ -25,9 +32,9 @@ fn transparent_selection_over_nothing_is_refused() {
 
 #[test]
 fn hidden_or_zero_opacity_layer_is_refused() {
-    let mut s = Session::new();
+    let mut s = crate::session();
     s.execute("file.new", json!({"width": 20, "height": 20, "depth": 8, "background": "transparent"})).unwrap();
-    s.execute("edit.fill", json!({"color": "#ff0000"})).unwrap();
+    crate::tests::fill_active(&mut s, None, "#ff0000");
     s.execute("layer.setProps", json!({"visible": false})).unwrap();
     assert!(s.execute("edit.definePattern", json!({})).unwrap_err().to_string().contains(EMPTY_AREA_ERROR));
 
@@ -37,7 +44,7 @@ fn hidden_or_zero_opacity_layer_is_refused() {
 
 #[test]
 fn one_by_one_white_document_still_defines() {
-    let mut s = Session::new();
+    let mut s = crate::session();
     s.execute("file.new", json!({"width": 1, "height": 1, "depth": 8, "background": "white"})).unwrap();
     let r = s.execute("edit.definePattern", json!({"name": "WhitePx"})).unwrap();
     assert_eq!(r["info"]["width"], 1);
@@ -46,11 +53,9 @@ fn one_by_one_white_document_still_defines() {
 
 #[test]
 fn partly_transparent_area_defines_and_keeps_transparency() {
-    let mut s = Session::new();
+    let mut s = crate::session();
     s.execute("file.new", json!({"width": 40, "height": 30, "depth": 8, "background": "transparent"})).unwrap();
-    s.execute("select.rect", json!({"x": 5, "y": 5, "width": 20, "height": 20})).unwrap();
-    s.execute("edit.fill", json!({"color": "#ff0000"})).unwrap();
-    s.execute("select.deselect", json!({})).unwrap();
+    crate::tests::fill_active(&mut s, Some(Rect::new(5, 5, 25, 25)), "#ff0000");
     let r = s.execute("edit.definePattern", json!({"name": "RedSquare"})).unwrap();
     let id = r["pattern"].as_str().unwrap();
     let pat = s.patterns.items.iter().find(|p| p.id == id).unwrap();
