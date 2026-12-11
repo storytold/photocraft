@@ -1,7 +1,9 @@
 use super::edit::{
     TEMPLATE_NODES, compact, copies_fit_plus, edited_object, fits, is_stub, names_one_frame, new_object, pad_frames, td_edited_object, with_modes,
 };
-use super::import::{OPENTYPE_KEYS, TXT2_FEATURES, TXT2_STYLISTIC_SETS, kern_units, manual, object_frame, pair_runs, parse_txt2, postscript_for, real};
+use super::import::{
+    MAX_ENGINE_RUNS, OPENTYPE_KEYS, TXT2_FEATURES, TXT2_STYLISTIC_SETS, kern_units, manual, object_frame, pair_runs, parse_txt2, postscript_for, real,
+};
 use super::{
     AntiAlias, Caps, CharStyle, Color, ColorMode, D, Descriptor, E, FontBaseline, Id, Kerning, Orientation, ParagraphStyle, TextAlign, TextLayer, TextShape,
     TySh, UnicodeString, ed, engine_data, enum_value, enumv, parse_tysh, write_tysh,
@@ -980,6 +982,12 @@ pub fn build_txt2_at(objects: &[(i32, &TextLayer)], previous: Option<&[u8]>, dpi
 
 /// Updates (or creates) an EngineData tree for `layer`.
 pub fn build_engine_data(layer: &TextLayer, template: Option<E>, dpi: f32) -> E {
+    engine_data_for(layer, template, dpi, true)
+}
+
+/// [`build_engine_data`], with one paragraph run per paragraph when `per_paragraph` (and within
+/// the importer's run limit), else one per model run.
+fn engine_data_for(layer: &TextLayer, template: Option<E>, dpi: f32, per_paragraph: bool) -> E {
     let k = 72.0 / if dpi.is_finite() && dpi > 0.0 { dpi } else { 72.0 };
     let fresh = || E::Dict(vec![("EngineDict".into(), E::dict()), ("ResourceDict".into(), E::dict())]);
     // The template comes from the PSD: it may not be a dictionary or may lack `EngineDict`.
@@ -1019,21 +1027,53 @@ pub fn build_engine_data(layer: &TextLayer, template: Option<E>, dpi: f32) -> E 
         sruns.push(E::Dict(vec![("StyleSheet".into(), E::Dict(vec![("StyleSheetData".into(), data)]))]));
         slens.push(E::Int(n as i64));
     }
-    let mut pruns = Vec::new();
-    let mut plens = Vec::new();
+    let mut psplit: Vec<(E, Vec<i64>)> = Vec::new();
+    // The last group that kept any lengths, so heads don't rescan empty groups.
+    let mut last_nonempty: Option<usize> = None;
     let mut at = 0usize;
     for (i, p) in paras.iter().enumerate() {
-        let piece = &text[at..at + p.len];
-        at += p.len;
-        let mut n = utf16_len(piece);
-        if i + 1 == paras.len() {
-            n += 1;
-        }
-        pruns.push(E::Dict(vec![(
+        // The last run also covers the terminal `\r`.
+        let end = if i + 1 == paras.len() { ed_text.len() } else { at.saturating_add(p.len) };
+        let piece = ed_text.get(at..end).unwrap_or("");
+        let starts_paragraph = at == 0 || ed_text.get(..at).is_some_and(|s| s.ends_with('\r'));
+        at = end;
+        let sheet = E::Dict(vec![(
             "ParagraphSheet".into(),
             E::Dict(vec![("DefaultStyleSheet".into(), E::Int(0)), ("Properties".into(), paragraph_properties(&p.style, k))]),
-        )]));
-        plens.push(E::Int(n));
+        )]);
+        // One run per paragraph, as Photoshop writes them: a run spanning several paragraphs
+        // makes Photoshop join their lines when the text is edited (#12420).
+        let mut lens: Vec<i64> = piece.split_inclusive('\r').map(utf16_len).collect();
+        // A run that starts inside a paragraph: the rest of that paragraph stays in the run the
+        // paragraph started in (its style is the one shown), so no run spans a break.
+        if !starts_paragraph && !lens.is_empty() {
+            let head = lens.remove(0);
+            match last_nonempty.and_then(|g| psplit.get_mut(g)).and_then(|(_, l)| l.last_mut()) {
+                Some(prev) => *prev += head,
+                None => lens.insert(0, head),
+            }
+        }
+        if !lens.is_empty() {
+            last_nonempty = Some(psplit.len());
+        }
+        psplit.push((sheet, lens));
+    }
+    // Past the importer's run limit, later runs would be dropped on reopen; keep one run per
+    // model run then, so every paragraph style survives.
+    if !per_paragraph || psplit.iter().map(|(_, l)| l.len()).sum::<usize>() > MAX_ENGINE_RUNS {
+        for (_, lens) in &mut psplit {
+            if !lens.is_empty() {
+                *lens = vec![lens.iter().sum()];
+            }
+        }
+    }
+    let mut pruns = Vec::new();
+    let mut plens = Vec::new();
+    for (sheet, lens) in psplit {
+        for n in lens {
+            pruns.push(sheet.clone());
+            plens.push(E::Int(n));
+        }
     }
 
     let Some(dict) = e.get_mut("EngineDict") else {
@@ -1169,9 +1209,16 @@ pub(super) fn engine_antialias(n: f64) -> Option<AntiAlias> {
 /// the block can't be written (see [`super::write_tysh`]): the layer then has no `TySh`, as for an
 /// unreadable one, and PSD export writes it as pixels with a warning.
 pub fn build_tysh(layer: &TextLayer, dpi: f32, ink: Option<[f32; 4]>) -> Option<Vec<u8>> {
+    // A paragraph style copied into every paragraph's run can take the block past its size cap
+    // (craft-psd's `envelope::MAX_BYTES`); the model's runs are written as they are then, so the
+    // layer stays type rather than pixels.
+    tysh_for(layer, dpi, ink, true).or_else(|| tysh_for(layer, dpi, ink, false))
+}
+
+fn tysh_for(layer: &TextLayer, dpi: f32, ink: Option<[f32; 4]>, per_paragraph: bool) -> Option<Vec<u8>> {
     let old = layer.psd_raw.as_deref().and_then(|d| parse_tysh(d));
     let template = old.as_ref().and_then(|t| engine_data(&t.text));
-    let e = build_engine_data(layer, template, dpi);
+    let e = engine_data_for(layer, template, dpi, per_paragraph);
     let mut text = old.as_ref().map(|t| t.text.clone()).unwrap_or_else(|| Descriptor::new("TxLr"));
     let set = |d: &mut Descriptor, key: &str, v: D| match d.items.iter_mut().find(|(k, _)| k.is(key)) {
         Some(e) => e.1 = v,
