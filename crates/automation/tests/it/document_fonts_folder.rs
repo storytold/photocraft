@@ -96,7 +96,8 @@ fn a_fifo_in_the_folder_does_not_block_the_open() {
     std::fs::write(dir.join("poster.png"), png()).unwrap();
     let fonts = dir.join("Document Fonts");
     std::fs::create_dir(&fonts).unwrap();
-    rustix::fs::mknodat(rustix::fs::CWD, fonts.join("000.ttf"), rustix::fs::FileType::Fifo, rustix::fs::Mode::from_raw_mode(0o600), 0).unwrap();
+    // `mkfifo` is in POSIX; rustix has no FIFO call on macOS.
+    assert!(std::process::Command::new("mkfifo").arg(fonts.join("000.ttf")).status().unwrap().success());
     std::fs::write(fonts.join("Inter.ttf"), photocraft_text::fonts::INTER_REGULAR.as_slice()).unwrap();
 
     let (tx, rx) = std::sync::mpsc::channel();
@@ -107,6 +108,44 @@ fn a_fifo_in_the_folder_does_not_block_the_open() {
     });
     let opened = rx.recv_timeout(std::time::Duration::from_secs(60)).expect("doc.open waited on the FIFO");
     assert!(opened["documentFonts"].as_array().is_some_and(|f| f.iter().any(|f| f == "Inter")), "{opened}");
+    let _ = std::fs::remove_dir_all(&dir);
+}
+
+/// A font whose file name is not UTF-8 loads, as it does in the app's open.
+#[cfg(target_os = "linux")]
+#[test]
+fn a_font_with_a_non_utf8_name_loads() {
+    use std::os::unix::ffi::OsStrExt;
+    let dir = tempfile_dir();
+    std::fs::write(dir.join("poster.png"), png()).unwrap();
+    let fonts = dir.join("Document Fonts");
+    std::fs::create_dir(&fonts).unwrap();
+    std::fs::write(fonts.join(std::ffi::OsStr::from_bytes(b"\xff.ttf")), photocraft_text::fonts::JETBRAINS_MONO_REGULAR.as_slice()).unwrap();
+
+    let mut headless = Headless::with_workspace(AuthorizedWorkspace::new(Some(&dir), Some(&dir)).unwrap());
+    let opened = headless.handle("doc.open", json!({"path": "poster.png"})).unwrap();
+    assert!(opened["documentFonts"].as_array().is_some_and(|f| f.iter().any(|f| f == "JetBrains Mono")), "{opened}");
+    let _ = std::fs::remove_dir_all(&dir);
+}
+
+/// Links to one font take one place among the files a folder is read for, so a different font
+/// after them still loads.
+#[cfg(unix)]
+#[test]
+fn links_to_one_font_do_not_crowd_out_another() {
+    let dir = tempfile_dir();
+    std::fs::write(dir.join("poster.png"), png()).unwrap();
+    let fonts = dir.join("Document Fonts");
+    std::fs::create_dir(&fonts).unwrap();
+    std::fs::write(fonts.join("Shared.ttf"), photocraft_text::fonts::INTER_REGULAR.as_slice()).unwrap();
+    for i in 0..=photocraft_engine::document_fonts::MAX_FILES {
+        std::os::unix::fs::symlink("Shared.ttf", fonts.join(format!("{i:04}.ttf"))).unwrap();
+    }
+    std::fs::write(fonts.join("z.ttf"), photocraft_text::fonts::JETBRAINS_MONO_REGULAR.as_slice()).unwrap();
+
+    let mut headless = Headless::with_workspace(AuthorizedWorkspace::new(Some(&dir), Some(&dir)).unwrap());
+    let opened = headless.handle("doc.open", json!({"path": "poster.png"})).unwrap();
+    assert!(opened["documentFonts"].as_array().is_some_and(|f| f.iter().any(|f| f == "JetBrains Mono")), "{opened}");
     let _ = std::fs::remove_dir_all(&dir);
 }
 

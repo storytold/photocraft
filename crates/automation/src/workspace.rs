@@ -138,15 +138,25 @@ impl AuthorizedWorkspace {
         let Ok(entries) = base.read_dir(folder) else {
             return Vec::new();
         };
-        let mut names: Vec<String> = entries
-            .filter_map(|e| e.ok()?.file_name().into_string().ok())
+        let mut files: Vec<_> = entries
+            .filter_map(|e| Some(e.ok()?.file_name()))
             .filter(|name| fonts::is_font_file(Path::new(name)))
-            .filter(|name| base.metadata(folder.join(name)).is_ok_and(|m| m.is_file()))
+            .filter_map(|name| Some((base.metadata(folder.join(&name)).ok().filter(|m| m.is_file())?, name)))
             .collect();
-        names.sort();
-        names.truncate(fonts::MAX_FILES);
-        let families =
-            names.iter().flat_map(|name| fonts::register(root.path.join(parent).join(folder).join(name), || read_font_in(&base, &folder.join(name)))).collect();
+        files.sort_by(|a, b| a.1.cmp(&b.1));
+        // Links to one font are read once and take one place in the quota, as the app's open
+        // dedups the paths they resolve to.
+        #[cfg(unix)]
+        {
+            use cap_std::fs::MetadataExt;
+            let mut seen = std::collections::HashSet::new();
+            files.retain(|(m, _)| seen.insert((m.dev(), m.ino())));
+        }
+        files.truncate(fonts::MAX_FILES);
+        let families = files
+            .iter()
+            .flat_map(|(_, name)| fonts::register(root.path.join(parent).join(folder).join(name), || read_font_in(&base, &folder.join(name))))
+            .collect();
         fonts::sorted(families)
     }
 
