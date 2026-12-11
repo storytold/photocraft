@@ -395,6 +395,19 @@ impl Pane<'_> {
         }
         self.hardness(ui, &mut b.hardness, d.hardness, &b.tip);
         self.spacing(ui, b, d.spacing);
+        self.stroke_path(ui, b, d);
+    }
+
+    /// The stroke-path options that are not in Photoshop and belong to no switchable section, so
+    /// they stay editable whenever they change strokes (Brush Tip Shape can't be turned off).
+    fn stroke_path(&mut self, ui: &mut Ui, b: &mut BrushSettings, d: &BrushSettings) {
+        // A curve through the pen's points instead of straight segments.
+        self.check(ui, tl!("Smooth Curves"), &mut b.smooth_curves);
+        // Thin, pointed stroke ends (pressure scaled down near each end, in document pixels; 0 is
+        // off). See `photocraft_paint::taper`.
+        let px = Shown::whole(0.0, f64::from(paint::taper::MAX_TAPER_PX), Some(UnitKind::Pixels));
+        self.field(ui, tl!("Taper Start"), &mut b.taper.start, d.taper.start, px, true);
+        self.field(ui, tl!("Taper End"), &mut b.taper.end, d.taper.end, px, true);
     }
 
     fn shape_dynamics(&mut self, ui: &mut Ui, b: &mut BrushSettings, d: &BrushSettings) {

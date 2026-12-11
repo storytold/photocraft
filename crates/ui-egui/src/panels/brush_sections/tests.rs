@@ -197,3 +197,33 @@ fn percent_fields_store_whole_percents_as_fractions_in_range() {
 
 #[path = "../brush_transfer_pencil_flow_tests.rs"]
 mod brush_transfer_pencil_flow_tests;
+
+/// Review on #16462: Smooth Curves sits in Brush Tip Shape, the section that can't be turned off, so it stays editable
+/// while it changes strokes (Shape Dynamics' pane is greyed out when that section is off).
+#[test]
+fn smooth_curves_is_in_brush_tip_shape_not_a_switchable_section() {
+    let mut h = harness(0, BrushSettings::default(), Tool::Brush);
+    h.get_by_label("Smooth Curves").click();
+    h.run_steps(2);
+    assert!(h.state().brush.smooth_curves);
+    for section in 1..crate::panels::brush_panel::CHECKBOX_ONLY_START {
+        let h = harness(section, BrushSettings::default(), Tool::Brush);
+        assert!(h.query_by_label("Smooth Curves").is_none(), "section {section}");
+    }
+}
+
+/// Review on #16463: the taper fields sit beside Smooth Curves in Brush Tip Shape, always editable, and reach the
+/// engine's longest taper, so a length set through `tools.setBrush` shows as it applies.
+#[test]
+fn taper_fields_are_in_brush_tip_shape_and_reach_the_engines_maximum() {
+    let mut brush = BrushSettings::default();
+    brush.taper.start = 1000.0;
+    let h = harness(0, brush, Tool::Brush);
+    let field = spin(&h, 1000.0);
+    assert!(!field.accesskit_node().is_disabled());
+    assert_eq!(field.accesskit_node().max_numeric_value(), Some(f64::from(paint::taper::MAX_TAPER_PX)));
+    for section in 1..crate::panels::brush_panel::CHECKBOX_ONLY_START {
+        let h = harness(section, BrushSettings::default(), Tool::Brush);
+        assert!(h.query_by_label("Taper Start").is_none(), "section {section}");
+    }
+}
