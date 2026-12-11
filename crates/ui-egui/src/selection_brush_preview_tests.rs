@@ -136,6 +136,44 @@ fn a_connected_click_reaches_the_endpoint_in_preview_and_commit_at_each_zoom() {
     }
 }
 
+#[test]
+fn a_diagonal_release_inside_click_slop_keeps_the_connected_endpoint() {
+    let mut app = app(800, 600, 100.0, 1.0, 1.0);
+    testing::window(&mut app, egui::vec2(1200.0, 900.0));
+    testing::click(&mut app, [100.0, 350.0], Modifiers::NONE);
+    let steps = app.session.active().unwrap().history.past_len();
+
+    down(&mut app, (500.0, 350.0), Modifiers::SHIFT);
+    testing::frame(&mut app);
+    let stroke = crate::canvas::paint_tool::stroking(&app).expect("a held Selection Brush stroke");
+    assert!(stroke.line);
+    assert_eq!(stroke.points.len(), 2, "the next event is the release of a connected click");
+    let [x, y, _] = stroke.points[1];
+    let shown = preview_image(&app, 1);
+    assert!(shown != committed_image(&app, 1), "the preview extends the selection");
+
+    let slop = craft::ui::testing::input::slop(app.ctx());
+    let press = testing::to_screen(&app, [x, y]);
+    let pos = press + egui::Vec2::splat(slop * 0.6);
+    let delta = pos - press;
+    assert!(delta.length() < slop && delta.x.abs() + delta.y.abs() > slop);
+
+    // Send only button-up. The usual release helper also queues a move, which the brush would paint first.
+    let mut frames = app.canvas_tools.frames.take().expect("the running canvas fixture");
+    let ctx = app.ctx().clone();
+    app.framework_before_input(&ctx);
+    let release = egui::Event::PointerButton { pos, button: egui::PointerButton::Primary, pressed: false, modifiers: Modifiers::SHIFT };
+    frames.frame_without_input(vec![release], |ui| {
+        egui::CentralPanel::default().show(ui, |ui| testing::document_area(&mut app, ui));
+    });
+    app.canvas_tools.frames = Some(frames);
+
+    assert_eq!(app.last_stroke_end.map(|(_, [x, y, _])| [x, y]), Some([x, y]), "the next connected click starts at this press");
+    assert_eq!(app.session.active().unwrap().history.past_len(), steps + 1);
+    assert!(live(&app, doc_id(&app)).is_none(), "the preview ends with the click");
+    assert!(shown == committed_image(&app, 1), "the connected click commits its preview");
+}
+
 /// A floating piece drops before the stroke commits, moving the selection: the preview starts from
 /// the moved selection too, also after the piece moves during the drag, so the release changes
 /// nothing it showed.
