@@ -2349,10 +2349,12 @@ pub(crate) fn run(
     // A right press that ended a Gradient drag made the gradient instead (#18703).
     if let Some(request) = host.context.filter(|_| !app.canvas_tools.gradient.ended_by_right_press()) {
         // The modifier that activates a held Zoom is part of the shortcut, so it cannot also
-        // turn the Zoom context click into a layer picker.
+        // turn the Zoom context click into a layer picker. The selected Hand's own ⌘ and ⌥ zoom
+        // holds no key: its right-click is routed like any other modified one.
+        let key_held = app.canvas_tools.momentary.held().is_some() || craft::ui::runtime::keys::held(ui.ctx()).contains(&craft::keymap::Key::Space);
         let (tool, mods) = match request.momentary {
             Some(MomentaryTool::Hand) => (Some(Tool::Hand), request.mods),
-            Some(MomentaryTool::ZoomIn | MomentaryTool::ZoomOut) => (Some(Tool::Zoom), Mods::NONE),
+            Some(MomentaryTool::ZoomIn | MomentaryTool::ZoomOut) if app.ui.tool != Tool::Hand || key_held => (Some(Tool::Zoom), Mods::NONE),
             Some(_) => (crate::layer_pick_ui::is_gesture(Tool::Zoom, request.mods).then_some(app.ui.tool), request.mods),
             None => (Some(app.ui.tool), request.mods),
         };
