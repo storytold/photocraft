@@ -184,7 +184,7 @@ pub(crate) fn frame(app: &mut PhotocraftApp) -> Option<Frame> {
     let layer = app.session.active()?.doc.layer(id)?;
     // Only the whole-box pass (⌘/Ctrl held, or a capture begun so - the early return above) asks the pointer
     // frame; the move-reach pass without the modifier keeps a mask session frameless, as before.
-    let mask_frame = mask_session && craft::ui::runtime::pointer::frame(app.ctx()).mods.cmd;
+    let mask_frame = mask_session && craft::ui::runtime::pointer::mods(app.ctx()).cmd;
     if layer.locks.all || layer.locks.position || (!layer.visible && !mask_frame) {
         return None;
     }
@@ -223,7 +223,15 @@ fn affine(t: &TypeTransform) -> Option<Affine> {
         return None;
     }
     let (ax, ay, bx, by) = ((b.x - a.x) / w, (b.y - a.y) / w, (d.x - a.x) / h, (d.y - a.y) / h);
-    let out = Affine { m: [ax, ay, bx, by, a.x - ax * r.x0 - bx * r.y0, a.y - ay * r.x0 - by * r.y0] };
+    let mut out = Affine { m: [ax, ay, bx, by, a.x - ax * r.x0 - bx * r.y0, a.y - ay * r.x0 - by * r.y0] };
+    // A move goes by whole document pixels, as the Move tool's does (#11829): a fractional offset changes how the glyphs
+    // rasterize. Scaling, rotating and skewing keep their fractional result.
+    let o = t.original.m;
+    if out.m[..4].iter().zip(&o[..4]).all(|(a, b)| (a - b).abs() <= 1e-9 * b.abs().max(1.0)) {
+        out.m[..4].copy_from_slice(&o[..4]);
+        out.m[4] = o[4] + (out.m[4] - o[4]).round();
+        out.m[5] = o[5] + (out.m[5] - o[5]).round();
+    }
     let xs = quad.map(|p| p.x);
     let ys = quad.map(|p| p.y);
     let width = xs.into_iter().fold(f64::MIN, f64::max) - xs.into_iter().fold(f64::MAX, f64::min);
@@ -255,6 +263,14 @@ pub(crate) fn finish(app: &mut PhotocraftApp) {
     let pivot = t.session.pivot();
     app.ui.type_transform_pivot = Some([pivot.x, pivot.y]);
     let Some(transform) = affine(&t) else { return };
+    // A move rounds the text's offset to whole pixels (#11829); the reference point goes with the text, not the box.
+    let r = t.session.rect();
+    let corner = transform.apply(Point::new(r.x0, r.y0));
+    let [a, ..] = t.session.quad();
+    let pivot = [pivot.x + corner.x - a.x, pivot.y + corner.y - a.y];
+    if pivot.iter().all(|v| v.is_finite()) {
+        app.ui.type_transform_pivot = Some(pivot);
+    }
     // Pivot-only and out-and-back gestures leave no history entry, even in an untouched session. The pointer reaches
     // the box in single-precision screen points, so a box dragged back to where it started is compared by where its
     // corners are, to a thousandth of a document unit, not by exact matrix entries.
@@ -289,8 +305,9 @@ pub(crate) fn show(app: &mut PhotocraftApp, ui: &mut egui::Ui, canvas: egui::Rec
         return;
     }
     let ctx = ui.ctx().clone();
-    let pointer = craft::ui::runtime::pointer::frame(&ctx);
-    if whole_box(app, pointer.mods) != drawn {
+    let mods = craft::ui::runtime::pointer::mods(&ctx);
+    let press = craft::ui::runtime::pointer::press_state(&ctx).press;
+    if whole_box(app, mods) != drawn {
         return;
     }
     let Some(frame) = frame(app) else { return };
@@ -307,11 +324,11 @@ pub(crate) fn show(app: &mut PhotocraftApp, ui: &mut egui::Ui, canvas: egui::Rec
     let out = TransformOverlay::new(Label::from(&*tl!("Type transform")), session, &settings)
         .reach(reach)
         .rotate_zone(RotateZone::border(ROTATE_REACH_PT))
-        .mods(Some(pointer.mods))
+        .mods(Some(mods))
         .id_salt("type transform")
         .show_at(ui, canvas);
     // The press that went down on the box in this pass, or the box's first edit, starts the capture.
-    let pressed = out.held.is_some() && pointer.press.is_some();
+    let pressed = out.held.is_some() && press.is_some();
     if app.ui.type_transform.is_none() && !pressed && out.edits.is_empty() && out.apply.is_none() && !out.discard {
         return;
     }
@@ -339,6 +356,11 @@ pub(crate) fn show(app: &mut PhotocraftApp, ui: &mut egui::Ui, canvas: egui::Rec
     } else if out.held.is_none() && !dragging {
         // The press ended without a drag (a click), or a key moved the box: the capture ends with it.
         finish(app);
+    }
+    // The editor is not shown while the box holds the pointer, so its focus scope gives the keyboard back to the
+    // canvas. The type session goes on after the box, and so does typing: the editor takes the keyboard again.
+    if app.ui.type_transform.is_none() && app.ui.text_edit.is_some() {
+        crate::tools::type_tool::focus_editor(&ctx);
     }
 }
 
