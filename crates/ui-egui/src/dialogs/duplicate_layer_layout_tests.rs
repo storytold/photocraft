@@ -16,6 +16,13 @@ type H = Harness<'static, Box<PhotocraftApp>>;
 
 /// A document with the layers Ink and Paint, Paint active; `both` selects Ink too.
 fn dialog(both: bool) -> H {
+    let mut h = harness(opened(both));
+    h.run_steps(4);
+    h
+}
+
+/// The app with the dialog open over that document, before any draw.
+fn opened(both: bool) -> Box<PhotocraftApp> {
     let mut app = PhotocraftApp::new(photocraft_engine::Session::new(), crate::Services::default());
     app.run("file.new", json!({"width": 40, "height": 30})).unwrap();
     app.run("layer.new.layer", json!({"name": "Ink"})).unwrap();
@@ -24,12 +31,15 @@ fn dialog(both: bool) -> H {
         app.run("layer.select", json!({"name": "Ink", "mode": "add"})).unwrap();
     }
     super::duplicate_layer_ui::open(&mut app).unwrap();
-    let mut h = Harness::builder()
+    app
+}
+
+fn harness(app: Box<PhotocraftApp>) -> H {
+    let h = Harness::builder()
         .with_context(app.ctx().clone())
         .with_size(egui::vec2(900.0, 700.0))
         .build_ui_state(|ui, app: &mut Box<PhotocraftApp>| crate::dialogs::run(app, ui), app);
     PhotocraftApp::setup_context(&h.ctx, crate::theme::AppTheme::pro());
-    h.run_steps(4);
     h
 }
 
@@ -121,6 +131,21 @@ fn new_set_with_a_name_before_a_draw_still_focuses_name() {
     set(h.state_mut(), id, "documentName", json!("Scan")).unwrap();
     h.run_steps(4);
     assert!(field(&h, "Name").is_focused(), "Name has the focus after Document = New set by automation");
+}
+
+/// Automation sets Document = New before the dialog's first draw: the measuring runs that draw Name first must leave
+/// the move of the focus to the real draw (CodeRabbit on #23387).
+#[test]
+fn new_set_before_the_first_draw_still_focuses_name() {
+    let mut app = opened(false);
+    let id = top(&app);
+    set(&mut app, id, "document", json!("new")).unwrap();
+    let mut h = harness(app);
+    h.run_steps(4);
+    assert!(field(&h, "Name").is_focused(), "Name has the focus after Document = New set before the first draw");
+    field(&h, "As").click();
+    h.run_steps(4);
+    assert!(field(&h, "As").is_focused(), "Name takes the focus once, not on every draw");
 }
 
 #[test]

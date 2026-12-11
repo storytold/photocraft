@@ -75,8 +75,9 @@ pub fn open(app: &mut PhotocraftApp) -> Result<DialogId, String> {
     let proposal = std::sync::Mutex::new(name.clone().unwrap_or_default());
     // Whether Document was New in the pass before, so only the change to New moves the focus.
     let chose_new = std::sync::Mutex::new(false);
-    // Set by the change to New, cleared when Name draws: a pass that only builds the rows (automation's set) leaves it.
-    let focus_name = std::sync::Arc::new(std::sync::atomic::AtomicBool::new(false));
+    // Set by the change to New, done once Name keeps the focus into a later pass: building the rows (automation's set), a
+    // measuring run or the dialog's opening focus on As: leaves it pending.
+    let focus_name = std::sync::Arc::new(std::sync::Mutex::new(NameFocus::Done));
     Ok(params::open_param(app, KEY, DialogFields::new(), captured, move |fields: &mut DialogFields| {
         if let Some((copy, plain)) = &names {
             let chosen = fields.text("document").map(str::to_owned);
@@ -106,7 +107,7 @@ pub fn open(app: &mut PhotocraftApp) -> Result<DialogId, String> {
         let new = fields.text("document") == Some("new");
         let mut was_new = chose_new.lock().unwrap_or_else(std::sync::PoisonError::into_inner);
         if new != *was_new {
-            focus_name.store(new, std::sync::atomic::Ordering::Relaxed);
+            *focus_name.lock().unwrap_or_else(std::sync::PoisonError::into_inner) = if new { NameFocus::Pending } else { NameFocus::Done };
         }
         *was_new = new;
         rows.push(document_name(std::sync::Arc::clone(&focus_name)));
@@ -115,13 +116,36 @@ pub fn open(app: &mut PhotocraftApp) -> Result<DialogId, String> {
     }))
 }
 
-/// The Destination › Name row: a text row that takes the focus the first time it draws with `focus` set, after
-/// Document turned to New.
-fn document_name(focus: std::sync::Arc<std::sync::atomic::AtomicBool>) -> Param {
+/// Where the move of the focus into Name stands after Document turned to New.
+#[derive(Clone, Copy)]
+enum NameFocus {
+    /// Name is to take the focus at its next real draw.
+    Pending,
+    /// Name took the focus in this pass; the dialog's opening focus can still move it to As: after the row draws.
+    HeldSince(u64),
+    /// No move to make.
+    Done,
+}
+
+/// The Destination › Name row: a text row that takes the focus while `focus` asks for it, until it keeps the focus
+/// into a later pass.
+fn document_name(focus: std::sync::Arc<std::sync::Mutex<NameFocus>>) -> Param {
     Param::custom("documentName", tl!("Name:"), move |ui, fields, cx| {
         let name = fields.text("documentName").unwrap_or_default().to_owned();
         let field = TextField::new(tl!("Name:"), Bind::given(name));
-        let shown = if focus.swap(false, std::sync::atomic::Ordering::Relaxed) { field.request_focus(FocusRequest::Take) } else { field }.show(ui);
+        // A measuring run draws the row too but moves no focus: only a real draw asks for it.
+        let mut focus = focus.lock().unwrap_or_else(std::sync::PoisonError::into_inner);
+        let take = !craft::ui::runtime::measure::active(ui.ctx()) && !matches!(*focus, NameFocus::Done);
+        let shown = if take { field.request_focus(FocusRequest::Take) } else { field }.show(ui);
+        if take {
+            let pass = ui.ctx().cumulative_pass_nr();
+            *focus = match *focus {
+                _ if !craft::ui::runtime::focus::is_focused(ui.ctx(), shown.response.id) => NameFocus::Pending,
+                NameFocus::HeldSince(since) if since < pass => NameFocus::Done,
+                NameFocus::HeldSince(since) => NameFocus::HeldSince(since),
+                _ => NameFocus::HeldSince(pass),
+            };
+        }
         if let Some(value) = shown.value() {
             fields.set("documentName", FieldValue::Text(value.clone()));
         }
