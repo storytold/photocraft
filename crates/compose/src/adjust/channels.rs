@@ -1,4 +1,4 @@
-use super::color::{bayer4, gradient};
+use super::color::{bayer4, gradient, hue_range_tables};
 use super::tone::{LUT_SIZE, lut, map_rgb, modern_brightness, modern_contrast, modern_lut, posterize_in, tone_luts_depth};
 use super::{Adjustment, Buffer, ColorMode, LEGACY_PIVOT, SampleType, ToneSpace, Transfer, apply_depth, lab_to_srgb, rgb_to_gray, srgb_to_lab};
 
@@ -55,8 +55,9 @@ pub fn threshold_white(c: [f32; 3], level: f32, depth: Option<SampleType>) -> bo
 
 /// Whether a Lab document evaluates `adj` on its L, a and b channels rather than on the screen
 /// colour: Invert and Posterize (L, a and b alike), Brightness/Contrast (L only), Threshold
-/// (split on L, neutral result) and Gradient Map (driven by L). Levels and Curves carry their own
-/// Lab records ([`ToneSpace::Lab`]); everything else stays on the screen colour.
+/// (split on L, neutral result), Gradient Map (driven by L) and Hue/Saturation other than
+/// Colorize ([`lab_hue_saturation`]). Levels and Curves carry their own Lab records
+/// ([`ToneSpace::Lab`]); everything else stays on the screen colour.
 pub fn lab_channel_adjustment(adj: &Adjustment) -> bool {
     matches!(
         adj,
@@ -65,7 +66,81 @@ pub fn lab_channel_adjustment(adj: &Adjustment) -> bool {
             | Adjustment::Threshold { .. }
             | Adjustment::BrightnessContrast { .. }
             | Adjustment::GradientMap { .. }
+            | Adjustment::HueSaturation { colorize: false, .. }
     )
+}
+
+/// A colour's hue around the square `max(|a|, |b|) = r` in the a-b plane, in turns from +a
+/// towards +b, with that `r`: each side of the square spans a quarter turn, so the hue moves
+/// evenly along the side rather than with the angle.
+fn square_hue(a: f32, b: f32) -> (f32, f32) {
+    let r = a.abs().max(b.abs());
+    if r <= 0.0 || !r.is_finite() {
+        return (0.0, 0.0);
+    }
+    // Eighths of a turn: the +a side spans -1..1, then +b, -a and -b.
+    let u = if a >= r && b > -r {
+        b / r
+    } else if b >= r {
+        2.0 - a / r
+    } else if a <= -r {
+        4.0 - b / r
+    } else {
+        6.0 + a / r
+    };
+    ((u / 8.0).rem_euclid(1.0), r)
+}
+
+/// The a, b point at square hue `turns` and radius `r` ([`square_hue`]'s inverse).
+fn square_point(turns: f32, r: f32) -> (f32, f32) {
+    let u = (turns.rem_euclid(1.0) * 8.0 + 1.0).rem_euclid(8.0) - 1.0;
+    if u < 1.0 {
+        (r, u * r)
+    } else if u < 3.0 {
+        ((2.0 - u) * r, r)
+    } else if u < 5.0 {
+        (-r, (4.0 - u) * r)
+    } else {
+        ((u - 6.0) * r, -r)
+    }
+}
+
+/// Hue/Saturation (not Colorize) on one Lab pixel's stored L, a, b (normalised as Lab surfaces
+/// store them) the way Photoshop evaluates it in a Lab document: Lightness scales L alone (towards
+/// 0 when lowered, towards 100 when raised), the hue turns around the square
+/// `max(|a|, |b|)` ([`square_hue`]) and Saturation scales that square's size as RGB Hue/Saturation
+/// scales its saturation (raising divides by `1 - s`, lowering multiplies by `1 + s`). The
+/// photoshop corpus's lab8 and lab16 hue-saturation.psd (Hue +40, Saturation +25, Lightness -10)
+/// follow this: L becomes 0.9 L and a colour's angle in a-b turns by 32 to 47 degrees depending
+/// on where it sits on the square, never by a plain 40. Range edits are looked up at the square
+/// hue and add to the master's, their Lightness moving L like the master's (no Lab sample of a
+/// range edit yet).
+pub fn lab_hue_saturation(ch: &mut [f32; 3], hue: f32, saturation: f32, lightness: f32, table: Option<&[Vec<f32>; 3]>) {
+    let (a, b) = (ch[1] * 255.0 - 128.0, ch[2] * 255.0 - 128.0);
+    let (h0, r) = square_hue(a, b);
+    let (dh, ds, dl) = match table {
+        Some(t) => (lut(&t[0], h0), lut(&t[1], h0), lut(&t[2], h0)),
+        None => (0.0, 0.0, 0.0),
+    };
+    let lighten = |v: f32, l: f32| if l > 0.0 { v + (1.0 - v) * l } else { v * (1.0 + l) };
+    let l = lighten(lighten(ch[0].clamp(0.0, 1.0), lightness.clamp(-1.0, 1.0)), dl.clamp(-1.0, 1.0));
+    let scale = |v: f32, by: f32| {
+        let by = by.clamp(-1.0, 1.0);
+        if by > 0.0 { v / (1.0 - by).max(1.0 / 512.0) } else { v * (1.0 + by) }
+    };
+    let r = scale(scale(r, saturation), ds).min(128.0);
+    let (a, b) = square_point(h0 + (hue + dh) / 360.0, r);
+    *ch = [l, (a.clamp(-128.0, 127.0) + 128.0) / 255.0, (b.clamp(-128.0, 127.0) + 128.0) / 255.0];
+}
+
+/// [`lab_hue_saturation`] for a Hue/Saturation adjustment's settings, its range tables built once.
+fn lab_hue_saturation_op(adj: &Adjustment) -> Option<impl Fn(&mut [f32; 3]) + Send + Sync + use<>> {
+    let Adjustment::HueSaturation { hue, saturation, lightness, colorize: false, ranges } = adj else {
+        return None;
+    };
+    let table = ranges.iter().any(|r| !r.is_neutral()).then(|| hue_range_tables(ranges));
+    let (h, s, l) = (*hue, *saturation / 100.0, *lightness / 100.0);
+    Some(move |ch: &mut [f32; 3]| lab_hue_saturation(ch, h, s, l, table.as_ref()))
 }
 
 /// Whether a CMYK document evaluates `adj` on its inks rather than on the screen colour: Invert
@@ -222,8 +297,8 @@ pub(super) fn gray_from_srgb_lightness(c: [f32; 3]) -> [f32; 3] {
 /// An adjustment Photoshop evaluates on a Lab document's own channels, as an operation on one
 /// pixel's stored L, a, b (normalised as Lab surfaces store them: L / 100, (a + 128) / 255,
 /// (b + 128) / 255) in a document of `depth`: Invert and Posterize (each channel), Threshold
-/// (split on L, neutral result), Brightness/Contrast (L) and Levels or Curves with Lab records.
-/// `None` for any other adjustment. On the stored values colours outside the display gamut keep
+/// (split on L, neutral result), Brightness/Contrast (L), Hue/Saturation other than Colorize
+/// ([`lab_hue_saturation`]) and Levels or Curves with Lab records. `None` for any other adjustment. On the stored values colours outside the display gamut keep
 /// theirs, where [`apply_in`] can only round-trip them through clipped display RGB.
 pub fn lab_stored_op(adj: &Adjustment, depth: Option<SampleType>) -> Option<LabOp<'_>> {
     let op: LabOp<'_> = match adj {
@@ -251,6 +326,7 @@ pub fn lab_stored_op(adj: &Adjustment, depth: Option<SampleType>) -> Option<LabO
                 }
             })
         }
+        Adjustment::HueSaturation { colorize: false, .. } => Box::new(lab_hue_saturation_op(adj)?),
         _ => return None,
     };
     Some(op)
@@ -292,6 +368,15 @@ pub(super) fn apply_lab(adj: &Adjustment, buf: &mut Buffer, depth: Option<Sample
                 let (before, after) = (lab_denorm(n), lab_denorm([l, n[1], n[2]]));
                 std::array::from_fn(|i| (c[i] + after[i] - before[i]).clamp(0.0, 1.0))
             })
+        }
+        Adjustment::HueSaturation { colorize: false, .. } => {
+            if let Some(op) = lab_hue_saturation_op(adj) {
+                map_rgb(buf, |c| {
+                    let mut n = lab_norm(c);
+                    op(&mut n);
+                    lab_denorm(n)
+                });
+            }
         }
         Adjustment::GradientMap { stops, reverse, dither, .. } => {
             let (w, x0, y0) = (buf.rect.width().max(1) as usize, buf.rect.x0, buf.rect.y0);

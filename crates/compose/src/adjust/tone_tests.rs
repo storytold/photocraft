@@ -699,6 +699,42 @@ fn near(got: [f32; 3], want: [f32; 3], tol: f32) -> bool {
     got.iter().zip(want).all(|(g, w)| (g - w).abs() <= tol)
 }
 
+/// Hue/Saturation in a Lab document works on the stored L, a and b (#9186): pixels of the
+/// photoshop corpus's lab8 hue-saturation.psd (Hue +40, Saturation +25, Lightness -10), as
+/// (L, a, b) before and in the reference application's merged image, several outside the display
+/// gamut. Screen RGB Hue/Saturation misses them by tens of units.
+#[test]
+fn lab_hue_saturation_follows_the_reference_on_stored_values() {
+    let adj = Adjustment::HueSaturation { hue: 40.0, saturation: 25.0, lightness: -10.0, colorize: false, ranges: HueRange::defaults() };
+    let op = lab_stored_op(&adj, Some(SampleType::U8)).expect("a Lab document evaluates Hue/Saturation on L, a and b");
+    for (before, want) in [
+        ([67.8, 46.0, 75.0], [61.2, -26.0, 100.0]),
+        ([92.2, -6.0, 90.0], [83.1, -113.0, 120.0]),
+        ([88.6, -70.0, 37.0], [80.0, -93.0, -32.0]),
+        ([53.3, 8.0, -72.0], [48.2, 94.0, -96.0]),
+        ([55.7, 84.0, 6.0], [50.2, 112.0, 106.0]),
+    ] {
+        let mut ch = [before[0] / 100.0, (before[1] + 128.0) / 255.0, (before[2] + 128.0) / 255.0];
+        op(&mut ch);
+        let got = [ch[0] * 100.0, ch[1] * 255.0 - 128.0, ch[2] * 255.0 - 128.0];
+        // Within a level of L and two and a half of a and b (the file holds 8-bit values).
+        assert!((got[0] - want[0]).abs() <= 0.4 && near([0.0, got[1], got[2]], [0.0, want[1], want[2]], 2.5), "{before:?}: {got:?} vs {want:?}");
+    }
+}
+
+/// Hue alone in a Lab document keeps a colour's L, on the display path too (#9186).
+#[test]
+fn lab_hue_keeps_lightness() {
+    let adj = Adjustment::HueSaturation { hue: 40.0, saturation: 0.0, lightness: 0.0, colorize: false, ranges: HueRange::defaults() };
+    for c in [lab(60.0, 30.0, 20.0), lab(45.0, -25.0, 30.0), lab(70.0, 10.0, -35.0)] {
+        let before = srgb_to_lab(c);
+        let after = in_lab(&adj, c);
+        let turn = (after[2].atan2(after[1]) - before[2].atan2(before[1])).to_degrees().rem_euclid(360.0);
+        assert!((after[0] - before[0]).abs() < 0.5, "{before:?} -> {after:?}: L moved");
+        assert!((20.0..60.0).contains(&turn), "{before:?} -> {after:?}: the hue turned {turn} degrees");
+    }
+}
+
 #[test]
 fn lab_invert_flips_l_a_and_b() {
     let got = in_lab(&Adjustment::Invert, lab(30.0, 12.0, -18.0));
