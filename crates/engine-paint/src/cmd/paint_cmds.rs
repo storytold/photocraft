@@ -96,11 +96,12 @@ fn bucket(s: &mut Session, p: &Value) -> Result<Value> {
             let rendered = photocraft_compose::render(&d.doc, area);
             let q = |v: f32| (v.clamp(0.0, 1.0) * 255.0 + 0.5) as u8;
             let mut stored = photocraft_raster::Surface::new(photocraft_color::PixelFormat::new(ColorMode::Rgb, SampleType::U16, true));
-            stored.write_region(area, &rendered.px.iter().flatten().copied().collect::<Vec<_>>());
-            let img: Vec<[u8; 4]> = rendered.px.iter().map(|p| p.map(q)).collect();
-            drop(rendered);
-            let region = photocraft_algo::selection::bucket_region_rgba8(&img, Some(&stored), area, (x, y), tol, contiguous, aa);
-            drop(img);
+            // A canvas over the renderer's pixel cap comes back empty: no region, as at 8 bits.
+            let region = stored.try_write_region(area, rendered.px.as_flattened()).ok().and_then(|()| {
+                let img: Vec<[u8; 4]> = rendered.px.iter().map(|p| p.map(q)).collect();
+                drop(rendered);
+                photocraft_algo::selection::bucket_region_rgba8(&img, Some(&stored), area, (x, y), tol, contiguous, aa)
+            });
             drop(stored);
             region
         } else {
