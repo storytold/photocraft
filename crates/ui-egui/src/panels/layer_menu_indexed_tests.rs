@@ -57,7 +57,7 @@ fn indexed_opaque_background_keeps_ordinary_menus() {
     let layer = st.doc.background().unwrap();
     let mut expected = vec![Some(("Layer from Background…", "layer.new.layerFromBackground")), None];
     expected.extend(super::entries(layer, false, false));
-    assert_eq!(super::row_entries(layer, false, false, true, false, st.doc.mode), expected);
+    assert_eq!(super::row_entries(layer, false, false, true, false, st.doc.mode, false), expected);
     let rows = crate::panels::layers_panel_ui::panel_rows(&app);
     assert!(matches!(&rows[0], PanelRow::Command(command) if command.id == "layer.new.layerFromBackground"));
     assert!(rows.iter().any(|row| matches!(row, PanelRow::Command(command) if command.id == "layer.flattenImage")));
