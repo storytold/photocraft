@@ -3,6 +3,44 @@ use super::*;
 use photocraft_color::PixelFormat;
 use std::sync::Arc;
 
+#[test]
+fn mixer_brush_refuses_adjustment_content_and_still_paints_its_mask() {
+    let mut s = crate::session();
+    s.execute("file.new", json!({"width":32,"height":32,"background":"#ffffff"})).unwrap();
+    s.execute("layer.newAdjustmentLayer.invert", json!({})).unwrap();
+    let current = s.active().unwrap();
+    let adjustment = current.active_layer.unwrap();
+    let history = current.history.past_len();
+    let center = |s: &Session| s.active().unwrap().doc.layer(adjustment).unwrap().mask.as_ref().unwrap().surface.rgba(16, 16)[0];
+    let before = center(&s);
+    let refused = "Could not use the Mixer Brush tool because the content of the layer is not directly editable.";
+    let paint = s.tools.mixer.clone();
+    let mut stroke = json!({"points":[[16,16]],"size":12,"target":"pixels","wet":0,"mix":0,"load":100,"flow":100,"color":"#000000"});
+    let err = s.execute("paint.mixerBrush", stroke.clone()).unwrap_err();
+    assert_eq!(err.to_string(), refused);
+    assert_eq!(s.active().unwrap().history.past_len(), history);
+    assert_eq!(center(&s), before);
+    assert_eq!(s.tools.mixer, paint);
+
+    stroke["target"] = json!("mask");
+    s.execute("paint.mixerBrush", stroke.clone()).unwrap();
+    assert!(center(&s) < before, "the black stroke paints the adjustment's mask");
+    assert_eq!(s.active().unwrap().history.past_len(), history + 1);
+
+    s.execute("layer.layerMask.delete", json!({})).unwrap();
+    let current = s.active().unwrap();
+    assert!(current.doc.layer(adjustment).unwrap().mask.is_none());
+    let history = current.history.past_len();
+    let paint = s.tools.mixer.clone();
+    let err = s.execute("paint.mixerBrush", stroke.clone()).unwrap_err();
+    assert_eq!(err.to_string(), "layer has no mask");
+    stroke["target"] = json!("pixels");
+    let err = s.execute("paint.mixerBrush", stroke).unwrap_err();
+    assert_eq!(err.to_string(), refused);
+    assert_eq!(s.active().unwrap().history.past_len(), history);
+    assert_eq!(s.tools.mixer, paint);
+}
+
 /// Build format-specific red/green sampling layers and an empty painting target.
 fn fixture(fmt: PixelFormat) -> Session {
     let mut s = crate::session();
@@ -294,6 +332,64 @@ fn mixer_long_segments_are_interpolated_and_replay_matches_live() {
         assert_eq!(target(&s).rgba(x, 48), expected.rgba(x, 48));
         assert!(target(&s).rgba(x, 48)[3] > 0.0);
     }
+
+    // A supplied-to-mouse transition crosses several internal interpolation batches. Resolve
+    // the absent endpoint before interpolating its pressure with the supplied starting point.
+    let mut s = fixture(PixelFormat::RGBA8);
+    let points = [StrokePoint::new(20.0, 48.0, 0.25), StrokePoint::without_pressure(5020.0, 48.0)];
+    let p = json!({
+        "points": points, "seed": 71, "size": 8, "sampleAllLayers": false, "wet": 0, "mix": 0,
+        "load": 100, "color": "#ff0000", "brush": {
+            "pressureSize": false, "smoothing": {"catchUpOnEnd": true},
+            "shapeDynamics": {"enabled": true, "size": {"control": "penPressure"}},
+            "pose": {"enabled": true, "pressure": 0.5, "overridePressure": false}
+        }
+    });
+    let live = LiveMixer::begin(&s, &p).unwrap();
+    let id = s.active().unwrap().active_layer.unwrap();
+    let expected = live.doc.layer(id).unwrap().surface().unwrap().clone();
+    let mut resolved = p.clone();
+    resolved["points"] = json!([points[0], StrokePoint::new(5020.0, 48.0, 0.5)]);
+    let control = LiveMixer::begin(&s, &resolved).unwrap();
+    assert_eq!(expected, *control.doc.layer(id).unwrap().surface().unwrap(), "missing pressure resolves before long-segment interpolation");
+    resolved["points"] = json!([points[0], StrokePoint::new(5020.0, 48.0, 1.0)]);
+    let full = LiveMixer::begin(&s, &resolved).unwrap();
+    assert_ne!(expected, *full.doc.layer(id).unwrap().surface().unwrap(), "supplied full pressure must not take the mouse fallback");
+    s.execute("paint.mixerBrush", p).unwrap();
+    assert_eq!(target(&s), expected, "the no-pen Pose branch replays every long-segment pixel exactly");
+    for x in [20, 1020, 2068, 4090, 5019] {
+        assert!(target(&s).rgba(x, 48)[3] > 0.0);
+    }
+}
+
+/// A mouse endpoint takes the pose's rotation before the long segment from a pen point is
+/// interpolated, as the Brush tool does (#17628), with Pressure Override off or on.
+#[test]
+fn mixer_mouse_endpoint_takes_pose_rotation_before_interpolation() {
+    for override_pressure in [false, true] {
+        let s = fixture(PixelFormat::RGBA8);
+        let pen = StrokePoint { rotation: 45.0, ..StrokePoint::new(20.0, 48.0, 1.0) };
+        let points = [pen, StrokePoint::without_pressure(5020.0, 48.0)];
+        let p = json!({
+            "points": points, "seed": 71, "size": 8, "sampleAllLayers": false, "wet": 0, "mix": 0,
+            "load": 100, "color": "#ff0000", "brush": {
+                "roundness": 0.3, "smoothing": {"catchUpOnEnd": true},
+                "shapeDynamics": {"enabled": true, "angle": {"control": "rotation"}},
+                "pose": {"enabled": true, "rotation": 45, "overridePressure": override_pressure}
+            }
+        });
+        let live = LiveMixer::begin(&s, &p).unwrap();
+        let id = s.active().unwrap().active_layer.unwrap();
+        let expected = live.doc.layer(id).unwrap().surface().unwrap().clone();
+        let mut resolved = p.clone();
+        resolved["points"] = json!([pen, StrokePoint { x: 5020.0, ..pen }]);
+        let control = LiveMixer::begin(&s, &resolved).unwrap();
+        let label = format!("Pressure Override {override_pressure}");
+        assert_eq!(expected, *control.doc.layer(id).unwrap().surface().unwrap(), "{label}: the mouse endpoint paints as a pen turned like the pose");
+        resolved["points"] = json!([pen, StrokePoint { rotation: 0.0, ..StrokePoint::new(5020.0, 48.0, 1.0) }]);
+        let upright = LiveMixer::begin(&s, &resolved).unwrap();
+        assert_ne!(expected, *upright.doc.layer(id).unwrap().surface().unwrap(), "{label}: a pen at 0° paints differently");
+    }
 }
 
 /// Authorization, validation, unknown commands and missing targets all discard the single-use offer.
@@ -346,6 +442,7 @@ fn mixer_command_outgrows_the_preview_tile_budget_without_losing_the_stroke() {
 #[test]
 fn mixer_empty_samples_preserve_the_previous_load_and_document() {
     let mut s = fixture(PixelFormat::RGBA8);
+    s.execute("tools.setBrush", json!({"brush": {"mixer": {"loadAfterStroke": false}}})).unwrap();
     s.execute("brush.mixer.sample", json!({"points": [[96,48]], "size": 40})).unwrap();
     let state = s.tools.mixer.clone();
     let doc = s.active().unwrap().doc.clone();
