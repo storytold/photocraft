@@ -334,16 +334,18 @@ fn slot_ok<const N: usize>(s: &Session) -> std::result::Result<(), String> {
     if targeting::slot_target(&d.doc, N).is_some() {
         return Ok(());
     }
-    // Name the key that reached slot N: with Use Legacy Channel Shortcuts on, the legacy key (#14325, #18436).
-    // CMYK, Lab and Grayscale take them only at 8 bits (measured there), as the shell's keymap does.
-    let measured = d.doc.mode == ColorMode::Rgb || d.doc.depth == photocraft_color::SampleType::U8;
-    let key = match crate::prefs::legacy_channel_layout(d.doc.mode).filter(|_| s.prefs().use_legacy_channel_shortcuts && measured) {
-        Some(layout) => crate::prefs::legacy_channel_key(layout, N),
-        None => (N <= 9).then(|| N.to_string()),
+    // Name the key that reached slot N: the default key, or with Use Legacy Channel Shortcuts on in RGB the legacy key
+    // (#14325). In an 8-bit CMYK, Lab or Grayscale document with the box on, the shell gives the slot its legacy key or,
+    // with a layer mask selected, the default one (#18436); the engine can't tell which, so it names none there.
+    let legacy = s.prefs().use_legacy_channel_shortcuts;
+    let key = match crate::prefs::legacy_channel_layout(d.doc.mode) {
+        Some(layout) if legacy && d.doc.mode == ColorMode::Rgb => crate::prefs::legacy_channel_key(layout, N),
+        Some(_) if legacy && d.doc.depth == photocraft_color::SampleType::U8 => None,
+        _ => (N <= 9).then(|| N.to_string()),
     };
     Err(match key {
         Some(key) => format!("no channel for {SLOT_KEY}{key}"),
-        None => format!("no channel {N}"),
+        None => "no channel for that key".to_string(),
     })
 }
 

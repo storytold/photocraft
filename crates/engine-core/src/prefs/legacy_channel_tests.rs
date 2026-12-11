@@ -104,12 +104,13 @@ fn a_missing_slot_names_the_key_that_reached_it() {
     set(&mut s, json!(true)).unwrap();
     let err = s.execute("channel.target.slot7", json!({})).unwrap_err().to_string();
     assert!(err.contains(&format!("no channel for {}", key(5))), "with the legacy keys, ⌘5 reaches slot 7: {err}");
-    // Grayscale has no colour slots: ⌘3 reaches slot 4 there (#18436).
+    // In an 8-bit Grayscale document with the box on, slot 4 is ⌘3, or ⌘4 with a layer mask selected (#18436): the
+    // message names no key it can't be sure of.
     let mut g = crate::session();
     g.execute("file.new", json!({"width": 4, "height": 4, "mode": "gray"})).unwrap();
     let err = g.execute("channel.target.slot4", json!({})).unwrap_err().to_string();
     assert!(err.contains(&format!("no channel for {}", key(4))), "{err}");
     set(&mut g, json!(true)).unwrap();
     let err = g.execute("channel.target.slot4", json!({})).unwrap_err().to_string();
-    assert!(err.contains(&format!("no channel for {}", key(3))), "{err}");
+    assert!(err.contains("no channel for that key") && !err.contains(&key(4)) && !err.contains(&key(3)), "{err}");
 }
