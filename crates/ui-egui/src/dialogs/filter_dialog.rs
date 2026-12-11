@@ -1538,6 +1538,7 @@ pub(super) fn finish(
     }
     // A finished Layer Comps to Files says so (#13953); scripts get the reply and no alert.
     if outcome.is_ok() && cmd == "file.export.layerCompsToFiles" {
+        crate::view_cmds::dialogs::keep_comps_quality(app, &result.fields);
         crate::dialogs::alerts::alert(app, tl!("Layer Comps To Files was successful."));
     }
     if outcome.is_ok() && cmd == "view.newGuideLayout" {
