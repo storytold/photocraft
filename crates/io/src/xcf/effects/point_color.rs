@@ -73,7 +73,7 @@ pub(super) fn map(e: &StoredEffect<'_>, ctl: &Interrupt<'_>) -> Result<(Vec<Smar
             let v = number(e, "vibrance", 0., -100., 100.)?;
             let scale = number(e, "saturation", 1., 0., 10.)?;
             let first = scale.min(2.);
-            let mut filters = vec![filter("image.adjustments.vibrance", json!({"vibrance":v,"saturation":(first-1.)*100.}))];
+            let mut filters = vec![filter("image.adjustments.vibrance", json!({"vibrance":v,"saturation":(first-1.)*100.,"useLegacy":true}))];
             let mut remaining = scale / first.max(1.);
             if scale > 2. {
                 for _ in 0..3 {
@@ -82,7 +82,7 @@ pub(super) fn map(e: &StoredEffect<'_>, ctl: &Interrupt<'_>) -> Result<(Vec<Smar
                         break;
                     }
                     let factor = remaining.min(2.);
-                    filters.push(filter("image.adjustments.vibrance", json!({"vibrance":0.,"saturation":(factor-1.)*100.})));
+                    filters.push(filter("image.adjustments.vibrance", json!({"vibrance":0.,"saturation":(factor-1.)*100.,"useLegacy":true})));
                     remaining /= factor;
                 }
             }
@@ -179,8 +179,15 @@ pub(super) fn adjustment(f: &SmartFilter) -> Option<std::result::Result<Adjustme
                 }
                 Adjustment::Posterize { levels: levels as u32 }
             }
-            "image.adjustments.vibrance" if fields.len() == 2 => {
-                Adjustment::Vibrance { vibrance: num("vibrance", -100., 100.)?, saturation: num("saturation", -100., 100.)? }
+            // The older two-field records used this same legacy transfer implicitly.
+            "image.adjustments.vibrance" if fields.len() == 2 || (fields.len() == 3 && fields.get("useLegacy").and_then(Value::as_bool) == Some(true)) => {
+                Adjustment::Vibrance {
+                    vibrance: num("vibrance", -100., 100.)?,
+                    saturation: num("saturation", -100., 100.)?,
+                    temperature: 0.0,
+                    tint: 0.0,
+                    use_legacy: true,
+                }
             }
             "image.adjustments.hueSaturation" if fields.len() == 4 => Adjustment::HueSaturation {
                 hue: num("hue", -180., 180.)?,
