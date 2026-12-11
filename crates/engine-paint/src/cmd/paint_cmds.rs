@@ -182,12 +182,17 @@ fn gradient(s: &mut Session, p: &Value) -> Result<Value> {
             let rgb8_pixels = matches!(m, photocraft_io::GradientMethod::Smooth | photocraft_io::GradientMethod::Perceptual)
                 && crate::channel_cmds::target_of(p) == crate::channel_cmds::Target::Pixels
                 && s.active().is_some_and(|st| st.doc.mode == photocraft_color::ColorMode::Rgb && st.doc.depth == photocraft_color::SampleType::U8);
-            let dither = if dither == GradientDither::On
+            let preserve_plateaus = dither == GradientDither::On
                 && rgb8_pixels
                 && shape == GradientShape::Linear
-                && stops.iter().all(|(_, [r, g, b, _])| r == g && g == b && (0.0..=1.0).contains(r))
-            {
-                GradientDither::RampOnly
+                && stops.iter().all(|(_, [r, g, b, _])| r == g && g == b && (0.0..=1.0).contains(r));
+            let split_opacity = m == photocraft_io::GradientMethod::Smooth && smoothness >= 1.0;
+            let source = if preserve_plateaus || split_opacity { gradients::tool_fill_stops(s, p)? } else { None };
+            let dither = if preserve_plateaus {
+                // Opacity knots and the baked sample grid can extend past the original colour stops.
+                let ends = source.as_ref().and_then(|(colors, _)| colors.first().zip(colors.last()));
+                let (start, end) = ends.map_or((0.0, 1.0), |(first, last)| (first.0, last.0));
+                GradientDither::RampOnly { start, end }
             } else {
                 dither
             };
@@ -195,7 +200,7 @@ fn gradient(s: &mut Session, p: &Value) -> Result<Value> {
             // the method, the opacity by Smooth's measured transparency curve (#12010). Merged
             // stops would take the nearest stop's alpha. Other Smoothness values keep that path;
             // the other methods use straight opacity between the merged stops until measured.
-            let split = if m == photocraft_io::GradientMethod::Smooth && smoothness >= 1.0 { split_stops(s, p, fg)? } else { None };
+            let split = if split_opacity { split_stops(source, p, fg)? } else { None };
             let baked = match split {
                 Some(split)
                     if crate::channel_cmds::target_of(p) == crate::channel_cmds::Target::Mask
@@ -331,8 +336,8 @@ fn smooth_split_stops_with(
 /// The Gradient tool's colour stops (opaque) and opacity stops kept apart, for Smooth's own
 /// transparency curve. `None` when the opacity is constant, or when legacy `colors` carry their
 /// own alpha (that case keeps the merged stops). A single colour stop spans the whole gradient.
-fn split_stops(s: &Session, p: &Value, fg: [f32; 4]) -> Result<Option<gradients::FillStops>> {
-    let (mut cs, os) = match gradients::tool_fill_stops(s, p)? {
+fn split_stops(source: Option<gradients::FillStops>, p: &Value, fg: [f32; 4]) -> Result<Option<gradients::FillStops>> {
+    let (mut cs, os) = match source {
         Some(split) => split,
         None => {
             // The legacy `colors` list, evenly spaced.

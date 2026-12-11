@@ -1,7 +1,7 @@
 use photocraft_color::{BlendMode, Color};
 use photocraft_io::{GradientMethod, gradient_bake::bake_rgb8_tool};
 use photocraft_raster::Surface;
-use serde_json::json;
+use serde_json::{Value, json};
 
 use crate::Session;
 
@@ -29,10 +29,10 @@ fn neutral_bakes_keep_equal_float_channels_and_exact_end_colors() {
 }
 
 fn draw(method: GradientMethod, mode: BlendMode, dither: Option<bool>, backdrop: [f32; 4]) -> Session {
-    draw_with_stops(method, mode, dither, backdrop, None)
+    draw_gradient(method, mode, dither, backdrop, json!({"colors": ["#000000", "#ffffff"]}))
 }
 
-fn draw_with_stops(method: GradientMethod, mode: BlendMode, dither: Option<bool>, backdrop: [f32; 4], stops: Option<serde_json::Value>) -> Session {
+fn draw_gradient(method: GradientMethod, mode: BlendMode, dither: Option<bool>, backdrop: [f32; 4], mut params: Value) -> Session {
     let mut s = crate::session();
     s.execute("file.new", json!({"width": 800, "height": 8, "mode": "rgb", "depth": 8, "background": "transparent"})).unwrap();
     s.edit("Paint the opaque control row", |doc, _| {
@@ -43,13 +43,12 @@ fn draw_with_stops(method: GradientMethod, mode: BlendMode, dither: Option<bool>
         Ok(())
     })
     .unwrap();
-    let mut params = json!({"from": [100, ROW], "to": [700, ROW], "style": "linear", "classic": true,
-        "method": method.name(), "mode": mode.label()});
-    if let Some(stops) = stops {
-        params["stops"] = stops;
-    } else {
-        params["colors"] = json!(["#000000", "#ffffff"]);
-    }
+    params["from"] = json!([100, ROW]);
+    params["to"] = json!([700, ROW]);
+    params["style"] = json!("linear");
+    params["classic"] = json!(true);
+    params["method"] = json!(method.name());
+    params["mode"] = json!(mode.label());
     if let Some(dither) = dither {
         params["dither"] = json!(dither);
     }
@@ -137,13 +136,38 @@ fn dithered_neutral_vivid_light_keeps_black_and_white() {
 #[test]
 fn dither_reaches_an_exact_black_stop_inside_the_ramp() {
     for method in [GradientMethod::Smooth, GradientMethod::Perceptual] {
-        let stops = json!([[0.0, "#000000"], [0.5, "#000000"], [1.0, "#ffffff"]]);
-        let plain = draw_with_stops(method, BlendMode::VividLight, Some(false), RED, Some(stops.clone()));
-        let dithered = draw_with_stops(method, BlendMode::VividLight, None, RED, Some(stops));
+        let gradient = json!({"stops": [[0.0, "#000000"], [0.5, "#000000"], [1.0, "#ffffff"]]});
+        let plain = draw_gradient(method, BlendMode::VividLight, Some(false), RED, gradient.clone());
+        let dithered = draw_gradient(method, BlendMode::VividLight, None, RED, gradient);
         let plain = painted_surface(&plain);
         let dithered = painted_surface(&dithered);
         assert!((180..320).all(|x| plain.rgba(x, ROW) == [0.0, 0.0, 0.0, 1.0]), "{method:?}: exact black before dithering");
         assert!((180..320).any(|x| dithered.rgba(x, ROW) == RED), "{method:?}: noise still reaches exact black inside the ramp");
+    }
+}
+
+#[test]
+fn dither_keeps_inset_stop_plateaus_exact_and_reaches_the_ramp() {
+    let gradient = json!({
+        "stops": [[0.25, "#000000"], [0.375, "#000000"], [0.625, "#ffffff"]],
+        "transparency": [[0.0, 75], [0.125, 100], [0.875, 100], [1.0, 75]],
+        "reverse": true,
+    });
+    for method in [GradientMethod::Smooth, GradientMethod::Perceptual] {
+        let plain = draw_gradient(method, BlendMode::VividLight, Some(false), RED, gradient.clone());
+        let dithered = draw_gradient(method, BlendMode::VividLight, None, RED, gradient.clone());
+        let plain = painted_surface(&plain);
+        let dithered = painted_surface(&dithered);
+        let black = [0.0, 0.0, 0.0, 1.0];
+        // The reversed white and black plateaus both extend into the fully opaque area.
+        for (plateau, expected) in [(196..321, [1.0; 4]), (557..607, black)] {
+            for x in plateau {
+                assert_eq!(plain.rgba(x, ROW), expected, "{method:?}, dither off at x={x}");
+                assert_eq!(dithered.rgba(x, ROW), expected, "{method:?}, dither on at x={x}");
+            }
+        }
+        assert!((491..541).all(|x| plain.rgba(x, ROW) == black), "{method:?}: exact black inside the ramp");
+        assert!((491..541).any(|x| dithered.rgba(x, ROW) == RED), "{method:?}: dither stays on inside the ramp");
     }
 }
 

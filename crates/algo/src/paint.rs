@@ -18,12 +18,15 @@ pub enum FillMode {
 }
 
 /// Dithering for the painted gradient's source colors.
-#[derive(Clone, Copy, PartialEq, Eq)]
+#[derive(Clone, Copy, PartialEq)]
 pub enum GradientDither {
     Off,
     On,
-    /// Dither on the ramp and keep the clamped areas at the exact stop values.
-    RampOnly,
+    /// Dither between the original colour stops and keep the clamped areas exact.
+    RampOnly {
+        start: f32,
+        end: f32,
+    },
 }
 
 impl From<bool> for GradientDither {
@@ -252,11 +255,12 @@ pub fn paint_gradient(
         |x, y| {
             // Sampled one pixel up and left of the pixel centre, where the reference application samples (#12018).
             let t = tool_gradient_t(shape, from, to, x as f32 - 0.5, y as f32 - 0.5);
-            let mut c = sample_stops(stops, if reverse { 1.0 - t } else { t });
+            let t = if reverse { 1.0 - t } else { t };
+            let mut c = sample_stops(stops, t);
             let dither_here = match dither {
                 GradientDither::Off => false,
                 GradientDither::On => true,
-                GradientDither::RampOnly => t > 0.0 && t < 1.0,
+                GradientDither::RampOnly { start, end } => t > start && t < end,
             };
             if dither_here {
                 // One quantisation step of monochromatic noise breaks 8-bit banding without speckle.
