@@ -161,6 +161,8 @@ pub(crate) mod params {
         },
         ParamFamily { cancel: Some(filter_dialog::cancel), ..ParamFamily::new(file_forms::owns, file_forms::run) },
         ParamFamily { listing: Some(stack_dialog::listing), ..ParamFamily::new(stack_dialog::owns, stack_dialog::run) },
+        ParamFamily { footer: Some(super::hdr_sources_dialog::footer), ..ParamFamily::new(super::hdr_sources_dialog::owns, super::hdr_sources_dialog::run) },
+        ParamFamily::new(super::hdr_manual_ev::owns, super::hdr_manual_ev::run),
         ParamFamily {
             check: Some(crate::canvas_tool_menu::pen_dialogs::check),
             ..ParamFamily::new(crate::canvas_tool_menu::pen_dialogs::owns, crate::canvas_tool_menu::pen_dialogs::run)
@@ -257,6 +259,14 @@ pub(crate) mod params {
         save: Option<SaveKey>,
         build: impl for<'b> Fn(&'b mut DialogFields) -> ParamDialog<'b> + Send + 'static,
     ) -> DialogId {
+        let captured = if matches!(key, "layer.new.frameFromLayers" | "layer.frame.convert") {
+            // These forms describe the opening document; switching tabs must not redirect OK.
+            let mut captured = captured.as_object().cloned().unwrap_or_default();
+            captured.insert("frameDocument".into(), serde_json::json!(app.session.active().map(|st| st.doc.id.0)));
+            Value::Object(captured)
+        } else {
+            captured
+        };
         let canvas = app.session.active_index().map(|idx| CanvasHost::primary(app, idx).canvas_id());
         let dialog = HostedParamDialog::new(app.ctx(), key, fields, move |fields| {
             let mut dialog = build(fields).history(true);
@@ -290,6 +300,22 @@ pub(crate) mod params {
         app.framework.captured.get(key).cloned().unwrap_or(Value::Null)
     }
 
+    /// Frame forms keep their opening document. Other families retain their own targeting
+    /// policies: File Info, for example, can edit an inactive document.
+    fn check_frame_document(app: &PhotocraftApp, key: &str) -> Result<(), Label> {
+        let captured = captured(app, key);
+        if let Some(document) = captured.get("frameDocument")
+            && !document.as_u64().is_some_and(|id| app.session.active().is_some_and(|st| st.doc.id.0 == id))
+        {
+            return Err(Label::from(tl!("The active document changed. Return to the original document or reopen the dialog.")));
+        }
+        Ok(())
+    }
+
+    pub(super) fn check_frame_dialog(app: &PhotocraftApp, id: DialogId) -> Result<(), Label> {
+        key_of(app, id).map_or(Ok(()), |key| check_frame_document(app, &key))
+    }
+
     /// Runs the families on the parameter dialogs that finished, then answers the held OKs and the requests the open
     /// dialogs filed. A result is taken once, so a second pass of a frame finds nothing to run.
     pub(crate) fn take(app: &mut PhotocraftApp, ctx: &egui::Context) {
@@ -302,7 +328,9 @@ pub(crate) mod params {
             };
             match result {
                 DialogResult::Ok(result) => {
-                    if let Some(family) = family {
+                    if let Err(error) = check_frame_document(app, &key) {
+                        crate::notices::error(app, error.as_str().to_owned());
+                    } else if let Some(family) = family {
                         (family.run)(app, ctx, result);
                     }
                 }
@@ -339,19 +367,21 @@ pub(crate) mod params {
     fn answer_held(app: &mut PhotocraftApp) {
         for id in hosted(app) {
             let Some(result) = dialog_mut(app, id).and_then(HostedParamDialog::take_ok) else { continue };
-            let answer = if crate::actions::is_editor(app, id) {
-                // An editor of Record Again or of a paused menu step: its answer is judged as the step requires, with the
-                // values OK runs.
-                let params = crate::filter_dialog::command_params(&result.key, &result.fields);
-                // Refuse blank Define Pattern and Brush Preset names before checking the step.
-                let named = params.as_object().map_or(Ok(()), |fields| crate::dialogs::define_name::check(app, &result.key, fields));
-                named.and_then(|()| crate::actions::check_editor(app, id, &result.key, &params).map_err(Label::from))
-            } else {
-                match family_for(&result.key).and_then(|family| family.check) {
-                    Some(check) => check(app, &result),
-                    None => Ok(()),
+            let answer = check_frame_document(app, &result.key).and_then(|()| {
+                if crate::actions::is_editor(app, id) {
+                    // An editor of Record Again or of a paused menu step: its answer is judged as the step requires, with the
+                    // values OK runs.
+                    let params = crate::filter_dialog::command_params(&result.key, &result.fields);
+                    // Refuse blank Define Pattern and Brush Preset names before checking the step.
+                    let named = params.as_object().map_or(Ok(()), |fields| crate::dialogs::define_name::check(app, &result.key, fields));
+                    named.and_then(|()| crate::actions::check_editor(app, id, &result.key, &params).map_err(Label::from))
+                } else {
+                    match family_for(&result.key).and_then(|family| family.check) {
+                        Some(check) => check(app, &result),
+                        None => Ok(()),
+                    }
                 }
-            };
+            });
             if let Some(dialog) = dialog_mut(app, id) {
                 dialog.answer_ok(answer);
             }
@@ -529,7 +559,9 @@ pub(crate) const PROMPTS: &[PromptRow] = &[
     replace_layer_mask_prompt::answer,
     replace_vector_mask_prompt::answer,
     assign_profile_layers_alert::answer,
+    convert_profile_adjustment_alert::answer,
     mode_change_vibrance::answer,
+    grayscale_mode_prompt::answer,
     preset_group_prompt::answer,
     crate::panels::preset_browser::answer_tool_preset_delete,
     open_prompt::answer_prompt,
@@ -561,6 +593,8 @@ pub(crate) fn prompts_take(app: &mut PhotocraftApp, ctx: &egui::Context) {
 
 /// The families that take their own results (one `take(app, ctx)` each), in order.
 pub(crate) const TAKERS: &[fn(&mut PhotocraftApp, &egui::Context)] = &[
+    // First: a system colour dialog's answer confirms or cancels its picker, which the takers below then take.
+    system_color_picker::pump,
     alerts::take,
     crate::file_open::take_open_alerts,
     discard_ui::take,
@@ -601,6 +635,7 @@ pub(crate) const TAKERS: &[fn(&mut PhotocraftApp, &egui::Context)] = &[
     crate::crop_presets::take,
     crate::panels::apply_data_set_ui::take,
     crate::variables_ui::take,
+    convert_profile_adjustment_alert::take_host_closes,
     crate::actions::dialogs::take_stops,
 ];
 
@@ -615,6 +650,8 @@ pub(crate) fn take_results(app: &mut PhotocraftApp, ctx: &egui::Context) {
     }
     // Color Settings' Settings menu follows each pick and edit, a script's `ui.dialog.set` included (#14229).
     crate::filter_dialog::reconcile_color_settings(app, ctx);
+    // Artboard from Layers' Preset fills the size and follows its edits (#14575).
+    crate::filter_dialog::reconcile_artboard_preset(app);
     // Edit › Fade's Opacity typed past its range (#13811).
     fade_opacity::show_alert(app, ctx);
 }
@@ -634,6 +671,7 @@ pub fn run(app: &mut PhotocraftApp, ui: &mut egui::Ui) {
     crate::prefs_ui::feed(app);
     raw_options_ui::poll(app);
     alerts::feed_restored_warning(app, ui.ctx());
+    find_replace_ui::show(app, ui.ctx());
     app.framework.dialogs.run(ui);
     take_results(app, &ui.ctx().clone());
 }
@@ -645,6 +683,7 @@ pub fn confirm(app: &mut PhotocraftApp, ctx: &egui::Context, id: DialogId) -> Re
     if app.framework.dialogs.get_dyn(id).is_none() {
         return Err(format!("no dialog {}", id.value()));
     }
+    params::check_frame_dialog(app, id).map_err(|error| error.as_str().to_owned())?;
     // Automation confirming a dialog that stands for a command is judged as that command, whichever way the answer
     // arrives (a control request or synthetic input).
     #[cfg(not(target_arch = "wasm32"))]
@@ -913,6 +952,8 @@ pub mod discard_ui;
 pub mod disk_change_prompt;
 pub mod distort_ui;
 #[cfg(test)]
+mod duplicate_layer_layout_tests;
+#[cfg(test)]
 mod duplicate_layer_other_document_name_tests;
 pub mod duplicate_layer_ui;
 pub mod equalize_ui;
@@ -927,10 +968,16 @@ pub mod filter_dialog;
 pub(super) mod filter_preview_ui;
 #[cfg(not(target_arch = "wasm32"))]
 pub(super) mod filter_preview_worker;
+pub(crate) mod find_replace_ui;
 pub(crate) mod format_prompts;
 pub mod gallery_ui;
+pub(crate) mod grayscale_mode_prompt;
+#[cfg(test)]
+mod grayscale_mode_prompt_tests;
 pub(crate) mod guide_edit;
 pub mod guide_layout_ui;
+pub mod hdr_manual_ev;
+pub mod hdr_sources_dialog;
 pub mod history_options_ui;
 pub(crate) mod image_processor_ui;
 pub mod jpeg_options_ui;
@@ -967,6 +1014,9 @@ pub(crate) mod rotate_canvas_ui;
 pub(crate) mod save_formats_customize;
 #[cfg(test)]
 mod scale_effects_layout_tests;
+
+#[cfg(test)]
+mod auto_align_no_match_tests;
 pub mod screen_picker;
 pub mod select_mask_ui;
 pub mod shape_dialog;
@@ -978,9 +1028,12 @@ pub mod snapshot_dialog;
 pub(crate) mod solid_fill_ui;
 pub mod stack_dialog;
 pub mod stroke_ui;
+pub(crate) mod system_color_picker;
 pub mod targa_options_ui;
 #[cfg(test)]
 mod tests;
+#[cfg(test)]
+mod text_field_right_click_menu_tests;
 pub mod tiff_options_ui;
 #[cfg(test)]
 mod vector_mask_trash_skip_tests;
@@ -1014,3 +1067,7 @@ pub(crate) mod testing {
         crate::testing::run_ui(&ctx, Default::default(), |ui| super::run(app, ui));
     }
 }
+
+mod convert_profile_adjustment_alert;
+#[cfg(test)]
+mod convert_profile_adjustment_alert_tests;

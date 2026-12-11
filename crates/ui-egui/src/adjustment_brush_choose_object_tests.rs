@@ -203,7 +203,7 @@ fn the_toggle_on_gives_object_selections_pointer() {
     let tip = canvas_cursor(&mut h);
     assert!(tip.is_some(), "off: the tool's own brush-tip cursor");
     h.state_mut().ui.tool_options.adjustment_brush_choose_object = true;
-    let wanted = Some(craft::behavior::Cursor::Painted(craft::behavior::PaintedCursor::outline(crate::canvas::cursor_policy::object_selection_rings())));
+    let wanted = Some(craft::behavior::Cursor::Painted(craft::behavior::PaintedCursor::strokes(crate::canvas::cursor_policy::object_selection_rings())));
     assert_eq!(canvas_cursor(&mut h), wanted, "on: the crosshair with the small dotted square at its lower right");
 }
 
