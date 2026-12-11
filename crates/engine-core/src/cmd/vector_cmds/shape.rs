@@ -25,6 +25,29 @@ pub(super) fn has_shape_stroke(s: &Session) -> std::result::Result<(), String> {
     active_shape(s)?.stroke.as_ref().map(|_| ()).ok_or_else(|| "shape has no stroke".into())
 }
 
+/// Whether the locks keep a shape layer's fill and stroke as they are.
+pub fn shape_look_locked(doc: &Document, id: LayerId) -> bool {
+    let locks = doc.effective_locks(id);
+    locks.all || locks.pixels
+}
+
+/// Why Paste Shape Attributes (#18487) can't put the copied fill and stroke on `ids`: nothing
+/// copied, a layer that is no shape layer, or one whose locks keep its look. The menu passes every
+/// selected layer; a call naming its `layer` passes that layer alone.
+pub fn shape_attributes_paste_refusal(s: &Session, ids: &[LayerId]) -> std::result::Result<(), String> {
+    if s.shape_attributes_clipboard.is_none() {
+        return Err("no shape attributes have been copied".into());
+    }
+    let d = s.active().ok_or("no document open")?;
+    if ids.is_empty() {
+        return Err("no layer selected".into());
+    }
+    if !ids.iter().all(|id| d.doc.layer(*id).is_some_and(|l| matches!(l.content, LayerContent::Shape(_)))) {
+        return Err("a target layer is not a shape layer".into());
+    }
+    if ids.iter().any(|id| shape_look_locked(&d.doc, *id)) { Err("a target shape layer is locked".into()) } else { Ok(()) }
+}
+
 pub(super) fn can_paste_shape_fill(s: &Session) -> std::result::Result<(), String> {
     active_shape(s)?;
     s.path_fill_clipboard.as_ref().map(|_| ()).ok_or_else(|| "no shape fill copied".into())
@@ -494,6 +517,7 @@ pub(super) fn shape_info(s: &Session, id: LayerId) -> Result<Value> {
     }))
 }
 
+/// Edit a shape and refresh its cache as one undoable operation.
 pub fn with_shape<R>(s: &mut Session, id: LayerId, label: &str, f: impl FnOnce(&mut ShapeLayer, &mut Layer) -> Result<R>) -> Result<R> {
     if let Some(st) = s.active() {
         let locks = st.doc.effective_locks(id);
@@ -502,8 +526,9 @@ pub fn with_shape<R>(s: &mut Session, id: LayerId, label: &str, f: impl FnOnce(&
         }
     }
     s.edit(label, |doc, _| {
-        let snapshot = doc.clone();
-        let l = doc.layer_mut(id).ok_or(EngineError::NoLayer(id))?;
+        // Retain the slot while the callback edits the layer, then refresh with full document resources.
+        let path = doc.path_of(id).ok_or(EngineError::NoLayer(id))?;
+        let l = doc.layer_at_mut(&path).ok_or(EngineError::NoLayer(id))?;
         if !matches!(l.content, LayerContent::Shape(_)) {
             return Err(EngineError::Other(format!("layer {} is {} {} layer, not a shape layer", id.0, l.content.article(), l.content.kind_name())));
         }
@@ -512,9 +537,9 @@ pub fn with_shape<R>(s: &mut Session, id: LayerId, label: &str, f: impl FnOnce(&
         };
         let r = f(&mut sh, l);
         if r.is_ok() {
-            refresh_shape(&snapshot, &mut sh);
+            refresh_shape(doc, &mut sh);
         }
-        l.content = LayerContent::Shape(sh);
+        doc.layer_at_mut(&path).ok_or(EngineError::NoLayer(id))?.content = LayerContent::Shape(sh);
         r
     })
 }
@@ -532,8 +557,17 @@ fn default_name(kind: &str) -> &'static str {
     }
 }
 
-/// Creates a shape layer, or adds path components to the shape identified by `addTo`.
-/// Line Tool additions keep the tool's History name. Other shape additions use Add Shape.
+/// The label of a shape addition (`addTo`): Add Shape, or the tool's own step named by
+/// `addHistoryName`. Only the Polygon tool's press-time operation names its addition ("Polygon
+/// Tool", storytold/photocraft#13320); any other value is refused.
+fn addition_history_name(p: &Value, cmd: &str) -> Result<&'static str> {
+    match p.get("addHistoryName") {
+        None | Some(Value::Null) => Ok("Add Shape"),
+        Some(v) if v.as_str() == Some("Polygon Tool") => Ok("Polygon Tool"),
+        Some(_) => Err(bad(cmd, "`addHistoryName` must be \"Polygon Tool\"")),
+    }
+}
+
 /// The optional `useAlignedRendering` param (a shape layer's Align Edges): `None` when omitted.
 fn aligned_param(cmd: &str, p: &Value) -> Result<Option<bool>> {
     match p.get("useAlignedRendering") {
@@ -543,11 +577,15 @@ fn aligned_param(cmd: &str, p: &Value) -> Result<Option<bool>> {
     }
 }
 
+/// Creates a shape layer, or adds path components to the shape identified by `addTo`.
+/// Line Tool additions keep the tool's History name; the Polygon tool's press-time additions take
+/// the one `addHistoryName` names ([`addition_history_name`]). Other shape additions use Add Shape.
 pub(super) fn shape_create(s: &mut Session, p: &Value) -> Result<Value> {
     const CMD: &str = "shape.create";
     let add_to = p.get("addTo").and_then(Value::as_u64);
     let default_label = if add_to.is_some() { "Add Shape" } else { "New Shape Layer" };
     let label = super::paths::pen_history_name(p, CMD, default_label)?;
+    let add_label = addition_history_name(p, CMD)?;
     let kind = p.get("kind").and_then(Value::as_str).unwrap_or("rect");
     let (path, live) = if kind == "path" {
         let v = p.get("path").ok_or_else(|| bad(CMD, "kind \"path\" needs `path`"))?;
@@ -563,7 +601,7 @@ pub(super) fn shape_create(s: &mut Session, p: &Value) -> Result<Value> {
     if let Some(target) = add_to {
         let op = p.get("op").and_then(Value::as_str).map_or(Some(PathOp::Combine), op_from).ok_or_else(|| bad(CMD, "unknown `op`"))?;
         let id = LayerId(target);
-        let label = if kind == "line" && label == "Line Tool" { label } else { "Add Shape" };
+        let label = if kind == "line" && label == "Line Tool" { label } else { add_label };
         with_shape(s, id, label, |sh, _| {
             // An addition keeps the target layer's Align Edges unless the param says otherwise.
             if let Some(enabled) = use_aligned_rendering {
@@ -683,7 +721,7 @@ fn edit_history_name(s: &Session, id: LayerId, p: &Value) -> &'static str {
         _ => None,
     });
     let Some(o) = p.as_object() else { return EDIT };
-    let mut changed = o.keys().map(String::as_str).filter(|k| !matches!(*k, "layer" | "coalesce" | "historyName") && !k.starts_with("__"));
+    let mut changed = o.keys().map(String::as_str).filter(|k| !matches!(*k, "layer" | "coalesce" | "historyName" | "stepName") && !k.starts_with("__"));
     let line = matches!(live, Some(LiveShape::Line { .. } | LiveShape::ArrowLine { .. }));
     let polygon_changed = || {
         live.is_some_and(|l| {
@@ -715,7 +753,12 @@ pub(super) fn shape_edit(s: &mut Session, p: &Value) -> Result<Value> {
     let fg = s.tools.foreground;
     let fgc = Color::rgba(fg[0], fg[1], fg[2], fg[3]);
     let name = p.get("name").and_then(Value::as_str).map(str::to_string);
-    let label = edit_history_name(s, id, p);
+    let label = match p.get("stepName") {
+        None | Some(Value::Null) => edit_history_name(s, id, p),
+        // Path Selection's drag of the whole shape (#13290).
+        Some(v) if v.as_str() == Some(super::paths::DRAG_PATHS) => super::paths::DRAG_PATHS,
+        Some(_) => return Err(bad(CMD, "`stepName` must be \"Drag Paths\"")),
+    };
     with_shape(s, id, label, |sh, layer| {
         if let Some(v) = p.get("path") {
             sh.path = parse_path(v).map_err(|e| bad(CMD, e))?;
@@ -790,20 +833,26 @@ pub(super) fn shape_edit(s: &mut Session, p: &Value) -> Result<Value> {
     shape_info(s, id)
 }
 
+/// Replace a shape with its document-format cached pixels in one undoable edit.
 pub(super) fn shape_rasterize(s: &mut Session, p: &Value) -> Result<Value> {
     let id = layer_id(s, p)?;
     s.edit("Rasterize Shape", |doc, _| {
-        let snapshot = doc.clone();
-        let l = doc.layer_mut(id).ok_or(EngineError::NoLayer(id))?;
-        let LayerContent::Shape(sh) = &mut l.content else {
-            return Err(EngineError::Other(format!("layer {} is not a shape layer", id.0)));
+        let fmt = doc.pixel_format();
+        let path = doc.path_of(id).ok_or(EngineError::NoLayer(id))?;
+        let l = doc.layer_at_mut(&path).ok_or(EngineError::NoLayer(id))?;
+        let mut sh = match std::mem::replace(&mut l.content, LayerContent::Fill(Fill::Solid(Color::BLACK))) {
+            LayerContent::Shape(sh) => sh,
+            content => {
+                l.content = content;
+                return Err(EngineError::Other(format!("layer {} is not a shape layer", id.0)));
+            }
         };
         if sh.cache.is_none() {
-            refresh_shape(&snapshot, sh);
+            refresh_shape(doc, &mut sh);
         }
-        let fmt = snapshot.pixel_format();
         let surface = sh.cache.take().unwrap_or_else(|| photocraft_raster::Surface::new(fmt));
         let surface = if surface.format() == fmt { surface } else { surface.convert(fmt) };
+        let l = doc.layer_at_mut(&path).ok_or(EngineError::NoLayer(id))?;
         l.content = LayerContent::Raster(surface);
         l.psd_blocks.retain(|(k, _)| !SHAPE_BLOCKS.contains(&k));
         Ok(())
@@ -876,7 +925,9 @@ fn combine_targets(s: &Session, p: &Value, narrow: &[&str]) -> Result<Option<Vec
 /// the result is then baked with tolerance `bake`. The other layers are removed; one history step.
 fn merge_shape_layers(s: &mut Session, ids: &[LayerId], op: Option<PathOp>, label: &str, bake: Option<f64>) -> Result<Value> {
     let (&keep, _) = ids.split_last().ok_or_else(|| EngineError::Other("Combine Shapes needs two or more shape layers".into()))?;
-    if let Some(st) = s.active() {
+    // No lock blocks the four Combine Shapes operations; the result is the top layer, with its own locks (#18452).
+    // Merge Shape Components was not measured and still refuses.
+    if let Some(st) = s.active().filter(|_| op.is_none()) {
         for id in ids {
             let locks = st.doc.effective_locks(*id);
             if locks.all || locks.pixels {
@@ -906,9 +957,8 @@ fn merge_shape_layers(s: &mut Session, ids: &[LayerId], op: Option<PathOp>, labe
             }
         }
         let path = path.ok_or_else(|| EngineError::Other("Combine Shapes needs two or more shape layers".into()))?;
-        let snapshot = doc.clone();
-        let l = doc.layer_mut(keep).ok_or(EngineError::NoLayer(keep))?;
-        let LayerContent::Shape(sh) = &mut l.content else {
+        let l = doc.layer(keep).ok_or(EngineError::NoLayer(keep))?;
+        let LayerContent::Shape(sh) = &l.content else {
             return Err(EngineError::Other(format!("layer {} is not a shape layer", keep.0)));
         };
         let mut merged = ShapeLayer { path, live: None, psd_raw: None, cache: None, ..sh.clone() };
@@ -916,8 +966,9 @@ fn merge_shape_layers(s: &mut Session, ids: &[LayerId], op: Option<PathOp>, labe
             bake_components(&mut merged, tol)?;
         }
         vector::flatten::validate_shape(&merged.path, merged.stroke.as_ref()).map_err(|e| bad(label, e))?;
-        refresh_shape(&snapshot, &mut merged);
-        *sh = merged;
+        refresh_shape(doc, &mut merged);
+        let l = doc.layer_mut(keep).ok_or(EngineError::NoLayer(keep))?;
+        l.content = LayerContent::Shape(merged);
         // The four Combine Shapes operations show their result even if the top layer was hidden.
         if op.is_some() {
             l.visible = true;
@@ -965,6 +1016,10 @@ mod triangle_layer_name_tests;
 #[cfg(test)]
 #[path = "triangle_box_geometry_tests.rs"]
 mod triangle_box_geometry_tests;
+
+#[cfg(test)]
+#[path = "combine_shapes_locked_layers_tests.rs"]
+mod combine_shapes_locked_layers_tests;
 
 #[cfg(test)]
 mod arrow_affine_regression_tests {
