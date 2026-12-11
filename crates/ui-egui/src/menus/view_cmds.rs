@@ -86,7 +86,7 @@ impl Default for SnapTo {
 /// setting shared by every path tool, as in Photoshop, not a tool option: remembered with the View
 /// items (`persist`) and left alone by Reset Tool and Reset All Tools. The Pen's Rubber Band, in
 /// the same gear, stays the Pen's own tool option (`ToolOptions::path_options.rubber_band`).
-#[derive(Clone, Copy, Debug, Default, PartialEq, Serialize, Deserialize)]
+#[derive(Clone, Copy, Debug, Default, PartialEq, Serialize, Deserialize, craft::ui::contract::MemoProps)]
 #[serde(default)]
 pub struct PathOptions {
     /// The path colour as sRGB bytes; `None` is the theme's overlay line colour.
