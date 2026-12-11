@@ -199,6 +199,33 @@ fn held_patterns(app: &mut PhotocraftApp) -> HeldPatterns {
     patterns
 }
 
+/// What preset panel `panel` (Gradients, Patterns, Styles, Shapes or Tool Presets) shows of the app besides the
+/// preferences and the colours: the presets, the library's patterns that Patterns and Styles draw, the custom shapes,
+/// the tool whose presets Tool Presets lists, and the panel's own selection, folder order and browser state, which the
+/// options bar's pickers, the panel menu and the control channel change without running the panel.
+pub(crate) fn panel_key(app: &PhotocraftApp, panel: &str) -> u64 {
+    let presets = &app.ui.presets_ui;
+    let own = (presets.selected.get(panel), presets.group_order.get(panel), presets.browsers.get(panel).map(super::region_versions::serialized));
+    let mut hasher = DefaultHasher::new();
+    (app.session.presets().revision(), own).hash(&mut hasher);
+    match panel {
+        "patterns" => (patterns_stamp(&app.session.patterns), app.services.preset_store.is_some()).hash(&mut hasher),
+        "styles" => patterns_stamp(&app.session.patterns).hash(&mut hasher),
+        "shapes" => photocraft_engine::presets::shapes::custom_shapes(&app.session).iter().for_each(|shape| shape_key(shape).hash(&mut hasher)),
+        "toolPresets" => app.ui.tool.hash(&mut hasher),
+        _ => {}
+    }
+    hasher.finish()
+}
+
+/// What the pattern picker shows: the library's patterns and the picker's view state.
+pub(crate) fn pattern_picker_key(app: &PhotocraftApp) -> u64 {
+    let state = app.ui.presets_ui.browsers.get(PATTERN_PICKER).map(super::region_versions::serialized);
+    let mut hasher = DefaultHasher::new();
+    (patterns_stamp(&app.session.patterns), state).hash(&mut hasher);
+    hasher.finish()
+}
+
 /// The swatch of `key` among `swatches`.
 fn swatch_of<'a>(swatches: &'a [Swatch], key: &str) -> Option<&'a Swatch> {
     swatches.iter().find(|swatch| swatch.key == key)
@@ -1241,6 +1268,9 @@ fn swatch_rows(swatches: &[Swatch], _: &Env) -> Vec<PresetRow<String>> {
         .collect()
 }
 
+/// The pattern picker's key in `PresetUi::browsers`, where its view and zoom are kept.
+const PATTERN_PICKER: &str = "patternPicker";
+
 /// Photoshop's pattern picker: a swatch of the library pattern `selected` (an id) that opens the library's swatches,
 /// each named in its tooltip. Returns the id of a newly picked pattern.
 pub(crate) fn pattern_picker(app: &mut PhotocraftApp, ui: &mut egui::Ui, selected: &str) -> Option<String> {
@@ -1249,7 +1279,7 @@ pub(crate) fn pattern_picker(app: &mut PhotocraftApp, ui: &mut egui::Ui, selecte
 
 /// [`pattern_picker`] with `tip` as the swatch's tooltip when there is one.
 pub(crate) fn pattern_picker_with_tip(app: &mut PhotocraftApp, ui: &mut egui::Ui, selected: &str, tip: Option<String>) -> Option<String> {
-    const ID: &str = "patternPicker";
+    const ID: &str = PATTERN_PICKER;
     let source = pattern_source(pattern_swatches(app));
     let mut value = Some(selected.to_string()).filter(|id| app.session.patterns.items.iter().any(|pattern| &pattern.id == id));
     let before = value.clone();
