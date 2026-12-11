@@ -489,7 +489,10 @@ pub(super) fn page_info(page: StandardPage) -> PageInfo {
         // The Content Credentials group draws its own labels, which the framework's search doesn't see: they find the
         // page, which then shows every row.
         use super::custom_rows::content_credentials as cc;
-        let labels = [cc::TITLE, cc::ASK_LABEL, cc::ASK_CHECKBOX].into_iter().chain(cc::RADIOS.iter().map(|(_, label, _)| *label));
+        let labels = [cc::TITLE, cc::ASK_LABEL, cc::ASK_CHECKBOX, cc::EXPORT_TITLE, cc::EXPORT_NOTE]
+            .into_iter()
+            .chain(cc::RADIOS.iter().map(|(_, label, _)| *label))
+            .chain(cc::EXPORT_RADIOS.iter().map(|(_, label, _)| *label));
         info = info.search_words(labels.map(craft::i18n::Word::plain));
     }
     info

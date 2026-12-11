@@ -163,7 +163,8 @@ fn preferences_search_finds_the_group_by_its_drawn_labels() {
         .pages(StandardPage::ALL.into_iter().map(super::dialogs::page_info).collect::<Vec<_>>())
         .rules(super::fields::rules(&egui::Context::default()));
     let pages = PreferencesModel::pages(&doc);
-    for query in [ASK_CHECKBOX, ASK_LABEL, TITLE, NONE, SAVED, ALL] {
+    use super::custom_rows::content_credentials::{EXPORT_NOTE, EXPORT_RADIOS, EXPORT_TITLE};
+    for query in [ASK_CHECKBOX, ASK_LABEL, TITLE, NONE, SAVED, ALL, EXPORT_TITLE, EXPORT_NOTE, EXPORT_RADIOS[1].1] {
         let matcher = Matcher::new(&Folder::new("en"), query);
         let shown = list_pages(&pages, &matcher).into_iter().any(|listed| {
             let page = &pages[listed.index];

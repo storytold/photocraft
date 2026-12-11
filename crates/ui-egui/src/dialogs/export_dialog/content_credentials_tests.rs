@@ -201,9 +201,8 @@ const GROUP: &str = "Content Credentials (Beta): Export As Options";
 const NONE: &str = "None";
 const ATTACH: &str = "Attach to file (JPG & PNG)";
 const NOTE: &str = "Default Export As options are only available on documents with Content Credentials enabled.";
-const DESCRIPTION_START: &str = "When exporting an image as a JPG or PNG using Export As, a Content Credential can be attached directly";
-const DESCRIPTION_AI: &str = "You may also choose to not apply Content Credentials to your content, except when it was made using generative AI. \
-Content made with generative AI will have Content Credentials applied to it when saved or exported in any way.";
+const DESCRIPTION_START: &str = "When exporting an image as a JPG or PNG using Export As, Attach to file asks for Content Credentials";
+const DESCRIPTION_NONE: &str = "With None, Export As writes no Content Credentials and gives no warning about them.";
 
 type Window = Harness<'static, Box<PhotocraftApp>>;
 
@@ -240,7 +239,17 @@ fn stored_export(h: &Window) -> Value {
 
 fn description_shown(h: &Window) -> bool {
     let boxed = h.get_by_role_and_label(Role::Group, "Description");
-    boxed.query_by_label_contains(DESCRIPTION_START).is_some() && boxed.query_by_label(DESCRIPTION_AI).is_some()
+    boxed.query_by_label_contains(DESCRIPTION_START).is_some() && boxed.query_by_label(DESCRIPTION_NONE).is_some()
+}
+
+/// The text shown while the pointer is on an Export As Options radio.
+fn description_text(h: &Window) -> String {
+    let boxed = h.get_by_role_and_label(Role::Group, "Description");
+    [DESCRIPTION_START, DESCRIPTION_NONE]
+        .into_iter()
+        .filter_map(|start| boxed.query_by_label_contains(start).and_then(|node| node.accesskit_node().label()))
+        .collect::<Vec<_>>()
+        .join(" ")
 }
 
 #[test]
@@ -281,6 +290,10 @@ fn hovering_a_radio_fills_the_description_box_with_the_export_text() {
         h.hover_at(pos);
         h.run_steps(3);
         assert!(description_shown(&h), "{label}");
+        // Attach only warns: the text promises no cloud and no automatic credentials, which PhotoCraft doesn't have.
+        let text = description_text(&h);
+        assert!(text.contains("cannot write Content Credentials yet") && text.contains("warning"), "{text}");
+        assert!(!text.contains("cloud") && !text.contains("generative AI"), "{text}");
     }
 }
 

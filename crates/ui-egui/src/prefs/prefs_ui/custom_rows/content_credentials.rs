@@ -45,19 +45,19 @@ documents by default, to saved documents that have existing Content Credentials,
 or edited with generative AI to promote transparency around its use, but information about yourself and your creative process will only be included \
 when selected by you in Window > Content Credentials.";
 
-const EXPORT_TITLE: &str = "Content Credentials (Beta): Export As Options";
+pub(in super::super) const EXPORT_TITLE: &str = "Content Credentials (Beta): Export As Options";
 /// No "Publish to Content Credentials cloud" radio: PhotoCraft has no Content Credentials cloud (#16840).
-const EXPORT_RADIOS: [(CredentialsExport, &str, &str); 2] = [
+pub(in super::super) const EXPORT_RADIOS: [(CredentialsExport, &str, &str); 2] = [
     (CredentialsExport::None, "None", "Choose publish settings when exporting Content Credentials"),
     (CredentialsExport::Attach, "Attach to file (JPG & PNG)", "Save Content Credentials only at the file level"),
 ];
-const EXPORT_NOTE: &str = "Default Export As options are only available on documents with Content Credentials enabled.";
-const EXPORT_DESCRIPTION: &str = "When exporting an image as a JPG or PNG using Export As, a Content Credential can be \
-attached directly to the image or published to the public Content Credentials cloud. Attaching directly to images can keep your Content Credentials \
-more private, but may increase file sizes. Publishing to the Content Credentials cloud makes your Content Credentials resilient and recoverable, and \
-keeps file sizes smaller.";
-const EXPORT_DESCRIPTION_AI: &str = "You may also choose to not apply Content Credentials to your content, except when it \
-was made using generative AI. Content made with generative AI will have Content Credentials applied to it when saved or exported in any way.";
+pub(in super::super) const EXPORT_NOTE: &str = "Default Export As options are only available on documents with Content Credentials enabled.";
+/// PhotoCraft's own text, not the reference's: it has no Content Credentials cloud and no C2PA writer yet (#1050), so
+/// Attach to file only warns.
+const EXPORT_DESCRIPTION: &str = "When exporting an image as a JPG or PNG using Export As, Attach to file asks for Content \
+Credentials to be attached directly to the image. PhotoCraft cannot write Content Credentials yet, so such an export is written without them and a \
+warning says so.";
+const EXPORT_DESCRIPTION_NONE: &str = "With None, Export As writes no Content Credentials and gives no warning about them.";
 
 /// Draws the two groups and, under them, the Description box.
 pub(in super::super) fn rows(ui: &mut egui::Ui, draft: &mut SettingsDraft) {
@@ -95,19 +95,19 @@ pub(in super::super) fn rows(ui: &mut egui::Ui, draft: &mut SettingsDraft) {
     }
     let export_hovered = export_rows(ui, draft);
     GroupBox::new(tl!(DESCRIPTION_TITLE), None).fill(false).show(ui, |ui, _| {
-        // Empty while the pointer is elsewhere, as the reference's box is for the History Log controls. The Export As
-        // Options text, the longer one, keeps its room either way, and the Document Settings text is drawn over that
+        // Empty while the pointer is elsewhere, as the reference's box is for the History Log controls. The Document
+        // Settings text, the longer one, keeps its room either way, and the Export As Options text is drawn over that
         // room, so the box doesn't change size (and clip the text) as the pointer moves.
         let room = ui.scope(|ui| {
-            if !export_hovered {
+            if !hovered || export_hovered {
                 ui.set_invisible();
             }
-            Text::new(tl!(EXPORT_DESCRIPTION)).show(ui);
-            Text::new(tl!(EXPORT_DESCRIPTION_AI)).show(ui);
+            Text::new(tl!(DESCRIPTION)).show(ui);
         });
-        if hovered && !export_hovered {
+        if export_hovered {
             ui.scope_builder(egui::UiBuilder::new().max_rect(room.response.rect), |ui| {
-                Text::new(tl!(DESCRIPTION)).show(ui);
+                Text::new(tl!(EXPORT_DESCRIPTION)).show(ui);
+                Text::new(tl!(EXPORT_DESCRIPTION_NONE)).show(ui);
             });
         }
     });
