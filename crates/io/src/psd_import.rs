@@ -164,7 +164,7 @@ fn clip_to_rendered_mask(cache: &mut Surface, bounds: Rect, mask: &Surface) -> R
     }
     let channels = cache.channels();
     let bands = || {
-        let next = |top: i32| top - top.rem_euclid(TILE_SIZE) + TILE_SIZE;
+        let next = |top: i32| top.saturating_add(TILE_SIZE - top.rem_euclid(TILE_SIZE));
         std::iter::successors(Some(bounds.y0), move |&top| Some(next(top)).filter(|&t| t < bounds.y1))
             .map(move |top| Rect::new(bounds.x0, top, bounds.x1, next(top).min(bounds.y1)))
     };
