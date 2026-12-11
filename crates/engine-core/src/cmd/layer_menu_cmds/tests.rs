@@ -1013,6 +1013,19 @@ fn a_layer_on_a_canvas_over_one_render_exports_from_its_bounds() {
     assert_eq!((one.size.width, one.size.height), (100, 50));
 }
 
+/// A converted Multichannel document's picture is in its channels and its Background row is transparent: Export As of
+/// that row still writes the printed inks across the canvas, as before the render was bounded to where layers draw.
+#[test]
+fn a_multichannel_documents_background_exports_its_inks() {
+    let mut s = crate::session();
+    s.execute("file.new", json!({"width": 16, "height": 12, "mode": "cmyk", "depth": 8, "background": "white"})).unwrap();
+    s.execute("image.mode.multichannel", json!({})).unwrap();
+    let d = doc(&s);
+    assert_eq!(d.mode, ColorMode::Multichannel);
+    let one = layer_document(d, d.layers[0].id).expect("the inks are exported, not refused as empty");
+    assert_eq!((one.size.width, one.size.height), (16, 12));
+}
+
 /// A Frame Tool frame's mitered corners are part of what Export As writes: the bounded render took the frame's
 /// rectangle grown by the stroke width, and a flat triangle's miters reach past it.
 #[test]

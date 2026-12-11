@@ -1022,7 +1022,13 @@ pub fn layer_document(doc: &Document, id: LayerId) -> Result<Document> {
     // Only where the layer can draw (a clipping group: where its base draws). The whole canvas of a
     // storyboard over 2^30 px is more than one render holds: it came back empty, and the layer was
     // reported empty.
-    let area = photocraft_compose::composite_bounds(&layers[0], canvas).unwrap_or(canvas).intersect(&canvas);
+    // A Multichannel document's picture is its channels, printed as the backdrop under every layer
+    // across the canvas (its Background row is left transparent): all of it is there.
+    let area = if doc.mode == ColorMode::Multichannel {
+        canvas
+    } else {
+        photocraft_compose::composite_bounds(&layers[0], canvas).unwrap_or(canvas).intersect(&canvas)
+    };
     if area.is_empty() {
         return Err(other(EMPTY_LAYER));
     }
