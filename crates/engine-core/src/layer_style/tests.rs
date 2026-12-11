@@ -84,6 +84,24 @@ fn stroke_emboss_shades_the_stroke_band_only() {
 }
 
 #[test]
+fn bevel_emboss_rejects_an_unknown_key_before_editing() {
+    let mut s = session();
+    let active = s.active().unwrap();
+    let target = active.active_layer.unwrap().0;
+    let before = active.doc.clone();
+    let command = "layer.layerStyle.bevelEmboss";
+    let err = s.execute(command, json!({"layer": target, "size": 7, "deph": 200})).unwrap_err();
+    assert!(err.to_string().contains("unknown parameter `deph`"), "{err}");
+    assert!(std::sync::Arc::ptr_eq(&s.active().unwrap().doc, &before));
+
+    s.execute(command, json!({"layer": target, "size": 7, "depth": 200, "enabled": false, "useGlobalLight": false})).unwrap();
+    let list = effects(&s);
+    let Effect::BevelEmboss(bevel) = &list[0] else { panic!("{list:?}") };
+    assert_eq!((bevel.size, bevel.depth), (7.0, 2.0));
+    assert!(!bevel.enabled && !bevel.use_global_light);
+}
+
+#[test]
 fn bevel_command_sets_technique_contour_and_texture() {
     let mut s = session();
     s.execute("layer.layerStyle.bevelEmboss", json!({"style": "pillow", "technique": "chiselHard", "contour": true, "contourRange": 70, "texture": "Bubbles", "textureDepth": -200, "textureInvert": true})).unwrap();
@@ -507,6 +525,25 @@ fn gradient_overlay_method_matches_photoshop() {
     s.execute("layer.layerStyle.gradientOverlay", json!({"from": "#000000", "to": "#ffffff", "add": true})).unwrap();
     let plain = effects(&s).iter().filter(|e| matches!(e, Effect::GradientOverlay { gradient, .. } if gradient.stops.len() == 2)).count();
     assert_eq!(plain, 1, "the added overlay keeps its two stops");
+}
+
+#[test]
+fn drop_shadow_rejects_an_unknown_key_before_editing() {
+    let mut s = session();
+    let active = s.active().unwrap();
+    let layer = active.active_layer.unwrap();
+    let before = active.doc.clone();
+    let history = active.history.past_len();
+    let error = s.execute("layer.layerStyle.dropShadow", json!({"layer": layer.0, "distnace": 14})).unwrap_err().to_string();
+    assert!(error.contains("unknown parameter `distnace`"), "{error}");
+    let active = s.active().unwrap();
+    assert_eq!(active.doc, before);
+    assert_eq!(active.history.past_len(), history);
+
+    s.execute("layer.layerStyle.dropShadow", json!({"layer": layer.0, "distance": 14, "enabled": false})).unwrap();
+    let Effect::DropShadow(shadow) = &effects(&s)[0] else { panic!("expected a Drop Shadow") };
+    assert_eq!(shadow.distance, 14.0);
+    assert!(!shadow.common.enabled);
 }
 
 #[test]

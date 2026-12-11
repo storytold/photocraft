@@ -77,6 +77,8 @@ mod crop_layers_panel_commit_tests;
 #[cfg(test)]
 mod crop_mode_tests;
 #[cfg(test)]
+mod crop_ratio_field_range_tests;
+#[cfg(test)]
 mod crop_size_field_range_tests;
 #[cfg(test)]
 mod freeform_shift_tests;
@@ -109,6 +111,8 @@ mod object_selection_show_all_tests;
 #[cfg(test)]
 mod path_selection_ctrl_direct_tests;
 #[cfg(test)]
+mod path_selection_select_mode_tests;
+#[cfg(test)]
 mod path_selection_shape_over_saved_path_tests;
 #[cfg(test)]
 mod symmetry_unsupported_alert_tests;
@@ -124,3 +128,5 @@ mod object_selection_not_found_tests;
 
 #[cfg(test)]
 mod options_bar_field_labels_tests;
+#[cfg(test)]
+mod remove_overlay_options_tests;
