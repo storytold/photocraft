@@ -837,31 +837,31 @@ pub fn specs() -> Vec<CommandSpec> {
             "filter.blurGallery.tiltShift",
             "Tilt-Shift…",
             ["Filter", "Blur Gallery"],
-            r##"{"blur":0..500=15,"centerX":0..1=0.5,"centerY":0..1=0.5,"angle":-90..90=0,"focus":0..1=0.1,"transition":0.01..1=0.15}"##
+            r##"{"blur":0..500=15,"centerX":0..1=0.5,"centerY":0..1=0.5,"angle":-90..90=0,"focus":0..1=0.1,"transition":0.01..1=0.15,"pinSpace":"object|canvas"?}"##
         ),
         cmd!(
             "filter.blurGallery.irisBlur",
             "Iris Blur…",
             ["Filter", "Blur Gallery"],
-            r##"{"blur":0..500=15,"centerX":0..1=0.5,"centerY":0..1=0.5,"radiusX":0.01..1=0.35,"radiusY":0.01..1=0.25,"angle":-180..180=0,"roundness":0..100=0,"feather":0..0.99=0.5,"pins":json}"##
+            r##"{"blur":0..500=15,"centerX":0..1=0.5,"centerY":0..1=0.5,"radiusX":0.01..1=0.35,"radiusY":0.01..1=0.25,"angle":-180..180=0,"roundness":0..100=0,"feather":0..0.99=0.5,"pins":json,"pinSpace":"object|canvas"?}"##
         ),
         cmd!(
             "filter.blurGallery.fieldBlur",
             "Field Blur…",
             ["Filter", "Blur Gallery"],
-            r##"{"blur":0..500=15,"centerX":0..1=0.5,"centerY":0..1=0.5,"pins":json}"##
+            r##"{"blur":0..500=15,"centerX":0..1=0.5,"centerY":0..1=0.5,"pins":json,"pinSpace":"object|canvas"?}"##
         ),
         cmd!(
             "filter.blurGallery.spinBlur",
             "Spin Blur…",
             ["Filter", "Blur Gallery"],
-            r##"{"blurAngle":0..360=15,"centerX":0..1=0.5,"centerY":0..1=0.5,"radiusX":0.01..1=0.3,"radiusY":0.01..1=0.3,"angle":-180..180=0,"pins":json}"##
+            r##"{"blurAngle":0..360=15,"centerX":0..1=0.5,"centerY":0..1=0.5,"radiusX":0.01..1=0.3,"radiusY":0.01..1=0.3,"angle":-180..180=0,"pins":json,"pinSpace":"object|canvas"?}"##
         ),
         cmd!(
             "filter.blurGallery.pathBlur",
             "Path Blur…",
             ["Filter", "Blur Gallery"],
-            r##"{"speed":0..500=50,"taper":0..100=0,"startX":0..1=0.2,"startY":0..1=0.5,"endX":0..1=0.8,"endY":0..1=0.5,"paths":json}"##
+            r##"{"speed":0..500=50,"taper":0..100=0,"startX":0..1=0.2,"startY":0..1=0.5,"endX":0..1=0.8,"endY":0..1=0.5,"paths":json,"pinSpace":"object|canvas"?}"##
         ),
         // Other
         cmd!("filter.other.custom", "Custom…", ["Filter", "Other"], r##"{"kernel":int[25],"scale":1..9999=1,"offset":-9999..9999=0}"##),

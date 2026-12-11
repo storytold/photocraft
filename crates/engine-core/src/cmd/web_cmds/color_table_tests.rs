@@ -44,7 +44,7 @@ fn exported_palette_edits_work_at_every_document_depth() {
     for depth in [8, 16, 32] {
         let mut s = session(depth);
         let mut p = json!({"format": "gif", "colors": 16, "dither": "none"});
-        let estimate = s.execute("file.export.saveForWebLegacy", p.clone()).unwrap();
+        let estimate = save_for_web_at_any_depth(&mut s, p.clone()).unwrap();
         let table = estimate["colorTable"].as_array().unwrap();
         let red = table.iter().position(|c| c == "#ff0000").unwrap();
         p["colorTable"] = estimate["colorTable"].clone();
@@ -52,7 +52,7 @@ fn exported_palette_edits_work_at_every_document_depth() {
         let path = format!("{dir}/{depth}.gif");
         p["path"] = json!(path);
         let original_doc = s.active().unwrap().doc.clone();
-        s.execute("file.export.saveForWebLegacy", p).unwrap();
+        save_for_web_at_any_depth(&mut s, p).unwrap();
         assert_eq!(s.active().unwrap().doc, original_doc, "export must not edit the document");
         let img = decode(&path).convert(photocraft_codecs::ChannelLayout::Rgba, photocraft_codecs::SampleType::U8);
         assert_eq!(&img.data()[(16 * 64 + 16) * 4..(16 * 64 + 16) * 4 + 4], &[0, 255, 0, 255]);

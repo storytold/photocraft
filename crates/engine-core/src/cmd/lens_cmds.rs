@@ -42,6 +42,16 @@ fn flag(p: &Value, k: &str, d: bool) -> bool {
 
 /// Lens Correction settings from params; `exif` resolves `"profile":"auto"`.
 pub fn lens_params(cmd: &str, p: &Value, frame: Rect, info: Option<&exif::CameraInfo>) -> Result<LensCorrection> {
+    lens_params_with_profile(cmd, p, frame, info, None)
+}
+
+fn lens_params_with_profile(
+    cmd: &str,
+    p: &Value,
+    frame: Rect,
+    info: Option<&exif::CameraInfo>,
+    resolved: Option<&lens::LensProfile>,
+) -> Result<LensCorrection> {
     let mut lc = LensCorrection {
         correct_distortion: flag(p, "correctDistortion", true),
         correct_vignette: flag(p, "correctVignette", true),
@@ -65,7 +75,10 @@ pub fn lens_params(cmd: &str, p: &Value, frame: Rect, info: Option<&exif::Camera
         "background" | "color" => EdgeMode::Color(crate::commands::color_param(cmd, p, "edgeColor", [0.0, 0.0, 0.0, 1.0])?),
         other => return Err(bad(cmd, format!("unknown edge `{other}` (transparency|edgeExtension|black|white|color)"))),
     };
-    lc.profile = profile_focal(cmd, p, info)?.map(lens::generic_profile);
+    lc.profile = match resolved {
+        Some(profile) => Some(profile.clone()),
+        None => lens_profile(cmd, p, info)?,
+    };
     if let Some(Value::Array(line)) = p.get("straighten") {
         let pt = |v: &Value| -> Option<[f64; 2]> { Some([v.get(0)?.as_f64()?, v.get(1)?.as_f64()?]) };
         let (Some(a), Some(b)) = (line.first().and_then(pt), line.get(1).and_then(pt)) else {
@@ -79,10 +92,107 @@ pub fn lens_params(cmd: &str, p: &Value, frame: Rect, info: Option<&exif::Camera
     Ok(lc)
 }
 
+/// Resolve a user profile once. Smart filters store the parsed calibration, so replay never
+/// depends on a profile file still existing or having the same contents.
+fn lens_profile(cmd: &str, p: &Value, info: Option<&exif::CameraInfo>) -> Result<Option<lens::LensProfile>> {
+    // Underscore keys are private saved-filter data, admitted by the engine bookkeeping contract.
+    if let Some(value) = p.get("_lcpProfile") {
+        if value.get("name").and_then(Value::as_str).is_some_and(|name| name.len() > photocraft_algo::lcp::MAX_BYTES) {
+            return Err(bad(cmd, "lens profile name is too large"));
+        }
+        let profile: photocraft_algo::lcp::Profile =
+            serde::Deserialize::deserialize(value).map_err(|e| bad(cmd, format!("invalid resolved lens profile: {e}")))?;
+        profile.validate().map_err(|e| bad(cmd, e))?;
+        return Ok(Some(lens::LensProfile { name: profile.name.clone(), lcp: Some(profile), ..Default::default() }));
+    }
+    if p.get("matchBestProfile").and_then(Value::as_bool) == Some(true) {
+        return Ok(profile_focal(cmd, &json!({"profile": "auto"}), info)?.map(lens::generic_profile));
+    }
+    if let Some(value) = p.get("matchBestProfile")
+        && !value.is_boolean()
+    {
+        return Err(bad(cmd, "matchBestProfile must be a boolean"));
+    }
+    let path = p.get("profilePath").map(|v| v.as_str().ok_or_else(|| bad(cmd, "profilePath must be a string"))).transpose()?;
+    let xml = p.get("profileXml").filter(|v| !v.is_null()).map(|v| v.as_str().ok_or_else(|| bad(cmd, "profileXml must be a string"))).transpose()?;
+    let bytes = if let Some(xml) = xml {
+        if xml.len() > photocraft_algo::lcp::MAX_BYTES {
+            return Err(bad(cmd, "lens profile is too large"));
+        }
+        Some(xml.as_bytes().to_vec())
+    } else if let Some(path) = path.filter(|path| !path.is_empty()) {
+        #[cfg(not(target_arch = "wasm32"))]
+        {
+            Some(
+                crate::allocation::read_file_within(path, photocraft_algo::lcp::MAX_BYTES as u64)
+                    .map_err(|e| bad(cmd, format!("cannot read lens profile: {e}")))?,
+            )
+        }
+        #[cfg(target_arch = "wasm32")]
+        {
+            let _ = path;
+            return Err(bad(cmd, "profile paths are unavailable on the web; supply profileXml"));
+        }
+    } else {
+        None
+    };
+    if let Some(bytes) = bytes {
+        let profile = photocraft_algo::lcp::parse(&bytes).map_err(|e| bad(cmd, e))?;
+        return Ok(Some(lens::LensProfile { name: profile.name.clone(), lcp: Some(profile), ..Default::default() }));
+    }
+    if p.get("matchBestProfile").and_then(Value::as_bool) == Some(false) {
+        return Err(bad(cmd, "choose an LCP profile file"));
+    }
+    Ok(profile_focal(cmd, p, info)?.map(lens::generic_profile))
+}
+
+/// Merge a Smart Filter edit before rendering, resolving only a changed profile source. Authorize
+/// the merged request before any path read, then retain the new calibration for deterministic replay.
+pub(crate) fn edited_lens_params(s: &Session, previous: &Value, patch: &Value, replace: bool) -> Result<Value> {
+    // Replacement starts empty, but mode comparisons still need the real previous selectors.
+    let mut params = if replace { json!({}) } else { previous.clone() };
+    match (&mut params, patch) {
+        (Value::Object(old), Value::Object(new)) => old.extend(new.clone()),
+        (slot, value) => *slot = value.clone(),
+    }
+    let new_source = ["profilePath", "profileXml"].iter().any(|key| patch.get(*key).is_some());
+    let new_mode = [("matchBestProfile", json!(false)), ("profile", json!("none"))]
+        .iter()
+        .any(|(key, default)| patch.get(*key).is_some_and(|value| patch.get("_lcpProfile").is_none() || previous.get(*key).unwrap_or(default) != value));
+    if new_source || new_mode {
+        if let Value::Object(map) = &mut params {
+            map.remove("_lcpProfile");
+            if patch.get("profilePath").is_some() && patch.get("profileXml").is_none() {
+                map.remove("profileXml");
+            }
+        }
+        if let Some(gate) = s.authorize {
+            gate(LENS, &params)?;
+        }
+        let doc = &s.active().ok_or(EngineError::NoDocument)?.doc;
+        let info = camera_info(doc);
+        let lc = lens_params(LENS, &params, doc.bounds(), info.as_ref())?;
+        let focal = if lc.profile.as_ref().is_some_and(|profile| profile.lcp.is_some()) { None } else { profile_focal(LENS, &params, info.as_ref())? };
+        params = resolved_lens_params(&params, &lc, focal);
+    }
+    Ok(params)
+}
+
+/// Only actual LCP calibrations are shared across a batch; generic auto selection needs each
+/// scratch document's own EXIF, even when empty/null manual-source fields are present.
+fn batch_lcp_profile(params: &Value) -> Result<Option<lens::LensProfile>> {
+    if params.get("matchBestProfile").and_then(Value::as_bool) == Some(true) {
+        return Ok(None);
+    }
+    Ok(lens_profile(LENS_BATCH, params, None)?.filter(|profile| profile.lcp.is_some()))
+}
+
 /// The 35 mm-equivalent focal length of the generic profile the params ask for (`None`: no profile).
 fn profile_focal(cmd: &str, p: &Value, info: Option<&exif::CameraInfo>) -> Result<Option<f64>> {
     let focal = num(p, "focalLength", 0.0);
-    Ok(match p.get("profile").and_then(Value::as_str).unwrap_or("none") {
+    let kind =
+        if p.get("matchBestProfile").and_then(Value::as_bool) == Some(true) { "auto" } else { p.get("profile").and_then(Value::as_str).unwrap_or("none") };
+    Ok(match kind {
         "none" | "" => None,
         "generic" => Some(if focal > 0.0 { focal } else { 50.0 }),
         "auto" => info.and_then(|i| i.focal_length_35mm.or(i.focal_length)).or((focal > 0.0).then_some(focal)),
@@ -95,6 +205,12 @@ fn profile_focal(cmd: &str, p: &Value, info: Option<&exif::CameraInfo>) -> Resul
 fn resolved_lens_params(p: &Value, lc: &LensCorrection, focal: Option<f64>) -> Value {
     let mut q = p.clone();
     if let Value::Object(m) = &mut q {
+        m.remove("profilePath");
+        m.remove("profileXml");
+        m.remove("matchBestProfile");
+        if let Some(profile) = lc.profile.as_ref().and_then(|profile| profile.lcp.as_ref()) {
+            m.insert("_lcpProfile".into(), json!(profile));
+        }
         m.remove("straighten");
         m.remove("autoScale");
         m.remove("layer");
@@ -184,15 +300,23 @@ fn rgba_region(surf: &Surface, area: Rect, len: usize) -> Vec<[f32; 4]> {
 /// An area above [`MAX_RAW_PIXELS`] is returned unchanged: the command rejects it with an
 /// error first, and this keeps the preview and Smart Filter paths from overflowing.
 pub fn camera_raw_surface(surf: &Surface, area: Rect, p: &CameraRaw, inputs: &camera_raw::DevelopInputs) -> Surface {
+    camera_raw_surface_until(surf, area, p, inputs, &|| false).unwrap_or_else(|| surf.clone())
+}
+
+/// [`camera_raw_surface`], asking `stop` between the develop's stages: `None` when it ended early (a preview whose
+/// settings are no longer wanted).
+pub fn camera_raw_surface_until(surf: &Surface, area: Rect, p: &CameraRaw, inputs: &camera_raw::DevelopInputs, stop: &dyn Fn() -> bool) -> Option<Surface> {
     let area = area.intersect(&surf.content_bounds().union(&area));
     if area.is_empty() || p.is_identity() {
-        return surf.clone();
+        return Some(surf.clone());
     }
-    let Some(len) = raw_pixels(area) else { return surf.clone() };
+    let Some(len) = raw_pixels(area) else { return Some(surf.clone()) };
     let fmt = surf.format();
     let (w, h) = (area.width() as usize, area.height() as usize);
     let mut px = rgba_region(surf, area, len);
-    camera_raw::develop(&mut px, w, h, p, inputs, fmt.sample == SampleType::F32);
+    if !camera_raw::develop_until(&mut px, w, h, p, inputs, fmt.sample == SampleType::F32, stop) {
+        return None;
+    }
     let n = fmt.channels();
     let orig = surf.read_region(area);
     let mut data = vec![0.0f32; w * h * n];
@@ -206,7 +330,133 @@ pub fn camera_raw_surface(surf: &Surface, area: Rect, p: &CameraRaw, inputs: &ca
     let mut out = surf.clone();
     out.write_region(area, &data);
     out.prune();
-    out
+    Some(out)
+}
+
+/// What [`camera_raw_region_until`] made.
+pub enum RegionDevelop {
+    /// The surface with the part developed.
+    Done(Surface),
+    /// `stop` ended it.
+    Stopped,
+    /// The part can't be developed on its own (the settings need the frame's measurements and none were given, or
+    /// the part lies outside the frame); the caller develops the whole frame.
+    Unsupported,
+}
+
+/// `part` of `frame` as the develop's region of that frame; `None` when it is empty or leaves the frame.
+fn develop_region(frame: Rect, part: Rect) -> Option<camera_raw::DevelopRegion> {
+    if part.is_empty() || !frame.contains_rect(&part) {
+        return None;
+    }
+    let at = |v: i32, from: i32| usize::try_from(i64::from(v) - i64::from(from)).ok();
+    Some(camera_raw::DevelopRegion {
+        frame_size: [frame.width() as usize, frame.height() as usize],
+        origin: [at(part.x0, frame.x0)?, at(part.y0, frame.y0)?],
+        size: [part.width() as usize, part.height() as usize],
+    })
+}
+
+/// The develop's output and input regions for `part` of `frame`, and the input as document pixels: `None` when the part
+/// can't be developed on its own (see [`camera_raw_region_until`]).
+fn region_read(
+    frame: Rect,
+    part: Rect,
+    p: &CameraRaw,
+    inputs: &camera_raw::DevelopInputs,
+    prepared: Option<&camera_raw::PreparedRegion>,
+) -> Option<(camera_raw::DevelopRegion, camera_raw::DevelopRegion, Rect)> {
+    let output = develop_region(frame, part)?;
+    let input = match prepared {
+        Some(prepared) => prepared.required_input(output),
+        None if camera_raw::region_needs_frame(p) => None,
+        None => camera_raw::region_input(output, p, inputs),
+    }?;
+    // The region's offsets are within the frame, so they fit its i32 corners.
+    let read = Rect::new(
+        frame.x0 + input.origin[0] as i32,
+        frame.y0 + input.origin[1] as i32,
+        frame.x0 + (input.origin[0] + input.size[0]) as i32,
+        frame.y0 + (input.origin[1] + input.size[1]) as i32,
+    );
+    read.contains_rect(&part).then_some((output, input, read))
+}
+
+/// The pixels [`camera_raw_region_until`] reads to develop `part` of `frame`: the part and the reach of the filters
+/// around it. `None` when the part can't be developed on its own and the caller develops the whole frame.
+pub fn camera_raw_region_read(
+    frame: Rect,
+    part: Rect,
+    p: &CameraRaw,
+    inputs: &camera_raw::DevelopInputs,
+    prepared: Option<&camera_raw::PreparedRegion>,
+) -> Option<Rect> {
+    region_read(frame, part, p, inputs, prepared).map(|(_, _, read)| read)
+}
+
+/// The measurements of `frame` of `surf` that parts of it developed with `p` need ([`camera_raw_region_until`]), as
+/// the whole develop of `frame` takes them: `None` when the settings need none, the frame is too large, or `stop`
+/// ended it.
+pub fn camera_raw_prepare_until(
+    surf: &Surface,
+    frame: Rect,
+    p: &CameraRaw,
+    inputs: &camera_raw::DevelopInputs,
+    stop: &dyn Fn() -> bool,
+) -> Option<camera_raw::PreparedRegion> {
+    if !camera_raw::region_needs_frame(p) || frame.is_empty() {
+        return None;
+    }
+    let len = raw_pixels(frame)?;
+    let px = rgba_region(surf, frame, len);
+    camera_raw::prepare_region_until(&px, [frame.width() as usize, frame.height() as usize], p, inputs, stop)
+}
+
+/// [`camera_raw_surface_until`] of `frame`, but only `part` of it is developed and written, with the whole develop's
+/// pixels there. It reads `part` and the reach of the filters around it; `prepared` holds the frame's measurements
+/// the settings need ([`camera_raw_prepare_until`], made with the same `surf`, `frame`, `p` and `inputs`).
+pub fn camera_raw_region_until(
+    surf: &Surface,
+    frame: Rect,
+    part: Rect,
+    p: &CameraRaw,
+    inputs: &camera_raw::DevelopInputs,
+    prepared: Option<&camera_raw::PreparedRegion>,
+    stop: &dyn Fn() -> bool,
+) -> RegionDevelop {
+    if p.is_identity() {
+        return RegionDevelop::Done(surf.clone());
+    }
+    let Some((output, input, read)) = region_read(frame, part, p, inputs, prepared) else { return RegionDevelop::Unsupported };
+    let Some(len) = raw_pixels(read) else { return RegionDevelop::Unsupported };
+    let fmt = surf.format();
+    let float = fmt.sample == SampleType::F32;
+    let mut px = rgba_region(surf, read, len);
+    let developed = match prepared {
+        Some(prepared) => prepared.develop_until(&mut px, input, output, float, stop),
+        None => camera_raw::develop_region_until(&mut px, input, output, p, inputs, float, stop),
+    };
+    if !developed {
+        return if stop() { RegionDevelop::Stopped } else { RegionDevelop::Unsupported };
+    }
+    let n = fmt.channels();
+    let (w, read_w) = (part.width() as usize, read.width() as usize);
+    let (dx, dy) = ((part.x0 - read.x0) as usize, (part.y0 - read.y0) as usize);
+    let orig = surf.read_region(part);
+    let mut data = vec![0.0f32; w * part.height() as usize * n];
+    for (i, o) in data.chunks_exact_mut(n).enumerate() {
+        let (x, y) = (i % w, i / w);
+        let Some(q) = px.get((dy + y) * read_w + dx + x) else { return RegionDevelop::Unsupported };
+        from_rgba_into(&fmt, *q, o);
+        if fmt.alpha {
+            // Alpha is untouched.
+            o[n - 1] = orig[i * n + n - 1];
+        }
+    }
+    let mut out = surf.clone();
+    out.write_region(part, &data);
+    out.prune();
+    RegionDevelop::Done(out)
 }
 
 /// Mixes `new` over `old` by the selection's coverage.
@@ -327,11 +577,16 @@ fn run_filter(s: &mut Session, cmd: &str, label: &str, p: &Value, stored: Value,
 }
 
 fn lens_correction(s: &mut Session, p: &Value) -> Result<Value> {
+    lens_correction_with_profile(s, p, None)
+}
+
+fn lens_correction_with_profile(s: &mut Session, p: &Value, resolved: Option<&lens::LensProfile>) -> Result<Value> {
     let st = s.active().ok_or(EngineError::NoDocument)?;
     let frame = st.doc.bounds();
     let info = camera_info(&st.doc);
-    let lc = lens_params(LENS, p, frame, info.as_ref())?;
-    let stored = resolved_lens_params(p, &lc, profile_focal(LENS, p, info.as_ref())?);
+    let lc = lens_params_with_profile(LENS, p, frame, info.as_ref(), resolved)?;
+    let focal = if lc.profile.as_ref().is_some_and(|profile| profile.lcp.is_some()) { None } else { profile_focal(LENS, p, info.as_ref())? };
+    let stored = resolved_lens_params(p, &lc, focal);
     let t0 = Stopwatch::start();
     let id =
         run_filter(s, LENS, "Lens Correction", p, stored.clone(), matches!(lc.edge, EdgeMode::Transparency), &|surf, canvas| lens::correct(surf, canvas, &lc))?;
@@ -438,6 +693,9 @@ fn lens_batch(s: &mut Session, p: &Value) -> Result<Value> {
         // Batch default: the EXIF-driven profile, as Photoshop's dialog suggests.
         m.entry("profile").or_insert(json!("auto"));
     }
+    // Resolve a manual file once for the whole batch, retaining typed calibration data rather
+    // than admitting an internal cache representation as public command input.
+    let resolved = batch_lcp_profile(&params)?;
     let r = crate::file_cmds::process_files(s, &inputs, &output, &format, crate::file_cmds::SaveOpts::from_params(s, p, LENS_BATCH)?, "", &|scratch| {
         if scratch.active().is_some_and(|d| d.doc.layers.len() > 1) {
             scratch.execute("layer.flattenImage", json!({}))?;
@@ -446,7 +704,14 @@ fn lens_batch(s: &mut Session, p: &Value) -> Result<Value> {
         if scratch.active().is_some_and(|d| d.doc.mode == ColorMode::Grayscale && d.doc.depth == SampleType::U8) {
             scratch.execute("image.mode.rgb", json!({}))?;
         }
-        scratch.execute(LENS, params.clone())?;
+        if let Some(profile) = resolved.as_ref() {
+            // Preserve normal command admission before the typed internal helper. The scratch
+            // document is private to this batch, and run_filter supplies its ordinary edit/locks.
+            scratch.precheck(LENS, &params)?;
+            lens_correction_with_profile(scratch, &params, Some(profile))?;
+        } else {
+            scratch.execute(LENS, params.clone())?;
+        }
         Ok(())
     });
     // Photoshop closes a listed source that is open in the app, as file.close does (#13991).
@@ -470,7 +735,7 @@ fn lens_batch(s: &mut Session, p: &Value) -> Result<Value> {
     Ok(r)
 }
 
-const LENS_DOC: &str = r##"{"profile":"none|auto|generic","focalLength":mm=0,"correctDistortion":bool=true,"correctVignette":bool=true,"correctCA":bool=true,"autoScale":bool=false,"distortion":-100..100=0,"redCyan":-100..100=0,"blueYellow":-100..100=0,"vignetteAmount":-100..100=0,"vignetteMidpoint":0..100=50,"vertical":-100..100=0,"horizontal":-100..100=0,"angle":-180..180=0,"scale":50..150=100,"edge":"transparency|edgeExtension|black|white","straighten":[[x,y],[x,y]]?}"##;
+const LENS_DOC: &str = r##"{"profile":"none|auto|generic","profilePath":path?,"profileXml":string?,"matchBestProfile":bool?,"focalLength":mm=0,"correctDistortion":bool=true,"correctVignette":bool=true,"correctCA":bool=true,"autoScale":bool=false,"distortion":-100..100=0,"redCyan":-100..100=0,"blueYellow":-100..100=0,"vignetteAmount":-100..100=0,"vignetteMidpoint":0..100=50,"vertical":-100..100=0,"horizontal":-100..100=0,"angle":-180..180=0,"scale":50..150=100,"edge":"transparency|edgeExtension|black|white","straighten":[[x,y],[x,y]]?}"##;
 
 pub fn specs() -> Vec<CommandSpec> {
     vec![
@@ -553,6 +818,285 @@ mod tests {
     fn active_px(s: &Session, x: i32, y: i32) -> [f32; 4] {
         let d = s.active().unwrap();
         d.doc.layer(d.active_layer.unwrap()).unwrap().surface().unwrap().rgba(x, y)
+    }
+
+    #[test]
+    fn lcp_profiles_apply_and_smart_filters_keep_the_calibration() {
+        let xml = r#"<CameraProfiles><PerspectiveModel FocalLengthX="1" FocalLengthY="1" ImageXCenter="0.5" ImageYCenter="0.3333333333333333" RadialDistortParam1="0.5"/></CameraProfiles>"#;
+        for depth in [8, 16, 32] {
+            let mut s = session(depth);
+            let before = active_px(&s, 1, 1);
+            s.execute(LENS, json!({"profileXml": xml})).unwrap();
+            assert_eq!(active_px(&s, 1, 1)[3], 0.0);
+            s.undo();
+            assert_eq!(active_px(&s, 1, 1), before);
+            s.execute("layer.smartObjects.convertToSmartObject", json!({})).unwrap();
+            let result = s.execute(LENS, json!({"profileXml": xml})).unwrap();
+            assert!(result["params"]["_lcpProfile"].is_object());
+            s.precheck(LENS, &result["params"]).unwrap();
+            let mut malformed = result["params"].clone();
+            malformed["_lcpProfile"]["distortion"]["focal"] = json!([0, 1]);
+            assert!(lens_params(LENS, &malformed, Rect::new(0, 0, 120, 80), None).is_err());
+            assert!(result["params"].get("profileXml").is_none());
+            let st = s.active().unwrap();
+            let src = st.doc.layer(st.active_layer.unwrap()).unwrap().surface().unwrap();
+            assert!(apply_to_surface(LENS, &result["params"], src, st.doc.bounds()).is_some());
+        }
+        let frame = Rect::new(0, 0, 120, 80);
+        for p in [
+            json!({"profileXml": "<broken>"}),
+            json!({"profileXml": 5}),
+            json!({"profilePath": false}),
+            json!({"matchBestProfile": false}),
+            json!({"matchBestProfile": "yes"}),
+        ] {
+            assert!(lens_params(LENS, &p, frame, None).is_err(), "{p}");
+        }
+        let auto = lens_params(LENS, &json!({"matchBestProfile": true, "profileXml": xml}), frame, None).unwrap();
+        assert!(auto.profile.is_none(), "no lens metadata leaves the image unchanged");
+    }
+
+    #[test]
+    fn lcp_smart_filter_source_edits_replace_cached_calibration_but_slider_edits_keep_it() {
+        fn stored(s: &Session) -> Value {
+            let st = s.active().unwrap();
+            let LayerContent::Smart(sm) = &st.doc.layer(st.active_layer.unwrap()).unwrap().content else { panic!("smart") };
+            sm.smart_filters[0].params.clone()
+        }
+        let profile = |k| format!(r#"<CameraProfiles><PerspectiveModel FocalLengthX="1" FocalLengthY="1" RadialDistortParam1="{k}"/></CameraProfiles>"#);
+        let mut s = session(8);
+        s.execute("layer.smartObjects.convertToSmartObject", json!({})).unwrap();
+        s.execute(LENS, json!({"profileXml": profile(0.2)})).unwrap();
+        let first = stored(&s);
+        s.execute("layer.smartFilter.setParams", json!({"params": {"angle": 5}})).unwrap();
+        assert_eq!(stored(&s)["_lcpProfile"], first["_lcpProfile"]);
+        let mut complete = stored(&s);
+        complete["angle"] = json!(7);
+        s.execute("layer.smartFilter.setParams", json!({"params": complete, "replace": true})).unwrap();
+        assert_eq!(stored(&s)["_lcpProfile"], first["_lcpProfile"], "full editor snapshots retain their calibration");
+        s.execute("layer.smartFilter.setParams", json!({"params": {"profileXml": profile(-0.3)}})).unwrap();
+        let replaced = stored(&s);
+        assert_eq!(replaced["_lcpProfile"]["distortion"]["radial"][0], json!(-0.3));
+        assert!(replaced.get("profileXml").is_none(), "only the resolved calibration survives replay");
+        let st = s.active().unwrap();
+        let src = st.doc.layer(st.active_layer.unwrap()).unwrap().surface().unwrap();
+        assert!(apply_to_surface(LENS, &first, src, st.doc.bounds()) != apply_to_surface(LENS, &replaced, src, st.doc.bounds()));
+        assert!(s.execute("layer.smartFilter.setParams", json!({"params": {"profileXml": "<broken>"}})).is_err());
+        assert_eq!(stored(&s), replaced, "a bad replacement is atomic");
+        s.execute("layer.smartFilter.setParams", json!({"params": {"profile": "none"}})).unwrap();
+        assert!(stored(&s).get("_lcpProfile").is_none());
+    }
+
+    #[test]
+    fn lcp_smart_filter_replacement_snapshots_change_mode_without_merging_removed_fields() {
+        fn stored(s: &Session) -> Value {
+            let st = s.active().unwrap();
+            let LayerContent::Smart(sm) = &st.doc.layer(st.active_layer.unwrap()).unwrap().content else { panic!("smart") };
+            sm.smart_filters[0].params.clone()
+        }
+        for automatic in [false, true] {
+            let mut s = session(8);
+            if automatic {
+                s.edit("test camera metadata", |doc, _| {
+                    doc.metadata.exif = Some(std::sync::Arc::new(exif::build(&exif::CameraInfo { focal_length_35mm: Some(24.0), ..Default::default() })));
+                    Ok(())
+                })
+                .unwrap();
+            }
+            s.execute("layer.smartObjects.convertToSmartObject", json!({})).unwrap();
+            s.execute(
+                LENS,
+                json!({"profileXml": r#"<CameraProfiles><PerspectiveModel FocalLengthX="1" FocalLengthY="1" RadialDistortParam1="0.2"/></CameraProfiles>"#, "correctCA": false}),
+            )
+            .unwrap();
+            let previous = stored(&s);
+            let mut snapshot = previous.clone();
+            snapshot["angle"] = json!(7);
+            if !automatic {
+                snapshot["matchBestProfile"] = json!(false);
+            }
+            s.execute("layer.smartFilter.setParams", json!({"replace": true, "params": snapshot})).unwrap();
+            assert_eq!(stored(&s)["_lcpProfile"], previous["_lcpProfile"], "unchanged selectors, including an echoed default false, retain calibration");
+
+            let mut snapshot = stored(&s);
+            if automatic {
+                snapshot["matchBestProfile"] = json!(true);
+            } else {
+                snapshot["profile"] = json!("generic");
+                snapshot.as_object_mut().unwrap().remove("matchBestProfile");
+            }
+            snapshot["focalLength"] = json!(24);
+            snapshot.as_object_mut().unwrap().remove("correctCA");
+            s.execute("layer.smartFilter.setParams", json!({"replace": true, "params": snapshot})).unwrap();
+            let changed = stored(&s);
+            assert!(changed.get("_lcpProfile").is_none(), "a changed mode discards the echoed calibration");
+            assert_eq!(changed["profile"], "generic");
+            assert_eq!(changed["focalLength"], 24.0);
+            assert!(changed.get("correctCA").is_none(), "replacement must not merge removed settings back in");
+        }
+    }
+
+    #[cfg(not(target_arch = "wasm32"))]
+    #[test]
+    fn lcp_smart_filter_replace_path_is_authorized_and_replays_without_the_file() {
+        use std::sync::atomic::{AtomicUsize, Ordering};
+
+        static AUTHORIZED_PATHS: AtomicUsize = AtomicUsize::new(0);
+        const DENIED: &str = "test profile path denied before read";
+        fn deny_profile_paths(cmd: &str, params: &Value) -> Result<()> {
+            if cmd == LENS && params.get("profilePath").is_some() {
+                return Err(EngineError::Other(DENIED.into()));
+            }
+            Ok(())
+        }
+        fn authorize_profile_paths(cmd: &str, params: &Value) -> Result<()> {
+            if cmd == LENS && params.get("profilePath").is_some() {
+                AUTHORIZED_PATHS.fetch_add(1, Ordering::Relaxed);
+            }
+            Ok(())
+        }
+        fn stored(s: &Session) -> Value {
+            let st = s.active().unwrap();
+            let LayerContent::Smart(sm) = &st.doc.layer(st.active_layer.unwrap()).unwrap().content else { panic!("smart") };
+            assert_eq!(sm.smart_filters.len(), 1);
+            sm.smart_filters[0].params.clone()
+        }
+        fn pixels(s: &Session) -> Vec<f32> {
+            let st = s.active().unwrap();
+            st.doc.layer(st.active_layer.unwrap()).unwrap().surface().unwrap().read_region(st.doc.bounds())
+        }
+
+        let profile = |k| format!(r#"<CameraProfiles><PerspectiveModel FocalLengthX="1" FocalLengthY="1" RadialDistortParam1="{k}"/></CameraProfiles>"#);
+        let mut s = session(8);
+        s.execute("layer.smartObjects.convertToSmartObject", json!({})).unwrap();
+        s.execute(LENS, json!({"profileXml": profile(0.2)})).unwrap();
+        let previous = stored(&s);
+        let previous_pixels = pixels(&s);
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("replacement.lcp");
+        let request = json!({"replace": true, "params": {"profilePath": path}});
+
+        // The file does not exist yet: denial must win over a filesystem error, with no edit.
+        s.authorize = Some(deny_profile_paths);
+        assert!(s.execute("layer.smartFilter.setParams", request.clone()).unwrap_err().to_string().contains(DENIED));
+        assert_eq!(stored(&s), previous);
+        assert_eq!(pixels(&s), previous_pixels);
+
+        std::fs::write(&path, profile(-0.3)).unwrap();
+        AUTHORIZED_PATHS.store(0, Ordering::Relaxed);
+        s.authorize = Some(authorize_profile_paths);
+        s.execute("layer.smartFilter.setParams", request).unwrap();
+        assert!(AUTHORIZED_PATHS.load(Ordering::Relaxed) > 0, "the replacement authorizes its profile path");
+        let resolved = stored(&s);
+        assert!(resolved["_lcpProfile"].is_object());
+        assert_eq!(resolved["_lcpProfile"]["distortion"]["radial"][0], json!(-0.3));
+        assert!(resolved.get("profilePath").is_none());
+        assert!(resolved.get("profileXml").is_none());
+        let expected = pixels(&s);
+        assert_ne!(expected, previous_pixels, "the replacement calibration takes effect");
+
+        // Remove only this test's own profile; all later operations refuse ambient path reads.
+        std::fs::remove_file(&path).unwrap();
+        assert!(!path.exists());
+        s.authorize = Some(deny_profile_paths);
+        s.execute("layer.smartFilter.setVisible", json!({"visible": false})).unwrap();
+        s.execute("layer.smartFilter.setVisible", json!({"visible": true})).unwrap();
+        assert_eq!(stored(&s), resolved);
+        assert_eq!(pixels(&s), expected, "re-render uses the retained calibration after file deletion");
+
+        let mut replay = session(8);
+        replay.execute("layer.smartObjects.convertToSmartObject", json!({})).unwrap();
+        replay.authorize = Some(deny_profile_paths);
+        replay.execute(LENS, resolved.clone()).unwrap();
+        assert_eq!(stored(&replay), resolved);
+        assert_eq!(pixels(&replay), expected, "a fresh Smart Filter replays the same portable calibration");
+        assert!(!path.exists());
+    }
+
+    #[test]
+    fn lcp_batch_reuses_only_actual_calibrations_and_keeps_generic_auto_metadata_local() {
+        let frame = Rect::new(0, 0, 120, 80);
+        for fields in [json!({}), json!({"profilePath": ""}), json!({"profileXml": null}), json!({"profilePath": "", "profileXml": null})] {
+            let mut params = json!({"profile": "auto", "focalLength": 50});
+            params.as_object_mut().unwrap().extend(fields.as_object().unwrap().clone());
+            assert!(batch_lcp_profile(&params).unwrap().is_none(), "generic auto is per input: {params}");
+            let mut names = Vec::new();
+            for focal in [24.0, 85.0] {
+                let info = exif::CameraInfo { focal_length_35mm: Some(focal), ..Default::default() };
+                let lc = lens_params(LENS, &params, frame, Some(&info)).unwrap();
+                assert_eq!(profile_focal(LENS, &params, Some(&info)).unwrap(), Some(focal));
+                names.push(lc.profile.unwrap().name);
+            }
+            assert_ne!(names[0], names[1]);
+        }
+        let xml = r#"<CameraProfiles><PerspectiveModel FocalLengthX="1" FocalLengthY="1" RadialDistortParam1="0.2"/></CameraProfiles>"#;
+        assert!(batch_lcp_profile(&json!({"profileXml": xml})).unwrap().unwrap().lcp.is_some());
+        assert!(batch_lcp_profile(&json!({"profilePath": false})).is_err());
+        assert!(batch_lcp_profile(&json!({"profileXml": "<broken>"})).is_err());
+    }
+
+    #[cfg(not(target_arch = "wasm32"))]
+    #[test]
+    fn lcp_empty_manual_fields_do_not_freeze_auto_profile_across_batch_inputs() {
+        let dir = tempfile::tempdir().unwrap();
+        let params = json!({"profile": "auto", "focalLength": 50, "profilePath": "", "profileXml": null, "edge": "edgeExtension"});
+        let mut inputs = Vec::new();
+        let mut expected = Vec::new();
+        for focal in [24.0, 85.0] {
+            let mut source = session(8);
+            source.execute("layer.flattenImage", json!({})).unwrap();
+            source
+                .edit("test metadata", |doc, _| {
+                    doc.metadata.exif = Some(std::sync::Arc::new(exif::build(&exif::CameraInfo { focal_length_35mm: Some(focal), ..Default::default() })));
+                    Ok(())
+                })
+                .unwrap();
+            let path = dir.path().join(format!("focal-{focal}.psd"));
+            crate::file_cmds::save_doc(&source.active().unwrap().doc, path.to_str().unwrap(), None).unwrap();
+            let imported = photocraft_io::import(path.to_str().unwrap(), &std::fs::read(&path).unwrap()).unwrap().document;
+            assert_eq!(camera_info(&imported).unwrap().focal_length_35mm, Some(focal));
+            source.execute(LENS, params.clone()).unwrap();
+            let st = source.active().unwrap();
+            expected.push(st.doc.layer(st.active_layer.unwrap()).unwrap().surface().unwrap().read_region(st.doc.bounds()));
+            inputs.push(path);
+        }
+        assert_ne!(expected[0], expected[1], "the metadata produces observably distinct corrections");
+        let output = dir.path().join("out");
+        let mut batch = params;
+        batch["files"] = json!(inputs);
+        batch["output"] = json!(output);
+        let result = session(8).execute(LENS_BATCH, batch).unwrap();
+        assert!(result["errors"].as_array().unwrap().is_empty(), "{result}");
+        for (input, expected) in inputs.iter().zip(expected) {
+            let path = output.join(input.file_name().unwrap());
+            let doc = photocraft_io::import(path.to_str().unwrap(), &std::fs::read(&path).unwrap()).unwrap().document;
+            let actual = doc.layers.iter().find_map(Layer::surface).unwrap().read_region(doc.bounds());
+            assert_eq!(actual, expected);
+        }
+    }
+
+    #[cfg(not(target_arch = "wasm32"))]
+    #[test]
+    fn lcp_profile_paths_work_for_single_and_batch_commands() {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("synthetic.lcp");
+        std::fs::write(&path, r#"<CameraProfiles><PerspectiveModel FocalLengthX="1" FocalLengthY="1" RadialDistortParam1="0.5"/></CameraProfiles>"#).unwrap();
+        let mut s = session(8);
+        s.execute(LENS, json!({"profilePath": path})).unwrap();
+        let input = dir.path().join("source.png");
+        crate::file_cmds::save_doc(&s.active().unwrap().doc, input.to_str().unwrap(), None).unwrap();
+        let output = dir.path().join("out");
+        let result = s.execute(LENS_BATCH, json!({"files": [input], "output": output, "profilePath": path})).unwrap();
+        assert!(result["errors"].as_array().unwrap().is_empty(), "{result}");
+        assert!(output.join("source.png").is_file());
+        // A batch's typed calibration no longer depends on a file after its first read.
+        let params = json!({"profilePath": path});
+        let resolved = lens_profile(LENS_BATCH, &params, None).unwrap().unwrap();
+        std::fs::write(&path, "<broken>").unwrap();
+        let mut scratch = session(8);
+        scratch.precheck(LENS, &params).unwrap();
+        lens_correction_with_profile(&mut scratch, &params, Some(&resolved)).unwrap();
+        assert!(s.execute(LENS_BATCH, json!({"files": [input], "output": output, "profilePath": path})).is_err());
     }
 
     #[test]

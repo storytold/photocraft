@@ -39,7 +39,7 @@ Running split or branch twice gives the same result. What it cannot do is printe
 import argparse, json, os, re, sys
 
 sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
-from rust_source import MOD_DECL, compiled_files, git, git_show, inline_mods, mask, module_file  # noqa: E402
+from rust_source import MOD_DECL, commit_id, compiled_files, git, git_show, inline_mods, mask, module_file, repo_path  # noqa: E402
 
 CORE = "crates/engine-core/src"
 MAP = os.path.join(os.path.dirname(os.path.abspath(__file__)), "crates.tsv")
@@ -59,6 +59,8 @@ OWN = {"cmd", "install", "session", "command_tables", "register"}
 
 
 def crate_src(crate):
+    if re.fullmatch(r"[a-z0-9][a-z0-9-]*", crate) is None:
+        raise ValueError("invalid engine crate name")
     return f"crates/engine-{crate}/src"
 
 
@@ -89,7 +91,7 @@ def reach(root):
         if f in seen:
             continue
         seen.append(f)
-        src = open(f).read()
+        src = read(f)
         m = mask(src)
         for d in MOD_DECL.finditer(m):
             child = module_file(f, d.group(2), src[d.start(1) : d.end(1)], [dir_ for dir_, _ in inline_mods(src, m, d.start())])
@@ -108,13 +110,11 @@ def crate_files(crate, src=CORE):
 
 
 def read(path):
-    with open(path, encoding="utf-8") as f:
-        return f.read()
+    return repo_path(path).read_text(encoding="utf-8")
 
 
 def write(path, text):
-    with open(path, "w", encoding="utf-8") as f:
-        f.write(text)
+    repo_path(path).write_text(text, encoding="utf-8")
 
 
 def decl_re(name):
@@ -244,7 +244,8 @@ def scope_items(masked, scope):
 
 def trait_in_scope(masked, scope, trait):
     items = scope_items(masked, scope)
-    if re.search(r"\b(?:use|trait)\b[^;{]*\b" + trait + r"\b", items):
+    # A whole use statement, groups included (`use a::{b, Trait};`), or the trait's own definition.
+    if re.search(r"\buse\b[^;]*\b" + re.escape(trait) + r"\b", items) or re.search(r"\btrait\s+" + re.escape(trait) + r"\b", items):
         return True
     if scope is not None and re.search(r"\buse\s+super::\*\s*;", items):
         head = next(m.start() for m in re.finditer(r"\bmod\s+\w+\s*\{", masked[:scope]) if m.end() == scope)
@@ -262,14 +263,19 @@ def enclosing_mod(masked, pos):
     return best
 
 
+def move_unit(source, target):
+    repo_path(source)
+    repo_path(target).parent.mkdir(parents=True, exist_ok=True)
+    git("mv", "--", source, target)
+
+
 def split(crate):
     files = crate_files(crate)
     if not files:
         print(f"nothing of `{crate}` left in {CORE}")
     for f in files:
         dst = crate_src(crate) + f[len(CORE) :]
-        os.makedirs(os.path.dirname(dst), exist_ok=True)
-        git("mv", f, dst)
+        move_unit(f, dst)
     print(f"moved {len(files)} files to {crate_src(crate)}")
     print("declarations dropped in:", ", ".join(sorted(set(drop_decls(crate)))) or "none")
     finish(crate, tree_files(crate_src(crate)))
@@ -358,15 +364,15 @@ def crate_ids(crate):
 
 def branch(crate, base, head):
     not_done = []
-    changed = git("diff", "--name-status", "-M", base, head).splitlines()
+    base, head = commit_id(base), commit_id(head)
+    changed = git("diff", "--name-status", "-M", base, head, "--").splitlines()
     added = [l.split("\t")[-1] for l in changed if l.startswith("A")]
     # Files git left in core that the crate's modules declare.
     roots = [unit_root(u) for u in units(crate)]
     moved = []
     for f in [f for r in roots if r for f in reach(r)]:
         dst = crate_src(crate) + f[len(CORE) :]
-        os.makedirs(os.path.dirname(dst), exist_ok=True)
-        git("mv", f, dst)
+        move_unit(f, dst)
         moved.append(dst)
     # Declarations and table entries the branch added in core for the crate's modules.
     own = {u.split("/")[-1] for u in units(crate)}
@@ -427,6 +433,18 @@ def move_table_entries(crate, own, not_done):
 USE_STMT = re.compile(r"^([ \t]*)(?:pub(?:\([^)]*\))?\s+)?use\s+", re.M)
 
 
+def trailing_attrs(text):
+    """The run of `#[..]` attribute lines that ends `text`; empty when it does not end with a newline."""
+    pos = len(text)
+    while pos > 0 and text[pos - 1] == "\n":
+        start = text.rfind("\n", 0, pos - 1) + 1
+        line = text[start : pos - 1].strip(" \t")
+        if len(line) < 3 or not line.startswith("#[") or not line.endswith("]"):
+            break
+        pos = start
+    return text[pos:]
+
+
 def widen(text, pos, end):
     """`text` with the item named at `pos`..`end` made `pub`: its definition line, or for a name in
     a `use` list, its own `pub use` line beside the list."""
@@ -447,7 +465,7 @@ def widen(text, pos, end):
                 return None
             prefix = body[: body.index("{")]
             # The statement's own attributes (a `#[cfg(..)]` above the group) go with the name.
-            attrs = re.search(r"(?:^[ \t]*#\[[^\n]*\][ \t]*\n)*\Z", text[: stmt.start()], re.M).group(0)
+            attrs = trailing_attrs(text[: stmt.start()])
             # Edit only at and after `pos`, so the offsets of earlier names stay valid.
             after = re.match(r"\s*,\s*", text[end:semi])
             if after:
