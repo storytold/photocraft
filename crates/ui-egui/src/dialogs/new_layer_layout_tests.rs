@@ -137,6 +137,7 @@ fn tab_visits_the_controls_in_the_reference_order() {
     let mut h = dialog(800.0);
     assert!(h.get_by_role_and_label(Role::TextInput, "Name").is_focused(), "the dialog opens on Name");
     let mut stops = Vec::new();
+    let mut wrapped = false;
     for _ in 0..10 {
         h.key_press(egui::Key::Tab);
         h.run_steps(2);
@@ -144,6 +145,7 @@ fn tab_visits_the_controls_in_the_reference_order() {
         let a = focused.accesskit_node();
         let stop = a.label().unwrap_or_default().to_string();
         if a.role() == Role::TextInput && stop == "Name" {
+            wrapped = true;
             break;
         }
         stops.push(stop);
@@ -152,4 +154,5 @@ fn tab_visits_the_controls_in_the_reference_order() {
     let body: Vec<_> = stops.iter().map(String::as_str).filter(|s| *s != "Close").collect();
     assert_eq!(body, ["Color", "Use previous layer to create clipping mask", "Mode", "Opacity", "OK", "Cancel"], "Tab stops: {stops:?}");
     assert!(stops.iter().skip_while(|s| *s != "Cancel").skip(1).all(|s| s == "Close"), "Name follows Cancel: {stops:?}");
+    assert!(wrapped, "Tab returns to Name: {stops:?}");
 }
