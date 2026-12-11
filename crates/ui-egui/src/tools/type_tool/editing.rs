@@ -506,11 +506,33 @@ pub(crate) fn end_empty_mask_before(app: &mut PhotocraftApp, id: &str, params: &
     }
 }
 
-/// Commands that don't change the document: the engine's queries (not journaled, such as
-/// `type.info` or `command.list`) and the colour setter, which only sets the tool colours (the
-/// Color panel runs it with its own coalesce key). They keep the empty mask open.
+/// Commands that don't change the document: the engine's queries (`type.info`, `command.list`,
+/// every `.list`, `.get` and `.info` reader and the few others named here) and the colour setter,
+/// which only sets the tool colours (the Color panel runs it with its own coalesce key). They keep
+/// the empty mask open. The list is explicit: an engine command that isn't journaled can still
+/// change the document (`actions.play` records an "Action" state, `timeline.*`), and those end
+/// the empty mask like any other command.
 fn leaves_document(id: &str) -> bool {
-    id == "tools.setColors" || photocraft_engine::commands::find(id).is_some_and(|c| !c.journal)
+    id.ends_with(".list")
+        || id.ends_with(".get")
+        || id.ends_with(".info")
+        || matches!(
+            id,
+            "tools.setColors"
+                | "session.inspect"
+                | "document.inspect"
+                | "document.pixel"
+                | "document.sampleColor"
+                | "layer.pickAt"
+                | "layer.copyCSS"
+                | "layer.layerStyle.defaultFor"
+                | "type.fonts"
+                | "type.hitTest"
+                | "type.caret"
+                | "type.navigate"
+                | "edit.profileInfo"
+                | "image.detectFaces"
+        )
 }
 
 /// Commands that move through the History instead of recording a step of their own. Selecting a

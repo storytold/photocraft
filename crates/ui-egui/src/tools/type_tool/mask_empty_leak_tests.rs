@@ -156,6 +156,27 @@ fn a_query_or_a_colour_pick_keeps_an_empty_mask_open() {
     }
 }
 
+/// `actions.play` isn't journaled but plays document edits as one "Action" state, so it ends the
+/// empty mask first like any other command that changes the document.
+#[test]
+fn playing_an_action_after_an_empty_mask_leaves_no_layer_behind() {
+    for (tool, paragraph) in cases() {
+        let what = format!("{tool:?}, paragraph={paragraph}");
+        let mut app = new_app(tool);
+        app.run("actions.record", json!({"name": "Rec"})).unwrap();
+        app.run("layer.new.layer", json!({})).unwrap();
+        app.run("actions.stop", json!({})).unwrap();
+        let (before, states) = (layers(&app), history(&app));
+        empty_mask(&mut app, paragraph);
+        app.run("actions.play", json!({"action": "Rec"})).unwrap();
+        let after = layers(&app);
+        assert_eq!(after.len(), before.len() + 1, "{what}: only the action's layer was added: {after:?}");
+        assert!(after.iter().all(|(_, text)| !text), "{what}: no type layer stays behind: {after:?}");
+        let now = history(&app);
+        assert!(!now[states.len()..].iter().any(|s| s.contains("Type")), "{what}: no type state: {now:?}");
+    }
+}
+
 /// A History step taken while the empty mask is open is the step itself: ending the mask first
 /// would undo its state and then step once more, taking the real edit before it too (Step
 /// Backward), or bring the working layer back after the session ended (Toggle Last State).
