@@ -469,14 +469,19 @@ fn split_csv(line: &str, delim: u8) -> Vec<String> {
             held = 0;
             in_q = true;
             quoted = true;
+        } else if c == delim {
+            // The separator first: with a space as the delimiter, a space after a closing quote
+            // still ends the field.
+            out.push(field(&mut cur, quoted));
+            quoted = false;
+            held = 0;
         } else if quoted && c == ' ' {
             // Spaces after a closing quote are held: kept if more text follows, dropped at the
             // separator or the end of the line.
             held = held.saturating_add(1);
-        } else if c == delim {
-            out.push(field(&mut cur, quoted));
-            quoted = false;
-            held = 0;
+        } else if c == ' ' && cur.is_empty() {
+            // Spaces in front of a field are not part of it, whether it is quoted, plain or
+            // partly quoted.
         } else {
             cur.extend(std::iter::repeat_n(' ', held));
             held = 0;

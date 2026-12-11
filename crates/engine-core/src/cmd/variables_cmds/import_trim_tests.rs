@@ -78,3 +78,19 @@ fn spaces_after_a_closing_quote_are_kept_when_text_follows() {
     assert_eq!(split_csv(r#"Joe "JJ" Smith, x"#, b','), ["Joe JJ Smith", "x"]);
     assert_eq!(split_csv(r#""a" "b"  ,c"#, b','), ["a b", "c"]);
 }
+
+/// eliets2 on #13964: a field partly in quotes loses the spaces in front of it, as a plain field
+/// and a quoted one do, instead of keeping one leading space in the imported value.
+#[test]
+fn a_partly_quoted_field_loses_its_leading_spaces() {
+    assert_eq!(split_csv(r#"  Joe "JJ" Smith  , x"#, b','), ["Joe JJ Smith", "x"]);
+    assert_eq!(split_csv(r#" Title,  Joe "JJ""#, b','), ["Title", "Joe JJ"]);
+}
+
+/// CodeRabbit on #13964: with a space as the delimiter (automation's `delimiter`), the space after
+/// a closing quote still separates the fields.
+#[test]
+fn a_space_delimiter_still_separates_after_a_closing_quote() {
+    assert_eq!(split_csv(r#""Hello" true"#, b' '), ["Hello", "true"]);
+    assert_eq!(split_csv(r#""a b" c"#, b' '), ["a b", "c"]);
+}
