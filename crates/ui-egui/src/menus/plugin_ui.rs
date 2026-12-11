@@ -80,6 +80,9 @@ pub fn menu(app: &mut PhotocraftApp, id: &str, params: &Value) -> Option<Result<
 /// filter (#17074). `None` when the plug-in takes no parameters: it has no dialog to reopen.
 pub fn open_smart_filter(app: &mut PhotocraftApp, recorded: &Value, target: Value) -> Result<Option<craft::ui::dialog::DialogId>, String> {
     let pid = recorded.get("id").and_then(Value::as_str).unwrap_or_default();
+    if pid.is_empty() {
+        return Err(tl!("This filter's record names no plug-in.").to_string());
+    }
     let Some(plugin) = photocraft_plugins::registry::get(pid) else {
         return Err(crate::i18n::fmt(tl!("The plug-in {id} is not installed."), &[("id", pid)]));
     };
@@ -87,7 +90,13 @@ pub fn open_smart_filter(app: &mut PhotocraftApp, recorded: &Value, target: Valu
     if m.params.is_empty() {
         return Ok(None);
     }
-    let mut values = recorded.get("params").and_then(Value::as_object).cloned().unwrap_or_default();
+    // The dialog opens on what the filter renders with: the recorded values resolved against the
+    // manifest (a narrower range clamps them). Values the manifest refuses stay as recorded.
+    let recorded_params = recorded.get("params").unwrap_or(&Value::Null);
+    let mut values = match m.resolve_params(recorded_params) {
+        Ok(resolved) => resolved,
+        Err(_) => recorded_params.as_object().cloned().unwrap_or_default(),
+    };
     values.insert("id".into(), json!(pid));
     Ok(Some(crate::filter_dialog::open_smart_edit_with_spec(app, photocraft_engine::plugin_cmds::RUN, &m.name, &m.params_notation(), &values, target)))
 }
@@ -141,6 +150,26 @@ mod tests {
     #[test]
     fn a_plugin_parameter_named_params_edits_like_any_other() {
         reopen_and_edit("params");
+    }
+
+    /// A recorded value outside the installed manifest's range opens as the clamped value the filter renders with, not
+    /// the default; a record naming no plug-in says so.
+    #[test]
+    fn a_reopened_dialog_shows_the_value_the_filter_renders_with() {
+        let _registry = registry_guard();
+        const ID: &str = "test.ui.smartfilter.clamped";
+        let mut app = PhotocraftApp::new(photocraft_engine::Session::new(), crate::Services::default());
+        install_amount_plugin(&mut app, ID, "amount");
+        let dialog = open_smart_filter(&mut app, &json!({"id": ID, "params": {"amount": 250.0}}), json!({})).unwrap().expect("a dialog");
+        crate::dialogs::testing::show(&mut app);
+        let open = app.framework.dialogs.open_dialogs().into_iter().find(|d| d.id == dialog).expect("the dialog is open");
+        assert_eq!(open.fields.as_ref().and_then(|f| f["amount"].as_f64()), Some(100.0), "clamped into the manifest's range");
+        crate::dialogs::testing::cancel(&mut app, dialog).unwrap();
+
+        for recorded in [json!({"params": {}}), json!({"id": 3}), json!({"id": ""})] {
+            let e = open_smart_filter(&mut app, &recorded, json!({})).unwrap_err();
+            assert!(e.contains("names no plug-in"), "{recorded}: {e}");
+        }
     }
 
     fn reopen_and_edit(param: &str) {
