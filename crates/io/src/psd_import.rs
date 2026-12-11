@@ -1188,8 +1188,15 @@ fn read_initial_metadata(
             ids::RESOLUTION_INFO => {
                 if let Ok(info) = craft_psd::ResolutionInfo::from_bytes(&resource.data) {
                     let (x, y) = (info.h_res(), info.v_res());
-                    doc.resolution_dpi = x as f32;
-                    warnings.extend(crate::unequal_resolution_warning(x, y));
+                    // Below 1 ppi (the low end of the document range) the field is not a usable
+                    // resolution: some converters write the raw integer 1, 1/65536 ppi, and type
+                    // sized in points then lays out under a pixel (#21255). Keep the default.
+                    if x.is_finite() && x >= 1.0 {
+                        doc.resolution_dpi = x as f32;
+                        warnings.extend(crate::unequal_resolution_warning(x, y));
+                    } else {
+                        warnings.push(format!("the stored resolution ({x} ppi) is below 1 ppi; the document opens at {} ppi", doc.resolution_dpi));
+                    }
                 }
             }
             ids::ICC_PROFILE => doc.icc_profile = Some(Arc::new(resource.data.clone())),

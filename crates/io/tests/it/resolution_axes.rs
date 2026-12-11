@@ -104,3 +104,16 @@ fn layered_tiff_with_unequal_axes_reports_the_dropped_vertical_resolution() {
     let r = import("x.tif", &layered_tiff((300.0, 300.0))).unwrap();
     assert!(resolution_notes(&r).is_empty(), "{:?}", r.warnings);
 }
+
+/// Some converters write the raw integer 1 into the 16.16 field: 1/65536 ppi. Type sized in
+/// points then laid out under a pixel, so typing showed nothing (#21255). The file opens at the
+/// default resolution instead, and says why.
+#[test]
+fn psd_resolution_below_one_ppi_opens_at_the_default() {
+    let default = photocraft_doc::Document::new("x", photocraft_geom::Size::new(1, 1), ColorMode::Rgb, SampleType::U8).resolution_dpi;
+    let tiny = ResolutionInfo { h_res_fixed: 1, v_res_fixed: 1, ..ResolutionInfo::from_dpi(300.0) };
+    let r = import("x.psd", &psd(tiny)).unwrap();
+    assert_eq!(r.document.resolution_dpi, default);
+    assert!(r.warnings.iter().any(|w| w.contains("below 1 ppi")), "{:?}", r.warnings);
+    assert!(resolution_notes(&r).is_empty(), "{:?}", r.warnings);
+}
