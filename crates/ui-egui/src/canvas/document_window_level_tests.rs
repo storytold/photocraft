@@ -2,14 +2,19 @@
 //! main window while the app is in use, so a click on the toolbar, the options bar or a panel no longer sends it
 //! behind; under a dialog in the main window it gives way, so it cannot cover the dialog.
 
+use std::cell::RefCell;
+use std::rc::Rc;
+
 use egui::{Context, Pos2, Rect, ViewportId, ViewportIdMap, ViewportInfo, WindowLevel};
 use serde_json::json;
 
 use crate::PhotocraftApp;
 
-/// One pass in the order eframe runs them, with the main window focused (the user just clicked it), and the level
-/// each floating document window's OS window was built with in it, by window title.
-fn pass(app: &mut PhotocraftApp, ctx: &Context) -> Vec<(String, Option<WindowLevel>)> {
+/// The level each document window's OS window was last built with, by title.
+type Levels = Rc<RefCell<Vec<(String, Option<WindowLevel>)>>>;
+
+/// One pass in the order eframe runs them, with the main window focused: the user just clicked it.
+fn pass(app: &mut PhotocraftApp, ctx: &Context) {
     use eframe::App as _;
     let window = Rect::from_min_size(Pos2::new(200.0, 100.0), egui::vec2(1000.0, 720.0));
     let mut viewports = ViewportIdMap::default();
@@ -33,12 +38,37 @@ fn pass(app: &mut PhotocraftApp, ctx: &Context) -> Vec<(String, Option<WindowLev
         app.ui(ui, &mut frame);
     });
     output.textures_delta.clear();
-    output
-        .viewport_output
-        .iter()
-        .filter(|(id, _)| **id != ViewportId::ROOT)
-        .filter_map(|(_, out)| out.builder.title.clone().filter(|title| title.contains("— window")).map(|title| (title, out.builder.window_level)))
-        .collect()
+}
+
+/// Runs each OS window's pass as the desktop does, unfocused, and records the level every titled one (a document
+/// window, not a popup window of its layers) was built with.
+fn native_windows() -> Levels {
+    let levels = Levels::default();
+    let seen = Rc::clone(&levels);
+    egui::Context::set_immediate_viewport_renderer(move |ctx, mut viewport| {
+        let id = viewport.ids.this;
+        if let Some(title) = viewport.builder.title.clone().filter(|title| !title.is_empty()) {
+            let mut seen = seen.borrow_mut();
+            match seen.iter_mut().find(|(known, _)| *known == title) {
+                Some(entry) => entry.1 = viewport.builder.window_level.or(entry.1),
+                None => seen.push((title, viewport.builder.window_level)),
+            }
+        }
+        let rect = Rect::from_min_size(viewport.builder.position.unwrap_or_default(), viewport.builder.inner_size.unwrap_or(egui::vec2(400.0, 300.0)));
+        let mut viewports = ViewportIdMap::default();
+        viewports.insert(id, ViewportInfo { inner_rect: Some(rect), outer_rect: Some(rect), focused: Some(false), ..Default::default() });
+        viewports.insert(ViewportId::ROOT, ctx.input(|input| input.viewport().clone()));
+        let input = egui::RawInput {
+            viewport_id: id,
+            viewports,
+            screen_rect: Some(Rect::from_min_size(Pos2::ZERO, rect.size())),
+            focused: false,
+            ..Default::default()
+        };
+        let mut output = ctx.run_ui(input, |ui| (viewport.viewport_ui_cb)(ui));
+        output.textures_delta.clear();
+    });
+    levels
 }
 
 /// The app with one document floated in its own window and a second view of it from New Window for Document, both
@@ -52,6 +82,7 @@ fn document_window_levels(dialog: bool) -> Vec<(String, Option<WindowLevel>)> {
     let ctx = app.ctx().clone();
     PhotocraftApp::setup_context(&ctx, Default::default());
     ctx.set_embed_viewports(false);
+    let levels = native_windows();
     for _ in 0..3 {
         pass(&mut app, &ctx);
     }
@@ -61,18 +92,13 @@ fn document_window_levels(dialog: bool) -> Vec<(String, Option<WindowLevel>)> {
         let _dialog = crate::filter_dialog::open(&mut app, "image.rotation.arbitrary");
         assert!(app.dialog_open(), "the dialog is open in the main window");
     }
-    let mut last: Vec<(String, Option<WindowLevel>)> = Vec::new();
     for _ in 0..4 {
-        for (title, level) in pass(&mut app, &ctx) {
-            match last.iter_mut().find(|(seen, _)| *seen == title) {
-                Some(entry) => entry.1 = level.or(entry.1),
-                None => last.push((title, level)),
-            }
-        }
+        pass(&mut app, &ctx);
     }
     assert_eq!(app.ui.document_windows.floating.len(), 2, "two floating document windows");
-    assert_eq!(last.len(), 2, "both are OS windows of their own: {last:?}");
-    last
+    let levels = levels.borrow().clone();
+    assert_eq!(levels.len(), 2, "both are OS windows of their own: {levels:?}");
+    levels
 }
 
 #[test]

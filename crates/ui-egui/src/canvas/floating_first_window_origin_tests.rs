@@ -18,10 +18,14 @@ fn assert_top_left(rect: Rect, expected: Pos2) {
     assert!((rect.min - expected).length() < 0.5, "window {rect:?} should start at {expected:?}");
 }
 
-/// Run real child viewport passes and record each initial desktop placement sent to the window host.
+/// Run real child viewport passes and record each document window's initial desktop placement sent to the window
+/// host. The untitled popup windows a document window opens for its layers (the contextual task bar, at the palette
+/// level) run too, but are not document windows.
 fn native_windows() -> Rc<RefCell<Vec<(ViewportId, Rect)>>> {
     let opened = Rc::new(RefCell::new(Vec::<(ViewportId, Rect)>::new()));
+    let documents = Rc::new(RefCell::new(Vec::<(ViewportId, Rect)>::new()));
     let host = Rc::clone(&opened);
+    let document_windows = Rc::clone(&documents);
     egui::Context::set_immediate_viewport_renderer(move |ctx, mut viewport| {
         let id = viewport.ids.this;
         assert_ne!(id, ViewportId::ROOT);
@@ -36,6 +40,9 @@ fn native_windows() -> Rc<RefCell<Vec<(ViewportId, Rect)>>> {
                     viewport.builder.inner_size.expect("the initial viewport has a size"),
                 );
                 opened.push((id, rect));
+                if viewport.builder.title.as_deref().is_some_and(|title| !title.is_empty()) {
+                    document_windows.borrow_mut().push((id, rect));
+                }
                 rect
             };
             let mut viewports = egui::ViewportIdMap::default();
@@ -62,7 +69,7 @@ fn native_windows() -> Rc<RefCell<Vec<(ViewportId, Rect)>>> {
         });
         output.textures_delta.clear();
     });
-    opened
+    documents
 }
 
 #[test]
