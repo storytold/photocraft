@@ -735,6 +735,22 @@ fn lab_hue_keeps_lightness() {
     }
 }
 
+/// Hue/Saturation in a 32-bit Lab document keeps highlights above 1 (an earlier Exposure's).
+#[test]
+fn lab_hue_saturation_keeps_32_bit_highlights() {
+    let run = |hue: f32, c: [f32; 3]| {
+        let adj = Adjustment::HueSaturation { hue, saturation: 0.0, lightness: 0.0, colorize: false, ranges: HueRange::defaults() };
+        let mut b = Buffer::filled(crate::Rect::new(0, 0, 1, 1), [c[0], c[1], c[2], 1.0]);
+        apply_in(&adj, &mut b, Transfer::Srgb, Some(SampleType::F32), ColorMode::Lab);
+        [b.px[0][0], b.px[0][1], b.px[0][2]]
+    };
+    let grey = [2.0; 3];
+    assert!(near(run(0.0, grey), grey, 1e-4), "neutral settings moved {grey:?} to {:?}", run(0.0, grey));
+    let warm = [2.0, 1.6, 1.4];
+    let turned = run(40.0, warm);
+    assert!(turned.iter().any(|v| *v > 1.0), "a hue turn cut {warm:?} to {turned:?}");
+}
+
 #[test]
 fn lab_invert_flips_l_a_and_b() {
     let got = in_lab(&Adjustment::Invert, lab(30.0, 12.0, -18.0));

@@ -370,11 +370,22 @@ pub(super) fn apply_lab(adj: &Adjustment, buf: &mut Buffer, depth: Option<Sample
             })
         }
         Adjustment::HueSaturation { colorize: false, .. } => {
+            // Added as the difference of two round trips (like Brightness/Contrast above), so a
+            // 32-bit document keeps values above 1 that the clamped display round trip would cut.
+            let float = depth == Some(SampleType::F32);
             if let Some(op) = lab_hue_saturation_op(adj) {
                 map_rgb(buf, |c| {
-                    let mut n = lab_norm(c);
-                    op(&mut n);
-                    lab_denorm(n)
+                    let n = lab_norm(c);
+                    let mut m = n;
+                    op(&mut m);
+                    if m == n {
+                        return c;
+                    }
+                    let (before, after) = (lab_denorm(n), lab_denorm(m));
+                    std::array::from_fn(|i| {
+                        let v = c[i] + after[i] - before[i];
+                        if float { v } else { v.clamp(0.0, 1.0) }
+                    })
                 });
             }
         }
