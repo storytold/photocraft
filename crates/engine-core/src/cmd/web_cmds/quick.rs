@@ -1,4 +1,4 @@
-use super::optimizer::{optimize, web_document, web_exif, web_warnings, web_xmp};
+use super::optimizer::{WebOutput, optimize_for_output, web_document, web_exif, web_warnings, web_xmp};
 use super::settings::WebSettings;
 use super::{EngineError, Result, Session, Value, bad, join, json, other, stem, write_file};
 
@@ -119,6 +119,10 @@ pub(super) fn quick_export(s: &mut Session, p: &Value) -> Result<Value> {
             // Keeping quality absent preserves the historical lossless Quick Export behavior.
             let st = WebSettings::from_params(&Value::Object(o.clone()), cmd)?;
             let (mut wdoc, _, _) = web_document(&doc, &json!({}), &st)?;
+            if !st.convert_to_srgb && doc.icc_profile.is_none() && doc.mode == photocraft_doc::ColorMode::Rgb {
+                // The regular WebP writer embeds ICC by default; do not let it guess sRGB.
+                wdoc.icc_profile = Some(crate::color_cmds::export_working_profile(s, doc.mode)?.to_bytes());
+            }
             // The regular exporter embeds the document's XMP and EXIF as they are: give it only
             // what the metadata choice keeps, as the Save for Web formats get.
             wdoc.metadata.xmp = web_xmp(&doc, st.metadata).map(std::sync::Arc::from);
@@ -135,10 +139,21 @@ pub(super) fn quick_export(s: &mut Session, p: &Value) -> Result<Value> {
     let q = Value::Object(o);
     let st = WebSettings::from_params(&q, cmd)?;
     let (wdoc, _, _) = web_document(&doc, &json!({}), &st)?;
-    let buf = photocraft_compose::flatten(&wdoc);
+    let mut buf = photocraft_compose::flatten(&wdoc);
+    // Tagged documents use web_document's ICC conversion. For untagged linear RGB,
+    // PNG encodes straight channels and JPEG applies its matte before encoding.
+    let encode_linear_rgb =
+        st.convert_to_srgb && doc.mode == photocraft_color::ColorMode::Rgb && doc.depth == photocraft_color::SampleType::F32 && doc.icc_profile.is_none();
+    if fmt == "png" && encode_linear_rgb {
+        for [r, g, b, _] in &mut buf.px {
+            *r = photocraft_color::convert::linear_to_srgb(*r);
+            *g = photocraft_color::convert::linear_to_srgb(*g);
+            *b = photocraft_color::convert::linear_to_srgb(*b);
+        }
+    }
     let xmp = web_xmp(&doc, st.metadata);
     let exif = web_exif(&doc, st.metadata);
-    let opt = optimize(
+    let opt = optimize_for_output(
         &buf.px,
         wdoc.size.width as usize,
         wdoc.bounds(),
@@ -148,6 +163,7 @@ pub(super) fn quick_export(s: &mut Session, p: &Value) -> Result<Value> {
         xmp.as_deref(),
         wdoc.resolution_dpi,
         false,
+        WebOutput::QuickExport { linear_jpeg_input: encode_linear_rgb },
     )?;
     write_file(&path, &opt.bytes)?;
     crate::automate_cmds::fire_event(s, "export");
@@ -155,5 +171,9 @@ pub(super) fn quick_export(s: &mut Session, p: &Value) -> Result<Value> {
 }
 
 #[cfg(test)]
-#[path = "quick_jpg_progressive_tests.rs"]
-mod quick_jpg_progressive_tests;
+#[path = "quick_export_32bit_tests.rs"]
+mod quick_export_32bit_tests;
+
+#[cfg(test)]
+#[path = "quick_png_phys_tests.rs"]
+mod quick_png_phys_tests;

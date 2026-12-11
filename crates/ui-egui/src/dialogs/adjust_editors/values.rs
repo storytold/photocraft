@@ -242,6 +242,10 @@ fn object(base: &Value) -> Map<String, Value> {
 // ---------------------------------------------------------------------------------------------
 // Params -> value
 
+/// Why [`from_params`] refuses a CMYK document's Channel Mixer (cyan, magenta, yellow and black outputs, #8047).
+pub const CMYK_MIXER_UNAVAILABLE: &str =
+    "Editing a CMYK Channel Mixer (cyan, magenta, yellow and black outputs) is not available in this editor yet; the mixer is kept as it is";
+
 /// The typed value of the adjustment `kind` the engine reads from `params`.
 ///
 /// The engine parses and clamps first (`adjust_params::from_params`), so the value holds what the engine would apply.
@@ -251,8 +255,20 @@ pub fn from_params(kind: &str, params: &Value, cx: &ValueCx) -> Result<AdjustVal
     let tone = matches!(kind, "levels" | "curves");
     let given = if tone && cx.gray() { adjust_params::gray_tone_params(params) } else { params.clone() };
     let mode = if tone { cx.tone_mode() } else { cx.mode };
+    // The framework Channel Mixer editor has red, green and blue outputs only. Opened on a CMYK mixer (#8047) it
+    // would show RGB defaults, and its edits would be dropped: the engine keeps the ink outputs while the params carry
+    // ink keys. Refuse it, so the mixer is kept as it is, until the framework has an ink-output editor. Checked on the
+    // given params (an imported monochrome one fails the engine's own parse) and on the parsed ones (a CMYK
+    // document's defaults).
+    let cmyk_mixer = |p: &Value| kind == "channelMixer" && adjust_params::MIXER_INKS.iter().any(|k| p.get(*k).is_some());
+    if cmyk_mixer(params) {
+        return Err(CMYK_MIXER_UNAVAILABLE.to_owned());
+    }
     let adjustment = adjust_params::from_params(kind, &given, None, mode).map_err(|e| e.to_string())?;
     let mut v = adjust_params::to_dialog_params(&adjustment);
+    if cmyk_mixer(&v) {
+        return Err(CMYK_MIXER_UNAVAILABLE.to_owned());
+    }
     let space = space_of(&v, cx.mode);
     if tone && space == ToneSpace::Lab && cx.colour_set() {
         let pencil = flag(&v, "pencil", false);
@@ -273,7 +289,10 @@ pub fn from_params(kind: &str, params: &Value, cx: &ValueCx) -> Result<AdjustVal
         "levels" => AdjustValue::Levels { levels: read_levels(&v, &tone_entries(space, cx.gray(), cx.isolated.as_ref())) },
         "curves" => AdjustValue::Curves { curves: read_curves(&v, &tone_entries(space, cx.gray(), cx.isolated.as_ref())) },
         "exposure" => AdjustValue::Exposure { values: vec![number(&v, "exposure", 0.0), number(&v, "offset", 0.0), number(&v, "gamma", 1.0)] },
-        "vibrance" => AdjustValue::Vibrance { values: vec![number(&v, "vibrance", 0.0), number(&v, "saturation", 0.0)] },
+        "vibrance" => AdjustValue::Vibrance {
+            values: vec![number(&v, "temperature", 0.0), number(&v, "tint", 0.0), number(&v, "vibrance", 0.0), number(&v, "saturation", 0.0)],
+            use_legacy: flag(&v, "useLegacy", false),
+        },
         "posterize" => AdjustValue::Posterize { values: vec![number(&v, "levels", 4.0)] },
         "hueSaturation" => AdjustValue::HueSaturation { value: read_hue_saturation(&v) },
         "colorBalance" => AdjustValue::ColorBalance {
@@ -470,10 +489,11 @@ fn write_params(value: &AdjustValue, cx: &ValueCx) -> Value {
                 out.insert(key.into(), json!(x));
             }
         }
-        AdjustValue::Vibrance { values } => {
-            for (key, x) in ["vibrance", "saturation"].into_iter().zip(values) {
+        AdjustValue::Vibrance { values, use_legacy } => {
+            for (key, x) in ["temperature", "tint", "vibrance", "saturation"].into_iter().zip(values) {
                 out.insert(key.into(), json!(x));
             }
+            out.insert("useLegacy".into(), json!(use_legacy));
         }
         AdjustValue::Posterize { values } => {
             if let Some(levels) = values.first() {
