@@ -3,6 +3,9 @@ use super::*;
 use craft::menu::{THEME_COMMAND, ThemeChoice};
 use photocraft_engine::color_cmds::ColorExt;
 
+#[path = "view_snap_to_dash_tests.rs"]
+mod view_snap_to_dash_tests;
+
 #[test]
 fn live_lookup_finds_engine_and_shell_commands() {
     for command in photocraft_engine::commands::command_specs() {
