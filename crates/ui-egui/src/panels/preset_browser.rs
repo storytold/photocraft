@@ -936,10 +936,13 @@ pub(crate) fn tool_presets_source_states(app: &PhotocraftApp, name: &'static str
             .flatten()
             .map(|&command| {
                 let state = match command {
-                    ToolPresetsMenu::Delete => CommandState::new().enabled(selected),
-                    ToolPresetsMenu::ShowAll => CommandState::new().checked(!only),
-                    ToolPresetsMenu::ShowCurrent => CommandState::new().checked(only),
-                    _ => CommandState::new(),
+                    ToolPresetsMenu::New => CommandState::new().title(tl!("New Tool Preset…")),
+                    ToolPresetsMenu::Delete => CommandState::new().enabled(selected).title(tl!("Delete Tool Preset")),
+                    ToolPresetsMenu::ShowAll => CommandState::new().checked(!only).title(tl!("Show All Tool Presets")),
+                    ToolPresetsMenu::ShowCurrent => CommandState::new().checked(only).title(tl!("Show Current Tool Presets")),
+                    ToolPresetsMenu::ResetTool => CommandState::new().title(tl!("Reset Tool")),
+                    ToolPresetsMenu::ResetAll => CommandState::new().title(tl!("Reset All Tools")),
+                    ToolPresetsMenu::Manager => CommandState::new().title(tl!("Preset Manager…")),
                 };
                 (command.into(), state)
             })
@@ -954,7 +957,10 @@ pub(crate) fn tool_presets_run(app: &mut PhotocraftApp, ctx: &egui::Context, com
         ToolPresetsMenu::Delete if has_selected_tool_preset(app) => {
             apply(app, ctx, TOOL_PRESETS, &[], &[], vec![PresetEvent::Footer(PresetFooterEvent::Delete)]);
         }
-        ToolPresetsMenu::Delete => {}
+        ToolPresetsMenu::Delete => {
+            app.ui.status = tl!("Select a tool preset shown in the list first.").to_owned();
+            app.ui.status_error = true;
+        }
         ToolPresetsMenu::ShowAll | ToolPresetsMenu::ShowCurrent => remember_current_tool_only(app, command == ToolPresetsMenu::ShowCurrent),
         ToolPresetsMenu::ResetTool | ToolPresetsMenu::ResetAll | ToolPresetsMenu::Manager => {
             let id = match command {
