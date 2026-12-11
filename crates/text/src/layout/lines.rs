@@ -122,20 +122,17 @@ fn scale_of(st: &CharStyle) -> f32 {
 /// that differ only in horizontal scale; a ligature's components take the scale of its first
 /// component, which its glyph is drawn with.
 pub(super) fn cluster_scales(run: &Run<'_, RunBrush>, styles: &[CharStyle]) -> Vec<f32> {
+    // Visual order puts a ligature's glyph owner before its components in both directions
+    // (an RTL run stores the components first in logical order).
     let mut lig = 1.0;
-    let mut out: Vec<f32> = run
-        .clusters()
+    run.visual_clusters()
         .map(|c| {
             if !c.is_ligature_continuation() {
                 lig = styles.get(c.first_style().brush.0 as usize).map_or(1.0, scale_of);
             }
             lig
         })
-        .collect();
-    if run.is_rtl() {
-        out.reverse();
-    }
-    out
+        .collect()
 }
 
 /// The clusters of `line` in visual order, per run.
@@ -358,8 +355,9 @@ impl Para<'_> {
     /// point and legacy unbounded path lines around the anchor. Explicit path ranges
     /// align center/right lines within their available span instead of around that anchor.
     /// `line_kern` is the kerning and horizontal-scale growth along the line, which parley's
-    /// alignment didn't see; `aligned` is whether parley aligned the line (it fit).
-    fn line_start(&self, f: &LineFrame, offset: f32, adv: f32, line_kern: f32, aligned: bool) -> f32 {
+    /// alignment didn't see; `aligned` is whether parley aligned the line (it fit); `rtl` is
+    /// whether the paragraph's base direction is right-to-left.
+    fn line_start(&self, f: &LineFrame, offset: f32, adv: f32, line_kern: f32, aligned: bool, rtl: bool) -> f32 {
         if !self.env.wraps {
             let span = self.env.path_range.unwrap_or(0.0);
             let target = match self.ps.align {
@@ -372,12 +370,14 @@ impl Para<'_> {
         // Parley aligned the unscaled line in `avail / break_scale`; scaling its offset back to the
         // box places the line as if it were `adv * break_scale` wide. Its real width is
         // `adv + line_kern` (mixed scales break at the largest), so move it by the difference.
-        // Parley leaves an overflowing line at its start edge (`align_when_overflowing` is off);
-        // keep it there.
-        let unseen = if aligned { adv + line_kern - adv * self.break_scale } else { 0.0 };
-        let kern_align = match self.ps.align {
-            TextAlign::Center => unseen / 2.0,
-            TextAlign::Right => unseen,
+        // Parley puts an overflowing line at its start edge (`align_when_overflowing` is off):
+        // the left one stays there, a right-to-left one ends at the right edge like `Right`.
+        let unseen = adv + line_kern - adv * self.break_scale;
+        let kern_align = match (aligned, self.ps.align) {
+            (false, _) if rtl => unseen,
+            (false, _) => 0.0,
+            (true, TextAlign::Center) => unseen / 2.0,
+            (true, TextAlign::Right) => unseen,
             _ => 0.0,
         };
         let origin = f.slot.map_or(self.line_origin, |s| s.x);
@@ -434,7 +434,8 @@ impl Para<'_> {
     }
 
     /// Appends one line's clusters, glyphs, decorations and `LineInfo` to `out`.
-    pub(super) fn place_line(&self, optical: &mut crate::optical::Cache, out: &mut TextLayout, line: &Line<'_>, f: &LineFrame) {
+    /// `rtl` is whether the paragraph's base direction is right-to-left.
+    pub(super) fn place_line(&self, optical: &mut crate::optical::Cache, out: &mut TextLayout, line: &Line<'_>, f: &LineFrame, rtl: bool) {
         let env = self.env;
         let m = *line.metrics();
         let adv = m.advance - m.trailing_whitespace;
@@ -446,7 +447,7 @@ impl Para<'_> {
         // Parley's free space: the first line of a paragraph carries the first-line indent.
         let indent = if f.index == 0 { self.first_indent / self.break_scale } else { 0.0 };
         let aligned = m.inline_max_coord - m.inline_min_coord - indent - adv > 0.0;
-        let dx = self.line_start(f, m.offset, adv, line_kern + growth, aligned);
+        let dx = self.line_start(f, m.offset, adv, line_kern + growth, aligned, rtl);
         let lc = LineCtx { dx, baseline: f.baseline, slots: &slots, kern_px: &kern_px, line_index: out.lines.len() };
         let (g0, c0) = (out.glyphs.len(), out.clusters.len());
         let mut state = LineState { cursors: kern_cursors(line, &slots), seen_runs: Vec::new(), vinfo: Vec::new(), extra: 0.0 };

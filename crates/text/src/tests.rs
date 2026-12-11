@@ -4071,3 +4071,35 @@ fn overflowing_line_stays_at_box_edge_beside_scaled_text() {
         assert!(ln.x0.abs() < 0.01, "{align:?}: the overflowing line starts at the box edge: {ln:?}");
     }
 }
+
+/// A ligature in a right-to-left run keeps the scale its glyph is drawn with on every component
+/// (the run stores the components before the glyph's owner), so the carets end with the line.
+#[test]
+fn rtl_ligature_across_scale_change_keeps_carets_on_the_line() {
+    let mut e = TextEngine::new();
+    let base = CharStyle { font_family: "Inter".into(), size_pt: 20.0, ..Default::default() };
+    // The override (U+202E) makes the arrow a right-to-left run of its own, the ligature first in it.
+    let text = "\u{202E}->";
+    let t = TextLayer { text: text.into(), runs: vec![TextRun { len: text.len(), style: CharStyle { horizontal_scale: 1.5, ..base } }], ..Default::default() };
+    let l = e.layout(&with_para(t, ParagraphStyle { align: TextAlign::Right, ..Default::default() }), 72.0);
+    assert!(l.glyphs.len() < text.chars().count(), "the arrow is one ligature glyph: {:?}", l.glyph_ranges);
+    let ln = &l.lines[0];
+    let end = l.clusters.iter().map(|c| c.x + c.advance).fold(f32::MIN, f32::max);
+    assert!((end - ln.x1).abs() < 0.01, "carets end at {end}, {ln:?}");
+}
+
+/// A right-to-left area line wider than its span (one word no span holds) ends at the span's
+/// right edge, where parley puts it, with its manual kerning included.
+#[test]
+fn overflowing_rtl_line_with_kerning_ends_at_area_edge() {
+    let mut e = TextEngine::new();
+    let style = CharStyle { font_family: "Inter".into(), size_pt: 20.0, kern: 200.0, ..Default::default() };
+    let edge = 20.0;
+    let area = TextShape::Area { path: area_poly(&[(0.0, 0.0), (edge, 0.0), (edge, 200.0), (0.0, 200.0)]) };
+    let text = "שלום";
+    let t = TextLayer { text: text.into(), runs: vec![TextRun { len: text.len(), style }], shape: area, ..Default::default() };
+    let l = e.layout(&with_para(t, ParagraphStyle { align: TextAlign::Right, ..Default::default() }), 72.0);
+    let ln = &l.lines[0];
+    assert!(ln.x1 - ln.x0 > edge as f32, "the word is wider than the area: {ln:?}");
+    assert!((ln.x1 - edge as f32).abs() < 0.01, "the overflowing line ends at the area's right edge: {ln:?}");
+}
