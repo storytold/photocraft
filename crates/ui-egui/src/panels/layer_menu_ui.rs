@@ -447,6 +447,10 @@ pub(crate) fn color_name(color: LabelColor) -> &'static str {
 mod tests;
 
 #[cfg(test)]
+#[path = "layer_menu_ui/keys_tests.rs"]
+mod keys_tests;
+
+#[cfg(test)]
 #[path = "layer_menu_artboard_group_tests.rs"]
 mod layer_menu_artboard_group_tests;
 
