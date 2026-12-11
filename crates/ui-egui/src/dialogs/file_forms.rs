@@ -2,11 +2,14 @@
 //! Manager, Package and Export Paths to File. Each is a hosted command form whose key is the command id; OK runs
 //! the command through the `filter_dialog` family runner.
 
-use craft::ui::contract::Bind;
+use craft::ui::buttons::Button;
+use craft::ui::contract::{Bind, Props as _, Show as _, ShowContainer as _, clicked};
 use craft::ui::dialog::DialogId;
+use craft::ui::display::{Elide, Text};
+use craft::ui::layout_components::Stack;
 use craft::ui::patterns::form_dialogs::{DialogFields, Param, ParamDialog, ParamKind, ParamResult};
 use craft::ui::runtime::env::Label;
-use craft::ui::runtime::requests::PathKind;
+use craft::ui::runtime::requests::{PathFilter, PathKind, PathRequest};
 use serde_json::{Value, json};
 
 use crate::PhotocraftApp;
@@ -14,7 +17,8 @@ use crate::dialogs::params;
 use crate::menus::view_cmds::dialogs::label_of;
 
 const CONTACT_SHEET: &str = crate::dialogs::contact_sheet_ui::COMMAND;
-const CREATE_DROPLET: &str = "file.automate.createDroplet";
+pub(crate) const CREATE_DROPLET: &str = "file.automate.createDroplet";
+const CHOOSE_DROPLET_FILE: &str = "chooseDropletFile";
 const SCRIPT_EVENTS: &str = "file.scripts.scriptEventsManager";
 const PACKAGE: &str = "file.package";
 const PATHS_TO_FILE: &str = "file.export.pathsToIllustrator";
@@ -88,7 +92,9 @@ pub(crate) fn open_create_droplet(app: &mut PhotocraftApp) -> Result<DialogId, S
     let (name, set) = (action.name.clone(), action.set.clone());
     let (action_names, set_names) = crate::actions::action_form_choices(app);
     let mut rows = vec![
-        Param::new("path", tl!("Path"), ParamKind::text(format!("{dir}/{name}.pcdroplet"))),
+        Param::framed(tl!("Save Droplet In")),
+        droplet_file_row(),
+        Param::section_end("dropletFile"),
         Param::new("name", tl!("Name"), ParamKind::text(name.clone())),
     ];
     // The Set choice picks between same-named actions; an action outside any set has none.
@@ -128,6 +134,39 @@ pub(crate) fn open_create_droplet(app: &mut PhotocraftApp) -> Result<DialogId, S
     );
     rows.push(Param::new("format", tl!("Format"), ParamKind::choice(ids(&["same", "png", "jpg", "psd", "tiff"]), Some("same".into()))));
     Ok(open_form(app, CREATE_DROPLET, tl!("Create Droplet"), rows))
+}
+
+fn droplet_file_row() -> Param {
+    Param::custom("path", Label::Empty, |ui, fields, context| {
+        Stack::new()
+            .fill_width()
+            .show(ui, |ui, _| {
+                let choose = Button::new(tl!("Choose...")).keeps_name(true).show(ui);
+                if clicked(&choose) {
+                    context.request_action(CHOOSE_DROPLET_FILE);
+                }
+                if let Some(path) = fields.text("path").filter(|path| !path.is_empty()) {
+                    Text::new(path.to_owned()).elide(Elide::Middle).show(ui);
+                }
+            })
+            .output
+    })
+    .full_width()
+    .opens_with("")
+    .not_remembered()
+    .on_set(|fields, key, value| {
+        let path = value.as_str().ok_or("path must be text")?;
+        fields.set(key, path);
+        Ok(())
+    })
+}
+
+/// The file chooser writes its answer to the same `path` field that automation can set.
+pub(crate) fn footer(app: &mut PhotocraftApp, ctx: &egui::Context, id: DialogId, action: &str) {
+    if action == CHOOSE_DROPLET_FILE {
+        let filters = [PathFilter::new(tl!("Save droplet in (*.pcdroplet)"), &["pcdroplet"])];
+        params::start_pick(app, ctx, id, PathRequest::save("path", "Untitled.pcdroplet", filters));
+    }
 }
 
 /// File › Scripts › Script Events Manager.
