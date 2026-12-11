@@ -489,13 +489,14 @@ pub fn end_if_left(app: &mut PhotocraftApp) {
 /// application ends the mask session first: History then reads only the command's state. The
 /// session's own commands (its coalesce key) and the History steps (Undo / Redo, Step Backward /
 /// Forward, Toggle Last State and the History panel's states), which reach the session's step
-/// themselves, keep it open; ending it first would spend one of their steps. A mask with text keeps
+/// themselves, keep it open; ending it first would spend one of their steps. So do the commands
+/// that leave the document alone (queries, the tool colours). A mask with text keeps
 /// today's behaviour.
 pub(crate) fn end_empty_mask_before(app: &mut PhotocraftApp, id: &str, params: &serde_json::Value) {
     let Some(ed) = app.ui.text_edit.as_ref().filter(|ed| ed.mask) else { return };
     let own = format!("{}-", ed.session);
     let key = params.get("coalesce").and_then(serde_json::Value::as_str);
-    if key.is_some_and(|k| k == ed.session || k.starts_with(own.as_str())) || steps_history(id) {
+    if key.is_some_and(|k| k == ed.session || k.starts_with(own.as_str())) || steps_history(id) || leaves_document(id) {
         return;
     }
     let Some(home) = edit_home(app, ed).and_then(|i| app.session.documents().get(i)) else { return };
@@ -503,6 +504,13 @@ pub(crate) fn end_empty_mask_before(app: &mut PhotocraftApp, id: &str, params: &
     if empty {
         commit_ending(app, false);
     }
+}
+
+/// Commands that don't change the document: the engine's queries (not journaled, such as
+/// `type.info` or `command.list`) and the colour setter, which only sets the tool colours (the
+/// Color panel runs it with its own coalesce key). They keep the empty mask open.
+fn leaves_document(id: &str) -> bool {
+    id == "tools.setColors" || photocraft_engine::commands::find(id).is_some_and(|c| !c.journal)
 }
 
 /// Commands that move through the History instead of recording a step of their own. Selecting a

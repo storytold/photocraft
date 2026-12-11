@@ -138,6 +138,24 @@ fn a_mask_typed_into_after_an_empty_start_still_becomes_the_selection() {
     }
 }
 
+/// A query (`type.info`, `command.list`) and a colour pick (the Color panel's `tools.setColors`,
+/// under its own coalesce key) don't change the document, so the empty mask stays open.
+#[test]
+fn a_query_or_a_colour_pick_keeps_an_empty_mask_open() {
+    for (tool, paragraph) in cases() {
+        let what = format!("{tool:?}, paragraph={paragraph}");
+        let mut app = new_app(tool);
+        empty_mask(&mut app, paragraph);
+        let (layers_now, states) = (layers(&app), history(&app));
+        app.run("command.list", json!({})).unwrap();
+        app.run("type.info", json!({})).unwrap();
+        app.run("tools.setColors", json!({"foreground": "#336699", "coalesce": "color-panel-1"})).unwrap();
+        assert!(app.ui.text_edit.as_ref().is_some_and(|ed| ed.mask), "{what}: the mask session is still open");
+        assert_eq!(layers(&app), layers_now, "{what}: the working layer stays");
+        assert_eq!(history(&app), states, "{what}: no state changed");
+    }
+}
+
 /// A History step taken while the empty mask is open is the step itself: ending the mask first
 /// would undo its state and then step once more, taking the real edit before it too (Step
 /// Backward), or bring the working layer back after the session ended (Toggle Last State).
