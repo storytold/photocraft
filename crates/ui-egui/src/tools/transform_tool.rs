@@ -125,8 +125,8 @@ pub struct OpenPreview {
     preparation: preview::Preparation,
     /// The layers stacked over the moving one, drawn over its pixels ([`Above`]).
     above: Option<Above>,
-    /// A layer with a style: its pixels composited with the style as the box has them now,
-    /// drawn instead of the bare pixels (#3653).
+    /// A layer with a style (#3653) or in a clipping group (#6700): its pixels composited with the
+    /// style, or with the group, as the box has them now, drawn instead of the bare pixels.
     styled: Option<StyledPreview>,
     /// The armed split tool of the Warp phase, one-shot (#12498). Hover, placing and the quick split are the
     /// warp grid's.

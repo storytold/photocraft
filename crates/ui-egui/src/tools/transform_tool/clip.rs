@@ -2,10 +2,11 @@
 //!
 //! The box draws the moving layer on its own, over the document without it. A layer clipped to a
 //! base that stays would show whole, and the layers clipped to a moving base would vanish with
-//! the base hidden under the box. So a layer in a clipping group is composited each frame through
-//! the styled preview's hook ([`StyledSource`]), as the commit will draw it: a moving clipped
-//! layer shows only through its base's pixels, and a moving base carries the layers clipped to
-//! it, which stay in place and show through it where it now is.
+//! the base hidden under the box. So a layer in a clipping group is composited through the styled
+//! preview's hook ([`StyledSource`]), rebuilt whenever the box or the layers change and drawn from
+//! its cache otherwise, as the commit will draw it: a moving clipped layer shows only through its
+//! base's pixels, and a moving base carries the layers clipped to it, which stay in place and show
+//! through it where it now is.
 //!
 //! Like the styled preview, the composite is drawn over the canvas with Normal blending: the
 //! moving layer's blend mode shows against the layers under it only after the commit.
@@ -106,14 +107,22 @@ impl ClipPreview {
     /// prepares in the background with the rest.
     pub(super) fn area(doc: &Document, id: LayerId) -> u64 {
         let canvas = doc.bounds();
-        let ids = match members(doc, id) {
-            Some(Members::Clipped(base)) => vec![base],
-            Some(Members::Base(ids)) => ids,
-            None => Vec::new(),
+        // Whether the layers are a still base's shape rather than layers clipped to a moving base.
+        let (ids, shape) = match members(doc, id) {
+            Some(Members::Clipped(base)) => (vec![base], true),
+            Some(Members::Base(ids)) => (ids, false),
+            None => (Vec::new(), false),
         };
         ids.iter()
             .filter_map(|l| doc.layer(*l))
-            .map(|l| photocraft_compose::composite_bounds(l, canvas).unwrap_or(canvas).intersect(&canvas).size().area())
+            .map(|l| {
+                if is_adjustment(l) {
+                    // Rendered over the whole canvas for its masks' coverage; with no mask, a
+                    // clipped one is not rendered at all.
+                    return if shape || is_masked(l) { canvas.size().area() } else { 0 };
+                }
+                photocraft_compose::composite_bounds(l, canvas).unwrap_or(canvas).intersect(&canvas).size().area()
+            })
             .fold(0, u64::saturating_add)
     }
 
@@ -186,17 +195,29 @@ pub(super) fn show_with_ancestors(doc: &mut Document, id: LayerId) {
     }
 }
 
+fn is_adjustment(layer: &Layer) -> bool {
+    matches!(layer.content, LayerContent::Adjustment(_))
+}
+
+fn is_masked(layer: &Layer) -> bool {
+    layer.mask.as_ref().is_some_and(|m| m.enabled) || layer.vector_mask.as_ref().is_some_and(|v| v.enabled)
+}
+
 impl Group {
     fn of(doc: &Document, id: LayerId, max_side: usize) -> Option<Self> {
         Some(match members(doc, id)? {
-            Members::Clipped(base) => Self::Clipped { base, shape: Rendered::of(doc, base, max_side, Prep::Shape)? },
+            Members::Clipped(base) => {
+                // An adjustment base has no pixels: what is clipped to it shows where its masks do.
+                let prep = if doc.layer(base).is_some_and(is_adjustment) { Prep::Coverage } else { Prep::Shape };
+                Self::Clipped { base, shape: Rendered::of(doc, base, max_side, prep)? }
+            }
             Members::Base(ids) => Self::Base {
                 clipped: ids
                     .into_iter()
                     .map(|l| {
                         let layer = doc.layer(l);
-                        let adjustment = layer.is_some_and(|l| matches!(l.content, LayerContent::Adjustment(_)));
-                        let masked = layer.is_some_and(|l| l.mask.as_ref().is_some_and(|m| m.enabled) || l.vector_mask.as_ref().is_some_and(|v| v.enabled));
+                        let adjustment = layer.is_some_and(is_adjustment);
+                        let masked = layer.is_some_and(is_masked);
                         let prep = if adjustment { Prep::Coverage } else { Prep::Member };
                         (l, (!adjustment || masked).then(|| Rendered::of(doc, l, max_side, prep)).flatten())
                     })

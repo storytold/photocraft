@@ -144,8 +144,13 @@ fn releasing_the_clipping_mask_under_the_box_shows_the_layer_whole() {
     app.run("layer.releaseClippingMask", json!({})).unwrap();
     assert!(app.ui.transform.is_some(), "the box stays open");
     crate::transform_tool::follow_edits(&mut app);
-    let past = crate::transform_tool::styled_composite(&app, 1.0).map(|c| at(&c, 55.0, 70.0));
-    assert!(past.is_none_or(is_blue), "the released layer draws past the base's edge: {past:?}");
+    // Nothing clips it now: no composite, so the box draws the layer's own texels, whole and opaque.
+    assert!(crate::transform_tool::styled_composite(&app, 1.0).is_none(), "the released layer is no longer composited");
+    let pv = app.transform_preview.as_ref().unwrap();
+    assert!(pv.opacity > 0.99, "drawn at the layer's opacity: {}", pv.opacity);
+    let (texels, _) = pv.textures.level_image(0).expect("the moving layer's texels");
+    let whole = texels.pixels.iter().filter(|c| c.a() == 255 && c.b() == 255 && c.r() == 0 && c.g() == 0).count();
+    assert!(whole >= 30 * 30, "the layer's texels are all there, not cut to its old base: {whole}");
     app.run("layer.createClippingMask", json!({})).unwrap();
     crate::transform_tool::follow_edits(&mut app);
     assert_eq!(at(&composite(&app), 55.0, 70.0)[3], 0.0, "clipped again");
@@ -190,6 +195,35 @@ fn a_masked_adjustment_clipped_to_a_moving_base_keeps_its_mask() {
     let cyan = |p: [f32; 4]| p[3] > 0.99 && p[0] < 0.05 && p[1] > 0.95 && p[2] > 0.95;
     assert!(cyan(at(&c, 70.0, 80.0)), "inverted where the mask reveals: {:?}", at(&c, 70.0, 80.0));
     assert!(is_red(at(&c, 90.0, 80.0)), "untouched where the mask hides: {:?}", at(&c, 90.0, 80.0));
+}
+
+/// A layer clipped to an adjustment layer shows wherever the adjustment's masks let it, as after the
+/// commit: an adjustment has no pixels of its own to cut it to.
+#[test]
+fn a_moving_layer_clipped_to_an_adjustment_stays_visible() {
+    let mut app = PhotocraftApp::new(photocraft_engine::Session::new(), crate::Services::default());
+    app.run("file.new", json!({"width": 200, "height": 160, "mode": "rgb", "depth": 8})).unwrap();
+    app.run("layer.new.layer", json!({ "name": "base" })).unwrap();
+    app.run("select.rect", json!({"x": 60, "y": 60, "width": 40, "height": 40})).unwrap();
+    app.run("edit.fill", json!({ "color": "#ff0000" })).unwrap();
+    app.run("select.deselect", json!({})).unwrap();
+    app.run("layer.newAdjustmentLayer.invert", json!({})).unwrap();
+    app.run("layer.new.layer", json!({ "name": "clipped" })).unwrap();
+    app.run("select.rect", json!({"x": 20, "y": 20, "width": 30, "height": 30})).unwrap();
+    app.run("edit.fill", json!({ "color": "#0000ff" })).unwrap();
+    app.run("select.deselect", json!({})).unwrap();
+    app.run("layer.createClippingMask", json!({})).unwrap();
+    let clipped = active(&app);
+    assert!(app.session.active().unwrap().doc.layer(clipped).unwrap().clipped, "the clipping mask is made");
+    app.sync_views();
+    begin_on(&mut app, clipped);
+    shift(&mut app, 50.0, 50.0);
+    let c = composite(&app);
+    assert!(is_blue(at(&c, 85.0, 85.0)), "over the adjustment: {:?}", at(&c, 85.0, 85.0));
+    crate::transform_tool::commit(&mut app);
+    let doc = &app.session.active().unwrap().doc;
+    let done = photocraft_compose::render(doc, photocraft_geom::Rect::new(85, 85, 86, 86)).px[0];
+    assert!(is_blue(done), "the commit shows it too: {done:?}");
 }
 
 /// A flattened layer (here a fill layer) clipped while the box is open shows at its opacity once,

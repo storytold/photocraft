@@ -240,9 +240,9 @@ fn composited(app: &PhotocraftApp) -> Option<Box<dyn StyledSource + '_>> {
     }
 }
 
-/// What the box draws for the styled layer at `zoom`, as the framework's styled preview builds it: the composite and its
-/// plan, or `None` when the box draws the bare pixels (no style, a warp, a part of the layer, the Frame tool). Tests
-/// read the pixels here; the preview keeps them as a texture.
+/// What the box draws for the styled or clipped layer at `zoom`, as the framework's styled preview builds it: the
+/// composite and its plan, or `None` when the box draws the bare pixels (no style and no clipping group, a warp, a
+/// part of the layer, the Frame tool). Tests read the pixels here; the preview keeps them as a texture.
 #[cfg(test)]
 pub(crate) fn styled_composite(app: &PhotocraftApp, zoom: f32) -> Option<(egui::ColorImage, craft::imaging::ui::transform_preview::StylePlan)> {
     use craft::behavior::geometry::Homography;
