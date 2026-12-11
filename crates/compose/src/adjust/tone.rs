@@ -49,8 +49,18 @@ fn tone_luts_qc(adj: &Adjustment, quantum: Option<f32>, curve_levels: bool) -> [
         Adjustment::Levels { master, per_channel, space, black } => {
             let ident = LevelsChannel::default();
             let m = if *space == ToneSpace::Lab { &ident } else { master };
-            let row = |c: &LevelsChannel| (0..LUT_SIZE).map(|k| levels_q(m, levels_q(c, x(k), quantum), quantum)).collect();
-            [row(&per_channel[0]), row(&per_channel[1]), row(&per_channel[2]), row(if *space == ToneSpace::Cmyk { black } else { &ident })]
+            // The 16-bit Lab a and b range, as for Curves below (measured on b in Photoshop).
+            let lab16 = *space == ToneSpace::Lab && quantum == crate::adjustment_quantum(SampleType::U16);
+            let row = |c: &LevelsChannel, ab: bool| {
+                let k = if ab && lab16 { LAB16_STORED } else { 1.0 };
+                (0..LUT_SIZE).map(|i| levels_q(m, levels_q(c, x(i) * k, quantum), quantum) / k).collect()
+            };
+            [
+                row(&per_channel[0], false),
+                row(&per_channel[1], true),
+                row(&per_channel[2], true),
+                row(if *space == ToneSpace::Cmyk { black } else { &ident }, false),
+            ]
         }
         Adjustment::Curves { master, per_channel, space, black, pencil } => {
             let m = if *space == ToneSpace::Lab { curve_lut(&[]) } else { curve_lut_mode(master, *pencil) };

@@ -977,3 +977,22 @@ fn a_16_bit_lab_curve_follows_the_full_16_bit_range() {
     assert!((at(&s_curve, 0.0) + 0.148).abs() < 0.05, "{}", at(&s_curve, 0.0));
     assert!((at(&one_knot, -32.0) - 31.145).abs() < 0.05, "{}", at(&one_knot, -32.0));
 }
+
+/// The same 16-bit Lab range for Levels, measured in Photoshop on the b channel (input 0..255,
+/// gamma 0.7, output 30..220): b = 96 comes out as 59.73 (the plain 0..255 grid gave 59.88).
+#[test]
+fn a_16_bit_lab_levels_follow_the_full_16_bit_range() {
+    let adj = Adjustment::Levels {
+        master: Default::default(),
+        per_channel: [
+            Default::default(),
+            Default::default(),
+            LevelsChannel { in_black: 0.0, in_white: 1.0, gamma: 0.7, out_black: 30.0 / 255.0, out_white: 220.0 / 255.0 },
+        ],
+        space: ToneSpace::Lab,
+        black: Default::default(),
+    };
+    let luts = tone_luts_depth(&adj, Some(SampleType::U16));
+    let b = lut(&luts[2], (96.0 + 128.0) / 255.0) * 255.0 - 128.0;
+    assert!((b - 59.73).abs() < 0.05, "{b}");
+}
