@@ -13,6 +13,11 @@
 - Локальный гейт на truth `a7d07e3af6`: `fmt --all --check`, `clippy -p
   photocraft-collab-adapter --all-targets -- -D warnings`, тесты крейта
   82/82 (8 unit + 74 it), `xtask layers` 31/31, `check` wasm32 — чисто.
+- Хост `agents` снова доступен. Первый прогон упал не на коде: диск 100%,
+  `cargo fetch` → `No space left on device`. После очистки ccache/кэша
+  registry и параллельного освобождения диска другими сессиями (0 -> 335 ГБ
+  свободно) fetch rc=0; тот же гейт на хосте (`fmt`, `layers` 31/31,
+  `clippy -D warnings`, 82/82) — чисто.
 - Truth запушен в форк: `fork/collab/integration` `951f60a7 → a7d07e3af6`
   (fast-forward), read-back `ls-remote` совпал.
 - Форк-CI не запускался: Actions на `copoka/photocraft` выключены (422,
