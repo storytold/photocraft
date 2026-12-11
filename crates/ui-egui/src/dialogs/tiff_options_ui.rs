@@ -76,8 +76,8 @@ pub fn compression_name(c: TiffCompression) -> &'static str {
 pub fn choice_param(params: &Value, cmd: &str) -> Result<Option<TiffChoice>, String> {
     use photocraft_engine::file_cmds::{tiff_bool_param, tiff_compression_param};
     let compression = tiff_compression_param(params, cmd).map_err(|e| e.to_string())?;
-    let ccitt_g4 = matches!(params.get("tiffCompression").and_then(Value::as_str), Some("g4" | "ccitt" | "ccitt_g4"))
-        || params.get("tiffCcittG4").and_then(Value::as_bool).unwrap_or(false);
+    let ccitt_g4_param = tiff_bool_param(params, "tiffCcittG4", cmd).map_err(|e| e.to_string())?;
+    let ccitt_g4 = matches!(params.get("tiffCompression").and_then(Value::as_str), Some("g4" | "ccitt" | "ccitt_g4")) || ccitt_g4_param.unwrap_or(false);
     let transparency = tiff_bool_param(params, "tiffTransparency", cmd).map_err(|e| e.to_string())?;
     let pyramid = tiff_bool_param(params, "tiffPyramid", cmd).map_err(|e| e.to_string())?;
     let layers = match params.get("tiffLayers") {
@@ -85,7 +85,7 @@ pub fn choice_param(params: &Value, cmd: &str) -> Result<Option<TiffChoice>, Str
         Some(Value::Bool(b)) => Some(*b),
         Some(v) => return Err(format!("{cmd}: `tiffLayers` must be true or false, got {v}")),
     };
-    let any = compression.is_some() || ccitt_g4 || transparency.is_some() || pyramid.is_some() || layers.is_some();
+    let any = compression.is_some() || ccitt_g4 || ccitt_g4_param.is_some() || transparency.is_some() || pyramid.is_some() || layers.is_some();
     Ok(any.then(|| TiffChoice { compression: compression.unwrap_or_default(), ccitt_g4, transparency, pyramid: pyramid.unwrap_or(false), layers }))
 }
 
