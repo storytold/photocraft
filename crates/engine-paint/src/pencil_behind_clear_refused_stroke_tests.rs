@@ -130,13 +130,55 @@ fn explicit_erasing_on_the_background_and_rgb32_behind_keep_their_behavior() {
     assert_eq!(pixels(&s), [[255; 4]; 3]);
 }
 
+fn stroke(s: &mut Session, cmd: &str, p: Value, live: bool) {
+    if live {
+        let stroke = LiveStroke::begin_with(s, cmd, &p).unwrap();
+        s.offer_live_stroke(stroke).unwrap();
+    }
+    let result = s.execute(cmd, p).unwrap();
+    assert_eq!(result["fromLive"].as_bool().unwrap_or(false), live, "{cmd}");
+}
+
 #[test]
-fn the_session_pencils_stored_behind_mode_falls_back_on_the_background() {
-    let mut s = session(8);
-    s.execute("tools.setBrush", json!({"behind": true})).unwrap();
+fn inherited_behind_uses_normal_on_background_and_transparency_locked_pixels() {
     let mut p = params("behind", 1.0);
     p.as_object_mut().unwrap().remove("mode");
-    s.execute("paint.pencil", p).unwrap();
-    assert_eq!(pixels(&s), [[0, 0, 0, 255]; 3]);
-    assert!(s.tools.brush.behind);
+    for cmd in COMMANDS {
+        for live in [false, true] {
+            for locked in [false, true] {
+                let mut s = session(8);
+                if locked {
+                    add_pixel_layer(&mut s);
+                    s.execute("layer.setProps", json!({"locks": {"transparency": true}})).unwrap();
+                }
+                s.execute("tools.setBrush", json!({"behind": true})).unwrap();
+                stroke(&mut s, cmd, p.clone(), live);
+                let expected = if locked { [[0, 0, 0, 0], [0, 0, 0, 128], [0, 0, 0, 255]] } else { [[0, 0, 0, 255]; 3] };
+                assert_eq!(pixels(&s), expected, "{cmd}, live={live}, locked={locked}");
+                assert!(s.tools.brush.behind);
+            }
+        }
+    }
+}
+
+#[test]
+fn unlocked_pixels_keep_inherited_behind_and_allow_an_explicit_normal_override() {
+    for cmd in COMMANDS {
+        for live in [false, true] {
+            for (mode, opaque) in [(None, [220, 30, 30, 255]), (Some("normal"), [0, 0, 0, 255])] {
+                let mut s = session(8);
+                add_pixel_layer(&mut s);
+                s.execute("tools.setBrush", json!({"behind": true})).unwrap();
+                let mut p = params(mode.unwrap_or("behind"), 1.0);
+                if mode.is_none() {
+                    p.as_object_mut().unwrap().remove("mode");
+                }
+                stroke(&mut s, cmd, p, live);
+                let samples = pixels(&s);
+                assert_eq!(samples[0], [0, 0, 0, 255], "{cmd}, live={live}, mode={mode:?}: transparent pixel");
+                assert_eq!(samples[2], opaque, "{cmd}, live={live}, mode={mode:?}: opaque pixel");
+                assert!(s.tools.brush.behind);
+            }
+        }
+    }
 }
