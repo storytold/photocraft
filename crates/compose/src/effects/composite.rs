@@ -235,10 +235,20 @@ pub(super) fn blends_inside(layer: &Layer) -> bool {
 }
 
 /// Composites `content` (the layer's own pixels over `big`, alpha already
-/// masked, clipped layers applied) plus its effects into `backdrop`.
-pub fn composite_with_effects(layer: &Layer, content: &Buffer, backdrop: &mut Buffer, maps: &FxMaps, layer_bounds: Rect, patterns: &[Pattern]) {
+/// masked, clipped layers applied) plus its effects into `backdrop`. `quantum` is the document
+/// depth's [`crate::adjustment_quantum`], which a dithered Gradient Overlay is rounded to as in the
+/// committed render.
+pub fn composite_with_effects(
+    layer: &Layer,
+    content: &Buffer,
+    backdrop: &mut Buffer,
+    maps: &FxMaps,
+    layer_bounds: Rect,
+    patterns: &[Pattern],
+    quantum: Option<f32>,
+) {
     let prepared = PreparedPatterns::new(patterns, PREPARED_PATTERN_BYTES);
-    composite_with_effects_prepared(layer, content, backdrop, maps, layer_bounds, &prepared, None);
+    composite_with_effects_prepared(layer, content, backdrop, maps, layer_bounds, &prepared, (None, quantum));
 }
 
 pub(crate) fn composite_with_effects_prepared(
@@ -248,9 +258,9 @@ pub(crate) fn composite_with_effects_prepared(
     maps: &FxMaps,
     layer_bounds: Rect,
     patterns: &PreparedPatterns<'_>,
-    vstroke: Option<VectorStroke<'_>>,
+    (vstroke, quantum): (Option<VectorStroke<'_>>, Option<f32>),
 ) {
-    match composite_with_effects_prepared_with(layer, content, backdrop, (maps, vstroke, None), layer_bounds, patterns, &InfallibleBufferAlloc) {
+    match composite_with_effects_prepared_with(layer, content, backdrop, (maps, vstroke, quantum), layer_bounds, patterns, &InfallibleBufferAlloc) {
         Ok(()) => {}
         Err(never) => match never {},
     }

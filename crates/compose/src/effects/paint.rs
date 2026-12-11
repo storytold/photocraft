@@ -731,7 +731,7 @@ pub(super) fn paint_fx(
 }
 
 /// A gradient's paint over its map `m`, laid out in `shape_bounds`. `dither` adds the Gradient Fill
-/// layers' noise (`gradient_fill::dither`, at each document pixel), as Gradient Overlay's Dither
+/// layers' noise (`gradient_fill::dither_to`, at each document pixel), as Gradient Overlay's Dither
 /// does (#14901), rounded to the document depth's levels it holds (`None` inside: a float document).
 pub(super) fn paint_gradient(dst: &mut Buffer, m: &Map, g: &Gradient, dither: Option<Option<f32>>, shape_bounds: Rect, blend: BlendMode, opacity: f32) {
     let prepared = PreparedGradient::new(g);
