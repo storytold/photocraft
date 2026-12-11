@@ -131,6 +131,11 @@ impl ActionsExt for Session {
 /// entry (Last Filter), a smart filter and the step's dialog never see it.
 pub fn playback_params(s: &Session, id: &str, p: &Value) -> Result<Value> {
     let mut p = p.clone();
+    if id == "image.adjustments.gradientMap" {
+        // Older saved steps could omit the gradient. They meant the plain black-to-white ramp;
+        // new steps already store the source used at dispatch.
+        crate::adjust_params::supply_gradient_map_source(&mut p, || Value::Null);
+    }
     if id == "type.create" && (p.get("xPercent").is_some() || p.get("yPercent").is_some()) {
         if p.get("box").is_some() || p.get("x").is_some() || p.get("y").is_some() {
             return Err(bad(id, "recorded type position cannot mix percentages with pixel coordinates or a box"));
@@ -157,6 +162,9 @@ pub fn playback_params(s: &Session, id: &str, p: &Value) -> Result<Value> {
         && let Some(object) = p.as_object_mut()
     {
         object.remove("__atnCustom");
+    }
+    if id == "edit.contentAwareFill" {
+        crate::atn_cmds::caf_remembered(&mut p, s.prefs())?;
     }
     if id == "layer.setProps"
         && let Some(target) = p.get("_actionLayer")
@@ -354,8 +362,7 @@ pub fn called_actions(list: &[Action], steps: &mut [(String, Value)]) -> Vec<Act
             }
             "actions.conditional" => {
                 for key in ["then", "else"] {
-                    let Some(name) = params.get(key).and_then(Value::as_str) else { continue };
-                    if let Some(i) = list.iter().position(|a| a.name == name) {
+                    if let Some(i) = crate::actions_edit_cmds::conditional_branch_index(list, params, key) {
                         queue.push_back((i, depth));
                     }
                 }
@@ -1102,9 +1109,16 @@ fn rename(s: &mut Session, p: &Value) -> Result<Value> {
 /// Rewrite one call's action name `old` to `new` in `params`, for the command `id` that made it.
 /// `before` is the list before the rename and `idx` the renamed action.
 fn rename_call(before: &[Action], idx: usize, id: &str, params: &mut Value, old: &str, new: &str) {
+    if id == "actions.conditional" {
+        for key in ["then", "else"] {
+            if crate::actions_edit_cmds::conditional_branch_index(before, params, key) == Some(idx) {
+                params[key] = json!(new);
+            }
+        }
+        return;
+    }
     let keys: &[&str] = match id {
         "actions.play" => &["action"],
-        "actions.conditional" => &["then", "else"],
         // A named Batch selects from the caller's list, by name alone or within its set;
         // explicit `steps` run instead of any named action, so those are left alone.
         "file.automate.batch" if params.get("steps").is_none() && crate::file_cmds::batch_action(before, params).ok() == Some(idx) => &["action"],
