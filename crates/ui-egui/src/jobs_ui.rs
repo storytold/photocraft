@@ -653,6 +653,7 @@ fn on_event(app: &mut PhotocraftApp, ctx: &egui::Context, e: JobEvent) {
     if matches!(e.outcome, JobOutcome::Done(_))
         && !cancelled_batch
         && !QUIET_JOBS.contains(&e.command.as_str())
+        && !e.command.starts_with("channel.load.slot")
         && app.session.prefs().general.beep_when_done
         && let Some(beep) = app.services.beep
     {
@@ -758,7 +759,7 @@ fn on_event(app: &mut PhotocraftApp, ctx: &egui::Context, e: JobEvent) {
             app.sync_views();
             crate::file_ui::print_status(app, result);
         }
-        JobOutcome::Done(ref result) if matches!(e.command.as_str(), "select.loadSelection" | "select.loadLuminosity") => {
+        JobOutcome::Done(ref result) if e.command == "select.loadSelection" || crate::shortcut_dispatch::loads_channel_by_key(&e.command) => {
             app.sync_views();
             // As for an inline selection command (#5597): a new selection shows its outline
             // even after View > Extras was hidden, if its document is still the one shown.
@@ -769,6 +770,7 @@ fn on_event(app: &mut PhotocraftApp, ctx: &egui::Context, e: JobEvent) {
             }
             app.ui.status = e.label;
             app.ui.status_error = false;
+            crate::shortcut_dispatch::warn_weak_channel_load(app, &e.command, result);
         }
         JobOutcome::Done(_) if cancelled_batch => {
             app.ui.status = crate::i18n::fmt(tl!("Canceled {label}"), &[("label", &e.label)]);
