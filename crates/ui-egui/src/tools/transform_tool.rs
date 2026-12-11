@@ -211,11 +211,14 @@ struct Several {
 impl Several {
     /// `live` showing only the layers `ids`, with the `lifted` pixels in place of their layers'.
     /// Clipped layers whose clipping base is not moving are detached so the hidden base does not
-    /// clip them away (#5239); clipping groups whose base moves with them stay clipped (#22617).
+    /// clip them away (#5239); clipping groups whose base moves with them stay clipped (#22617), except those
+    /// moving whole over a base that lifts only its selected pixels: the rest of that base stays on
+    /// the canvas, so clipped to the lifted part they would vanish over it.
     fn shown(live: &Document, ids: &[LayerId], lifted: &[(LayerId, photocraft_raster::Surface)]) -> Document {
         let mut d = live.clone();
         show_only(&mut d.layers, ids);
-        detach_unkept_clips(&mut d.layers, ids);
+        let lifted_ids: Vec<LayerId> = lifted.iter().map(|(id, _)| *id).collect();
+        detach_unkept_clips(&mut d.layers, ids, &lifted_ids);
         for (id, surf) in lifted {
             if let Some(s) = d.layer_mut(*id).and_then(|l| l.surface_mut()) {
                 *s = surf.clone();

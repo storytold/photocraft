@@ -755,15 +755,21 @@ pub(super) fn show_only(layers: &mut [photocraft_doc::Layer], keep: &[LayerId]) 
 
 /// Detach clipped layers whose clipping base is not moving (`keep` holds neither the base nor a
 /// descendant of it), so hiding an unmoving base does not hide the moving layers (#5239), while
-/// clipping groups whose base moves with them stay clipped (#22617).
-pub(super) fn detach_unkept_clips(layers: &mut [photocraft_doc::Layer], keep: &[LayerId]) {
+/// clipping groups whose base moves with them stay clipped (#22617). A base that only lifts its
+/// selected pixels (`lifted`) leaves the rest on the canvas, so the layers clipped to it that move
+/// whole are detached too: clipped to the lifted part alone they would vanish over the rest.
+pub(super) fn detach_unkept_clips(layers: &mut [photocraft_doc::Layer], keep: &[LayerId], lifted: &[LayerId]) {
     let mut i = 0;
     while let Some(base) = layers.get(i) {
         let base_clipped = base.clipped;
-        let base_kept = keep.iter().any(|k| contains(base, *k));
+        let mut base_kept = keep.iter().any(|k| contains(base, *k));
+        let base_lifted = lifted.contains(&base.id);
         let mut j = i + 1;
         while !base_clipped && layers.get(j).is_some_and(|l| l.clipped) {
             j += 1;
+        }
+        if base_lifted && layers.get(i + 1..j).is_some_and(|run| run.iter().any(|l| keep.contains(&l.id) && !lifted.contains(&l.id))) {
+            base_kept = false;
         }
         if !base_clipped
             && !base_kept
@@ -779,7 +785,7 @@ pub(super) fn detach_unkept_clips(layers: &mut [photocraft_doc::Layer], keep: &[
                     && let LayerContent::Group(g) = &mut l.content
                     && g.children.iter().any(|c| keep.iter().any(|k| contains(c, *k)))
                 {
-                    detach_unkept_clips(&mut g.children, keep);
+                    detach_unkept_clips(&mut g.children, keep, lifted);
                 }
             }
         }

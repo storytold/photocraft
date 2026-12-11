@@ -1590,6 +1590,33 @@ fn several_preview_keeps_clipping_when_selected_base_is_hidden() {
     assert_eq!(image.pixels[8 * image.size[0] + 8], Color32::TRANSPARENT);
 }
 
+/// With a selection, a pixel base lifts only its selected half and the rest stays on the canvas, so
+/// a clipped group that moves whole must not be clipped to that half: its content over the unselected
+/// half would show in neither image.
+#[test]
+fn several_preview_keeps_whole_clipped_layers_over_the_unselected_part_of_a_lifted_base() {
+    use photocraft_color::PixelFormat;
+    use photocraft_doc::Layer;
+
+    let mut app = app_with_square(64, photocraft_geom::Rect::new(16, 16, 48, 48));
+    app.session.execute("select.rect", json!({"x": 0, "y": 0, "width": 32, "height": 64})).unwrap();
+    let st = app.session.active_mut().unwrap();
+    let sel = st.doc.selection.clone().unwrap();
+    let doc = Arc::make_mut(st.doc_mut());
+    let base_id = doc.layers.last().unwrap().id;
+    let mut inner = Layer::raster("inner", PixelFormat::RGBA8);
+    inner.surface_mut().unwrap().fill_rect(photocraft_geom::Rect::new(4, 4, 60, 60), &[0.0, 1.0, 0.0, 1.0]);
+    let mut group = Layer::group("clipped group", vec![inner]);
+    group.clipped = true;
+    let group_id = group.id;
+    doc.layers.push(group);
+
+    let (part, _) = photocraft_engine::transform_cmds::split_selected(doc.layer(base_id).unwrap().surface().unwrap(), &sel).unwrap();
+    let shown = Several::shown(doc, &[base_id, group_id], &[(base_id, part)]);
+    let (image, _) = composite_image(&shown, photocraft_geom::Rect::new(0, 0, 64, 64), 4096);
+    assert_eq!(image.pixels[24 * image.size[0] + 40], Color32::GREEN, "the group shows over the unselected part of its base");
+}
+
 #[test]
 fn unknown_preview_target_keeps_the_previous_document_fallback() {
     let app = app_with_square(64, photocraft_geom::Rect::new(8, 8, 24, 24));
