@@ -238,6 +238,8 @@ fn doc_pixels_equal(a: &Document, b: &Document) -> bool {
         clipping_path: _,
         quick_mask,
         quick_mask_unselected: _,
+        // A display option: the canvas draws it from the session's copy.
+        mask_overlay: _,
         // Compared by `patterns_pixels_equal`.
         patterns: _,
         color_table,
@@ -389,6 +391,9 @@ pub fn selection_only_change(a: &Document, b: &Document) -> bool {
         clipping_path,
         quick_mask: _,
         quick_mask_unselected,
+        // Kept outside history: the session writes its live copy into the current document, so a
+        // history state can hold an older value without the step having changed it.
+        mask_overlay: _,
         patterns: _,
         color_table: _,
         // Changes only with the layer pixels or the colour table, compared there.
