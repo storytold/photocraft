@@ -88,7 +88,7 @@ async fn lists_expected_tools() {
         "doc_save",
         "doc_export",
         "doc_inspect",
-        "doc_render_preview",
+        "render_preview",
         "doc_select",
         "doc_close",
         "command_list",
@@ -270,6 +270,9 @@ async fn tool_schemas_pass_strict_validators() {
     for k in ["kind", "x", "y", "pressure"] {
         assert!(event["properties"][k].is_object(), "ui_pointer event field {k}: {event}");
     }
+    // #19482: `wait` and `kind: "wait"` are how an agent holds a timed tool (Zoom press-and-hold).
+    assert!(event["properties"]["wait"].is_object(), "ui_pointer event field wait: {event}");
+    assert!(event["properties"]["kind"].to_string().contains("\"wait\""), "ui_pointer kind lists wait: {event}");
     let step = &schema("command_batch")["properties"]["steps"]["items"];
     assert!(step["properties"]["id"]["description"].as_str().is_some_and(|d| d.contains("layer.new.layer")), "{step}");
     client.cancel().await.unwrap();
@@ -1058,7 +1061,7 @@ async fn embedded_smart_objects_can_be_edited_saved_and_unpacked_without_file_au
     // An explicit target works even with a regular pixel layer selected.
     run("layer.new.layer", json!({"name": "Other layer"})).await;
     assert_eq!(run("layer.smartObjects.editContents", json!({"layer": outer})).await["document"], 1);
-    // A smart object cannot be converted again, so nest one inside the contents instead.
+    // Nest one smart object inside the contents.
     run("layer.smartObjects.convertToSmartObject", json!({})).await;
     assert_eq!(run("layer.smartObjects.editContents", json!({})).await["document"], 2);
     run("layer.setProps", json!({"name": "Edited photo", "opacity": 0.5})).await;
@@ -1360,9 +1363,12 @@ async fn headless_previews_preserve_document_indices() {
     json_of(&call(&client, "doc_new", json!({"width": 12, "height": 6, "background": "white"})).await);
     json_of(&call(&client, "doc_new", json!({"width": 6, "height": 12, "background": "black"})).await);
     for (args, dimensions, pixel) in [(json!({"index": 0, "max_side": 6}), (6, 3), [255, 255, 255, 255]), (json!({"max_side": 6}), (3, 6), [0, 0, 0, 255])] {
-        let reply = call(&client, "doc_render_preview", args).await;
+        let reply = call(&client, "render_preview", args.clone()).await;
         assert_ne!(reply.is_error, Some(true), "{}", text(&reply));
         let image = reply.content.iter().find_map(|content| content.as_image()).expect("preview");
+        let alias = call(&client, "doc_render_preview", args).await;
+        assert_eq!(alias.is_error, reply.is_error);
+        assert_eq!(alias.content.iter().find_map(|item| item.as_image()).expect("legacy preview").data, image.data);
         let png = base64::engine::general_purpose::STANDARD.decode(&image.data).unwrap();
         let image = photocraft_codecs::decode(&png).unwrap();
         assert_eq!(image.dimensions(), dimensions);
@@ -1370,7 +1376,7 @@ async fn headless_previews_preserve_document_indices() {
     }
     assert_eq!(json_of(&call(&client, "session_list", json!({})).await)["active"], 1);
     let tools = client.list_all_tools().await.unwrap();
-    let schema = &tools.iter().find(|tool| tool.name == "doc_render_preview").unwrap().input_schema;
+    let schema = &tools.iter().find(|tool| tool.name == "render_preview").unwrap().input_schema;
     assert!(schema["properties"].get("index").is_some(), "{schema:?}");
     client.cancel().await.unwrap();
 }
@@ -1604,8 +1610,7 @@ async fn convention_tools_have_titles_hints_and_strict_schemas() {
     let client = connect(PhotocraftMcp::headless()).await;
     let tools = client.list_all_tools().await.unwrap();
     assert!(tools.iter().any(|t| t.name == "render_preview"));
-    // The existing documented spelling remains listed.
-    assert!(tools.iter().any(|t| t.name == "doc_render_preview"));
+    assert!(tools.iter().all(|t| t.name != "doc_render_preview"));
     for tool in tools {
         let value = serde_json::to_value(&tool).unwrap();
         assert!(value["title"].as_str().is_some_and(|s| !s.is_empty()), "{value}");
@@ -1631,7 +1636,6 @@ async fn convention_tool_hints_match_what_each_tool_does() {
         ("doc_inspect", READ),
         ("session_list", READ),
         ("render_preview", READ),
-        ("doc_render_preview", READ),
         ("jobs_list", READ),
         ("doc_new", ADDS),
         ("doc_open", ADDS),

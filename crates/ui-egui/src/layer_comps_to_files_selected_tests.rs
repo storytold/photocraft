@@ -41,7 +41,7 @@ fn written(dir: &Path) -> Vec<String> {
 #[test]
 fn the_selected_comp_is_exported_not_the_applied_one() {
     let (mut app, ctx, ids) = app();
-    app.ui.layer_comp_selected = Some(ids[2]);
+    crate::comps_ui::select(&mut app, Some(ids[2]));
     let dir = tempfile::tempdir().unwrap();
     let dialog = open(&mut app, &ctx, dir.path(), true);
     crate::dialogs::confirm(&mut app, &ctx, dialog).unwrap();
@@ -53,7 +53,7 @@ fn the_selected_comp_is_exported_not_the_applied_one() {
 #[test]
 fn without_selected_only_every_comp_is_exported() {
     let (mut app, ctx, ids) = app();
-    app.ui.layer_comp_selected = Some(ids[2]);
+    crate::comps_ui::select(&mut app, Some(ids[2]));
     let dir = tempfile::tempdir().unwrap();
     let dialog = open(&mut app, &ctx, dir.path(), false);
     crate::dialogs::confirm(&mut app, &ctx, dialog).unwrap();
@@ -63,7 +63,7 @@ fn without_selected_only_every_comp_is_exported() {
 #[test]
 fn with_no_comp_to_target_the_run_is_refused_and_writes_nothing() {
     let (mut app, ctx, _) = app();
-    app.ui.layer_comp_selected = None;
+    crate::comps_ui::select(&mut app, None);
     app.session
         .edit("forget", |doc, _| {
             doc.last_applied_comp = None;
@@ -75,4 +75,26 @@ fn with_no_comp_to_target_the_run_is_refused_and_writes_nothing() {
     let _ = crate::dialogs::confirm(&mut app, &ctx, dialog);
     assert!(written(dir.path()).is_empty(), "nothing is written, not even every comp");
     assert!(app.ui.status_error, "the run reports an error: {}", app.ui.status);
+}
+
+/// Comp ids are numbered per document: a comp selected on one document is not the selection on another that has a
+/// comp with the same id, so Selected Layer Comps Only exports that other document's applied comp.
+#[test]
+fn a_selection_made_on_another_document_does_not_apply() {
+    let (mut app, ctx, ids) = app();
+    crate::comps_ui::select(&mut app, Some(ids[2]));
+    app.run("file.new", json!({"width": 16, "height": 16})).unwrap();
+    let mut other = Vec::new();
+    for name in ["Other A", "Other B", "Other C"] {
+        other.push(app.run("layerComp.new", json!({"name": name})).unwrap()["comp"].as_u64().unwrap() as u32);
+    }
+    assert!(other.contains(&ids[2]), "the second document has a comp with the selected id: {other:?} vs {ids:?}");
+    app.run("layerComp.apply", json!({"comp": other[0]})).unwrap();
+    app.sync_views();
+    assert_eq!(crate::comps_ui::target(&app), Some(other[0]), "the applied comp, not the other document's selection");
+    let dir = tempfile::tempdir().unwrap();
+    let dialog = open(&mut app, &ctx, dir.path(), true);
+    crate::dialogs::confirm(&mut app, &ctx, dialog).unwrap();
+    let names = written(dir.path());
+    assert!(names.len() == 1 && names[0].contains("Other A"), "{names:?}");
 }
