@@ -413,7 +413,7 @@
 | шаг | где |
 |---|---|
 | Документный кодекс для structural и join-from-document на конверте | контракты |
-| 100+ МП, PSD round-trip после мержа, замеры `Patch`/`Document::clone` | тесты/клиент |
+| 100+ МП PSD round-trip после мержа; замеры `Patch`/`clone`/`compose`/digest сделаны (STATUS 5.22) | тесты/клиент |
 | Замена локального `seam` общим контрактом `craft-crdt`/`craft-libs` | контракты |
 
 ## Гейты

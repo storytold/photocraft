@@ -2,6 +2,37 @@
 
 Раздел 5 — хронология (новое сверху). Один датированный раздел на проход, ≤30 строк.
 
+## 5.22 — 2026-12-11 — замеры Next session §2: штрих 308 КиБ, clone 31 µs, 100 МП 0.53–0.76 с, digest Linux=Windows
+
+- Артефакт: `crates/engine/examples/collab_measure` (реальный `paint.stroke`
+  через `Session` + `diff`/`frame`/`wire` адаптера) и
+  `crates/paint/examples/stroke_digest`; код `collab/adapter` `453d2c57b0`,
+  push в форк. Замеры — release на `agents` (Linux x86-64, 20 rayon-потоков),
+  два прогона.
+- `Patch` реального штриха (96 точек пера, 48 px, 4000×3000): 22 тайла,
+  238 539 px (1.99% холста), 1 908 686 B разреженных пикселей; zstd-кадр
+  **315 266 B** (1 кадр, лимит 512 КиБ), base64 420 356 B, wire-текст
+  **420 449 B**. `apply` 3.2–3.9 мс, сходимость `converged=true`; undo-шаг
+  держит 2 862 556 B. Один dab 48 px: 1 тайл, 1 968 px, кадр 2 561 B,
+  wire 3 509 B.
+- `Document::clone` 100 МП (10 000², 4 слоя, 2 616 тайлов / 631 МиБ):
+  p50 **31–43 µs**, p95 35–56 µs; **2616/2616** тайлов общие по `Arc`;
+  первая COW-запись (копия одного тайла) p50 10–17 µs.
+- `compose` 100 МП: **531–764 мс** (разброс — нагрузка хоста), 100 000 000 px,
+  буфер 1 526 МиБ f32 RGBA, peak RSS 1 709 МиБ; центральный пиксель верный.
+- Детерминизм: `paint.stroke` на движке стабилен (2 прогона и пул 1 поток —
+  `0x61bcdad8f7b4c0cd`). Зонд `stroke_digest` даёт одинаковые байты на Linux
+  x86-64 и Windows x86-64 (mingw под Wine): 48 px `0xabf2b390f45374c4`,
+  320 px `0xda93546c72045f5b`; 1 поток = пул 20 на обеих. Не измерены MSVC,
+  macOS/ARM и рендер движка на Windows.
+- Гейт: `fmt --all --check` чисто; `xtask layers` 31 крейт; clippy
+  `collab-adapter --all-targets`, `paint --example stroke_digest`,
+  `engine --example collab_measure` с `-D warnings`; адаптер 105/105,
+  paint 242/242 (+1 ignored, длинный sweep).
+  Форк-CI по-прежнему 422; прогон вспомогательный (house rule 33).
+- Дальше: пункт §2 закрыт; остаются документный кодекс на конверте (§0) и
+  проводка в `apps/photocraft-web` (§3).
+
 ## 5.21 — 2026-12-11 — инкремент 9 сведён в truth: 9a2232bb33, гейт на agents зелёный
 
 - Пункт `photocraft-adapter-increment-9` закрыт. `collab/adapter` `a60eccfcf4`
@@ -562,7 +593,9 @@ Truth `collab/integration` `9a2232bb33`: инкремент 9 втянут (2026
    отправить их, не меняя документную половину.
 1. Сверить с контрактами `craft-crdt` (#345) и `craft-libs#160`, когда они
    появляются в пине; заменить локальный seam на общий.
-2. Измерить на гейт-ране: размер `Patch` для реального штриха, `Document::clone`,
-   compose на 100 МП, детерминизм `paint.stroke` между платформами.
+2. Замеры §2 сделаны (5.22): `Patch` штриха — один кадр 308 КиБ,
+   `Document::clone` 31 µs (все тайлы по `Arc`), 100 МП compose 0.5–0.8 с,
+   digest Linux=Windows x86-64. Повторять не нужно; MSVC/macOS/ARM — при
+   появлении такого CI.
 3. Проводка в `apps/photocraft-web`: `WebSocketLink` + `BrowserSession` за
    feature flag, sync-CI кабинета; TLS и подпись идентичности — на стороне хоста.
