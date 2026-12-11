@@ -483,6 +483,26 @@ pub fn end_if_left(app: &mut PhotocraftApp) {
     }
 }
 
+/// End an empty Type Mask session before engine command `id` runs (#12089). Its hidden working
+/// layer is undone only while the session's step is the latest, so a command that records a step
+/// of its own would leave the layer and its "New Type Layer" state behind. The reference
+/// application ends the mask session first: History then reads only the command's state. The
+/// session's own commands (its coalesce key) and Undo / Redo, which reach the session's step
+/// themselves, keep it open; a mask with text keeps today's behaviour.
+pub(crate) fn end_empty_mask_before(app: &mut PhotocraftApp, id: &str, params: &serde_json::Value) {
+    let Some(ed) = app.ui.text_edit.as_ref().filter(|ed| ed.mask) else { return };
+    let own = format!("{}-", ed.session);
+    let key = params.get("coalesce").and_then(serde_json::Value::as_str);
+    if key.is_some_and(|k| k == ed.session || k.starts_with(own.as_str())) || matches!(id, "edit.undo" | "edit.redo") {
+        return;
+    }
+    let Some(home) = edit_home(app, ed).and_then(|i| app.session.documents().get(i)) else { return };
+    let empty = text_layer(&home.doc, LayerId(ed.layer)).is_some_and(|t| t.text.trim().is_empty());
+    if empty {
+        commit_ending(app, false);
+    }
+}
+
 /// Cancel the editing session: undo it back to where it started (removes a new layer).
 pub fn cancel(app: &mut PhotocraftApp) {
     app.ui.type_insertion_style = None;
