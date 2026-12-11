@@ -31,6 +31,14 @@ pub fn composite_layers(solo: &Document, format: photocraft_color::PixelFormat, 
 /// [`composite_layers`] without cropping to the canvas: pixels of the layers that lie outside it are kept
 /// (merging layers must not lose them, #5067).
 pub fn composite_layers_uncropped(solo: &Document, format: photocraft_color::PixelFormat) -> Surface {
+    let area = layer_composite_bounds_uncropped(solo);
+    if area.is_empty() {
+        return Surface::new(format);
+    }
+    photocraft_compose::composite_to_surface(solo, area, format, None)
+}
+
+pub(crate) fn layer_composite_bounds_uncropped(solo: &Document) -> Rect {
     let canvas = solo.bounds();
     // The canvas grown to every visible layer's content and effects, so no layer is clipped by `composite_bounds`.
     let reach = solo
@@ -44,18 +52,13 @@ pub fn composite_layers_uncropped(solo: &Document, format: photocraft_color::Pix
         })
         .filter(|bounds| !bounds.is_empty())
         .fold(canvas, |a, b| a.union(&b));
-    let area = solo
-        .layers
+    solo.layers
         .iter()
         .filter(|layer| layer.visible)
         .map(|layer| photocraft_compose::composite_bounds(layer, reach).unwrap_or(canvas))
         .filter(|bounds| !bounds.is_empty())
         .reduce(|a, b| a.union(&b))
-        .unwrap_or(Rect::EMPTY);
-    if area.is_empty() {
-        return Surface::new(format);
-    }
-    photocraft_compose::composite_to_surface(solo, area, format, None)
+        .unwrap_or(Rect::EMPTY)
 }
 
 /// Most bytes of tiles an adjustment may materialize beyond the ones a surface stores: two distant
@@ -110,7 +113,24 @@ pub fn adjust_surface(s: &mut Surface, adj: &Adjustment, selection: Option<&Surf
     if over && !transparent {
         return Err(TOO_SPARSE.into());
     }
-    let taken = if over { stored.into_iter().flat_map(|c| s.take_tiles(c.rect())).collect() } else { s.take_tiles(r) };
+    let mut taken = if over { stored.into_iter().flat_map(|c| s.take_tiles(c.rect())).collect() } else { s.take_tiles(r) };
+    // Curves depend only on the stored pixel. With no selection, a complete tile shared by
+    // several coordinates can be adjusted once and shared again, as it was before the edit.
+    let mut copies = Vec::new();
+    if selection.is_none() && matches!(adj, Adjustment::Curves { .. }) {
+        let mut first = std::collections::HashMap::new();
+        taken.retain(|(coord, tile)| {
+            if !r.contains_rect(&coord.rect()) {
+                return true;
+            }
+            let source = *first.entry(std::sync::Arc::as_ptr(tile)).or_insert(*coord);
+            if source == *coord {
+                return true;
+            }
+            copies.push((*coord, source));
+            false
+        });
+    }
     let done: Vec<_> = taken
         .into_par_iter()
         .flat_map_iter(|(tc, tile)| {
@@ -125,6 +145,11 @@ pub fn adjust_surface(s: &mut Surface, adj: &Adjustment, selection: Option<&Surf
         })
         .collect();
     s.put_tiles(done);
+    for (coord, source) in copies {
+        if let Some(tile) = s.tile(source).cloned() {
+            s.put_tiles([(coord, tile)]);
+        }
+    }
     Ok(())
 }
 
@@ -227,7 +252,8 @@ fn adjusted_with_transfer(
     transfer: adjust::Transfer,
 ) -> Vec<f32> {
     let fmt = s.format();
-    if fmt.mode == mode && matches!(mode, photocraft_color::ColorMode::Lab | photocraft_color::ColorMode::Cmyk) && adjust::stored_channel_adjustment(adj) {
+    let own_channels = adjust::stored_channel_adjustment(adj) || (mode == photocraft_color::ColorMode::Cmyk && adjust::cmyk_mixer(adj));
+    if fmt.mode == mode && matches!(mode, photocraft_color::ColorMode::Lab | photocraft_color::ColorMode::Cmyk) && own_channels {
         return adjusted_channels(s, r, selection, |ch| adjust::stored_channels(adj, fmt.mode, Some(fmt.sample), ch));
     }
     if fmt.mode == mode && mode == photocraft_color::ColorMode::Cmyk && adjust::cmy_adjustment(adj) {
@@ -282,8 +308,10 @@ fn adjusted_channels(s: &Surface, r: Rect, selection: Option<&Surface>, op: impl
             let Some(out) = out.get_mut(..colors) else { continue };
             out.copy_from_slice(ch);
             op(out);
+            // `v·(1−k) + o·k`, as in [`mix_through_selection`]: exact at full coverage, even over
+            // huge 32-bit values whose difference from the result would round it away (#9483).
             for (v, o) in ch.iter_mut().zip(out.iter()) {
-                *v += (o - *v) * k;
+                *v = *v * (1.0 - k) + o * k;
             }
         }
     }
@@ -475,7 +503,7 @@ fn edit_tiles(
         .into_par_iter()
         .map(|tc| -> crate::Result<Option<(photocraft_geom::TileCoord, Option<Arc<Tile>>)>> {
             let tr = tc.rect().intersect(&area);
-            let mask = selection.map(|m| crate::fill_cmds::Mask::of(m, tc));
+            let mask = selection.map(|m| crate::pixel_fill::Mask::of(m, tc));
             let full = tr == tc.rect() && mask.as_ref().is_none_or(|m| m.full(tr));
             let current = surf.tile(tc);
             match whole(full) {
@@ -554,17 +582,24 @@ pub fn remap_surface(s: &Surface, map: impl Fn(i32, i32) -> (i32, i32)) -> Surfa
 /// Merge `upper` onto `lower` producing a raster layer (Layer → Merge Down).
 pub fn merge_down(doc: &Document, lower: &Layer, upper: &Layer) -> Layer {
     let format = doc.pixel_format();
-    let stack = vec![lower.clone(), upper.clone()];
-    let mut tmp = Document::new("merge", doc.size, format.mode, format.sample);
-    // The pair is read (and a CMYK one separated again) through the document's own profile.
-    tmp.icc_profile = doc.icc_profile.clone();
-    tmp.layers = stack.into();
+    // Photoshop keeps the lower layer's layer style live on the merged layer, where it
+    // re-applies to the merged pixels: bake the pair without it so it is not applied twice.
+    let mut bare_lower = lower.clone();
+    let style = std::mem::take(&mut bare_lower.effects);
+    // The pair is rendered with the document's own Global Light, patterns and colour profile,
+    // and read (and a CMYK one separated again) through that profile.
+    let mut tmp = doc.clone();
+    tmp.layers = vec![bare_lower, upper.clone()].into();
     // A Background stays canvas-sized; any other layer keeps the pixels outside the canvas (#5067).
     let s = if doc.is_background(lower.id) { composite_layers(&tmp, format, None) } else { composite_layers_uncropped(&tmp, format) };
     let mut merged = Layer::new(lower.name.clone(), LayerContent::Raster(s));
     merged.id = lower.id;
     merged.blend = lower.blend;
     merged.opacity = 1.0;
+    // And the fill: Photoshop inherits the lower layer's fill opacity onto the merged layer,
+    // so a zero-fill layer keeps its ink in the pixels but invisible, with only its style
+    // visible — instead of resetting the property (observed in the PR fixtures).
+    merged.fill_opacity = lower.fill_opacity;
     // Merge Down replaces the lower layer, so keep its editing restrictions.
     // In particular, a merged Background must remain opaque and position-locked.
     merged.locks = lower.locks;
@@ -573,5 +608,8 @@ pub fn merge_down(doc: &Document, lower: &Layer, upper: &Layer) -> Layer {
     merged.clipped = lower.clipped && upper.clipped;
     merged.label = lower.label;
     merged.link_group = lower.link_group;
+    // The fill opacity and the masks are in the pixels now; the layer style is kept, live, and
+    // recomposes over the union of both layers' content.
+    merged.effects = style;
     merged
 }
