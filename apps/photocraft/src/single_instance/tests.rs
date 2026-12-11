@@ -286,6 +286,7 @@ fn the_cpu_relaunch_filter_decides_who_takes_part() {
             new_instance_env: None,
             control: false,
             unreadable_paths: false,
+            stdin: false,
             launch_options: &launch_options,
         };
         (launch_options.clone(), skip_reason(&context))
