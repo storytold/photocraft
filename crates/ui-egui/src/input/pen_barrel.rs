@@ -4,9 +4,9 @@
 //! Click, pen hovering) as nothing at all. The desktop app reads the button beside winit
 //! (craft-tablet's `windows_ink::take_barrel`, [`crate::Services::pen_barrel`]) and
 //! [`BarrelRightClick::apply`] rewrites the frame's raw input before egui sees it, so every
-//! right-click works with the pen: context
-//! menus (Layers panel, document tabs, text fields), the Brush Preset picker, ⌘/Ctrl+right-click
-//! layer picking, Alt+right-drag brush resize and Right-click Erases.
+//! right-click works with the pen: context menus (Layers panel, document tabs, text fields), the
+//! Brush Preset picker, ⌘/Ctrl+right-click layer picking, Alt+right-drag brush resize and
+//! Right-click Erases.
 
 use egui::{Event, Modifiers, PointerButton, Pos2};
 
