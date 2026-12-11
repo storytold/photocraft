@@ -665,39 +665,55 @@ fn prefer_image_with_transparency(
     primary: Result<Option<(u32, u32, Vec<u8>)>, String>,
     dib: impl FnOnce() -> Option<(u32, u32, Vec<u8>)>,
 ) -> Result<Option<(u32, u32, Vec<u8>)>, String> {
-    let has_alpha = |image: &(u32, u32, Vec<u8>)| image.2.as_chunks::<4>().0.iter().any(|pixel| pixel[3] < 255);
     if let Ok(Some(image)) = &primary
-        && has_alpha(image)
+        && image_has_alpha(image)
     {
         return primary;
     }
     match (primary, dib()) {
-        (_, Some(fallback)) if has_alpha(&fallback) => Ok(Some(fallback)),
+        (_, Some(fallback)) if image_has_alpha(&fallback) => Ok(Some(fallback)),
         (Ok(Some(image)), _) => Ok(Some(image)),
         (primary, None) => primary,
         (_, Some(fallback)) => Ok(Some(fallback)),
     }
 }
 
+/// Whether any pixel of an RGBA8 image is not fully opaque.
+#[cfg(any(target_os = "windows", test))]
+fn image_has_alpha(image: &(u32, u32, Vec<u8>)) -> bool {
+    image.2.as_chunks::<4>().0.iter().any(|pixel| pixel[3] < 255)
+}
+
+/// The first image of `images` that has transparency, else the first one that decoded. The
+/// iterator is read lazily, so a later format is only read while no earlier one had transparency:
+/// CF_DIBV5 can hold an opaque copy of an image whose alpha only the 32-bit CF_DIB carries.
+#[cfg(any(target_os = "windows", test))]
+fn first_image_with_transparency(images: impl IntoIterator<Item = Option<(u32, u32, Vec<u8>)>>) -> Option<(u32, u32, Vec<u8>)> {
+    let mut opaque = None;
+    for image in images.into_iter().flatten() {
+        if image_has_alpha(&image) {
+            return Some(image);
+        }
+        opaque.get_or_insert(image);
+    }
+    opaque
+}
+
 #[cfg(target_os = "windows")]
 fn image_from_windows_cf_dib() -> Option<(u32, u32, Vec<u8>)> {
     let _clipboard = clipboard_win::Clipboard::new().ok()?;
-    for format in [clipboard_win::formats::CF_DIBV5, clipboard_win::formats::CF_DIB] {
+    first_image_with_transparency([clipboard_win::formats::CF_DIBV5, clipboard_win::formats::CF_DIB].into_iter().map(|format| {
         if !clipboard_win::raw::is_format_avail(format) {
-            continue;
+            return None;
         }
         // `get_vec` reserves and copies the whole allocation: refuse an oversized one before it is copied.
         if clipboard_win::raw::size(format).is_none_or(|size| size.get() > MAX_DIB_BYTES) {
-            continue;
+            return None;
         }
         let mut dib = Vec::new();
-        if clipboard_win::raw::get_vec(format, &mut dib).is_ok()
-            && let Some(image) = image_from_cf_dib(&dib)
-        {
-            return Some(image);
-        }
-    }
-    None
+        clipboard_win::raw::get_vec(format, &mut dib).ok()?;
+        image_from_cf_dib(&dib)
+    }))
 }
 
 /// The shell command that starts this install under XWayland, where winit delivers file drops
