@@ -315,7 +315,6 @@ impl Pane<'_> {
                     Row::new().show(ui, |ui, _| {
                         let entries = [Entry::new(Control::PenPressure, tl!("Pen Pressure").to_owned())];
                         Select::new(tl!("Control").to_owned(), Bind::given(Control::PenPressure), &entries).enabled(false).show(ui);
-                        curve_toggled |= curve_button(ui, open, shaped);
                     });
                 });
             });
@@ -336,9 +335,9 @@ impl Pane<'_> {
             open
         };
         // The chooser can change a loaded Rotation while it draws. Use the resulting control for the editor.
-        let shows_curve =
-            pressure_override || (legacy_curve && d.control == Control::Rotation) || controls.iter().any(|entry| entry.value == d.control && entry.curve);
-        if open && shows_curve {
+        let shows_curve = (legacy_curve && d.control == Control::Rotation) || controls.iter().any(|entry| entry.value == d.control && entry.curve);
+        // The override uses raw pressure. Keep the saved curve and its open state for the preset.
+        if open && !pressure_override && shows_curve {
             let mut points = d.curve.points();
             if self.out.note_events(&pressure_curve_ui::editor(ui, tl!("Response curve"), &mut points)) {
                 d.curve = paint::ResponseCurve::new(&points);

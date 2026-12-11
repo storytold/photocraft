@@ -89,6 +89,10 @@ mod magnetic_lasso_alt_segment_cursor_tests;
 #[cfg(test)]
 mod magnetic_lasso_caps_lock_centre_tests;
 #[cfg(test)]
+mod magnetic_lasso_close_cursor_tests;
+#[cfg(test)]
+mod magnetic_lasso_cursor_inside_selection_tests;
+#[cfg(test)]
 mod magnetic_lasso_straight_segment_tests;
 #[cfg(test)]
 mod note_import_show_tests;
@@ -102,6 +106,8 @@ mod object_selection_mode_tests;
 mod object_selection_show_all_tests;
 #[cfg(test)]
 mod path_selection_ctrl_direct_tests;
+#[cfg(test)]
+mod path_selection_select_mode_tests;
 #[cfg(test)]
 mod path_selection_shape_over_saved_path_tests;
 #[cfg(test)]

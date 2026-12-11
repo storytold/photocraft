@@ -10,7 +10,7 @@ use egui_kittest::{
     Harness,
     kittest::{NodeT, Queryable},
 };
-use photocraft_engine::paint::Control;
+use photocraft_engine::paint::{Control, ResponseCurve};
 
 fn harness(section: usize, tool: Tool) -> Harness<'static, Box<PhotocraftApp>> {
     let mut app = PhotocraftApp::new(photocraft_engine::Session::new(), Default::default());
@@ -89,6 +89,54 @@ fn opacity_pressure_temporarily_checks_transfer_without_overwriting_it() {
         assert_eq!(h.get_by_role_and_label(Role::CheckBox, "Enable Transfer").accesskit_node().toggled(), Some(expected));
         assert_eq!(h.query_all_by_role(Role::ComboBox).next().unwrap().accesskit_node().value().as_deref(), Some("Off"));
         assert!(h.query_all_by_label(PRESSURE_OVERRIDE_LABEL).next().is_none());
+    }
+}
+
+#[test]
+fn pencil_pressure_overrides_hide_the_saved_response_curve_until_released() {
+    for (section, id, stored, label) in [(1, "brush-size-ctl", Control::Fade, "Fade"), (6, "brush-opacity-ctl", Control::PenPressure, "Pen Pressure")] {
+        let opacity = section == 6;
+        let mut h = harness(section, Tool::Pencil);
+        let brush = &mut h.state_mut().session.tools.brush;
+        brush.transfer.enabled = true;
+        let dynamic = if opacity { &mut brush.transfer.opacity } else { &mut brush.shape_dynamics.size };
+        dynamic.control = stored;
+        dynamic.curve = ResponseCurve::new(&[[0.0, 0.0], [0.4, 0.7], [1.0, 1.0]]);
+        h.run_steps(3);
+
+        h.get_by_role_and_label(Role::Button, "Response curve").click();
+        h.run_steps(3);
+        let has_button = |h: &Harness<'static, Box<PhotocraftApp>>, name| {
+            h.query_all_by_role(Role::Button).any(|node| node.accesskit_node().label().as_deref() == Some(name))
+        };
+        assert!(h.state().ui.brush_curves_open.contains(id));
+        assert!(has_button(&h, "Soft"), "{id}: the saved curve opens before the override");
+        let saved = (*h.state().session.tools.brush).clone();
+
+        let mut overridden = saved.clone();
+        overridden.pressure_size = !opacity;
+        overridden.pressure_opacity = opacity;
+        h.state_mut().session.tools.brush.pressure_size = !opacity;
+        h.state_mut().session.tools.brush.pressure_opacity = opacity;
+        h.run_steps(3);
+        assert_controller(&h, "Pen Pressure", true);
+        assert!(!has_button(&h, "Response curve"), "{id}: the curve opener is hidden");
+        assert!(!has_button(&h, "Soft"), "{id}: the open editor is hidden");
+        assert!(h.state().ui.brush_curves_open.contains(id));
+        assert_eq!(*h.state().session.tools.brush, overridden, "{id}: opening the panel did not alter the preset");
+
+        h.state_mut().session.tools.brush.pressure_size = false;
+        h.state_mut().session.tools.brush.pressure_opacity = false;
+        h.run_steps(3);
+        assert_controller(&h, label, false);
+        assert!(has_button(&h, "Response curve"), "{id}: the saved control exposes its curve again");
+        assert!(has_button(&h, "Soft"), "{id}: the saved curve reopens");
+        assert_eq!(*h.state().session.tools.brush, saved);
+        h.get_by_role_and_label(Role::Button, "Linear").click();
+        h.run_steps(3);
+        let brush = &h.state().session.tools.brush;
+        let curve = if opacity { &brush.transfer.opacity.curve } else { &brush.shape_dynamics.size.curve };
+        assert!(curve.is_linear(), "{id}: the restored curve is editable");
     }
 }
 
