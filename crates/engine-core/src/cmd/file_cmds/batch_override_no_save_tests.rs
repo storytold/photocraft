@@ -68,10 +68,7 @@ fn override_without_a_save_step_plays_the_action_and_writes_nothing() {
     let mut s = crate::session();
     s.batch_history_observer = Some(observe_guides);
     let result = s
-        .execute(
-            "file.automate.batch",
-            json!({"steps": guide_steps(), "input": [first, second], "output": output, "overrideSaveAs": true, "errorLog": log}),
-        )
+        .execute("file.automate.batch", json!({"steps": guide_steps(), "input": [first, second], "output": output, "overrideSaveAs": true, "errorLog": log}))
         .unwrap();
     // The action played on every file: each scratch document carries the guide the step adds.
     let seen = OBSERVED_GUIDES.with(|seen| seen.borrow().clone());
@@ -97,12 +94,8 @@ fn the_same_batch_without_override_still_saves_every_file() {
     OBSERVED_GUIDES.with(|seen| seen.borrow_mut().clear());
     let mut s = crate::session();
     s.batch_history_observer = Some(observe_guides);
-    let result = s
-        .execute(
-            "file.automate.batch",
-            json!({"steps": guide_steps(), "input": [first, second], "output": output, "overrideSaveAs": false}),
-        )
-        .unwrap();
+    let result =
+        s.execute("file.automate.batch", json!({"steps": guide_steps(), "input": [first, second], "output": output, "overrideSaveAs": false})).unwrap();
     let seen = OBSERVED_GUIDES.with(|seen| seen.borrow().clone());
     assert_eq!(seen.len(), 2, "{result}");
     let outs = [join(&dir, "out/first.png"), join(&dir, "out/second.png")];
@@ -139,15 +132,9 @@ fn save_steps_without_override_are_still_refused() {
     let first = png(&dir, "first.png", 24, 24, "#ff0000");
     let mut s = crate::session();
     let err = s
-        .execute(
-            "file.automate.batch",
-            json!({"steps": [["file.save"]], "input": [first], "output": join(&dir, "out"), "overrideSaveAs": false}),
-        )
+        .execute("file.automate.batch", json!({"steps": [["file.save"]], "input": [first], "output": join(&dir, "out"), "overrideSaveAs": false}))
         .unwrap_err();
-    assert!(
-        matches!(&err, EngineError::BadParams { msg, .. } if msg == "Batch cannot follow action Save destinations without Override Save As"),
-        "{err}"
-    );
+    assert!(matches!(&err, EngineError::BadParams { msg, .. } if msg == "Batch cannot follow action Save destinations without Override Save As"), "{err}");
 }
 
 /// Opened Files keeps today's refusal of an Override run without a Save step: the reference
