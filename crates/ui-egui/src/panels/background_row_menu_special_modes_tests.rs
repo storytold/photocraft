@@ -82,21 +82,11 @@ fn bitmap_export_labels_follow_changed_and_removed_shortcuts() {
     assert_eq!(entries[1].label().as_str(), "Export As…");
 }
 
-/// Main's conversion still has no row until #18164/#19029 lands. This explicit UI fixture
-/// mirrors that PR's sparse structural Background without depending on its conversion change.
+/// Image › Mode › Multichannel keeps the Background row (#18164).
 fn multichannel_background() -> Box<PhotocraftApp> {
-    let mut app = app("rgb");
-    app.session
-        .edit("Multichannel Background fixture", |doc, active| {
-            doc.mode = ColorMode::Multichannel;
-            let mut row = Layer::raster("Background", doc.pixel_format());
-            row.locks.transparency = true;
-            row.locks.position = true;
-            *active = Some(row.id);
-            doc.layers = vec![row].into();
-            Ok(())
-        })
-        .unwrap();
+    let mut app = app("cmyk");
+    app.run("image.mode.multichannel", json!({})).unwrap();
+    assert_eq!(app.session.active().unwrap().doc.mode, ColorMode::Multichannel);
     app
 }
 
@@ -123,7 +113,7 @@ fn ordinary_background_modes_keep_the_existing_entries() {
     let state = app.session.active().unwrap();
     let layer = state.doc.background().unwrap();
     for mode in [ColorMode::Rgb, ColorMode::Grayscale, ColorMode::Indexed, ColorMode::Cmyk, ColorMode::Lab, ColorMode::Duotone] {
-        let actual = super::row_entries(layer, false, false, true, false, mode);
+        let actual = super::row_entries(layer, false, false, true, false, mode, false);
         let mut expected = vec![Some(("Layer from Background…", "layer.new.layerFromBackground")), None];
         expected.extend(super::entries(layer, false, false));
         assert_eq!(actual, expected, "{mode:?}");
@@ -131,7 +121,8 @@ fn ordinary_background_modes_keep_the_existing_entries() {
     let target = target(layer.id);
     let rows = menu(&app, &target);
     assert!(rows.iter().any(|entry| entry.label().as_str() == "Rename Layer…"));
-    assert!(label_colors(&app, &target));
+    // The Background's name menu has no colour rows (#18482).
+    assert!(!label_colors(&app, &target));
     assert_eq!(rows.iter().find(|entry| entry.value().is_some_and(|id| id == QUICK)).unwrap().label().as_str(), "Quick Export as PNG");
 }
 
@@ -154,7 +145,7 @@ fn non_background_rows_and_multi_selections_keep_their_menus() {
         let state = app.session.active().unwrap();
         let row = state.doc.layer(other).unwrap();
         assert!(!state.doc.is_background(other));
-        assert_eq!(super::row_entries(row, false, false, false, false, state.doc.mode), super::entries(row, false, false));
+        assert_eq!(super::row_entries(row, false, false, false, false, state.doc.mode, false), super::entries(row, false, false));
         let target_other = target(other);
         assert!(menu(&app, &target_other).iter().any(|entry| entry.label().as_str() == "Rename Layer…"));
         assert!(label_colors(&app, &target_other));

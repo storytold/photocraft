@@ -332,7 +332,7 @@ impl LiveRetouch {
             return Self::with_paint(s, cmd, p, st.stroke, st.id, paint, st.mode);
         }
         let (stroke, id) = parse_brush(s, p, cmd)?;
-        let mode = blend_param(p, cmd)?;
+        let mode = if cmd == "paint.historyBrush" { super::heal::history_mode(s, p)? } else { blend_param(p, cmd)? };
         let paint = match cmd {
             "paint.cloneStamp" | "paint.healingBrush" => {
                 let f = *stroke.points.first().ok_or_else(|| bad(cmd, "`points` is empty"))?;

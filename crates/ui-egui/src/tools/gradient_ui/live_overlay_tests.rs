@@ -69,3 +69,22 @@ fn a_live_handle_or_stop_drag_is_one_fill_step_and_shows_before_release() {
     let moved = g["stops"][1][0].as_f64().unwrap();
     assert!(moved < 0.4, "the stop followed the pointer toward the start: {g}");
 }
+
+/// A pass with no pointer movement in the middle of a drag (an idle repaint) keeps showing the dragged gradient: the
+/// picture flipped back to the document's on such passes and flickered (#21258).
+#[test]
+fn a_drag_held_still_keeps_showing_the_dragged_gradient() {
+    let mut app = app_with_fill_layer();
+    let m = Modifiers::NONE;
+    press(&mut app, [180.0, 60.0], m);
+    move_to(&mut app, [165.0, 80.0], m);
+    move_to(&mut app, [150.0, 100.0], m);
+    let dragged = app.gradient.preview.as_ref().map(|(key, _)| *key).expect("the drag shows its gradient");
+    for _ in 0..3 {
+        frame(&mut app);
+        assert_eq!(app.gradient.preview.as_ref().map(|(key, _)| *key), Some(dragged), "a pass without movement shows the dragged gradient");
+    }
+    release(&mut app, [150.0, 100.0], m);
+    frame(&mut app);
+    assert!(app.gradient.preview.is_none(), "after the release the document holds the gradient");
+}
