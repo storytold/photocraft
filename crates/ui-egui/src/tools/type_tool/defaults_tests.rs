@@ -56,11 +56,11 @@ fn new_type(app: &mut PhotocraftApp) -> (CharStyle, TextLayer) {
 }
 
 /// The Character and Paragraph panels, under the options bar when `bar`.
-fn controls(app: PhotocraftApp, bar: bool) -> Harness<'static, PhotocraftApp> {
+fn controls(app: Box<PhotocraftApp>, bar: bool) -> Harness<'static, Box<PhotocraftApp>> {
     // Wait for the font scan: while it runs the panels repaint every 100 ms and `Harness::run` gives up.
     let _ = photocraft_text::shared();
-    let mut h = Harness::builder().with_size(vec2(1100.0, 900.0)).with_max_steps(8).build_ui_state(
-        move |ui, app: &mut PhotocraftApp| {
+    let mut h = Harness::builder().with_context(app.ctx().clone()).with_size(vec2(1100.0, 900.0)).with_max_steps(8).build_ui_state(
+        move |ui, app: &mut Box<PhotocraftApp>| {
             if ui.ctx().fonts(|f| f.families().contains(&egui::FontFamily::Name("medium".into()))) {
                 if bar {
                     ui.horizontal(|ui| super::options_bar(app, ui));
@@ -73,12 +73,11 @@ fn controls(app: PhotocraftApp, bar: bool) -> Harness<'static, PhotocraftApp> {
         },
         app,
     );
-    PhotocraftApp::setup_context(&h.ctx, Default::default());
     h.run_steps(4);
     h
 }
 
-fn number(h: &mut Harness<'static, PhotocraftApp>, label: &str, value: &str) {
+fn number(h: &mut Harness<'static, Box<PhotocraftApp>>, label: &str, value: &str) {
     h.get_by_role_and_label(Role::SpinButton, label).click();
     h.run();
     h.key_press_modifiers(Modifiers::COMMAND, egui::Key::A);
