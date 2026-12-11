@@ -1010,6 +1010,16 @@ pub fn build_engine_data(layer: &TextLayer, template: Option<E>, dpi: f32) -> E 
     };
     let old_style = template_runs(&e, "StyleRun");
     let old_para = template_runs(&e, "ParagraphRun");
+    // The template's starts are offsets in the old text: one inside a surrogate pair of the new
+    // text can't be a cut, or the importer would read that run as a whole character.
+    let mut pair_halves = Vec::new();
+    let mut at = 0i64;
+    for c in ed_text.chars() {
+        if c.len_utf16() == 2 {
+            pair_halves.push(at + 1);
+        }
+        at += c.len_utf16() as i64;
+    }
     let mut sruns = Vec::new();
     let mut slens = Vec::new();
     let mut at16 = 0i64;
@@ -1023,7 +1033,8 @@ pub fn build_engine_data(layer: &TextLayer, template: Option<E>, dpi: f32) -> E 
         // same place had them, so a model run splits where the template's runs do; an OpenType
         // key the model leaves out means off, so it goes.
         let end = at16 + n as i64;
-        let cuts = old_style.iter().map(|(start, _)| *start).filter(|s| *s > at16 && *s < end);
+        let first = old_style.partition_point(|(start, _)| *start <= at16);
+        let cuts = old_style[first..].iter().map(|(start, _)| *start).take_while(|s| *s < end).filter(|s| pair_halves.binary_search(s).is_err());
         let mut from = at16;
         for to in cuts.chain([end]) {
             let old = run_at(&old_style, from).and_then(|r| r.path(&["StyleSheet", "StyleSheetData"]));

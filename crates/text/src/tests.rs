@@ -4143,3 +4143,30 @@ fn tysh_rebuild_splits_runs_where_the_file_runs_differ() {
     let e = rebuilt_engine_data(&refreshed);
     assert_eq!((no_break_at(&e, 0), no_break_at(&e, 1)), (Some(true), Some(false)), "a second rebuild keeps them");
 }
+
+/// #6129: the file's run starts are offsets in the old text. After `A` becomes an emoji, the
+/// start at 1 lands inside the emoji's surrogate pair; cutting there would make a run the
+/// importer reads as a whole character, and `B` would take the emoji's size.
+#[test]
+fn tysh_rebuild_never_cuts_a_character_in_two() {
+    use crate::engine_data::Value as E;
+    let sized = |size_pt| CharStyle { font_family: "Inter".into(), size_pt, ..Default::default() };
+    let source = TextLayer { runs: vec![TextRun { len: 1, style: sized(20.0) }, TextRun { len: 1, style: sized(30.0) }], ..point("AB", 20.0) };
+    let file = with_engine_data(&source, |e| {
+        let sr = e.get_mut("EngineDict").and_then(|d| d.get_mut("StyleRun")).unwrap();
+        let Some(E::Array(runs)) = sr.get_mut("RunArray") else { panic!("style runs") };
+        for (r, no_break) in runs.iter_mut().zip([true, false]) {
+            r.get_mut("StyleSheet").and_then(|s| s.get_mut("StyleSheetData")).unwrap().set("NoBreak", E::Bool(no_break));
+        }
+    });
+    let edited = TextLayer { text: "\u{1F600}B".into(), runs: vec![TextRun { len: 4, style: sized(20.0) }, TextRun { len: 1, style: sized(30.0) }], ..file };
+    let back = crate::psd::text_layer_from_tysh(&crate::psd::build_tysh(&edited, 72.0, None).unwrap(), 72.0).unwrap();
+    let runs = back.char_runs();
+    let mut ends = runs.iter().scan(0, |at, r| {
+        *at += r.len;
+        Some((*at, r.style.size_pt))
+    });
+    let size_of_b = ends.find(|(end, _)| *end > 4).map(|(_, s)| s);
+    let emoji = runs.first().map(|r| r.style.size_pt);
+    assert!(size_of_b > emoji, "B keeps the larger size: emoji {emoji:?}, B {size_of_b:?}");
+}
