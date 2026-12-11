@@ -1,5 +1,9 @@
 use super::{PhotocraftApp, Value, mask_thumbs_ui};
 
+#[cfg(test)]
+#[path = "quick_mask_undo_mask_target_tests.rs"]
+mod quick_mask_undo_mask_target_tests;
+
 /// The active layer is an adjustment layer. It has no pixels, so painting and filling it edit its
 /// mask even when its icon thumbnail, not the mask, is the Layers panel's target, as in
 /// Photoshop (#4298).
@@ -41,7 +45,10 @@ impl PhotocraftApp {
     /// The Layers panel targets the active smart object's filter mask (FILE-215-3), and no alpha
     /// channel or Quick Mask takes over.
     pub fn filter_mask_targeted(&self) -> bool {
-        let Some(st) = self.session.active() else { return false };
+        self.session.active().is_some_and(|st| self.filter_mask_targeted_for_document(st))
+    }
+
+    pub(crate) fn filter_mask_targeted_for_document(&self, st: &photocraft_engine::DocState) -> bool {
         let Some(id) = st.active_layer.filter(|id| self.ui.filter_mask_target == Some(id.0)) else { return false };
         let composite = (st.channel_view.target == photocraft_engine::channel_cmds::ChannelTarget::Composite
             || (matches!(st.channel_view.target, photocraft_engine::channel_cmds::ChannelTarget::Color(_))

@@ -314,6 +314,8 @@ fn line_size_fields(app: &mut PhotocraftApp, ui: &mut egui::Ui, tool: Tool, targ
                     .range(LINE_SIZE_RANGE)
                     .unit_kind(UnitKind::Pixels)
                     .codec(codec)
+                    // Up/Down step from the value as it is: 12.37 Up gives 13.37 (#19754).
+                    .step_keeps_decimals()
                     .scrub_by_label()
                     .show(ui);
                 (shown.edit.events, shown.out_of_range)
@@ -655,6 +657,10 @@ mod line_wh_fields_tests;
 #[cfg(test)]
 #[path = "../line_tool_wh_range_tests.rs"]
 mod line_tool_wh_range_tests;
+
+#[cfg(test)]
+#[path = "../shape_fields_arrow_step_decimals_tests.rs"]
+mod shape_fields_arrow_step_decimals_tests;
 
 #[cfg(test)]
 #[path = "star_points_field_tests.rs"]
