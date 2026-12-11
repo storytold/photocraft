@@ -397,3 +397,34 @@ fn ambiguous_invalid_utf8_ids_do_not_replace_the_clipboard() {
     assert_eq!(s.active().unwrap().doc, before_doc);
     assert_eq!(s.clipboard.as_ref().unwrap().layers, before_clip.layers);
 }
+
+#[test]
+fn layers_copied_to_another_document_keep_psd_embedded_sources() {
+    // Dragging a layer onto another document's tab or window (#16933): the smart object can still be
+    // opened there, and it survives undo and redo.
+    for depth in [8, 16] {
+        let (mut s, original) = source_session(fixture(depth));
+        let expected = bytes(&s.active().unwrap().doc, original);
+        s.execute("file.new", json!({"width": 8, "height": 6, "depth": depth})).unwrap();
+        let dest = s.active_index().unwrap();
+        let out = s.execute("layer.copyToDocument", json!({"document": dest, "source": 0, "layers": [original.0]})).unwrap();
+        let copied = LayerId(out["layers"][0].as_u64().unwrap());
+        assert_eq!(hash(&bytes(&s.active().unwrap().doc, copied)), hash(&expected), "depth {depth}");
+        assert!(s.undo());
+        assert!(s.redo());
+        assert_eq!(hash(&bytes(&s.active().unwrap().doc, copied)), hash(&expected), "depth {depth}, after redo");
+        s.execute("layer.smartObjects.editContents", json!({"layer": copied.0})).unwrap();
+        assert_eq!(photocraft_compose::flatten(&s.active().unwrap().doc).px[0], [1.0, 0.0, 0.0, 1.0]);
+    }
+}
+
+#[test]
+fn layers_duplicated_into_a_new_document_keep_psd_embedded_sources() {
+    let (mut s, original) = source_session(fixture(8));
+    let expected = bytes(&s.active().unwrap().doc, original);
+    let out = s.execute("layer.duplicate", json!({"layer": original.0, "document": "new"})).unwrap();
+    let copied = LayerId(out["layers"][0].as_u64().unwrap());
+    assert_eq!(hash(&bytes(&s.active().unwrap().doc, copied)), hash(&expected));
+    s.execute("layer.smartObjects.editContents", json!({"layer": copied.0})).unwrap();
+    assert_eq!(photocraft_compose::flatten(&s.active().unwrap().doc).px[0], [1.0, 0.0, 0.0, 1.0]);
+}
