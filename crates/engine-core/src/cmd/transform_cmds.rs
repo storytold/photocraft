@@ -457,15 +457,12 @@ fn check_layer_budget(doc_sel: Option<&Surface>, l: &Layer, h: &Homography, affi
     while let Some((l, sel)) = stack.pop() {
         match &l.content {
             LayerContent::Group(g) => stack.extend(g.children.iter().map(|c| (c, None))),
-            LayerContent::Text(text) => {
-                if is_whole_pixel_translation(affine)
-                    && text.cache_uses_raster_blending
-                    && let Some(cache) = &text.cache
-                {
-                    check_budget(cache.content_bounds(), h, "imported text", cache.format())?;
+            LayerContent::Text(t) if (is_whole_pixel_translation(affine) && t.cache_uses_raster_blending) || crate::canvas_geom::keeps_own_pixels(t) => {
+                if let Some(c) = &t.cache {
+                    check_budget(c.content_bounds(), h, &format!("layer \"{}\"", l.name), c.format())?;
                 }
             }
-            LayerContent::Shape(_) => {}
+            LayerContent::Text(_) | LayerContent::Shape(_) => {}
             LayerContent::Smart(sm) => {
                 if let Some(c) = &sm.cache {
                     check_budget(c.content_bounds(), h, "smart object", c.format())?;
@@ -527,19 +524,18 @@ fn transform_layer_with(
 struct LayerInterpolation {
     pixels: Interp,
     other: Interp,
+    smart_placement: Option<Interp>,
 }
 
 impl LayerInterpolation {
     fn uniform(interp: Interp) -> Self {
-        Self { pixels: interp, other: interp }
+        Self { pixels: interp, other: interp, smart_placement: None }
     }
 
-    fn free_transform(doc: &Document, requested: Interp) -> Self {
-        if doc.mode == ColorMode::Rgb && doc.depth == SampleType::F32 && requested != Interp::Nearest {
-            Self { pixels: Interp::Bilinear, other: requested }
-        } else {
-            Self::uniform(requested)
-        }
+    fn free_transform(doc: &Document, requested: Option<Interp>) -> Self {
+        let other = requested.unwrap_or_default();
+        let pixels = if doc.mode == ColorMode::Rgb && doc.depth == SampleType::F32 && other != Interp::Nearest { Interp::Bilinear } else { other };
+        Self { pixels, other, smart_placement: requested }
     }
 }
 
@@ -597,6 +593,17 @@ fn apply_transform(
                 // retained PSD envelope too, preserving unknown text/style data;
                 // an unpatchable envelope must be regenerated on the next export.
                 t.psd_raw = t.psd_raw.as_ref().and_then(|raw| photocraft_text::psd::translate_tysh(raw, a.m[4], a.m[5])).map(std::sync::Arc::new);
+            } else if crate::canvas_geom::keeps_own_pixels(t) {
+                // Missing fonts also keep their pixels (#7278). A translated imported cache
+                // and its saved record have already moved above, so never warp them twice.
+                // Its saved record takes the change, not `t.transform`: import may have folded the
+                // record's `Txt2` frame into `t.transform`, and reopening applies that frame again.
+                // A record too short to hold a transform is rebuilt by `refresh_text`.
+                t.psd_raw = t.psd_raw.as_deref().and_then(|r| photocraft_text::psd::transform_tysh(r, &a)).map(std::sync::Arc::new);
+                if let Some(c) = &mut t.cache {
+                    let src = c.content_bounds();
+                    *c = warp_surface_with(c, src, h, interp.other, ctl)?.ok_or(EngineError::Cancelled)?;
+                }
             }
             t.transform = a.mul(&t.transform);
         }
@@ -613,10 +620,14 @@ fn apply_transform(
                 Some(a) => crate::smart_cmds::transform_placement(sm, &a),
                 None => crate::smart_cmds::set_placement(sm, h.mul(&crate::smart_cmds::placement(sm))),
             }
-            // Fallback appearance for sources that can't be re-rendered.
+            if let Some(sampling) = interp.smart_placement {
+                sm.interpolation = Some(sampling);
+            }
+            // Keep the placement sampler when the cached image has to stand in for the source.
+            let sampling = sm.sampling();
             if let Some(c) = &mut sm.cache {
                 let src = c.content_bounds();
-                *c = warp_surface(c, src, h, interp.other)?;
+                *c = warp_surface(c, src, h, sampling)?;
             }
             if let Some(m) = &mut sm.filter_mask {
                 m.surface = warp_gray(&m.surface, h, interp.other)?;
@@ -733,7 +744,7 @@ pub(crate) fn transform_by_map(doc: &mut Document, id: LayerId, h: &Homography, 
     if let Some(l) = doc.layer_mut(id) {
         refresh_transformed_content(&snapshot, l, affine);
     }
-    crate::smart_cmds::restore_unrendered(doc, taken, |c| warp_surface(c, c.content_bounds(), h, interp))?;
+    crate::smart_cmds::restore_unrendered(doc, taken, |c, sampling| warp_surface(c, c.content_bounds(), h, sampling))?;
     Ok(())
 }
 
@@ -750,6 +761,8 @@ pub(crate) fn refresh_text(doc: &Document, layer: &mut Layer) {
 
 pub(crate) fn refresh_transformed_content(doc: &Document, layer: &mut Layer, affine: Option<Affine>) {
     match &mut layer.content {
+        // Missing-font layers keep the warped pixels and only rebuild a missing type record.
+        LayerContent::Text(text) if crate::canvas_geom::keeps_own_pixels(text) => crate::type_cmds::refresh_record(doc, text),
         LayerContent::Text(text) if !(is_whole_pixel_translation(affine) && text.cache_uses_raster_blending && text.cache.is_some()) => {
             crate::type_cmds::refresh(doc, text)
         }
@@ -1040,7 +1053,7 @@ fn transform(s: &mut Session, p: &Value) -> Result<Value> {
     let m = h.0;
     let affine =
         (m[6].abs() < 1e-12 && m[7].abs() < 1e-12).then(|| Affine { m: [m[0] / m[8], m[3] / m[8], m[1] / m[8], m[4] / m[8], m[2] / m[8], m[5] / m[8]] });
-    let interp = Interp::parse(p.get("interpolation").and_then(Value::as_str).unwrap_or("bicubic"));
+    let interp = p.get("interpolation").and_then(Value::as_str).map(Interp::parse);
     let lone = lone.is_some();
     let layers: Vec<u64> = ids.iter().map(|id| id.0).collect();
     let p = p.clone();
@@ -1065,7 +1078,7 @@ fn transform_doc(
     lone: bool,
     h: &Homography,
     affine: Option<Affine>,
-    interp: Interp,
+    interp: Option<Interp>,
     ctl: &Interrupt,
 ) -> Result<()> {
     let sampling = LayerInterpolation::free_transform(doc, interp);
@@ -1126,7 +1139,7 @@ fn transform_doc(
                 refresh_transformed_content(&snapshot, l, affine);
             }
         }
-        crate::smart_cmds::restore_unrendered(doc, taken, |c| warp_surface(c, c.content_bounds(), h, interp))?;
+        crate::smart_cmds::restore_unrendered(doc, taken, |c, sampling| warp_surface(c, c.content_bounds(), h, sampling))?;
         // The selection outline moves with the pixels; layers that move whole leave it.
         if let Some(sel) = doc.selection.as_ref().filter(|_| carries) {
             doc.selection = Some(warp_gray(sel, h, Interp::Bilinear)?).filter(|s| !s.content_bounds().is_empty());

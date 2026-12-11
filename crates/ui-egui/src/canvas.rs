@@ -90,8 +90,8 @@ use display::texture_key;
 pub(crate) use display::{canvas_display, display_doc, display_image};
 pub(crate) use document_area::arranged_cells;
 pub use document_area::document_area;
-pub(crate) use document_display::view_target;
 pub use document_display::{CanvasHost, active_view};
+pub(crate) use document_display::{scroll_bar_thickness, view_target};
 pub use document_windows::extra_windows;
 #[cfg(test)]
 pub(crate) use filter_preview::committed_filter_preview;
@@ -112,6 +112,7 @@ pub(crate) use sampling::composite_color;
 pub(crate) use strokes::live_retouch_points;
 pub(crate) use strokes::multiple_color_target;
 pub use strokes::paint_target;
+pub(crate) use strokes::paint_target_for_document;
 #[cfg(test)]
 pub(crate) use strokes::strokes_live;
 pub(crate) use strokes::{CommittedStroke, LiveStroke, unsmoothed_line};
