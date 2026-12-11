@@ -15,8 +15,8 @@ use std::sync::Arc;
 use craft::color_ui::gradient::GradientStops;
 use craft::color_ui::ui::ColorPickerDialog;
 use craft::imaging::layer_style::{
-    BlendIf, BlendIfRange, Blending, EffectId, EffectInstance, EffectKind, EffectSpec, FieldKind, Knockout, LayerStyle, LayerStyleDraft, LayerStylePage,
-    StyleParams, StyleValue,
+    BlendIf, BlendIfRange, Blending, EffectField, EffectId, EffectInstance, EffectKind, EffectSpec, FieldKind, FieldUnit, Knockout, LayerStyle,
+    LayerStyleDraft, LayerStylePage, StyleParams, StyleValue,
 };
 use craft::imaging::ui::layer_style::{ContourEditorDialog, HostedLayerStyle, LayerStyleAsk};
 use craft::theme::Srgba;
@@ -173,6 +173,9 @@ fn values_of(e: &Effect, light: f32) -> Value {
             set(&mut v, if matches!(e, Effect::OuterGlow(_)) { "spread" } else { "choke" }, json!((g.spread * 100.0).round()));
             set(&mut v, "size", json!(g.size));
             set(&mut v, "range", json!((g.range * 100.0).round()));
+            if matches!(e, Effect::OuterGlow(_)) {
+                set(&mut v, "jitter", json!((g.jitter * 100.0).round()));
+            }
             set(&mut v, "contour", photocraft_engine::layer_style::contour_param(&g.contour));
             set(&mut v, "antiAlias", json!(g.anti_alias));
             set(&mut v, "noise", json!((g.noise * 100.0).round()));
@@ -647,6 +650,16 @@ fn specs(keys: &HashMap<String, String>, user: &Map<String, Value>, light: f32) 
                     spec.fields.insert(after + 1, field);
                 }
             }
+            if kind == EffectKind::OuterGlow {
+                // #14949: Jitter closes the Quality group, below Range, 0..100 %.
+                let jitter = EffectField {
+                    key: "jitter".into(),
+                    label: tl!("Jitter").to_string().into(),
+                    kind: FieldKind::Slider { min: 0.0, max: 100.0, unit: FieldUnit::Percent },
+                };
+                let after = spec.fields.iter().position(|f| f.key == "range").map_or(spec.fields.len(), |i| i + 1);
+                spec.fields.insert(after, jitter);
+            }
             let saved = if kind == EffectKind::OuterGlow { None } else { user.get(*key) };
             spec.defaults = style_params(kind, &fresh_params(key, light, saved), None).over(&spec.defaults);
             Some(spec)
@@ -882,6 +895,16 @@ fn effect_entry(fx: Option<&Value>, kind: &str, mut params: Value, initial_light
                 // the light angle is written as before.
                 if shown.get("useGlobalLight") == Some(&Value::Bool(false)) && edits.get("angle") == shown.get("angle") {
                     edits.remove("angle");
+                }
+            }
+            if kind == "outerGlow"
+                && let Ok(original) = serde_json::from_value::<Effect>(fx.clone())
+                && let Some(edits) = params.as_object_mut()
+            {
+                // The slider shows whole percents; an untouched one must not round an imported Jitter.
+                let shown = values_of(&original, initial_light_angle.unwrap_or(120.0) as f32);
+                if edits.get("jitter") == shown.get("jitter") {
+                    edits.remove("jitter");
                 }
             }
             if kind == "gradientOverlay"
