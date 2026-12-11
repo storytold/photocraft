@@ -454,6 +454,8 @@ mod tests {
             let mut app = PhotocraftApp::new(s, crate::Services::default());
             app.sync_views();
             app.ui.tool = Tool::PerspectiveCrop;
+            // A selected type layer's contextual task bar would sit over the presses below.
+            app.ui.panels.context_task_bar = false;
             let st = app.session.active().unwrap();
             let (size, layer_kinds, steps) = (st.doc.size, kinds(&st.doc), st.history.past_len());
             // The first press-and-drag: one alert with the reference's text (message and an OK

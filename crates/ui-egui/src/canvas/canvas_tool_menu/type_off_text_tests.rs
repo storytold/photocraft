@@ -120,6 +120,8 @@ fn rasterize_layer_is_enabled_for_an_active_text_layer() {
     app.run("file.new", json!({"width": 64, "height": 48})).unwrap();
     app.ui.tool = Tool::Type;
     app.run("type.create", json!({"text": "Hello", "size": 14, "x": 1, "y": 22})).unwrap();
+    // The active text layer's contextual task bar would sit over the right-click below.
+    app.ui.panels.context_task_bar = false;
     app.sync_views();
     // The text layer is active; the right-click is away from its text.
     right_click(&mut app, 50.0, 40.0);
@@ -267,6 +269,8 @@ fn with_a_selection_an_active_text_layer_greys_the_selection_menu_as_measured() 
     app.ui.tool = Tool::Type;
     app.run("type.create", json!({"text": "Hello", "size": 14, "x": 1, "y": 22})).unwrap();
     app.run("select.rect", json!({"x": 40, "y": 30, "width": 10, "height": 10})).unwrap();
+    // The active text layer's contextual task bar would sit over the right-click below.
+    app.ui.panels.context_task_bar = false;
     app.sync_views();
     right_click(&mut app, 50.0, 40.0);
     let menu = open_menu(&app);
