@@ -117,3 +117,24 @@ fn psd_resolution_below_one_ppi_opens_at_the_default() {
     assert!(r.warnings.iter().any(|w| w.contains("below 1 ppi")), "{:?}", r.warnings);
     assert!(resolution_notes(&r).is_empty(), "{:?}", r.warnings);
 }
+
+/// With only the horizontal axis unusable, the warning still names the vertical value it drops.
+#[test]
+fn psd_resolution_below_one_ppi_names_the_dropped_vertical_value() {
+    let tiny = ResolutionInfo { h_res_fixed: 1, ..ResolutionInfo::from_dpi(300.0) };
+    let r = import("x.psd", &psd(tiny)).unwrap();
+    assert!(r.warnings.iter().any(|w| w.contains("below 1 ppi") && w.contains("300")), "{:?}", r.warnings);
+}
+
+/// A usable resolution resource after an unusable one sets the document, so no fallback is reported.
+#[test]
+fn psd_usable_resolution_after_an_unusable_one_opens_without_the_fallback_warning() {
+    let mut f = testgen::small(Version::Psd, Compression::Raw);
+    f.resources.retain(|r| r.id != ids::RESOLUTION_INFO);
+    let tiny = ResolutionInfo { h_res_fixed: 1, v_res_fixed: 1, ..ResolutionInfo::from_dpi(300.0) };
+    f.resources.push(ImageResource::new(ids::RESOLUTION_INFO, tiny.to_bytes()));
+    f.resources.push(ImageResource::new(ids::RESOLUTION_INFO, ResolutionInfo::from_dpi(300.0).to_bytes()));
+    let r = import("x.psd", &f.to_bytes().unwrap()).unwrap();
+    assert!((r.document.resolution_dpi - 300.0).abs() < 1e-3, "{}", r.document.resolution_dpi);
+    assert!(!r.warnings.iter().any(|w| w.contains("below 1 ppi")), "{:?}", r.warnings);
+}
