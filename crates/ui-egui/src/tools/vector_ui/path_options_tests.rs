@@ -10,7 +10,7 @@ use crate::PhotocraftApp;
 use crate::color_picker_ui::{PickTarget, target, testing, top};
 use crate::state::Tool;
 
-fn app() -> PhotocraftApp {
+fn app() -> Box<PhotocraftApp> {
     PhotocraftApp::new(photocraft_engine::Session::new(), crate::Services::default())
 }
 

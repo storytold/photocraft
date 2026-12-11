@@ -14,7 +14,7 @@ const COMBOS: [Modifiers; 4] = [Modifiers::NONE, Modifiers::SHIFT, Modifiers::AL
 
 /// A document with a selection away from the text, so Add, Subtract and Intersect would each
 /// leave something other than the text outline.
-pub(super) fn new_app() -> PhotocraftApp {
+pub(super) fn new_app() -> Box<PhotocraftApp> {
     let mut app = PhotocraftApp::new(photocraft_engine::Session::new(), crate::Services::default());
     app.run("file.new", json!({"width": 800, "height": 400})).unwrap();
     app.run("select.rect", json!({"x": 600, "y": 250, "width": 100, "height": 100})).unwrap();
@@ -95,4 +95,18 @@ fn type_create_selection_still_combines_for_scripts() {
     let added = bounds(&selection(&app)).unwrap();
     assert_eq!(added.union(&rect), added, "the rectangle is kept");
     assert!(added.x0 < rect.x0, "and the text is added");
+}
+
+#[test]
+fn finding_text_in_the_working_mask_keeps_the_mask_edit_active() {
+    let mut app = new_app();
+    mask(&mut app, (100.0, 200.0), "AB");
+    let edit = app.ui.text_edit.as_ref().unwrap();
+    let layer = photocraft_doc::LayerId(edit.layer);
+    let session = edit.session.clone();
+
+    assert!(super::select_find_match(&mut app, layer, 0..2).is_none());
+    let edit = app.ui.text_edit.as_ref().unwrap();
+    assert!(edit.mask && edit.session == session);
+    assert!(app.session.active().unwrap().doc.layer(layer).is_some());
 }
