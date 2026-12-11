@@ -857,6 +857,10 @@ impl PhotocraftApp {
         let (bytes, warnings) = export(&state.doc, &target, &settings)?;
         let write = self.services.automation_write.as_mut().ok_or("automation write authority is not configured")?;
         write(&target, &bytes)?;
+        if location.is_some() {
+            // A tab an automation open bound to the request path names this same file (#6597).
+            self.detach_others_from_file(&target, doc);
+        }
         self.saved_automation(doc, revision, location.as_deref().unwrap_or(&target), &warnings, false);
         Ok(reply(&target, &warnings))
     }
@@ -1015,6 +1019,41 @@ mod tests {
             crate::menus::invoke(&mut app, &ctx, "file.save", json!({})).unwrap();
             assert_eq!(*user.lock().unwrap(), ["/write-root/t.psd"], "background={background}: File › Save writes the file below the write root");
             assert!(!app.session.active().unwrap().is_dirty(), "background={background}");
+        }
+    }
+
+    /// An automation save over a file that another tab holds under the request's spelling (as an
+    /// automation open records it) unbinds that tab, though the save records the full location.
+    #[test]
+    fn automation_save_unbinds_a_tab_bound_to_the_request_path() {
+        use std::sync::Arc;
+        for background in [false, true] {
+            let services = crate::Services {
+                export: Some(Box::new(|_: &photocraft_doc::Document, _: &str, _: &ExportSettings| Ok((b"saved".to_vec(), Vec::new())))),
+                automation_write: Some(Box::new(|_: &str, _: &[u8]| Ok(()))),
+                automation_save: Some(Arc::new(|_: &photocraft_doc::Document, _: &str, _: &ExportSettings, _: &jobs_ui::SaveCtl| Ok(Vec::new()))),
+                automation_write_location: Some(Box::new(|path: &str| Some(format!("/write-root/{path}")))),
+                ..Default::default()
+            };
+            let mut app = PhotocraftApp::new(photocraft_engine::Session::new(), services);
+            app.background_jobs = background;
+            let ctx = app.ctx().clone();
+            app.session.execute("file.new", json!({"width": 8, "height": 8})).unwrap();
+            app.session.saved_to("t.psd".to_string());
+            let first = app.session.active().unwrap().doc.id;
+            app.session.execute("file.new", json!({"width": 8, "height": 8})).unwrap();
+            app.save_automation(Some("t.psd".into())).unwrap();
+            for _ in 0..200 {
+                if !app.saving() {
+                    break;
+                }
+                jobs_ui::tick(&mut app, &ctx);
+                std::thread::sleep(std::time::Duration::from_millis(5));
+            }
+            assert!(!app.saving(), "background={background}: the save finished");
+            let tab = app.session.documents().iter().find(|st| st.doc.id == first).unwrap();
+            assert_eq!(tab.path, None, "background={background}: the tab bound to the request path lost its file");
+            assert!(tab.is_dirty(), "background={background}: and reads as unsaved");
         }
     }
 }

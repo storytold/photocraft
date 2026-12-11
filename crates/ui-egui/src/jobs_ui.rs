@@ -503,6 +503,10 @@ fn finish_save(app: &mut PhotocraftApp, ctx: &egui::Context, save: SaveJob, labe
     match outcome {
         JobOutcome::Done(v) => {
             if save.automation {
+                if save.location.is_some() {
+                    // A tab an automation open bound to the request path names this same file (#6597).
+                    app.detach_others_from_file(&save.path, save.doc);
+                }
                 app.saved_automation(save.doc, save.revision, save.location.as_deref().unwrap_or(&save.path), &warnings_of(&v), save.copy);
             } else {
                 app.saved(save.doc, save.revision, &save.path, &warnings_of(&v), save.copy);
