@@ -3,6 +3,7 @@
 
 use std::collections::HashMap;
 use std::path::{Path, PathBuf};
+use std::sync::Arc;
 
 use photocraft_engine::jobs::{JobEvent, JobId, JobOutcome, Started};
 use photocraft_engine::{Session, command_specs, file_cmds};
@@ -407,13 +408,14 @@ impl Headless {
     /// saves to the document's own path.
     pub fn save(&mut self, index: Option<usize>, path: Option<&Path>, format: Option<&str>, opts: &ExportOptions) -> Result<Value, AutomationError> {
         let i = self.doc_index(index)?;
-        // The file keeps the Layer Mask Display Options the document shows, also inherited ones.
-        self.session.own_mask_overlay(i);
-        let (stored_path, doc) = {
-            let state = &self.session.documents()[i];
-            (state.path.clone(), state.doc.clone())
-        };
-        let target: PathBuf = match (path, stored_path.as_deref()) {
+        let state = &self.session.documents()[i];
+        // The file keeps the visible Layer Mask Display Options, including an inherited value.
+        // Only a successful full save adopts those options on the live document.
+        let mut doc = Arc::clone(&state.doc);
+        if doc.mask_overlay != Some(state.mask_overlay) {
+            Arc::make_mut(&mut doc).mask_overlay = Some(state.mask_overlay);
+        }
+        let target: PathBuf = match (path, state.path.as_deref()) {
             (Some(p), _) => p.to_path_buf(),
             // Like the desktop's File › Save: without a new path, only a layered file is written
             // back, in its own format; a flattened or converted copy never replaces it (#416).
@@ -434,7 +436,6 @@ impl Headless {
             }
         };
         let target_text = target.to_str().ok_or_else(|| AutomationError::BadRequest("automation paths must be valid UTF-8".into()))?;
-        let state = &self.session.documents()[i];
         let mut warnings = match &self.filesystem {
             Filesystem::Denied => return Err(AutomationError::BadRequest("automation filesystem access is not granted: write authority is absent".into())),
             Filesystem::TrustedLocal => {
@@ -490,6 +491,7 @@ impl Headless {
         if ext.as_deref().is_some_and(|e| file_cmds::holds(&doc, e)) {
             // Saving by index must not retarget the next automation command.
             self.on_doc(Some(i), |this| {
+                this.session.own_mask_overlay(i);
                 this.session.saved_to(target.to_string_lossy().into_owned());
                 // History Options › Automatically Create New Snapshot When Saving (#2966).
                 photocraft_engine::history_options_cmds::snapshot_on_save(&mut this.session);
