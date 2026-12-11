@@ -188,10 +188,20 @@ fn help(ui: &mut egui::Ui, text: &str) {
 
 /// A select over `(id, label)` options; the id picked this pass.
 fn choose(ui: &mut egui::Ui, label: &str, salt: &'static str, current: String, options: &[(String, String)]) -> Option<String> {
+    choose_with_tip(ui, label, salt, current, options, None)
+}
+
+/// [`choose`] with `tip` as the select's hover text.
+fn choose_with_tip(ui: &mut egui::Ui, label: &str, salt: &'static str, current: String, options: &[(String, String)], tip: Option<&str>) -> Option<String> {
     let entries: Vec<Entry<String>> = options.iter().map(|(id, name)| Entry::new(id.clone(), name.clone())).collect();
     let mut picked = None;
     Field::new(label.to_string()).id_salt(salt).show(ui, |ui, _| {
-        picked = Select::new(label.to_string(), Bind::given(current.clone()), &entries).id_salt(salt).show(ui).value().cloned();
+        let select = Select::new(label.to_string(), Bind::given(current.clone()), &entries).id_salt(salt);
+        let select = match tip {
+            Some(tip) => select.tooltip(tip.to_string()),
+            None => select,
+        };
+        picked = select.show(ui).value().cloned();
     });
     picked
 }
@@ -699,7 +709,15 @@ fn scratch_disks_row(ui: &mut egui::Ui, draft: &mut SettingsDraft) {
 /// The pen's pressure response.
 fn pressure_curve_row(ui: &mut egui::Ui, draft: &mut SettingsDraft) {
     let mut points: Vec<[f32; 2]> = draft.get("tools.pressureCurve").unwrap_or_default();
-    let events = crate::pressure_curve_ui::editor(ui, tl!("Pressure Curve"), &mut points);
+    let tips = crate::pressure_curve_ui::CurveTips {
+        graph: tl!("How hard you press the pen maps to how strongly the brush paints. Drag the points to reshape the curve."),
+        presets: [
+            tl!("Brush strength follows pen pressure evenly."),
+            tl!("A light touch already paints strongly."),
+            tl!("It takes a firm press to paint at full strength."),
+        ],
+    };
+    let events = crate::pressure_curve_ui::editor_with_tips(ui, tl!("Pressure Curve"), &mut points, Some(&tips));
     if let Some(next) = events.value() {
         draft.set("tools.pressureCurve", next);
     }
@@ -711,7 +729,8 @@ fn tablet_input_row(ui: &mut egui::Ui, draft: &mut SettingsDraft) {
         return;
     }
     let current: String = draft.get("tools.tabletInput").unwrap_or_default();
-    if let Some(next) = choose(ui, tl!("Tablet Input"), "tablet-input", current, &choices_of("tools.tabletInput")) {
+    let tip = tl!("Whether Windows Ink or the tablet driver's WinTab supplies pen input. Takes effect after PhotoCraft restarts.");
+    if let Some(next) = choose_with_tip(ui, tl!("Tablet Input"), "tablet-input", current, &choices_of("tools.tabletInput"), Some(tip)) {
         draft.set("tools.tabletInput", &next);
     }
     help(
