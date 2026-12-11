@@ -292,7 +292,8 @@ impl PhotocraftApp {
                 suggested = dir.join(suggested);
             }
         }
-        let request = save_request(if export { "export" } else { "document" }, &suggested.to_string_lossy(), copy);
+        let formats = if export { filters::SaveFormats::default() } else { self.session.prefs().save_formats.clone() };
+        let request = save_request(if export { "export" } else { "document" }, &suggested.to_string_lossy(), copy, &formats);
         self.ask_file(request, move |app, picked| {
             let Some(path) = path_strings(&picked).into_iter().next() else { return Err(UNEXPECTED.into()) };
             // Some pickers accept a typed extension outside their filter list.
