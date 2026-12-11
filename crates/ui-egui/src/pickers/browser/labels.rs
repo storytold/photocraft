@@ -2,110 +2,34 @@
 
 use std::borrow::Cow;
 
-const APPEND_DEFAULT: [&str; 8] = [
+const APPEND_DEFAULT: [&str; 6] = [
     "Append Default Brushes…",
     "Append Default Gradients…",
     "Append Default Patterns…",
     "Append Default Swatches…",
     "Append Default Styles…",
     "Append Default Shapes…",
-    "Append Default Tool Presets…",
-    "Append Default Clone Sources…",
 ];
-const SEARCH: [&str; 8] = [
-    "Search Brushes",
-    "Search Gradients",
-    "Search Patterns",
-    "Search Swatches",
-    "Search Styles",
-    "Search Shapes",
-    "Search Tool Presets",
-    "Search Clone Sources",
-];
-const IMPORT: [&str; 8] = [
-    "Import Brushes…",
-    "Import Gradients…",
-    "Import Patterns…",
-    "Import Swatches…",
-    "Import Styles…",
-    "Import Shapes…",
-    "Import Tool Presets…",
-    "Import Clone Sources…",
-];
-const EXPORT_SELECTED: [&str; 8] = [
+const SEARCH: [&str; 6] = ["Search Brushes", "Search Gradients", "Search Patterns", "Search Swatches", "Search Styles", "Search Shapes"];
+const IMPORT: [&str; 6] = ["Import Brushes…", "Import Gradients…", "Import Patterns…", "Import Swatches…", "Import Styles…", "Import Shapes…"];
+const EXPORT_SELECTED: [&str; 6] = [
     "Export Selected Brushes…",
     "Export Selected Gradients…",
     "Export Selected Patterns…",
     "Export Selected Swatches…",
     "Export Selected Styles…",
     "Export Selected Shapes…",
-    "Export Selected Tool Presets…",
-    "Export Selected Clone Sources…",
 ];
-const EXPORT_ALL: [&str; 8] = [
-    "Export Brushes…",
-    "Export Gradients…",
-    "Export Patterns…",
-    "Export Swatches…",
-    "Export Styles…",
-    "Export Shapes…",
-    "Export Tool Presets…",
-    "Export Clone Sources…",
-];
-const NEW_PRESET: [&str; 8] = [
-    "New Brush Preset…",
-    "New Gradient Preset…",
-    "New Pattern Preset…",
-    "New Swatch Preset…",
-    "New Style Preset…",
-    "New Shape Preset…",
-    "New Tool Preset…",
-    "New Clone Source Preset…",
-];
-const NEW_PRESET_TITLE: [&str; 8] = [
-    "New Brush Preset",
-    "New Gradient Preset",
-    "New Pattern Preset",
-    "New Swatch Preset",
-    "New Style Preset",
-    "New Shape Preset",
-    "New Tool Preset",
-    "New Clone Source Preset",
-];
-const NEW_GROUP: [&str; 8] = [
-    "New Brush Group…",
-    "New Gradient Group…",
-    "New Pattern Group…",
-    "New Swatch Group…",
-    "New Style Group…",
-    "New Shape Group…",
-    "New Tool Preset Group…",
-    "New Clone Source Group…",
-];
-const RENAME_ONE: [&str; 8] =
-    ["Rename Brush…", "Rename Gradient…", "Rename Pattern…", "Rename Swatch…", "Rename Style…", "Rename Shape…", "Rename Tool Preset…", "Rename Clone Source…"];
-const RENAME_MANY: [&str; 8] = [
-    "Rename Brushes…",
-    "Rename Gradients…",
-    "Rename Patterns…",
-    "Rename Swatches…",
-    "Rename Styles…",
-    "Rename Shapes…",
-    "Rename Tool Presets…",
-    "Rename Clone Sources…",
-];
-const DELETE_ONE: [&str; 8] =
-    ["Delete Brush…", "Delete Gradient…", "Delete Pattern…", "Delete Swatch…", "Delete Style…", "Delete Shape…", "Delete Tool Preset…", "Delete Clone Source…"];
-const DELETE_MANY: [&str; 8] = [
-    "Delete Brushes…",
-    "Delete Gradients…",
-    "Delete Patterns…",
-    "Delete Swatches…",
-    "Delete Styles…",
-    "Delete Shapes…",
-    "Delete Tool Presets…",
-    "Delete Clone Sources…",
-];
+const EXPORT_ALL: [&str; 6] = ["Export Brushes…", "Export Gradients…", "Export Patterns…", "Export Swatches…", "Export Styles…", "Export Shapes…"];
+const NEW_PRESET: [&str; 6] =
+    ["New Brush Preset…", "New Gradient Preset…", "New Pattern Preset…", "New Swatch Preset…", "New Style Preset…", "New Shape Preset…"];
+const NEW_PRESET_TITLE: [&str; 6] =
+    ["New Brush Preset", "New Gradient Preset", "New Pattern Preset", "New Swatch Preset", "New Style Preset", "New Shape Preset"];
+const NEW_GROUP: [&str; 6] = ["New Brush Group…", "New Gradient Group…", "New Pattern Group…", "New Swatch Group…", "New Style Group…", "New Shape Group…"];
+const RENAME_ONE: [&str; 6] = ["Rename Brush…", "Rename Gradient…", "Rename Pattern…", "Rename Swatch…", "Rename Style…", "Rename Shape…"];
+const RENAME_MANY: [&str; 6] = ["Rename Brushes…", "Rename Gradients…", "Rename Patterns…", "Rename Swatches…", "Rename Styles…", "Rename Shapes…"];
+const DELETE_ONE: [&str; 6] = ["Delete Brush…", "Delete Gradient…", "Delete Pattern…", "Delete Swatch…", "Delete Style…", "Delete Shape…"];
+const DELETE_MANY: [&str; 6] = ["Delete Brushes…", "Delete Gradients…", "Delete Patterns…", "Delete Swatches…", "Delete Styles…", "Delete Shapes…"];
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub(crate) enum PickerAsset {
@@ -115,8 +39,6 @@ pub(crate) enum PickerAsset {
     Swatch,
     Style,
     Shape,
-    ToolPreset,
-    CloneSource,
 }
 
 impl PickerAsset {
@@ -132,8 +54,6 @@ impl PickerAsset {
             crate::pickers::kind::PickerKind::Swatch => Self::Swatch,
             crate::pickers::kind::PickerKind::Style => Self::Style,
             crate::pickers::kind::PickerKind::Shape => Self::Shape,
-            crate::pickers::kind::PickerKind::ToolPreset => Self::ToolPreset,
-            crate::pickers::kind::PickerKind::CloneSource => Self::CloneSource,
         }
     }
 
@@ -145,8 +65,6 @@ impl PickerAsset {
             "swatch" => Some(Self::Swatch),
             "style" => Some(Self::Style),
             "shape" => Some(Self::Shape),
-            "tool preset" => Some(Self::ToolPreset),
-            "clone source" => Some(Self::CloneSource),
             _ => None,
         }
     }
@@ -163,8 +81,6 @@ impl PickerAsset {
             Self::Swatch => 3,
             Self::Style => 4,
             Self::Shape => 5,
-            Self::ToolPreset => 6,
-            Self::CloneSource => 7,
         }
     }
 
@@ -176,8 +92,6 @@ impl PickerAsset {
             Self::Swatch => "Swatch",
             Self::Style => "Style",
             Self::Shape => "Shape",
-            Self::ToolPreset => "Tool Preset",
-            Self::CloneSource => "Clone Source",
         }
     }
 
@@ -189,8 +103,6 @@ impl PickerAsset {
             Self::Swatch => "Swatches",
             Self::Style => "Styles",
             Self::Shape => "Shapes",
-            Self::ToolPreset => "Tool Presets",
-            Self::CloneSource => "Clone Sources",
         }
     }
 }
@@ -241,9 +153,6 @@ impl PickerAction {
     }
 
     fn template(self, asset: PickerAsset) -> Option<&'static str> {
-        if matches!((self, asset), (Self::NewPreset | Self::NewPresetTitle, PickerAsset::ToolPreset)) {
-            return None;
-        }
         match self {
             Self::AppendDefault => Some("Append Default {assets}…"),
             Self::Search => Some("Search {assets}"),
@@ -348,16 +257,8 @@ pub(crate) fn menu_labels(asset: PickerAsset) -> MenuLabels {
 mod tests {
     use super::*;
 
-    const ASSETS: [PickerAsset; 8] = [
-        PickerAsset::Brush,
-        PickerAsset::Gradient,
-        PickerAsset::Pattern,
-        PickerAsset::Swatch,
-        PickerAsset::Style,
-        PickerAsset::Shape,
-        PickerAsset::ToolPreset,
-        PickerAsset::CloneSource,
-    ];
+    const ASSETS: [PickerAsset; 6] =
+        [PickerAsset::Brush, PickerAsset::Gradient, PickerAsset::Pattern, PickerAsset::Swatch, PickerAsset::Style, PickerAsset::Shape];
 
     const ACTIONS: [PickerAction; 12] = [
         PickerAction::AppendDefault,
@@ -420,10 +321,7 @@ mod tests {
                 assert_ne!(label_for_lang(de, action, asset), source, "German label missing for {action:?} {asset:?}");
             }
         }
-        assert_eq!(label_for_lang(de, PickerAction::NewGroup, PickerAsset::ToolPreset), "Neue Werkzeugvorgabengruppe…");
-        assert_eq!(label_for_lang(de, PickerAction::NewGroup, PickerAsset::CloneSource), "Neue Klonquellengruppe…");
         assert_eq!(label_for_lang(de, PickerAction::NewPreset, PickerAsset::Gradient), "Neue Verlaufsvorgabe…");
-        assert_eq!(label_for_lang(de, PickerAction::AppendDefault, PickerAsset::ToolPreset), "Standardwerkzeugvorgaben hinzufügen…");
         for (action, source) in [
             (GroupAction::Rename(Count::One), "Rename Group…"),
             (GroupAction::Rename(Count::Many), "Rename Groups…"),

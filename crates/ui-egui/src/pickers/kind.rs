@@ -8,8 +8,6 @@ pub(crate) enum PickerKind {
     Swatch,
     Style,
     Shape,
-    ToolPreset,
-    CloneSource,
 }
 
 impl PickerKind {
@@ -23,8 +21,6 @@ impl PickerKind {
             "swatches" => Some(Self::Swatch),
             "styles" => Some(Self::Style),
             "shapes" => Some(Self::Shape),
-            "toolPresets" => Some(Self::ToolPreset),
-            "cloneSource" => Some(Self::CloneSource),
             _ => None,
         }
     }
@@ -50,6 +46,8 @@ mod tests {
     fn canonical_panel_keys_resolve_and_legacy_brush_alias_does_not() {
         assert_eq!(PickerKind::from_panel("brushes"), Some(PickerKind::Brush));
         assert_eq!(PickerKind::from_panel("gradients"), Some(PickerKind::Gradient));
+        assert_eq!(PickerKind::from_panel("cloneSource"), None);
+        assert_eq!(PickerKind::from_panel("toolPresets"), None);
         assert_eq!(PickerKind::from_panel("brush-picker"), None);
         assert_eq!(PickerKind::from_panel("unknown-picker"), None);
     }

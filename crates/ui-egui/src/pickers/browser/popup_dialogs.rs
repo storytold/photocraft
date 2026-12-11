@@ -727,8 +727,6 @@ mod tests {
             ("styles", "style", "styles"),
             ("shapes", "shape", "shapes"),
             ("brushes", "brush", "brushes"),
-            ("toolPresets", "tool preset", "tool presets"),
-            ("cloneSource", "clone source", "clone sources"),
         ];
         for (panel, expected_kind, plural) in cases {
             let group_actions = vec![BrowserAction::DeleteGroup("Basics".into())];

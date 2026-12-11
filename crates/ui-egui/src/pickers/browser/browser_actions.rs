@@ -554,69 +554,6 @@ mod tests {
     }
 
     #[test]
-    fn creating_a_tool_preset_inserts_after_the_selected_preset() {
-        let mut app = PhotocraftApp::new(photocraft_engine::Session::new(), crate::Services::default());
-        app.run("tool.presets.new", json!({"name":"First", "tool":"brush", "options":{}})).unwrap();
-        app.ui.presets_ui.browser_selection_snapshot.insert(
-            "toolPresets".into(),
-            BrowserSelection { targets: vec![SelectionTarget::Item { group: String::new(), path: Vec::new(), key: "First".into() }], ..Default::default() },
-        );
-
-        assert!(generic(
-            &mut app,
-            "toolPresets",
-            "tool.presets",
-            crate::pickers::adapters::GenericBrowserAdapter::ToolPresets,
-            &BrowserAction::New,
-            json!({"name":"Second", "tool":"brush", "options":{}})
-        ));
-
-        let presets = &app.session.presets.tool_presets;
-        let first = presets.iter().position(|preset| preset.name == "First").unwrap();
-        assert_eq!(presets.get(first + 1).map(|preset| preset.name.as_str()), Some("Second"));
-        assert_eq!(app.ui.presets_ui.selected.get("toolPresets").map(String::as_str), Some("Second"));
-        assert_eq!(app.ui.presets_ui.selected_group.get("toolPresets").map(String::as_str), Some(""));
-        assert!(app.ui.presets_ui.selected_group_path.get("toolPresets").is_some_and(Vec::is_empty));
-        assert!(app.ui.presets_ui.browser_selection.get("toolPresets").is_none_or(|selected| selected.is_empty()));
-        assert!(!app.ui.presets_ui.browser_selection_snapshot.contains_key("toolPresets"));
-    }
-
-    #[test]
-    fn creating_a_tool_preset_after_multiple_selected_cards_uses_the_last_card_in_index_order() {
-        let mut app = PhotocraftApp::new(photocraft_engine::Session::new(), crate::Services::default());
-        app.session.presets.tool_presets.clear();
-        for name in ["First", "Second", "Third"] {
-            app.run("tool.presets.new", json!({"name":name, "tool":"brush", "options":{}})).unwrap();
-        }
-        app.ui.presets_ui.browser_selection_snapshot.insert(
-            "toolPresets".into(),
-            BrowserSelection {
-                targets: vec![
-                    SelectionTarget::Item { group: String::new(), path: Vec::new(), key: "First".into() },
-                    SelectionTarget::Item { group: String::new(), path: Vec::new(), key: "Second".into() },
-                ],
-                ..Default::default()
-            },
-        );
-
-        assert!(generic(
-            &mut app,
-            "toolPresets",
-            "tool.presets",
-            crate::pickers::adapters::GenericBrowserAdapter::ToolPresets,
-            &BrowserAction::New,
-            json!({"name":"Created", "tool":"brush", "options":{}})
-        ));
-
-        let names = app.session.presets.tool_presets.iter().map(|preset| preset.name.as_str()).collect::<Vec<_>>();
-        assert_eq!(names, ["First", "Second", "Created", "Third"]);
-        assert_eq!(app.ui.presets_ui.selected.get("toolPresets").map(String::as_str), Some("Created"));
-        assert_eq!(app.ui.presets_ui.selected_group.get("toolPresets").map(String::as_str), Some(""));
-        assert!(app.ui.presets_ui.browser_selection.get("toolPresets").is_none_or(|selected| selected.is_empty()));
-        assert!(!app.ui.presets_ui.browser_selection_snapshot.contains_key("toolPresets"));
-    }
-
-    #[test]
     fn creating_an_item_uses_the_last_selected_element_even_when_it_is_a_group() {
         let mut app = empty_gradient_library();
         add_gradient_group(&mut app, "A");

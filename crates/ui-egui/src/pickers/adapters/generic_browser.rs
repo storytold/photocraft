@@ -8,8 +8,6 @@ pub(crate) enum GenericBrowserAdapter {
     Styles,
     Shapes,
     Swatches,
-    ToolPresets,
-    OtherPresets,
 }
 
 #[derive(Clone, Copy)]
@@ -40,8 +38,6 @@ impl GenericBrowserAdapter {
             crate::pickers::kind::PickerKind::Style => Some(Self::Styles),
             crate::pickers::kind::PickerKind::Shape => Some(Self::Shapes),
             crate::pickers::kind::PickerKind::Swatch => Some(Self::Swatches),
-            crate::pickers::kind::PickerKind::ToolPreset => Some(Self::ToolPresets),
-            crate::pickers::kind::PickerKind::CloneSource => Some(Self::OtherPresets),
             crate::pickers::kind::PickerKind::Brush => None,
         }
     }
@@ -53,13 +49,11 @@ impl GenericBrowserAdapter {
             Self::Styles => "style.presets",
             Self::Shapes => "shape.presets",
             Self::Swatches => "swatches",
-            Self::ToolPresets => "tool.presets",
-            Self::OtherPresets => "cloneSource",
         }
     }
 
     pub(crate) fn supports_append_default(self) -> bool {
-        !matches!(self, Self::ToolPresets | Self::OtherPresets)
+        true
     }
 
     pub(crate) fn supports_import(self) -> bool {
@@ -79,9 +73,9 @@ impl GenericBrowserAdapter {
     }
 
     /// Whether the New Preset entry is present and whether it is enabled. Shapes intentionally
-    /// omit the entry; Patterns and Clone Source retain a disabled entry for menu consistency.
+    /// omit the entry; Patterns retain a disabled entry for menu consistency.
     pub(crate) fn new_preset_menu(self) -> (bool, bool) {
-        (!matches!(self, Self::Shapes), !matches!(self, Self::Patterns | Self::OtherPresets))
+        (!matches!(self, Self::Shapes), !matches!(self, Self::Patterns))
     }
 
     pub(crate) fn creation_dialog(self) -> CreationDialog {
@@ -89,7 +83,7 @@ impl GenericBrowserAdapter {
             Self::Gradients => CreationDialog::GradientNamed,
             Self::Styles => CreationDialog::StyleFromLayer,
             Self::Swatches => CreationDialog::SharedNamed,
-            Self::Patterns | Self::Shapes | Self::ToolPresets | Self::OtherPresets => CreationDialog::BrowserAction,
+            Self::Patterns | Self::Shapes => CreationDialog::BrowserAction,
         }
     }
 
@@ -191,8 +185,6 @@ impl GenericBrowserAdapter {
             Self::Styles => app.session.presets.styles.iter().map(|g| g.name.clone()).collect(),
             Self::Shapes => app.session.presets.shapes.iter().map(|g| g.name.clone()).collect(),
             Self::Swatches => app.session.presets.swatches.iter().map(|g| g.name.clone()).collect(),
-            Self::ToolPresets => Vec::new(),
-            Self::OtherPresets => Vec::new(),
         }
     }
 
@@ -211,20 +203,11 @@ impl GenericBrowserAdapter {
             Self::Swatches => {
                 app.session.presets.swatches.iter().find(|g| g.name == group).map(|g| g.items.iter().map(|i| i.name.clone()).collect()).unwrap_or_default()
             }
-            Self::ToolPresets if group.is_empty() => app.session.presets.tool_presets.iter().map(|p| p.name.clone()).collect(),
-            Self::ToolPresets => Vec::new(),
-            Self::OtherPresets => Vec::new(),
         }
     }
 
     pub(crate) fn root_item_group(self, app: &crate::PhotocraftApp) -> Option<String> {
-        if matches!(self, Self::Gradients) {
-            Some("__photocraft_root_items__".into())
-        } else if matches!(self, Self::ToolPresets | Self::OtherPresets) {
-            None
-        } else {
-            self.group_names(app).into_iter().next()
-        }
+        if matches!(self, Self::Gradients) { Some("__photocraft_root_items__".into()) } else { self.group_names(app).into_iter().next() }
     }
     pub(crate) fn root_item_keys(self, app: &crate::PhotocraftApp) -> Vec<String> {
         if matches!(self, Self::Gradients) {
@@ -243,9 +226,6 @@ impl GenericBrowserAdapter {
         matches!(self, Self::Gradients)
     }
     pub(crate) fn item_group(self, app: &crate::PhotocraftApp, key: &str) -> Option<String> {
-        if matches!(self, Self::ToolPresets) {
-            return app.session.presets.tool_presets.iter().any(|preset| preset.name == key).then(String::new);
-        }
         self.group_names(app).into_iter().find(|g| self.group_item_keys(app, g).iter().any(|k| k == key))
     }
     pub(crate) fn item_index(self, app: &crate::PhotocraftApp, group: &str, key: &str) -> Option<usize> {
@@ -455,11 +435,6 @@ mod generic_action_tests {
         let swatches = GenericBrowserAdapter::for_kind(crate::pickers::kind::PickerKind::Swatch).unwrap();
         assert!(swatches.supports_exchange_export());
         assert_eq!(swatches.creation_dialog(), super::CreationDialog::SharedNamed);
-
-        let clone_source = GenericBrowserAdapter::for_kind(crate::pickers::kind::PickerKind::CloneSource).unwrap();
-        assert_eq!(clone_source.new_preset_menu(), (true, false));
-        assert!(!clone_source.supports_append_default());
-        assert!(!clone_source.supports_import());
 
         assert!(crate::pickers::kind::PickerKind::from_panel("unknown-picker").is_none());
 

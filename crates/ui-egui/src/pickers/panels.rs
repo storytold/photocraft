@@ -1,12 +1,9 @@
 //! Window › Gradients, Patterns (tabs of the Color card, as in Photoshop's Essentials workspace),
-//! Styles, Shapes, Tool Presets and Clone Source (floating panels).
+//! Styles, Shapes and Tool Presets (floating panels).
 //!
-//! The preset panels share one browser: nested groups with disclosure triangles, a thumbnail grid (or a
-//! list when the size slider is at its minimum), a rename field, a context menu (Rename, Delete,
-//! Move to group) and the Photoshop footer (size slider · New Group · New · Delete). Clicking a
-//! preset selects it, double-clicking or dragging it onto the canvas applies it. Every action is
-//! an engine command (`gradient.presets.*`, `pattern.presets.*`, `style.presets.*`,
-//! `shape.presets.*`, `tool.presets.*`, `cloneSource.*`); this module only draws and dispatches.
+//! Asset preset panels share a browser with nested groups, a thumbnail grid, rename and context
+//! menus. Tool Presets has its own dedicated list UI and controls; it shares docking chrome, not
+//! the generic asset browser. Actions dispatch to their respective engine commands.
 
 use egui::{Align2, FontId, Rect, Sense, pos2, vec2};
 use serde_json::{Value, json};
@@ -41,15 +38,8 @@ use crate::pickers::browser::browser_actions::run;
 #[cfg(test)]
 use crate::pickers::state::PresetUi;
 
-const PANELS: [&str; 7] = [
-    "window.panel.gradients",
-    "window.panel.patterns",
-    "window.panel.swatches",
-    "window.panel.styles",
-    "window.panel.shapes",
-    "window.panel.toolPresets",
-    "window.panel.cloneSource",
-];
+const PANELS: [&str; 6] =
+    ["window.panel.gradients", "window.panel.patterns", "window.panel.swatches", "window.panel.styles", "window.panel.shapes", "window.panel.toolPresets"];
 
 /// Standard preset pickers are rendered by the shared docking surface.
 pub fn shared_docking(id: &str) -> bool {
@@ -463,7 +453,7 @@ mod tests {
         // Choosing a shared-docking picker again closes it.
         invoke(&mut app, &ctx, "window.panel.patterns", Value::Null).unwrap();
         assert!(!app.ui.docking.as_ref().is_some_and(|layout| layout.contains(&"patterns".to_owned())));
-        for id in ["window.panel.styles", "window.panel.shapes", "window.panel.toolPresets", "window.panel.cloneSource"] {
+        for id in ["window.panel.styles", "window.panel.shapes", "window.panel.toolPresets"] {
             invoke(&mut app, &ctx, id, Value::Null).unwrap();
             let panel = id.strip_prefix("window.panel.").unwrap();
             assert!(
