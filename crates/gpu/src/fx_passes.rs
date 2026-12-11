@@ -36,6 +36,8 @@ impl Compositor {
         let mut rebuild = true;
         // The shape over the whole region when a move check computed it and it differed.
         let mut fresh = None;
+        // Kept maps moved with the layer: programs that sample the document by position redo.
+        let mut moved = false;
         if prev == Some(region)
             && let Some(e) = self.fx.get(&key)
         {
@@ -69,6 +71,7 @@ impl Compositor {
                         e.shape_key = shape_key;
                     }
                     rebuild = false;
+                    moved = true;
                     photocraft_raster::scratch::give(v);
                 }
                 _ => fresh = Some(v),
@@ -176,7 +179,10 @@ impl Compositor {
                 continue;
             }
             let Some(e) = self.fx.get_mut(&key) else { return Ok(()) };
-            let same = e.progs[i].key == prog.key && e.progs[i].maps.len() == prog.maps;
+            // A texture placed in document space (not linked to the layer) stays put while the
+            // layer moves, so its maps change even when the program does not.
+            let anchored = moved && prog.stages.iter().any(|s| s.pattern.is_some());
+            let same = e.progs[i].key == prog.key && e.progs[i].maps.len() == prog.maps && !anchored;
             let d = if same { damage } else { region };
             if d.is_empty() {
                 continue;
