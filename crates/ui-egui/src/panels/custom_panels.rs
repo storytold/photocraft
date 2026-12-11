@@ -599,6 +599,9 @@ pub fn restore(app: &mut PhotocraftApp) {
 /// This is restoration cleanup, not a layout edit, so it applies under Lock Workspace too, and it also forgets the
 /// closed-panel records of deleted panels, so reopening a group they shared doesn't try to bring them back.
 pub fn close_stale(app: &mut PhotocraftApp) {
+    // Definitions changed through the preferences count first: only panels that are really gone are removed.
+    // (`restore` calls this again once it has read them, when the saved value already matches, so this ends.)
+    sync_from_prefs(app);
     let live: std::collections::BTreeSet<u64> = app.ui.custom_panels.panels.iter().map(|panel| panel.uid).collect();
     let gone = |id: &String| uid_of(id).is_some_and(|uid| !live.contains(&uid));
     let stale: Vec<String> = app.ui.docking.layout().panels().into_iter().filter(|id| gone(id)).cloned().collect();
@@ -2380,5 +2383,23 @@ mod tests {
         app.session.prefs.remember(|prefs| prefs.custom_panels = saved);
         inv(&mut app, &ctx, "window.panel.float", json!({"panel": dock_id(77)})).unwrap();
         assert!(app.ui.docking.layout().floating.iter().any(|window| window.contains(&dock_id(77))));
+    }
+
+    #[test]
+    fn workspace_cleanup_reads_definitions_restored_through_the_preferences() {
+        let (mut app, ctx) = app();
+        inv(&mut app, &ctx, "window.customPanel.new", json!({"name": "P", "edit": false})).unwrap();
+        let uid = app.ui.custom_panels.panels[0].uid;
+        let saved = app.session.prefs().custom_panels.clone();
+        // A saved layout with P, as a workspace keeps it.
+        let layout = crate::dock::snapshot(&app);
+        // P is cleared and read, then comes back through the preferences before any panel command.
+        app.session.prefs.remember(|prefs| prefs.custom_panels = Value::Null);
+        sync_from_prefs(&mut app);
+        assert!(!is_open(&app, uid));
+        app.session.prefs.remember(|prefs| prefs.custom_panels = saved);
+        // Restoring the layout (as Reset and Select do) keeps P, which exists again.
+        crate::dock::apply(&mut app, &layout);
+        assert!(is_open(&app, uid));
     }
 }
