@@ -161,15 +161,20 @@ fn free_group(name: &str, max_bytes: usize, taken: impl Fn(&str) -> bool) -> Str
         .unwrap_or_else(|| name.to_string())
 }
 
-fn add_abr_presets(s: &mut Session, p: &Value, mut group: String, imp: photocraft_io::abr_map::AbrImport) -> Result<Value> {
+fn add_abr_presets(s: &mut Session, p: &Value, group: String, imp: photocraft_io::abr_map::AbrImport) -> Result<Value> {
     let max_bytes = photocraft_io::abr_map::MAX_GROUP_NAME_BYTES;
-    group.truncate(group.floor_char_boundary(max_bytes));
     // A file whose name matches a group already in the library becomes a new group beside it, as
     // in Photoshop, unless `replace` asks to drop that group's own presets first: the group name
     // is only the file name, and the library is outside document history (#10640).
     let group = if p.get("replace").and_then(Value::as_bool).unwrap_or(false) {
+        let bounded = &group[..group.floor_char_boundary(max_bytes)];
+        // A legacy or renamed group can be longer than the ABR import cap. Do not delete another
+        // group that happens to match its shortened destination, or mix the two on import.
+        if bounded != group.as_str() && s.tools.presets.iter().any(|x| x.group == bounded) {
+            return Err(bad("brush.presets.importAbr", "the replacement group name is too long and its shortened name is already in use"));
+        }
         std::sync::Arc::make_mut(&mut *s.tools.presets).retain(|x| x.builtin || x.group != group);
-        group
+        bounded.to_owned()
     } else {
         // One pass over the library, not one per numbered candidate.
         let groups: std::collections::HashSet<&str> = s.tools.presets.iter().map(|x| x.group.as_str()).collect();
@@ -545,12 +550,33 @@ mod tests {
         let base = format!("{}x", "筆".repeat(85));
         let second = format!("{} (2)", "筆".repeat(84));
         let third = format!("{} (3)", "筆".repeat(84));
-        for (replace, expected) in [(false, &base), (false, &second), (false, &third), (true, &base)] {
-            let out = s.execute("brush.presets.importAbr", json!({"data": data, "group": long, "replace": replace})).unwrap();
+        for (group, replace, expected) in [(&long, false, &base), (&long, false, &second), (&long, false, &third), (&base, true, &base)] {
+            let out = s.execute("brush.presets.importAbr", json!({"data": data, "group": group, "replace": replace})).unwrap();
             assert_eq!(out["group"].as_str(), Some(expected.as_str()));
             assert_eq!(s.tools.presets.iter().filter(|p| !p.builtin && p.group == *expected).count(), 2);
         }
         assert!(s.tools.presets.iter().all(|p| p.group.len() <= photocraft_io::abr_map::MAX_GROUP_NAME_BYTES));
+    }
+
+    #[test]
+    fn replacing_an_overlong_abr_group_cannot_remove_its_shorter_neighbor() {
+        let mut s = crate::session();
+        let data = photocraft_paint::tile::b64_encode(&abr_v2());
+        let short = "筆".repeat(85);
+        let long = "筆".repeat(86);
+        s.execute("brush.presets.importAbr", json!({"data": data, "group": short})).unwrap();
+        s.execute("brush.presets.importAbr", json!({"data": data, "group": "Copy"})).unwrap();
+        s.execute("brush.presets.renameGroup", json!({"group": "Copy", "newName": long})).unwrap();
+        let records = |s: &Session| s.tools.presets.iter().map(|p| (p.group.clone(), p.name.clone())).collect::<Vec<_>>();
+        let original = records(&s);
+        let error = s.execute("brush.presets.importAbr", json!({"data": data, "group": long, "replace": true})).unwrap_err();
+        assert!(error.to_string().contains("shortened name is already in use"), "{error}");
+        assert_eq!(records(&s), original, "neither group is changed");
+        s.execute("brush.presets.deleteGroup", json!({"group": short})).unwrap();
+        let out = s.execute("brush.presets.importAbr", json!({"data": data, "group": long, "replace": true})).unwrap();
+        assert_eq!(out["group"], short);
+        assert_eq!(s.tools.presets.iter().filter(|p| p.group == short).count(), 2);
+        assert!(s.tools.presets.iter().all(|p| p.group != long));
     }
 
     #[test]
