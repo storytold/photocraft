@@ -32,6 +32,23 @@ mod tests;
 pub(crate) fn filter_preview_factor(app: &PhotocraftApp, doc: &Document, cmd: &str, params: &serde_json::Value) -> u32 {
     // A smart filter edit re-renders the whole stack: every stage constrains the factor.
     let k = crate::filter_dialog::smart_preview_factor(doc, cmd, params, crate::proxy::app_factor(app, doc));
+    filter_preview_view_limit(app, doc, k)
+}
+
+/// Plan an ordinary filter request, preserving the Smart Filter planner when the request targets a Smart Object.
+pub(crate) fn direct_filter_preview_factor(app: &PhotocraftApp, doc: &Document, cmd: &str, params: &serde_json::Value) -> u32 {
+    if cmd == "filter.noise.median"
+        && let Ok(id) = photocraft_engine::commands::layer_param(&app.session, params)
+        && doc.layer(id).is_some_and(|layer| matches!(layer.content, photocraft_doc::LayerContent::Raster(_)))
+    {
+        // Check the rounded radius at the actual view ceiling. A smaller factor can fit it less well.
+        let k = filter_preview_view_limit(app, doc, crate::proxy::app_factor(app, doc));
+        return crate::filter_dialog::median_preview_factor(params, k);
+    }
+    filter_preview_factor(app, doc, cmd, params)
+}
+
+fn filter_preview_view_limit(app: &PhotocraftApp, doc: &Document, k: u32) -> u32 {
     if cfg!(target_arch = "wasm32") { k } else { crate::proxy::view_factor(k, app.current_zoom(), crate::proxy::planning_area(app, doc)) }
 }
 
@@ -115,7 +132,7 @@ pub(crate) fn ensure_filter_preview(app: &mut PhotocraftApp, idx: usize, ctx: &e
     let st = app.session.documents().get(idx)?;
     let bounds = st.doc.bounds();
     // Fade previews at full size: it blends one area, like OK does, and has no proxy (#8230).
-    let k = if cmd == FADE { 1 } else { filter_preview_factor(app, &st.doc, &cmd, &params) };
+    let k = if cmd == FADE { 1 } else { direct_filter_preview_factor(app, &st.doc, &cmd, &params) };
     // A view that shows only part of RGB draws an opaque channel picture over the composite.
     // Channel adjustments do not change the canvas size or colour mode. The overlay reads the
     // exact preview document, so it does not need a full RGB texture beneath it. Pattern Preview
