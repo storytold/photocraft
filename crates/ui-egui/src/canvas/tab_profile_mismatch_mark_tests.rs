@@ -3,6 +3,7 @@
 //! when the working space is assigned again or the preview is cancelled. Untagged and 32-bit documents keep the tab as
 //! it was.
 
+use photocraft_engine::color_cmds::ColorExt;
 use serde_json::json;
 
 use super::tabs::tab_title_at;
@@ -69,7 +70,7 @@ fn the_assign_profile_preview_shows_the_mark_and_cancel_takes_it_away() {
     }
     assert!(title(&app).ends_with("(RGB/8*)"), "previewing: {}", title(&app));
     assert!(
-        app.session.active().unwrap().doc.icc_profile.as_ref().is_some_and(|t| !app.session.color.differs_from_working(photocraft_color::ColorMode::Rgb, t)),
+        app.session.active().unwrap().doc.icc_profile.as_ref().is_some_and(|t| !app.session.color().differs_from_working(photocraft_color::ColorMode::Rgb, t)),
         "the document itself is unchanged"
     );
     crate::dialogs::cancel(&mut app, &ctx, id).unwrap();
