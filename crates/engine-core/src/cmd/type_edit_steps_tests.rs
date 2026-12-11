@@ -148,3 +148,73 @@ fn the_journal_follows_the_steps() {
     step(&mut s, "type-2", "forward");
     assert!(replayed(&s).contains(&"Hi!?".to_string()), "{:?}", s.journal);
 }
+
+/// A step takes its own change's entry out of the journal even when an entry journaled outside
+/// history (a new swatch) came after it; that entry stays.
+#[test]
+fn a_step_takes_its_own_entry_past_a_later_one() {
+    let mut s = session();
+    let id = s.execute("type.create", json!({"x": 10, "y": 50, "text": "Hi", "size": 20})).unwrap()["layer"].as_u64().unwrap();
+    s.execute("type.create", json!({"x": 10, "y": 80, "text": "Other", "size": 20})).unwrap();
+    append(&mut s, id, "type-2", "!");
+    append(&mut s, id, "type-2", "?");
+    s.execute("swatches.add", json!({"color": {"model": "rgb", "values": [255, 0, 0]}})).unwrap();
+    let swatch = s.journal.last().cloned().unwrap();
+    assert_eq!(swatch.0, "swatches.add", "the swatch is journaled: {:?}", s.journal);
+
+    assert_eq!(step(&mut s, "type-2", "back")["stepped"], true);
+    assert_eq!(text(&s, id), "Hi!");
+    assert!(replayed(&s).contains(&"Hi!".to_string()), "{:?}", s.journal);
+    assert!(s.journal.contains(&swatch), "the later entry stays");
+    step(&mut s, "type-2", "forward");
+    assert!(replayed(&s).contains(&"Hi!?".to_string()), "{:?}", s.journal);
+}
+
+/// Taking back a style change made while typing a new text lets the keystrokes taken back after
+/// it leave the new text's entry too, as they would without the style change.
+#[test]
+fn a_style_step_taken_back_lets_the_keystrokes_fold_again() {
+    let mut s = session();
+    let id = s.execute("type.create", json!({"x": 10, "y": 50, "text": "", "size": 20, "coalesce": "type-1"})).unwrap()["layer"].as_u64().unwrap();
+    append(&mut s, id, "type-1", "Hello");
+    s.execute("type.setStyle", json!({"layer": id, "size": 30, "coalesce": "type-1"})).unwrap();
+    step(&mut s, "type-1", "back");
+    step(&mut s, "type-1", "back");
+    assert_eq!(text(&s, id), "");
+    assert_eq!(replayed(&s), [text(&s, id)], "{:?}", s.journal);
+    step(&mut s, "type-1", "forward");
+    assert_eq!(replayed(&s), [text(&s, id)], "{:?}", s.journal);
+}
+
+/// A recording that starts inside a session cannot take back the changes before it: they are
+/// not in it, so stepping back would change the text with nothing recorded. Undo does the rest.
+#[test]
+fn a_recording_starts_after_the_steps() {
+    let mut s = session();
+    let id = s.execute("type.create", json!({"x": 10, "y": 50, "text": "Hi", "size": 20})).unwrap()["layer"].as_u64().unwrap();
+    s.execute("type.create", json!({"x": 10, "y": 80, "text": "Other", "size": 20})).unwrap();
+    append(&mut s, id, "type-2", "!");
+    append(&mut s, id, "type-2", "?");
+    s.execute("actions.record", json!({"name": "Rec"})).unwrap();
+    assert_eq!(step(&mut s, "type-2", "back")["stepped"], false);
+    assert_eq!(text(&s, id), "Hi!?");
+
+    // Changes made while recording still step.
+    append(&mut s, id, "type-2", "#");
+    assert_eq!(step(&mut s, "type-2", "back")["stepped"], true);
+    assert_eq!(text(&s, id), "Hi!?");
+}
+
+/// Purge › Histories counts the memory an open type edit's steps held among what it freed.
+#[test]
+fn purging_histories_counts_the_steps() {
+    let mut s = session();
+    let id = s.execute("type.create", json!({"x": 10, "y": 50, "text": "", "size": 40, "coalesce": "type-1"})).unwrap()["layer"].as_u64().unwrap();
+    for word in ["Hello", " big", " world"] {
+        append(&mut s, id, "type-1", word);
+    }
+    let held = s.active().unwrap().memory_bytes();
+    let r = s.execute("edit.purge.histories", json!({})).unwrap();
+    let freed = r["bytes"].as_u64().unwrap() as usize;
+    assert!(freed > 0 && freed <= held, "{r}");
+}

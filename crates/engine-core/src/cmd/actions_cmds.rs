@@ -543,6 +543,7 @@ fn record(s: &mut Session, p: &Value) -> Result<Value> {
         s.actions_mut().list.push(Action { set, ..Action::new(name, Vec::new()) }).map_err(|e| list_error("actions.record", e))?
     };
     s.recording.target = Some((s.journal.len(), idx));
+    crate::type_edit_steps::forget(s);
     note_automation_edit(s, idx);
     s.recording.take = s.recording.take.wrapping_add(1);
     let name = s.actions().list.action(idx).map(|a| a.name.clone()).unwrap_or_default();

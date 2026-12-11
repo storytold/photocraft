@@ -36,7 +36,9 @@ pub(super) fn purge(s: &mut Session, what: &str) -> Result<Value> {
         items.push("clipboard");
     }
     if matches!(what, "histories" | "all") {
-        let b = history_bytes(s, true);
+        // The states and an open type edit's steps go: the tiles only they hold are freed.
+        let held = |s: &Session| s.documents().iter().map(|d| d.memory_bytes()).sum::<usize>();
+        let b = held(s);
         if s.documents().iter().any(|d| d.history.can_undo() || d.history.can_redo()) {
             for st in &mut s.docs {
                 st.history.clear();
@@ -46,7 +48,7 @@ pub(super) fn purge(s: &mut Session, what: &str) -> Result<Value> {
                 st.coalesce = None;
                 st.type_steps = Default::default();
             }
-            freed += b;
+            freed += b.saturating_sub(held(s));
             items.push("histories");
         }
     }
