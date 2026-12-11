@@ -610,15 +610,13 @@ mod tests {
                 for projective in [false, true] {
                     let actual = if projective { place_source_projective(&src, rect, &h, Some(&warp)) } else { place_source(&src, rect, &t, Some(&warp)) }
                         .expect("place source");
-                    let expected = warp_mesh_surface(
-                        &src,
-                        rect,
-                        &|x, y| {
-                            let (u, v) = warp.map(x, y);
-                            if projective { h.apply(u, v) } else { (u + 12.0, v + 8.0) }
-                        },
-                        Interp::Bicubic,
-                    );
+                    let map = |x: f64, y: f64| {
+                        let (u, v) = warp.map(x, y);
+                        if projective { h.apply(u, v) } else { (u + 12.0, v + 8.0) }
+                    };
+                    let rest = |x: f64, y: f64| if projective { h.apply(x, y) } else { (x + 12.0, y + 8.0) };
+                    let expected = warp_mesh_surface_with(&src, rect, &map, Fold::Stack(&rest), warp_interp(Interp::Bicubic, src.format()), &Interrupt::NONE)
+                        .expect("not cancelled");
                     let area = actual.content_bounds().union(&expected.content_bounds());
                     assert_eq!(actual.read_region(area), expected.read_region(area), "{sample:?} {:?}, projective {projective}", warp.style);
                 }
