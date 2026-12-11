@@ -144,6 +144,9 @@ pub(super) fn rules(ctx: &egui::Context) -> Vec<SettingRule> {
             if prefs::LINUX_ONLY.contains(&path.as_str()) {
                 tweak(&mut rules, &path, |r| r.linux_only());
             }
+            if !cfg!(target_os = "windows") && prefs::WINDOWS_ONLY.contains(&path.as_str()) {
+                tweak(&mut rules, &path, |r| r.hidden());
+            }
             if read_at_launch(&path) {
                 tweak(&mut rules, &path, |r| r.restart());
             }
