@@ -72,6 +72,23 @@ fn doc(s: &Session) -> &Document {
     &s.active().unwrap().doc
 }
 
+/// A layer's stored PSD rect follows a crop and is dropped by a resample, so a later save never
+/// reuses a rect in an old coordinate system.
+#[test]
+fn stored_psd_rect_follows_a_crop_and_is_dropped_by_a_resize() {
+    let stored = Rect::new(0, 0, 40, 20);
+    let mut s = session();
+    s.edit("psd rect", |doc, active| {
+        doc.layer_mut(active.unwrap()).unwrap().psd_rect = Some(stored);
+        Ok(())
+    })
+    .unwrap();
+    s.execute("image.crop", json!({"x": 5, "y": 2, "width": 20, "height": 10})).unwrap();
+    assert_eq!(doc(&s).layers[1].psd_rect, Some(Rect::new(-5, -2, 35, 18)));
+    s.execute("image.imageSize", json!({"width": 10, "height": 5})).unwrap();
+    assert_eq!(doc(&s).layers[1].psd_rect, None);
+}
+
 /// Document-wide conversions must move every stored video frame, not just the displayed one (#4956).
 #[test]
 fn crop_moves_stored_video_frames() {

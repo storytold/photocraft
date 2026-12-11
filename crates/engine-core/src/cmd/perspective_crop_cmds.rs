@@ -271,6 +271,7 @@ fn apply(doc: &mut Document, q: &[[f64; 2]; 4], h: &Homography, size: (u32, u32)
     let bg = photocraft_raster::from_rgba(&doc.pixel_format(), [bg[0], bg[1], bg[2], 1.0]);
     let background_id = doc.background().map(|l| l.id);
     warp_layers(&mut doc.layers, h, interp, clip, &bg, background_id)?;
+    super::image_cmds::clear_psd_rects(&mut doc.layers);
     for ch in doc.channels.iter_mut().chain(doc.quick_mask.as_mut()) {
         ch.surface = warp_gray(&ch.surface, h, interp, clip)?;
     }

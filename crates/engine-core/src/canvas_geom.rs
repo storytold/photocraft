@@ -510,6 +510,7 @@ pub(crate) fn turn_canvas(doc: &mut Document, turn: Turn) {
     let (w, h) = (doc.size.width as i32, doc.size.height as i32);
     let map = turn.pixel_map(w, h);
     remap_pixels(doc, &map);
+    crate::image_cmds::clear_psd_rects(&mut doc.layers);
     let a = turn.affine(f64::from(doc.size.width), f64::from(doc.size.height));
     if turn.swaps() {
         doc.size = photocraft_doc::Size::new(doc.size.height, doc.size.width);
