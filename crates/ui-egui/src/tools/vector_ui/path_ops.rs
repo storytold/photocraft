@@ -1022,7 +1022,11 @@ fn aligned_offset_on(app: &PhotocraftApp, target: Option<(PathRef, &Path)>, offs
         .active()
         .and_then(|st| st.doc.layer(photocraft_doc::LayerId(id)))
         .is_some_and(|l| matches!(&l.content, LayerContent::Shape(sh) if sh.use_aligned_rendering));
-    let Some(bounds) = outline_bounds(path).filter(|_| aligned) else { return offset };
+    // Align Edges off: no need to walk the outline on every drag frame.
+    if !aligned {
+        return offset;
+    }
+    let Some(bounds) = outline_bounds(path) else { return offset };
     let snap = |edge: f64, d: f64| {
         let r = (edge + d).round() - edge;
         if r.is_finite() { r } else { d }
