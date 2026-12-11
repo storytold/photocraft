@@ -70,7 +70,7 @@ fn an_opacity_plus_reaches_the_typed_draft_before_the_number() {
     select_field(&mut h, "Opacity");
     h.event(egui::Event::Text("+".into()));
     h.run_steps(1);
-    assert_eq!(field(&h, "Opacity").accesskit_node().value().as_deref(), Some("+"), "the sign must reach the draft instead of being discarded");
+    assert_eq!(field(&h, "Opacity").accesskit_node().value().as_deref(), Some("+ %"), "the sign must reach the draft before the percent unit");
     h.event(egui::Event::Text("4".into()));
     h.run_steps(1);
     h.key_press(Key::Enter);
