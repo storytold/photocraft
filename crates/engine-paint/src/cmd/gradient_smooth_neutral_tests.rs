@@ -29,6 +29,10 @@ fn neutral_bakes_keep_equal_float_channels_and_exact_end_colors() {
 }
 
 fn draw(method: GradientMethod, mode: BlendMode, dither: Option<bool>, backdrop: [f32; 4]) -> Session {
+    draw_with_stops(method, mode, dither, backdrop, None)
+}
+
+fn draw_with_stops(method: GradientMethod, mode: BlendMode, dither: Option<bool>, backdrop: [f32; 4], stops: Option<serde_json::Value>) -> Session {
     let mut s = crate::session();
     s.execute("file.new", json!({"width": 800, "height": 8, "mode": "rgb", "depth": 8, "background": "transparent"})).unwrap();
     s.edit("Paint the opaque control row", |doc, _| {
@@ -39,8 +43,13 @@ fn draw(method: GradientMethod, mode: BlendMode, dither: Option<bool>, backdrop:
         Ok(())
     })
     .unwrap();
-    let mut params = json!({"from": [100, ROW], "to": [700, ROW], "style": "linear", "colors": ["#000000", "#ffffff"], "classic": true,
+    let mut params = json!({"from": [100, ROW], "to": [700, ROW], "style": "linear", "classic": true,
         "method": method.name(), "mode": mode.label()});
+    if let Some(stops) = stops {
+        params["stops"] = stops;
+    } else {
+        params["colors"] = json!(["#000000", "#ffffff"]);
+    }
     if let Some(dither) = dither {
         params["dither"] = json!(dither);
     }
@@ -92,15 +101,49 @@ fn default_dither_keeps_the_rgb8_ramp_neutral_over_red() {
 }
 
 #[test]
+fn normal_dither_keeps_the_exact_ends_and_retains_one_step_of_noise_on_the_ramp() {
+    for method in [GradientMethod::Smooth, GradientMethod::Perceptual] {
+        let dithered = draw(method, BlendMode::Normal, None, RED);
+        let plain = draw(method, BlendMode::Normal, Some(false), RED);
+        let dithered = painted_surface(&dithered);
+        let plain = painted_surface(&plain);
+        for y in 0..8 {
+            for (range, expected) in [(0..101, [0.0, 0.0, 0.0, 1.0]), (701..800, [1.0; 4])] {
+                for x in range {
+                    assert_eq!(dithered.rgba(x, y), expected, "{method:?} at ({x}, {y})");
+                }
+            }
+        }
+        let code = |value: f32| (value * 255.0).round() as u8;
+        let differences = (101..701).map(|x| code(dithered.rgba(x, ROW)[0]).abs_diff(code(plain.rgba(x, ROW)[0]))).collect::<Vec<_>>();
+        assert!(differences.iter().all(|&difference| difference <= 1), "{method:?} dither moves a ramp value by more than one step");
+        assert!(differences.contains(&1), "{method:?} keeps dither on the ramp");
+    }
+}
+
+#[test]
 fn dithered_neutral_vivid_light_keeps_black_and_white() {
     for method in [GradientMethod::Smooth, GradientMethod::Perceptual] {
         let dithered = draw(method, BlendMode::VividLight, None, RED);
         let surface = painted_surface(&dithered);
-        for (range, expected) in [(50..82, [0.0, 0.0, 0.0, 1.0]), (730..762, [1.0; 4])] {
+        for (range, expected) in [(0..101, [0.0, 0.0, 0.0, 1.0]), (701..800, [1.0; 4])] {
             for x in range {
                 assert_eq!(surface.rgba(x, ROW), expected, "{method:?} at x={x}");
             }
         }
+    }
+}
+
+#[test]
+fn dither_reaches_an_exact_black_stop_inside_the_ramp() {
+    for method in [GradientMethod::Smooth, GradientMethod::Perceptual] {
+        let stops = json!([[0.0, "#000000"], [0.5, "#000000"], [1.0, "#ffffff"]]);
+        let plain = draw_with_stops(method, BlendMode::VividLight, Some(false), RED, Some(stops.clone()));
+        let dithered = draw_with_stops(method, BlendMode::VividLight, None, RED, Some(stops));
+        let plain = painted_surface(&plain);
+        let dithered = painted_surface(&dithered);
+        assert!((180..320).all(|x| plain.rgba(x, ROW) == [0.0, 0.0, 0.0, 1.0]), "{method:?}: exact black before dithering");
+        assert!((180..320).any(|x| dithered.rgba(x, ROW) == RED), "{method:?}: noise still reaches exact black inside the ramp");
     }
 }
 

@@ -175,13 +175,22 @@ fn gradient(s: &mut Session, p: &Value) -> Result<Value> {
     // where straight stops give 0.0625.
     let method_param = p.get("method");
     let method = method_param.and_then(Value::as_str).and_then(photocraft_io::GradientMethod::from_name);
-    let (stops, neutral_rgb8) = match method {
+    let dither = GradientDither::from(b(p, "dither", true)); // Photoshop dithers by default.
+    let (stops, dither) = match method {
         Some(m) if stops.len() >= 2 => {
             let smoothness = (f(p, "smoothness", 100.0) / 100.0).clamp(0.0, 1.0);
             let rgb8_pixels = matches!(m, photocraft_io::GradientMethod::Smooth | photocraft_io::GradientMethod::Perceptual)
                 && crate::channel_cmds::target_of(p) == crate::channel_cmds::Target::Pixels
                 && s.active().is_some_and(|st| st.doc.mode == photocraft_color::ColorMode::Rgb && st.doc.depth == photocraft_color::SampleType::U8);
-            let neutral_rgb8 = rgb8_pixels && stops.iter().all(|(_, [r, g, b, _])| r == g && g == b && (0.0..=1.0).contains(r));
+            let dither = if dither == GradientDither::On
+                && rgb8_pixels
+                && shape == GradientShape::Linear
+                && stops.iter().all(|(_, [r, g, b, _])| r == g && g == b && (0.0..=1.0).contains(r))
+            {
+                GradientDither::RampOnly
+            } else {
+                dither
+            };
             // Smooth at 100 % Smoothness bakes the colour and opacity stops apart: the colours by
             // the method, the opacity by Smooth's measured transparency curve (#12010). Merged
             // stops would take the nearest stop's alpha. Other Smoothness values keep that path;
@@ -219,9 +228,9 @@ fn gradient(s: &mut Session, p: &Value) -> Result<Value> {
                         .collect()
                 }
             };
-            (baked, neutral_rgb8)
+            (baked, dither)
         }
-        _ => (stops, false),
+        _ => (stops, dither),
     };
     let reverse = b(p, "reverse", false);
     let opacity = opacity(p, "paint.gradient")?;
@@ -231,13 +240,6 @@ fn gradient(s: &mut Session, p: &Value) -> Result<Value> {
     if mode == FillMode::Behind && target != crate::channel_cmds::Target::Pixels {
         return Err(EngineError::BadParams { cmd: "paint.gradient".into(), msg: "mode `behind` paints only a layer's pixels, not a mask or channel".into() });
     }
-    // Photoshop dithers by default. Preserve the exact neutral endpoints that Vivid Light relies on.
-    let dither_enabled = b(p, "dither", true);
-    let dither = if dither_enabled && neutral_rgb8 && mode == FillMode::Blend(photocraft_color::BlendMode::VividLight) {
-        GradientDither::PreserveBlackAndWhite
-    } else {
-        GradientDither::from(dither_enabled)
-    };
     let layer = if p.get("layer").is_some() { Some(crate::commands::layer_param(s, p)?) } else { s.active().and_then(|st| st.active_layer) };
     s.edit(step_name(p), |doc, _| {
         // The measured 50% setting uses 8-bit source coverage for these layer masks and Classic pixel gradients.
