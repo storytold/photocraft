@@ -428,7 +428,7 @@ pub fn specs() -> Vec<CommandSpec> {
 
 #[path = "path_component_clipboard.rs"]
 mod component_clipboard;
-pub use component_clipboard::components_copied_last;
+pub use component_clipboard::{components_copied_last, pixels_clipboard_clearing};
 
 #[cfg(test)]
 mod tests {

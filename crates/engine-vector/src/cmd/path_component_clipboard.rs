@@ -70,6 +70,7 @@ fn copy_components(s: &mut Session, p: &Value) -> Result<Value> {
     }
     let count = picked.iter().filter(|v| **v).count();
     s.path_clipboard = Some((copy, s.clipboard.revision()));
+    s.path_clipboard_overtaken = false;
     Ok(json!({ "components": count }))
 }
 
@@ -112,10 +113,19 @@ fn paste_components(s: &mut Session, p: &Value) -> Result<Value> {
 }
 
 /// Is the path components copy newer than the pixel clipboard: no pixels were copied since? An
-/// empty pixel clipboard holds nothing newer (an imported image that went stale was dropped), so
-/// the components stay the copy then.
+/// empty pixel clipboard holds nothing newer when the image that was there came before the
+/// components (an imported image that went stale was dropped), so they stay the copy then; not
+/// when pixels were copied after them and then dropped ([`pixels_clipboard_clearing`]).
 pub fn components_copied_last(s: &Session) -> bool {
-    s.path_clipboard.as_ref().is_some_and(|(_, revision)| s.clipboard.is_none() || *revision == s.clipboard.revision())
+    !s.path_clipboard_overtaken && s.path_clipboard.as_ref().is_some_and(|(_, revision)| s.clipboard.is_none() || *revision == s.clipboard.revision())
+}
+
+/// Call before the pixel clipboard is emptied other than by Purge: pixels copied after the
+/// components, which are about to go, still make the components the older copy.
+pub fn pixels_clipboard_clearing(s: &mut Session) {
+    if s.path_clipboard.as_ref().is_some_and(|(_, revision)| *revision != s.clipboard.revision()) {
+        s.path_clipboard_overtaken = true;
+    }
 }
 
 pub(super) fn specs() -> [crate::commands::CommandSpec; 2] {

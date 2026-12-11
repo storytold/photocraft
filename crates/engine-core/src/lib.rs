@@ -264,6 +264,10 @@ pub struct Session {
     /// Path components copied with Path Selection (`path.copyComponents`, #7321), and the pixel
     /// clipboard's revision then: Paste adds them to a path while no pixels were copied since.
     pub path_clipboard: Option<(photocraft_doc::Path, craft_tracked::Revision)>,
+    /// Pixels were copied after `path_clipboard` and have since left the pixel clipboard (an imported
+    /// image that went stale was dropped): the components are still older than that copy. Cleared by
+    /// the next component copy.
+    pub path_clipboard_overtaken: bool,
     /// Layers panel row menu › Copy Shape Attributes (#18487).
     pub shape_attributes_clipboard: Option<CopiedShapeAttributes>,
     /// Open Edit Contents documents and the smart objects they update.

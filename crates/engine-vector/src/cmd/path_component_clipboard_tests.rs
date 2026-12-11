@@ -54,6 +54,20 @@ fn components_stay_the_copy_while_the_pixel_clipboard_is_empty() {
 }
 
 #[test]
+fn pixels_copied_after_the_components_keep_them_older_once_dropped() {
+    let mut s = session();
+    s.execute("path.set", json!({"name": "Saved", "path": {"subpaths": [square(0, "combine")]}})).unwrap();
+    s.execute("path.copyComponents", json!({"name": "Saved", "subpaths": [0]})).unwrap();
+    s.execute("select.all", json!({})).unwrap();
+    s.execute("edit.copy", json!({})).unwrap();
+    crate::path_edit_cmds::pixels_clipboard_clearing(&mut s);
+    *s.clipboard = None;
+    assert!(!crate::path_edit_cmds::components_copied_last(&s), "the dropped pixels were copied after them");
+    s.execute("path.copyComponents", json!({"name": "Saved", "subpaths": [0]})).unwrap();
+    assert!(crate::path_edit_cmds::components_copied_last(&s), "a new component copy is the newest again");
+}
+
+#[test]
 fn a_copied_component_keeps_its_operation_and_its_joined_subpaths() {
     let mut s = session();
     let path = json!({"subpaths": [square(0, "combine"), square(40, "subtract"), square(45, "join"), square(80, "combine")]});
