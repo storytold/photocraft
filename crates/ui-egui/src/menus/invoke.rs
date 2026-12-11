@@ -114,7 +114,7 @@ pub(crate) fn invoke_typed(app: &mut PhotocraftApp, ctx: &egui::Context, id: &st
     }
     // The View items the menu greys with no document open change nothing then, so no later document opens flipped (#19551).
     if crate::view_cmds::needs_document(id) && app.session.active().is_none() {
-        return Err(tl!("No document is open.").into());
+        return Err(EngineError::Automation { code: AutomationErrorCode::NoDocument, message: tl!("No document is open.").into() });
     }
     if crate::discard_ui::intercept(app, id, &params) {
         return Ok(Value::Null);

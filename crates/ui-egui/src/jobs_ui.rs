@@ -481,7 +481,7 @@ fn start_save_typed(
     if let Some(index) = app.session.active_index() {
         app.session.own_mask_overlay(index);
     }
-    let st = app.session.active().ok_or("no document")?;
+    let st = app.session.active().ok_or_else(|| EngineError::Automation { code: AutomationErrorCode::NoDocument, message: "no document".into() })?;
     let (snapshot, doc, revision) = (Arc::clone(&st.doc), st.doc.id, st.revision);
     let label = crate::i18n::fmt(tl!("Saving {name}"), &[("name", &name)]);
     let target = path.clone();
