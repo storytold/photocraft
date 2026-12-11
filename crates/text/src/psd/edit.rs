@@ -37,6 +37,13 @@ pub(super) fn copies_fit_plus(v: &E, copies: usize, extra_nodes: usize, extra_by
         && b.saturating_add(extra_bytes).checked_mul(copies).is_some_and(|t| t <= MAX_COPIED_BYTES)
 }
 
+/// Whether every value `copies` yields fits [`MAX_COPIED_NODES`] and [`MAX_COPIED_BYTES`] taken
+/// together (stops at the first one over).
+pub(super) fn all_copies_fit<'a>(copies: impl IntoIterator<Item = &'a E>) -> bool {
+    let (mut nodes, mut bytes) = (MAX_COPIED_NODES, MAX_COPIED_BYTES);
+    copies.into_iter().all(|v| fits_budget(v, &mut nodes, &mut bytes))
+}
+
 /// Values at most this large survive [`compact`]: far above any style value Photoshop writes.
 const SMALL_NODES: usize = 256;
 const SMALL_BYTES: usize = 4096;

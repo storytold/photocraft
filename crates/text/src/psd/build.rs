@@ -1,5 +1,6 @@
 use super::edit::{
-    TEMPLATE_NODES, compact, copies_fit_plus, edited_object, fits, is_stub, names_one_frame, new_object, pad_frames, td_edited_object, with_modes,
+    TEMPLATE_NODES, all_copies_fit, compact, copies_fit_plus, edited_object, fits, is_stub, names_one_frame, new_object, pad_frames, td_edited_object,
+    with_modes,
 };
 use super::import::{OPENTYPE_KEYS, TXT2_FEATURES, TXT2_STYLISTIC_SETS, kern_units, manual, object_frame, pair_runs, parse_txt2, postscript_for, real};
 use super::{
@@ -1024,8 +1025,9 @@ pub fn build_engine_data(layer: &TextLayer, template: Option<E>, dpi: f32) -> E 
         }
         at += c.len_utf16() as i64;
     }
-    let mut sruns = Vec::new();
-    let mut slens = Vec::new();
+    // Each output run is a model run piece: its model data and the template run it keeps keys from.
+    let mut datas = Vec::new();
+    let mut pieces = Vec::new();
     let mut at16 = 0i64;
     for (ri, pair, n) in pair_runs(&ed_text, &runs) {
         let Some(r) = runs.get(ri) else { continue };
@@ -1050,22 +1052,15 @@ pub fn build_engine_data(layer: &TextLayer, template: Option<E>, dpi: f32) -> E 
             if to <= from && to != end {
                 continue;
             }
-            let old = run_at(&old_style, shift.old_of(from)).and_then(|r| r.path(&["StyleSheet", "StyleSheetData"]));
-            let run =
-                E::Dict(vec![("StyleSheet".into(), E::Dict(vec![("StyleSheetData".into(), over(old, data.clone(), &OPENTYPE_KEYS.map(|(key, _)| key)))]))]);
-            match (sruns.last(), slens.last_mut()) {
-                (Some(last), Some(E::Int(len))) if *last == run && from > at16 => *len += to - from,
-                _ => {
-                    sruns.push(run);
-                    slens.push(E::Int(to - from));
-                }
-            }
+            pieces.push((datas.len(), run_index(&old_style, shift.old_of(from)), from == at16, to - from));
             from = to;
         }
+        datas.push(data);
         at16 = end;
     }
-    let mut pruns = Vec::new();
-    let mut plens = Vec::new();
+    let (sruns, slens) = style_runs(&datas, pieces, &old_style);
+    // Paragraphs keep the keys of the template paragraph their text starts in.
+    let mut para_at = Vec::with_capacity(paras.len());
     let mut at = 0usize;
     let mut at16 = 0i64;
     for (i, p) in paras.iter().enumerate() {
@@ -1075,9 +1070,17 @@ pub fn build_engine_data(layer: &TextLayer, template: Option<E>, dpi: f32) -> E 
         if i + 1 == paras.len() {
             n += 1;
         }
+        para_at.push((run_index(&old_para, shift.old_of(at16)), n));
+        at16 += n;
+    }
+    let old_props: Vec<_> = old_para.iter().map(|(_, r)| r.path(&["ParagraphSheet", "Properties"])).collect();
+    let old_props = affordable(&old_props, para_at.iter().map(|p| p.0));
+    let mut pruns = Vec::new();
+    let mut plens = Vec::new();
+    for (p, (old, n)) in paras.iter().zip(para_at) {
         // Spacing, hyphenation zones, composer, kinsoku and `LeadingType` aren't in the model:
         // the paragraph the text came from keeps them.
-        let old = run_at(&old_para, shift.old_of(at16)).and_then(|r| r.path(&["ParagraphSheet", "Properties"]));
+        let old = old.and_then(|i| old_props.get(i)).and_then(Option::as_ref);
         let mut props = paragraph_properties(&p.style, k);
         // `LeadingType` 0 is only our default for a paragraph that has none.
         if let (E::Dict(items), Some(_)) = (&mut props, old.and_then(|o| o.get("LeadingType"))) {
@@ -1086,7 +1089,6 @@ pub fn build_engine_data(layer: &TextLayer, template: Option<E>, dpi: f32) -> E 
         let props = over(old, props, &[]);
         pruns.push(E::Dict(vec![("ParagraphSheet".into(), E::Dict(vec![("DefaultStyleSheet".into(), E::Int(0)), ("Properties".into(), props)]))]));
         plens.push(E::Int(n));
-        at16 += n;
     }
 
     let Some(dict) = e.get_mut("EngineDict") else {
@@ -1270,10 +1272,48 @@ impl OffsetMap {
     }
 }
 
-/// The template run covering UTF-16 offset `at` (the last one past the old text's end).
-fn run_at(runs: &[(i64, E)], at: i64) -> Option<&E> {
+/// The output style runs and their lengths for `pieces` (the index of the model data in `datas`,
+/// the template run it keeps keys from, whether it starts a model run, and its UTF-16 length);
+/// adjacent pieces of one model run that come out the same merge.
+fn style_runs(datas: &[E], pieces: Vec<(usize, Option<usize>, bool, i64)>, old_style: &[(i64, E)]) -> (Vec<E>, Vec<E>) {
+    let sheets: Vec<_> = old_style.iter().map(|(_, r)| r.path(&["StyleSheet", "StyleSheetData"])).collect();
+    let sheets = affordable(&sheets, pieces.iter().map(|p| p.1));
+    let mut sruns = Vec::new();
+    let mut slens = Vec::new();
+    for (di, old, starts_model_run, len) in pieces {
+        let (Some(data), old) = (datas.get(di), old.and_then(|i| sheets.get(i)).and_then(Option::as_ref)) else { continue };
+        let run = E::Dict(vec![("StyleSheet".into(), E::Dict(vec![("StyleSheetData".into(), over(old, data.clone(), &OPENTYPE_KEYS.map(|(key, _)| key)))]))]);
+        match (sruns.last(), slens.last_mut()) {
+            (Some(last), Some(E::Int(n))) if *last == run && !starts_model_run => *n += len,
+            _ => {
+                sruns.push(run);
+                slens.push(E::Int(len));
+            }
+        }
+    }
+    (sruns, slens)
+}
+
+/// The index of the template run covering UTF-16 offset `at` (the last one past the old text's end).
+fn run_index(runs: &[(i64, E)], at: i64) -> Option<usize> {
     let i = runs.partition_point(|(start, _)| *start <= at);
-    runs.get(i.saturating_sub(1)).map(|(_, r)| r)
+    (!runs.is_empty()).then(|| i.saturating_sub(1))
+}
+
+/// The template values `uses` copies (by index, one copy per output run), as many as fit the copy
+/// budget: whole, else with their oversized values compacted out, else none (the output then has
+/// the model's keys alone, as before the template's keys were kept).
+fn affordable(values: &[Option<&E>], uses: impl Iterator<Item = Option<usize>> + Clone) -> Vec<Option<E>> {
+    let fit = |vs: &[Option<E>]| all_copies_fit(uses.clone().flatten().filter_map(|i| vs.get(i).and_then(Option::as_ref)));
+    let whole: Vec<Option<E>> = values.iter().map(|v| v.cloned()).collect();
+    if fit(&whole) {
+        return whole;
+    }
+    let small: Vec<Option<E>> = values.iter().map(|v| v.and_then(|v| compact(v, &[]))).collect();
+    if fit(&small) {
+        return small;
+    }
+    vec![None; values.len()]
 }
 
 /// `model` over `old`: `old`'s keys, minus `drop`, then every key of `model` (in `old`'s order

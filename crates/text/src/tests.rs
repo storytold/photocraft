@@ -4255,3 +4255,28 @@ fn tysh_rebuild_never_cuts_a_character_in_two() {
     let emoji = runs.first().map(|r| r.style.size_pt);
     assert!(size_of_b > emoji, "B keeps the larger size: emoji {emoji:?}, B {size_of_b:?}");
 }
+
+/// #6129: every rebuilt style run copies the keys its template run holds that the model does
+/// not. A large kept value, copied into each of many runs, stays within the copy budget: the
+/// oversized value is left out, while the small kept keys still come through.
+#[test]
+fn tysh_rebuild_bounds_the_kept_keys_copied_into_each_run() {
+    use crate::engine_data::Value as E;
+    let text = "x".repeat(200);
+    let sized = |size_pt| CharStyle { font_family: "Inter".into(), size_pt, ..Default::default() };
+    let mut template = crate::psd::build_engine_data(&point(&text, 20.0), None, 72.0);
+    let Some(E::Array(runs)) = template.get_mut("EngineDict").and_then(|d| d.get_mut("StyleRun")).and_then(|r| r.get_mut("RunArray")) else {
+        panic!("style runs")
+    };
+    let sheet = runs[0].get_mut("StyleSheet").and_then(|s| s.get_mut("StyleSheetData")).unwrap();
+    sheet.set("NoBreak", E::Bool(true));
+    sheet.set("Huge", E::String("y".repeat(1 << 20)));
+    let edited = TextLayer { runs: (0..200).map(|i| TextRun { len: 1, style: sized(if i % 2 == 0 { 20.0 } else { 30.0 }) }).collect(), ..point(&text, 20.0) };
+    let e = crate::psd::build_engine_data(&edited, Some(template), 72.0);
+    let runs = e.path(&["EngineDict", "StyleRun", "RunArray"]).and_then(E::as_array).unwrap();
+    let sheets: Vec<_> = runs.iter().filter_map(|r| r.path(&["StyleSheet", "StyleSheetData"])).collect();
+    assert!(sheets.len() > 100, "the edit splits the run: {}", sheets.len());
+    let huge = sheets.iter().filter(|s| s.get("Huge").is_some()).count();
+    assert!(huge < sheets.len(), "the 1 MiB value is not copied into all {} runs", sheets.len());
+    assert!(sheets.iter().all(|s| s.get("NoBreak").and_then(E::as_bool) == Some(true)), "small kept keys stay");
+}
