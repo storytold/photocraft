@@ -266,6 +266,9 @@ mod doc_window_dialog_tests;
 mod document_window_title_tests;
 
 #[cfg(test)]
+mod document_window_level_tests;
+
+#[cfg(test)]
 mod arrange_window_origin_tests;
 
 #[cfg(test)]
