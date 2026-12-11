@@ -133,6 +133,7 @@ impl PhotocraftApp {
             dialog_dropper_tool: None,
             layer_style_child: None,
             color_targets: HashMap::new(),
+            link_looks: Vec::new(),
             color_answers: Vec::new(),
             system_picks: Default::default(),
             screen_pick: Default::default(),
