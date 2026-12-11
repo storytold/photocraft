@@ -285,7 +285,7 @@ fn conditional_app(condition: &str) -> Box<PhotocraftApp> {
             "If",
             vec![
                 ActionStep::new("layer.new.layer", json!({"name": "Before"})),
-                ActionStep::new("actions.conditional", json!({"if": condition, "then": "Stop Test", "else": "Other"})),
+                ActionStep::new("actions.conditional", json!({"if": condition, "then": "Stop Test", "thenSet": "Stops", "else": "Other"})),
                 ActionStep::new("layer.new.layer", json!({"name": "After"})),
             ],
         ))
