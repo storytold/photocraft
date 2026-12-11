@@ -175,6 +175,9 @@ pub(crate) struct DropLayers {
     pub list: egui::Rect,
     /// Each drawn row with the gap above it, and the layer it stands for.
     pub slots: Vec<(egui::Rect, photocraft_doc::LayerId)>,
+    /// The bottom-most listed row, for drops in the empty space below the list when `slots` only
+    /// carries the hovered row.
+    pub last: Option<photocraft_doc::LayerId>,
 }
 
 /// What a shell that reads dropped files itself does with one (see [`PhotocraftApp::dropped_destinations`]).
@@ -184,6 +187,8 @@ pub enum DropDest {
     Open,
     /// Place it on the canvas.
     Canvas,
+    /// Place it on the Layers panel with no specific row (above the active layer, never in a frame).
+    Layers,
     /// Place it at this Layers spot (dropped on the Layers panel).
     Row(RowDrop),
 }
@@ -587,12 +592,14 @@ impl PhotocraftApp {
     pub fn dropped_destinations(&mut self, ctx: &egui::Context, names: &[String]) -> Vec<DropDest> {
         let at = self.cursor_pos(ctx);
         let to = self.drop_to(ctx, at);
+        let layers_drop = matches!(to, DropTo::Layers(_));
         let row = if let DropTo::Layers(Some(slot)) = to { Some(RowDrop { slot, group: self.next_drop_group() }) } else { None };
         let dests: Vec<DropDest> = names
             .iter()
             .map(|n| match (to.route(n), row) {
                 (DropRoute::Open, _) => DropDest::Open,
                 (DropRoute::Place, Some(row)) => DropDest::Row(row),
+                (DropRoute::Place, None) if layers_drop => DropDest::Layers,
                 (DropRoute::Place, None) => DropDest::Canvas,
             })
             .collect();
@@ -634,7 +641,8 @@ impl PhotocraftApp {
             return None;
         }
         let above = l.slots.iter().find(|(r, _)| r.contains(p)).map(|&(_, id)| RowSlot::Above(id));
-        Some(above.or_else(|| l.slots.last().map(|&(_, id)| RowSlot::Below(id))))
+        let below = l.last.or_else(|| l.slots.last().map(|&(_, id)| id)).map(RowSlot::Below);
+        Some(above.or(below))
     }
 
     /// A new id for the files of one drop on the Layers panel.
@@ -646,7 +654,7 @@ impl PhotocraftApp {
     /// The Layers spot for the next file of `row`'s drop: above the layer the file before it made,
     /// or the drop's own spot while none has landed.
     fn row_slot(&self, row: RowDrop) -> RowSlot {
-        let landed = self.drop_chain.filter(|(group, _)| *group == row.group).map(|(_, id)| id);
+        let landed = self.drop_chains.get(&row.group).copied();
         match (landed, self.session.active()) {
             (Some(id), Some(st)) if st.doc.layer(id).is_some() => RowSlot::Above(id),
             _ => row.slot,
@@ -656,8 +664,17 @@ impl PhotocraftApp {
     /// Remember the layer the file being placed made, so the next one of its drop goes above it.
     pub(crate) fn note_landed(&mut self, result: &serde_json::Value) {
         if let (Some(group), Some(id)) = (self.placing_group.take(), result.get("layer").and_then(serde_json::Value::as_u64)) {
-            self.drop_chain = Some((group, photocraft_doc::LayerId(id)));
+            self.drop_chains.insert(group, photocraft_doc::LayerId(id));
         }
+        self.prune_drop_chains();
+    }
+
+    /// Forget chained layers for drop groups that have no files left in flight or queued.
+    fn prune_drop_chains(&mut self) {
+        self.drop_chains.retain(|group, _| {
+            self.placing_group == Some(*group)
+                || self.drop_places.iter().any(|(_, place)| matches!(place, DropPlace::At { row: Some(r), .. } if r.group == *group))
+        });
     }
 
     /// Open one dropped file; with `slot`, its tab goes there (at once, or when a held prompt is
@@ -803,11 +820,18 @@ impl PhotocraftApp {
     /// ([`Services::place_inbox`](crate::Services::place_inbox)), for the document they were
     /// dropped on.
     pub(crate) fn queue_web_places(&mut self) {
-        let arrived: Vec<(DocId, String, Vec<u8>, Option<RowDrop>)> =
+        let arrived: Vec<(DocId, String, Vec<u8>, DropDest)> =
             self.services.place_inbox.as_ref().map(|q| std::mem::take(&mut *q.lock().unwrap_or_else(|e| e.into_inner()))).unwrap_or_default();
-        for (doc, name, bytes, row) in arrived {
+        for (doc, name, bytes, dest) in arrived {
             let place = DropPlace::Bytes(name, bytes);
-            self.queue_drop(doc, if row.is_some() { DropPlace::At { source: Box::new(place), frame: None, row } } else { place });
+            self.queue_drop(
+                doc,
+                match dest {
+                    DropDest::Row(row) => DropPlace::At { source: Box::new(place), frame: None, row: Some(row) },
+                    DropDest::Layers => DropPlace::At { source: Box::new(place), frame: None, row: None },
+                    DropDest::Canvas | DropDest::Open => place,
+                },
+            );
         }
     }
 
@@ -836,6 +860,7 @@ impl PhotocraftApp {
         self.drop_places.retain(|(doc, _)| open.contains(doc));
         let discarded = self.drop_places.len() < before;
         if discarded {
+            self.prune_drop_chains();
             self.ui.status = tl!("Dropped files weren't placed: their document was closed.").into();
             self.ui.status_error = false;
         }

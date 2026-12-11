@@ -95,6 +95,31 @@ fn open_file_sets_name_path_and_recent() {
     assert!(app.ui.notices.is_empty());
 }
 
+/// A `.tx` render texture opens read-only on the inline and automation paths too (the
+/// background open gets it from the importer): Save asks for a new file instead of writing a
+/// plain TIFF over the texture.
+#[test]
+fn tx_texture_does_not_acquire_its_path() {
+    let img = photocraft_codecs::Image::from_u8(2, 2, photocraft_codecs::ChannelLayout::Gray, vec![40; 4]).unwrap();
+    let tiff = photocraft_codecs::encode(&img, photocraft_codecs::Format::Tiff, &Default::default()).unwrap();
+    for automation in [false, true] {
+        let (mut app, _written) = app_with(vec![Picked::Cancelled]);
+        if automation {
+            app.open_automation_bytes("wall.tx", &tiff).unwrap();
+        } else {
+            app.open_file("/tex/wall.tx", &tiff).unwrap();
+        }
+        let st = app.session.active().unwrap();
+        assert!(st.source_read_only, "automation: {automation}");
+        assert!(st.path.is_none(), "automation: {automation}");
+        assert_eq!(menus::invoke(&mut app, &egui::Context::default(), "file.save", json!({})).unwrap(), json!({"fileDialog": "save"}));
+    }
+    // The same bytes under a TIFF name keep their path, as before.
+    let (mut app, _written) = app_with(vec![Picked::Cancelled]);
+    app.open_file("/tex/wall.tif", &tiff).unwrap();
+    assert!(!app.session.active().unwrap().source_read_only);
+}
+
 #[test]
 fn affinity_preview_does_not_acquire_the_source_path_even_when_renamed() {
     for automation in [false, true] {
@@ -1156,7 +1181,7 @@ fn app_with_layers_list() -> (Box<PhotocraftApp>, Vec<photocraft_doc::LayerId>) 
         })
         .collect();
     let list = egui::Rect::from_min_max(egui::pos2(800.0, 100.0), egui::pos2(1000.0, 400.0));
-    app.drop_layers = Some(crate::file_open::DropLayers { doc: st.doc.id, frame: 0, list, slots });
+    app.drop_layers = Some(crate::file_open::DropLayers { doc: st.doc.id, frame: 0, list, slots, last: top_down.last().copied() });
     (app, top_down)
 }
 
@@ -1174,6 +1199,80 @@ fn a_drop_on_the_layers_list_targets_the_row_under_the_pointer() {
     assert_eq!(over(&app, 300.0), Some(Some(RowSlot::Below(rows[2]))), "empty space: below the last row");
     assert_eq!(over(&app, 50.0), None, "outside the list");
     assert_eq!(app.drop_layers.as_ref().map(|l| l.slots.len()), Some(3));
+}
+
+/// When the panel records only `out.hovered` (so `slots` is empty in the space below the last row),
+/// `last` still routes an empty-space drop below the last visible row instead of above the active layer.
+#[test]
+fn empty_space_layers_drop_uses_last_listed_row_when_no_row_is_hovered() {
+    let (mut app, rows) = app_with_layers_list();
+    let ctx = app.ctx().clone();
+    let doc = app.session.active().unwrap().doc.id;
+    let list = egui::Rect::from_min_max(egui::pos2(800.0, 100.0), egui::pos2(1000.0, 400.0));
+    app.drop_layers = Some(crate::file_open::DropLayers { doc, frame: 0, list, slots: Vec::new(), last: Some(rows[2]) });
+    assert_eq!(app.layers_drop_at(&ctx, egui::pos2(900.0, 300.0)), Some(Some(RowSlot::Below(rows[2]))));
+    // With a hovered row recorded, dropping inside the list targets above that row instead of `last`.
+    app.drop_layers = Some(crate::file_open::DropLayers { doc, frame: 0, list, slots: vec![(list, rows[1])], last: Some(rows[2]) });
+    assert_eq!(app.layers_drop_at(&ctx, egui::pos2(900.0, 130.0)), Some(Some(RowSlot::Above(rows[1]))));
+}
+
+/// A web drop on an empty Layers panel (no listed rows) is distinct from a canvas drop and sends
+/// `frame: false`, so it does not land inside a selected Frame layer.
+#[test]
+fn web_drop_on_empty_layers_panel_keeps_frame_false() {
+    let mut app = app_with_canvas();
+    let ctx = app.ctx().clone();
+    let frame_id = app.run("layer.new.frame", json!({"x": 10, "y": 10, "width": 40, "height": 40})).unwrap()["layer"].as_u64().unwrap();
+    let doc = app.session.active().unwrap().doc.id;
+    let list = egui::Rect::from_min_max(egui::pos2(800.0, 100.0), egui::pos2(1000.0, 400.0));
+    app.drop_layers = Some(crate::file_open::DropLayers { doc, frame: 0, list, slots: Vec::new(), last: None });
+    app.services.cursor_pos = Some(Box::new(|_: &egui::Context| Some(egui::pos2(900.0, 200.0))));
+    let dests = app.dropped_destinations(&ctx, &["photo.png".to_string()]);
+    assert_eq!(dests, [DropDest::Layers]);
+    let inbox: crate::PlaceInbox = Default::default();
+    app.services.place_inbox = Some(inbox.clone());
+    inbox.lock().unwrap().push((doc, "photo.png".into(), png_bytes(4, 4), dests[0]));
+    let before = layer_count(&app);
+    app.queue_web_places();
+    app.place_next_dropped(&ctx);
+    crate::transform_tool::commit(&mut app);
+    let st = app.session.active().unwrap();
+    assert_eq!(st.doc.layers.len(), before + 1, "placed as a new layer, not inside the frame");
+    let frame = st.doc.layer(photocraft_doc::LayerId(frame_id)).unwrap();
+    assert!(frame.children().is_none_or(|c| c.is_empty()), "selected frame stays empty");
+}
+
+/// Switching tabs and landing a Layers drop on document B between files of a multi-file Layers drop
+/// on document A preserves document A's dropped order.
+#[test]
+fn interleaved_layers_drops_on_different_documents_keep_each_order() {
+    let (mut app, rows_a) = app_with_layers_list();
+    let ctx = app.ctx().clone();
+    let bottom_a = rows_a[2];
+    let files_a = vec![dropped("a1.png", Ok(png_bytes(4, 4))), dropped("a2.png", Ok(png_bytes(2, 2)))];
+    app.open_dropped(&ctx, files_a, DropTo::Layers(Some(RowSlot::Above(bottom_a))));
+    app.place_next_dropped(&ctx);
+    crate::transform_tool::commit(&mut app);
+
+    // Open document B, drop a file on its bottom row, and land it.
+    app.run("file.new", json!({"width": 64, "height": 64})).unwrap();
+    app.run("layer.new.layer", json!({})).unwrap();
+    let bottom_b = app.session.active().unwrap().doc.layers[0].id;
+    app.open_dropped(&ctx, vec![dropped("b1.png", Ok(png_bytes(4, 4)))], DropTo::Layers(Some(RowSlot::Above(bottom_b))));
+    app.place_next_dropped(&ctx);
+    crate::transform_tool::commit(&mut app);
+
+    // Switch back to document A and place its second file: it must land above a1, not below a1.
+    assert!(app.session.set_active(0));
+    app.sync_views();
+    app.place_next_dropped(&ctx);
+    crate::transform_tool::commit(&mut app);
+
+    let st = app.session.active().unwrap();
+    let order: Vec<&str> = st.doc.layers.iter().rev().map(|l| l.name.as_str()).collect();
+    let pos_a2 = order.iter().position(|&n| n == "a2").expect("a2 landed");
+    let pos_a1 = order.iter().position(|&n| n == "a1").expect("a1 landed");
+    assert_eq!(pos_a2 + 1, pos_a1, "a2 lands directly above a1 despite interleaved drop on B: {order:?}");
 }
 
 /// Several files dropped on one row are placed in the order they were dropped (each above the one
@@ -1254,7 +1353,7 @@ fn web_drops_go_to_the_document_they_were_dropped_on() {
     let target = app.session.active().map(|st| st.doc.id).unwrap();
     app.run("file.new", json!({"width": 64, "height": 64})).unwrap();
     let (b_layers, b_steps) = (layer_count(&app), history_steps(&app));
-    inbox.lock().unwrap().push((target, "photo.png".into(), png_bytes(4, 3), None));
+    inbox.lock().unwrap().push((target, "photo.png".into(), png_bytes(4, 3), DropDest::Canvas));
     app.queue_web_places();
     app.place_next_dropped(&ctx);
     assert_eq!((layer_count(&app), history_steps(&app)), (b_layers, b_steps), "nothing placed in B");
@@ -1278,7 +1377,7 @@ fn overlapping_web_drop_deliveries_keep_each_target() {
     let inbox: crate::PlaceInbox = Default::default();
     app.services.place_inbox = Some(inbox.clone());
     // B's read finishes before A's, although A was dropped first.
-    inbox.lock().unwrap().extend([(b, "b.png".into(), png_bytes(3, 2), None), (a, "a.png".into(), png_bytes(4, 3), None)]);
+    inbox.lock().unwrap().extend([(b, "b.png".into(), png_bytes(3, 2), DropDest::Canvas), (a, "a.png".into(), png_bytes(4, 3), DropDest::Canvas)]);
     app.queue_web_places();
     app.place_next_dropped(&ctx);
     assert_eq!(layer_count(&app), b_layers + 1);
