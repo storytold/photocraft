@@ -17,6 +17,7 @@ use std::hash::{Hash, Hasher};
 
 use craft::ui::contract::{MemoKey, MemoProps, MemoView};
 use photocraft_engine::color_cmds::ColorExt;
+use photocraft_engine::link_watch::LinkWatchExt as _;
 
 use super::PhotocraftApp;
 use crate::color_picker_ui::PickWindow;
@@ -164,7 +165,10 @@ pub(crate) fn panel(app: &PhotocraftApp, id: &str) -> u64 {
             // The platform can report a new monitor profile without running an editor command.
             let monitor =
                 app.session.active().filter(|st| super::layers_tree::uses_thumbnail_display(&st.doc)).map(|_| app.session.color().monitor().content_hash());
-            version(app, (app.canvas_hover_layer, app.session.active_tracked().map(|st| st.revision().count), requests, crop, monitor))
+            // The link watcher's look runs no counted command: a linked file going missing or coming back moves the
+            // version, so the rows' link badges and the Smart Object filter's Missing show it (#14118).
+            let links = app.session.missing_links_revision();
+            version(app, (app.canvas_hover_layer, app.session.active_tracked().map(|st| st.revision().count), requests, crop, monitor, links))
         }
         "info" => {
             let crop = crate::crop_ui::info_size(app).map(|size| size.map(f64::to_bits));

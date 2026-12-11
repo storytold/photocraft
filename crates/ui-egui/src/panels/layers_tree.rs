@@ -105,7 +105,7 @@ struct LayersFacts<'a> {
     #[memo_props(hash = "a plain model id")]
     hovered: Option<LayerId>,
     working_text: Option<u64>,
-    /// The missing linked files of the open documents (the Smart Object filter).
+    /// The missing linked files of the open documents (the Smart Object filter and the link badges).
     missing: craft::ui::contract::Revision,
     /// The shared text engine's fonts, `None` while the installed-font scan runs (the missing-font warnings).
     fonts: Option<u64>,
@@ -211,7 +211,7 @@ pub(crate) struct PhotoLayers {
     working_text: Option<u64>,
     /// The empty layers, while the filter is Attribute Empty or Not Empty.
     empty: Option<Arc<HashSet<LayerId>>>,
-    /// The missing linked files, while the filter is Smart Object.
+    /// The missing linked files: the Smart Object filter's Missing and the link badges read them.
     missing: HashSet<String>,
     /// The type layers that use a font that is not installed; none while the installed-font scan runs.
     missing_fonts: HashSet<LayerId>,
@@ -227,7 +227,8 @@ impl PhotoLayers {
             (FilterBy::Attribute, LayerAttribute::Empty | LayerAttribute::NotEmpty) => crate::layer_filter_ui::attribute::empty_layers(app),
             _ => None,
         };
-        let missing = if filter.by == FilterBy::SmartObject { app.session.missing_links() } else { HashSet::new() };
+        // Every row reads it for its link badge (#14118), not only the Smart Object filter.
+        let missing = app.session.missing_links();
         let missing_fonts = photocraft_engine::type_extra_cmds::try_layers_with_missing_fonts(&st.doc).unwrap_or_default().into_iter().collect();
         let ui = &app.ui;
         let target = edit_target(app, st);
@@ -302,16 +303,6 @@ impl PhotoLayers {
     }
 }
 
-/// The badge in the corner of `l`'s thumbnail: what tells a smart object, a shape or a video layer from a pixel layer.
-fn thumb_badge(l: &Layer) -> Option<ThumbBadge> {
-    match l.content {
-        LayerContent::Smart(_) => Some(ThumbBadge::SmartObject),
-        LayerContent::Shape(_) => Some(ThumbBadge::Shape),
-        _ if l.video.is_some() => Some(ThumbBadge::Video),
-        _ => None,
-    }
-}
-
 fn smart_filter_count(doc: &Document, id: &LayerId) -> usize {
     match doc.layer(*id).map(|l| &l.content) {
         Some(LayerContent::Smart(sm)) => sm.smart_filters.len(),
@@ -323,6 +314,38 @@ fn smart_filter_count(doc: &Document, id: &LayerId) -> usize {
 /// lists the last filter first); the same conversion turns an index back into its row.
 pub(crate) fn filter_index(doc: &Document, id: &LayerId, row: usize) -> Option<usize> {
     smart_filter_count(doc, id).checked_sub(1)?.checked_sub(row)
+}
+
+/// The badge on the thumbnail of `l`, a layer of `doc`: what tells a smart object, a shape or a video layer from a pixel
+/// layer, as they show their pixels as any layer does (#4584, #20359). A linked smart object carries a chain link, broken and red while its
+/// file, as stored, is in `missing` (#14118). A PSD's placed layer is not one: its path is the uuid of an entry in the
+/// PSD's own file table (it keeps `psd_raw` until Relink to File or Convert to Linked gives it a file), so it keeps the
+/// smart object badge, as do the cases #14118 did not measure ([`link_badge_measured`]).
+pub(crate) fn thumb_badge(doc: &Document, l: &Layer, missing: &HashSet<String>) -> Option<ThumbBadge> {
+    match &l.content {
+        LayerContent::Smart(sm) => match &sm.source {
+            photocraft_doc::SmartSource::Linked { path } if sm.psd_raw.is_none() && link_badge_measured(doc, l, path) => {
+                Some(if missing.contains(path) { ThumbBadge::LinkMissing } else { ThumbBadge::Linked })
+            }
+            _ => Some(ThumbBadge::SmartObject),
+        },
+        LayerContent::Shape(_) => Some(ThumbBadge::Shape),
+        _ if l.video.is_some() => Some(ThumbBadge::Video),
+        _ => None,
+    }
+}
+
+/// Whether the reference measurements in #14118 cover linked smart object `l` of `doc`, linking `path`. They don't for
+/// Indexed, Bitmap and 32-bit documents, for layers in an artboard, or for a link to a network share; those keep the
+/// smart object badge. A link to a file that is there but can't be read is located, so it gets the plain chain link,
+/// as measured (#15393): the watcher's `missing` goes by the file's metadata, which answers without read access.
+fn link_badge_measured(doc: &Document, l: &Layer, path: &str) -> bool {
+    use photocraft_doc::{ColorMode, SampleType};
+    use photocraft_io::doc_path::{NotFollowed, Refused, resolve};
+    !matches!(doc.mode, ColorMode::Indexed | ColorMode::Bitmap)
+        && doc.depth != SampleType::F32
+        && doc.artboard_of(l.id).is_none()
+        && resolve(path, None) != Err(NotFollowed::Refused(Refused::Network))
 }
 
 impl LayerTree for PhotoLayers {
@@ -413,8 +436,8 @@ impl LayerTree for PhotoLayers {
         // Smart objects, shape and video layers show their pixels as any layer does; only the badge tells them apart
         // (#4584, #20359). A frame's badge is its content's, on the content cell (#20356).
         info.thumb_badge = match l.frame {
-            Some(_) => l.children().and_then(<[Layer]>::first).and_then(thumb_badge),
-            None => thumb_badge(l),
+            Some(_) => l.children().and_then(<[Layer]>::first).and_then(|content| thumb_badge(doc, content, &self.missing)),
+            None => thumb_badge(doc, l, &self.missing),
         };
         // Each adjustment shows its own glyph, the one its Adjustments panel button has (#9038).
         if let LayerContent::Adjustment(adj) = &l.content {
@@ -1445,3 +1468,7 @@ mod layers_row_menu_adjustment_entries_tests;
 #[cfg(test)]
 #[path = "layers_indexed_lock_row_tests.rs"]
 mod layers_indexed_lock_row_tests;
+
+#[cfg(test)]
+#[path = "linked_badge_tests.rs"]
+mod linked_badge_tests;
