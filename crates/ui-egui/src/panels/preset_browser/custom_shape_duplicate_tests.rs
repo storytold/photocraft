@@ -504,3 +504,23 @@ fn a_move_elsewhere_keeps_the_tool_in_the_second_of_two_groups_of_one_name() {
     let selected = app.ui.presets_ui.selected.get(SHAPES.id).and_then(|key| super::shape_at(&groups, key));
     assert_eq!(selected, Some(second), "the selection stays on the second Badge");
 }
+
+/// New in the Shapes panel with the name of the Custom Shape tool's defined shape ("Shape") keeps the tool on that
+/// shape: its bare key would now name the new library shape, which comes first. With an empty library, New adds a
+/// group before the defined shapes, and the tool still follows its shape.
+#[test]
+fn new_with_the_tools_shape_name_keeps_the_tool_on_its_shape() {
+    use photocraft_engine::presets::PresetsExt;
+    let ctx = egui::Context::default();
+    for empty in [false, true] {
+        let mut app = app_named("Shape", "B");
+        if empty {
+            app.session.presets_mut().shapes.clear();
+        }
+        app.ui.presets_ui.custom_shape = "Shape".into();
+        apply(&mut app, &ctx, SHAPES, &[], &[], vec![PresetEvent::Footer(PresetFooterEvent::New)]);
+        let groups = all_groups(&app.session);
+        let custom = groups.len() - 1;
+        assert_eq!(super::shape_at(&groups, &app.ui.presets_ui.custom_shape), Some((custom, 0)), "empty library {empty}: the tool stays on the defined Shape");
+    }
+}

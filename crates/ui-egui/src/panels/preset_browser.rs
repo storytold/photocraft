@@ -1261,6 +1261,8 @@ pub(crate) struct ChosenShapes {
     tool: Option<(usize, usize)>,
     deleted: Option<(usize, Option<usize>)>,
     moved: Option<ShapeMove>,
+    /// The index of the defined custom shapes' group before a New, which can add a library group before it.
+    added: Option<usize>,
 }
 
 /// A Shapes panel move (Move To, or a drag that reorders): the moved shape's place before it, the group names before
@@ -1286,20 +1288,26 @@ fn shapes_before_edit(app: &PhotocraftApp, panel: PresetPanel, event: &PresetEve
     let (selected, tool) = chosen_now(app, &groups);
     if params["action"] == "move" {
         let moved = shape_move(app, &groups, params)?;
-        return Some(ChosenShapes { selected, tool, deleted: None, moved: Some(moved) });
+        return Some(ChosenShapes { selected, tool, deleted: None, moved: Some(moved), added: None });
     }
     match event {
-        PresetEvent::Rename { .. } => Some(ChosenShapes { selected, tool, deleted: None, moved: None }),
+        // New can give a defined custom shape's name to a library shape, which comes first, so the tool's shape is
+        // keyed by group and position after it. The new row is selected ([`after`]).
+        PresetEvent::Footer(PresetFooterEvent::New) => {
+            let custom = (groups.len() > app.session.presets().shapes.len()).then(|| groups.len() - 1);
+            Some(ChosenShapes { selected: None, tool, deleted: None, moved: None, added: custom })
+        }
+        PresetEvent::Rename { .. } => Some(ChosenShapes { selected, tool, deleted: None, moved: None, added: None }),
         // A delete clears the selection ([`after`]).
         PresetEvent::Delete(PresetKey::Item(key)) => {
-            Some(ChosenShapes { selected: None, tool, deleted: shape_at(&groups, key).map(|(gi, ii)| (gi, Some(ii))), moved: None })
+            Some(ChosenShapes { selected: None, tool, deleted: shape_at(&groups, key).map(|(gi, ii)| (gi, Some(ii))), moved: None, added: None })
         }
         PresetEvent::Footer(PresetFooterEvent::Delete) => {
-            Some(ChosenShapes { selected: None, tool, deleted: selected.map(|(gi, ii)| (gi, Some(ii))), moved: None })
+            Some(ChosenShapes { selected: None, tool, deleted: selected.map(|(gi, ii)| (gi, Some(ii))), moved: None, added: None })
         }
         PresetEvent::Delete(PresetKey::Group(group)) => {
             let deleted = groups.iter().position(|g| &g.name == group).map(|gi| (gi, None));
-            Some(ChosenShapes { selected, tool, deleted, moved: None })
+            Some(ChosenShapes { selected, tool, deleted, moved: None, added: None })
         }
         _ => None,
     }
@@ -1342,7 +1350,7 @@ pub(crate) fn shapes_before_manager_edit(app: &PhotocraftApp, deleted: Option<us
     let groups = photocraft_engine::presets::shapes::all_groups(&app.session);
     let (selected, tool) = chosen_now(app, &groups);
     let custom = app.session.presets().shapes.len();
-    ChosenShapes { selected, tool, deleted: deleted.map(|i| (custom, Some(i))), moved: None }
+    ChosenShapes { selected, tool, deleted: deleted.map(|i| (custom, Some(i))), moved: None, added: None }
 }
 
 /// After a Shapes panel rename or delete, the selection and the Custom Shape tool's shape, at `chosen` before it
@@ -1381,9 +1389,14 @@ pub(crate) fn keep_chosen_shapes(app: &mut PhotocraftApp, chosen: ChosenShapes) 
         Some((dg, Some(di))) if dg == gi && di < ii => Some((gi, ii - 1)),
         _ => Some((gi, ii)),
     };
+    // A New adds a shape at the end of a library group (and a group when there is none), before the custom shapes.
+    let after_new = |(gi, ii): (usize, usize)| match chosen.added {
+        Some(custom) if gi == custom => (groups.len().saturating_sub(1), ii),
+        _ => (gi, ii),
+    };
     let key = |(gi, ii): (usize, usize)| keys.get(gi)?.get(ii).cloned();
     let ui = &mut app.ui.presets_ui;
-    let moved = |at| after_delete(after_move(at));
+    let moved = |at| after_delete(after_move(after_new(at)));
     match chosen.selected.map(moved) {
         Some(None) => {
             ui.selected.remove(SHAPES.id);
