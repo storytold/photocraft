@@ -1217,8 +1217,10 @@ fn artboards_to_files(s: &mut Session, p: &Value) -> Result<Value> {
                     // The reference application's Multi-Page Document: the bottom artboard is page 1, and
                     // each page is the board's pixel size at 72 ppi.
                     let mut pages = Vec::new();
-                    for one in boards.iter().rev() {
+                    let n = boards.len();
+                    for (i, one) in boards.iter().rev().enumerate() {
                         ctx.check()?;
+                        ctx.progress(i as f32 / n as f32, &format!("Artboard {} of {n}", i + 1));
                         pages.push((one.size.width, one.size.height, 72.0, jpeg_page(one, save.quality.or(Some(10.0)), cmd)?));
                     }
                     let name = if prefix.is_empty() { stem(&doc.name) } else { prefix };
@@ -1536,10 +1538,15 @@ fn artboards_to_pdf(s: &mut Session, p: &Value) -> Result<Value> {
             let mut names = Vec::new();
             // Pages go bottom artboard of the Layers panel first, as in the reference application (#13643);
             // `chosen_board_documents` lists them top first, the order Artboards to Files keeps.
-            for (id, mut one) in chosen_board_documents(&doc, &p, overlapping)?.into_iter().rev() {
+            let boards = chosen_board_documents(&doc, &p, overlapping)?;
+            let n = boards.len();
+            // A file per board: the last tenth is writing them.
+            let pages_share = if per_artboard { 0.9 } else { 1.0 };
+            for (i, (id, mut one)) in boards.into_iter().rev().enumerate() {
                 // A hidden board was not measured and keeps today's opaque page. `artboard_document`
                 // shows the board, so its visibility is read from the source.
                 ctx.check()?;
+                ctx.progress(pages_share * i as f32 / n as f32, &format!("Artboard {} of {n}", i + 1));
                 let visible = doc.layer(id).is_some_and(|l| l.visible);
                 let masked = !background && visible && drop_white_fill(&mut one);
                 let (jpeg, mask) = jpeg_page_masked(&one, quality, zip, masked, cmd)?;
@@ -1559,9 +1566,11 @@ fn artboards_to_pdf(s: &mut Session, p: &Value) -> Result<Value> {
                 return Ok(json!({"path": path, "pages": pages.len(), "files": [path]}));
             }
             let mut files = Vec::new();
-            for (page, name) in pages.iter().zip(pdf_file_stems(&prefix, &names)) {
+            let n = pages.len();
+            for (i, (page, name)) in pages.iter().zip(pdf_file_stems(&prefix, &names)).enumerate() {
                 let file = join(&dir, &format!("{name}.pdf"));
                 ctx.check()?;
+                ctx.progress(0.9 + 0.1 * i as f32 / n as f32, &format!("Writing file {} of {n}", i + 1));
                 write_file(&file, &raster_pdf_masked(std::slice::from_ref(page)))?;
                 files.push(file);
             }
