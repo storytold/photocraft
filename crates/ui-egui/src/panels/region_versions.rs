@@ -334,7 +334,7 @@ pub(crate) fn canvas_dock(app: &PhotocraftApp) -> u64 {
 /// The version of the tabs and document canvas, which keys their view and contributes to the dock group's version.
 /// It holds what the tabs and every shown canvas draw that can change while no input reaches the area and its run
 /// asked for no pass: what every slot holds ([`version`]); each document's revision and unsaved mark (the tabs, the
-/// arranged panes); each view as stored, with the view commands queued for its next pass and a zoom ease asked; the
+/// arranged panes); each view as stored, with the view commands queued for its next pass and its requested zoom motion (an ease or a direct jump); the
 /// document windows, the arrangement and its dividers; the View menu's options and the panels shown (the scroll bars
 /// go with the screen mode); the tool options and the on-canvas state of the tools (a transform box, a crop frame and whether its crop is pending, a pen draft, the
 /// type caret, a picked guide, the samplers, slices, frames and artboards), whose drags and keys change them without a
@@ -403,7 +403,7 @@ pub(crate) fn canvas(app: &PhotocraftApp) -> u64 {
 }
 
 /// A view as its canvas shows it next: the camera, the document size it last showed, how many view commands wait for
-/// its next pass (only that pass drains them) and a zoom ease asked.
+/// its next pass (only that pass drains them) and its requested zoom motion.
 fn view_key(view: &crate::state::View) -> impl Hash + '_ {
     let bits = |[x, y]: [f32; 2]| [x.to_bits(), y.to_bits()];
     (
@@ -411,7 +411,7 @@ fn view_key(view: &crate::state::View) -> impl Hash + '_ {
         bits(view.center),
         view.doc_size,
         view.pending.len(),
-        view.zoom_animating,
+        (view.zoom_animating, view.zoom_jumping),
         view.zoom_anchor.map(|(doc, screen)| (doc.map(f64::to_bits), bits(screen))),
         view.zoom_from.map(|(zoom, center)| (zoom.to_bits(), bits(center))),
     )
