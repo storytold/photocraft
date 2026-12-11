@@ -19,7 +19,9 @@
 //!   threads itself;
 //! - each program re-runs only over the damage grown by its own reach, and only for effects
 //!   whose settings changed; an unrelated edit (another layer, an adjustment, the effect's colour
-//!   or opacity) reuses everything.
+//!   or opacity) reuses everything. The exception is a move: when the kept maps move with the
+//!   layer, every program that samples a pattern by document position re-runs over the whole
+//!   region even though its settings are the same.
 
 use std::collections::HashMap;
 use std::hash::{Hash, Hasher};

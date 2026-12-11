@@ -60,8 +60,9 @@ impl Compositor {
         {
             // Moved by whole pixels: maps are computed relative to the region, so if the shape
             // moved unchanged with it, every map is still exact. A group's key holds its
-            // children's tiles by position, so a moved group always misses it (#8334); its maps
-            // read nothing of the group but its shape, so the shape check alone decides.
+            // children's tiles by position, so a moved group always misses it (#8334); the shape
+            // check decides whether the kept maps are reused. Programs that sample a pattern by
+            // document position are re-run below (`anchored`).
             let v = fx::shape(doc, layer, region);
             match self.fx.get_mut(&key) {
                 Some(e) if v == e.shape_cpu => {
