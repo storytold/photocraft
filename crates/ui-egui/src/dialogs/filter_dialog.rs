@@ -1118,6 +1118,9 @@ fn finish(
     let outcome = crate::actions::run_step_dialog(app, result.id, &cmd, params.clone());
     if let Ok(r) = &outcome {
         report_file_errors(app, command, r);
+        if command == "file.package" {
+            crate::notices::io_result_warnings(app, r, tl!("Package"));
+        }
     }
     // A filter that runs as a background job keeps its preview on screen until the job
     // lands (`canvas::committed_filter_preview`) instead of flashing the unfiltered image.

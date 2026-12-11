@@ -1567,6 +1567,13 @@ fn package(s: &mut Session, p: &Value) -> Result<Value> {
             _ => "pcraft".into(),
         },
     };
+    let mut save_params = p.clone();
+    // A native TIFF package must preserve its document layers unless the caller explicitly
+    // requests flattening; the package's copied links are otherwise not useful to the output.
+    if matches!(ext.as_str(), "tif" | "tiff") && matches!(save_params.get("tiffLayers"), None | Some(Value::Null)) {
+        save_params["tiffLayers"] = true.into();
+    }
+    let save = crate::file_cmds::SaveOpts::from_params(s, &save_params, cmd)?;
     let folder = join(&dir, &crate::file_cmds::sanitize(&name));
     let links_dir = join(&folder, "Links");
     // Copy every linked file once; relink the copy of the document to the copies.
@@ -1655,13 +1662,7 @@ fn package(s: &mut Session, p: &Value) -> Result<Value> {
     }
     let out = join(&folder, &format!("{}.{ext}", crate::file_cmds::sanitize(&name)));
     let pdoc = t.active().ok_or(EngineError::NoDocument)?.doc.clone();
-    let mut save_params = p.clone();
-    // A native TIFF package must preserve its document layers unless the caller explicitly
-    // requests flattening; the package's copied links are otherwise not useful to the output.
-    if matches!(ext.as_str(), "tif" | "tiff") && matches!(save_params.get("tiffLayers"), None | Some(Value::Null)) {
-        save_params["tiffLayers"] = true.into();
-    }
-    warnings.extend(crate::file_cmds::save_doc(&pdoc, &out, crate::file_cmds::SaveOpts::from_params(s, &save_params, cmd)?)?);
+    warnings.extend(crate::file_cmds::save_doc(&pdoc, &out, save)?);
     Ok(json!({"folder": folder, "document": out, "links": copied.iter().map(|(_, t)| t).collect::<Vec<_>>(), "missing": missing, "warnings": warnings}))
 }
 

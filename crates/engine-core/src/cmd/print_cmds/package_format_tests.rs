@@ -61,3 +61,24 @@ fn explicit_package_format_overrides_the_saved_format() {
     assert!(std::path::Path::new(result["document"].as_str().unwrap()).is_file());
     assert!(result["warnings"].as_array().unwrap().iter().all(|warning| !warning.as_str().unwrap().contains("cannot preserve external links")));
 }
+
+#[test]
+fn invalid_tiff_package_options_leave_no_output() {
+    use photocraft_doc::{Affine, Layer, SmartObject, SmartSource};
+
+    let (_root, dir) = temp_dir("invalid-tiff-options");
+    let external = format!("{dir}/linked.png");
+    let mut s = session_saved_as(&format!("{dir}/Artwork.tif"));
+    crate::file_cmds::save_doc(&s.active().unwrap().doc, &external, None).unwrap();
+    s.edit("Add external link", |doc, active| {
+        let layer = Layer::new("Linked", LayerContent::Smart(SmartObject::new(SmartSource::Linked { path: external.clone() }, Affine::IDENTITY, None)));
+        doc.insert_above(active, layer);
+        Ok(())
+    })
+    .unwrap();
+
+    let dest = format!("{dir}/out");
+    let error = s.execute("file.package", json!({"dir": dest, "tiffCompression": "jpeg"})).unwrap_err();
+    assert!(error.to_string().contains("tiffCompression"), "{error}");
+    assert!(!std::path::Path::new(&dest).exists(), "an invalid package must not copy the linked file");
+}

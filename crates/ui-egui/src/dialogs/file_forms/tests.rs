@@ -175,3 +175,18 @@ fn create_droplet_greys_choose_and_override_until_folder_is_picked() {
     assert!(!greyed(&h, "Override Action \"Save As\" Commands"), "the box is live with Folder");
     assert_eq!(browses(&h), vec![false], "and Choose... opens the folder picker with Folder");
 }
+
+#[test]
+fn package_surfaces_the_psd_fallback_warning() {
+    let mut app = app();
+    let ctx = app.ctx().clone();
+    let root = tempfile::tempdir().unwrap();
+    app.session.saved_to(root.path().join("Artwork.psd").to_string_lossy().into_owned());
+
+    let id = open_package(&mut app);
+    set(&mut app, &ctx, id, "dir", json!(root.path().to_string_lossy()));
+    crate::dialogs::confirm(&mut app, &ctx, id).unwrap();
+
+    assert!(root.path().join("Artwork/Artwork.pcraft").is_file());
+    assert!(app.ui.status.contains("cannot preserve external links"), "{}", app.ui.status);
+}
