@@ -86,6 +86,7 @@ pub fn default_shortcut(id: &str) -> Option<String> {
         .or_else(|| photocraft_engine::commands::find(id).and_then(|c| c.shortcut))
         .or_else(|| crate::menu_catalog::CATALOG.iter().find(|c| c.3 == id).and_then(|c| c.2))
         .or_else(|| photocraft_engine::prefs::TEMPORARY_TOOLS.iter().find(|t| t.0 == id).map(|t| t.2))
+        .or_else(|| (id == crate::tool_shortcuts::PREVIEW_MODE).then_some("N"))
         .map(str::to_string)
         .or_else(|| crate::tool_shortcuts::tool(id).and_then(crate::tool_shortcuts::default))
 }
@@ -317,6 +318,8 @@ pub fn handle(app: &mut PhotocraftApp, ctx: &egui::Context) {
     // However the tool was picked (toolbar, flyout, shortcut, automation), its group's key and its
     // toolbar slot bring it back later (#2608). A temporary tool is no choice, so it isn't noted.
     app.ui.remember_group_tool(crate::tool_memory::selected(app));
+    // Show all objects belongs to the Object Selection tool: another tool turns it off (#18430).
+    crate::object_finder::show_all_ends_with_tool(app);
 }
 
 /// Esc and the view keys. The UI pass runs it last (`ui_body`), so the canvas's
@@ -370,8 +373,13 @@ fn handle_escape_and_view_keys(app: &mut PhotocraftApp, ctx: &egui::Context) {
         app.ui.view.screen_mode = craft::ui::shell::ScreenMode::Standard;
         return;
     }
-    // The Brush leaves the selection alone on an idle Esc, as the reference application does (#17609).
-    if !esc_taken && app.ui.tool != Tool::Brush && app.session.active().is_some_and(|st| st.doc.selection.is_some()) && crate::window_keys::take_escape(ctx) {
+    // The Brush and the Selection Brush leave the selection alone on an idle Esc, as the reference
+    // application does (#17609, #20341).
+    if !esc_taken
+        && !matches!(app.ui.tool, Tool::Brush | Tool::SelectionBrush)
+        && app.session.active().is_some_and(|st| st.doc.selection.is_some())
+        && crate::window_keys::take_escape(ctx)
+    {
         if let Err(e) = app.run("select.deselect", json!({})) {
             app.ui.status = e;
             app.ui.status_error = true;
