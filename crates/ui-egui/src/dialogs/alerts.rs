@@ -115,6 +115,8 @@ fn warning_pref(prompt: &StandardPrompt) -> Option<&'static str> {
         replace.pref()
     } else if let Some(trash) = prompt.tag_as::<mask_trash_prompt::MaskTrash>() {
         trash.pref()
+    } else if prompt.tag_as::<super::open_prompt::MemoryTag>().is_some() {
+        Some(super::open_prompt::MEMORY_PREF)
     } else {
         None
     }
