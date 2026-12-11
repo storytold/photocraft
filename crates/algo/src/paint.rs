@@ -95,6 +95,7 @@ fn composite_area(
         photocraft_color::SampleType::U16 => Some(65535.0),
         _ => None,
     };
+    let eight_bit_rgb = fmt.sample == photocraft_color::SampleType::U8 && fmt.mode == photocraft_color::ColorMode::Rgb;
     let tiles: Vec<Rect> = area.tiles().map(|tc| tc.rect().intersect(&area)).filter(|r| !r.is_empty()).collect();
     let src: &Surface = s;
     let work = |r: &Rect| -> Option<(Rect, Vec<f32>)> {
@@ -149,6 +150,11 @@ fn composite_area(
                     continue;
                 }
                 let o = match mode {
+                    // 8-bit RGB pixels compare Darker / Lighter Color by whole levels (#17533).
+                    FillMode::Blend(m @ (BlendMode::DarkerColor | BlendMode::LighterColor)) if eight_bit_rgb => {
+                        let composite = if lock_transparency { blend::composite_atop_8bit } else { blend::composite_8bit };
+                        composite(m, d, color(x, y), k)
+                    }
                     FillMode::Blend(m) => blend_pixel(m, d, color(x, y), k, lock_transparency),
                     // Locked transparency keeps the alpha, so Clear leaves the pixel as it is.
                     FillMode::Clear if lock_transparency => d,

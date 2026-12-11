@@ -1,49 +1,42 @@
-//! Darker Color and Lighter Color keep the base when luminosities are within about one 8-bit level (#17533).
+//! Darker Color and Lighter Color compare whole-level luminosities of 8-bit pixels (#17533).
 
-use super::{BlendMode, blend_rgb, lum};
+use super::{BlendMode, blend_rgb, blend_rgb_8bit};
 
-const TIE: f32 = 1.0 / 255.0;
+fn rgb8(c: [u8; 3]) -> [f32; 3] {
+    c.map(|v| f32::from(v) / 255.0)
+}
 
-fn rgb8(r: u8, g: u8, b: u8) -> [f32; 3] {
-    [r as f32 / 255.0, g as f32 / 255.0, b as f32 / 255.0]
+/// Whether Darker Color and Lighter Color take the source on 8-bit pixels.
+fn takes_source(base: [u8; 3], source: [u8; 3]) -> (bool, bool) {
+    let (cb, cs) = (rgb8(base), rgb8(source));
+    let took = |mode| {
+        let out = blend_rgb_8bit(mode, cb, cs);
+        assert!(out == cb || out == cs, "the whole pixel is picked");
+        out == cs
+    };
+    (took(BlendMode::DarkerColor), took(BlendMode::LighterColor))
 }
 
 #[test]
-fn near_ties_keep_the_base_for_both_modes() {
-    let base = rgb8(128, 128, 128);
-    // A source whose luminosity is within one level of the base.
-    let near = [base[0] + TIE * 0.5, base[1], base[2]];
-    assert!((lum(near) - lum(base)).abs() < TIE, "fixture stays inside the tie window");
-    assert_eq!(blend_rgb(BlendMode::DarkerColor, base, near), base);
-    assert_eq!(blend_rgb(BlendMode::LighterColor, base, near), base);
-}
-
-#[test]
-fn clearly_darker_or_lighter_still_takes_the_source() {
-    let base = rgb8(128, 128, 128);
-    let darker = rgb8(40, 40, 40);
-    let lighter = rgb8(220, 220, 220);
-    assert!(lum(darker) < lum(base) - TIE);
-    assert!(lum(lighter) > lum(base) + TIE);
-    assert_eq!(blend_rgb(BlendMode::DarkerColor, base, darker), darker);
-    assert_eq!(blend_rgb(BlendMode::LighterColor, base, lighter), lighter);
-    assert_eq!(blend_rgb(BlendMode::DarkerColor, base, lighter), base);
-    assert_eq!(blend_rgb(BlendMode::LighterColor, base, darker), base);
-}
-
-#[test]
-fn equal_luminosities_keep_the_base() {
-    let a = [0.9, 0.1, 0.1];
-    let b = [0.1, 0.9, 0.1];
-    // Force equal lum by construction for the source.
-    let lb = lum(a);
-    let mut tied = b;
-    // Scale towards grey of a so luminosities match within float noise.
-    let scale = if lum(tied) == 0.0 { 0.0 } else { lb / lum(tied) };
-    for c in &mut tied {
-        *c *= scale;
+fn bands_switch_where_the_whole_levels_differ() {
+    // Source pixels either side of each mode's switch, over the three bases of #17533.
+    let bands = [
+        ([128, 128, 128], [77, 139, 202], [78, 139, 202], [79, 140, 201], [80, 140, 201]),
+        ([200, 100, 50], [69, 135, 206], [69, 136, 206], [71, 136, 205], [71, 137, 205]),
+        ([40, 160, 90], [53, 129, 212], [54, 129, 212], [55, 129, 212], [55, 130, 212]),
+    ];
+    for (base, last_darker, first_tie, last_tie, first_lighter) in bands {
+        assert_eq!(takes_source(base, last_darker), (true, false), "{base:?} {last_darker:?}");
+        assert_eq!(takes_source(base, first_tie), (false, false), "{base:?} {first_tie:?}");
+        assert_eq!(takes_source(base, last_tie), (false, false), "{base:?} {last_tie:?}");
+        assert_eq!(takes_source(base, first_lighter), (false, true), "{base:?} {first_lighter:?}");
     }
-    assert!((lum(tied) - lum(a)).abs() < TIE);
-    assert_eq!(blend_rgb(BlendMode::DarkerColor, a, tied), a);
-    assert_eq!(blend_rgb(BlendMode::LighterColor, a, tied), a);
+}
+
+#[test]
+fn deeper_pixels_keep_the_unrounded_compare() {
+    // Within one whole level of the base, but not equal to it.
+    let (base, source) = (rgb8([128, 128, 128]), rgb8([79, 140, 201]));
+    assert_eq!(blend_rgb_8bit(BlendMode::LighterColor, base, source), base);
+    assert_eq!(blend_rgb(BlendMode::LighterColor, base, source), source);
 }
