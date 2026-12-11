@@ -196,10 +196,29 @@ fn refuse(s: &Session, p: &Value, id: Option<LayerId>, sel: &Surface, area: Rect
     // its default pixel included (an opaque default has no tiles and an empty `content_bounds`), and not from the
     // bounding rectangle, whose unselected pixels the patch leaves alone (CodeRabbit on #16178).
     let repaired = area.translate(dst_shift.0, dst_shift.1).intersect(&st.doc.bounds());
-    let n = surf.channels();
-    let cov = coverage(sel, repaired.translate(-dst_shift.0, -dst_shift.1));
-    let empty = repaired.is_empty() || surf.read_region(repaired).chunks_exact(n).zip(&cov).all(|(px, c)| *c <= 0.0 || px.get(a).is_none_or(|v| *v <= 0.0));
+    let empty = !changes_a_pixel(surf, sel, repaired, dst_shift, a, EMPTY_CHECK_BAND_ROWS);
     if empty { Err(EngineError::Other(EMPTY_AREA.into())) } else { Ok(()) }
+}
+
+/// Rows read per band by [`changes_a_pixel`], so a large selection on an empty layer does not materialize its whole
+/// coverage and pixels (CodeRabbit on #16178).
+const EMPTY_CHECK_BAND_ROWS: i32 = 128;
+
+/// Whether the patch would change a non-transparent pixel of `surf` (alpha channel `a`): one in `repaired` that the
+/// selection covers, `dst_shift` away from the pixel the coverage is read at. The surface's default pixel counts.
+/// Reads `band_rows` rows at a time and stops at the first hit.
+fn changes_a_pixel(surf: &Surface, sel: &Surface, repaired: Rect, dst_shift: (i32, i32), a: usize, band_rows: i32) -> bool {
+    let n = surf.channels();
+    let mut y = repaired.y0;
+    while y < repaired.y1 {
+        let band = Rect::new(repaired.x0, y, repaired.x1, y.saturating_add(band_rows.max(1)).min(repaired.y1));
+        let cov = coverage(sel, band.translate(-dst_shift.0, -dst_shift.1));
+        if surf.read_region(band).chunks_exact(n).zip(&cov).any(|(px, c)| *c > 0.0 && px.get(a).is_some_and(|v| *v > 0.0)) {
+            return true;
+        }
+        y = band.y1;
+    }
+    false
 }
 
 /// The refusals of [`refuse`] that need no geometry, for `Session::admit`: checked before a floating selection drops,

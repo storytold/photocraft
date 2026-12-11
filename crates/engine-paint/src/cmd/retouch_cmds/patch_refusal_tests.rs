@@ -165,3 +165,55 @@ fn an_opaque_pixel_under_the_selection_keeps_the_patch_allowed() {
     s.execute("paint.patch", json!({"offset": [50, 0], "mode": "destination"})).unwrap();
     assert_eq!(state(&s).1, steps + 1, "destination mode");
 }
+
+/// The verdict of [`super::changes_a_pixel`] over the whole selection, read `band_rows` rows at a time.
+fn changes(s: &Session, shift: (i32, i32), band_rows: i32) -> bool {
+    let st = s.active().unwrap();
+    let layer = st.doc.layer(st.active_layer.unwrap()).unwrap();
+    let surf = layer.surface().unwrap();
+    let sel = st.doc.selection.as_ref().unwrap();
+    let a = photocraft_paint::retouch::alpha_index(&surf.format()).unwrap();
+    let repaired = super::selection_area(sel, st.doc.bounds()).translate(shift.0, shift.1).intersect(&st.doc.bounds());
+    super::changes_a_pixel(surf, sel, repaired, shift, a, band_rows)
+}
+
+/// A 40 x 600 document with one transparent layer: an opaque pixel at each of `opaque`, then rows 10..590 selected
+/// minus the rows `unselected` (all columns).
+fn tall(opaque: &[(i32, i32)], unselected: Option<(i32, i32)>) -> Session {
+    let mut s = crate::session();
+    s.execute("file.new", json!({"width": 40, "height": 600, "background": "transparent"})).unwrap();
+    for &(x, y) in opaque {
+        s.execute("select.rect", json!({"x": x, "y": y, "width": 1, "height": 1})).unwrap();
+        s.execute("edit.fill", json!({"contents": "color", "color": "#ff0000"})).unwrap();
+    }
+    s.execute("select.rect", json!({"x": 0, "y": 10, "width": 40, "height": 580})).unwrap();
+    if let Some((y0, y1)) = unselected {
+        s.execute("select.rect", json!({"x": 0, "y": y0, "width": 40, "height": y1 - y0, "mode": "subtract"})).unwrap();
+    }
+    s
+}
+
+/// The banded scan answers as one read of the whole area does, on a layer taller than a band: a pixel only in the
+/// last band, only in the first, none, and an opaque pixel the selection does not cover. (A memory bound is not
+/// something a test can assert; this pins the verdicts the banding must keep.)
+#[test]
+fn the_banded_empty_check_gives_the_verdict_of_one_read_of_the_whole_area() {
+    for (what, opaque, unselected, want) in [
+        ("only in the last band", vec![(5, 589)], None, true),
+        ("only in the first band", vec![(5, 10)], None, true),
+        ("none", vec![], None, false),
+        ("only outside the selection", vec![(5, 300)], Some((200, 400)), false),
+        ("one outside, one inside", vec![(5, 300), (7, 550)], Some((200, 400)), true),
+    ] {
+        let s = tall(&opaque, unselected);
+        for shift in [(0, 0), (0, -3)] {
+            let whole = changes(&s, shift, 10_000);
+            for band in [1, 7, 64, 128, 579, 580, 581] {
+                assert_eq!(changes(&s, shift, band), whole, "{what}, shift {shift:?}, band {band}");
+            }
+            if shift == (0, 0) {
+                assert_eq!(whole, want, "{what}");
+            }
+        }
+    }
+}
