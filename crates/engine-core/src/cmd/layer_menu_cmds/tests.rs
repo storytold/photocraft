@@ -1013,6 +1013,32 @@ fn a_layer_on_a_canvas_over_one_render_exports_from_its_bounds() {
     assert_eq!((one.size.width, one.size.height), (100, 50));
 }
 
+/// A Frame Tool frame's mitered corners are part of what Export As writes: the bounded render took the frame's
+/// rectangle grown by the stroke width, and a flat triangle's miters reach past it.
+#[test]
+fn a_frames_mitered_corners_are_exported() {
+    use photocraft_doc::vector::{Path, ShapeStroke, StrokeAlign, Subpath};
+    let mut d = Document::new("frame", photocraft_doc::Size::new(64, 64), ColorMode::Rgb, photocraft_color::SampleType::U8);
+    let mut frame = Layer::group("Frame 1", vec![]);
+    frame.frame = Some(Box::new(photocraft_doc::Frame {
+        path: Path::new(vec![Subpath::polygon(&[(0.0, 1.0), (1.0, 1.0), (0.5, 0.0)])]),
+        transform: photocraft_geom::Affine { m: [24.0, 0.0, 0.0, 3.0, 20.0, 29.0] },
+        stroke: Some(ShapeStroke {
+            width: 2.0,
+            align: StrokeAlign::Outside,
+            paint: photocraft_doc::Fill::Solid(photocraft_color::Color::rgb(0.0, 0.0, 1.0)),
+            ..Default::default()
+        }),
+    }));
+    let drawn = photocraft_compose::bounds::content_bounds(
+        &photocraft_compose::shape_split::frame_stroke(&frame, d.bounds(), photocraft_color::SampleType::U8).unwrap(),
+    );
+    let id = d.insert_above(None, frame);
+    let one = layer_document(&d, id).unwrap();
+    assert!(drawn.width() > 24 + 4, "the miters reach past the width: {drawn:?}");
+    assert!(one.size.width >= drawn.width() && one.size.height >= drawn.height(), "{:?} holds the whole stroke {drawn:?}", one.size);
+}
+
 #[test]
 fn layer_export_as_names_every_resample_method_in_the_presets_order() {
     crate::install().unwrap();
