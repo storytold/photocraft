@@ -150,6 +150,9 @@ fn a_query_or_a_colour_pick_keeps_an_empty_mask_open() {
         app.run("command.list", json!({})).unwrap();
         app.run("type.info", json!({})).unwrap();
         app.run("tools.setColors", json!({"foreground": "#336699", "coalesce": "color-panel-1"})).unwrap();
+        // The toolbar's Switch Colors and Default Colors icons run these with no coalesce key.
+        app.run("tools.swapColors", json!({})).unwrap();
+        app.run("tools.defaultColors", json!({})).unwrap();
         assert!(app.ui.text_edit.as_ref().is_some_and(|ed| ed.mask), "{what}: the mask session is still open");
         assert_eq!(layers(&app), layers_now, "{what}: the working layer stays");
         assert_eq!(history(&app), states, "{what}: no state changed");

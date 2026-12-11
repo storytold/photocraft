@@ -507,8 +507,9 @@ pub(crate) fn end_empty_mask_before(app: &mut PhotocraftApp, id: &str, params: &
 }
 
 /// Commands that don't change the document: the engine's queries (`type.info`, `command.list`,
-/// every `.list`, `.get` and `.info` reader and the few others named here) and the colour setter,
-/// which only sets the tool colours (the Color panel runs it with its own coalesce key). They keep
+/// every `.list`, `.get` and `.info` reader and the few others named here) and the colour commands
+/// (set, switch and default colours), which only change the tool colours: the Color panel runs the
+/// first with its own coalesce key, the toolbar's colour icons run the others with none. They keep
 /// the empty mask open. The list is explicit: an engine command that isn't journaled can still
 /// change the document (`actions.play` records an "Action" state, `timeline.*`), and those end
 /// the empty mask like any other command.
@@ -519,6 +520,8 @@ fn leaves_document(id: &str) -> bool {
         || matches!(
             id,
             "tools.setColors"
+                | "tools.swapColors"
+                | "tools.defaultColors"
                 | "session.inspect"
                 | "document.inspect"
                 | "document.pixel"
