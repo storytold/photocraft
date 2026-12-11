@@ -6,7 +6,6 @@ mod buffer_reuse;
 mod darker_lighter_levels;
 mod hdr_pass_through;
 mod interrupt_surface;
-mod scratch_retry;
 mod shape_split_cache;
 mod shape_split_source_budget;
 mod spot_dot_gain;

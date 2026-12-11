@@ -93,6 +93,15 @@ pub fn is_enabled(app: &PhotocraftApp, id: &str) -> Option<bool> {
     is_enabled_with_engine(app, id, || app.session.is_enabled(id))
 }
 
+/// View items the reference application greys with no document open: Rulers, Flip Horizontal, Pattern Preview, Extras
+/// and Pixel Aspect Ratio with its submenu (#19551). Show, Snap, Snap To and Guides keep their no-document state.
+pub fn needs_document(id: &str) -> bool {
+    matches!(
+        id,
+        "view.rulers" | "view.extras" | "view.flipHorizontal" | "view.patternPreview" | "view.pixelAspectRatioCorrection" | "view.pixelAspectRatio.custom"
+    ) || id.strip_prefix("view.pixelAspectRatio.").is_some_and(|k| PIXEL_ASPECTS.contains(&k))
+}
+
 /// Keep picker enablement testable with the engine's native filesystem check disabled.
 pub(super) fn is_enabled_with_engine(app: &PhotocraftApp, id: &str, engine_enabled: impl FnOnce() -> bool) -> Option<bool> {
     if !handles(id) && !wraps(id) {
@@ -376,22 +385,23 @@ fn run(app: &mut PhotocraftApp, id: &str, p: &Value) -> Result<Value, String> {
     if let Some(k) = id.strip_prefix("view.snapTo.") {
         if k == "all" || k == "none" {
             let on = k == "all";
-            o.snap_to = SnapTo { guides: on, grid: on, layers: on, slices: on, document_bounds: on };
+            app.ui.view.snap_to = SnapTo { guides: on, grid: on, layers: on, slices: on, document_bounds: on };
             if on {
-                app.ui.extras.snap = true;
+                app.set_snap(true);
             }
             return Ok(json!(on));
         }
         // A menu toggle while the master is off chooses just this target. Explicit
         // setters still change only their own flag, even while snapping is off.
-        let choose_only = !app.ui.extras.snap && p.get("on").is_none();
-        let mut targets = if choose_only { SnapTo { guides: false, grid: false, layers: false, slices: false, document_bounds: false } } else { o.snap_to };
+        let choose_only = !app.active_snap() && p.get("on").is_none();
+        let mut targets =
+            if choose_only { SnapTo { guides: false, grid: false, layers: false, slices: false, document_bounds: false } } else { app.ui.view.snap_to };
         let slot = snap_slot(&mut targets, k).ok_or("unknown Snap To item")?;
         let on = choose_only || flag_param(p, *slot);
         *slot = on;
-        o.snap_to = targets;
+        app.ui.view.snap_to = targets;
         if choose_only {
-            app.ui.extras.snap = true;
+            app.set_snap(true);
         }
         return Ok(json!(on));
     }

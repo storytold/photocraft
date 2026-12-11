@@ -94,17 +94,22 @@ fn collapsed_plain_group_inside_artboard_keeps_its_sibling_placement() {
     assert_eq!(doc.artboard_of(new), Some(board));
 }
 #[test]
-fn footer_origin_and_explicit_below_preserve_their_existing_placement() {
+fn footer_origin_places_as_the_menu_and_explicit_below_keeps_its_placement() {
     let (mut s, board) = setup(false, true, Locks::default());
     let params = json!({(FOOTER_ORIGIN):true});
     s.precheck("layer.new.layer", &params).unwrap();
     let new = create(&mut s, params.clone());
-    assert_eq!(s.active().unwrap().doc.artboard_of(new), Some(board));
+    // #20886: Alt+click's dialog puts the layer above the collapsed board, as the menu does.
+    assert_eq!(s.active().unwrap().doc.artboard_of(new), None);
+    assert_eq!(s.active().unwrap().doc.path_of(new), Some(vec![2]));
+    assert_eq!(s.active().unwrap().doc.path_of(board), Some(vec![1]));
     let recorded = s.journal.iter().rev().find(|(id, _)| id == "layer.new.layer").unwrap().1.clone();
     assert_eq!(recorded[FOOTER_ORIGIN], true);
     let (mut replay, other_board) = setup(false, true, Locks::default());
     let new = create(&mut replay, recorded);
-    assert_eq!(replay.active().unwrap().doc.artboard_of(new), Some(other_board));
+    assert_eq!(replay.active().unwrap().doc.artboard_of(new), None);
+    assert_eq!(replay.active().unwrap().doc.path_of(other_board), Some(vec![1]));
+    assert_eq!(replay.active().unwrap().doc.path_of(new), Some(vec![2]));
     let (mut below, board) = setup(false, true, Locks::default());
     let new = create(&mut below, json!({"position":"below"}));
     assert_eq!(below.active().unwrap().doc.path_of(new), Some(vec![1]));

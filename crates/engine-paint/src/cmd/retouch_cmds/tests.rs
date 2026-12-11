@@ -527,18 +527,27 @@ fn sponge_single_dab_uses_the_requested_spacing() {
 
 #[test]
 fn sponge_float_rgb_and_lab_keep_the_existing_transfer() {
+    // Only Desaturate with Vibrance on at Flow 50 % was measured in 32-bit RGB and Lab (#13036);
+    // every other combination keeps the legacy transfer.
     for (depth, mode) in [(32, "rgb"), (8, "lab")] {
-        let mut s = session(64, 64, depth, mode);
-        paint_layer(&mut s, |_, _| [200.0 / 255.0, 40.0 / 255.0, 40.0 / 255.0, 1.0]);
-        let [r, g, b, a] = rgba(&s, 32, 32);
-        let [r, g, b] = sponge([r, g, b], 1.0 - 0.75f32.powf(0.25), false, true);
-        let doc = &s.active().unwrap().doc;
-        let fmt = doc.layer(s.active().unwrap().active_layer.unwrap()).unwrap().surface().unwrap().format();
-        let mut expected = Surface::new(fmt);
-        expected.write_region(Rect::new(0, 0, 1, 1), &photocraft_raster::from_rgba(&fmt, [r, g, b, a]));
-        s.execute("paint.sponge", json!({"points": [[32, 32]], "size": 40, "hardness": 100, "spacing": 25, "flow": 50})).unwrap();
-        for (actual, expected) in rgba(&s, 32, 32).into_iter().zip(expected.rgba(0, 0)) {
-            assert!((actual - expected).abs() <= 1e-6, "{mode} {depth}-bit: {actual} vs {expected}");
+        for (flow, sponge_mode, vibrance) in [(50, "saturate", true), (100, "desaturate", true), (50, "desaturate", false), (10, "saturate", false)] {
+            let mut s = session(64, 64, depth, mode);
+            paint_layer(&mut s, |_, _| [200.0 / 255.0, 40.0 / 255.0, 40.0 / 255.0, 1.0]);
+            let [r, g, b, a] = rgba(&s, 32, 32);
+            let amount = 1.0 - (1.0 - flow as f32 / 100.0 * 0.5).powf(0.25);
+            let [r, g, b] = sponge([r, g, b], amount, sponge_mode == "saturate", vibrance);
+            let doc = &s.active().unwrap().doc;
+            let fmt = doc.layer(s.active().unwrap().active_layer.unwrap()).unwrap().surface().unwrap().format();
+            let mut expected = Surface::new(fmt);
+            expected.write_region(Rect::new(0, 0, 1, 1), &photocraft_raster::from_rgba(&fmt, [r, g, b, a]));
+            s.execute(
+                "paint.sponge",
+                json!({"points": [[32, 32]], "size": 40, "hardness": 100, "spacing": 25, "flow": flow, "mode": sponge_mode, "vibrance": vibrance}),
+            )
+            .unwrap();
+            for (actual, expected) in rgba(&s, 32, 32).into_iter().zip(expected.rgba(0, 0)) {
+                assert!((actual - expected).abs() <= 1e-6, "{mode} {depth}-bit {sponge_mode} Flow {flow} Vibrance {vibrance}: {actual} vs {expected}");
+            }
         }
     }
 }
