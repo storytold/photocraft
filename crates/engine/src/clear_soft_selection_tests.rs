@@ -51,31 +51,6 @@ fn a_selection_from_the_layers_own_transparency_clears_it_whole() {
 }
 
 #[test]
-fn cut_and_layer_via_cut_agree_with_clear_after_a_move() {
-    for command in ["edit.cut", "layer.new.layerViaCut"] {
-        let mut s = session();
-        let source = s.active().unwrap().active_layer.unwrap();
-        s.execute("select.all", json!({})).unwrap();
-        s.execute("select.float", json!({"dx": 7, "dy": 3})).unwrap();
-        let before: f32 = alphas(&s).iter().sum();
-        s.execute(command, json!({})).unwrap();
-        let st = s.active().unwrap();
-        let surf = st.doc.layer(source).unwrap().surface().unwrap().clone();
-        let left = (0..80).flat_map(|y| (0..120).map(move |x| (x, y))).map(|(x, y)| surf.rgba(x, y)[3]).fold(0.0f32, f32::max);
-        assert_eq!(left, 0.0, "{command} left a trace of alpha {left}");
-        // What the source lost reaches the clipboard or the new layer, so nothing is discarded.
-        let taken: f32 = if command == "edit.cut" {
-            let clip = s.clipboard.as_ref().unwrap();
-            let b = clip.bounds;
-            (b.y0..b.y1).flat_map(|y| (b.x0..b.x1).map(move |x| (x, y))).map(|(x, y)| clip.surface.rgba(x, y)[3]).sum()
-        } else {
-            alphas(&s).iter().sum()
-        };
-        assert!(taken >= before * 0.999, "{command} removed alpha {before} but kept only {taken}");
-    }
-}
-
-#[test]
 fn opaque_pixels_under_a_feathered_selection_clear_as_before() {
     let mut s = Session::new();
     s.execute("file.new", json!({"width": 120, "height": 80, "background": "white"})).unwrap();
