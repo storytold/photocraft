@@ -548,7 +548,12 @@ fn edit(s: &mut Session, p: &Value) -> Result<Value> {
         "rename" | "delete" if p.get("position").is_some() => locate(s, p, CMD)?,
         // Without a position, the first shape of the name in `group` (in every group without one; a preset of that
         // name comes first), and only a custom one is renamed or deleted here; an unknown name gets the presets' error.
-        "rename" | "delete" => locate(s, p, CMD).ok().flatten().filter(|(gi, _)| *gi == stored),
+        // A padded `group` a library group has exactly (` Set ` next to `Set`) is handled here too: the presets'
+        // edit would trim it and reach the other group.
+        "rename" | "delete" => {
+            let exact = p.get("group").and_then(Value::as_str).is_some_and(|g| g != g.trim() && s.presets().shapes.iter().any(|x| x.name == g));
+            locate(s, p, CMD).ok().flatten().filter(|(gi, _)| *gi == stored || exact)
+        }
         _ => None,
     };
     let r = match (action.as_str(), at) {

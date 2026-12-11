@@ -282,4 +282,11 @@ fn a_position_in_a_padded_group_name_counts_in_that_group() {
     // A padded group name no group has still finds the group of the trimmed name.
     let mut s = two_sets();
     assert_eq!(placed_knots(&mut s, json!({"preset": "Badge", "group": "  Set", "position": 0})), 3, "the trimmed fallback");
+    // Without a position too: a rename or delete by name in ` Set ` changes that group's Badge.
+    let mut s = two_sets();
+    edit(&mut s, json!({"action": "delete", "preset": "Badge", "group": " Set "})).unwrap();
+    assert_eq!(badges(&s), [("Set".to_string(), 3)], "the name alone deletes the Badge of \" Set \"");
+    let mut s = two_sets();
+    edit(&mut s, json!({"action": "rename", "preset": "Badge", "group": " Set ", "name": "Mine"})).unwrap();
+    assert_eq!(s.presets().shapes.iter().find(|g| g.name == " Set ").unwrap().items[0].name, "Mine", "the name alone renames it");
 }
