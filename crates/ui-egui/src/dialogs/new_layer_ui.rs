@@ -1,11 +1,14 @@
-//! Layer › New › Layer… (⇧⌘N): Photoshop's New Layer dialog. Name, Use Previous Layer to Create
-//! Clipping Mask, Color, Mode, Opacity and Fill with neutral color; OK runs `layer.new.layer` with
-//! them. The Layers panel's New Layer button makes a layer without asking, and ⌥-click opens the
-//! dialog, as in Photoshop.
+//! Layer › New › Layer… (⇧⌘N): Photoshop's New Layer dialog. Name and Color, Use previous layer to
+//! create clipping mask, Mode and Opacity, and Fill with neutral color with a swatch of that colour,
+//! OK and Cancel in a column on the right (#17371); OK runs `layer.new.layer` with them. The Layers
+//! panel's New Layer button makes a layer without asking, and ⌥-click opens the dialog, as in Photoshop.
 
-use craft::ui::contract::Bind;
-use craft::ui::dialog::DialogId;
+use craft::theme::Srgba;
+use craft::ui::contract::{Bind, Props as _, Show as _};
+use craft::ui::dialog::{ButtonPlace, DialogId};
+use craft::ui::display::Icon;
 use craft::ui::patterns::form_dialogs::{DialogFields, Param, ParamDialog, ParamKind, ParamResult};
+use craft::ui::primitives::IconSpec;
 use craft::ui::runtime::env::{Label, UnitKind};
 use craft::ui::value_drag::SliderScale;
 use photocraft_doc::{BlendMode, Document, LabelColor};
@@ -23,10 +26,15 @@ pub(crate) fn owns(key: &str) -> bool {
     key == COMMAND
 }
 
-/// The label colour row of New Layer and New Group.
+/// The label colour row of New Layer and New Group: "None" with a crossed chip, then each colour with its chip, as in
+/// the reference application (#17371).
 pub(crate) fn color_param() -> Param {
-    let options = LabelColor::ALL.into_iter().map(|c| (c.id().to_string(), Label::from(crate::layer_menu_ui::color_name(c)))).collect();
-    Param::new("color", tl!("Color:"), ParamKind::choice(options, Some(LabelColor::None.id().to_string())))
+    let name = |c: LabelColor| if c == LabelColor::None { tl!("None") } else { crate::layer_menu_ui::color_name(c) };
+    let options = LabelColor::ALL.into_iter().map(|c| (c.id().to_string(), Label::from(name(c)))).collect();
+    LabelColor::ALL.into_iter().fold(Param::new("color", tl!("Color:"), ParamKind::choice(options, Some(LabelColor::None.id().to_string()))), |row, c| {
+        let chip = crate::panels::layers_tree::ui_label(c).map_or_else(IconSpec::no_color_swatch, |label| IconSpec::swatch(label.swatch().into()));
+        row.option_icon(c.id(), chip)
+    })
 }
 
 /// The opacity row of New Group, in percent.
@@ -74,17 +82,19 @@ fn open_with_origin(app: &mut PhotocraftApp, origin: Value) -> Result<DialogId, 
     Ok(params::open_param(app, COMMAND, DialogFields::new(), origin, move |fields: &mut DialogFields| {
         let neutral_modes: Vec<String> =
             BlendMode::LAYER_MODES.into_iter().filter(|m| neutral_color(*m).is_some()).map(|mode| mode.key().to_string()).collect();
+        // The rows of the reference application: Name and Color, the clipping check box, Mode and Opacity, then the
+        // neutral fill and its swatch; OK and Cancel stand in a column on the right.
         let rows = vec![
             // Layer names are not limited to the single-line field's default 1024 characters.
-            Param::new("name", tl!("Name:"), ParamKind::text(name.clone())).max_chars(usize::MAX),
-            Param::new("clipToPrevious", tl!("Use Previous Layer to Create Clipping Mask"), ParamKind::bool(false)),
+            Param::new("name", tl!("Name:"), ParamKind::text(name.clone())).max_chars(usize::MAX).beside_next(),
             color_param(),
-            // Opacity shares the Mode row, as in the reference application.
+            Param::new("clipToPrevious", tl!("Use previous layer to create clipping mask"), ParamKind::bool(false)),
             mode_row.clone(),
             layer_opacity_param(),
-            Param::new("fillNeutral", neutral_label(mode(fields)), ParamKind::bool(false)).enabled_when_in("mode", neutral_modes),
+            Param::new("fillNeutral", tl!("Fill with neutral color"), ParamKind::bool(false)).enabled_when_in("mode", neutral_modes).beside_next(),
+            neutral_swatch(),
         ];
-        ParamDialog::command(COMMAND, tl!("New Layer"), rows).values(Bind::bound(fields))
+        ParamDialog::command(COMMAND, tl!("New Layer"), rows).values(Bind::bound(fields)).shaped(|dialog| dialog.button_place(ButtonPlace::Side))
     }))
 }
 
@@ -128,15 +138,21 @@ pub fn params(f: &DialogFields) -> Value {
     p
 }
 
-/// The neutral-fill checkbox's label for `mode`, or the note that it has none.
-pub fn neutral_label(mode: BlendMode) -> String {
-    let name = tl!(mode.label());
-    match neutral_color(mode) {
-        Some((_, "white")) => crate::i18n::fmt(tl!("Fill with {mode}-neutral color (white)"), &[("mode", name)]),
-        Some((_, "black")) => crate::i18n::fmt(tl!("Fill with {mode}-neutral color (black)"), &[("mode", name)]),
-        Some(_) => crate::i18n::fmt(tl!("Fill with {mode}-neutral color (50% gray)"), &[("mode", name)]),
-        None => crate::i18n::fmt(tl!("(No neutral color exists for {mode} mode.)"), &[("mode", name)]),
-    }
+/// The read-only swatch after Fill with neutral color: the chosen mode's neutral colour, or a crossed empty swatch in a
+/// mode without one. It is no Tab stop and keeps no value; its name says the colour it shows.
+fn neutral_swatch() -> Param {
+    Param::custom("neutralColor", tl!("Neutral color"), |ui, fields, _| {
+        let neutral = neutral_color(mode(fields));
+        let spec = neutral.map_or_else(IconSpec::no_color_swatch, |([r, g, b], _)| IconSpec::swatch(Srgba::rgb(r, g, b)));
+        let color = match neutral.map(|(_, name)| name) {
+            Some("white") => tl!("white"),
+            Some("black") => tl!("black"),
+            Some(_) => tl!("50% gray"),
+            None => tl!("none"),
+        };
+        Icon::new(spec).label(crate::i18n::fmt(tl!("Neutral color: {color}"), &[("color", color)])).show(ui)
+    })
+    .full_width()
 }
 
 /// Helpers the tests of the hosted dialogs share.
@@ -172,6 +188,10 @@ mod new_layer_name_trim_tests;
 #[cfg(test)]
 #[path = "new_layer_name_length_tests.rs"]
 mod new_layer_name_length_tests;
+
+#[cfg(test)]
+#[path = "new_layer_layout_tests.rs"]
+mod new_layer_layout_tests;
 
 #[cfg(test)]
 #[path = "new_layer_greyed_modes_tests.rs"]
@@ -268,10 +288,6 @@ mod tests {
         f.set("clipToPrevious", true);
         let p = params(&f);
         assert_eq!(p, json!({"clipToPrevious": true, "color": "none", "mode": "Hue", "opacity": 1.0, "fillNeutral": false}));
-        assert_eq!(neutral_label(BlendMode::Multiply), "Fill with Multiply-neutral color (white)");
-        assert_eq!(neutral_label(BlendMode::Screen), "Fill with Screen-neutral color (black)");
-        assert_eq!(neutral_label(BlendMode::SoftLight), "Fill with Soft Light-neutral color (50% gray)");
-        assert_eq!(neutral_label(BlendMode::Normal), "(No neutral color exists for Normal mode.)");
     }
 }
 
