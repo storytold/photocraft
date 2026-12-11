@@ -220,3 +220,31 @@ fn the_synthetic_layer_row_stays_excluded_when_a_saved_path_shares_its_name() {
     }
     assert_eq!(crate::menus::targeted_custom_shape_path(&app), None);
 }
+
+/// The Paths panel gives only a shape layer or a vector mask a layer row, so a text-on-path layer without a vector mask
+/// has none, and a saved path named `layer` is that saved row: targeted like any other (CodeRabbit on #16186).
+#[test]
+fn a_saved_path_named_layer_is_targeted_on_a_text_on_path_layer_without_a_vector_mask() {
+    use craft::ui::patterns::form_dialogs::HostedParamDialog;
+    let mut app = app();
+    app.run("path.rename", json!({"name": "Badge", "to": "layer"})).unwrap();
+    let id = app.run("type.create", json!({"x": 20, "y": 90, "text": "Quill", "size": 18})).unwrap()["layer"].as_u64().unwrap();
+    app.run("path.set", json!({"name": "work", "path": {"subpaths": [{"closed": false, "knots": [[10.0, 120.0], [200.0, 120.0]]}]}})).unwrap();
+    app.run("type.attachToPath", json!({"layer": id})).unwrap();
+    let s = app.session.active().unwrap();
+    assert!(
+        s.doc.layer(photocraft_doc::LayerId(id)).is_some_and(|l| l.vector_mask.is_none()
+            && matches!(&l.content, photocraft_doc::LayerContent::Text(t) if photocraft_engine::type_extra_cmds::type_path(t).is_some())),
+        "a text-on-path layer without a vector mask is active"
+    );
+    assert!(crate::vector_ui::path_rows(&s.doc, s.active_layer).iter().all(|r| r.kind != crate::vector_ui::PathRow::Layer), "the panel shows no layer row");
+    app.ui.selected_path = Some("layer".into());
+    assert!(enabled_with(&mut app, Tool::Brush), "Brush, saved path named layer");
+    assert_eq!(crate::menus::targeted_custom_shape_path(&app).as_deref(), Some("layer"));
+    let ctx = egui::Context::default();
+    let opened = crate::prefs_ui::invoke(&mut app, &ctx, ID, &json!({})).expect("the Edit menu opens it").expect("it opens with the saved path targeted");
+    assert!(opened.get("dialog").is_some());
+    crate::dialogs::testing::show(&mut app);
+    let params = crate::filter_dialog::command_params(ID, app.framework.dialogs.get::<HostedParamDialog>().expect("the dialog is open").fields());
+    assert_eq!(params.get("path").and_then(|p| p.as_str()), Some("layer"));
+}

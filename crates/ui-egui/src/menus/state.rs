@@ -236,22 +236,14 @@ pub(super) fn translated_menu_label(lang: crate::i18n::Lang, id: &str, label: &s
 
 /// The path Define Custom Shape takes from the Paths panel: `"work"` or the name of the targeted saved path, when it
 /// has anything to define. The layer's own path row (`"layer"`) is the shape-layer case, not a targeted path. A saved
-/// path may also be named `layer`; it counts as targeted when the active layer has no path row of its own to share the
+/// path may also be named `layer`; it counts as targeted when the Paths panel shows no layer row of its own to share the
 /// name (CodeRabbit on #16186).
 pub(crate) fn targeted_custom_shape_path(app: &PhotocraftApp) -> Option<String> {
     let s = app.session.active()?;
     let ok = |p: &photocraft_doc::Path| !p.subpaths.is_empty();
     let name = app.ui.selected_path.as_deref()?;
-    let has_layer_row = s.active_layer.and_then(|id| s.doc.layer(id)).is_some_and(|l| {
-        l.vector_mask.is_some()
-            || match &l.content {
-                photocraft_doc::LayerContent::Shape(_) => true,
-                photocraft_doc::LayerContent::Text(t) => photocraft_engine::type_extra_cmds::type_path(t).is_some(),
-                _ => false,
-            }
-    });
     let found = match name {
-        "layer" if has_layer_row => false,
+        "layer" if crate::vector_ui::has_layer_row(&s.doc, s.active_layer) => false,
         "work" => s.doc.work_path.as_ref().is_some_and(ok),
         name => s.doc.paths.iter().any(|n| n.name == name && ok(&n.path)),
     };
