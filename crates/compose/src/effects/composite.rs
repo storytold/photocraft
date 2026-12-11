@@ -1,5 +1,5 @@
 use super::bevel::{BevelPaint, TextureCtx, bevel_geom, bevel_maps, satin_map};
-use super::distance::{INSIDE_EPS, Metric, dist_outside_by, local_coverage, stroke_inside_distance, stroke_outside_exact};
+use super::distance::{INSIDE_EPS, Metric, local_coverage, stroke_dist_outside, stroke_inside_distance, stroke_outside_exact};
 use super::paint::{dissolves_in, glow_map, paint_burst, paint_color, paint_fx, paint_glow, paint_pattern, rgb, shadow_map, shape_burst_t};
 use super::{
     Bevel, BevelStyle, BlendMode, Buffer, Effect, FxArrays, FxMaps, FxPaint, GlobalLight, Layer, MAX_REACH, Map, PREPARED_PATTERN_BYTES, Pattern, Placement,
@@ -111,8 +111,8 @@ pub(crate) fn build_maps_prepared(
     let (din, dout, dout_exact) = if has_stroke {
         (
             Some(stroke_inside_distance(&shape, matches!(layer.content, photocraft_doc::LayerContent::Raster(_)))),
-            chamfer_out.then(|| dist_outside_by(&shape, Metric::Chamfer)),
-            exact_out.then(|| dist_outside_by(&shape, Metric::Euclidean)),
+            chamfer_out.then(|| stroke_dist_outside(&shape, Metric::Chamfer)),
+            exact_out.then(|| stroke_dist_outside(&shape, Metric::Euclidean)),
         )
     } else {
         (None, None, None)
@@ -122,7 +122,7 @@ pub(crate) fn build_maps_prepared(
     let outline = crate::effect_outline(layer).is_some();
     let (vdout, vdout_exact) = if has_stroke && vector_shape && !outline {
         let lc = local_coverage(&shape);
-        (chamfer_out.then(|| dist_outside_by(&lc, Metric::Chamfer)), exact_out.then(|| dist_outside_by(&lc, Metric::Euclidean)))
+        (chamfer_out.then(|| stroke_dist_outside(&lc, Metric::Chamfer)), exact_out.then(|| stroke_dist_outside(&lc, Metric::Euclidean)))
     } else {
         (None, None)
     };
@@ -194,7 +194,7 @@ fn stroke_band(shape: &Map, st: &photocraft_doc::StrokeFx) -> Map {
     let (in_w, out_w) = stroke_widths(st);
     let din = (in_w > 0.0).then(|| stroke_inside_distance(shape, false));
     let metric = if stroke_outside_exact(out_w) { Metric::Euclidean } else { Metric::Chamfer };
-    let dout = (out_w > 0.0).then(|| dist_outside_by(shape, metric));
+    let dout = (out_w > 0.0).then(|| stroke_dist_outside(shape, metric));
     let mut band = Map::new(shape.w, shape.h, 0.0);
     for (i, (b, a)) in band.v.iter_mut().zip(&shape.v).enumerate() {
         *b = if *a > INSIDE_EPS {
