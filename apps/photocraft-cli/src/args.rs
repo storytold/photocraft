@@ -17,7 +17,7 @@ use clap::parser::ValueSource;
 use clap::{ArgAction, ArgGroup, ArgMatches, Args, CommandFactory, FromArgMatches, Parser, Subcommand};
 use photocraft_automation::args::{AutomationArgs, ControlArgs, blank_env_is_unset, conflict, control_port, name_env_vars};
 use photocraft_codecs::{JpegFormat, TiffCompression};
-use photocraft_io::{DdsCompression, DpxBits, TgaBits, XmpEmbed};
+use photocraft_io::{DdsCompression, DpxBits, TgaBits};
 use serde_json::Value;
 
 /// photocraft-cli: headless PhotoCraft
@@ -93,12 +93,11 @@ pub(crate) struct ExportArgs {
     /// real image
     #[arg(long)]
     pub(crate) no_maximize_compatibility: bool,
-    /// The document metadata a flat export embeds: all (the default) keeps the document's XMP
-    /// packet and free-form text where the format holds them, as Save As does; none leaves them
-    /// out, as Export As's Metadata: None. Nothing else changes: the ICC profile, EXIF and
-    /// resolution are written as they are without it. PSD, PSB and .pcraft always keep the XMP
-    #[arg(long, value_name = "none|all", value_parser = metadata)]
-    pub(crate) metadata: Option<XmpEmbed>,
+    /// Flat export metadata: all (default) keeps XMP, text and EXIF; none omits XMP and text;
+    /// scrub also omits EXIF and any resolution stored in EXIF. ICC profiles follow the usual rules.
+    /// Scrub requires a flat raster output; PSD, PSB and .pcraft otherwise keep their XMP.
+    #[arg(long, value_name = "all|none|scrub", value_parser = metadata)]
+    pub(crate) metadata: Option<ExportMetadata>,
 }
 
 /// Convert between formats (.pcraft, .psd, .png, .jpg, .tif, .webp, .exr, …)
@@ -167,7 +166,7 @@ pub(crate) struct RunArgs {
     /// An engine command to run; repeat for several, run in order
     #[arg(long, value_name = "ID", action = ArgAction::Append)]
     pub(crate) cmd: Vec<String>,
-    /// JSON parameters for the --cmd before it (default {})
+    /// JSON parameters for the preceding --cmd, once per command (default {})
     #[arg(long, value_name = "JSON", action = ArgAction::Append, value_parser = json)]
     pub(crate) params: Vec<Value>,
     /// Save the result to this file
@@ -192,6 +191,14 @@ pub(crate) struct RunArgs {
 pub(crate) enum Step {
     Cmd(String),
     Params(Value),
+}
+
+#[derive(Debug, thiserror::Error)]
+enum RunOptionError {
+    #[error("--params must follow a --cmd")]
+    ParamsBeforeCommand,
+    #[error("--params can be used only once per --cmd")]
+    RepeatedParams,
 }
 
 /// Apply an action list to every image in a directory
@@ -259,10 +266,13 @@ pub(crate) struct DropletArgs {
     pub(crate) out: Option<String>,
 }
 
-/// List the engine command registry
+/// List engine commands or show the parameters for one command ID
 #[derive(Args)]
 pub(crate) struct CommandsArgs {
-    /// Print the entries as JSON
+    /// Exact command ID to describe
+    #[arg(value_name = "ID", conflicts_with = "filter")]
+    pub(crate) id: Option<String>,
+    /// Print the list or the selected command as JSON
     #[arg(long)]
     pub(crate) json: bool,
     /// Only the commands matching this text
@@ -340,7 +350,7 @@ enum ValueError {
     TiffCompression,
     #[error("expected baseline, optimized or progressive")]
     JpegFormat,
-    #[error("expected none or all")]
+    #[error("expected all, none or scrub")]
     Metadata,
     #[error("expected on or off")]
     OnOff,
@@ -402,7 +412,7 @@ fn dpx_bits(s: &str) -> Result<DpxBits, ValueError> {
 }
 
 fn dds_compression(s: &str) -> Result<DdsCompression, ValueError> {
-    DdsCompression::from_name(s).ok_or(ValueError::DdsCompression)
+    photocraft_io::dds_compression(s).ok_or(ValueError::DdsCompression)
 }
 
 fn tiff_compression(s: &str) -> Result<TiffCompression, ValueError> {
@@ -436,10 +446,18 @@ fn jpeg_format(s: &str) -> Result<JpegFormat, ValueError> {
     JpegFormat::parse(s).ok_or(ValueError::JpegFormat)
 }
 
-fn metadata(s: &str) -> Result<XmpEmbed, ValueError> {
+#[derive(Clone, Copy)]
+pub(crate) enum ExportMetadata {
+    All,
+    None,
+    Scrub,
+}
+
+fn metadata(s: &str) -> Result<ExportMetadata, ValueError> {
     match s {
-        "none" => Ok(XmpEmbed::None),
-        "all" => Ok(XmpEmbed::All),
+        "all" => Ok(ExportMetadata::All),
+        "none" => Ok(ExportMetadata::None),
+        "scrub" => Ok(ExportMetadata::Scrub),
         _ => Err(ValueError::Metadata),
     }
 }
@@ -479,7 +497,7 @@ fn json(s: &str) -> Result<Value, serde_json::Error> {
 
 /// `--cmd` and `--params` values back in command-line order: clap keeps each flag's values apart,
 /// their indices say how they interleave.
-fn steps(m: &ArgMatches) -> Vec<Step> {
+fn steps(m: &ArgMatches, sub: &mut clap::Command) -> Result<Vec<Step>, clap::Error> {
     let mut steps: Vec<(usize, Step)> = Vec::new();
     if let (Some(at), Ok(Some(ids))) = (m.indices_of("cmd"), m.try_get_many::<String>("cmd")) {
         steps.extend(at.zip(ids).map(|(i, id)| (i, Step::Cmd(id.clone()))));
@@ -488,7 +506,13 @@ fn steps(m: &ArgMatches) -> Vec<Step> {
         steps.extend(at.zip(params).map(|(i, p)| (i, Step::Params(p.clone()))));
     }
     steps.sort_by_key(|s| s.0);
-    steps.into_iter().map(|(_, s)| s).collect()
+    if matches!(steps.first(), Some((_, Step::Params(_)))) {
+        return Err(sub.error(ErrorKind::MissingRequiredArgument, RunOptionError::ParamsBeforeCommand));
+    }
+    if steps.windows(2).any(|pair| matches!(pair, [(_, Step::Params(_)), (_, Step::Params(_))])) {
+        return Err(sub.error(ErrorKind::ArgumentConflict, RunOptionError::RepeatedParams));
+    }
+    Ok(steps.into_iter().map(|(_, step)| step).collect())
 }
 
 /// Parse the arguments (without the binary name). clap reads them as `OsString`s: a path need not
@@ -514,8 +538,8 @@ pub(crate) fn parse(args: &[OsString]) -> Result<Cli, clap::Error> {
     let mut cli = Cli::from_arg_matches(&matches)?;
     let from_env = |m: &ArgMatches, id: &str| m.value_source(id) == Some(ValueSource::EnvVariable);
     match (&mut cli.command, matches.subcommand()) {
-        (Command::Run(r), Some((_, m))) => {
-            r.steps = steps(m);
+        (Command::Run(r), Some((name, m))) => {
+            r.steps = if let Some(sub) = cmd.find_subcommand_mut(name) { steps(m, sub)? } else { steps(m, &mut cmd)? };
             check_gpu_env(&mut cmd, m)?;
         }
         (Command::Mcp(a), Some((name, m))) => {

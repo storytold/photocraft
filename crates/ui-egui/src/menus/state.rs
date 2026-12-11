@@ -24,7 +24,29 @@ pub(crate) fn zoom_out_at_minimum(app: &PhotocraftApp) -> bool {
     minimum > scheme.rungs[0] && app.current_zoom() <= minimum as f32
 }
 
+/// The layer-opacity History name belongs in Edit > Undo only when Undo reaches that document step.
+pub(super) fn undo_menu_label(app: &PhotocraftApp) -> Option<&'static str> {
+    if crate::vector_ui::pen_can_undo(app)
+        || crate::transform_tool::is_enabled(app, "edit.undo").is_some()
+        || crate::crop_ui::is_enabled(app, "edit.undo").is_some()
+        || crate::caf_ui::owns_history_shortcuts(app)
+        || (app.ui.tool == crate::state::Tool::Remove && !app.remove_pending.is_empty())
+    {
+        return None;
+    }
+    if let Some(label) = crate::actions::library::edit_undo_label(app) {
+        return Some(label);
+    }
+    match app.session.active()?.history.undo_label()? {
+        "Master Opacity Change" => Some("Undo Master Opacity Change"),
+        _ => None,
+    }
+}
+
 pub fn is_enabled(app: &PhotocraftApp, id: &str) -> bool {
+    if crate::perspective_crop_ui::blocks_menu(app, id) {
+        return false;
+    }
     // Shortcut-only: the tool host owns presses during a gesture.
     if id == "layer.selectUnderCursor" {
         return app.session.active().is_some() && !app.brush_resize.active();
@@ -38,6 +60,10 @@ pub fn is_enabled(app: &PhotocraftApp, id: &str) -> bool {
     }
     if id == "ui.symmetryTransform" {
         return crate::symmetry_ui::can_transform(app);
+    }
+    // Share only works on some systems; the item stays in the menu but is greyed.
+    if id == "file.export.shareJpg" && !crate::export_dialog::share_supported() {
+        return false;
     }
     // Draft Pen points can be undone even when the document has no History entries; Redo would
     // put a finished Pen path back beside its own edited draft. Step Backward/Forward alike.
@@ -62,6 +88,10 @@ pub fn is_enabled(app: &PhotocraftApp, id: &str) -> bool {
     // Filters stay live on a type layer: choosing one asks to rasterize it (#4303).
     if crate::rasterize_prompt::filter_needs(app, id).is_some() {
         return true;
+    }
+    // Rulers, Flip Horizontal, Pattern Preview, Extras and Pixel Aspect Ratio are greyed with no document open (#19551).
+    if crate::view_cmds::needs_document(id) {
+        return app.session.active().is_some();
     }
     if let Some(e) = crate::workspace_ui::is_enabled(app, id) {
         return e;
@@ -105,7 +135,7 @@ pub fn is_enabled(app: &PhotocraftApp, id: &str) -> bool {
         "view.darkenInterface" | "view.lightenInterface" => true,
         // Appearance and Language rows: the theme and the language change with or without a document.
         THEME_COMMAND | LANGUAGE_COMMAND => true,
-        "file.save" | "file.saveAs" | "file.export.exportAs" | "file.export.quickExportAsPng" => {
+        "file.save" | "file.saveAs" | "file.export.exportAs" | "file.export.quickExportAsPng" | "file.export.shareJpg" => {
             app.session.active().is_some() && app.services.export.is_some()
         }
         i if i.starts_with("window.toggle.") => true,
@@ -124,10 +154,11 @@ pub fn is_enabled(app: &PhotocraftApp, id: &str) -> bool {
         "edit.cut" | "edit.copy" if app.ui.text_edit.is_some() => crate::type_tool::selected_range(app).is_some(),
         "edit.paste" | "select.all" if app.ui.text_edit.is_some() => true,
         // An image copied in another app can only be seen by reading the OS clipboard, which happens
-        // on an explicit paste: with a clipboard service these stay enabled. Paste and New from
-        // Clipboard need no document (with none open, Paste makes one); Paste in Place does.
-        "edit.paste" | "file.newFromClipboard" => app.session.is_enabled(id) || app.services.clipboard_get_image.is_some(),
-        "edit.pasteSpecial.pasteInPlace" => app.session.is_enabled(id) || (app.services.clipboard_get_image.is_some() && app.session.active().is_some()),
+        // on an explicit paste. The two Edit commands require an open document.
+        "edit.paste" | "edit.pasteSpecial.pasteInPlace" => {
+            app.session.is_enabled(id) || (app.services.clipboard_get_image.is_some() && app.session.active().is_some())
+        }
+        "file.newFromClipboard" => app.session.is_enabled(id) || app.services.clipboard_get_image.is_some(),
         "select.selectAndMask" => app.session.is_enabled("select.refineEdge"),
         "type.editText" => app
             .session
@@ -135,8 +166,9 @@ pub fn is_enabled(app: &PhotocraftApp, id: &str) -> bool {
             .and_then(|s| s.active_layer.and_then(|id| s.doc.layer(id)))
             .is_some_and(|l| matches!(l.content, photocraft_doc::LayerContent::Text(_))),
         "select.transformSelection" => app.ui.transform.is_none() && app.session.is_enabled("select.transformSelection"),
-        // ⇧[ / ⇧] only step the hardness of a tool that paints with the brush tip, as in Photoshop.
-        "tools.decreaseBrushHardness" | "tools.increaseBrushHardness" => app.ui.tool.is_brushlike(),
+        // ⇧[ / ⇧] only step the hardness of a tool that paints with the brush tip, as in Photoshop,
+        // and of the Selection Brush's own tip (#20341).
+        "tools.decreaseBrushHardness" | "tools.increaseBrushHardness" => app.ui.tool.is_brushlike() || app.ui.tool == crate::state::Tool::SelectionBrush,
         "view.zoomOut" => app.session.active().is_some() && !zoom_out_at_minimum(app),
         i if (i.starts_with("view.zoom") || (i.starts_with("view.") && crate::shortcut_dispatch::is_bridged(i))) || i == "window.newWindowForDocument" => {
             app.session.active().is_some()
@@ -173,6 +205,38 @@ fn panel_of(id: &str) -> Option<&str> {
     (!PANEL_VERBS.contains(&panel)).then_some(panel)
 }
 
+/// The tracked source distinguishes a reopened document even when its saved DocId is reused.
+type TransformModeMemory = std::collections::HashMap<(photocraft_doc::DocId, u64), String>;
+
+fn transform_modes_id() -> egui::Id {
+    egui::Id::unique("last-transform-menu-modes")
+}
+
+fn transform_document(app: &PhotocraftApp) -> Option<(photocraft_doc::DocId, u64)> {
+    let document = app.session.active()?.doc.id;
+    Some((document, app.session.tracked(document)?.source()))
+}
+
+pub(super) fn remember_transform_mode(app: &PhotocraftApp, ctx: &egui::Context, command: &str) {
+    if let Some(document) = transform_document(app) {
+        ctx.data_mut(|data| data.get_temp_mut_or_default::<TransformModeMemory>(transform_modes_id()).insert(document, command.to_owned()));
+    }
+}
+
+/// Drop only closed or replaced document lifetimes; switching tabs and ordinary edits keep theirs.
+pub(crate) fn retain_transform_modes(app: &PhotocraftApp) {
+    app.ctx().data_mut(|data| {
+        data.get_temp_mut_or_default::<TransformModeMemory>(transform_modes_id())
+            .retain(|(document, source), _| app.session.tracked(*document).is_some_and(|live| live.source() == *source));
+    });
+}
+
+/// The last transform menu mode for this document, kept only for this UI session.
+pub(super) fn last_transform_mode(app: &PhotocraftApp) -> Option<String> {
+    let document = transform_document(app)?;
+    app.ctx().data_mut(|data| data.get_temp_mut_or_default::<TransformModeMemory>(transform_modes_id()).get(&document).cloned())
+}
+
 /// Is a UI-level toggle currently on (for checkmarks)?
 pub(super) fn checked(app: &PhotocraftApp, id: &str) -> Option<bool> {
     use photocraft_doc::{ColorMode, LayerContent, SampleType, StackMode};
@@ -189,6 +253,26 @@ pub(super) fn checked(app: &PhotocraftApp, id: &str) -> Option<bool> {
     // menu can't change an item's kind in place, so a change would rebuild the whole menu.
     if id == "select.isolateLayers" {
         return Some(app.session.active().is_some_and(|d| !d.isolated_layers.is_empty()));
+    }
+    // Select › Edit in Quick Mask Mode carries a check while the active document is in Quick Mask;
+    // the mode is the document's, so switching documents switches the mark (#17792).
+    if id == "select.editInQuickMaskMode" {
+        return Some(app.session.active().is_some_and(|d| d.doc.quick_mask.is_some()));
+    }
+    if matches!(
+        id,
+        "edit.freeTransform"
+            | "edit.transform.scale"
+            | "edit.transform.rotate"
+            | "edit.transform.skew"
+            | "edit.transform.distort"
+            | "edit.transform.perspective"
+    ) {
+        // Keep the selected menu mode after Done or Cancel, independently of enablement.
+        // The menu id, not the session's mode, says which item was picked last.
+        let last = last_transform_mode(app);
+        let free_controls = last.is_none() && crate::canvas::transform_controls_frame(app).is_some();
+        return Some(last.is_some_and(|command| command == id) || (free_controls && id == "edit.freeTransform"));
     }
     // Edit › Transform › Warp carries a check while the active layer is warped (a smart object
     // with a stored warp, or a Warp box open), as the reference's does: picking it then edits
@@ -234,7 +318,7 @@ pub(super) fn checked(app: &PhotocraftApp, id: &str) -> Option<bool> {
         "view.rulers" => return Some(e.rulers),
         "view.show.grid" => return Some(e.grid),
         "view.show.guides" => return Some(e.guides),
-        "view.snap" => return Some(e.snap),
+        "view.snap" => return Some(app.active_snap()),
         "view.lockGuides" => return Some(e.lock_guides),
         _ => {}
     }
@@ -242,7 +326,8 @@ pub(super) fn checked(app: &PhotocraftApp, id: &str) -> Option<bool> {
     Some(match id {
         "window.toggle.dock" => shown("dock"),
         "window.togglePanels" => ["tools", "options", "dock"].into_iter().any(shown),
-        _ => return panel_of(id).map(shown),
+        // A panel's row is ticked while it is the active tab of its group (#19813).
+        _ => return panel_of(id).map(|panel| crate::panel_docking::window_menu_checked(app, panel)),
     })
 }
 
@@ -276,8 +361,17 @@ pub(super) fn translated_menu_label(lang: crate::i18n::Lang, id: &str, label: &s
     {
         return crate::i18n::fmt(crate::i18n::tr(lang, "New Window for {name}"), &[("name", name)]);
     }
+    // Its own text, not the command id's Free Transform (#19685).
+    if id == "edit.freeTransform" && label == "Free Transform Path" {
+        return crate::i18n::tr(lang, label).to_string();
+    }
     if id == "edit.fade" {
         return translated_fade_label(lang, label);
+    }
+    if id == "edit.undo"
+        && let Some(step) = label.strip_prefix("Undo ").filter(|step| *step == "Master Opacity Change")
+    {
+        return format!("{} {}", crate::i18n::tr_id(lang, id, "Undo"), crate::i18n::tr(lang, step));
     }
     crate::i18n::tr_id(lang, id, label).to_string()
 }
@@ -297,3 +391,7 @@ pub(super) fn translated_fade_label(lang: crate::i18n::Lang, label: &str) -> Str
 pub fn fade_label(app: &crate::PhotocraftApp) -> String {
     translated_fade_label(crate::i18n::current(), &photocraft_engine::edit_menu_cmds::fade_menu_label(&app.session))
 }
+
+#[cfg(test)]
+#[path = "transform_mode_check_tests.rs"]
+mod transform_mode_check_tests;

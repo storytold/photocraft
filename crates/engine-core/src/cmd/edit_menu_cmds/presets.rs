@@ -88,12 +88,12 @@ pub(super) fn can_define_shape(s: &Session) -> std::result::Result<(), String> {
     current_path(&d.doc, d.active_layer, None).map(|_| ()).ok_or_else(|| "select a path or shape layer first".into())
 }
 
-pub(super) fn define_custom_shape(s: &mut Session, p: &Value) -> Result<Value> {
-    let st = s.active().ok_or(EngineError::NoDocument)?;
-    let spec = p.get("path").and_then(Value::as_str);
-    let path = current_path(&st.doc, st.active_layer, spec).ok_or_else(|| bad("edit.defineCustomShape", "no such path"))?;
+/// Resolve exactly the path Define Custom Shape will store, including an explicitly
+/// targeted path combined with the active layer's shape or vector mask.
+pub fn custom_shape_path(doc: &Document, active: Option<LayerId>, spec: Option<&str>) -> Result<Path> {
+    let path = current_path(doc, active, spec).ok_or_else(|| bad("edit.defineCustomShape", "no such path"))?;
     // A targeted path is stored together with the active shape layer's path or vector mask.
-    let path = match spec.and(layer_path(&st.doc, st.active_layer)) {
+    Ok(match spec.and(layer_path(doc, active)) {
         Some(layer) => with_layer_path(layer, path).ok_or_else(|| {
             bad(
                 "edit.defineCustomShape",
@@ -101,7 +101,13 @@ pub(super) fn define_custom_shape(s: &mut Session, p: &Value) -> Result<Value> {
             )
         })?,
         None => path,
-    };
+    })
+}
+
+pub(super) fn define_custom_shape(s: &mut Session, p: &Value) -> Result<Value> {
+    let st = s.active().ok_or(EngineError::NoDocument)?;
+    let spec = p.get("path").and_then(Value::as_str);
+    let path = custom_shape_path(&st.doc, st.active_layer, spec)?;
     let name = p
         .get("name")
         .and_then(Value::as_str)

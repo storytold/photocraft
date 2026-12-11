@@ -331,9 +331,13 @@ pub fn open(app: &mut PhotocraftApp) -> Result<DialogId, String> {
         settings.refine.output = OutputTo::LayerMask;
     }
     let limits = SelectMaskLimits::new(MAX_EDITS, MAX_EDIT_POINTS, MAX_STROKES, MAX_STROKE_POINTS);
-    // PLAN: the navigation, transparency-grid and cursor preferences have no app accessor in this tree; the workspace
-    // opens with the framework's defaults for them.
-    let open = SelectMaskOpen::new(size, subject, limits).settings(settings).target_mask(target_mask).remember(REMEMBERED);
+    // PLAN: the transparency-grid and cursor preferences are not passed yet; the workspace opens with the framework's
+    // defaults for them.
+    let open = SelectMaskOpen::new(size, subject, limits)
+        .settings(settings)
+        .target_mask(target_mask)
+        .remember(REMEMBERED)
+        .navigation(crate::canvas::document_display::navigation(app));
     let hosted = HostedWorkspace::new(SelectMaskWorkspace::new(open), Arc::clone(&source) as Arc<dyn SelectMaskSource>).held_ok();
     let dialog = app.framework.dialogs.open(hosted);
     app.select_mask_target = Some((dialog, document, layer, source));
