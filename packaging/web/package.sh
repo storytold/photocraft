@@ -103,11 +103,11 @@ if [[ -n "${PHOTOCRAFT_WEB_FONTS_DIR:-}" ]]; then
   FONTS_MANIFEST="$PHOTOCRAFT_WEB_FONTS_DIR/fonts/manifest.txt"
   [[ -f "$FONTS_MANIFEST" ]] || { echo "error: $FONTS_MANIFEST missing (PHOTOCRAFT_WEB_FONTS_DIR)" >&2; exit 1; }
   single_link_regular_file "$FONTS_MANIFEST" || { echo "error: $FONTS_MANIFEST is not a single-link regular file" >&2; exit 1; }
-  FONTS_ROOT="$(cd "$PHOTOCRAFT_WEB_FONTS_DIR" && pwd -P)"
-  case "$(cd "$(dirname "$FONTS_MANIFEST")" && pwd -P)/" in
-    "$FONTS_ROOT"/*) ;;
-    *) echo "error: $FONTS_MANIFEST resolves outside $PHOTOCRAFT_WEB_FONTS_DIR" >&2; exit 1 ;;
-  esac
+  FONTS_ROOT="$(cd "$PHOTOCRAFT_WEB_FONTS_DIR" && pwd -P)/fonts"
+  [[ "$(cd "$(dirname "$FONTS_MANIFEST")" && pwd -P)" = "$FONTS_ROOT" ]] || {
+    echo "error: $FONTS_MANIFEST resolves outside the fonts directory" >&2
+    exit 1
+  }
   mkdir -p "$WORK/$NAME/fonts"
   cp "$FONTS_MANIFEST" "$WORK/$NAME/fonts/manifest.txt"
   # Field 3 is the font file, field 6 (if any) its licence file; both relative to the folder.
@@ -129,7 +129,7 @@ if [[ -n "${PHOTOCRAFT_WEB_FONTS_DIR:-}" ]]; then
     fi
     case "$(cd "$(dirname "$src")" && pwd -P)/" in
       "$FONTS_ROOT"/*) ;;
-      *) echo "error: $FONTS_MANIFEST: '$f' resolves outside $PHOTOCRAFT_WEB_FONTS_DIR" >&2; exit 1 ;;
+      *) echo "error: $FONTS_MANIFEST: '$f' resolves outside the fonts directory" >&2; exit 1 ;;
     esac
     if [[ -e "$WORK/$NAME/$f" ]]; then
       echo "error: $FONTS_MANIFEST: '$f' would replace a file already in the site" >&2
