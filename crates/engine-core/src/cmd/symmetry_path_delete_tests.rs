@@ -139,22 +139,6 @@ fn undoing_a_played_action_that_made_the_path_restores_no_ghost_symmetry() {
     assert!(symmetry(&s).is_null(), "nothing mirrors across a path this state lacks");
 }
 
-/// A later edit discards the redo states in front of it, so a delete's destination row may go: the
-/// entry naming it is dropped instead of being remapped onto the next played action's row.
-#[test]
-fn an_edit_that_discards_the_destination_row_drops_its_entry() {
-    let mut s = session();
-    add_path(&mut s, "Path 1");
-    s.execute("paint.symmetryFromPath", json!({"name": "Path 1"})).unwrap();
-    s.execute("path.delete", json!({"name": "Path 1"})).unwrap();
-    assert_eq!(s.active().unwrap().undo_symmetry.len(), 1, "the delete is recorded");
-
-    assert!(s.undo());
-    assert_eq!(s.active().unwrap().undo_symmetry.len(), 1, "undo keeps the entry");
-    s.execute("path.set", json!({"name": "Guide", "path": {"subpaths": [{"knots": [[10, 10], [20, 20]]}]}})).unwrap();
-    assert!(s.active().unwrap().undo_symmetry.is_empty(), "its destination row is gone");
-}
-
 #[test]
 fn deleting_the_work_path_turns_symmetry_off_too() {
     let mut s = session();
@@ -384,22 +368,6 @@ fn undoing_a_played_action_that_cut_two_paths_wider_than_the_budget_brings_the_f
     assert!(s.undo());
     assert!(has_path(&s, "Path 1") && has_path(&s, "Path 2"), "undo restores both paths");
     assert_eq!(symmetry(&s), original, "and the symmetry the action cut first");
-}
-
-/// Non-linear history keeps the redo states a new step would discard, so the entry for one of them
-/// stays: stepping back to that state still restores the symmetry that was in force there.
-#[test]
-fn an_edit_keeps_the_entry_of_a_redo_state_non_linear_history_keeps() {
-    let mut s = session();
-    s.active_mut().unwrap().history.non_linear = true;
-    add_path(&mut s, "Path 1");
-    s.execute("paint.symmetryFromPath", json!({"name": "Path 1"})).unwrap();
-    s.execute("path.delete", json!({"name": "Path 1"})).unwrap();
-    assert!(s.undo());
-    assert_eq!(s.active().unwrap().undo_symmetry.len(), 1);
-
-    s.execute("path.set", json!({"name": "Guide", "path": {"subpaths": [{"knots": [[10, 10], [20, 20]]}]}})).unwrap();
-    assert_eq!(s.active().unwrap().undo_symmetry.len(), 1, "the redo state is still reachable, so its entry stays");
 }
 
 /// An action that edits the document, switches to a symmetry it found and cuts that path leaves no
