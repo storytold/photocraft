@@ -60,6 +60,7 @@ fn desktop_save_as_and_copy_refuse_import_sources_and_hardlink_aliases_before_en
             assert_eq!(std::fs::read(&alias).unwrap(), bytes);
             let after = app.session.active().unwrap();
             assert!(Arc::ptr_eq(&before.doc, &after.doc));
+            assert_eq!(after.mask_overlay_own, before.mask_overlay_own);
             assert_eq!((after.revision, after.saved_revision), (before.revision, before.saved_revision));
             assert_eq!(after.history.past_len(), before.history.past_len());
             assert_eq!(after.path, before.path);
