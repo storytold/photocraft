@@ -222,3 +222,22 @@ fn new_layer_with_bad_params_leaves_the_box_open() {
         assert_eq!(red_bounds(&h), photocraft_geom::Rect::new(100, 100, 200, 160), "{bad}");
     }
 }
+
+/// #9735: a placed image whose box is still open when File › New makes another document stays
+/// in its own document, moved as the box left it, and the new document gets nothing.
+#[test]
+fn a_placed_image_stays_when_a_new_document_opens() {
+    let mut h = placed_app();
+    let before = history(&h);
+    placed_and_moved(&mut h);
+    h.state_mut().run("file.new", json!({"width": 200, "height": 100, "background": "white"})).unwrap();
+    h.run_steps(4);
+    assert!(h.state().ui.transform.is_none(), "the box closed");
+    let fresh = h.state().session.active().unwrap();
+    assert_eq!((fresh.doc.layers.len(), fresh.doc.size.width), (1, 200), "the new document is active and untouched");
+    h.state_mut().run("document.activate", json!({"document": 0})).unwrap();
+    h.run_steps(4);
+    assert_eq!(h.state().session.active().unwrap().doc.layers.len(), 2, "the placed layer stays");
+    assert_eq!(red_bounds(&h), photocraft_geom::Rect::new(150, 140, 250, 200), "moved as the box left it");
+    assert_eq!(history(&h).len(), before.len(), "the move folds into the place's step");
+}

@@ -308,12 +308,14 @@ pub fn on_job_event(app: &mut PhotocraftApp, e: &JobEvent) {
     let after = app.after_transform_commit.take();
     let (Some(t), Some(mut pv)) = (app.ui.transform.take(), app.transform_preview.take()) else { return };
     // A refused commit (a result over the pixel budget, #3773) keeps a usable box open, as
-    // inline. If its preview also failed or the user switched away, end it as Esc would.
+    // inline. If its preview also failed or the user switched away (another document included),
+    // end it as Esc would.
     if let JobOutcome::Failed(msg) = &e.outcome {
         let failed_preview = matches!(pv.preparation, Preparation::Failed);
+        let elsewhere = app.session.active().is_none_or(|st| st.doc.id != pv.doc.id);
         pv.committing = None;
         keep_open(app, t, Some(pv), msg.clone());
-        if failed_preview || switched_away(app) {
+        if failed_preview || elsewhere || switched_away(app) {
             cancel(app);
         }
         return;
@@ -364,7 +366,9 @@ pub fn end_if_left(app: &mut PhotocraftApp) {
     if editing_placed_smart_object {
         app.ui.transform = None;
         app.transform_preview = None;
-    } else if switched_document || moving_layers(t).iter().any(|id| st.doc.layer(*id).is_none()) || st.doc.layer(layer).is_none() {
+    } else if switched_document {
+        commit_in_home(app, preview_doc_id);
+    } else if moving_layers(t).iter().any(|id| st.doc.layer(*id).is_none()) || st.doc.layer(layer).is_none() {
         cancel(app);
     } else if switched_away(app) {
         commit(app);
@@ -375,6 +379,28 @@ pub fn end_if_left(app: &mut PhotocraftApp) {
         if app.ui.transform.is_some() && committing(app).is_none() {
             cancel(app);
         }
+    }
+}
+
+/// Another document became active while the box was open (a tab, File › New or Open, a dropped
+/// file): the box applies in its own document, as switching tools does, so a placed file stays
+/// there (#9735). A refused commit, or a box whose document or layers went away, ends as Esc would.
+/// A commit still running in the background ends the session when it lands (`on_job_event`).
+fn commit_in_home(app: &mut PhotocraftApp, home: Option<DocId>) {
+    let Some(t) = &app.ui.transform else { return };
+    let current = app.session.active_index();
+    let index = home.and_then(|id| app.session.documents().iter().position(|st| st.doc.id == id));
+    let intact = index
+        .and_then(|i| app.session.documents().get(i))
+        .is_some_and(|st| st.doc.layer(LayerId(t.layer)).is_some() && moving_layers(t).iter().all(|id| st.doc.layer(*id).is_some()));
+    let Some(index) = index.filter(|_| intact) else { return cancel(app) };
+    app.session.set_active(index);
+    commit(app);
+    if app.ui.transform.is_some() && committing(app).is_none() {
+        cancel(app);
+    }
+    if let Some(current) = current {
+        app.session.set_active(current);
     }
 }
 
