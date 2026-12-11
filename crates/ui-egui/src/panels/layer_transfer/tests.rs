@@ -723,6 +723,7 @@ fn drop_clears_jobs_focus_when_destination_already_active() {
         grab: None,
         label: "paint".to_string(),
         selection_only: false,
+        prepared_target: None,
     };
     ctx.data_mut(|d| d.insert_temp(super::key(), t));
 
@@ -740,6 +741,7 @@ fn drop_clears_jobs_focus_when_destination_already_active() {
         grab: None,
         label: "paint".to_string(),
         selection_only: false,
+        prepared_target: None,
     };
     ctx.data_mut(|d| d.insert_temp(super::key(), t_same));
 
@@ -844,6 +846,7 @@ fn frame_drop_always_centres_layer_even_on_same_size_documents() {
         grab: None,
         label: "paint".to_string(),
         selection_only: false,
+        prepared_target: None,
     };
     ctx.data_mut(|d| d.insert_temp(super::key(), t));
 
@@ -865,6 +868,7 @@ fn tab_drop_preserves_position_on_same_size_documents() {
         grab: None,
         label: "paint".to_string(),
         selection_only: false,
+        prepared_target: None,
     };
     ctx.data_mut(|d| d.insert_temp(super::key(), t));
 
@@ -888,6 +892,7 @@ fn shift_canvas_drop_preserves_position_on_same_size_documents() {
         grab: None,
         label: "paint".to_string(),
         selection_only: false,
+        prepared_target: None,
     };
     ctx.data_mut(|d| d.insert_temp(super::key(), t));
 
@@ -978,7 +983,7 @@ fn stale_release_in_inactive_floating_viewport_does_not_fire_on_new_root_drag() 
     ctx.data_mut(|d| {
         d.insert_temp(
             super::key(),
-            super::Transfer { source: source_doc, layers: vec![paint.0], grab: None, label: "paint".to_string(), selection_only: false },
+            super::Transfer { source: source_doc, layers: vec![paint.0], grab: None, label: "paint".to_string(), selection_only: false, prepared_target: None },
         );
     });
     super::finish(h.state_mut(), &ctx);
@@ -1035,4 +1040,44 @@ fn drop_target_at_prefers_most_recently_focused_floating_window_without_reorderi
     assert_eq!(super::target_at(h.state(), overlap.center()).map(|(d, _)| d), Some(doc0));
     let order: Vec<u64> = h.state().ui.document_windows.floating.iter().map(|(g, _)| g.id).collect();
     assert_eq!(order, vec![id0, id1], "floating window order must remain stable across focus changes");
+}
+
+#[test]
+fn drop_target_at_prefers_main_canvas_over_native_floating_window_behind_root() {
+    let (mut h, _) = harness();
+    let ctx = h.ctx.clone();
+    let dest_id = h.state().session.documents()[1].doc.id;
+    crate::menus::invoke(h.state_mut(), &ctx, "window.arrange.floatInWindow", json!({"document": dest_id.0})).unwrap();
+    h.run_steps(4);
+    assert_eq!(h.state().ui.document_windows.floating.len(), 1);
+
+    let group_id = h.state().ui.document_windows.floating[0].0.id;
+    let main_canvas = h.state().last_canvas_rect;
+    let probe = main_canvas.center();
+
+    // Place the native floating window so its desktop bounds overlap the main canvas.
+    let vp = egui::ViewportId::from_hash_of(("test-behind-root-vp", group_id));
+    let vp_key = egui::Id::unique(("floating document viewport", group_id));
+    h.ctx.data_mut(|d| d.insert_temp(vp_key, vp));
+
+    let mut viewports = egui::ViewportIdMap::default();
+    viewports.insert(
+        egui::ViewportId::ROOT,
+        egui::ViewportInfo { inner_rect: Some(Rect::from_min_size(egui::Pos2::ZERO, vec2(1440.0, 900.0))), ..Default::default() },
+    );
+    viewports.insert(
+        vp,
+        egui::ViewportInfo { inner_rect: Some(main_canvas), outer_rect: Some(main_canvas), native_pixels_per_point: Some(1.0), ..Default::default() },
+    );
+    let _ = h.ctx.run_ui(egui::RawInput { viewport_id: egui::ViewportId::ROOT, viewports: viewports.clone(), ..Default::default() }, |_| {});
+    let _ = h.ctx.run_ui(egui::RawInput { viewport_id: vp, viewports, ..Default::default() }, |_| {});
+
+    // When the floating window is in front of ROOT, it wins on overlap.
+    crate::canvas::document_windows::raise_in_stacking(&ctx, None);
+    crate::canvas::document_windows::raise_in_stacking(&ctx, Some(group_id));
+    assert_eq!(super::target_at(h.state(), probe).map(|(d, _)| d), Some(1));
+
+    // When ROOT is raised in front of the native floating window, the main canvas wins instead.
+    crate::canvas::document_windows::raise_in_stacking(&ctx, None);
+    assert_eq!(super::target_at(h.state(), probe).map(|(d, _)| d), Some(0));
 }

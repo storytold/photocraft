@@ -32,6 +32,9 @@ struct Transfer {
     /// What the ghost by the pointer says.
     label: String,
     selection_only: bool,
+    /// Destination resolved on release by [`prepare`], carried to [`finish`] so layout/stacking
+    /// changes during `extra_windows` cannot redirect an already-cancelled Move.
+    prepared_target: Option<(DocId, DropTarget)>,
 }
 
 pub(super) fn key() -> egui::Id {
@@ -78,6 +81,7 @@ fn panel_transfer(app: &PhotocraftApp, ctx: &egui::Context) -> Option<Transfer> 
         grab: None,
         label: label_of(&source.doc, &layers),
         selection_only: false,
+        prepared_target: None,
     })
 }
 
@@ -88,7 +92,14 @@ fn begin(app: &PhotocraftApp, ctx: &egui::Context, layers: Vec<LayerId>, grab: [
     // Several selected layers move whole; the engine's selected-pixel copy intentionally accepts
     // exactly one raster layer.
     let selection_only = layers.len() == 1 && st.doc.selection.is_some();
-    let t = Transfer { source: st.doc.id, layers: layers.iter().map(|l| l.0).collect(), grab: Some(grab), label: label_of(&st.doc, &layers), selection_only };
+    let t = Transfer {
+        source: st.doc.id,
+        layers: layers.iter().map(|l| l.0).collect(),
+        grab: Some(grab),
+        label: label_of(&st.doc, &layers),
+        selection_only,
+        prepared_target: None,
+    };
     ctx.data_mut(|d| d.insert_temp(key(), t));
     true
 }
@@ -322,7 +333,7 @@ pub fn finish(app: &mut PhotocraftApp, ctx: &egui::Context) {
         return;
     };
     let status = pointer_status(app, ctx);
-    let target = status.pos.and_then(|p| target_at(app, p));
+    let target = status.pos.and_then(|p| target_at_with_viewport(app, p, status.release_vp));
     if !status.released {
         if !status.down {
             clear(ctx);
@@ -338,7 +349,11 @@ pub fn finish(app: &mut PhotocraftApp, ctx: &egui::Context) {
         }
         return;
     }
-    if let Some((dest, at)) = target {
+    if let Some((dest_doc, drop_target)) = t.prepared_target {
+        if let Some(dest) = crate::canvas::tabs::document_index(app, dest_doc) {
+            drop(app, ctx, dest, drop_target, status.shift);
+        }
+    } else if let Some((dest, at)) = target {
         drop(app, ctx, dest, at.map_or(DropTarget::Frame, DropTarget::Canvas), status.shift);
     }
     clear(ctx);
@@ -363,8 +378,16 @@ pub(crate) fn prepare(app: &mut PhotocraftApp, ctx: &egui::Context) {
         return;
     }
     let Some(pos) = status.pos else { return };
-    let Some((dest, _)) = target_at(app, pos) else { return };
+    let Some((dest, at)) = target_at_with_viewport(app, pos, status.release_vp) else { return };
+    let Some(dest_doc) = app.session.documents().get(dest).map(|st| st.doc.id) else { return };
     if arm_move_transfer(app, ctx, dest) {
+        let drop_target = at.map_or(DropTarget::Frame, DropTarget::Canvas);
+        ctx.data_mut(|d| {
+            if let Some(mut t) = d.get_temp::<Transfer>(key()) {
+                t.prepared_target = Some((dest_doc, drop_target));
+                d.insert_temp(key(), t);
+            }
+        });
         if app.session.active_index() != Some(dest) {
             app.session.set_active(dest);
         }
@@ -372,46 +395,8 @@ pub(crate) fn prepare(app: &mut PhotocraftApp, ctx: &egui::Context) {
     }
 }
 
-/// The document under screen point `p` and the document point there. Arranged tiles and floating
-/// windows use their own view transform, so selected pixels and plain layers both land at the
-/// visible drop point.
-fn target_at(app: &PhotocraftApp, p: egui::Pos2) -> Option<(usize, Option<[f64; 2]>)> {
-    let desktop_p = WindowHost::of(app.ctx()).facts(egui::ViewportId::ROOT).map_or(p, |main| p + main.inner.min.to_vec2());
-    // Full-screen modes put floating document windows away and show the active document in the main canvas.
-    if !crate::canvas::document_windows::full_screen_shows_active(app) {
-        // Floating windows are checked front-to-back by focus stacking order (most recently
-        // focused first, falling back to reverse creation order) without mutating `floating`.
-        for idx in crate::canvas::document_windows::floating_front_to_back(app, app.ctx()) {
-            let (group, window_rect) = &app.ui.document_windows.floating[idx];
-            if crate::canvas::document_windows::is_minimized(app.ctx(), group.id) {
-                continue;
-            }
-            let Some(shown) = group.shown.or_else(|| group.documents.first().copied()) else { continue };
-            let Some(d) = crate::canvas::tabs::document_index(app, shown) else { continue };
-            let host = CanvasHost { idx: d, window: Some(group.id) };
-            if let Some(facts) = crate::canvas::document_windows::viewport_facts(app.ctx(), group.id) {
-                let bounds = facts.outer.unwrap_or(facts.inner);
-                if bounds.contains(desktop_p) {
-                    let local_p = desktop_p - facts.inner.min.to_vec2();
-                    if let Some(space) = ToolHost::shown_space(app.ctx(), host.canvas_id())
-                        && space.view.rect.contains(local_p)
-                    {
-                        let at = space.view.to_doc(local_p);
-                        return Some((d, Some([at.x, at.y])));
-                    }
-                    return Some((d, None));
-                }
-            } else if window_rect.contains(p) {
-                if let Some(space) = ToolHost::shown_space(app.ctx(), host.canvas_id())
-                    && space.view.rect.contains(p)
-                {
-                    let at = space.view.to_doc(p);
-                    return Some((d, Some([at.x, at.y])));
-                }
-                return Some((d, None));
-            }
-        }
-    }
+/// Hit-test the main canvas (arranged tiles or single docked document) at root screen point `p`.
+fn main_canvas_target_at(app: &PhotocraftApp, p: egui::Pos2) -> Option<(usize, Option<[f64; 2]>)> {
     if crate::jobs_ui::batch_preview_key(app).is_some() || !app.last_canvas_rect.contains(p) {
         return None;
     }
@@ -428,6 +413,101 @@ fn target_at(app: &PhotocraftApp, p: egui::Pos2) -> Option<(usize, Option<[f64; 
             Some((d, doc_point(d)))
         }
     }
+}
+
+/// Hit-test a native OS floating window `idx` at desktop point `desktop_p`.
+fn native_floating_target_at(app: &PhotocraftApp, idx: usize, desktop_p: egui::Pos2) -> Option<(usize, Option<[f64; 2]>)> {
+    let (group, _) = &app.ui.document_windows.floating[idx];
+    if crate::canvas::document_windows::is_minimized(app.ctx(), group.id) {
+        return None;
+    }
+    let facts = crate::canvas::document_windows::viewport_facts(app.ctx(), group.id)?;
+    let shown = group.shown.or_else(|| group.documents.first().copied())?;
+    let d = crate::canvas::tabs::document_index(app, shown)?;
+    let bounds = facts.outer.unwrap_or(facts.inner);
+    if !bounds.contains(desktop_p) {
+        return None;
+    }
+    let host = CanvasHost { idx: d, window: Some(group.id) };
+    let local_p = desktop_p - facts.inner.min.to_vec2();
+    if let Some(space) = ToolHost::shown_space(app.ctx(), host.canvas_id())
+        && space.view.rect.contains(local_p)
+    {
+        let at = space.view.to_doc(local_p);
+        return Some((d, Some([at.x, at.y])));
+    }
+    Some((d, None))
+}
+
+/// The document under screen point `p` and the document point there. Arranged tiles and floating
+/// windows use their own view transform, so selected pixels and plain layers both land at the
+/// visible drop point.
+#[cfg_attr(not(test), allow(dead_code))]
+fn target_at(app: &PhotocraftApp, p: egui::Pos2) -> Option<(usize, Option<[f64; 2]>)> {
+    target_at_with_viewport(app, p, None)
+}
+
+/// Like [`target_at`], preferring the native floating window that directly received a pointer
+/// release (`release_vp`), since the OS already determined it is frontmost under the pointer even
+/// when the main window still holds keyboard focus during a drag.
+fn target_at_with_viewport(app: &PhotocraftApp, p: egui::Pos2, release_vp: Option<egui::ViewportId>) -> Option<(usize, Option<[f64; 2]>)> {
+    let desktop_p = WindowHost::of(app.ctx()).facts(egui::ViewportId::ROOT).map_or(p, |main| p + main.inner.min.to_vec2());
+    // Full-screen modes put floating document windows away and show the active document in the main canvas.
+    if crate::canvas::document_windows::full_screen_shows_active(app) {
+        return main_canvas_target_at(app, p);
+    }
+    // If the OS delivered the release directly to a native floating viewport, check that window first.
+    if let Some(vp) = release_vp
+        && vp != egui::ViewportId::ROOT
+    {
+        for (idx, (group, _)) in app.ui.document_windows.floating.iter().enumerate() {
+            let vp_key = egui::Id::unique(("floating document viewport", group.id));
+            if app.ctx().data(|d| d.get_temp::<egui::ViewportId>(vp_key)) == Some(vp)
+                && let Some(hit) = native_floating_target_at(app, idx, desktop_p)
+            {
+                return Some(hit);
+            }
+        }
+    }
+    let order = crate::canvas::document_windows::windows_front_to_back(app, app.ctx());
+    // Embedded (non-OS-viewport) floating windows paint inside the main window, so they always sit
+    // above the main canvas regardless of OS window focus stacking.
+    for idx in order.iter().flatten().copied() {
+        let (group, window_rect) = &app.ui.document_windows.floating[idx];
+        if crate::canvas::document_windows::is_minimized(app.ctx(), group.id) || crate::canvas::document_windows::viewport_facts(app.ctx(), group.id).is_some()
+        {
+            continue;
+        }
+        let Some(shown) = group.shown.or_else(|| group.documents.first().copied()) else { continue };
+        let Some(d) = crate::canvas::tabs::document_index(app, shown) else { continue };
+        if window_rect.contains(p) {
+            let host = CanvasHost { idx: d, window: Some(group.id) };
+            if let Some(space) = ToolHost::shown_space(app.ctx(), host.canvas_id())
+                && space.view.rect.contains(p)
+            {
+                let at = space.view.to_doc(p);
+                return Some((d, Some([at.x, at.y])));
+            }
+            return Some((d, None));
+        }
+    }
+    // Walk native OS floating windows and the main window (`None`) front-to-back by focus stacking,
+    // so a native floating window covered by the main window does not steal drops on the main canvas.
+    for entry in order {
+        match entry {
+            Some(idx) => {
+                if let Some(hit) = native_floating_target_at(app, idx, desktop_p) {
+                    return Some(hit);
+                }
+            }
+            None => {
+                if let Some(hit) = main_canvas_target_at(app, p) {
+                    return Some(hit);
+                }
+            }
+        }
+    }
+    None
 }
 
 /// Where a layer drag was released.

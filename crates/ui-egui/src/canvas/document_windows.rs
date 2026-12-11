@@ -986,25 +986,35 @@ fn note_floating_focus(ctx: &egui::Context, id: u64, focus_gained: bool) {
     }
 }
 
-/// Indices into `app.ui.document_windows.floating` ordered front-to-back by focus stacking
-/// (most recently focused first, then never-focused windows in reverse creation order).
-pub(crate) fn floating_front_to_back(app: &PhotocraftApp, ctx: &egui::Context) -> Vec<usize> {
+/// Document windows ordered front-to-back by focus stacking: `Some(idx)` for floating window
+/// index `idx` in `app.ui.document_windows.floating`, and `None` for the main window (`ROOT`).
+/// Never-focused floating windows follow focused ones in reverse creation order, with `None` last
+/// if the main window has not been recorded in the stacking order.
+pub(crate) fn windows_front_to_back(app: &PhotocraftApp, ctx: &egui::Context) -> Vec<Option<usize>> {
     let floating = &app.ui.document_windows.floating;
     let stacking = ctx.data(|d| d.get_temp::<Vec<Option<u64>>>(stacking_key())).unwrap_or_default();
-    let mut indices = Vec::with_capacity(floating.len());
-    for window_id in stacking.iter().rev().flatten() {
-        if let Some(pos) = floating.iter().position(|(g, _)| g.id == *window_id)
-            && !indices.contains(&pos)
-        {
-            indices.push(pos);
+    let mut order = Vec::with_capacity(floating.len() + 1);
+    for entry in stacking.iter().rev() {
+        let mapped = match entry {
+            Some(window_id) => {
+                let Some(pos) = floating.iter().position(|(g, _)| g.id == *window_id) else { continue };
+                Some(pos)
+            }
+            None => None,
+        };
+        if !order.contains(&mapped) {
+            order.push(mapped);
         }
     }
     for pos in (0..floating.len()).rev() {
-        if !indices.contains(&pos) {
-            indices.push(pos);
+        if !order.contains(&Some(pos)) {
+            order.push(Some(pos));
         }
     }
-    indices
+    if !order.contains(&None) {
+        order.push(None);
+    }
+    order
 }
 
 /// The viewport facts for the floating window `window`, if it is rendered in an OS window.
