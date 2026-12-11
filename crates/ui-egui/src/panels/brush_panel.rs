@@ -18,7 +18,6 @@ use craft::ui::contract::CommandSet;
 use craft::ui::menu::PanelRow;
 use craft::ui::runtime::commands::{CommandRef, CommandState};
 use photocraft_engine::BrushSettings;
-use photocraft_engine::paint;
 use serde_json::{Map, Value, json};
 
 use crate::PhotocraftApp;
@@ -119,11 +118,6 @@ fn send(app: &mut PhotocraftApp, before: &BrushSettings, after: &BrushSettings, 
 
 /// Group label for presets saved without a group.
 pub const UNGROUPED: &str = photocraft_engine::brush_key_cmds::UNGROUPED;
-
-/// A fresh "Brush N" name.
-pub(crate) fn new_preset_name(presets: &[paint::BrushPreset]) -> String {
-    (1..).map(|n| format!("Brush {n}")).find(|n| !presets.iter().any(|p| &p.name == n)).unwrap_or_else(|| "Brush".into())
-}
 
 pub(crate) fn run_or_status(app: &mut PhotocraftApp, id: &str, p: Value) {
     if let Err(e) = app.run(id, p) {

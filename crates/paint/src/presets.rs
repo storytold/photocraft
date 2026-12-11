@@ -24,7 +24,10 @@ pub fn current_group(group: &str) -> &str {
     RENAMED_GROUPS.iter().find(|(old, _)| *old == group).map_or(group, |(_, new)| new)
 }
 
-fn preset(group: &str, name: &str, brush: BrushSettings) -> BrushPreset {
+fn preset(group: &str, name: &str, mut brush: BrushSettings) -> BrushPreset {
+    if !matches!(*brush.tip, TipShape::Round) && brush.tip_name.is_none() {
+        brush.tip_name = Some(name.to_string());
+    }
     BrushPreset {
         name: name.to_string(),
         brush,

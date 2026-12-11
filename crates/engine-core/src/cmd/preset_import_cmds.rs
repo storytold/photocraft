@@ -263,7 +263,8 @@ fn import_image(s: &mut Session, p: &Value) -> Result<Value> {
     };
     let doc = crate::file_cmds::import(decode_name, &bytes)?;
     let (v, w, h) = image_paint(&doc, cmd)?;
-    let (brush, tw, th) = crate::brush_defs::sampled_brush(cmd, &v, w, h)?;
+    let (mut brush, tw, th) = crate::brush_defs::sampled_brush(cmd, &v, w, h)?;
+    brush.tip_name = Some(name.clone());
     let name = UniqueNames::new(s.tools.presets.iter().map(|x| x.name.as_str())).unique(&name);
     std::sync::Arc::make_mut(&mut *s.tools.presets).push(photocraft_paint::BrushPreset {
         name: name.clone(),
