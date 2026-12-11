@@ -1043,6 +1043,10 @@ fn a_drag_just_outside_the_text_moves_it_by_whole_pixels() {
         assert!((m - p).abs() <= 0.5 + 1e-6, "moved {moved:?} with the pointer {pointer:?}");
     }
     assert_eq!(after.m[..4], before.m[..4], "a move only");
+    // The reference point moves with the text, so the next rotation turns about the text's centre.
+    let g = frame_of(h.state_mut()).unwrap();
+    let pivot = [f.pivot[0] + moved[0], f.pivot[1] + moved[1]];
+    assert!(g.pivot.iter().zip(pivot).all(|(a, b)| (a - b).abs() < 1e-6), "pivot {:?} moved with the text to {pivot:?}", g.pivot);
 }
 
 /// #5956 review: the reach is screen points as the view draws them, so a pixel-aspect stretch

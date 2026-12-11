@@ -263,6 +263,14 @@ pub(crate) fn finish(app: &mut PhotocraftApp) {
     let pivot = t.session.pivot();
     app.ui.type_transform_pivot = Some([pivot.x, pivot.y]);
     let Some(transform) = affine(&t) else { return };
+    // A move rounds the text's offset to whole pixels (#11829); the reference point goes with the text, not the box.
+    let r = t.session.rect();
+    let corner = transform.apply(Point::new(r.x0, r.y0));
+    let [a, ..] = t.session.quad();
+    let pivot = [pivot.x + corner.x - a.x, pivot.y + corner.y - a.y];
+    if pivot.iter().all(|v| v.is_finite()) {
+        app.ui.type_transform_pivot = Some(pivot);
+    }
     // Pivot-only and out-and-back gestures leave no history entry, even in an untouched session. The pointer reaches
     // the box in single-precision screen points, so a box dragged back to where it started is compared by where its
     // corners are, to a thousandth of a document unit, not by exact matrix entries.
