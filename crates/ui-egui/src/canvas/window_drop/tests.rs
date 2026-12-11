@@ -130,6 +130,70 @@ fn layers(h: &H, doc: usize) -> usize {
 }
 
 #[test]
+fn a_file_dropped_off_center_goes_under_the_pointer_inside_the_target_artboard() {
+    check_artboard_drop(false);
+}
+
+#[test]
+fn a_browser_file_drop_keeps_the_artboard_and_position_while_its_bytes_are_read() {
+    check_artboard_drop(true);
+}
+
+fn check_artboard_drop(browser: bool) {
+    let (dir, file) = png_file(if browser { "artboard-browser" } else { "artboard-desktop" });
+    let mut h = harness(1);
+    let mut board = |name, rect| {
+        let result = h.state_mut().run("layer.new.artboard", json!({"rect": rect, "name": name})).unwrap();
+        photocraft_doc::LayerId(result["layer"].as_u64().unwrap())
+    };
+    let target = board("Left", [20, 20, 120, 150]);
+    let other = board("Right", [160, 20, 150, 170]);
+    h.run_steps(6);
+    assert_eq!(h.state().session.active().unwrap().active_layer, Some(other));
+
+    let [x, y] = if browser { [22.0, 125.0] } else { [75.0, 125.0] };
+    let at = crate::canvas::testing::to_screen(h.state(), [x, y]);
+    if browser {
+        h.state_mut().run("prefs.set", json!({"path": "general.alwaysCreateSmartObjectsWhenPlacing", "value": false})).unwrap();
+        let inbox: crate::PlaceInbox = Default::default();
+        h.state_mut().services.place_inbox = Some(inbox.clone());
+        h.event(egui::Event::PointerMoved(at));
+        h.step();
+        let ctx = h.ctx.clone();
+        let (places, destination) = h.state_mut().dropped_on_canvas(&ctx, &["photo.png".to_owned()]);
+        assert_eq!(places, [true]);
+        assert!(matches!(destination, Some(crate::file_open::CanvasDropTarget::Artboard { id, .. }) if id == target));
+        let doc = h.state().session.active().unwrap().doc.id;
+        let new_pointer = crate::canvas::testing::to_screen(h.state(), [200.0, 120.0]);
+        h.event(egui::Event::PointerMoved(new_pointer));
+        h.step();
+        inbox.lock().unwrap().push((doc, "photo.png".into(), std::fs::read(&file).unwrap(), destination));
+    } else {
+        drop_at(&mut h, &file, at);
+    }
+    step_until(&mut h, |h| h.state().session.active().unwrap().active_layer != Some(other));
+    let st = h.state().session.active().unwrap();
+    let id = st.active_layer.expect("the drop places a layer");
+    let placed = st.doc.layer(id).unwrap();
+    assert_eq!(placed.name, "photo");
+    assert_eq!(doc_names(&h), ["doc-1.png"]);
+    let bounds = photocraft_compose::layer_bounds(placed, st.doc.bounds());
+    let center = |a, b| (f64::from(a) + f64::from(b)) / 2.0;
+    assert!(
+        (center(bounds.x0, bounds.x1) - x).abs() <= 1.0 && (center(bounds.y0, bounds.y1) - y).abs() <= 1.0,
+        "the placed image is centred at the drop point ({x}, {y}), got {bounds:?}"
+    );
+    assert_eq!(st.doc.artboard_of(id), Some(target), "the drop targets the artboard under the pointer");
+
+    crate::transform_tool::commit(h.state_mut());
+    h.state_mut().run("edit.undo", json!({})).unwrap();
+    let st = h.state().session.active().unwrap();
+    assert!(st.doc.layer(id).is_none(), "one undo removes the placed layer");
+    assert!(st.doc.layer(target).is_some() && st.doc.layer(other).is_some());
+    let _ = std::fs::remove_dir_all(&dir);
+}
+
+#[test]
 fn a_file_dropped_on_another_arranged_pane_is_placed_in_that_pane_s_document() {
     let (dir, file) = png_file("tile");
     let mut h = harness(2);
