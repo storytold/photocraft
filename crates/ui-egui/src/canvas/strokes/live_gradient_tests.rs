@@ -79,13 +79,15 @@ fn actual_shared_live_damage_covers_initial_and_pushed_gradient_relayout() {
             first.display_key()
         };
         if !initial_only {
-            tool_event(&mut app, ToolEvent::Move { x: 896.0, y: 32.0, pressure: 1.0 }, egui::Modifiers::NONE);
+            // The 16 px brush spaces dabs 4 px apart. Move between the x=896 and x=900 dabs
+            // so rounding through screen coordinates cannot leave the x=896 dab just out of reach.
+            tool_event(&mut app, ToolEvent::Move { x: 897.0, y: 32.0, pressure: 1.0 }, egui::Modifiers::NONE);
             assert_eq!(app.live_stroke.as_ref().unwrap().damage.len(), 2, "real Move feeds one history step");
         }
         let live = app.live_stroke.as_ref().unwrap();
         let id = app.session.active().unwrap().active_layer.unwrap();
         let doc = live.doc();
-        assert_eq!(effects_frame(doc.layer(id).unwrap(), doc.bounds()), Rect::new(64, 8, 906, 56));
+        assert_eq!(effects_frame(doc.layer(id).unwrap(), doc.bounds()), Rect::new(64, 8, 906, 56), "overlay={overlay}, initial_only={initial_only}");
         // Real cache keys fold in the display key; damage_since consumes that exact convention.
         let display_key = 0x13ab;
         let damage =
