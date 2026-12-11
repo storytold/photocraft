@@ -34,7 +34,7 @@ fn plain_round_picker_switches_tips_without_resetting_tool_options() {
     let r = h.state().last_canvas_rect;
     h.state_mut().ui.brush_picker = Some([r.left() + 20.0, r.top() + 10.0]);
     h.run_steps(3);
-    for name in ["Hard Round", "Soft Round", "Hard Round"] {
+    for name in ["Hard Round", "Soft Round", "Hard Round", "Hard Round Fine", "Soft Round"] {
         h.get_by_label_contains(&format!("{name},")).click();
         h.run_steps(3);
         assert_eq!(h.state().session.tools.current_preset.as_deref(), Some(name), "the real picker applied the selected tip");
@@ -42,13 +42,4 @@ fn plain_round_picker_switches_tips_without_resetting_tool_options() {
         let preset = h.state().session.tools.presets.iter().find(|p| p.name == name).unwrap();
         assert_eq!(h.state().session.tools.brush.hardness, preset.brush.hardness);
     }
-    // Main preserves diameter and tool options for named round variants too (#19307, #17599).
-    h.get_by_label_contains("Hard Round Fine,").click();
-    h.run_steps(3);
-    let fine = h.state().session.tools.presets.iter().find(|p| p.name == "Hard Round Fine").unwrap();
-    assert_eq!(options(h.state()), expected, "the named round keeps the current diameter and tool options");
-    assert_eq!(h.state().session.tools.brush.hardness, fine.brush.hardness);
-    h.get_by_label_contains("Soft Round,").click();
-    h.run_steps(3);
-    assert_eq!(options(h.state()), expected, "a plain tip keeps the options after the named round too");
 }
