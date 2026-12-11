@@ -171,6 +171,29 @@ pub(crate) fn drop_unchanged_frame_size(command: &str, captured: &Value, params:
     }
 }
 
+/// A recorded Convert to Frame step that kept no Width or Height (OK on the defaults drops them) is
+/// opened on the layer's own size, as the menu's dialog opens, not on the generic fields' 100 × 100.
+pub(crate) fn seed_frame_size(app: &PhotocraftApp, command: &str, values: &mut Value) {
+    if command != "layer.frame.convert" {
+        return;
+    }
+    let Some(map) = values.as_object_mut() else { return };
+    if map.contains_key("width") && map.contains_key("height") {
+        return;
+    }
+    let Some(st) = app.session.active() else { return };
+    let id = match map.get("layer").and_then(Value::as_u64) {
+        Some(id) => Some(photocraft_doc::LayerId(id)),
+        None => st.active_layer,
+    };
+    let Some(layer) = id.and_then(|id| st.doc.layer(id)) else { return };
+    let (width, height) = frame_convert_size(&st.doc, layer);
+    for (key, v) in [("width", width), ("height", height)] {
+        // A whole number: the fields ignore a float seed.
+        map.entry(key).or_insert_with(|| json!(v.clamp(*FRAME_SIZE.start() as i64, *FRAME_SIZE.end() as i64)));
+    }
+}
+
 /// Layer › New › Convert to Frame without params: asks for the frame's name and size first.
 fn frame_convert_dialog(app: &mut PhotocraftApp, id: &str) -> Result<Value, String> {
     use craft::ui::contract::Bind;

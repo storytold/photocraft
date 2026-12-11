@@ -151,6 +151,25 @@ fn ok_on_recorded_sizes_sends_them_unchanged() {
     assert_eq!(from_dialog, sized, "the recorded Width and Height reach the command");
 }
 
+/// A recorded step that kept no Width or Height (OK on the defaults drops them) opens on the layer's
+/// size, not the generic fields' 100 × 100; a step that kept its size opens on it.
+#[test]
+fn recorded_step_without_a_size_opens_on_the_layers_size() {
+    let (mut h, menu_dialog, layer) = dialog(false);
+    h.get_by_role_and_label(Role::Button, "Cancel").click();
+    h.run_steps(4);
+    assert!(h.state().framework.dialogs.is_empty());
+    let _ = menu_dialog;
+    for (step, want) in
+        [(json!({"layer": layer.0, "name": "Rect"}), (80.0, 60.0)), (json!({"layer": layer.0, "name": "Rect", "width": 50, "height": 40}), (50.0, 40.0))]
+    {
+        let id = crate::panels::actions::open_recorded_editor(h.state_mut(), COMMAND, &step).unwrap();
+        h.run_steps(4);
+        assert_eq!(fields(h.state(), id).number("width"), Some(want.0), "{step}");
+        assert_eq!(fields(h.state(), id).number("height"), Some(want.1), "{step}");
+    }
+}
+
 #[test]
 fn empty_name_ok_uses_the_layer_name_and_one_undo_step() {
     for text in [false, true] {
