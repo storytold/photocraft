@@ -1,6 +1,8 @@
 //! #14602: the Duplicate Layer dialog's rows. "Duplicate:" names the active layer (empty with several layers
 //! selected); "As:" opens focused with the copy's name, and is shown greyed and empty with several layers; the
 //! Destination rows follow their heading, with Name always shown and taking input only for Document = New.
+//! #21920: Document and Name stand in a framed Destination group, choosing New moves the focus into Name, and OK
+//! and Cancel are stacked on the right.
 
 use egui::accesskit::Role;
 use egui_kittest::Harness;
@@ -77,4 +79,44 @@ fn the_destination_name_is_always_shown_and_takes_input_only_for_new() {
     set(h.state_mut(), id, "document", json!("new")).unwrap();
     h.run_steps(3);
     assert!(!field(&h, "Name").accesskit_node().is_disabled(), "Name takes input for Document = New");
+}
+
+/// The Destination group: the outermost group named after its title.
+fn destination(h: &H) -> egui::Rect {
+    h.query_all_by_role(Role::Group).find(|n| n.accesskit_node().label().as_deref() == Some("Destination")).expect("a Destination group").rect()
+}
+
+#[test]
+fn document_and_name_stand_in_the_framed_destination_group() {
+    let h = dialog(false);
+    let frame = destination(&h);
+    let duplicate = h.query_all_by_role(Role::Group).find(|n| n.accesskit_node().label().as_deref() == Some("Duplicate")).expect("the Duplicate: row").rect();
+    let document = h.get_by_role_and_label(Role::ComboBox, "Document").rect();
+    let name = field(&h, "Name").rect();
+    assert!(frame.contains_rect(document) && frame.contains_rect(name), "Document and Name are inside the group");
+    assert!(!frame.intersects(field(&h, "As").rect()), "As: is outside the group");
+    // A frame insets its rows from the form's edges; a plain heading's rows span the form as the other rows do.
+    assert!(duplicate.left() < frame.left() && frame.right() < duplicate.right(), "the group is framed inside the form's rows");
+}
+
+#[test]
+fn choosing_new_moves_the_focus_into_name() {
+    let mut h = dialog(false);
+    assert!(!field(&h, "Name").is_focused());
+    h.get_by_role_and_label(Role::ComboBox, "Document").click();
+    h.run_steps(3);
+    h.get_by_label("New").click();
+    h.run_steps(4);
+    assert!(field(&h, "Name").is_focused(), "Name has the focus after Document = New");
+    assert!(!field(&h, "Name").accesskit_node().is_disabled());
+}
+
+#[test]
+fn ok_and_cancel_are_stacked_right_of_the_rows() {
+    let h = dialog(false);
+    let ok = h.get_by_role_and_label(Role::Button, "OK").rect();
+    let cancel = h.get_by_role_and_label(Role::Button, "Cancel").rect();
+    let frame = destination(&h);
+    assert!(ok.left() >= frame.right() && cancel.left() >= frame.right(), "the buttons stand right of the rows");
+    assert!(ok.bottom() <= cancel.top(), "OK stands over Cancel");
 }

@@ -1,10 +1,12 @@
 //! Layer › Duplicate Layer… dialog (#3348): the copy's name and its destination document, as in
 //! Photoshop. Only the menu, palette and Layers panel menu open it; ⌘J, Alt-drag and dragging onto
 //! the New Layer button still duplicate at once.
-use craft::ui::contract::Bind;
-use craft::ui::dialog::DialogId;
+use craft::ui::contract::{Bind, Props as _, Show as _};
+use craft::ui::dialog::{ButtonPlace, DialogId};
 use craft::ui::patterns::form_dialogs::{DialogFields, FieldValue, Param, ParamDialog, ParamKind, ParamResult};
 use craft::ui::runtime::env::Label;
+use craft::ui::runtime::focus::FocusRequest;
+use craft::ui::text::TextField;
 use serde_json::{Value, json};
 
 use crate::PhotocraftApp;
@@ -71,6 +73,8 @@ pub fn open(app: &mut PhotocraftApp) -> Result<DialogId, String> {
     let shown_for = std::sync::Mutex::new(source.to_string());
     // The proposal the As: field currently holds: only an untouched one is replaced when the destination changes.
     let proposal = std::sync::Mutex::new(name.clone().unwrap_or_default());
+    // Whether Document was New in the pass before, so only the change to New moves the focus.
+    let chose_new = std::sync::Mutex::new(false);
     Ok(params::open_param(app, KEY, DialogFields::new(), captured, move |fields: &mut DialogFields| {
         if let Some((copy, plain)) = &names {
             let chosen = fields.text("document").map(str::to_owned);
@@ -92,15 +96,44 @@ pub fn open(app: &mut PhotocraftApp) -> Result<DialogId, String> {
             // Several layers keep their names: As: is shown greyed and empty, under a key OK does not read (#14602).
             None => rows.push(Param::new("asSeveral", tl!("As:"), ParamKind::text("")).disabled().not_remembered()),
         }
-        // Destination heads the rows of the copy's destination (the framed group of the reference needs craft-libs'
-        // `Param::framed`, after the pinned rev).
-        rows.push(Param::section(tl!("Destination")));
+        // The copy's destination rows stand in a framed Destination group (#21920).
+        rows.push(Param::framed(tl!("Destination")));
         rows.push(Param::new("document", tl!("Document"), ParamKind::choice(options.clone(), Some(source.to_string()))));
         // Photoshop's document `Name` starts empty; the engine defaults it when empty. It is always shown, taking input
-        // only for a new document (#14602).
-        rows.push(Param::new("documentName", tl!("Name:"), ParamKind::text("")).enabled_when("document", "new"));
-        ParamDialog::command(KEY, title, rows).values(Bind::bound(fields))
+        // only for a new document (#14602), and choosing New moves the focus into it (#21920).
+        let new = fields.text("document") == Some("new");
+        let mut was_new = chose_new.lock().unwrap_or_else(std::sync::PoisonError::into_inner);
+        let focus = new && !*was_new;
+        *was_new = new;
+        rows.push(document_name(focus));
+        // OK and Cancel stand in a column on the right, as in the reference (#21920).
+        ParamDialog::command(KEY, title, rows).values(Bind::bound(fields)).shaped(|dialog| dialog.button_place(ButtonPlace::Side))
     }))
+}
+
+/// The Destination › Name row: a text row that takes the focus in the pass `focus` is set, the pass after Document
+/// turned to New.
+fn document_name(focus: bool) -> Param {
+    Param::custom("documentName", tl!("Name:"), move |ui, fields, cx| {
+        let name = fields.text("documentName").unwrap_or_default().to_owned();
+        let field = TextField::new(tl!("Name:"), Bind::given(name));
+        let shown = if focus { field.request_focus(FocusRequest::Take) } else { field }.show(ui);
+        if let Some(value) = shown.value() {
+            fields.set("documentName", FieldValue::Text(value.clone()));
+        }
+        cx.gesture(&shown.events);
+        shown.response
+    })
+    .opens_with(FieldValue::Text(String::new()))
+    .on_set(set_document_name)
+    .enabled_when("document", "new")
+}
+
+/// Automation's value for the Name row: text, as the row keeps it.
+fn set_document_name(fields: &mut DialogFields, key: &str, value: Value) -> Result<(), String> {
+    let name = value.as_str().ok_or_else(|| tl!("The document name must be text.").to_string())?;
+    fields.set(key, FieldValue::Text(name.to_owned()));
+    Ok(())
 }
 
 /// The Destination › Document entries before New: the open documents in tab order, keyed by
