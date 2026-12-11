@@ -41,6 +41,16 @@ pub fn ev_of(exposure_time: f64, f_number: f64, iso: f64) -> Option<f64> {
     info.exposure_factor().filter(|f| f.is_finite() && *f > 0.0).map(f64::log2).filter(|ev| ev.is_finite())
 }
 
+/// Whether `p` stores linear values: an RGB matrix profile or a gray profile with identity curves.
+fn is_linear(p: &craft_cms::Profile) -> bool {
+    use craft_cms::{ColorSpace, Curve};
+    match p.color_space {
+        ColorSpace::Rgb => p.is_matrix_shaper() && p.trc.as_ref().is_some_and(|t| t.iter().all(Curve::is_identity)),
+        ColorSpace::Gray => p.gray_trc.as_ref().is_some_and(Curve::is_identity),
+        _ => false,
+    }
+}
+
 /// Reads the merge's sources `paths` with previews whose longer side is at most `preview_side` (1..=1024). Refuses
 /// fewer than two sources and sources of different sizes with the merge's own messages.
 pub fn hdr_sources(s: &Session, paths: &[String], preview_side: usize) -> Result<Vec<HdrSource>> {
@@ -48,7 +58,9 @@ pub fn hdr_sources(s: &Session, paths: &[String], preview_side: usize) -> Result
         return Err(bad(CMD, "Merge to HDR Pro needs two or more exposures"));
     }
     let side = preview_side.clamp(1, MAX_PREVIEW_SIDE);
-    let (srcs, _, _) = load_sources(s, &json!({ "paths": paths }), CMD, None)?;
+    let (srcs, _, icc) = load_sources(s, &json!({ "paths": paths }), CMD, None)?;
+    // Linear sources (OpenEXR, Radiance HDR) are shown sRGB-encoded, as the canvas shows them; encoded ones as they are.
+    let linear = icc.as_deref().and_then(|bytes| craft_cms::Profile::parse(bytes).ok()).is_some_and(|p| is_linear(&p));
     if srcs.len() < 2 {
         return Err(bad(CMD, "Merge to HDR Pro needs two or more exposures"));
     }
@@ -74,7 +86,8 @@ pub fn hdr_sources(s: &Session, paths: &[String], preview_side: usize) -> Result
                     let c = |v: f32| if v.is_finite() { v.clamp(0.0, 1.0) } else { 0.0 };
                     let (r, g, b, a) = (c(p[0]), c(p[1]), c(p[2]), c(p[3]));
                     sum += f64::from(0.2126 * r + 0.7152 * g + 0.0722 * b);
-                    preview.extend([r, g, b, a].map(|v| (v * 255.0).round() as u8));
+                    let shown = |v: f32| if linear { photocraft_color::convert::linear_to_srgb(v) } else { v };
+                    preview.extend([shown(r), shown(g), shown(b), a].map(|v| (v.clamp(0.0, 1.0) * 255.0).round() as u8));
                 }
             }
             let exif_ev = src.exif.exposure_factor().filter(|f| f.is_finite() && *f > 0.0).map(f64::log2);
@@ -83,3 +96,7 @@ pub fn hdr_sources(s: &Session, paths: &[String], preview_side: usize) -> Result
         .collect();
     Ok(out)
 }
+
+#[cfg(test)]
+#[path = "hdr_sources_tests.rs"]
+mod hdr_sources_tests;

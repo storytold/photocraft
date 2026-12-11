@@ -318,6 +318,31 @@ fn automation_confirming_the_sources_is_judged_as_the_merge_command() {
     assert_eq!(open, [KEY.to_owned()], "only the source dialog: no Manually Set EV, no settings form");
 }
 
+/// Synthetic input pressing the rendered OK closes the dialog through the host, not `dialogs::confirm`: the merge's
+/// policy still refuses it before any source is read, so neither Manually Set EV nor the settings form opens.
+#[test]
+fn automation_pressing_the_rendered_ok_is_judged_as_the_merge_command() {
+    let (_, p) = pngs("policy-rendered", &[("a.png", 40), ("b.png", 200)], 8, 6);
+    let mut app = app_answering([]);
+    let seen = Arc::new(std::sync::Mutex::new(Vec::<(String, Value)>::new()));
+    let log = seen.clone();
+    app.services.automation_command = Some(Box::new(move |command, params| {
+        log.lock().unwrap().push((command.to_owned(), params.clone()));
+        if command == COMMAND { Err("file commands are denied".into()) } else { Ok(()) }
+    }));
+    let id = open_from_menu(&mut app);
+    set(&mut app, id, FILES, json!(p));
+    app.automation_input = true;
+    let ctx = app.ctx().clone();
+    assert!(app.framework.dialogs.confirm_by_id(&ctx, id), "the rendered OK closes the dialog");
+    crate::dialogs::testing::show(&mut app);
+    let judged = seen.lock().unwrap().iter().find(|(command, _)| command == COMMAND).cloned();
+    let (_, params) = judged.expect("the rendered OK is judged as the merge");
+    assert_eq!(params["paths"], json!(p));
+    assert!(app.framework.dialogs.open_dialogs().is_empty(), "no Manually Set EV, no settings form");
+    assert!(app.ui.status_error && app.ui.status.contains("denied"), "{}", app.ui.status);
+}
+
 /// The align box confirmed with OK opens the next source dialog as it was left; the list starts empty again.
 #[test]
 fn the_confirmed_align_box_is_remembered_and_the_list_is_not() {

@@ -309,3 +309,34 @@ fn manual_exposures_do_not_carry_into_a_later_exif_merge() {
     assert_eq!(app.session.documents().len(), 2, "the EXIF merge ran");
     assert!(!app.ui.status_error, "{}", app.ui.status);
 }
+
+/// The merge raises 2 to each EV, so an EV whose factor is infinite (1024) or zero (-1075) keeps OK greyed instead of
+/// failing the merge after this dialog closed.
+#[test]
+fn an_ev_whose_exposure_factor_overflows_is_no_value() {
+    let mut fields = DialogFields::new();
+    fields.set(BY, FieldValue::Text(EV_MODE.into()));
+    for (ev, valid) in [(2.0, true), (-20.0, true), (1023.0, true), (1024.0, false), (-1075.0, false)] {
+        fields.set(EV, FieldValue::Number(ev));
+        assert_eq!(current_ev(&fields).is_some(), valid, "EV {ev}");
+    }
+    let mut both = fields.clone();
+    both.set(AT, FieldValue::Int(0));
+    both.set(SET, FieldValue::Json(json!([{BY: EV_MODE, EV: 1.0}, Value::Null])));
+    both.set(EV, FieldValue::Number(1024.0));
+    go(&mut both, 1, 2);
+    assert_eq!(evs_by_position(&both, 2), None, "OK stays greyed with EV 1024 set");
+}
+
+/// A stored position past the images (automation's `image` write) no longer grows the per-image values to that size.
+#[test]
+fn a_stored_position_past_the_images_does_not_grow_the_kept_values() {
+    let mut fields = DialogFields::new();
+    fields.set(AT, FieldValue::Int(100_000));
+    fields.set(SEEN, FieldValue::Json(json!([true, true])));
+    fields.set(SET, FieldValue::Json(json!([Value::Null, Value::Null])));
+    assert_eq!(evs_by_position(&fields, 2), None, "nothing was set for either image");
+    go(&mut fields, 0, 2);
+    assert_eq!(json_list(&fields, SET).len(), 2, "the kept values stay one per image");
+    assert_eq!(at(&fields), 0);
+}

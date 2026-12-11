@@ -99,7 +99,8 @@ fn parse_number(text: &str) -> Option<f64> {
 /// The EV the current fields give, `None` while a field does not parse.
 pub fn current_ev(fields: &DialogFields) -> Option<f64> {
     if fields.text(BY) == Some(EV_MODE) {
-        return fields.number(EV).filter(|v| v.is_finite());
+        // The merge raises 2 to the EV: an EV whose factor overflows (1024) or underflows (-1075) is no exposure.
+        return fields.number(EV).filter(|ev| ev.is_finite() && 2f64.powf(*ev).is_finite() && 2f64.powf(*ev) > 0.0);
     }
     let time = seconds(fields.text(TIME).unwrap_or(DEFAULT_TIME))?;
     let f = parse_number(fields.text(F_STOP).unwrap_or(DEFAULT_F_STOP)).filter(|v| *v > 0.0)?;
@@ -155,9 +156,12 @@ fn load_values(fields: &mut DialogFields, values: &Value) {
     }
 }
 
-/// Keeps the fields as the values of the image shown.
-fn keep_current(fields: &mut DialogFields) {
+/// Keeps the fields as the values of the image shown; a stored position past the `count` images keeps nothing.
+fn keep_current(fields: &mut DialogFields, count: usize) {
     let index = at(fields);
+    if index >= count {
+        return;
+    }
     let mut set = json_list(fields, SET);
     if set.len() <= index {
         set.resize(index + 1, Value::Null);
@@ -174,7 +178,7 @@ pub fn go(fields: &mut DialogFields, to: usize, count: usize) {
     if to >= count {
         return;
     }
-    keep_current(fields);
+    keep_current(fields, count);
     fields.set(AT, FieldValue::Int(i64::try_from(to).unwrap_or(0)));
     let mut seen = json_list(fields, SEEN);
     if seen.len() < count {
@@ -192,7 +196,7 @@ pub fn go(fields: &mut DialogFields, to: usize, count: usize) {
 /// The EVs of the run in brightest-first position order, `None` while one does not parse or an image was never set.
 pub fn evs_by_position(fields: &DialogFields, count: usize) -> Option<Vec<f64>> {
     let mut fields = fields.clone();
-    keep_current(&mut fields);
+    keep_current(&mut fields, count);
     let set = json_list(&fields, SET);
     (0..count)
         .map(|i| {
