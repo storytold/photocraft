@@ -24,7 +24,10 @@ pub(crate) fn owns(key: &str) -> bool {
 fn selected_top_down(app: &PhotocraftApp) -> Vec<u64> {
     let Some(st) = app.session.active() else { return Vec::new() };
     let selected = st.selected_layers();
-    st.doc.walk().into_iter().rev().map(|(_, _, l)| l.id).filter(|id| selected.contains(id)).map(|id| id.0).collect()
+    let mut rows: Vec<_> = st.doc.walk().into_iter().filter(|(_, _, l)| selected.contains(&l.id)).collect();
+    // Top sibling first, a group above its own layers: the path with each index reversed, a prefix sorting first.
+    rows.sort_by_key(|(path, _, _)| path.iter().map(|i| std::cmp::Reverse(*i)).collect::<Vec<_>>());
+    rows.into_iter().map(|(_, _, l)| l.id.0).collect()
 }
 
 /// Opens the dialog when two or more layers are selected, pre-filled with the active layer's name; `None` otherwise.

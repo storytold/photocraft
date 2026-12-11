@@ -79,3 +79,20 @@ fn one_selected_layer_renames_in_place() {
     assert!(app.framework.dialogs.open_dialogs().is_empty(), "no dialog");
     assert!(app.layers_rename.is_some(), "the Layers panel row starts renaming");
 }
+
+#[test]
+fn a_selected_group_is_numbered_before_its_selected_layers() {
+    let mut app = app();
+    select(&mut app, &["A", "B"]);
+    app.run("layer.groupLayers", json!({})).unwrap();
+    let group = app.session.active().unwrap().doc.walk().into_iter().find(|(_, _, l)| l.children().is_some()).unwrap().2.name.clone();
+    select(&mut app, &[group.as_str(), "B"]);
+    rename(&mut app);
+    let dialog = top(&app);
+    set(&mut app, dialog, "name", json!("Frame")).unwrap();
+    set(&mut app, dialog, "number", json!(true)).unwrap();
+    ok(&mut app, dialog);
+    let walk = app.session.active().unwrap().doc.walk().into_iter().map(|(_, _, l)| (l.children().is_some(), l.name.clone())).collect::<Vec<_>>();
+    assert!(walk.contains(&(true, "Frame 001".into())), "the group, listed above its layers, counts first: {walk:?}");
+    assert!(walk.contains(&(false, "Frame 002".into())), "{walk:?}");
+}
