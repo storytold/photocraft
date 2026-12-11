@@ -143,8 +143,13 @@ pub(crate) fn show_paths(app: &mut PhotocraftApp, ui: &mut egui::Ui, at: egui::R
     let selection = crate::direct_select::selection(app, tool);
     // Given, not bound: the paths come from the document each pass and only an edit's end (`Commit`, `Set`) changes
     // the document, so a drag's own updates are no outside change that cancels it.
-    let output =
-        BezierOverlay::new("Paths", Bind::given(paths), &selection).tool(tool).anchors(anchors).path_options(&app.ui.tool_options.path_options).show_at(ui, at);
+    let overlay = BezierOverlay::new("Paths", Bind::given(paths), &selection).tool(tool).anchors(anchors).path_options(&app.ui.tool_options.path_options);
+    // Command temporarily edits with Direct Selection, but the selected tool still owns the cursor.
+    let overlay = match crate::direct_select::path_tool(app.ui.tool, mods) {
+        Some(source) => overlay.cursor_tool(source),
+        None => overlay,
+    };
+    let output = overlay.show_at(ui, at);
     Some(BezierShown { output, refs })
 }
 
