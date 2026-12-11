@@ -67,7 +67,7 @@ craft-pcraft-bundle = { git = "https://github.com/storytold/craft-libs", rev = "
 craft-zip = { git = "https://github.com/storytold/craft-libs", rev = "bcda04c422f46fd2abb5aff0e15a4ec6f9da206f" }
 craft-ora = { git = "https://github.com/storytold/craft-libs", rev = "bcda04c422f46fd2abb5aff0e15a4ec6f9da206f" }
 craft-kra = { git = "https://github.com/storytold/craft-libs", rev = "bcda04c422f46fd2abb5aff0e15a4ec6f9da206f" }
-craft-xcf = { git = "https://github.com/storytold/craft-libs", rev = "bcda04c422f46fd2abb5aff0e15a4ec6f9da206f" }
+craft-xcf = { git = "https://github.com/storytold/craft-libs", rev = "c1522293537e17c8795dd5a645f15062ada82f94" }
 craft-pdn = { git = "https://github.com/storytold/craft-libs", rev = "bcda04c422f46fd2abb5aff0e15a4ec6f9da206f" }
 # Keep the shared embedded-image validation API until the framework revision includes it.
 craft-svg = { git = "https://github.com/storytold/craft-libs", rev = "bcda04c422f46fd2abb5aff0e15a4ec6f9da206f", features = ["tree-render", "tree-render-system-fonts"] }
