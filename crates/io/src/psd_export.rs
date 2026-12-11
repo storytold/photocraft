@@ -425,7 +425,9 @@ impl Ex<'_> {
                 .find(|b| &b.key == b"lrFX")
                 .and_then(|b| crate::effects_map::parse_lrfx(&b.data))
                 .is_some_and(|(enabled, items)| enabled == fx.enabled && items == fx.items);
-        let drop_legacy = has_modern_effects && !legacy_only_unchanged;
+        // A `psd_raw` shows that a modern style superseded the legacy block, even when the effects
+        // were cleared since and no modern block is written any more.
+        let drop_legacy = (has_modern_effects || fx.psd_raw.is_some()) && !legacy_only_unchanged;
         blocks.extend(extra.into_iter().filter(|b| &b.key != b"lrFX" || !drop_legacy));
         for block in &mut blocks {
             align_layer_block(block);

@@ -128,6 +128,20 @@ fn effects_export_keeps_an_unedited_legacy_block_with_unreadable_effects() {
     assert!(paint.block(b"lfx2").is_some());
 }
 
+#[test]
+fn effects_export_drops_a_stale_legacy_block_after_clearing_a_modern_style() {
+    let mut doc = color_overlay_document();
+    let raw = crate::effects_map::write_lfx2(true, &doc.layers[0].effects.items);
+    let layer = &mut doc.layers[0];
+    layer.effects.psd_raw = Some(std::sync::Arc::new(raw));
+    layer.psd_blocks.push((*b"lrFX", std::sync::Arc::new(vec![0; 4])));
+    layer.effects.items.clear();
+    let file = written_psd(&doc);
+    let paint = file.layers().iter().find(|l| l.name() == "Paint").unwrap();
+    assert!(paint.block(b"lrFX").is_none());
+    assert!(paint.block(b"lfx2").is_none());
+}
+
 /// Photoshop opens a PSD's bottom layer as its Background only when that layer has no
 /// transparency channel (measured on Photoshop 27.11: with the channel written, re-exported
 /// files reopened with the Background as an ordinary layer).
