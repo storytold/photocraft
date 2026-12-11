@@ -1,0 +1,155 @@
+//! #19786: the tool preset picker under the options bar's tool icon grows by the grip at its bottom right. Its top left
+//! stays under the icon, it never gets smaller than its default size, the list grows with it, and the size is one size
+//! for every tool, kept when the picker closes and reopens and reported by `ui.inspect`.
+
+use egui::accesskit::Role;
+use egui::{Modifiers, Pos2, Rect, Vec2, vec2};
+use egui_kittest::Harness;
+use egui_kittest::kittest::{NodeT, Queryable};
+use serde_json::json;
+
+use crate::PhotocraftApp;
+use crate::input::shortcut_dispatch::tests::app_harness;
+use crate::state::Tool;
+
+type H = Harness<'static, Box<PhotocraftApp>>;
+
+const PICKER: &str = "Tool Preset Picker";
+
+/// The app with a new document and `tool` chosen.
+fn harness(tool: Tool) -> H {
+    let mut app = PhotocraftApp::new(photocraft_engine::Session::new(), crate::Services::default());
+    app.run("file.new", json!({"width": 64, "height": 48})).unwrap();
+    app.ui.tool = tool;
+    app_harness(app)
+}
+
+/// The options bar's tool icon: the highest node named after the tool (the toolbar's button for it is lower).
+fn tool_icon(h: &H, tool: Tool) -> Rect {
+    h.query_all_by_label(tool.label()).map(|n| n.rect()).min_by(|a, b| a.top().total_cmp(&b.top())).expect("the options bar's tool icon")
+}
+
+/// The picker's popover, while it is shown.
+fn picker(h: &H) -> Option<Rect> {
+    h.query_all_by_role(Role::Dialog).find(|n| n.accesskit_node().label().as_deref() == Some(PICKER)).map(|n| n.rect())
+}
+
+/// The picker's Current Tool Only check box.
+fn check_box(h: &H) -> Rect {
+    let popover = picker(h).expect("the picker is open");
+    h.query_all_by_role_and_label(Role::CheckBox, "Current Tool Only").map(|n| n.rect()).find(|r| popover.contains_rect(*r)).expect("the picker's check box")
+}
+
+/// The picker's list of presets.
+fn list(h: &H) -> Rect {
+    let popover = picker(h).expect("the picker is open");
+    h.query_all_by_label("Tool Presets")
+        .map(|n| n.rect())
+        .filter(|r| popover.contains_rect(*r))
+        .max_by(|a, b| a.height().total_cmp(&b.height()))
+        .expect("the picker's list")
+}
+
+fn press(h: &mut H, at: Pos2, pressed: bool) {
+    h.event(egui::Event::PointerButton { pos: at, button: egui::PointerButton::Primary, pressed, modifiers: Modifiers::NONE });
+    h.run_steps(1);
+}
+
+fn click(h: &mut H, at: Pos2) {
+    h.hover_at(at);
+    h.run_steps(1);
+    press(h, at, true);
+    press(h, at, false);
+    h.run_steps(3);
+}
+
+/// A drag of the primary button from `from` by `by`, in steps.
+fn drag(h: &mut H, from: Pos2, by: Vec2) {
+    h.hover_at(from);
+    h.run_steps(2);
+    press(h, from, true);
+    for i in 1..=8 {
+        h.event(egui::Event::PointerMoved(from + by * (i as f32 / 8.0)));
+        h.run_steps(1);
+    }
+    press(h, from + by, false);
+    h.run_steps(3);
+}
+
+/// The app with `tool` chosen and the picker open.
+fn opened(tool: Tool) -> H {
+    let mut h = harness(tool);
+    let icon = tool_icon(&h, tool);
+    click(&mut h, icon.center());
+    assert!(picker(&h).is_some(), "a click on the tool icon opens the picker");
+    h
+}
+
+/// A point just inside the picker's bottom right corner, on its grip.
+fn grip(popover: Rect) -> Pos2 {
+    popover.right_bottom() - vec2(2.0, 2.0)
+}
+
+#[test]
+fn the_corner_grip_grows_the_picker_to_the_bottom_right_and_its_list_with_it() {
+    // Current Tool Only off lists every tool's presets, more than the default size shows.
+    let mut h = opened(Tool::Gradient);
+    let check = check_box(&h).center();
+    click(&mut h, check);
+    let before = picker(&h).expect("the picker stays open");
+    let list_before = list(&h);
+    let check_before = check_box(&h);
+
+    drag(&mut h, grip(before), vec2(120.0, 120.0));
+    let after = picker(&h).expect("the picker stays open after the drag");
+    assert!(after.width() > before.width() + 60.0 && after.height() > before.height() + 60.0, "the grip grows it: {before:?} -> {after:?}");
+    assert!(
+        (after.left() - before.left()).abs() <= 1.0 && (after.top() - before.top()).abs() <= 1.0,
+        "the top left stays under the icon: {before:?} -> {after:?}"
+    );
+    let list_after = list(&h);
+    assert!(
+        list_after.height() > list_before.height() + 60.0 && list_after.width() > list_before.width() + 60.0,
+        "the list grows with the picker: {list_before:?} -> {list_after:?}"
+    );
+    let check_after = check_box(&h);
+    assert!(check_after.top() > check_before.top() + 60.0, "Current Tool Only stays at the bottom: {check_before:?} -> {check_after:?}");
+
+    // The top left corner has no grip: a drag on it neither moves nor resizes the picker.
+    drag(&mut h, after.left_top() + vec2(2.0, 2.0), vec2(-40.0, -40.0));
+    assert_eq!(picker(&h), Some(after), "the top left corner does not resize the picker");
+}
+
+#[test]
+fn the_picker_never_gets_smaller_than_its_default_size() {
+    let mut h = opened(Tool::Gradient);
+    let default = picker(&h).unwrap();
+    drag(&mut h, grip(default), vec2(-150.0, -100.0));
+    let after = picker(&h).expect("the picker stays open after the drag");
+    assert!(after.width() >= default.width() - 1.0 && after.height() >= default.height() - 1.0, "no smaller than its default: {default:?} -> {after:?}");
+}
+
+#[test]
+fn the_size_is_kept_on_reopen_and_for_every_tool_and_ui_inspect_reports_it() {
+    let mut h = opened(Tool::Crop);
+    let default = picker(&h).unwrap();
+    drag(&mut h, grip(default), vec2(100.0, 80.0));
+    let resized = picker(&h).unwrap();
+    assert!(resized.width() > default.width() + 50.0, "the grip grew it: {default:?} -> {resized:?}");
+    let inspected = crate::panels::preset_panels::tool_presets::inspect_picker(h.state())["size"].clone();
+    let width = inspected["width"].as_f64().unwrap_or_default() as f32;
+    assert!((width - resized.width()).abs() <= 1.0, "ui.inspect reports the picker's size: {inspected} vs {resized:?}");
+
+    h.key_press(egui::Key::Escape);
+    h.run_steps(4);
+    assert!(picker(&h).is_none(), "Escape closes it");
+    h.state_mut().ui.tool = Tool::Brush;
+    h.run_steps(2);
+    let icon = tool_icon(&h, Tool::Brush);
+    click(&mut h, icon.center());
+    let reopened = picker(&h).expect("the Brush's picker opens");
+    assert!(
+        (reopened.width() - resized.width()).abs() <= 1.0 && (reopened.height() - resized.height()).abs() <= 1.0,
+        "another tool's picker opens at the size it was left at: {resized:?} vs {reopened:?}"
+    );
+}
