@@ -21,6 +21,8 @@ testgen = []
 pdf-editable = ["dep:kurbo"]
 
 [dependencies]
+# Photoshop image-resource Pascal names use MacRoman; retaining them must not pass through UTF-8.
+encoding_rs = { workspace = true }
 photocraft-geom = { workspace = true }
 photocraft-color = { workspace = true }
 craft-cms = { workspace = true }
@@ -32,7 +34,7 @@ craft-psd = { workspace = true }
 craft = { workspace = true, features = ["imaging"] }
 photocraft-codecs = { workspace = true }
 # File › Open's EXR layer tree (#14062): part listing with the multiView views, one decode per part.
-craft-exr = { git = "https://github.com/storytold/craft-libs", rev = "5e00a073a85527fc9eb198d5be6b631ee57a99d4", features = ["decode"] }
+craft-exr = { workspace = true, features = ["decode"] }
 photocraft-formats = { workspace = true }
 photocraft-raw = { workspace = true }
 craft-affinity = { workspace = true }
