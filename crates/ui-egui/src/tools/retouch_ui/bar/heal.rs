@@ -179,7 +179,12 @@ pub(super) fn patch(ui: &mut egui::Ui, app: &mut PhotocraftApp) -> Option<RangeA
         check(ui, tl!("Sample All Layers"), sample_all, true, None);
         first(structure, color)
     } else {
-        radios(ui, tl!("Patch"), bind_tracked!(app.ui.tool_options => patch_mode), &[("source", tl!("Source")), ("destination", tl!("Destination"))]);
+        // One segmented control, as measured (#12128): each segment's description is its tooltip.
+        let modes = [
+            Entry::new("source".to_owned(), tl!("Source")).description(tl!("Patch source from destination")),
+            Entry::new("destination".to_owned(), tl!("Destination")).description(tl!("Patch destination from source")),
+        ];
+        Segmented::new(tl!("Patch"), bind_tracked!(app.ui.tool_options => patch_mode), &modes).show(ui);
         check(ui, tl!("Transparent"), bind_tracked!(app.ui.tool_options => patch_transparent), true, Some(tl!("Use transparency when blending patch")));
         let diffusion = bind_tracked!(app.ui.tool_options => patch_diffusion);
         number(tl!("Diffusion"), diffusion, 1.0..=7.0).whole().popup_slider().tooltip(tl!("Adjust the degree of diffusion")).show(ui).out_of_range
