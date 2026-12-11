@@ -296,6 +296,23 @@ fn the_color_panel_and_a_swatch_recolour_the_selected_editor_stop() {
 
 /// A drag in the Color panel recolours the selected stop as it goes and is one history step; a second drag on that stop
 /// is a step of its own, and one Undo takes back only it.
+/// #10783: the docked Color panel replays its last pass while its version holds, and selecting a stop in the Gradient
+/// Editor runs no command, so the stop it shows in place of the foreground is part of its version: selecting a colour
+/// stop, and then a midpoint, each change it.
+#[test]
+fn selecting_an_editor_stop_moves_the_color_panels_version() {
+    let mut h = editor_with_panels(true);
+    let version = |h: &Harness<Box<PhotocraftApp>>| crate::panels::region_versions::panel(h.state(), "color");
+    let foreground = version(&h);
+    select(&mut h, "Color stop 2 of 3");
+    assert!(h.state().gradient.editor_stop.is_some(), "a colour stop is selected");
+    let on_stop = version(&h);
+    assert_ne!(on_stop, foreground, "the Color panel's version follows the selected stop");
+    select(&mut h, "Midpoint 1");
+    assert!(h.state().gradient.editor_stop.is_none(), "a midpoint is selected");
+    assert_ne!(version(&h), on_stop, "and the version follows the selection back to the foreground");
+}
+
 #[test]
 fn a_color_panel_drag_on_an_editor_stop_is_one_step() {
     for layer in [true, false] {
