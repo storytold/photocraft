@@ -91,9 +91,14 @@ pub(crate) fn show_held_notice(app: &mut PhotocraftApp, ctx: &egui::Context) {
 /// The Frame tool's entry: [`begin`] with the session marked to commit when the press that opened it is released.
 pub fn begin_from_frame(app: &mut PhotocraftApp, ctx: &egui::Context) -> Result<(), String> {
     begin(app, ctx)?;
-    // A delayed preparation can outlive the Frame press. Drop its deferred notice here.
-    app.held_notice = None;
-    app.ui.frame_tool.auto_transform = true;
+    // A box open during the press commits on its release, so there is no commit left to warn about. A box
+    // still preparing (a large layer) opens after the release and needs an explicit commit: it stays an
+    // ordinary session and keeps its deferred notice.
+    let opened = app.ui.transform.is_some();
+    if opened {
+        app.held_notice = None;
+    }
+    app.ui.frame_tool.auto_transform = opened;
     Ok(())
 }
 
