@@ -25,6 +25,7 @@ use crate::PhotocraftApp;
 use crate::file_open::{display_name, path_text};
 
 mod filters;
+pub(crate) mod history;
 use filters::{SaveCopyFormats, open_filters, save_request};
 
 /// What a file or folder dialog asks the user for, on the web build, which keeps its own dialog
@@ -269,6 +270,40 @@ impl PhotocraftApp {
         })
     }
 
+    /// Paths export uses the most recent file dialog folder across documents (#15145).
+    pub(crate) fn pick_paths_export(
+        &mut self,
+        suggested: &str,
+        then: impl FnOnce(&mut Self, String) -> Result<Value, String> + 'static,
+    ) -> Result<Value, String> {
+        let doc = self.session.active().map(|d| d.doc.id);
+        let mut request = PickRequest::save("export")
+            .title(tl!("Choose where to save the paths"))
+            .file_name(suggested)
+            .suggested_extension("ai")
+            .filter(tl!("AI Paths"), &["ai"]);
+        let directory = self.framework.last_file_dialog_dir().filter(|dir| folder_exists(dir)).or_else(|| self.default_save_dir(doc, true));
+        if let Some(dir) = directory.filter(|dir| !dir.as_os_str().is_empty()) {
+            request = request.directory(dir);
+        }
+        self.ask_file(request, move |app, picked| {
+            let path = path_strings(&picked).into_iter().next().ok_or(UNEXPECTED)?;
+            let exported = then(app, path.clone())?;
+            app.remember_saved_dir(doc, &path);
+            app.remember_export_folder(&path);
+            Ok(exported)
+        })
+    }
+
+    fn default_save_dir(&self, doc: Option<DocId>, export: bool) -> Option<PathBuf> {
+        let document_dir = doc
+            .and_then(|d| self.save_dirs.get(&d).cloned())
+            .filter(|dir| !export || folder_exists(dir))
+            .or_else(|| self.session.active().and_then(|d| d.path.as_deref()).and_then(|p| Path::new(p).parent()).map(Path::to_path_buf));
+        let remembered = export.then(|| self.session.prefs().export.last_folder.clone());
+        export_start_dir(remembered.as_deref(), document_dir, folder_exists)
+    }
+
     fn pick_save_in(
         &mut self,
         suggested: &str,
@@ -281,16 +316,10 @@ impl PhotocraftApp {
         // Closed documents' folders are no longer needed.
         let open: Vec<_> = self.session.documents().iter().map(|d| d.doc.id).collect();
         self.save_dirs.retain(|id, _| open.contains(id));
-        if suggested.parent().is_some_and(|p| p.as_os_str().is_empty()) {
-            let document_dir = doc
-                .and_then(|d| self.save_dirs.get(&d).cloned())
-                // An export doesn't start in a folder that is gone.
-                .filter(|dir| !export || folder_exists(dir))
-                .or_else(|| self.session.active().and_then(|d| d.path.as_deref()).and_then(|p| Path::new(p).parent()).map(Path::to_path_buf));
-            let remembered = export.then(|| self.session.prefs().export.last_folder.clone());
-            if let Some(dir) = export_start_dir(remembered.as_deref(), document_dir, folder_exists) {
-                suggested = dir.join(suggested);
-            }
+        if suggested.parent().is_some_and(|p| p.as_os_str().is_empty())
+            && let Some(dir) = self.default_save_dir(doc, export)
+        {
+            suggested = dir.join(suggested);
         }
         let request = save_request(if export { "export" } else { "document" }, &suggested.to_string_lossy(), copy);
         self.ask_file(request, move |app, picked| {
@@ -299,22 +328,25 @@ impl PhotocraftApp {
             if copy.is_some_and(|formats| !formats.allows_path(Path::new(&path))) {
                 return Err(tl!("Choose a file type that supports this document's colour mode and bit depth.").to_string());
             }
-            // The web answers a download name, which has no folder to remember.
-            let dir = doc.zip(Path::new(&path).parent().filter(|p| !p.as_os_str().is_empty()).map(Path::to_path_buf));
             // An export's folder only once it has exported: a failed one doesn't move where
             // the next export starts.
-            if !export && let Some((doc, dir)) = dir.clone() {
-                app.save_dirs.insert(doc, dir);
+            if !export {
+                app.remember_saved_dir(doc, &path);
             }
             let exported = then(app, path.clone())?;
             if export {
-                if let Some((doc, dir)) = dir {
-                    app.save_dirs.insert(doc, dir);
-                }
+                app.remember_saved_dir(doc, &path);
                 app.remember_export_folder(&path);
             }
             Ok(exported)
         })
+    }
+
+    /// Remember a save dialog's folder for the document that asked for it.
+    fn remember_saved_dir(&mut self, doc: Option<DocId>, path: &str) {
+        if let Some((doc, dir)) = doc.zip(Path::new(path).parent().filter(|dir| !dir.as_os_str().is_empty())) {
+            self.save_dirs.insert(doc, dir.to_path_buf());
+        }
     }
 
     /// Remember the folder of an export that succeeded as where the next export dialog starts.

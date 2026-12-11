@@ -231,7 +231,7 @@ pub(crate) fn run(app: &mut PhotocraftApp, ctx: &egui::Context, result: ParamRes
 
 /// Paths to Illustrator's OK: the save dialog for the `.ai` file, suggesting the document name with its last extension
 /// replaced (`My Doc.v2.psd` → `My Doc.v2.ai`). The file service adds a missing `.ai` and asks before replacing a file;
-/// the dialog starts where the last export went, and Cancel writes nothing. The web downloads the file under the
+/// the dialog starts in the last file-dialog folder, and Cancel writes nothing. The web downloads the file under the
 /// chosen name. A playing action's step goes on once the file is written and ends when it is not.
 fn export_paths(app: &mut PhotocraftApp, result: &ParamResult) -> Result<Value, String> {
     let params = paths_export_params(result.fields.text("paths").unwrap_or("all"));
@@ -240,7 +240,7 @@ fn export_paths(app: &mut PhotocraftApp, result: &ParamResult) -> Result<Value, 
     // that asked, as the other deferred exports are.
     let doc = app.active_doc_id()?;
     let (dialog, token) = (result.id, crate::actions::token_of(app, result.id));
-    let outcome = app.pick_export(&suggested, move |app, path| {
+    let outcome = app.pick_paths_export(&suggested, move |app, path| {
         app.refocus(doc)?;
         let mut params = params;
         if cfg!(target_arch = "wasm32") {
