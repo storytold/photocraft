@@ -93,6 +93,9 @@ pub fn is_enabled(app: &PhotocraftApp, id: &str) -> bool {
     if crate::view_cmds::needs_document(id) {
         return app.session.active().is_some();
     }
+    if let Some(e) = crate::custom_panels::is_enabled(app, id) {
+        return e;
+    }
     if let Some(e) = crate::workspace_ui::is_enabled(app, id) {
         return e;
     }
@@ -243,7 +246,11 @@ pub(super) fn checked(app: &PhotocraftApp, id: &str) -> Option<bool> {
     if let Some(c) = crate::view_cmds::checked(app, id) {
         return Some(c);
     }
-    if let Some(c) = crate::analysis::checked(app, id).or_else(|| crate::workspace_ui::checked(app, id)).or_else(|| crate::file_ui::checked(app, id)) {
+    if let Some(c) = crate::analysis::checked(app, id)
+        .or_else(|| crate::workspace_ui::checked(app, id))
+        .or_else(|| crate::custom_panels::checked(app, id))
+        .or_else(|| crate::file_ui::checked(app, id))
+    {
         return Some(c);
     }
     if let Some(alias) = panel_alias(id) {

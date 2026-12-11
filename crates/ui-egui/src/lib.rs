@@ -224,6 +224,7 @@ pub use panels::clip_line_ui;
 pub use panels::color_hud;
 pub use panels::color_panel_ui;
 pub use panels::comps_ui;
+pub use panels::custom_panels;
 pub use panels::doc_props_ui;
 pub use panels::histogram_panel;
 pub use panels::history_menu_ui;

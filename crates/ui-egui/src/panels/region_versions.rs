@@ -192,6 +192,8 @@ pub(crate) fn panel(app: &PhotocraftApp, id: &str) -> u64 {
         "paragraph" => version(app, (type_defaults(app), text_target(app))),
         "glyphs" => version(app, (text_target(app), crate::type_tool::families_key())),
         "color" | "swatches" | "gradients" | "gradientEditor" => version(app, colours(app)),
+        // A custom panel shows its own definition and edit state, which its edits change without a counted command.
+        id if super::registry::is_custom(id) => version(app, crate::custom_panels::version_key(app, id)),
         _ => version(app, ()),
     }
 }

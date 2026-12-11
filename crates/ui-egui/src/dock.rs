@@ -76,6 +76,8 @@ pub fn restore(app: &mut PhotocraftApp) {
 pub fn apply(app: &mut PhotocraftApp, v: &Value) {
     crate::panel_docking::load(app, v);
     apply_panels(app, v);
+    // A saved workspace can name a custom panel deleted since.
+    crate::custom_panels::close_stale(app);
 }
 
 /// Applies the chrome flags of a saved layout, when they read.

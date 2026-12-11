@@ -225,6 +225,8 @@ pub fn select(app: &mut PhotocraftApp, id: &str) -> Result<(), String> {
         let _ = std::sync::Arc::make_mut(&mut app.ui.docking).apply(action, locked, |panel: &String| crate::panels::registry::permissions(panel));
     }
     restore_extras(app, id);
+    // A saved workspace can name a custom panel deleted since.
+    crate::custom_panels::close_stale(app);
     crate::dock::persist(app);
     store(app);
     Ok(())
@@ -300,6 +302,8 @@ pub fn run(app: &mut PhotocraftApp, _ctx: &egui::Context, command: WorkspaceComm
         // The options bar is host chrome rather than a dock panel, so the workspace reset does not
         // restore it with the saved docking layout.
         app.ui.panels.options_bar = true;
+        // The reset layout can name a custom panel deleted since.
+        crate::custom_panels::close_stale(app);
         crate::dock::persist(app);
     }
     store(app);

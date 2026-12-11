@@ -83,8 +83,8 @@ const TRANSIENT_PANEL: &str = "brushSettings";
 /// minimized or behind another tab and closes one that is in front. A panel in a column collapsed to icons opens and
 /// closes its flyout instead, and stays in the layout. Returns whether the panel shows.
 pub(crate) fn show_panel(app: &mut PhotocraftApp, id: &str, show: Option<bool>) -> Result<bool, String> {
-    let panel = registry::normalize(id).ok_or_else(|| format!("`{id}` is not a registered panel"))?;
-    let owned = panel.to_owned();
+    let owned = registry::normalize_param(id).ok_or_else(|| format!("`{id}` is not a registered panel"))?;
+    let panel = owned.as_str();
     // Brush Settings is a transient window (#17659): it shares the Brushes tab group, which is an icon, so a toggle
     // (F5) that finds it in front closes it as it did when it floated, and does not only close the flyout. A locked
     // workspace refuses the close: in a flyout the toggle then closes only the flyout, as for any panel of icons.
@@ -103,7 +103,12 @@ pub(crate) fn show_panel(app: &mut PhotocraftApp, id: &str, show: Option<bool>) 
     }
     let show = show.unwrap_or_else(|| !is_front(app, panel));
     if app.ui.docking.layout().opens_in_flyout(&owned) {
-        app.ui.flyout = show.then_some(owned);
+        if show {
+            app.ui.flyout = Some(owned);
+        } else if app.ui.flyout.as_ref() == Some(&owned) {
+            // Hiding this panel closes its own flyout, never another panel's.
+            app.ui.flyout = None;
+        }
         return Ok(show);
     }
     if !show && !is_shown(app, panel) {
@@ -199,6 +204,17 @@ fn planned(app: &PhotocraftApp, actions: &[Action<String>]) -> Result<(Workspace
     if let Some(unknown) = next.layout().panels().into_iter().find(|panel| !registry::registered(panel)) {
         return Err(format!("`{unknown}` is not a registered panel"));
     }
+    // A custom panel enters the workspace only while it exists; entries a saved layout already holds can still
+    // be closed.
+    let live = app.ui.docking.layout();
+    if let Some(gone) = next
+        .layout()
+        .panels()
+        .into_iter()
+        .find(|panel| registry::is_custom(panel) && !live.contains(panel) && crate::custom_panels::by_dock_id(app, panel).is_none())
+    {
+        return Err(format!("`{gone}` is not a custom panel that exists"));
+    }
     Ok((next, closed))
 }
 
@@ -224,6 +240,8 @@ pub(crate) struct DockSpecs {
     toolbar_cells: usize,
     /// A standalone Tool Presets window can be narrower than a docked or shared group.
     tool_presets_floating_alone: bool,
+    /// The custom panels' dock ids, names and float widths (`custom_panels`).
+    custom: Vec<(String, String, f32)>,
 }
 
 impl DockSpecs {
@@ -236,6 +254,7 @@ impl DockSpecs {
             documents: tl!("Documents").to_string(),
             toolbar_cells: super::toolbar::cells(app),
             tool_presets_floating_alone: tool_presets_floating_alone(app),
+            custom: crate::custom_panels::dock_specs(app),
         }
     }
 }
@@ -275,6 +294,7 @@ fn dock_specs(app: &mut PhotocraftApp) -> Arc<Tracked<DockSpecs>> {
         || held.toolbar_cells != toolbar_cells
         || held.tool_presets_floating_alone != tool_presets_floating_alone(app)
         || held.labels.is_empty()
+        || held.custom != crate::custom_panels::dock_specs(app)
     {
         app.dock_model.specs = Arc::new(Tracked::new(DockSpecs::of(app)));
     }
@@ -287,6 +307,15 @@ fn spec(specs: &DockSpecs, panel: &str) -> PanelSpec {
     if panel == CANVAS {
         let least = SizeLimits::at_least(egui::vec2(CANVAS_MIN[0], CANVAS_MIN[1]));
         return PanelSpec::new(specs.documents.clone()).canvas().limits(least).allow_native(false);
+    }
+    if registry::is_custom(panel) {
+        let (name, width) =
+            specs.custom.iter().find(|(id, _, _)| id == panel).map_or_else(|| (panel.to_owned(), FLOAT_SIZE[0]), |(_, name, width)| (name.clone(), *width));
+        let [least_width, least_height] = registry::CUSTOM_MIN;
+        return PanelSpec::new(name)
+            .icon(IconSpec::svg(IconId::new(registry::CUSTOM_ICON)))
+            .limits(SizeLimits::at_least(egui::vec2(least_width, least_height)))
+            .float_size(egui::vec2(width, FLOAT_SIZE[1]));
     }
     let Some(entry) = registry::entry(panel) else { return PanelSpec::new(panel.to_owned()) };
     let label = specs.labels.iter().find(|(id, _)| id == panel).map_or_else(|| (entry.label)(), |(_, label)| label.clone());
@@ -374,6 +403,10 @@ impl DockPanels<String> for Panels<'_> {
 
 /// Draws panel `id`'s body in `ui`, the group's body room. Each body fills that room and scrolls itself.
 pub(crate) fn body(app: &mut PhotocraftApp, ui: &mut egui::Ui, id: &str) {
+    if registry::is_custom(id) {
+        crate::custom_panels::panel_body(app, ui, id);
+        return;
+    }
     let Some(entry) = registry::entry(id) else { return };
     (entry.body)(app, ui);
 }
@@ -487,6 +520,10 @@ pub(crate) fn width_actions(app: &PhotocraftApp, ctx: &egui::Context, total: f32
 /// not one of them. `window.panel.modifierKeys` is the Window menu's (its params latch the modifier keys), and the
 /// `window.workspace.*` ids run where the menu runs them.
 pub(crate) fn command(app: &mut PhotocraftApp, id: &str, params: &Value) -> Option<Result<Value, String>> {
+    // Custom panel definitions changed through the preferences are read before a panel id is checked.
+    if id.starts_with("window.panel") || id == "ui.dock" {
+        crate::custom_panels::sync_from_prefs(app);
+    }
     let result = match id {
         "window.panel.modifierKeys" => return None,
         "ui.dock" => ui_dock(app, params),
@@ -568,7 +605,7 @@ fn fields(params: &Value) -> Result<Map<String, Value>, String> {
             Some(value) => {
                 // Docks and frames open beside the canvas, so it may be an anchor or a target.
                 let canvas = key != "panel" && value.as_str().is_some_and(|raw| raw.trim().eq_ignore_ascii_case(CANVAS));
-                let panel = if canvas { Some(CANVAS) } else { value.as_str().and_then(registry::normalize) };
+                let panel = if canvas { Some(CANVAS.to_owned()) } else { value.as_str().and_then(registry::normalize_param) };
                 let panel = panel.ok_or_else(|| format!("{key} must name a registered panel"))?;
                 fields.insert(key.into(), json!(panel));
             }
@@ -655,8 +692,8 @@ fn move_command(app: &mut PhotocraftApp, params: &Value) -> Result<Value, String
 
 /// The window rect of a float: the `x`, `y`, `width` and `height` params, or (400, 140) and the panel's float size,
 /// 300 × 400 without one.
-fn float_rect(fields: &Map<String, Value>, panel: &str) -> Result<egui::Rect, String> {
-    let size = registry::entry(panel).and_then(|entry| entry.float_size).unwrap_or(FLOAT_SIZE);
+fn float_rect(app: &PhotocraftApp, fields: &Map<String, Value>, panel: &str) -> Result<egui::Rect, String> {
+    let size = registry::entry(panel).and_then(|entry| entry.float_size).or_else(|| crate::custom_panels::float_size(app, panel)).unwrap_or(FLOAT_SIZE);
     let number = |key: &str, default: f32| match fields.get(key) {
         None | Some(Value::Null) => Ok(default),
         Some(value) => value.as_f64().map(|v| v as f32).ok_or_else(|| format!("{key} must be a number")),
@@ -673,11 +710,15 @@ fn float_rect(fields: &Map<String, Value>, panel: &str) -> Result<egui::Rect, St
 fn float_command(app: &mut PhotocraftApp, params: &Value) -> Result<Value, String> {
     let fields = fields(params)?;
     let panel = required_panel(&fields)?;
-    let to = Target::float(float_rect(&fields, &panel)?);
+    let rect = float_rect(app, &fields, &panel)?;
+    let to = Target::float(rect);
     let action = if flag(&fields, "column") {
         Action::move_column(panel, to)
     } else if flag(&fields, "group") {
         Action::move_group(panel, to)
+    } else if !app.ui.docking.layout().contains(&panel) && crate::custom_panels::by_dock_id(app, &panel).is_some() {
+        // A saved custom definition can exist before its panel has entered the layout.
+        Action::float(panel, rect)
     } else {
         Action::move_panel(panel, to)
     };
@@ -766,7 +807,7 @@ fn window_command(app: &mut PhotocraftApp, params: &Value) -> Result<Value, Stri
     let floating = matches!(app.ui.docking.layout().place(&panel), Some(PanelPlace::Floating { .. }));
     let actions = match (native, floating) {
         (true, true) => Vec::new(),
-        (true, false) => vec![Action::move_group(panel.clone(), Target::float(float_rect(&fields, &panel)?))],
+        (true, false) => vec![Action::move_group(panel.clone(), Target::float(float_rect(app, &fields, &panel)?))],
         (false, _) => vec![Action::set_native(panel, None)],
     };
     run(app, actions)
@@ -792,7 +833,7 @@ fn ui_dock(app: &mut PhotocraftApp, params: &Value) -> Result<Value, String> {
                 }
                 Ok(rect)
             }
-            None => float_rect(&fields, &panel()?),
+            None => float_rect(app, &fields, &panel()?),
         }
     };
     let action = match operation {
@@ -833,7 +874,7 @@ fn group_members(layout: &Layout<String>, panel: &String) -> Vec<String> {
 
 /// `window.panel.group {panel, operation}`: commands for a panel's whole group.
 fn group_command(app: &mut PhotocraftApp, params: &Value) -> Result<Value, String> {
-    let panel = params.get("panel").and_then(Value::as_str).and_then(registry::normalize).ok_or("panel must name a registered panel")?.to_owned();
+    let panel = params.get("panel").and_then(Value::as_str).and_then(registry::normalize_param).ok_or("panel must name a registered panel")?;
     let operation = params.get("operation").and_then(Value::as_str).ok_or("operation is required")?;
     if app.workspaces.set.locked {
         return Err("workspace is locked".into());

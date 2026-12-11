@@ -158,6 +158,8 @@ struct ShownFacts<'a> {
     /// Edit › Free Transform's Path label: it follows the targeted path and the anchors selected on it, UI state no
     /// document revision moves with (#19685).
     free_transform_path: bool,
+    /// Window › Custom Panels › <panel> rows: each custom panel's uid, name and tick (`custom_panels::rows`).
+    custom_panels: Vec<(u64, String, bool)>,
 }
 
 impl<'a> MenuFacts<'a> {
@@ -194,6 +196,12 @@ impl<'a> MenuFacts<'a> {
                 recent_files: &ui.recent_files,
                 workspaces: &app.workspaces,
                 free_transform_path: super::items::free_transform_reads_path(app),
+                custom_panels: ui
+                    .custom_panels
+                    .panels
+                    .iter()
+                    .map(|panel| (panel.uid, panel.name.clone(), crate::panel_docking::window_menu_checked(app, &crate::custom_panels::dock_id(panel.uid))))
+                    .collect(),
             },
         }
     }
@@ -300,4 +308,43 @@ fn window_ticks(app: &PhotocraftApp) -> Arc<Vec<bool>> {
 #[cfg(test)]
 pub(crate) fn key(app: &PhotocraftApp) -> u128 {
     craft::ui::contract::MemoKey::of(&MenuFacts::of(app))
+}
+
+#[cfg(test)]
+mod tests {
+    use serde_json::json;
+
+    use crate::PhotocraftApp;
+
+    #[test]
+    fn replacing_a_closed_custom_panel_rebinds_its_cached_menu_row() {
+        let mut app = PhotocraftApp::new(photocraft_engine::Session::new(), crate::Services::default());
+        let ctx = app.ctx().clone();
+        app.run("prefs.set", json!({"path": "customPanels", "value": [{"uid": 1, "name": "Retouch", "items": []}]})).unwrap();
+        crate::menus::invoke(&mut app, &ctx, "window.customPanel.list", json!({})).unwrap();
+        app.framework_before_input(&ctx);
+        let panel_row = |app: &mut PhotocraftApp| {
+            crate::menus::model(app, &ctx)
+                .rows()
+                .iter()
+                .find(|row| row.command.id.starts_with(crate::custom_panels::OPEN_ITEM))
+                .expect("custom panel menu row")
+                .clone()
+        };
+        let before = panel_row(&mut app);
+        assert_eq!(before.kind.checked(), Some(false));
+
+        // The name and check stay the same, but the cached command must now address the replacement panel.
+        app.run("prefs.set", json!({"path": "customPanels", "value": [{"uid": 2, "name": "Retouch", "items": []}]})).unwrap();
+        crate::menus::invoke(&mut app, &ctx, "window.customPanel.list", json!({})).unwrap();
+        app.framework_before_input(&ctx);
+        let after = panel_row(&mut app);
+        assert_eq!(after.label, before.label);
+        assert_eq!(after.kind.checked(), before.kind.checked());
+        assert_ne!(after.command.id, before.command.id, "the menu follows the replacement panel's identity");
+
+        crate::menus::invoke(&mut app, &ctx, &after.command.id, after.command.params).unwrap();
+        let uid = app.ui.custom_panels.panels[0].uid;
+        assert!(crate::custom_panels::is_open(&app, uid), "the cached menu row opens the replacement panel");
+    }
 }

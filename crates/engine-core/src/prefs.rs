@@ -1900,6 +1900,9 @@ pub struct Preferences {
     /// as the user changes it and restored at launch when Workspace › Remember Workspace
     /// Changes is on. JSON owned by the shell.
     pub panel_layout: Value,
+    /// Window › Custom Panels: the user's button panels (names, layout, buttons). JSON owned by
+    /// the shell (`ui-egui` `custom_panels`); empty until the user creates or imports a panel.
+    pub custom_panels: Value,
     /// The Color panel's options (what it shows, its ramp, Web colors, which chip it edits),
     /// kept across restarts as Photoshop keeps them. JSON owned by the shell.
     pub color_panel: Value,

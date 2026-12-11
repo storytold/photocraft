@@ -269,6 +269,10 @@ fn invoke_early_commands(app: &mut PhotocraftApp, ctx: &egui::Context, id: &str,
     if let Some(r) = crate::workspace_ui::menu(app, id, params) {
         return Some(r);
     }
+    // Window › Custom Panels: build, show and press the user's button panels.
+    if let Some(r) = crate::custom_panels::menu(app, ctx, id, params) {
+        return Some(r);
+    }
     // Character/Paragraph Styles, Glyphs, Edit › Check Spelling dialog.
     if let Some(r) = crate::type_panels_ui::menu(app, id, params) {
         return Some(r);

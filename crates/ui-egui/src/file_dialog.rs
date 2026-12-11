@@ -365,6 +365,29 @@ impl PhotocraftApp {
         })
     }
 
+    /// [`Self::pick_file_bytes_filtered`] for a file that must be at most `max` bytes: a desktop file larger than
+    /// that is refused without reading more of it, so a huge file costs no memory. The web hands over contents
+    /// the browser has already read; `then` checks their length.
+    pub(crate) fn pick_file_bytes_limited(
+        &mut self,
+        extensions: &[&str],
+        max: u64,
+        then: impl FnOnce(&mut Self, String, Vec<u8>) -> Result<Value, String> + 'static,
+    ) -> Result<Value, String> {
+        let request = self.open_file_request(PickKind::Open, None, extensions);
+        self.ask_file(request, move |app, picked| {
+            let (name, bytes) = match picked {
+                Picked::Paths(paths) => {
+                    let path = path_string(paths.first().ok_or(CANCELLED)?);
+                    let bytes = photocraft_format::read_file_limited(Path::new(&path), max).map_err(|e| format!("{}: {e}", display_name(&path)))?;
+                    (path, bytes)
+                }
+                other => read_picked(other)?,
+            };
+            then(app, name, bytes)
+        })
+    }
+
     /// [`Self::pick_file_bytes`] letting the user choose several files (File › Place Embedded,
     /// optionally titled as in #14110 instead of the system's default title): `then` gets every
     /// chosen file, in the order the dialog returns them. A desktop file is handed over by path and
