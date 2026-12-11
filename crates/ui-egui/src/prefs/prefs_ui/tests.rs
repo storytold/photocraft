@@ -1379,6 +1379,50 @@ fn group_tools_are_flushed_on_exit_without_another_frame() {
     assert_eq!(app2.ui.group_tool('G'), Some(Tool::PaintBucket));
 }
 
+#[test]
+fn recent_fonts_survive_a_restart() {
+    let (mut app, store) = app_with_store();
+    app.ui.recent_fonts = vec!["Georgia".into(), "Arial".into()];
+    crate::tool_memory::save_on_exit(&mut app).unwrap();
+    assert_eq!(app_on(&store).ui.recent_fonts, ["Georgia", "Arial"]);
+}
+
+#[test]
+fn a_zero_limit_keeps_no_recent_fonts_across_a_restart() {
+    let (mut app, store) = app_with_store();
+    app.ui.recent_fonts = vec!["Georgia".into()];
+    crate::tool_memory::save_on_exit(&mut app).unwrap();
+    let mut app = app_on(&store);
+    app.run("prefs.set", json!({"path": "type.recentFonts", "value": 0})).unwrap();
+    crate::tool_memory::save_on_exit(&mut app).unwrap();
+    // Raised again, so the cap at launch can't hide a list that stayed in the file.
+    let mut app = app_on(&store);
+    app.run("prefs.set", json!({"path": "type.recentFonts", "value": 10})).unwrap();
+    crate::tool_memory::save_on_exit(&mut app).unwrap();
+    assert!(app_on(&store).ui.recent_fonts.is_empty());
+}
+
+#[test]
+fn a_lowered_limit_drops_recent_fonts_for_good_within_a_session() {
+    let (mut app, store) = app_with_store();
+    app.ui.recent_fonts = vec!["Georgia".into(), "Arial".into(), "Times".into()];
+    app.run("prefs.set", json!({"path": "type.recentFonts", "value": 1})).unwrap();
+    crate::tool_memory::save_on_exit(&mut app).unwrap();
+    app.run("prefs.set", json!({"path": "type.recentFonts", "value": 10})).unwrap();
+    crate::tool_memory::save_on_exit(&mut app).unwrap();
+    assert_eq!(app_on(&store).ui.recent_fonts, ["Georgia"]);
+}
+
+#[test]
+fn a_bad_saved_recent_font_list_is_skipped() {
+    for (saved, want) in [(json!("Arial"), vec![]), (json!([1, "Arial", true]), vec!["Arial"])] {
+        let (mut app, store) = app_with_store();
+        app.session.prefs.remember(|p| p.recent_font_list = saved);
+        crate::prefs_ui::save_preferences(&mut app).unwrap();
+        assert_eq!(app_on(&store).ui.recent_fonts, want);
+    }
+}
+
 /// A frame as far as the tools go: the key handling, then what is remembered.
 fn tool_frame(app: &mut PhotocraftApp, ctx: &egui::Context, events: Vec<egui::Event>) {
     ctx.begin_pass(egui::RawInput { events, ..Default::default() });

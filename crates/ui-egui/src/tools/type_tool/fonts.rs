@@ -148,6 +148,10 @@ const PICKER_SCRIPTS: [FontScript; 13] = [
 /// The font picker's most recent families the settings may hold, whatever the preference says.
 const MAX_RECENT_FONTS: usize = 100;
 
+pub(crate) fn recent_font_limit(app: &PhotocraftApp) -> usize {
+    (app.session.prefs().type_.recent_fonts as usize).min(MAX_RECENT_FONTS)
+}
+
 /// What the font pickers of one pass edit: the stars, recents and filters. The picker writes them through its
 /// `Bind`s, so the values live here, owned by the caller, until [`finish_font_state`] stores what changed.
 pub(crate) struct FontSourceState {
@@ -168,7 +172,7 @@ pub(crate) fn font_state(app: &PhotocraftApp) -> FontSourceState {
     let mut settings = FontPickerSettings::default();
     settings.favorites = photocraft_engine::font_library_cmds::favorite_fonts(&app.session);
     settings.recent = app.ui.recent_fonts.clone();
-    settings.recent_limit = (prefs.type_.recent_fonts as usize).min(MAX_RECENT_FONTS);
+    settings.recent_limit = recent_font_limit(app);
     settings.preview = match prefs.type_.font_preview {
         FontPreview::Off => FontPreviewSize::None,
         FontPreview::Small => FontPreviewSize::Small,
@@ -216,7 +220,7 @@ pub(crate) fn finish_font_state(app: &mut PhotocraftApp, state: FontSourceState)
         }
     }
     // The cap applies on every pass, so lowering the preference trims the list without a pick.
-    let cap = (app.session.prefs().type_.recent_fonts as usize).min(MAX_RECENT_FONTS);
+    let cap = recent_font_limit(app);
     let mut recent = settings.recent;
     recent.truncate(cap);
     if recent != app.ui.recent_fonts {
