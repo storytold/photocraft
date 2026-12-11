@@ -253,10 +253,13 @@ pub(super) fn fast_checkbox_drag(h: &mut egui_kittest::Harness<'_, Box<Photocraf
     h.event(Event::PointerMoved(start));
     h.event(Event::PointerButton { pos: start, button: PointerButton::Primary, pressed: true, modifiers: Modifiers::NONE });
     h.run_steps(1);
-    h.event(Event::PointerMoved(middle));
-    h.event(Event::PointerMoved(end));
-    h.event(Event::PointerButton { pos: end, button: PointerButton::Primary, pressed: false, modifiers: Modifiers::NONE });
-    h.run_steps(1);
+    // Queued harness events each get their own frame; raw input keeps these three together.
+    h.input_mut().events.extend([
+        Event::PointerMoved(middle),
+        Event::PointerMoved(end),
+        Event::PointerButton { pos: end, button: PointerButton::Primary, pressed: false, modifiers: Modifiers::NONE },
+    ]);
+    h.step();
 }
 
 pub(super) fn checkbox_centers(h: &egui_kittest::Harness<'_, Box<PhotocraftApp>>, labels: [&str; 3]) -> [egui::Pos2; 3] {
