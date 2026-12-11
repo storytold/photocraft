@@ -12,7 +12,7 @@ fn shows_grid(app: &PhotocraftApp) -> bool {
     let mut out = Shown::default();
     let mut output = egui::Context::default().run_ui(Default::default(), |ui| {
         let rect = ui.max_rect();
-        show_warp(t, pv, w, ui, rect, &mut out);
+        show_warp(t, pv, w, &app.ui.tool_options.warp_guides, ui, rect, &mut out);
     });
     // The pass's font atlas upload is not for a renderer here.
     output.textures_delta.clear();
