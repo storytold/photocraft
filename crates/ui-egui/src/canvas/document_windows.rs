@@ -441,8 +441,8 @@ fn follow_os_window(app: &mut PhotocraftApp, ctx: &egui::Context, window: u64, c
     }
     // Only a place the OS reports anew is where the window went: a size the app gave the rect since (a tab row's,
     // #20664) holds, though the facts of the passes before the OS applies it still have the window where it was. A
-    // report that moves the window but keeps the size the OS last reported is a move while that size is pending: the
-    // window goes where the OS has it and keeps the size the app gave it.
+    // report that moves the window but keeps a side of the size the OS last reported is a move while that side is
+    // pending: the window goes where the OS has it and keeps that side as the app gave it.
     let key = egui::Id::unique(("floating document reported", window));
     let last = ctx.data(|d| d.get_temp::<Rect>(key));
     if last == Some(placed) {
@@ -451,8 +451,14 @@ fn follow_os_window(app: &mut PhotocraftApp, ctx: &egui::Context, window: u64, c
     ctx.data_mut(|d| d.insert_temp(key, placed));
     if let Some((_, rect)) = app.ui.document_windows.floating.iter_mut().find(|(group, _)| group.id == window) {
         *rect = match last {
-            Some(last) if last.size() == placed.size() => Rect::from_min_size(placed.min, rect.size()),
-            _ => placed,
+            // Each side of the size on its own: a width the OS reports anew does not take a height the app gave the rect
+            // that the OS has not applied yet, nor the other way round.
+            Some(last) => {
+                let width = if last.width() == placed.width() { rect.width() } else { placed.width() };
+                let height = if last.height() == placed.height() { rect.height() } else { placed.height() };
+                Rect::from_min_size(placed.min, egui::vec2(width, height))
+            }
+            None => placed,
         };
     }
 }

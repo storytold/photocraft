@@ -230,6 +230,62 @@ fn a_floating_window_moved_before_its_tab_row_growth_applies_keeps_the_growth() 
     assert!((back.height() - opened.height()).abs() < 0.5, "the window shrinks back to its first height: {opened:?} -> {back:?}");
 }
 
+/// #20664: a floating window the OS resizes only in width before the OS applies the height its tab row added takes the
+/// width and keeps that height.
+#[test]
+fn a_floating_window_resized_in_width_before_its_tab_row_growth_applies_keeps_the_growth() {
+    use std::cell::RefCell;
+    use std::rc::Rc;
+
+    use egui::ViewportId;
+
+    use desktop::{Host, window_rect};
+
+    type App = Box<PhotocraftApp>;
+    let host = Rc::new(RefCell::new(Host::default()));
+    let shared = host.clone();
+    egui::Context::set_immediate_viewport_renderer(move |ctx, viewport| Host::render(&shared, ctx, viewport));
+    let mut h: Harness<'static, App> = Harness::builder().with_size(vec2(900.0, 700.0)).with_step_dt(1.0 / 60.0).with_max_steps(64).build_eframe(|cc| {
+        PhotocraftApp::setup_context(&cc.egui_ctx, crate::theme::AppTheme::pro());
+        cc.egui_ctx.set_embed_viewports(false);
+        let mut app = PhotocraftApp::with_context(cc.egui_ctx.clone(), photocraft_engine::Session::new(), crate::Services::default());
+        app.background_jobs = false;
+        app.run("file.new", json!({"width": 200, "height": 150, "name": "Before"})).unwrap();
+        app.sync_views();
+        let doc = active(&app);
+        assert!(app.ui.document_windows.float(&doc, window_rect()).is_some(), "the document floats");
+        app
+    });
+    // The host's facts never take a size the app asks for, as the OS does for the passes before it applies a new one.
+    let steps = |h: &mut Harness<'static, App>, n: usize| {
+        for _ in 0..n {
+            let id = *host.borrow().nodes.keys().next().unwrap_or(&ViewportId::ROOT);
+            let infos = host.borrow().infos(id);
+            let input = h.input_mut();
+            input.viewports = infos;
+            input.focused = false;
+            h.step();
+        }
+    };
+    let rect = |h: &Harness<'static, App>| h.state().ui.document_windows.floating[0].1;
+    h.run_steps(2);
+    steps(&mut h, 4);
+    let opened = rect(&h);
+
+    h.state_mut().run("file.new", json!({"width": 200, "height": 150, "name": "Joined"})).unwrap();
+    steps(&mut h, 6);
+    assert_eq!(h.state().ui.document_windows.floating[0].0.documents.len(), 2, "the new document joined the window");
+    let grown = rect(&h);
+    assert!(grown.height() > opened.height() + 1.0, "the window grows for its tab row: {opened:?} -> {grown:?}");
+
+    let wider = egui::Rect::from_min_size(window_rect().min, vec2(window_rect().width() + 80.0, window_rect().height()));
+    host.borrow_mut().moved = Some(wider);
+    steps(&mut h, 4);
+    let after = rect(&h);
+    assert!((after.width() - wider.width()).abs() < 0.5, "the window takes the width the OS gave it: {wider:?} -> {after:?}");
+    assert!((after.height() - grown.height()).abs() < 0.5, "and keeps the height its tab row added: {grown:?} -> {after:?}");
+}
+
 /// #20664: a floating window of two tabs at its smallest height keeps its canvas when a tab closes and a document joins
 /// again. The OS holds the window at its smallest height when the close takes the tab row off it, so the height the
 /// app keeps must not go below it either, or the next join adds the row to a height the window never had and the row
