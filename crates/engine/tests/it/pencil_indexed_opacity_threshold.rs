@@ -158,15 +158,15 @@ fn a_dissolve_tool_brush_keeps_its_dither_without_a_mode_param() {
 }
 
 #[test]
-fn bitmap_darken_and_lighten_keep_their_blended_opacity() {
-    // Not measured in #17557: Darken and Lighten in Bitmap blend as before, so 75 % is not solid.
-    for (mode, base, fg, solid) in [("darken", WHITE, "#000000", BLACK), ("lighten", BLACK, "#ffffff", WHITE)] {
+fn bitmap_darken_and_lighten_stay_black_and_white() {
+    // Not measured in #17557: Darken and Lighten in Bitmap keep their result, which the two-entry
+    // colour table snaps to black or white.
+    for (mode, base, fg, painted) in [("darken", WHITE, "#000000", BLACK), ("lighten", BLACK, "#ffffff", WHITE)] {
         let mut s = Session::new();
         s.add_document(Document::with_background("bmp", Size::new(64, 64), ColorMode::Bitmap, SampleType::U8, c_rgb(base)), None);
         s.execute("tools.setColors", json!({"foreground": fg})).unwrap();
         click(&mut s, json!({"opacity": 0.75, "mode": mode}));
-        let v = rgb8(&s, 20, 20);
-        assert!(v != solid && v != base, "Bitmap {mode} at 75 % blends: got {v:?}");
+        assert_eq!(rgb8(&s, 20, 20), painted, "Bitmap {mode} at 75 %");
     }
 }
 
@@ -186,4 +186,25 @@ fn a_feathered_selection_paints_the_same_at_fifty_as_at_one_hundred_percent() {
     assert!(full.iter().any(|&p| p != WHITE), "100 % paints inside a 75 % selection");
     assert_eq!(in_feather(50), full, "50 % paints the same as 100 % inside a 75 % selection");
     assert!(in_feather(49).iter().all(|&p| p == WHITE), "49 % paints nothing inside a 75 % selection");
+}
+
+/// The switch decides only whether a pixel is painted: which colour it gets is as for any other
+/// Pencil stroke. A Darken or Lighten stroke stays inside the colour table, and a Bitmap document
+/// still takes black or white from the foreground's 50 % K.
+#[test]
+fn the_pencil_still_paints_table_colours_and_thresholds_the_foreground() {
+    for mode in ["darken", "lighten"] {
+        let base = if mode == "darken" { WHITE } else { BLACK };
+        let mut s = indexed_doc();
+        let doc = std::sync::Arc::make_mut(s.active_mut().unwrap().doc_mut());
+        let [r, g, b] = base.map(|c| f32::from(c) / 255.0);
+        doc.layers[0].surface_mut().unwrap().fill_rect(photocraft_geom::Rect::new(0, 0, 64, 64), &[r, g, b, 1.0]);
+        s.execute("tools.setColors", json!({"foreground": "#808080"})).unwrap();
+        click(&mut s, json!({"mode": mode}));
+        assert!(pixels(&s).iter().all(|p| [WHITE, BLACK, RED].contains(p)), "Indexed {mode} keeps to the table");
+    }
+    let mut s = bitmap_doc();
+    s.execute("tools.setColors", json!({"foreground": "#949494"})).unwrap();
+    click_at(&mut s, 100);
+    assert_eq!(rgb8(&s, 20, 20), BLACK, "148 is black by the 50 % K rule");
 }
