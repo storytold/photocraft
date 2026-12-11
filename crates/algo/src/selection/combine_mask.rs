@@ -1,7 +1,7 @@
 //! Float mask inputs meet stored GRAY8 selections at the tile boundary. No dense copy of
 //! the previous selection or of the combined result is needed.
 
-use super::{SelectionMode, coverage8, recover, try_combine, try_zeroed};
+use super::{SelectionMode, combine_scaled, coverage8, recover, try_combine, try_zeroed};
 use crate::photo_util::try_par_map;
 use photocraft_color::PixelFormat;
 use photocraft_geom::{Rect, TILE_SIZE, TileCoord};
@@ -23,19 +23,34 @@ pub fn combine_band(old: Option<&Surface>, mask: &[f32], band: Rect, mode: Selec
 /// fallibly, so a band that does not fit is an error and nothing is half built. (The tile index
 /// itself, a few dozen bytes per tile, is not.)
 pub fn try_combine_band(old: Option<&Surface>, mask: &[f32], band: Rect, mode: SelectionMode) -> Result<Option<Surface>, AllocationError> {
+    try_band_with(old, mask, band, mode, Arithmetic::Extremes)
+}
+
+/// [`combine_band`] with the channel arithmetic of [`combine_scaled`]: inside `band` it gives
+/// what [`combine_scaled`] gives there, and a zero mask leaves the old coverage unchanged under
+/// both arithmetics, so Add and Subtract keep it outside the band as before.
+pub fn combine_band_scaled(old: Option<&Surface>, mask: &[f32], band: Rect, mode: SelectionMode) -> Option<Surface> {
+    try_band_with(old, mask, band, mode, Arithmetic::Scaled).unwrap_or_else(|e| recover(e, || old.cloned()))
+}
+
+fn try_band_with(old: Option<&Surface>, mask: &[f32], band: Rect, mode: SelectionMode, arithmetic: Arithmetic) -> Result<Option<Surface>, AllocationError> {
+    let combine = |old: Option<&Surface>, new: &[f32], area: Rect, mode: SelectionMode| match arithmetic {
+        Arithmetic::Extremes => try_combine(old, new, area, mode),
+        Arithmetic::Scaled => Ok(combine_scaled(old, new, area, mode)),
+    };
     let keep = matches!(mode, SelectionMode::Add | SelectionMode::Subtract);
     if !keep || old.is_none() {
-        return try_combine(old, mask, band, mode);
+        return combine(old, mask, band, mode);
     }
     if band.is_empty() {
         return Ok(old.cloned());
     }
     if old.is_none_or(|s| s.format() == PixelFormat::GRAY8) {
-        return try_gray8(old, mask, band, mode, true);
+        return build(old, band, mode, true, arithmetic, |i| coverage8(mask.get(i).copied().unwrap_or(0.0)));
     }
     // Preserve the format and conversion behavior of unusual selection surfaces. The normal
     // GRAY8 path above never materializes these band-sized buffers.
-    let inside = try_combine(old, mask, band, mode)?;
+    let inside = combine(old, mask, band, mode)?;
     let Some(mut out) = old.cloned() else { return Ok(None) };
     let values = match inside {
         Some(s) => s.try_read_region(band)?,

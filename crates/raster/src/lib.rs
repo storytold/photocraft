@@ -1371,7 +1371,8 @@ impl Surface {
         Arc::new(Tile::filled(&self.format, &enc))
     }
 
-    /// [`Surface::solid_tile`] with the pixel storage reserved fallibly.
+    /// [`Self::solid_tile`] with a fallible allocation: an error instead of an abort when the
+    /// tile's pixels can't be reserved.
     pub fn try_solid_tile(&self, px: &[f32]) -> Result<Arc<Tile>, AllocationError> {
         let mut enc = vec![0u8; self.format.bytes_per_pixel()];
         encode_pixel(&self.format, px, &mut enc);

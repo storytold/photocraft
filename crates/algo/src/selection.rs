@@ -183,7 +183,7 @@ pub fn try_mask_to_surface(m: &[f32], area: Rect) -> Result<Surface, AllocationE
 }
 
 mod combine_mask;
-pub use combine_mask::{combine_band, try_combine_band};
+pub use combine_mask::{combine_band, combine_band_scaled, try_combine_band};
 
 /// Combines `new` with `old` by `mode`. Returns `None` when nothing is selected.
 pub fn combine(old: Option<&Surface>, new: &[f32], area: Rect, mode: SelectionMode) -> Option<Surface> {
