@@ -411,7 +411,7 @@ fn render_with_source(
         }
         source.screen.apply(&mut paper);
         paper
-    } else if vis == 0 || (multichannel && !overlays.is_empty()) {
+    } else if vis == 0 {
         if !overlays.is_empty() {
             let first = overlays.remove(0);
             gray(&doc.channels.get(first)?.surface)
@@ -500,7 +500,17 @@ fn render_with_source(
     for (k, ch) in overlays.into_iter().chain(quick).enumerate() {
         // Saved channels store the gray they show; the Quick Mask stores selection strength.
         let coverage = |x: f32| if k < saved { ch.saved_overlay_coverage(x) } else { ch.overlay_coverage(x) };
-        tint(sample(&ch.surface, r, factor), ch.color, ch.opacity, &coverage);
+        // A lone spot channel reaches here only in Multichannel documents, whose composite already
+        // prints their inks: it shows more solid as solidity rises.
+        let (color, opacity) = match ch.spot {
+            Some((ink, solidity)) => (ink, 0.5 + 0.5 * solidity),
+            None => (ch.color, ch.opacity),
+        };
+        if ch.spot.is_some() {
+            tint(sample(&ch.surface, r, factor), color, opacity, &|x| photocraft_compose::multichannel::dot_gain(coverage(x), gain));
+        } else {
+            tint(sample(&ch.surface, r, factor), color, opacity, &coverage);
+        }
     }
     // ⇧⌥-click mask view (#196): the layer mask tinted over the hidden areas in the Layer Mask
     // Display Options colour and opacity (red at 50 % unless set).

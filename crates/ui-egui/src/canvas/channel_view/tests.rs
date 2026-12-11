@@ -822,11 +822,20 @@ fn multichannel_eyes_choose_which_spot_inks_print() {
     assert_eq!(shirt_and_blue, expected_overprint(&doc, |i| i == 0 || i == 2));
     assert_eq!(shirt_and_blue[1], Color32::WHITE, "Red disappears when its eye is off");
 
-    // Turning off Shirt and Red leaves only Blue (solo spot view: opaque grayscale, Red gone).
+    // Turning off Shirt and Red leaves only Blue. With the colour channels still visible, the
+    // composite stays the base and Blue tints over it, so a new spot channel never blacks out the
+    // canvas.
     v.set_alpha_visible(0, false);
     assert!(!prints_inks(&doc, &v));
     let only_blue = render(&doc, &v, doc.bounds(), 1, Look::default(), None).expect("only Blue eye on");
-    assert_eq!(only_blue[1].a(), 255, "opaque so the composite underneath cannot show Red");
-    assert_eq!(only_blue[1], only_blue[0], "Red pixel has no Blue ink, so it matches uninked pixel 0");
-    assert_ne!(only_blue[3], only_blue[0], "Blue pixel shows Blue channel data");
+    assert_eq!(only_blue[0], Color32::TRANSPARENT, "uninked pixels leave the composite showing");
+    assert_eq!(only_blue[1], Color32::TRANSPARENT, "Red stays out of the picture");
+    assert_ne!(only_blue[3], Color32::TRANSPARENT, "Blue tints over the composite");
+
+    // With the colour channels hidden, a lone spot is the picture: opaque grayscale.
+    v.color_hidden = vec![true; 3];
+    let solo = render(&doc, &v, doc.bounds(), 1, Look::default(), None).expect("solo Blue");
+    assert_eq!(solo[1].a(), 255, "opaque so the composite underneath cannot show Red");
+    assert_eq!(solo[1], solo[0], "Red pixel has no Blue ink, so it matches uninked pixel 0");
+    assert_ne!(solo[3], solo[0], "Blue pixel shows Blue channel data");
 }
