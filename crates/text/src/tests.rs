@@ -1468,6 +1468,29 @@ fn unchanged_txt2_is_written_back_byte_for_byte() {
     assert_eq!(crate::psd::build_txt2(&[(0, &t)], Some(&prev)), prev);
 }
 
+/// #9866: Photoshop leaves `/11` out of a Metrics style run. An unedited save added it, the block
+/// no longer matched the file's, and the whole `Txt2` was rewritten (Photoshop refused the file).
+/// An edit to another mode still writes it.
+#[test]
+fn metrics_run_without_a_kern_mode_is_written_back_byte_for_byte() {
+    use crate::engine_data::Value as E;
+    use photocraft_doc::text::Kerning;
+    let mut prev = photoshop_txt2(&[(4, 1)]);
+    let at = prev.windows(6).position(|w| w == b" /11 1").unwrap();
+    prev.drain(at..at + 6);
+    let tysh = with_text_index(&crate::psd::build_tysh(&styled("AVA", CharStyle::default()), 72.0, None).unwrap(), 0);
+    let mut t = crate::psd::text_layer_from_tysh(&tysh, 72.0).unwrap();
+    crate::psd::apply_txt2(&mut t, &tysh, &crate::psd::parse_txt2(&prev).unwrap());
+    assert!(t.char_runs().iter().all(|r| r.style.kerning == Kerning::Metrics));
+    assert!(crate::psd::build_txt2(&[(0, &t)], Some(&prev)) == prev, "an unedited save keeps the file's block");
+    for r in &mut t.runs {
+        r.style.kerning = Kerning::Optical;
+    }
+    let out = crate::psd::parse_txt2(&crate::psd::build_txt2(&[(0, &t)], Some(&prev))).unwrap();
+    let runs = out.path(&["1", "1"]).and_then(E::as_array).and_then(|o| o.first()).and_then(|o| o.path(&["0", "6", "0"])).and_then(E::as_array).unwrap();
+    assert!(runs.iter().all(|r| r.path(&["0", "0", "6", "11"]).and_then(E::as_i64) == Some(2)), "an Optical edit is written");
+}
+
 /// An edited auto-kern mode changes only `/11` (splitting the run it falls inside); the file's
 /// style keys, the other `/1` keys and the objects no layer names all survive.
 #[test]

@@ -336,8 +336,11 @@ pub(super) fn with_modes(runs: Vec<E>, modes: &[(i64, usize)]) -> Option<Vec<E>>
             }
             let style = piece.get_mut("0").and_then(|v| v.get_mut("0")).and_then(|v| v.get_mut("6")).filter(|v| matches!(v, E::Dict(_)))?;
             let mode = modes.get(mi)?.0;
-            // Keep the file's value (and its number type) when the mode is the same.
-            if style.get("11").and_then(E::as_i64) != Some(mode) {
+            // Keep the file's value (and its number type) when the mode is the same. Photoshop
+            // leaves the key out for Metrics, its default: adding it made an unedited save
+            // rewrite the whole block (#9866).
+            let file_mode = style.get("11").map_or(Some(1), E::as_i64);
+            if file_mode != Some(mode) {
                 style.set("11", E::Int(mode));
             }
             out.push(piece);
