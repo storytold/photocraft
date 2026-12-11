@@ -92,31 +92,28 @@ fn the_scrub_stops_at_the_ends_of_the_range() {
 /// and the same cell named "Turn" without an icon, so the icon's slot inside the field can be read
 /// against a field that never has one. `None` without a GPU adapter.
 fn cells() -> Option<H> {
-    let built = std::panic::catch_unwind(|| {
-        let app = app();
-        let mut h = Harness::builder()
-            .with_context(app.ctx().clone())
-            .with_size(vec2(600.0, 120.0))
-            .with_pixels_per_point(1.0)
-            .wgpu_setup(crate::gpu_canvas::wgpu_setup())
-            .build_ui_state(
-                move |ui, _app: &mut Box<PhotocraftApp>| {
-                    ui.horizontal(|ui| {
-                        let mut angle = 0.0f32;
-                        let _ = number(tl!("Angle"), Bind::bound(&mut angle), -180.0..=180.0)
-                            .whole()
-                            .unit("°")
-                            .icon(IconSpec::svg(IconId::new("rotate_cw")))
-                            .show(ui);
-                        let _ = number(tl!("Turn"), Bind::given(0.0f32), -180.0..=180.0).whole().unit("°").show(ui);
-                    });
-                },
-                app,
-            );
-        h.run_steps(4);
-        h
-    });
-    built.ok()
+    // Only creating the renderer may be skipped: it panics when this machine has no GPU adapter.
+    // A panic building the cells or drawing the first frame must fail the test, not pass as a skip.
+    std::panic::catch_unwind(|| egui_kittest::wgpu::create_render_state(crate::gpu_canvas::wgpu_setup(), Default::default())).ok()?;
+    let app = app();
+    let mut h = Harness::builder()
+        .with_context(app.ctx().clone())
+        .with_size(vec2(600.0, 120.0))
+        .with_pixels_per_point(1.0)
+        .wgpu_setup(crate::gpu_canvas::wgpu_setup())
+        .build_ui_state(
+            move |ui, _app: &mut Box<PhotocraftApp>| {
+                ui.horizontal(|ui| {
+                    let mut angle = 0.0f32;
+                    let _ =
+                        number(tl!("Angle"), Bind::bound(&mut angle), -180.0..=180.0).whole().unit("°").icon(IconSpec::svg(IconId::new("rotate_cw"))).show(ui);
+                    let _ = number(tl!("Turn"), Bind::given(0.0f32), -180.0..=180.0).whole().unit("°").show(ui);
+                });
+            },
+            app,
+        );
+    h.run_steps(4);
+    Some(h)
 }
 
 #[test]
