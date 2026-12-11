@@ -142,3 +142,6 @@ mod tests;
 
 #[cfg(test)]
 mod kind_mode_tests;
+
+#[cfg(test)]
+mod smart_linked_excludes_missing_tests;
