@@ -155,6 +155,8 @@ pub fn alert(app: &PhotocraftApp, tool: Tool, hidden: bool) -> Option<String> {
     }
     // An adjustment layer's content targeted (its thumbnail, or ⌘2 / `channel.target composite`):
     // the Brush alerts instead of painting the mask that `paint_target` falls back to (#17640).
+    // Measured for the Brush only, apart from the Eraser's own Levels refusal above (#17710); the
+    // other tools keep painting the mask.
     if !hidden && tool == Tool::Brush && adjustment_content_targeted(app) {
         return Some(crate::i18n::fmt(tl!(CONTENT), &[("tool", name)]));
     }
