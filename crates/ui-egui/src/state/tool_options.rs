@@ -404,6 +404,9 @@ pub struct ToolOptions {
     /// The Triangle tool's corner radius in px for the next triangle (#13355): its own, not the
     /// Rectangle's [`Self::corner_radius`]. 0 draws sharp corners.
     pub triangle_corner_radius: f32,
+    /// Outer and inner corner radii, in pixels, for the next star (#16868).
+    pub star_outer_corner_radius: f32,
+    pub star_inner_corner_radius: f32,
     pub line_weight: f32,
     /// Line arrowheads.
     pub arrow_start: bool,
@@ -886,6 +889,8 @@ impl Default for ToolOptions {
             star_points: 5,
             polygon_corner_radius: 0.0,
             triangle_corner_radius: 0.0,
+            star_outer_corner_radius: 0.0,
+            star_inner_corner_radius: 0.0,
             line_weight: 1.0,
             arrow_start: false,
             arrow_end: false,

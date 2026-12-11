@@ -317,6 +317,16 @@ pub(super) fn live_json(l: &LiveShape) -> Value {
     serde_json::to_value(l).unwrap_or(Value::Null)
 }
 
+/// Stores the effective radii for the same star geometry used to draw the path.
+pub(super) fn clamp_star_radii(rect: [f64; 4], sides: u32, ratio: f64, outer: f64, inner: f64) -> (f64, f64) {
+    if !(0.0 < ratio && ratio < 1.0) || (outer == 0.0 && inner == 0.0) {
+        return (outer, 0.0);
+    }
+    let [x, y, w, h] = rect;
+    let sharp = photocraft_vector::shapes::polygon(x, y, w, h, sides, ratio);
+    photocraft_vector::shapes::star_corner_radii(&sharp.subpaths[0], outer, inner)
+}
+
 /// Builds a live shape from `kind` + geometry params.
 pub(super) fn live_from_params(cmd: &str, kind: &str, p: &Value, prev: Option<&LiveShape>) -> Result<LiveShape> {
     let prev_rect = match prev {
@@ -349,19 +359,19 @@ pub(super) fn live_from_params(cmd: &str, kind: &str, p: &Value, prev: Option<&L
             LiveShape::Triangle { rect: rect()?, corner_radius }
         }
         "polygon" | "star" => {
-            let (ps, pr, pc) = match prev {
-                Some(LiveShape::Polygon { sides, star_ratio, corner_radius, .. }) => (*sides, *star_ratio, *corner_radius),
-                _ => (5, if kind == "star" { 0.5 } else { 1.0 }, 0.0),
+            let (ps, pr, po, pi) = match prev {
+                Some(LiveShape::Polygon { sides, star_ratio, corner_radius, inner_corner_radius, .. }) => {
+                    (*sides, *star_ratio, *corner_radius, *inner_corner_radius)
+                }
+                _ => (5, if kind == "star" { 0.5 } else { 1.0 }, 0.0, 0.0),
             };
-            let corner_radius = f64p(p, "cornerRadius").map_or(pc, |v| if v.is_finite() { v.clamp(0.0, 1.0e6) } else { pc });
+            let radius = |key, prior| f64p(p, key).filter(|v| v.is_finite()).map_or(prior, |v| v.clamp(0.0, 1.0e6));
             let sides = f64p(p, "sides").map_or(ps, |v| v.round().clamp(3.0, 100.0) as u32);
             let ratio = f64p(p, "starRatio").map_or(if kind == "star" && pr >= 1.0 { 0.5 } else { pr }, |v| v.clamp(0.01, 1.0));
-            LiveShape::Polygon {
-                rect: rect()?,
-                sides,
-                star_ratio: if kind == "polygon" && f64p(p, "starRatio").is_none() { 1.0 } else { ratio },
-                corner_radius,
-            }
+            let star_ratio = if kind == "polygon" && f64p(p, "starRatio").is_none() { 1.0 } else { ratio };
+            let rect = rect()?;
+            let (corner_radius, inner_corner_radius) = clamp_star_radii(rect, sides, star_ratio, radius("cornerRadius", po), radius("innerCornerRadius", pi));
+            LiveShape::Polygon { rect, sides, star_ratio, corner_radius, inner_corner_radius }
         }
         "line" => {
             let (pf, pto, pw) = match prev {
