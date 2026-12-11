@@ -135,10 +135,10 @@ fn fill_is_one_fill_step_without_auto_blend_layers() {
     assert!(stack(&s)[1..].iter().all(|(_, masked)| *masked), "the sources keep their seam masks");
 }
 
-/// Whether the open tiles merge (Blend on, no fill) within `budget` bytes of working memory.
-fn merges_within(budget: u64, first_snapshot: bool) -> bool {
+/// Whether Photomerge fits the budget with Blend and the first snapshot enabled.
+fn merges_with_snapshot(budget: u64) -> bool {
     let mut s = tiles();
-    s.edit_prefs(|p| p.history_options.automatically_create_first_snapshot = first_snapshot);
+    s.edit_prefs(|p| p.history_options.automatically_create_first_snapshot = true);
     s.execute("file.automate.photomerge", json!({"useOpenDocuments": true, "layout": "reposition", "memoryBudget": budget})).is_ok()
 }
 
@@ -151,21 +151,24 @@ fn without_a_first_snapshot_the_aligned_layers_are_not_charged() {
     // A budget the merge is refused with while it keeps the aligned layers, at most 64 KiB
     // below one it passes with.
     let (mut fails, mut passes) = (0u64, 1u64 << 20);
-    while !merges_within(passes, true) {
+    while !merges_with_snapshot(passes) {
         (fails, passes) = (passes, passes * 2);
         assert!(passes <= 1 << 30, "the merge needs more than 1 GiB");
     }
     while passes - fails > 64 << 10 {
         let mid = fails + (passes - fails) / 2;
-        if merges_within(mid, true) {
+        if merges_with_snapshot(mid) {
             passes = mid;
         } else {
             fails = mid;
         }
     }
-    assert!(!merges_within(fails, true), "refused while the aligned layers are kept");
-    assert!(merges_within(fails, false), "nothing is kept without a first snapshot, so nothing more is charged");
-    // The result is the same merge: one state, every source masked and targeted, no snapshot.
+    // Every nonzero lower bound was already rejected by a probe. Zero is only a sentinel
+    // until it is checked here.
+    if fails == 0 {
+        assert!(!merges_with_snapshot(0), "refused while the aligned layers are kept");
+    }
+    // With no snapshot the same budget admits the merge. Inspect that result directly.
     let mut s = tiles();
     s.edit_prefs(|p| p.history_options.automatically_create_first_snapshot = false);
     assert_eq!(merge(&mut s, json!({"layout": "reposition", "memoryBudget": fails})), ["Auto-Blend Layers"]);

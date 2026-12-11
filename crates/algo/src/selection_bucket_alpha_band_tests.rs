@@ -47,7 +47,7 @@ fn transparent_seeds_keep_their_own_class_at_every_tolerance() {
 }
 
 #[test]
-fn varying_visible_alpha_gives_the_same_colour_cube_region_as_opaque_pixels() {
+fn varying_visible_alpha_gives_the_same_colour_cube_region() {
     let mut pixels = vec![[61, 200, 91, 60]];
     for r in [-40, -32, -1, 0, 1, 32, 40] {
         for g in [-40, -32, -1, 0, 1, 32, 40] {
@@ -57,11 +57,15 @@ fn varying_visible_alpha_gives_the_same_colour_cube_region_as_opaque_pixels() {
             }
         }
     }
-    let opaque: Vec<_> = pixels.iter().map(|p| [p[0], p[1], p[2], 255]).collect();
+    // The cube's colours move in opposite directions, which two opaque colours match by the Paint
+    // Bucket's own rule (#17739, `paint_bucket_colour_distance_tests`), not by a semi-transparent
+    // seed's. So the pixels of every visible alpha are compared with pixels of one visible alpha:
+    // the candidates' alpha plays no part.
+    let uniform: Vec<_> = pixels.iter().map(|p| [p[0], p[1], p[2], 60]).collect();
     let area = Rect::new(0, 0, pixels.len() as i32, 1);
     let region = wand_region_bucket(&pixels, area, (0, 0), 32.0, false, false, BucketAlpha::Visible).unwrap();
-    let opaque_region = wand_region_bucket(&opaque, area, (0, 0), 32.0, false, false, BucketAlpha::Visible).unwrap();
-    assert_eq!(region, opaque_region);
+    let uniform_region = wand_region_bucket(&uniform, area, (0, 0), 32.0, false, false, BucketAlpha::Visible).unwrap();
+    assert_eq!(region, uniform_region);
 }
 
 #[test]
@@ -194,7 +198,26 @@ mod surfaces {
     }
 
     #[test]
-    fn unmeasured_modes_float_depth_and_locked_transparency_keep_the_previous_rule() {
+    fn opaque_seed_distinguishes_rounded_zero_from_exact_zero_at_maximum_tolerance() {
+        let area = Rect::new(-2, -1, 2, 0);
+        let mut surface = Surface::new(PixelFormat::new(ColorMode::Rgb, SampleType::U16, true));
+        for (x, alpha) in [1.0, 1.0 / 65535.0, 0.0, 1.0].into_iter().enumerate() {
+            surface.write_pixel(area.x0 + x as i32, area.y0, &[0.5, 0.25, 0.75, alpha]);
+        }
+        let img = rgba8_image(&surface, area);
+        assert_eq!((img[1][3], img[2][3]), (0, 0));
+        for contiguous in [false, true] {
+            for anti_alias in [false, true] {
+                let region = wand_region_bucket(&img, area, (-2, -1), 255.0, contiguous, anti_alias, BucketAlpha::Stepped16(&surface)).unwrap();
+                assert_eq!(region.at(-1, -1), 1.0, "off-step alpha uses the legacy band");
+                assert_eq!(region.at(0, -1), 0.0, "exact zero is a barrier and has no fringe");
+                assert_eq!(region.at(1, -1), if contiguous { 0.0 } else { 1.0 }, "only the global fill reaches across the barrier");
+            }
+        }
+    }
+
+    #[test]
+    fn unmeasured_modes_float_depth_and_a_semi_transparent_locked_fill_keep_the_previous_rule() {
         let area = Rect::new(0, 0, 2, 1);
         let bytes = [100, 100, 100, 40, 120, 120, 120, 197];
         let rgb = Surface::from_interleaved(PixelFormat::RGBA8, area, &bytes);
