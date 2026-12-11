@@ -7081,16 +7081,20 @@ fn paste_with_center_refuses_strict_export() {
     }
 }
 
-/// #11504: Paste in Place refuses the same unwritable placement keys as Paste, `target: pixels` is
-/// the one allowed target, and the `as` form keeps refusing what it always refused.
+/// #11504: Paste in Place refuses the same unwritable placement keys as Paste except `center`, which
+/// it ignores; any explicit target is refused on a plain paste; the `as` form keeps refusing what
+/// it always refused.
 #[test]
 fn paste_in_place_and_as_forms_keep_their_strict_export_rules() {
     let one = |id: &str, p: Value| Action::new("Probe", vec![ActionStep::new(id, p)]);
     let refused = [
-        ("edit.pasteSpecial.pasteInPlace", json!({"center": [3, 2]})),
         ("edit.pasteSpecial.pasteInPlace", json!({"layer": 1})),
+        ("edit.pasteSpecial.pasteInPlace", json!({"clampToCanvas": false})),
         ("edit.pasteSpecial.pasteInPlace", json!({"target": "mask"})),
-        ("edit.pasteSpecial.pasteInPlace", json!({"center": null})),
+        // An explicit target, even pixels, keeps a targeted colour channel from taking the paste.
+        ("edit.paste", json!({"target": "pixels"})),
+        ("edit.pasteSpecial.pasteInPlace", json!({"target": "pixels"})),
+        ("edit.paste", json!({"as": "path", "target": "mask"})),
         // The `as` form: a present `inPlace` (even false), a placement key, an unknown mode.
         ("edit.paste", json!({"as": "path", "inPlace": true})),
         ("edit.paste", json!({"as": "path", "inPlace": false})),
@@ -7109,13 +7113,17 @@ fn paste_in_place_and_as_forms_keep_their_strict_export_rules() {
         let (_, skipped) = export("Audit", &[&one(id, p.clone())], &[], true).unwrap();
         assert_eq!(skipped, vec![Skipped { action: "Probe".into(), step: 0, id: id.into() }], "{id} {p}");
     }
-    // `target: pixels` is the one target the descriptor can express; it reloads as the plain step.
-    for id in ["edit.paste", "edit.pasteSpecial.pasteInPlace"] {
-        let (bytes, skipped) = export("Audit", &[&one(id, json!({"target": "pixels"}))], &[], false).unwrap();
-        assert!(skipped.is_empty(), "{id}");
+    // Paste in Place ignores `center`, so it exports as the plain step it replays like.
+    for p in [json!({"center": [3, 2]}), json!({"center": null})] {
+        let (bytes, skipped) = export("Audit", &[&one("edit.pasteSpecial.pasteInPlace", p.clone())], &[], false).unwrap();
+        assert!(skipped.is_empty(), "{p}");
         let steps = import(&bytes).unwrap().actions[0].steps.clone();
-        assert_eq!(steps, vec![ActionStep::new(id, json!({}))], "{id}");
+        assert_eq!(steps, vec![ActionStep::new("edit.pasteSpecial.pasteInPlace", json!({}))], "{p}");
     }
+    // The `as` form never pastes into a channel, so `target: pixels` stays writable there.
+    let (bytes, skipped) = export("Audit", &[&one("edit.paste", json!({"as": "path", "target": "pixels"}))], &[], false).unwrap();
+    assert!(skipped.is_empty());
+    assert_eq!(import(&bytes).unwrap().actions[0].steps, vec![ActionStep::new("edit.paste", json!({"as": "path"}))]);
     let (bytes, _) = export("Audit", &[&one("edit.paste", json!({"as": "shape"}))], &[], false).unwrap();
     assert_eq!(import(&bytes).unwrap().actions[0].steps, vec![ActionStep::new("edit.paste", json!({"as": "shape"}))]);
 }

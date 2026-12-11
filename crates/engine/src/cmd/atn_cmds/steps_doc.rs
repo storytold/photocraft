@@ -680,9 +680,18 @@ pub(super) fn paste_to(id: &str, p: &Value) -> Option<Descriptor> {
     // The descriptor carries no placement, so a step that sets one would replay at the original
     // position (#11504). A plain `edit.paste` is refused for the same keys as the `as` form. Any
     // present key counts, a null too, as the native `as` paste (`vector_clipboard::validate`) does.
-    let unwritable = ["center", "clampToCanvas", "document", "layer", "layers", "path"].iter().any(|key| p.get(key).is_some())
-        || p.get("target").is_some_and(|v| v.as_str() != Some("pixels"));
-    if unwritable {
+    // Paste in Place ignores `center` (the pixels stay put), so it replays the same without it.
+    let in_place = id == "edit.pasteSpecial.pasteInPlace";
+    let placed = ["center", "clampToCanvas", "document", "layer", "layers", "path"].iter().any(|key| !(in_place && *key == "center") && p.get(key).is_some());
+    // On a plain paste an explicit `target`, even "pixels", stops the Channels panel's colour
+    // target from taking the paste (`channel_clip::paste_color_target`), and the descriptor can't
+    // say so. The `as` form never pastes into a channel, so it still takes "pixels".
+    let target = match p.get("target") {
+        None => false,
+        Some(v) if p.get("as").is_some() => v.as_str() != Some("pixels"),
+        Some(_) => true,
+    };
+    if placed || target {
         return None;
     }
     if let Some(mode) = p.get("as") {

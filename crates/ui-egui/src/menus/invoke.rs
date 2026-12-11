@@ -563,7 +563,9 @@ pub(crate) fn invoke_unguarded(app: &mut PhotocraftApp, ctx: &egui::Context, id:
                     !clip.bounds.intersect(&r).is_empty()
                 });
             let p = match app.session.active_index() {
-                Some(i) if !visible => json!({"center": app.ui.views[i].center}),
+                // `viewCenter` marks the centre as the menu's default, not a chosen position, so
+                // a recorded step drops both and exports as a plain Paste.
+                Some(i) if !visible => json!({"center": app.ui.views[i].center, "viewCenter": true}),
                 _ => json!({}),
             };
             app.run("edit.paste", p)
