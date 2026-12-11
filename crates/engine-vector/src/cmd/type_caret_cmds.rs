@@ -97,10 +97,11 @@ fn doc_point(aff: Affine, x: f32, y: f32, cmd: &str) -> Result<[f64; 2]> {
 
 impl Frame {
     /// On one of the laid-out lines, the Type tool's first choice among overlapping layers. Text on a path or warped
-    /// is drawn off those lines, so there its rendered ink stands for them.
-    fn on_line(&self, x: f64, y: f64) -> bool {
+    /// is drawn off those lines, so there the pixels its glyphs cover stand for them; the empty rest of its ink's
+    /// bounds is only a bounds hit (`contains`).
+    fn on_line(&self, doc: &Document, x: f64, y: f64) -> bool {
         if self.deformed {
-            return self.in_ink(x, y);
+            return doc.layer(self.id).is_some_and(|l| matches!(&l.content, LayerContent::Text(t) if photocraft_text::warp::covers(t, x, y)));
         }
         let (tx, ty) = to_text(self.transform, x, y);
         photocraft_text::text_point_on_line(&self.layout, tx, ty)
@@ -130,7 +131,7 @@ fn topmost(doc: &Document, x: f64, y: f64) -> Option<Frame> {
     let mut bounds = None;
     for id in ids {
         let Ok(f) = frame(doc, id, "type.hitTest") else { continue };
-        if f.on_line(x, y) {
+        if f.on_line(doc, x, y) {
             return Some(f);
         }
         if bounds.is_none() && f.contains(x, y) {
@@ -530,6 +531,40 @@ mod tests {
         assert!(!(x > x0 && x < x1 && y > top && y < bottom), "and off the upper text's unbent line");
 
         assert_eq!(u(&s.execute("type.hitTest", json!({"x": x, "y": y})).unwrap(), "layer"), upper);
+    }
+
+    /// Inside the bounds of warped text's ink but where no glyph is drawn, the line below there is hit.
+    #[test]
+    fn automatic_hit_test_takes_a_line_below_the_empty_part_of_warped_ink() {
+        let mut s = session();
+        let upper = create(&mut s, json!({"x": 40, "y": 150, "text": "Bent along an arc", "size": 24, "font": "Inter"}));
+        let line = |s: &Session, id: u64| {
+            let f = frame(&s.active().unwrap().doc, LayerId(id), "test").unwrap();
+            let l = &f.layout.lines[0];
+            let a = f.transform.apply(Point::new(f64::from(l.x0), f64::from(l.baseline - l.ascent)));
+            let b = f.transform.apply(Point::new(f64::from(l.x1), f64::from(l.baseline + l.descent)));
+            [a.x, a.y, b.x, b.y]
+        };
+        let [_, top, _, bottom] = line(&s, upper);
+        s.execute("type.warpText", json!({"style": "arc", "bend": 100})).unwrap();
+        let (x, y) = {
+            let doc = &s.active().unwrap().doc;
+            let LayerContent::Text(t) = &doc.layer(LayerId(upper)).unwrap().content else { panic!("a type layer") };
+            let cache = t.cache.as_ref().unwrap();
+            let r = cache.content_bounds();
+            let clear = |x: i32, y: i32| (-2..=2).all(|d: i32| (-2..=2).all(|e: i32| cache.rgba(x + d, y + e)[3] == 0.0));
+            (r.y0 + 2..r.y1 - 2)
+                .flat_map(|y| (r.x0 + 2..r.x1 - 2).map(move |x| (x, y)))
+                .find(|&(x, y)| clear(x, y) && (f64::from(y) + 1.0 < top || f64::from(y) > bottom + 1.0))
+                .map(|(x, y)| (f64::from(x) + 0.5, f64::from(y) + 0.5))
+                .expect("the arc leaves empty room inside its ink's bounds")
+        };
+        let lower = create(&mut s, json!({"x": x - 10.0, "y": 150.0 + y - (top + bottom) / 2.0, "text": "Lower line", "size": 24, "font": "Inter"}));
+        s.execute("layer.arrange.sendBackward", json!({"layer": lower})).unwrap();
+        let [lx0, ly0, lx1, ly1] = line(&s, lower);
+        assert!(x > lx0 && x < lx1 && y > ly0 && y < ly1, "the point lies on the lower text's line");
+
+        assert_eq!(u(&s.execute("type.hitTest", json!({"x": x, "y": y})).unwrap(), "layer"), lower);
     }
 
     #[test]

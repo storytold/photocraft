@@ -142,3 +142,58 @@ fn near_both_texts_the_nearer_on_the_canvas_wins_whatever_their_scale() {
 
     assert_eq!(hit_layer(&mut app, x, y), Some(upper));
 }
+
+/// Near a skewed text box, the distance is to its edge on the canvas: a press just below the box's bottom edge, far
+/// from its ink, is within the slop.
+#[test]
+fn a_press_just_off_a_skewed_text_box_still_edits_it() {
+    let mut app = app();
+    let slop = 6.0 / f64::from(app.point_zoom());
+    // Empty last lines keep the box's bottom edge far from the ink.
+    let id = text(&mut app, "Skewed\n\n\n\n", 100.0, 100.0);
+    app.run("edit.transform", json!({"matrix": [1, 0, 1, 1, 0, 0]})).unwrap();
+    let (l, aff, _) = layout(&mut app, id).unwrap();
+    let [x0, y0, x1, y1] = l.bounds().unwrap().map(f64::from);
+    let quad = [(x0, y0), (x1, y0), (x1, y1), (x0, y1)].map(|(x, y)| aff.apply(Point::new(x, y)));
+    let (a, b) = (quad[2], quad[3]);
+    let (ex, ey) = (a.x - b.x, a.y - b.y);
+    // The unit normal of the bottom edge, pointing away from the box.
+    let len = ex.hypot(ey);
+    let (mut nx, mut ny) = (-ey / len, ex / len);
+    let centre = quad.iter().fold((0.0, 0.0), |(sx, sy), p| (sx + p.x / 4.0, sy + p.y / 4.0));
+    if nx * (a.x - centre.0) + ny * (a.y - centre.1) < 0.0 {
+        (nx, ny) = (-nx, -ny);
+    }
+    let (x, y) = ((a.x + b.x) / 2.0 + 0.8 * slop * nx, (a.y + b.y) / 2.0 + 0.8 * slop * ny);
+    let ink = super::text_layer(&app.session.active().unwrap().doc, id).unwrap().cache.as_ref().unwrap().content_bounds();
+    assert!(f64::from(ink.y1) + slop < y, "the ink is out of reach");
+    assert!(ex.abs() > 0.0 && (quad[1].x - quad[2].x).abs() > 1.0, "the box is skewed");
+
+    assert_eq!(hit_layer(&mut app, x, y), Some(id));
+}
+
+/// Inside the bounds of warped text's ink but where no glyph is drawn, a line below there wins.
+#[test]
+fn a_click_between_warped_glyphs_edits_the_line_below() {
+    let mut app = app();
+    let upper = text(&mut app, "Bent along an arc", 60.0, 200.0);
+    let [_, top, _, bottom] = line_box(&mut app, upper, 0);
+    app.run("type.warpText", json!({"style": "arc", "bend": 100})).unwrap();
+    // A clear pixel inside the ink's bounds, off the unbent line, with nothing drawn around it.
+    let (x, y) = {
+        let cache = super::text_layer(&app.session.active().unwrap().doc, upper).unwrap().cache.clone().unwrap();
+        let r = cache.content_bounds();
+        let clear = |x: i32, y: i32| (-2..=2).all(|d: i32| (-2..=2).all(|e: i32| cache.rgba(x + d, y + e)[3] == 0.0));
+        (r.y0 + 2..r.y1 - 2)
+            .flat_map(|y| (r.x0 + 2..r.x1 - 2).map(move |x| (x, y)))
+            .find(|&(x, y)| clear(x, y) && (f64::from(y) + 1.0 < top || f64::from(y) > bottom + 1.0))
+            .map(|(x, y)| (f64::from(x) + 0.5, f64::from(y) + 0.5))
+            .expect("the arc leaves empty room inside its ink's bounds")
+    };
+    let lower = text(&mut app, "Lower line", x - 10.0, 200.0 + y - (top + bottom) / 2.0);
+    app.run("layer.arrange.sendBackward", json!({"layer": lower.0})).unwrap();
+    let [lx0, ly0, lx1, ly1] = line_box(&mut app, lower, 0);
+    assert!(x > lx0 && x < lx1 && y > ly0 && y < ly1, "the point lies on the lower text's line");
+
+    assert_eq!(clicked(&mut app, x, y), Some(lower), "the line under the pointer, not the empty bounds above it");
+}

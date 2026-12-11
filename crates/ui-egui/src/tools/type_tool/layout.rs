@@ -63,9 +63,14 @@ fn hit_of(app: &mut PhotocraftApp, id: LayerId, x: f64, y: f64, slop: f32) -> Op
     // The pixels shown count too: a PSD's type keeps Photoshop's rendering until edited,
     // which can sit off our layout when fonts are substituted (#123).
     let shown = shown_bounds(app, id, 0.0).map(|r| rect_distance(r, x, y));
-    // Text on a path or warped is drawn off its laid-out lines: there the pixels it shows stand for them.
-    let deformed = app.session.active().and_then(|st| text_layer(&st.doc, id)).is_some_and(photocraft_text::warp::deforms);
-    if deformed && shown == Some(0.0) {
+    // Text on a path or warped is drawn off its laid-out lines: there the pixels its glyphs cover stand for them,
+    // and the empty rest of their bounds is a `Bounds` hit.
+    let (deformed, covered) = app
+        .session
+        .active()
+        .and_then(|st| text_layer(&st.doc, id))
+        .map_or((false, false), |t| (photocraft_text::warp::deforms(t), photocraft_text::warp::covers(t, x, y)));
+    if deformed && covered {
         return Some(Hit::Line);
     }
     let mut laid = None;
@@ -75,11 +80,16 @@ fn hit_of(app: &mut PhotocraftApp, id: LayerId, x: f64, y: f64, slop: f32) -> Op
             return Some(Hit::Line);
         }
         // A corrupt size lays out non-finite lines, which `max` would read as a hit.
-        laid = l.bounds().filter(|b| b.iter().all(|v| v.is_finite())).map(|b| {
-            // The nearest point of the text box, measured back in the document so a scaled layer compares with the rest.
-            let near = Point::new(f64::from(tx.max(b[0]).min(b[2])), f64::from(ty.max(b[1]).min(b[3])));
-            let near = aff.apply(near);
-            (near.x - x).hypot(near.y - y)
+        laid = l.bounds().filter(|b| b.iter().all(|v| v.is_finite())).and_then(|b| {
+            if tx >= b[0] && tx <= b[2] && ty >= b[1] && ty <= b[3] {
+                return Some(0.0);
+            }
+            // Outside, the distance to the text box's edges in the document, so a scaled or skewed layer compares
+            // with the rest.
+            let rect = kurbo::Rect::new(f64::from(b[0]), f64::from(b[1]), f64::from(b[2]), f64::from(b[3]));
+            let quad = crate::type_transform::quad_of(rect, &aff)?;
+            let p = kurbo::Point::new(x, y);
+            Some((0..4).map(|k| segment_distance(p, quad[k], quad[(k + 1) % 4])).fold(f64::INFINITY, f64::min))
         });
     }
     let d = [shown, laid].into_iter().flatten().fold(f64::INFINITY, f64::min);
@@ -118,6 +128,14 @@ fn rect_distance(r: kurbo::Rect, x: f64, y: f64) -> f64 {
     let dx = (r.x0 - x).max(x - r.x1).max(0.0);
     let dy = (r.y0 - y).max(y - r.y1).max(0.0);
     dx.hypot(dy)
+}
+
+/// How far `p` lies from the segment `a`-`b`.
+fn segment_distance(p: kurbo::Point, a: kurbo::Point, b: kurbo::Point) -> f64 {
+    let ab = b - a;
+    let len2 = ab.hypot2();
+    let t = if len2 > 0.0 { ((p - a).dot(ab) / len2).clamp(0.0, 1.0) } else { 0.0 };
+    p.distance(a + ab * t)
 }
 
 /// The two areas [`hit_layer`] finds `id` in, as document quads: its shown pixels' bounds and its layout's bounds
