@@ -48,7 +48,27 @@ CORE_CARGO = "crates/engine-core/Cargo.toml"
 
 # `Session::new()` and `Session::default()` behind any lowercase module path (`crate::`, `super::`,
 # `session::`): the whole match becomes `crate::session()`.
-SESSION_NEW = re.compile(r"(?<![\w:])(?:[a-z_][a-z0-9_]*+::)*+Session::(?:new|default)\(\)")
+SESSION_CALL = re.compile(r"Session::(?:new|default)\(\)")
+_PATH_CHARS = frozenset("abcdefghijklmnopqrstuvwxyz0123456789_")
+
+
+def session_news(text):
+    """(start, end) of each such call, the module path included. The path is read backwards from
+    the `Session`, so no pattern has to try every start. A path that begins inside a longer
+    identifier or after a `::` is not a lowercase path, and its call is skipped."""
+    for m in SESSION_CALL.finditer(text):
+        start = m.start()
+        while text.endswith("::", 0, start):
+            k = start - 2
+            while k > 0 and text[k - 1] in _PATH_CHARS:
+                k -= 1
+            if k == start - 2 or text[k].isdigit():
+                break
+            start = k
+        before = text[start - 1] if start else ""
+        if before == ":" or before.isalnum() or before == "_":
+            continue
+        yield start, m.end()
 # Functions that read the command registry with no session to show an install happened.
 READERS = re.compile(
     r"\b(?:commands|cmd|registry)::(?:find|command_specs)\s*\(|\bcommand_specs\s*\(|"
@@ -70,9 +90,9 @@ def rewrite_tests(root):
         src = open(f).read()
         m = mask(src)
         edits = []  # (start, end, replacement)
-        for x in SESSION_NEW.finditer(m):
-            if in_test(ranges, x.start()):
-                edits.append((x.start(), x.end(), "crate::session()"))
+        for s_start, s_end in session_news(m):
+            if in_test(ranges, s_start):
+                edits.append((s_start, s_end, "crate::session()"))
                 counts["session"] += 1
         readers = file_readers(m, ranges)
         for name, body_start, body_end in test_fns(m):
@@ -80,7 +100,9 @@ def rewrite_tests(root):
                 continue
             body = m[body_start:body_end]
             read = readers.search(body)
-            first_session = min((x.start() for x in (CREATES_SESSION.search(body), SESSION_NEW.search(body)) if x), default=len(body))
+            creates = CREATES_SESSION.search(body)
+            made = next(session_news(body), None)
+            first_session = min((p for p in (creates and creates.start(), made and made[0]) if p is not None), default=len(body))
             if read and read.start() < first_session:
                 line_start = m.rfind("\n", 0, body_start) + 1
                 indent = re.match(r"[ \t]*", src[line_start:]).group(0) + "    "
