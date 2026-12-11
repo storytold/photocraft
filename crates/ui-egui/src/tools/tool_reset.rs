@@ -365,7 +365,7 @@ pub fn option_keys(tool: Tool) -> &'static [&'static str] {
             rect_ratio_height,
             rect_from_center,
         ),
-        // The Triangle tool's own radius (#13355) resets with that tool only, not with its siblings.
+        // The Triangle tool's own radius (#13355) and gear (#13361) reset with that tool only, not with its siblings.
         Tool::Triangle => reset!(
             shape_mode,
             shape_path_op,
@@ -379,9 +379,38 @@ pub fn option_keys(tool: Tool) -> &'static [&'static str] {
             star_points,
             polygon_corner_radius,
             triangle_corner_radius,
-            line_weight
+            line_weight,
+            triangle_constraint,
+            triangle_fixed_width,
+            triangle_fixed_height,
+            triangle_ratio_width,
+            triangle_ratio_height,
+            triangle_from_center
         ),
-        Tool::EllipseShape | Tool::Polygon | Tool::Star | Tool::CustomShape => {
+        // The Polygon's gear settings are its own (#13306).
+        Tool::Polygon => reset!(
+            shape_mode,
+            shape_path_op,
+            shape_fill,
+            stroke_width,
+            shape_stroke,
+            shape_fill_gradient,
+            shape_stroke_gradient,
+            corner_radius,
+            align_edges,
+            polygon_sides,
+            star_points,
+            polygon_corner_radius,
+            line_weight,
+            polygon_constraint,
+            polygon_fixed_width,
+            polygon_fixed_height,
+            polygon_ratio_width,
+            polygon_ratio_height,
+            polygon_freeform_radius,
+            polygon_from_center,
+        ),
+        Tool::EllipseShape | Tool::Star | Tool::CustomShape => {
             reset!(
                 shape_mode,
                 shape_path_op,
