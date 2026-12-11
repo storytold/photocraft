@@ -1519,8 +1519,8 @@ impl<'a> Planner<'a> {
             }
         }
         for &(_, e) in &rev {
-            if let Effect::GradientOverlay { common, gradient, .. } = e {
-                l = self.paint(l, content, Cov::One, &Paint::Gradient(gradient), common.blend, common.opacity, F_GATE, clip, sb);
+            if let Effect::GradientOverlay { common, gradient, dither, .. } = e {
+                l = self.paint(l, content, Cov::One, &Paint::Gradient(gradient, *dither), common.blend, common.opacity, F_GATE, clip, sb);
             }
         }
         for &(_, e) in &rev {
@@ -1814,7 +1814,7 @@ impl<'a> Planner<'a> {
     fn fx_paint(&self, p: &'a FxPaint, anchor: (f64, f64)) -> Paint<'a> {
         match p {
             FxPaint::Color(c) => Paint::Color(c.to_rgb()),
-            FxPaint::Gradient(g) => Paint::Gradient(g),
+            FxPaint::Gradient(g) => Paint::Gradient(g, false),
             FxPaint::Pattern { name, id, scale } => match photocraft_doc::pattern::find(self.cx.patterns, id, name).filter(|p| p.is_paintable()) {
                 Some(pat) => Paint::Pattern(pat, placement(anchor, true, (0.0, 0.0), *scale, 0.0)),
                 None => Paint::None,
@@ -1859,14 +1859,16 @@ impl<'a> Planner<'a> {
         match paint {
             Paint::None => {}
             Paint::Color(c) => p.color = [c[0], c[1], c[2], 1.0],
-            Paint::Gradient(g) => {
-                // effects::paint_fx: whole-pixel end points (fill_layout::gradient_layout).
+            Paint::Gradient(g, dither) => {
+                // effects::paint_gradient: whole-pixel end points (fill_layout::gradient_layout).
                 let (angle, scale, offset) = photocraft_compose::fill_layout::gradient_layout(g.style, g.angle, g.scale, g.offset, sb);
                 p.params[0] = [angle, scale, if g.reverse { 1.0 } else { 0.0 }, style_index(g.style)];
                 p.params[1] = [sb.x0 as f32, sb.y0 as f32, sb.width() as f32, sb.height() as f32];
                 p.params[2][0] = offset.0;
                 p.params[2][1] = offset.1;
                 p.params[2][2] = 1.0;
+                // p3.x: dither, in float as compose's effects do.
+                p.params[3][0] = if *dither { 1.0 } else { 0.0 };
                 p.lut = Some(gradient_rows(g));
             }
             Paint::GlowGradient(g, gain) => {
