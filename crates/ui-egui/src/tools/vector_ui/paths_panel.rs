@@ -159,7 +159,12 @@ pub(crate) fn selected_ref(doc: &Document, name: Option<&str>, selected: Option<
     let name = name?;
     match selected {
         // The saved row, as long as it still carries the name.
-        Some(PathRef::Saved(i)) => doc.paths.get(i).filter(|p| p.name == name).map(|_| PathRef::Saved(i)),
+        Some(PathRef::Saved(i)) if doc.paths.get(i).is_some_and(|p| p.name == name) => Some(PathRef::Saved(i)),
+        // The saved row moved: a path before it was deleted and the row has another index now.
+        // Its name finds it again, so the row keeps its kind: a saved path named like the work
+        // path stays that saved path, instead of falling back to the name's other row (the work
+        // path the path commands would read it as).
+        Some(PathRef::Saved(_)) => doc.paths.iter().position(|p| p.name == name).map(PathRef::Saved),
         // The work path row, as long as the name is the work path's.
         Some(PathRef::Work) => photocraft_engine::vector_cmds::is_work(Some(name)).then_some(PathRef::Work),
         // The layer's path row, as long as the name is the layer's.
