@@ -6,13 +6,16 @@
 //! can go below it (Layer › Arrange, Reverse, dragging in the Layers panel); Layer from Background
 //! (`layer.new.layerFromBackground`) turns it back into a normal layer that moves freely.
 
-use photocraft_doc::{Document, Layer, LayerContent, LayerId};
+use photocraft_doc::{BlendMode, Color, ColorMode, Document, Effect, Fill, Knockout, Layer, LayerContent, LayerId};
 use serde_json::{Value, json};
 
 use crate::commands::CommandSpec;
 use crate::{EngineError, Result, Session};
 
-const CMD: &str = "layer.new.backgroundFromLayer";
+pub(crate) const CMD: &str = "layer.new.backgroundFromLayer";
+
+/// Why Background from Layer is greyed with two or more layers selected (#17306).
+const SEVERAL_SELECTED: &str = "several layers selected; select one layer to make it the Background";
 
 /// The document's Background layer, if it has one (always the bottom layer).
 pub(crate) fn background_id(doc: &Document) -> Option<LayerId> {
@@ -41,8 +44,23 @@ fn convertible(l: &Layer) -> std::result::Result<(), String> {
     }
 }
 
+/// The menu's precondition: greyed, as in the reference, with two or more layers selected
+/// (#17306); otherwise [`can_convert_active`].
 fn can_convert(s: &Session) -> std::result::Result<(), String> {
     let d = s.active().ok_or("no document open")?;
+    if d.selected_layers().len() > 1 {
+        return Err(SEVERAL_SELECTED.into());
+    }
+    can_convert_active(s)
+}
+
+/// Can the active layer become the Background? A call that names its `"layer"` (scripts,
+/// actions) is checked with this alone: it converts that layer whatever else is selected.
+pub(crate) fn can_convert_active(s: &Session) -> std::result::Result<(), String> {
+    let d = s.active().ok_or("no document open")?;
+    if d.doc.mode == ColorMode::Indexed {
+        return Err("Background from Layer is unavailable in Indexed Color mode".into());
+    }
     if background_id(&d.doc).is_some() {
         return Err("the document already has a Background layer".into());
     }
@@ -50,27 +68,99 @@ fn can_convert(s: &Session) -> std::result::Result<(), String> {
     convertible(l)
 }
 
+/// Whether to put the background colour beneath the layer before its blend mode runs.
+fn blends_with_background(layer: &Layer, mode: ColorMode) -> bool {
+    let advanced = layer.advanced;
+    if layer.blend == BlendMode::Normal
+        || !advanced.blend_clipped
+        || !advanced.transparency_shapes
+        || advanced.layer_mask_hides_effects
+        || advanced.vector_mask_hides_effects
+        || advanced.knockout != Knockout::None
+    {
+        return false;
+    }
+    if !matches!(mode, ColorMode::Rgb | ColorMode::Grayscale | ColorMode::Cmyk | ColorMode::Lab) {
+        return false;
+    }
+    let mut effects = layer.effects.items.iter().filter(|effect| layer.effects.enabled && effect.enabled());
+    if mode != ColorMode::Rgb {
+        return effects.next().is_none();
+    }
+    layer.fill_opacity >= 1.0
+        || !effects.any(|effect| {
+            matches!(effect, Effect::InnerShadow(_) | Effect::InnerGlow(_) | Effect::Satin(_) | Effect::GradientOverlay { .. } | Effect::PatternOverlay { .. })
+        })
+}
+
 fn background_from_layer(s: &mut Session, p: &Value) -> Result<Value> {
     let id = match p.get("layer") {
-        None | Some(Value::Null) => crate::commands::layer_param(s, p)?,
+        None | Some(Value::Null) => {
+            // Without a named layer the selection is the target, and it must be one layer.
+            if s.active().is_some_and(|d| d.selected_layers().len() > 1) {
+                return Err(EngineError::Disabled(CMD.into(), SEVERAL_SELECTED.into()));
+            }
+            crate::commands::layer_param(s, p)?
+        }
         Some(v) => LayerId(v.as_u64().ok_or_else(|| EngineError::BadParams { cmd: CMD.into(), msg: "`layer` must be a layer id".into() })?),
     };
-    let bg = s.tools.background;
-    s.edit("Background From Layer", |doc, active| {
+    // Adding a layer mask targets it and swaps the toolbox to the mask's swatches.
+    // The measured RGB/8 conversion paints the layer with the pixel background colour.
+    let masked_pixels = s.tools.mask_targeted
+        && !s.tools.quick_mask_on
+        && s.active().is_some_and(|st| {
+            st.doc.mode == ColorMode::Rgb
+                && st.doc.depth == photocraft_doc::SampleType::U8
+                && st.active_layer == Some(id)
+                && st
+                    .doc
+                    .layer(id)
+                    .is_some_and(|layer| matches!(layer.content, LayerContent::Raster(_)) && layer.mask.as_ref().is_some_and(|mask| mask.enabled))
+        });
+    let swatch = if masked_pixels { s.tools.other_colors[1] } else { s.tools.background };
+    // The background colour in the document's mode, as Edit › Fill uses it: a Grayscale
+    // document converts it to its grey rather than taking the composite's luma (#17308).
+    let [red, green, blue, _] = crate::color_cmds::swatch_in_doc(s, swatch);
+    let background = [red, green, blue];
+    // The reference names the state "Convert to Background" however the command runs (#17305).
+    s.edit("Convert to Background", |doc, active| {
         if background_id(doc).is_some() {
             return Err(EngineError::Other("the document already has a Background layer".into()));
         }
         let l = doc.layer(id).ok_or(EngineError::NoLayer(id))?;
         convertible(l).map_err(EngineError::Other)?;
-        // Render the layer alone, as it looks (mask, opacity and effects applied), over the
-        // background colour: the Background is opaque and plain.
+        // Keep the one measured clipped sibling with its top-level base. Leave nested
+        // targets and stacks with several clipped layers on the existing path.
+        let mut above = doc.layers.iter().skip_while(|layer| layer.id != id).skip(1);
+        let clipped = match (above.next(), above.next()) {
+            (Some(layer), next) if !l.clipped && layer.clipped && !next.is_some_and(|layer| layer.clipped) => Some(layer.id),
+            _ => None,
+        };
+        // Render the layer with its mask, opacity and effects. A non-Normal blend needs the
+        // swatch under it during compositing, not just as a matte for the finished pixels.
         let mut only = l.clone();
         only.visible = true;
         only.clipped = false;
         let visible = l.visible;
         let fmt = doc.pixel_format();
+        let blend_background = blends_with_background(&only, doc.mode);
         let rest = std::mem::replace(&mut doc.layers, vec![only].into());
-        let pixels = photocraft_compose::flatten_to_surface(doc, fmt, Some([bg[0], bg[1], bg[2]]));
+        // In CMYK, keep the existing matte if the layer cannot blend directly on its inks.
+        // A fill on the display compositor would separate the swatch and convert it back first.
+        let matte = if blend_background && (doc.mode != ColorMode::Cmyk || photocraft_compose::cmyk::supports(doc)) {
+            // As in the existing CMYK matte, white is paper with no ink.
+            let color = if doc.mode == ColorMode::Cmyk && background == [1.0; 3] {
+                Color { mode: ColorMode::Cmyk, c: [0.0; 4], alpha: 1.0 }
+            } else {
+                Color::rgb(red, green, blue)
+            };
+            let backdrop = Layer::new("", LayerContent::Fill(Fill::Solid(color)));
+            doc.layers.insert(0, backdrop);
+            None
+        } else {
+            Some(background)
+        };
+        let pixels = photocraft_compose::flatten_to_surface(doc, fmt, matte);
         doc.layers = rest;
         let mut out = Layer::raster("Background", fmt);
         out.id = id;
@@ -80,6 +170,10 @@ fn background_from_layer(s: &mut Session, p: &Value) -> Result<Value> {
         *crate::pixels_mut(&mut out)? = pixels;
         doc.remove(id).ok_or(EngineError::NoLayer(id))?;
         doc.layers.insert(0, out);
+        if let Some(clipped) = clipped {
+            let layer = doc.remove(clipped).ok_or(EngineError::NoLayer(clipped))?;
+            doc.layers.insert(1, layer);
+        }
         *active = Some(id);
         Ok(())
     })?;
@@ -91,7 +185,7 @@ fn background_from_layer(s: &mut Session, p: &Value) -> Result<Value> {
 pub fn specs() -> Vec<CommandSpec> {
     vec![CommandSpec {
         id: CMD,
-        label: "Background From Layer",
+        label: "Background from Layer",
         menu: &["Layer", "New"],
         shortcut: None,
         params: r##"{"layer":id?} (the active layer by default; transparent pixels take the background colour and the layer drops to the bottom as the locked Background)"##,
@@ -102,25 +196,12 @@ pub fn specs() -> Vec<CommandSpec> {
 }
 
 #[cfg(test)]
+#[path = "../background_from_layer_indexed_tests.rs"]
+mod background_from_layer_indexed_tests;
+
+#[cfg(test)]
 mod tests {
     use super::*;
-    use photocraft_geom::Rect;
-
-    /// Bottom to top: Layer 0 (the old Background, now a normal layer), A, B. A has a 4×4 red
-    /// square at (2, 2); the rest of it is transparent.
-    fn session(depth: u32) -> (Session, [LayerId; 3]) {
-        let mut s = crate::session();
-        s.execute("file.new", json!({"width": 16, "height": 12, "depth": depth})).unwrap();
-        s.execute("layer.new.layerFromBackground", json!({})).unwrap();
-        let l0 = doc(&s).layers[0].id;
-        let id = |s: &mut Session, name: &str| LayerId(s.execute("layer.new.layer", json!({"name": name})).unwrap()["layer"].as_u64().unwrap());
-        let a = id(&mut s, "A");
-        s.execute("select.rect", json!({"x": 2, "y": 2, "width": 4, "height": 4})).unwrap();
-        s.execute("edit.fill", json!({"contents": "color", "color": "#ff0000"})).unwrap();
-        s.execute("select.deselect", json!({})).unwrap();
-        let b = id(&mut s, "B");
-        (s, [l0, a, b])
-    }
 
     fn doc(s: &Session) -> &Document {
         &s.active().unwrap().doc
@@ -128,10 +209,6 @@ mod tests {
 
     fn order(s: &Session) -> Vec<LayerId> {
         doc(s).layers.iter().map(|l| l.id).collect()
-    }
-
-    fn pixel(s: &Session, x: i32, y: i32) -> Vec<f32> {
-        doc(s).layers[0].surface().unwrap().read_region(Rect::new(x, y, x + 1, y + 1))
     }
 
     /// A Background (the white one `file.new` makes) with A and B above it.
@@ -168,84 +245,6 @@ mod tests {
         s.execute("select.refineEdge", json!({"output": "layerMask"})).unwrap();
         let l = doc(&s).layer(bg).unwrap();
         assert!(l.mask.is_some() && !doc(&s).is_background(bg) && l.name == "Layer 0");
-    }
-
-    #[test]
-    fn makes_the_layer_the_background_at_the_bottom() {
-        for depth in [8, 16, 32] {
-            let (mut s, [l0, a, b]) = session(depth);
-            s.tools.background = [0.0, 0.0, 1.0, 1.0];
-            s.execute("layer.select", json!({"layer": a.0})).unwrap();
-            assert!(s.is_enabled(CMD), "{depth}");
-            assert_eq!(s.execute(CMD, json!({})).unwrap()["layer"], a.0);
-            assert_eq!(order(&s), [a, l0, b], "{depth}: drops to the bottom");
-            let l = &doc(&s).layers[0];
-            assert!(doc(&s).is_background(l.id) && l.name == "Background", "{depth}");
-            assert_eq!(s.active().unwrap().active_layer, Some(a));
-            // Its pixels stay; transparency takes the background colour (blue).
-            let red = pixel(&s, 3, 3);
-            let blue = pixel(&s, 10, 10);
-            assert!((red[0] - 1.0).abs() < 1e-3 && red[2].abs() < 1e-3 && (red[3] - 1.0).abs() < 1e-3, "{depth}: {red:?}");
-            assert!(blue[0].abs() < 1e-3 && (blue[2] - 1.0).abs() < 1e-3 && (blue[3] - 1.0).abs() < 1e-3, "{depth}: {blue:?}");
-            // Now there is a Background: the item greys, Layer from Background is back.
-            assert!(!s.is_enabled(CMD));
-            assert!(s.execute(CMD, json!({"layer": b.0})).is_err(), "{depth}: one Background per document");
-            assert!(s.is_enabled("layer.new.layerFromBackground"));
-            // One step: undo restores the layer where it was, transparent.
-            assert!(s.undo());
-            assert_eq!(order(&s), [l0, a, b], "{depth}");
-            let l = doc(&s).layer(a).unwrap();
-            assert!(!doc(&s).is_background(l.id) && l.name == "A");
-            assert!(s.redo());
-            assert_eq!(order(&s), [a, l0, b], "{depth}");
-            assert!(doc(&s).is_background(doc(&s).layers[0].id));
-        }
-    }
-
-    #[test]
-    fn a_layer_in_a_group_leaves_it_and_keeps_its_look() {
-        let (mut s, [l0, a, b]) = session(8);
-        s.execute("layer.select", json!({"layer": b.0})).unwrap();
-        s.execute("layer.groupLayers", json!({})).unwrap();
-        s.execute("layer.setProps", json!({"layer": b.0, "opacity": 0.5, "visible": false})).unwrap();
-        s.execute("layer.select", json!({"layer": b.0})).unwrap();
-        s.execute(CMD, json!({})).unwrap();
-        let d = doc(&s);
-        assert_eq!(d.layers[0].id, b);
-        assert!(d.layers[1..].iter().all(|l| l.id != b));
-        assert_eq!(d.layers[1].id, l0);
-        assert_eq!(d.layers[2].id, a);
-        let bg = &d.layers[0];
-        assert!(d.is_background(bg.id) && !bg.visible, "visibility is kept");
-        assert_eq!(bg.opacity, 1.0);
-    }
-
-    #[test]
-    fn refuses_groups_adjustments_missing_layers_and_bad_params() {
-        // No document.
-        let mut s = crate::session();
-        assert!(!s.is_enabled(CMD));
-        assert!(s.execute(CMD, json!({})).is_err());
-        // Already a Background: unavailable, for any layer.
-        let (mut s, [bg, a, _]) = with_background();
-        assert!(!s.is_enabled(CMD));
-        assert!(s.execute(CMD, json!({"layer": a.0})).is_err());
-        assert!(s.execute(CMD, json!({"layer": bg.0})).is_err());
-        // Bad params.
-        let (mut s, [_, a, _]) = session(8);
-        for p in [json!({"layer": "A"}), json!({"layer": -1}), json!({"layer": 1.5}), json!({"layer": u64::MAX}), json!({"layer": [a.0]})] {
-            assert!(s.execute(CMD, p.clone()).is_err(), "{p}");
-        }
-        assert!(doc(&s).background().is_none());
-        // A group or an adjustment layer can't become the Background.
-        s.execute("layer.select", json!({"layer": a.0})).unwrap();
-        s.execute("layer.groupLayers", json!({})).unwrap();
-        assert!(!s.is_enabled(CMD), "the group is active");
-        assert!(s.execute(CMD, json!({})).is_err());
-        s.execute("layer.newAdjustmentLayer.invert", json!({})).unwrap();
-        assert!(!s.is_enabled(CMD));
-        assert!(s.execute(CMD, json!({})).is_err());
-        assert!(doc(&s).background().is_none());
     }
 
     #[test]
