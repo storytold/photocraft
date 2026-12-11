@@ -180,6 +180,7 @@ pub(super) fn default_styles(app: &PhotocraftApp) -> (photocraft_doc::text::Char
 
 /// Change tool defaults without creating a document edit. The engine owns the style schema;
 /// keep its property names rather than maintaining another style parser in the shell.
+/// An explicit size also becomes the active document's choice for new horizontal type.
 pub(crate) fn apply_defaults(app: &mut PhotocraftApp, props: &serde_json::Value) {
     let Some(props) = props.as_object() else { return };
     if let Some(size) = props.get("size").and_then(serde_json::Value::as_f64) {

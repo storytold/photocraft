@@ -223,7 +223,6 @@ pub(super) fn rules(ctx: &egui::Context) -> Vec<SettingRule> {
     }
     // The Type checkbox has a hover tooltip, drawn by its own standard checkbox row.
     tweak(&mut rules, "type.setDefaultFontSizeAutomatically", |r| r.label("Set default font size automatically").custom_rows());
-
     // The web build picks its backends from the page's query string and never reads the backend preference, so it has no
     // Graphics block to show.
     if cfg!(target_arch = "wasm32") {

@@ -520,6 +520,7 @@ fn bar_step(change: &TypeBarChange) -> Option<Step> {
 }
 
 /// The tool defaults a style change also sets, so new type follows the last choice.
+/// A size change also overrides automatic sizing for this open document, even when editing a layer.
 fn remember_defaults(app: &mut PhotocraftApp, props: &serde_json::Value) {
     if let Some(size) = props.get("size").and_then(serde_json::Value::as_f64) {
         super::options_bar::remember_size_choice(app, size as f32);

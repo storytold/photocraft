@@ -89,12 +89,20 @@ fn type_size(h: &mut H, size: &str) {
 
 #[test]
 fn default_and_missing_saved_preference_enable_automatic_sizing() {
-    assert!(photocraft_engine::prefs::TypePrefs::default().set_default_font_size_automatically);
-    let old: photocraft_engine::prefs::TypePrefs = serde_json::from_value(json!({})).unwrap();
-    assert!(old.set_default_font_size_automatically);
+    use photocraft_engine::prefs::SavedPrefsExt;
+
     let mut app = app(0.5, 72.0);
+    app.ui.tool_options.type_size = 77.0;
+    assert_eq!(type_tool::TypeSnapshot::live(&app).options.type_size, 100.0, "a fresh session follows the zoom");
     app.run("prefs.set", json!({"path": "type.setDefaultFontSizeAutomatically", "value": false})).unwrap();
-    assert!(!app.session.prefs().type_.set_default_font_size_automatically);
+    assert_eq!(type_tool::TypeSnapshot::live(&app).options.type_size, 77.0, "turning it off uses the stored size");
+
+    // A pre-feature file has Type settings but no automatic-size key. Loading it must replace the disabled choice.
+    let invalid = app.session.load_prefs_json(r#"{"type":{"smartQuotes":false}}"#).unwrap();
+    assert!(invalid.is_empty());
+    assert!(!app.session.prefs().type_.smart_quotes);
+    app.ui.views[0].zoom = 2.0;
+    assert_eq!(type_tool::TypeSnapshot::live(&app).options.type_size, 25.0, "a migrated session follows the new zoom");
 }
 
 #[test]

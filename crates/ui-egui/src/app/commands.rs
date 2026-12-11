@@ -522,7 +522,6 @@ impl PhotocraftApp {
         let documents = self.session.documents();
         self.ui.type_size_overrides.retain(|source, _| documents.iter().any(|document| document.source() == *source));
         crate::menus::retain_transform_modes(self);
-
         // Where the document of view `i` is now. Views not tracked yet keep their index.
         let now = |i: usize| match self.view_docs.get(i) {
             Some(id) => ids.iter().position(|d| d == id),
