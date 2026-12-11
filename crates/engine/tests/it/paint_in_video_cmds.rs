@@ -150,6 +150,7 @@ const GREEN: [f32; 4] = [0.0, 1.0, 0.0, 1.0];
 const BLUE: [f32; 4] = [0.0, 0.0, 1.0, 1.0];
 const MAGENTA: [f32; 4] = [1.0, 0.0, 1.0, 1.0];
 const YELLOW: [f32; 4] = [1.0, 1.0, 0.0, 1.0];
+const CYAN: [f32; 4] = [0.0, 1.0, 1.0, 1.0];
 
 /// Pixel (2, 2) of every frame of the video layer: the altered (shown) stack, or with `original`
 /// the footage stack that Restore Frame and Show Altered Video off bring back.
@@ -170,10 +171,10 @@ fn footage(s: &mut Session, name: &str, colors: &[&str]) -> (String, LayerId) {
     (dir, LayerId(r["layer"].as_u64().unwrap()))
 }
 
-/// Reload Frame re-reads only the frame at the playhead, as Photoshop's does: that frame shows the
-/// file's new pixels, its edit gone, while the edit on another frame survives and the other frames
-/// keep the footage they had. Undo brings the edit and the old footage back. Before, the whole
-/// footage was reloaded and the edits on every frame were lost.
+/// Reload Frame re-reads only the frame at the playhead, as Photoshop's does: that frame's footage
+/// becomes the file's new frame, and the frame shown follows it when it has no paint. Paint on any
+/// frame, the current one included, stays until Restore Frame; the other frames keep the footage
+/// they had. Undo brings the old footage back.
 #[test]
 fn reload_frame_reloads_only_the_current_frame() {
     let mut s = session();
@@ -187,16 +188,62 @@ fn reload_frame_reloads_only_the_current_frame() {
     }
     s.execute("layer.videoLayers.reloadFrame", json!({})).unwrap();
 
-    assert_eq!(layer_px(&s, id), MAGENTA, "the current frame shows its new footage");
-    assert_eq!(stack_px(&s, id, false), [YELLOW, MAGENTA, BLUE], "frame 0 keeps its edit, frame 2 its old footage");
+    assert_eq!(layer_px(&s, id), BLACK, "the paint on the current frame stays");
+    assert_eq!(stack_px(&s, id, false), [YELLOW, BLACK, BLUE], "frame 0 keeps its edit, frame 2 its old footage");
     assert_eq!(stack_px(&s, id, true), [RED, MAGENTA, BLUE], "only the current frame's footage is reloaded");
 
+    s.execute("layer.videoLayers.restoreFrame", json!({})).unwrap();
+    assert_eq!(layer_px(&s, id), MAGENTA, "Restore Frame shows the reloaded footage");
+
     assert!(s.undo());
-    assert_eq!(layer_px(&s, id), BLACK, "undo brings the edit back");
+    assert!(s.undo());
+    assert_eq!(layer_px(&s, id), BLACK, "undo brings the paint back");
     // Scrubbing stores the displayed edit into its frame.
     s.execute("timeline.setFrame", json!({"frame": 0})).unwrap();
     assert_eq!(stack_px(&s, id, false), [YELLOW, BLACK, BLUE]);
     assert_eq!(stack_px(&s, id, true), [RED, GREEN, BLUE]);
+}
+
+/// A frame with no paint shows the file's new frame after Reload Frame.
+#[test]
+fn reload_frame_refreshes_an_unpainted_current_frame() {
+    let mut s = session();
+    let (dir, id) = footage(&mut s, "reload-unpainted", &["#ff0000", "#00ff00"]);
+    s.execute("timeline.setFrame", json!({"frame": 1})).unwrap();
+    for (i, c) in ["#00ffff", "#ff00ff"].iter().enumerate() {
+        write_png(&format!("{dir}/f{i}.png"), 8, 8, c);
+    }
+    s.execute("layer.videoLayers.reloadFrame", json!({})).unwrap();
+    assert_eq!(layer_px(&s, id), MAGENTA);
+    assert_eq!(stack_px(&s, id, false), [RED, MAGENTA]);
+    assert_eq!(stack_px(&s, id, true), [RED, MAGENTA]);
+}
+
+/// A layer from a document saved before footage frames were stored has none. Reload Frame fills
+/// the footage of the other frames from the file, not from the painted frames, so Restore Frame
+/// still discards their paint.
+#[test]
+fn reload_frame_on_a_layer_without_stored_footage_fills_it_from_the_file() {
+    let mut s = session();
+    let (dir, id) = footage(&mut s, "reload-legacy", &["#ff0000", "#00ff00"]);
+    s.execute("timeline.setFrame", json!({"frame": 1})).unwrap();
+    s.execute("edit.fill", json!({"color": "#0000ff"})).unwrap();
+    s.execute("timeline.setFrame", json!({"frame": 0})).unwrap();
+    s.edit("legacy", |doc, active| {
+        doc.layer_mut(active.unwrap()).unwrap().video.as_mut().unwrap().original_frames = None;
+        Ok(())
+    })
+    .unwrap();
+    for (i, c) in ["#00ffff", "#ff00ff"].iter().enumerate() {
+        write_png(&format!("{dir}/f{i}.png"), 8, 8, c);
+    }
+    s.execute("layer.videoLayers.reloadFrame", json!({})).unwrap();
+    assert_eq!(stack_px(&s, id, true), [CYAN, MAGENTA], "the footage comes from the file");
+    assert_eq!(stack_px(&s, id, false), [CYAN, BLUE], "the painted frame stays");
+
+    s.execute("timeline.setFrame", json!({"frame": 1})).unwrap();
+    s.execute("layer.videoLayers.restoreFrame", json!({})).unwrap();
+    assert_eq!(layer_px(&s, id), MAGENTA, "Restore Frame discards the paint");
 }
 
 /// Footage that no longer reaches the frame at the playhead is refused, and nothing changes.

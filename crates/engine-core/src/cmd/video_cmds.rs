@@ -574,10 +574,10 @@ fn interpret_footage(s: &mut Session, p: &Value) -> Result<Value> {
 }
 
 /// Layer › Video Layers › Reload Frame: re-read the frame at the playhead from the layer's file
-/// source, after the footage changed on disk. As in Photoshop, only that frame is reloaded: it
-/// shows the file's pixels again (its original footage and its displayed frame both become the
-/// file's frame), and every other frame keeps its footage and its edits. A file that no longer
-/// reaches the frame is an error and changes nothing.
+/// source, after the footage changed on disk. As in Photoshop, only that frame is reloaded: its
+/// footage becomes the file's frame, and so does the frame shown unless it was painted on (only
+/// Restore Frame and Restore All Frames discard paint). Every other frame keeps its footage and
+/// its edits. A file that no longer reaches the frame is an error and changes nothing.
 fn reload_frame(s: &mut Session, _p: &Value) -> Result<Value> {
     let (src, fmt) = {
         let st = s.active().ok_or(EngineError::NoDocument)?;
@@ -604,11 +604,22 @@ fn reload_frame(s: &mut Session, _p: &Value) -> Result<Value> {
                 msg: format!("the footage now has {} frames, so it has no frame {} to reload", frames.len(), at + 1),
             });
         }
+        // A layer saved before footage frames were stored has no footage stack, and what it shows
+        // may be painted. Its footage is the file's frames, not its painted ones, so Restore Frame
+        // can still discard paint on the other frames. Nothing says what its frame at the
+        // playhead was before, so that one is taken as unpainted.
+        let legacy = v.original_frames.is_none();
+        let n = v.frames.len();
+        let original = v.original_frames.get_or_insert_with(|| (0..n).map(|i| frames.get(i).cloned().unwrap_or_else(|| blank_of(fmt))).collect());
         let fresh = frames.swap_remove(at);
-        let original = v.original_frames.get_or_insert_with(|| v.frames.clone());
-        if let (Some(shown), Some(footage)) = (v.frames.get_mut(at), original.get_mut(at)) {
-            *shown = fresh.clone();
-            *footage = fresh;
+        // Paint on the frame stays: the shown frame follows the file only while it is still the
+        // footage. Restore Frame and Show Altered Video off then show the new file frame.
+        let unpainted = legacy || original.get(at).is_none_or(|footage| v.frames.get(at) == Some(footage));
+        if let Some(footage) = original.get_mut(at) {
+            *footage = fresh.clone();
+        }
+        if unpainted && let Some(shown) = v.frames.get_mut(at) {
+            *shown = fresh;
         }
         Ok(())
     })?;
