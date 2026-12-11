@@ -203,8 +203,9 @@ fn text_corrected_before_leaving_the_field_raises_no_alert() {
 
 #[test]
 fn save_and_load_keep_the_chosen_style() {
-    let (family, other) = family_with_faces();
+    // The font list fills when the app starts, so the dialog opens first.
     let (mut h, id) = opened();
+    let (family, other) = family_with_faces();
     set(&mut h, id, "font", json!(family));
     set(&mut h, id, "fontStyle", json!(other));
     let xml = super::settings_text(h.state(), id).expect("the dialog is open");
@@ -214,4 +215,34 @@ fn save_and_load_keep_the_chosen_style() {
     h.run_steps(3);
     assert_eq!(field(&h, id, "font"), json!(family), "{xml}");
     assert_eq!(field(&h, id, "fontStyle"), json!(other), "{xml}");
+}
+
+/// Automation and Load… go through the same 4..72 pt as typing (CodeRabbit on #22429): a number past it takes the
+/// closest end, a fraction inside it stays, and a value that is no number is refused and keeps the previous size.
+#[test]
+fn a_size_set_from_outside_stays_in_4_to_72() {
+    let (mut h, id) = opened();
+    for (value, kept) in [(json!(100), 72.0), (json!(2), 4.0), (json!(-5.5), 4.0), (json!(12.5), 12.5), (json!(72), 72.0)] {
+        set(&mut h, id, "fontSize", value.clone());
+        assert_eq!(field(&h, id, "fontSize"), json!(kept), "{value}");
+    }
+    let ctx = h.ctx.clone();
+    for value in [json!("abc"), json!(null), json!(true)] {
+        let refused = h.state_mut().framework.dialogs.set_json_field(&ctx, id, "fontSize", value.clone());
+        assert!(refused.is_err(), "{value} is refused");
+        assert_eq!(field(&h, id, "fontSize"), json!(72.0), "{value}: the previous size stays");
+    }
+    assert!(messages(&h).is_empty(), "no alert for automation: {:?}", messages(&h));
+}
+
+#[test]
+fn a_loaded_size_past_4_to_72_takes_the_closest_end() {
+    let (mut h, id) = opened();
+    set(&mut h, id, "fontSize", json!(30));
+    let xml = super::settings_text(h.state(), id).expect("the dialog is open");
+    assert!(xml.contains("size=\"30\""), "{xml}");
+    let ctx = h.ctx.clone();
+    super::load(h.state_mut(), &ctx, id, "Contact Sheet II.xml", xml.replace("size=\"30\"", "size=\"100\"").as_bytes());
+    h.run_steps(3);
+    assert_eq!(field(&h, id, "fontSize"), json!(72.0), "{xml}");
 }

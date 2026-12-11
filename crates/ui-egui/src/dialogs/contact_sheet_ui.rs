@@ -81,7 +81,10 @@ fn build(saved: &Value) -> Vec<Param> {
         Param::new("caption", tl!("Use Filename as Caption"), ParamKind::bool(true)),
         Param::new("font", tl!("Font"), ParamKind::choice(font_options(&font), Some(font.clone()))).searchable().enabled_when("caption", true),
         Param::new("fontStyle", tl!("Style"), ParamKind::choice(style_options(&font), Some(first_style(&font)))).enabled_when("caption", true),
-        Param::custom("fontSize", tl!("Font size"), font_size_row).opens_with(FieldValue::Number(DEFAULT_FONT_PT)).enabled_when("caption", true),
+        Param::custom("fontSize", tl!("Font size"), font_size_row)
+            .opens_with(FieldValue::Number(DEFAULT_FONT_PT))
+            .on_set(set_font_size)
+            .enabled_when("caption", true),
     ]
 }
 
@@ -294,9 +297,20 @@ fn font_size_row(ui: &mut egui::Ui, fields: &mut DialogFields, cx: &mut CustomCo
     shown.edit.response
 }
 
-/// The caption size in `fields`: a number the row wrote, or one automation or Load… set (kept as JSON).
+/// The caption size in `fields`: a number the row wrote, or one automation or Load… set (kept as JSON), held to
+/// [`FONT_PT`].
 fn font_size(fields: &DialogFields) -> Option<f64> {
-    fields.get("fontSize").and_then(|v| serde_json::to_value(v).ok()).and_then(|v| v.as_f64()).filter(|v| v.is_finite())
+    let (lo, hi) = FONT_PT.into_inner();
+    fields.get("fontSize").and_then(|v| serde_json::to_value(v).ok()).and_then(|v| v.as_f64()).filter(|v| v.is_finite()).map(|v| v.clamp(lo, hi))
+}
+
+/// A caption size set from outside the row (`ui.dialog.set`, Load…): a number past [`FONT_PT`] takes the closest end,
+/// as a typed one does; a value that is no number is refused and the size stays.
+fn set_font_size(fields: &mut DialogFields, key: &str, value: Value) -> Result<(), String> {
+    let (lo, hi) = FONT_PT.into_inner();
+    let size = value.as_f64().filter(|v| v.is_finite()).ok_or_else(|| format!("{key} must be a number from {lo} to {hi}, got {value}"))?;
+    fields.set(key, FieldValue::Number(size.clamp(lo, hi)));
+    Ok(())
 }
 
 /// The alert the caption size row left in this pass, once (#13690).
