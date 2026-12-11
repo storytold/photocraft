@@ -162,8 +162,9 @@ pub(crate) fn path_target(app: &PhotocraftApp, x: f64, y: f64) -> Option<PathCli
 /// type), where Photoshop keeps the plain I-beam. The type hit is only tested over a path, so a
 /// hover elsewhere lays out nothing. Nothing while a type edit is open (a click then commits rather
 /// than starting new type). While the button is held (`press` is where it went down) it is what the
-/// release makes: nothing once the drag is a text box, else the path click at the press.
-pub(crate) fn hover_path_target(app: &mut PhotocraftApp, x: f64, y: f64, shift: bool, press: Option<[f64; 2]>) -> Option<PathClick> {
+/// release makes: nothing once the drag is a text box, else the path click at the press. The type hit is the
+/// remembered [`hover_hit`], so a still pointer over a path lays out nothing again.
+pub(crate) fn hover_path_target(app: &mut PhotocraftApp, state: &TypeState, x: f64, y: f64, shift: bool, press: Option<[f64; 2]>) -> Option<PathClick> {
     if app.ui.text_edit.is_some() {
         return None;
     }
@@ -172,7 +173,7 @@ pub(crate) fn hover_path_target(app: &mut PhotocraftApp, x: f64, y: f64, shift: 
         return if makes_box(app, start, [x, y]) { None } else { path_target(app, start[0], start[1]) };
     }
     let target = path_target(app, x, y)?;
-    (shift || hit_layer(app, x, y).is_none()).then_some(target)
+    (shift || hover_hit(app, state, x, y).is_none()).then_some(target)
 }
 
 /// The type layer a plain press at document `(x, y)` would edit ([`hit_layer`]), remembered in `state` for the same
@@ -511,7 +512,7 @@ impl CanvasTool for TypeTool<'_> {
         let (Some(pointer), Some(space)) = (cx.pointer, cx.space()) else { return Cursor::System(CursorIcon::Text) };
         let at = space.view.to_doc(pointer.pos);
         let press = self.state.press.map(|p| [p.x, p.y]);
-        self.scope.with_app(|app| match hover_path_target(app, at.x, at.y, cx.mods.shift, press) {
+        self.scope.with_app(|app| match hover_path_target(app, self.state, at.x, at.y, cx.mods.shift, press) {
             Some(PathClick::Area { .. }) => Cursor::from(PaintedCursor::type_on(false)),
             Some(PathClick::OnPath { .. }) => Cursor::from(PaintedCursor::type_on(true)),
             // The Vertical Type tool's I-beam lies on its side inside a dotted box, over text too; the
