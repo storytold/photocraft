@@ -69,7 +69,12 @@ pub fn invoke(app: &mut PhotocraftApp, ctx: &egui::Context, id: &str, params: &V
             dialog(crate::filter_dialog::open(app, "edit.colorSettings"))
         }
         "edit.fade" | "edit.findAndReplaceText" | "edit.defineBrushPreset" | "edit.defineCustomShape" | "edit.autoAlignLayers" | "edit.autoBlendLayers" => {
-            if !app.session.is_enabled(id) {
+            // Define Custom Shape judges and stores the path targeted in the Paths panel, as the menu item does.
+            let params = match (id, crate::menus::targeted_custom_shape_path(app)) {
+                ("edit.defineCustomShape", Some(path)) => json!({"path": path}),
+                _ => Value::Null,
+            };
+            if !app.session.is_enabled_with(id, &params) {
                 return Some(Err(photocraft_engine::commands::find(id)
                     .map_or("not available".into(), |c| format!("{} is not available right now", c.label.trim_end_matches('…')))));
             }

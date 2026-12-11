@@ -234,6 +234,20 @@ pub(super) fn translated_menu_label(lang: crate::i18n::Lang, id: &str, label: &s
     crate::i18n::tr_id(lang, id, label).to_string()
 }
 
+/// The path Define Custom Shape takes from the Paths panel: `"work"` or the name of the targeted saved path, when it
+/// has anything to define. The layer's own path row (`"layer"`) is the shape-layer case, not a targeted path.
+pub(crate) fn targeted_custom_shape_path(app: &PhotocraftApp) -> Option<String> {
+    let s = app.session.active()?;
+    let ok = |p: &photocraft_doc::Path| !p.subpaths.is_empty();
+    let name = app.ui.selected_path.as_deref()?;
+    let found = match name {
+        "layer" => false,
+        "work" => s.doc.work_path.as_ref().is_some_and(ok),
+        name => s.doc.paths.iter().any(|n| n.name == name && ok(&n.path)),
+    };
+    found.then(|| name.to_owned())
+}
+
 /// Define Custom Shape, as in Photoshop (#14285): a saved path or the Work Path targeted in the
 /// Paths panel enables it with any tool. Otherwise only a shape layer or a layer with a vector
 /// mask does, and only with a path tool, Move or Type. Tools the reference wasn't measured with
@@ -244,12 +258,7 @@ fn define_custom_shape_enabled(app: &PhotocraftApp) -> bool {
         return false;
     };
     let ok = |p: &photocraft_doc::Path| !p.subpaths.is_empty();
-    let targeted = match app.ui.selected_path.as_deref() {
-        // The layer's own path row is the shape-layer case below.
-        None | Some("layer") => false,
-        Some("work") => s.doc.work_path.as_ref().is_some_and(ok),
-        Some(name) => s.doc.paths.iter().any(|n| n.name == name && ok(&n.path)),
-    };
+    let targeted = targeted_custom_shape_path(app).is_some();
     if targeted {
         return true;
     }

@@ -27,9 +27,9 @@ pub use invoke::invoke;
 pub(crate) use invoke::{invoke_unguarded, panel_alias};
 pub use items::{MenuModel, base_rows, is_live, menu_rows, model, row};
 pub use state::is_enabled;
-pub(crate) use state::reveal_label;
 #[cfg(test)]
 use state::translated_menu_label;
+pub(crate) use state::{reveal_label, targeted_custom_shape_path};
 
 /// What may run from the menus now: the gate (a dialog, the shortcut recorder) and the per-command
 /// rules (a full-window workspace, a pending crop). Both bars, the runtime's command gate and

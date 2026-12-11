@@ -162,3 +162,23 @@ fn a_targeted_saved_path_enables_it_with_an_unmeasured_tool() {
     app.ui.selected_path = Some("Badge".into());
     assert!(enabled_with(&mut app, Tool::CloneStamp), "the targeted saved path wins over the engine's rule");
 }
+
+/// With a saved path targeted and a pixel layer active, the menu item opens the dialog, and OK defines that path:
+/// the opener and the dialog both hand the targeted name on, as the menu's enabled state does.
+#[test]
+fn a_targeted_saved_path_opens_the_dialog_and_is_the_one_defined() {
+    use craft::ui::patterns::form_dialogs::HostedParamDialog;
+    let mut app = app();
+    app.ui.selected_path = Some("Badge".into());
+    assert!(crate::menus::is_enabled(&app, ID));
+    let ctx = egui::Context::default();
+    let opened = crate::prefs_ui::invoke(&mut app, &ctx, ID, &json!({})).expect("the Edit menu opens it").expect("it opens with a path targeted");
+    assert!(opened.get("dialog").is_some());
+    crate::dialogs::testing::show(&mut app);
+    let params = crate::filter_dialog::command_params(ID, app.framework.dialogs.get::<HostedParamDialog>().expect("the dialog is open").fields());
+    assert_eq!(params.get("path").and_then(|p| p.as_str()), Some("Badge"));
+    let mut params = params;
+    params["name"] = json!("Badge shape");
+    app.session.execute(ID, params).expect("the targeted path is defined");
+    assert_eq!(app.session.edit_state.custom_shapes.len(), 1);
+}
