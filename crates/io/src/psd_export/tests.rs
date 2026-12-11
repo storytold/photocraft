@@ -664,9 +664,8 @@ fn a_byte_value_and_the_layer_limit_hold_at_their_extremes() {
     assert!(within_psd_limit(Rect::new(1_000_000, 0, 1_300_000, 1)));
 }
 
-/// A mask is held to the same limits: one past 300000 px, and a sparse one within it whose box
-/// is too large to gather, are errors (the caller saves the layer without the mask), never a
-/// huge dense buffer. A small mask still writes its channel.
+/// A mask is held to the PSD size limit: one past 300000 px is an error (the caller saves the
+/// layer without the mask). A small mask still writes its channel.
 #[test]
 fn a_mask_past_the_size_limits_is_an_error() {
     use photocraft_geom::Rect;
@@ -680,13 +679,13 @@ fn a_mask_past_the_size_limits_is_an_error() {
         m
     };
     assert!(ex.mask(&mask(&[(0, 0), (300_000, 0)]), None).is_err(), "past 300000 px");
-    assert!(ex.mask(&mask(&[(0, 0), (299_998, 299_998)]), None).is_err(), "a sparse box too large to gather");
     let (_, channel) = ex.mask(&mask(&[(0, 0), (1, 1)]), None).unwrap();
     assert!(channel.is_some());
 }
 
 /// autocraft-bot on #10262: a dense mask past the gather size is written band by band, as a layer
-/// is, to the bytes of one written whole; only a sparse box that large is refused (above).
+/// is, to the bytes of one written whole. A sparse or edge-only mask (a vignette, a frame) past
+/// that size is written the same way, not refused.
 #[test]
 fn a_dense_mask_past_the_gather_size_is_written_band_by_band() {
     use photocraft_geom::Rect;
@@ -707,6 +706,28 @@ fn a_dense_mask_past_the_gather_size_is_written_band_by_band() {
         assert!(banded::BANDS_DONE.get() > 0, "{rows} rows a band: written in bands");
         assert_eq!(channel.expect("a mask channel"), whole, "{rows} rows a band: the bytes of one written whole");
     }
+}
+
+#[test]
+fn an_edge_only_mask_past_the_gather_size_is_written_band_by_band() {
+    use photocraft_geom::Rect;
+    let doc = document(600, 600);
+    let ex = writer(&doc);
+    // A frame: a reveal-all mask with only a border painted, so its tiles cover little of the box.
+    let mut m = photocraft_doc::LayerMask::reveal_all();
+    let (w, b) = (600, 8);
+    for r in [Rect::new(0, 0, w, b), Rect::new(0, w - b, w, w), Rect::new(0, b, b, w - b), Rect::new(w - b, b, w, w - b)] {
+        let n = (r.width() * r.height()) as usize;
+        m.surface.write_region(r, &vec![0.25; n]);
+    }
+    let (_, whole) = ex.mask(&m, None).unwrap();
+    banded::BANDS_DONE.set(0);
+    banded::BANDS_FOR_TESTS.set(Some((0, 50 * 600 + 3)));
+    let banded_mask = ex.mask(&m, None);
+    banded::BANDS_FOR_TESTS.set(None);
+    let (_, channel) = banded_mask.expect("a sparse mask is written, not refused");
+    assert!(banded::BANDS_DONE.get() > 0, "written in bands");
+    assert_eq!(channel, whole, "the bytes of one written whole");
 }
 
 /// The layer record of a layer whose user mask is past the limits: the mask is left out (no

@@ -295,21 +295,11 @@ impl Ex<'_> {
         if !within_psd_limit(r) {
             return Err(format!("it spans {}×{} px, past the PSD limit of {} px", r.width(), r.height(), photocraft_psd::header::MAX_DIMENSION));
         }
-        // Past the gather size a mask is written band by band, as a layer is (`banded`), so a
-        // dense full-canvas mask still saves (autocraft-bot on #10262). A few pixels far apart
-        // within the limit can still make such a box: when the tiles the mask holds cover less
-        // than half of it, it is refused and the layer saves without it, rather than encoding a
-        // box of mostly nothing band after band (#8612).
+        // Past the gather size a mask is written band by band, as a layer is (`banded`), however
+        // sparse: empty tiles read as the default pixel, so dense, edge-only and sparse masks all
+        // save (autocraft-bot on #10262).
         let dense = u64::from(r.width()).saturating_mul(u64::from(r.height())).saturating_mul(s.format().bytes_per_pixel() as u64);
         let banded = dense > banded::banded_from();
-        if banded {
-            let tile = u64::from(photocraft_geom::TILE_SIZE.unsigned_abs()).pow(2);
-            let held = (s.tile_count() as u64).saturating_mul(tile);
-            let area = u64::from(r.width()).saturating_mul(u64::from(r.height()));
-            if held.saturating_mul(2) < area {
-                return Err(format!("it spans {}×{} px but holds pixels in little of it, too sparse to write", r.width(), r.height()));
-            }
-        }
         let (w, h) = (r.width() as usize, r.height() as usize);
         let plane = if r.is_empty() || banded { Vec::new() } else { deinterleave(&s.to_interleaved(r), 1, self.mask_fmt.sample, &[false]).remove(0) };
         let mut flags = 0u8;
