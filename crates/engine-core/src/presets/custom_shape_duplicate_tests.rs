@@ -249,3 +249,37 @@ fn a_padded_name_in_a_library_group_of_the_custom_name_is_matched_as_given() {
     assert_eq!(placed_knots(&mut s, json!({"preset": " TriS ", "group": CUSTOM_GROUP})), 4, "the library's padded square");
     assert_eq!(placed_knots(&mut s, json!({"preset": "TriS", "group": CUSTOM_GROUP})), 3, "the custom triangle");
 }
+
+/// Two library groups `Set` and ` Set ` (a saved or migrated library keeps a padded group name), each with a "Badge" at
+/// position 0: a positional reference to ` Set ` places, renames and deletes the Badge of ` Set `, not the one of `Set`.
+#[test]
+fn a_position_in_a_padded_group_name_counts_in_that_group() {
+    let two_sets = || {
+        let mut s = two_tris();
+        let mut shapes = super::all_groups(&s).pop().unwrap().items;
+        let (mut square, mut triangle) = (shapes.swap_remove(1), shapes.swap_remove(0));
+        (triangle.name, square.name) = ("Badge".into(), "Badge".into());
+        s.presets_mut().shapes.push(super::Group::new("Set", vec![triangle]));
+        s.presets_mut().shapes.push(super::Group::new(" Set ", vec![square]));
+        s
+    };
+    let badges = |s: &Session| -> Vec<(String, usize)> {
+        s.presets()
+            .shapes
+            .iter()
+            .flat_map(|g| g.items.iter().filter(|i| i.name == "Badge" || i.name == "Mine").map(|i| (g.name.clone(), knots(&i.path))))
+            .collect()
+    };
+    let mut s = two_sets();
+    assert_eq!(placed_knots(&mut s, json!({"preset": "Badge", "group": " Set ", "position": 0})), 4, "the square of \" Set \"");
+    assert_eq!(placed_knots(&mut s, json!({"preset": "Badge", "group": "Set", "position": 0})), 3, "the triangle of \"Set\"");
+    edit(&mut s, json!({"action": "delete", "preset": "Badge", "group": " Set ", "position": 0})).unwrap();
+    assert_eq!(badges(&s), [("Set".to_string(), 3)], "only the Badge of \" Set \" is deleted");
+    let mut s = two_sets();
+    edit(&mut s, json!({"action": "rename", "preset": "Badge", "group": " Set ", "position": 0, "name": "Mine"})).unwrap();
+    assert_eq!(badges(&s), [("Set".to_string(), 3), (" Set ".to_string(), 4)]);
+    assert_eq!(s.presets().shapes.iter().find(|g| g.name == " Set ").unwrap().items[0].name, "Mine");
+    // A padded group name no group has still finds the group of the trimmed name.
+    let mut s = two_sets();
+    assert_eq!(placed_knots(&mut s, json!({"preset": "Badge", "group": "  Set", "position": 0})), 3, "the trimmed fallback");
+}
