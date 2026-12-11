@@ -1,6 +1,7 @@
 //! The Navigator panel: the framework's `NavigatorPanel` bound to the active document's main canvas view,
 //! with the document's picture in its preview box.
 
+use craft::behavior::EditEvent;
 use craft::behavior::kurbo::Size;
 use craft::theme::variant::Tone;
 use craft::ui::canvas::{AppPaint, NavigatorPreview};
@@ -35,9 +36,13 @@ pub(super) fn navigator(app: &mut PhotocraftApp, ui: &mut egui::Ui) {
         let ppp = app.canvas_ppp();
         let target = app.ui.views.get_mut(idx);
         if let Some(target) = target {
-            // The ease starts from the zoom the view has now, so it is requested before the zoom changes.
+            // The ease starts from the zoom the view has now, so it is requested before the zoom changes. Only a
+            // single step eases (a button, a click on the slider's track, a typed value): during a slider drag the
+            // canvas follows the pointer, since the panel reads the eased camera back each pass and an ease that had
+            // only just begun would put the drag back where it started (#22013).
+            let dragging = (&out.view).into_iter().any(|e| matches!(e, EditEvent::Begin { .. } | EditEvent::Update { .. }));
             let zoom = (view.zoom * f64::from(ppp)) as f32;
-            if (zoom - target.zoom).abs() > target.zoom.abs() * 1e-5 {
+            if !dragging && (zoom - target.zoom).abs() > target.zoom.abs() * 1e-5 {
                 target.request_zoom_animation(animated_zoom);
             }
             target.set_from(&view, ppp);
