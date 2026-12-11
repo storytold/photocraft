@@ -46,6 +46,9 @@ pub struct TypeSteps {
     /// The changes `type.editStep` stepped back from, the next one last.
     #[plain_data(assume = "documents and JSON values: plain data")]
     forward: Vec<Undone>,
+    /// Where the new text's `type.create` entry the session's keystrokes fold into is in the
+    /// journal: it carries the session's key only when the new text was made with it.
+    folded: Option<usize>,
 }
 
 impl TypeSteps {
@@ -75,6 +78,11 @@ impl TypeSteps {
         if self.key.as_deref() == Some(key) && latest == Some(key) { (self.back.len(), self.forward.len()) } else { (0, 0) }
     }
 
+    /// The session's keystrokes folded into the journal entry at `at`.
+    pub(crate) fn folded_into(&mut self, at: usize) {
+        self.folded = Some(at);
+    }
+
     /// The documents the steps hold, which count against the history's memory budget.
     pub(crate) fn documents(&self) -> impl Iterator<Item = &Document> {
         self.back.iter().map(|(d, _)| &**d).chain(self.forward.iter().map(|u| &*u.doc))
@@ -101,11 +109,26 @@ fn of_session(p: &Value, key: &str) -> bool {
 }
 
 /// Where session `key`'s last journal entry is, or the new text's own entry its keystrokes fold
-/// into (it carries the session's key too), past the recording's start: entries journaled after it
-/// outside history (a new swatch, another document's new text) are passed over.
+/// into, past the recording's start: entries journaled after it outside history (a new swatch,
+/// another document's new text) are passed over.
 fn session_entry(s: &Session, key: &str) -> Option<usize> {
     let start = s.recording.target.map_or(0, |(start, _)| start);
-    (start..s.journal.len()).rev().find(|&i| of_session(&s.journal[i].1, key))
+    let folded = s.active().and_then(|st| st.type_steps.folded);
+    (start..s.journal.len()).rev().find(|&i| of_session(&s.journal[i].1, key) || folded == Some(i))
+}
+
+/// Keep every document's folded entry pointing at it after the journal entry at `at` went out
+/// (`inserted` false) or came in.
+fn shift_folded(s: &mut Session, at: usize, inserted: bool) {
+    for st in &mut s.docs {
+        if let Some(folded) = &mut st.type_steps.folded {
+            if inserted && *folded >= at {
+                *folded += 1;
+            } else if !inserted && *folded > at {
+                *folded -= 1;
+            }
+        }
+    }
 }
 
 /// Take session `key`'s last journal entry out, with where it was: entries journaled after it
@@ -116,7 +139,9 @@ fn take_entry(s: &mut Session, key: &str) -> Option<(usize, Entry)> {
     if s.journal[at].0 == "type.create" {
         return None;
     }
-    Some((at, s.journal.remove(at)))
+    let entry = s.journal.remove(at);
+    shift_folded(s, at, false);
+    Some((at, entry))
 }
 
 /// Forget every document's type editing steps: a recording starts, or takes what it has so far,
@@ -196,7 +221,11 @@ fn edit_step(s: &mut Session, p: &Value) -> Result<Value> {
     let folded = if redo { fold_before } else { fold };
     s.typed_layer = fold;
     match redone {
-        Some((at, entry)) => s.journal.insert(at.min(s.journal.len()), entry),
+        Some((at, entry)) => {
+            let at = at.min(s.journal.len());
+            s.journal.insert(at, entry);
+            shift_folded(s, at, true);
+        }
         None if !popped => refold_text(s, key, folded),
         None => {}
     }

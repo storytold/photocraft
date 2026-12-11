@@ -319,3 +319,18 @@ fn purging_histories_counts_the_steps() {
     let freed = r["bytes"].as_u64().unwrap() as usize;
     assert!(freed > 0 && freed <= held, "{r}");
 }
+
+/// A step sets the new text's entry the session's keystrokes folded into even when the new text
+/// was made without the session's key.
+#[test]
+fn a_step_sets_the_folded_entry_of_a_new_text_made_without_the_key() {
+    let mut s = session();
+    let id = s.execute("type.create", json!({"x": 10, "y": 50, "text": "", "size": 20})).unwrap()["layer"].as_u64().unwrap();
+    type_folded(&mut s, "type-1", "Hello");
+    type_folded(&mut s, "type-1", "X");
+    assert_eq!(step(&mut s, "type-1", "back")["stepped"], true);
+    assert_eq!(text(&s, id), "Hello");
+    assert_eq!(replayed(&s), [text(&s, id)], "{:?}", s.journal);
+    step(&mut s, "type-1", "forward");
+    assert_eq!(replayed(&s), [text(&s, id)], "{:?}", s.journal);
+}
