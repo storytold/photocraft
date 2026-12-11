@@ -1148,21 +1148,40 @@ pub(crate) struct PhotoThumbs<'a> {
 struct ThumbPaper {
     colors: [[u8; 3]; 2],
     points: f32,
+    /// The side, in points, of the box the Layers rows fit a picture's longer side into; 0 with no thumbnails.
+    fit: f32,
 }
 
 impl ThumbPaper {
     fn of(app: &PhotocraftApp) -> Self {
         let grid = &app.session.prefs().transparency_and_gamut;
         let colors = if grid.square().is_some() { grid.colors() } else { [[255; 3]; 2] };
-        let points = StyleCx::with_root(app.ctx(), |cx| cx.tokens.size.checker);
-        Self { colors, points }
+        let size = app.ui.layers_settings.options.thumbnail_size;
+        let (points, fit) = StyleCx::with_root(app.ctx(), |cx| {
+            let tokens = cx.tokens;
+            let fits = &tokens.size.thumb.fit;
+            // As the list row fits its picture: a token side, or for a custom size the row less the room around the
+            // box and its frame.
+            let fit = match size {
+                ThumbSize::Small => fits.sm,
+                ThumbSize::Medium => fits.md,
+                ThumbSize::Large => fits.lg,
+                ThumbSize::Custom(points) => (f32::from(points.get()) - (2.0 * tokens.space.gap.row + tokens.stroke.thin) - 2.0 * tokens.stroke.thin).max(0.0),
+                _ => 0.0,
+            };
+            (tokens.size.checker, fit)
+        });
+        Self { colors, points, fit }
     }
 
-    /// How many texels of the thumbnail image make a point on screen. The image's side is the cell's rounded up to a
-    /// multiple of 16 and is scaled down into the cell, by up to 15 pixels; the cell is somewhere in that range, so
-    /// take the middle of it, which keeps a grid cell near the theme's size on screen.
-    fn texels_per_point(request: &ThumbRequest) -> f32 {
+    /// How many texels of the thumbnail image make a point on screen. The image's longer side, `request.side`, is
+    /// scaled into the row's fit box, so a point is `side / fit` texels. With no fit box (no thumbnails), the image's
+    /// side is the cell's rounded up to a multiple of 16, by up to 15 pixels; take the middle of that range.
+    fn texels_per_point(&self, request: &ThumbRequest) -> f32 {
         let side = request.side.max(1) as f32;
+        if self.fit > 0.0 {
+            return side / self.fit;
+        }
         request.pixels_per_point * side / (side - 7.5).max(1.0)
     }
 
@@ -1177,7 +1196,7 @@ impl ThumbPaper {
     /// `image` over the grid, opaque, blended as the shared thumbnail painter blends a picture over its own grid; this
     /// grid then covers that one.
     fn under(&self, mut image: egui::ColorImage, request: &ThumbRequest) -> egui::ColorImage {
-        let texels_per_point = Self::texels_per_point(request);
+        let texels_per_point = self.texels_per_point(request);
         let width = image.size[0];
         for (i, pixel) in image.pixels.iter_mut().enumerate() {
             if pixel.a() < 255 {
@@ -1189,7 +1208,7 @@ impl ThumbPaper {
     }
 
     fn revision(&self) -> impl std::hash::Hash {
-        (self.colors, self.points.to_bits())
+        (self.colors, self.points.to_bits(), self.fit.to_bits())
     }
 }
 
@@ -1229,7 +1248,7 @@ impl LayerThumbDisplay {
 
         // The shared thumbnail painter blends its picture in sRGB. Composite the checker here
         // in linear light, including the fully transparent texels, so its grid stays continuous.
-        let texels_per_point = ThumbPaper::texels_per_point(request);
+        let texels_per_point = paper.texels_per_point(request);
         let paper_at = |i: usize| paper.at(i, w as usize, texels_per_point).map(|v| srgb_to_linear(f32::from(v) / 255.0));
         // When the canvas accepts the linear sRGB values directly, keep the full range until
         // after blending. Other profiles use the shared canvas transform before the UI blend.
