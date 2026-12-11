@@ -1184,67 +1184,83 @@ fn artboards_to_files(s: &mut Session, p: &Value) -> Result<Value> {
     let prefix = p.get("prefix").and_then(Value::as_str).map(str::to_string).unwrap_or_else(|| stem(&d.doc.name));
     let overlapping = overlapping_param(p, cmd)?;
     let doc = d.doc.clone();
-    let guard = ScratchGuard::new(&doc)?;
-    let mut boards = chosen_documents(&doc, p, overlapping)?;
-    if boards.is_empty() {
-        return Err(bad(cmd, "no matching artboards"));
-    }
-    let file_type = FileType::of(&format, cmd)?;
-    // Include Background in Export unticked (#13631): each board's white fill is left out of the
-    // files that keep transparency, before the name border extends the canvas.
-    if !includes_background(p, &file_type) {
-        for one in &mut boards {
-            drop_white_fill(one);
-        }
-    }
-    if let Some(o) = &border {
-        for one in &mut boards {
-            add_name_border(one, o, cmd)?;
-        }
-    }
-    let truecolour = matches!(file_type, FileType::Png24);
-    let ext = match file_type {
-        FileType::Pdf => {
-            // The reference application's Multi-Page Document: the bottom artboard is page 1, and
-            // each page is the board's pixel size at 72 ppi.
-            let mut pages = Vec::new();
-            for one in boards.iter().rev() {
-                pages.push((one.size.width, one.size.height, 72.0, jpeg_page(one, save.quality.or(Some(10.0)), cmd)?));
+    let p = p.clone();
+    // Building, encoding and writing every board took the window over a minute for a storyboard,
+    // long enough for the compositor to close it. From the desktop app it runs on a worker.
+    crate::jobs::run(
+        s,
+        "Artboards to Files",
+        false,
+        move |ctx| {
+            ctx.progress(0.0, "Artboards to Files");
+            let guard = ScratchGuard::new(&doc)?;
+            let mut boards = chosen_documents(&doc, &p, overlapping)?;
+            if boards.is_empty() {
+                return Err(bad(cmd, "no matching artboards"));
             }
-            let name = if prefix.is_empty() { stem(&doc.name) } else { prefix };
-            let path = join(&dir, &format!("{}.pdf", sanitize(&name)));
-            guard.check()?;
-            write_file(&path, &raster_pdf(&pages))?;
-            return Ok(json!({"files": [path], "warnings": []}));
-        }
-        FileType::Png8 => None,
-        FileType::Png24 => Some("png".to_string()),
-        FileType::Save(ext) => Some(ext),
-    };
-    let extension = ext.as_deref().unwrap_or("png");
-    let names: Vec<&str> = boards.iter().map(|one| one.name.as_str()).collect();
-    let stems = artboard_file_stems(&prefix, &names, HYPHENATED_FORMATS.contains(&extension));
-    let mut files = Vec::new();
-    let mut warnings = Vec::new();
-    for (mut one, name) in boards.into_iter().zip(stems) {
-        // Export Options of the file type (#13636): PNG-8 and PNG-24 take PNG's.
-        board.apply(&mut one, extension);
-        let path = join(&dir, &format!("{name}.{extension}"));
-        let (bytes, warned) = match &ext {
-            Some(_) if truecolour && one.mode != ColorMode::Rgb => encode(&rgb_copy(&one)?, &path, save)?,
-            Some(_) => encode(&one, &path, save)?,
-            // The PNG-8 writer does not interlace; say so, as the palette PNG path of a save does.
-            None if save.png_interlaced == Some(true) => {
-                (png8(&one, cmd)?, vec!["written without interlacing: the PNG-8 exporter does not interlace".to_owned()])
+            let file_type = FileType::of(&format, cmd)?;
+            // Include Background in Export unticked (#13631): each board's white fill is left out of the
+            // files that keep transparency, before the name border extends the canvas.
+            if !includes_background(&p, &file_type) {
+                for one in &mut boards {
+                    drop_white_fill(one);
+                }
             }
-            None => (png8(&one, cmd)?, Vec::new()),
-        };
-        guard.check()?;
-        write_file(&path, &bytes)?;
-        warnings.extend(warned.into_iter().map(|w| format!("{name}.{extension}: {w}")));
-        files.push(path);
-    }
-    Ok(json!({"files": files, "warnings": warnings}))
+            if let Some(o) = &border {
+                for one in &mut boards {
+                    add_name_border(one, o, cmd)?;
+                }
+            }
+            let truecolour = matches!(file_type, FileType::Png24);
+            let ext = match file_type {
+                FileType::Pdf => {
+                    // The reference application's Multi-Page Document: the bottom artboard is page 1, and
+                    // each page is the board's pixel size at 72 ppi.
+                    let mut pages = Vec::new();
+                    for one in boards.iter().rev() {
+                        ctx.check()?;
+                        pages.push((one.size.width, one.size.height, 72.0, jpeg_page(one, save.quality.or(Some(10.0)), cmd)?));
+                    }
+                    let name = if prefix.is_empty() { stem(&doc.name) } else { prefix };
+                    let path = join(&dir, &format!("{}.pdf", sanitize(&name)));
+                    guard.check()?;
+                    write_file(&path, &raster_pdf(&pages))?;
+                    return Ok(json!({"files": [path], "warnings": []}));
+                }
+                FileType::Png8 => None,
+                FileType::Png24 => Some("png".to_string()),
+                FileType::Save(ext) => Some(ext),
+            };
+            let extension = ext.as_deref().unwrap_or("png");
+            let names: Vec<&str> = boards.iter().map(|one| one.name.as_str()).collect();
+            let stems = artboard_file_stems(&prefix, &names, HYPHENATED_FORMATS.contains(&extension));
+            let mut files = Vec::new();
+            let mut warnings = Vec::new();
+            let n = boards.len();
+            for (i, (mut one, name)) in boards.into_iter().zip(stems).enumerate() {
+                ctx.check()?;
+                ctx.progress(i as f32 / n as f32, &format!("Artboard {} of {n}", i + 1));
+                // Export Options of the file type (#13636): PNG-8 and PNG-24 take PNG's.
+                board.apply(&mut one, extension);
+                let path = join(&dir, &format!("{name}.{extension}"));
+                let (bytes, warned) = match &ext {
+                    Some(_) if truecolour && one.mode != ColorMode::Rgb => encode(&rgb_copy(&one)?, &path, save)?,
+                    Some(_) => encode(&one, &path, save)?,
+                    // The PNG-8 writer does not interlace; say so, as the palette PNG path of a save does.
+                    None if save.png_interlaced == Some(true) => {
+                        (png8(&one, cmd)?, vec!["written without interlacing: the PNG-8 exporter does not interlace".to_owned()])
+                    }
+                    None => (png8(&one, cmd)?, Vec::new()),
+                };
+                guard.check()?;
+                write_file(&path, &bytes)?;
+                warnings.extend(warned.into_iter().map(|w| format!("{name}.{extension}: {w}")));
+                files.push(path);
+            }
+            Ok(json!({"files": files, "warnings": warnings}))
+        },
+        |_, v| Ok(v),
+    )
 }
 
 /// The scratch state an export starts from. Building artboards copies their pixels (and the
@@ -1507,39 +1523,52 @@ fn artboards_to_pdf(s: &mut Session, p: &Value) -> Result<Value> {
         Some(v) => v.as_bool().ok_or_else(|| bad(cmd, "`reversePageOrder` must be true or false"))?,
     };
     let overlapping = overlapping_param(p, cmd)?;
-    let guard = ScratchGuard::new(&doc)?;
-    let mut pages = Vec::new();
-    let mut names = Vec::new();
-    // Pages go bottom artboard of the Layers panel first, as in the reference application (#13643);
-    // `chosen_board_documents` lists them top first, the order Artboards to Files keeps.
-    for (id, mut one) in chosen_board_documents(&doc, p, overlapping)?.into_iter().rev() {
-        // A hidden board was not measured and keeps today's opaque page. `artboard_document`
-        // shows the board, so its visibility is read from the source.
-        let visible = doc.layer(id).is_some_and(|l| l.visible);
-        let masked = !background && visible && drop_white_fill(&mut one);
-        let (jpeg, mask) = jpeg_page_masked(&one, quality, zip, masked, cmd)?;
-        pages.push((one.size.width, one.size.height, doc.resolution_dpi, jpeg, mask));
-        names.push(one.name);
-    }
-    if pages.is_empty() {
-        return Err(bad(cmd, "no matching artboards"));
-    }
-    if reverse {
-        pages.reverse();
-        names.reverse();
-    }
-    guard.check()?;
-    if !per_artboard {
-        write_file(&path, &raster_pdf_masked(&pages))?;
-        return Ok(json!({"path": path, "pages": pages.len(), "files": [path]}));
-    }
-    let mut files = Vec::new();
-    for (page, name) in pages.iter().zip(pdf_file_stems(&prefix, &names)) {
-        let file = join(&dir, &format!("{name}.pdf"));
-        write_file(&file, &raster_pdf_masked(std::slice::from_ref(page)))?;
-        files.push(file);
-    }
-    Ok(json!({"pages": pages.len(), "files": files}))
+    let p = p.clone();
+    // As Artboards to Files: on a worker from the desktop app.
+    crate::jobs::run(
+        s,
+        "Artboards to PDF",
+        false,
+        move |ctx| {
+            ctx.progress(0.0, "Artboards to PDF");
+            let guard = ScratchGuard::new(&doc)?;
+            let mut pages = Vec::new();
+            let mut names = Vec::new();
+            // Pages go bottom artboard of the Layers panel first, as in the reference application (#13643);
+            // `chosen_board_documents` lists them top first, the order Artboards to Files keeps.
+            for (id, mut one) in chosen_board_documents(&doc, &p, overlapping)?.into_iter().rev() {
+                // A hidden board was not measured and keeps today's opaque page. `artboard_document`
+                // shows the board, so its visibility is read from the source.
+                ctx.check()?;
+                let visible = doc.layer(id).is_some_and(|l| l.visible);
+                let masked = !background && visible && drop_white_fill(&mut one);
+                let (jpeg, mask) = jpeg_page_masked(&one, quality, zip, masked, cmd)?;
+                pages.push((one.size.width, one.size.height, doc.resolution_dpi, jpeg, mask));
+                names.push(one.name);
+            }
+            if pages.is_empty() {
+                return Err(bad(cmd, "no matching artboards"));
+            }
+            if reverse {
+                pages.reverse();
+                names.reverse();
+            }
+            guard.check()?;
+            if !per_artboard {
+                write_file(&path, &raster_pdf_masked(&pages))?;
+                return Ok(json!({"path": path, "pages": pages.len(), "files": [path]}));
+            }
+            let mut files = Vec::new();
+            for (page, name) in pages.iter().zip(pdf_file_stems(&prefix, &names)) {
+                let file = join(&dir, &format!("{name}.pdf"));
+                ctx.check()?;
+                write_file(&file, &raster_pdf_masked(std::slice::from_ref(page)))?;
+                files.push(file);
+            }
+            Ok(json!({"pages": pages.len(), "files": files}))
+        },
+        |_, v| Ok(v),
+    )
 }
 
 /// The folder part of `path`: `""` for a bare file name, and the root itself for a file at
