@@ -2,6 +2,8 @@
 //! toggle, after Anti-alias. Both edit the tool's own brush, the one the Brush Settings panel shows;
 //! typed angles are whole degrees -180..180 with the reference application's alerts.
 
+use craft::ui::contract::InsideLabel;
+use craft::ui::testing::pointer::{moved, part_rect_of_node, press, release};
 use egui::accesskit::{Role, Toggled};
 use egui::{Key, Modifiers, vec2};
 use egui_kittest::Harness;
@@ -89,6 +91,29 @@ fn angle_and_pressure_for_size_follow_anti_alias_with_the_reference_defaults_and
     assert_eq!(pressure.accesskit_node().description().as_deref(), Some("Always use Pressure for Size. When off, Brush Preset controls pressure"));
     assert_eq!(shown_angle(&h), Some(0.0), "0° by default");
     assert!(!pressure_on(&h), "Pressure for Size is off by default");
+}
+
+#[test]
+fn the_color_replacement_angle_scrubs_from_its_inside_glyph() {
+    let mut h = bar();
+    select(&mut h, Tool::ColorReplacement);
+
+    let field = angle_field(&h);
+    let glyph = part_rect_of_node(h.state().ctx(), field.accesskit_node().id().into(), InsideLabel::PART)
+        .expect("the Color Replacement Angle has an inside scrub handle");
+    assert!(glyph.center().x < field.rect().center().x, "the glyph is before the number");
+
+    let from = glyph.center();
+    let to = from + vec2(24.0, 0.0);
+    h.event(moved(from));
+    h.event(press(from));
+    h.run_steps(1);
+    h.event(moved(to));
+    h.run_steps(1);
+    h.event(release(to));
+    h.run_steps(2);
+
+    assert!(h.state().session.tools.brush.angle > 0.0, "dragging the handle raises the angle");
 }
 
 #[test]

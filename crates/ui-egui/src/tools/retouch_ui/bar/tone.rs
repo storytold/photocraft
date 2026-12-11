@@ -3,11 +3,14 @@
 use craft::behavior::{IconId, NumberCodec};
 use craft::ui::buttons::ToggleButton;
 use craft::ui::choice::{Checkbox, Segmented};
-use craft::ui::contract::{Bind, EditResponse, Entry, FieldLayout, Props as _, Show as _, ShowContainer as _, SideLabel, Sizing, bind_tracked};
+use craft::ui::contract::{
+    Bind, EditResponse, Entry, FieldLayout, GlyphLabel, LabelKind, Props as _, Show as _, ShowContainer as _, SideLabel, Sizing, bind_tracked,
+};
 use craft::ui::display::Divider;
 use craft::ui::form::Field;
 use craft::ui::primitives::IconSpec;
 use craft::ui::runtime::env::Env;
+use craft::ui::style::TextInk;
 use craft::ui::text::{NumberField, NumberValue, RangeAlert, TextWords};
 use photocraft_color::BlendMode;
 
@@ -110,7 +113,11 @@ fn truncated_angle(ui: &mut egui::Ui, app: &mut PhotocraftApp, invalid_alert: bo
     let mut brush = before.clone();
     let mut angle = TruncatedAngle(brush.angle);
     let shown = Field::new(tl!("Angle"))
-        .side(SideLabel::new().scrub(true).icon(IconSpec::svg(IconId::new("rotate_cw"))).layout(FieldLayout::Inside))
+        .side(if app.ui.tool == Tool::ColorReplacement {
+            SideLabel::new().kind(LabelKind::Glyph(GlyphLabel::icon(IconId::new("rotate_cw")))).scrub(true).layout(FieldLayout::Inside)
+        } else {
+            SideLabel::new().scrub(true).icon(IconSpec::svg(IconId::new("rotate_cw"))).layout(FieldLayout::Inside)
+        })
         .sizing(Sizing::Content)
         .show(ui, |ui, _| {
             NumberField::named(tl!("Angle"), Bind::bound(&mut angle))
@@ -118,6 +125,7 @@ fn truncated_angle(ui: &mut egui::Ui, app: &mut PhotocraftApp, invalid_alert: bo
                 .step(1.0)
                 .codec(NumberCodec::new(Env::of(ui).units().reader(None), 0))
                 .unit("°")
+                .handle_ink(if app.ui.tool == Tool::ColorReplacement { TextInk::Normal } else { TextInk::Muted })
                 .scrub_by_label()
                 .tooltip(tl!("Set the brush angle"))
                 .show(ui)
