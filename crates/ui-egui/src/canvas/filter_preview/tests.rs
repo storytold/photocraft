@@ -272,6 +272,63 @@ fn a_channel_preview_stays_visible_while_pattern_preview_needs_its_composite() {
 
 #[cfg(not(target_arch = "wasm32"))]
 #[test]
+fn a_finished_rgb_preview_is_released_on_close_or_retarget() {
+    #[derive(Debug)]
+    enum Change {
+        Close,
+        Document,
+        Layer,
+        Pixels,
+    }
+
+    for change in [Change::Close, Change::Document, Change::Layer, Change::Pixels] {
+        let mut app = PhotocraftApp::new(photocraft_engine::Session::new(), Default::default());
+        app.run("file.new", json!({"width": 32, "height": 24, "background": "#8040c0"})).unwrap();
+        let original_layer = app.session.active().unwrap().active_layer.unwrap();
+        app.run("layer.new.layer", json!({"name": "Other layer"})).unwrap();
+        let other_layer = app.session.active().unwrap().active_layer.unwrap();
+        assert_ne!(original_layer, other_layer);
+        app.run("file.new", json!({"width": 24, "height": 16})).unwrap();
+        assert!(app.session.set_active(0));
+        app.session.select_layer(original_layer).unwrap();
+        app.run("channel.target", json!({"channel": "red"})).unwrap();
+        let ctx = app.ctx().clone();
+        let committed = app.session.active().unwrap().doc.clone();
+
+        app.background_jobs = true;
+        let dialog = crate::adjust_dialog::open(&mut app, "image.adjustments.levels").unwrap();
+        assert!(crate::adjust_dialog::apply_params(&mut app, dialog, &json!({"red": {"inBlack": 100}})));
+        drive_until(&mut app, &ctx, "a completed Red channel preview", |app| {
+            app.filter_preview.as_ref().is_some_and(|preview| preview.result.is_some()) && !app.filter_preview_worker.busy()
+        });
+        let (preview, _) = filter_channel_preview(&mut app, 0, &ctx).expect("the adjusted document is visible");
+        assert_ne!(
+            preview.layer(original_layer).unwrap().surface().unwrap().pixel(0, 0),
+            committed.layer(original_layer).unwrap().surface().unwrap().pixel(0, 0),
+        );
+        crate::dialogs::filter_preview_worker::discard_closed(&mut app);
+        assert!(app.filter_preview.is_some(), "an open dialog keeps its finished preview");
+
+        match change {
+            Change::Close => {
+                assert!(app.framework.dialogs.cancel_by_id(&ctx, dialog));
+                assert!(filter_channel_preview(&mut app, 0, &ctx).is_none(), "a closed dialog has no on-canvas preview");
+            }
+            Change::Document => assert!(app.session.set_active(1)),
+            Change::Layer => app.session.select_layer(other_layer).unwrap(),
+            Change::Pixels => {
+                assert!(crate::adjust_dialog::apply_params(&mut app, dialog, &json!({"target": "pixels"})));
+                assert!(crate::adjust_preview::on_layer(&mut app, 0));
+            }
+        }
+        crate::dialogs::filter_preview_worker::discard_closed(&mut app);
+        assert!(app.filter_preview.is_none(), "{change:?} retained a completed RGB preview");
+        assert!(std::sync::Arc::ptr_eq(&app.session.documents()[0].doc, &committed));
+    }
+}
+
+#[cfg(not(target_arch = "wasm32"))]
+#[test]
 fn a_held_preview_frame_stays_on_the_canvas_when_the_proxy_factor_changes() {
     // #10474: Minimum and Maximum take their proxy factor from the radius, so a radius drag across
     // a whole pixel changes `FilterPreviewKey::k`. The frame for the old factor stays on the

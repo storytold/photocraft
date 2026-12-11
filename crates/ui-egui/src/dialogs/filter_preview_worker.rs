@@ -93,36 +93,45 @@ impl Worker {
     }
 }
 
-/// Stop and release previews of closed dialogs even when their canvas is no longer being drawn.
-pub(crate) fn discard_closed(app: &mut crate::PhotocraftApp) {
+/// A preview belongs to the same opening and target while its dialog still requests a CPU preview.
+fn targets_open_preview(app: &crate::PhotocraftApp, key: &FilterPreviewKey, adjustment_on_layer: bool) -> bool {
     use craft::ui::dialog::StackDialog as _;
     use craft::ui::patterns::form_dialogs::HostedParamDialog;
-    let Some(running) = app.filter_preview_worker.running.as_ref() else { return };
-    let key = &running.key;
-    // A retargeted adjustment can switch to the temporary adjustment layer. Its dialog stays
-    // open, but its previous CPU request no longer has a caller to poll or cancel it.
-    let visible_adjustment = crate::adjust_dialog::open_value(app)
-        .filter(|open| open.id == key.dialog)
-        .and_then(|open| crate::adjust_dialog::hosted(app, open.id))
-        .is_some_and(|dialog| dialog.is_previewing() && !dialog.is_comparing())
-        && app
+
+    if app.framework.dialogs.open_serial(key.dialog) != Some(key.open)
+        || !app
             .session
             .active()
             .is_some_and(|st| st.doc.id == key.doc && st.revision == key.revision && st.active_layer == key.active && st.channel_view.target == key.target)
-        && app.session.active_index().is_some_and(|idx| !crate::adjust_preview::on_layer(app, idx));
-    // An open parameter dialog with its Preview box on keeps the preview alive; a smart filter edit also needs
-    // its target, read from the value the open captured.
-    let visible = visible_adjustment
-        || app.framework.dialogs.stack().ids().any(|id| {
-            let Some(dialog) = app.framework.dialogs.get_by_id::<HostedParamDialog>(id) else { return false };
-            let Some(key) = dialog.key() else { return false };
-            let captured = crate::dialogs::params::captured(app, key);
-            dialog.is_previewing() && (!crate::smart_filter_dialog::is_target(&captured) || crate::smart_filter_dialog::validate_target(app, &captured).is_ok())
-        });
-    if !visible {
-        if let Some(r) = &app.filter_preview_worker.running {
-            r.job.cancel();
-        }
+    {
+        return false;
+    }
+    if let Some(dialog) = crate::adjust_dialog::hosted(app, key.dialog) {
+        return dialog.is_previewing() && !adjustment_on_layer;
+    }
+    let Some(dialog) = app.framework.dialogs.get_by_id::<HostedParamDialog>(key.dialog) else { return false };
+    let Some(command) = dialog.key() else { return false };
+    let captured = crate::dialogs::params::captured(app, command);
+    dialog.is_previewing() && (!crate::smart_filter_dialog::is_target(&captured) || crate::smart_filter_dialog::validate_target(app, &captured).is_ok())
+}
+
+/// Stop obsolete workers and release completed previews even when their canvas is no longer drawn.
+pub(crate) fn discard_closed(app: &mut crate::PhotocraftApp) {
+    let cached = app.filter_preview.as_ref().filter(|preview| !preview.committing).map(|preview| &preview.key);
+    let running = app.filter_preview_worker.running.as_ref().map(|running| &running.key);
+    // A retarget can switch to the temporary adjustment layer while keeping the dialog open.
+    let check_layer = crate::adjust_dialog::open_value(app)
+        .is_some_and(|open| [cached, running].into_iter().flatten().any(|key| key.dialog == open.id && targets_open_preview(app, key, false)));
+    let adjustment_on_layer = check_layer && app.session.active_index().is_some_and(|idx| crate::adjust_preview::on_layer(app, idx));
+    // A confirmed filter's preview can stay on screen until the commit job replaces it.
+    if app.filter_preview.as_ref().is_some_and(|preview| !preview.committing && !targets_open_preview(app, &preview.key, adjustment_on_layer)) {
+        app.filter_preview = None;
+    }
+    let Some(running) = app.filter_preview_worker.running.as_ref() else { return };
+    // Press-and-hold compare can pause work while retaining the last result for when the original is released.
+    let comparing = crate::adjust_dialog::hosted(app, running.key.dialog).is_some_and(|dialog| dialog.is_comparing());
+    if comparing || !targets_open_preview(app, &running.key, adjustment_on_layer) {
+        running.job.cancel();
         let _ = app.filter_preview_worker.poll();
     }
 }
