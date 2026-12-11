@@ -2834,8 +2834,8 @@ fn export_tiff_bilevel(doc: &Document, opts: &ExportOptions, ctl: &photocraft_ra
     ifd.set(craft_tiff::tags::SAMPLES_PER_PIXEL, craft_tiff::Value::Short(vec![1]));
 
     if compression == 4 {
-        // Tag 292 is T4Options, Tag 293 is T6Options (TIFF 6.0 section 14)
-        ifd.set(292, craft_tiff::Value::Long(vec![0]));
+        // Tag 293 is T6Options (TIFF 6.0 section 11: Type = LONG, N = 1, Default = 0).
+        // Tag 292 (T4Options) applies only to Group 3 (Compression = 3) and is omitted for G4.
         ifd.set(293, craft_tiff::Value::Long(vec![0]));
     }
 
@@ -3813,6 +3813,8 @@ mod bilevel_tiff_tests {
         assert_eq!(bps, 1);
         let photo = parsed.ifds[0].u16(craft_tiff::tags::PHOTOMETRIC).unwrap();
         assert_eq!(photo, 0); // WhiteIsZero
+        assert!(parsed.ifds[0].get(292).is_none(), "T4Options (292) is for Group 3 and must not be written for G4");
+        assert_eq!(parsed.ifds[0].value(293), Some(&craft_tiff::Value::Long(vec![0])), "T6Options (293) must be LONG(0) per TIFF 6.0 section 11");
 
         // Re-open and verify bit-identical pixels
         let reopened = import_flat("exported_g4.tif", &res.bytes).unwrap().document;
