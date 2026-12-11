@@ -1380,8 +1380,13 @@ impl<'a> Planner<'a> {
             return Ok(merged);
         }
         self.effect_layer_base(&mut work);
-        self.effect_paints(&mut work);
-        self.effect_vector_stroke(&mut work);
+        if photocraft_compose::effects::stroke_under_interior(layer) {
+            self.effect_vector_stroke(&mut work);
+            self.effect_paints(&mut work);
+        } else {
+            self.effect_paints(&mut work);
+            self.effect_vector_stroke(&mut work);
+        }
         self.effect_inside_strokes(&mut work);
         self.effect_inner_bevel(&mut work);
         self.effect_alpha(&mut work);

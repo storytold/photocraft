@@ -170,6 +170,13 @@ pub fn groups_interior(layer: &Layer) -> bool {
     layer.advanced.blend_interior && layer.fill_opacity < 1.0
 }
 
+/// A shape without a fill is its stroke: the interior effects (overlays, satin, inner glow and
+/// shadow) paint over its vector stroke, which otherwise stays above them (#16271). Shared by the
+/// CPU path and the GPU planner.
+pub fn stroke_under_interior(layer: &Layer) -> bool {
+    matches!(&layer.content, photocraft_doc::LayerContent::Shape(s) if s.fill.is_none())
+}
+
 /// Blend Interior Effects as Group off (Photoshop's default): the layer's mode applies to its
 /// own pixels only, and the interior effects paint over the blended result. The layer is merged
 /// into the backdrop before they paint, so an Overlay colour overlay on a black Color-mode layer
@@ -294,8 +301,13 @@ pub(crate) fn composite_with_effects_prepared_with<A: BufferAlloc>(
     }
     let strokes: Vec<&photocraft_doc::StrokeFx> = pass.items.iter().filter_map(|e| if let Effect::Stroke(s) = e { Some(s) } else { None }).collect();
     let fields = pass.stroke_fields(!strokes.is_empty());
-    pass.paint_interior(&mut lay, &shape);
-    pass.paint_vector_stroke(&mut lay, &shape);
+    if stroke_under_interior(layer) {
+        pass.paint_vector_stroke(&mut lay, &shape);
+        pass.paint_interior(&mut lay, &shape);
+    } else {
+        pass.paint_interior(&mut lay, &shape);
+        pass.paint_vector_stroke(&mut lay, &shape);
+    }
     pass.paint_inside_strokes_with(&mut lay, &shape, &strokes, &fields, alloc)?;
     pass.paint_bevel(&mut lay, BevelPaint::Inner, Some(&shape));
     // The shape's own alpha.
