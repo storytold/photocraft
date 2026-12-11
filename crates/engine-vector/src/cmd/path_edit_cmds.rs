@@ -96,6 +96,9 @@ fn edit_path(s: &mut Session, cmd: &str, p: &Value, label: &str, f: impl FnOnce(
     let path = match shape {
         Some(id) => with_shape(s, id, label, |sh, _| {
             f(&mut sh.path).map_err(|e| bad(cmd, e))?;
+            // A shape also keeps its stroke's dash budget, as `shape.edit` checks: an edit (a duplicate doubles the
+            // outline) must not commit a shape later edits refuse.
+            photocraft_vector::flatten::validate_shape(&sh.path, sh.stroke.as_ref()).map_err(|e| bad(cmd, e))?;
             sh.live = None;
             sh.psd_raw = None;
             Ok(path_json(&sh.path))
@@ -998,6 +1001,32 @@ mod tests {
         let anchors: Vec<[usize; 2]> = (0..1100).map(|k| [0, k]).collect();
         s.execute("path.moveAnchors", json!({"anchors": anchors, "move": [5, 5], "duplicate": true})).unwrap();
         assert_eq!(work(&s).subpaths.len(), 3);
+    }
+
+    /// A shape duplicate that would pass the shape's dash budget is refused with no edit, so it never commits a shape
+    /// that later `shape.edit` calls refuse (CodeRabbit on #22587).
+    #[test]
+    fn a_shape_duplicate_past_the_dash_budget_is_refused() {
+        let mut s = session();
+        // A 600 px line with 0.01 px dashes: about 60000 dash steps, within the 100000 budget; two of them are not.
+        let line = json!({"subpaths": [{"closed": false, "knots": [[0, 50], [600, 50]]}]});
+        let id = s.execute("shape.create", json!({"kind": "path", "path": line, "stroke": {"width": 1, "dashes": [0.01, 0.01]}})).unwrap()["layer"]
+            .as_u64()
+            .unwrap();
+        let shape = |s: &Session| {
+            let photocraft_doc::LayerContent::Shape(sh) = &s.active().unwrap().doc.layer(photocraft_doc::LayerId(id)).unwrap().content else { panic!("shape") };
+            sh.path.clone()
+        };
+        let (before, steps) = (shape(&s), s.active().unwrap().history.entries().len());
+        let e = s
+            .execute("path.moveAnchors", json!({"name": "layer", "layer": id, "anchors": [[0, 0], [0, 1]], "move": [0, 10], "duplicate": true}))
+            .unwrap_err()
+            .to_string();
+        assert!(e.contains("dash"), "{e}");
+        assert_eq!(shape(&s), before, "the shape is unchanged");
+        assert_eq!(s.active().unwrap().history.entries().len(), steps);
+        // A plain move of the same shape still works.
+        s.execute("path.moveAnchors", json!({"name": "layer", "layer": id, "anchors": [[0, 0], [0, 1]], "move": [0, 10]})).unwrap();
     }
 
     /// Two closed squares; the second subtracts.
