@@ -567,20 +567,30 @@ fn temp_parts(name: &str) -> Option<(&str, u32)> {
     Some((part, pid.parse().ok()?))
 }
 
-/// How long a foreign temporary file must have been untouched before a save may remove it where
-/// no PID probe exists (Windows). Far longer than any save takes, so another instance's
+/// How long a temporary file must have been untouched before a save may remove it when the PID
+/// in its name cannot vouch for it: where no PID probe exists (Windows), or when the PID is this
+/// process's own and so cannot tell this process's save from an earlier instance's leftover
+/// (Flatpak gives every instance the same PID). Far longer than any save takes, so an
 /// in-progress write is never mistaken for an orphan (#6604).
-#[cfg(not(unix))]
 const STALE_TEMP_AGE: std::time::Duration = std::time::Duration::from_secs(24 * 60 * 60);
+
+/// How long a temporary file whose owner PID is gone must also have been untouched before a save
+/// removes it on Unix. A PID probe only sees this host and PID namespace, so a live save from a
+/// sandbox, the host or another machine on a shared folder looks gone; its file is still being
+/// written, so it is recent.
+#[cfg(unix)]
+const ORPHAN_GRACE: std::time::Duration = std::time::Duration::from_secs(60 * 60);
 
 /// Best-effort removal of the temporary files an interrupted save left beside `path` (#6604).
 ///
 /// Removes only regular files named exactly like this file's atomic-write temp of today
 /// ({`name`}.{pid}-{n}[`TEMP_SUFFIX`], see [`temp_name`], validated by [`temp_parts`]) whose
-/// owner process is gone: on Unix the PID in the name is probed with the null signal; elsewhere
-/// (no PID probe without a new dependency) only files untouched for [`STALE_TEMP_AGE`] go. This
-/// process's own temps are never touched (a concurrent save may be mid-write), nor are symlinks,
-/// directories or names that do not match. Errors are ignored: cleanup must never fail a save.
+/// owner process is gone: on Unix the PID in the name is probed with the null signal and the
+/// file must also be untouched for [`ORPHAN_GRACE`]; elsewhere (no PID probe without a new
+/// dependency) only files untouched for [`STALE_TEMP_AGE`] go. A temp with this process's own PID
+/// goes only after [`STALE_TEMP_AGE`] too (a concurrent save may be mid-write, yet a Flatpak
+/// instance shares its PID with every other). Symlinks, directories and names that do not match
+/// are never touched. Errors are ignored: cleanup must never fail a save.
 ///
 /// Ownership that cannot be judged is kept, never guessed at (#6662 review): a name only this
 /// destination's temp can spell exactly is swept, so `doc.psd.backup`'s orphan — which merely
@@ -622,23 +632,36 @@ pub fn sweep_stale_temps(path: &Path) {
 }
 
 /// Whether a temp file owned by `pid` may be removed while saving beside it.
+///
+/// A PID only means something in the PID namespace and on the machine that wrote it, and a
+/// sandbox (Flatpak) gives every instance the same small PID. So the PID alone never condemns a
+/// file, and a write in progress keeps touching its file:
+///
+/// - A temp carrying this process's PID may be one of its own saves in flight, or a leftover of
+///   an earlier instance that had the same PID (every Flatpak instance does). Only
+///   [`STALE_TEMP_AGE`] of silence tells the leftover apart.
+/// - On Unix, any other PID is probed, and a gone process's file is removed once it has also been
+///   untouched for [`ORPHAN_GRACE`]: the probe cannot see a writer in another namespace or on
+///   another machine sharing the folder, whose live temp is recent.
+/// - Elsewhere there is no probe, and [`STALE_TEMP_AGE`] of silence decides.
 fn temp_is_stale(pid: u32, path: &Path) -> bool {
-    if pid == std::process::id() {
-        return false;
-    }
-    #[cfg(unix)]
-    {
-        let _ = path;
-        !pid_is_running(pid)
-    }
-    #[cfg(not(unix))]
-    {
-        let _ = pid;
+    let untouched = |min: std::time::Duration| {
         std::fs::symlink_metadata(path)
             .ok()
             .and_then(|m| m.modified().ok())
             .and_then(|t| std::time::SystemTime::now().duration_since(t).ok())
-            .is_some_and(|age| age >= STALE_TEMP_AGE)
+            .is_some_and(|age| age >= min)
+    };
+    if pid == std::process::id() {
+        return untouched(STALE_TEMP_AGE);
+    }
+    #[cfg(unix)]
+    {
+        !pid_is_running(pid) && untouched(ORPHAN_GRACE)
+    }
+    #[cfg(not(unix))]
+    {
+        untouched(STALE_TEMP_AGE)
     }
 }
 
