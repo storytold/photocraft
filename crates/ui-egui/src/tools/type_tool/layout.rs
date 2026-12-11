@@ -224,12 +224,19 @@ pub(crate) fn claimed_regions(app: &mut PhotocraftApp) -> Vec<Vec<kurbo::Point>>
         let mut pieces: Vec<Vec<kurbo::Point>> = hit_quads(app, other, slop).iter().map(clipped).collect();
         let above_edited = edited_at.is_some_and(|edited_at| at < edited_at);
         let other_lines = line_quads(app, other);
-        // Not the other layer's own lines, which it keeps above the edit. A deformed layer has none: there its bounds
-        // and slop are all a Bounds or Near hit, which the edited lines win, wherever its glyphs are not.
+        // Above the edit, the other layer's own bounds beat the edited text's bounds (a tie goes to the layer above) but
+        // not its lines, and only its slop band beyond them gives way to the edited bounds (`hit_layer`'s ranking).
+        // Its own lines it keeps. A deformed layer has none: there its bounds are all a Bounds hit, which the edited
+        // lines win, wherever its glyphs are not.
         if above_edited {
-            for line in &edited_lines {
-                pieces = pieces.iter().flat_map(|piece| minus(piece, line)).collect();
+            for cut in &edited {
+                pieces = pieces.iter().flat_map(|piece| minus(piece, cut)).collect();
             }
+            let mut bounds: Vec<Vec<kurbo::Point>> = hit_quads(app, other, 0.0).iter().map(clipped).collect();
+            for line in &edited_lines {
+                bounds = bounds.iter().flat_map(|piece| minus(piece, line)).collect();
+            }
+            pieces.extend(bounds);
             pieces.extend(other_lines.iter().map(clipped));
         }
         let below_edited = edited_at.is_some_and(|edited_at| edited_at < at);

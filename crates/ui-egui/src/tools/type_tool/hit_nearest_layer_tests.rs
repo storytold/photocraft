@@ -127,6 +127,31 @@ fn with_the_upper_text_open_a_press_on_lower_text_in_its_bounds_commits_the_edit
     assert!(!regions.iter().any(|r| inside(r, off.0, off.1)), "the upper bounds off that line stay the edit's");
 }
 
+/// With the lower text open for editing, its empty bounds beside a short line, only in the slop of an upper layer, are
+/// the edit's (its bounds beat the upper slop, as with no edit open): a press there places the caret.
+#[test]
+fn with_the_lower_text_open_a_press_in_its_empty_bounds_inside_an_upper_slop_keeps_the_edit() {
+    let mut app = app();
+    let slop = 6.0 / f64::from(app.point_zoom());
+    let lower = text(&mut app, "A much wider first line\nI", 60.0, 200.0);
+    let [_, top, short_end, bottom] = line_box(&mut app, lower, 1);
+    let [_, first_top, wide_end, _] = line_box(&mut app, lower, 0);
+    // The upper text on the lower's second line, well right of its short end.
+    let upper = text(&mut app, "up", short_end + 40.0, 200.0 + top - first_top);
+    let [ux0, _, ux1, _] = line_box(&mut app, upper, 0);
+    assert!(ux1 < wide_end, "the upper text lies in the lower layer's bounds");
+    let (x, y) = (ux0 - slop / 2.0, (top + bottom) / 2.0);
+    assert!(x > short_end, "the point is off the lower text's short line");
+    assert_eq!(hit_layer(&mut app, x, y), Some(lower), "with no edit open, the bounds beat the upper slop");
+
+    click(&mut app, wide_end - 2.0, first_top + 2.0, Modifiers::NONE);
+    assert_eq!(app.ui.text_edit.as_ref().map(|ed| LayerId(ed.layer)), Some(lower));
+    let regions = super::layout::claimed_regions(&mut app);
+    assert!(!regions.iter().any(|r| inside(r, x, y)), "the press does not commit the edit");
+    let on_upper = ((ux0 + ux1) / 2.0, y);
+    assert!(regions.iter().any(|r| inside(r, on_upper.0, on_upper.1)), "the upper text itself still does");
+}
+
 /// Document bounds of where layer `id` takes a press: its laid-out text box through its transform and its shown pixels.
 fn hit_box(app: &mut PhotocraftApp, id: LayerId) -> craft::behavior::kurbo::Rect {
     let (l, aff, _) = layout(app, id).unwrap();
