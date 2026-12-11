@@ -92,6 +92,15 @@ fn a_closed_two_anchor_path_keeps_being_stored() {
     assert_eq!(stored(&s), 1);
 }
 
+/// A closed two-anchor subpath doesn't switch the check off for the rest of the path.
+#[test]
+fn a_closed_two_anchor_subpath_does_not_hide_a_line_of_points() {
+    refused_as_empty(Path::new(vec![
+        Subpath { closed: false, knots: vec![Knot::corner(40.0, 40.0)], op: PathOp::Combine },
+        Subpath { closed: true, knots: vec![Knot::corner(10.0, 10.0), Knot::corner(20.0, 20.0)], op: PathOp::Combine },
+    ]));
+}
+
 /// A thin rectangle has area, however narrow (CodeRabbit on #16238).
 #[test]
 fn a_very_thin_rectangle_is_stored() {

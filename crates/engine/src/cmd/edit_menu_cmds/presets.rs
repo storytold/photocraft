@@ -60,10 +60,10 @@ fn refusal(path: &Path) -> Option<ShapeRefusal> {
     if !path.subpaths.is_empty() && path.subpaths.iter().all(|sp| sp.op == photocraft_doc::PathOp::Subtract) {
         return Some(ShapeRefusal::SubtractOnly);
     }
-    // Not measured, so they keep today's behaviour and are stored: a closed path of two anchors, and a path whose every
-    // subpath intersects (CodeRabbit on #16238).
-    if path.subpaths.iter().any(|sp| sp.closed && sp.knots.len() == 2)
-        || (!path.subpaths.is_empty() && path.subpaths.iter().all(|sp| sp.op == photocraft_doc::PathOp::Intersect))
+    // Not measured, so they keep today's behaviour and are stored: a path made only of closed two-anchor subpaths (a
+    // mixed path is judged as any other), and a path whose every subpath intersects (CodeRabbit on #16238).
+    if !path.subpaths.is_empty()
+        && (path.subpaths.iter().all(|sp| sp.closed && sp.knots.len() == 2) || path.subpaths.iter().all(|sp| sp.op == photocraft_doc::PathOp::Intersect))
     {
         return None;
     }
