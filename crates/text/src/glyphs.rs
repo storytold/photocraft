@@ -168,23 +168,51 @@ fn alternates_in(font: &skrifa::FontRef<'_>, c: char) -> Vec<FontFeature> {
             .collect();
         indices.sort_unstable();
         indices.dedup();
+        // The feature's lookups run in order, each on what the one before it left, as a shaper runs them: (the
+        // feature value, once an alternate substitution has picked one, the glyph so far).
+        let mut states: Vec<(Option<u16>, u32)> = vec![(None, glyph.to_u32())];
         for index in indices {
             let Ok(lookup) = lookups.lookups().get(usize::from(index)) else { continue };
-            for (value, substitute) in substitutes(&lookup, glyph) {
-                if !seen.contains(&substitute) {
-                    seen.push(substitute);
-                    out.push(FontFeature { tag: tag.clone(), value });
+            let mut next = Vec::new();
+            for (value, g) in states {
+                match (substitute(&lookup, GlyphId::new(g)), value) {
+                    (Substitute::None, _) => next.push((value, g)),
+                    (Substitute::Single(s), _) => next.push((value, s)),
+                    // A value past the end of the set leaves the glyph as it is.
+                    (Substitute::Alternates(set), Some(v)) => {
+                        next.push((value, usize::from(v).checked_sub(1).and_then(|i| set.get(i)).copied().unwrap_or(g)));
+                    }
+                    (Substitute::Alternates(set), None) => {
+                        next.extend(set.iter().enumerate().filter_map(|(n, a)| u16::try_from(n + 1).ok().map(|v| (Some(v), *a))));
+                    }
                 }
+            }
+            next.dedup();
+            states = next;
+        }
+        for (value, g) in states {
+            if !seen.contains(&g) {
+                seen.push(g);
+                // A single substitution applies at any value (1).
+                out.push(FontFeature { tag: tag.clone(), value: value.unwrap_or(1) });
             }
         }
     }
     out
 }
 
-/// What one lookup substitutes for `glyph`: (the feature value that selects it, the substitute glyph). A single
-/// substitution applies at any value (1); an alternate substitution's value n picks its n-th alternate.
-fn substitutes(lookup: &SubstitutionLookup<'_>, glyph: GlyphId) -> Vec<(u16, u32)> {
-    let mut out = Vec::new();
+/// What one lookup does to a glyph.
+enum Substitute {
+    /// The lookup does not cover the glyph.
+    None,
+    /// A single substitution: the glyph it becomes.
+    Single(u32),
+    /// An alternate substitution: its alternates, the n-th picked by feature value n.
+    Alternates(Vec<u32>),
+}
+
+/// What `lookup` substitutes for `glyph`.
+fn substitute(lookup: &SubstitutionLookup<'_>, glyph: GlyphId) -> Substitute {
     match lookup.subtables() {
         Ok(SubstitutionSubtables::Single(tables)) => {
             for table in tables.iter().flatten() {
@@ -200,26 +228,21 @@ fn substitutes(lookup: &SubstitutionLookup<'_>, glyph: GlyphId) -> Vec<(u16, u32
                         .map(|g| u32::from(g.get().to_u16())),
                 };
                 if let Some(substitute) = substitute {
-                    out.push((1, substitute));
-                    break;
+                    return Substitute::Single(substitute);
                 }
             }
+            Substitute::None
         }
         Ok(SubstitutionSubtables::Alternate(tables)) => {
             for table in tables.iter().flatten() {
-                let Some(set) = table.coverage().ok().and_then(|c| c.get(glyph)).and_then(|i| table.alternate_sets().get(usize::from(i)).ok()) else {
-                    continue;
-                };
-                for (n, g) in set.alternate_glyph_ids().iter().enumerate() {
-                    let Ok(value) = u16::try_from(n + 1) else { break };
-                    out.push((value, u32::from(g.get().to_u16())));
+                if let Some(set) = table.coverage().ok().and_then(|c| c.get(glyph)).and_then(|i| table.alternate_sets().get(usize::from(i)).ok()) {
+                    return Substitute::Alternates(set.alternate_glyph_ids().iter().map(|g| u32::from(g.get().to_u16())).collect());
                 }
-                break;
             }
+            Substitute::None
         }
-        _ => {}
+        _ => Substitute::None,
     }
-    out
 }
 
 /// An 8-bit coverage preview of one character in a `px`-pixel em box, centred horizontally on
@@ -267,6 +290,18 @@ mod tests {
         assert_eq!(latin.len(), 95);
         assert!(in_category('€', "Currency") && in_category('—', "Punctuation") && in_category('→', "Arrows"));
         assert!(!in_category('A', "Punctuation") && in_category('A', "Entire Font"));
+    }
+
+    #[test]
+    fn alternates_follow_a_substitution_into_later_lookups() {
+        let mut db = FontDb::new();
+        let st = CharStyle { font_family: crate::fonts::DEFAULT_FAMILY.into(), ..Default::default() };
+        // The bundled face's `aalt` first substitutes U+015E with another glyph, and a later lookup holds that glyph's
+        // alternates: the second one is reached only by following the first substitution.
+        let chained = db.glyph_alternates(&st, '\u{015E}');
+        assert!(chained.iter().any(|f| f.tag == "aalt" && f.value > 1), "{chained:?}");
+        // A glyph whose alternates sit directly in an alternate substitution keeps them.
+        assert!(!db.glyph_alternates(&st, '1').is_empty());
     }
 
     #[test]

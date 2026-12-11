@@ -17,7 +17,7 @@ use craft::ui::runtime::focus::Initial;
 use craft::ui::tile_grid::{CaptionPlace, Tile, TileGrid};
 use photocraft_doc::text::{CharStyle, FontFeature};
 
-use super::layout::layout;
+use super::layout::{doc_point, layout, path_warp};
 use super::{LayerId, PhotocraftApp, text_layer};
 
 /// How long the pointer's selection stays before the flyout shows, in seconds: the reference application shows it
@@ -116,14 +116,16 @@ fn read_cells(app: &PhotocraftApp, id: LayerId, at: usize) -> Option<Cells> {
     Some(Cells { c, style, alternates })
 }
 
-/// The screen point under the middle of character `at`: its line's descent below the baseline.
+/// The screen point under the middle of character `at`: its line's descent below the baseline, along the path for
+/// type on a path.
 fn below_character(app: &mut PhotocraftApp, view: &craft::behavior::CanvasView, id: LayerId, at: usize) -> Option<egui::Pos2> {
     let (l, aff, text) = layout(app, id)?;
     let byte = text.char_indices().nth(at)?.0;
     let cluster = l.clusters.iter().find(|c| c.range.contains(&byte))?;
     let line = l.lines.get(cluster.line)?;
-    let (x, y) = l.to_text(cluster.x + cluster.advance / 2.0, line.baseline + line.descent);
-    let p = aff.apply(photocraft_geom::Point::new(f64::from(x), f64::from(y)));
+    // Type on a path: the point bends along the path, as the caret and selection do.
+    let warp = path_warp(app, id, &l);
+    let p = doc_point(&l, &aff, warp.as_ref(), cluster.x + cluster.advance / 2.0, line.baseline + line.descent);
     Some(view.to_screen(craft::behavior::kurbo::Point::new(p.x, p.y)))
 }
 
