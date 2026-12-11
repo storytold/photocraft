@@ -1138,12 +1138,54 @@ pub(crate) struct PhotoThumbs<'a> {
     app: &'a PhotocraftApp,
     doc: &'a Document,
     display: Option<LayerThumbDisplay>,
+    paper: ThumbPaper,
+}
+
+/// The transparency grid a layer's picture is composited over: the two colours of Preferences › Transparency & Gamut,
+/// which the canvas shows too (#21045), at the theme's cell size. With the grid off, transparency shows white, as on
+/// the canvas.
+#[derive(Clone, Copy, PartialEq)]
+struct ThumbPaper {
+    colors: [[u8; 3]; 2],
+    points: f32,
+}
+
+impl ThumbPaper {
+    fn of(app: &PhotocraftApp) -> Self {
+        let grid = &app.session.prefs().transparency_and_gamut;
+        let colors = if grid.square().is_some() { grid.colors() } else { [[255; 3]; 2] };
+        let points = StyleCx::with_root(app.ctx(), |cx| cx.tokens.size.checker);
+        Self { colors, points }
+    }
+
+    /// The colour of the cell under texel `i` of a thumbnail `width` texels wide, at `pixels_per_point`.
+    fn at(&self, i: usize, width: usize, pixels_per_point: f32) -> [u8; 3] {
+        let side = (self.points * pixels_per_point).max(1.0);
+        let x = (((i % width.max(1)) as f32 + 0.5) / side) as usize;
+        let y = (((i / width.max(1)) as f32 + 0.5) / side) as usize;
+        self.colors[(x + y) & 1]
+    }
+
+    /// `image` over the grid, opaque, blended as the shared thumbnail painter blends a picture over its own grid; this
+    /// grid then covers that one.
+    fn under(&self, mut image: egui::ColorImage, pixels_per_point: f32) -> egui::ColorImage {
+        let width = image.size[0];
+        for (i, pixel) in image.pixels.iter_mut().enumerate() {
+            if pixel.a() < 255 {
+                let [r, g, b] = self.at(i, width, pixels_per_point);
+                *pixel = egui::Color32::from_rgb(r, g, b).blend(*pixel);
+            }
+        }
+        image
+    }
+
+    fn revision(&self) -> impl std::hash::Hash {
+        (self.colors, self.points.to_bits())
+    }
 }
 
 struct LayerThumbDisplay {
     canvas: Arc<CanvasDisplay>,
-    checker: [[u8; 4]; 2],
-    checker_points: f32,
 }
 
 pub(super) fn uses_thumbnail_display(doc: &Document) -> bool {
@@ -1156,14 +1198,10 @@ impl LayerThumbDisplay {
             return None;
         }
         let (canvas, _) = crate::canvas::canvas_display(app, doc, None);
-        let canvas = canvas?;
-        // The Layers panel's own white and grey cells, which its other pictures sit on too (#20346).
-        let checker = craft::layers::ui::panel::LAYER_THUMB_CHECKER.map(|colour| colour.to_array());
-        let checker_points = StyleCx::with_root(app.ctx(), |cx| cx.tokens.size.checker);
-        Some(Self { canvas, checker, checker_points })
+        Some(Self { canvas: canvas? })
     }
 
-    fn render(&self, surface: &Surface, frame: Rect, request: &ThumbRequest) -> egui::ColorImage {
+    fn render(&self, surface: &Surface, frame: Rect, request: &ThumbRequest, paper: &ThumbPaper) -> egui::ColorImage {
         // Keep sampling at thumbnail size, at the same texel centres as thumb_image.
         let (width, height) = (frame.width().max(1), frame.height().max(1));
         let scale = f64::from(request.side.max(1)) / f64::from(width.max(height));
@@ -1182,13 +1220,7 @@ impl LayerThumbDisplay {
 
         // The shared thumbnail painter blends its picture in sRGB. Composite the checker here
         // in linear light, including the fully transparent texels, so its grid stays continuous.
-        let checker = self.checker.map(|color| [color[0], color[1], color[2]].map(|v| srgb_to_linear(f32::from(v) / 255.0)));
-        let side = (self.checker_points * request.pixels_per_point).max(1.0);
-        let paper_at = |i: usize| {
-            let x = (((i % w as usize) as f32 + 0.5) / side) as usize;
-            let y = (((i / w as usize) as f32 + 0.5) / side) as usize;
-            checker[(x + y) & 1]
-        };
+        let paper_at = |i: usize| paper.at(i, w as usize, request.pixels_per_point).map(|v| srgb_to_linear(f32::from(v) / 255.0));
         // When the canvas accepts the linear sRGB values directly, keep the full range until
         // after blending. Other profiles use the shared canvas transform before the UI blend.
         if self.canvas.encode_srgb && self.canvas.transform.is_none() {
@@ -1231,7 +1263,7 @@ impl LayerThumbDisplay {
 
 impl<'a> PhotoThumbs<'a> {
     pub(crate) fn new(app: &'a PhotocraftApp, doc: &'a Document) -> Self {
-        Self { app, doc, display: LayerThumbDisplay::new(app, doc) }
+        Self { app, doc, display: LayerThumbDisplay::new(app, doc), paper: ThumbPaper::of(app) }
     }
 
     fn display_for(&self, surface: &Surface) -> Option<&LayerThumbDisplay> {
@@ -1292,15 +1324,27 @@ impl ThumbSource<LayerThumb<LayerId>> for PhotoThumbs<'_> {
         let area = crate::app::layer_thumb_area(self.doc, key.layer);
         let framed = self.frame_box(key).map(|r| (r.x0, r.y0, r.x1, r.y1, self.frame_filled(key.layer)));
         let revision = Revision::of(&(shown, clip, self.doc.size.width, self.doc.size.height, (area.x0, area.y0, area.x1, area.y1), scratch, framed));
-        if matches!(key.kind, LayerThumbKind::Pixels | LayerThumbKind::FrameContent)
-            && let Some(display) = l.surface().and_then(|surface| self.display_for(surface))
-        {
-            return Revision::of(&(revision.get(), display.canvas.key, display.checker, display.checker_points.to_bits(), request.pixels_per_point.to_bits()));
+        if !matches!(key.kind, LayerThumbKind::Pixels | LayerThumbKind::FrameContent) {
+            return revision;
         }
-        revision
+        let display = l.surface().and_then(|surface| self.display_for(surface)).map(|display| display.canvas.key);
+        Revision::of(&(revision.get(), display, self.paper.revision(), request.pixels_per_point.to_bits()))
     }
 
     fn render(&self, key: &LayerThumb<LayerId>, request: &ThumbRequest) -> ThumbRender {
+        match self.picture(key, request) {
+            // A layer's picture sits on the transparency grid; its masks have none.
+            ThumbRender::Ready(image) if matches!(key.kind, LayerThumbKind::Pixels | LayerThumbKind::FrameContent) => {
+                ThumbRender::Ready(self.paper.under(image, request.pixels_per_point))
+            }
+            render => render,
+        }
+    }
+}
+
+impl PhotoThumbs<'_> {
+    /// The picture of `key`, with its transparency.
+    fn picture(&self, key: &LayerThumb<LayerId>, request: &ThumbRequest) -> ThumbRender {
         let Some(l) = self.source(key) else { return ThumbRender::Blank };
         let canvas = self.doc.bounds();
         // A layer's own picture shows its artboard's board inside one; the masks show the canvas.
@@ -1354,7 +1398,7 @@ impl ThumbSource<LayerThumb<LayerId>> for PhotoThumbs<'_> {
                         _ => crate::app::layer_thumb_frame(l, area, key.contents == ThumbContents::LayerBounds),
                     };
                     if let Some(display) = self.display_for(surface) {
-                        return ThumbRender::Ready(display.render(surface, frame, request));
+                        return ThumbRender::Ready(display.render(surface, frame, request, &self.paper));
                     }
                     let n = surface.channels();
                     let mut px = [0.0f32; 8];
@@ -1445,3 +1489,7 @@ mod layers_row_menu_adjustment_entries_tests;
 #[cfg(test)]
 #[path = "layers_indexed_lock_row_tests.rs"]
 mod layers_indexed_lock_row_tests;
+
+#[cfg(test)]
+#[path = "../layers_thumbnail_transparency_grid_tests.rs"]
+mod layers_thumbnail_transparency_grid_tests;
