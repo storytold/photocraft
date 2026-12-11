@@ -153,7 +153,7 @@ fn compose(
     // content band by band, in parallel, as the compositor does tile by tile.
     let shown = rect(plan.shown);
     let width = shown.width() as usize;
-    let stationary = (!matches!(work.blend, BlendMode::Normal | BlendMode::PassThrough))
+    let stationary = (!matches!(work.blend, BlendMode::Normal | BlendMode::PassThrough) && reaches_backdrop(doc, work.id))
         .then(|| scaled_backdrop_with_cache(preview, shown, plan.scale, backdrop_cache, preview_revision));
     let mut out = Buffer::transparent(shown);
     bands(&mut out.px, width * BAND_ROWS, |i, px| {
@@ -173,6 +173,21 @@ fn compose(
         }
     });
     Some(out)
+}
+
+/// Whether the layer `id`'s blend mode reaches the layers beneath its groups: only when every
+/// group holding it is Pass Through. Any other group composites its children on their own first,
+/// so a blend mode inside it meets the group's content alone, as over transparency in the preview.
+fn reaches_backdrop(doc: &Document, id: LayerId) -> bool {
+    let index = doc.layers.index();
+    let mut parent = index.parent(id);
+    while let Some(group) = parent {
+        if doc.layer(group).is_some_and(|g| g.blend != BlendMode::PassThrough) {
+            return false;
+        }
+        parent = index.parent(group);
+    }
+    true
 }
 
 /// The last stationary backdrop in work coordinates. A moving box reuses the overlap,
@@ -485,6 +500,31 @@ mod tests {
         // Screen black over an opaque white backdrop contributes no overlay pixels: the canvas
         // already paints that backdrop underneath the styled texture.
         assert_eq!(at(&out, &plan, 100.0, 100.0).a(), 0);
+    }
+
+    /// A blend mode meets the layers beneath only through Pass Through groups: a Normal group
+    /// composites its children first, so the preview keeps the transparent backdrop there.
+    #[test]
+    fn a_blend_mode_reaches_the_backdrop_only_through_pass_through_groups() {
+        let mut moving = Layer::raster("screen", PixelFormat::RGBA8);
+        moving.blend = BlendMode::Screen;
+        let id = moving.id;
+        let group_with = |blend| {
+            let mut g = Layer::group("group", vec![moving.clone()]);
+            g.blend = blend;
+            g
+        };
+        let reaches = |layers: Vec<Layer>| {
+            let mut d = doc();
+            d.layers.extend(layers);
+            reaches_backdrop(&d, id)
+        };
+        assert!(reaches(vec![moving.clone()]));
+        assert!(reaches(vec![group_with(BlendMode::PassThrough)]));
+        assert!(!reaches(vec![group_with(BlendMode::Normal)]));
+        let mut outer = Layer::group("outer", vec![group_with(BlendMode::PassThrough)]);
+        outer.blend = BlendMode::Normal;
+        assert!(!reaches(vec![outer]));
     }
 
     #[test]
