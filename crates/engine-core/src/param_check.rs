@@ -19,83 +19,37 @@ use crate::{EngineError, Result};
 /// them more): not checked until their doc is completed. The list may only shrink. Each engine
 /// crate lists its own commands and hands the list to the install ([`crate::registry::Install::incomplete`]).
 pub(crate) const INCOMPLETE: &[&str] = &[
-    "actions.duplicate",
     "actions.photoshopStep",
     "actions.play",
     "actions.record",
     "brush.presets.move",
     "brush.presets.moveGroup",
-    "count.move",
-    "count.remove",
-    "document.activate",
     "edit.transform.flipVertical",
-    "edit.transform.splitWarpCrosswise",
     "file.automate.batch",
     "file.automate.createDroplet",
     "file.export.renderVideo",
-    "file.fileInfo",
     "file.import.videoFramesToLayers",
     "file.printOneCopy",
     "file.printers",
     "file.scripts.browse",
-    "gradient.presets.select",
-    "history.setSource",
     "image.adjustments.colorLookup",
     "image.adjustments.curves",
-    "image.adjustments.equalize",
-    "image.adjustments.hdrToning",
     "image.adjustments.levels",
-    "image.adjustments.replaceColor",
-    "image.adjustments.selectiveColor",
-    "image.adjustments.shadowsHighlights",
-    "image.analysis.recordMeasurements",
-    "image.applyImage",
-    "layer.artboard.set",
     "layer.groupLayers",
-    "layer.layerStyle.bevelEmboss",
-    "layer.layerStyle.colorOverlay",
-    "layer.layerStyle.dropShadow",
-    "layer.layerStyle.gradientOverlay",
-    "layer.layerStyle.innerGlow",
     "layer.layerStyle.innerShadow",
-    "layer.layerStyle.outerGlow",
-    "layer.layerStyle.patternOverlay",
-    "layer.layerStyle.satin",
     "layer.layerStyle.stroke",
-    "layer.lockLayers",
-    "layer.mergeVisible",
-    "layer.moveTo",
     "layer.new.artboard",
     "layer.select",
-    "layer.toggleMaskOverlay",
-    "layer.videoLayers.interpretFootage",
     "layer.videoLayers.newVideoLayerFromFile",
     "layer.videoLayers.replaceFootage",
-    "measurementLog.delete",
-    "notes.delete",
-    "path.addToSelection",
-    "path.intersectWithSelection",
-    "path.set",
     "path.stroke",
-    "path.subtractFromSelection",
-    "path.toShape",
     "path.transform",
     "plugin.run",
     "prefs.reset",
     "prefs.set",
-    "select.convertToShape",
-    "select.modify.border",
     "select.object",
-    "select.transformSelection",
     "shape.create",
     "shape.edit",
-    "slice.divide",
-    "slice.new",
-    "slice.promote",
-    "slice.set",
-    "style.presets.apply",
-    "swatches.delete",
-    "swatches.use",
     "type.edit",
     "type.setStyle",
 ];
@@ -131,6 +85,10 @@ pub fn is_incomplete(id: &str) -> bool {
 fn implied(id: &str, key: &str) -> bool {
     (key == "layer" && id.starts_with("filter."))
         || (id.starts_with("image.adjustments.") && matches!(key, "layer" | "channel" | "targetChannel"))
+        // Shared Select > Modify callers can send this flag. Border always uses the canvas edge.
+        || (id == "select.modify.border" && key == "applyAtCanvasBounds")
+        // Older Replace Color dialogs could put these UI-only values in Actions and saved filters.
+        || (id == "image.adjustments.replaceColor" && matches!(key, "sampleTool" | "resultPicked"))
         || key.starts_with('_')
 }
 
@@ -160,9 +118,10 @@ mod tests {
     fn every_command_with_a_closed_doc_rejects_an_unknown_key() {
         // #7596: an undocumented key used to run the command on its defaults and report success.
         crate::install().unwrap();
-        let mut checked = 0;
+        let (mut checked, mut parsed) = (0, 0);
         for spec in crate::commands::command_specs() {
             let Some(schema) = param_schema::of(spec) else { continue };
+            parsed += 1;
             let typo = json!({"zzTypo": 1});
             if schema.open() || crate::registry::is_incomplete(spec.id) {
                 assert!(check(spec, &typo).is_ok(), "{}", spec.id);
@@ -180,7 +139,11 @@ mod tests {
             }
             checked += 1;
         }
-        assert!(checked > 850, "{checked}");
+        // Most of core's commands with a parsed doc are checked: the rest have open or incomplete
+        // docs. On 24 Nov that was 860 of 943 (91 %), and 802 of 883 (91 %) once the vector commands
+        // moved to their own crate. A share instead of a count holds as further crates are cut out
+        // of core, and still fails if the check stops reaching most commands.
+        assert!(checked * 100 >= parsed * 85, "{checked} of {parsed} commands with a parsed doc checked");
     }
 
     #[test]

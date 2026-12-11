@@ -3,13 +3,14 @@
 //! the whole app's frame.
 
 use super::*;
-use craft::behavior::monitor::Monitor;
+use craft::behavior::monitor::{Monitor, MonitorKey};
 use craft::menu::{Backend, Chord, Dispatch, Event as MenuEvent, MenuBar};
 use craft::ui::patterns::presets::PresetBrowser;
+use craft::window::system::FakeSystem;
 use egui::{Event, Key, Modifiers, PointerButton, Pos2, Rect, ViewportId, pos2, vec2};
 use egui_kittest::Harness;
 use serde_json::json;
-use std::{cell::RefCell, collections::HashMap, rc::Rc};
+use std::{cell::RefCell, collections::HashMap, rc::Rc, sync::Arc};
 
 /// Where the main window's content sits on the desktop.
 const ORIGIN: Pos2 = pos2(200.0, 100.0);
@@ -94,20 +95,29 @@ struct Desktop {
 impl Desktop {
     /// The whole app in an eframe harness whose floated panels open OS windows on the stand-in host.
     fn new(app: Box<PhotocraftApp>) -> Self {
-        Self::with_monitors(app, Vec::new())
+        Self::on(app, None)
     }
 
     /// [`Desktop::new`] on a desktop whose window system lists `monitors` from the app's first frame,
-    /// as winit lists them to the app (`framework::windows::refresh`).
+    /// as the desktop app's (`embed::listed_monitors`) lists winit's.
     fn with_monitors(app: Box<PhotocraftApp>, monitors: Vec<Monitor>) -> Self {
+        let system = FakeSystem::new();
+        system.set_monitors(monitors);
+        Self::on(app, Some(Arc::new(system)))
+    }
+
+    /// [`Desktop::new`] with the window system `windows` (`None`: the headless default).
+    fn on(app: Box<PhotocraftApp>, windows: Option<Arc<FakeSystem>>) -> Self {
         let size = vec2(1400.0, 900.0);
         let host = Rc::new(RefCell::new(Host { size, ..Default::default() }));
         let shared = host.clone();
         egui::Context::set_immediate_viewport_renderer(move |ctx, viewport| Host::render(&shared, ctx, viewport));
         let app = std::cell::Cell::new(Some(app));
         let h = Harness::builder().with_size(size).with_step_dt(1.0 / 60.0).with_max_steps(64).build_eframe(move |cc| {
-            PhotocraftApp::setup_context(&cc.egui_ctx, Default::default());
-            crate::app::framework::windows::of(&cc.egui_ctx).expect("the runtime's window system").set_monitors(monitors.clone());
+            match &windows {
+                Some(windows) => PhotocraftApp::setup_context_with(&cc.egui_ctx, Default::default(), windows.clone()),
+                None => PhotocraftApp::setup_context(&cc.egui_ctx, Default::default()),
+            }
             cc.egui_ctx.set_embed_viewports(false);
             app.take().expect("one app")
         });
@@ -250,7 +260,8 @@ fn a_menu_key_typed_in_a_panel_windows_text_field_goes_to_the_field() {
 }
 
 /// PhotoCraft's dialogs are framework layers, so the runtime's modal blocking reaches the panel windows:
-/// under a dialog the window takes no click and no key, and once it is closed the window works again.
+/// under a dialog the window takes no click and no key and is hidden, so a click cannot bring it over the dialog,
+/// also while the app is in the background; once the dialog is closed the window shows and works again.
 #[test]
 fn a_dialog_blocks_the_panel_windows() {
     for name in ["About", "Gaussian Blur"] {
@@ -273,18 +284,19 @@ fn a_dialog_blocks_the_panel_windows() {
         assert_eq!(desktop.h.state().ui.tool, crate::state::Tool::Move, "{name}: nor do the shortcuts get its keys");
         desktop.host.borrow_mut().focus = Some(ViewportId::from_hash_of("another app"));
         desktop.steps(30);
-        assert!(!desktop.host.borrow().windows[&viewport].hidden, "{name}: the panel window stays shown while the app is in the background");
+        assert!(desktop.host.borrow().windows[&viewport].hidden, "{name}: the panel window stays hidden under the dialog while the app is in the background");
         desktop.host.borrow_mut().focus = Some(viewport);
 
         crate::dialogs::testing::cancel(desktop.h.state_mut(), id).unwrap();
         desktop.steps(3);
         assert!(!desktop.h.state().dialog_open(), "{name}");
+        assert!(!desktop.host.borrow().windows[&viewport].hidden, "{name}: the panel window shows again once the dialog is gone");
         desktop.click(viewport, close);
         assert!(!is_shown(desktop.h.state(), "layers"), "{name}: the × closes the panel once the dialog is gone");
     }
 }
 
-/// A floated toolbar stays in the main window, where its tooltips, tool flyouts and drawer have room beside the rail;
+/// A floated toolbar stays in the main window, where its tooltips and tool flyouts have room beside the rail;
 /// another panel floats in an OS window of its own.
 #[test]
 fn a_floated_toolbar_stays_in_the_main_window_while_other_panels_get_os_windows() {
@@ -300,8 +312,8 @@ fn a_floated_toolbar_stays_in_the_main_window_while_other_panels_get_os_windows(
 }
 
 /// A monitor of the desktop, in physical pixels, as winit reports it.
-fn monitor(name: &str, position: [i32; 2], size: [u32; 2], scale: f64) -> Monitor {
-    crate::app::framework::windows::monitor(Some(name.into()), position, size, scale).expect("a monitor")
+fn monitor(name: &str, position: [i32; 2], size: [u32; 2], scale: f32) -> Monitor {
+    Monitor::new(MonitorKey::new(name, size), position, size, scale)
 }
 
 /// The 100% monitor the main window (at `ORIGIN`, 1400 × 900) is on.

@@ -70,23 +70,56 @@ impl PhotocraftApp {
     /// (and again for a replacement Context) before the first `run_ui` so the very first frame
     /// renders; otherwise `logic` does it and the first frame is skipped.
     pub fn setup_context(ctx: &egui::Context, theme: theme::AppTheme) {
-        Self::setup(ctx, theme, None);
+        Self::setup(ctx, theme, None, None, None);
+    }
+
+    /// [`setup_context`](Self::setup_context) with the window system `windows`: a test desktop
+    /// that lists monitors.
+    #[cfg(test)]
+    pub(crate) fn setup_context_with(ctx: &egui::Context, theme: theme::AppTheme, windows: std::sync::Arc<dyn craft::window::system::WindowSystem>) {
+        Self::setup(ctx, theme, None, None, Some(windows));
     }
 
     /// [`setup_context`](Self::setup_context) for a window whose frame the platform decided
-    /// (`decision`): the runtime installs the frame's look with the fonts.
-    pub fn setup_window(ctx: &egui::Context, theme: theme::AppTheme, decision: craft::window::policy::Decision) {
-        Self::setup(ctx, theme, Some(decision));
+    /// (`decision`): the runtime installs the frame's look with the fonts, and the dialogs that
+    /// open their own window keep their size and place in the settings folder `settings`.
+    pub fn setup_window(ctx: &egui::Context, theme: theme::AppTheme, decision: craft::window::policy::Decision, settings: Option<&std::path::Path>) {
+        Self::setup(ctx, theme, Some(decision), settings, None);
     }
 
-    /// The one setup both entry points run.
-    fn setup(ctx: &egui::Context, theme: theme::AppTheme, frame: Option<craft::window::policy::Decision>) {
+    /// [`setup_window`](Self::setup_window) with the window system `windows` in place of the
+    /// platform's own, which lists no monitors. The desktop app gives one that lists the connected
+    /// monitors (`craft::ui::shell::embed::listed_monitors`): the runtime then reopens a floating
+    /// panel's window on the monitor it was left on, and one left on a monitor that is gone on the
+    /// main window's monitor, wholly on it, instead of off every screen (#13599).
+    pub fn setup_window_with(
+        ctx: &egui::Context,
+        theme: theme::AppTheme,
+        decision: craft::window::policy::Decision,
+        settings: Option<&std::path::Path>,
+        windows: std::sync::Arc<dyn craft::window::system::WindowSystem>,
+    ) {
+        Self::setup(ctx, theme, Some(decision), settings, Some(windows));
+    }
+
+    /// The one setup every entry point runs.
+    fn setup(
+        ctx: &egui::Context,
+        theme: theme::AppTheme,
+        frame: Option<craft::window::policy::Decision>,
+        settings: Option<&std::path::Path>,
+        windows: Option<std::sync::Arc<dyn craft::window::system::WindowSystem>>,
+    ) {
         crate::icons::register();
-        theme::install_runtime(ctx, frame);
+        theme::install_runtime(ctx, frame, settings, windows);
         egui_extras::install_image_loaders(ctx);
         theme::apply(ctx, &theme);
         // egui's own ⌘+ / ⌘- / ⌘0 scale the whole interface; PhotoCraft zooms the canvas instead
         // (shortcuts.rs), like Photoshop.
         ctx.options_mut(|o| o.zoom_with_keyboard = false);
+        // A pointer move that changes nothing under the pointer runs no frame (#17148).
+        craft::ui::runtime::pointer::gate_pointer_moves(ctx);
+        // Moving a window changes nothing it shows, so a move runs no frame (#18000).
+        ctx.set_window_move_needs_pass(false);
     }
 }
