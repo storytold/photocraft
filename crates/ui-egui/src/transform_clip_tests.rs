@@ -352,3 +352,59 @@ fn a_layer_clipped_while_its_group_is_hidden_shows_when_shown() {
     visible(&mut app, true);
     assert!(is_blue(at(&composite(&app), 70.0, 70.0)), "{:?}", at(&composite(&app), 70.0, 70.0));
 }
+
+/// A layer with Blend If clipped to the moving base shows as much of it under the box as after
+/// the commit: its Blend If is applied once.
+#[test]
+fn blend_if_on_a_layer_clipped_to_a_moving_base_applies_once() {
+    let (mut app, base, clipped) = app([0, 0, 200, 160]);
+    app.session
+        .edit("blend if", |doc, _| {
+            let part = photocraft_doc::BlendRange { black: [0, 0], white: [0, 55] };
+            doc.layer_mut(clipped).unwrap().blend_if.set(0, [part, photocraft_doc::BlendRange::FULL]);
+            Ok(())
+        })
+        .unwrap();
+    app.sync_views();
+    let doc = &app.session.active().unwrap().doc;
+    let committed = photocraft_compose::render(doc, photocraft_geom::Rect::new(80, 80, 81, 81)).px[0];
+    assert!(committed[2] > 0.2 && committed[0] > 0.2, "the document shows blue partly over red: {committed:?}");
+    begin_on(&mut app, base);
+    let p = at(&composite(&app), 80.0, 80.0);
+    assert!((p[2] - committed[2]).abs() < 0.05 && (p[0] - committed[0]).abs() < 0.05, "as much blue under the box: {p:?}, committed: {committed:?}");
+}
+
+/// A layer clipped to a still base in a group shows when the group's opacity is raised while the
+/// box is open on it, as when the box is opened after.
+#[test]
+fn a_group_made_opaque_under_the_box_shows_the_moving_clipped_layer() {
+    let (mut app, base, clipped) = app([20, 20, 30, 30]);
+    app.run("layer.select", json!({ "layer": base.0 })).unwrap();
+    app.run("layer.groupLayers", json!({})).unwrap();
+    let doc = &app.session.active().unwrap().doc;
+    let group = doc.path_of(base).filter(|p| p.len() == 2).and_then(|p| doc.layer_at(&p[..1])).map(|g| g.id).expect("the base is in a group");
+    // The blue layer joins the group above the base, clipped to it.
+    app.run("layer.select", json!({ "layer": clipped.0 })).unwrap();
+    app.run("layer.delete", json!({ "layer": clipped.0 })).unwrap();
+    app.run("layer.select", json!({ "layer": base.0 })).unwrap();
+    app.run("select.rect", json!({"x": 20, "y": 20, "width": 30, "height": 30})).unwrap();
+    app.run("layer.new.layer", json!({ "name": "blue" })).unwrap();
+    app.run("edit.fill", json!({ "color": "#0000ff" })).unwrap();
+    app.run("select.deselect", json!({})).unwrap();
+    app.run("layer.createClippingMask", json!({})).unwrap();
+    let blue = active(&app);
+    let opacity = |app: &mut PhotocraftApp, o: f32| {
+        app.session
+            .edit("opacity", |doc, _| {
+                doc.layer_mut(group).unwrap().opacity = o;
+                Ok(())
+            })
+            .unwrap();
+        crate::transform_tool::follow_edits(app);
+    };
+    opacity(&mut app, 0.0);
+    begin_on(&mut app, blue);
+    shift(&mut app, 30.0, 30.0);
+    opacity(&mut app, 1.0);
+    assert!(is_blue(at(&composite(&app), 70.0, 70.0)), "{:?}", at(&composite(&app), 70.0, 70.0));
+}

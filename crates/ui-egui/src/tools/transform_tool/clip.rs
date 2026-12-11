@@ -189,7 +189,7 @@ pub(super) fn show_with_ancestors(doc: &mut Document, id: LayerId) {
 impl Group {
     fn of(doc: &Document, id: LayerId, max_side: usize) -> Option<Self> {
         Some(match members(doc, id)? {
-            Members::Clipped(base) => Self::Clipped { base, shape: Rendered::of(doc, base, max_side, false)? },
+            Members::Clipped(base) => Self::Clipped { base, shape: Rendered::of(doc, base, max_side, Prep::Shape)? },
             Members::Base(ids) => Self::Base {
                 clipped: ids
                     .into_iter()
@@ -197,7 +197,8 @@ impl Group {
                         let layer = doc.layer(l);
                         let adjustment = layer.is_some_and(|l| matches!(l.content, LayerContent::Adjustment(_)));
                         let masked = layer.is_some_and(|l| l.mask.as_ref().is_some_and(|m| m.enabled) || l.vector_mask.as_ref().is_some_and(|v| v.enabled));
-                        (l, (!adjustment || masked).then(|| Rendered::of(doc, l, max_side, adjustment)).flatten())
+                        let prep = if adjustment { Prep::Coverage } else { Prep::Member };
+                        (l, (!adjustment || masked).then(|| Rendered::of(doc, l, max_side, prep)).flatten())
                     })
                     .collect(),
             },
@@ -205,11 +206,25 @@ impl Group {
     }
 }
 
+/// What a layer is rendered for.
+#[derive(Clone, Copy, PartialEq)]
+enum Prep {
+    /// The shape of a still base: its pixels after its Blend If.
+    Shape,
+    /// A layer clipped to a moving base: the group applies its Blend If live.
+    Member,
+    /// An adjustment clipped to a moving base: its masks' coverage.
+    Coverage,
+}
+
 impl Rendered {
     /// Composited at most `max_side` on a side, in bands or reduced: a large layer never takes a
-    /// full-size float copy. `coverage` renders white in place of the layer's content, so the
-    /// alpha is its masks' coverage: an adjustment layer's, which has no pixels of its own.
-    fn of(doc: &Document, id: LayerId, max_side: usize, coverage: bool) -> Option<Self> {
+    /// full-size float copy. [`Prep::Coverage`] renders white in place of the layer's content, so
+    /// the alpha is its masks' coverage: an adjustment layer's, which has no pixels of its own.
+    /// The groups it is in add their masks but not their opacity, fill or style, which the moving
+    /// layer is drawn without too and which the cache key does not follow.
+    fn of(doc: &Document, id: LayerId, max_side: usize, prep: Prep) -> Option<Self> {
+        let coverage = prep == Prep::Coverage;
         let layer = doc.layer(id)?;
         let canvas = doc.bounds();
         // An adjustment has no bounds of its own: it covers the canvas where its masks let it.
@@ -221,6 +236,15 @@ impl Rendered {
         let mut solo = doc.clone();
         solo_layer(&mut solo.layers, id);
         show_with_ancestors(&mut solo, id);
+        if let Some(path) = solo.path_of(id) {
+            for n in 1..path.len() {
+                if let Some(g) = solo.layer_at_mut(&path[..n]) {
+                    g.opacity = 1.0;
+                    g.fill_opacity = 1.0;
+                    g.effects.enabled = false;
+                }
+            }
+        }
         let l = solo.layer_mut(id)?;
         l.effects.enabled = false;
         l.opacity = 1.0;
@@ -228,7 +252,10 @@ impl Rendered {
         l.blend = BlendMode::Normal;
         if coverage {
             l.content = LayerContent::Raster(Surface::with_default(PixelFormat::RGBA8, &[1.0; 4]));
-            // Blend If judges the adjustment's result, not the placeholder: the group applies it.
+        }
+        if prep != Prep::Shape {
+            // The group applies the member's Blend If live, and for an adjustment it judges the
+            // result, not the placeholder.
             l.blend_if = Default::default();
         }
         let (image, uv) = composite_image(&solo, rect, max_side);
