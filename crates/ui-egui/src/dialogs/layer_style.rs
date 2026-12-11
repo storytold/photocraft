@@ -49,6 +49,8 @@ mod contour;
 #[cfg(test)]
 mod drop_shadow_last_values_tests;
 #[cfg(test)]
+mod drop_shadow_ranges_tests;
+#[cfg(test)]
 mod effect_blend_separators_tests;
 mod gradient_field;
 #[cfg(test)]
@@ -57,6 +59,10 @@ mod gradient_method_tests;
 mod outer_glow_last_values_tests;
 #[cfg(test)]
 mod pattern_overlay_picker_tests;
+#[cfg(test)]
+mod picker_canvas_sample_tests;
+#[cfg(test)]
+mod satin_canvas_drag_tests;
 
 /// The Styles preset gallery page id.
 pub const STYLES_PAGE: &str = "styles";
@@ -231,6 +237,7 @@ fn values_of(e: &Effect, light: f32) -> Value {
                     photocraft_doc::effects::GradientStyle::Angle => "angle",
                     photocraft_doc::effects::GradientStyle::Reflected => "reflected",
                     photocraft_doc::effects::GradientStyle::Diamond => "diamond",
+                    photocraft_doc::effects::GradientStyle::ShapeBurst => "shapeburst",
                     photocraft_doc::effects::GradientStyle::Linear => "linear",
                 }),
             );
@@ -568,8 +575,9 @@ pub(crate) fn open_layer(app: &PhotocraftApp) -> Option<LayerId> {
 }
 
 /// The effects whose new instance starts with the values of the last one committed with OK, also after a restart, as
-/// the reference's do (#14877, Drop Shadow).
-const STARTS_FROM_LAST: &[EffectKind] = &[EffectKind::DropShadow];
+/// the reference's do (#14877, Drop Shadow). Inner Glow (#14919) follows the same rule: the reference reuses its last
+/// OK in the session, and whether that survives a restart is not measured.
+const STARTS_FROM_LAST: &[EffectKind] = &[EffectKind::DropShadow, EffectKind::InnerGlow];
 
 /// Where the last committed values of `kind` are kept (the framework's saved memory, so they survive a restart).
 fn last_committed_key(kind: EffectKind) -> craft::ui::runtime::memory::SaveKey {
@@ -623,6 +631,9 @@ fn keep_outer_glow(app: &PhotocraftApp, layer: LayerId, style: &LayerStyle) {
     }
 }
 
+/// The Drop Shadow page's longest Distance, in px (#14893).
+const DROP_SHADOW_MAX_DISTANCE: f64 = 30_000.0;
+
 /// The effect pages with the user's defaults (Make Default) over the factory ones.
 /// Outer Glow starts at factory values after a restart; Reset still uses the saved default.
 fn specs(keys: &HashMap<String, String>, user: &Map<String, Value>, light: f32) -> Vec<EffectSpec> {
@@ -640,6 +651,13 @@ fn specs(keys: &HashMap<String, String>, user: &Map<String, Value>, light: f32) 
                     let after = spec.fields.iter().position(|f| f.key == "opacity").unwrap_or(0);
                     spec.fields.insert(after + 1, field);
                 }
+            }
+            if kind == EffectKind::DropShadow
+                && let Some(distance) = spec.fields.iter_mut().find(|f| f.key == "distance")
+                && let FieldKind::Slider { max, .. } = &mut distance.kind
+            {
+                // #14893: the Drop Shadow's Distance goes up to 30000 px, as the command's range does.
+                *max = DROP_SHADOW_MAX_DISTANCE;
             }
             let saved = if kind == EffectKind::OuterGlow { None } else { user.get(*key) };
             spec.defaults = style_params(kind, &fresh_params(key, light, saved), None).over(&spec.defaults);
@@ -709,12 +727,12 @@ fn pattern_face_key(pattern: &photocraft_doc::Pattern) -> u64 {
 pub(crate) fn pattern_presets(app: &PhotocraftApp, ctx: &egui::Context) -> PatternPresets {
     let patterns = picker_patterns(app);
     let groups = &app.session.presets().pattern_groups;
-    let shown = |pattern: &&photocraft_doc::Pattern| (pattern.id.clone(), pattern.display_name().to_string());
+    let shown = |pattern: &&photocraft_doc::Pattern| (pattern.id.clone(), crate::pattern_names::pattern_label(pattern));
     let folders: Vec<Folder> = groups
         .iter()
-        .map(|group| Folder {
-            name: group.name.clone(),
-            items: group.items.iter().filter_map(|id| patterns.iter().find(|pattern| &pattern.id == id)).map(shown).collect(),
+        .map(|group| {
+            let items = group.items.iter().filter_map(|id| patterns.iter().find(|pattern| &pattern.id == id)).map(shown).collect();
+            Folder::new(group.name.clone(), items).labelled(crate::pattern_names::group_label(&group.name))
         })
         // A folder with none of the picker's patterns would be an empty header.
         .filter(|folder| !folder.items.is_empty())
@@ -747,7 +765,7 @@ fn pattern_rows(inputs: &PatternPresets, _: &Env) -> Vec<PresetRow<String>> {
         if items.is_empty() {
             continue; // every pattern of this folder stands in an earlier one: no empty header
         }
-        rows.push(PresetRow::group(format!("folder/{at}/{}", folder.name), folder.name.clone(), 0));
+        rows.push(PresetRow::group(format!("folder/{at}/{}", folder.name), folder.label.clone(), 0));
         rows.extend(items.into_iter().map(|(id, name)| pattern_row(id, name, 1, inputs)));
     }
     // The loose ones are in no folder at all, so none of them was placed above.
@@ -859,13 +877,13 @@ fn effect_entry(fx: Option<&Value>, kind: &str, mut params: Value, initial_light
                     }
                 }
             }
-            if kind == "innerShadow"
+            if (kind == "innerShadow" || kind == "dropShadow")
                 && let Ok(original) = serde_json::from_value::<Effect>(fx.clone())
                 && let Some(edits) = params.as_object_mut()
             {
                 let shown = values_of(&original, initial_light_angle.unwrap_or(120.0) as f32);
-                // A file can carry a Distance or Size outside the page's typed ranges (#14940) that
-                // the command clamps. An untouched field must not send it back through the clamp.
+                // A file can carry a Distance or Size outside the page's typed ranges (#14940,
+                // #14893) that the command clamps. An untouched field must not send it back through the clamp.
                 for key in ["distance", "size"] {
                     if edits.get(key) == shown.get(key) {
                         edits.remove(key);
@@ -976,7 +994,10 @@ fn take_child(app: &mut PhotocraftApp, parent: DialogId) -> Option<Child> {
 /// The Layer Style dialog `parent` closed: its child goes with it.
 fn discard_child(app: &mut PhotocraftApp, parent: DialogId) {
     match take_child(app, parent) {
-        Some(Child::Picker { id, .. }) => drop(app.framework.dialogs.take_by_id::<ColorPickerDialog>(id)),
+        Some(Child::Picker { id, .. }) => {
+            drop(app.framework.dialogs.take_by_id::<ColorPickerDialog>(id));
+            color_picker::release_dropper(app, id);
+        }
         Some(Child::Editor { id, .. }) => drop(app.framework.dialogs.take_by_id::<ContourEditorDialog>(id)),
         None => {}
     }
@@ -1104,7 +1125,7 @@ fn reset_to_default(app: &mut PhotocraftApp, dialog: DialogId, instance: EffectI
     };
     let Ok(v) = app.run("layer.layerStyle.defaultFor", json!({"kind": kind.key()})) else { return };
     let mut values = v["params"].clone();
-    if kind == EffectKind::OuterGlow {
+    if matches!(kind, EffectKind::OuterGlow | EffectKind::InnerGlow) {
         // A partial saved default should clear every field seeded from the last OK.
         values = with_defaults(kind.key(), &values);
     }
@@ -1126,7 +1147,8 @@ fn reset_to_default(app: &mut PhotocraftApp, dialog: DialogId, instance: EffectI
 
 /// The style the canvas shows for document `idx` with its memo key: the draft's style (an open
 /// picker's colour laid over it) while Preview is on; `None` for another document, with Preview off
-/// or while the box is held to compare. Key: the style's render hash mixed with the revision.
+/// or while the box is held to compare. Documents can share a revision, so the key also includes
+/// the document and the layer the draft is applied to.
 fn preview_source(app: &PhotocraftApp, idx: usize) -> Option<(LayerStyle, LayerId, u64)> {
     let (id, doc, layer) = app.layer_style_target?;
     if app.session.active_index() != Some(idx) {
@@ -1141,7 +1163,9 @@ fn preview_source(app: &PhotocraftApp, idx: usize) -> Option<(LayerStyle, LayerI
         return None;
     }
     let style = color_picker::preview_style(app)?;
-    let key = (style.render_hash() ^ st.revision.wrapping_mul(0x9e37_79b9_7f4a_7c15)) | 1 << 63;
+    let mut hasher = DefaultHasher::new();
+    (doc, layer, st.revision, style.render_hash()).hash(&mut hasher);
+    let key = hasher.finish() | 1 << 63;
     Some((style, layer, key))
 }
 
@@ -1213,3 +1237,6 @@ pub(crate) fn gradient_layer_bounds(session: &Session, layer: LayerId) -> Option
 mod ok_history_tests;
 #[cfg(test)]
 mod tests;
+
+#[cfg(test)]
+mod inner_glow_last_values_tests;

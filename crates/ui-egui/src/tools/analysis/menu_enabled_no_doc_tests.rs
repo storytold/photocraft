@@ -27,6 +27,8 @@ fn analysis_menu_can_select_tools_without_a_document() {
     assert!(app.session.is_enabled(DATA_POINTS), "headless session measurement settings remain available");
 
     app.run("file.new", json!({"width": 16, "height": 16})).unwrap();
+    // The loop above left the Count tool active; with no marker it has nothing to record (#16543).
+    app.ui.tool = Tool::RectMarquee;
     for id in [RULER, COUNT, DATA_POINTS, SCALE, RECORD, MARKER] {
         assert!(crate::menus::is_enabled(&app, id), "{id} is enabled with a document");
     }

@@ -117,16 +117,17 @@ fn quick_selection_subtract_from_select_all_and_enhance() {
 
 #[test]
 fn empty_result_keeps_the_selection_in_every_mode() {
-    // Finding nothing must never wipe the selection, whatever the mode: Select Subject
-    // and Object Selection run heuristics that often miss on busy photos, and a missed
-    // Quick Selection dab must not destroy the work either.
-    for m in ["add", "subtract", "replace"] {
+    // Finding nothing must never wipe the selection: Select Subject and Object Selection run
+    // heuristics that often miss on busy photos. A Quick Selection click on the pasteboard alone is
+    // the exception the reference measures (#12931): it deselects in Add and Replace, while
+    // Subtract keeps the selection.
+    for (m, kept) in [("add", false), ("subtract", true), ("replace", false)] {
         let mut s = two_regions(8);
         s.execute("select.all", json!({})).unwrap();
         let r = s.execute("select.quick", json!({"points": [[-5000, -5000]], "size": 8, "mode": m})).unwrap();
-        assert_eq!(r["changed"], false, "mode {m}");
-        assert_eq!(r["selected"], true, "mode {m}");
-        assert!(cov(&s, 10, 50) >= 0.99, "mode {m}: Select All survived an empty result");
+        assert_eq!(r["changed"], !kept, "mode {m}");
+        assert_eq!(r["selected"], kept, "mode {m}");
+        assert_eq!(cov(&s, 10, 50) >= 0.99, kept, "mode {m}");
     }
     // Select Subject on a flat field finds nothing and keeps the selection too.
     let mut s = session_with(140, 100, 8, |_, _| [0.5, 0.5, 0.5]);
@@ -401,7 +402,8 @@ fn refine_edge_shift_and_contrast() {
     }
     // A feathered one moves: -100% pulls its half-covered point inside the old edge.
     s.execute("select.refineEdge", json!({"feather": 4, "shiftEdge": -100})).unwrap();
-    assert!(cov(&s, 37, 20) < 0.5 && cov(&s, 30, 20) > 0.99);
+    // The wider feather reaches ~13 px, so the deep-interior probe sits beyond it (x24).
+    assert!(cov(&s, 37, 20) < 0.5 && cov(&s, 24, 20) > 0.99);
     s.execute("edit.undo", json!({})).unwrap();
     s.execute("select.refineEdge", json!({"feather": 8, "contrast": 100})).unwrap();
     assert!(cov(&s, 38, 20) == 1.0 && cov(&s, 42, 20) == 0.0);

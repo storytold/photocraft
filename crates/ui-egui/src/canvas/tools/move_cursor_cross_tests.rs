@@ -1,6 +1,6 @@
 //! The Move tool's cursor (#16819): the arrow with a small four-way cross below right of it, the hotspot on the arrow
-//! tip, over the canvas, the pasteboard and locked pixels alike, and for ⌘ held with a painting tool. The plain arrow
-//! inside a selection, and inside the transform box while Auto-Select and Show Transform Controls are both on. Driven
+//! tip, over the canvas, the pasteboard, the transform box (#18160) and locked pixels alike, and for ⌘ held with a
+//! painting tool. The plain arrow inside a selection. Driven
 //! through real egui input on the real canvas; the assertions read the cursor the tool (or its stand-in) asked the
 //! tool host for.
 
@@ -46,10 +46,10 @@ fn the_move_tool_shows_the_arrow_with_the_cross_over_the_canvas_and_the_pasteboa
 }
 
 #[test]
-fn inside_the_transform_box_it_is_the_plain_arrow_only_with_auto_select_and_the_controls_on() {
+fn inside_the_transform_box_it_is_the_cross_too() {
     let mut h = with_shape(true);
     assert!(h.state().ui.tool_options.move_auto_select, "Auto-Select is on by default");
-    assert_eq!(cursor_at(&mut h, 175.0, 160.0, Modifiers::NONE), arrow(), "inside the box");
+    assert_eq!(cursor_at(&mut h, 175.0, 160.0, Modifiers::NONE), cross(), "inside the box (#18160)");
     assert_eq!(cursor_at(&mut h, 320.0, 160.0, Modifiers::NONE), cross(), "outside the box");
     h.state_mut().ui.tool_options.move_auto_select = false;
     assert_eq!(cursor_at(&mut h, 175.0, 160.0, Modifiers::NONE), cross(), "Auto-Select off: the cross inside the box too");
@@ -78,4 +78,13 @@ fn a_locked_layers_pixels_show_the_cross_and_no_not_allowed() {
     let mut h = with_shape(false);
     h.state_mut().run("layer.lockLayers", json!({"all": true})).unwrap();
     assert_eq!(cursor_at(&mut h, 175.0, 160.0, Modifiers::NONE), cross());
+}
+
+#[test]
+fn command_with_the_analysis_tools_shows_the_same_move_cursor() {
+    for tool in [Tool::Ruler, Tool::Count, Tool::Note, Tool::ColorSampler, Tool::Eyedropper] {
+        let mut h = harness(tool);
+        assert_ne!(cursor_at(&mut h, 100.0, 150.0, Modifiers::NONE), cross(), "{tool:?} shows its own cursor");
+        assert_eq!(cursor_at(&mut h, 100.0, 150.0, Modifiers::COMMAND), cross(), "{tool:?} with ⌘: the Move cursor");
+    }
 }

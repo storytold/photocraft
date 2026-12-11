@@ -2,7 +2,7 @@
 //! its actions against the engine.
 
 use craft::text::ui::spelling::{CheckSpellingDialog, SpellingAction, SpellingItem};
-use photocraft_doc::LayerId;
+use photocraft_doc::{DocId, LayerId};
 use std::ops::Range;
 
 use serde::{Deserialize, Serialize};
@@ -24,6 +24,9 @@ pub struct SpellDialog {
     /// Single-layer checks remain bound to their opening layer across relists and toggles.
     #[serde(skip)]
     pub layer: Option<LayerId>,
+    /// The live Type edit when the dialog opened, if it was opened from one.
+    #[serde(skip)]
+    type_edit: Option<(DocId, String)>,
     /// The token of the action playback that opened the dialog at a Check Spelling step: Done
     /// continues it ([`crate::actions::resume`]).
     #[serde(skip)]
@@ -108,7 +111,8 @@ pub fn open_spelling(app: &mut PhotocraftApp, all_layers: bool) -> Result<Value,
     // The revision only grows and every correction bumps it, so a later run's key never matches
     // the one an earlier run left in the history.
     let history_key = app.session.active().map(|st| format!("spellCheck:{}:{}", st.doc.id.0, st.revision));
-    app.ui.type_panels.spell = Some(SpellDialog { all_layers, layer, resume, history_key });
+    let type_edit = crate::type_tool::active_edit(app).zip(app.session.active()).map(|(ed, st)| (st.doc.id, ed.session.clone()));
+    app.ui.type_panels.spell = Some(SpellDialog { all_layers, layer, type_edit, resume, history_key });
     let items = to_items(app, &raw);
     // Opening over an open dialog replaces it and leaves the replaced one's Cancel as a result; that Cancel is not
     // the new dialog's, so it is dropped.
@@ -161,10 +165,27 @@ fn coalesce(app: &PhotocraftApp, p: &mut Value) {
 
 /// Replaces the one listed occurrence.
 fn change(app: &mut PhotocraftApp, item: &SpellingItem, to: &str) {
+    let opened_edit = app.ui.type_panels.spell.as_ref().filter(|dialog| dialog.resume.is_none()).and_then(|dialog| dialog.type_edit.as_ref());
+    let active_document = app.session.active().map(|st| st.doc.id);
+    if opened_edit.is_some_and(|(document, _)| Some(*document) != active_document) {
+        report(app, Err(tl!("The active document changed while Check Spelling was open").into()));
+        return;
+    }
     let chars = char_range(&text_of(app, item.object), item.range.clone());
     let mut p = json!({ "action": "change", "layer": item.object, "start": chars.start, "end": chars.end, "word": item.word, "replace": to });
-    coalesce(app, &mut p);
+    // Check All Layers can correct another layer. The live edit's history restores the whole document.
+    let session = opened_edit.and_then(|(_, session)| crate::type_tool::active_edit(app).filter(|ed| &ed.session == session).map(|ed| ed.session.as_str()));
+    if let Some(session) = session {
+        p["coalesce"] = json!(session);
+    }
+    let join_edit = session.is_some();
+    if !join_edit {
+        coalesce(app, &mut p);
+    }
     let result = crate::actions::spelling_change(app, p);
+    if join_edit && result.is_ok() {
+        crate::type_tool::name_edit_history(app);
+    }
     report(app, result);
 }
 

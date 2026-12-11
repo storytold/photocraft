@@ -178,7 +178,7 @@ fn add_abr_presets(s: &mut Session, p: &Value, group: String, imp: photocraft_io
         && let Some(first) = names.first()
         && let Some(pr) = photocraft_paint::presets::find(&s.tools.presets, first)
     {
-        let mut b = pr.brush.clone().picked_over(&s.tools.brush);
+        let mut b = pr.picked_over(&s.tools.brush);
         // Opacity takes 1-100 %, as `tools.setBrush` floors it: a preset saved at 0 % would show
         // 1 % but paint nothing (#11812).
         b.opacity = b.opacity.max(0.01);
@@ -271,7 +271,7 @@ fn import_image(s: &mut Session, p: &Value) -> Result<Value> {
         builtin: false,
         group: String::new(),
         folder: Vec::new(),
-        captures: Default::default(),
+        captures: photocraft_paint::PresetCaptures { tool_settings: false, ..Default::default() },
     });
     s.brush_presets_changed();
     if p.get("select").and_then(Value::as_bool).unwrap_or(true) {
@@ -480,6 +480,25 @@ mod tests {
             true,
         )
         .unwrap()
+    }
+
+    #[test]
+    fn selecting_an_imported_abr_without_tool_settings_keeps_the_options_bar() {
+        let mut s = crate::session();
+        s.tools.brush.mode = photocraft_doc::BlendMode::Multiply;
+        s.tools.brush.opacity = 0.37;
+        s.tools.brush.flow = 0.24;
+        s.tools.brush.pressure_size = true;
+        s.tools.brush.pressure_opacity = true;
+        let previous = s.tools.brush.clone();
+        let data = photocraft_paint::tile::b64_encode(&abr_v2());
+        let result = s.execute("brush.presets.importAbr", json!({"data": data, "select": true})).unwrap();
+        let name = result["imported"][0].as_str().unwrap();
+        let imported = photocraft_paint::presets::find(&s.tools.presets, name).unwrap();
+        let active = &s.tools.brush;
+        assert_eq!(active.tip, imported.brush.tip, "import still selects the first brush tip");
+        assert_eq!((active.mode, active.opacity, active.flow), (previous.mode, previous.opacity, previous.flow));
+        assert_eq!((active.pressure_size, active.pressure_opacity), (previous.pressure_size, previous.pressure_opacity));
     }
 
     /// #11812: selecting an imported brush whose tool options hold 0 % opacity floors it at 1 %,
@@ -750,6 +769,21 @@ mod tests {
         assert!(r["name"].as_str().unwrap().starts_with("pc-brush-tip-"), "{r}");
         let (w, h) = (r["width"].as_u64().unwrap(), r["height"].as_u64().unwrap());
         assert!((8..=10).contains(&w) && (16..=18).contains(&h), "JPEG ringing aside, the bar: {r}");
+    }
+
+    #[test]
+    fn picking_an_image_imported_brush_keeps_tool_options() {
+        // photocraft#20095: an image import has no capture boxes, so picking its preset keeps the
+        // options bar's Opacity and Flow while the sampled tip applies.
+        let mut s = crate::session();
+        let data = photocraft_paint::tile::b64_encode(&stamp_png16());
+        s.execute("brush.presets.importImage", json!({"data": data, "fileName": "Stamp.png", "select": false})).unwrap();
+        let pr = s.tools.presets.iter().find(|p| p.name == "Stamp").unwrap();
+        let current = photocraft_paint::BrushSettings { opacity: 0.5, flow: 0.6, ..Default::default() };
+        assert!((pr.brush.opacity, pr.brush.flow) != (current.opacity, current.flow), "the sampled brush's own options differ");
+        let picked = pr.picked_over(&current);
+        assert_eq!((picked.opacity, picked.flow), (0.5, 0.6));
+        assert!(matches!(&*picked.tip, photocraft_paint::TipShape::Sampled(_)), "the imported tip still applies");
     }
 
     #[test]

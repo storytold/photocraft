@@ -169,7 +169,11 @@ impl PlaceSteps {
         let base = if self.input.frame.is_none() { physical_scale(f64::from(src.resolution_dpi), self.input.ppi) } else { 1.0 };
         let scale = match f64_param(p, "scale") {
             Some(k) => (k / 100.0).max(1e-4),
-            None if self.input.frame.is_some() && self.input.fit => (cw / w).max(ch / h),
+            None if self.input.frame.is_some() && self.input.fit => {
+                // Embedded images that fit on both axes keep their pixel size. Larger images
+                // and linked placements retain the existing cover fit.
+                if self.input.linked.is_none() && w <= cw && h <= ch { 1.0 } else { (cw / w).max(ch / h) }
+            }
             None if self.input.fit && (w * base > cw || h * base > ch) => (cw / w).min(ch / h),
             None => base,
         };
@@ -254,6 +258,7 @@ impl PlaceSteps {
                 None => SmartSource::Embedded { file_name: file_name(&input.name), bytes: Arc::clone(&self.bytes) },
             };
             let mut so = SmartObject::new(source, placement, px);
+            so.svgz_as_vector = input.linked.is_none() && self.bytes.starts_with(&[0x1f, 0x8b]) && photocraft_io::is_svg_input(&input.name, &self.bytes);
             // A vector source (SVG) or a frame's image renders at its placement scale instead of
             // as a resampled raster.
             if let Some(doc) = &input.doc {

@@ -106,6 +106,12 @@ fn has_doc(s: &Session) -> std::result::Result<(), String> {
     s.active().map(|_| ()).ok_or_else(|| "no document".into())
 }
 
+/// Render Video needs a layer other than the Background, in any mode and depth (#18258).
+fn render_video_enabled(s: &Session) -> std::result::Result<(), String> {
+    let d = s.active().ok_or("no document")?;
+    if d.doc.layers.iter().any(|l| !d.doc.is_background(l.id)) { Ok(()) } else { Err(crate::layer_menu_cmds::GLOBAL_LIGHT_BACKGROUND_ONLY.into()) }
+}
+
 /// Grow the timeline to at least `frames` frames (never shrink it). Only a work area that reached
 /// the old end follows the new end; a narrowed one stays where the user put it (#4170).
 fn grow_duration(t: &mut Timeline, frames: usize) {
@@ -150,7 +156,7 @@ fn check_frame_growth(frames: usize, original_frames: Option<usize>) -> Result<(
 }
 
 fn new_blank(s: &mut Session, _p: &Value) -> Result<Value> {
-    let id = s.edit("New Blank Video Layer", |doc, active| {
+    let id = s.edit("Add Blank Video Layer", |doc, active| {
         store(doc);
         let fmt = doc.pixel_format();
         if doc.timeline.is_none() {
@@ -871,12 +877,15 @@ pub fn specs() -> Vec<CommandSpec> {
         spec!("layer.rasterize.video", "Video", &["Layer", "Rasterize"], active_video, |s, p| rasterize(s, p)),
         spec!("layer.videoLayers.newVideoLayerFromFile", "New Video Layer from File…", vl, has_doc, |s, p| new_from_file(s, p)),
         spec!("layer.videoLayers.replaceFootage", "Replace Footage…", vl, active_video, |s, p| replace_footage(s, p)),
-        spec!("layer.videoLayers.interpretFootage", "Interpret Footage…", vl, active_video, |s, p| interpret_footage(s, p)),
+        CommandSpec {
+            params: r#"{"fps":number? (omitted or null keeps the current frame rate)} → {frames}"#,
+            ..spec!("layer.videoLayers.interpretFootage", "Interpret Footage…", vl, active_video, |s, p| interpret_footage(s, p))
+        },
         spec!("layer.videoLayers.reloadFrame", "Reload Frame", vl, active_video, |s, p| reload_frame(s, p)),
         spec!("file.import.videoFramesToLayers", "Video Frames to Layers…", &["File", "Import"], has_doc, |s, p| frames_to_layers(s, p)),
         CommandSpec {
             params: r##"{"dir":folder,"format":"png|jpg|psd|tiff|…|gif"="png","alpha":"none|straight|premultipliedBlack|premultipliedWhite|premultipliedColor"="none" (png sequences only; none writes no alpha, transparent areas black),"matte":color=#000000 (premultipliedColor)} → {frames, dir}|{frames, file}"##,
-            ..spec!("file.export.renderVideo", "Render Video…", &["File", "Export"], has_doc, |s, p| render_video(s, p))
+            ..spec!("file.export.renderVideo", "Render Video…", &["File", "Export"], render_video_enabled, |s, p| render_video(s, p))
         },
     ]
 }
@@ -887,3 +896,7 @@ mod tests;
 #[cfg(test)]
 #[path = "video_cmds/render_video_alpha_tests.rs"]
 mod render_video_alpha_tests;
+
+#[cfg(test)]
+#[path = "video_cmds/render_video_enabled_tests.rs"]
+mod render_video_enabled_tests;

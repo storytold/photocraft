@@ -21,7 +21,7 @@
 //! the control channel. The Pen path being drawn is not in the document: its edits go to the pen
 //! draft through `vector_ui::replace_draft`.
 
-use craft::draw::ui::pen::{BezierTool, EditPath, KnotRef, PathSelection, PathTool};
+use craft::draw::ui::pen::{BezierTool, EditPath, EditSubpath, KnotRef, PathSelection, PathTool};
 use craft::keymap::Mods;
 use photocraft_doc::vector::Path;
 use photocraft_doc::{LayerContent, LayerId, Locks};
@@ -120,6 +120,10 @@ pub struct DirectSelection {
     /// The overlay whose press runs the `editing` gesture: `cancel_stale` ends that press with the gesture.
     #[serde(skip)]
     pub(crate) editing_overlay: Option<egui::Id>,
+    /// Where the latest primary press on the canvas went down, in document pixels: the start of
+    /// the pointer's own move, which the Convert Point ⇧ handle lock reads (#12739).
+    #[serde(skip)]
+    pub(crate) press_at: Option<craft::behavior::kurbo::Point>,
     #[serde(skip)]
     pub(crate) owner: Option<Owner>,
     /// The saved path whose anchors the first Escape hid (#13072): the next Escape deactivates it,
@@ -365,12 +369,22 @@ pub(crate) fn edit_paths(app: &PhotocraftApp, bezier: BezierTool) -> (Vec<EditPa
         _ => active_paths(app).into_iter().take(1).collect(),
     };
     front.retain(|(r, _)| (draft_shown || *r != PathRef::Pen) && writable(app, r));
+    let stood_for = front.iter().any(|(r, _)| *r == PathRef::Pen).then(|| drafted_subpath(app)).flatten();
     let (mut paths, mut refs) = (Vec::new(), Vec::new());
     for (r, path) in front.into_iter().rev() {
-        let edit = match (r, drafted(app)) {
+        let mut edit = match (r, drafted(app)) {
             (PathRef::Pen, Some(pen)) => EditPath::new(r.key(), vec![pen.draft.clone()]).copies(false),
             _ => crate::vector_ui::edit_path(&path, r.key()),
         };
+        // The draft stands for the subpath it carries on or writes as it is drawn: that subpath shows once, as the
+        // draft, so a drag of the draft does not leave the subpath's old outline beside it. An empty subpath keeps
+        // the indices of the others, which the path's edits name.
+        if let Some((target, index)) = stood_for
+            && target == r
+            && let Some(sub) = edit.subpaths.get_mut(index)
+        {
+            *sub = EditSubpath::default();
+        }
         paths.push(edit);
         refs.push(r);
     }
@@ -390,6 +404,19 @@ pub(crate) fn ignores(app: &PhotocraftApp, r: &PathRef) -> bool {
         return true;
     }
     false
+}
+
+/// The path and subpath of the active document that the Pen path being drawn stands for: the one it carries on
+/// (#6593), or the live Work Path's or shape layer's subpath it writes as it is drawn (#12890, #12909).
+fn drafted_subpath(app: &PhotocraftApp) -> Option<(PathRef, usize)> {
+    let r = drafted(app)?.resumes.as_ref()?;
+    let st = app.session.active().filter(|st| st.doc.id.0 == r.doc)?;
+    let target = match (r.layer, r.path.as_str()) {
+        (Some(id), _) => PathRef::Layer(id),
+        (None, "work") => PathRef::Work,
+        (None, name) => PathRef::Saved(st.doc.paths.iter().position(|p| p.name == name)?),
+    };
+    Some((target, r.index))
 }
 
 /// The Pen path being drawn, when it is on the active document and has an anchor.
@@ -509,6 +536,9 @@ mod nudge_history_tests;
 mod convert_point_history_tests;
 
 #[cfg(test)]
+mod convert_point_shift_tests;
+
+#[cfg(test)]
 mod convert_point_targeted_path_tests;
 
 #[cfg(test)]
@@ -531,6 +561,9 @@ mod convert_point_delete_key_tests;
 
 #[cfg(test)]
 mod free_transform_points_tests;
+
+#[cfg(test)]
+mod anchor_snap_guides_only_tests;
 
 #[cfg(test)]
 mod freeform_command_tests {

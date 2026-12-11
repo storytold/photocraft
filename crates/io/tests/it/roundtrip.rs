@@ -117,6 +117,7 @@ fn text_shape_smart_raw_blocks_survive() {
         LayerContent::Smart(SmartObject {
             contents_id: SmartContentsId::fresh(),
             vector_preview: None,
+            svgz_as_vector: false,
             source: SmartSource::Linked { path: String::new() },
             transform: photocraft_geom::Affine::IDENTITY,
             smart_filters: vec![],
@@ -126,6 +127,7 @@ fn text_shape_smart_raw_blocks_survive() {
             filter_mask: None,
             warp: None,
             stack_mode: None,
+            interpolation: Default::default(),
             perspective: None,
         }),
     );
@@ -155,6 +157,82 @@ fn text_shape_smart_raw_blocks_survive() {
         assert_eq!(s.psd_raw.as_deref(), Some(&vec![7u8; 8]));
     }
     assert_eq!(bsh.psd_blocks, d.layers[n - 1].psd_blocks);
+}
+
+/// The private compressed-SVG block: a payload this version does not know is kept on an unchanged Smart Object, and the
+/// one it knows is written once, from the typed flag.
+#[test]
+fn smart_object_svgz_vector_block_keeps_unknown_payloads() {
+    use photocraft_doc::*;
+    use std::sync::Arc;
+    let unknown = vec![0u8, 0, 0, 2];
+    let v1 = vec![0u8, 0, 0, 1];
+    for (flag, kept, expected) in [(false, unknown.clone(), vec![unknown.clone()]), (true, v1.clone(), vec![v1.clone()])] {
+        let mut d = gen_doc(ColorMode::Rgb, SampleType::U8, Features::PIXELS);
+        let cache = pattern(d.pixel_format(), photocraft_geom::Rect::new(1, 1, 6, 4), 42, true);
+        let mut smart = Layer::new(
+            "Smart",
+            LayerContent::Smart(SmartObject {
+                contents_id: SmartContentsId::fresh(),
+                vector_preview: None,
+                svgz_as_vector: flag,
+                source: SmartSource::Linked { path: String::new() },
+                transform: photocraft_geom::Affine::IDENTITY,
+                smart_filters: vec![],
+                cache: Some(cache),
+                psd_raw: Some(Arc::new(vec![1u8, 2, 3, 4])),
+                filters_enabled: true,
+                filter_mask: None,
+                warp: None,
+                stack_mode: None,
+                perspective: None,
+            }),
+        );
+        smart.psd_blocks = vec![(*b"PlLd", Arc::new(vec![0; 4])), (*b"pcVz", Arc::new(kept))];
+        d.layers.push(smart);
+        let back = roundtrip(&d);
+        let layer = back.layers.last().unwrap();
+        let blocks: Vec<Vec<u8>> = layer.psd_blocks.iter().filter(|(k, _)| k == b"pcVz").map(|(_, data)| data.to_vec()).collect();
+        assert_eq!(blocks, expected, "pcVz blocks with svgz_as_vector = {flag}");
+        let LayerContent::Smart(sm) = &layer.content else { panic!("a smart object") };
+        assert_eq!(sm.svgz_as_vector, flag);
+    }
+}
+
+/// An unknown `pcVz` payload stored ahead of the marker does not hide the marker on reopen.
+#[test]
+fn smart_object_svgz_marker_is_found_behind_an_unknown_payload() {
+    use photocraft_doc::*;
+    use std::sync::Arc;
+    let mut d = gen_doc(ColorMode::Rgb, SampleType::U8, Features::PIXELS);
+    let cache = pattern(d.pixel_format(), photocraft_geom::Rect::new(1, 1, 6, 4), 42, true);
+    let mut smart = Layer::new(
+        "Smart",
+        LayerContent::Smart(SmartObject {
+            contents_id: SmartContentsId::fresh(),
+            vector_preview: None,
+            svgz_as_vector: true,
+            source: SmartSource::Linked { path: String::new() },
+            transform: photocraft_geom::Affine::IDENTITY,
+            smart_filters: vec![],
+            cache: Some(cache),
+            psd_raw: Some(Arc::new(vec![1u8, 2, 3, 4])),
+            filters_enabled: true,
+            filter_mask: None,
+            warp: None,
+            stack_mode: None,
+            perspective: None,
+        }),
+    );
+    smart.psd_blocks = vec![(*b"PlLd", Arc::new(vec![0; 4])), (*b"pcVz", Arc::new(vec![0u8, 0, 0, 2]))];
+    d.layers.push(smart);
+    let once = roundtrip(&d);
+    let LayerContent::Smart(sm) = &once.layers.last().unwrap().content else { panic!("a smart object") };
+    assert!(sm.svgz_as_vector, "the marker written after the unknown payload is read back");
+    // A second save and reopen keeps it.
+    let twice = roundtrip(&once);
+    let LayerContent::Smart(sm) = &twice.layers.last().unwrap().content else { panic!("a smart object") };
+    assert!(sm.svgz_as_vector);
 }
 
 #[test]
@@ -220,6 +298,65 @@ fn edited_adjustment_regenerates_block_unedited_keeps_raw() {
     let data = &f.layers().iter().find(|r| r.name() == "lv").unwrap().block(b"levl").unwrap().data;
     assert_ne!(data, &raw, "edited: regenerated");
     assert_eq!(data[3], 10);
+}
+
+/// #21294: Photoshop writes Grayscale Levels settings in record 1 with a neutral record 0.
+/// Importing must place them in `master` (with neutral `per_channel`) so the Properties panel
+/// shows the file's black/white/gamma values instead of 0 and 255, while rendering stays identical
+/// and an unedited save preserves the original `levl` block verbatim.
+#[test]
+fn grayscale_psd_levels_in_record_one_imports_into_master() {
+    use photocraft_doc::*;
+    let expected = adjust::LevelsChannel { in_black: 15.0 / 255.0, in_white: 230.0 / 255.0, gamma: 1.3, out_black: 10.0 / 255.0, out_white: 245.0 / 255.0 };
+    for depth in [SampleType::U8, SampleType::U16] {
+        let mut d = gen_doc(ColorMode::Grayscale, depth, Features::PIXELS);
+        let neutral = Adjustment::Levels {
+            master: adjust::LevelsChannel::default(),
+            per_channel: Default::default(),
+            space: adjust::ToneSpace::Rgb,
+            black: Default::default(),
+        };
+        d.layers.push(Layer::new("Levels 1", LayerContent::Adjustment(neutral)));
+        let mut psd = document_to_psd(&d).unwrap();
+        // Rewrite the `levl` block in Photoshop's Grayscale layout: neutral record 0, settings in record 1.
+        let rec = psd.layers_mut().iter_mut().find(|r| r.name() == "Levels 1").unwrap();
+        let levl = rec.blocks.iter_mut().find(|b| &b.key == b"levl").unwrap();
+        let mut data = levl.data.clone();
+        let write_rec = |buf: &mut [u8], idx: usize, vals: [u16; 5]| {
+            let off = 2 + idx * 10;
+            for (k, v) in vals.into_iter().enumerate() {
+                buf[off + k * 2..off + k * 2 + 2].copy_from_slice(&v.to_be_bytes());
+            }
+        };
+        write_rec(&mut data, 0, [0, 255, 0, 255, 100]);
+        write_rec(&mut data, 1, [15, 230, 10, 245, 130]);
+        levl.data = data.clone();
+        let bytes = psd.to_bytes().unwrap();
+
+        let imported = import("gray.psd", &bytes).unwrap().document;
+        let layer = imported.layers.iter().find(|l| l.name == "Levels 1").unwrap();
+        match &layer.content {
+            LayerContent::Adjustment(Adjustment::Levels { master, per_channel, .. }) => {
+                assert_eq!(master, &expected, "{depth:?}: Properties reads `master`");
+                assert_eq!(per_channel, &<[adjust::LevelsChannel; 3]>::default(), "{depth:?}: per_channel stays neutral");
+            }
+            other => panic!("{depth:?}: unexpected content {other:?}"),
+        }
+
+        // Composite matches a document whose `master` carries those settings directly.
+        let mut ref_doc = d.clone();
+        if let LayerContent::Adjustment(Adjustment::Levels { master, .. }) = &mut ref_doc.layers.last_mut().unwrap().content {
+            *master = expected.clone();
+        }
+        let got_flat = photocraft_compose::flatten(&imported);
+        let ref_flat = photocraft_compose::flatten(&ref_doc);
+        assert!(max_diff(&got_flat.px, &ref_flat.px) < 1e-5, "{depth:?}: composite matches");
+
+        // Re-exporting without edits keeps Photoshop's original `levl` block verbatim.
+        let reexported = document_to_psd(&imported).unwrap();
+        let kept = reexported.layers().iter().find(|r| r.name() == "Levels 1").unwrap().block(b"levl").unwrap();
+        assert_eq!(kept.data, data, "{depth:?}: unedited re-export preserves original levl block");
+    }
 }
 
 #[test]
@@ -726,4 +863,24 @@ fn an_invalidated_frame_stays_removed_after_psd_roundtrip() {
         assert!(reopened.layers[0].is_group());
         assert_eq!(reopened.layers[0].children().unwrap().len(), 1);
     }
+}
+
+/// A Shape Burst gradient stroke survives a PSD save and load with its style (#14999).
+#[test]
+fn shape_burst_stroke_gradient_roundtrips() {
+    use photocraft_doc::*;
+    let mut d = gen_doc(ColorMode::Rgb, SampleType::U8, Features::PIXELS);
+    let gradient = Gradient { style: GradientStyle::ShapeBurst, reverse: true, ..Gradient::default() };
+    d.layers[1].effects.items = vec![Effect::Stroke(StrokeFx {
+        common: FxCommon::new(photocraft_color::BlendMode::Normal, 1.0),
+        size: 6.0,
+        position: StrokePosition::Outside,
+        paint: FxPaint::Gradient(gradient),
+        overprint: false,
+    })];
+    let back = roundtrip(&d);
+    let Effect::Stroke(st) = &back.layers[1].effects.items[0] else { panic!("stroke lost") };
+    let FxPaint::Gradient(g) = &st.paint else { panic!("gradient lost") };
+    assert_eq!(g.style, GradientStyle::ShapeBurst);
+    assert!(g.reverse);
 }

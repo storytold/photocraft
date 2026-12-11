@@ -53,9 +53,10 @@ pub(super) fn destructive_adjust(s: &mut Session, label: &str, adj: Adjustment, 
         return s.edit(label, |doc, _| {
             let bounds = doc.bounds();
             let selection = doc.selection.clone();
+            let icc = doc.icc_profile.clone();
             let surf = paint_surface(doc, id, p)?;
             let extent = bounds.union(&surf.content_bounds());
-            crate::color_channels::adjust(surf, colors, &adj, selection.as_ref(), extent)?;
+            crate::color_channels::adjust(surf, colors, &adj, selection.as_ref(), extent, icc.as_ref())?;
             Ok(Value::Null)
         });
     }
@@ -85,8 +86,9 @@ pub(super) fn destructive_adjust(s: &mut Session, label: &str, adj: Adjustment, 
     s.edit(label, |doc, _| {
         let sel = doc.selection.clone();
         let mode = doc.mode;
+        let icc = doc.icc_profile.clone();
         let surf = paint_surface(doc, id, p)?;
-        pixels::adjust_surface(surf, &adj, sel.as_ref(), mode).map_err(EngineError::Other)?;
+        pixels::adjust_surface_with_profile(surf, &adj, sel.as_ref(), mode, icc.as_ref()).map_err(EngineError::Other)?;
         Ok(())
     })?;
     Ok(Value::Null)
@@ -144,5 +146,73 @@ pub fn adjustment_kind(a: &Adjustment) -> &'static str {
         Adjustment::ColorLookup { .. } => "colorLookup",
         Adjustment::Unsupported { .. } => "unsupported",
         _ => "invert",
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use photocraft_geom::Rect;
+
+    #[test]
+    fn gray_gamma_22_exposure_command_and_layer_match() {
+        let area = Rect::new(0, 0, 3, 1);
+        for (depth, sample) in [(8, photocraft_color::SampleType::U8), (16, photocraft_color::SampleType::U16)] {
+            for (profile, want) in [("gray-gamma-2.2", 175.4), ("dot-gain-20-compat", 191.0), ("sgray", 191.0), ("none", 191.0)] {
+                let adjusted = |command: &str, params: Value| {
+                    let mut s = crate::session();
+                    s.execute("file.new", json!({"width": 3, "height": 1, "mode": "gray", "depth": depth, "background": "white"})).unwrap();
+                    s.execute("edit.assignProfile", json!({"profile": profile})).unwrap();
+                    s.edit("Gray ramp", |doc, id| {
+                        let surface = doc.layer_mut(id.unwrap()).unwrap().surface_mut().unwrap();
+                        surface.write_region(area, &[2.0 / 255.0, 1.0, 128.0 / 255.0, 1.0, 240.0 / 255.0, 1.0]);
+                        Ok(())
+                    })
+                    .unwrap();
+                    s.execute(command, params).unwrap();
+                    photocraft_compose::render(&s.active().unwrap().doc, area).into_px()
+                };
+                let pixels = adjusted("image.adjustments.exposure", json!({"exposure": 1.0}));
+                let gray_channel = adjusted("image.adjustments.exposure", json!({"exposure": 1.0, "target": {"color": 0}}));
+                let layer = adjusted("layer.newAdjustmentLayer.exposure", json!({"exposure": 1.0}));
+                let quantum = 1.0 / photocraft_compose::adjustment_quantum(sample).unwrap();
+                for (a, b) in pixels.iter().zip(&layer) {
+                    assert!((a[0] - b[0]).abs() < quantum + f32::EPSILON, "{profile} {depth}-bit: command {a:?}, layer {b:?}");
+                }
+                assert_eq!(gray_channel, pixels, "{profile} {depth}-bit: targeting the gray component uses the same transfer");
+                assert!((pixels[1][0] * 255.0 - want).abs() < 0.6, "{profile} {depth}-bit: {:?}", pixels[1]);
+            }
+        }
+    }
+
+    #[test]
+    fn exposure_keeps_the_existing_curve_on_lab_channels() {
+        check_channel_exposure("lab", |tone| tone);
+    }
+
+    #[test]
+    fn exposure_keeps_the_existing_curve_on_cmyk_channels() {
+        check_channel_exposure("cmyk", |tone| 1.0 - tone);
+    }
+
+    fn check_channel_exposure(mode: &str, stored_from_tone: impl Fn(f32) -> f32) {
+        // A near-black tone distinguishes the existing pure power curve from the grayscale toe.
+        let tone = 2.0 / 255.0;
+        let expected = stored_from_tone(tone * 2.0_f32.powf(1.0 / 2.2));
+        for (depth, quantum) in [(8, 255.0), (16, 65535.0)] {
+            let mut s = crate::session();
+            s.execute("file.new", json!({"width": 1, "height": 1, "mode": mode, "depth": depth, "background": "white"})).unwrap();
+            s.edit("Channel sample", |doc, id| {
+                let surface = doc.layer_mut(id.unwrap()).unwrap().surface_mut().unwrap();
+                let mut pixel = surface.pixel(0, 0);
+                pixel[0] = stored_from_tone(tone);
+                surface.write_pixel(0, 0, &pixel);
+                Ok(())
+            })
+            .unwrap();
+            s.execute("image.adjustments.exposure", json!({"exposure": 1.0, "target": {"color": 0}})).unwrap();
+            let actual = s.active().unwrap().doc.layers[0].surface().unwrap().sample_channel(0, 0, 0);
+            assert!((actual - expected).abs() <= 0.5 / quantum + f32::EPSILON, "{mode} {depth}-bit channel: expected {expected}, got {actual}");
+        }
     }
 }

@@ -5,7 +5,7 @@
 //!   fits a local linear model `α ≈ aᵀI + b` in every window, so the mask takes on the image's
 //!   soft transitions (hair, blur) inside a band of `radius` pixels around the selection edge.
 //!   "Smart radius" adapts the band per pixel to the transition width observed in the image.
-//! * Then, in Photoshop's order: Smooth, Feather (Gaussian, σ = feather / 2), Contrast and
+//! * Then, in Photoshop's order: Smooth, Feather (Gaussian, σ from [`FEATHER_SIGMAS`]), Contrast and
 //!   Shift Edge (grey dilation / erosion).
 //! * **Decontaminate colours** replaces fringe colours by the normalised-convolution average of
 //!   nearby fully selected pixels, blended by `amount` and the fringe's transparency.
@@ -52,6 +52,10 @@ impl Default for RefineParams {
 /// Guided-filter regulariser (colour guide, samples in 0–1).
 pub const EPS: f32 = 1e-4;
 const TILE: i32 = 256;
+/// Feather (px) → Gaussian σ (px), fitted so a straight 8-bit edge reproduces the reference
+/// application's coverage at its measured feathers (#16715): the two pixels beside the edge,
+/// and the width of the transition. σ between points is interpolated linearly.
+const FEATHER_SIGMAS: [(f32, f32); 5] = [(0.0, 0.0), (0.5, 0.7), (1.0, 1.07), (2.0, 1.79), (4.0, 4.07)];
 
 impl RefineParams {
     fn gf_radius(&self) -> usize {
@@ -61,7 +65,15 @@ impl RefineParams {
         self.smooth.clamp(0.0, 100.0) / 100.0 * 4.0
     }
     fn feather_sigma(&self) -> f32 {
-        self.feather.max(0.0) / 2.0
+        let f = if self.feather.is_nan() { 0.0 } else { self.feather.max(0.0) };
+        let (last_f, last_sigma) = FEATHER_SIGMAS[FEATHER_SIGMAS.len() - 1];
+        if f >= last_f {
+            // Not measured past the table: keep the previous half-feather growth, continuing from the last point.
+            return last_sigma + (f - last_f) / 2.0;
+        }
+        let i = FEATHER_SIGMAS.partition_point(|&(x, _)| x <= f);
+        let ((f0, s0), (f1, s1)) = (FEATHER_SIGMAS[i - 1], FEATHER_SIGMAS[i]);
+        s0 + (s1 - s0) * (f - f0) / (f1 - f0)
     }
     /// The factor Shift Edge multiplies each pixel's odds by: `49^(shift / 100)`, 1 at 0%.
     fn shift_odds(&self) -> f32 {
@@ -366,7 +378,19 @@ fn refine_buffer_with(img: Option<&RgbImage>, m: &[f32], w: usize, h: usize, p: 
         }
     }
     a = gaussian_blur(&a, w, h, p.feather_sigma());
-    if p.contrast > 0.0 {
+    let contrast_only = p.radius == 0.0 && !p.smart_radius && p.smooth == 0.0 && p.feather == 0.0 && p.shift_edge == 0.0;
+    if contrast_only && p.contrast > 0.0 && p.contrast < 100.0 {
+        // The measured 50% curve with all other refinements off raises the coverage odds to the fifth power (#16716).
+        // Between the endpoints, increase that power monotonically, with the same peak
+        // slope as the maximum. An overflow in the inverse odds maps to zero coverage.
+        let strength = p.contrast / 100.0;
+        let power = (1.0 + 4.0 * strength / (1.0 - strength)).min(100.0);
+        for v in &mut a {
+            let coverage = v.clamp(0.0, 1.0);
+            *v = if coverage > 0.0 && coverage < 1.0 { 1.0 / (1.0 + ((1.0 - coverage) / coverage).powf(power)) } else { coverage };
+        }
+    } else if p.contrast > 0.0 {
+        // Keep the existing response when combined with other refinements and at the maximum.
         let gain = 1.0 / (1.0 - 0.99 * p.contrast.clamp(0.0, 100.0) / 100.0);
         for v in &mut a {
             *v = ((*v - 0.5) * gain + 0.5).clamp(0.0, 1.0);
@@ -1325,6 +1349,29 @@ mod tests {
     }
 
     #[test]
+    fn contrast_matches_the_measured_soft_edge_at_fifty_percent() {
+        let input: [u8; 12] = [0, 34, 50, 70, 92, 115, 140, 163, 185, 205, 221, 255];
+        let mask = input.map(|v| f32::from(v) / 255.0);
+        let refine = |contrast| refine_buffer(None, &mask, mask.len(), 1, &RefineParams { contrast, ..Default::default() });
+        assert_eq!(refine(0.0), mask);
+
+        let bytes: Vec<u8> = refine(50.0).into_iter().map(|v| (v * 255.0).round() as u8).collect();
+        assert_eq!(bytes, [0, 0, 0, 2, 14, 69, 186, 241, 253, 255, 255, 255]);
+
+        let edge = |contrast| {
+            let refined = refine(contrast);
+            (refined[5], refined[6])
+        };
+        let (mut lower, mut upper) = edge(0.0);
+        for contrast in [25.0, 50.0, 75.0, 99.0, 100.0] {
+            let (low, high) = edge(contrast);
+            assert!(low <= lower && high >= upper, "contrast {contrast}: {low}, {high}");
+            (lower, upper) = (low, high);
+        }
+        assert_eq!((lower, upper), (0.0, 1.0));
+    }
+
+    #[test]
     fn feather_contrast_and_shift() {
         let (w, h) = (60usize, 10usize);
         let m: Vec<f32> = (0..w * h).map(|i| if (i % w) < 30 { 1.0 } else { 0.0 }).collect();
@@ -1358,6 +1405,32 @@ mod tests {
         assert!(half(&pulled) < half(&soft), "−100% did not pull the soft edge in");
         let sm = refine_buffer(None, &m, w, h, &RefineParams { smooth: 50.0, ..Default::default() });
         assert!(sm[5 * w + 10] == 1.0 && sm[5 * w + 50] == 0.0);
+    }
+
+    #[test]
+    fn feather_edge_matches_the_measured_reference_coverage() {
+        // A straight hard edge between x31 (outside) and x32 (inside), 8-bit coverage (#16715).
+        let (w, h) = (96usize, 6usize);
+        let m: Vec<f32> = (0..w * h).map(|i| if (i % w) >= 32 { 1.0 } else { 0.0 }).collect();
+        let at = |feather: f32, x: usize| {
+            let r = refine_buffer(None, &m, w, h, &RefineParams { feather, ..Default::default() });
+            (r[3 * w + x] * 255.0).round()
+        };
+        for (feather, x31, x32) in [(0.5, 55.0, 200.0), (1.0, 80.0, 175.0), (2.0, 99.0, 156.0), (4.0, 115.0, 140.0)] {
+            assert!((at(feather, 31) - x31).abs() <= 3.0, "feather {feather}: x31 = {}", at(feather, 31));
+            assert!((at(feather, 32) - x32).abs() <= 3.0, "feather {feather}: x32 = {}", at(feather, 32));
+        }
+        for (x, expected) in (29..=34).zip([70.0, 92.0, 115.0, 140.0, 163.0, 185.0]) {
+            assert!((at(4.0, x) - expected).abs() <= 3.0, "feather 4, x{x} = {}", at(4.0, x));
+        }
+        assert!((0..w).all(|x| at(0.0, x) == if x >= 32 { 255.0 } else { 0.0 }), "feather 0 changed the hard edge");
+        // The edge only softens further as Feather grows, including past the measured table.
+        let mut last = 0.0;
+        for feather in [0.25, 0.5, 1.0, 2.0, 3.0, 4.0, 4.5, 6.0, 10.0] {
+            let width = RefineParams { feather, ..Default::default() }.feather_sigma();
+            assert!(width > last, "feather {feather}: sigma {width} did not grow past {last}");
+            last = width;
+        }
     }
 
     #[test]

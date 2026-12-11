@@ -63,8 +63,14 @@ fn close(actual: f32, expected: f32) {
 fn native_leading_chords_start_from_effective_auto_and_take_one_or_five_points() {
     // A non-default paragraph factor catches implementations that hard-code 120% or the initial 57.6 pt.
     for auto in [120.0, 150.0] {
-        for (key, far, delta) in [(Key::ArrowUp, false, -1.0), (Key::ArrowDown, false, 1.0), (Key::ArrowUp, true, -5.0), (Key::ArrowDown, true, 5.0)] {
-            let (mut h, id) = native_editing(auto);
+        let (mut h, id) = native_editing(auto);
+        let chords = [(Key::ArrowUp, false, -1.0), (Key::ArrowDown, false, 1.0), (Key::ArrowUp, true, -5.0), (Key::ArrowDown, true, 5.0)];
+        for (index, (key, far, delta)) in chords.into_iter().enumerate() {
+            if index != 0 {
+                // Each chord must start from automatic leading, not the previous chord's explicit value.
+                h.state_mut().run("type.setStyle", json!({"layer": id.0, "leading": "auto"})).unwrap();
+                h.run_steps(2);
+            }
             let t = text_layer(&h.state().session.active().unwrap().doc, id).unwrap();
             let effective = t.char_runs()[0].style.size_pt * t.paragraph_runs()[0].style.auto_leading;
             assert!(styles(h.state(), id).iter().all(|s| s.leading_pt.is_none()));
@@ -89,6 +95,64 @@ fn native_baseline_chords_raise_and_lower_by_one_or_five_points() {
             assert!(style.leading_pt.is_none());
         }
     }
+}
+
+#[test]
+fn native_leading_and_baseline_keep_fine_steps_across_unrelated_styles() {
+    let (mut h, id) = native_editing(120.0);
+    h.state_mut().run("type.setStyle", json!({"layer": id.0, "range": [0, 1], "fauxBold": true, "kerning": 20})).unwrap();
+    h.state_mut().run("type.setStyle", json!({"layer": id.0, "range": [9, 17], "align": "center"})).unwrap();
+    h.run_steps(2);
+    self::key(&mut h, Key::ArrowDown, Modifiers::ALT);
+    self::key(&mut h, Key::ArrowUp, Modifiers::ALT | Modifiers::SHIFT | Modifiers::COMMAND);
+
+    let runs = styles(h.state(), id);
+    assert!(runs[0].faux_bold && !runs.last().unwrap().faux_bold);
+    close(runs[0].kern, 20.0);
+    for style in runs {
+        close(style.leading_pt.unwrap(), 48.0 * 1.2 + 1.0);
+        close(style.baseline_shift_pt, 5.0);
+    }
+}
+
+#[test]
+fn only_the_metric_being_stepped_can_make_its_selection_mixed() {
+    let selection = TextSelection::new(0, TEXT.chars().count());
+    let (mut app, id) = editing(false, 120.0);
+    app.run("type.setStyle", json!({"layer": id.0, "range": [0, 3], "baselineShift": 7})).unwrap();
+    let mut host = super::LayerHost::new(&mut app, id);
+    assert!(host.style_key(StyleKey::Leading(2.0), selection));
+    assert!(host.style_key(StyleKey::BaselineShift(10.0), selection));
+    let runs = styles(&app, id);
+    assert_eq!((runs[0].baseline_shift_pt, runs.last().unwrap().baseline_shift_pt), (17.0, 10.0));
+    for style in runs {
+        close(style.leading_pt.unwrap(), 48.0 * 1.2 + 1.0);
+    }
+
+    let (mut app, id) = editing(false, 120.0);
+    app.run("type.setStyle", json!({"layer": id.0, "range": [9, 17], "autoLeading": 150})).unwrap();
+    let mut host = super::LayerHost::new(&mut app, id);
+    assert!(host.style_key(StyleKey::Leading(2.0), selection));
+    assert!(host.style_key(StyleKey::BaselineShift(10.0), selection));
+    let runs = styles(&app, id);
+    close(runs[0].leading_pt.unwrap(), 48.0 * 1.2 + 2.0);
+    close(runs.last().unwrap().leading_pt.unwrap(), 48.0 * 1.5 + 2.0);
+    assert!(runs.iter().all(|style| style.baseline_shift_pt == 5.0));
+}
+
+#[test]
+fn size_only_changes_the_leading_step_for_auto_leading() {
+    let selection = TextSelection::new(0, TEXT.chars().count());
+    let (mut app, id) = editing(false, 120.0);
+    app.run("type.setStyle", json!({"layer": id.0, "range": [0, 3], "size": 40})).unwrap();
+    assert!(super::LayerHost::new(&mut app, id).style_key(StyleKey::Leading(2.0), selection));
+    let runs = styles(&app, id);
+    close(runs[0].leading_pt.unwrap(), 40.0 * 1.2 + 2.0);
+    close(runs.last().unwrap().leading_pt.unwrap(), 48.0 * 1.2 + 2.0);
+
+    app.run("type.setStyle", json!({"layer": id.0, "leading": 60})).unwrap();
+    assert!(super::LayerHost::new(&mut app, id).style_key(StyleKey::Leading(2.0), selection));
+    assert!(styles(&app, id).iter().all(|style| style.leading_pt == Some(61.0)));
 }
 
 #[test]

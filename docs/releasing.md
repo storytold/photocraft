@@ -122,7 +122,7 @@ are recorded in this procedure.
 | Linux x86_64 | `photocraft-<v>-linux-x86_64.{AppImage,AppImage.zsync,deb,rpm,tar.gz,flatpak}` | `ubuntu-22.04` (Flatpak: `ubuntu-24.04`) |
 | Linux aarch64 | `photocraft-<v>-linux-aarch64.{AppImage,AppImage.zsync,deb,rpm,tar.gz,flatpak}` | `ubuntu-22.04-arm` (Flatpak: `ubuntu-24.04-arm`) |
 | Linux riscv64 (glibc 2.39+) | `photocraft-<v>-linux-riscv64.tar.gz` | cross-compiled on `ubuntu-24.04` (ports.ubuntu.com riscv64 libs); CLI smoke-tested under QEMU |
-| FreeBSD 14 x86_64 | `photocraft-<v>-freebsd-x86_64.tar.gz` | FreeBSD 14.3 VM on `ubuntu-latest` |
+| FreeBSD 15.1+ x86_64 | `photocraft-<v>-freebsd-x86_64.tar.gz` | FreeBSD 15.1 VM (shared 15.1-STABLE target) on `ubuntu-latest` |
 | Web | `photocraft-web-<v>.zip` (static site; see [`packaging/web/README.md`](../packaging/web/README.md)) | `ubuntu-latest` |
 
 Every binary reports its version, the commit and the build date: `photocraft --version`,
@@ -213,8 +213,8 @@ goes in `CARGO_TARGET_<TRIPLE>_RUSTFLAGS`, so host build scripts aren't affected
   it installs per-user by default, without a UAC prompt, into `%LOCALAPPDATA%\Programs\ArtCraft\PhotoCraft`
   (Windows Installer redirects the ProgramFiles folder in a per-user install); the setup
   wizard's "Everyone on this computer" option, or `msiexec ... ALLUSERS=1`, installs per-machine into
-  `Program Files\ArtCraft\PhotoCraft` (`Program Files (x86)` for the 32-bit build). It installs an advertised Start Menu shortcut associated with the
-  `PhotocraftExe` file component. PhotoCraft
+  `Program Files\ArtCraft\PhotoCraft` (`Program Files (x86)` for the 32-bit build). It installs a plain (not advertised) Start Menu shortcut to
+  `photocraft.exe` in the `PhotocraftExe` file component. PhotoCraft
   becomes the default app for `.pcraft` and is listed under "Open with" for PSD/PSB and image
   files (in a per-user install those registrations and the `InstallDir` record live under
   HKCU instead of HKLM; the package's registry roots follow the context automatically). It also
@@ -234,9 +234,13 @@ goes in `CARGO_TARGET_<TRIPLE>_RUSTFLAGS`, so host build scripts aren't affected
   existing installation context, and a major upgrade of an existing per-machine installation without
   `ALLUSERS=1` is rejected rather than installed per-user. Building needs the WiX UI
   and Util extensions: `wix extension add -g WixToolset.UI.wixext/5.0.2 WixToolset.Util.wixext/5.0.2`.
-- Shortcut icon identifiers keep the executable's `.exe` extension: MSI uses the identifier
-  as the cached icon filename, and an extensionless filename can render as a blank document
-  icon. `packaging/windows/check-icons.ps1` checks the references and extensions in CI;
+- The Start Menu shortcut is plain and shows the icon embedded in `photocraft.exe`. An advertised
+  shortcut, or one with an MSI Icon-table icon, depends on `%WINDIR%\Installer\{ProductCode}`;
+  every update is a major upgrade with a new ProductCode, so a desktop or taskbar copy of such a
+  shortcut stops opening after an update ("The parameter is incorrect").
+  `packaging/windows/check-icons.ps1` (run by `package.ps1`) refuses either, and checks that
+  `ARPPRODUCTICON` names an Icon element. The Add/Remove Programs icon identifier keeps the
+  `.exe` extension, because MSI uses it as the cached icon filename.
   `package.ps1` also validates the built MSI with ICE50 before signing it.
 - **Portable zip:** it ships `packaging/windows/portable.txt` beside `photocraft.exe`. That
   marker (or a `PhotoCraft.portable` file) switches on portable mode: preferences, presets,
@@ -410,7 +414,7 @@ compile Rust, build a real AppImage, or run a Flatpak sandbox.
 ### FreeBSD
 
 GitHub has no FreeBSD runners, so the `freebsd` job runs `packaging/freebsd/package.sh` in a
-FreeBSD 14.3 VM (`vmactions/freebsd-vm`, pinned by commit), with the same packages as the
+FreeBSD 15.1 VM (shared 15.1-STABLE target) (`vmactions/freebsd-vm`, pinned by commit), with the same packages as the
 FreeBSD CI workflow (`.github/workflows/freebsd.yml`) plus `bash`. The script builds both
 binaries with `CARGO_BUILD_JOBS=4` (more runs the 12 GB VM out of memory) and writes
 `photocraft-<v>-freebsd-x86_64.tar.gz`. FreeBSD's `uname -m` says `amd64`; the file name uses

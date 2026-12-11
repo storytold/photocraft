@@ -15,6 +15,13 @@ use serde_json::json;
 
 use crate::PhotocraftApp;
 
+#[path = "history_merge_tests.rs"]
+mod history_merge_tests;
+#[path = "vibrance_use_legacy_ui_tests.rs"]
+mod vibrance_use_legacy_ui_tests;
+#[path = "vibrance_white_balance_ui_tests.rs"]
+mod vibrance_white_balance_ui_tests;
+
 const ALL_KINDS: [&str; 16] = [
     "brightnessContrast",
     "levels",
@@ -358,6 +365,67 @@ fn color_balance_properties_history_and_reset_like_photoshop() {
     assert_eq!(history_len(&h), before, "the edit and the Resets share one history step");
 }
 
+/// #19660: consecutive Properties edits of a Vibrance layer make one history state, one Undo
+/// returns to the values before them, and Reset is a state of its own, "Reset Vibrance", after
+/// which the next edit starts a new "Modify Vibrance Layer" state.
+#[test]
+fn vibrance_properties_edits_merge_and_reset_is_its_own_state() {
+    let mut h = app_harness("vibrance", "rgb", 8);
+    let vib = |h: &Harness<'_, Box<PhotocraftApp>>| match layer(h).1 {
+        Adjustment::Vibrance { vibrance, saturation, .. } => (vibrance, saturation),
+        other => panic!("{other:?}"),
+    };
+    let start = vib(&h);
+    let track = *sliders(&h).get(2).expect("the Vibrance slider, below Temperature and Tint");
+    let at = |f: f32| Pos2::new(track.left() + track.width() * f, track.center().y);
+    let entries = |h: &Harness<'_, Box<PhotocraftApp>>| h.state().session.active().unwrap().history.entries();
+    let before = history_len(&h);
+    click(&mut h, at(0.25));
+    let first = vib(&h);
+    click(&mut h, at(0.75));
+    assert!(first != start && vib(&h) != first, "both clicks edit the layer");
+    assert_eq!(history_len(&h), before + 1, "two edits in a row: one history state");
+    assert!(h.state_mut().session.undo());
+    h.run_steps(3);
+    assert_eq!(vib(&h), start, "one Undo returns to the values before them");
+
+    click(&mut h, at(0.75));
+    let reset = h.get_by_label("Reset to defaults").rect();
+    let before = history_len(&h);
+    click(&mut h, reset.center());
+    assert_eq!(vib(&h), (0.0, 0.0), "Reset: the defaults");
+    assert_eq!(history_len(&h), before + 1, "Reset is a state of its own");
+    assert_eq!(entries(&h).last().map(String::as_str), Some("Reset Vibrance"));
+    click(&mut h, at(0.25));
+    assert_eq!(history_len(&h), before + 2, "the edit after Reset starts a new state");
+    assert_eq!(entries(&h).last().map(String::as_str), Some("Modify Vibrance Layer"));
+}
+
+/// #19660: a change of the active layer ends a run of Vibrance edits, so an edit after showing
+/// another layer and coming back starts a new state, and one Undo keeps the edit before it.
+#[test]
+fn vibrance_edit_after_another_layer_was_active_starts_a_new_state() {
+    let mut h = app_harness("vibrance", "rgb", 8);
+    let (id, _) = layer(&h);
+    let track = *sliders(&h).first().expect("the Vibrance slider");
+    let at = |f: f32| Pos2::new(track.left() + track.width() * f, track.center().y);
+    let before = history_len(&h);
+    click(&mut h, at(0.25));
+    let first = layer(&h).1;
+    let bg = h.state().session.active().unwrap().doc.layers[0].id;
+    h.state_mut().session.select_layer(bg).unwrap();
+    h.run_steps(4);
+    h.state_mut().session.select_layer(id).unwrap();
+    h.run_steps(4);
+    assert_eq!(history_len(&h), before + 1, "selecting layers records no state");
+    click(&mut h, at(0.75));
+    assert_ne!(layer(&h).1, first, "the second click edits the layer");
+    assert_eq!(history_len(&h), before + 2, "the edit after the layer change is a state of its own");
+    assert!(h.state_mut().session.undo());
+    h.run_steps(3);
+    assert_eq!(layer(&h).1, first, "one Undo keeps the edit before the layer change");
+}
+
 /// UI-217-15 (#3110, #3116): the Properties panel of a Curves or Levels layer has the Set
 /// Black/Neutral Gray/White Point eyedroppers. With Set White Point armed, a click on the image
 /// makes that pixel white as one history step (sampled below the layer), the picker stays armed for
@@ -665,4 +733,65 @@ fn black_white_presets_distinguish_manual_edits_from_named_choices() {
     h.run_steps(4);
     assert_black_white_preset(&h, "Default");
     assert_eq!(layer(&h).1, defaults);
+}
+
+/// #21931 review: a Levels layer replaced by a Curves adjustment while its Gamma handle is dragged (automation's
+/// `layer.replaceAdjustment` keeps the layer and the preview) shows the Curves editor with its controls, not the
+/// Levels value the drag proposed, which the Curves editor can't show.
+#[test]
+fn an_adjustment_replaced_during_a_levels_drag_shows_the_new_kinds_editor() {
+    let mut h = app_harness("levels", "rgb", 8);
+    let (id, _) = layer(&h);
+    let r = h.query_all_by_role(Role::Slider).find(|n| n.accesskit_node().label().as_deref() == Some("Input Levels, Gamma")).unwrap().rect();
+    h.hover_at(r.center());
+    h.run_steps(1);
+    h.drag_at(r.center());
+    h.run_steps(1);
+    h.hover_at(r.center() + vec2(10.0, 0.0));
+    h.run_steps(1);
+    assert!(h.state().live_adjust.is_some(), "the drag previews");
+    h.state_mut().run("layer.replaceAdjustment", json!({"layer": id.0, "kind": "curves"})).unwrap();
+    h.hover_at(r.center() + vec2(20.0, 0.0));
+    h.run_steps(2);
+    assert!(matches!(layer(&h).1, Adjustment::Curves { .. }), "the layer is a Curves adjustment now");
+    assert!(h.query_by_label("Draw to modify the curve").is_some(), "the Curves editor shows its controls");
+    h.drop_at(r.center() + vec2(20.0, 0.0));
+    h.run_steps(3);
+}
+
+/// #21931: the Levels Gamma handle in the Properties panel follows a drag. Its values are finer than the layer stores
+/// (0.89 is kept as 0.8899999856948853), so the preview read back from the layer differed from what the editor had set,
+/// and the editor ended the drag after its first step: the layer kept gamma 1. The black and white handles move in
+/// whole steps and were not affected; they are dragged too, as a check that the change keeps them working.
+#[test]
+fn levels_handles_in_properties_follow_a_drag() {
+    for (name, dx) in [("Input Levels, Gamma", 30.0), ("Input Levels, Input black", 30.0), ("Input Levels, Input white", -30.0)] {
+        let mut h = app_harness("levels", "rgb", 8);
+        let handle = |h: &Harness<'_, Box<PhotocraftApp>>| {
+            h.query_all_by_role(Role::Slider).find(|n| n.accesskit_node().label().as_deref() == Some(name)).map(|n| n.rect())
+        };
+        let r = handle(&h).unwrap_or_else(|| panic!("{name}: the handle"));
+        let steps = history_len(&h);
+        let (from, to) = (r.center(), r.center() + vec2(dx, 0.0));
+        h.hover_at(from);
+        h.run_steps(1);
+        h.drag_at(from);
+        h.run_steps(1);
+        for i in 1..=3 {
+            h.hover_at(from + (to - from) * (i as f32 / 3.0));
+            h.run_steps(1);
+            assert!(h.state().live_adjust.is_some(), "{name}: the drag is still previewing after step {i}");
+        }
+        h.drop_at(to);
+        h.run_steps(3);
+        let Adjustment::Levels { master, .. } = layer(&h).1 else { panic!("{name}: a Levels layer") };
+        let moved = match name {
+            "Input Levels, Gamma" => master.gamma < 0.85,
+            "Input Levels, Input black" => master.in_black > 0.1,
+            _ => master.in_white < 0.9,
+        };
+        assert!(moved, "{name}: the drag's whole distance reached the layer: {master:?}");
+        assert_eq!(history_len(&h), steps + 1, "{name}: one history step");
+        assert!(h.state().live_adjust.is_none(), "{name}: the preview ended with the gesture");
+    }
 }

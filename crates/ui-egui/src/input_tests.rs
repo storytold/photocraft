@@ -328,7 +328,7 @@ fn alt_scroll_zooms_while_a_temporary_tool_is_held() {
 }
 
 /// Type tool (#206): Alt+←/→ at a collapsed caret kerns the pair before it by 20/1000 em (100
-/// with ⌘/Ctrl), one history step per press.
+/// with ⌘/Ctrl); the presses share the typing session's one history step (#17904).
 #[test]
 fn type_tool_alt_arrows_kern_the_pair() {
     use photocraft_doc::text::Kerning;
@@ -350,6 +350,7 @@ fn type_tool_alt_arrows_kern_the_pair() {
     let metric = photocraft_text::shared().lock().unwrap().pair_kerning(&text(&h), 72.0, 0).unwrap().round();
     edit_type(&mut h, id, 1, 1);
     let s0 = steps(&h);
+    let start = kern(&h);
     h.key_press_modifiers(Modifiers::ALT, Key::ArrowRight);
     h.run_steps(2);
     assert_eq!(kern(&h).0, Kerning::Off);
@@ -360,7 +361,7 @@ fn type_tool_alt_arrows_kern_the_pair() {
     h.key_press_modifiers(Modifiers::ALT, Key::ArrowLeft);
     h.run_steps(2);
     assert_eq!(kern(&h).1, metric + 100.0);
-    assert_eq!(steps(&h), s0 + 3, "one history step per press");
+    assert_eq!(steps(&h), s0 + 1, "the presses share the session's one history step");
     // The caret didn't move; at the text end there's no pair to kern.
     assert_eq!(h.state().ui.text_edit.as_ref().map(|e| (e.caret, e.anchor)), Some((1, 1)));
     let end = text(&h).text.chars().count();
@@ -369,11 +370,11 @@ fn type_tool_alt_arrows_kern_the_pair() {
     h.key_press_modifiers(Modifiers::ALT, Key::ArrowRight);
     h.run_steps(2);
     assert_eq!(kern(&h), before);
-    assert_eq!(steps(&h), s0 + 3);
-    // Undo walks back one press at a time.
+    assert_eq!(steps(&h), s0 + 1);
+    // Undo takes the session's presses back together, as it does its typing.
     assert!(h.state_mut().session.undo());
     h.run_steps(1);
-    assert_eq!(kern(&h).1, metric + 120.0);
+    assert_eq!(kern(&h), start);
 }
 
 /// Starts a type editing session on `layer` with `anchor..caret` selected, as a click on the text
@@ -520,7 +521,8 @@ fn global_cmd_shift_keys_still_work_outside_type_editing() {
 }
 
 /// ⌥↑/↓ leading (1 pt, 5 with ⌘), ⇧⌥↑/↓ baseline shift and ⌥←/→ tracking over a selection
-/// (20, 100 with ⌘): one step per press, from each character's own value, the selection kept.
+/// (20, 100 with ⌘): the presses share the typing session's one history step (#17904), each from
+/// the character's own value, the selection kept.
 #[test]
 fn type_tool_format_keys_step_leading_baseline_and_tracking() {
     let mut h = harness();
@@ -546,7 +548,7 @@ fn type_tool_format_keys_step_leading_baseline_and_tracking() {
     assert_eq!(char_style(&h, id, 0).tracking, 20.0);
     press(&mut h, Modifiers::ALT | Modifiers::COMMAND, Key::ArrowLeft);
     assert_eq!(char_style(&h, id, 4).tracking, -80.0);
-    assert_eq!(history(&h).len(), before + 7, "one history step per press");
+    assert_eq!(history(&h).len(), before + 1, "the presses share the session's one history step");
     assert_eq!(h.state().ui.text_edit.as_ref().map(|e| (e.anchor, e.caret)), Some((0, 5)), "the selection stays");
     let rest = char_style(&h, id, 7);
     assert_eq!((rest.leading_pt, rest.baseline_shift_pt, rest.tracking), (None, 0.0, 0.0));
@@ -634,7 +636,8 @@ fn move_alt_copy_cursor_follows_the_latched_duplication_drag() {
     h.run_steps(2);
     h.event(egui::Event::ModifiersChanged(Modifiers::NONE));
     h.run_steps(2);
-    assert_eq!(h.output().platform_output.cursor_icon, egui::CursorIcon::Copy, "releasing Alt does not undo an active copy");
+    // The drag itself shows the hollow arrowhead of a drag of the active layer, ⌥ or not (#18160).
+    assert_eq!(requested(&h), Some(craft::behavior::Cursor::Painted(craft::behavior::PaintedCursor::arrow(true))), "the drag's arrowhead");
     h.event(egui::Event::PointerButton { pos: end, button: egui::PointerButton::Primary, pressed: false, modifiers: Modifiers::NONE });
     h.run_steps(2);
     assert_eq!(requested(&h), move_cursor, "back to the Move cursor");
@@ -728,35 +731,42 @@ fn visible_image(h: &Harness<'static, Box<PhotocraftApp>>) -> [f32; 2] {
 
 #[test]
 fn wheel_zoom_over_the_pasteboard_keeps_the_image_in_view() {
+    assert_pasteboard_zoom_keeps_the_image_in_view(true, Modifiers::NONE);
+}
+
+#[test]
+fn alt_wheel_zoom_over_the_pasteboard_keeps_the_image_in_view() {
+    assert_pasteboard_zoom_keeps_the_image_in_view(false, Modifiers::ALT);
+}
+
+fn assert_pasteboard_zoom_keeps_the_image_in_view(zoom_with_wheel: bool, modifiers: Modifiers) {
     // #3720: zooming in with the pointer on the gray pasteboard anchored on the pointer, so a few
     // notches pushed the image out of the window. The anchor is now the nearest point of the image.
-    for (zoom_with_wheel, m) in [(true, Modifiers::NONE), (false, Modifiers::ALT)] {
-        let mut h = harness();
-        h.state_mut().session.edit_prefs(|p| p.general.zoom_with_scroll_wheel = zoom_with_wheel);
-        let r = h.state().last_canvas_rect;
-        let p = pos2(r.left() + 20.0, r.top() + 20.0);
-        let d = doc_at(&h, p);
-        assert!(d[0] < 0.0 && d[1] < 0.0, "the pointer starts on the pasteboard: {d:?}");
-        h.hover_at(p);
-        h.run_steps(2);
-        let z0 = zoom(&h);
-        for _ in 0..20 {
-            wheel(&h, 1.0, m);
-            h.run_steps(3);
-        }
-        h.run_steps(20);
-        assert!(zoom(&h) > z0 * 5.0, "the notches zoomed in: {z0} -> {}", zoom(&h));
-        let v = visible_image(&h);
-        assert!(v[0] > 0.0 && v[1] > 0.0, "zoom_with_wheel {zoom_with_wheel}: the image left the view {v:?}");
-        // The image's corner nearest the pointer is the anchor: it stays where it was on screen.
-        let c = doc_at(&h, pos2(r.left() + 20.0, r.top() + 20.0));
-        assert!(c[0] < 0.0 && c[1] < 0.0, "still pasteboard under the pointer, the corner held: {c:?}");
-        // A pinch from there behaves the same.
-        h.event(egui::Event::Zoom(4.0));
+    let mut h = harness();
+    h.state_mut().session.edit_prefs(|p| p.general.zoom_with_scroll_wheel = zoom_with_wheel);
+    let r = h.state().last_canvas_rect;
+    let p = pos2(r.left() + 20.0, r.top() + 20.0);
+    let d = doc_at(&h, p);
+    assert!(d[0] < 0.0 && d[1] < 0.0, "the pointer starts on the pasteboard: {d:?}");
+    h.hover_at(p);
+    h.run_steps(2);
+    let z0 = zoom(&h);
+    for _ in 0..20 {
+        wheel(&h, 1.0, modifiers);
         h.run_steps(3);
-        let v = visible_image(&h);
-        assert!(v[0] > 0.0 && v[1] > 0.0, "pinch: the image left the view {v:?}");
     }
+    h.run_steps(20);
+    assert!(zoom(&h) > z0 * 5.0, "the notches zoomed in: {z0} -> {}", zoom(&h));
+    let v = visible_image(&h);
+    assert!(v[0] > 0.0 && v[1] > 0.0, "zoom_with_wheel {zoom_with_wheel}: the image left the view {v:?}");
+    // The image's corner nearest the pointer is the anchor: it stays where it was on screen.
+    let c = doc_at(&h, pos2(r.left() + 20.0, r.top() + 20.0));
+    assert!(c[0] < 0.0 && c[1] < 0.0, "still pasteboard under the pointer, the corner held: {c:?}");
+    // A pinch from there behaves the same.
+    h.event(egui::Event::Zoom(4.0));
+    h.run_steps(3);
+    let v = visible_image(&h);
+    assert!(v[0] > 0.0 && v[1] > 0.0, "pinch: the image left the view {v:?}");
 }
 
 #[test]

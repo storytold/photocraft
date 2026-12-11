@@ -17,14 +17,16 @@ pub fn stack_image(file_name: &str, bytes: &[u8], fmt: PixelFormat, mode: photoc
 
 fn stack_image_classified(file_name: &str, bytes: &[u8], fmt: PixelFormat, mode: photocraft_doc::StackMode, svg: Option<bool>) -> Result<SourceImage> {
     use photocraft_algo::stack::Stat;
+    let svg = svg.unwrap_or_else(|| photocraft_io::svg::is_svg(bytes));
     let mut key = cache_key(bytes, fmt);
-    // Keep the filename in the key because fallback import uses it to choose a format.
+    // Keep the filename in the key because fallback import uses it to choose a format, and the
+    // decode path because the same SVGZ bytes decode either way (`SmartObject::svgz_as_vector`).
     // Use a separate domain from entries that predate plain SVG completeness checks.
-    key.0 = *blake3::hash(&[&key.0[..], b"stack-source-v3:", blake3::hash(file_name.as_bytes()).as_bytes(), mode.id().as_bytes()].concat()).as_bytes();
+    let path: &[u8] = if svg { b"svg" } else { b"import" };
+    key.0 = *blake3::hash(&[&key.0[..], b"stack-source-v3:", blake3::hash(file_name.as_bytes()).as_bytes(), mode.id().as_bytes(), path].concat()).as_bytes();
     if let Some(img) = cache_get(&key) {
         return Ok(img);
     }
-    let svg = svg.unwrap_or_else(|| photocraft_io::svg::is_svg(bytes));
     let doc = super::decode_source_classified(file_name, bytes, svg)?;
     let layers: &[Layer] = match doc.layers.as_slice() {
         [only] if only.is_group() => only.children().unwrap_or_default(),
@@ -148,16 +150,63 @@ pub fn apply_smart_filters(placed: &Surface, sm: &SmartObject, canvas: Rect) -> 
 /// The reference bounds of smart filter `f`. Render filters work within the smart object, as
 /// Photoshop's do: Lens Flare's centre is a fraction of the object, and Clouds and Fibers fill it
 /// and size their pattern by it. The object is its placed content's bounds (which leaves out
-/// fully transparent edges of the source); the other filters use the canvas, as on a layer.
+/// fully transparent edges of the source). The Blur Gallery pins and path points of a filter recorded with
+/// [`PIN_SPACE`] `object` (new ones are; earlier ones keep the canvas) are fractions of
+/// that axis-aligned box (x of its width, y of its height) and the widths and radii fractions of
+/// its shorter side, so the shapes follow a move and a resize; blur strength (amounts, Path Blur
+/// speed) and orientation angles stay in canvas pixels and degrees. The box keeps no placement
+/// transform: after a rotation, flip, skew or perspective the pins stay at their fractions of the
+/// new box rather than on the same content. Empty content falls back to the canvas. The other
+/// filters use the canvas, as on a layer.
 fn filter_bounds(f: &SmartFilter, placed: &Surface, canvas: Rect) -> Rect {
     match placed.content_bounds() {
-        b if renders_in_object(f) && !b.is_empty() => b,
+        b if works_in_object(f) && !b.is_empty() => b,
         _ => canvas,
     }
 }
 
-fn renders_in_object(f: &SmartFilter) -> bool {
-    matches!(f.command.as_str(), "filter.render.clouds" | "filter.render.differenceClouds" | "filter.render.fibers" | "filter.render.lensFlare")
+/// The param a recorded Blur Gallery smart filter keeps its pins' coordinate space in. [`PIN_SPACE_OBJECT`]: pins and
+/// widths are fractions of the Smart Object's placed content ([`object_bounds`]). Absent (a filter recorded before the
+/// pins followed the object, #13558) or anything else: fractions of the canvas, as they were saved.
+pub const PIN_SPACE: &str = "pinSpace";
+/// The [`PIN_SPACE`] of a filter whose pins are fractions of the Smart Object.
+pub const PIN_SPACE_OBJECT: &str = "object";
+
+/// Whether `command` is one of the Blur Gallery filters, whose pins are fractions of a rectangle.
+pub fn is_blur_gallery(command: &str) -> bool {
+    matches!(
+        command,
+        "filter.blurGallery.tiltShift"
+            | "filter.blurGallery.irisBlur"
+            | "filter.blurGallery.fieldBlur"
+            | "filter.blurGallery.spinBlur"
+            | "filter.blurGallery.pathBlur"
+    )
+}
+
+/// `params` of a Blur Gallery filter about to be recorded on a Smart Object, with the coordinate space of its pins
+/// stated ([`PIN_SPACE_OBJECT`]) unless the caller already chose one. Other filters' params are returned as they are.
+pub fn with_pin_space(command: &str, mut params: serde_json::Value) -> serde_json::Value {
+    if !is_blur_gallery(command) {
+        return params;
+    }
+    if params.is_null() {
+        params = serde_json::json!({});
+    }
+    if let Some(map) = params.as_object_mut() {
+        map.entry(PIN_SPACE).or_insert_with(|| serde_json::json!(PIN_SPACE_OBJECT));
+    }
+    params
+}
+
+/// Whether smart filter `f` resolves its fractions against the object: the render filters always, a Blur Gallery
+/// filter only when its record says so ([`PIN_SPACE`]), so a filter saved with canvas fractions keeps them.
+fn works_in_object(f: &SmartFilter) -> bool {
+    match f.command.as_str() {
+        "filter.render.clouds" | "filter.render.differenceClouds" | "filter.render.fibers" | "filter.render.lensFlare" => true,
+        c if is_blur_gallery(c) => f.params.get(PIN_SPACE).and_then(serde_json::Value::as_str) == Some(PIN_SPACE_OBJECT),
+        _ => false,
+    }
 }
 
 /// One visible smart filter over `cur`, blended with its blend mode and opacity. `Err` when the
@@ -181,10 +230,14 @@ fn apply_smart_filter(f: &SmartFilter, sm: &SmartObject, cur: &Surface, canvas: 
     if f.blend == BlendMode::Normal && f.opacity >= 1.0 { Ok(out) } else { Ok(blend_surfaces(cur, &out, f.blend, f.opacity.clamp(0.0, 1.0))) }
 }
 
+fn is_vector_svg(sm: &SmartObject, name: &str, bytes: &[u8]) -> bool {
+    photocraft_io::svg::is_svg(bytes) || (sm.svgz_as_vector && bytes.starts_with(&[0x1f, 0x8b]) && photocraft_io::is_svg_input(name, bytes))
+}
+
 /// The source placed in document pixels, before any smart filter (uncached test oracle).
 #[cfg(test)]
 pub(super) fn place(name: &str, bytes: &[u8], doc: &Document, sm: &SmartObject) -> Result<Surface> {
-    place_with_svg(name, bytes, doc, sm, photocraft_io::svg::is_svg(bytes), &mut |bytes, scale| svg_source_image_in(bytes, doc, scale))
+    place_with_svg(name, bytes, doc, sm, is_vector_svg(sm, name, bytes), &mut |bytes, scale| svg_source_image_in(bytes, doc, scale))
 }
 
 fn place_with_svg(
@@ -206,13 +259,13 @@ fn place_with_svg(
                 let [h0, h1, h2, h3, h4, h5, h6, h7, h8] = *p;
                 let h = Homography([h0 / k, h1 / k, h2, h3 / k, h4 / k, h5, h6 / k, h7 / k, h8]);
                 crate::transform_cmds::check_budget(img.bounds, &h, "smart object", fmt)?;
-                photocraft_algo::warp::place_source_projective(&img.surface, img.bounds, &h, None)?
+                photocraft_algo::warp::place_source_projective_sampled(&img.surface, img.bounds, &h, None, sm.sampling())?
             }
             None => {
                 let [a, b, c, d, e, f] = sm.transform.m;
                 let t = Affine { m: [a / k, b / k, c / k, d / k, e, f] };
                 crate::transform_cmds::check_budget(img.bounds, &affine_homography(&t), "smart object", fmt)?;
-                photocraft_algo::warp::place_source(&img.surface, img.bounds, &t, None)?
+                photocraft_algo::warp::place_source_sampled(&img.surface, img.bounds, &t, None, sm.sampling())?
             }
         });
     }
@@ -228,8 +281,8 @@ fn place_with_svg(
     crate::transform_cmds::check_budget(img.bounds, &h, "smart object", fmt)?;
     // Through the warp (source space) and the transform in one pass; whole-pixel moves are exact.
     Ok(match &sm.perspective {
-        Some(_) => photocraft_algo::warp::place_source_projective(&img.surface, img.bounds, &h, sm.warp.as_ref())?,
-        None => photocraft_algo::warp::place_source(&img.surface, img.bounds, &sm.transform, sm.warp.as_ref())?,
+        Some(_) => photocraft_algo::warp::place_source_projective_sampled(&img.surface, img.bounds, &h, sm.warp.as_ref(), sm.sampling())?,
+        None => photocraft_algo::warp::place_source_sampled(&img.surface, img.bounds, &sm.transform, sm.warp.as_ref(), sm.sampling())?,
     })
 }
 
@@ -344,18 +397,18 @@ pub(super) fn display_source(sm: &SmartObject, bytes: &Arc<Vec<u8>>) -> Arc<Vec<
 /// The box of a smart object's source in source pixels (what its warp's `us`/`vs` span), or `None`
 /// when the source can't be read.
 ///
-/// An SVG (or a native source's SVG preview) without Stack Mode is rendered by the bounded
+/// A plain SVG (or a native source's SVG preview) without Stack Mode is rendered by the bounded
 /// whole-drawing path, so its box only needs the canvas bounds: no editable layer caches are
-/// built, and a drawing whose layer caches exceed the budget still gets a warp frame. Stack Mode
-/// keeps the strict layered import it renders with.
+/// built, and a drawing whose layer caches exceed the budget still gets a warp frame. For other
+/// sources, including SVGZ, use the same import admission as the existing object's render.
 pub(crate) fn source_box(doc: &Document, sm: &SmartObject) -> Option<[f64; 4]> {
     let (name, bytes) = source_bytes(&doc.metadata, &sm.source)?;
     let bytes = display_source(sm, &bytes);
     let fmt = doc.pixel_format();
     let r = match sm.stack_mode {
-        None if photocraft_io::svg::is_svg(&bytes) => photocraft_io::svg::bounded_canvas_bounds(&bytes, 24_000_000).ok()?,
-        Some(mode) => stack_image(&name, &bytes, fmt, mode).ok()?.bounds,
-        None => super::source::source_image(&name, &bytes, fmt).ok()?.bounds,
+        None if is_vector_svg(sm, &name, &bytes) => photocraft_io::svg::bounded_canvas_bounds(&bytes, 24_000_000).ok()?,
+        Some(mode) => stack_image_classified(&name, &bytes, fmt, mode, Some(is_vector_svg(sm, &name, &bytes))).ok()?.bounds,
+        None => super::source::source_image_classified(&name, &bytes, fmt, false).ok()?.bounds,
     };
     Some([f64::from(r.x0), f64::from(r.y0), f64::from(r.x1), f64::from(r.y1)])
 }
@@ -480,7 +533,7 @@ pub fn render_with_warnings_using(sm: &SmartObject, sources: &mut WarningRenderS
         return render(doc, sm).map(|surface| (surface, Vec::new()));
     }
     let Some((name, bytes)) = source_bytes(&doc.metadata, &sm.source) else { return Ok((None, Vec::new())) };
-    if !photocraft_io::svg::is_svg(&bytes) {
+    if !is_vector_svg(sm, &name, &bytes) {
         // Keep the same source snapshot for fallback, including authorized linked reads.
         return render_in_with_source(doc, sm, &JobCtx::new(), Some((name, bytes))).map(|surface| (surface, Vec::new()));
     }
@@ -512,13 +565,13 @@ fn render_in_with_source(doc: &Document, sm: &SmartObject, ctx: &JobCtx, snapsho
     let Some((name, original)) = snapshot.or_else(|| source_bytes(&doc.metadata, &sm.source)) else { return Ok(None) };
     let bytes = display_source(sm, &original);
     let (fmt, canvas) = (doc.pixel_format(), doc.bounds());
-    // Plain SVG uses the original strict vector path. Gzip sources use ordinary
-    // file import and native-size pixels, as existing saved objects expect.
-    let is_svg = photocraft_io::svg::is_svg(&bytes);
+    // Older compressed SVGs keep their native-size raster placement.
+    let is_svg = is_vector_svg(sm, &name, &bytes);
     let mut h = blake3::Hasher::new();
     h.update(b"smart-placement-v3:");
     h.update(&stack_cache::placed_key(&bytes, fmt, sm, canvas));
     h.update(blake3::hash(name.as_bytes()).as_bytes());
+    h.update(&[u8::from(is_svg)]);
     if is_svg {
         h.update(&crate::color_cmds::document_profile(doc).to_bytes());
     }
@@ -556,7 +609,7 @@ fn render_in_with_source(doc: &Document, sm: &SmartObject, ctx: &JobCtx, snapsho
         ctx.check()?;
         ctx.progress(i as f32 / n, "");
         let bounds = match object_bounds {
-            _ if !renders_in_object(f) => canvas,
+            _ if !works_in_object(f) => canvas,
             Some(b) => b,
             None => *object_bounds.insert(filter_bounds(f, &placed()?.surface, canvas)),
         };
@@ -588,6 +641,15 @@ pub fn render_below_filter(doc: &Document, sm: &SmartObject, index: usize) -> Re
     below.smart_filters.truncate(index);
     below.filter_mask = None;
     render(doc, &below)
+}
+
+/// The bounds smart filters that work within the object (Blur Gallery, Lens Flare, Clouds, ...)
+/// resolve their fractions against: the placed, unfiltered content of smart layer `layer`. `None`
+/// for a layer that is not a Smart Object, whose source is unavailable, or whose content is empty.
+pub fn object_bounds(doc: &Document, layer: photocraft_doc::LayerId) -> Option<Rect> {
+    let LayerContent::Smart(sm) = &doc.layer(layer)?.content else { return None };
+    let placed = render_below_filter(doc, sm, 0).ok()??;
+    Some(placed.content_bounds()).filter(|b| !b.is_empty())
 }
 
 /// Re-renders smart layer `l` (which lives in `doc`) in place. Returns false if its source is

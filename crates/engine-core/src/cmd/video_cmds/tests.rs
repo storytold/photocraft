@@ -560,6 +560,29 @@ fn a_still_gif_is_one_frame_at_the_default_rate() {
     assert_eq!(s.active().unwrap().doc.layer(id).unwrap().video.as_ref().unwrap().fps, 10.0);
 }
 
+#[test]
+fn interpret_footage_rejects_an_unknown_frame_rate_key_before_editing() {
+    let mut s = session();
+    let command = "layer.videoLayers.interpretFootage";
+    let id = LayerId(s.execute("layer.videoLayers.newBlankVideoLayer", json!({})).unwrap()["layer"].as_u64().unwrap());
+    let before = s.active().unwrap();
+    let (doc, history) = (before.doc.clone(), before.history.past_len());
+
+    let err = s.execute(command, json!({"fpx": 24})).unwrap_err().to_string();
+    assert!(err.contains("unknown parameter `fpx`") && err.contains("expected: fps"), "{err}");
+    let after = s.active().unwrap();
+    assert!(std::sync::Arc::ptr_eq(&after.doc, &doc), "the rejected command never edits the document");
+    assert_eq!(after.history.past_len(), history);
+
+    let fps = |s: &Session| s.active().unwrap().doc.layer(id).unwrap().video.as_ref().unwrap().fps;
+    for params in [json!({}), json!({"fps": null})] {
+        s.execute(command, params).unwrap();
+        assert_eq!(fps(&s), 30.0);
+    }
+    s.execute(command, json!({"fps": 24})).unwrap();
+    assert_eq!(fps(&s), 24.0);
+}
+
 /// Interpret Footage and New Video Layer from File reject an fps that isn't a finite number in
 /// `(0, MAX_FPS]` and keep the layer as it was (#5657). 1e39 used to become an infinite rate the
 /// next `.pcraft` save refused.
@@ -827,6 +850,7 @@ fn grow_duration_never_shrinks_and_keeps_the_work_area_valid() {
 #[test]
 fn render_video_rejects_a_loaded_timeline_past_the_frame_cap() {
     let mut s = session();
+    s.execute("layer.new.layer", json!({})).unwrap();
     let mut doc = (*s.active().unwrap().doc).clone();
     doc.timeline = Some(Timeline::new(usize::MAX, 30.0));
     {
@@ -841,7 +865,7 @@ fn render_video_rejects_a_loaded_timeline_past_the_frame_cap() {
 #[test]
 fn render_video_rejects_gif_frames_too_large_to_stage() {
     let mut s = crate::session();
-    s.execute("file.new", json!({"width": 9000, "height": 8000})).unwrap();
+    s.execute("file.new", json!({"width": 9000, "height": 8000, "background": "transparent"})).unwrap();
     let err = s.execute("file.export.renderVideo", json!({"dir": tmpdir("large-gif"), "format": "gif"})).unwrap_err();
     assert!(err.to_string().contains("too large"), "{err}");
 }
@@ -850,7 +874,7 @@ fn render_video_rejects_gif_frames_too_large_to_stage() {
 fn render_video_rejects_a_gif_whose_frames_together_are_too_large() {
     // Each 4000 x 4000 frame is under the per-frame cap, but 100,000 of them keep ~1.6 TB staged.
     let mut s = crate::session();
-    s.execute("file.new", json!({"width": 4000, "height": 4000})).unwrap();
+    s.execute("file.new", json!({"width": 4000, "height": 4000, "background": "transparent"})).unwrap();
     s.execute("timeline.create", json!({"duration": 100_000, "fps": 30})).unwrap();
     let err = s.execute("file.export.renderVideo", json!({"dir": tmpdir("many-gif"), "format": "gif"})).unwrap_err();
     assert!(err.to_string().contains("staged in total"), "{err}");

@@ -180,8 +180,8 @@ fn gradient(s: &mut Session, p: &Value) -> Result<Value> {
             let smoothness = (f(p, "smoothness", 100.0) / 100.0).clamp(0.0, 1.0);
             // Smooth at 100 % Smoothness bakes the colour and opacity stops apart: the colours by
             // the method, the opacity by Smooth's measured transparency curve (#12010). Merged
-            // stops would take the nearest stop's alpha. The other methods and Smoothness values
-            // were not measured in the Gradient tool and keep the merged stops.
+            // stops would take the nearest stop's alpha. Other Smoothness values keep that path;
+            // the other methods use straight opacity between the merged stops until measured.
             let split = if m == photocraft_io::GradientMethod::Smooth && smoothness >= 1.0 { split_stops(s, p, fg)? } else { None };
             match split {
                 Some(split)
@@ -198,7 +198,12 @@ fn gradient(s: &mut Session, p: &Value) -> Result<Value> {
                 None => {
                     let colors = stops.iter().map(|(t, c)| (*t, photocraft_color::Color::rgba(c[0], c[1], c[2], c[3]))).collect();
                     let mids = vec![0.5; stops.len() - 1];
-                    photocraft_io::bake_gradient(colors, &mids, smoothness, m)
+                    let baked = if m == photocraft_io::GradientMethod::Smooth {
+                        photocraft_io::bake_gradient(colors, &mids, smoothness, m)
+                    } else {
+                        photocraft_io::gradient_bake::bake_with_linear_alpha(colors, &mids, smoothness, m)
+                    };
+                    baked
                         .into_iter()
                         .map(|(t, c)| {
                             let rgb = c.to_rgb();
@@ -217,6 +222,15 @@ fn gradient(s: &mut Session, p: &Value) -> Result<Value> {
     // Masks and channels have no transparency to paint behind: Behind would change nothing there.
     if mode == FillMode::Behind && target != crate::channel_cmds::Target::Pixels {
         return Err(EngineError::BadParams { cmd: "paint.gradient".into(), msg: "mode `behind` paints only a layer's pixels, not a mask or channel".into() });
+    }
+    // RGB 32-bit can't draw the 12 modes its dropdown greys (#17531). Lab and Grayscale draw every
+    // mode, also the ones greyed there, so only RGB 32-bit is checked.
+    if let FillMode::Blend(blend) = mode
+        && let Some(st) = s.active()
+        && st.doc.mode == photocraft_color::ColorMode::Rgb
+        && st.doc.depth == photocraft_color::SampleType::F32
+    {
+        crate::pixel_fill::check_mode_available("paint.gradient", &st.doc, blend)?;
     }
     let dither = b(p, "dither", true); // Photoshop dithers gradients by default (reduces banding).
     let layer = if p.get("layer").is_some() { Some(crate::commands::layer_param(s, p)?) } else { s.active().and_then(|st| st.active_layer) };
@@ -360,6 +374,10 @@ pub fn specs() -> Vec<CommandSpec> {
 
 #[cfg(test)]
 mod tests;
+
+#[cfg(test)]
+#[path = "gradient_32bit_modes_tests.rs"]
+mod gradient_32bit_modes_tests;
 
 #[cfg(test)]
 #[path = "gradient_mask_greyed_modes_tests.rs"]

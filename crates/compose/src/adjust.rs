@@ -3,6 +3,8 @@
 //! Formulas are documented approximations of Photoshop behaviour. Exact matching is tuned in
 //! milestone M7 against Photoshop-rendered PSD composites (the oracle in `testkit`).
 
+use std::sync::{Arc, Mutex, OnceLock, Weak};
+
 use photocraft_color::convert::{D50, SRGB_TO_XYZ_D50, XYZ_D50_TO_SRGB, lab_to_srgb, mat3_mul, rgb_to_gray, srgb_to_lab, srgb_to_linear};
 use photocraft_color::{ColorMode, SampleType};
 use photocraft_doc::Adjustment;
@@ -12,7 +14,13 @@ use crate::Buffer;
 
 mod channels;
 mod color;
+pub mod temperature_tint;
 mod tone;
+pub mod vibrance_modern;
+
+#[cfg(test)]
+#[path = "exposure_gray_gamma_tests.rs"]
+mod exposure_gray_gamma_tests;
 
 #[cfg(test)]
 use channels::lab_denorm;
@@ -38,8 +46,8 @@ pub use tone::{
 use tone::{lut, map_rgb};
 
 /// The document tone curve used to linearize values for adjustments that
-/// work in linear light (Exposure). Until ICC profiles are wired in (M8) this
-/// approximates the Photoshop defaults: sRGB for colour documents and the
+/// work in linear light (Exposure). The fallback approximates the defaults:
+/// sRGB for colour documents and the
 /// "Dot Gain 20%" grey profile (≈ gamma 1.73, fitted on the corpus) for
 /// grayscale documents. 32-bit documents store linear light already.
 #[derive(Clone, Copy, Debug, PartialEq)]
@@ -63,9 +71,27 @@ impl Transfer {
             _ => Transfer::Srgb,
         }
     }
+
+    /// Transfer for adjustments on document pixels. Integer Gray Gamma 2.2 documents
+    /// use their embedded tone curve. Other modes and profiles use the default transfer.
+    pub fn for_profile(mode: ColorMode, depth: SampleType, icc: Option<&Arc<Vec<u8>>>) -> Self {
+        if mode == ColorMode::Grayscale && depth != SampleType::F32 && icc.is_some_and(is_gray_gamma_22) {
+            Self::Gamma(2.2)
+        } else {
+            Self::for_document(mode, depth)
+        }
+    }
+
+    /// The near-black linear segment of the Gray Gamma 2.2 Exposure output curve.
+    /// Use the document transfer before converting it for Exposure. Threshold and slope are
+    /// shared with the GPU kernel.
+    pub fn gray_exposure_toe(self, mode: ColorMode) -> Option<[f32; 2]> {
+        (mode == ColorMode::Grayscale && self == Self::Gamma(2.2)).then_some([2.44e-4, 93.4])
+    }
+
     /// The tone curve Exposure linearises through: RGB documents use a pure 2.2 power, not the
     /// sRGB curve (psd-tools adjustment_nested_composition_4: an offset of 0.1738 lifts 76 to 134,
-    /// not 136; ag-psd masks), grey documents their dot-gain gamma.
+    /// not 136; ag-psd masks). Grayscale uses the selected gamma.
     pub fn for_exposure(self) -> Self {
         match self {
             Transfer::Srgb => Transfer::Gamma(2.2),
@@ -88,6 +114,26 @@ impl Transfer {
             Transfer::Gamma(g) => v.max(0.0).powf(1.0 / g),
         }
     }
+}
+
+fn is_gray_gamma_22(bytes: &Arc<Vec<u8>>) -> bool {
+    // Render contexts can be recreated each frame. Cache the decision for the immutable
+    // profile allocation without keeping the profile alive after the document drops it.
+    type Cache = Mutex<Vec<(Weak<Vec<u8>>, bool)>>;
+    static CACHE: OnceLock<Cache> = OnceLock::new();
+    let mut cache = CACHE.get_or_init(Default::default).lock().unwrap_or_else(|e| e.into_inner());
+    cache.retain(|(key, _)| key.strong_count() > 0);
+    if let Some((_, matches)) = cache.iter().find(|(key, _)| key.as_ptr() == Arc::as_ptr(bytes)) {
+        return *matches;
+    }
+    let matches = craft_cms::Profile::parse(bytes).is_ok_and(|p| {
+        p.color_space == craft_cms::ColorSpace::Gray
+            && p.a2b.iter().chain(&p.b2a).all(Option::is_none)
+            // ICC v2 curveType stores the exponent in unsigned 8.8 fixed point.
+            && matches!(p.gray_trc, Some(craft_cms::Curve::Gamma(g)) if (g - 2.2).abs() <= 0.5 / 256.0)
+    });
+    cache.push((Arc::downgrade(bytes), matches));
+    matches
 }
 
 /// Applies an adjustment assuming an sRGB document.
@@ -141,8 +187,12 @@ fn apply_depth_mode(adj: &Adjustment, buf: &mut Buffer, transfer: Transfer, dept
             // through the document tone curve (fitted on the corpus).
             let m = 2f32.powf(*exposure);
             let g = gamma.max(0.01);
+            let toe = transfer.gray_exposure_toe(mode);
             let transfer = transfer.for_exposure();
             let hdr = depth == Some(SampleType::F32);
+            if toe.is_some() && *exposure == 0.0 && *offset == 0.0 && g == 1.0 {
+                return;
+            }
             map_rgb(buf, |c| {
                 c.map(|v| {
                     if hdr {
@@ -153,6 +203,11 @@ fn apply_depth_mode(adj: &Adjustment, buf: &mut Buffer, transfer: Transfer, dept
                     }
                     let lin = (transfer.decode(v) * m + offset).max(0.0);
                     let lin = if g == 1.0 { lin } else { lin.powf(1.0 / g) };
+                    if let Some([threshold, slope]) = toe
+                        && lin < threshold
+                    {
+                        return lin * slope;
+                    }
                     transfer.encode(lin).clamp(0.0, 1.0)
                 })
             })
@@ -196,10 +251,20 @@ fn apply_depth_mode(adj: &Adjustment, buf: &mut Buffer, transfer: Transfer, dept
                 range_lightness(out, dl)
             })
         }
-        Adjustment::Vibrance { vibrance, saturation } => {
+        Adjustment::Vibrance { vibrance, saturation, temperature, tint, use_legacy }
+            if vibrance_modern::applies(*vibrance, *saturation, *use_legacy, depth, mode)
+                && let Some(table) = vibrance_modern::rows(*temperature, *tint, *vibrance, *saturation) =>
+        {
+            // The current method (#18837): Temperature, Tint and the one slider in a measured table.
+            map_rgb(buf, |c| temperature_tint::sample(&table, c));
+        }
+        Adjustment::Vibrance { vibrance, saturation, temperature, tint, .. } => {
             let (v, s) = (*vibrance / 100.0, *saturation / 100.0);
             let hi = if depth == Some(SampleType::F32) { f32::INFINITY } else { 1.0 };
-            map_rgb(buf, |c| vibrance_px(c, v, s, transfer, hi))
+            // Temperature and Tint (#18836) first, on the encoded samples; at 0 (and where they
+            // weren't measured) they leave the colour alone, so such a Vibrance renders as before.
+            let tt = if temperature_tint::applies(*temperature, *tint, depth, mode) { temperature_tint::rows(*temperature, *tint) } else { None };
+            map_rgb(buf, |c| vibrance_px(tt.as_ref().map_or(c, |t| temperature_tint::sample(t, c)), v, s, transfer, hi))
         }
         Adjustment::ChannelMixer { cmyk: Some(rows), monochrome, .. } => {
             // A CMYK mixer outside a CMYK document: on the screen colour's separation.

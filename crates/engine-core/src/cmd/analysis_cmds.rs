@@ -9,9 +9,9 @@
 //! Selection measurements follow Photoshop's definitions: the selection (coverage ≥ 50 %) is
 //! split into 8-connected features, each recorded with a summary row first. Area is the pixel
 //! count, perimeter the length of the marching-squares contour through the pixel-centre grid
-//! (exact along straight edges, √2 per diagonal step), circularity 4π·area/perimeter², gray
-//! values the luminosity (0.30 R + 0.59 G + 0.11 B) of the composite in the document's value
-//! range (0–255 at 8 bits, 0–32768 at 16 bits, 0–1 at 32 bits), integrated density area × mean.
+//! (exact along straight edges, √2 per diagonal step), circularity 4π·area/perimeter². Gray
+//! values use the converted composite in the document's value range (0–255 at 8 bits,
+//! 0–32768 at 16 bits, 0–1 at 32 bits). Integrated density is pixel count × mean.
 //! Lengths and areas are scaled by the measurement scale.
 //!
 //! Straighten Layer is offered where the reference application offers it: the ruler line is needed,
@@ -21,12 +21,14 @@
 
 use std::sync::Arc;
 
-use photocraft_color::{Color, SampleType};
+use craft_cms::{Transform, TransformOptions};
+use photocraft_color::{Color, ColorMode, PixelFormat, SampleType};
 use photocraft_doc::{CountGroup, Document, Layer, MeasurementScale, Ruler};
 use photocraft_geom::Rect;
 use rayon::prelude::*;
 use serde_json::{Map, Value, json};
 
+use crate::color_cmds::{ColorExt, ColorState, cms_err};
 use crate::commands::CommandSpec;
 use crate::{EngineError, Result, Session};
 
@@ -167,69 +169,107 @@ fn set_quiet(s: &mut Session, f: impl FnOnce(&mut Document)) -> Result<()> {
     Ok(())
 }
 
+/// The active document as a command found it, to put back whole when a later part of the command
+/// fails: the document, its history with the symmetry its states keep, the layer and channel
+/// targets, coalescing, view state a step may move, and the journal, so an action being recorded
+/// does not replay an edit that was taken back.
+pub struct Checkpoint {
+    before: Arc<Document>,
+    history: crate::symmetry_cmds::SavedHistory,
+    prior: photocraft_ops::LayerTarget,
+    anchor: Option<photocraft_doc::LayerId>,
+    channel_view: crate::channel_cmds::ChannelView,
+    coalesce: Option<String>,
+    was_clean: bool,
+    journal: usize,
+    samplers: Vec<[f64; 2]>,
+    symmetry: Option<crate::symmetry_cmds::PaintingSymmetry>,
+    last_symmetry: Option<crate::symmetry_cmds::PaintingSymmetry>,
+}
+
+impl Checkpoint {
+    pub fn of(s: &Session) -> Result<Self> {
+        let st = s.active().ok_or(EngineError::NoDocument)?;
+        Ok(Self {
+            before: st.doc.clone(),
+            // The history comes back whole, with the symmetry its states keep: the inner steps can
+            // evict or discard states that come back with it.
+            history: crate::symmetry_cmds::SavedHistory::of(st),
+            prior: st.layer_target(),
+            // An inner command may select a layer that disappears when the compound rolls back.
+            // Selection, channel targeting and coalescing must roll back with the document (#4975).
+            anchor: st.layer_anchor,
+            channel_view: st.channel_view.clone(),
+            coalesce: st.coalesce.clone(),
+            was_clean: !st.is_dirty(),
+            journal: s.journal.len(),
+            // Color Sampler points are view state a step may move (crop, rotation): roll them back
+            // too, so a failed second step can't leave them pinned to pixels the restored document
+            // no longer has. So is the painting symmetry, which a rotation moves with the pixels.
+            samplers: st.color_samplers.clone(),
+            symmetry: st.symmetry.clone(),
+            last_symmetry: st.last_symmetry.clone(),
+        })
+    }
+
+    /// Puts the document back as [`Self::of`] found it.
+    pub fn restore(self, s: &mut Session) -> Result<()> {
+        s.journal.truncate(self.journal);
+        let st = s.active_mut().ok_or(EngineError::NoDocument)?;
+        self.history.restore(st);
+        let failed = std::mem::replace(st.doc_mut(), self.before);
+        st.set_active_layer(self.prior.active);
+        *st.selection_mut() = self.prior.selected;
+        st.layer_anchor = self.anchor;
+        st.channel_view = self.channel_view;
+        st.coalesce = self.coalesce;
+        st.color_samplers = self.samplers;
+        st.symmetry = self.symmetry;
+        st.last_symmetry = self.last_symmetry;
+        st.revision += 1;
+        st.record_unknown_damage();
+        // A failed compound does not make an otherwise untouched document dirty.
+        if self.was_clean {
+            st.saved_revision = st.revision;
+        }
+        // This revision's damage; `Session::dispatch` reports the command's whole span (nothing,
+        // when the inner commands had changed pixels and the restore took them back).
+        st.last_damage = crate::layer_multi_cmds::step_damage(&failed, &st.doc);
+        st.record_damage();
+        // The app-wide tool colours/mask mode follow the restored channel target.
+        s.sync_tools_mask_target();
+        Ok(())
+    }
+}
+
 /// Run several commands as one history step labelled `label`. On failure the document goes back
 /// as it was and the journal forgets the commands `f` ran, so an action being recorded does not
 /// replay an edit that was taken back.
 pub fn compound<R>(s: &mut Session, label: &str, f: impl FnOnce(&mut Session) -> Result<R>) -> Result<R> {
     crate::actions_cmds::before_action_edit(s);
-    let st = s.active().ok_or(EngineError::NoDocument)?;
-    let (before, history, prior) = (st.doc.clone(), st.history.clone(), st.layer_target());
-    // An inner command may select a layer that disappears when the compound rolls back.
-    // Selection, channel targeting and coalescing must roll back with the document (#4975).
-    let anchor = st.layer_anchor;
-    let channel_view = st.channel_view.clone();
-    let coalesce = st.coalesce.clone();
-    let was_clean = !st.is_dirty();
-    let journal = s.journal.len();
-    // Color Sampler points are view state a step may move (crop, rotation): roll them back too, so
-    // a failed second step can't leave them pinned to pixels the restored document no longer has.
-    let samplers = st.color_samplers.clone();
-    // So is the painting symmetry, which a rotation moves with the pixels.
-    let symmetry = st.symmetry.clone();
+    let checkpoint = Checkpoint::of(s)?;
     let r = f(s);
-    if r.is_err() {
-        s.journal.truncate(journal);
-    }
-    let st = s.active_mut().ok_or(EngineError::NoDocument)?;
-    st.history = history;
-    let result = match r {
-        Ok(v) => {
-            // As in `Session::edit`: undo targets what was selected just before the step (#1356).
-            st.history.set_current_layers(prior);
-            st.history.record(label, before.clone(), st.layer_target());
-            let changes = crate::visibility_changes(&before, &st.doc);
-            st.history.add_current_visibility(&changes);
-            st.trim_history();
-            st.coalesce = None;
-            Ok(v)
-        }
+    let v = match r {
+        Ok(v) => v,
         Err(e) => {
-            let failed = std::mem::replace(st.doc_mut(), before);
-            st.set_active_layer(prior.active);
-            *st.selection_mut() = prior.selected;
-            st.layer_anchor = anchor;
-            st.channel_view = channel_view;
-            st.coalesce = coalesce;
-            st.color_samplers = samplers;
-            st.symmetry = symmetry;
-            st.revision += 1;
-            st.record_unknown_damage();
-            // A failed compound does not make an otherwise untouched document dirty.
-            if was_clean {
-                st.saved_revision = st.revision;
-            }
-            // This revision's damage; `Session::dispatch` reports the command's whole span (nothing,
-            // when the inner commands had changed pixels and the restore took them back).
-            st.last_damage = crate::layer_multi_cmds::step_damage(&failed, &st.doc);
-            st.record_damage();
-            Err(e)
+            checkpoint.restore(s)?;
+            return Err(e);
         }
     };
-    if result.is_err() {
-        // The app-wide tool colours/mask mode follow the restored channel target.
-        s.sync_tools_mask_target();
-    }
-    result
+    let Checkpoint { before, history, prior, symmetry, .. } = checkpoint;
+    let st = s.active_mut().ok_or(EngineError::NoDocument)?;
+    history.restore(st);
+    let from = st.history.row_id(st.history.past_len());
+    // As in `Session::edit`: undo targets what was selected just before the step (#1356).
+    st.history.set_current_layers(prior);
+    st.history.record(label, before.clone(), st.layer_target());
+    let changes = crate::visibility_changes(&before, &st.doc);
+    st.history.add_current_visibility(&changes);
+    st.trim_history();
+    st.coalesce = None;
+    // The inner steps' states are gone: the one step keeps the symmetry they left.
+    crate::symmetry_cmds::state_made(st, from, symmetry);
+    Ok(v)
 }
 
 /// Current time as ISO 8601 UTC (`2026-10-01T12:34:56Z`); empty on the web (no clock).
@@ -591,8 +631,8 @@ fn summary(feats: &[Feature], all_values_median: f64) -> Feature {
     }
 }
 
-/// Largest area Record Measurements handles in one pass: the gray render alone is 16 bytes per
-/// pixel, and the label buffer and mask come on top (#933).
+/// Maximum area for Record Measurements, which retains the selection, gray samples and
+/// component labels while measuring (#933).
 pub const MAX_MEASURE_PIXELS: u64 = 400_000_000;
 
 /// Selection mask (coverage ≥ 0.5) over `r` (`n` pixels), or every pixel when there is no selection.
@@ -607,12 +647,61 @@ fn selection_mask(d: &Document, r: Rect, n: usize) -> Vec<bool> {
     }
 }
 
-fn gray_image(d: &Document, r: Rect) -> Vec<f32> {
-    let buf = photocraft_compose::render(d, r);
-    buf.px.par_iter().map(|p| 0.30 * p[0] + 0.59 * p[1] + 0.11 * p[2]).collect()
+fn gray_image(d: &Document, r: Rect, n: usize, color: &ColorState) -> Result<Vec<f32>> {
+    let mut gray = Vec::with_capacity(n);
+    if !matches!(d.mode, ColorMode::Rgb | ColorMode::Cmyk | ColorMode::Lab) {
+        photocraft_compose::render_bands(d, r, 0, |band| {
+            if d.mode == ColorMode::Grayscale {
+                gray.extend(band.px.iter().map(|p| p[0]));
+            } else {
+                gray.extend(band.px.iter().map(|p| 0.30 * p[0] + 0.59 * p[1] + 0.11 * p[2]));
+            }
+            Ok::<(), EngineError>(())
+        })?;
+        return Ok(gray);
+    }
+
+    // Integer documents use Color Settings' working Gray. The 32-bit controls in #16502
+    // measure linear luminance.
+    let target = if d.depth == SampleType::F32 { Arc::new(craft_cms::builtin::linear_gray().clone()) } else { color.working(ColorMode::Grayscale) };
+    let options = TransformOptions { intent: color.settings.intent(), bpc: color.settings.bpc, ..TransformOptions::default() };
+    let transform = craft_cms::cached(&color.document_profile(d), &target, options).map_err(cms_err)?;
+    if d.mode == ColorMode::Rgb {
+        photocraft_compose::render_bands(d, r, 0, |band| append_gray(&mut gray, band.px.as_flattened(), 4, &transform))?;
+    } else {
+        // Request the composite in its document channels so supported stacks can preserve
+        // colors outside sRGB until the ICC transform.
+        let format = PixelFormat::new(d.mode, SampleType::F32, true);
+        let surface = photocraft_compose::composite_to_surface(d, r, format, None);
+        let rows = photocraft_compose::band_rows_for(r.width(), 0);
+        let mut band = Vec::new();
+        let mut y = r.y0;
+        while y < r.y1 {
+            let end = y.saturating_add(rows).min(r.y1);
+            surface.read_region_into(Rect::new(r.x0, y, r.x1, end), &mut band);
+            append_gray(&mut gray, &band, format.channels(), &transform)?;
+            y = end;
+        }
+    }
+    Ok(gray)
 }
 
-fn selection_rows(d: &Document, needs_gray: bool) -> Result<(Feature, Vec<Feature>)> {
+fn append_gray(gray: &mut Vec<f32>, pixels: &[f32], stride: usize, transform: &Transform) -> Result<()> {
+    let start = gray.len();
+    gray.resize(start + pixels.len() / stride, 0.0);
+    let out = &mut gray[start..];
+    transform.convert_f32(pixels, stride, out, 1, false).map_err(cms_err)?;
+    // Preserve the existing zero contribution of fully transparent pixels, including the
+    // transparent CMYK surface default whose ink channels alone would measure as white.
+    for (value, pixel) in out.iter_mut().zip(pixels.chunks_exact(stride)) {
+        if pixel[stride - 1] == 0.0 {
+            *value = 0.0;
+        }
+    }
+    Ok(())
+}
+
+fn selection_rows(d: &Document, color: &ColorState, needs_gray: bool) -> Result<(Feature, Vec<Feature>)> {
     let r = match &d.selection {
         Some(sel) => sel.content_bounds().intersect(&d.bounds()),
         None => d.bounds(),
@@ -633,7 +722,7 @@ fn selection_rows(d: &Document, needs_gray: bool) -> Result<(Feature, Vec<Featur
     };
     let (w, h) = (r.width() as usize, r.height() as usize);
     let mask = selection_mask(d, r, n);
-    let gray = needs_gray.then(|| gray_image(d, r));
+    let gray = needs_gray.then(|| gray_image(d, r, n, color)).transpose()?;
     let range = gray_range(d.depth);
     let feats = measure_features_impl(&mask, gray.as_deref(), w, h, (r.x0, r.y0), range);
     if feats.is_empty() {
@@ -1094,6 +1183,9 @@ fn no_data_points(source: &str) -> String {
     format!("{NO_DATA_POINTS}{}.\n{NO_DATA_POINTS_DETAIL}", data_points_source_name(source))
 }
 
+/// Record Measurements for the Count source with no marker stored in any group: nothing to measure, nothing logged.
+pub const NO_COUNT_MARKERS: &str = "no count markers to measure";
+
 fn record(s: &mut Session, p: &Value) -> Result<Value> {
     const CMD: &str = "image.analysis.recordMeasurements";
     let d = doc(s)?;
@@ -1127,7 +1219,7 @@ fn record(s: &mut Session, p: &Value) -> Result<Value> {
                 .selected
                 .iter()
                 .any(|key| matches!(key.as_str(), "grayMin" | "grayMax" | "grayMean" | "grayMedian" | "integratedDensity" | "histogram"));
-            let (sum, feats) = selection_rows(&d, needs_gray)?;
+            let (sum, feats) = selection_rows(&d, s.color(), needs_gray)?;
             let mut m = base_row(s, &d, source, &label, &now);
             feature_values(&mut m, &sum, feats.len(), factor);
             rows.push(m);
@@ -1148,6 +1240,9 @@ fn record(s: &mut Session, p: &Value) -> Result<Value> {
             rows.push(m);
         }
         _ => {
+            if d.measurement.count_total() == 0 {
+                return Err(EngineError::Other(NO_COUNT_MARKERS.into()));
+            }
             let mut m = base_row(s, &d, source, &label, &now);
             m.insert("count".into(), json!(d.measurement.count_total()));
             rows.push(m);
@@ -1377,7 +1472,7 @@ pub fn specs() -> Vec<CommandSpec> {
             "image.analysis.recordMeasurements",
             "Record Measurements",
             ["Image", "Analysis"],
-            r##"{"source":"auto|selection|ruler|count"="auto"} → appended Measurement Log rows (selection: summary + one row per feature)"##,
+            r##"{"source":"auto|selection|ruler|count"="auto","dateTime":str? (defaults to current UTC time on desktop or an empty string on the web)} → appended Measurement Log rows (selection: summary + one row per feature)"##,
             has_doc,
             record,
             true
@@ -1420,8 +1515,24 @@ pub fn specs() -> Vec<CommandSpec> {
         ),
         spec!("image.analysis.info", "Analysis Info", [], r##"{} → scale, ruler readout, count groups, note and log counts"##, has_doc, analysis_info, false),
         spec!("count.add", "Add Count", [], r##"{"x":px,"y":px,"group":index?}"##, has_doc, count_add, true),
-        spec!("count.remove", "Remove Count", [], r##"{"index":n,"group":index?} | {"x":px,"y":px,"radius":px=6}"##, has_doc, count_remove, true),
-        spec!("count.move", "Move Count", [], r##"{"index":n,"group":index?,"to":[x,y]} | {"x":px,"y":px,"to":[x,y]}"##, has_doc, count_move, true),
+        spec!(
+            "count.remove",
+            "Remove Count",
+            [],
+            r##"{"index":n?,"group":index?,"x":px?,"y":px?,"radius":px=6} (pass index or x and y. Radius applies to position lookup.)"##,
+            has_doc,
+            count_remove,
+            true
+        ),
+        spec!(
+            "count.move",
+            "Move Count",
+            [],
+            r##"{"index":n?,"group":index?,"x":px?,"y":px?,"radius":px=6,"to":[x,y]} (pass index or x and y. Radius applies to position lookup.)"##,
+            has_doc,
+            count_move,
+            true
+        ),
         spec!("count.clear", "Clear Count", [], r##"{"group":index|"all"=active}"##, has_doc, count_clear, true),
         spec!("count.newGroup", "New Count Group", [], r##"{"name":str?,"color":"#rrggbb"|[r,g,b]?}"##, has_doc, count_new_group, true),
         spec!("count.deleteGroup", "Delete Count Group", [], r##"{"group":index=active}"##, has_doc, count_delete_group, true),
@@ -1435,7 +1546,15 @@ pub fn specs() -> Vec<CommandSpec> {
             true
         ),
         spec!("measurementLog.list", "Measurement Log", [], r##"{} → rows and columns"##, always, log_list, false),
-        spec!("measurementLog.delete", "Delete Measurements", [], r##"{"rows":[ids]}|{"all":true}"##, has_log, log_delete, true),
+        spec!(
+            "measurementLog.delete",
+            "Delete Measurements",
+            [],
+            r##"{"rows":[ids]?,"all":bool?} (give rows or all:true; a rows array takes precedence) → {deleted,remaining}"##,
+            has_log,
+            log_delete,
+            true
+        ),
         spec!(
             "measurementLog.export",
             "Export Measurements…",
@@ -1459,6 +1578,8 @@ mod data_points_empty_set_tests;
 
 #[cfg(test)]
 mod data_points_one_list_tests;
+#[cfg(test)]
+mod record_empty_source_tests;
 #[cfg(test)]
 mod record_no_data_points_tests;
 #[cfg(test)]

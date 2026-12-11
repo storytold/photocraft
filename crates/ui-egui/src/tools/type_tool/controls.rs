@@ -107,6 +107,7 @@ pub(crate) fn canvas_controls(app: &mut PhotocraftApp, ui: &mut egui::Ui, canvas
         outline(app, ui, canvas, id);
     }
     crate::type_transform::show(app, ui, canvas, false);
+    crate::paint_mouse::note_type_background_release(app, ui);
     editor(app, ui, &view, id);
     // The editor may have ended the session.
     if app.ui.text_edit.is_none() {
@@ -122,8 +123,19 @@ pub(crate) fn canvas_controls(app: &mut PhotocraftApp, ui: &mut egui::Ui, canvas
 /// the selection-to-be. The glyphs are the hidden working layer's pixels.
 fn mask_tint(app: &PhotocraftApp, ui: &mut egui::Ui, canvas: egui::Rect, id: LayerId) {
     let Some(st) = app.session.active() else { return };
-    let surface = text_layer(&st.doc, id).and_then(|t| t.cache.as_ref());
-    let mask = GlyphMask { surface, revision: st.revision, size: [st.doc.size.width, st.doc.size.height] };
+    tint(app, ui, canvas, &st.doc, st.revision, id);
+}
+
+/// [`mask_tint`] over the glyphs of `doc`, a display document under the display key `key`: ordinary Type in the modes
+/// that show it the mask way, whose transform, font and box previews build a document of their own.
+pub(crate) fn mask_tint_of(app: &PhotocraftApp, ui: &mut egui::Ui, canvas: egui::Rect, doc: &photocraft_doc::Document, key: u64, id: LayerId) {
+    let Some(st) = app.session.active() else { return };
+    tint(app, ui, canvas, doc, egui::Id::unique((st.revision, key)).value(), id);
+}
+
+fn tint(app: &PhotocraftApp, ui: &mut egui::Ui, canvas: egui::Rect, doc: &photocraft_doc::Document, revision: u64, id: LayerId) {
+    let surface = text_layer(doc, id).and_then(|t| t.cache.as_ref());
+    let mask = GlyphMask { surface, revision, size: [doc.size.width, doc.size.height] };
     let options = app.session.quick_mask_options;
     let rgb = options.color.to_rgb();
     let look = QuickMaskLook { color: Srgba::rgb(rgb[0], rgb[1], rgb[2]), opacity: options.opacity, indicates: ColorIndicates::MaskedAreas };
@@ -160,7 +172,8 @@ fn outline(app: &mut PhotocraftApp, ui: &mut egui::Ui, canvas: egui::Rect, id: L
             let warp = path_warp(app, id, &l);
             for ln in &l.lines {
                 // Horizontal: just under the baseline; vertical: the column's centre line.
-                let y = if l.vertical { ln.baseline } else { ln.baseline + ln.descent * 0.25 };
+                let baseline = ln.baseline - l.range_shift(ln.range.clone());
+                let y = if l.vertical { baseline } else { baseline + ln.descent * 0.25 };
                 let (x0, x1) = (ln.x0.min(0.0), ln.x1.max(ln.x0 + 1.0));
                 // Sampled, so it bends with path type.
                 let pieces = if warp.is_some() { ((x1 - x0) / 4.0).ceil().clamp(1.0, 512.0) as usize } else { 1 };

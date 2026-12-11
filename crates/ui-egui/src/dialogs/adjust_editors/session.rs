@@ -13,14 +13,13 @@ use photocraft_engine::adjust_params;
 use serde_json::{Value, json};
 
 use super::values::{self, ValueCx};
-use super::{AdjustAsk, AdjustValue, EditorSetup, answer_color, black_white_auto, black_white_presets, editor, gradient_presets, is_gray, swatches};
+use super::{
+    AdjustAsk, AdjustValue, EditorSetup, answer_color, black_white_auto, black_white_presets, editor, gradient_presets, is_gray, preset_pick_label, swatches,
+};
 use crate::PhotocraftApp;
 use crate::color_picker_ui::PickWindow;
 use crate::theme::Tokens;
 use crate::tone::{self, HistSource};
-
-/// Prefix of the `coalesce` keys of gesture edits (`history_keys::coalesce` appends the gesture).
-const GESTURE_KEY: &str = "properties-adjustment";
 
 /// What the Properties editor keeps for the layer it shows; built anew when another layer shows.
 pub(crate) struct PropertiesAdjust {
@@ -36,6 +35,11 @@ pub(crate) struct PropertiesAdjust {
     pub tone: Option<ColorBalanceTone>,
     /// The Color Picker a colour well opened, while it is open.
     pub pick: Option<ColorPick>,
+    /// The editor's last proposed value and the preview params it was sent as. While the preview is still those
+    /// params, the editor is given back its own value: read back from the params, a value finer than the layer stores
+    /// (a Levels gamma of 0.89 comes back as 0.8899999856948853) differs from what the editor set, and the editor
+    /// takes that for a change from elsewhere and ends the drag (#21931).
+    proposed: Option<(Value, AdjustValue)>,
 }
 
 /// A colour well's open Color Picker.
@@ -52,15 +56,19 @@ pub(crate) struct ColorPick {
 
 impl PropertiesAdjust {
     fn new(layer: LayerId) -> Self {
-        Self { layer, session: AdjustSession::new(), channel: 0, clipping: None, tone: None, pick: None }
+        Self { layer, session: AdjustSession::new(), channel: 0, clipping: None, tone: None, pick: None, proposed: None }
     }
 }
 
-/// Kinds whose Properties edits follow Photoshop's history and Reset (measured for Color Balance,
-/// Photoshop 25.4): consecutive edits of the layer make one history step, and Reset first returns
-/// to the settings the layer had when the panel started showing it.
-fn photoshop_session(kind: &str) -> bool {
+/// Color Balance's first Reset returns to the settings the panel found, before resetting to defaults.
+fn uses_session_reset(kind: &str) -> bool {
     kind == "colorBalance"
+}
+
+/// Kinds whose Properties Reset is a history step of its own, "Reset <kind>", apart from the
+/// layer's edit step (#19660, measured for Vibrance).
+fn reset_is_own_step(kind: &str) -> bool {
+    kind == "vibrance"
 }
 
 /// Kinds that draw a histogram behind their controls.
@@ -68,10 +76,11 @@ fn has_histogram(kind: &str) -> bool {
     matches!(kind, "levels" | "curves" | "threshold")
 }
 
-/// The `coalesce` key of a session kind's edits: one history step while they follow each other.
-/// It differs in form from the gesture keys, which end in a gesture number.
-fn layer_key(id: LayerId) -> String {
-    format!("{GESTURE_KEY}:layer-{}", id.0)
+/// Consecutive field edits and Reset share one step. Color Balance keeps its existing per-layer
+/// history; for other adjustments, showing a different target or leaving Properties ends the group.
+fn layer_key(app: &PhotocraftApp, id: LayerId, kind: &str) -> String {
+    let key = format!("properties-adjustment:layer-{}", id.0);
+    if kind == "colorBalance" { key } else { format!("{key}:{}:{}", app.session.active_layer_changes(), app.properties_hidden) }
 }
 
 fn value_cx(mode: ColorMode, committed: &Value) -> ValueCx {
@@ -94,7 +103,7 @@ fn zeroed(mut value: AdjustValue) -> AdjustValue {
 }
 
 /// The Properties panel's Reset for an adjustment layer: the `layer.setAdjustment` params. A kind
-/// that follows Photoshop's session ([`photoshop_session`]) goes back to the settings the panel
+/// with a session Reset ([`uses_session_reset`]) goes back to the settings the panel
 /// found if it edited them since (or since the last Reset), else to the defaults (Tone choice kept
 /// in the first case, Midtones shown in the second); either way it is part of the layer's edit
 /// step. Other kinds go to the defaults for the document's mode.
@@ -102,7 +111,7 @@ pub fn layer_reset(app: &mut PhotocraftApp, id: LayerId, adj: &Adjustment) -> Va
     let kind = photocraft_engine::commands::adjustment_kind(adj);
     let mode = app.session.active().map_or(ColorMode::Rgb, |s| s.doc.mode);
     let committed = adjust_params::to_params(adj);
-    let mut params = if photoshop_session(kind) {
+    let mut params = if uses_session_reset(kind) {
         let vcx = value_cx(mode, &committed);
         match values::from_params(kind, &committed, &vcx) {
             Ok(found) => {
@@ -129,9 +138,17 @@ pub fn layer_reset(app: &mut PhotocraftApp, id: LayerId, adj: &Adjustment) -> Va
     } else {
         adjust_params::default_for(kind, mode).map_or_else(|_| json!({}), |defaults| adjust_params::to_params(&defaults))
     };
+    // The default point curve leaves `pencil` out, and the engine then keeps the layer's own mode: a pencil-drawn
+    // layer has to go back to point curves too, as in `commit`.
+    if matches!(adj, Adjustment::Curves { .. }) && params.get("pencil").is_none() {
+        params["pencil"] = json!(false);
+    }
     params["layer"] = json!(id.0);
-    if photoshop_session(kind) {
-        params["coalesce"] = json!(layer_key(id));
+    if reset_is_own_step(kind) {
+        params["historyName"] = json!("Reset");
+    // These kinds have no settings handled by this editor.
+    } else if !matches!(adj, Adjustment::ColorLookup { .. } | Adjustment::Invert | Adjustment::Unsupported { .. }) {
+        params["coalesce"] = json!(layer_key(app, id, kind));
     }
     params
 }
@@ -185,8 +202,7 @@ pub fn layer_editor(app: &mut PhotocraftApp, ui: &mut egui::Ui, id: LayerId, adj
             PropertiesAdjust::new(id)
         }
     };
-    let session = photoshop_session(kind);
-    if session {
+    if uses_session_reset(kind) {
         // The panel's body is a memoized view, so a frame that replays it runs no pass of it: the session follows the
         // count of passes the panel showed something else or nothing (`PhotocraftApp::properties_hidden`), which stays
         // put while it shows this layer, replays included.
@@ -194,7 +210,12 @@ pub fn layer_editor(app: &mut PhotocraftApp, ui: &mut egui::Ui, id: LayerId, adj
     }
     follow_color_pick(app, ui, id, &mut record, &committed, &vcx);
     let mut value = match &app.live_adjust {
-        Some((layer, params)) if *layer == id => values::from_params(kind, params, &vcx).unwrap_or_else(|_| committed.clone()),
+        Some((layer, params)) if *layer == id => match &record.proposed {
+            // Only the kind it was proposed for: a layer whose adjustment is replaced during the drag (an automation
+            // `layer.replaceAdjustment`) keeps its id and the preview, and the new kind's editor can't show the old value.
+            Some((sent, proposed)) if sent == params && values::kind_name(proposed) == kind => proposed.clone(),
+            _ => values::from_params(kind, params, &vcx).unwrap_or_else(|_| committed.clone()),
+        },
         _ => committed.clone(),
     };
 
@@ -211,6 +232,8 @@ pub fn layer_editor(app: &mut PhotocraftApp, ui: &mut egui::Ui, id: LayerId, adj
         gradients: if kind == "gradientMap" { gradient_presets(app) } else { Vec::new() },
         swatches: swatches(app),
         tone: record.tone,
+        white_balance: (kind == "vibrance" && app.session.active().is_some_and(|st| adjust_params::white_balance_applies(&st.doc)))
+            .then(|| crate::layer_picker::white_balance_armed(app) == Some(id)),
         ..Default::default()
     };
     let armed = crate::layer_picker::armed(app).filter(|(layer, _)| *layer == id).map(|(_, picker)| picker);
@@ -229,9 +252,18 @@ pub fn layer_editor(app: &mut PhotocraftApp, ui: &mut egui::Ui, id: LayerId, adj
 
     for event in out.edit {
         match &event {
-            EditEvent::Update { value: proposed, .. } => app.live_adjust = Some((id, values::to_params(proposed, &vcx, true))),
+            EditEvent::Update { value: proposed, .. } => {
+                let params = values::to_params(proposed, &vcx, true);
+                record.proposed = Some((params.clone(), proposed.clone()));
+                app.live_adjust = Some((id, params));
+            }
             EditEvent::Commit { after, .. } | EditEvent::Set { after, .. } => {
-                let key = if session { Some(layer_key(id)) } else { crate::history_keys::coalesce(GESTURE_KEY, &event) };
+                // Choosing a named preset (any kind's, labelled by `preset_pick_label`), or an editor's
+                // Auto button (the Levels panel sends it as a `Set` labelled "Auto"), is a separate
+                // History action, just like accepting a colour picker.
+                let preset = matches!(&event, EditEvent::Set { label, .. } if label.as_ref() == preset_pick_label());
+                let auto = matches!(&event, EditEvent::Set { label, .. } if label.as_ref() == "Auto");
+                let key = (!(preset || auto)).then(|| layer_key(app, id, kind));
                 commit(app, id, &mut record, &committed, after, &vcx, key);
             }
             EditEvent::Cancel { .. } => app.live_adjust = None,
@@ -259,6 +291,7 @@ pub fn layer_editor(app: &mut PhotocraftApp, ui: &mut egui::Ui, id: LayerId, adj
             Err(err) => app.ui.status = err,
         },
         Some(AdjustAsk::ImportGradients) => crate::preset_files_ui::import_gradients_dialog(app),
+        Some(AdjustAsk::WhiteBalance(on)) => crate::layer_picker::arm_white_balance(app, id, on),
         Some(AdjustAsk::PickColor(request)) if record.pick.is_none() => {
             let (key, opened) = (request.key.clone(), request.color);
             // Properties has no parent dialog for `open_for_request`: the panel holds its picker itself.
@@ -284,6 +317,11 @@ fn commit(
     if value != committed {
         let rev = app.session.active().map(|s| s.revision);
         let mut params = values::to_params(value, vcx, true);
+        // A point curve's params leave `pencil` out, and the engine then keeps the layer's own mode: say it, so Edit
+        // points from the pencil turns the layer back to point curves.
+        if matches!(value, AdjustValue::Curves { .. }) && params.get("pencil").is_none() {
+            params["pencil"] = json!(false);
+        }
         params["layer"] = json!(id.0);
         if let Some(key) = coalesce {
             params["coalesce"] = json!(key);

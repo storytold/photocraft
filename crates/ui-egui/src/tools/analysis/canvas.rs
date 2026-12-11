@@ -6,7 +6,7 @@
 
 use craft::behavior::kurbo::Point;
 use craft::behavior::{CancelReason, CountMark, Cursor, CursorBadge, CursorIcon, EditEvent, Input, Metrics, Mixed, PaintedCursor};
-use craft::color_ui::ui::{ColorSamplerMarks, ColorSamplerTool, ColorSamplers, SamplerEvent};
+use craft::color_ui::ui::{ColorSamplerMarks, ColorSamplerPass, ColorSamplerTool, ColorSamplers, SamplerEvent};
 use craft::draw::ui::{RulerLine, RulerTool};
 use craft::ui::canvas::{CanvasTool, NoTool, ToolAction, ToolClaims, ToolContext, ToolHostResponse, ToolKey, ToolPath, ToolPointer, canvas_space};
 use craft::ui::contract::{Access, Common, Component, Cx, MeasureCx, PaintUi, Props as _, Role, Show as _};
@@ -126,6 +126,15 @@ pub(super) fn samplers_of(app: &PhotocraftApp) -> Option<(ColorSamplers, [u32; 2
     Some((samplers, size))
 }
 
+/// The Color Sampler tool over the active document's points, for another tool that carries them too: the Eyedropper's
+/// Ctrl press on a point (#11749). Its moves come out of [`drain`] as the Color Sampler tool's do.
+pub(crate) fn sampler_pass<'a>(scope: &ToolScope<'_>, state: &'a mut AnalysisTools) -> Option<ColorSamplerPass<'a>> {
+    let (built, size) = scope.with_app(|app| samplers_of(app))?;
+    let AnalysisTools { sampler, samplers, .. } = state;
+    *samplers = built;
+    Some(sampler.pass(samplers, size))
+}
+
 fn ruler_line(app: &PhotocraftApp) -> Option<RulerLine> {
     let r = app.session.active()?.doc.measurement.ruler?;
     let line = RulerLine::new(Point::new(r.start[0], r.start[1]), Point::new(r.end[0], r.end[1]));
@@ -187,6 +196,9 @@ pub(crate) fn drain(app: &mut PhotocraftApp, state: &mut AnalysisTools, _respons
                 }
                 let r = app.run("view.colorSamplers.add", json!({"x": at[0], "y": at[1]}));
                 if r.is_ok() {
+                    // As with Count below: a new point with no marker or Info row looks like the click did nothing, so
+                    // adding one shows Color Samplers again. It is view state, not a history step.
+                    app.ui.analysis.hide_color_samplers = false;
                     reveal_info_panel(app);
                 }
                 r
