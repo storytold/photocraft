@@ -111,6 +111,7 @@ struct LayersFacts<'a> {
     fonts: Option<u64>,
     foreign_drag: bool,
     picked: Option<crate::smart_ui::FilterDrag>,
+    no_thumbnails: bool,
 }
 
 /// The id the Layers panel's model is derived under.
@@ -150,6 +151,7 @@ pub(crate) fn model(
         fonts,
         foreign_drag,
         picked,
+        no_thumbnails: no_thumbnails(app),
     };
     craft::ui::runtime::derived::derived(app.ctx(), model_id(), &facts, || Some(Tracked::new(PhotoLayers::new(app, st, filter, foreign_drag, picked))))
 }
@@ -219,6 +221,8 @@ pub(crate) struct PhotoLayers {
     foreign_drag: bool,
     /// The Smart Filter row selected on its own, as stored ([`crate::smart_ui::selected`]).
     picked: Option<crate::smart_ui::FilterDrag>,
+    /// The rows show no thumbnails: each layer's kind glyph stands in for its thumbnail (#23461).
+    no_thumbnails: bool,
 }
 
 impl PhotoLayers {
@@ -255,6 +259,7 @@ impl PhotoLayers {
             missing_fonts,
             foreign_drag,
             picked,
+            no_thumbnails: no_thumbnails(app),
         }
     }
 
@@ -690,6 +695,11 @@ impl LayerTree for PhotoLayers {
     }
 }
 
+/// Whether the Layers panel shows no thumbnails (No Thumbnails).
+fn no_thumbnails(app: &PhotocraftApp) -> bool {
+    app.ui.layers_settings.options.thumbnail_size == ThumbSize::None
+}
+
 /// Whether a plain group is among the selected layers: a multi-selection's row menu is then a group menu (#17357).
 fn selection_has_group(tree: &PhotoLayers) -> bool {
     tree.selected.iter().filter_map(|id| tree.layer(id)).any(crate::layer_menu_ui::plain_group)
@@ -746,8 +756,11 @@ fn menu_kind(tree: &PhotoLayers, target: &MenuTarget<LayerId>) -> MenuKind {
                 }
                 Some(LayerPart::LayerMask) if l.mask.is_some() => MenuKind::Mask(*id),
                 // A thumbnail opens the short menu for every kind (#16777). Frames, artboards and the
-                // hidden, locked or clipped rows the issue did not measure keep today's menu.
-                Some(LayerPart::Pixels) if l.frame.is_none() && l.artboard().is_none() && (measured_state || short_menu_today) => MenuKind::Thumbnail(*id),
+                // hidden, locked or clipped rows the issue did not measure keep today's menu, except at
+                // No Thumbnails: the kind glyph is then the row's only way to the sizes (#23461).
+                Some(LayerPart::Pixels) if l.frame.is_none() && l.artboard().is_none() && (measured_state || short_menu_today || tree.no_thumbnails) => {
+                    MenuKind::Thumbnail(*id)
+                }
                 Some(LayerPart::LayerMask | LayerPart::VectorMask | LayerPart::FilterMask) => MenuKind::None,
                 _ => MenuKind::Layer(*id),
             }
