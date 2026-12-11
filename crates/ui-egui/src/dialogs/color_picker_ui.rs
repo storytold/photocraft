@@ -503,8 +503,11 @@ fn commit(app: &mut PhotocraftApp, _id: DialogId, target: PickTarget, picked: &P
             app.ui.analysis.note_color = picked.color.to_rgb_array();
             Ok(json!({ "color": color }))
         }
-        // The pasteboard menu's Select Custom Color…: the custom colour, and use it.
-        PickTarget::Pasteboard => app.run("prefs.set", json!({"values": {"interface.canvasColor": "custom", "interface.canvasCustomColor": color}})),
+        // The pasteboard menu's Select Custom Color…: the custom colour of the current slot, and use it there.
+        PickTarget::Pasteboard => {
+            let slot = crate::prefs_ui::active_pasteboard_slot(app);
+            app.run("prefs.set", json!({"values": {slot.color_key(): "custom", slot.custom_color_key(): color}}))
+        }
     }
 }
 

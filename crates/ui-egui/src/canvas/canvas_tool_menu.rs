@@ -1440,7 +1440,7 @@ pub(crate) fn mode_checked(app: &PhotocraftApp, menu: &CanvasToolMenu, command: 
     match &menu.kind {
         MenuKind::Crop { .. } => crop_checked(app, command),
         MenuKind::Guide => command == "view.lockGuides" && app.ui.extras.lock_guides,
-        MenuKind::Pasteboard => pasteboard_choice(command) == Some(app.session.prefs().interface.canvas_color),
+        MenuKind::Pasteboard => pasteboard_choice(command) == Some(app.session.prefs().interface.pasteboard(crate::prefs_ui::active_pasteboard_slot(app)).0),
         MenuKind::TypeEdit { .. } if indexed_antialias_row(app, command) => false,
         MenuKind::TypeEdit { .. } | MenuKind::TypeLayer { .. } => type_checked(app, command),
         _ if is_eyedropper(menu) => eyedropper_size(command).is_some_and(|n| app.ui.tool_options.eyedropper.size.pixels() == n),
@@ -1609,7 +1609,10 @@ pub fn engine_call(app: &PhotocraftApp, menu: &CanvasToolMenu, command: &str) ->
     }
     let typing = matches!(menu.kind, MenuKind::TypeEdit { .. } | MenuKind::TypeLayer { .. });
     match pasteboard_choice(command) {
-        Some(c) if menu.kind == MenuKind::Pasteboard => ("prefs.set".into(), json!({"values": {"interface.canvasColor": c.name()}})),
+        Some(c) if menu.kind == MenuKind::Pasteboard => {
+            let key = crate::prefs_ui::active_pasteboard_slot(app).color_key();
+            ("prefs.set".into(), json!({"values": {key: c.name()}}))
+        }
         _ if menu.kind == MenuKind::Pasteboard => ("prefs.set".into(), json!({})),
         _ if typing && matches!(command, FAUX_BOLD | FAUX_ITALIC) => ("type.setStyle".into(), json!({})),
         _ if is_spelling(menu, command) => spelling_call(menu, command),
@@ -1656,7 +1659,8 @@ fn choose_pasteboard(app: &mut PhotocraftApp, menu: &CanvasToolMenu, command: &s
         return crate::menus::invoke(app, &ctx, command, json!({})).map(|_| ());
     }
     if command == PASTEBOARD_PICK {
-        let rgb = prefs::parse_hex(&app.session.prefs().interface.canvas_custom_color).map_or([0.5; 3], |c| c.map(|v| f32::from(v) / 255.0));
+        let custom = app.session.prefs().interface.pasteboard(crate::prefs_ui::active_pasteboard_slot(app)).1;
+        let rgb = prefs::parse_hex(custom).map_or([0.5; 3], |c| c.map(|v| f32::from(v) / 255.0));
         crate::color_picker_ui::open_for_target(app, "pasteboard", "Color Picker (Custom Canvas Color)", rgb)?;
         return Ok(());
     }
