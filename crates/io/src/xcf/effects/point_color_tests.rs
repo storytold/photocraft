@@ -30,6 +30,15 @@ fn scalar_color_records_install_native_controls_and_persist_evidence() {
         let LayerContent::Smart(smart) = &imported.document.layers[0].content else { panic!("{op} not installed") };
         assert!(!smart.smart_filters.is_empty());
         assert!(smart.smart_filters.len() <= 4);
+        if op == "gegl:vibrance" {
+            for filter in &smart.smart_filters {
+                assert_eq!(filter.params.get("useLegacy").and_then(serde_json::Value::as_bool), Some(true));
+                assert!(matches!(adjustment(filter), Some(Ok(Adjustment::Vibrance { temperature: 0.0, tint: 0.0, use_legacy: true, .. }))));
+                let mut historical = filter.clone();
+                historical.params.as_object_mut().unwrap().remove("useLegacy");
+                assert_eq!(adjustment(filter).unwrap().unwrap(), adjustment(&historical).unwrap().unwrap());
+            }
+        }
         let Some(ImportConversion::Report(report)) = imported.document.metadata.import_conversion.as_deref() else { panic!("missing native policy") };
         assert!(report.entries.iter().all(|entry| entry.disposition == ConversionDisposition::NativeApproximation));
         assert!(!report.attachments.is_empty());
