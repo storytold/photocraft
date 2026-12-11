@@ -121,6 +121,19 @@ fn enter_applies_the_value_and_closes_both_brush_picker_forms() {
 }
 
 #[test]
+fn enter_on_a_value_out_of_range_keeps_the_picker_open_under_the_alert() {
+    for how in [Opened::Canvas, Opened::Field] {
+        for (label, typed) in [("Spacing", "2000"), ("Angle", "9999"), ("Roundness", "500")] {
+            let mut h = opened(Tool::ColorReplacement, how);
+            type_into_then(&mut h, label, typed, egui::Key::Enter);
+            assert_eq!(alerts(&h), 1, "{how:?} {label}: one range alert");
+            let picker_open = h.query_all_by_role(Role::SpinButton).any(|node| node.accesskit_node().label().as_deref() == Some(label));
+            assert!(picker_open, "{how:?}: {label} stays open under the alert");
+        }
+    }
+}
+
+#[test]
 fn both_ways_open_the_compact_popup_in_the_measured_order_with_its_defaults() {
     for how in [Opened::Canvas, Opened::Field] {
         let h = opened(Tool::ColorReplacement, how);

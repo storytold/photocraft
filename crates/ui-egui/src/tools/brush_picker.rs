@@ -137,6 +137,11 @@ impl CompactRows {
                 (self.key, self.out_of_range) = (out.key, out.out_of_range);
             }
         }
+        if self.out_of_range.is_some() {
+            // The picker closes on Enter; the range alert opens after this pass, so keep the Submit from closing the
+            // picker first (the head's own fields get the same from the picker).
+            let _ = craft::ui::runtime::keys::take_submit(ui.ctx());
+        }
     }
 
     /// Commits what the rows edited: the brush as one `tools.setBrush` per gesture, the tool's "Tolerance:" control,
