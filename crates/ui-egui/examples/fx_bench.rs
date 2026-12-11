@@ -148,19 +148,6 @@ fn gpu() -> Option<Gpu> {
     Some(Gpu { device, queue, comp, adapter: adapter.get_info().name })
 }
 
-/// Most canvas pixels the benchmark renders in one piece (4 GiB of RGBA32F per buffer): a sparse
-/// document can declare far more than it holds.
-const MAX_BENCH_PIXELS: u64 = 1 << 28;
-
-fn fits(width: u32, height: u32) -> bool {
-    u64::from(width) * u64::from(height) <= MAX_BENCH_PIXELS
-}
-
-fn refuse_canvas(width: u32, height: u32) -> ! {
-    eprintln!("canvas {width}x{height} is over {MAX_BENCH_PIXELS} pixels");
-    std::process::exit(1);
-}
-
 fn gpu_time(g: &mut Gpu, doc: &Document, region: Rect) -> Result<f64, String> {
     let t = Instant::now();
     g.comp.render(&g.device, &g.queue, doc, region, |_, _| {}).map_err(|e| e.to_string())?;
@@ -234,6 +221,19 @@ fn compare(files: &[String]) {
     } else {
         println!("worst over all {compared} compared files: {:.2}/255", worst_all * 255.0);
     }
+}
+
+/// Most canvas pixels the benchmark renders in one piece (4 GiB of RGBA32F per buffer): a sparse
+/// document can declare far more than it holds.
+const MAX_BENCH_PIXELS: u64 = 1 << 28;
+
+fn fits(width: u32, height: u32) -> bool {
+    u64::from(width) * u64::from(height) <= MAX_BENCH_PIXELS
+}
+
+fn refuse_canvas(width: u32, height: u32) -> ! {
+    eprintln!("canvas {width}x{height} is over {MAX_BENCH_PIXELS} pixels");
+    std::process::exit(1);
 }
 
 fn main() {
