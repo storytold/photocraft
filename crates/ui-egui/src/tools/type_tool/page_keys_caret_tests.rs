@@ -69,12 +69,13 @@ fn typing_after_either_plain_page_still_inserts_after_d() {
 }
 
 #[test]
-fn shift_pages_and_command_home_end_keep_their_navigation() {
+fn shift_pages_and_document_shortcuts_keep_their_navigation() {
+    let (start, end) = if craft::keymap::Platform::current().is_mac() { (Key::ArrowUp, Key::ArrowDown) } else { (Key::Home, Key::End) };
     for (key, modifiers, caret, anchor) in [
         (Key::PageUp, Modifiers::SHIFT, 0, 4),
         (Key::PageDown, Modifiers::SHIFT, TEXT.chars().count(), 4),
-        (Key::Home, Modifiers::COMMAND, 0, 0),
-        (Key::End, Modifiers::COMMAND, TEXT.chars().count(), TEXT.chars().count()),
+        (start, Modifiers::COMMAND, 0, 0),
+        (end, Modifiers::COMMAND, TEXT.chars().count(), TEXT.chars().count()),
     ] {
         let mut app = app(false);
         select(&mut app, 4, 4);
