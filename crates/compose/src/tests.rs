@@ -4222,8 +4222,8 @@ fn lab_flatten_keeps_the_stored_values() {
 fn lab_stacks_with_other_layers_keep_the_rgb_compositor() {
     let lab = [0.6, 0.5, 0.5];
     assert!(native_lab::LabStack::new(&lab_stack(lab, SampleType::U8, vec![Adjustment::Invert])).is_some_and(|s| s.adjusts()));
-    let hue = Adjustment::HueSaturation { hue: 30.0, saturation: 0.0, lightness: 0.0, colorize: false, ranges: photocraft_doc::adjust::HueRange::defaults() };
-    assert!(native_lab::LabStack::new(&lab_stack(lab, SampleType::U8, vec![hue])).is_none());
+    let balance = Adjustment::ColorBalance { shadows: [0.0; 3], midtones: [20.0, 0.0, 0.0], highlights: [0.0; 3], preserve_luminosity: true };
+    assert!(native_lab::LabStack::new(&lab_stack(lab, SampleType::U8, vec![balance])).is_none());
     let mut multiply = lab_stack(lab, SampleType::U8, vec![Adjustment::Invert]);
     if let Some(l) = multiply.layers.last_mut() {
         l.blend = photocraft_color::blend::BlendMode::Multiply;
