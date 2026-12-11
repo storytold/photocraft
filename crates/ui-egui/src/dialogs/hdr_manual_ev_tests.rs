@@ -278,3 +278,34 @@ fn a_stored_position_past_the_images_does_not_grow_the_kept_values() {
     assert_eq!(json_list(&fields, SET).len(), 2, "the kept values stay one per image");
     assert_eq!(at(&fields), 0);
 }
+
+/// Automation's `image` write steps like **<** / **>**: the image left keeps its values, the new one is marked seen and
+/// shows its own values; a position past the images is refused.
+#[test]
+fn an_image_write_from_automation_steps_like_the_arrows() {
+    let paths = pngs("auto-step", &[("a.png", 40, None), ("b.png", 110, None), ("c.png", 220, None)]);
+    let mut app = new_app();
+    let (id, _) = through_sources(&mut app, &paths).unwrap();
+    set(&mut app, id, BY, json!(EV_MODE));
+    set(&mut app, id, EV, json!(2.0));
+    set(&mut app, id, AT, json!(1));
+    let fields = values(&app, id);
+    assert_eq!(at(&fields), 1);
+    assert_eq!(json_list(&fields, SEEN), vec![json!(true), json!(true), json!(false)], "image 2 is marked seen");
+    assert_eq!(json_list(&fields, SET).first().and_then(|v| v.get(EV)).and_then(Value::as_f64), Some(2.0), "image 1 kept its EV");
+    set(&mut app, id, EV, json!(0.0));
+    set(&mut app, id, AT, json!(2));
+    set(&mut app, id, EV, json!(-2.0));
+    set(&mut app, id, AT, json!(0));
+    assert_eq!(values(&app, id).number(EV), Some(2.0), "image 1 shows its own value again");
+    assert_eq!(evs_by_position(&values(&app, id), 3), Some(vec![2.0, 0.0, -2.0]));
+
+    let ctx = app.ctx().clone();
+    for bad in [json!(3), json!(1_000_000_000), json!(-1), json!("1"), json!(1.5)] {
+        assert!(app.framework.dialogs.set_json_field(&ctx, id, AT, bad.clone()).is_err(), "{bad} is refused");
+    }
+    let fields = values(&app, id);
+    assert_eq!(at(&fields), 0, "a refused write leaves the image shown");
+    assert_eq!(json_list(&fields, SET).len(), 3);
+    assert!(app.framework.dialogs.set_json_field(&ctx, id, SEEN, json!([true, true, true, true, true])).is_err(), "the seen list keeps one entry per image");
+}
