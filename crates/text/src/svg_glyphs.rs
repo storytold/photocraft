@@ -74,7 +74,7 @@ pub(crate) fn has(font: &FontRef, id: GlyphId) -> bool {
 
 /// The SVG glyph for `id`, when the font's SVG table has a document that parses within
 /// [`limits`] and holds the glyph's element. `upem` sizes the initial viewport; `foreground`
-/// (straight sRGB) fills `context-fill` and `context-stroke`; `crisp` draws its shapes without
+/// (straight sRGB) fills `context-fill`, `context-stroke` and `currentColor`; `crisp` draws its shapes without
 /// smoothed edges.
 pub(crate) fn load(font: &FontRef, id: GlyphId, upem: u16, foreground: [f32; 3], crisp: bool) -> Option<Arc<SvgGlyph>> {
     let data = font.svg().ok()?.glyph_data(id)?;
@@ -100,25 +100,67 @@ pub(crate) fn load(font: &FontRef, id: GlyphId, upem: u16, foreground: [f32; 3],
     Some(Arc::new(glyph))
 }
 
-/// A glyph document, `context-fill` and `context-stroke` in `foreground`.
+/// A glyph document, `context-fill`, `context-stroke` and an unset `currentColor` in
+/// `foreground`.
 fn parse(data: &[u8], upem: u16, foreground: [f32; 3], crisp: bool) -> Option<Doc> {
     let limits = limits();
     // Gzip-compressed documents are allowed (the table's documents may be).
     let text = craft_svg::svgz::text(data, limits.bytes).ok()?;
     let fg = hex(foreground);
     let text = text.replace("context-fill", &fg).replace("context-stroke", &fg);
+    // The bounded check comes before the document is read for its root below.
+    tree::preflight(&text, &limits).ok()?;
+    let xml = usvg::roxmltree::ParsingOptions { allow_dtd: false, nodes_limit: limits.xml_nodes, ..Default::default() };
+    let doc = usvg::roxmltree::Document::parse_with_options(&text, xml).ok()?;
+    let root = doc.root_element();
+    let root_id = root.attribute("id").unwrap_or_default().to_owned();
+    let text = prepare(&text, root, &fg, &root_id)?;
     let options = usvg::Options {
         default_size: usvg::Size::from_wh(f32::from(upem), f32::from(upem))?,
         // Only data URLs, bounded; a font never reads files beside it.
         image_href_resolver: tree::image_resolver(limits),
         shape_rendering: if crisp { usvg::ShapeRendering::CrispEdges } else { usvg::ShapeRendering::default() },
+        // Without anti-aliasing no shape is smoothed, whatever mode the document asks for.
+        style_sheet: crisp.then(|| "* { shape-rendering: crispEdges !important }".to_owned()),
         ..Default::default()
     };
     let tree = tree::parse_text(&text, &limits, &options).ok()?;
-    // The text passed the bounded parse above; reading it again only finds the root's id.
-    let xml = usvg::roxmltree::ParsingOptions { allow_dtd: false, nodes_limit: limits.xml_nodes, ..Default::default() };
-    let root_id = usvg::roxmltree::Document::parse_with_options(&text, xml).ok()?.root_element().attribute("id").unwrap_or_default().to_owned();
     Some(Doc { tree, root_id })
+}
+
+/// The id prefix of the groups [`prepare`] adds for glyphs a `defs` holds.
+const DEFS_USE: &str = "photocraft-use-";
+
+/// `text` ready to parse: the root `<svg>` takes `fg` as its inherited `color` (what
+/// `currentColor` paints) unless it sets its own, and each glyph element inside a `defs` gets a
+/// group drawing it, as a `use` would, since the parsed tree leaves out definitions nothing
+/// references. A document whose root is a glyph is drawn whole, so it gets no such groups.
+fn prepare(text: &str, root: usvg::roxmltree::Node, fg: &str, root_id: &str) -> Option<String> {
+    let span = root.range();
+    let element = text.get(span.clone())?;
+    let name_len = element.get(1..)?.find(|c: char| c.is_whitespace() || c == '/' || c == '>')?;
+    let name = element.get(1..1 + name_len)?;
+    let prefix = name.rsplit_once(':').map_or(String::new(), |(p, _)| format!("{p}:"));
+    let is_glyph = |id: &str| id.strip_prefix("glyph").is_some_and(|n| !n.is_empty() && n.bytes().all(|b| b.is_ascii_digit()));
+    let mut uses = String::new();
+    if !is_glyph(root_id) {
+        let in_defs = |n: &usvg::roxmltree::Node| n.ancestors().skip(1).any(|a| a.is_element() && a.tag_name().name() == "defs");
+        for id in root.descendants().filter(|n| n.is_element() && in_defs(n)).filter_map(|n| n.attribute("id")).filter(|id| is_glyph(id)) {
+            uses.push_str(&format!(r##"<{prefix}g id="{DEFS_USE}{id}"><{prefix}use href="#{id}"/></{prefix}g>"##));
+        }
+    }
+    let after_name = span.start + 1 + name_len;
+    // A root with children ends in its closing tag; the groups go just before it.
+    let close = if uses.is_empty() { span.end } else { span.start + element.rfind("</")? };
+    let mut out = String::with_capacity(text.len() + uses.len() + 20);
+    out.push_str(text.get(..after_name)?);
+    if root.attribute("color").is_none() {
+        out.push_str(&format!(r#" color="{fg}""#));
+    }
+    out.push_str(text.get(after_name..close)?);
+    out.push_str(&uses);
+    out.push_str(text.get(close..)?);
+    Some(out)
 }
 
 /// The text colour as an SVG colour.
@@ -146,7 +188,7 @@ fn find<'t>(group: &'t usvg::Group, id: &str) -> Option<(&'t usvg::Node, usvg::T
 impl SvgGlyph {
     fn part(&self) -> Option<Part<'_>> {
         let root = self.doc.tree.root();
-        match find(root, &self.id) {
+        match find(root, &self.id).or_else(|| find(root, &format!("{DEFS_USE}{}", self.id))) {
             Some((node, parent)) => Some(Part::Node(node, parent)),
             None => (self.doc.root_id == self.id && root.has_children()).then_some(Part::Whole),
         }

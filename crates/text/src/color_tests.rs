@@ -571,3 +571,63 @@ fn svg_context_fill_in_the_text_colour_keeps_its_cmyk_components() {
     assert!(drawn.len() > 1000, "{} pixels", drawn.len());
     assert!(drawn.iter().all(|p| p[0] < 0.01 && p[1] < 0.01 && p[2] < 0.01 && (p[3] - 0.7).abs() < 0.01), "{:?}", drawn.iter().find(|p| p[0] >= 0.01));
 }
+
+#[test]
+fn svg_current_color_is_the_text_colour_unless_the_document_sets_one() {
+    // `currentColor` with no `color` in the document paints the green text colour; a glyph
+    // element's own `color` keeps its red.
+    let inter = fonts::INTER_REGULAR.as_slice();
+    let h = gid(inter, 'H');
+    let u = upem(inter);
+    let rect = format!(r#"<rect x="0" y="{}" width="{}" height="{}" fill="currentColor"/>"#, -u * 0.7, u * 0.7, u * 0.7);
+    let unset = svg_doc(h, &rect);
+    let own = format!(r#"<svg xmlns="http://www.w3.org/2000/svg"><g id="glyph{h}" color="red">{rect}</g></svg>"#);
+    for (doc, want) in [(unset, [0.0, 1.0, 0.0]), (own, [1.0, 0.0, 0.0])] {
+        let font = with_tables(inter, &[(*b"SVG ", svg_table(h, h, doc.as_bytes()))]);
+        let px = pixels(&layout_with("H", font, Color::rgb(0.0, 1.0, 0.0)), PixelFormat::RGBA8);
+        let solid: Vec<_> = px.iter().filter(|p| p[3] > 0.99).collect();
+        assert!(solid.len() > 1000, "{} pixels", solid.len());
+        assert!(solid.iter().all(|p| (0..3).all(|c| (p[c] - want[c]).abs() < 0.02)), "want {want:?}, got {:?}", solid.first());
+    }
+}
+
+#[test]
+fn no_anti_aliasing_overrides_a_documents_smoothed_shapes() {
+    // The rectangle asks for smoothed edges itself; without anti-aliasing it still has none.
+    let inter = fonts::INTER_REGULAR.as_slice();
+    let h = gid(inter, 'H');
+    let u = upem(inter);
+    let body = format!(
+        r#"<rect x="{}" y="{}" width="{}" height="{}" fill="red" fill-opacity="0.4" shape-rendering="geometricPrecision"/>"#,
+        u * 0.013,
+        -u * 0.71,
+        u * 0.7,
+        u * 0.7
+    );
+    let font = with_tables(inter, &[(*b"SVG ", svg_table(h, h, svg_doc(h, &body).as_bytes()))]);
+    let r = rasterize(&layout_with("H", font, Color::BLACK), &Affine::IDENTITY, PixelFormat::RGBA8, AntiAlias::None);
+    let data = r.surface.read_region(r.rect);
+    let alpha: Vec<f32> = data.as_chunks::<4>().0.iter().map(|p| p[3]).collect();
+    assert!(alpha.iter().filter(|a| (**a - 0.4).abs() < 0.02).count() > 1000, "the rectangle is missing");
+    assert!(alpha.iter().all(|a| *a < 0.01 || (*a - 0.4).abs() < 0.02), "soft edge without anti-aliasing");
+}
+
+#[test]
+fn an_svg_glyph_inside_defs_draws() {
+    // The glyph's element sits in a `defs` and uses a gradient defined beside it: it draws in red,
+    // not as the outline in the text colour.
+    let inter = fonts::INTER_REGULAR.as_slice();
+    let h = gid(inter, 'H');
+    let u = upem(inter);
+    let doc = format!(
+        r#"<svg xmlns="http://www.w3.org/2000/svg"><defs><linearGradient id="g"><stop offset="0" stop-color="red"/><stop offset="1" stop-color="red"/></linearGradient><g id="glyph{h}"><rect y="{}" width="{}" height="{}" fill="url(#g)"/></g></defs></svg>"#,
+        -u * 0.7,
+        u * 0.7,
+        u * 0.7
+    );
+    let font = with_tables(inter, &[(*b"SVG ", svg_table(h, h, doc.as_bytes()))]);
+    let px = pixels(&layout_with("H", font, Color::rgb(0.0, 1.0, 0.0)), PixelFormat::RGBA8);
+    let red = px.iter().filter(|p| p[3] > 0.99 && p[0] > 0.98 && p[1] < 0.02).count();
+    assert!(red > 1000, "{red} red pixels");
+    assert!(px.iter().all(|p| p[3] < 0.01 || p[1] < 0.02), "the outline showed");
+}
