@@ -3,7 +3,8 @@
 //! drag's fractional coordinates. It is greyed outside Shape mode, where the box still snaps.
 //!
 //! The drag tool keeps the box on whole pixels or not by Align Edges (`ShapeDragOptions::whole_pixels`), so these
-//! drags run through the canvas: the Triangle (#13370) and Rectangle (#13346) checkboxes act on a real drag too.
+//! drags run through the canvas: the Triangle (#13370), Rectangle (#13346), Polygon (#13326) and Star (#16869)
+//! checkboxes act on a real drag too.
 
 use craft::draw::ui::VectorMode;
 use craft::draw::ui::shape_drag::ShapeKind;
@@ -85,22 +86,30 @@ fn a_custom_shape_drag_snaps_with_align_edges_and_keeps_fractions_without() {
     assert_close(drawn(Tool::CustomShape, false), [10.3, 10.6, 40.7, 30.2], "Align Edges off");
 }
 
-/// The Triangle's and the Rectangle's Align Edges reach a real drag as well: the drag tool used to round every box.
+/// The live box `[x, y, w, h]` a `tool` drag from `START` to `END` draws with Align Edges `align`.
+fn live_box(tool: Tool, align: bool) -> [f64; 4] {
+    let mut app = app(tool, |o| o.align_edges = align);
+    drag(&mut app, START, END, Modifiers::NONE);
+    let id = app.session.active().unwrap().active_layer.unwrap().0;
+    let info = app.session.execute("shape.info", json!({"layer": id})).unwrap();
+    serde_json::from_value(info["live"]["rect"].clone()).unwrap_or_else(|e| panic!("{tool:?}: {e}: {info}"))
+}
+
+/// The other checkboxes reach a real drag as well: the drag tool used to round every box before the commit saw it.
 #[test]
-fn the_triangle_and_rectangle_checkboxes_keep_a_real_drags_fractions() {
+fn the_other_checkboxes_keep_a_real_drags_fractions() {
     for tool in [Tool::Triangle, Tool::Rectangle] {
         assert_eq!(drawn(tool, true), [10.0, 11.0, 40.0, 31.0], "{tool:?} with Align Edges");
         assert_close(drawn(tool, false), [10.3, 10.6, 40.7, 30.2], &format!("{tool:?} without Align Edges"));
     }
-    // The other shape tools have no checkbox and always snap: their live box is on whole pixels.
-    for tool in [Tool::EllipseShape, Tool::Polygon] {
-        let mut app = app(tool, |o| o.align_edges = false);
-        drag(&mut app, START, END, Modifiers::NONE);
-        let id = app.session.active().unwrap().active_layer.unwrap().0;
-        let info = app.session.execute("shape.info", json!({"layer": id})).unwrap();
-        let r: [f64; 4] = serde_json::from_value(info["live"]["rect"].clone()).unwrap();
-        assert!(r.iter().all(|v| v.fract() == 0.0), "{tool:?}: {r:?}");
+    // A polygon's and a star's path has no corner on its box: their live box.
+    for tool in [Tool::Polygon, Tool::Star] {
+        assert_eq!(live_box(tool, true), [10.0, 11.0, 30.0, 20.0], "{tool:?} with Align Edges");
+        assert_close(live_box(tool, false), [10.3, 10.6, 30.4, 19.6], &format!("{tool:?} without Align Edges"));
     }
+    // The Ellipse's drag always snaps: its live box is on whole pixels.
+    let r = live_box(Tool::EllipseShape, false);
+    assert!(r.iter().all(|v| v.fract() == 0.0), "EllipseShape: {r:?}");
 }
 
 #[test]

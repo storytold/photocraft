@@ -102,11 +102,12 @@ pub(crate) fn openable_name(path: &str) -> bool {
 /// raws whose usual files `photocraft_raw::decode` develops. Not CR3, ORF, RAF, RW2, SRF or SR2:
 /// CR3, compressed ORF and RAF and RW2 raw formats other than 3, 4 and 5 aren't decoded yet, and
 /// import falls back to the embedded JPEG preview with only a warning, which a batch must not
-/// process silently.
+/// process silently. Also `.tx` render textures: they open as the TIFF they are, but `tx` isn't a
+/// TIFF extension, so a save under that name isn't a plain TIFF without its MIP levels.
 #[cfg(not(target_arch = "wasm32"))]
 const OPENABLE: &[&str] = &[
     "pdn", "ora", "xcf", "xcfgz", "kra", "krz", "psd", "psb", "psdt", "pcraft", "svg", "svgz", "af", "afdesign", "afphoto", "afpub", "dng", "cr2", "nef",
-    "nrw", "arw", "pef",
+    "nrw", "arw", "pef", "tx",
 ];
 
 pub(crate) fn file_name(path: &str) -> String {
@@ -327,7 +328,7 @@ pub fn join(dir: &str, name: &str) -> String {
 /// before its first dot, so the file or folder is usable on Windows, wherever it was written.
 pub fn sanitize(name: &str) -> String {
     let s: String = name.chars().map(|c| if c.is_alphanumeric() || matches!(c, '-' | '_' | ' ' | '.') { c } else { '_' }).collect();
-    let s = s.trim().trim_matches('.').to_string();
+    let s = s.trim_matches(|c: char| c == '.' || c.is_whitespace()).to_string();
     if s.is_empty() { "layer".into() } else { portable_device_name(s) }
 }
 
