@@ -90,12 +90,14 @@ fn button(h: &mut Harness, at: Pos2, pressed: bool) {
     h.step();
 }
 
-/// The rendered frame's RGB at document point `(x, y)`.
-fn rgb_at(h: &mut Harness, x: f64, y: f64) -> [u8; 3] {
-    let p = screen(h, x, y);
+/// Sample all points in the same rendered frame.
+fn rgb_at<const N: usize>(h: &mut Harness, points: [[f64; 2]; N]) -> [[u8; 3]; N] {
+    let points = points.map(|[x, y]| screen(h, x, y));
     let img = h.render().expect("render");
-    let px = img.get_pixel(p.x.floor() as u32, p.y.floor() as u32);
-    [px[0], px[1], px[2]]
+    points.map(|p| {
+        let px = img.get_pixel(p.x.floor() as u32, p.y.floor() as u32);
+        [px[0], px[1], px[2]]
+    })
 }
 
 fn is_red(c: [u8; 3]) -> bool {
@@ -110,11 +112,12 @@ fn shows_the_layer_inside_the_box(gpu_canvas: bool) {
     let _gpu = photocraft_testkit::gpu_lock();
     let Some(mut h) = harness(gpu_canvas) else { return };
     setup(&mut h);
-    assert!(is_red(rgb_at(&mut h, 150.5, 150.5)), "the layer shows before the transform");
+    let [before] = rgb_at(&mut h, [[150.5, 150.5]]);
+    assert!(is_red(before), "the layer shows before the transform");
 
     control(&mut h, "ui.menu.invoke", json!({"id": "edit.freeTransform"}));
     assert!(h.state().ui.transform.is_some(), "Free Transform is open");
-    let inside = rgb_at(&mut h, 150.5, 150.5);
+    let [inside] = rgb_at(&mut h, [[150.5, 150.5]]);
     assert!(is_red(inside), "the layer shows inside the box once Free Transform opens, not the background: {inside:?}");
 
     // Drag the box 60 px right from its middle and hold: the preview follows the pointer. The samples sit off the
@@ -125,12 +128,11 @@ fn shows_the_layer_inside_the_box(gpu_canvas: bool) {
     for i in 1..=6 {
         pointer_move(&mut h, from + (to - from) * (i as f32 / 6.0));
     }
-    let moved = rgb_at(&mut h, 230.5, 130.5);
+    let [moved, vacated] = rgb_at(&mut h, [[230.5, 130.5], [120.5, 130.5]]);
     assert!(is_red(moved), "the moved square shows where the drag took it: {moved:?}");
-    let vacated = rgb_at(&mut h, 120.5, 130.5);
     assert!(is_white(vacated), "the place the square left shows the background: {vacated:?}");
     button(&mut h, to, false);
-    let released = rgb_at(&mut h, 230.5, 130.5);
+    let [released] = rgb_at(&mut h, [[230.5, 130.5]]);
     assert!(is_red(released), "the moved square still shows after the release: {released:?}");
 }
 
@@ -158,14 +160,14 @@ fn cancelling_shows_no_moved_pixels(gpu_canvas: bool) {
         pointer_move(&mut h, from + (to - from) * (i as f32 / 6.0));
     }
     button(&mut h, to, false);
-    assert!(is_red(rgb_at(&mut h, 230.5, 130.5)), "the box moved the square");
+    let [before] = rgb_at(&mut h, [[230.5, 130.5]]);
+    assert!(is_red(before), "the box moved the square");
 
     h.event(egui::Event::Key { key: egui::Key::Escape, physical_key: None, pressed: true, repeat: false, modifiers: Modifiers::NONE });
     h.step();
     assert!(h.state().ui.transform.is_none(), "Escape ended Free Transform");
-    let moved = rgb_at(&mut h, 230.5, 130.5);
+    let [moved, back] = rgb_at(&mut h, [[230.5, 130.5], [150.5, 130.5]]);
     assert!(is_white(moved), "the cancelling frame shows no moved pixels: {moved:?}");
-    let back = rgb_at(&mut h, 150.5, 130.5);
     assert!(is_red(back), "the square is back in its place: {back:?}");
 }
 
