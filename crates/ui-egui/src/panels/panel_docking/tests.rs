@@ -261,6 +261,19 @@ fn a_pre_docking_save_migrates_once() {
     assert_eq!((again.ui.docking.layout(), again.ui.docking.hidden()), (app.ui.docking.layout(), app.ui.docking.hidden()), "a second load changes nothing");
 }
 
+/// Notes in front of History's group is no tab of the old words: `dockTabs.history` is left out, not a tab that is not showing.
+#[test]
+fn legacy_dock_tabs_leave_out_a_group_fronted_by_notes() {
+    let mut app = app();
+    run(&mut app, vec![Action::activate("history".to_owned())]).unwrap();
+    assert_eq!(legacy_view(&app)["dockTabs"]["history"], json!(0));
+    run(&mut app, vec![Action::open(crate::tools::analysis::NOTES.to_owned(), None), Action::activate(crate::tools::analysis::NOTES.to_owned())]).unwrap();
+    let view = legacy_view(&app);
+    assert_eq!(view["panels"]["history"], json!(true));
+    assert!(view["dockTabs"].get("history").is_none(), "Notes has no index in the old tab order");
+    assert_eq!(view["dockTabs"]["color"], json!(0), "other groups still report their tab");
+}
+
 /// `ui.set` maps the old panel and dock words onto workspace changes, all fields or none.
 #[test]
 fn ui_set_dock_fields_map_onto_the_workspace_atomically() {
