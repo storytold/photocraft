@@ -141,3 +141,89 @@ fn a_gif_lasts_as_long_as_its_frames() {
     }
     assert!(gif_delays(&s, json!({"format": "gif", "fps": 50})).iter().all(|&ms| ms == 20), "50 fps is 2/100 s a frame");
 }
+
+/// The four quadrant colours of [`quadrants`]: top left, top right, bottom left, bottom right.
+const QUADRANTS: [[f32; 3]; 4] = [[1.0, 0.0, 0.0], [0.0, 0.0, 1.0], [0.0, 1.0, 0.0], [0.0, 0.0, 0.0]];
+
+/// A 40 × 30 document, no timeline, whose quadrants are [`QUADRANTS`].
+fn quadrants() -> Session {
+    let mut s = crate::session();
+    s.execute("file.new", json!({"width": 40, "height": 30, "name": "rv", "background": "white"})).unwrap();
+    s.edit("quadrants", |doc, active| {
+        let id = (*active).ok_or(EngineError::NoDocument)?;
+        let surf = crate::pixels_mut(doc.layer_mut(id).ok_or(EngineError::NoDocument)?)?;
+        for (i, [r, g, b]) in QUADRANTS.into_iter().enumerate() {
+            let px = photocraft_raster::from_rgba(&surf.format(), [r, g, b, 1.0]);
+            surf.fill_rect(Rect::from_xywh(20 * (i as i32 % 2), 15 * (i as i32 / 2), 20, 15), &px);
+        }
+        Ok(())
+    })
+    .unwrap();
+    s
+}
+
+/// Whether `doc`, `w` × `h`, shows [`QUADRANTS`] at the middle of each of its quarters: the whole
+/// frame scaled to that size, not the frame cropped or padded to it.
+fn shows_the_whole_frame(doc: &Document, w: u32, h: u32) -> bool {
+    let flat = photocraft_compose::flatten_to_surface(doc, doc.pixel_format(), None);
+    let (w, h) = (w as i32, h as i32);
+    QUADRANTS.iter().enumerate().all(|(i, want)| {
+        let (x, y) = (w / 4 + (w / 2) * (i as i32 % 2), h / 4 + (h / 2) * (i as i32 / 2));
+        let got = flat.pixel(x, y);
+        want.iter().zip(&got).all(|(a, b)| (a - b).abs() < 0.1)
+    })
+}
+
+/// eliets2's review of #16706: a frame rendered at another size is the whole frame resampled to
+/// that size, whether it grows or shrinks, in a sequence and in a GIF.
+#[test]
+fn another_size_shows_the_whole_frame_scaled() {
+    let s = quadrants();
+    for (w, h) in [(80, 60), (20, 15), (33, 11)] {
+        let files = render(&s, json!({"format": "png", "width": w, "height": h})).unwrap();
+        let doc = photocraft_io::import("f.png", &files[0].1).unwrap().document;
+        assert_eq!((doc.size.width, doc.size.height), (w, h));
+        assert!(shows_the_whole_frame(&doc, w, h), "the PNG at {w} × {h} shows the whole frame");
+        let gif = render(&s, json!({"format": "gif", "width": w, "height": h})).unwrap();
+        let mut whole = Vec::new();
+        photocraft_io::import_gif_frames("rv.gif", &gif[0].1, &mut |doc, _| {
+            whole.push(shows_the_whole_frame(&doc, w, h));
+            Ok(())
+        })
+        .unwrap();
+        assert_eq!(whole, [true], "the GIF at {w} × {h} shows the whole frame");
+    }
+}
+
+/// A frame at another size takes the Alpha Channel choice (#14163) as one at the document's size
+/// does: kept, or composited over black.
+#[test]
+fn another_size_keeps_the_alpha_choice() {
+    let mut s = crate::session();
+    s.execute("file.new", json!({"width": 40, "height": 30, "background": "transparent"})).unwrap();
+    s.edit("red", |doc, active| {
+        let id = (*active).ok_or(EngineError::NoDocument)?;
+        let surf = crate::pixels_mut(doc.layer_mut(id).ok_or(EngineError::NoDocument)?)?;
+        let red = photocraft_raster::from_rgba(&surf.format(), [1.0, 0.0, 0.0, 1.0]);
+        surf.fill_rect(Rect::from_xywh(0, 0, 20, 30), &red);
+        Ok(())
+    })
+    .unwrap();
+    // The left quarter's middle and the right quarter's middle of an 80 × 60 frame, each channel
+    // in 0..1, with alpha when the file has it.
+    let ends = |alpha: &str| {
+        let files = render(&s, json!({"format": "png", "width": 80, "height": 60, "alpha": alpha})).unwrap();
+        let img = photocraft_codecs::decode(&files[0].1).unwrap();
+        assert_eq!((img.width(), img.height()), (80, 60));
+        let at = |x| (0..img.layout().channels()).map(|c| img.get(x, 30, c)).collect::<Vec<f32>>();
+        (at(20), at(60))
+    };
+    let (left, right) = ends("straight");
+    assert_eq!(left.len(), 4, "the alpha is kept");
+    assert!(left[0] > 0.9 && left[3] > 0.9, "the red half stays red and opaque: {left:?}");
+    assert!(right[3] < 0.1, "the clear half stays clear: {right:?}");
+    let (left, right) = ends("none");
+    assert_eq!(left.len(), 3, "no alpha");
+    assert!(left[0] > 0.9 && left[1] < 0.1, "{left:?}");
+    assert!(right.iter().all(|c| *c < 0.1), "without alpha the clear half is black: {right:?}");
+}
