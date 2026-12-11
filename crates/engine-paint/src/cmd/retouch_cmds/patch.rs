@@ -22,8 +22,8 @@
 use photocraft_algo::content_aware::{FillOptions, color_amount, color_level, fill_with};
 
 use super::{
-    BlendMode, Document, EngineError, LayerId, PixelFormat, Rect, Region, Result, Session, Surface, Value, apply_coverage, bad, clamp_samples, damage_json,
-    flag, has_pixel_layer, heal_region, json, point, poisson, run_stroke, string, targets_pixels,
+    BlendMode, Document, EngineError, LayerContent, LayerId, PixelFormat, Rect, Region, Result, Session, Surface, Value, apply_coverage, bad, clamp_samples,
+    damage_json, flag, has_pixel_layer, heal_region, json, point, poisson, run_stroke, string, targets_pixels,
 };
 
 const CMD: &str = "paint.patch";
@@ -171,8 +171,8 @@ pub const INDEXED: &str = "Could not use the patch tool because it does not work
 /// with Lock All or Lock Image Pixels, and a layer with no pixels where the patch would repair. They concern the
 /// layer's own pixels: a mask or channel target keeps today's checks (not measured). Content-Aware fills an empty
 /// area, as the reference does, so the empty check is the normal patch's only. `area` is the selection's bounds and
-/// `dst_shift` how far the repaired pixels lie from them.
-fn refuse(s: &Session, p: &Value, id: Option<LayerId>, sel: &Surface, area: Rect, dst_shift: (i32, i32)) -> Result<()> {
+/// `dst_shift` how far the repaired pixels lie from them. `rendered` stands in for the layer's own pixels (see [`check`]).
+fn refuse(s: &Session, p: &Value, id: Option<LayerId>, sel: &Surface, area: Rect, dst_shift: (i32, i32), rendered: Option<&Surface>) -> Result<()> {
     let Some(st) = s.active() else { return Ok(()) };
     // Only the layer's own pixels: a mask or channel target keeps today's checks, an Indexed Color image included
     // (CodeRabbit on #16178).
@@ -190,7 +190,7 @@ fn refuse(s: &Session, p: &Value, id: Option<LayerId>, sel: &Surface, area: Rect
     if flag(p, "contentAware", false) {
         return Ok(());
     }
-    let Some(surf) = layer.surface() else { return Ok(()) };
+    let Some(surf) = rendered.or_else(|| layer.surface()) else { return Ok(()) };
     let Some(a) = photocraft_paint::retouch::alpha_index(&surf.format()) else { return Ok(()) };
     // The pixels the patch would change: selected ones, moved to where they repair. Read from the surface itself,
     // its default pixel included (an opaque default has no tiles and an empty `content_bounds`), and not from the
@@ -238,6 +238,10 @@ pub(crate) fn admit_refusal(s: &Session, p: &Value) -> Option<&'static str> {
 }
 
 fn plan(s: &Session, p: &Value) -> Result<Plan> {
+    plan_with(s, p, None)
+}
+
+fn plan_with(s: &Session, p: &Value, rendered: Option<&Surface>) -> Result<Plan> {
     // Normal Diffusion defaults to 5. All accepted levels use the existing solve until their effects are measured.
     if let Some(diffusion) = p.get("diffusion")
         && !diffusion.as_f64().is_some_and(|level| (1.0..=7.0).contains(&level) && level.fract() == 0.0)
@@ -273,7 +277,7 @@ fn plan(s: &Session, p: &Value) -> Result<Plan> {
         PatchMode::Source => ((0, 0), (dx, dy)),
         PatchMode::Destination => ((dx, dy), (-dx, -dy)),
     };
-    refuse(s, p, id, sel, area, dst_shift)?;
+    refuse(s, p, id, sel, area, dst_shift, rendered)?;
     Ok(Plan { id, canvas, area, dst_shift, src_shift, destination: mode == PatchMode::Destination, offset: (dx, dy) })
 }
 
@@ -331,10 +335,22 @@ fn is_hard_rect_within(sel: &Surface, bounds: Rect, limit: u64) -> bool {
 }
 
 /// The refusal `paint.patch` with `p` would answer on the active layer, decided without changing anything: `Ok` when
-/// the patch is not refused. A Type layer is read through its rendered pixels, so a caller that must rasterize it first
-/// can learn the refusal before it does.
+/// the patch is not refused. A Type layer is read through the pixels that rasterizing it gives (rendered here into a
+/// temporary surface when its cache is empty), so a caller that must rasterize it first can learn the refusal before
+/// it commits anything.
 pub fn check(s: &Session, p: &Value) -> Result<()> {
-    plan(s, p).map(|_| ())
+    let rendered = match (s.active(), target_layer(s, p)) {
+        (Some(st), Ok(Some(id))) => match st.doc.layer(id).map(|l| &l.content) {
+            Some(LayerContent::Text(t)) if t.cache.is_none() => {
+                let mut t = t.clone();
+                photocraft_engine_core::type_cmds::refresh_at(st.doc.resolution_dpi, st.doc.pixel_format(), &mut t);
+                t.cache
+            }
+            _ => None,
+        },
+        _ => None,
+    };
+    plan_with(s, p, rendered.as_ref()).map(|_| ())
 }
 
 pub(super) fn patch(s: &mut Session, p: &Value) -> Result<Value> {
