@@ -148,7 +148,7 @@ pub(crate) fn title_bar(app: &PhotocraftApp) -> u64 {
 /// Color Picker previews and the answer that picker left, the Histogram the adjustment preview it counts and the
 /// histograms its worker lands (`histogram_panel::update`, with no command). Brush
 /// Settings and Brushes show the brush and its presets; Color, Swatches, Gradients and the Gradient Editor show the
-/// colours, and so do Properties (a shape layer's fill and stroke swatches, a gradient fill's Foreground and
+/// colours, the Color panel also the Gradient Editor's selected colour stop it edits, and so do Properties (a shape layer's fill and stroke swatches, a gradient fill's Foreground and
 /// Background stops, the adjustment editors' swatches) and Character (the colour of new type is the foreground).
 /// Character and Paragraph show the type defaults, and they and Properties the values at the caret or selection of the
 /// type being edited, which Glyphs inserts at; Character, Properties and Glyphs list the font families
@@ -188,7 +188,10 @@ pub(crate) fn panel(app: &PhotocraftApp, id: &str) -> u64 {
         "character" => version(app, (colours(app), type_defaults(app), text_target(app), crate::type_tool::families_key())),
         "paragraph" => version(app, (type_defaults(app), text_target(app))),
         "glyphs" => version(app, (text_target(app), crate::type_tool::families_key())),
-        "color" | "swatches" | "gradients" | "gradientEditor" => version(app, colours(app)),
+        // While the Gradient Editor has a colour stop selected, the Color panel shows that stop in place of the
+        // foreground (#10783); selecting a stop runs no command.
+        "color" => version(app, (colours(app), crate::gradient_ui::editor_stop_color(app).map(|c| c.map(f32::to_bits)))),
+        "swatches" | "gradients" | "gradientEditor" => version(app, colours(app)),
         _ => version(app, ()),
     }
 }
