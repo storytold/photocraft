@@ -9,7 +9,7 @@ use craft::ui::patterns::form_dialogs::HostedParamDialog;
 use photocraft_compose::Buffer;
 use serde_json::{Value, json};
 
-use super::{GLOBAL_LIGHT, SCALE_EFFECTS, open, preview_document};
+use super::{GLOBAL_LIGHT, SCALE_EFFECTS, open, preview_document, preview_factor};
 use crate::{PhotocraftApp, Services};
 
 /// A 64 x 64 white document with two red squares on their own layers, each with a hard Drop Shadow: the left one
@@ -187,4 +187,16 @@ fn global_light_and_scale_effects_keep_their_own_preview_choice() {
     passes(&mut app, 2);
     let id = open(&mut app, SCALE_EFFECTS).unwrap();
     assert!(!dialog(&app, id).is_previewing(), "Global Light's choice does not reach Scale Effects");
+}
+
+/// On a large document the preview runs on a proxy reduced by k, which shrinks the layers but not the effects' distances
+/// and sizes (they are in document pixels), so a 6 px shadow would show 6 * k px away. Global Light and Scale Effects
+/// re-render effects, so they preview at full resolution, where the preview is what OK applies.
+#[test]
+fn effect_dialogs_preview_at_full_resolution() {
+    for (command, params) in [(GLOBAL_LIGHT, json!({"angle": 30, "altitude": 30})), (SCALE_EFFECTS, json!({"scale": 50}))] {
+        for k in [2, 4, 8] {
+            assert_eq!(preview_factor(command, &params, k), 1, "{command} at k = {k}");
+        }
+    }
 }
