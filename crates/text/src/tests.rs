@@ -2707,6 +2707,23 @@ fn test_processes_under_nextest_skip_the_system_font_scan() {
 }
 
 #[test]
+fn transform_tysh_composes_only_the_transform() {
+    let mut t = point("Hello!", 26.0);
+    t.transform = Affine { m: [1.5, 0.0, 0.0, 1.5, 80.0, 340.0] };
+    let tysh = crate::psd::build_tysh(&t, 72.0, Some([0.0, -20.0, 300.0, 4.0])).unwrap();
+    let a = Affine { m: [0.0, 2.0, -2.0, 0.0, 12.5, -7.0] };
+    let turned = crate::psd::transform_tysh(&tysh, &a).unwrap();
+    // The change is applied to the record's own transform, not written over it.
+    assert_eq!(crate::psd::parse_tysh(&turned).unwrap().transform.m, a.mul(&t.transform).m);
+    // Everything but the 48 transform bytes is unchanged.
+    assert_eq!(turned.len(), tysh.len());
+    assert_eq!((&turned[..2], &turned[50..]), (&tysh[..2], &tysh[50..]));
+    assert!(crate::psd::transform_tysh(&tysh[..40], &a).is_none(), "a truncated block is refused");
+    let blown = Affine { m: [f64::MAX, 0.0, 0.0, f64::MAX, 0.0, 0.0] };
+    assert!(crate::psd::transform_tysh(&tysh, &blown).is_none(), "a transform past i32 is refused, as translate_tysh's");
+}
+
+#[test]
 fn translate_tysh_moves_only_the_translation() {
     let mut t = point("Hello!", 26.0);
     t.transform = Affine { m: [1.5, 0.0, 0.0, 1.5, 80.0, 340.0] };
@@ -3451,12 +3468,18 @@ fn per_colour_passes_match_full_size_passes() {
             assert_eq!(fast.rect, full.rect, "case {k}");
             let (a, b) = (fast.surface.read_region(fast.rect), full.surface.read_region(full.rect));
             assert!(!a.is_empty());
-            // Compare what shows: colour weighted by alpha (a fully transparent pixel's colour is moot).
+            assert_eq!(a.len(), b.len(), "case {k} {format:?}");
+            // Compare what shows: alpha and each colour weighted by alpha.
             let ch = format.channels();
-            let shown = |px: &[f32]| {
-                px.chunks_exact(ch).flat_map(|p| p[..ch - 1].iter().map(|c| c * p[ch - 1]).chain([p[ch - 1]]).collect::<Vec<_>>()).collect::<Vec<_>>()
-            };
-            let worst = shown(&a).iter().zip(&shown(&b)).map(|(x, y)| (x - y).abs()).fold(0.0f32, f32::max);
+            let mut worst = 0.0f32;
+            for (a, b) in a.chunks_exact(ch).zip(b.chunks_exact(ch)) {
+                let alpha_a = a[ch - 1];
+                let alpha_b = b[ch - 1];
+                for (color_a, color_b) in a[..ch - 1].iter().zip(&b[..ch - 1]) {
+                    worst = worst.max((color_a * alpha_a - color_b * alpha_b).abs());
+                }
+                worst = worst.max((alpha_a - alpha_b).abs());
+            }
             // Colour channels are 8-bit samples, so one step is 1/255. Coverage is accumulated in
             // f32 from a buffer whose origin differs between the two paths, and a pixel sitting on
             // a rounding tie then lands a step further out (measured 1.65/255 on the warped
