@@ -115,9 +115,10 @@ fn alignable_components(path: &Path) -> usize {
 /// (#13456). The Shape tools show no component selection, so they act on every component, as
 /// Merge Shape Components does: Align needs two of them (one to align to the canvas), Distribute
 /// and Distribute Spacing three. The popover stays open after a click and while Align To is used.
-pub(super) fn path_alignment_menu(app: &mut PhotocraftApp, ui: &mut egui::Ui) {
+/// With `acts` false (the Pen tools, #12901) every entry stays greyed.
+pub(super) fn path_alignment_menu(app: &mut PhotocraftApp, ui: &mut egui::Ui, acts: bool) {
     let align_to: Vec<Entry<usize>> = ALIGN_TO.iter().enumerate().map(|(i, name)| Entry::new(i, label(tl!(name)))).collect();
-    let target = drawn_path(app).map(|(params, path)| (params, alignable_components(path)));
+    let target = drawn_path(app).filter(|_| acts).map(|(params, path)| (params, alignable_components(path)));
     let count = target.as_ref().map_or(0, |(_, n)| *n);
     let mut run = None;
     let choice = &mut app.ui.path_align_to;
