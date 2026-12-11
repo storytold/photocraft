@@ -63,7 +63,8 @@ fn layers_hit(doc: &Document, x: i32, y: i32, type_bounds: bool) -> Vec<LayerId>
     out
 }
 
-/// How much of `l` shows at (x, y) as the compositor sees it: content alpha times the mask.
+/// How much of `l` shows at (x, y) as the compositor sees it: content alpha times the pixel mask
+/// and the vector mask.
 fn coverage(l: &Layer, x: i32, y: i32, type_bounds: bool) -> f32 {
     let alpha = match &l.content {
         // Fill layers cover the canvas (their mask limits them).
@@ -80,7 +81,11 @@ fn coverage(l: &Layer, x: i32, y: i32, type_bounds: bool) -> f32 {
         },
     };
     // Density applied, all ones when the mask is disabled.
-    alpha * l.mask.as_ref().map_or(1.0, |m| m.value(x, y))
+    let pixel_mask = l.mask.as_ref().map_or(1.0, |m| m.value(x, y));
+    // The rasterized vector mask (density applied, all ones when disabled).
+    let vector_mask =
+        l.vector_mask.as_ref().map_or(1.0, |vm| photocraft_vector::vector_mask_values(vm, Rect::from_xywh(x, y, 1, 1)).first().copied().unwrap_or(1.0));
+    alpha * pixel_mask * vector_mask
 }
 
 /// Whether the clip base of the layer at `path` lets it show at (x, y). A clipped layer is drawn
@@ -314,6 +319,31 @@ mod tests {
         // A hidden base hides the whole clipping group.
         s.execute("layer.setProps", json!({"layer": a.0, "visible": false})).unwrap();
         assert_eq!(pick(&mut s, 5, 5), bg.0);
+    }
+
+    #[test]
+    fn a_clipped_layer_is_not_hit_where_its_base_vector_mask_hides_it() {
+        let (mut s, a, b) = two_squares();
+        s.execute("layer.arrange.bringToFront", json!({"layer": a.0})).unwrap();
+        s.execute("layer.select", json!({"layer": a.0})).unwrap();
+        s.execute("layer.new.layer", json!({"name": "Clipped"})).unwrap();
+        s.execute("select.all", json!({})).unwrap();
+        s.execute("edit.fill", json!({"color": "#0000ff"})).unwrap();
+        s.execute("select.deselect", json!({})).unwrap();
+        let c = s.active().unwrap().active_layer.unwrap();
+        s.execute("layer.setProps", json!({"layer": c.0, "clipped": true})).unwrap();
+        // A's vector mask keeps only its left half (x 0..5).
+        s.edit("vector mask on the base", |doc, _| {
+            doc.layer_mut(a).unwrap().vector_mask = Some(photocraft_doc::VectorMask::new(photocraft_vector::shapes::rect(0.0, 0.0, 5.0, 10.0)));
+            Ok(())
+        })
+        .unwrap();
+        let pick = |s: &mut Session, x: i32, y: i32| s.execute("layer.pickAt", json!({"x": x, "y": y, "select": false})).unwrap()["layer"].clone();
+        let bg = s.active().unwrap().doc.layers[0].id;
+        assert_eq!(pick(&mut s, 2, 5), c.0, "the clipped layer shows where the vector mask lets the base through");
+        assert_eq!(pick(&mut s, 7, 5), bg.0, "the base and the clipped layer are both hidden there");
+        assert_eq!(pick(&mut s, 25, 25), b.0);
+        assert_eq!(pick(&mut s, 35, 5), bg.0);
     }
 
     #[test]
