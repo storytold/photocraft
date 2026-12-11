@@ -47,6 +47,11 @@ const POLL_MS: u64 = 30;
 const MAX_AREAS: usize = 128;
 /// The largest reduction a zoomed-out preview renders at (#7091).
 const MAX_REDUCTION: u8 = 16;
+/// The largest enlarged preview, in pixels: the area a full-resolution text render accepts, so a
+/// zoomed-out preview never shows a box the release would draw nothing for.
+const MAX_PREVIEW_PIXELS: u64 = 256 * 1024 * 1024;
+/// The most bytes an enlarged preview may hold: its interleaved copy and the tiles it fills.
+const MAX_PREVIEW_BYTES: u64 = if cfg!(target_pointer_width = "64") { 4 << 30 } else { 1 << 30 };
 
 #[cfg(test)]
 type Gate = Arc<(std::sync::Mutex<bool>, std::sync::Condvar)>;
@@ -300,7 +305,8 @@ fn render(layer: &TextLayer, dpi: f32, format: PixelFormat, reduce: i32) -> Opti
 }
 
 /// `small` with each pixel made a `k`-by-`k` square, so its pixel `(x, y)` covers document pixels
-/// `k·x .. k·x + k` across and down. `None` when the enlarged area doesn't fit.
+/// `k·x .. k·x + k` across and down. `None` when the enlarged area is over the preview's pixel or
+/// byte budget, or doesn't fit in memory.
 fn enlarge(small: &Surface, k: i32) -> Option<Surface> {
     let mut out = Surface::with_default(small.format(), &small.default_pixel());
     let r = small.content_bounds();
@@ -313,8 +319,15 @@ fn enlarge(small: &Surface, k: i32) -> Option<Surface> {
     let src = small.to_interleaved(r);
     let width = usize::try_from(r.width()).ok()?;
     let row_len = width.checked_mul(bpp)?;
+    // u64 so the check itself can't wrap on a 32-bit target; the interleaved copy and the tiles
+    // are both about `len` bytes.
+    let area = u64::from(big.width()).checked_mul(u64::from(big.height()))?;
+    let len = area.checked_mul(u64::try_from(bpp).ok()?)?;
+    if area > MAX_PREVIEW_PIXELS || len.checked_mul(2)? > MAX_PREVIEW_BYTES {
+        return None;
+    }
     let mut bytes = Vec::new();
-    bytes.try_reserve_exact(row_len.checked_mul(k)?.checked_mul(k)?.checked_mul(usize::try_from(r.height()).ok()?)?).ok()?;
+    bytes.try_reserve_exact(usize::try_from(len).ok()?).ok()?;
     let mut row = Vec::with_capacity(row_len * k);
     for line in src.chunks_exact(row_len) {
         row.clear();
@@ -1045,6 +1058,21 @@ mod tests {
         to(&mut app, 600.0);
         release(&mut app, 600.0);
         assert_eq!(revision(&app), rev);
+    }
+
+    /// A reduced render that fits its own limits but would enlarge past the area a full-resolution
+    /// render accepts is refused before anything is allocated for it.
+    #[test]
+    fn an_enlarged_preview_past_the_full_resolution_limit_is_refused() {
+        let mut small = Surface::new(PixelFormat::RGBA8);
+        small.fill_rect(Rect::new(0, 0, 1025, 1024), &[1.0, 0.0, 0.0, 1.0]);
+        let k = i32::from(MAX_REDUCTION);
+        let big = u64::try_from(1025 * k).unwrap() * u64::try_from(1024 * k).unwrap();
+        assert!(big > MAX_PREVIEW_PIXELS, "the enlarged area is over the limit");
+        assert!(enlarge(&small, k).is_none());
+        // The same surface enlarged less stays inside it and is drawn.
+        let fits = enlarge(&small, 2).expect("an enlargement within the limit is drawn");
+        assert!(fits.content_bounds().width() > small.content_bounds().width());
     }
 
     /// Type Mask edits drag synchronously, so their overlay matches the box.
