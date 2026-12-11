@@ -129,3 +129,14 @@ fn dont_show_again_keeps_the_answer() {
     assert!(!smart(&app), "converted again");
     assert!(max_diff(&flat(&app), &before) > 0.1, "the remembered No dropped the filters again");
 }
+
+#[test]
+fn reset_all_warning_dialogs_asks_again() {
+    let mut app = app(true);
+    menu(&mut app);
+    answer(&mut app, "alternate", true);
+    app.run("edit.undo", json!({})).unwrap();
+    app.run(photocraft_engine::prefs::RESET_WARNING_DIALOGS, json!({})).unwrap();
+    menu(&mut app);
+    assert!(asking(&app), "Reset All Warning Dialogs brings the question back");
+}
