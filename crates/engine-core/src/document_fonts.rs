@@ -94,7 +94,7 @@ pub fn activate(document: &Path) -> Vec<String> {
     files.dedup_by(|a, b| a.0 == b.0);
     files.truncate(MAX_FILES);
 
-    let families = files.into_iter().flat_map(|(file, stamp)| register(file.clone(), stamp, || read_font(&file))).collect();
+    let families = files.into_iter().flat_map(|(file, stamp)| register(file.clone(), stamp, || read_font(&file, stamp))).collect();
     sorted(families)
 }
 
@@ -127,14 +127,53 @@ pub fn is_font_file(path: &Path) -> bool {
     path.extension().and_then(|e| e.to_str()).is_some_and(|e| ["ttf", "otf", "ttc", "otc"].iter().any(|x| e.eq_ignore_ascii_case(x)))
 }
 
-fn read_font(path: &Path) -> Option<Vec<u8>> {
+/// The font file at `path`, if the file opened is still the regular file `stamp` describes. The
+/// open neither follows a link swapped in after the scan nor waits on a FIFO without a writer.
+fn read_font(path: &Path, stamp: Stamp) -> Option<Vec<u8>> {
     use std::io::Read;
-    let file = std::fs::File::open(path).ok()?;
-    let len = file.metadata().ok()?.len();
-    if len > MAX_FILE_BYTES {
+    let mut options = std::fs::OpenOptions::new();
+    options.read(true);
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::OpenOptionsExt;
+        options.custom_flags((rustix::fs::OFlags::NONBLOCK | rustix::fs::OFlags::NOFOLLOW).bits() as i32);
+    }
+    let file = options.open(path).ok()?;
+    let metadata = file.metadata().ok()?;
+    if !metadata.is_file() || Stamp::of(&metadata) != stamp || metadata.len() > MAX_FILE_BYTES {
         return None;
     }
-    let mut bytes = Vec::with_capacity(usize::try_from(len).ok()?);
+    let mut bytes = Vec::with_capacity(usize::try_from(metadata.len()).ok()?);
     file.take(MAX_FILE_BYTES).read_to_end(&mut bytes).ok()?;
     Some(bytes)
+}
+
+#[cfg(all(test, unix))]
+mod tests {
+    use super::*;
+
+    // rustix has no `mkfifoat` on Apple platforms.
+    #[cfg(target_os = "linux")]
+    #[test]
+    fn read_font_refuses_a_fifo_without_waiting() -> std::io::Result<()> {
+        let dir = tempfile::tempdir()?;
+        let fifo = dir.path().join("swapped.ttf");
+        rustix::fs::mkfifoat(rustix::fs::CWD, &fifo, rustix::fs::Mode::RUSR | rustix::fs::Mode::WUSR)?;
+        let stamp = Stamp::of(&std::fs::metadata(&fifo)?);
+        assert!(read_font(&fifo, stamp).is_none());
+        Ok(())
+    }
+
+    #[test]
+    fn read_font_refuses_a_link_swapped_in_for_the_scanned_file() -> std::io::Result<()> {
+        let dir = tempfile::tempdir()?;
+        let outside = dir.path().join("outside.ttf");
+        std::fs::write(&outside, b"font bytes")?;
+        let path = dir.path().join("font.ttf");
+        std::os::unix::fs::symlink(&outside, &path)?;
+        let stamp = Stamp::of(&std::fs::metadata(&outside)?);
+        assert!(read_font(&path, stamp).is_none());
+        assert!(read_font(&outside, stamp).is_some());
+        Ok(())
+    }
 }
