@@ -558,6 +558,7 @@ pub(crate) const PROMPTS: &[PromptRow] = &[
     replace_vector_mask_prompt::answer,
     assign_profile_layers_alert::answer,
     convert_profile_adjustment_alert::answer,
+    convert_layers_filters_prompt::answer,
     mode_change_vibrance::answer,
     preset_group_prompt::answer,
     crate::panels::preset_browser::answer_tool_preset_delete,
@@ -1060,6 +1061,9 @@ pub(crate) mod testing {
     }
 }
 
+pub(crate) mod convert_layers_filters_prompt;
+#[cfg(test)]
+mod convert_layers_filters_prompt_tests;
 mod convert_profile_adjustment_alert;
 #[cfg(test)]
 mod convert_profile_adjustment_alert_tests;

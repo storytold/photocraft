@@ -2,7 +2,9 @@
 //! at its placement, as Photoshop does. Several layers land in a group named after the smart
 //! object, which carries its opacity, blend mode, masks and style; a single layer replaces the
 //! smart object directly when those fold into it without changing the look. Smart filters are
-//! discarded (the result reports how many).
+//! discarded (the result reports how many) unless `retainFilters` asks to keep them, as the
+//! reference application's Yes does (#18469): then the one unpacked layer takes the filtered
+//! pixels, as Rasterize makes them, so the composite stays the same.
 
 use crate::color_cmds::ColorExt;
 use std::sync::Arc;
@@ -180,6 +182,24 @@ fn unpacked(so: &Layer, mut layers: Vec<Layer>) -> Layer {
     g
 }
 
+/// Smart layer `so` as one pixel layer with its smart filters baked in: its rendered (filtered)
+/// pixels in place of the smart object, its own properties kept, as Rasterize makes it.
+fn baked(doc: &Document, so: &Layer) -> Result<Layer> {
+    let mut l = so.clone();
+    if matches!(&l.content, LayerContent::Smart(sm) if sm.cache.is_none()) {
+        super::refresh_layer(doc, &mut l)?;
+    }
+    let LayerContent::Smart(sm) = &mut l.content else { return Err(other("the layer is not a smart object")) };
+    // No cache after a refresh: a filter this build can't run, which can't be baked either.
+    let surface = sm.cache.take().ok_or_else(|| other("the smart object's filtered pixels can't be rendered"))?;
+    let fmt = doc.pixel_format();
+    l.content = LayerContent::Raster(if surface.format() == fmt { surface } else { surface.convert(fmt) });
+    l.id = LayerId::fresh();
+    l.psd_id = None;
+    detach_psd(&mut l);
+    Ok(l)
+}
+
 pub(super) fn convert_to_layers(s: &mut Session, p: &Value) -> Result<Value> {
     let id = layer_param(s, p)?;
     let (intent, bpc) = (s.color().settings.intent(), s.color().settings.bpc);
@@ -187,10 +207,19 @@ pub(super) fn convert_to_layers(s: &mut Session, p: &Value) -> Result<Value> {
     let doc = &st.doc;
     let so = doc.layer(id).ok_or(EngineError::NoLayer(id))?;
     let sm = smart(doc, id)?;
+    let retain = p.get("retainFilters").and_then(Value::as_bool).unwrap_or(false) && !sm.smart_filters.is_empty();
     let (mut layers, patterns) = contents(s, doc, sm, intent, bpc)?;
-    place(s, doc, sm, &mut layers)?;
-    let discarded = sm.smart_filters.len();
-    let out = unpacked(so, layers);
+    let (out, discarded) = if retain {
+        if layers.len() != 1 {
+            return Err(other(
+                "the smart filters can only be kept when the smart object's contents are one layer; convert without keeping them, or rasterize the smart object",
+            ));
+        }
+        (baked(doc, so)?, 0)
+    } else {
+        place(s, doc, sm, &mut layers)?;
+        (unpacked(so, layers), sm.smart_filters.len())
+    };
     let (new_id, group) = (out.id, out.is_group());
     s.edit("Convert Smart Object to Layers", |doc, active| {
         let path = doc.path_of(id).ok_or(EngineError::NoLayer(id))?;
@@ -234,3 +263,7 @@ fn check_destination_shapes(
 #[cfg(test)]
 #[path = "contents_unpack_history_names_tests.rs"]
 mod contents_unpack_history_names_tests;
+
+#[cfg(test)]
+#[path = "convert_to_layers_filters_tests.rs"]
+mod convert_to_layers_filters_tests;

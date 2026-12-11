@@ -1,0 +1,96 @@
+//! Layer › Smart Objects › Convert to Layers on a smart object with smart filters first asks whether to keep them
+//! (#18469), as the reference application does: Yes (the default) bakes them into the pixels, No drops them, and an
+//! unticked "Don't show again" box kept with the other dialog preferences remembers the answer. Escape and the close
+//! action cancel with nothing changed. A smart object without smart filters never asks, nor does the command run with
+//! params (scripts, actions, agents, the control channel), which the menu arm leaves to `retainFilters`.
+
+use craft::ui::dialog::{DialogId, PromptAnswer, PromptChoice, StandardPrompt};
+use photocraft_doc::{DocId, LayerContent, LayerId};
+use serde_json::{Value, json};
+
+use super::alerts;
+use crate::PhotocraftApp;
+
+/// Its "Don't show again", under `Preferences::dialogs`, with the remembered answer in `retainFilters`.
+pub const PREF: &str = "layer.smartObjects.convertToLayers.smartFilters";
+
+const COMMAND: &str = "layer.smartObjects.convertToLayers";
+
+/// PhotoCraft's own wording of the reference application's question.
+const QUESTION: &str = "Keep the smart filters? Yes applies them to the pixels of the converted layers; No discards them.";
+
+/// What the question asked about: converting `layer` of `document`.
+pub(crate) struct ConvertLayersFilters {
+    document: DocId,
+    layer: LayerId,
+}
+
+/// The active layer, when it is a smart object with smart filters.
+fn target(app: &PhotocraftApp) -> Option<(DocId, LayerId)> {
+    let st = app.session.active()?;
+    let id = st.active_layer?;
+    let filtered = matches!(&st.doc.layer(id)?.content, LayerContent::Smart(sm) if !sm.smart_filters.is_empty());
+    filtered.then_some((st.doc.id, id))
+}
+
+/// What the menu's Convert to Layers did about the question.
+pub(crate) enum Before {
+    /// The question is open.
+    Asked(DialogId),
+    /// A ticked "Don't show again" answered it: the command ran with that answer and replied this.
+    Ran(Value),
+}
+
+/// The menu's Convert to Layers: `None` when there is nothing to ask (the command runs as it is), else the answer a
+/// ticked "Don't show again" remembered, run straight away, or the question, opened.
+pub(crate) fn before(app: &mut PhotocraftApp) -> Option<Result<Before, String>> {
+    let (document, layer) = target(app)?;
+    if alerts::dismissed(app, PREF) {
+        let retain = app.session.prefs().dialogs.get(PREF).and_then(|v| v.get("retainFilters")).and_then(Value::as_bool).unwrap_or(true);
+        return Some(convert(app, layer, retain).map(Before::Ran));
+    }
+    let prompt = StandardPrompt::custom(tl!(QUESTION).to_owned())
+        .title(tl!("Convert to Layers").to_owned())
+        .button(PromptChoice::Proceed, tl!("Yes").to_owned())
+        .button(PromptChoice::Alternate, tl!("No").to_owned())
+        .dont_show_again()
+        .tag(ConvertLayersFilters { document, layer });
+    Some(Ok(Before::Asked(alerts::open_prompt(app, prompt).unwrap_or_else(|open| open))))
+}
+
+fn convert(app: &mut PhotocraftApp, layer: LayerId, retain: bool) -> Result<Value, String> {
+    app.run(COMMAND, json!({"layer": layer.0, "retainFilters": retain}))
+}
+
+/// The `PROMPTS` entry: Yes and No convert, keeping or dropping the filters, and a ticked "Don't show again" keeps
+/// that answer; Cancel (Escape) changes nothing. `false` for another family's answer.
+pub(crate) fn answer(app: &mut PhotocraftApp, _ctx: &egui::Context, answer: &mut PromptAnswer) -> bool {
+    let Some(ask) = answer.take_tag::<ConvertLayersFilters>() else { return false };
+    let retain = match answer.choice {
+        PromptChoice::Proceed => true,
+        PromptChoice::Alternate => false,
+        _ => return true,
+    };
+    let result = if target(app) == Some((ask.document, ask.layer)) {
+        convert(app, ask.layer, retain)
+    } else {
+        Err(tl!("The smart object changed before it could be converted.").into())
+    };
+    match result {
+        Ok(_) if answer.skip => remember(app, retain),
+        Ok(_) => {}
+        Err(error) => alerts::report_error(app, error),
+    }
+    true
+}
+
+/// Keeps "Don't show again" with the answer it stands for.
+fn remember(app: &mut PhotocraftApp, retain: bool) {
+    app.session.edit_prefs(|prefs| {
+        prefs.dialogs.insert(PREF.into(), json!({"skip": true, "retainFilters": retain}));
+    });
+    if let Err(error) = crate::prefs_ui::save_preferences(app) {
+        app.ui.status = crate::i18n::fmt(tl!("The preference could not be saved: {error}"), &[("error", &error)]);
+        app.ui.status_error = true;
+    }
+}
