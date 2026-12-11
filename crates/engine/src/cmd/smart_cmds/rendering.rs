@@ -28,7 +28,9 @@ pub fn stack_image(file_name: &str, bytes: &[u8], fmt: PixelFormat, mode: photoc
     // the memory budget before any is rendered.
     let visible = u64::try_from(layers.iter().filter(|l| l.visible).count()).unwrap_or(u64::MAX);
     let frame_bytes = doc.size.area().saturating_mul(16);
-    if visible.saturating_mul(frame_bytes) > crate::transform_cmds::budget().min(1 << 30) {
+    // SVG sources keep their own 1 GiB import cap; other sources are held to the budget alone.
+    let limit = if photocraft_io::svg::is_svg(bytes) { crate::transform_cmds::budget().min(1 << 30) } else { crate::transform_cmds::budget() };
+    if visible.saturating_mul(frame_bytes) > limit {
         return Err(EngineError::Other("the smart object's contents have too many layers for Stack Mode at this size".into()));
     }
     let frames: Vec<Vec<[f32; 4]>> = layers
