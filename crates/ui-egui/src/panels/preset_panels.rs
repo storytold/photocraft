@@ -125,10 +125,60 @@ pub(super) fn current_tool_only(app: &PhotocraftApp) -> bool {
 /// Save a changed filter and invalidate the dock body that reads it.
 pub(super) fn remember_current_tool_only(app: &mut PhotocraftApp, on: bool) {
     if current_tool_only(app) != on {
-        app.session.prefs.edit(|prefs| {
-            prefs.sections.insert(TOOL_PRESETS_SECTION.into(), serde_json::json!({"currentToolOnly": on}));
-        });
+        remember_tool_presets_key(app, "currentToolOnly", Value::Bool(on));
     }
+}
+
+/// How the Tool Presets list shows its rows, chosen in its panel menu.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Hash, craft::ui::contract::MemoProps)]
+pub(crate) enum ToolPresetsListStyle {
+    /// Names alone, in text-high rows.
+    TextOnly,
+    /// A small tool icon beside each name.
+    #[default]
+    SmallList,
+    /// A larger tool icon in taller rows.
+    LargeList,
+}
+
+impl ToolPresetsListStyle {
+    /// Its saved name.
+    fn key(self) -> &'static str {
+        match self {
+            Self::TextOnly => "textOnly",
+            Self::SmallList => "smallList",
+            Self::LargeList => "largeList",
+        }
+    }
+}
+
+/// The Tool Presets list style the user chose; Small List until one is chosen.
+pub(super) fn tool_presets_list_style(app: &PhotocraftApp) -> ToolPresetsListStyle {
+    let saved = app.session.prefs().sections.get(TOOL_PRESETS_SECTION).and_then(|section| section.get("listStyle")).and_then(Value::as_str);
+    [ToolPresetsListStyle::TextOnly, ToolPresetsListStyle::SmallList, ToolPresetsListStyle::LargeList]
+        .into_iter()
+        .find(|style| Some(style.key()) == saved)
+        .unwrap_or_default()
+}
+
+/// Save a changed Tool Presets list style.
+pub(super) fn remember_tool_presets_list_style(app: &mut PhotocraftApp, style: ToolPresetsListStyle) {
+    if tool_presets_list_style(app) != style {
+        remember_tool_presets_key(app, "listStyle", Value::from(style.key()));
+    }
+}
+
+/// Sets `key` of the Tool Presets settings, keeping the others.
+fn remember_tool_presets_key(app: &mut PhotocraftApp, key: &str, value: Value) {
+    app.session.prefs.edit(|prefs| {
+        let section = prefs.sections.entry(TOOL_PRESETS_SECTION.into()).or_insert_with(|| Value::Object(serde_json::Map::new()));
+        if !section.is_object() {
+            *section = Value::Object(serde_json::Map::new());
+        }
+        if let Some(section) = section.as_object_mut() {
+            section.insert(key.into(), value);
+        }
+    });
 }
 
 /// Runs the engine command `id`; a failure goes to the status line.
