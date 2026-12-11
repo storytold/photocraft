@@ -185,3 +185,75 @@ fn a_legacy_override_tilt_applies_to_the_axes_the_preset_leaves_out() {
     let tilt_x = converted(&s, "Tilt X").pose;
     assert!(tilt_x.override_tilt_x && !tilt_x.override_tilt_y, "an explicit axis wins over the legacy flag: {tilt_x:?}");
 }
+
+/// Choosing such a preset refuses a stored colour that is not 3 or 4 numbers, so Convert All
+/// refuses it too, names the preset, and leaves the brush presets as they were.
+#[test]
+fn a_malformed_stored_colour_is_refused_naming_the_preset() {
+    for bad in [json!(null), json!(5), json!([1.0, 0.0]), json!(["a", "b", "c"]), json!("#ff0000")] {
+        let mut s = session();
+        s.execute("tool.presets.new", json!({"name": "Odd one", "tool": "brush", "options": {"foreground": bad}})).unwrap();
+        let before = s.tools.presets.len();
+        let err = s.execute("tool.presets.convertAll", json!({})).unwrap_err().to_string();
+        assert!(err.contains("Odd one"), "{bad}: the error names the preset: {err}");
+        assert_eq!(s.tools.presets.len(), before, "{bad}: nothing is added");
+    }
+}
+
+#[test]
+fn an_invalid_stored_brush_error_names_the_preset() {
+    let mut s = session();
+    s.execute("tool.presets.new", json!({"name": "Huge", "tool": "brush", "options": {"brush": {"size": 1.0e9}}})).unwrap();
+    let err = s.execute("tool.presets.convertAll", json!({})).unwrap_err().to_string();
+    assert!(err.contains("Huge"), "{err}");
+}
+
+#[test]
+fn a_numbered_name_stays_within_the_brush_preset_name_limit() {
+    let mut s = session();
+    let long = "n".repeat(crate::brush_preset_cmds::MAX_NAME);
+    s.execute("tool.presets.new", json!({"name": long, "tool": "brush"})).unwrap();
+    convert_all(&mut s);
+    convert_all(&mut s);
+    convert_all(&mut s);
+    let names: Vec<String> = s.tools.presets.iter().map(|p| p.name.to_lowercase()).collect();
+    assert!(names.iter().all(|n| n.chars().count() <= crate::brush_preset_cmds::MAX_NAME), "every name fits");
+    let mut unique = names.clone();
+    unique.sort();
+    unique.dedup();
+    assert_eq!(unique.len(), names.len(), "names stay unique");
+}
+
+#[test]
+fn a_stored_zero_opacity_is_floored_as_choosing_the_preset_does() {
+    let mut s = session();
+    s.execute("tool.presets.new", json!({"name": "Ghost", "tool": "brush", "options": {"brush": {"opacity": 0.0}}})).unwrap();
+    convert_all(&mut s);
+    assert!(converted(&s, "Ghost").opacity > 0.0, "a 0 % brush paints nothing");
+}
+
+#[test]
+fn size_and_tool_settings_are_captured_only_when_the_tool_preset_stores_them() {
+    let mut s = session();
+    s.execute("tool.presets.new", json!({"name": "Size only", "tool": "brush", "options": {"brush": {"size": 30.0}}})).unwrap();
+    s.execute("tool.presets.new", json!({"name": "Flow only", "tool": "brush", "options": {"brush": {"flow": 0.5}}})).unwrap();
+    s.execute("tool.presets.new", json!({"name": "No brush", "tool": "brush", "options": {"brush": null}})).unwrap();
+    convert_all(&mut s);
+    let captures = |name: &str| s.tools.presets.iter().find(|p| p.group == CONVERTED_GROUP && p.name == name).unwrap().captures.clone();
+    let c = captures("Size only");
+    assert!(c.size && !c.tool_settings, "{c:?}");
+    let c = captures("Flow only");
+    assert!(!c.size && c.tool_settings, "{c:?}");
+    let c = captures("No brush");
+    assert!(!c.size && !c.tool_settings, "{c:?}");
+}
+
+#[test]
+fn a_tip_the_preset_does_not_store_is_kept() {
+    let mut s = session();
+    s.execute("tool.presets.new", json!({"name": "Plain", "tool": "brush", "options": {"brush": {"size": 12.0}}})).unwrap();
+    s.tools.brush.tip = photocraft_paint::TipShape::Sampled(photocraft_paint::GrayTile::from_fn(5, 3, |x, y| ((x + y) % 4) as f32 / 3.0)).into();
+    let tip = s.tools.brush.tip.clone();
+    convert_all(&mut s);
+    assert_eq!(converted(&s, "Plain").tip, tip, "the current sampled tip is carried over");
+}

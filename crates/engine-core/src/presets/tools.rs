@@ -177,6 +177,12 @@ fn new_preset(s: &mut Session, p: &Value) -> Result<Value> {
     Ok(json!({"name": name, "tool": tool}))
 }
 
+/// Whether a stored `foreground` is `[r, g, b]` or `[r, g, b, a]` numbers, the only form
+/// choosing a preset accepts.
+fn is_stored_color(value: &Value) -> bool {
+    value.as_array().is_some_and(|channels| matches!(channels.len(), 3 | 4) && channels.iter().all(Value::is_number))
+}
+
 fn select(s: &mut Session, p: &Value) -> Result<Value> {
     const CMD: &str = "tool.presets.select";
     let name = req_str(p, "preset", CMD)?;
@@ -191,8 +197,7 @@ fn select(s: &mut Session, p: &Value) -> Result<Value> {
     let foreground = match t.options.get("foreground") {
         None => s.tools.foreground,
         Some(value) => {
-            let valid = value.as_array().is_some_and(|channels| matches!(channels.len(), 3 | 4) && channels.iter().all(Value::is_number));
-            if !valid {
+            if !is_stored_color(value) {
                 return Err(bad(CMD, "`foreground` must be [r, g, b] or [r, g, b, a] numbers"));
             }
             crate::commands::color_param(CMD, &t.options, "foreground", s.tools.foreground)?
@@ -266,7 +271,24 @@ fn merge(base: &mut Value, patch: &Value) {
 /// sets the axes the patch leaves out, and a new size without its own `dualBrush.size` resizes an
 /// enabled Dual Brush in proportion.
 fn brush_over(base: &photocraft_paint::BrushSettings, patch: &Value) -> std::result::Result<photocraft_paint::BrushSettings, String> {
-    let mut v = serde_json::to_value(base).map_err(|e| e.to_string())?;
+    // Bitmaps the patch doesn't touch (sampled tips, pattern tiles: up to megabytes of base64) skip
+    // the JSON round trip, as in `merge_brush`.
+    let touches = |path: &[&str]| {
+        let mut v = patch;
+        for k in path {
+            match v.get(k) {
+                Some(x) => v = x,
+                // A non-object on the way replaces the whole section.
+                None => return !v.is_object(),
+            }
+        }
+        true
+    };
+    let mut light = base.clone();
+    let tip = (!touches(&["tip"])).then(|| std::mem::take(&mut light.tip));
+    let dual_tip = (!touches(&["dualBrush", "tip"])).then(|| std::mem::take(&mut light.dual_brush.tip));
+    let pattern = (!touches(&["texture", "pattern"])).then(|| std::mem::take(&mut light.texture.pattern));
+    let mut v = serde_json::to_value(&light).map_err(|e| e.to_string())?;
     merge(&mut v, patch);
     if let Some(pose_patch) = patch.get("pose").and_then(Value::as_object)
         && let Some(legacy) = pose_patch.get("overrideTilt")
@@ -279,6 +301,15 @@ fn brush_over(base: &photocraft_paint::BrushSettings, patch: &Value) -> std::res
         }
     }
     let mut out: photocraft_paint::BrushSettings = serde_json::from_value(v).map_err(|e| e.to_string())?;
+    if let Some(t) = tip {
+        out.tip = t;
+    }
+    if let Some(t) = dual_tip {
+        out.dual_brush.tip = t;
+    }
+    if let Some(p) = pattern {
+        out.texture.pattern = p;
+    }
     let dual_size_set = patch.get("dualBrush").is_some_and(|d| !d.is_object() || d.get("size").is_some());
     if patch.get("size").is_some() && !dual_size_set {
         let new_size = out.size;
@@ -288,19 +319,56 @@ fn brush_over(base: &photocraft_paint::BrushSettings, patch: &Value) -> std::res
     Ok(out)
 }
 
+/// `e` with the tool preset's name in front of a bad-parameters message, so a refused Convert All
+/// says which preset is at fault.
+fn naming(e: crate::EngineError, preset: &str) -> crate::EngineError {
+    match e {
+        crate::EngineError::BadParams { cmd, msg } => crate::EngineError::BadParams { cmd, msg: format!("tool preset \"{preset}\": {msg}") },
+        other => other,
+    }
+}
+
+/// `base`, or `base 2`, `base 3`… the first `taken` does not claim and that fits a brush preset
+/// name: an overlong numbered name has its base cut short to make room for the number.
+fn fitting_name(base: &str, taken: impl Fn(&str) -> bool) -> String {
+    let name = super::unique_name_by(base, &taken);
+    if name.chars().count() <= crate::brush_preset_cmds::MAX_NAME {
+        return name;
+    }
+    let cut = |i: usize| {
+        let suffix = format!(" {i}");
+        let room = crate::brush_preset_cmds::MAX_NAME.saturating_sub(suffix.chars().count());
+        format!("{}{suffix}", base.chars().take(room).collect::<String>())
+    };
+    (2..).map(cut).find(|n| !taken(n)).unwrap_or(name)
+}
+
 /// The brush preset a tool preset converts to: its stored brush over the current one (what
-/// choosing the preset gives the tool) and, when it includes colour, that colour.
+/// choosing the preset gives the tool) and, when it includes colour, that colour. Size and tool
+/// settings are captured only when the stored brush sets them, so picking the converted preset
+/// keeps the tool's values for the rest, as choosing the tool preset does.
 fn converted(s: &Session, t: &ToolPreset, name: String, group: &str, cmd: &str) -> Result<photocraft_paint::BrushPreset> {
     let mut brush = (*s.tools.brush).clone();
-    if let Some(patch) = t.options.get("brush").filter(|b| b.is_object()) {
+    let patch = t.options.get("brush").filter(|b| b.is_object());
+    if let Some(patch) = patch {
         brush = brush_over(&brush, patch).map_err(|e| bad(cmd, format!("tool preset \"{}\": {e}", t.name)))?;
     }
-    crate::brush_defs::validate_brush(&brush, cmd)?;
-    let color = t.options.get("foreground").is_some();
-    if color {
-        brush.color = crate::commands::color_param(cmd, &t.options, "foreground", s.tools.foreground)?;
+    crate::brush_defs::validate_brush(&brush, cmd).map_err(|e| naming(e, &t.name))?;
+    if patch.is_some() {
+        // The painting tools' Opacity takes 1-100 %, as `tools.setBrush` floors it.
+        brush.opacity = brush.opacity.max(0.01);
     }
-    let captures = photocraft_paint::PresetCaptures { color, ..Default::default() };
+    let color = match t.options.get("foreground") {
+        None => false,
+        Some(value) if is_stored_color(value) => {
+            brush.color = crate::commands::color_param(cmd, &t.options, "foreground", s.tools.foreground).map_err(|e| naming(e, &t.name))?;
+            true
+        }
+        Some(_) => return Err(bad(cmd, format!("tool preset \"{}\": `foreground` must be [r, g, b] or [r, g, b, a] numbers", t.name))),
+    };
+    let sets = |keys: &[&str]| patch.is_some_and(|p| keys.iter().any(|k| p.get(k).is_some()));
+    let captures =
+        photocraft_paint::PresetCaptures { size: sets(&["size"]), tool_settings: sets(&["mode", "opacity", "flow", "pressureSize", "pressureOpacity"]), color };
     Ok(photocraft_paint::BrushPreset { name, brush, builtin: false, group: group.to_string(), folder: Vec::new(), captures })
 }
 
@@ -315,7 +383,7 @@ fn convert_all(s: &mut Session, _: &Value) -> Result<Value> {
     let mut taken: std::collections::HashSet<String> = s.tools.presets.iter().map(|p| p.name.to_lowercase()).collect();
     let mut made = Vec::with_capacity(sources.len());
     for t in &sources {
-        let name = super::unique_name_by(&t.name, |n| taken.contains(&n.to_lowercase()));
+        let name = fitting_name(&t.name, |n| taken.contains(&n.to_lowercase()));
         taken.insert(name.to_lowercase());
         made.push(converted(s, t, name, &group, CMD)?);
     }
