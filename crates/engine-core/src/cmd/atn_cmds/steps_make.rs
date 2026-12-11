@@ -1456,7 +1456,8 @@ pub(super) fn set_to(id: &str, p: &Value) -> Option<Descriptor> {
     })
 }
 
-/// Tool classes Photoshop records when an action switches tools: no document effect.
+/// Tool classes Photoshop records when an action switches tools: no document effect. Most codes end in `Tl`
+/// (`PbTl`, the Brush) or `Tool`; the Mixer Brush records `MixB`, as recorded actions show.
 pub(super) fn is_tool_class(c: &str) -> bool {
-    c.ends_with("Tl") || c.ends_with("Tool")
+    c.ends_with("Tl") || c.ends_with("Tool") || c == "MixB"
 }
