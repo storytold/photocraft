@@ -254,12 +254,14 @@ pub fn shape_transform_frame(sh: &photocraft_doc::ShapeLayer, format: photocraft
 fn full_shape_frame(sh: &photocraft_doc::ShapeLayer, format: photocraft_color::PixelFormat, canvas: Rect) -> Option<Rect> {
     let shape = photocraft_vector::CompiledShape::new(sh, photocraft_vector::DEFAULT_TOLERANCE, canvas);
     let bounds = shape.bounds()?;
-    // Interactive framing scans edge strips. On very large or mostly empty paths, use
-    // the compiled outline bounds once the scan would need more than this much work.
+    // Interactive framing scans edge strips. The part inside the canvas is always scanned exactly;
+    // on very large or mostly empty paths, use the compiled outline bounds once the scan beyond
+    // the canvas would need more than this much work.
     let mut remaining = 1 << 20;
     let mut over_budget = false;
     let frame = trim_to_painted(bounds, |strip| {
-        let pixels = u64::from(strip.width()) * u64::from(strip.height());
+        let area = |r: Rect| if r.is_empty() { 0 } else { u64::from(r.width()) * u64::from(r.height()) };
+        let pixels = area(strip).saturating_sub(area(strip.intersect(&canvas)));
         if pixels > remaining {
             over_budget = true;
             return strip;
