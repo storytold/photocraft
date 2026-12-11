@@ -465,7 +465,7 @@ pub(crate) fn params(app: &mut PhotocraftApp, command: &str, spec: &str) -> Vec<
         list = super::auto_align_ui::params(app);
     }
     if command == "edit.defineCustomShape" {
-        let target = crate::vector_ui::active_path_name(app);
+        let target = crate::vector_ui::selected_document_path(app);
         list.insert(0, custom_shape_preview_row(app, target.as_deref()));
     }
     rows::custom_rows(app, command, &mut list);
@@ -919,7 +919,7 @@ fn open_as(app: &mut PhotocraftApp, command: &str, preview: bool) -> Result<Dial
         // The Depth Map Source lists this document's alpha channels by index.
         json!({ LENS_BLUR_DOCUMENT: app.session.active().map(|st| st.doc.id) })
     } else if command == "edit.defineCustomShape" {
-        crate::vector_ui::active_path_name(app).map_or(Value::Null, |path| json!({"path": path}))
+        crate::vector_ui::selected_document_path(app).map_or(Value::Null, |path| json!({"path": path}))
     } else {
         Value::Null
     };
