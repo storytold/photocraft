@@ -756,11 +756,11 @@ pub fn glow_gradient_gain(range: f32) -> f32 {
 /// on (photoshop corpus outer-glow-gradient.psd: 1.4/255 mean, against bands across the canvas;
 /// psd-tools layer_params.psd). Glows have no gradient angle, style or Reverse.
 ///
-/// `jitter` (`0..=1`, Outer Glow's Jitter; 0 for Inner Glow until it is measured) moves each
-/// pixel's gradient position by up to ± `jitter` ([`glow_jitter`]); the coverage stays the same,
-/// so a solid colour and the area beyond the glow's reach do not change (#14949).
-#[allow(clippy::too_many_arguments)]
-pub(super) fn paint_glow(dst: &mut Buffer, m: &Map, g: &Glow, jitter: f32, shape_bounds: Rect, anchor: (f64, f64), big: Rect, patterns: &PreparedPatterns<'_>) {
+/// The glow's `jitter` (`0..=1`, Outer Glow's Jitter; Inner Glow's callers zero it until it is
+/// measured) moves each pixel's gradient position by up to ± `jitter` ([`glow_jitter`]); the
+/// coverage stays the same, so a solid colour and the area beyond the glow's reach do not
+/// change (#14949).
+pub(super) fn paint_glow(dst: &mut Buffer, m: &Map, g: &Glow, shape_bounds: Rect, anchor: (f64, f64), big: Rect, patterns: &PreparedPatterns<'_>) {
     let FxPaint::Gradient(gradient) = &g.paint else {
         return paint_fx(dst, m, &g.paint, shape_bounds, anchor, big, g.common.blend, g.common.opacity, patterns);
     };
@@ -774,7 +774,7 @@ pub(super) fn paint_glow(dst: &mut Buffer, m: &Map, g: &Glow, jitter: f32, shape
         |i| {
             let t = 1.0 - m.v.get(i).copied().unwrap_or(0.0).clamp(0.0, 1.0);
             let (x, y) = (i64::from(big.x0) + (i % w) as i64, i64::from(big.y0) + (i / w) as i64);
-            prepared.sample(glow_jitter(t, jitter, x, y))
+            prepared.sample(glow_jitter(t, g.jitter, x, y))
         },
         g.common.blend,
         g.common.opacity,
