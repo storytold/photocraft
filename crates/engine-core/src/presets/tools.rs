@@ -51,6 +51,20 @@ pub(crate) fn checked_name(name: &str, cmd: &str) -> Result<String> {
     Ok(name.to_string())
 }
 
+/// The most characters a tool preset name keeps when it is made or renamed: a longer name is cut, not refused.
+pub const MAX_TOOL_PRESET_NAME: usize = 240;
+
+/// A new or renamed preset's name: trimmed, cut to its first [`MAX_TOOL_PRESET_NAME`] characters and trimmed again;
+/// an empty name is refused.
+fn cut_name(name: &str, cmd: &str) -> Result<String> {
+    let name = name.trim();
+    if name.is_empty() {
+        return Err(bad(cmd, "the preset name is empty"));
+    }
+    let cut: String = name.chars().take(MAX_TOOL_PRESET_NAME).collect();
+    Ok(cut.trim_end().to_string())
+}
+
 /// Read saved tool presets entry by entry, so a damaged entry (wrong type, empty or overlong name,
 /// a duplicate name) is skipped without discarding the others.
 pub(crate) fn load(value: Value) -> Vec<ToolPreset> {
@@ -166,7 +180,7 @@ fn new_preset(s: &mut Session, p: &Value) -> Result<Value> {
     let base = match p.get("name") {
         None | Some(Value::Null) => tool.clone(),
         Some(Value::String(n)) if n.trim().is_empty() => tool.clone(),
-        Some(Value::String(n)) => checked_name(n, CMD)?,
+        Some(Value::String(n)) => cut_name(n, CMD)?,
         Some(_) => return Err(bad(CMD, "`name` must be a string")),
     };
     let groups = [Group::new("", s.presets().tool_presets.clone())];
@@ -214,11 +228,13 @@ fn edit(s: &mut Session, p: &Value) -> Result<Value> {
     if !matches!(action.as_str(), "rename" | "delete") {
         return Err(bad(CMD, "tool presets support rename and delete"));
     }
+    let mut p = p.clone();
     if action == "rename" {
-        checked_name(req_str(p, "name", CMD)?, CMD)?;
+        // `edit_groups` stores `name` as given, so it gets the cut name.
+        p["name"] = json!(cut_name(req_str(&p, "name", CMD)?, CMD)?);
     }
     let mut groups = vec![Group::new("", std::mem::take(&mut s.presets_mut().tool_presets))];
-    let r = edit_groups(&mut groups, &action, p, CMD);
+    let r = edit_groups(&mut groups, &action, &p, CMD);
     s.presets_mut().tool_presets = groups.pop().map(|g| g.items).unwrap_or_default();
     let r = r?;
     presets_changed(s);
@@ -248,7 +264,7 @@ pub fn specs() -> Vec<CommandSpec> {
             label: "New Tool Preset…",
             menu: &[],
             shortcut: None,
-            params: r##"{"name":str?=tool (at most 255 characters; a taken name gets " 2", " 3"…),"tool":name ("crop" for Crop presets),"options":{…}? (opaque; "brush" defaults to the current brush for painting tools),"includeColor":bool=false}"##,
+            params: r##"{"name":str?=tool (a longer name is cut to 240 characters; a taken name gets " 2", " 3"…),"tool":name ("crop" for Crop presets),"options":{…}? (opaque; "brush" defaults to the current brush for painting tools),"includeColor":bool=false}"##,
             enabled: always,
             run: new_preset,
             journal: true,
@@ -268,7 +284,7 @@ pub fn specs() -> Vec<CommandSpec> {
             label: "Edit Tool Presets",
             menu: &[],
             shortcut: None,
-            params: r##"{"action":"rename|delete","preset":name|[names],"name":str (rename)}"##,
+            params: r##"{"action":"rename|delete","preset":name|[names],"name":str (rename; a longer name is cut to 240 characters)}"##,
             enabled: always,
             run: edit,
             journal: true,

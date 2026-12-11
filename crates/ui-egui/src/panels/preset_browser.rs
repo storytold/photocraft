@@ -14,7 +14,8 @@ use craft::ui::list::ThumbAspect;
 use craft::ui::menu::{Menu, PanelRow};
 use craft::ui::patterns::presets::{
     CellShape, DefaultOpen, PresetBrowser, PresetCommands, PresetEvent, PresetExport, PresetFileRequest, PresetFiles, PresetFns, PresetFooterEvent,
-    PresetFooterOptions, PresetMenuAction, PresetPanelMenu, PresetPicker, PresetReorder, PresetRow, PresetSource, PresetState, PresetView, ThumbFn, ThumbInfo,
+    PresetFooterOptions, PresetListStyle, PresetMenuAction, PresetPanelMenu, PresetPicker, PresetReorder, PresetRow, PresetSource, PresetState, PresetView,
+    ThumbFn, ThumbInfo,
 };
 use craft::ui::primitives::textures::TextureCache;
 use craft::ui::primitives::{ContentPainterCx, FacePaint, IconSpec};
@@ -33,7 +34,9 @@ use serde_json::{Value, json};
 use std::hash::{DefaultHasher, Hash as _, Hasher as _};
 use std::sync::Arc;
 
-use super::preset_panels::{PresetUi, current_tool_only, remember_current_tool_only, run, tool_presets};
+use super::preset_panels::{
+    PresetUi, ToolPresetsListStyle, current_tool_only, remember_current_tool_only, remember_tool_presets_list_style, run, tool_presets, tool_presets_list_style,
+};
 use crate::PhotocraftApp;
 use crate::state::Tool;
 
@@ -236,6 +239,8 @@ struct Look<'a> {
     leading: Option<Footer<'a>>,
     /// The panel has no folders: no New Group button and no reordering.
     flat: bool,
+    /// How the list view shows its rows, when the panel sets it instead of the thumbnail size slider.
+    list_style: Option<PresetListStyle>,
 }
 
 /// Shows `panel`'s browser over the presets of `source`, and returns its events with the keys of the rows it showed,
@@ -254,7 +259,8 @@ fn show(
         state.zoom = THUMB_RANGE.default_value();
         state
     });
-    let mut footer = PresetFooterOptions::new().new_group(!look.flat).can_delete(selected.is_some());
+    // A set row height leaves the size slider nothing to change.
+    let mut footer = PresetFooterOptions::new().new_group(!look.flat).can_delete(selected.is_some()).slider(look.list_style.is_none());
     if let Some(leading) = look.leading {
         footer = footer.leading(leading);
     }
@@ -270,6 +276,9 @@ fn show(
     }
     if look.list {
         browser = browser.view_lock(PresetView::List);
+    }
+    if let Some(style) = look.list_style {
+        browser = browser.list_style(style);
     }
     if let Some(text) = look.empty {
         browser = browser.empty(text.to_owned());
@@ -892,11 +901,13 @@ pub fn tool_presets_panel(app: &mut PhotocraftApp, ui: &mut egui::Ui) {
         flag.set(on);
     };
     let zone = canvas_zone(app);
+    let list_style = tool_presets_rows_style(tool_presets_list_style(app), &Env::of(ui));
     let look = Look {
         list: true,
         flat: true,
         empty: Some(if only { tl!("No tool presets are defined for the current tool.") } else { tl!("No tool presets.") }),
         leading: Some(Box::new(leading)),
+        list_style: Some(list_style),
         ..Look::default()
     };
     let (events, keys) = show(&mut app.ui.presets_ui, zone, ui, TOOL_PRESETS, &source, look);
@@ -956,6 +967,214 @@ pub(crate) fn answer_tool_preset_delete(app: &mut PhotocraftApp, _ctx: &egui::Co
         }
     }
     true
+}
+
+/// How the Tool Presets list shows its rows under `style`: names alone, or the tool icon in rows a picked row's height
+/// (Small List) or a small fitted thumbnail with a tight gap above and below (Large List) high, from the theme's sizes.
+fn tool_presets_rows_style(style: ToolPresetsListStyle, env: &Env) -> PresetListStyle {
+    let size = &env.tokens.size;
+    let points = |length: f32| length.round().clamp(0.0, f32::from(u16::MAX)) as u16;
+    match style {
+        ToolPresetsListStyle::TextOnly => PresetListStyle::TextOnly,
+        ToolPresetsListStyle::SmallList => PresetListStyle::ThumbnailRows(points(size.row.item)),
+        ToolPresetsListStyle::LargeList => PresetListStyle::ThumbnailRows(points(size.thumb.fit.sm + 2.0 * env.tokens.space.gap.tight)),
+    }
+}
+
+/// The Tool Presets panel's own menu rows; the dock adds Close and the group rows after them.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash, craft::ui::contract::CommandSet)]
+#[command(prefix = "toolPresetsPanel", scope = "app")]
+pub(crate) enum ToolPresetsCommand {
+    /// Store the current tool's options as a new preset, as the footer's New button does.
+    #[command(label = "New Tool Preset…")]
+    New,
+    /// Rename the selected preset in the Tool Preset Name dialog.
+    #[command(label = "Rename Tool Preset…")]
+    Rename,
+    /// Delete the selected preset, after the confirmation.
+    #[command(label = "Delete Tool Preset")]
+    Delete,
+    /// List every tool's presets: Current Tool Only off.
+    #[command(label = "Show All Tool Presets", kind = "radio", group = "toolPresetsPanel.shown")]
+    ShowAll,
+    /// List the current tool's presets: Current Tool Only on.
+    #[command(label = "Show Current Tool Presets", kind = "radio", group = "toolPresetsPanel.shown")]
+    ShowCurrent,
+    /// Names alone.
+    #[command(label = "Text Only", kind = "radio", group = "toolPresetsPanel.view")]
+    TextOnly,
+    /// A small tool icon beside each name.
+    #[command(label = "Small List", kind = "radio", group = "toolPresetsPanel.view")]
+    SmallList,
+    /// A larger tool icon in taller rows.
+    #[command(label = "Large List", kind = "radio", group = "toolPresetsPanel.view")]
+    LargeList,
+    /// Reset the current tool's options (`tool.reset`).
+    #[command(label = "Reset Tool")]
+    ResetTool,
+    /// Reset every tool's options after asking (`tool.resetAll`).
+    #[command(label = "Reset All Tools")]
+    ResetAllTools,
+    /// Open the Preset Manager.
+    #[command(label = "Preset Manager…")]
+    PresetManager,
+}
+
+/// The selected tool preset when the panel lists it: Rename and Delete act on it alone, so a preset that Current Tool
+/// Only hides is never renamed or deleted unseen.
+fn visible_tool_preset(app: &PhotocraftApp) -> Option<String> {
+    let selected = app.ui.presets_ui.selected.get(TOOL_PRESETS.id)?;
+    tool_presets::listed(app).iter().any(|(name, _)| name == selected).then(|| selected.clone())
+}
+
+/// The Tool Presets panel menu's rows, in the reference application's order.
+pub(crate) fn tool_presets_rows(_app: &PhotocraftApp) -> Vec<PanelRow> {
+    use ToolPresetsCommand as C;
+    let groups: [&[ToolPresetsCommand]; 6] = [
+        &[C::New],
+        &[C::Rename, C::Delete],
+        &[C::ShowAll, C::ShowCurrent],
+        &[C::TextOnly, C::SmallList, C::LargeList],
+        &[C::ResetTool, C::ResetAllTools],
+        &[C::PresetManager],
+    ];
+    let mut rows = Vec::new();
+    for (at, group) in groups.iter().enumerate() {
+        if at > 0 {
+            rows.push(PanelRow::Separator);
+        }
+        rows.extend(group.iter().map(|&command| PanelRow::Command(CommandRef::from(command))));
+    }
+    rows
+}
+
+/// What the Tool Presets menu's states read: whether a listed preset is selected, Current Tool Only and the list style.
+#[derive(MemoProps)]
+struct ToolPresetsMenuFacts {
+    selected: bool,
+    current_tool_only: bool,
+    style: ToolPresetsListStyle,
+}
+
+impl ToolPresetsMenuFacts {
+    fn of(app: &PhotocraftApp) -> Self {
+        ToolPresetsMenuFacts { selected: visible_tool_preset(app).is_some(), current_tool_only: current_tool_only(app), style: tool_presets_list_style(app) }
+    }
+
+    /// The state of each command: Rename and Delete need a listed selected preset; the radio pairs mark the filter and
+    /// the list style.
+    fn states(&self) -> Vec<(CommandRef, CommandState)> {
+        use ToolPresetsCommand as C;
+        let checked = |on: bool| CommandState::new().checked(on);
+        vec![
+            (C::Rename.into(), CommandState::new().enabled(self.selected)),
+            (C::Delete.into(), CommandState::new().enabled(self.selected)),
+            (C::ShowAll.into(), checked(!self.current_tool_only)),
+            (C::ShowCurrent.into(), checked(self.current_tool_only)),
+            (C::TextOnly.into(), checked(self.style == ToolPresetsListStyle::TextOnly)),
+            (C::SmallList.into(), checked(self.style == ToolPresetsListStyle::SmallList)),
+            (C::LargeList.into(), checked(self.style == ToolPresetsListStyle::LargeList)),
+        ]
+    }
+}
+
+/// The state of each command the Tool Presets menu offers, derived from [`ToolPresetsMenuFacts`].
+pub(crate) fn tool_presets_source_states(app: &PhotocraftApp, name: &'static str) -> Arc<crate::app::framework::SourceStates> {
+    let facts = ToolPresetsMenuFacts::of(app);
+    crate::app::framework::derived_states(app, name, &facts, || facts.states())
+}
+
+/// Runs a Tool Presets menu command; `false` when `cmd` is not one of its commands.
+pub(crate) fn tool_presets_run(app: &mut PhotocraftApp, ctx: &egui::Context, cmd: &CommandRef) -> bool {
+    let Some(command) = ToolPresetsCommand::from_ref(cmd) else { return false };
+    let menu_command = |app: &mut PhotocraftApp, id: &str| {
+        if let Err(error) = crate::menus::invoke(app, ctx, id, json!({})) {
+            crate::dialogs::alerts::report_error(app, error);
+        }
+    };
+    match command {
+        ToolPresetsCommand::New => apply(app, ctx, TOOL_PRESETS, &[], &[], vec![PresetEvent::Footer(PresetFooterEvent::New)]),
+        ToolPresetsCommand::Rename => {
+            if let Some(name) = visible_tool_preset(app) {
+                open_tool_preset_name(app, &name);
+            }
+        }
+        ToolPresetsCommand::Delete => {
+            if visible_tool_preset(app).is_some() {
+                apply(app, ctx, TOOL_PRESETS, &[], &[], vec![PresetEvent::Footer(PresetFooterEvent::Delete)]);
+            }
+        }
+        ToolPresetsCommand::ShowAll => remember_current_tool_only(app, false),
+        ToolPresetsCommand::ShowCurrent => remember_current_tool_only(app, true),
+        ToolPresetsCommand::TextOnly => remember_tool_presets_list_style(app, ToolPresetsListStyle::TextOnly),
+        ToolPresetsCommand::SmallList => remember_tool_presets_list_style(app, ToolPresetsListStyle::SmallList),
+        ToolPresetsCommand::LargeList => remember_tool_presets_list_style(app, ToolPresetsListStyle::LargeList),
+        ToolPresetsCommand::ResetTool => menu_command(app, crate::tools::tool_reset::RESET),
+        ToolPresetsCommand::ResetAllTools => menu_command(app, crate::tools::tool_reset::RESET_ALL),
+        // PLAN: the Preset Manager has no Tools type yet; it opens on its first type until one exists.
+        ToolPresetsCommand::PresetManager => menu_command(app, "edit.presets.presetManager"),
+    }
+    ctx.request_repaint();
+    true
+}
+
+/// The key of the Tool Preset Name dialog.
+const TOOL_PRESET_NAME: &str = "toolPresets.name";
+
+/// The Tool Preset Name dialog's result handler.
+pub(crate) const TOOL_PRESET_NAME_FAMILY: crate::dialogs::params::ParamFamily = crate::dialogs::params::ParamFamily {
+    check: Some(check_tool_preset_name),
+    ..crate::dialogs::params::ParamFamily::new(|key| key == TOOL_PRESET_NAME, run_tool_preset_name)
+};
+
+/// Rename Tool Preset…: the Tool Preset Name dialog over the preset `name`, its name selected.
+fn open_tool_preset_name(app: &mut PhotocraftApp, name: &str) {
+    use craft::ui::patterns::form_dialogs::{DialogFields, Param, ParamDialog, ParamKind};
+    let current = name.to_owned();
+    crate::dialogs::params::open_param_unsaved(app, TOOL_PRESET_NAME, DialogFields::new(), json!({"preset": name}), move |fields: &mut DialogFields| {
+        let rows = vec![Param::new("name", tl!("Name:"), ParamKind::text(current.clone())).select_on_focus()];
+        ParamDialog::command(TOOL_PRESET_NAME, tl!("Tool Preset Name"), rows).values(Bind::bound(fields))
+    });
+}
+
+/// Tags the alert an empty Tool Preset Name opens.
+struct ToolPresetNameAlert;
+
+/// The message of the alert an empty Tool Preset Name opens.
+const TOOL_PRESET_NAME_ALERT: &str = "You must specify a name for the tool preset.";
+
+/// Keeps the dialog open on an empty or blank name, and says why in an alert.
+fn check_tool_preset_name(app: &mut PhotocraftApp, result: &craft::ui::patterns::form_dialogs::ParamResult) -> Result<(), craft::ui::runtime::env::Label> {
+    if result.fields.text("name").is_some_and(|name| !name.trim().is_empty()) {
+        return Ok(());
+    }
+    let message = tl!(TOOL_PRESET_NAME_ALERT).to_owned();
+    let alert = StandardPrompt::custom(message.clone())
+        .title(tl!("PhotoCraft").to_owned())
+        .icon(IconId::new("info"))
+        .button(PromptChoice::Proceed, tl!("OK").to_owned())
+        .tag(ToolPresetNameAlert);
+    // One alert at a time: an OK pressed again while it is up opens no second one.
+    let _ = crate::dialogs::alerts::open_prompt(app, alert);
+    Err(craft::ui::runtime::env::Label::from(message))
+}
+
+/// Takes the answer of the empty-name alert, which only closes it.
+pub(crate) fn answer_tool_preset_name_alert(_app: &mut PhotocraftApp, _ctx: &egui::Context, answer: &mut PromptAnswer) -> bool {
+    answer.take_tag::<ToolPresetNameAlert>().is_some()
+}
+
+/// OK: renames the preset the dialog opened on (the engine cuts a long name), and the selection follows it.
+fn run_tool_preset_name(app: &mut PhotocraftApp, _ctx: &egui::Context, result: craft::ui::patterns::form_dialogs::ParamResult) {
+    let captured = crate::dialogs::params::captured(app, TOOL_PRESET_NAME);
+    let Some(preset) = captured["preset"].as_str().map(str::to_owned) else { return };
+    let name = result.fields.text("name").unwrap_or_default().to_owned();
+    let Some(reply) = run(app, "tool.presets.edit", json!({"action": "rename", "preset": preset, "name": name})) else { return };
+    if let Some(renamed) = reply["name"].as_str()
+        && app.ui.presets_ui.selected.get(TOOL_PRESETS.id) == Some(&preset)
+    {
+        app.ui.presets_ui.selected.insert(TOOL_PRESETS.id.into(), renamed.to_owned());
+    }
 }
 
 // ------------------------------------------------------------------ events
@@ -1097,7 +1316,9 @@ fn after(app: &mut PhotocraftApp, ctx: &egui::Context, panel: PresetPanel, event
     let ui = &mut app.ui.presets_ui;
     match event {
         PresetEvent::Rename { key: PresetKey::Item(key), text, .. } if ui.selected.get(panel.id) == Some(key) => {
-            ui.selected.insert(panel.id.into(), text.clone());
+            // Tool Presets cuts a long name: the selection follows the name the preset got.
+            let name = if panel.id == TOOL_PRESETS.id { reply["name"].as_str().unwrap_or(text) } else { text };
+            ui.selected.insert(panel.id.into(), name.to_owned());
         }
         PresetEvent::Delete(PresetKey::Item(_)) | PresetEvent::Footer(PresetFooterEvent::Delete) => {
             ui.selected.remove(panel.id);

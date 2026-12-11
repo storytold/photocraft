@@ -280,3 +280,6 @@ fn selecting_a_shape_preset_commits_the_displayed_background_bucket_mode() {
         assert!(!app.ui.tool_options.bucket_clear && !app.ui.tool_options.bucket_behind);
     }
 }
+
+#[path = "../tool_presets_panel_menu_tests.rs"]
+mod tool_presets_panel_menu_tests;

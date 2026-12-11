@@ -1,0 +1,235 @@
+//! The Tool Presets panel menu: Show All / Show Current is the footer's Current Tool Only setting, Rename and Delete act
+//! only on a listed selected preset, Rename Tool Preset… asks for the name and refuses an empty one with an alert, long
+//! names are cut, and the three list views change the row height and are kept. Reset Tool and Reset All Tools run the
+//! existing commands, whose own tests cover them.
+
+use craft::ui::dialog::{DialogId, StackDialog as _};
+use craft::ui::patterns::form_dialogs::{FieldValue, HostedParamDialog};
+use craft::ui::runtime::commands::{CommandRef, CommandState};
+use egui::accesskit::{Role, Toggled};
+use egui_kittest::Harness;
+use egui_kittest::kittest::{NodeT, Queryable};
+use photocraft_engine::presets::{PresetsExt, tools::ToolPreset};
+use serde_json::json;
+
+use crate::input::shortcut_dispatch::tests::app_harness;
+use crate::panels::preset_browser::{TOOL_PRESET_NAME, ToolPresetNameAlert, ToolPresetsCommand, ToolPresetsMenuFacts};
+use crate::panels::preset_panels::{ToolPresetsListStyle, current_tool_only, tool_presets_list_style};
+use crate::{PhotocraftApp, Services, Tool};
+
+const FILTER: &str = "Current Tool Only";
+const BRUSH: &str = "Menu fixture brush";
+const BRUSH_TWO: &str = "Menu fixture second brush";
+const CROP: &str = "Menu fixture crop";
+
+type H = Harness<'static, Box<PhotocraftApp>>;
+
+/// An app on the Brush tool with two Brush presets and a Crop preset.
+fn app(services: Services) -> Result<Box<PhotocraftApp>, String> {
+    let mut app = PhotocraftApp::new(photocraft_engine::Session::new(), services);
+    app.run("file.new", json!({"width": 64, "height": 48}))?;
+    app.ui.tool = Tool::Brush;
+    app.session.presets_mut().tool_presets = [(BRUSH, "brush"), (BRUSH_TWO, "brush"), (CROP, "crop")]
+        .map(|(name, tool)| ToolPreset { name: name.into(), tool: tool.into(), options: json!({}) })
+        .into();
+    Ok(app)
+}
+
+/// The Tool Presets panel open in its own floating window.
+fn open_panel(services: Services) -> Result<H, String> {
+    let mut h = app_harness(app(services)?);
+    let ctx = h.ctx.clone();
+    crate::menus::invoke(h.state_mut(), &ctx, "window.panel.toolPresets", json!({"show": true}))?;
+    crate::menus::invoke(h.state_mut(), &ctx, "window.panel.window", json!({"panel": "toolPresets", "native": false}))?;
+    h.run_steps(6);
+    Ok(h)
+}
+
+/// Fires the panel menu's `command`, as a click on its row does.
+fn fire(app: &mut PhotocraftApp, command: ToolPresetsCommand) {
+    let ctx = app.ctx().clone();
+    assert!(crate::panels::registry::run_fired(app, &ctx, &CommandRef::from(command)), "{command:?} belongs to a panel");
+}
+
+fn state(app: &PhotocraftApp, command: ToolPresetsCommand) -> CommandState {
+    ToolPresetsMenuFacts::of(app).states().into_iter().find(|(c, _)| *c == CommandRef::from(command)).map_or_else(CommandState::new, |(_, state)| state)
+}
+
+fn enabled(app: &PhotocraftApp, command: ToolPresetsCommand) -> bool {
+    state(app, command) != CommandState::new().enabled(false)
+}
+
+fn checked(app: &PhotocraftApp, command: ToolPresetsCommand) -> bool {
+    state(app, command) == CommandState::new().checked(true)
+}
+
+fn filter_state(h: &H) -> Option<Toggled> {
+    h.get_by_role_and_label(Role::CheckBox, FILTER).accesskit_node().toggled()
+}
+
+fn names(app: &PhotocraftApp) -> Vec<String> {
+    app.session.presets().tool_presets.iter().map(|preset| preset.name.clone()).collect()
+}
+
+fn select(app: &mut PhotocraftApp, name: &str) {
+    app.ui.presets_ui.selected.insert("toolPresets".into(), name.into());
+}
+
+/// The open Tool Preset Name dialog, after a pass of the dialog host.
+fn name_dialog(app: &mut PhotocraftApp) -> Option<DialogId> {
+    crate::dialogs::testing::show(app);
+    let dialog = app.framework.dialogs.get::<HostedParamDialog>()?;
+    (dialog.key() == Some(TOOL_PRESET_NAME)).then(|| dialog.id())
+}
+
+fn dialog_name(app: &PhotocraftApp, id: DialogId) -> Option<String> {
+    match app.framework.dialogs.get_by_id::<HostedParamDialog>(id)?.fields().get("name") {
+        Some(FieldValue::Text(text)) => Some(text.clone()),
+        _ => None,
+    }
+}
+
+/// Opens Rename Tool Preset… on `preset`, types `name` and presses OK.
+fn rename(app: &mut PhotocraftApp, preset: &str, name: &str) -> Result<(), String> {
+    select(app, preset);
+    fire(app, ToolPresetsCommand::Rename);
+    let id = name_dialog(app).ok_or("Rename Tool Preset… opens the Tool Preset Name dialog")?;
+    let ctx = app.ctx().clone();
+    app.framework.dialogs.set_json_field(&ctx, id, "name", json!(name))?;
+    crate::dialogs::testing::confirm(app, id)
+}
+
+#[test]
+fn show_all_and_show_current_are_the_current_tool_only_check_box() -> Result<(), String> {
+    let mut h = open_panel(Services::default())?;
+    assert!(checked(h.state(), ToolPresetsCommand::ShowCurrent) && !checked(h.state(), ToolPresetsCommand::ShowAll));
+    assert!(h.query_by_label_contains(CROP).is_none());
+
+    fire(h.state_mut(), ToolPresetsCommand::ShowAll);
+    h.run_steps(4);
+    assert_eq!(filter_state(&h), Some(Toggled::False), "Show All unticks the check box");
+    assert!(h.query_by_label_contains(CROP).is_some(), "another tool's preset is listed");
+    assert!(checked(h.state(), ToolPresetsCommand::ShowAll) && !checked(h.state(), ToolPresetsCommand::ShowCurrent));
+
+    h.get_by_role_and_label(Role::CheckBox, FILTER).click();
+    h.run_steps(4);
+    assert!(current_tool_only(h.state()));
+    assert!(checked(h.state(), ToolPresetsCommand::ShowCurrent) && !checked(h.state(), ToolPresetsCommand::ShowAll), "the check box moves the radio mark");
+    assert!(h.query_by_label_contains(CROP).is_none());
+    Ok(())
+}
+
+#[test]
+fn rename_and_delete_need_a_listed_selected_preset() -> Result<(), String> {
+    let mut app = app(Services::default())?;
+    for command in [ToolPresetsCommand::Rename, ToolPresetsCommand::Delete] {
+        assert!(!enabled(&app, command), "{command:?} without a selection");
+    }
+    select(&mut app, BRUSH);
+    for command in [ToolPresetsCommand::Rename, ToolPresetsCommand::Delete] {
+        assert!(enabled(&app, command), "{command:?} with a listed selection");
+    }
+
+    // Current Tool Only hides the selected Brush preset once the tool changes.
+    app.ui.tool = Tool::Crop;
+    for command in [ToolPresetsCommand::Rename, ToolPresetsCommand::Delete] {
+        assert!(!enabled(&app, command), "{command:?} with a hidden selection");
+    }
+    let before = names(&app);
+    fire(&mut app, ToolPresetsCommand::Delete);
+    fire(&mut app, ToolPresetsCommand::Rename);
+    assert!(!app.dialog_open(), "a hidden preset is neither deleted nor renamed");
+    assert_eq!(names(&app), before);
+
+    // Shown again, Delete asks first.
+    fire(&mut app, ToolPresetsCommand::ShowAll);
+    assert!(enabled(&app, ToolPresetsCommand::Delete));
+    fire(&mut app, ToolPresetsCommand::Delete);
+    assert!(app.dialog_open(), "Delete Tool Preset asks before deleting");
+    assert_eq!(names(&app), before);
+    Ok(())
+}
+
+#[test]
+fn an_empty_tool_preset_name_alerts_and_keeps_the_dialog() -> Result<(), String> {
+    let mut app = app(Services::default())?;
+    select(&mut app, BRUSH);
+    fire(&mut app, ToolPresetsCommand::Rename);
+    let id = name_dialog(&mut app).ok_or("the Tool Preset Name dialog opens")?;
+    assert_eq!(dialog_name(&app, id).as_deref(), Some(BRUSH), "the dialog opens on the preset's name");
+
+    let ctx = app.ctx().clone();
+    for name in ["", "   "] {
+        app.framework.dialogs.set_json_field(&ctx, id, "name", json!(name))?;
+        assert!(crate::dialogs::testing::confirm(&mut app, id).is_err(), "{name:?} is refused");
+        assert!(app.framework.dialogs.get_by_id::<HostedParamDialog>(id).is_some(), "{name:?}: the dialog stays open");
+        assert!(crate::dialogs::alerts::prompt_tagged::<ToolPresetNameAlert>(&app).is_some(), "{name:?}: an alert says why");
+        assert!(names(&app).iter().any(|preset| preset == BRUSH), "{name:?}: the preset keeps its name");
+    }
+    let alert = crate::dialogs::alerts::prompt_tagged::<ToolPresetNameAlert>(&app).ok_or("the alert is open")?;
+    crate::dialogs::testing::confirm(&mut app, alert)?;
+    assert!(crate::dialogs::alerts::prompt_tagged::<ToolPresetNameAlert>(&app).is_none(), "OK closes the alert");
+
+    app.framework.dialogs.set_json_field(&ctx, id, "name", json!("Renamed brush"))?;
+    crate::dialogs::testing::confirm(&mut app, id)?;
+    assert!(names(&app).iter().any(|preset| preset == "Renamed brush") && !names(&app).iter().any(|preset| preset == BRUSH));
+    assert_eq!(app.ui.presets_ui.selected.get("toolPresets").map(String::as_str), Some("Renamed brush"), "the selection follows the rename");
+    Ok(())
+}
+
+#[test]
+fn long_tool_preset_names_are_cut() -> Result<(), String> {
+    let mut app = app(Services::default())?;
+    let long = "r".repeat(300);
+    rename(&mut app, BRUSH, &long)?;
+    let renamed = app.ui.presets_ui.selected.get("toolPresets").cloned().unwrap_or_default();
+    assert!(renamed.len() < long.len() && long.starts_with(&renamed), "the dialog's name is cut: {} characters", renamed.len());
+    assert!(names(&app).contains(&renamed), "the selection names the renamed preset");
+
+    let made = app.run("tool.presets.new", json!({"name": "n".repeat(300), "tool": "brush"}))?;
+    let made = made["name"].as_str().unwrap_or_default();
+    assert_eq!(made.chars().count(), renamed.chars().count(), "a new preset's name is cut to the same length");
+    Ok(())
+}
+
+/// The distance between the tops of the two Brush presets' rows.
+fn row_step(h: &H) -> f32 {
+    let top = |name: &str| h.get_by_label_contains(name).rect().top();
+    (top(BRUSH_TWO) - top(BRUSH)).abs()
+}
+
+#[test]
+fn the_list_views_change_the_row_height_and_are_kept() -> Result<(), String> {
+    use std::sync::Arc;
+
+    let files = Arc::new(craft::settings::testing::MemoryFiles::new());
+    let dir = std::env::temp_dir().join("photocraft-tool-presets-panel-menu");
+    let launch = || {
+        let options = photocraft_engine::prefs::store_options(Some(&dir)).files(files.clone());
+        open_panel(Services { settings: Some(craft::settings::SettingsStore::open_with(options)), ..Default::default() })
+    };
+    let mut h = launch()?;
+    assert!(checked(h.state(), ToolPresetsCommand::SmallList), "Small List is the default");
+    let small = row_step(&h);
+    let mut steps = Vec::new();
+    for (command, style) in [(ToolPresetsCommand::TextOnly, ToolPresetsListStyle::TextOnly), (ToolPresetsCommand::LargeList, ToolPresetsListStyle::LargeList)] {
+        fire(h.state_mut(), command);
+        h.run_steps(4);
+        assert_eq!(tool_presets_list_style(h.state()), style);
+        assert!(checked(h.state(), command), "{command:?} is marked");
+        steps.push(row_step(&h));
+    }
+    let [text, large] = steps[..] else { return Err("two steps".into()) };
+    assert!(text < small && small < large, "rows grow from Text Only ({text}) through Small ({small}) to Large List ({large})");
+
+    // The filter, saved after the view, keeps the view.
+    h.get_by_role_and_label(Role::CheckBox, FILTER).click();
+    h.run_steps(4);
+    crate::prefs_ui::save_preferences(h.state_mut())?;
+    drop(h);
+
+    let restarted = launch()?;
+    assert_eq!(tool_presets_list_style(restarted.state()), ToolPresetsListStyle::LargeList, "the view is kept");
+    assert!(!current_tool_only(restarted.state()), "and the filter beside it");
+    Ok(())
+}
