@@ -736,12 +736,8 @@ fn contact_sheet(s: &mut Session, p: &Value) -> Result<Value> {
         }
         let sheet = &s.active().ok_or(EngineError::NoDocument)?.doc;
         let fmt = sheet.pixel_format();
-        // Thumbnails go into the profile the sheet is read in: an RGB sheet's own, otherwise the
-        // working profile Image › Mode converts to (#13703).
-        let to = match crate::color_cmds::mode_space(fmt.mode) {
-            craft_cms::ColorSpace::Rgb => s.color().document_profile(sheet),
-            _ => s.color().working(fmt.mode),
-        };
+        // Thumbnails go into the profile the sheet is read in (#13703).
+        let to = s.color().document_profile(sheet);
         let opts = craft_cms::TransformOptions { intent: s.color().settings.intent(), bpc: s.color().settings.bpc, ..Default::default() };
         for (k, path) in chunk.iter().enumerate() {
             let k = k as u32;
@@ -756,6 +752,15 @@ fn contact_sheet(s: &mut Session, p: &Value) -> Result<Value> {
                 let embedded = src.icc_profile.take();
                 let builtin = crate::color_cmds::composite_profile(&src);
                 src.icc_profile = embedded;
+                // As File › Open: an untagged RGB file whose EXIF ColorSpace says sRGB is sRGB,
+                // unless Ignore EXIF Profile Tag is set.
+                let exif_srgb = crate::color_cmds::mode_space(src.mode) == craft_cms::ColorSpace::Rgb
+                    && !s.prefs().file_handling.ignore_exif_profile_tag
+                    && src.icc_profile.is_none()
+                    && src.metadata.exif.as_deref().and_then(|e| photocraft_codecs::exif_color_space(e)) == Some(photocraft_codecs::EXIF_COLOR_SPACE_SRGB);
+                if exif_srgb {
+                    src.icc_profile = Some(craft_cms::Builtin::Srgb.profile().to_bytes());
+                }
                 let own = src
                     .icc_profile
                     .as_ref()

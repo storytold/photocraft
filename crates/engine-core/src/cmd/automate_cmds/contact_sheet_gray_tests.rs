@@ -167,3 +167,54 @@ fn color_management_off_takes_an_adobe_rgb_file_as_file_open_does() {
     let got = centre_of(&centres, "red");
     assert!(got.iter().zip(&want).all(|(g, w)| (g - w).abs() <= 0.5 / 255.0), "sheet {got:?}, File › Open {want:?}");
 }
+
+#[test]
+fn an_untagged_camera_jpeg_with_an_exif_srgb_tag_is_srgb_as_file_open_takes_it() {
+    // Cameras write no ICC profile and EXIF ColorSpace = sRGB. File › Open reads that as sRGB, whatever the
+    // Working RGB; Ignore EXIF Profile Tag reads it as untagged, i.e. in the Working RGB.
+    let dir = tmp("rgb-exif-srgb");
+    let mut t = crate::session();
+    t.execute("file.new", json!({"width": 24, "height": 24, "background": "#c81e1e"})).unwrap();
+    let mut doc = (*t.active().unwrap().doc).clone();
+    doc.icc_profile = None;
+    let mut exif = b"Exif\0\0II\x2a\0\x08\0\0\0".to_vec();
+    exif.extend([1, 0, 0x69, 0x87, 4, 0, 1, 0, 0, 0, 26, 0, 0, 0, 0, 0, 0, 0]);
+    exif.extend([1, 0, 0x01, 0xA0, 3, 0, 1, 0, 0, 0, 1, 0, 0, 0, 0, 0, 0, 0]);
+    doc.metadata.exif = Some(std::sync::Arc::new(exif));
+    let mut opts = photocraft_io::ExportOptions::default();
+    opts.encode.embed_icc = false;
+    let bytes = photocraft_io::export(&doc, "camera.jpg", &opts).unwrap().bytes;
+    let path = format!("{dir}/camera.jpg");
+    std::fs::write(&path, &bytes).unwrap();
+    let file = import(&file_name(&path), &bytes).unwrap();
+    assert!(file.icc_profile.is_none(), "the test file must be untagged");
+    let want = file.layers[0].surface().unwrap().pixel(12, 12);
+    let mut s = crate::session();
+    s.execute("edit.colorSettings", json!({"workingRgb": "adobe-rgb-compat"})).unwrap();
+    let opts = craft_cms::TransformOptions { intent: s.color().settings.intent(), bpc: s.color().settings.bpc, ..Default::default() };
+    let back = craft_cms::cached(&s.color().working(photocraft_color::ColorMode::Rgb), craft_cms::Builtin::Srgb.profile(), opts).unwrap();
+    let centres = sheet_centres(&mut s, &dir, "rgb", 8);
+    let got = centre_of(&centres, "camera");
+    let mut out = [0.0f32; 3];
+    back.eval(&[got[0], got[1], got[2]], &mut out).unwrap();
+    assert!(out.iter().zip(&want).all(|(g, w)| (g - w).abs() <= 0.02), "sheet {got:?} reads as sRGB {out:?}, file {want:?}");
+    s.execute("prefs.set", json!({"path": "fileHandling.ignoreExifProfileTag", "value": true})).unwrap();
+    let centres = sheet_centres(&mut s, &dir, "rgb", 8);
+    let got = centre_of(&centres, "camera");
+    assert!(got.iter().zip(&want).all(|(g, w)| (g - w).abs() <= 0.02), "ignored: sheet {got:?}, file {want:?}");
+}
+
+#[test]
+fn a_cmyk_sheet_is_filled_in_the_profile_it_is_read_in_whatever_the_working_cmyk() {
+    // The untagged CMYK sheet is read in the built-in CMYK, so the thumbnails are converted into that, not Working CMYK.
+    let dir = colour_files("cmyk-working");
+    let mut s = crate::session();
+    let default = sheet_centres(&mut s, &dir, "cmyk", 16);
+    let mut t = crate::session();
+    t.execute("edit.colorSettings", json!({"workingCmyk": "coated-fogra39"})).unwrap();
+    let other = sheet_centres(&mut t, &dir, "cmyk", 16);
+    for (name, _) in COLOURS {
+        let (a, b) = (centre_of(&default, name), centre_of(&other, name));
+        assert!(a.iter().zip(b).all(|(x, y)| (x - y).abs() <= 0.005), "{name}: default {a:?}, other Working CMYK {b:?}");
+    }
+}
