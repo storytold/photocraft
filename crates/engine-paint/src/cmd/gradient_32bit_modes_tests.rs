@@ -98,3 +98,18 @@ fn gray_32_bit_keeps_drawing_every_mode() {
         gradient(&mut s, blend).unwrap_or_else(|e| panic!("{blend}: {e}"));
     }
 }
+
+/// A refused mode leaves a floating selection floating: the check runs as the command is
+/// admitted, before the piece drops, so no Move step is added.
+#[test]
+fn a_refused_mode_leaves_a_floating_selection_floating() {
+    let mut s = session("rgb", 32);
+    s.execute("select.rect", json!({"x": 4, "y": 2, "width": 8, "height": 4})).unwrap();
+    s.execute("select.float", json!({"dx": 2, "dy": 0})).unwrap();
+    let (before, h) = (row(&s), steps(&s));
+    let err = gradient(&mut s, "screen").expect_err("screen is refused");
+    assert!(err.to_string().contains("32-bit"), "{err}");
+    assert!(s.active().unwrap().floating.is_some(), "the piece still floats");
+    assert_eq!(steps(&s), h, "no History step");
+    assert_eq!(row(&s), before, "nothing dropped");
+}
