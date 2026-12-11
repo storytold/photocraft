@@ -146,14 +146,24 @@ fn import_abr(s: &mut Session, p: &Value) -> Result<Value> {
 }
 
 /// `name`, or `name (2)`, `name (3)`… when `taken` says it is in use.
-fn free_group(name: &str, taken: impl Fn(&str) -> bool) -> String {
+fn free_group(name: &str, max_bytes: usize, taken: impl Fn(&str) -> bool) -> String {
+    let name = &name[..name.floor_char_boundary(max_bytes)];
     if !taken(name) {
         return name.to_string();
     }
-    (2..=u32::MAX).map(|i| format!("{name} ({i})")).find(|g| !taken(g)).unwrap_or_else(|| name.to_string())
+    (2..=u32::MAX)
+        .map(|i| {
+            let suffix = format!(" ({i})");
+            let end = name.floor_char_boundary(max_bytes.saturating_sub(suffix.len()));
+            format!("{}{suffix}", &name[..end])
+        })
+        .find(|g| !taken(g))
+        .unwrap_or_else(|| name.to_string())
 }
 
-fn add_abr_presets(s: &mut Session, p: &Value, group: String, imp: photocraft_io::abr_map::AbrImport) -> Result<Value> {
+fn add_abr_presets(s: &mut Session, p: &Value, mut group: String, imp: photocraft_io::abr_map::AbrImport) -> Result<Value> {
+    let max_bytes = photocraft_io::abr_map::MAX_GROUP_NAME_BYTES;
+    group.truncate(group.floor_char_boundary(max_bytes));
     // A file whose name matches a group already in the library becomes a new group beside it, as
     // in Photoshop, unless `replace` asks to drop that group's own presets first: the group name
     // is only the file name, and the library is outside document history (#10640).
@@ -163,7 +173,7 @@ fn add_abr_presets(s: &mut Session, p: &Value, group: String, imp: photocraft_io
     } else {
         // One pass over the library, not one per numbered candidate.
         let groups: std::collections::HashSet<&str> = s.tools.presets.iter().map(|x| x.group.as_str()).collect();
-        free_group(&group, |g| groups.contains(g))
+        free_group(&group, max_bytes, |g| groups.contains(g))
     };
     let mut taken = UniqueNames::new(s.tools.presets.iter().map(|x| x.name.as_str()));
     let mut names = Vec::with_capacity(imp.presets.len());
@@ -431,7 +441,7 @@ fn import_grd(s: &mut Session, p: &Value) -> Result<Value> {
         st.gradients.retain(|g| g.name != group);
         group
     } else {
-        free_group(&group, |g| st.gradients.iter().any(|x| x.name == g))
+        free_group(&group, usize::MAX, |g| st.gradients.iter().any(|x| x.name == g))
     };
     st.gradients.push(Group::new(&group, items));
     presets_changed(s);
@@ -528,10 +538,26 @@ mod tests {
     }
 
     #[test]
+    fn abr_reimport_reserves_space_for_group_number_and_keeps_whole_characters() {
+        let mut s = crate::session();
+        let data = photocraft_paint::tile::b64_encode(&abr_v2());
+        let long = format!("{}x extra", "筆".repeat(85));
+        let base = format!("{}x", "筆".repeat(85));
+        let second = format!("{} (2)", "筆".repeat(84));
+        let third = format!("{} (3)", "筆".repeat(84));
+        for (replace, expected) in [(false, &base), (false, &second), (false, &third), (true, &base)] {
+            let out = s.execute("brush.presets.importAbr", json!({"data": data, "group": long, "replace": replace})).unwrap();
+            assert_eq!(out["group"].as_str(), Some(expected.as_str()));
+            assert_eq!(s.tools.presets.iter().filter(|p| !p.builtin && p.group == *expected).count(), 2);
+        }
+        assert!(s.tools.presets.iter().all(|p| p.group.len() <= photocraft_io::abr_map::MAX_GROUP_NAME_BYTES));
+    }
+
+    #[test]
     fn free_group_numbers_past_taken_names() {
         let taken = ["Kit", "Kit (2)"];
-        assert_eq!(free_group("Set", |g| taken.contains(&g)), "Set");
-        assert_eq!(free_group("Kit", |g| taken.contains(&g)), "Kit (3)");
+        assert_eq!(free_group("Set", usize::MAX, |g| taken.contains(&g)), "Set");
+        assert_eq!(free_group("Kit", usize::MAX, |g| taken.contains(&g)), "Kit (3)");
     }
 
     #[test]
