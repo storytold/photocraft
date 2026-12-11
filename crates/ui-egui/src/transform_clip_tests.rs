@@ -275,3 +275,80 @@ fn a_layer_clipped_while_hidden_under_the_box_shows_when_shown() {
     visible(&mut app, true);
     assert!(is_blue(at(&composite(&app), 70.0, 70.0)), "{:?}", at(&composite(&app), 70.0, 70.0));
 }
+
+/// A mask turned off on a layer clipped to the moving base while the box is open shows that layer
+/// where the mask hid it, as after the commit.
+#[test]
+fn a_mask_changed_on_a_still_clipped_layer_shows_under_the_box() {
+    let (mut app, base, clipped) = app([0, 0, 200, 160]);
+    app.session
+        .edit("hide all", |doc, _| {
+            doc.layer_mut(clipped).unwrap().mask = Some(photocraft_doc::LayerMask::hide_all());
+            Ok(())
+        })
+        .unwrap();
+    app.sync_views();
+    begin_on(&mut app, base);
+    assert!(is_red(at(&composite(&app), 80.0, 80.0)), "the mask hides the clipped layer: {:?}", at(&composite(&app), 80.0, 80.0));
+    app.session
+        .edit("mask off", |doc, _| {
+            doc.layer_mut(clipped).unwrap().mask.as_mut().unwrap().enabled = false;
+            Ok(())
+        })
+        .unwrap();
+    crate::transform_tool::follow_edits(&mut app);
+    assert!(is_blue(at(&composite(&app), 80.0, 80.0)), "the mask is off: {:?}", at(&composite(&app), 80.0, 80.0));
+}
+
+/// A base with no fill hides what is clipped to it, under the box as after the commit.
+#[test]
+fn a_base_with_no_fill_hides_the_moving_clipped_layer() {
+    let (mut app, base, clipped) = app([20, 20, 30, 30]);
+    app.session
+        .edit("no fill", |doc, _| {
+            doc.layer_mut(base).unwrap().fill_opacity = 0.0;
+            Ok(())
+        })
+        .unwrap();
+    app.sync_views();
+    begin_on(&mut app, clipped);
+    shift(&mut app, 30.0, 30.0);
+    let shown = at(&composite(&app), 70.0, 70.0);
+    crate::transform_tool::commit(&mut app);
+    let doc = &app.session.active().unwrap().doc;
+    let done = photocraft_compose::render(doc, photocraft_geom::Rect::new(70, 70, 71, 71)).px[0];
+    assert!(!is_blue(done), "the commit hides it: {done:?}");
+    assert_eq!(shown[3], 0.0, "the box hides it too: {shown:?}");
+}
+
+/// A layer in a group, clipped while the group is hidden and the box is open on it, shows its
+/// pixels when the group is shown again.
+#[test]
+fn a_layer_clipped_while_its_group_is_hidden_shows_when_shown() {
+    let (mut app, base, blue) = app([0, 0, 1, 1]);
+    app.run("layer.delete", json!({ "layer": blue.0 })).unwrap();
+    app.run("layer.select", json!({ "layer": base.0 })).unwrap();
+    app.run("layer.groupLayers", json!({})).unwrap();
+    app.run("layer.select", json!({ "layer": base.0 })).unwrap();
+    app.run("select.rect", json!({"x": 20, "y": 20, "width": 30, "height": 30})).unwrap();
+    app.run("layer.newFillLayer.solidColor", json!({"color": "#0000ff"})).unwrap();
+    let fill = active(&app);
+    let doc = &app.session.active().unwrap().doc;
+    let group = doc.path_of(fill).filter(|p| p.len() == 2).and_then(|p| doc.layer_at(&p[..1])).map(|g| g.id).expect("the fill layer is in the group");
+    begin_on(&mut app, fill);
+    shift(&mut app, 30.0, 30.0);
+    let visible = |app: &mut PhotocraftApp, on: bool| {
+        app.session
+            .edit("visibility", |doc, _| {
+                doc.layer_mut(group).unwrap().visible = on;
+                Ok(())
+            })
+            .unwrap();
+        crate::transform_tool::follow_edits(app);
+    };
+    visible(&mut app, false);
+    app.run("layer.createClippingMask", json!({})).unwrap();
+    crate::transform_tool::follow_edits(&mut app);
+    visible(&mut app, true);
+    assert!(is_blue(at(&composite(&app), 70.0, 70.0)), "{:?}", at(&composite(&app), 70.0, 70.0));
+}

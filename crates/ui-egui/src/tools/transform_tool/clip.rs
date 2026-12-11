@@ -17,7 +17,7 @@ use craft::imaging::ui::transform_preview::{StylePlan, StyledContent, StyledSour
 use egui::ColorImage;
 use photocraft_color::{BlendMode, ColorMode, PixelFormat};
 use photocraft_compose::effects;
-use photocraft_doc::{Document, Layer, LayerContent, LayerId, LayerMask};
+use photocraft_doc::{BlendIf, Document, FillCache, Layer, LayerContent, LayerId, LayerMask, VectorMask};
 use photocraft_geom::Rect;
 use photocraft_raster::Surface;
 
@@ -29,6 +29,8 @@ use crate::transform_fx;
 /// is open ([`Self::follow`]).
 pub(crate) struct ClipPreview {
     group: Option<Group>,
+    /// The group's members and how they looked when `group` rendered them.
+    key: Option<(Members, Vec<Look>)>,
     max_side: usize,
     /// The rectangle the moving texels cover, to prepare them again ([`Self::frame`]).
     frame: Rect,
@@ -53,6 +55,16 @@ enum Members {
     Base(Vec<LayerId>),
 }
 
+/// What a member's prepared pixels hold of it: an edit to any of these renders them again.
+#[derive(PartialEq)]
+struct Look {
+    content: LayerContent,
+    mask: Option<LayerMask>,
+    vector_mask: Option<VectorMask>,
+    blend_if: BlendIf,
+    fill_cache: Option<FillCache>,
+}
+
 /// A layer rendered on its own: its pixels with its masks, without its style, opacity, fill or
 /// blend mode (the work layer applies those live). Premultiplied texels over `rect`, of which
 /// `uv` covers it, reduced like the moving texels when the layer is larger than a texture.
@@ -66,7 +78,7 @@ impl ClipPreview {
     /// The clipping group the layer `id` of `doc` moves in, when it moves whole; its texels cover
     /// `frame`.
     pub(super) fn of(doc: &Document, id: LayerId, frame: Rect, max_side: usize) -> Self {
-        Self { group: Group::of(doc, id, max_side), max_side, frame }
+        Self { group: Group::of(doc, id, max_side), key: key(doc, id), max_side, frame }
     }
 
     /// The rectangle the moving texels cover and their largest side.
@@ -80,10 +92,13 @@ impl ClipPreview {
     }
 
     /// Follows an edit made while the box is open: the moving layer `id` clipped, released or
-    /// given other layers clipped to it in `doc` renders its group again.
+    /// given other layers clipped to it in `doc`, or a layer of its group given other pixels or
+    /// masks, renders its group again.
     pub(super) fn follow(&mut self, doc: &Document, id: LayerId) {
-        if members(doc, id) != self.group.as_ref().map(Group::members) {
+        let now = key(doc, id);
+        if now != self.key {
             self.group = Group::of(doc, id, self.max_side);
+            self.key = now;
         }
     }
 
@@ -140,6 +155,37 @@ fn members(doc: &Document, id: LayerId) -> Option<Members> {
     (!clipped.is_empty()).then_some(Members::Base(clipped))
 }
 
+/// The members of the layer `id`'s clipping group in `doc` and how they look.
+fn key(doc: &Document, id: LayerId) -> Option<(Members, Vec<Look>)> {
+    let members = members(doc, id)?;
+    let ids = match &members {
+        Members::Clipped(base) => std::slice::from_ref(base),
+        Members::Base(ids) => ids.as_slice(),
+    };
+    let looks = ids
+        .iter()
+        .filter_map(|l| doc.layer(*l))
+        .map(|l| Look {
+            content: l.content.clone(),
+            mask: l.mask.clone(),
+            vector_mask: l.vector_mask.clone(),
+            blend_if: l.blend_if.clone(),
+            fill_cache: l.fill_cache.clone(),
+        })
+        .collect();
+    Some((members, looks))
+}
+
+/// Shows the layer `id` of `doc` and the groups it is in, so it renders while any is hidden.
+pub(super) fn show_with_ancestors(doc: &mut Document, id: LayerId) {
+    let Some(path) = doc.path_of(id) else { return };
+    for n in 1..=path.len() {
+        if let Some(l) = doc.layer_at_mut(&path[..n]) {
+            l.visible = true;
+        }
+    }
+}
+
 impl Group {
     fn of(doc: &Document, id: LayerId, max_side: usize) -> Option<Self> {
         Some(match members(doc, id)? {
@@ -156,13 +202,6 @@ impl Group {
                     .collect(),
             },
         })
-    }
-
-    fn members(&self) -> Members {
-        match self {
-            Self::Clipped { base, .. } => Members::Clipped(*base),
-            Self::Base { clipped } => Members::Base(clipped.iter().map(|(id, _)| *id).collect()),
-        }
     }
 }
 
@@ -181,8 +220,8 @@ impl Rendered {
         }
         let mut solo = doc.clone();
         solo_layer(&mut solo.layers, id);
+        show_with_ancestors(&mut solo, id);
         let l = solo.layer_mut(id)?;
-        l.visible = true;
         l.effects.enabled = false;
         l.opacity = 1.0;
         l.fill_opacity = 1.0;
@@ -288,8 +327,8 @@ impl StyledSource for ClipSource<'_> {
         match self.clip {
             Group::Clipped { base, shape } => {
                 let mut buf = transform_fx::compose(self.doc, &work, plan, content)?;
-                // The base shows its clipped layers at its opacity; hidden, it hides them.
-                let opacity = self.doc.layer(*base).map_or(0.0, |b| if b.visible { b.opacity } else { 0.0 });
+                // The base shows its clipped layers at its opacity and fill; hidden, it hides them.
+                let opacity = self.doc.layer(*base).map_or(0.0, |b| if b.visible { b.opacity * b.fill_opacity } else { 0.0 });
                 let (s, w) = (plan.scale, buf.rect.width().max(1) as usize);
                 let (x0, y0) = (buf.rect.x0, buf.rect.y0);
                 for (i, p) in buf.px.iter_mut().enumerate() {
