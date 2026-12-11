@@ -706,6 +706,19 @@ pub fn apply_box(t: &mut TextLayer, b: [f64; 4]) {
     t.transform = Affine { m: [lin[0], lin[1], lin[2], lin[3], x, y] };
 }
 
+/// [`refresh`] without the re-render: the pixels stay as they are, and so does a saved type
+/// record, which the transform already moved (`transform_cmds::apply_transform`) and which keeps
+/// its boxes, measured with the real font. Only a layer without one gets a record, built from `t`.
+pub(crate) fn refresh_record(doc: &Document, t: &mut TextLayer) {
+    if t.psd_raw.is_some() {
+        return;
+    }
+    let dpi = doc.resolution_dpi;
+    let mut eng = photocraft_text::shared().lock().unwrap_or_else(|e| e.into_inner());
+    let bounds = eng.layout(t, dpi).bounds();
+    t.psd_raw = photocraft_text::psd::build_tysh(t, dpi, bounds).map(Arc::new);
+}
+
 /// Refuses to change a type layer under Lock All (its own or an enclosing group's), with
 /// Photoshop's message. Every command that edits a type layer's text calls it first (#3132, #4188).
 pub(crate) fn check_text_unlocked(doc: &Document, id: LayerId) -> Result<()> {
@@ -1034,6 +1047,17 @@ pub const NEW_TYPE_LAYER_LABEL: &str = "New Type Layer";
 pub fn commits_as_selection(mode: ColorMode, t: &TextLayer) -> bool {
     let measured = matches!(t.shape, TextShape::Point) && t.orientation == Orientation::Horizontal;
     measured && matches!(mode, ColorMode::Indexed | ColorMode::Bitmap)
+}
+
+/// Whether committing the Type-tool text on working layer `layer` leaves no type layer in a
+/// Multichannel document (#17919): the glyphs are printed as 100 % ink, anti-aliased, into every
+/// active ink channel and their outline is selected. Only the measured case qualifies: horizontal
+/// point text in an 8-bit document whose channels [`crate::multichannel_cmds::active_inks`] can
+/// name. Paragraph and vertical text, 16-bit documents and other targets keep their type layer.
+/// The Type tool then runs `type.createSelection` with `removeLayer` and `fillInks`.
+pub fn commits_as_ink_fill(st: &crate::DocState, layer: LayerId) -> bool {
+    let Some(LayerContent::Text(t)) = st.doc.layer(layer).map(|l| &l.content) else { return false };
+    matches!(t.shape, TextShape::Point) && t.orientation == Orientation::Horizontal && crate::multichannel_cmds::active_inks(st, Some(layer)).is_some()
 }
 
 /// Name the step the Type tool's commit made in such a document (#12041). The commit runs the Type
