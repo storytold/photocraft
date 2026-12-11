@@ -943,16 +943,21 @@ fn pattern_anchor(doc: &Document, layer: LayerId) -> Option<(f64, f64)> {
 fn relinked(style: &LayerStyle, anchor: (f64, f64)) -> LayerStyle {
     let mut style = style.clone();
     for e in style.effects.iter_mut().filter(|e| e.kind == EffectKind::PatternOverlay) {
-        let Some(Effect::PatternOverlay { link: opened, .. }) = fx_of(&e.params).and_then(|fx| serde_json::from_value(fx).ok()) else { continue };
-        let Some(link) = e.params.bool("link").filter(|link| *link != opened) else { continue };
-        let (px, py) = (e.params.number("phaseX").unwrap_or(0.0), e.params.number("phaseY").unwrap_or(0.0));
-        let (x, y) = if link { (px - anchor.0, py - anchor.1) } else { (px + anchor.0, py + anchor.1) };
-        if x.is_finite() && y.is_finite() {
-            e.params.0.insert("phaseX".into(), StyleValue::Number(x));
-            e.params.0.insert("phaseY".into(), StyleValue::Number(y));
-        }
+        relink_params(&mut e.params, anchor);
     }
     style
+}
+
+/// [`relinked`] for one Pattern Overlay's `params`.
+fn relink_params(params: &mut StyleParams, anchor: (f64, f64)) {
+    let Some(Effect::PatternOverlay { link: opened, .. }) = fx_of(params).and_then(|fx| serde_json::from_value(fx).ok()) else { return };
+    let Some(link) = params.bool("link").filter(|link| *link != opened) else { return };
+    let (px, py) = (params.number("phaseX").unwrap_or(0.0), params.number("phaseY").unwrap_or(0.0));
+    let (x, y) = if link { (px - anchor.0, py - anchor.1) } else { (px + anchor.0, py + anchor.1) };
+    if x.is_finite() && y.is_finite() {
+        params.0.insert("phaseX".into(), StyleValue::Number(x));
+        params.0.insert("phaseY".into(), StyleValue::Number(y));
+    }
 }
 
 /// Applies blending, the ordered effect snapshots, and any shared light change in one edit.
@@ -1057,8 +1062,14 @@ pub(crate) fn take(app: &mut PhotocraftApp, ctx: &egui::Context) {
             }
             LayerStyleAsk::ApplyStyle(name) => apply_style_preset(app, id, &name),
             LayerStyleAsk::NewStyle => save_new_style(app, id, layer),
-            LayerStyleAsk::MakeDefault(kind, params) => {
+            LayerStyleAsk::MakeDefault(kind, mut params) => {
                 // The stored defaults reach new instances from the next open and, through `set_defaults`, the open dialog.
+                // Same Link with Layer conversion as the preview and OK, so the default keeps the previewed position.
+                if kind == EffectKind::PatternOverlay
+                    && let Some(anchor) = app.session.active().and_then(|s| pattern_anchor(&s.doc, layer))
+                {
+                    relink_params(&mut params, anchor);
+                }
                 let values = style_params_json(&params);
                 match app.run("layer.layerStyle.makeDefault", json!({"kind": kind.key(), "params": values})) {
                     Ok(_) => {
