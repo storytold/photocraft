@@ -3,10 +3,9 @@
 //! - ⇧ while dragging a painting stroke keeps it on a straight line at 0°, 45° or 90° from where
 //!   the constraint began (the stroke's start, or the point where ⇧ went down mid-stroke). The
 //!   direction locks once the pointer has moved a few screen points.
-//! - ⇧ while dragging with the **Brush** only ever goes horizontal or vertical (#11889): the axis
-//!   that dominates the movement is chosen, and a drag that stays exactly on the 45° diagonal
-//!   paints nothing but its start dab. The other painting tools and the Freeform Pen keep the
-//!   45° snap above.
+//! - ⇧ while dragging with the **Brush** (#11889) or the **Eraser** in any mode (#17668) locks to
+//!   the dominant axis. Exact diagonal drags paint only their start dab. The **Background Eraser**
+//!   (#18054) locks to the dominant axis through the press, retaining its exact diagonal behaviour.
 //! - ⇧-click after a stroke paints a straight line from the end of the previous stroke to the
 //!   click. The line is part of the new stroke, so it is one `paint.stroke` and one undo step.
 //!   The endpoint remembers pen pressure so size and opacity interpolate between the strokes.
@@ -37,16 +36,16 @@ pub struct Axis {
     pub dir: Option<[f64; 2]>,
 }
 
-/// Tools whose drag ⇧ constrains: every painting tool, the Gradient tool, and the Freeform Pen
-/// (Photoshop's freehand path segment with ⇧, #7171).
+/// Tools whose drag ⇧ constrains: every painting tool and the Gradient tool. The Freeform Pen draws freehand with ⇧
+/// too (#12832).
 pub fn applies(tool: Tool) -> bool {
-    tool.is_brushlike() || tool == Tool::Gradient || tool == Tool::FreeformPen
+    tool.is_brushlike() || tool == Tool::Gradient
 }
 
 /// Tools that ⇧-click connects to the previous stroke with a straight line.
 /// The Art History Brush paints a separate cluster at the new click instead (#12627).
 pub fn connects(tool: Tool) -> bool {
-    tool.is_brushlike() && tool != Tool::ArtHistoryBrush
+    tool.is_brushlike() && tool != Tool::ArtHistoryBrush || tool == Tool::SelectionBrush
 }
 
 /// How a ⇧-constrained drag locks its direction. One shared lock (`constrain`) serves every
@@ -59,11 +58,11 @@ pub enum Snap {
     Axis,
 }
 
-/// The ⇧ drag lock `tool` uses. The Brush takes the reference application's horizontal/vertical
-/// lock (#11889). The Freeform Pen keeps its 45° snap (#7304); the other painting tools keep
-/// #178's behaviour, which has not been measured against the reference.
+/// The ⇧ drag lock `tool` uses. The Brush (#11889), the Eraser in all its modes (#17668), and the
+/// Background Eraser (#18054) take the reference application's horizontal/vertical lock.
+/// The Freeform Pen keeps its 45° snap (#7304), and other painting tools keep #178's behaviour.
 pub fn snap_mode(tool: Tool) -> Snap {
-    if tool == Tool::Brush { Snap::Axis } else { Snap::Degrees45 }
+    if matches!(tool, Tool::Brush | Tool::Eraser | Tool::BackgroundEraser) { Snap::Axis } else { Snap::Degrees45 }
 }
 
 /// The unit direction from `origin` towards `p`, snapped to the nearest multiple of `step`
@@ -115,11 +114,55 @@ pub fn snap45(origin: [f64; 2], p: [f64; 2]) -> [f64; 2] {
     }
 }
 
+/// The ⇧ lock of the Convert Point tool's drags FROM AN ANCHOR (#12739), measured in the
+/// reference app: a drag from the corner (300,300) by (+60,+25) lands its handles at (360,300).
+/// Of the steps that keep the offset's x component — the horizontal step (dx, 0) and the 45°
+/// diagonal (dx, ±|dx|) — the one nearest the pointer wins, which puts the axis band at
+/// atan(½) ≈ 26.6°. The tool's handle-END drags do NOT take this preference: both measured
+/// handle rows take the nearest band instead, see [`handle_step_nearest_band`].
+/// None means "leave the offset as it is": a zero or non-finite offset, and the vertical band
+/// (|dx| ≤ |dy|/2, its half-open side), where which component the reference keeps was *not
+/// measured* (#12739), so that drag stays today's.
+pub fn handle_step_keep_x(dx: f64, dy: f64) -> Option<[f64; 2]> {
+    if !dx.is_finite() || !dy.is_finite() || (dx == 0.0 && dy == 0.0) {
+        return None;
+    }
+    let (ax, ay) = (dx.abs(), dy.abs());
+    if 2.0 * ay <= ax {
+        Some([dx, 0.0])
+    } else if 2.0 * ax <= ay {
+        None
+    } else {
+        Some([dx, dy.signum() * ax])
+    }
+}
+
+/// The ⇧ lock of the Convert Point tool's handle-END drags (#12739's measured table, both rows):
+/// the offset snaps onto the nearest of the 45° rays about the anchor — nearest by ray, so the
+/// horizontal band ends at plain 45° rounding (tan 22.5° = √2 − 1) — and lands on that band's
+/// x-keeping step. The table's two rows: (+60,+25) at 22.6° from the axis is nearer the diagonal
+/// than the axis and gives (+60,+60); (−78,+140), 29.1° past the vertical, takes its diagonal
+/// (−78,+78) as [`handle_step_keep_x`] does. As there, None leaves the offset as it is: a zero
+/// or non-finite offset, and the vertical band at its unmeasured-region boundary |dx| ≤ |dy|/2
+/// (which component the reference keeps there was not measured, and the band's own 67.5° side
+/// lies inside that unmeasured region).
+pub fn handle_step_nearest_band(dx: f64, dy: f64) -> Option<[f64; 2]> {
+    if !dx.is_finite() || !dy.is_finite() || (dx == 0.0 && dy == 0.0) {
+        return None;
+    }
+    let (ax, ay) = (dx.abs(), dy.abs());
+    if 2.0 * ax <= ay {
+        return None;
+    }
+    if ay <= ax * (std::f64::consts::SQRT_2 - 1.0) { Some([dx, 0.0]) } else { Some([dx, dy.signum() * ax]) }
+}
+
 /// Constrain the pointer at `p` for a drag of `tool` that started at `start` and has reached
 /// `last`. `axis` carries the stroke's lock between events; `zoom` converts the lock distance
 /// to document pixels. The lock follows the tool's [`snap_mode`]: horizontal/vertical for the
-/// Brush, a multiple of 45° for the other ⇧-constrained drags. Without ⇧ the point passes
-/// through and the lock is dropped.
+/// Brush and the erasers, a multiple of 45° for the other ⇧-constrained drags. For the Background
+/// Eraser the axis runs through the original press even when ⇧ is pressed mid-drag. Without ⇧ the
+/// point passes through and the lock is dropped.
 pub fn constrain(tool: Tool, axis: &mut Option<Axis>, start: [f64; 2], last: [f64; 2], p: [f64; 2], shift: bool, zoom: f32) -> [f64; 2] {
     if !shift || !applies(tool) {
         *axis = None;
@@ -129,7 +172,8 @@ pub fn constrain(tool: Tool, axis: &mut Option<Axis>, start: [f64; 2], last: [f6
         return snap45(start, p);
     }
     let mode = snap_mode(tool);
-    let a = axis.get_or_insert(Axis { origin: last, dir: None });
+    let background_eraser = tool == Tool::BackgroundEraser;
+    let a = axis.get_or_insert(Axis { origin: if background_eraser { start } else { last }, dir: None });
     if a.dir.is_none() {
         let zoom = f64::from(zoom.max(1e-3));
         let reach = LOCK_DISTANCE / zoom;
@@ -137,6 +181,15 @@ pub fn constrain(tool: Tool, axis: &mut Option<Axis>, start: [f64; 2], last: [f6
             return a.origin;
         }
         a.dir = lock_dir(mode, a.origin, p, zoom);
+        // True diagonal ties were not measured for the Background Eraser. Keep its old
+        // direction and origin for that case.
+        if background_eraser
+            && a.dir.is_none()
+            && let Some(dir) = lock_dir(Snap::Degrees45, last, p, zoom)
+        {
+            a.origin = last;
+            a.dir = Some(dir);
+        }
     }
     match a.dir {
         Some(d) => project(a.origin, d, p),
@@ -164,11 +217,21 @@ pub(crate) fn show_line_preview(ui: &mut egui::Ui, app: &crate::PhotocraftApp, p
         return;
     }
     StraightLinePreview::new(tl!("Line preview"), Point::new(from[0], from[1]), pointer).show(ui);
-    use photocraft_engine::prefs::PaintingCursor;
-    if matches!(app.session.prefs().cursors.painting, PaintingCursor::Standard | PaintingCursor::Precise) {
+    if preview_shows_footprint(app.session.prefs().cursors.painting, app.caps_lock) {
         let half = f64::from(app.session.tools.brush.size) / 2.0;
         let cell = Rect::new(pointer.x - half, pointer.y - half, pointer.x + half, pointer.y + half);
         TipCell::new(cell, true).show(ui);
+    }
+}
+
+/// Whether the line preview draws the brush footprint: only while the painting cursor shows no tip. Caps Lock swaps
+/// Standard for the crosshair and Precise for the Normal Brush Tip ring (#16830).
+fn preview_shows_footprint(painting: photocraft_engine::prefs::PaintingCursor, caps_lock: bool) -> bool {
+    use photocraft_engine::prefs::PaintingCursor;
+    match painting {
+        PaintingCursor::Standard => true,
+        PaintingCursor::Precise => !caps_lock,
+        PaintingCursor::NormalTip | PaintingCursor::FullSizeTip => false,
     }
 }
 
@@ -181,6 +244,17 @@ mod tests {
 
     fn close(a: [f64; 2], b: [f64; 2]) -> bool {
         (a[0] - b[0]).abs() < 1e-6 && (a[1] - b[1]).abs() < 1e-6
+    }
+
+    /// Precise + Caps Lock shows the tip ring (#16830), so the line preview must not draw a second footprint over
+    /// it; Precise alone and Standard with or without Caps Lock show no tip and keep it.
+    #[test]
+    fn line_preview_footprint_follows_caps_lock_swap() {
+        use photocraft_engine::prefs::PaintingCursor;
+        assert!(preview_shows_footprint(PaintingCursor::Precise, false));
+        assert!(!preview_shows_footprint(PaintingCursor::Precise, true), "the cursor already shows the tip");
+        assert!(preview_shows_footprint(PaintingCursor::Standard, true), "Standard + Caps Lock is the crosshair");
+        assert!(!preview_shows_footprint(PaintingCursor::NormalTip, true));
     }
 
     #[test]
@@ -208,19 +282,17 @@ mod tests {
         // The Brush never locks to a diagonal: this slightly-more-vertical movement goes vertical.
         let mut axis = None;
         assert!(close(p([40.0, 43.0], &mut axis), [10.0, 43.0]), "the Brush's near-diagonal goes vertical");
-        // Every other ⇧-constrained drag keeps the 45° lock (#178, and #7304 for the Freeform Pen).
-        for tool in [Tool::Pencil, Tool::Eraser, Tool::FreeformPen] {
-            let mut axis = None;
-            let q = constrain(tool, &mut axis, o, o, [40.0, 43.0], true, 1.0);
-            assert!((q[0] - 10.0 - (q[1] - 10.0)).abs() < 1e-9, "{tool:?} should lock to 45°: {q:?}");
-        }
+        // The Pencil keeps the 45° lock (#178).
+        let q = constrain(Tool::Pencil, &mut None, o, o, [40.0, 43.0], true, 1.0);
+        assert!((q[0] - 10.0 - (q[1] - 10.0)).abs() < 1e-9, "the Pencil should lock to 45°: {q:?}");
         // An exact 45° tie decides no axis, so the Brush holds at its start; a later point breaks
         // the tie (#11889).
         let mut axis = None;
         assert!(close(p([100.0, 100.0], &mut axis), o), "exact tie stays on the start point");
         assert!(close(p([160.0, 140.0], &mut axis), [160.0, 10.0]), "a later point breaks the tie");
-        // Other tools pass through.
+        // Other tools pass through, the Freeform Pen too (#12832).
         assert!(close(constrain(Tool::Move, &mut None, o, o, [30.0, 12.0], true, 1.0), [30.0, 12.0]));
+        assert!(close(constrain(Tool::FreeformPen, &mut None, o, o, [40.0, 43.0], true, 1.0), [40.0, 43.0]));
     }
 
     #[test]
@@ -377,6 +449,10 @@ mod tests {
             app.ui.tool = tool;
             // The tool's own brush, which the press would swap in.
             crate::paint_mouse::sync_tool_brush(&mut app);
+            if tool == Tool::BackgroundEraser {
+                // Below 50% the mouse line is suppressed (#18100); use the first visible pitch.
+                app.session.tools.brush.spacing = 0.5;
+            }
             app.session.tools.brush.smoothing.amount = 0.6;
             app.session.tools.brush.smoothing.catch_up_on_end = false;
             let none = egui::Modifiers::NONE;
@@ -461,3 +537,11 @@ mod tests {
         assert_eq!(line_preview_start(&app, Tool::Brush, true), None);
     }
 }
+
+#[cfg(test)]
+#[path = "eraser_shift_drag_axis_tests.rs"]
+mod eraser_shift_drag_axis_tests;
+
+#[cfg(test)]
+#[path = "stroke_constraint_background_eraser_axis_tests.rs"]
+mod stroke_constraint_background_eraser_axis_tests;

@@ -1,6 +1,6 @@
 //! #13339: Create Rectangle opens with Width 100 px, Height 100 px, the radii at the options bar's Radius (0) and From
 //! Center off every time, whatever the last OK was. Its Width also takes 0, and OK then closes the dialog and creates
-//! nothing. Create Ellipse, Triangle and Polygon still open with their last OK.
+//! nothing. Create Triangle and Polygon still open with their last OK, and Create Ellipse as #13229 has it.
 
 use craft::ui::dialog::StackDialog as _;
 use serde_json::{Value, json};
@@ -46,7 +46,7 @@ fn the_next_click_opens_the_defaults_whatever_the_last_ok_was() {
 }
 
 #[test]
-fn ellipse_triangle_and_polygon_still_open_with_their_last_ok() {
+fn ellipse_triangle_and_polygon_keep_their_own_opening() {
     for tool in [Tool::EllipseShape, Tool::Triangle, Tool::Polygon] {
         let mut app = app();
         click(&mut app, tool, [20.0, 20.0]);
@@ -56,7 +56,10 @@ fn ellipse_triangle_and_polygon_still_open_with_their_last_ok() {
         click(&mut app, tool, [300.0, 200.0]);
         only_dialog(&app);
         let f = fields(&app);
-        assert_eq!((f["width"].clone(), f["height"].clone(), f["fromCenter"].clone()), (json!(150.0), json!(80.0), json!(true)), "{tool:?}");
+        // Triangle and Polygon open with their last OK; Ellipse with the active ellipse's size (the one just drawn) and
+        // From Center off (#13229).
+        let from_center = tool != Tool::EllipseShape;
+        assert_eq!((f["width"].clone(), f["height"].clone(), f["fromCenter"].clone()), (json!(150.0), json!(80.0), json!(from_center)), "{tool:?}");
         // Their Width keeps its 1 px minimum: OK with 0 is refused and the dialog stays.
         let id = only_dialog(&app);
         set(&mut app, id, json!({"width": 0}));
