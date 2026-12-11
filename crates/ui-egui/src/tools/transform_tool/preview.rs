@@ -6,7 +6,7 @@ use craft::ui::canvas::{PixelRect, RasterSource};
 use craft::ui::primitives::Revision;
 
 use super::begin::{Entry, selected_now};
-use super::{Arc, Color32, Document, Follow, LayerContent, LayerId, OpenPreview, PhotocraftApp, PreviewTextures, Several, cancel, json};
+use super::{Arc, Color32, Document, Follow, LayerContent, LayerId, OpenPreview, PhotocraftApp, Several, cancel, json};
 use crate::state::FreeTransform;
 
 /// The two halves of the same snapshot: display the document without the moving pixels only
