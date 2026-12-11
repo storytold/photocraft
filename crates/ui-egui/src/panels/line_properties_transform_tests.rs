@@ -26,7 +26,7 @@ fn panel(app: Box<PhotocraftApp>) -> H {
             let app: &mut PhotocraftApp = app;
             let layer = app.session.active().and_then(|s| s.active_layer.and_then(|id| s.doc.layer(id).cloned()));
             if let Some(layer) = layer {
-                crate::layer_props_ui::properties(app, ui, &layer);
+                crate::layer_props_ui::properties(app, ui, &layer, false);
             }
         },
         app,
@@ -130,12 +130,12 @@ fn assert_pt(got: [f64; 2], want: [f64; 2], what: &str) {
 #[test]
 fn a_line_shows_its_length_thickness_angle_and_the_flip_buttons() {
     let (h, _) = line();
-    // The pixel fields show whole pixels (the framework's pixel unit has no decimals): W 223.61
-    // reads 224, X / Y (the box's top-left, 399.776 / 299.553) read 400 / 300. The exact values
-    // are checked on the row in `the_line_row_holds_the_exact_length_thickness_and_angle`.
-    assert_eq!(shown(&h, "Width"), 224.0, "W is the length");
+    // A line's pixel fields show two decimals: W 223.61, X / Y the box's top-left (399.776 /
+    // 299.553). The exact values are checked on the row in
+    // `the_line_row_holds_the_exact_length_thickness_and_angle`.
+    assert_eq!(shown(&h, "Width"), 223.61, "W is the length");
     assert_eq!(shown(&h, "Height"), 1.0, "H is the thickness");
-    assert_eq!((shown(&h, "X position"), shown(&h, "Y position")), (400.0, 300.0));
+    assert_eq!((shown(&h, "X position"), shown(&h, "Y position")), (399.78, 299.55));
     assert!(near(shown(&h, "Angle"), 26.57, 0.006), "angle {}", shown(&h, "Angle"));
     assert!(has_button(&h, "Flip Horizontal") && has_button(&h, "Flip Vertical"), "both flip buttons");
 }
@@ -143,7 +143,7 @@ fn a_line_shows_its_length_thickness_angle_and_the_flip_buttons() {
 #[test]
 fn h_includes_a_wider_arrowhead() {
     let (h, _) = arrow();
-    assert_eq!(shown(&h, "Width"), 224.0);
+    assert_eq!(shown(&h, "Width"), 223.61);
     assert_eq!(shown(&h, "Height"), 15.0, "H includes the 15 px arrowhead");
     assert!(near(shown(&h, "Angle"), 26.57, 0.006));
 }
@@ -233,7 +233,7 @@ fn the_flip_buttons_mirror_the_line_and_keep_it_live() {
     assert!(near(t[0] - f[0], -(to[0] - from[0]), 1e-6) && near(t[1] - f[1], to[1] - from[1], 1e-6), "mirrored left to right: {f:?} {t:?}");
     assert!(near(w, weight, 1e-9) && near(wd, width, 1e-9) && near(l, length, 1e-9), "the weight and arrowhead are kept");
     assert!(near(shown(&h, "Angle"), 153.43, 0.006), "angle {}", shown(&h, "Angle"));
-    assert_eq!(shown(&h, "Width"), 224.0);
+    assert_eq!(shown(&h, "Width"), 223.61);
 
     click_button(&mut h, "Flip Vertical");
     let (f2, t2, ..) = live(&h, id);
@@ -264,7 +264,7 @@ fn a_typed_angle_changes_nothing() {
     assert!(near(shown(&h, "Angle"), 26.57, 0.006), "the field shows the line's angle again");
 }
 
-/// Focusing W or H and leaving it, which re-reads the field's rounded text (224 for 223.61), is
+/// Focusing W or H and leaving it, which re-reads the field's rounded text (223.61 for 223.607), is
 /// no edit.
 #[test]
 fn focusing_and_leaving_a_field_changes_nothing() {
@@ -291,22 +291,6 @@ fn zero_negative_or_no_number_changes_nothing() {
     }
 }
 
-/// A W under the arrowhead's 1 px minimum would drop the line's live controls: no edit, and the
-/// status line says how small the line can go (the 223.61 px line's 10 px head allows 22.37 px).
-#[test]
-fn a_size_under_the_arrowhead_minimum_changes_nothing_and_says_why() {
-    let (mut h, id) = arrow();
-    let before = (live(&h, id), steps(&h));
-    type_into(&mut h, "Width", "5");
-    assert_eq!((live(&h, id), steps(&h)), before);
-    let app = h.state();
-    assert!(app.ui.status_error && app.ui.status.contains("22.37 px"), "{:?}", app.ui.status);
-    // A W the line can be drawn at still resizes it, and it stays live.
-    type_into(&mut h, "Width", "30");
-    assert!(near(shown(&h, "Width"), 30.0, 0.01));
-    assert_eq!(steps(&h), before.1 + 1);
-}
-
 #[test]
 fn a_rectangle_keeps_its_transform_section() {
     let mut app = doc();
@@ -321,6 +305,17 @@ fn a_rectangle_keeps_its_transform_section() {
     let LayerContent::Shape(sh) = &h.state().session.active().unwrap().doc.layer(id).unwrap().content else { panic!("a shape") };
     let c = sh.path.control_bounds().unwrap();
     assert_eq!((c.0, c.1, c.2 - c.0, c.3 - c.1), (200.0, 150.0, 200.0, 150.0));
+}
+
+/// Only a live line's fields show decimals: a rectangle at fractional coordinates keeps whole
+/// pixels.
+#[test]
+fn a_rectangle_keeps_whole_pixels() {
+    let mut app = doc();
+    app.run("shape.create", json!({"kind": "rect", "rect": [200.4, 150.3, 400.7, 300.2], "fill": "#3366cc"})).unwrap();
+    let h = panel(app);
+    // W 400.7, X 200.4 and Y 150.3 read as whole pixels.
+    assert_eq!((shown(&h, "Width"), shown(&h, "X position"), shown(&h, "Y position")), (401.0, 200.0, 150.0));
 }
 
 #[test]

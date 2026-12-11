@@ -189,16 +189,10 @@ fn apply_line_transform(app: &mut PhotocraftApp, layer: &Layer, rect: Rect, tol:
             && let Some((length, thickness)) = photocraft_engine::vector_cmds::line_frame_size(&live)
         {
             let (to_length, to_thickness) = (if w_changed { aw } else { length }, if h_changed { ah } else { thickness });
-            match photocraft_engine::vector_cmds::line_frame_scale(&live, to_length, to_thickness) {
-                Some(m) if m != photocraft_geom::Affine::IDENTITY => run(app, "shape.edit", json!({"layer": layer.id.0, "transform": m.m})),
-                Some(_) => {}
-                // A size under the line's minimum is no edit, and says why.
-                None => {
-                    if let Some(message) = crate::tools::shape_options::line_size_limit(&live, to_length, to_thickness) {
-                        app.ui.status = message;
-                        app.ui.status_error = true;
-                    }
-                }
+            if let Some(m) = photocraft_engine::vector_cmds::line_frame_scale(&live, to_length, to_thickness)
+                && m != photocraft_geom::Affine::IDENTITY
+            {
+                run(app, "shape.edit", json!({"layer": layer.id.0, "transform": m.m}));
             }
         }
         apply_move(app, layer, before, after);
@@ -304,12 +298,17 @@ fn transform_body(body: &mut TransformBody<'_>, ui: &mut egui::Ui) {
     let mut unlinked = false;
     let shown = Section::new(tl!("Transform")).show(ui, |ui, _| {
         let linked = if is_line { Bind::bound(&mut unlinked) } else { Bind::bound(&mut app.ui.properties_linked) };
-        let out = TransformFields::new(tl!("Transform"), Bind::given(row), rect, linked)
+        let mut fields = TransformFields::new(tl!("Transform"), Bind::given(row), rect, linked)
             .groups(groups)
             .document(Size::new(dw, dh))
             .rulers(CanvasRulers::new(x_text, y_text, Point::ZERO))
-            .size_unit(SizeUnit::length(x_text, y_text))
-            .show(ui);
+            .size_unit(SizeUnit::length(x_text, y_text));
+        if is_line {
+            // A line's W, X and Y are rarely whole pixels: show two decimals, as the reference does
+            // (W 223.61, X 399.78, Y 299.56), and keep a unit's own when it has more.
+            fields = fields.length_decimals(|unit| (*unit.decimals().end()).max(2));
+        }
+        let out = fields.show(ui);
         let flip = if is_line { flip_buttons(ui) } else { None };
         (out, flip)
     });

@@ -88,7 +88,7 @@ use shape::{
     can_paste_shape_fill, can_paste_shape_stroke, combine_shapes, copy_shape_fill, copy_shape_stroke, has_shape_fill, has_shape_stroke, merge_components,
     paste_shape_fill, paste_shape_stroke, path_to_shape, selection_to_shape, shape_create, shape_edit, shape_info, shape_rasterize,
 };
-pub use shape::{line_frame_min_size, line_frame_scale, line_frame_size, preview_shape_stroke, refresh_shape, shape_path, transform_shape, translate_vectors};
+pub use shape::{line_frame_scale, line_frame_size, preview_shape_stroke, refresh_shape, shape_path, transform_shape, translate_vectors};
 pub(crate) use shape::{map_path, map_shape, shift_shape, translate_vectors_wrapped};
 pub use shape::{shape_attributes_paste_refusal, shape_look_locked};
 pub use vector_mask::{VectorMaskDropTarget, vector_mask_drop_target};
