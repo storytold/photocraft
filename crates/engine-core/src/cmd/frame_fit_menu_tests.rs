@@ -79,6 +79,54 @@ fn rectangle_image_fit_actions_take_measured_bounds_in_one_named_step() {
 }
 
 #[test]
+fn filling_a_raster_frame_keeps_linked_layers_together() {
+    let (mut session, frame, child) = image_frame(Rect::new(100, 100, 400, 300), "rectangle", false);
+    let partner = session
+        .edit("Linked raster fixture", |doc, _| {
+            let mut partner = Layer::raster("Linked raster", doc.pixel_format());
+            partner.surface_mut().unwrap().fill_rect(Rect::new(150, 150, 200, 200), &[0.1, 0.8, 0.2, 1.0]);
+            partner.link_group = Some(1);
+            doc.layer_mut(child).unwrap().link_group = partner.link_group;
+            let id = partner.id;
+            doc.layers.push(partner);
+            Ok(id)
+        })
+        .unwrap();
+    let surface = |session: &Session, id: LayerId| session.active().unwrap().doc.layer(id).unwrap().surface().unwrap().clone();
+    let child_before = surface(&session, child);
+    let partner_before = surface(&session, partner);
+    let steps = session.active().unwrap().history.past_len();
+    session.execute(FIT, json!({"layer": frame.0})).unwrap();
+    let state = session.active().unwrap();
+    assert_eq!(state.history.past_len(), steps + 1);
+    assert_eq!(state.history.undo_label(), Some("Fill Content Proportionally"));
+    assert_eq!(state.selected_layers(), [frame]);
+    assert_eq!(state.doc.layer(frame).unwrap().frame.as_ref().unwrap().bounds(), Rect::new(80, 80, 420, 320));
+    for (id, want) in [(child, Rect::new(70, 80, 430, 320)), (partner, Rect::new(130, 140, 190, 200))] {
+        let got = surface(&session, id).content_bounds();
+        // Bicubic resampling can extend a painted edge by a pixel.
+        let near = [(got.x0, want.x0), (got.y0, want.y0), (got.x1, want.x1), (got.y1, want.y1)].iter().all(|(a, b)| (a - b).abs() <= 1);
+        assert!(near, "{got:?} vs {want:?}");
+    }
+    assert!(session.undo());
+    assert!(surface(&session, child) == child_before);
+    assert!(surface(&session, partner) == partner_before);
+
+    session
+        .edit("Lock linked layer", |doc, _| {
+            doc.layer_mut(partner).unwrap().locks.position = true;
+            Ok(())
+        })
+        .unwrap();
+    let steps = session.active().unwrap().history.past_len();
+    let err = session.execute(FIT, json!({"layer": frame.0})).unwrap_err();
+    assert!(err.to_string().contains("Linked raster"));
+    assert_eq!(session.active().unwrap().history.past_len(), steps);
+    assert!(surface(&session, child) == child_before);
+    assert!(surface(&session, partner) == partner_before);
+}
+
+#[test]
 fn selected_raster_and_nonrectangle_keep_their_legacy_fit_routes() {
     let (mut session, frame, child) = image_frame(Rect::new(100, 100, 400, 300), "rectangle", false);
     assert!(matches!(session.active().unwrap().doc.layer(child).unwrap().content, LayerContent::Raster(_)));

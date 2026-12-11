@@ -693,7 +693,15 @@ fn fit_rectangular_image(
         _ => return Err(bad("mode must be contentToFrame, frameToContent or centerContent")),
     };
     s.edit(step, |doc, _| {
-        crate::transform_cmds::transform_by(doc, child, relative, photocraft_algo::transform::Interp::Bicubic)?;
+        // Fitting raster content previously used edit.transform, which takes linked layers along.
+        let targets = if mode == Some("contentToFrame") && doc.layer(child).is_some_and(|layer| matches!(layer.content, LayerContent::Raster(_))) {
+            crate::transform_cmds::box_targets(doc, &[child])
+        } else {
+            vec![child]
+        };
+        for target in targets {
+            crate::transform_cmds::transform_by(doc, target, relative, photocraft_algo::transform::Interp::Bicubic)?;
+        }
         Ok(json!({"layer":frame.0,"content":child.0}))
     })
 }

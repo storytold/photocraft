@@ -172,27 +172,98 @@ pub fn undo_key<'a>(id: &str, default: Option<&'a str>, legacy: bool) -> Option<
     }
 }
 
-/// Use Legacy Channel Shortcuts (#14325): in an RGB document each colour or alpha channel moves
-/// one key lower than with the box off. ⌘1 targets the first colour channel (Red), ⌘2 Green, ⌘3
-/// Blue, ⌘4 the first alpha channel, up to ⌘7 (the ninth slot, the last a key targets). ⌘1 then
-/// no longer zooms to 100% and ⌘2 no longer targets the composite, though the View menu and Edit
-/// › Keyboard Shortcuts still show ⌘1 beside 100% (measured). Dispatch only: the commands keep
-/// their keys everywhere they are shown.
-pub const LEGACY_CHANNEL_SHORTCUTS: &[(&str, &str)] = &[
-    ("Cmd+1", "channel.target.slot3"),
-    ("Cmd+2", "channel.target.slot4"),
-    ("Cmd+3", "channel.target.slot5"),
-    ("Cmd+4", "channel.target.slot6"),
-    ("Cmd+5", "channel.target.slot7"),
-    ("Cmd+6", "channel.target.slot8"),
-    ("Cmd+7", "channel.target.slot9"),
+/// The channel slots the ⌘-digit keys reach, slot 2 being the composite: `channel.target.slot3`…`slot11` target the
+/// colour channels and then the alpha channels, `channel.load.slot3`…`slot11` load the same channels as a selection.
+/// Slots 10 and 11 have no default key; only the legacy keys reach them.
+pub const TARGET_SLOTS: [&str; 9] = [
+    "channel.target.slot3",
+    "channel.target.slot4",
+    "channel.target.slot5",
+    "channel.target.slot6",
+    "channel.target.slot7",
+    "channel.target.slot8",
+    "channel.target.slot9",
+    "channel.target.slot10",
+    "channel.target.slot11",
 ];
 
-/// Commands whose default ⌘-digit key [`LEGACY_CHANNEL_SHORTCUTS`] takes over in an RGB document:
-/// View › 100% (⌘1), the composite (⌘2) and the channel slots (⌘3…⌘9; ⌘8 and ⌘9 then target
-/// nothing, since slots 10 and 11 have no command).
+/// [`TARGET_SLOTS`]' Load Selection twins.
+pub const LOAD_SLOTS: [&str; 9] = [
+    "channel.load.slot3",
+    "channel.load.slot4",
+    "channel.load.slot5",
+    "channel.load.slot6",
+    "channel.load.slot7",
+    "channel.load.slot8",
+    "channel.load.slot9",
+    "channel.load.slot10",
+    "channel.load.slot11",
+];
+
+/// How Use Legacy Channel Shortcuts lays out a document's channel keys (#14325, #18436).
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
+pub enum LegacyChannelLayout {
+    /// RGB, CMYK and Lab: ⌘` the composite, ⌘1 the first colour channel, then the next channels, colour then alpha.
+    Color,
+    /// Grayscale: ⌘` and ⌘1 the Gray channel (the composite), ⌘2 the first alpha channel.
+    Gray,
+}
+
+/// The layout the legacy channel keys take in a `mode` document; `None` for the modes the reference application
+/// wasn't measured in (Bitmap, Indexed, Multichannel, Duotone), which keep the default keys.
+pub fn legacy_channel_layout(mode: photocraft_color::ColorMode) -> Option<LegacyChannelLayout> {
+    use photocraft_color::ColorMode;
+    match mode {
+        ColorMode::Rgb | ColorMode::Cmyk | ColorMode::Lab => Some(LegacyChannelLayout::Color),
+        ColorMode::Grayscale => Some(LegacyChannelLayout::Gray),
+        _ => None,
+    }
+}
+
+/// The slot (2 the composite, 3… the channels) the legacy key ⌘`digit` reaches in `layout`; `digit` 0 stands for ⌘`.
+/// ⌘1 is the composite in Grayscale, where the composite is the one colour channel. `None` past ⌘9.
+pub fn legacy_channel_slot(layout: LegacyChannelLayout, digit: usize) -> Option<usize> {
+    let slot = match (layout, digit) {
+        (_, 0) | (LegacyChannelLayout::Gray, 1) => 2,
+        (LegacyChannelLayout::Color, n) => n + 2,
+        (LegacyChannelLayout::Gray, n) => n + 1,
+    };
+    (digit <= 9).then_some(slot)
+}
+
+/// The legacy key of `slot` in `layout`, as an error or the Channels panel names it: the digit, or `` ` `` for a
+/// composite no digit reaches; `None` for a slot no legacy key reaches.
+pub fn legacy_channel_key(layout: LegacyChannelLayout, slot: usize) -> Option<String> {
+    let digit = (1..=9).chain([0]).find(|&digit| legacy_channel_slot(layout, digit) == Some(slot))?;
+    Some(if digit == 0 { "`".to_string() } else { digit.to_string() })
+}
+
+/// The keys Use Legacy Channel Shortcuts binds in `layout` (#14325, #18436), in our notation: ⌘` and ⌘1…⌘9 target the
+/// channels ([`legacy_channel_slot`]), and the same keys with ⌥ load them as a selection (⌥⌘` the composite's
+/// luminosity). They take the default ⌘-digit and ⌥⌘-digit keys of 100%, the composite, Load Luminosity and the
+/// channel slots: ⌘1 no longer zooms to 100%, though the View menu and Edit › Keyboard Shortcuts still show ⌘1
+/// beside 100% (measured). Dispatch only: the commands keep their keys everywhere they are shown.
+pub fn legacy_channel_shortcuts(layout: LegacyChannelLayout) -> Vec<(String, &'static str)> {
+    let mut keys = Vec::new();
+    for digit in 0..=9 {
+        let Some(slot) = legacy_channel_slot(layout, digit) else { continue };
+        let key = if digit == 0 { "`".to_string() } else { digit.to_string() };
+        let (target, load) = match slot {
+            2 => ("channel.target.composite", "select.loadLuminosity"),
+            n => (TARGET_SLOTS[n - 3], LOAD_SLOTS[n - 3]),
+        };
+        keys.push((format!("Cmd+{key}"), target));
+        keys.push((format!("Cmd+Alt+{key}"), load));
+    }
+    keys
+}
+
+/// Commands whose default ⌘-digit and ⌥⌘-digit keys the legacy channel keys take over: View › 100% (⌘1), the
+/// composite (⌘2), Load Luminosity (⌥⌘2) and the channel slots (⌘3…⌘9) with their loads.
 pub fn replaced_by_legacy_channel_keys(id: &str) -> bool {
-    id == "view.actualPixels" || id == "channel.target.composite" || id.starts_with("channel.target.slot")
+    matches!(id, "view.actualPixels" | "channel.target.composite" | "select.loadLuminosity")
+        || id.starts_with("channel.target.slot")
+        || id.starts_with("channel.load.slot")
 }
 
 /// A command's default alternate keys ([`ALTERNATE_SHORTCUTS`]).
