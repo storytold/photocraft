@@ -417,7 +417,7 @@ fn main_canvas_target_at(app: &PhotocraftApp, p: egui::Pos2) -> Option<(usize, O
 
 /// Hit-test a native OS floating window `idx` at desktop point `desktop_p`.
 fn native_floating_target_at(app: &PhotocraftApp, idx: usize, desktop_p: egui::Pos2) -> Option<(usize, Option<[f64; 2]>)> {
-    let (group, _) = &app.ui.document_windows.floating[idx];
+    let (group, _) = app.ui.document_windows.floating.get(idx)?;
     if crate::canvas::document_windows::is_minimized(app.ctx(), group.id) {
         return None;
     }
@@ -442,7 +442,7 @@ fn native_floating_target_at(app: &PhotocraftApp, idx: usize, desktop_p: egui::P
 /// The document under screen point `p` and the document point there. Arranged tiles and floating
 /// windows use their own view transform, so selected pixels and plain layers both land at the
 /// visible drop point.
-#[cfg_attr(not(test), allow(dead_code))]
+#[cfg(test)]
 fn target_at(app: &PhotocraftApp, p: egui::Pos2) -> Option<(usize, Option<[f64; 2]>)> {
     target_at_with_viewport(app, p, None)
 }
@@ -473,7 +473,7 @@ fn target_at_with_viewport(app: &PhotocraftApp, p: egui::Pos2, release_vp: Optio
     // Embedded (non-OS-viewport) floating windows paint inside the main window, so they always sit
     // above the main canvas regardless of OS window focus stacking.
     for idx in order.iter().flatten().copied() {
-        let (group, window_rect) = &app.ui.document_windows.floating[idx];
+        let Some((group, window_rect)) = app.ui.document_windows.floating.get(idx) else { continue };
         if crate::canvas::document_windows::is_minimized(app.ctx(), group.id) || crate::canvas::document_windows::viewport_facts(app.ctx(), group.id).is_some()
         {
             continue;
