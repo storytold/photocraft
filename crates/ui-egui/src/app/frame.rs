@@ -233,6 +233,11 @@ impl PhotocraftApp {
         let home = self.home_screen_up();
         let panels_on = &self.ui.panels;
         let (menu_bar, options_bar, status_bar) = (panels_on.menu_bar, panels_on.options_bar, panels_on.status_bar);
+        // The tool preset picker hangs from the options bar's tool icon: with the bar not drawn nothing could show or
+        // close it, so it is closed rather than reopening unasked when the bar returns.
+        if home || !options_bar {
+            self.ui.tool_preset_picker = false;
+        }
         let shell_status = status_bar && !home && panels::status_bar::uses_shell_slot(self);
         let window_title = panels::title_bar::window_title(self);
         let auto_show_hidden_panels = self.session.prefs().workspace.auto_show_hidden_panels;
@@ -277,6 +282,9 @@ impl PhotocraftApp {
         // Home shows no dock, so no Properties panel either.
         if home || !crate::panel_docking::is_front(self, "properties") {
             self.properties_hidden = self.properties_hidden.saturating_add(2);
+        }
+        if home || !crate::blend_preview::layers_shown(self) {
+            crate::blend_preview::clear(self);
         }
         // Over the window: the background job and update dialogs before the host runs, then every
         // hosted dialog, then the other OS windows' contents.
