@@ -199,3 +199,18 @@ fn a_missing_linked_file_marks_the_path_and_greys_embed_until_it_is_back() {
     assert!(h.query_by_label(MISSING_MARK).is_none());
     assert!(!embed_greyed(&h));
 }
+
+/// A linked file that is there but may not be read is located, not missing: no red mark, as measured in the reference
+/// application (#15393).
+#[cfg(unix)]
+#[test]
+fn a_linked_file_that_is_there_but_unreadable_gets_no_missing_mark() {
+    use std::os::unix::fs::PermissionsExt;
+    let (_directory, file) = png("small-100x60-72.png");
+    let mut h = panel("file.placeLinked", &file);
+    std::fs::set_permissions(&file, std::fs::Permissions::from_mode(0o000)).unwrap();
+    h.state_mut().run("layer.smartObjects.updateChanged", json!({})).unwrap();
+    frames(&mut h, 4);
+    assert!(h.query_by_label(MISSING_MARK).is_none());
+    assert!(h.query_by_label(&shown(&file)).is_some(), "the path row is shown");
+}
