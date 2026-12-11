@@ -83,11 +83,11 @@ fn a_multi_selection_starts_collapsed_and_an_explicit_target_starts_expanded() {
 }
 
 #[test]
-fn ordinary_group_layers_still_starts_collapsed_for_one_layer() {
+fn ordinary_group_layers_starts_open_for_one_layer() {
     let mut s = session();
     let child = create(&mut s, "layer.new.layer", "Child");
     let group = create(&mut s, "layer.groupLayers", "Wrapper");
-    assert_group(&mut s, group, false, &[child]);
+    assert_group(&mut s, group, true, &[child]);
 }
 
 #[test]
