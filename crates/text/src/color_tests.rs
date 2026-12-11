@@ -515,3 +515,59 @@ fn an_svg_glyph_that_cannot_be_drawn_keeps_its_outline() {
         assert_eq!(pixels(&layout_with("H", font, green), PixelFormat::RGBA8), plain);
     }
 }
+
+#[test]
+fn an_svg_glyph_can_be_its_whole_document() {
+    // The glyph's id on the root `<svg>` (no inner element of that id): the document is the glyph
+    // and draws in its own red, not as the outline in the text colour.
+    let inter = fonts::INTER_REGULAR.as_slice();
+    let h = gid(inter, 'H');
+    let u = upem(inter);
+    let doc =
+        format!(r#"<svg xmlns="http://www.w3.org/2000/svg" id="glyph{h}"><rect y="{}" width="{}" height="{}" fill="red"/></svg>"#, -u * 0.7, u * 0.7, u * 0.7);
+    let font = with_tables(inter, &[(*b"SVG ", svg_table(h, h, doc.as_bytes()))]);
+    let px = pixels(&layout_with("H", font, Color::rgb(0.0, 1.0, 0.0)), PixelFormat::RGBA8);
+    let red = px.iter().filter(|p| p[3] > 0.99 && p[0] > 0.98 && p[1] < 0.02).count();
+    assert!(red > 1000, "{red} red pixels");
+    assert!(px.iter().all(|p| p[3] < 0.01 || p[1] < 0.02), "the outline showed");
+}
+
+#[test]
+fn text_anti_aliasing_keeps_an_svg_glyphs_own_opacity() {
+    // A rectangle at 40 % fill opacity: every anti-aliasing mode keeps its inside at 40 %, and
+    // without anti-aliasing it has hard edges (no pixel between clear and its opacity).
+    let inter = fonts::INTER_REGULAR.as_slice();
+    let h = gid(inter, 'H');
+    let u = upem(inter);
+    let body = format!(r#"<rect x="{}" y="{}" width="{}" height="{}" fill="red" fill-opacity="0.4"/>"#, u * 0.013, -u * 0.71, u * 0.7, u * 0.7);
+    let font = with_tables(inter, &[(*b"SVG ", svg_table(h, h, svg_doc(h, &body).as_bytes()))]);
+    for aa in [AntiAlias::None, AntiAlias::Sharp, AntiAlias::Strong, AntiAlias::Smooth] {
+        let r = rasterize(&layout_with("H", font.clone(), Color::BLACK), &Affine::IDENTITY, PixelFormat::RGBA8, aa);
+        let data = r.surface.read_region(r.rect);
+        let alpha: Vec<f32> = data.as_chunks::<4>().0.iter().map(|p| p[3]).collect();
+        let inside = alpha.iter().filter(|a| (**a - 0.4).abs() < 0.02).count();
+        assert!(inside > 1000, "{aa:?}: {inside} pixels at the rectangle's opacity");
+        assert!(alpha.iter().all(|a| *a < 0.42), "{aa:?}: more opaque than the rectangle");
+        if aa == AntiAlias::None {
+            assert!(alpha.iter().all(|a| *a < 0.01 || (*a - 0.4).abs() < 0.02), "soft edge without anti-aliasing");
+        }
+    }
+}
+
+#[test]
+fn svg_context_fill_in_the_text_colour_keeps_its_cmyk_components() {
+    // A K-only grey whose sRGB is between two 8-bit steps: the context-fill rectangle stays K only
+    // in a CMYK document, as plain and COLR glyphs do.
+    let inter = fonts::INTER_REGULAR.as_slice();
+    let h = gid(inter, 'H');
+    let u = upem(inter);
+    let body = format!(r#"<rect x="0" y="{}" width="{}" height="{}" fill="context-fill"/>"#, -u * 0.7, u * 0.7, u * 0.7);
+    let font = with_tables(inter, &[(*b"SVG ", svg_table(h, h, svg_doc(h, &body).as_bytes()))]);
+    let k = Color { mode: ColorMode::Cmyk, c: [0.0, 0.0, 0.0, 0.7], alpha: 1.0 };
+    assert!(k.to_rgb().iter().any(|v| (v * 255.0 - (v * 255.0).round()).abs() > 0.05), "{:?} is on the 8-bit grid", k.to_rgb());
+    let r = rasterize(&layout_with("H", font, k), &Affine::IDENTITY, PixelFormat::CMYKA8, AntiAlias::Sharp);
+    let data = r.surface.read_region(r.rect);
+    let drawn: Vec<&[f32; 5]> = data.as_chunks::<5>().0.iter().filter(|p| p[4] > 0.2).collect();
+    assert!(drawn.len() > 1000, "{} pixels", drawn.len());
+    assert!(drawn.iter().all(|p| p[0] < 0.01 && p[1] < 0.01 && p[2] < 0.01 && (p[3] - 0.7).abs() < 0.01), "{:?}", drawn.iter().find(|p| p[0] >= 0.01));
+}
