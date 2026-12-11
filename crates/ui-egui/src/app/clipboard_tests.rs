@@ -179,6 +179,30 @@ fn keyboard_paste_with_a_vector_source_also_offers_paste_as() {
     assert!(matches!(&state.doc.layer(state.active_layer.unwrap()).unwrap().content, photocraft_doc::LayerContent::Smart(_)));
 }
 
+/// `paste_as_prompt::owns` must recognize the dialog's own fields (eliets2's #13142 review:
+/// `json!({MARK: true, ...})` stringifies the bare identifier `MARK` to the literal key "MARK",
+/// not the `__pasteAs` constant it names, so `owns` never matched its own dialog).
+#[test]
+fn paste_as_prompt_owns_its_own_dialog_fields_so_cancel_clears_the_snapshot() {
+    let services = Services {
+        clipboard_get_svg: Some(Box::new(|| Ok(Some(CLIP_SVG.as_bytes().to_vec())))),
+        clipboard_get_image: Some(Box::new(|| Ok(Some((8, 6, vec![0u8; 8 * 6 * 4]))))),
+        ..Default::default()
+    };
+    let mut app = PhotocraftApp::new(Session::new(), services);
+    app.run("file.new", json!({"width": 24, "height": 20})).unwrap();
+    app.run("edit.paste", json!({})).unwrap();
+    assert_eq!(app.ui.dialogs.len(), 1);
+    assert!(crate::paste_as_prompt::owns(&app.ui.dialogs[0].fields), "owns() must recognize the prompt's own fields");
+    assert!(app.paste_as_snapshot.is_some());
+    // A second implicit paste while the prompt is open must not open a duplicate dialog.
+    app.run("edit.paste", json!({})).unwrap();
+    assert_eq!(app.ui.dialogs.len(), 1, "an already-open prompt is recognized, not duplicated");
+    let id = app.ui.dialogs[0].id;
+    crate::dialogs::cancel(&mut app, id).unwrap();
+    assert!(app.paste_as_snapshot.is_none(), "cancelling the prompt clears its clipboard snapshot");
+}
+
 /// A raster-only clipboard pastes immediately, exactly as before (unaffected by the new dialog).
 /// Automation states its own mode through `edit.paste`'s own `as` param and never sees the dialog,
 /// even with a vector source: an implicit mode keeps the ordinary route, as it always did.
