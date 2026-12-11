@@ -11,7 +11,7 @@ use craft::theme_store::{SelectionChange, SuiteView};
 use craft::ui::buttons::Button;
 use craft::ui::choice::{Checkbox, Radio, RadioGroup, Swatch};
 use craft::ui::contract::{Bind, Entry, FieldLayout, Props as _, Show as _, ShowContainer as _};
-use craft::ui::display::{Picture, PictureSize, Text};
+use craft::ui::display::{Picture, PictureSize, Shade, Text};
 use craft::ui::form::Field;
 use craft::ui::layout_components::{Row, Stack};
 #[cfg(not(target_arch = "wasm32"))]
@@ -81,6 +81,9 @@ pub(super) struct PrefsCustom {
     /// The agent link's state, for the Agents page.
     #[cfg(not(target_arch = "wasm32"))]
     agent_status: craft::automation::agents::AgentLinkStatus,
+    /// This build has an agent link; without one (nightly builds) Let Agents Connect would do nothing.
+    #[cfg(not(target_arch = "wasm32"))]
+    has_agent_link: bool,
     /// The suite's `AI-MCP` flag: the Agents page points to the ArtCraft Launcher's switch.
     #[cfg(not(target_arch = "wasm32"))]
     mcp_flag: bool,
@@ -106,6 +109,8 @@ impl PrefsCustom {
             installed_ram: crate::gpu_canvas::physical_memory().filter(|n| *n > 0),
             #[cfg(not(target_arch = "wasm32"))]
             agent_status: app.services.agent_link.as_ref().map(|link| link.status().clone()).unwrap_or_default(),
+            #[cfg(not(target_arch = "wasm32"))]
+            has_agent_link: app.services.agent_link.is_some(),
             #[cfg(not(target_arch = "wasm32"))]
             mcp_flag: app.services.agent_switch.as_ref().is_some_and(|switch| switch.mcp_flag()),
         }
@@ -152,8 +157,9 @@ impl CustomSettings<PrefPages> for PrefsCustom {
         }
         #[cfg(not(target_arch = "wasm32"))]
         if page == AGENTS_PAGE {
-            // With the flag the ArtCraft Launcher's switch decides, and the page says so.
-            if !self.mcp_flag {
+            // With the flag the ArtCraft Launcher's switch decides, and the page says so. A build with no agent link
+            // (nightly) can't accept agents, so it has no box to tick.
+            if !self.mcp_flag && self.has_agent_link {
                 connect_agents_row(ui, draft, &self.agent_status);
             }
             craft::automation::ui::agents::AgentsPage::new(AGENTS_PAGE, draft, &self.agent_status).mcp_flag(self.mcp_flag).show(ui);
@@ -181,12 +187,14 @@ fn connect_agents_row(ui: &mut egui::Ui, draft: &mut SettingsDraft, status: &cra
     help(ui, tl!("AI apps such as Claude can open, edit and save documents in this window. Only programs on this computer can connect."));
     // The page draws its own status line only with the flag, so say here why the link is not up (Allow Agent Control
     // off, a busy Control Port, an unwritable token file) or where it listens. Nothing while the box is unticked, or
-    // ticked but not applied yet.
-    if next {
+    // ticked but not applied yet. With the launch options (`--control`) the box does not decide, ticked or not.
+    if next || status.launch_flags {
         let env = Env::of(ui);
         let words = env.words::<craft::automation::ui::agents::AgentsWords>();
         let app = env.view().host().map_or("", |host| host.app().name);
-        if let Some(problem) = &status.problem {
+        if status.launch_flags {
+            Text::new(words.managed.clone()).shade(Shade::Muted).show(ui);
+        } else if let Some(problem) = &status.problem {
             Notice::new(Tone::Bad, Label::from(words.problem(problem, app))).layout(NoticeLayout::Inline).show(ui);
         } else if let Some(port) = status.port {
             Text::new(words.listening.fill(&[("port", &port.to_string())])).show(ui);
