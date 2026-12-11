@@ -249,11 +249,11 @@ pub(crate) use dab::DabEffect;
 use dab::DabTool;
 pub use dab::LiveDab;
 use dab::dab_cmd;
+pub use heal::history_mode as history_brush_mode;
 #[cfg(test)]
 use heal::proximity_source_patch;
 pub use heal::{HISTORY_BRUSH_MISSING_CHANNEL, HISTORY_BRUSH_MISSING_LAYER, history_brush_greyed_modes};
 use heal::{heal_region, healing_brush, history_brush, history_source, spot_healing};
-pub use heal::{history_brush_greyed_modes, history_mode as history_brush_mode};
 use sampling::sample;
 
 /// The session's offer of a finished live retouching stroke.
