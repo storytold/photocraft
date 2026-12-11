@@ -112,3 +112,17 @@ fn new_style_refuses_a_value_past_f32_over_a_snapshot() {
     let entries = json!([["innerShadow", {"size": 1e39}, fx]]);
     assert!(s.execute("style.presets.new", json!({"layer": layer.0, "effects": entries, "name": "Huge"})).is_err());
 }
+
+/// A number past f32 inside the snapshot itself is refused too, not saved as infinity.
+#[test]
+fn new_style_refuses_a_snapshot_value_past_f32() {
+    let mut s = imported_inner_shadow();
+    let (layer, mut fx) = {
+        let st = s.active().unwrap();
+        let id = st.active_layer.unwrap();
+        (id, serde_json::to_value(&st.doc.layer(id).unwrap().effects.items[0]).unwrap())
+    };
+    fx["InnerShadow"]["size"] = json!(1e39);
+    let entries = json!([["innerShadow", {}, fx]]);
+    assert!(s.execute("style.presets.new", json!({"layer": layer.0, "effects": entries, "name": "Huge"})).is_err());
+}

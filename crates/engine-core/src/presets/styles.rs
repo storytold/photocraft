@@ -271,6 +271,8 @@ fn new_preset(s: &mut Session, p: &Value) -> Result<Value> {
                         // value the dialog left out keeps what the layer has, outside the page's
                         // typed ranges included (#21668), as the dialog's OK does.
                         Some(snapshot) => {
+                            // A number past f32 in the snapshot would parse as infinity and be saved.
+                            crate::commands::check_f32_values(CMD, snapshot)?;
                             let mut fx: Effect = serde_json::from_value(snapshot.clone()).map_err(|err| bad(CMD, format!("bad effect snapshot: {err}")))?;
                             if crate::layer_style::kind_of(&fx) != kind {
                                 return Err(bad(CMD, format!("effect snapshot is a {}, not `{kind}`", crate::layer_style::kind_of(&fx))));
