@@ -867,13 +867,16 @@ fn blend_layer_into(backdrop: &mut Buffer, src: &Buffer, layer: &Layer, cx: &Ctx
     let mv = mask_vals(layer, backdrop.rect, cx);
     let fill = fill.clamp(0.0, 1.0);
     for (i, (b, s)) in backdrop.px.iter_mut().zip(&src.px).enumerate() {
-        // `src` carries alpha × masks; split them again.
+        // `src` carries alpha × masks; split them again. A Frame's stroke lies over its masked
+        // content, so alpha can be more than the masks let through: it covers there, as with the
+        // option on, instead of vanishing where the mask is 0 (#15600).
         let m = mv.as_ref().map_or(1.0, |v| v.get(i).copied().unwrap_or(1.0));
-        if s[3] <= 0.0 || m <= 0.0 {
+        if s[3] <= 0.0 {
             continue;
         }
-        let alpha = (s[3] / m).clamp(0.0, 1.0);
-        *b = psblend::composite_fill(mode, *b, [s[0], s[1], s[2], m], opacity, fill * alpha, gamma);
+        let cover = m.max(s[3]);
+        let alpha = (s[3] / cover).clamp(0.0, 1.0);
+        *b = psblend::composite_fill(mode, *b, [s[0], s[1], s[2], cover], opacity, fill * alpha, gamma);
     }
     recycle_mask(mv);
 }
