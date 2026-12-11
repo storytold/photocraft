@@ -223,7 +223,10 @@ fn answer_held(app: &mut PhotocraftApp) {
             if width_unit != UnitKind::Percent || result.unit != UnitKind::Percent || result.relative {
                 return None;
             }
-            Some([fields["width"].as_f64()?, fields["height"].as_f64()?])
+            let [width, height] = [fields["width"].as_f64()?, fields["height"].as_f64()?];
+            // A field set to zero or less (through automation) shows that value while the dialog's pixel size is clamped to 1 px; keep the
+            // pixel size then, since the command refuses a percentage that is not positive.
+            (width > 0.0 && height > 0.0).then_some([width, height])
         });
         let answer = crate::actions::check_editor(app, id, CANVAS_COMMAND, &canvas_params(&result, app.canvas_size_percent));
         if let Some(dialog) = app.framework.dialogs.get_mut_by_id::<HostedCanvasSize>(id) {
