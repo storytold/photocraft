@@ -52,9 +52,9 @@ pub(crate) struct TypeState {
     hover_layouts: std::cell::RefCell<HoverLayouts>,
 }
 
-/// What a hover type hit depends on: the document and its revision, the document point, the zoom (the hit slop), and
-/// whether the font scan is done (the hover lays out no text before).
-type HoverKey = (u64, u64, [u64; 2], u32, bool);
+/// What a hover type hit depends on: the document and its revision, the document point, the zoom (the hit slop),
+/// whether the font scan is done (the hover lays out no text before), and the shared font generation.
+type HoverKey = (u64, u64, [u64; 2], u32, bool, u64);
 
 impl TypeState {
     pub(crate) fn take_context(&mut self) -> Option<(egui::Pos2, Mods)> {
@@ -180,10 +180,11 @@ pub(crate) fn hover_path_target(app: &mut PhotocraftApp, state: &TypeState, x: f
 }
 
 /// The type layer a plain press at document `(x, y)` would edit ([`hit_layer`]), remembered in `state` for the same
-/// document revision, point and zoom.
+/// document revision, point, zoom and shared font generation.
 fn hover_hit(app: &mut PhotocraftApp, state: &TypeState, x: f64, y: f64) -> Option<LayerId> {
     let fonts = photocraft_text::try_shared().is_some();
-    let key = app.session.active().map(|st| (st.doc.id.0, st.revision, [x.to_bits(), y.to_bits()], app.point_zoom().to_bits(), fonts));
+    let generation = photocraft_text::fonts::shared_generation();
+    let key = app.session.active().map(|st| (st.doc.id.0, st.revision, [x.to_bits(), y.to_bits()], app.point_zoom().to_bits(), fonts, generation));
     if let Some((k, hit)) = state.hover_hit.get()
         && Some(k) == key
     {

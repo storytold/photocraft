@@ -3,14 +3,14 @@ use photocraft_text::warp::Warp;
 
 use super::{Affine, Arc, Document, LayerContent, LayerId, PhotocraftApp, Point, PoisonError, TextLayer, TextLayout, text_layer};
 
-/// Layout of a type layer (cached per document revision) and its text → document transform.
+/// Layout of a type layer (cached per document revision and shared font generation) and its text → document transform.
 pub fn layout(app: &mut PhotocraftApp, id: LayerId) -> Option<(Arc<TextLayout>, Affine, String)> {
     let dragged = crate::type_transform::current_transform(app, id);
     // Borrows the document in place (no clone): the canvas hover hit-tests type every frame.
     let st = app.session.active()?;
     let t = text_layer(&st.doc, id)?;
     let transform = dragged.unwrap_or(t.transform);
-    let key = (st.doc.id.0, st.revision, id.0);
+    let key = (st.doc.id.0, st.revision, photocraft_text::fonts::shared_generation(), id.0);
     if let Some((k, l)) = &app.type_layout
         && *k == key
     {
@@ -33,30 +33,31 @@ pub(crate) fn hit_layer(app: &mut PhotocraftApp, x: f64, y: f64) -> Option<Layer
     hit_layer_by(app, x, y, |app, id| layout(app, id).map(|(l, aff, _)| (l, aff)))
 }
 
-/// The layouts the canvas hover keeps, one per type layer, for one document revision: the hover asks every frame, and
-/// `layout` keeps a single entry, so with several type layers each would lay out the others again.
+/// The layouts the canvas hover keeps, one per type layer, for one document revision and shared font generation (an
+/// installed font can change a layout the revision does not see): the hover asks every frame, and `layout` keeps a
+/// single entry, so with several type layers each would lay out the others again.
 #[derive(Debug, Default)]
 pub(super) struct HoverLayouts {
-    key: Option<(u64, u64)>,
-    layouts: Vec<(LayerId, Arc<TextLayout>)>,
+    key: Option<(u64, u64, u64)>,
+    layouts: std::collections::HashMap<LayerId, Arc<TextLayout>>,
 }
 
 /// [`hit_layer`] for the canvas hover: each type layer's layout is kept in `cache` for the document revision, and none is
 /// laid out while the font scan still runs (`try_shared`, so the hover never waits for it): the shown pixels answer then.
 pub(super) fn hover_hit_layer(app: &mut PhotocraftApp, cache: &mut HoverLayouts, x: f64, y: f64) -> Option<LayerId> {
-    let key = app.session.active().map(|st| (st.doc.id.0, st.revision));
+    let key = app.session.active().map(|st| (st.doc.id.0, st.revision, photocraft_text::fonts::shared_generation()));
     if cache.key != key {
         cache.key = key;
         cache.layouts.clear();
     }
     hit_layer_by(app, x, y, |app, id| {
-        let kept = cache.layouts.iter().find(|(kept, _)| *kept == id).map(|(_, l)| l.clone());
+        let kept = cache.layouts.get(&id).cloned();
         let l = match kept {
             Some(l) => l,
             None => {
                 photocraft_text::try_shared()?;
                 let (l, _, _) = layout(app, id)?;
-                cache.layouts.push((id, l.clone()));
+                cache.layouts.insert(id, l.clone());
                 l
             }
         };
