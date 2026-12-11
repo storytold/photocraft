@@ -770,7 +770,7 @@ fn lasso_band_is_full_width_for_a_non_finite_y_or_a_huge_coordinate() {
 /// Select and Mask edits do, before rasterizing anything.
 #[test]
 fn lasso_refuses_too_many_edge_samples() {
-    let mut s = Session::new();
+    let mut s = crate::session();
     s.execute("file.new", json!({"width": 64, "height": 1000})).unwrap();
     let zigzag: Vec<[u32; 2]> = (0..80_000).map(|i| if i % 2 == 0 { [1, 0] } else { [2, 999] }).collect();
     let e = s.execute("select.lasso", json!({"points": zigzag})).unwrap_err().to_string();

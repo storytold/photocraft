@@ -76,18 +76,30 @@ fn scale_rect(r: Rect, sx: f64, sy: f64) -> Rect {
     )
 }
 
-/// Most slices one HTML export lays out (a table of at most about 4M cells).
-const MAX_HTML_SLICES: usize = 1024;
+/// Most grid cells (`columns × rows`) one HTML table may lay out (about 4M booleans in `taken`).
+const MAX_HTML_TABLE_CELLS: usize = 4_000_000;
 
-/// The HTML table for `cells` (rect, td body) over a `w`×`h` image: one column per distinct x
-/// edge, one row per y edge, colspan/rowspan per slice, and a spacer row fixing column widths.
-fn html_table(title: &str, w: u32, h: u32, cells: &[(Rect, String, String)], spacer: Option<&str>) -> String {
-    let mut xs: Vec<i32> = cells.iter().flat_map(|(r, _, _)| [r.x0, r.x1]).collect();
-    let mut ys: Vec<i32> = cells.iter().flat_map(|(r, _, _)| [r.y0, r.y1]).collect();
+/// Sorted, deduplicated x and y edges of `rects`.
+fn html_table_edges(rects: impl Iterator<Item = Rect>) -> (Vec<i32>, Vec<i32>) {
+    let mut xs = Vec::new();
+    let mut ys = Vec::new();
+    for r in rects {
+        xs.push(r.x0);
+        xs.push(r.x1);
+        ys.push(r.y0);
+        ys.push(r.y1);
+    }
     xs.sort_unstable();
     xs.dedup();
     ys.sort_unstable();
     ys.dedup();
+    (xs, ys)
+}
+
+/// The HTML table for `cells` (rect, td body) over a `w`×`h` image: one column per distinct x
+/// edge, one row per y edge, colspan/rowspan per slice, and a spacer row fixing column widths.
+fn html_table(title: &str, w: u32, h: u32, cells: &[(Rect, String, String)], spacer: Option<&str>) -> String {
+    let (xs, ys) = html_table_edges(cells.iter().map(|(r, _, _)| *r));
     // Sorted and deduplicated: bisect, so a document of many slices is laid out in n log n.
     let col = |x: i32| xs.binary_search(&x).unwrap_or(0);
     let row = |y: i32| ys.binary_search(&y).unwrap_or(0);
@@ -238,9 +250,11 @@ fn save_for_web_impl(s: &mut Session, p: &Value, write: &mut dyn FnMut(&str, &[u
     let given = |k: &str| p.get(k).and_then(Value::as_str).is_some_and(|v| !v.is_empty());
     // (Only the exports that lay out the slices: `dir`, or `path` with `slices`.)
     if p.get("html").and_then(Value::as_bool).unwrap_or(false) && (given("dir") || (given("path") && p.get("slices").is_some())) {
-        let n = slices::resolve(&s.active().ok_or(EngineError::NoDocument)?.doc).len();
-        if n > MAX_HTML_SLICES {
-            return Err(bad(cmd, format!("{n} slices are more than an HTML table of {MAX_HTML_SLICES} can lay out")));
+        let doc = &s.active().ok_or(EngineError::NoDocument)?.doc;
+        let (xs, ys) = html_table_edges(slices::resolve(doc).into_iter().map(|r| r.rect));
+        let cells = xs.len().saturating_sub(1).saturating_mul(ys.len().saturating_sub(1));
+        if cells > MAX_HTML_TABLE_CELLS {
+            return Err(bad(cmd, format!("HTML table of {cells} cells exceeds the {MAX_HTML_TABLE_CELLS}-cell limit")));
         }
     }
     // A refused implicit profile read must also leave a directly called platform export's move floating.
