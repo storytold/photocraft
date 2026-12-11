@@ -7,7 +7,16 @@ impl Session {
         let before = self.active_layer_stamp();
         let taken = self.undo_step();
         self.note_layer_change(before);
+        self.sync_mask_overlays_after(taken);
         taken
+    }
+
+    /// A history step taken outside `dispatch` brings back the Layer Mask Display Options the state
+    /// had; the live ones go back into the document, so a direct save keeps them (no history step).
+    fn sync_mask_overlays_after(&mut self, taken: bool) {
+        if taken {
+            self.sync_mask_overlays();
+        }
     }
 
     fn undo_step(&mut self) -> bool {
@@ -57,7 +66,7 @@ impl Session {
                 let keep_clean = st.keeps_clean(&before);
                 restore_target(st, layers);
                 channel_cmds::restore_view_after_undo(st, left);
-                crate::symmetry_cmds::restore_symmetry_after_undo(st, left);
+                crate::symmetry_cmds::restore_state_symmetry(st);
                 st.bump_revision(keep_clean);
                 st.last_damage = damage;
                 st.record_damage();
@@ -72,6 +81,7 @@ impl Session {
         let before = self.active_layer_stamp();
         let taken = self.redo_step();
         self.note_layer_change(before);
+        self.sync_mask_overlays_after(taken);
         taken
     }
 
@@ -83,6 +93,7 @@ impl Session {
         let keep_visibility = !self.visibility_undoable();
         let Some(st) = self.active_mut() else { return false };
         st.coalesce = None;
+        let left = st.history.row_id(st.history.past_len());
         let doc = st.doc.clone();
         match st.history.redo(doc) {
             Some((mut d, layers)) => {
@@ -98,7 +109,8 @@ impl Session {
                 let before = std::mem::replace(st.doc_mut(), d);
                 let keep_clean = st.keeps_clean(&before);
                 restore_target(st, layers);
-                crate::symmetry_cmds::clear_symmetry_after_redo(st);
+                channel_cmds::restore_view_after_redo(st, left);
+                crate::symmetry_cmds::restore_state_symmetry(st);
                 st.bump_revision(keep_clean);
                 st.last_damage = damage;
                 st.record_damage();
@@ -119,6 +131,7 @@ impl Session {
         let before = self.active_layer_stamp();
         let taken = self.rollback_step();
         self.note_layer_change(before);
+        self.sync_mask_overlays_after(taken);
         taken
     }
 
@@ -150,6 +163,7 @@ impl Session {
         // Taking back a selection-only step keeps a clean document clean, as Undo does (#6865).
         let keep_clean = st.keeps_clean(&before);
         restore_target(st, layers);
+        crate::symmetry_cmds::restore_state_symmetry(st);
         st.bump_revision(keep_clean);
         st.last_damage = damage;
         st.record_damage();

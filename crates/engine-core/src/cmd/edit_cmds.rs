@@ -139,9 +139,18 @@ fn has_doc(s: &Session) -> std::result::Result<(), String> {
     s.active().map(|_| ()).ok_or_else(|| "no document open".into())
 }
 
-/// Paste and New from Clipboard need only a clipboard: with no document open, they make one.
+/// New from Clipboard needs only a clipboard: it creates a document.
 fn has_clip_only(s: &Session) -> std::result::Result<(), String> {
-    s.clipboard.as_ref().map(|_| ()).ok_or_else(|| "the clipboard is empty".into())
+    clip_ready(s).map(|_| ())
+}
+
+/// The session clipboard, for the commands that read it: refused while a Copy job is still
+/// replacing it (its clip is then the older one), or when it is empty.
+pub(crate) fn clip_ready(s: &Session) -> std::result::Result<&Clip, String> {
+    if let Some(why) = s.clipboard_busy() {
+        return Err(why);
+    }
+    s.clipboard.as_ref().ok_or_else(|| "the clipboard is empty".into())
 }
 
 fn active_layer(s: &Session) -> std::result::Result<&Layer, String> {
@@ -156,6 +165,31 @@ fn has_pixels(s: &Session) -> std::result::Result<(), String> {
         LayerContent::Smart(_) => Err("the smart object is not directly editable".into()),
         _ => Err("the active layer has no pixels".into()),
     }
+}
+
+/// Layer › New › Group…, Artboard…, Frame from Layers, Layer Via Copy and Layer Via Cut are
+/// disabled in Bitmap, Indexed Color and Multichannel documents (#18163). Duotone was not
+/// measured and keeps today's behaviour.
+pub(crate) fn layer_new_mode_enabled(s: &Session) -> std::result::Result<(), String> {
+    let st = s.active().ok_or("no document open")?;
+    match st.doc.mode {
+        ColorMode::Bitmap => Err("not available in Bitmap mode".into()),
+        ColorMode::Indexed => Err("not available in Indexed Color mode".into()),
+        ColorMode::Multichannel => Err("not available in Multichannel mode".into()),
+        _ => Ok(()),
+    }
+}
+
+/// Layer Via Cut is greyed while a group around the active layer has Lock All (#18277) and in
+/// Bitmap, Indexed Color and Multichannel documents (#18163). A Lock All on the layer itself and
+/// the other lock kinds were not measured: the entry stays enabled and running it is refused.
+fn can_layer_via_cut(s: &Session) -> std::result::Result<(), String> {
+    layer_new_mode_enabled(s)?;
+    has_pixels(s)?;
+    let d = s.active().ok_or("no document open")?;
+    let path = d.active_layer.and_then(|id| d.doc.path_of(id)).unwrap_or_default();
+    let groups = path.split_last().map_or(&[][..], |(_, groups)| groups);
+    if d.doc.locks_at(groups).all { Err("the layer is in a locked group".into()) } else { Ok(()) }
 }
 
 /// Copy only reads: any layer that shows pixels will do, so a smart object, type or shape layer
@@ -175,7 +209,7 @@ fn can_copy(s: &Session) -> std::result::Result<(), String> {
 
 fn has_clip(s: &Session) -> std::result::Result<(), String> {
     has_doc(s)?;
-    s.clipboard.as_ref().map(|_| ()).ok_or_else(|| "the clipboard is empty".into())
+    clip_ready(s).map(|_| ())
 }
 
 fn active_id(s: &Session) -> Result<LayerId> {
@@ -189,6 +223,12 @@ fn active_id(s: &Session) -> Result<LayerId> {
 /// Copy or Select All, Copy costs a pointer per tile; only the other tiles are read and written,
 /// one at a time, instead of the whole area as one `f32` buffer.
 fn lift(src: &Surface, sel: Option<&Surface>, canvas: Rect) -> Result<Clip> {
+    lift_checked(src, sel, canvas, &|| Ok(()))
+}
+
+/// [`lift`], calling `check` before each batch of tiles: a cancelled Copy job stops there
+/// instead of converting the rest of a large canvas.
+fn lift_checked(src: &Surface, sel: Option<&Surface>, canvas: Rect, check: &dyn Fn() -> Result<()>) -> Result<Clip> {
     let fmt = src.format();
     let with_alpha = PixelFormat::new(fmt.mode, fmt.sample, true);
     let area = match sel {
@@ -202,6 +242,10 @@ fn lift(src: &Surface, sel: Option<&Surface>, canvas: Rect) -> Result<Clip> {
     // Only the selected area is read: converting the whole layer (a 24 MP Background gaining
     // alpha) cost about a second per Layer via Copy (#668).
     let mut shared = Vec::new();
+    let mut convert = Vec::new();
+    // Compared as stored bytes, not values: a float default of -0.0 equals 0.0 but is stored
+    // differently from the clip's own default, so its missing tiles must still be converted.
+    let blank_default = fmt.alpha && src.default_bytes().iter().all(|b| *b == 0);
     for tc in area.tiles() {
         let tr = tc.rect().intersect(&area);
         if fmt.alpha
@@ -213,8 +257,34 @@ fn lift(src: &Surface, sel: Option<&Surface>, canvas: Rect) -> Result<Clip> {
             shared.push((tc, tile.clone()));
             continue;
         }
-        let px = lift_region(src, sel, tr, with_alpha.channels())?;
-        out.try_write_region(tr, &px).map_err(|e| EngineError::Other(format!("not enough memory while copying pixels ({e}); the document was not changed")))?;
+        // Nothing to copy where the layer has no tiles and its default pixel is all zero: the
+        // clip's own default, so converting would write tiles that `prune` drops again.
+        if blank_default && !src.has_tiles_in(tr) {
+            continue;
+        }
+        convert.push(tr);
+    }
+    // The rest is converted tile by tile in parallel (a layer without alpha, a partial
+    // selection: every tile on a gigapixel canvas), a bounded batch at a time so at most a
+    // few tiles per thread are held as `f32` at once. Same pixels as converting them in order.
+    let n = with_alpha.channels();
+    #[cfg(not(target_arch = "wasm32"))]
+    let batch = rayon::current_num_threads().max(1) * 4;
+    #[cfg(target_arch = "wasm32")]
+    let batch = 1;
+    for rects in convert.chunks(batch) {
+        check()?;
+        #[cfg(not(target_arch = "wasm32"))]
+        let lifted: Vec<Result<Vec<f32>>> = {
+            use rayon::prelude::*;
+            rects.par_iter().map(|tr| lift_region(src, sel, *tr, n)).collect()
+        };
+        #[cfg(target_arch = "wasm32")]
+        let lifted: Vec<Result<Vec<f32>>> = rects.iter().map(|tr| lift_region(src, sel, *tr, n)).collect();
+        for (tr, px) in rects.iter().zip(lifted) {
+            out.try_write_region(*tr, &px?)
+                .map_err(|e| EngineError::Other(format!("not enough memory while copying pixels ({e}); the document was not changed")))?;
+        }
     }
     out.put_tiles(shared);
     out.prune();
@@ -267,11 +337,96 @@ fn merged_surface(doc: &Document) -> Surface {
     photocraft_compose::flatten_to_surface(doc, PixelFormat::new(fmt.mode, fmt.sample, true), None)
 }
 
+/// What [`copy`] reads its pixels from, captured on the UI thread so the reading can run as a
+/// job. Surfaces and documents are copy-on-write: capturing them clones pointers, not pixels.
+enum CopySource {
+    /// The visible document, flattened (Copy Merged).
+    Merged(std::sync::Arc<Document>),
+    /// A layer's own pixels.
+    Layer(Surface),
+    /// What a group, fill or adjustment layer (or several layers) shows, in a scratch document.
+    Shown(Box<Document>),
+}
+
+/// The artboard a copy lands on, settled once its bounds are known (see [`source_board`]).
+enum BoardPick {
+    Known(Option<(LayerId, Rect)>),
+    /// Copy Merged: the board under the middle of the copied area, from these (id, rect) pairs.
+    Under(Vec<(LayerId, Rect)>),
+}
+
+/// Copy / Copy Merged: [`plan_copy`] on the UI thread, the pixel reading as a background job.
+///
+/// Reading the pixels converts every tile that can't be shared, and Copy Merged flattens the
+/// whole document: tens of seconds on a large canvas. On the UI thread that froze the window
+/// until the Wayland compositor dropped it ("Broken pipe"), closing PhotoCraft. As a job the
+/// window keeps drawing; the document is locked meanwhile, and Paste anywhere waits for it
+/// ([`Session::clipboard_busy`]), so it can't take the older clip.
+///
+/// A copy of at most [`INLINE_COPY_PIXELS`] runs on the calling thread instead, as before: it
+/// takes well under a second, and input after it (a Paste, File › New's Clipboard preset) sees
+/// the new clip at once.
 fn copy(s: &mut Session, merged: bool) -> Result<Value> {
+    let (work, pixels) = plan_copy(s, merged)?;
+    if pixels <= INLINE_COPY_PIXELS {
+        let clip = work(&|| Ok(()))?;
+        return Ok(install_clip(s, clip));
+    }
+    crate::jobs::run(
+        s,
+        if merged { "Copy Merged" } else { "Copy" },
+        true,
+        move |ctx| {
+            ctx.progress(0.0, "Copying pixels");
+            work(&|| ctx.check())
+        },
+        |s, clip| Ok(install_clip(s, clip)),
+    )
+}
+
+/// [`copy`] on the calling thread, for Cut, which clears the pixels right after.
+fn copy_now(s: &mut Session) -> Result<Value> {
+    let clip = plan_copy(s, false)?.0(&|| Ok(()))?;
+    Ok(install_clip(s, clip))
+}
+
+/// The largest copy, in canvas pixels read, that [`copy`] runs on the calling thread: a 4K UHD
+/// frame (3840 × 2160 is 8.3 million). Larger copies run as a job.
+pub(crate) const INLINE_COPY_PIXELS: u64 = 1 << 23;
+
+/// Where `surf` can differ from blank, in whole tiles: its allocated tiles, or all of `canvas`
+/// when its default pixel isn't blank. Reads no pixels, so it is cheap on any canvas.
+fn coarse_extent(surf: &Surface, canvas: Rect) -> Rect {
+    if surf.default_bytes().iter().all(|b| *b == 0) { surf.tile_bounds().intersect(&canvas) } else { canvas }
+}
+
+fn rect_pixels(r: Rect) -> u64 {
+    u64::from(r.width()) * u64::from(r.height())
+}
+
+fn install_clip(s: &mut Session, clip: Clip) -> Value {
+    let b = clip.bounds;
+    *s.clipboard = Some(clip);
+    json!({"bounds": [b.x0, b.y0, b.width(), b.height()]})
+}
+
+/// The pixel work of a planned copy: given a cancel check, it builds the clip.
+trait CopyWork: FnOnce(&dyn Fn() -> Result<()>) -> Result<Clip> + Send + 'static {}
+impl<F: FnOnce(&dyn Fn() -> Result<()>) -> Result<Clip> + Send + 'static> CopyWork for F {}
+
+/// Everything [`copy`] needs from the session, checked now; the returned work reads the pixels
+/// and builds the clip, on any thread.
+/// `check` is called between steps and tile batches; an error (a cancelled job) stops the work.
+/// Also returns about how many canvas pixels the work reads: the whole canvas when it flattens
+/// the document, else the copied area rounded out to whole tiles.
+fn plan_copy(s: &Session, merged: bool) -> Result<(impl CopyWork, u64)> {
     let d = s.active().ok_or(EngineError::NoDocument)?;
     let canvas = d.doc.bounds();
-    let clip = if merged {
-        lift(&merged_surface(&d.doc), d.doc.selection.as_ref(), canvas)?
+    let selection = d.doc.selection.clone();
+    let (resolution, doc_id) = (d.doc.resolution_dpi, d.doc.id);
+    let (source, layers, pick) = if merged {
+        let boards = d.doc.artboards().into_iter().map(|(id, _, b)| (id, b.rect)).collect();
+        (CopySource::Merged(d.doc.clone()), None, BoardPick::Under(boards))
     } else {
         let id = d.active_layer.ok_or(EngineError::Other("no active layer".into()))?;
         let several = multi_copy_ids(d);
@@ -279,32 +434,58 @@ fn copy(s: &mut Session, merged: bool) -> Result<Value> {
         if let Some(copies) = &mut layers {
             copy_linked_sources(&d.doc, copies)?;
         }
-        match (d.doc.layer(id).and_then(Layer::surface).filter(|_| several.is_empty()), &layers) {
-            (Some(surf), _) => Clip { components: None, layers, ..lift(surf, d.doc.selection.as_ref(), canvas)? },
+        let source = match (d.doc.layer(id).and_then(Layer::surface).filter(|_| several.is_empty()), &layers) {
+            (Some(surf), _) => CopySource::Layer(surf.clone()),
             // A group or fill layer has no pixels of its own: the clipboard pixels are what it
             // shows. Adjustment layers show nothing by themselves, so their clip spans the canvas
             // they apply to: Paste places them as a full-canvas layer, and the UI still mirrors
             // the clip to the OS clipboard (an empty clip would let a stale OS image replace it).
             (None, Some(copies)) => {
-                let mut shown = (**copies).clone();
+                let mut shown = copies.clone();
                 for l in &mut shown.layers {
                     l.visible = true;
                 }
-                let clip = lift(&merged_surface(&shown), None, canvas)?;
+                CopySource::Shown(shown)
+            }
+            (None, None) => return Err(EngineError::Other("the active layer has no pixels".into())),
+        };
+        (source, layers, BoardPick::Known(source_board(d, false, Rect::EMPTY)))
+    };
+    let pixels = match (&source, &selection) {
+        (CopySource::Merged(_) | CopySource::Shown(_), _) => rect_pixels(canvas),
+        (CopySource::Layer(_), Some(m)) => rect_pixels(coarse_extent(m, canvas)),
+        (CopySource::Layer(surf), None) => rect_pixels(coarse_extent(surf, canvas)),
+    };
+    let work = move |check: &dyn Fn() -> Result<()>| {
+        let clip = match source {
+            CopySource::Merged(doc) => {
+                let flat = merged_surface(&doc);
+                check()?;
+                lift_checked(&flat, selection.as_ref(), canvas, check)?
+            }
+            CopySource::Layer(surf) => Clip { components: None, layers, ..lift_checked(&surf, selection.as_ref(), canvas, check)? },
+            CopySource::Shown(shown) => {
+                let flat = merged_surface(&shown);
+                check()?;
+                let clip = lift_checked(&flat, None, canvas, check)?;
                 let bounds = if clip.bounds.is_empty() { canvas } else { clip.bounds };
                 Clip { components: None, layers, bounds, ..clip }
             }
-            (None, None) => return Err(EngineError::Other("the active layer has no pixels".into())),
+        };
+        if clip.bounds.is_empty() {
+            return Err(EngineError::Other("Could not copy: the selected area is empty".into()));
         }
+        let board = match pick {
+            BoardPick::Known(board) => board,
+            BoardPick::Under(boards) => {
+                // The same middle a pasted layer is placed by, so a clip leaves and joins boards alike.
+                let (cx, cy) = crate::layer_place::centre(clip.bounds);
+                boards.into_iter().rev().find(|(_, r)| r.contains(cx, cy))
+            }
+        };
+        Ok(Clip { resolution: Some(resolution), source: Some(doc_id), board, ..clip })
     };
-    if clip.bounds.is_empty() {
-        return Err(EngineError::Other("Could not copy: the selected area is empty".into()));
-    }
-    let b = clip.bounds;
-    let board = source_board(d, merged, b);
-    let clip = Clip { resolution: Some(d.doc.resolution_dpi), source: Some(d.doc.id), board, ..clip };
-    *s.clipboard = Some(clip);
-    Ok(json!({"bounds": [b.x0, b.y0, b.width(), b.height()]}))
+    Ok((work, pixels))
 }
 
 /// The artboard a Copy took its pixels from (#8788): the board the copied layers sit in (the
@@ -469,9 +650,13 @@ pub(crate) fn clear_area(doc: &mut Document, id: LayerId, area: Rect, sel: Optio
     Ok(())
 }
 
-/// Paste as a new layer (or into the targeted mask or channel: [`paste_to_target`]). `in_place` keeps the original position; otherwise the pixels are centred
-/// on `center` (the view centre from the UI) or the canvas, unless they already overlap the canvas.
+/// Paste as a new layer (or into the targeted mask or channel: [`paste_to_target`]). A new raster layer is centred
+/// on the active selection, also when it was copied in this document (#21540). Explicit placement, an artboard
+/// shift and Paste in Place take priority.
 fn paste(s: &mut Session, p: &Value, in_place: bool) -> Result<Value> {
+    if !in_place && s.active().is_none() {
+        return Err(EngineError::NoDocument);
+    }
     let mode = super::vector_clipboard::mode(p)?;
     if let Some(mode) = mode {
         super::vector_clipboard::validate(s, p, in_place)?;
@@ -483,7 +668,7 @@ fn paste(s: &mut Session, p: &Value, in_place: bool) -> Result<Value> {
     crate::allocation::checkpoint("pasting pixels")?;
     let clip = s.clipboard.as_ref().cloned().ok_or(EngineError::Other("the clipboard is empty".into()))?;
     let Some(d) = s.active() else {
-        // Nothing open to paste into: the clipboard becomes a document of its own (#368).
+        // Retain the existing Paste in Place path. Ordinary Paste requires a document.
         return new_from_clipboard(s);
     };
     if mode.is_none() && crate::channel_cmds::target_of(p) != crate::channel_cmds::Target::Pixels {
@@ -504,7 +689,12 @@ fn paste(s: &mut Session, p: &Value, in_place: bool) -> Result<Value> {
     let fmt = d.doc.pixel_format();
     let shift = board_shift(&clip, &d.doc, d.active_layer, p, true);
     let board = shift.map(|(_, _, b)| b);
-    let (dx, dy) = shift.map(|(dx, dy, _)| (dx, dy)).unwrap_or_else(|| paste_offset(&clip, d.doc.id, canvas, p, in_place));
+    let selection = if !in_place && mode.is_none() && clip.layers.is_none() && clip.svg.is_none() {
+        d.doc.selection.as_ref().map(Surface::content_bounds).filter(|bounds| !bounds.is_empty())
+    } else {
+        None
+    };
+    let (dx, dy) = shift.map(|(dx, dy, _)| (dx, dy)).unwrap_or_else(|| paste_offset_with_selection(&clip, d.doc.id, canvas, p, in_place, selection));
     if mode.is_none()
         && let Some(layers) = clip.layers.as_deref().filter(|_| crate::layer_copy_cmds::layered(d.doc.mode))
     {
@@ -561,7 +751,7 @@ fn paste_layers(s: &mut Session, layers: &Document, dx: i32, dy: i32, board: Opt
         }
     }
     let styles = std::mem::take(&mut copies.text_styles);
-    let id = s.edit("Paste", |doc, active| {
+    let (id, pasted) = s.edit("Paste", |doc, active| {
         doc.patterns.extend(patterns);
         crate::layer_copy_cmds::land_text_styles(doc, styles);
         doc.metadata.psd_global_blocks.extend(linked);
@@ -577,14 +767,18 @@ fn paste_layers(s: &mut Session, layers: &Document, dx: i32, dy: i32, board: Opt
         }
         // Bottom to top, so they keep their order on the board.
         if let Some(b) = board {
-            for (id, clipped) in pasted {
+            for &(id, clipped) in &pasted {
                 join_board(doc, id, b, clipped);
             }
         }
         crate::cmd::layer_multi_cmds::check_group_depth(doc, "Paste")?;
         doc.selection = None;
-        active.ok_or(EngineError::Other("nothing to paste".into()))
+        let id = active.ok_or(EngineError::Other("nothing to paste".into()))?;
+        Ok((id, pasted))
     })?;
+    if pasted.len() > 1 {
+        crate::layer_multi_cmds::reselect(s, pasted.into_iter().map(|(id, _)| id).collect(), Some(id));
+    }
     Ok(json!({"layer": id.0, "offset": [dx, dy]}))
 }
 
@@ -594,12 +788,18 @@ fn paste_layers(s: &mut Session, layers: &Document, dx: i32, dy: i32, board: Opt
 /// inside, larger ones start at the canvas's top-left corner (#6759). `"clampToCanvas": false`
 /// skips that, for Paste Into / Outside, which centre on the selection.
 pub(crate) fn paste_offset(clip: &Clip, doc: DocId, canvas: Rect, p: &Value, in_place: bool) -> (i32, i32) {
+    paste_offset_with_selection(clip, doc, canvas, p, in_place, None)
+}
+
+fn paste_offset_with_selection(clip: &Clip, doc: DocId, canvas: Rect, p: &Value, in_place: bool, selection: Option<Rect>) -> (i32, i32) {
     let home = clip.source == Some(doc);
-    if in_place || (home && clip.bounds.intersect(&canvas) == clip.bounds && p.get("center").is_none()) {
+    let unplaced = p.get("center").is_none() && p.get("viewportCenter").is_none() && selection.is_none();
+    if in_place || (home && clip.bounds.intersect(&canvas) == clip.bounds && unplaced) {
         return (0, 0);
     }
-    let c = p.get("center").and_then(Value::as_array).filter(|a| a.len() >= 2).map(|a| (a[0].as_f64().unwrap_or(0.0), a[1].as_f64().unwrap_or(0.0)));
-    let (cx, cy) = c.unwrap_or((mid(canvas.x0, canvas.x1), mid(canvas.y0, canvas.y1)));
+    let point = |key| p.get(key).and_then(Value::as_array).filter(|a| a.len() >= 2).map(|a| (a[0].as_f64().unwrap_or(0.0), a[1].as_f64().unwrap_or(0.0)));
+    let center = |bounds: Rect| (mid(bounds.x0, bounds.x1), mid(bounds.y0, bounds.y1));
+    let (cx, cy) = point("center").or_else(|| selection.map(center)).or_else(|| point("viewportCenter")).unwrap_or_else(|| center(canvas));
     let b = clip.bounds;
     let (dx, dy) = ((cx - mid(b.x0, b.x1)).round(), (cy - mid(b.y0, b.y1)).round());
     if p.get("clampToCanvas").and_then(Value::as_bool) == Some(false) || b.is_empty() {
@@ -685,6 +885,7 @@ fn new_from_clipboard(s: &mut Session) -> Result<Value> {
     let mut l = Layer::raster(doc.next_layer_name("Layer"), target);
     *crate::pixels_mut(&mut l)? = if moved.format() == target { moved } else { moved.convert(target) };
     doc.layers.push(l);
+    doc.metadata.xmp = Some(crate::file_cmds::starting_xmp(&doc).into());
     let i = s.add_document(doc, None);
     // Clipboard content has never been saved; closing this tab must ask before discarding it.
     if let Some(st) = s.active_mut() {
@@ -754,6 +955,10 @@ fn merge_visible(s: &mut Session) -> Result<Value> {
         let fmt = if is_background { fmt } else { PixelFormat::new(fmt.mode, fmt.sample, true) };
         let mut merged = Layer::raster(base.name.clone(), fmt);
         merged.locks = base.locks;
+        // When the visible stack becomes a single Background, its history source is the original Background.
+        if is_background && visible.len() == doc.layers.len() {
+            merged.id = base.id;
+        }
         *crate::pixels_mut(&mut merged)? = crate::pixels::composite_layers(&solo, fmt, is_background.then_some([1.0, 1.0, 1.0]));
         let mid = merged.id;
         let mut out = Vec::with_capacity(doc.layers.len());
@@ -920,26 +1125,59 @@ fn transform_again_copy(s: &mut Session) -> Result<Value> {
     }
 }
 
+fn last_transform(s: &Session) -> Result<&Value> {
+    s.journal
+        .iter()
+        .rev()
+        .find(|(id, _)| id == "edit.transform")
+        .map(|(_, params)| params)
+        .ok_or_else(|| EngineError::Other("there is no transform to repeat".into()))
+}
+
+fn can_transform_again(s: &Session) -> std::result::Result<(), String> {
+    has_doc(s)?;
+    let last = last_transform(s).map_err(|error| error.to_string())?;
+    if let (Some(rect), Some(quad)) = (last.get("rect"), last.get("quad"))
+        && crate::channel_cmds::targeted_channel(s).is_none()
+        && let Ok(h) = transform_again_homography(rect, quad)
+        && !h.is_identity()
+        && (h.0[6].abs() >= 1e-12 || h.0[7].abs() >= 1e-12)
+        && s.active().is_some_and(|st| {
+            let selected = crate::transform_cmds::selection_targets(st);
+            crate::transform_cmds::box_targets(&st.doc, &selected)
+                .into_iter()
+                .any(|id| st.doc.layer(id).is_some_and(|layer| matches!(layer.content, LayerContent::Text(_))))
+        })
+    {
+        return Err("Distort and Perspective need rasterized type (Type › Rasterize Type Layer)".into());
+    }
+    Ok(())
+}
+
+/// The map saved for a four-corner transform. A rectangle and quad can also describe an affine edit.
+fn transform_again_homography(rect: &Value, quad: &Value) -> Result<photocraft_algo::transform::Homography> {
+    let coordinates = |value: &Value| -> Vec<f64> { value.as_array().map(|values| values.iter().filter_map(Value::as_f64).collect()).unwrap_or_default() };
+    let r = coordinates(rect);
+    let q: Vec<Vec<f64>> = quad.as_array().map(|rows| rows.iter().map(coordinates).collect()).unwrap_or_default();
+    if r.len() != 4 || q.len() != 4 || q.iter().any(|row| row.len() < 2) {
+        return Err(EngineError::Other("the last transform can't be repeated".into()));
+    }
+    photocraft_algo::transform::Homography::rect_to_quad(
+        [r[0], r[1], r[2], r[3]],
+        [[q[0][0], q[0][1]], [q[1][0], q[1][1]], [q[2][0], q[2][1]], [q[3][0], q[3][1]]],
+    )
+    .ok_or_else(|| EngineError::Other("the last transform can't be repeated".into()))
+}
+
 /// The `edit.transform` params that repeat the last transform on the layers `ids` (their frame
 /// together is the box it starts from).
 fn transform_again_params(s: &Session, ids: &[LayerId]) -> Result<Value> {
-    let (_, last) =
-        s.journal.iter().rev().find(|(id, _)| id == "edit.transform").cloned().ok_or(EngineError::Other("there is no transform to repeat".into()))?;
-    let (rect, quad) = (last.get("rect").cloned(), last.get("quad").cloned());
+    let last = last_transform(s)?;
+    let (rect, quad) = (last.get("rect"), last.get("quad"));
     let mut p = json!({"interpolation": last.get("interpolation").cloned().unwrap_or(json!("bicubic"))});
     match (rect, quad, last.get("matrix").cloned()) {
         (Some(r), Some(q), _) => {
-            let v = |x: &Value| -> Vec<f64> { x.as_array().map(|a| a.iter().filter_map(Value::as_f64).collect()).unwrap_or_default() };
-            let r = v(&r);
-            let q: Vec<Vec<f64>> = q.as_array().map(|a| a.iter().map(v).collect()).unwrap_or_default();
-            if r.len() != 4 || q.len() != 4 || q.iter().any(|row| row.len() < 2) {
-                return Err(EngineError::Other("the last transform can't be repeated".into()));
-            }
-            let h = photocraft_algo::transform::Homography::rect_to_quad(
-                [r[0], r[1], r[2], r[3]],
-                [[q[0][0], q[0][1]], [q[1][0], q[1][1]], [q[2][0], q[2][1]], [q[3][0], q[3][1]]],
-            )
-            .ok_or(EngineError::Other("the last transform can't be repeated".into()))?;
+            let h = transform_again_homography(r, q)?;
             let d = s.active().ok_or(EngineError::NoDocument)?;
             d.doc.layer(active_id(s)?).ok_or(EngineError::Other("no active layer".into()))?;
             let b = crate::transform_cmds::transform_bounds_of(&d.doc, ids);
@@ -1033,7 +1271,7 @@ fn edit_guide(s: &mut Session, p: &Value) -> Result<Value> {
     let index = p.get("index").and_then(Value::as_u64).ok_or(EngineError::Other("missing `index`".into()))?;
     let pos = guide_position(s, p, to)?;
     let color = guide_color(p)?;
-    s.edit("Edit Guide", |doc, _| {
+    s.edit("Edit Selected Guides", |doc, _| {
         let guides = &mut doc.guides;
         let list = if from { &guides.vertical } else { &guides.horizontal };
         let i = usize::try_from(index).ok().filter(|i| *i < list.len()).ok_or(EngineError::Other("no such guide".into()))?;
@@ -1056,7 +1294,7 @@ fn edit_guide(s: &mut Session, p: &Value) -> Result<Value> {
     Ok(Value::Null)
 }
 
-/// View › New Guide / guide moves (undoable, like Photoshop's "New Guide"/"Move Guide" states).
+/// View › New Guide / guide moves (undoable as "New Guide" and "Drag Guide").
 fn guide_cmd(s: &mut Session, p: &Value, op: &str) -> Result<Value> {
     let vertical = p.get("orientation").and_then(Value::as_str).unwrap_or("horizontal") == "vertical";
     // Move Guide can turn the guide (⌥ while dragging it, as in Photoshop): `toOrientation`.
@@ -1075,7 +1313,7 @@ fn guide_cmd(s: &mut Session, p: &Value, op: &str) -> Result<Value> {
     let index = p.get("index").and_then(Value::as_u64).map(|v| v as usize);
     let label = match op {
         "new" => "New Guide",
-        "move" => "Move Guide",
+        "move" => "Drag Guide",
         "delete" => "Delete Guide",
         _ => "Clear Guides",
     };
@@ -1130,7 +1368,8 @@ fn guide_cmd(s: &mut Session, p: &Value, op: &str) -> Result<Value> {
 const MAX_RULER_ORIGIN: f64 = 1.0e7;
 
 /// Move the rulers' zero point (`view.setRulerOrigin`), or put it back at the image's top-left
-/// (`view.resetRulerOrigin`, `p` = None). Undoable like the guides.
+/// (`view.resetRulerOrigin`, `p` = None). A view change: no history step (#19589), though the
+/// document still counts as modified.
 fn ruler_origin_cmd(s: &mut Session, p: Option<&Value>) -> Result<Value> {
     let origin = match p {
         None => [0.0, 0.0],
@@ -1145,7 +1384,7 @@ fn ruler_origin_cmd(s: &mut Session, p: Option<&Value>) -> Result<Value> {
         }
     };
     let label = if p.is_some() { "Set Ruler Origin" } else { "Reset Ruler Origin" };
-    s.edit(label, |doc, _| {
+    s.edit_with(label, false, |doc, _| {
         doc.ruler_origin = origin;
         Ok(())
     })?;
@@ -1196,7 +1435,7 @@ pub fn specs() -> Vec<CommandSpec> {
                 if let Some(k) = crate::channel_clip::paste_color_target(s, p) {
                     return crate::channel_clip::cut(s, id, k);
                 }
-                let r = copy(s, false)?;
+                let r = copy_now(s)?;
                 let bg = s.tools.background;
                 s.edit("Cut Pixels", |doc, _| clear_selected(doc, id, bg))?;
                 Ok(r)
@@ -1226,11 +1465,11 @@ pub fn specs() -> Vec<CommandSpec> {
             &["Edit"],
             Some("Cmd+V"),
             concat!(
-                r#"{"as":"pixels|path|shape"? (explicit mode: active layered document/composite only; SVG canvas is centred, Path/Shape require retained vector source),"center":[x,y]? (finite explicit coordinates within ±10 million; default keeps raster position when it overlaps the canvas),"clampToCanvas":bool=true (legacy mode only; keep the paste on the canvas, or at its top-left when larger),"#,
+                r#"{"as":"pixels|path|shape"? (explicit mode: active layered document/composite only; SVG canvas is centred, Path/Shape require retained vector source),"center":[x,y]? (finite explicit coordinates within ±10 million; default centres on the active selection, else keeps the original position when it fits the source document),"viewportCenter":[x,y]? (fallback view center if there is no selection placement),"clampToCanvas":bool=true (legacy mode only; keep the paste on the canvas, or at its top-left when larger),"#,
                 paste_target!(),
-                "} (with no document open: a new document from the clipboard)"
+                "}"
             ),
-            has_clip_only,
+            has_clip,
             |s, p| paste(s, p, false)
         ),
         spec!(
@@ -1251,14 +1490,14 @@ pub fn specs() -> Vec<CommandSpec> {
             has_clip,
             |s, p| paste(s, p, true)
         ),
-        spec!("layer.new.layerViaCopy", "Layer Via Copy", &["Layer", "New"], Some("Cmd+J"), "{}", has_doc, |s, _| layer_via(s, false)),
-        spec!("layer.new.layerViaCut", "Layer Via Cut", &["Layer", "New"], Some("Cmd+Shift+J"), "{}", has_pixels, |s, _| layer_via(s, true)),
+        spec!("layer.new.layerViaCopy", "Layer Via Copy", &["Layer", "New"], Some("Cmd+J"), "{}", layer_new_mode_enabled, |s, _| layer_via(s, false)),
+        spec!("layer.new.layerViaCut", "Layer Via Cut", &["Layer", "New"], Some("Cmd+Shift+J"), "{}", can_layer_via_cut, |s, _| layer_via(s, true)),
         spec!("layer.mergeVisible", "Merge Visible", &["Layer"], Some("Cmd+Shift+E"), "{}", has_doc, |s, _| merge_visible(s)),
         spec!("image.autoTone", "Auto Tone", &["Image"], Some("Cmd+Shift+L"), "{}", has_pixels, |s, _| auto_adjust(s, "tone")),
         spec!("image.autoContrast", "Auto Contrast", &["Image"], Some("Cmd+Alt+Shift+L"), "{}", has_pixels, |s, _| auto_adjust(s, "contrast")),
         spec!("image.autoColor", "Auto Color", &["Image"], Some("Cmd+Shift+B"), "{}", has_pixels, |s, _| auto_adjust(s, "color")),
         spec!("edit.toggleLastState", "Toggle Last State", &["Edit"], Some("Cmd+Alt+Z"), "{}", has_doc, |s, _| toggle_last_state(s)),
-        spec!("edit.transform.again", "Again", &["Edit", "Transform"], Some("Cmd+Shift+T"), "{}", has_doc, |s, _| transform_again(s)),
+        spec!("edit.transform.again", "Again", &["Edit", "Transform"], Some("Cmd+Shift+T"), "{}", can_transform_again, |s, _| transform_again(s)),
         spec!(
             "edit.transform.againCopy",
             "Transform Again on a Copy",
@@ -1314,3 +1553,19 @@ pub fn specs() -> Vec<CommandSpec> {
 
 #[cfg(test)]
 mod tests;
+
+#[cfg(test)]
+#[path = "flatten_history_match_tests.rs"]
+mod flatten_history_match_tests;
+
+#[cfg(test)]
+#[path = "layer_via_cut_locked_group_tests.rs"]
+mod layer_via_cut_locked_group_tests;
+
+#[cfg(test)]
+#[path = "transform_again_needs_prior_tests.rs"]
+mod transform_again_needs_prior_tests;
+
+#[cfg(test)]
+#[path = "layer_new_special_modes_tests.rs"]
+mod layer_new_special_modes_tests;
