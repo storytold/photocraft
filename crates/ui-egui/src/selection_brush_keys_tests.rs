@@ -53,7 +53,7 @@ fn press_key(h: &mut Harness<'static, Box<PhotocraftApp>>, key: Key, mods: Modif
 fn pick(app: &mut PhotocraftApp) {
     app.ui.tool = Tool::SelectionBrush;
     crate::paint_mouse::sync_tool_brush(app);
-    app.sync_views();
+    crate::canvas::testing::open_fitted(app);
 }
 
 fn at(app: &PhotocraftApp, x: i32, y: i32) -> i32 {

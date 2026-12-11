@@ -163,6 +163,13 @@ pub fn shadow_see_through(layer: &Layer) -> f32 {
     if matches!(layer.blend, BlendMode::Normal | BlendMode::Dissolve | BlendMode::PassThrough) { 1.0 - layer.fill_opacity.clamp(0.0, 1.0) } else { 1.0 }
 }
 
+/// Blend Interior Effects as Group with Fill below 100 %: the interior effects are combined with
+/// the layer's content first, and Fill applies to that combination (`paint_interior`). Shared by
+/// the CPU path and the GPU planner.
+pub fn groups_interior(layer: &Layer) -> bool {
+    layer.advanced.blend_interior && layer.fill_opacity < 1.0
+}
+
 /// Blend Interior Effects as Group off (Photoshop's default): the layer's mode applies to its
 /// own pixels only, and the interior effects paint over the blended result. The layer is merged
 /// into the backdrop before they paint, so an Overlay colour overlay on a black Color-mode layer
@@ -444,6 +451,12 @@ impl<'a> EffectPass<'a> {
         } else if self.maps.outline {
             let o = self.maps.crop(&self.maps.shape, big, 0.0);
             Map { w, h, v: o.v.iter().zip(&content.px).enumerate().map(|(i, (o, p))| o.max(self.union(i, p[3]))).collect() }
+        } else if crate::extents::fills_past_canvas(self.layer) {
+            // Past the canvas the content stops but the fill doesn't: the maps' shape goes on
+            // there (#9048), so an exterior effect isn't painted along the canvas border. The maps'
+            // shape is already masked and holds the stroke: joined after the union, as above.
+            let o = self.maps.crop(&self.maps.shape, big, 0.0);
+            Map { w, h, v: o.v.iter().zip(&content.px).enumerate().map(|(i, (o, p))| o.max(self.union(i, p[3]))).collect() }
         } else {
             Map { w, h, v: content.px.iter().enumerate().map(|(i, p)| self.union(i, p[3])).collect() }
         }
@@ -477,7 +490,7 @@ impl<'a> EffectPass<'a> {
     /// Blend Interior Effects as Group: the interior effects (overlays, satin, inner glow) are
     /// combined with the content first, and fill opacity applies to the combination.
     fn interior_group(&self) -> bool {
-        self.layer.advanced.blend_interior && self.layer.fill_opacity < 1.0
+        groups_interior(self.layer)
     }
 
     /// The layer's own pixels at fill opacity, with their alpha made relative to `shape`.
@@ -551,10 +564,10 @@ impl<'a> EffectPass<'a> {
         let Some(vs) = self.vstroke else {
             return;
         };
-        let fill = self.layer.fill_opacity;
+        let opacity = if crate::split_layer_fill(self.layer) { 1.0 } else { self.layer.fill_opacity };
         for (i, ((p, s), a)) in lay.px.iter_mut().zip(&vs.stroke.px).zip(&shape.v).enumerate() {
             if s[3] > 0.0 && inside(*a) {
-                *p = psblend::composite(BlendMode::Normal, *p, [s[0], s[1], s[2], fill * (self.kmask(i) * s[3] / a).min(1.0)], 1.0);
+                *p = psblend::composite(BlendMode::Normal, *p, [s[0], s[1], s[2], opacity * (self.kmask(i) * s[3] / a).min(1.0)], 1.0);
             }
         }
     }
@@ -822,21 +835,21 @@ fn burst_gradient(st: &photocraft_doc::StrokeFx) -> Option<&photocraft_doc::Grad
     }
 }
 
-/// Shape Burst positions of a stroke's inside part, from the depth `din` of each pixel: the
-/// distance from the layer's edge (the stroke's outer border), or for a Center stroke from its
-/// inner border.
-fn burst_inside(st: &photocraft_doc::StrokeFx, din: &[f32]) -> Vec<f32> {
+/// Sample Shape Burst on the inside part of the stroke, from the layer's edge or, for a
+/// Center stroke, from the stroke's inner border.
+fn burst_inside(st: &photocraft_doc::StrokeFx, din: &[f32]) -> impl Fn(usize) -> f32 {
     let (in_w, _) = stroke_widths(st);
     let center = st.position == StrokePosition::Center;
-    din.iter().map(|&d| shape_burst_t(if center { in_w - d } else { d }, st.size, center)).collect()
+    let size = st.size;
+    move |i| din.get(i).map_or(0.0, |&d| shape_burst_t(if center { in_w - d } else { d }, size, center))
 }
 
-/// Shape Burst positions of a stroke's outside part, from the distance `dout` of each pixel to
-/// the layer: measured from the stroke's outer border.
-fn burst_outside(st: &photocraft_doc::StrokeFx, dout: &[f32]) -> Vec<f32> {
+/// Sample Shape Burst on the outside part, measuring from the stroke's outer border.
+fn burst_outside(st: &photocraft_doc::StrokeFx, dout: &[f32]) -> impl Fn(usize) -> f32 {
     let (_, out_w) = stroke_widths(st);
     let center = st.position == StrokePosition::Center;
-    dout.iter().map(|&d| shape_burst_t(out_w - d, st.size, center)).collect()
+    let size = st.size;
+    move |i| dout.get(i).map_or(0.0, |&d| shape_burst_t(out_w - d, size, center))
 }
 
 /// (inside width, outside width) of a stroke.
