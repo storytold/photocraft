@@ -2,6 +2,7 @@ use craft::imaging::ui::live_preview::{PreviewSession, settings_hash};
 use craft::ui::canvas::PixelRect;
 use craft::ui::dialog::StackDialog as _;
 use craft::ui::patterns::form_dialogs::HostedParamDialog;
+use photocraft_engine::color_cmds::ColorExt;
 
 use super::display::canvas_display;
 use super::textures::texture_buffer;
@@ -29,22 +30,51 @@ mod tests;
 /// the very stall this avoids.
 pub(crate) fn filter_preview_factor(app: &PhotocraftApp, doc: &Document, cmd: &str, params: &serde_json::Value) -> u32 {
     // A smart filter edit re-renders the whole stack: every stage constrains the factor.
-    let k = crate::filter_dialog::smart_preview_factor(doc, cmd, params, crate::proxy::preview_factor(doc, crate::proxy::reduced_previews(app)));
-    if cfg!(target_arch = "wasm32") { k } else { crate::proxy::view_factor(k, app.current_zoom(), doc.size.area()) }
+    let k = crate::filter_dialog::smart_preview_factor(doc, cmd, params, crate::proxy::app_factor(app, doc));
+    filter_preview_view_limit(app, doc, k)
 }
 
-/// The open Smart Filter adjustment editor with its Preview box on: its dialog id, the adjustment command, the
-/// captured Smart Filter target and the settings it would send. A plain adjustment dialog previews through
-/// `adjust_preview` instead.
-fn smart_adjust_preview(app: &PhotocraftApp) -> Option<(craft::ui::dialog::DialogId, String, serde_json::Value, serde_json::Value)> {
+/// Plan an ordinary filter request, preserving the Smart Filter planner when the request targets a Smart Object.
+pub(crate) fn direct_filter_preview_factor(app: &PhotocraftApp, doc: &Document, cmd: &str, params: &serde_json::Value) -> u32 {
+    if cmd == "filter.noise.median"
+        && let Ok(id) = photocraft_engine::commands::layer_param(&app.session, params)
+        && doc.layer(id).is_some_and(|layer| matches!(layer.content, photocraft_doc::LayerContent::Raster(_)))
+    {
+        // Check the rounded radius at the actual view ceiling. A smaller factor can fit it less well.
+        let k = filter_preview_view_limit(app, doc, crate::proxy::app_factor(app, doc));
+        return crate::filter_dialog::median_preview_factor(params, k);
+    }
+    filter_preview_factor(app, doc, cmd, params)
+}
+
+fn filter_preview_view_limit(app: &PhotocraftApp, doc: &Document, k: u32) -> u32 {
+    if cfg!(target_arch = "wasm32") { k } else { crate::proxy::view_factor(k, app.current_zoom(), crate::proxy::planning_area(app, doc)) }
+}
+
+/// The open adjustment dialog (a plain one or a Smart Filter edit) while its preview shows: its dialog id and what OK
+/// would run (`adjust_dialog::confirmed_command`). A plain dialog previews through `adjust_preview`'s layer path where
+/// that matches the command (checked before this); every other target (a mask, the Quick Mask, a channel, a mode or
+/// layer the layer path refuses) runs the command here. A compare hold shows the original, as on the layer path.
+fn adjust_request(app: &PhotocraftApp) -> Option<(craft::ui::dialog::DialogId, String, serde_json::Value)> {
     let open = crate::adjust_dialog::open_value(app)?;
-    let (_, captured) = open.smart_filter.as_ref()?;
     let hosted = crate::adjust_dialog::hosted(app, open.id)?;
-    if !hosted.is_previewing() {
+    if !hosted.is_previewing() || hosted.is_comparing() {
         return None;
     }
-    let params = crate::adjust_dialog::smart_filter_params(app, open, hosted.value(), hosted.edited()).ok()?;
-    Some((open.id, open.command.clone(), captured.clone(), params))
+    let (cmd, params, _) = crate::adjust_dialog::confirmed_command(app, open, hosted.value(), hosted.edited()).ok()?;
+    Some((open.id, cmd, params))
+}
+
+/// An open preview dialog's request: the dialog, its command and its parameters.
+type PreviewRequest = (craft::ui::dialog::DialogId, String, String);
+
+/// What the canvas shows of an open filter or adjustment dialog's preview, for the document area's version
+/// (`region_versions::canvas`): the request the dialog asks for (its fields change with no command) and the result
+/// on screen, with whether OK's job is running.
+pub(crate) fn canvas_key(app: &PhotocraftApp) -> (Option<PreviewRequest>, Option<(usize, bool)>) {
+    let request = adjust_request(app).map(|(id, command, params)| (id, command, params.to_string()));
+    let shown = app.filter_preview.as_ref().map(|p| (p.result.as_ref().map_or(0, |doc| std::sync::Arc::as_ptr(doc) as usize), p.committing));
+    (request, shown)
 }
 
 /// Live preview for an open filter dialog: run the filter on the proxy and upload it. With
@@ -53,6 +83,9 @@ fn smart_adjust_preview(app: &PhotocraftApp) -> Option<(craft::ui::dialog::Dialo
 /// deterministic inline path (#1676), which also lets headless/CPU tests inspect previews
 /// without a GPU texture.
 pub(crate) fn ensure_filter_preview(app: &mut PhotocraftApp, idx: usize, ctx: &egui::Context) -> Option<(u32, u64, [u32; 2])> {
+    // Alt+P toggles the Calculations dialog's Preview box: the pinned framework draws the box but keys no
+    // shortcut to it, and the canvas pass is where a live preview is asked for (#14530).
+    crate::dialogs::calculations_ui::preview_shortcut(app, ctx);
     if let Some(held) = committed_filter_preview(app, idx) {
         return held;
     }
@@ -64,9 +97,8 @@ pub(crate) fn ensure_filter_preview(app: &mut PhotocraftApp, idx: usize, ctx: &e
         return None;
     }
     // The open dialog with its Preview box on, whichever family hosts it; its key is the command.
-    let (id, cmd, params) = if let Some((id, key, captured, params)) = smart_adjust_preview(app) {
-        let (cmd, params) = crate::smart_filter_dialog::params_command(app, &captured, &key, params).ok()?;
-        (id, cmd, params)
+    let (id, cmd, params) = if let Some(request) = adjust_request(app) {
+        request
     } else {
         let (id, key, dialog_fields, fields) = {
             let d = app.framework.dialogs.get::<HostedParamDialog>()?;
@@ -86,6 +118,10 @@ pub(crate) fn ensure_filter_preview(app: &mut PhotocraftApp, idx: usize, ctx: &e
             crate::smart_filter_dialog::blend_command(app, &target, &dialog_fields).ok()?
         } else if crate::smart_filter_dialog::is_target(&target) {
             crate::smart_filter_dialog::params_command(app, &target, &key, crate::filter_dialog::params_of(&fields)).ok()?
+        } else if key == crate::dialogs::calculations_ui::COMMAND {
+            // Calculations previews the result channel as a grey image over the whole canvas, not the
+            // (unchanged) post-OK document: the values run as their New Document result (#14530).
+            crate::dialogs::calculations_ui::preview_request(app, &fields)
         } else {
             (key.clone(), app.with_mask_target(&key, crate::filter_dialog::params_of(&fields)))
         };
@@ -95,7 +131,7 @@ pub(crate) fn ensure_filter_preview(app: &mut PhotocraftApp, idx: usize, ctx: &e
     let st = app.session.documents().get(idx)?;
     let bounds = st.doc.bounds();
     // Fade previews at full size: it blends one area, like OK does, and has no proxy (#8230).
-    let k = if cmd == FADE { 1 } else { filter_preview_factor(app, &st.doc, &cmd, &params) };
+    let k = if cmd == FADE { 1 } else { direct_filter_preview_factor(app, &st.doc, &cmd, &params) };
     let request = crate::filter_dialog::FilterPreviewKey {
         doc: st.doc.id,
         revision: st.revision,
@@ -146,7 +182,7 @@ pub(crate) fn ensure_filter_preview(app: &mut PhotocraftApp, idx: usize, ctx: &e
         if !fresh && !app.filter_preview_worker.busy() {
             let doc = app.session.documents().get(idx)?.doc.clone();
             let documents: Vec<_> = app.session.documents().iter().map(|d| d.doc.clone()).collect();
-            let color = app.session.color.settings.clone();
+            let color = app.session.color().settings.clone();
             let task = request.clone();
             let fade = fade_job(app, &task);
             if let Err(error) = app.filter_preview_worker.start(request.clone(), ctx.clone(), move |cancel| {
@@ -177,7 +213,7 @@ pub(crate) fn ensure_filter_preview(app: &mut PhotocraftApp, idx: usize, ctx: &e
             }
         }
         if app.filter_preview_worker.busy() {
-            ctx.request_repaint_after(std::time::Duration::from_millis(16));
+            craft::ui::runtime::frame::request_repaint_after(ctx, std::time::Duration::from_millis(16).as_secs_f64());
         }
         let preview = app.filter_preview.as_ref()?;
         // Keep the last preview during a drag, but never one from another source or dialog. It is
@@ -207,7 +243,7 @@ pub(crate) fn ensure_filter_preview(app: &mut PhotocraftApp, idx: usize, ctx: &e
                 None,
                 request.target,
                 &documents,
-                &app.session.color.settings,
+                &app.session.color().settings,
                 Some(request.tool_colors),
             ),
         }
@@ -225,12 +261,13 @@ pub(crate) fn ensure_filter_preview(app: &mut PhotocraftApp, idx: usize, ctx: &e
 const FADE: &str = "edit.fade";
 
 /// The preview session of `key`: everything that makes two requests the same target at any scale (document,
-/// revision, active layer, dialog and its open, and the target, sources, command, tool colours and Match Color's source layer),
-/// not the other parameters and not `k`. A frame of another session is foreign to the dialog's preview.
+/// revision, active layer, dialog and its open, the channel target, the addressed document, layer and mask or
+/// filter mask of the parameters, sources, command, tool colours and Match Color's source layer), not the other
+/// parameters and not `k`. A frame of another session is foreign to the dialog's preview.
 pub(crate) fn session_of(key: &crate::filter_dialog::FilterPreviewKey) -> PreviewSession {
     let layer = key.active.map_or(0, |l| l.0 + 1);
-    let source_layer = key.params.get("sourceLayer");
-    let target = format!("{:?}|{:?}|{}|{:?}|{:?}", key.target, key.sources, key.command, key.tool_colors, source_layer);
+    let addressed = ["document", "layer", "target", "sourceLayer"].map(|name| key.params.get(name));
+    let target = format!("{:?}|{:?}|{}|{:?}|{:?}", key.target, key.sources, key.command, key.tool_colors, addressed);
     PreviewSession::new(key.doc.0, key.revision, layer).and(key.dialog.value()).and(key.open).and(settings_hash(&[target.as_bytes()]))
 }
 
@@ -344,11 +381,11 @@ pub(super) fn ensure_proxy_preview(app: &mut PhotocraftApp, idx: usize, zoom: f3
         (st.doc.id, st.revision, st.doc.clone())
     };
     // Low-resolution previews off: k is 1 and the canvas shows `display_doc` (full size).
-    let mut k = crate::proxy::preview_factor(&doc, crate::proxy::reduced_previews(app));
+    let mut k = crate::proxy::app_factor(app, &doc);
     // Zoomed in, a proxy coarser than the screen showed the drag in k-pixel blocks (#5764): when
     // the wgpu compositor draws the full-size document, use a proxy only as coarse as the screen
     // (none at 50 % and closer). Otherwise the full size would be a CPU composite per change.
-    let fine = crate::proxy::view_factor(k, zoom, doc.size.area());
+    let fine = crate::proxy::view_factor(k, zoom, crate::proxy::planning_area(app, &doc));
     if fine < k && app.gpu.as_ref().is_some_and(|g| g.supports(&doc)) {
         k = fine;
     }
