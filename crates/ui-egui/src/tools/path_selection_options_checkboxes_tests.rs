@@ -263,6 +263,31 @@ fn the_drag_readout_shows_the_aligned_offset() {
     }
 }
 
+/// An Alt-drag copies the component by the pointer's travel (#13280), so its readout shows that, not the Align Edges
+/// distance of a move, and the copy lands there (local CodeRabbit on the main merge).
+#[test]
+fn an_alt_drag_readout_shows_the_distance_the_copy_moves() {
+    use craft::ui::runtime::env::{Env, UnitKind};
+    let alt = Modifiers { alt: true, ..Modifiers::NONE };
+    let mut app = PhotocraftApp::new(photocraft_engine::Session::new(), crate::Services::default());
+    app.run("file.new", json!({"width": 200, "height": 100})).unwrap();
+    app.ui.tool = Tool::PathSelection;
+    app.ui.extras.snap = false;
+    let id = shape(&mut app, true);
+    tool_event(&mut app, ToolEvent::Down { x: 20.0, y: 20.0, pressure: 1.0 }, alt);
+    tool_event(&mut app, ToolEvent::Move { x: 21.5, y: 21.0, pressure: 1.0 }, alt);
+    let response = tool_event_response(&mut app, ToolEvent::Move { x: 23.0, y: 22.0, pressure: 1.0 }, alt);
+    let readout = response.readout.expect("the copied shape requests a readout");
+    let units = Env::of_root(app.ctx()).units();
+    let values = readout.rows.iter().map(|(_, value)| value.clone()).collect::<Vec<_>>();
+    assert_eq!(values, [3.0, 2.0].map(|v: f64| units.text(UnitKind::Pixels, v, 1..=1)).to_vec());
+    tool_event(&mut app, ToolEvent::Up { x: 23.0, y: 22.0 }, alt);
+    let LayerContent::Shape(sh) = &app.session.active().unwrap().doc.layer(id).unwrap().content else { panic!("not a shape") };
+    assert_eq!(sh.path.subpaths.len(), 2, "the Alt-drag copied the rectangle");
+    let copy = sh.path.subpaths[1].knots.iter().map(|k| k.anchor.x).fold(f64::INFINITY, f64::min);
+    assert!((copy - 13.3).abs() < 1e-9, "the copy moved 3 px: {copy}");
+}
+
 /// Constrain Path Dragging is not part of a Path Selection tool preset, as in the reference
 /// application: + doesn't store it, and choosing a preset that holds it leaves the checkbox alone.
 #[test]
