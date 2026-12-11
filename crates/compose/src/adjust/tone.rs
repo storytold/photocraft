@@ -66,7 +66,12 @@ fn tone_luts_qc(adj: &Adjustment, quantum: Option<f32>, curve_levels: bool) -> [
             // the 4096-entry table: a pencil step between levels 128 and 129 would otherwise give
             // level 128 a small fraction that rounds up to level 4 and wakes a composite step there.
             let master_levels = if *space == ToneSpace::Lab { curve_samples::<LEVELS>(&[]) } else { curve_samples_mode::<LEVELS>(master, *pencil) };
-            let row = |c: &[CurvePoint], level: Option<f32>| match level {
+            // A 16-bit Lab document's a and b curves (measured in Photoshop): the 0..255
+            // grid spans the whole 16-bit range, 0..65535, while a stored a or b reaches 1.0 at 255
+            // of 256 steps, so the curve is entered at 256/257 of the stored value and its result
+            // scaled back. The L curve (index 0) matches without it.
+            let lab16 = *space == ToneSpace::Lab && quantum == crate::adjustment_quantum(SampleType::U16);
+            let row = |c: &[CurvePoint], level: Option<f32>, ab: bool| match level {
                 Some(q) => {
                     let channel = curve_samples_mode::<LEVELS>(c, *pencil);
                     let index = |v: f32| (whole_levels(v, Some(q)) * q).round().clamp(0.0, q) as usize;
@@ -77,13 +82,17 @@ fn tone_luts_qc(adj: &Adjustment, quantum: Option<f32>, curve_levels: bool) -> [
                         })
                         .collect()
                 }
+                None if ab && lab16 => {
+                    let table = curve_lut_mode(c, *pencil);
+                    (0..LUT_SIZE).map(|k| lut(&table, x(k) * LAB16_STORED) / LAB16_STORED).collect()
+                }
                 None => curve_lut_mode(c, *pencil).iter().map(|&v| lut(&m, v)).collect(),
             };
             [
-                row(&per_channel[0], level),
-                row(&per_channel[1], level),
-                row(&per_channel[2], level),
-                row(if *space == ToneSpace::Cmyk { black } else { &[] }, None),
+                row(&per_channel[0], level, false),
+                row(&per_channel[1], level, true),
+                row(&per_channel[2], level, true),
+                row(if *space == ToneSpace::Cmyk { black } else { &[] }, None, false),
             ]
         }
         _ => std::array::from_fn(|_| (0..LUT_SIZE).map(x).collect()),
@@ -500,6 +509,10 @@ pub fn curve_lut_mode(points: &[CurvePoint], pencil: bool) -> Vec<f32> {
 pub fn curve_map_lut(points: &[CurvePoint]) -> Vec<f32> {
     curve_map_samples::<LUT_SIZE>(points)
 }
+
+/// 256/257: a 16-bit Lab a or b as a fraction of the 16-bit range (65280 of 65535 at +127), against
+/// its stored 0..1 over -128..127 (see `a_16_bit_lab_curve_follows_the_full_16_bit_range`).
+const LAB16_STORED: f32 = 256.0 / 257.0;
 
 /// Whole 8-bit levels: the sample count [`tone_luts_qc`] evaluates an 8-bit RGB Curves at.
 const LEVELS: usize = 256;
