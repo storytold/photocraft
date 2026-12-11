@@ -4,6 +4,8 @@
 
 use crate::color_cmds::ColorExt;
 use crate::presets::PresetsExt;
+use std::collections::{BTreeMap, BTreeSet};
+
 use serde::{Deserialize, Serialize};
 use serde_json::{Value, json};
 
@@ -140,8 +142,33 @@ fn migrate_reference_point(v: &mut Value) {
 /// section errors out.
 pub fn parse_legacy_prefs(bytes: &[u8]) -> std::result::Result<(SavedPrefs, Vec<craft::settings::SectionError>), String> {
     let text = std::str::from_utf8(bytes).map_err(|e| format!("preferences: {e}"))?;
-    let (saved, invalid) = parse_prefs_json(text)?;
+    let (mut saved, invalid) = parse_prefs_json(text)?;
+    remap_legacy_window_ids(&mut saved.prefs);
     Ok((saved, invalid.iter().map(reset_value).collect()))
+}
+
+/// Old JSON could store a floating Properties window with its high bit set. Dock window IDs
+/// identify windows, while panel names hold their placement references. Give each out-of-range
+/// ID one unused TOML integer, shared across the live, named and old Reset layouts.
+fn remap_legacy_window_ids(prefs: &mut Preferences) {
+    const MAX_TOML_ID: u64 = i64::MAX as u64;
+    let windows: Vec<_> = std::iter::once(&mut prefs.panel_layout)
+        .chain(prefs.workspaces.values_mut())
+        .filter_map(|layout| layout.get_mut("docking")?.as_object_mut())
+        .flat_map(|workspace| workspace.iter_mut())
+        .filter(|(name, _)| matches!(name.as_str(), "layout" | "saved"))
+        .filter_map(|(_, layout)| layout.get_mut("floating")?.as_array_mut())
+        .flatten()
+        .filter_map(|window| window.get_mut("id"))
+        .collect();
+    let used: BTreeSet<_> = windows.iter().filter_map(|id| id.as_u64()).collect();
+    let free = (1..=MAX_TOML_ID).filter(|id| !used.contains(id));
+    let remapped: BTreeMap<_, _> = used.range((MAX_TOML_ID + 1)..).copied().zip(free).collect();
+    for id in windows {
+        if let Some(replacement) = id.as_u64().and_then(|old| remapped.get(&old)) {
+            *id = json!(replacement);
+        }
+    }
 }
 
 /// [`parse_legacy_prefs`] over the store's read of the one legacy path ([`store_options`] names only
@@ -175,6 +202,18 @@ pub fn store_options(dir: Option<&std::path::Path>) -> craft::settings::OpenOpti
 #[cfg(not(target_arch = "wasm32"))]
 pub fn read_saved(dir: Option<&std::path::Path>) -> SavedPrefs {
     craft::settings::SettingsStore::read(&store_options(dir)).0
+}
+
+/// Takes the session's form of the preset libraries as what `store` loaded (#20819): a file an
+/// older version wrote spells out the built-in libraries, which the session leaves out. Only the
+/// store's value and merge base change; nothing is written. The file takes the new form at its
+/// next save, and as the left-out libraries are then in neither this store's base nor its value,
+/// that save leaves alone a library another instance changed meanwhile, whenever it saved.
+/// Returns whether the form differed.
+#[cfg(not(target_arch = "wasm32"))]
+pub fn settle_loaded(store: &mut craft::settings::SettingsStore<SavedPrefs>, session: &Session) -> bool {
+    let presets = session.saved_prefs().presets;
+    store.update_loaded(|p| p.presets = presets)
 }
 
 /// A value the load reset, in the form the settings store reports it: the dotted key path as the
@@ -248,7 +287,11 @@ impl SavedPrefsExt for Session {
     }
 
     fn saved_prefs(&self) -> SavedPrefs {
-        SavedPrefs { prefs: self.prefs().clone(), color_settings: self.color().settings.clone(), presets: self.presets().to_json(self) }
+        // As the file holds them, without nulls (`strip_nulls`): otherwise the store, which loaded
+        // them from the file, never finds them equal and every launch rewrites the file.
+        let mut presets = self.presets().to_saved_json(self);
+        strip_nulls(&mut presets);
+        SavedPrefs { prefs: self.prefs().clone(), color_settings: self.color().settings.clone(), presets }
     }
 
     fn set_saved_prefs(&mut self, saved: SavedPrefs) -> Vec<InvalidPref> {
@@ -276,7 +319,7 @@ impl SavedPrefsExt for Session {
         photocraft_compose::psblend::set_text_gamma(self.color().settings.text_gamma());
         photocraft_compose::multichannel::set_spot_dot_gain(self.color().settings.spot_dot_gain);
         self.prefs.edit(|p| *p = prefs);
-        self.load_presets_json(presets);
+        self.load_saved_presets_json(presets);
         self.apply_prefs();
         invalid
     }
