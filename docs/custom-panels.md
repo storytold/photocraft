@@ -93,7 +93,7 @@ Every change is a shell command, so agents can build panels through the control 
 | `window.customPanel.run` | `panel`, `index` | Presses a button |
 | `window.customPanel.list` | | All panels |
 | `window.customPanel.export` / `import` | `panel` / `definition` | Moves a panel as JSON |
-| `window.customPanel.open.<n>` | | Window › Custom Panels › <panel n> |
+| `window.customPanel.open.<uid>` | | Window › Custom Panels › <panel>: shows or hides the panel with that uid |
 
 Limits: 32 panels, 400 items per panel, 64 characters per name or label. A button can't run a
 `window.customPanel.*` command (a button that presses buttons could loop), and a button that is

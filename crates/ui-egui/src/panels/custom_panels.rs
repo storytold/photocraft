@@ -44,7 +44,7 @@ pub const BUTTON_COLORS: [&str; 8] = ["", "red", "orange", "yellow", "green", "b
 
 /// Every custom panel command id starts with this.
 pub const PREFIX: &str = "window.customPanel.";
-/// Window › Custom Panels › <panel>: shows or hides the panel at that index.
+/// Window › Custom Panels › <panel>: shows or hides the panel with that uid.
 pub const OPEN_ITEM: &str = "window.customPanel.open.";
 
 const IDS: [&str; 16] = [
@@ -331,9 +331,12 @@ pub fn dock_id(uid: u64) -> String {
     format!("{DOCK_PREFIX}{uid}")
 }
 
-/// The uid a custom panel's dock id names; `None` for any other id.
+/// The uid a custom panel's dock id names; `None` for any other id. Only the canonical spelling
+/// ([`dock_id`]) counts, so one panel never has two dock entries (`customPanel:01`, `customPanel:+1`).
 pub fn uid_of(dock_id: &str) -> Option<u64> {
-    dock_id.strip_prefix(DOCK_PREFIX)?.parse().ok()
+    let digits = dock_id.strip_prefix(DOCK_PREFIX)?;
+    let uid: u64 = digits.parse().ok()?;
+    (uid.to_string() == digits).then_some(uid)
 }
 
 /// The panel whose dock id is `id`.
@@ -352,6 +355,11 @@ fn set_open(app: &mut PhotocraftApp, uid: u64, open: bool) -> Result<(), String>
     // The dock's own show and hide: a panel in a column of icons opens and closes its flyout, as the built-in
     // panels do from the Window menu.
     crate::panel_docking::show_panel(app, &dock_id(uid), Some(open)).map(|_| ())
+}
+
+/// The size custom panel `id` floats at: its own width.
+pub fn float_size(app: &PhotocraftApp, id: &str) -> Option<[f32; 2]> {
+    by_dock_id(app, id).map(|panel| [panel.width, 400.0])
 }
 
 /// `(dock id, name, float width)` of every custom panel: what the dock's specs read.
@@ -555,13 +563,32 @@ pub fn restore(app: &mut PhotocraftApp) {
         panels.push(panel);
     }
     app.ui.custom_panels = CustomPanelsUi { saved, ..CustomPanelsUi::default() };
-    for mut panel in panels {
+    // Valid, distinct uids are kept first, so repairing one panel never takes a later panel's uid.
+    let mut seen = std::collections::BTreeSet::new();
+    let repair: Vec<bool> = panels.iter().map(|panel| panel.uid == 0 || !seen.insert(panel.uid)).collect();
+    for (mut panel, repair) in panels.into_iter().zip(repair) {
         panel.name = unique_name(app, &panel.name, None);
-        if panel.uid == 0 || app.ui.custom_panels.panels.iter().any(|c| c.uid == panel.uid) {
-            let Ok(uid) = next_uid(app) else { continue };
-            panel.uid = uid;
+        if repair {
+            panel.uid = 0;
         }
         app.ui.custom_panels.panels.push(panel);
+    }
+    let mut k = 0;
+    while k < app.ui.custom_panels.panels.len() {
+        if app.ui.custom_panels.panels.get(k).is_some_and(|panel| panel.uid == 0) {
+            match next_uid(app) {
+                Ok(uid) => {
+                    if let Some(panel) = app.ui.custom_panels.panels.get_mut(k) {
+                        panel.uid = uid;
+                    }
+                }
+                Err(_) => {
+                    app.ui.custom_panels.panels.remove(k);
+                    continue;
+                }
+            }
+        }
+        k += 1;
     }
     close_stale(app);
 }
@@ -609,17 +636,24 @@ fn parse_panel(v: &Value) -> Option<CustomPanel> {
 
 /// Menu ids handled here.
 pub fn handles(id: &str) -> bool {
-    IDS.contains(&id) || id.strip_prefix(OPEN_ITEM).is_some_and(|n| n.parse::<usize>().is_ok())
+    IDS.contains(&id) || id.strip_prefix(OPEN_ITEM).is_some_and(|n| n.parse::<u64>().is_ok())
+}
+
+/// The panel a Window › Custom Panels › <panel> row names (by uid, so a row built before the list changed
+/// never acts on another panel).
+fn open_item(app: &PhotocraftApp, id: &str) -> Option<usize> {
+    let uid: u64 = id.strip_prefix(OPEN_ITEM)?.parse().ok()?;
+    app.ui.custom_panels.panels.iter().position(|panel| panel.uid == uid)
 }
 
 pub fn checked(app: &PhotocraftApp, id: &str) -> Option<bool> {
-    let i: usize = id.strip_prefix(OPEN_ITEM)?.parse().ok()?;
-    app.ui.custom_panels.panels.get(i).map(|c| crate::panel_docking::window_menu_checked(app, &dock_id(c.uid)))
+    let panel = app.ui.custom_panels.panels.get(open_item(app, id)?)?;
+    Some(crate::panel_docking::window_menu_checked(app, &dock_id(panel.uid)))
 }
 
 pub fn is_enabled(app: &PhotocraftApp, id: &str) -> Option<bool> {
-    if let Some(n) = id.strip_prefix(OPEN_ITEM) {
-        return Some(n.parse::<usize>().is_ok_and(|i| i < app.ui.custom_panels.panels.len()));
+    if id.starts_with(OPEN_ITEM) {
+        return Some(open_item(app, id).is_some());
     }
     IDS.contains(&id).then_some(true)
 }
@@ -635,8 +669,8 @@ pub fn rows(app: &PhotocraftApp, rows: &mut Vec<Row>) {
     let Some(path) = rows.get(at).map(|r| r.path.clone()) else { return };
     let path: Vec<&str> = path.iter().map(String::as_str).collect();
     let mut extra = vec![Row::separator(&path)];
-    for (i, panel) in panels.iter().enumerate() {
-        let id = format!("{OPEN_ITEM}{i}");
+    for panel in panels {
+        let id = format!("{OPEN_ITEM}{}", panel.uid);
         extra.push(Row::new(&path, id.as_str(), panel.name.clone()).kind(ItemKind::Check(crate::panel_docking::window_menu_checked(app, &dock_id(panel.uid)))));
     }
     for (k, row) in extra.into_iter().enumerate() {
@@ -658,8 +692,8 @@ pub fn menu(app: &mut PhotocraftApp, ctx: &egui::Context, id: &str, p: &Value) -
 }
 
 fn command(app: &mut PhotocraftApp, ctx: &egui::Context, id: &str, p: &Value) -> Result<Value, String> {
-    if let Some(n) = id.strip_prefix(OPEN_ITEM) {
-        let i: usize = n.parse().map_err(|_| "bad panel index".to_string())?;
+    if id.starts_with(OPEN_ITEM) {
+        let i = open_item(app, id).ok_or("that custom panel no longer exists")?;
         let panel = panel_mut(app, i)?;
         let (uid, name) = (panel.uid, panel.name.clone());
         let show = !crate::panel_docking::window_menu_checked(app, &dock_id(uid));
@@ -751,6 +785,8 @@ fn command(app: &mut PhotocraftApp, ctx: &egui::Context, id: &str, p: &Value) ->
             let uid = panel.uid;
             if app.ui.custom_panels.editing == Some(uid) {
                 app.ui.custom_panels.selected = Some(at);
+                // The draft belonged to the item selected before: it does not carry over to the new one.
+                app.ui.custom_panels.label_draft = None;
             }
             Ok(json!({"index": at}))
         }
@@ -920,7 +956,8 @@ fn reorder(app: &mut PhotocraftApp, id: &str, p: &Value) -> Result<Value, String
         let ui = &mut app.ui.custom_panels;
         if ui.editing == Some(uid) {
             ui.selected = ui.selected.filter(|_| left > 0).map(|s| if s > index { s - 1 } else { s.min(left.saturating_sub(1)) });
-            ui.label_draft = None;
+            // A draft survives with its item, which moves up when an item before it is removed.
+            ui.label_draft = ui.label_draft.take().filter(|(k, _)| *k != index).map(|(k, text)| (if k > index { k - 1 } else { k }, text));
         }
         return Ok(json!({"items": left}));
     }
@@ -938,7 +975,7 @@ fn reorder(app: &mut PhotocraftApp, id: &str, p: &Value) -> Result<Value, String
     let ui = &mut app.ui.custom_panels;
     if ui.editing == Some(uid) {
         ui.selected = ui.selected.map(|s| moved_index(s, from, to));
-        ui.label_draft = None;
+        ui.label_draft = ui.label_draft.take().map(|(k, text)| (moved_index(k, from, to), text));
     }
     Ok(json!({"index": to}))
 }
@@ -950,6 +987,8 @@ pub fn import_bytes(app: &mut PhotocraftApp, bytes: &[u8]) -> Result<Value, Stri
         return Err(format!("the file is too large to be a custom panel (at most {} KB)", MAX_IMPORT_BYTES / 1024));
     }
     let def: Value = serde_json::from_slice(bytes).map_err(|e| format!("not a custom panel file: {e}"))?;
+    // The picker can return after the preferences changed (a reset while it was open): read them first.
+    sync_from_prefs(app);
     let r = command(app, &egui::Context::default(), "window.customPanel.import", &json!({"definition": def}));
     if r.is_ok() {
         save(app);
@@ -1751,15 +1790,16 @@ mod tests {
         assert_eq!(app.ui.custom_panels.editing, Some(uid));
         assert!(is_open(&app, uid), "a new panel opens in the workspace");
         let rows = crate::menus::base_rows(&app);
-        let row = rows.iter().find(|r| r.command.id == "window.customPanel.open.0").expect("panel row");
+        let open_row = format!("{OPEN_ITEM}{uid}");
+        let row = rows.iter().find(|r| r.command.id == open_row.as_str()).expect("panel row");
         assert_eq!(row.label, "Retouch");
         assert_eq!(row.kind.checked(), Some(true));
         assert_eq!(row.path, ["Window", "Custom Panels"]);
         // The row toggles the panel.
-        inv(&mut app, &ctx, "window.customPanel.open.0", json!({})).unwrap();
+        inv(&mut app, &ctx, &open_row, json!({})).unwrap();
         assert!(!is_open(&app, uid));
         assert_eq!(app.ui.custom_panels.editing, None, "closing the panel leaves edit mode");
-        inv(&mut app, &ctx, "window.customPanel.open.0", json!({})).unwrap();
+        inv(&mut app, &ctx, &open_row, json!({})).unwrap();
         assert!(is_open(&app, uid));
         // A second panel with the same name gets a unique one.
         let r = inv(&mut app, &ctx, "window.customPanel.new", json!({"name": "retouch"})).unwrap();
@@ -2074,7 +2114,7 @@ mod tests {
         // It floats and docks back like any panel.
         crate::panel_docking::apply(&mut app, vec![DockAction::close(id.clone())]).unwrap();
         assert!(!is_open(&app, uid));
-        assert_eq!(checked(&app, "window.customPanel.open.0"), Some(false), "closing its tab unticks the menu row");
+        assert_eq!(checked(&app, &format!("{OPEN_ITEM}{uid}")), Some(false), "closing its tab unticks the menu row");
         inv(&mut app, &ctx, "window.customPanel.show", json!({"panel": 0, "show": true})).unwrap();
         assert!(is_open(&app, uid));
         // The saved layout names it, so a workspace keeps it.
@@ -2262,5 +2302,57 @@ mod tests {
         let id = dock_id(app.ui.custom_panels.panels[0].uid);
         inv(&mut app, &ctx, "window.panel.float", json!({"panel": id})).unwrap();
         assert!(app.ui.docking.layout().floating.iter().any(|window| window.contains(&id)));
+    }
+
+    #[test]
+    fn a_window_menu_row_acts_on_its_own_panel_after_the_list_changes() {
+        let (mut app, ctx) = app();
+        inv(&mut app, &ctx, "window.customPanel.new", json!({"name": "A", "edit": false})).unwrap();
+        inv(&mut app, &ctx, "window.customPanel.new", json!({"name": "B", "edit": false})).unwrap();
+        let (a, b) = (app.ui.custom_panels.panels[0].uid, app.ui.custom_panels.panels[1].uid);
+        let row_a = format!("{OPEN_ITEM}{a}");
+        inv(&mut app, &ctx, "window.customPanel.delete", json!({"panel": "A"})).unwrap();
+        // A's row, built before A was deleted, refuses rather than toggling B.
+        let shown = is_open(&app, b);
+        assert!(inv(&mut app, &ctx, &row_a, json!({})).is_err());
+        assert_eq!(is_open(&app, b), shown);
+    }
+
+    #[test]
+    fn a_launch_repairs_bad_uids_without_taking_a_valid_one() {
+        let (mut app, _ctx) = app();
+        let saved = json!([{"uid": 0, "name": "Legacy", "items": []}, {"uid": 1, "name": "Keep", "items": []}]);
+        app.session.prefs.remember(|prefs| prefs.custom_panels = saved);
+        restore(&mut app);
+        let uid = |name: &str| app.ui.custom_panels.panels.iter().find(|panel| panel.name == name).map(|panel| panel.uid);
+        assert_eq!(uid("Keep"), Some(1));
+        assert!(uid("Legacy").is_some_and(|legacy| legacy != 1 && legacy != 0));
+    }
+
+    #[test]
+    fn a_label_draft_follows_its_item_when_another_moves() {
+        let (mut app, ctx) = app();
+        inv(&mut app, &ctx, "window.customPanel.new", json!({"name": "P"})).unwrap();
+        for label in ["a", "b", "c"] {
+            inv(&mut app, &ctx, "window.customPanel.addItem", json!({"panel": "P", "kind": "label", "label": label})).unwrap();
+        }
+        app.ui.custom_panels.selected = Some(1);
+        app.ui.custom_panels.label_draft = Some((1, "b typed".into()));
+        inv(&mut app, &ctx, "window.customPanel.moveItem", json!({"panel": "P", "from": 0, "to": 2})).unwrap();
+        let draft = app.ui.custom_panels.label_draft.clone();
+        assert_eq!(draft.as_ref().map(|(k, _)| *k), app.ui.custom_panels.selected, "the draft stays with b");
+        assert_eq!(draft.map(|(_, text)| text).as_deref(), Some("b typed"));
+    }
+
+    #[test]
+    fn dock_commands_refuse_a_custom_panel_that_does_not_exist() {
+        let (mut app, ctx) = app();
+        inv(&mut app, &ctx, "window.customPanel.new", json!({"name": "P", "edit": false})).unwrap();
+        let uid = app.ui.custom_panels.panels[0].uid;
+        let missing = dock_id(uid + 100);
+        assert!(inv(&mut app, &ctx, "window.panel.float", json!({"panel": missing})).is_err());
+        // Another spelling of a live panel's id is not a second entry for it.
+        assert!(inv(&mut app, &ctx, "window.panel.float", json!({"panel": format!("{DOCK_PREFIX}0{uid}")})).is_err());
+        assert_eq!(docked_custom(&app), vec![dock_id(uid)]);
     }
 }

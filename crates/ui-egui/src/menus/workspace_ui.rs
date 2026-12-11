@@ -225,6 +225,8 @@ pub fn select(app: &mut PhotocraftApp, id: &str) -> Result<(), String> {
         let _ = std::sync::Arc::make_mut(&mut app.ui.docking).apply(action, locked, |panel: &String| crate::panels::registry::permissions(panel));
     }
     restore_extras(app, id);
+    // A saved workspace can name a custom panel deleted since.
+    crate::custom_panels::close_stale(app);
     crate::dock::persist(app);
     store(app);
     Ok(())

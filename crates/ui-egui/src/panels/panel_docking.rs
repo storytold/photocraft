@@ -103,7 +103,12 @@ pub(crate) fn show_panel(app: &mut PhotocraftApp, id: &str, show: Option<bool>) 
     }
     let show = show.unwrap_or_else(|| !is_front(app, panel));
     if app.ui.docking.layout().opens_in_flyout(&owned) {
-        app.ui.flyout = show.then_some(owned);
+        if show {
+            app.ui.flyout = Some(owned);
+        } else if app.ui.flyout.as_ref() == Some(&owned) {
+            // Hiding this panel closes its own flyout, never another panel's.
+            app.ui.flyout = None;
+        }
         return Ok(show);
     }
     if !show && !is_shown(app, panel) {
@@ -198,6 +203,17 @@ fn planned(app: &PhotocraftApp, actions: &[Action<String>]) -> Result<(Workspace
     // The model leaves the panel registry to the application: an action may not bring in an unknown panel.
     if let Some(unknown) = next.layout().panels().into_iter().find(|panel| !registry::registered(panel)) {
         return Err(format!("`{unknown}` is not a registered panel"));
+    }
+    // A custom panel enters the workspace only while it exists; entries a saved layout already holds can still
+    // be closed.
+    let live = app.ui.docking.layout();
+    if let Some(gone) = next
+        .layout()
+        .panels()
+        .into_iter()
+        .find(|panel| registry::is_custom(panel) && !live.contains(panel) && crate::custom_panels::by_dock_id(app, panel).is_none())
+    {
+        return Err(format!("`{gone}` is not a custom panel that exists"));
     }
     Ok((next, closed))
 }
@@ -672,8 +688,8 @@ fn move_command(app: &mut PhotocraftApp, params: &Value) -> Result<Value, String
 
 /// The window rect of a float: the `x`, `y`, `width` and `height` params, or (400, 140) and the panel's float size,
 /// 300 × 400 without one.
-fn float_rect(fields: &Map<String, Value>, panel: &str) -> Result<egui::Rect, String> {
-    let size = registry::entry(panel).and_then(|entry| entry.float_size).unwrap_or(FLOAT_SIZE);
+fn float_rect(app: &PhotocraftApp, fields: &Map<String, Value>, panel: &str) -> Result<egui::Rect, String> {
+    let size = registry::entry(panel).and_then(|entry| entry.float_size).or_else(|| crate::custom_panels::float_size(app, panel)).unwrap_or(FLOAT_SIZE);
     let number = |key: &str, default: f32| match fields.get(key) {
         None | Some(Value::Null) => Ok(default),
         Some(value) => value.as_f64().map(|v| v as f32).ok_or_else(|| format!("{key} must be a number")),
@@ -690,7 +706,7 @@ fn float_rect(fields: &Map<String, Value>, panel: &str) -> Result<egui::Rect, St
 fn float_command(app: &mut PhotocraftApp, params: &Value) -> Result<Value, String> {
     let fields = fields(params)?;
     let panel = required_panel(&fields)?;
-    let to = Target::float(float_rect(&fields, &panel)?);
+    let to = Target::float(float_rect(app, &fields, &panel)?);
     let action = if flag(&fields, "column") {
         Action::move_column(panel, to)
     } else if flag(&fields, "group") {
@@ -783,7 +799,7 @@ fn window_command(app: &mut PhotocraftApp, params: &Value) -> Result<Value, Stri
     let floating = matches!(app.ui.docking.layout().place(&panel), Some(PanelPlace::Floating { .. }));
     let actions = match (native, floating) {
         (true, true) => Vec::new(),
-        (true, false) => vec![Action::move_group(panel.clone(), Target::float(float_rect(&fields, &panel)?))],
+        (true, false) => vec![Action::move_group(panel.clone(), Target::float(float_rect(app, &fields, &panel)?))],
         (false, _) => vec![Action::set_native(panel, None)],
     };
     run(app, actions)
@@ -809,7 +825,7 @@ fn ui_dock(app: &mut PhotocraftApp, params: &Value) -> Result<Value, String> {
                 }
                 Ok(rect)
             }
-            None => float_rect(&fields, &panel()?),
+            None => float_rect(app, &fields, &panel()?),
         }
     };
     let action = match operation {
