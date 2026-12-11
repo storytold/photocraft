@@ -198,7 +198,7 @@ pub(crate) fn footer(app: &mut PhotocraftApp, ctx: &egui::Context, id: DialogId,
     let outcome = match action {
         "load" => {
             let (ctx, asked) = (ctx.clone(), opens(ctx));
-            app.pick_file_bytes_filtered(&["xml"], move |app, name, bytes| {
+            app.pick_file_bytes_titled(Some(tl!("Load Contact Sheet Settings").to_string()), &["xml"], move |app, name, bytes| {
                 if opens(&ctx) == asked {
                     load(app, &ctx, id, &name, &bytes);
                 }
@@ -207,7 +207,7 @@ pub(crate) fn footer(app: &mut PhotocraftApp, ctx: &egui::Context, id: DialogId,
         }
         "save" => {
             let Some(text) = settings_text(app, id) else { return };
-            app.pick_save(settings_file::FILE_NAME, move |app, path| {
+            app.pick_save_titled(settings_file::FILE_NAME, tl!("Save Contact Sheet Settings").to_string(), move |app, path| {
                 let write = app.services.write.as_mut().ok_or("no writer configured")?;
                 write(&path, text.as_bytes())?;
                 Ok(json!({"path": path}))
@@ -335,3 +335,7 @@ mod contact_sheet_ok_validation_tests;
 #[cfg(test)]
 #[path = "contact_sheet_sticky_tests.rs"]
 mod contact_sheet_sticky_tests;
+
+#[cfg(test)]
+#[path = "contact_sheet_picker_titles_tests.rs"]
+mod contact_sheet_picker_titles_tests;
