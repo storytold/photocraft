@@ -41,3 +41,26 @@ fn info_panel_hints_a_click_on_the_image_while_a_tool_color_picker_is_open() {
         assert!(!shows_hint(&h), "{which}: the hint goes when the picker closes");
     }
 }
+
+/// With the system colour dialog chosen, the picker stands aside for it and never samples the image, so the panel shows
+/// no hint; when the system dialog cannot open and the app's own picker shows instead, the hint shows (#19868).
+#[test]
+fn info_panel_hints_only_while_the_open_picker_samples_the_image() {
+    let _language = crate::i18n::language_scope(crate::i18n::Lang::EN);
+    let mut app = PhotocraftApp::new(photocraft_engine::Session::new(), Services::default());
+    app.run("file.new", json!({"width": 64, "height": 48, "background": "white"})).unwrap();
+    app.run("prefs.set", json!({"values": {"general.colorPicker": "system"}})).unwrap();
+    app.system_picks.fake = Some(Vec::new());
+    app.run("window.panel.iconic", json!({"panel": "info", "iconic": false})).unwrap();
+    panel_docking::show_panel(&mut app, "info", Some(true)).unwrap();
+    let mut h = app_harness(app);
+
+    crate::color_picker_ui::open(h.state_mut(), "foreground");
+    h.run_steps(4);
+    assert!(!shows_hint(&h), "the system dialog takes no click on the image");
+
+    let (_, sender) = h.state().system_picks.fake.as_ref().and_then(|fake| fake.last()).expect("the system dialog opened");
+    sender.send(Err("no system dialog".into())).expect("the app waits for the answer");
+    h.run_steps(4);
+    assert!(shows_hint(&h), "the app's own picker that stands in samples the image");
+}

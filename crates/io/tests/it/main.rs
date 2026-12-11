@@ -39,6 +39,7 @@ mod large_files;
 mod large_png_export;
 mod large_psb;
 mod layer_labels;
+mod layer_mask_overlay_psd;
 mod layer_xmp;
 mod measurement_scale_tiff;
 mod modes;
