@@ -429,7 +429,7 @@ fn a_missing_link_named_like_the_raw_note_keeps_the_resolution() {
     session.execute("file.saveACopy", json!({"path": abs(&s.doc), "overwrite": true})).unwrap();
     std::fs::remove_file(&named).unwrap();
     let dpi = session.active().unwrap().doc.resolution_dpi;
-    session.edit_prefs(|p| p.raw_defaults.resolution = 300.0);
+    session.edit_prefs(|p| p.raw_defaults.resolution = 300);
     let bytes = std::fs::read(&s.doc).unwrap();
     let r = photocraft_engine::file_cmds::open_bytes_as(&mut session, "doc.pcraft", &bytes, None, Some(abs(&s.doc))).unwrap();
     assert_eq!(r["warnings"], json!([format!("Cannot locate linked asset: {}", abs(&named))]));
