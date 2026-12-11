@@ -126,6 +126,105 @@ fn filling_a_raster_frame_keeps_linked_layers_together() {
     assert!(surface(&session, partner) == partner_before);
 }
 
+#[derive(Clone, Copy, Debug)]
+enum SmartPlacement {
+    Affine,
+    Perspective,
+    Warp,
+}
+
+fn linked_smart_frame(placement: SmartPlacement) -> (Session, LayerId, LayerId, LayerId) {
+    let (mut session, frame, child) = image_frame(Rect::new(100, 100, 400, 300), "rectangle", true);
+    session.execute("layer.select", json!({"layer": child.0})).unwrap();
+    match placement {
+        SmartPlacement::Affine => {}
+        SmartPlacement::Perspective => {
+            session
+                .execute("edit.transform", json!({"layer": child.0, "rect": [100, 100, 400, 300], "quad": [[110, 120], [360, 105], [390, 275], [95, 290]]}))
+                .unwrap();
+        }
+        SmartPlacement::Warp => {
+            session.execute("layer.smartObjects.warp", json!({"layer": child.0, "style": "arc", "bend": 30})).unwrap();
+        }
+    }
+    let doc = &session.active().unwrap().doc;
+    let LayerContent::Smart(smart) = &doc.layer(child).unwrap().content else { panic!("expected Smart Object frame content") };
+    assert_eq!(smart.perspective.is_some(), matches!(placement, SmartPlacement::Perspective));
+    assert_eq!(smart.warp.is_some(), matches!(placement, SmartPlacement::Warp));
+    assert!(crate::smart_cmds::source_box(doc, smart).is_some(), "the placed source is available in every case");
+    session.execute("layer.select", json!({"layer": frame.0})).unwrap();
+    let partner = session
+        .edit("Linked Smart Object fixture", |doc, _| {
+            let mut partner = Layer::raster("Linked partner", doc.pixel_format());
+            partner.surface_mut().unwrap().fill_rect(Rect::new(150, 150, 200, 200), &[0.1, 0.8, 0.2, 1.0]);
+            partner.link_group = Some(1);
+            doc.layer_mut(child).unwrap().link_group = partner.link_group;
+            let id = partner.id;
+            doc.layers.push(partner);
+            Ok(id)
+        })
+        .unwrap();
+    (session, frame, child, partner)
+}
+
+#[test]
+fn filling_perspective_and_warped_smart_content_takes_linked_layers_along() {
+    for placement in [SmartPlacement::Perspective, SmartPlacement::Warp] {
+        let (mut session, frame, child, partner) = linked_smart_frame(placement);
+        let before = session.active().unwrap();
+        let doc = before.doc.clone();
+        let steps = before.history.past_len();
+
+        let result = session.execute(FIT, json!({"layer": frame.0})).unwrap();
+        assert_eq!(result["content"], child.0);
+        let state = session.active().unwrap();
+        assert_eq!(state.history.past_len(), steps + 1);
+        assert_eq!(state.history.undo_label(), Some("Fill Content Proportionally"));
+        assert_eq!(state.selected_layers(), [frame]);
+        assert_eq!(state.doc.layer(frame).unwrap().frame.as_ref().unwrap().bounds(), Rect::new(80, 80, 420, 320));
+        for id in [child, partner] {
+            let original = doc.layer(id).unwrap().surface().unwrap().content_bounds();
+            let fitted = state.doc.layer(id).unwrap().surface().unwrap().content_bounds();
+            assert_ne!(fitted, original, "{placement:?}: Fill moves {id:?}");
+        }
+
+        assert!(session.undo());
+        let state = session.active().unwrap();
+        assert_eq!(state.history.past_len(), steps);
+        for id in [child, partner] {
+            assert!(state.doc.layer(id).unwrap().surface() == doc.layer(id).unwrap().surface(), "{placement:?}: Undo restores {id:?}");
+        }
+
+        session
+            .edit("Lock linked partner", |doc, _| {
+                doc.layer_mut(partner).unwrap().locks.position = true;
+                Ok(())
+            })
+            .unwrap();
+        let before = session.active().unwrap();
+        let locked = before.doc.clone();
+        let steps = before.history.past_len();
+        let err = session.execute(FIT, json!({"layer": frame.0})).unwrap_err();
+        assert!(err.to_string().contains("Linked partner"), "{placement:?}: {err}");
+        let state = session.active().unwrap();
+        assert_eq!(state.history.past_len(), steps);
+        assert!(std::sync::Arc::ptr_eq(&state.doc, &locked), "{placement:?}: the failed Fill leaves both layers untouched");
+    }
+}
+
+#[test]
+fn smart_frame_actions_without_link_expansion_leave_the_partner_in_place() {
+    for (placement, mode) in
+        [(SmartPlacement::Affine, "contentToFrame"), (SmartPlacement::Warp, "centerContent"), (SmartPlacement::Perspective, "frameToContent")]
+    {
+        let (mut session, frame, _, partner) = linked_smart_frame(placement);
+        let before = session.active().unwrap().doc.layer(partner).unwrap().surface().unwrap().clone();
+        session.execute(FIT, json!({"layer": frame.0, "mode": mode})).unwrap();
+        let state = session.active().unwrap();
+        assert!(state.doc.layer(partner).unwrap().surface().unwrap() == &before, "{placement:?}, {mode}: the partner stays put");
+    }
+}
+
 #[test]
 fn selected_raster_and_nonrectangle_keep_their_legacy_fit_routes() {
     let (mut session, frame, child) = image_frame(Rect::new(100, 100, 400, 300), "rectangle", false);

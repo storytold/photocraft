@@ -591,15 +591,15 @@ fn fit(s: &mut Session, p: &Value) -> Result<Value> {
     // A selected portion of a raster layer already has its own transform semantics.
     // The Frame bar's fit menu isn't shown with a live pixel selection.
     if has_image_fit_menu(l) && (mode == Some("centerContent") || st.doc.selection.is_none() || smart_source.is_some()) {
-        let (bounds, pose) = smart_source.map_or_else(
+        let (bounds, source_pose) = smart_source.map_or_else(
             || {
                 let b = crate::transform_cmds::whole_layer_bounds(&st.doc, child);
-                ([b.x0, b.y0, b.x1, b.y1].map(f64::from), Affine::IDENTITY)
+                ([b.x0, b.y0, b.x1, b.y1].map(f64::from), None)
             },
-            |(smart, bounds)| (bounds, smart.transform),
+            |(smart, bounds)| (bounds, Some(smart.transform)),
         );
         let child_id = child.id;
-        return fit_rectangular_image(s, mode, id, child_id, &f, bounds, pose);
+        return fit_rectangular_image(s, mode, id, child_id, &f, bounds, source_pose);
     }
     if mode == Some("centerContent") {
         return Err(bad("centerContent requires an image in a rectangle frame"));
@@ -669,8 +669,9 @@ fn fit_rectangular_image(
     child: LayerId,
     f: &Frame,
     [x0, y0, x1, y1]: [f64; 4],
-    pose: Affine,
+    source_pose: Option<Affine>,
 ) -> Result<Value> {
+    let pose = source_pose.unwrap_or(Affine::IDENTITY);
     let (width, height) = (x1 - x0, y1 - y0);
     if width <= 0.0 || height <= 0.0 {
         return Err(bad("the frame content is empty"));
@@ -693,12 +694,9 @@ fn fit_rectangular_image(
         _ => return Err(bad("mode must be contentToFrame, frameToContent or centerContent")),
     };
     s.edit(step, |doc, _| {
-        // Fitting raster content previously used edit.transform, which takes linked layers along.
-        let targets = if mode == Some("contentToFrame") && doc.layer(child).is_some_and(|layer| matches!(layer.content, LayerContent::Raster(_))) {
-            crate::transform_cmds::box_targets(doc, &[child])
-        } else {
-            vec![child]
-        };
+        // Fill without a usable unwarped Smart Object source box previously used edit.transform,
+        // which takes linked layers along.
+        let targets = if mode == Some("contentToFrame") && source_pose.is_none() { crate::transform_cmds::box_targets(doc, &[child]) } else { vec![child] };
         for target in targets {
             crate::transform_cmds::transform_by(doc, target, relative, photocraft_algo::transform::Interp::Bicubic)?;
         }
