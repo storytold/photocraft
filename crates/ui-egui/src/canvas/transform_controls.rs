@@ -66,6 +66,11 @@ fn framed_layers(app: &PhotocraftApp, pressed: bool) -> Vec<&photocraft_doc::Lay
     let selected = st.selected_layers();
     let several = selected.len() > 1;
     let framed_pixels = st.doc.selection.is_some();
+    // With a selection, a lone layer that moves whole (shape, type) shows no box, as in the
+    // reference application: a drag on it moves it, and the selection with it (#21860).
+    if framed_pixels && !several && selected.iter().filter_map(|&id| st.doc.layer(id)).any(photocraft_engine::transform_cmds::moves_whole) {
+        return Vec::new();
+    }
     selected.iter().filter_map(|&id| st.doc.layer(id)).filter(|l| several || framed_pixels || !crate::doc_props_ui::is_background(&st.doc, l)).collect()
 }
 
@@ -78,13 +83,15 @@ fn controls_visible(app: &PhotocraftApp, pressed: bool) -> bool {
         && (pressed || !crate::shape_controls::editing(app))
 }
 
-fn quick_mask_frame(app: &PhotocraftApp, idx: usize, layer_frame: Option<kurbo::Rect>) -> Option<kurbo::Rect> {
+fn quick_mask_frame(app: &PhotocraftApp, idx: usize, layer: Option<&BoxState>) -> Option<kurbo::Rect> {
     if app.session.active_index() != Some(idx) || !controls_visible(app, false) {
         return None;
     }
     let b = app.quick_mask_transform_bounds()?;
     let frame = kurbo::Rect::new(f64::from(b.x0), f64::from(b.y0), f64::from(b.x1), f64::from(b.y1));
-    (Some(frame) != layer_frame).then_some(frame)
+    // The placed object's rendered quad can differ from its axis-aligned content bounds.
+    let coincident = layer.is_some_and(|layer| BoxState::from_rect(frame).quad.iter().all(|corner| layer.quad.contains(corner)));
+    (!coincident).then_some(frame)
 }
 
 /// Move tool › Show Transform Controls: the boxes Free Transform would open on the selected
@@ -180,7 +187,7 @@ pub(crate) fn begin_controls(app: &mut PhotocraftApp, ctx: &egui::Context) -> Co
         crate::dialogs::alerts::alert(app, tl!(CONTROLS_LOCKED));
         return ControlsPress::Refused;
     }
-    match crate::transform_tool::begin(app, ctx) {
+    match crate::transform_tool::begin_from_controls(app, ctx) {
         Ok(()) => ControlsPress::Started,
         Err(e) => {
             app.ui.status = e;
@@ -244,9 +251,12 @@ pub(crate) fn show(app: &mut PhotocraftApp, ui: &mut egui::Ui, rect: egui::Rect,
     if session_box_shown {
         return;
     }
-    let layer_frame = frame(app);
+    let layer = frame(app).map(|bounds| {
+        let (start, state) = box_start(app, bounds);
+        (bounds, start, state)
+    });
     // Only the existing layer frame participates in Move tool input and Free Transform handoff.
-    if let Some(start) = quick_mask_frame(app, idx, layer_frame) {
+    if let Some(start) = quick_mask_frame(app, idx, layer.as_ref().map(|(_, _, state)| state)) {
         let settings = crate::transform_tool::settings(app);
         let rules = BoxRules::in_mode(TransformMode::Free).with_scale(settings.scale_rule()).with_aspect_linked(settings.aspect_linked);
         TransformBox::new(CONTROLS_LABEL, Bind::given(BoxState::from_rect(start)), start, 0.0)
@@ -259,8 +269,7 @@ pub(crate) fn show(app: &mut PhotocraftApp, ui: &mut egui::Ui, rect: egui::Rect,
             .id_salt("quick-mask-transform-controls")
             .show_at(ui, rect);
     }
-    let Some(bounds) = layer_frame else { return };
-    let (start, state) = box_start(app, bounds);
+    let Some((bounds, start, state)) = layer else { return };
     let Some(space) = craft::ui::canvas::canvas_space(&craft::ui::runtime::env::Env::of(ui).view()) else { return };
     // The rules a new session starts with (`TransformSession::box_rules` in Free mode), so the drag reads the same
     // before and after the hand-off.
