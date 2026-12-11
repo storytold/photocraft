@@ -209,6 +209,12 @@ pub(super) fn rules(ctx: &egui::Context) -> Vec<SettingRule> {
         tweak(&mut rules, path, |r| r.custom());
     }
     tweak(&mut rules, "guidesGridAndSlices.gridUnit", |r| r.custom_rows());
+    // Hover layer bounds (#18994): all three rows draw themselves - Line Color is a colour dropdown
+    // with Custom… and a swatch, Panel Color the same dropdown without them, and width an editable
+    // combo whose alerts name the measured limits.
+    for key in ["guidesGridAndSlices.hoverLineColor", "guidesGridAndSlices.hoverLineWidth", "guidesGridAndSlices.hoverPanelColor"] {
+        tweak(&mut rules, key, |r| r.group("Hover layer bounds").custom());
+    }
     // The sharpening checkbox uses the saved medium's None value as off. Its two selects stay visible when off.
     tweak(&mut rules, "rawDefaults.colorSpace", |r| r.custom_rows());
     tweak(&mut rules, "rawDefaults.sharpenFor", |r| r.custom_rows());
@@ -295,6 +301,10 @@ fn label_override(key: &str) -> Option<&'static str> {
         "openAsSmartObject" => "Open as Smart Object",
         "writeXmpSidecars" => "Sidecars",
         "workflowPreset" => "Preset",
+        // Guides, Grid & Slices › Hover layer bounds, the reference's three row labels.
+        "hoverLineColor" => "Line Color",
+        "hoverLineWidth" => "width",
+        "hoverPanelColor" => "Panel Color",
         _ => return None,
     })
 }
