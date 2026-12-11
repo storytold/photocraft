@@ -53,7 +53,9 @@ fn copy_components(s: &mut Session, p: &Value) -> Result<Value> {
             *v = true;
         }
     }
-    let mut copy = Path { subpaths: Vec::new(), ..path.clone() };
+    // The whole-path fill rule and invert flag stay with the source: a Work Path made from the
+    // copy starts with the defaults, and a path pasted into keeps its own.
+    let mut copy = Path::new(Vec::new());
     for (range, _) in components.iter().zip(&picked).filter(|(_, v)| **v) {
         let start = copy.subpaths.len();
         copy.subpaths.extend(path.subpaths.get(range.clone()).unwrap_or_default().iter().cloned());
@@ -109,9 +111,11 @@ fn paste_components(s: &mut Session, p: &Value) -> Result<Value> {
     Ok(r)
 }
 
-/// Is the path components copy newer than the pixel clipboard: no pixels were copied since?
+/// Is the path components copy newer than the pixel clipboard: no pixels were copied since? An
+/// empty pixel clipboard holds nothing newer (an imported image that went stale was dropped), so
+/// the components stay the copy then.
 pub fn components_copied_last(s: &Session) -> bool {
-    s.path_clipboard.as_ref().is_some_and(|(_, revision)| *revision == s.clipboard.revision())
+    s.path_clipboard.as_ref().is_some_and(|(_, revision)| s.clipboard.is_none() || *revision == s.clipboard.revision())
 }
 
 pub(super) fn specs() -> [crate::commands::CommandSpec; 2] {

@@ -652,7 +652,9 @@ pub(crate) fn invoke_unguarded(app: &mut PhotocraftApp, ctx: &egui::Context, id:
         "edit.paste" if app.session.active().is_some() && params.as_object().is_none_or(|o| o.is_empty()) => {
             // An image copied in another app since the path components is newer: it is read first.
             let read = app.import_os_clipboard();
-            if crate::path_components::pastes(app) {
+            // While a Copy job still runs, the pixels it makes are the newer copy: Paste waits for
+            // it (the busy error from the read) rather than pasting the older components.
+            if app.session.clipboard_busy().is_none() && crate::path_components::pastes(app) {
                 return crate::path_components::paste(app);
             }
             read?;

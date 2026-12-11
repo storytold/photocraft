@@ -14,7 +14,10 @@ fn history_bytes(s: &Session, all: bool) -> usize {
 }
 
 fn clip_bytes(s: &Session) -> usize {
-    s.clipboard.as_ref().map_or(0, |c| c.surface.tiles().map(|(_, t)| t.len()).sum())
+    let pixels: usize = s.clipboard.as_ref().map_or(0, |c| c.surface.tiles().map(|(_, t)| t.len()).sum());
+    // The copied path components: their knots.
+    let knots: usize = s.path_clipboard.as_ref().map_or(0, |(path, _)| path.subpaths.iter().map(|sp| sp.knots.len()).sum());
+    pixels.saturating_add(knots.saturating_mul(std::mem::size_of::<photocraft_doc::Knot>()))
 }
 
 /// Apply the requested irreversible purge and record its boundary so action finalization cannot resurrect undo states.

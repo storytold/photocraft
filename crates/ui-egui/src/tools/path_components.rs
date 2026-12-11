@@ -247,11 +247,15 @@ pub(crate) fn copies(app: &PhotocraftApp) -> bool {
 
 /// Edit › Copy with components selected: copies them (`path.copyComponents`), not the layer.
 pub(crate) fn copy(app: &mut PhotocraftApp) -> Result<serde_json::Value, String> {
-    let (r, _, heads) = selected(app).filter(|(r, ..)| !matches!(r, PathRef::TypePath(_))).ok_or("no path components are selected")?;
+    let (r, _, heads) = selected(app).filter(|(r, ..)| !matches!(r, PathRef::TypePath(_))).ok_or(tl!("no path components are selected"))?;
     let mut params = r.params(app);
     params["subpaths"] = json!(heads);
     // An image copied in another app before now is older than these components: read it first, so
-    // Paste does not take it for a newer copy. A failed read leaves nothing to order against.
+    // Paste does not take it for a newer copy. A failed read leaves nothing to order against, but
+    // a pixel Copy job still running finishes after these components and would win Paste: wait.
+    if let Some(why) = app.session.clipboard_busy() {
+        return Err(why);
+    }
     let _ = app.import_os_clipboard();
     app.run("path.copyComponents", params)
 }
@@ -270,10 +274,10 @@ pub(crate) fn pastes(app: &PhotocraftApp) -> bool {
 /// Path.
 pub(crate) fn paste(app: &mut PhotocraftApp) -> Result<serde_json::Value, String> {
     let r = match target(app) {
-        Some((PathRef::TypePath(_), _)) => return Err("a Type Path takes no pasted components".into()),
+        Some((PathRef::TypePath(_), _)) => return Err(tl!("a Type Path takes no pasted components").into()),
         Some((r, _)) if r != PathRef::Work => r,
         _ if app.ui.selected_path.as_deref() != Some("work") && uneditable_layer_path(app) => {
-            return Err("the active layer's path is locked or hidden".into());
+            return Err(tl!("the active layer's path is locked or hidden").into());
         }
         _ => PathRef::Work,
     };

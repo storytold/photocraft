@@ -32,6 +32,28 @@ fn pasted_components_join_a_shape_layer_path() {
 }
 
 #[test]
+fn a_work_path_made_by_paste_takes_no_flags_from_the_source() {
+    let mut s = session();
+    let path = json!({"subpaths": [square(0, "combine")], "fill_rule": "EvenOdd", "inverted": true});
+    s.execute("path.set", json!({"name": "Saved", "path": path})).unwrap();
+    s.execute("path.copyComponents", json!({"name": "Saved", "subpaths": [0]})).unwrap();
+    s.execute("path.pasteComponents", json!({})).unwrap();
+    let work = s.active().unwrap().doc.work_path.clone().expect("a Work Path is made");
+    assert_eq!((work.inverted, work.fill_rule), (false, photocraft_doc::FillRule::NonZero));
+}
+
+#[test]
+fn components_stay_the_copy_while_the_pixel_clipboard_is_empty() {
+    let mut s = session();
+    s.execute("select.all", json!({})).unwrap();
+    s.execute("edit.copy", json!({})).unwrap();
+    s.execute("path.set", json!({"name": "Saved", "path": {"subpaths": [square(0, "combine")]}})).unwrap();
+    s.execute("path.copyComponents", json!({"name": "Saved", "subpaths": [0]})).unwrap();
+    *s.clipboard = None;
+    assert!(crate::path_edit_cmds::components_copied_last(&s), "no pixels are newer than them");
+}
+
+#[test]
 fn a_copied_component_keeps_its_operation_and_its_joined_subpaths() {
     let mut s = session();
     let path = json!({"subpaths": [square(0, "combine"), square(40, "subtract"), square(45, "join"), square(80, "combine")]});
@@ -95,6 +117,7 @@ fn purge_clipboard_drops_copied_components() {
     s.execute("path.set", json!({"name": "Saved", "path": {"subpaths": [square(0, "combine")]}})).unwrap();
     s.execute("path.copyComponents", json!({"name": "Saved", "subpaths": [0]})).unwrap();
     assert!(s.is_enabled("edit.purge.clipboard"), "copied components alone enable Purge Clipboard");
-    s.execute("edit.purge.clipboard", json!({})).unwrap();
+    let purged = s.execute("edit.purge.clipboard", json!({})).unwrap();
+    assert!(purged["bytes"].as_u64().unwrap() > 0, "the copied components count as freed");
     assert!(s.execute("path.pasteComponents", json!({"name": "Saved"})).is_err(), "nothing left to paste");
 }
