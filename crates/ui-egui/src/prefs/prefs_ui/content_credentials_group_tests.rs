@@ -147,3 +147,28 @@ fn ok_stores_the_group_and_cancel_leaves_it_unchanged() {
     assert!(radio_checked(&h, SAVED));
     assert_eq!(ask(&h), (false, false));
 }
+
+/// Search finds the group by the labels its rows draw themselves, which the framework does not see: "Ask when
+/// opening" or a radio's label lists the page with the group shown.
+#[test]
+fn preferences_search_finds_the_group_by_its_drawn_labels() {
+    use craft::i18n::Folder;
+    use craft::i18n::matcher::Matcher;
+    use craft::ui::patterns::preferences::{PreferencesModel, SettingsDocument, StandardPage, list_pages, row_shown};
+
+    use super::custom_rows::content_credentials::GROUP;
+
+    let doc = SettingsDocument::new(super::fields::PrefPages::default())
+        .expect("the default preferences")
+        .pages(StandardPage::ALL.into_iter().map(super::dialogs::page_info).collect::<Vec<_>>())
+        .rules(super::fields::rules(&egui::Context::default()));
+    let pages = PreferencesModel::pages(&doc);
+    for query in [ASK_CHECKBOX, ASK_LABEL, TITLE, NONE, SAVED, ALL] {
+        let matcher = Matcher::new(&Folder::new("en"), query);
+        let shown = list_pages(&pages, &matcher).into_iter().any(|listed| {
+            let page = &pages[listed.index];
+            page.id == "historyLog" && page.groups.iter().flat_map(|g| &g.rows).any(|r| r.key == GROUP && row_shown(&matcher, &listed, r))
+        });
+        assert!(shown, "searching {query:?} shows the Content Credentials group");
+    }
+}

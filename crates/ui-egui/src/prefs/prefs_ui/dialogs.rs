@@ -482,10 +482,15 @@ mod grid_live_preview_tests;
 
 /// The framework's page, under the title PhotoCraft gives it: History Log is History & Content Credentials, as the
 /// page also holds the Content Credentials settings (#16838). Translated under the same `settingsPage.<id>` key.
-fn page_info(page: StandardPage) -> PageInfo {
+pub(super) fn page_info(page: StandardPage) -> PageInfo {
     let mut info = page.info();
     if info.id == "historyLog" {
         info.title = "History & Content Credentials".into();
+        // The Content Credentials group draws its own labels, which the framework's search doesn't see: they find the
+        // page, which then shows every row.
+        use super::custom_rows::content_credentials as cc;
+        let labels = [cc::TITLE, cc::ASK_LABEL, cc::ASK_CHECKBOX].into_iter().chain(cc::RADIOS.iter().map(|(_, label, _)| *label));
+        info = info.search_words(labels.map(craft::i18n::Word::plain));
     }
     info
 }
