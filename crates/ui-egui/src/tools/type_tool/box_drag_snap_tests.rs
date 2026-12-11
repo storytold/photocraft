@@ -134,7 +134,7 @@ fn paragraph_box_in_a_new_document_window_snaps_to_its_guides() {
     app.ui.panels.context_task_bar = false;
     guide(&mut app, "vertical", 150.25);
     guide(&mut app, "horizontal", 144.75);
-    // Run the whole app, including the main canvas behind the embedded New Window.
+    // Run the whole app so the main canvas can apply View > 200% before New Window takes over the document.
     let mut h = Harness::builder()
         .with_size(egui::vec2(1440.0, 900.0))
         .with_pixels_per_point(1.0)
@@ -143,22 +143,26 @@ fn paragraph_box_in_a_new_document_window_snaps_to_its_guides() {
         .build_eframe(move |_cc| app);
     h.run_steps(4);
     let ctx = h.ctx.clone();
+    let primary = CanvasHost::primary(h.state(), 0);
+    crate::menus::invoke(h.state_mut(), &ctx, "view.twoHundredPercent", json!({})).unwrap();
+    h.run_steps(6);
+    let primary_view = ToolHost::shown_space(&h.ctx, primary.canvas_id()).expect("the primary canvas was shown").view;
+    assert_eq!(primary_view.zoom, 2.0);
+
     crate::menus::invoke(h.state_mut(), &ctx, "window.arrange.newWindowForDocument", json!({})).unwrap();
     let window = h.state().ui.document_windows.floating.last().unwrap().0.id;
     let window_view = h.state_mut().ui.window_views.get_mut(&window).expect("New Window keeps its own view");
     window_view.center = [200.0, 150.0];
     window_view.zoom = 1.0;
     window_view.clear_pending();
-    h.state_mut().ui.views[0].zoom = 2.0;
-    h.state_mut().ui.views[0].clear_pending();
     let host = CanvasHost { idx: 0, window: Some(window) };
-    let primary = CanvasHost::primary(h.state(), 0);
     assert!(!host.is_primary(h.state()));
 
     h.run_steps(6);
     let view = ToolHost::shown_space(&h.ctx, host.canvas_id()).expect("the secondary canvas was shown").view;
-    let primary_view = ToolHost::shown_space(&h.ctx, primary.canvas_id()).expect("the primary canvas was shown").view;
-    assert_eq!((view.zoom, primary_view.zoom), (1.0, 2.0));
+    assert_eq!(view.zoom, 1.0);
+    // The main area no longer draws this document while the extra window shows it.
+    assert_eq!(h.state().ui.views[0].zoom, 2.0, "the primary view keeps its camera");
     let anchor = Point::new(100.0, 80.0);
     let (start, end) = (view.to_screen(anchor), view.to_screen(Point::new(145.0, 140.0)));
     assert!(view.rect.contains(start) && view.rect.contains(end));
