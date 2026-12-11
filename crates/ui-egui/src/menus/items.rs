@@ -338,6 +338,7 @@ pub fn base_rows(app: &PhotocraftApp) -> Vec<Row> {
             rows.insert(after + 1 + k, it);
         }
     }
+    pixel_aspect_rows(app, &mut rows);
     // Keep the update command with the links, ahead of System Info and About.
     if let Some(at) = rows.iter().position(|i| i.command.id == "help.checkForUpdates") {
         let update = rows.remove(at);
@@ -384,6 +385,30 @@ pub fn base_rows(app: &PhotocraftApp) -> Vec<Row> {
         decorate(row);
     }
     rows
+}
+
+/// View › Pixel Aspect Ratio lists the user's list: the factory entries they deleted go, and the saved ratios follow
+/// the rest after a separator, as `Name (factor)`.
+fn pixel_aspect_rows(app: &PhotocraftApp, rows: &mut Vec<Row>) {
+    let deleted = &app.ui.shell.deleted_pars;
+    rows.retain(|r| r.command.id.strip_prefix("view.pixelAspectRatio.").is_none_or(|k| !deleted.iter().any(|d| d == k)));
+    let path = ["View", "Pixel Aspect Ratio"];
+    let saved: Vec<Row> = crate::workspace_ui::pixel_aspect_entries(app)
+        .into_iter()
+        .filter(|entry| entry.saved.is_some())
+        .map(|entry| {
+            let mut row = Row::new(&path, entry.command.as_str(), entry.label).enabled(is_live(&entry.command) && is_enabled(app, &entry.command));
+            if let Some(chord) = shortcut_of(app, &entry.command, None) {
+                row = row.shortcut(chord);
+            }
+            with_state(app, &entry.command, row)
+        })
+        .collect();
+    if saved.is_empty() {
+        return;
+    }
+    let Some(last) = rows.iter().rposition(|r| r.path == path) else { return };
+    rows.splice(last + 1..last + 1, std::iter::once(Row::separator(&path)).chain(saved));
 }
 
 /// [`base_rows`] as the menus show them: Layer › New's two Background entries narrowed to the one that applies, then

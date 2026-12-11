@@ -6,16 +6,7 @@ pub fn pixel_aspect_ratio(id: &str) -> f32 {
     if let Some(r) = id.strip_prefix("custom:").and_then(|r| r.split(':').next()?.parse::<f32>().ok()) {
         return r;
     }
-    match id {
-        "d1DvNtsc" => 0.91,
-        "d1DvPal" => 1.09,
-        "d1DvNtscWidescreen" => 1.21,
-        "hdv1080" => 1.33,
-        "d1DvPalWidescreen" => 1.46,
-        "dvcproHd1080" => 1.5,
-        "anamorphic2To1" => 2.0,
-        _ => 1.0,
-    }
+    super::FACTORY_PIXEL_ASPECTS.iter().find(|(factory, _)| *factory == id).map_or(1.0, |&(_, factor)| factor)
 }
 
 pub(super) fn show_slot<'a>(s: &'a mut Show, key: &str) -> Option<&'a mut bool> {
