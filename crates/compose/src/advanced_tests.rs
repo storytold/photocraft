@@ -362,8 +362,9 @@ fn shapeless_stroke_tile_skips_match_full_region_across_blending_settings() {
     let modes = [BlendMode::Normal, BlendMode::Multiply, BlendMode::Screen, BlendMode::Difference];
     let fills = [0.0, 0.5, 1.0];
     let positions = [StrokePosition::Outside, StrokePosition::Inside, StrokePosition::Center];
-    // Deterministic pairwise covering matrix (216 -> 38 cases): every (depth, position) pairs
-    // with all 4 blend modes, all 3 fill levels, and both blend_if states.
+    // Deterministic pairwise covering matrix (216 -> 39 cases): every (depth, position) pairs
+    // with all 4 blend modes, all 3 fill levels, and both blend_if states, plus explicit
+    // interacting triples from the original regression.
     let mut cases = Vec::new();
     for (di, &depth) in DEPTHS.iter().enumerate() {
         for (pi, &position) in positions.iter().enumerate() {
@@ -376,6 +377,8 @@ fn shapeless_stroke_tile_skips_match_full_region_across_blending_settings() {
     }
     cases.push((SampleType::U8, StrokePosition::Outside, BlendMode::Normal, 1.0, false));
     cases.push((SampleType::F32, StrokePosition::Center, BlendMode::Difference, 0.0, true));
+    // The matrix runs U16 Inside + Screen at 50% fill with Blend If off; keep the Blend If on control.
+    cases.push((SampleType::U16, StrokePosition::Inside, BlendMode::Screen, 0.5, true));
     for (depth, position, blend, fill, blend_if) in cases {
         let mut d = Document::with_background("t", Size::new(80, 768), ColorMode::Rgb, depth, Color::WHITE);
         let mut l = solid(&d, "stroke", Rect::new(28, 318, 52, 342), BLUE);
