@@ -53,7 +53,7 @@ use crate::{EngineError, Result, Session};
 pub struct Group<T> {
     pub name: String,
     pub items: Vec<T>,
-    #[serde(default)]
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub subgroups: Vec<Group<T>>,
 }
 
