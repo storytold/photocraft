@@ -53,7 +53,8 @@ pub struct DocState {
     /// history; Last Used Symmetry shows the axis again.
     pub symmetry_hidden: bool,
     /// Layers panel: layers whose effects list is collapsed under their row (the fx triangle;
-    /// view state, not history). Effects lists start open.
+    /// view state, not history). A file opens with every list collapsed; new effects follow the
+    /// Expand New Effects panel option.
     pub fx_collapsed: Vec<LayerId>,
     /// ⌥-click on a layer's eye (`layer.showOnly`): the layer shown alone and every layer's
     /// visibility before, so the next ⌥-click restores it (view state, not history).
