@@ -313,6 +313,36 @@ fn interior_effects_cover_the_stroke_of_a_shape_without_a_fill() {
 }
 
 #[test]
+fn grouped_interior_fill_keeps_the_stroke_of_a_shape_without_a_fill() {
+    // Blend Interior Effects as Group at Fill 0 scales the interior group away, not the vector stroke.
+    let mut d = doc(40, 40);
+    let vs = ShapeStroke { width: 6.0, align: StrokeAlign::Inside, paint: Fill::Solid(Color::rgb(0.0, 1.0, 0.0)), ..ShapeStroke::default() };
+    let mut l = shape(10.0, 30.0, Fill::Solid(Color::rgb(1.0, 0.0, 0.0)), Some(vs));
+    if let LayerContent::Shape(sh) = &mut l.content {
+        sh.fill = None;
+        sh.cache = Some(photocraft_vector::render_shape(sh, PixelFormat::RGBA8, Rect::new(0, 0, 40, 40)));
+    }
+    l.fill_opacity = 0.0;
+    l.advanced.blend_interior = true;
+    l.effects.items = vec![Effect::DropShadow(Shadow {
+        common: FxCommon::new(BlendMode::Normal, 1.0),
+        color: Color::rgb(0.0, 0.0, 1.0),
+        angle: 180.0,
+        distance: 6.0,
+        size: 0.0,
+        use_global_light: false,
+        spread: 0.0,
+        contour: Contour::Linear,
+        anti_alias: false,
+        noise: 0.0,
+        knocks_out: true,
+    })];
+    d.layers.push(l);
+    let ring = px(&d, 20, 12);
+    assert!(close4(ring, [0.0, 1.0, 0.0, 1.0]), "the green stroke stays: {ring:?}");
+}
+
+#[test]
 fn a_stroked_shapes_mask_applies_to_fill_and_stroke_together() {
     let mut d = Document::new("t", Size::new(40, 40), ColorMode::Rgb, SampleType::U8);
     d.layers.clear();

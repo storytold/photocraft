@@ -171,10 +171,11 @@ pub fn groups_interior(layer: &Layer) -> bool {
 }
 
 /// A shape without a fill is its stroke: the interior effects (overlays, satin, inner glow and
-/// shadow) paint over its vector stroke, which otherwise stays above them (#16271). Shared by the
-/// CPU path and the GPU planner.
+/// shadow) paint over its vector stroke, which otherwise stays above them (#16271). Not when the
+/// interior effects are grouped with the content: Fill scales that group, and the vector stroke
+/// keeps its own opacity, so it stays above. Shared by the CPU path and the GPU planner.
 pub fn stroke_under_interior(layer: &Layer) -> bool {
-    matches!(&layer.content, photocraft_doc::LayerContent::Shape(s) if s.fill.is_none())
+    matches!(&layer.content, photocraft_doc::LayerContent::Shape(s) if s.fill.is_none()) && !groups_interior(layer)
 }
 
 /// Blend Interior Effects as Group off (Photoshop's default): the layer's mode applies to its

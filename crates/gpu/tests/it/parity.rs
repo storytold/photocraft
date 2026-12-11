@@ -2406,8 +2406,9 @@ fn stroke_effects_on_filled_and_stroked_shapes() {
     let Some(mut g) = gpu() else { return };
     use photocraft_doc::vector::{Path, ShapeLayer, ShapeStroke, StrokeAlign, Subpath};
     for depth in [SampleType::U8, SampleType::U16, SampleType::F32] {
-        // Fill kind 2: no fill, so the interior effects cover the vector stroke (#16271).
-        for (fill_kind, vector_stroke, masked) in [(0, false, false), (1, false, true), (0, true, false), (1, true, true), (2, true, false)] {
+        // Fill kind 2: no fill, so the interior effects cover the vector stroke (#16271). Fill kind 3:
+        // no fill, interior effects grouped at Fill 0, so the vector stroke stays.
+        for (fill_kind, vector_stroke, masked) in [(0, false, false), (1, false, true), (0, true, false), (1, true, true), (2, true, false), (3, true, false)] {
             let mut d = fx_doc(90, 70, depth);
             let path = Path::new(vec![Subpath::polygon(&[(14.3, 12.6), (70.2, 18.1), (60.7, 58.4), (24.9, 50.2)])]);
             let mut clear = Color::rgb(0.9, 0.3, 0.1);
@@ -2419,17 +2420,21 @@ fn stroke_effects_on_filled_and_stroked_shapes() {
             };
             // Wider than the inside stroke effect, so the interior effects show on it.
             let stroke_v = vector_stroke.then(|| ShapeStroke {
-                width: if fill_kind == 2 { 8.0 } else { 3.0 },
+                width: if fill_kind >= 2 { 8.0 } else { 3.0 },
                 align: StrokeAlign::Inside,
                 paint: Fill::Solid(Color::rgb(0.1, 0.8, 0.2)),
                 ..ShapeStroke::default()
             });
             let mut sh =
-                ShapeLayer { path, fill: (fill_kind != 2).then_some(fill), stroke: stroke_v, live: None, cache: None, psd_raw: None, ..ShapeLayer::default() };
+                ShapeLayer { path, fill: (fill_kind < 2).then_some(fill), stroke: stroke_v, live: None, cache: None, psd_raw: None, ..ShapeLayer::default() };
             sh.cache = Some(photocraft_vector::render_shape(&sh, d.pixel_format(), d.bounds()));
             let mut l = Layer::new("shape", LayerContent::Shape(sh));
             if masked {
                 l.mask = Some(mask(Rect::new(0, 0, 90, 70), 7, 0.6));
+            }
+            if fill_kind == 3 {
+                l.fill_opacity = 0.0;
+                l.advanced.blend_interior = true;
             }
             l.effects.items = vec![
                 Effect::Stroke(stroke(2.0, StrokePosition::Outside, FxPaint::Color(Color::rgb(1.0, 1.0, 1.0)))),
