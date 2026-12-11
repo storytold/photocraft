@@ -723,7 +723,7 @@ def producer_web_packages(source):
     for line in lines[inputs[0] + 1:]:
         if not line.strip() or line.lstrip().startswith("#"):
             continue
-        if not line.startswith("      "):
+        if len(line) - len(line.lstrip(" ")) <= 4:
             break
         entry = re.fullmatch(r"      ([a-z][a-z0-9-]*): (.+)", line)
         if not entry or entry[1] in values:
@@ -785,6 +785,8 @@ class NightlyInstalledPolicy(unittest.TestCase):
         for spelling in ('"web-packages"', "'web-packages'"):
             with self.subTest(spelling=spelling), self.assertRaisesRegex(ValueError, "plain keys"):
                 producer_web_packages(caller + f"      {spelling}: true\n")
+        with self.assertRaisesRegex(ValueError, "plain keys"):
+            producer_web_packages("    with:\n     web-packages: true\n")
 
     def test_bounds(self):
         self.assertIs(type(self.policy["max_age_seconds"]), int)
