@@ -505,12 +505,10 @@ pub(crate) fn end_empty_mask_before(app: &mut PhotocraftApp, id: &str, params: &
     }
 }
 
-/// Commands that move through the History instead of recording a step of their own.
+/// Commands that move through the History instead of recording a step of their own. Selecting a
+/// snapshot records a new state, so it ends the empty mask like any other command.
 fn steps_history(id: &str) -> bool {
-    matches!(
-        id,
-        "edit.undo" | "edit.redo" | "history.stepBackward" | "history.stepForward" | "edit.toggleLastState" | "history.selectState" | "history.selectSnapshot"
-    )
+    matches!(id, "edit.undo" | "edit.redo" | "history.stepBackward" | "history.stepForward" | "edit.toggleLastState" | "history.selectState")
 }
 
 /// Cancel the editing session: undo it back to where it started (removes a new layer).

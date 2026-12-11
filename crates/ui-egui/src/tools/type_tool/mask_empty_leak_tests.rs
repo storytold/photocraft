@@ -156,3 +156,22 @@ fn a_history_step_after_an_empty_mask_keeps_the_edit_before_it() {
         }
     }
 }
+
+/// Selecting a snapshot records a new History state rather than stepping to one, so the empty
+/// mask ends first: undoing the snapshot's state goes back to before the mask, not to its
+/// hidden working layer.
+#[test]
+fn undoing_a_snapshot_selected_during_an_empty_mask_leaves_no_layer_behind() {
+    for (tool, paragraph) in cases() {
+        let what = format!("{tool:?}, paragraph={paragraph}");
+        let mut app = new_app(tool);
+        app.run("history.newSnapshot", json!({})).unwrap();
+        let before = layers(&app);
+        empty_mask(&mut app, paragraph);
+        app.run("history.selectSnapshot", json!({"snapshot": 1})).unwrap();
+        testing::frame(&mut app);
+        app.run("edit.undo", json!({})).unwrap();
+        testing::frame(&mut app);
+        assert_eq!(layers(&app), before, "{what}: no type layer comes back: {:?}", history(&app));
+    }
+}
