@@ -468,6 +468,45 @@ fn create_layer_splits_effects_and_keeps_the_look() {
 }
 
 #[test]
+fn create_layer_stacks_the_generated_layers_in_paint_order() {
+    let mut s = session(8, "rgb");
+    s.execute("layer.new.layer", json!({})).unwrap();
+    paint(&mut s, |x, y| if (10..30).contains(&x) && (8..22).contains(&y) { [0.2, 0.5, 0.9, 1.0] } else { [0.0; 4] });
+    // Added out of canonical order; storage normalises to [innerShadow, colorOverlay, outerGlow,
+    // dropShadow], but the generated stack must follow the compositor's paint stages instead.
+    s.execute("layer.layerStyle.dropShadow", json!({"blend": "normal", "distance": 4, "size": 2, "opacity": 60})).unwrap();
+    s.execute("layer.layerStyle.outerGlow", json!({"blend": "normal", "color": "#ffffff", "size": 4, "opacity": 80})).unwrap();
+    s.execute("layer.layerStyle.colorOverlay", json!({"color": "#ff8000", "opacity": 50, "add": true})).unwrap();
+    s.execute("layer.layerStyle.innerShadow", json!({"blend": "normal", "distance": 2, "size": 2, "opacity": 60})).unwrap();
+    let id = active(&s).id;
+    let before = photocraft_compose::flatten(doc(&s));
+    let n0 = doc(&s).layers.len();
+    let r = s.execute("layer.layerStyle.createLayer", json!({})).unwrap();
+    assert_eq!(r["layers"], json!(4));
+    let d = doc(&s);
+    assert_eq!(d.layers.len(), n0 + 4);
+    let i = d.layers.iter().position(|l| l.id == id).unwrap();
+    // Exterior effects below the source, drop shadow at the bottom and the glow above it, as
+    // paint_exterior paints shadows first and glows over them.
+    assert!(d.layers[i - 2].name.ends_with("Drop Shadow") && !d.layers[i - 2].clipped);
+    assert!(d.layers[i - 1].name.ends_with("Outer Glow") && !d.layers[i - 1].clipped);
+    // Interior effects above the source, clipped, colour overlay nearest the source and the inner
+    // shadow on top, as paint_interior paints overlays first and inner shadows last.
+    assert!(d.layers[i + 1].name.ends_with("Color Overlay") && d.layers[i + 1].clipped);
+    assert!(d.layers[i + 2].name.ends_with("Inner Shadow") && d.layers[i + 2].clipped);
+    let after = photocraft_compose::flatten(d);
+    // Straight alpha: compare premultiplied colour plus alpha, so a pixel's colour under zero
+    // alpha (invisible on any backdrop) does not count as a difference.
+    let worst = before
+        .px
+        .iter()
+        .zip(&after.px)
+        .map(|(a, b)| (0..3).map(|c| (a[c] * a[3] - b[c] * b[3]).abs()).fold(0.0, f32::max).max((a[3] - b[3]).abs()))
+        .fold(0.0, f32::max);
+    assert!(worst < 6.0 / 255.0, "composite changed by {}", worst * 255.0);
+}
+
+#[test]
 fn content_options_reports_the_editor() {
     let mut s = session(8, "rgb");
     assert!(!s.is_enabled("layer.layerContentOptions"));

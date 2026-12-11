@@ -974,7 +974,10 @@ fn create_layer(s: &mut Session, p: &Value) -> Result<Value> {
             }
         }
         let n = below.len() + above.len();
-        // Insert in order: below layers under the source, clipped layers above it.
+        // Insert in list order at a fixed slot, so each bucket stacks bottom-to-top in the
+        // compositor's paint order: `effects.items` is topmost-first and every paint pass takes the
+        // last-listed effect first, so the first-listed effect ends up on top. Clipped layers go
+        // above the source, exterior ones below it.
         let path = doc.path_of(id).ok_or(EngineError::NoLayer(id))?;
         let (&at, parent) = path.split_last().ok_or_else(|| other("bad layer path"))?;
         let sib =
@@ -982,10 +985,10 @@ fn create_layer(s: &mut Session, p: &Value) -> Result<Value> {
         let src = &mut sib[at];
         src.effects.items.clear();
         src.effects.psd_raw = None;
-        for (k, nl) in above.into_iter().enumerate() {
-            sib.insert(at + 1 + k, nl);
+        for nl in above {
+            sib.insert(at + 1, nl);
         }
-        for nl in below.into_iter().rev() {
+        for nl in below {
             sib.insert(at, nl);
         }
         *active = Some(id);
