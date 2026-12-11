@@ -239,7 +239,6 @@ pub fn has_dialog(command: &str) -> bool {
     }
     (command.starts_with("filter.")
         || command.starts_with("select.modify.")
-        || command == "plugin.run"
         || PREVIEWED.contains(&command)
         || matches!(
             command,
