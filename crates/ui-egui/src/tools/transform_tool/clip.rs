@@ -17,7 +17,7 @@ use craft::imaging::ui::transform_preview::{StylePlan, StyledContent, StyledSour
 use egui::ColorImage;
 use photocraft_color::{BlendMode, ColorMode, PixelFormat};
 use photocraft_compose::effects;
-use photocraft_doc::{Document, Layer, LayerContent, LayerId};
+use photocraft_doc::{Document, Layer, LayerContent, LayerId, LayerMask};
 use photocraft_geom::Rect;
 use photocraft_raster::Surface;
 
@@ -30,6 +30,8 @@ use crate::transform_fx;
 pub(crate) struct ClipPreview {
     group: Option<Group>,
     max_side: usize,
+    /// The rectangle the moving texels cover, to prepare them again ([`Self::frame`]).
+    frame: Rect,
 }
 
 /// The clipping group a moving layer previews with.
@@ -37,7 +39,8 @@ enum Group {
     /// The moving layer is clipped to `base`, which stays: `shape` is the base's pixels.
     Clipped { base: LayerId, shape: Rendered },
     /// The moving layer is a clipping base: the layers clipped to it, from the bottom up, with
-    /// their pixels (`None` for an adjustment layer, which has none of its own).
+    /// their pixels. An adjustment layer has none of its own: its masks' coverage, `None` without
+    /// a mask.
     Base { clipped: Vec<(LayerId, Option<Rendered>)> },
 }
 
@@ -60,9 +63,15 @@ pub(crate) struct Rendered {
 }
 
 impl ClipPreview {
-    /// The clipping group the layer `id` of `doc` moves in, when it moves whole.
-    pub(super) fn of(doc: &Document, id: LayerId, max_side: usize) -> Self {
-        Self { group: Group::of(doc, id, max_side), max_side }
+    /// The clipping group the layer `id` of `doc` moves in, when it moves whole; its texels cover
+    /// `frame`.
+    pub(super) fn of(doc: &Document, id: LayerId, frame: Rect, max_side: usize) -> Self {
+        Self { group: Group::of(doc, id, max_side), max_side, frame }
+    }
+
+    /// The rectangle the moving texels cover and their largest side.
+    pub(super) fn frame(&self) -> (Rect, usize) {
+        (self.frame, self.max_side)
     }
 
     /// Whether the moving layer is in a clipping group: the preview composites it.
@@ -134,13 +143,15 @@ fn members(doc: &Document, id: LayerId) -> Option<Members> {
 impl Group {
     fn of(doc: &Document, id: LayerId, max_side: usize) -> Option<Self> {
         Some(match members(doc, id)? {
-            Members::Clipped(base) => Self::Clipped { base, shape: Rendered::of(doc, base, max_side)? },
+            Members::Clipped(base) => Self::Clipped { base, shape: Rendered::of(doc, base, max_side, false)? },
             Members::Base(ids) => Self::Base {
                 clipped: ids
                     .into_iter()
                     .map(|l| {
-                        let own = doc.layer(l).is_some_and(|l| !matches!(l.content, LayerContent::Adjustment(_)));
-                        (l, own.then(|| Rendered::of(doc, l, max_side)).flatten())
+                        let layer = doc.layer(l);
+                        let adjustment = layer.is_some_and(|l| matches!(l.content, LayerContent::Adjustment(_)));
+                        let masked = layer.is_some_and(|l| l.mask.as_ref().is_some_and(|m| m.enabled) || l.vector_mask.as_ref().is_some_and(|v| v.enabled));
+                        (l, (!adjustment || masked).then(|| Rendered::of(doc, l, max_side, adjustment)).flatten())
                     })
                     .collect(),
             },
@@ -157,11 +168,14 @@ impl Group {
 
 impl Rendered {
     /// Composited at most `max_side` on a side, in bands or reduced: a large layer never takes a
-    /// full-size float copy.
-    fn of(doc: &Document, id: LayerId, max_side: usize) -> Option<Self> {
+    /// full-size float copy. `coverage` renders white in place of the layer's content, so the
+    /// alpha is its masks' coverage: an adjustment layer's, which has no pixels of its own.
+    fn of(doc: &Document, id: LayerId, max_side: usize, coverage: bool) -> Option<Self> {
         let layer = doc.layer(id)?;
         let canvas = doc.bounds();
-        let rect = photocraft_compose::composite_bounds(layer, canvas).unwrap_or(canvas).intersect(&canvas);
+        // An adjustment has no bounds of its own: it covers the canvas where its masks let it.
+        let bounds = if coverage { None } else { photocraft_compose::composite_bounds(layer, canvas) };
+        let rect = bounds.unwrap_or(canvas).intersect(&canvas);
         if rect.is_empty() {
             return Some(Self { rect, image: ColorImage::new([1, 1], vec![egui::Color32::TRANSPARENT]), uv: [1.0, 1.0] });
         }
@@ -173,6 +187,9 @@ impl Rendered {
         l.opacity = 1.0;
         l.fill_opacity = 1.0;
         l.blend = BlendMode::Normal;
+        if coverage {
+            l.content = LayerContent::Raster(Surface::with_default(PixelFormat::RGBA8, &[1.0; 4]));
+        }
         let (image, uv) = composite_image(&solo, rect, max_side);
         Some(Self { rect, image, uv })
     }
@@ -192,9 +209,9 @@ impl Rendered {
     }
 
     /// These pixels over the work rectangle `area` at `scale` work pixels per document pixel, as
-    /// a layer's surface.
-    fn work_surface(&self, area: Rect, scale: f64) -> Surface {
-        let mut s = Surface::new(PixelFormat::RGBA8);
+    /// a layer's surface in `format`: RGBA, or one channel for their alpha (a mask).
+    fn work_surface(&self, area: Rect, scale: f64, format: PixelFormat) -> Surface {
+        let mut s = Surface::new(format);
         let r = self.rect;
         let edge = |v: i32, up: bool| {
             let v = f64::from(v) * scale;
@@ -204,10 +221,12 @@ impl Rendered {
         if area.is_empty() {
             return s;
         }
-        let mut flat = Vec::with_capacity(area.width() as usize * area.height() as usize * 4);
+        let alpha = format.channels() == 1;
+        let mut flat = Vec::with_capacity(area.width() as usize * area.height() as usize * format.channels());
         for y in area.y0..area.y1 {
             for x in area.x0..area.x1 {
-                flat.extend(self.at((f64::from(x) + 0.5) / scale, (f64::from(y) + 0.5) / scale));
+                let p = self.at((f64::from(x) + 0.5) / scale, (f64::from(y) + 0.5) / scale);
+                flat.extend(if alpha { &p[3..] } else { &p[..] });
             }
         }
         s.write_region(area, &flat);
@@ -300,11 +319,16 @@ impl ClipSource<'_> {
         for (l, px) in self.clipped() {
             let mut c = l.clone();
             c.clipped = true;
+            // The prepared pixels carry the masks; an adjustment's carry only its masks' coverage.
             c.mask = None;
             c.vector_mask = None;
             c.fill_cache = None;
-            if let Some(px) = px {
-                c.content = LayerContent::Raster(px.work_surface(area, s));
+            match px {
+                Some(px) if matches!(c.content, LayerContent::Adjustment(_)) => {
+                    c.mask = Some(LayerMask { surface: px.work_surface(area, s, PixelFormat::GRAY8), ..LayerMask::reveal_all() });
+                }
+                Some(px) => c.content = LayerContent::Raster(px.work_surface(area, s, PixelFormat::RGBA8)),
+                None => {}
             }
             photocraft_engine::image_cmds::scale_effects_preview(&mut c.effects, s as f32);
             c.effects.reference = c.effects.reference.map(|(x, y)| (x * s, y * s));

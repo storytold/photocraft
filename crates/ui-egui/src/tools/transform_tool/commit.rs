@@ -430,12 +430,27 @@ pub fn follow_edits(app: &mut PhotocraftApp) {
         a.hide_in(&mut pd.layers);
     }
     // A clipping mask made or released while the box is open changes the group it previews with.
+    let mut bare = None;
     if let Some(c) = pv.clip.as_mut() {
         c.follow(&st.doc, LayerId(t.layer));
         c.hide_in(&mut pd);
         if c.grouped() && pv.styled.is_none() {
             pv.styled = Some(craft::imaging::ui::transform_preview::StyledPreview::new(format!("transform-{}-styled", pv.session)));
+            bare = Some(c.frame());
         }
+    }
+    // A flattened layer's texels (type, shapes, smart objects, groups) hold its opacity and fill,
+    // which the composite now applies: prepare them again without, over the same rectangle.
+    if let Some((b, max_side)) = bare
+        && let Some(moving) = pv.doc.layer(LayerId(t.layer)).filter(|l| !matches!(l.content, LayerContent::Raster(_)))
+    {
+        let mut doc = (*st.doc).clone();
+        if let Some(l) = doc.layer_mut(moving.id) {
+            l.content = moving.content.clone();
+        }
+        let (image, uv) = super::preview::preview_image(&doc, moving.id, None, b, max_side, true);
+        let pixels = craft::imaging::ui::transform_preview::PreviewPixels::new(image, uv);
+        pv.textures = craft::imaging::ui::transform_preview::PreviewTextures::new(&mut app.texture_serials, format!("transform-{}", pv.session), pixels);
     }
     // Several layers' opacity, fill, visibility and styles are in their composite: composite them
     // again when an edit changed how they look.

@@ -199,7 +199,7 @@ pub(super) fn prepare_layer(
     plan.hide_in(&mut pd.layers);
     // A layer moving whole in a clipping group previews with the group (#6700); the layers
     // clipped to a moving base are drawn over the box with it.
-    let clip = (lifted.is_none() && !frame_only).then(|| super::clip::ClipPreview::of(doc, id, max_side));
+    let clip = (lifted.is_none() && !frame_only).then(|| super::clip::ClipPreview::of(doc, id, b, max_side));
     check_cancel(canceled)?;
     if let Some(c) = &clip {
         c.hide_in(&mut pd);

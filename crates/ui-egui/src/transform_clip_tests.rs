@@ -166,3 +166,56 @@ fn clipping_the_layer_under_the_box_clips_its_preview() {
     assert!(is_blue(at(&c, 70.0, 70.0)), "over the base: {:?}", at(&c, 70.0, 70.0));
     assert_eq!(at(&c, 55.0, 70.0)[3], 0.0, "past the base's edge");
 }
+
+/// A clipped adjustment layer keeps its mask while its base moves: it changes the base only where
+/// the mask reveals it, as after the commit.
+#[test]
+fn a_masked_adjustment_clipped_to_a_moving_base_keeps_its_mask() {
+    let mut app = PhotocraftApp::new(photocraft_engine::Session::new(), crate::Services::default());
+    app.run("file.new", json!({"width": 200, "height": 160, "mode": "rgb", "depth": 8})).unwrap();
+    app.run("layer.new.layer", json!({ "name": "base" })).unwrap();
+    app.run("select.rect", json!({"x": 60, "y": 60, "width": 40, "height": 40})).unwrap();
+    app.run("edit.fill", json!({ "color": "#ff0000" })).unwrap();
+    let base = active(&app);
+    // The mask reveals the left of the canvas only: the base's left half.
+    app.run("select.rect", json!({"x": 0, "y": 0, "width": 80, "height": 160})).unwrap();
+    app.run("layer.newAdjustmentLayer.invert", json!({})).unwrap();
+    app.run("layer.createClippingMask", json!({})).unwrap();
+    let invert = active(&app);
+    let doc = &app.session.active().unwrap().doc;
+    assert!(doc.layer(invert).unwrap().clipped && doc.layer(invert).unwrap().mask.is_some(), "a masked adjustment, clipped");
+    app.sync_views();
+    begin_on(&mut app, base);
+    let c = composite(&app);
+    let cyan = |p: [f32; 4]| p[3] > 0.99 && p[0] < 0.05 && p[1] > 0.95 && p[2] > 0.95;
+    assert!(cyan(at(&c, 70.0, 80.0)), "inverted where the mask reveals: {:?}", at(&c, 70.0, 80.0));
+    assert!(is_red(at(&c, 90.0, 80.0)), "untouched where the mask hides: {:?}", at(&c, 90.0, 80.0));
+}
+
+/// A flattened layer (here a fill layer) clipped while the box is open shows at its opacity once,
+/// as opening the box after the clipping does.
+#[test]
+fn clipping_a_flattened_layer_under_the_box_keeps_its_opacity() {
+    let (mut app, _, blue) = app([0, 0, 1, 1]);
+    app.run("layer.delete", json!({ "layer": blue.0 })).unwrap();
+    app.run("select.rect", json!({"x": 20, "y": 20, "width": 30, "height": 30})).unwrap();
+    app.run("layer.newFillLayer.solidColor", json!({"color": "#0000ff"})).unwrap();
+    let fill = active(&app);
+    app.session
+        .edit("half", |doc, _| {
+            doc.layer_mut(fill).unwrap().opacity = 0.5;
+            Ok(())
+        })
+        .unwrap();
+    begin_on(&mut app, fill);
+    shift(&mut app, 30.0, 30.0);
+    assert!(crate::transform_tool::styled_composite(&app, 1.0).is_none(), "no group yet");
+    app.run("layer.createClippingMask", json!({})).unwrap();
+    crate::transform_tool::follow_edits(&mut app);
+    let after = at(&composite(&app), 70.0, 70.0)[3];
+    crate::transform_tool::cancel(&mut app);
+    begin_on(&mut app, fill);
+    shift(&mut app, 30.0, 30.0);
+    let fresh = at(&composite(&app), 70.0, 70.0)[3];
+    assert!(fresh > 0.0 && (after - fresh).abs() < 0.03, "clipped under the box: {after}, opened clipped: {fresh}");
+}
