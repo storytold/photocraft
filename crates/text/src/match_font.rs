@@ -354,13 +354,15 @@ fn glyphs_of(cov: &Coverage, min_line: f32, min_part: f32) -> Vec<Glyph> {
     }
     // A band of detached parts only (the dots over a line of i and j, accents) joins the band
     // just below when each part sits over a glyph of it, so the parts stay with their glyphs
-    // whether or not a taller letter spans the gap.
+    // whether or not a taller letter spans the gap. Dots and accents are no taller than about
+    // their width; a part taller than that is a stroke of a smaller line of text, which stays
+    // its own band.
     let parts = |(top, bottom): (usize, usize)| comps.iter().filter(move |c| c.pixels >= 3 && c.y0 >= top && c.y1 <= bottom);
     let mut bands: Vec<(usize, usize)> = Vec::new();
     for line in lines {
         if let Some(above) = bands.last_mut() {
             let above_h = above.1 - above.0;
-            if line.0 - above.1 <= above_h && above_h * 2 <= line.1 - line.0 && parts(*above).all(|a| parts(line).any(|b| stacked(a, b))) {
+            if line.0 - above.1 <= above_h && above_h * 2 <= line.1 - line.0 && parts(*above).all(|a| is_mark(a) && parts(line).any(|b| stacked(a, b))) {
                 above.1 = line.1;
                 continue;
             }
@@ -411,6 +413,11 @@ fn glyphs_of(cov: &Coverage, min_line: f32, min_part: f32) -> Vec<Glyph> {
 fn stacked(a: &Component, b: &Component) -> bool {
     let overlap = a.x1.min(b.x1).saturating_sub(a.x0.max(b.x0));
     overlap * 2 >= (a.x1 - a.x0).min(b.x1 - b.x0)
+}
+
+/// Whether `c` is shaped like a dot or an accent: no taller than one and a half times its width.
+fn is_mark(c: &Component) -> bool {
+    (c.y1 - c.y0) * 2 <= (c.x1 - c.x0) * 3
 }
 
 /// The [`Glyph`] of the components `labels_in` inside `u`.
@@ -510,6 +517,9 @@ fn candidates(engine: &mut TextEngine, script: MatchScript, ctl: &Interrupt) -> 
         };
         let fonts: Vec<_> = info.fonts().to_vec();
         for (face, font) in faces.into_iter().zip(fonts) {
+            if ctl.cancelled() {
+                break;
+            }
             let Some(blob) = font.load(Some(&mut engine.fonts.fcx.source_cache)) else {
                 continue;
             };
@@ -633,5 +643,23 @@ mod tests {
         for (a, b) in alone.iter().zip(&beside) {
             assert_eq!(a.cells, b.cells, "the dotted stem reads differently without a taller neighbour");
         }
+    }
+
+    #[test]
+    fn a_smaller_line_above_stays_out_of_the_glyphs_below() {
+        let (width, height) = (20, 56);
+        let stems = |small: bool| {
+            let mut ink = vec![0.0; width * height];
+            let mut fill = |x0: usize, x1: usize, y0: usize, y1: usize| (y0..y1).for_each(|y| (x0..x1).for_each(|x| ink[y * width + x] = 1.0));
+            if small {
+                fill(5, 8, 0, 12);
+            }
+            fill(5, 12, 24, 54);
+            Coverage { width, height, ink }
+        };
+        let with_line = glyphs_of(&stems(true), 0.7, 0.25);
+        let alone = glyphs_of(&stems(false), 0.7, 0.25);
+        assert_eq!(with_line.len(), alone.len());
+        assert_eq!(with_line[0].cells, alone[0].cells, "a smaller line above changed the glyph below");
     }
 }
