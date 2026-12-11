@@ -26,7 +26,7 @@ use crate::PhotocraftApp;
 use crate::file_open::{display_name, path_text};
 
 mod filters;
-use filters::{SaveCopyFormats, open_filters, save_request};
+use filters::{SaveCopyFormats, open_filters, open_filters_named, save_request};
 
 /// What a file or folder dialog asks the user for, on the web build, which keeps its own dialog
 /// path until the framework's web `Files` replaces it (FW-264).
@@ -357,7 +357,25 @@ impl PhotocraftApp {
         extensions: &[&str],
         then: impl FnOnce(&mut Self, String, Vec<u8>) -> Result<Value, String> + 'static,
     ) -> Result<Value, String> {
-        let request = self.open_file_request(PickKind::Open, None, extensions);
+        self.pick_file_bytes_titled(extensions, None, None, then)
+    }
+
+    /// [`Self::pick_file_bytes_filtered`] with the picker's `title` and the filter's name (#13846).
+    /// `None` keeps the system's own title and "Supported Files".
+    pub(crate) fn pick_file_bytes_titled(
+        &mut self,
+        extensions: &[&str],
+        title: Option<&str>,
+        filter_name: Option<&str>,
+        then: impl FnOnce(&mut Self, String, Vec<u8>) -> Result<Value, String> + 'static,
+    ) -> Result<Value, String> {
+        let mut request = open_filters_named(PickRequest::new(PickKind::Open, "file"), extensions, filter_name.unwrap_or("Supported Files"));
+        if let Some(title) = title {
+            request = request.title(title);
+        }
+        if let Some(dir) = last_used_dir(&self.ui.recent_files) {
+            request = request.directory(dir);
+        }
         self.ask_file(request, move |app, picked| {
             let (name, bytes) = read_picked(picked)?;
             then(app, name, bytes)
@@ -724,3 +742,7 @@ impl PhotocraftApp {
 #[cfg(test)]
 #[path = "file_dialog/save_formats_custom_list_tests.rs"]
 mod save_formats_custom_list_tests;
+
+#[cfg(test)]
+#[path = "file_dialog/scripts_browse_title_tests.rs"]
+mod scripts_browse_title_tests;

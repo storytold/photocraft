@@ -184,6 +184,7 @@ impl PhotocraftApp {
     /// The document half of [`open_automation_bytes`](Self::open_automation_bytes): no script
     /// events and no Color Settings policy (which may read user-configured profile paths).
     fn import_automation_document(&mut self, name: &str, bytes: &[u8], approved: bool) -> Result<Vec<String>, String> {
+        self.sync_document_snap();
         let import = self.services.import.as_ref().ok_or("no importer configured")?;
         let mut opts = photocraft_engine::jobs::import_options(self.session.prefs());
         opts.psd_high_memory_approved = approved;
@@ -592,6 +593,10 @@ impl PhotocraftApp {
         {
             // `start_save` checks the memory itself: other callers reach it directly.
             return jobs_ui::start_save(self, path, settings.clone(), copy, save, false);
+        }
+        // The file keeps the Layer Mask Display Options the document shows, also inherited ones.
+        if let Some(index) = self.session.active_index() {
+            self.session.own_mask_overlay(index);
         }
         let st = self.session.active().ok_or("no document")?;
         ensure_memory_to_save(&st.doc, &path)?;

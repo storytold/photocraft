@@ -406,7 +406,8 @@ pub fn gradient_t(style: GradientStyle, angle: f32, scale: f32, reverse: bool, o
     // shape-fx2 2.8 → 1.1/255, gradient-fill.psd 1.9 → 0.5/255).
     let corner = 0.5 * (c - s);
     let mut t = match style {
-        GradientStyle::Linear => (along - corner) / chord + 0.5,
+        // Shape Burst follows a stroke's outline ([`shape_burst_t`]); anywhere else it reads as Linear.
+        GradientStyle::Linear | GradientStyle::ShapeBurst => (along - corner) / chord + 0.5,
         GradientStyle::Reflected => ((along - corner) / (chord / 2.0)).abs(),
         GradientStyle::Radial => (dx * dx + dy * dy).sqrt() / (len / 2.0),
         GradientStyle::Diamond => (along.abs() + across.abs()) / (len / 2.0),
@@ -415,6 +416,77 @@ pub fn gradient_t(style: GradientStyle, angle: f32, scale: f32, reverse: bool, o
     };
     t = t.clamp(0.0, 1.0);
     if reverse { 1.0 - t } else { t }
+}
+
+/// Shape Burst's gradient position against the distance `e` from a stroke's outer border, as
+/// (`e` / stroke width, `t` in 1/255): measured with a black-to-white 20 px stroke on a
+/// 150 px-tall layer, in the flattened image over the 128 grey Background (#14999). Outside and
+/// Inside strokes share the first table (tops 0 6 27 53 79 106 136 168 200 230 outside, 0 6 26 51
+/// 78 105 134 167 199 229 inside, at 2 px steps); the gradient is slower than a straight ramp
+/// near the outer border and a little faster after the middle.
+const BURST_RUN: [(f32, f32); 20] = [
+    (0.5, 0.0),
+    (1.5, 2.0),
+    (2.5, 6.0),
+    (3.5, 16.0),
+    (4.5, 27.0),
+    (5.5, 39.0),
+    (6.5, 53.0),
+    (7.5, 66.0),
+    (8.5, 79.0),
+    (9.5, 93.0),
+    (10.5, 106.0),
+    (11.5, 121.0),
+    (12.5, 136.0),
+    (13.5, 152.0),
+    (14.5, 168.0),
+    (15.5, 184.0),
+    (16.5, 200.0),
+    (17.5, 215.0),
+    (18.5, 230.0),
+    (19.5, 243.0),
+];
+
+/// The Center position's half: each side runs from its own outer border (the stroke's outer
+/// border outside the layer, the inner border inside it) to the layer edge, and ends near a third
+/// of the gradient there (86 at 9.5 px of a 20 px stroke, both sides).
+const BURST_CENTER: [(f32, f32); 10] =
+    [(0.5, 0.0), (1.5, 1.0), (2.5, 5.0), (3.5, 14.0), (4.5, 24.0), (5.5, 36.0), (6.5, 48.0), (7.5, 60.0), (8.5, 74.0), (9.5, 86.0)];
+
+/// Gradient position `t` (`0..=1`) of a Shape Burst stroke `e` px from its outer border (for a
+/// Center stroke, from the nearer of its two borders), in a stroke `width` px wide. The measured
+/// 20 px profile scales with the width; other widths are not measured. A border pixel reads 0.
+pub fn shape_burst_t(e: f32, width: f32, center: bool) -> f32 {
+    let (table, unit): (&[(f32, f32)], f32) = if center { (&BURST_CENTER, 20.0) } else { (&BURST_RUN, 20.0) };
+    let at = (e / width.max(1e-3) * unit).clamp(0.0, f32::MAX);
+    let t = match table.iter().position(|&(x, _)| x >= at) {
+        Some(0) => table[0].1,
+        Some(i) => {
+            let ((x0, y0), (x1, y1)) = (table[i - 1], table[i]);
+            y0 + (y1 - y0) * (at - x0) / (x1 - x0)
+        }
+        // Past the last measured pixel: carry on at the last slope.
+        None => {
+            let ((x0, y0), (x1, y1)) = (table[table.len() - 2], table[table.len() - 1]);
+            y1 + (y1 - y0) * (at - x1) / (x1 - x0)
+        }
+    };
+    (t / 255.0).clamp(0.0, 1.0)
+}
+
+/// Paints gradient `g` through coverage `m`, sampling the position only at covered pixels.
+pub(super) fn paint_burst(dst: &mut Buffer, m: &Map, g: &Gradient, position: impl Fn(usize) -> f32, blend: BlendMode, opacity: f32) {
+    let prepared = PreparedGradient::new(g);
+    paint(
+        dst,
+        m,
+        |i| {
+            let t = position(i);
+            prepared.sample(if g.reverse { 1.0 - t } else { t })
+        },
+        blend,
+        opacity,
+    );
 }
 
 /// Samples colour and opacity stops at `t`.
@@ -577,7 +649,17 @@ pub(super) fn glow_map(shape: &Map, g: &Glow, inner: bool, origin: (i32, i32)) -
         GlowTechnique::Softer => {
             let (r, bw) = spread_split(g.size, g.spread);
             let mut m = dilate(&src, r);
-            blur(&mut m, bw);
+            if !inner && g.size == 1.0 && g.spread == 0.0 {
+                // #14950: a Size 1 outer glow with Spread 0. At that width the box blur is the
+                // identity (`box_width` floors it at 1 px), so the glow stays the hard layer alpha
+                // and no coverage ever reaches past the edge. The reference application puts half a
+                // glow on the first pixel outside every edge: `SIZE_ONE_TAPS`, whose ¼ coverage the
+                // Range 50 % LUT doubles to ½. Inner glows (#14924) and a spread or choked Size 1
+                // keep today's map.
+                size_one_blur(&mut m);
+            } else {
+                blur(&mut m, bw);
+            }
             m
         }
     };
@@ -641,25 +723,35 @@ pub(super) fn paint_fx(
 ) {
     match p {
         FxPaint::Color(c) => paint_color(dst, m, rgb(c), blend, opacity),
-        FxPaint::Gradient(g) => {
-            let prepared = PreparedGradient::new(g);
-            let (angle, scale, offset) = crate::fill_layout::gradient_layout(g.style, g.angle, g.scale, g.offset, shape_bounds);
-            let w = big.width() as usize;
-            paint(
-                dst,
-                m,
-                |i| {
-                    let (x, y) = ((big.x0 + (i % w) as i32) as f32 + 0.5, (big.y0 + (i / w) as i32) as f32 + 0.5);
-                    prepared.sample(gradient_t(g.style, angle, scale, g.reverse, offset, shape_bounds, x, y))
-                },
-                blend,
-                opacity,
-            )
-        }
+        FxPaint::Gradient(g) => paint_gradient(dst, m, g, None, shape_bounds, blend, opacity),
         FxPaint::Pattern { name, id, scale } => {
             paint_pattern(dst, m, patterns, name, id, Placement::anchored(anchor, true, (0.0, 0.0), *scale, 0.0), big, blend, opacity)
         }
     }
+}
+
+/// A gradient's paint over its map `m`, laid out in `shape_bounds`. `dither` adds the Gradient Fill
+/// layers' noise (`gradient_fill::dither_to`, at each document pixel), as Gradient Overlay's Dither
+/// does (#14901), rounded to the document depth's levels it holds (`None` inside: a float document).
+pub(super) fn paint_gradient(dst: &mut Buffer, m: &Map, g: &Gradient, dither: Option<Option<f32>>, shape_bounds: Rect, blend: BlendMode, opacity: f32) {
+    let prepared = PreparedGradient::new(g);
+    let (angle, scale, offset) = crate::fill_layout::gradient_layout(g.style, g.angle, g.scale, g.offset, shape_bounds);
+    let big = dst.rect;
+    let w = big.width() as usize;
+    paint(
+        dst,
+        m,
+        |i| {
+            let (px, py) = (big.x0 + (i % w) as i32, big.y0 + (i / w) as i32);
+            let mut c = prepared.sample(gradient_t(g.style, angle, scale, g.reverse, offset, shape_bounds, px as f32 + 0.5, py as f32 + 0.5));
+            if let Some(quantum) = dither {
+                crate::gradient_fill::dither_to(&mut c, px, py, quantum);
+            }
+            c
+        },
+        blend,
+        opacity,
+    )
 }
 
 /// The opacity gain of a gradient glow: it is opaque from strength `range²` on (see [`paint_glow`]).
