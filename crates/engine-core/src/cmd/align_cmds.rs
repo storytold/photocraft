@@ -176,11 +176,12 @@ fn stack_blend_budget_limit(ram: Option<u64>) -> u64 {
 }
 
 /// Peak Auto-Blend working buffers per pixel. Selecting weights holds the images, luma, alpha,
-/// scores and winner maps at once. Later blending holds one weight per layer, the merged picture
+/// scores and winner maps at once (stack only: a panorama blends with `seam_blend`, which
+/// allocates neither). Later blending holds one weight per layer, the merged picture
 /// and depth map. Seamless stacks also hold fusion pyramids: two channel-wide and roughly seven
 /// single-channel pyramids, each estimated at 4/3 of its base level.
-fn blend_bytes_per_pixel(layers: u64, channels: u64, fuse: bool) -> u64 {
-    let select_weights = layers.saturating_mul(channels.saturating_add(4));
+fn blend_bytes_per_pixel(layers: u64, channels: u64, stack: bool, fuse: bool) -> u64 {
+    let select_weights = if stack { layers.saturating_mul(channels.saturating_add(4)) } else { 0 };
     let blend = layers.saturating_mul(channels.saturating_add(3)).saturating_add(channels.saturating_mul(2));
     let pyramids = if fuse { channels.saturating_mul(2).saturating_add(7).saturating_mul(4).div_ceil(3) } else { 0 };
     blend.saturating_add(pyramids).max(select_weights).saturating_mul(4)
@@ -240,7 +241,7 @@ fn auto_blend(s: &mut Session, p: &Value) -> Result<Value> {
     // whose buffers would exceed the budget, keep to the canvas.
     let canvas = doc.bounds();
     let channels = ids.iter().filter_map(|id| doc.layer(*id).and_then(|l| l.surface()).map(|s| s.channels() as u64)).max().unwrap_or(4);
-    let per_px = blend_bytes_per_pixel(ids.len() as u64, channels, method == "stack" && seamless);
+    let per_px = blend_bytes_per_pixel(ids.len() as u64, channels, method == "stack", method == "stack" && seamless);
     let union_pixels = px_of(&union);
     let fits = union_pixels.saturating_mul(per_px) <= budget && union_pixels <= content_px.max(px_of(&canvas)).saturating_mul(2);
     let area = if fits { union } else { union.intersect(&canvas) };
@@ -251,7 +252,7 @@ fn auto_blend(s: &mut Session, p: &Value) -> Result<Value> {
     // whose content bounds fill it. Refuse before any layer is expanded into dense buffers.
     let need = px_of(&area).saturating_mul(per_px);
     if need > budget {
-        let (limit, advice) = if method == "stack" {
+        let (limit, advice) = if p.get("memoryBudget").is_some() {
             (format!("{budget} bytes (`memoryBudget`)"), "blend fewer or smaller layers, or increase `memoryBudget`")
         } else {
             (format!("{} MB", budget >> 20), "blend fewer or smaller layers")

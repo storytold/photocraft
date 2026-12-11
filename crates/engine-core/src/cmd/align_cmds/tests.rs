@@ -358,23 +358,25 @@ fn auto_blend_sparse_huge_bounds_keep_to_the_canvas() {
 #[test]
 fn auto_blend_budget_counts_layers_and_channels() {
     // Two RGBA layers: 4 bytes × (2 layers × (4 channels + luma, alpha, weight) + merged + depth).
-    assert_eq!(blend_bytes_per_pixel(2, 4, false), 88);
-    assert!(blend_bytes_per_pixel(5, 4, false) > blend_bytes_per_pixel(2, 4, false));
+    assert_eq!(blend_bytes_per_pixel(2, 4, true, false), 88);
+    assert!(blend_bytes_per_pixel(5, 4, true, false) > blend_bytes_per_pixel(2, 4, true, false));
     // A stack blend adds the fusion pyramids: (2 × 4 + 7) × 4/3 = 20 more f32 per pixel.
-    assert_eq!(blend_bytes_per_pixel(2, 4, true), 88 + 80);
+    assert_eq!(blend_bytes_per_pixel(2, 4, true, true), 88 + 80);
     // Without Seamless Tones `fuse_stack` never runs, so its pyramids are not budgeted: two RGBA
     // layers over 6000 x 6000 px fit the limit only then.
-    assert!(36_000_000 * blend_bytes_per_pixel(2, 4, false) <= DEFAULT_BLEND_BYTES);
-    assert!(36_000_000 * blend_bytes_per_pixel(2, 4, true) > DEFAULT_BLEND_BYTES);
+    assert!(36_000_000 * blend_bytes_per_pixel(2, 4, true, false) <= DEFAULT_BLEND_BYTES);
+    assert!(36_000_000 * blend_bytes_per_pixel(2, 4, true, true) > DEFAULT_BLEND_BYTES);
     // A 2^27-pixel area would need about 11 GiB for just two RGBA layers: it keeps to the canvas.
-    assert!((1u64 << 27).saturating_mul(blend_bytes_per_pixel(2, 4, false)) > DEFAULT_BLEND_BYTES);
-    assert_eq!(blend_bytes_per_pixel(u64::MAX, 4, true), u64::MAX, "saturates instead of overflowing");
+    assert!((1u64 << 27).saturating_mul(blend_bytes_per_pixel(2, 4, true, false)) > DEFAULT_BLEND_BYTES);
+    assert_eq!(blend_bytes_per_pixel(u64::MAX, 4, true, true), u64::MAX, "saturates instead of overflowing");
 }
 
 #[test]
 fn auto_blend_budget_counts_the_score_and_winner_planes_in_both_stack_modes() {
-    assert_eq!(blend_bytes_per_pixel(12, 4, false), 12 * (4 + 4) * 4);
-    assert_eq!(blend_bytes_per_pixel(32, 4, true), 32 * (4 + 4) * 4);
+    assert_eq!(blend_bytes_per_pixel(12, 4, true, false), 12 * (4 + 4) * 4);
+    assert_eq!(blend_bytes_per_pixel(32, 4, true, true), 32 * (4 + 4) * 4);
+    // A panorama never allocates the score and winner planes, so many layers cost only the blend peak.
+    assert_eq!(blend_bytes_per_pixel(12, 4, false, false), (12 * (4 + 3) + 4 * 2) * 4);
 }
 
 #[test]
@@ -411,8 +413,8 @@ fn auto_blend_stack_rejects_a_budget_below_its_weight_peak() {
 #[test]
 fn auto_blend_budget_for_three_full_resolution_photos() {
     let pixels = 6_192 * 4_128;
-    let two = pixels * blend_bytes_per_pixel(2, 4, true);
-    let three = pixels * blend_bytes_per_pixel(3, 4, true);
+    let two = pixels * blend_bytes_per_pixel(2, 4, true, true);
+    let three = pixels * blend_bytes_per_pixel(3, 4, true, true);
     assert_eq!(three, 5_009_872_896);
     assert!(two <= DEFAULT_BLEND_BYTES && three > DEFAULT_BLEND_BYTES);
     assert!(three <= 5 << 30);
