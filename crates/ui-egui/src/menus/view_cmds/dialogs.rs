@@ -14,7 +14,10 @@ mod artboard_export_options;
 pub(crate) use artboard_export_options::nest as nest_artboard_export_options;
 #[path = "artboard_name_options.rs"]
 mod artboard_name_options;
+#[path = "layer_comps_export_options.rs"]
+mod layer_comps_export_options;
 pub(crate) use artboard_name_options::strip as strip_artboard_name_options;
+pub(crate) use layer_comps_export_options::nest as nest_layer_comps_export_options;
 
 // ---------- dialogs and pickers in front of engine commands ----------
 
@@ -337,7 +340,7 @@ pub(super) fn params_for(app: &mut PhotocraftApp, id: &str) -> Option<(Vec<Param
         }
         "file.export.layerCompsToFiles" => {
             let (_, _, name) = doc?;
-            plain(vec![
+            let mut rows = vec![
                 folder("dir", tl!("Destination"), dir),
                 Param::new("prefix", tl!("File Name Prefix"), ParamKind::text(stem(&name))),
                 // Right of the prefix field in the reference application, with the same label although it controls the
@@ -346,8 +349,10 @@ pub(super) fn params_for(app: &mut PhotocraftApp, id: &str) -> Option<(Vec<Param
                 Param::new("selectedOnly", tl!("Selected Layer Comp Only"), ParamKind::bool(false)),
                 // The reference application's list, PSD chosen when the dialog opens (#13947); scripts still default to png.
                 choice("format", tl!("File Type:"), artboard_formats(), "psd"),
-                export_quality(),
-            ])
+            ];
+            // Include ICC Profile and the chosen type's options, each type with its own settings (#13949).
+            rows.extend(layer_comps_export_options::rows());
+            plain(rows)
         }
         "file.export.artboardsToFiles" => {
             let (_, _, name) = doc?;

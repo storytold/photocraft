@@ -1,0 +1,215 @@
+//! #13949: Layer Comps to Files shows Include ICC Profile (ticked) below File Type for every type, then a
+//! "<Type> Options:" section with the chosen type's settings and the reference application's defaults. Each type keeps
+//! its own settings while the type changes, and OK sends the chosen type's settings only.
+use crate::PhotocraftApp;
+use craft::ui::dialog::DialogId;
+use craft::ui::patterns::form_dialogs::HostedParamDialog;
+use egui::accesskit::{Role, Toggled};
+use egui_kittest::Harness;
+use egui_kittest::kittest::{NodeT, Queryable};
+use serde_json::{Value, json};
+
+const COMPS: &str = "file.export.layerCompsToFiles";
+const OPTION_PARAMS: [&str; 9] =
+    ["iccProfile", "bmpBits", "tgaBits", "pngInterlaced", "transparency", "tiffCompression", "maximizeCompatibility", "encoding", "quality"];
+
+type H = Harness<'static, Box<PhotocraftApp>>;
+
+/// A transparent document whose comp shows a red square.
+fn harness() -> H {
+    let mut app = PhotocraftApp::new(photocraft_engine::Session::new(), Default::default());
+    app.run("file.new", json!({"width": 40, "height": 30, "background": "transparent"})).unwrap();
+    app.run("layer.new.layer", json!({})).unwrap();
+    app.run("select.rect", json!({"x": 10, "y": 10, "width": 20, "height": 10})).unwrap();
+    app.run("edit.fill", json!({"color": "#FF0000"})).unwrap();
+    app.run("select.deselect", json!({})).unwrap();
+    app.run("layerComp.new", json!({"name": "Comp"})).unwrap();
+    app.sync_views();
+    let h = Harness::builder()
+        .with_size(egui::vec2(1440.0, 900.0))
+        .with_max_steps(64)
+        .with_context(app.ctx().clone())
+        .build_ui_state(|ui, app: &mut Box<PhotocraftApp>| crate::dialogs::run(app, ui), app);
+    PhotocraftApp::setup_context(&h.ctx, Default::default());
+    h
+}
+
+fn open(h: &mut H, dir: &str, format: &str) -> DialogId {
+    let ctx = h.ctx.clone();
+    let reply = crate::menus::invoke(h.state_mut(), &ctx, COMPS, json!({})).unwrap();
+    let want = reply["dialog"].as_str().unwrap().to_owned();
+    let dialog = h.state().framework.dialogs.open_dialogs().into_iter().map(|d| d.id).find(|d| d.value().to_string() == want).unwrap();
+    h.run_steps(4);
+    set(h, dialog, "dir", json!(dir));
+    set(h, dialog, "prefix", json!("out"));
+    set(h, dialog, "format", json!(format));
+    dialog
+}
+
+/// Sets a field as automation (`ui.dialog.set`) does, then draws.
+fn set(h: &mut H, dialog: DialogId, key: &str, v: Value) {
+    let ctx = h.ctx.clone();
+    h.state_mut().framework.dialogs.set_json_field(&ctx, dialog, key, v).unwrap_or_else(|e| panic!("{key}: {e}"));
+    h.run_steps(4);
+}
+
+/// The option params OK sends to the command.
+fn sent(h: &H, dialog: DialogId) -> Value {
+    let form = h.state().framework.dialogs.get_by_id::<HostedParamDialog>(dialog).unwrap();
+    let p = crate::filter_dialog::command_params(COMPS, form.fields());
+    assert!(p.as_object().unwrap().keys().all(|k| !k.contains('.')), "only plain params are sent: {p}");
+    Value::Object(OPTION_PARAMS.iter().filter_map(|k| p.get(*k).map(|v| ((*k).to_string(), v.clone()))).collect())
+}
+
+fn ticked(h: &H, label: &str) -> bool {
+    h.get_by_role_and_label(Role::CheckBox, label).accesskit_node().toggled() == Some(Toggled::True)
+}
+
+fn shown(h: &H, label: &str) -> bool {
+    h.query_all_by_label(label).next().is_some()
+}
+
+/// Whether a section titled `title` shows: the form may draw a title's trailing colon itself.
+fn section_shown(h: &H, title: &str) -> bool {
+    shown(h, title) || shown(h, title.trim_end_matches(':'))
+}
+
+fn click(h: &mut H, role: Role, label: &str) {
+    h.get_by_role_and_label(role, label).click();
+    h.run_steps(4);
+}
+
+fn tmp() -> (tempfile::TempDir, String) {
+    let t = tempfile::tempdir().unwrap();
+    let s = t.path().to_string_lossy().into_owned();
+    (t, s)
+}
+
+/// The one file the run wrote.
+fn written(dir: &std::path::Path) -> Vec<u8> {
+    let file = std::fs::read_dir(dir).unwrap().next().expect("a file was written").unwrap().path();
+    std::fs::read(file).unwrap()
+}
+
+#[test]
+fn include_icc_profile_is_ticked_below_file_type_for_every_type() {
+    let mut h = harness();
+    let (_t, dir) = tmp();
+    let dialog = open(&mut h, &dir, "psd");
+    for format in ["bmp", "jpg", "pdf", "psd", "tga", "tiff", "png8", "png24"] {
+        set(&mut h, dialog, "format", json!(format));
+        assert_eq!(h.query_all_by_label("Include ICC Profile").count(), 1, "{format}");
+        assert!(ticked(&h, "Include ICC Profile"), "{format}");
+        assert_eq!(sent(&h, dialog)["iccProfile"], json!(true), "{format}");
+    }
+    let icc = h.get_by_role_and_label(Role::CheckBox, "Include ICC Profile").rect().top();
+    let format = h.query_all_by_label("File Type").chain(h.query_all_by_label("File Type:")).next().unwrap().rect().top();
+    assert!(icc > format, "{icc} > {format}");
+    click(&mut h, Role::CheckBox, "Include ICC Profile");
+    assert_eq!(sent(&h, dialog)["iccProfile"], json!(false));
+}
+
+#[test]
+fn each_file_type_shows_its_options_with_the_reference_defaults() {
+    let mut h = harness();
+    let (_t, dir) = tmp();
+    let dialog = open(&mut h, &dir, "psd");
+    let cases = [
+        ("bmp", "BMP Options:", vec!["16bit", "24bit", "32bit"], json!({"bmpBits": 24, "iccProfile": true})),
+        ("jpg", "JPEG Options:", vec!["Quality"], json!({"quality": 8.0, "iccProfile": true})),
+        ("pdf", "PDF Options:", vec!["Encoding", "ZIP", "JPEG", "Quality"], json!({"encoding": "jpeg", "quality": 8.0, "iccProfile": true})),
+        ("psd", "PSD Options:", vec!["Maximize Compatibility"], json!({"maximizeCompatibility": true, "iccProfile": true})),
+        ("tga", "Targa Options:", vec!["16bit", "24bit", "32bit"], json!({"tgaBits": 24, "iccProfile": true})),
+        ("tiff", "TIFF Options:", vec!["Image Compression", "Quality"], json!({"tiffCompression": "none", "iccProfile": true})),
+        ("png8", "PNG-8 Options:", vec!["Transparency", "Interlaced"], json!({"transparency": true, "pngInterlaced": false, "iccProfile": true})),
+        ("png24", "PNG-24 Options:", vec!["Transparency", "Interlaced"], json!({"transparency": true, "pngInterlaced": false, "iccProfile": true})),
+    ];
+    for (format, title, labels, defaults) in &cases {
+        set(&mut h, dialog, "format", json!(format));
+        assert!(section_shown(&h, title), "{format}: its section");
+        for (_, other, _, _) in cases.iter().filter(|(f, ..)| f != format) {
+            assert!(!section_shown(&h, other), "{format}: {other} is hidden");
+        }
+        for l in labels {
+            assert!(shown(&h, l), "{format}: {l}");
+        }
+        assert_eq!(&sent(&h, dialog), defaults, "{format}");
+    }
+    assert!(ticked(&h, "Transparency") && !ticked(&h, "Interlaced"));
+    set(&mut h, dialog, "format", json!("bmp"));
+    let radio = |h: &H, l: &str| h.get_by_role_and_label(Role::RadioButton, l).accesskit_node().toggled() == Some(Toggled::True);
+    assert!(radio(&h, "24bit") && !radio(&h, "16bit") && !radio(&h, "32bit"));
+}
+
+#[test]
+fn each_type_keeps_its_own_options_while_the_type_changes() {
+    let mut h = harness();
+    let (_t, dir) = tmp();
+    let dialog = open(&mut h, &dir, "tiff");
+    set(&mut h, dialog, "tiff.tiffCompression", json!("lzw"));
+    set(&mut h, dialog, "format", json!("bmp"));
+    click(&mut h, Role::RadioButton, "32bit");
+    set(&mut h, dialog, "format", json!("png8"));
+    click(&mut h, Role::CheckBox, "Interlaced");
+    set(&mut h, dialog, "format", json!("png24"));
+    assert_eq!(sent(&h, dialog)["pngInterlaced"], json!(false), "PNG-24 has its own Interlaced");
+    set(&mut h, dialog, "format", json!("tga"));
+    assert_eq!(sent(&h, dialog)["tgaBits"], json!(24), "Targa has its own depth");
+    for (format, key, value) in [("tiff", "tiffCompression", json!("lzw")), ("bmp", "bmpBits", json!(32)), ("png8", "pngInterlaced", json!(true))] {
+        set(&mut h, dialog, "format", json!(format));
+        assert_eq!(sent(&h, dialog)[key], value, "{format}");
+    }
+}
+
+#[test]
+fn tiff_quality_is_greyed_unless_the_compression_is_jpeg() {
+    let mut h = harness();
+    let (_t, dir) = tmp();
+    let dialog = open(&mut h, &dir, "tiff");
+    let ctx = h.ctx.clone();
+    assert!(h.state_mut().framework.dialogs.set_json_field(&ctx, dialog, "tiff.quality", json!(5)).is_err(), "the greyed Quality takes no input");
+    assert!(sent(&h, dialog).get("quality").is_none());
+    set(&mut h, dialog, "tiff.tiffCompression", json!("jpeg"));
+    assert_eq!(sent(&h, dialog), json!({"tiffCompression": "jpeg", "quality": 8.0, "iccProfile": true}));
+}
+
+#[test]
+fn the_quality_takes_0_to_12_and_keeps_its_value_for_bad_input() {
+    let mut h = harness();
+    let (_t, dir) = tmp();
+    let dialog = open(&mut h, &dir, "jpg");
+    set(&mut h, dialog, "jpg.quality", json!(0));
+    assert_eq!(sent(&h, dialog)["quality"], json!(0.0));
+    set(&mut h, dialog, "jpg.quality", json!(5.5));
+    assert_eq!(sent(&h, dialog)["quality"], json!(5.5), "a fraction is kept");
+    let ctx = h.ctx.clone();
+    for bad in [json!(99), json!(-5), json!("abc")] {
+        assert!(h.state_mut().framework.dialogs.set_json_field(&ctx, dialog, "jpg.quality", bad.clone()).is_err(), "{bad}");
+    }
+    assert_eq!(sent(&h, dialog)["quality"], json!(5.5), "a refused value leaves the last one");
+}
+
+#[test]
+fn the_options_reach_the_written_file() {
+    let mut h = harness();
+    // BMP at the default 24bit: 24 bits per pixel, the transparent areas white.
+    let (t, dir) = tmp();
+    let dialog = open(&mut h, &dir, "bmp");
+    crate::dialogs::testing::confirm(h.state_mut(), dialog).unwrap();
+    let bmp = written(t.path());
+    assert_eq!(u16::from_le_bytes([bmp[28], bmp[29]]), 24);
+    // PNG-24 with Transparency off and Interlaced on: RGB without alpha, interlaced.
+    let (t, dir) = tmp();
+    let dialog = open(&mut h, &dir, "png24");
+    click(&mut h, Role::CheckBox, "Interlaced");
+    click(&mut h, Role::CheckBox, "Transparency");
+    crate::dialogs::testing::confirm(h.state_mut(), dialog).unwrap();
+    let png = written(t.path());
+    assert_eq!((png[25], png[28]), (2, 1));
+    // Include ICC Profile off: no profile in the PNG.
+    let (t, dir) = tmp();
+    let dialog = open(&mut h, &dir, "png24");
+    click(&mut h, Role::CheckBox, "Include ICC Profile");
+    crate::dialogs::testing::confirm(h.state_mut(), dialog).unwrap();
+    assert!(!written(t.path()).windows(4).any(|w| w == b"iCCP"));
+}
