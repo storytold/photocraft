@@ -545,7 +545,7 @@ impl PhotocraftApp {
         // A box still open from an earlier drop (or any Free Transform) is applied first (#4833):
         // the queue below places the next file only once no box is open, so a separate drop
         // would otherwise wait unseen for ↩. Files dropped together still go one by one.
-        if self.ui.transform.is_some() && files.iter().any(|f| to.route(&dropped_name(f)) == DropRoute::Place) {
+        if self.ui.transform.is_some() && !self.place_refused() && files.iter().any(|f| to.route(&dropped_name(f)) == DropRoute::Place) {
             crate::transform_tool::commit(self);
         }
         for f in files {
@@ -561,6 +561,9 @@ impl PhotocraftApp {
                 continue;
             }
             if route == DropRoute::Place {
+                if self.refuse_place().is_some() {
+                    continue;
+                }
                 if let Some(doc) = self.session.active().map(|st| st.doc.id) {
                     self.queue_drop(doc, DropPlace::At { source: Box::new(DropPlace::File(f)), frame, row });
                 }
@@ -605,10 +608,24 @@ impl PhotocraftApp {
             .collect();
         // The shell reads the files after this returns: they go to this document even if the
         // tab changes before they arrive.
-        if dests.iter().any(|d| *d != DropDest::Open) && self.ui.transform.is_some() {
+        if dests.iter().any(|d| *d != DropDest::Open) && self.ui.transform.is_some() && !self.place_refused() {
             crate::transform_tool::commit(self);
         }
         dests
+    }
+
+    /// Whether the active document takes no placed files (#19764).
+    fn place_refused(&self) -> bool {
+        self.session.active().is_some_and(|st| photocraft_engine::file_cmds::place_refusal(&st.doc).is_some())
+    }
+
+    /// When the active document takes no placed files (#19764), says why in an OK alert and
+    /// returns that message.
+    pub(crate) fn refuse_place(&mut self) -> Option<String> {
+        self.session.active().and_then(|st| photocraft_engine::file_cmds::place_refusal(&st.doc))?;
+        let why = tl!("Placing is not available for Indexed Color documents.");
+        crate::dialogs::alerts::alert(self, why);
+        Some(why.to_owned())
     }
 
     /// Where a web-build or window-wide drop at `at` lands (`canvas::window_drop`). Over a
@@ -719,6 +736,17 @@ impl PhotocraftApp {
         }
         // A box still preparing (or its canceled job not yet handled) holds the queue too: the
         // next place would lock the document before a canceled place could be taken back.
+        // The web build's drops arrive here without passing `open_dropped`. Refused before the
+        // wait for an open transform, so the alert comes when they land.
+        if let Some(active) = self.session.active().map(|st| st.doc.id)
+            && self.place_refused()
+        {
+            if self.drop_places.iter().any(|(doc, _)| *doc == active) {
+                self.drop_places.retain(|(doc, _)| *doc != active);
+                self.refuse_place();
+            }
+            return;
+        }
         while self.ui.transform.is_none() && self.transform_preparing.is_none() && self.jobs.place.is_none() && self.session.active_job().is_none() {
             let Some(active) = self.session.active().map(|st| st.doc.id) else { return };
             let Some((_, next)) = self.drop_places.iter().position(|(doc, _)| *doc == active).and_then(|i| self.drop_places.remove(i)) else {

@@ -1,5 +1,5 @@
 use super::paths::{file_name, read_file, stem, template_name};
-use super::{Arc, Document, EngineError, Layer, LayerContent, LayerId, PixelFormat, PlaceSteps, Result, Session, Value, json, str_param};
+use super::{Arc, ColorMode, Document, EngineError, Layer, LayerContent, LayerId, PixelFormat, PlaceSteps, Result, Session, Value, json, str_param};
 use crate::color_cmds::ColorExt;
 
 #[cfg(test)]
@@ -510,6 +510,9 @@ impl PlaceInput {
     /// import settings taken from the session up front.
     fn with_file(s: &Session, name: &str, file: PlaceFile, linked: Option<String>, p: &Value) -> Result<Self> {
         let d = s.active().ok_or(EngineError::NoDocument)?;
+        if let Some(reason) = place_refusal(&d.doc) {
+            return Err(EngineError::Other(reason.into()));
+        }
         let prefs = s.prefs();
         let mut params = p.clone();
         // `"above"` / `"below"`: the layer the new one goes directly above / below (a drop on the
@@ -613,6 +616,12 @@ impl PlaceInput {
     pub(crate) fn command(&self) -> &'static str {
         if self.linked.is_some() { "file.placeLinked" } else { "file.placeEmbedded" }
     }
+}
+
+/// Why nothing can be placed into `doc`, if it can't: an Indexed Color document refuses File ›
+/// Place Embedded, Place Linked and a file dropped on its canvas (#19764).
+pub fn place_refusal(doc: &Document) -> Option<&'static str> {
+    (doc.mode == ColorMode::Indexed).then_some("Placing is not available for Indexed Color documents.")
 }
 
 /// The centre of the selection a File › Place Embedded centres the placed image on (#14102):
