@@ -1767,9 +1767,10 @@ fn holds_c2pa_store(data: &[u8]) -> bool {
         if length < header || end > data.len() {
             continue;
         }
-        // The description box: its length, `jumd`, then the type of the superbox.
+        // The description box: its length, `jumd`, then the type of the superbox; the whole box ends inside the superbox.
         let jumd = start + header;
-        if data.get(jumd + 4..jumd + 8) == Some(b"jumd".as_slice()) && data.get(jumd + 8..jumd + 24) == Some(C2PA_STORE_UUID.as_slice()) && jumd + 24 <= end {
+        let fits = be32(jumd).and_then(|n| jumd.checked_add(n as usize)).is_some_and(|jumd_end| jumd_end >= jumd + 25 && jumd_end <= end);
+        if fits && data.get(jumd + 4..jumd + 8) == Some(b"jumd".as_slice()) && data.get(jumd + 8..jumd + 24) == Some(C2PA_STORE_UUID.as_slice()) {
             return true;
         }
     }

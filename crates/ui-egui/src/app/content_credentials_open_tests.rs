@@ -163,6 +163,14 @@ fn dont_show_again_with_not_now_turns_ask_when_opening_off() {
     let mut expected = before;
     expected.history_log.content_credentials.ask_when_opening = false;
     assert_eq!(app.session.prefs().to_json(), expected.to_json());
+    // A file already waiting behind the prompt follows the answer too.
+    let mut queued = self::app("none", true);
+    queued.open_bytes("first.psd", &with_credentials()).unwrap();
+    queued.open_bytes("second.psd", &with_credentials()).unwrap();
+    assert_eq!(queued.held_opens.len(), 2, "the second file waits behind the first's prompt");
+    answer(&mut queued, "alternate", true);
+    assert!(!asking(&queued), "no prompt for the waiting file");
+    assert_eq!(flags(&queued), [false, false]);
     // The next open of the same file asks no more, and they stay off.
     app.open_bytes("with.psd", &with_credentials()).unwrap();
     assert!(!asking(&app));
@@ -213,11 +221,15 @@ fn a_malformed_or_cut_short_manifest_opens_them_off_without_asking() {
     wrong_type[12] ^= 0xff;
     let mut too_long = whole.clone();
     too_long[..4].copy_from_slice(&u32::MAX.to_be_bytes());
+    // The description box says it is longer than the superbox around it.
+    let mut description_too_long = whole.clone();
+    description_too_long[8..12].copy_from_slice(&100u32.to_be_bytes());
     for (what, block) in [
         ("cut short", whole[..whole.len() - 10].to_vec()),
         ("only the header", whole[..10].to_vec()),
         ("another JUMBF type", wrong_type),
         ("a length past the block", too_long),
+        ("a description past its superbox", description_too_long),
         ("no superbox", b"jumd c2pa garbage".to_vec()),
         ("empty", Vec::new()),
     ] {

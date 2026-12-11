@@ -427,6 +427,11 @@ pub(crate) fn answer_credentials(app: &mut PhotocraftApp, enable: bool, dont_ask
     }
     if dont_ask {
         app.run("prefs.set", json!({"values": {"historyLog.contentCredentials.askWhenOpening": false}}))?;
+        // Files already waiting were read while Ask when opening was on: they now open off without asking, as files
+        // read from now on do.
+        for held in app.held_opens.iter_mut().skip(1) {
+            held.credentials_pending = false;
+        }
     }
     let Some(front) = app.held_opens.front_mut() else { return Err("no file is waiting for the Content Credentials prompt".into()) };
     front.credentials_pending = false;
