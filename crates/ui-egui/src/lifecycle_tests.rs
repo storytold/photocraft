@@ -166,20 +166,21 @@ fn a_past_scratch_error_is_shown_once_and_does_not_hide_later_messages() {
     use crate::app::show_scratch_status;
     let mut ui = crate::UiState::default();
     let mut shown = None;
+    let mut blocked = None;
     let failed = "scratch read failed (EIO); editing and saving are blocked until the tile is readable".to_string();
-    show_scratch_status(&mut ui, &mut shown, Ok(()), Some(failed.clone()));
+    show_scratch_status(&mut ui, &mut shown, &mut blocked, Ok(()), Some(failed.clone()));
     assert_eq!((ui.status.as_str(), ui.status_error), (failed.as_str(), true));
     (ui.status, ui.status_error) = ("Saved art.psd".into(), false);
     for _ in 0..3 {
-        show_scratch_status(&mut ui, &mut shown, Ok(()), Some(failed.clone()));
+        show_scratch_status(&mut ui, &mut shown, &mut blocked, Ok(()), Some(failed.clone()));
     }
     assert_eq!((ui.status.as_str(), ui.status_error), ("Saved art.psd", false), "the later message stays");
     let paused = "scratch disk /tmp is low on free space; spilling is paused (tiles stay in memory), retrying in 4 s".to_string();
-    show_scratch_status(&mut ui, &mut shown, Ok(()), Some(paused.clone()));
+    show_scratch_status(&mut ui, &mut shown, &mut blocked, Ok(()), Some(paused.clone()));
     assert_eq!(ui.status, paused, "a new message shows");
     // An unreadable tile still blocks editing: shown on every frame.
     (ui.status, ui.status_error) = ("x".into(), false);
-    show_scratch_status(&mut ui, &mut shown, Err(failed.clone()), Some(failed.clone()));
+    show_scratch_status(&mut ui, &mut shown, &mut blocked, Err(failed.clone()), Some(failed.clone()));
     assert_eq!((ui.status.as_str(), ui.status_error), (failed.as_str(), true));
 }
 
@@ -190,15 +191,34 @@ fn a_scratch_error_recorded_behind_an_unreadable_tile_shows_once_the_tile_reads(
     use crate::app::show_scratch_status;
     let mut ui = crate::UiState::default();
     let mut shown = None;
+    let mut blocked = None;
     let failed = "scratch read failed (EIO); editing and saving are blocked until the tile is readable".to_string();
     let paused = "scratch disk /tmp is low on free space; spilling is paused (tiles stay in memory), retrying in 4 s".to_string();
-    show_scratch_status(&mut ui, &mut shown, Err(failed.clone()), Some(paused.clone()));
+    show_scratch_status(&mut ui, &mut shown, &mut blocked, Err(failed.clone()), Some(paused.clone()));
     assert_eq!(ui.status, failed);
-    show_scratch_status(&mut ui, &mut shown, Ok(()), Some(paused.clone()));
+    show_scratch_status(&mut ui, &mut shown, &mut blocked, Ok(()), Some(paused.clone()));
     assert_eq!((ui.status.as_str(), ui.status_error), (paused.as_str(), true), "the newer message shows");
 
-    show_scratch_status(&mut ui, &mut shown, Err(failed.clone()), Some(failed.clone()));
+    show_scratch_status(&mut ui, &mut shown, &mut blocked, Err(failed.clone()), Some(failed.clone()));
     (ui.status, ui.status_error) = ("Saved art.psd".into(), false);
-    show_scratch_status(&mut ui, &mut shown, Ok(()), Some(failed.clone()));
+    show_scratch_status(&mut ui, &mut shown, &mut blocked, Ok(()), Some(failed.clone()));
     assert_eq!(ui.status, "Saved art.psd", "the message the unreadable tile showed isn't shown again");
+}
+
+/// The "blocked" message of an unreadable tile leaves the status bar on the first healthy frame;
+/// a message written meanwhile stays.
+#[test]
+fn the_blocked_message_clears_when_the_tile_reads_again() {
+    use crate::app::show_scratch_status;
+    let mut ui = crate::UiState::default();
+    let (mut shown, mut blocked) = (None, None);
+    let failed = "scratch read failed (EIO); editing and saving are blocked until the tile is readable".to_string();
+    show_scratch_status(&mut ui, &mut shown, &mut blocked, Err(failed.clone()), Some(failed.clone()));
+    show_scratch_status(&mut ui, &mut shown, &mut blocked, Ok(()), Some(failed.clone()));
+    assert_eq!((ui.status.as_str(), ui.status_error), ("", false), "nothing is blocked any more");
+
+    show_scratch_status(&mut ui, &mut shown, &mut blocked, Err(failed.clone()), Some(failed.clone()));
+    (ui.status, ui.status_error) = ("Saved art.psd".into(), false);
+    show_scratch_status(&mut ui, &mut shown, &mut blocked, Ok(()), Some(failed));
+    assert_eq!((ui.status.as_str(), ui.status_error), ("Saved art.psd", false), "a later message stays");
 }
