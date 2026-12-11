@@ -55,7 +55,7 @@ fn gradient_fill_layers_are_gray_in_a_grayscale_document() {
     let ways: [(&str, Value); 3] = [
         ("layer.newFillLayer.gradient", json!({"from": "#0000ff", "to": "#00ff00", "angle": 0})),
         ("gradient.fill.create", json!({"from": [0, 16], "to": [64, 16]})),
-        ("gradient.presets.apply", json!({"preset": "Blue 01", "angle": 0})),
+        ("gradient.presets.apply", json!({"preset": "Blue_01", "angle": 0})),
     ];
     for depth in [8, 16, 32] {
         for (cmd, p) in &ways {

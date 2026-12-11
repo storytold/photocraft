@@ -258,8 +258,8 @@ pub fn apply(app: &mut PhotocraftApp, r: Detection) {
     crate::notices::post(app, FALLBACK_TITLE, lines, craft::theme::variant::Tone::Bad, None);
 }
 
-/// The frame of the window `ctx` draws, in OS points (as `Display::frame`). egui reports it in
-/// its own points, which include the UI zoom.
+/// The factor from egui points to the units of `Display::frame`: physical desktop pixels on
+/// Windows, OS points elsewhere. `None` for a scale that is not a positive number.
 fn display_geometry_scale(pixels_per_point: f32, native: f32) -> Option<f32> {
     if !pixels_per_point.is_finite() || pixels_per_point <= 0.0 || !native.is_finite() || native <= 0.0 {
         return None;
@@ -267,6 +267,8 @@ fn display_geometry_scale(pixels_per_point: f32, native: f32) -> Option<f32> {
     Some(if cfg!(target_os = "windows") { pixels_per_point } else { pixels_per_point / native })
 }
 
+/// The frame of the window `ctx` draws, in the units of `Display::frame`. egui reports it in
+/// its own points, which include the UI zoom.
 fn window_frame(ctx: &egui::Context) -> Option<[f64; 4]> {
     let (r, native) = ctx.input(|i| (i.viewport().outer_rect, i.viewport().native_pixels_per_point));
     let r = r?;
