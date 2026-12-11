@@ -164,7 +164,7 @@ fn listen_for_search(target: &web_sys::HtmlCanvasElement, bindings: Rc<Cell<Find
             return;
         }
         let modifiers = egui::Modifiers { alt: event.alt_key(), ctrl: event.ctrl_key(), shift: event.shift_key(), mac_cmd: event.meta_key(), command: false };
-        if bindings.get().matches(&event.key(), modifiers, event.is_composing()) {
+        if bindings.get().matches(&event.key(), &event.code(), modifiers, event.is_composing()) {
             event.prevent_default();
         }
     });

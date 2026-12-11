@@ -16,14 +16,20 @@ impl FindBindings {
         Self { allowed: (self.ctrl || self.meta) && shortcuts::search_allowed(app), ..self }
     }
 
-    pub(crate) fn matches(self, key: &str, mods: Modifiers, composing: bool) -> bool {
+    pub(crate) fn matches(self, key: &str, code: &str, mods: Modifiers, composing: bool) -> bool {
+        // eframe resolves a non-letter key (a non-Latin layout) from the physical code.
+        let is_f = key.eq_ignore_ascii_case("f") || (code == "KeyF" && !is_ascii_letter(key));
         self.allowed
             && !composing
             && !mods.alt
             && !mods.shift
-            && key.eq_ignore_ascii_case("f")
+            && is_f
             && ((mods.ctrl && !mods.mac_cmd && self.ctrl) || (mods.mac_cmd && !mods.ctrl && self.meta))
     }
+}
+
+fn is_ascii_letter(key: &str) -> bool {
+    matches!(key.as_bytes(), [b] if b.is_ascii_alphabetic())
 }
 
 pub(crate) fn active_find_bindings(app: &PhotocraftApp) -> FindBindings {
@@ -53,20 +59,23 @@ mod tests {
     #[test]
     fn browser_find_is_cancelled_for_the_canvas_search_chord() {
         let search = search_find_bindings([KeyboardShortcut::new(Modifiers::COMMAND, Key::F)]);
-        assert!(search.matches("f", Modifiers::CTRL, false));
-        assert!(search.matches("F", Modifiers::MAC_CMD, false));
-        assert!(!search.matches("f", Modifiers::NONE, false));
-        assert!(!search.matches("f", Modifiers::CTRL | Modifiers::MAC_CMD, false));
-        assert!(!search.matches("f", Modifiers::CTRL | Modifiers::SHIFT, false));
-        assert!(!search.matches("f", Modifiers::CTRL | Modifiers::ALT, false));
-        assert!(!search.matches("f", Modifiers::CTRL, true));
-        assert!(!search.matches("g", Modifiers::CTRL, false));
+        assert!(search.matches("f", "KeyF", Modifiers::CTRL, false));
+        assert!(search.matches("F", "KeyF", Modifiers::MAC_CMD, false));
+        assert!(!search.matches("f", "KeyF", Modifiers::NONE, false));
+        assert!(!search.matches("f", "KeyF", Modifiers::CTRL | Modifiers::MAC_CMD, false));
+        assert!(!search.matches("f", "KeyF", Modifiers::CTRL | Modifiers::SHIFT, false));
+        assert!(!search.matches("f", "KeyF", Modifiers::CTRL | Modifiers::ALT, false));
+        assert!(!search.matches("f", "KeyF", Modifiers::CTRL, true));
+        assert!(!search.matches("g", "KeyG", Modifiers::CTRL, false));
+        assert!(search.matches("а", "KeyF", Modifiers::CTRL, false), "non-Latin layouts resolve the key from its physical code");
+        assert!(!search.matches("u", "KeyF", Modifiers::CTRL, false), "a Latin letter on the physical key wins");
+        assert!(!search.matches("а", "KeyG", Modifiers::CTRL, false));
     }
 
     #[test]
     fn search_uses_the_configured_primary_and_alternate_shortcuts() {
         let mut app = PhotocraftApp::new(photocraft_engine::Session::new(), photocraft_ui_egui::Services::default());
-        let ctrl_f = |app: &PhotocraftApp| active_find_bindings(app).matches("f", Modifiers::CTRL, false);
+        let ctrl_f = |app: &PhotocraftApp| active_find_bindings(app).matches("f", "KeyF", Modifiers::CTRL, false);
 
         assert!(ctrl_f(&app));
         app.session.prefs.edit(|prefs| {
@@ -93,7 +102,7 @@ mod tests {
         });
         let prefs_revision = app.session.prefs.rev();
         let bindings = active_find_bindings(&app);
-        let canvas_owns_find = |bindings: FindBindings| bindings.matches("f", Modifiers::CTRL, false);
+        let canvas_owns_find = |bindings: FindBindings| bindings.matches("f", "KeyF", Modifiers::CTRL, false);
         assert!(canvas_owns_find(bindings));
 
         photocraft_ui_egui::menus::invoke(&mut app, &ctx, "help.about", serde_json::json!({}))?;
