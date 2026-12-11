@@ -131,10 +131,11 @@ pub fn placed_puppet_params<'a>(command: &str, params: &'a Value, sm: &photocraf
     std::borrow::Cow::Owned(p)
 }
 
-/// Perspective Warp params (planes, after the optional straighten).
-/// Most planes one Perspective Warp takes (Photoshop's canvas fits a few dozen).
-pub const MAX_PLANES: usize = 64;
+/// Most planes one Perspective Warp takes: the count PSD smart-filter import and recorded
+/// actions accept, so a stored filter that opened keeps rendering.
+pub const MAX_PLANES: usize = photocraft_io::smart_map::MAX_PERSPECTIVE_WARP_PLANES;
 
+/// Perspective Warp params (planes, after the optional straighten).
 pub fn perspective_params(cmd: &str, p: &Value) -> Result<Vec<Plane>> {
     let mut planes: Vec<Plane> = match p.get("planes") {
         Some(v) => serde_json::from_value(v.clone()).map_err(|e| bad(cmd, format!("bad `planes` (each {{\"src\":[4×[x,y]],\"dst\":[4×[x,y]]}}): {e}")))?,
