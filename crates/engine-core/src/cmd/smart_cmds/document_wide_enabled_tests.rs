@@ -125,7 +125,7 @@ fn embed_all_linked_with_only_embedded_smart_objects_adds_one_history_step_and_c
     let result = s.execute(EMBED_ALL, json!({})).unwrap();
     assert_eq!(result["embedded"], json!([]));
     assert_eq!(state_count(&s), before_states + 1, "one history state added");
-    assert_eq!(s.active().unwrap().history.entries().last().map(String::as_str), Some("Embed All Linked"));
+    assert_eq!(s.active().unwrap().history.entries().last().map(String::as_str), Some("Embed All Linked Smart Objects"));
     assert!(s.active().unwrap().doc == before_doc, "no layer changed");
 
     s.execute("edit.undo", json!({})).unwrap();
