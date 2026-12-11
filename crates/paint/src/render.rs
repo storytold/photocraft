@@ -17,7 +17,7 @@ use photocraft_geom::Rect;
 use photocraft_raster::{Surface, from_rgba_into, to_rgba};
 
 use crate::brush::{BrushSettings, MaskMode, Pattern, TipShape};
-use crate::dynamics::{DabGenerator, grid_cell};
+use crate::dynamics::{DabGenerator, grid_cell, pencil_pressure_floor_applies, pencil_pressure_minimum};
 use crate::retouch::{Footprint, alpha_index, over_native};
 use crate::rng::hash2;
 use crate::tile::{Mips, PatternImage};
@@ -119,6 +119,28 @@ pub fn grid_center(x: f64, y: f64, diameter: f32) -> (f32, f32) {
     let n = if diameter.is_finite() { diameter.round().max(1.0) as i64 } else { 1 };
     let snap = |v: f64| if n % 2 == 1 { grid_cell(v, 0.5) } else { v.round() };
     (snap(x) as f32, snap(y) as f32)
+}
+
+/// An enlarged thin ellipse can have an even major diameter but an odd minor one. Snap each
+/// rotated extent independently so the old circular anchoring cannot leave every pixel outside.
+/// Brush Projection retains its existing center: these extents do not include its compression.
+fn aliased_dab_center(d: &Dab, enlarged: bool) -> (f32, f32) {
+    if !enlarged || d.roundness >= 1.0 || d.radius <= 0.0 || d.proj_scale < 0.999 {
+        return grid_center(d.center.x, d.center.y, 2.0 * d.radius);
+    }
+    let ro = d.roundness.max(0.5 / d.radius).min(1.0);
+    let (sn, cs) = d.angle.sin_cos();
+    let width = 2.0 * d.radius * cs.hypot(ro * sn);
+    let height = 2.0 * d.radius * sn.hypot(ro * cs);
+    (grid_center(d.center.x, d.center.y, width).0, grid_center(d.center.x, d.center.y, height).1)
+}
+
+/// The measured F32 shrink must not remove a qualifying low-pressure minimum at or just
+/// above the floor. Half/full pressure retains the existing measured float-tip behavior.
+fn float_radius_with_pencil_minimum(b: &BrushSettings, d: &Dab) -> Option<f32> {
+    let adjusted = float_aliased_radius(d.radius)?;
+    let loses_minimum = d.pressure < 0.5 && pencil_pressure_minimum(b).is_some_and(|minimum| d.radius >= minimum * 0.5 && adjusted < minimum * 0.5);
+    (!loses_minimum).then_some(adjusted)
 }
 
 /// The whole-pixel square `[x0, y0, x1, y1]` an aliased dab of `diameter` pixels at (`x`, `y`)
@@ -543,7 +565,7 @@ impl BrushContext {
         let wet = b.wet_edges && !dual && depth.is_none();
         let noise = b.noise && !dual;
         let tex_tip = !dual && b.texture.enabled && b.texture.each_tip && self.texture.is_some();
-        let (cx, cy) = if aliased { grid_center(d.center.x, d.center.y, 2.0 * d.radius) } else { (d.center.x as f32, d.center.y as f32) };
+        let (cx, cy) = if aliased { aliased_dab_center(d, pencil_pressure_floor_applies(b, d.pressure)) } else { (d.center.x as f32, d.center.y as f32) };
         // The Block's square is anchored on the pointer, not centred on the grid (#17667).
         let block = if aliased && b.square { block_square(d.center.x, d.center.y, 2.0 * d.radius).map(|v| v as i32) } else { [0; 4] };
         let (sn, cs) = d.angle.sin_cos();
@@ -555,9 +577,15 @@ impl BrushContext {
             (pc, ps, 1.0 / d.proj_scale.max(0.05) - 1.0)
         });
         let r = d.radius;
-        let ro = d.roundness.max(0.5 / r).min(1.0);
-        let float_round = aliased && self.float_target && mips.is_none() && !b.square && ro >= 1.0 && d.angle == 0.0;
-        let rm = float_round.then(|| float_aliased_radius(r)).flatten().unwrap_or_else(|| (r * ro).max(0.5));
+        let (ro, axis_rm) = dab_axes(d, aliased, mips.is_some());
+        let float_round = aliased
+            && self.float_target
+            && mips.is_none()
+            && !b.square
+            && d.roundness.max(0.5 / r).min(1.0) >= 1.0
+            && d.angle == 0.0
+            && !pencil_pressure_floor_applies(b, d.pressure);
+        let rm = float_round.then(|| float_radius_with_pencil_minimum(b, d)).flatten().unwrap_or(axis_rm);
         let profile = if b.erase && b.build_up && !dual && self.u8_target {
             TipProfile::eraser_build_up(rm.max(0.5), hardness)
         } else {
@@ -597,7 +625,7 @@ impl BrushContext {
             && d.alpha.is_finite()
             && w > 0
         {
-            rasterize_round(d, rect, out, profile, aliased, rm);
+            rasterize_round(d, rect, out, profile, aliased, rm, (cx, cy));
             return;
         }
         if w == 0 {
@@ -1000,15 +1028,21 @@ impl DabValues<'_> {
                 }
                 let c = tile.cov[ti];
                 let nv = if ceil > c { c + v * (ceil - c) } else { c };
-                if nv <= c {
-                    continue;
-                }
                 if let Some(col) = color {
-                    let k = if c < 1.0 { (nv - c) / (1.0 - c) } else { 0.0 };
+                    // The dab lies over the stroke's earlier dabs with its own strength `v`, also
+                    // where coverage is already at the ceiling: a later colour paints on top. The
+                    // earlier dabs' strength is the coverage before the ceiling (`c / ceil`), so the
+                    // mix does not depend on the opacity and does not jump at the ceiling. A dab whose
+                    // ceiling is below the coverage counts only by that part (none at 0 %).
+                    let (under_a, w) = if ceil > c { (c / ceil, v) } else { (1.0, if c > 0.0 { v * ceil.max(0.0) / c } else { 0.0 }) };
+                    let k = if c > 0.0 { w / (w + under_a * (1.0 - w)) } else { 1.0 };
                     let p = &mut tile.col[ti * nc..(ti + 1) * nc];
                     for i in 0..nc {
-                        p[i] = col[i] * k + p[i] * (1.0 - k);
+                        let under = if c > 0.0 { p[i] / c } else { 0.0 };
+                        p[i] = (under + (col[i] - under) * k) * nv;
                     }
+                } else if nv <= c {
+                    continue;
                 }
                 tile.cov[ti] = nv;
             }
@@ -1341,6 +1375,12 @@ impl StrokeRenderer {
     /// [`Smoother::string`](crate::dynamics::Smoother::string)).
     pub fn smoothing_string(&self) -> Option<([f64; 2], [f64; 2])> {
         self.generator.smoothing_string()
+    }
+
+    /// Pulled String Mode's brush end and string length (see
+    /// [`Smoother::pulled_string`](crate::dynamics::Smoother::pulled_string)).
+    pub fn pulled_string(&self) -> Option<([f64; 2], f64)> {
+        self.generator.pulled_string()
     }
 
     /// Feed input points (any chunking gives the same result).
@@ -1738,12 +1778,20 @@ pub fn render_stroke_clipped(
     r.composite(&pre, target, selection, lock_transparency, true)
 }
 
+/// Effective roundness and minor semi-axis of `d` (#17758: a 2 or 3 px computed Pencil tip is always the full square).
+fn dab_axes(d: &Dab, aliased: bool, sampled: bool) -> (f32, f32) {
+    let small_pencil = aliased && !sampled && (2.0..=3.0).contains(&(2.0 * d.radius).round());
+    let ro = if small_pencil { 1.0 } else { d.roundness.max(0.5 / d.radius).min(1.0) };
+    let rm = if small_pencil { d.radius.max(0.5) } else { (d.radius * ro).max(0.5) };
+    (ro, rm)
+}
+
 // With zero angle, the transform only changes signs. For circles, any rotation preserves
 // radial distance. Both cases can omit the transform (projection is excluded by the caller).
 #[inline(never)]
-fn rasterize_round(d: &Dab, rect: Rect, out: &mut [f32], profile: TipProfile, aliased: bool, rm: f32) {
-    let (cx, cy) = if aliased { grid_center(d.center.x, d.center.y, 2.0 * d.radius) } else { (d.center.x as f32, d.center.y as f32) };
-    let ro = d.roundness.max(0.5 / d.radius).min(1.0);
+fn rasterize_round(d: &Dab, rect: Rect, out: &mut [f32], profile: TipProfile, aliased: bool, rm: f32, center: (f32, f32)) {
+    let (cx, cy) = center;
+    let (ro, _) = dab_axes(d, aliased, false);
     let w = rect.width() as usize;
     if w == 0 {
         return;
