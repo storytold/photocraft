@@ -20,10 +20,11 @@ would be lost. Per table, compared between BASE and HEAD:
 Running it twice gives the same result. Anything it cannot place is listed at the end. Edits of
 inline commands are `table_fragments.py`'s; run both.
 """
-import argparse, os, re, subprocess, sys
+import argparse, os, re, sys
 
 sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
 from engine_cut import units  # noqa: E402
+from rust_source import git_show  # noqa: E402
 
 CMD = "crates/engine/src/cmd.rs"
 INSTALL = "crates/engine-core/src/install.rs"
@@ -31,11 +32,6 @@ CRATES = ("model", "store", "vector", "paint", "image", "files")
 INSTALL_BEFORE_SPLIT = "crates/engine/src/install.rs"
 EXTEND_RE = re.compile(r"^\s*v\.extend\(((?:crate::)?(?:cmd::)?)([a-z0-9_:]+?)::([a-z0-9_]+)\(\)\);", re.M)
 ENTRY_RE = re.compile(r'^\s*\("([^"]+)",\s*([A-Za-z0-9_:]+)\),', re.M)
-
-
-def git_show(ref, path):
-    r = subprocess.run(["git", "show", f"{ref}:{path}"], capture_output=True, text=True)
-    return r.stdout if r.returncode == 0 else None
 
 
 def block(source, start):
@@ -67,11 +63,18 @@ def tables(ref):
 
 def install_file(path):
     """The install.rs that lists the table at `path` (`crate::cmd::<module>::specs` and the like)."""
-    module = path.split("::")[-2] if path.count("::") >= 2 else ""
+    # The module path from the crate root, as crates.tsv writes units: `crate::cmd::table::paint::stroke::specs`
+    # is `cmd/table/paint/stroke`; a unit owns it when it is that path or one of its parents.
+    segs = path.split("::")[1:-1]
     for c in CRATES:
         f = f"crates/engine-{c}/src/install.rs"
-        if os.path.exists(f) and any(u.split("/")[-1] == module or u == "cmd/table/" + module for u in units(c)):
-            return f
+        if not os.path.exists(f):
+            continue
+        for u in units(c):
+            us = u.split("/")
+            # A unit `cmd/<name>` is also reached as `crate::<name>` (core re-exports cmd's modules).
+            if segs[: len(us)] == us or (us[0] == "cmd" and segs[: len(us) - 1] == us[1:]):
+                return f
     return INSTALL
 
 

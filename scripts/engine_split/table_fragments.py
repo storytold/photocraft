@@ -14,7 +14,8 @@ for the old table dropped). `--head` is the branch commit from before the rebase
   changed  the entry in its fragment is replaced by HEAD's text (if the fragment still has
            BASE's text; otherwise it is reported as a CONFLICT and left alone);
   added    the entry goes after its predecessor's entry, in the predecessor's fragment, and its id
-           goes after the predecessor's id in command_ids.txt;
+           goes after the predecessor's id in command_ids.txt (UNPLACED when its handler is in a
+           crate the predecessor's fragment can't reach);
   removed  the entry and its id are deleted (if the fragment still has BASE's text).
 The adjustment table and its loop (`ADJ`, between the `vec![...]` and the `v.extend(...)` list) are
 three-way merged into table/image/adjustments.rs. Any other change inside `build()` (the module
@@ -27,6 +28,8 @@ UNPLACED, MISSING and DUPLICATE lines mean exit status 1; resolve those by hand.
 Edits outside `build()` (imports in cmd.rs, helper fns, test modules) are not touched.
 """
 import argparse, os, re, subprocess, sys, tempfile
+
+from rust_source import git_show
 
 CMD = "crates/engine/src/cmd.rs"
 TABLE = "crates/engine-core/src/cmd/table"
@@ -83,10 +86,6 @@ def entry_id(entry):
     code = "\n".join(l for l in entry.splitlines() if not l.strip().startswith("//"))
     m = ID_RE.search(code)
     return m.group(1) if m else None
-
-
-def git_show(ref, path):
-    return subprocess.run(["git", "show", f"{ref}:{path}"], capture_output=True, text=True, check=True).stdout
 
 
 class Fragments:
@@ -235,6 +234,25 @@ ADJ_START = "    let mut v = Vec::new();\n"
 ADJ_END = "\n    v\n}"
 
 
+def fragment_crate(path):
+    """The crate whose source holds a fragment (`crates/engine-<crate>/src/...`)."""
+    m = re.match(r"crates/engine-([a-z]+)/", path)
+    return m.group(1) if m else "core"
+
+
+def handler_crates(entry):
+    """The cut crates (not core) whose modules the entry names as `<module>::`."""
+    sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
+    from engine_cut import units
+
+    named = set(re.findall(r"\b([a-z_][a-z0-9_]*)::", norm(entry)))
+    out = set()
+    for c in {line.rstrip("\n").split("\t")[-1] for line in open(os.path.join(os.path.dirname(os.path.abspath(__file__)), "crates.tsv")) if "\t" in line} - {"core"}:
+        if os.path.isdir(f"crates/engine-{c}/src") and named & {u.split("/")[-1] for u in units(c)}:
+            out.add(c)
+    return out
+
+
 def add_imports(fr, path, entry, known):
     """Add names the entry uses from cmd.rs to the fragment's `use crate::cmd::{..}` list."""
     t = fr.files[path]
@@ -256,6 +274,8 @@ def main():
     ap.add_argument("--head", required=True, help="the branch")
     a = ap.parse_args()
     base_src, head_src = git_show(a.base, CMD), git_show(a.head, CMD)
+    if base_src is None or head_src is None:
+        raise SystemExit(f"cannot find {CMD} in both source revisions")
     b_entries, b_adj, b_tail = build_parts(base_src)
     h_entries, h_adj, h_tail = build_parts(head_src)
     base = {entry_id(e): e for e in b_entries if entry_id(e)}
@@ -297,6 +317,10 @@ def main():
             report.append(f"UNPLACED {cid}: no predecessor in the fragments")
             continue
         path, pe = fr.find(pred)
+        owners = handler_crates(text) - {fragment_crate(path)}
+        if owners:
+            report.append(f"UNPLACED {cid}: its handler is in photocraft-engine-{', '.join(sorted(owners))}, which {path} can't reach; place it by hand")
+            continue
         comma = "" if pe.rstrip().endswith(",") else ","
         fr.replace(path, pe, pe.rstrip() + comma + pe[len(pe.rstrip()) :] + "\n" + text)
         ids.insert(ids.index(pred) + 1, cid)

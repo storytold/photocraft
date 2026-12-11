@@ -27,6 +27,11 @@ impl Session {
         &self.docs
     }
 
+    /// IDs of the documents still open, in the order they opened. Moving tabs does not change this order.
+    pub fn document_opening_order(&self) -> &[photocraft_doc::DocId] {
+        &self.open_document_order
+    }
+
     /// Changes whenever a document is opened, closed, renamed or moved to another position.
     pub fn documents_generation(&self) -> u64 {
         self.documents_generation
@@ -96,6 +101,7 @@ impl Session {
     pub(crate) fn note_active_change(&mut self) {
         let id = self.active().map(|st| st.doc.id);
         if id != self.active_doc_for_generation {
+            self.end_find_round();
             self.active_layer_changes = self.active_layer_changes.wrapping_add(1);
             self.active_doc_for_generation = id;
             self.active_generation = self.active_generation.wrapping_add(1);
@@ -134,6 +140,7 @@ impl Session {
             self.active = Some(index);
             self.note_active_change();
             self.sync_tools_mask_target();
+            self.sync_tools_quick_mask();
             true
         } else {
             false
@@ -163,7 +170,21 @@ impl Session {
 
     pub fn sync_tools_mask_target(&mut self) {
         let mask = self.active().is_some_and(|st| st.channel_view.target == crate::channel_cmds::ChannelTarget::LayerMask);
-        self.tools.target_mask(mask);
+        self.set_tools_mask_target(mask);
+    }
+
+    /// Synchronize the swatches with the mask target supplied by the canvas and the active alpha channel.
+    pub fn set_tools_mask_target(&mut self, mask: bool) {
+        let alpha = self.active().is_some_and(|st| st.channel_view.targets_alpha_swatches(&st.doc));
+        self.tools.target_mask_with_alpha(mask, alpha);
+    }
+
+    /// Refresh the underlying alpha-channel swatches, then show the independent Quick Mask pair
+    /// while Quick Mask is active ([`ToolState::quick_mask`](crate::ToolState::quick_mask)).
+    pub fn sync_tools_quick_mask(&mut self) {
+        self.set_tools_mask_target(self.tools.mask_targeted);
+        let on = self.active().is_some_and(|st| st.doc.quick_mask.is_some());
+        self.tools.quick_mask(on);
     }
 
     /// Move the document at `from` to tab position `to` (clamped to the last), keeping the active
@@ -171,7 +192,7 @@ impl Session {
     pub fn move_document(&mut self, from: usize, to: usize) -> Option<usize> {
         let active = self.active().map(|d| d.doc.id);
         let to = move_item(&mut self.docs, from, to)?;
-        // The Window menu lists the documents by position: a move changes what each entry opens (#16252).
+        // A move changes the tab indices the Window menu's document commands target (#16252).
         if to != from {
             self.documents_generation = self.documents_generation.wrapping_add(1);
         }
@@ -221,13 +242,20 @@ impl Session {
         }
         self.open_document_order.push(doc.id);
         let mut st = DocState::new(doc, path);
+        // A new document, or a file without its own, takes the Layer Mask Display Options last
+        // confirmed in any document.
+        if !st.mask_overlay_own {
+            st.mask_overlay = self.prefs.get().layer_mask_overlay.overlay();
+        }
         st.history.max_states = self.prefs.get().performance.history_states.max(1) as usize;
         st.history.max_bytes = self.prefs.get().performance.history_cap_bytes();
         st.history.non_linear = self.prefs.get().history_options.allow_non_linear_history;
         // History Options › Automatically Create First Snapshot off: no snapshot of the document
-        // as opened, so the History panel starts at the opening state (#2966).
+        // as opened, so the History panel starts at the opening state (#2966) and the History
+        // Brush's default stays the oldest state held (#12845).
         if !self.prefs.get().history_options.automatically_create_first_snapshot {
             st.snapshots_mut().clear();
+            st.open_snapshot = None;
         }
         self.pcraft_caches.insert(st.doc.id, Default::default());
         self.docs.push(craft_tracked::Tracked::new(st));
@@ -235,7 +263,50 @@ impl Session {
         let i = self.docs.len() - 1;
         self.active = Some(i);
         self.note_active_change();
+        // A new document opens outside Quick Mask (#17490).
+        self.sync_tools_quick_mask();
         i
+    }
+
+    /// Every open document holds its Layer Mask Display Options from now on
+    /// ([`DocState::mask_overlay_own`]): before the value last confirmed changes.
+    pub(crate) fn own_mask_overlays(&mut self) {
+        for st in &mut self.docs {
+            if !st.mask_overlay_own {
+                st.mask_overlay_own = true;
+            }
+        }
+    }
+
+    /// Before a save: the document at `index` holds its Layer Mask Display Options from now on
+    /// ([`DocState::mask_overlay_own`]) and gets them written in, so its file keeps the value it
+    /// shows, as the reference application stores it in every file, also one it inherited and never
+    /// set. Not a history step; the document's clean state is unchanged.
+    pub fn own_mask_overlay(&mut self, index: usize) {
+        let Some(st) = self.docs.get_mut(index) else { return };
+        if !st.mask_overlay_own {
+            st.mask_overlay_own = true;
+        }
+        self.sync_mask_overlays();
+    }
+
+    /// Writes the Layer Mask Display Options of each document that holds its own
+    /// ([`DocState::mask_overlay_own`]) into its current document, also where undo or a history step
+    /// brought back an older value, so a save keeps the live one. Runs before and after every
+    /// command; a comparison per document when nothing changed.
+    pub(crate) fn sync_mask_overlays(&mut self) {
+        for i in 0..self.docs.len() {
+            // A running job applies only to the document it started on: a write here would make it
+            // discard its result (a finished save would report a failure). It syncs when it ends.
+            if self.job_locks(self.docs[i].doc.id) {
+                continue;
+            }
+            let st = &mut self.docs[i];
+            let o = st.mask_overlay;
+            if st.mask_overlay_own && st.doc.mask_overlay != Some(o) {
+                std::sync::Arc::make_mut(st.doc_mut()).mask_overlay = Some(o);
+            }
+        }
     }
 
     /// Holds a decoded document back from opening (see `held_opens`); returns its id.
@@ -286,8 +357,121 @@ impl Session {
             })
         };
         self.note_active_change();
+        // The swatches follow the document now active, in or out of Quick Mask (#17490).
+        self.sync_tools_quick_mask();
         Some(d)
     }
+}
+
+/// Closed documents still being freed on the release thread ([`Session::close_and_release`]).
+static RELEASING: std::sync::atomic::AtomicUsize = std::sync::atomic::AtomicUsize::new(0);
+
+/// One document counted in [`RELEASING`] until this is dropped.
+#[cfg(not(target_arch = "wasm32"))]
+struct Releasing;
+
+#[cfg(not(target_arch = "wasm32"))]
+impl Drop for Releasing {
+    fn drop(&mut self) {
+        RELEASING.fetch_sub(1, std::sync::atomic::Ordering::SeqCst);
+    }
+}
+
+impl Session {
+    /// How many closed documents are still being freed off the calling thread
+    /// ([`Session::close_and_release`]): tests wait for none before checking the scratch pool.
+    pub fn documents_being_released() -> usize {
+        RELEASING.load(std::sync::atomic::Ordering::SeqCst)
+    }
+
+    /// Close document `index` as [`Session::close`] does, and free it off the UI thread. A
+    /// gigapixel document and its history are millions of tiles: dropping them where the command
+    /// ran took over a second, long enough for a Wayland compositor to drop the window. Returns
+    /// whether there was such a document.
+    pub fn close_and_release(&mut self, index: usize) -> bool {
+        let Some(closed) = self.close(index) else { return false };
+        Self::release_off_thread(closed);
+        true
+    }
+
+    /// Free `what` (a closed document, or what still holds one) on the release thread
+    /// ([`Session::close_and_release`]), one after another with the documents closed before it.
+    /// A command that closed a document hands it the snapshots it took of that document, so the
+    /// release thread drops the last of them wherever it lands.
+    pub(crate) fn release_off_thread<T: Send + 'static>(what: T) {
+        #[cfg(not(target_arch = "wasm32"))]
+        release_elsewhere(Box::new(what));
+        #[cfg(target_arch = "wasm32")]
+        drop(what);
+    }
+}
+
+/// A closed document (or what still holds one) on its way to the release thread, counted in
+/// [`RELEASING`] until freed.
+#[cfg(not(target_arch = "wasm32"))]
+type Closed = (Box<dyn Send>, Releasing);
+
+/// Held by a test to keep the release thread from freeing anything until it lets go.
+#[cfg(all(test, not(target_arch = "wasm32")))]
+static RELEASE_GATE: std::sync::Mutex<()> = std::sync::Mutex::new(());
+
+/// How many release threads were started ([`release_elsewhere`]): one, unless one stopped.
+#[cfg(not(target_arch = "wasm32"))]
+static RELEASE_THREADS: std::sync::atomic::AtomicUsize = std::sync::atomic::AtomicUsize::new(0);
+
+/// Where closed documents go to be freed ([`release_elsewhere`]); `None` until the first close.
+#[cfg(not(target_arch = "wasm32"))]
+static RELEASER: std::sync::Mutex<Option<std::sync::mpsc::Sender<Closed>>> = std::sync::Mutex::new(None);
+
+/// Free `closed` on the release thread: one thread frees closed documents one after another, so
+/// closing many at once (Close All) starts no more threads than closing one. The thread starts
+/// with the first close, and again if it stopped (a panic while freeing); if it can't start,
+/// the document is freed here, as before.
+#[cfg(not(target_arch = "wasm32"))]
+fn release_elsewhere(closed: Box<dyn Send>) {
+    RELEASING.fetch_add(1, std::sync::atomic::Ordering::SeqCst);
+    // Counts the document back out however its release ends, a panic included.
+    let item: Closed = (closed, Releasing);
+    let mut releaser = RELEASER.lock().unwrap_or_else(std::sync::PoisonError::into_inner);
+    let item = match releaser.as_ref() {
+        Some(tx) => match tx.send(item) {
+            Ok(()) => return,
+            // The thread stopped: its queue went with it, counted out as it dropped.
+            Err(std::sync::mpsc::SendError(item)) => item,
+        },
+        None => item,
+    };
+    let (tx, rx) = std::sync::mpsc::channel::<Closed>();
+    let spawned = std::thread::Builder::new().name("photocraft-close".into()).spawn(move || {
+        for (closed, _releasing) in rx {
+            #[cfg(test)]
+            let _gate = RELEASE_GATE.lock().unwrap_or_else(std::sync::PoisonError::into_inner);
+            drop(closed);
+            // Its tiles went back to the scratch pool as they dropped, after the command's own
+            // release: give that memory back too.
+            photocraft_raster::scratch::release();
+        }
+    });
+    if spawned.is_ok() {
+        RELEASE_THREADS.fetch_add(1, std::sync::atomic::Ordering::SeqCst);
+    }
+    let item = match spawned {
+        Ok(_) => match tx.send(item) {
+            Ok(()) => {
+                *releaser = Some(tx);
+                return;
+            }
+            Err(std::sync::mpsc::SendError(item)) => item,
+        },
+        Err(_) => item,
+    };
+    // No release thread: the document is freed here instead, as before, and counted out only
+    // once its memory is back too.
+    *releaser = None;
+    let (closed, releasing) = item;
+    drop(closed);
+    photocraft_raster::scratch::release();
+    drop(releasing);
 }
 
 pub(super) fn fix_active(st: &mut DocState) {
@@ -296,6 +480,79 @@ pub(super) fn fix_active(st: &mut DocState) {
     }
     fix_selection(st);
     channel_cmds::fix_view(st);
+}
+
+#[cfg(test)]
+mod close_tests {
+    use serde_json::json;
+
+    /// Closing removes the document and says so; a document that isn't open is reported missing.
+    #[test]
+    fn closing_frees_the_document_and_reports_a_missing_one() {
+        let mut s = crate::session();
+        s.execute("file.new", json!({"width": 64, "height": 64})).unwrap();
+        s.execute("file.new", json!({"width": 32, "height": 32})).unwrap();
+        let first = std::sync::Arc::downgrade(&s.documents()[0].doc);
+        assert!(s.close_and_release(0));
+        assert_eq!(s.documents().len(), 1, "closed like Session::close");
+        assert_eq!(s.documents()[0].doc.size.width, 32, "the other document stays");
+        assert!(!s.close_and_release(5), "no such document");
+        // Freed on its own thread: gone shortly after.
+        let t = std::time::Instant::now();
+        while first.upgrade().is_some() {
+            assert!(t.elapsed() < std::time::Duration::from_secs(10), "the closed document was never freed");
+            std::thread::sleep(std::time::Duration::from_millis(1));
+        }
+    }
+
+    /// File › Close of the active document: the command's own snapshots of it go to the release
+    /// thread too, so the thread drops the last reference, not the command once it returns.
+    #[cfg(not(target_arch = "wasm32"))]
+    #[test]
+    fn closing_the_active_document_hands_the_commands_snapshots_to_the_release_thread() {
+        let mut s = crate::session();
+        s.execute("file.new", json!({"width": 64, "height": 64})).unwrap();
+        let doc = std::sync::Arc::downgrade(&s.active().unwrap().doc);
+        // References the open document holds itself (its state, its history).
+        let held = doc.strong_count();
+        let gate = super::RELEASE_GATE.lock().unwrap_or_else(std::sync::PoisonError::into_inner);
+        s.execute("file.close", json!({})).unwrap();
+        assert!(s.documents().is_empty());
+        // Nothing is freed while the gate is held: the document and the command's two snapshots
+        // (the redraw's and the action recording's) all wait on the release thread.
+        assert_eq!(doc.strong_count(), held + 2, "the command kept none of its snapshots");
+        drop(gate);
+        let t = std::time::Instant::now();
+        while doc.upgrade().is_some() {
+            assert!(t.elapsed() < std::time::Duration::from_secs(10), "the closed document was never freed");
+            std::thread::sleep(std::time::Duration::from_millis(1));
+        }
+    }
+
+    /// Closing many documents at once (Close All) starts at most one release thread, however
+    /// many documents it closes: they queue for the same thread.
+    #[cfg(not(target_arch = "wasm32"))]
+    #[test]
+    fn closing_many_documents_starts_at_most_one_release_thread() {
+        let mut s = crate::session();
+        let docs: Vec<_> = (0..24)
+            .map(|_| {
+                s.execute("file.new", json!({"width": 64, "height": 64})).unwrap();
+                std::sync::Arc::downgrade(&s.documents().last().unwrap().doc)
+            })
+            .collect();
+        let before = super::RELEASE_THREADS.load(std::sync::atomic::Ordering::SeqCst);
+        s.execute("file.closeAll", json!({})).unwrap();
+        assert!(s.documents().is_empty());
+        let t = std::time::Instant::now();
+        while docs.iter().any(|d| d.upgrade().is_some()) {
+            assert!(t.elapsed() < std::time::Duration::from_secs(10), "the closed documents were never freed");
+            std::thread::sleep(std::time::Duration::from_millis(1));
+        }
+        // Other tests close documents on the same thread meanwhile; none starts another.
+        let started = super::RELEASE_THREADS.load(std::sync::atomic::Ordering::SeqCst) - before;
+        assert!(started <= 1, "{started} release threads for one Close All");
+    }
 }
 
 #[cfg(test)]
