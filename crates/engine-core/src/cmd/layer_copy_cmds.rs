@@ -347,9 +347,11 @@ fn copy_to_document(s: &mut Session, p: &Value) -> Result<Value> {
         crate::layer_multi_cmds::check_group_depth(doc, "Copy Layers")?;
         Ok(new)
     });
-    // Nothing changed: the source stays the active document.
+    // Nothing changed: the source stays the active document, or with `activate` false the
+    // document that was active before the call.
     if edited.is_err() {
-        s.set_active(src);
+        let back = if activate { None } else { s.documents().iter().position(|d| Some(d.doc.id) == was) };
+        s.set_active(back.unwrap_or(src));
     }
     let new = edited?;
     if let (Some(name), [id]) = (typed, new.as_slice()) {
