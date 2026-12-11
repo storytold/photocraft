@@ -211,7 +211,7 @@ fn open_all_ignores_sidecars_already_loaded_into_shown_raws() {
     assert_eq!(shown(&app).exposure, 1.0);
     app.run("prefs.set", json!({"path": "rawDefaults.ignoreXmpSidecars", "value": true})).unwrap();
 
-    let reply = menu(&mut app, &ctx, "filter.cameraRaw", &json!({"ui": {"commit": true}})).unwrap().unwrap();
+    let reply = menu(&mut app, &ctx, "filter.cameraRaw", &json!({"ui": {"set": {"selectAll": true}, "commit": true}})).unwrap().unwrap();
     let opened = reply["opened"].as_array().unwrap();
     assert_eq!(opened.len(), 2);
     assert!(opened.iter().all(|raw| raw["redeveloped"] == false), "neither cached exposure reaches the raw develop: {reply}");
