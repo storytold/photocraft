@@ -536,6 +536,7 @@ type.convertToShape
 type.rasterizeTypeLayer
 type.convertToParagraphText
 type.convertToPointText
+type.togglePointParagraph
 type.warpText
 type.attachToPath
 type.setPathPlacement

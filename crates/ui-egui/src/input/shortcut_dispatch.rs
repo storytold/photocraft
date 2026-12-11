@@ -302,6 +302,10 @@ pub(crate) fn command_rows(app: &PhotocraftApp) -> Vec<CommandDef> {
         if def.paths.is_empty() && crate::move_hover::boundary_command(&def.command.id).is_some() {
             def.paths.push(vec!["Tools".into(), def.label.clone()]);
         }
+        // The one key for both type conversions is in no menu; it is filed under Type, beside them (#11645).
+        if def.paths.is_empty() && def.command.id == "type.togglePointParagraph" {
+            def.paths.push(vec!["Type".into(), def.label.clone()]);
+        }
         push_row(&mut rows, &mut index, def);
     }
 

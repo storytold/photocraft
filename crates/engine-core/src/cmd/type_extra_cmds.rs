@@ -278,6 +278,22 @@ fn to_point(s: &mut Session, p: &Value) -> Result<Value> {
     Ok(json!({"inserted": r}))
 }
 
+fn has_point_or_box_text(s: &Session) -> std::result::Result<(), String> {
+    has_point_text(s).or_else(|_| has_box_text(s))
+}
+
+/// Point text to paragraph text and paragraph text to point text, so one key does both (#11645).
+fn toggle_point_paragraph(s: &mut Session, p: &Value) -> Result<Value> {
+    let id = layer_param(s, p)?;
+    let d = s.active().ok_or(EngineError::NoDocument)?;
+    match d.doc.layer(id).map(|l| &l.content) {
+        Some(LayerContent::Text(t)) if t.shape == TextShape::Point => to_paragraph(s, p),
+        Some(LayerContent::Text(t)) if matches!(t.shape, TextShape::Box { .. }) => to_point(s, p),
+        Some(LayerContent::Text(_)) => Err(EngineError::Other("release the type layer from its path first".into())),
+        _ => Err(EngineError::Other("the layer is not a type layer".into())),
+    }
+}
+
 // ---------- outlines → paths ----------
 
 fn signed_area(knots: &[Knot]) -> f64 {
@@ -1211,6 +1227,7 @@ pub fn specs() -> Vec<CommandSpec> {
         spec!("type.rasterizeTypeLayer", "Rasterize Type Layer", &["Type"], LP, has_text, |s, p| s.execute("type.rasterize", p.clone())),
         spec!("type.convertToParagraphText", "Convert to Paragraph Text", &["Type"], LP, has_point_text, to_paragraph),
         spec!("type.convertToPointText", "Convert to Point Text", &["Type"], LP, has_box_text, to_point),
+        spec!("type.togglePointParagraph", "Toggle Point/Paragraph Text", &[], LP, has_point_or_box_text, toggle_point_paragraph),
         spec!(
             "type.warpText",
             "Warp Text…",
