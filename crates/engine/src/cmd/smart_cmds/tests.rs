@@ -734,6 +734,37 @@ fn a_smart_filter_edit_excludes_only_the_removed_kept_entry() {
     assert!(!active_smart(&s).smart_filters[0].visible);
 }
 
+/// With two visible kept filters, deleting either would re-render without the other, so it is
+/// refused; the message must not send the user to delete the other one first (a circle).
+#[test]
+fn deleting_one_of_two_visible_kept_filters_points_to_clearing_them() {
+    let mut s = session(8);
+    paint(&mut s);
+    convert(&mut s);
+    s.edit("imported", |doc, active| {
+        let LayerContent::Smart(sm) = &mut doc.layer_mut(active.unwrap()).unwrap().content else { panic!("a smart object") };
+        let kept = SmartFilter {
+            command: UNSUPPORTED_FILTER.into(),
+            params: json!({"name": "Camera Raw Filter"}),
+            blend: BlendMode::Normal,
+            opacity: 1.0,
+            visible: true,
+        };
+        sm.smart_filters = vec![kept.clone(), kept];
+        Ok(())
+    })
+    .unwrap();
+    let stack = active_smart(&s).smart_filters;
+    for index in [0, 1] {
+        let err = s.execute("layer.smartFilter.delete", json!({"index": index})).unwrap_err().to_string();
+        assert!(err.contains("Camera Raw Filter") && err.contains("clear the smart filters"), "{err}");
+        assert!(!err.contains("delete it first"), "{err}");
+        assert_eq!(active_smart(&s).smart_filters, stack);
+    }
+    s.execute("layer.smartFilter.clearSmartFilters", json!({})).unwrap();
+    assert!(active_smart(&s).smart_filters.is_empty());
+}
+
 /// Enabled for a smart object only, and one undo step back (#11662).
 #[test]
 fn reset_transform_needs_a_smart_object_and_undoes_in_one_step() {

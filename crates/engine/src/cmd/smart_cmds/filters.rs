@@ -134,14 +134,17 @@ fn edit_filters_excluding(s: &mut Session, p: &Value, label: &str, f: impl FnOnc
 
 /// A visible filter this build cannot re-render keeps its effect only in cached pixels.
 fn refuse_kept_filter(sm: &SmartObject, removed: Option<usize>) -> Result<()> {
-    if let Some((_, filter)) = sm
-        .smart_filters
-        .iter()
-        .enumerate()
-        .find(|(index, f)| sm.filters_enabled && f.visible && Some(*index) != removed && crate::commands::find(&f.command).is_none())
-    {
+    let kept = |index: usize, f: &photocraft_doc::SmartFilter| {
+        sm.filters_enabled && f.visible && Some(index) != removed && crate::commands::find(&f.command).is_none()
+    };
+    if let Some((_, filter)) = sm.smart_filters.iter().enumerate().find(|(index, f)| kept(*index, f)) {
         let name = filter.params.get("name").and_then(Value::as_str).unwrap_or(&filter.command);
-        return Err(other(format!("the {name} smart filter is not supported, so changing the smart filters would lose its effect; delete it first")));
+        // Deleting one of several kept filters re-renders without the others too, so "delete it
+        // first" would send the user in a circle: they can only go together.
+        let removed_is_kept =
+            removed.and_then(|i| sm.smart_filters.get(i)).is_some_and(|f| sm.filters_enabled && f.visible && crate::commands::find(&f.command).is_none());
+        let advice = if removed_is_kept { "clear the smart filters instead" } else { "delete it first" };
+        return Err(other(format!("the {name} smart filter is not supported, so changing the smart filters would lose its effect; {advice}")));
     }
     Ok(())
 }
