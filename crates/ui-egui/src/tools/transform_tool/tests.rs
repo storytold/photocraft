@@ -1242,6 +1242,55 @@ fn plain_layers_still_cover_the_moving_one_under_a_blend_or_adjustment_layer() {
     }
 }
 
+/// #11486: the adjustment layers over the moving layer adjust its pixels in the box, as on the
+/// canvas, where their masks have them; one clipped to another layer leaves them alone.
+#[test]
+fn adjustment_layers_over_the_moving_layer_adjust_its_preview() {
+    #[derive(Debug, Clone, Copy)]
+    enum Case {
+        Over,
+        ClippedToAnother,
+        LeftHalfMasked,
+    }
+    for case in [Case::Over, Case::ClippedToAnother, Case::LeftHalfMasked] {
+        let mut app = app_with_square(64, photocraft_geom::Rect::new(8, 8, 24, 24));
+        let red = app.session.active().unwrap().active_layer.unwrap();
+        if matches!(case, Case::ClippedToAnother) {
+            app.session.execute("layer.new.layer", json!({})).unwrap();
+        }
+        app.session.execute("layer.newAdjustmentLayer.invert", json!({})).unwrap();
+        let invert = app.session.active().unwrap().active_layer.unwrap();
+        app.session
+            .edit("adjustment", |doc, _| {
+                let l = doc.layer_mut(invert).unwrap();
+                match case {
+                    Case::Over => {}
+                    Case::ClippedToAnother => l.clipped = true,
+                    Case::LeftHalfMasked => {
+                        let mut mask = photocraft_doc::LayerMask::reveal_all();
+                        mask.surface.fill_rect(photocraft_geom::Rect::new(0, 0, 16, 64), &[0.0]);
+                        l.mask = Some(mask);
+                    }
+                }
+                Ok(())
+            })
+            .unwrap();
+        app.session.execute("layer.select", json!({"layer": red.0})).unwrap();
+        begin(&mut app, &gpu_ctx()).unwrap();
+        let (image, _) = app.transform_preview.as_ref().unwrap().textures.level_image(0).expect("the moving pixels");
+        let at = |x: usize, y: usize| image.pixels[y * image.size[0] + x];
+        let cyan = Color32::from_rgb(0, 255, 255);
+        // Texels of the square 8,8 to 24,24: canvas x 10 is under the mask's hidden half, 20 not.
+        let (left, right) = (at(2, 8), at(12, 8));
+        match case {
+            Case::Over => assert_eq!((left, right), (cyan, cyan), "inverted red is cyan"),
+            Case::ClippedToAnother => assert_eq!((left, right), (Color32::RED, Color32::RED), "clipped to another layer"),
+            Case::LeftHalfMasked => assert_eq!((left, right), (Color32::RED, cyan), "the mask hides the left half's adjustment"),
+        }
+        cancel(&mut app);
+    }
+}
+
 #[test]
 fn plain_layers_from_the_top_cover_the_moving_one() {
     use photocraft_color::BlendMode;

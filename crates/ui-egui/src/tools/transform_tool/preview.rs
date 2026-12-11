@@ -482,7 +482,111 @@ pub(super) fn preview_image(
         Some(mask) => pixels.masked(&mask),
         None => pixels,
     };
-    (pixels.image, pixels.base_uv)
+    // The styled preview draws the style over the bare pixels, so the adjustments can't go under it.
+    let image = if bare { pixels.image } else { adjusted(doc, id, b, pixels.image) };
+    (image, pixels.base_uv)
+}
+
+/// `image` (texels of `b`) with the adjustment layers over layer `id` applied, as the canvas
+/// applies them to the layer (#11486): the moving pixels are drawn over the document under the
+/// box, so the adjustments that stay in it would not reach them. Each adjustment's mask is read
+/// where the texels were, before the box moved them. Documents other than RGB are left as they are.
+fn adjusted(doc: &Document, id: LayerId, b: photocraft_geom::Rect, image: egui::ColorImage) -> egui::ColorImage {
+    let mut adjustments = Vec::new();
+    adjustments_over(&doc.layers, id, &mut adjustments);
+    let [tw, th] = image.size;
+    if adjustments.is_empty() || doc.mode != photocraft_color::ColorMode::Rgb || tw == 0 || th == 0 {
+        return image;
+    }
+    let k = (b.width() as usize).div_ceil(tw).max((b.height() as usize).div_ceil(th)).max(1);
+    let texels = photocraft_geom::Rect::new(0, 0, tw as i32, th as i32);
+    let mut flat = photocraft_doc::Document::new("", photocraft_geom::Size { width: tw as u32, height: th as u32 }, doc.mode, doc.depth);
+    flat.icc_profile = doc.icc_profile.clone();
+    let mut moving = photocraft_doc::Layer::raster("", photocraft_color::PixelFormat::RGBA8);
+    if let Some(s) = moving.surface_mut() {
+        let px: Vec<f32> = image.pixels.iter().flat_map(|c| c.to_srgba_unmultiplied().map(|v| f32::from(v) / 255.0)).collect();
+        s.write_region(texels, &px);
+    }
+    flat.layers.push(moving);
+    let canvas = doc.bounds();
+    for l in adjustments {
+        let mut a = l.clone();
+        a.clipped = false;
+        a.vector_mask = None;
+        a.mask = texel_mask(l, canvas, b, k, [tw, th]);
+        flat.layers.push(a);
+    }
+    let rgba = photocraft_compose::render(&flat, texels).to_rgba8();
+    let px: Vec<Color32> = rgba.pixels.as_chunks::<4>().0.iter().map(|p| Color32::from_rgba_unmultiplied(p[0], p[1], p[2], p[3])).collect();
+    if px.len() != tw * th {
+        return image;
+    }
+    egui::ColorImage::new([tw, th], px)
+}
+
+/// Adjustment layer `l`'s enabled masks (density and feather applied) at texel scale: one value
+/// per texel of `b` read `k` source pixels apart, at the texel's centre. `None` without a mask.
+fn texel_mask(
+    l: &photocraft_doc::Layer,
+    canvas: photocraft_geom::Rect,
+    b: photocraft_geom::Rect,
+    k: usize,
+    [tw, th]: [usize; 2],
+) -> Option<photocraft_doc::LayerMask> {
+    let combined = photocraft_compose::masks::combined_mask(l, canvas);
+    let pixel = l.mask.as_ref().filter(|m| m.enabled);
+    let (surface, density) = match (&combined, pixel) {
+        (Some(s), _) => (s, 1.0),
+        (None, Some(m)) => (&m.surface, m.density),
+        (None, None) => return None,
+    };
+    let half = (k / 2) as i32;
+    let mut values = Vec::with_capacity(tw * th);
+    for ty in 0..th {
+        for tx in 0..tw {
+            let x = b.x0 + (tx * k) as i32 + half;
+            let y = b.y0 + (ty * k) as i32 + half;
+            values.push(1.0 - density * (1.0 - surface.sample_channel(x, y, 0)));
+        }
+    }
+    let mut mask = photocraft_doc::LayerMask::reveal_all();
+    mask.surface.write_region(photocraft_geom::Rect::new(0, 0, tw as i32, th as i32), &values);
+    Some(mask)
+}
+
+/// The visible adjustment layers over layer `id` in `layers` (bottom to top) that adjust it: the
+/// ones clipped to it or to a group holding it, the unclipped ones over it in its stack and in every
+/// stack holding it, and those in Pass Through groups there. Adjustments clipped to another layer
+/// adjust only that one.
+fn adjustments_over<'a>(layers: &'a [photocraft_doc::Layer], id: LayerId, out: &mut Vec<&'a photocraft_doc::Layer>) {
+    let Some(at) = layers.iter().position(|l| contains(l, id)) else { return };
+    if let Some(LayerContent::Group(g)) = layers.get(at).filter(|l| l.id != id).map(|l| &l.content) {
+        adjustments_over(&g.children, id, out);
+    }
+    // The layers clipped to the one holding `id` adjust it too.
+    let mut clipped_to_it = true;
+    for l in layers.get(at + 1..).unwrap_or_default() {
+        clipped_to_it &= l.clipped;
+        if !l.visible || (l.clipped && !clipped_to_it) {
+            continue;
+        }
+        match &l.content {
+            LayerContent::Adjustment(_) => out.push(l),
+            LayerContent::Group(g) if !l.clipped && l.blend == photocraft_color::BlendMode::PassThrough => pass_through_adjustments(&g.children, out),
+            _ => {}
+        }
+    }
+}
+
+/// The adjustments a Pass Through group's `layers` apply to what is under the group.
+fn pass_through_adjustments<'a>(layers: &'a [photocraft_doc::Layer], out: &mut Vec<&'a photocraft_doc::Layer>) {
+    for l in layers.iter().filter(|l| l.visible && !l.clipped) {
+        match &l.content {
+            LayerContent::Adjustment(_) => out.push(l),
+            LayerContent::Group(g) if l.blend == photocraft_color::BlendMode::PassThrough => pass_through_adjustments(&g.children, out),
+            _ => {}
+        }
+    }
 }
 
 /// The layer's masks as the moving texels carry them: the enabled masks when all of them are linked
