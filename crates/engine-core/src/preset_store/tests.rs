@@ -160,6 +160,84 @@ fn startup_with_many_groups_loads_them_all() {
     assert_eq!(groups, (0..25).map(|g| format!("Group {g}")).collect::<Vec<_>>(), "group order survives");
 }
 
+/// Make every group file in `dir` look written before the built-in groups were renamed (#17654).
+fn as_written_before_the_rename(dir: &TempDir) {
+    for f in dir.files().into_iter().filter(|f| f.ends_with(".pcbrushes")) {
+        let path = dir.0.join(&f);
+        let mut v: serde_json::Value = serde_json::from_slice(&std::fs::read(&path).unwrap()).unwrap();
+        v.as_object_mut().unwrap().remove("currentNames");
+        std::fs::write(&path, serde_json::to_vec(&v).unwrap()).unwrap();
+    }
+}
+
+fn groups(s: &Session) -> Vec<(String, String)> {
+    user(s).into_iter().map(|p| (p.name, p.group)).collect()
+}
+
+#[test]
+fn presets_saved_in_an_old_built_in_group_name_load_into_the_renamed_group() {
+    // #17654: "General" became "General Brushes"; an edited built-in or a user preset saved in the
+    // old name must not show up as a second group beside the renamed one.
+    let dir = TempDir::new("renamed-group");
+    let (mut s, _) = session(&dir);
+    std::sync::Arc::make_mut(&mut *s.tools.presets).extend([sampled("Hard Round", "General", tip8(16, 16, 1)), sampled("Mine", "Dry Media", tip8(20, 16, 2))]);
+    s.brush_presets_changed();
+    s.sync_preset_store();
+    as_written_before_the_rename(&dir);
+    assert!(dir.files().contains(&group_file_name("General")));
+
+    let (t, w) = session(&dir);
+    assert!(w.is_empty(), "{w:?}");
+    assert_eq!(groups(&t), [("Hard Round".to_string(), "General Brushes".to_string()), ("Mine".to_string(), "Dry Media Brushes".to_string())]);
+    assert!(t.tools.presets.iter().all(|p| p.group != "General" && p.group != "Dry Media"), "no group keeps an old name");
+    // Attaching synced: the groups are saved under the new names and the old files are gone.
+    let files = dir.files();
+    assert!(files.contains(&group_file_name("General Brushes")) && !files.contains(&group_file_name("General")), "{files:?}");
+    let (u, w) = session(&dir);
+    assert!(w.is_empty(), "{w:?}");
+    assert_eq!(groups(&u), groups(&t), "the renamed groups survive another restart");
+}
+
+#[test]
+fn an_old_group_file_and_its_tips_stay_until_the_renamed_group_is_saved() {
+    let dir = TempDir::new("renamed-group-unsaved");
+    let (mut s, _) = session(&dir);
+    std::sync::Arc::make_mut(&mut *s.tools.presets).push(sampled("Mine", "General", tip8(24, 16, 3)));
+    s.brush_presets_changed();
+    s.sync_preset_store();
+    as_written_before_the_rename(&dir);
+    let before = dir.files();
+    // A directory where the renamed group's file goes: writing it fails.
+    let blocker = dir.0.join(group_file_name("General Brushes"));
+    std::fs::create_dir_all(&blocker).unwrap();
+
+    let (_, w) = session(&dir);
+    assert!(w.iter().any(|w| w.contains("General Brushes")), "the failed save is reported: {w:?}");
+    let after = dir.files();
+    assert!(before.iter().all(|f| after.contains(f)), "the old file and its tips stay: {before:?} -> {after:?}");
+
+    std::fs::remove_dir(&blocker).unwrap();
+    let (t, w) = session(&dir);
+    assert!(w.is_empty(), "{w:?}");
+    assert_eq!(groups(&t), [("Mine".to_string(), "General Brushes".to_string())], "the preset is intact");
+    let files = dir.files();
+    assert!(files.contains(&group_file_name("General Brushes")) && !files.contains(&group_file_name("General")), "the retry moves it: {files:?}");
+}
+
+#[test]
+fn a_user_group_named_like_an_old_built_in_group_keeps_its_name() {
+    // The built-ins no longer use "General", so a user may name a group that; only files written
+    // before the rename are moved (#17654).
+    let dir = TempDir::new("user-general");
+    let (mut s, _) = session(&dir);
+    std::sync::Arc::make_mut(&mut *s.tools.presets).push(sampled("Mine", "General", tip8(16, 20, 4)));
+    s.brush_presets_changed();
+    s.sync_preset_store();
+    let (t, w) = session(&dir);
+    assert!(w.is_empty(), "{w:?}");
+    assert_eq!(groups(&t), [("Mine".to_string(), "General".to_string())]);
+}
+
 #[test]
 fn reordering_only_built_in_presets_persists() {
     let names = |s: &Session| s.tools.presets.iter().map(|p| p.name.clone()).collect::<Vec<_>>();

@@ -150,7 +150,7 @@ fn check_frame_growth(frames: usize, original_frames: Option<usize>) -> Result<(
 }
 
 fn new_blank(s: &mut Session, _p: &Value) -> Result<Value> {
-    let id = s.edit("New Blank Video Layer", |doc, active| {
+    let id = s.edit("Add Blank Video Layer", |doc, active| {
         store(doc);
         let fmt = doc.pixel_format();
         if doc.timeline.is_none() {
@@ -871,7 +871,10 @@ pub fn specs() -> Vec<CommandSpec> {
         spec!("layer.rasterize.video", "Video", &["Layer", "Rasterize"], active_video, |s, p| rasterize(s, p)),
         spec!("layer.videoLayers.newVideoLayerFromFile", "New Video Layer from File…", vl, has_doc, |s, p| new_from_file(s, p)),
         spec!("layer.videoLayers.replaceFootage", "Replace Footage…", vl, active_video, |s, p| replace_footage(s, p)),
-        spec!("layer.videoLayers.interpretFootage", "Interpret Footage…", vl, active_video, |s, p| interpret_footage(s, p)),
+        CommandSpec {
+            params: r#"{"fps":number? (omitted or null keeps the current frame rate)} → {frames}"#,
+            ..spec!("layer.videoLayers.interpretFootage", "Interpret Footage…", vl, active_video, |s, p| interpret_footage(s, p))
+        },
         spec!("layer.videoLayers.reloadFrame", "Reload Frame", vl, active_video, |s, p| reload_frame(s, p)),
         spec!("file.import.videoFramesToLayers", "Video Frames to Layers…", &["File", "Import"], has_doc, |s, p| frames_to_layers(s, p)),
         CommandSpec {

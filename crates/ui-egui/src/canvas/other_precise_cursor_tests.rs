@@ -58,7 +58,7 @@ fn standard_eyedropper_and_unaffected_tools_keep_their_cursors() {
     let standard = pointer(&mut h, Modifiers::NONE);
     assert!(matches!(&standard, Cursor::Painted(PaintedCursor::Tool { icon, .. }) if *icon == IconId::new("eyedropper")));
     window.set_caps_lock(Some(true));
-    assert_eq!(pointer(&mut h, Modifiers::NONE), Cursor::Painted(PaintedCursor::Crosshair), "Caps Lock alone still uses the crosshair");
+    assert!(matches!(pointer(&mut h, Modifiers::NONE), Cursor::Painted(PaintedCursor::Circle { centre: true, .. })), "Caps Lock alone gives the target");
     other_cursor(&mut h, "precise");
     assert_eq!(pointer(&mut h, Modifiers::NONE), standard, "Caps Lock still inverts the preference");
     window.set_caps_lock(Some(false));
