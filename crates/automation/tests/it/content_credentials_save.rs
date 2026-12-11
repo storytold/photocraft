@@ -22,6 +22,11 @@ fn tmp(name: &str) -> std::path::PathBuf {
     d
 }
 
+/// Best-effort: a leftover temp folder must not fail a test whose assertions passed.
+fn cleanup(dir: &std::path::Path) {
+    let _ = std::fs::remove_dir_all(dir);
+}
+
 fn says_not_attached(r: &Value) -> bool {
     r["warnings"].as_array().unwrap().iter().any(|w| w == photocraft_io::CONTENT_CREDENTIALS_NOT_ATTACHED)
 }
@@ -40,7 +45,7 @@ fn headless_doc_save_says_the_credentials_could_not_be_attached() {
     assert!(says_not_attached(&psd), "{psd}");
     let native = h.handle("doc.save", json!({"path": dir.join("a.pcraft").to_str().unwrap()})).unwrap();
     assert!(!says_not_attached(&native), "{native}");
-    std::fs::remove_dir_all(dir).unwrap();
+    cleanup(&dir);
 }
 
 #[derive(Clone, Default)]
@@ -83,7 +88,7 @@ async fn mcp_doc_save_warns_and_doc_export_does_not() {
 
     c.cancel().await.unwrap();
     server.await.unwrap();
-    std::fs::remove_dir_all(dir).unwrap();
+    cleanup(&dir);
 }
 
 /// A document with Content Credentials on, as the Document Settings preference makes a new one.
@@ -121,7 +126,9 @@ fn a_failed_workspace_write_does_not_say_the_file_was_saved_without_credentials(
     let diagnostics = h.drain_diagnostics();
     assert!(!says_saved_without_them(&diagnostics), "{diagnostics:?}");
     assert!(diagnostics.iter().any(|d| d.contains("failed write")), "renderer diagnostics are kept: {diagnostics:?}");
-    std::fs::remove_dir_all(dir).unwrap();
+    // The workspace holds the root open; Windows can't remove an open folder.
+    drop(h);
+    cleanup(&dir);
 }
 
 #[test]
@@ -148,5 +155,5 @@ fn a_failed_local_write_does_not_say_the_file_was_saved_without_credentials() {
     let diagnostics = photocraft_io::BandRenderer::drain_diagnostics(&mut renderer);
     assert!(!says_saved_without_them(&diagnostics), "{diagnostics:?}");
     assert!(diagnostics.iter().any(|d| d.contains("failed write")), "{diagnostics:?}");
-    std::fs::remove_dir_all(dir).unwrap();
+    cleanup(&dir);
 }
