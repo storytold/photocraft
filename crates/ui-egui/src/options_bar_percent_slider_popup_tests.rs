@@ -118,3 +118,6 @@ fn escape_puts_back_the_value_from_before_the_slider_opened() {
     assert!(set > opened_with, "the track click raised Opacity: {set}");
     assert_eq!(after, opened_with, "Escape restores the Opacity from before the slider opened");
 }
+
+#[path = "options_bar_typed_plus_sign_tests.rs"]
+mod options_bar_typed_plus_sign_tests;
