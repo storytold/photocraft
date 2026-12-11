@@ -589,6 +589,8 @@ fn save_is_refused_under_a_pending_transform() {
         assert!(!crate::menus::is_enabled(&app, id), "{id} is off under the box");
         let r = crate::menus::invoke(&mut app, &ctx, id, json!({"path": path}));
         assert!(r.is_err(), "{id} is refused under the box: {r:?}");
+        // Its shortcut, which finds it greyed, gives the same reason, not the generic one.
+        assert_eq!(Err(crate::shortcut_dispatch::disabled_reason(&app, id)), r.map(|_| ()), "{id}'s shortcut says why");
     }
     assert!(written.borrow().is_empty(), "nothing is written without the flip: {:?}", written.borrow());
     assert!(app.ui.transform.is_some(), "the box stays open");

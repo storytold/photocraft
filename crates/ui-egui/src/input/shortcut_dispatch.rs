@@ -650,6 +650,9 @@ pub fn disabled_reason(app: &PhotocraftApp, id: &str) -> String {
     {
         return reason;
     }
+    if let Some(reason) = crate::transform_tool::save_refusal(app, id) {
+        return reason.into();
+    }
     photocraft_engine::commands::find(id).and_then(|_| app.session.disabled_reason_with(id, &app.with_mask_target(id, serde_json::Value::Null))).unwrap_or_else(
         || match id {
             _ if locked_filter(app, id) => LAYER_LOCKED.into(),

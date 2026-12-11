@@ -14,6 +14,9 @@ const STILL_APPLYING: &str = "Free Transform is still being applied";
 
 const STILL_WARPING: &str = "Warp is still being applied";
 
+/// The commands an open box refuses until it is applied or cancelled.
+const COMMIT_FIRST: &str = "Commit or cancel the transform first";
+
 /// A smart object's box that no longer maps its source anywhere.
 pub(super) const DEGENERATE_BOX: &str = "The transform box is degenerate";
 
@@ -492,6 +495,20 @@ pub(crate) fn writes_document(id: &str) -> bool {
     matches!(id, SAVE_FOR_WEB | SAVE | SAVE_AS | SAVE_A_COPY)
 }
 
+/// Why an open box greys `id`, one of the commands [`writes_document`] names, as [`intercept`] refuses it; `None` for
+/// other commands or with no box. A shortcut for a greyed command reports this instead of the generic reason.
+pub(crate) fn save_refusal(app: &PhotocraftApp, id: &str) -> Option<&'static str> {
+    let warping = app.ui.transform.as_ref()?.session.warp().is_some();
+    if !writes_document(id) {
+        return None;
+    }
+    Some(match committing(app) {
+        Some(_) if warping => STILL_WARPING,
+        Some(_) => STILL_APPLYING,
+        None => COMMIT_FIRST,
+    })
+}
+
 /// While transforming, Undo and Redo apply to the box: `Some(enabled)` for those commands (and
 /// Toggle Last State, which would change the document under the box), `None` for the rest.
 pub fn is_enabled(app: &PhotocraftApp, id: &str) -> Option<bool> {
@@ -587,11 +604,11 @@ pub fn intercept(app: &mut PhotocraftApp, id: &str) -> Option<Result<serde_json:
         | SHARE
         | SAVE
         | SAVE_AS
-        | SAVE_A_COPY => Some(Err("Commit or cancel the transform first".into())),
+        | SAVE_A_COPY => Some(Err(COMMIT_FIRST.into())),
         _ => {
             let preset = preset_for_command(id)?;
             if warping {
-                return Some(Err("Commit or cancel the transform first".into()));
+                return Some(Err(COMMIT_FIRST.into()));
             }
             let now = app.nudge_bundle.now;
             if let Some(t) = app.ui.transform.as_mut() {
