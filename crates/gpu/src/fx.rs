@@ -631,6 +631,13 @@ pub(crate) fn group_key(layer: &Layer, light: &GlobalLight, pin: &mut dyn FnMut(
     h.finish()
 }
 
+/// The tiles [`group_key`] hashes, for a cache entry to reserve their addresses.
+pub(crate) fn group_pins(layer: &Layer, light: &GlobalLight) -> Vec<std::sync::Weak<Tile>> {
+    let mut pin = Vec::new();
+    group_key(layer, light, &mut |t| pin.push(Arc::downgrade(t)));
+    pin
+}
+
 #[cfg(test)]
 #[allow(clippy::unreachable)] // clippy.toml exempts unwrap/expect/panic in tests, not unreachable!
 mod tests;
