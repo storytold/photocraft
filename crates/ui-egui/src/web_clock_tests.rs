@@ -3,11 +3,24 @@
 
 use std::path::Path;
 
-/// Whether an attribute keeps the item under it out of the web build: test code, native-only code, or one platform.
+/// Whether an attribute keeps the item under it out of the web build: test code, native-only code, or named platforms.
+/// A platform under `not(...)` keeps it in: the web build's `target_os` is `unknown`, so `not(target_os = "macos")`
+/// code runs there.
 fn keeps_out_of_web(line: &str) -> bool {
     let line = line.trim_start();
     line.starts_with("#[cfg(")
-        && (line.contains("not(target_arch = \"wasm32\")") || line.contains("target_os =") || (line.contains("test") && !line.contains("not(test)")))
+        && (line.contains("not(target_arch = \"wasm32\")")
+            || (line.contains("target_os =") && !line.contains("not("))
+            || (line.contains("test") && !line.contains("not(test)")))
+}
+
+/// The `use` declarations of `code` that import from `std::time`, each on one line with its spaces removed: a group
+/// may span lines (`use std::time::{\n    Duration,\n    Instant,\n};`) or nest (`use std::{fs, time::Instant};`).
+fn std_time_imports(code: &str) -> Vec<String> {
+    code.match_indices("use std::")
+        .filter_map(|(at, _)| code[at..].find(';').map(|end| code[at..at + end].split_whitespace().collect::<String>()))
+        .filter(|declaration| declaration.contains("time::"))
+        .collect()
 }
 
 /// The lines that read a `std` clock in code the web build can run, as `line: text`.
@@ -40,7 +53,9 @@ fn std_clock_reads(text: &str) -> Vec<String> {
         depth += opens - closes;
         kept.push((n + 1, code));
     }
-    let imports = |name: &str| kept.iter().any(|(_, c)| c.trim_start().starts_with("use std::time::") && c.contains(name));
+    let code = kept.iter().map(|(_, c)| *c).collect::<Vec<_>>().join("\n");
+    let declarations = std_time_imports(&code);
+    let imports = |name: &str| declarations.iter().any(|declaration| declaration.contains(name));
     let (instant, system) = (imports("Instant"), imports("SystemTime"));
     kept.iter()
         .filter(|(_, c)| {
@@ -101,6 +116,38 @@ fn stamp() -> String {
 "#;
     assert_eq!(std_clock_reads(source), ["4: let started = Instant::now();", "15: format!(\"{:?}\", std::time::SystemTime::now())"]);
     assert!(std_clock_reads("use web_time::Instant;\nfn f() { let _ = Instant::now(); }").is_empty());
+}
+
+/// An import group that spans lines, or nests `time` in a `std` group, still names the clock it brings in.
+#[test]
+fn the_scan_reads_imports_that_span_lines_or_nest() {
+    let spanning = "use std::time::{\n    Duration,\n    Instant,\n};\nfn preview() {\n    let started = Instant::now();\n}\n";
+    assert_eq!(std_clock_reads(spanning), ["6: let started = Instant::now();"]);
+    let nested = "use std::{fs, time::{Duration, SystemTime}};\nfn stamp() {\n    let _ = SystemTime::now();\n}\n";
+    assert_eq!(std_clock_reads(nested), ["3: let _ = SystemTime::now();"]);
+    let other = "use std::{fs, path::Path};\nuse web_time::Instant;\nfn f() {\n    let _ = Instant::now();\n}\n";
+    assert!(std_clock_reads(other).is_empty(), "web_time's Instant is not std's");
+}
+
+/// Code for named platforms is kept out of the web build; code for every platform but some is not, since the web build
+/// is none of them.
+#[test]
+fn the_scan_skips_named_platforms_but_not_excluded_ones() {
+    let source = r#"
+#[cfg(target_os = "macos")]
+fn mac() {
+    let _ = std::time::Instant::now();
+}
+#[cfg(not(target_os = "macos"))]
+fn elsewhere() {
+    let _ = std::time::Instant::now();
+}
+#[cfg(not(any(target_os = "linux", target_os = "windows")))]
+fn neither() {
+    let _ = std::time::SystemTime::now();
+}
+"#;
+    assert_eq!(std_clock_reads(source), ["8: let _ = std::time::Instant::now();", "12: let _ = std::time::SystemTime::now();"]);
 }
 
 #[test]
