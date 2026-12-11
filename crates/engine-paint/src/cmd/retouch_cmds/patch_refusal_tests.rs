@@ -93,3 +93,75 @@ fn a_mask_target_on_an_indexed_image_does_not_get_the_indexed_alert() {
     let e = s.execute("paint.patch", json!({"offset": [50, 0], "target": "mask"})).unwrap_err().to_string();
     assert_ne!(e, super::INDEXED, "{e}");
 }
+
+/// A 128 × 64 document with one transparent layer, active; `paint` draws on it before the selection is made.
+fn blank(paint: impl FnOnce(&mut Session)) -> Session {
+    let mut s = crate::session();
+    s.execute("file.new", json!({"width": 128, "height": 64, "background": "transparent"})).unwrap();
+    paint(&mut s);
+    s
+}
+
+/// A layer whose pixels are all opaque white through the surface default, with no tiles (as the Affinity importer
+/// makes its Background) holds pixels where a patch would repair, though `content_bounds()` is empty (CodeRabbit on
+/// #16178).
+#[test]
+fn a_layer_opaque_by_its_surface_default_is_not_an_empty_area() {
+    let mut s = blank(|s| {
+        s.edit("opaque default", |doc, active| {
+            let surface = doc.layer_mut(active.unwrap()).unwrap().surface_mut().unwrap();
+            *surface = photocraft_raster::Surface::with_default(surface.format(), &[1.0, 1.0, 1.0, 1.0]);
+            Ok(())
+        })
+        .unwrap();
+    });
+    s.execute("select.rect", json!({"x": 16, "y": 22, "width": 20, "height": 20})).unwrap();
+    let steps = state(&s).1;
+    patch(&mut s).unwrap();
+    assert_eq!(state(&s).1, steps + 1, "the patch ran");
+}
+
+/// Opaque pixels inside the selection's bounding box but outside the selection itself do not count: the patch only
+/// changes selected pixels (CodeRabbit on #16178).
+#[test]
+fn opaque_pixels_in_the_bounds_but_outside_the_selection_are_an_empty_area() {
+    let mut s = blank(|s| {
+        s.execute("select.rect", json!({"x": 20, "y": 20, "width": 10, "height": 10})).unwrap();
+        s.execute("edit.fill", json!({"contents": "color", "color": "#ff0000"})).unwrap();
+    });
+    s.execute("select.rect", json!({"x": 10, "y": 10, "width": 30, "height": 30})).unwrap();
+    s.execute("select.rect", json!({"x": 18, "y": 18, "width": 14, "height": 14, "mode": "subtract"})).unwrap();
+    refused_with(&mut s, super::EMPTY_AREA);
+    // Destination mode moves the selection's coverage: the ring lands at x 60..90, still clear of any pixel.
+    s.execute("select.rect", json!({"x": 10, "y": 10, "width": 30, "height": 30})).unwrap();
+    s.execute("select.rect", json!({"x": 18, "y": 18, "width": 14, "height": 14, "mode": "subtract"})).unwrap();
+    let (doc, steps) = state(&s);
+    let e = s.execute("paint.patch", json!({"offset": [50, 0], "mode": "destination"})).unwrap_err().to_string();
+    assert_eq!(e, super::EMPTY_AREA);
+    assert!(Arc::ptr_eq(&doc, &state(&s).0) && state(&s).1 == steps, "nothing changed");
+}
+
+/// An opaque pixel the selection does cover keeps the patch allowed, in Source and in Destination mode.
+#[test]
+fn an_opaque_pixel_under_the_selection_keeps_the_patch_allowed() {
+    // Source: the repaired area is the selection itself; the ring covers the opaque pixel at (12, 12).
+    let mut s = blank(|s| {
+        s.execute("select.rect", json!({"x": 12, "y": 12, "width": 1, "height": 1})).unwrap();
+        s.execute("edit.fill", json!({"contents": "color", "color": "#ff0000"})).unwrap();
+        s.execute("select.rect", json!({"x": 10, "y": 10, "width": 30, "height": 30})).unwrap();
+        s.execute("select.rect", json!({"x": 18, "y": 18, "width": 14, "height": 14, "mode": "subtract"})).unwrap();
+    });
+    let steps = state(&s).1;
+    patch(&mut s).unwrap();
+    assert_eq!(state(&s).1, steps + 1, "source mode");
+    // Destination: the ring moves 50 px right, onto an opaque pixel at (62, 12).
+    let mut s = blank(|s| {
+        s.execute("select.rect", json!({"x": 62, "y": 12, "width": 1, "height": 1})).unwrap();
+        s.execute("edit.fill", json!({"contents": "color", "color": "#ff0000"})).unwrap();
+        s.execute("select.rect", json!({"x": 10, "y": 10, "width": 30, "height": 30})).unwrap();
+        s.execute("select.rect", json!({"x": 18, "y": 18, "width": 14, "height": 14, "mode": "subtract"})).unwrap();
+    });
+    let steps = state(&s).1;
+    s.execute("paint.patch", json!({"offset": [50, 0], "mode": "destination"})).unwrap();
+    assert_eq!(state(&s).1, steps + 1, "destination mode");
+}

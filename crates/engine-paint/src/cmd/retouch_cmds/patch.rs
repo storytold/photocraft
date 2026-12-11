@@ -170,8 +170,9 @@ pub const INDEXED: &str = "Could not use the patch tool because it does not work
 /// The Patch refusals measured in the reference (#12120), before anything changes: an Indexed Color image, a layer
 /// with Lock All or Lock Image Pixels, and a layer with no pixels where the patch would repair. They concern the
 /// layer's own pixels: a mask or channel target keeps today's checks (not measured). Content-Aware fills an empty
-/// area, as the reference does, so the empty check is the normal patch's only.
-fn refuse(s: &Session, p: &Value, id: Option<LayerId>, repaired: Rect) -> Result<()> {
+/// area, as the reference does, so the empty check is the normal patch's only. `area` is the selection's bounds and
+/// `dst_shift` how far the repaired pixels lie from them.
+fn refuse(s: &Session, p: &Value, id: Option<LayerId>, sel: &Surface, area: Rect, dst_shift: (i32, i32)) -> Result<()> {
     let Some(st) = s.active() else { return Ok(()) };
     // Only the layer's own pixels: a mask or channel target keeps today's checks, an Indexed Color image included
     // (CodeRabbit on #16178).
@@ -191,9 +192,13 @@ fn refuse(s: &Session, p: &Value, id: Option<LayerId>, repaired: Rect) -> Result
     }
     let Some(surf) = layer.surface() else { return Ok(()) };
     let Some(a) = photocraft_paint::retouch::alpha_index(&surf.format()) else { return Ok(()) };
-    let area = repaired.intersect(&surf.content_bounds());
+    // The pixels the patch would change: selected ones, moved to where they repair. Read from the surface itself,
+    // its default pixel included (an opaque default has no tiles and an empty `content_bounds`), and not from the
+    // bounding rectangle, whose unselected pixels the patch leaves alone (CodeRabbit on #16178).
+    let repaired = area.translate(dst_shift.0, dst_shift.1).intersect(&st.doc.bounds());
     let n = surf.channels();
-    let empty = area.is_empty() || surf.read_region(area).chunks_exact(n).all(|px| px.get(a).is_none_or(|v| *v <= 0.0));
+    let cov = coverage(sel, repaired.translate(-dst_shift.0, -dst_shift.1));
+    let empty = repaired.is_empty() || surf.read_region(repaired).chunks_exact(n).zip(&cov).all(|(px, c)| *c <= 0.0 || px.get(a).is_none_or(|v| *v <= 0.0));
     if empty { Err(EngineError::Other(EMPTY_AREA.into())) } else { Ok(()) }
 }
 
@@ -249,7 +254,7 @@ fn plan(s: &Session, p: &Value) -> Result<Plan> {
         PatchMode::Source => ((0, 0), (dx, dy)),
         PatchMode::Destination => ((dx, dy), (-dx, -dy)),
     };
-    refuse(s, p, id, area.translate(dst_shift.0, dst_shift.1))?;
+    refuse(s, p, id, sel, area, dst_shift)?;
     Ok(Plan { id, canvas, area, dst_shift, src_shift, destination: mode == PatchMode::Destination, offset: (dx, dy) })
 }
 
