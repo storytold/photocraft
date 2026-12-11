@@ -305,6 +305,7 @@ pub fn document_saved(s: &mut Session, doc: photocraft_doc::DocId) -> Option<Val
 /// Resolve the enabled steps of the saved action chosen for a droplet: by name, refused when a
 /// given `set` does not hold it, else by name or index.
 pub(crate) fn named_action_steps(s: &Session, p: &Value, cmd: &str) -> Result<Vec<(String, Value)>> {
+    crate::actions_cmds::refuse_deleted(p, "action", cmd)?;
     let index = match p.get("set").filter(|v| !v.is_null()) {
         Some(set) => {
             let set = set.as_str().ok_or_else(|| bad(cmd, "\"set\" must be a string"))?;

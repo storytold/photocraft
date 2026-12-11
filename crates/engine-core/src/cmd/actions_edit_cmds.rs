@@ -356,6 +356,8 @@ fn conditional(s: &mut Session, p: &Value) -> Result<Value> {
     let (then, otherwise) = (branch("then")?, branch("else")?);
     let holds = evaluate(s, &condition)?;
     let played = if holds { then } else { otherwise };
+    // Only the branch that would play matters: a deleted action on the other one is harmless.
+    crate::actions_cmds::refuse_deleted(p, if holds { "then" } else { "else" }, cmd)?;
     let mut out = json!({"if": condition, "holds": holds, "played": played});
     if let Some(name) = played {
         let r = s.execute("actions.play", json!({"action": name}))?;

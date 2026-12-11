@@ -458,10 +458,30 @@ fn num(v: &Value) -> Option<i64> {
     v.as_i64().or_else(|| v.as_f64().filter(|f| f.is_finite()).map(|f| f.round() as i64))
 }
 
+/// The parameter that marks the call `key` (`action`, `then` or `else`) as one to an action that was deleted.
+fn deleted_key(key: &str) -> String {
+    format!("{key}Deleted")
+}
+
+/// Whether the call `key` of `p` names an action that was deleted, so a later action given that name is not called.
+fn deleted_flag(p: &Value, key: &str) -> bool {
+    p.get(deleted_key(key)).and_then(Value::as_bool).unwrap_or(false)
+}
+
+/// Refuse a call to an action that was deleted, naming it.
+pub(crate) fn refuse_deleted(p: &Value, key: &str, cmd: &str) -> Result<()> {
+    if deleted_flag(p, key) {
+        let name = p.get(key).and_then(Value::as_str).unwrap_or_default();
+        return Err(bad(cmd, format!("action `{name}` was deleted")));
+    }
+    Ok(())
+}
+
 pub(crate) fn resolve(list: &[Action], p: &Value, cmd: &str) -> Result<usize> {
     let Some(v) = p.get("action") else {
         return Err(bad(cmd, "needs \"action\" (a name or an index)"));
     };
+    refuse_deleted(p, "action", cmd)?;
     if let Some(i) = num(v) {
         if i < 0 {
             return Err(bad(cmd, "action index is negative"));
@@ -960,19 +980,27 @@ fn update_calls_after_delete(list: &mut ActionList, deleted_index: usize, delete
                 let unqualified = set.is_none();
                 for &key in keys {
                     let Some(target) = params.get(key) else { continue };
-                    let replacement = if key == "action"
+                    if deleted_flag(params, key) {
+                        continue;
+                    }
+                    // A deleted target keeps its name, so the step still says what it called and the
+                    // exporter can write it, and is marked so a later action of that name is not called.
+                    let now_deleted = if key == "action"
                         && unqualified
                         && let Some(index) = num(target).and_then(|index| usize::try_from(index).ok())
                         && (deleted_index..old_len).contains(&index)
                     {
-                        Some(if index == deleted_index { json!(-1) } else { json!(index - 1) })
-                    } else if deleted_name_in_scope && target.as_str() == Some(deleted.name.as_str()) {
-                        Some(Value::Null)
+                        if index != deleted_index {
+                            params[key] = json!(index - 1);
+                            changed = true;
+                        }
+                        index == deleted_index
                     } else {
-                        None
+                        deleted_name_in_scope && target.as_str() == Some(deleted.name.as_str())
                     };
-                    if let Some(replacement) = replacement {
-                        params[key] = replacement;
+                    if now_deleted {
+                        params[key] = json!(deleted.name);
+                        params[deleted_key(key)] = json!(true);
                         changed = true;
                     }
                 }
@@ -1175,7 +1203,7 @@ fn rename_call(before: &[Action], idx: usize, id: &str, params: &mut Value, old:
         _ => &[],
     };
     for key in keys {
-        if params.get(*key).and_then(Value::as_str) == Some(old) {
+        if params.get(*key).and_then(Value::as_str) == Some(old) && !deleted_flag(params, key) {
             params[*key] = json!(new);
         }
     }

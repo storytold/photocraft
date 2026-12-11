@@ -261,14 +261,19 @@ fn deleting_an_action_keeps_surviving_indexed_calls_on_the_same_target() {
     let actions = s.actions().list.actions();
     let steps = &actions[1].steps;
     assert_eq!(actions[crate::file_cmds::batch_action(actions, &steps[0].params).unwrap()].name, "Survivor");
-    assert_eq!(steps[1].params["action"], -1, "a deleted target is still invalid after the rows shift");
+    assert_eq!(steps[1].params["action"], "Removed", "a deleted target keeps the name it called");
+    assert_eq!(steps[1].params["actionDeleted"], true);
+    let error = resolve(actions, &steps[1].params, "actions.play").unwrap_err().to_string();
+    assert!(error.contains("`Removed` was deleted"), "{error}");
     assert_eq!(steps[2].params["action"], 0);
     assert_eq!(steps[3].params["steps"][0][1]["action"], 0);
-    assert_eq!(steps[3].params["steps"][1]["params"]["action"], -1);
+    assert_eq!(steps[3].params["steps"][1]["params"]["action"], "Removed");
+    assert_eq!(steps[3].params["steps"][1]["params"]["actionDeleted"], true);
     assert_eq!(steps[4].params, embedded);
     assert_eq!(steps[5].params["action"], 3, "an already out-of-range selector stays unchanged");
     assert_eq!(steps[6].params["steps"][0][1]["action"], 0, "explicit droplet steps still capture the survivor");
-    assert_eq!(steps[7].params["action"][0]["params"]["action"], -1, "legacy inline droplets lose the deleted target");
+    assert_eq!(steps[7].params["action"][0]["params"]["action"], "Removed", "legacy inline droplets keep the deleted target's name");
+    assert_eq!(steps[7].params["action"][0]["params"]["actionDeleted"], true);
 
     let dir = tempfile::tempdir().unwrap();
     let path = dir.path().join("survivor.pcdroplet");
@@ -298,10 +303,10 @@ fn deleting_an_action_does_not_rebind_named_calls_to_a_later_action() {
     s.actions_mut().list.push(removed).unwrap();
     let actions = s.actions().list.actions();
     let steps = &actions[0].steps;
-    assert_eq!(steps[0].params["action"], Value::Null);
-    assert!(crate::file_cmds::batch_action(actions, &steps[0].params).is_err());
+    assert_eq!(steps[0].params["action"], "Target");
+    assert!(crate::file_cmds::batch_action(actions, &steps[0].params).unwrap_err().to_string().contains("was deleted"));
     assert_eq!(steps[1].params["action"], "Target", "the removed action was outside this selector's set");
-    assert_eq!(steps[2].params, json!({"if": "always", "then": null, "else": "Other"}));
+    assert_eq!(steps[2].params, json!({"if": "always", "then": "Target", "thenDeleted": true, "else": "Other"}));
 }
 
 fn translated_square(s: &mut Session, depth: u32) {

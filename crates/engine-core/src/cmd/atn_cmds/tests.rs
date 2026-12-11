@@ -1627,6 +1627,23 @@ fn save_writes_the_file_and_the_set_of_the_selected_action() {
     std::fs::remove_dir_all(&dir).ok();
 }
 
+#[test]
+fn a_call_to_a_deleted_action_still_saves_as_a_play_of_its_name() {
+    let mut s = crate::session();
+    let caller = Action::new("Caller", vec![ActionStep::new("actions.play", json!({"action": 0}))]);
+    s.actions_mut().list =
+        crate::actions_cmds::ActionList::from_file(craft::automation::actions::ActionsFile::new(vec![Action::new("Removed", Vec::new()), caller], Vec::new()));
+    s.execute("actions.delete", json!({"action": "Removed"})).unwrap();
+    let dir = tempfile::tempdir().unwrap();
+    let path = dir.path().join("Caller.atn");
+    s.execute("actions.save", json!({"action": "Caller", "path": path.to_string_lossy()})).unwrap();
+    let file = atn::parse(&std::fs::read(&path).unwrap()).unwrap();
+    assert_eq!(file.actions[0].items.len(), 1);
+    s.execute("actions.load", json!({"data": b64(&std::fs::read(&path).unwrap())})).unwrap();
+    let loaded = s.actions().list.actions().iter().rfind(|a| a.name == "Caller").unwrap().steps.clone();
+    assert_eq!(loaded[0].params["action"], "Removed");
+}
+
 /// #7290: saving over an existing ATN must replace it atomically (a temporary file renamed over
 /// it), never truncate and rewrite it in place, so a write that fails partway (a full disk)
 /// leaves the previously valid file readable. A handle opened on the old file still sees the old
