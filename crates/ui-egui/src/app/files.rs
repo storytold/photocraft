@@ -541,7 +541,8 @@ impl PhotocraftApp {
             image_previews: previews,
             psd_maximize_compatibility: maximize,
             pcraft_full_composite: file_handling.pcraft_full_composite,
-            // Save, Save As and Save a Copy say when a document's Content Credentials could not be attached (#16838).
+            // Save and Save As say when a document's Content Credentials could not be attached (#16838); Save a Copy
+            // turns this off (`ParkedSave::settings`, `write_copy`).
             document_save: true,
             ..ExportSettings::default()
         };

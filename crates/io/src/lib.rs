@@ -451,7 +451,7 @@ pub struct ExportOptions {
     /// omit it; check the manifest's `full_composite` member ([`photocraft_format::read_full_composite`]
     /// reads it). Off by default.
     pub pcraft_full_composite: bool,
-    /// A document save (File › Save, Save As, Save a Copy), not an export: a document with Content Credentials on gets
+    /// A document save (File › Save, Save As), not an export or Save a Copy: a document with Content Credentials on gets
     /// [`CONTENT_CREDENTIALS_NOT_ATTACHED`] among the warnings (#16838). Off by default, so exports are unchanged.
     pub document_save: bool,
     /// Export As › Content Credentials (Beta): Attach to file (#16840), set by Export As only for a document with
