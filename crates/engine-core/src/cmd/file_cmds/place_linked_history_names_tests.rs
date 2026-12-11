@@ -3,7 +3,7 @@
 //! Object" state, also with Always Create Smart Objects when Placing off. When the linked file is
 //! saved again while the document is open, the layers update by themselves in one "Update Smart
 //! Objects" state, also when two layers show the file; Layer › Smart Objects › Update Modified
-//! Content keeps its own name.
+//! Content keeps its own "Update Modified Smart Object" state (#18466).
 
 use super::place_history_names_tests::{added_by, entries, placed_kind, png_100x60, reference_document, reference_png};
 use super::*;
@@ -81,11 +81,11 @@ fn a_linked_file_saved_again_is_one_update_smart_objects_state_for_all_its_layer
 }
 
 #[test]
-fn update_modified_content_from_the_menu_keeps_its_own_name() {
+fn update_modified_content_from_the_menu_keeps_its_own_state_name() {
     let (_dir, file, path) = linked_png();
     let mut s = reference_document();
     s.execute("file.placeLinked", json!({"path": path})).unwrap();
     save_again(&file, &png_100x60([0, 0, 255]));
-    assert_eq!(added_by(&mut s, "layer.smartObjects.updateModifiedContent", json!({})), ["Update Modified Content"]);
+    assert_eq!(added_by(&mut s, "layer.smartObjects.updateModifiedContent", json!({})), ["Update Modified Smart Object"]);
     assert!(centre_is(&s, [0.0, 0.0, 1.0]));
 }

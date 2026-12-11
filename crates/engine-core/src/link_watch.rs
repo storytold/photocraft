@@ -7,7 +7,8 @@
 //! The active document's linked files are compared by size and modification time with what they
 //! were when last seen; the layers of a file whose stamp moved are re-rendered from it, one
 //! [`UPDATE_SMART_OBJECTS`] undo step per file for every layer that shows it, as the reference
-//! app names it (Update Modified Content run from the menu keeps its own name). The desktop app
+//! app names it (Update Modified Content run from the menu keeps its own state name, Update
+//! Modified Smart Object). The desktop app
 //! takes the stamps every two seconds and when its window comes back to the front, on a worker
 //! thread so a file on a slow network share never holds up the interface
 //! ([`LinkWatchExt::start_link_scan`], [`LinkWatchExt::poll_link_scan`]);
@@ -30,8 +31,8 @@ use serde_json::{Value, json};
 
 use crate::{EngineError, Result, Session};
 
-/// History label of the update a changed linked file makes by itself (not the menu's Update
-/// Modified Content).
+/// History label of the update a changed linked file makes by itself (the menu's Update Modified
+/// Content adds "Update Modified Smart Object").
 pub const UPDATE_SMART_OBJECTS: &str = "Update Smart Objects";
 
 pub use crate::state::{LinkScan, Stamp};
