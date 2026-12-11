@@ -1063,7 +1063,6 @@ pub(crate) fn row_menu_rows(app: &PhotocraftApp, tree: &PhotoLayers, target: &Me
                     out.push(Entry::separator());
                 }
                 out.push(Entry::new(command.to_string(), tl!("Copy CSS").to_string()).enabled(crate::menus::is_enabled(app, command)));
-                out.push(Entry::separator());
             }
             let clipping_mask =
                 out.iter().position(|entry| matches!(entry.value().map(String::as_str), Some("layer.createClippingMask" | "layer.releaseClippingMask")));
