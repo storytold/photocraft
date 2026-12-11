@@ -217,11 +217,16 @@ pub fn open(app: &mut PhotocraftApp) -> Option<DialogId> {
     // gutter, as in Photoshop — but only when nothing has been remembered yet. A layout
     // confirmed once wins even when it equals the factory defaults (the saved flag
     // marks that), and a primed-but-unsaved layout wins too (it differs from the
-    // factory defaults), so first use is unsaved AND equal to the defaults. The
-    // preference is in points (see UnitsAndRulers::gutter), so seed it as a points
-    // length: it is shown in the ruler unit on open and converted at the document's
-    // resolution, instead of a bare number silently meaning pixels.
-    if !app.ui.view.guide_layout_saved && options == GuideLayoutOptions::default() {
+    // factory defaults), so first use is unsaved AND equal to the defaults. That
+    // equality is checked in pixel space, where the remembered lengths are stored:
+    // `options` above has them converted into the ruler unit, so with non-pixel
+    // rulers it never equals the pixel-unit factory defaults and the preference
+    // would be ignored on first use. The preference is in points (see
+    // UnitsAndRulers::gutter), so seed it as a points length: it is shown in the
+    // ruler unit on open and converted at the document's resolution, instead of a
+    // bare number silently meaning pixels.
+    let pixel_units = GuideUnits::new(UnitKind::Pixels, units.width_px, units.height_px, 72.0);
+    if !app.ui.view.guide_layout_saved && options_of(&app.ui.view.guide_layout, &pixel_units) == GuideLayoutOptions::default() {
         options.columns.gutter = GuideLength::new(app.session.prefs().units_and_rulers.gutter, UnitKind::Points);
     }
     // A remembered Selected Artboards target needs a selected artboard.

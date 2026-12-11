@@ -326,3 +326,17 @@ fn an_unparseable_gutter_keeps_the_dialog_open() {
     });
     assert!(confirm(&mut h, id));
 }
+
+/// First use with non-pixel rulers still starts from the gutter preference: the
+/// factory layout read through inch rulers must not defeat the first-use check
+/// just because its lengths are no longer in pixels (#23186 review).
+#[test]
+fn the_first_layout_seeds_the_gutter_with_non_pixel_rulers() {
+    let mut app = app();
+    app.session.prefs.edit(|p| p.units_and_rulers.rulers = Unit::Inches);
+    let mut h = harness(app);
+    let id = open_dialog(&mut h);
+    let gutter = fields(&h, id)["columns"]["gutter"]["value"].as_f64().unwrap();
+    // The 12 pt preference shown in inches, not the 20 px factory gutter.
+    assert!((gutter - 12.0 / 72.0).abs() < 1e-3, "gutter {gutter} in, expected the seeded preference");
+}
