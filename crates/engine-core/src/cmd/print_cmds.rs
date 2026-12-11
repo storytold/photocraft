@@ -817,7 +817,7 @@ fn print_pdf_pages(page: &PrintPage, separations: bool) -> Vec<u8> {
         let (cs, data) = if separations {
             debug_assert_eq!(img.channels, 4);
             // CMYK stores ink coverage, while DeviceGray stores light. Full ink prints black.
-            let plane = img.data.chunks_exact(4).map(|pixel| 255 - pixel[index]).collect::<Vec<_>>();
+            let plane = img.data.as_chunks::<4>().0.iter().map(|pixel| 255 - pixel[index]).collect::<Vec<_>>();
             ("/DeviceGray".to_string(), deflate(&plane))
         } else {
             let cs = if img.icc.is_some() { format!("[/ICCBased {} 0 R]", font + 1) } else { device.to_string() };
