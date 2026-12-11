@@ -46,11 +46,13 @@ pub(crate) fn listed(app: &PhotocraftApp) -> Vec<(String, String)> {
         .collect()
 }
 
-/// What `ui.inspect` reports of the options bar's tool preset picker (#16796): whether it is open, Current Tool Only and
-/// the presets it lists. A row is applied with `ui.click` on its accessible name.
+/// What `ui.inspect` reports of the options bar's tool preset picker (#16796): whether it is open, Current Tool Only,
+/// the presets it lists and its size in points the last time it was shown (#19786; `null` before that). A row is
+/// applied with `ui.click` on its accessible name.
 pub(crate) fn inspect_picker(app: &PhotocraftApp) -> Value {
     let presets: Vec<Value> = listed(app).into_iter().map(|(name, tool)| json!({"name": name, "tool": tool})).collect();
-    json!({"open": app.ui.tool_preset_picker, "currentToolOnly": super::current_tool_only(app), "presets": presets})
+    let size = app.ui.tool_preset_picker_size.map(|size| json!({"width": size.x, "height": size.y}));
+    json!({"open": app.ui.tool_preset_picker, "currentToolOnly": super::current_tool_only(app), "presets": presets, "size": size})
 }
 
 /// A pick of the preset `name` in the options bar's tool preset picker: it becomes the selected tool preset

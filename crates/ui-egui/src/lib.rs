@@ -1196,6 +1196,9 @@ mod options_bar_mode_wheel_tests;
 mod options_bar_preset_picker_tests;
 
 #[cfg(test)]
+mod options_bar_preset_picker_resize_tests;
+
+#[cfg(test)]
 mod gradient_behind_mode_bar_tests;
 
 #[cfg(test)]

@@ -341,6 +341,10 @@ pub struct UiState {
     /// The tool preset picker under the options bar's tool icon is open (#16796). Never restored into another session.
     #[serde(skip)]
     pub tool_preset_picker: bool,
+    /// The tool preset picker's size, in points, the last time it was shown (#19786), for `ui.inspect`. The picker
+    /// saves the size the user leaves it at itself; this is only its report.
+    #[serde(skip)]
+    pub tool_preset_picker_size: Option<egui::Vec2>,
     /// Photoshop's HUD Color Picker (#6098), open while Shift+Alt+right-click is held on the
     /// canvas with a painting tool (`crate::color_hud`).
     #[serde(default)]
@@ -618,6 +622,7 @@ impl Default for UiState {
             brush_picker: None,
             brush_picker_state: Tracked::default(),
             tool_preset_picker: false,
+            tool_preset_picker_size: None,
             color_hud: None,
             canvas_tool_menu: None,
             selected_guide: None,
