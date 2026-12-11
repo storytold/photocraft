@@ -49,3 +49,24 @@ fn a_refused_duplicate_leaves_the_symmetry_and_history() {
     assert_eq!(symmetry(&s), before);
     assert_eq!(s.active().unwrap().history.entries().len(), steps);
 }
+
+fn flagged_active(s: &Session, name: &str) -> bool {
+    s.active().unwrap().doc.paths.iter().find(|p| p.name == name).and_then(|p| p.symmetry.as_ref()).is_some_and(|sym| sym.active)
+}
+
+/// An edit that leaves the symmetry path with no axis ends the symmetry and clears the path's active flag in the same
+/// step, as `path.set` does, so a reopened document does not turn it on again; Undo brings both back (CodeRabbit on
+/// #22587).
+#[test]
+fn an_edit_that_leaves_no_axis_clears_the_paths_active_flag() {
+    let mut s = session("Axis");
+    s.execute("paint.symmetryFromPath", json!({"name": "Axis"})).unwrap();
+    let before = symmetry(&s);
+    assert!(before.is_some() && flagged_active(&s, "Axis"));
+    s.execute("path.deleteAnchor", json!({"name": "Axis", "subpath": 0, "knot": 1})).unwrap();
+    assert_eq!(symmetry(&s), None, "the path gives no axis any more");
+    assert!(!flagged_active(&s, "Axis"), "the saved path is no longer the active symmetry path");
+    assert!(s.undo());
+    assert_eq!(symmetry(&s), before);
+    assert!(flagged_active(&s, "Axis"), "Undo restores the flag with the geometry");
+}

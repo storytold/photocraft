@@ -315,7 +315,7 @@ fn draws_every_axis(preset: &PresetSymmetry, path: &Path, period: f64) -> bool {
 }
 
 /// Whether the saved path `named` still gives a symmetry to mirror across.
-pub(crate) fn gives_symmetry(named: &NamedPath) -> bool {
+pub fn gives_symmetry(named: &NamedPath) -> bool {
     symmetry_of_path(named).is_ok()
 }
 
