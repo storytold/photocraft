@@ -269,10 +269,11 @@ enum Prepared {
     Cpu(CompositePrep),
 }
 
-/// The pasteboard colour: Preferences › Interface's, else black in Full Screen Mode (the backdrop there) and the
-/// theme's canvas otherwise.
-fn pasteboard_color(app: &PhotocraftApp) -> PasteboardColor {
-    match crate::prefs_ui::pasteboard_color(app) {
+/// The pasteboard colour of document `idx`: its slot's in Preferences › Interface (the screen mode's, or Artboards for a
+/// document with artboards), else black in Full Screen Mode (the backdrop there) and the theme's canvas otherwise.
+fn pasteboard_color(app: &PhotocraftApp, idx: usize) -> PasteboardColor {
+    let slot = crate::prefs_ui::pasteboard_slot(app, app.session.documents().get(idx).map(|st| &*st.doc));
+    match crate::prefs_ui::slot_color(app, slot) {
         Some(color) => PasteboardColor::Custom(DataColor::new(color)),
         None if app.ui.view.hides_chrome() => PasteboardColor::Black,
         None => PasteboardColor::Default,
@@ -330,7 +331,7 @@ pub(crate) fn show(app: &mut PhotocraftApp, ui: &mut egui::Ui, view: &mut View, 
     let state = &app.session.documents()[idx];
     let (fit_doc, active, selected) = (std::sync::Arc::clone(&state.doc), state.active_layer, state.selected_layers.clone());
     let fit_layers = move || Some(layer_bounds(&fit_doc, active, &selected));
-    let pasteboard = pasteboard_color(app);
+    let pasteboard = pasteboard_color(app, idx);
     let primary = host.is_primary(app);
     // Where the tool takes a press over the canvas controls this pass, asked before the canvas shows.
     let regions = tools::claimed_regions(app, ctx, host);
