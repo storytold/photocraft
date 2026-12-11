@@ -24,7 +24,7 @@ fn select(s: &mut Session, names: &[&str]) {
 }
 
 fn session() -> Session {
-    let mut s = Session::new();
+    let mut s = crate::session();
     s.execute("file.new", json!({"width": 800, "height": 600, "background": "white"})).unwrap();
     for (name, [x0, y0, x1, y1]) in [("Plum", [100, 100, 300, 250]), ("Teal", [400, 300, 600, 450]), ("Gold", [650, 50, 750, 150])] {
         s.edit(name, |doc, active| {
@@ -71,7 +71,7 @@ fn it_is_available_inside_an_artboard_and_greyed_on_an_artboard_itself() {
     assert!(s.is_enabled(FROM_LAYERS), "a layer inside an artboard");
     select(&mut s, &["Artboard 1"]);
     assert!(!s.is_enabled(FROM_LAYERS), "the artboard itself");
-    assert!(!Session::new().is_enabled(FROM_LAYERS), "no document");
+    assert!(!crate::session().is_enabled(FROM_LAYERS), "no document");
 }
 
 #[test]
@@ -127,4 +127,47 @@ fn top_level_layers_keep_todays_board_on_top() {
     select(&mut s, &["Teal"]);
     s.execute(FROM_LAYERS, json!({"name": "Artboard 2"})).unwrap();
     assert_eq!(tree(&s)[0].0, "Artboard 2");
+}
+
+/// Puts "Under" below Plum inside Artboard 1 and clips "Keep" to Plum, so the board holds `Under, Plum, Keep*`.
+fn clip_keep_to_plum(s: &mut Session) {
+    let (board, keep) = (ids(s, "Artboard 1"), ids(s, "Keep"));
+    s.edit("Clip", |doc, _| {
+        let fmt = doc.pixel_format();
+        doc.layer_mut(board).and_then(Layer::children_mut).expect("a board").insert(0, Layer::raster("Under", fmt));
+        doc.layer_mut(keep).expect("Keep").clipped = true;
+        Ok(())
+    })
+    .unwrap();
+}
+
+/// CodeRabbit on #16267: taking a base out of its board releases the layers clipped to it, so they do not clip to
+/// whatever now sits below them (clip groups, rule 3).
+#[test]
+fn a_layer_clipped_to_the_base_that_leaves_is_released() {
+    let mut s = session();
+    clip_keep_to_plum(&mut s);
+    assert!(s.active().unwrap().doc.layer(ids(&s, "Keep")).unwrap().clipped, "set up: Keep clips to Plum");
+    select(&mut s, &["Plum"]);
+    s.execute(FROM_LAYERS, json!({"name": "Artboard 2"})).unwrap();
+    assert!(!s.active().unwrap().doc.layer(ids(&s, "Keep")).unwrap().clipped, "Keep lost its base and is released, not clipped to Under");
+}
+
+/// CodeRabbit on #16267: the new board goes above the clipped layers that sit over the old board, so they stay
+/// clipped to it.
+#[test]
+fn the_new_board_goes_above_the_layers_clipped_to_the_old_board() {
+    let mut s = session();
+    let teal = ids(&s, "Teal");
+    s.edit("Clip", |doc, _| {
+        doc.layer_mut(teal).expect("Teal").clipped = true;
+        Ok(())
+    })
+    .unwrap();
+    select(&mut s, &["Plum"]);
+    s.execute(FROM_LAYERS, json!({"name": "Artboard 2"})).unwrap();
+    let top_to_bottom: Vec<String> = tree(&s).into_iter().map(|(name, _, _)| name).collect();
+    let at = |name: &str| top_to_bottom.iter().position(|n| n == name).unwrap();
+    assert!(at("Artboard 2") < at("Teal") && at("Teal") < at("Artboard 1"), "{top_to_bottom:?}");
+    assert!(s.active().unwrap().doc.layer(teal).unwrap().clipped, "Teal still clips to the old board");
 }

@@ -584,17 +584,24 @@ fn artboard_from_layers(s: &mut Session, p: &Value) -> Result<Value> {
             let anchor_moves = doc.layers.get(a).is_some_and(|l| ids.contains(&l.id));
             a - removed_below(a) + usize::from(!anchor_moves)
         });
+        let clips = crate::clip_group::Before::read(doc, &ids);
         let mut children = Vec::with_capacity(ids.len());
         for id in &ids {
             children.push(doc.remove(*id).ok_or(EngineError::NoLayer(*id))?);
         }
+        // The layers left clipped to a base that moved into the board are released (clip groups, rule 3).
+        crate::clip_group::settle(doc, &[], &clips, false);
         let [x, y, w, h] = xywh(union_bounds(&children, canvas));
         let (bw, bh) = (size[0].unwrap_or(w), size[1].unwrap_or(h));
         let rect = board_rect(cmd, [centred(x, w, bw), centred(y, h, bh), bw, bh])?;
         let mut g = Layer::group(name.unwrap_or_else(|| next_artboard_name(doc)), children);
         set_artboard(&mut g, Artboard { rect, background, preset });
         let gid = match place.filter(|i| *i <= doc.layers.len()) {
-            Some(i) => {
+            Some(mut i) => {
+                // Past the clipped layers above the slot, so their clipping mask stays whole.
+                while doc.layers.get(i).is_some_and(|above| above.clipped) {
+                    i += 1;
+                }
                 let id = g.id;
                 doc.layers.insert(i, g);
                 id
