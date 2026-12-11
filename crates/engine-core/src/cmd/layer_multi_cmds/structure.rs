@@ -157,7 +157,8 @@ pub(super) fn group_from_layers(s: &mut Session, p: &Value) -> Result<Value> {
     group_layers_with(s, p, &ids, true)
 }
 
-/// Group Layers (⌘G) moves the explicit layer or the selection into a new, collapsed group.
+/// Group Layers (⌘G) moves the explicit layer or the selection into a new group: open when it
+/// holds one layer or group, collapsed for a multi-selection (#18492).
 pub fn group_layers(s: &mut Session, p: &Value) -> Result<Value> {
     let ids = match crate::commands::explicit_layer(s, p)? {
         Some(id) => vec![id],
@@ -173,7 +174,8 @@ fn group_layers_with(s: &mut Session, p: &Value, ids: &[LayerId], from_layers: b
         return Err(EngineError::Other("no layer selected".into()));
     }
     let opts = crate::group_options::GroupOptions::parse("layer.groupLayers", p)?;
-    let expanded = from_layers && ids.len() == 1;
+    // Both commands open the group when it holds one layer or group (#18492).
+    let expanded = ids.len() == 1;
     let history_label = if from_layers { "Create Group from Layers" } else { "Group Layers" };
     let gid = s.edit(history_label, |doc, active| {
         // A base takes the layers clipped to it into the group, still clipped, whether they were

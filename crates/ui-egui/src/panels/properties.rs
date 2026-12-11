@@ -2,13 +2,11 @@
 //! controls of what is targeted: a mask, the document, an adjustment, an artboard, a frame or a layer.
 
 use craft::behavior::IconId;
-use craft::ui::buttons::Button;
-use craft::ui::choice::Switch;
-use craft::ui::contract::{Bind, Props as _, Show as _, Sizing, clicked};
 use craft::ui::patterns::panels::Inspector;
 use craft::ui::primitives::IconSpec;
 
 use photocraft_doc::{Layer, LayerContent, LayerId};
+#[cfg(test)]
 use serde_json::json;
 
 use crate::PhotocraftApp;
@@ -105,6 +103,9 @@ fn body(app: &mut PhotocraftApp, ui: &mut egui::Ui) -> bool {
         if selected > 1 && matches!(shown, Body::Document | Body::Layer) {
             crate::layer_props_ui::combine_shapes(app, ui);
         }
+        // Path components selected with Path Selection: their Transform comes first, whatever the body below is, as
+        // the saved and work paths they may belong to do not depend on the active layer (#13296).
+        let components = crate::layer_props_ui::components_transform(app, ui);
         let Some(layer) = layer else {
             if shown == Body::Document {
                 document_body(app, ui, selected);
@@ -116,7 +117,7 @@ fn body(app: &mut PhotocraftApp, ui: &mut egui::Ui) -> bool {
             Body::Mask => crate::mask_props_ui::properties(app, ui, layer),
             Body::VectorMask => crate::mask_props_ui::vector_properties(app, ui, layer),
             Body::Document => document_body(app, ui, selected),
-            Body::Layer => layer_body(app, ui, layer),
+            Body::Layer => layer_body(app, ui, layer, components),
         }
     });
     adjustment
@@ -130,8 +131,9 @@ fn document_body(app: &mut PhotocraftApp, ui: &mut egui::Ui, selected: usize) {
     crate::doc_props_ui::properties(app, ui);
 }
 
-/// The controls of the active layer by kind. A frame comes before the kind sections.
-fn layer_body(app: &mut PhotocraftApp, ui: &mut egui::Ui, layer: &Layer) {
+/// The controls of the active layer by kind. A frame comes before the kind sections. `components`: the Transform
+/// of selected path components is already shown, in place of the layer's.
+fn layer_body(app: &mut PhotocraftApp, ui: &mut egui::Ui, layer: &Layer, components: bool) {
     if let LayerContent::Adjustment(adj) = &layer.content {
         adjustment_controls(app, ui, layer.id, adj);
     } else if layer.artboard().is_some() {
@@ -140,38 +142,16 @@ fn layer_body(app: &mut PhotocraftApp, ui: &mut egui::Ui, layer: &Layer) {
         crate::frame_tool::properties(app, ui, layer);
     } else {
         // Transform, Align, the kind's sections and Quick Actions.
-        crate::layer_props_ui::properties(app, ui, layer);
+        crate::layer_props_ui::properties(app, ui, layer, components);
     }
 }
 
-/// An adjustment layer's controls: its scope, its editor, its visibility and Reset. The scope comes
-/// first so it stays reachable before tall editors (#5231); adjustment layers affect the stack by
-/// default and clipping limits them to their base.
+/// An adjustment layer's controls: its editor, then the row of icon buttons (clip, view previous state, reset,
+/// visibility, delete) the reference application ends them with (#18411).
 fn adjustment_controls(app: &mut PhotocraftApp, ui: &mut egui::Ui, id: LayerId, adj: &photocraft_doc::Adjustment) {
-    let layer = |app: &PhotocraftApp| app.session.active().and_then(|s| s.doc.layer(id).map(|l| (l.clipped, l.visible)));
-    if let Some((clipped, _)) = layer(app)
-        && let Some(&on) = Switch::new(Bind::given(clipped)).label(tl!("Clip to layer below")).show(ui).events.committed()
-    {
-        let _ = app.run("layer.setProps", json!({"layer": id.0, "clipped": on}));
-    }
-    ui.add_space(6.0);
     crate::adjust_editors::layer_editor(app, ui, id, adj);
     ui.add_space(6.0);
-    if let Some((_, visible)) = layer(app)
-        && let Some(&on) = Switch::new(Bind::given(visible)).label(tl!("Adjustment visible")).show(ui).events.committed()
-    {
-        let _ = app.run("layer.setProps", json!({"layer": id.0, "visible": on}));
-    }
-    ui.add_space(6.0);
-    if clicked(&Button::new(tl!("Reset to defaults")).sizing(Sizing::FillWidth).show(ui)) {
-        // Photoshop's two-step Reset where measured (Color Balance), else the defaults.
-        let params = crate::adjust_editors::layer_reset(app, id, adj);
-        let _ = app.run("layer.setAdjustment", params);
-        app.live_adjust = None;
-        if matches!(adj, photocraft_doc::Adjustment::BlackWhite { .. }) {
-            crate::adjust_editors::black_white_presets::clear_custom(ui);
-        }
-    }
+    super::adjustment_bottom_row::row(app, ui, id, adj);
 }
 
 #[cfg(test)]
