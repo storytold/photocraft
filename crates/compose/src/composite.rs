@@ -710,7 +710,7 @@ fn composite_atop_any_with<A: BufferAlloc>(layer: &Layer, base: &mut Buffer, cx:
     {
         // The children composite onto the base as if it were opaque, as a clipped pixel layer
         // blends below; the result is mixed back by the group's opacity and masks inside the
-        // base's alpha.
+        // base's alpha. Its own alpha weighs in too, so a child's knockout leaves the base showing.
         let mut opaque = alloc.clone(base)?;
         for p in &mut opaque.px {
             p[3] = 1.0;
@@ -718,12 +718,14 @@ fn composite_atop_any_with<A: BufferAlloc>(layer: &Layer, base: &mut Buffer, cx:
         composite_stack_at_with(&g.children, &mut opaque, cx, advanced::Scope::ISOLATED, alloc)?;
         let mv = mask_vals(layer, rect, cx);
         for (i, (p, o)) in base.px.iter_mut().zip(&opaque.px).enumerate() {
-            let k = layer.opacity * mask_k(&mv, i);
+            let k = layer.opacity * mask_k(&mv, i) * o[3].clamp(0.0, 1.0);
             if p[3] <= 0.0 || k <= 0.0 {
                 continue;
             }
+            // `p·(1−k) + o·k`, as `blend_back` mixes, so a huge 32-bit base keeps a small result.
+            let j = 1.0 - k;
             for c in 0..3 {
-                p[c] += (o[c] - p[c]) * k;
+                p[c] = p[c] * j + o[c] * k;
             }
         }
         recycle_mask(mv);

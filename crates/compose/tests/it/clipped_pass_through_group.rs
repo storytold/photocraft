@@ -2,7 +2,7 @@
 //! base beneath it, inside the base's shape (#12612).
 use photocraft_color::{BlendMode, ColorMode, PixelFormat, SampleType};
 use photocraft_compose::render;
-use photocraft_doc::{Adjustment, Document, Layer, LayerContent, Rect};
+use photocraft_doc::{Adjustment, Document, Knockout, Layer, LayerContent, Rect};
 use photocraft_geom::Size;
 
 const GREY: [f32; 4] = [0.4, 0.4, 0.4, 1.0];
@@ -57,4 +57,46 @@ fn an_isolated_clipped_group_keeps_its_adjustment_to_itself() {
     let doc = fixture(true, |g| g.blend = BlendMode::Normal);
     let out = render(&doc, doc.bounds());
     assert!(close(out.px[0], RED), "inside the base {:?} stays red", out.px[0]);
+}
+
+/// A deep knockout inside the group leaves its pixels transparent there: the base shows through,
+/// not a black hole the adjustment's mix-back painted with the knocked-out pixel's colour.
+#[test]
+fn a_knockout_in_a_clipped_pass_through_group_shows_the_base() {
+    let doc = fixture(false, |g| {
+        let LayerContent::Group(grp) = &mut g.content else { return };
+        let mut hole = Layer::raster("hole", PixelFormat::RGBA8);
+        hole.surface_mut().unwrap().fill_rect(Rect::new(0, 0, 1, 2), &[0.0, 0.0, 1.0, 1.0]);
+        hole.advanced.knockout = Knockout::Deep;
+        hole.fill_opacity = 0.0;
+        grp.children.push(hole);
+    });
+    let out = render(&doc, doc.bounds());
+    assert!(close(out.px[0], RED), "under the knockout {:?} shows the red base", out.px[0]);
+    assert!(!close(out.px[1], RED), "beside it {:?} the base is still adjusted", out.px[1]);
+}
+
+/// A small adjusted result survives full coverage over a huge 32-bit base: mixing it back as
+/// `p + (o − p)·k` lost it to f32 rounding.
+#[test]
+fn a_clipped_pass_through_group_keeps_a_small_result_over_a_huge_base() {
+    let v = 1.0e8_f32;
+    let mut doc = Document::new("hdr", Size::new(2, 2), ColorMode::Rgb, SampleType::F32);
+    let mut base = Layer::raster("base", PixelFormat::RGBA32F);
+    base.surface_mut().unwrap().fill_rect(doc.bounds(), &[v, v, v, 1.0]);
+    let look = Adjustment::ColorLookup {
+        name: "half".into(),
+        lut: Some(std::sync::Arc::new(vec![0.5; 24])),
+        size: 2,
+        tetrahedral: false,
+        dither: false,
+        source: None,
+    };
+    let mut group = Layer::group("B", vec![Layer::new("look", LayerContent::Adjustment(look))]);
+    group.clipped = true;
+    doc.layers = vec![base, group].into();
+    let got = render(&doc, Rect::new(0, 0, 1, 1)).px[0];
+    for c in &got[..3] {
+        assert!((c - 0.5).abs() < 1e-3, "{got:?} keeps the lookup's 0.5");
+    }
 }
