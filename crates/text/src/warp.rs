@@ -70,6 +70,11 @@ enum Kind {
     Path(PathFrame),
 }
 
+/// Whether `t` is drawn deformed (set on a path, or warped), so its glyphs leave its laid-out lines.
+pub fn deforms(t: &photocraft_doc::TextLayer) -> bool {
+    Warp::on_path(&t.shape).is_some() || t.warp.as_ref().is_some_and(|w| Warp::new(w, [0.0, 0.0, 1.0, 1.0]).is_some())
+}
+
 impl Warp {
     /// Prepares `w` for text whose bounds are `[x0, y0, x1, y1]` (text space). `None` for
     /// `warpNone`, unknown styles, an all-zero warp or empty bounds.

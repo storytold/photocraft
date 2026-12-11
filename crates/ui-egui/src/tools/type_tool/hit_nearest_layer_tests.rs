@@ -78,3 +78,67 @@ fn a_click_on_lower_text_beside_a_short_upper_line_edits_the_lower_text() {
     assert_eq!(clicked(&mut app, x, y), Some(lower), "the text under the pointer, not the bounds above it");
     assert_eq!(clicked(&mut app, wide_end - 2.0, first_top + 2.0), Some(upper), "the upper text itself still edits");
 }
+
+/// Document bounds of where layer `id` takes a press: its laid-out text box through its transform and its shown pixels.
+fn hit_box(app: &mut PhotocraftApp, id: LayerId) -> craft::behavior::kurbo::Rect {
+    let (l, aff, _) = layout(app, id).unwrap();
+    let [x0, y0, x1, y1] = l.bounds().unwrap().map(f64::from);
+    let corners = [(x0, y0), (x1, y0), (x1, y1), (x0, y1)].map(|(x, y)| aff.apply(Point::new(x, y)));
+    let mut r = craft::behavior::kurbo::Rect::from_points((corners[0].x, corners[0].y), (corners[2].x, corners[2].y));
+    for p in corners {
+        r = r.union_pt((p.x, p.y));
+    }
+    let ink = super::text_layer(&app.session.active().unwrap().doc, id).unwrap().cache.as_ref().unwrap().content_bounds();
+    r.union(craft::behavior::kurbo::Rect::new(f64::from(ink.x0), f64::from(ink.y0), f64::from(ink.x1), f64::from(ink.y1)))
+}
+
+/// Warped text is drawn off its laid-out lines: a click on its glyphs there edits it, not a line below that its
+/// unbent lines miss.
+#[test]
+fn a_click_on_warped_glyphs_off_their_lines_edits_the_warped_text() {
+    let mut app = app();
+    let upper = text(&mut app, "Bent along an arc", 60.0, 200.0);
+    let [x0, top, x1, bottom] = line_box(&mut app, upper, 0);
+    app.run("type.warpText", json!({"style": "arc", "bend": 100})).unwrap();
+    // A shown glyph pixel off the unbent line.
+    let glyph = {
+        let cache = super::text_layer(&app.session.active().unwrap().doc, upper).unwrap().cache.clone().unwrap();
+        let r = cache.content_bounds();
+        (r.y0..r.y1)
+            .flat_map(|y| (r.x0..r.x1).map(move |x| (x, y)))
+            .find(|&(x, y)| cache.rgba(x, y)[3] > 0.5 && (f64::from(y) + 1.0 < top || f64::from(y) > bottom + 1.0))
+            .map(|(x, y)| (f64::from(x) + 0.5, f64::from(y) + 0.5))
+            .expect("the arc bends some glyphs off the line")
+    };
+    let (x, y) = glyph;
+    // Same style as the upper text: made at y = 200 its line would span `top..bottom`, so shift it onto the glyph.
+    let lower = text(&mut app, "Lower line", x - 10.0, 200.0 + y - (top + bottom) / 2.0);
+    app.run("layer.arrange.sendBackward", json!({"layer": lower.0})).unwrap();
+    let [lx0, ly0, lx1, ly1] = line_box(&mut app, lower, 0);
+    assert!(x > lx0 && x < lx1 && y > ly0 && y < ly1, "the glyph lies on the lower text's line");
+    assert!(!(x > x0 && x < x1 && y > top && y < bottom), "and off the upper text's unbent line");
+
+    assert_eq!(clicked(&mut app, x, y), Some(upper), "the glyph shown under the pointer, not the line below it");
+}
+
+/// The nearest text is nearest on the canvas: a layer scaled up is not nearer for being few of its own units away.
+#[test]
+fn near_both_texts_the_nearer_on_the_canvas_wins_whatever_their_scale() {
+    let mut app = app();
+    app.ui.views[0].zoom = 0.1;
+    let slop = 6.0 / f64::from(app.point_zoom());
+    let lower = text(&mut app, "Lo", 300.0, 250.0);
+    app.run("edit.transform", json!({"scaleX": 400, "scaleY": 400})).unwrap();
+    let big = hit_box(&mut app, lower);
+    let upper = text(&mut app, "Up", 20.0, 250.0);
+    let small = hit_box(&mut app, upper);
+    // Its right edge 1.2 slops left of the scaled text, on the same height.
+    let (dx, dy) = (big.x0 - 1.2 * slop - small.x1, big.center().y - small.center().y);
+    app.run("edit.transform", json!({"dx": dx, "dy": dy})).unwrap();
+    let small = hit_box(&mut app, upper);
+    let gap = big.x0 - small.x1;
+    let (x, y) = (small.x1 + 0.4 * gap, small.center().y);
+    assert!(gap > 0.0 && 0.6 * gap < slop && y > big.y0 && y < big.y1, "the point is in both slops, nearer the small text");
+
+    assert_eq!(hit_layer(&mut app, x, y), Some(upper));
+}

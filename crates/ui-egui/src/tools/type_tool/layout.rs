@@ -54,7 +54,7 @@ enum Hit {
     Line,
     /// In the bounds of its text or of the pixels it shows, off its lines.
     Bounds,
-    /// Outside both, this far from the nearer (document units, or text units for the layout).
+    /// Outside both, this far from the nearer, in document units.
     Near(f64),
 }
 
@@ -63,16 +63,23 @@ fn hit_of(app: &mut PhotocraftApp, id: LayerId, x: f64, y: f64, slop: f32) -> Op
     // The pixels shown count too: a PSD's type keeps Photoshop's rendering until edited,
     // which can sit off our layout when fonts are substituted (#123).
     let shown = shown_bounds(app, id, 0.0).map(|r| rect_distance(r, x, y));
+    // Text on a path or warped is drawn off its laid-out lines: there the pixels it shows stand for them.
+    let deformed = app.session.active().and_then(|st| text_layer(&st.doc, id)).is_some_and(photocraft_text::warp::deforms);
+    if deformed && shown == Some(0.0) {
+        return Some(Hit::Line);
+    }
     let mut laid = None;
     if let Some((l, aff, _)) = layout(app, id) {
         let (tx, ty) = to_text(&aff, x, y);
-        if photocraft_text::text_point_on_line(&l, tx, ty) {
+        if !deformed && photocraft_text::text_point_on_line(&l, tx, ty) {
             return Some(Hit::Line);
         }
         // A corrupt size lays out non-finite lines, which `max` would read as a hit.
         laid = l.bounds().filter(|b| b.iter().all(|v| v.is_finite())).map(|b| {
-            let text = kurbo::Rect::new(f64::from(b[0]), f64::from(b[1]), f64::from(b[2]), f64::from(b[3]));
-            rect_distance(text, f64::from(tx), f64::from(ty))
+            // The nearest point of the text box, measured back in the document so a scaled layer compares with the rest.
+            let near = Point::new(f64::from(tx.max(b[0]).min(b[2])), f64::from(ty.max(b[1]).min(b[3])));
+            let near = aff.apply(near);
+            (near.x - x).hypot(near.y - y)
         });
     }
     let d = [shown, laid].into_iter().flatten().fold(f64::INFINITY, f64::min);

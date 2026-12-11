@@ -63,6 +63,8 @@ struct Frame {
     transform: Affine,
     /// Rendered ink in document pixels (empty text has none).
     ink: Option<Rect>,
+    /// Set on a path or warped: the glyphs are drawn off the laid-out lines.
+    deformed: bool,
     layout: TextLayout,
 }
 
@@ -74,12 +76,13 @@ fn frame(doc: &Document, id: LayerId, cmd: &str) -> Result<Frame> {
     let text = t.text.clone();
     let transform = t.transform;
     let ink = t.cache.as_ref().map(|c| c.content_bounds()).filter(|r| !r.is_empty());
+    let deformed = photocraft_text::warp::deforms(t);
     let dpi = doc.resolution_dpi;
     let layout = {
         let mut eng = photocraft_text::shared().lock().unwrap_or_else(|e| e.into_inner());
         eng.layout(t, dpi)
     };
-    Ok(Frame { id, text, transform, ink, layout })
+    Ok(Frame { id, text, transform, ink, deformed, layout })
 }
 
 fn to_text(aff: Affine, x: f64, y: f64) -> (f32, f32) {
@@ -93,17 +96,24 @@ fn doc_point(aff: Affine, x: f32, y: f32, cmd: &str) -> Result<[f64; 2]> {
 }
 
 impl Frame {
-    /// On one of the laid-out lines, the Type tool's first choice among overlapping layers.
+    /// On one of the laid-out lines, the Type tool's first choice among overlapping layers. Text on a path or warped
+    /// is drawn off those lines, so there its rendered ink stands for them.
     fn on_line(&self, x: f64, y: f64) -> bool {
+        if self.deformed {
+            return self.in_ink(x, y);
+        }
         let (tx, ty) = to_text(self.transform, x, y);
         photocraft_text::text_point_on_line(&self.layout, tx, ty)
+    }
+
+    fn in_ink(&self, x: f64, y: f64) -> bool {
+        self.ink.is_some_and(|r| x >= f64::from(r.x0) && x <= f64::from(r.x1) && y >= f64::from(r.y0) && y <= f64::from(r.y1))
     }
 
     /// Same hit as the Type tool, without its zoom slop: the laid-out line boxes or the rendered ink.
     fn contains(&self, x: f64, y: f64) -> bool {
         let (tx, ty) = to_text(self.transform, x, y);
-        photocraft_text::text_point_inside(&self.layout, tx, ty, 0.0)
-            || self.ink.is_some_and(|r| x >= f64::from(r.x0) && x <= f64::from(r.x1) && y >= f64::from(r.y0) && y <= f64::from(r.y1))
+        photocraft_text::text_point_inside(&self.layout, tx, ty, 0.0) || self.in_ink(x, y)
     }
 }
 
@@ -485,6 +495,41 @@ mod tests {
         assert_eq!(u(&s.execute("type.hitTest", json!({"x": x, "y": y})).unwrap(), "layer"), lower);
         let [x, y] = mid(&mut s, upper, 3);
         assert_eq!(u(&s.execute("type.hitTest", json!({"x": x, "y": y})).unwrap(), "layer"), upper, "the upper text itself");
+    }
+
+    /// Warped text is drawn off its laid-out lines: its glyph there is hit, not the line below that its unbent lines miss.
+    #[test]
+    fn automatic_hit_test_takes_warped_glyphs_over_a_line_below() {
+        let mut s = session();
+        let upper = create(&mut s, json!({"x": 40, "y": 150, "text": "Bent along an arc", "size": 24, "font": "Inter"}));
+        let line = |s: &Session, id: u64| {
+            let f = frame(&s.active().unwrap().doc, LayerId(id), "test").unwrap();
+            let l = &f.layout.lines[0];
+            let a = f.transform.apply(Point::new(f64::from(l.x0), f64::from(l.baseline - l.ascent)));
+            let b = f.transform.apply(Point::new(f64::from(l.x1), f64::from(l.baseline + l.descent)));
+            [a.x, a.y, b.x, b.y]
+        };
+        let [x0, top, x1, bottom] = line(&s, upper);
+        s.execute("type.warpText", json!({"style": "arc", "bend": 100})).unwrap();
+        let (x, y) = {
+            let doc = &s.active().unwrap().doc;
+            let LayerContent::Text(t) = &doc.layer(LayerId(upper)).unwrap().content else { panic!("a type layer") };
+            let cache = t.cache.as_ref().unwrap();
+            let r = cache.content_bounds();
+            (r.y0..r.y1)
+                .flat_map(|y| (r.x0..r.x1).map(move |x| (x, y)))
+                .find(|&(x, y)| cache.rgba(x, y)[3] > 0.5 && (f64::from(y) + 1.0 < top || f64::from(y) > bottom + 1.0))
+                .map(|(x, y)| (f64::from(x) + 0.5, f64::from(y) + 0.5))
+                .expect("the arc bends some glyphs off the line")
+        };
+        // Same style as the upper text: made at y = 150 its line would span `top..bottom`, so shift it onto the glyph.
+        let lower = create(&mut s, json!({"x": x - 10.0, "y": 150.0 + y - (top + bottom) / 2.0, "text": "Lower line", "size": 24, "font": "Inter"}));
+        s.execute("layer.arrange.sendBackward", json!({"layer": lower})).unwrap();
+        let [lx0, ly0, lx1, ly1] = line(&s, lower);
+        assert!(x > lx0 && x < lx1 && y > ly0 && y < ly1, "the glyph lies on the lower text's line");
+        assert!(!(x > x0 && x < x1 && y > top && y < bottom), "and off the upper text's unbent line");
+
+        assert_eq!(u(&s.execute("type.hitTest", json!({"x": x, "y": y})).unwrap(), "layer"), upper);
     }
 
     #[test]
