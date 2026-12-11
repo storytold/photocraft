@@ -74,3 +74,29 @@ fn save_a_copy_with_credentials_on_carries_no_warning() {
     assert!(parked("file.saveAs").settings(&mut app).document_save);
     assert!(parked("file.save").settings(&mut app).document_save);
 }
+
+/// `app.save` as the control channel takes it.
+fn app_save(app: &mut PhotocraftApp, params: Value) -> Value {
+    let ctx = app.ctx().clone();
+    let (req, _rx) = crate::control::ControlRequest::new("app.save", params);
+    match crate::control::handle(app, &ctx, &req) {
+        crate::control::Reply::Done(v) => v,
+        _ => panic!("app.save: expected an immediate reply"),
+    }
+}
+
+/// The MCP bridge's `doc_export` reaches `app.save` with `documentSave: false`: an export, which says nothing about
+/// the credentials, as headless `doc_export` does. `doc_save` sends nothing and stays a document save.
+#[test]
+fn app_save_with_document_save_false_is_an_export() {
+    let mut app = app();
+    let saved = app_save(&mut app, json!({"path": "saved.png"}));
+    assert!(says_not_attached(&saved["result"]), "{saved}");
+    let saved = app_save(&mut app, json!({"path": "saved again.png", "documentSave": true}));
+    assert!(says_not_attached(&saved["result"]), "{saved}");
+    let exported = app_save(&mut app, json!({"path": "exported.png", "documentSave": false}));
+    assert_eq!(exported["result"]["path"], "exported.png", "{exported}");
+    assert!(!says_not_attached(&exported["result"]), "{exported}");
+    let bad = app_save(&mut app, json!({"path": "bad.png", "documentSave": "no"}));
+    assert!(bad["error"].as_str().is_some_and(|e| e.contains("documentSave")), "{bad}");
+}

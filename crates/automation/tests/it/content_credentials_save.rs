@@ -2,7 +2,12 @@
 //! document saves, so a document with the credentials on says they could not be attached, as the desktop Save does. A
 //! `.pcraft` save keeps the flag and says nothing, and `doc_export` is an export, which says nothing either.
 
+use crate::renderer_save::DiagnosingRenderer;
+use photocraft_automation::workspace::AuthorizedWorkspace;
 use photocraft_automation::{Headless, PhotocraftMcp};
+use photocraft_color::{Color, ColorMode, SampleType};
+use photocraft_doc::{Document, Size};
+use photocraft_engine::color_cmds::ColorExt;
 use rmcp::model::{CallToolRequestParams, ClientConfig};
 use rmcp::{ClientHandler, ServiceExt};
 use serde_json::{Value, json};
@@ -78,5 +83,70 @@ async fn mcp_doc_save_warns_and_doc_export_does_not() {
 
     c.cancel().await.unwrap();
     server.await.unwrap();
+    std::fs::remove_dir_all(dir).unwrap();
+}
+
+/// A document with Content Credentials on, as the Document Settings preference makes a new one.
+fn credentialed() -> Document {
+    let mut doc = Document::with_background("credentials", Size::new(8, 8), ColorMode::Rgb, SampleType::U8, Color::WHITE);
+    doc.content_credentials = true;
+    // Two layers, so the export composites through the renderer and it has diagnostics to report.
+    let mut top = doc.layers[0].clone();
+    top.name = "top".into();
+    doc.layers.push(top);
+    doc
+}
+
+fn says_saved_without_them(diagnostics: &[String]) -> bool {
+    diagnostics.iter().any(|d| d == photocraft_io::CONTENT_CREDENTIALS_NOT_ATTACHED)
+}
+
+/// The save warning says the file was saved; a save whose write fails keeps the renderer's diagnostics for the next
+/// drain (the next `doc.render`, MCP `doc_save`'s stderr) but not that warning.
+#[test]
+fn a_failed_workspace_write_does_not_say_the_file_was_saved_without_credentials() {
+    let dir = tmp("workspace-blocked");
+    let root = dir.join("root");
+    std::fs::create_dir_all(&root).unwrap();
+    // An ordinary file where the target's folder should be: encoding succeeds, the write fails.
+    std::fs::write(root.join("blocked"), b"a file, not a folder").unwrap();
+    let workspace = AuthorizedWorkspace::new(Some(&root), Some(&root)).expect("authorized workspace");
+    let mut h = Headless::with_workspace(workspace);
+    h.session.open_document(credentialed(), None);
+    h.set_renderer(Some(Box::new(DiagnosingRenderer { diagnostics: Vec::new() })));
+
+    let opts = photocraft_io::ExportOptions { document_save: true, ..Default::default() };
+    let res = h.save(None, Some(&root.join("blocked").join("a.png")), Some("png"), &opts);
+    assert!(res.is_err(), "a write under a file must fail: {res:?}");
+    let diagnostics = h.drain_diagnostics();
+    assert!(!says_saved_without_them(&diagnostics), "{diagnostics:?}");
+    assert!(diagnostics.iter().any(|d| d.contains("failed write")), "renderer diagnostics are kept: {diagnostics:?}");
+    std::fs::remove_dir_all(dir).unwrap();
+}
+
+#[test]
+fn a_failed_local_write_does_not_say_the_file_was_saved_without_credentials() {
+    let dir = tmp("local-blocked");
+    // A folder at the destination makes the final atomic rename fail after encoding.
+    let target = dir.join("target.png");
+    std::fs::create_dir(&target).unwrap();
+    let mut h = Headless::trusted_local();
+    h.session.open_document(credentialed(), None);
+    h.set_renderer(Some(Box::new(DiagnosingRenderer { diagnostics: Vec::new() })));
+
+    let opts = photocraft_io::ExportOptions { document_save: true, ..Default::default() };
+    let res = h.save(None, Some(&target), Some("png"), &opts);
+    assert!(res.is_err(), "a write over a folder must fail: {res:?}");
+    let diagnostics = h.drain_diagnostics();
+    assert!(!says_saved_without_them(&diagnostics), "{diagnostics:?}");
+    assert!(diagnostics.iter().any(|d| d.contains("failed write")), "renderer diagnostics are kept: {diagnostics:?}");
+
+    // Without a store of its own, the caller hears the renderer's diagnostics, and not that warning either.
+    let mut renderer = DiagnosingRenderer { diagnostics: Vec::new() };
+    let res = photocraft_automation::files::save_with_renderer(&credentialed(), &target, Some("png"), &opts, None, Some(&mut renderer));
+    assert!(res.is_err(), "{res:?}");
+    let diagnostics = photocraft_io::BandRenderer::drain_diagnostics(&mut renderer);
+    assert!(!says_saved_without_them(&diagnostics), "{diagnostics:?}");
+    assert!(diagnostics.iter().any(|d| d.contains("failed write")), "{diagnostics:?}");
     std::fs::remove_dir_all(dir).unwrap();
 }
