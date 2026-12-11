@@ -122,14 +122,52 @@ fn patch_settings() -> impl Iterator<Item = (u8, u8)> {
     (1..=7).flat_map(|structure| (0..=10).map(move |color| (structure, color))).filter(move |pair| full || sample.contains(pair))
 }
 
-/// The black spot dragged onto a checker fills to the grey of its surroundings, with no checker texture.
-#[test]
-fn content_aware_patch_fills_the_black_spot_with_its_grey_surroundings() {
-    for (structure, color) in patch_settings() {
+/// The Color values of `patch_settings` for one Structure.
+fn patch_colors(structure: u8) -> impl Iterator<Item = u8> {
+    patch_settings().filter(move |&(s, _)| s == structure).map(|(_, color)| color)
+}
+
+/// Done when #1: the black spot (180,380, 40 x 40) dragged onto the checker (source at
+/// (140,120), the offset up and left) fills to the plain grey of its surroundings at `structure`,
+/// for each Color of `patch_settings`. No checker texture may appear.
+fn black_spot_fills_with_its_grey_surroundings(structure: u8) {
+    for color in patch_colors(structure) {
         let s = patched([-40, -260], structure, color, 180, 380, 40, 40);
         assert_row(&s, 400, 182, 218, [l8(128); 3], LEVELS3, &format!("structure {structure}, color {color}"));
     }
 }
+
+/// Done when #2: the white spot (580,180, 40 x 40) dragged onto the red stripe (the issue's
+/// offset: the stripe lands under x 590..600 of the selection) fills to the plain green of its
+/// surroundings at `structure`, for each Color of `patch_settings`. No red stripe may appear.
+fn white_spot_fills_with_its_green_surroundings(structure: u8) {
+    for color in patch_colors(structure) {
+        let s = patched([-195, 200], structure, color, 580, 180, 40, 40);
+        assert_row(&s, 200, 582, 618, [l8(40), l8(160), l8(60)], LEVELS3, &format!("structure {structure}, color {color}"));
+    }
+}
+
+/// Done when #1 and #2 for every Structure 1..7, one test per Structure: each case solves a fresh
+/// document, and all 77 of a spot in one test ran past the CI profile's time limit (#19377).
+/// Which Colors run is `patch_settings`: a sample in CI, all of them with `PHOTOCRAFT_FULL_SWEEP=1`.
+macro_rules! every_structure {
+    ($($structure:literal => $name:ident),* $(,)?) => {
+        mod black_spot_fills_with_its_grey_surroundings {
+            $(#[test]
+            fn $name() {
+                super::black_spot_fills_with_its_grey_surroundings($structure);
+            })*
+        }
+        mod white_spot_fills_with_its_green_surroundings {
+            $(#[test]
+            fn $name() {
+                super::white_spot_fills_with_its_green_surroundings($structure);
+            })*
+        }
+    };
+}
+
+every_structure!(1 => structure_1, 2 => structure_2, 3 => structure_3, 4 => structure_4, 5 => structure_5, 6 => structure_6, 7 => structure_7);
 
 /// The depth the replaced test had (8 and 16): the black-spot cell at 16 bit, same window and
 /// the command's defaults - the fill runs at 16 bit and lands within the same 3 levels of the
@@ -141,6 +179,15 @@ fn content_aware_patch_fill_works_at_16_bits() {
     let r = s.execute("paint.patch", json!({"offset": [-40, -260], "contentAware": true})).unwrap();
     assert_eq!(r["contentAware"], json!(true));
     assert_row(&s, 400, 182, 218, [l8(128); 3], LEVELS3, "16 bit");
+}
+
+/// The black spot dragged onto a checker fills to the grey of its surroundings, with no checker texture.
+#[test]
+fn content_aware_patch_fills_the_black_spot_with_its_grey_surroundings() {
+    for (structure, color) in patch_settings() {
+        let s = patched([-40, -260], structure, color, 180, 380, 40, 40);
+        assert_row(&s, 400, 182, 218, [l8(128); 3], LEVELS3, &format!("structure {structure}, color {color}"));
+    }
 }
 
 /// The white spot dragged onto a red stripe fills to the green of its surroundings, with no stripe.
