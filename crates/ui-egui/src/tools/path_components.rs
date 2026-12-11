@@ -250,6 +250,9 @@ pub(crate) fn copy(app: &mut PhotocraftApp) -> Result<serde_json::Value, String>
     let (r, _, heads) = selected(app).filter(|(r, ..)| !matches!(r, PathRef::TypePath(_))).ok_or("no path components are selected")?;
     let mut params = r.params(app);
     params["subpaths"] = json!(heads);
+    // An image copied in another app before now is older than these components: read it first, so
+    // Paste does not take it for a newer copy. A failed read leaves nothing to order against.
+    let _ = app.import_os_clipboard();
     app.run("path.copyComponents", params)
 }
 
@@ -260,11 +263,20 @@ pub(crate) fn pastes(app: &PhotocraftApp) -> bool {
 }
 
 /// Edit › Paste of copied components: they are added in place to the path Path Selection edits
-/// (the active shape layer's path, the targeted vector mask, the selected saved path or the Work
-/// Path), else to the Work Path, which they make when there is none, and selected, as in the
+/// (the selected saved path, the targeted vector mask or the active shape layer's path, or the
+/// Work Path), else to the Work Path, which they make when there is none, and selected, as in the
 /// reference application. On a shape layer they become more of its components, not a new layer.
+/// A locked or hidden layer path and a Type Path refuse them rather than handing them to the Work
+/// Path.
 pub(crate) fn paste(app: &mut PhotocraftApp) -> Result<serde_json::Value, String> {
-    let r = target(app).map(|(r, _)| r).filter(|r| !matches!(r, PathRef::TypePath(_))).unwrap_or(PathRef::Work);
+    let r = match target(app) {
+        Some((PathRef::TypePath(_), _)) => return Err("a Type Path takes no pasted components".into()),
+        Some((r, _)) if r != PathRef::Work => r,
+        _ if app.ui.selected_path.as_deref() != Some("work") && uneditable_layer_path(app) => {
+            return Err("the active layer's path is locked or hidden".into());
+        }
+        _ => PathRef::Work,
+    };
     let params = r.params(app);
     let result = app.run("path.pasteComponents", params)?;
     let heads: Vec<usize> = result.get("subpaths").and_then(|v| serde_json::from_value(v.clone()).ok()).unwrap_or_default();
@@ -272,6 +284,15 @@ pub(crate) fn paste(app: &mut PhotocraftApp) -> Result<serde_json::Value, String
         select(app, r, &path, &heads);
     }
     Ok(result)
+}
+
+/// The active layer's targeted vector mask, shape path or Type Path exists but cannot be edited, so it left
+/// the active paths.
+fn uneditable_layer_path(app: &PhotocraftApp) -> bool {
+    crate::vector_ui::targeted_vector_mask(app)
+        .or_else(|| crate::vector_ui::active_shape_path(app))
+        .or_else(|| crate::vector_ui::active_type_path(app))
+        .is_some_and(|(id, _)| !crate::direct_select::writable(app, &PathRef::Layer(id)))
 }
 
 /// Path Selection's drag by `d` with components selected on the path it edits: moves those

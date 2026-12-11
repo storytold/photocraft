@@ -69,3 +69,36 @@ fn pixels_copied_after_the_components_paste_as_pixels() {
     assert!(layers(&app) > n, "the pixels paste as a layer");
     assert_eq!(shape_path(&app, id), before, "the shape keeps its components");
 }
+
+#[test]
+fn an_image_copied_elsewhere_before_the_components_does_not_win_paste() {
+    let image = Some((4, 4, vec![200u8; 4 * 4 * 4]));
+    let services = crate::Services { clipboard_get_image: Some(Box::new(move || Ok(image.clone()))), ..Default::default() };
+    let mut app = PhotocraftApp::new(photocraft_engine::Session::new(), services);
+    app.run("file.new", json!({"width": 800, "height": 600, "background": "white"})).unwrap();
+    let id = app.run("shape.create", json!({"kind": "rect", "rect": [100, 300, 200, 200], "fill": "#ff0000"})).unwrap()["layer"].as_u64().unwrap();
+    app.sync_views();
+    app.ui.tool = Tool::PathSelection;
+    crate::path_components::press(&mut app, [100.0, 400.0], false);
+    let (n, before) = (layers(&app), shape_path(&app, id));
+    invoke(&mut app, "edit.copy");
+    invoke(&mut app, "edit.paste");
+    assert_eq!(layers(&app), n, "the older image is not pasted");
+    assert!(shape_path(&app, id).components().len() > before.components().len(), "the components are pasted");
+}
+
+#[test]
+fn a_locked_shape_layer_refuses_the_components_instead_of_the_work_path_taking_them() {
+    let mut app = app();
+    let id = app.run("shape.create", json!({"kind": "rect", "rect": [100, 300, 200, 200], "fill": "#ff0000"})).unwrap()["layer"].as_u64().unwrap();
+    app.sync_views();
+    app.ui.tool = Tool::PathSelection;
+    crate::path_components::press(&mut app, [100.0, 400.0], false);
+    invoke(&mut app, "edit.copy");
+    app.run("layer.lockLayers", json!({"all": true})).unwrap();
+    let before = shape_path(&app, id);
+    let ctx = app.ctx().clone();
+    assert!(crate::menus::invoke(&mut app, &ctx, "edit.paste", json!({})).is_err(), "Paste is refused");
+    assert!(app.session.active().unwrap().doc.work_path.is_none(), "no Work Path is made");
+    assert_eq!(shape_path(&app, id), before);
+}

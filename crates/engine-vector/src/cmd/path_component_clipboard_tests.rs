@@ -88,3 +88,13 @@ fn a_pixel_copy_after_the_components_is_newer() {
     s.execute("edit.copy", json!({})).unwrap();
     assert!(!crate::path_edit_cmds::components_copied_last(&s));
 }
+
+#[test]
+fn purge_clipboard_drops_copied_components() {
+    let mut s = session();
+    s.execute("path.set", json!({"name": "Saved", "path": {"subpaths": [square(0, "combine")]}})).unwrap();
+    s.execute("path.copyComponents", json!({"name": "Saved", "subpaths": [0]})).unwrap();
+    assert!(s.is_enabled("edit.purge.clipboard"), "copied components alone enable Purge Clipboard");
+    s.execute("edit.purge.clipboard", json!({})).unwrap();
+    assert!(s.execute("path.pasteComponents", json!({"name": "Saved"})).is_err(), "nothing left to paste");
+}
