@@ -1,4 +1,4 @@
-use egui::accesskit::Role;
+use egui::{Modifiers, accesskit::Role};
 use egui_kittest::kittest::{NodeT, Queryable};
 use photocraft_doc::{BlendMode, ColorMode};
 use photocraft_engine::Session;
@@ -6,6 +6,7 @@ use serde_json::json;
 
 use super::fill;
 use super::paint::PaintMode;
+use crate::canvas::{ToolEvent, paint_tool::stroking, tool_event};
 use crate::options_bar_mode_wheel_tests::harness;
 use crate::state::Tool;
 
@@ -44,6 +45,66 @@ fn history_brush_mode_menu_switches_with_the_document_without_changing_the_brush
         h.state_mut().run("file.new", json!({"width": 16, "height": 16, "mode": "rgb"})).unwrap();
         h.run_steps(3);
         assert_eq!(h.get_by_role_and_label(Role::ComboBox, "Mode").accesskit_node().value().as_deref(), Some("Normal"));
+    }
+}
+
+#[test]
+fn a_retained_history_brush_mode_is_refused_on_the_canvas_press() {
+    for mode in [ColorMode::Indexed, ColorMode::Bitmap] {
+        let mut h = harness(Tool::HistoryBrush);
+        h.get_by_role_and_label(Role::ComboBox, "Mode").click();
+        h.run_steps(2);
+        h.get_by_label("Multiply").click();
+        h.run_steps(3);
+        assert_eq!(h.state().session.tools.brush.mode, BlendMode::Multiply);
+
+        let app = h.state_mut();
+        app.run("edit.fill", json!({"color": "#ffffff"})).unwrap();
+        // Keep both colors in the indexed palette while the stroke area is still white.
+        app.run("select.rect", json!({"x": 0, "y": 0, "width": 8, "height": 8})).unwrap();
+        app.run("edit.fill", json!({"color": "#000000"})).unwrap();
+        app.run("select.deselect", json!({})).unwrap();
+        convert(&mut app.session, mode);
+        let source = app.session.active().unwrap().history.past_len();
+        app.run("history.setSource", json!({"state": source})).unwrap();
+        app.run("edit.fill", json!({"color": "#000000"})).unwrap();
+        h.run_steps(3);
+
+        let app = h.state_mut();
+        let st = app.session.active().unwrap();
+        let (doc, revision, steps) = (st.doc.clone(), st.revision, st.history.past_len());
+        let (journal, endpoint) = (app.session.journal.len(), app.last_stroke_end);
+        let down = ToolEvent::Down { x: 18.0, y: 24.0, pressure: 1.0 };
+        let drag = ToolEvent::Move { x: 40.0, y: 24.0, pressure: 1.0 };
+        let up = ToolEvent::Up { x: 40.0, y: 24.0 };
+        tool_event(app, down, Modifiers::NONE);
+        assert!(app.ui.status_error, "{mode:?}: the press explains the refusal");
+        assert_eq!(app.ui.status, "invalid parameters for `paint.historyBrush`: Multiply is unavailable for the History Brush in this color mode");
+        assert!(app.framework.dialogs.open_dialogs().is_empty());
+        assert!(stroking(app).is_none() && app.live_stroke.is_none(), "{mode:?}: the press starts no stroke");
+        tool_event(app, drag, Modifiers::NONE);
+        tool_event(app, up, Modifiers::NONE);
+        let st = app.session.active().unwrap();
+        assert_eq!(st.doc, doc, "{mode:?}: the refused gesture leaves all pixels intact");
+        assert_eq!((st.revision, st.history.past_len()), (revision, steps));
+        assert_eq!((app.session.journal.len(), app.last_stroke_end), (journal, endpoint));
+        assert_eq!(app.session.tools.brush.mode, BlendMode::Multiply);
+
+        h.get_by_role_and_label(Role::ComboBox, "Mode").click();
+        h.run_steps(2);
+        h.get_by_label("Threshold").click();
+        h.run_steps(3);
+        let app = h.state_mut();
+        assert_eq!(app.session.tools.brush.mode, BlendMode::Normal);
+        tool_event(app, down, Modifiers::NONE);
+        assert!(stroking(app).is_some() && app.live_stroke.is_some(), "{mode:?}: Threshold starts the normal live stroke");
+        tool_event(app, drag, Modifiers::NONE);
+        tool_event(app, up, Modifiers::NONE);
+        let st = app.session.active().unwrap();
+        let before = doc.layers[0].surface().unwrap().rgba(28, 24)[0];
+        let after = st.doc.layers[0].surface().unwrap().rgba(28, 24)[0];
+        assert!(after > before, "{mode:?}: Threshold paints from the lighter History source");
+        assert_eq!(st.history.past_len(), steps + 1);
     }
 }
 
