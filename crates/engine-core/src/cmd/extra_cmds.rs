@@ -655,6 +655,8 @@ pub(crate) fn unlock_background(l: &mut Layer) {
     l.name = "Layer 0".into();
     l.locks.transparency = false;
     l.locks.position = false;
+    // The transparent Exact Index layer's Prevent Auto-Nesting lock goes with its Background traits.
+    l.locks.artboard = false;
 }
 
 /// Before `id` gets a layer mask: the Background can't have one, so it becomes a normal layer

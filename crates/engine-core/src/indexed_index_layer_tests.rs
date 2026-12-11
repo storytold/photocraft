@@ -34,3 +34,25 @@ fn transparent_exact_index_keeps_background_traits_and_refuses_hiding() {
     s.execute("layer.setProps", json!({"layer": id.0, "visible": false})).unwrap();
     assert!(!s.active().unwrap().doc.layer(id).unwrap().visible);
 }
+
+#[test]
+fn index_layer_turned_into_normal_layer_drops_artboard_lock() {
+    let mut s = crate::session();
+    s.execute("file.new", json!({"width": 2, "height": 1, "background": "transparent"})).unwrap();
+    s.edit("setup", |doc, active| {
+        let surf = doc.layer_mut(active.unwrap()).unwrap().surface_mut().unwrap();
+        let fmt = surf.format();
+        surf.write_region(photocraft_geom::Rect::new(0, 0, 1, 1), &photocraft_raster::from_rgba(&fmt, [1.0, 0.0, 0.0, 1.0]));
+        Ok(())
+    })
+    .unwrap();
+    s.execute("image.mode.indexedColor", json!({"palette": "exact", "forced": "none", "dither": "none", "transparency": true})).unwrap();
+    let id = s.active().unwrap().doc.layers[0].id;
+    assert!(s.active().unwrap().doc.layer(id).unwrap().locks.artboard);
+    s.execute("layer.setProps", json!({"layer": id.0, "opacity": 0.5})).unwrap();
+    let doc = &s.active().unwrap().doc;
+    assert!(!doc.is_background(id));
+    assert!(!doc.layer(id).unwrap().locks.any());
+    s.execute("image.mode.rgb", json!({})).unwrap();
+    assert!(!s.active().unwrap().doc.layer(id).unwrap().locks.any());
+}
