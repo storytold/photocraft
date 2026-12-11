@@ -282,7 +282,7 @@ pub(crate) fn resolve_neutral(s: &Sensor, opts: &DevelopOptions, sc: &Scale, war
 
 /// The note for colour from [`crate::spectral`]'s matrices.
 pub(crate) fn spectral_note(c: &crate::spectral::Camera) -> String {
-    format!("colour from the measured spectral sensitivities of the {} {} (rawtoaces-data)", c.make, c.model)
+    format!("colour from the measured camera matrices of the {} {}", c.make, c.model)
 }
 
 /// Develops sensor data.
@@ -347,7 +347,7 @@ fn develop(s: &Sensor, opts: &DevelopOptions, allow_fused: bool) -> Result<Devel
             l.to_xyz
         }
         (None, Some(m)) => m,
-        (None, None) => match crate::spectral::for_sensor(s).and_then(|c| c.color_info().balanced_to_xyz_d50(neutral).map(|m| (c, m))) {
+        (None, None) => match crate::spectral::for_sensor(s).and_then(|c| crate::spectral::color_info(c).balanced_to_xyz_d50(neutral).map(|m| (c, m))) {
             Some((c, m)) => {
                 warnings.push(spectral_note(c));
                 m

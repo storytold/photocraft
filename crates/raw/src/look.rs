@@ -169,7 +169,7 @@ impl CameraLook {
     pub(crate) fn note(&self) -> String {
         if self.tone_only {
             return format!(
-                "tone curve fitted to the camera's black-and-white embedded JPEG (mean L* error {:.1} against it; {:.1} with the neutral fallback); colour from the camera's measured spectral sensitivities",
+                "tone curve fitted to the camera's black-and-white embedded JPEG (mean L* error {:.1} against it; {:.1} with the neutral fallback); colour from the camera's measured matrices",
                 self.delta_e, self.delta_e_fallback
             );
         }
@@ -218,7 +218,7 @@ pub fn fit_look(s: &Sensor, opts: &DevelopOptions, reference: &Reference) -> Res
     // Measured matrices, for a black-and-white reference.
     let spectral = crate::spectral::for_sensor(s).and_then(|c| {
         let neutral = resolve_neutral(s, opts, &Scale::new(s), &mut Vec::new()).ok()?;
-        c.color_info().balanced_to_xyz_d50(neutral)
+        crate::spectral::color_info(c).balanced_to_xyz_d50(neutral)
     });
     fit_cells(&cells, gw, s.baseline_exposure, spectral)
 }
@@ -1011,7 +1011,7 @@ mod tests {
         assert!(look.tone_only, "{look:?}");
         let neutral = WB.map(|v| 1.0 / v);
         let neutral = neutral.map(|v| v / neutral.iter().cloned().fold(f64::MIN, f64::max));
-        let want = crate::spectral::find(Some("FUJIFILM"), "X-T3").unwrap().color_info().balanced_to_xyz_d50(neutral).unwrap();
+        let want = crate::spectral::color_info(crate::spectral::find(Some("FUJIFILM"), "X-T3").unwrap()).balanced_to_xyz_d50(neutral).unwrap();
         assert!(look.to_xyz.iter().flatten().zip(want.iter().flatten()).all(|(a, b)| (a - b).abs() < 1e-9), "{look:?}");
         let tone = look.tone.as_ref().unwrap();
         assert!(tone.eval(0.1) > 0.12, "the camera's curve lifts the midtones: f(0.1) = {}", tone.eval(0.1));
