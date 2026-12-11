@@ -210,8 +210,9 @@ pub(crate) fn restore_target(st: &mut DocState, layers: LayerTarget) {
     // layer. An edit after deselection must undo back to no active or selected layers (#3042).
     if layers.active.is_none() && layers.selected.is_empty() {
         st.set_active_layer(None);
-        st.selection_mut().clear();
         st.layer_anchor = None;
+        // Clears the selection, and drops removed layers from the isolation too (#23516).
+        fix_selection(st);
         channel_cmds::fix_view(st);
         return;
     }
@@ -223,8 +224,11 @@ pub(crate) fn restore_target(st: &mut DocState, layers: LayerTarget) {
 }
 
 /// Keep the layer selection valid after the document or the active layer changed: drop deleted
-/// layers, and collapse to the active layer when a command made a non-member active.
+/// layers, and collapse to the active layer when a command made a non-member active. The Layers
+/// panel's isolation drops removed layers' ids the same way, so it ends when its last isolated
+/// layer was removed (#23516).
 pub fn fix_selection(st: &mut DocState) {
+    crate::select_extra_cmds::prune_isolation(st);
     let Some(active) = st.active_layer else {
         st.selection_mut().clear();
         return;
