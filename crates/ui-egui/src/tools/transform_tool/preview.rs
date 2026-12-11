@@ -522,11 +522,25 @@ fn adjusted(doc: &Document, id: LayerId, b: photocraft_geom::Rect, image: egui::
 }
 
 /// Layer `l` (an adjustment, or a Pass Through group of them) and its children unclipped, with
-/// their masks read at texel scale ([`texel_mask`]).
+/// their masks read at texel scale ([`texel_mask`]); an artboard's board becomes part of its mask.
 fn at_texels(l: &mut photocraft_doc::Layer, canvas: photocraft_geom::Rect, b: photocraft_geom::Rect, k: usize, texels: [usize; 2]) {
     l.mask = texel_mask(l, canvas, b, k, texels);
     l.vector_mask = None;
     l.clipped = false;
+    if let LayerContent::Group(g) = &mut l.content
+        && let Some(board) = g.artboard.take().map(|ab| ab.rect)
+    {
+        let mask = l.mask.get_or_insert_with(photocraft_doc::LayerMask::reveal_all);
+        let [tw, th] = texels;
+        for ty in 0..th {
+            for tx in 0..tw {
+                let (x, y) = texel_centre(b, k, tx, ty);
+                if !board.contains(x, y) {
+                    mask.surface.fill_rect(photocraft_geom::Rect::new(tx as i32, ty as i32, tx as i32 + 1, ty as i32 + 1), &[0.0]);
+                }
+            }
+        }
+    }
     for c in l.children_mut().into_iter().flatten() {
         at_texels(c, canvas, b, k, texels);
     }
@@ -549,19 +563,23 @@ fn texel_mask(
         (None, Some(m)) => (&m.surface, m.density),
         (None, None) => return None,
     };
-    let (w, h) = (b.width() as usize, b.height() as usize);
-    let centre = |t: usize, side: usize| (t * k + ((t + 1) * k).min(side).max(t * k + 1) - 1) / 2;
     let mut values = Vec::with_capacity(tw * th);
     for ty in 0..th {
         for tx in 0..tw {
-            let x = b.x0 + centre(tx, w) as i32;
-            let y = b.y0 + centre(ty, h) as i32;
+            let (x, y) = texel_centre(b, k, tx, ty);
             values.push(1.0 - density * (1.0 - surface.sample_channel(x, y, 0)));
         }
     }
     let mut mask = photocraft_doc::LayerMask::reveal_all();
     mask.surface.write_region(photocraft_geom::Rect::new(0, 0, tw as i32, th as i32), &values);
     Some(mask)
+}
+
+/// The canvas pixel at the centre of the source pixels texel `(tx, ty)` of `b` averages (those
+/// inside `b`) at reduction `k`.
+fn texel_centre(b: photocraft_geom::Rect, k: usize, tx: usize, ty: usize) -> (i32, i32) {
+    let centre = |t: usize, side: usize| (t * k + ((t + 1) * k).min(side).max(t * k + 1) - 1) / 2;
+    (b.x0 + centre(tx, b.width() as usize) as i32, b.y0 + centre(ty, b.height() as usize) as i32)
 }
 
 /// The visible adjustment layers over layer `id` in `layers` (bottom to top) that adjust it: the
@@ -622,6 +640,12 @@ fn pass_through(layers: &[photocraft_doc::Layer], i: usize, mode: photocraft_col
     }
     let mut group = photocraft_doc::Layer::group(l.name.clone(), children);
     group.opacity = l.opacity;
+    group.excluded_channels = l.excluded_channels;
+    // An artboard confines its adjustments to the board ([`at_texels`] folds it into the mask);
+    // its background is a covering layer, not part of the adjustment.
+    if let (LayerContent::Group(new), Some(ab)) = (&mut group.content, &g.artboard) {
+        new.artboard = Some(photocraft_doc::Artboard { background: photocraft_doc::ArtboardBackground::Transparent, ..ab.clone() });
+    }
     group.mask.clone_from(&l.mask);
     group.vector_mask.clone_from(&l.vector_mask);
     Some(group)

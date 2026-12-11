@@ -1331,9 +1331,11 @@ fn pass_through_group_adjustments_keep_the_group_mixing() {
         HalfFill,
         Transparent,
         LeftHalfMasked,
+        RedExcluded,
+        LeftHalfArtboard,
     }
     let cyan = Color32::from_rgb(0, 255, 255);
-    for case in [Case::Plain, Case::HalfFill, Case::Transparent, Case::LeftHalfMasked] {
+    for case in [Case::Plain, Case::HalfFill, Case::Transparent, Case::LeftHalfMasked, Case::RedExcluded, Case::LeftHalfArtboard] {
         let mut group = photocraft_doc::Layer::group("pass through", vec![invert()]);
         match case {
             Case::Plain => {}
@@ -1344,6 +1346,14 @@ fn pass_through_group_adjustments_keep_the_group_mixing() {
                 mask.surface.fill_rect(photocraft_geom::Rect::new(0, 0, 8, 16), &[0.0]);
                 group.mask = Some(mask);
             }
+            Case::RedExcluded => group.excluded_channels = 1,
+            Case::LeftHalfArtboard => {
+                if let LayerContent::Group(g) = &mut group.content {
+                    let mut board = photocraft_doc::Artboard::new(photocraft_geom::Rect::new(0, 0, 8, 16));
+                    board.background = photocraft_doc::ArtboardBackground::Transparent;
+                    g.artboard = Some(board);
+                }
+            }
         }
         let (doc, red) = red_under(16, 16, vec![group]);
         let (image, _) = preview_image(&doc, red, None, photocraft_geom::Rect::new(0, 0, 16, 16), 4096, false);
@@ -1352,6 +1362,8 @@ fn pass_through_group_adjustments_keep_the_group_mixing() {
             Case::Plain => (cyan, cyan),
             Case::HalfFill | Case::Transparent => (Color32::RED, Color32::RED),
             Case::LeftHalfMasked => (Color32::RED, cyan),
+            Case::RedExcluded => (Color32::WHITE, Color32::WHITE),
+            Case::LeftHalfArtboard => (cyan, Color32::RED),
         };
         assert_eq!((at(2), at(12)), expected, "{case:?}");
     }
