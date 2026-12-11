@@ -108,14 +108,14 @@ fn a_letter_one_tool_has_selects_only_it() {
     tap(&mut h, Key::N, Modifiers::SHIFT);
     assert_eq!(h.state().ui.tool, Tool::PolygonLasso);
     tap(&mut h, Key::L, Modifiers::NONE);
-    assert_eq!(h.state().ui.tool, Tool::Lasso);
-    for want in [Tool::MagneticLasso, Tool::Lasso] {
+    assert_eq!(h.state().ui.tool, Tool::SelectionBrush);
+    for want in [Tool::Lasso, Tool::MagneticLasso, Tool::SelectionBrush] {
         tap(&mut h, Key::L, Modifiers::SHIFT);
         assert_eq!(h.state().ui.tool, want);
     }
 }
 
-/// L given explicitly to Polygonal Lasso, whose group mates keep L by default: L still cycles all three.
+/// L given explicitly to Polygonal Lasso, whose group mates keep L by default: L still cycles all four.
 #[test]
 fn a_group_default_letter_assigned_explicitly_keeps_cycling() {
     let mut app = PhotocraftApp::new(photocraft_engine::Session::new(), Default::default());
@@ -123,8 +123,8 @@ fn a_group_default_letter_assigned_explicitly_keeps_cycling() {
     let mut h = app_harness(app);
     h.state_mut().ui.tool = Tool::Brush;
     tap(&mut h, Key::L, Modifiers::NONE);
-    assert_eq!(h.state().ui.tool, Tool::Lasso);
-    for want in [Tool::PolygonLasso, Tool::MagneticLasso, Tool::Lasso] {
+    assert_eq!(h.state().ui.tool, Tool::SelectionBrush);
+    for want in [Tool::Lasso, Tool::PolygonLasso, Tool::MagneticLasso, Tool::SelectionBrush] {
         tap(&mut h, Key::L, Modifiers::SHIFT);
         assert_eq!(h.state().ui.tool, want);
     }
