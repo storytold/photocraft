@@ -1,6 +1,6 @@
 //! Paint helpers: Paint Bucket and Gradient tool.
 
-use photocraft_algo::paint::{FillMode, GradientDither, GradientShape, bucket_fill_inks, bucket_fill_region_inks, paint_gradient};
+use photocraft_algo::paint::{FillMode, GradientDither, GradientShape, bucket_fill_inks, bucket_fill_region_inks, paint_gradient, sample_stops};
 use photocraft_color::{ColorMode, SampleType};
 use serde_json::{Value, json};
 
@@ -182,15 +182,20 @@ fn gradient(s: &mut Session, p: &Value) -> Result<Value> {
             let rgb8_pixels = matches!(m, photocraft_io::GradientMethod::Smooth | photocraft_io::GradientMethod::Perceptual)
                 && crate::channel_cmds::target_of(p) == crate::channel_cmds::Target::Pixels
                 && s.active().is_some_and(|st| st.doc.mode == photocraft_color::ColorMode::Rgb && st.doc.depth == photocraft_color::SampleType::U8);
-            let preserve_plateaus = dither == GradientDither::On
-                && rgb8_pixels
-                && shape == GradientShape::Linear
-                && stops.iter().all(|(_, [r, g, b, _])| r == g && g == b && (0.0..=1.0).contains(r));
+            let neutral_linear =
+                rgb8_pixels && shape == GradientShape::Linear && stops.iter().all(|(_, [r, g, b, _])| r == g && g == b && (0.0..=1.0).contains(r));
             let split_opacity = m == photocraft_io::GradientMethod::Smooth && smoothness >= 1.0;
-            let source = if preserve_plateaus || split_opacity { gradients::tool_fill_stops(s, p)? } else { None };
-            let dither = if preserve_plateaus {
+            let source = if neutral_linear || split_opacity { gradients::tool_fill_stops(s, p)? } else { None };
+            let colors = source.as_ref().map_or(&[][..], |(colors, _)| colors.as_slice());
+            let ends = colors.first().zip(colors.last());
+            // Coincident edge stops can encode a hard transition. Keep their existing sampling.
+            let plateau_ends = ends
+                .filter(|((start, _), (end, _))| {
+                    neutral_linear && colors.get(1).is_some_and(|(next, _)| next > start) && colors.iter().rev().nth(1).is_some_and(|(prev, _)| prev < end)
+                })
+                .map(|(first, last)| [*first, *last]);
+            let dither = if neutral_linear && dither == GradientDither::On {
                 // Opacity knots and the baked sample grid can extend past the original colour stops.
-                let ends = source.as_ref().and_then(|(colors, _)| colors.first().zip(colors.last()));
                 let (start, end) = ends.map_or((0.0, 1.0), |(first, last)| (first.0, last.0));
                 GradientDither::RampOnly { start, end }
             } else {
@@ -201,7 +206,7 @@ fn gradient(s: &mut Session, p: &Value) -> Result<Value> {
             // stops would take the nearest stop's alpha. Other Smoothness values keep that path;
             // the other methods use straight opacity between the merged stops until measured.
             let split = if split_opacity { split_stops(source, p, fg)? } else { None };
-            let baked = match split {
+            let mut baked = match split {
                 Some(split)
                     if crate::channel_cmds::target_of(p) == crate::channel_cmds::Target::Mask
                         && s.active().is_some_and(|st| {
@@ -233,6 +238,9 @@ fn gradient(s: &mut Session, p: &Value) -> Result<Value> {
                         .collect()
                 }
             };
+            if let Some(ends) = plateau_ends {
+                retain_gradient_plateaus(&mut baked, ends);
+            }
             (baked, dither)
         }
         _ => (stops, dither),
@@ -280,6 +288,30 @@ fn gradient(s: &mut Session, p: &Value) -> Result<Value> {
         Ok(())
     })?;
     Ok(Value::Null)
+}
+
+/// Preserve the end colours after baking, including when an edge falls between bake samples.
+/// Added positions take their alpha from the finished opacity curve.
+fn retain_gradient_plateaus(baked: &mut gradients::Stops, ends: [(f32, photocraft_color::Color); 2]) {
+    let ends = ends.map(|(t, color)| (t, color.to_rgb()));
+    let missing = ends.map(|(t, [r, g, b])| {
+        let index = baked.partition_point(|(position, _)| *position < t);
+        if baked.get(index).is_some_and(|(position, _)| *position == t) {
+            return None;
+        }
+        Some((index, (t, [r, g, b, sample_stops(baked, t)[3]])))
+    });
+    for (index, stop) in missing.into_iter().rev().flatten() {
+        baked.insert(index, stop);
+    }
+    let [(start, first), (end, last)] = ends;
+    for (t, color) in baked {
+        if *t <= start {
+            color[..3].copy_from_slice(&first);
+        } else if *t >= end {
+            color[..3].copy_from_slice(&last);
+        }
+    }
 }
 
 /// The History step `p` makes: a drag into a layer mask names the mask (#17519); every other

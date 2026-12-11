@@ -180,3 +180,23 @@ fn neutral_vivid_light_still_dithers_the_interior() {
         assert!((280..520).any(|x| painted_surface(&dithered).rgba(x, ROW) != painted_surface(&plain).rgba(x, ROW)), "{method:?}");
     }
 }
+
+#[test]
+fn off_grid_inset_stops_keep_vivid_light_plateaus_exact() {
+    for method in [GradientMethod::Perceptual, GradientMethod::Smooth] {
+        for transparency in [json!([]), json!([[0.0, 75], [0.125, 100], [0.875, 100], [1.0, 75]])] {
+            let gradient = json!({"stops": [[0.253, "#000000"], [0.627, "#ffffff"]], "transparency": transparency});
+            for dither in [None, Some(false)] {
+                let painted = draw_gradient(method, BlendMode::VividLight, dither, RED, gradient.clone());
+                let surface = painted_surface(&painted);
+                // Both samples lie between bake-grid positions, on the plateau side of their stop.
+                assert_eq!(surface.rgba(252, ROW), [0.0, 0.0, 0.0, 1.0], "{method:?}, {dither:?}: black plateau");
+                assert_eq!(surface.rgba(478, ROW), [1.0; 4], "{method:?}, {dither:?}: white plateau");
+                if dither == Some(false) {
+                    assert_eq!(surface.rgba(253, ROW), RED, "{method:?}: just inside the black stop");
+                    assert_eq!(surface.rgba(476, ROW), RED, "{method:?}: just inside the white stop");
+                }
+            }
+        }
+    }
+}
