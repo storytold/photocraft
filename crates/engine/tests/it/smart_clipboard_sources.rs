@@ -407,11 +407,16 @@ fn layers_copied_to_another_document_keep_psd_embedded_sources() {
         let expected = bytes(&s.active().unwrap().doc, original);
         s.execute("file.new", json!({"width": 8, "height": 6, "depth": depth})).unwrap();
         let dest = s.active_index().unwrap();
+        let before = s.active().unwrap().doc.clone();
         let out = s.execute("layer.copyToDocument", json!({"document": dest, "source": 0, "layers": [original.0]})).unwrap();
         let copied = LayerId(out["layers"][0].as_u64().unwrap());
         assert_eq!(hash(&bytes(&s.active().unwrap().doc, copied)), hash(&expected), "depth {depth}");
+        let after = s.active().unwrap().doc.clone();
+        // The layers and their source records land in one undoable step.
         assert!(s.undo());
+        assert_eq!(s.active().unwrap().doc, before, "depth {depth}, after undo");
         assert!(s.redo());
+        assert_eq!(s.active().unwrap().doc, after, "depth {depth}, after redo");
         assert_eq!(hash(&bytes(&s.active().unwrap().doc, copied)), hash(&expected), "depth {depth}, after redo");
         s.execute("layer.smartObjects.editContents", json!({"layer": copied.0})).unwrap();
         assert_eq!(photocraft_compose::flatten(&s.active().unwrap().doc).px[0], [1.0, 0.0, 0.0, 1.0]);
