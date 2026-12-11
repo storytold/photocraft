@@ -279,7 +279,10 @@ fn to_point(s: &mut Session, p: &Value) -> Result<Value> {
 }
 
 fn has_point_or_box_text(s: &Session) -> std::result::Result<(), String> {
-    has_point_text(s).or_else(|_| has_box_text(s))
+    match active_text(s)?.shape {
+        TextShape::Point | TextShape::Box { .. } => Ok(()),
+        TextShape::Path { .. } | TextShape::Area { .. } => Err("release the type layer from its path first".into()),
+    }
 }
 
 /// Point text to paragraph text and paragraph text to point text, so one key does both (#11645).

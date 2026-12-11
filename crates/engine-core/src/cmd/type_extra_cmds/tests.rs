@@ -89,6 +89,13 @@ fn toggle_point_paragraph_converts_either_way() {
     assert!((back.x0 - before.x0).abs() <= 2 && (back.y0 - before.y0).abs() <= 2, "{before:?} → {back:?}");
     assert!(s.undo());
     assert!(matches!(text(&s, id).shape, TextShape::Box { .. }), "each conversion is its own step");
+    with_text(&mut s, &json!({}), "path", |t, _| {
+        t.shape = TextShape::Path { path: Subpath::polyline(&[(0.0, 0.0), (100.0, 0.0)]), start: 0.0, end: None, flip: false };
+        Ok(())
+    })
+    .unwrap();
+    let why = s.disabled_reason("type.togglePointParagraph").unwrap_or_default();
+    assert!(why.contains("release"), "path text says how to recover: {why}");
     s.execute("layer.new.layer", json!({})).unwrap();
     assert!(!s.is_enabled("type.togglePointParagraph"), "a pixel layer is active");
 }
