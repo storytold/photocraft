@@ -348,7 +348,7 @@ pub(crate) fn deactivate(doc: &mut Document) {
 
 /// Before an edit of the path `name` (`"work"`, or a saved path's name): whether that path is the
 /// painting symmetry in force, which the edited path then gives ([`follow_path_edit`]).
-pub(crate) fn follows_path(s: &Session, name: &str) -> bool {
+pub fn follows_path(s: &Session, name: &str) -> bool {
     let Some(st) = s.active() else { return false };
     let symmetry = st.symmetry.as_ref();
     if name == "work" {
@@ -360,7 +360,7 @@ pub(crate) fn follows_path(s: &Session, name: &str) -> bool {
 /// After an edit of the path `name` that was the painting symmetry: the symmetry follows the edited
 /// path, or ends when the path no longer gives one. The state the edit made keeps it, so Undo puts
 /// the old axis back.
-pub(crate) fn follow_path_edit(s: &mut Session, name: &str) {
+pub fn follow_path_edit(s: &mut Session, name: &str) {
     let Some(st) = s.active_mut() else { return };
     let symmetry = match name {
         "work" => st.doc.work_path.as_ref().and_then(|path| SymmetryAxis::from_path("work".into(), path).ok()).map(PaintingSymmetry::Path),

@@ -108,3 +108,63 @@ fn an_alt_drag_of_two_shape_components_previews_both_copies() {
     tool_event(&mut app, ToolEvent::Up { x: 40.0, y: 140.0 }, alt);
     assert_eq!(shape(&app), preview, "the release commits what the preview showed");
 }
+
+/// #13280 (CodeRabbit on #22587): with Select: All Layers, a raster layer active and no path targeted, an ⌥-drag of a
+/// shape previews its copy before the release selects the shape, and the release commits that outline.
+#[test]
+fn an_alt_drag_of_an_inactive_shape_previews_the_copy_it_releases() {
+    let alt = Modifiers { alt: true, ..Modifiers::NONE };
+    let mut app = app();
+    let id = app.run("shape.create", json!({"kind": "rect", "rect": [20, 20, 40, 40], "fill": "#ff0000"})).unwrap()["layer"].as_u64().unwrap();
+    app.run("layer.new.layer", json!({})).unwrap();
+    assert_ne!(app.session.active().unwrap().active_layer, Some(LayerId(id)), "a raster layer is active");
+    app.ui.tool_options.path_select_all_layers = true;
+    let shape = |app: &PhotocraftApp| {
+        let LayerContent::Shape(sh) = &app.session.active().unwrap().doc.layer(LayerId(id)).unwrap().content else { panic!("shape") };
+        sh.path.clone()
+    };
+    let before = shape(&app);
+
+    tool_event(&mut app, ToolEvent::Down { x: 40.0, y: 40.0, pressure: 1.0 }, alt);
+    tool_event(&mut app, ToolEvent::Move { x: 40.0, y: 140.0, pressure: 1.0 }, alt);
+    let state = app.session.active().unwrap();
+    let (which, preview) = path_selection_preview(&app, &state.doc).expect("the copy has a drag outline");
+    assert_eq!(which, MovedPath::Shape(id));
+    assert_eq!(preview.subpaths.len(), 2, "the source and its copy");
+    assert_eq!(preview.subpaths[..1], before.subpaths[..], "the source stays");
+    let drawn: Vec<_> =
+        overlay_paths(&app, state.doc.id).into_iter().filter(|(which, ..)| *which == PathRef::Layer(id)).map(|(_, path, _)| path.subpaths).collect();
+    assert_eq!(drawn, [super::path_ops::edit_path(&preview, PathRef::Layer(id).key()).subpaths], "the overlay draws the copy");
+
+    tool_event(&mut app, ToolEvent::Up { x: 40.0, y: 140.0 }, alt);
+    assert_eq!(shape(&app), preview, "the release commits what the preview showed");
+}
+
+/// #13280 (CodeRabbit on #22028): an ⌥-drag of a targeted vector mask's component previews the copy in the mask's
+/// outline; a plain drag keeps the stationary outline (above).
+#[test]
+fn an_alt_drag_of_a_vector_mask_component_previews_the_copy() {
+    let alt = Modifiers { alt: true, ..Modifiers::NONE };
+    let mut app = app();
+    app.run("layer.new.layer", json!({})).unwrap();
+    let layer = app.session.active().unwrap().active_layer.unwrap();
+    let mask = json!({"subpaths": [{"closed": true, "knots": [[40, 40], [100, 40], [100, 100], [40, 100]]}]});
+    app.run("layer.vectorMask.add", json!({"layer": layer.0, "path": mask})).unwrap();
+    app.ui.vector_mask_target = true;
+    let mask_path = |app: &PhotocraftApp| app.session.active().unwrap().doc.layer(layer).unwrap().vector_mask.as_ref().unwrap().path.clone();
+    let before = mask_path(&app);
+
+    tool_event(&mut app, ToolEvent::Down { x: 40.0, y: 70.0, pressure: 1.0 }, alt);
+    tool_event(&mut app, ToolEvent::Move { x: 53.0, y: 79.0, pressure: 1.0 }, alt);
+    let state = app.session.active().unwrap();
+    let (which, preview) = path_selection_preview(&app, &state.doc).expect("the copy has a drag outline");
+    assert_eq!(which, MovedPath::Mask(layer.0));
+    assert_eq!(preview.subpaths.len(), 2, "the source and its copy");
+    assert_eq!(preview.subpaths[..1], before.subpaths[..], "the source stays");
+    let drawn: Vec<_> =
+        overlay_paths(&app, state.doc.id).into_iter().filter(|(which, ..)| *which == PathRef::Layer(layer.0)).map(|(_, path, _)| path.subpaths).collect();
+    assert_eq!(drawn, [super::path_ops::edit_path(&preview, PathRef::Layer(layer.0).key()).subpaths], "the mask outline shows the copy");
+
+    tool_event(&mut app, ToolEvent::Up { x: 53.0, y: 79.0 }, alt);
+    assert_eq!(mask_path(&app), preview, "the release commits what the preview showed");
+}

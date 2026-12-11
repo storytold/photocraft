@@ -329,6 +329,16 @@ pub(crate) fn drags_as_paths(app: &PhotocraftApp, r: PathRef) -> bool {
     }
 }
 
+/// `path` after an ⌥-drag by `d` pressed at `at` with no component selected: the component under `at` within `tol` is
+/// copied, as the release copies it once it has selected that component (#13280). `None` off every component.
+pub(crate) fn duplicated_at(path: &Path, at: [f64; 2], tol: f64, d: [f64; 2]) -> Option<Path> {
+    let hit = component_at(path, at, tol)?;
+    let anchors: Vec<[usize; 2]> = hit.flat_map(|s| (0..path.subpaths.get(s).map_or(0, |sp| sp.knots.len())).map(move |k| [s, k])).collect();
+    let mut copied = path.clone();
+    photocraft_vector::edit::duplicate_subpaths(&mut copied, &anchors, d).ok()?;
+    Some(copied)
+}
+
 /// The path [`move_selected`] moves components of, with some but not all of them selected.
 fn moving_selected(app: &PhotocraftApp) -> Option<(PathRef, Path)> {
     let (r, path, heads) = selected(app)?;

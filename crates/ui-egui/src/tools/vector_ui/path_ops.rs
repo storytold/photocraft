@@ -951,10 +951,14 @@ pub(crate) enum MovedPath {
     Saved,
     /// The path of the shape layer being dragged.
     Shape(u64),
+    /// The targeted vector mask of the layer, during an ⌥-drag that copies its components (#13280). A plain drag keeps
+    /// the mask's stationary outline.
+    Mask(u64),
 }
 
 /// The outline of a Path Selection drag, moved to the offset used by [`path_selection_finish`].
-/// The preview never edits the document. A vector mask keeps its ordinary outline during a drag.
+/// The preview never edits the document. A vector mask keeps its ordinary outline during a plain drag; an ⌥-drag shows
+/// its copies.
 pub(crate) fn path_selection_preview(app: &PhotocraftApp, doc: &Document) -> Option<(MovedPath, Path)> {
     let d = app.canvas_tools.vector.path_selection.drag().filter(|d| d.owner.as_ref().is_some_and(|o| o.valid(app)))?;
     if app.session.active().is_none_or(|st| st.doc.id != doc.id) {
@@ -966,6 +970,16 @@ pub(crate) fn path_selection_preview(app: &PhotocraftApp, doc: &Document) -> Opt
     {
         // The copies of every selected component are what the release appends, so they all show (#13280).
         return Some((preview_kind(app, doc, r, &path, true)?, path));
+    }
+    if duplicates(d.mods)
+        && target_path(app).is_none()
+        && let Some(id) = path_selection_pick(app, d.start, crate::path_components::press_tolerance(app))
+        && let Some(LayerContent::Shape(shape)) = doc.layer(id).map(|layer| &layer.content)
+    {
+        // With no path targeted the release selects the shape under the press and copies its component there, so the
+        // preview shows that copy already (CodeRabbit on #22587).
+        let path = crate::path_components::duplicated_at(&shape.path, d.start, crate::path_components::press_tolerance(app), [dx, dy])?;
+        return Some((preview_kind(app, doc, PathRef::Layer(id.0), &path, true)?, path));
     }
     if let Some((r, path)) = crate::path_components::moved_selected(app, [dx, dy]) {
         return Some((preview_kind(app, doc, r, &path, false)?, path));
@@ -983,8 +997,12 @@ fn preview_kind(app: &PhotocraftApp, doc: &Document, target: PathRef, path: &Pat
         PathRef::Saved(_) => Some(MovedPath::Saved),
         PathRef::Layer(id) => {
             let layer = doc.layer(photocraft_doc::LayerId(id))?;
-            if !matches!(&layer.content, LayerContent::Shape(_)) || !crate::direct_select::writable(app, &target) {
+            if !crate::direct_select::writable(app, &target) {
                 return None;
+            }
+            if !matches!(&layer.content, LayerContent::Shape(_)) {
+                // A targeted vector mask shows its copies during an ⌥-drag; a plain drag keeps its outline still.
+                return (duplicate && targeted_vector_mask_id(app) == Some(id)).then_some(MovedPath::Mask(id));
             }
             let selection = &app.ui.direct_selection;
             if !duplicate && selection.target == Some(target) && path.subpaths.len() > 1 {
