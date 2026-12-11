@@ -385,6 +385,25 @@ impl PatternLibrary {
             None => self.items.push(pat),
         }
     }
+
+    /// [`upsert`](Self::upsert) each of `pats`, finding the ids through one index rather than a
+    /// scan of the library per pattern (a `.pat` of many patterns made the import quadratic).
+    pub fn upsert_all(&mut self, pats: impl IntoIterator<Item = Pattern>) {
+        let mut by_id: std::collections::HashMap<String, usize> = self.items.iter().enumerate().map(|(i, q)| (q.id.clone(), i)).collect();
+        for pat in pats {
+            self.stored.remove(&pat.id);
+            match by_id.get(&pat.id) {
+                Some(&i) => {
+                    self.items[i] = pat;
+                    self.pixels_rev += 1;
+                }
+                None => {
+                    by_id.insert(pat.id.clone(), self.items.len());
+                    self.items.push(pat);
+                }
+            }
+        }
+    }
 }
 
 fn hash01(x: u32, y: u32, seed: u32) -> f32 {

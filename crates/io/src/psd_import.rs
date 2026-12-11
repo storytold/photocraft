@@ -62,8 +62,9 @@ pub(crate) struct Ctx<'a> {
     pub dpi: f32,
     /// The parsed `Txt2` block (type settings EngineData lacks, e.g. optical kerning).
     pub txt2: Option<photocraft_text::engine_data::Value>,
-    /// Smart-filter caches from the global `FEid`/`FXid` blocks (filter masks, by placed id).
-    pub filter_effects: Vec<craft_psd::filter_effects::FilterEffectsItem>,
+    /// Smart-filter caches from the global `FEid`/`FXid` blocks (filter masks, by placed id;
+    /// the first item of an id wins).
+    pub filter_effects: std::collections::HashMap<String, craft_psd::filter_effects::FilterEffectsItem>,
     /// Filter-mask pixels decoded once per placed id. Each layer applies its own switches to a
     /// surface clone, sharing tile storage even when its enabled/linked state differs.
     pub filter_masks: std::collections::HashMap<String, Option<Surface>>,
@@ -408,7 +409,7 @@ impl Ctx<'_> {
         let surface = if let Some(done) = self.filter_masks.get(placed) {
             done.clone()
         } else {
-            let item = self.filter_effects.iter().find(|i| i.id == placed);
+            let item = self.filter_effects.get(placed);
             let surface = match item.map(|item| crate::smart_map::mask_surface_from_item(item, self.mask_fmt.sample)).transpose() {
                 Ok(surface) => surface.flatten(),
                 Err(e) => {
@@ -693,7 +694,7 @@ impl Ctx<'_> {
                     None => {
                         // Every distinct source is kept until the import ends, so what they add up to is
                         // bounded: past the limit the layer keeps its stored pixels, unmixed.
-                        let item = self.filter_effects.iter().find(|i| i.id == p.placed);
+                        let item = self.filter_effects.get(&p.placed);
                         // The surface keeps whole tiles over the item's rect, not its logical pixels.
                         let cost = item
                             .map_or(0, |i| photocraft_raster::tile_storage_bytes(Rect::new(i.rect.left, i.rect.top, i.rect.right, i.rect.bottom), &self.fmt));
@@ -1357,7 +1358,7 @@ fn psd_to_document_global(
         fatal_error: None,
         dpi: doc.resolution_dpi,
         txt2: global.iter().find(|(_, k, _)| k == b"Txt2").and_then(|(_, _, d)| photocraft_text::psd::parse_txt2(d)),
-        filter_effects: Vec::new(),
+        filter_effects: Default::default(),
         filter_masks: Default::default(),
         unfiltered: Default::default(),
         unfiltered_bytes: 0,
@@ -1378,7 +1379,11 @@ fn psd_to_document_global(
             return None;
         }
         match craft_psd::filter_effects::FilterEffects::parse(data) {
-            Ok(fx) => cx.filter_effects.extend(fx.items),
+            Ok(fx) => {
+                for item in fx.items {
+                    cx.filter_effects.entry(item.id.clone()).or_insert(item);
+                }
+            }
             Err(e) => cx.warn(format!("smart filter masks ({}) could not be read: {e}", String::from_utf8_lossy(key))),
         }
     }

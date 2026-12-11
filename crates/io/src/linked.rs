@@ -86,6 +86,9 @@ fn find_slice_in_blocks<'a>(blocks: impl IntoIterator<Item = (&'a [u8; 4], &'a [
         .into_iter()
         .filter(|(key, _)| matches!(*key, b"lnk2" | b"lnk3" | b"lnkD"))
         .flat_map(|(_, data)| craft_psd::smart::iter_linked_records(data))
+        // The uuid comes first in the record: compare it before decoding the file name and
+        // descriptor, which a lookup per layer would otherwise repeat for every record.
+        .filter(|record| record.uuid.is_some_and(|id| String::from_utf8_lossy(id) == uuid))
         .filter_map(|record| item_data(record.item()?))
         .find(|(id, _, _)| id == uuid)
 }
@@ -216,6 +219,13 @@ pub fn select_items(data: &[u8], keep: &dyn Fn(&str, &[u8]) -> bool) -> Result<O
     })
 }
 
+/// Every complete raw record of a block (length prefix and padding included), without decoding
+/// their file bytes: what [`contains_item`] compares against, for a caller with many lookups.
+pub fn records(data: &[u8]) -> impl Iterator<Item = &[u8]> {
+    craft_psd::smart::iter_linked_records(data).filter_map(|record| record.item().map(|_| record.raw))
+}
+
+/// Whether a complete raw record already occurs in a block, without decoding its file bytes.
 pub fn contains_item(data: &[u8], record: &[u8]) -> bool {
     craft_psd::smart::contains_linked_record(data, record)
 }
