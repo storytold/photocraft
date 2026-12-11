@@ -564,6 +564,42 @@ fn save_for_web_is_off_under_a_pending_transform() {
     assert!(crate::menus::is_enabled(&app, SAVE_FOR_WEB), "back after the box closes");
 }
 
+/// #22850: Save, Save As and Save a Copy write the committed document, so under a pending box
+/// (Select All, then Flip Horizontal in the box) they are refused rather than writing the image
+/// without the flip and marking it saved. Once the box is applied, Save As writes the flip.
+#[test]
+fn save_is_refused_under_a_pending_transform() {
+    use std::{cell::RefCell, rc::Rc};
+    let mut app = app_with_square(64, photocraft_geom::Rect::new(8, 8, 24, 24));
+    let ctx = app.ctx().clone();
+    let layer = app.session.active().unwrap().active_layer.unwrap();
+    let written: Rc<RefCell<Vec<photocraft_geom::Rect>>> = Rc::default();
+    let seen = written.clone();
+    app.services.export = Some(Box::new(move |doc, _, _| {
+        seen.borrow_mut().push(doc.layer(layer).and_then(|l| l.surface()).map_or(photocraft_geom::Rect::EMPTY, |s| s.content_bounds()));
+        Ok((Vec::new(), Vec::new()))
+    }));
+    app.services.write = Some(Box::new(|_, _| Ok(())));
+    let dir = tempfile::tempdir().unwrap();
+    let path = dir.path().join("flipped.png").to_string_lossy().into_owned();
+    app.run("select.all", json!({})).unwrap();
+    crate::menus::invoke(&mut app, &ctx, "edit.freeTransform", json!({})).unwrap();
+    crate::menus::invoke(&mut app, &ctx, "edit.transform.flipHorizontal", json!({})).unwrap();
+    for id in ["file.save", "file.saveAs", "file.saveACopy"] {
+        assert!(!crate::menus::is_enabled(&app, id), "{id} is off under the box");
+        let r = crate::menus::invoke(&mut app, &ctx, id, json!({"path": path}));
+        assert!(r.is_err(), "{id} is refused under the box: {r:?}");
+    }
+    assert!(written.borrow().is_empty(), "nothing is written without the flip: {:?}", written.borrow());
+    assert!(app.ui.transform.is_some(), "the box stays open");
+    commit(&mut app);
+    assert!(app.ui.transform.is_none(), "the box is applied");
+    crate::menus::invoke(&mut app, &ctx, "file.saveAs", json!({"path": path})).unwrap();
+    let written = written.borrow();
+    let [bounds] = written.as_slice() else { panic!("one write: {written:?}") };
+    assert!(bounds.x0 >= 32, "the saved square is mirrored into the right half: {bounds:?}");
+}
+
 /// Share exports the committed document, so, like Save for Web (#6737), it is refused while a box
 /// is pending: the picture would leave out the move. Neither the menu id nor the engine command writes.
 /// `menus::is_enabled` also needs an export service, which this test app has none of, so the

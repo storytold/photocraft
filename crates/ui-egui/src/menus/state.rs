@@ -85,6 +85,11 @@ pub fn is_enabled(app: &PhotocraftApp, id: &str) -> bool {
     if crate::crop_ui::blocks(app, id) {
         return false;
     }
+    // A pending Free Transform greys the saves, which would write the document without it (#22850),
+    // ahead of the File dialogs' own rules.
+    if crate::transform_tool::writes_document(id) && crate::transform_tool::is_enabled(app, id) == Some(false) {
+        return false;
+    }
     // Filters stay live on a type layer: choosing one asks to rasterize it (#4303).
     if crate::rasterize_prompt::filter_needs(app, id).is_some() {
         return true;

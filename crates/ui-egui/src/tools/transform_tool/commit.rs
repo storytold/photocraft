@@ -481,6 +481,17 @@ const COPY_CSS: &str = photocraft_engine::layer_css_cmds::ID;
 const SHARE_MENU: &str = "file.export.shareJpg";
 const SHARE: &str = "file.export.share";
 
+/// Save, Save As and Save a Copy: refused under an open box too, as they would write the committed
+/// document without the box and mark it saved (#22850).
+const SAVE: &str = "file.save";
+const SAVE_AS: &str = "file.saveAs";
+const SAVE_A_COPY: &str = "file.saveACopy";
+
+/// Whether `id` is one of the commands an open box refuses because it writes the document's file.
+pub(crate) fn writes_document(id: &str) -> bool {
+    matches!(id, SAVE_FOR_WEB | SAVE | SAVE_AS | SAVE_A_COPY)
+}
+
 /// While transforming, Undo and Redo apply to the box: `Some(enabled)` for those commands (and
 /// Toggle Last State, which would change the document under the box), `None` for the rest.
 pub fn is_enabled(app: &PhotocraftApp, id: &str) -> Option<bool> {
@@ -518,7 +529,8 @@ pub fn is_enabled(app: &PhotocraftApp, id: &str) -> Option<bool> {
         "edit.toggleLastState" | "history.selectState" | "edit.contentAwareScale" | "edit.puppetWarp" => Some(false),
         // Save for Web exports the committed document and would ignore the pending box (#6737).
         // Copy CSS, likewise, would copy the layers' bounds from before the box.
-        SAVE_FOR_WEB | COPY_CSS | SHARE_MENU | SHARE => Some(false),
+        // Save, Save As and Save a Copy, likewise, would save without the box (#22850).
+        SAVE_FOR_WEB | COPY_CSS | SHARE_MENU | SHARE | SAVE | SAVE_AS | SAVE_A_COPY => Some(false),
         // Rotate and Flip turn the box (not while warping, where the mesh is the box).
         _ if preset_for_command(id).is_some() => Some(t.session.warp().is_none()),
         // Editable type can't be distorted (#2630, as #2701 rules for the menus outside a box).
@@ -541,7 +553,18 @@ pub(super) fn moves_type(app: &PhotocraftApp, t: &FreeTransform) -> bool {
 fn box_command(id: &str) -> bool {
     matches!(
         id,
-        "edit.undo" | "edit.redo" | "edit.toggleLastState" | "edit.contentAwareScale" | "edit.puppetWarp" | SAVE_FOR_WEB | COPY_CSS | SHARE_MENU | SHARE
+        "edit.undo"
+            | "edit.redo"
+            | "edit.toggleLastState"
+            | "edit.contentAwareScale"
+            | "edit.puppetWarp"
+            | SAVE_FOR_WEB
+            | COPY_CSS
+            | SHARE_MENU
+            | SHARE
+            | SAVE
+            | SAVE_AS
+            | SAVE_A_COPY
     ) || preset_for_command(id).is_some()
 }
 
@@ -554,9 +577,17 @@ pub fn intercept(app: &mut PhotocraftApp, id: &str) -> Option<Result<serde_json:
     match id {
         "edit.undo" => Some(Ok(step(app, false))),
         "edit.redo" => Some(Ok(step(app, true))),
-        "edit.toggleLastState" | "history.selectState" | "edit.contentAwareScale" | "edit.puppetWarp" | SAVE_FOR_WEB | COPY_CSS | SHARE_MENU | SHARE => {
-            Some(Err("Commit or cancel the transform first".into()))
-        }
+        "edit.toggleLastState"
+        | "history.selectState"
+        | "edit.contentAwareScale"
+        | "edit.puppetWarp"
+        | SAVE_FOR_WEB
+        | COPY_CSS
+        | SHARE_MENU
+        | SHARE
+        | SAVE
+        | SAVE_AS
+        | SAVE_A_COPY => Some(Err("Commit or cancel the transform first".into())),
         _ => {
             let preset = preset_for_command(id)?;
             if warping {

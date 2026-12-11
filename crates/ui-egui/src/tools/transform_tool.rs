@@ -41,7 +41,7 @@ pub use begin::{
     warps_type,
 };
 pub(crate) use begin::{begin_content_aware, begin_from_controls};
-pub(crate) use commit::{SAVE_FOR_WEB, committing};
+pub(crate) use commit::{SAVE_FOR_WEB, committing, writes_document};
 pub use commit::{apply_click, auto_commit, cancel, commit, end_if_left, follow_edits, intercept, is_enabled, on_job_event};
 #[cfg(test)]
 pub(crate) use draw::styled_composite;
