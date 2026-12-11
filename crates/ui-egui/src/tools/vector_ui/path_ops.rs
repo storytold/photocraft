@@ -850,6 +850,10 @@ impl PathSelectionPass<'_> {
             if !drag.owner.as_ref().is_some_and(|owner| owner.valid(app)) {
                 return None;
             }
+            // An Alt-drag copies the components by the pointer's travel (#13280), as the preview shows them.
+            if duplicates(drag.mods) && duplicates_on_release(app, drag.start, offset) {
+                return Some(offset);
+            }
             // With nothing targeted, the release selects the shape under the press and moves that one: the same pick,
             // so Select: Active Layers skips the unselected shapes here too.
             let target = target_path_ref(app).or_else(|| {
@@ -1074,6 +1078,18 @@ pub fn path_selection_finish(app: &mut PhotocraftApp, start: [f64; 2], end: [f64
 /// ⌥ with ⇧, ⌘ or Ctrl was not measured and moves as before.
 pub(super) fn duplicates(mods: craft::keymap::Mods) -> bool {
     mods.alt && !mods.shift && !mods.cmd && !mods.ctrl
+}
+
+/// Whether an Alt-drag pressed at `start` copies components when released, as [`path_selection_preview`] shows: the
+/// selected components, or with no path targeted the component of the shape under the press.
+fn duplicates_on_release(app: &PhotocraftApp, start: [f64; 2], offset: [f64; 2]) -> bool {
+    if crate::path_components::duplicated_selected(app, offset).is_some() {
+        return true;
+    }
+    let Some(st) = app.session.active() else { return false };
+    target_path(app).is_none()
+        && path_selection_pick(app, start, crate::path_components::press_tolerance(app))
+            .is_some_and(|id| matches!(st.doc.layer(id).map(|layer| &layer.content), Some(LayerContent::Shape(_))))
 }
 
 /// [`path_selection_finish`] for a drag View › Snap To pulled `snap` further than the pointer went (#19817), and for a
