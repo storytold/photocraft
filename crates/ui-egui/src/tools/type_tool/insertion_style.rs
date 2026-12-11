@@ -159,15 +159,9 @@ pub(super) fn remember_selection(app: &mut PhotocraftApp, selection: TextSelecti
     remember_range(app, range.start, range.end);
 }
 
-/// Remembers the current type-edit selection's character runs (#18251).
-pub(crate) fn remember_current_selection(app: &mut PhotocraftApp) {
-    let Some([a, b]) = crate::type_tool::selected_range(app) else { return };
-    remember_range(app, a, b);
-}
-
 fn remember_range(app: &mut PhotocraftApp, a: usize, b: usize) {
-    let Some(ed) = app.ui.text_edit.clone() else { return };
-    let Some(t) = app.session.active().and_then(|st| text_layer(&st.doc, LayerId(ed.layer))) else { return };
+    let Some(layer) = app.ui.text_edit.as_ref().map(|ed| ed.layer) else { return };
+    let Some(t) = app.session.active().and_then(|st| text_layer(&st.doc, LayerId(layer))) else { return };
     let n = t.text.chars().count();
     let (a, b) = (a.min(b).min(n), a.max(b).min(n));
     if a >= b {
@@ -193,12 +187,6 @@ fn remember_range(app: &mut PhotocraftApp, a: usize, b: usize) {
         return;
     }
     app.ui.styled_text_clipboard = Some(StyledTextClipboard { text, runs });
-    // Rename only the open type-edit History step, so Copy does not retitle an earlier create.
-    if let Some(st) = app.session.active_mut()
-        && st.coalesce.as_deref() == Some(ed.session.as_str())
-    {
-        st.history.set_current_label("Copy Text");
-    }
 }
 
 /// When `text` still matches the in-app styled copy, its character runs for a paste at `start`.
@@ -228,7 +216,7 @@ fn run_props(start: usize, end: usize, style: &photocraft_doc::text::CharStyle) 
         "weight": style.weight,
         "italic": style.italic,
         "size": style.size_pt,
-        // Lossless: the float channels and the alpha, not an 8-bit opaque hex.
+        // The float channels and the alpha, not an 8-bit opaque hex; a CMYK or Lab colour arrives as its sRGB conversion.
         "color": [rgb[0], rgb[1], rgb[2], style.color.alpha],
         "tracking": style.tracking,
         "baselineShift": style.baseline_shift_pt,
@@ -288,7 +276,21 @@ fn run_props(start: usize, end: usize, style: &photocraft_doc::text::CharStyle) 
         Digits::Kannada => "kannada",
         Digits::Malayalam => "malayalam",
     });
+    drop_out_of_limit_metrics(&mut run);
     run
+}
+
+/// Removes the metric keys `type.edit` would refuse (an imported size or a scaled leading outside its limits), so the
+/// pasted run inherits that metric from the caret's style instead of the whole paste being refused.
+fn drop_out_of_limit_metrics(run: &mut serde_json::Value) {
+    for key in ["size", "tracking", "leading", "baselineShift", "horizontalScale", "verticalScale", "kerning"] {
+        let Some(value) = run.get(key).cloned() else { continue };
+        let probe = json!({ key: value });
+        let refused = photocraft_engine::type_cmds::check_size_tracking(&probe).is_err() || photocraft_engine::type_cmds::check_kerning(&probe).is_err();
+        if refused && let Some(object) = run.as_object_mut() {
+            object.remove(key);
+        }
+    }
 }
 
 /// Replace and style the inserted characters atomically, including paste and a composition's marked text.
@@ -329,12 +331,6 @@ pub(super) fn replace(app: &mut PhotocraftApp, start: usize, end: usize, text: &
         app.ui.status = e;
         app.ui.status_error = true;
         return false;
-    }
-    if kind == EditKind::Pasted
-        && let Some(st) = app.session.active_mut()
-    {
-        // While editing, Edit › Undo names the paste; the session still commits as one History step.
-        st.history.set_current_label("Paste Text");
     }
     if let Some(ed) = app.ui.text_edit.as_mut() {
         ed.caret = caret;

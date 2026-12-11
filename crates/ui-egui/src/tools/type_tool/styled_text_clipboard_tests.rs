@@ -71,10 +71,7 @@ fn paste_keeps_copied_character_runs_when_clipboard_text_matches() {
         .unwrap();
 
     begin_edit(&mut app, LayerId(hello));
-    if let Some(ed) = app.ui.text_edit.as_mut() {
-        (ed.anchor, ed.caret) = (0, 5);
-    }
-    super::remember_current_selection(&mut app);
+    super::remember_selection(&mut app, TextSelection::new(0, 5));
     let clip = app.ui.styled_text_clipboard.clone().expect("styled copy stored");
     assert_eq!(clip.text, "Hello");
     assert_eq!(clip.runs.len(), 1);
@@ -102,10 +99,10 @@ fn paste_keeps_copied_character_runs_when_clipboard_text_matches() {
     assert!(hello_style.underline);
     assert!((hello_style.tracking - 200.0).abs() < f32::EPSILON);
     assert_eq!(hello_style.weight, 700);
-    assert_eq!(undo_label(&app).as_deref(), Some("Paste Text"));
 }
 
-/// After a type-edit step exists, Copy renames that step "Copy Text" for Edit › Undo.
+/// Copy changes nothing in the document, so it no longer renames the open type-edit step (it once named it "Copy Text"):
+/// the step keeps its own History name.
 #[test]
 fn copy_renames_the_open_type_edit_history_step() {
     let mut app = app();
@@ -113,11 +110,8 @@ fn copy_renames_the_open_type_edit_history_step() {
     begin_edit(&mut app, LayerId(id));
     assert!(LayerHost::new(&mut app, LayerId(id)).replace(2..2, "c", EditKind::Typed).is_some());
     assert_eq!(undo_label(&app).as_deref(), Some("Edit Type"));
-    if let Some(ed) = app.ui.text_edit.as_mut() {
-        (ed.anchor, ed.caret) = (0, 2);
-    }
-    super::remember_current_selection(&mut app);
-    assert_eq!(undo_label(&app).as_deref(), Some("Copy Text"));
+    super::remember_selection(&mut app, TextSelection::new(0, 2));
+    assert_eq!(undo_label(&app).as_deref(), Some("Edit Type"));
     assert_eq!(app.ui.styled_text_clipboard.clone().expect("stored").text, "Ab");
 }
 
@@ -132,10 +126,7 @@ fn paste_of_other_text_uses_caret_style() {
     let target =
         app.run("type.create", json!({"text": "Base", "font": "Inter", "size": 48, "color": "#ff0000", "x": 20, "y": 140})).unwrap()["layer"].as_u64().unwrap();
     begin_edit(&mut app, LayerId(source));
-    if let Some(ed) = app.ui.text_edit.as_mut() {
-        (ed.anchor, ed.caret) = (0, 5);
-    }
-    super::remember_current_selection(&mut app);
+    super::remember_selection(&mut app, TextSelection::new(0, 5));
     assert!(app.ui.styled_text_clipboard.is_some(), "the copy is stored");
 
     begin_edit(&mut app, LayerId(target));
@@ -147,7 +138,6 @@ fn paste_of_other_text_uses_caret_style() {
     assert_eq!(t.text, "BaseOther");
     let styles: Vec<_> = t.char_runs().into_iter().map(|r| (r.len, r.style.size_pt, r.style.color.to_rgba8())).collect();
     assert!(styles.iter().all(|(_, size, color)| *size == 48.0 && color[..3] == [255, 0, 0]), "one caret style, none of the copy's: {styles:?}");
-    assert_eq!(undo_label(&app).as_deref(), Some("Paste Text"));
 }
 
 /// Cut goes through the editor's own path (the host's copy, then deleting the selection) and the pasted text still
@@ -186,7 +176,7 @@ fn cut_removes_the_text_and_keeps_its_character_runs_for_paste() {
 }
 
 /// Copy stores the underline, size and colour of a whole-layer selection (what the first cut test checked; the cut
-/// itself is in the next test).
+/// itself is in the test above).
 #[test]
 fn copy_stores_character_runs_of_a_whole_layer() {
     let mut app = app();
@@ -207,10 +197,7 @@ fn copy_stores_character_runs_of_a_whole_layer() {
         .as_u64()
         .unwrap();
     begin_edit(&mut app, LayerId(id));
-    if let Some(ed) = app.ui.text_edit.as_mut() {
-        (ed.anchor, ed.caret) = (0, 2);
-    }
-    super::remember_current_selection(&mut app);
+    super::remember_selection(&mut app, TextSelection::new(0, 2));
     let clip = app.ui.styled_text_clipboard.clone().expect("styled copy stored");
     assert_eq!(clip.text, "Hi");
     assert_eq!(clip.runs[0].1.size_pt, 36.0);
@@ -227,6 +214,26 @@ fn copied_run_props_keep_alpha_and_clear_the_language() {
     let color = run["color"].as_array().expect("colour as float channels");
     assert!((color[3].as_f64().unwrap() - 0.5).abs() < 1e-6, "alpha kept: {color:?}");
     assert!(run["language"].is_null(), "an absent language is sent as null");
+}
+
+/// A copied run whose size lies outside `type.edit`'s limits (an imported or resolution-scaled value) still pastes: the
+/// out-of-limit metric is left to the caret's style rather than the whole paste being refused.
+#[test]
+fn paste_of_a_run_with_an_out_of_limit_size_still_inserts() {
+    let mut app = app();
+    let target =
+        app.run("type.create", json!({"text": "Base", "font": "Inter", "size": 24, "color": "#0000ff", "x": 20, "y": 140})).unwrap()["layer"].as_u64().unwrap();
+    app.ui.styled_text_clipboard = Some(crate::state::StyledTextClipboard {
+        text: "Hello".into(),
+        runs: vec![(5, photocraft_doc::text::CharStyle { size_pt: 5000.0, tracking: 20_000.0, underline: true, ..Default::default() })],
+    });
+    begin_edit(&mut app, LayerId(target));
+    assert!(LayerHost::new(&mut app, LayerId(target)).replace(4..4, "Hello", EditKind::Pasted).is_some(), "the paste goes through");
+    let t = text_of(&app, LayerId(target));
+    assert_eq!(t.text, "BaseHello");
+    let styles: Vec<_> = t.char_runs().into_iter().map(|r| r.style).collect();
+    assert!(styles.iter().all(|s| s.size_pt == 24.0), "the size comes from the caret's style: {styles:?}");
+    assert!(styles.iter().any(|s| s.underline), "the in-limit parts of the copied style apply");
 }
 
 /// A Paste with parameters (`as`) while editing type reaches the engine, not the editor's plain Paste.

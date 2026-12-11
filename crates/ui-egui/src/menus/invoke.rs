@@ -783,23 +783,28 @@ fn invoke_type_command(app: &mut PhotocraftApp, ctx: &egui::Context, id: &str, p
             fire(ctx, CommandRef::new(EditCommands::SelectAll.id()), FireSource::Menu);
             Some(Ok(Value::Null))
         }
-        // Copy/Cut while editing type: keep character runs in-app, then let the editor put plain text on the
-        // system clipboard (#18251). Paste goes to the editor too, so it can restore those runs.
-        "edit.copy" | "edit.cut" if app.ui.text_edit.is_some() => {
+        // Copy/Cut/Paste while the type editor holds the keyboard: the editor takes the framework's `EditCommands` itself
+        // (its copy hook keeps the character runs, #18251). Without the editor's focus (an options-bar combo, a panel) the
+        // engine paths below stay in charge, so an image or a copied layer still pastes.
+        "edit.copy" | "edit.cut" if app.ui.text_edit.is_some() && type_editor_has_focus(ctx) => {
             use craft::ui::runtime::commands::{CommandSet, EditCommands, FireSource, fire};
-            crate::type_tool::insertion_style_remember_current(app);
             let command = if id == "edit.cut" { EditCommands::Cut } else { EditCommands::Copy };
             fire(ctx, CommandRef::new(command.id()), FireSource::Menu);
             Some(Ok(Value::Null))
         }
         // Only a bare Paste: one with parameters (such as `as`) stays on the engine path.
-        "edit.paste" if app.ui.text_edit.is_some() && params.as_object().is_none_or(|object| object.is_empty()) => {
+        "edit.paste" if app.ui.text_edit.is_some() && type_editor_has_focus(ctx) && params.as_object().is_none_or(|object| object.is_empty()) => {
             use craft::ui::runtime::commands::{CommandSet, EditCommands, FireSource, fire};
             fire(ctx, CommandRef::new(EditCommands::Paste.id()), FireSource::Menu);
             Some(Ok(Value::Null))
         }
         _ => None,
     }
+}
+
+/// Whether keyboard focus is on a framework text editor (the type editor is the one open while `text_edit` is set).
+fn type_editor_has_focus(ctx: &egui::Context) -> bool {
+    craft::ui::runtime::focus::focused_rec(ctx).is_some_and(|rec| rec.stop.text && !rec.stop.host)
 }
 
 fn type_command_target(app: &PhotocraftApp) -> Option<Value> {
