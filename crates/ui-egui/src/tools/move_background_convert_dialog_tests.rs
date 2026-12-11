@@ -1,3 +1,4 @@
+use craft::behavior::geometry::SnapKind;
 use craft::ui::dialog::{HostedAlert, StackDialog};
 use egui::{Key, Modifiers};
 use serde_json::json;
@@ -47,6 +48,42 @@ fn the_background_drag_reads_the_offset_then_enter_converts_without_moving() {
         let converted = state.active_layer.expect("the conversion selects its normal layer");
         assert_eq!(state.doc.layer(converted).unwrap().surface().unwrap().content_bounds(), bounds);
         assert_eq!(state.history.past_len(), before + 1);
+    }
+}
+
+#[test]
+fn returning_near_the_press_snaps_the_background_readout_without_moving_it() {
+    for snap in [true, false] {
+        let mut app = app(8);
+        app.ui.extras.snap = snap;
+        app.ui.view.snap_to.layers = true;
+        app.ui.view.snap_to.document_bounds = false;
+        app.ui.view.snap_to.grid = false;
+        app.ui.view.snap_to.guides = false;
+        app.ui.view.show.smart_guides = true;
+        app.ui.views[0].zoom = 1.0;
+        app.ui.views[0].clear_pending();
+        testing::shown(&mut app);
+        assert_eq!(app.current_zoom(), 1.0);
+
+        let state = app.session.active().unwrap();
+        let doc = state.doc.clone();
+        let before = state.history.past_len();
+        assert!(drag_until_held(&mut app).is_some(), "the drag first leaves the press");
+        let back = tool_event_response(&mut app, ToolEvent::Move { x: 22.0, y: 22.0, pressure: 1.0 }, Modifiers::NONE);
+        let readout = back.readout.expect("the drag still has its readout on the way back");
+        let expected = if snap { ["0 px", "0 px"] } else { ["2 px", "2 px"] };
+        assert_eq!(readout.rows.into_iter().map(|(_, value)| value).collect::<Vec<_>>(), expected, "Snap={snap}");
+        assert_eq!(back.snapped.iter().any(|line| line.kind == SnapKind::LayerEdge), snap, "Snap={snap}");
+        assert!(app.canvas_tools.mover.offset().is_none(), "the drag has no pixel preview offset");
+        assert!(app.canvas_tools.mover.layer_drag().is_none(), "the drag cannot transfer a layer");
+        assert!(alerts::prompt_tagged::<BackgroundTarget>(&app).is_none(), "the prompt waits for release");
+
+        tool_event(&mut app, ToolEvent::Up { x: 22.0, y: 22.0 }, Modifiers::NONE);
+        assert!(alerts::prompt_tagged::<BackgroundTarget>(&app).is_some());
+        let state = app.session.active().unwrap();
+        assert!(std::sync::Arc::ptr_eq(&state.doc, &doc), "the Background is untouched while awaiting confirmation");
+        assert_eq!(state.history.past_len(), before);
     }
 }
 

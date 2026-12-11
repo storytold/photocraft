@@ -149,9 +149,9 @@ impl MoveTool {
         self.run.as_ref().map(|run| run.kind == Kind::Pixels)
     }
 
-    /// The moved layers' box at the press and the drag offset so far; `None` outside a layer drag.
+    /// The layers' press box and the drag offset so far, including a Background held for conversion.
     pub(crate) fn dragged_box(&self) -> Option<([f64; 4], [f64; 2])> {
-        let r = self.run.as_ref().filter(|r| matches!(r.kind, Kind::Layers | Kind::LockedDrag))?;
+        let r = self.run.as_ref().filter(|r| matches!(r.kind, Kind::Layers | Kind::LockedDrag | Kind::Background(_)))?;
         Some((r.box_rect?, r.delta))
     }
 
