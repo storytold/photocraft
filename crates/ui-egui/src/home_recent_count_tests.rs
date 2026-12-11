@@ -92,6 +92,22 @@ fn home_stats_a_bounded_number_of_recent_files_per_pass() {
     assert_eq!((1..=100).filter(|i| h.query_by_label(&format!("full{i:03}.psd")).is_some()).count(), 100, "all 100 are listed");
 }
 
+/// A focus gain makes every card due a new stat, also those past the first pass's stats: they stay due in the
+/// passes that follow, when the window's focus event is gone and their last stat is younger than the recheck interval.
+#[test]
+fn home_restats_every_recent_file_after_a_focus_gain() {
+    let mut h = full_history();
+    h.run_steps(20);
+    assert_eq!(statted(&h).len(), 100);
+    h.state().0.thumbnail_cache.lock().unwrap().set_recheck(std::time::Duration::from_secs(3600));
+    h.event(egui::Event::WindowFocused(true));
+    h.step();
+    let stale = h.state().0.thumbnail_cache.lock().unwrap().stale_since_focus();
+    assert!(stale > 0, "one pass does not stat all 100 again");
+    h.run_steps(20);
+    assert_eq!(h.state().0.thumbnail_cache.lock().unwrap().stale_since_focus(), 0, "later passes stat the rest after the focus gain");
+}
+
 /// With Recent File List Contains at 0, Home lists no files but keeps the drop card, as with Show
 /// Home Recent Files off.
 #[test]
