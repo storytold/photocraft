@@ -485,6 +485,8 @@ fn text_gradient(s: &mut Session, id: photocraft_doc::LayerId, g: &GradientPrese
                 interpolation: None,
             });
         }
+        // The compositor skips every effect while the master switch is off.
+        layer.effects.enabled = true;
         Ok(())
     })
 }

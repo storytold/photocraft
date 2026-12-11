@@ -131,3 +131,23 @@ fn gradient_selection_updates_visible_overlay_after_hidden_one() {
     s.execute("edit.undo", json!({})).unwrap();
     assert_eq!(s.active().unwrap().doc.layer(id).unwrap().effects.items, before);
 }
+
+/// A preset still shows on text whose Effects row is hidden (master switch off).
+#[test]
+fn gradient_selection_shows_overlay_when_effects_are_hidden() {
+    let (mut s, id) = text_session();
+    s.execute("layer.layerStyle.dropShadow", json!({"distance": 7})).unwrap();
+    s.execute("layer.setEffectsVisible", json!({"visible": false})).unwrap();
+    assert!(!s.active().unwrap().doc.layer(id).unwrap().effects.enabled);
+    let doc = &s.active().unwrap().doc;
+    let before = photocraft_compose::render(doc, doc.bounds());
+    s.execute("gradient.presets.select", json!({"stops": [[0, "#ff0000"], [1, "#0000ff"]]})).unwrap();
+    let layer = s.active().unwrap().doc.layer(id).unwrap();
+    assert!(layer.effects.enabled, "the master switch is turned on so the overlay is drawn");
+    let doc = &s.active().unwrap().doc;
+    assert_ne!(photocraft_compose::render(doc, doc.bounds()).px, before.px, "the gradient changes the rendered text");
+    s.execute("edit.undo", json!({})).unwrap();
+    let layer = s.active().unwrap().doc.layer(id).unwrap();
+    assert!(!layer.effects.enabled, "undo restores the hidden Effects row");
+    assert_eq!(layer.effects.items.len(), 1);
+}
