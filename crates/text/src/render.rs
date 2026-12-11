@@ -252,11 +252,11 @@ fn draw(layout: &TextLayout, transform: &Xform, sink: &mut impl LineSink, only: 
 /// Glyphs decoded and flattened together before their lines go to the sink: enough to keep every
 /// core busy, few enough that the recorded lines stay small beside the coverage buffer.
 #[cfg(not(target_arch = "wasm32"))]
-const GLYPH_BATCH: usize = 2048;
+const GLYPH_BATCH: usize = 1024;
 
-/// The most lines one glyph of a batch records, so a batch holds at most [`GLYPH_BATCH`] times
-/// this many (64 MiB). A glyph that draws more, a hostile outline or a huge size, records none
-/// and is drawn straight into the sink in its turn instead.
+/// The most lines one glyph of a batch records. Recording and replay each hold at most
+/// [`GLYPH_BATCH`] times this many lines (64 MiB for both together). A glyph that draws more
+/// records none and is drawn straight into the sink in its turn instead.
 #[cfg(not(target_arch = "wasm32"))]
 const GLYPH_LINES: usize = 1024;
 
@@ -302,7 +302,10 @@ fn draw_glyphs<'a>(
                 lines.0
             })
             .collect();
-        let mut lines = Vec::new();
+        // Reserve the exact maximum replay length for this batch; geometric growth could
+        // otherwise put the recording and replay allocations over the joint line bound.
+        let replay_len = recorded.iter().filter_map(Option::as_ref).map(Vec::len).sum();
+        let mut lines = Vec::with_capacity(replay_len);
         for (g, recorded) in batch.iter().zip(recorded) {
             match recorded {
                 Some(glyph) => lines.extend(glyph),

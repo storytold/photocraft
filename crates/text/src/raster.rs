@@ -102,6 +102,28 @@ impl LineSink for Bounds {
     }
 }
 
+/// Estimate overlap work from the visible row spans. If duplicated visits alone exceed
+/// a serial walk, handing each line to the serial accumulator does less work.
+#[cfg(not(target_arch = "wasm32"))]
+fn serial_is_cheaper(lines: &[Line], height: usize, band_rows: usize) -> bool {
+    let (mut serial_rows, mut duplicated_rows) = (0u64, 0u64);
+    for &(p0, p1) in lines {
+        if p0.1 == p1.1 || !p0.1.is_finite() || !p1.1.is_finite() {
+            continue;
+        }
+        let first = p0.1.min(p1.1).clamp(0.0, height as f64).floor() as usize;
+        let end = p0.1.max(p1.1).clamp(0.0, height as f64).ceil() as usize;
+        if end <= first {
+            continue;
+        }
+        let n = (end - first) as u64;
+        let extra_bands = ((end - 1) / band_rows - first / band_rows) as u64;
+        serial_rows = serial_rows.saturating_add(n);
+        duplicated_rows = duplicated_rows.saturating_add(n.saturating_mul(extra_bands));
+    }
+    duplicated_rows > serial_rows
+}
+
 impl LineSink for Coverage {
     fn line(&mut self, p0: (f64, f64), p1: (f64, f64)) {
         Coverage::line(self, p0, p1);
@@ -121,14 +143,14 @@ impl LineSink for Coverage {
         /// Above this many rows, rounding a row's y to f32 can move it more than the band margin.
         const MAX_BANDED_ROWS: usize = 1 << 24;
         let threads = rayon::current_num_threads();
-        if lines.len() < PARALLEL_LINES || threads < 2 || width == 0 || height == 0 || height > MAX_BANDED_ROWS {
+        // At most `height` rows, so a band's slots never outnumber the accumulator's.
+        let band_rows = height.div_ceil(threads * 4).max(16).min(height);
+        if lines.len() < PARALLEL_LINES || threads < 2 || width == 0 || height == 0 || height > MAX_BANDED_ROWS || serial_is_cheaper(lines, height, band_rows) {
             for &(p0, p1) in lines {
                 Coverage::line(self, p0, p1);
             }
             return;
         }
-        // At most `height` rows, so a band's slots never outnumber the accumulator's.
-        let band_rows = height.div_ceil(threads * 4).max(16).min(height);
         self.acc.par_chunks_mut(band_rows * width).enumerate().for_each(|(i, band)| {
             let start = i * band_rows * width;
             let end = start + band.len();
@@ -428,4 +450,15 @@ mod tests {
         let exact = std::f32::consts::PI * 225.0;
         assert!((a - exact).abs() / exact < 0.005, "{a} vs {exact}");
     }
+}
+
+#[cfg(all(test, not(target_arch = "wasm32")))]
+#[test]
+fn long_edges_select_serial_without_disabling_banding_for_short_edges() {
+    let long = [((0.5, -5.0), (4.5, 400.0)); 8];
+    let short = [((0.5, 2.0), (4.5, 7.0)); 8];
+    let outside = [((0.5, 400.0), (4.5, 900.0)); 8];
+    assert!(serial_is_cheaper(&long, 256, 16));
+    assert!(!serial_is_cheaper(&short, 256, 16));
+    assert!(!serial_is_cheaper(&outside, 256, 16));
 }
