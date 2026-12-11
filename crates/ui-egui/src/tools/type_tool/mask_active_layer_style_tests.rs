@@ -314,11 +314,15 @@ fn a_shown_layer_size_outside_the_create_range_keeps_the_tool_size() {
     // fresh mask.
     let (mut app, id) = txt_active(800.0);
     app.run("type.edit", json!({"layer": id.0, "transform": [4.0, 0.0, 0.0, 0.7, 60.0, 120.0]})).unwrap();
+    // The active text layer's contextual task bar would sit over the click below.
+    app.ui.panels.context_task_bar = false;
     mask(&mut app, (60.0, 300.0), "MASK");
     assert_eq!(mask_style(&app), ("Inter".into(), "Bold".into(), 48.0), "the tool's size, not the 1338 pt the create refuses");
     // And the corrupt-document case below the accepted minimum.
     let (mut app, id) = txt_active(80.0);
     corrupt_layer_size(&mut app, id, 0.0);
+    // The active text layer's contextual task bar would sit over the click below.
+    app.ui.panels.context_task_bar = false;
     mask(&mut app, (60.0, 300.0), "MASK");
     assert_eq!(mask_style(&app), ("Inter".into(), "Bold".into(), 48.0), "the tool's size, not the 0 pt the create refuses");
 }
