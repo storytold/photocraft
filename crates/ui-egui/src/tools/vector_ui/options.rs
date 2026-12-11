@@ -6,7 +6,7 @@ use craft::draw::ui::pen::PathOptionsPopover;
 use craft::draw::ui::shape::{self as fw, Arrowheads, ArrowheadsPopover, ShapePanel, StrokeCells, VectorMode, VectorModeSelect};
 use craft::theme::Srgba;
 use craft::ui::choice::Checkbox;
-use craft::ui::contract::{Bind, Props as _, Show as _, ShowContainer as _, SideLabel, bind_tracked};
+use craft::ui::contract::{Bind, Props as _, Show as _, ShowContainer as _, SideLabel, bind_tracked, clicked};
 use craft::ui::display::{Divider, Text};
 use craft::ui::form::Field;
 use craft::ui::layout_components::Row;
@@ -298,6 +298,12 @@ fn pen_bar(app: &mut PhotocraftApp, ui: &mut egui::Ui, tool: Tool, open: &mut Ba
 fn path_options_gear(app: &mut PhotocraftApp, ui: &mut egui::Ui, open: &mut bool) {
     let mut shown = super::path_options(app);
     let out = PathOptionsPopover::new(label(tl!("Set additional pen and path options")), Bind::bound(&mut shown)).show(ui, open);
+    // The framework's popover hangs from its gear with a manual opener and leaves the click to the host: without this
+    // the gear never opens it. storytold/craft-libs#2228 moves the toggle into the popover; take this out with that
+    // pin bump.
+    if clicked(&out.response) {
+        *open = !*open;
+    }
     if out.edit.is_some() {
         super::store_path_options(app, &shown);
     }
