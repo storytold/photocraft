@@ -2,33 +2,33 @@ use std::cell::RefCell;
 use std::rc::Rc;
 use std::sync::{Arc, Mutex};
 
+use craft::host::{PickKind, PickRequest, Picked, ScriptedFiles};
 use egui_kittest::Harness;
 use egui_kittest::kittest::Queryable;
 use serde_json::json;
 
 use crate::PhotocraftApp;
-use crate::file_dialog::{FileDialogAnswer, FileDialogRequest};
 
-type Requests = Rc<RefCell<Vec<FileDialogRequest>>>;
 type Paths = Rc<RefCell<Vec<String>>>;
 type Opened = Arc<Mutex<Vec<String>>>;
 
-fn click(h: &mut Harness<'_, PhotocraftApp>, label: &str) {
+fn click(h: &mut Harness<'_, Box<PhotocraftApp>>, label: &str) {
     h.get_by_label(label).click();
     h.run_steps(2);
 }
 
-fn harness(answers: Vec<&str>, open_result: Option<Result<(), &'static str>>) -> (Harness<'static, PhotocraftApp>, Requests, Paths, Opened) {
+fn harness(answers: Vec<&str>, open_result: Option<Result<(), &'static str>>) -> (Harness<'static, Box<PhotocraftApp>>, Arc<ScriptedFiles>, Paths, Opened) {
     let written: Paths = Rc::default();
     let written_log = written.clone();
     let opened: Opened = Arc::default();
     let opened_log = opened.clone();
-    let (picker, requests) = crate::file_dialog::fake(answers.into_iter().map(|a| Some(FileDialogAnswer::SaveTo(a.into()))).collect());
+    let files = Arc::new(ScriptedFiles::answering(answers.into_iter().map(|a| Picked::Saved { path: a.into(), file_type: None })));
+    let scripted = files.clone();
 
     let mut h = Harness::builder().with_size(egui::vec2(1100.0, 760.0)).with_max_steps(64).build_eframe(move |cc| {
         PhotocraftApp::setup_context(&cc.egui_ctx, Default::default());
         let services = crate::Services {
-            file_dialog: Some(picker),
+            files: Some(files.clone()),
             write: Some(Box::new(move |path: &str, _| {
                 written_log.borrow_mut().push(path.to_string());
                 Ok(())
@@ -47,20 +47,21 @@ fn harness(answers: Vec<&str>, open_result: Option<Result<(), &'static str>>) ->
     let ctx = h.ctx.clone();
     crate::menus::invoke(h.state_mut(), &ctx, "edit.keyboardShortcuts", json!({})).unwrap();
     h.run_steps(4);
-    (h, requests, written, opened)
+    (h, scripted, written, opened)
 }
 
 #[test]
 fn summarize_suggests_htm_and_opens_saved_file() {
-    let (mut h, requests, written, opened) = harness(vec!["/tmp/Defaults.htm", "/tmp/Defaults.kys"], Some(Ok(())));
-    let ctx = h.ctx.clone();
+    let (mut h, files, written, opened) = harness(vec!["/tmp/Defaults.htm", "/tmp/Defaults.kys"], Some(Ok(())));
     click(&mut h, "Summarize…");
-    h.state_mut().poll_file_dialog(&ctx, None);
-    click(&mut h, "Export…");
-    h.state_mut().poll_file_dialog(&ctx, None);
+    h.state_mut().poll_file_dialog();
+    click(&mut h, "Export");
+    click(&mut h, "Photoshop Keyboard Shortcuts (.kys)");
+    h.state_mut().poll_file_dialog();
 
-    let reqs = requests.borrow();
-    assert!(matches!(&reqs[0], FileDialogRequest::Save { suggested } if suggested.ends_with(".htm")), "{reqs:?}");
+    let reqs: Vec<PickRequest> = files.requests();
+    assert_eq!(reqs[0].kind, PickKind::Save);
+    assert!(reqs[0].file_name.as_deref().is_some_and(|name| name.ends_with(".htm")), "{reqs:?}");
     assert_eq!(written.borrow().as_slice(), ["/tmp/Defaults.htm", "/tmp/Defaults.kys"]);
     assert_eq!(opened.lock().unwrap().as_slice(), ["/tmp/Defaults.htm"]);
 }
@@ -68,9 +69,8 @@ fn summarize_suggests_htm_and_opens_saved_file() {
 #[test]
 fn summarize_open_failure_sets_status_and_keeps_saved_file() {
     let (mut h, _, written, opened) = harness(vec!["/tmp/Defaults.htm"], Some(Err("browser unavailable")));
-    let ctx = h.ctx.clone();
     click(&mut h, "Summarize…");
-    h.state_mut().poll_file_dialog(&ctx, None);
+    h.state_mut().poll_file_dialog();
 
     assert_eq!(written.borrow().as_slice(), ["/tmp/Defaults.htm"]);
     assert_eq!(opened.lock().unwrap().as_slice(), ["/tmp/Defaults.htm"]);
@@ -80,9 +80,8 @@ fn summarize_open_failure_sets_status_and_keeps_saved_file() {
 #[test]
 fn summarize_without_open_url_service_succeeds() {
     let (mut h, _, written, opened) = harness(vec!["/tmp/Defaults.htm"], None);
-    let ctx = h.ctx.clone();
     click(&mut h, "Summarize…");
-    h.state_mut().poll_file_dialog(&ctx, None);
+    h.state_mut().poll_file_dialog();
 
     assert_eq!(written.borrow().as_slice(), ["/tmp/Defaults.htm"]);
     assert!(opened.lock().unwrap().is_empty());
