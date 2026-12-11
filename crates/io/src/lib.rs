@@ -452,7 +452,9 @@ pub struct ExportOptions {
     /// reads it). Off by default.
     pub pcraft_full_composite: bool,
     /// A document save (File › Save, Save As), not an export or Save a Copy: a document with Content Credentials on gets
-    /// [`CONTENT_CREDENTIALS_NOT_ATTACHED`] among the warnings (#16838). Off by default, so exports are unchanged.
+    /// [`CONTENT_CREDENTIALS_NOT_ATTACHED`] among the warnings (#16838), or [`CONTENT_CREDENTIALS_NOT_UPDATED`] when a PSD
+    /// or PSB keeps the manifest store the document was opened with (#16839). Off by default, so exports are
+    /// unchanged.
     pub document_save: bool,
 }
 
@@ -1241,7 +1243,8 @@ fn checked_stages(
     let ext = extension(name_or_ext);
     if opts.document_save && doc.content_credentials && ext != photocraft_format::EXTENSION {
         // A PSD or PSB keeps the opened file's manifest store (its `CAI ` block): those credentials are written, only not
-        // updated (#16839).
+        // updated (#16839). A layered TIFF drops the block: its layout is unknown to the transcoder, which can't write it
+        // in the little-endian order PhotoCraft's TIFFs use.
         let kept = matches!(ext.as_str(), "psd" | "psb") && carries_content_credentials(doc);
         r.warnings.push(if kept { CONTENT_CREDENTIALS_NOT_UPDATED } else { CONTENT_CREDENTIALS_NOT_ATTACHED }.to_string());
     }

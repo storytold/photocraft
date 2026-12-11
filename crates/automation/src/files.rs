@@ -181,9 +181,10 @@ pub fn save_with_renderer_keeping(
 }
 
 /// The export warnings of an encode whose write then failed that are still worth reporting: the renderer's
-/// diagnostics, not [`photocraft_io::CONTENT_CREDENTIALS_NOT_ATTACHED`], which says the file was saved (#16838).
+/// diagnostics, not [`photocraft_io::CONTENT_CREDENTIALS_NOT_ATTACHED`] (#16838) or
+/// [`photocraft_io::CONTENT_CREDENTIALS_NOT_UPDATED`] (#16839), which say what the written file holds.
 pub(crate) fn kept_after_failed_write(warnings: Vec<String>) -> impl Iterator<Item = String> {
-    warnings.into_iter().filter(|w| w != photocraft_io::CONTENT_CREDENTIALS_NOT_ATTACHED)
+    warnings.into_iter().filter(|w| w != photocraft_io::CONTENT_CREDENTIALS_NOT_ATTACHED && w != photocraft_io::CONTENT_CREDENTIALS_NOT_UPDATED)
 }
 
 /// Encode a document for a capability-scoped write. Unlike [`save`], this

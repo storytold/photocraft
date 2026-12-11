@@ -255,6 +255,9 @@ fn a_malformed_or_cut_short_manifest_opens_them_off_without_asking() {
     unterminated_label[nul] = b'x';
     let mut signature_missing = whole.clone();
     signature_missing[toggles] = 0x0b;
+    // A whole description whose label is not the manifest store's `c2pa`.
+    let mut other_label = whole.clone();
+    other_label[toggles + 1..nul].copy_from_slice(b"nope");
     for (what, block) in [
         ("cut short", whole[..whole.len() - 10].to_vec()),
         ("only the header", whole[..10].to_vec()),
@@ -266,6 +269,7 @@ fn a_malformed_or_cut_short_manifest_opens_them_off_without_asking() {
         ("a description without Label Present", label_toggle_off),
         ("a label without its terminating NUL", unterminated_label),
         ("a signature toggle without the signature", signature_missing),
+        ("a label other than c2pa", other_label),
         ("empty", Vec::new()),
     ] {
         for (document, ask) in [("none", true), ("all", true)] {
@@ -344,6 +348,26 @@ fn saving_a_psd_that_keeps_its_manifest_store_says_it_could_not_be_updated() {
     plain.metadata.psd_global_blocks.clear();
     let r = warned(&plain, "plain.psd");
     assert!(r.warnings.iter().any(|w| w == photocraft_io::CONTENT_CREDENTIALS_NOT_ATTACHED), "{:?}", r.warnings);
+}
+
+/// A TIFF, layered or flat, can't keep the store: a layered TIFF's layer data is little-endian, and the transcoder drops
+/// the `CAI ` block, whose layout it doesn't know. So both say the credentials could not be attached, and the reopened
+/// file carries none.
+#[test]
+fn a_tiff_save_says_the_credentials_could_not_be_attached_as_it_drops_the_store() {
+    let mut doc = carrying_document(true);
+    let mut top = doc.layers[0].clone();
+    top.name = "top".into();
+    doc.layers.push(top);
+    for layers in [true, false] {
+        let opts = photocraft_io::ExportOptions { document_save: true, tiff_layers: layers, ..Default::default() };
+        let r = photocraft_io::export(&doc, "credentials.tif", &opts).unwrap();
+        assert!(r.warnings.iter().any(|w| w == photocraft_io::CONTENT_CREDENTIALS_NOT_ATTACHED), "layers {layers}: {:?}", r.warnings);
+        assert!(!r.warnings.iter().any(|w| w == photocraft_io::CONTENT_CREDENTIALS_NOT_UPDATED), "layers {layers}: {:?}", r.warnings);
+        let reopened = photocraft_io::import_with_options("credentials.tif", &r.bytes, &Default::default()).unwrap().document;
+        assert_eq!(reopened.layers.len(), if layers { 2 } else { 1 }, "layers {layers}");
+        assert!(!photocraft_io::carries_content_credentials(&reopened), "layers {layers}: the TIFF has no store");
+    }
 }
 
 #[cfg(not(target_arch = "wasm32"))]

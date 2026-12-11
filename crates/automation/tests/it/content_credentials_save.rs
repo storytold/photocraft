@@ -157,3 +157,74 @@ fn a_failed_local_write_does_not_say_the_file_was_saved_without_credentials() {
     assert!(diagnostics.iter().any(|d| d.contains("failed write")), "{diagnostics:?}");
     cleanup(&dir);
 }
+
+/// A `CAI ` block as a file that carries Content Credentials holds it: an 8-byte header, then a C2PA manifest store
+/// superbox (`jumb`, its `jumd` description with the store's type and the label `c2pa`, then content).
+fn cai_block() -> Vec<u8> {
+    let mut jumd = b"jumd".to_vec();
+    jumd.extend_from_slice(&[0x63, 0x32, 0x70, 0x61, 0x00, 0x11, 0x00, 0x10, 0x80, 0x00, 0x00, 0xAA, 0x00, 0x38, 0x9B, 0x71]);
+    jumd.push(0x03);
+    jumd.extend_from_slice(b"c2pa\0");
+    let jumd_len = (jumd.len() + 4) as u32;
+    let mut out = vec![0, 0, 0, 3, 0, 0, 0, 0];
+    out.extend_from_slice(&(8 + jumd_len + 64).to_be_bytes());
+    out.extend_from_slice(b"jumb");
+    out.extend_from_slice(&jumd_len.to_be_bytes());
+    out.extend_from_slice(&jumd);
+    out.extend(std::iter::repeat_n(0x5a, 64));
+    out
+}
+
+/// A credentialed document that still holds the manifest store it was opened with (#16839).
+fn keeping_its_store() -> Document {
+    let mut doc = credentialed();
+    doc.metadata.psd_global_blocks.push((*b"8BIM", *b"CAI ", std::sync::Arc::new(cai_block())));
+    assert!(photocraft_io::carries_content_credentials(&doc));
+    doc
+}
+
+fn says_either_warning(diagnostics: &[String]) -> bool {
+    diagnostics.iter().any(|d| d == photocraft_io::CONTENT_CREDENTIALS_NOT_ATTACHED || d == photocraft_io::CONTENT_CREDENTIALS_NOT_UPDATED)
+}
+
+/// A PSD save of a document that keeps its manifest store says the file keeps the credentials it was opened with; a
+/// write that fails says neither that nor that they could not be attached, through the workspace and the local path.
+#[test]
+fn a_failed_psd_write_does_not_say_the_file_keeps_its_credentials() {
+    let opts = photocraft_io::ExportOptions { document_save: true, ..Default::default() };
+    let dir = tmp("psd-blocked");
+    let root = dir.join("root");
+    std::fs::create_dir_all(&root).unwrap();
+    std::fs::write(root.join("blocked"), b"a file, not a folder").unwrap();
+    let workspace = AuthorizedWorkspace::new(Some(&root), Some(&root)).expect("authorized workspace");
+    let mut h = Headless::with_workspace(workspace);
+    h.session.open_document(keeping_its_store(), None);
+    h.set_renderer(Some(Box::new(DiagnosingRenderer { diagnostics: Vec::new() })));
+    let saved = h.save(None, Some(&root.join("kept.psd")), Some("psd"), &opts).unwrap();
+    assert!(saved["warnings"].as_array().unwrap().iter().any(|w| w == photocraft_io::CONTENT_CREDENTIALS_NOT_UPDATED), "{saved}");
+    h.drain_diagnostics();
+    let res = h.save(None, Some(&root.join("blocked").join("a.psd")), Some("psd"), &opts);
+    assert!(res.is_err(), "a write under a file must fail: {res:?}");
+    let diagnostics = h.drain_diagnostics();
+    assert!(!says_either_warning(&diagnostics), "{diagnostics:?}");
+    drop(h);
+
+    // A folder at the destination makes the local write fail after encoding.
+    let target = dir.join("target.psd");
+    std::fs::create_dir(&target).unwrap();
+    let mut h = Headless::trusted_local();
+    h.session.open_document(keeping_its_store(), None);
+    h.set_renderer(Some(Box::new(DiagnosingRenderer { diagnostics: Vec::new() })));
+    let res = h.save(None, Some(&target), Some("psd"), &opts);
+    assert!(res.is_err(), "a write over a folder must fail: {res:?}");
+    let diagnostics = h.drain_diagnostics();
+    assert!(!says_either_warning(&diagnostics), "{diagnostics:?}");
+
+    let mut renderer = DiagnosingRenderer { diagnostics: Vec::new() };
+    let res = photocraft_automation::files::save_with_renderer(&keeping_its_store(), &target, Some("psd"), &opts, None, Some(&mut renderer));
+    assert!(res.is_err(), "{res:?}");
+    let diagnostics = photocraft_io::BandRenderer::drain_diagnostics(&mut renderer);
+    assert!(!says_either_warning(&diagnostics), "{diagnostics:?}");
+    drop(h);
+    cleanup(&dir);
+}

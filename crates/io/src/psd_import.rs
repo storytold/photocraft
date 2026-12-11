@@ -1781,14 +1781,18 @@ fn holds_c2pa_store(data: &[u8]) -> bool {
 }
 
 /// Whether a C2PA description box's fields after its type (`fields`: the toggles byte to the box's end) are whole: C2PA
-/// requires a label, so the Label Present toggle (bit 1) must be set and the label's terminating NUL must be inside the
-/// box; an ID (bit 2, 4 bytes) and a signature (bit 3, 32 bytes) must fit after it (ISO/IEC 19566-5).
+/// requires a label, so the Label Present toggle (bit 1) must be set and the label, which is `c2pa` for the Manifest
+/// Store, must end with its NUL inside the box; an ID (bit 2, 4 bytes) and a signature (bit 3, 32 bytes) must fit after
+/// it (ISO/IEC 19566-5).
 fn description_fields_fit(fields: &[u8]) -> bool {
     let Some((&toggles, rest)) = fields.split_first() else { return false };
     if toggles & 0x02 == 0 {
         return false;
     }
     let Some(nul) = rest.iter().position(|&b| b == 0) else { return false };
+    if rest.get(..nul) != Some(b"c2pa".as_slice()) {
+        return false;
+    }
     let id = if toggles & 0x04 != 0 { 4 } else { 0 };
     let signature = if toggles & 0x08 != 0 { 32 } else { 0 };
     nul + 1 + id + signature <= rest.len()
