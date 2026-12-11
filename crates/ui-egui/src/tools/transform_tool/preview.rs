@@ -493,7 +493,7 @@ pub(super) fn preview_image(
 /// where the texels were, before the box moved them. Documents other than RGB are left as they are.
 fn adjusted(doc: &Document, id: LayerId, b: photocraft_geom::Rect, image: egui::ColorImage) -> egui::ColorImage {
     let mut adjustments = Vec::new();
-    adjustments_over(&doc.layers, id, &mut adjustments);
+    adjustments_over(&doc.layers, id, doc.mode, &mut adjustments);
     let [tw, th] = image.size;
     if adjustments.is_empty() || doc.mode != photocraft_color::ColorMode::Rgb || tw == 0 || th == 0 {
         return image;
@@ -509,11 +509,8 @@ fn adjusted(doc: &Document, id: LayerId, b: photocraft_geom::Rect, image: egui::
     }
     flat.layers.push(moving);
     let canvas = doc.bounds();
-    for l in adjustments {
-        let mut a = l.clone();
-        a.clipped = false;
-        a.vector_mask = None;
-        a.mask = texel_mask(l, canvas, b, k, [tw, th]);
+    for mut a in adjustments {
+        at_texels(&mut a, canvas, b, k, [tw, th]);
         flat.layers.push(a);
     }
     let rgba = photocraft_compose::render(&flat, texels).to_rgba8();
@@ -524,8 +521,20 @@ fn adjusted(doc: &Document, id: LayerId, b: photocraft_geom::Rect, image: egui::
     egui::ColorImage::new([tw, th], px)
 }
 
-/// Adjustment layer `l`'s enabled masks (density and feather applied) at texel scale: one value
-/// per texel of `b` read `k` source pixels apart, at the texel's centre. `None` without a mask.
+/// Layer `l` (an adjustment, or a Pass Through group of them) and its children unclipped, with
+/// their masks read at texel scale ([`texel_mask`]).
+fn at_texels(l: &mut photocraft_doc::Layer, canvas: photocraft_geom::Rect, b: photocraft_geom::Rect, k: usize, texels: [usize; 2]) {
+    l.mask = texel_mask(l, canvas, b, k, texels);
+    l.vector_mask = None;
+    l.clipped = false;
+    for c in l.children_mut().into_iter().flatten() {
+        at_texels(c, canvas, b, k, texels);
+    }
+}
+
+/// Layer `l`'s enabled masks (density and feather applied) at texel scale: one value
+/// per texel of `b`, read at the centre of the source pixels the texel averages (those inside `b`).
+/// `None` without a mask.
 fn texel_mask(
     l: &photocraft_doc::Layer,
     canvas: photocraft_geom::Rect,
@@ -540,12 +549,13 @@ fn texel_mask(
         (None, Some(m)) => (&m.surface, m.density),
         (None, None) => return None,
     };
-    let half = (k / 2) as i32;
+    let (w, h) = (b.width() as usize, b.height() as usize);
+    let centre = |t: usize, side: usize| (t * k + ((t + 1) * k).min(side).max(t * k + 1) - 1) / 2;
     let mut values = Vec::with_capacity(tw * th);
     for ty in 0..th {
         for tx in 0..tw {
-            let x = b.x0 + (tx * k) as i32 + half;
-            let y = b.y0 + (ty * k) as i32 + half;
+            let x = b.x0 + centre(tx, w) as i32;
+            let y = b.y0 + centre(ty, h) as i32;
             values.push(1.0 - density * (1.0 - surface.sample_channel(x, y, 0)));
         }
     }
@@ -556,37 +566,65 @@ fn texel_mask(
 
 /// The visible adjustment layers over layer `id` in `layers` (bottom to top) that adjust it: the
 /// ones clipped to it or to a group holding it, the unclipped ones over it in its stack and in every
-/// stack holding it, and those in Pass Through groups there. Adjustments clipped to another layer
-/// adjust only that one.
-fn adjustments_over<'a>(layers: &'a [photocraft_doc::Layer], id: LayerId, out: &mut Vec<&'a photocraft_doc::Layer>) {
+/// stack holding it, and those in Pass Through groups there (kept in their groups, for the groups'
+/// opacity and masks). Adjustments clipped to another layer adjust only that one.
+fn adjustments_over(layers: &[photocraft_doc::Layer], id: LayerId, mode: photocraft_color::ColorMode, out: &mut Vec<photocraft_doc::Layer>) {
     let Some(at) = layers.iter().position(|l| contains(l, id)) else { return };
     if let Some(LayerContent::Group(g)) = layers.get(at).filter(|l| l.id != id).map(|l| &l.content) {
-        adjustments_over(&g.children, id, out);
+        adjustments_over(&g.children, id, mode, out);
     }
     // The layers clipped to the one holding `id` adjust it too.
     let mut clipped_to_it = true;
-    for l in layers.get(at + 1..).unwrap_or_default() {
+    for (i, l) in layers.iter().enumerate().skip(at + 1) {
         clipped_to_it &= l.clipped;
         if !l.visible || (l.clipped && !clipped_to_it) {
             continue;
         }
         match &l.content {
-            LayerContent::Adjustment(_) => out.push(l),
-            LayerContent::Group(g) if !l.clipped && l.blend == photocraft_color::BlendMode::PassThrough => pass_through_adjustments(&g.children, out),
+            LayerContent::Adjustment(_) => out.push(l.clone()),
+            LayerContent::Group(_) if !l.clipped => out.extend(pass_through(layers, i, mode)),
             _ => {}
         }
     }
 }
 
-/// The adjustments a Pass Through group's `layers` apply to what is under the group.
-fn pass_through_adjustments<'a>(layers: &'a [photocraft_doc::Layer], out: &mut Vec<&'a photocraft_doc::Layer>) {
-    for l in layers.iter().filter(|l| l.visible && !l.clipped) {
-        match &l.content {
-            LayerContent::Adjustment(_) => out.push(l),
-            LayerContent::Group(g) if l.blend == photocraft_color::BlendMode::PassThrough => pass_through_adjustments(&g.children, out),
-            _ => {}
-        }
+/// Group `layers[i]` holding only the adjustments it applies to what is under it, with its opacity
+/// and masks. `None` when it holds none, or when the compositor renders it isolated: not Pass
+/// Through, below full fill, with effects or Blend If, a frame, or holding an adjustment while a
+/// visible layer is clipped to it (`photocraft_compose::composite`).
+fn pass_through(layers: &[photocraft_doc::Layer], i: usize, mode: photocraft_color::ColorMode) -> Option<photocraft_doc::Layer> {
+    let l = layers.get(i)?;
+    let LayerContent::Group(g) = &l.content else { return None };
+    let clipped_over = layers.get(i + 1..).unwrap_or_default().iter().take_while(|c| c.clipped).any(|c| c.visible);
+    let holds_adjustment = g.children.iter().any(|c| c.visible && matches!(c.content, LayerContent::Adjustment(_)));
+    if l.frame.is_some()
+        || l.blend != photocraft_color::BlendMode::PassThrough
+        || l.fill_opacity < 1.0
+        || photocraft_compose::effects::has_effects(l)
+        || (clipped_over && holds_adjustment)
+        || photocraft_compose::blend_if_active(l, mode)
+    {
+        return None;
     }
+    let children: Vec<_> = g
+        .children
+        .iter()
+        .enumerate()
+        .filter(|(_, c)| c.visible && !c.clipped)
+        .filter_map(|(j, c)| match &c.content {
+            LayerContent::Adjustment(_) => Some(c.clone()),
+            LayerContent::Group(_) => pass_through(&g.children, j, mode),
+            _ => None,
+        })
+        .collect();
+    if children.is_empty() {
+        return None;
+    }
+    let mut group = photocraft_doc::Layer::group(l.name.clone(), children);
+    group.opacity = l.opacity;
+    group.mask.clone_from(&l.mask);
+    group.vector_mask.clone_from(&l.vector_mask);
+    Some(group)
 }
 
 /// The layer's masks as the moving texels carry them: the enabled masks when all of them are linked

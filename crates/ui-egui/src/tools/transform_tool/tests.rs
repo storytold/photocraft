@@ -1291,6 +1291,72 @@ fn adjustment_layers_over_the_moving_layer_adjust_its_preview() {
     }
 }
 
+/// A red layer filling a `w` by `h` RGB document, with `over` stacked over it: (document, red).
+fn red_under(w: u32, h: u32, over: Vec<photocraft_doc::Layer>) -> (Document, LayerId) {
+    let mut doc = Document::new("", photocraft_geom::Size::new(w, h), photocraft_doc::ColorMode::Rgb, photocraft_doc::SampleType::U8);
+    let mut red = photocraft_doc::Layer::raster("red", photocraft_color::PixelFormat::RGBA8);
+    red.surface_mut().unwrap().fill_rect(photocraft_geom::Rect::new(0, 0, w as i32, h as i32), &[1.0, 0.0, 0.0, 1.0]);
+    let id = red.id;
+    doc.layers.push(red);
+    doc.layers.extend(over);
+    (doc, id)
+}
+
+fn invert() -> photocraft_doc::Layer {
+    photocraft_doc::Layer::new("invert", LayerContent::Adjustment(photocraft_doc::Adjustment::Invert))
+}
+
+/// #11486: at a reduced preview, each texel reads an adjustment's mask inside the source pixels
+/// it shows, not past the edge of the box.
+#[test]
+fn a_reduced_preview_reads_adjustment_masks_inside_the_box() {
+    let mut adjustment = invert();
+    let mut mask = photocraft_doc::LayerMask::reveal_all();
+    mask.surface.fill_rect(photocraft_geom::Rect::new(0, 0, 9, 1), &[0.0]);
+    adjustment.mask = Some(mask);
+    let (doc, red) = red_under(9, 2, vec![adjustment]);
+    // Row 0 only, three source pixels per texel: the mask hides the adjustment over all of it.
+    let (image, _) = preview_image(&doc, red, None, photocraft_geom::Rect::new(0, 0, 9, 1), 3, false);
+    assert!(image.size[0] < 9, "the preview is reduced");
+    assert!(image.pixels.iter().all(|&p| p == Color32::RED), "{:?}", image.pixels);
+}
+
+/// #11486: a Pass Through group's adjustments reach the moving layer as the canvas applies them:
+/// through the group's opacity and mask, and not at all when the group renders isolated.
+#[test]
+fn pass_through_group_adjustments_keep_the_group_mixing() {
+    #[derive(Debug, Clone, Copy)]
+    enum Case {
+        Plain,
+        HalfFill,
+        Transparent,
+        LeftHalfMasked,
+    }
+    let cyan = Color32::from_rgb(0, 255, 255);
+    for case in [Case::Plain, Case::HalfFill, Case::Transparent, Case::LeftHalfMasked] {
+        let mut group = photocraft_doc::Layer::group("pass through", vec![invert()]);
+        match case {
+            Case::Plain => {}
+            Case::HalfFill => group.fill_opacity = 0.5,
+            Case::Transparent => group.opacity = 0.0,
+            Case::LeftHalfMasked => {
+                let mut mask = photocraft_doc::LayerMask::reveal_all();
+                mask.surface.fill_rect(photocraft_geom::Rect::new(0, 0, 8, 16), &[0.0]);
+                group.mask = Some(mask);
+            }
+        }
+        let (doc, red) = red_under(16, 16, vec![group]);
+        let (image, _) = preview_image(&doc, red, None, photocraft_geom::Rect::new(0, 0, 16, 16), 4096, false);
+        let at = |x: usize| image.pixels[4 * image.size[0] + x];
+        let expected = match case {
+            Case::Plain => (cyan, cyan),
+            Case::HalfFill | Case::Transparent => (Color32::RED, Color32::RED),
+            Case::LeftHalfMasked => (Color32::RED, cyan),
+        };
+        assert_eq!((at(2), at(12)), expected, "{case:?}");
+    }
+}
+
 #[test]
 fn plain_layers_from_the_top_cover_the_moving_one() {
     use photocraft_color::BlendMode;
