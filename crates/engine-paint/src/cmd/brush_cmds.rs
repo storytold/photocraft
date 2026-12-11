@@ -577,11 +577,13 @@ fn block_brush(b: BrushSettings, p: &Value) -> Result<BrushSettings> {
         square: true,
         pressure_size: false,
         pressure_opacity: false,
-        // One dab per pixel along the segment (the Pencil's pixel-grid walk, which needs `size * spacing <= 1`)
-        // sweeps the square with straight edges (#17666); a 4 px step steps the edges. The walker's `end_step`
-        // (#17667) puts the last dab on the segment's end, so the full square is there. Squares over 100 px
-        // (zoomed far out) step by distance instead, at 1 % of their size.
-        spacing: (1.0 / size).clamp(0.01, 0.25),
+        // One dab per screen pixel along the segment (at least one per document pixel when zoomed in) sweeps the
+        // square with edges straight to the pixel (#17666); a 4 px step steps them. A step of a whole document
+        // pixel at any zoom would stamp a zoomed-out square (up to 100 px, 10,000 pixels a dab) once per
+        // document pixel of path, many times slower, so the step grows with the square: `size / 16` document
+        // pixels, a screen pixel. The walker's `end_step` (#17667) puts the last dab on the segment's end, so
+        // the full square is there.
+        spacing: (1.0 / size).clamp(1.0 / BLOCK_SCREEN_PX as f32, 0.25),
         color: b.color,
         color_cmyk: b.color_cmyk,
         background: b.background,
