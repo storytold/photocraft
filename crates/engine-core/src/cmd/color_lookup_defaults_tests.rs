@@ -110,6 +110,20 @@ fn color_lookup_rejects_a_misspelled_interpolation_before_editing() {
     assert_eq!(st.history.entries(), history);
 }
 
+/// An Action recorded from the dialog holds its UI-only helper fields beside the real parameters.
+#[test]
+fn a_recording_with_the_dialogs_helper_fields_still_replays() {
+    let mut plain = strips(&[[128, 128, 128]]);
+    plain.execute(IMAGE, json!({"data": rg2(), "fileName": "rg2.cube"})).unwrap();
+    let mut s = strips(&[[128, 128, 128]]);
+    let recorded = json!({
+        "data": rg2(), "fileName": "rg2.cube", "lutCube": true, "lutSize": 2, "lutPicked": "rg2.cube", "lutError": ""
+    });
+    s.execute(IMAGE, recorded).unwrap();
+    assert_eq!(strip(&s, 0), strip(&plain, 0));
+    assert_eq!(s.active().unwrap().history.entries().len(), plain.active().unwrap().history.entries().len());
+}
+
 #[test]
 fn explicit_trilinear_and_no_dither_still_apply() {
     // Trilinear: red = r * g, so the grays darken in red (16 -> 1, 128 -> 64, 240 -> 226).
