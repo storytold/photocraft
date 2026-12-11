@@ -1144,7 +1144,6 @@ fn exr_layered(file: &mut &std::fs::File, opts: &ImportOptions) -> std::io::Resu
     Ok(exr_parts::opens_layered(&prefix, opts))
 }
 
-
 /// Decode Smart Object contents without silently accepting omitted SVG images.
 /// Unlike ordinary Open, these callers cannot present partial SVG contents as a warning.
 pub fn import_smart_object_source(name: &str, bytes: &[u8], max_decoded_pixels: u64) -> Result<ImportResult, IoError> {
