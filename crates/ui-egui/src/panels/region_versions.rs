@@ -335,7 +335,7 @@ pub(crate) fn canvas_dock(app: &PhotocraftApp) -> u64 {
 /// It holds what the tabs and every shown canvas draw that can change while no input reaches the area and its run
 /// asked for no pass: what every slot holds ([`version`]); each document's revision and unsaved mark (the tabs, the
 /// arranged panes); each view as stored, with the view commands queued for its next pass and a zoom ease asked; the
-/// document windows, the arrangement and its dividers; the View menu's options and the panels shown (the scroll bars
+/// document windows, the arrangement and its dividers, and the status item the arranged panes' status bars show; the View menu's options and the panels shown (the scroll bars
 /// go with the screen mode); the tool options and the on-canvas state of the tools (a transform box, a crop frame and whether its crop is pending, a pen draft, the
 /// type caret, a picked guide, the samplers, slices, frames and artboards), whose drags and keys change them without a
 /// command; the canvas menu and where the Brush Preset picker is open; whether a dialog is open (it holds back the tools and the task bars); the Layers panel's hovered layer, which the Move tool outlines; the previews a dialog or a panel drag shows
@@ -388,12 +388,14 @@ pub(crate) fn canvas(app: &PhotocraftApp) -> u64 {
     // The open Brush Preset picker lists the presets and shows the brush.
     let picker = ui.brush_picker.map(|_| brush(app));
     let gpu = app.gpu.as_ref().map(|gpu| gpu.canvas_budget());
+    // The arranged panes' status bars show the item picked in any status bar's menu, the window's own included.
+    let status_item = MemoKey::of(&super::chrome_ui::status_item(&ui.chrome));
     version(
         app,
         (
             documents,
             views,
-            (windows, ui.tool_options.revision(), tools, picker, app.session.prefs().artboard_names_hidden),
+            (windows, ui.tool_options.revision(), tools, picker, app.session.prefs().artboard_names_hidden, status_item),
             sessions,
             editing,
             previews,
