@@ -24,7 +24,13 @@ mod csh;
 #[path = "custom_shape_layer_name_tests.rs"]
 mod custom_shape_layer_name_tests;
 
-/// Group listing Edit › Define Custom Shape results (`EditState::custom_shapes`).
+#[cfg(test)]
+#[path = "define_custom_shape_picker_tests.rs"]
+mod define_custom_shape_picker_tests;
+
+/// Group holding Edit › Define Custom Shape results (`EditState::custom_shapes`) in [`all_groups`], so lookups by name
+/// find them. `shape.presets.list` and the Shape picker show them at the top level instead, after the last group, as
+/// in Photoshop (#14296); the Shapes panel keeps this group.
 pub const CUSTOM_GROUP: &str = "Custom Shapes";
 
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize, craft_ui_macros::PlainData)]
@@ -285,10 +291,15 @@ pub fn builtin() -> Vec<Group<ShapePreset>> {
     ]
 }
 
+/// Edit › Define Custom Shape results, in the order defined.
+pub fn custom_shapes(s: &Session) -> Vec<ShapePreset> {
+    s.edit_state.custom_shapes.iter().map(|c| ShapePreset { name: c.name.clone(), path: c.path.clone(), id: None }).collect()
+}
+
 /// Every shape the panel shows: the preset groups plus Define Custom Shape results.
 pub fn all_groups(s: &Session) -> Vec<Group<ShapePreset>> {
     let mut g = s.presets().shapes.clone();
-    let custom: Vec<ShapePreset> = s.edit_state.custom_shapes.iter().map(|c| ShapePreset { name: c.name.clone(), path: c.path.clone(), id: None }).collect();
+    let custom = custom_shapes(s);
     if !custom.is_empty() {
         g.push(Group::new(CUSTOM_GROUP, custom));
     }
@@ -344,24 +355,17 @@ pub fn fit(path: &Path, rect: [f64; 4], keep: bool) -> Path {
 }
 
 fn list(s: &mut Session, _: &Value) -> Result<Value> {
-    let groups: Vec<Value> = all_groups(s)
-        .iter()
-        .map(|g| {
-            let items: Vec<Value> = g
-                .items
-                .iter()
-                .map(|i| {
-                    let mut item = json!({"name": i.name, "subpaths": i.path.subpaths.len()});
-                    if let Some(id) = &i.id {
-                        item["id"] = json!(id);
-                    }
-                    item
-                })
-                .collect();
-            json!({"name": g.name, "shapes": items})
-        })
-        .collect();
-    Ok(json!({"groups": groups}))
+    let item = |i: &ShapePreset| {
+        let mut item = json!({"name": i.name, "subpaths": i.path.subpaths.len()});
+        if let Some(id) = &i.id {
+            item["id"] = json!(id);
+        }
+        item
+    };
+    let groups: Vec<Value> = s.presets().shapes.iter().map(|g| json!({"name": g.name, "shapes": g.items.iter().map(item).collect::<Vec<_>>()})).collect();
+    // Define Custom Shape results sit at the top level, after the last group, in the order defined (#14296).
+    let custom: Vec<Value> = s.edit_state.custom_shapes.iter().map(|c| json!({"name": c.name, "subpaths": c.path.subpaths.len()})).collect();
+    Ok(json!({"groups": groups, "shapes": custom}))
 }
 
 fn place(s: &mut Session, p: &Value) -> Result<Value> {
@@ -396,7 +400,7 @@ fn place(s: &mut Session, p: &Value) -> Result<Value> {
         None => d.doc.next_layer_name(&shape.name),
     };
     let mut q = json!({"kind": "path", "path": path_json(&path), "name": name});
-    for k in ["fill", "stroke", "addTo", "op"] {
+    for k in ["fill", "stroke", "useAlignedRendering", "addTo", "op"] {
         if let Some(v) = p.get(k) {
             q[k] = v.clone();
         }
@@ -488,7 +492,7 @@ pub fn specs() -> Vec<CommandSpec> {
             label: "Shape Presets",
             menu: &[],
             shortcut: None,
-            params: "{} → {groups:[{name,shapes:[{name,id?,subpaths}]}]}",
+            params: "{} → {groups:[{name,shapes:[{name,id?,subpaths}]}],shapes:[{name,subpaths}]}",
             enabled: always,
             run: list,
             journal: false,
@@ -498,7 +502,7 @@ pub fn specs() -> Vec<CommandSpec> {
             label: "Place Custom Shape",
             menu: &[],
             shortcut: None,
-            params: r##"{"preset":name,"group":name?,"rect":[x,y,w,h]? (default: centred, half the canvas),"keepAspect":bool=true,"fill":…?=foreground,"stroke":…?,"name":str? (default: the shape's name numbered, "Heart 1", "Heart 2"),"addTo":layerId?,"op":"combine|subtract|intersect|exclude"?} → shape.info (Custom Shape tool / Shapes panel; fill and stroke as in shape.create)"##,
+            params: r##"{"preset":name,"group":name?,"rect":[x,y,w,h]? (default: centred, half the canvas),"keepAspect":bool=true,"fill":…?=foreground,"stroke":…?,"useAlignedRendering":bool (new layer: false; addTo: preserve target when omitted),"name":str? (default: the shape's name numbered, "Heart 1", "Heart 2"),"addTo":layerId?,"op":"combine|subtract|intersect|exclude"?} → shape.info (Custom Shape tool / Shapes panel; fill and stroke as in shape.create)"##,
             enabled: has_doc,
             run: place,
             journal: true,
