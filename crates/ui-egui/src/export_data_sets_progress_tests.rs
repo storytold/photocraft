@@ -79,8 +79,10 @@ fn a_second_export_on_another_document_waits_for_the_first() {
     let second = tempfile::tempdir().unwrap();
     let err = s.start("file.export.dataSetsAsFiles", json!({"dir": second.path().to_string_lossy(), "format": "png"}));
     assert!(err.is_err(), "the second export waits for the first");
-    assert!(s.cancel_job(job));
-    assert!(s.wait_job(job).is_err(), "the first ends cancelled");
+    // The first may have finished while the second document was made (Cancel is refused then): cancelled or not, it
+    // ends before the second can start.
+    let cancelled = s.cancel_job(job);
+    assert_eq!(s.wait_job(job).is_err(), cancelled, "the first ends cancelled if Cancel was taken, else with its files");
     let photocraft_engine::jobs::Started::Job(next) =
         s.start("file.export.dataSetsAsFiles", json!({"dir": second.path().to_string_lossy(), "format": "png"})).unwrap()
     else {
