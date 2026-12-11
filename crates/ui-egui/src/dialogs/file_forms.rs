@@ -137,13 +137,18 @@ pub(crate) fn open_create_droplet(app: &mut PhotocraftApp) -> Result<DialogId, S
     let Some(path) = saved.as_ref().and_then(|fields| fields.text("path")).filter(|path| !path.is_empty()) else {
         return Ok(open_form(app, CREATE_DROPLET, tl!("Create Droplet"), rows));
     };
-    let path = path.to_owned();
-    rows.push(
-        Param::new("replaceDroplet", tl!("Replace the previously saved droplet"), ParamKind::bool(false)).not_remembered().visible_when("path", path.clone()),
-    );
+    // Match create_droplet's case-sensitive suffix rule before testing file identity.
+    let destination = |path: &str| {
+        if path.ends_with(".pcdroplet") || path.ends_with(".json") { path.to_owned() } else { format!("{path}.pcdroplet") }
+    };
+    let previous = destination(path);
+    let replace = Param::new("replaceDroplet", tl!("Replace the previously saved droplet"), ParamKind::bool(false)).not_remembered();
     Ok(params::open_param(app, CREATE_DROPLET, DialogFields::new(), Value::Null, move |fields| {
-        let replacing = fields.text("path") == Some(path.as_str()) && fields.bool("replaceDroplet") != Some(true);
-        let dialog = ParamDialog::command(CREATE_DROPLET, tl!("Create Droplet"), rows.clone()).values(Bind::bound(fields));
+        let same = fields.text("path").is_some_and(|path| photocraft_engine::file_cmds::same_file(&previous, destination(path)));
+        let replacing = same && fields.bool("replaceDroplet") != Some(true);
+        let mut rows = rows.clone();
+        rows.push(replace.clone().shown(same));
+        let dialog = ParamDialog::command(CREATE_DROPLET, tl!("Create Droplet"), rows).values(Bind::bound(fields));
         if replacing { dialog.ok_enabled(false).ok_reason(Label::from(tl!("Choose a different path or confirm replacement."))) } else { dialog }
     }))
 }

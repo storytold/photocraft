@@ -140,3 +140,36 @@ fn switching_actions_requires_fresh_consent_to_replace_the_remembered_droplet() 
     crate::dialogs::testing::confirm(&mut app, id).unwrap();
     assert!(other.is_file(), "a different path needs no replacement consent");
 }
+
+#[test]
+fn explicit_and_implicit_droplet_suffixes_require_the_same_replacement_consent() {
+    let dir = tempfile::tempdir().unwrap();
+    let bare = dir.path().join("example");
+    let actual = bare.with_extension("pcdroplet");
+    let mut app = app();
+    let id = open(&mut app);
+    set(&mut app, id, "path", json!(bare.to_string_lossy()));
+    crate::dialogs::testing::confirm(&mut app, id).unwrap();
+    let original = std::fs::read(&actual).unwrap();
+    let id = open(&mut app);
+    set(&mut app, id, "name", json!("Replacement"));
+    for alias in [actual.clone(), dir.path().join(".").join("example.pcdroplet")] {
+        set(&mut app, id, "path", json!(alias.to_string_lossy()));
+        assert!(crate::dialogs::testing::confirm(&mut app, id).is_err());
+        assert_eq!(std::fs::read(&actual).unwrap(), original);
+    }
+    // The checkbox must be available for the same aliases that prevent unconfirmed OK.
+    set(&mut app, id, "path", json!(actual.to_string_lossy()));
+    set(&mut app, id, "replaceDroplet", json!(true));
+    crate::dialogs::testing::confirm(&mut app, id).unwrap();
+    let replacement: Value = serde_json::from_slice(&std::fs::read(&actual).unwrap()).unwrap();
+    assert_eq!(replacement["name"], json!("Replacement"));
+
+    let id = open(&mut app);
+    set(&mut app, id, "path", json!(bare.to_string_lossy()));
+    assert!(crate::dialogs::testing::confirm(&mut app, id).is_err(), "dropping the suffix cannot bypass consent either");
+    let other = bare.with_extension("json");
+    set(&mut app, id, "path", json!(other.to_string_lossy()));
+    crate::dialogs::testing::confirm(&mut app, id).unwrap();
+    assert!(other.is_file(), "an explicit JSON destination keeps its own extension");
+}
