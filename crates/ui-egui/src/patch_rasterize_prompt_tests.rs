@@ -321,3 +321,25 @@ fn a_pixel_layer_patch_still_applies_without_asking() {
     assert_eq!(patch_params(&app), vec![json!({"offset": [60, 0], "mode": "source", "target": "pixels"})]);
     assert_eq!(past(&app), before + 1);
 }
+
+/// Review round: OK on a Type layer whose glyphs lie nowhere the patch would repair gets the Patch
+/// tool's own refusal alert, and the text stays a Type layer: a refused patch must not rasterize it
+/// first and report only in the status bar.
+#[test]
+fn ok_on_a_type_layer_with_no_pixels_in_the_area_refuses_and_keeps_the_text() {
+    let mut app = app("Pixel");
+    // Source mode repairs the selected area (40..80 x 40..70); the text sits far from it.
+    app.run("type.create", json!({"x": 130, "y": 100, "text": "Hi"})).unwrap();
+    assert_eq!(active_content(&app), "Type");
+    let before = (past(&app), app.session.active().unwrap().doc.clone());
+    drag_patch(&mut app);
+    let id = prompt(&app).expect("the prompt");
+    answer(&mut app, id);
+    let alerts: Vec<String> =
+        app.framework.dialogs.open_dialogs().iter().filter_map(|d| d.fields.as_ref()?.get("message")?.as_str().map(str::to_owned)).collect();
+    assert_eq!(alerts, ["Could not use the patch tool because the selected area is empty."], "the standard refusal alert is up: {}", app.ui.status);
+    assert_eq!(active_content(&app), "Type", "the refused patch left the text editable");
+    assert_eq!(past(&app), before.0, "no rasterize step was recorded");
+    assert_eq!(*app.session.active().unwrap().doc, *before.1, "the document is untouched");
+    assert!(patch_params(&app).is_empty());
+}

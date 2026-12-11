@@ -330,6 +330,13 @@ fn is_hard_rect_within(sel: &Surface, bounds: Rect, limit: u64) -> bool {
     true
 }
 
+/// The refusal `paint.patch` with `p` would answer on the active layer, decided without changing anything: `Ok` when
+/// the patch is not refused. A Type layer is read through its rendered pixels, so a caller that must rasterize it first
+/// can learn the refusal before it does.
+pub fn check(s: &Session, p: &Value) -> Result<()> {
+    plan(s, p).map(|_| ())
+}
+
 pub(super) fn patch(s: &mut Session, p: &Value) -> Result<Value> {
     // The Normal options bar records this value, but its effect on the solve is unmeasured.
     if p.get("transparent").is_some_and(|value| !value.is_boolean()) {

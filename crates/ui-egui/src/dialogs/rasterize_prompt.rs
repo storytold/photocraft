@@ -250,8 +250,20 @@ fn rasterize(app: &mut PhotocraftApp, kind: Kind, doc: u64, layer: u64) -> Resul
 }
 
 /// OK on the Patch tool's prompt: rasterize the layer, then apply the patch the drag had worked out.
-/// A patch that fails afterwards leaves the layer rasterized and reports the error in the status bar.
+/// A patch the engine refuses for the layer's pixels is decided before the rasterize and shown as the Patch alert; any
+/// other failure afterwards leaves the layer rasterized and reports the error in the status bar.
 fn rasterize_then_patch(app: &mut PhotocraftApp, kind: Kind, doc: u64, layer: u64, params: Value) -> Result<Value, String> {
+    // A patch the engine refuses (an empty area, say) must not cost the user the text: the refusal comes first, as the
+    // alert the Patch tool shows, and the Type layer stays as it was. Only while the question still stands for the active
+    // layer; any other case goes the way below.
+    if active_doc(app) == doc
+        && app.session.active().and_then(|st| st.active_layer).map(|id| id.0) == Some(layer)
+        && let Err(e) = photocraft_engine::retouch_cmds::patch_check(&app.session, &params)
+        && let Some(alert) = crate::tools::retouch_ui::patch_refusal(&e.to_string())
+    {
+        let _ = alerts::alert(app, alert);
+        return Ok(json!({ "refused": alert }));
+    }
     // `rasterize` answers for the document the question was opened for, so a patch can never follow
     // it into another document whose layers happen to carry the same ids (#12121).
     let rasterized = rasterize(app, kind, doc, layer)?;

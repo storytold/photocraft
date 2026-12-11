@@ -844,7 +844,7 @@ pub fn finish_patch(app: &mut PhotocraftApp, start: [f64; 2], end: [f64; 2]) {
 
 /// The alert of a Patch the engine refused as the reference does (#12120), in the UI's language; `None` for other
 /// errors.
-fn patch_refusal(error: &str) -> Option<&'static str> {
+pub(crate) fn patch_refusal(error: &str) -> Option<&'static str> {
     Some(match error {
         "Could not use the patch tool because the selected area is empty." => tl!("Could not use the patch tool because the selected area is empty."),
         "Could not use the patch tool because the layer is locked." => tl!("Could not use the patch tool because the layer is locked."),
