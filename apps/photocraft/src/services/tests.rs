@@ -844,6 +844,23 @@ fn windows_cf_dibv4_alpha_mask_is_preserved_and_a_v4_without_one_stays_opaque() 
 }
 
 #[test]
+fn windows_cf_dib_fallback_keeps_looking_past_an_opaque_format() {
+    let opaque_red = || (1, 1, vec![255, 0, 0, 255]);
+    let clear_red = || (1, 1, vec![255, 0, 0, 128]);
+    let black = || (1, 1, vec![0, 0, 0, 255]);
+
+    // An opaque CF_DIBV5 does not hide the alpha of the CF_DIB after it.
+    assert_eq!(first_image_with_transparency([Some(opaque_red()), Some(clear_red())]), Some(clear_red()));
+    // Without transparency anywhere, the first decoded format stays.
+    assert_eq!(first_image_with_transparency([Some(opaque_red()), Some(black())]), Some(opaque_red()));
+    assert_eq!(first_image_with_transparency([None, Some(black())]), Some(black()));
+    assert_eq!(first_image_with_transparency([None, None]), None);
+    // A format with transparency ends the search: later formats are not read.
+    let mut later = [Some(clear_red())].into_iter().chain(std::iter::from_fn(|| panic!("read past a format with alpha")));
+    assert_eq!(first_image_with_transparency(&mut later), Some(clear_red()));
+}
+
+#[test]
 fn windows_cf_dib_transparency_wins_over_opaque_primary_image() {
     let opaque_red = || (1, 1, vec![255, 0, 0, 255]);
     let clear_red = || (1, 1, vec![255, 0, 0, 128]);
