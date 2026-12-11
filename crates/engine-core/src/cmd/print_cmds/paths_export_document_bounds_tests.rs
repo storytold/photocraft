@@ -23,7 +23,7 @@ fn plain(dpi: f32) -> Session {
 fn add_path(s: &mut Session, name: &str) {
     s.edit("paths", |d, _| {
         let tri = Subpath::polygon(&[(10.0, 10.0), (100.0, 10.0), (50.0, 90.0)]);
-        d.paths.push(NamedPath { name: name.into(), path: Path::new(vec![tri]), psd_raw: None });
+        d.paths.push(NamedPath { name: name.into(), path: Path::new(vec![tri]), psd_raw: None, symmetry: None });
         Ok(())
     })
     .unwrap();
