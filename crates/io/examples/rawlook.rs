@@ -184,7 +184,7 @@ fn main() {
             _ => files.push(a),
         }
     }
-    println!("| file | fit | grid fallback → fit (ΔE; L* for a black-and-white fit) | ΔE full fallback → fit | fit ms | develop ms |");
+    println!("| file | fit | grid neutral fallback → fit (ΔE; L* for a black-and-white fit) | ΔE full default develop → fit | fit ms | develop ms |");
     println!("|---|---|---|---|---|---|");
     for f in files {
         let bytes = std::fs::read(&f).expect("read");
