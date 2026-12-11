@@ -68,6 +68,7 @@ pub mod pdf;
 #[cfg(all(feature = "pdf-editable", not(target_arch = "wasm32")))]
 mod pdf_editable;
 mod pdf_import;
+pub mod pdf_raster;
 mod pdn;
 pub use pcraft_cache::PcraftExportCache;
 pub mod photoshop_raw;

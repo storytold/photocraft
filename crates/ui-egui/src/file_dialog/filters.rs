@@ -172,6 +172,16 @@ fn save_filters(suggested: &Path, copy: Option<SaveCopyFormats>) -> Vec<(String,
 /// the picker starts in) with the types of [`save_filters`]. A name with an extension suggests it
 /// for an answer typed without one.
 pub(super) fn save_request(purpose: &str, suggested: &str, copy: Option<SaveCopyFormats>) -> PickRequest {
+    save_request_in(purpose, suggested, copy, None)
+}
+
+/// [`save_request`] restricted to the one type the command writes: a fixed-format export (PDF
+/// Presentation) must not offer types whose choice could never succeed.
+pub(super) fn save_request_only(purpose: &str, suggested: &str, name: &str, exts: &[&str]) -> PickRequest {
+    save_request_in(purpose, suggested, None, Some((name, exts)))
+}
+
+fn save_request_in(purpose: &str, suggested: &str, copy: Option<SaveCopyFormats>, only: Option<(&str, &[&str])>) -> PickRequest {
     let suggested = netpbm_as_pnm(suggested);
     let mut path = PathBuf::from(suggested);
     if let Some(formats) = copy
@@ -189,9 +199,13 @@ pub(super) fn save_request(purpose: &str, suggested: &str, copy: Option<SaveCopy
     if let Some(dir) = path.parent().filter(|p| !p.as_os_str().is_empty()) {
         req = req.directory(dir);
     }
-    for (name, exts) in save_filters(&path, copy) {
-        let exts: Vec<&str> = exts.iter().map(String::as_str).collect();
-        req = req.filter(name, &exts);
+    if let Some((name, exts)) = only {
+        req = req.filter(name, exts);
+    } else {
+        for (name, exts) in save_filters(&path, copy) {
+            let exts: Vec<&str> = exts.iter().map(String::as_str).collect();
+            req = req.filter(name, &exts);
+        }
     }
     req
 }

@@ -3,8 +3,7 @@
 //! Without it a drop on the Home screen, which hides the tab strip, reached no target at all (#16588).
 
 use craft::behavior::{Input, Metrics, Sense};
-use craft::ui::contract::{Access, Common, Component, Cx, MeasureCx, NoValue, OsFiles, Outcome, Pointer as _, Props as _, Role, Show as _};
-use craft::ui::popover::WholeWindow;
+use craft::ui::contract::{Access, Common, Component, Cx, DropMark, DropOperation, MeasureCx, NoValue, OsFiles, Outcome, Pointer as _, Props as _, Role, Show as _, WindowDropTarget};
 use craft::ui::runtime::env::Label;
 use craft::ui::style::{ComponentStyle, StyleCx};
 use egui::{Rect, Response, Vec2};
@@ -41,11 +40,38 @@ pub(crate) struct WindowFiles {
     #[common]
     common: Common,
     dropped: Option<OsFiles>,
+    under_modal: bool,
 }
 
 impl WindowFiles {
-    fn new(label: impl Into<Label>) -> Self {
-        WindowFiles { common: Common::new(), dropped: None }.label(label)
+    fn new(label: impl Into<Label>, under_modal: bool) -> Self {
+        WindowFiles { common: Common::new(), dropped: None, under_modal }.label(label)
+    }
+}
+
+/// The accepting side of the target: any files, anywhere in the window, as the popover crate's
+/// `WholeWindow`, except `under_modal` is the caller's. A modal layer refuses OS files on the layers
+/// below it unless the target opts in (Tb-8): PDF Presentation's Source Files list is what a drop
+/// means while it is open, so the target opts in then — and only then, as files opened or placed
+/// under an unrelated modal act behind its back.
+struct WindowFilesTarget {
+    rect: Rect,
+    under_modal: bool,
+}
+
+impl WindowDropTarget<OsFiles> for WindowFilesTarget {
+    type Drop = OsFiles;
+
+    fn accept(&self, payload: &OsFiles, _op: DropOperation) -> Option<OsFiles> {
+        (!payload.files.is_empty()).then(|| payload.clone())
+    }
+
+    fn mark(&self, _drop: &OsFiles) -> DropMark {
+        DropMark::Into(self.rect)
+    }
+
+    fn under_modal(&self) -> bool {
+        self.under_modal
     }
 }
 
@@ -72,7 +98,7 @@ impl Component for WindowFiles {
     }
 
     fn update(&mut self, cx: &mut Cx<'_, Self>) {
-        self.dropped = cx.window_drop_target::<OsFiles, _>(&WholeWindow::new(cx.rect));
+        self.dropped = cx.window_drop_target::<OsFiles, _>(&WindowFilesTarget { rect: cx.rect, under_modal: self.under_modal });
     }
 
     fn access(&self, access: &mut Access, _: &Cx<'_, Self>) {
@@ -85,9 +111,10 @@ impl Component for WindowFiles {
 }
 
 /// Registers the target over `rect` (the document area, which the drop mark outlines) for this pass and returns the
-/// files dropped on the window that no other target took.
-pub(super) fn take(ui: &mut egui::Ui, rect: Rect) -> Option<OsFiles> {
-    WindowFiles::new(tl!("Drop files to open them")).show_at(ui, rect).dropped
+/// files dropped on the window that no other target took. `under_modal` takes them while a modal layer holds input:
+/// PDF Presentation's Source Files list is what a drop means then, and the modal's default refusal would swallow it.
+pub(super) fn take(ui: &mut egui::Ui, rect: Rect, under_modal: bool) -> Option<OsFiles> {
+    WindowFiles::new(tl!("Drop files to open them"), under_modal).show_at(ui, rect).dropped
 }
 
 /// Opens or places `files`, by where the pointer is now ([`PhotocraftApp::drop_to`]): on the shown canvas they are
