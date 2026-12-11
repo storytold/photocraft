@@ -171,6 +171,8 @@ fn transform_section(app: &mut PhotocraftApp, ui: &mut egui::Ui, layer: &Layer, 
     let mut key = MemoKey::new();
     key.feed_hash(&(layer.id, bb.map(f64::to_bits), format!("{unit:?}"), [dpi, ppi, dw, dh].map(f64::to_bits), tol.0.to_bits(), tol.1.to_bits()));
     key.feed_hash(&(app.ui.properties_linked, app.session.prefs.settings_rev(), crate::i18n::current().code()));
+    // A linked smart object's W and H are read-only (#14121): Embed Linked or Convert to Linked keeps the id and box.
+    key.feed_hash(&linked_file(&layer.content).is_some());
     let body = TransformBody { key: key.finish(), app, layer, bb, unit: (unit, dpi, ppi), doc: (dw, dh), tol };
     let _ = MemoView::new(("photocraft.properties.transform", layer.id.0), body, transform_body).show(ui);
 }
@@ -181,7 +183,7 @@ struct TransformBody<'a> {
     key: u128,
     #[memo_props(covered_by = "key", reason = "the key holds the layer, its box, the unit, the document and the link")]
     app: &'a mut PhotocraftApp,
-    #[memo_props(covered_by = "key", reason = "the key holds the layer's id and the tolerance its kind sets")]
+    #[memo_props(covered_by = "key", reason = "the key holds the layer's id, whether it is linked and the tolerance its kind sets")]
     layer: &'a Layer,
     #[memo_props(covered_by = "key", reason = "the key holds the box")]
     bb: [f64; 4],
