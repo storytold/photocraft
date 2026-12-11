@@ -103,7 +103,7 @@ fn a_right_click_on_the_canvas_closes_an_open_brush_picker() {
     // menu instead.
     let view = h.state().ui.views[0].clone();
     let first = canvas.center();
-    let second = first + vec2(40.0 - view.center[0] as f32, 40.0 - view.center[1] as f32) * view.zoom;
+    let second = first + vec2(40.0 - view.center[0], 40.0 - view.center[1]) * view.zoom;
     right_click(&mut h, first);
     assert!(picker_at(&h).is_some(), "a right-click opens the picker");
     right_click(&mut h, second);
