@@ -114,6 +114,43 @@ mod planted_link {
         assert_eq!(actual, ["a_b_c__.png", "Dup-1.png", "Dup.png"]);
     }
 
+    /// With background jobs, Quick Export of several layers composites them on a worker before the folder dialog
+    /// opens, and writes the files on a worker: nothing is composited or encoded on the UI thread (eliets2 on #14161).
+    #[test]
+    fn quick_export_of_several_layers_composites_and_writes_on_workers() {
+        let out = tempfile::tempdir().unwrap();
+        let (mut app, ids, _, written, files) = app();
+        let saved = Arc::new(std::sync::Mutex::new(Vec::<String>::new()));
+        let record = saved.clone();
+        app.services.save_file = Some(Arc::new(move |_, path, _, _| {
+            record.lock().unwrap().push(path.to_string());
+            Ok(Vec::new())
+        }));
+        app.background_jobs = true;
+        forget_layer_source();
+        app.session.restore_layer_selection(Some(ids[0]), &ids, None).unwrap();
+        let started = quick_export_selected_layers_png(&mut app).unwrap();
+        assert_eq!(started["pending"], true, "the layers are composited on a worker: {started}");
+        assert!(files.requests().is_empty(), "no folder dialog before the layers are ready");
+        let ctx = app.ctx().clone();
+        let until = |app: &mut PhotocraftApp, done: &dyn Fn() -> bool| {
+            let t = std::time::Instant::now();
+            while !done() && t.elapsed() < std::time::Duration::from_secs(30) {
+                crate::jobs_ui::tick(app, &ctx);
+                std::thread::sleep(std::time::Duration::from_millis(2));
+            }
+        };
+        until(&mut app, &|| !files.requests().is_empty());
+        assert_eq!(files.requests().last().expect("the folder dialog opens once they are ready").kind, craft::host::PickKind::Folder);
+        files.answer(Picked::Paths(vec![out.path().to_path_buf()])).unwrap();
+        app.poll_file_dialog();
+        until(&mut app, &|| saved.lock().unwrap().len() == 3);
+        let saved = saved.lock().unwrap();
+        let names: Vec<_> = saved.iter().map(|p| std::path::Path::new(p).file_name().unwrap().to_str().unwrap()).collect();
+        assert_eq!(names, ["a_b_c__.png", "Dup-1.png", "Dup.png"]);
+        assert!(written.borrow().is_empty(), "nothing was written on the UI thread");
+    }
+
     #[test]
     fn a_planted_link_is_replaced_not_followed() {
         let guard = tempfile::tempdir().unwrap();

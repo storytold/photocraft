@@ -266,6 +266,9 @@ fn stem_of(name: &str) -> String {
 pub(crate) const PREPARE_JOB: &str = "file.export.prepareLayer";
 /// The background job that composites, encodes and writes Export As's files ([`start_export`]).
 pub(crate) const EXPORT_JOB: &str = "file.export.write";
+/// Quick Export as PNG of several selected layers: the layers composited on a worker before the
+/// file or folder dialog opens, as [`PREPARE_JOB`] does for Export As.
+pub(crate) const QUICK_PREPARE_JOB: &str = "file.export.prepareQuickLayers";
 
 /// Layers' export documents ([`layer_menu_cmds::layer_document`]) with the document they were
 /// made from, each with its layer.
@@ -454,6 +457,24 @@ pub(crate) fn on_job_event(app: &mut PhotocraftApp, e: &photocraft_engine::jobs:
                 crate::notices::error(app, err);
             } else {
                 app.ui.status.clear();
+            }
+            true
+        }
+        (QUICK_PREPARE_JOB, JobOutcome::Done(v)) => {
+            let layers: Vec<LayerId> =
+                v.get("layers").and_then(Value::as_array).map(|a| a.iter().filter_map(Value::as_u64).map(LayerId).collect()).unwrap_or_default();
+            let source = app.session.active().map(|st| st.doc.clone());
+            match source.filter(|_| v.get("ready").and_then(Value::as_bool).unwrap_or(false)) {
+                Some(source) => match quick_export_composited(app, &source, &layers) {
+                    Ok(_) => app.ui.status.clear(),
+                    Err(err) => crate::notices::error(app, err),
+                },
+                None => {
+                    release_layer_source_unless(app.session.active().map(|st| &st.doc));
+                    let message = "Quick Export: the document changed while the layers were prepared; choose Quick Export again";
+                    app.ui.status = tl!(message).to_string();
+                    app.ui.status_error = false;
+                }
             }
             true
         }
@@ -723,14 +744,26 @@ pub fn quick_export_selected_layers_png(app: &mut PhotocraftApp) -> Result<Value
         return Err("no selected layers".into());
     }
     let (source, layers) = (st.doc.clone(), layers.to_vec());
-    let docs = exportable_layers(&source, &layers)?;
+    // With background jobs the layers are composited on a worker first, as Export As's are: on a
+    // large storyboard each took seconds on the UI thread, and the compositor closed the window.
+    if exports_in_background(app) && !layers.iter().all(|id| cached_layer_source(&source, *id).is_some()) {
+        return prepare_quick_layers(app, source, layers);
+    }
+    quick_export_composited(app, &source, &layers)
+}
+
+/// [`quick_export_selected_layers_png`] once the `layers` of `source` are composited (or cheap to
+/// composite here): the file dialog for one with pixels, the folder dialog for several, then the
+/// files written on a worker with background jobs.
+fn quick_export_composited(app: &mut PhotocraftApp, source: &Arc<Document>, layers: &[LayerId]) -> Result<Value, String> {
+    let docs = exportable_layers(source, layers)?;
     if let [only] = docs.as_slice() {
         let suggested = layer_export_suggestion(&only.name, "png");
         return app.pick_export(&suggested, move |app, path| {
             if !path.to_ascii_lowercase().ends_with(".png") {
                 return Err("Quick Export as PNG writes .png files".into());
             }
-            write_quick_pngs(app, &docs, [path], false)
+            write_quick(app, docs, vec![path], false)
         });
     }
     let names = layer_file_names(&docs, "png");
@@ -743,14 +776,74 @@ pub fn quick_export_selected_layers_png(app: &mut PhotocraftApp) -> Result<Value
         // selected layer's name available. Resolve each path just before writing it so names
         // the file system treats as aliases also get distinct destinations.
         let reserved: std::collections::HashSet<_> = names.iter().flat_map(|name| export_name_keys(name)).collect();
-        let paths = names.iter().map(|name| {
-            let stem = name.strip_suffix(".png").unwrap_or(name);
-            unused_export_path(dir, stem, "png", |candidate| export_name_keys(candidate).iter().any(|key| reserved.contains(key)))
-                .to_string_lossy()
-                .into_owned()
-        });
-        write_quick_pngs(app, &docs, paths, true)
+        let paths: Vec<String> = names
+            .iter()
+            .map(|name| {
+                let stem = name.strip_suffix(".png").unwrap_or(name);
+                unused_export_path(dir, stem, "png", |candidate| export_name_keys(candidate).iter().any(|key| reserved.contains(key)))
+                    .to_string_lossy()
+                    .into_owned()
+            })
+            .collect();
+        write_quick(app, docs, paths, true)
     })
+}
+
+/// Composites the selected `layers` of `source` on a worker ([`QUICK_PREPARE_JOB`]) and keeps them;
+/// the job's end opens the file or folder dialog ([`on_job_event`]).
+fn prepare_quick_layers(app: &mut PhotocraftApp, source: Arc<Document>, layers: Vec<LayerId>) -> Result<Value, String> {
+    let name = source.layer(layers[0]).map(|l| l.name.clone()).unwrap_or_default();
+    let template = "Preparing Quick Export: {name}";
+    let label = crate::i18n::fmt(tl!(template), &[("name", &name)]);
+    let params = json!({"layers": layers.iter().map(|l| l.0).collect::<Vec<_>>()});
+    let doc = source.clone();
+    let started = app
+        .session
+        .start_job(
+            QUICK_PREPARE_JOB,
+            params,
+            &label,
+            false,
+            move |ctx| exportable_composites(ctx, &source, &layers),
+            // Kept here, on the UI thread, only for the document as it still is.
+            move |session, kept| {
+                let ready = session.active().is_some_and(|st| Arc::ptr_eq(&st.doc, &doc));
+                let ids: Vec<u64> = kept.iter().map(|(id, _)| id.0).collect();
+                if ready {
+                    keep_layer_sources(doc, kept);
+                }
+                Ok(json!({"layers": ids, "ready": ready}))
+            },
+        )
+        .map_err(|e| e.to_string())?;
+    match started {
+        photocraft_engine::jobs::Started::Done(v) => {
+            let ids: Vec<LayerId> =
+                v.get("layers").and_then(Value::as_array).map(|a| a.iter().filter_map(Value::as_u64).map(LayerId).collect()).unwrap_or_default();
+            let source = app.session.active().ok_or("no document")?.doc.clone();
+            quick_export_composited(app, &source, &ids)
+        }
+        photocraft_engine::jobs::Started::Job(job) => {
+            app.ui.status.clear();
+            app.ui.status_error = false;
+            Ok(json!({"job": job.0, "pending": true}))
+        }
+    }
+}
+
+/// Writes Quick Export's composited `docs` to `paths`: on a worker with background jobs
+/// ([`start_export`], each file as it is), else here ([`write_quick_pngs`]).
+fn write_quick(app: &mut PhotocraftApp, docs: Vec<Arc<Document>>, paths: Vec<String>, new_files_only: bool) -> Result<Value, String> {
+    if !exports_in_background(app) {
+        return write_quick_pngs(app, &docs, paths, new_files_only);
+    }
+    let first = paths.first().cloned().ok_or("no file to export")?;
+    let profile = effective_source_profile(app, &docs[0]);
+    // The exports hold their own references: the kept composites aren't needed after them.
+    forget_layer_source();
+    let files: Vec<(Arc<Document>, String)> = docs.into_iter().zip(paths).collect();
+    let plan: ExportPlan = Box::new(move |_| Ok(files));
+    start_export(app, &first, plan, None, ExportSettings { xmp_all: false, ..Default::default() }, profile, None)
 }
 
 fn write_quick_pngs(app: &mut PhotocraftApp, docs: &[Arc<Document>], paths: impl IntoIterator<Item = String>, new_files_only: bool) -> Result<Value, String> {
