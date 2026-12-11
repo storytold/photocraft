@@ -82,3 +82,21 @@ fn a_shift_drag_off_the_document_removes_the_point_as_before() {
     drag(&mut app, [100.5, 100.5], [-300.0, 5.0], SHIFT);
     assert!(samplers(&app).is_empty());
 }
+
+/// autocraft-bot on #14678: the constrained row or column goes through the screen position (f32) and back, so
+/// at a zoom where that round trip is not exact the point must still land on the same pixel row or column.
+#[test]
+fn shift_keeps_the_row_and_the_column_at_zoom_levels_that_do_not_round_trip() {
+    for zoom in [0.667, 0.7, 0.75, 1.3, 1.5] {
+        let mut app = app();
+        app.sync_views();
+        app.ui.views[0].zoom = zoom;
+        app.ui.views[0].center = [400.0, 300.0];
+        app.ui.views[0].clear_pending();
+        app.run("view.colorSamplers.add", json!({"x": 279.5, "y": 189.5})).unwrap();
+        drag(&mut app, [279.5, 189.5], [100.0, 10.0], SHIFT);
+        assert_eq!(samplers(&app), vec![[379.5, 189.5]], "zoom {zoom}: +100,+10 keeps the row");
+        drag(&mut app, [379.5, 189.5], [10.0, 100.0], SHIFT);
+        assert_eq!(samplers(&app), vec![[379.5, 289.5]], "zoom {zoom}: +10,+100 keeps the column");
+    }
+}

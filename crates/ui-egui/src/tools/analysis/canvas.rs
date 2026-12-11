@@ -220,7 +220,9 @@ impl ShiftSampler<'_> {
         if !inside {
             return *pointer;
         }
-        let to = shift_target(press, self.shift.anchor, raw);
+        // The centre of the pixel it falls in: the stored point is a pixel's top-left corner (a whole number), which the
+        // screen round trip below can bring out just under itself, into the pixel before.
+        let to = pixel_centre(shift_target(press, self.shift.anchor, raw));
         let mut moved = *pointer;
         moved.pos = space.view.to_screen(Point::new(to[0], to[1]));
         moved
