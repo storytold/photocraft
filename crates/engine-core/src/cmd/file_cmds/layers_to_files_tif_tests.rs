@@ -6,7 +6,14 @@ fn session(depth: u32) -> Session {
     let mut s = crate::session();
     s.execute("file.new", json!({"name": "l2f-test.psd", "width": 4, "height": 3, "depth": depth})).unwrap();
     s.execute("layer.new.layer", json!({"name": "Type"})).unwrap();
-    s.execute("edit.fill", json!({"color": "#406080"})).unwrap();
+    s.edit("paint TIFF fixture", |doc, active| {
+        let bounds = doc.bounds();
+        let surface = doc.layer_mut(active.unwrap()).unwrap().surface_mut().unwrap();
+        let color = photocraft_raster::from_rgba(&surface.format(), [0.25, 0.375, 0.5, 1.0]);
+        surface.fill_rect(bounds, &color);
+        Ok(())
+    })
+    .unwrap();
     s
 }
 
