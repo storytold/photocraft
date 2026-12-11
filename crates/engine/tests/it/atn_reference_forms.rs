@@ -78,6 +78,9 @@ fn scene(background: bool) -> Session {
         s.execute("layer.new.layer", json!({"name":name})).unwrap();
     }
     s.execute("layer.groupLayers", json!({"name":"G"})).unwrap();
+    // Group Layers opens a one-layer group; the measured stack keeps it collapsed.
+    let g = layer(&s, "G");
+    s.execute("layer.setExpanded", json!({"layer":g,"expanded":false})).unwrap();
     s.execute("layer.new.layer", json!({"name":"L3"})).unwrap();
     assert_eq!(s.active().unwrap().doc.background().is_some(), background);
     s
@@ -102,6 +105,8 @@ fn fixture() -> (Session, u64, u64, u64) {
     let l2 = s.execute("layer.new.layer", json!({"name": "L2"})).unwrap()["layer"].as_u64().unwrap();
     let child = s.execute("layer.new.layer", json!({"name": "Gchild"})).unwrap()["layer"].as_u64().unwrap();
     let group = s.execute("layer.groupLayers", json!({"name": "G"})).unwrap()["layer"].as_u64().unwrap();
+    // Group Layers opens a one-layer group; close it so Gchild is hidden and L3 lands above it.
+    s.execute("layer.setExpanded", json!({"layer": group, "expanded": false})).unwrap();
     s.execute("layer.new.layer", json!({"name": "L3"})).unwrap();
     (s, l2, child, group)
 }
@@ -263,6 +268,9 @@ fn nested_empty_group_boundaries_reparent_at_the_correct_level() {
         s.execute("file.new", json!({"width":4,"height":4,"background":"white"})).unwrap();
         s.execute("layer.new.group", json!({"name":"Inner"})).unwrap();
         s.execute("layer.groupLayers", json!({"name":"Outer"})).unwrap();
+        // Group Layers opens a one-layer group; close it so Top lands at the root.
+        let outer_id = layer(&s, "Outer");
+        s.execute("layer.setExpanded", json!({"layer":outer_id,"expanded":false})).unwrap();
         s.execute("layer.new.layer", json!({"name":"Top"})).unwrap();
         let outer = photocraft_doc::LayerId(layer(&s, "Outer"));
         let inner = photocraft_doc::LayerId(layer(&s, "Inner"));

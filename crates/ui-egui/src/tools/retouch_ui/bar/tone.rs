@@ -67,12 +67,16 @@ pub(super) fn dodge_burn(ui: &mut egui::Ui, app: &mut PhotocraftApp) -> Option<R
 
 /// The options of Sponge.
 pub(super) fn sponge(ui: &mut egui::Ui, app: &mut PhotocraftApp) -> Option<RangeAlert> {
-    let (sponge_mode, sponge_flow, vibrance) = bind_tracked!(app.ui.tool_options => sponge_mode, sponge_flow, vibrance);
+    let (sponge_mode, sponge_flow) = bind_tracked!(app.ui.tool_options => sponge_mode, sponge_flow);
     let modes = string_entries(&[("desaturate", tl!("Desaturate")), ("saturate", tl!("Saturate"))]);
     choose(ui, tl!("Mode"), sponge_mode, &modes, true, None);
     let flow = number(tl!("Flow"), sponge_flow, 1.0..=100.0).whole().unit("%").popup_slider().show(ui).out_of_range;
+    // Angle and Pressure for Size edit the Sponge's own brush, like the Brush Settings panel (#13026).
+    let angle = brush_angle(ui, app);
+    let vibrance = bind_tracked!(app.ui.tool_options => vibrance);
     check(ui, tl!("Vibrance"), vibrance, true, None);
-    flow
+    brush_pressure_size(ui, app);
+    flow.or(angle)
 }
 
 /// Smudge and Color Replacement keep the original Angle field's truncation of typed fractions.
@@ -155,21 +159,14 @@ fn invalid_angle_entry<T>(ui: &egui::Ui, app: &mut PhotocraftApp, edit: &EditRes
     crate::dialogs::alerts::alert(app, message);
 }
 
-/// The pressure-for-size switch of Smudge and Color Replacement edits the active tool's own brush
-/// through the same command and gesture path as the current Background Eraser controls.
+/// The pressure-for-size switch of Smudge, Blur (#12648) and Color Replacement edits the active
+/// tool's own brush through the same toggle, command and gesture path as the Background Eraser's.
 fn brush_pressure_size(ui: &mut egui::Ui, app: &mut PhotocraftApp) {
     let before = (*app.session.tools.brush).clone();
-    let mut brush = before.clone();
-    let pressure = ToggleButton::new(tl!("Always use pressure for size"), Bind::given(brush.pressure_size))
-        .icon(IconId::new("target"))
-        .icon_only()
-        .tooltip(tl!("Always use Pressure for Size. When off, Brush Preset controls pressure").to_owned())
-        .show(ui);
-    if let Some(on) = pressure.value().copied() {
-        brush.pressure_size = on;
+    if let (Some(on), key) = crate::eraser_ui::pressure_size_toggle(ui, before.pressure_size) {
+        let brush = photocraft_paint::BrushSettings { pressure_size: on, ..before.clone() };
+        crate::brush_panel::commit_keyed(app, &before, &brush, key);
     }
-    let key = pressure.events.iter().find_map(|e| crate::history_keys::coalesce("brush", e));
-    crate::brush_panel::commit_keyed(app, &before, &brush, key);
 }
 
 /// The options of Blur, Sharpen and Smudge.
@@ -197,12 +194,16 @@ pub(super) fn blur_sharpen_smudge(ui: &mut egui::Ui, app: &mut PhotocraftApp, to
         check(ui, tl!("Finger Painting"), bind_tracked!(app.ui.tool_options => finger_painting), true, None);
         brush_pressure_size(ui, app);
     }
+    // Blur ends with Pressure for Size on its own brush, off by default, as the reference's bar does (#12648).
+    if tool == Tool::Blur {
+        brush_pressure_size(ui, app);
+    }
     strength.or(angle)
 }
 
 /// The brush Angle cell, as the Background Eraser's: whole degrees -180..180 over the tool's own
 /// brush (the shell swaps one in per tool), so it is the angle the Brush Settings panel shows.
-fn brush_angle(ui: &mut egui::Ui, app: &mut PhotocraftApp) -> Option<RangeAlert> {
+pub(super) fn brush_angle(ui: &mut egui::Ui, app: &mut PhotocraftApp) -> Option<RangeAlert> {
     let before = (*app.session.tools.brush).clone();
     let mut brush = before.clone();
     let out = number(tl!("Angle"), Bind::bound(&mut brush.angle), -180.0..=180.0)
