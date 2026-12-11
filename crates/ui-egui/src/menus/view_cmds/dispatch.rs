@@ -455,20 +455,6 @@ fn rotate_command(app: &mut PhotocraftApp, p: &Value) -> Result<Value, String> {
     Ok(json!({"rotation": v.rotation}))
 }
 
-/// `a` in degrees wrapped to (-180, 180]; a number that is not finite is 0.
-fn wrap_deg(a: f32) -> f32 {
-    if !a.is_finite() {
-        return 0.0;
-    }
-    let mut x = f64::from(a) % 360.0;
-    if x > 180.0 {
-        x -= 360.0;
-    } else if x <= -180.0 {
-        x += 360.0;
-    }
-    x as f32
-}
-
 fn finite_number(p: &Value, key: &str) -> Result<Option<f32>, String> {
     match p.get(key) {
         None => Ok(None),
@@ -480,8 +466,9 @@ fn finite_number(p: &Value, key: &str) -> Result<Option<f32>, String> {
     }
 }
 
-/// Apply `view.rotateView` params to `current`. Empty params, a non-object, or a missing
-/// `angle`/`delta`/`reset` are errors (never a silent no-op).
+/// Apply `view.rotateView` params to `current`. An angle in -180..=180 is kept as it is (-180 stays -180); one
+/// outside wraps into (-180, 180]. Empty params, a non-object, or a missing `angle`/`delta`/`reset` are errors (never
+/// a silent no-op).
 fn apply_params(current: f32, p: &Value) -> Result<f32, String> {
     let obj = p.as_object().ok_or("params must be an object")?;
     for k in obj.keys() {
@@ -508,7 +495,7 @@ fn apply_params(current: f32, p: &Value) -> Result<f32, String> {
             return Err("delta overflowed the angle".into());
         }
     }
-    Ok(wrap_deg(r))
+    Ok(crate::canvas::document_display::kept_angle(f64::from(r)) as f32)
 }
 
 #[cfg(test)]
