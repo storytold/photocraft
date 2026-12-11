@@ -16,8 +16,13 @@ fn session(work: bool) -> Session {
     s.execute("file.new", json!({"width": 300, "height": 200, "name": "Layers.psd"})).unwrap();
     s.edit("paths", |d, _| {
         d.resolution_dpi = 72.0;
-        d.paths.push(NamedPath { name: "Rect A".into(), path: Path::new(vec![rect(10.0, 10.0, 50.0, 40.0)]), psd_raw: None });
-        d.paths.push(NamedPath { name: "Curve B".into(), path: Path::new(vec![rect(60.0, 10.0, 90.0, 40.0), rect(100.0, 10.0, 120.0, 40.0)]), psd_raw: None });
+        d.paths.push(NamedPath { name: "Rect A".into(), path: Path::new(vec![rect(10.0, 10.0, 50.0, 40.0)]), psd_raw: None, symmetry: None });
+        d.paths.push(NamedPath {
+            name: "Curve B".into(),
+            path: Path::new(vec![rect(60.0, 10.0, 90.0, 40.0), rect(100.0, 10.0, 120.0, 40.0)]),
+            psd_raw: None,
+            symmetry: None,
+        });
         if work {
             d.work_path = Some(Path::new(vec![rect(130.0, 10.0, 160.0, 40.0)]));
         }
@@ -107,8 +112,8 @@ fn a_saved_path_is_chosen_by_its_exact_name_and_paths_keeps_its_older_reading() 
     s.execute("file.new", json!({"width": 300, "height": 200})).unwrap();
     s.edit("paths", |d, _| {
         d.resolution_dpi = 72.0;
-        d.paths.push(NamedPath { name: "all".into(), path: Path::new(vec![rect(10.0, 10.0, 50.0, 40.0)]), psd_raw: None });
-        d.paths.push(NamedPath { name: "path:all".into(), path: Path::new(vec![rect(70.0, 10.0, 90.0, 40.0)]), psd_raw: None });
+        d.paths.push(NamedPath { name: "all".into(), path: Path::new(vec![rect(10.0, 10.0, 50.0, 40.0)]), psd_raw: None, symmetry: None });
+        d.paths.push(NamedPath { name: "path:all".into(), path: Path::new(vec![rect(70.0, 10.0, 90.0, 40.0)]), psd_raw: None, symmetry: None });
         Ok(())
     })
     .unwrap();
@@ -133,7 +138,7 @@ fn a_saved_path_is_chosen_by_its_exact_name_and_paths_keeps_its_older_reading() 
 fn the_active_layers_path_has_a_selector_apart_from_a_saved_path_of_its_name() {
     let mut s = session(true);
     s.edit("clash", |d, _| {
-        d.paths.push(NamedPath { name: "Rectangle 1 Shape Path".into(), path: Path::new(vec![rect(250.0, 10.0, 280.0, 40.0)]), psd_raw: None });
+        d.paths.push(NamedPath { name: "Rectangle 1 Shape Path".into(), path: Path::new(vec![rect(250.0, 10.0, 280.0, 40.0)]), psd_raw: None, symmetry: None });
         Ok(())
     })
     .unwrap();
@@ -143,7 +148,7 @@ fn the_active_layers_path_has_a_selector_apart_from_a_saved_path_of_its_name() {
     // An old call by the name finds the saved path first, as before.
     assert_eq!(first_points(&export(&mut s, "Rectangle 1 Shape Path").unwrap().0), [250.0]);
     s.edit("named layer", |d, _| {
-        d.paths.push(NamedPath { name: "layer".into(), path: Path::new(vec![rect(300.0, 10.0, 320.0, 40.0)]), psd_raw: None });
+        d.paths.push(NamedPath { name: "layer".into(), path: Path::new(vec![rect(300.0, 10.0, 320.0, 40.0)]), psd_raw: None, symmetry: None });
         Ok(())
     })
     .unwrap();
@@ -158,7 +163,7 @@ fn a_missing_saved_path_called_document_bounds_is_an_error() {
     assert!(export_saved(&mut s, "documentBounds").is_err(), "no such saved path");
     assert!(export(&mut s, "documentBounds").is_ok(), "the Document Bounds choice still writes the frame alone");
     s.edit("named like the choice", |d, _| {
-        d.paths.push(NamedPath { name: "documentBounds".into(), path: Path::new(vec![rect(5.0, 5.0, 25.0, 25.0)]), psd_raw: None });
+        d.paths.push(NamedPath { name: "documentBounds".into(), path: Path::new(vec![rect(5.0, 5.0, 25.0, 25.0)]), psd_raw: None, symmetry: None });
         Ok(())
     })
     .unwrap();
