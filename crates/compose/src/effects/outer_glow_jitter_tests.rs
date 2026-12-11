@@ -12,9 +12,14 @@ use photocraft_doc::{Document, FxCommon, Layer};
 use photocraft_geom::{Rect, Size};
 
 fn red_to_blue() -> FxPaint {
+    gradient(Color::rgb(0.0, 0.0, 1.0), vec![])
+}
+
+/// A gradient from red to `end`, with `opacity_stops`.
+fn gradient(end: Color, opacity_stops: Vec<(f32, f32)>) -> FxPaint {
     FxPaint::Gradient(Gradient {
-        stops: vec![(0.0, Color::rgb(1.0, 0.0, 0.0)), (1.0, Color::rgb(0.0, 0.0, 1.0))],
-        opacity_stops: vec![],
+        stops: vec![(0.0, Color::rgb(1.0, 0.0, 0.0)), (1.0, end)],
+        opacity_stops,
         style: GradientStyle::Linear,
         angle: 90.0,
         scale: 1.0,
@@ -86,4 +91,12 @@ fn jitter_scatters_a_gradient_glow_inside_its_reach_only() {
 fn jitter_leaves_a_solid_glow_alone() {
     let red = || FxPaint::Color(Color::rgb(1.0, 0.0, 0.0));
     assert!(render(outer_glow(red(), 1.0)) == render(outer_glow(red(), 0.0)));
+}
+
+/// Jitter moves a gradient's colours, not its opacity: a red glow that fades through its
+/// opacity stops is the same at Jitter 100 as at Jitter 0.
+#[test]
+fn jitter_leaves_a_gradients_opacity_alone() {
+    let fading_red = || gradient(Color::rgb(1.0, 0.0, 0.0), vec![(0.0, 1.0), (1.0, 0.0)]);
+    assert!(render(outer_glow(fading_red(), 1.0)) == render(outer_glow(fading_red(), 0.0)));
 }
