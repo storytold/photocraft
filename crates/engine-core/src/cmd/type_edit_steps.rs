@@ -79,6 +79,11 @@ impl TypeSteps {
     pub(crate) fn documents(&self) -> impl Iterator<Item = &Document> {
         self.back.iter().map(|(d, _)| &**d).chain(self.forward.iter().map(|u| &*u.doc))
     }
+
+    /// Whether no change is kept.
+    pub(crate) fn is_empty(&self) -> bool {
+        self.back.is_empty() && self.forward.is_empty()
+    }
 }
 
 fn bad(msg: impl Into<String>) -> EngineError {
@@ -95,40 +100,46 @@ fn of_session(p: &Value, key: &str) -> bool {
     p.get("coalesce").and_then(Value::as_str) == Some(key)
 }
 
+/// Where session `key`'s last journal entry is, or the new text's own entry its keystrokes fold
+/// into, past the recording's start: entries journaled after it outside history (a new swatch) are
+/// passed over.
+fn session_entry(s: &Session, key: &str) -> Option<usize> {
+    let start = s.recording.target.map_or(0, |(start, _)| start);
+    (start..s.journal.len()).rev().find(|&i| s.journal[i].0 == "type.create" || of_session(&s.journal[i].1, key))
+}
+
 /// Take session `key`'s last journal entry out, with where it was: entries journaled after it
 /// outside history (a new swatch) stay, in order. Nothing when the new text's own entry comes
 /// first (its keystrokes fold into it) or the entry was journaled before the recording started.
 fn take_entry(s: &mut Session, key: &str) -> Option<(usize, Entry)> {
-    let start = s.recording.target.map_or(0, |(start, _)| start);
-    let at = (start..s.journal.len()).rev().find(|&i| s.journal[i].0 == "type.create" || of_session(&s.journal[i].1, key))?;
+    let at = session_entry(s, key)?;
     if s.journal[at].0 == "type.create" {
         return None;
     }
     Some((at, s.journal.remove(at)))
 }
 
-/// Forget every document's type editing steps: a recording starts after them, so taking one back
-/// would change the text with nothing in the recording to say so.
+/// Forget every document's type editing steps: a recording starts, or takes what it has so far,
+/// after them, so taking one back would change the text with nothing in the recording to say so.
 pub(crate) fn forget(s: &mut Session) {
     for st in &mut s.docs {
         st.type_steps = TypeSteps::default();
     }
 }
 
-/// Set the text of the layer's `type.create` entry, when the session's keystrokes fold into it (it
-/// is the last entry, for the layer typed into), to the text after a step, as each keystroke does.
-fn refold_text(s: &mut Session) {
-    let Some((doc, layer)) = s.typed_layer else { return };
+/// Set the text of `layer`'s `type.create` entry, when the session's keystrokes fold into it, to
+/// the text after a step, as each keystroke does; entries journaled after it outside history (a
+/// new swatch) stay where they are.
+fn refold_text(s: &mut Session, key: &str, layer: Fold) {
+    let Some((doc, layer)) = layer else { return };
     let Some(text) = s.active().filter(|st| st.doc.id == doc).and_then(|st| st.doc.layer(layer)).and_then(|l| match &l.content {
         photocraft_doc::LayerContent::Text(t) => Some(t.text.clone()),
         _ => None,
     }) else {
         return;
     };
-    if s.recording.target.is_some_and(|(start, _)| s.journal.len() <= start) {
-        return;
-    }
-    if let Some((id, p)) = s.journal.last_mut()
+    let Some(at) = session_entry(s, key) else { return };
+    if let Some((id, p)) = s.journal.get_mut(at)
         && id == "type.create"
         && let Some(fields) = p.as_object_mut()
     {
@@ -156,17 +167,17 @@ fn edit_step(s: &mut Session, p: &Value) -> Result<Value> {
     // and comes back with it (a keystroke folded into the new text's entry: the text is set again).
     let entry = if redo { None } else { take_entry(s, key) };
     let popped = entry.is_some();
-    let fold = s.typed_layer;
+    let fold_before = s.typed_layer;
     let st = s.active_mut().ok_or(EngineError::NoDocument)?;
     let current = st.doc.clone();
     let damage = target_damage(&current, if redo { st.type_steps.forward.last().map(|u| &u.doc) } else { st.type_steps.back.last().map(|(d, _)| d) });
     let steps = &mut st.type_steps;
     let (target, redone, fold) = if redo {
-        steps.back.push((current.clone(), fold));
+        steps.back.push((current.clone(), fold_before));
         steps.forward.pop().map_or((None, None, None), |u| (Some(u.doc), u.entry, u.fold))
     } else {
         let back = steps.back.pop();
-        steps.forward.push(Undone { doc: current.clone(), entry, fold });
+        steps.forward.push(Undone { doc: current.clone(), entry, fold: fold_before });
         back.map_or((None, None, None), |(d, f)| (Some(d), None, f))
     };
     let Some(mut target) = target else { return Err(EngineError::Other("the editing session has no step to take".into())) };
@@ -180,11 +191,13 @@ fn edit_step(s: &mut Session, p: &Value) -> Result<Value> {
     st.last_damage = damage;
     st.record_damage();
     // The keystrokes fold into the entry they folded into with the text as it is now (a style
-    // change in between stops the folding; taking it back starts it again).
+    // change in between stops the folding; taking it back starts it again). The change folded into
+    // the entry of the layer before it, even when a later entry (a new swatch) stopped the folding.
+    let folded = if redo { fold_before } else { fold };
     s.typed_layer = fold;
     match redone {
         Some((at, entry)) => s.journal.insert(at.min(s.journal.len()), entry),
-        None if !popped => refold_text(s),
+        None if !popped => refold_text(s, key, folded),
         None => {}
     }
     for edited in &crate::registry::hooks().pixels_edited {

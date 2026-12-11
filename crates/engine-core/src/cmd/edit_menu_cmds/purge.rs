@@ -22,6 +22,12 @@ pub(super) fn purge(s: &mut Session, what: &str) -> Result<Value> {
     let mut freed = 0usize;
     let mut items: Vec<&str> = Vec::new();
     if matches!(what, "undo" | "all") && s.active().is_some_and(|d| d.history.can_undo()) {
+        // An open type edit's steps go back past what Undo can still reach: they go too.
+        let held = s.active().map_or(0, |d| d.memory_bytes());
+        if let Some(st) = s.active_mut() {
+            st.type_steps = Default::default();
+        }
+        freed += held.saturating_sub(s.active().map_or(0, |d| d.memory_bytes()));
         let before = history_bytes(s, false);
         if let Some(st) = s.active_mut() {
             st.history.purge_undo();
@@ -39,7 +45,7 @@ pub(super) fn purge(s: &mut Session, what: &str) -> Result<Value> {
         // The states and an open type edit's steps go: the tiles only they hold are freed.
         let held = |s: &Session| s.documents().iter().map(|d| d.memory_bytes()).sum::<usize>();
         let b = held(s);
-        if s.documents().iter().any(|d| d.history.can_undo() || d.history.can_redo()) {
+        if s.documents().iter().any(|d| has_history(d)) {
             for st in &mut s.docs {
                 st.history.clear();
                 // The state source went back to the default with the states (#2966), so the
@@ -94,6 +100,11 @@ pub(super) fn purge(s: &mut Session, what: &str) -> Result<Value> {
     Ok(json!({"purged": items, "bytes": freed, "message": msg}))
 }
 
+/// Whether a document has states to undo or redo, or an open type edit's steps.
+fn has_history(d: &crate::DocState) -> bool {
+    d.history.can_undo() || d.history.can_redo() || !d.type_steps.is_empty()
+}
+
 pub(super) fn can_purge_undo(s: &Session) -> std::result::Result<(), String> {
     s.active().filter(|d| d.history.can_undo()).map(|_| ()).ok_or_else(|| "nothing to purge".into())
 }
@@ -103,7 +114,7 @@ pub(super) fn can_purge_clipboard(s: &Session) -> std::result::Result<(), String
 }
 
 pub(super) fn can_purge_histories(s: &Session) -> std::result::Result<(), String> {
-    if s.documents().iter().any(|d| d.history.can_undo() || d.history.can_redo()) { Ok(()) } else { Err("no history to purge".into()) }
+    if s.documents().iter().any(|d| has_history(d)) { Ok(()) } else { Err("no history to purge".into()) }
 }
 
 pub(super) fn can_purge_all(s: &Session) -> std::result::Result<(), String> {

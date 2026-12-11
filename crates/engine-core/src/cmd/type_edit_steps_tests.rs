@@ -168,6 +168,19 @@ fn a_step_takes_its_own_entry_past_a_later_one() {
     assert!(s.journal.contains(&swatch), "the later entry stays");
     step(&mut s, "type-2", "forward");
     assert!(replayed(&s).contains(&"Hi!?".to_string()), "{:?}", s.journal);
+
+    // A new text: its own entry takes the text after a step past the later entry too.
+    let mut s = session();
+    let id = s.execute("type.create", json!({"x": 10, "y": 50, "text": "", "size": 20, "coalesce": "type-1"})).unwrap()["layer"].as_u64().unwrap();
+    append(&mut s, id, "type-1", "Hello");
+    append(&mut s, id, "type-1", "X");
+    s.execute("swatches.add", json!({"color": {"model": "rgb", "values": [255, 0, 0]}})).unwrap();
+    let swatch = s.journal.last().cloned().unwrap();
+    step(&mut s, "type-1", "back");
+    assert_eq!(replayed(&s), [text(&s, id)], "{:?}", s.journal);
+    assert_eq!(s.journal.last(), Some(&swatch), "the later entry stays where it was");
+    step(&mut s, "type-1", "forward");
+    assert_eq!(replayed(&s), [text(&s, id)], "{:?}", s.journal);
 }
 
 /// Taking back a style change made while typing a new text lets the keystrokes taken back after
@@ -203,6 +216,53 @@ fn a_recording_starts_after_the_steps() {
     append(&mut s, id, "type-2", "#");
     assert_eq!(step(&mut s, "type-2", "back")["stepped"], true);
     assert_eq!(text(&s, id), "Hi!?");
+}
+
+/// A recording that takes what it has so far (switching tool recording) holds the changes before
+/// that: they cannot be taken back with it unaware. Changes after it still step.
+#[test]
+fn a_recording_flush_ends_the_steps_before_it() {
+    let mut s = session();
+    s.execute("actions.record", json!({"name": "Rec"})).unwrap();
+    let id = s.execute("type.create", json!({"x": 10, "y": 50, "text": "", "size": 20, "coalesce": "type-1"})).unwrap()["layer"].as_u64().unwrap();
+    append(&mut s, id, "type-1", "Hello");
+    append(&mut s, id, "type-1", "X");
+    s.execute("actions.allowToolRecording", json!({"enabled": true})).unwrap();
+    assert_eq!(step(&mut s, "type-1", "back")["stepped"], false);
+    assert_eq!(text(&s, id), "HelloX");
+
+    append(&mut s, id, "type-1", "!");
+    assert_eq!(step(&mut s, "type-1", "back")["stepped"], true);
+    assert_eq!(text(&s, id), "HelloX");
+}
+
+/// After a step back, the session's state is the text as it was left: Undo and Redo of the whole
+/// state bring back that text, not the change taken back.
+#[test]
+fn history_redo_after_a_step_brings_back_the_stepped_text() {
+    let mut s = session();
+    let id = s.execute("type.create", json!({"x": 10, "y": 50, "text": "", "size": 20, "coalesce": "type-1"})).unwrap()["layer"].as_u64().unwrap();
+    append(&mut s, id, "type-1", "Hello");
+    append(&mut s, id, "type-1", "X");
+    step(&mut s, "type-1", "back");
+    assert!(s.undo());
+    assert!(s.redo());
+    assert_eq!(text(&s, id), "Hello");
+}
+
+/// Purge › Undo (and All) takes an open type edit's steps with the state before it: they would
+/// step back past what Undo can still reach.
+#[test]
+fn purging_undo_ends_the_steps() {
+    for what in ["edit.purge.undo", "edit.purge.all"] {
+        let mut s = session();
+        let id = s.execute("type.create", json!({"x": 10, "y": 50, "text": "", "size": 20, "coalesce": "type-1"})).unwrap()["layer"].as_u64().unwrap();
+        append(&mut s, id, "type-1", "Hello");
+        append(&mut s, id, "type-1", "X");
+        s.execute(what, json!({})).unwrap();
+        assert_eq!(step(&mut s, "type-1", "back")["stepped"], false, "{what}");
+        assert_eq!(text(&s, id), "HelloX", "{what}");
+    }
 }
 
 /// Purge › Histories counts the memory an open type edit's steps held among what it freed.
