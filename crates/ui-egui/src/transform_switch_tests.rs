@@ -5,6 +5,8 @@ use egui_kittest::Harness;
 use egui_kittest::kittest::Queryable;
 use serde_json::json;
 
+use craft::behavior::kurbo::Point;
+
 use crate::PhotocraftApp;
 
 /// The app with a 400 × 300 document: a red 100 × 60 rectangle at (100, 100) on its own layer
@@ -196,7 +198,9 @@ fn a_refused_transform_keeps_the_placed_layer_and_refuses_the_new_layer() {
     let mut h = placed_app();
     placed_and_moved(&mut h);
     let t = h.state_mut().ui.transform.as_mut().unwrap();
-    t.edit_box(|b| b.quad = [[0.0, 0.0], [4.0e6, 0.0], [4.0e6, 4.0e6], [0.0, 4.0e6]].map(|[x, y]: [f64; 2]| (x, y).into()));
+    t.edit_box(|b| {
+        b.quad = [Point::new(0.0, 0.0), Point::new(4.0e6, 0.0), Point::new(4.0e6, 4.0e6), Point::new(0.0, 4.0e6)];
+    });
     h.run_steps(2);
     let before = history(&h);
     let r = h.state_mut().run("layer.new.layer", json!({}));
@@ -225,16 +229,19 @@ fn new_layer_with_bad_params_leaves_the_box_open() {
 
 /// Open Free Transform and scale the box to twice its size about its centre: the red rectangle
 /// (100, 100)-(200, 160) becomes (50, 70)-(250, 190).
-fn transform_and_scale(h: &mut Harness<'static, PhotocraftApp>) {
+fn transform_and_scale(h: &mut Harness<'static, Box<PhotocraftApp>>) {
     let ctx = h.ctx.clone();
     crate::menus::invoke(h.state_mut(), &ctx, "edit.freeTransform", json!({})).unwrap();
     h.run_steps(2);
     let t = h.state_mut().ui.transform.as_mut().expect("Free Transform is open");
-    let c = [(t.quad[0][0] + t.quad[2][0]) / 2.0, (t.quad[0][1] + t.quad[2][1]) / 2.0];
-    for p in &mut t.quad {
-        p[0] = c[0] + (p[0] - c[0]) * 2.0;
-        p[1] = c[1] + (p[1] - c[1]) * 2.0;
-    }
+    let q = t.quad_array();
+    let c = [(q[0][0] + q[2][0]) / 2.0, (q[0][1] + q[2][1]) / 2.0];
+    t.edit_box(|b| {
+        for p in &mut b.quad {
+            p.x = c[0] + (p.x - c[0]) * 2.0;
+            p.y = c[1] + (p.y - c[1]) * 2.0;
+        }
+    });
     h.run_steps(2);
 }
 
@@ -301,7 +308,7 @@ fn a_layer_change_is_refused_while_the_transform_commits() {
 }
 
 /// Run the harness until the background job has landed and its deferred command has run.
-fn wait_for_job(h: &mut Harness<'static, PhotocraftApp>) {
+fn wait_for_job(h: &mut Harness<'static, Box<PhotocraftApp>>) {
     for _ in 0..200 {
         h.run_steps(1);
         if h.state().after_transform_commit.is_none() && h.state().session.clipboard.is_some() {
@@ -312,6 +319,6 @@ fn wait_for_job(h: &mut Harness<'static, PhotocraftApp>) {
 }
 
 /// The id of the red layer the fixture made.
-fn red_id(h: &Harness<'static, PhotocraftApp>) -> u64 {
+fn red_id(h: &Harness<'static, Box<PhotocraftApp>>) -> u64 {
     h.state().session.active().unwrap().doc.layers.last().unwrap().id.0
 }
