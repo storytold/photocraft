@@ -67,6 +67,8 @@ mod pattern_overlay_picker_tests;
 mod picker_canvas_sample_tests;
 #[cfg(test)]
 mod satin_canvas_drag_tests;
+#[cfg(test)]
+mod satin_ranges_tests;
 
 /// The Styles preset gallery page id.
 pub const STYLES_PAGE: &str = "styles";
@@ -655,6 +657,12 @@ fn specs(keys: &HashMap<String, String>, user: &Map<String, Value>, light: f32) 
                     let field = spec.fields.remove(noise);
                     let after = spec.fields.iter().position(|f| f.key == "opacity").unwrap_or(0);
                     spec.fields.insert(after + 1, field);
+                }
+            }
+            if kind == EffectKind::Satin {
+                // #14987: the reference application's Satin Distance runs 1..250 px; a typed 0 becomes 1.
+                if let Some(FieldKind::Slider { min, .. }) = spec.fields.iter_mut().find(|f| f.key == "distance").map(|f| &mut f.kind) {
+                    *min = 1.0;
                 }
             }
             if kind == EffectKind::GradientOverlay {
