@@ -137,12 +137,12 @@ fn clipboard_events_become_pixel_shortcuts_outside_text() {
     let cmd_shift = Modifiers::COMMAND | Modifiers::SHIFT;
     let mut r = raw(vec![egui::Event::Copy, egui::Event::Cut], cmd_shift);
     clipboard_keys(&ctx, false, &mut r);
-    assert_eq!(keys(&r), vec![(Key::C, true, true), (Key::X, true, true)]);
-    // A text paste becomes ⌘V; its key release then adds nothing.
+    assert_eq!(keys(&r), vec![(Key::C, true, true), (Key::C, false, true), (Key::X, true, true), (Key::X, false, true)]);
+    // A text paste becomes ⌘V; its key release then adds no second press.
     let up = egui::Event::Key { key: Key::V, physical_key: None, pressed: false, repeat: false, modifiers: Modifiers::COMMAND };
     let mut r = raw(vec![egui::Event::Paste("x".into()), up.clone()], Modifiers::COMMAND);
     clipboard_keys(&ctx, false, &mut r);
-    assert_eq!(keys(&r), vec![(Key::V, true, false), (Key::V, false, false)]);
+    assert_eq!(keys(&r), vec![(Key::V, true, false), (Key::V, false, false), (Key::V, false, false)]);
     // An image on the clipboard: egui-winit sends only the release. It still pastes.
     let mut r = raw(vec![up.clone()], Modifiers::COMMAND);
     clipboard_keys(&ctx, false, &mut r);
@@ -165,4 +165,23 @@ fn web_paste_key_and_paste_event_are_one_press() {
     let mut r = egui::RawInput { events: vec![key(Key::V, false)], ..Default::default() };
     clipboard_keys(&ctx, false, &mut r);
     assert!(!r.events.iter().any(|e| matches!(e, egui::Event::Key { pressed: true, .. })), "its release doesn't paste again");
+}
+
+/// egui-winit turns ⌘C / ⌘X / ⌘V into clipboard events and swallows the key's release, so the
+/// press `clipboard_keys` makes of one needs its release too: without it the runtime holds the
+/// letter down until the window loses focus, reads its next press as a repeat and runs no
+/// shortcut for it (C picks no Crop tool after a copy, V no Move tool after a paste).
+#[test]
+fn a_clipboard_shortcut_leaves_its_letter_free() {
+    let mut h = app_harness(PhotocraftApp::new(photocraft_engine::Session::new(), Default::default()));
+    for (event, key, tool) in [(egui::Event::Copy, Key::C, Tool::Crop), (egui::Event::Paste("x".into()), Key::V, Tool::Move)] {
+        h.state_mut().ui.tool = Tool::Brush;
+        h.run_steps(2);
+        h.event(egui::Event::ModifiersChanged(Modifiers::COMMAND));
+        h.event(event);
+        h.event(egui::Event::ModifiersChanged(Modifiers::NONE));
+        h.run_steps(3);
+        tap(&mut h, key, Modifiers::NONE);
+        assert_eq!(h.state().ui.tool, tool, "{key:?} after its clipboard shortcut");
+    }
 }

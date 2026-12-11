@@ -197,6 +197,37 @@ fn a_pattern_source_mode_round_trips_and_an_older_bundle_loads_without_it() {
     assert_eq!(load_from_bytes(&z.finish().unwrap()).unwrap().patterns[0].source_mode, None, "an older bundle records no source");
 }
 
+/// The colour table of the Indexed document a pattern was defined from (#16726) comes back with
+/// it, and a bundle written before that member existed still loads, with no table recorded.
+#[test]
+fn a_pattern_source_table_round_trips_and_an_older_bundle_loads_without_it() {
+    let mut doc = Document::new("Indexed pattern", photocraft_geom::Size::new(8, 8), ColorMode::Rgb, SampleType::U8);
+    let mut surface = photocraft_raster::Surface::new(photocraft_color::PixelFormat::RGBA8);
+    surface.fill_rect(photocraft_geom::Rect::new(0, 0, 4, 4), &[1.0, 0.0, 0.0, 1.0]);
+    let mut pattern = photocraft_doc::Pattern::new("From an Indexed image", surface, 4, 4);
+    pattern.source_mode = Some(ColorMode::Indexed);
+    pattern.source_table = Some(photocraft_doc::ColorTable { colors: vec![[255, 0, 0], [255, 255, 255]], transparent: Some(1) });
+    doc.patterns.push(pattern);
+    let bytes = save_to_bytes(&doc, &SaveOptions::default()).unwrap();
+    assert_eq!(load_from_bytes(&bytes).unwrap(), doc, "the table comes back with the pixels");
+
+    let zip = zip::ZipReader::new(&bytes).unwrap();
+    let mut z = zip::ZipWriter::new();
+    for e in &zip.entries {
+        let data = zip.read(e, usize::MAX).unwrap();
+        if e.name == "manifest.json" {
+            let mut manifest: serde_json::Value = serde_json::from_slice(&data).unwrap();
+            assert!(manifest["document"]["patterns"][0].as_object_mut().unwrap().remove("source_table").is_some(), "the writer names the member");
+            z.add(&e.name, &serde_json::to_vec(&manifest).unwrap()).unwrap();
+        } else {
+            z.add(&e.name, &data).unwrap();
+        }
+    }
+    let older = load_from_bytes(&z.finish().unwrap()).unwrap();
+    assert_eq!(older.patterns[0].source_table, None, "an older bundle records no table");
+    assert_eq!(older.patterns[0].source_mode, Some(ColorMode::Indexed), "and keeps its mode");
+}
+
 /// Rewrite only the fixture's report manifest to exercise corrupt framing and missing-blob validation.
 fn edit_import_manifest(bytes: &[u8], edit: impl Fn(&mut serde_json::Value)) -> Vec<u8> {
     edit_import_bundle(bytes, None, edit)
@@ -301,7 +332,7 @@ fn gradient_overlay_interpolation_roundtrips_in_native_documents() {
 
     for mode in MODES {
         for depth in [SampleType::U8, SampleType::U16, SampleType::F32] {
-            let mut doc = rich_doc(mode, depth);
+            let mut doc = Document::with_background("Gradient overlay", photocraft_geom::Size::new(4, 3), mode, depth, photocraft_doc::Color::WHITE);
             // Midpoints and Photoshop's own opacity stops too (#13557).
             let source = GradientInterpolation {
                 method: "smooth".into(),
@@ -402,7 +433,7 @@ fn old_effect_snapshots_need_no_interpolation_record() {
 fn custom_shape_stroke_roundtrip_keeps_every_style_field() {
     for mode in MODES {
         for depth in [SampleType::U8, SampleType::U16, SampleType::F32] {
-            let mut d = rich_doc(mode, depth);
+            let mut d = Document::new("Custom stroke", photocraft_geom::Size::new(64, 64), mode, depth);
             let stroke = photocraft_doc::ShapeStroke {
                 width: 5.5,
                 opacity: 0.35,
@@ -891,7 +922,8 @@ fn bundles_without_the_full_composite_still_open() {
     }
     let other = z.finish().unwrap();
     assert!(read_full_composite(&other).is_err());
-    assert!(matches!(load_from_bytes(&other), Err(FormatError::Corrupt(_))));
+    let e = load_from_bytes(&other).unwrap_err();
+    assert!(matches!(&e, FormatError::Corrupt(m) if m.contains("full_composite")), "{e}");
     assert_eq!(load_from_bytes(&older).unwrap(), load_from_bytes(&bytes).unwrap());
     assert_eq!(load_from_bytes(&older).unwrap(), doc);
     // A save without it writes no member at all, as older writers did.
