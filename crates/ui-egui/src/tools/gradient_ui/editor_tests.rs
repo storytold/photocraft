@@ -189,7 +189,7 @@ fn stop_hexes(h: &Harness<Box<PhotocraftApp>>, layer: bool) -> Vec<String> {
     let shown = if layer {
         stops::of_fill(&layer_fill(h))
     } else {
-        stops::of_preset(&app.session.presets.gradient, app.session.tools.foreground, app.session.tools.background)
+        stops::of_preset(&app.session.presets().gradient, app.session.tools.foreground, app.session.tools.background)
     };
     shown.color.iter().map(|s| hex3([s.color.r, s.color.g, s.color.b])).collect()
 }
@@ -211,10 +211,10 @@ fn first_swatch(h: &Harness<Box<PhotocraftApp>>) -> (String, String) {
     let app = h.state();
     let conv = photocraft_engine::presets::swatches::SwatchConv::new(&app.session);
     let taken = ["#ff0000".to_owned(), "#00ff00".to_owned(), "#0000ff".to_owned(), foreground_hex(h)];
-    app.session.presets.swatches[0]
+    app.session.presets().swatches[0]
         .entries
         .iter()
-        .map(|e| (e.name.clone(), hex3(conv.rgb(&e.color))))
+        .filter_map(|e| Some((e.name.clone(), hex3(conv.rgb(e.color()?)))))
         .find(|(_, hex)| !taken.contains(hex))
         .expect("a swatch of another colour")
 }
