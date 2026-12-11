@@ -64,6 +64,57 @@ fn drops_insert_above_the_hit_raster_with_the_measured_clipping() {
 }
 
 #[test]
+fn unclipped_raster_drops_go_above_the_existing_clipping_run() {
+    use photocraft_doc::Layer;
+    use photocraft_geom::Rect;
+
+    for (on_background, locked) in [(true, false), (false, true), (false, false)] {
+        let mut s = session();
+        let background = s.active().unwrap().active_layer.unwrap();
+        let (target, first, second, upper) = s
+            .edit("raster base and clipped siblings", |doc, _| {
+                let raster = |name, x| {
+                    let mut layer = Layer::raster(name, doc.pixel_format());
+                    layer.surface_mut().unwrap().fill_rect(Rect::from_xywh(x, 10, 10, 10), &[1.0, 0.0, 0.0, 1.0]);
+                    layer
+                };
+                let mut base = raster("Raster base", 10);
+                base.locks.all = locked;
+                let target = if on_background { background } else { base.id };
+                let mut first = raster("First clipped raster", 35);
+                first.clipped = true;
+                let mut second = raster("Second clipped raster", 65);
+                second.clipped = true;
+                let upper = Layer::raster("Unrelated raster", doc.pixel_format());
+                let ids = (target, first.id, second.id, upper.id);
+                if !on_background {
+                    doc.layers.push(base);
+                }
+                doc.layers.extend([first, second, upper]);
+                Ok(ids)
+            })
+            .unwrap();
+        let before = s.active().unwrap().doc.clone();
+        let fill = apply_at(&mut s, 15, 15);
+        history(&s, "New Gradient Fill Layer");
+        let doc = &s.active().unwrap().doc;
+        let ids = doc.layers.iter().map(|layer| layer.id).collect::<Vec<_>>();
+        let expected = if on_background {
+            vec![background, first, second, fill, upper]
+        } else if locked {
+            vec![background, target, first, second, fill, upper]
+        } else {
+            vec![background, target, fill, first, second, upper]
+        };
+        assert_eq!(ids, expected);
+        assert_eq!(doc.layer(fill).unwrap().clipped, !on_background && !locked);
+        assert!(doc.layer(first).unwrap().clipped && doc.layer(second).unwrap().clipped);
+        s.execute("edit.undo", json!({})).unwrap();
+        assert!(std::sync::Arc::ptr_eq(&s.active().unwrap().doc, &before));
+    }
+}
+
+#[test]
 fn drops_edit_shape_and_gradient_fill_in_place() {
     let mut s = session();
     let shape = s.execute("shape.presets.place", json!({"preset": "Heart", "rect": [20, 20, 50, 45], "fill": "#ff0000"})).unwrap();
@@ -149,6 +200,95 @@ fn drops_convert_solid_and_pattern_fills_in_place() {
         s.execute("edit.undo", json!({})).unwrap();
         assert!(std::sync::Arc::ptr_eq(&s.active().unwrap().doc, &doc));
         assert_eq!(s.active().unwrap().active_layer, Some(background));
+    }
+}
+
+#[test]
+fn a_drop_passes_through_transparent_solids_and_phased_pattern_gaps() {
+    use photocraft_doc::{Color, Layer, Pattern};
+    use photocraft_geom::Rect;
+    use photocraft_raster::Surface;
+
+    for from_pattern in [false, true] {
+        let mut s = session();
+        let background = s.active().unwrap().active_layer.unwrap();
+        let (under, cover) = s
+            .edit("place a transparent fill over a solid", |doc, _| {
+                let under = Layer::new("Opaque solid", LayerContent::Fill(Fill::Solid(Color::WHITE)));
+                let fill = if from_pattern {
+                    let mut tile = Surface::new(doc.pixel_format());
+                    tile.fill_rect(Rect::new(0, 0, 4, 4), &[0.0, 1.0, 0.0, 1.0]);
+                    let pattern = Pattern::new("Half transparent", tile, 8, 4);
+                    let fill = Fill::Pattern { name: pattern.name.clone(), id: pattern.id.clone(), scale: 1.0, angle: 0.0, link: false, phase: (4.0, 0.0) };
+                    doc.patterns.push(pattern);
+                    fill
+                } else {
+                    Fill::Solid(Color::rgba(1.0, 0.0, 0.0, 0.0))
+                };
+                let cover = Layer::new("Cover", LayerContent::Fill(fill));
+                let ids = (under.id, cover.id);
+                doc.layers.extend([under, cover]);
+                Ok(ids)
+            })
+            .unwrap();
+        let before = s.active().unwrap().doc.clone();
+        assert_eq!(apply_at(&mut s, 9, 15), under, "drop through the transparent point");
+        history(&s, "Change gradient preset");
+        let doc = &s.active().unwrap().doc;
+        assert_eq!(doc.layers.iter().map(|layer| layer.id).collect::<Vec<_>>(), [background, under, cover]);
+        assert_eq!(doc.layer(cover).unwrap().content, before.layer(cover).unwrap().content);
+        s.execute("edit.undo", json!({})).unwrap();
+        assert!(std::sync::Arc::ptr_eq(&s.active().unwrap().doc, &before));
+        if from_pattern {
+            assert_eq!(apply_at(&mut s, 13, 15), cover, "convert the opaque part of the same phased pattern");
+            history(&s, "Change gradient preset");
+            s.execute("edit.undo", json!({})).unwrap();
+            assert!(std::sync::Arc::ptr_eq(&s.active().unwrap().doc, &before));
+        }
+    }
+}
+
+#[test]
+fn a_drop_skips_zero_fill_normal_rasters_without_a_visible_effect() {
+    use photocraft_doc::{BlendMode, Color, FxCommon, Layer};
+    use photocraft_geom::Rect;
+
+    for (blend, overlay, hits_raster) in
+        [(BlendMode::Normal, None, false), (BlendMode::Normal, Some(0.0), false), (BlendMode::Normal, Some(1.0), true), (BlendMode::HardMix, None, true)]
+    {
+        let mut s = session();
+        let background = s.active().unwrap().active_layer.unwrap();
+        let (under, raster) = s
+            .edit("put a zero-Fill raster over a solid", |doc, _| {
+                let under = Layer::new("Opaque solid", LayerContent::Fill(Fill::Solid(Color::WHITE)));
+                let mut raster = Layer::raster("Zero Fill", doc.pixel_format());
+                raster.surface_mut().unwrap().fill_rect(Rect::new(10, 10, 20, 20), &[1.0, 0.0, 0.0, 1.0]);
+                raster.blend = blend;
+                raster.fill_opacity = 0.0;
+                if let Some(opacity) = overlay {
+                    raster.effects.enabled = true;
+                    raster.effects.items.push(Effect::ColorOverlay { common: FxCommon::new(BlendMode::Normal, opacity), color: Color::BLACK });
+                }
+                let ids = (under.id, raster.id);
+                doc.layers.extend([under, raster]);
+                Ok(ids)
+            })
+            .unwrap();
+        let before = s.active().unwrap().doc.clone();
+        let fill = apply_at(&mut s, 15, 15);
+        let doc = &s.active().unwrap().doc;
+        let ids = doc.layers.iter().map(|layer| layer.id).collect::<Vec<_>>();
+        if hits_raster {
+            assert_eq!(ids, [background, under, raster, fill]);
+            assert!(doc.layer(fill).unwrap().clipped);
+            history(&s, "New Gradient Fill Layer");
+        } else {
+            assert_eq!(fill, under);
+            assert_eq!(ids, [background, under, raster]);
+            history(&s, "Change gradient preset");
+        }
+        s.execute("edit.undo", json!({})).unwrap();
+        assert!(std::sync::Arc::ptr_eq(&s.active().unwrap().doc, &before));
     }
 }
 

@@ -8,7 +8,7 @@
 use crate::presets::PresetsExt;
 use crate::presets::presets_changed;
 use photocraft_doc::effects::GradientInterpolation;
-use photocraft_doc::{Color, Effect, Fill, Gradient, Layer, LayerContent, LayerId};
+use photocraft_doc::{BlendMode, Color, Document, Effect, Fill, Gradient, Knockout, Layer, LayerContent, LayerId};
 use serde::{Deserialize, Serialize};
 use serde_json::{Value, json};
 
@@ -879,8 +879,12 @@ fn apply(s: &mut Session, p: &Value) -> Result<Value> {
     let id = s.edit("New Gradient Fill Layer", |doc, active| {
         let fill = Fill::gradient(stops, angle, scale, style, reverse).in_mode(doc.mode);
         let layer = Layer::new(doc.next_layer_name("Gradient Fill"), LayerContent::Fill(fill));
-        let (anchor, place) =
-            if let Some((target, _)) = drop_raster { (Some(target), crate::layer_place::Place::Above) } else { (*active, crate::layer_place::Place::Auto) };
+        let (anchor, place) = if let Some((target, clipped)) = drop_raster {
+            let anchor = if clipped { target } else { unclipped_drop_anchor(doc, target, &layer) };
+            (Some(anchor), crate::layer_place::Place::Above)
+        } else {
+            (*active, crate::layer_place::Place::Auto)
+        };
         let id = crate::layer_place::insert_new(doc, anchor, layer, place);
         if let Some((_, clipped)) = drop_raster
             && let Some(layer) = doc.layer_mut(id)
@@ -893,10 +897,18 @@ fn apply(s: &mut Session, p: &Value) -> Result<Value> {
     Ok(json!({"layer": id.0, "preset": g.name}))
 }
 
+/// An unclipped insert must go past the clipped rows above its slot to preserve their base.
+fn unclipped_drop_anchor(doc: &Document, target: LayerId, layer: &Layer) -> LayerId {
+    let (parent, slot) = crate::layer_place::insertion_point(doc, Some(target), layer, crate::layer_place::Place::Above);
+    let siblings = if parent.is_empty() { doc.layers.as_slice() } else { doc.layer_at(&parent).and_then(Layer::children).unwrap_or_default() };
+    siblings.iter().skip(slot).take_while(|above| above.clipped).last().map_or(target, |above| above.id)
+}
+
 /// Find the uppermost visible content at the drop point, including the interior of type bounds.
 fn gradient_drop_target(doc: &photocraft_doc::Document, x: i32, y: i32) -> Option<LayerId> {
     let canvas = doc.bounds();
     let at = photocraft_geom::Rect::from_xywh(x, y, 1, 1);
+    let rendered_alpha = |layer: &Layer| photocraft_compose::render_layer_in(doc, layer, at).get(x, y)[3];
     let mask_covers = |layer: &Layer| {
         photocraft_compose::masks::combined_mask(layer, canvas)
             .map_or_else(|| layer.mask.as_ref().is_none_or(|mask| mask.value(x, y) > 0.0), |mask| mask.sample_channel(x, y, 0) > 0.0)
@@ -921,7 +933,11 @@ fn gradient_drop_target(doc: &photocraft_doc::Document, x: i32, y: i32) -> Optio
                 let frame = photocraft_compose::fill_frame(layer, canvas);
                 photocraft_compose::gradient_fill::render(fill, at, frame).first().is_some_and(|rgba| rgba[3] > 0.0)
             }
-            LayerContent::Fill(_) => true,
+            LayerContent::Fill(_) => rendered_alpha(layer) > 0.0,
+            // Effects can still paint at the drop point when Normal raster pixels have zero Fill.
+            LayerContent::Raster(_) if layer.fill_opacity <= 0.0 && layer.blend == BlendMode::Normal && layer.advanced.knockout == Knockout::None => {
+                photocraft_compose::effects::has_effects(layer) && rendered_alpha(layer) > 0.0
+            }
             _ => layer.surface().is_some_and(|surface| {
                 let mut pixel = [[0.0; 4]; 1];
                 surface.read_rgba_into(at, &mut pixel);
@@ -934,7 +950,7 @@ fn gradient_drop_target(doc: &photocraft_doc::Document, x: i32, y: i32) -> Optio
         if layer.clipped
             && let Some((siblings, index, _)) = photocraft_compose::siblings_of(doc, layer.id)
             && let Some(base) = siblings[..index].iter().rev().find(|sibling| !sibling.clipped)
-            && photocraft_compose::render_layer_in(doc, base, at).get(x, y)[3] <= 0.0
+            && rendered_alpha(base) <= 0.0
         {
             return None;
         }
