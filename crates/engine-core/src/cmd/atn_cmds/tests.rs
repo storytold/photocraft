@@ -6887,5 +6887,8 @@ fn a_mixer_brush_switch_loads_switched_off() {
     assert!(action.disabled.contains(&1), "the tool switch is switched off");
     s.execute("file.new", json!({"width": 8, "height": 8})).unwrap();
     s.execute("select.all", json!({})).unwrap();
-    assert!(s.execute("actions.play", json!({"action": "Split"})).is_ok(), "the action plays to the end");
+    // Playback reports a failed step in `failed` rather than as an error: none fails, and the one enabled step runs.
+    let played = s.execute("actions.play", json!({"action": "Split"})).unwrap();
+    assert!(played.get("failed").is_none(), "the action plays to the end: {played}");
+    assert_eq!(played["ran"], 1);
 }
