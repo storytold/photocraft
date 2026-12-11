@@ -269,6 +269,9 @@ impl CustomPanel {
         for item in &mut self.items {
             item.sanitize();
         }
+        if self.accordion {
+            one_open_section(&mut self.items, None);
+        }
     }
 }
 
@@ -285,6 +288,15 @@ pub struct CustomPanelsUi {
     pub picker: Option<String>,
     /// The panel name being typed in edit mode, until it is committed.
     pub name_draft: Option<String>,
+    /// The selected item's label being typed (its index and text), committed when the field loses focus.
+    pub label_draft: Option<(usize, String)>,
+    /// The Add Button search takes the keyboard focus once, when it opens.
+    #[serde(skip)]
+    picker_focus: bool,
+    /// The preferences value these panels were last read from or written to: a change to the preferences
+    /// from elsewhere (a reset, an edit through `prefs.set`) is read back before the next panel command.
+    #[serde(skip)]
+    saved: Value,
     /// A button is running: a command it runs can't press another panel button.
     #[serde(skip)]
     running: bool,
@@ -294,6 +306,19 @@ pub struct CustomPanelsUi {
 
 fn clip(s: &str) -> String {
     s.trim().chars().take(MAX_TEXT).collect()
+}
+
+/// Where the item at `s` ends up when the item at `from` moves to `to`.
+fn moved_index(s: usize, from: usize, to: usize) -> usize {
+    if s == from {
+        to
+    } else if from < s && s <= to {
+        s - 1
+    } else if to <= s && s < from {
+        s + 1
+    } else {
+        s
+    }
 }
 
 /// Whether a button's params are small enough to keep ([`MAX_PARAMS_BYTES`]).
@@ -324,12 +349,9 @@ pub fn is_open(app: &PhotocraftApp, uid: u64) -> bool {
 
 /// Opens (`true`) or closes (`false`) the panel with `uid` in the workspace. Opening brings it to the front.
 fn set_open(app: &mut PhotocraftApp, uid: u64, open: bool) -> Result<(), String> {
-    let id = dock_id(uid);
-    if !open && !crate::panel_docking::is_shown(app, &id) {
-        return Ok(());
-    }
-    let action = if open { DockAction::open(id, None) } else { DockAction::close(id) };
-    crate::panel_docking::apply(app, vec![action]).map(|_| ())
+    // The dock's own show and hide: a panel in a column of icons opens and closes its flyout, as the built-in
+    // panels do from the Window menu.
+    crate::panel_docking::show_panel(app, &dock_id(uid), Some(open)).map(|_| ())
 }
 
 /// `(dock id, name, float width)` of every custom panel: what the dock's specs read.
@@ -350,6 +372,21 @@ pub fn version_key(app: &PhotocraftApp, id: &str) -> u64 {
         app.session.actions().list.actions().len().hash(&mut hasher);
     }
     hasher.finish()
+}
+
+/// One section open at a time: keeps `keep` open when it is an open heading, else the first open one,
+/// and folds the rest.
+fn one_open_section(items: &mut [PanelItem], keep: Option<usize>) {
+    let keep = keep
+        .filter(|k| matches!(items.get(*k), Some(PanelItem::Heading { collapsed: false, .. })))
+        .or_else(|| items.iter().position(|item| matches!(item, PanelItem::Heading { collapsed: false, .. })));
+    for (k, item) in items.iter_mut().enumerate() {
+        if let PanelItem::Heading { collapsed, .. } = item
+            && Some(k) != keep
+        {
+            *collapsed = true;
+        }
+    }
 }
 
 fn known_color(c: &str) -> String {
@@ -403,11 +440,35 @@ fn unique_name(app: &PhotocraftApp, wanted: &str, except: Option<usize>) -> Stri
     if !taken(&base) {
         return base;
     }
-    (2..=MAX_PANELS + 2).map(|n| format!("{base} {n}")).find(|n| !taken(n)).unwrap_or(base)
+    (2..=MAX_PANELS + 2)
+        .map(|n| {
+            let suffix = format!(" {n}");
+            let room = MAX_TEXT.saturating_sub(suffix.chars().count());
+            let stem: String = base.chars().take(room).collect();
+            format!("{}{suffix}", stem.trim_end())
+        })
+        .find(|n| !taken(n))
+        .unwrap_or(base)
 }
 
-fn next_uid(app: &PhotocraftApp) -> u64 {
-    app.ui.custom_panels.panels.iter().map(|c| c.uid).max().unwrap_or(0).saturating_add(1)
+/// A uid no panel, layout or saved workspace has used: one above the highest that the live panels, the live
+/// dock, the remembered layout and the saved workspaces name, so a saved place never binds to a new panel.
+fn next_uid(app: &PhotocraftApp) -> Result<u64, String> {
+    let prefs = app.session.prefs();
+    let mut highest = app.ui.custom_panels.panels.iter().map(|c| c.uid).max().unwrap_or(0);
+    for id in app.ui.docking.layout().panels() {
+        highest = highest.max(uid_of(id).unwrap_or(0));
+    }
+    let saved = [serde_json::to_string(&prefs.panel_layout), serde_json::to_string(&prefs.workspace_set), serde_json::to_string(&prefs.workspace_extras)];
+    for text in saved.iter().flatten() {
+        highest = highest.max(highest_named_uid(text));
+    }
+    highest.checked_add(1).ok_or_else(|| "no custom panel id is left".to_string())
+}
+
+/// The highest uid that a `customPanel:<uid>` in `text` names; 0 for none.
+fn highest_named_uid(text: &str) -> u64 {
+    text.split(DOCK_PREFIX).skip(1).filter_map(|rest| rest.split(|c: char| !c.is_ascii_digit()).next()?.parse().ok()).max().unwrap_or(0)
 }
 
 fn panel_mut(app: &mut PhotocraftApp, i: usize) -> Result<&mut CustomPanel, String> {
@@ -469,7 +530,17 @@ fn item_from(p: &Value, check: bool, app: &PhotocraftApp) -> Result<PanelItem, S
 pub fn save(app: &mut PhotocraftApp) {
     let now = serde_json::to_value(&app.ui.custom_panels.panels).unwrap_or(Value::Null);
     if app.session.prefs().custom_panels != now {
-        app.session.prefs.remember(|p| p.custom_panels = now);
+        let stored = now.clone();
+        app.session.prefs.remember(|p| p.custom_panels = stored);
+    }
+    app.ui.custom_panels.saved = now;
+}
+
+/// Reads the panels back when the preferences changed under them (a reset or an edit through the
+/// preference commands), so the next save cannot undo that change.
+pub fn sync_from_prefs(app: &mut PhotocraftApp) {
+    if app.session.prefs().custom_panels != app.ui.custom_panels.saved {
+        restore(app);
     }
 }
 
@@ -478,16 +549,17 @@ pub fn save(app: &mut PhotocraftApp) {
 pub fn restore(app: &mut PhotocraftApp) {
     let saved = app.session.prefs().custom_panels.clone();
     let mut panels: Vec<CustomPanel> = Vec::new();
-    for v in saved.as_array().into_iter().flatten().take(MAX_PANELS) {
+    for v in saved.clone().as_array().into_iter().flatten().take(MAX_PANELS) {
         let Some(mut panel) = parse_panel(v) else { continue };
         panel.sanitize();
         panels.push(panel);
     }
-    app.ui.custom_panels = CustomPanelsUi::default();
+    app.ui.custom_panels = CustomPanelsUi { saved, ..CustomPanelsUi::default() };
     for mut panel in panels {
         panel.name = unique_name(app, &panel.name, None);
         if panel.uid == 0 || app.ui.custom_panels.panels.iter().any(|c| c.uid == panel.uid) {
-            panel.uid = next_uid(app);
+            let Ok(uid) = next_uid(app) else { continue };
+            panel.uid = uid;
         }
         app.ui.custom_panels.panels.push(panel);
     }
@@ -520,8 +592,16 @@ fn parse_panel(v: &Value) -> Option<CustomPanel> {
     let mut shell = obj.clone();
     let items = shell.remove("items");
     let mut panel: CustomPanel = serde_json::from_value(Value::Object(shell)).ok()?;
-    panel.items =
-        items.as_ref().and_then(Value::as_array).into_iter().flatten().take(MAX_ITEMS).filter_map(|i| serde_json::from_value(i.clone()).ok()).collect();
+    panel.items = items
+        .as_ref()
+        .and_then(Value::as_array)
+        .into_iter()
+        .flatten()
+        .take(MAX_ITEMS)
+        .filter_map(|i| serde_json::from_value::<PanelItem>(i.clone()).ok())
+        // A button whose fixed params can't be kept is dropped, never turned into a button that runs with none.
+        .filter(|item| !matches!(item, PanelItem::Command { params, .. } if !(params.is_null() || params.is_object()) || !params_fit(params)))
+        .collect();
     Some(panel)
 }
 
@@ -569,6 +649,7 @@ pub fn menu(app: &mut PhotocraftApp, ctx: &egui::Context, id: &str, p: &Value) -
     if !handles(id) {
         return None;
     }
+    sync_from_prefs(app);
     let r = command(app, ctx, id, p);
     if r.is_ok() && !matches!(id, "window.customPanel.run" | "window.customPanel.list" | "window.customPanel.export" | "window.customPanel.exportFile") {
         save(app);
@@ -594,7 +675,7 @@ fn command(app: &mut PhotocraftApp, ctx: &egui::Context, id: &str, p: &Value) ->
                 return Err(format!("you can keep at most {MAX_PANELS} custom panels"));
             }
             let name = unique_name(app, str_param(p, "name").unwrap_or(""), None);
-            let uid = next_uid(app);
+            let uid = next_uid(app)?;
             let mut panel = CustomPanel { uid, name: name.clone(), ..Default::default() };
             if let Some(c) = p.get("columns").and_then(Value::as_u64) {
                 panel.columns = u8::try_from(c).unwrap_or(u8::MAX);
@@ -645,7 +726,10 @@ fn command(app: &mut PhotocraftApp, ctx: &egui::Context, id: &str, p: &Value) ->
         "window.customPanel.delete" => {
             let i = find(app, p)?;
             let uid = app.ui.custom_panels.panels.get(i).map(|panel| panel.uid).ok_or("no such custom panel")?;
-            set_open(app, uid, false)?;
+            let id = dock_id(uid);
+            if crate::panel_docking::is_shown(app, &id) {
+                crate::panel_docking::apply(app, vec![DockAction::close(id)])?;
+            }
             let removed = app.ui.custom_panels.panels.remove(i);
             if app.ui.custom_panels.editing == Some(removed.uid) {
                 end_edit(app);
@@ -661,113 +745,17 @@ fn command(app: &mut PhotocraftApp, ctx: &egui::Context, id: &str, p: &Value) ->
             }
             let at = p.get("at").and_then(Value::as_u64).and_then(|n| usize::try_from(n).ok()).unwrap_or(panel.items.len()).min(panel.items.len());
             panel.items.insert(at, item);
+            if panel.accordion {
+                one_open_section(&mut panel.items, None);
+            }
             let uid = panel.uid;
             if app.ui.custom_panels.editing == Some(uid) {
                 app.ui.custom_panels.selected = Some(at);
             }
             Ok(json!({"index": at}))
         }
-        "window.customPanel.updateItem" => {
-            let i = find(app, p)?;
-            let index = index_param(p, "index")?;
-            let panel = panel_mut(app, i)?;
-            let accordion = panel.accordion;
-            let item = panel.items.get_mut(index).ok_or("no such item")?;
-            if let Some(l) = str_param(p, "label") {
-                *item.label_mut().ok_or("a divider has no label")? = clip(l);
-            }
-            if let Some(v) = p.get("span") {
-                let n = v.as_u64().and_then(|n| u8::try_from(n).ok()).filter(|n| COLUMNS.contains(n)).ok_or("`span` must be 1 to 6")?;
-                match item {
-                    PanelItem::Command { span, .. } | PanelItem::Action { span, .. } => *span = n,
-                    _ => return Err("only buttons have a width".into()),
-                }
-            }
-            if let Some(v) = p.get("columns") {
-                let n = if v.is_null() {
-                    None
-                } else {
-                    Some(v.as_u64().and_then(|n| u8::try_from(n).ok()).filter(|n| COLUMNS.contains(n)).ok_or("`columns` must be 1 to 6 or null")?)
-                };
-                match item {
-                    PanelItem::Heading { columns, .. } | PanelItem::Label { columns, .. } | PanelItem::Separator { columns } => *columns = n,
-                    _ => return Err("only headings, labels and dividers set buttons per row".into()),
-                }
-            }
-            if let Some(v) = p.get("icon").and_then(Value::as_bool) {
-                match item {
-                    PanelItem::Command { id, icon, .. } if crate::tool_shortcuts::tool(id).is_some() => *icon = v,
-                    _ => return Err("only tool buttons can show an icon".into()),
-                }
-            }
-            if let Some(c) = str_param(p, "color") {
-                let known = known_color(c);
-                if known.is_empty() && !c.trim().is_empty() {
-                    return Err(format!("unknown colour `{c}`"));
-                }
-                match item {
-                    PanelItem::Command { color, .. } | PanelItem::Action { color, .. } => *color = known,
-                    _ => return Err("only buttons have a colour".into()),
-                }
-            }
-            let mut opened = false;
-            if let Some(v) = p.get("collapsed").and_then(Value::as_bool) {
-                match item {
-                    PanelItem::Heading { collapsed, .. } => *collapsed = v,
-                    _ => return Err("only headings fold".into()),
-                }
-                opened = !v;
-            }
-            if let Some(params) = p.get("params") {
-                match item {
-                    PanelItem::Command { .. } if !params_fit(params) => return Err(format!("`params` must be at most {MAX_PARAMS_BYTES} bytes of JSON")),
-                    PanelItem::Command { params: old, .. } if params.is_null() || params.is_object() => *old = params.clone(),
-                    PanelItem::Command { .. } => return Err("`params` must be an object".into()),
-                    _ => return Err("only command buttons take params".into()),
-                }
-            }
-            let out = serde_json::to_value(&*item).unwrap_or(Value::Null);
-            // One section open at a time: opening this heading folds the others.
-            if accordion && opened {
-                for (k, other) in panel_mut(app, i)?.items.iter_mut().enumerate() {
-                    if let PanelItem::Heading { collapsed, .. } = other
-                        && k != index
-                    {
-                        *collapsed = true;
-                    }
-                }
-            }
-            Ok(out)
-        }
-        "window.customPanel.removeItem" => {
-            let i = find(app, p)?;
-            let index = index_param(p, "index")?;
-            let panel = panel_mut(app, i)?;
-            if index >= panel.items.len() {
-                return Err("no such item".into());
-            }
-            panel.items.remove(index);
-            let left = panel.items.len();
-            let ui = &mut app.ui.custom_panels;
-            ui.selected = ui.selected.filter(|_| left > 0).map(|s| if s > index { s - 1 } else { s.min(left.saturating_sub(1)) });
-            Ok(json!({"items": left}))
-        }
-        "window.customPanel.moveItem" => {
-            let i = find(app, p)?;
-            let from = index_param(p, "from")?;
-            let to = index_param(p, "to")?;
-            let panel = panel_mut(app, i)?;
-            if from >= panel.items.len() {
-                return Err("no such item".into());
-            }
-            let to = to.min(panel.items.len() - 1);
-            let item = panel.items.remove(from);
-            panel.items.insert(to, item);
-            if app.ui.custom_panels.selected == Some(from) {
-                app.ui.custom_panels.selected = Some(to);
-            }
-            Ok(json!({"index": to}))
-        }
+        "window.customPanel.updateItem" => update_item(app, p),
+        "window.customPanel.removeItem" | "window.customPanel.moveItem" => reorder(app, id, p),
         "window.customPanel.setLayout" => {
             let i = find(app, p)?;
             let panel = panel_mut(app, i)?;
@@ -813,18 +801,21 @@ fn command(app: &mut PhotocraftApp, ctx: &egui::Context, id: &str, p: &Value) ->
             let mut panel = parse_panel(def).ok_or("the definition isn't a custom panel")?;
             panel.sanitize();
             panel.name = unique_name(app, &panel.name, None);
-            panel.uid = next_uid(app);
+            panel.uid = next_uid(app)?;
             let (uid, name, items) = (panel.uid, panel.name.clone(), panel.items.len());
             // The panel is only added and shown: none of its buttons runs until the user clicks it.
             app.ui.custom_panels.panels.push(panel);
             set_open(app, uid, true)?;
             Ok(json!({"panel": name, "items": items}))
         }
-        "window.customPanel.importFile" => app.pick_file_bytes_filtered(&["json"], |app, _name, bytes| import_bytes(app, &bytes)),
+        "window.customPanel.importFile" => app.pick_file_bytes_limited(&["json"], MAX_IMPORT_BYTES as u64, |app, _name, bytes| import_bytes(app, &bytes)),
         "window.customPanel.exportFile" => {
             let i = find(app, p)?;
             let panel = app.ui.custom_panels.panels.get(i).ok_or("no such custom panel")?;
             let text = serde_json::to_string_pretty(&export(panel)).map_err(|e| e.to_string())?;
+            if text.len() > MAX_IMPORT_BYTES {
+                return Err(format!("this panel is too large to export (more than {} KB); remove some buttons or their settings", MAX_IMPORT_BYTES / 1024));
+            }
             let file = format!("{}.json", file_stem(&panel.name));
             app.pick_save(&file, move |app, path| {
                 let write = app.services.write.as_mut().ok_or("no writer configured")?;
@@ -834,6 +825,122 @@ fn command(app: &mut PhotocraftApp, ctx: &egui::Context, id: &str, p: &Value) ->
         }
         _ => Err(format!("unknown custom panel command {id}")),
     }
+}
+
+/// `window.customPanel.updateItem`: changes an item's label, width, buttons per row, icon, colour, fold or params,
+/// all or none.
+fn update_item(app: &mut PhotocraftApp, p: &Value) -> Result<Value, String> {
+    let i = find(app, p)?;
+    let index = index_param(p, "index")?;
+    let panel = panel_mut(app, i)?;
+    let accordion = panel.accordion;
+    // Every field is checked on a copy: an invalid one leaves the item as it was.
+    let mut edited = panel.items.get(index).cloned().ok_or("no such item")?;
+    let item = &mut edited;
+    if let Some(l) = str_param(p, "label") {
+        *item.label_mut().ok_or("a divider has no label")? = clip(l);
+    }
+    if let Some(v) = p.get("span") {
+        let n = v.as_u64().and_then(|n| u8::try_from(n).ok()).filter(|n| COLUMNS.contains(n)).ok_or("`span` must be 1 to 6")?;
+        match item {
+            PanelItem::Command { span, .. } | PanelItem::Action { span, .. } => *span = n,
+            _ => return Err("only buttons have a width".into()),
+        }
+    }
+    if let Some(v) = p.get("columns") {
+        let n = if v.is_null() {
+            None
+        } else {
+            Some(v.as_u64().and_then(|n| u8::try_from(n).ok()).filter(|n| COLUMNS.contains(n)).ok_or("`columns` must be 1 to 6 or null")?)
+        };
+        match item {
+            PanelItem::Heading { columns, .. } | PanelItem::Label { columns, .. } | PanelItem::Separator { columns } => *columns = n,
+            _ => return Err("only headings, labels and dividers set buttons per row".into()),
+        }
+    }
+    if let Some(v) = p.get("icon").and_then(Value::as_bool) {
+        match item {
+            PanelItem::Command { id, icon, .. } if crate::tool_shortcuts::tool(id).is_some() => *icon = v,
+            _ => return Err("only tool buttons can show an icon".into()),
+        }
+    }
+    if let Some(c) = str_param(p, "color") {
+        let known = known_color(c);
+        if known.is_empty() && !c.trim().is_empty() {
+            return Err(format!("unknown colour `{c}`"));
+        }
+        match item {
+            PanelItem::Command { color, .. } | PanelItem::Action { color, .. } => *color = known,
+            _ => return Err("only buttons have a colour".into()),
+        }
+    }
+    let mut opened = false;
+    if let Some(v) = p.get("collapsed").and_then(Value::as_bool) {
+        match item {
+            PanelItem::Heading { collapsed, .. } => *collapsed = v,
+            _ => return Err("only headings fold".into()),
+        }
+        opened = !v;
+    }
+    if let Some(params) = p.get("params") {
+        match item {
+            PanelItem::Command { .. } if !params_fit(params) => return Err(format!("`params` must be at most {MAX_PARAMS_BYTES} bytes of JSON")),
+            PanelItem::Command { params: old, .. } if params.is_null() || params.is_object() => *old = params.clone(),
+            PanelItem::Command { .. } => return Err("`params` must be an object".into()),
+            _ => return Err("only command buttons take params".into()),
+        }
+    }
+    let out = serde_json::to_value(&*item).unwrap_or(Value::Null);
+    let slot = panel_mut(app, i)?.items.get_mut(index).ok_or("no such item")?;
+    *slot = edited;
+    // One section open at a time: opening this heading folds the others.
+    if accordion && opened {
+        for (k, other) in panel_mut(app, i)?.items.iter_mut().enumerate() {
+            if let PanelItem::Heading { collapsed, .. } = other
+                && k != index
+            {
+                *collapsed = true;
+            }
+        }
+    }
+    Ok(out)
+}
+
+/// `window.customPanel.removeItem` and `moveItem`.
+fn reorder(app: &mut PhotocraftApp, id: &str, p: &Value) -> Result<Value, String> {
+    if id == "window.customPanel.removeItem" {
+        let i = find(app, p)?;
+        let index = index_param(p, "index")?;
+        let panel = panel_mut(app, i)?;
+        if index >= panel.items.len() {
+            return Err("no such item".into());
+        }
+        panel.items.remove(index);
+        let (left, uid) = (panel.items.len(), panel.uid);
+        let ui = &mut app.ui.custom_panels;
+        if ui.editing == Some(uid) {
+            ui.selected = ui.selected.filter(|_| left > 0).map(|s| if s > index { s - 1 } else { s.min(left.saturating_sub(1)) });
+            ui.label_draft = None;
+        }
+        return Ok(json!({"items": left}));
+    }
+    let i = find(app, p)?;
+    let from = index_param(p, "from")?;
+    let to = index_param(p, "to")?;
+    let panel = panel_mut(app, i)?;
+    if from >= panel.items.len() {
+        return Err("no such item".into());
+    }
+    let to = to.min(panel.items.len() - 1);
+    let item = panel.items.remove(from);
+    panel.items.insert(to, item);
+    let uid = panel.uid;
+    let ui = &mut app.ui.custom_panels;
+    if ui.editing == Some(uid) {
+        ui.selected = ui.selected.map(|s| moved_index(s, from, to));
+        ui.label_draft = None;
+    }
+    Ok(json!({"index": to}))
 }
 
 /// Add a panel from an exported `.json` file's bytes (Import Panel…). The result is saved.
@@ -871,6 +978,7 @@ fn begin_edit(app: &mut PhotocraftApp, uid: u64) {
         ui.selected = None;
         ui.picker = None;
         ui.name_draft = None;
+        ui.label_draft = None;
     }
     ui.editing = Some(uid);
     if let Err(e) = set_open(app, uid, true) {
@@ -884,6 +992,7 @@ fn end_edit(app: &mut PhotocraftApp) {
     ui.selected = None;
     ui.picker = None;
     ui.name_draft = None;
+    ui.label_draft = None;
 }
 
 /// Press a button: run its command or play its action. Failures land in the status bar too.
@@ -1027,7 +1136,42 @@ const GAP: f32 = 4.0;
 /// Fill and text colour of a button: the Actions panel's Button Mode colours, and the field
 /// colour for an uncoloured button.
 fn button_colors(color: &str, t: &Tokens) -> (Color32, Color32) {
-    if color.is_empty() { (t.field, t.text) } else { (button_fill(color, t), Color32::from_rgb(20, 20, 20)) }
+    if color.is_empty() { (t.field, t.text) } else { readable(button_fill(color, t)) }
+}
+
+/// The WCAG relative luminance of `c`.
+fn luminance(c: Color32) -> f32 {
+    let channel = |v: u8| {
+        let v = f32::from(v) / 255.0;
+        if v <= 0.04045 { v / 12.92 } else { ((v + 0.055) / 1.055).powf(2.4) }
+    };
+    0.2126 * channel(c.r()) + 0.7152 * channel(c.g()) + 0.0722 * channel(c.b())
+}
+
+/// The WCAG contrast ratio of two colours.
+fn contrast(a: Color32, b: Color32) -> f32 {
+    let (la, lb) = (luminance(a), luminance(b));
+    (la.max(lb) + 0.05) / (la.min(lb) + 0.05)
+}
+
+/// The least contrast a button label has with its fill (WCAG AA for text).
+const LABEL_CONTRAST: f32 = 4.5;
+
+/// A coloured button's fill and label colour: black or white, whichever reads better, with the fill darkened
+/// step by step under white text until the label reaches [`LABEL_CONTRAST`].
+fn readable(fill: Color32) -> (Color32, Color32) {
+    if contrast(fill, Color32::BLACK) >= LABEL_CONTRAST {
+        return (fill, Color32::BLACK);
+    }
+    let mut fill = fill;
+    for _ in 0..16 {
+        if contrast(fill, Color32::WHITE) >= LABEL_CONTRAST {
+            break;
+        }
+        let darker = |v: u8| u8::try_from(u16::from(v) * 7 / 8).unwrap_or(v);
+        fill = Color32::from_rgb(darker(fill.r()), darker(fill.g()), darker(fill.b()));
+    }
+    (fill, Color32::WHITE)
 }
 
 /// A button colour's name, as the Actions panel's Color menu shows it.
@@ -1091,6 +1235,7 @@ fn color_name(c: &str) -> &'static str {
 /// Draws the body of the custom panel whose dock id is `id`; the dock draws its tab and frame. A panel that no
 /// longer exists draws nothing.
 pub fn panel_body(app: &mut PhotocraftApp, ui: &mut egui::Ui, id: &str) {
+    sync_from_prefs(app);
     let Some(index) = uid_of(id).and_then(|uid| app.ui.custom_panels.panels.iter().position(|panel| panel.uid == uid)) else { return };
     let Some(panel) = app.ui.custom_panels.panels.get(index).cloned() else { return };
     let ctx = ui.ctx().clone();
@@ -1110,6 +1255,7 @@ pub fn panel_body(app: &mut PhotocraftApp, ui: &mut egui::Ui, id: &str) {
     let hits = picker.as_deref().map(|q| picker_hits(app, q)).unwrap_or_default();
     let mut name_draft = app.ui.custom_panels.name_draft.clone().unwrap_or_else(|| panel.name.clone());
     let mut intents: Vec<Intent> = Vec::new();
+    let mut drafts = EditorDrafts { label: app.ui.custom_panels.label_draft.clone().filter(|_| editing), focus_picker: app.ui.custom_panels.picker_focus };
     egui::ScrollArea::vertical().auto_shrink([false, false]).show(ui, |ui| {
         egui::Frame::NONE.inner_margin(egui::Margin::same(6)).show(ui, |ui| {
             title_row(ui, &panel, editing, &mut name_draft, &mut intents, &t);
@@ -1127,12 +1273,14 @@ pub fn panel_body(app: &mut PhotocraftApp, ui: &mut egui::Ui, id: &str) {
                 });
             }
             if editing {
-                editor(ui, &panel, selected, picker.as_deref(), &hits, &mut intents, &t);
+                editor(ui, &panel, (selected, picker.as_deref(), &hits), &mut drafts, &mut intents, &t);
             }
         });
     });
     if editing && app.ui.custom_panels.editing == Some(panel.uid) {
         app.ui.custom_panels.name_draft = Some(name_draft);
+        app.ui.custom_panels.label_draft = drafts.label;
+        app.ui.custom_panels.picker_focus = drafts.focus_picker;
     }
     apply(app, &ctx, index, &panel, intents);
 }
@@ -1349,18 +1497,44 @@ fn stepper(ui: &mut egui::Ui, label: &str, value: Option<u8>, t: &Tokens) -> Opt
 }
 
 /// Edit mode: the selected item's settings and the add / layout / delete controls.
-fn editor(ui: &mut egui::Ui, panel: &CustomPanel, selected: Option<usize>, picker: Option<&str>, hits: &[Hit], intents: &mut Vec<Intent>, t: &Tokens) {
+/// What the editor keeps between frames: the label being typed and whether the search takes the focus now.
+struct EditorDrafts {
+    label: Option<(usize, String)>,
+    focus_picker: bool,
+}
+
+fn editor(
+    ui: &mut egui::Ui,
+    panel: &CustomPanel,
+    (selected, picker, hits): (Option<usize>, Option<&str>, &[Hit]),
+    drafts: &mut EditorDrafts,
+    intents: &mut Vec<Intent>,
+    t: &Tokens,
+) {
     ui.add_space(6.0);
     ui.separator();
     ui.add_space(4.0);
     if let Some((i, item)) = selected.and_then(|i| panel.items.get(i).map(|it| (i, it))) {
         let mut copy = item.clone();
-        if let Some(label) = copy.label_mut() {
+        if let Some(saved) = copy.label_mut() {
+            // The label is typed into a draft and committed when the field loses focus, so spaces typed between
+            // words are not trimmed away keystroke by keystroke.
+            let mut text = match &drafts.label {
+                Some((k, draft)) if *k == i => draft.clone(),
+                _ => saved.clone(),
+            };
             ui.horizontal(|ui| {
                 ui.label(RichText::new(tl!("Label")).color(t.text_dim).size(11.0));
                 let hint = item.display_label();
-                if ui.add(egui::TextEdit::singleline(label).char_limit(MAX_TEXT).hint_text(hint).desired_width(ui.available_width())).changed() {
-                    intents.push(Intent::Label(i, label.clone()));
+                let resp = ui.add(egui::TextEdit::singleline(&mut text).char_limit(MAX_TEXT).hint_text(hint).desired_width(ui.available_width()));
+                if resp.changed() {
+                    drafts.label = Some((i, text.clone()));
+                }
+                if resp.lost_focus() {
+                    if text.trim() != saved.trim() {
+                        intents.push(Intent::Label(i, text.clone()));
+                    }
+                    drafts.label = None;
                 }
             });
         }
@@ -1409,8 +1583,10 @@ fn editor(ui: &mut egui::Ui, panel: &CustomPanel, selected: Option<usize>, picke
         Some(q) => {
             let mut query = q.to_string();
             let resp = ui.add(egui::TextEdit::singleline(&mut query).hint_text(tl!("Search commands, tools and actions…")).desired_width(ui.available_width()));
-            if !resp.has_focus() && q.is_empty() {
+            // The search takes the focus once, when it opens; Tab can then leave it for the results and Cancel.
+            if drafts.focus_picker {
                 resp.request_focus();
+                drafts.focus_picker = false;
             }
             if resp.changed() {
                 intents.push(Intent::Picker(Some(query)));
@@ -1498,6 +1674,7 @@ fn apply(app: &mut PhotocraftApp, ctx: &egui::Context, index: usize, panel: &Cus
             }
             Intent::Select(s) => {
                 app.ui.custom_panels.selected = s;
+                app.ui.custom_panels.label_draft = None;
                 continue;
             }
             Intent::Fold(i) => {
@@ -1524,6 +1701,8 @@ fn apply(app: &mut PhotocraftApp, ctx: &egui::Context, index: usize, panel: &Cus
                 ("window.customPanel.addItem", m)
             }
             Intent::Picker(q) => {
+                // Opening the search gives it the focus once.
+                app.ui.custom_panels.picker_focus = app.ui.custom_panels.picker.is_none() && q.is_some();
                 app.ui.custom_panels.picker = q;
                 continue;
             }
@@ -1963,12 +2142,125 @@ mod tests {
         let mut items = vec![json!({"kind": "command", "id": "edit.undo", "params": {"name": huge}})];
         items.extend((0..MAX_ITEMS + 10).map(|_| json!({"kind": "separator"})));
         let r = inv(&mut app, &ctx, "window.customPanel.import", json!({"definition": {"name": "Caps", "items": items}})).unwrap();
-        assert_eq!(r["items"], json!(MAX_ITEMS));
         let panel = &app.ui.custom_panels.panels[0];
-        assert!(matches!(&panel.items[0], PanelItem::Command { params, .. } if params.is_null()), "oversized params are dropped");
+        assert!(panel.items.len() < MAX_ITEMS && r["items"] == json!(panel.items.len()), "items past the cap are not read");
+        assert!(
+            panel.items.iter().all(|item| !matches!(item, PanelItem::Command { .. })),
+            "a button whose params can't be kept is dropped, not kept with none"
+        );
         // Adding or changing a button with oversized params is an error.
         let big = json!({"name": "x".repeat(MAX_PARAMS_BYTES + 1)});
         assert!(inv(&mut app, &ctx, "window.customPanel.addItem", json!({"panel": 0, "id": "edit.undo", "params": big})).is_err());
         assert!(inv(&mut app, &ctx, "window.customPanel.updateItem", json!({"panel": 0, "index": 0, "params": big})).is_err());
+    }
+
+    #[test]
+    fn a_preferences_reset_is_not_undone_by_the_next_panel_command() {
+        let (mut app, ctx) = app();
+        inv(&mut app, &ctx, "window.customPanel.new", json!({"name": "A", "edit": false})).unwrap();
+        inv(&mut app, &ctx, "window.customPanel.new", json!({"name": "B", "edit": false})).unwrap();
+        app.session.prefs.remember(|prefs| prefs.custom_panels = Value::Null);
+        // Any panel command reads the reset first, so it does not save the old panels back.
+        assert!(inv(&mut app, &ctx, "window.customPanel.show", json!({"panel": "A"})).is_err());
+        assert!(app.ui.custom_panels.panels.is_empty());
+        assert!(!app.session.prefs().custom_panels.as_array().is_some_and(|panels| !panels.is_empty()));
+        assert!(docked_custom(&app).is_empty(), "the reset panels leave the workspace");
+    }
+
+    #[test]
+    fn a_new_panel_never_takes_an_id_a_saved_workspace_still_names() {
+        let (mut app, ctx) = app();
+        inv(&mut app, &ctx, "window.customPanel.new", json!({"name": "A", "edit": false})).unwrap();
+        let old = app.ui.custom_panels.panels[0].uid;
+        // A saved workspace keeps A's place; then A is deleted.
+        let place = json!({"layout": dock_id(old)});
+        app.session.prefs.remember(|prefs| {
+            prefs.workspace_extras.insert("Saved".into(), place);
+        });
+        inv(&mut app, &ctx, "window.customPanel.delete", json!({"panel": "A"})).unwrap();
+        inv(&mut app, &ctx, "window.customPanel.new", json!({"name": "B", "edit": false})).unwrap();
+        assert!(app.ui.custom_panels.panels[0].uid > old);
+    }
+
+    #[test]
+    fn duplicate_long_names_stay_unique_and_findable() {
+        let (mut app, ctx) = app();
+        let long = "N".repeat(MAX_TEXT);
+        inv(&mut app, &ctx, "window.customPanel.new", json!({"name": long, "edit": false})).unwrap();
+        let r = inv(&mut app, &ctx, "window.customPanel.new", json!({"name": long, "edit": false})).unwrap();
+        let second = r["panel"].as_str().unwrap().to_string();
+        assert_ne!(second, long);
+        assert!(second.chars().count() <= MAX_TEXT);
+        assert!(inv(&mut app, &ctx, "window.customPanel.show", json!({"panel": second})).is_ok(), "the returned name finds the panel");
+    }
+
+    #[test]
+    fn a_rejected_update_changes_nothing() {
+        let (mut app, ctx) = app();
+        inv(&mut app, &ctx, "window.customPanel.new", json!({"name": "P", "edit": false})).unwrap();
+        inv(&mut app, &ctx, "window.customPanel.addItem", json!({"panel": 0, "id": "edit.undo", "label": "Old"})).unwrap();
+        assert!(inv(&mut app, &ctx, "window.customPanel.updateItem", json!({"panel": 0, "index": 0, "label": "New", "span": 0})).is_err());
+        assert_eq!(app.ui.custom_panels.panels[0].items[0].display_label(), "Old");
+    }
+
+    #[test]
+    fn the_selection_follows_its_item_and_stays_with_its_panel() {
+        let (mut app, ctx) = app();
+        inv(&mut app, &ctx, "window.customPanel.new", json!({"name": "A"})).unwrap();
+        for label in ["a", "b", "c"] {
+            inv(&mut app, &ctx, "window.customPanel.addItem", json!({"panel": "A", "kind": "label", "label": label})).unwrap();
+        }
+        app.ui.custom_panels.selected = Some(1);
+        inv(&mut app, &ctx, "window.customPanel.moveItem", json!({"panel": "A", "from": 0, "to": 2})).unwrap();
+        let selected = app.ui.custom_panels.selected.and_then(|k| app.ui.custom_panels.panels[0].items.get(k)).map(PanelItem::display_label);
+        assert_eq!(selected.as_deref(), Some("b"), "the selected item stays selected when another moves past it");
+        // Editing another panel's items leaves A's selection alone.
+        inv(&mut app, &ctx, "window.customPanel.new", json!({"name": "B", "edit": false})).unwrap();
+        inv(&mut app, &ctx, "window.customPanel.addItem", json!({"panel": "B", "kind": "separator"})).unwrap();
+        let before = app.ui.custom_panels.selected;
+        inv(&mut app, &ctx, "window.customPanel.removeItem", json!({"panel": "B", "index": 0})).unwrap();
+        assert_eq!(app.ui.custom_panels.selected, before);
+    }
+
+    #[test]
+    fn an_accordion_keeps_one_section_open_when_a_heading_is_added() {
+        let (mut app, ctx) = app();
+        inv(&mut app, &ctx, "window.customPanel.new", json!({"name": "P", "edit": false})).unwrap();
+        inv(&mut app, &ctx, "window.customPanel.setLayout", json!({"panel": 0, "accordion": true})).unwrap();
+        for label in ["One", "Two"] {
+            inv(&mut app, &ctx, "window.customPanel.addItem", json!({"panel": 0, "kind": "heading", "label": label})).unwrap();
+        }
+        let open = app.ui.custom_panels.panels[0].items.iter().filter(|item| matches!(item, PanelItem::Heading { collapsed: false, .. })).count();
+        assert!(open <= 1);
+    }
+
+    #[test]
+    fn coloured_button_labels_are_readable() {
+        let t = Tokens::get(&egui::Context::default());
+        for color in BUTTON_COLORS.iter().filter(|c| !c.is_empty()) {
+            let (fill, text) = button_colors(color, &t);
+            assert!(contrast(fill, text) >= LABEL_CONTRAST, "{color}");
+        }
+    }
+
+    #[test]
+    fn an_export_the_importer_would_refuse_is_refused() {
+        let (mut app, ctx) = app();
+        inv(&mut app, &ctx, "window.customPanel.new", json!({"name": "Big", "edit": false})).unwrap();
+        let params = json!({"name": "x".repeat(MAX_PARAMS_BYTES - 32)});
+        while serde_json::to_string(&export(&app.ui.custom_panels.panels[0])).unwrap().len() <= MAX_IMPORT_BYTES {
+            inv(&mut app, &ctx, "window.customPanel.addItem", json!({"panel": 0, "id": "layer.new.layer", "params": params})).unwrap();
+        }
+        let e = inv(&mut app, &ctx, "window.customPanel.exportFile", json!({"panel": 0})).unwrap_err();
+        assert!(e.contains("too large"), "{e}");
+    }
+
+    #[test]
+    fn dock_commands_take_a_custom_panel_id() {
+        let (mut app, ctx) = app();
+        inv(&mut app, &ctx, "window.customPanel.new", json!({"name": "P", "edit": false})).unwrap();
+        let id = dock_id(app.ui.custom_panels.panels[0].uid);
+        inv(&mut app, &ctx, "window.panel.float", json!({"panel": id})).unwrap();
+        assert!(app.ui.docking.layout().floating.iter().any(|window| window.contains(&id)));
     }
 }

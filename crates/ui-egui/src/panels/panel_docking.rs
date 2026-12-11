@@ -83,8 +83,8 @@ const TRANSIENT_PANEL: &str = "brushSettings";
 /// minimized or behind another tab and closes one that is in front. A panel in a column collapsed to icons opens and
 /// closes its flyout instead, and stays in the layout. Returns whether the panel shows.
 pub(crate) fn show_panel(app: &mut PhotocraftApp, id: &str, show: Option<bool>) -> Result<bool, String> {
-    let panel = registry::normalize(id).ok_or_else(|| format!("`{id}` is not a registered panel"))?;
-    let owned = panel.to_owned();
+    let owned = registry::normalize_param(id).ok_or_else(|| format!("`{id}` is not a registered panel"))?;
+    let panel = owned.as_str();
     // Brush Settings is a transient window (#17659): it shares the Brushes tab group, which is an icon, so a toggle
     // (F5) that finds it in front closes it as it did when it floated, and does not only close the flyout. A locked
     // workspace refuses the close: in a flyout the toggle then closes only the flyout, as for any panel of icons.
@@ -585,7 +585,7 @@ fn fields(params: &Value) -> Result<Map<String, Value>, String> {
             Some(value) => {
                 // Docks and frames open beside the canvas, so it may be an anchor or a target.
                 let canvas = key != "panel" && value.as_str().is_some_and(|raw| raw.trim().eq_ignore_ascii_case(CANVAS));
-                let panel = if canvas { Some(CANVAS) } else { value.as_str().and_then(registry::normalize) };
+                let panel = if canvas { Some(CANVAS.to_owned()) } else { value.as_str().and_then(registry::normalize_param) };
                 let panel = panel.ok_or_else(|| format!("{key} must name a registered panel"))?;
                 fields.insert(key.into(), json!(panel));
             }
@@ -850,7 +850,7 @@ fn group_members(layout: &Layout<String>, panel: &String) -> Vec<String> {
 
 /// `window.panel.group {panel, operation}`: commands for a panel's whole group.
 fn group_command(app: &mut PhotocraftApp, params: &Value) -> Result<Value, String> {
-    let panel = params.get("panel").and_then(Value::as_str).and_then(registry::normalize).ok_or("panel must name a registered panel")?.to_owned();
+    let panel = params.get("panel").and_then(Value::as_str).and_then(registry::normalize_param).ok_or("panel must name a registered panel")?;
     let operation = params.get("operation").and_then(Value::as_str).ok_or("operation is required")?;
     if app.workspaces.set.locked {
         return Err("workspace is locked".into());

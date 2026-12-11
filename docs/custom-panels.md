@@ -69,7 +69,8 @@ shared. Actions a panel plays travel separately, as `.atn` files.
 
 An imported panel is data only. Importing adds and shows the panel but runs nothing: a button's
 command or action runs only when the user clicks it (or an agent calls `window.customPanel.run`).
-Import Panel… refuses a file larger than 512 KB before reading it as JSON, and keeps at most
+Import Panel… refuses a file larger than 512 KB: on the desktop it reads no more than that, and
+in every build it checks the size before reading the file as JSON. It and keeps at most
 400 items, 64-character labels and 4 KB of params per button.
 
 ## Automation
@@ -105,5 +106,4 @@ PhotoCraft runs no JavaScript (`AGENTS.md`). The usual way to bring one over is 
 actions with Load Actions and rebuild its buttons as a custom panel. Hosting UXP panels stays
 open in [`gaps.md`](gaps.md) (G16).
 
-Not yet: docking a custom panel into the right-hand dock, icons on buttons other than tools, and
-two labels side by side over one row.
+Not yet: icons on buttons other than tools, and two labels side by side over one row.

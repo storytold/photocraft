@@ -324,6 +324,12 @@ pub(crate) fn normalize(name: &str) -> Option<&'static str> {
     labels.iter().find(|(id, label)| id.eq_ignore_ascii_case(name) || label.eq_ignore_ascii_case(name)).map(|(id, _)| *id)
 }
 
+/// [`normalize`] for a panel param: a registered panel's id or label, or a custom panel's dock id as it is.
+pub(crate) fn normalize_param(name: &str) -> Option<String> {
+    let name = name.trim();
+    if is_custom(name) { Some(name.to_owned()) } else { normalize(name).map(str::to_owned) }
+}
+
 /// Whether the workspace may hold `panel`: the canvas, a registered panel or a custom panel
 /// (`custom_panels::DOCK_PREFIX` and its uid; Window › Custom Panels makes them at run time).
 pub(crate) fn registered(panel: &str) -> bool {
