@@ -132,8 +132,9 @@ fn collect_kern_slots(line: &Line<'_>, para: &Para<'_>) -> Vec<KernSlot> {
             continue;
         }
         line_runs.push(run.index());
-        let hs = env.styles.get(gr.style().brush.0 as usize).map_or(1.0, scale_of);
         for c in run.visual_clusters() {
+            // A shaping run can span styles that differ only in horizontal scale.
+            let hs = env.styles.get(c.first_style().brush.0 as usize).map_or(1.0, scale_of);
             let mut gl = c.glyphs();
             let first = gl.next().map(|g| g.id);
             let last = gl.last().map(|g| g.id).or(first);
@@ -336,6 +337,8 @@ impl Para<'_> {
     /// Where the line starts along its extent: box and area lines at their box or span edge,
     /// point and legacy unbounded path lines around the anchor. Explicit path ranges
     /// align center/right lines within their available span instead of around that anchor.
+    /// `line_kern` is the kerning and horizontal-scale growth along the line, which parley's
+    /// alignment didn't see.
     fn line_start(&self, f: &LineFrame, offset: f32, adv: f32, line_kern: f32) -> f32 {
         if !self.env.wraps {
             let span = self.env.path_range.unwrap_or(0.0);
@@ -346,18 +349,19 @@ impl Para<'_> {
             };
             return target - offset;
         }
-        // Parley aligned box lines without the kerning.
+        // Parley aligned the unscaled line in `avail / break_scale`; scaling its offset back to the
+        // box places the line as if it were `adv * break_scale` wide. Its real width is
+        // `adv + line_kern` (mixed scales break at the largest), so move it by the difference.
+        let unseen = adv + line_kern - adv * self.break_scale;
         let kern_align = match self.ps.align {
-            TextAlign::Center => line_kern / 2.0,
-            TextAlign::Right => line_kern,
+            TextAlign::Center => unseen / 2.0,
+            TextAlign::Right => unseen,
             _ => 0.0,
         };
         let origin = f.slot.map_or(self.line_origin, |s| s.x);
         let base = origin + self.indent_start - kern_align;
         // The line's own width takes the justify-last-line slack.
-        let slack = self.line_avail(f).unwrap_or(0.0) - adv * self.break_scale - line_kern;
-        // Parley aligned the unscaled line in `avail / break_scale`: scale its
-        // indent and alignment offset back to the box.
+        let slack = self.line_avail(f).unwrap_or(0.0) - adv - line_kern;
         let scaled_offset = offset * (self.break_scale - 1.0);
         base + if f.last {
             match self.ps.align {
@@ -416,7 +420,7 @@ impl Para<'_> {
         let mut kern_px = self.kerning(optical, &slots);
         let (trailing_tabs, trailing_growth) = self.apply_tab_stops(&slots, &mut kern_px, f.index);
         let line_kern: f32 = kern_px.iter().sum::<f32>() - trailing_tabs;
-        let growth = if self.env.path_range.is_some() { slots.iter().map(|s| s.growth).sum::<f32>() - trailing_growth } else { 0.0 };
+        let growth = slots.iter().map(|s| s.growth).sum::<f32>() - trailing_growth;
         let dx = self.line_start(f, m.offset, adv, line_kern + growth);
         let lc = LineCtx { dx, baseline: f.baseline, slots: &slots, kern_px: &kern_px, line_index: out.lines.len() };
         let (g0, c0) = (out.glyphs.len(), out.clusters.len());
@@ -469,7 +473,7 @@ impl Para<'_> {
         let run_x0 = lc.dx + gr.offset() + state.extra;
         if !state.seen_runs.contains(&run.index()) {
             state.seen_runs.push(run.index());
-            self.push_clusters(out, lc, run, hs, run_x0);
+            self.push_clusters(out, lc, run, run_x0);
         }
         self.push_glyphs(out, lc, state, gr, face, hs);
         let span = RunSpan { x0: run_x0, x1: lc.dx + gr.offset() + gr.advance() + state.extra, style: si };
@@ -477,10 +481,11 @@ impl Para<'_> {
     }
 
     /// The caret clusters of a shaping run, with kerning and horizontal scale in their advances.
-    fn push_clusters(&self, out: &mut TextLayout, lc: &LineCtx<'_>, run: &Run<'_, RunBrush>, hs: f32, run_x0: f32) {
+    fn push_clusters(&self, out: &mut TextLayout, lc: &LineCtx<'_>, run: &Run<'_, RunBrush>, run_x0: f32) {
         let mut cx = run_x0;
         let base = lc.slots.iter().position(|s| s.run == run.index()).unwrap_or(0);
         for (ci, c) in run.visual_clusters().enumerate() {
+            let hs = self.env.styles.get(c.first_style().brush.0 as usize).map_or(1.0, scale_of);
             let a = c.advance() * hs + lc.kern_px.get(base + ci).copied().unwrap_or(0.0);
             let r = c.text_range();
             if r.end > self.prefix.len() || self.prefix.is_empty() {

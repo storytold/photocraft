@@ -4000,3 +4000,42 @@ fn vertical_path_decoration_clipping_and_warp() {
     assert!(!rect.is_empty(), "clipped vertical decoration must draw");
     assert!(rect.y0 >= 19 && rect.y1 <= 61, "decoration bounds should be within clipped range: {rect:?}");
 }
+
+/// #20275: right-aligned and centred lines stay on their edge or centre when some or all of their
+/// characters are horizontally scaled, in point and box text, and the carets end with the glyphs.
+#[test]
+fn horizontally_scaled_text_keeps_its_alignment() {
+    let mut e = TextEngine::new();
+    let text = "Hello world";
+    let base = CharStyle { font_family: "Inter".into(), size_pt: 20.0, ..Default::default() };
+    let scaled = |hs: f32| CharStyle { horizontal_scale: hs, ..base.clone() };
+    let boxed = TextShape::Box { x: 0.0, y: 0.0, width: 300.0, height: 100.0 };
+    let mut plain_width = 0.0;
+    for (name, runs) in [
+        ("plain", vec![TextRun { len: 11, style: base.clone() }]),
+        ("wide", vec![TextRun { len: 11, style: scaled(1.5) }]),
+        ("wide word", vec![TextRun { len: 5, style: scaled(1.5) }, TextRun { len: 6, style: base.clone() }]),
+        ("narrow word", vec![TextRun { len: 5, style: scaled(0.6) }, TextRun { len: 6, style: base.clone() }]),
+    ] {
+        for (align, shape, factor, edge) in [
+            (TextAlign::Right, TextShape::Point, 1.0, 0.0),
+            (TextAlign::Center, TextShape::Point, 0.5, 0.0),
+            (TextAlign::Right, boxed.clone(), 1.0, 300.0),
+            (TextAlign::JustifyRight, boxed.clone(), 1.0, 300.0),
+            (TextAlign::Center, boxed.clone(), 0.5, 150.0),
+        ] {
+            let t = TextLayer { text: text.into(), runs: runs.clone(), shape, ..Default::default() };
+            let l = e.layout(&with_para(t, ParagraphStyle { align, ..Default::default() }), 72.0);
+            let ln = &l.lines[0];
+            let w = ln.x1 - ln.x0;
+            if name == "plain" {
+                plain_width = w;
+            } else {
+                assert!((w - plain_width).abs() > 1.0, "{name}: the scale changes the width");
+            }
+            assert!((ln.x0 + w * factor - edge).abs() < 0.01, "{name} {align:?}: {ln:?}");
+            let end = l.clusters.iter().map(|c| c.x + c.advance).fold(f32::MIN, f32::max);
+            assert!((end - ln.x1).abs() < 0.01, "{name} {align:?}: carets end at {end}, {ln:?}");
+        }
+    }
+}
