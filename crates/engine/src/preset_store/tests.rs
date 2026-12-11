@@ -1326,3 +1326,34 @@ fn deleting_presets_frees_the_space_a_full_store_needs() {
     }
     assert!(photocraft_paint::presets::find(&t.tools.presets, "Big").is_none());
 }
+
+#[test]
+fn a_full_store_keeps_the_tip_a_pending_preset_still_uses() {
+    let dir = TempDir::new("full-store-pending-tip");
+    let (mut s, _) = session(&dir);
+    s.tools.presets.push(sampled("Big", "Old", tip8(8, 8, 1)));
+    s.brush_presets_changed();
+    s.sync_preset_store();
+    // A copy of the stored brush goes to a new group, whose write fails (the store is full) ...
+    let mut copy = s.tools.presets.iter().find(|p| p.name == "Big").unwrap().clone();
+    copy.name = "Copy".into();
+    copy.group = "New".into();
+    s.tools.presets.push(copy);
+    let old = group_file_name("Old");
+    let real_bytes = s.preset_store.as_ref().unwrap().groups[&old].bytes;
+    s.preset_store.as_mut().unwrap().groups.get_mut(&old).unwrap().bytes = MAX_STORE_BYTES;
+    s.brush_presets_changed();
+    s.sync_preset_store();
+    // ... and the original is deleted before the copy is written: its tip must survive.
+    s.tools.presets.retain(|p| p.name != "Big");
+    s.brush_presets_changed();
+    s.sync_preset_store();
+    assert!(dir.files().contains(&old), "the group holding the tip the pending preset uses is kept");
+    s.preset_store.as_mut().unwrap().groups.get_mut(&old).unwrap().bytes = real_bytes;
+    s.sync_preset_store();
+    assert_eq!(s.preset_store.as_ref().unwrap().synced_rev, Some(s.tools.presets_rev), "the copy is saved");
+    let (t, w) = session(&dir);
+    assert!(w.is_empty(), "{w:?}");
+    assert!(photocraft_paint::presets::find(&t.tools.presets, "Copy").is_some());
+    assert!(photocraft_paint::presets::find(&t.tools.presets, "Big").is_none());
+}

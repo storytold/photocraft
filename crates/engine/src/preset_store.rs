@@ -983,12 +983,37 @@ impl PresetStore {
         }
         // Groups that are gone, unless a write failed above. When the write failed because the store
         // is full, the groups whose presets were all deleted (none moved elsewhere) are still removed:
-        // that is what frees the space the pending write needs.
-        let kept: HashSet<&str> = if full { presets.iter().filter(|p| !p.builtin).map(|p| p.name.as_str()).collect() } else { HashSet::new() };
+        // that is what frees the space the pending write needs. A group stays while a preset not
+        // written yet still points to one of its tips: deleting that tip would lose its only copy.
+        let mut kept: HashSet<&str> = HashSet::new();
+        let mut pending_tips: HashSet<&str> = HashSet::new();
+        if full {
+            kept.extend(presets.iter().filter(|p| !p.builtin).map(|p| p.name.as_str()));
+            for (k, (_, idx)) in order.iter().enumerate() {
+                let written = self
+                    .groups
+                    .get(&files[k])
+                    .is_some_and(|s| !s.stale && s.presets.len() == idx.len() && s.presets.iter().zip(idx).all(|(a, &i)| presets.get(i) == Some(a)));
+                if written {
+                    continue;
+                }
+                for p in idx.iter().filter_map(|&i| presets.get(i)) {
+                    for bm in bitmaps(&p.brush).into_iter().flatten() {
+                        if let Bitmap::Stored(r) = bm {
+                            pending_tips.insert(r.key.as_str());
+                        }
+                    }
+                }
+            }
+        }
         let gone: Vec<String> = self
             .groups
             .iter()
-            .filter(|(f, g)| !files.contains(f) && (!failed || (full && !g.presets.iter().any(|p| kept.contains(p.name.as_str())))))
+            .filter(|(f, g)| {
+                !files.contains(f)
+                    && (!failed
+                        || (full && !g.presets.iter().any(|p| kept.contains(p.name.as_str())) && !g.tips.iter().any(|t| pending_tips.contains(t.as_str()))))
+            })
             .map(|(f, _)| f.clone())
             .collect();
         for f in gone {
