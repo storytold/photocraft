@@ -346,8 +346,12 @@ pub fn transform_shape(sh: &mut ShapeLayer, a: &Affine) {
                     LiveShape::Rect { rect: r(rect), radii: radii.map(|v| v * k) }
                 }
                 LiveShape::Ellipse { rect } => LiveShape::Ellipse { rect: r(rect) },
-                LiveShape::Polygon { rect, sides, star_ratio, corner_radius } => {
-                    LiveShape::Polygon { rect: r(rect), sides, star_ratio, corner_radius: corner_radius * m0.min(m3) }
+                LiveShape::Polygon { rect, sides, star_ratio, corner_radius, inner_corner_radius } => {
+                    let rect = r(rect);
+                    let scale = m0.min(m3);
+                    let (corner_radius, inner_corner_radius) =
+                        super::params::clamp_star_radii(rect, sides, star_ratio, corner_radius * scale, inner_corner_radius * scale);
+                    LiveShape::Polygon { rect, sides, star_ratio, corner_radius, inner_corner_radius }
                 }
                 LiveShape::Triangle { rect, corner_radius } => LiveShape::Triangle { rect: r(rect), corner_radius: corner_radius * m0.min(m3) },
                 LiveShape::ArrowLine { from, to, weight, start, end, width, length, concavity } => {
@@ -753,6 +757,7 @@ pub(super) fn shape_edit(s: &mut Session, p: &Value) -> Result<Value> {
             "sides",
             "starRatio",
             "cornerRadius",
+            "innerCornerRadius",
             "from",
             "to",
             "weight",

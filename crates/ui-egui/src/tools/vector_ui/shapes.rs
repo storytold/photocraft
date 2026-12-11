@@ -232,12 +232,16 @@ fn geometry_params(app: &PhotocraftApp, geometry: &ShapeGeometry, kind: ShapeKin
     })
 }
 
-/// `p` (a drag's `shape.create` geometry of `kind`) with the Polygon tool's own corner radius, which
-/// rounds every vertex of the next polygon it drags (#13302). The Create Polygon dialog keeps its own.
+/// Adds the tool's radii to drag preview and commit. The Create Polygon dialog keeps its own radius.
 fn with_tool_radius(app: &PhotocraftApp, kind: ShapeKind, mut p: Value) -> Value {
-    let r = app.ui.tool_options.polygon_corner_radius;
-    if kind == ShapeKind::Polygon && r > 0.0 {
-        p["cornerRadius"] = json!(r);
+    let o = &app.ui.tool_options;
+    match kind {
+        ShapeKind::Polygon if o.polygon_corner_radius > 0.0 => p["cornerRadius"] = json!(o.polygon_corner_radius),
+        ShapeKind::Star => {
+            p["cornerRadius"] = json!(o.star_outer_corner_radius);
+            p["innerCornerRadius"] = json!(o.star_inner_corner_radius);
+        }
+        _ => {}
     }
     p
 }

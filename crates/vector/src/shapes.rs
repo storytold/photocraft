@@ -125,9 +125,8 @@ fn is_star(star_ratio: f64) -> bool {
     star_ratio > 0.0 && star_ratio < 1.0
 }
 
-/// Does vertex `i` of [`polygon`] with `star_ratio` take the corner radius? Every vertex of a
-/// plain polygon; only a star's outer points (even `i`), its inner points stay sharp, as in
-/// Photoshop.
+/// A plain polygon's radius applies to every vertex. A star's outer radius applies only to
+/// its even-indexed vertices. The inner radius has its own control.
 pub fn polygon_rounds_vertex(star_ratio: f64, i: usize) -> bool {
     !is_star(star_ratio) || i.is_multiple_of(2)
 }
@@ -146,43 +145,132 @@ pub struct Fillet {
     pub half_angle: f64,
 }
 
+struct CornerGeometry {
+    toward_prev: [f64; 2],
+    toward_next: [f64; 2],
+    prev_len: f64,
+    next_len: f64,
+    half_angle: f64,
+}
+
+impl CornerGeometry {
+    fn new(prev: [f64; 2], v: [f64; 2], next: [f64; 2]) -> Option<Self> {
+        let unit = |a: [f64; 2], b: [f64; 2]| {
+            let (dx, dy) = (b[0] - a[0], b[1] - a[1]);
+            let len = dx.hypot(dy);
+            (len.is_finite() && len > 1e-9).then(|| ([dx / len, dy / len], len))
+        };
+        let (toward_prev, prev_len) = unit(v, prev)?;
+        let (toward_next, next_len) = unit(v, next)?;
+        let cos = (toward_prev[0] * toward_next[0] + toward_prev[1] * toward_next[1]).clamp(-1.0, 1.0);
+        let half_angle = cos.acos() / 2.0;
+        (1e-6..=std::f64::consts::FRAC_PI_2 - 1e-6).contains(&half_angle).then_some(Self { toward_prev, toward_next, prev_len, next_len, half_angle })
+    }
+
+    fn arc(&self, v: [f64; 2], radius: f64) -> Option<Fillet> {
+        let [u1, u2] = [self.toward_prev, self.toward_next];
+        let t = radius / self.half_angle.tan();
+        let (bx, by) = (u1[0] + u2[0], u1[1] + u2[1]);
+        let bl = bx.hypot(by);
+        if bl < 1e-9 {
+            return None;
+        }
+        let bisector = [bx / bl, by / bl];
+        let c = radius / self.half_angle.sin();
+        Some(Fillet {
+            centre: [v[0] + bisector[0] * c, v[1] + bisector[1] * c],
+            from: [v[0] + u1[0] * t, v[1] + u1[1] * t],
+            to: [v[0] + u2[0] * t, v[1] + u2[1] * t],
+            radius,
+            bisector,
+            half_angle: self.half_angle,
+        })
+    }
+}
+
 /// Where a vertex's rounding sits: the vertex `v` between neighbours `prev` and `next`, rounded
 /// with radius `r`, capped so its tangent points stay within half of each edge (two neighbouring
 /// roundings never overlap). `None` for `r <= 0` or a degenerate vertex (a zero-length edge, or
 /// a straight or folded angle).
 pub fn fillet(prev: [f64; 2], v: [f64; 2], next: [f64; 2], r: f64) -> Option<Fillet> {
-    let unit = |a: [f64; 2], b: [f64; 2]| {
-        let (dx, dy) = (b[0] - a[0], b[1] - a[1]);
-        let l = dx.hypot(dy);
-        (l > 1e-9).then(|| ([dx / l, dy / l], l))
-    };
     if r.is_nan() || r <= 0.0 {
         return None;
     }
-    let (u1, l1) = unit(v, prev)?;
-    let (u2, l2) = unit(v, next)?;
-    let cos = (u1[0] * u2[0] + u1[1] * u2[1]).clamp(-1.0, 1.0);
-    let half = cos.acos() / 2.0;
-    if !(1e-6..=std::f64::consts::FRAC_PI_2 - 1e-6).contains(&half) {
+    let corner = CornerGeometry::new(prev, v, next)?;
+    let r = r.min(corner.prev_len.min(corner.next_len) / 2.0 * corner.half_angle.tan());
+    corner.arc(v, r)
+}
+
+fn star_corner_geometry(sharp: &Subpath) -> Option<Vec<CornerGeometry>> {
+    let n = sharp.knots.len();
+    if !sharp.closed || n < 6 || !n.is_multiple_of(2) {
         return None;
     }
-    let r = r.min(l1.min(l2) / 2.0 * half.tan());
-    let t = r / half.tan();
-    let (bx, by) = (u1[0] + u2[0], u1[1] + u2[1]);
-    let bl = bx.hypot(by);
-    if bl < 1e-9 {
-        return None;
+    let point = |i: usize| {
+        let p = sharp.knots[i % n].anchor;
+        [p.x, p.y]
+    };
+    (0..n).map(|i| CornerGeometry::new(point(i + n - 1), point(i), point(i + 1))).collect()
+}
+
+fn clamp_star_radii(corners: &[CornerGeometry], outer_radius: f64, inner_radius: f64) -> (f64, f64) {
+    // A live star has one inner and one outer radius. Use the tightest edge in each class,
+    // including for a star stretched into a non-square box.
+    let inner = corners.iter().skip(1).step_by(2).fold(inner_radius.max(0.0), |r, c| r.min(c.prev_len.min(c.next_len) * c.half_angle.tan()));
+    let n = corners.len();
+    let remaining = |length: f64, inner_corner: &CornerGeometry| {
+        let length_left = length - inner / inner_corner.half_angle.tan();
+        // At the cap, rounding in the division must not leave a tiny outer arc.
+        if length_left > length * (8.0 * f64::EPSILON) { length_left } else { 0.0 }
+    };
+    let outer = corners.iter().enumerate().step_by(2).fold(outer_radius.max(0.0), |r, (i, c)| {
+        let prev = remaining(c.prev_len, &corners[(i + n - 1) % n]);
+        let next = remaining(c.next_len, &corners[i + 1]);
+        r.min(prev.min(next) * c.half_angle.tan())
+    });
+    (outer, inner)
+}
+
+/// Effective `(outer, inner)` radii of the sharp alternating corners made by [`polygon`].
+/// Inner arcs take edge length first. Outer arcs share the remainder of each edge with them.
+pub fn star_corner_radii(sharp: &Subpath, outer_radius: f64, inner_radius: f64) -> (f64, f64) {
+    star_corner_geometry(sharp).map_or((0.0, 0.0), |corners| clamp_star_radii(&corners, outer_radius, inner_radius))
+}
+
+fn round_star(mut path: Path, outer_radius: f64, inner_radius: f64) -> Path {
+    let Some(star) = path.subpaths.first_mut() else { return path };
+    if outer_radius.max(0.0) == 0.0 && inner_radius.max(0.0) == 0.0 {
+        return path;
     }
-    let bisector = [bx / bl, by / bl];
-    let c = r / half.sin();
-    Some(Fillet {
-        centre: [v[0] + bisector[0] * c, v[1] + bisector[1] * c],
-        from: [v[0] + u1[0] * t, v[1] + u1[1] * t],
-        to: [v[0] + u2[0] * t, v[1] + u2[1] * t],
-        radius: r,
-        bisector,
-        half_angle: half,
-    })
+    let Some(corners) = star_corner_geometry(star) else { return path };
+    let (outer, inner) = clamp_star_radii(&corners, outer_radius, inner_radius);
+    let mut knots = Vec::with_capacity(star.knots.len() * 2);
+    for (i, (knot, corner)) in star.knots.iter().zip(&corners).enumerate() {
+        let v = [knot.anchor.x, knot.anchor.y];
+        let radius = if i.is_multiple_of(2) { outer } else { inner };
+        if let Some(f) = (radius > 0.0).then(|| corner.arc(v, radius)).flatten() {
+            push_fillet(&mut knots, v, f);
+        } else {
+            knots.push(Knot::corner(v[0], v[1]));
+        }
+    }
+    star.knots = knots;
+    path
+}
+
+fn push_fillet(knots: &mut Vec<Knot>, v: [f64; 2], f: Fillet) {
+    // The arc as one cubic: handles 4/3 tan(sweep/4) r long, along the tangents
+    // towards the vertex; the sweep is pi minus the vertex's angle.
+    let sweep = std::f64::consts::PI - 2.0 * f.half_angle;
+    let h = 4.0 / 3.0 * (sweep / 4.0).tan() * f.radius;
+    let toward = |a: [f64; 2]| {
+        let (dx, dy) = (v[0] - a[0], v[1] - a[1]);
+        let l = dx.hypot(dy).max(1e-12);
+        Point::new(a[0] + dx / l * h, a[1] + dy / l * h)
+    };
+    let (from, to) = (Point::new(f.from[0], f.from[1]), Point::new(f.to[0], f.to[1]));
+    knots.push(Knot { anchor: from, in_ctrl: from, out_ctrl: toward(f.from), smooth: false });
+    knots.push(Knot { anchor: to, in_ctrl: toward(f.to), out_ctrl: to, smooth: false });
 }
 
 /// `path` (closed subpaths of corner knots, as [`polygon`] makes) with every vertex rounded by a
@@ -214,18 +302,7 @@ pub fn round_corners_where(path: Path, r: f64, rounds: impl Fn(usize) -> bool) -
                     knots.push(Knot::corner(v[0], v[1]));
                     continue;
                 };
-                // The arc as one cubic: handles 4/3 tan(sweep/4) r long, along the tangents
-                // towards the vertex; the sweep is pi minus the vertex's angle.
-                let sweep = std::f64::consts::PI - 2.0 * f.half_angle;
-                let h = 4.0 / 3.0 * (sweep / 4.0).tan() * f.radius;
-                let toward = |a: [f64; 2]| {
-                    let (dx, dy) = (v[0] - a[0], v[1] - a[1]);
-                    let l = dx.hypot(dy).max(1e-12);
-                    Point::new(a[0] + dx / l * h, a[1] + dy / l * h)
-                };
-                let (from, to) = (Point::new(f.from[0], f.from[1]), Point::new(f.to[0], f.to[1]));
-                knots.push(Knot { anchor: from, in_ctrl: from, out_ctrl: toward(f.from), smooth: false });
-                knots.push(Knot { anchor: to, in_ctrl: toward(f.to), out_ctrl: to, smooth: false });
+                push_fillet(&mut knots, v, f);
             }
             Subpath { knots, ..sp }
         })
@@ -315,8 +392,9 @@ pub fn live_path(s: &LiveShape) -> Path {
     match s {
         LiveShape::Rect { rect: [x, y, w, h], radii } => rounded_rect(*x, *y, *w, *h, *radii),
         LiveShape::Ellipse { rect: [x, y, w, h] } => ellipse(*x, *y, *w, *h),
-        LiveShape::Polygon { rect: [x, y, w, h], sides, star_ratio, corner_radius } => {
-            round_corners_where(polygon(*x, *y, *w, *h, *sides, *star_ratio), *corner_radius, |i| polygon_rounds_vertex(*star_ratio, i))
+        LiveShape::Polygon { rect: [x, y, w, h], sides, star_ratio, corner_radius, inner_corner_radius } => {
+            let path = polygon(*x, *y, *w, *h, *sides, *star_ratio);
+            if is_star(*star_ratio) { round_star(path, *corner_radius, *inner_corner_radius) } else { round_corners(path, *corner_radius) }
         }
         LiveShape::Triangle { rect: [x, y, w, h], corner_radius } => round_corners(triangle(*x, *y, *w, *h), *corner_radius),
         LiveShape::Line { from, to, weight } => line((from[0], from[1]), (to[0], to[1]), *weight),
@@ -406,7 +484,7 @@ mod tests {
 
     #[test]
     fn a_star_rounds_its_outer_vertices_only() {
-        let p = live_path(&LiveShape::Polygon { rect: [0.0, 0.0, 200.0, 200.0], sides: 5, star_ratio: 0.5, corner_radius: 6.0 });
+        let p = live_path(&LiveShape::Polygon { rect: [0.0, 0.0, 200.0, 200.0], sides: 5, star_ratio: 0.5, corner_radius: 6.0, inner_corner_radius: 0.0 });
         assert_eq!(p.subpaths[0].knots.len(), 15);
     }
 

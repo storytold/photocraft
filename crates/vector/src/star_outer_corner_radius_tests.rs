@@ -4,7 +4,7 @@
 use super::*;
 
 fn star(corner_radius: f64) -> Path {
-    live_path(&LiveShape::Polygon { rect: [400.0, 300.0, 200.0, 100.0], sides: 5, star_ratio: 0.5, corner_radius })
+    live_path(&LiveShape::Polygon { rect: [400.0, 300.0, 200.0, 100.0], sides: 5, star_ratio: 0.5, corner_radius, inner_corner_radius: 0.0 })
 }
 
 fn has_handles(k: &Knot) -> bool {
@@ -33,16 +33,27 @@ fn an_outer_point_is_rounded_by_the_arc_the_radius_asks_for() {
     let sharp: Vec<[f64; 2]> = polygon(400.0, 300.0, 200.0, 100.0, 5, 0.5).subpaths[0].knots.iter().map(|k| [k.anchor.x, k.anchor.y]).collect();
     for n in 0..5 {
         let v = 2 * n;
-        let f = fillet(sharp[(v + 9) % 10], sharp[v], sharp[v + 1], 10.0).unwrap();
-        assert_eq!([knots[3 * n].anchor.x, knots[3 * n].anchor.y], f.from, "outer point {n}");
-        assert_eq!([knots[3 * n + 1].anchor.x, knots[3 * n + 1].anchor.y], f.to, "outer point {n}");
+        let unit_to = |p: [f64; 2]| {
+            let (dx, dy) = (p[0] - sharp[v][0], p[1] - sharp[v][1]);
+            let length = dx.hypot(dy);
+            [dx / length, dy / length]
+        };
+        let prev = unit_to(sharp[(v + 9) % 10]);
+        let next = unit_to(sharp[v + 1]);
+        let half = (prev[0] * next[0] + prev[1] * next[1]).acos() / 2.0;
+        // With no inner rounding, the full edge lets this 10 px arc reach both tangents.
+        let tangent = 10.0 / half.tan();
+        for (anchor, direction) in [(knots[3 * n].anchor, prev), (knots[3 * n + 1].anchor, next)] {
+            let expected = [sharp[v][0] + direction[0] * tangent, sharp[v][1] + direction[1] * tangent];
+            assert!((anchor.x - expected[0]).hypot(anchor.y - expected[1]) < 1e-9, "outer point {n}");
+        }
     }
 }
 
 #[test]
 fn a_plain_polygon_still_rounds_every_vertex() {
     for star_ratio in [1.0, 0.0, 1.5] {
-        let p = live_path(&LiveShape::Polygon { rect: [400.0, 300.0, 200.0, 100.0], sides: 5, star_ratio, corner_radius: 10.0 });
+        let p = live_path(&LiveShape::Polygon { rect: [400.0, 300.0, 200.0, 100.0], sides: 5, star_ratio, corner_radius: 10.0, inner_corner_radius: 0.0 });
         assert_eq!(p, round_corners(polygon(400.0, 300.0, 200.0, 100.0, 5, star_ratio), 10.0), "star ratio {star_ratio}");
         assert_eq!(p.subpaths[0].knots.len(), 10);
         assert!(p.subpaths[0].knots.iter().all(has_handles));

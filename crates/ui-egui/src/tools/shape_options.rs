@@ -11,7 +11,7 @@ use craft::ui::dialog::{Alert, HostedAlert};
 use craft::ui::display::Divider;
 use craft::ui::form::Field;
 use craft::ui::runtime::env::{Env, Label};
-use craft::ui::text::RangeAlert;
+use craft::ui::text::{RangeAlert, link_toggle};
 use photocraft_doc::{Fill, LayerContent};
 use photocraft_engine::presets::PresetsExt;
 use serde_json::{Value, json};
@@ -164,7 +164,7 @@ fn tool_settings(o: &crate::state::ToolOptions, kind: ShapeKind, live: Option<&p
     settings
 }
 
-/// What the bar shows after the framework's cells for one tool: the Polygon's own corner radius.
+/// Tool-specific corner radius cells after the framework's cells.
 /// (Align Edges, every shape tool's, sits at the bar's right end: `vector_ui::alignment`.)
 fn tool_extras(app: &mut PhotocraftApp, ui: &mut egui::Ui, tool: Tool) {
     if tool == Tool::Polygon {
@@ -174,6 +174,28 @@ fn tool_extras(app: &mut PhotocraftApp, ui: &mut egui::Ui, tool: Tool) {
         let out = crate::option_cells::number(tl!("Radius"), bind_tracked!(app.ui.tool_options => polygon_corner_radius), RADIUS_RANGE).unit("px").show(ui);
         if let Some(alert) = out.out_of_range {
             crate::option_cells::range_alert(app, ui, &alert);
+        }
+    } else if tool == Tool::Star {
+        use crate::option_cells::{number, range_alert};
+
+        Divider::vertical().show(ui);
+        let linked = app.ui.tool_options.star_corner_radii_linked;
+        let outer =
+            number(tl!("Outer Corner Radius"), bind_tracked!(app.ui.tool_options => star_outer_corner_radius), RADIUS_RANGE).unit("px").popup_slider().show(ui);
+        if linked && (outer.events.committed().is_some() || outer.out_of_range.is_some()) {
+            app.ui.tool_options.star_inner_corner_radius = app.ui.tool_options.star_outer_corner_radius;
+        }
+
+        link_toggle(tl!("Link Star Corner Radii"), bind_tracked!(app.ui.tool_options => star_corner_radii_linked)).show(ui);
+
+        let inner =
+            number(tl!("Inner Corner Radius"), bind_tracked!(app.ui.tool_options => star_inner_corner_radius), RADIUS_RANGE).unit("px").popup_slider().show(ui);
+        if linked && (inner.events.committed().is_some() || inner.out_of_range.is_some()) {
+            app.ui.tool_options.star_outer_corner_radius = app.ui.tool_options.star_inner_corner_radius;
+        }
+
+        if let Some(alert) = outer.out_of_range.or(inner.out_of_range) {
+            range_alert(app, ui, &alert);
         }
     }
 }
@@ -659,6 +681,10 @@ mod line_tool_wh_range_tests;
 #[cfg(test)]
 #[path = "star_points_field_tests.rs"]
 mod star_points_field_tests;
+
+#[cfg(test)]
+#[path = "star_corner_radius_tests.rs"]
+mod star_corner_radius_tests;
 
 #[cfg(test)]
 #[path = "polygon_corner_radius_field_tests.rs"]
