@@ -137,6 +137,44 @@ fn edit_contents_resolves_links_against_the_embedded_file() {
     assert!(bare.execute("layer.smartObjects.editContents", json!({"layer": nested.0})).is_err());
 }
 
+/// The origin belongs to the document the contents were placed into: another document's
+/// embedded object that carries the same contents id (as a file opened with kept ids can) gets
+/// no base folder from it.
+#[test]
+fn an_embedded_origin_is_not_shared_with_another_documents_contents() {
+    let d = dir("embedded-origin-ids");
+    png(&d.join("red.png"), |_| [255, 0, 0]);
+    let (mut inner, _) = document(&d, &d.join("red.png"));
+    let inner_file = d.join("inner.pcraft");
+    inner.execute("file.saveACopy", json!({"path": inner_file.to_string_lossy()})).unwrap();
+
+    let mut s = crate::session();
+    s.execute("file.new", json!({"width": 32, "height": 32})).unwrap();
+    s.execute("file.placeEmbedded", json!({"path": inner_file.to_string_lossy(), "smartObject": true})).unwrap();
+    let contents_id = s
+        .active()
+        .unwrap()
+        .doc
+        .walk()
+        .into_iter()
+        .find_map(|(_, _, l)| match &l.content {
+            LayerContent::Smart(o) => Some(o.contents_id),
+            _ => None,
+        })
+        .unwrap();
+
+    s.execute("file.new", json!({"width": 32, "height": 32})).unwrap();
+    let bytes = std::fs::read(&inner_file).unwrap();
+    crate::file_cmds::place_bytes(&mut s, "inner.pcraft", bytes, None, &json!({"smartObject": true})).unwrap();
+    let other = s.active_mut().unwrap();
+    let layer = other.doc.walk().into_iter().find(|(_, _, l)| matches!(l.content, LayerContent::Smart(_))).map(|(_, _, l)| l.id).unwrap();
+    if let Some(LayerContent::Smart(o)) = std::sync::Arc::make_mut(other.doc_mut()).layer_mut(layer).map(|l| &mut l.content) {
+        o.contents_id = contents_id;
+    }
+    s.execute("layer.smartObjects.editContents", json!({})).unwrap();
+    assert!(s.active().unwrap().link_base.is_none(), "another document's origin does not apply");
+}
+
 #[test]
 fn package_copies_only_followed_links() {
     let d = dir("package");

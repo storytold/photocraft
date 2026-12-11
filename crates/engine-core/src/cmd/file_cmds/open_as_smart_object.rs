@@ -74,7 +74,7 @@ fn apply(
     let source = SmartSource::Embedded { file_name: file.to_string(), bytes };
     let so = SmartObject::new(source, Affine { m: [1.0, 0.0, 0.0, 1.0, 0.0, 0.0] }, Some(pixels));
     // Edit Contents resolves the contents' relative links against the file they came from (#12239).
-    s.smart_origins.push((so.contents_id, absolute_path(path)));
+    s.smart_origins.push((doc.id, so.contents_id, absolute_path(path)));
     let layer = Layer::new(layer_name, LayerContent::Smart(so));
     let layer_id = layer.id;
     crate::layer_place::insert_new(&mut doc, None, layer, Place::AutoEditable);

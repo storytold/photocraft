@@ -51,7 +51,7 @@ fn set_shared_source(s: &mut Session, id: LayerId, label: &str, keep_psd: bool, 
     // document open, but the next Edit Contents opens the replacement source.
     s.smart_links.retain(|l| l.parent != parent || l.contents_id != contents_id);
     // The contents no longer come from the file they were placed from.
-    s.smart_origins.retain(|(c, _)| *c != contents_id);
+    s.smart_origins.retain(|(doc, c, _)| (*doc, *c) != (parent, contents_id));
     // Every instance changed, not only `layer`: list them, so a caller doesn't repeat the
     // command once per copy (#4075).
     Ok(json!({"layer": id.0, "instances": changed.iter().map(|l| l.0).collect::<Vec<_>>(), "warnings": warnings}))
@@ -145,7 +145,7 @@ pub(super) fn edit_contents(s: &mut Session, p: &Value) -> Result<Value> {
     let index = s.add_document(child, None);
     // The contents have no Save path, but their relative links still resolve against the file
     // they were embedded from (#12239).
-    let origin = s.smart_origins.iter().find(|(c, _)| *c == contents_id).map(|(_, o)| o.clone());
+    let origin = s.smart_origins.iter().find(|(doc, c, _)| (*doc, *c) == (parent, contents_id)).map(|(_, _, o)| o.clone());
     if let (Some(origin), Some(st)) = (origin, s.docs.get_mut(index)) {
         st.link_base = Some(origin);
     }
