@@ -1,7 +1,7 @@
 use super::descriptors::{desc, get_obj, get_ref, jstr};
 use super::events::{event_and_descriptor, event_for};
 use super::fields::Mapped;
-use crate::actions_cmds::ActionStep;
+use crate::actions_cmds::{ActionColor, ActionStep};
 
 use super::{Action, AtnAction, AtnEvent, AtnFile, AtnItem, D, DEFAULT_SET, Descriptor, PHOTOSHOP_STEP, ReferenceItem, UnicodeString, Value, atn, json};
 
@@ -66,7 +66,7 @@ pub(super) fn clip_name(s: &str) -> String {
     s.chars().take(MAX_NAME_CHARS).collect()
 }
 
-/// Whole-library replacement resolves these explicit scopes against the archive.
+/// Retain the explicit set of a named action reference.
 fn retain_action_scopes(d: &Descriptor, id: &str, params: &mut Value) {
     let fields: &[(&str, &str)] = match id {
         "actions.play" => &[("null", "set")],
@@ -95,6 +95,7 @@ fn convert_action(file: &AtnFile, a: &AtnAction, set: &str, unsupported: &mut Ve
     let name = clip_name(&a.name.to_string_lossy());
     let mut action = Action::new(name.clone(), Vec::new());
     action.set = Some(clip_name(set));
+    action.color = ActionColor::ALL.get(usize::from(a.color)).copied().unwrap_or_default();
     for (i, item) in a.items.iter().enumerate() {
         let menu = item.descriptor.is_none().then(|| super::menu_item::from_event(&item.event)).flatten();
         let mapped = match (menu, event_for(&item.event), &item.descriptor) {
@@ -117,7 +118,9 @@ fn convert_action(file: &AtnFile, a: &AtnAction, set: &str, unsupported: &mut Ve
             }
         };
         for mut s in new_steps {
-            if replacing && let Some(descriptor) = &item.descriptor {
+            if (replacing || s.0 == "actions.conditional")
+                && let Some(descriptor) = &item.descriptor
+            {
                 retain_action_scopes(descriptor, &s.0, &mut s.1);
             }
             normalise(&mut s.1);
@@ -369,7 +372,13 @@ fn export_targeted_items(id: &str, params: &Value, set: &str, targets: &ExportTa
     let mut params = params.clone();
     for (name, scope) in fields {
         if let Some(target) = params.get(*name).and_then(Value::as_str) {
-            let original_scope = params.get(*scope).filter(|value| !value.is_null()).or_else(|| params.get("set")).and_then(Value::as_str);
+            let explicit = params.get(*scope).filter(|value| !value.is_null()).or_else(|| params.get("set").filter(|value| !value.is_null()));
+            // A Conditional can carry an indexed set; exporting a matching name must not turn
+            // that explicit index into an unqualified or local call.
+            if id == "actions.conditional" && explicit.is_some_and(|value| !value.is_string()) {
+                continue;
+            }
+            let original_scope = explicit.and_then(Value::as_str);
             if targets.internal(target, original_scope) {
                 params[*scope] = json!(set);
             }
@@ -390,7 +399,12 @@ pub fn export(
     let mut skipped = Vec::new();
     let mut file = AtnFile { name: UnicodeString::new_nul(set), expanded: true, actions: Vec::new(), warnings: Vec::new(), ..Default::default() };
     for a in actions {
-        let mut out = AtnAction { name: UnicodeString::new_nul(&a.name), expanded: false, ..Default::default() };
+        // The shared Button Mode palette is in ATN header order.
+        let color = (0u16..)
+            .zip(ActionColor::ALL)
+            .find_map(|(index, color)| (color == a.color).then_some(index))
+            .ok_or_else(|| format!("action `{}` has a color with no ATN index", a.name))?;
+        let mut out = AtnAction { name: UnicodeString::new_nul(&a.name), expanded: false, color, ..Default::default() };
         if let Some((n, shift, command)) = function_keys.iter().find(|(n, _)| n == &a.name).and_then(|(_, key)| parse_function_key(key)) {
             (out.function_key, out.shift, out.command) = (n, shift, command);
         }
