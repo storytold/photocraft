@@ -104,13 +104,17 @@ fn the_color_replacement_angle_scrubs_from_its_inside_glyph() {
     assert!(glyph.center().x < field.rect().center().x, "the glyph is before the number");
 
     let from = glyph.center();
-    let to = from + vec2(24.0, 0.0);
+    let by = vec2(24.0, 0.0);
     h.event(moved(from));
+    h.run_steps(1);
     h.event(press(from));
     h.run_steps(1);
-    h.event(moved(to));
-    h.run_steps(1);
-    h.event(release(to));
+    // Match the shared scrub trial: hover before pressing and move across four frames.
+    for step in 1..=4 {
+        h.event(moved(from + by * (step as f32 / 4.0)));
+        h.run_steps(1);
+    }
+    h.event(release(from + by));
     h.run_steps(2);
 
     assert!(h.state().session.tools.brush.angle > 0.0, "dragging the handle raises the angle");
