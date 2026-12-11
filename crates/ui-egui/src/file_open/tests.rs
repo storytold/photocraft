@@ -585,9 +585,10 @@ fn dropped_files_open_with_path_and_recent() {
     assert_eq!(app.session.documents()[1].path, None);
     assert_eq!(*app.ui.recent_files, vec![abs_s]);
     assert!(app.ui.status_error);
-    assert_eq!(open_error_messages(&app), ["Couldn't open gone.psd: couldn't read the file", "Couldn't open dropped: not an image"]);
+    // The alerts come in the order the files open, and the status shows the last.
+    assert_eq!(open_error_messages(&app), ["Couldn't open dropped: not an image", "Couldn't open unreadable.psd: couldn't read the file"]);
     assert!(app.ui.notices.is_empty(), "open failures use modal alerts, not corner notices");
-    assert_eq!(app.ui.status, "Couldn't open dropped: not an image");
+    assert_eq!(app.ui.status, "Couldn't open unreadable.psd: couldn't read the file");
     let _ = std::fs::remove_dir_all(&dir);
 }
 
