@@ -121,3 +121,18 @@ fn a_missing_target_names_the_location_it_came_from() {
     let reason = no_target_reason(&same);
     assert!(reason.contains("sameFolder") && !reason.contains("\"ask\""), "{reason}");
 }
+
+/// autocraft-bot on #15082: two unsaved documents whose names differ only after a dot, or that hold a slash, get
+/// their own export files, so one never replaces the other.
+#[test]
+fn unsaved_documents_with_a_dot_or_a_slash_in_the_name_export_to_different_files() {
+    let docs = Path::new("/home/test/Documents");
+    let names = ["Poster v1.5", "Poster v1.6", "Logo 1/2", "2"];
+    let targets: Vec<_> = names.iter().map(|n| target(None, n, "png", Some(docs)).expect("a target")).collect();
+    for (i, a) in targets.iter().enumerate() {
+        for b in &targets[i + 1..] {
+            assert_ne!(a, b, "{names:?}");
+        }
+        assert_eq!(a.parent(), Some(Path::new("/home/test/Documents-assets")), "{a:?} stays in the assets folder");
+    }
+}

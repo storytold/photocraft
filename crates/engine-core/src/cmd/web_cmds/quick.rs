@@ -92,7 +92,9 @@ pub fn assets_target(doc_path: Option<&str>, doc_name: &str, ext: &str, document
         None => {
             let documents = documents?;
             let folder = documents.with_file_name(format!("{}-assets", documents.file_name()?.to_string_lossy()));
-            (folder, host_stem(doc_name))
+            // The whole name, cleaned for a file: an unsaved document has no extension to cut, so a dot in "Poster v1.5"
+            // must not turn it into "Poster v1" and make "Poster v1.6" replace its export.
+            (folder, crate::file_cmds::sanitize(doc_name))
         }
     };
     Some(folder.join(format!("{name}.{ext}")).to_string_lossy().into_owned())
