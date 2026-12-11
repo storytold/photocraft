@@ -209,9 +209,7 @@ impl Headless {
             }
             Filesystem::Workspace(workspace) => {
                 let (bytes, save_path) = workspace.read_with_save_path(requested)?;
-                // The folder sits beside a file already read inside a read root, and
-                // `activate` reads nothing outside that file's own folder.
-                let fonts = workspace.location(requested).map(|at| photocraft_engine::document_fonts::activate(&at)).unwrap_or_default();
+                let fonts = workspace.activate_document_fonts(requested);
                 let name = path.file_name().and_then(|name| name.to_str()).unwrap_or(requested);
                 (files::open_bytes_with_options(name, &bytes, opts)?, save_path, fonts)
             }

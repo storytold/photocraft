@@ -11,12 +11,13 @@ use std::sync::{Mutex, OnceLock};
 pub const FOLDER: &str = "Document Fonts";
 
 /// Font files read from one folder at most; the rest are skipped.
-const MAX_FILES: usize = 512;
+pub const MAX_FILES: usize = 512;
 /// The largest font file read (a big CJK collection is under this).
-const MAX_FILE_BYTES: u64 = 256 * 1024 * 1024;
+pub const MAX_FILE_BYTES: u64 = 256 * 1024 * 1024;
 
-/// Font files already registered this session, by canonical path, with the families each gave,
-/// so opening a second document from the same folder registers nothing twice.
+/// Font files already registered this session, by path, with the families each gave, so opening
+/// a second document from the same folder registers nothing twice. A file that gave no family is
+/// not kept, so a broken font replaced by a good one loads on the next open.
 fn registered() -> &'static Mutex<HashMap<PathBuf, Vec<String>>> {
     static REGISTERED: OnceLock<Mutex<HashMap<PathBuf, Vec<String>>>> = OnceLock::new();
     REGISTERED.get_or_init(Default::default)
@@ -58,28 +59,36 @@ pub fn activate(document: &Path) -> Vec<String> {
     files.dedup();
     files.truncate(MAX_FILES);
 
-    let mut families = Vec::new();
-    for file in files {
-        let known = registered().lock().unwrap_or_else(|e| e.into_inner()).get(&file).cloned();
-        let names = match known {
-            Some(names) => names,
-            None => {
-                let Some(bytes) = read_font(&file) else {
-                    continue;
-                };
-                let names = photocraft_text::shared().lock().unwrap_or_else(|e| e.into_inner()).register_font_data(bytes);
-                registered().lock().unwrap_or_else(|e| e.into_inner()).insert(file, names.clone());
-                names
-            }
-        };
-        families.extend(names);
+    let families = files.into_iter().flat_map(|file| register(file.clone(), || read_font(&file))).collect();
+    sorted(families)
+}
+
+/// Registers the font file known as `key`, read by `read` unless it is already registered, and
+/// returns its families. Callers that hold their own read authority (the automation workspace)
+/// read through it and use this for the session's bookkeeping.
+pub fn register(key: PathBuf, read: impl FnOnce() -> Option<Vec<u8>>) -> Vec<String> {
+    if let Some(names) = registered().lock().unwrap_or_else(|e| e.into_inner()).get(&key) {
+        return names.clone();
     }
+    let Some(bytes) = read() else {
+        return Vec::new();
+    };
+    let names = photocraft_text::shared().lock().unwrap_or_else(|e| e.into_inner()).register_font_data(bytes);
+    if !names.is_empty() {
+        registered().lock().unwrap_or_else(|e| e.into_inner()).insert(key, names.clone());
+    }
+    names
+}
+
+/// `families` sorted case-insensitively without repeats, as an open reports them.
+pub fn sorted(mut families: Vec<String>) -> Vec<String> {
     families.sort_by_key(|n| n.to_lowercase());
     families.dedup();
     families
 }
 
-fn is_font_file(path: &Path) -> bool {
+/// Whether `path` has a font file extension the folder is read for.
+pub fn is_font_file(path: &Path) -> bool {
     path.extension().and_then(|e| e.to_str()).is_some_and(|e| ["ttf", "otf", "ttc", "otc"].iter().any(|x| e.eq_ignore_ascii_case(x)))
 }
 

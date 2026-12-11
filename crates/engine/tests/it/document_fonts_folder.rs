@@ -107,3 +107,23 @@ fn a_font_linked_from_outside_the_documents_folder_is_not_read() {
     assert!(!reported(&r, family), "{r}");
     assert!(!installed(family));
 }
+
+/// A font that fails to load is tried again on the next open, so replacing it with a good one
+/// works without restarting.
+#[test]
+fn a_broken_font_replaced_by_a_good_one_loads_on_the_next_open() {
+    let family = "Document Folder Replaced Test";
+    let dir = tempfile::tempdir().unwrap();
+    let doc = dir.path().join("poster.png");
+    write_png(&doc);
+    std::fs::create_dir(dir.path().join("Document Fonts")).unwrap();
+    let font = dir.path().join("Document Fonts").join("Replaced.otf");
+    std::fs::write(&font, b"not a font").unwrap();
+    let r = Session::new().execute("file.openAs", json!({"path": doc})).unwrap();
+    assert!(!reported(&r, family), "{r}");
+
+    std::fs::write(&font, renamed_font(family)).unwrap();
+    let r = Session::new().execute("file.openAs", json!({"path": doc})).unwrap();
+    assert!(reported(&r, family), "{r}");
+    assert!(installed(family));
+}

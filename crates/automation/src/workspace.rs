@@ -115,6 +115,34 @@ impl AuthorizedWorkspace {
         })
     }
 
+    /// Registers the fonts in the `Document Fonts` folder beside the file `path` names and returns
+    /// their families, sorted (#5464). The folder and its fonts are read through the root
+    /// capability that holds the file, never through a pathname, so a root link retargeted after
+    /// launch grants nothing new and a font linked out of the root is not read.
+    pub fn activate_document_fonts(&self, path: &str) -> Vec<String> {
+        use photocraft_engine::document_fonts as fonts;
+        let Some((root, relative)) = self.read.iter().find_map(|root| {
+            let relative = scoped_path(path, root).ok()??;
+            root.dir.metadata(&relative).ok()?;
+            Some((root, relative))
+        }) else {
+            return Vec::new();
+        };
+        let folder = relative.parent().unwrap_or(Path::new("")).join(fonts::FOLDER);
+        let Ok(dir) = root.dir.open_dir(&folder) else {
+            return Vec::new();
+        };
+        let Ok(entries) = dir.entries() else {
+            return Vec::new();
+        };
+        let mut names: Vec<String> =
+            entries.filter_map(|e| e.ok()?.file_name().into_string().ok()).filter(|name| fonts::is_font_file(Path::new(name))).collect();
+        names.sort();
+        names.truncate(fonts::MAX_FILES);
+        let families = names.iter().flat_map(|name| fonts::register(root.path.join(&folder).join(name), || read_font_in(&dir, name))).collect();
+        fonts::sorted(families)
+    }
+
     fn open_read(&self, path: &str) -> Result<(cap_std::fs::File, &RootCapability), AutomationError> {
         if self.read.is_empty() {
             return Err(AutomationError::BadRequest(format!("{DENIED}: read authority is absent")));
@@ -366,6 +394,16 @@ const MAX_JPEG_SEGMENTS: usize = 4096;
 /// How many stray bytes and `0xFF` fill bytes together [`jpeg_frame_format`] accepts ahead of one
 /// marker.
 const MAX_JPEG_PADDING: usize = 64;
+
+/// One regular font file directly in `dir`, if it is no larger than a document font may be.
+fn read_font_in(dir: &Dir, name: &str) -> Option<Vec<u8>> {
+    let mut file = dir.open(name).ok()?;
+    let metadata = file.metadata().ok()?;
+    if !metadata.is_file() || metadata.len() > photocraft_engine::document_fonts::MAX_FILE_BYTES {
+        return None;
+    }
+    read_to_observed_length(&mut file, metadata.len()).ok()
+}
 
 fn read_to_observed_length(reader: &mut impl Read, observed_length: u64) -> Result<Vec<u8>, AutomationError> {
     // Do not reserve from a potentially stale or attacker-controlled metadata length. Read in
