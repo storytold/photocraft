@@ -78,7 +78,7 @@ pub(crate) fn copy_linked_sources(source: &Document, copies: &mut Document) -> R
             continue;
         }
         let selected = photocraft_io::linked::select_items(data, &|uuid, _| paths.contains(uuid))
-            .map_err(|e| EngineError::Other(format!("Could not copy smart-object contents: {e}; the clipboard was not changed")))?;
+            .map_err(|e| EngineError::Other(format!("Could not copy smart-object contents: {e}")))?;
         let selected = selected.map(std::sync::Arc::new).unwrap_or_else(|| data.clone());
         if !selected.is_empty() {
             copies.metadata.psd_global_blocks.try_reserve(1).map_err(|_| EngineError::Other("not enough memory to copy smart-object source records".into()))?;
