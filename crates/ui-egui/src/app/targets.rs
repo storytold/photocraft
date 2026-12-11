@@ -24,7 +24,7 @@ impl PhotocraftApp {
             // The Layers panel targets a vector mask: the Rotate/Flip presets turn its path
             // alone, whether it is linked or not (#12283).
             "vectorMask"
-        } else if self.layer_mask_targeted() {
+        } else if self.layer_mask_targeted_with_adjustment_fallback(!matches!(id, "paint.backgroundEraser" | "paint.mixerBrush")) {
             "mask"
         } else {
             return params;
@@ -41,7 +41,10 @@ impl PhotocraftApp {
     /// The Layers panel targets the active smart object's filter mask (FILE-215-3), and no alpha
     /// channel or Quick Mask takes over.
     pub fn filter_mask_targeted(&self) -> bool {
-        let Some(st) = self.session.active() else { return false };
+        self.session.active().is_some_and(|st| self.filter_mask_targeted_for_document(st))
+    }
+
+    pub(crate) fn filter_mask_targeted_for_document(&self, st: &photocraft_engine::DocState) -> bool {
         let Some(id) = st.active_layer.filter(|id| self.ui.filter_mask_target == Some(id.0)) else { return false };
         let composite = (st.channel_view.target == photocraft_engine::channel_cmds::ChannelTarget::Composite
             || (matches!(st.channel_view.target, photocraft_engine::channel_cmds::ChannelTarget::Color(_))
@@ -65,6 +68,10 @@ impl PhotocraftApp {
     /// is an adjustment layer (no pixels of its own), or every colour channel is off and that mask
     /// is the picture. An alpha channel or Quick Mask wins, as the engine routes those itself.
     pub fn layer_mask_targeted(&self) -> bool {
+        self.layer_mask_targeted_with_adjustment_fallback(true)
+    }
+
+    fn layer_mask_targeted_with_adjustment_fallback(&self, adjustment_fallback: bool) -> bool {
         let Some(st) = self.session.active() else { return false };
         if photocraft_engine::mask_view_cmds::current(st).is_some_and(|v| v.filter) {
             return false;
@@ -80,9 +87,7 @@ impl PhotocraftApp {
         if !composite || !has_mask {
             return false;
         }
-        // The Mixer Brush with the content targeted does not treat the adjustment as a mask (#17750).
-        let adjustment_mask = adjustment_layer_active(st) && !(self.ui.tool == crate::state::Tool::MixerBrush && !self.ui.mask_target && !layer_mask);
-        if self.ui.mask_target || layer_mask || adjustment_mask {
+        if self.ui.mask_target || layer_mask || (adjustment_fallback && adjustment_layer_active(st)) {
             return true;
         }
         let colors_off = st.channel_view.visible_colors(photocraft_engine::channel_cmds::color_count(&st.doc)) == 0;

@@ -64,3 +64,27 @@ fn paint_mixer_brush_with_the_content_targeted_returns_an_error() {
     assert_eq!(mask_level(&app, 32, 32), before_mask);
     assert_eq!(steps(&app), before);
 }
+
+/// The selected tool decides where a stroke goes, not where a menu command does: with the Mixer Brush
+/// selected, Fill and Invert still edit the adjustment layer's mask (#17750).
+#[test]
+fn menu_commands_still_edit_the_mask_with_the_mixer_brush_selected() {
+    for (command, params) in [("edit.fill", json!({"contents": "black"})), ("image.adjustments.invert", json!({}))] {
+        let mut app = invert();
+        app.run("channel.target.composite", json!({})).unwrap();
+        app.run(command, params).unwrap_or_else(|e| panic!("{command}: {e}"));
+        assert!(mask_level(&app, 32, 32) < 1.0, "{command} edits the mask");
+    }
+}
+
+/// A scripted stroke that names no target is not sent to the adjustment layer's mask either,
+/// whichever tool is selected (#17750).
+#[test]
+fn a_scripted_mixer_stroke_with_the_content_targeted_leaves_the_mask() {
+    let mut app = invert();
+    app.ui.tool = Tool::Brush;
+    app.run("channel.target.composite", json!({})).unwrap();
+    let before = steps(&app);
+    assert!(app.run("paint.mixerBrush", json!({"points": [[32.0, 32.0, 1.0]]})).is_err());
+    assert_eq!((mask_level(&app, 32, 32), steps(&app)), (1.0, before));
+}
