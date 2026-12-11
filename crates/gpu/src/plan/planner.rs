@@ -615,11 +615,15 @@ impl<'a> Planner<'a> {
     }
 
     /// `check_dividing_shapeless` for a layer drawn atop its clipping base (`composite_atop`), which also
-    /// stays on the CPU for Transparency Shapes Layer off with effects or a special-eight blend.
+    /// stays on the CPU for Transparency Shapes Layer off with effects or a special-eight blend, and
+    /// for a pass-through group whose adjustments act on the base (`clipped_group_passes_through`).
     fn check_clipped(&self, layer: &Layer) -> Result<(), Unsupported> {
         self.check_dividing_shapeless(layer)?;
         if let Some(option) = clipped_on_cpu(layer) {
             return Err(Unsupported(format!("Advanced Blending on `{}`: {option} (composited on the CPU)", layer.name)));
+        }
+        if photocraft_compose::clipped_group_passes_through(layer, self.cx.mode) {
+            return Err(Unsupported(format!("clipped pass-through group `{}` with adjustment layers (composited on the CPU)", layer.name)));
         }
         Ok(())
     }
