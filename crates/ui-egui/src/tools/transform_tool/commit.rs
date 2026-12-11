@@ -447,6 +447,8 @@ pub fn follow_edits(app: &mut PhotocraftApp) {
         let mut doc = (*st.doc).clone();
         if let Some(l) = doc.layer_mut(moving.id) {
             l.content = moving.content.clone();
+            // Hidden now, the layer may be shown again: its visibility hides the preview.
+            l.visible = true;
         }
         let (image, uv) = super::preview::preview_image(&doc, moving.id, None, b, max_side, true);
         let pixels = craft::imaging::ui::transform_preview::PreviewPixels::new(image, uv);

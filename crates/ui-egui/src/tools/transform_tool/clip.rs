@@ -189,6 +189,8 @@ impl Rendered {
         l.blend = BlendMode::Normal;
         if coverage {
             l.content = LayerContent::Raster(Surface::with_default(PixelFormat::RGBA8, &[1.0; 4]));
+            // Blend If judges the adjustment's result, not the placeholder: the group applies it.
+            l.blend_if = Default::default();
         }
         let (image, uv) = composite_image(&solo, rect, max_side);
         Some(Self { rect, image, uv })

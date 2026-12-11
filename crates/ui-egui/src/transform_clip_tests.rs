@@ -219,3 +219,59 @@ fn clipping_a_flattened_layer_under_the_box_keeps_its_opacity() {
     let fresh = at(&composite(&app), 70.0, 70.0)[3];
     assert!(fresh > 0.0 && (after - fresh).abs() < 0.03, "clipped under the box: {after}, opened clipped: {fresh}");
 }
+
+/// A masked adjustment's Blend If judges its result, as after the commit: an Invert over a white
+/// base that shows only its dark results still turns the base black where the mask reveals it.
+#[test]
+fn a_clipped_adjustment_with_blend_if_shows_its_result() {
+    let mut app = PhotocraftApp::new(photocraft_engine::Session::new(), crate::Services::default());
+    app.run("file.new", json!({"width": 200, "height": 160, "mode": "rgb", "depth": 8})).unwrap();
+    app.run("layer.new.layer", json!({ "name": "base" })).unwrap();
+    app.run("select.rect", json!({"x": 60, "y": 60, "width": 40, "height": 40})).unwrap();
+    app.run("edit.fill", json!({ "color": "#ffffff" })).unwrap();
+    let base = active(&app);
+    app.run("select.rect", json!({"x": 0, "y": 0, "width": 80, "height": 160})).unwrap();
+    app.run("layer.newAdjustmentLayer.invert", json!({})).unwrap();
+    app.run("layer.createClippingMask", json!({})).unwrap();
+    let invert = active(&app);
+    app.session
+        .edit("blend if", |doc, _| {
+            let dark = photocraft_doc::BlendRange { black: [0, 0], white: [127, 127] };
+            doc.layer_mut(invert).unwrap().blend_if.set(0, [dark, photocraft_doc::BlendRange::FULL]);
+            Ok(())
+        })
+        .unwrap();
+    app.sync_views();
+    let doc = &app.session.active().unwrap().doc;
+    let committed = photocraft_compose::render(doc, photocraft_geom::Rect::new(70, 80, 71, 81)).px[0];
+    assert!(committed[0] < 0.05, "the document shows the inverted base: {committed:?}");
+    begin_on(&mut app, base);
+    let p = at(&composite(&app), 70.0, 80.0);
+    assert!(p[3] > 0.99 && p[0] < 0.05 && p[1] < 0.05 && p[2] < 0.05, "inverted under the box too: {p:?}");
+}
+
+/// A layer hidden, clipped and shown again while the box is open on it shows its pixels.
+#[test]
+fn a_layer_clipped_while_hidden_under_the_box_shows_when_shown() {
+    let (mut app, _, blue) = app([0, 0, 1, 1]);
+    app.run("layer.delete", json!({ "layer": blue.0 })).unwrap();
+    app.run("select.rect", json!({"x": 20, "y": 20, "width": 30, "height": 30})).unwrap();
+    app.run("layer.newFillLayer.solidColor", json!({"color": "#0000ff"})).unwrap();
+    let fill = active(&app);
+    begin_on(&mut app, fill);
+    shift(&mut app, 30.0, 30.0);
+    let visible = |app: &mut PhotocraftApp, on: bool| {
+        app.session
+            .edit("visibility", |doc, _| {
+                doc.layer_mut(fill).unwrap().visible = on;
+                Ok(())
+            })
+            .unwrap();
+        crate::transform_tool::follow_edits(app);
+    };
+    visible(&mut app, false);
+    app.run("layer.createClippingMask", json!({})).unwrap();
+    crate::transform_tool::follow_edits(&mut app);
+    visible(&mut app, true);
+    assert!(is_blue(at(&composite(&app), 70.0, 70.0)), "{:?}", at(&composite(&app), 70.0, 70.0));
+}
