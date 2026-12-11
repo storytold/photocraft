@@ -442,6 +442,7 @@ fn mixer_command_outgrows_the_preview_tile_budget_without_losing_the_stroke() {
 #[test]
 fn mixer_empty_samples_preserve_the_previous_load_and_document() {
     let mut s = fixture(PixelFormat::RGBA8);
+    s.execute("tools.setBrush", json!({"brush": {"mixer": {"loadAfterStroke": false}}})).unwrap();
     s.execute("brush.mixer.sample", json!({"points": [[96,48]], "size": 40})).unwrap();
     let state = s.tools.mixer.clone();
     let doc = s.active().unwrap().doc.clone();
