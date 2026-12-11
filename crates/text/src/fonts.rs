@@ -158,10 +158,16 @@ fn pick_substitute(name: &str, has_family: &mut dyn FnMut(&str) -> bool, fontcon
     {
         return Some((*sub).to_string());
     }
-    // Without the default's answer there is nothing to tell an alias from the default sans.
+    fontconfig_alias(name, fontconfig).filter(|matched| has_family(matched))
+}
+
+/// The family Fontconfig maps `name` to when that is a real alias: an answer that differs from the
+/// one for `sans-serif` (Fontconfig answers every unknown name with its default sans). `None`
+/// without the default's answer, as there is nothing to tell an alias from the default sans.
+fn fontconfig_alias(name: &str, fontconfig: &mut dyn FnMut(&str) -> Option<String>) -> Option<String> {
     let default = fontconfig("sans-serif")?;
     let matched = fontconfig(name)?;
-    (matched != default && has_family(&matched)).then_some(matched)
+    (matched != default).then_some(matched)
 }
 
 /// The built-in substitute families of [`FAMILY_SUBSTITUTES`] for `name`: the installed faces that
@@ -667,6 +673,29 @@ impl FontDb {
         #[cfg(not(all(target_os = "linux", not(target_arch = "wasm32"))))]
         let mut fontconfig = |_: &str| None;
         pick_substitute(name, &mut has_family, &mut fontconfig)
+    }
+
+    /// The family Fontconfig maps the missing family `name` to, for a family that may be installed
+    /// next: what [`Self::substitute_family`] would answer once that family is installed. Asked of
+    /// Fontconfig afresh (not from the cache [`Self::substitute_family`] keeps, which is cleared
+    /// only when installed fonts are applied) and whether or not the family is installed yet.
+    /// `None` when `name` is installed, when a built-in substitute of it is installed (that one
+    /// wins), when the system fonts aren't loaded, or off Linux.
+    pub fn pending_fontconfig_alias(&mut self, name: &str) -> Option<String> {
+        if name.is_empty() || !self.system_loaded || self.has_family(name) {
+            return None;
+        }
+        if builtin_substitutes(name).iter().any(|s| self.has_family(s)) {
+            return None;
+        }
+        #[cfg(all(target_os = "linux", not(target_arch = "wasm32")))]
+        {
+            fontconfig_alias(name, &mut fontconfig_match_family)
+        }
+        #[cfg(not(all(target_os = "linux", not(target_arch = "wasm32"))))]
+        {
+            None
+        }
     }
 
     /// Whether the face selected for a character style exposes an OpenType GSUB feature.

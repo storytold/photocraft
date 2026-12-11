@@ -104,6 +104,18 @@ pub fn install(app: &mut PhotocraftApp, ctx: &egui::Context, delivered: Vec<(Str
 /// (the document as opened), which is checked on its own: since then its layers may have been
 /// edited (a PSD layer re-rendered) or deleted (#6087).
 pub(super) fn pick(session: &photocraft_engine::Session, families: &[String], layers: &mut Vec<TypeLayerRef>) {
+    // Fontconfig's alias of each missing family, asked once per name (it runs `fc-match`). The
+    // engine is locked only for one lookup at a time.
+    let mut asked: std::collections::HashMap<String, Option<String>> = std::collections::HashMap::new();
+    let mut alias = |name: &str| {
+        asked
+            .entry(name.to_string())
+            .or_insert_with(|| {
+                let engine = photocraft_text::try_shared()?;
+                engine.lock().unwrap_or_else(PoisonError::into_inner).fonts.pending_fontconfig_alias(name)
+            })
+            .clone()
+    };
     for st in session.documents() {
         let first = st.snapshots().iter().find(|s| s.id == 0).map(|s| &s.doc);
         // While it still is the open document, a layer picked there is picked in the snapshot too
@@ -114,7 +126,7 @@ pub(super) fn pick(session: &photocraft_engine::Session, families: &[String], la
         for (doc, first_snapshot) in std::iter::once((&st.doc, false)).chain(first.map(|d| (d, true))) {
             for (_, _, l) in doc.walk() {
                 if let LayerContent::Text(t) = &l.content
-                    && redraws_for(t, families)
+                    && redraws_for(t, families, &mut alias)
                     && crate::type_tool::shows_own_layout(doc, t)
                 {
                     let also = (shared && !first_snapshot).then_some(true);
@@ -132,17 +144,20 @@ pub(super) fn pick(session: &photocraft_engine::Session, families: &[String], la
 
 /// Should the layer be redrawn when `families` arrive: it uses one of them, or its text is in a
 /// script one of them is the served fallback for?
-fn redraws_for(t: &TextLayer, families: &[String]) -> bool {
-    uses_family(t, families) || families.iter().any(|f| photocraft_text::served::falls_back_to(&t.text, f))
+fn redraws_for(t: &TextLayer, families: &[String], alias: &mut dyn FnMut(&str) -> Option<String>) -> bool {
+    uses_family(t, families, alias) || families.iter().any(|f| photocraft_text::served::falls_back_to(&t.text, f))
 }
 
 /// Does the layer use one of `families`, by name, as the built-in substitute of a family it names
-/// (a Georgia layer when Gelasio arrives), or through the PostScript name a PSD gave?
-fn uses_family(t: &TextLayer, families: &[String]) -> bool {
+/// (a Georgia layer when Gelasio arrives), as the family Fontconfig maps a missing family it
+/// names to (`alias`: the family Fontconfig gives a name that isn't installed), or through the
+/// PostScript name a PSD gave?
+fn uses_family(t: &TextLayer, families: &[String], alias: &mut dyn FnMut(&str) -> Option<String>) -> bool {
     t.char_runs().iter().any(|r| {
         families.contains(&r.style.font_family)
             || photocraft_text::fonts::builtin_substitutes(&r.style.font_family).iter().any(|s| families.iter().any(|f| f == s))
             || r.style.postscript_name.as_deref().is_some_and(|ps| families.contains(&photocraft_text::fonts::guess_from_postscript(ps).family))
+            || alias(&r.style.font_family).is_some_and(|a| families.contains(&a))
     })
 }
 
@@ -150,20 +165,35 @@ fn uses_family(t: &TextLayer, families: &[String]) -> bool {
 mod tests {
     use super::*;
 
+    fn no_alias(_: &str) -> Option<String> {
+        None
+    }
+
     #[test]
     fn a_layer_uses_a_family_by_name_or_postscript_name() {
         let t = TextLayer { text: "Hi".into(), font_family: "Open Sans".into(), ..Default::default() };
-        assert!(uses_family(&t, &["Open Sans".into()]));
-        assert!(!uses_family(&t, &["Lato".into()]));
+        assert!(uses_family(&t, &["Open Sans".into()], &mut no_alias));
+        assert!(!uses_family(&t, &["Lato".into()], &mut no_alias));
         let georgia = TextLayer { text: "Hi".into(), font_family: "Georgia".into(), ..Default::default() };
-        assert!(uses_family(&georgia, &["Gelasio".into()]), "Georgia is drawn by Gelasio once it is installed");
-        assert!(!uses_family(&georgia, &["Lato".into()]));
+        assert!(uses_family(&georgia, &["Gelasio".into()], &mut no_alias), "Georgia is drawn by Gelasio once it is installed");
+        assert!(!uses_family(&georgia, &["Lato".into()], &mut no_alias));
         let mut psd = TextLayer { text: "Hi".into(), font_family: "Inter".into(), ..Default::default() };
         psd.runs = vec![photocraft_doc::text::TextRun {
             len: 2,
             style: photocraft_doc::text::CharStyle { font_family: "Inter".into(), postscript_name: Some("Lato-Bold".into()), ..Default::default() },
         }];
-        assert!(uses_family(&psd, &["Lato".into()]));
+        assert!(uses_family(&psd, &["Lato".into()], &mut no_alias));
+    }
+
+    /// A family drawn only through a Fontconfig alias (one the built-in table doesn't list) is
+    /// redrawn when the alias's target is installed.
+    #[test]
+    fn a_layer_uses_the_family_fontconfig_maps_its_missing_family_to() {
+        let layer = TextLayer { text: "Hi".into(), font_family: "Segoe UI".into(), ..Default::default() };
+        let mut alias = |name: &str| (name == "Segoe UI").then(|| "Selawik".to_string());
+        assert!(uses_family(&layer, &["Selawik".into()], &mut alias));
+        assert!(!uses_family(&layer, &["Lato".into()], &mut alias));
+        assert!(!uses_family(&layer, &["Selawik".into()], &mut no_alias), "without an alias nothing ties them");
     }
 
     /// #6087: the first History snapshot is picked on its own, so a type layer deleted since the
@@ -203,8 +233,8 @@ mod tests {
             photocraft_text::served::add_fonts(&parse_manifest(&format!("{thai} | Regular | fonts/t/T.ttf | Thai\n")).0);
         }
         let layer = |text: &str| TextLayer { text: text.into(), font_family: "Inter".into(), ..Default::default() };
-        assert!(redraws_for(&layer("สวัสดี"), &[thai.into()]), "Thai text set in Inter falls back to it");
-        assert!(!redraws_for(&layer("hello"), &[thai.into()]));
-        assert!(redraws_for(&layer("hello"), &["Inter".into()]), "and a layer still redraws for its own family");
+        assert!(redraws_for(&layer("สวัสดี"), &[thai.into()], &mut no_alias), "Thai text set in Inter falls back to it");
+        assert!(!redraws_for(&layer("hello"), &[thai.into()], &mut no_alias));
+        assert!(redraws_for(&layer("hello"), &["Inter".into()], &mut no_alias), "and a layer still redraws for its own family");
     }
 }
