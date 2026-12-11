@@ -432,6 +432,8 @@ fn stamp_members(app: &mut PhotocraftApp, ui: &mut egui::Ui, tool: Tool) {
     if tool == Tool::HistoryBrush {
         let opacity = percent_field(ui, tl!("Opacity"), brush.opacity, 1.0..=100.0);
         edit_brush(app, &opacity, |b, v| b.opacity = v);
+        // Pressure for Opacity follows Opacity (#12848).
+        brush_toggle(ui, app, BrushToggle::PressureOpacity);
     }
     // The Art History Brush's Opacity carries the reference's tooltip (#12630), and its Pressure
     // for Opacity follows right after it, as measured (#12629).
@@ -455,6 +457,10 @@ fn stamp_members(app: &mut PhotocraftApp, ui: &mut egui::Ui, tool: Tool) {
     if tool == Tool::HistoryBrush {
         let flow = percent_field(ui, tl!("Flow"), brush.flow, 1.0..=100.0);
         edit_brush(app, &flow, |b, v| b.flow = v);
+        // Airbrush follows Flow, the brush Angle follows Airbrush, and Pressure for Size closes the bar (#12848).
+        brush_toggle(ui, app, BrushToggle::Airbrush);
+        brush_angle(ui, app);
+        brush_toggle(ui, app, BrushToggle::PressureSize);
     }
 }
 
@@ -565,3 +571,7 @@ mod options_bar_workspace_switcher_tests;
 #[cfg(test)]
 #[path = "options_bar/history_brush_indexed_mode_menu_tests.rs"]
 mod history_brush_indexed_mode_menu_tests;
+
+#[cfg(test)]
+#[path = "../history_brush_bar_controls_tests.rs"]
+mod history_brush_bar_controls_tests;
