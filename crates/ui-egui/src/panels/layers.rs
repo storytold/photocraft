@@ -108,8 +108,21 @@ pub(super) fn layers(app: &mut PhotocraftApp, ui: &mut egui::Ui) {
     }
     // Preview on Canvas When Reordering Layers: the move the release would make.
     match out.drop_preview.as_ref().filter(|_| app.ui.layers_settings.options.preview_on_canvas_when_reordering) {
-        Some(mv) => crate::layers_panel_ui::preview_reorder(app, &super::layers_events::move_params(mv)),
-        None => app.reorder_preview = None,
+        Some(mv) => crate::layers_panel_ui::preview_reorder(app, &ctx, &super::layers_events::move_params(mv)),
+        None => {
+            app.reorder_preview = None;
+            app.reorder_hover = None;
+            // The last preview shown is kept for the damage when a drag is cancelled, while its
+            // document is as it was; once the document moves on, nothing reads it and its copy of
+            // the document (embedded objects' data included) goes.
+            if app
+                .reorder_shown
+                .as_ref()
+                .is_some_and(|(doc, revision, ..)| !app.session.documents().iter().any(|st| st.doc.id == *doc && st.revision == *revision))
+            {
+                app.reorder_shown = None;
+            }
+        }
     }
     super::layers_events::apply_layers_events(app, &ctx, out.events);
 }

@@ -872,7 +872,15 @@ pub(crate) fn run_actions(app: &mut PhotocraftApp, ctx: &egui::Context, actions:
         if let Some(key) = &field {
             p["coalesce"] = json!(key);
         }
+        // A drop the canvas already shows as its preview: once it lands, only where the
+        // document differs from that preview (normally nothing) is redrawn, not the whole canvas.
+        let shown = if id == "layer.moveTo" { crate::layers_panel_ui::shown_reorder(app, &p) } else { None };
         let ran = app.run(&id, p).is_ok();
+        // Only when it landed: a move that failed leaves the document as it was, and the canvas
+        // has to go back from the preview to it.
+        if let Some((doc, key)) = shown.filter(|_| ran) {
+            crate::canvas::shown_as_document(app, doc, |k| k == key);
+        }
         if let Some(key) = field {
             app.ui.layer_field_commit = ran.then(|| app.session.active().map(|st| (key, st.revision))).flatten();
         }

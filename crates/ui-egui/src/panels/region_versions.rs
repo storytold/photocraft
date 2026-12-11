@@ -384,6 +384,9 @@ pub(crate) fn canvas(app: &PhotocraftApp) -> u64 {
         crate::color_range_ui::canvas_key(app),
         crate::prefs_ui::overlay_preview_key(app),
         crate::filter_dialog::convert_profile_previewing(app),
+        // A drop preview built after the pointer rested on its target (a large canvas) changes
+        // nothing else the canvas reads.
+        app.reorder_preview.as_ref().map(|p| p.key),
         crate::blend_preview::canvas_key(app),
     );
     let opening: Vec<_> = crate::jobs_ui::open_tabs(app).into_iter().map(|(job, _, fraction)| (job, fraction.map(f32::to_bits))).collect();
