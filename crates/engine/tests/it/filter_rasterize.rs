@@ -100,6 +100,26 @@ fn last_filter_on_a_shapes_mask_leaves_the_shape() {
     assert!(active_is_shape(&s), "repeating a mask filter rasterized the shape");
 }
 
+#[test]
+fn a_relative_selector_is_checked_on_the_layer_it_names() {
+    // Bottom to top: the background (active), the shape with a mask, a pixel layer without one.
+    // `Frwr` from the background names the shape; resolved again from the shape it would name the
+    // top layer, which has no mask to filter.
+    let mut s = Session::new();
+    s.execute("file.new", json!({"width": 600, "height": 300, "background": "white"})).unwrap();
+    let background = s.active().unwrap().active_layer.unwrap();
+    s.execute("shape.create", json!({"kind": "ellipse", "rect": [-60, 150, 260, 210], "fill": "#ffb98a"})).unwrap();
+    let shape = s.active().unwrap().active_layer.unwrap();
+    s.execute("layer.layerMask.revealAll", json!({})).unwrap();
+    s.execute("layer.new.layer", json!({})).unwrap();
+    s.execute("layer.select", json!({"layer": background.0})).unwrap();
+    let before = s.journal.len();
+    s.execute("filter.blur.gaussianBlur", json!({"radius": 4, "target": "mask", "rasterize": true, "layer": {"ordinal": "Frwr"}})).unwrap();
+    let st = s.active().unwrap();
+    assert!(matches!(st.doc.layer(shape).unwrap().content, LayerContent::Shape(_)), "filtering the shape's mask rasterized it");
+    assert!(s.journal[before..].iter().all(|(id, _)| !id.starts_with("layer.rasterize")));
+}
+
 fn allow_all(_: &str, _: &serde_json::Value) -> photocraft_engine::Result<()> {
     Ok(())
 }

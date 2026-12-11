@@ -345,7 +345,13 @@ fn runs_on_layer(s: &mut Session, id: &str, params: &Value, layer: photocraft_do
     if let Some(d) = s.active_mut() {
         d.set_active_layer(Some(layer));
     }
-    let ok = s.precheck(id, params).is_ok();
+    // The check sees the resolved id: a relative ordinal (`Frwr`, `Bckw`) would otherwise resolve
+    // again from the swapped-in active layer and land one layer further.
+    let mut resolved = params.clone();
+    if let Some(fields) = resolved.as_object_mut() {
+        fields.insert("layer".into(), Value::from(layer.0));
+    }
+    let ok = s.precheck(id, &resolved).is_ok();
     if let Some(d) = s.active_mut() {
         d.set_active_layer(active);
     }
