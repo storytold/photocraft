@@ -208,6 +208,8 @@ fn logged_dialog_run_tries_non_images_and_ends_with_a_dismissible_summary() {
     assert_eq!(alerts(h.state()).len(), 1, "restoring the completion status reuses the existing alert");
     assert_eq!(alerts(h.state())[0]["message"], BATCH_ERRORS_MESSAGE);
     assert_eq!(h.state().ui.status, BATCH_ERRORS_MESSAGE);
+    let alert = h.get_by_role(Role::AlertDialog);
+    assert!(alert.query_by_role_and_label(Role::Label, "Error").is_some(), "the error icon has a named notice");
     assert!(
         crate::notices::shown(h.state(), &h.ctx).iter().any(|(_, lines, _)| lines.iter().any(|line| line.contains("notes.txt"))),
         "per-file details remain in their notice"

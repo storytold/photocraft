@@ -46,7 +46,8 @@ pub(crate) fn batch_result(app: &mut PhotocraftApp, result: &Value) {
         let message = tl!("Batch completed with errors. See the error log for details.");
         app.ui.status_error = true;
         app.ui.status = message.into();
-        alerts::show(app, Alert::new(tl!("PhotoCraft"), message).tone(Tone::Bad, ""));
+        // The tone line names the error icon's inline notice in the accessibility tree.
+        alerts::show(app, Alert::new(tl!("PhotoCraft"), message).tone(Tone::Bad, tl!("Error")));
     }
 }
 
