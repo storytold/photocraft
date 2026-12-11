@@ -93,8 +93,13 @@ pub const F_NO_LAYER: u32 = 32;
 /// carries the layer's alpha in `.g`).
 pub const F_OUTLINE: u32 = 131072;
 
-/// Shape layer (outside strokes never show inside it).
+/// Shape layer (outside strokes never show inside it, but for the part of an edge pixel the
+/// outline's estimated coverage leaves).
 pub const F_VECTOR: u32 = 64;
+
+/// Outside stroke on an unfilled shape: fill beneath its edge pixels, their coverage estimated
+/// (`effects::estimates_edge`).
+pub const F_ESTIMATE_EDGE: u32 = 33_554_432;
 
 /// Merge onto an opaque clipping base, keeping its alpha.
 pub const F_ATOP: u32 = 128;
@@ -1655,6 +1660,7 @@ impl<'a> Planner<'a> {
         let anchor = work.anchor;
         let outline = work.outline;
         let vector_shape = work.vector_shape;
+        let estimate_edge = self.fx.get(fx).is_some_and(|f| photocraft_compose::effects::estimates_edge(&f.layer));
         let map = |item: usize, map: usize| MapRef { fx, item, map };
         // Outside stroke parts lie beneath the layer and blend onto the exterior result with their
         // own mode; a higher stroke covers the ones below it (each takes its coverage × opacity
@@ -1667,16 +1673,20 @@ impl<'a> Planner<'a> {
             .filter(|(_, st)| stroke_widths(st).1 > 0.0)
             .collect();
         if !outs.is_empty() {
-            let (mut acc, mut cover): (Option<Slot>, Option<Slot>) = (None, None);
-            if outline || !vector_shape {
-                // The layer's alpha rides along the coverage: `effects::outline_share`, and for
-                // pixel layers the stroke's share beneath a partly covering layer (fill < 100 %).
-                let ll = self.retain(l);
-                cover = Some(self.fx_init(clip, ll, None, INIT_COVER, 1.0));
-            }
+            // The layer's alpha rides along the coverage: `effects::outline_share`, the stroke's
+            // share beneath a partly covering layer (fill < 100 %) and under the edge pixels of
+            // a shape's estimated outline. The stroke pass reads it unconditionally, so a shape
+            // layer whose only effect is an outside stroke now pays this one init pass too.
+            let mut acc: Option<Slot> = None;
+            let ll = self.retain(l);
+            let mut cover: Option<Slot> = Some(self.fx_init(clip, ll, None, INIT_COVER, 1.0));
             for (n, &(i, st)) in outs.iter().enumerate() {
                 let paint = self.fx_paint(&st.paint, anchor);
-                let flags = F_STROKE_OUT | if vector_shape { F_VECTOR } else { 0 } | if outline { F_OUTLINE } else { 0 } | if n == 0 { F_FIRST } else { 0 };
+                let flags = F_STROKE_OUT
+                    | if vector_shape { F_VECTOR } else { 0 }
+                    | if estimate_edge { F_ESTIMATE_EDGE } else { 0 }
+                    | if outline { F_OUTLINE } else { 0 }
+                    | if n == 0 { F_FIRST } else { 0 };
                 let frame = self.fx.get(fx).and_then(|f| photocraft_compose::stroke_frame(self.cx.doc, &f.layer, st)).unwrap_or(sb);
                 // Share × blended colour, then coverage (both read the coverage so far).
                 let mut p = self.fx_pass_kernel(Kernel::FxStroke, w, content, &paint, st.common.blend, st.common.opacity, flags, clip, frame);

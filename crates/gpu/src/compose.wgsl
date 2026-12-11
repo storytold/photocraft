@@ -65,6 +65,7 @@ const F_TEXT_GAMMA: u32 = 8192u; // blend / atop / fx merge: type layer, mix cov
 const F_LAYER_SHAPE: u32 = 1048576u; // fx merge: B is the shape; layer = its colour at fill p0.x inside it × its alpha
 const F_SHAPELESS: u32 = 8388608u;   // blend / layer blend: Transparency Shapes Layer off, special eight (content alpha joins Fill; coverage = opacity × mask)
 const F_COVER: u32 = 16777216u;      // content: coverage record, k = alpha × mask × opacity (r: k >= 1, g: k <= 0, b: (1 − k) × 1024, a: k × 1024)
+const F_ESTIMATE_EDGE: u32 = 33554432u; // outside strokes: unfilled shape, estimate edge coverage (effects::estimates_edge)
 
 @group(0) @binding(0) var<uniform> chunk: Chunk;
 @group(0) @binding(1) var<uniform> op: Op;
@@ -1402,22 +1403,33 @@ fn fs_fxstroke(in: VOut) -> @location(0) vec4<f32> {
     var cover = 0.0;
     var lay_a = 0.0;
     let vector = (op.flags & F_VECTOR) != 0u;
-    if (!first || outline || !vector) {
-        let cv = textureLoad(tex_c, p, 0);
-        cover = cv.r;
-        lay_a = cv.g;
-    }
+    let cv = textureLoad(tex_c, p, 0);
+    cover = cv.r;
+    lay_a = cv.g;
     var k = map_value(d, 0.0);
     if (outline) {
         k = k * outline_share(a, lay_a);
     } else if (a > INSIDE_EPS) {
         // Pixel layers: the stroke shows beneath only through the part the shape leaves
         // (`effects.rs`): (1 - a) / (1 - layer alpha), none beneath a fully covered pixel.
-        if (vector) {
-            k = 0.0;
-        } else {
-            k = k * outline_share(a, lay_a);
+        // Unfilled shape layers: the same, with the edge pixel's coverage estimated as its alpha
+        // relative to the largest around it (`effects::local_coverage`). Other shape layers
+        // without an outline count as fully covered.
+        var edge = select(a, 1.0, vector);
+        if (vector && (op.flags & F_ESTIMATE_EDGE) != 0u) {
+            let dims = vec2<i32>(textureDimensions(tex_b));
+            var mx = a;
+            for (var dy = -1; dy <= 1; dy++) {
+                for (var dx = -1; dx <= 1; dx++) {
+                    let q = p + vec2<i32>(dx, dy);
+                    if (q.x >= 0 && q.y >= 0 && q.x < dims.x && q.y < dims.y) {
+                        mx = max(mx, textureLoad(tex_b, q, 0).a);
+                    }
+                }
+            }
+            edge = min(a / mx, 1.0);
         }
+        k = k * outline_share(edge, lay_a);
     }
     var cov = k * op.opacity;
     if (op.mode == M_DISSOLVE) {
