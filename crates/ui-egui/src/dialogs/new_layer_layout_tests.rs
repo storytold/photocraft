@@ -113,6 +113,14 @@ fn the_swatch_shows_the_modes_neutral_color_and_is_crossed_without_one() {
 }
 
 #[test]
+fn automation_cannot_write_the_read_only_swatch() {
+    let mut h = dialog(800.0);
+    let id = top(h.state());
+    let err = set(h.state_mut(), id, "neutralColor", json!("white")).expect_err("the swatch keeps no value");
+    assert!(err.contains("read-only"), "{err}");
+}
+
+#[test]
 fn the_mode_list_separates_its_six_groups() {
     let mut h = dialog(1600.0);
     // The tall window shows the list down to its last group.
@@ -128,7 +136,8 @@ fn the_mode_list_separates_its_six_groups() {
             _ => {}
         }
     }
-    let firsts: Vec<_> = groups.iter().filter_map(|g| g.first().map(String::as_str)).collect();
+    // An empty group would be a leading or doubled separator, so none is dropped here.
+    let firsts: Vec<_> = groups.iter().map(|g| g.first().map_or("(empty group)", String::as_str)).collect();
     assert_eq!(firsts, ["Normal", "Darken", "Lighten", "Overlay", "Difference", "Hue"], "{groups:?}");
 }
 

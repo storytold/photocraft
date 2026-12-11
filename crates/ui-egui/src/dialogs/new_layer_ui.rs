@@ -152,6 +152,7 @@ fn neutral_swatch() -> Param {
         };
         Icon::new(spec).label(crate::i18n::fmt(tl!("Neutral color: {color}"), &[("color", color)])).show(ui)
     })
+    .on_set(|_, _, _| Err("neutralColor is read-only: the swatch shows the mode's neutral color".to_string()))
     .full_width()
 }
 
