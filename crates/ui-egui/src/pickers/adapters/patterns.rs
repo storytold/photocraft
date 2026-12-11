@@ -161,7 +161,6 @@ pub(crate) fn patterns_panel(app: &mut PhotocraftApp, ui: &mut egui::Ui) {
                 // Patterns is a visual asset library: expose the cards in every group on first
                 // open, matching the Swatches browser. Users can still collapse individual groups.
                 compact_context_menus: false,
-                domain_hierarchy_actions: false,
                 root_item_group: groups.first().map(|group| group.name.clone()),
             },
             // Cross-group membership uses the Pattern domain command; sibling/group order is saved
@@ -170,8 +169,8 @@ pub(crate) fn patterns_panel(app: &mut PhotocraftApp, ui: &mut egui::Ui) {
             item_context_menu: Some(crate::pickers::browser::asset_browser::standard_item_context_menu),
             group_context_menu: Some(crate::pickers::browser::asset_browser::standard_group_context_menu),
             nested_group_context_menu: None,
-            canonical_hierarchy_move: None,
-            rekey_hierarchy_after_move: None,
+            #[cfg(test)]
+            test_move_observer: None,
             hierarchy_item_move: Some(&mut commit_item_move),
             hierarchy_group_move: None,
             paint_group: None,
@@ -358,7 +357,6 @@ pub(crate) fn compact_pattern_browser(
             flush: false,
             center_grid: false,
             compact_context_menus: true,
-            domain_hierarchy_actions: false,
             root_item_group: groups.first().map(|group| group.name.clone()),
         },
         // Compact pickers have no domain-command context for committing item or group moves.
@@ -368,8 +366,8 @@ pub(crate) fn compact_pattern_browser(
         item_context_menu: Some(compact_item_context_menu),
         group_context_menu: Some(compact_group_context_menu),
         nested_group_context_menu: None,
-        canonical_hierarchy_move: None,
-        rekey_hierarchy_after_move: None,
+        #[cfg(test)]
+        test_move_observer: None,
         hierarchy_item_move: None,
         hierarchy_group_move: None,
         paint_group: None,

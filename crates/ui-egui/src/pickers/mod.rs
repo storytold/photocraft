@@ -3,6 +3,7 @@
 pub(crate) mod adapters;
 pub(crate) mod browser;
 pub(crate) mod footer;
+pub(crate) mod kind;
 pub(crate) mod panels;
 pub(crate) mod picker_panel_menu;
 pub(crate) mod preset_previews;

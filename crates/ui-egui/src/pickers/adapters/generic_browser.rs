@@ -33,16 +33,16 @@ pub(crate) enum CreationDialog {
 impl GenericBrowserAdapter {
     /// Resolve the browser policy at the panel boundary. Shared browser code uses the resulting
     /// policy rather than branching on panel identifiers for domain capabilities.
-    pub(crate) fn for_panel(panel: &str) -> Option<Self> {
-        match panel {
-            "gradients" => Some(Self::Gradients),
-            "patterns" => Some(Self::Patterns),
-            "styles" => Some(Self::Styles),
-            "shapes" => Some(Self::Shapes),
-            "swatches" => Some(Self::Swatches),
-            "toolPresets" => Some(Self::ToolPresets),
-            "cloneSource" => Some(Self::OtherPresets),
-            _ => None,
+    pub(crate) fn for_kind(kind: crate::pickers::kind::PickerKind) -> Option<Self> {
+        match kind {
+            crate::pickers::kind::PickerKind::Gradient => Some(Self::Gradients),
+            crate::pickers::kind::PickerKind::Pattern => Some(Self::Patterns),
+            crate::pickers::kind::PickerKind::Style => Some(Self::Styles),
+            crate::pickers::kind::PickerKind::Shape => Some(Self::Shapes),
+            crate::pickers::kind::PickerKind::Swatch => Some(Self::Swatches),
+            crate::pickers::kind::PickerKind::ToolPreset => Some(Self::ToolPresets),
+            crate::pickers::kind::PickerKind::CloneSource => Some(Self::OtherPresets),
+            crate::pickers::kind::PickerKind::Brush => None,
         }
     }
 
@@ -291,8 +291,8 @@ pub(crate) struct GenericBrowserMenuPolicy {
 }
 
 impl GenericBrowserMenuPolicy {
-    pub(crate) fn for_panel(panel: &str) -> Option<Self> {
-        if matches!(panel, "brushes" | "brush-picker") {
+    pub(crate) fn for_kind(kind: crate::pickers::kind::PickerKind) -> Option<Self> {
+        if matches!(kind, crate::pickers::kind::PickerKind::Brush) {
             return Some(Self {
                 supports_append_default: true,
                 supports_import: true,
@@ -303,7 +303,7 @@ impl GenericBrowserMenuPolicy {
                 creation_dialog: CreationDialog::BrowserAction,
             });
         }
-        let adapter = GenericBrowserAdapter::for_panel(panel)?;
+        let adapter = GenericBrowserAdapter::for_kind(kind)?;
         let (new_preset_visible, new_preset_enabled) = adapter.new_preset_menu();
         Some(Self {
             supports_append_default: adapter.supports_append_default(),
@@ -431,41 +431,41 @@ mod generic_action_tests {
 
     #[test]
     fn browser_menu_capabilities_are_owned_by_the_selected_adapter() {
-        let gradients = GenericBrowserAdapter::for_panel("gradients").unwrap();
+        let gradients = GenericBrowserAdapter::for_kind(crate::pickers::kind::PickerKind::Gradient).unwrap();
         assert!(gradients.supports_append_default());
         assert!(gradients.supports_import());
         assert!(gradients.supports_export_selected());
         assert_eq!(gradients.new_preset_menu(), (true, true));
         assert_eq!(gradients.creation_dialog(), super::CreationDialog::GradientNamed);
 
-        let styles = GenericBrowserAdapter::for_panel("styles").unwrap();
+        let styles = GenericBrowserAdapter::for_kind(crate::pickers::kind::PickerKind::Style).unwrap();
         assert!(styles.supports_append_default());
         assert!(!styles.supports_import());
         assert!(!styles.supports_export_selected());
         assert!(styles.shows_export_all_placeholder());
         assert_eq!(styles.creation_dialog(), super::CreationDialog::StyleFromLayer);
 
-        let shapes = GenericBrowserAdapter::for_panel("shapes").unwrap();
+        let shapes = GenericBrowserAdapter::for_kind(crate::pickers::kind::PickerKind::Shape).unwrap();
         assert_eq!(shapes.new_preset_menu(), (false, true));
         assert!(!shapes.shows_export_all_placeholder());
 
-        let patterns = GenericBrowserAdapter::for_panel("patterns").unwrap();
+        let patterns = GenericBrowserAdapter::for_kind(crate::pickers::kind::PickerKind::Pattern).unwrap();
         assert_eq!(patterns.new_preset_menu(), (true, false));
 
-        let swatches = GenericBrowserAdapter::for_panel("swatches").unwrap();
+        let swatches = GenericBrowserAdapter::for_kind(crate::pickers::kind::PickerKind::Swatch).unwrap();
         assert!(swatches.supports_exchange_export());
         assert_eq!(swatches.creation_dialog(), super::CreationDialog::SharedNamed);
 
-        let clone_source = GenericBrowserAdapter::for_panel("cloneSource").unwrap();
+        let clone_source = GenericBrowserAdapter::for_kind(crate::pickers::kind::PickerKind::CloneSource).unwrap();
         assert_eq!(clone_source.new_preset_menu(), (true, false));
         assert!(!clone_source.supports_append_default());
         assert!(!clone_source.supports_import());
 
-        assert!(GenericBrowserAdapter::for_panel("unknown-picker").is_none());
+        assert!(crate::pickers::kind::PickerKind::from_panel("unknown-picker").is_none());
 
-        let brushes = GenericBrowserMenuPolicy::for_panel("brushes").unwrap();
+        let brushes = GenericBrowserMenuPolicy::for_kind(crate::pickers::kind::PickerKind::Brush).unwrap();
         assert!(brushes.supports_import());
         assert_eq!(brushes.new_preset_menu(), (true, true));
-        assert!(GenericBrowserMenuPolicy::for_panel("brush-picker").is_some());
+        assert!(GenericBrowserMenuPolicy::for_kind(crate::pickers::kind::PickerKind::Brush).is_some());
     }
 }

@@ -11,11 +11,10 @@ fn browser_actions_menu(
     ui: &mut egui::Ui,
     state: &mut PresetUi,
     panel: &str,
+    kind: crate::pickers::kind::PickerKind,
     action_adapter: crate::pickers::adapters::GenericBrowserAdapter,
 ) {
-    let Some(asset_kind) = PickerAsset::from_panel(panel) else {
-        return;
-    };
+    let asset_kind = PickerAsset::from_kind(kind);
     let prefix = action_adapter.command_prefix();
     let selection_summary = state.browser_selection_snapshot.get(panel).cloned().unwrap_or_default();
     let menu = SelectionMenuModel::new(asset_kind, &selection_summary);
@@ -59,8 +58,8 @@ fn browser_actions_menu(
         ui.close();
     }
     let mut requested_deletions = Vec::new();
-    if crate::menu_keys::menu_item_button(ui, &menu.delete_label, !menu.delete_actions.is_empty()).clicked() {
-        requested_deletions.extend(menu.delete_actions.iter().cloned());
+    if crate::menu_keys::menu_item_button(ui, &menu.delete.label, menu.delete.enabled).clicked() {
+        requested_deletions.extend(menu.delete.actions.iter().cloned());
     }
     if !requested_deletions.is_empty() {
         // The confirmation is a separate modal; dismiss this popup immediately so it does not
@@ -98,23 +97,24 @@ pub(crate) fn shared_picker_menu(app: &mut PhotocraftApp, ui: &mut egui::Ui, pan
     }
     // The panel boundary chooses the domain adapter. The shared executor receives that choice
     // explicitly and does not infer it from the command prefix.
-    let Some(action_adapter) = crate::pickers::adapters::GenericBrowserAdapter::for_panel(panel) else {
+    let Some(kind) = crate::pickers::kind::PickerKind::from_panel(panel) else {
         return false;
     };
-    let Some(asset_kind) = PickerAsset::from_panel(panel) else {
+    let Some(action_adapter) = crate::pickers::adapters::GenericBrowserAdapter::for_kind(kind) else {
         return false;
     };
+    let asset_kind = PickerAsset::from_kind(kind);
     let mut state = std::mem::take(&mut app.ui.presets_ui);
     let app_cell = std::cell::RefCell::new(app);
     let mut leading = |ui: &mut egui::Ui, state: &mut crate::pickers::state::PresetUi, _panel: &str| {
-        browser_actions_menu(&mut app_cell.borrow_mut(), ui, state, panel, action_adapter);
+        browser_actions_menu(&mut app_cell.borrow_mut(), ui, state, panel, kind, action_adapter);
     };
     let mut trailing = |ui: &mut egui::Ui, state: &mut crate::pickers::state::PresetUi, _panel: &str| {
         let mut app = app_cell.borrow_mut();
-        match panel {
-            "gradients" => crate::pickers::adapters::gradients::panel_menu(&mut app, ui, state),
-            "patterns" => crate::pickers::adapters::patterns::panel_menu(&mut app, ui, state),
-            "swatches" => crate::pickers::adapters::swatches::panel_menu(&mut app, ui, state),
+        match kind {
+            crate::pickers::kind::PickerKind::Gradient => crate::pickers::adapters::gradients::panel_menu(&mut app, ui, state),
+            crate::pickers::kind::PickerKind::Pattern => crate::pickers::adapters::patterns::panel_menu(&mut app, ui, state),
+            crate::pickers::kind::PickerKind::Swatch => crate::pickers::adapters::swatches::panel_menu(&mut app, ui, state),
             _ => {
                 if let Some((command, params)) = action_adapter.append_default_command() {
                     let label = label(PickerAction::AppendDefault, asset_kind);
@@ -320,14 +320,15 @@ mod tests {
             harness.get_by_label("Panel menu").click();
             harness.run_steps(2);
 
-            let plural = if panel == "styles" { "Styles" } else { "Shapes" };
+            let kind = crate::pickers::kind::PickerKind::from_panel(panel).unwrap();
+            let plural = if kind == crate::pickers::kind::PickerKind::Style { "Styles" } else { "Shapes" };
             let append_label = crate::i18n::t(&format!("Append Default {plural}…")).to_owned();
             let append = harness.get_by_label(&append_label);
             assert!(!append.accesskit_node().is_disabled());
             for action in [crate::i18n::t(&format!("Import {plural}…")).to_owned(), crate::i18n::t(&format!("Export Selected {plural}…")).to_owned()] {
                 assert!(harness.get_by_label(&action).accesskit_node().is_disabled(), "{panel} keeps unsupported action {action} visible but disabled");
             }
-            if panel == "shapes" {
+            if kind == crate::pickers::kind::PickerKind::Shape {
                 assert!(harness.query_by_label("New Shape Preset…").is_none(), "Shapes does not offer preset creation in its panel menu");
                 assert!(harness.query_by_label("Export Shapes…").is_none(), "Shapes does not offer export-all in its panel menu");
             } else {
@@ -405,7 +406,14 @@ mod tests {
         let mut harness = Harness::builder().with_size(vec2(520.0, 520.0)).build_ui_state(
             |ui, (app, state): &mut (PhotocraftApp, PresetUi)| {
                 crate::pickers::shell::picker_menu_popup(ui, "Panel menu", egui::Vec2::ZERO, |ui| {
-                    browser_actions_menu(app, ui, state, "gradients", crate::pickers::adapters::GenericBrowserAdapter::Gradients);
+                    browser_actions_menu(
+                        app,
+                        ui,
+                        state,
+                        "gradients",
+                        crate::pickers::kind::PickerKind::Gradient,
+                        crate::pickers::adapters::GenericBrowserAdapter::Gradients,
+                    );
                 });
             },
             (app, state),
@@ -427,7 +435,14 @@ mod tests {
         let mut harness = Harness::builder().with_size(vec2(420.0, 360.0)).build_ui_state(
             |ui, (app, state): &mut (PhotocraftApp, PresetUi)| {
                 crate::pickers::shell::picker_menu_popup(ui, "Panel menu", egui::Vec2::ZERO, |ui| {
-                    super::browser_actions_menu(app, ui, state, "gradients", crate::pickers::adapters::GenericBrowserAdapter::Gradients);
+                    super::browser_actions_menu(
+                        app,
+                        ui,
+                        state,
+                        "gradients",
+                        crate::pickers::kind::PickerKind::Gradient,
+                        crate::pickers::adapters::GenericBrowserAdapter::Gradients,
+                    );
                 });
                 let _ = crate::pickers::adapters::gradients::show_new_gradient_preset_dialog(ui);
             },
@@ -547,7 +562,14 @@ mod tests {
         let mut harness = Harness::builder().with_size(vec2(420.0, 360.0)).build_ui_state(
             |ui, (app, state): &mut (PhotocraftApp, PresetUi)| {
                 crate::pickers::shell::picker_menu_popup(ui, "Panel menu", egui::Vec2::ZERO, |ui| {
-                    browser_actions_menu(app, ui, state, "gradients", crate::pickers::adapters::GenericBrowserAdapter::Gradients);
+                    browser_actions_menu(
+                        app,
+                        ui,
+                        state,
+                        "gradients",
+                        crate::pickers::kind::PickerKind::Gradient,
+                        crate::pickers::adapters::GenericBrowserAdapter::Gradients,
+                    );
                 });
                 let mut actions = Vec::new();
                 let mut paint = |_: &egui::Ui, _: egui::Rect, _: usize, _: usize, _: crate::pickers::browser::asset_browser::ItemPaintState| {};
@@ -588,7 +610,14 @@ mod tests {
         let mut harness = Harness::builder().with_size(vec2(420.0, 360.0)).build_ui_state(
             |ui, (app, state): &mut (PhotocraftApp, PresetUi)| {
                 crate::pickers::shell::picker_menu_popup(ui, "Panel menu", egui::Vec2::ZERO, |ui| {
-                    browser_actions_menu(app, ui, state, "gradients", crate::pickers::adapters::GenericBrowserAdapter::Gradients);
+                    browser_actions_menu(
+                        app,
+                        ui,
+                        state,
+                        "gradients",
+                        crate::pickers::kind::PickerKind::Gradient,
+                        crate::pickers::adapters::GenericBrowserAdapter::Gradients,
+                    );
                 });
             },
             (app, state),

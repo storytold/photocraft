@@ -179,9 +179,8 @@ mod item_batch_tests {
     }
 }
 mod selected_delete_tests {
-    use super::{BrowserAction, BrowserDeleteContext, PickerNodeIdentity, replace_selected_delete_actions, selected_delete_actions};
+    use super::{BrowserAction, BrowserDeleteContext, PickerNodeIdentity, selected_delete_actions};
     use crate::pickers::browser::path_identity_model::{HierarchyNode as HNode, PickerBrowserHierarchy, PickerId};
-    use crate::pickers::state::PresetUi;
     use std::collections::{BTreeMap, BTreeSet};
 
     fn fixture() -> (PickerBrowserHierarchy, BTreeMap<PickerId, PickerNodeIdentity>) {
@@ -286,58 +285,6 @@ mod selected_delete_tests {
         let selected = BTreeSet::from([root, child.clone(), card]);
         let actions = selected_delete_actions(&selected, &child, &context);
         assert!(matches!(actions.as_deref(), Some([BrowserAction::DeleteGroup(group)]) if group == "A"));
-    }
-
-    #[test]
-    fn group_context_menu_delete_expands_to_the_mixed_selection() {
-        let (hierarchy, identities) = fixture();
-        let selected = BTreeSet::from([PickerId::group("A"), PickerId::item("B", "b1")]);
-        let mut state = PresetUi::default();
-        state.browser_selection.insert("panel".into(), selected);
-        let mut events = vec![BrowserAction::DeleteGroup("A".into())];
-
-        let context = BrowserDeleteContext { hierarchy: &hierarchy, identities: &identities };
-        replace_selected_delete_actions(&mut events, 0, &state, "panel", &PickerId::group("A"), &context);
-
-        assert!(
-            matches!(events.as_slice(), [BrowserAction::DeleteGroup(group), BrowserAction::DeleteItem { group: item_group, key, .. }] if group == "A" && item_group == "B" && key == "b1")
-        );
-    }
-
-    #[test]
-    fn card_context_menu_delete_expands_to_the_mixed_selection() {
-        let (hierarchy, identities) = fixture();
-        let clicked = PickerId::item("B", "b1");
-        let selected = BTreeSet::from([PickerId::group("A"), clicked.clone()]);
-        let mut state = PresetUi::default();
-        state.browser_selection.insert("panel".into(), selected);
-        let mut events = vec![BrowserAction::DeleteItem { group: "B".into(), group_path: Vec::new(), key: "b1".into() }];
-
-        let context = BrowserDeleteContext { hierarchy: &hierarchy, identities: &identities };
-        replace_selected_delete_actions(&mut events, 0, &state, "panel", &clicked, &context);
-
-        assert!(
-            matches!(events.as_slice(), [BrowserAction::DeleteGroup(group), BrowserAction::DeleteItem { group: item_group, key, .. }] if group == "A" && item_group == "B" && key == "b1")
-        );
-    }
-
-    #[test]
-    fn unselected_context_menu_target_keeps_its_original_delete_action() {
-        let (hierarchy, identities) = fixture();
-        let mut state = PresetUi::default();
-        state.browser_selection.insert("panel".into(), BTreeSet::from([PickerId::group("A")]));
-        let original = BrowserAction::DeleteGroup("B".into());
-        let mut events = vec![original.clone()];
-
-        let context = BrowserDeleteContext { hierarchy: &hierarchy, identities: &identities };
-        replace_selected_delete_actions(&mut events, 0, &state, "panel", &PickerId::group("B"), &context);
-
-        assert!(matches!(events.as_slice(), [BrowserAction::DeleteGroup(group)] if group == "B"));
-
-        let clicked_card = PickerId::item("B", "b1");
-        let mut events = vec![BrowserAction::DeleteItem { group: "B".into(), group_path: Vec::new(), key: "b1".into() }];
-        replace_selected_delete_actions(&mut events, 0, &state, "panel", &clicked_card, &context);
-        assert!(matches!(events.as_slice(), [BrowserAction::DeleteItem { group, key, .. }] if group == "B" && key == "b1"));
     }
 }
 mod display_layout_tests {

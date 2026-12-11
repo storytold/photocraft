@@ -209,7 +209,7 @@ fn selected_groups_are_kept_together_in_the_group_rename_batch() {
 
     assert_eq!(menu.rename_label, "Rename Groups…");
     assert!(
-        matches!(menu.rename_action, Some(BrowserAction::BeginRenameSelection { targets }) if targets == groups.into_iter().map(super::selection::SelectionTarget::Group).collect::<Vec<_>>())
+        matches!(&menu.rename_action, Some(BrowserAction::BeginRenameSelection { targets }) if targets == &groups.into_iter().map(super::selection::SelectionTarget::Group).collect::<Vec<_>>())
     );
 }
 

@@ -55,14 +55,7 @@ fn harness_with_state_layout(groups: Vec<GroupView>, size: Vec2, mut initial_sta
                 panel: PANEL,
                 groups: &groups,
                 projection_keys: None,
-                options: BrowserOptions {
-                    canvas: Rect::NOTHING,
-                    flush: false,
-                    center_grid: false,
-                    compact_context_menus: false,
-                    domain_hierarchy_actions: false,
-                    root_item_group: None,
-                },
+                options: BrowserOptions { canvas: Rect::NOTHING, flush: false, center_grid: false, compact_context_menus: false, root_item_group: None },
                 capabilities: BrowserCapabilities {
                     item_drag: true,
                     item_drop: true,
@@ -74,10 +67,10 @@ fn harness_with_state_layout(groups: Vec<GroupView>, size: Vec2, mut initial_sta
                 item_context_menu: None,
                 group_context_menu: None,
                 nested_group_context_menu: None,
-                canonical_hierarchy_move: None,
-                rekey_hierarchy_after_move: None,
                 hierarchy_item_move: Some(&mut commit_item_move),
                 hierarchy_group_move: None,
+                #[cfg(test)]
+                test_move_observer: None,
                 paint_group: None,
                 paint_item: &mut paint_item,
                 paint_list_item: None,
@@ -110,24 +103,18 @@ fn harness_with_intent_capture(
                 return;
             }
             let (preset_ui, intents) = state;
-            let mut capture_intent =
-                |intent: &DropMoveIntent, _identities: &std::collections::BTreeMap<PickerId, crate::pickers::browser::identity::PickerNodeIdentity>| {
-                    intents.push(intent.clone());
-                    Ok(())
-                };
+            let mut capture_intent = |intent: &DropMoveIntent| intents.push(intent.clone());
+            let mut accept_item_move = |_: &str, _: &str, _: &str, _: usize| Ok(());
+            let mut accept_group_move =
+                |_: &DropMoveIntent,
+                 _: &crate::pickers::browser::path_identity_model::PickerBrowserHierarchy,
+                 _: &std::collections::BTreeMap<PickerId, crate::pickers::browser::identity::PickerNodeIdentity>| Ok(());
             let mut paint_item = |_: &egui::Ui, _: Rect, _: usize, _: usize, _: ItemPaintState| {};
             let mut adapter = BrowserAdapter {
                 panel: PANEL,
                 groups: &groups,
                 projection_keys: None,
-                options: BrowserOptions {
-                    canvas: Rect::NOTHING,
-                    flush: false,
-                    center_grid: false,
-                    compact_context_menus: false,
-                    domain_hierarchy_actions: false,
-                    root_item_group: None,
-                },
+                options: BrowserOptions { canvas: Rect::NOTHING, flush: false, center_grid: false, compact_context_menus: false, root_item_group: None },
                 capabilities: BrowserCapabilities {
                     item_drag: true,
                     item_drop: true,
@@ -139,10 +126,10 @@ fn harness_with_intent_capture(
                 item_context_menu: None,
                 group_context_menu: None,
                 nested_group_context_menu: None,
-                canonical_hierarchy_move: Some(&mut capture_intent),
-                rekey_hierarchy_after_move: None,
-                hierarchy_item_move: None,
-                hierarchy_group_move: None,
+                #[cfg(test)]
+                test_move_observer: Some(&mut capture_intent),
+                hierarchy_item_move: Some(&mut accept_item_move),
+                hierarchy_group_move: Some(&mut accept_group_move),
                 paint_group: None,
                 paint_item: &mut paint_item,
                 paint_list_item: None,

@@ -121,16 +121,19 @@ pub(crate) enum PickerAsset {
 
 impl PickerAsset {
     pub(crate) fn from_panel(panel: &str) -> Option<Self> {
-        match panel {
-            "brushes" | "brush-picker" => Some(Self::Brush),
-            "gradients" => Some(Self::Gradient),
-            "patterns" => Some(Self::Pattern),
-            "swatches" => Some(Self::Swatch),
-            "styles" => Some(Self::Style),
-            "shapes" => Some(Self::Shape),
-            "toolPresets" => Some(Self::ToolPreset),
-            "cloneSource" => Some(Self::CloneSource),
-            _ => None,
+        Some(Self::from_kind(crate::pickers::kind::PickerKind::from_panel(panel)?))
+    }
+
+    pub(crate) fn from_kind(kind: crate::pickers::kind::PickerKind) -> Self {
+        match kind {
+            crate::pickers::kind::PickerKind::Brush => Self::Brush,
+            crate::pickers::kind::PickerKind::Gradient => Self::Gradient,
+            crate::pickers::kind::PickerKind::Pattern => Self::Pattern,
+            crate::pickers::kind::PickerKind::Swatch => Self::Swatch,
+            crate::pickers::kind::PickerKind::Style => Self::Style,
+            crate::pickers::kind::PickerKind::Shape => Self::Shape,
+            crate::pickers::kind::PickerKind::ToolPreset => Self::ToolPreset,
+            crate::pickers::kind::PickerKind::CloneSource => Self::CloneSource,
         }
     }
 

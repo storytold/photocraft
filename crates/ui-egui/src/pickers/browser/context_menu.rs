@@ -5,9 +5,11 @@ use std::collections::BTreeSet;
 
 use crate::pickers::adapters::generic_browser::GenericBrowserMenuPolicy;
 use crate::pickers::browser::asset_browser::{BrowserAction, GroupView, ItemContextMenuArgs, ItemView};
+#[cfg(test)]
 use crate::pickers::browser::identity::PickerNodeIdentity;
 use crate::pickers::browser::inline_rename::ItemRenameState;
 use crate::pickers::browser::labels::{Count, GroupAction, PickerAction, PickerAsset, label, menu_labels};
+#[cfg(test)]
 use crate::pickers::browser::path_identity_model::{PickerBrowserHierarchy, PickerId};
 use crate::pickers::state::PresetUi;
 
@@ -40,12 +42,18 @@ pub(crate) enum ContextMenuAction {
     Delete,
 }
 
-/// Selection-dependent labels, enabled states and targets shared by both browser menus.
+/// Declarative row data consumed by the browser and docking-panel menu renderers.
+pub(crate) struct ContextMenuDescriptor {
+    pub(crate) label: String,
+    pub(crate) enabled: bool,
+    pub(crate) actions: Vec<BrowserAction>,
+}
+
+/// Selection-dependent context-menu rows shared by browser and docking-panel surfaces.
 pub(crate) struct SelectionMenuModel {
     pub(crate) rename_label: String,
-    pub(crate) delete_label: String,
     pub(crate) rename_action: Option<BrowserAction>,
-    pub(crate) delete_actions: Vec<BrowserAction>,
+    pub(crate) delete: ContextMenuDescriptor,
     pub(crate) export_items: Vec<String>,
 }
 
@@ -71,7 +79,12 @@ impl SelectionMenuModel {
         let rename_action = crate::pickers::browser::selection_operations::rename_selection(selection);
         let export_items = crate::pickers::browser::selection_operations::export_selection(selection);
 
-        Self { rename_label: rename_label.into_owned(), delete_label: delete_label.into_owned(), rename_action, delete_actions, export_items }
+        Self {
+            rename_label: rename_label.into_owned(),
+            rename_action,
+            delete: ContextMenuDescriptor { label: delete_label.into_owned(), enabled: !delete_actions.is_empty(), actions: delete_actions },
+            export_items,
+        }
     }
 }
 
@@ -90,8 +103,8 @@ pub(crate) fn selection_actions_menu(
         }
         ui.close();
     }
-    if crate::menu_keys::menu_item_button(ui, &menu.delete_label, !menu.delete_actions.is_empty()).clicked() {
-        events.extend(menu.delete_actions);
+    if crate::menu_keys::menu_item_button(ui, &menu.delete.label, menu.delete.enabled).clicked() {
+        events.extend(menu.delete.actions);
         ui.close();
     }
 }
@@ -134,8 +147,9 @@ fn picker_context_menu_actions(
     selection: &crate::pickers::state::BrowserSelectionSnapshot,
     events: &mut Vec<BrowserAction>,
 ) -> Option<PickerAsset> {
-    let asset = PickerAsset::from_panel(panel)?;
-    let adapter = GenericBrowserMenuPolicy::for_panel(panel)?;
+    let kind = crate::pickers::kind::PickerKind::from_panel(panel)?;
+    let asset = PickerAsset::from_kind(kind);
+    let adapter = GenericBrowserMenuPolicy::for_kind(kind)?;
     let menu = SelectionMenuModel::new(asset, selection);
     let labels = menu_labels(asset);
     if crate::menu_keys::menu_item_button(ui, &labels.append, adapter.supports_append_default()).clicked() {
@@ -160,7 +174,8 @@ fn picker_context_menu_actions(
 
 /// Keep preset creation together after the selection-dependent actions on every context surface.
 fn picker_creation_actions_menu(ui: &mut egui::Ui, panel: &str, asset: PickerAsset, events: &mut Vec<BrowserAction>) {
-    let Some(adapter) = GenericBrowserMenuPolicy::for_panel(panel) else { return };
+    let Some(kind) = crate::pickers::kind::PickerKind::from_panel(panel) else { return };
+    let Some(adapter) = GenericBrowserMenuPolicy::for_kind(kind) else { return };
     let (visible, enabled) = adapter.new_preset_menu();
     let preset_label = label(PickerAction::NewPreset, asset);
     if visible && crate::menu_keys::menu_item_button(ui, &preset_label, enabled).clicked() {
@@ -226,7 +241,8 @@ pub(crate) fn delete_item_actions(targets: &[(String, ItemView)]) -> Vec<Browser
     targets.iter().map(|(group, item)| BrowserAction::DeleteItem { group: group.clone(), group_path: item.group_path.clone(), key: item.key.clone() }).collect()
 }
 
-/// Projection data needed to expand a context-menu deletion to the active browser selection.
+/// Projection data used by the unit-level selected-delete resolver.
+#[cfg(test)]
 pub(super) struct BrowserDeleteContext<'a> {
     pub(super) hierarchy: &'a PickerBrowserHierarchy,
     pub(super) identities: &'a std::collections::BTreeMap<PickerId, PickerNodeIdentity>,
@@ -241,30 +257,6 @@ pub(super) fn selected_delete_actions(selection: &BTreeSet<PickerId>, clicked: &
     let targets = crate::pickers::browser::selection::resolve_targets(selection, context.hierarchy, context.identities);
     let actions = crate::pickers::browser::selection_operations::delete_targets_actions(&targets);
     (!actions.is_empty()).then_some(actions)
-}
-
-pub(super) fn replace_selected_delete_actions(
-    events: &mut Vec<BrowserAction>,
-    start: usize,
-    state: &PresetUi,
-    panel: &str,
-    clicked: &PickerId,
-    context: &BrowserDeleteContext<'_>,
-) {
-    if !events.get(start..).is_some_and(|new_events| {
-        new_events
-            .iter()
-            .any(|action| matches!(action, BrowserAction::DeleteItem { .. } | BrowserAction::DeleteGroup(_) | BrowserAction::DeleteNestedGroup { .. }))
-    }) {
-        return;
-    }
-    let Some(selection) = state.browser_selection.get(panel) else { return };
-    if selection.contains(clicked) {
-        let targets = crate::pickers::browser::selection::resolve_targets(selection, context.hierarchy, context.identities);
-        let actions = crate::pickers::browser::selection_operations::delete_targets_actions(&targets);
-        events.truncate(start);
-        events.extend(actions);
-    }
 }
 
 pub(crate) fn move_item_actions(targets: &[(String, ItemView)], destination: &str) -> Vec<BrowserAction> {
@@ -321,19 +313,24 @@ pub(crate) fn standard_nested_group_context_menu(
     group_path: &[String],
     events: &mut Vec<BrowserAction>,
 ) {
-    match draw_group_context_menu(ui, tl!("Rename Group…"), tl!("Delete Group")) {
-        Some(ContextMenuAction::Rename) => {
-            let target = super::selection::SelectionTarget::Folder { group: group.name.clone(), path: group_path.to_vec() };
-            let targets = state
-                .browser_selection_snapshot
-                .get(panel)
-                .filter(|selection| selection.targets.contains(&target))
-                .map(|selection| selection.targets.clone())
-                .unwrap_or_else(|| vec![target]);
-            events.push(BrowserAction::BeginRenameSelection { targets });
+    let Some(kind) = crate::pickers::kind::PickerKind::from_panel(panel) else { return };
+    let asset = PickerAsset::from_kind(kind);
+    let target = super::selection::SelectionTarget::Folder { group: group.name.clone(), path: group_path.to_vec() };
+    let mut selection = state.browser_selection_snapshot.get(panel).cloned().unwrap_or_default();
+    if !selection.targets.contains(&target) {
+        selection = Default::default();
+        selection.targets.push(target);
+    }
+    let menu = SelectionMenuModel::new(asset, &selection);
+    if crate::menu_keys::menu_item_button(ui, &menu.rename_label, menu.rename_action.is_some()).clicked() {
+        if let Some(action) = menu.rename_action {
+            events.push(action);
         }
-        Some(ContextMenuAction::Delete) => events.push(BrowserAction::DeleteNestedGroup { group: group.name.clone(), group_path: group_path.to_vec() }),
-        None => {}
+        ui.close();
+    }
+    if crate::menu_keys::menu_item_button(ui, &menu.delete.label, menu.delete.enabled).clicked() {
+        events.extend(menu.delete.actions);
+        ui.close();
     }
 }
 
@@ -544,7 +541,7 @@ mod tests {
             };
             let menu = SelectionMenuModel::new(asset, &selection);
             assert_eq!(menu.rename_label, rename);
-            assert_eq!(menu.delete_label, delete);
+            assert_eq!(menu.delete.label, delete);
         }
     }
 

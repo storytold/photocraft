@@ -351,25 +351,6 @@ pub(super) fn resolve_canonical_drop(
     session.candidate = Some(candidate.clone());
     let hierarchy = &mut projection.hierarchy;
     let result = session.commit_with(|intent| {
-        if let Some(commit_move) = commit.callbacks.hierarchy_move.as_deref_mut() {
-            let mut moved = hierarchy.clone();
-            let sources = if intent.selection.is_empty() { vec![intent.source.clone()] } else { intent.selection.clone() };
-            let moved_ok = hierarchy_move_sources(&sources, &intent.position)
-                .into_iter()
-                .try_for_each(|source| {
-                    let resolved = moved.resolve_move(&source, &intent.position)?;
-                    moved.apply_resolved_move(resolved)
-                })
-                .is_ok();
-            let result = commit_move(intent, identities);
-            if result.is_ok()
-                && moved_ok
-                && let Some(rekey) = commit.callbacks.rekey_after_move.as_deref_mut()
-            {
-                rekey(&moved, identities, commit.picker_ids);
-            }
-            return result;
-        }
         let hierarchy_sources = hierarchy_move_sources(&sources, &intent.position);
         if !identities.values().all(|identity| matches!(identity.role(), PickerNodeRole::Card | PickerNodeRole::AssetGroup)) {
             return Err("This asset adapter does not support path-aware hierarchy moves.".to_owned());
@@ -403,6 +384,10 @@ pub(super) fn resolve_canonical_drop(
             for (source_group, key, destination_group, index) in item_moves {
                 commit_item(&source_group, &key, &destination_group, index)?;
             }
+        }
+        #[cfg(test)]
+        if let Some(observer) = commit.test_move_observer.as_deref_mut() {
+            observer(intent);
         }
         *hierarchy = staged_hierarchy;
         *commit.state = staged_state;

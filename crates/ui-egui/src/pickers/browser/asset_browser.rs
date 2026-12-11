@@ -8,16 +8,16 @@ use std::collections::BTreeSet;
 use egui::{Align2, CornerRadius, FontId, Pos2, Rect, Sense, Stroke, pos2, vec2};
 
 use crate::pickers::browser::browser_interaction::{
-    AssetDrag, BrowserDeleteContext, BrowserDragGhostSource, GroupDragGhost, ItemDragGhost, NestedGroupDragGhost, apply_browser_item_gesture,
-    apply_browser_node_selection, asset_browser_header_drag_source_with_id, asset_browser_selection_clicked, asset_browser_selection_gesture,
-    browser_drag_ghost_rect, draw_context_menu_target, item_row_edge_targets, replace_selected_delete_actions,
+    AssetDrag, BrowserDragGhostSource, GroupDragGhost, ItemDragGhost, NestedGroupDragGhost, apply_browser_item_gesture, apply_browser_node_selection,
+    asset_browser_header_drag_source_with_id, asset_browser_selection_clicked, asset_browser_selection_gesture, browser_drag_ghost_rect,
+    draw_context_menu_target, item_row_edge_targets,
 };
 pub(crate) use crate::pickers::browser::browser_interaction::{
     begin_item_rename, delete_item_actions, item_context_targets, move_item_actions, standard_group_context_menu, standard_item_context_menu,
     standard_nested_group_context_menu,
 };
 #[cfg(test)]
-use crate::pickers::browser::context_menu::selected_delete_actions;
+use crate::pickers::browser::context_menu::{BrowserDeleteContext, selected_delete_actions};
 use crate::pickers::browser::dragging::{
     BrowserDragState, canvas_drop_target, register_browser_item_drop_targets, register_card, register_group_indent_drop_targets, register_group_objects,
     register_indentation_objects, register_root_objects, resolve_canonical_drop,
@@ -175,20 +175,19 @@ pub(super) struct CanonicalDropViewport {
     pub(super) view_clip: Rect,
 }
 
-pub(super) struct CanonicalDropCallbacks<'a, 'cb> {
-    pub(super) hierarchy_move: &'a mut Option<&'cb mut CanonicalHierarchyMove<'cb>>,
-    pub(super) rekey_after_move: &'a mut Option<&'cb mut RekeyHierarchyAfterMove<'cb>>,
+pub(super) struct HierarchyMoveCallbacks<'a, 'cb> {
     pub(super) item_move: &'a mut Option<&'cb mut HierarchyItemMove<'cb>>,
-    /// Optional domain commit for moving populated groups/folders. Layout-only empty groups need
-    /// no domain command and are still committed by `commit_hierarchy_move`.
+    /// Optional adapter commit for populated asset groups. Layout-only empty groups need no
+    /// adapter command and are still committed by `commit_hierarchy_move`.
     pub(super) group_move: &'a mut Option<&'cb mut HierarchyGroupMove<'cb>>,
 }
 
 pub(super) struct HierarchyCommit<'a, 'cb> {
     pub(super) state: &'a mut PresetUi,
-    pub(super) picker_ids: &'a mut PickerIdRegistry,
     pub(super) root_item_group: Option<&'a str>,
-    pub(super) callbacks: CanonicalDropCallbacks<'a, 'cb>,
+    pub(super) callbacks: HierarchyMoveCallbacks<'a, 'cb>,
+    #[cfg(test)]
+    pub(super) test_move_observer: &'a mut Option<&'cb mut dyn FnMut(&DropMoveIntent)>,
     pub(super) viewport: CanonicalDropViewport,
 }
 
@@ -381,38 +380,23 @@ pub(super) struct BrowserCtx<'a> {
     tokens: &'a Tokens,
     pub(super) groups: &'a [GroupView],
     pub(super) projection_keys: &'a PickerProjectionKeys,
-    pub(super) domain_hierarchy_actions: bool,
     context_menus: ContextMenus,
 }
 
 impl BrowserProjection {
-    fn build(
-        ctx: &BrowserCtx<'_>,
-        state: &PresetUi,
-        query: &str,
-        domain_root_sequence: Option<&[HierarchyOrderEntry]>,
-        picker_ids: &mut PickerIdRegistry,
-    ) -> Option<Self> {
-        let BrowserCtx { groups, panel, projection_keys, domain_hierarchy_actions, .. } = *ctx;
+    fn build(ctx: &BrowserCtx<'_>, state: &PresetUi, query: &str, picker_ids: &mut PickerIdRegistry) -> Option<Self> {
+        let BrowserCtx { groups, panel, projection_keys, .. } = *ctx;
         let visible_group_indices: Vec<usize> = groups.iter().enumerate().filter_map(|(index, group)| (!group.root_only).then_some(index)).collect();
         let group_names: Vec<String> = visible_group_indices.iter().filter_map(|index| groups.get(*index).map(|group| group.name.clone())).collect();
-        let display: Vec<(usize, usize)> = if domain_hierarchy_actions {
-            visible_group_indices.iter().map(|index| (*index, 0)).collect()
-        } else {
-            state
-                .layout
-                .nested_display_order(panel, &group_names)
-                .into_iter()
-                .filter_map(|(visible_index, depth)| visible_group_indices.get(visible_index).map(|index| (*index, depth)))
-                .collect()
-        };
-        let parents = if domain_hierarchy_actions { std::collections::BTreeMap::new() } else { state.layout.group_parents(panel) };
+        let display: Vec<(usize, usize)> = state
+            .layout
+            .nested_display_order(panel, &group_names)
+            .into_iter()
+            .filter_map(|(visible_index, depth)| visible_group_indices.get(visible_index).map(|index| (*index, depth)))
+            .collect();
+        let parents = state.layout.group_parents(panel);
         let mut hierarchy_orders = std::collections::BTreeMap::new();
-        let root_entries = if domain_hierarchy_actions {
-            domain_root_sequence.map(<[HierarchyOrderEntry]>::to_vec).unwrap_or_default()
-        } else {
-            state.layout.hierarchy_order.get(panel).and_then(|orders| orders.get("")).cloned().unwrap_or_default()
-        };
+        let root_entries = state.layout.hierarchy_order.get(panel).and_then(|orders| orders.get("")).cloned().unwrap_or_default();
         let lifted_items: BTreeSet<(String, String)> = root_entries
             .iter()
             .filter_map(|entry| match entry {
@@ -430,11 +414,7 @@ impl BrowserProjection {
                 .collect();
             let item_keys: Vec<String> =
                 group.items.iter().map(|item| item.key.clone()).filter(|key| !lifted_items.contains(&(group.name.clone(), key.clone()))).collect();
-            let entries = if domain_hierarchy_actions {
-                group.items.iter().map(|item| HierarchyOrderEntry::Item(item.key.clone())).collect()
-            } else {
-                state.layout.ordered_hierarchy_entries(panel, &group.name, &item_keys, &child_groups)
-            };
+            let entries = state.layout.ordered_hierarchy_entries(panel, &group.name, &item_keys, &child_groups);
             hierarchy_orders.insert(group.name.clone(), entries);
         }
         hierarchy_orders.insert(String::new(), root_entries);
@@ -527,9 +507,7 @@ pub(crate) struct BrowserOptions {
     pub(crate) center_grid: bool,
     /// Use nested menu submenus for context actions inside a parent popup.
     pub(crate) compact_context_menus: bool,
-    /// Emit group moves as domain actions instead of applying transient browser ordering.
-    pub(crate) domain_hierarchy_actions: bool,
-    /// Optional domain-owned destination for cards dropped into the implicit root sequence.
+    /// Optional adapter-owned destination for cards dropped into the implicit root sequence.
     /// Consumers without a persistent root owner keep root placement in picker layout state.
     pub(crate) root_item_group: Option<String>,
 }
@@ -633,11 +611,8 @@ pub(crate) struct ItemContextMenuArgs<'a> {
 /// its own commands. Top-level picker menus are deliberately not adapter fields: the containing
 /// `picker_shell` owns their shared structure and exposes one ordered domain-extension point. The
 /// browser never knows about gradient, pattern, swatch, style, or brush data.
-pub(super) type CanonicalHierarchyMove<'a> = dyn FnMut(&DropMoveIntent, &std::collections::BTreeMap<PickerId, PickerNodeIdentity>) -> Result<(), String> + 'a;
 pub(super) type HierarchyGroupMove<'a> =
     dyn FnMut(&DropMoveIntent, &PickerBrowserHierarchy, &std::collections::BTreeMap<PickerId, PickerNodeIdentity>) -> Result<(), String> + 'a;
-pub(super) type RekeyHierarchyAfterMove<'a> =
-    dyn FnMut(&PickerBrowserHierarchy, &std::collections::BTreeMap<PickerId, PickerNodeIdentity>, &mut PickerIdRegistry) + 'a;
 pub(super) type HierarchyItemMove<'a> = dyn FnMut(&str, &str, &str, usize) -> Result<(), String> + 'a;
 pub(super) struct ItemDropRegistrationGeometry<'borrow, 'items> {
     pub(super) painted: &'borrow PaintedCell<'items>,
@@ -660,17 +635,13 @@ pub(crate) struct BrowserAdapter<'a> {
     pub(crate) group_context_menu: Option<GroupContextMenu>,
     /// Optional context-menu policy for nested group headers.
     pub(crate) nested_group_context_menu: Option<NestedGroupContextMenu>,
-    /// Authoritative adapter commit for a validated canonical move. The callback receives the
-    /// exact source identity and destination position, and owns all domain persistence (including
-    /// path-aware folder/item moves). Returning an error rejects the move without changing UI state.
-    /// When absent, the shared browser uses its legacy hierarchy persistence for Group/Item trees.
-    pub(crate) canonical_hierarchy_move: Option<&'a mut CanonicalHierarchyMove<'a>>,
-    /// Adapter-owned reconciliation for identity tokens whose semantics change on a move.
-    pub(crate) rekey_hierarchy_after_move: Option<&'a mut RekeyHierarchyAfterMove<'a>>,
+    /// Test-only observation point for validated drop intents; it cannot change production behavior.
+    #[cfg(test)]
+    pub(crate) test_move_observer: Option<&'a mut dyn FnMut(&DropMoveIntent)>,
     /// Domain commit for simple flat item moves.
     pub(crate) hierarchy_item_move: Option<&'a mut HierarchyItemMove<'a>>,
-    /// Optional domain commit for moving a populated group or nested folder. Other adapters leave
-    /// this unset and rely on the shared layout-only hierarchy commit.
+    /// Optional adapter commit for moving populated asset groups. Other adapters leave this unset
+    /// and rely on the shared layout hierarchy commit.
     pub(crate) hierarchy_group_move: Option<&'a mut HierarchyGroupMove<'a>>,
     /// Optional override for group-row visuals; absent uses the shared disclosure header.
     pub(crate) paint_group: Option<&'a mut PaintGroup>,
@@ -701,10 +672,6 @@ struct ContextMenus {
 ///
 /// `allocated_height` is reserved by the caller or picker shell; the browser owns only the
 /// scrolling library region, not search, recents, panel menus, footer controls, or command dispatch.
-pub(crate) fn browser(ui: &mut egui::Ui, st: &mut PresetUi, adapter: &mut BrowserAdapter<'_>, allocated_height: f32) -> Vec<BrowserAction> {
-    browser_with_root_sequence(ui, st, adapter, allocated_height, None)
-}
-
 /// Allocate and paint one visible group header, using the adapter override when present.
 fn draw_browser_group_header(
     ui: &mut egui::Ui,
@@ -785,15 +752,12 @@ fn draw_nested_folder_row(
         asset_browser_header_drag_source_with_id(&response, panel, node_id.clone(), name, &selection);
     }
     if let Some(menu) = ctx.context_menus.nested_group {
-        let delete_context = BrowserDeleteContext { hierarchy: hierarchy.hierarchy, identities: hierarchy.hierarchy_identities };
         draw_context_menu_target(ui, response.clone(), ctx.context_menus.compact, |ui| {
             if response.secondary_clicked() {
                 refresh_browser_selection_snapshot(sink.state, panel, groups, hierarchy.hierarchy, hierarchy.hierarchy_identities);
             }
             sink.with_context_menu(|state, events| {
-                let start = events.len();
                 menu(ui, state, panel, root_group, &group.path, events);
-                replace_selected_delete_actions(events, start, state, panel, &node_id, &delete_context);
             });
         });
     }
@@ -958,18 +922,8 @@ fn load_picker_id_registry(ui: &egui::Ui, panel: &str) -> (egui::Id, PickerIdReg
     (picker_registry_id, picker_ids)
 }
 
-/// Draw the shared browser with an optional domain-owned mixed root sibling sequence.
-///
-/// Domain adapters can supply `Group` and `RootItem` entries in their authoritative order without
-/// storing that order in transient `PresetUi` state. When omitted, the legacy browser path remains
-/// unchanged; the supplied sequence is consumed only by domain hierarchy projections.
-pub(crate) fn browser_with_root_sequence(
-    ui: &mut egui::Ui,
-    st: &mut PresetUi,
-    adapter: &mut BrowserAdapter<'_>,
-    allocated_height: f32,
-    domain_root_sequence: Option<&[HierarchyOrderEntry]>,
-) -> Vec<BrowserAction> {
+/// Draw the shared browser using the persisted picker hierarchy.
+pub(crate) fn browser(ui: &mut egui::Ui, st: &mut PresetUi, adapter: &mut BrowserAdapter<'_>, allocated_height: f32) -> Vec<BrowserAction> {
     let t = Tokens::get(ui.ctx());
     let panel = adapter.panel;
     let (picker_registry_id, mut picker_ids) = load_picker_id_registry(ui, panel);
@@ -982,19 +936,15 @@ pub(crate) fn browser_with_root_sequence(
     let projection_keys = adapter.projection_keys.unwrap_or(&fallback_projection_keys);
     #[cfg(not(test))]
     let Some(projection_keys) = adapter.projection_keys else { return Vec::new() };
-    let BrowserOptions { canvas, center_grid, compact_context_menus, domain_hierarchy_actions, root_item_group, .. } = adapter.options.clone();
+    let BrowserOptions { canvas, center_grid, compact_context_menus, root_item_group, .. } = adapter.options.clone();
     let capabilities = adapter.capabilities;
-    // Canonical hierarchy drag/drop is opt-in: each adapter enables it only after its projected
-    // tree and domain commit callback can represent every hierarchy operation it exposes.
     let context_menus = ContextMenus {
         item: adapter.item_context_menu,
         group: adapter.group_context_menu,
         nested_group: adapter.nested_group_context_menu,
         compact: compact_context_menus,
     };
-    let browser_ctx = BrowserCtx { tokens: &t, panel, groups, projection_keys, capabilities, domain_hierarchy_actions, context_menus };
-    let canonical_hierarchy_move = &mut adapter.canonical_hierarchy_move;
-    let rekey_hierarchy_after_move = &mut adapter.rekey_hierarchy_after_move;
+    let browser_ctx = BrowserCtx { tokens: &t, panel, groups, projection_keys, capabilities, context_menus };
     let hierarchy_item_move = &mut adapter.hierarchy_item_move;
     let hierarchy_group_move = &mut adapter.hierarchy_group_move;
     let mut painters =
@@ -1006,7 +956,7 @@ pub(crate) fn browser_with_root_sequence(
     let scroll_height = allocated_height;
     let mut drag_state = BrowserDragState::default();
     let mut expanded_groups = BTreeSet::new();
-    let Some(mut projection) = BrowserProjection::build(&browser_ctx, st, &query, domain_root_sequence, &mut picker_ids) else {
+    let Some(mut projection) = BrowserProjection::build(&browser_ctx, st, &query, &mut picker_ids) else {
         st.browser_selection_snapshot.remove(panel);
         return Vec::new();
     };
@@ -1128,15 +1078,12 @@ pub(crate) fn browser_with_root_sequence(
                         sink.toggle_root_group(key);
                     }
                     if let Some(menu) = context_menus.group {
-                        let delete_context = BrowserDeleteContext { hierarchy: &projection.hierarchy, identities: &projection.hierarchy_identities };
                         draw_context_menu_target(ui, response.clone(), context_menus.compact, |ui| {
                             if response.secondary_clicked() {
                                 refresh_browser_selection_snapshot(sink.state, panel, groups, &projection.hierarchy, &projection.hierarchy_identities);
                             }
                             sink.with_context_menu(|state, events| {
-                                let start = events.len();
                                 menu(ui, state, panel, g, events);
-                                replace_selected_delete_actions(events, start, state, panel, &group_id, &delete_context);
                             });
                         });
                     }
@@ -1308,8 +1255,6 @@ pub(crate) fn browser_with_root_sequence(
                                     if resp.secondary_clicked() {
                                         refresh_browser_selection_snapshot(sink.state, panel, groups, &projection.hierarchy, &projection.hierarchy_identities);
                                     }
-                                    let delete_context =
-                                        BrowserDeleteContext { hierarchy: &projection.hierarchy, identities: &projection.hierarchy_identities };
                                     draw_context_menu_target(ui, resp.clone(), context_menus.compact, |ui| {
                                         // Context-menu targets are resolved only while the menu is
                                         // actually open; do not walk every item for every card/frame.
@@ -1332,11 +1277,7 @@ pub(crate) fn browser_with_root_sequence(
                                             selected_items: &selected_items,
                                         };
                                         sink.with_context_menu(|state, events| {
-                                            let start = events.len();
                                             menu(ui, state, args, events);
-                                            if let Some(node_id) = painted.node_id.as_ref() {
-                                                replace_selected_delete_actions(events, start, state, panel, node_id, &delete_context);
-                                            }
                                         });
                                     });
                                 }
@@ -1383,14 +1324,10 @@ pub(crate) fn browser_with_root_sequence(
         &drag_state,
         HierarchyCommit {
             state: st,
-            picker_ids: &mut picker_ids,
             root_item_group: root_item_group.as_deref(),
-            callbacks: CanonicalDropCallbacks {
-                hierarchy_move: canonical_hierarchy_move,
-                rekey_after_move: rekey_hierarchy_after_move,
-                item_move: hierarchy_item_move,
-                group_move: hierarchy_group_move,
-            },
+            callbacks: HierarchyMoveCallbacks { item_move: hierarchy_item_move, group_move: hierarchy_group_move },
+            #[cfg(test)]
+            test_move_observer: &mut adapter.test_move_observer,
             viewport: CanonicalDropViewport { parent_clip: browser_parent_clip, view_clip: browser_view_clip },
         },
         browser_ctx.tokens.accent,

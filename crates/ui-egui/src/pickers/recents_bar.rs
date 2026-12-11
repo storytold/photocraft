@@ -18,7 +18,7 @@ impl Options {
     pub(crate) fn for_panel(panel: &str) -> Self {
         // Styles keeps its recent strip locked to the pointer while arranging, with an insertion
         // marker and persisted order. Other pickers use recents as history only.
-        Self { allow_arranging: panel == "styles" }
+        Self { allow_arranging: crate::pickers::kind::PickerKind::from_panel(panel).is_some_and(crate::pickers::kind::PickerKind::allows_recent_arranging) }
     }
 }
 
@@ -280,7 +280,7 @@ mod tests {
 
     #[test]
     fn only_styles_uses_arrangeable_recent_history() {
-        for panel in ["gradients", "swatches", "patterns", "shapes", "brushes", "brush-picker"] {
+        for panel in ["gradients", "swatches", "patterns", "shapes", "brushes"] {
             assert_eq!(super::Options::for_panel(panel), super::Options { allow_arranging: false }, "{panel}");
         }
         assert_eq!(super::Options::for_panel("styles"), super::Options { allow_arranging: true });

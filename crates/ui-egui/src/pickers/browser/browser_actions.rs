@@ -109,8 +109,8 @@ pub(crate) fn generic_with_state(
             state.inline_group_renaming = None;
             true
         }
-        // The shared popup layer consumes this combined request and presents group renames
-        // before card renames; it should not reach domain dispatch.
+        // The shared popup layer consumes this combined request and presents card renames
+        // before group renames; it should not reach domain dispatch.
         BrowserAction::BeginRenameSelection { .. } => true,
         BrowserAction::NewGroup => false,
         // Creation is normally handled by the prepared-action path above. Keep this arm
@@ -344,8 +344,25 @@ fn execute_prepared_action(app: &mut PhotocraftApp, state: &mut crate::pickers::
                     root_destination,
                     selected_root_item,
                 } => {
-                    let name = result.get("name").or(result.get("pattern")).and_then(Value::as_str).unwrap_or_default().to_owned();
-                    let group = result.get("group").and_then(Value::as_str).map(str::to_owned).or(destination_group).or_else(|| adapter.item_group(app, &name));
+                    let Some(name) = result
+                        .get("name")
+                        .and_then(Value::as_str)
+                        .filter(|name| !name.trim().is_empty())
+                        .or_else(|| result.get("pattern").and_then(Value::as_str).filter(|name| !name.trim().is_empty()))
+                        .map(str::to_owned)
+                    else {
+                        app.ui.status_error = true;
+                        state.pending_error_dialogs.insert(panel.to_owned(), "The item was created, but the command returned no item identity.".to_owned());
+                        action_transitions::clear_deleted_group_selection(state, panel, &successfully_deleted_groups);
+                        return true;
+                    };
+                    let group = result
+                        .get("group")
+                        .and_then(Value::as_str)
+                        .filter(|group| !group.trim().is_empty())
+                        .map(str::to_owned)
+                        .or_else(|| destination_group.filter(|group| !group.trim().is_empty()))
+                        .or_else(|| adapter.item_group(app, &name).filter(|group| !group.trim().is_empty()));
                     if adapter.moves_created_item()
                         && let (Some(group), Some(index)) = (group.as_deref(), insertion_index)
                         && let Some((id, params)) = adapter.move_created_item_command(&format!("{prefix}.edit"), &name, group, index)
@@ -367,10 +384,15 @@ fn execute_prepared_action(app: &mut PhotocraftApp, state: &mut crate::pickers::
                     );
                 }
                 PreparedAfterCommand::CreatedGroup { adapter, prefix, selection } => {
-                    let group = result.get("group").and_then(Value::as_str).unwrap_or_default().to_owned();
-                    if group.is_empty() {
-                        continue;
-                    }
+                    let Some(group) = result.get("group").and_then(Value::as_str).filter(|group| !group.trim().is_empty()).map(str::to_owned) else {
+                        app.ui.status_error = true;
+                        state.pending_error_dialogs.insert(panel.to_owned(), "The group was created, but the command returned no group identity.".to_owned());
+                        if !selection.targets.is_empty() {
+                            state.browser_selection_snapshot.insert(panel.to_owned(), selection);
+                        }
+                        action_transitions::clear_deleted_group_selection(state, panel, &successfully_deleted_groups);
+                        return true;
+                    };
                     app.ui.status_error = false;
                     let moves = group_creation::prepare_group_creation_moves(app, state, panel, &prefix, adapter, &group, &selection);
                     if !execute_prepared_action(app, state, panel, moves) {

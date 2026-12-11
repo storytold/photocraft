@@ -13,12 +13,13 @@ pub(crate) fn query(state: &PresetUi, panel: &str) -> String {
 
 /// Draw the standard search row for panels that expose the common search control.
 pub(crate) fn show_search_bar(ui: &mut egui::Ui, state: &mut PresetUi, panel: &str) {
-    if matches!(panel, "gradients" | "swatches" | "patterns" | "styles" | "shapes" | "brushes" | "brush-picker")
+    if crate::pickers::kind::PickerKind::from_panel(panel).is_some_and(crate::pickers::kind::PickerKind::has_search_and_recents)
         && state.search_visible.get(panel).copied().unwrap_or(true)
     {
         let query = state.search.entry(panel.to_owned()).or_default();
         let tokens = crate::theme::Tokens::get(ui.ctx());
-        let asset = PickerAsset::from_panel(panel).unwrap_or(PickerAsset::Brush);
+        let Some(kind) = crate::pickers::kind::PickerKind::from_panel(panel) else { return };
+        let asset = PickerAsset::from_kind(kind);
         let hint = label(PickerAction::Search, asset);
         ui.horizontal(|ui| {
             ui.add(crate::icons::image("search", 14.0, tokens.text_faint));

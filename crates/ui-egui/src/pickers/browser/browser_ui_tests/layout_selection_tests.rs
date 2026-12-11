@@ -137,7 +137,7 @@ fn selecting_multiple_group_headers_produces_a_group_rename_batch() {
     let menu = SelectionMenuModel::new(crate::pickers::browser::labels::PickerAsset::Brush, &summary);
 
     assert_eq!(menu.rename_label, "Rename Groups…");
-    assert!(matches!(menu.rename_action, Some(BrowserAction::BeginRenameSelection { targets }) if targets == [
+    assert!(matches!(&menu.rename_action, Some(BrowserAction::BeginRenameSelection { targets }) if targets == &[
         crate::pickers::browser::selection::SelectionTarget::Group("A".into()),
         crate::pickers::browser::selection::SelectionTarget::Group("B".into()),
     ]));
@@ -180,8 +180,8 @@ fn mixed_card_and_group_shift_selection_keeps_group_in_rename_and_delete_actions
         ]),
         "rename request should preserve every explicitly selected target and rename cards before their group; resolved selection={summary:?}"
     );
-    assert_eq!(menu.delete_label, "Delete Gradients…");
-    assert!(matches!(menu.delete_actions.as_slice(), [
+    assert_eq!(menu.delete.label, "Delete Gradients…");
+    assert!(matches!(menu.delete.actions.as_slice(), [
         BrowserAction::DeleteItem { group: item_group, key, .. },
         BrowserAction::DeleteGroup(group),
     ] if group == "B" && item_group == "A" && key == "gradient-a"));

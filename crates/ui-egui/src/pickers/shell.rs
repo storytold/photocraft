@@ -1,8 +1,8 @@
 //! Shared layout for preset pickers, independent of the asset-specific browser and commands.
 
-use crate::pickers::browser::asset_browser::{BrowserAction, BrowserAdapter, browser_with_root_sequence};
+use crate::pickers::browser::asset_browser::{BrowserAction, BrowserAdapter, browser};
 use crate::pickers::footer::FooterOptions;
-use crate::pickers::state::{HierarchyOrderEntry, PresetUi};
+use crate::pickers::state::PresetUi;
 
 pub(crate) use crate::pickers::picker_panel_menu::{MenuContentsCallback, PickerMenuOptions, picker_menu_contents_ordered};
 #[cfg(test)]
@@ -31,8 +31,6 @@ pub(crate) struct ShellOptions<'a> {
     pub(crate) footer: Option<FooterOptions<'a>>,
     /// Consumer footer content for controls such as a card-scale slider.
     pub(crate) custom_footer: Option<StatefulCustomFooter<'a>>,
-    /// Optional authoritative ordering for mixed root groups and items.
-    pub(crate) root_sequence: Option<Vec<HierarchyOrderEntry>>,
     /// Total height reserved for the shell, including its controls and footer.
     pub(crate) max_total_height: Option<f32>,
     /// How the panel handles a New action emitted by the browser or footer.
@@ -92,7 +90,7 @@ pub(crate) fn picker_shell(ui: &mut egui::Ui, st: &mut PresetUi, adapter: &mut B
     browser_ui.set_min_size(browser_size);
     browser_ui.set_max_size(browser_size);
     browser_ui.set_clip_rect(browser_ui.clip_rect().intersect(browser_rect));
-    events.extend(browser_with_root_sequence(&mut browser_ui, st, adapter, allocated_h, shell.root_sequence.as_deref()));
+    events.extend(browser(&mut browser_ui, st, adapter, allocated_h));
     for event in &events {
         if let BrowserAction::SelectItem { group, group_path, key } = event {
             st.record_recent_item(&panel, group, group_path, key);

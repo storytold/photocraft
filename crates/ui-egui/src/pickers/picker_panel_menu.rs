@@ -31,8 +31,8 @@ impl PickerMenuOptions {
         Self {
             display: true,
             wrap_list: true,
-            search_visibility: matches!(panel, "gradients" | "patterns" | "swatches" | "styles" | "shapes" | "brushes" | "brush-picker"),
-            recents_visibility: matches!(panel, "gradients" | "patterns" | "swatches" | "styles" | "shapes" | "brushes" | "brush-picker"),
+            search_visibility: crate::pickers::kind::PickerKind::from_panel(panel).is_some_and(crate::pickers::kind::PickerKind::has_search_and_recents),
+            recents_visibility: crate::pickers::kind::PickerKind::from_panel(panel).is_some_and(crate::pickers::kind::PickerKind::has_search_and_recents),
         }
     }
 }
@@ -110,7 +110,11 @@ fn search_toggle(ui: &mut egui::Ui, st: &mut PresetUi, panel: &str) {
 /// Common visibility control for the standard pickers' recent-items strip.
 fn recents_toggle(ui: &mut egui::Ui, st: &mut PresetUi, panel: &str) {
     let visible = st.recents_visible(panel);
-    let label = if matches!(panel, "brushes" | "brush-picker") { tl!("Show Recent Brushes") } else { tl!("Show Recents") };
+    let label = if crate::pickers::kind::PickerKind::from_panel(panel).is_some_and(crate::pickers::kind::PickerKind::is_brush) {
+        tl!("Show Recent Brushes")
+    } else {
+        tl!("Show Recents")
+    };
     if menu_check_item(ui, visible, label, true).clicked() {
         let visible = !visible;
         st.recents_visible.insert(panel.to_owned(), visible);

@@ -468,11 +468,8 @@ fn brush_menu_leading(app: &mut PhotocraftApp, ui: &mut egui::Ui, state: &mut cr
         }
         ui.close();
     }
-    let requested = if crate::menu_keys::menu_item_button(ui, tl!("Delete Brush…"), !menu.delete_actions.is_empty()).clicked() {
-        menu.delete_actions
-    } else {
-        Vec::new()
-    };
+    let requested =
+        if crate::menu_keys::menu_item_button(ui, tl!("Delete Brush…"), menu.delete.enabled).clicked() { menu.delete.actions } else { Vec::new() };
     let confirmed = popup_dialogs::confirm_deletions(
         ui,
         panel,

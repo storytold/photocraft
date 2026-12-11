@@ -13,7 +13,6 @@ use crate::pickers::browser::path_identity_model::PickerId;
 use crate::pickers::state::PresetUi;
 use crate::theme::Tokens;
 
-pub(super) use super::context_menu::{BrowserDeleteContext, replace_selected_delete_actions};
 pub(crate) use super::context_menu::{
     begin_item_rename, delete_item_actions, draw_context_menu_target, item_context_targets, move_item_actions, standard_group_context_menu,
     standard_item_context_menu, standard_nested_group_context_menu,

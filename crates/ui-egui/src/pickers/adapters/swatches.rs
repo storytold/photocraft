@@ -153,7 +153,6 @@ pub fn panel(app: &mut PhotocraftApp, ui: &mut egui::Ui) {
                 flush: true,
                 center_grid: false,
                 compact_context_menus: false,
-                domain_hierarchy_actions: false,
                 root_item_group: groups.first().map(|group| group.name.clone()),
             },
             // Cross-group membership uses the Swatches domain command; sibling/group order is saved
@@ -162,8 +161,8 @@ pub fn panel(app: &mut PhotocraftApp, ui: &mut egui::Ui) {
             item_context_menu: Some(standard_item_context_menu),
             group_context_menu: Some(standard_group_context_menu),
             nested_group_context_menu: None,
-            canonical_hierarchy_move: None,
-            rekey_hierarchy_after_move: None,
+            #[cfg(test)]
+            test_move_observer: None,
             hierarchy_item_move: Some(&mut commit_item_move),
             hierarchy_group_move: None,
             paint_group: None,
