@@ -459,7 +459,7 @@ fn clear_selected(doc: &mut Document, id: LayerId, background: [f32; 4]) -> Resu
     let sel = doc.selection.clone();
     let canvas = doc.bounds();
     let area = sel.as_ref().map_or(canvas, |m| m.content_bounds().intersect(&canvas));
-    clear_area(doc, id, area, sel.as_ref(), background)
+    clear_coverage(doc, id, area, sel.as_ref(), background)
 }
 
 /// Clear/Cut fill the selected mask samples with background gray, preserving layer pixels.
@@ -486,7 +486,7 @@ pub(crate) fn clear_area(doc: &mut Document, id: LayerId, area: Rect, sel: Optio
     Ok(())
 }
 
-/// Edit › Clear: [`clear_area`], except that with a selection a layer with transparency loses
+/// Edit › Clear, Edit › Cut and Layer via Cut: [`clear_area`], except that with a selection a layer with transparency loses
 /// each pixel's selection coverage up to all of it, `min(alpha, selection)`, as the Move tool's
 /// cut does (#7655). A selection that follows the pixels' own coverage, such as the outline a
 /// Move leaves (#7538) or the layer's transparency loaded as a selection, then clears them whole
