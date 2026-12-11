@@ -1202,6 +1202,9 @@ pub struct TypePrefs {
     /// Favourite font families, starred in the font menu (`type.font.favorite`), in the order
     /// they were added.
     pub favorite_fonts: Vec<String>,
+    /// Selecting one character of a type layer with the mouse while editing shows a flyout of its glyph alternates
+    /// (#17395). Off by default, as in the reference application.
+    pub enable_glyph_alternates: bool,
 }
 
 impl Default for TypePrefs {
@@ -1216,6 +1219,7 @@ impl Default for TypePrefs {
             fill_new_type_layers_with_placeholder: true,
             recent_fonts: 10,
             favorite_fonts: Vec::new(),
+            enable_glyph_alternates: false,
         }
     }
 }

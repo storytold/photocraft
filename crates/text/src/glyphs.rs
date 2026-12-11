@@ -1,11 +1,14 @@
 //! Glyphs panel support: the characters a face maps (its `cmap`), Photoshop's "Show" categories,
 //! and small glyph previews.
 
+use parley::fontique::{FontStyle, FontWeight, FontWidth};
 use photocraft_color::{ColorMode, PixelFormat, SampleType};
 use photocraft_doc::TextLayer;
-use photocraft_doc::text::{CharStyle, TextRun};
+use photocraft_doc::text::{CharStyle, FontFeature, TextRun};
 use photocraft_geom::Affine;
-use skrifa::MetadataProvider;
+use skrifa::raw::TableProvider;
+use skrifa::raw::tables::gsub::{SingleSubst, SubstitutionLookup, SubstitutionSubtables};
+use skrifa::{GlyphId, MetadataProvider};
 
 use crate::FontDb;
 
@@ -104,6 +107,119 @@ impl FontDb {
         out.dedup();
         out
     }
+}
+
+/// The GSUB features whose substitutes are a glyph's alternates, in the order a glyph's alternates are listed:
+/// access all alternates, stylistic alternates, then the stylistic sets.
+fn alternate_features() -> impl Iterator<Item = String> {
+    ["aalt".to_string(), "salt".to_string()].into_iter().chain((1..=20).map(|n| format!("ss{n:02}")))
+}
+
+/// Whether `tag` is one of the features [`FontDb::glyph_alternates`] reads.
+pub fn is_alternate_feature(tag: &str) -> bool {
+    alternate_features().any(|t| t == tag)
+}
+
+impl FontDb {
+    /// The alternates of `c` in the face `style` selects: for each, the feature setting that shapes `c` as that
+    /// alternate (`aalt`, `salt` or a stylistic set; an alternate substitution's value picks its n-th glyph). Each
+    /// alternate glyph is listed once, under the first feature that reaches it, and never the glyph `c` maps to.
+    /// Empty when the face has no alternates for `c`, does not map it, or cannot be read.
+    pub fn glyph_alternates(&mut self, style: &CharStyle, c: char) -> Vec<FontFeature> {
+        let mut style = style.clone();
+        self.select_named_face(&mut style);
+        let family = if style.font_family.is_empty() || !self.has_family(&style.font_family) { crate::fonts::DEFAULT_FAMILY } else { &style.font_family };
+        let Some(info) = self.fcx.collection.family_by_name(family) else {
+            return Vec::new();
+        };
+        let italic = if style.italic { FontStyle::Italic } else { FontStyle::Normal };
+        let Some(font) = info.match_font(FontWidth::default(), italic, FontWeight::new(f32::from(style.weight.clamp(1, 1000))), true) else {
+            return Vec::new();
+        };
+        let Some(blob) = font.load(Some(&mut self.fcx.source_cache)) else {
+            return Vec::new();
+        };
+        let Ok(font) = skrifa::FontRef::from_index(blob.as_ref(), font.index()) else {
+            return Vec::new();
+        };
+        alternates_in(&font, c)
+    }
+}
+
+/// The alternates of `c` in `font` ([`FontDb::glyph_alternates`]).
+fn alternates_in(font: &skrifa::FontRef<'_>, c: char) -> Vec<FontFeature> {
+    let Some(glyph) = font.charmap().map(c).filter(|g| g.to_u32() != 0) else {
+        return Vec::new();
+    };
+    let Ok(gsub) = font.gsub() else { return Vec::new() };
+    let (Ok(features), Ok(lookups)) = (gsub.feature_list(), gsub.lookup_list()) else {
+        return Vec::new();
+    };
+    let mut seen = vec![glyph.to_u32()];
+    let mut out = Vec::new();
+    for tag in alternate_features() {
+        // A feature can have a record per script and language system; their lookups are read together, once each.
+        let mut indices: Vec<u16> = features
+            .feature_records()
+            .iter()
+            .filter(|record| record.feature_tag().to_string() == tag)
+            .filter_map(|record| record.feature(features.offset_data()).ok())
+            .flat_map(|feature| feature.lookup_list_indices().iter().map(|i| i.get()).collect::<Vec<_>>())
+            .collect();
+        indices.sort_unstable();
+        indices.dedup();
+        for index in indices {
+            let Ok(lookup) = lookups.lookups().get(usize::from(index)) else { continue };
+            for (value, substitute) in substitutes(&lookup, glyph) {
+                if !seen.contains(&substitute) {
+                    seen.push(substitute);
+                    out.push(FontFeature { tag: tag.clone(), value });
+                }
+            }
+        }
+    }
+    out
+}
+
+/// What one lookup substitutes for `glyph`: (the feature value that selects it, the substitute glyph). A single
+/// substitution applies at any value (1); an alternate substitution's value n picks its n-th alternate.
+fn substitutes(lookup: &SubstitutionLookup<'_>, glyph: GlyphId) -> Vec<(u16, u32)> {
+    let mut out = Vec::new();
+    match lookup.subtables() {
+        Ok(SubstitutionSubtables::Single(tables)) => {
+            for table in tables.iter().flatten() {
+                let substitute = match &table {
+                    SingleSubst::Format1(t) => {
+                        t.coverage().ok().and_then(|c| c.get(glyph)).map(|_| (glyph.to_u32() as i32 + i32::from(t.delta_glyph_id())).rem_euclid(65_536) as u32)
+                    }
+                    SingleSubst::Format2(t) => t
+                        .coverage()
+                        .ok()
+                        .and_then(|c| c.get(glyph))
+                        .and_then(|i| t.substitute_glyph_ids().get(usize::from(i)))
+                        .map(|g| u32::from(g.get().to_u16())),
+                };
+                if let Some(substitute) = substitute {
+                    out.push((1, substitute));
+                    break;
+                }
+            }
+        }
+        Ok(SubstitutionSubtables::Alternate(tables)) => {
+            for table in tables.iter().flatten() {
+                let Some(set) = table.coverage().ok().and_then(|c| c.get(glyph)).and_then(|i| table.alternate_sets().get(usize::from(i)).ok()) else {
+                    continue;
+                };
+                for (n, g) in set.alternate_glyph_ids().iter().enumerate() {
+                    let Ok(value) = u16::try_from(n + 1) else { break };
+                    out.push((value, u32::from(g.get().to_u16())));
+                }
+                break;
+            }
+        }
+        _ => {}
+    }
+    out
 }
 
 /// An 8-bit coverage preview of one character in a `px`-pixel em box, centred horizontally on

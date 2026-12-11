@@ -45,6 +45,9 @@ pub(crate) struct TypeState {
     /// Where a secondary press on the text editor was released and the modifiers held then, taken once by the canvas
     /// body for the canvas menu (the editor's part takes the press, so the host never reports it).
     pub(super) context: Option<(egui::Pos2, Mods)>,
+    /// The glyph alternates flyout of a one-character mouse selection (`glyph_alternates`), from the drag that made
+    /// the selection until the selection changes or the flyout closes.
+    pub(super) glyph_flyout: super::glyph_alternates::FlyoutState,
 }
 
 impl TypeState {
