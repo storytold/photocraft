@@ -79,7 +79,8 @@ fn open_form_label(app: &mut PhotocraftApp, id: &str, title: Label, params: Vec<
             image_processor_ui::settings_footer(dialog)
         } else if calculations {
             dialog.previews(true)
-        } else if key == "file.export.artboardsToPdf" {
+        } else if key == "file.export.artboardsToPdf" || key == "file.export.layerCompsToFiles" {
+            // Run, the default button, as in the reference application (#13951 for Layer Comps to Files).
             dialog.ok_label(Label::from(tl!("Run")))
         } else {
             dialog
@@ -337,16 +338,22 @@ pub(super) fn params_for(app: &mut PhotocraftApp, id: &str) -> Option<(Vec<Param
         }
         "file.export.layerCompsToFiles" => {
             let (_, _, name) = doc?;
+            // An unsaved document has no folder: the destination starts empty rather than at the app's working folder
+            // (#13951). A saved document keeps its own folder.
+            let saved = app.session.active().is_some_and(|d| d.path.is_some());
             plain(vec![
-                folder("dir", tl!("Destination"), dir),
+                folder("dir", tl!("Destination"), if saved { dir } else { String::new() }),
                 Param::new("prefix", tl!("File Name Prefix"), ParamKind::text(stem(&name))),
                 // Right of the prefix field in the reference application, with the same label although it controls the
                 // running index; ticked by default (#13941).
                 Param::new("index", tl!("File Name Prefix:"), ParamKind::bool(true)),
-                Param::new("selectedOnly", tl!("Selected Layer Comp Only"), ParamKind::bool(false)),
+                Param::new("selectedOnly", tl!("Selected Layer Comps Only"), ParamKind::bool(false)),
                 // The reference application's list, PSD chosen when the dialog opens (#13947); scripts still default to png.
                 choice("format", tl!("File Type:"), artboard_formats(), "psd"),
                 export_quality(),
+                // The reference application's help line under the rows; it doesn't change with the file type (#13951).
+                Param::read_only_text("help", Label::Empty, Label::from(tl!("Please specify the format and location for saving each layer comp as a file.")))
+                    .full_width(),
             ])
         }
         "file.export.artboardsToFiles" => {
