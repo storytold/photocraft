@@ -532,14 +532,15 @@ fn at_texels(l: &mut photocraft_doc::Layer, canvas: photocraft_geom::Rect, b: ph
     {
         let mask = l.mask.get_or_insert_with(photocraft_doc::LayerMask::reveal_all);
         let [tw, th] = texels;
-        for ty in 0..th {
-            for tx in 0..tw {
-                let (x, y) = texel_centre(b, k, tx, ty);
-                if !board.contains(x, y) {
-                    mask.surface.fill_rect(photocraft_geom::Rect::new(tx as i32, ty as i32, tx as i32 + 1, ty as i32 + 1), &[0.0]);
-                }
+        let r = photocraft_geom::Rect::new(0, 0, tw as i32, th as i32);
+        let mut values = mask.surface.read_region(r);
+        for (i, v) in values.iter_mut().enumerate() {
+            let (x, y) = texel_centre(b, k, i % tw, i / tw);
+            if !board.contains(x, y) {
+                *v = 0.0;
             }
         }
+        mask.surface.write_region(r, &values);
     }
     for c in l.children_mut().into_iter().flatten() {
         at_texels(c, canvas, b, k, texels);
