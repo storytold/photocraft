@@ -4105,3 +4105,41 @@ fn tysh_rebuild_keeps_the_platform_antialias_number() {
     assert_eq!(number(&TextLayer { text: "Edited".into(), ..file.clone() }), Some(7));
     assert_eq!(number(&TextLayer { antialias: AntiAlias::Crisp, ..file }), Some(1));
 }
+
+/// #6129: the model can merge characters whose file runs differ only in keys it doesn't hold.
+/// A rebuild splits its run where the file's runs split, so each character keeps its own value,
+/// and a second rebuild from that output keeps them too.
+#[test]
+fn tysh_rebuild_splits_runs_where_the_file_runs_differ() {
+    use crate::engine_data::Value as E;
+    let file = with_engine_data(&point("AB", 20.0), |e| {
+        let sr = e.get_mut("EngineDict").and_then(|d| d.get_mut("StyleRun")).unwrap();
+        let Some(E::Array(runs)) = sr.get_mut("RunArray") else { panic!("style runs") };
+        let mut first = runs[0].clone();
+        let mut second = runs[0].clone();
+        for (r, no_break) in [(&mut first, true), (&mut second, false)] {
+            r.get_mut("StyleSheet").and_then(|s| s.get_mut("StyleSheetData")).unwrap().set("NoBreak", E::Bool(no_break));
+        }
+        *runs = vec![first, second];
+        sr.set("RunLengthArray", E::Array(vec![E::Int(1), E::Int(2)]));
+    });
+    let no_break_at = |e: &E, at: i64| {
+        let lens = e.path(&["EngineDict", "StyleRun", "RunLengthArray"]).and_then(E::as_array).unwrap();
+        let runs = e.path(&["EngineDict", "StyleRun", "RunArray"]).and_then(E::as_array).unwrap();
+        let mut start = 0;
+        for (r, n) in runs.iter().zip(lens) {
+            start += n.as_i64().unwrap();
+            if at < start {
+                return r.path(&["StyleSheet", "StyleSheetData", "NoBreak"]).and_then(E::as_bool);
+            }
+        }
+        None
+    };
+    let mut edited = file;
+    edited.paragraphs = vec![ParagraphRun { len: 2, style: ParagraphStyle { align: TextAlign::Center, ..Default::default() } }];
+    let e = rebuilt_engine_data(&edited);
+    assert_eq!((no_break_at(&e, 0), no_break_at(&e, 1)), (Some(true), Some(false)));
+    let refreshed = TextLayer { psd_raw: Some(crate::psd::build_tysh(&edited, 72.0, None).unwrap().into()), ..edited.clone() };
+    let e = rebuilt_engine_data(&refreshed);
+    assert_eq!((no_break_at(&e, 0), no_break_at(&e, 1)), (Some(true), Some(false)), "a second rebuild keeps them");
+}
