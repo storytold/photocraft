@@ -101,6 +101,30 @@ fn preview_is_one_preference_across_models_after_ok_and_cancel() {
 }
 
 #[test]
+fn indexed_shares_preview_in_both_directions_without_a_profile_memory_key() {
+    let mut app = app();
+    new_document(&mut app, "rgb");
+    let id = open(&mut app);
+    set(&mut app, id, "preview", json!(false));
+    close(&mut app, id, false);
+
+    new_document(&mut app, "rgb");
+    app.run("image.mode.indexedColor", json!({})).unwrap();
+    assert_eq!(app.session.active().unwrap().doc.mode, photocraft_doc::ColorMode::Indexed);
+    assert!(super::assign_profile_memory_key(&app).is_none());
+    let id = super::open(&mut app, COMMAND).unwrap();
+    assert!(!preview(&app, id), "Indexed starts with the shared Preview state before its first pass");
+    passes(&mut app);
+    set(&mut app, id, "preview", json!(true));
+    close(&mut app, id, false);
+
+    app.run("document.activate", json!({"document": 0})).unwrap();
+    let id = open(&mut app);
+    assert!(preview(&app, id), "Indexed's change survives Cancel and reaches RGB");
+    close(&mut app, id, false);
+}
+
+#[test]
 fn cancel_keeps_the_pick_but_restores_document_profile_and_appearance() {
     let mut app = app();
     new_document(&mut app, "rgb");

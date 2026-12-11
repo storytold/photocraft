@@ -917,13 +917,16 @@ fn assign_profile_memory_key(app: &PhotocraftApp) -> Option<craft::ui::runtime::
 /// open; Preview is one preference across models. First use retains the hosted dialog's defaults.
 pub(crate) fn assign_profile_host(app: &PhotocraftApp, mut dialog: HostedParamDialog) -> HostedParamDialog {
     use craft::ui::runtime::memory::{SaveKey, saved_value, set_saved_value};
-    let Some(key) = assign_profile_memory_key(app) else { return dialog };
+    // Indexed can assign a profile too, even though it has no per-model pick to remember.
+    let key = assign_profile_memory_key(app);
     let preview_key = SaveKey::new("photocraft.assign_profile_preview");
     if saved_value::<Option<bool>>(app.ctx(), &preview_key) == Some(false) {
         dialog = dialog.preview_off();
     }
     dialog.on_close_values(move |ctx, fields, preview| {
-        if let Some(profile) = fields.text("profile") {
+        if let Some(key) = key
+            && let Some(profile) = fields.text("profile")
+        {
             set_saved_value(ctx, &key, Some(profile.to_owned()));
         }
         set_saved_value(ctx, &preview_key, Some(preview));
