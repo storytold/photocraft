@@ -1,0 +1,181 @@
+//! A filter's `"rasterize": true` rasterizes a shape, type or fill layer first, then filters it
+//! (#8490): an MCP client scripting a document blurs a shape in one call.
+
+use photocraft_doc::LayerContent;
+use photocraft_engine::Session;
+use photocraft_engine::actions_cmds::{Action, ActionsExt};
+use serde_json::json;
+
+/// The issue's document: a 600×300 white canvas with an ellipse shape layer, active.
+fn blob() -> Session {
+    let mut s = Session::new();
+    s.execute("file.new", json!({"width": 600, "height": 300, "background": "white"})).unwrap();
+    s.execute("shape.create", json!({"kind": "ellipse", "rect": [-60, 150, 260, 210], "fill": "#ffb98a", "name": "Blob"})).unwrap();
+    s
+}
+
+fn active_is_shape(s: &Session) -> bool {
+    let st = s.active().unwrap();
+    st.active_layer.and_then(|id| st.doc.layer(id)).is_some_and(|l| matches!(l.content, LayerContent::Shape(_)))
+}
+
+/// Alpha of the active layer at (x, y): a raster layer's pixels.
+fn alpha(s: &Session, x: i32, y: i32) -> f32 {
+    let st = s.active().unwrap();
+    let layer = st.active_layer.and_then(|id| st.doc.layer(id)).unwrap();
+    layer.surface().expect("the layer has pixels").rgba(x, y)[3]
+}
+
+#[test]
+fn rasterize_true_blurs_a_shape_layer() {
+    let mut s = blob();
+    s.execute("filter.blur.gaussianBlur", json!({"radius": 20, "rasterize": true})).unwrap();
+    // Rasterized and blurred: a pixel just above the ellipse's top edge (y = 150) picks up colour.
+    let mut plain = blob();
+    plain.execute("layer.rasterize.shape", json!({})).unwrap();
+    assert_eq!(alpha(&plain, 100, 145), 0.0, "the unblurred ellipse has no pixels above its edge");
+    assert!(alpha(&s, 100, 145) > 0.0, "the blur did not soften the rasterized shape");
+}
+
+#[test]
+fn rasterizing_and_filtering_are_two_steps() {
+    let mut s = blob();
+    let before = s.journal.len();
+    s.execute("filter.blur.gaussianBlur", json!({"radius": 20, "rasterize": true})).unwrap();
+    let ids: Vec<&str> = s.journal[before..].iter().map(|(id, _)| id.as_str()).collect();
+    assert_eq!(ids, ["layer.rasterize.shape", "filter.blur.gaussianBlur"]);
+    assert!(s.journal.last().is_some_and(|(_, p)| p.get("rasterize").is_none()), "the journaled filter kept the request flag");
+    // Undoing the blur leaves the rasterized layer; undoing again brings the shape back.
+    s.execute("edit.undo", json!({})).unwrap();
+    assert!(!active_is_shape(&s));
+    s.execute("edit.undo", json!({})).unwrap();
+    assert!(active_is_shape(&s));
+}
+
+#[test]
+fn without_rasterize_a_shape_layer_is_still_refused() {
+    for params in [json!({"radius": 20}), json!({"radius": 20, "rasterize": false})] {
+        let mut s = blob();
+        let r = s.execute("filter.blur.gaussianBlur", params.clone());
+        assert!(r.is_err_and(|e| e.to_string().contains("pixel layer")), "{params}");
+        assert!(active_is_shape(&s), "{params} rasterized the shape");
+    }
+}
+
+#[test]
+fn a_type_layer_is_rasterized_and_filtered() {
+    let mut s = blob();
+    s.execute("type.create", json!({"x": 300, "y": 100, "text": "Hi", "size": 60})).unwrap();
+    let text = s.active().unwrap().active_layer.unwrap();
+    s.execute("filter.blur.gaussianBlur", json!({"radius": 4, "rasterize": true})).unwrap();
+    let st = s.active().unwrap();
+    assert!(matches!(st.doc.layer(text).unwrap().content, LayerContent::Raster(_)), "the type layer was not rasterized");
+    assert_eq!(s.journal[s.journal.len() - 2].0, "layer.rasterize.type");
+}
+
+#[test]
+fn a_filter_that_fails_after_rasterizing_leaves_the_shape() {
+    let mut s = blob();
+    let before = s.journal.len();
+    // Last Filter with no filter run yet: the layer could be rasterized, but there is nothing to repeat.
+    let r = s.execute("filter.lastFilter", json!({"rasterize": true}));
+    assert!(r.is_err());
+    assert!(active_is_shape(&s), "a failed filter left the shape rasterized");
+    assert_eq!(s.journal.len(), before);
+}
+
+#[test]
+fn a_bad_rasterize_value_is_refused() {
+    let mut s = blob();
+    assert!(s.execute("filter.blur.gaussianBlur", json!({"radius": 20, "rasterize": "yes"})).is_err());
+    assert!(active_is_shape(&s));
+}
+
+#[test]
+fn last_filter_on_a_shapes_mask_leaves_the_shape() {
+    let mut s = blob();
+    s.execute("layer.layerMask.revealAll", json!({})).unwrap();
+    s.execute("filter.blur.gaussianBlur", json!({"radius": 4, "target": "mask"})).unwrap();
+    s.execute("filter.lastFilter", json!({"target": "mask", "rasterize": true})).unwrap();
+    assert!(active_is_shape(&s), "repeating a mask filter rasterized the shape");
+}
+
+#[test]
+fn a_relative_selector_is_checked_on_the_layer_it_names() {
+    // Bottom to top: the background (active), the shape with a mask, a pixel layer without one.
+    // `Frwr` from the background names the shape; resolved again from the shape it would name the
+    // top layer, which has no mask to filter.
+    let mut s = Session::new();
+    s.execute("file.new", json!({"width": 600, "height": 300, "background": "white"})).unwrap();
+    let background = s.active().unwrap().active_layer.unwrap();
+    s.execute("shape.create", json!({"kind": "ellipse", "rect": [-60, 150, 260, 210], "fill": "#ffb98a"})).unwrap();
+    let shape = s.active().unwrap().active_layer.unwrap();
+    s.execute("layer.layerMask.revealAll", json!({})).unwrap();
+    s.execute("layer.new.layer", json!({})).unwrap();
+    s.execute("layer.select", json!({"layer": background.0})).unwrap();
+    let before = s.journal.len();
+    s.execute("filter.blur.gaussianBlur", json!({"radius": 4, "target": "mask", "rasterize": true, "layer": {"ordinal": "Frwr"}})).unwrap();
+    let st = s.active().unwrap();
+    assert!(matches!(st.doc.layer(shape).unwrap().content, LayerContent::Shape(_)), "filtering the shape's mask rasterized it");
+    assert!(s.journal[before..].iter().all(|(id, _)| !id.starts_with("layer.rasterize")));
+}
+
+fn allow_all(_: &str, _: &serde_json::Value) -> photocraft_engine::Result<()> {
+    Ok(())
+}
+
+#[test]
+fn a_rolled_back_rasterize_leaves_the_recording_the_users() {
+    let mut s = blob();
+    s.actions_mut().list.push(Action::new("A", vec![])).unwrap();
+    s.execute("actions.record", json!({"action": "A"})).unwrap();
+    // An automation request during the user's recording; its filter fails after rasterizing.
+    s.authorize = Some(allow_all);
+    assert!(s.execute("filter.lastFilter", json!({"rasterize": true})).is_err());
+    s.authorize = None;
+    let a = s.actions().list.actions().iter().find(|a| a.name == "A").unwrap();
+    assert!(!a.automation, "the rolled-back rasterize marked the recording as automation's");
+}
+
+#[test]
+fn a_named_shape_layer_is_rasterized_while_a_pixel_layer_is_active() {
+    let mut s = blob();
+    let shape = s.active().unwrap().active_layer.unwrap();
+    s.execute("layer.new.layer", json!({})).unwrap();
+    s.execute("filter.blur.gaussianBlur", json!({"radius": 5, "rasterize": true, "layer": shape.0})).unwrap();
+    let st = s.active().unwrap();
+    assert!(matches!(st.doc.layer(shape).unwrap().content, LayerContent::Raster(_)), "the named shape was not rasterized");
+}
+
+#[test]
+fn a_locked_layer_is_refused_before_it_is_rasterized() {
+    for lock in [json!({"pixels": true}), json!({"all": true})] {
+        let mut s = blob();
+        s.execute("layer.lockLayers", lock.clone()).unwrap();
+        let before = s.journal.len();
+        let r = s.execute("filter.blur.gaussianBlur", json!({"radius": 5, "rasterize": true}));
+        assert!(r.is_err_and(|e| e.to_string().contains("locked")), "{lock}");
+        assert!(active_is_shape(&s), "{lock} rasterized the locked shape");
+        assert_eq!(s.journal.len(), before, "{lock}");
+    }
+}
+
+#[test]
+fn a_catalogue_query_does_not_rasterize() {
+    let mut s = blob();
+    let before = s.journal.len();
+    let _ = s.execute("filter.filterGallery", json!({"list": true, "rasterize": true}));
+    assert!(active_is_shape(&s), "a read-only query rasterized the shape");
+    assert_eq!(s.journal.len(), before);
+}
+
+#[test]
+fn a_rolled_back_rasterize_keeps_the_typing_fold() {
+    let mut s = blob();
+    s.execute("type.create", json!({"x": 300, "y": 100, "text": "H", "size": 60})).unwrap();
+    s.execute("type.edit", json!({"replace": "Hi", "coalesce": "k1"})).unwrap();
+    let before = s.journal.len();
+    assert!(s.execute("filter.lastFilter", json!({"rasterize": true})).is_err());
+    s.execute("type.edit", json!({"replace": "Hii", "coalesce": "k1"})).unwrap();
+    assert_eq!(s.journal.len(), before, "the next keystroke no longer folded into the typing");
+}

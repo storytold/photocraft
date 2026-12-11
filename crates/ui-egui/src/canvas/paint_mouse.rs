@@ -98,9 +98,9 @@ pub fn sync_tool_brush(app: &mut PhotocraftApp) {
             };
             // The Remove tool starts at its measured 19 px; the rest is the current brush (#12548).
             let size = if tool == Tool::Remove { REMOVE_TOOL_SIZE } else { current.size };
-            // Blur's Pressure for Size is its own bar control, off at first use whatever the outgoing brush has
+            // Blur's and Sharpen's (#12947) Pressure for Size is its own bar control, off at first use whatever the outgoing brush has
             // (CodeRabbit on #16117).
-            let pressure_size = if tool == Tool::Blur { false } else { current.pressure_size };
+            let pressure_size = if matches!(tool, Tool::Blur | Tool::Sharpen) { false } else { current.pressure_size };
             // The Brush preset's pressure-controlled size is the Brush's own (#17626): a tool first picked
             // after a Brush whose preset dynamics are untouched gets the generic ones, as before the preset.
             let shape_dynamics = if outgoing_tool == Tool::Brush && current.shape_dynamics == brush_preset_dynamics() {
@@ -330,6 +330,8 @@ pub(crate) fn fresh_brush(tool: Tool, current: &BrushSettings) -> BrushSettings 
         Tool::ArtHistoryBrush => {
             (brush.size, brush.hardness, brush.spacing) = ART_HISTORY_BRUSH_TIP;
             brush.smoothing.amount = 0.0;
+            // Its preset scales size with pen pressure while both bar toggles are off (#18333).
+            crate::bg_eraser_popup::set_size_control(&mut brush, crate::bg_eraser_popup::PEN_PRESSURE);
         }
         Tool::Remove => brush.size = REMOVE_TOOL_SIZE,
         Tool::AdjustmentBrush => (brush.size, brush.hardness) = ADJUSTMENT_BRUSH_TIP,

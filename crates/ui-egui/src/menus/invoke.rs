@@ -99,6 +99,7 @@ pub(crate) fn invoke_typed(app: &mut PhotocraftApp, ctx: &egui::Context, id: &st
     if matches!(id, "image.mode.grayscale" | "image.mode.bits32")
         && (params.is_null() || params.as_object().is_some_and(|object| object.is_empty()))
         && let Some(prompt) = crate::dialogs::mode_change_vibrance::ask(app, id)
+            .or_else(|| (id == "image.mode.grayscale").then(|| crate::dialogs::grayscale_mode_prompt::ask(app)).flatten())
     {
         return prompt.map(dialog_reply).map_err(EngineError::Other);
     }
@@ -110,6 +111,10 @@ pub(crate) fn invoke_typed(app: &mut PhotocraftApp, ctx: &egui::Context, id: &st
     // An item the menu greys for the layer selection opens nothing when invoked anyway (#18501).
     if let Some(why) = crate::enable_rules::refusal(app, id, &params) {
         return Err(EngineError::Automation { code: AutomationErrorCode::CommandDisabled, message: why });
+    }
+    // The View items the menu greys with no document open change nothing then, so no later document opens flipped (#19551).
+    if crate::view_cmds::needs_document(id) && app.session.active().is_none() {
+        return Err(tl!("No document is open.").into());
     }
     if crate::discard_ui::intercept(app, id, &params) {
         return Ok(Value::Null);
@@ -932,10 +937,8 @@ fn invoke_view_command(app: &mut PhotocraftApp, ctx: &egui::Context, id: &str, p
                 }
                 crate::transform_tool::begin(app, ctx)?;
             }
-            let now = ctx.input(|input| input.time);
-            if let Some(transform) = app.ui.transform.as_mut() {
-                let _ = transform.session.apply(craft::draw::ui::transform::TransformEdit::Mode(crate::transform_tool::mode_for_command(id)), now);
-            }
+            let mode = crate::transform_tool::mode_for_command(id);
+            crate::transform_tool::apply_menu_mode(app, ctx, mode);
             super::state::remember_transform_mode(app, ctx, id);
             Ok(transform_reply(app))
         })()),

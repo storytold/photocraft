@@ -321,6 +321,37 @@ fn apply_to_all_is_only_offered_while_several_documents_are_left() {
     assert!(question_fields(&h).get("applyToAll").is_none(), "a revert never offers it");
 }
 
+#[test]
+fn confirming_revert_reloads_the_tab_the_prompt_was_opened_for() {
+    let mut app = app_with_docs(2);
+    let folder = tempfile::tempdir().unwrap();
+    let path = folder.path().join("saved.png");
+    // Export our synthetic document, then edit both tabs so discarding either is observable.
+    let bytes = photocraft_io::export(&app.session.documents()[0].doc, "saved.png", &Default::default()).unwrap().bytes;
+    std::fs::write(&path, bytes).unwrap();
+    make_dirty(&mut app, 1);
+    make_dirty(&mut app, 0);
+    app.session.active_mut().unwrap().path = Some(path.to_string_lossy().into_owned());
+    let target = doc_id(&app, 0);
+    let other = app.session.documents()[1].doc.clone();
+    let dirty_layers = app.session.documents()[0].doc.layers.len();
+
+    let mut h = prompt_for(app, "file.revert", craft::host::target::Os::Windows);
+    h.state_mut().session.set_active(1);
+    answer(&mut h, "dontSave", false);
+
+    let app = h.state();
+    assert!(!app.ui.status_error, "{}", app.ui.status);
+    assert!(app.discard.is_none());
+    let documents = app.session.documents();
+    assert_eq!(documents.len(), 2);
+    assert_eq!(documents[0].doc.id, target);
+    assert!(!documents[0].is_dirty());
+    assert!(documents[0].doc.layers.len() < dirty_layers);
+    assert!(Arc::ptr_eq(&documents[1].doc, &other), "the newly active tab is untouched");
+    assert!(documents[1].is_dirty());
+}
+
 /// A save that was cancelled or failed brings its document back: asking again beats retrying forever.
 #[test]
 fn a_document_that_comes_back_after_apply_to_all_is_asked_about_again() {

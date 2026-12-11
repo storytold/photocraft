@@ -213,10 +213,14 @@ fn advance(app: &mut PhotocraftApp, ctx: &egui::Context) {
         && let Some(target) = target
     {
         // The tab may have moved since the command was issued; aim it at the same document.
-        params = match index_of(app, target) {
-            Some(i) => json!({"document": i}),
+        match index_of(app, target) {
+            // Revert reads the active document and takes no document parameter.
+            Some(i) if id == "file.revert" => {
+                app.session.set_active(i);
+            }
+            Some(i) => params = json!({"document": i}),
             None => return,
-        };
+        }
     }
     if let Err(e) = invoke_after_prompt(app, ctx, &id, params, original_active) {
         app.ui.status = e;
@@ -441,9 +445,7 @@ pub(crate) fn authorize_save(app: &PhotocraftApp, from_control: bool) -> photocr
     match app.services.automation_command.as_ref() {
         Some(authorize) => authorize("file.save", &params),
         None if gate.is_some() => Ok(()),
-        None => Err(photocraft_engine::EngineError::Other(
-            "automation command `file.save` is refused: no automation policy is available to judge it".into(),
-        )),
+        None => Err(photocraft_engine::EngineError::Other("automation command `file.save` is refused: no automation policy is available to judge it".into())),
     }
 }
 

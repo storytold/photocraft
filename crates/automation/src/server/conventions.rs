@@ -28,15 +28,7 @@ fn annotated(mut tool: Tool) -> Tool {
     let title = chars.next().map(|c| c.to_uppercase().collect::<String>() + chars.as_str()).unwrap_or_default();
     let read = matches!(
         tool.name.as_ref(),
-        "agent_folders"
-            | "command_list"
-            | "doc_inspect"
-            | "session_list"
-            | "render_preview"
-            | "doc_render_preview"
-            | "ui_inspect"
-            | "ui_screenshot"
-            | "jobs_list"
+        "agent_folders" | "command_list" | "doc_inspect" | "session_list" | "render_preview" | "ui_inspect" | "ui_screenshot" | "jobs_list"
     );
     // Changes state without discarding anything: the scoped exports refuse to overwrite a file,
     // and switching the active document edits nothing.
@@ -81,7 +73,11 @@ impl ServerHandler for PhotocraftMcp {
             .map_err(|e| McpError::internal_error(e.to_string(), None))
     }
 
-    async fn call_tool(&self, request: CallToolRequestParams, context: RequestContext<RoleServer>) -> Result<CallToolResponse, McpError> {
+    async fn call_tool(&self, mut request: CallToolRequestParams, context: RequestContext<RoleServer>) -> Result<CallToolResponse, McpError> {
+        // Keep the old spelling callable through the canonical schema without advertising a second tool.
+        if request.name == "doc_render_preview" {
+            request.name = "render_preview".into();
+        }
         let tool = self.tool_router.get(&request.name);
         let known_tool = tool.is_some();
         if let Some(tool) = tool {
