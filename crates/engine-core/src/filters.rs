@@ -287,6 +287,10 @@ pub(crate) fn rasterize_then_filter(s: &mut Session, id: &str, params: &Value, b
     if let Value::Object(m) = &mut params {
         m.remove("rasterize");
     }
+    // Last Filter decides on the filter it repeats, with the same target: one that runs on the
+    // layer's mask needs no rasterized layer.
+    let (id, params) = repeat_last_filter(s, id, &params).unwrap_or((id.to_string(), params));
+    let id = id.as_str();
     // A call that is wrong whatever the layer fails before anything is rasterized.
     if let Err(e) = crate::registry::spec(id).and_then(|spec| s.validate_params(id, spec, &params)) {
         return Some(Err(e));

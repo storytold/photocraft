@@ -89,3 +89,12 @@ fn a_bad_rasterize_value_is_refused() {
     assert!(s.execute("filter.blur.gaussianBlur", json!({"radius": 20, "rasterize": "yes"})).is_err());
     assert!(active_is_shape(&s));
 }
+
+#[test]
+fn last_filter_on_a_shapes_mask_leaves_the_shape() {
+    let mut s = blob();
+    s.execute("layer.layerMask.revealAll", json!({})).unwrap();
+    s.execute("filter.blur.gaussianBlur", json!({"radius": 4, "target": "mask"})).unwrap();
+    s.execute("filter.lastFilter", json!({"target": "mask", "rasterize": true})).unwrap();
+    assert!(active_is_shape(&s), "repeating a mask filter rasterized the shape");
+}
