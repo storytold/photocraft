@@ -892,6 +892,8 @@ fn command_uses_ambient_path(id: &str, params: &Value) -> bool {
             params.get("path").is_some() || ["importKys", "exportKys", "summarize"].iter().any(|k| params.get(*k).and_then(|v| v.get("path")).is_some())
         }
         "plugin.reload" => true,
+        // They read an arbitrary folder and change the LUT library on disk.
+        "lut.installPack" | "lut.removePack" => true,
         _ => false,
     }
 }

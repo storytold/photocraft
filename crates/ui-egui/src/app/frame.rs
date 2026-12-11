@@ -165,6 +165,8 @@ impl PhotocraftApp {
         // A pass whose input carries an injected step acts for the automation client.
         self.automation_input = WindowHost::of(&ctx).injected_pass();
         self.hover_layer = None;
+        // A LUT library preview ends once its list is no longer drawn (another layer, a closed panel).
+        crate::lut_library_ui::end_stale_preview(self, &ctx);
         i18n::set_current(i18n::Lang::from_pref(&self.session.prefs().interface.language));
         let t0 = gpu_canvas::now_ms();
         self.perf.stage.ui_start(t0, frame.info().cpu_usage);

@@ -152,6 +152,8 @@ fn adjustment_controls(app: &mut PhotocraftApp, ui: &mut egui::Ui, id: LayerId, 
     crate::adjust_editors::layer_editor(app, ui, id, adj);
     ui.add_space(6.0);
     super::adjustment_bottom_row::row(app, ui, id, adj);
+    // The open LUT library list sizes itself to the room left above everything drawn after it.
+    crate::lut_library_ui::finish(ui, id);
 }
 
 #[cfg(test)]

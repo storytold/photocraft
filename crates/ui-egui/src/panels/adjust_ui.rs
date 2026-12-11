@@ -165,7 +165,7 @@ fn order_pair(app: &mut PhotocraftApp, ui: &mut egui::Ui, id: LayerId, key: &str
 
 /// The Color Lookup layer's controls, as the reference application lays them out: three radio rows, 3DLUT File,
 /// Abstract and Device Link, each with its dropdown; the Dither checkbox; and Data Order and Table Order while a `.cube`
-/// is the LUT. There is no interpolation choice: a new layer interpolates tetrahedrally, as the dialog does (#18364);
+/// is the LUT, then the Browse LUT Library toggle (`lut_library_ui`). There is no interpolation choice: a new layer interpolates tetrahedrally, as the dialog does (#18364);
 /// an agent can still set `interpolation` through `layer.setAdjustment`. The profile rows load a profile and say that
 /// applying it is not supported yet: the layer always holds a LUT, so its radio stays on 3DLUT File.
 pub fn color_lookup_editor(app: &mut PhotocraftApp, ui: &mut egui::Ui, id: LayerId, adj: &Adjustment) {
@@ -240,6 +240,10 @@ pub fn color_lookup_editor(app: &mut PhotocraftApp, ui: &mut egui::Ui, id: Layer
     {
         order_pair(app, ui, id, "dataOrder", tl!("Data Order"), src.data_order_bgr);
         order_pair(app, ui, id, "tableOrder", tl!("Table Order"), !src.table_order_rgb);
+    }
+    // The LUT library (installed packs, Favorites, Recent) opens below, only when asked for.
+    if let Some(params) = crate::lut_library_ui::section(app, ui, id, adj) {
+        set_adjustment(app, id, params);
     }
 }
 

@@ -58,7 +58,8 @@ impl Session {
         if !(params.is_object() || params.is_null()) {
             return Err(EngineError::BadParams { cmd: id.to_string(), msg: "params must be a JSON object".into() });
         }
-        self.validate_params(id, spec, params)?;
+        let resolved = crate::lut_id_params::resolved(self, id, params)?;
+        self.validate_params(id, spec, resolved.as_ref().unwrap_or(params))?;
         if id == "layer.new.layer" {
             crate::new_layer::parse(params)?;
         }

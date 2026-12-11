@@ -10,6 +10,7 @@ mod inactive_save;
 mod krita;
 mod layered_save_dirty;
 mod linked_save_bytes;
+mod lut_library_ids;
 mod mcp;
 mod mcp_live;
 mod mcp_wait;

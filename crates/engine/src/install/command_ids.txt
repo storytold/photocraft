@@ -398,6 +398,12 @@ swatches.use
 swatches.reset
 swatches.import
 swatches.export
+lut.installPack
+lut.library
+lut.removePack
+lut.favorite
+lut.used
+lut.rescan
 paint.cloneStamp
 paint.patternStamp
 paint.healingBrush

@@ -70,6 +70,7 @@ mod ui_state;
 mod window_frame;
 
 use photocraft_engine::Session;
+use photocraft_engine::lut_library::LutLibraryExt;
 #[cfg(target_os = "linux")]
 use photocraft_engine::print_cmds::PrintExt;
 use photocraft_ui_egui::PhotocraftApp;
@@ -722,14 +723,13 @@ fn main() -> eframe::Result {
                         services::xwayland_command(var("FLATPAK_ID").as_deref(), var("APPIMAGE").as_deref(), std::env::var_os("DISPLAY").is_some());
                 }
             }
+            let mut session = Session::new();
             #[cfg(target_os = "linux")]
-            let session = {
-                let mut session = Session::new();
+            {
                 *session.print_spooler_mut() = print_portal::spooler();
-                session
-            };
-            #[cfg(not(target_os = "linux"))]
-            let session = Session::new();
+            }
+            // Installed LUT packs for Color Lookup; a session without the slot just has no library.
+            session.set_lut_library(services::luts_dir().map(photocraft_engine::lut_library::LutLibrary::open));
             // Before the first pass: the one install of the craft runtime must see every pass from
             // the first (R71); the app then runs on that context.
             PhotocraftApp::setup_window(&cc.egui_ctx, Default::default(), decision, services::config_dir().as_deref());

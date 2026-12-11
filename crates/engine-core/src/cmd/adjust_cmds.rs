@@ -100,7 +100,8 @@ pub fn selective_from_params(p: &Value, base: Option<&Adjustment>) -> Result<Adj
     Ok(Adjustment::SelectiveColor { relative, adjustments: adj })
 }
 
-/// Color Lookup from params: `"lut"` (a built-in look id or `"none"`), `"file"` (a .cube / .3dl /
+/// Color Lookup from params: `"lut"` (a built-in look id or `"none"`; an installed LUT's library id
+/// such as `Pack/Name.cube` is turned into `"data"` before this runs, see `lut_id_params`), `"file"` (a .cube / .3dl /
 /// .look path, native only) or `"data"` (file text, or base64 with `"dataEncoding":"base64"`).
 /// `"lutFormat":"cube|3dl|look"` (`"auto"`: detect) can supply the format when the file name doesn't identify it.
 /// `"interpolation":"trilinear|tetrahedral"`, `"dither":bool`. `"dataOrder":"rgb|bgr"` (default
@@ -146,7 +147,9 @@ pub fn lookup_from_params(p: &Value, base: Option<&Adjustment>) -> Result<Adjust
             size = 0;
             source = None;
         } else {
-            let f = craft_cms::lutfile::builtin(id).ok_or_else(|| bad(CMD, format!("unknown look `{id}` (built-ins: {})", builtin_ids())))?;
+            let f = craft_cms::lutfile::builtin(id).ok_or_else(|| {
+                bad(CMD, format!("unknown look `{id}` (built-ins: {}; or a LUT library id such as Pack/Name.cube, see lut.library)", builtin_ids()))
+            })?;
             let label = f.title.clone();
             loaded = Some((f, label, None));
         }
@@ -164,10 +167,9 @@ pub fn lookup_from_params(p: &Value, base: Option<&Adjustment>) -> Result<Adjust
         loaded = Some((f, base_name(file_name), Some(lut_source(format, bytes))));
     }
     if let Some(path) = opt_str(CMD, p, "file")?.filter(|s| !s.is_empty()) {
-        let bytes = read_file(path).ok_or_else(|| bad(CMD, format!("can't read {path}")))?;
-        let format = format.unwrap_or_else(|| craft_cms::lutfile::Format::detect(path, &bytes));
-        let f = craft_cms::lutfile::parse_as(format, &bytes).map_err(|e| bad(CMD, format!("{path}: {}", e.0)))?;
-        loaded = Some((f, base_name(path), Some(lut_source(format, bytes))));
+        // Previews rebuild the adjustment every frame, so parsed files are cached (same errors).
+        let l = crate::lut_library::cache::load(path, format, read_file).map_err(|e| bad(CMD, e))?;
+        loaded = Some(((*l.lut).clone(), base_name(path), Some(lut_source(l.format, (*l.bytes).clone()))));
     }
     let fresh = loaded.is_some();
     if let Some((f, label, mut src)) = loaded {

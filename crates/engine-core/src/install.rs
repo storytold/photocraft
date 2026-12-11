@@ -54,6 +54,7 @@ const TABLES: &[Table] = &[
     ("atn_cmds", crate::atn_cmds::specs),
     ("actions_edit_cmds", crate::actions_edit_cmds::specs),
     ("swatch_cmds", crate::swatch_cmds::specs),
+    ("lut_library_cmds", crate::lut_library_cmds::specs),
     ("image_cmds", crate::image_cmds::specs),
     ("perspective_crop_cmds", crate::perspective_crop_cmds::specs),
     ("selection_cmds", crate::selection_cmds::specs),
@@ -153,6 +154,7 @@ pub fn register(install: &mut Install) {
     // store
     install.slot::<craft_tracked::Tracked<crate::presets::PresetState>>();
     install.slot::<Option<crate::preset_store::PresetStore>>();
+    install.slot::<Option<crate::lut_library::LutLibrary>>();
 
     let hooks = &mut install.hooks;
 

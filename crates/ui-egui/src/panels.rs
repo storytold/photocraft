@@ -68,6 +68,7 @@ mod layers_opacity_fill_tab_cycle_tests;
 mod layers_opacity_typing_commit_tests;
 pub mod layers_panel_ui;
 pub(crate) mod layers_tree;
+pub mod lut_library_ui;
 pub(super) mod mask_props_ui;
 pub mod mask_thumbs_ui;
 mod navigator;
