@@ -296,7 +296,8 @@ fn render(layer: &TextLayer, dpi: f32, format: PixelFormat, reduce: i32) -> Opti
         engine.layout(layer, dpi)
     };
     let warp = photocraft_text::render::layout_deform(&layout, layer);
-    if reduce <= 1 {
+    // The release draws nothing for a box the full-resolution render refuses, so neither does the preview.
+    if reduce <= 1 || !photocraft_text::render::renders(&layout, &layer.transform, format, warp.as_ref()) {
         return Some(photocraft_text::render::rasterize_warped(&layout, &layer.transform, format, layer.antialias, warp.as_ref()).surface);
     }
     let scaled = Affine { m: layer.transform.m.map(|v| v / f64::from(reduce)) };
@@ -1073,6 +1074,28 @@ mod tests {
         // The same surface enlarged less stays inside it and is drawn.
         let fits = enlarge(&small, 2).expect("an enlargement within the limit is drawn");
         assert!(fits.content_bounds().width() > small.content_bounds().width());
+    }
+
+    /// A box the full-resolution render refuses (its working bytes are over budget) draws nothing on release,
+    /// so a zoomed-out preview of it draws nothing either, though the reduced render alone would fit.
+    #[test]
+    fn a_zoomed_out_preview_draws_nothing_where_the_release_draws_nothing() {
+        let (app, id) = app_with_box();
+        let doc = &app.session.active().unwrap().doc;
+        let (dpi, format) = (doc.resolution_dpi, doc.pixel_format());
+        let mut layer = session_layer(&app, id);
+        let layout = photocraft_text::shared().lock().unwrap_or_else(PoisonError::into_inner).layout(&layer, dpi);
+        let [x0, y0, x1, y1] = photocraft_text::render::ink_bounds(&layout).expect("the text has ink");
+        // About 13000 pixels square: inside the full render's pixel limit, over its byte budget for RGBA8.
+        let (sx, sy) = (13_000.0 / (x1 - x0), 13_000.0 / (y1 - y0));
+        layer.transform = Affine { m: [sx, 0.0, 0.0, sy, -x0 * sx, -y0 * sy] };
+        let warp = photocraft_text::render::layout_deform(&layout, &layer);
+        assert!(!photocraft_text::render::renders(&layout, &layer.transform, format, warp.as_ref()), "the release draws nothing");
+        let k = i32::from(MAX_REDUCTION);
+        let reduced = Affine { m: layer.transform.m.map(|v| v / f64::from(k)) };
+        assert!(photocraft_text::render::renders(&layout, &reduced, format, warp.as_ref()), "the reduced render alone fits");
+        let preview = render(&layer, dpi, format, k).expect("a preview surface");
+        assert!(preview.content_bounds().is_empty(), "the preview draws nothing either");
     }
 
     /// Type Mask edits drag synchronously, so their overlay matches the box.
