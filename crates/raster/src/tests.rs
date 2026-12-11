@@ -1,3 +1,45 @@
+/// Encoded exports preserve sparse defaults and allocated pixels, including float bit patterns.
+#[test]
+fn sparse_encoded_exports_preserve_default_and_tile_bytes() {
+    for mode in [
+        ColorMode::Bitmap,
+        ColorMode::Grayscale,
+        ColorMode::Indexed,
+        ColorMode::Rgb,
+        ColorMode::Cmyk,
+        ColorMode::Lab,
+        ColorMode::Multichannel,
+        ColorMode::Duotone,
+    ] {
+        for sample in SampleType::ALL {
+            for alpha in [false, true] {
+                let fmt = PixelFormat::new(mode, sample, alpha);
+                for default in [0.0, 0.25, -0.0, f32::from_bits(0x7fc12345)] {
+                    let mut surface = Surface::with_default(fmt, &vec![default; fmt.channels()]);
+                    let pixel: Vec<_> = (0..fmt.channels()).map(|c| (c + 1) as f32 / 8.0).collect();
+                    let written = [(-259, -1), (-1, 0), (0, 0), (255, 1), (256, 256)];
+                    for (x, y) in written {
+                        surface.write_pixel(x, y, &pixel);
+                    }
+                    let mut encoded = vec![0; fmt.bytes_per_pixel()];
+                    encode_pixel(&fmt, &pixel, &mut encoded);
+                    for r in [Rect::EMPTY, Rect::new(-270, -2, 270, 3), Rect::new(255, 255, 258, 258), Rect::new(800, 800, 803, 802)] {
+                        let mut expected = surface.default_pixel.repeat(r.width() as usize * r.height() as usize);
+                        for (x, y) in written {
+                            if r.contains(x, y) {
+                                let offset = ((y - r.y0) as usize * r.width() as usize + (x - r.x0) as usize) * fmt.bytes_per_pixel();
+                                expected[offset..offset + encoded.len()].copy_from_slice(&encoded);
+                            }
+                        }
+                        assert_eq!(surface.to_interleaved(r), expected, "{fmt:?}, default {default:?}, {r:?}");
+                        assert_eq!(surface.try_to_interleaved(r).expect("small export"), expected, "{fmt:?}, default {default:?}, {r:?}");
+                    }
+                }
+            }
+        }
+    }
+}
+
 /// Manually compare allocating reads with the previous implementation.
 #[test]
 #[ignore = "manual 24 MP release benchmark"]
@@ -141,6 +183,30 @@ fn write_region_reference(surface: &mut Surface, r: Rect, data: &[f32]) {
                 }
             }
         }
+    }
+}
+
+/// Consumers identify tiles by their `Arc` pointer (e.g. ui-egui's histogram cache keys), so a
+/// write through COW must hand the written copy a *new* tile, never keep the shared pointer:
+/// mutating in place would make two different surfaces hash alike. This pins that invariant
+/// for both `tile_mut` and `try_tile_mut`.
+#[test]
+fn writing_a_shared_surface_replaces_the_tile_not_its_bytes() {
+    let fmt = PixelFormat::GRAY8;
+    let mut a = Surface::with_default(fmt, &[0.0]);
+    a.write_pixel(10, 10, &[0.5]);
+    let coord = a.tiles().next().map(|(c, _)| *c).expect("the write allocated a tile");
+    let before = Arc::as_ptr(a.tile(coord).expect("tile exists")) as usize;
+    for mutate in ["tile_mut", "try_tile_mut"] {
+        let mut b = a.clone();
+        let ptr = Arc::as_ptr(b.tile(coord).expect("clone shares the tile")) as usize;
+        assert_eq!(ptr, before, "{}: the clone shares the tile before writing", mutate);
+        match mutate {
+            "tile_mut" => b.tile_mut(coord).bytes_mut().fill(255),
+            _ => b.try_tile_mut(coord).expect("allocation of a modest tile cannot fail").bytes_mut().fill(128),
+        }
+        let after = Arc::as_ptr(b.tile(coord).expect("tile exists")) as usize;
+        assert_ne!(after, ptr, "{}: a COW write must allocate a new tile", mutate);
     }
 }
 
@@ -379,6 +445,90 @@ fn fallible_tile_edits_move_weakly_cached_pixels_and_copy_shared_pixels() {
     }
 }
 
+/// Check encoded defaults across formats and keep cloned tiles isolated during edits.
+#[test]
+fn fallible_default_tiles_preserve_every_encoded_pixel() {
+    for mode in [
+        ColorMode::Bitmap,
+        ColorMode::Grayscale,
+        ColorMode::Indexed,
+        ColorMode::Rgb,
+        ColorMode::Cmyk,
+        ColorMode::Lab,
+        ColorMode::Multichannel,
+        ColorMode::Duotone,
+    ] {
+        for sample in SampleType::ALL {
+            for alpha in [false, true] {
+                let fmt = PixelFormat::new(mode, sample, alpha);
+                let channels = fmt.channels();
+                let defaults = [
+                    ("zero", vec![0.0; channels]),
+                    ("mixed channels", (1..=channels).map(|i| i as f32 / 8.0).collect()),
+                    ("negative zero", vec![-0.0; channels]),
+                ];
+                for (name, values) in defaults {
+                    let mut surface = Surface::with_default(fmt, &values);
+                    let expected = surface.default_pixel.repeat((TILE_SIZE * TILE_SIZE) as usize);
+                    assert_eq!(&*surface.try_default_tile().unwrap().bytes(), expected.as_slice(), "{fmt:?}, {name}");
+                    let coord = TileCoord::new(-1, 2);
+                    assert_eq!(&*surface.try_tile_mut(coord).unwrap().bytes(), expected.as_slice());
+                    let snapshot = surface.clone();
+                    surface.try_tile_mut(coord).unwrap().bytes_mut()[0] ^= 0xff;
+                    assert_eq!(&*snapshot.tile(coord).unwrap().bytes(), expected.as_slice(), "copy-on-write: {fmt:?}");
+                    assert_ne!(&*surface.tile(coord).unwrap().bytes(), expected.as_slice());
+                }
+            }
+        }
+    }
+}
+
+/// Tile initialization only: 384 tiles cover a 6000 x 4000 image. Each tile is dropped before
+/// allocating the next, so this is not an end-to-end image-open or peak-memory measurement.
+#[test]
+#[ignore = "manual 24 MP release benchmark"]
+fn benchmark_fallible_default_tiles() {
+    use std::{hint::black_box, time::Instant};
+    // Isolate the unchanged float-zero control from the other cases' different CPU loads.
+    let zero_only = std::env::var_os("PHOTOCRAFT_TILE_FILL_ZERO_ONLY").is_some();
+    let count = Rect::new(0, 0, 6000, 4000).tile_count();
+    for fmt in [PixelFormat::GRAY8, PixelFormat::RGBA8, PixelFormat::CMYKA8, PixelFormat::RGBA16, PixelFormat::RGBA32F] {
+        if zero_only && fmt != PixelFormat::RGBA32F {
+            continue;
+        }
+        for value in [0.0, 0.25] {
+            if zero_only && value != 0.0 {
+                continue;
+            }
+            let values: Vec<f32> = (0..fmt.channels()).map(|i| value * (i + 1) as f32).collect();
+            let surface = Surface::with_default(fmt, &values);
+            for trial in 0..7 {
+                let start = Instant::now();
+                for _ in 0..count {
+                    black_box(black_box(&surface).try_default_tile().unwrap());
+                }
+                println!("tile_fill,{fmt:?},{value},{trial},{:.6}", start.elapsed().as_secs_f64() * 1000.0);
+            }
+        }
+    }
+    if zero_only {
+        return;
+    }
+    // A fallible region write also converts and stores the incoming samples. Measure that
+    // caller separately so tile-initialization gains are not presented as editing speedups.
+    let rect = Rect::new(0, 0, 6000, 4000);
+    let samples = vec![0.75; 6000 * 4000];
+    for trial in 0..7 {
+        let mut mask = Surface::with_default(PixelFormat::GRAY8, &[1.0]);
+        let start = Instant::now();
+        mask.try_write_region(rect, black_box(&samples)).unwrap();
+        let elapsed = start.elapsed().as_secs_f64() * 1000.0;
+        assert!(mask.to_interleaved(rect).iter().all(|&b| b == 191));
+        black_box(&mask);
+        println!("tile_write,Gray8 mask,1,{trial},{elapsed:.6}");
+    }
+}
+
 #[test]
 fn fill_rect_shares_covered_tiles_and_edits_stay_local() {
     // A 300000² background used to materialize ~360 GB of tiles (#705).
@@ -449,6 +599,27 @@ fn content_bounds_and_prune() {
 }
 
 #[test]
+fn prune_in_batches_drops_what_prune_drops() {
+    let mut whole = Surface::new(PixelFormat::RGBA8);
+    whole.fill_rect(Rect::new(300, 10, 310, 20), &[1.0, 1.0, 1.0, 1.0]);
+    whole.write_pixel(-5, -5, &[0.0, 0.0, 0.0, 1.0]);
+    whole.write_pixel(-5, -5, &[0.0, 0.0, 0.0, 0.0]);
+    whole.fill_rect(Rect::new(600, 600, 610, 610), &[1.0, 0.0, 0.0, 1.0]);
+    let mut stepped = whole.clone();
+    whole.prune();
+    let mut cursor = stepped.prune_cursor();
+    let mut calls = 0;
+    while !stepped.prune_batch(&mut cursor, 1) {
+        calls += 1;
+        assert!(calls < 100, "the prune scan never finished");
+    }
+    assert!(calls >= 2, "one tile per call visits every tile over several calls");
+    assert_eq!(stepped.tile_count(), whole.tile_count());
+    assert_eq!(stepped.content_bounds(), whole.content_bounds());
+    assert_eq!(stepped.to_interleaved(whole.content_bounds()), whole.to_interleaved(whole.content_bounds()));
+}
+
+#[test]
 fn interleaved_roundtrip_crossing_tiles() {
     let r = Rect::new(-20, 250, 280, 262);
     let bpp = PixelFormat::RGBA16.bytes_per_pixel();
@@ -478,6 +649,88 @@ fn convert_depths_and_models() {
     assert!(p[3] < 0.01 && (p[4] - 1.0).abs() < 1e-6);
     let back = c.convert(PixelFormat::RGBA8);
     assert_eq!(back.pixel(1, 1), vec![1.0, 1.0, 1.0, 1.0]);
+}
+
+/// Reusing the pixel buffer preserves the allocating converter's exact floating-point results.
+#[test]
+fn reusable_conversion_matches_allocating_pixels() {
+    let modes = [
+        ColorMode::Bitmap,
+        ColorMode::Grayscale,
+        ColorMode::Indexed,
+        ColorMode::Rgb,
+        ColorMode::Cmyk,
+        ColorMode::Lab,
+        ColorMode::Multichannel,
+        ColorMode::Duotone,
+    ];
+    for from_mode in modes {
+        for to_mode in modes {
+            for from_alpha in [false, true] {
+                for to_alpha in [false, true] {
+                    let from = PixelFormat::new(from_mode, SampleType::F32, from_alpha);
+                    let to = PixelFormat::new(to_mode, SampleType::F32, to_alpha);
+                    let mut out = vec![0.0; to.channels()];
+                    for values in [[0.2, 0.4, 0.6, 0.3, 0.7], [-0.0, 1.5, -0.25, 0.5, 0.0], [f32::NAN, 0.1, f32::INFINITY, 0.0, 1.0]] {
+                        let expected = convert_pixel(&from, &to, &values);
+                        convert_pixel_into(&from, &to, &values, &mut out);
+                        assert_eq!(
+                            out.iter().map(|v| v.to_bits()).collect::<Vec<_>>(),
+                            expected.iter().map(|v| v.to_bits()).collect::<Vec<_>>(),
+                            "{from:?} -> {to:?}"
+                        );
+                    }
+                }
+            }
+        }
+    }
+}
+
+/// Both surface paths preserve encoded pixels, sparse defaults and shared tile ownership.
+#[test]
+fn reusable_surface_conversion_preserves_defaults_pixels_and_sharing() {
+    for mode in [
+        ColorMode::Bitmap,
+        ColorMode::Grayscale,
+        ColorMode::Indexed,
+        ColorMode::Rgb,
+        ColorMode::Cmyk,
+        ColorMode::Lab,
+        ColorMode::Multichannel,
+        ColorMode::Duotone,
+    ] {
+        for (depth, next) in [(SampleType::U8, SampleType::U16), (SampleType::U16, SampleType::F32), (SampleType::F32, SampleType::U8)] {
+            for alpha in [false, true] {
+                let from = PixelFormat::new(mode, depth, alpha);
+                let mut source = Surface::with_default(from, &[0.2, 0.4, 0.6, 0.3, 0.7]);
+                source.write_pixel(-1, 0, &[0.7, 0.5, 0.3, 0.1, 0.9]);
+                if depth == SampleType::F32 {
+                    source.write_pixel(-2, 0, &[f32::from_bits(0x7fc1_2345), -0.0, f32::INFINITY, f32::NEG_INFINITY, 1.5]);
+                }
+                let tile = source.tile(TileCoord::new(-1, 0)).unwrap().clone();
+                source.put_tiles([(TileCoord::new(1, 1), tile.clone())]);
+                let before = tile.bytes().to_vec();
+                for to in [from, PixelFormat::new(mode, next, !alpha), PixelFormat::RGBA8.with_sample(next)] {
+                    let default = convert_pixel(&from, &to, &source.default_pixel());
+                    let mut encoded = vec![0; to.bytes_per_pixel()];
+                    encode_pixel(&to, &default, &mut encoded);
+                    let mut expected = encoded.repeat((TILE_SIZE * TILE_SIZE) as usize);
+                    for x in [-2, -1] {
+                        let at = (TILE_SIZE + x) as usize * to.bytes_per_pixel();
+                        encode_pixel(&to, &convert_pixel(&from, &to, &source.pixel(x, 0)), &mut expected[at..at + to.bytes_per_pixel()]);
+                    }
+                    for out in [source.convert(to), source.try_convert(to).unwrap()] {
+                        assert_eq!(out.tile_count(), 2);
+                        assert_eq!(out.to_interleaved(Rect::new(0, 0, 1, 1)), encoded);
+                        let first = out.tile(TileCoord::new(-1, 0)).unwrap();
+                        assert_eq!(&*first.bytes(), expected.as_slice(), "{from:?} -> {to:?}");
+                        assert!(Arc::ptr_eq(first, out.tile(TileCoord::new(1, 1)).unwrap()));
+                    }
+                }
+                assert_eq!(&*tile.bytes(), before.as_slice(), "conversion must not modify the source");
+            }
+        }
+    }
 }
 
 #[test]
@@ -676,6 +929,66 @@ fn translated_matches_reading_the_moved_pixels() {
     let _ = s.translated(i32::MIN + 1, 3, all);
 }
 
+/// Runs `steps` to the end with `more` always false, counting the calls it took.
+fn run_steps(mut steps: TranslateSteps) -> (Surface, usize) {
+    for calls in 1..=1_000_000 {
+        if let Some(out) = steps.step(&mut || false) {
+            return (out, calls);
+        }
+    }
+    panic!("the shift never finished")
+}
+
+/// A shift in pieces gives the surface of the one-shot shift, bit for bit, at every depth and
+/// offset (whole tiles, off the grid, negative), over a non-zero default pixel, solid fills and
+/// sparse tiles.
+#[test]
+fn translate_steps_equal_translated() {
+    for fmt in [PixelFormat::RGBA8, PixelFormat::RGBA16, PixelFormat::RGBA32F, PixelFormat::GRAY8] {
+        let mut s = Surface::with_default(fmt, &vec![0.25; fmt.channels()]);
+        let r = Rect::new(-37, 200, 530, 300);
+        let v: Vec<f32> = (0..r.width() * r.height() * fmt.channels() as u32).map(|i| (i % 251) as f32 / 250.0).collect();
+        s.write_region(r, &v);
+        s.fill_rect(Rect::new(600, -300, 1700, 900), &vec![0.75; fmt.channels()]);
+        s.write_pixel(3000, 5, &vec![0.5; fmt.channels()]);
+        for (dx, dy) in [(0, 0), (256, -512), (1, 0), (-3, 7), (300, -257), (-1000, 999), (10, 7)] {
+            let content = s.content_bounds();
+            let (got, _) = run_steps(TranslateSteps::new(s.clone(), dx, dy, content));
+            assert!(got == s.translated(dx, dy, content), "{fmt:?} by ({dx}, {dy})");
+        }
+    }
+}
+
+/// Each call of a shift in pieces builds at most one tile, so a large shift takes as many calls
+/// as it has source and target tiles, and none of them rebuilds everything.
+#[test]
+fn translate_steps_do_one_tile_per_call() {
+    let mut s = Surface::new(PixelFormat::RGBA8);
+    s.fill_rect(Rect::new(0, 0, 3 * TILE_SIZE, 2 * TILE_SIZE), &[0.1, 0.2, 0.3, 1.0]);
+    s.write_pixel(5, 5, &[1.0, 0.0, 0.0, 1.0]);
+    let content = s.content_bounds();
+    let sources = s.tiles().count();
+    let targets = s.translated(7, 3, content).tiles().count();
+    let (got, calls) = run_steps(TranslateSteps::new(s.clone(), 7, 3, content));
+    assert!(got == s.translated(7, 3, content));
+    // One call per source tile scanned, one to start building, one per target tile built (a few
+    // of them hold only the default pixel and are not kept) and one that hands the result over.
+    assert!(calls >= sources + targets + 2, "{calls} calls for {sources} sources and {targets} targets");
+    assert!(calls <= sources + targets + 2 + 8, "{calls} calls for {sources} sources and {targets} targets");
+    // Asked to go on, a call does more than one unit.
+    let mut steps = TranslateSteps::new(s.clone(), 7, 3, content);
+    let mut left = 4;
+    assert!(
+        steps
+            .step(&mut || {
+                left -= 1;
+                left > 0
+            })
+            .is_none()
+    );
+    assert!(steps.progress() > 0.0 && steps.progress() < 1.0);
+}
+
 /// Many references to one payload, moved off the tile grid: the rebuilt tiles that read the
 /// same source tiles at the same offset are one tile, not a copy each.
 #[test]
@@ -836,6 +1149,59 @@ fn content_bounds_with_tile_skipping() {
 }
 
 #[test]
+fn covered_bounds_ignores_the_colour_of_clear_pixels() {
+    for fmt in [PixelFormat::RGBA8, PixelFormat::RGBA16, PixelFormat::RGBA32F] {
+        // Clear white over 3x3 tiles, with an opaque square in the middle tile.
+        let mut s = Surface::new(fmt);
+        let filled = Rect::new(0, 0, 3 * TILE_SIZE, 3 * TILE_SIZE);
+        s.fill_rect(filled, &[1.0, 1.0, 1.0, 0.0]);
+        let square = Rect::new(TILE_SIZE + 10, TILE_SIZE + 20, TILE_SIZE + 14, TILE_SIZE + 24);
+        s.fill_rect(square, &[0.0, 0.0, 0.0, 1.0]);
+        assert_eq!(s.covered_bounds(), square, "{fmt:?}");
+        assert_eq!(s.content_bounds(), filled, "{fmt:?}");
+    }
+}
+
+#[test]
+fn covered_bounds_equals_content_bounds_without_a_clear_default() {
+    let mut rgb = Surface::new(PixelFormat::new(photocraft_color::ColorMode::Rgb, SampleType::U8, false));
+    rgb.fill_rect(Rect::new(5, 6, 300, 400), &[1.0, 0.5, 0.0]);
+    assert_eq!(rgb.covered_bounds(), rgb.content_bounds());
+    assert_eq!(rgb.covered_bounds(), Rect::new(5, 6, 300, 400));
+    let mut opaque = Surface::with_default(PixelFormat::RGBA8, &[0.0, 0.0, 0.0, 1.0]);
+    opaque.fill_rect(Rect::new(-40, 3, 70, 90), &[1.0, 1.0, 1.0, 0.0]);
+    assert_eq!(opaque.covered_bounds(), opaque.content_bounds());
+    assert_eq!(opaque.covered_bounds(), Rect::new(-40, 3, 70, 90));
+}
+
+#[test]
+fn covered_bounds_skips_interior_tiles() {
+    // Interior content only; ring tiles present but all-default (unpruned).
+    let mut s = Surface::new(PixelFormat::RGBA8);
+    s.fill_rect(Rect::new(0, 0, 1024, 1024), &[0.0, 0.0, 0.0, 0.0]);
+    s.fill_rect(Rect::new(300, 310, 700, 720), &[1.0, 1.0, 1.0, 1.0]);
+    assert_eq!(s.covered_bounds(), Rect::new(300, 310, 700, 720));
+    // Full-canvas content plus a far-away speck.
+    let mut s = Surface::new(PixelFormat::RGBA8);
+    s.fill_rect(Rect::new(0, 0, 2000, 1500), &[1.0, 1.0, 1.0, 1.0]);
+    s.fill_rect(Rect::new(-700, 4000, -699, 4001), &[1.0, 1.0, 1.0, 0.5]);
+    assert_eq!(s.covered_bounds(), Rect::new(-700, 0, 2000, 4001));
+}
+
+#[test]
+fn alpha_bounds_with_a_bad_layout_keeps_the_whole_tile() {
+    let mut s = Surface::new(PixelFormat::RGBA8);
+    s.fill_rect(Rect::new(0, 0, 4, 4), &[1.0, 1.0, 1.0, 0.0]);
+    let whole = Some((0, 0, TILE_SIZE as u16, TILE_SIZE as u16));
+    for (_, t) in s.tiles() {
+        assert_eq!(t.alpha_bounds(4, 1), None);
+        for (bpp, alpha) in [(0, 1), (4, 0), (4, 5), (3, 1), (usize::MAX, 1)] {
+            assert_eq!(t.alpha_bounds(bpp, alpha), whole, "{bpp} {alpha}");
+        }
+    }
+}
+
+#[test]
 fn fallible_interleaved_writes_match_encoded_pixels_and_reject_bad_lengths() {
     for sample in [SampleType::U8, SampleType::U16, SampleType::F32] {
         let format = PixelFormat::new(ColorMode::Rgb, sample, true);
@@ -852,6 +1218,17 @@ fn fallible_interleaved_writes_match_encoded_pixels_and_reject_bad_lengths() {
         assert_eq!(surface.to_interleaved(rect), bytes);
         assert_eq!(shared.to_interleaved(rect), replacement);
     }
+}
+
+#[test]
+fn tile_storage_counts_whole_tiles() {
+    let fmt = PixelFormat::RGBA8;
+    let tile = (TILE_SIZE as u64).pow(2) * 4;
+    assert_eq!(tile_storage_bytes(Rect::new(0, 0, 1, 1), &fmt), tile);
+    // A one-pixel column down four tiles keeps four whole tiles; straddling an edge, five.
+    assert_eq!(tile_storage_bytes(Rect::new(0, 0, 1, TILE_SIZE * 4), &fmt), 4 * tile);
+    assert_eq!(tile_storage_bytes(Rect::new(0, -1, 1, TILE_SIZE * 4), &fmt), 5 * tile);
+    assert_eq!(tile_storage_bytes(Rect::EMPTY, &fmt), 0);
 }
 
 /// The byte a row-callback test writes at pixel (x, y).
@@ -973,4 +1350,229 @@ fn cancelled_row_write_stops_during_tile_and_preserves_surface() {
     assert_eq!(rows.load(Ordering::SeqCst), 1);
     assert_eq!(surface.to_interleaved(r), before.to_interleaved(r));
     assert!(std::sync::Arc::ptr_eq(surface.tiles.values().next().unwrap(), before.tiles.values().next().unwrap()));
+}
+
+/// Pre-fast-path `decode_tile_row_rgba` fallback (`read_samples` + `to_rgba`), retained as the
+/// bitwise reference oracle across the full 16-bit (`0..=65535`) sample range and release bench.
+fn legacy_read_rgba_into(surface: &Surface, r: Rect, out: &mut [[f32; 4]]) {
+    let w = r.width() as usize;
+    let h = r.height() as usize;
+    assert_eq!(out.len(), w * h);
+    if w == 0 || h == 0 {
+        return;
+    }
+    let fmt = &surface.format;
+    let n = fmt.channels();
+    let dp_rgba = to_rgba(fmt, &surface.default_pixel());
+    let mut row = Vec::new();
+    for tc in r.tiles() {
+        let tr = tc.rect().intersect(&r);
+        let span = tr.width() as usize;
+        let guard = surface.tiles.get(&tc).map(|t| t.bytes());
+        match guard.as_deref() {
+            Some(t) => {
+                for y in tr.y0..tr.y1 {
+                    let o = ((y - r.y0) as usize) * w + (tr.x0 - r.x0) as usize;
+                    let base = (((y - tc.ty * TILE_SIZE) as usize) * TILE_SIZE as usize + (tr.x0 - tc.tx * TILE_SIZE) as usize) * n;
+                    let dst = &mut out[o..o + span];
+                    row.resize(dst.len() * n, 0.0);
+                    read_samples(t, fmt.sample, base, &mut row);
+                    let a = |s: &[f32], i: usize| if fmt.alpha { s[i] } else { 1.0 };
+                    let pixels = dst.iter_mut().zip(row.chunks_exact(n));
+                    match fmt.mode {
+                        ColorMode::Rgb => pixels.for_each(|(d, s)| *d = [s[0], s[1], s[2], a(s, 3)]),
+                        ColorMode::Grayscale | ColorMode::Bitmap | ColorMode::Duotone => pixels.for_each(|(d, s)| *d = [s[0], s[0], s[0], a(s, 1)]),
+                        _ => pixels.for_each(|(d, s)| *d = to_rgba(fmt, s)),
+                    }
+                }
+            }
+            None => {
+                for y in tr.y0..tr.y1 {
+                    let o = ((y - r.y0) as usize) * w + (tr.x0 - r.x0) as usize;
+                    out[o..o + span].fill(dp_rgba);
+                }
+            }
+        }
+    }
+}
+
+#[test]
+fn u16_rgba_and_graya_row_decode_is_bit_identical_over_full_range() {
+    // 256 x 256 = 65,536 pixels: exercises every 16-bit integer value `0u16..=65535u16` on every
+    // channel via odd-multiplier bijections modulo 2^16.
+    let tile_rect = Rect::new(0, 0, TILE_SIZE, TILE_SIZE);
+    let cross_rect = Rect::new(13, 7, TILE_SIZE + 14, TILE_SIZE + 4);
+
+    // 1. RGBA16 fast path: all 4 channels independently cover all 65,536 `u16` values.
+    let mut rgba16_bytes = Vec::with_capacity(65_536 * 8);
+    for i in 0u32..=65_535 {
+        let r = i as u16;
+        let g = (65_535 - i) as u16;
+        let b = (i.wrapping_mul(40_503)) as u16;
+        let a = (i.wrapping_mul(257).wrapping_add(17)) as u16;
+        for ch in [r, g, b, a] {
+            rgba16_bytes.extend_from_slice(&ch.to_ne_bytes());
+        }
+    }
+    let mut s_rgba16 = Surface::with_default(PixelFormat::RGBA16, &[0.125, 0.375, 0.625, 0.875]);
+    s_rgba16.try_write_interleaved(tile_rect, &rgba16_bytes).unwrap();
+
+    for rect in [tile_rect, cross_rect] {
+        let len = (rect.width() * rect.height()) as usize;
+        let mut got = vec![[0.0f32; 4]; len];
+        let mut want = vec![[0.0f32; 4]; len];
+        s_rgba16.read_rgba_into(rect, &mut got);
+        legacy_read_rgba_into(&s_rgba16, rect, &mut want);
+        for (idx, (g, w)) in got.iter().zip(&want).enumerate() {
+            assert_eq!(g.map(f32::to_bits), w.map(f32::to_bits), "RGBA16 {rect:?} idx {idx}: {g:?} vs {w:?}");
+            let x = rect.x0 + (idx as u32 % rect.width()) as i32;
+            let y = rect.y0 + (idx as u32 / rect.width()) as i32;
+            assert_eq!(g.map(f32::to_bits), s_rgba16.rgba(x, y).map(f32::to_bits), "RGBA16 scalar ({x},{y})");
+        }
+    }
+
+    // 2. GRAYA16 fast path: gray and alpha channels both cover all 65,536 `u16` values.
+    let graya16 = PixelFormat::new(ColorMode::Grayscale, SampleType::U16, true);
+    let mut graya16_bytes = Vec::with_capacity(65_536 * 4);
+    for i in 0u32..=65_535 {
+        let g = i as u16;
+        let a = (65_535 - i) as u16;
+        graya16_bytes.extend_from_slice(&g.to_ne_bytes());
+        graya16_bytes.extend_from_slice(&a.to_ne_bytes());
+    }
+    let mut s_graya16 = Surface::with_default(graya16, &[0.25, 0.75]);
+    s_graya16.try_write_interleaved(tile_rect, &graya16_bytes).unwrap();
+
+    for rect in [tile_rect, cross_rect] {
+        let len = (rect.width() * rect.height()) as usize;
+        let mut got = vec![[0.0f32; 4]; len];
+        let mut want = vec![[0.0f32; 4]; len];
+        s_graya16.read_rgba_into(rect, &mut got);
+        legacy_read_rgba_into(&s_graya16, rect, &mut want);
+        for (idx, (g, w)) in got.iter().zip(&want).enumerate() {
+            assert_eq!(g.map(f32::to_bits), w.map(f32::to_bits), "GRAYA16 {rect:?} idx {idx}: {g:?} vs {w:?}");
+            let x = rect.x0 + (idx as u32 % rect.width()) as i32;
+            let y = rect.y0 + (idx as u32 / rect.width()) as i32;
+            assert_eq!(g.map(f32::to_bits), s_graya16.rgba(x, y).map(f32::to_bits), "GRAYA16 scalar ({x},{y})");
+        }
+    }
+}
+
+/// Manually compare 16-bit RGBA/GRAYA `read_rgba_into` (whole-region and scanline-per-call as in
+/// `composite_pixel_layer`) against the previous `read_samples` + `to_rgba` fallback.
+#[test]
+#[ignore = "manual 24 MP release benchmark"]
+fn benchmark_u16_rgba_reads() {
+    use std::{hint::black_box, time::Instant};
+    type ReadRgbaFn = fn(&Surface, Rect, &mut [[f32; 4]]);
+    let (w, h) = (6000i32, 4000i32);
+    let rect = Rect::new(0, 0, w, h);
+    let graya16 = PixelFormat::new(ColorMode::Grayscale, SampleType::U16, true);
+
+    for (label, fmt) in [("RGBA16", PixelFormat::RGBA16), ("GRAYA16", graya16)] {
+        let mut s = Surface::new(fmt);
+        let fill: Vec<f32> = (0..fmt.channels()).map(|i| (i as f32 + 1.0) / (fmt.channels() as f32 + 1.0)).collect();
+        s.fill_rect(rect, &fill);
+        // Unshare a checkerboard of tiles so reads hit distinct tile allocations as well.
+        for ty in (0..h).step_by((TILE_SIZE * 2) as usize) {
+            for tx in (0..w).step_by((TILE_SIZE * 2) as usize) {
+                s.write_pixel(tx, ty, &fill);
+            }
+        }
+
+        let mut out_a = vec![[0.0f32; 4]; (w * h) as usize];
+        let mut out_b = vec![[0.0f32; 4]; (w * h) as usize];
+        legacy_read_rgba_into(&s, rect, &mut out_a);
+        s.read_rgba_into(rect, &mut out_b);
+        assert_eq!(out_a, out_b);
+
+        for trial in 0..7 {
+            let mut region_paths: [(&str, ReadRgbaFn); 2] = [("before", legacy_read_rgba_into), ("after", Surface::read_rgba_into)];
+            if trial % 2 == 1 {
+                region_paths.reverse();
+            }
+            for (name, path) in region_paths {
+                let t = Instant::now();
+                black_box(path)(&s, rect, black_box(&mut out_a));
+                let ms = t.elapsed().as_secs_f64() * 1000.0;
+                black_box(&out_a);
+                println!("region_24mp,{label},{trial},{name},{ms:.3}");
+            }
+        }
+
+        let mut row_buf = vec![[0.0f32; 4]; w as usize];
+        for trial in 0..7 {
+            let mut row_paths: [(&str, ReadRgbaFn); 2] = [("before", legacy_read_rgba_into), ("after", Surface::read_rgba_into)];
+            if trial % 2 == 1 {
+                row_paths.reverse();
+            }
+            for (name, path) in row_paths {
+                let t = Instant::now();
+                for y in 0..h {
+                    black_box(path)(&s, Rect::new(0, y, w, y + 1), black_box(&mut row_buf));
+                }
+                let ms = t.elapsed().as_secs_f64() * 1000.0;
+                black_box(&row_buf);
+                println!("scanline_24mp,{label},{trial},{name},{ms:.3}");
+            }
+        }
+    }
+}
+
+#[test]
+fn generations_follow_mutations_and_remain_shared_by_unmodified_clones() {
+    let mut original = Surface::new(PixelFormat::RGBA8);
+    let initial = original.generation();
+    let copy = original.clone();
+    assert_eq!(copy.generation(), initial);
+    let region = Rect::new(0, 0, 1, 1);
+    let _ = original.read_region(region);
+    assert_eq!(original.generation(), initial);
+    original.write_pixel(0, 0, &[1.0, 0.0, 0.0, 1.0]);
+    assert_ne!(original.generation(), initial);
+    assert_eq!(copy.generation(), initial);
+    assert_ne!(original.read_region(region), copy.read_region(region));
+    let changed = original.generation();
+    original.map_color(|v| v * 0.5);
+    assert_ne!(original.generation(), changed);
+    let mapped = original.generation();
+    original.prune();
+    assert_ne!(original.generation(), mapped);
+    let before_tile = original.generation();
+    let old_copy = original.clone();
+    original.tile_mut(TileCoord { tx: 0, ty: 0 }).bytes_mut()[0] ^= 0xff;
+    assert_ne!(original.generation(), before_tile);
+    assert_eq!(old_copy.generation(), before_tile);
+    assert_ne!(original.read_region(region), old_copy.read_region(region));
+}
+
+#[test]
+fn a_fresh_solid_selection_proof_survives_clone_and_invalidates_on_mutation() {
+    let r = Rect::new(-8, 3, 300, 280);
+    let mut surface = Surface::new(PixelFormat::GRAY8);
+    surface.fill_rect(r, &[1.0]);
+    assert_eq!(surface.known_solid_selection(), Some(r));
+    let saved = surface.clone();
+    assert_eq!(saved.known_solid_selection(), Some(r));
+    surface.write_pixel(5, 5, &[0.0]);
+    assert_eq!(surface.known_solid_selection(), None, "a hole invalidates the proof");
+    assert_eq!(saved.known_solid_selection(), Some(r), "the unchanged snapshot keeps its proof");
+    surface = saved;
+    assert_eq!(surface.known_solid_selection(), Some(r), "restoring the snapshot restores the proof");
+    surface.fill_rect(Rect::new(0, 0, 1, 1), &[1.0]);
+    assert_eq!(surface.known_solid_selection(), None, "another fill is not assumed to preserve shape");
+}
+
+#[test]
+fn a_solid_selection_proof_is_not_inferred_for_other_surfaces() {
+    for (format, default, fill) in
+        [(PixelFormat::GRAY8, 0.0, 0.5), (PixelFormat::GRAY8, 1.0, 1.0), (PixelFormat::new(ColorMode::Grayscale, SampleType::F32, false), 0.0, 1.0)]
+    {
+        let mut surface = Surface::with_default(format, &[default]);
+        surface.fill_rect(Rect::new(0, 0, 8, 8), &[fill]);
+        assert_eq!(surface.known_solid_selection(), None);
+    }
+    let mut surface = Surface::new(PixelFormat::GRAY8);
+    surface.fill_rect(Rect::EMPTY, &[1.0]);
+    assert_eq!(surface.known_solid_selection(), None);
 }
