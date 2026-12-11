@@ -180,18 +180,27 @@ fn parse_brush_timed(s: &Session, p: &Value, cmd: &str, timed: bool) -> Result<(
         .and_then(Value::as_array)
         .ok_or_else(|| bad(cmd, "missing `points`"))?
         .iter()
-        .filter_map(|v| {
-            let a = v.as_array()?;
-            let mut sp = StrokePoint::new(a.first()?.as_f64()?, a.get(1)?.as_f64()?, a.get(2).and_then(Value::as_f64).unwrap_or(1.0) as f32);
-            if timed {
-                sp.time = a.get(6).and_then(Value::as_f64).unwrap_or(0.0);
+        .filter_map(|v| match v {
+            Value::Array(a) => {
+                let mut sp = StrokePoint::new(a.first()?.as_f64()?, a.get(1)?.as_f64()?, a.get(2).and_then(Value::as_f64).unwrap_or(1.0) as f32);
+                if timed {
+                    sp.time = a.get(6).and_then(Value::as_f64).unwrap_or(0.0);
+                }
+                // The pressure-presence marker `dab_points` writes, as `paint.stroke` reads it: a mouse
+                // hold's repeats keep the Brush Pose pressure here as in the live stroke.
+                if let Some(present) = a.get(8).and_then(Value::as_f64) {
+                    sp.pressure_present = present == 1.0;
+                }
+                Some(sp)
             }
-            // The pressure-presence marker `dab_points` writes, as `paint.stroke` reads it: a mouse
-            // hold's repeats keep the Brush Pose pressure here as in the live stroke.
-            if let Some(present) = a.get(8).and_then(Value::as_f64) {
-                sp.pressure_present = present == 1.0;
+            Value::Object(_) => {
+                let mut sp: StrokePoint = serde_json::from_value(v.clone()).ok()?;
+                if !timed {
+                    sp.time = 0.0;
+                }
+                Some(sp)
             }
-            Some(sp)
+            _ => None,
         })
         .collect();
     if pts.is_empty() {
@@ -257,7 +266,7 @@ fn damage_json(r: Rect) -> Value {
 /// The brush every retouching command shares, plus the tool's own params.
 macro_rules! brush_params {
     ($extra:literal) => {
-        concat!("{", r#""points":[[x,y,pressure?],…],"size":1..5000 px=tool size,"hardness":0..100=tool hardness,"opacity":1..100=100,"flow":1..100=100,"spacing":1..1000 (% of size)=Brush Settings spacing,"smoothing":0..100|false=options bar Smoothing (false: off),"layer":id?=active,"target":"pixels"|"mask"|"filterMask"|"quickMask"|{"channel":i}=Channels panel target"#, $extra, "}")
+        concat!("{", r#""points":[[x,y,pressure?,tiltX?,tiltY?,rotation?,timeMs?,wheel?,pressurePresent?],…],"size":1..5000 px=tool size,"hardness":0..100=tool hardness,"opacity":1..100=100,"flow":1..100=100,"spacing":1..1000 (% of size)=Brush Settings spacing,"smoothing":0..100|false=options bar Smoothing (false: off),"layer":id?=active,"target":"pixels"|"mask"|"filterMask"|"quickMask"|{"channel":i}=Channels panel target"#, $extra, "}")
     };
 }
 
