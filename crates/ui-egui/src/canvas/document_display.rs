@@ -738,6 +738,7 @@ fn canvas_controls(
         if primary {
             drawn |= crate::transform_task_bar::show(app, ui, bar_area);
             drawn |= crate::shape_task_bar::show(app, ui, bar_area);
+            drawn |= crate::tools::gradient_task_bar::show(app, ui, bar_area);
             drawn |= crate::tools::type_tool::task_bar::show(app, ui, bar_area);
             drawn |= crate::tools::adjustment_brush::task_bar(app, ui, bar_area);
         }

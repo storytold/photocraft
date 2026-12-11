@@ -212,7 +212,7 @@ fn preset_arrow(ui: &mut egui::Ui, swatch: egui::Rect) -> Option<egui::Pos2> {
 /// arrow's popup too.
 fn preset_picker(app: &mut PhotocraftApp, ui: &mut egui::Ui, at: egui::Pos2) {
     let mut open = true;
-    crate::panels::preset_browser::gradient_picker_at(app, ui, at, &mut open);
+    let _ = crate::panels::preset_browser::gradient_picker_at(app, ui, at, &mut open, &crate::panels::preset_browser::GradientPickerFor::Tool);
     if !open && let Some(popup) = ui.data(|data| data.get_temp::<PresetPopup>(preset_popup_id())) {
         keep_popup(ui, PresetPopup { open: false, ..popup });
     }

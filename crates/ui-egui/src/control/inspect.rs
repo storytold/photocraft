@@ -118,7 +118,8 @@ pub fn inspect(app: &PhotocraftApp, ctx: &egui::Context) -> Value {
         .task_bar_shown
         .filter(|_| still)
         .or_else(|| crate::transform_task_bar::shown_rect(app, app.ctx()))
-        .or_else(|| crate::shape_task_bar::shown_rect(app, app.ctx()));
+        .or_else(|| crate::shape_task_bar::shown_rect(app, app.ctx()))
+        .or_else(|| crate::tools::gradient_task_bar::shown_rect(app, app.ctx()));
     let frame_bar = if task_bar_rect.is_none() { crate::frame_tool::task_bar::shown(app, ctx) } else { None };
     let task_bar_rect = task_bar_rect.or_else(|| frame_bar.as_ref().map(|(rect, _)| [rect.min.x, rect.min.y, rect.max.x, rect.max.y]));
     // The contextual task bar's visibility, screen points, and saved location (#10890).

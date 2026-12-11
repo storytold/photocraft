@@ -1,0 +1,299 @@
+//! A gradient fill layer's contextual task bar through the real canvas, its widgets and the gradient commands.
+
+use craft::behavior::kurbo::Point;
+use egui_kittest::Harness;
+use egui_kittest::kittest::Queryable;
+use photocraft_doc::{Fill, GradientStyle, LayerContent, LayerId};
+use serde_json::json;
+
+use crate::PhotocraftApp;
+use crate::app::framework::BuildApp as _;
+use crate::state::Tool;
+
+type AppHarness = Harness<'static, Box<PhotocraftApp>>;
+
+const WINDOW: egui::Vec2 = egui::vec2(1200.0, 900.0);
+
+/// An 800 x 600 document with an empty pixel layer made a red to blue Gradient Fill layer by a Gradient drag from `from`
+/// to `to`, selected, at 100 % with `tool`.
+fn harness_with(tool: Tool, from: [f32; 2], to: [f32; 2]) -> (AppHarness, LayerId) {
+    let mut app = PhotocraftApp::new(photocraft_engine::Session::new(), crate::Services::default());
+    app.run("file.new", json!({"width": 800, "height": 600})).unwrap();
+    app.run("layer.new.layer", json!({})).unwrap();
+    app.session.tools.foreground = [1.0, 0.0, 0.0, 1.0];
+    app.session.tools.background = [0.0, 0.0, 1.0, 1.0];
+    let id = app.run("gradient.fill.create", json!({"from": from, "to": to})).unwrap()["layer"].as_u64().unwrap();
+    app.sync_views();
+    app.ui.extras.rulers = false;
+    app.ui.tool = tool;
+    let mut h = Harness::builder().with_context(app.ctx().clone()).with_size(WINDOW).build_app(
+        |ui, app: &mut PhotocraftApp| {
+            egui::CentralPanel::default().show(ui, |ui| crate::canvas::testing::document_area(app, ui));
+        },
+        app,
+    );
+    h.run_steps(4);
+    let v = &mut h.state_mut().ui.views[0];
+    v.zoom = 1.0;
+    v.center = [400.0, 300.0];
+    v.clear_pending();
+    h.run_steps(4);
+    (h, LayerId(id))
+}
+
+fn harness(tool: Tool) -> (AppHarness, LayerId) {
+    harness_with(tool, [200.0, 300.0], [600.0, 300.0])
+}
+
+fn bar(h: &AppHarness) -> Option<[f32; 4]> {
+    crate::tools::gradient_task_bar::shown_rect(h.state(), &h.ctx)
+}
+
+/// `ui.inspect`'s `taskBar`, through the control channel.
+fn inspect_task_bar(h: &mut AppHarness) -> serde_json::Value {
+    let ctx = h.ctx.clone();
+    let (request, _reply) = crate::control::ControlRequest::new("ui.inspect", json!({}));
+    let crate::control::Reply::Done(reply) = crate::control::handle(h.state_mut(), &ctx, &request) else { panic!("ui.inspect replies at once") };
+    reply["result"]["taskBar"].clone()
+}
+
+fn history(h: &AppHarness) -> usize {
+    h.state().session.active().unwrap().history.past_len()
+}
+
+fn fill(h: &AppHarness, id: LayerId) -> Fill {
+    match &h.state().session.active().unwrap().doc.layer(id).unwrap().content {
+        LayerContent::Fill(f @ Fill::Gradient { .. }) => f.clone(),
+        other => panic!("not a gradient fill: {other:?}"),
+    }
+}
+
+/// The fill's layout: style, angle, scale and offset.
+fn layout(f: &Fill) -> (GradientStyle, f32, f32, (f32, f32)) {
+    let Fill::Gradient { style, angle, scale, offset, .. } = f else { panic!("a gradient") };
+    (*style, *angle, *scale, *offset)
+}
+
+fn screen(h: &AppHarness, x: f64, y: f64) -> egui::Pos2 {
+    crate::canvas::testing::view(h.state()).unwrap().to_screen(Point::new(x, y))
+}
+
+/// The left edge of the widget named `label` on screen.
+fn left(h: &AppHarness, label: &str) -> f32 {
+    h.query_all_by_label(label).next().unwrap_or_else(|| panic!("no {label}")).rect().min.x
+}
+
+/// A pointer click on the middle of the widget named `label`.
+fn click_at(h: &mut AppHarness, label: &str) {
+    let at = h.get_by_label(label).rect().center();
+    h.event(egui::Event::PointerMoved(at));
+    h.run_steps(1);
+    for pressed in [true, false] {
+        h.event(egui::Event::PointerButton { pos: at, button: egui::PointerButton::Primary, pressed, modifiers: egui::Modifiers::NONE });
+        h.run_steps(1);
+    }
+    h.run_steps(3);
+}
+
+/// Picks `style` from the bar's style select.
+fn pick_style(h: &mut AppHarness, style: &str) {
+    h.get_by_label("Gradient style").click();
+    h.run_steps(3);
+    h.get_by_label(style).click();
+    h.run_steps(4);
+}
+
+#[test]
+fn the_bar_shows_for_the_gradient_move_and_brush_tools_and_inspect_reports_it() {
+    for tool in [Tool::Gradient, Tool::Move, Tool::Brush] {
+        let (mut h, _) = harness(tool);
+        let rect = bar(&h).unwrap_or_else(|| panic!("{tool:?}: a selected gradient fill layer shows the bar"));
+        let inspected = inspect_task_bar(&mut h);
+        assert_eq!((inspected["visible"].as_bool(), inspected["rect"].clone()), (Some(true), json!(rect)), "{tool:?}: ui.inspect reports the bar");
+    }
+}
+
+#[test]
+fn the_controls_come_in_the_reference_order() {
+    let (h, _) = harness(Tool::Gradient);
+    let order = ["Gradient preset", "Gradient presets", "Gradient style", "Reverse", "Properties", "More options"];
+    let xs: Vec<f32> = order.iter().map(|label| left(&h, label)).collect();
+    assert!(xs.windows(2).all(|w| w[0] < w[1]), "left to right {order:?}: {xs:?}");
+}
+
+#[test]
+fn no_bar_for_a_hidden_lock_all_or_mask_targeted_fill_layer_a_pixel_layer_crop_or_the_bar_off() {
+    let (mut h, id) = harness(Tool::Gradient);
+    h.state_mut().run("layer.hideLayers", json!({"layer": id.0})).unwrap();
+    h.run_steps(3);
+    assert!(bar(&h).is_none(), "a hidden fill layer: no bar");
+
+    let (mut h, _) = harness(Tool::Gradient);
+    h.state_mut().run("layer.lockLayers", json!({"all": true})).unwrap();
+    h.run_steps(3);
+    assert!(bar(&h).is_none(), "Lock All: no bar");
+
+    let (mut h, id) = harness(Tool::Gradient);
+    assert!(h.state().session.active().unwrap().doc.layer(id).unwrap().mask.is_some(), "the fill layer has its default mask");
+    h.state_mut().ui.mask_target = true;
+    h.run_steps(3);
+    assert!(bar(&h).is_none(), "the mask targeted: no bar");
+
+    let (mut h, _) = harness(Tool::Gradient);
+    h.state_mut().run("layer.new.layer", json!({})).unwrap();
+    h.run_steps(3);
+    assert!(bar(&h).is_none(), "a pixel layer is not this bar's");
+
+    let (mut h, _) = harness(Tool::Crop);
+    h.run_steps(2);
+    assert!(bar(&h).is_none(), "the Crop tool has its own bar");
+
+    let (mut h, _) = harness(Tool::Gradient);
+    h.state_mut().ui.panels.context_task_bar = false;
+    h.run_steps(3);
+    assert!(bar(&h).is_none(), "Window > Contextual Task Bar off: no bar");
+}
+
+#[test]
+fn the_bar_hangs_centred_close_under_the_gradient_line() {
+    for (from, to) in [([200.0, 300.0], [600.0, 300.0]), ([300.0, 200.0], [500.0, 300.0])] {
+        let (h, _) = harness_with(Tool::Gradient, from, to);
+        let rect = bar(&h).expect("the bar shows");
+        let (a, b) = (screen(&h, from[0].into(), from[1].into()), screen(&h, to[0].into(), to[1].into()));
+        let (mid, lowest) = ((a.x + b.x) / 2.0, a.y.max(b.y));
+        let centre = (rect[0] + rect[2]) / 2.0;
+        assert!((centre - mid).abs() < 2.0, "{from:?}-{to:?}: centred on the line: bar centre {centre} vs line middle {mid}");
+        assert!(rect[1] > lowest, "{from:?}-{to:?}: below the line: bar top {} vs line bottom {lowest}", rect[1]);
+        assert!(rect[1] - lowest < 50.0, "{from:?}-{to:?}: close under the line: {}", rect[1] - lowest);
+    }
+}
+
+#[test]
+fn radial_hangs_the_bar_under_the_circle_kept_inside_the_view() {
+    let (mut h, _) = harness(Tool::Gradient);
+    pick_style(&mut h, "Radial");
+    h.run_steps(3);
+    let rect = bar(&h).expect("the bar shows");
+    // A circle of radius 400 round (200, 300) runs past the view's bottom: the bar is raised to stay inside the window,
+    // over the circle's lower part, and stays below the centre rather than flipping above the control.
+    let circle_bottom = screen(&h, 200.0, 700.0).y;
+    assert!(rect[3] <= WINDOW.y && rect[1] < circle_bottom, "kept inside the view: {rect:?}, circle bottom {circle_bottom}");
+    assert!(rect[1] > screen(&h, 200.0, 300.0).y, "below the centre: {rect:?}");
+
+    // A smaller circle that fits: the bar hangs below it, centred on its centre.
+    let (mut h, _) = harness_with(Tool::Gradient, [400.0, 200.0], [500.0, 200.0]);
+    pick_style(&mut h, "Radial");
+    h.run_steps(3);
+    let rect = bar(&h).expect("the bar shows");
+    let (centre, bottom) = (screen(&h, 400.0, 200.0), screen(&h, 400.0, 300.0).y);
+    assert!(rect[1] > bottom && rect[1] - bottom < 50.0, "close under the circle's bottom {bottom}: {rect:?}");
+    assert!(((rect[0] + rect[2]) / 2.0 - centre.x).abs() < 2.0, "centred on the circle's centre {}: {rect:?}", centre.x);
+}
+
+#[test]
+fn without_the_line_the_bar_stays_where_it_was() {
+    let (mut h, id) = harness(Tool::Gradient);
+    let before = bar(&h).expect("the bar shows");
+    h.state_mut().ui.tool = Tool::Move;
+    h.run_steps(3);
+    assert_eq!(bar(&h), Some(before), "switching to Move keeps the bar's place");
+    // An edit made with no line on the canvas leaves the bar where it was.
+    h.state_mut().run("gradient.fill.set", json!({"layer": id.0, "from": [100.0, 100.0], "to": [300.0, 100.0]})).unwrap();
+    h.run_steps(3);
+    assert_eq!(bar(&h), Some(before), "the bar stays while the line is off the canvas");
+    // Back on the Gradient tool, the bar follows the line again.
+    h.state_mut().ui.tool = Tool::Gradient;
+    h.run_steps(3);
+    let after = bar(&h).expect("the bar shows");
+    assert!(after[1] < before[1], "the bar follows the moved line up: {after:?} vs {before:?}");
+}
+
+#[test]
+fn a_preset_click_changes_the_stops_in_one_step_and_keeps_the_layout_and_the_picker() {
+    let (mut h, id) = harness(Tool::Gradient);
+    let before_fill = fill(&h, id);
+    let selected_before = h.state().ui.presets_ui.selected.get("gradients").cloned();
+    h.get_by_label("Gradient presets").click();
+    h.run_steps(3);
+    let before = history(&h);
+    click_at(&mut h, "Black, White");
+    assert_eq!(history(&h), before + 1, "one history step");
+    let after_fill = fill(&h, id);
+    let (Fill::Gradient { stops: a, .. }, Fill::Gradient { stops: b, .. }) = (&before_fill, &after_fill) else { panic!("a gradient fill") };
+    assert_ne!(a, b, "the stops changed");
+    let grey = |c: &photocraft_doc::Color, v: f32| c.to_rgb().iter().all(|ch| (ch - v).abs() < 1e-3);
+    assert!(b.first().is_some_and(|(_, c)| grey(c, 0.0)) && b.last().is_some_and(|(_, c)| grey(c, 1.0)), "black to white now");
+    assert_eq!(layout(&after_fill), layout(&before_fill), "style, angle, scale and offset stay");
+    assert!(h.query_by_label("Foreground to Transparent").is_some(), "the picker stays open");
+    assert_eq!(h.state().ui.presets_ui.selected.get("gradients").cloned(), selected_before, "the Gradients panel's selection stays");
+
+    // A preset with transparency brings its opacity stops.
+    click_at(&mut h, "Foreground to Transparent");
+    let Fill::Gradient { opacity_stops, .. } = fill(&h, id) else { panic!("a gradient fill") };
+    assert!(opacity_stops.iter().any(|(_, a)| *a < 0.5), "the opacity stops follow the preset: {opacity_stops:?}");
+}
+
+#[test]
+fn the_style_select_and_reverse_each_add_one_step_and_keep_the_rest() {
+    let (mut h, id) = harness(Tool::Gradient);
+    let before_fill = fill(&h, id);
+    let before = history(&h);
+    pick_style(&mut h, "Radial");
+    assert_eq!(history(&h), before + 1, "one history step for the style");
+    let after_fill = fill(&h, id);
+    let (Fill::Gradient { stops: a, reverse: ra, .. }, Fill::Gradient { stops: b, style, reverse: rb, .. }) = (&before_fill, &after_fill) else {
+        panic!("a gradient fill")
+    };
+    assert_eq!((*style, b, rb), (GradientStyle::Radial, a, ra), "the style changed; stops and Reverse stay");
+    let handles = |f: &Fill| photocraft_compose::gradient_fill::fill_handles(f, photocraft_geom::Rect::new(0, 0, 800, 600)).unwrap().0;
+    let (s0, s1) = (handles(&before_fill), handles(&after_fill));
+    assert!((s0[0] - s1[0]).abs() < 0.5 && (s0[1] - s1[1]).abs() < 0.5, "the start becomes the centre: {s0:?} vs {s1:?}");
+
+    let before = history(&h);
+    h.get_by_label("Reverse").click();
+    h.run_steps(4);
+    assert_eq!(history(&h), before + 1, "one history step for Reverse");
+    let reversed = fill(&h, id);
+    let Fill::Gradient { reverse, stops, .. } = &reversed else { panic!("a gradient fill") };
+    assert!(*reverse, "Reverse is on");
+    assert_eq!((stops, layout(&reversed)), (b, layout(&after_fill)), "the stops are not reordered and the layout stays");
+    h.get_by_label("Reverse").click();
+    h.run_steps(4);
+    assert_eq!(history(&h), before + 2);
+    assert!(matches!(fill(&h, id), Fill::Gradient { reverse: false, .. }), "a second click turns it off");
+}
+
+#[test]
+fn properties_shows_the_properties_panel_without_a_history_step() {
+    let (mut h, _) = harness(Tool::Gradient);
+    let ctx = h.ctx.clone();
+    crate::menus::invoke(h.state_mut(), &ctx, "window.panel.properties", json!({"show": false})).unwrap();
+    h.run_steps(2);
+    assert!(!crate::panels::panel_docking::is_shown(h.state(), "properties"));
+    let before = history(&h);
+    h.get_by_label("Properties").click();
+    h.run_steps(4);
+    assert!(crate::panels::panel_docking::is_shown(h.state(), "properties"), "the Properties panel shows");
+    assert_eq!(history(&h), before, "no history step");
+}
+
+#[test]
+fn the_pickers_new_button_makes_a_preset_of_the_layers_own_colours() {
+    use photocraft_engine::presets::PresetsExt as _;
+    use photocraft_engine::presets::gradients::StopColor;
+    let (mut h, _) = harness(Tool::Gradient);
+    let count = |h: &AppHarness| h.state().session.presets().gradients.iter().map(|group| group.items.len()).sum::<usize>();
+    let before = count(&h);
+    h.get_by_label("Gradient presets").click();
+    h.run_steps(3);
+    h.get_by_label("New Gradient…").click();
+    h.run_steps(4);
+    assert_eq!(count(&h), before + 1, "one new preset");
+    let presets = &h.state().session.presets().gradients;
+    let added = presets.iter().flat_map(|group| &group.items).find(|preset| preset.name.starts_with("Custom")).expect("the new preset");
+    // The layer's red and blue as they are, not stops that follow the foreground and background colours.
+    let colors: Vec<StopColor> = added.stops.iter().map(|(_, c)| *c).collect();
+    assert!(colors.iter().all(|c| matches!(c, StopColor::Rgb(_))), "plain colours: {colors:?}");
+    assert!(matches!(colors.first(), Some(StopColor::Rgb(rgb)) if rgb[0] > 0.9 && rgb[2] < 0.1), "starts red: {colors:?}");
+    assert!(matches!(colors.last(), Some(StopColor::Rgb(rgb)) if rgb[2] > 0.9 && rgb[0] < 0.1), "ends blue: {colors:?}");
+}
