@@ -137,12 +137,13 @@ fn whole_box(rect: &Rect, whole: bool) -> Option<Rect> {
 }
 
 /// Whether a drag of `kind` lands on whole pixels. The Triangle (#13370), Rectangle (#13346),
-/// Polygon (#13326) and Star (#16869) drags keep their fractions with Align Edges off in Shape mode;
-/// the other Shape tools' drags (the framework's drag lands them on pixels), and a greyed checkbox,
-/// still snap.
+/// Polygon (#13326), Star (#16869) and Custom Shape (#13470) drags keep their fractions with Align
+/// Edges off in Shape mode; the other Shape tools' drags, and a greyed checkbox, still snap. The
+/// drag tool keeps the box on whole pixels or not by it (`host::configure`), and the commit snaps
+/// by it ([`snapped`]).
 pub(super) fn snaps_to_pixels(app: &PhotocraftApp, kind: ShapeKind) -> bool {
     let o = &app.ui.tool_options;
-    !(matches!(kind, ShapeKind::Triangle | ShapeKind::Rectangle | ShapeKind::Polygon | ShapeKind::Star)
+    !(matches!(kind, ShapeKind::Triangle | ShapeKind::Rectangle | ShapeKind::Polygon | ShapeKind::Star | ShapeKind::Custom)
         && o.shape_mode == super::VectorMode::Shape
         && !o.align_edges)
 }

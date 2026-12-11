@@ -75,13 +75,16 @@ fn configure(app: &PhotocraftApp, state: &mut VectorTools) -> Which {
             Tool::Star => (o.star_points.clamp(3, 20), 0.5),
             _ => (o.polygon_sides, 1.0),
         };
-        let mut options = ShapeDragOptions::new(super::kind_of(tool))
+        let kind = super::kind_of(tool);
+        let mut options = ShapeDragOptions::new(kind)
             // The Triangle tool keeps its own radius (#13355).
             .corner_radius(f64::from(if tool == Tool::Triangle { o.triangle_corner_radius } else { o.corner_radius }))
             .sides(sides)
             .star_ratio(ratio)
             .line_weight(f64::from(o.line_weight))
-            .mode(o.shape_mode);
+            .mode(o.shape_mode)
+            // Align Edges off keeps the drag's fractions, in the preview as in the commit.
+            .whole_pixels(super::shapes::snaps_to_pixels(app, kind));
         // The gear belongs to the Rectangle tool alone.
         if tool == Tool::Rectangle {
             options = options.constraints(super::shapes::constraints_of(o));
