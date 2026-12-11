@@ -324,6 +324,7 @@ pub(crate) fn current(app: &PhotocraftApp, tool: Tool) -> Option<Item> {
         // This menu has no Behind row for the Gradient, so no row is checked rather than Normal (#12011).
         Tool::Gradient if o.gradient_behind => Item::Behind,
         Tool::Gradient => Item::Blend(o.gradient_blend_mode),
+        Tool::PaintBucket if crate::panels::options_bar::fill::bucket_background_normal(app) => Item::Blend(BlendMode::Normal),
         Tool::PaintBucket if o.bucket_clear => Item::Clear,
         // This menu has no Behind row for the bucket yet, so no row is checked rather than Normal.
         Tool::PaintBucket if o.bucket_behind => Item::Behind,
@@ -400,6 +401,10 @@ pub(crate) fn choose(app: &mut PhotocraftApp, item: Item) {
     let tool = app.ui.tool;
     let pos = app.ui.canvas_tool_menu.take().filter(|m| matches!(m.kind, MenuKind::BrushMode { .. })).map(|m| m.pos);
     if !context_enabled(app, item) {
+        return;
+    }
+    // Normal is already shown on this Background. Picking it keeps Clear/Behind for the next layer.
+    if tool == Tool::PaintBucket && item == Item::Blend(BlendMode::Normal) && crate::panels::options_bar::fill::bucket_background_normal(app) {
         return;
     }
     crate::paint_mouse::sync_tool_brush(app);
