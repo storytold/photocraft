@@ -143,7 +143,7 @@ fn a_mask_typed_into_after_an_empty_start_still_becomes_the_selection() {
 /// Backward), or bring the working layer back after the session ended (Toggle Last State).
 #[test]
 fn a_history_step_after_an_empty_mask_keeps_the_edit_before_it() {
-    for id in ["history.stepBackward", "edit.toggleLastState"] {
+    for id in ["history.stepBackward", "history.undo", "edit.toggleLastState"] {
         for (tool, paragraph) in cases() {
             let what = format!("{id}, {tool:?}, paragraph={paragraph}");
             let mut app = new_app(tool);
