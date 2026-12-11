@@ -161,6 +161,18 @@ fn move_controls_can_transform_an_overset_paragraph() {
 }
 
 #[test]
+fn warp_on_an_overset_paragraph_says_it_cannot_warp() {
+    let (mut app, ctx, _) = fixture();
+    let created = app.run("type.create", json!({"box": [150, 175, 125, 38], "text": "Sample", "size": 72})).unwrap();
+    let id = LayerId(created["layer"].as_u64().unwrap());
+    assert!(bounds(&app, id).is_empty(), "all of the text is overset");
+    app.ui.status.clear();
+    crate::transform_tool::begin_warp(&mut app, &ctx).unwrap();
+    assert!(app.ui.transform.as_ref().is_some_and(|t| t.session.warp().is_none()), "no warp opens over text that does not paint");
+    assert!(!app.ui.status.is_empty(), "the refusal is reported");
+}
+
+#[test]
 fn empty_layers_still_have_no_free_transform_box() {
     let (mut app, ctx, _) = fixture();
     for (command, params) in [("layer.new.layer", json!({})), ("type.create", json!({"box": [150, 175, 125, 38], "text": " ", "size": 72}))] {
