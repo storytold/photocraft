@@ -301,7 +301,7 @@ pub(crate) fn show_canvas(app: &mut PhotocraftApp, ui: &mut egui::Ui, show: fn(&
 /// The version of the document area, which keys its view and, through `DockPanels::content`, the docked tree it sits
 /// in. It holds what the tabs and every shown canvas draw that can change while no input reaches the area and its run
 /// asked for no pass: what every slot holds ([`version`]); each document's revision and unsaved mark (the tabs, the
-/// arranged panes); each view as stored, with the view commands queued for its next pass and a zoom ease asked; the
+/// arranged panes); each view as stored, with the view commands queued for its next pass and its requested zoom motion (an ease or a direct jump); the
 /// document windows, the arrangement and its dividers; the View menu's options and the panels shown (the scroll bars
 /// go with the screen mode); the tool options and the on-canvas state of the tools (a transform box, a crop frame and whether its crop is pending, a pen draft, the
 /// type caret, a picked guide, the samplers, slices, frames and artboards), whose drags and keys change them without a

@@ -45,8 +45,8 @@ pub(super) fn navigator(app: &mut PhotocraftApp, ui: &mut egui::Ui) {
         if let Some(target) = target {
             let zoom = (view.zoom * f64::from(ppp)) as f32;
             if (zoom - target.zoom).abs() > target.zoom.abs() * 1e-5 {
-                // The held slider reads the displayed zoom each pass. Feeding an eased intermediate
-                // value back instead of its last proposal would cancel the gesture.
+                // A gesture reads the displayed zoom each pass. Feeding an eased intermediate value
+                // back instead of its last proposal would cancel it, so every gesture event jumps.
                 if edit.id().is_some() {
                     target.request_zoom_jump();
                 } else {

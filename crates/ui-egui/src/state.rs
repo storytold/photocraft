@@ -130,7 +130,7 @@ pub struct View {
     /// A discrete zoom command asks the canvas to ease to the camera above; never persisted.
     #[serde(skip)]
     pub(crate) zoom_animating: bool,
-    /// A continuous zoom moved the camera directly and takes over from any ease in progress.
+    /// A Navigator gesture moved the camera directly, or froze it, and takes over from any ease in progress.
     #[serde(skip)]
     pub(crate) zoom_jumping: bool,
     /// Optional document/screen anchor for a pointer-centred Zoom-tool transition.

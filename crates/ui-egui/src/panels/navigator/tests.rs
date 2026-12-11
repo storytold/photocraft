@@ -1,6 +1,7 @@
 //! The Navigator panel on the whole app: its zoom row shows the canvas's eased camera, and its buttons
 //! follow General › Animated Zoom.
 
+use craft::ui::canvas::easing_view;
 use egui::accesskit::Role;
 use egui::{pos2, vec2};
 use egui_kittest::Harness;
@@ -69,6 +70,10 @@ fn navigator_zoom_slider_follows_a_held_drag_with_animated_zoom_on_or_off() {
                 (shown - view.zoom).abs() <= view.zoom * 1e-5,
                 "displayed zoom {shown} must follow the slider target {} during the drag (Animated Zoom: {animated_zoom})",
                 view.zoom,
+            );
+            assert!(
+                easing_view(app.ctx(), CanvasHost::primary(app, 0).canvas_id()).is_none(),
+                "no zoom ease may run during the drag, or the slider reads an eased zoom (Animated Zoom: {animated_zoom})",
             );
             if let Some(last) = last {
                 assert!(view.zoom > last, "one held drag must keep changing zoom: {last} -> {} (Animated Zoom: {animated_zoom})", view.zoom);
