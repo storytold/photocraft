@@ -211,6 +211,8 @@ fn add_to_a_full_tileless_selection_keeps_it_selected() {
     let floats = vec![1.0; region.mask.len()];
     let banded = combine_band(Some(&old), &floats, bbox, SelectionMode::Add).expect("Add band must not deselect a full selection");
     assert_eq!(banded.pixel(1000, 1000), vec![1.0]);
+    let scaled = combine_band_scaled(Some(&old), &floats, bbox, SelectionMode::Add).expect("a scaled Add band must not deselect a full selection");
+    assert_eq!(scaled.pixel(1000, 1000), vec![1.0]);
 }
 
 #[test]
