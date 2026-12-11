@@ -4057,7 +4057,80 @@ fn tysh_rebuild_keeps_paragraph_keys_the_model_does_not_hold() {
         assert_eq!(p.get("WordSpacing").and_then(E::as_array).map(<[E]>::len), Some(3));
     }
     let justification = |i: usize| runs[i].path(&["ParagraphSheet", "Properties", "Justification"]).and_then(E::as_i64);
-    assert_ne!(justification(0), justification(1), "the edited alignment is written");
+    assert_eq!(justification(0), Some(2), "the edited alignment is written");
+    assert_eq!(justification(1), Some(0));
+}
+
+/// #6129: the kept keys follow their text when an edit changes its length, not the offset where
+/// the paragraph or style run now starts.
+#[test]
+fn tysh_rebuild_keeps_keys_with_their_text_when_the_length_changes() {
+    use crate::engine_data::Value as E;
+    let paragraph_file = with_engine_data(
+        &TextLayer {
+            paragraphs: vec![
+                ParagraphRun { len: 4, style: ParagraphStyle::default() },
+                ParagraphRun { len: 3, style: ParagraphStyle { align: TextAlign::Right, ..Default::default() } },
+            ],
+            ..point("One\nTwo", 20.0)
+        },
+        |e| {
+            let Some(E::Array(runs)) = e.get_mut("EngineDict").and_then(|d| d.get_mut("ParagraphRun")).and_then(|r| r.get_mut("RunArray")) else {
+                panic!("paragraph runs")
+            };
+            for (i, r) in runs.iter_mut().enumerate() {
+                r.get_mut("ParagraphSheet").and_then(|s| s.get_mut("Properties")).unwrap().set("Zone", E::Real(30.0 + i as f64));
+            }
+        },
+    );
+    let zones = |text: &str, lens: &[usize]| {
+        let paragraphs = lens.iter().map(|len| ParagraphRun { len: *len, style: ParagraphStyle::default() }).collect();
+        let e = rebuilt_engine_data(&TextLayer { text: text.into(), paragraphs, ..paragraph_file.clone() });
+        let runs = e.path(&["EngineDict", "ParagraphRun", "RunArray"]).and_then(E::as_array).unwrap().to_vec();
+        runs.iter().map(|r| r.path(&["ParagraphSheet", "Properties", "Zone"]).and_then(E::as_f64)).collect::<Vec<_>>()
+    };
+    let inserted = zones("Zero\nOne\nTwo", &[5, 4, 3]);
+    assert_eq!(inserted[1..], [Some(30.0), Some(31.0)], "text inserted before the paragraphs");
+    assert_eq!(zones("Two", &[3]), [Some(31.0)], "the first paragraph deleted");
+
+    let sized = |size_pt| CharStyle { font_family: "Inter".into(), size_pt, ..Default::default() };
+    let source = TextLayer { runs: vec![TextRun { len: 3, style: sized(20.0) }, TextRun { len: 1, style: sized(30.0) }], ..point("XXAB", 20.0) };
+    let style_file = with_engine_data(&source, |e| {
+        let Some(E::Array(runs)) = e.get_mut("EngineDict").and_then(|d| d.get_mut("StyleRun")).and_then(|r| r.get_mut("RunArray")) else {
+            panic!("style runs")
+        };
+        for (r, language) in runs.iter_mut().zip([1, 2]) {
+            r.get_mut("StyleSheet").and_then(|s| s.get_mut("StyleSheetData")).unwrap().set("Language", E::Int(language));
+        }
+    });
+    let languages = |text: &str, runs: Vec<TextRun>| {
+        let e = rebuilt_engine_data(&TextLayer { text: text.into(), runs, ..style_file.clone() });
+        let runs = e.path(&["EngineDict", "StyleRun", "RunArray"]).and_then(E::as_array).unwrap().to_vec();
+        runs.iter().map(|r| r.path(&["StyleSheet", "StyleSheetData", "Language"]).and_then(E::as_i64)).collect::<Vec<_>>()
+    };
+    let two = |a, b| vec![TextRun { len: a, style: sized(20.0) }, TextRun { len: b, style: sized(30.0) }];
+    assert_eq!(languages("AB", two(1, 1)), [Some(1), Some(2)], "text deleted before the runs");
+    assert_eq!(languages("XXXXXAB", two(6, 1)), [Some(1), Some(2)], "text inserted before the runs");
+}
+
+/// #6129: a template whose run lengths don't pair up with its runs can't say which run covers a
+/// place, so no keys are kept from it.
+#[test]
+fn tysh_rebuild_ignores_a_template_with_malformed_run_lengths() {
+    use crate::engine_data::Value as E;
+    let sized = |size_pt| CharStyle { font_family: "Inter".into(), size_pt, ..Default::default() };
+    let source = TextLayer { runs: vec![TextRun { len: 1, style: sized(20.0) }, TextRun { len: 1, style: sized(30.0) }], ..point("AB", 20.0) };
+    let file = with_engine_data(&source, |e| {
+        let sr = e.get_mut("EngineDict").and_then(|d| d.get_mut("StyleRun")).unwrap();
+        let Some(E::Array(runs)) = sr.get_mut("RunArray") else { panic!("style runs") };
+        for (r, no_break) in runs.iter_mut().zip([true, false]) {
+            r.get_mut("StyleSheet").and_then(|s| s.get_mut("StyleSheetData")).unwrap().set("NoBreak", E::Bool(no_break));
+        }
+        sr.set("RunLengthArray", E::Array(vec![E::Int(1)]));
+    });
+    let e = rebuilt_engine_data(&TextLayer { text: "AC".into(), ..file });
+    let runs = e.path(&["EngineDict", "StyleRun", "RunArray"]).and_then(E::as_array).unwrap();
+    assert!(runs.iter().all(|r| r.path(&["StyleSheet", "StyleSheetData", "NoBreak"]).is_none()));
 }
 
 /// #6129: when an edit splits a style run, every new run keeps the style keys the model doesn't
@@ -4104,6 +4177,18 @@ fn tysh_rebuild_keeps_the_platform_antialias_number() {
     let number = |l: &TextLayer| rebuilt_engine_data(l).path(&["EngineDict", "AntiAlias"]).and_then(E::as_i64);
     assert_eq!(number(&TextLayer { text: "Edited".into(), ..file.clone() }), Some(7));
     assert_eq!(number(&TextLayer { antialias: AntiAlias::Crisp, ..file }), Some(1));
+}
+
+/// #6129: only a whole number in the range the format uses is kept for a platform mode.
+#[test]
+fn tysh_rebuild_writes_smooth_for_an_unusable_platform_antialias_number() {
+    use crate::engine_data::Value as E;
+    let source = TextLayer { antialias: AntiAlias::Windows, ..point("Type", 20.0) };
+    for bad in [-5.0, 7.5, 1e300, 4.5] {
+        let file = with_engine_data(&source, |e| e.get_mut("EngineDict").unwrap().set("AntiAlias", E::Real(bad)));
+        let number = rebuilt_engine_data(&TextLayer { text: "Edited".into(), ..file }).path(&["EngineDict", "AntiAlias"]).and_then(E::as_i64);
+        assert_eq!(number, Some(3), "{bad}");
+    }
 }
 
 /// #6129: the model can merge characters whose file runs differ only in keys it doesn't hold.
