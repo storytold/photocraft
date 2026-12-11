@@ -108,8 +108,9 @@ fn square_point(turns: f32, r: f32) -> (f32, f32) {
 }
 
 /// Hue/Saturation (not Colorize) on one Lab pixel's stored L, a, b (normalised as Lab surfaces
-/// store them) the way Photoshop evaluates it in a Lab document: Lightness scales L alone (towards
-/// 0 when lowered, towards 100 when raised), the hue turns around the square
+/// store them) the way the reference application evaluates it in a Lab document: Lightness scales L
+/// alone (towards 0 when lowered, towards 100 when raised; a 32-bit L above 100 keeps its value when
+/// raised), the hue turns around the square
 /// `max(|a|, |b|)` ([`square_hue`]) and Saturation scales that square's size as RGB Hue/Saturation
 /// scales its saturation (raising divides by `1 - s`, lowering multiplies by `1 + s`). The
 /// photoshop corpus's lab8 and lab16 hue-saturation.psd (Hue +40, Saturation +25, Lightness -10)
@@ -124,17 +125,22 @@ pub fn lab_hue_saturation(ch: &mut [f32; 3], hue: f32, saturation: f32, lightnes
         Some(t) => (lut(&t[0], h0), lut(&t[1], h0), lut(&t[2], h0)),
         None => (0.0, 0.0, 0.0),
     };
-    // A zero Lightness leaves L alone, so a 32-bit L above 1 survives a hue or saturation edit.
+    // L is not clamped here, so a 32-bit L above 1 keeps its range: lowering scales it towards 0,
+    // raising never pulls it back down to 1. Bounded depths clamp at the output.
     let lighten = |v: f32, l: f32| {
         let l = l.clamp(-1.0, 1.0);
-        let v = if l == 0.0 { v } else { v.clamp(0.0, 1.0) };
-        if l > 0.0 { v + (1.0 - v) * l } else { v * (1.0 + l) }
+        if l > 0.0 { v.max(v + (1.0 - v) * l) } else { v * (1.0 + l) }
     };
     let l = lighten(lighten(ch[0], lightness), dl);
     let scale = |v: f32, by: f32| {
         let by = by.clamp(-1.0, 1.0);
         if by > 0.0 { v / (1.0 - by).max(1.0 / 512.0) } else { v * (1.0 + by) }
     };
+    // No hue or saturation change keeps a and b as stored, out-of-range 32-bit chroma included.
+    if hue + dh == 0.0 && saturation == 0.0 && ds == 0.0 {
+        ch[0] = l;
+        return;
+    }
     let r = scale(scale(r, saturation), ds).min(128.0);
     let (a, b) = square_point(h0 + (hue + dh) / 360.0, r);
     *ch = [l, (a.clamp(-128.0, 127.0) + 128.0) / 255.0, (b.clamp(-128.0, 127.0) + 128.0) / 255.0];

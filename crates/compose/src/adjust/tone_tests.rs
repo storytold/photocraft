@@ -758,6 +758,31 @@ fn lab_hue_saturation_keeps_32_bit_highlights() {
 }
 
 #[test]
+fn lab_hue_saturation_lightness_keeps_32_bit_l_above_1() {
+    let run = |l: f32, lightness: f32| {
+        let mut ch = [l, 0.5, 0.5];
+        lab_hue_saturation(&mut ch, 0.0, 0.0, lightness, None);
+        ch[0]
+    };
+    // Lowering scales L, so a small cut keeps most of the range above 1.
+    assert!(run(1.5, -0.01) > 1.4, "Lightness -1 took L 1.5 to {}", run(1.5, -0.01));
+    assert!(run(1.5, -0.5) < 1.5, "Lightness -50 left L 1.5 at {}", run(1.5, -0.5));
+    // Raising moves L towards 100, never back down from above it.
+    assert!(run(1.5, 0.5) >= 1.5, "Lightness +50 took L 1.5 to {}", run(1.5, 0.5));
+    assert!(run(0.5, 0.5) > 0.5);
+}
+
+#[test]
+fn lab_hue_saturation_lightness_alone_keeps_out_of_range_chroma() {
+    // a = 200, beyond the stored -128..127 range a 32-bit document can still hold.
+    let ab = [(200.0 + 128.0) / 255.0, (-150.0 + 128.0) / 255.0];
+    let mut ch = [0.5, ab[0], ab[1]];
+    lab_hue_saturation(&mut ch, 0.0, 0.0, -0.1, None);
+    assert!(ch[0] < 0.5, "Lightness -10 left L at {}", ch[0]);
+    assert_eq!([ch[1], ch[2]], ab, "a Lightness-only edit moved a and b");
+}
+
+#[test]
 fn lab_invert_flips_l_a_and_b() {
     let got = in_lab(&Adjustment::Invert, lab(30.0, 12.0, -18.0));
     // n -> 1 - n: L -> 100 - L, a -> -a - 1, b -> -b - 1 (mirrored on the 0..255 grid).
