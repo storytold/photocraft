@@ -213,6 +213,12 @@ pub(crate) fn press(app: &mut PhotocraftApp, at: [f64; 2], mods: Modifiers) {
 /// Moves the pointer to `at`; a drag while the button is down.
 pub(crate) fn move_to(app: &mut PhotocraftApp, at: [f64; 2], mods: Modifiers) {
     shown(app);
+    move_to_in_shown_view(app, at, mods);
+}
+
+/// Drives one move and waits for its delivery. The caller must already have a settled view and
+/// verify that it stays fixed throughout the gesture.
+pub(crate) fn move_to_in_shown_view(app: &mut PhotocraftApp, at: [f64; 2], mods: Modifiers) {
     let pos = to_screen(app, at);
     WindowHost::of(&ctx(app)).inject_move(egui::ViewportId::ROOT, pos, held(mods), 0.0);
     settle(app);
