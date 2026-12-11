@@ -2417,6 +2417,106 @@ fn layer_effects_move_with_a_layer_overhanging_the_canvas() {
 }
 
 #[test]
+fn group_effects_move_with_the_group() {
+    // A group with a stack of effects dragged with the Move tool (#8334): each whole-pixel move
+    // reuses the group's maps instead of rebuilding every effect, and the result still matches
+    // the CPU. A move that also changes the group's shape rebuilds.
+    let Some(mut g) = gpu() else { return };
+    let mut d = fx_doc(200, 160, SampleType::U8);
+    let a = blob("a", d.pixel_format(), 70.0, 70.0, 26.0, [0.9, 0.4, 0.2]);
+    let b = noise_layer("b", PixelFormat::RGBA8, Rect::new(90, 60, 140, 110), 7, 0.5);
+    let mut grp = Layer::group("g", vec![a, b]);
+    grp.effects.items = vec![
+        Effect::DropShadow(shadow(BlendMode::Multiply, 0.8, 120.0, 6.0, 5.0, 0.0)),
+        Effect::OuterGlow(glow(FxPaint::Color(Color::rgb(1.0, 0.9, 0.2)), GlowTechnique::Softer, 10.0, 0.3, GlowSource::Edge)),
+        Effect::InnerGlow(glow(FxPaint::Gradient(gradient()), GlowTechnique::Softer, 7.0, 0.1, GlowSource::Edge)),
+        Effect::GradientOverlay { common: FxCommon::new(BlendMode::Normal, 0.6), gradient: gradient(), dither: false, interpolation: None },
+        Effect::Stroke(stroke(3.0, StrokePosition::Outside, FxPaint::Color(Color::rgb(0.0, 0.0, 0.0)))),
+    ];
+    d.layers.push(grp);
+    let move_children = |d: &mut Document, dx: i32, dy: i32| {
+        for child in d.layers[1].children_mut().unwrap() {
+            let s = child.surface().unwrap();
+            let moved = s.translated(dx, dy, s.content_bounds());
+            *child.surface_mut().unwrap() = moved;
+        }
+    };
+    let first = fx_check(&mut g, &d, "initial");
+    assert!(first.fx_programs > 0);
+    for (dx, dy) in [(3, 2), (5, -4), (-9, 7)] {
+        move_children(&mut d, dx, dy);
+        let s = fx_check(&mut g, &d, &format!("group moved by ({dx}, {dy})"));
+        assert_eq!(s.fx_programs, 0, "group moved by ({dx}, {dy}): {s:?}");
+    }
+    move_children(&mut d, 4, 4);
+    d.layers[1].children_mut().unwrap()[0].surface_mut().unwrap().fill_rect(Rect::new(70, 70, 80, 80), &[0.0, 0.0, 0.0, 0.0]);
+    let s = fx_check(&mut g, &d, "group moved and erased");
+    assert!(s.fx_programs > 0, "{s:?}");
+}
+
+#[test]
+fn group_bevel_texture_stays_in_place_when_the_group_moves() {
+    // An unlinked bevel texture is placed in document space: moving the group slides the bevel
+    // over it, so kept maps must not carry the old texture along with the shape.
+    let Some(mut g) = gpu() else { return };
+    let mut d = fx_doc(160, 120, SampleType::U8);
+    d.patterns.push(checker_pattern());
+    let a = blob("a", d.pixel_format(), 60.0, 60.0, 26.0, [0.9, 0.4, 0.2]);
+    let mut grp = Layer::group("g", vec![a]);
+    grp.effects.items = vec![Effect::BevelEmboss(Bevel {
+        texture: Some(photocraft_doc::BevelTexture {
+            name: "checker".into(),
+            id: String::new(),
+            scale: 1.4,
+            depth: -1.5,
+            invert: false,
+            link: false,
+            phase: (0.0, 0.0),
+        }),
+        ..bevel(BevelStyle::InnerBevel, true, 7.0, 1.0)
+    })];
+    d.layers.push(grp);
+    fx_check(&mut g, &d, "initial");
+    for (dx, dy) in [(3, 2), (5, -1)] {
+        let child = &mut d.layers[1].children_mut().unwrap()[0];
+        let s = child.surface().unwrap();
+        let moved = s.translated(dx, dy, s.content_bounds());
+        *child.surface_mut().unwrap() = moved;
+        fx_check(&mut g, &d, &format!("group with unlinked texture moved by ({dx}, {dy})"));
+    }
+}
+
+#[test]
+fn layer_bevel_texture_stays_in_place_when_the_layer_moves() {
+    // The same for a single layer: an unlinked bevel texture is placed in document space, so the
+    // kept maps of a moved layer must rerun the program that samples it.
+    let Some(mut g) = gpu() else { return };
+    let mut d = fx_doc(160, 120, SampleType::U8);
+    d.patterns.push(checker_pattern());
+    let mut l = blob("a", d.pixel_format(), 60.0, 60.0, 26.0, [0.9, 0.4, 0.2]);
+    l.effects.items = vec![Effect::BevelEmboss(Bevel {
+        texture: Some(photocraft_doc::BevelTexture {
+            name: "checker".into(),
+            id: String::new(),
+            scale: 1.4,
+            depth: -1.5,
+            invert: false,
+            link: false,
+            phase: (0.0, 0.0),
+        }),
+        ..bevel(BevelStyle::InnerBevel, true, 7.0, 1.0)
+    })];
+    d.layers.push(l);
+    fx_check(&mut g, &d, "initial");
+    for (dx, dy) in [(3, 2), (5, -1)] {
+        let s = d.layers[1].surface().unwrap();
+        let moved = s.translated(dx, dy, s.content_bounds());
+        *d.layers[1].surface_mut().unwrap() = moved;
+        fx_check(&mut g, &d, &format!("layer with unlinked texture moved by ({dx}, {dy})"));
+    }
+}
+
+#[test]
 fn layer_effects_on_shape_layers() {
     let Some(mut g) = gpu() else { return };
     use photocraft_doc::vector::{Path, ShapeLayer, Subpath};
