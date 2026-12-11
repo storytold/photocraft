@@ -102,3 +102,15 @@ fn a_locked_shape_layer_refuses_the_components_instead_of_the_work_path_taking_t
     assert!(app.session.active().unwrap().doc.work_path.is_none(), "no Work Path is made");
     assert_eq!(shape_path(&app, id), before);
 }
+
+#[test]
+fn copied_components_alone_enable_purge_clipboard_in_the_menu() {
+    let mut app = app();
+    let purge = |app: &PhotocraftApp| crate::menus::menu_rows(app).into_iter().find(|r| r.command.id == "edit.purge.clipboard").map(|r| r.enabled);
+    assert_eq!(purge(&app), Some(false), "nothing is copied yet");
+    let empty = crate::menus::facts::key(&app);
+    // Only the component clipboard changes, as when Copy leaves every other menu input as it was.
+    app.session.path_clipboard = Some((Path::default(), app.session.clipboard.revision()));
+    assert_ne!(crate::menus::facts::key(&app), empty, "copied components change the menu state");
+    assert_eq!(purge(&app), Some(true));
+}
