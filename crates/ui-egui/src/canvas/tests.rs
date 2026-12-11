@@ -1,9 +1,11 @@
 use super::document_display::{CanvasHost, active_view};
 use super::*;
-use craft::behavior::canvas::ZoomLadder;
+use craft::behavior::canvas::ZoomScheme;
 use craft::behavior::kurbo::Size;
 use craft::ui::canvas::{PixelRect, RasterSource};
 use craft::ui::primitives::Revision;
+use photocraft_engine::color_cmds::ColorExt;
+use photocraft_engine::presets::PresetsExt;
 
 #[test]
 fn display_image_matches_egui_unmultiplied_conversion() {
@@ -41,7 +43,7 @@ fn app_on_two_displays() -> Box<PhotocraftApp> {
     app.run("file.new", json!({"width": 64, "height": 64})).unwrap();
     app.run("edit.fill", json!({"color": "#cc8040"})).unwrap();
     let icc = |id: &str| Some(resolve_profile(id, None, None).unwrap().to_bytes());
-    app.session.color.set_displays(Ok(vec![
+    app.session.color_mut().set_displays(Ok(vec![
         Display { id: 1, name: "A".into(), frame: [0.0, 0.0, 100.0, 100.0], profile_name: None, icc: icc("srgb") },
         Display { id: 4, name: "B".into(), frame: [100.0, 0.0, 100.0, 100.0], profile_name: None, icc: icc("display-p3") },
     ]));
@@ -175,8 +177,8 @@ fn clone_overlay_is_circular_and_respects_visibility() {
     assert_eq!(image(32 + 8, 32 + 8).a(), 0, "the brush square's corner, outside the circle, is clipped");
     assert_eq!(image(32 + 12, 32).a(), 0, "past the hard tip's rim");
     assert_eq!(app.session.active().unwrap().revision, revision);
-    assert!(app.session.presets.clone.active().anchor.is_none());
-    app.session.presets.clone.overlay.show = false;
+    assert!(app.session.presets().clone.active().anchor.is_none());
+    app.session.presets_mut().clone.overlay.show = false;
     assert!(clone_source_image(&mut app).is_none(), "a hidden Clone Source shows no image");
 }
 
@@ -218,7 +220,7 @@ fn clone_overlay_opacity_and_flow_match_a_stamp_on_another_layer() {
             app.ui.tool = Tool::CloneStamp;
             app.ui.tool_options.clone_sample = "all".into();
             app.session.tools.brush.size = 20.0;
-            app.session.presets.clone.overlay.clipped = clipped;
+            app.session.presets_mut().clone.overlay.clipped = clipped;
             for (opacity, flow) in [(1.0, 1.0), (0.5, 1.0), (1.0, 0.25), (0.5, 0.4)] {
                 // A full-strength overlay is shown first, so the change comes after a shown one.
                 clone_overlay_centre_alpha(&mut app);
@@ -244,7 +246,7 @@ fn clone_overlay_opacity_and_flow_match_a_stamp_on_another_layer() {
 fn clone_overlay_separate_opacity_setting_still_multiplies_the_brush_opacity() {
     let mut app = clone_overlay_app(20.0);
     app.session.tools.brush.opacity = 0.5;
-    app.session.presets.clone.overlay.opacity = 40.0;
+    app.session.presets_mut().clone.overlay.opacity = 40.0;
     let alpha = clone_overlay_centre_alpha(&mut app);
     assert!((alpha - 0.2).abs() < 0.01, "50% brush opacity times 40% overlay opacity: {alpha}");
 }
@@ -360,7 +362,7 @@ fn clone_cursor_from_an_inactive_document_cannot_replace_the_active_offset_refer
             app.ui.document_windows.arrangement = Some(Arrangement::TwoUpVertical);
             super::testing::frame(&mut app);
             let document = app.session.active().unwrap().doc.id;
-            let slots = app.session.presets.clone.clone();
+            let slots = app.session.presets().clone.clone();
             let revision = app.session.active().unwrap().revision;
             super::testing::move_to(&mut app, [40.0, 30.0], egui::Modifiers::NONE);
             assert_eq!(app.ui.presets_ui.clone_cursor, Some((document, [40.0, 30.0])));
@@ -380,7 +382,7 @@ fn clone_cursor_from_an_inactive_document_cannot_replace_the_active_offset_refer
             assert_eq!(crate::preset_panels::clone_offset_edit(&app, [-20.0, -10.0]).unwrap()["anchor"], json!([40.0, 30.0]));
             super::testing::move_to(&mut app, [44.0, 34.0], egui::Modifiers::NONE);
             assert_eq!(app.ui.presets_ui.clone_cursor, Some((document, [44.0, 34.0])), "the active canvas still updates normally");
-            assert_eq!(app.session.presets.clone, slots, "hover does not establish a source anchor");
+            assert_eq!(app.session.presets().clone, slots, "hover does not establish a source anchor");
             assert_eq!(app.session.active().unwrap().revision, revision, "hover does not paint");
         }
     }
@@ -664,6 +666,7 @@ fn flattened_paint_shapes(output: &egui::FullOutput) -> Vec<&egui::Shape> {
     fn open<'a>(shape: &'a egui::Shape, into: &mut Vec<&'a egui::Shape>) {
         match shape {
             egui::Shape::Vec(list) => list.iter().for_each(|shape| open(shape, into)),
+            egui::Shape::PaintChunk(list) => list.iter().map(|clipped| &clipped.shape).for_each(|shape| open(shape, into)),
             shape => into.push(shape),
         }
     }
@@ -917,7 +920,7 @@ fn torn_off_document_is_not_drawn_again_in_the_main_window() {
         let mut h = egui_kittest::Harness::builder().with_size(egui::vec2(680.0, 480.0)).with_context(app.ctx().clone()).build_ui_state(
             |ui, (app, ready): &mut (Box<PhotocraftApp>, bool)| {
                 if *ready {
-                    egui::CentralPanel::default().frame(egui::Frame::NONE).show(ui, |ui| document_area(app, ui));
+                    egui::CentralPanel::default().frame(egui::Frame::NONE).show(ui, |ui| testing::document_area(app, ui));
                 }
             },
             (app, false),
@@ -934,7 +937,7 @@ fn torn_off_document_is_not_drawn_again_in_the_main_window() {
 
 /// The zoom typed into a zoom field: the field's percent, kept inside the zoom range of the document.
 fn type_zoom(view: &mut View, percent: f32) {
-    view.zoom = ZoomLadder::clamp(f64::from(percent) / 100.0, Size::new(f64::from(view.doc_size[0]), f64::from(view.doc_size[1]))) as f32;
+    view.zoom = ZoomScheme::PHOTOSHOP.clamp(f64::from(percent) / 100.0, Size::new(f64::from(view.doc_size[0]), f64::from(view.doc_size[1]))) as f32;
     view.clear_pending();
 }
 
@@ -988,7 +991,7 @@ fn a_new_window_for_document_keeps_its_own_view() {
     let mut h = egui_kittest::Harness::builder().with_size(egui::vec2(900.0, 700.0)).with_context(app.ctx().clone()).build_ui_state(
         |ui, (app, ready): &mut (Box<PhotocraftApp>, bool)| {
             if *ready {
-                egui::CentralPanel::default().frame(egui::Frame::NONE).show(ui, |ui| document_area(app, ui));
+                egui::CentralPanel::default().frame(egui::Frame::NONE).show(ui, |ui| testing::document_area(app, ui));
                 extra_windows(app, ui);
             }
         },
@@ -1026,7 +1029,7 @@ fn a_tiled_document_follows_navigator_and_status_bar_zoom() {
         let mut h = egui_kittest::Harness::builder().with_size(egui::vec2(900.0, 700.0)).with_context(app.ctx().clone()).build_ui_state(
             |ui, (app, ready): &mut (Box<PhotocraftApp>, bool)| {
                 if *ready {
-                    egui::CentralPanel::default().frame(egui::Frame::NONE).show(ui, |ui| document_area(app, ui));
+                    egui::CentralPanel::default().frame(egui::Frame::NONE).show(ui, |ui| testing::document_area(app, ui));
                 }
             },
             (app, false),
@@ -1045,8 +1048,8 @@ fn a_tiled_document_follows_navigator_and_status_bar_zoom() {
 
 /// #11276: a document floating in its own window zooms from the zoom typed into the status bar
 /// and into the Navigator, as a tabbed one does; the window doesn't keep or write back an older
-/// copy of the view. Only the typed zoom fields are driven here, not the Navigator's slider or
-/// zoom buttons.
+/// copy of the view. #16415: so does the zoom typed into the floating window's own status bar.
+/// Only the typed zoom fields are driven here, not the Navigator's slider or zoom buttons.
 #[test]
 fn a_floating_document_follows_navigator_and_status_bar_zoom() {
     use egui_kittest::kittest::{NodeT, Queryable};
@@ -1092,9 +1095,20 @@ fn a_floating_document_follows_navigator_and_status_bar_zoom() {
         f.sort_by(|a, b| a.left().total_cmp(&b.left()));
         f
     };
-    assert_eq!(fields(&h).len(), 2, "the status bar's and the Navigator's zoom fields");
-    for (field, typed, want) in [(0, "200", 2.0), (1, "50", 0.5), (0, "300", 3.0), (1, "100", 1.0)] {
-        let at = fields(&h)[field].center();
+    // The main status bar's field lies lowest, the Navigator's furthest right, the floating window's status bar's is the
+    // third.
+    let pick = |f: &[egui::Rect], which: &str| -> egui::Rect {
+        let lowest = f.iter().copied().max_by(|a, b| a.bottom().total_cmp(&b.bottom())).unwrap_or(egui::Rect::NOTHING);
+        let right = f.iter().copied().max_by(|a, b| a.left().total_cmp(&b.left())).unwrap_or(egui::Rect::NOTHING);
+        match which {
+            "status" => lowest,
+            "navigator" => right,
+            _ => f.iter().copied().find(|r| *r != lowest && *r != right).unwrap_or(egui::Rect::NOTHING),
+        }
+    };
+    assert_eq!(fields(&h).len(), 3, "the status bar's, the Navigator's and the floating window's zoom fields");
+    for (field, typed, want) in [("status", "200", 2.0), ("navigator", "50", 0.5), ("window", "300", 3.0), ("navigator", "100", 1.0)] {
+        let at = pick(&fields(&h), field).center();
         h.event(egui::Event::PointerMoved(at));
         h.event(egui::Event::PointerButton { pos: at, button: egui::PointerButton::Primary, pressed: true, modifiers: egui::Modifiers::NONE });
         h.event(egui::Event::PointerButton { pos: at, button: egui::PointerButton::Primary, pressed: false, modifiers: egui::Modifiers::NONE });
@@ -1176,4 +1190,62 @@ mod gpu_tests {
         // The shared texture's key is the same for both displays.
         assert_eq!(texture_key(canvas_display(&app, &doc, Some(1)).0.as_deref(), &doc), texture_key(canvas_display(&app, &doc, Some(4)).0.as_deref(), &doc));
     }
+}
+
+/// #18368: the Crop frame belongs to the active document. Another document on screen beside it (a floating window, a
+/// tiled pane) shows none, so a drag on it where the active frame's corner would land leaves the frame alone; the same
+/// drag on the active document's canvas resizes the frame.
+#[test]
+fn a_drag_on_another_documents_canvas_leaves_the_crop_frame_alone() {
+    let mut app = PhotocraftApp::new(photocraft_engine::Session::new(), crate::Services::default());
+    app.run("file.new", json!({"width": 400, "height": 300, "name": "other"})).unwrap();
+    app.run("file.new", json!({"width": 400, "height": 300, "name": "cropped"})).unwrap();
+    app.sync_views();
+    app.ui.tool = Tool::Crop;
+    assert_eq!(app.session.active_index(), Some(1));
+    for view in &mut app.ui.views {
+        view.zoom = 1.0;
+        view.center = [200.0, 150.0];
+        view.clear_pending();
+    }
+    // Both documents show at 100 %, side by side: the same document point lies at the same place in each canvas.
+    let other = Rect::from_min_size(pos2(20.0, 20.0), vec2(440.0, 340.0));
+    let cropped = other.translate(vec2(480.0, 0.0));
+    let mut h = egui_kittest::Harness::builder().with_size(vec2(960.0, 400.0)).with_context(app.ctx().clone()).build_ui_state(
+        move |ui, app: &mut Box<PhotocraftApp>| {
+            egui::CentralPanel::default().frame(egui::Frame::NONE).show(ui, |ui| {
+                for (idx, rect) in [(1, cropped), (0, other)] {
+                    let view = app.ui.views[idx].clone();
+                    canvas_view(app, ui, CanvasHost::main(idx), rect, view, idx == 1);
+                }
+            });
+        },
+        app,
+    );
+    h.run_steps(4);
+    let frame = h.state().canvas_tools.crop.tool.frame().expect("the active document shows the Crop frame");
+    // The frame's bottom-right corner on the active document's canvas, and where it would land on the other one.
+    let corner = |canvas: Rect| canvas.center() + vec2(frame.rect.x1 as f32 - 200.0, frame.rect.y1 as f32 - 150.0);
+    fn drag(h: &mut egui_kittest::Harness<'_, Box<PhotocraftApp>>, from: Pos2) {
+        let to = from - vec2(120.0, 90.0);
+        h.hover_at(from);
+        h.run_steps(2);
+        h.drag_at(from);
+        h.run_steps(1);
+        for step in [0.25_f32, 0.5, 1.0] {
+            h.hover_at(from + (to - from) * step);
+            h.run_steps(1);
+        }
+        h.event(egui::Event::PointerButton { pos: to, button: egui::PointerButton::Primary, pressed: false, modifiers: egui::Modifiers::NONE });
+        h.run_steps(2);
+    }
+
+    drag(&mut h, corner(other));
+    let tool = &h.state().canvas_tools.crop.tool;
+    assert_eq!(tool.frame(), Some(frame), "a drag on another document's canvas leaves the active document's frame alone");
+    assert!(!tool.modified(), "a drag on another document's canvas starts no crop edit");
+
+    drag(&mut h, corner(cropped));
+    let after = h.state().canvas_tools.crop.tool.frame().expect("the frame stays");
+    assert!(after.rect.width() < frame.rect.width(), "the same drag on the active document's canvas resizes its frame: {after:?}");
 }
