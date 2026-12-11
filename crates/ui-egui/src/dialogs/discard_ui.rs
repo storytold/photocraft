@@ -64,22 +64,53 @@ fn reach(id: &str) -> Option<Reach> {
 fn discarded(app: &PhotocraftApp, id: &str, params: &Value) -> (Option<DocId>, Vec<DocId>) {
     let docs = app.session.documents();
     let target = params.get("document").and_then(Value::as_u64).map(|i| i as usize).or(app.session.active_index());
-    let affected: Vec<usize> = match reach(id) {
-        Some(Reach::Target) => target.into_iter().collect(),
-        Some(Reach::AllButTarget) => (0..docs.len()).filter(|&i| Some(i) != target).collect(),
-        Some(Reach::All) => (0..docs.len()).collect(),
-        None => Vec::new(),
-    };
-    let dirty = affected.into_iter().filter_map(|i| docs.get(i)).filter(|d| d.is_dirty()).map(|d| d.doc.id).collect();
+    let dirty = affected(app, id, target).into_iter().filter_map(|i| docs.get(i)).filter(|d| d.is_dirty()).map(|d| d.doc.id).collect();
     (target.and_then(|i| docs.get(i)).map(|d| d.doc.id), dirty)
 }
 
-/// Park `id` behind a prompt if it would discard unsaved work, or hold a Close of a clean document until its running save succeeds (see [`crate::jobs_ui::close_when_saved`]). Returns whether it did.
+/// The tab indices the command closes, relative to its target tab.
+fn affected(app: &PhotocraftApp, id: &str, target: Option<usize>) -> Vec<usize> {
+    let count = app.session.documents().len();
+    match reach(id) {
+        Some(Reach::Target) => target.into_iter().collect(),
+        Some(Reach::AllButTarget) => (0..count).filter(|&i| Some(i) != target).collect(),
+        Some(Reach::All) => (0..count).collect(),
+        None => Vec::new(),
+    }
+}
+
+/// Close All / Close Others over clean documents, some of which are being saved. Closing a tab
+/// cancels its jobs, so each saving tab is held until its save succeeds (a failed or canceled
+/// save leaves it open) and the other tabs close now. False when no affected tab is saving.
+fn close_clean_when_saved(app: &mut PhotocraftApp, id: &str, params: &Value) -> bool {
+    let target = params.get("document").and_then(Value::as_u64).map(|i| i as usize).or(app.session.active_index());
+    let ids: Vec<DocId> = affected(app, id, target).into_iter().filter_map(|i| app.session.documents().get(i)).map(|d| d.doc.id).collect();
+    let saving: Vec<DocId> = ids.iter().copied().filter(|&doc| crate::jobs_ui::close_when_saved(app, doc)).collect();
+    if saving.is_empty() {
+        return false;
+    }
+    let ctx = app.ctx().clone();
+    for doc in ids.into_iter().filter(|doc| !saving.contains(doc)) {
+        // Each close shifts the tabs after it: look the tab up again.
+        let Some(i) = index_of(app, doc) else { continue };
+        if let Err(e) = crate::menus::invoke_unguarded(app, &ctx, "file.close", json!({"document": i})) {
+            app.ui.status = e;
+            app.ui.status_error = true;
+        }
+    }
+    true
+}
+
+/// Park `id` behind a prompt if it would discard unsaved work, or hold the Close of a clean document (alone, or in Close All / Close Others) until its running save succeeds (see [`crate::jobs_ui::close_when_saved`]). Returns whether it did.
 pub fn intercept(app: &mut PhotocraftApp, id: &str, params: &Value) -> bool {
     let (target, docs) = discarded(app, id, params);
     if docs.is_empty() {
         // Closing a tab cancels its jobs. Even a clean document can have a save in progress.
-        return id == "file.close" && params.get("save").is_none_or(Value::is_null) && target.is_some_and(|doc| crate::jobs_ui::close_when_saved(app, doc));
+        return match id {
+            "file.close" => params.get("save").is_none_or(Value::is_null) && target.is_some_and(|doc| crate::jobs_ui::close_when_saved(app, doc)),
+            "file.closeAll" | "file.closeOthers" => close_clean_when_saved(app, id, params),
+            _ => false,
+        };
     }
     // Once the window's GPU device is lost nothing can be drawn (`gpu_status::check_window`), so
     // the prompt would never show. While saving for recovery keeps failing, quitting (the close

@@ -863,6 +863,56 @@ fn a_repeated_close_during_the_write_follows_the_original_tab() {
     assert_eq!(h.state().session.active().unwrap().doc.id, later);
 }
 
+/// Two clean tabs, the second (active) being saved in the background and held at its write.
+fn two_clean_tabs_the_second_saving(h: &mut Harness<'static, Box<PhotocraftApp>>, gates: &Gates, fail: Option<&'static str>) -> photocraft_doc::DocId {
+    let app = h.state_mut();
+    let st = app.session.active_mut().unwrap();
+    st.saved_revision = st.revision;
+    app.run("file.new", json!({"width": 8, "height": 8})).unwrap();
+    let saving = app.session.active().unwrap().doc.id;
+    start_save_shortcut(h, "/tmp/photocraft-test/save-before-close-many.psd", gates.save(fail), true);
+    saving
+}
+
+#[test]
+fn close_all_and_others_wait_for_a_save_of_a_clean_document() {
+    for all in [true, false] {
+        let mut h = app_harness();
+        let gates = Gates { write: Arc::new(AtomicBool::new(true)), ..Gates::default() };
+        let saving = two_clean_tabs_the_second_saving(&mut h, &gates, None);
+        let ctx = h.ctx.clone();
+        let app = h.state_mut();
+        let first = app.session.documents()[0].doc.id;
+        if all {
+            crate::menus::invoke(app, &ctx, "file.closeAll", json!({})).unwrap();
+        } else {
+            crate::menus::invoke(app, &ctx, "file.closeOthers", json!({"document": 0})).unwrap();
+        }
+        let ids = |app: &PhotocraftApp| app.session.documents().iter().map(|d| d.doc.id).collect::<Vec<_>>();
+        let held = ids(app);
+        assert!(app.saving(), "the save keeps running: {}", app.ui.status);
+        gates.encode.store(true, Ordering::Relaxed);
+        step_until(&mut h, |app| !app.saving());
+        assert_eq!(held, if all { vec![saving] } else { vec![first, saving] }, "only the tab that isn't saving closes at once");
+        assert_eq!(gates.written(), ["/tmp/photocraft-test/save-before-close-many.psd"]);
+        assert_eq!(ids(h.state()), if all { vec![] } else { vec![first] }, "the saved tab closes once written");
+    }
+}
+
+#[test]
+fn close_all_keeps_a_tab_whose_save_failed() {
+    let mut h = app_harness();
+    let gates = Gates::default();
+    let saving = two_clean_tabs_the_second_saving(&mut h, &gates, Some("disk full"));
+    let ctx = h.ctx.clone();
+    crate::menus::invoke(h.state_mut(), &ctx, "file.closeAll", json!({})).unwrap();
+    gates.encode.store(true, Ordering::Relaxed);
+    step_until(&mut h, |app| !app.saving());
+    assert!(noticed(&h, "disk full"));
+    let open: Vec<_> = h.state().session.documents().iter().map(|d| d.doc.id).collect();
+    assert_eq!(open, [saving], "the tab whose save failed stays open");
+}
+
 #[test]
 fn a_cancelled_save_still_counts_until_its_worker_returns() {
     let mut h = app_harness();
