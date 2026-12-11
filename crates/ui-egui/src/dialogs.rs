@@ -559,6 +559,7 @@ pub(crate) const PROMPTS: &[PromptRow] = &[
     assign_profile_layers_alert::answer,
     convert_profile_adjustment_alert::answer,
     mode_change_vibrance::answer,
+    grayscale_mode_prompt::answer,
     preset_group_prompt::answer,
     crate::panels::preset_browser::answer_tool_preset_delete,
     open_prompt::answer_prompt,
@@ -968,6 +969,9 @@ pub(super) mod filter_preview_worker;
 pub(crate) mod find_replace_ui;
 pub(crate) mod format_prompts;
 pub mod gallery_ui;
+pub(crate) mod grayscale_mode_prompt;
+#[cfg(test)]
+mod grayscale_mode_prompt_tests;
 pub(crate) mod guide_edit;
 pub mod guide_layout_ui;
 pub mod history_options_ui;
