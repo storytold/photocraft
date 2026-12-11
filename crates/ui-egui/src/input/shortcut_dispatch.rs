@@ -275,12 +275,12 @@ pub(crate) fn command_rows(app: &PhotocraftApp) -> Vec<CommandDef> {
         def.defaults.extend(binding(&format!("Shift+{}", letter.to_ascii_uppercase())));
         push_row(&mut rows, &mut index, def);
     }
-    // A letter the user gave several tools steps them with Shift+letter too (#14208).
-    for (letter, first) in crate::tool_shortcuts::shared_letters(app) {
+    // A letter the user gave several tools steps them with Shift+letter too (#14208). The key is set once every row
+    // is in, as only a Shift+letter no other command holds is the row's default.
+    let shared_letters = crate::tool_shortcuts::shared_letters(app);
+    for &(letter, first) in &shared_letters {
         let label = format!("Next {} ({letter})", first.label());
-        let mut def = app_row(&next_in_group_id(letter), &label).with_path(vec!["Tools".into(), label.clone()]);
-        def.defaults.extend(binding(&format!("Shift+{letter}")));
-        push_row(&mut rows, &mut index, def);
+        push_row(&mut rows, &mut index, app_row(&next_in_group_id(letter), &label).with_path(vec!["Tools".into(), label.clone()]));
     }
     // The held erase key is momentary; the hand and zoom keys are the runtime's.
     for &(id, label, key) in photocraft_engine::prefs::TEMPORARY_TOOLS {
@@ -373,7 +373,38 @@ pub(crate) fn command_rows(app: &PhotocraftApp) -> Vec<CommandDef> {
     if let Some(&at) = index.get("layer.smartObjects.revealInFinder") {
         rows[at].label = crate::menus::reveal_label().into();
     }
+    // A shared letter's Shift+letter is its row's default only while no other command has that key in the shortcuts
+    // in effect: Shift+F stays Cycle Screen Mode Backward when the user gives F to tools.
+    if !shared_letters.is_empty() {
+        let bridged = bridged_rows();
+        for (letter, _) in shared_letters {
+            let id = next_in_group_id(letter);
+            let Some(key) = binding(&format!("Shift+{letter}")) else { continue };
+            if !key_held_elsewhere(app, rows.iter().chain(&bridged), &id, &key)
+                && let Some(&at) = index.get(&id)
+            {
+                rows[at].defaults.push(key);
+            }
+        }
+    }
     rows
+}
+
+/// Whether a command other than `own` has `key` in the shortcuts in effect: a key the user gave it (the active
+/// shortcut set's bindings), else one of its defaults among `rows`.
+fn key_held_elsewhere<'a>(app: &PhotocraftApp, rows: impl Iterator<Item = &'a CommandDef>, own: &str, key: &Binding) -> bool {
+    let prefs = app.session.prefs();
+    let is_key = |text: &str| binding(text).as_ref() == Some(key);
+    let assigned = prefs.shortcuts.iter().any(|(id, text)| id != own && is_key(text))
+        || prefs.alternate_shortcuts.iter().any(|(id, list)| id != own && list.iter().any(|text| is_key(text)));
+    assigned
+        || rows.filter(|row| row.command.id != own).any(|row| {
+            let id = row.command.id.as_str();
+            // A changed main key leaves only the default alternates; changed alternates leave only the default main key.
+            let main = usize::from(prefs.shortcuts.contains_key(id));
+            let alternates = !prefs.alternate_shortcuts.contains_key(id);
+            row.defaults.iter().enumerate().any(|(at, default)| default == key && at >= main && (at == 0 || alternates))
+        })
 }
 
 /// The command of the runtime's keymap that menu row `id` runs: the framework command a row of [`RUNTIME_COMMANDS`]

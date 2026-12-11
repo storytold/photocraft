@@ -174,3 +174,42 @@ fn a_reassigned_default_letter_names_the_tools_it_cycles() {
     tap(&mut h, Key::B, Modifiers::SHIFT);
     assert_eq!(h.state().ui.tool, Tool::PolygonLasso);
 }
+
+/// The default keys of the row `id` among the app's catalog rows.
+fn row_defaults(app: &PhotocraftApp, id: &str) -> Option<Vec<craft::keymap::Binding>> {
+    crate::shortcut_dispatch::command_rows(app).into_iter().find(|r| r.command.id == id).map(|r| r.defaults)
+}
+
+/// F given to Lasso and Polygonal Lasso after Change Screen Mode gave it up: their row takes no Shift+F, which stays
+/// Cycle Screen Mode Backward's, so Shift+F leaves the tool alone.
+#[test]
+fn a_shared_letter_row_leaves_a_shift_letter_another_command_has() {
+    let mut app = PhotocraftApp::new(photocraft_engine::Session::new(), Default::default());
+    app.run("prefs.set", json!({"path": "shortcuts.view.screenMode.cycle", "value": ""})).unwrap();
+    assign(&mut app, "F", &[Tool::Lasso, Tool::PolygonLasso]);
+    let id = crate::shortcut_dispatch::next_in_group_id('F');
+    assert_eq!(row_defaults(&app, &id), Some(Vec::new()), "Shift+F is Cycle Screen Mode Backward's");
+    let keymap = crate::prefs_ui::shortcuts::draft_keymap(&app);
+    let holders: Vec<String> = keymap.holders(&craft::keymap::Chord::parse("Shift+F").unwrap()).into_iter().map(|c| c.id).collect();
+    assert_eq!(holders, ["view.screenMode.cycleBack"], "no clash on Shift+F");
+    let mut h = app_harness(app);
+    h.state_mut().ui.tool = Tool::Brush;
+    tap(&mut h, Key::F, Modifiers::NONE);
+    assert_eq!(h.state().ui.tool, Tool::Lasso);
+    tap(&mut h, Key::F, Modifiers::SHIFT);
+    assert_eq!(h.state().ui.tool, Tool::Lasso, "Shift+F does not step the tools");
+}
+
+/// A Shift+letter the user gave another command (the bindings of the shortcut set in use) stays that command's; once
+/// the key is free again the shared letter's row takes it.
+#[test]
+fn a_shared_letter_row_leaves_a_shift_letter_the_user_assigned() {
+    let mut app = PhotocraftApp::new(photocraft_engine::Session::new(), Default::default());
+    app.run("prefs.set", json!({"path": "shortcuts.select.editInQuickMaskMode", "value": ""})).unwrap();
+    app.run("prefs.set", json!({"path": "shortcuts.image.duplicate", "value": "Shift+Q"})).unwrap();
+    assign(&mut app, "Q", &[Tool::Lasso, Tool::PolygonLasso, Tool::MagneticLasso]);
+    let id = crate::shortcut_dispatch::next_in_group_id('Q');
+    assert_eq!(row_defaults(&app, &id), Some(Vec::new()));
+    app.run("prefs.set", json!({"path": "shortcuts.image.duplicate", "value": ""})).unwrap();
+    assert_eq!(row_defaults(&app, &id), Some(craft::keymap::Binding::parse("Shift+Q").into_iter().collect()));
+}
