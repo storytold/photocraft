@@ -406,7 +406,7 @@ fn nearest_neighbor_preview_keeps_pixels_unblended() {
     let blended = |f: &Map<String, Value>| {
         let proxy = default_preview_proxy(&doc, f).unwrap();
         let pixels = preview_pixels(&proxy, f, None);
-        pixels.rgba.chunks_exact(4).any(|p| p[0] > 0 && p[2] > 0)
+        pixels.rgba.as_chunks::<4>().0.iter().any(|p| p[0] > 0 && p[2] > 0)
     };
     f.insert("resample".into(), json!("nearest"));
     assert!(!blended(&f), "Nearest Neighbor's preview keeps hard pixels");
