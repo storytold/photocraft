@@ -302,6 +302,8 @@ pub fn run(app: &mut PhotocraftApp, _ctx: &egui::Context, command: WorkspaceComm
         // The options bar is host chrome rather than a dock panel, so the workspace reset does not
         // restore it with the saved docking layout.
         app.ui.panels.options_bar = true;
+        // The reset layout can name a custom panel deleted since.
+        crate::custom_panels::close_stale(app);
         crate::dock::persist(app);
     }
     store(app);

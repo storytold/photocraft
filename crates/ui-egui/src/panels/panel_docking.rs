@@ -520,6 +520,10 @@ pub(crate) fn width_actions(app: &PhotocraftApp, ctx: &egui::Context, total: f32
 /// not one of them. `window.panel.modifierKeys` is the Window menu's (its params latch the modifier keys), and the
 /// `window.workspace.*` ids run where the menu runs them.
 pub(crate) fn command(app: &mut PhotocraftApp, id: &str, params: &Value) -> Option<Result<Value, String>> {
+    // Custom panel definitions changed through the preferences are read before a panel id is checked.
+    if id.starts_with("window.panel") || id == "ui.dock" {
+        crate::custom_panels::sync_from_prefs(app);
+    }
     let result = match id {
         "window.panel.modifierKeys" => return None,
         "ui.dock" => ui_dock(app, params),

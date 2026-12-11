@@ -595,21 +595,25 @@ pub fn restore(app: &mut PhotocraftApp) {
 
 /// Closes the dock panels of custom panels that no longer exist (a saved workspace can name one the user
 /// deleted, or a preferences file can lose one).
+///
+/// This is restoration cleanup, not a layout edit, so it applies under Lock Workspace too, and it also forgets the
+/// closed-panel records of deleted panels, so reopening a group they shared doesn't try to bring them back.
 pub fn close_stale(app: &mut PhotocraftApp) {
-    let stale: Vec<DockAction<String>> = app
-        .ui
-        .docking
-        .layout()
-        .panels()
-        .into_iter()
-        .filter(|id| uid_of(id).is_some_and(|uid| !app.ui.custom_panels.panels.iter().any(|panel| panel.uid == uid)))
-        .map(|id| DockAction::close(id.clone()))
-        .collect();
-    if !stale.is_empty()
-        && let Err(e) = crate::panel_docking::apply(app, stale)
-    {
-        log::warn!("Custom panels: could not close a deleted panel: {e}");
+    let live: std::collections::BTreeSet<u64> = app.ui.custom_panels.panels.iter().map(|panel| panel.uid).collect();
+    let gone = |id: &String| uid_of(id).is_some_and(|uid| !live.contains(&uid));
+    let stale: Vec<String> = app.ui.docking.layout().panels().into_iter().filter(|id| gone(id)).cloned().collect();
+    let hidden = app.ui.docking.hidden().iter().any(|(id, _)| gone(id));
+    if stale.is_empty() && !hidden {
+        return;
     }
+    let workspace = std::sync::Arc::make_mut(&mut app.ui.docking);
+    for id in stale {
+        // Unlocked on purpose: a deleted panel's entry is removed whatever the lock says.
+        if let Err(e) = workspace.apply(DockAction::close(id), false, |panel: &String| crate::panels::registry::permissions(panel)) {
+            log::warn!("Custom panels: could not close a deleted panel: {e}");
+        }
+    }
+    workspace.forget_hidden(|id| gone(id));
 }
 
 /// A panel from JSON, keeping the items that parse. Every saved or exported panel has an `items`
@@ -759,15 +763,13 @@ fn command(app: &mut PhotocraftApp, ctx: &egui::Context, id: &str, p: &Value) ->
         }
         "window.customPanel.delete" => {
             let i = find(app, p)?;
-            let uid = app.ui.custom_panels.panels.get(i).map(|panel| panel.uid).ok_or("no such custom panel")?;
-            let id = dock_id(uid);
-            if crate::panel_docking::is_shown(app, &id) {
-                crate::panel_docking::apply(app, vec![DockAction::close(id)])?;
-            }
             let removed = app.ui.custom_panels.panels.remove(i);
             if app.ui.custom_panels.editing == Some(removed.uid) {
                 end_edit(app);
             }
+            // Its tab and any closed-panel record go with it, under Lock Workspace too.
+            close_stale(app);
+            crate::dock::persist(app);
             Ok(json!({"deleted": removed.name}))
         }
         "window.customPanel.addItem" => {
@@ -2354,5 +2356,29 @@ mod tests {
         // Another spelling of a live panel's id is not a second entry for it.
         assert!(inv(&mut app, &ctx, "window.panel.float", json!({"panel": format!("{DOCK_PREFIX}0{uid}")})).is_err());
         assert_eq!(docked_custom(&app), vec![dock_id(uid)]);
+    }
+
+    #[test]
+    fn deleted_panels_leave_the_workspace_even_when_it_is_locked() {
+        let (mut app, ctx) = app();
+        inv(&mut app, &ctx, "window.customPanel.new", json!({"name": "A", "edit": false})).unwrap();
+        inv(&mut app, &ctx, "window.customPanel.new", json!({"name": "B", "edit": false})).unwrap();
+        app.workspaces.set.locked = true;
+        inv(&mut app, &ctx, "window.customPanel.delete", json!({"panel": "A"})).unwrap();
+        // A restored layout can still name B after B's definition is lost.
+        app.ui.custom_panels.panels.clear();
+        close_stale(&mut app);
+        assert!(docked_custom(&app).is_empty());
+        assert!(app.ui.docking.hidden().iter().all(|(id, _)| uid_of(id).is_none()), "no closed-panel record is kept for them");
+    }
+
+    #[test]
+    fn dock_commands_see_panels_set_through_the_preferences() {
+        let (mut app, ctx) = app();
+        // As `prefs.set` or a settings merge leaves them: changed under the live list.
+        let saved = json!([{"uid": 77, "name": "P", "width": 520, "items": []}]);
+        app.session.prefs.remember(|prefs| prefs.custom_panels = saved);
+        inv(&mut app, &ctx, "window.panel.float", json!({"panel": dock_id(77)})).unwrap();
+        assert!(app.ui.docking.layout().floating.iter().any(|window| window.contains(&dock_id(77))));
     }
 }
