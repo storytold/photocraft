@@ -1,0 +1,110 @@
+//! #19788: a tool preset picker row's tooltip is the preset's full name, and a click below the rows (the list's
+//! empty part, which the fixed-height list always has) clears the picker's selected preset without applying
+//! anything and keeps the picker open.
+
+use egui::accesskit::Role;
+use egui::{Modifiers, Pos2, Rect};
+use egui_kittest::Harness;
+use egui_kittest::kittest::{NodeT, Queryable};
+use serde_json::json;
+
+use crate::PhotocraftApp;
+use crate::input::shortcut_dispatch::tests::app_harness;
+use crate::state::Tool;
+
+type H = Harness<'static, Box<PhotocraftApp>>;
+
+const PICKER: &str = "Tool Preset Picker";
+
+/// The app with a new document and `tool` chosen.
+fn harness(tool: Tool) -> H {
+    let mut app = PhotocraftApp::new(photocraft_engine::Session::new(), crate::Services::default());
+    app.run("file.new", json!({"width": 64, "height": 48})).unwrap();
+    app.ui.tool = tool;
+    app_harness(app)
+}
+
+/// The options bar's tool icon: the highest node named after the tool.
+fn tool_icon(h: &H, tool: Tool) -> Rect {
+    h.query_all_by_label(tool.label()).map(|n| n.rect()).min_by(|a, b| a.top().total_cmp(&b.top())).expect("the options bar's tool icon")
+}
+
+/// The picker's popover, while it is shown.
+fn picker(h: &H) -> Option<Rect> {
+    h.query_all_by_role(Role::Dialog).find(|n| n.accesskit_node().label().as_deref() == Some(PICKER)).map(|n| n.rect())
+}
+
+/// The picker's row of the preset `name`, inside the popover.
+fn row(h: &H, name: &str) -> Option<Rect> {
+    let popover = picker(h)?;
+    h.query_all_by_label_contains(name).map(|n| n.rect()).find(|r| popover.contains(r.center()))
+}
+
+fn click(h: &mut H, at: Pos2) {
+    h.hover_at(at);
+    h.run_steps(1);
+    for pressed in [true, false] {
+        h.event(egui::Event::PointerButton { pos: at, button: egui::PointerButton::Primary, pressed, modifiers: Modifiers::NONE });
+        h.run_steps(1);
+    }
+    h.run_steps(3);
+}
+
+/// The app with `tool` chosen and the picker open.
+fn opened(tool: Tool) -> H {
+    let mut h = harness(tool);
+    let icon = tool_icon(&h, tool);
+    click(&mut h, icon.center());
+    h
+}
+
+#[test]
+fn a_picker_row_carries_the_presets_full_name_as_its_tooltip() {
+    let mut h = opened(Tool::Gradient);
+    let popover = picker(&h).expect("the picker is open");
+    let at = row(&h, "Radial Gradient").expect("the row").center();
+    h.hover_at(at);
+    h.run_steps(4);
+    let node = h.query_all_by_label_contains("Radial Gradient").find(|n| popover.contains(n.rect().center())).expect("the row's node");
+    assert_eq!(
+        node.accesskit_node().description().as_deref(),
+        Some("Radial Gradient"),
+        "the row's tooltip is the preset's full name, not its accessible name ({:?})",
+        node.accesskit_node().label()
+    );
+}
+
+#[test]
+fn a_click_below_the_rows_deselects_without_applying_anything() {
+    let mut h = opened(Tool::Gradient);
+    // Pick a row first, so there is a selection to clear.
+    let at = row(&h, "Reflected Gradient").expect("the row").center();
+    click(&mut h, at);
+    assert_eq!(h.state().ui.presets_ui.selected.get("toolPresets").map(String::as_str), Some("Reflected Gradient"), "the row is selected");
+    let applied_style = h.state().ui.tool_options.gradient_style.clone();
+    let journal = h.state().session.journal.len();
+
+    // The empty part of the list: below the last row, above the Current Tool Only check box.
+    let popover = picker(&h).expect("the picker stays open after a pick");
+    let last_bottom = h
+        .query_all_by_label_contains("Gradient Tool")
+        .map(|n| n.rect())
+        .filter(|r| popover.contains(r.center()))
+        .map(|r| r.bottom())
+        .max_by(|a, b| a.total_cmp(b))
+        .expect("the listed rows");
+    let check_top = h
+        .query_all_by_role_and_label(Role::CheckBox, "Current Tool Only")
+        .map(|n| n.rect())
+        .find(|r| popover.contains_rect(*r))
+        .expect("the picker's check box")
+        .top();
+    assert!(check_top > last_bottom, "the fixed-height list leaves empty room below its rows: rows end {last_bottom}, check box at {check_top}");
+    let below = Pos2::new(popover.center().x, (last_bottom + check_top) / 2.0);
+    click(&mut h, below);
+
+    assert!(!h.state().ui.presets_ui.selected.contains_key("toolPresets"), "the click below the rows cleared the selection");
+    assert_eq!(h.state().ui.tool_options.gradient_style, applied_style, "no preset was applied");
+    assert_eq!(h.state().session.journal.len(), journal, "no command ran");
+    assert!(picker(&h).is_some() && h.state().ui.tool_preset_picker, "the picker stays open");
+}

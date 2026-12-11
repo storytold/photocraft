@@ -1192,6 +1192,8 @@ mod options_bar_lead_centred_tests;
 mod options_bar_mode_wheel_tests;
 
 #[cfg(test)]
+mod options_bar_preset_picker_row_tooltip_tests;
+#[cfg(test)]
 mod options_bar_preset_picker_tests;
 
 #[cfg(test)]

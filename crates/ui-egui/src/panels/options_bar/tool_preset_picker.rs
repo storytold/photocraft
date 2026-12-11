@@ -1,12 +1,13 @@
 //! The tool preset picker (#16796): a click on the options bar's tool icon opens a popover under it that lists the
 //! tool presets, the same rows as Window › Tool Presets. A click on a row applies the preset and keeps the picker open;
-//! a double click applies it and closes the picker. Current Tool Only is the Tool Presets panel's own setting.
+//! a double click applies it and closes the picker; a click below the rows clears the picker's selection without
+//! applying anything (#19788). Current Tool Only is the Tool Presets panel's own setting.
 //!
 //! The view only draws and reports [`PickerEvent`]s; the options bar applies them through the panel's paths
 //! (`tool.presets.select`).
 
-use craft::behavior::Selection;
 use craft::behavior::overlay::{Align, Side};
+use craft::behavior::{Selection, SelectionChange};
 use craft::ui::choice::Checkbox;
 use craft::ui::contract::overlay::{Anchor, Place};
 use craft::ui::contract::{Bind, MemoProps, Props as _, Show as _, ShowContainer as _, clicked};
@@ -19,7 +20,8 @@ use crate::PhotocraftApp;
 use crate::panels::preset_browser::{PresetKey, tool_preset_rows};
 use crate::panels::preset_panels::{current_tool_only, remember_current_tool_only, tool_presets};
 
-/// The rows the list shows before it scrolls.
+/// The rows the list shows before it scrolls; the list is always this tall, so a tool with fewer presets leaves
+/// empty room below its rows to click (#19788).
 const ROWS: u16 = 6;
 
 /// What the picker shows: whether it is open, the presets it lists and the Tool Presets panel's settings.
@@ -54,6 +56,8 @@ pub(super) enum PickerEvent {
     Open(bool),
     /// A row was picked: apply the preset of this name.
     Apply(String),
+    /// The list's empty part was clicked: clear the picker's selected preset, applying nothing (#19788).
+    Deselect,
     /// Current Tool Only was turned on or off.
     CurrentToolOnly(bool),
 }
@@ -86,18 +90,59 @@ pub(super) fn show(ui: &mut egui::Ui, opener: &egui::Response, props: &PickerPro
                             .view_lock(PresetView::List)
                             .row_menu(PresetRowMenu::Off)
                             .max_rows(ROWS)
+                            .min_rows(ROWS)
                             .empty(if props.only { tl!("No Tool Presets Defined for Current Tool.") } else { tl!("No tool presets.") }.to_owned());
                         if let Some(name) = &props.selected {
                             browser = browser.selection(Bind::given(Selection::single(PresetKey::Item(name.clone()))));
                         }
                         let out = browser.show(ui);
+                        // The browser does not report a click on its empty part: its collection's allow-empty
+                        // press is not threaded through PresetBrowser, so no Clear event arrives (#19788). A click
+                        // on the browser that picked no row was on that empty part (or a group head).
+                        // The browser's response never reports a click (only its rows sense clicks), so the empty
+                        // press is read from the pointer: a primary press inside the browser and a release there,
+                        // barely moved, that picked no row. egui clears press_origin on the release pass, so the
+                        // press point is kept across passes.
+                        let rect = out.response.rect;
+                        let press_key = opener.id.with("tool-preset-picker-empty-press");
+                        let mut press_at: Option<egui::Pos2> = ui.ctx().data(|d| d.get_temp(press_key));
+                        let released = ui.ctx().input(|i| {
+                            if i.pointer.button_pressed(egui::PointerButton::Primary) {
+                                press_at = i.pointer.interact_pos();
+                            } else if !i.pointer.any_down() && !i.pointer.button_released(egui::PointerButton::Primary) {
+                                press_at = None;
+                            }
+                            i.pointer.button_released(egui::PointerButton::Primary)
+                        });
+                        if let Some(p) = press_at {
+                            ui.ctx().data_mut(|d| d.insert_temp(press_key, p));
+                        } else {
+                            ui.ctx().data_mut(|d| d.remove_temp::<egui::Pos2>(press_key));
+                        }
+                        let at = ui.ctx().input(|i| i.pointer.interact_pos());
+                        let empty_click = props.selected.is_some()
+                            && rect.is_finite()
+                            && released
+                            && at.is_some_and(|p| rect.contains(p))
+                            && press_at.is_some_and(|o| rect.contains(o))
+                            && at.zip(press_at).is_some_and(|(p, o)| p.distance(o) <= 6.0)
+                            && !out.events.iter().any(|event| {
+                                matches!(
+                                    event,
+                                    PresetEvent::Select { .. }
+                                        | PresetEvent::Activate { .. }
+                                        | PresetEvent::Selection(SelectionChange::Set(_) | SelectionChange::Toggle(_))
+                                )
+                            });
                         Checkbox::new(Bind::bound(&mut only)).label(tl!("Current Tool Only")).show(ui);
-                        out.events
+                        (out.events, empty_click)
                     })
                     .inner;
                 // A double click reports Select and then Activate for the same row: only the last pick applies.
+                let (picked_events, empty_click) = picked.unwrap_or_else(|| (Vec::new(), false));
                 let mut applied = None;
-                for event in picked.into_iter().flatten() {
+                let mut deselect = empty_click;
+                for event in picked_events {
                     match event {
                         PresetEvent::Select { key: PresetKey::Item(name), .. } => applied = Some(name),
                         PresetEvent::Activate { key: PresetKey::Item(name), .. } => {
@@ -108,13 +153,20 @@ pub(super) fn show(ui: &mut egui::Ui, opener: &egui::Response, props: &PickerPro
                             }
                             body.request_close_as(CloseReason::Activated);
                         }
+                        // A click below the rows reports the selection cleared (#19788).
+                        PresetEvent::Selection(SelectionChange::Clear) => deselect = true,
                         _ => {}
                     }
                 }
-                applied
+                (applied, deselect)
             });
         ui.ctx().data_mut(|d| d.insert_temp(key, state));
-        events.extend(shown.inner.flatten().map(PickerEvent::Apply));
+        let (applied, deselect) = shown.inner.unwrap_or((None, false));
+        if let Some(name) = applied {
+            events.push(PickerEvent::Apply(name));
+        } else if deselect {
+            events.push(PickerEvent::Deselect);
+        }
         if only != props.only {
             events.push(PickerEvent::CurrentToolOnly(only));
         }
@@ -130,6 +182,10 @@ pub(super) fn apply(app: &mut PhotocraftApp, event: PickerEvent) {
     match event {
         PickerEvent::Open(open) => app.ui.tool_preset_picker = open,
         PickerEvent::Apply(name) => tool_presets::pick(app, &name),
+        // No preset is applied and the picker stays open; only its highlight goes (#19788).
+        PickerEvent::Deselect => {
+            app.ui.presets_ui.selected.remove("toolPresets");
+        }
         PickerEvent::CurrentToolOnly(on) => remember_current_tool_only(app, on),
     }
 }
