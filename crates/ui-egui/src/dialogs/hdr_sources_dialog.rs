@@ -338,7 +338,12 @@ pub(crate) fn run(app: &mut PhotocraftApp, ctx: &egui::Context, result: ParamRes
             let message = error.to_string();
             // Different sizes send the user back to the same list, as the reference does (#22453); the alert opens over it.
             if message == DIFFERENT_SIZES {
-                open_with(app, result.fields);
+                // The dialog opens with the remembered values over the given ones, so the confirmed align box is put
+                // back after it opened.
+                let id = open_with(app, result.fields);
+                if let Some(dialog) = app.framework.dialogs.get_mut_by_id::<HostedParamDialog>(id) {
+                    dialog.set_field(ALIGN, FieldValue::Bool(align));
+                }
             }
             crate::dialogs::alerts::alert(app, message);
             return;

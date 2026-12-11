@@ -419,3 +419,34 @@ fn an_align_choice_remembered_by_the_settings_form_carries_over() {
     let id = open_from_menu(&mut app);
     assert_eq!(values(&app, id).bool(ALIGN), Some(true), "this dialog's own memory wins");
 }
+
+/// The source dialog that opens again after the different-size alert keeps the align box as it was confirmed, even
+/// when an earlier run remembered the opposite choice.
+#[test]
+fn the_reopened_source_dialog_keeps_the_confirmed_align_box_over_a_remembered_one() {
+    let (_, same) = pngs("align-earlier", &[("dark.png", 40), ("bright.png", 200)], 8, 6);
+    let mut app = app_answering([]);
+    let id = open_from_menu(&mut app);
+    set(&mut app, id, FILES, json!(same));
+    set(&mut app, id, ALIGN, json!(false));
+    crate::dialogs::testing::confirm(&mut app, id).unwrap();
+    let next = app.framework.dialogs.get::<HostedParamDialog>().expect("the next step opened").id();
+    crate::dialogs::testing::cancel(&mut app, next).unwrap();
+
+    let (_, mut mixed) = pngs("align-mixed", &[("a.png", 40), ("b.png", 200)], 8, 6);
+    let (_, small) = pngs("align-mixed-small", &[("c.png", 120)], 4, 3);
+    mixed.extend(small);
+    let id = open_from_menu(&mut app);
+    assert_eq!(values(&app, id).bool(ALIGN), Some(false), "the earlier run remembered align off");
+    set(&mut app, id, FILES, json!(mixed));
+    set(&mut app, id, ALIGN, json!(true));
+    crate::dialogs::testing::confirm(&mut app, id).unwrap();
+    crate::dialogs::testing::show(&mut app);
+    assert_eq!(alert_message(&app).as_deref(), Some(DIFFERENT_SIZES));
+    let ctx = app.ctx().clone();
+    assert!(app.framework.dialogs.confirm::<HostedAlert>(&ctx));
+    crate::dialogs::testing::show(&mut app);
+    let fields = app.framework.dialogs.get::<HostedParamDialog>().expect("the source dialog is open again").fields().clone();
+    assert_eq!(fields.bool(ALIGN), Some(true), "the confirmed choice, not the remembered one");
+    assert_eq!(files(&fields), mixed);
+}
