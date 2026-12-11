@@ -39,7 +39,6 @@ pub(crate) mod exposure_presets;
 mod session;
 pub mod values;
 
-pub(crate) use exposure_presets::clear_custom as clear_exposure_preset;
 pub(crate) use session::PropertiesAdjust;
 pub use session::{layer_editor, layer_reset};
 
@@ -98,6 +97,9 @@ pub enum AdjustValue {
     Exposure {
         /// The three rows.
         values: Vec<f64>,
+        /// The editor's label, kept in undoable UI state and omitted from engine parameters.
+        #[serde(skip)]
+        manual: bool,
     },
     /// Vibrance: Vibrance, Saturation.
     Vibrance {
@@ -281,7 +283,7 @@ fn show(kind: &str, setup: &EditorSetup, ui: &mut Ui, value: &mut AdjustValue, c
             }
             AdjustOut { ask: None, edit }
         }
-        ("exposure", AdjustValue::Exposure { values }) => lifted(exposure_presets::show(ui, values, context), |values| AdjustValue::Exposure { values }),
+        ("exposure", AdjustValue::Exposure { values, manual }) => AdjustOut { ask: None, edit: exposure_presets::show(ui, values, manual, context) },
         ("vibrance", AdjustValue::Vibrance { values }) => {
             let fields = AdjustField::vibrance(&Env::of(ui).words::<AdjustWords>());
             let out = AdjustSliders::new("Vibrance", &fields, Bind::bound(values)).context(context).show(ui);

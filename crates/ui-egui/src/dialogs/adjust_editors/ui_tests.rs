@@ -169,6 +169,23 @@ fn exposure_presets_are_undoable_and_manual_entries_are_custom() {
     set_exposure(&mut h, "1");
     assert_eq!(layer(&h).1, Adjustment::Exposure { exposure: 1.0, offset: 0.0, gamma: 1.0 });
     assert_eq!(shown(&h).as_deref(), Some("Custom"), "typing a named preset's value is a manual edit");
+    // The manual +1 EV and the preset +1 EV have identical values but belong to different history states.
+    for preset in ["+2 EV", "+1 EV"] {
+        h.get_by_role_and_label(Role::ComboBox, "Preset").click();
+        h.run_steps(3);
+        h.get_by_label(preset).click();
+        h.run_steps(4);
+        assert_eq!(shown(&h).as_deref(), Some(preset));
+    }
+    let manual = "Undo should restore the Custom label of manually entered +1 EV";
+    for (command, expected) in
+        [("edit.undo", "+2 EV"), ("edit.undo", "Custom"), ("edit.redo", "+2 EV"), ("edit.redo", "+1 EV"), ("edit.undo", "+2 EV"), ("edit.undo", "Custom")]
+    {
+        h.state_mut().run(command, json!({})).unwrap();
+        h.run_steps(4);
+        assert_eq!(shown(&h).as_deref(), Some(expected), "{manual}: {command}, {expected}");
+    }
+
     h.state_mut().run("edit.undo", json!({})).unwrap();
     h.run_steps(4);
     assert_eq!(shown(&h).as_deref(), Some("+2 EV"));
