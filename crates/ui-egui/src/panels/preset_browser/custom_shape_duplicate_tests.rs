@@ -467,3 +467,44 @@ fn a_move_into_a_new_custom_shapes_group_keeps_the_tool_on_its_shape() {
     let selected = app.ui.presets_ui.selected.get(SHAPES.id).and_then(|key| super::shape_at(&groups, key));
     assert_eq!(selected, Some((custom, 1)), "the selection still on the second");
 }
+
+/// New in the Shapes panel with the name of a defined custom shape ("Shape"): both rows get group and position keys,
+/// and the panel selects the new library row by its key, not by the bare name no row has.
+#[test]
+fn new_with_a_custom_shapes_name_selects_the_new_row() {
+    let ctx = egui::Context::default();
+    let mut app = app_named("Shape", "B");
+    apply(&mut app, &ctx, SHAPES, &[], &[], vec![PresetEvent::Footer(PresetFooterEvent::New)]);
+    let groups = all_groups(&app.session);
+    let new = (0, groups[0].items.len() - 1);
+    assert_eq!(groups[new.0].items[new.1].name, "Shape", "New appends a library \"Shape\" to the first group");
+    let selected = app.ui.presets_ui.selected.get(SHAPES.id).cloned().unwrap();
+    assert_ne!(selected, "Shape", "the name is shared, so the key has its group and position");
+    assert_eq!(super::shape_at(&groups, &selected), Some(new), "the new row is selected");
+    assert_eq!(selected, shape_keys(&groups)[new.0][new.1]);
+}
+
+/// Two library groups named "Set", each with a "Badge": with the Custom Shape tool and the selection on the second
+/// group's Badge, moving a shape between other groups leaves them on that Badge, not the first group's.
+#[test]
+fn a_move_elsewhere_keeps_the_tool_in_the_second_of_two_groups_of_one_name() {
+    use photocraft_engine::presets::{Group, PresetsExt};
+    let ctx = egui::Context::default();
+    let mut app = app();
+    let mut shapes = all_groups(&app.session).pop().unwrap().items;
+    let (mut square, mut triangle) = (shapes.swap_remove(1), shapes.swap_remove(0));
+    (triangle.name, square.name) = ("Badge".into(), "Badge".into());
+    app.session.presets_mut().shapes.push(Group::new("Set", vec![triangle]));
+    app.session.presets_mut().shapes.push(Group::new("Set", vec![square]));
+    let groups = all_groups(&app.session);
+    let second = (groups.iter().rposition(|g| g.name == "Set").unwrap(), 0);
+    let key = shape_keys(&groups)[second.0][second.1].clone();
+    app.ui.presets_ui.custom_shape = key.clone();
+    app.ui.presets_ui.selected.insert(SHAPES.id.into(), key);
+    let first = groups[0].name.clone();
+    apply(&mut app, &ctx, SHAPES, &[], &[], vec![PresetEvent::move_to(PresetKey::Item("Star".into()), PresetKey::Group(first))]);
+    let groups = all_groups(&app.session);
+    assert_eq!(super::shape_at(&groups, &app.ui.presets_ui.custom_shape), Some(second), "the tool stays on the second Badge");
+    let selected = app.ui.presets_ui.selected.get(SHAPES.id).and_then(|key| super::shape_at(&groups, key));
+    assert_eq!(selected, Some(second), "the selection stays on the second Badge");
+}

@@ -95,3 +95,26 @@ fn the_edit_menu_dialog_refuses_an_empty_name_with_the_alert() {
     set(&mut h, "path", "work");
     refuses_then_stores(h);
 }
+
+/// Defining a second shape of a taken name gives both shapes group and position keys: the Shapes panel's selection and
+/// the Custom Shape tool's shape, on the first, get its new key and stay on it.
+#[test]
+fn defining_a_taken_name_keeps_the_selection_on_its_shape() {
+    use crate::panels::preset_browser::{SHAPES, shape_at, shape_keys};
+    use photocraft_engine::presets::shapes::all_groups;
+    let mut app = app();
+    app.run("edit.defineCustomShape", json!({"name": "TriS"})).unwrap();
+    app.ui.presets_ui.selected.insert(SHAPES.id.into(), "TriS".into());
+    app.ui.presets_ui.custom_shape = "TriS".into();
+    crate::filter_dialog::open(&mut app, "edit.defineCustomShape").unwrap();
+    let mut h = harness(app);
+    set(&mut h, "path", "work");
+    ok_with(&mut h, "TriS");
+    let app = h.state();
+    assert_eq!(stored(app), ["TriS", "TriS"]);
+    let groups = all_groups(&app.session);
+    let first = (groups.len() - 1, 0);
+    let selected = app.ui.presets_ui.selected.get(SHAPES.id).cloned().unwrap();
+    assert_eq!(selected, shape_keys(&groups)[first.0][first.1], "the selection has the first TriS's new key");
+    assert_eq!(shape_at(&groups, &app.ui.presets_ui.custom_shape), Some(first), "the tool stays on the first TriS");
+}
