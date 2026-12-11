@@ -193,3 +193,26 @@ fn undoing_a_snapshot_selected_during_an_empty_mask_leaves_no_layer_behind() {
         assert_eq!(layers(&app), before, "{what}: no type layer comes back: {:?}", history(&app));
     }
 }
+
+/// A ⇧⌘ character toggle in the empty mask is a state of its own, under a key of its own that
+/// still names the session. Ending the mask undoes that state and the "New Type Layer" one before
+/// it, and keeps the real layer made before the mask.
+#[test]
+fn a_style_toggle_in_an_empty_mask_still_leaves_no_layer_behind() {
+    for (tool, paragraph) in cases() {
+        let what = format!("{tool:?}, paragraph={paragraph}");
+        let mut app = new_app(tool);
+        app.run("layer.new.layer", json!({})).unwrap();
+        let (before, states) = (layers(&app), history(&app));
+        empty_mask(&mut app, paragraph);
+        super::toggle_char_style(&mut app, super::CharToggle::FauxBold);
+        assert!(history(&app).len() > states.len() + 1, "{what}: the toggle made a state of its own: {:?}", history(&app));
+        app.run("layer.new.layer", json!({})).unwrap();
+        let after = layers(&app);
+        assert_eq!(after.len(), before.len() + 1, "{what}: only the new layer was added: {after:?}");
+        assert!(after.iter().all(|(_, text)| !text), "{what}: no type layer stays behind");
+        let now = history(&app);
+        assert_eq!(now[..states.len()], states[..], "{what}: the earlier states are kept: {now:?}");
+        assert_eq!(now.len(), states.len() + 1, "{what}: one state added: {now:?}");
+    }
+}

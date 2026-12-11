@@ -544,8 +544,27 @@ pub fn cancel(app: &mut PhotocraftApp) {
     undo_session(app, &ed);
 }
 
-/// Undo the session's history step, if it is still the latest.
+/// Undo the session's history step, if it is still the latest. A Type Mask session can own more
+/// than one: its ⇧⌘ character toggles are steps of their own ([`session_step_key`]) after the
+/// "New Type Layer" step that made the working layer (#12089). All of them go, back to the newest
+/// state without that layer; the states before the session don't have it, so they stay.
 fn undo_session(app: &mut PhotocraftApp, ed: &TextEdit) {
+    if ed.mask {
+        if !session_recorded(app, ed) {
+            return;
+        }
+        let layer = LayerId(ed.layer);
+        let with_layer = app.session.active().map_or(0, |st| {
+            let h = &st.history;
+            (0..h.past_len()).rev().take_while(|&i| h.state(i).is_some_and(|d| text_layer(&d, layer).is_some())).count()
+        });
+        for _ in 0..=with_layer {
+            if app.run("edit.undo", json!({})).is_err() {
+                break;
+            }
+        }
+        return;
+    }
     let coalesced = app.session.active().is_some_and(|s| s.coalesce.as_deref() == Some(ed.session.as_str()));
     if coalesced {
         let _ = app.run("edit.undo", json!({}));
