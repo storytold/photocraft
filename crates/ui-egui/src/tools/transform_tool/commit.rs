@@ -282,6 +282,7 @@ fn keep_open(app: &mut PhotocraftApp, t: FreeTransform, preview: Option<OpenPrev
     app.ui.transform = Some(t);
     app.transform_preview = preview;
     app.ui.status = e;
+    app.ui.status_error = true;
 }
 
 /// A transform whose layer or document went away (undo, close) ends silently; picking another tool
