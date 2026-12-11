@@ -61,6 +61,32 @@ fn a_click_on_lower_text_inside_the_upper_layers_slop_edits_the_lower_text() {
     assert_eq!(hit_layer(&mut app, x, top - gap / 4.0), Some(lower), "nearer the lower line");
 }
 
+/// With the lower text open for editing, a press on its own line inside the upper layer's slop is the edit's caret, as
+/// it is the lower layer's hit with no edit open; the upper text's own line still commits the edit.
+#[test]
+fn with_the_lower_text_open_a_press_on_it_inside_the_upper_layers_slop_keeps_the_edit() {
+    let mut app = app();
+    let slop = 6.0 / f64::from(app.point_zoom());
+    let lower = text(&mut app, "Lower words", 60.0, 200.0);
+    let [x0, top, x1, bottom] = line_box(&mut app, lower, 0);
+    let upper = text(&mut app, "Upper words", 60.0, 200.0 - (bottom - top) - slop / 2.0);
+    let upper_box = line_box(&mut app, upper, 0);
+    let x = (x0 + x1) / 2.0;
+    let y = top + slop / 4.0;
+    assert!(y > upper_box[3] && y - upper_box[3] < slop, "the point is on the lower line, in the upper layer's slop");
+    assert_eq!(hit_layer(&mut app, x, y), Some(lower));
+
+    click(&mut app, x, (top + bottom) / 2.0, Modifiers::NONE);
+    assert_eq!(app.ui.text_edit.as_ref().map(|ed| LayerId(ed.layer)), Some(lower));
+    let regions = super::layout::claimed_regions(&mut app);
+    assert!(!regions.iter().any(|r| inside(r, x, y)), "the press does not commit the edit");
+    let on_upper = ((upper_box[0] + upper_box[2]) / 2.0, (upper_box[1] + upper_box[3]) / 2.0);
+    assert!(regions.iter().any(|r| inside(r, on_upper.0, on_upper.1)), "the upper text's own line still does");
+
+    click(&mut app, x, y, Modifiers::NONE);
+    assert_eq!(app.ui.text_edit.as_ref().map(|ed| LayerId(ed.layer)), Some(lower), "the edit stays open");
+}
+
 /// Beside a short last line, inside the upper layer's bounds but on none of its lines, the lower text there wins.
 #[test]
 fn a_click_on_lower_text_beside_a_short_upper_line_edits_the_lower_text() {

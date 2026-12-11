@@ -158,13 +158,31 @@ fn hit_quads(app: &mut PhotocraftApp, id: LayerId, slop: f32) -> Vec<[kurbo::Poi
     quads
 }
 
+/// The laid-out line boxes of layer `id` through its transform, as document quads: where [`hit_layer`] finds a
+/// [`Hit::Line`]. None for text drawn deformed, whose glyphs leave its lines.
+fn line_quads(app: &mut PhotocraftApp, id: LayerId) -> Vec<[kurbo::Point; 4]> {
+    if app.session.active().and_then(|st| text_layer(&st.doc, id)).is_none_or(photocraft_text::warp::deforms) {
+        return Vec::new();
+    }
+    let Some((l, aff, _)) = layout(app, id) else { return Vec::new() };
+    l.lines
+        .iter()
+        .filter_map(|ln| {
+            let (ax, ay) = l.to_text(ln.x0, ln.baseline - ln.ascent);
+            let (bx, by) = l.to_text(ln.x1, ln.baseline + ln.descent);
+            let rect = kurbo::Rect::new(f64::from(ax.min(bx)), f64::from(ay.min(by)), f64::from(ax.max(bx)), f64::from(ay.max(by)));
+            rect.is_finite().then(|| crate::type_transform::quad_of(rect, &aff)).flatten()
+        })
+        .collect()
+}
+
 /// The areas where a plain press, with an edit open, is the Type tool's press that commits the edit rather than the
 /// edit's (its move reach, its caret, its box), in document units. Production's order of checks for that press
 /// (pc-prod-e76 tools/type_tool/pointer.rs:117-150, tools/type_transform.rs:185-196, 303-330): a handle of the
 /// edited paragraph box first (`box_handle_at`, pointer.rs:31-52), then a type layer other than the edited one that
 /// [`hit_layer`] finds there (it commits, and is never the move reach), then the edited text or the inside of
 /// its box (the caret). So the areas are each other layer's hit areas, less the edited layer's text bounds where it lies above
-/// that layer, less the edited box and its handle squares. They are kept to the edited frame grown by the move reach:
+/// that layer, less the edited layer's lines where it lies below that layer (the other's own lines stay), less the edited box and its handle squares. They are kept to the edited frame grown by the move reach:
 /// further out nothing of the edit takes a press, which is the tool's anyway.
 pub(crate) fn claimed_regions(app: &mut PhotocraftApp) -> Vec<Vec<kurbo::Point>> {
     let Some(ed) = app.ui.text_edit.clone() else { return Vec::new() };
@@ -194,12 +212,24 @@ pub(crate) fn claimed_regions(app: &mut PhotocraftApp) -> Vec<Vec<kurbo::Point>>
     }
     // Only the edited text itself covers a layer below: in its slop that layer's own text wins (`hit_layer`).
     let edited = if edited_at.is_some() { hit_quads(app, id, 0.0) } else { Vec::new() };
+    // The edited text's own lines win over the slop and the empty bounds of a layer above it, as `hit_layer` ranks them.
+    let edited_lines = if edited_at.is_some() { line_quads(app, id) } else { Vec::new() };
     let mut regions = Vec::new();
     for (at, &other) in ids.iter().enumerate() {
         if other == id {
             continue;
         }
-        let mut pieces: Vec<Vec<kurbo::Point>> = hit_quads(app, other, slop).into_iter().map(|q| clip_outset(&q, &edited_frame, reach_out)).collect();
+        let clipped = |q: &[kurbo::Point; 4]| clip_outset(q, &edited_frame, reach_out);
+        let mut pieces: Vec<Vec<kurbo::Point>> = hit_quads(app, other, slop).iter().map(clipped).collect();
+        let above_edited = edited_at.is_some_and(|edited_at| at < edited_at);
+        let other_lines = line_quads(app, other);
+        // Not the other layer's own lines, which it keeps above the edit; a deformed one has no lines to tell from.
+        if above_edited && !other_lines.is_empty() {
+            for line in &edited_lines {
+                pieces = pieces.iter().flat_map(|piece| minus(piece, line)).collect();
+            }
+            pieces.extend(other_lines.iter().map(clipped));
+        }
         let below_edited = edited_at.is_some_and(|edited_at| edited_at < at);
         for cut in edited.iter().filter(|_| below_edited).chain(&cuts) {
             pieces = pieces.iter().flat_map(|piece| minus(piece, cut)).collect();
