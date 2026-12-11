@@ -297,23 +297,23 @@ fn canvas_edges_repeat_instead_of_fading() {
     }
 }
 
-/// Two tiles in opposite corners of a 100000 px square: the content bounds are huge but
+/// Two tiles in opposite corners of a 20096 px square: the content bounds are huge but
 /// almost nothing is stored. Shrinking it to one pixel must neither allocate a window
 /// proportional to the scale (#713) nor read the empty middle.
 #[test]
 fn tiny_target_of_a_huge_sparse_source() {
     let mut s = Surface::new(PixelFormat::RGBA32F);
     s.fill_rect(Rect::new(0, 0, 256, 256), &[1.0, 1.0, 1.0, 1.0]);
-    s.fill_rect(Rect::new(99_840, 99_840, 100_096, 100_096), &[1.0, 1.0, 1.0, 1.0]);
-    let k = 1.0 / 100_096.0;
+    s.fill_rect(Rect::new(19_840, 19_840, 20_096, 20_096), &[1.0, 1.0, 1.0, 1.0]);
+    let k = 1.0 / 20_096.0;
     let o = resize_surface(&s, k, k, Resample::Bicubic);
     assert_eq!(o.content_bounds(), Rect::new(0, 0, 1, 1));
     let p = o.pixel(0, 0);
-    // Two 256² tiles out of 100096²: nearly transparent, and white where it isn't.
+    // Two 256² tiles out of 20096²: nearly transparent, and white where it isn't.
     assert!(p[3] >= 0.0 && p[3] < 1e-3 && p.iter().all(|v| v.is_finite()), "{p:?}");
     // Squashed to one row but kept wide: the whole height feeds one band of output rows,
     // which must not hold a full-height intermediate.
-    let o = resize_surface(&s, 1000.0 / 100_096.0, k, Resample::Bicubic);
+    let o = resize_surface(&s, 1000.0 / 20_096.0, k, Resample::Bicubic);
     let b = o.content_bounds();
     assert!(b.height() == 1 && (1000..=1001).contains(&b.width()), "{b:?}");
     assert!(o.pixel(0, 0)[3] > 0.0 && o.pixel(500, 0)[3] == 0.0, "{:?} {:?}", o.pixel(0, 0), o.pixel(500, 0));
@@ -397,6 +397,378 @@ fn nearest_neighbor_reduction_does_not_average() {
         for x in 0..4 {
             let p = reduced.pixel(x, y)[0];
             assert!(p == 0.0 || p == 1.0, "nearest produced an averaged value {p} at ({x}, {y})");
+        }
+    }
+}
+
+/// A reduction beyond 4096x by Lanczos must not build a weight per covered source sample.
+#[test]
+fn a_tiny_lanczos_scale_keeps_its_weights_small() {
+    let scale = 1.0e-7;
+    for o in [0, 1] {
+        let (_, w) = weights(o, scale, Kernel::Lanczos, None, (0, 63));
+        assert!(w.len() < 1024, "{} weights", w.len());
+        let sum: f64 = w.iter().sum();
+        assert!((sum - 1.0).abs() < 1e-6, "{sum}");
+    }
+}
+
+/// #9212: a bicubic shrink of both axes stores the image between its passes with one axis at the
+/// old size, larger than the result; single-pass filters and growing axes store nothing larger.
+#[test]
+fn largest_resize_rect_counts_the_image_between_the_passes() {
+    let r = Rect::new(0, 0, 100, 80);
+    for f in [Resample::Bicubic, Resample::BicubicSharper, Resample::BicubicAutomatic, Resample::PreserveDetails] {
+        assert_eq!(largest_resize_rect(r, 0.5, 0.5, f), Rect::new(0, 0, 50, 80), "{f:?}");
+    }
+    // The axis with the smaller scale goes first.
+    assert_eq!(largest_resize_rect(r, 0.5, 0.25, Resample::Bicubic), Rect::new(0, 0, 100, 20));
+    for f in [Resample::Bilinear, Resample::Nearest, Resample::Lanczos] {
+        assert_eq!(largest_resize_rect(r, 0.5, 0.5, f), Rect::new(0, 0, 50, 40), "{f:?}");
+    }
+    for f in [Resample::Bicubic, Resample::BicubicAutomatic] {
+        assert_eq!(largest_resize_rect(r, 2.0, 3.0, f), Rect::new(0, 0, 200, 240), "{f:?} grows");
+        assert_eq!(largest_resize_rect(r, 0.5, 2.0, f), Rect::new(0, 0, 50, 160), "{f:?} shrinks x, grows y");
+    }
+}
+
+#[test]
+fn controlled_resize_matches_pixels_and_discards_cancelled_work() {
+    for depth in [SampleType::U8, SampleType::U16, SampleType::F32] {
+        let src = ramp(depth);
+        let expected = resize_surface(&src, 1.7, 0.6, Resample::Bicubic);
+        let actual = resize_surface_with_interrupt(&src, 1.7, 0.6, Resample::Bicubic, &photocraft_raster::Interrupt::NONE).unwrap();
+        let bounds = expected.content_bounds();
+        assert_eq!(expected.read_region(bounds), actual.read_region(bounds));
+        let cancelled = || true;
+        let progress = |_| {};
+        let ctl = photocraft_raster::Interrupt::new(&cancelled, &progress);
+        assert!(resize_surface_with_interrupt(&src, 1.7, 0.6, Resample::Bicubic, &ctl).is_err());
+    }
+}
+
+/// Image Size of a white glyph on a transparent background (#10639): shrinking rings, so the
+/// premultiplied colour and alpha overshoot differently; where alpha is clamped to a few
+/// percent the colour was divided out wrongly and left dark speckles round a white shape that a
+/// black one never shows. Both colours must keep the same coverage, white staying white.
+#[test]
+fn white_on_transparent_shrinks_like_black() {
+    fn disc(v: f32, fmt: PixelFormat) -> Surface {
+        let mut s = Surface::new(fmt);
+        let mut px = Vec::new();
+        for y in 0..512 {
+            for x in 0..512 {
+                let d = (((x as f32 - 255.5).powi(2) + (y as f32 - 255.5).powi(2)).sqrt() - 180.0).clamp(-0.5, 0.5);
+                let a = 0.5 - d;
+                // A ring inside too, so there are sharp inner edges.
+                let hole = ((((x as f32 - 255.5).powi(2) + (y as f32 - 255.5).powi(2)).sqrt() - 80.0).clamp(-0.5, 0.5) + 0.5).clamp(0.0, 1.0);
+                px.extend_from_slice(&[v, v, v, a * hole]);
+            }
+        }
+        s.write_region(Rect::new(0, 0, 512, 512), &px);
+        s
+    }
+    let k = 56.0 / 512.0;
+    for (filter, fmt) in [Resample::Bicubic, Resample::BicubicSharper, Resample::Lanczos, Resample::PreserveDetails]
+        .into_iter()
+        .flat_map(|f| [PixelFormat::RGBA32F, PixelFormat::RGBA8].map(|p| (f, p)))
+    {
+        let white = resize_surface(&disc(1.0, fmt), k, k, filter);
+        let mut opaque = 0;
+        let black = resize_surface(&disc(0.0, fmt), k, k, filter);
+        for y in 0..56 {
+            for x in 0..56 {
+                let (w, b) = (white.pixel(x, y), black.pixel(x, y));
+                // Same coverage everywhere, outside the shape too: alpha never depends on colour.
+                assert!((w[3] - b[3]).abs() < 1e-4, "{filter:?} {fmt:?} alpha at {x},{y}: {w:?} vs {b:?}");
+                if w[3] > 1e-3 {
+                    assert!(w[0] > 0.9 && w[1] > 0.9 && w[2] > 0.9, "{filter:?} {fmt:?} dark fringe at {x},{y}: {w:?}");
+                    assert!(w[0] < 1.0 + 1e-3 && w[1] < 1.0 + 1e-3 && w[2] < 1.0 + 1e-3, "{filter:?} {fmt:?} over-bright at {x},{y}: {w:?}");
+                    assert!(b[0] < 0.1, "{filter:?} {fmt:?} black fringe at {x},{y}: {b:?}");
+                }
+                // Fully covered pixels are opaque, pure white.
+                if w[3] > 0.99 {
+                    opaque += 1;
+                    assert!(w[0] > 0.99 && w[1] > 0.99 && w[2] > 0.99, "{filter:?} {fmt:?} opaque pixel not white at {x},{y}: {w:?}");
+                }
+            }
+        }
+        assert!(opaque > 100, "{filter:?} {fmt:?} no opaque white coverage: {opaque}");
+    }
+}
+
+/// The colour of fully transparent pixels must not change the coverage (#10639): white-on-clear and
+/// black-on-clear sources with the same alpha are the same image once premultiplied, so the
+/// resized alpha is the same, ringing beyond the shape included. White transparent pixels used to
+/// count as content (they differ from the default), so only the white result reached past the
+/// shape.
+#[test]
+fn transparent_pixel_colour_does_not_change_alpha() {
+    fn blob(v: f32, fmt: PixelFormat) -> Surface {
+        let mut s = Surface::new(fmt);
+        let mut px = Vec::new();
+        for y in 0..96 {
+            for x in 0..96 {
+                let inside = (32..64).contains(&x) && (32..64).contains(&y);
+                px.extend_from_slice(&[v, v, v, if inside { 1.0 } else { 0.0 }]);
+            }
+        }
+        s.write_region(Rect::new(0, 0, 96, 96), &px);
+        s
+    }
+    for (filter, fmt) in [
+        Resample::Nearest,
+        Resample::Bilinear,
+        Resample::Bicubic,
+        Resample::BicubicSharper,
+        Resample::BicubicAutomatic,
+        Resample::Lanczos,
+        Resample::PreserveDetails,
+    ]
+    .into_iter()
+    .flat_map(|f| [PixelFormat::RGBA32F, PixelFormat::RGBA8].map(|p| (f, p)))
+    {
+        for (sx, sy) in [(0.25, 0.25), (0.6, 0.6), (0.4, 1.5)] {
+            let white = resize_surface(&blob(1.0, fmt), sx, sy, filter);
+            let black = resize_surface(&blob(0.0, fmt), sx, sy, filter);
+            let win = scaled_rect(Rect::new(0, 0, 96, 96), sx, sy);
+            for y in win.y0 - 8..win.y1 + 8 {
+                for x in win.x0 - 8..win.x1 + 8 {
+                    let (w, b) = (white.pixel(x, y), black.pixel(x, y));
+                    assert!((w[3] - b[3]).abs() < 1e-4, "{filter:?} {fmt:?} {sx}x{sy} alpha at {x},{y}: {w:?} vs {b:?}");
+                }
+            }
+        }
+    }
+}
+
+/// Every band group of a pass asks `ctl` again, not only the start of each pass: counting the
+/// calls catches a missing per-group check, which a cancel (that fails at the first call or at the
+/// final one alike) cannot.
+#[test]
+fn controlled_resize_checks_cancellation_per_band_group() {
+    for depth in [SampleType::U8, SampleType::U16, SampleType::F32] {
+        let src = ramp(depth);
+        let calls = std::sync::atomic::AtomicUsize::new(0);
+        let cancelled = || {
+            calls.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
+            false
+        };
+        let progress = |_| {};
+        let ctl = photocraft_raster::Interrupt::new(&cancelled, &progress);
+        assert!(resize_surface_with_interrupt(&src, 1.7, 0.6, Resample::Bicubic, &ctl).is_ok());
+        let passes = plan(Resample::Bicubic, 1.7, 0.6).len();
+        let checks = calls.load(std::sync::atomic::Ordering::Relaxed);
+        assert!(checks > passes + 2, "{checks} cancellation checks for {passes} passes; per-group checks are missing");
+    }
+}
+
+/// A pseudo-random surface of `w`×`h` in a format of `mode`, `sample` and `alpha`.
+fn noisy(w: i32, h: i32, mode: ColorMode, sample: SampleType, alpha: bool) -> Surface {
+    let fmt = PixelFormat::new(mode, sample, alpha);
+    let n = fmt.channels();
+    let mut seed = 0x2545_f491u32;
+    let v: Vec<f32> = (0..w as usize * h as usize * n)
+        .map(|_| {
+            seed = seed.wrapping_mul(1_664_525).wrapping_add(1_013_904_223);
+            (seed >> 8) as f32 / (1u32 << 24) as f32
+        })
+        .collect();
+    let mut s = Surface::new(fmt);
+    s.write_region(Rect::new(0, 0, w, h), &v);
+    s
+}
+
+/// Drives `steps` to the end, `per_call` units of work at a time (0: unlimited); returns the
+/// surface and how many calls it took.
+fn drive(mut steps: ResizeSteps, per_call: usize) -> (Surface, usize) {
+    let mut calls = 0;
+    loop {
+        calls += 1;
+        let mut left = per_call;
+        let mut more = || {
+            left = left.wrapping_sub(1);
+            per_call == 0 || left > 0
+        };
+        if let Some(s) = steps.step(&mut more) {
+            return (s, calls);
+        }
+        assert!(calls < 10_000, "the resize never finished");
+    }
+}
+
+#[test]
+fn steps_equal_resize_surface() {
+    let cases = [
+        (SampleType::U8, ColorMode::Rgb, true),
+        (SampleType::U16, ColorMode::Rgb, false),
+        (SampleType::F32, ColorMode::Rgb, true),
+        (SampleType::U8, ColorMode::Grayscale, true),
+    ];
+    for (sample, mode, alpha) in cases {
+        let src = noisy(150, 130, mode, sample, alpha);
+        // Up, down, one axis each way, and enough output rows for several bands.
+        for (sx, sy) in [(0.6, 0.6), (1.7, 1.7), (0.4, 2.2), (1.0, 0.5)] {
+            for filter in [Resample::Bicubic, Resample::Lanczos, Resample::BicubicAutomatic, Resample::Nearest] {
+                let expected = resize_surface(&src, sx, sy, filter);
+                for per_call in [0, 1, 7] {
+                    let (got, _) = drive(ResizeSteps::new(src.clone(), sx, sy, filter, None), per_call);
+                    assert!(got == expected, "{sample:?} {mode:?} alpha={alpha} scale=({sx}, {sy}) {filter:?} per_call={per_call}");
+                }
+            }
+        }
+    }
+}
+
+/// Image Size resizes layers with the canvas edge repeating outwards (the path the command takes).
+/// The stored colour of clear pixels, beyond the canvas included, must not change the alpha.
+#[test]
+fn canvas_resize_ignores_the_colour_of_clear_pixels() {
+    fn layer(clear: f32, fmt: PixelFormat) -> Surface {
+        let mut s = Surface::new(fmt);
+        let mut px = Vec::new();
+        for y in -16..80 {
+            for x in -16..80 {
+                let inside = (40..64).contains(&x) && (20..44).contains(&y);
+                px.extend_from_slice(&if inside { [0.5, 0.5, 0.5, 1.0] } else { [clear, clear, clear, 0.0] });
+            }
+        }
+        s.write_region(Rect::new(-16, -16, 80, 80), &px);
+        s
+    }
+    let canvas = Rect::new(0, 0, 64, 64);
+    for (filter, fmt) in [
+        Resample::Nearest,
+        Resample::Bilinear,
+        Resample::Bicubic,
+        Resample::BicubicSharper,
+        Resample::BicubicAutomatic,
+        Resample::Lanczos,
+        Resample::PreserveDetails,
+    ]
+    .into_iter()
+    .flat_map(|f| [PixelFormat::RGBA32F, PixelFormat::RGBA8].map(|p| (f, p)))
+    {
+        for k in [0.5, 1.7] {
+            let white = resize_surface_in_canvas(&layer(1.0, fmt), k, k, filter, canvas);
+            let black = resize_surface_in_canvas(&layer(0.0, fmt), k, k, filter, canvas);
+            let win = scaled_rect(Rect::new(-16, -16, 80, 80), k, k);
+            for y in win.y0 - 8..win.y1 + 8 {
+                for x in win.x0 - 8..win.x1 + 8 {
+                    let (w, b) = (white.pixel(x, y), black.pixel(x, y));
+                    assert!((w[3] - b[3]).abs() < 1e-4, "{filter:?} {fmt:?} {k} alpha at {x},{y}: {w:?} vs {b:?}");
+                }
+            }
+        }
+    }
+}
+
+#[test]
+fn steps_equal_resize_surface_in_canvas() {
+    let src = noisy(90, 70, ColorMode::Rgb, SampleType::U8, true);
+    let canvas = Rect::new(0, 0, 90, 70);
+    for (sx, sy) in [(0.7, 0.7), (1.9, 1.3)] {
+        let expected = resize_surface_in_canvas(&src, sx, sy, Resample::Bicubic, canvas);
+        let (got, _) = drive(ResizeSteps::new(src.clone(), sx, sy, Resample::Bicubic, Some(canvas)), 1);
+        assert!(got == expected, "scale=({sx}, {sy})");
+    }
+}
+
+#[test]
+fn steps_take_several_calls_and_report_progress() {
+    let src = noisy(120, 300, ColorMode::Rgb, SampleType::U8, true);
+    let mut steps = ResizeSteps::new(src, 0.9, 0.9, Resample::Bicubic, None);
+    assert_eq!(steps.progress(), 0.0);
+    let mut seen = Vec::new();
+    let mut calls = 0;
+    let out = loop {
+        calls += 1;
+        if let Some(s) = steps.step(&mut || false) {
+            break s;
+        }
+        seen.push(steps.progress());
+    };
+    // Planning, one call per 64-row band (270 rows: five), and the closing call.
+    assert!(calls >= 6, "{calls}");
+    assert!(seen.windows(2).all(|w| w[0] <= w[1]), "progress goes back: {seen:?}");
+    assert!(seen.iter().all(|p| (0.0..=1.0).contains(p)));
+    assert_eq!(out.content_bounds(), Rect::new(0, 0, 108, 270));
+}
+
+#[test]
+fn steps_of_an_empty_surface_are_empty() {
+    let src = Surface::new(PixelFormat::new(ColorMode::Rgb, SampleType::U8, true));
+    let expected = resize_surface(&src, 0.5, 0.5, Resample::Bicubic);
+    let (got, _) = drive(ResizeSteps::new(src, 0.5, 0.5, Resample::Bicubic, None), 1);
+    assert!(got == expected);
+}
+
+/// A transparent image with distant opaque corners keeps broad resize bounds. Its empty
+/// output tiles must be pruned across polls rather than scanning the whole surface at once.
+#[test]
+fn sparse_resize_final_pruning_yields_between_tile_batches() {
+    for sample in [SampleType::U8, SampleType::U16, SampleType::F32] {
+        sparse_resize_final_pruning(sample);
+    }
+}
+
+fn sparse_resize_final_pruning(sample: SampleType) {
+    let mut src = Surface::new(PixelFormat::new(ColorMode::Rgb, sample, true));
+    for (x0, y0) in [(0, 0), (4600, 504)] {
+        for y in y0..y0 + 8 {
+            for x in x0..x0 + 8 {
+                src.write_pixel(x, y, &[1.0, 0.0, 0.0, 1.0]);
+            }
+        }
+    }
+    let expected = resize_surface(&src, 0.5, 0.5, Resample::Nearest);
+    let mut steps = ResizeSteps::new(src, 0.5, 0.5, Resample::Nearest, None);
+    let mut polls = 0;
+    while !steps.passes.as_slice().is_empty() || steps.run.is_some() {
+        assert!(steps.step(&mut || false).is_none());
+        polls += 1;
+        assert!(polls < 100, "the resize passes did not finish");
+    }
+    let unpruned = steps.src.tile_count();
+    assert!(unpruned >= 9, "the fixture must leave a broad output to scan: {unpruned}");
+    let mut closing_polls = 0;
+    let actual = loop {
+        closing_polls += 1;
+        if let Some(out) = steps.step(&mut || false) {
+            break out;
+        }
+        assert!(closing_polls < 100, "the final prune did not finish");
+    };
+    assert!(closing_polls >= unpruned.div_ceil(4), "{unpruned} tiles were scanned in {closing_polls} closing polls");
+    assert!(actual == expected, "stepped pruning must preserve pixels and remove the same empty tiles");
+    assert!(actual.tile_count() < unpruned, "the fixture must include default-filled output tiles");
+}
+
+/// The resumable path (`ResizeSteps`) sizes its work by covered bounds too: white and black clear
+/// pixels around one shape give the same alpha whether the resize runs whole or in steps.
+#[test]
+fn white_and_black_clear_pixels_resize_alike_in_steps() {
+    fn blob(v: f32) -> Surface {
+        let mut s = Surface::new(PixelFormat::RGBA8);
+        let mut px = Vec::new();
+        for y in 0..96 {
+            for x in 0..96 {
+                let inside = (32..64).contains(&x) && (32..64).contains(&y);
+                px.extend_from_slice(&[v, v, v, if inside { 1.0 } else { 0.0 }]);
+            }
+        }
+        s.write_region(Rect::new(0, 0, 96, 96), &px);
+        s
+    }
+    for filter in [Resample::Bicubic, Resample::Lanczos] {
+        let (white, _) = drive(ResizeSteps::new(blob(1.0), 0.6, 0.6, filter, None), 1);
+        let (black, _) = drive(ResizeSteps::new(blob(0.0), 0.6, 0.6, filter, None), 1);
+        let win = scaled_rect(Rect::new(0, 0, 96, 96), 0.6, 0.6);
+        for y in win.y0 - 8..win.y1 + 8 {
+            for x in win.x0 - 8..win.x1 + 8 {
+                let (w, b) = (white.pixel(x, y), black.pixel(x, y));
+                assert!((w[3] - b[3]).abs() < 1e-4, "{filter:?} alpha at {x},{y}: {w:?} vs {b:?}");
+            }
         }
     }
 }

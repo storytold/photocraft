@@ -1,26 +1,9 @@
-//! XML parsing with a nesting cap. roxmltree recurses once per element level, so a few thousand
-//! nested tags (a 30 KB file or command param) overflow a 2 MB thread stack, an abort no guard
-//! can catch. Every roxmltree caller that reads a file or a param goes through [`parse`].
-
-use roxmltree::{Document, ParsingOptions};
+//! Which internal DTD subsets an SVG may carry: usvg parses with DTDs on, and a subset's
+//! entities can expand into markup the nesting count never sees.
 
 /// Deepest element nesting accepted, the same as for SVG drawings: real files stay far below.
-pub const MAX_DEPTH: usize = crate::svg::MAX_XML_DEPTH;
-
-/// Parses `text`, refusing nesting deeper than [`MAX_DEPTH`] before roxmltree sees it.
-///
-/// With `opts.allow_dtd` an internal DTD subset is refused when its entities could expand into
-/// markup the depth check never sees (see [`internal_subset`]). An external DOCTYPE (a public or
-/// system id) and a subset of plain-text entities still parse.
-pub fn parse<'i>(text: &'i str, opts: ParsingOptions<'i>) -> Result<Document<'i>, String> {
-    if opts.allow_dtd && internal_subset(text.as_bytes()) {
-        return Err("the internal DTD subset declares markup or is too large to parse safely".into());
-    }
-    if crate::svg::nesting_depth(text.as_bytes(), MAX_DEPTH) > MAX_DEPTH {
-        return Err(format!("elements are nested more than {MAX_DEPTH} levels deep"));
-    }
-    Document::parse_with_options(text, opts).map_err(|e| e.to_string())
-}
+#[cfg(test)]
+const MAX_DEPTH: usize = crate::svg::MAX_XML_DEPTH;
 
 /// Largest internal DTD subset accepted, in bytes. Real exports declare a handful of namespace
 /// entities (a kilobyte or two).
@@ -65,31 +48,6 @@ pub(crate) fn internal_subset(xml: &[u8]) -> bool {
         at = at.saturating_add(1);
     }
     false
-}
-
-/// The index after the DOCTYPE that starts at `at` (`<!DOCTYPE`), read the way roxmltree does,
-/// so that quotes in the subset's comments and declarations don't hide what follows it from the
-/// depth check. `None` when it is unterminated or its subset isn't one [`internal_subset`] lets
-/// through.
-pub(crate) fn doctype_end(xml: &[u8], at: usize) -> Option<usize> {
-    let mut i = at.saturating_add(b"<!DOCTYPE".len());
-    let mut quote = None;
-    loop {
-        let b = *xml.get(i)?;
-        match quote {
-            Some(q) if b == q => quote = None,
-            Some(_) => {}
-            None if b == b'"' || b == b'\'' => quote = Some(b),
-            None if b == b'>' => return Some(i.saturating_add(1)),
-            None if b == b'[' => {
-                let end = safe_subset_end(xml, i.saturating_add(1))?;
-                let close = xml.get(end..)?.iter().position(|&b| b == b'>')?;
-                return Some(end.saturating_add(close).saturating_add(1));
-            }
-            None => {}
-        }
-        i = i.saturating_add(1);
-    }
 }
 
 /// Reads an internal subset from `from` (just after its `[`) the way roxmltree does: comments,
@@ -161,34 +119,25 @@ mod tests {
         format!("<a>{}{}</a>", "<g>".repeat(levels), "</g>".repeat(levels))
     }
 
-    fn dtd<'a>() -> ParsingOptions<'a> {
-        ParsingOptions { allow_dtd: true, ..Default::default() }
-    }
-
     #[test]
     fn nesting_past_the_cap_is_an_error_not_a_stack_overflow() {
         let deep = nested(20_000);
         std::thread::Builder::new()
             .stack_size(512 * 1024)
-            .spawn(move || {
-                for opts in [ParsingOptions::default(), dtd()] {
-                    let e = parse(&deep, opts).err().unwrap_or_else(|| panic!("parsed"));
-                    assert!(e.contains("nested") && e.contains(&MAX_DEPTH.to_string()), "{e}");
-                }
-            })
+            .spawn(move || assert!(crate::svg::nesting_depth(deep.as_bytes(), MAX_DEPTH).unwrap() > MAX_DEPTH))
             .unwrap()
             .join()
             .unwrap();
         // The root plus MAX_DEPTH - 1 levels is exactly MAX_DEPTH deep.
-        assert!(parse(&nested(MAX_DEPTH - 1), ParsingOptions::default()).is_ok());
-        assert!(parse(&nested(MAX_DEPTH), ParsingOptions::default()).is_err());
+        assert_eq!(crate::svg::nesting_depth(nested(MAX_DEPTH - 1).as_bytes(), MAX_DEPTH).unwrap(), MAX_DEPTH);
+        assert!(crate::svg::nesting_depth(nested(MAX_DEPTH).as_bytes(), MAX_DEPTH).unwrap() > MAX_DEPTH);
     }
 
     #[test]
     fn markup_in_comments_cdata_pis_and_attributes_adds_no_depth() {
         let g = "<g>".repeat(2 * MAX_DEPTH);
         let xml = format!("<?xml version=\"1.0\"?><!-- {g} --><a t=\"&lt;&gt; /&gt; >\"><![CDATA[ {g} ]]><?pi {g} ?><b/></a>");
-        assert!(parse(&xml, ParsingOptions::default()).is_ok());
+        assert!(crate::svg::nesting_depth(xml.as_bytes(), MAX_DEPTH).unwrap() <= MAX_DEPTH);
     }
 
     /// The scan per `<!DOCTYPE` that [`internal_subset`] folds into one pass.
@@ -235,14 +184,14 @@ mod tests {
         // 10^13 steps; one pass reads the 16 MiB once.
         let xml = format!("<!-- {} --><a/>", "<!DOCTYPE".repeat((16 << 20) / 9));
         let started = std::time::Instant::now();
-        assert!(parse(&xml, dtd()).is_ok());
+        assert!(!internal_subset(xml.as_bytes()));
         assert!(started.elapsed() < std::time::Duration::from_secs(20), "{:?}", started.elapsed());
     }
 
     #[test]
     fn an_internal_subset_is_refused_an_external_doctype_parses() {
         let krita = "<?xml version=\"1.0\"?>\n<!-- c --><!DOCTYPE DOC PUBLIC '-//KDE//DTD krita 2.0//EN' 'http://www.calligra.org/DTD/[krita].dtd'>\n<DOC/>";
-        assert!(parse(krita, dtd()).is_ok());
+        assert!(!internal_subset(krita.as_bytes()));
         let g = ("<g>".repeat(20_000), "</g>".repeat(20_000));
         let big = "x".repeat(MAX_SUBSET_BYTES);
         let with = |decls: &str| format!("<!DOCTYPE a [{decls}]><a>&e;</a>");
@@ -266,31 +215,21 @@ mod tests {
             // roxmltree reads the declaration's values as quoted attributes, so they may hold `?>`.
             format!("<?xml version=\"?>\"?><!DOCTYPE a [<!ENTITY e \"{}{}\">]><a>&e;</a>", g.0, g.1),
         ] {
-            let e = parse(&xml, dtd()).err().unwrap_or_else(|| panic!("parsed {xml:.60}"));
-            assert!(e.contains("internal DTD"), "{e}");
+            assert!(internal_subset(xml.as_bytes()), "accepted {xml:.60}");
         }
-        // Without allow_dtd roxmltree refuses any DOCTYPE itself.
-        assert!(parse(krita, ParsingOptions::default()).is_err());
     }
 
     /// A drawing app's SVG 1.1 export declares its namespaces as entities in an internal subset.
     #[test]
     fn a_subset_of_plain_text_entities_parses() {
-        let ns = "http://ns.example.com/Extensibility/1.0/";
-        let export = format!(
-            "<?xml version=\"1.0\" encoding=\"utf-8\"?>\n<!-- Generator: a drawing app -->\n\
+        let export = "<?xml version=\"1.0\" encoding=\"utf-8\"?>\n<!-- Generator: a drawing app -->\n\
             <!DOCTYPE svg PUBLIC \"-//W3C//DTD SVG 1.1//EN\" \"http://www.w3.org/Graphics/SVG/1.1/DTD/svg11.dtd\" [\n\
-            \t<!ENTITY ns_extend \"{ns}\">\n\
+            \t<!ENTITY ns_extend \"http://ns.example.com/Extensibility/1.0/\">\n\
             \t<!ENTITY ns_graphs 'http://ns.example.com/Graphs/1.0/?a=1&amp;b=2'>\n\
             \t<!ENTITY lt2 \"&lt;\">\n\
             \t<!ATTLIST svg x CDATA #IMPLIED>\n\
             \t<?pi \"?>\n\
-            ]>\n<svg xmlns:x=\"&ns_extend;\"/>"
-        );
-        let doc = parse(&export, dtd()).unwrap();
-        assert_eq!(doc.root_element().lookup_namespace_uri(Some("x")), Some(ns));
-        // the depth cap still applies after such a subset
-        let deep = format!("<!DOCTYPE a [<!-- ' -->]>{}", nested(20_000));
-        assert!(parse(&deep, dtd()).unwrap_err().contains("nested"));
+            ]>\n<svg xmlns:x=\"&ns_extend;\"/>";
+        assert!(!internal_subset(export.as_bytes()));
     }
 }
