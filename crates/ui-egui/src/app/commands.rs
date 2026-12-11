@@ -6,6 +6,13 @@ use super::{
 impl PhotocraftApp {
     /// Run an engine command, reporting errors in the status bar.
     pub fn run(&mut self, id: &str, params: Value) -> Result<Value, String> {
+        // A command waits for the open live-shape question, which applies only to the document
+        // as it was asked.
+        if let Some(why) = crate::dialogs::live_shape_prompt::refusal(self, id) {
+            self.ui.status = why.clone();
+            self.ui.status_error = true;
+            return Err(why);
+        }
         let params = if id == "select.findLayers" { crate::layer_filter_ui::find::params_for_run(self, params) } else { params };
         let library_change = matches!(id, "actions.clearAll" | "actions.reset" | "actions.replace" | "actions.undoLibrary");
         if library_change && let Err(error) = actions::library::idle(self, id) {
@@ -128,7 +135,14 @@ impl PhotocraftApp {
         if photocraft_engine::PRECHECKED.contains(&id) && self.ui.transform.is_some() {
             // Bad params or a command that can't run leave the box as it is.
             self.session.precheck(id, &params).map_err(|e| e.to_string())?;
+            let asked = crate::dialogs::live_shape_prompt::open_question(self);
             transform_tool::commit(self);
+            // The commit asked the live-shape question (Free Transform Points on a live shape): the
+            // command waits for the answer, which applies the transform only to the document as
+            // it was asked.
+            if asked.is_none() && crate::dialogs::live_shape_prompt::open_question(self).is_some() {
+                return Err(tl!("Answer the open question first.").into());
+            }
             if transform_tool::committing(self).is_some() {
                 // A click stays a click: it runs when the commit lands (#9974). Only a click in the
                 // committing document, one at a time: a script, a control request or an action step

@@ -89,7 +89,9 @@ fn yes_after_another_document_became_active_deletes_nothing() {
     let first = app.session.active_index();
     app.session.execute("file.new", json!({"width": 800, "height": 600})).unwrap();
     app.sync_views();
-    let other = app.run("shape.create", json!({"kind": "rect", "rect": [450, 100, 200, 150], "fill": "#3070c0"})).unwrap()["layer"].as_u64().unwrap();
+    // Straight to the engine: `app.run` refuses edits while the question is open.
+    let other =
+        app.session.execute("shape.create", json!({"kind": "rect", "rect": [450, 100, 200, 150], "fill": "#3070c0"})).unwrap()["layer"].as_u64().unwrap();
     assert_ne!(app.session.active_index(), first, "the new document is active");
     let (before, n) = (shape_path(&mut app, other), steps(&app));
     app.ui.status_error = false;
@@ -102,14 +104,14 @@ fn yes_after_another_document_became_active_deletes_nothing() {
 }
 
 /// The question's knot index belongs to the path as it was asked: an anchor added before the
-/// corner meanwhile (through the control channel; the question is modal on screen) shifts it, so Yes
-/// is refused instead of deleting another anchor.
+/// corner meanwhile (straight through the engine: `app.run` refuses edits while the question is
+/// open) shifts it, so Yes is refused instead of deleting another anchor.
 #[test]
 fn yes_after_the_path_changed_deletes_nothing() {
     let (mut app, shape) = live(Tool::DeleteAnchorPoint);
     click(&mut app, CORNER);
     let id = question(&app).expect("the question");
-    app.run("path.addAnchor", json!({"name": "layer", "layer": shape, "subpath": 0, "knot": 0, "t": 0.5})).unwrap();
+    app.session.execute("path.addAnchor", json!({"name": "layer", "layer": shape, "subpath": 0, "knot": 0, "t": 0.5})).unwrap();
     let (before, n) = (shape_path(&mut app, shape), steps(&app));
     app.ui.status_error = false;
     confirm(&mut app, id);
