@@ -139,6 +139,32 @@ fn star_radii_use_the_measured_whole_edge_with_inner_first() {
 }
 
 #[test]
+fn straight_inner_vertices_leave_outer_rounding_on_a_three_point_star() {
+    let mut app = new_app();
+    app.run(
+        "shape.create",
+        json!({"kind": "star", "rect": [0.0, 0.0, 200.0, 200.0], "sides": 3, "starRatio": 0.5,
+            "cornerRadius": 20.0, "innerCornerRadius": 0.0}),
+    )
+    .unwrap();
+    let shape = active_shape(&app);
+    assert_eq!(radii(shape), (20.0, 0.0));
+    let knots = &shape.path.subpaths[0].knots;
+    assert_eq!(knots.len(), 9);
+    let sharp = photocraft_vector::shapes::polygon(0.0, 0.0, 200.0, 200.0, 3, 0.5);
+    for (i, knot) in knots.iter().skip(2).step_by(3).enumerate() {
+        assert_eq!(knot, &sharp.subpaths[0].knots[i * 2 + 1]);
+    }
+
+    let before = shape.path.clone();
+    let layer = app.session.active().unwrap().active_layer.unwrap();
+    app.run("shape.edit", json!({"layer": layer.0, "innerCornerRadius": 20.0})).unwrap();
+    let shape = active_shape(&app);
+    assert_eq!(radii(shape), (20.0, 0.0));
+    assert_eq!(shape.path, before);
+}
+
+#[test]
 fn star_radii_survive_an_outer_edit_scaling_and_native_reopen() {
     let old_live: LiveShape =
         serde_json::from_value(json!({"kind": "polygon", "rect": [150.0, 100.0, 200.0, 200.0], "sides": 5, "star_ratio": 0.5, "corner_radius": 8.0})).unwrap();

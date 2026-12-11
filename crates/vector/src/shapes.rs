@@ -150,7 +150,8 @@ struct CornerGeometry {
     toward_next: [f64; 2],
     prev_len: f64,
     next_len: f64,
-    half_angle: f64,
+    // A straight vertex has valid edges but no arc.
+    half_angle: Option<f64>,
 }
 
 impl CornerGeometry {
@@ -164,26 +165,33 @@ impl CornerGeometry {
         let (toward_next, next_len) = unit(v, next)?;
         let cos = (toward_prev[0] * toward_next[0] + toward_prev[1] * toward_next[1]).clamp(-1.0, 1.0);
         let half_angle = cos.acos() / 2.0;
-        (1e-6..=std::f64::consts::FRAC_PI_2 - 1e-6).contains(&half_angle).then_some(Self { toward_prev, toward_next, prev_len, next_len, half_angle })
+        (half_angle >= 1e-6).then_some(Self {
+            toward_prev,
+            toward_next,
+            prev_len,
+            next_len,
+            half_angle: (half_angle <= std::f64::consts::FRAC_PI_2 - 1e-6).then_some(half_angle),
+        })
     }
 
     fn arc(&self, v: [f64; 2], radius: f64) -> Option<Fillet> {
+        let half_angle = self.half_angle?;
         let [u1, u2] = [self.toward_prev, self.toward_next];
-        let t = radius / self.half_angle.tan();
+        let t = radius / half_angle.tan();
         let (bx, by) = (u1[0] + u2[0], u1[1] + u2[1]);
         let bl = bx.hypot(by);
         if bl < 1e-9 {
             return None;
         }
         let bisector = [bx / bl, by / bl];
-        let c = radius / self.half_angle.sin();
+        let c = radius / half_angle.sin();
         Some(Fillet {
             centre: [v[0] + bisector[0] * c, v[1] + bisector[1] * c],
             from: [v[0] + u1[0] * t, v[1] + u1[1] * t],
             to: [v[0] + u2[0] * t, v[1] + u2[1] * t],
             radius,
             bisector,
-            half_angle: self.half_angle,
+            half_angle,
         })
     }
 }
@@ -197,7 +205,7 @@ pub fn fillet(prev: [f64; 2], v: [f64; 2], next: [f64; 2], r: f64) -> Option<Fil
         return None;
     }
     let corner = CornerGeometry::new(prev, v, next)?;
-    let r = r.min(corner.prev_len.min(corner.next_len) / 2.0 * corner.half_angle.tan());
+    let r = r.min(corner.prev_len.min(corner.next_len) / 2.0 * corner.half_angle?.tan());
     corner.arc(v, r)
 }
 
@@ -216,18 +224,32 @@ fn star_corner_geometry(sharp: &Subpath) -> Option<Vec<CornerGeometry>> {
 fn clamp_star_radii(corners: &[CornerGeometry], outer_radius: f64, inner_radius: f64) -> (f64, f64) {
     // A live star has one inner and one outer radius. Use the tightest edge in each class,
     // including for a star stretched into a non-square box.
-    let inner = corners.iter().skip(1).step_by(2).fold(inner_radius.max(0.0), |r, c| r.min(c.prev_len.min(c.next_len) * c.half_angle.tan()));
+    let inner = corners
+        .iter()
+        .skip(1)
+        .step_by(2)
+        .filter_map(|c| c.half_angle.map(|angle| c.prev_len.min(c.next_len) * angle.tan()))
+        .reduce(f64::min)
+        .map_or(0.0, |limit| inner_radius.max(0.0).min(limit));
     let n = corners.len();
     let remaining = |length: f64, inner_corner: &CornerGeometry| {
-        let length_left = length - inner / inner_corner.half_angle.tan();
+        let used = inner_corner.half_angle.map_or(0.0, |angle| inner / angle.tan());
+        let length_left = length - used;
         // At the cap, rounding in the division must not leave a tiny outer arc.
         if length_left > length * (8.0 * f64::EPSILON) { length_left } else { 0.0 }
     };
-    let outer = corners.iter().enumerate().step_by(2).fold(outer_radius.max(0.0), |r, (i, c)| {
-        let prev = remaining(c.prev_len, &corners[(i + n - 1) % n]);
-        let next = remaining(c.next_len, &corners[i + 1]);
-        r.min(prev.min(next) * c.half_angle.tan())
-    });
+    let outer = corners
+        .iter()
+        .enumerate()
+        .step_by(2)
+        .filter_map(|(i, c)| {
+            let angle = c.half_angle?;
+            let prev = remaining(c.prev_len, &corners[(i + n - 1) % n]);
+            let next = remaining(c.next_len, &corners[i + 1]);
+            Some(prev.min(next) * angle.tan())
+        })
+        .reduce(f64::min)
+        .map_or(0.0, |limit| outer_radius.max(0.0).min(limit));
     (outer, inner)
 }
 
