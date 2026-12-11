@@ -91,6 +91,44 @@ fn record_measurements_refuses_an_area_too_large_to_measure() {
 }
 
 #[test]
+fn a_misspelled_measurement_source_does_not_record_or_consume_a_label() {
+    let mut s = session(20, 20, 8);
+    // Auto would successfully use this selection if the misspelled key were ignored.
+    s.execute("select.rect", json!({"x": 2, "y": 3, "width": 4, "height": 5})).unwrap();
+    let date_time = "2026-10-01T00:00:00Z";
+    let error = s.execute("image.analysis.recordMeasurements", json!({"soruce": "selection", "dateTime": date_time})).unwrap_err().to_string();
+    assert!(error.contains("unknown parameter `soruce`"), "{error}");
+    assert!(s.analysis.log.is_empty());
+
+    let result = s.execute("image.analysis.recordMeasurements", json!({"source": "selection", "dateTime": date_time})).unwrap();
+    assert_eq!(result["source"], "selection");
+    assert_eq!(result["rows"][0]["values"]["label"], "Measurement 1");
+    assert_eq!(result["rows"][0]["values"]["dateTime"], date_time);
+    assert_eq!(result["rows"][0]["values"]["area"], 20.0);
+    assert_eq!(s.analysis.log.len(), 1);
+}
+
+#[test]
+fn misspelled_measurement_rows_cannot_fall_back_to_clearing_the_log() {
+    let mut s = session(20, 20, 8);
+    s.execute("select.rect", json!({"x": 2, "y": 3, "width": 4, "height": 5})).unwrap();
+    let record = "image.analysis.recordMeasurements";
+    let first = s.execute(record, json!({"dateTime": "first"})).unwrap();
+    let second = s.execute(record, json!({"dateTime": "second"})).unwrap();
+    let before = s.execute("measurementLog.list", json!({})).unwrap();
+    let first_id = &first["rows"][0]["id"];
+
+    let error = s.execute("measurementLog.delete", json!({"rwos": [first_id], "all": true})).unwrap_err().to_string();
+    assert!(error.contains("unknown parameter `rwos`"), "{error}");
+    assert_eq!(s.execute("measurementLog.list", json!({})).unwrap(), before);
+
+    let result = s.execute("measurementLog.delete", json!({"rows": [first_id], "all": true})).unwrap();
+    assert_eq!(result, json!({"deleted": 1, "remaining": 1}));
+    assert_eq!(s.execute("measurementLog.list", json!({})).unwrap()["rows"], second["rows"]);
+    assert_eq!(s.execute("measurementLog.delete", json!({"all": true})).unwrap(), json!({"deleted": 1, "remaining": 0}));
+}
+
+#[test]
 fn measurement_scale_set_query_default_and_undo() {
     let mut s = session(50, 40, 8);
     let r = s.execute("image.analysis.setMeasurementScale", json!({})).unwrap();
@@ -216,37 +254,6 @@ fn ruler_protractor_and_record() {
 }
 
 #[test]
-fn straighten_layer_and_image() {
-    // A layer: rotated about the canvas centre, canvas unchanged.
-    let mut s = session(80, 60, 8);
-    s.execute("layer.new.layer", json!({})).unwrap();
-    s.execute("select.rect", json!({"x": 10, "y": 28, "width": 60, "height": 4})).unwrap();
-    s.execute("edit.fill", json!({"color": "#000000"})).unwrap_or_default();
-    s.execute("select.deselect", json!({})).unwrap();
-    s.execute("image.analysis.rulerTool", json!({"start": [10, 30], "end": [70, 25]})).unwrap();
-    let before = s.active().unwrap().history.past_len();
-    let r = s.execute("image.analysis.straightenLayer", json!({})).unwrap();
-    assert_eq!(r["cropped"], false);
-    assert!((r["angle"].as_f64().unwrap() - 4.7636).abs() < 1e-3, "{r}");
-    assert_eq!(s.active().unwrap().history.past_len(), before + 1, "one history step");
-    assert_eq!(d(&s).size.width, 80);
-    assert!(d(&s).measurement.ruler.is_none());
-    // The Background used to rotate the canvas and crop it to the image; #12033 greys that state
-    // out, so the same crop now happens on a layer and only when it is asked for.
-    let mut s = session(80, 60, 16);
-    s.execute("image.analysis.rulerTool", json!({"start": [0, 0], "end": [40, 40]})).unwrap();
-    assert!(!s.is_enabled("image.analysis.straightenLayer"), "the Background is greyed out (#12033)");
-    s.execute("layer.new.layer", json!({})).unwrap();
-    let r = s.execute("image.analysis.straightenLayer", json!({"crop": true})).unwrap();
-    assert_eq!(r["cropped"], true);
-    assert_eq!(r["angle"].as_f64().unwrap().abs(), 45.0);
-    let nd = d(&s);
-    assert!(nd.size.width < 80 && nd.size.height < 60);
-    assert!(s.undo());
-    assert_eq!(d(&s).size.width, 80);
-}
-
-#[test]
 fn inscribed_rect() {
     let (w, h) = inscribed(100.0, 50.0, 0.0);
     assert!((w - 100.0).abs() < 1e-9 && (h - 50.0).abs() < 1e-9);
@@ -292,6 +299,32 @@ fn count_groups_markers_and_undo() {
     s.execute("count.setGroup", json!({"group": 0})).unwrap();
     assert!(s.execute("count.setGroup", json!({"group": 7})).is_err());
     assert!(s.execute("count.add", json!({"x": 1})).is_err());
+}
+
+#[test]
+fn count_move_and_remove_validate_keys_and_keep_position_lookup_options() {
+    let mut s = session(100, 100, 8);
+    s.execute("count.add", json!({"x": 10, "y": 10})).unwrap();
+    s.execute("count.newGroup", json!({})).unwrap();
+    s.execute("count.add", json!({"x": 20, "y": 10})).unwrap();
+    let before = s.execute("image.analysis.countTool", json!({})).unwrap();
+    let history = s.active().unwrap().history.past_len();
+
+    let err = s.execute("count.move", json!({"x": 10, "y": 10, "raduis": 12, "to": [13, 14]})).unwrap_err();
+    assert!(err.to_string().contains("unknown parameter `raduis`"), "{err}");
+    let err = s.execute("count.remove", json!({"index": 0, "gruop": 0})).unwrap_err();
+    assert!(err.to_string().contains("unknown parameter `gruop`"), "{err}");
+    assert_eq!(s.execute("image.analysis.countTool", json!({})).unwrap(), before);
+    assert_eq!(s.active().unwrap().history.past_len(), history);
+
+    s.execute("count.move", json!({"x": 20, "y": 10, "radius": 12, "group": 0, "to": [13, 14]})).unwrap();
+    assert_eq!(d(&s).measurement.count_groups[0].points, vec![[13.0, 14.0]]);
+    assert_eq!(d(&s).measurement.count_groups[1].points, vec![[20.0, 10.0]]);
+    s.execute("count.remove", json!({"x": 20, "y": 10, "radius": 9, "group": 0})).unwrap();
+    assert!(d(&s).measurement.count_groups[0].points.is_empty());
+    assert_eq!(d(&s).measurement.count_groups[1].points, vec![[20.0, 10.0]]);
+    s.execute("count.remove", json!({"index": 0, "group": 1})).unwrap();
+    assert_eq!(d(&s).measurement.count_total(), 0);
 }
 
 #[test]

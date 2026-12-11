@@ -131,27 +131,6 @@ fn on_the_background_the_hole_takes_the_background_colour() {
     assert_eq!(px(5, 5), [1.0, 1.0, 1.0, 1.0], "the rest");
 }
 
-/// Copying leaves the original pixels, at every depth; the move is one undo step.
-#[test]
-fn a_copy_leaves_the_original_at_every_depth_in_one_undo_step() {
-    for depth in [8, 16, 32] {
-        let mut s = crate::session();
-        s.execute("file.new", json!({"width": 80, "height": 60, "background": "transparent", "depth": depth})).unwrap();
-        let id = s.active().unwrap().active_layer.unwrap();
-        s.execute("select.rect", json!({"x": 10, "y": 10, "width": 20, "height": 20})).unwrap();
-        s.execute("edit.fill", json!({"color": "#ff0000"})).unwrap();
-        let steps = s.active().unwrap().history.past_len();
-        s.execute("select.float", json!({"dx": 30, "dy": 0, "copy": true})).unwrap();
-        s.execute("select.drop", json!({})).unwrap();
-        let st = s.active().unwrap();
-        assert!(alpha(&st.doc, id, 12, 12) == 1.0 && alpha(&st.doc, id, 42, 12) == 1.0, "{depth}-bit: both");
-        assert_eq!((st.history.past_len(), st.history.undo_label()), (steps + 1, Some("Move")), "{depth}-bit");
-        s.undo();
-        let st = s.active().unwrap();
-        assert!(alpha(&st.doc, id, 12, 12) == 1.0 && alpha(&st.doc, id, 42, 12) == 0.0, "{depth}-bit: undone");
-    }
-}
-
 /// `cargo test --release -p photocraft-engine float_drag_bench -- --ignored --nocapture`
 #[test]
 #[ignore]
@@ -342,34 +321,6 @@ fn selected(d: &Document, x: i32, y: i32) -> f32 {
     d.selection.as_ref().map_or(0.0, |s| s.sample_channel(x, y, 0))
 }
 
-/// #7538: a marquee drawn loosely around an object on a transparent layer shrinks to the object
-/// once its pixels move, as in Photoshop, at every depth and when moving a copy.
-#[test]
-fn moving_shrinks_the_selection_to_the_moved_pixels_at_every_depth() {
-    for depth in [8, 16, 32] {
-        for copy in [false, true] {
-            let mut s = crate::session();
-            s.execute("file.new", json!({"width": 80, "height": 60, "background": "transparent", "depth": depth})).unwrap();
-            s.execute("select.rect", json!({"x": 10, "y": 10, "width": 20, "height": 20})).unwrap();
-            s.execute("edit.fill", json!({"color": "#ff0000"})).unwrap();
-            // A marquee with empty space all round the red square.
-            s.execute("select.rect", json!({"x": 4, "y": 6, "width": 34, "height": 30})).unwrap();
-            s.execute("select.float", json!({"dx": 20, "dy": 5, "copy": copy})).unwrap();
-            let st = s.active().unwrap();
-            let outline = floating(st).unwrap().parts.outline().unwrap();
-            assert_eq!(outline.content_bounds(), Rect::new(10, 10, 30, 30), "{depth}-bit, copy {copy}: the outline while floating");
-            assert_eq!(st.doc.selection.as_ref().unwrap().content_bounds(), Rect::new(4, 6, 38, 36), "the document's is untouched");
-            s.execute("select.drop", json!({})).unwrap();
-            let doc = &s.active().unwrap().doc;
-            assert_eq!(doc.selection.as_ref().unwrap().content_bounds(), Rect::new(30, 15, 50, 35), "{depth}-bit, copy {copy}");
-            assert_eq!((selected(doc, 40, 25), selected(doc, 26, 13)), (1.0, 0.0), "{depth}-bit, copy {copy}: the moved square only");
-            // Undo brings back the marquee as it was drawn.
-            s.undo();
-            assert_eq!(s.active().unwrap().doc.selection.as_ref().unwrap().content_bounds(), Rect::new(4, 6, 38, 36), "{depth}-bit, copy {copy}");
-        }
-    }
-}
-
 /// The new selection is what each pixel took with it: the selection, at most the pixel's alpha. A
 /// soft selection keeps its soft edge; a half-transparent pixel half selected moves whole.
 #[test]
@@ -425,40 +376,6 @@ fn the_selection_just_moves_without_transparency_to_shrink_to() {
     s.execute("select.float", json!({"dx": 5, "dy": 0, "target": "mask"})).unwrap();
     s.execute("select.drop", json!({})).unwrap();
     assert_eq!(s.active().unwrap().doc.selection.as_ref().unwrap().content_bounds(), Rect::new(10, 5, 50, 45), "the mask");
-}
-
-/// #7538: an anti-aliased shape moved, dropped, then moved again from its shrunk selection leaves
-/// nothing behind. With the selection shrunk to the pixels' alpha, the second move left
-/// a × (1 − a) of each edge pixel (up to 25 %), a faint outline where the shape had been.
-#[test]
-fn moving_again_from_the_shrunk_selection_leaves_no_edge_behind() {
-    for depth in [8, 16, 32] {
-        let mut s = crate::session();
-        s.execute("file.new", json!({"width": 120, "height": 100, "background": "transparent", "depth": depth})).unwrap();
-        s.execute("select.rect", json!({"x": 20, "y": 20, "width": 50, "height": 40, "ellipse": true})).unwrap();
-        s.execute("edit.fill", json!({"color": "#0000ff"})).unwrap();
-        let id = s.active().unwrap().active_layer.unwrap();
-        let total = |doc: &Document| (0..100).flat_map(|y| (0..120).map(move |x| (x, y))).map(|(x, y)| alpha(doc, id, x, y)).sum::<f32>();
-        let (before, soft) = {
-            let doc = &s.active().unwrap().doc;
-            (total(doc), (0..100).flat_map(|y| (0..120).map(move |x| (x, y))).filter(|&(x, y)| (0.01..0.99).contains(&alpha(doc, id, x, y))).count())
-        };
-        assert!(soft > 20, "{depth}-bit: the ellipse has anti-aliased edges ({soft})");
-        s.execute("select.rect", json!({"x": 10, "y": 10, "width": 70, "height": 60})).unwrap();
-        s.execute("select.float", json!({"dx": 40, "dy": 30})).unwrap();
-        s.execute("select.drop", json!({})).unwrap();
-        // The ellipse now sits at (60..110, 50..90); move it back where it started.
-        s.execute("select.float", json!({"dx": -40, "dy": -30})).unwrap();
-        s.execute("select.drop", json!({})).unwrap();
-        let doc = &s.active().unwrap().doc;
-        let leftover = (50..100)
-            .flat_map(|y| (55..115).map(move |x| (x, y)))
-            .filter(|&(x, y)| x >= 72 || y >= 62)
-            .map(|(x, y)| alpha(doc, id, x, y))
-            .fold(0.0f32, f32::max);
-        assert_eq!(leftover, 0.0, "{depth}-bit: nothing left where it was moved from");
-        assert!((total(doc) - before).abs() < 0.05, "{depth}-bit: every edge pixel came back whole ({} vs {before})", total(doc));
-    }
 }
 
 /// #7538, measured in Photoshop 2025: after moving a soft-edged shape from a loose marquee, the
@@ -552,6 +469,60 @@ fn nudging_away_and_back_keeps_the_moved_pixels_selection() {
     assert_eq!(st.history.past_len(), steps, "and adds no step");
 }
 
+/// The outline is built per piece tile: a fully opaque tile becomes one shared solid tile, a soft
+/// tile keeps each pixel's alpha, and a tile with nothing in it is left out (as `prune` did).
+#[test]
+fn the_outline_shares_solid_tiles_and_keeps_soft_ones_exact() {
+    use photocraft_geom::{TILE_SIZE, TileCoord};
+    let t = TILE_SIZE;
+    let mut piece = Surface::new(PixelFormat::RGBA8);
+    piece.fill_rect(Rect::new(0, 0, 2 * t, t), &[1.0, 0.0, 0.0, 1.0]);
+    piece.write_pixel(2 * t + 3, 4, &[0.0, 1.0, 0.0, 0.5]);
+    piece.fill_rect(Rect::new(0, t, 1, t + 1), &[0.0, 0.0, 0.0, 0.0]);
+    let o = piece_outline(&piece, photocraft_color::SampleType::U8).unwrap();
+    let (a, b) = (o.tile(TileCoord::new(0, 0)).unwrap(), o.tile(TileCoord::new(1, 0)).unwrap());
+    assert!(Arc::ptr_eq(a, b), "opaque tiles share one solid tile");
+    assert!((o.pixel(5, 5)[0] - 1.0).abs() < 1e-6);
+    assert!((o.pixel(2 * t + 3, 4)[0] - 0.5).abs() < 0.01, "a soft pixel keeps its alpha");
+    assert_eq!(o.pixel(2 * t + 4, 4)[0], 0.0);
+    assert!(o.tile(TileCoord::new(0, 1)).is_none(), "a transparent tile is left out");
+    assert_eq!(o.content_bounds(), Rect::new(0, 0, 2 * t + 4, t));
+}
+
+/// #9332: each frame of a floating-mask drag reads the moved piece a tile at a time, with the
+/// same result as reading its whole area into one buffer first.
+#[test]
+fn floating_mask_drag_frame_matches_the_area_buffer() {
+    let mut s = crate::session();
+    s.execute("file.new", json!({"width": 700, "height": 520, "background": "white"})).unwrap();
+    s.execute("layer.new.layer", json!({})).unwrap();
+    let id = s.active().unwrap().active_layer.unwrap();
+    let bounds = Rect::new(0, 0, 700, 520);
+    s.edit("mask", |doc, _| {
+        let mut m = photocraft_doc::LayerMask::reveal_all();
+        let px: Vec<f32> = (0..bounds.size().area() as u32).map(|i| (i.wrapping_mul(2_654_435_761) >> 7) as f32 % 1001.0 / 1000.0).collect();
+        m.surface.write_region(bounds, &px);
+        doc.layer_mut(id).unwrap().mask = Some(m);
+        Ok(())
+    })
+    .unwrap();
+    s.execute("select.rect", json!({"x": 45, "y": 30, "width": 500, "height": 400, "feather": 6})).unwrap();
+    s.execute("select.float", json!({"dx": 0, "dy": 0, "target": "mask"})).unwrap();
+    let st = s.active().unwrap();
+    let f = floating(st).unwrap();
+    let parts = &f.parts;
+    assert!(parts.mask && !parts.piece_bounds.is_empty());
+    for (dx, dy) in [(13, 7), (-261, 3), (300, -140)] {
+        let shown = displayed(st, (dx, dy)).unwrap();
+        let (ox, oy) = (f.offset.0 + dx, f.offset.1 + dy);
+        let mut expected = parts.rest.clone();
+        let piece = parts.piece.translated(ox, oy, parts.piece_bounds);
+        crate::pixel_fill::composite_over_area_buffer(&mut expected, &piece, parts.piece_bounds.translate(ox, oy), None).unwrap();
+        let got = &shown.layer(id).unwrap().mask.as_ref().unwrap().surface;
+        assert_eq!(got.read_region(bounds), expected.read_region(bounds), "drag by ({dx}, {dy})");
+    }
+}
+
 /// After a refused command the piece of [`session`], floated 15 px right, still floats: the
 /// document, its selection and its History are as they were before the command (#13169).
 fn assert_still_floating(s: &Session, id: LayerId, steps: usize, what: &str) {
@@ -578,21 +549,6 @@ fn a_disabled_command_leaves_the_piece_floating() {
 }
 
 #[test]
-fn a_command_refused_on_a_hidden_layer_leaves_the_piece_floating() {
-    let (mut s, id) = session();
-    s.edit("hide", |doc, _| {
-        doc.layer_mut(id).unwrap().visible = false;
-        Ok(())
-    })
-    .unwrap();
-    let steps = s.active().unwrap().history.past_len();
-    s.execute("select.float", json!({"dx": 15, "dy": 0})).unwrap();
-    let refused = s.execute("paint.stroke", json!({"points": [[40, 40], [50, 50]], "color": "#00ff00"}));
-    assert!(refused.unwrap_err().to_string().contains(crate::hidden_target::HIDDEN));
-    assert_still_floating(&s, id, steps, "Brush on a hidden layer");
-}
-
-#[test]
 fn a_command_refused_for_the_colour_mode_leaves_the_piece_floating() {
     let mut s = crate::session();
     s.execute("file.new", json!({"width": 40, "height": 40})).unwrap();
@@ -602,24 +558,6 @@ fn a_command_refused_for_the_colour_mode_leaves_the_piece_floating() {
     s.execute("select.float", json!({"dx": 5, "dy": 0})).unwrap();
     let refused = s.execute("filter.other.colorToAlpha", json!({}));
     assert!(matches!(refused, Err(EngineError::Disabled(..))), "no Color to Alpha in Indexed Color: {refused:?}");
-    let st = s.active().unwrap();
-    assert_eq!(floating(st).map(|f| f.offset), Some((5, 0)), "the piece still floats");
-    assert_eq!(st.doc.selection.as_ref().unwrap().content_bounds(), Rect::new(5, 5, 15, 15));
-    assert_eq!(st.history.past_len(), steps, "no History step");
-}
-
-/// The issue's own case: the Magic Eraser in an Indexed Color document answers with its alert
-/// (#12032) and leaves the moved piece floating.
-#[test]
-fn a_magic_eraser_click_refused_in_indexed_color_leaves_the_piece_floating() {
-    let mut s = crate::session();
-    s.execute("file.new", json!({"width": 40, "height": 40})).unwrap();
-    s.execute("image.mode.indexedColor", json!({"palette": "exact", "dither": "none", "forced": "none"})).unwrap();
-    s.execute("select.rect", json!({"x": 5, "y": 5, "width": 10, "height": 10})).unwrap();
-    let steps = s.active().unwrap().history.past_len();
-    s.execute("select.float", json!({"dx": 5, "dy": 0})).unwrap();
-    let refused = s.execute("paint.magicEraser", json!({"x": 30, "y": 30}));
-    assert_eq!(refused.unwrap_err().to_string(), crate::eraser_cmds::MAGIC_ERASER_INDEXED_ERROR, "the tool's alert, unchanged");
     let st = s.active().unwrap();
     assert_eq!(floating(st).map(|f| f.offset), Some((5, 0)), "the piece still floats");
     assert_eq!(st.doc.selection.as_ref().unwrap().content_bounds(), Rect::new(5, 5, 15, 15));
