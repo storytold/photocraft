@@ -375,10 +375,12 @@ fn locate(s: &Session, p: &Value, cmd: &str) -> Result<Option<(usize, usize)>> {
     let Some(position) = p.get("position") else {
         let Some(name) = name else { return Ok(None) };
         let found = match str_param(p, "group") {
-            Some(group) => named_groups(&groups, group).into_iter().find_map(|gi| {
-                let items = &groups.get(gi)?.items;
-                items.iter().position(|i| i.name == name).or_else(|| items.iter().position(|i| i.name == name.trim())).map(|ii| (gi, ii))
-            }),
+            Some(group) => {
+                let named = named_groups(&groups, group);
+                // The name as given in every group of that name, then the trimmed name.
+                let first = |name: &str| named.iter().find_map(|&gi| Some((gi, groups.get(gi)?.items.iter().position(|i| i.name == name)?)));
+                first(name).or_else(|| first(name.trim()))
+            }
             None => find(&groups, name, None).or_else(|| find(&groups, name.trim(), None)),
         };
         return found.map(Some).ok_or_else(|| bad(cmd, format!("no shape \"{name}\" (see shape.presets.list)")));

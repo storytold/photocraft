@@ -236,3 +236,16 @@ fn a_saved_library_group_named_custom_shapes_does_not_hide_the_custom_shapes() {
     assert_eq!(s.presets().shapes[1].items[0].name, "Saved", "position 1 is the saved group's shape");
     assert_eq!(library(&s), [("Square".to_string(), 4)], "the custom square stays");
 }
+
+/// A name with `"group": "Custom Shapes"` matches as given in every group of that name before it matches trimmed: a
+/// library shape named " TriS " in a library group of that name comes before the custom "TriS".
+#[test]
+fn a_padded_name_in_a_library_group_of_the_custom_name_is_matched_as_given() {
+    let mut s = two_tris();
+    // `shape.presets.new` trims a name, so the padded one comes from a saved or imported library: the square.
+    let mut padded = super::all_groups(&s).pop().unwrap().items.swap_remove(1);
+    padded.name = " TriS ".into();
+    s.presets_mut().shapes.push(super::Group::new(CUSTOM_GROUP, vec![padded]));
+    assert_eq!(placed_knots(&mut s, json!({"preset": " TriS ", "group": CUSTOM_GROUP})), 4, "the library's padded square");
+    assert_eq!(placed_knots(&mut s, json!({"preset": "TriS", "group": CUSTOM_GROUP})), 3, "the custom triangle");
+}
