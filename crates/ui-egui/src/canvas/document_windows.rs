@@ -664,13 +664,7 @@ pub fn extra_windows(app: &mut PhotocraftApp, ui: &mut egui::Ui) {
             // By identity: a later window's close in this pass may shift the document's index.
             minimized_active = Some((id, app.session.documents()[doc].doc.id));
         }
-        if let Some((_, r)) = app.ui.document_windows.floating.iter_mut().find(|(g, _)| g.id == id)
-            && WindowHost::of(ui.ctx()).viewport_of(output.response.id).is_none()
-            && output.response.rect.is_finite()
-            && output.response.rect.width() > 0.0
-        {
-            *r = output.response.rect;
-        }
+        sync_inline_floating_rect(app, ui.ctx(), id, output.response.id, output.response.rect);
         if output.close_requested.is_some() {
             if own {
                 // A New Window for Document is a second view: closing it leaves the document open.
@@ -683,9 +677,7 @@ pub fn extra_windows(app: &mut PhotocraftApp, ui: &mut egui::Ui) {
                 super::tabs::close_document(app, ui.ctx(), doc_id);
             }
         }
-        if output.focus_gained {
-            raise_in_stacking(ui.ctx(), Some(id));
-        }
+        note_floating_focus(ui.ctx(), id, output.focus_gained);
         // Whether the app has already seen this window standing without the keyboard: from then on its keyboard came
         // from the user, whoever opened the window (#16891).
         let picked_return = returning.is_some() && clicked;
@@ -974,6 +966,24 @@ fn frontmost_visible(app: &PhotocraftApp, ctx: &egui::Context, minimized: u64) -
             if main_minimized { None } else { super::tabs::main_canvas_document(app).filter(|&doc| app.session.active_index() != Some(doc)) }
         }
     })
+}
+
+/// Keeps the stored placement rectangle in sync for floating windows not backed by an OS viewport.
+fn sync_inline_floating_rect(app: &mut PhotocraftApp, ctx: &egui::Context, id: u64, container: egui::Id, rect: Rect) {
+    if let Some((_, r)) = app.ui.document_windows.floating.iter_mut().find(|(g, _)| g.id == id)
+        && WindowHost::of(ctx).viewport_of(container).is_none()
+        && rect.is_finite()
+        && rect.width() > 0.0
+    {
+        *r = rect;
+    }
+}
+
+/// Raises a floating window in the stacking order when it gains focus.
+fn note_floating_focus(ctx: &egui::Context, id: u64, focus_gained: bool) {
+    if focus_gained {
+        raise_in_stacking(ctx, Some(id));
+    }
 }
 
 /// Indices into `app.ui.document_windows.floating` ordered front-to-back by focus stacking
