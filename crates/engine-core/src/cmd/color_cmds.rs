@@ -75,6 +75,12 @@ impl ProofSetup {
     fn remembered(&self) -> Value {
         json!({ "profile": self.name, "intent": self.intent.id(), "bpc": self.bpc, "simulatePaper": self.simulate_paper })
     }
+
+    /// Whether the profile is the document's own (`"document"`), which names another profile in
+    /// every document and none without one: such a setup is not remembered.
+    fn is_document_relative(&self) -> bool {
+        self.name == "document"
+    }
 }
 
 /// Per-document proofing state the UI reads (see [`ColorState::proof`]).
@@ -1876,12 +1882,16 @@ fn proof_setup(s: &mut Session, p: &Value) -> Result<Value> {
         kind: crate::proof_sim::ProofKind::Profile,
     };
     // The chosen setup is also where other documents start, now and after a restart (#12820).
-    let remembered = setup.remembered();
-    let working = s.color().settings.working_cmyk.clone();
-    s.color_mut().default_proof = Some((remembered.clone(), working, setup.clone()));
-    s.prefs.edit(|prefs| {
-        prefs.dialogs.insert(PROOF_SETUP_PREF.into(), remembered);
-    });
+    // A setup on the active document's own profile ("document") describes that document only, so
+    // it changes its proof and leaves the remembered setup as it was.
+    if !setup.is_document_relative() {
+        let remembered = setup.remembered();
+        let working = s.color().settings.working_cmyk.clone();
+        s.color_mut().default_proof = Some((remembered.clone(), working, setup.clone()));
+        s.prefs.edit(|prefs| {
+            prefs.dialogs.insert(PROOF_SETUP_PREF.into(), remembered);
+        });
+    }
     let pv = s.color_mut().proof_mut(id);
     pv.setup = setup.clone();
     Ok(
@@ -2394,6 +2404,22 @@ mod tests {
         let pv = restarted.color().proof(id);
         assert_eq!((pv.setup.name.as_str(), pv.enabled), ("gray-gamma-2.2", true));
         assert_eq!(pv.gamut_threshold, craft_cms::gamut::DEFAULT_THRESHOLD);
+    }
+
+    /// A Proof Setup on the active document's own profile (`"document"`, reachable through
+    /// automation) proofs that document only: the remembered setup, in this run and in the saved
+    /// preferences, stays the one chosen before, so another document does not start from the
+    /// first document's profile.
+    #[test]
+    fn a_document_profile_proof_setup_is_not_remembered() {
+        let mut s = session("rgb", 8);
+        s.execute("view.proofSetup", json!({"profile": "gray-gamma-2.2"})).unwrap();
+        let before = s.prefs().dialogs.get(PROOF_SETUP_PREF).cloned();
+        s.execute("view.proofSetup", json!({"profile": "document"})).unwrap();
+        assert_eq!(s.color().proof(doc(&s).id).setup.name, "document", "the active document proofs with its own profile");
+        assert_eq!(s.prefs().dialogs.get(PROOF_SETUP_PREF).cloned(), before, "the saved setup is unchanged");
+        s.execute("file.new", json!({"width": 8, "height": 8})).unwrap();
+        assert_eq!(s.color().proof(doc(&s).id).setup.name, "gray-gamma-2.2", "a new document starts from the setup chosen before");
     }
 
     /// #12820: preferences written before the setup was applied at launch hold what the dialog
