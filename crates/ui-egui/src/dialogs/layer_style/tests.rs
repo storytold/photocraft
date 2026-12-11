@@ -817,7 +817,8 @@ fn the_glow_page_rows_group_noise_under_opacity() {
             .map(|f| f.key.to_string())
             .collect::<Vec<_>>()
     };
-    assert_eq!(row_keys("outerGlow"), ["blend", "opacity", "noise", "color", "technique", "spread", "size", "contour", "range"]);
+    // #14949: Jitter closes the Quality block, below Range.
+    assert_eq!(row_keys("outerGlow"), ["blend", "opacity", "noise", "color", "technique", "spread", "size", "contour", "range", "jitter"]);
     assert_eq!(row_keys("innerGlow"), ["blend", "opacity", "noise", "color", "technique", "source", "choke", "size", "contour", "range"]);
     assert_eq!(
         row_keys("dropShadow"),

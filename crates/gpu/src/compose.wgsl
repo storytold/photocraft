@@ -1277,6 +1277,13 @@ fn pattern_sample(d: vec2<i32>) -> vec4<f32> {
     return vec4(acc.rgb / acc.a, min(acc.a, 1.0));
 }
 
+// effects::glow_jitter: the gradient position `t` moved by up to ± `amount`, from the pixel's
+// noise with the axes swapped (not Dissolve's speckle).
+fn glow_jitter(t: f32, amount: f32, d: vec2<i32>) -> f32 {
+    if (amount <= 0.0) { return t; }
+    return clamp(t + min(amount, 1.0) * (2.0 * dissolve_noise(d.yx) - 1.0), 0.0, 1.0);
+}
+
 // Effect paint colour at `d`: p2.z = 0 solid (`color`), 1 gradient (stops in `lut_tex`),
 // 2 pattern (4, a glow's gradient, is resolved in `fs_fxpaint`).
 fn fx_color(d: vec2<i32>) -> vec4<f32> {
@@ -1365,10 +1372,11 @@ fn fs_fxpaint(in: VOut) -> @location(0) vec4<f32> {
         m = select(1.0, 0.0, (op.flags & F_VECTOR) != 0u);
     }
     if (i32(op.p2.z) == 4) {
-        // effects::paint_glow: the gradient at 1 - strength, opaque from strength 1 / gain (p0.x).
+        // effects::paint_glow: the gradient at 1 - strength, opaque from strength 1 / gain (p0.x),
+        // moved by Jitter (p0.z).
         let k = min(m * op.p0.x, 1.0) * op.opacity;
         if (k <= 0.0) { return dst; }
-        let t = 1.0 - clamp(m, 0.0, 1.0);
+        let t = glow_jitter(1.0 - clamp(m, 0.0, 1.0), op.p0.z, d);
         return fx_composite(d, dst, vec4(lut(0, t), lut(1, t), lut(2, t), lut(3, t) * k));
     }
     let k = m * op.opacity;

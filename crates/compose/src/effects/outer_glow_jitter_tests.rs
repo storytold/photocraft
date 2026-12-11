@@ -1,0 +1,89 @@
+//! #14949 - Outer Glow's Jitter scatters a gradient glow's colours per pixel.
+//!
+//! The issue's test document: 400 x 300 px, RGB 8 bit, white Background, an orange (255, 128, 0)
+//! pixel layer covering x 100..299, y 75..224. Outer Glow Normal 100 %, red to blue, Softer,
+//! Size 10, Range 50 %. Without Jitter the reference application paints one colour along row
+//! y 74 (the row above the shape); Jitter 50 and 100 scatter it, and row y 40, beyond the glow's
+//! reach, stays white. A solid-colour glow is the same at every Jitter.
+
+use super::{Contour, Effect, FxPaint, Glow, GlowSource, GlowTechnique, Gradient, GradientStyle};
+use photocraft_color::{BlendMode, Color, ColorMode, SampleType};
+use photocraft_doc::{Document, FxCommon, Layer};
+use photocraft_geom::{Rect, Size};
+
+fn red_to_blue() -> FxPaint {
+    FxPaint::Gradient(Gradient {
+        stops: vec![(0.0, Color::rgb(1.0, 0.0, 0.0)), (1.0, Color::rgb(0.0, 0.0, 1.0))],
+        opacity_stops: vec![],
+        style: GradientStyle::Linear,
+        angle: 90.0,
+        scale: 1.0,
+        reverse: false,
+        align: true,
+        offset: (0.0, 0.0),
+    })
+}
+
+fn outer_glow(paint: FxPaint, jitter: f32) -> Glow {
+    Glow {
+        common: FxCommon::new(BlendMode::Normal, 1.0),
+        paint,
+        technique: GlowTechnique::Softer,
+        spread: 0.0,
+        size: 10.0,
+        contour: Contour::Linear,
+        anti_alias: false,
+        range: 0.5,
+        jitter,
+        noise: 0.0,
+        source: GlowSource::Edge,
+    }
+}
+
+/// The flattened document as 8-bit RGB, row by row.
+fn render(glow: Glow) -> Vec<[u8; 3]> {
+    let mut doc = Document::new("Outer glow jitter", Size::new(400, 300), ColorMode::Rgb, SampleType::U8);
+    let mut background = Layer::raster("Background", doc.pixel_format());
+    background.surface_mut().unwrap().fill_rect(Rect::new(0, 0, 400, 300), &[1.0, 1.0, 1.0, 1.0]);
+    doc.layers.push(background);
+    let mut shape = Layer::raster("Shape", doc.pixel_format());
+    shape.surface_mut().unwrap().fill_rect(Rect::new(100, 75, 300, 225), &[1.0, 128.0 / 255.0, 0.0, 1.0]);
+    shape.effects.items.push(Effect::OuterGlow(glow));
+    doc.layers.push(shape);
+    let image = crate::flatten(&doc);
+    let mut out = Vec::with_capacity(400 * 300);
+    for y in 0..300 {
+        for x in 0..400 {
+            let p = image.get(x, y);
+            out.push([0, 1, 2].map(|c| (p[c].clamp(0.0, 1.0) * 255.0).round() as u8));
+        }
+    }
+    out
+}
+
+fn row(image: &[[u8; 3]], y: usize) -> &[[u8; 3]] {
+    &image[y * 400..(y + 1) * 400]
+}
+
+/// Done when: Jitter 50 and 100 scatter row y 74 (at least a third of x 110..289 differ from
+/// the colour without Jitter), row y 40 stays white, and the same settings render the same twice.
+#[test]
+fn jitter_scatters_a_gradient_glow_inside_its_reach_only() {
+    let plain = render(outer_glow(red_to_blue(), 0.0));
+    let flat = row(&plain, 74)[110];
+    assert!(row(&plain, 74)[110..290].iter().all(|p| *p == flat), "without Jitter row y 74 is one colour");
+    for jitter in [0.5, 1.0] {
+        let image = render(outer_glow(red_to_blue(), jitter));
+        let moved = row(&image, 74)[110..290].iter().filter(|p| **p != flat).count();
+        assert!(moved >= 60, "Jitter {jitter}: only {moved} of 180 pixels on row y 74 changed");
+        assert!(row(&image, 40).iter().all(|p| *p == [255, 255, 255]), "Jitter {jitter}: row y 40 is beyond the glow and stays white");
+        assert!(image == render(outer_glow(red_to_blue(), jitter)), "Jitter {jitter}: a second render differs");
+    }
+}
+
+/// Done when: with a solid colour, Jitter 100 is pixel-identical to Jitter 0.
+#[test]
+fn jitter_leaves_a_solid_glow_alone() {
+    let red = || FxPaint::Color(Color::rgb(1.0, 0.0, 0.0));
+    assert!(render(outer_glow(red(), 1.0)) == render(outer_glow(red(), 0.0)));
+}

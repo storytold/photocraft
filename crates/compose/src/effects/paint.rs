@@ -755,13 +755,39 @@ pub fn glow_gradient_gain(range: f32) -> f32 {
 /// gradient at `1 - v`, so the first stop hugs the edge, and the glow is opaque from `v = range²`
 /// on (photoshop corpus outer-glow-gradient.psd: 1.4/255 mean, against bands across the canvas;
 /// psd-tools layer_params.psd). Glows have no gradient angle, style or Reverse.
+///
+/// `jitter` (`0..=1`, Outer Glow's Jitter; 0 for Inner Glow until it is measured) moves each
+/// pixel's gradient position by up to ± `jitter` ([`glow_jitter`]); the coverage stays the same,
+/// so a solid colour and the area beyond the glow's reach do not change (#14949).
 #[allow(clippy::too_many_arguments)]
-pub(super) fn paint_glow(dst: &mut Buffer, m: &Map, g: &Glow, shape_bounds: Rect, anchor: (f64, f64), big: Rect, patterns: &PreparedPatterns<'_>) {
+pub(super) fn paint_glow(dst: &mut Buffer, m: &Map, g: &Glow, jitter: f32, shape_bounds: Rect, anchor: (f64, f64), big: Rect, patterns: &PreparedPatterns<'_>) {
     let FxPaint::Gradient(gradient) = &g.paint else {
         return paint_fx(dst, m, &g.paint, shape_bounds, anchor, big, g.common.blend, g.common.opacity, patterns);
     };
     let prepared = PreparedGradient::new(gradient);
     let gain = glow_gradient_gain(g.range);
     let strength = Map { w: m.w, h: m.h, v: m.v.iter().map(|v| (v * gain).min(1.0)).collect() };
-    paint(dst, &strength, |i| prepared.sample(1.0 - m.v.get(i).copied().unwrap_or(0.0).clamp(0.0, 1.0)), g.common.blend, g.common.opacity);
+    let w = m.w.max(1);
+    paint(
+        dst,
+        &strength,
+        |i| {
+            let t = 1.0 - m.v.get(i).copied().unwrap_or(0.0).clamp(0.0, 1.0);
+            let (x, y) = (i64::from(big.x0) + (i % w) as i64, i64::from(big.y0) + (i / w) as i64);
+            prepared.sample(glow_jitter(t, jitter, x, y))
+        },
+        g.common.blend,
+        g.common.opacity,
+    );
+}
+
+/// A glow's gradient position `t` at document pixel `(x, y)` moved by Jitter `amount` (`0..=1`):
+/// `t + amount × (2n − 1)`, clamped to the gradient, with `n` the pixel's [`hash_noise`] taken
+/// with the axes swapped so the scatter does not follow Dissolve's speckle. The same pixel
+/// always moves the same way, so a render repeats. The GPU's `glow_jitter` is the same rule.
+fn glow_jitter(t: f32, amount: f32, x: i64, y: i64) -> f32 {
+    if !amount.is_finite() || amount <= 0.0 {
+        return t;
+    }
+    (t + amount.min(1.0) * (2.0 * hash_noise(y, x) - 1.0)).clamp(0.0, 1.0)
 }
