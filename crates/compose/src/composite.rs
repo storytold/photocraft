@@ -679,8 +679,56 @@ pub(crate) fn composite_atop_with<A: BufferAlloc>(layer: &Layer, base: &mut Buff
     Ok(())
 }
 
+/// Whether `layer`, clipped to a base, is a pass-through group whose children composite onto the
+/// clipping group's content (the base and the layers clipped below it) instead of rendering
+/// isolated: a group holding an adjustment layer, which isolated has nothing to adjust (#12612).
+/// The isolating cases of an unclipped pass-through group (Fill below 100%, effects, Blend If, a
+/// Frame) keep it isolated.
+pub fn clipped_group_passes_through(layer: &Layer, mode: photocraft_color::ColorMode) -> bool {
+    fn holds_adjustment(children: &[Layer]) -> bool {
+        children.iter().any(|c| {
+            c.visible
+                && match &c.content {
+                    LayerContent::Adjustment(_) => true,
+                    LayerContent::Group(g) => c.blend == BlendMode::PassThrough && holds_adjustment(&g.children),
+                    _ => false,
+                }
+        })
+    }
+    matches!(&layer.content, LayerContent::Group(g) if g.artboard.is_none() && holds_adjustment(&g.children))
+        && layer.frame.is_none()
+        && layer.blend == BlendMode::PassThrough
+        && layer.fill_opacity >= 1.0
+        && !effects::has_effects(layer)
+        && !blend_if_active(layer, mode)
+}
+
 fn composite_atop_any_with<A: BufferAlloc>(layer: &Layer, base: &mut Buffer, cx: &Ctx, alloc: &A) -> Result<(), A::Error> {
     let rect = base.rect;
+    if let LayerContent::Group(g) = &layer.content
+        && clipped_group_passes_through(layer, cx.mode)
+    {
+        // The children composite onto the base as if it were opaque, as a clipped pixel layer
+        // blends below; the result is mixed back by the group's opacity and masks inside the
+        // base's alpha.
+        let mut opaque = alloc.clone(base)?;
+        for p in &mut opaque.px {
+            p[3] = 1.0;
+        }
+        composite_stack_at_with(&g.children, &mut opaque, cx, advanced::Scope::ISOLATED, alloc)?;
+        let mv = mask_vals(layer, rect, cx);
+        for (i, (p, o)) in base.px.iter_mut().zip(&opaque.px).enumerate() {
+            let k = layer.opacity * mask_k(&mv, i);
+            if p[3] <= 0.0 || k <= 0.0 {
+                continue;
+            }
+            for c in 0..3 {
+                p[c] += (o[c] - p[c]) * k;
+            }
+        }
+        recycle_mask(mv);
+        return Ok(());
+    }
     if let LayerContent::Adjustment(adj) = &layer.content {
         let mut adjusted = alloc.clone(base)?;
         cx.apply_adjustment(adj, &mut adjusted);
