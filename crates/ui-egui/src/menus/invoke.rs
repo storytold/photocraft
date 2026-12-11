@@ -631,9 +631,23 @@ fn invoke_export_command(app: &mut PhotocraftApp, id: &str, params: &Value) -> R
             if layer == "layer.exportAs" {
                 // Several layers (artboards, say) selected: one file each (#3629). The rows follow
                 // the Layers panel, top to bottom (#14803); the session keeps its selection bottom
-                // to top.
-                let layers: Vec<photocraft_doc::LayerId> =
-                    app.session.active().map(|document| document.selected_layers().iter().rev().copied().collect()).unwrap_or_default();
+                // to top, so the order is rebuilt from the layer paths: siblings top to bottom, a group
+                // before its own members.
+                let layers: Vec<photocraft_doc::LayerId> = app
+                    .session
+                    .active()
+                    .map(|document| {
+                        let index = document.doc.layers.index();
+                        let mut layers = document.selected_layers().to_vec();
+                        layers.sort_by(|a, b| {
+                            let (a, b) = (index.path(*a).unwrap_or_default(), index.path(*b).unwrap_or_default());
+                            // The first differing step decides, higher sibling index first; a path that
+                            // ends where the other goes on is the parent, which is listed first.
+                            a.iter().zip(b).find(|(x, y)| x != y).map_or_else(|| a.len().cmp(&b.len()), |(x, y)| y.cmp(x))
+                        });
+                        layers
+                    })
+                    .unwrap_or_default();
                 if layers.len() > 1 {
                     Some(Ok(json!({"dialog": crate::export_dialog::open_layers(app, &layers)?.value()})))
                 } else {
