@@ -19,7 +19,7 @@ const INSIDE: [f32; 2] = [320.0, 40.0];
 
 const MARQUEES: [Tool; 4] = [Tool::RectMarquee, Tool::EllipseMarquee, Tool::SingleRowMarquee, Tool::SingleColumnMarquee];
 
-/// The options bar's modes (`ui.selection_mode`): 1 Add, 2 Subtract, 3 Intersect.
+/// The options bar's modes (`ui.selection_mode()`): 1 Add, 2 Subtract, 3 Intersect.
 const ADD: u8 = 1;
 const SUBTRACT: u8 = 2;
 const INTERSECT: u8 = 3;
@@ -47,7 +47,7 @@ fn mode_buttons_leave_the_crosshair_plain_while_nothing_is_selected() {
         let plain = cursor(&mut h, OUTSIDE, Modifiers::NONE);
         assert_eq!(badge(&plain), None, "{tool:?}: the New button, no badge");
         for mode in [ADD, SUBTRACT, INTERSECT] {
-            h.state_mut().ui.selection_mode = mode;
+            h.state_mut().ui.set_selection_mode(mode);
             assert_eq!(cursor(&mut h, OUTSIDE, Modifiers::NONE), plain, "{tool:?}, mode {mode}, nothing selected: plain");
         }
     }
@@ -59,7 +59,7 @@ fn keys_over_add_or_intersect_leave_the_crosshair_plain_while_nothing_is_selecte
         let mut h = harness(tool);
         let plain = cursor(&mut h, OUTSIDE, Modifiers::NONE);
         for mode in [ADD, INTERSECT] {
-            h.state_mut().ui.selection_mode = mode;
+            h.state_mut().ui.set_selection_mode(mode);
             for mods in [Modifiers::SHIFT, Modifiers::ALT, SHIFT_ALT] {
                 assert_eq!(cursor(&mut h, OUTSIDE, mods), plain, "{tool:?}, mode {mode}, {mods:?}, nothing selected: plain");
             }
@@ -74,7 +74,7 @@ fn mode_buttons_badge_the_crosshair_with_a_selection_and_keys_win() {
         h.state_mut().run("select.rect", json!({"x": 300, "y": 20, "width": 50, "height": 50})).unwrap();
         for at in [OUTSIDE, INSIDE] {
             for (mode, own) in [(ADD, CursorBadge::Add), (SUBTRACT, CursorBadge::Subtract), (INTERSECT, CursorBadge::Intersect)] {
-                h.state_mut().ui.selection_mode = mode;
+                h.state_mut().ui.set_selection_mode(mode);
                 assert_eq!(badge(&cursor(&mut h, at, Modifiers::NONE)), Some(own), "{tool:?} at {at:?}, mode {mode}");
                 assert_eq!(badge(&cursor(&mut h, at, Modifiers::SHIFT)), Some(CursorBadge::Add), "{tool:?} at {at:?}, mode {mode}, Shift");
                 assert_eq!(badge(&cursor(&mut h, at, Modifiers::ALT)), Some(CursorBadge::Subtract), "{tool:?} at {at:?}, mode {mode}, Alt");
@@ -86,7 +86,7 @@ fn mode_buttons_badge_the_crosshair_with_a_selection_and_keys_win() {
 #[test]
 fn a_drag_over_the_add_button_with_nothing_selected_still_selects() {
     let mut h = harness(Tool::RectMarquee);
-    h.state_mut().ui.selection_mode = ADD;
+    h.state_mut().ui.set_selection_mode(ADD);
     let (from, to) = (screen(&h, 20.0, 20.0), screen(&h, 120.0, 60.0));
     h.event(egui::Event::PointerMoved(from));
     h.run_steps(1);

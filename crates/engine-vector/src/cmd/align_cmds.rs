@@ -55,6 +55,19 @@ fn pinned(doc: &Document, id: LayerId) -> bool {
     l.all || l.pixels || (l.position && !doc.is_background(id))
 }
 
+/// Whether only the position lock keeps layer `id` from moving (no lock all, no pixel lock).
+fn position_locked_only(doc: &Document, id: LayerId) -> bool {
+    let l = doc.effective_locks(id);
+    l.position && !l.all && !l.pixels
+}
+
+/// The reference when the selection holds the Background (#14199): it stays put and the other layers align to it,
+/// a position-locked layer among them included. A layer with lock all or a pixel lock still wins (not measured).
+fn background_reference(doc: &Document, ids: &[LayerId]) -> Option<LayerId> {
+    let bg = ids.iter().copied().find(|id| doc.is_background(*id))?;
+    ids.iter().filter(|id| pinned(doc, **id)).all(|id| position_locked_only(doc, *id)).then_some(bg)
+}
+
 fn two_layers(s: &Session) -> std::result::Result<(), String> {
     s.active().ok_or("no document open")?;
     if selected_pixel_layers(s).len() < 2 { Err("select two or more pixel layers in the Layers panel".into()) } else { Ok(()) }
@@ -98,9 +111,13 @@ fn auto_align(s: &mut Session, p: &Value) -> Result<Value> {
     let reference = match p.get("reference").and_then(Value::as_u64) {
         Some(r) if ids.contains(&LayerId(r)) => LayerId(r),
         Some(r) => return Err(bad(cmd, format!("reference {r} is not a selected pixel layer"))),
-        // As in Photoshop, a locked layer stays put: it becomes the reference (#7080).
-        None => ids.iter().copied().find(|id| pinned(&doc, *id)).unwrap_or(ids[0]),
+        // As in Photoshop, a selected Background is the reference (#14199); else a locked layer stays put and becomes
+        // the reference (#7080).
+        None => background_reference(&doc, &ids).or_else(|| ids.iter().copied().find(|id| pinned(&doc, *id))).unwrap_or(ids[0]),
     };
+    // Whether `background_reference` chose it: a Background that is the reference some other way (named by the caller,
+    // or taken as the first locked layer because it is locked all) keeps today's refusal to move a locked layer.
+    let auto_background = p.get("reference").and_then(Value::as_u64).is_none() && background_reference(&doc, &ids) == Some(reference);
     let ref_idx = ids.iter().position(|i| *i == reference).unwrap_or(0);
     let area = doc.bounds();
     let surfs: Vec<&Surface> = ids.iter().map(|id| doc.layer(*id).and_then(|l| l.surface()).ok_or(EngineError::NoLayer(*id))).collect::<Result<_>>()?;
@@ -136,7 +153,10 @@ fn auto_align(s: &mut Session, p: &Value) -> Result<Value> {
     if moves.is_empty() {
         return Err(EngineError::Other("Auto-Align couldn't find enough matching detail between the layers".into()));
     }
-    if let Some(l) = moves.iter().find(|&&i| pinned(&doc, ids[i])).and_then(|&i| doc.layer(ids[i])) {
+    // Onto a Background chosen automatically, a layer held only by its position lock moves too (#14199); an explicit
+    // `reference` that would move a locked layer is still refused (CodeRabbit on #16073).
+    let movable = |id: LayerId| !pinned(&doc, id) || (auto_background && position_locked_only(&doc, id));
+    if let Some(l) = moves.iter().find(|&&i| !movable(ids[i])).and_then(|&i| doc.layer(ids[i])) {
         return Err(EngineError::Other(format!("Auto-Align can't move the locked layer \"{}\"", l.name)));
     }
     let mut warped: Vec<(LayerId, Surface, Option<Surface>)> = moves
@@ -290,8 +310,18 @@ fn auto_blend(s: &mut Session, p: &Value) -> Result<Value> {
     if want_depth && method != "stack" {
         return Err(bad(cmd, "`depthMap` needs `method`: stack"));
     }
+    // Fill Transparent Areas (#14211): a wrong type is an error, not "off".
+    let fill_transparent = match p.get("contentAwareFill") {
+        None | Some(Value::Null) => false,
+        Some(Value::Bool(on)) => *on,
+        Some(_) => return Err(bad(cmd, "`contentAwareFill` must be a boolean")),
+    };
     let st = s.active().ok_or(EngineError::NoDocument)?;
     let doc: std::sync::Arc<Document> = st.doc.clone();
+    // Its merged layer stamps the visible selected layers: refuse before the blend changes anything.
+    if fill_transparent && !ids.iter().any(|id| doc.layer(*id).is_some_and(|l| l.visible)) {
+        return Err(EngineError::Other("the selected layers are all hidden".into()));
+    }
     let mut union = Rect::EMPTY;
     let mut content_px = 0u64;
     let px_of = |r: &Rect| u64::from(r.width()) * u64::from(r.height());
@@ -465,7 +495,56 @@ fn auto_blend(s: &mut Session, p: &Value) -> Result<Value> {
         *active = Some(nid);
         Ok((Some(nid), depth_id))
     })?;
-    Ok(json!({"method": method, "layers": ids.iter().map(|i| i.0).collect::<Vec<_>>(), "blended": new_layer.map(|l| l.0), "depth": depth_layer.map(|l| l.0)}))
+    let merged = if fill_transparent { Some(fill_transparent_areas(s, &ids)?) } else { None };
+    Ok(json!({
+        "method": method,
+        "layers": ids.iter().map(|i| i.0).collect::<Vec<_>>(),
+        "blended": new_layer.map(|l| l.0),
+        "depth": depth_layer.map(|l| l.0),
+        "merged": merged.map(|l| l.0),
+    }))
+}
+
+/// Auto-Blend's Fill Transparent Areas (#14211), after the blend: a stamp of the blended layers
+/// (`<top layer> (merged)`, selected alone, history state "Stamp Layers"), a "Trim" state (the
+/// canvas never changes, so it changes nothing) and, where the merged layer has transparent
+/// pixels, "Load Selection" of them and a Content-Aware Fill with its defaults (state "Fill"),
+/// each its own undo step. These are the registered commands, so the fill is the one
+/// `edit.contentAwareFill` makes.
+fn fill_transparent_areas(s: &mut Session, ids: &[LayerId]) -> Result<LayerId> {
+    let layers: Vec<u64> = ids.iter().map(|id| id.0).collect();
+    s.execute("layer.select", json!({"layers": layers}))?;
+    let stamped = s.execute("layer.stampDown", json!({}))?;
+    let merged = stamped.get("layer").and_then(Value::as_u64).map(LayerId).ok_or_else(|| EngineError::Other("Stamp Layers made no layer".into()))?;
+    s.edit("Trim", |_, _| Ok(()))?;
+    let st = s.active().ok_or(EngineError::NoDocument)?;
+    let bounds = st.doc.bounds();
+    let transparent = st.doc.layer(merged).and_then(Layer::surface).is_some_and(|surf| {
+        let fmt = surf.format();
+        // A pixel the layer does not hold is transparent, so a layer short of the canvas counts too.
+        let held = surf.content_bounds();
+        // Load Selection stores the coverage as 8 bits, so an alpha that rounds to 255 selects
+        // nothing; count only what the selection will hold, or the fill finds it empty.
+        held.intersect(&bounds) != bounds || surf.read_region(bounds).chunks(fmt.channels()).any(|px| to_rgba(&fmt, px)[3] < 1.0 - 0.5 / 255.0)
+    });
+    if transparent {
+        s.execute("select.loadSelection", json!({"channel": "transparency", "layer": merged.0, "invert": true}))?;
+        let st = s.active().ok_or(EngineError::NoDocument)?;
+        if st.doc.selection.as_ref().is_none_or(|m| m.content_bounds().is_empty()) {
+            return Ok(merged);
+        }
+        // The current state's id changes when the fill adds a state, even at `max_states`,
+        // where the oldest state drops out and the count of past states stays the same.
+        let current = |s: &Session| s.active().and_then(|st| st.history.row_id(st.history.past_len()));
+        let before = current(s);
+        s.execute("edit.contentAwareFill", json!({"layer": merged.0}))?;
+        if current(s) != before
+            && let Some(st) = s.active_mut()
+        {
+            st.history.set_current_label("Fill");
+        }
+    }
+    Ok(merged)
 }
 
 macro_rules! spec {
@@ -486,7 +565,7 @@ pub fn specs() -> Vec<CommandSpec> {
         spec!(
             "edit.autoBlendLayers",
             "Auto-Blend Layers…",
-            r##"{"method":"panorama|stack","seamlessTones":bool=true,"haloControl":0..8=2,"depthMap":bool=false}"##,
+            r##"{"method":"panorama|stack","seamlessTones":bool=true,"haloControl":0..8=2,"depthMap":bool=false,"contentAwareFill":bool=false (Fill Transparent Areas: adds a "<top layer> (merged)" stamp of the blended layers, selected alone, and fills its transparent pixels as edit.contentAwareFill does)}"##,
             blend_enabled,
             auto_blend
         ),
@@ -504,3 +583,6 @@ mod auto_blend_stack_bottom_mask_tests;
 
 #[cfg(test)]
 mod auto_align_vignette_tests;
+
+#[cfg(test)]
+mod auto_align_reference_tests;

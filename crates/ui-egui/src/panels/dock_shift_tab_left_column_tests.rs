@@ -29,7 +29,8 @@ fn press_tab(h: &mut Harness<'_, Box<PhotocraftApp>>, modifiers: Modifiers) {
 }
 
 fn toolbar_shown(h: &Harness<'_, Box<PhotocraftApp>>) -> bool {
-    h.query_all_by_label("Lasso Tool").next().is_some()
+    // The front tool of the Lasso slot, which the Selection Brush leads.
+    h.query_all_by_label("Selection Brush Tool").next().is_some()
 }
 
 #[test]
