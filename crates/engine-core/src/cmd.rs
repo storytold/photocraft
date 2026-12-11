@@ -9,32 +9,44 @@ use serde_json::{Value, json};
 
 use crate::{EngineError, Result, Session, inspect, pixels};
 
-macro_rules! cmd {
+/// A journaled [`CommandSpec`] from its id, label, menu path, shortcut, params, `enabled` and
+/// `run`: the form the engine crates' command tables use, as `cmd!`.
+#[macro_export]
+macro_rules! command_spec {
     ($id:literal, $label:literal, [$($m:literal),*], $sc:expr, $params:literal, $en:expr, $run:expr) => {
-        CommandSpec { id: $id, label: $label, menu: &[$($m),*], shortcut: $sc, params: $params, enabled: $en, run: $run, journal: true }
+        $crate::registry::CommandSpec { id: $id, label: $label, menu: &[$($m),*], shortcut: $sc, params: $params, enabled: $en, run: $run, journal: true }
     };
+}
+
+macro_rules! cmd {
+    ($($spec:tt)*) => { $crate::command_spec!($($spec)*) };
 }
 
 pub mod actions_cmds;
 pub mod actions_edit_cmds;
 pub mod adjust_cmds;
 mod adjust_params;
-pub mod adjustment_brush_cmds;
 #[cfg(test)]
-mod adjustment_brush_cmds_tests;
-pub mod align_cmds;
+mod adjustment_modify_history_tests;
+#[cfg(test)]
+mod adjustment_vibrance_history_merge_tests;
 pub mod analysis_cmds;
+#[cfg(test)]
+mod arrange_history_names_tests;
 pub mod artboard_cmds;
+#[cfg(test)]
+mod assign_profile_32bit_linear_tests;
 pub mod atn_cmds;
 pub mod automate_cmds;
 pub mod background_cmds;
-pub mod brush_cmds;
-pub mod brush_key_cmds;
+#[cfg(test)]
+mod brightness_contrast_refusals_tests;
 pub mod brush_preset_cmds;
 pub mod channel_cmds;
+#[cfg(test)]
+mod channel_mixer_refusals_tests;
 pub mod color_cmds;
 pub mod color_to_alpha_cmds;
-pub mod comps_cmds;
 pub mod contour_lib_cmds;
 #[cfg(test)]
 mod count_delete_group_tests;
@@ -50,24 +62,20 @@ pub mod document_preset_cmds;
 pub mod edit_cmds;
 pub mod edit_menu_cmds;
 mod enabled;
-pub mod eraser_cmds;
 pub mod export_preset_cmds;
 pub mod exr_cmds;
 pub mod extra_cmds;
-pub mod face_cmds;
 pub mod file_cmds;
-pub mod fill_cmds;
-pub mod fill_key_cmds;
 pub mod float_cmds;
 pub mod font_library_cmds;
 pub mod frame_cmds;
 pub mod fx_view_cmds;
 pub mod fx_visibility_cmds;
 pub mod gallery_cmds;
-#[cfg(test)]
-mod gradient_alpha_method_tests;
 pub mod gradient_fill_cmds;
 pub mod group_view_cmds;
+#[cfg(test)]
+mod history_brush_default_source_tests;
 pub mod history_cmds;
 pub mod history_menu_cmds;
 pub mod history_options_cmds;
@@ -75,83 +83,93 @@ pub mod history_select_cmds;
 pub mod history_source_cmds;
 pub mod image_cmds;
 pub mod layer_copy_cmds;
-pub mod layer_css_cmds;
+#[cfg(test)]
+mod layer_duplicate_multi_history_tests;
+#[cfg(test)]
+mod layer_duplicate_new_document_history_tests;
+#[cfg(test)]
+mod layer_duplicate_new_document_name_tests;
 #[cfg(test)]
 mod layer_from_background_name_tests;
 pub mod layer_label_cmds;
 pub mod layer_list_cmds;
+#[cfg(test)]
+mod layer_mask_overlay_per_document_tests;
 pub mod layer_mask_props_cmds;
 pub mod layer_menu_cmds;
+#[cfg(test)]
+mod layer_merge_clipping_mask_tests;
 pub mod layer_multi_cmds;
 pub mod layer_nav_cmds;
 mod layer_params;
 mod layer_references;
-pub mod layer_xmp_cmds;
 pub mod lens_cmds;
 pub mod magnetic_cmds;
+#[cfg(test)]
+mod mask_view_backslash_from_gray_tests;
 pub mod mask_view_cmds;
 pub mod migrate_cmds;
 pub mod mode_cmds;
 pub mod multichannel_cmds;
 #[cfg(test)]
 mod new_document_history_name_tests;
-pub mod notes_cmds;
-#[cfg(test)]
-mod notes_stored_values_tests;
 mod ops;
-pub mod paint_cmds;
 mod params;
-pub mod path_edit_cmds;
 pub mod pattern_cmds;
 pub mod pattern_fill_cmds;
 pub mod perspective_crop_cmds;
 #[cfg(test)]
 mod perspective_crop_refuse_tests;
+#[cfg(test)]
+mod perspective_crop_vector_layers_tests;
 pub mod photo_cmds;
-pub mod pick_cmds;
 pub mod plugin_cmds;
 pub mod preset_import_cmds;
 pub mod print_cmds;
-pub mod rasterize_style_cmds;
-pub mod redeye_cmds;
+#[cfg(test)]
+mod remove_background_mask_target_tests;
 pub mod render_cmds;
-pub mod retouch_cmds;
 #[cfg(test)]
 mod rotate_canvas_bitmap_tests;
+#[cfg(test)]
+mod vibrance_use_legacy_tests;
 
 #[cfg(test)]
 mod rotate_canvas_guides_tests;
 pub mod sample_cmds;
-#[cfg(test)]
-mod sample_zoom_box_tests;
-pub mod sampler_cmds;
+
 pub mod select_extra_cmds;
 pub mod selection_cmds;
+#[cfg(test)]
+mod set_colors_range_tests;
 pub mod slice_cmds;
 pub mod smart_cmds;
-pub mod smart_svg_cmds;
 pub mod smartselect_cmds;
 pub mod solid_fill_cmds;
-pub mod stamp_cmds;
 pub mod style_asl_cmds;
 pub mod swatch_cmds;
 pub mod symmetry_cmds;
+#[cfg(test)]
+mod symmetry_path_delete_tests;
+#[cfg(test)]
+mod symmetry_paths_tests;
 pub mod table;
 pub mod timeline_cmds;
 pub mod transform_cmds;
-pub mod trap_cmds;
-pub mod type_area_cmds;
-pub mod type_caret_cmds;
+#[cfg(test)]
+mod transform_preset_history_name_tests;
 pub mod type_cmds;
+#[cfg(test)]
+mod type_create_special_modes_refused_tests;
 pub mod type_extra_cmds;
 #[cfg(test)]
 mod type_indexed_mode_tests;
-pub mod type_mask_cmds;
 pub mod type_spell_cmds;
-pub mod type_styles_cmds;
 pub mod variables_cmds;
 mod vector_clipboard;
 pub mod vector_cmds;
+#[cfg(test)]
+mod vibrance_white_balance_tests;
 pub mod video_cmds;
 pub mod vp_cmds;
 pub mod warp_cmds;
@@ -161,14 +179,30 @@ pub mod wia_cmds;
 pub(crate) use adjust_params::inject_kind;
 use adjust_params::{adjust_mode, destructive_adjust, doc_mode, new_adjustment};
 pub use adjust_params::{adjustment_from_params, adjustment_kind};
-pub(crate) use enabled::{always, check_all_unlocked, check_pixels_unlocked, has_paintable, is_mask_target, paint_surface};
-use enabled::{can_redo, can_undo, has_doc, has_layer, has_pixel_or_channel, has_selection};
-pub(crate) use layer_params::{NEW_LAYER_PATH, explicit_layer, layer_listing, layer_panel_option, layer_param, mask_at_depth, mask_new_layer, selection_mask};
+pub use enabled::GROUP_LOCKED;
+pub use enabled::always;
+pub(crate) use enabled::check_all_unlocked;
+pub use enabled::check_pixels_unlocked;
+pub use enabled::has_pixel_or_channel;
+pub use enabled::is_mask_target;
+pub use enabled::paint_surface;
+use enabled::{can_redo, can_undo, has_doc, has_layer, has_selection};
+pub use layer_params::explicit_layer;
+pub use layer_params::layer_param;
+pub use layer_params::mask_at_depth;
+pub use layer_params::selection_mask;
+pub(crate) use layer_params::{NEW_LAYER_PATH, layer_listing, layer_panel_option, mask_new_layer};
 pub(crate) use layer_references::{recorded_drop, recorded_layer};
+pub use ops::translate_layer;
 use ops::{arrange, merge_group, move_mask, set_mask, set_mask_and_deselect};
-pub(crate) use ops::{layer_copy, translate_layer, translate_layer_wrapped};
+pub(crate) use ops::{layer_copy, translate_layer_wrapped};
+pub use params::cmyk_param;
+pub use params::color_param;
+pub use params::parse_hex;
+pub use params::u32_id;
+pub use params::u32_id_param;
 use params::{bad, set_clipped};
-pub(crate) use params::{check_f32_values, cmyk_param, color_param, int, int_i32, parse_hex, u32_id, u32_id_param};
+pub(crate) use params::{check_f32_values, int, int_i32};
 pub use photocraft_color::blend::parse_blend;
 
 pub use crate::registry::{CommandSpec, list_entry, list_entry_matches, search_keywords};

@@ -5,7 +5,6 @@
 
 use egui::Modifiers;
 use egui_kittest::Harness;
-use egui_kittest::kittest::Queryable;
 use serde_json::{Value, json};
 
 use super::line_menu_tests::{greyed, menu, shown};
@@ -67,7 +66,7 @@ fn entries_at(h: &mut Harness<'static, Box<PhotocraftApp>>, doc: [f32; 2]) -> Ve
 
 /// Pick the row `label` of the open menu.
 fn pick(h: &mut Harness<'static, Box<PhotocraftApp>>, label: &str) {
-    h.get_by_label(label).click();
+    super::tests::menu_row(h, label).unwrap_or_else(|| panic!("the {label} row")).click();
     h.run_steps(2);
     assert!(h.state().ui.canvas_tool_menu.is_none(), "{label} closes the menu");
 }

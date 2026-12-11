@@ -1,11 +1,11 @@
 //! #13705, #13706: with the Line or the Ellipse tool in Shape mode, the canvas menu keeps Copy Fill
 //! and Paste Fill live over a pixel layer, as measured, and greys only Copy Complete Stroke and
-//! Paste Complete Stroke there. Over a shape layer the fill rows copy the layer's fill and paste it
+//! Paste Complete Stroke there. The Rectangle (#13341), Triangle (#13367) and Star (#16874) share the
+//! menu and measured the same rows. Over a shape layer the fill rows copy the layer's fill and paste it
 //! onto another shape layer.
 
 use egui::Modifiers;
 use egui_kittest::Harness;
-use egui_kittest::kittest::Queryable;
 use photocraft_doc::{Fill, LayerContent, LayerId};
 use serde_json::json;
 
@@ -18,8 +18,8 @@ use craft::draw::geometry::ShapeGeometry;
 use craft::draw::ui::VectorMode;
 use craft::keymap::Mods;
 
-/// The shape tools whose Shape-mode menu the issues measured.
-const TOOLS: [Tool; 2] = [Tool::Line, Tool::EllipseShape];
+/// The shape tools whose Shape-mode menu is the shared shape menu.
+const TOOLS: [Tool; 5] = [Tool::Line, Tool::EllipseShape, Tool::Rectangle, Tool::Triangle, Tool::Star];
 
 /// The menu's Copy and Paste groups.
 const STYLE_ROWS: [&str; 4] = ["Copy Fill", "Copy Complete Stroke", "Paste Fill", "Paste Complete Stroke"];
@@ -32,9 +32,13 @@ fn draw(app: &mut PhotocraftApp, tool: Tool, rgb: [f32; 3], from: [f64; 2], to: 
     app.session.tools.foreground = [rgb[0], rgb[1], rgb[2], 1.0];
     // What the canvas commits on release: the drag's box, or the Line from its press to its release.
     let weight = f64::from(app.ui.tool_options.line_weight);
+    let rect = Rect::new(from[0], from[1], to[0], to[1]);
     let geometry = match tool {
         Tool::Line => ShapeGeometry::Line { from: Point::new(from[0], from[1]), to: Point::new(to[0], to[1]), weight },
-        _ => ShapeGeometry::Ellipse { rect: Rect::new(from[0], from[1], to[0], to[1]) },
+        Tool::Rectangle => ShapeGeometry::Rect { rect, radii: [0.0; 4] },
+        Tool::Triangle => ShapeGeometry::Triangle { rect, corner_radius: 0.0 },
+        Tool::Star => ShapeGeometry::Polygon { rect, sides: 5, star_ratio: 0.5 },
+        _ => ShapeGeometry::Ellipse { rect },
     };
     crate::vector_ui::shapes::finish_drag(app, crate::vector_ui::kind_of(tool), &geometry, Mods::default());
     let id = app.session.active().unwrap().active_layer.unwrap();
@@ -72,7 +76,7 @@ fn greyed_style_rows(h: &mut Harness<'static, Box<PhotocraftApp>>, tool: Tool) -
 
 /// Click the open menu's row `label`, which closes the menu.
 fn pick(h: &mut Harness<'static, Box<PhotocraftApp>>, label: &str) {
-    h.get_by_label(label).click();
+    super::tests::menu_row(h, label).unwrap_or_else(|| panic!("the {label} row")).click();
     h.run_steps(2);
     assert!(h.state().ui.canvas_tool_menu.is_none(), "{label} closes the menu");
 }
