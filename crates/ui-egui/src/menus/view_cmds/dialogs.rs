@@ -168,6 +168,39 @@ fn blend_modes() -> Vec<(String, Label)> {
     ])
 }
 
+/// The Blending row of Image ▸ Calculations (#14523): the reference application's modes in its order, with a line
+/// after Normal, Linear Burn, Linear Dodge (Add), Hard Mix and Subtract. Darker Color and Lighter Color are left out
+/// until the engine accepts them for Calculations (#14513). Add and Subtract have no letter and head their own group.
+fn calculations_blending() -> Param {
+    use craft::ui::patterns::blend_keys::BlendKeyEntry;
+    use photocraft_color::BlendMode;
+    let mode = |key: &str, m: BlendMode, label: &'static str| (crate::panels::blend_entry(key.to_owned(), m), Label::from(label));
+    let modes = vec![
+        mode("normal", BlendMode::Normal, tl!("Normal")),
+        mode("darken", BlendMode::Darken, tl!("Darken")),
+        mode("multiply", BlendMode::Multiply, tl!("Multiply")),
+        mode("colorBurn", BlendMode::ColorBurn, tl!("Color Burn")),
+        mode("linearBurn", BlendMode::LinearBurn, tl!("Linear Burn")),
+        mode("lighten", BlendMode::Lighten, tl!("Lighten")),
+        mode("screen", BlendMode::Screen, tl!("Screen")),
+        mode("colorDodge", BlendMode::ColorDodge, tl!("Color Dodge")),
+        mode("linearDodge", BlendMode::LinearDodge, tl!("Linear Dodge (Add)")),
+        mode("overlay", BlendMode::Overlay, tl!("Overlay")),
+        mode("softLight", BlendMode::SoftLight, tl!("Soft Light")),
+        mode("hardLight", BlendMode::HardLight, tl!("Hard Light")),
+        mode("vividLight", BlendMode::VividLight, tl!("Vivid Light")),
+        mode("linearLight", BlendMode::LinearLight, tl!("Linear Light")),
+        mode("pinLight", BlendMode::PinLight, tl!("Pin Light")),
+        mode("hardMix", BlendMode::HardMix, tl!("Hard Mix")),
+        (BlendKeyEntry::unlettered("add".to_owned()).heads_group(), Label::from(tl!("Add"))),
+        (BlendKeyEntry::unlettered("subtract".to_owned()), Label::from(tl!("Subtract"))),
+        mode("difference", BlendMode::Difference, tl!("Difference")),
+        mode("exclusion", BlendMode::Exclusion, tl!("Exclusion")),
+        mode("divide", BlendMode::Divide, tl!("Divide")),
+    ];
+    Param::new("blending", tl!("Blending"), ParamKind::blend(modes, Some("multiply".to_owned())))
+}
+
 /// A choice id read as words ("colorDodge" is "Color dodge"), translated when the catalog has the sentence.
 pub(crate) fn label_of(key: &str) -> String {
     // A name that already reads as text ("iPhone 14 Pro Max", "Web 1920") is not camelCase.
@@ -847,7 +880,7 @@ fn channel_form(app: &PhotocraftApp, id: &str) -> Option<(Vec<Param>, DialogFiel
                 Param::new("source1Invert", tl!("Invert Source 1"), ParamKind::bool(false)).not_remembered(),
                 choice("source2Channel", tl!("Source 2 Channel"), list, &default).not_remembered(),
                 Param::new("source2Invert", tl!("Invert Source 2"), ParamKind::bool(false)).not_remembered(),
-                choice("blending", tl!("Blending"), blend_modes(), "multiply"),
+                calculations_blending(),
                 Param::new("opacity", tl!("Opacity"), ParamKind::number(Some(0.0), Some(100.0), 100.0, 1.0, 0)).not_remembered(),
                 choice(
                     "result",
@@ -1872,6 +1905,9 @@ mod artboards_to_pdf_mode_tests;
 #[cfg(test)]
 #[path = "../../artboards_to_pdf_selected_tests.rs"]
 mod artboards_to_pdf_selected_tests;
+#[cfg(test)]
+#[path = "calculations_blending_list_tests.rs"]
+mod calculations_blending_list_tests;
 #[cfg(test)]
 #[path = "calculations_channel_list_tests.rs"]
 mod calculations_channel_list_tests;
