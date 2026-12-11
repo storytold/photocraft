@@ -283,6 +283,9 @@ impl PhotocraftApp {
         if home || !crate::panel_docking::is_front(self, "properties") {
             self.properties_hidden = self.properties_hidden.saturating_add(2);
         }
+        if home || !crate::blend_preview::layers_shown(self) {
+            crate::blend_preview::clear(self);
+        }
         // Over the window: the background job and update dialogs before the host runs, then every
         // hosted dialog, then the other OS windows' contents.
         jobs_ui::dialog(self, ui);
@@ -291,6 +294,7 @@ impl PhotocraftApp {
         prefs_ui::show_shortcuts(self, ui);
         crate::dialogs::run(self, ui);
         canvas::extra_windows(self, ui);
+        crate::layer_transfer::finish(self, &ctx);
         screen_picker::show(self, ui);
         smart_svg_ui::poll(self, &ctx);
         // Esc and the view keys read the window's intents last, once every UI above had its chance at Esc.

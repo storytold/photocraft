@@ -278,6 +278,7 @@ pub(crate) fn document_area(app: &mut PhotocraftApp, ui: &mut egui::Ui) {
     crate::type_tool::insertion_style::with_plain_paste_availability(app, |app| {
         super::document_area::each_pass(app, ui.ctx());
         super::document_area(app, ui);
+        crate::layer_transfer::finish(app, ui.ctx());
     });
 }
 
