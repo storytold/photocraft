@@ -69,11 +69,12 @@ fn editing_original_updates_duplicate_contents() {
         assert_eq!(s.active().unwrap().doc, before, "all instances revert in one undo step");
         assert!(s.redo());
         assert_eq!(s.active().unwrap().doc, after);
-        // Entering from the duplicate reuses the same editor, and close commits back to both.
+        // Entering from the duplicate reuses the same editor, and saving it commits back to both.
         let open = s.documents().len();
         assert_eq!(s.execute("layer.smartObjects.editContents", json!({"layer": duplicate})).unwrap()["document"], child);
         assert_eq!(s.documents().len(), open);
         paint(&mut s, [0.0, 1.0, 0.0, 1.0]);
+        s.execute("layer.smartObjects.saveContents", json!({})).unwrap();
         s.execute("file.close", json!({})).unwrap();
         assert_eq!(contents_pixel(&s, original), [0.0, 1.0, 0.0, 1.0]);
         assert_eq!(contents_pixel(&s, duplicate), [0.0, 1.0, 0.0, 1.0]);
@@ -261,7 +262,7 @@ fn inspect_and_replace_contents_report_shared_instances() {
 fn photoshop_placed_copies_import_as_shared_instances() {
     let path = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("../../corpus/photoshop/smart-filters/sf-none-plain.psd");
     let bytes = std::fs::read(&path).unwrap_or_else(|e| panic!("{}: {e} (run `cargo xtask corpus --all`)", path.display()));
-    let mut file = photocraft_psd::PsdFile::from_bytes(&bytes).unwrap();
+    let mut file = craft_psd::PsdFile::from_bytes(&bytes).unwrap();
     let placed = file.layers().iter().find(|r| r.block(b"SoLd").is_some()).expect("a placed layer").clone();
     file.layers_mut().push(placed);
     let mut s = Session::new();

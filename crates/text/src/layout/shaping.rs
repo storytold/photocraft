@@ -85,6 +85,32 @@ struct ParaText {
     synthetic_small_caps: Vec<(Range<usize>, f32)>,
     /// Offsets in `ptext` of the spaces standing in for tabs.
     tabs: Vec<usize>,
+    /// Where a digit style drew a digit with another UTF-8 length.
+    remap: Remap,
+}
+
+/// Where `ptext` and the paragraph content stop lining up byte for byte: after each digit drawn in
+/// a script whose digits have another UTF-8 length, the pair (content offset, `ptext` offset)
+/// just past it, both ascending.
+#[derive(Default)]
+struct Remap(Vec<(usize, usize)>);
+
+impl Remap {
+    /// The `ptext` offset of content offset `c`.
+    fn to_ptext(&self, c: usize, prefix: usize) -> usize {
+        match self.0.partition_point(|&(sc, _)| sc <= c).checked_sub(1) {
+            Some(i) => self.0[i].1 + (c - self.0[i].0),
+            None => prefix + c,
+        }
+    }
+
+    /// The content offset of `ptext` offset `o`, a character boundary.
+    fn to_content(&self, o: usize, prefix: usize) -> usize {
+        match self.0.partition_point(|&(_, po)| po <= o).checked_sub(1) {
+            Some(i) => self.0[i].0 + (o - self.0[i].1),
+            None => o.saturating_sub(prefix),
+        }
+    }
 }
 
 /// The shaped text of the paragraph at `range` (`content_end` excludes its break), led by `prefix`.
@@ -94,6 +120,8 @@ fn paragraph_text(env: &Env<'_>, prefix: &str, range: &Range<usize>, content_end
     ptext.push_str(prefix);
     let mut synthetic_small_caps = Vec::new();
     let mut tabs = Vec::new();
+    let mut remap = Remap::default();
+    let mut ctx = crate::digits::Context::default();
     for (i, ch) in content.char_indices() {
         // A forced line break ends the line but not the paragraph. The line breaker knows
         // it as a newline, which has the same length, so text offsets don't move.
@@ -111,10 +139,25 @@ fn paragraph_text(env: &Env<'_>, prefix: &str, range: &Range<usize>, content_end
             continue;
         }
         let si = env.style_at(range.start + i);
+        let drawn = crate::digits::styled(ch, env.styles[si].digits, ctx);
+        ctx.see(ch);
+        if drawn != ch {
+            ptext.push(drawn);
+            if drawn.len_utf8() != ch.len_utf8() {
+                remap.0.push((i + ch.len_utf8(), ptext.len()));
+            }
+            continue;
+        }
         let synthetic = env.small_caps[si] == SmallCapsMode::Synthetic;
         push_cased(&mut ptext, &mut synthetic_small_caps, ch, &env.styles[si], synthetic, env.k);
     }
-    ParaText { ptext, synthetic_small_caps, tabs }
+    ParaText { ptext, synthetic_small_caps, tabs, remap }
+}
+
+/// Whether a style in text `range` draws digits other than as typed.
+fn restyles_digits(env: &Env<'_>, range: &Range<usize>) -> bool {
+    let (si0, si_end) = (env.style_at(range.start), env.run_starts.partition_point(|&rs| rs < range.end).max(env.style_at(range.start) + 1));
+    env.styles.get(si0..si_end.min(env.styles.len())).is_some_and(|s| s.iter().any(|st| st.digits != photocraft_doc::text::Digits::AsTyped))
 }
 
 /// Appends `ch` as its style sets it: uppercased for all caps and synthetic small caps (when the
@@ -193,6 +236,7 @@ pub(super) struct Para<'a> {
     synthetic_small_caps: Vec<(Range<usize>, f32)>,
     /// Offsets in the paragraph text of the spaces standing in for tabs.
     pub(super) tabs: Vec<usize>,
+    remap: Remap,
     /// Runs intersecting the paragraph: `si0..si_end`.
     si0: usize,
     si_end: usize,
@@ -216,11 +260,14 @@ impl<'a> Para<'a> {
         let k = env.k;
         let content_end = strip_break(env.text, &range);
         let prefix = match ps.direction {
+            // Drawn Indic digits would count as the first left-to-right letter: keep the typed
+            // text's direction.
+            TextDirection::Auto if restyles_digits(env, &range) && crate::digits::starts_rtl(&env.text[range.start..content_end]) => RLM,
             TextDirection::Auto => "",
             TextDirection::Ltr => LRM,
             TextDirection::Rtl => RLM,
         };
-        let ParaText { ptext, synthetic_small_caps, tabs } = paragraph_text(env, prefix, &range, content_end);
+        let ParaText { ptext, synthetic_small_caps, tabs, remap } = paragraph_text(env, prefix, &range, content_end);
         // Scripts the loaded fonts may lack (Arabic, Japanese, …): a host serving a font for them
         // fetches it (`served`); it joins the fallback stack once it arrives.
         crate::served::request_for_text(&ptext);
@@ -244,6 +291,7 @@ impl<'a> Para<'a> {
             ptext,
             synthetic_small_caps,
             tabs,
+            remap,
             si0,
             si_end,
             roman: Vec::new(),
@@ -272,8 +320,8 @@ impl<'a> Para<'a> {
                 if a >= z || st.rotate_roman {
                     continue;
                 }
-                let base = a - self.start + self.prefix.len();
-                let piece = self.ptext.get(base..base + (z - a)).unwrap_or("");
+                let base = self.to_ptext(a);
+                let piece = self.ptext.get(base..self.to_ptext(z)).unwrap_or("");
                 let px = st.size_pt * env.k;
                 for (i, ch) in piece.char_indices() {
                     if upright_roman(ch) && !ch.is_whitespace() {
@@ -291,7 +339,12 @@ impl<'a> Para<'a> {
 
     /// Text offset of the paragraph text's byte `o`, as the layer's text offset.
     pub(super) fn map_offset(&self, o: usize) -> usize {
-        (self.start + o.saturating_sub(self.prefix.len())).min(self.content_end)
+        (self.start + self.remap.to_content(o, self.prefix.len())).min(self.content_end)
+    }
+
+    /// The paragraph text offset of the layer text offset `t` (inside this paragraph).
+    fn to_ptext(&self, t: usize) -> usize {
+        self.remap.to_ptext(t - self.start, self.prefix.len())
     }
 
     /// The paragraph text up to the end of the run piece at text range `range`.
@@ -364,7 +417,7 @@ impl<'a> Para<'a> {
         if a >= z {
             return;
         }
-        let range = (a - self.start + self.prefix.len())..(z - self.start + self.prefix.len());
+        let range = self.to_ptext(a)..self.to_ptext(z);
         for p in style_props(&env.styles[ri], env.k, &self.fallback, ri as u32, env.small_caps[ri]) {
             b.push(p, range.clone());
         }
