@@ -2,6 +2,29 @@
 
 Раздел 5 — хронология (новое сверху). Один датированный раздел на проход, ≤30 строк.
 
+## 5.24 — 2026-12-11 — дрейф `origin/main` c7df53ccba (43 коммита) сведён в truth cc41717eeb
+
+- Truth `collab/integration` `9c61f19bc2` → merge `origin/main` `c7df53ccba`
+  (HDR-источники, WIA, Layer › Copy SVG) merge-коммитом `cf82fe8662`; задача
+  называла `1aceb1f124` (38 коммитов), но main сдвинулся на пять — влит
+  актуальный head.
+- Единственный конфликт — производный `docs/scorecard.md`: main дал 673 пункта
+  меню / 27 крейтов, truth — 672 / 28 (наш адаптер). Взят вариант main, затем
+  `cargo xtask scorecard` на хосте дал **673 / 28**, отдельный коммит
+  `cc41717eeb`.
+- `.github` main после merge-base не трогал: побайтно = truth и `fork/main`.
+  `Cargo.lock` согласован без правок (`cargo metadata --locked` проходит);
+  пути адаптера, `docs/collab` и `xtask` относительно truth не изменились.
+- Гейт на `agents` для `cc41717eeb`: `fmt --all --check` чисто; `xtask layers`
+  30 крейтов без нарушений; clippy `collab-adapter` + `engine-core`
+  `--all-targets -- -D warnings` чисто; адаптер **105/105** (15 unit + 90 it).
+  Это вспомогательный прогон, не замена CI (house rule 33).
+- Push truth → `fork/collab/integration` (`9c61f19bc2..cc41717eeb`,
+  fast-forward). Форк-CI по-прежнему 422 (Actions выключены), пункт очереди с
+  условием снятия.
+- Дальше — `adapters.md` §0: документный кодекс на конверте для
+  structural-дельты и join из компактного журнала (`craft-crdt`/`craft-libs#160`).
+
 ## 5.23 — 2026-12-11 — дрейф `origin/main` cfd0d7caa9 (377 коммитов) сведён в truth 9c61f19bc2
 
 - Truth `collab/integration` `9a2232bb33` → merge `origin/main`
@@ -604,9 +627,9 @@
 
 ## Next session
 
-Truth `collab/integration` `9c61f19bc2`: инкремент 9 втянут, дрейф
-`origin/main` `cfd0d7caa9` (377 коммитов) сведён, гейт на `agents` зелёный
-(2026-12-11).
+Truth `collab/integration` `cc41717eeb`: инкремент 9 втянут, дрейф
+`origin/main` `c7df53ccba` (43 коммита) сведён и запушен, гейт на `agents`
+зелёный (2026-12-11).
 
 0. Документный кодекс на конверте: structural-дельта (`Create` везёт `Layer`)
    и join из компактного журнала (`Document`). Сейчас они отвергаются
