@@ -52,6 +52,26 @@ fn copy_and_paste_add_the_component_to_the_shape_layer() {
 }
 
 #[test]
+fn paste_in_place_adds_the_copied_components_not_older_pixels() {
+    let mut app = app();
+    let id = app.run("shape.create", json!({"kind": "rect", "rect": [100, 300, 200, 200], "fill": "#ff0000"})).unwrap()["layer"].as_u64().unwrap();
+    app.sync_views();
+    let background = app.session.active().unwrap().doc.layers[0].id;
+    app.session.select_layer(background).unwrap();
+    invoke(&mut app, "edit.copy");
+    app.session.select_layer(LayerId(id)).unwrap();
+    app.ui.tool = Tool::PathSelection;
+    crate::path_components::press(&mut app, [100.0, 400.0], false);
+    let (n, before) = (layers(&app), shape_path(&app, id));
+    invoke(&mut app, "edit.copy");
+    invoke(&mut app, "edit.pasteSpecial.pasteInPlace");
+    assert_eq!(layers(&app), n, "the older pixels are not pasted as a layer");
+    let after = shape_path(&app, id);
+    assert_eq!(after.components().len(), before.components().len() + 1, "one more component");
+    assert_eq!(after.subpaths.last().map(|s| &s.knots), before.subpaths.first().map(|s| &s.knots), "pasted in place");
+}
+
+#[test]
 fn pixels_copied_after_the_components_paste_as_pixels() {
     let mut app = app();
     let id = app.run("shape.create", json!({"kind": "rect", "rect": [100, 300, 200, 200], "fill": "#ff0000"})).unwrap()["layer"].as_u64().unwrap();

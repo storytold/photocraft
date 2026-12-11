@@ -678,6 +678,17 @@ pub(crate) fn invoke_unguarded(app: &mut PhotocraftApp, ctx: &egui::Context, id:
             };
             app.run("edit.paste", p)
         }
+        // Components copied after any pixels paste in place here too (they always paste in place);
+        // otherwise the engine's Paste in Place runs as before.
+        "edit.pasteSpecial.pasteInPlace" if app.session.active().is_some() && params.as_object().is_none_or(|o| o.is_empty()) => {
+            let read = app.import_os_clipboard();
+            if app.session.clipboard_busy().is_none() && crate::path_components::pastes(app) {
+                return crate::path_components::paste(app);
+            }
+            read?;
+            app.clip_read_for_paste = true;
+            app.run("edit.pasteSpecial.pasteInPlace", json!({}))
+        }
         // Layer › New › Layer… (⇧⌘N) asks first, as in Photoshop; with params it runs as is.
         crate::new_layer_ui::COMMAND if params.as_object().is_none_or(|o| o.is_empty()) || crate::new_layer_ui::from_footer_request(&params) => {
             let dialog = if crate::new_layer_ui::from_footer_request(&params) {
