@@ -1,9 +1,10 @@
 //! Generate › Image Assets never writes an asset built from scratch tiles that failed to read
 //! (#15259). It builds each asset from a copy of the document, outside the edit and export
 //! guards, so the placeholder pixels a failed read gives would otherwise be encoded as real ones.
-//! The placeholder is transparent, so the asset is a group whose other layer still reads: a
-//! fully unreadable layer would only be refused as empty. The scratch disk is process-wide, so
-//! this runs in the `global_state` binary and holds its lock.
+//! The placeholder is transparent, so the write checks use a group whose other layer still reads;
+//! a fully unreadable asset, which builds with nothing visible, is refused with the read failure,
+//! not as an empty layer. The scratch disk is process-wide, so this runs in the `global_state`
+//! binary and holds its lock.
 
 use photocraft_color::{ColorMode, PixelFormat, SampleType};
 use photocraft_doc::{Document, Layer, LayerId};
@@ -104,6 +105,19 @@ fn image_assets_refuse_unreadable_scratch_tiles() {
     assert_eq!(errors[0]["asset"], "asset.webp");
     assert!(absent(&out), "no asset file or folder is written");
     remove_readable_layer(&mut doc);
+    restore_scratch(file, &good, &doc, pixels);
+
+    // Fully unreadable: the build finds no visible pixel, and the error is the failed read, not
+    // that the layer is empty.
+    doc.layer_mut(id).unwrap().name = "asset.png".into();
+    let (file, good) = damage_scratch();
+    let (files, errors) = generate_assets(&doc, &dir);
+    assert!(files.is_empty(), "{files:?}");
+    assert_eq!(errors.len(), 1, "{errors:?}");
+    let error = errors[0]["error"].as_str().unwrap();
+    assert!(!error.contains("the layer is empty"), "{error}");
+    assert!(doc.scratch_health().is_err());
+    assert!(absent(&out), "no asset file or folder is written");
     restore_scratch(file, &good, &doc, pixels);
 
     // Once the tiles read again, the next run writes the same files as before the failure.

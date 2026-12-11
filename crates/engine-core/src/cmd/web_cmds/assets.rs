@@ -281,13 +281,17 @@ pub fn generate_assets(doc: &Document, dir: &str) -> (Vec<String>, Vec<Value>) {
                 // A tile that fails to read gives placeholder pixels, and the asset is built from a copy of the
                 // document, so neither the edit nor the export guard sees it (#15259): check before each write.
                 let scratch = crate::artboard_cmds::ScratchGuard::new(doc)?;
-                let mut one = match crate::artboard_cmds::artboard_document(doc, *id)? {
+                let built = match crate::artboard_cmds::artboard_document(doc, *id) {
                     // Like Photoshop's Generator, a board with nothing on it is refused rather
                     // than written as a blank file.
-                    Some(board) if !has_pixels(&board) => return Err(other("the layer is empty")),
-                    Some(board) => board,
-                    None => crate::layer_menu_cmds::layer_document(doc, *id)?,
+                    Ok(Some(board)) if !has_pixels(&board) => Err(other("the layer is empty")),
+                    Ok(Some(board)) => Ok(board),
+                    Ok(None) => crate::layer_menu_cmds::layer_document(doc, *id),
+                    Err(e) => Err(e),
                 };
+                // Unreadable tiles build as transparent placeholders, which can leave nothing visible: the
+                // failed read is the reason then, not an empty layer.
+                let mut one = built.map_err(|e| scratch.check().err().unwrap_or(e))?;
                 one.metadata = Default::default();
                 let (w0, h0) = (f64::from(one.size.width), f64::from(one.size.height));
                 // The layer's own size spec wins; default variants scale on top of it.
