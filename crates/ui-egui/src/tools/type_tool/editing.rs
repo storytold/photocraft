@@ -483,6 +483,77 @@ pub fn end_if_left(app: &mut PhotocraftApp) {
     }
 }
 
+/// End an empty Type Mask session before engine command `id` runs (#12089). Its hidden working
+/// layer is undone only while the session's step is the latest, so a command that records a step
+/// of its own would leave the layer and its "New Type Layer" state behind. The reference
+/// application ends the mask session first: History then reads only the command's state. The
+/// session's own commands (its coalesce key) and the History steps (Undo / Redo, Step Backward /
+/// Forward, Toggle Last State and the History panel's states), which reach the session's step
+/// themselves, keep it open; ending it first would spend one of their steps. So do the commands
+/// that leave the document alone (queries, the tool colours). A mask with text keeps
+/// today's behaviour.
+pub(crate) fn end_empty_mask_before(app: &mut PhotocraftApp, id: &str, params: &serde_json::Value) {
+    let Some(ed) = app.ui.text_edit.as_ref().filter(|ed| ed.mask) else { return };
+    let own = format!("{}-", ed.session);
+    let key = params.get("coalesce").and_then(serde_json::Value::as_str);
+    if key.is_some_and(|k| k == ed.session || k.starts_with(own.as_str())) || steps_history(id) || leaves_document(id) {
+        return;
+    }
+    let Some(home) = edit_home(app, ed).and_then(|i| app.session.documents().get(i)) else { return };
+    let empty = text_layer(&home.doc, LayerId(ed.layer)).is_some_and(|t| t.text.trim().is_empty());
+    if empty {
+        commit_ending(app, false);
+    }
+}
+
+/// Commands that don't change the document: the engine's queries (`type.info`, `command.list`,
+/// every `.list`, `.get` and `.info` reader and the few others named here) and the colour commands
+/// (set, switch and default colours), which only change the tool colours: the Color panel runs the
+/// first with its own coalesce key, the toolbar's colour icons run the others with none. They keep
+/// the empty mask open. The list is explicit: an engine command that isn't journaled can still
+/// change the document (`actions.play` records an "Action" state, `timeline.*`), and those end
+/// the empty mask like any other command.
+fn leaves_document(id: &str) -> bool {
+    id.ends_with(".list")
+        || id.ends_with(".get")
+        || id.ends_with(".info")
+        || matches!(
+            id,
+            "tools.setColors"
+                | "tools.swapColors"
+                | "tools.defaultColors"
+                | "session.inspect"
+                | "document.inspect"
+                | "document.pixel"
+                | "document.sampleColor"
+                | "layer.pickAt"
+                | "layer.copyCSS"
+                | "layer.layerStyle.defaultFor"
+                | "type.fonts"
+                | "type.hitTest"
+                | "type.caret"
+                | "type.navigate"
+                | "edit.profileInfo"
+                | "image.detectFaces"
+        )
+}
+
+/// Commands that move through the History instead of recording a step of their own. Selecting a
+/// snapshot records a new state, so it ends the empty mask like any other command.
+fn steps_history(id: &str) -> bool {
+    matches!(
+        id,
+        "edit.undo"
+            | "edit.redo"
+            | "history.undo"
+            | "history.redo"
+            | "history.stepBackward"
+            | "history.stepForward"
+            | "edit.toggleLastState"
+            | "history.selectState"
+    )
+}
+
 /// Cancel the editing session: undo it back to where it started (removes a new layer).
 pub fn cancel(app: &mut PhotocraftApp) {
     app.ui.type_insertion_style = None;
@@ -498,8 +569,27 @@ pub fn cancel(app: &mut PhotocraftApp) {
     undo_session(app, &ed);
 }
 
-/// Undo the session's history step, if it is still the latest.
+/// Undo the session's history step, if it is still the latest. A Type Mask session can own more
+/// than one: its ⇧⌘ character toggles are steps of their own ([`session_step_key`]) after the
+/// "New Type Layer" step that made the working layer (#12089). All of them go, back to the newest
+/// state without that layer; the states before the session don't have it, so they stay.
 fn undo_session(app: &mut PhotocraftApp, ed: &TextEdit) {
+    if ed.mask {
+        if !session_recorded(app, ed) {
+            return;
+        }
+        let layer = LayerId(ed.layer);
+        let with_layer = app.session.active().map_or(0, |st| {
+            let h = &st.history;
+            (0..h.past_len()).rev().take_while(|&i| h.state(i).is_some_and(|d| text_layer(&d, layer).is_some())).count()
+        });
+        for _ in 0..=with_layer {
+            if app.run("edit.undo", json!({})).is_err() {
+                break;
+            }
+        }
+        return;
+    }
     let coalesced = app.session.active().is_some_and(|s| s.coalesce.as_deref() == Some(ed.session.as_str()));
     if coalesced {
         let _ = app.run("edit.undo", json!({}));

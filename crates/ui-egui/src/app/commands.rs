@@ -121,6 +121,9 @@ impl PhotocraftApp {
         {
             authorize(id, &params)?;
         }
+        // An empty Type Mask ends before another command records its step, so its hidden working
+        // layer doesn't stay behind (#12089).
+        crate::type_tool::end_empty_mask_before(self, id, &params);
         // A new layer while Free Transform is open applies the transform first, as Photoshop does
         // (#5667): History reads the transform (or Place Embedded), then New Layer. Only for a
         // command that can run; a transform refused or still being applied keeps the box open and
