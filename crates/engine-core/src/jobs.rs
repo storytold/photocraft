@@ -1412,19 +1412,23 @@ impl Session {
                     let (mut r, damaged) = *imported;
                     crate::file_cmds::tag_exr_colorspace(s, &name_a, &mut r.document);
                     crate::file_cmds::raw_defaults(s, &r.warnings, &mut r.document);
+                    // The app asks about the file's Content Credentials before it opens (`credentials`).
+                    let credentials = crate::file_cmds::content_credentials_on_open(s, &mut r.document);
                     let raw = r.warnings.iter().any(|w| w.contains(photocraft_io::raw::DEVELOPED_NOTE));
                     let damaged = confirm_damage && damaged;
                     let question = s.color().open_question(&r.document).filter(|_| !raw);
                     if damaged || question.is_some() {
                         let held = s.hold_open(r.document, r.source_read_only);
-                        return Ok(json!({"held": held, "name": name_a, "warnings": r.warnings, "color": question, "damaged": damaged}));
+                        return Ok(
+                            json!({"held": held, "name": name_a, "warnings": r.warnings, "color": question, "damaged": damaged, "credentials": credentials}),
+                        );
                     }
                     let (index, color) = s.open_document(r.document, None);
                     let id = s.documents().get(index).ok_or(EngineError::NoDocument)?.doc.id;
                     if let Some(st) = s.active_mut() {
                         st.source_read_only = r.source_read_only;
                     }
-                    Ok(json!({"document": index, "docId": id.0, "name": name_a, "warnings": r.warnings, "color": color}))
+                    Ok(json!({"document": index, "docId": id.0, "name": name_a, "warnings": r.warnings, "color": color, "credentials": credentials}))
                 }
             },
         )

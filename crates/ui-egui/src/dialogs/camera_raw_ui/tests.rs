@@ -1603,6 +1603,7 @@ fn a_pathless_raw_held_behind_a_prompt_keeps_bytes_when_the_camera_raw_preferenc
             doc: (*session.active().unwrap().doc).clone(),
             read_only: false,
             damage_pending: true,
+            credentials_pending: false,
             name: "Earlier damaged file".into(),
             path: None,
             warnings: Vec::new(),

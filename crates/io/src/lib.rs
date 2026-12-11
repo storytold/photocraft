@@ -108,7 +108,7 @@ pub use png_steps::PngImport;
 #[doc(hidden)]
 pub use flat::image_to_document;
 pub use psd_export::{PsdExportOptions, document_to_psd, document_to_psd_with};
-pub use psd_import::{psd_to_document, psd_to_document_with};
+pub use psd_import::{carries_content_credentials, psd_to_document, psd_to_document_with};
 
 /// Errors from import/export.
 #[derive(Debug, thiserror::Error)]

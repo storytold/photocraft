@@ -244,6 +244,8 @@ pub fn open_bytes_as_with_options(
     let mut doc = r.document;
     tag_exr_colorspace(s, &decode_name, &mut doc);
     raw_defaults(s, &r.warnings, &mut doc);
+    // An engine open never asks: under None the credentials stay off.
+    let _ = super::content_credentials_on_open(s, &mut doc);
     let path = match template_name(s, name) {
         Some(untitled) => {
             doc.name = untitled;

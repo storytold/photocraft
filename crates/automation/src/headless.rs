@@ -212,6 +212,8 @@ impl Headless {
         };
         // Preferences › Raw Defaults › Resolution, as the app's File › Open applies it.
         file_cmds::raw_defaults(&self.session, &o.warnings, &mut o.document);
+        // Preferences › History & Content Credentials › Document Settings; automation never asks (#16839).
+        let _ = file_cmds::content_credentials_on_open(&self.session, &mut o.document);
         let path = match file_cmds::template_name(&self.session, requested) {
             Some(untitled) => {
                 o.document.name = untitled;

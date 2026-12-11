@@ -1,7 +1,8 @@
-//! Interactive opening confirmations: damaged PSD data and Color Settings questions.
+//! Interactive opening confirmations: damaged PSD data, Content Credentials and Color Settings questions.
 //! A decoded file is held back while its standard, agent-accessible dialog asks what to do.
 //! Damage confirmation comes first; Continue admits the file normally once any profile question
-//! is answered, with no persistent save restriction. Cancelling damage discards just that file;
+//! is answered, with no persistent save restriction. A file that carries Content Credentials asks whether to enable
+//! them next (Document Settings None with Ask when opening, #16839), before its profile question. Cancelling damage discards just that file;
 //! cancelling a profile question retains its existing behaviour of cancelling the whole queue.
 //! Files that finish reading while a prompt is up wait their turn.
 
@@ -20,6 +21,9 @@ use crate::PhotocraftApp;
 /// Tags the damaged-file prompt: the front of `held_opens` is the damaged file.
 pub(crate) struct DamageTag;
 
+/// Tags the "Enable Content Credentials (Beta)?" prompt: the front of `held_opens` is the file it asks about.
+pub(crate) struct CredentialsTag;
+
 /// Tags a high-memory prompt with the preflight it asks about, so an answer that arrives after the
 /// queue moved on is not applied to another file.
 pub(crate) struct MemoryTag {
@@ -35,6 +39,9 @@ pub struct Held {
     /// Ask whether to continue before adding a damaged PSD or showing its profile prompt.
     /// Discarded after the answer: it does not become a document or save restriction.
     pub damage_pending: bool,
+    /// Ask "Enable Content Credentials (Beta)?" before opening: the file carries them and Document Settings are None
+    /// with Ask when opening ([`photocraft_engine::file_cmds::content_credentials_on_open`]).
+    pub credentials_pending: bool,
     pub name: String,
     pub path: Option<String>,
     pub warnings: Vec<String>,
@@ -100,6 +107,7 @@ pub fn arrive(app: &mut PhotocraftApp, held: Held) {
 pub fn has_open_dialog(app: &PhotocraftApp) -> bool {
     app.framework.dialogs.is_open::<ProfileMismatchDialog>()
         || alerts::prompt_tagged::<DamageTag>(app).is_some()
+        || alerts::prompt_tagged::<CredentialsTag>(app).is_some()
         || alerts::prompt_tagged::<MemoryTag>(app).is_some()
 }
 
@@ -129,6 +137,10 @@ fn close_stale(app: &mut PhotocraftApp, ctx: &egui::Context) {
     if !damaged && let Some(id) = alerts::prompt_tagged::<DamageTag>(app) {
         app.framework.dialogs.cancel_by_id(ctx, id);
     }
+    let asking = app.held_opens.front().is_some_and(|h| !h.damage_pending && h.credentials_pending);
+    if !asking && let Some(id) = alerts::prompt_tagged::<CredentialsTag>(app) {
+        app.framework.dialogs.cancel_by_id(ctx, id);
+    }
     let front = app.held_memory_prompts.front().map(|m| m.id);
     if let Some(id) = alerts::prompt_tagged::<MemoryTag>(app)
         && alerts::prompt_tag::<MemoryTag>(app).map(|tag| tag.id) != front
@@ -143,6 +155,17 @@ pub(crate) fn answer_prompt(app: &mut PhotocraftApp, _ctx: &egui::Context, answe
     let accept = answer.choice == PromptChoice::Proceed;
     if answer.take_tag::<DamageTag>().is_some() {
         if let Err(e) = answer_damage(app, accept) {
+            app.ui.status = e;
+            app.ui.status_error = true;
+        }
+        return true;
+    }
+    if answer.take_tag::<CredentialsTag>().is_some() {
+        // Enable turns them on; Not now (also the close button and Escape) leaves them off. Don't show again counts
+        // with Not now only (with Enable it was not measured, so it changes nothing).
+        let enable = answer.choice == PromptChoice::Proceed;
+        let dont_ask = answer.skip && answer.choice == PromptChoice::Alternate;
+        if let Err(e) = answer_credentials(app, enable, dont_ask) {
             app.ui.status = e;
             app.ui.status_error = true;
         }
@@ -186,6 +209,10 @@ pub fn advance(app: &mut PhotocraftApp) {
                 };
                 if front.damage_pending {
                     show_damage(app);
+                    return;
+                }
+                if front.credentials_pending {
+                    show_credentials(app);
                     return;
                 }
                 if front.question.is_some() {
@@ -261,6 +288,9 @@ pub fn answer(app: &mut PhotocraftApp, action: Option<&str>) -> Result<Value, St
     if app.held_opens.front().is_some_and(|h| h.damage_pending) {
         return Err("answer the damaged PSD confirmation first".into());
     }
+    if action.is_some() && app.held_opens.front().is_some_and(|h| h.credentials_pending) {
+        return Err("answer the Content Credentials prompt first".into());
+    }
     let Some(action) = action else {
         let dropped = app.held_opens.len() + app.held_memory_prompts.len();
         let name = app.held_opens.front().map(|h| h.name.clone()).or_else(|| app.held_memory_prompts.front().map(|m| m.name.clone())).unwrap_or_default();
@@ -298,6 +328,9 @@ pub fn answer_remembering(app: &mut PhotocraftApp, action: &str) -> Result<Value
     if app.held_opens.front().is_some_and(|h| h.damage_pending) {
         return Err("answer the damaged PSD confirmation first".into());
     }
+    if app.held_opens.front().is_some_and(|h| h.credentials_pending) {
+        return Err("answer the Content Credentials prompt first".into());
+    }
     let Some(key) = app.held_opens.front().and_then(|h| policy_key(h.doc.mode)) else { return answer(app, Some(action)) };
     let policy = match action {
         "convert" => "convert",
@@ -306,7 +339,10 @@ pub fn answer_remembering(app: &mut PhotocraftApp, action: &str) -> Result<Value
     };
     app.run("edit.colorSettings", json!({key: policy, "askOnMismatch": false}))?;
     let same = |h: &Held| {
-        !h.damage_pending && policy_key(h.doc.mode) == Some(key) && h.question.as_ref().is_some_and(|q| q.get("missing").and_then(Value::as_bool) != Some(true))
+        !h.damage_pending
+            && !h.credentials_pending
+            && policy_key(h.doc.mode) == Some(key)
+            && h.question.as_ref().is_some_and(|q| q.get("missing").and_then(Value::as_bool) != Some(true))
     };
     let Some(held) = app.held_opens.pop_front() else { return Err("no file is waiting to open".into()) };
     if let Some(pos) = app.prompt_order.iter().position(|p| *p == PromptKind::Open) {
@@ -359,6 +395,48 @@ pub(crate) fn answer_damage(app: &mut PhotocraftApp, accept: bool) -> Result<Val
     Ok(json!({"name": name, "continued": accept}))
 }
 
+/// Shows "Enable Content Credentials (Beta)?" for the first queued file that carries them: Enable (the default) or
+/// Not now, with Don't show again.
+fn show_credentials(app: &mut PhotocraftApp) {
+    if !app.held_opens.front().is_some_and(|h| !h.damage_pending && h.credentials_pending) {
+        return;
+    }
+    let prompt = StandardPrompt::custom(tl!(CREDENTIALS_HEADING))
+        .title(tl!(CREDENTIALS_TITLE))
+        .paragraph(tl!(CREDENTIALS_TEXT))
+        .button(PromptChoice::Alternate, tl!("Not now"))
+        .button(PromptChoice::Proceed, tl!("Enable"))
+        // The close button and Escape answer Not now.
+        .escape(PromptChoice::Alternate)
+        .dont_show_again()
+        .tag(CredentialsTag);
+    let _ = alerts::open_prompt(app, prompt);
+}
+
+pub(crate) const CREDENTIALS_TITLE: &str = "Content Credentials (Beta)";
+pub(crate) const CREDENTIALS_HEADING: &str = "Enable Content Credentials (Beta)?";
+pub(crate) const CREDENTIALS_TEXT: &str = "This document has Content Credentials attached to it. Edit, activity, or attribution information may be shown \
+as missing if Content Credentials is not enabled.";
+
+/// The answer to "Enable Content Credentials (Beta)?" for the first queued file: `enable` opens it with Content
+/// Credentials on, otherwise off; `dont_ask` (Don't show again with Not now) turns Preferences › Ask when opening off.
+/// No other preference changes. Then the queue moves on (the file's profile question, if any, comes next).
+pub(crate) fn answer_credentials(app: &mut PhotocraftApp, enable: bool, dont_ask: bool) -> Result<Value, String> {
+    if !app.held_opens.front().is_some_and(|h| !h.damage_pending && h.credentials_pending) {
+        return Err("no file is waiting for the Content Credentials prompt".into());
+    }
+    if dont_ask {
+        app.run("prefs.set", json!({"values": {"historyLog.contentCredentials.askWhenOpening": false}}))?;
+    }
+    let Some(front) = app.held_opens.front_mut() else { return Err("no file is waiting for the Content Credentials prompt".into()) };
+    front.credentials_pending = false;
+    front.doc.content_credentials = enable;
+    let name = front.name.clone();
+    advance(app);
+    crate::jobs_ui::end_batch(app);
+    Ok(json!({"name": name, "enabled": enable}))
+}
+
 /// Opens a queued file, applying `action` (the prompt's answer) or else the Color Settings
 /// policy, then does what any open does afterwards.
 fn open(app: &mut PhotocraftApp, held: Held, action: Option<&str>) -> Result<Value, String> {
@@ -366,7 +444,21 @@ fn open(app: &mut PhotocraftApp, held: Held, action: Option<&str>) -> Result<Val
         return Err("damaged PSD cannot be opened before confirmation".into());
     }
     app.sync_document_snap();
-    let Held { mut doc, read_only, damage_pending: _, name, path, warnings, bytes, slot, order, question, policy_applied, smart_object } = held;
+    let Held {
+        mut doc,
+        read_only,
+        damage_pending: _,
+        credentials_pending: _,
+        name,
+        path,
+        warnings,
+        bytes,
+        slot,
+        order,
+        question,
+        policy_applied,
+        smart_object,
+    } = held;
     let index = if question.is_some() || policy_applied {
         if let Some(action) = action
             && let Err(e) = app.session.color().resolve_open(&mut doc, action)

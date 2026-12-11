@@ -861,10 +861,13 @@ fn finish_open_bytes(
     }
     let warnings: Vec<String> =
         v.get("warnings").and_then(Value::as_array).map(|a| a.iter().filter_map(|w| w.as_str().map(str::to_string)).collect()).unwrap_or_default();
+    // The file carries Content Credentials and Document Settings say to ask (#16839).
+    let credentials = v.get("credentials").and_then(Value::as_bool).unwrap_or(false);
     let held = |doc, read_only, question, policy_applied| crate::open_prompt::Held {
         doc,
         read_only,
         damage_pending: v.get("damaged").and_then(Value::as_bool).unwrap_or(false),
+        credentials_pending: credentials,
         name: name.to_string(),
         path: path.map(str::to_string),
         warnings: warnings.clone(),
@@ -885,8 +888,9 @@ fn finish_open_bytes(
     // handler may have moved or closed tabs, so the apply-time index is no longer authority.
     let document = v.get("docId").and_then(Value::as_u64).map(DocId).ok_or("the open job returned no document identity")?;
     let index = app.session.documents().iter().position(|st| st.doc.id == document).ok_or("the open job's document is missing")?;
-    // An earlier file is waiting on its prompt: this document waits after it, in order.
-    if crate::open_prompt::waiting(app)
+    // An earlier file is waiting on its prompt: this document waits after it, in order. A file whose Content
+    // Credentials are asked about waits for its own prompt.
+    if (crate::open_prompt::waiting(app) || credentials)
         && let Some(st) = app.session.close(index)
     {
         let read_only = st.source_read_only;

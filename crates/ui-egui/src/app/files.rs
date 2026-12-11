@@ -129,6 +129,8 @@ impl PhotocraftApp {
         let name = &opened_name;
         // Preferences › Raw Defaults › Resolution, as the engine's open applies it.
         photocraft_engine::file_cmds::raw_defaults(&self.session, &warnings, &mut doc);
+        // Content Credentials the file carries: on, off, or asked about before the file opens (#16839).
+        let credentials_pending = photocraft_engine::file_cmds::content_credentials_on_open(&self.session, &mut doc);
         // Edit › Color Settings policies apply on open; Ask When Opening holds the file back
         // until its prompt is answered, and later files wait behind it (`open_prompt`).
         // Missing fonts are read from the document itself: it may not be open yet (#4559).
@@ -143,6 +145,7 @@ impl PhotocraftApp {
                 doc,
                 read_only: photocraft_io::affinity::is_affinity(bytes) || photocraft_io::is_tx_texture(name, bytes),
                 damage_pending: damaged,
+                credentials_pending,
                 name: name.to_string(),
                 path: path.map(str::to_string),
                 warnings: warnings.clone(),
@@ -190,6 +193,8 @@ impl PhotocraftApp {
         opts.psd_high_memory_approved = approved;
         let (mut doc, warnings) = import(name, bytes, &opts)?;
         photocraft_engine::file_cmds::raw_defaults(&self.session, &warnings, &mut doc);
+        // Automation never asks about Content Credentials: under None they stay off (#16839).
+        let _ = photocraft_engine::file_cmds::content_credentials_on_open(&self.session, &mut doc);
         // The caller records the path it read from.
         self.session.add_document(doc, None);
         if let Some(st) = self.session.active_mut() {

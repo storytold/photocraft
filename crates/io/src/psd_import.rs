@@ -1730,5 +1730,51 @@ fn import_extra_channels(import: DecodedImport<'_>, doc: &mut Document, cx: &mut
     }
 }
 
+/// The PSD global block that holds a file's Content Credentials.
+const CONTENT_CREDENTIALS: [u8; 4] = *b"CAI ";
+/// The JUMBF description type of a C2PA manifest store (C2PA specification, "Manifest Store").
+const C2PA_STORE_UUID: [u8; 16] = [0x63, 0x32, 0x70, 0x61, 0x00, 0x11, 0x00, 0x10, 0x80, 0x00, 0x00, 0xAA, 0x00, 0x38, 0x9B, 0x71];
+
+/// Whether `doc`, as read from its file, carries Content Credentials (#16839): a PSD `CAI ` block that holds a whole
+/// C2PA manifest store, a JUMBF superbox (`jumb`) whose description box (`jumd`) has the C2PA store type and which ends
+/// inside the block. A block without one, or one cut short, carries none.
+pub fn carries_content_credentials(doc: &Document) -> bool {
+    doc.metadata.psd_global_blocks.iter().any(|(_, key, data)| *key == CONTENT_CREDENTIALS && holds_c2pa_store(data))
+}
+
+/// Whether `data` holds a C2PA manifest store superbox that fits in it.
+fn holds_c2pa_store(data: &[u8]) -> bool {
+    let be32 = |at: usize| data.get(at..at.checked_add(4)?).map(|b| u32::from_be_bytes([b[0], b[1], b[2], b[3]]));
+    let be64 = |at: usize| data.get(at..at.checked_add(8)?).map(|b| u64::from_be_bytes([b[0], b[1], b[2], b[3], b[4], b[5], b[6], b[7]]));
+    let mut from = 0;
+    while let Some(found) = data.get(from..).and_then(|rest| rest.windows(4).position(|w| w == b"jumb")) {
+        let tbox = from + found;
+        from = tbox + 1;
+        // The box starts with its length, before the type.
+        let Some(start) = tbox.checked_sub(4) else { continue };
+        let Some(lbox) = be32(start) else { continue };
+        let (length, header) = match lbox {
+            // To the end of the block.
+            0 => (data.len() - start, 8),
+            // The length follows the type, as 64 bits.
+            1 => match be64(tbox + 4).and_then(|n| usize::try_from(n).ok()) {
+                Some(n) => (n, 16),
+                None => continue,
+            },
+            n => (n as usize, 8),
+        };
+        let Some(end) = start.checked_add(length) else { continue };
+        if length < header || end > data.len() {
+            continue;
+        }
+        // The description box: its length, `jumd`, then the type of the superbox.
+        let jumd = start + header;
+        if data.get(jumd + 4..jumd + 8) == Some(b"jumd".as_slice()) && data.get(jumd + 8..jumd + 24) == Some(C2PA_STORE_UUID.as_slice()) && jumd + 24 <= end {
+            return true;
+        }
+    }
+    false
+}
+
 #[cfg(test)]
 mod tests;

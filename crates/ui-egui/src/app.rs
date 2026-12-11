@@ -406,3 +406,6 @@ mod apply_data_set_missing_file_tests;
 
 #[cfg(test)]
 mod exit_hook_tests;
+
+#[cfg(test)]
+mod content_credentials_open_tests;
