@@ -334,6 +334,14 @@ fn preset_name(p: &Value) -> Option<&str> {
     p.get("preset").and_then(Value::as_str).filter(|n| !n.trim().is_empty())
 }
 
+/// The `group` param of a shape lookup in `groups` (as [`all_groups`] lists them): as given when a group has exactly
+/// that name (a saved or migrated library can have both `Set` and ` Set `), else trimmed. `None` when it is missing or
+/// blank.
+fn group_param<'a>(groups: &[Group<ShapePreset>], p: &'a Value) -> Option<&'a str> {
+    let exact = p.get("group").and_then(Value::as_str).filter(|g| !g.trim().is_empty() && groups.iter().any(|x| x.name == *g));
+    exact.or_else(|| str_param(p, "group"))
+}
+
 /// The groups of `groups` (as [`all_groups`] lists them) that a `group` name and a `position` count through, in order:
 /// every group of that name. For [`CUSTOM_GROUP`] the last group, the defined custom shapes when there are any, comes
 /// first, so their positions are their indexes in `shape.presets.list`'s top-level `shapes` also when a library group
@@ -387,7 +395,7 @@ fn locate(s: &Session, p: &Value, cmd: &str) -> Result<Option<(usize, usize)>> {
     let name = preset_name(p);
     let Some(position) = p.get("position") else {
         let Some(name) = name else { return Ok(None) };
-        let found = match str_param(p, "group") {
+        let found = match group_param(&groups, p) {
             Some(group) => {
                 let named = named_groups(&groups, group);
                 // The name as given in every group of that name, then the trimmed name.
@@ -399,7 +407,7 @@ fn locate(s: &Session, p: &Value, cmd: &str) -> Result<Option<(usize, usize)>> {
         return found.map(Some).ok_or_else(|| bad(cmd, format!("no shape \"{name}\" (see shape.presets.list)")));
     };
     let position = position.as_u64().and_then(|n| usize::try_from(n).ok()).ok_or_else(|| bad(cmd, "`position` must be a whole number from 0"))?;
-    let group = str_param(p, "group").ok_or_else(|| bad(cmd, "`position` needs the shape's `group`"))?;
+    let group = group_param(&groups, p).ok_or_else(|| bad(cmd, "`position` needs the shape's `group`"))?;
     if !groups.iter().any(|g| g.name == group) {
         return Err(bad(cmd, format!("no shape group \"{group}\" (see shape.presets.list)")));
     }

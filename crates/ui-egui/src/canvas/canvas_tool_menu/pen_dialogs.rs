@@ -191,8 +191,14 @@ pub(crate) fn check(app: &mut PhotocraftApp, result: &ParamResult) -> Result<(),
         crate::dialogs::alerts::show(app, Alert::new(tl!("Shape Name"), message));
         return Err(Label::from(message));
     }
+    // A second shape of a taken name keys both shapes by group and position: the Shapes panel's selection and the
+    // Custom Shape tool's shape get their shapes' new keys, as after a panel rename (#14291).
+    let chosen = (result.key == "edit.defineCustomShape").then(|| crate::panels::preset_browser::shapes_before_manager_edit(app, None));
     let revision = app.session.active().map(|st| st.revision);
     app.run(result.key.as_str(), params.clone()).map_err(Label::from)?;
+    if let Some(chosen) = chosen {
+        crate::panels::preset_browser::keep_chosen_shapes(app, chosen);
+    }
     if result.key == "path.toSelection" {
         name_make_selection_step(app, &params, revision);
     }

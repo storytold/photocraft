@@ -1333,7 +1333,8 @@ fn chosen_now(app: &PhotocraftApp, groups: &[photocraft_engine::presets::Group<S
 }
 
 /// [`ChosenShapes`] before Edit › Presets › Preset Manager renames a custom shape, or deletes the one at `deleted` (its
-/// index among the custom shapes, which are the last group of `all_groups`). The Preset Manager edits custom shapes by
+/// index among the custom shapes, which are the last group of `all_groups`), and before Define Custom Shape adds one
+/// at their end (`deleted` `None`). The Preset Manager edits custom shapes by
 /// index, and its delete moves the ones after it up a place as the panel's does, so the selection and the tool's
 /// shape follow their shapes the same way ([`keep_chosen_shapes`]).
 pub(crate) fn shapes_before_manager_edit(app: &PhotocraftApp, deleted: Option<usize>) -> ChosenShapes {
@@ -1364,10 +1365,10 @@ pub(crate) fn keep_chosen_shapes(app: &mut PhotocraftApp, chosen: ChosenShapes) 
                 return Some((to, landed));
             }
             let (gi, ii) = at;
-            let old = m.groups.get(gi)?;
-            // The defined custom shapes stay the last group. A library group of their name (which a move can make)
-            // comes before them, so a lookup by name would find it instead.
-            let group = if m.custom && gi + 1 == m.groups.len() { groups.len().checked_sub(1)? } else { groups.iter().position(|g| &g.name == old)? };
+            // A move neither removes nor reorders the library groups (it may add one at their end), so a library
+            // group keeps its index, also when another group has its name. The defined custom shapes stay the last
+            // group, after any group the move added.
+            let group = if m.custom && gi + 1 == m.groups.len() { groups.len().checked_sub(1)? } else { gi };
             let ii = if gi == m.from.0 && ii > m.from.1 { ii - 1 } else { ii };
             Some((group, if group == to && ii >= landed { ii + 1 } else { ii }))
         };
@@ -1408,6 +1409,8 @@ pub(crate) fn keep_chosen_shapes(app: &mut PhotocraftApp, chosen: ChosenShapes) 
 /// What a command's reply changes in the panel: the selection follows a rename, a delete clears it, a new group and a
 /// new preset open their rename.
 fn after(app: &mut PhotocraftApp, ctx: &egui::Context, panel: PresetPanel, event: &PresetEvent<PresetKey>, reply: &Value) {
+    // A new shape is the last of its group; its name may be shared (a defined custom shape's), so it has its own key.
+    let new_shape = (panel.id == SHAPES.id && matches!(event, PresetEvent::Footer(PresetFooterEvent::New))).then(|| new_shape_key(app, reply)).flatten();
     let ui = &mut app.ui.presets_ui;
     match event {
         PresetEvent::Rename { key: PresetKey::Item(key), text, .. } if ui.selected.get(panel.id) == Some(key) => {
@@ -1421,7 +1424,7 @@ fn after(app: &mut PhotocraftApp, ctx: &egui::Context, panel: PresetPanel, event
             PresetBrowser::request_rename(ctx, browser_id(panel), &PresetKey::Group(group));
         }
         PresetEvent::Footer(PresetFooterEvent::New) => {
-            let name = reply.get("name").or(reply.get("pattern")).and_then(Value::as_str).unwrap_or_default().to_string();
+            let name = new_shape.unwrap_or_else(|| reply.get("name").or(reply.get("pattern")).and_then(Value::as_str).unwrap_or_default().to_string());
             ui.selected.insert(panel.id.into(), name.clone());
             if panel.rename_new {
                 PresetBrowser::request_rename(ctx, browser_id(panel), &PresetKey::Item(name));
@@ -1429,6 +1432,18 @@ fn after(app: &mut PhotocraftApp, ctx: &egui::Context, panel: PresetPanel, event
         }
         _ => {}
     }
+}
+
+/// The panel key ([`shape_keys`]) of the shape `shape.presets.new` added, as its `reply` names it: the last shape of the
+/// first group of the reply's group name, which the command appends to. `None` when that is not a shape of the reply's
+/// name.
+fn new_shape_key(app: &PhotocraftApp, reply: &Value) -> Option<String> {
+    let (name, group) = (reply["name"].as_str()?, reply["group"].as_str()?);
+    let groups = photocraft_engine::presets::shapes::all_groups(&app.session);
+    let gi = groups.iter().position(|g| g.name == group)?;
+    let ii = groups.get(gi)?.items.len().checked_sub(1)?;
+    groups.get(gi)?.items.get(ii).filter(|s| s.name == name)?;
+    shape_keys(&groups).get(gi)?.get(ii).cloned()
 }
 
 // ------------------------------------------------------------------ pattern picker
