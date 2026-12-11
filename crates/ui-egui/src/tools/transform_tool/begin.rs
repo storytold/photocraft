@@ -623,6 +623,15 @@ fn begin_path(app: &mut PhotocraftApp, params: serde_json::Value, path: photocra
     open_path_box(app, params, path, rect, true)
 }
 
+/// Free Transform Path on a path the caller chose (`params` names it for `path.transform`), as the
+/// image task bar's Free Transform icon does whatever the tool (#19686).
+pub(crate) fn begin_path_target(app: &mut PhotocraftApp, params: serde_json::Value, path: photocraft_doc::vector::Path) -> Result<(), String> {
+    if app.transform_preparing.is_some() {
+        return Err("Free Transform is still preparing the layer".into());
+    }
+    begin_path(app, params, path)
+}
+
 /// Transform Symmetry (#17381): the Free Transform box over the painting symmetry, framing and
 /// drawing [`box_path`](photocraft_engine::symmetry_cmds::box_path) (a straight symmetry's axes, or
 /// a path symmetry's source path); OK commits one `paint.transformSymmetry` step. A straight
