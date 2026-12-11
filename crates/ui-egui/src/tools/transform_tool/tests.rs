@@ -1990,7 +1990,14 @@ fn linked_mask_target_transforms_the_layer() {
     let ctx = app.ctx().clone();
     begin(&mut app, &ctx).unwrap();
     assert_eq!(open(&app).target, None);
-    assert_eq!(rect_of(open(&app)), [8.0, 8.0, 24.0, 24.0]);
+    // The box frames what the mask shows, not the hidden left half of the square (#12724).
+    assert_eq!(rect_of(open(&app)), [16.0, 8.0, 24.0, 24.0]);
+    // Moved 10 px right, the hidden pixels go along with the shown ones.
+    set_quad(&mut app, [[26.0, 8.0], [34.0, 8.0], [34.0, 24.0], [26.0, 24.0]]);
+    commit(&mut app);
+    let st = app.session.active().unwrap();
+    let pixels = st.doc.layer(st.active_layer.unwrap()).unwrap().surface().unwrap().content_bounds();
+    assert_eq!(pixels, photocraft_geom::Rect::new(18, 8, 34, 24), "the whole square moved");
 }
 
 /// ⌘T with Path Selection and a path transforms the path, not the layer's pixels, as one
