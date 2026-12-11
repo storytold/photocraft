@@ -4,12 +4,14 @@ use crate::PhotocraftApp;
 use crate::canvas::{ToolEvent, testing, tool_event};
 use crate::control::{ControlRequest, Reply, handle};
 use crate::state::Tool;
+use craft::automation::actions::ActionStep;
 use egui::accesskit::{Action, ActionRequest, Role};
 use egui::{Event, Key, Modifiers, vec2};
 use egui_kittest::{
     Harness,
     kittest::{NodeT, Queryable},
 };
+use photocraft_engine::actions_cmds::{Action as RecordedAction, ActionsExt};
 use serde_json::{Value, json};
 
 const Y: f64 = 36.0;
@@ -119,6 +121,37 @@ fn alt_picking_the_same_foreground_ends_the_chain() {
     click(&mut app, 20.0, Modifiers::ALT);
     assert!(app.session.journal[before..].iter().any(|(id, _)| id == "tools.setColors"));
     assert_eq!(app.session.tools.foreground, [0.0, 0.0, 0.0, 1.0]);
+    assert_restart(&mut app, BLACK);
+}
+
+#[test]
+fn a_successful_played_color_step_ends_the_chain_even_with_the_same_color() {
+    let mut app = scene(true);
+    for (name, command, params) in [
+        ("Read Brush", "brush.get", json!({})),
+        ("Invalid Foreground", "tools.setColors", json!({"foregroundCmyk": [0.0, 0.0, 0.0]})),
+        ("Same Foreground", "tools.setColors", json!({"foreground": "#000000"})),
+    ] {
+        app.session.actions_mut().list.push(RecordedAction::new(name, vec![ActionStep::new(command, params)])).unwrap();
+    }
+    click(&mut app, 20.0, Modifiers::NONE);
+    let history = app.session.active().unwrap().history.generation();
+    let foreground = app.session.tools.foreground;
+
+    let read = app.run("actions.play", json!({"action": "Read Brush"})).unwrap();
+    assert_eq!(read["ran"], 1, "{read}");
+    assert!(crate::stroke_constraint::line_preview_start(&app, Tool::Pencil, true).is_some());
+
+    let refused = app.run("actions.play", json!({"action": "Invalid Foreground"})).unwrap();
+    assert_eq!(refused["ran"], 0, "{refused}");
+    assert_eq!(refused["failed"]["id"], "tools.setColors", "{refused}");
+    assert!(crate::stroke_constraint::line_preview_start(&app, Tool::Pencil, true).is_some());
+
+    let played = app.run("actions.play", json!({"action": "Same Foreground"})).unwrap();
+    assert_eq!(played["ran"], 1, "{played}");
+    assert!(played.get("failed").is_none(), "{played}");
+    assert_eq!(app.session.tools.foreground, foreground);
+    assert_eq!(app.session.active().unwrap().history.generation(), history);
     assert_restart(&mut app, BLACK);
 }
 
