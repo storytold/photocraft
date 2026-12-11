@@ -795,17 +795,22 @@ fn adjust(c: vec3<f32>) -> vec3<f32> {
                 let span = max(t_hi - t_lo, 1e-6);
                 let diff = abs(c_hi - c_lo) / span;
                 let slope = max(diff.x, max(diff.y, diff.z));
-                var amp = 0.0;
+                // Mirrors compose::adjust::gradient_dither_amp: continuous through the same knots.
+                var amp = 8.29;
                 if (slope < 0.50) {
-                    amp = 0.50 + 1.85 * slope;
+                    amp = 0.50 + (1.425 - 0.50) * slope / 0.50;
                 } else if (slope < 1.00) {
-                    amp = 1.425 + 1.39 * (slope - 0.50);
+                    amp = 1.425 + (2.12 - 1.425) * (slope - 0.50) / 0.50;
                 } else if (slope < 1.45) {
-                    amp = 2.16 + 0.52 * (slope - 1.00);
-                } else if (slope < 2.30) {
-                    amp = 3.42;
-                } else {
-                    amp = 2.95 + 3.05 * min(slope - 2.30, 1.75);
+                    amp = 2.12 + (2.39 - 2.12) * (slope - 1.00) / 0.45;
+                } else if (slope < 1.75) {
+                    amp = 2.39 + (3.60 - 2.39) * (slope - 1.45) / 0.30;
+                } else if (slope < 2.20) {
+                    amp = 3.60 + (3.70 - 3.60) * (slope - 1.75) / 0.45;
+                } else if (slope < 2.454) {
+                    amp = 3.70;
+                } else if (slope < 4.05) {
+                    amp = 3.70 + (8.29 - 3.70) * (slope - 2.454) / 1.596;
                 }
                 let d = gradient_dither(adj_px) * (amp / 255.0);
                 o = clamp(o + vec3(d), vec3(0.0), vec3(1.0));

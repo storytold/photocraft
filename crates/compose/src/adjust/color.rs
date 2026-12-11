@@ -134,6 +134,21 @@ pub fn gradient_dither(x: i32, y: i32) -> (f32, f32) {
     (a + 0.38 * b, 0.0)
 }
 
+/// Gradient Map dither amplitude, in 8-bit levels, for a gradient whose steepest channel changes
+/// `slope` levels per input level. Piecewise linear through fitted knots and flat past the last,
+/// so neighbouring pixels on either side of a knot get the same grain (#14700).
+pub fn gradient_dither_amp(slope: f32) -> f32 {
+    const KNOTS: [(f32, f32); 8] = [(0.0, 0.50), (0.50, 1.425), (1.00, 2.12), (1.45, 2.39), (1.75, 3.60), (2.20, 3.70), (2.454, 3.70), (4.05, 8.29)];
+    let s = slope.max(0.0);
+    for w in KNOTS.windows(2) {
+        let ((s0, a0), (s1, a1)) = (w[0], w[1]);
+        if s < s1 {
+            return a0 + (a1 - a0) * (s - s0) / (s1 - s0);
+        }
+    }
+    KNOTS[KNOTS.len() - 1].1
+}
+
 /// Samples a 3D LUT (`n`³ RGB triplets, red fastest) at `c`, trilinear or tetrahedral.
 pub fn lut3d_sample(lut: &[f32], n: usize, c: [f32; 3], tetrahedral: bool) -> [f32; 3] {
     // A degenerate or short table can't be sampled: leave the colour alone.

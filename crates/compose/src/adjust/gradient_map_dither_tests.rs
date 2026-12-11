@@ -2,7 +2,7 @@ use photocraft_color::SampleType;
 use photocraft_color::convert::linear_to_srgb;
 use photocraft_doc::Adjustment;
 
-use super::{Transfer, apply, apply_depth, bayer4, gradient, lut3d_sample};
+use super::{Transfer, apply, apply_depth, bayer4, gradient, gradient_dither_amp, lut3d_sample};
 use crate::{Buffer, Rect};
 
 const SMOOTH_EASE: [f32; 17] = [0.0, 0.0438, 0.099, 0.1644, 0.2303, 0.2988, 0.3667, 0.433, 0.4974, 0.5642, 0.6302, 0.6985, 0.7656, 0.8333, 0.8945, 0.9517, 1.0];
@@ -159,6 +159,20 @@ fn gradient_map_dither_is_deterministic_across_tiles() {
         for x in 0..64 {
             assert_eq!(tile.px[y * 64 + x], full.px[(y + 2) * 256 + (x + 37)]);
         }
+    }
+}
+
+/// Pixels whose local slope straddles a knot must get nearly the same grain, or a smooth
+/// gradient shows a seam; the amplitude also never falls as the gradient steepens.
+#[test]
+fn dither_amplitude_has_no_jump_across_slopes() {
+    let step = 0.001;
+    let mut prev = gradient_dither_amp(0.0);
+    for i in 1..=6000 {
+        let amp = gradient_dither_amp(i as f32 * step);
+        assert!(amp >= prev - 1e-5, "amplitude falls at slope {}: {prev} -> {amp}", i as f32 * step);
+        assert!(amp - prev < 0.01, "amplitude jumps at slope {}: {prev} -> {amp}", i as f32 * step);
+        prev = amp;
     }
 }
 

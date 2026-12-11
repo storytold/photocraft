@@ -26,7 +26,7 @@ pub use color::{
     hue_range_tables, hue_saturation, hue_saturation_in, lut3d_sample, photo_filter_matrix, range_lightness, rgb_to_hsl, selective_color,
     selective_color_weights, vibrance_lin, vibrance_px,
 };
-use color::{gradient, gradient_dither};
+use color::{gradient, gradient_dither, gradient_dither_amp};
 #[cfg(test)]
 use tone::LUT_SIZE;
 pub(crate) use tone::apply_tone;
@@ -272,18 +272,7 @@ fn apply_depth_mode(adj: &Adjustment, buf: &mut Buffer, transfer: Transfer, dept
                         let c_hi = gradient(stops, (t + eps).min(1.0));
                         let span = ((t + eps).min(1.0) - (t - eps).max(0.0)).max(1e-6);
                         let slope = (0..3).fold(0.0f32, |m, ch| m.max((c_hi[ch] - c_lo[ch]).abs() / span));
-                        let amp = if slope < 0.50 {
-                            0.50 + 1.85 * slope
-                        } else if slope < 1.00 {
-                            1.425 + 1.39 * (slope - 0.50)
-                        } else if slope < 1.45 {
-                            2.16 + 0.52 * (slope - 1.00)
-                        } else if slope < 2.30 {
-                            3.42
-                        } else {
-                            2.95 + 3.05 * (slope - 2.30).min(1.75)
-                        } / 255.0;
-                        a * amp
+                        a * gradient_dither_amp(slope) / 255.0
                     } else {
                         bayer4(px, py) / 255.0
                     };
