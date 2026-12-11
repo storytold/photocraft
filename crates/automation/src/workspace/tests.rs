@@ -172,6 +172,18 @@ fn linked_file_missing_looks_only_below_the_read_roots() {
     assert_eq!(AuthorizedWorkspace::default().linked_file_missing(&inside.join("gone.png")), None, "no read root, no look");
 }
 
+/// A file that is there but may not be read is located, not missing (#14122, measured).
+#[cfg(unix)]
+#[test]
+fn linked_file_missing_answers_there_for_an_unreadable_file() {
+    use std::os::unix::fs::PermissionsExt;
+    let (inside, _, workspace) = roots("link-missing-unreadable");
+    let file = inside.join("locked.png");
+    std::fs::write(&file, b"x").unwrap();
+    std::fs::set_permissions(&file, std::fs::Permissions::from_mode(0o000)).unwrap();
+    assert_eq!(workspace.linked_file_missing(&file), Some(false));
+}
+
 #[cfg(unix)]
 #[test]
 fn linked_file_missing_does_not_follow_a_link_out_of_the_root() {

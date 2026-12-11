@@ -94,6 +94,8 @@ pub type MissingFile = (PathBuf, Vec<String>);
 /// Whether `file` can't be looked at where it should be. Any failure counts, as the watcher's own
 /// look does ([`stamp`], the Layers panel's Missing filter): a file whose folder can't be entered or
 /// whose share doesn't answer is not located either, and Relink… is the way out of all of them.
+/// A file that is there but may not be read is located (its metadata answers without read access)
+/// and so is not missing, as measured for #14122.
 fn not_there(file: &Path) -> bool {
     !cfg!(target_arch = "wasm32") && std::fs::metadata(file).is_err()
 }

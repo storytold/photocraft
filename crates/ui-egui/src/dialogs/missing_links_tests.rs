@@ -369,6 +369,27 @@ fn a_file_dated_before_1970_is_not_missing() {
     assert!(no_dialogs(&app), "{:?}", app.framework.dialogs.open_dialogs());
 }
 
+/// A linked file that is there but may not be read is located, so it is not missing (#14122,
+/// measured: no dialog on open, the layer not marked missing). The interactive look, the warnings
+/// of an open without a dialog and the watcher behind the Layers panel's Missing filter all agree.
+#[cfg(unix)]
+#[test]
+fn a_linked_file_that_is_there_but_unreadable_is_not_missing() {
+    use photocraft_engine::link_watch::LinkWatchExt;
+    use std::os::unix::fs::PermissionsExt;
+    let s = saved(true, None);
+    std::fs::set_permissions(&s.art, std::fs::Permissions::from_mode(0o000)).unwrap();
+    let (mut app, _) = app();
+    open_file(&mut app, &s.doc);
+    assert!(no_dialogs(&app), "{:?}", app.framework.dialogs.open_dialogs());
+    let doc = &app.session.active().unwrap().doc;
+    assert!(photocraft_engine::link_watch::missing_file_warnings(doc, Some(&s.doc), None).is_empty());
+    app.session.execute("layer.smartObjects.updateChanged", json!({})).unwrap();
+    assert!(app.session.missing_links().is_empty(), "{:?}", app.session.missing_links());
+    let r = call(&mut app, "app.open", json!({"path": abs(&s.doc)}));
+    assert_eq!(r["result"]["warnings"], json!([]), "{r}");
+}
+
 /// Refuses every path, as an automation policy refuses one outside its granted root.
 fn refuse_paths(_: &str, p: &serde_json::Value) -> photocraft_engine::Result<()> {
     match p.get("path") {
