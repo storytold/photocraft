@@ -104,8 +104,9 @@ fn kind_blocks(id: &str, l: &Layer) -> bool {
         }
         "layer.rasterize.layerStyle" => !photocraft_engine::rasterize_style_cmds::can_bake(l),
         "layer.layerStyle.copyLayerStyle" | "layer.layerStyle.clear" => l.effects.items.is_empty(),
-        // Combine Shapes is judged on the whole selection in [`disabled`] (#18450), not the active layer alone.
-        _ => false,
+        // The four Combine Shapes operations are judged on the whole selection in [`disabled`] (#18450); Merge Shape
+        // Components acts on one shape layer's own components, so the active layer decides it.
+        _ => id == "layer.combineShapes.mergeShapeComponents" && !matches!(c, LayerContent::Shape(_)),
     }
 }
 
@@ -244,7 +245,7 @@ pub fn disabled(app: &crate::PhotocraftApp, id: &str) -> bool {
         return true;
     }
     // Combine Shapes needs two or more selected shape layers and nothing else (#18450).
-    if id.starts_with("layer.combineShapes.") {
+    if id.starts_with("layer.combineShapes.") && id != "layer.combineShapes.mergeShapeComponents" {
         let sel = st.selected_layers();
         return sel.len() < 2 || !sel.iter().all(|lid| st.doc.layer(*lid).is_some_and(|l| matches!(l.content, LayerContent::Shape(_))));
     }
@@ -666,7 +667,6 @@ mod tests {
 #[path = "warp_split_enable_tests.rs"]
 mod warp_split_enable_tests;
 
-#[cfg(test)]
 #[cfg(test)]
 #[path = "locked_layer_filter_enable_tests.rs"]
 mod locked_layer_filter_enable_tests;

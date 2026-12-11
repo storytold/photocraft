@@ -119,7 +119,9 @@ fn properties_combine_mixed_selection_matches_menu_availability() {
         let mut h = harness(app, 1200.0, 1.0);
         for (command, label) in OPERATIONS {
             let enabled = crate::menus::is_enabled(h.state(), command);
-            assert!(!enabled, "{command}: a mixed selection has a raster layer, so Combine Shapes is greyed (active shape: {active_shape})");
+            // The four operations are greyed by the raster layer; Merge Shape Components goes by the active layer.
+            let merge = command == "layer.combineShapes.mergeShapeComponents";
+            assert_eq!(enabled, merge && active_shape, "{command}: active shape: {active_shape}");
             assert_eq!(!h.get_by_label(label).accesskit_node().is_disabled(), enabled, "{command}: menu availability");
             if !enabled {
                 h.get_by_label(label).click();

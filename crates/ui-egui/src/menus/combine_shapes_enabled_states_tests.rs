@@ -49,3 +49,14 @@ fn shape_plus_pixel_greys_combine_shapes_whichever_is_active() {
     select(&mut app, &[a, pixel], pixel);
     assert!(disabled(&app, "layer.combineShapes.unite"), "pixel active");
 }
+
+#[test]
+fn merge_shape_components_stays_live_on_one_shape_layer() {
+    let mut app = PhotocraftApp::new(photocraft_engine::Session::new(), Default::default());
+    app.run("file.new", json!({"width": 200, "height": 160, "background": "white"})).unwrap();
+    let shape = shape_layer(&mut app);
+    assert!(!disabled(&app, "layer.combineShapes.mergeShapeComponents"), "one shape layer's components can be merged");
+    let pixel = app.run("layer.new.layer", json!({"name": "Pixel"})).unwrap()["layer"].as_u64().unwrap();
+    select(&mut app, &[shape, pixel], pixel);
+    assert!(disabled(&app, "layer.combineShapes.mergeShapeComponents"), "a pixel layer is active");
+}

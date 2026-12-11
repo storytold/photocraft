@@ -1376,6 +1376,22 @@ fn combine_shapes_refuses_a_selection_with_a_non_shape_layer() {
 }
 
 #[test]
+fn a_refused_combine_shapes_leaves_a_floating_selection_floating() {
+    // #18450 review: the refusal came after the floating piece had been dropped into its layer.
+    let (mut s, _, _) = two_selected_rects(8);
+    let bg = doc(&s).walk()[0].2.id;
+    s.execute("layer.select", json!({"layer": bg.0})).unwrap();
+    s.execute("select.rect", json!({"x": 0, "y": 0, "width": 10, "height": 10})).unwrap();
+    s.execute("select.float", json!({"dx": 15})).unwrap();
+    let before = doc(&s).clone();
+    let history = s.active().unwrap().history.past_len();
+    assert!(s.execute("layer.combineShapes.unite", json!({})).is_err());
+    assert!(*doc(&s) == before, "the piece was not dropped");
+    assert_eq!(s.active().unwrap().history.past_len(), history);
+    assert!(crate::float_cmds::floating(s.active().unwrap()).is_some(), "the selection still floats");
+}
+
+#[test]
 fn combine_shapes_fails_gracefully() {
     let (mut s, a, _) = two_selected_rects(8);
     let before = doc(&s).clone();

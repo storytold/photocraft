@@ -83,6 +83,7 @@ use paths::{
     path_transform, paths_list, resolve_path, select_to_work_path,
 };
 pub use shape::bake_path;
+pub(crate) use shape::combine_selection_refusal;
 pub use shape::with_shape;
 use shape::{
     can_paste_shape_fill, can_paste_shape_stroke, combine_shapes, copy_shape_fill, copy_shape_stroke, has_shape_fill, has_shape_stroke, merge_components,
