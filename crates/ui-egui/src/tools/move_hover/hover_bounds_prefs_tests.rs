@@ -1,9 +1,8 @@
 //! #18994: Preferences › Guides, Grid & Slices › Hover layer bounds. The three settings exist with
 //! the reference's defaults, the width is held to 0.5-3 px on both paths that write it (the command
-//! and a hand-edited settings file), both colours validate as colours, the two settings nothing
-//! draws with stay hidden from the page, and the colour the rollover outline looks up is Line Color
-//! and never Panel Color. The look-up is what these tests drive; the pixel the shared framework
-//! strokes with it is not pinned here.
+//! and a hand-edited settings file), both colours validate as colours, all three rows show on the
+//! page, the rollover outline is 1 px in Line Color on the layer's edge pixels, and Panel Color (never
+//! Line Color) tints the hovered Layers row.
 
 use egui::accesskit::Role;
 use egui_kittest::Harness;
@@ -11,7 +10,7 @@ use egui_kittest::kittest::{NodeT, Queryable};
 use photocraft_engine::prefs::{GuidesGridAndSlices, is_hidden, parse_prefs_json, range};
 use serde_json::json;
 
-use super::{hover_line_rgb, target};
+use super::{hover_line_rgb, rollover, target};
 use crate::PhotocraftApp;
 use crate::prefs::prefs_ui::{HOVER_WIDTH_PRESETS, apply_window, hover_color_entries, open_preferences};
 
@@ -98,8 +97,7 @@ fn hover_colors_are_color_paths_and_only_a_hex_value_is_stored() {
 }
 
 /// The page shows all three rows (maintainer ruling on #18994): the two colour dropdowns and the
-/// width combo. Only Line Color draws on the canvas today; the width and the row tint wait for the
-/// framework change, and the page still offers them.
+/// width combo.
 #[test]
 fn all_three_hover_rows_show_on_the_preferences_page() {
     for path in [LINE, WIDTH, PANEL] {
@@ -219,6 +217,106 @@ fn a_saved_line_width_is_stored_and_the_outline_bounds_stay_the_same() {
         assert_eq!(app.session.prefs().guides_grid_and_slices.hover_line_width, width, "{width} px is stored");
         assert_eq!(target(&mut app, Some([10.5, 12.0]), false, false), before, "the width changes nothing the outline shows");
     }
+}
+
+/// The layer the reference measured: 200 by 150 pixels at (400, 300).
+const LAYER: [f64; 4] = [400.0, 300.0, 600.0, 450.0];
+
+/// The lines one frame strokes in `color` on a 1000 by 800 document shown at 100 %, centred on
+/// [`LAYER`], with `paint` drawing over it: each line's traced box, tessellated ink box and width.
+fn canvas_lines(color: egui::Color32, paint: impl Fn(&mut egui::Ui, egui::Rect) + 'static) -> Vec<(egui::Rect, egui::Rect, f32)> {
+    use craft::behavior::CanvasView;
+    use craft::behavior::kurbo::{Point, Size};
+    use craft::ui::canvas::Canvas;
+    use craft::ui::contract::ShowContainer as _;
+    use egui::epaint::{ColorMode, Mesh, TessellationOptions, Tessellator};
+    let mut fixture = craft::ui::testing::Fixture::new(move |ui| {
+        let view = CanvasView::new(ui.available_rect_before_wrap(), Point::new(500.0, 375.0), 1.0);
+        let _ = Canvas::new("Document").document(Size::new(1000.0, 800.0)).view(view).show(ui, |ui, body| paint(ui, body.rect));
+    });
+    fixture.settle();
+    let options = TessellationOptions { feathering: false, coarse_tessellation_culling: false, ..Default::default() };
+    let mut tessellator = Tessellator::new(1.0, options, [1, 1], Vec::new());
+    fixture
+        .frame_shapes()
+        .into_iter()
+        .filter_map(|shape| match &shape {
+            egui::Shape::Path(path) if path.stroke.color == ColorMode::Solid(color) => {
+                let mut mesh = Mesh::default();
+                tessellator.tessellate_shape(shape.clone(), &mut mesh);
+                let ink = egui::Rect::from_points(&mesh.vertices.iter().map(|v| v.pos).collect::<Vec<_>>());
+                Some((egui::Rect::from_points(&path.points), ink, path.stroke.width))
+            }
+            _ => None,
+        })
+        .collect()
+}
+
+/// #18994: the rollover outline is 1 px in Line Color on the layer's first and last pixel row and
+/// column - for a 200x150 layer at 400,300 the pixels x 400 and 599, y 300 and 449 - and nothing of it
+/// lies outside the layer. The layer's own edge on the screen comes from a path outline, which the
+/// framework strokes centred on the path it is given.
+#[test]
+fn the_rollover_strokes_line_color_on_the_layers_edge_pixels() {
+    use craft::behavior::kurbo::{Rect as DocRect, Shape as _};
+    use craft::ui::canvas_controls::{HoverOutline, HoverShape};
+    use craft::ui::contract::Show as _;
+    let mut app = app_with_hover_target();
+    assert!(set_pref(&mut app, LINE, json!("#ff4a4a")), "Light Red is accepted");
+    let rgb = hover_line_rgb(&app);
+    let [x0, y0, x1, y1] = LAYER;
+    let layer = DocRect::new(x0, y0, x1, y1);
+    let marker = egui::Color32::from_rgb(0, 255, 0);
+    let edge = canvas_lines(marker, move |ui, at| {
+        let path = HoverShape::Path(layer.to_path(0.1));
+        let _ = HoverOutline::new("Edge", Some(path)).color(craft::ui::style::DataColor::new(marker)).show_at(ui, at);
+    });
+    let lines = canvas_lines(egui::Color32::from_rgb(0xff, 0x4a, 0x4a), move |ui, at| {
+        let _ = rollover(Some(HoverShape::Rect(layer)), rgb).show_at(ui, at);
+    });
+    let edge = edge.first().expect("the layer's edge is traced").0;
+    assert_eq!(lines.len(), 1, "one Light Red line and no halo: {lines:?}");
+    let (traced, ink, width) = lines[0];
+    assert_eq!(width, 1.0, "1 px wide, not the stored width");
+    // Document pixel `n` on this 100 % view spans screen `edge.min + (n - 400)` to one pixel further.
+    let doc_x = |x: f32| f64::from(x - edge.min.x) + x0;
+    let doc_y = |y: f32| f64::from(y - edge.min.y) + y0;
+    let near = |got: f64, want: f64, what: &str| assert!((got - want).abs() < 1e-3, "{what}: {got} against {want}");
+    near(doc_x(ink.min.x), 400.0, "the left ink starts on pixel column 400");
+    near(doc_x(traced.min.x + 0.5), 401.0, "and covers column 400 alone");
+    near(doc_x(ink.max.x), 600.0, "the right ink ends after pixel column 599");
+    near(doc_x(traced.max.x - 0.5), 599.0, "and covers column 599 alone");
+    near(doc_y(ink.min.y), 300.0, "the top ink starts on pixel row 300");
+    near(doc_y(traced.min.y + 0.5), 301.0, "and covers row 300 alone");
+    near(doc_y(ink.max.y), 450.0, "the bottom ink ends after pixel row 449");
+    near(doc_y(traced.max.y - 0.5), 449.0, "and covers row 449 alone");
+}
+
+/// The tint `tint` composited over an opaque row of grey `grey`.
+fn over_grey(tint: egui::Color32, grey: u8) -> [u8; 3] {
+    let a = f32::from(tint.a()) / 255.0;
+    // `Color32` keeps premultiplied channels, so the tint's share is already in them.
+    let mix = |c: u8| (f32::from(c) + f32::from(grey) * (1.0 - a)).round() as u8;
+    [mix(tint.r()), mix(tint.g()), mix(tint.b())]
+}
+
+/// #18994: Panel Color is the hovered Layers row's tint, both from the row and from the canvas
+/// rollover (the panel paints both with it). Yellow over the reference's dark panel grey gives the
+/// measured (148, 148, 76); Line Color never reaches the row.
+#[test]
+fn panel_color_yellow_tints_the_hovered_row_as_measured_and_line_color_does_not() {
+    let mut app = app_with_hover_target();
+    let light_blue = super::hover_panel_tint(&app);
+    assert!(set_pref(&mut app, PANEL, json!("#ffff4a")), "Panel Color Yellow is accepted");
+    let yellow = super::hover_panel_tint(&app);
+    assert_ne!(yellow, light_blue, "the row tint follows Panel Color");
+    // The reference's dark panel grey under the row: (148 - 0.4 * 255) / 0.6.
+    let got = over_grey(yellow, 77);
+    for (channel, (got, want)) in got.iter().zip([148u8, 148, 76]).enumerate() {
+        assert!(got.abs_diff(want) <= 1, "channel {channel}: {got:?} against the measured (148, 148, 76)");
+    }
+    assert!(set_pref(&mut app, LINE, json!("#ff4a4a")), "Line Color Light Red is accepted");
+    assert_eq!(super::hover_panel_tint(&app), yellow, "Line Color does not change the row tint");
 }
 
 // The Preferences window harness, as the grid row tests drive it.
