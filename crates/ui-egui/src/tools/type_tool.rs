@@ -16,6 +16,7 @@ use crate::state::TextEdit;
 
 mod controls;
 mod defaults;
+pub mod edit_steps;
 mod editing;
 mod fonts;
 mod host;

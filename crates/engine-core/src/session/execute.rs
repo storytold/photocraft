@@ -372,6 +372,11 @@ impl Session {
         let layers = st.layer_target();
         let from = st.history.row_id(st.history.past_len());
         st.edit_from = from;
+        if record {
+            let coalesced = key.is_some() && st.coalesce == key && st.history.can_undo();
+            let limit = st.history.max_states;
+            st.type_steps.note(key.as_deref(), coalesced, &before, limit);
+        }
         if !record {
             // Nothing to coalesce with: the next recorded step starts a state of its own.
             st.coalesce = None;

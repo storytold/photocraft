@@ -29,6 +29,9 @@ pub struct DocState {
     damage_log: std::collections::VecDeque<(u64, u64, Option<photocraft_geom::Rect>)>,
     /// Coalescing key of the latest history step (see [`Session::execute`]'s `coalesce` param).
     pub coalesce: Option<String>,
+    /// The open type editing session's changes inside its one history state, for Undo and Redo
+    /// while it is open (`type.editStep`, #16374). Not history.
+    pub type_steps: crate::type_edit_steps::TypeSteps,
     /// Channels panel: targeted channel and eye toggles (view state, not history).
     pub channel_view: channel_cmds::ChannelView,
     /// The channel views undo brings back, by the step they belong to: the ids of the history
@@ -182,6 +185,7 @@ impl DocState {
             damage_span: None,
             damage_log: Default::default(),
             coalesce: None,
+            type_steps: Default::default(),
             channel_view,
             undo_channel_views: Vec::new(),
             state_symmetry: Vec::new(),

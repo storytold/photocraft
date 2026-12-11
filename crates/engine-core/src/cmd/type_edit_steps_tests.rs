@@ -1,0 +1,93 @@
+use serde_json::{Value, json};
+
+use photocraft_doc::{LayerContent, LayerId};
+
+use crate::Session;
+
+fn session() -> Session {
+    let mut s = crate::session();
+    s.execute("file.new", json!({"width": 200, "height": 100, "background": "transparent"})).unwrap();
+    s
+}
+
+fn text(s: &Session, id: u64) -> String {
+    match &s.active().unwrap().doc.layer(LayerId(id)).unwrap().content {
+        LayerContent::Text(t) => t.text.clone(),
+        other => panic!("{}", other.kind_name()),
+    }
+}
+
+fn states(s: &Session) -> usize {
+    s.active().unwrap().history.entries().len()
+}
+
+fn append(s: &mut Session, id: u64, key: &str, typed: &str) {
+    let at = text(s, id).chars().count();
+    s.execute("type.edit", json!({"layer": id, "replace": {"start": at, "end": at, "text": typed}, "coalesce": key})).unwrap();
+}
+
+fn step(s: &mut Session, key: &str, direction: &str) -> Value {
+    s.execute("type.editStep", json!({"session": key, "direction": direction})).unwrap()
+}
+
+/// Inside a session, a step back takes back only the last change and a step forward puts it back;
+/// the session stays one history state throughout, and the layer it made stays.
+#[test]
+fn steps_take_back_and_restore_the_last_change_inside_one_state() {
+    let mut s = session();
+    let base = states(&s);
+    let id = s.execute("type.create", json!({"x": 10, "y": 50, "text": "", "size": 20, "coalesce": "type-1"})).unwrap()["layer"].as_u64().unwrap();
+    append(&mut s, id, "type-1", "Hello");
+    append(&mut s, id, "type-1", "X");
+    assert_eq!(states(&s), base + 1, "one state for the session");
+
+    assert_eq!(step(&mut s, "type-1", "back")["stepped"], true);
+    assert_eq!(text(&s, id), "Hello", "the last change went, the one before stays");
+    assert_eq!(step(&mut s, "type-1", "back")["stepped"], true);
+    assert_eq!(text(&s, id), "", "back to the empty new text, the layer kept");
+    assert_eq!(step(&mut s, "type-1", "back")["stepped"], false, "nothing before the session's first state");
+    assert!(s.active().unwrap().doc.layer(LayerId(id)).is_some());
+
+    step(&mut s, "type-1", "forward");
+    step(&mut s, "type-1", "forward");
+    assert_eq!(text(&s, id), "HelloX");
+    assert_eq!(states(&s), base + 1, "stepping adds no state");
+
+    // A change after a step back drops the steps forward.
+    step(&mut s, "type-1", "back");
+    append(&mut s, id, "type-1", "!");
+    assert_eq!(text(&s, id), "Hello!");
+    assert_eq!(step(&mut s, "type-1", "forward")["stepped"], false);
+
+    // The history still takes the whole session back in one Undo.
+    assert!(s.undo());
+    assert!(s.active().unwrap().doc.layer(LayerId(id)).is_none());
+}
+
+/// Only the session whose state is the latest steps: another session's key, a later edit outside
+/// it, and an Undo of its state leave nothing to step.
+#[test]
+fn only_the_latest_open_session_has_steps() {
+    let mut s = session();
+    let id = s.execute("type.create", json!({"x": 10, "y": 50, "text": "Hi", "size": 20, "coalesce": "type-1"})).unwrap()["layer"].as_u64().unwrap();
+    append(&mut s, id, "type-1", "!");
+    assert_eq!(step(&mut s, "type-2", "back")["stepped"], false, "another session's key");
+
+    s.execute("type.create", json!({"x": 10, "y": 80, "text": "Other", "size": 20})).unwrap();
+    assert_eq!(step(&mut s, "type-1", "back")["stepped"], false, "an edit outside the session");
+    assert_eq!(text(&s, id), "Hi!");
+
+    let mut s = session();
+    let id = s.execute("type.create", json!({"x": 10, "y": 50, "text": "Hi", "size": 20, "coalesce": "type-1"})).unwrap()["layer"].as_u64().unwrap();
+    append(&mut s, id, "type-1", "!");
+    assert!(s.undo());
+    assert_eq!(step(&mut s, "type-1", "back")["stepped"], false, "the session's state was undone");
+
+    // A coalesced edit that is not a type session (a brush or slider drag) keeps nothing.
+    let mut s = session();
+    let id = s.execute("type.create", json!({"x": 10, "y": 50, "text": "Hi", "size": 20})).unwrap()["layer"].as_u64().unwrap();
+    for size in [30, 40] {
+        s.execute("type.setStyle", json!({"layer": id, "size": size, "coalesce": "drag"})).unwrap();
+    }
+    assert_eq!(step(&mut s, "drag", "back")["stepped"], false);
+}

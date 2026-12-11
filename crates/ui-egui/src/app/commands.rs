@@ -165,6 +165,10 @@ impl PhotocraftApp {
         if let Some(r) = crate::crop_ui::intercept(self, id) {
             return r;
         }
+        // An open type edit takes back its own last change first (#16374).
+        if let Some(r) = crate::type_tool::edit_steps::intercept(self, id) {
+            return r;
+        }
         if id == "edit.undo" && actions::library::edit_undo_label(self).is_some() {
             return actions::library::undo(self);
         }
