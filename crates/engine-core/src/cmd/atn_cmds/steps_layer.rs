@@ -32,6 +32,9 @@ pub(super) fn select_from(d: &Descriptor) -> Mapped {
             let Some(params) = recorded_layer_target(r) else { return Mapped::Unsupported { harmless: false } };
             with_modifier(params)
         }
+        // A layer by id: the id it has in the document the step was recorded in, which a PSD
+        // file keeps (#12804).
+        (Some("Lyr"), Target::Id(id)) if r.len() == 1 => with_modifier(Map::from_iter([("layer".into(), json!({"psdId": id}))])),
         // A Cmd-click recorded on a layer property (e.g. the Background, #10702).
         (Some("Lyr"), Target::Property(_)) => {
             let Some(p) = layer_target(r) else { return Mapped::Unsupported { harmless: false } };
