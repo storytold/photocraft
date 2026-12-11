@@ -2298,6 +2298,25 @@ fn dab_opts(points: &[[f64; 2]], hardness: u32, extra: &Value) -> Value {
     o
 }
 
+/// A stroke's params with the same per-batch tilt and times [`offer_live`] pushes.
+fn dab_opts_timed(points: &[[f64; 2]], hardness: u32, extra: &Value) -> Value {
+    let timed: Vec<Value> = points
+        .iter()
+        .enumerate()
+        .map(|(k, q)| {
+            if k == 0 {
+                json!([q[0], q[1], 1.0])
+            } else {
+                let batch = (k - 1) / 2;
+                json!([q[0], q[1], 1.0, 25.0, 0.0, 0.0, 16.0 * batch as f64])
+            }
+        })
+        .collect();
+    let mut o = dab_opts(points, hardness, extra);
+    o["points"] = Value::Array(timed);
+    o
+}
+
 /// The active layer's pixels over the whole canvas.
 fn layer_pixels(s: &Session) -> Vec<f32> {
     let st = s.active().unwrap();
@@ -2305,7 +2324,7 @@ fn layer_pixels(s: &Session) -> Vec<f32> {
 }
 
 /// Draw `points` live as the canvas does (the first with `begin`, the rest in pen batches that
-/// carry tilt and times, which the commands don't take) and offer the stroke to its commit.
+/// carry tilt and times, matching [`dab_opts_timed`]) and offer the stroke to its commit.
 fn offer_live(s: &mut Session, cmd: &str, points: &[[f64; 2]], hardness: u32, extra: &Value) {
     let mut live = LiveDab::begin(s, cmd, &dab_opts(&points[..1], hardness, extra)).unwrap();
     for (i, batch) in points[1..].chunks(2).enumerate() {
@@ -2341,14 +2360,14 @@ fn live_dab_strokes_commit_their_pixels_and_they_are_the_commands() {
         let before = layer_pixels(&s);
         for (cmd, extra) in dab_cases() {
             for hardness in [0, 100] {
-                let rendered = s.execute(cmd, dab_opts(&points, hardness, &extra)).unwrap();
+                let rendered = s.execute(cmd, dab_opts_timed(&points, hardness, &extra)).unwrap();
                 let want = layer_pixels(&s);
                 assert_ne!(want, before, "{cmd} {depth} {hardness}: the stroke changes pixels");
                 s.execute("edit.undo", json!({})).unwrap();
                 assert!(rendered.get("fromLive").is_none());
 
                 offer_live(&mut s, cmd, &points, hardness, &extra);
-                let taken = s.execute(cmd, dab_opts(&points, hardness, &extra)).unwrap();
+                let taken = s.execute(cmd, dab_opts_timed(&points, hardness, &extra)).unwrap();
                 assert_eq!(taken["fromLive"], json!(true), "{cmd} {depth} {hardness}");
                 assert_eq!(taken["damage"], rendered["damage"], "{cmd} {depth} {hardness}");
                 assert!(layer_pixels(&s) == want, "{cmd} at {depth}-bit, hardness {hardness}: the live pixels aren't the command's");
@@ -3766,4 +3785,50 @@ fn content_aware_move_of_an_inverted_selection_fills_the_strip_it_vacates_at_the
     let after: Vec<_> = strip.iter().map(|&(x, y)| rgba(&s, x, y)).collect();
     let stale = before.iter().zip(&after).filter(|(b, a)| b == a).count();
     assert!(stale * 4 < strip.len(), "the vacated strip is filled, not left as it was ({stale} of {} unchanged)", strip.len());
+}
+
+/// With Brush Settings › Spacing unchecked, Smudge places dabs by pointer speed (one dab per
+/// `SPEED_SPACING_MS`) just like the Brush tool (#23527), both on replay and in `LiveDab`.
+#[test]
+fn smudge_with_spacing_off_spreads_dabs_by_speed_and_matches_live() {
+    let run = |spacing_enabled: bool, end_ms: f64, live_preview: bool| {
+        let mut s = session(160, 48, 8, "rgb");
+        paint_layer(&mut s, |x, _| if x < 24 { [1.0, 0.0, 0.0, 1.0] } else { [1.0, 1.0, 1.0, 1.0] });
+        s.tools.brush.spacing_enabled = spacing_enabled;
+        s.tools.brush.spacing = 0.1;
+        s.tools.brush.size = 16.0;
+        s.tools.brush.hardness = 1.0;
+        s.tools.brush.smoothing.amount = 0.0;
+        let points = json!([[12.0, 24.0, 1.0, 0.0, 0.0, 0.0, 0.0, 1.0, 0.0], [132.0, 24.0, 1.0, 0.0, 0.0, 0.0, end_ms, 1.0, 0.0],]);
+        let params = json!({"points": points, "strength": 100});
+        if live_preview {
+            let mut start = params.clone();
+            start["points"] = json!([[12.0, 24.0, 1.0, 0.0, 0.0, 0.0, 0.0, 1.0, 0.0]]);
+            let mut live = LiveDab::begin(&s, "paint.smudge", &start).unwrap();
+            let mut end_pt = StrokePoint::without_pressure(132.0, 24.0);
+            end_pt.time = end_ms;
+            live.push(&[end_pt]).unwrap();
+            s.offer_live_dab(live).unwrap();
+            let res = s.execute("paint.smudge", params).unwrap();
+            assert_eq!(res["fromLive"], true);
+        } else {
+            s.execute("paint.smudge", params).unwrap();
+        }
+        (0..160).map(|x| rgba(&s, x, 24)).collect::<Vec<_>>()
+    };
+
+    let fast_off = run(false, 16.0, false);
+    let fast_off_live = run(false, 16.0, true);
+    let slow_off = run(false, 400.0, false);
+    let fast_on = run(true, 16.0, false);
+
+    assert_eq!(fast_off, fast_off_live, "LiveDab matches replayed paint.smudge with Spacing off");
+    // Fast drag with Spacing off (120 px in 16 ms = two 8 ms speed steps) places separate dabs at
+    // x=12, 72, 132, leaving white gaps between them (x=42, x=102).
+    for gap_x in [42, 102] {
+        assert!(fast_off[gap_x][1] > 0.95 && fast_off[gap_x][2] > 0.95, "gap at x={gap_x} stays white on a fast Spacing-off smudge: {:?}", fast_off[gap_x]);
+        assert!(slow_off[gap_x][1] < 0.5, "slow Spacing-off drag smears through x={gap_x}: {:?}", slow_off[gap_x]);
+        assert!(fast_on[gap_x][1] < 0.5, "Spacing-on drag smears through x={gap_x} regardless of speed: {:?}", fast_on[gap_x]);
+    }
+    assert!(fast_off[72][1] < 0.5 && fast_off[132][1] < 0.5, "fast Spacing-off smudge deposits carried red at its timed dabs");
 }

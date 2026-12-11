@@ -236,7 +236,7 @@ pub fn finish_stroke(app: &mut PhotocraftApp, tool: Tool, points: &[[f64; 3]], m
 /// [`finish_stroke`], with a History Brush stroke's options as they were at the press.
 pub(crate) fn finish_stroke_with(app: &mut PhotocraftApp, tool: Tool, points: &[[f64; 3]], mods: Mods, line: bool, history: Option<Value>) -> bool {
     let o = app.ui.tool_options.clone();
-    let pts = json!(points);
+    let pts = if dab_params(app, tool).is_some() { json!(app.stylus.stroke_points(points)) } else { json!(points) };
     // Which Remove stroke writes its fill to a new layer above a Smart Object (#12555), settled
     // before the run: the new layer is the active one afterwards.
     let remove_edits = tool == Tool::Remove && remove_on_smart_object(app);

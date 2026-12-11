@@ -167,9 +167,22 @@ fn parse_brush(s: &Session, p: &Value, cmd: &str) -> Result<(Stroke, Option<Laye
         .and_then(Value::as_array)
         .ok_or_else(|| bad(cmd, "missing `points`"))?
         .iter()
-        .filter_map(|v| {
-            let a = v.as_array()?;
-            Some(StrokePoint::new(a.first()?.as_f64()?, a.get(1)?.as_f64()?, a.get(2).and_then(Value::as_f64).unwrap_or(1.0) as f32))
+        .filter_map(|v| match v {
+            Value::Array(a) => {
+                let g = |i: usize| a.get(i).and_then(Value::as_f64);
+                let mut sp = StrokePoint::new(g(0)?, g(1)?, g(2).unwrap_or(1.0) as f32);
+                if let Some(present) = g(8) {
+                    sp.pressure_present = present == 1.0;
+                }
+                sp.tilt_x = g(3).unwrap_or(0.0) as f32;
+                sp.tilt_y = g(4).unwrap_or(0.0) as f32;
+                sp.rotation = g(5).unwrap_or(0.0) as f32;
+                sp.time = g(6).unwrap_or(0.0);
+                sp.wheel = g(7).unwrap_or(1.0) as f32;
+                Some(sp)
+            }
+            Value::Object(_) => serde_json::from_value(v.clone()).ok(),
+            _ => None,
         })
         .collect();
     if pts.is_empty() {
@@ -232,7 +245,7 @@ fn damage_json(r: Rect) -> Value {
 /// The brush every retouching command shares, plus the tool's own params.
 macro_rules! brush_params {
     ($extra:literal) => {
-        concat!("{", r#""points":[[x,y,pressure?],…],"size":1..5000 px=tool size,"hardness":0..100=tool hardness,"opacity":1..100=100,"flow":1..100=100,"spacing":1..1000 (% of size)=Brush Settings spacing,"smoothing":0..100=options bar Smoothing,"layer":id?=active,"target":"pixels"|"mask"|"filterMask"|"quickMask"|{"channel":i}=Channels panel target"#, $extra, "}")
+        concat!("{", r#""points":[[x,y,pressure?,tiltX?,tiltY?,rotation?,timeMs?,wheel?,pressurePresent?],…],"size":1..5000 px=tool size,"hardness":0..100=tool hardness,"opacity":1..100=100,"flow":1..100=100,"spacing":1..1000 (% of size)=Brush Settings spacing,"smoothing":0..100=options bar Smoothing,"layer":id?=active,"target":"pixels"|"mask"|"filterMask"|"quickMask"|{"channel":i}=Channels panel target"#, $extra, "}")
     };
 }
 
