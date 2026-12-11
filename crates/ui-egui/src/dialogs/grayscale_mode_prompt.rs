@@ -95,7 +95,9 @@ pub(crate) fn after_vibrance(app: &mut PhotocraftApp, document: DocId, revision:
     match ask_discard(app, document, revision, flatten) {
         Some(Err(error)) => alerts::report_error(app, error),
         Some(Ok(_)) => {}
-        None => run(app, flatten),
+        None => {
+            run(app, flatten);
+        }
     }
 }
 
@@ -113,13 +115,13 @@ fn open(app: &mut PhotocraftApp, prompt: StandardPrompt) -> Result<DialogId, Str
 /// The `PROMPTS` entry. `false` for another family's answer.
 pub(crate) fn answer(app: &mut PhotocraftApp, _ctx: &egui::Context, answer: &mut PromptAnswer) -> bool {
     let Some(ask) = answer.take_tag::<GrayscaleAsk>() else { return false };
+    // A ticked box is kept only once the conversion ran: a refused answer leaves the question in place.
+    let mut remember = false;
     let flatten = match (ask.step, answer.choice) {
         (Step::Flatten, PromptChoice::Proceed) => true,
         (Step::Flatten, PromptChoice::Alternate) => false,
         (Step::Discard { flatten }, PromptChoice::Proceed) => {
-            if answer.skip {
-                alerts::remember_skip(app, PREF);
-            }
+            remember = answer.skip;
             flatten
         }
         _ => return true,
@@ -136,17 +138,21 @@ pub(crate) fn answer(app: &mut PhotocraftApp, _ctx: &egui::Context, answer: &mut
         }
         return true;
     }
-    run(app, flatten);
+    if run(app, flatten) && remember {
+        alerts::remember_skip(app, PREF);
+    }
     true
 }
 
-/// Converts the active document, flattened first when `flatten`, as one history step.
-fn run(app: &mut PhotocraftApp, flatten: bool) {
+/// Converts the active document, flattened first when `flatten`, as one history step; whether it converted.
+fn run(app: &mut PhotocraftApp, flatten: bool) -> bool {
     crate::type_box_preview::end_drag(app);
     let revealed = crate::layer_reveal::mark(app);
     let history = crate::panels::history::mark(app);
     let result = app.run(COMMAND, json!({"flatten": flatten}));
     crate::layer_reveal::file(app, revealed);
     crate::panels::history::file(app, history);
+    let converted = result.is_ok();
     alerts::report(app, result);
+    converted
 }

@@ -137,6 +137,20 @@ fn dont_show_again_is_kept_only_with_discard() {
 }
 
 #[test]
+fn a_refused_discard_keeps_no_ticked_box() {
+    let mut app = app(false);
+    menu(&mut app, json!({}));
+    let (id, _) = open_question(&app).unwrap();
+    // The document changes while the question is open (a finished job, a script).
+    app.run("edit.fill", json!({"color": "#20a040"})).unwrap();
+    answer(&mut app, id, "proceed", true);
+    assert_eq!(mode(&app), ColorMode::Rgb, "the stale answer converts nothing");
+    assert!(!alerts::dismissed(&app, PREF), "a refused answer keeps no ticked box");
+    menu(&mut app, json!({}));
+    assert!(open_question(&app).is_some(), "the question is asked again");
+}
+
+#[test]
 fn a_lone_layer_that_is_not_a_background_is_not_asked_to_flatten() {
     let mut app = app(false);
     app.run("layer.new.layerFromBackground", json!({})).unwrap();
