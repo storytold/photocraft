@@ -1,5 +1,6 @@
 //! Star corner options, the measured shared-edge clamp, and native persistence (#16868).
 
+use craft::ui::runtime::inspect;
 use egui::accesskit::Role;
 use egui::{Key, Modifiers, vec2};
 use egui_kittest::Harness;
@@ -23,17 +24,64 @@ fn new_app() -> Box<PhotocraftApp> {
     app
 }
 
-fn bar() -> Harness<'static, Box<PhotocraftApp>> {
+fn options_bar_probe() -> egui::Id {
+    egui::Id::unique("photocraft.star_corner_radius_tests.options_bar_probe")
+}
+
+fn bar(record_hits: bool) -> Harness<'static, Box<PhotocraftApp>> {
     let app = new_app();
     let mut h = Harness::builder().with_context(app.ctx().clone()).with_size(vec2(1280.0, 300.0)).with_step_dt(1.0 / 60.0).build_ui_state(
-        |ui, app| {
-            crate::panels::options_bar(app, ui);
+        move |ui, app| {
+            if record_hits {
+                let _ = inspect::record(ui, options_bar_probe(), |ui| crate::panels::options_bar(app, ui));
+            } else {
+                crate::panels::options_bar(app, ui);
+            }
             crate::dialogs::run(app, ui);
         },
         app,
     );
     h.run_steps(4);
     h
+}
+
+// Private diagnostic for the existing pointer assertion. These are the framework's sensing
+// bounds and clip, including targets under the actual kittest click in screen coordinates.
+fn align_hit_probe(ctx: &egui::Context, align: &egui_kittest::Node<'_>) -> String {
+    let bounds = align.rect();
+    let center = bounds.center();
+    let Some(record) = inspect::recorded(ctx, options_bar_probe()) else {
+        return format!("Align AccessKit bounds {bounds:?}, click {center:?}: options bar record missing");
+    };
+    let (node, _) = align.accesskit_node().locate();
+    let to_screen = ctx.layer_transform_to_global(record.layer).unwrap_or_default();
+    let checkbox = record.elements.iter().find(|element| element.node().accesskit_id() == node);
+    let hits = record
+        .hits
+        .iter()
+        .filter_map(|hit| {
+            let clipped = hit.clipped_rect().map(|rect| to_screen * rect);
+            let belongs_to_align = checkbox.is_some_and(|element| element.id == hit.owner);
+            if !belongs_to_align && !clipped.is_some_and(|rect| rect.contains(center)) {
+                return None;
+            }
+            let target = record.elements.iter().find(|element| element.id == hit.owner && element.part == hit.part);
+            let name = target.and_then(|element| element.facts.as_ref()?.name.as_deref());
+            Some((name, hit.owner, hit.part, to_screen * hit.bounds, clipped))
+        })
+        .collect::<Vec<_>>();
+    let neighbors = record
+        .elements
+        .iter()
+        .filter_map(|element| {
+            let name = element.facts.as_ref()?.name.as_deref()?;
+            matches!(name, OUTER | INNER | LINK | "Path arrangement" | "Search for tools, help, and more").then(|| (name, to_screen * element.rect))
+        })
+        .collect::<Vec<_>>();
+    let checkbox = checkbox.map(|element| (element.id, to_screen * element.rect));
+    format!(
+        "Align AccessKit bounds {bounds:?}, click {center:?}, checkbox {checkbox:?}, neighboring bounds {neighbors:?}, hit areas (name, owner, part, raw, clipped) {hits:?}"
+    )
 }
 
 fn type_radius(h: &mut Harness<'static, Box<PhotocraftApp>>, label: &str, text: &str) {
@@ -68,7 +116,7 @@ fn radii(shape: &ShapeLayer) -> (f64, f64) {
 
 #[test]
 fn star_radius_options_link_only_on_edit_and_round_the_next_drag() {
-    let mut h = bar();
+    let mut h = bar(true);
     assert_eq!(options(h.state()), (0.0, 0.0));
     type_radius(&mut h, OUTER, "20");
     assert_eq!(options(h.state()), (20.0, 20.0));
@@ -88,9 +136,10 @@ fn star_radius_options_link_only_on_edit_and_round_the_next_drag() {
     let inner = h.get_by_role_and_label(Role::SpinButton, INNER).rect();
     let align = h.get_by_label("Align Edges");
     assert!(outer.right() <= link.left() && link.right() <= inner.left() && inner.right() <= align.rect().left());
+    let hit_probe = align_hit_probe(&h.ctx, &align);
     align.click();
     h.run_steps(3);
-    assert!(!h.state().ui.tool_options.align_edges, "Align Edges still receives a pointer click after both fields");
+    assert!(!h.state().ui.tool_options.align_edges, "Align Edges still receives a pointer click after both fields: {hit_probe}");
 
     let app = h.state_mut();
     app.sync_views();
@@ -107,7 +156,7 @@ fn star_radius_options_link_only_on_edit_and_round_the_next_drag() {
 
 #[test]
 fn star_radius_link_stays_off_after_resetting_another_tool_and_applying_a_preset() {
-    let mut h = bar();
+    let mut h = bar(false);
     type_radius(&mut h, OUTER, "20");
     h.get_by_label(LINK).click();
     h.run_steps(3);
@@ -129,7 +178,7 @@ fn star_radius_link_stays_off_after_resetting_another_tool_and_applying_a_preset
 
 #[test]
 fn both_star_radius_fields_use_the_closest_value_alert() {
-    let mut h = bar();
+    let mut h = bar(false);
     type_radius(&mut h, INNER, "99999999");
     assert_eq!(options(h.state()), (150000.0, 150000.0));
     assert_eq!(crate::dialogs::alerts::alerts(h.state()).len(), 1);
