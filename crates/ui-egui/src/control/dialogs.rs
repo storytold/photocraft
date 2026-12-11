@@ -37,7 +37,7 @@ pub(crate) const KINDS: &[(&str, Opener)] = &[
     ("newBrushPreset", |app, _, _| Ok(crate::brush_preset_dialog::open(app, None))),
     ("newToolPreset", |app, _, _| {
         let tool = app.ui.tool;
-        Ok(crate::panels::preset_panels::new_tool_preset::open(app, tool))
+        crate::panels::preset_panels::new_tool_preset::open(app, tool)
     }),
     ("channelOptions", |app, _, p| match p.get("channel") {
         Some(channel) => crate::channel_options_ui::open(app, channel).ok_or_else(|| "no channel to show options for".to_string()),

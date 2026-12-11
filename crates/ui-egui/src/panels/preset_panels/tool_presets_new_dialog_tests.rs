@@ -185,9 +185,10 @@ fn a_blank_name_is_refused_and_the_control_channel_adds_without_a_dialog() {
 #[test]
 fn opening_the_dialog_twice_keeps_the_first_and_its_captured_tool() {
     let mut app = app_with(Tool::RectMarquee);
-    let first = new_tool_preset::open(&mut app, Tool::RectMarquee);
-    let second = new_tool_preset::open(&mut app, Tool::RectMarquee);
+    let first = new_tool_preset::open(&mut app, Tool::RectMarquee).unwrap();
+    let second = new_tool_preset::open(&mut app, Tool::RectMarquee).unwrap();
     assert_eq!(first, second, "the open dialog is returned");
+    assert!(new_tool_preset::open(&mut app, Tool::Crop).is_err(), "not for another tool, whose preset it would not add");
     let mut h = frames(app);
     assert_eq!(hosted(h.state(), new_tool_preset::owns), Some(first), "never two");
     let before = preset_names(h.state());
@@ -197,6 +198,36 @@ fn opening_the_dialog_twice_keeps_the_first_and_its_captured_tool() {
     h.run_steps(2);
     assert_eq!(preset_names(h.state()).len(), before.len() + 1, "OK still knows its tool and adds the preset");
     assert!(preset_names(h.state()).contains(&"Opened twice".to_string()));
+}
+
+#[test]
+fn a_taken_name_holds_ok() {
+    let mut app = app_with(Tool::RectMarquee);
+    let taken = preset_names(&app).first().cloned().expect("a built-in preset");
+    press_new(&mut app);
+    let mut h = frames(app);
+    let id = hosted(h.state(), new_tool_preset::owns).unwrap();
+    let before = preset_names(h.state());
+    set(h.state_mut(), id, "name", json!(taken.to_uppercase())).unwrap();
+    h.run_steps(2);
+    let ctx = h.ctx.clone();
+    assert!(crate::dialogs::confirm(h.state_mut(), &ctx, id).is_err(), "OK waits for a name nothing has");
+    assert_eq!(preset_names(h.state()), before);
+    set(h.state_mut(), id, "name", json!("A fresh name")).unwrap();
+    h.run_steps(2);
+    crate::dialogs::confirm(h.state_mut(), &ctx, id).unwrap();
+    assert!(preset_names(h.state()).contains(&"A fresh name".to_string()));
+}
+
+#[test]
+fn the_brush_question_opens_the_dialog_for_the_brush_tool_whatever_tool_is_active_later() {
+    let mut app = app_with(Tool::Brush);
+    press_new(&mut app);
+    crate::tool_memory::select(&mut app, Tool::RectMarquee);
+    answer_prompt(&mut app, "alternate", false);
+    let h = frames(app);
+    let id = hosted(h.state(), new_tool_preset::owns).expect("No opens the dialog");
+    assert_eq!(fields(h.state(), id).bool("includeColor"), Some(true), "for the Brush tool, which has Include Color");
 }
 
 #[test]

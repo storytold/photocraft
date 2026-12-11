@@ -40,7 +40,8 @@ fn brush_tool(tool: Tool) -> bool {
 }
 
 /// The name the dialog starts with: `<tool name> <tip> <n>` when `tip` is given, else `<tool name> <n>`, with the first
-/// `n` from 1 that no name in `taken` has (names compare without regard to case, as the presets do).
+/// `n` from 1 that no name in `taken` has (the dialog compares names without regard to case, which is stricter than the
+/// engine, whose tool presets compare names exactly).
 pub fn suggested_name(taken: &[String], tool: &str, tip: Option<&str>) -> String {
     let base = match tip {
         Some(tip) => format!("{tool} {tip}"),
@@ -93,7 +94,7 @@ pub(crate) fn ask(app: &mut PhotocraftApp) -> Option<DialogId> {
         }
         return None;
     }
-    Some(open(app, tool))
+    open_or_report(app, tool)
 }
 
 /// The `PROMPTS` entry of the brush preset question: Yes opens the New Brush dialog, No the New Tool Preset one (and
@@ -110,49 +111,80 @@ pub(crate) fn answer(app: &mut PhotocraftApp, _ctx: &egui::Context, answer: &mut
             if answer.skip {
                 alerts::remember_skip(app, PREF);
             }
-            let tool = app.ui.tool;
-            let _ = open(app, tool);
+            // The question is only asked for the Brush tool, whatever tool is active by the time it is answered.
+            let _ = open_or_report(app, Tool::Brush);
         }
         _ => {}
     }
     true
 }
 
-/// Opens the dialog for a new preset of `tool`.
-pub(crate) fn open(app: &mut PhotocraftApp, tool: Tool) -> DialogId {
+/// Opens the dialog for a new preset of `tool`, or says why it cannot be opened for that tool: another one is open.
+pub(crate) fn open(app: &mut PhotocraftApp, tool: Tool) -> Result<DialogId, String> {
     // One dialog at a time: a second open (the control channel can ask again) returns the first, whose captured tool a
-    // replacement's cancel would otherwise clear.
+    // replacement's cancel would otherwise clear. It is the first only when it is for the same tool.
     let dialogs = &app.framework.dialogs;
     if let Some(open) = dialogs.stack().ids().find(|id| dialogs.get_by_id::<HostedParamDialog>(*id).is_some_and(|d| d.key().is_some_and(owns))) {
-        return open;
+        return if params::captured(app, KEY)["tool"].as_str() == Some(tool.id()) {
+            Ok(open)
+        } else {
+            Err(tl!("The New Tool Preset dialog is already open for another tool. Close it first.").to_string())
+        };
     }
     let suggested = default_name(app, tool);
+    let names: Vec<String> = app.session.presets().tool_presets.iter().map(|p| p.name.clone()).collect();
     let with_color = brush_tool(tool);
-    params::open_param_unsaved(app, KEY, DialogFields::new(), json!({"tool": tool.id()}), move |fields: &mut DialogFields| {
+    Ok(params::open_param_unsaved(app, KEY, DialogFields::new(), json!({"tool": tool.id()}), move |fields: &mut DialogFields| {
         // Before the first pass opens the values the name is the suggestion.
         let typed = if fields.contains("name") { name(fields).to_string() } else { suggested.clone() };
-        let blank = typed.is_empty();
-        let mut rows = vec![Param::new("name", tl!("Name:"), ParamKind::text(suggested.clone()))];
+        let why = problem(&names, &typed);
+        let mut rows = vec![Param::new("name", tl!("Name:"), ParamKind::text(suggested.clone())).max_chars(photocraft_engine::brush_preset_cmds::MAX_NAME)];
         if with_color {
             rows.push(Param::new("includeColor", tl!("Include Color"), ParamKind::bool(true)));
         }
-        let mut dialog = ParamDialog::command(KEY, tl!("New Tool Preset"), rows).values(Bind::bound(fields)).ok_enabled(!blank);
-        if blank {
-            dialog = dialog.ok_reason(Label::from(tl!("Enter a name for the tool preset")));
+        let mut dialog = ParamDialog::command(KEY, tl!("New Tool Preset"), rows).values(Bind::bound(fields)).ok_enabled(why.is_none());
+        if let Some(why) = why {
+            dialog = dialog.ok_reason(Label::from(why));
         }
         dialog
-    })
+    }))
+}
+
+/// [`open`], with a refusal shown in the status line.
+fn open_or_report(app: &mut PhotocraftApp, tool: Tool) -> Option<DialogId> {
+    match open(app, tool) {
+        Ok(id) => Some(id),
+        Err(why) => {
+            alerts::report_error(app, why);
+            None
+        }
+    }
 }
 
 fn name(f: &DialogFields) -> &str {
     f.text("name").unwrap_or("").trim()
 }
 
+/// Why OK is greyed out, if it is: no name, a name another tool preset has, or no room for one more.
+fn problem(names: &[String], typed: &str) -> Option<&'static str> {
+    let typed = typed.trim();
+    if typed.is_empty() {
+        Some(tl!("Enter a name for the tool preset"))
+    } else if names.len() >= photocraft_engine::presets::tools::MAX_PRESETS {
+        Some(tl!("The tool preset list is full. Delete some presets first."))
+    } else if names.iter().any(|n| n.eq_ignore_ascii_case(typed)) {
+        Some(tl!("A tool preset with this name already exists"))
+    } else {
+        None
+    }
+}
+
 /// OK: add the preset of the tool the dialog was opened for, under the typed name, and select it.
 pub(crate) fn run_ok(app: &mut PhotocraftApp, _ctx: &egui::Context, result: ParamResult) {
     let f = &result.fields;
-    if name(f).is_empty() {
-        return alerts::report_error(app, tl!("Enter a name for the tool preset"));
+    let names: Vec<String> = app.session.presets().tool_presets.iter().map(|p| p.name.clone()).collect();
+    if let Some(why) = problem(&names, name(f)) {
+        return alerts::report_error(app, why);
     }
     let Some(tool) = params::captured(app, KEY)["tool"].as_str().and_then(Tool::from_id) else { return };
     let mut p = tool_presets::new_params(app, tool);
