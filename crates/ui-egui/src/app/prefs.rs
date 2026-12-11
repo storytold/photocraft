@@ -72,24 +72,29 @@ impl PhotocraftApp {
     /// does not watch the desktop's appearance: a window's context, a replacement one included,
     /// goes through [`setup_window`](Self::setup_window).
     pub fn setup_context(ctx: &egui::Context, theme: theme::AppTheme) {
-        Self::setup(ctx, theme, None);
+        Self::setup(ctx, theme, None, None);
     }
 
     /// [`setup_context`](Self::setup_context) for a window whose frame the platform decided
     /// (`decision`): the runtime installs the frame's look with the fonts and follows the
-    /// desktop's appearance settings.
-    pub fn setup_window(ctx: &egui::Context, theme: theme::AppTheme, decision: craft::window::policy::Decision) {
-        Self::setup(ctx, theme, Some(decision));
+    /// desktop's appearance settings, and the dialogs that open their own window keep their size and
+    /// place in the settings folder `settings`.
+    pub fn setup_window(ctx: &egui::Context, theme: theme::AppTheme, decision: craft::window::policy::Decision, settings: Option<&std::path::Path>) {
+        Self::setup(ctx, theme, Some(decision), settings);
     }
 
     /// The one setup both entry points run.
-    fn setup(ctx: &egui::Context, theme: theme::AppTheme, frame: Option<craft::window::policy::Decision>) {
+    fn setup(ctx: &egui::Context, theme: theme::AppTheme, frame: Option<craft::window::policy::Decision>, settings: Option<&std::path::Path>) {
         crate::icons::register();
-        theme::install_runtime(ctx, frame);
+        theme::install_runtime(ctx, frame, settings);
         egui_extras::install_image_loaders(ctx);
         theme::apply(ctx, &theme);
         // egui's own ⌘+ / ⌘- / ⌘0 scale the whole interface; PhotoCraft zooms the canvas instead
         // (shortcuts.rs), like Photoshop.
         ctx.options_mut(|o| o.zoom_with_keyboard = false);
+        // A pointer move that changes nothing under the pointer runs no frame (#17148).
+        craft::ui::runtime::pointer::gate_pointer_moves(ctx);
+        // Moving a window changes nothing it shows, so a move runs no frame (#18000).
+        ctx.set_window_move_needs_pass(false);
     }
 }

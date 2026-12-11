@@ -15,7 +15,6 @@ use photocraft_color::BlendMode;
 use photocraft_doc::{Layer, LayerId};
 use serde_json::json;
 
-use super::layers_tree::blend_key;
 use crate::PhotocraftApp;
 use crate::state::Tool;
 
@@ -28,7 +27,7 @@ fn opacity(e: EditEvent<f64>) -> LayersEvent<LayerId> {
 }
 
 fn key(m: BlendMode) -> String {
-    blend_key(m)
+    m.key().to_string()
 }
 
 fn label() -> Arc<str> {
@@ -106,7 +105,7 @@ fn blend_rows_edits_become_previews_and_history_steps() {
 }
 
 /// A document of `width` × `height` with one more layer, the Move tool active, in the real window.
-fn harness(width: u32, height: u32) -> Harness<'static, PhotocraftApp> {
+fn harness(width: u32, height: u32) -> Harness<'static, Box<PhotocraftApp>> {
     let mut h = Harness::builder().with_size(egui::vec2(1440.0, 900.0)).with_step_dt(1.0 / 60.0).with_max_steps(64).build_eframe(move |cc| {
         PhotocraftApp::setup_context(&cc.egui_ctx, Default::default());
         let mut app = PhotocraftApp::with_context(cc.egui_ctx.clone(), photocraft_engine::Session::new(), crate::Services::default());
@@ -119,17 +118,17 @@ fn harness(width: u32, height: u32) -> Harness<'static, PhotocraftApp> {
     h
 }
 
-fn active_blend(h: &Harness<'_, PhotocraftApp>) -> BlendMode {
+fn active_blend(h: &Harness<'_, Box<PhotocraftApp>>) -> BlendMode {
     let st = h.state().session.active().unwrap();
     st.doc.layer(st.active_layer.unwrap()).unwrap().blend
 }
 
-fn list_open(h: &Harness<'_, PhotocraftApp>) -> bool {
+fn list_open(h: &Harness<'_, Box<PhotocraftApp>>) -> bool {
     h.query_all_by_label("Multiply").next().is_some()
 }
 
 /// Opens the Layers panel's Blend Mode list with a click.
-fn open_list(h: &mut Harness<'_, PhotocraftApp>) {
+fn open_list(h: &mut Harness<'_, Box<PhotocraftApp>>) {
     let select = h
         .query_all_by_role(Role::ComboBox)
         .filter(|n| n.accesskit_node().label().as_deref() == Some("Blend Mode"))
@@ -164,4 +163,111 @@ fn a_command_shortcut_closes_the_open_blend_list_and_runs() {
     assert_eq!(h.state().ui.views[0].zoom, 1.0, "⌘1 (100%) runs with the list open");
     assert!(!list_open(&h), "and closes the list");
     assert_eq!(active_blend(&h), BlendMode::Normal, "the mode is unchanged");
+}
+
+/// The active layer's mode, its document's revision and its history steps.
+fn recorded(h: &Harness<'_, Box<PhotocraftApp>>) -> (BlendMode, u64, usize) {
+    let st = h.state().session.active().unwrap();
+    (active_blend(h), st.revision, st.history.past_len())
+}
+
+/// The mode the canvas shows the active layer in, when it previews one.
+fn previewed(h: &mut Harness<'_, Box<PhotocraftApp>>) -> Option<BlendMode> {
+    let app = h.state_mut();
+    let layer = app.session.active().unwrap().active_layer.unwrap();
+    super::blend_preview::display_doc(app, 0).map(|(doc, _)| doc.layer(layer).unwrap().blend)
+}
+
+/// The centre of the open list's row named `label`.
+fn option(h: &Harness<'_, Box<PhotocraftApp>>, label: &str) -> egui::Pos2 {
+    h.query_all_by_label(label)
+        .find(|n| n.accesskit_node().role() == Role::ListBoxOption)
+        .map(|n| n.rect().center())
+        .unwrap_or_else(|| panic!("the open list's {label:?} row"))
+}
+
+/// A mode hovered in the open list shows on the canvas for as long as the pointer rests on it, not
+/// one frame; the canvas version invalidates for each previewed mode, and it changes neither the
+/// document nor its history until a click picks it, which is one step (#970, #22767).
+#[test]
+fn a_hovered_blend_mode_previews_until_the_list_closes() {
+    let mut h = harness(64, 64);
+    let before = recorded(&h);
+    let canvas_before = super::region_versions::canvas(h.state());
+    open_list(&mut h);
+    let multiply = option(&h, "Multiply");
+    h.hover_at(multiply);
+    h.run_steps(2);
+    let canvas_multiply = super::region_versions::canvas(h.state());
+    assert_ne!(canvas_multiply, canvas_before, "hovering a blend mode invalidates the memoized canvas");
+    for nudge in [1.0, 2.0, 3.0] {
+        h.hover_at(multiply + egui::vec2(nudge, 0.0));
+        h.run_steps(4);
+        assert_eq!(previewed(&mut h), Some(BlendMode::Multiply), "the hovered mode still shows");
+    }
+    assert_eq!(recorded(&h), before, "the preview changes neither the document nor its history");
+    let screen = option(&h, "Screen");
+    h.hover_at(screen);
+    h.run_steps(4);
+    assert_eq!(previewed(&mut h), Some(BlendMode::Screen), "the next hovered mode replaces it");
+    assert_ne!(super::region_versions::canvas(h.state()), canvas_multiply, "switching hovered mode invalidates the canvas again");
+    crate::layers_panel_nodes::click(&mut h, screen, Modifiers::NONE);
+    let (blend, revision, steps) = recorded(&h);
+    assert_eq!((blend, steps), (BlendMode::Screen, before.2 + 1), "the click applies the mode in one step");
+    assert_ne!(revision, before.1, "and changes the document");
+    assert_eq!(previewed(&mut h), None, "the preview ends with the pick");
+}
+
+/// The arrow keys in the open list preview the mode they reach as the pointer does; Escape puts the
+/// document's mode back with no step, and Enter applies the reached mode in one step.
+#[test]
+fn arrow_keys_in_the_open_blend_list_preview_the_mode_they_reach() {
+    let mut h = harness(64, 64);
+    let before = recorded(&h);
+    open_list(&mut h);
+    for _ in 0..3 {
+        h.key_press(egui::Key::ArrowDown);
+        h.run_steps(1);
+    }
+    h.run_steps(6);
+    let reached = previewed(&mut h);
+    assert!(reached.is_some_and(|m| m != BlendMode::Normal), "a mode the keys reached shows, not only for a frame: {reached:?}");
+    assert_eq!(recorded(&h), before, "with no step");
+    h.key_press(egui::Key::Escape);
+    h.run_steps(4);
+    assert!(!list_open(&h), "Escape closes the list");
+    assert_eq!((previewed(&mut h), recorded(&h)), (None, before), "and shows the document's mode again, with no step");
+
+    open_list(&mut h);
+    for _ in 0..3 {
+        h.key_press(egui::Key::ArrowDown);
+        h.run_steps(1);
+    }
+    h.run_steps(6);
+    let reached = previewed(&mut h).expect("the keys' mode shows");
+    h.key_press(egui::Key::Enter);
+    h.run_steps(4);
+    let (blend, _, steps) = recorded(&h);
+    assert_eq!((blend, steps, previewed(&mut h)), (reached, before.2 + 1, None), "Enter applies the previewed mode in one step");
+}
+
+/// Hiding the Layers panel while a mode is previewed clears the preview so reopening the panel
+/// (or opening another menu) cannot resurrect the stale mode.
+#[test]
+fn hiding_layers_panel_clears_blend_preview_without_resurrecting() {
+    let mut h = harness(64, 64);
+    open_list(&mut h);
+    let multiply = option(&h, "Multiply");
+    h.hover_at(multiply);
+    h.run_steps(4);
+    assert_eq!(previewed(&mut h), Some(BlendMode::Multiply));
+
+    crate::panel_docking::show_panel(h.state_mut(), "layers", Some(false)).unwrap();
+    h.run_steps(3);
+    assert_eq!(previewed(&mut h), None, "hiding the Layers panel ends the preview");
+
+    crate::panel_docking::show_panel(h.state_mut(), "layers", Some(true)).unwrap();
+    assert_eq!(previewed(&mut h), None, "reopening the panel does not flash the old preview");
+    h.run_steps(3);
+    assert_eq!(previewed(&mut h), None);
 }

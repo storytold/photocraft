@@ -1,4 +1,4 @@
-//! Photoshop's HUD Color Picker (#6098): with a painting tool, Shift+Alt+right-click on the
+//! Photoshop's HUD Color Picker (#6098): with a supported tool, Shift+Alt+right-click on the
 //! canvas opens a floating saturation/value square with a hue strip to its right, placed so the
 //! current colour sits under the pointer (as the reference application does).
 //! While the right button stays down, moving the pointer over the HUD picks the foreground colour
@@ -20,7 +20,7 @@ use serde_json::json;
 
 use crate::PhotocraftApp;
 use crate::paint_mouse::has_brush_picker;
-use crate::state::UiState;
+use crate::state::{Tool, UiState};
 
 /// The HUD Color Picker while it is open.
 #[derive(Clone, Copy, Debug, PartialEq, Serialize, Deserialize)]
@@ -32,6 +32,9 @@ pub struct Hud {
     /// Begun by a real right-press: it ends when the right button comes up. One opened through
     /// the control channel ends with its Up event instead.
     pub hold: bool,
+    /// The tool and document that own a HUD opened independently of a paint gesture.
+    #[serde(skip)]
+    canvas_tool: Option<(Tool, photocraft_doc::DocId)>,
 }
 
 /// Is the HUD open?
@@ -43,7 +46,16 @@ pub fn is_open(ui: &UiState) -> bool {
 /// gesture (see [`Hud::hold`]).
 pub fn open(app: &mut PhotocraftApp, at: [f32; 2], hold: bool) {
     let fg = app.session.tools.foreground;
-    app.ui.color_hud = Some(Hud { anchor: at, start: fg, hold });
+    app.ui.color_hud = Some(Hud { anchor: at, start: fg, hold, canvas_tool: None });
+}
+
+/// Opens the HUD for a selected tool only when this press starts over the active image.
+pub(crate) fn open_for_canvas_tool(app: &mut PhotocraftApp, tool: Tool, at: egui::Pos2, [x, y]: [f64; 2]) {
+    let Some(active) = app.session.active() else { return };
+    let (width, height) = (f64::from(active.doc.size.width), f64::from(active.doc.size.height));
+    if (0.0..width).contains(&x) && (0.0..height).contains(&y) {
+        app.ui.color_hud = Some(Hud { anchor: [at.x, at.y], start: app.session.tools.foreground, hold: true, canvas_tool: Some((tool, active.doc.id)) });
+    }
 }
 
 /// Close the HUD, keeping the picked colour.
@@ -62,7 +74,11 @@ pub fn release(ui: &mut UiState) {
 /// only on a pass the pointer moved in, so every reported pick is written.
 pub fn show(app: &mut PhotocraftApp, ui: &mut egui::Ui) {
     let Some(hud) = app.ui.color_hud else { return };
-    if !has_brush_picker(app.ui.tool) {
+    let tool_still_owns_hud = match hud.canvas_tool {
+        Some((tool, doc)) => tool == app.ui.tool && app.session.active().is_some_and(|active| doc == active.doc.id),
+        None => has_brush_picker(app.ui.tool),
+    };
+    if !tool_still_owns_hud {
         close(&mut app.ui);
         return;
     }
@@ -98,6 +114,10 @@ fn set_foreground(app: &mut PhotocraftApp, rgba: [f32; 4], event: &EditEvent<Srg
 }
 
 #[cfg(test)]
+#[path = "../canvas/color_hud_tools_tests.rs"]
+mod color_hud_tools_tests;
+
+#[cfg(test)]
 mod tests {
     use egui::{Modifiers, PointerButton, Pos2, Rect, Vec2, vec2};
     use egui_kittest::Harness;
@@ -109,23 +129,23 @@ mod tests {
 
     const SHIFT_ALT: Modifiers = Modifiers { alt: true, ctrl: false, shift: true, mac_cmd: false, command: false };
 
-    fn harness() -> Harness<'static, PhotocraftApp> {
+    fn harness() -> Harness<'static, Box<PhotocraftApp>> {
         harness_size(400, 300)
     }
 
-    fn harness_size(width: u32, height: u32) -> Harness<'static, PhotocraftApp> {
+    fn harness_size(width: u32, height: u32) -> Harness<'static, Box<PhotocraftApp>> {
         let mut app = PhotocraftApp::new(photocraft_engine::Session::new(), Default::default());
         app.run("file.new", json!({"width": width, "height": height})).unwrap();
         app.run("tools.setColors", json!({"foreground": "#0000ff"})).unwrap();
         app.ui.tool = Tool::Brush;
         app.sync_views();
         let mut h = Harness::builder().with_context(app.ctx().clone()).with_size(vec2(1200.0, 800.0)).with_step_dt(1.0 / 60.0).build_ui_state(
-            |ui, app: &mut PhotocraftApp| {
+            |ui, app: &mut Box<PhotocraftApp>| {
                 let ctx = ui.ctx().clone();
                 if !ctx.fonts(|f| f.families().contains(&egui::FontFamily::Name("medium".into()))) {
                     return;
                 }
-                egui::CentralPanel::default().show(ui, |ui| crate::canvas::document_area(app, ui));
+                egui::CentralPanel::default().show(ui, |ui| crate::canvas::testing::document_area(app, ui));
             },
             app,
         );
@@ -134,7 +154,7 @@ mod tests {
         h
     }
 
-    fn button(h: &mut Harness<'static, PhotocraftApp>, pos: Pos2, pressed: bool, modifiers: Modifiers) {
+    fn button(h: &mut Harness<'static, Box<PhotocraftApp>>, pos: Pos2, pressed: bool, modifiers: Modifiers) {
         h.event(egui::Event::ModifiersChanged(modifiers));
         h.event(egui::Event::PointerButton { pos, button: PointerButton::Secondary, pressed, modifiers });
         h.run_steps(2);
@@ -143,7 +163,7 @@ mod tests {
     /// The HUD's picking content (the colour square and the hue strip beside it), found by its accessibility node: the
     /// smallest node named "Color", since the popover around it carries the same name. The square is as tall as
     /// the content is high; the strip stands in the content's right part.
-    fn content(h: &Harness<'static, PhotocraftApp>) -> Rect {
+    fn content(h: &Harness<'static, Box<PhotocraftApp>>) -> Rect {
         h.query_all_by_label("Color").map(|node| node.rect()).min_by(|a, b| a.area().total_cmp(&b.area())).expect("the HUD is shown")
     }
 
@@ -159,7 +179,7 @@ mod tests {
         pos2(content.right() - beside / 4.0, content.center().y)
     }
 
-    fn foreground(h: &Harness<'static, PhotocraftApp>) -> [f32; 4] {
+    fn foreground(h: &Harness<'static, Box<PhotocraftApp>>) -> [f32; 4] {
         h.state().session.tools.foreground
     }
 
@@ -283,7 +303,7 @@ mod tests {
         crate::canvas::testing::window(h.state_mut(), vec2(1200.0, 800.0));
         // The document's centre, in document points as `ui.pointer` takes them.
         let c = [200.0, 150.0];
-        let pointer = |h: &mut Harness<'static, PhotocraftApp>, events: serde_json::Value| {
+        let pointer = |h: &mut Harness<'static, Box<PhotocraftApp>>, events: serde_json::Value| {
             crate::canvas::testing::control(h.state_mut(), "ui.pointer", json!({"button": "right", "shift": true, "alt": true, "events": events}));
         };
         pointer(&mut h, json!([{"kind": "down", "x": c[0], "y": c[1]}, {"kind": "up", "x": c[0], "y": c[1]}]));
