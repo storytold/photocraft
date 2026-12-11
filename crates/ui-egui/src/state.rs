@@ -133,6 +133,9 @@ pub struct View {
     /// A discrete zoom command asks the canvas to ease to the camera above; never persisted.
     #[serde(skip)]
     pub(crate) zoom_animating: bool,
+    /// A Navigator gesture moved the camera directly, or froze it, and takes over from any ease in progress.
+    #[serde(skip)]
+    pub(crate) zoom_jumping: bool,
     /// Optional document/screen anchor for a pointer-centred Zoom-tool transition.
     #[serde(skip)]
     pub(crate) zoom_anchor: Option<([f64; 2], [f32; 2])>,
@@ -173,8 +176,15 @@ impl View {
     /// Animated Zoom is enabled; otherwise the zoom jumps. Called before the zoom or centre changes.
     pub(crate) fn request_zoom_animation(&mut self, enabled: bool) {
         self.zoom_animating = enabled;
+        self.zoom_jumping = false;
         self.zoom_anchor = None;
         self.zoom_from = enabled.then_some((self.zoom, self.center));
+    }
+
+    /// Asks the next canvas pass to stop its ease and show the direct zoom.
+    pub(crate) fn request_zoom_jump(&mut self) {
+        self.request_zoom_animation(false);
+        self.zoom_jumping = true;
     }
 }
 
@@ -187,6 +197,7 @@ impl Default for View {
             doc_size: [0, 0],
             rotation: 0.0,
             zoom_animating: false,
+            zoom_jumping: false,
             zoom_anchor: None,
             zoom_from: None,
         }
@@ -280,6 +291,11 @@ pub struct UiState {
     /// Reference point for the current type editing session (document coordinates).
     #[serde(skip)]
     pub type_transform_pivot: Option<[f64; 2]>,
+    /// The coalesce key of the last typed Layers panel Opacity/Fill commit and the document
+    /// revision right after it: the next commit joins that History state only while the revision
+    /// is unchanged (#19891).
+    #[serde(skip)]
+    pub layer_field_commit: Option<(String, u64)>,
     /// Content-Aware Move's Transform On Drop box, waiting for ↩ / Esc.
     #[serde(default, skip_deserializing)]
     pub cam_transform: Option<CamTransform>,
@@ -600,6 +616,7 @@ impl Default for UiState {
             text_edit_return_tool: None,
             type_transform: None,
             type_transform_pivot: None,
+            layer_field_commit: None,
             cam_transform: None,
             transform: None,
             symmetry_transform: None,
