@@ -1322,7 +1322,9 @@ fn place_scale_marker(s: &mut Session, p: &Value) -> Result<Value> {
         })?;
         let mut text_layer = Value::Null;
         if show_text {
-            let baseline = if text_top { f64::from(bar.y0) - font_px * 0.3 } else { f64::from(bar.y1) + font_px };
+            // Under the bar the baseline sits in the room reserved above (`text_h`), a quarter of the
+            // caption size above the bottom margin, as it did before that room grew (#16547).
+            let baseline = if text_top { f64::from(bar.y0) - font_px * 0.3 } else { f64::from(bar.y1) + font_px * 2.0 };
             let mut tp = json!({"x": bar.x0, "y": baseline, "text": label, "size": font_size, "color": [rgb[0], rgb[1], rgb[2], 1.0], "name": label});
             if let Some(f) = &font {
                 tp["font"] = json!(f);
