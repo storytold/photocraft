@@ -331,8 +331,13 @@ fn remembering_keeps_only_the_dialog_settings() {
 
 /// A red/blue checkerboard at `depth`, one pixel per square.
 fn checker_doc(depth: photocraft_doc::SampleType) -> Document {
+    checker_doc_sized(depth, 5, 3)
+}
+
+/// [`checker_doc`] at `width` × `height`.
+fn checker_doc_sized(depth: photocraft_doc::SampleType, width: u32, height: u32) -> Document {
     use photocraft_doc::{Color, ColorMode, Size};
-    let mut doc = Document::with_background("checker", Size::new(5, 3), ColorMode::Rgb, depth, Color::WHITE);
+    let mut doc = Document::with_background("checker", Size::new(width, height), ColorMode::Rgb, depth, Color::WHITE);
     let b = doc.bounds();
     let surf = doc.layers[0].surface_mut().unwrap();
     let fmt = surf.format();
@@ -388,6 +393,25 @@ fn nearest_neighbor_doubles_each_pixel_into_an_exact_block() {
         assert!(blended, "{depth:?}: Bicubic Automatic blends neighbouring squares");
         assert!(!nearest(&f));
     }
+}
+
+/// Export As › Resample › Nearest Neighbor: the preview shows the export's own pixels, so a
+/// one-pixel checkerboard stays pure red and blue instead of greying where squares average (#23168).
+#[test]
+fn nearest_neighbor_preview_keeps_pixels_unblended() {
+    let doc = checker_doc_sized(photocraft_doc::SampleType::U8, 512, 512);
+    let mut f = Map::new();
+    f.insert("format".into(), json!("png"));
+    f.insert("scale".into(), json!(100));
+    let blended = |f: &Map<String, Value>| {
+        let proxy = default_preview_proxy(&doc, f).unwrap();
+        let pixels = preview_pixels(&proxy, f, None);
+        pixels.rgba.chunks_exact(4).any(|p| p[0] > 0 && p[2] > 0)
+    };
+    f.insert("resample".into(), json!("nearest"));
+    assert!(!blended(&f), "Nearest Neighbor's preview keeps hard pixels");
+    f.insert("resample".into(), json!("bilinear"));
+    assert!(blended(&f), "a smoothing method's preview is reduced by averaging");
 }
 
 /// Resample is remembered with the other settings: OK with Nearest Neighbor, and the next dialog
@@ -1121,7 +1145,7 @@ fn a_panorama_previews_at_its_own_proportions_with_no_transparent_bands() {
         photocraft_doc::Color::WHITE,
     );
     let f = Map::from_iter([("format".into(), json!("jpg")), ("scale".into(), json!(100))]);
-    let pixels = super::preview_pixels(&default_preview_proxy(&doc, &f).unwrap(), None);
+    let pixels = super::preview_pixels(&default_preview_proxy(&doc, &f).unwrap(), &f, None);
     assert_eq!(pixels.rgba.len(), pixels.width * pixels.height * 4);
     assert!(pixels.rgba.as_chunks::<4>().0.iter().all(|px| px[3] == 255), "every preview pixel of an opaque image is opaque");
 }
