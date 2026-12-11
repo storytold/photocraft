@@ -80,3 +80,10 @@ fn a_plain_direct_selection_handle_drag_does_not_take_the_convert_point_lock() {
     let k = knot(&app, 2, 1);
     assert!(!locked_keeping_x(k.anchor, k.in_ctrl, 660.0), "⇧ without ⌥ is not the Convert Point lock: {k:?}");
 }
+
+#[test]
+fn an_alt_shift_handle_drag_with_the_add_anchor_point_tool_does_not_take_the_lock() {
+    let (app, _) = drag_in_handle(Tool::AddAnchorPoint, Modifiers::ALT | Modifiers::SHIFT);
+    let k = knot(&app, 2, 1);
+    assert!(!locked_keeping_x(k.anchor, k.in_ctrl, 660.0), "the tool's handle drag was not measured and keeps its own turn: {k:?}");
+}

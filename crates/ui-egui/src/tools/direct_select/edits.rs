@@ -316,8 +316,10 @@ fn change_path(app: &mut PhotocraftApp, change: &PathEdit, refs: &[PathRef], too
         }
         PathEdit::MoveHandle { knot, side, to, alone, .. } => {
             // The Convert Point tool's own drags and its ⌥ forms (Direct Selection ⌥, the Pen's ⌥ on a finished path), which move
-            // the handle alone, take the lock (#16597); ⌘ with ⌥ and the plain Direct Selection drag were not measured.
-            let handle_lock = lock || (*alone && !mods.cmd && release.shift && dragged);
+            // the handle alone, take the lock (#16597); ⌘ with ⌥, the plain Direct Selection drag and the other tools' handle
+            // drags (the Add Anchor Point tool's, whose ⌥ drag also moves a handle alone) were not measured.
+            let alt_form = matches!(tool, Tool::DirectSelection | Tool::Pen) && *alone && !mods.cmd;
+            let handle_lock = lock || (alt_form && release.shift && dragged);
             let to = if handle_lock { convert_handle_lock(app, r, *knot, *side, *to, release.pointer_move) } else { *to };
             let mut params = json!({"subpath": knot.subpath, "knot": knot.knot, "handle": side_name(*side), "to": [to.x, to.y], "independent": alone});
             if convert_tool && *alone {
