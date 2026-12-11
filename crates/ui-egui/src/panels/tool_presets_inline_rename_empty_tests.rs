@@ -117,3 +117,21 @@ fn committing_the_inline_field_empty_leaves_an_icon_row_that_still_applies() {
     assert_eq!(h.state().session.tools.brush.size, 37.0, "the empty-name row still applies its preset");
     assert_eq!(h.state().ui.presets_ui.selected.get(TOOL_PRESETS.id).map(String::as_str), Some(""));
 }
+
+#[test]
+fn a_second_empty_inline_rename_quietly_keeps_the_name_and_selection() {
+    let mut app = app();
+    rename(&mut app, FIRST, "", true).unwrap();
+    app.session.presets_mut().tool_presets[0].tool = "crop".into();
+    app.ui.presets_ui.selected.insert(TOOL_PRESETS.id.into(), SECOND.into());
+    app.ui.status = "previous status".into();
+    app.ui.status_error = false;
+    let ctx = app.ctx().clone();
+    let key = PresetKey::Item(SECOND.into());
+    // Only the Brush preset is visible. The unnamed Crop preset still owns the empty name.
+    apply(&mut app, &ctx, TOOL_PRESETS, &[], std::slice::from_ref(&key), vec![PresetEvent::rename(key.clone(), "")]);
+    assert_eq!(app.ui.status, "previous status");
+    assert!(!app.ui.status_error);
+    assert_eq!(app.ui.presets_ui.selected.get(TOOL_PRESETS.id).map(String::as_str), Some(SECOND));
+    assert_eq!(app.session.presets().tool_presets.iter().map(|p| p.name.as_str()).collect::<Vec<_>>(), ["", SECOND]);
+}

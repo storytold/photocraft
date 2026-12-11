@@ -1077,6 +1077,15 @@ fn panel_act(app: &PhotocraftApp, panel: PresetPanel, event: &PresetEvent<Preset
 /// rows the browser showed, which the events' positions count in.
 fn apply(app: &mut PhotocraftApp, ctx: &egui::Context, panel: PresetPanel, names: &[String], rows: &[PresetKey], events: Vec<PresetEvent<PresetKey>>) {
     for event in events {
+        // A second empty inline name used to close quietly. Check the full store, including rows hidden by Current Tool Only.
+        if panel.id == TOOL_PRESETS.id
+            && let PresetEvent::Rename { key: PresetKey::Item(key), text, .. } = &event
+            && text.is_empty()
+            && !key.is_empty()
+            && app.session.presets().tool_presets.iter().any(|preset| preset.name.is_empty())
+        {
+            continue;
+        }
         let selected = app.ui.presets_ui.selected.get(panel.id).cloned();
         let Some(act) = panel_act(app, panel, &event).or_else(|| act(panel, &event, rows, selected.as_deref())) else { continue };
         if let PresetEvent::Select { key: PresetKey::Item(key), .. }
