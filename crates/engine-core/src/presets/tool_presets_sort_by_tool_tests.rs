@@ -14,6 +14,15 @@ fn at(s: &Session, name: &str) -> usize {
     names(s).iter().position(|n| n == name).unwrap_or_else(|| panic!("no preset {name:?} in {:?}", names(s)))
 }
 
+/// The built-in set's names, in its own order or sorted by tool.
+fn builtin_names(sorted: bool) -> Vec<String> {
+    let mut presets = super::builtin();
+    if sorted {
+        super::sort(&mut presets);
+    }
+    presets.into_iter().map(|p| p.name).collect()
+}
+
 fn add(s: &mut Session, name: &str, tool: &str) {
     s.execute("tool.presets.new", json!({"name": name, "tool": tool, "options": {}})).unwrap();
 }
@@ -126,9 +135,10 @@ fn a_renamed_preset_takes_its_sorted_place_while_on() {
 #[test]
 fn a_saved_sort_without_its_list_sorts_the_built_in_set() {
     let mut s = crate::session();
-    assert!(at(&s, "Square Selection") < at(&s, "Selection 1920 x 1080 px"), "the built-in set's own order");
+    assert_eq!(names(&s), builtin_names(false), "the built-in set's own order");
     s.load_saved_presets_json(json!({"tool_presets_sorted": true}));
-    assert!(at(&s, "Selection 1920 x 1080 px") < at(&s, "Square Selection"), "{:?}", names(&s));
+    assert_ne!(names(&s), builtin_names(false), "the order changed, so sort did something");
+    assert_eq!(names(&s), builtin_names(true));
 }
 
 /// A settings file with no presets at all restores the built-in set: with the sort already on in
@@ -139,5 +149,6 @@ fn a_settings_file_without_presets_sorts_the_built_in_set_while_on() {
     s.execute("tool.presets.sortByTool", json!({"on": true})).unwrap();
     s.load_saved_presets_json(serde_json::Value::Null);
     assert_eq!(s.execute("tool.presets.list", json!({})).unwrap()["sortByTool"], true);
-    assert!(at(&s, "Selection 1920 x 1080 px") < at(&s, "Square Selection"), "{:?}", names(&s));
+    assert_ne!(names(&s), builtin_names(false), "the order changed, so sort did something");
+    assert_eq!(names(&s), builtin_names(true));
 }

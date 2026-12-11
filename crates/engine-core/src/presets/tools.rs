@@ -12,6 +12,8 @@ use crate::presets::PresetsExt;
 use crate::presets::presets_changed;
 use serde::{Deserialize, Serialize};
 use serde_json::{Value, json};
+use std::collections::HashMap;
+use std::sync::LazyLock;
 
 use super::{Group, Named, always, bad, edit_groups, req_str, str_param};
 use crate::commands::CommandSpec;
@@ -103,12 +105,15 @@ const MEASURED: &[&str] = &[
 /// toolbar order ([`DEFAULT_TOOLBAR`](crate::prefs::DEFAULT_TOOLBAR)), then a tool the toolbar
 /// doesn't have.
 fn rank(tool: &str) -> usize {
-    let tool = norm(tool);
-    if let Some(at) = MEASURED.iter().position(|t| *t == tool) {
-        return at;
-    }
-    let mut rest = crate::prefs::DEFAULT_TOOLBAR.iter().flat_map(|group| group.iter()).map(|t| norm(t)).filter(|t| !MEASURED.contains(&t.as_str()));
-    rest.position(|t| t == tool).map_or(usize::MAX, |at| MEASURED.len() + at)
+    static RANKS: LazyLock<HashMap<String, usize>> = LazyLock::new(|| {
+        let mut ranks: HashMap<String, usize> = MEASURED.iter().enumerate().map(|(at, t)| (t.to_string(), at)).collect();
+        let rest = crate::prefs::DEFAULT_TOOLBAR.iter().flat_map(|group| group.iter()).map(|t| norm(t)).filter(|t| !MEASURED.contains(&t.as_str()));
+        for (at, t) in rest.enumerate() {
+            ranks.entry(t).or_insert(MEASURED.len() + at);
+        }
+        ranks
+    });
+    RANKS.get(&norm(tool)).copied().unwrap_or(usize::MAX)
 }
 
 /// Where Sort by Tool puts a preset: by tool ([`rank`]), then by name.
@@ -125,7 +130,7 @@ pub(crate) fn sort(presets: &mut [ToolPreset]) {
 pub(crate) fn insert(presets: &mut Vec<ToolPreset>, preset: ToolPreset, sorted: bool) {
     let at = if sorted {
         let key = sort_key(&preset);
-        presets.iter().position(|p| sort_key(p) > key).unwrap_or(presets.len())
+        presets.partition_point(|p| sort_key(p) <= key)
     } else {
         presets.len()
     };
