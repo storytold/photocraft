@@ -115,7 +115,7 @@ pub fn invoke(app: &mut PhotocraftApp, ctx: &egui::Context, id: &str, params: Va
 fn frame_convert_dialog(app: &mut PhotocraftApp, id: &str) -> Result<Value, String> {
     let st = app.session.active().ok_or("no document")?;
     let layer = st.active_layer.and_then(|id| st.doc.layer(id)).ok_or("select a shape or type layer")?;
-    let b = photocraft_engine::transform_cmds::transform_frame(&st.doc, layer);
+    let b = photocraft_engine::transform_cmds::content_frame(&st.doc, layer);
     let mut fixed = serde_json::Map::new();
     fixed.insert("layer".into(), json!(layer.id.0));
     fixed.insert("name".into(), json!(layer.name));

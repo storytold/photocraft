@@ -50,8 +50,9 @@ pub fn transform_frame(doc: &Document, layer: &Layer) -> Rect {
     point_type_frame(doc, layer).unwrap_or_else(|| content_frame(doc, layer))
 }
 
-/// [`transform_frame`] from the layer's content: the frame of each of several layers (#20036).
-fn content_frame(doc: &Document, layer: &Layer) -> Rect {
+/// [`transform_frame`] from the layer's content, which a point type layer's text box is not: the
+/// frame of each of several layers, and what the frame commands size from (#20036).
+pub fn content_frame(doc: &Document, layer: &Layer) -> Rect {
     let b = transform_bounds(doc, layer);
     if moves_whole(layer) { b } else { framed_by_selection(doc, b) }
 }

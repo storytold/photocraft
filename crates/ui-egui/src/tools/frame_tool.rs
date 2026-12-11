@@ -282,7 +282,7 @@ fn frame_affine(b: &BoxState) -> Affine {
 fn child_box(app: &PhotocraftApp, id: LayerId) -> Option<BoxState> {
     let st = app.session.active()?;
     let child = st.doc.layer(id)?.children()?.first()?;
-    let b = photocraft_engine::transform_cmds::transform_frame(&st.doc, child);
+    let b = photocraft_engine::transform_cmds::content_frame(&st.doc, child);
     Some(BoxState::from_rect(KRect::new(f64::from(b.x0), f64::from(b.y0), f64::from(b.x1), f64::from(b.y1))))
 }
 
