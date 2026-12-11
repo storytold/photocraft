@@ -544,7 +544,7 @@ pub fn remove_pending_stroke(app: &mut PhotocraftApp, points: &[[f64; 3]], subtr
     // The brush it was drawn with goes with it: the tint shows it, the removal uses it, however
     // the brush changes before ↩.
     let b = &app.session.tools.brush;
-    let mut entry = json!({"points": points, "size": b.size, "hardness": b.hardness * 100.0, "spacing": b.spacing * 100.0});
+    let mut entry = json!({"points": points, "size": b.size, "hardness": b.hardness * 100.0, "spacing": b.spacing * 100.0, "pressureSize": b.pressure_size});
     if subtract {
         entry["subtract"] = json!(true);
     }
@@ -552,7 +552,7 @@ pub fn remove_pending_stroke(app: &mut PhotocraftApp, points: &[[f64; 3]], subtr
     // Subtract stroke, and every stroke after it, rebuilds the tint from the whole set.
     let adds_only = !subtract && !app.remove_pending.iter().any(pending_subtracts);
     if adds_only && let Some(trail) = app.remove_trail.as_mut() {
-        let brush = photocraft_engine::retouch_cmds::stroke_brush(&app.session.tools.brush, &entry);
+        let brush = photocraft_engine::retouch_cmds::queued_remove_brush(&app.session.tools.brush, &entry);
         trail.feed_stroke_reach(points, || brush);
         app.remove_pending.push(entry);
     } else {
@@ -573,7 +573,7 @@ fn retint_remove_pending(app: &mut PhotocraftApp, size: [u32; 2]) {
     let waiting: Vec<_> = app
         .remove_pending
         .iter()
-        .map(|e| (pending_points(e), photocraft_engine::retouch_cmds::stroke_brush(&app.session.tools.brush, e), pending_subtracts(e)))
+        .map(|e| (pending_points(e), photocraft_engine::retouch_cmds::queued_remove_brush(&app.session.tools.brush, e), pending_subtracts(e)))
         .collect();
     let mut trail = crate::stroke_trail::Trail::new(&mut app.texture_serials, size);
     trail.restamp_waiting(&waiting);
