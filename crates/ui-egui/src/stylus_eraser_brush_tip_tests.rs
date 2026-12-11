@@ -195,3 +195,15 @@ fn stylus_eraser_cursor_matches_projected_stroke_tip() {
         assert!(app.brush_tip.as_ref().unwrap().0 == painting_key);
     }
 }
+
+#[test]
+fn pencil_mode_cursor_cell_takes_the_projected_tip_size_only_when_enabled() {
+    for enabled in [false, true] {
+        let mut app = app(enabled);
+        app.ui.tool_options.eraser_mode = "pencil".into();
+        end(&mut app, true);
+        assert_eq!(app.ui.tool, Tool::Eraser);
+        let expected = if enabled { 31.0 } else { 7.0 };
+        assert_eq!(crate::tools::brush_cursor::aliased(&app, Tool::Eraser), Some((expected, false)));
+    }
+}
