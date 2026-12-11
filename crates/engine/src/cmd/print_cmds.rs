@@ -1537,13 +1537,15 @@ fn ps_comment_text(s: &str) -> String {
 }
 
 /// The active layer's path as the Paths panel lists it, last: a shape layer's "<name> Shape
-/// Path", else a layer's "<name> Vector Mask" (#13774). `None` for a layer without either.
+/// Path", else a layer's "<name> Vector Mask" (#13774). `None` for a layer without either, and
+/// for one whose path has no points (an empty vector mask), which the writer would skip.
 pub fn active_layer_path(doc: &Document, active: Option<photocraft_doc::LayerId>) -> Option<(String, &photocraft_doc::Path)> {
     let l = doc.layer(active?)?;
-    match &l.content {
+    let found = match &l.content {
         LayerContent::Shape(sh) => Some((format!("{} Shape Path", l.name), &sh.path)),
         _ => l.vector_mask.as_ref().map(|v| (format!("{} Vector Mask", l.name), &v.path)),
-    }
+    };
+    found.filter(|(_, p)| p.subpaths.iter().any(|sp| !sp.knots.is_empty()))
 }
 
 #[cfg(test)]

@@ -86,6 +86,21 @@ fn an_inactive_layers_path_is_neither_listed_nor_exported() {
 }
 
 #[test]
+fn an_empty_vector_mask_is_not_listed_as_a_layer_path() {
+    let mut s = session(false);
+    s.execute("layer.new.layer", json!({"name": "Masked"})).unwrap();
+    let id = s.active().unwrap().active_layer.unwrap();
+    s.edit("mask", |d, _| {
+        d.layer_mut(id).unwrap().vector_mask = Some(VectorMask::new(Path::new(vec![])));
+        Ok(())
+    })
+    .unwrap();
+    let doc = s.active().unwrap().doc.clone();
+    assert_eq!(active_layer_path(&doc, Some(id)), None);
+    assert_eq!(first_points(&export(&mut s, "all").unwrap().0), [10.0, 60.0]);
+}
+
+#[test]
 fn a_layer_path_alone_works_without_saved_or_work_paths() {
     let mut s = Session::new();
     s.execute("file.new", json!({"width": 300, "height": 200})).unwrap();
