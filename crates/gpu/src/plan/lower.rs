@@ -6,7 +6,8 @@ use photocraft_color::SampleType;
 pub(super) enum Paint<'a> {
     None,
     Color([f32; 3]),
-    Gradient(&'a Gradient),
+    /// A gradient, dithered when the flag is set (Gradient Overlay's Dither, `effects::paint_gradient`).
+    Gradient(&'a Gradient, bool),
     /// A glow's gradient with its opacity gain (`effects::paint_glow`).
     GlowGradient(&'a Gradient, f32),
     Pattern(&'a Pattern, Placement),

@@ -115,6 +115,17 @@ pub fn alert(app: &PhotocraftApp, tool: Tool, hidden: bool) -> Option<String> {
     {
         return Some(tl!(why).to_owned());
     }
+    // Visible and hidden Levels content get the same Eraser refusal before the hidden-layer fallback (#17710).
+    // Restrict it to Levels with a mask: other adjustments and missing masks were not measured.
+    // Do not add Eraser to `tool_name`, which would also enable its unrelated layer alerts.
+    if tool == Tool::Eraser
+        && adjustment_content_targeted(app)
+        && app.session.active().and_then(|st| st.doc.layer(st.active_layer?)).is_some_and(|layer| {
+            layer.mask.is_some() && matches!(layer.content, photocraft_doc::LayerContent::Adjustment(photocraft_doc::Adjustment::Levels { .. }))
+        })
+    {
+        return Some(tl!("The Eraser cannot edit this adjustment layer's content directly.").to_owned());
+    }
     if tool == Tool::BackgroundEraser {
         use photocraft_engine::hidden_target::{BACKGROUND_ERASER_HIDDEN, refusal};
 
@@ -151,7 +162,8 @@ pub fn alert(app: &PhotocraftApp, tool: Tool, hidden: bool) -> Option<String> {
     }
     // An adjustment layer's content targeted (its thumbnail, or ⌘2 / `channel.target composite`):
     // the Brush alerts instead of painting the mask that `paint_target` falls back to (#17640).
-    // Measured for the Brush only; the other tools keep painting the mask.
+    // Measured for the Brush only, apart from the Eraser's own Levels refusal above (#17710); the
+    // other tools keep painting the mask.
     if !hidden && tool == Tool::Brush && adjustment_content_targeted(app) {
         return Some(crate::i18n::fmt(tl!(CONTENT), &[("tool", name)]));
     }
@@ -374,6 +386,10 @@ mod clone_stamp_refusal_alert_tests;
 #[cfg(test)]
 #[path = "../paint_bucket_refusal_alerts_tests.rs"]
 mod paint_bucket_refusal_alerts_tests;
+
+#[cfg(test)]
+#[path = "../eraser_adjustment_content_tests.rs"]
+mod eraser_adjustment_content_tests;
 
 #[cfg(test)]
 mod background_eraser_target_alert_tests {

@@ -4,6 +4,7 @@ use craft::color_ui::ui::EyedropperOptions;
 use craft::draw::ui::crop::{CropSettings, CropSizeFields};
 use craft::draw::ui::{PathOptionsSettings, TransformSettings, VectorMode};
 use craft::imaging::ui::select::MagneticSettings;
+use craft::ui::canvas_controls::brush::TrailTone;
 
 use craft::ui::contract::PlainData;
 
@@ -232,6 +233,12 @@ pub struct ToolOptions {
     /// Remove tool: each stroke is filled when released (Photoshop's default). Off, the strokes
     /// collect as a tint on the canvas and ↩ applies them together (Esc drops them).
     pub remove_after_each_stroke: bool,
+    /// Remove tool › Overlay options: the colour of the overlay over the brushed area, channels 0..=1,
+    /// as the person set it in the gear popup. `None` shows it in the theme's own overlay colour (#12549).
+    pub remove_overlay_color: Option<[f32; 3]>,
+    /// Remove tool › Overlay options: the overlay's opacity in percent, 1..=100. Its default is the
+    /// share the tool's own trail tone shows, so a fresh start looks as the tool always did (#12549).
+    pub remove_overlay_opacity: f32,
     /// Remove tool (#12543): the options bar's Subtract from brushed area is picked instead of Add to
     /// brushed area. Off (the default, and what Reset Tool restores) a waiting stroke adds its
     /// footprint to the pending area; on, or with Alt held during the drag, it takes its footprint out.
@@ -354,7 +361,9 @@ pub struct ToolOptions {
     pub strength: f32,
     pub protect_detail: bool,
     pub finger_painting: bool,
-    /// Smudge › Mode (#12959): Normal, Darken, Lighten, Hue, Saturation, Color or Luminosity.
+    /// Blur �?� Mode (#12642): Normal, Darken, Lighten, Hue, Saturation, Color or Luminosity.
+    pub blur_mode: photocraft_color::BlendMode,
+    /// Smudge �?� Mode (#12959): Normal, Darken, Lighten, Hue, Saturation, Color or Luminosity.
     pub smudge_mode: photocraft_color::BlendMode,
     /// Quick Selection enhance edge.
     pub enhance_edge: bool,
@@ -816,6 +825,9 @@ impl Default for ToolOptions {
             object_show_all_objects: false,
             remove_new_layer: false,
             remove_after_each_stroke: true,
+            remove_overlay_color: None,
+            // The opacity Remove's overlay shows untouched: the share its own trail tone paints (#12549).
+            remove_overlay_opacity: TrailTone::Danger.share() * 100.0,
             remove_subtract: false,
             remove_generative: RemoveGenerative::default(),
             selection_brush_subtract: false,
@@ -872,6 +884,7 @@ impl Default for ToolOptions {
             strength: 50.0,
             protect_detail: true,
             finger_painting: false,
+            blur_mode: photocraft_color::BlendMode::Normal,
             smudge_mode: photocraft_color::BlendMode::Normal,
             enhance_edge: false,
             quick_selection_mode: QuickSelectionMode::New,
