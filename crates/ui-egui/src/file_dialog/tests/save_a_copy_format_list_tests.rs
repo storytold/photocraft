@@ -115,10 +115,47 @@ fn typed_compatible_extensions_reach_the_copy_writer() {
 
 #[test]
 fn a_disallowed_suggestion_falls_back_to_psd_in_the_same_folder() {
-    let request = save_request("document", "scans/image.JPG", Some(SaveCopyFormats::Rgb32));
+    let request = save_request("document", "scans/image.JPG", Some(SaveCopyFormats::Rgb32), &filters::SaveFormats::default());
     assert_eq!(request.file_name.as_deref(), Some("image.psd"));
     assert_eq!(request.suggested_extension.as_deref(), Some("psd"));
     assert_eq!(request.directory.as_deref(), Some(Path::new("scans")));
     assert!(request.filters[0].extensions.iter().any(|ext| ext == "psd"));
     assert!(request.filters.iter().all(|filter| filter.extensions.iter().all(|ext| ext != "jpg")));
+}
+
+#[test]
+fn save_as_and_save_a_copy_respect_customized_save_formats() {
+    let (mut app, files, _) = app();
+    let ctx = app.ctx().clone();
+    new_document(&mut app, "rgb", 8);
+    let mut customized = app.session.prefs().save_formats.clone();
+    customized.enabled.retain(|id| !matches!(id.as_str(), "gif" | "bmp" | "jpg"));
+    customized.disabled = vec!["gif".into(), "bmp".into(), "jpg".into()];
+    // Put PNG ahead of PSD in the custom enabled order.
+    customized.enabled.retain(|id| id != "png");
+    customized.enabled.insert(0, "png".into());
+    app.run(photocraft_engine::prefs::save_formats::COMMAND, json!(customized)).unwrap();
+
+    // Save As omits disabled formats and preserves the custom enabled order.
+    menus::invoke(&mut app, &ctx, "file.saveAs", json!({})).unwrap();
+    let save_as = formats(&files);
+    assert!(!save_as.iter().any(|ext| matches!(ext.as_str(), "gif" | "bmp" | "jpg")), "disabled formats hidden: {save_as:?}");
+    let png_pos = save_as.iter().position(|e| e == "png").expect("png enabled");
+    let tif_pos = save_as.iter().position(|e| e == "tif").expect("tif enabled");
+    assert!(png_pos < tif_pos, "custom enabled order preserved: {save_as:?}");
+    cancel(&files);
+    app.poll_file_dialog();
+
+    // Save a Copy also omits disabled formats.
+    menus::invoke(&mut app, &ctx, "file.saveACopy", json!({})).unwrap();
+    let save_copy = formats(&files);
+    assert!(!save_copy.iter().any(|ext| matches!(ext.as_str(), "gif" | "bmp" | "jpg")), "disabled formats hidden in Save a Copy: {save_copy:?}");
+    cancel(&files);
+    app.poll_file_dialog();
+
+    // A suggested filename whose format was disabled falls back to .psd instead of re-adding it.
+    let req = save_request("document", "photos/shot.jpeg", None, &customized);
+    assert_eq!(req.file_name.as_deref(), Some("shot.psd"));
+    assert_eq!(req.suggested_extension.as_deref(), Some("psd"));
+    assert!(req.filters.iter().all(|f| f.extensions.iter().all(|e| e != "jpg" && e != "jpeg")));
 }
