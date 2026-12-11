@@ -53,6 +53,8 @@ pub fn tool_name(app: &PhotocraftApp, tool: Tool) -> Option<&'static str> {
         Tool::MagicEraser => Some(tl!("magic eraser")),
         Tool::Sharpen => Some(tl!("sharpen tool")),
         Tool::Sponge => Some(tl!("sponge tool")),
+        // The Dodge tool (#12685).
+        Tool::Dodge => Some(tl!("dodge tool")),
         Tool::Smudge => Some(tl!("smudge tool")),
         // The Spot Healing Brush (#12581).
         Tool::SpotHealing => Some(tl!("spot healing brush")),
@@ -124,14 +126,20 @@ pub fn alert(app: &PhotocraftApp, tool: Tool, hidden: bool) -> Option<String> {
         };
     }
     let name = tool_name(app, tool)?;
-    // The Color Replacement tool's hidden alert was measured on pixels only (#11924). The Art
-    // History Brush also alerts for a hidden layer's mask (#18337); alpha / Quick Mask stay status-bar.
+    // The Color Replacement tool's (#11924) and the Dodge tool's (#12685) hidden alerts were measured on a layer's
+    // pixels only: a hidden mask or channel target keeps the status bar. The Art History Brush also alerts for a
+    // hidden layer's mask (#18337, after #12638); alpha / Quick Mask stay status-bar.
     let target = crate::canvas::paint_target(app);
-    if hidden && tool == Tool::ColorReplacement && !pixels_target(&target) {
+    if hidden && matches!(tool, Tool::ColorReplacement | Tool::Dodge) && !pixels_target(&target) {
         return None;
     }
     if hidden && tool == Tool::ArtHistoryBrush && !pixels_target(&target) && !mask_target(&target) {
         return None;
+    }
+    // In the cases measured for #18505 the Art History Brush's 16-bit alert outranks the hidden, Lock All and group
+    // alerts on a layer's pixels, as `paint.artHistoryBrush` does; other cases keep their alerts.
+    if tool == Tool::ArtHistoryBrush && pixels_target(&crate::canvas::paint_target(app)) && art_history_16_bit_first(app) {
+        return Some(tl!(photocraft_engine::hidden_target::ART_HISTORY_BITS16).to_owned());
     }
     // A group is the Healing Brush's no-source alert (#12109), hidden or not: it keeps today's
     // messages (the status bar for a hidden one, `refuse_group`'s alert for a shown one).
@@ -156,6 +164,12 @@ pub fn alert(app: &PhotocraftApp, tool: Tool, hidden: bool) -> Option<String> {
     // The Color Replacement tool says a group differently (#11924).
     let template = if tool == Tool::ColorReplacement && template == GROUP { TARGET_GROUP } else { template };
     Some(crate::i18n::fmt(tl!(template), &[("tool", name)]))
+}
+
+/// Whether an Art History Brush press meets a case where the 16-bit alert replaces the layer's own (#18505).
+fn art_history_16_bit_first(app: &PhotocraftApp) -> bool {
+    let Some(st) = app.session.active() else { return false };
+    st.active_layer.is_some_and(|id| photocraft_engine::hidden_target::art_history_bits16_first(&st.doc, id))
 }
 
 /// Whether `target`, a `canvas::paint_target` value, is a layer's pixels as the engine reads it
@@ -209,14 +223,22 @@ fn layer_refusal(app: &PhotocraftApp, tool: Tool) -> Option<&'static str> {
     }
 }
 
-/// Whether `locks` refuse `tool`: Lock All, and for the Sharpen, Sponge, Smudge and Burn tools, the
+/// Whether `locks` refuse `tool`: Lock All, and for the Sharpen, Sponge, Smudge, Dodge (#12685) and Burn tools, the
 /// Art History Brush, the Magic Eraser, the Paint Bucket (#12537) and the Color Replacement tool (#17787)
 /// Lock Image Pixels as well (measured for them; the Brush keeps today's behaviour there).
 fn locked(locks: photocraft_doc::Locks, tool: Tool) -> bool {
     locks.all
         || (matches!(
             tool,
-            Tool::Sharpen | Tool::Sponge | Tool::Smudge | Tool::Burn | Tool::ArtHistoryBrush | Tool::MagicEraser | Tool::PaintBucket | Tool::ColorReplacement
+            Tool::Sharpen
+                | Tool::Sponge
+                | Tool::Smudge
+                | Tool::Dodge
+                | Tool::Burn
+                | Tool::ArtHistoryBrush
+                | Tool::MagicEraser
+                | Tool::PaintBucket
+                | Tool::ColorReplacement
         ) && locks.pixels)
 }
 
@@ -320,6 +342,10 @@ mod spot_healing_refusal_alert_tests;
 #[cfg(test)]
 #[path = "../retouch_mode_refusal_alert_tests.rs"]
 mod retouch_mode_refusal_alert_tests;
+
+#[cfg(test)]
+#[path = "../dodge_refusal_alert_tests.rs"]
+mod dodge_refusal_alert_tests;
 
 #[cfg(test)]
 #[path = "../smudge_refusal_alert_tests.rs"]

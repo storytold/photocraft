@@ -176,10 +176,7 @@ impl Smoother {
         };
         let amount = f64::from(self.cfg.amount.clamp(0.0, 1.0));
         if self.cfg.pulled_string {
-            let mut len = amount * MAX_STRING_PX;
-            if self.cfg.adjust_for_zoom {
-                len /= self.zoom;
-            }
+            let len = self.string_length();
             let (dx, dy) = (p.x - pos.x, p.y - pos.y);
             let d = (dx * dx + dy * dy).sqrt();
             if d > len {
@@ -283,6 +280,21 @@ impl Smoother {
     pub fn string(&self) -> Option<([f64; 2], [f64; 2])> {
         let (pos, last) = (self.pos?, self.last_input?);
         (self.active() && (pos.x != last.x || pos.y != last.y)).then_some(([pos.x, pos.y], [last.x, last.y]))
+    }
+
+    /// The length of Pulled String Mode's string, in document units: `amount × MAX_STRING_PX` screen pixels, over
+    /// the view zoom with Adjust for Zoom.
+    fn string_length(&self) -> f64 {
+        let len = f64::from(self.cfg.amount.clamp(0.0, 1.0)) * MAX_STRING_PX;
+        if self.cfg.adjust_for_zoom { len / self.zoom } else { len }
+    }
+
+    /// Pulled String Mode's string while the stroke runs: the brush end and the string length, in document units.
+    /// The canvas rings the brush end with it from the press on, as the reference application does (#21276). `None`
+    /// without Pulled String Mode, with smoothing off, or before the first point.
+    pub fn pulled_string(&self) -> Option<([f64; 2], f64)> {
+        let pos = self.pos.filter(|_| self.active() && self.cfg.pulled_string)?;
+        Some(([pos.x, pos.y], self.string_length()))
     }
 
     /// End of stroke: with Catch-Up On Stroke End the brush finishes at the last pointer position
@@ -695,6 +707,33 @@ pub fn dynamic_color(b: &BrushSettings, s: &StepInput, seed: u64, index: u64) ->
 
 /// Base (pre-jitter) diameter at a step: size × size control (pressure etc.). Drives spacing.
 pub fn base_diameter(b: &BrushSettings, s: &StepInput) -> f32 {
+    let diameter = unfloored_base_diameter(b, s);
+    pencil_pressure_minimum(b).map_or(diameter, |minimum| diameter.max(minimum))
+}
+
+/// The pre-jitter minimum for a qualifying pressure-controlled Pencil; other tips have no floor.
+pub(crate) fn pencil_pressure_minimum(b: &BrushSettings) -> Option<f32> {
+    let sd = &b.shape_dynamics;
+    let pressure_controlled = b.pressure_size || (sd.enabled && sd.size.control == Control::PenPressure);
+    let eligible = !b.pencil_pressure_floor_disabled
+        && pressure_controlled
+        && b.aliased
+        && !b.square
+        && b.hardness >= 1.0
+        && matches!(&*b.tip, crate::brush::TipShape::Round);
+    // Cap small tips at their nominal diameter, retaining the existing spacing and footprint policy.
+    eligible.then(|| (b.size * 0.5).ceil().min(3.0).min(b.size))
+}
+
+/// Whether pressure enlarged this dab before jitter. Only pressure-controlled size can get
+/// the floor, so the other StepInput fields cannot affect this comparison.
+pub(crate) fn pencil_pressure_floor_applies(b: &BrushSettings, pressure: f32) -> bool {
+    let s = StepInput { point: StrokePoint { pressure, ..Default::default() }, direction: 0.0, initial_direction: 0.0, step: 0 };
+    base_diameter(b, &s) > unfloored_base_diameter(b, &s)
+}
+/// Size control before the Pencil footprint floor. Background Eraser uses this for its
+/// sub-half-pixel no-op gate, which must not inherit a painted Pencil footprint.
+pub(crate) fn unfloored_base_diameter(b: &BrushSettings, s: &StepInput) -> f32 {
     let sd = &b.shape_dynamics;
     let mut f = 1.0;
     // The options bar's Pressure for Size overrides the preset's Size Control and Minimum
@@ -1042,6 +1081,11 @@ impl DabGenerator {
     /// See [`Smoother::string`].
     pub fn smoothing_string(&self) -> Option<([f64; 2], [f64; 2])> {
         self.smoother.string()
+    }
+
+    /// See [`Smoother::pulled_string`].
+    pub fn pulled_string(&self) -> Option<([f64; 2], f64)> {
+        self.smoother.pulled_string()
     }
 
     pub fn new(brush: &BrushSettings, zoom: f32) -> Self {
