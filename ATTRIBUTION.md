@@ -18,6 +18,7 @@ next to them.
 | `assets/icons/{link-2,type,x}.svg` | Lucide icons derived from Feather (subset of the row above) | Cole Bemis (Feather), Lucide Contributors | <https://github.com/feathericons/feather> via Lucide | MIT (Feather) and ISC (Lucide), [`assets/icons/LICENSE-lucide.txt`](assets/icons/LICENSE-lucide.txt) |
 | `assets/icons/vector-shape.svg` | Vector path shape-layer glyph with four anchor points | @superplay2021 | Original work for PhotoCraft | MIT OR Apache-2.0 |
 | `assets/icons/gradient-tool.svg` | Gradient tool glyph with a horizontal opacity ramp | PhotoCraft contributors | Original work | MIT OR Apache-2.0 |
+| `assets/icons/lasso-polygon.svg` | Polygonal Lasso tool glyph: a lasso loop drawn in straight segments, with its knot and tail, on Lucide's 24 px grid and stroke | PhotoCraft contributors | Original work | MIT OR Apache-2.0 |
 | `assets/icons/spirit-level.svg` | Straighten tool glyph: a spirit level with its vial and bubble under a dotted arc | PhotoCraft contributors | Original work | MIT OR Apache-2.0 |
 | `assets/icons/type-vertical.svg` | Vertical Type tool glyph: Lucide `type`'s T, drawn narrower to make room for a downward arrow of our own at its left | Lucide Icons and Contributors; arrow by PhotoCraft contributors | Derived from <https://github.com/lucide-icons/lucide> `icons/type.svg` | ISC, [`assets/icons/LICENSE-lucide.txt`](assets/icons/LICENSE-lucide.txt) |
 | `assets/icons/fg-bg-colors.svg` | Foreground/background colours glyph (Customize Toolbar's Show row): a filled square over the corner of an outlined one, drawn on Lucide's 24 px grid and stroke | PhotoCraft contributors | Original work | MIT OR Apache-2.0 |
@@ -89,6 +90,10 @@ Artwork shown in the screenshots (all public domain, via Wikimedia Commons; deta
 | `photocraft-export-light.jpg` | *The Kiss*, Gustav Klimt, 1907–1908 | [Commons](https://commons.wikimedia.org/wiki/File:Gustav_Klimt_016.jpg) |
 
 ## Test data (not committed, not shipped)
+
+The [Smart Object interpolation regression](crates/engine-core/src/cmd/smart_cmds/tests.rs)
+generates its own 8 × 8 black-and-white edge PNG in Rust from constant pixels. It is
+original work by PhotoCraft contributors, licensed MIT OR Apache-2.0.
 
 `corpus/` is gitignored and no test fixtures are committed to the repository, except the small
 synthetic parser fixtures listed under *Synthetic parser test fixtures* below.

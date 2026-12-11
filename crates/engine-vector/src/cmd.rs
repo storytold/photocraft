@@ -3,6 +3,7 @@
 pub mod align_cmds;
 pub mod comps_cmds;
 pub mod layer_css_cmds;
+pub mod layer_svg_cmds;
 pub mod layer_xmp_cmds;
 pub mod notes_cmds;
 #[cfg(test)]

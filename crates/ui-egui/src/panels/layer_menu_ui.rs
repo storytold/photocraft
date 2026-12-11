@@ -334,12 +334,13 @@ pub fn entries(l: &Layer, multi: bool, has_selection: bool) -> Vec<Entry> {
             LayerContent::Shape(_) => v.push(Some(("Rasterize Layer", "layer.rasterize.shape"))),
             LayerContent::Smart(_) => {
                 // After Convert to Smart Object: New Smart Object via Copy, then the edit/replace
-                // block, Export Contents…, Convert to Linked…, Convert to Layers (#18485).
+                // block with Relink to File… before Replace Contents… (#18908), Export Contents…, Convert to Linked…,
+                // Convert to Layers (#18485).
                 v.push(Some((tl!("New Smart Object via Copy"), "layer.smartObjects.newSmartObjectViaCopy")));
                 v.push(Some((tl!("Edit Contents"), "layer.smartObjects.editContents")));
                 v.push(Some((tl!("Reset Transform"), "layer.smartObjects.resetTransform")));
-                v.push(Some((tl!("Replace Contents…"), "layer.smartObjects.replaceContents")));
                 v.push(Some((tl!("Relink to File…"), "layer.smartObjects.relinkToFile")));
+                v.push(Some((tl!("Replace Contents…"), "layer.smartObjects.replaceContents")));
                 v.push(Some((tl!("Export Contents…"), "layer.smartObjects.exportContents")));
                 v.push(Some((tl!("Convert to Linked…"), "layer.smartObjects.convertToLinked")));
                 v.push(Some((tl!("Convert to Layers"), "layer.smartObjects.convertToLayers")));
