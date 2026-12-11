@@ -6938,6 +6938,7 @@ dependencies = [
  "photocraft-io",
  "photocraft-paint",
  "photocraft-raster",
+ "photocraft-vector",
  "rayon",
  "serde",
  "serde_json",
