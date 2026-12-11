@@ -15,8 +15,12 @@ const INVALID: &str = "Invalid numeric entry. An integer between -180 ° and 180
 const RANGE: &str = "An integer between -180 ° and 180 ° is required. Closest value inserted.";
 
 fn bar(angle: f32) -> H {
+    bar_in_mode(angle, "rgb")
+}
+
+fn bar_in_mode(angle: f32, mode: &str) -> H {
     let mut app = PhotocraftApp::new(photocraft_engine::Session::new(), crate::Services::default());
-    app.run("file.new", json!({"width": 80, "height": 80, "mode": "rgb", "depth": 8})).unwrap();
+    app.run("file.new", json!({"width": 80, "height": 80, "mode": mode, "depth": 8})).unwrap();
     crate::theme::install_fonts(app.ctx());
     crate::theme::apply(app.ctx(), &crate::theme::AppTheme::pro());
     let mut h = Harness::builder().with_context(app.ctx().clone()).with_size(vec2(1800.0, 300.0)).with_step_dt(1.0 / 60.0).build_ui_state(
@@ -83,6 +87,22 @@ fn assert_alert(h: &mut H, expected: &str) -> Value {
 
 fn assert_no_alert(h: &H) {
     assert!(h.state().framework.dialogs.open_dialogs().is_empty());
+}
+
+#[test]
+fn grayscale_angle_keeps_the_generic_whole_number_field() {
+    let mut h = bar_in_mode(45.0, "grayscale");
+    assert_eq!(h.state().session.active().unwrap().doc.mode, photocraft_doc::ColorMode::Grayscale);
+
+    draft(&mut h, "12.5");
+    edit_key(&mut h, Key::Enter);
+    assert_no_alert(&h);
+    assert_eq!(h.state().session.tools.brush.angle, 13.0);
+
+    draft(&mut h, "abc");
+    edit_key(&mut h, Key::Enter);
+    assert_no_alert(&h);
+    assert_eq!(h.state().session.tools.brush.angle, 13.0);
 }
 
 #[test]

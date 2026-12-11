@@ -11,6 +11,7 @@ use craft::ui::pickers::Select;
 use craft::ui::primitives::IconSpec;
 use craft::ui::runtime::env::Env;
 use craft::ui::text::{NumberField, RangeAlert, TextWords};
+use photocraft_doc::{ColorMode, SampleType};
 use serde_json::json;
 
 use crate::PhotocraftApp;
@@ -122,7 +123,18 @@ pub(super) fn art_history(ui: &mut egui::Ui, app: &mut PhotocraftApp) -> Option<
 fn art_history_angle_pressure(ui: &mut egui::Ui, app: &mut PhotocraftApp) -> Option<RangeAlert> {
     let before = (*app.session.tools.brush).clone();
     let mut brush = before.clone();
-    let (mut key, alert) = art_history_angle(ui, app, &mut brush.angle);
+    let measured = app.session.active().is_some_and(|state| state.doc.mode == ColorMode::Rgb && state.doc.depth == SampleType::U8);
+    let (mut key, alert) = if measured {
+        art_history_angle(ui, app, &mut brush.angle)
+    } else {
+        let out = number(tl!("Angle"), Bind::bound(&mut brush.angle), -180.0..=180.0)
+            .whole()
+            .unit("°")
+            .icon(IconSpec::svg(IconId::new("rotate_cw")))
+            .tooltip(tl!("Set the brush angle"))
+            .show(ui);
+        (out.events.iter().find_map(|e| crate::history_keys::coalesce("brush", e)), out.out_of_range)
+    };
     let pressure = ToggleButton::new(tl!("Always use pressure for size"), Bind::given(brush.pressure_size))
         .icon(IconId::new("target"))
         .icon_only()
@@ -136,7 +148,7 @@ fn art_history_angle_pressure(ui: &mut egui::Ui, app: &mut PhotocraftApp) -> Opt
     alert
 }
 
-/// Valid numbers apply as whole degrees while typing. A rejected commit keeps the last live angle.
+/// In RGB/8, valid numbers apply as whole degrees while typing. A rejected commit keeps the last live angle.
 fn art_history_angle(ui: &mut egui::Ui, app: &mut PhotocraftApp, angle: &mut f32) -> (Option<String>, Option<RangeAlert>) {
     let range = -180.0..=180.0;
     let mut value = Some(f64::from(*angle));
