@@ -802,6 +802,24 @@ fn fill_path_stays_inside_the_selection() {
 }
 
 #[test]
+fn fill_path_keeps_the_gaussian_tail_that_make_selection_trims() {
+    let mut s = session(64, 64, 32);
+    s.execute("layer.new.layer", json!({})).unwrap();
+    s.execute("path.set", json!({"path": {"subpaths": [{"closed": true, "knots": [[16, 16], [48, 16], [48, 48], [16, 48]]}]}})).unwrap();
+    s.execute("path.fill", json!({"color": "#ff0000", "feather": 2, "antiAlias": false})).unwrap();
+    let layer = doc(&s).layer(s.active().unwrap().active_layer.unwrap()).unwrap();
+    let pixels = layer.surface().unwrap();
+    let tail = pixels.rgba(10, 32)[3];
+    assert!(tail > 0.5 / 255.0 && tail < 0.96 / 255.0, "the last Gaussian sample survives as float paint: {tail}");
+    assert_eq!(pixels.rgba(9, 32)[3], 0.0, "outside the kernel reach");
+
+    s.execute("path.toSelection", json!({"feather": 2, "antiAlias": false})).unwrap();
+    let selection = doc(&s).selection.as_ref().unwrap();
+    assert_eq!(selection.sample_channel(10, 32, 0), 0.0, "the same shape still trims its selection tail");
+    assert!(selection.sample_channel(11, 32, 0) > 0.0);
+}
+
+#[test]
 fn clipping_path_requires_saved_path_and_tracks_rename_delete() {
     let mut s = session(60, 60, 8);
     assert!(s.execute("path.clippingPath.set", json!({})).is_err());

@@ -305,7 +305,7 @@ fn refuse_format(doc: &photocraft_doc::Document, source: &photocraft_doc::Docume
 pub fn run(s: &mut Session, p: &Value) -> Result<Value> {
     let _ = object(p)?;
     let active = s.active().ok_or(EngineError::NoDocument)?;
-    let mut pts = points(p)?;
+    let pts = points(p)?;
     if pts.len() > MAX_DABS {
         return Err(err("too many points"));
     }
@@ -319,16 +319,12 @@ pub fn run(s: &mut Session, p: &Value) -> Result<Value> {
     let hardness = ranged(p, "hardness", s.tools.brush.hardness * 100.0, 0.0, 100.0)? / 100.0;
     // Apply the opt-in to hard RGB/8 pixel strokes. An older action without the option
     // keeps its original results even when the current brush has the toggle on.
-    let pressure_opacity = p.get("pressureOpacity").and_then(Value::as_bool).unwrap_or(false)
-        && hardness == 1.0
-        && active.doc.mode == photocraft_color::ColorMode::Rgb
-        && active.doc.depth == photocraft_color::SampleType::U8
-        && pixel_target(p);
-    if !pressure_opacity {
-        for point in &mut pts {
-            point[2] = 1.0;
-        }
-    }
+    let rgb8_pixels = active.doc.mode == photocraft_color::ColorMode::Rgb && active.doc.depth == photocraft_color::SampleType::U8 && pixel_target(p);
+    let pressure_opacity = p.get("pressureOpacity").and_then(Value::as_bool).unwrap_or(false) && hardness == 1.0 && rgb8_pixels;
+    // Size follows pressure on RGB/8 pixel strokes, the measured case, soft tips included: the
+    // tool's reset tip is soft (#18333). Other modes and depths keep the full size until measured.
+    let pressure_size = p.get("pressureSize").and_then(Value::as_bool).unwrap_or(false) && rgb8_pixels;
+    let pressure_for = art_history::PressureFor { size: pressure_size, opacity: pressure_opacity };
     let opacity = ranged(p, "opacity", 100.0, 0.0, 100.0)? / 100.0;
     let flow = ranged(p, "flow", 100.0, 0.0, 100.0)? / 100.0;
     // Area takes 0..500 px, as the reference's field does (#12630).
@@ -352,7 +348,7 @@ pub fn run(s: &mut Session, p: &Value) -> Result<Value> {
     let src_surface = source_surface(s, id, p)?;
     // Truncating a huge row index only changes the seed.
     let seed = RNG_SEED ^ p.get("state").and_then(Value::as_u64).map_or(0, |i| i as u32);
-    let dabs = art_history::place_dabs_with_pressure(&pts, size, area, style, seed).map_err(|e| match e {
+    let dabs = art_history::place_dabs_with_pressure_for(&pts, size, area, style, seed, pressure_for).map_err(|e| match e {
         StampError::TooLarge => err("stroke too large"),
         _ => err("no stroke points"),
     })?;

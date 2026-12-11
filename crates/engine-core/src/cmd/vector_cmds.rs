@@ -90,6 +90,7 @@ use shape::{
 };
 pub use shape::{line_frame_scale, line_frame_size, preview_shape_stroke, refresh_shape, shape_path, transform_shape, translate_vectors};
 pub(crate) use shape::{map_path, map_shape, shift_shape, translate_vectors_wrapped};
+pub use shape::{shape_attributes_paste_refusal, shape_look_locked};
 pub use vector_mask::{VectorMaskDropTarget, vector_mask_drop_target};
 use vector_mask::{toggle_vector_mask, vector_mask_add, vector_mask_delete, vector_mask_edit, vector_mask_info, vector_mask_move, vector_mask_rasterize, with};
 
