@@ -1896,6 +1896,8 @@ mod fade_layout_tests;
 #[cfg(test)]
 mod global_light_angle_range_tests;
 #[cfg(test)]
+mod hdr_toning_methods_tests;
+#[cfg(test)]
 mod hdr_toning_range_tests;
 #[cfg(test)]
 mod tests;
