@@ -15,7 +15,7 @@ use craft::ui::style::DataColor;
 
 use super::defaults::{default_style_params, mask_style_from_active_layer, type_style_from_active_layer};
 use super::editing::begin_edit;
-use super::layout::{hit_layer, offset_at};
+use super::layout::{HoverLayouts, hit_layer, hover_hit_layer, offset_at};
 
 use super::{LayerId, PARAGRAPH_PLACEHOLDER, PLACEHOLDER, PhotocraftApp, Point, TextEdit, active_doc_id, json, session_key, text_layer};
 use crate::canvas::document_display::CanvasHost;
@@ -48,10 +48,13 @@ pub(crate) struct TypeState {
     /// The last hover type hit test ([`hover_hit`]): its key and the layer it found. The cursor asks every frame, and
     /// a miss lays out each type layer; this keeps a still pointer over an unchanged document from doing it again.
     hover_hit: std::cell::Cell<Option<(HoverKey, Option<LayerId>)>>,
+    /// The layout of each type layer for the hover, so a moving pointer lays out no layer twice per revision.
+    hover_layouts: std::cell::RefCell<HoverLayouts>,
 }
 
-/// What a hover type hit depends on: the document and its revision, the document point, and the zoom (the hit slop).
-type HoverKey = (u64, u64, [u64; 2], u32);
+/// What a hover type hit depends on: the document and its revision, the document point, the zoom (the hit slop), and
+/// whether the font scan is done (the hover lays out no text before).
+type HoverKey = (u64, u64, [u64; 2], u32, bool);
 
 impl TypeState {
     pub(crate) fn take_context(&mut self) -> Option<(egui::Pos2, Mods)> {
@@ -179,13 +182,14 @@ pub(crate) fn hover_path_target(app: &mut PhotocraftApp, state: &TypeState, x: f
 /// The type layer a plain press at document `(x, y)` would edit ([`hit_layer`]), remembered in `state` for the same
 /// document revision, point and zoom.
 fn hover_hit(app: &mut PhotocraftApp, state: &TypeState, x: f64, y: f64) -> Option<LayerId> {
-    let key = app.session.active().map(|st| (st.doc.id.0, st.revision, [x.to_bits(), y.to_bits()], app.point_zoom().to_bits()));
+    let fonts = photocraft_text::try_shared().is_some();
+    let key = app.session.active().map(|st| (st.doc.id.0, st.revision, [x.to_bits(), y.to_bits()], app.point_zoom().to_bits(), fonts));
     if let Some((k, hit)) = state.hover_hit.get()
         && Some(k) == key
     {
         return hit;
     }
-    let hit = hit_layer(app, x, y);
+    let hit = hover_hit_layer(app, &mut state.hover_layouts.borrow_mut(), x, y);
     if let Some(key) = key {
         state.hover_hit.set(Some((key, hit)));
     }
