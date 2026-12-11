@@ -483,6 +483,10 @@ fn panel_mut(app: &mut PhotocraftApp, i: usize) -> Result<&mut CustomPanel, Stri
     app.ui.custom_panels.panels.get_mut(i).ok_or_else(|| "no such custom panel".to_string())
 }
 
+fn action_exists(app: &PhotocraftApp, name: &str, set: Option<&str>) -> bool {
+    app.session.actions().list.actions().iter().any(|a| a.name == name && set.is_none_or(|s| a.set.as_deref() == Some(s)))
+}
+
 /// The item a params object describes (`addItem`, `import`).
 fn item_from(p: &Value, check: bool, app: &PhotocraftApp) -> Result<PanelItem, String> {
     let kind = str_param(p, "kind").unwrap_or(if p.get("action").is_some() { "action" } else { "command" });
@@ -518,7 +522,7 @@ fn item_from(p: &Value, check: bool, app: &PhotocraftApp) -> Result<PanelItem, S
         "action" => {
             let action = str_param(p, "action").map(str::trim).filter(|s| !s.is_empty()).ok_or("an action button needs an `action` name")?.to_string();
             let set = str_param(p, "set").map(str::to_string);
-            if check && !app.session.actions().list.actions().iter().any(|a| a.name == action && set.as_ref().is_none_or(|s| a.set.as_ref() == Some(s))) {
+            if check && !action_exists(app, &action, set.as_deref()) {
                 return Err(format!("no action named `{action}` in the Actions panel"));
             }
             PanelItem::Action { action, set, label, color, span }
@@ -1056,6 +1060,9 @@ pub fn run_item(app: &mut PhotocraftApp, ctx: &egui::Context, item: &PanelItem) 
                 crate::menus::invoke(app, ctx, id, params)
             }
         }
+        PanelItem::Action { action, set, .. } if !action_exists(app, action, set.as_deref()) => {
+            Err(crate::i18n::fmt(tl!("{name} isn't available right now"), &[("name", &item.display_label())]))
+        }
         PanelItem::Action { action, set, .. } => {
             let mut p = json!({"action": action});
             if let (Some(set), Some(o)) = (set, p.as_object_mut()) {
@@ -1291,7 +1298,7 @@ pub fn panel_body(app: &mut PhotocraftApp, ui: &mut egui::Ui, id: &str) {
         .iter()
         .map(|it| match it {
             PanelItem::Command { id, .. } => can_add(id) && crate::menus::is_enabled(app, id),
-            PanelItem::Action { action, .. } => app.session.actions().list.actions().iter().any(|a| &a.name == action),
+            PanelItem::Action { action, set, .. } => action_exists(app, action, set.as_deref()),
             _ => true,
         })
         .collect();
@@ -1523,13 +1530,14 @@ fn items(
 }
 
 /// A − n + stepper; returns the new value when one of its buttons was clicked.
-fn stepper(ui: &mut egui::Ui, label: &str, value: Option<u8>, t: &Tokens) -> Option<Option<u8>> {
+fn stepper(ui: &mut egui::Ui, label: &str, value: Option<u8>, allow_auto: bool, t: &Tokens) -> Option<Option<u8>> {
     let mut out = None;
     ui.horizontal(|ui| {
         ui.label(RichText::new(label).color(t.text_dim).size(11.0));
         let n = value.unwrap_or(0);
-        if ui.add_enabled(n > *COLUMNS.start(), egui::Button::new("−").small()).clicked() {
-            out = Some(Some(n - 1));
+        let min = if allow_auto { 0 } else { *COLUMNS.start() };
+        if ui.add_enabled(n > min, egui::Button::new("−").small()).clicked() {
+            out = Some((n > *COLUMNS.start()).then_some(n - 1));
         }
         let shown = value.map_or_else(|| tl!("Auto").to_string(), |v| v.to_string());
         ui.label(RichText::new(shown).color(t.text).size(11.0));
@@ -1594,7 +1602,7 @@ fn editor(
                     }
                 }
             });
-            if let Some(Some(n)) = stepper(ui, tl!("Width"), Some(item.span()), t) {
+            if let Some(Some(n)) = stepper(ui, tl!("Width"), Some(item.span()), false, t) {
                 intents.push(Intent::Span(i, n));
             }
             if let PanelItem::Command { id, icon, .. } = item
@@ -1605,7 +1613,7 @@ fn editor(
                     intents.push(Intent::Icon(i, on));
                 }
             }
-        } else if let Some(c) = stepper(ui, tl!("Columns"), item.columns(), t) {
+        } else if let Some(c) = stepper(ui, tl!("Columns"), item.columns(), true, t) {
             intents.push(Intent::ItemColumns(i, c));
         }
         ui.horizontal(|ui| {
@@ -1666,7 +1674,7 @@ fn editor(
         }
     }
     ui.horizontal(|ui| {
-        if let Some(Some(c)) = stepper(ui, tl!("Columns"), Some(panel.columns), t) {
+        if let Some(Some(c)) = stepper(ui, tl!("Columns"), Some(panel.columns), false, t) {
             intents.push(Intent::Columns(c));
         }
         ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
@@ -1848,8 +1856,27 @@ mod tests {
 
     #[test]
     fn bad_params_are_errors_not_crashes() {
-        let (mut app, ctx) = app();
+        let services = crate::Services {
+            files: Some(std::sync::Arc::new(craft::host::ScriptedFiles::answering([craft::host::Picked::Cancelled]))),
+            #[cfg(target_arch = "wasm32")]
+            file_dialog: Some(Box::new(|_, _, reply| reply.send(None))),
+            ..Default::default()
+        };
+        let mut app = PhotocraftApp::new(photocraft_engine::Session::new(), services);
+        let ctx = egui::Context::default();
         for id in IDS {
+            if id == "window.customPanel.importFile" {
+                // This parameterless command opens a picker; validation waits for its answer.
+                let panels = app.ui.custom_panels.panels.clone();
+                let reply = inv(&mut app, &ctx, id, json!({})).unwrap();
+                assert_eq!(reply["fileDialog"], "open");
+                assert!(app.file_dialog_open());
+                assert_eq!(app.ui.custom_panels.panels, panels, "opening the picker imports nothing");
+                app.poll_file_dialog();
+                assert!(!app.file_dialog_open());
+                assert_eq!(app.ui.custom_panels.panels, panels, "cancelling the picker imports nothing");
+                continue;
+            }
             for p in [json!(null), json!({}), json!({"panel": 99}), json!({"panel": "nope", "index": -1}), json!({"panel": [], "name": 5, "from": "a"})] {
                 let r = inv(&mut app, &ctx, id, p);
                 if !matches!(id, "window.customPanel.new" | "window.customPanel.list") {
@@ -2049,6 +2076,69 @@ mod tests {
     }
 
     #[test]
+    fn action_buttons_require_their_named_set() {
+        use egui_kittest::{
+            Harness,
+            kittest::{NodeT, Queryable},
+        };
+        let (mut app, ctx) = app();
+        app.run("file.new", json!({"width": 16, "height": 16})).unwrap();
+        let mut action = photocraft_engine::actions_cmds::Action::new("Retouch", vec![("layer.new.layer".to_string(), json!({})).into()]);
+        action.set = Some("Available".into());
+        app.session.actions_mut().list.push(action).unwrap();
+        let def = json!({"name": "P", "items": [
+            {"kind": "action", "action": "Retouch", "set": "Available", "label": "Available set"},
+            {"kind": "action", "action": "Retouch", "set": "Missing", "label": "Missing set"},
+            {"kind": "action", "action": "Retouch", "label": "Any set"},
+        ]});
+        inv(&mut app, &ctx, "window.customPanel.import", json!({"definition": def})).unwrap();
+        let before = app.session.active().unwrap().doc.layers.len();
+        assert!(inv(&mut app, &ctx, "window.customPanel.run", json!({"panel": "P", "index": 1})).is_err());
+        assert_eq!(app.session.active().unwrap().doc.layers.len(), before, "a mismatched set cannot run another action");
+        inv(&mut app, &ctx, "window.customPanel.run", json!({"panel": "P", "index": 0})).unwrap();
+        assert!(app.session.active().unwrap().doc.layers.len() > before, "the matching action runs after the refusal");
+        let id = dock_id(app.ui.custom_panels.panels[0].uid);
+        let mut h = Harness::builder()
+            .with_context(app.ctx().clone())
+            .with_context_setup(|ctx| PhotocraftApp::setup_context(ctx, Default::default()))
+            .with_size(vec2(400.0, 400.0))
+            .build_ui_state(move |ui, app: &mut Box<PhotocraftApp>| panel_body(app, ui, &id), app);
+        h.run_steps(2);
+        assert!(h.get_by_label("Missing set").accesskit_node().is_disabled());
+        assert!(!h.get_by_label("Available set").accesskit_node().is_disabled());
+        assert!(!h.get_by_label("Any set").accesskit_node().is_disabled());
+    }
+
+    #[test]
+    fn only_optional_steppers_can_return_to_auto() {
+        use egui_kittest::{
+            Harness,
+            kittest::{NodeT, Queryable},
+        };
+        for allow_auto in [true, false] {
+            let mut h = Harness::builder().with_context_setup(|ctx| PhotocraftApp::setup_context(ctx, Default::default())).build_ui_state(
+                move |ui, value: &mut Option<u8>| {
+                    let t = Tokens::get(ui.ctx());
+                    if let Some(next) = stepper(ui, "Columns", *value, allow_auto, &t) {
+                        *value = next;
+                    }
+                },
+                Some(1),
+            );
+            assert_eq!(h.get_by_label("−").accesskit_node().is_disabled(), !allow_auto);
+            if allow_auto {
+                h.get_by_label("−").click();
+                h.run_steps(2);
+                assert!(h.state().is_none(), "the item follows the panel again");
+                assert!(h.get_by_label("−").accesskit_node().is_disabled());
+                h.get_by_label("+").click();
+                h.run_steps(2);
+                assert!(h.state().is_some(), "an explicit column count can be selected again");
+            }
+        }
+    }
+
+    #[test]
     fn clicking_a_drawn_button_runs_it_and_edit_mode_selects_instead() {
         use egui_kittest::{Harness, kittest::Queryable};
         let (app, ctx) = app();
@@ -2067,6 +2157,9 @@ mod tests {
                 json!({"panel": "P", "id": "layer.new.layer", "params": {"name": "From Panel"}, "label": "Make Layer"}),
             )
             .unwrap();
+            // Keep the edit footer visible while exercising the panel's controls.
+            let id = dock_id(app.ui.custom_panels.panels[0].uid);
+            inv(&mut app, &ctx, "window.panel.float", json!({"panel": id, "x": 400, "y": 120, "width": 360, "height": 650})).unwrap();
             app
         });
         h.run_steps(8);

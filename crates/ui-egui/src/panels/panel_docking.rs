@@ -710,11 +710,15 @@ fn float_rect(app: &PhotocraftApp, fields: &Map<String, Value>, panel: &str) -> 
 fn float_command(app: &mut PhotocraftApp, params: &Value) -> Result<Value, String> {
     let fields = fields(params)?;
     let panel = required_panel(&fields)?;
-    let to = Target::float(float_rect(app, &fields, &panel)?);
+    let rect = float_rect(app, &fields, &panel)?;
+    let to = Target::float(rect);
     let action = if flag(&fields, "column") {
         Action::move_column(panel, to)
     } else if flag(&fields, "group") {
         Action::move_group(panel, to)
+    } else if !app.ui.docking.layout().contains(&panel) && crate::custom_panels::by_dock_id(app, &panel).is_some() {
+        // A saved custom definition can exist before its panel has entered the layout.
+        Action::float(panel, rect)
     } else {
         Action::move_panel(panel, to)
     };
