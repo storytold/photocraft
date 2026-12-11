@@ -196,3 +196,38 @@ fn nan_and_infinite_samples_match_the_oracle() {
         }
     }
 }
+
+#[test]
+fn smart_blur_apply_matches_the_oracle_at_each_sample_depth() {
+    use crate::{FilterParams, apply_in};
+    use photocraft_color::{PixelFormat, SampleType};
+    use photocraft_raster::Surface;
+
+    // Repeat the edges as in a document. Keep the RGBA window opaque to exercise the
+    // block path across a band boundary, with a partial block at the end of each row.
+    let bounds = Rect::new(-16, -3, 32, 48);
+    let out = Rect::new(-16, -3, 5, 32);
+    let radius = 12.0;
+    let quality = BlurQuality::High;
+    let mode = SmartBlurMode::Normal;
+    let params = FilterParams::SmartBlur { radius, threshold: 25.0, quality, mode };
+    for alpha in [false, true] {
+        let ctx = Ctx { bounds, mode: ColorMode::Rgb, alpha };
+        let mut src = image(bounds, if alpha { 4 } else { 3 }, alpha);
+        if alpha {
+            for p in src.data.as_chunks_mut::<4>().0 {
+                p[3] = 1.0;
+            }
+        }
+        for sample in SampleType::ALL {
+            let fmt = PixelFormat::new(ColorMode::Rgb, sample, alpha);
+            let mut layer = Surface::new(fmt);
+            layer.write_region(bounds, &src.data);
+            let got = apply_in(&layer, &params, out, bounds, None, bounds);
+            let window = Image::read_clamped(&layer, out.inflate(radius as i32), bounds);
+            let mut expected = Surface::new(fmt);
+            expected.write_region(out, &smart_blur_oracle(&window, out, &ctx, radius, 25.0, quality, mode));
+            exact(&got.read_region(out), &expected.read_region(out), &format!("{sample:?} alpha={alpha}"));
+        }
+    }
+}

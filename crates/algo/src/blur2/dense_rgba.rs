@@ -40,8 +40,15 @@ pub(super) fn blur(src: &Image, out: Rect, inner: Rect, lin: &[isize], threshold
             for (i, block) in blocks.iter_mut().enumerate() {
                 blur_block(&planes, centre + i * BLOCK, &offsets, threshold, block);
             }
-            for (i, pixel) in tail.iter_mut().enumerate() {
-                blur_block(&planes, centre + blocks.len() * BLOCK + i, &offsets, threshold, std::array::from_mut(pixel));
+            // A few scalar samples cost less than repeating most of a block. For longer
+            // tails, overlap the last block. It reads only the immutable source planes,
+            // so repeated pixels get the same neighbours in the same order.
+            if blocks.is_empty() || tail.len() < BLOCK / 2 {
+                for (i, pixel) in tail.iter_mut().enumerate() {
+                    blur_block(&planes, centre + blocks.len() * BLOCK + i, &offsets, threshold, std::array::from_mut(pixel));
+                }
+            } else if let Some(last) = row.last_chunk_mut::<BLOCK>() {
+                blur_block(&planes, centre + len - BLOCK, &offsets, threshold, last);
             }
         }
     }
