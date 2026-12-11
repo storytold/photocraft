@@ -1334,14 +1334,16 @@ pub(super) fn document_window_canvas(
                 && craft::ui::runtime::keys::keyed(ui.ctx())
         });
         let mut focused = focused;
-        if app.session.active_index() != Some(doc)
+        // By view: a press on the active document's other view (New Window, #16893) makes that view the front one
+        // before its tools run, as a press on another document's window does.
+        if active_key(app) != Some(key)
             && !app.dialog_open()
             && ((!scoped && !focus_only) || keyed)
             && ui.input(|i| i.viewport().focused) != Some(false)
             && (deferred.is_some_and(|pending| pending.window == window) || primary_press_in_canvas(ui, rect))
         {
             // A focus gain and the first press can arrive in the same pass. The window reports the focus gain
-            // after drawing its body, so switch the session here before a tool reads the previous document.
+            // after drawing its body, so switch the session here before a tool reads the previous document or view.
             activate_view(app, key);
             ui.ctx().data_mut(|d| d.remove::<DeferredActivation>(deferred_activation_key()));
             focused = true;
