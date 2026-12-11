@@ -114,6 +114,14 @@ fn rect(r: PixelRect) -> Rect {
     Rect::new(r.x0, r.y0, r.x1, r.y1)
 }
 
+/// The document's canvas in the preview's pixels (`scale` × document pixels): the frame of a
+/// gradient not aligned with the layer.
+fn canvas(doc: &Document, scale: f64) -> Rect {
+    let c = doc.bounds();
+    let at = |v: i32| (f64::from(v) * scale).round() as i32;
+    Rect::new(at(c.x0), at(c.y0), at(c.x1), at(c.y1))
+}
+
 /// Composite the resampled `content` with `work`'s style over `plan.shown`, on transparency.
 /// `work` is [`work_layer`] at `plan.scale`; `doc` gives the global light and the patterns. `None`
 /// when `content` does not fill its rectangle.
@@ -136,7 +144,7 @@ fn compose(doc: &Document, work: &Layer, plan: &StylePlan, content: &StyledConte
         let y0 = shown.y0.saturating_add((i * BAND_ROWS) as i32);
         let band = Rect::new(shown.x0, y0, shown.x1, y0.saturating_add((px.len() / width.max(1)) as i32));
         let mut over = Buffer::transparent(band);
-        effects::composite_with_effects(work, &crop(&content, band), &mut over, &maps, bounds, &doc.patterns);
+        effects::composite_with_effects(work, &crop(&content, band), &mut over, &maps, bounds, canvas(doc, plan.scale), &doc.patterns);
         // Copied, not moved out, so `over` hands its band back to the scratch pool on drop.
         for (o, p) in px.iter_mut().zip(over.px.iter().copied()) {
             *o = p;
@@ -350,7 +358,7 @@ mod tests {
         let anchor = (f64::from(bounds.x0), f64::from(bounds.y0));
         let maps = effects::build_maps(&work, shape, content_rect, &doc.global_light, &TextureCtx { rect: content_rect, patterns: &doc.patterns, anchor });
         let mut whole = Buffer::transparent(shown);
-        effects::composite_with_effects(&work, &crop(&content, shown), &mut whole, &maps, bounds, &doc.patterns);
+        effects::composite_with_effects(&work, &crop(&content, shown), &mut whole, &maps, bounds, canvas(&doc, plan.scale), &doc.patterns);
         assert!(banded.pixels == image(&whole).pixels, "banded and whole composites differ");
         assert!(banded.pixels.iter().any(|p| is(*p, RED)) && banded.pixels.iter().any(|p| is(*p, GREEN)) && banded.pixels.iter().any(|p| is(*p, FILL)));
     }
