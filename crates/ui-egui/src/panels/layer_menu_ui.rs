@@ -58,9 +58,10 @@ pub(crate) fn hidden_while_off(id: &str) -> bool {
 }
 
 /// Entries a single layer's name menu keeps, greyed, while their command is off, where every other entry that cannot run
-/// is left out (#18482): the reference lists Mask All Objects on the Background row as well (#18483).
+/// is left out (#18482): the reference lists Mask All Objects on the Background row as well (#18483), and Copy CSS keeps
+/// the Layer menu's greyed state on a layer's name row (#18302).
 pub(crate) fn listed_while_off(id: &str) -> bool {
-    id == "layer.maskAllObjects"
+    matches!(id, "layer.maskAllObjects" | "layer.copyCSS")
 }
 
 /// The untranslated label of a layer row that names one layer or several: Duplicate, Delete and
