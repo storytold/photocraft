@@ -166,7 +166,7 @@ fn begin_with(app: &mut PhotocraftApp, ctx: &egui::Context, entry: Entry) -> Res
     // pixels move whole, so no selection lifts any.
     let placed = if frame_only { None } else { placed_of(&doc, layer, b) };
     let session = app.ui.alloc_id();
-    let allow = type_allow(matches!(layer.content, LayerContent::Text(_)));
+    let allow = type_allow(photocraft_engine::transform_cmds::holds_type(layer));
     let warp_ok = !frame_only && !matches!(layer.content, LayerContent::Group(_));
     let transform = FreeTransform {
         session: match &placed {
@@ -328,7 +328,7 @@ fn begin_several(app: &mut PhotocraftApp, ctx: &egui::Context, doc: Arc<Document
     crate::type_tool::commit(app);
     let rect = [b.x0 as f64, b.y0 as f64, b.x1 as f64, b.y1 as f64];
     let session = app.ui.alloc_id();
-    let typed = ids.iter().any(|id| doc.layer(*id).is_some_and(|l| matches!(l.content, LayerContent::Text(_))));
+    let typed = ids.iter().any(|id| doc.layer(*id).is_some_and(photocraft_engine::transform_cmds::holds_type));
     // One box over several layers doesn't warp (#6501).
     let transform = FreeTransform {
         session: open_session(app, rect, type_allow(typed), false),
