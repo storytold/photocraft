@@ -40,12 +40,21 @@ pub fn read_abr(bytes: &[u8], group: &str) -> Result<AbrImport, String> {
     read_abr_with(bytes, group, &photocraft_raster::Interrupt::NONE)
 }
 
+/// Truncate `group` to at most [`MAX_GROUP_NAME_BYTES`] bytes on a UTF-8 character boundary.
+fn bound_group_name(group: &str) -> &str {
+    if group.len() <= MAX_GROUP_NAME_BYTES {
+        return group;
+    }
+    let mut end = MAX_GROUP_NAME_BYTES;
+    while !group.is_char_boundary(end) {
+        end -= 1;
+    }
+    &group[..end]
+}
+
 /// [`read_abr`] that checks `ctl` before each brush (and reports progress): a cancelled import
 /// fails with "cancelled".
 pub fn read_abr_with(bytes: &[u8], group: &str, ctl: &photocraft_raster::Interrupt) -> Result<AbrImport, String> {
-    if group.len() > MAX_GROUP_NAME_BYTES {
-        return Err(format!("the group name is longer than {MAX_GROUP_NAME_BYTES} bytes"));
-    }
     let f = abr::parse(bytes).map_err(|e| format!("not a readable brush file (.abr): {e}"))?;
     // Parsing is the small part; mapping (tip decoding) reports 10–100 %.
     ctl.progress(0.1);
@@ -62,6 +71,7 @@ pub fn map_file(f: &AbrFile, group: &str) -> AbrImport {
 
 /// [`map_file`] that checks `ctl` before each brush.
 pub fn map_file_with(f: &AbrFile, group: &str, ctl: &photocraft_raster::Interrupt) -> Result<AbrImport, photocraft_raster::Cancelled> {
+    let group = bound_group_name(group);
     let mut out = AbrImport { version: f.version, warnings: f.warnings.clone(), ..Default::default() };
     let mut m = Mapper { file: f, warnings: BTreeSet::new(), unknown: BTreeSet::new(), tips: Default::default() };
     let total = f.legacy.len().max(f.samples.len()).max(f.presets.len()).max(1) as f32;
@@ -712,5 +722,16 @@ mod preset_capture_tests {
         let picked = preset.picked_over(&current());
         assert_eq!((picked.opacity, picked.flow, picked.pressure_size, picked.pressure_opacity), (0.3, 0.4, false, false));
         assert_eq!(picked.mode, preset.brush.mode, "existing tool-option import semantics are unchanged");
+    }
+
+    #[test]
+    fn long_group_name_is_truncated_at_a_character_boundary() {
+        let file = AbrFile { version: 6, presets: vec![tip()], ..Default::default() };
+        let cjk = "筆".repeat(100);
+        let imported = map_file(&file, &cjk);
+        let [preset] = imported.presets.as_slice() else { panic!("one synthetic preset") };
+        assert_eq!(preset.group.len(), 255);
+        assert_eq!(preset.group, "筆".repeat(85));
+        assert!(preset.group.len() <= MAX_GROUP_NAME_BYTES);
     }
 }

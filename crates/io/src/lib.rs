@@ -90,7 +90,6 @@ pub mod tiff_layers;
 pub mod vector_map;
 pub mod vector_preview;
 mod xcf;
-mod xml;
 
 use craft_psd::{PsdError, PsdFile};
 pub use export_estimate::estimate_export_bytes;

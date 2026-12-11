@@ -1389,13 +1389,15 @@ fn a_subset_of_namespace_entities_still_opens() {
 }
 
 /// usvg parses with DTDs on: an internal subset's entities would expand into markup the depth
-/// check never counted.
+/// check never counted, for both the top-level drawing and embedded SVG images.
 #[test]
 fn internal_dtd_subsets_are_refused_before_parsing() {
     let deep = format!("<!DOCTYPE svg [<!ENTITY g \"{}{}\">]>", "<g>".repeat(8), "</g>".repeat(8));
     let svg = format!("{deep}<svg xmlns=\"http://www.w3.org/2000/svg\" width=\"1\" height=\"1\">&g;</svg>");
     let error = import_svg("dtd", svg.as_bytes()).unwrap_err().to_string();
-    assert!(error.contains("internal DTD"), "{error}");
+    assert!(error.contains("entity holding markup"), "{error}");
+    let embedded = image_svg(&embedded_image("image/svg+xml", svg.as_bytes()));
+    assert!(import_svg_preview_with_work("dtd", embedded.as_bytes(), MAX_RASTER_PIXELS).is_err());
 }
 
 fn drawing(w: u32, h: u32, body: &str) -> String {

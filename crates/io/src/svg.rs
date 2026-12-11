@@ -438,6 +438,9 @@ fn tree_limits(depth: usize, raster_pixels: u64) -> craft_svg::tree::Limits {
             let depth = depth.min(INLINE_XML_DEPTH);
             depth.saturating_add(1)
         },
+        // Drawing apps declare namespace/text entities only; refuse entities holding markup for
+        // both the top-level drawing and embedded SVG images while keeping character references.
+        refuse_entity_markup: true,
         embedded_bytes: usize::try_from(MAX_BOUNDED_SVG_BYTES).unwrap_or(usize::MAX),
         embedded_depth: MAX_EMBEDDED_SVG_DEPTH,
         embedded_raster_pixels: raster_pixels.min(MAX_RASTER_PIXELS),
@@ -452,12 +455,6 @@ fn parse_with(bytes: &[u8], fonts: fn() -> Arc<usvg::fontdb::Database>) -> Resul
 
 fn parse_with_image_limit(bytes: &[u8], fonts: fn() -> Arc<usvg::fontdb::Database>, max_image_pixels: u64) -> Result<Parsed, IoError> {
     let xml = inflate(bytes)?;
-    // usvg parses with DTDs on, and an internal subset's entities can expand into markup the
-    // depth check below never counts. Plain-text entities, such as
-    // an SVG 1.1 export's namespace declarations, are fine.
-    if crate::xml::internal_subset(&xml) {
-        return Err(IoError::Svg("the internal DTD subset declares markup or is too large to parse safely".into()));
-    }
     let depth = nesting_depth(&xml, MAX_XML_DEPTH)?;
     if depth > MAX_XML_DEPTH {
         return Err(IoError::Svg(format!("elements are nested more than {MAX_XML_DEPTH} levels deep")));
@@ -547,9 +544,6 @@ fn parse_image_bounded_with(
         return Err(overrun(IoError::Svg(format!("SVG source exceeds the {} MiB byte limit", source_limit >> 20))));
     }
     let xml = inflate_with_limit(bytes, source_limit).map_err(overrun)?;
-    if crate::xml::internal_subset(&xml) {
-        return Err(overrun(IoError::Svg("the internal DTD subset declares markup or is too large to parse safely".into())));
-    }
     let depth = nesting_depth(&xml, MAX_XML_DEPTH)?;
     if depth > MAX_XML_DEPTH {
         return Err(IoError::Svg(format!("elements are nested more than {MAX_XML_DEPTH} levels deep")));
