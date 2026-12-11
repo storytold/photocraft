@@ -1365,6 +1365,11 @@ impl PhotocraftMcp {
             if let Some(maximize) = p.maximize_compatibility {
                 params["maximizeCompatibility"] = json!(maximize);
             }
+            // `app.save` is a document save unless told otherwise: `doc_export` says it is an export, so the app
+            // reports nothing about Content Credentials, as headless `doc_export` does (#16838).
+            if !document_save {
+                params["documentSave"] = json!(false);
+            }
             return to_result(b.call("app.save", params).await);
         }
         let Some(r) = self

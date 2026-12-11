@@ -621,6 +621,20 @@ async fn bridge_doc_save_forwards_maximize_compatibility() {
     app.abort();
 }
 
+/// #16838: a bridged `doc_export` is an export, so it tells the app's `app.save` with `documentSave: false` not to say
+/// that Content Credentials could not be attached; a bridged `doc_save` sends nothing and stays a document save.
+#[tokio::test(flavor = "multi_thread")]
+async fn bridge_doc_export_tells_app_save_it_is_not_a_document_save() {
+    let (addr, app) = fake_app().await;
+    let client = connect(PhotocraftMcp::bridge(&addr, CONTROL_TOKEN).unwrap()).await;
+    let exported = json_of(&call(&client, "doc_export", json!({"path": "out.png"})).await);
+    assert_eq!(exported, json!({"saved": {"path": "out.png", "documentSave": false}}));
+    let saved = json_of(&call(&client, "doc_save", json!({"path": "out.png"})).await);
+    assert_eq!(saved, json!({"saved": {"path": "out.png"}}));
+    client.cancel().await.unwrap();
+    app.abort();
+}
+
 /// An oversized app reply drops the connection with a budget error and never retries the
 /// operation on a fresh, authenticated connection.
 #[tokio::test(flavor = "multi_thread")]
