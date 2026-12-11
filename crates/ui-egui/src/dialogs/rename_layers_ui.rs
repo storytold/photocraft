@@ -7,6 +7,7 @@ use craft::ui::contract::Bind;
 use craft::ui::dialog::DialogId;
 use craft::ui::patterns::form_dialogs::{DialogFields, Param, ParamDialog, ParamKind, ParamResult};
 use craft::ui::runtime::env::Label;
+use photocraft_doc::DocId;
 use serde_json::{Value, json};
 
 use crate::PhotocraftApp;
@@ -39,16 +40,21 @@ pub fn open(app: &mut PhotocraftApp) -> Option<DialogId> {
     let st = app.session.active()?;
     let name = st.active_layer.and_then(|id| st.doc.layer(id)).map(|l| l.name.clone()).unwrap_or_default();
     // The layer ids mean something only in the document activation that opened it.
-    let captured = json!({"layers": layers, "gen": app.session.active_generation()});
+    let captured = json!({"layers": layers, "gen": app.session.active_generation(), "document": st.doc.id.0});
     Some(params::open_param_unsaved(app, KIND, DialogFields::new(), captured, move |fields: &mut DialogFields| {
         let rows = vec![
             Param::new("name", tl!("Name:"), ParamKind::text(name.clone())),
             Param::new("number", tl!("Number Layers"), ParamKind::bool(false)),
-            Param::new("start", tl!("Start At:"), ParamKind::int(Some(0), Some(999_999_999), 1)),
-            Param::new("digits", tl!("Digits:"), ParamKind::int(Some(1), Some(9), 3)),
+            Param::new("start", tl!("Start At:"), ParamKind::int(Some(0), Some(999_999_999), 1)).enabled_when("number", true),
+            Param::new("digits", tl!("Digits:"), ParamKind::int(Some(1), Some(9), 3)).enabled_when("number", true),
         ];
         ParamDialog::command(KIND, tl!("Rename Layers"), rows).values(Bind::bound(fields))
     }))
+}
+
+/// The document the dialog was opened on: it closes with that document.
+pub(crate) fn document(captured: &Value) -> Option<DocId> {
+    captured.get("document").and_then(Value::as_u64).map(DocId)
 }
 
 /// Refuses OK once another document has been activated since the dialog opened.
