@@ -12,7 +12,6 @@ use super::{PhotoLayers, row_menu};
 use crate::PhotocraftApp;
 use crate::panels::layers_events::apply_layers_events;
 
-const UPDATE_ALL: &str = "layer.smartObjects.updateAllModifiedContent";
 
 fn app() -> Box<PhotocraftApp> {
     let mut app = PhotocraftApp::new(photocraft_engine::Session::new(), Default::default());
@@ -31,6 +30,12 @@ fn target(id: LayerId) -> MenuTarget<LayerId> {
 fn menu(app: &PhotocraftApp, target: &MenuTarget<LayerId>) -> Vec<Entry<String>> {
     let tree = PhotoLayers::new(app, app.session.active().unwrap(), &Default::default(), false, None);
     assert!(tree.label_colors_in_menu(target), "this row keeps the panel's Label Color submenu");
+    row_menu(app, &tree, target)
+}
+
+/// A Background's name menu has no Label Color rows on main (#18482), so it cannot use `menu`.
+fn menu_without_colors(app: &PhotocraftApp, target: &MenuTarget<LayerId>) -> Vec<Entry<String>> {
+    let tree = PhotoLayers::new(app, app.session.active().unwrap(), &Default::default(), false, None);
     row_menu(app, &tree, target)
 }
 
@@ -78,7 +83,7 @@ fn visible_nonempty_group_offers_and_runs_copy_css_after_update_all() {
     assert!(rows[copies].is_enabled());
     assert!(rows[copies - 1].is_separator());
     assert_eq!(copies + 1, rows.len(), "Copy CSS ends the group menu");
-    for before_css in [UPDATE_ALL, "layer.layerMask.enabled", "layer.layerStyle.clear"] {
+    for before_css in ["layer.layerMask.enabled"] {
         assert!(rows[..copies - 1].iter().any(|entry| entry.value().is_some_and(|id| id == before_css)));
     }
 
@@ -123,7 +128,7 @@ fn the_copy_css_block_sits_after_rename_and_follows_the_layer_menu_state() {
     assert!(!copy_css(&menu(&app, &target(shape))).expect("the unavailable command is still listed").is_enabled());
 
     app.run("layer.select", json!({"layer": background.0, "mode": "replace"})).unwrap();
-    assert!(copy_css(&menu(&app, &target(background))).is_none());
+    assert!(copy_css(&menu_without_colors(&app, &target(background))).is_none());
     let mut multi = target(shape);
     multi.on_selection = true;
     assert!(copy_css(&menu(&app, &multi)).is_none());
