@@ -1066,6 +1066,15 @@ pub(crate) fn row_menu_rows(app: &PhotocraftApp, tree: &PhotoLayers, target: &Me
                     out.iter().position(|entry| entry.value().is_some_and(|value| value == "layer.selectLinkedLayers")).map_or(out.len(), |index| index + 1);
                 out.insert(at, Entry::new(RENAME.to_string(), tl!("Rename Layer…").to_string()));
             }
+            // A single layer's name menu ends with Copy CSS, right before the host's Label Color submenu, with the Layer
+            // menu's state (#18302). Copy SVG joins this block once its command exists (#18300).
+            if name_layer && !background && !l.is_group() {
+                let copy = commands(vec![Some((tl!("Copy CSS"), "layer.copyCSS"))], false, Some(l));
+                if !copy.is_empty() && out.last().is_some_and(Entry::is_item) {
+                    out.push(Entry::separator());
+                }
+                out.extend(copy);
+            }
             let clipping_mask =
                 out.iter().position(|entry| matches!(entry.value().map(String::as_str), Some("layer.createClippingMask" | "layer.releaseClippingMask")));
             let blending = out.iter().position(|entry| entry.value().is_some_and(|id| id == "layer.layerStyle.blendingOptions"));
