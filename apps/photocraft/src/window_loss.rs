@@ -73,9 +73,21 @@ pub fn may_relaunch(previous: Option<&str>, restarts: Option<&str>, now: u64) ->
 
 /// Whether a launch starts the way its restarted process would: no per-process option (from the
 /// command line or from the environment, see `single_instance::env_launch_options`), no control
-/// port and no separate instance (`--new-instance` or `PHOTOCRAFT_NEW_INSTANCE`).
-pub fn plain_launch(launch_options: &[PerProcess], env_options: &[PerProcess], control: bool, new_instance_flag: bool, new_instance_env: Option<&str>) -> bool {
-    launch_options.is_empty() && env_options.is_empty() && !control && !crate::single_instance::new_instance_requested(new_instance_flag, new_instance_env)
+/// port, no separate instance (`--new-instance` or `PHOTOCRAFT_NEW_INSTANCE`), and no unreadable
+/// paths (which keep a launch out of single-instance).
+pub fn plain_launch(
+    launch_options: &[PerProcess],
+    env_options: &[PerProcess],
+    control: bool,
+    new_instance_flag: bool,
+    new_instance_env: Option<&str>,
+    unreadable_paths: bool,
+) -> bool {
+    launch_options.is_empty()
+        && env_options.is_empty()
+        && !control
+        && !unreadable_paths
+        && !crate::single_instance::new_instance_requested(new_instance_flag, new_instance_env)
 }
 
 /// The command line of the restarted process: only the files to reopen (`--` first, so a name that
@@ -126,7 +138,7 @@ pub fn notice(reason: Option<&str>, left_out: Option<&str>) -> Option<Notice> {
     let mut args = vec![("reason".to_string(), reason.to_string())];
     let left_out = left_out.and_then(|n| n.trim().parse::<usize>().ok()).filter(|n| *n > 0);
     if let Some(n) = left_out {
-        lines.push("{count} open file(s) without unsaved changes were not reopened. Open them again from File > Open Recent.".into());
+        lines.push("{count} open file(s) without unsaved changes were not reopened. Open them again with File > Open.".into());
         args.push(("count".into(), n.to_string()));
     }
     Some(("PhotoCraft restarted", lines, args))
@@ -172,14 +184,15 @@ mod tests {
     /// `PHOTOCRAFT_NEW_INSTANCE` is a per-process launch like its flag: it doesn't restart.
     #[test]
     fn only_a_plain_launch_restarts() {
-        assert!(plain_launch(&[], &[], false, false, None));
-        assert!(plain_launch(&[], &[], false, false, Some("")), "an empty variable is unset");
-        assert!(plain_launch(&[], &[], false, false, Some("0")));
-        assert!(!plain_launch(&[PerProcess::SafeGpu], &[], false, false, None));
-        assert!(!plain_launch(&[], &[PerProcess::PresentMode], false, false, None), "PHOTOCRAFT_PRESENT_MODE");
-        assert!(!plain_launch(&[], &[], true, false, None));
-        assert!(!plain_launch(&[], &[], false, true, None));
-        assert!(!plain_launch(&[], &[], false, false, Some("1")), "PHOTOCRAFT_NEW_INSTANCE");
+        assert!(plain_launch(&[], &[], false, false, None, false));
+        assert!(plain_launch(&[], &[], false, false, Some(""), false), "an empty variable is unset");
+        assert!(plain_launch(&[], &[], false, false, Some("0"), false));
+        assert!(!plain_launch(&[PerProcess::SafeGpu], &[], false, false, None, false));
+        assert!(!plain_launch(&[], &[PerProcess::PresentMode], false, false, None, false), "PHOTOCRAFT_PRESENT_MODE");
+        assert!(!plain_launch(&[], &[], true, false, None, false));
+        assert!(!plain_launch(&[], &[], false, true, None, false));
+        assert!(!plain_launch(&[], &[], false, false, Some("1"), false), "PHOTOCRAFT_NEW_INSTANCE");
+        assert!(!plain_launch(&[], &[], false, false, None, true), "unreadable paths run separately");
     }
 
     #[test]

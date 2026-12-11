@@ -18,7 +18,8 @@ const BLOCKED: Option<Cursor> = Some(Cursor::System(CursorIcon::NotAllowed));
 fn pixel_layer() -> Harness<'static, Box<PhotocraftApp>> {
     let mut h = harness(Tool::Brush);
     h.state_mut().run("layer.new.layer", json!({})).unwrap();
-    h.state_mut().run("edit.fill", json!({"color": "#ff0000"})).unwrap();
+    // Light like the white background, so hiding the layer leaves the brush ring's black-or-white look (#19613) as it was.
+    h.state_mut().run("edit.fill", json!({"color": "#ffff00"})).unwrap();
     h
 }
 
