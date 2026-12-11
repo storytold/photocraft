@@ -162,14 +162,16 @@ pub fn stroke_brush(base: &BrushSettings, p: &Value) -> BrushSettings {
 /// Parse the shared brush params into a stroke on a layer (`None` when an alpha channel or the
 /// Quick Mask is targeted).
 fn parse_brush(s: &Session, p: &Value, cmd: &str) -> Result<(Stroke, Option<LayerId>)> {
-    let pts: Vec<StrokePoint> = p
+    let mut pts: Vec<StrokePoint> = p
         .get("points")
         .and_then(Value::as_array)
         .ok_or_else(|| bad(cmd, "missing `points`"))?
         .iter()
         .filter_map(|v| {
             let a = v.as_array()?;
-            Some(StrokePoint::new(a.first()?.as_f64()?, a.get(1)?.as_f64()?, a.get(2).and_then(Value::as_f64).unwrap_or(1.0) as f32))
+            let mut q = StrokePoint::new(a.first()?.as_f64()?, a.get(1)?.as_f64()?, a.get(2).and_then(Value::as_f64).unwrap_or(1.0) as f32);
+            q.time = a.get(6).and_then(Value::as_f64).unwrap_or(0.0);
+            Some(q)
         })
         .collect();
     if pts.is_empty() {
@@ -193,11 +195,23 @@ fn parse_brush(s: &Session, p: &Value, cmd: &str) -> Result<(Stroke, Option<Laye
         brush = crate::brush_cmds::pencil_shape(brush, p)?;
     }
     crate::brush_defs::validate_brush(&brush, cmd)?;
+    if !takes_time(cmd, &brush) {
+        for q in &mut pts {
+            q.time = 0.0;
+        }
+    }
     if crate::channel_cmds::is_channel_target(p) {
         return Ok((Stroke { brush, points: pts }, None));
     }
     let id = crate::commands::layer_param(s, p)?;
     Ok((Stroke { brush, points: pts }, Some(id)))
+}
+
+/// Whether a `cmd` stroke with `brush` reads its points' times (`[x,y,pressure,tiltX,tiltY,rotation,timeMs]`, as
+/// `paint.stroke` takes them): only an Airbrush Clone Stamp, which builds paint up while the pen is held (#16471).
+/// Every other retouching stroke is laid by distance along its path, as it always was.
+pub(crate) fn takes_time(cmd: &str, brush: &BrushSettings) -> bool {
+    cmd == "paint.cloneStamp" && brush.build_up
 }
 
 /// Run `f` on the targeted surface (layer pixels, layer mask, alpha channel or Quick Mask: the
@@ -295,7 +309,7 @@ pub fn specs() -> Vec<CommandSpec> {
             menu: &[],
             shortcut: None,
             params: brush_params!(
-                r#","source":[sx,sy] (sampled under the first point) | "offset":[dx,dy],"aligned":bool=true,"sampleLayer":"current|currentAndBelow|all"="current","sourceLayer":id? (Current Layer: this layer, else the picked slot's layer/document, else the paint target; explicit source/offset use this document),"mode":"normal|multiply|…"="normal","wrap":bool=false (repeat source and stroke at document edges for Pattern Preview) → {"damage","offset","aligned","nextSource"}"#
+                r#","source":[sx,sy] (sampled under the first point) | "offset":[dx,dy],"aligned":bool=true,"sampleLayer":"current|currentAndBelow|all"="current","sourceLayer":id? (Current Layer: this layer, else the picked slot's layer/document, else the paint target; explicit source/offset use this document),"mode":"normal|multiply|…"="normal","wrap":bool=false (repeat source and stroke at document edges for Pattern Preview); with the brush's Airbrush (buildUp) on, points may carry a time as `paint.stroke` does: [x,y,pressure,tiltX,tiltY,rotation,timeMs] → {"damage","offset","aligned","nextSource"}"#
             ),
             enabled: has_pixel_layer,
             run: clone_stamp,
@@ -461,6 +475,9 @@ mod tests;
 
 #[cfg(test)]
 mod clone_source_layer_tests;
+
+#[cfg(test)]
+mod clone_stamp_pressure_airbrush_tests;
 
 #[cfg(test)]
 mod untagged_working_space_tests;

@@ -413,15 +413,14 @@ fn stamp_members(app: &mut PhotocraftApp, ui: &mut egui::Ui, tool: Tool) {
         let pattern_stamp = tool == Tool::PatternStamp;
         let (opacity, opacity_alert) = whole_percent_field(ui, tl!("Opacity"), brush.opacity, tl!("Set opacity for stroke"), clone_stamp);
         edit_brush(app, &opacity, |b, v| b.opacity = v);
-        // The Pattern Stamp's Pressure for Opacity follows Opacity, its Airbrush follows Flow and its brush Angle
-        // follows Airbrush (#12878); Pressure for Size comes last on the bar.
-        if pattern_stamp {
-            brush_toggle(ui, app, BrushToggle::PressureOpacity);
-        }
+        // Both stamps' Pressure for Opacity follows Opacity and their Airbrush follows Flow, as in the
+        // reference (#16471, #12878); the Clone Stamp's stroke paints with both (`paint.cloneStamp`).
+        // The Pattern Stamp's brush Angle follows Airbrush; Pressure for Size comes last on each bar.
+        brush_toggle(ui, app, BrushToggle::PressureOpacity);
         let (flow, flow_alert) = whole_percent_field(ui, tl!("Flow"), brush.flow, tl!("Set flow rate for stroke"), clone_stamp);
         edit_brush(app, &flow, |b, v| b.flow = v);
+        brush_toggle(ui, app, BrushToggle::Airbrush);
         if pattern_stamp {
-            brush_toggle(ui, app, BrushToggle::Airbrush);
             brush_angle(ui, app);
         }
         if clone_stamp && let Some(alert) = opacity_alert.or(flow_alert) {

@@ -204,7 +204,8 @@ fn brush_settings_changes_show_in_healing_and_clone_bar_stays_unchanged() {
     assert!(has_control(&clone, Role::Button, SETTINGS));
     assert!(!has_control(&clone, Role::Button, PANEL));
     assert!(!has_control(&clone, Role::SpinButton, "Angle"));
-    assert!(!has_control(&clone, Role::Button, PRESSURE));
+    // The Clone Stamp has its own Pressure for Size on its bar (#16471).
+    assert!(has_control(&clone, Role::Button, PRESSURE));
     assert!(has_control(&clone, Role::SpinButton, "Opacity"));
     assert!(has_control(&clone, Role::SpinButton, "Flow"));
     assert!(clone.get_by_role_and_label(Role::CheckBox, "Aligned").accesskit_node().toggled() == Some(egui::accesskit::Toggled::True));

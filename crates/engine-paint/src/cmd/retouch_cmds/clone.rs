@@ -394,6 +394,12 @@ impl LiveRetouch {
         Ok(live)
     }
 
+    /// Whether the stroke changes while the pointer is held still: an Airbrush Clone Stamp builds
+    /// paint up over time (#16471), so the canvas keeps feeding it the held point.
+    pub fn wants_time(&self) -> bool {
+        super::takes_time(&self.cmd, &self.brush)
+    }
+
     /// Everything the stroke has touched so far.
     pub fn bounds(&self) -> Rect {
         let bounds = self.renderer.bounds().union(&self.tail);
@@ -442,7 +448,8 @@ impl LiveRetouch {
     /// the stroke now would add is drawn too (a lone first dab shows on the press), and redrawn on
     /// every step.
     /// Invalid coordinates reject the whole batch without changing the preview.
-    /// Only the position and pressure of `pts` are used: the commands take no tilt or times.
+    /// Only the position and pressure of `pts` are used (and the time for an Airbrush Clone
+    /// Stamp, `wants_time`): the commands take no tilt.
     pub fn push(&mut self, pts: &[StrokePoint]) -> Result<Rect> {
         let damage = self.push_inner(pts)?;
         if let Some(colors) = self.colors {
@@ -454,7 +461,18 @@ impl LiveRetouch {
 
     fn push_inner(&mut self, pts: &[StrokePoint]) -> Result<Rect> {
         crate::brush_cmds::check_coords(pts, &self.cmd)?;
-        let pts: Vec<_> = pts.iter().map(|q| StrokePoint::new(q.x, q.y, q.pressure)).collect();
+        // An Airbrush Clone Stamp keeps the times too, as its commit parses them (#16471).
+        let timed = super::takes_time(&self.cmd, &self.brush);
+        let pts: Vec<_> = pts
+            .iter()
+            .map(|q| {
+                let mut p = StrokePoint::new(q.x, q.y, q.pressure);
+                if timed {
+                    p.time = q.time;
+                }
+                p
+            })
+            .collect();
         self.points.extend_from_slice(&pts);
         self.renderer.push(&pts);
         if self.wraps() {
