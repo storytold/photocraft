@@ -127,7 +127,11 @@ fn a_connected_click_reaches_the_endpoint_in_preview_and_commit_at_each_zoom() {
         assert!((preview.selection().content_bounds().x1 - 552).abs() <= 1, "preview at zoom {zoom}");
 
         // The release drifts one screen pixel from the press: still a click, so the endpoint stays.
-        up(&mut app, (endpoint.0 + 1.0 / f64::from(zoom), endpoint.1), Modifiers::SHIFT);
+        // A real mouse moves there first, and the move must not add a third point either.
+        let drifted = (endpoint.0 + 1.0 / f64::from(zoom), endpoint.1);
+        move_to(&mut app, drifted, Modifiers::SHIFT);
+        assert_eq!(crate::canvas::paint_tool::stroking(&app).map(|stroke| stroke.points.len()), Some(2), "still two points at zoom {zoom}");
+        up(&mut app, drifted, Modifiers::SHIFT);
         let state = app.session.active().unwrap();
         let selection = state.doc.selection.as_ref().unwrap();
         assert_eq!(state.history.past_len(), steps + 1, "one selection edit at zoom {zoom}");

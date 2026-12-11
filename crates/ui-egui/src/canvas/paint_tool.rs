@@ -511,7 +511,18 @@ impl CanvasTool for PaintTool<'_> {
             let start = stroke.constraint_start();
             let [x, y] = crate::stroke_constraint::constrain(stroke.tool, &mut stroke.constrain, start, last, at, pointer.mods.shift, zoom);
             stroke.pointer_at = Some([x, y]);
-            let moved = stroke.points.last().is_none_or(|p| (p[0] - x).abs() + (p[1] - y).abs() > 0.25);
+            // A connected Selection Brush click keeps its two points while the pointer stays within the
+            // click slop (in document px), so a wobble of a screen pixel at low zoom is still a click.
+            let connected_click = stroke.tool == Tool::SelectionBrush && stroke.line && stroke.points.len() == 2;
+            let moved = stroke.points.last().is_none_or(|p| {
+                if connected_click {
+                    let reach = (f64::from(cx.slop) / f64::from(zoom.max(0.01))).max(0.25);
+                    let (dx, dy) = (p[0] - x, p[1] - y);
+                    dx * dx + dy * dy > reach * reach
+                } else {
+                    (p[0] - x).abs() + (p[1] - y).abs() > 0.25
+                }
+            });
             if moved || hold_due(app, now_ms) {
                 push_point(app, stroke, [x, y]);
             }
