@@ -628,6 +628,10 @@ mod line_arrow_concavity_field_tests;
 mod pen_make_mask_tests;
 
 #[cfg(test)]
+#[path = "polygon_properties_sides_slider_tests.rs"]
+mod polygon_properties_sides_slider_tests;
+
+#[cfg(test)]
 #[path = "custom_shape_path_make_tests.rs"]
 mod custom_shape_path_make_tests;
 
