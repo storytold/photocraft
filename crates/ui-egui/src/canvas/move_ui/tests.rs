@@ -757,6 +757,36 @@ fn a_costly_drag_of_a_layer_blending_with_the_layers_around_it_keeps_its_outline
     }
 }
 
+/// A pass-through group composites its children straight onto the layers below it, so a visible
+/// adjustment inside it changes layers that stay put: a snapshot of the group alone can't show that.
+#[test]
+fn a_snapshot_of_a_pass_through_group_holding_an_adjustment_is_refused() {
+    let mut app = PhotocraftApp::new(photocraft_engine::Session::new(), crate::Services::default());
+    app.session.execute("file.new", json!({"width": 16, "height": 16})).unwrap();
+    app.session.execute("layer.new.layer", json!({})).unwrap();
+    app.session.execute("layer.groupLayers", json!({})).unwrap();
+    let group = app.session.active().unwrap().doc.walk().iter().find(|(_, _, l)| l.children().is_some()).map(|(_, _, l)| l.id).unwrap();
+    let alike = |app: &PhotocraftApp| super::snapshot_composites_alike(&app.session.active().unwrap().doc, &[group], &[group]);
+    assert!(alike(&app), "a group of plain layers blends normally");
+    let mut adjustment_id = None;
+    app.session
+        .edit("adjust", |doc, _| {
+            let adjustment = photocraft_doc::Layer::new("invert", photocraft_doc::LayerContent::Adjustment(photocraft_doc::Adjustment::Invert));
+            adjustment_id = Some(adjustment.id);
+            doc.layer_mut(group).unwrap().children_mut().unwrap().push(adjustment);
+            Ok(())
+        })
+        .unwrap();
+    assert!(!alike(&app), "the adjustment inside the group applies to the layers that stay put");
+    app.session
+        .edit("hide", |doc, _| {
+            doc.layer_mut(adjustment_id.unwrap()).unwrap().visible = false;
+            Ok(())
+        })
+        .unwrap();
+    assert!(alike(&app), "a hidden adjustment applies to nothing");
+}
+
 /// A base with a run of clipped layers above it: a snapshot shows them as they'll look only when
 /// every visible layer of the clipping group moves along, however deep in the run a stationary
 /// clipped layer sits, and a layer just above the run isn't part of it.

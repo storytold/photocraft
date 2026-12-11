@@ -595,7 +595,12 @@ fn snapshot_composites_alike(doc: &Document, ids: &[LayerId], moving: &[LayerId]
         !l.visible
             || match l.blend {
                 BlendMode::Normal => true,
-                BlendMode::PassThrough => l.children().is_none_or(|c| c.iter().all(blends_normally)),
+                BlendMode::PassThrough => l.children().is_none_or(|c| {
+                    c.iter().all(|c| {
+                        // A visible adjustment inside the group composites onto the layers below it.
+                        (!c.visible || !matches!(c.content, photocraft_doc::LayerContent::Adjustment(_))) && blends_normally(c)
+                    })
+                }),
                 _ => false,
             }
     }
