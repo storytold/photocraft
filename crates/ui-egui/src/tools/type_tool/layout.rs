@@ -224,8 +224,9 @@ pub(crate) fn claimed_regions(app: &mut PhotocraftApp) -> Vec<Vec<kurbo::Point>>
         let mut pieces: Vec<Vec<kurbo::Point>> = hit_quads(app, other, slop).iter().map(clipped).collect();
         let above_edited = edited_at.is_some_and(|edited_at| at < edited_at);
         let other_lines = line_quads(app, other);
-        // Not the other layer's own lines, which it keeps above the edit; a deformed one has no lines to tell from.
-        if above_edited && !other_lines.is_empty() {
+        // Not the other layer's own lines, which it keeps above the edit. A deformed layer has none: there its bounds
+        // and slop are all a Bounds or Near hit, which the edited lines win, wherever its glyphs are not.
+        if above_edited {
             for line in &edited_lines {
                 pieces = pieces.iter().flat_map(|piece| minus(piece, line)).collect();
             }

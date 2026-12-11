@@ -246,6 +246,36 @@ fn a_click_between_warped_glyphs_edits_the_line_below() {
     assert_eq!(clicked(&mut app, x, y), Some(lower), "the line under the pointer, not the empty bounds above it");
 }
 
+/// With the lower text open for editing under warped text, a press on its own line where no glyph is drawn is the
+/// edit's caret: the warped layer's empty bounds do not claim it.
+#[test]
+fn with_the_lower_text_open_a_press_on_it_between_warped_glyphs_keeps_the_edit() {
+    let mut app = app();
+    let upper = text(&mut app, "Bent along an arc", 60.0, 200.0);
+    let [_, top, _, bottom] = line_box(&mut app, upper, 0);
+    app.run("type.warpText", json!({"style": "arc", "bend": 100})).unwrap();
+    let (x, y) = {
+        let cache = super::text_layer(&app.session.active().unwrap().doc, upper).unwrap().cache.clone().unwrap();
+        let r = cache.content_bounds();
+        let clear = |x: i32, y: i32| (-2..=2).all(|d: i32| (-2..=2).all(|e: i32| cache.rgba(x + d, y + e)[3] == 0.0));
+        (r.y0 + 2..r.y1 - 2)
+            .flat_map(|y| (r.x0 + 2..r.x1 - 2).map(move |x| (x, y)))
+            .find(|&(x, y)| clear(x, y) && (f64::from(y) + 1.0 < top || f64::from(y) > bottom + 1.0))
+            .map(|(x, y)| (f64::from(x) + 0.5, f64::from(y) + 0.5))
+            .expect("the arc leaves empty room inside its ink's bounds")
+    };
+    let lower = text(&mut app, "Lower line", x - 10.0, 200.0 + y - (top + bottom) / 2.0);
+    app.run("layer.arrange.sendBackward", json!({"layer": lower.0})).unwrap();
+    assert_eq!(hit_layer(&mut app, x, y), Some(lower));
+
+    click(&mut app, x, y, Modifiers::NONE);
+    assert_eq!(app.ui.text_edit.as_ref().map(|ed| LayerId(ed.layer)), Some(lower));
+    let regions = super::layout::claimed_regions(&mut app);
+    assert!(!regions.iter().any(|r| inside(r, x, y)), "the press does not commit the edit");
+    click(&mut app, x, y, Modifiers::NONE);
+    assert_eq!(app.ui.text_edit.as_ref().map(|ed| LayerId(ed.layer)), Some(lower), "the edit stays open");
+}
+
 /// Whether `(x, y)` lies inside the polygon `poly` (even-odd).
 fn inside(poly: &[craft::behavior::kurbo::Point], x: f64, y: f64) -> bool {
     let mut odd = false;
