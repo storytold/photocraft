@@ -2,8 +2,9 @@
 //! turns the pen into touch input and drops its buttons (#5364, #5905): a tap with the side button
 //! held arrives as a left click, and the driver's emulated right-click (side switch set to Right
 //! Click, pen hovering) as nothing at all. The desktop app reads the button beside winit
-//! (`photocraft-tablet`, [`crate::Services::pen_barrel`]) and [`BarrelRightClick::apply`] rewrites
-//! the frame's raw input before egui sees it, so every right-click works with the pen: context
+//! (craft-tablet's `windows_ink::take_barrel`, [`crate::Services::pen_barrel`]) and
+//! [`BarrelRightClick::apply`] rewrites the frame's raw input before egui sees it, so every
+//! right-click works with the pen: context
 //! menus (Layers panel, document tabs, text fields), the Brush Preset picker, ⌘/Ctrl+right-click
 //! layer picking, Alt+right-drag brush resize and Right-click Erases.
 
