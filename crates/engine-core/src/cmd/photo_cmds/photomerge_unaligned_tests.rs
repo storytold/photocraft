@@ -168,3 +168,29 @@ fn a_cancelled_inline_call_opens_no_panorama_when_nothing_aligns() {
     assert!(matches!(r, Err(EngineError::Cancelled)), "{r:?}");
     assert_eq!(s.documents().len(), before, "no panorama was opened");
 }
+
+/// Nothing aligned: no blend and no fill is made, so the History step is not named for them, and the result says so.
+#[test]
+fn nothing_aligned_names_no_blend_or_fill_step_and_says_neither_ran() {
+    for params in [json!({}), json!({"contentAwareFill": true}), json!({"blend": false})] {
+        let (a, b) = (noise(300, 300, 11), noise(300, 300, 23));
+        let mut s = session(vec![tile("t1", &a, 300, 0, 300, 300), tile("far", &b, 300, 0, 300, 300)]);
+        let mut p = json!({"useOpenDocuments": true});
+        p.as_object_mut().unwrap().extend(params.as_object().unwrap().clone());
+        let r = s.execute("file.automate.photomerge", p).unwrap();
+        assert_eq!((r["blended"].as_bool(), r["filled"].as_bool()), (Some(false), Some(false)), "{r}");
+        assert_eq!(s.active().unwrap().history.entries(), ["Move"], "{params}");
+        assert_eq!(s.active().unwrap().doc.layers.len(), 2, "{params}: no fill layer");
+    }
+}
+
+/// Nothing aligned and the side-by-side canvas over the size limit: the error says the images did not align and why the
+/// fallback is refused, not to try another layout (which cannot change this canvas).
+#[test]
+fn a_too_wide_unaligned_canvas_is_not_blamed_on_the_layout() {
+    let docs: Vec<Document> = (0..5u64).map(|k| tile(&format!("w{k}"), &noise(6000, 4, 50 + k), 6000, 0, 6000, 4)).collect();
+    let mut s = session(docs);
+    let e = s.execute("file.automate.photomerge", json!({"useOpenDocuments": true})).unwrap_err().to_string();
+    assert!(e.contains("couldn't find enough matching detail") && e.contains("30040×4"), "{e}");
+    assert!(!e.contains("another layout"), "{e}");
+}

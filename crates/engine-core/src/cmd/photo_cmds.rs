@@ -1122,7 +1122,11 @@ fn unaligned_merge(
     let cw = srcs.iter().map(|s| s.w).sum::<usize>() + UNALIGNED_GAP * srcs.len().saturating_sub(1);
     let ch = srcs.iter().map(|s| s.h).max().unwrap_or(0);
     if cw == 0 || ch == 0 || cw > 30_000 || ch > 30_000 || (cw as f64) * (ch as f64) > 6.0e8 {
-        return Err(EngineError::Other(format!("the panorama would be {cw}×{ch} px; try another layout")));
+        // The layout choice cannot change this canvas, so the message says the images did not align and why the
+        // side-by-side fallback is refused, not "try another layout".
+        return Err(EngineError::Other(format!(
+            "Photomerge couldn't find enough matching detail between the images, and placing them side by side would make a {cw}×{ch} px panorama, over the size limit"
+        )));
     }
     let mut doc = Document::new(doc_name, Size::new(cw as u32, ch as u32), fmt.mode, fmt.sample);
     doc.icc_profile = icc;
@@ -1138,6 +1142,9 @@ fn unaligned_merge(
         "placed": [],
         "failed": names,
         "warning": PHOTOMERGE_UNALIGNED,
+        // Neither the blend nor the Content-Aware Fill runs on this layout, whatever was asked.
+        "blended": false,
+        "filled": false,
         "width": cw as u32,
         "height": ch as u32,
         "layers": doc.layers.len(),
@@ -1318,6 +1325,8 @@ fn photomerge(s: &mut Session, p: &Value) -> Result<Value> {
             ))
         },
         move |s, (doc, mut info, unblended): (Document, Value, Option<Document>)| {
+            // The unaligned layout is neither blended nor filled: its History step is named for what was done.
+            let (blend, fill) = if info["aligned"] == json!(false) { (false, false) } else { (blend, fill) };
             info["document"] = json!(open_photomerge_result(s, doc, unblended, blend, fill));
             Ok(info)
         },
