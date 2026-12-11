@@ -3013,6 +3013,35 @@ fn clipped_vector_stroke_and_effects_match_cpu_at_zero_fill() {
     check(&mut g, &d, "clipped vector stroke with drop shadow");
 }
 
+/// A premerged (Multiply, Blend Interior Effects as Group off) shape layer's vector stroke takes
+/// the layer's mode against the backdrop and covers the interior effects, as on the CPU (#21901).
+#[test]
+fn premerged_vector_stroke_takes_the_layer_blend_mode() {
+    let Some(mut g) = gpu() else { return };
+    use photocraft_doc::vector::{Path, ShapeLayer, ShapeStroke, StrokeAlign, Subpath};
+    use photocraft_doc::{Effect, FxCommon};
+
+    let mut d = Document::with_background("t", Size::new(64, 64), ColorMode::Rgb, SampleType::U8, Color::rgb(0.5, 0.5, 0.5));
+    let path = Path::new(vec![Subpath::polygon(&[(10.0, 10.0), (40.0, 10.0), (40.0, 40.0), (10.0, 40.0)])]);
+    let stroke = ShapeStroke { width: 4.0, align: StrokeAlign::Center, paint: Fill::Solid(Color::rgb(0.5, 1.0, 0.8)), ..ShapeStroke::default() };
+    let mut shape = ShapeLayer { path, fill: Some(Fill::Solid(Color::WHITE)), stroke: Some(stroke), ..ShapeLayer::default() };
+    shape.cache = Some(photocraft_vector::render_shape(&shape, d.pixel_format(), d.bounds()));
+    let mut layer = Layer::new("shape", LayerContent::Shape(shape));
+    layer.blend = BlendMode::Multiply;
+    layer.effects.items = vec![
+        Effect::ColorOverlay { common: FxCommon::new(BlendMode::Normal, 1.0), color: Color::rgb(0.0, 0.0, 1.0) },
+        Effect::DropShadow(shadow(BlendMode::Multiply, 0.8, 180.0, 6.0, 2.0, 0.0)),
+    ];
+    d.layers.push(layer);
+
+    check(&mut g, &d, "premerged vector stroke");
+    d.layers[1].fill_opacity = 0.5;
+    check(&mut g, &d, "premerged vector stroke at partial Fill");
+    d.layers[1].opacity = 0.6;
+    d.layers[1].blend = BlendMode::Screen;
+    check(&mut g, &d, "premerged Screen vector stroke at partial Opacity");
+}
+
 #[test]
 fn stroked_shapes_with_clipped_layers() {
     let Some(mut g) = gpu() else { return };
