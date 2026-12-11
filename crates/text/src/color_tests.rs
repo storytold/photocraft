@@ -631,3 +631,23 @@ fn an_svg_glyph_inside_defs_draws() {
     assert!(red > 1000, "{red} red pixels");
     assert!(px.iter().all(|p| p[3] < 0.01 || p[1] < 0.02), "the outline showed");
 }
+
+#[test]
+fn an_svg_glyph_inside_defs_keeps_its_own_opacity() {
+    // A style sheet gives every group half opacity: the glyph's group is drawn at that, not at
+    // a quarter through a second group around it.
+    let inter = fonts::INTER_REGULAR.as_slice();
+    let h = gid(inter, 'H');
+    let u = upem(inter);
+    let doc = format!(
+        r#"<svg xmlns="http://www.w3.org/2000/svg"><style>g {{ opacity: 0.5 }}</style><defs><g id="glyph{h}"><rect y="{}" width="{}" height="{}" fill="red"/></g></defs></svg>"#,
+        -u * 0.7,
+        u * 0.7,
+        u * 0.7
+    );
+    let font = with_tables(inter, &[(*b"SVG ", svg_table(h, h, doc.as_bytes()))]);
+    let px = pixels(&layout_with("H", font, Color::BLACK), PixelFormat::RGBA8);
+    let half = px.iter().filter(|p| (p[3] - 0.5).abs() < 0.02).count();
+    assert!(half > 1000, "{half} pixels at the group's opacity");
+    assert!(px.iter().all(|p| p[3] < 0.52), "more opaque than the group");
+}

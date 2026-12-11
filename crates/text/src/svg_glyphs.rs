@@ -128,13 +128,14 @@ fn parse(data: &[u8], upem: u16, foreground: [f32; 3], crisp: bool) -> Option<Do
     Some(Doc { tree, root_id })
 }
 
-/// The id prefix of the groups [`prepare`] adds for glyphs a `defs` holds.
+/// The id prefix of the `use` elements [`prepare`] adds for glyphs a `defs` holds.
 const DEFS_USE: &str = "photocraft-use-";
 
 /// `text` ready to parse: the root `<svg>` takes `fg` as its inherited `color` (what
 /// `currentColor` paints) unless it sets its own, and each glyph element inside a `defs` gets a
-/// group drawing it, as a `use` would, since the parsed tree leaves out definitions nothing
-/// references. A document whose root is a glyph is drawn whole, so it gets no such groups.
+/// `use` drawing it, since the parsed tree leaves out definitions nothing references. It is not
+/// wrapped in a group, which a style sheet's group rules would also reach. A document whose root
+/// is a glyph is drawn whole, so it gets no such `use`.
 fn prepare(text: &str, root: usvg::roxmltree::Node, fg: &str, root_id: &str) -> Option<String> {
     let span = root.range();
     let element = text.get(span.clone())?;
@@ -146,11 +147,11 @@ fn prepare(text: &str, root: usvg::roxmltree::Node, fg: &str, root_id: &str) -> 
     if !is_glyph(root_id) {
         let in_defs = |n: &usvg::roxmltree::Node| n.ancestors().skip(1).any(|a| a.is_element() && a.tag_name().name() == "defs");
         for id in root.descendants().filter(|n| n.is_element() && in_defs(n)).filter_map(|n| n.attribute("id")).filter(|id| is_glyph(id)) {
-            uses.push_str(&format!(r##"<{prefix}g id="{DEFS_USE}{id}"><{prefix}use href="#{id}"/></{prefix}g>"##));
+            uses.push_str(&format!(r##"<{prefix}use id="{DEFS_USE}{id}" href="#{id}"/>"##));
         }
     }
     let after_name = span.start + 1 + name_len;
-    // A root with children ends in its closing tag; the groups go just before it.
+    // A root with children ends in its closing tag; the `use` elements go just before it.
     let close = if uses.is_empty() { span.end } else { span.start + element.rfind("</")? };
     let mut out = String::with_capacity(text.len() + uses.len() + 20);
     out.push_str(text.get(..after_name)?);
