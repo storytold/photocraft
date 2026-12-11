@@ -51,10 +51,10 @@ fn shape_layer(sh: ShapeLayer) -> Layer {
 #[test]
 fn saved_paths_work_path_and_clipping_roundtrip() {
     let mut d = doc();
-    d.paths.push(NamedPath { name: "Outline".into(), path: path(), psd_raw: None });
+    d.paths.push(NamedPath { name: "Outline".into(), path: path(), psd_raw: None, symmetry: None });
     let mut inv = path();
     inv.inverted = true;
-    d.paths.push(NamedPath { name: "Inverted".into(), path: inv, psd_raw: None });
+    d.paths.push(NamedPath { name: "Inverted".into(), path: inv, psd_raw: None, symmetry: None });
     d.work_path = Some(Path::new(vec![Subpath::polygon(&[(0.0, 0.0), (128.0, 0.0), (128.0, 128.0)])]));
     d.clipping_path = Some(photocraft_doc::ClippingPath { name: "Outline".into(), flatness: 0.0 });
     let b = roundtrip(&d);
@@ -80,7 +80,7 @@ fn saved_paths_work_path_and_clipping_roundtrip() {
 #[test]
 fn clipping_path_resource_2999_unchanged_flatness_only_and_new_export() {
     let mut d = doc();
-    d.paths.push(NamedPath { name: "Outline".into(), path: path(), psd_raw: None });
+    d.paths.push(NamedPath { name: "Outline".into(), path: path(), psd_raw: None, symmetry: None });
     d.clipping_path = Some(photocraft_doc::ClippingPath { name: "Outline".into(), flatness: 2.5 });
 
     // New export: writes Pascal name + 16.16 fixed flatness.
@@ -129,8 +129,8 @@ fn clipping_path_resource_2999_unchanged_flatness_only_and_new_export() {
 #[test]
 fn clipping_path_resource_2999_duplicate_and_rename_parity() {
     let mut d = doc();
-    d.paths.push(NamedPath { name: "Outline".into(), path: path(), psd_raw: None });
-    d.paths.push(NamedPath { name: "Other".into(), path: path(), psd_raw: None });
+    d.paths.push(NamedPath { name: "Outline".into(), path: path(), psd_raw: None, symmetry: None });
+    d.paths.push(NamedPath { name: "Other".into(), path: path(), psd_raw: None, symmetry: None });
     d.clipping_path = Some(photocraft_doc::ClippingPath { name: "Outline".into(), flatness: 1.0 });
 
     let fresh_bytes = export(&d, "x.psd", &ExportOptions::default()).unwrap().bytes;
