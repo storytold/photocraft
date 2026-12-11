@@ -694,6 +694,24 @@ fn size_applies_at_layer_and_selection_scope() {
     }
 }
 
+/// A layer scaled unevenly, as PSD type often is (#5858: 100% wide, 65% high), shows its size and
+/// leading at its vertical scale, as the reference application does; turning it does not change them.
+#[test]
+fn unevenly_scaled_type_shows_size_and_leading_at_its_vertical_scale() {
+    use craft::text::ui::character::Leading;
+    let mut app = new_app();
+    let id = LayerId(app.run("type.create", json!({"text": "Banner", "size": 40, "x": 300, "y": 420})).unwrap()["layer"].as_u64().unwrap());
+    app.run("type.setStyle", json!({"layer": id.0, "leading": 60})).unwrap();
+    let _ = app.session.select_layer(id);
+    for (m, shown) in [([1.0, 0.0, 0.0, 0.5], (20.0, 30.0)), ([0.5, 0.0, 0.0, 1.0], (40.0, 60.0)), ([0.0, 0.5, -1.0, 0.0], (40.0, 60.0))] {
+        app.run("type.edit", json!({"layer": id.0, "transform": [m[0], m[1], m[2], m[3], 300.0, 420.0]})).unwrap();
+        let v = super::values::character_values(&app);
+        let size = v.size.unwrap();
+        let Some(Leading::Fixed(leading)) = v.leading else { panic!("{m:?}: leading {:?}", v.leading) };
+        assert!((size - shown.0).abs() < 1e-3 && (leading - shown.1).abs() < 1e-3, "{m:?}: shows {size} / {leading}, wants {shown:?}");
+    }
+}
+
 fn history_len(h: &Harness<'static, Box<PhotocraftApp>>) -> usize {
     h.state().session.active().unwrap().history.entries().len()
 }
