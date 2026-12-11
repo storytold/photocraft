@@ -46,9 +46,9 @@ fn type_radius(h: &mut Harness<'static, Box<PhotocraftApp>>, label: &str, text: 
     h.run_steps(3);
 }
 
-fn options(app: &PhotocraftApp) -> (f32, f32, bool) {
+fn options(app: &PhotocraftApp) -> (f32, f32) {
     let o = &app.ui.tool_options;
-    (o.star_outer_corner_radius, o.star_inner_corner_radius, o.star_corner_radii_linked)
+    (o.star_outer_corner_radius, o.star_inner_corner_radius)
 }
 
 fn active_shape(app: &PhotocraftApp) -> &ShapeLayer {
@@ -69,19 +69,19 @@ fn radii(shape: &ShapeLayer) -> (f64, f64) {
 #[test]
 fn star_radius_options_link_only_on_edit_and_round_the_next_drag() {
     let mut h = bar();
-    assert_eq!(options(h.state()), (0.0, 0.0, true));
+    assert_eq!(options(h.state()), (0.0, 0.0));
     type_radius(&mut h, OUTER, "20");
-    assert_eq!(options(h.state()), (20.0, 20.0, true));
+    assert_eq!(options(h.state()), (20.0, 20.0));
 
     h.get_by_label(LINK).click();
     h.run_steps(3);
     type_radius(&mut h, INNER, "5");
-    assert_eq!(options(h.state()), (20.0, 5.0, false));
+    assert_eq!(options(h.state()), (20.0, 5.0));
     h.get_by_label(LINK).click();
     h.run_steps(3);
-    assert_eq!(options(h.state()), (20.0, 5.0, true));
+    assert_eq!(options(h.state()), (20.0, 5.0));
     type_radius(&mut h, INNER, "6");
-    assert_eq!(options(h.state()), (6.0, 6.0, true));
+    assert_eq!(options(h.state()), (6.0, 6.0));
 
     let app = h.state_mut();
     app.sync_views();
@@ -97,16 +97,38 @@ fn star_radius_options_link_only_on_edit_and_round_the_next_drag() {
 }
 
 #[test]
+fn star_radius_link_stays_off_after_resetting_another_tool_and_applying_a_preset() {
+    let mut h = bar();
+    type_radius(&mut h, OUTER, "20");
+    h.get_by_label(LINK).click();
+    h.run_steps(3);
+
+    crate::tools::tool_reset::reset_options(&mut h.state_mut().ui.tool_options, Tool::Brush);
+    type_radius(&mut h, INNER, "5");
+    assert_eq!(options(h.state()), (20.0, 5.0));
+
+    let app = h.state_mut();
+    app.run("tool.presets.new", json!({"name": "Star test preset", "tool": Tool::Star.id(), "options": {"toolOptions": {"star_outer_corner_radius": 24.0}}}))
+        .unwrap();
+    crate::panels::preset_panels::select_tool_preset(app, "Star test preset");
+    h.run_steps(3);
+    assert_eq!(options(h.state()), (24.0, 5.0));
+
+    type_radius(&mut h, INNER, "7");
+    assert_eq!(options(h.state()), (24.0, 7.0));
+}
+
+#[test]
 fn both_star_radius_fields_use_the_closest_value_alert() {
     let mut h = bar();
     type_radius(&mut h, INNER, "99999999");
-    assert_eq!(options(h.state()), (150000.0, 150000.0, true));
+    assert_eq!(options(h.state()), (150000.0, 150000.0));
     assert_eq!(crate::dialogs::alerts::alerts(h.state()).len(), 1);
     h.get_by_label("OK").click();
     h.run_steps(4);
 
     type_radius(&mut h, OUTER, "-5");
-    assert_eq!(options(h.state()), (0.0, 0.0, true));
+    assert_eq!(options(h.state()), (0.0, 0.0));
     assert_eq!(crate::dialogs::alerts::alerts(h.state()).len(), 1);
 }
 

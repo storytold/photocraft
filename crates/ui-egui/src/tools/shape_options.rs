@@ -11,6 +11,7 @@ use craft::ui::dialog::{Alert, HostedAlert};
 use craft::ui::display::Divider;
 use craft::ui::form::Field;
 use craft::ui::runtime::env::{Env, Label};
+use craft::ui::runtime::memory::{global, with_session};
 use craft::ui::text::{RangeAlert, link_toggle};
 use photocraft_doc::{Fill, LayerContent};
 use photocraft_engine::presets::PresetsExt;
@@ -179,14 +180,21 @@ fn tool_extras(app: &mut PhotocraftApp, ui: &mut egui::Ui, tool: Tool) {
         use crate::option_cells::{number, range_alert};
 
         Divider::vertical().show(ui);
-        let linked = app.ui.tool_options.star_corner_radii_linked;
+        // Reset Tool and tool presets rebuild the serialized options. The link
+        // belongs to the session and starts linked when the application opens.
+        let link_slot = global("photocraft.star.corner_radii_unlinked", ());
+        let linked = with_session(ui.ctx(), link_slot, |unlinked: &mut bool| !*unlinked);
         let outer =
             number(tl!("Outer Corner Radius"), bind_tracked!(app.ui.tool_options => star_outer_corner_radius), RADIUS_RANGE).unit("px").popup_slider().show(ui);
         if linked && (outer.events.committed().is_some() || outer.out_of_range.is_some()) {
             app.ui.tool_options.star_inner_corner_radius = app.ui.tool_options.star_outer_corner_radius;
         }
 
-        link_toggle(tl!("Link Star Corner Radii"), bind_tracked!(app.ui.tool_options => star_corner_radii_linked)).show(ui);
+        let mut next_linked = linked;
+        link_toggle(tl!("Link Star Corner Radii"), Bind::bound(&mut next_linked)).show(ui);
+        if next_linked != linked {
+            with_session(ui.ctx(), link_slot, |unlinked: &mut bool| *unlinked = !next_linked);
+        }
 
         let inner =
             number(tl!("Inner Corner Radius"), bind_tracked!(app.ui.tool_options => star_inner_corner_radius), RADIUS_RANGE).unit("px").popup_slider().show(ui);
