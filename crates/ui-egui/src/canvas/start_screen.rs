@@ -4,12 +4,17 @@
 use craft::behavior::IconId;
 use craft::ui::contract::Bind;
 use craft::ui::runtime::env::Label;
+use craft::ui::runtime::overlay::{self, OpenFilter};
 use craft::ui::shell::{StartAction, StartLink, StartScreen};
 
 use super::PhotocraftApp;
 
 /// Recent files listed on the Home screen.
 const HOME_RECENT: usize = 11;
+
+/// The recent cards keep one size, as many to a row as fit (six on a desktop window), instead of growing to fill it:
+/// a factor on the card thumbnail.
+const HOME_CARD_ZOOM: f32 = 1.65;
 
 /// The Home screen in the document area. The recent list is empty on the web, which has no paths to reopen, and with
 /// Show Home Recent Files off.
@@ -29,6 +34,7 @@ pub(super) fn start_screen(app: &mut PhotocraftApp, ui: &mut egui::Ui) {
             .links(&links[..])
             .home_layout(Label::from(crate::native_menu::APP_NAME), &footer[..])
             .max_recent(HOME_RECENT)
+            .card_zoom(HOME_CARD_ZOOM)
             .drop_hint(Label::from(tl!("Drop an image or PSD anywhere to open it.")))
             .show(ui)
             .actions
@@ -47,6 +53,14 @@ pub(super) fn start_screen(app: &mut PhotocraftApp, ui: &mut egui::Ui) {
         if action == StartAction::New {
             crate::new_doc_ui::open(app);
         }
+    }
+    if !app.session.documents().is_empty()
+        && !app.dialog_open()
+        && !ctx.any_popup_open()
+        && !overlay::any_open(&ctx, OpenFilter::Keys)
+        && crate::window_keys::take_escape(&ctx)
+    {
+        app.ui.chrome.home = None;
     }
 }
 
@@ -75,16 +89,19 @@ fn links() -> [StartLink; 2] {
 fn footer_links() -> [StartLink; 3] {
     [
         StartLink::url(tl!("Website"), Some(IconId::new("link")), crate::links::APP_PAGE),
-        StartLink::url(tl!("Discord"), Some(IconId::new("globe")), crate::links::DISCORD),
-        StartLink::url(tl!("GitHub"), Some(IconId::new("globe")), crate::links::GITHUB),
+        // A speech bubble and a chain link, as the rail showed before the framework move (#15449).
+        StartLink::url(tl!("Discord"), Some(IconId::new("note")), crate::links::DISCORD),
+        StartLink::url(tl!("GitHub"), Some(IconId::new("link_layers")), crate::links::GITHUB),
     ]
 }
 
 /// Shows Home over the open documents, or leaves it for them: the rule of the options bar's Home button, the Home
-/// rail's Home link and `window.home`. With no document open there is nothing behind Home, so it does nothing.
+/// rail's Home link and `window.home`. With no document open it reveals Home over the empty workspace; the selected
+/// Home rail link stays on Home.
 pub(crate) fn toggle_home(app: &mut PhotocraftApp) {
     let documents = app.session.documents().len();
     if documents == 0 {
+        app.ui.chrome.reveal_home(0);
         return;
     }
     let auto = app.session.prefs().general.auto_show_home_screen;
@@ -92,6 +109,31 @@ pub(crate) fn toggle_home(app: &mut PhotocraftApp) {
     app.ui.chrome.home = if up { None } else { Some(documents) };
 }
 
+/// What owned Escape before or after the UI ran. Checking both prevents a closing popup or surrendering field from
+/// handing the same press to Home.
+pub(crate) fn home_escape_blocked(app: &PhotocraftApp, ctx: &egui::Context) -> bool {
+    app.dialog_open()
+        || ctx.any_popup_open()
+        || ctx.text_edit_focused()
+        || craft::ui::runtime::focus::keyboard_in_menu(ctx)
+        || crate::screen_picker::busy(app)
+        || crate::jobs_ui::foreground_save(app).is_some()
+}
+
+/// Takes only an unowned Home Escape, after dialogs, menus and text fields had their turn.
+pub(crate) fn escape_home(app: &mut PhotocraftApp, ctx: &egui::Context, blocked_before: bool) -> bool {
+    if blocked_before || home_escape_blocked(app, ctx) || !app.home_screen_up() || !crate::window_keys::take_escape(ctx) {
+        return false;
+    }
+    app.ui.chrome.dismiss_home(app.session.documents().len());
+    ctx.request_repaint();
+    true
+}
+
 #[cfg(test)]
 #[path = "start_screen/tests.rs"]
 mod tests;
+
+#[cfg(test)]
+#[path = "../home_screen_escape_tests.rs"]
+mod home_screen_escape_tests;

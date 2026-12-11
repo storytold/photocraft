@@ -6,15 +6,15 @@ use craft::imaging::layer_style::{BlendIf, BlendIfRange};
 use craft::layers::ui::filter::LayerFilter;
 use craft::layers::ui::tree::LayerTree;
 
-use super::tests::{app_with_layer, cancel, edit};
-use super::{DialogId, open};
+use super::super::open;
+use super::{DialogId, app_with_layer, cancel, edit};
 use crate::PhotocraftApp;
 use crate::panels::layers_tree::PhotoLayers;
 
 /// The Layers panel's model of the active document, after a canvas pass built the dialog's preview.
 fn panel(app: &mut PhotocraftApp) -> PhotoLayers {
     let idx = app.session.active_index().unwrap();
-    let _ = super::display_doc(app, idx);
+    let _ = super::super::display_doc(app, idx);
     let st = app.session.active().unwrap();
     PhotoLayers::new(app, st, &LayerFilter::default(), false, None)
 }
