@@ -32,7 +32,9 @@ impl std::fmt::Display for TestDir {
 /// An empty folder of its own; `name` is kept in its name to tell the tests' folders apart.
 pub(super) fn tmp(name: &str) -> TestDir {
     let guard = tempfile::Builder::new().prefix(&format!("photocraft-pkgenabled-{name}-")).tempdir().unwrap();
-    let path = guard.path().to_string_lossy().replace('\\', "/");
+    let path = guard.path().to_string_lossy().into_owned();
+    // A backslash is Windows' separator, spelt `/` there as command results spell it; on Unix it is a name byte.
+    let path = if cfg!(windows) { path.replace('\\', "/") } else { path };
     TestDir { path, _guard: guard }
 }
 
