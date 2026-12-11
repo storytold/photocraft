@@ -71,7 +71,8 @@ pub struct OpenParams {
 pub struct PlaceParams {
     /// Path beneath the configured automation read root: relative (forward slashes) or absolute.
     pub path: String,
-    /// Document index from `session_list` (default: the active document).
+    /// Headless mode only: document index from `session_list` (default: the active document).
+    /// Bridge mode rejects `index`.
     #[serde(default)]
     pub index: Option<usize>,
     /// Scale as a percentage; defaults to fitting a file larger than the canvas.
@@ -864,7 +865,10 @@ impl PhotocraftMcp {
     async fn doc_place(&self, Parameters(p): Parameters<PlaceParams>) -> Result<CallToolResult, McpError> {
         let opts = place_options(&p);
         let (path, index) = (p.path, p.index);
-        self.headless_op(move |h| h.place(index, &path, &opts)).await.map_or_else(|| Ok(fail(HEADLESS_FILE_TOOL_ERROR)), to_result)
+        if self.headless_session().is_none() {
+            return self.bridge_scoped_read("app.place", path, index, opts).await;
+        }
+        self.headless_op(move |h| h.place(index, &path, &opts)).await.map_or_else(|| Ok(no_backend()), to_result)
     }
 
     #[tool(
@@ -877,7 +881,10 @@ impl PhotocraftMcp {
         }
         let opts = Value::Object(opts);
         let (path, index) = (p.path, p.index);
-        self.headless_op(move |h| h.replace_smart_object(index, &path, &opts)).await.map_or_else(|| Ok(fail(HEADLESS_FILE_TOOL_ERROR)), to_result)
+        if self.headless_session().is_none() {
+            return self.bridge_scoped_read("app.replaceSmartObject", path, index, opts).await;
+        }
+        self.headless_op(move |h| h.replace_smart_object(index, &path, &opts)).await.map_or_else(|| Ok(no_backend()), to_result)
     }
 
     #[tool(
@@ -1274,6 +1281,20 @@ impl PhotocraftMcp {
             waiter.report((i + 1) as f64, total as f64, "").await;
         }
         Ok(ok_json(&json!({"completed": results.len() - failed, "failed": failed, "results": results})))
+    }
+
+    /// `doc_place` and `doc_replace_smart_object` in bridge mode: the app's own scoped method
+    /// (`app.place`, `app.replaceSmartObject`) reads `path` beneath the read root the app holds.
+    /// The app edits the document it shows, so an `index` is refused rather than ignored.
+    async fn bridge_scoped_read(&self, method: &'static str, path: String, index: Option<usize>, mut params: Value) -> Result<CallToolResult, McpError> {
+        let Some(b) = self.bridge_client() else {
+            return Ok(no_backend());
+        };
+        if index.is_some() {
+            return Ok(fail("`index` is only supported in headless mode; the app edits its active document"));
+        }
+        params["path"] = json!(path);
+        to_result(b.call(method, params).await)
     }
 
     /// `jobs.list` / `jobs.cancel` in either backend; `read` picks the bridge's retry rule.

@@ -1153,6 +1153,7 @@ async fn fake_app_with_screenshot(screenshot_png: Option<Vec<u8>>) -> (String, t
                     json!({"id": id, "ok": true, "result": {"ran": req["params"]["command"], "params": req["params"]["params"], "wait": req["params"]["wait"]}})
                 }
                 "app.save" => json!({"id": id, "ok": true, "result": {"saved": req["params"]}}),
+                "app.place" | "app.replaceSmartObject" => json!({"id": id, "ok": true, "result": {"method": method, "params": req["params"]}}),
                 "engine.commands" => {
                     json!({"id": id, "ok": true, "result": [{"id": "file.new", "label": "New…", "enabled": true}]})
                 }
@@ -1327,13 +1328,7 @@ async fn bridge_previews_reject_document_indices() {
     assert_eq!(schema.get("additionalProperties"), Some(&json!(false)));
 }
 
-pub(super) const HEADLESS_FILE_TOOLS: [(&str, &str); 5] = [
-    ("doc_place", "path"),
-    ("doc_replace_smart_object", "path"),
-    ("doc_import_data_sets", "path"),
-    ("doc_export_layers", "dir"),
-    ("doc_export_data_sets", "dir"),
-];
+pub(super) const HEADLESS_FILE_TOOLS: [(&str, &str); 3] = [("doc_import_data_sets", "path"), ("doc_export_layers", "dir"), ("doc_export_data_sets", "dir")];
 
 #[tokio::test(flavor = "multi_thread")]
 async fn bridge_hides_and_refuses_headless_file_tools() {
@@ -1355,6 +1350,32 @@ async fn bridge_hides_and_refuses_headless_file_tools() {
     let commands: Vec<_> =
         seen.iter().filter_map(|request| request["method"].as_str()).filter(|method| !matches!(*method, "auth" | "auth.challenge")).collect();
     assert_eq!(commands, ["ui.inspect"]);
+}
+
+/// In bridge mode `doc_place` and `doc_replace_smart_object` reach the app's scoped methods with
+/// the tool's arguments under the control protocol's names. The app edits the document it shows,
+/// so a call with the headless-only `index` is refused before it reaches the app.
+#[tokio::test(flavor = "multi_thread")]
+async fn bridge_places_and_replaces_through_the_apps_scoped_methods() {
+    let (addr, app) = fake_app().await;
+    let client = connect(PhotocraftMcp::bridge(&addr, CONTROL_TOKEN).unwrap()).await;
+    let tools = client.list_all_tools().await.unwrap();
+    for name in ["doc_place", "doc_replace_smart_object"] {
+        assert!(tools.iter().any(|tool| tool.name == name), "{name} is listed in bridge mode");
+    }
+    let placed = json_of(&call(&client, "doc_place", json!({"path": "art/logo.png", "scale": 50, "center": [10, 20], "approve_high_memory": true})).await);
+    assert_eq!(placed, json!({"method": "app.place", "params": {"path": "art/logo.png", "scale": 50.0, "center": [10.0, 20.0], "approveHighMemory": true}}));
+    let replaced = json_of(&call(&client, "doc_replace_smart_object", json!({"path": "art/logo-v2.png", "layer": "Logo"})).await);
+    assert_eq!(replaced, json!({"method": "app.replaceSmartObject", "params": {"path": "art/logo-v2.png", "layer": "Logo"}}));
+    for name in ["doc_place", "doc_replace_smart_object"] {
+        let refused = call(&client, name, json!({"path": "art/logo.png", "index": 1})).await;
+        assert_eq!(refused.is_error, Some(true), "{name}: {}", text(&refused));
+        assert!(text(&refused).contains("`index`"), "{name}: {}", text(&refused));
+    }
+    client.cancel().await.unwrap();
+    let seen = tokio::time::timeout(std::time::Duration::from_secs(5), app).await.unwrap().unwrap();
+    let methods: Vec<_> = seen.iter().filter_map(|request| request["method"].as_str()).filter(|method| !matches!(*method, "auth" | "auth.challenge")).collect();
+    assert_eq!(methods, ["app.place", "app.replaceSmartObject"], "a call with `index` did not reach the app");
 }
 
 #[tokio::test(flavor = "multi_thread")]
@@ -1639,6 +1660,8 @@ async fn convention_tool_hints_match_what_each_tool_does() {
         ("jobs_list", READ),
         ("doc_new", ADDS),
         ("doc_open", ADDS),
+        ("doc_place", ADDS),
+        ("doc_replace_smart_object", EDITS),
         ("doc_select", (false, false, true)),
         ("doc_save", EDITS),
         ("doc_export", EDITS),
@@ -1647,13 +1670,7 @@ async fn convention_tool_hints_match_what_each_tool_does() {
         ("command_batch", EDITS),
         ("jobs_cancel", EDITS),
     ];
-    let headless_only = [
-        ("doc_place", ADDS),
-        ("doc_export_layers", ADDS),
-        ("doc_export_data_sets", ADDS),
-        ("doc_replace_smart_object", EDITS),
-        ("doc_import_data_sets", EDITS),
-    ];
+    let headless_only = [("doc_export_layers", ADDS), ("doc_export_data_sets", ADDS), ("doc_import_data_sets", EDITS)];
     let bridge_only =
         [("ui_inspect", READ), ("ui_screenshot", READ), ("ui_pointer", EDITS), ("ui_menu_invoke", EDITS), ("ui_set", EDITS), ("control_call", EDITS)];
     for (mode, server, extra) in [

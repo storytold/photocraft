@@ -39,6 +39,9 @@
 //!   Raises the window first (default) because occluded macOS windows stop rendering
 //! - `ui.focus`: bring the main window to the front
 //! - `app.open {path}` / `app.save {path}`: relative file I/O under the automation roots; reply with `warnings`
+//! - `app.place {path, scale?, fit?, center?, approveHighMemory?, wait?}` / `app.replaceSmartObject {path, layer?}`:
+//!   place a file from the read root into the active document, or replace a Smart Object's contents from one;
+//!   the capability-scoped `file.placeEmbedded` and `layer.smartObjects.replaceContents`, which stay refused
 //! - `app.quit`
 //! - `jobs.list` / `jobs.cancel {job?}`: background jobs (#210) with progress; cancel one (or all).
 //!   `engine.execute`, `ui.menu.invoke` and `ui.dialog.confirm` wait for a command that runs as a
@@ -132,7 +135,9 @@ mod tests;
 
 pub(super) const METHODS: &[&str] = &[
     "app.open",
+    "app.place",
     "app.quit",
+    "app.replaceSmartObject",
     "app.save",
     "engine.commands",
     "engine.execute",

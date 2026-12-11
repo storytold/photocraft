@@ -35,7 +35,7 @@ fn annotated(mut tool: Tool) -> Tool {
 }
 
 fn tool_available(name: &str, headless: bool) -> bool {
-    headless || !matches!(name, "doc_place" | "doc_replace_smart_object" | "doc_import_data_sets" | "doc_export_layers" | "doc_export_data_sets")
+    headless || !matches!(name, "doc_import_data_sets" | "doc_export_layers" | "doc_export_data_sets")
 }
 
 impl PhotocraftMcp {
