@@ -878,6 +878,107 @@ pub fn finish_custom_shape(app: &mut PhotocraftApp, rect: [f64; 4], keep: bool, 
 
 // ------------------------------------------------------------------ Tool Presets
 
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash, craft::ui::contract::CommandSet)]
+#[command(prefix = "toolPresetsPanel")]
+enum ToolPresetsMenu {
+    #[command(label = "New Tool Preset…")]
+    New,
+    #[command(label = "Delete Tool Preset")]
+    Delete,
+    #[command(label = "Show All Tool Presets")]
+    ShowAll,
+    #[command(label = "Show Current Tool Presets")]
+    ShowCurrent,
+    #[command(label = "Reset Tool")]
+    ResetTool,
+    #[command(label = "Reset All Tools")]
+    ResetAll,
+    #[command(label = "Preset Manager…")]
+    Manager,
+}
+
+const TOOL_PRESETS_MENU: &[Option<ToolPresetsMenu>] = &[
+    Some(ToolPresetsMenu::New),
+    None,
+    Some(ToolPresetsMenu::Delete),
+    None,
+    Some(ToolPresetsMenu::ShowAll),
+    Some(ToolPresetsMenu::ShowCurrent),
+    None,
+    Some(ToolPresetsMenu::ResetTool),
+    Some(ToolPresetsMenu::ResetAll),
+    None,
+    Some(ToolPresetsMenu::Manager),
+];
+
+#[cfg(test)]
+#[path = "tool_presets_panel_menu_tests.rs"]
+mod tool_presets_panel_menu_tests;
+
+pub(crate) fn tool_presets_rows(_: &PhotocraftApp) -> Vec<PanelRow> {
+    TOOL_PRESETS_MENU.iter().map(|row| row.map_or(PanelRow::Separator, |command| PanelRow::Command(command.into()))).collect()
+}
+
+fn has_selected_tool_preset(app: &PhotocraftApp) -> bool {
+    app.ui.presets_ui.selected.get(TOOL_PRESETS.id).is_some_and(|name| {
+        let only = current_tool_only(app);
+        let current = app.ui.tool;
+        app.session.presets().tool_presets.iter().any(|preset| preset.name == *name && (!only || Tool::from_name(&preset.tool) == Some(current)))
+    })
+}
+
+pub(crate) fn tool_presets_source_states(app: &PhotocraftApp, name: &'static str) -> Arc<crate::app::framework::SourceStates> {
+    let only = current_tool_only(app);
+    let selected = has_selected_tool_preset(app);
+    let lang = crate::i18n::current();
+    crate::app::framework::derived_states(app, name, &(only, selected, lang.code()), || {
+        TOOL_PRESETS_MENU
+            .iter()
+            .flatten()
+            .map(|&command| {
+                let state = match command {
+                    ToolPresetsMenu::New => CommandState::new().title(tl!("New Tool Preset…")),
+                    ToolPresetsMenu::Delete => CommandState::new().enabled(selected).title(tl!("Delete Tool Preset")),
+                    ToolPresetsMenu::ShowAll => CommandState::new().checked(!only).title(tl!("Show All Tool Presets")),
+                    ToolPresetsMenu::ShowCurrent => CommandState::new().checked(only).title(tl!("Show Current Tool Presets")),
+                    ToolPresetsMenu::ResetTool => CommandState::new().title(tl!("Reset Tool")),
+                    ToolPresetsMenu::ResetAll => CommandState::new().title(tl!("Reset All Tools")),
+                    ToolPresetsMenu::Manager => CommandState::new().title(tl!("Preset Manager…")),
+                };
+                (command.into(), state)
+            })
+            .collect()
+    })
+}
+
+pub(crate) fn tool_presets_run(app: &mut PhotocraftApp, ctx: &egui::Context, command: &CommandRef) -> bool {
+    let Some(command) = ToolPresetsMenu::from_ref(command) else { return false };
+    match command {
+        ToolPresetsMenu::New => apply(app, ctx, TOOL_PRESETS, &[], &[], vec![PresetEvent::Footer(PresetFooterEvent::New)]),
+        ToolPresetsMenu::Delete if has_selected_tool_preset(app) => {
+            apply(app, ctx, TOOL_PRESETS, &[], &[], vec![PresetEvent::Footer(PresetFooterEvent::Delete)]);
+        }
+        ToolPresetsMenu::Delete => {
+            app.ui.status = tl!("Select a tool preset shown in the list first.").to_owned();
+            app.ui.status_error = true;
+        }
+        ToolPresetsMenu::ShowAll | ToolPresetsMenu::ShowCurrent => remember_current_tool_only(app, command == ToolPresetsMenu::ShowCurrent),
+        ToolPresetsMenu::ResetTool | ToolPresetsMenu::ResetAll | ToolPresetsMenu::Manager => {
+            let id = match command {
+                ToolPresetsMenu::ResetTool => "tool.reset",
+                ToolPresetsMenu::ResetAll => "tool.resetAll",
+                _ => "edit.presets.presetManager",
+            };
+            if let Err(error) = crate::menus::invoke(app, ctx, id, json!({})) {
+                app.ui.status = error;
+                app.ui.status_error = true;
+            }
+        }
+    }
+    ctx.request_repaint();
+    true
+}
+
 /// Window › Tool Presets: a click applies the preset's tool and options. Current Tool Only lists the current tool's
 /// presets.
 pub fn tool_presets_panel(app: &mut PhotocraftApp, ui: &mut egui::Ui) {

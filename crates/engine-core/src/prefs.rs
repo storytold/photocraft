@@ -604,13 +604,16 @@ pub use saved::{LEGACY_PREFS_FILE, SavedPrefs, SavedPrefsExt, parse_legacy_prefs
 #[cfg(not(target_arch = "wasm32"))]
 pub use saved::{read_saved, settle_loaded, store_options};
 pub use shortcuts::{
-    ALTERNATE_SHORTCUTS, BindKind, INVALID_MENU_KEY, LEGACY_CHANNEL_SHORTCUTS, LEGACY_UNDO_SHORTCUTS, MAX_ALTERNATES, MIXER_BRUSH_COMMANDS,
-    PLAY_SHORTCUT_PREFIX, ShortcutSet, TEMPORARY_TOOLS, alternate_keys, bindable_items, conflicts, default_alternates, is_action_key, is_default_key,
-    is_menu_command, menu_key_allowed, normalize_shortcut, replaced_by_legacy_channel_keys, reserved_shortcut, undo_key,
+    ALTERNATE_SHORTCUTS, BindKind, INVALID_MENU_KEY, LEGACY_UNDO_SHORTCUTS, LOAD_SLOTS, LegacyChannelLayout, MAX_ALTERNATES, MIXER_BRUSH_COMMANDS,
+    PLAY_SHORTCUT_PREFIX, ShortcutSet, TARGET_SLOTS, TEMPORARY_TOOLS, alternate_keys, bindable_items, conflicts, default_alternates, is_action_key,
+    is_default_key, is_menu_command, legacy_channel_key, legacy_channel_layout, legacy_channel_shortcuts, legacy_channel_slot, menu_key_allowed,
+    normalize_shortcut, replaced_by_legacy_channel_keys, reserved_shortcut, undo_key,
 };
 use store::read_lenient;
 pub use store::{InvalidPref, PREFS_VERSION, PrefsStore, read_section};
-pub use validate::{HIDDEN_UNTIL_IMPLEMENTED, LINUX_ONLY, SECTIONS, choices, gpu_adapter_matches, gridline_range, is_color, is_hidden, parse_hex, range};
+pub use validate::{
+    HIDDEN_UNTIL_IMPLEMENTED, LINUX_ONLY, SECTIONS, choices, gpu_adapter_matches, gridline_range, is_color, is_hidden, normalize_global_light, parse_hex, range,
+};
 #[path = "prefs/theme_ids.rs"]
 pub mod theme_ids;
 use validate::{check_value, get_path, keyed, set_path};
@@ -1870,8 +1873,9 @@ pub struct Preferences {
     /// launch ([`PrefsStore::launch`]). Not saved, and no later edit changes it.
     #[serde(skip)]
     pub legacy_undo_keys: bool,
-    /// Edit › Keyboard Shortcuts › Use Legacy Channel Shortcuts (#14325): in an RGB document
-    /// ⌘1…⌘7 target the channels one key lower ([`LEGACY_CHANNEL_SHORTCUTS`]). Takes effect at once.
+    /// Edit › Keyboard Shortcuts › Use Legacy Channel Shortcuts (#14325, #18436): in RGB, CMYK, Lab and Grayscale
+    /// documents ⌘` and ⌘1…⌘9 target the channels, ⌥ with them loads them ([`legacy_channel_shortcuts`]). Takes
+    /// effect at once.
     pub use_legacy_channel_shortcuts: bool,
     pub menus: MenuCustomization,
     pub toolbar: ToolbarCustomization,
@@ -1947,6 +1951,17 @@ pub struct Preferences {
     pub script_events: ScriptEvents,
     /// Layer Mask Display Options: the layer mask rubylith's colour and opacity.
     pub layer_mask_overlay: LayerMaskOverlay,
+    /// Layer › Layer Style › Global Light… default for new documents.
+    #[serde(default, deserialize_with = "global_light")]
+    pub global_light: photocraft_doc::GlobalLight,
+}
+
+fn global_light<'de, D: serde::Deserializer<'de>>(d: D) -> std::result::Result<photocraft_doc::GlobalLight, D::Error> {
+    let saved = photocraft_doc::GlobalLight::deserialize(d)?;
+    if !saved.angle.is_finite() || !saved.altitude.is_finite() {
+        return Err(serde::de::Error::custom("global light must be finite numbers"));
+    }
+    Ok(normalize_global_light(saved))
 }
 
 impl Preferences {

@@ -24,6 +24,9 @@ use crate::commands::CommandSpec;
 use crate::file_cmds::{file_name, flattened, flattened_checked, import, import_with_options, list_images, read_file, read_file_limited};
 use crate::{EngineError, Result, Session};
 
+/// The sources as Manually Set EV sees them before the merge (#14013).
+pub mod hdr_sources;
+
 /// Wall-clock timer for the `ms` fields of results (always 0 on the web, where
 /// `std::time::Instant` is unavailable).
 pub(crate) struct Stopwatch(#[cfg(not(target_arch = "wasm32"))] std::time::Instant);
@@ -1215,7 +1218,9 @@ fn photomerge(s: &mut Session, p: &Value) -> Result<Value> {
                 if fill {
                     ctx.progress(0.85, "Photomerge: filling edges");
                     let filled = content_aware_fill(&b.composite, canvas);
-                    doc.layers.push(Layer::new("Content-Aware Fill", LayerContent::Raster(filled)));
+                    // The filled layer is named after the first source, and the transparent area it filled stays selected.
+                    doc.layers.push(Layer::new(format!("{} (merged)", srcs[0].name), LayerContent::Raster(filled)));
+                    doc.selection = uncovered_selection(&b.composite, canvas);
                 }
             } else {
                 for (k, px) in warped.into_iter().enumerate().rev() {
@@ -1300,6 +1305,27 @@ fn open_photomerge_result(s: &mut Session, doc: Document, unblended: Option<Docu
         (true, true) => {}
     }
     idx
+}
+
+/// A pixel selection of the composite's fully transparent pixels inside the canvas, the ones
+/// `content_aware_fill` fills, or `None` when every pixel is covered.
+fn uncovered_selection(comp: &Surface, canvas: Rect) -> Option<Surface> {
+    let n = comp.format().channels();
+    let mut sel = Surface::new(PixelFormat::GRAY8);
+    let mut any = false;
+    for y in canvas.y0..canvas.y1 {
+        let row = Rect::new(canvas.x0, y, canvas.x1, y + 1);
+        let hole: Vec<f32> = comp.read_region(row).chunks_exact(n).map(|q| if q[n - 1] > 0.0 { 0.0 } else { 1.0 }).collect();
+        if hole.iter().any(|&v| v > 0.0) {
+            sel.write_region(row, &hole);
+            any = true;
+        }
+    }
+    if !any {
+        return None;
+    }
+    sel.prune();
+    Some(sel)
 }
 
 /// Fills the transparent areas of a composite (inside its bounding rectangle) with
@@ -1387,7 +1413,7 @@ fn merge_to_hdr(s: &mut Session, p: &Value) -> Result<Value> {
     }
     let (w, h) = (srcs[0].w, srcs[0].h);
     if srcs.iter().any(|s| s.w != w || s.h != h) {
-        return Err(EngineError::Other("the exposures must have the same pixel dimensions".into()));
+        return Err(EngineError::Other("Images to be merged must be the same size".into()));
     }
     let area = Rect::new(0, 0, w as i32, h as i32);
     let mut imgs: Vec<Vec<[f32; 4]>> = srcs
@@ -1693,6 +1719,8 @@ pub fn specs() -> Vec<CommandSpec> {
     ]
 }
 
+#[cfg(test)]
+mod photomerge_fill_layer_tests;
 #[cfg(test)]
 mod photomerge_layer_order_tests;
 #[cfg(test)]
