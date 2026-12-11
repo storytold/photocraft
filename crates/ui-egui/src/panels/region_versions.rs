@@ -512,6 +512,8 @@ mod tests {
     /// edits one leaves the rest replaying; a version that missed one would replay a stale bar or panel.
     #[test]
     fn what_a_region_shows_moves_only_its_version() {
+        // The Layers and Glyphs versions hold the served families, which other tests add to the process-wide catalog.
+        let _catalog = crate::served_fonts::steady_catalog();
         let mut app = PhotocraftApp::new(photocraft_engine::Session::new(), Default::default());
         let regions = |app: &PhotocraftApp| -> Vec<(&'static str, u64)> {
             let mut all: Vec<(&'static str, u64)> = [
@@ -721,6 +723,8 @@ mod tests {
     /// versions (#15493). While an action is recorded it is one, because the Actions panel lists the step.
     #[test]
     fn a_view_command_is_no_command_run_unless_an_action_is_recorded() {
+        // The Layers version holds the served families, which other tests add to the process-wide catalog.
+        let _catalog = crate::served_fonts::steady_catalog();
         let mut app = PhotocraftApp::new(photocraft_engine::Session::new(), Default::default());
         let ctx = egui::Context::default();
         let before = (app.commands_run, panel(&app, "layers"), panel(&app, "history"));
