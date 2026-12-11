@@ -8,6 +8,7 @@
 //! The Crop tool's options-bar presets (New / Delete Crop Preset…) are tool presets of the
 //! `"crop"` tool, as in Photoshop, so they also show in the Tool Presets panel.
 
+use crate::preset_store::PresetStoreExt;
 use crate::presets::PresetsExt;
 use crate::presets::presets_changed;
 use serde::{Deserialize, Serialize};
@@ -225,6 +226,115 @@ fn edit(s: &mut Session, p: &Value) -> Result<Value> {
     Ok(r)
 }
 
+/// Convert to Brush Preset takes only presets of this tool: the Brush tool's (`"brush"`, any case or spelling the
+/// shell uses, such as `"Brush Tool"`).
+pub fn converts_to_brush_preset(tool: &str) -> bool {
+    norm(tool) == "brush"
+}
+
+/// Deep-merge `patch` into `base` as `tools.setBrush` does: objects merge key by key, a one-key object with another
+/// key replaces an externally tagged enum's variant (`{"tile":…}` → `{"procedural":…}`), anything else replaces.
+fn merge_json(base: &mut Value, patch: &Value) {
+    match (base, patch) {
+        (Value::Object(b), Value::Object(p)) if b.len() == 1 && p.len() == 1 && b.keys().next() != p.keys().next() => {
+            *b = p.clone();
+        }
+        (Value::Object(b), Value::Object(p)) => {
+            for (k, v) in p {
+                match b.get_mut(k) {
+                    Some(bv) if bv.is_object() && v.is_object() => merge_json(bv, v),
+                    _ => {
+                        b.insert(k.clone(), v.clone());
+                    }
+                }
+            }
+        }
+        (b, p) => *b = p.clone(),
+    }
+}
+
+/// The brush choosing a tool preset gives: its stored `brush` laid over `current`, the way `tools.setBrush` lays a
+/// patch over the session brush (that command is in the paint crate). The bitmaps the stored brush does not name (the
+/// tip, the dual brush's tip, the texture's pattern) stay `current`'s, so a loaded tip keeps its pixels.
+fn preset_brush(current: &photocraft_paint::BrushSettings, patch: &Value, cmd: &str) -> Result<photocraft_paint::BrushSettings> {
+    let touches = |path: &[&str]| {
+        let mut v = patch;
+        for k in path {
+            match v.get(k) {
+                Some(x) => v = x,
+                None => return !v.is_object(),
+            }
+        }
+        true
+    };
+    let mut light = current.clone();
+    let tip = (!touches(&["tip"])).then(|| std::mem::take(&mut light.tip));
+    let dual_tip = (!touches(&["dualBrush", "tip"])).then(|| std::mem::take(&mut light.dual_brush.tip));
+    let pattern = (!touches(&["texture", "pattern"])).then(|| std::mem::take(&mut light.texture.pattern));
+    let mut v = serde_json::to_value(&light).map_err(|e| bad(cmd, e.to_string()))?;
+    merge_json(&mut v, patch);
+    let mut out: photocraft_paint::BrushSettings = serde_json::from_value(v).map_err(|e| bad(cmd, format!("the preset's brush is invalid: {e}")))?;
+    if let Some(t) = tip {
+        out.tip = t;
+    }
+    if let Some(t) = dual_tip {
+        out.dual_brush.tip = t;
+    }
+    if let Some(p) = pattern {
+        out.texture.pattern = p;
+    }
+    if patch.get("size").is_some() && !touches(&["dualBrush", "size"]) {
+        let size = out.size;
+        out.size = current.size;
+        out.resize_with_dual_brush(size);
+    }
+    crate::brush_defs::validate_brush(&out, cmd)?;
+    Ok(out)
+}
+
+/// Tool Presets › Convert to Brush Preset: a Brush tool preset becomes a brush preset of the same name (numbered when
+/// the name is taken) at the end of the brush presets, with the preset's brush and, when it includes one, its colour.
+/// The tool preset, the current brush and the foreground stay as they were.
+fn convert(s: &mut Session, p: &Value) -> Result<Value> {
+    const CMD: &str = "tool.presets.convert";
+    let name = req_str(p, "preset", CMD)?;
+    let t = s
+        .presets()
+        .tool_presets
+        .iter()
+        .find(|t| t.name == name)
+        .cloned()
+        .ok_or_else(|| bad(CMD, format!("no tool preset \"{name}\" (see tool.presets.list)")))?;
+    if !converts_to_brush_preset(&t.tool) {
+        return Err(bad(CMD, format!("\"{name}\" is a preset of the {} tool: only Brush tool presets convert to brush presets", t.tool)));
+    }
+    let mut brush = match t.options.get("brush").filter(|b| b.is_object()) {
+        Some(b) => preset_brush(&s.tools.brush, b, CMD)?,
+        None => (*s.tools.brush).clone(),
+    };
+    let mut captures = photocraft_paint::PresetCaptures::default();
+    if let Some(value) = t.options.get("foreground") {
+        let valid = value.as_array().is_some_and(|channels| matches!(channels.len(), 3 | 4) && channels.iter().all(Value::is_number));
+        if !valid {
+            return Err(bad(CMD, "the preset's `foreground` must be [r, g, b] or [r, g, b, a] numbers"));
+        }
+        brush.color = crate::commands::color_param(CMD, &t.options, "foreground", s.tools.foreground)?;
+        brush.color_cmyk = None;
+        captures.color = true;
+    }
+    let preset_name = crate::preset_import_cmds::UniqueNames::new(s.tools.presets.iter().map(|x| x.name.as_str())).unique(&t.name);
+    std::sync::Arc::make_mut(&mut *s.tools.presets).push(photocraft_paint::BrushPreset {
+        name: preset_name.clone(),
+        brush,
+        builtin: false,
+        group: String::new(),
+        folder: Vec::new(),
+        captures,
+    });
+    s.brush_presets_changed();
+    Ok(json!({"name": preset_name, "preset": t.name, "count": s.tools.presets.len()}))
+}
+
 fn reset(s: &mut Session, _: &Value) -> Result<Value> {
     s.presets_mut().tool_presets = builtin();
     presets_changed(s);
@@ -281,6 +391,16 @@ pub fn specs() -> Vec<CommandSpec> {
             params: "{}",
             enabled: always,
             run: reset,
+            journal: true,
+        },
+        CommandSpec {
+            id: "tool.presets.convert",
+            label: "Convert to Brush Preset",
+            menu: &[],
+            shortcut: None,
+            params: r##"{"preset":name (a Brush tool preset)} → {name (the new brush preset, last in the list; a taken name gets " 2", " 3"…),preset,count}"##,
+            enabled: always,
+            run: convert,
             journal: true,
         },
     ]

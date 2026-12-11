@@ -911,3 +911,7 @@ fn settling_at_launch_keeps_another_instances_library_change() {
     assert!(after.presets().shapes.is_empty(), "b's shapes survive a's save");
     assert_ne!(after.prefs().general.beep_when_done, crate::session().prefs().general.beep_when_done, "and so does a's preference");
 }
+
+/// Tool Presets › Convert to Brush Preset (#17817), in the presets' test module.
+#[path = "tool_preset_convert_tests.rs"]
+mod tool_preset_convert_tests;
