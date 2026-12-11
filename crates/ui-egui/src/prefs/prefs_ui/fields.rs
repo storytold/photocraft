@@ -160,8 +160,8 @@ pub(super) fn rules(ctx: &egui::Context) -> Vec<SettingRule> {
         tweak(&mut rules, key, |r| r.hidden());
     }
 
-    // Drawn elsewhere or not at all: the theme and size keys follow the Appearance row, View › Rulers sets showRulers, and the
-    // Graphics block (the backend's row) draws the adapter on Linux.
+    // Drawn elsewhere or not at all: the theme and size keys follow the Appearance row, View › Rulers sets showRulers, the
+    // Graphics block (the backend's row) draws the adapter on Linux, and the recent files' open times show on Home.
     for path in [
         "interface.theme",
         "interface.lightTheme",
@@ -172,6 +172,7 @@ pub(super) fn rules(ctx: &egui::Context) -> Vec<SettingRule> {
         "performance.useGpu",
         "performance.gpuAdapter",
         "rawDefaults.ignoreXmpSidecars",
+        "fileHandling.recentOpened",
     ] {
         tweak(&mut rules, path, |r| r.hidden());
     }

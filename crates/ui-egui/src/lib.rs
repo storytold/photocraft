@@ -986,6 +986,8 @@ mod customize_toolbar_show_toggles_tests;
 #[cfg(test)]
 mod eyedropper_shift_sampler_tests;
 #[cfg(test)]
+mod home_recent_columns_tests;
+#[cfg(test)]
 mod home_recent_gate_tests;
 #[cfg(test)]
 mod layers_panel_nodes;

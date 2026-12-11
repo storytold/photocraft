@@ -5,7 +5,7 @@ use craft::behavior::IconId;
 use craft::ui::contract::Bind;
 use craft::ui::runtime::env::Label;
 use craft::ui::runtime::overlay::{self, OpenFilter};
-use craft::ui::shell::{StartAction, StartLink, StartScreen};
+use craft::ui::shell::{RecentRows, StartAction, StartLink, StartScreen};
 
 use super::PhotocraftApp;
 
@@ -35,6 +35,10 @@ pub(super) fn start_screen(app: &mut PhotocraftApp, ui: &mut egui::Ui) {
             .home_layout(Label::from(crate::native_menu::APP_NAME), &footer[..])
             .max_recent(HOME_RECENT)
             .card_zoom(HOME_CARD_ZOOM)
+            // The list is a table of Name, Type, Recent and Size; a card shows its extension as a badge (#19553).
+            .recent_rows(RecentRows::Columns)
+            .recent_type_badges()
+            .now(chrono::Utc::now().timestamp())
             .drop_hint(Label::from(tl!("Drop an image or PSD anywhere to open it.")))
             .show(ui)
             .actions
