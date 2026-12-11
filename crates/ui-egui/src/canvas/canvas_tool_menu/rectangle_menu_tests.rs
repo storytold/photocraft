@@ -130,27 +130,9 @@ fn pick_row(h: &mut Harness<'static, Box<PhotocraftApp>>, label: &str) {
     assert!(h.state().ui.canvas_tool_menu.is_none(), "{label} closes the menu");
 }
 
-/// Copy Fill and Paste Fill over a pixel layer follow the rule every shape tool's menu shares,
-/// read from the Line tool's menu: greyed on `main`, live once #13705 lands for all of them. The
-/// other rows are pinned to the measurement as they are.
-fn pixel_fill_rows_greyed() -> bool {
-    let mut app = pixel_layer(Tool::Line);
-    assert!(open_here(&mut app, Tool::Line, [10.0, 10.0]));
-    let menu = app.ui.canvas_tool_menu.clone().unwrap();
-    let copy = available(&app, &menu, "path.style.copyFill");
-    assert_eq!(copy, available(&app, &menu, "path.style.pasteFill"), "the two fill rows share one rule");
-    !copy
-}
-
-/// The labels of `spec` that are in `greyed`, in menu order, plus Copy Fill and Paste Fill when
-/// `pixel` and [`pixel_fill_rows_greyed`].
-fn greyed_rows(spec: &str, greyed: &[&str], pixel: bool) -> Vec<String> {
-    let fill = pixel && pixel_fill_rows_greyed();
-    menu(spec)
-        .into_iter()
-        .flatten()
-        .filter(|label| greyed.contains(&label.as_str()) || (fill && matches!(label.as_str(), "Copy Fill" | "Paste Fill")))
-        .collect()
+/// The labels of `spec` that are in `greyed`, in menu order.
+fn greyed_rows(spec: &str, greyed: &[&str]) -> Vec<String> {
+    menu(spec).into_iter().flatten().filter(|label| greyed.contains(&label.as_str())).collect()
 }
 
 /// Shape mode, a pixel layer active, no path: the measured rows, and Free Transform runs the menu
@@ -166,7 +148,7 @@ pub(super) fn check_pixel_layer_menu(tool: Tool) {
         &["Copy Complete Stroke", "Paste Complete Stroke"],
     ]
     .concat();
-    assert_eq!(greyed(&entries), greyed_rows(PIXEL_MENU, &measured, true), "{tool:?}");
+    assert_eq!(greyed(&entries), greyed_rows(PIXEL_MENU, &measured), "{tool:?}");
     pick_row(&mut h, "Free Transform");
     assert!(h.state().ui.transform.is_some(), "{tool:?}: Free Transform opens the box on the layer");
 }
@@ -189,7 +171,7 @@ pub(super) fn check_shape_layer_menu(tool: Tool, at: [f32; 2]) {
     assert!(fill.is_some() && h.state().session.path_fill_clipboard == fill, "{tool:?}: the layer's fill is copied");
     let entries = entries_at(&mut h, tool, at);
     let measured = [&["Fill Path…", "Stroke Path…", "Rasterize Layer Style", "Rasterize Vector Mask"][..], &UNITE, &["Paste Complete Stroke"]].concat();
-    assert_eq!(greyed(&entries), greyed_rows(PATH_MENU, &measured, false), "{tool:?}");
+    assert_eq!(greyed(&entries), greyed_rows(PATH_MENU, &measured), "{tool:?}");
 }
 
 /// Path mode, a Work Path holding the tool's shape, the pixel layer active, right-click at `at`:
@@ -200,7 +182,7 @@ pub(super) fn check_work_path_menu(tool: Tool, at: [f32; 2]) {
     assert_eq!(shown(&entries), menu(PATH_MENU), "{tool:?}");
     let measured =
         [&["Rasterize Layer", "Rasterize Layer Style", "Rasterize Vector Mask"][..], &UNITE, &["Copy Complete Stroke", "Paste Complete Stroke"]].concat();
-    assert_eq!(greyed(&entries), greyed_rows(PATH_MENU, &measured, true), "{tool:?}");
+    assert_eq!(greyed(&entries), greyed_rows(PATH_MENU, &measured), "{tool:?}");
 }
 
 /// What choosing a row did: the dialog it opened, the commands it recorded, whether a fill was
