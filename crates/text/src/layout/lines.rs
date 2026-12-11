@@ -7,7 +7,7 @@ use skrifa::instance::NormalizedCoord;
 
 use super::area::{LineMetrics, line_metrics};
 use super::shaping::Para;
-use super::style::{first_ascent, squeeze_punctuation, synthetic_bold};
+use super::style::{effective_horizontal_scale, first_ascent, squeeze_punctuation, synthetic_bold};
 use super::vertical::{VGlyph, VMetrics};
 use super::{ClusterInfo, DecorationRect, Flow, GlyphFace, GlyphOrient, LineInfo, PlacedGlyph, RunBrush, Slot, TextLayout, VClass};
 
@@ -113,11 +113,6 @@ struct RunSpan {
     style: u32,
 }
 
-/// A run style's horizontal scale; unset (zero or negative) is 100%.
-fn scale_of(st: &CharStyle) -> f32 {
-    if st.horizontal_scale > 0.0 { st.horizontal_scale } else { 1.0 }
-}
-
 /// The clusters of `line` in visual order, per run.
 fn collect_kern_slots(line: &Line<'_>, para: &Para<'_>) -> Vec<KernSlot> {
     let env = para.env;
@@ -132,7 +127,7 @@ fn collect_kern_slots(line: &Line<'_>, para: &Para<'_>) -> Vec<KernSlot> {
             continue;
         }
         line_runs.push(run.index());
-        let hs = env.styles.get(gr.style().brush.0 as usize).map_or(1.0, scale_of);
+        let hs = env.styles.get(gr.style().brush.0 as usize).map_or(1.0, effective_horizontal_scale);
         for c in run.visual_clusters() {
             let mut gl = c.glyphs();
             let first = gl.next().map(|g| g.id);
@@ -456,7 +451,7 @@ impl Para<'_> {
         let run = gr.run();
         let si = gr.style().brush.0;
         let st = &env.styles[si as usize];
-        let hs = scale_of(st);
+        let hs = effective_horizontal_scale(st);
         let synth = run.synthesis();
         let face = out.faces.len() as u32;
         out.faces.push(GlyphFace {
