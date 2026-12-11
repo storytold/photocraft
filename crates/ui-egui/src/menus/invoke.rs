@@ -647,10 +647,17 @@ pub(crate) fn invoke_unguarded(app: &mut PhotocraftApp, ctx: &egui::Context, id:
         "select.transformSelection" if params.as_object().is_none_or(|o| o.is_empty()) => {
             crate::transform_tool::begin_selection(app, ctx).map(|_| transform_reply(app))
         }
+        // With path components selected, Copy copies them, not the layer (#7321).
+        "edit.copy" if params.as_object().is_none_or(|o| o.is_empty()) && crate::path_components::copies(app) => crate::path_components::copy(app),
         "edit.paste" if app.session.active().is_some() && params.as_object().is_none_or(|o| o.is_empty()) => {
+            // An image copied in another app since the path components is newer: it is read first.
+            let read = app.import_os_clipboard();
+            if crate::path_components::pastes(app) {
+                return crate::path_components::paste(app);
+            }
+            read?;
             // The engine centres on an active selection first. Without one, a visible in-app
             // copy keeps its origin and anything else is centred in the view.
-            app.import_os_clipboard()?;
             app.clip_read_for_paste = true;
             let external = app.clip_external;
             let visible = !external

@@ -261,6 +261,9 @@ pub struct Session {
     pub path_fill_clipboard: Option<photocraft_doc::Fill>,
     /// Complete stroke and the source layer's Align Edges setting.
     pub path_stroke_clipboard: Option<(photocraft_doc::ShapeStroke, bool)>,
+    /// Path components copied with Path Selection (`path.copyComponents`, #7321), and the pixel
+    /// clipboard's revision then: Paste adds them to a path while no pixels were copied since.
+    pub path_clipboard: Option<(photocraft_doc::Path, craft_tracked::Revision)>,
     /// Layers panel row menu › Copy Shape Attributes (#18487).
     pub shape_attributes_clipboard: Option<CopiedShapeAttributes>,
     /// Open Edit Contents documents and the smart objects they update.

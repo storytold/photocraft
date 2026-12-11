@@ -421,7 +421,14 @@ pub fn specs() -> Vec<CommandSpec> {
             set_operation,
         ),
     ]
+    .into_iter()
+    .chain(component_clipboard::specs())
+    .collect()
 }
+
+#[path = "path_component_clipboard.rs"]
+mod component_clipboard;
+pub use component_clipboard::components_copied_last;
 
 #[cfg(test)]
 mod tests {
@@ -1018,3 +1025,7 @@ mod path_delete_last_anchor_tests;
 #[cfg(test)]
 #[path = "direct_select_history_names_tests.rs"]
 mod direct_select_history_names_tests;
+
+#[cfg(test)]
+#[path = "path_component_clipboard_tests.rs"]
+mod path_component_clipboard_tests;

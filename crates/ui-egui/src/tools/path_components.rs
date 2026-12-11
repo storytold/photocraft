@@ -214,6 +214,11 @@ pub(crate) fn press(app: &mut PhotocraftApp, at: [f64; 2], shift: bool) {
         (false, true) => current,
         (false, false) => vec![hit.start],
     };
+    select(app, r, &path, &heads);
+}
+
+/// Selects the components of `path` (on `r`) that start at `heads`; none deselects.
+fn select(app: &mut PhotocraftApp, r: PathRef, path: &Path, heads: &[usize]) {
     let components = path.components();
     let anchors = components
         .iter()
@@ -228,10 +233,45 @@ pub(crate) fn press(app: &mut PhotocraftApp, at: [f64; 2], shift: bool) {
             target: Some(r),
             anchors,
             owner: crate::direct_select::Owner::current(app),
-            signature: Some(selection_signature(&path)),
+            signature: Some(selection_signature(path)),
             ..Default::default()
         }
     };
+}
+
+/// Does Edit › Copy copy path components (#7321): some are selected, on a path other than a Type
+/// Path (which holds one subpath).
+pub(crate) fn copies(app: &PhotocraftApp) -> bool {
+    selected(app).is_some_and(|(r, ..)| !matches!(r, PathRef::TypePath(_)))
+}
+
+/// Edit › Copy with components selected: copies them (`path.copyComponents`), not the layer.
+pub(crate) fn copy(app: &mut PhotocraftApp) -> Result<serde_json::Value, String> {
+    let (r, _, heads) = selected(app).filter(|(r, ..)| !matches!(r, PathRef::TypePath(_))).ok_or("no path components are selected")?;
+    let mut params = r.params(app);
+    params["subpaths"] = json!(heads);
+    app.run("path.copyComponents", params)
+}
+
+/// Does Edit › Paste add copied path components: they were copied after any pixels, a document is
+/// open and no type is being edited.
+pub(crate) fn pastes(app: &PhotocraftApp) -> bool {
+    app.ui.text_edit.is_none() && app.session.active().is_some() && photocraft_engine::path_edit_cmds::components_copied_last(&app.session)
+}
+
+/// Edit › Paste of copied components: they are added in place to the path Path Selection edits
+/// (the active shape layer's path, the targeted vector mask, the selected saved path or the Work
+/// Path), else to the Work Path, which they make when there is none, and selected, as in the
+/// reference application. On a shape layer they become more of its components, not a new layer.
+pub(crate) fn paste(app: &mut PhotocraftApp) -> Result<serde_json::Value, String> {
+    let r = target(app).map(|(r, _)| r).filter(|r| !matches!(r, PathRef::TypePath(_))).unwrap_or(PathRef::Work);
+    let params = r.params(app);
+    let result = app.run("path.pasteComponents", params)?;
+    let heads: Vec<usize> = result.get("subpaths").and_then(|v| serde_json::from_value(v.clone()).ok()).unwrap_or_default();
+    if let Some(path) = crate::direct_select::path_of(app, &r).map(std::borrow::Cow::into_owned) {
+        select(app, r, &path, &heads);
+    }
+    Ok(result)
 }
 
 /// Path Selection's drag by `d` with components selected on the path it edits: moves those
@@ -350,3 +390,7 @@ mod path_selection_enter_escape_tests;
 #[cfg(test)]
 #[path = "path_selection_delete_key_tests.rs"]
 mod path_selection_delete_key_tests;
+
+#[cfg(test)]
+#[path = "path_selection_copy_paste_tests.rs"]
+mod path_selection_copy_paste_tests;
