@@ -269,6 +269,58 @@ pub(crate) fn has_filterable_layer(s: &Session) -> std::result::Result<(), Strin
     }
 }
 
+/// A filter's `"rasterize"` param (#8490): with `true`, a shape, type or fill layer the filter can't
+/// run on is rasterized first (its `layer.rasterize.*` command), then filtered, as the reference
+/// application's Rasterize answer does. Both are their own history steps and journal entries, so a
+/// recorded action replays them as two steps. A filter that then fails leaves the layer as it was.
+/// Without the flag, or with `false`, the filter runs as it would, refused on such a layer. `None`
+/// when the call has no `rasterize` param.
+pub(crate) fn rasterize_then_filter(s: &mut Session, id: &str, params: &Value, background: bool) -> Option<Result<crate::jobs::Started>> {
+    if !id.starts_with("filter.") {
+        return None;
+    }
+    let flag = params.get("rasterize")?;
+    let Some(rasterize) = flag.as_bool() else {
+        return Some(Err(EngineError::BadParams { cmd: id.to_string(), msg: "`rasterize` must be true or false".into() }));
+    };
+    let mut params = params.clone();
+    if let Value::Object(m) = &mut params {
+        m.remove("rasterize");
+    }
+    // A call that is wrong whatever the layer fails before anything is rasterized.
+    if let Err(e) = crate::registry::spec(id).and_then(|spec| s.validate_params(id, spec, &params)) {
+        return Some(Err(e));
+    }
+    let command = if rasterize && s.precheck(id, &params).is_err() { rasterize_command(s, &params) } else { None };
+    let Some((command, layer)) = command else { return Some(s.dispatch(id, params, background)) };
+    let checkpoint = s.active.and_then(|index| s.docs.get(index).map(|state| (index, state.clone())));
+    let journal = s.journal.len();
+    if let Err(e) = s.dispatch(command, json!({ "layer": layer.0 }), false) {
+        return Some(Err(e));
+    }
+    let result = s.dispatch(id, params, background);
+    if result.is_err()
+        && let Some((index, state)) = checkpoint
+        && s.docs.get(index).is_some_and(|current| current.doc.id == state.doc.id)
+    {
+        s.docs[index] = state;
+        s.journal.truncate(journal);
+    }
+    Some(result)
+}
+
+/// The command that rasterizes the layer a filter call targets, when it is a shape, type or fill layer.
+fn rasterize_command(s: &Session, params: &Value) -> Option<(&'static str, photocraft_doc::LayerId)> {
+    let layer = crate::commands::layer_param(s, params).ok()?;
+    let command = match &s.active()?.doc.layer(layer)?.content {
+        LayerContent::Shape(_) => "layer.rasterize.shape",
+        LayerContent::Text(_) => "layer.rasterize.type",
+        LayerContent::Fill(_) => "layer.rasterize.fillContent",
+        _ => return None,
+    };
+    Some((command, layer))
+}
+
 /// Channel-selective controls describe native samples; their last entry is alpha only on alpha-capable surfaces.
 fn edits_transparency(filter: &FilterParams, layer: &Layer) -> bool {
     filter.makes_transparency()

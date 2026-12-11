@@ -1,0 +1,91 @@
+//! A filter's `"rasterize": true` rasterizes a shape, type or fill layer first, then filters it
+//! (#8490): an MCP client scripting a document blurs a shape in one call.
+
+use photocraft_doc::LayerContent;
+use photocraft_engine::Session;
+use serde_json::json;
+
+/// The issue's document: a 600×300 white canvas with an ellipse shape layer, active.
+fn blob() -> Session {
+    let mut s = Session::new();
+    s.execute("file.new", json!({"width": 600, "height": 300, "background": "white"})).unwrap();
+    s.execute("shape.create", json!({"kind": "ellipse", "rect": [-60, 150, 260, 210], "fill": "#ffb98a", "name": "Blob"})).unwrap();
+    s
+}
+
+fn active_is_shape(s: &Session) -> bool {
+    let st = s.active().unwrap();
+    st.active_layer.and_then(|id| st.doc.layer(id)).is_some_and(|l| matches!(l.content, LayerContent::Shape(_)))
+}
+
+/// Alpha of the active layer at (x, y): a raster layer's pixels.
+fn alpha(s: &Session, x: i32, y: i32) -> f32 {
+    let st = s.active().unwrap();
+    let layer = st.active_layer.and_then(|id| st.doc.layer(id)).unwrap();
+    layer.surface().expect("the layer has pixels").rgba(x, y)[3]
+}
+
+#[test]
+fn rasterize_true_blurs_a_shape_layer() {
+    let mut s = blob();
+    s.execute("filter.blur.gaussianBlur", json!({"radius": 20, "rasterize": true})).unwrap();
+    // Rasterized and blurred: a pixel just above the ellipse's top edge (y = 150) picks up colour.
+    let mut plain = blob();
+    plain.execute("layer.rasterize.shape", json!({})).unwrap();
+    assert_eq!(alpha(&plain, 100, 145), 0.0, "the unblurred ellipse has no pixels above its edge");
+    assert!(alpha(&s, 100, 145) > 0.0, "the blur did not soften the rasterized shape");
+}
+
+#[test]
+fn rasterizing_and_filtering_are_two_steps() {
+    let mut s = blob();
+    let before = s.journal.len();
+    s.execute("filter.blur.gaussianBlur", json!({"radius": 20, "rasterize": true})).unwrap();
+    let ids: Vec<&str> = s.journal[before..].iter().map(|(id, _)| id.as_str()).collect();
+    assert_eq!(ids, ["layer.rasterize.shape", "filter.blur.gaussianBlur"]);
+    assert!(s.journal.last().is_some_and(|(_, p)| p.get("rasterize").is_none()), "the journaled filter kept the request flag");
+    // Undoing the blur leaves the rasterized layer; undoing again brings the shape back.
+    s.execute("edit.undo", json!({})).unwrap();
+    assert!(!active_is_shape(&s));
+    s.execute("edit.undo", json!({})).unwrap();
+    assert!(active_is_shape(&s));
+}
+
+#[test]
+fn without_rasterize_a_shape_layer_is_still_refused() {
+    for params in [json!({"radius": 20}), json!({"radius": 20, "rasterize": false})] {
+        let mut s = blob();
+        let r = s.execute("filter.blur.gaussianBlur", params.clone());
+        assert!(r.is_err_and(|e| e.to_string().contains("pixel layer")), "{params}");
+        assert!(active_is_shape(&s), "{params} rasterized the shape");
+    }
+}
+
+#[test]
+fn a_type_layer_is_rasterized_and_filtered() {
+    let mut s = blob();
+    s.execute("type.create", json!({"x": 300, "y": 100, "text": "Hi", "size": 60})).unwrap();
+    let text = s.active().unwrap().active_layer.unwrap();
+    s.execute("filter.blur.gaussianBlur", json!({"radius": 4, "rasterize": true})).unwrap();
+    let st = s.active().unwrap();
+    assert!(matches!(st.doc.layer(text).unwrap().content, LayerContent::Raster(_)), "the type layer was not rasterized");
+    assert_eq!(s.journal[s.journal.len() - 2].0, "layer.rasterize.type");
+}
+
+#[test]
+fn a_filter_that_fails_after_rasterizing_leaves_the_shape() {
+    let mut s = blob();
+    let before = s.journal.len();
+    // Last Filter with no filter run yet: the layer could be rasterized, but there is nothing to repeat.
+    let r = s.execute("filter.lastFilter", json!({"rasterize": true}));
+    assert!(r.is_err());
+    assert!(active_is_shape(&s), "a failed filter left the shape rasterized");
+    assert_eq!(s.journal.len(), before);
+}
+
+#[test]
+fn a_bad_rasterize_value_is_refused() {
+    let mut s = blob();
+    assert!(s.execute("filter.blur.gaussianBlur", json!({"radius": 20, "rasterize": "yes"})).is_err());
+    assert!(active_is_shape(&s));
+}

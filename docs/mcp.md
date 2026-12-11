@@ -205,6 +205,12 @@ request, cancels the job: the document stays unchanged and a cancelled batch run
 step. A job that already finished before the cancellation arrived stays applied. Commands that
 are not jobs still run to the end.
 
+A filter refuses a shape, type or fill layer ("filters need a pixel layer"). With
+`"rasterize": true` in its params it first runs that layer's `layer.rasterize.*` command, then
+the filter, as two history steps (#8490). A filter refused before it starts leaves the layer as
+it was; a filter job cancelled or failing after it started leaves the rasterize step, which
+`edit.undo` takes back.
+
 Headless, the session runs the job itself (#8129). In bridge mode (#8130) the app runs it: the
 server starts it with `engine.execute {wait: false}` (sent once, never resent) and polls
 `jobs.list`, so a job may run past the bridge's 55s reply timeout. A command that is not a job,
