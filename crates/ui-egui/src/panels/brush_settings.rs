@@ -14,9 +14,6 @@ use super::{brush_preview, brush_sections};
 use crate::PhotocraftApp;
 use crate::theme::Tokens;
 
-/// The panel's height inside the floating window.
-const HEIGHT: f32 = 586.0;
-
 /// The section rows for `brush`: switches from [`CHECKBOX_ONLY_START`], an enable box and a lock
 /// on every section but Brush Tip Shape.
 fn sections(brush: &mut BrushSettings) -> Vec<BrushSection<usize>> {
@@ -56,8 +53,9 @@ pub(super) fn brush_settings(app: &mut PhotocraftApp, ui: &mut egui::Ui) {
     // A frame can run the pane twice and egui gives a frame's input events to the first pass only: the reports of
     // every pass add up. The framework panel greys out the pane of a section that is off.
     let mut reported = SectionOut::default();
-    // The stack's body can run twice in a pass, so each run builds its own panel.
-    let out = Stack::new().fill_width().room_height(HEIGHT).show(ui, |ui, _| {
+    // The stack's body can run twice in a pass, so each run builds its own panel. It fills its group's room, so the
+    // pane scrolls and the strip with its buttons stays in view in a short group.
+    let out = Stack::new().fill().show(ui, |ui, _| {
         let strip = BrushStrokeStrip::new(
             tl!("Stroke preview"),
             Revision::of(&(brush_preview::preview_sig(&before), text)),

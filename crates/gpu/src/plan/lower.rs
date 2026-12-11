@@ -1,5 +1,6 @@
 use super::types::Unsupported;
 use super::{Adjustment, BlendMode, Fill, Gradient, Layer, LayerContent, Pattern, StrokePosition, ToneSpace, Transfer, adjust, lut3d_len};
+use photocraft_color::SampleType;
 
 /// Paint source of an effect.
 pub(super) enum Paint<'a> {
@@ -29,6 +30,42 @@ pub(super) fn placement(anchor: (f64, f64), link: bool, phase: (f32, f32), scale
     Placement { origin, cs: (a.cos(), a.sin()), inv_scale }
 }
 
+/// Whether `layer` blends with the special eight taking its own alpha as Fill: Transparency
+/// Shapes Layer off on a non-adjustment layer in one of those modes (`F_SHAPELESS`).
+pub(super) fn shapeless_blend(layer: &Layer) -> bool {
+    !layer.advanced.transparency_shapes && photocraft_compose::psblend::fill_is_special(layer.blend) && !matches!(layer.content, LayerContent::Adjustment(_))
+}
+
+/// Whether `mode`'s result below full Fill divides by a quantity that reaches 0 at full Fill ×
+/// alpha (Color Burn, Color Dodge, Vivid Light, Hard Mix), so a small error in a near-opaque alpha
+/// moves it far. The other special-eight modes are linear in Fill.
+pub(crate) fn fill_divides(mode: BlendMode) -> bool {
+    matches!(mode, BlendMode::ColorBurn | BlendMode::ColorDodge | BlendMode::VividLight | BlendMode::HardMix)
+}
+
+/// One of those modes (`fill_divides`) with Transparency Shapes Layer off in a 16/32-bit document.
+/// The GPU holds such content as half floats, which can't keep a near-opaque alpha (65534/65535,
+/// 1 − 2^-12), and the Fill formula amplifies the loss. Half-float accumulation refuses these modes
+/// at any depth (`Compositor::check_accumulation`).
+pub(super) fn dividing_shapeless_on_cpu(layer: &Layer, depth: SampleType) -> bool {
+    depth != SampleType::U8 && fill_divides(layer.blend) && shapeless_blend(layer)
+}
+
+/// The Transparency Shapes Layer off case that keeps a layer drawn atop its clipping base (Blend
+/// Clipped Layers as Group on) on the CPU compositor (`composite_atop_any`, whose behaviour for it
+/// is changing separately), if any. Clipped layers blended individually run on the GPU.
+pub(super) fn clipped_on_cpu(layer: &Layer) -> Option<&'static str> {
+    if layer.advanced.transparency_shapes {
+        None
+    } else if photocraft_compose::effects::has_effects(layer) {
+        Some("Transparency Shapes Layer off with layer effects on a clipped layer")
+    } else if shapeless_blend(layer) {
+        Some("Transparency Shapes Layer off with a Color Dodge, Hard Mix or similar blend mode on a clipped layer")
+    } else {
+        None
+    }
+}
+
 /// (inside width, outside width) of a stroke.
 pub fn stroke_widths(st: &photocraft_doc::StrokeFx) -> (f32, f32) {
     match st.position {
@@ -45,6 +82,8 @@ pub(super) fn style_index(s: photocraft_doc::GradientStyle) -> f32 {
         photocraft_doc::GradientStyle::Angle => 2.0,
         photocraft_doc::GradientStyle::Reflected => 3.0,
         photocraft_doc::GradientStyle::Diamond => 4.0,
+        // Only strokes follow the outline (a Shape Burst stroke is left to the CPU, see `check_effect_gradients`).
+        photocraft_doc::GradientStyle::ShapeBurst => 0.0,
     }
 }
 
@@ -250,14 +289,34 @@ pub fn adjustment_program(adj: &Adjustment, transfer: Transfer, depth: photocraf
                 (8, p, None)
             }
         }
-        Adjustment::Vibrance { vibrance, saturation } => {
+        Adjustment::Vibrance { vibrance, saturation, temperature, tint, use_legacy }
+            if adjust::vibrance_modern::applies(*vibrance, *saturation, *use_legacy, Some(depth), mode)
+                && let Some(table) = adjust::vibrance_modern::rows(*temperature, *tint, *vibrance, *saturation) =>
+        {
+            // The current method (#18837): one measured table (Temperature, Tint and the slider) in
+            // the LUT rows, as for Temperature and Tint alone, with the older maths' sliders at 0.
+            p[0] = [0.0, 0.0, transfer_exponent(transfer), 1.0];
+            p[3][0] = 1.0;
+            (9, p, Some(table))
+        }
+        Adjustment::Vibrance { vibrance, saturation, temperature, tint, .. } => {
             // compose::adjust::vibrance_px; 32-bit samples aren't clipped at 1.
             let hi = if depth == photocraft_color::SampleType::F32 { f32::MAX } else { 1.0 };
             p[0] = [vibrance / 100.0, saturation / 100.0, transfer_exponent(transfer), hi];
             let b = adjust::VIBRANCE_BOOST;
             p[1] = [b[0], b[1], b[2], b[3]];
             p[2] = [b[4], b[5], b[6], 0.0];
-            (9, p, None)
+            // Temperature and Tint (#18836): compose::adjust::temperature_tint's table in the LUT
+            // rows (already kept in compose::lut_rows), flagged by p3.x.
+            let tt = if adjust::temperature_tint::applies(*temperature, *tint, Some(depth), mode) {
+                adjust::temperature_tint::rows(*temperature, *tint)
+            } else {
+                None
+            };
+            if tt.is_some() {
+                p[3][0] = 1.0;
+            }
+            (9, p, tt)
         }
         Adjustment::ChannelMixer { matrix, monochrome, .. } => {
             // compose::adjust: 32-bit documents cut each percentage to 1/1024, count 255/512 of

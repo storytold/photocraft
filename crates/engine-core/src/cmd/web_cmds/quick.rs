@@ -1,4 +1,4 @@
-use super::optimizer::{optimize_with_jpeg_transfer, web_document, web_exif, web_warnings, web_xmp};
+use super::optimizer::{WebOutput, optimize_for_output, web_document, web_exif, web_warnings, web_xmp};
 use super::settings::WebSettings;
 use super::{EngineError, Result, Session, Value, bad, join, json, other, stem, write_file};
 
@@ -153,7 +153,7 @@ pub(super) fn quick_export(s: &mut Session, p: &Value) -> Result<Value> {
     }
     let xmp = web_xmp(&doc, st.metadata);
     let exif = web_exif(&doc, st.metadata);
-    let opt = optimize_with_jpeg_transfer(
+    let opt = optimize_for_output(
         &buf.px,
         wdoc.size.width as usize,
         wdoc.bounds(),
@@ -163,7 +163,7 @@ pub(super) fn quick_export(s: &mut Session, p: &Value) -> Result<Value> {
         xmp.as_deref(),
         wdoc.resolution_dpi,
         false,
-        fmt == "jpg" && encode_linear_rgb,
+        WebOutput::QuickExport { linear_jpeg_input: encode_linear_rgb },
     )?;
     write_file(&path, &opt.bytes)?;
     crate::automate_cmds::fire_event(s, "export");
@@ -173,3 +173,7 @@ pub(super) fn quick_export(s: &mut Session, p: &Value) -> Result<Value> {
 #[cfg(test)]
 #[path = "quick_export_32bit_tests.rs"]
 mod quick_export_32bit_tests;
+
+#[cfg(test)]
+#[path = "quick_png_phys_tests.rs"]
+mod quick_png_phys_tests;

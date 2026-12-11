@@ -709,7 +709,7 @@ pub(crate) fn adjust_as_filter(kind: &str, p: &Value, surf: &Surface, histogram_
         process_surface(&mut out, None, &mut |px, r| tone::shadows_highlights(px, r.width() as usize, r.height() as usize, &sh))?;
     } else {
         let mode = surf.format().mode;
-        let Ok(adj) = crate::adjust_params::from_params(kind, p, None, mode) else { return Ok(None) };
+        let Ok(adj) = crate::adjust_params::from_params(kind, p, None, mode).map(crate::adjust_params::image_adjustment) else { return Ok(None) };
         if crate::pixels::adjust_surface(&mut out, &adj, None, mode).is_err() {
             return Ok(None);
         }

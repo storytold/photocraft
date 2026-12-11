@@ -17,10 +17,14 @@ type H = Harness<'static, Box<PhotocraftApp>>;
 
 /// The whole app on a new document, with the pointer resting over the canvas.
 fn harness() -> H {
-    let mut h = Harness::builder().with_size(vec2(1440.0, 900.0)).with_max_steps(64).with_step_dt(1.0 / 60.0).build_eframe(|cc| {
+    harness_with_document_size(400, 300)
+}
+
+fn harness_with_document_size(width: u32, height: u32) -> H {
+    let mut h = Harness::builder().with_size(vec2(1440.0, 900.0)).with_max_steps(64).with_step_dt(1.0 / 60.0).build_eframe(move |cc| {
         PhotocraftApp::setup_context(&cc.egui_ctx, Default::default());
         let mut session = photocraft_engine::Session::new();
-        session.execute("file.new", json!({"width": 400, "height": 300})).unwrap();
+        session.execute("file.new", json!({"width": width, "height": height})).unwrap();
         PhotocraftApp::with_context(cc.egui_ctx.clone(), session, crate::Services::default())
     });
     h.run_steps(8);
@@ -54,12 +58,11 @@ fn chrome_views(h: &H) -> Vec<(&'static str, MemoRun)> {
 }
 
 /// The shell's slots of the harness's window, in the order the shell shows them (`AppShell`): the title bar, the
-/// options bar, the status bar.
+/// options bar. The document status bar has its own memo inside the dock.
 #[derive(Clone, Copy, Debug)]
 pub(crate) enum ShellSlot {
     Title,
     Options,
-    Status,
 }
 
 /// How the shell's view of `slot` took part in `runs`: `(ran, replayed)`. The shell's slot views share one props type,
@@ -131,9 +134,11 @@ fn a_hover_over_the_canvas_replays_the_bars_and_the_panel_bodies() {
     for step in 1..=3 {
         h.event(Event::PointerMoved(at + vec2(step as f32, 0.0)));
         h.run_steps(1);
-        for slot in [ShellSlot::Title, ShellSlot::Options, ShellSlot::Status] {
+        for slot in [ShellSlot::Title, ShellSlot::Options] {
             assert_eq!(slot_views(&h, slot), (0, 1), "hover step {step}: the {slot:?} slot's view replays");
         }
+        let status = "status_bar::StatusRegion";
+        assert_eq!((views_ran(&h, status), views(&h, status, MemoRun::Replayed)), (0, 1), "hover step {step}: the document status pane replays");
         assert!(views_ran(&h, "region_versions::PanelBody<") == 0 && columns_replay(&h), "hover step {step}: every panel body replays with its column");
     }
 }
@@ -343,7 +348,8 @@ fn a_tool_option_runs_the_options_bar_once() {
 /// move what the bar's version holds, whichever tool's bar is showing.
 #[test]
 fn an_idle_options_bar_leaves_the_tool_options_revision() {
-    let mut h = harness();
+    // Every tool still gets a full options bar; this check only needs an active document.
+    let mut h = harness_with_document_size(96, 72);
     let mut moved = Vec::new();
     for tool in crate::state::Tool::ALL {
         h.state_mut().ui.tool = tool;

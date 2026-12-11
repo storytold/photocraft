@@ -64,7 +64,10 @@ mod tests {
 
     fn document(name: &str) -> (Document, photocraft_doc::LayerId) {
         let mut doc = Document::with_background(name, Size::new(12, 8), ColorMode::Rgb, SampleType::U8, Color::WHITE);
-        let vibrance = Layer::new("Vibrance", LayerContent::Adjustment(Adjustment::Vibrance { vibrance: 25.0, saturation: 0.0 }));
+        let vibrance = Layer::new(
+            "Vibrance",
+            LayerContent::Adjustment(Adjustment::Vibrance { vibrance: 25.0, saturation: 0.0, temperature: 0.0, tint: 0.0, use_legacy: true }),
+        );
         let id = vibrance.id;
         doc.layers.push(Layer::group("Adjustments", vec![vibrance]));
         (doc, id)

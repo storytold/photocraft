@@ -17,6 +17,7 @@ const TABLES: &[Table] = &[
     ("eraser_cmds", crate::eraser_cmds::specs),
     ("retouch_cmds", crate::retouch_cmds::specs),
     ("adjustment_brush_cmds", crate::adjustment_brush_cmds::specs),
+    ("selection_brush_cmds", crate::selection_brush_cmds::specs),
     ("redeye_cmds", crate::redeye_cmds::specs),
     ("paint_cmds", crate::paint_cmds::specs),
     ("fill_key_cmds", crate::fill_key_cmds::specs),
@@ -65,12 +66,14 @@ pub fn register(install: &mut Install) {
     install.incomplete.push(INCOMPLETE);
     let hooks = &mut install.hooks;
     hooks.coalesce_journal.push(crate::brush_cmds::coalesce_journal);
-    // The Magic Eraser's alert for an Indexed Color or Bitmap document (#12032), the same error
-    // its `run` gives: checked as the command is admitted too, so a floating selection stays
-    // floating (#13169).
-    hooks.admit.push(|s, id, _| match s.active().and_then(|st| crate::eraser_cmds::magic_eraser_refusal(&st.doc)) {
-        Some(why) if id == "paint.magicEraser" => Err(crate::EngineError::Other(why.into())),
-        _ => Ok(()),
+    // Refuse eraser targets at admission so an invalid stroke leaves a floating selection in place.
+    hooks.admit.push(|s, id, params| {
+        let refusal = match id {
+            "paint.magicEraser" => s.active().and_then(|st| crate::eraser_cmds::magic_eraser_refusal(&st.doc)),
+            "paint.backgroundEraser" => crate::eraser_cmds::background_eraser_target_refusal(s, params),
+            _ => None,
+        };
+        refusal.map_or(Ok(()), |why| Err(crate::EngineError::Other(why.into())))
     });
 }
 

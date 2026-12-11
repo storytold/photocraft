@@ -224,11 +224,11 @@ fn the_brush_alerts_stay_as_they_are_and_the_other_tools_stay_quiet() {
     brush.run("layer.lockLayers", json!({"pixels": true})).unwrap();
     stroke(&mut brush);
     assert!(alerts(&brush).is_empty(), "the Brush keeps no alert for Lock Image Pixels: {:?}", alerts(&brush));
-    // The Dodge tool has no layer alerts: a hidden target stays in the status bar.
-    let mut dodge = app(Tool::Dodge);
-    let id = active(&dodge);
-    dodge.run("layer.setProps", json!({"layer": id, "visible": false})).unwrap();
-    stroke(&mut dodge);
-    assert!(alerts(&dodge).is_empty());
-    assert_eq!(dodge.ui.status, photocraft_engine::hidden_target::HIDDEN);
+    // The Blur tool has no layer alerts (the Dodge tool has them since #12685): a hidden target stays in the status bar.
+    let mut blur = app(Tool::Blur);
+    let id = active(&blur);
+    blur.run("layer.setProps", json!({"layer": id, "visible": false})).unwrap();
+    stroke(&mut blur);
+    assert!(alerts(&blur).is_empty());
+    assert_eq!(blur.ui.status, photocraft_engine::hidden_target::HIDDEN);
 }

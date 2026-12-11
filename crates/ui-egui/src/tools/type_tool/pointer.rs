@@ -17,7 +17,7 @@ use super::defaults::{default_style_params, mask_style_from_active_layer, type_s
 use super::editing::begin_edit;
 use super::layout::{hit_layer, offset_at};
 
-use super::{LayerId, PLACEHOLDER, PhotocraftApp, Point, TextEdit, active_doc_id, json, session_key, text_layer};
+use super::{LayerId, PARAGRAPH_PLACEHOLDER, PLACEHOLDER, PhotocraftApp, Point, TextEdit, active_doc_id, json, session_key, text_layer};
 use crate::canvas::document_display::CanvasHost;
 use crate::canvas::tools::{FamilyTool, ToolScope};
 
@@ -251,7 +251,13 @@ pub(crate) fn create_params(app: &PhotocraftApp, is_box: bool, s: &TypeSnapshot)
     // Horizontal Type Mask gets the Type tool's placeholder, as Photoshop's does (#12072); the
     // vertical mask's placeholder is not measured yet, so it keeps starting empty.
     let placeholder = s.tool != crate::state::Tool::VerticalTypeMask && s.placeholder;
-    let text = if placeholder { PLACEHOLDER } else { "" };
+    // A dragged box gets the whole Lorem ipsum paragraph (#12046); the Horizontal Type Mask's box follows the Type
+    // tool's, as #12072 measured.
+    let text = match (placeholder, is_box) {
+        (false, _) => "",
+        (true, true) => PARAGRAPH_PLACEHOLDER,
+        (true, false) => PLACEHOLDER,
+    };
     let mut p = default_style_params(app, &s.options);
     // #12077: the measured case - a click, not a paragraph box, with the Horizontal Type Mask over
     // a horizontal text layer - starts the mask in that layer's font, style and size, as the
@@ -451,7 +457,7 @@ impl CanvasTool for TypeTool<'_> {
             Some(PathClick::OnPath { .. }) => Cursor::from(PaintedCursor::type_on(true)),
             // The Vertical Type tool's I-beam lies on its side inside a dotted box, over text too; the
             // Vertical Type Mask tool's has no box (#12063).
-            None if app.ui.tool == crate::state::Tool::VerticalType => Cursor::from(PaintedCursor::outline(super::vertical_cursor::rings())),
+            None if app.ui.tool == crate::state::Tool::VerticalType => Cursor::from(PaintedCursor::strokes(super::vertical_cursor::rings())),
             None if app.ui.tool.is_vertical_type() => Cursor::System(CursorIcon::VerticalText),
             None => Cursor::System(CursorIcon::Text),
         })
@@ -465,6 +471,10 @@ impl CanvasTool for TypeTool<'_> {
 #[cfg(test)]
 #[path = "mask_placeholder_tests.rs"]
 mod mask_placeholder_tests;
+
+#[cfg(test)]
+#[path = "paragraph_placeholder_tests.rs"]
+mod paragraph_placeholder_tests;
 
 #[cfg(test)]
 #[path = "mask_click_text_layer_tests.rs"]

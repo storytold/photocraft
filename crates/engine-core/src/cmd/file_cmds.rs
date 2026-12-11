@@ -29,6 +29,7 @@ mod paths;
 mod place_steps;
 mod processing;
 mod raw_open;
+mod raw_save_images;
 mod save;
 
 pub use batch_naming::plan as plan_batch_names;
@@ -68,6 +69,7 @@ pub(crate) use paths::{file_name, forward_slashes, is_windows_device_name, read_
 pub(crate) use place_steps::PlaceSteps;
 use processing::{conditional_mode_change, fit_image, flatten_all_effects, flatten_all_masks, image_processor, load_files_into_stack};
 pub use raw_open::apply_raw_color_space;
+pub use raw_save_images::{RAW_SAVE_IMAGES, RawSaveInput, raw_save_formats, raw_save_problem, save_raw_images};
 pub use save::SaveOpts;
 pub(crate) use save::encode;
 use save::save_a_copy;
@@ -368,7 +370,7 @@ pub fn specs() -> Vec<CommandSpec> {
             "File Info…",
             &["File"],
             Some("Cmd+Alt+Shift+I"),
-            r##"{"title":str?,"author":str?,"authorTitle":str?,"description":str?,"keywords":[str]|"a; b"?,"copyright":str?,"copyrightStatus":"unknown|copyrighted|publicDomain"?,"copyrightUrl":str?} (no keys: read; the result also has read-only "history":str and "camera":{"make","model","dateTaken","exposure","fNumber","iso","focalLength","focalLength35mm","lens"}, present camera keys only)"##,
+            r##"{"title":str?,"author":str?,"authorTitle":str?,"description":str?,"keywords":[str]|"a; b"?,"copyright":str?,"copyrightStatus":"unknown|copyrighted|publicDomain"?,"copyrightUrl":str?,"camera":json? (read-only; ignored on resubmission),"history":str? (read-only; ignored on resubmission)} (read when no editable keys are provided; the result also has read-only "history":str and "camera":{"make","model","dateTaken","exposure","fNumber","iso","focalLength","focalLength35mm","lens"}, present camera keys only)"##,
             has_doc,
             file_info
         ),
@@ -412,6 +414,16 @@ pub fn specs() -> Vec<CommandSpec> {
             native,
             image_processor
         ),
+        // RAW Develop's Save Images: the window's Save, and the same without the GUI. Not a menu-bar item.
+        spec!(
+            RAW_SAVE_IMAGES,
+            "Save Images",
+            &[],
+            None,
+            r##"{"files":[{"path":str,"settings":json? (RAW Develop settings; default: the defaults),"demosaic":"ahd|mhc|bilinear"="ahd"}…],"options":json? (the Save Options as RAW Develop keeps them: preset, destination "sameLocation|newLocation", folder, parts (up to four name parts), begin, extension "lower|upper", format "jpeg|tiff|psd|png|…", quality, limitSize, limitKb, space "srgb|adobeRgb|proPhoto|displayP3", depth "bits8|bits16", intent, resize, fit "widthHeight|dimensions|longSide|shortSide|megapixels|percentage", width, height, side, megapixels, percent, dontEnlarge, resolution, sharpen, sharpenFor "screen|mattePaper|glossyPaper", amount "low|standard|high"; an unknown option, a format without a writer and the metadata choices are refused)} → {files, errors:[{file, error}], warnings:[{file, warning}], nextBegin, stopped} (each raw is developed with its settings and written under its name; a taken name is never replaced but reported, and the other files are still written)"##,
+            native,
+            raw_save_images::raw_save_images
+        ),
         spec!(
             "file.scripts.loadFilesIntoStack",
             "Load Files into Stack…",
@@ -420,6 +432,15 @@ pub fn specs() -> Vec<CommandSpec> {
             r##"{"paths":[str]|folder,"align":bool=false (Auto-Align Layers on them first),"createSmartObject":bool=false} → new document with one layer per file (inside one smart object with createSmartObject)"##,
             native,
             load_files_into_stack
+        ),
+        spec!(
+            "file.scripts.loadMultipleDicomFiles",
+            "Load Multiple DICOM Files…",
+            &["File", "Scripts"],
+            None,
+            r##"{} → always an error: its dialog and the document it builds are not specified yet, so the command is unsupported and changes nothing (single DICOM files open with File > Open)"##,
+            native,
+            |_, _| Err(EngineError::Other("Load Multiple DICOM Files is not supported yet: open DICOM files one at a time with File > Open".into()))
         ),
         spec!("file.scripts.flattenAllLayerEffects", "Flatten All Layer Effects", &["File", "Scripts"], None, "{}", has_doc, |s, _| flatten_all_effects(s)),
         spec!(
@@ -464,6 +485,10 @@ pub fn specs() -> Vec<CommandSpec> {
 }
 
 #[cfg(test)]
+#[path = "file_cmds/load_dicom_files_tests.rs"]
+mod load_dicom_files_tests;
+
+#[cfg(test)]
 #[path = "file_cmds/place_selection_centre_tests.rs"]
 mod place_selection_centre_tests;
 
@@ -478,6 +503,10 @@ mod file_info_history_page_tests;
 #[cfg(test)]
 #[path = "file_cmds/tests.rs"]
 mod tests;
+
+#[cfg(test)]
+#[path = "file_cmds/open_as_wrong_format_tests.rs"]
+mod open_as_wrong_format_tests;
 
 #[cfg(test)]
 #[path = "file_cmds/batch_log_format_tests.rs"]

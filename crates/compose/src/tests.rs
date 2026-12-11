@@ -3918,7 +3918,7 @@ fn rendering_restores_the_lab_mix_flag_it_found() {
 /// Vibrance of an 8-bit sRGB colour (0–255 in and out).
 fn vibrance_255(c: [f32; 3], vibrance: f32, saturation: f32) -> [f32; 3] {
     let mut buf = Buffer::filled(Rect::new(0, 0, 1, 1), [c[0] / 255.0, c[1] / 255.0, c[2] / 255.0, 1.0]);
-    adjust::apply(&Adjustment::Vibrance { vibrance, saturation }, &mut buf);
+    adjust::apply(&Adjustment::Vibrance { vibrance, saturation, temperature: 0.0, tint: 0.0, use_legacy: true }, &mut buf);
     let p = buf.px[0];
     [p[0] * 255.0, p[1] * 255.0, p[2] * 255.0]
 }
@@ -3989,8 +3989,10 @@ fn clipped_brightness_and_desaturation_whiten_a_lighter_color_logo() {
     let mut logo = solid_layer("logo", Rect::new(0, 0, 1, 1), yellow);
     logo.blend = BlendMode::LighterColor;
     d.layers.push(logo);
-    for adj in [Adjustment::BrightnessContrast { brightness: 150.0, contrast: 0.0, legacy: false }, Adjustment::Vibrance { vibrance: 0.0, saturation: -100.0 }]
-    {
+    for adj in [
+        Adjustment::BrightnessContrast { brightness: 150.0, contrast: 0.0, legacy: false },
+        Adjustment::Vibrance { vibrance: 0.0, saturation: -100.0, temperature: 0.0, tint: 0.0, use_legacy: true },
+    ] {
         let mut l = Layer::new("adj", LayerContent::Adjustment(adj));
         l.clipped = true;
         d.layers.push(l);
@@ -4713,21 +4715,22 @@ fn concurrent_effect_identity_misses_compute_once() {
     // Make the existing pure identity hash long enough to expose overlapping misses.
     doc.layers[1].effects.items = vec![Effect::DropShadow(shadow(4.0, 120.0)); 512];
     let layer = &doc.layers[1];
-    let keys = LayerKeys::default();
+    let patterns = pattern::PreparedPatterns::new(&doc.patterns, pattern::PREPARED_PATTERN_BYTES).in_doc(&doc);
+    let cx = Ctx::for_doc(&doc, &patterns);
     let start = std::sync::Barrier::new(8);
     std::thread::scope(|scope| {
         let handles: Vec<_> = (0..8)
             .map(|_| {
                 scope.spawn(|| {
                     start.wait();
-                    keys.identity(layer, Some(&doc))
+                    cx.layer_keys.identity(layer, &cx)
                 })
             })
             .collect();
         let ids: Vec<_> = handles.into_iter().map(|h| h.join().unwrap()).collect();
         assert!(ids.iter().all(|id| *id == ids[0]));
     });
-    assert_eq!(keys.built.load(std::sync::atomic::Ordering::Relaxed), 1, "concurrent cache misses must compute one memoized identity");
+    assert_eq!(cx.layer_keys.built.load(std::sync::atomic::Ordering::Relaxed), 1, "concurrent cache misses must compute one memoized identity");
 }
 
 #[test]
@@ -5052,3 +5055,5 @@ fn align_edges_toggle_rerenders_a_shape_under_a_layer_effect() {
     assert!(!close4(at(&on, 10), at(&on, 11)), "stroke, then fill");
     assert!(!close4(at(&off, 9), [1.0; 4]), "unaligned the stroke covers half of column 9");
 }
+
+mod fx_move;

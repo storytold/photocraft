@@ -70,7 +70,7 @@ fn unsaved_changes_alert_tabs_through_its_buttons_and_wraps_both_ways() {
     craft::ui::testing::windows::set_os(&h.ctx, Os::Windows);
     h.state_mut().run("layer.new.layer", json!({})).unwrap();
     open_dialog(&mut h, "file.close");
-    assert_eq!(focused_alert_button(&h), "Yes", "the default action has initial focus");
+    assert_eq!(focused_alert_button(&h), "Save", "the default action has initial focus");
 
     // The title bar's Close button can also be part of this cycle.
     let mut order = vec![focused_alert_button(&h)];
@@ -83,8 +83,8 @@ fn unsaved_changes_alert_tabs_through_its_buttons_and_wraps_both_ways() {
         assert!(!order.contains(&button), "a button repeats before the cycle wraps: {button}");
         order.push(button);
     }
-    assert_eq!(focused_alert_button(&h), "Yes", "forward Tab wraps to the default action");
-    assert!(order.iter().any(|button| button == "No"), "Tab reaches No: {order:?}");
+    assert_eq!(focused_alert_button(&h), "Save", "forward Tab wraps to the default action");
+    assert!(order.iter().any(|button| button == "Don't Save"), "Tab reaches Don't Save: {order:?}");
     assert!(order.iter().any(|button| button == "Cancel"), "Tab reaches Cancel: {order:?}");
 
     for button in order.iter().rev() {

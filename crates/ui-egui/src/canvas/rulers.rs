@@ -3,9 +3,9 @@
 //! every change runs as an undoable engine command (`view.newGuide` / `view.moveGuide` / `view.deleteGuide`).
 
 use craft::behavior::kurbo::{Point, Rect as DocRect, Vec2};
-use craft::behavior::{Axis, EditEvent};
+use craft::behavior::{Axis, EditEvent, RulerUnits, Ticks};
 use craft::theme::Rgba;
-use craft::ui::canvas::{Guide, GuideDrag, GuideKey, GuideLine, Rulers};
+use craft::ui::canvas::{Guide, GuideDrag, GuideKey, GuideLine, RulerText, Rulers};
 use craft::ui::canvas_controls::{CanvasGrid, GridLine, Guides, GuidesOutput};
 use craft::ui::contract::{Bind, Show as _};
 use craft::ui::runtime::env::UnitKind;
@@ -89,6 +89,17 @@ fn moves_with_command(app: &PhotocraftApp, tool: Tool) -> bool {
     let takes = crate::canvas::tools::takes_command_stand_in(tool) || crate::canvas::tools::family(tool) == Family::Selection;
     let idle = !app.canvas_tools.selection.outline_open() && app.ui.transform.is_none() && app.ui.text_edit.is_none();
     takes && idle
+}
+
+/// The units document `idx`'s canvas measures in along X and Y: the Units & Rulers unit at the document's resolution,
+/// Percent against its width and height. The rulers count, label and snap in them; without them the canvas measures in
+/// pixels whatever the unit (#22160).
+pub(crate) fn texts(app: &PhotocraftApp, idx: usize) -> Option<(RulerText, RulerText)> {
+    let doc = &app.session.documents().get(idx)?.doc;
+    let ur = &app.session.prefs().units_and_rulers;
+    let (unit, dpi, ppi) = (ur.rulers, f64::from(doc.resolution_dpi), ur.point_size.per_inch());
+    let text = |extent: f64| RulerText::new(RulerUnits::new(unit.from_px(1.0, dpi, extent, ppi), Ticks::decimal(unit == Unit::Pixels)), unit_kind(unit));
+    Some((text(f64::from(doc.size.width)), text(f64::from(doc.size.height))))
 }
 
 /// The rulers of document `host.idx`'s canvas, which the canvas shows along its top and left edges while View >

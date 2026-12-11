@@ -115,25 +115,35 @@ impl Trail {
     pub(crate) fn restamp_waiting(&mut self, strokes: &[(Vec<[f64; 3]>, BrushSettings, bool)]) {
         self.dabs = None;
         self.fed = 0;
-        let mut held: Vec<(StrokeRenderer, Option<StrokeRenderer>, bool)> = Vec::new();
+        struct WaitingStroke {
+            dabs: StrokeRenderer,
+            tail: Option<StrokeRenderer>,
+            bounds: photocraft_geom::Rect,
+            subtract: bool,
+        }
+
+        let mut held = Vec::new();
         let mut area = photocraft_geom::Rect::EMPTY;
         for (points, brush, subtract) in strokes {
             let Some((dabs, tail, reach)) = stroke_reach(brush, points) else { continue };
-            held.push((dabs, tail, *subtract));
+            let bounds = dabs.bounds();
+            let bounds = tail.as_ref().map_or(bounds, |tail| bounds.union(&tail.bounds()));
+            held.push(WaitingStroke { dabs, tail, bounds, subtract: *subtract });
             area = area.union(&reach);
         }
         if area.is_empty() {
             return;
         }
         let rect = Rect::new(f64::from(area.x0), f64::from(area.y0), f64::from(area.x1), f64::from(area.y1));
-        let reaches = |h: &(StrokeRenderer, Option<StrokeRenderer>, bool), x: i32, y: i32| {
-            h.0.coverage_at(x, y).max(h.1.as_ref().map_or(0.0, |t| t.coverage_at(x, y))) > 0.0
+        // The mask scans the union of all strokes, but no dab outside its own bounds can cover this pixel.
+        let reaches = |stroke: &WaitingStroke, x: i32, y: i32| {
+            stroke.bounds.contains(x, y) && stroke.dabs.coverage_at(x, y).max(stroke.tail.as_ref().map_or(0.0, |tail| tail.coverage_at(x, y))) > 0.0
         };
         self.mask.restamp(rect, |p| {
             let (x, y) = (p.x.floor() as i32, p.y.floor() as i32);
-            if held.iter().any(|h| h.2 && reaches(h, x, y)) {
+            if held.iter().any(|stroke| stroke.subtract && reaches(stroke, x, y)) {
                 0.0
-            } else if held.iter().any(|h| !h.2 && reaches(h, x, y)) {
+            } else if held.iter().any(|stroke| !stroke.subtract && reaches(stroke, x, y)) {
                 1.0
             } else {
                 0.0

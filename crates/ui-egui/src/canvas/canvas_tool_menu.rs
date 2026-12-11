@@ -664,12 +664,10 @@ pub fn cycle_canvas_color(app: &mut PhotocraftApp, backward: bool) -> Result<(),
     app.run("prefs.set", json!({"values": {"interface.canvasColor": name}})).map(|_| ())
 }
 
-/// The Zoom tool's context menu: the fixed zooms of the View menu (plus Fill Screen), then the
-/// zoom steps last, in Photoshop's order (#6005). Photoshop has no View menu command for Fill
-/// Screen; its row asks the canvas for its own command.
+/// The Zoom tool's context menu: the fixed zooms of the View menu, then the zoom steps last, in
+/// the reference application's order (#6005); no Fill Screen, as measured (#12069).
 pub const VIEW_MENU: &[Row] = &[
     Some(("Fit on Screen", "view.fitOnScreen")),
-    Some(("Fill Screen", "view.fillScreen")),
     Some(("100%", "view.actualPixels")),
     Some(("200%", "view.twoHundredPercent")),
     Some(("Print Size", "view.printSize")),
@@ -1443,11 +1441,17 @@ pub(crate) fn mode_checked(app: &PhotocraftApp, menu: &CanvasToolMenu, command: 
         MenuKind::Crop { .. } => crop_checked(app, command),
         MenuKind::Guide => command == "view.lockGuides" && app.ui.extras.lock_guides,
         MenuKind::Pasteboard => pasteboard_choice(command) == Some(app.session.prefs().interface.canvas_color),
+        MenuKind::TypeEdit { .. } if indexed_antialias_row(app, command) => false,
         MenuKind::TypeEdit { .. } | MenuKind::TypeLayer { .. } => type_checked(app, command),
         _ if is_eyedropper(menu) => eyedropper_size(command).is_some_and(|n| app.ui.tool_options.eyedropper.size.pixels() == n),
         _ if is_wand(menu) => wand_size(command).is_some_and(|n| app.ui.tool_options.magic_wand_sample_size == n),
         _ => false,
     }
+}
+
+/// Indexed Color's live Type Edit menu shows its anti-alias rows without an available choice.
+fn indexed_antialias_row(app: &PhotocraftApp, command: &str) -> bool {
+    command.starts_with("type.antiAlias.") && app.session.active().is_some_and(|st| st.doc.mode == ColorMode::Indexed)
 }
 
 /// The type edit menu's checkmarks: the faux styles at the selection, the layer's orientation and
@@ -1675,7 +1679,7 @@ pub fn entry_enabled(app: &PhotocraftApp, menu: &CanvasToolMenu, command: &str) 
         }
         MenuKind::Pasteboard => return rows(menu).iter().flatten().any(|(_, id)| *id == command),
         // The Zoom tool’s context menu keeps Zoom Out available at the minimum.
-        MenuKind::View if matches!(command, "view.fillScreen" | "view.zoomOut") => return app.session.active().is_some(),
+        MenuKind::View if command == "view.zoomOut" => return app.session.active().is_some(),
         MenuKind::View => return crate::menus::is_enabled(app, command),
         MenuKind::TypeEdit { .. } => {
             return match command {
@@ -1684,6 +1688,7 @@ pub fn entry_enabled(app: &PhotocraftApp, menu: &CanvasToolMenu, command: &str) 
                 FAUX_BOLD | FAUX_ITALIC => app.ui.text_edit.is_some(),
                 // #19575: Clear deletes the selected characters; with only a caret it greys.
                 EDIT_CLEAR if listed(menu, EDIT_CLEAR) => crate::type_tool::selected_range(app).is_some(),
+                c if indexed_antialias_row(app, c) => false,
                 c => listed(menu, c) && crate::menus::is_enabled(app, c),
             };
         }
@@ -1993,7 +1998,7 @@ fn capture(app: &mut PhotocraftApp, menu: &mut CanvasToolMenu, doc: [f64; 2], po
 }
 
 /// A view menu row: the View menu's item, which asks the canvas for its own command when the row is one (zoom, fit,
-/// 100%, Fill Screen: the command its chord fires, zooming about the centre).
+/// 100%: the command its chord fires, zooming about the centre).
 fn choose_view(app: &mut PhotocraftApp, ctx: &Context, command: &str) -> Result<(), String> {
     crate::menus::invoke(app, ctx, command, json!({})).map(|_| ())
 }
@@ -2041,7 +2046,7 @@ pub fn choose(app: &mut PhotocraftApp, ctx: &Context, command: &str) {
                 app.run(&id, params).map(|_| ())
             }
             MenuKind::Tool if is_eyedropper(&menu) => choose_eyedropper(app, ctx, &menu, command),
-            MenuKind::Tool if is_wand(&menu) && is_wand_row(command) => choose_wand(app, command),
+            MenuKind::Tool if is_wand(&menu) && is_wand_row(command) => choose_wand(app, ctx, command),
             // A Patch mode row sets the options bar's Source / Destination choice (#12122).
             MenuKind::Tool if patch_mode(command).is_some() => {
                 app.ui.tool_options.patch_mode = patch_mode(command).unwrap_or("source").into();
@@ -2069,21 +2074,23 @@ fn is_wand_row(command: &str) -> bool {
 /// A Magic Wand row of [`is_wand_row`]: a size sets the Sample Size and a selection-mode row the
 /// mode, both shared with the options bar; Grow / Similar run with the wand's Tolerance and Sample
 /// All Layers.
-fn choose_wand(app: &mut PhotocraftApp, command: &str) -> Result<(), String> {
+fn choose_wand(app: &mut PhotocraftApp, ctx: &Context, command: &str) -> Result<(), String> {
     if let Some(size) = wand_size(command) {
         app.ui.tool_options.magic_wand_sample_size = size;
         return Ok(());
     }
-    app.ui.selection_mode = match command {
+    let mode = match command {
         WAND_ADD => 1,
         WAND_SUBTRACT => 2,
         WAND_INTERSECT => 3,
         _ => {
             let o = &app.ui.tool_options;
             let p = json!({"tolerance": o.tolerance, "sampleAllLayers": o.sample_all.magic_wand});
-            return app.run(command, p).map(|_| ());
+            // Through `invoke`, as every other row runs, so the command palette lists it among the recent commands (#13058).
+            return crate::menus::invoke(app, ctx, command, p).map(|_| ());
         }
     };
+    app.ui.tool_options.set_selection_mode(Tool::MagicWand, mode);
     Ok(())
 }
 
@@ -2432,6 +2439,10 @@ mod make_selection_dialog_tests;
 mod type_layer_menu_tests;
 
 #[cfg(test)]
+#[path = "type_edit_menu_indexed_tests.rs"]
+mod type_edit_menu_indexed_tests;
+
+#[cfg(test)]
 mod type_off_text_tests;
 
 #[cfg(test)]
@@ -2478,6 +2489,9 @@ mod quick_selection_menu_tests;
 
 #[cfg(test)]
 mod document_switch_tests;
+
+#[cfg(test)]
+mod zoom_menu_entries_tests;
 
 #[cfg(test)]
 #[path = "eyedropper_copy_hex_32bit_tests.rs"]

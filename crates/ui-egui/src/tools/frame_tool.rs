@@ -221,6 +221,9 @@ impl FrameTool {
     }
 }
 
+#[cfg(test)]
+mod placeholder_tests;
+
 pub fn selected(app: &PhotocraftApp) -> Option<&Layer> {
     let st = app.session.active()?;
     let id = photocraft_engine::frame_cmds::frame_of(&st.doc, st.active_layer?)?;
@@ -915,8 +918,9 @@ pub(crate) fn show(app: &mut PhotocraftApp, ui: &mut egui::Ui, rect: egui::Rect)
     if let Some(st) = app.session.active() {
         for id in app.doc_queries.empty_frames(&app.session, st).iter() {
             let Some(f) = st.doc.layer(*id).and_then(|l| l.frame.as_ref()) else { continue };
+            // An empty frame's placeholder: its box and an X, whatever its shape (#13872).
             let q = f.corners().map(|p| view.to_screen(KPoint::new(p.x, p.y)));
-            paint_path(&painter, &view, &f.outline(), Stroke::new(1., t.text_faint));
+            painter.add(egui::Shape::closed_line(q.to_vec(), Stroke::new(1., t.text_faint)));
             painter.line_segment([q[0], q[2]], Stroke::new(1., t.text_faint));
             painter.line_segment([q[1], q[3]], Stroke::new(1., t.text_faint));
         }

@@ -122,6 +122,16 @@ impl Shown {
     const fn whole(min: f64, max: f64, unit: Option<UnitKind>) -> Self {
         Self { factor: 1.0, min, max, unit }
     }
+
+    /// The stored `v` as shown.
+    fn show(self, v: f32) -> f64 {
+        (f64::from(v) * self.factor).round().clamp(self.min, self.max)
+    }
+
+    /// The shown value `shown` as stored, within the stored range.
+    fn store(self, shown: f64) -> f32 {
+        ((shown / self.factor) as f32).clamp((self.min / self.factor) as f32, (self.max / self.factor) as f32)
+    }
 }
 
 /// A 0 to 100 % amount.
@@ -135,6 +145,15 @@ pub fn preset_tip(p: &BrushPreset) -> (&TipShape, f32, f32, f32, f32, f32) {
     (&b.tip, b.size, b.hardness, b.angle, b.roundness, b.spacing)
 }
 
+/// A number row's slider field (caption, field, slider) over `shown`, stepping in whole units.
+fn number_field<'a>(label: &str, shown: &'a mut f64, reset: f64, s: Shown, enabled: bool) -> SliderField<'a> {
+    let field = SliderField::new(label.to_owned(), Bind::bound(shown).reset(reset), s.min..=s.max).step(1.0).enabled(enabled);
+    match s.unit {
+        Some(unit) => field.unit_kind(unit),
+        None => field,
+    }
+}
+
 /// One pane's drawing state: the app (tip grids, pattern library, open curves) and the pass's report.
 struct Pane<'a> {
     app: &'a mut PhotocraftApp,
@@ -145,24 +164,35 @@ impl Pane<'_> {
     /// A number row (caption, field, slider) showing `shown`; whether it was edited. Typed and dragged values
     /// land on whole units.
     fn number(&mut self, ui: &mut Ui, label: &str, shown: &mut f64, reset: f64, s: Shown, enabled: bool) -> bool {
-        let mut field = SliderField::new(label.to_owned(), Bind::bound(shown).reset(reset), s.min..=s.max).step(1.0).enabled(enabled);
-        if let Some(unit) = s.unit {
-            field = field.unit_kind(unit);
-        }
-        let edit = field.show(ui);
+        let edit = number_field(label, shown, reset, s, enabled).show(ui);
         self.out.note(&edit)
     }
 
     /// A row over the stored `v`, shown as `s` says. Only an edit writes `v`, so a fractional import stays as it is
     /// until the user changes it.
     fn field(&mut self, ui: &mut Ui, label: &str, v: &mut f32, reset: f32, s: Shown, enabled: bool) -> bool {
-        let mut shown = (f64::from(*v) * s.factor).round().clamp(s.min, s.max);
-        let reset = (f64::from(reset) * s.factor).round().clamp(s.min, s.max);
+        let (mut shown, reset) = (s.show(*v), s.show(reset));
         if !self.number(ui, label, &mut shown, reset, s, enabled) {
             return false;
         }
-        *v = ((shown / s.factor) as f32).clamp((s.min / s.factor) as f32, (s.max / s.factor) as f32);
+        *v = s.store(shown);
         true
+    }
+
+    /// The Hardness row over the stored `hardness`. It applies to a computed round tip only: with a sampled tip it is
+    /// disabled, its field is empty and its slider has no thumb, and the stored hardness is kept for a round tip picked
+    /// later.
+    fn hardness(&mut self, ui: &mut Ui, hardness: &mut f32, reset: f32, tip: &TipShape) {
+        // Exhaustive, so a new tip kind must say whether Hardness applies to it rather than being blanked by default.
+        let sampled = match tip {
+            TipShape::Round => false,
+            TipShape::Sampled(_) | TipShape::Stored(_) => true,
+        };
+        let (mut shown, reset) = (AMOUNT.show(*hardness), AMOUNT.show(reset));
+        let edit = number_field(tl!("Hardness"), &mut shown, reset, AMOUNT, !sampled).blank_when_disabled().show(ui);
+        if self.out.note(&edit) {
+            *hardness = AMOUNT.store(shown);
+        }
     }
 
     /// A whole-number row over a count or size.
@@ -363,8 +393,7 @@ impl Pane<'_> {
             b.angle = tip.degrees as f32;
             b.roundness = tip.roundness as f32;
         }
-        let round = matches!(*b.tip, TipShape::Round);
-        self.field(ui, tl!("Hardness"), &mut b.hardness, d.hardness, AMOUNT, round);
+        self.hardness(ui, &mut b.hardness, d.hardness, &b.tip);
         self.spacing(ui, b, d.spacing);
     }
 
@@ -571,3 +600,7 @@ mod tests;
 #[cfg(test)]
 #[path = "brush_pose_pressure_range_tests.rs"]
 mod brush_pose_pressure_range_tests;
+
+#[cfg(test)]
+#[path = "brush_sections_sampled_hardness_tests.rs"]
+mod brush_sections_sampled_hardness_tests;

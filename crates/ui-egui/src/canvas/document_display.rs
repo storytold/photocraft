@@ -8,8 +8,8 @@ use craft::behavior::kurbo::{Point, Rect as Rect64, Size};
 use craft::behavior::{CanvasView, PixelSize};
 use craft::imaging::ui::SelectionOverlay;
 use craft::ui::canvas::{
-    Canvas, CanvasOutput, CanvasScrollbars, CanvasSpace, Extent, NavigationOptions, PageBorder, PageFrame, Pasteboard, PasteboardColor, PixelRect,
-    RasterDisplay, RasterSource, RotateView, ToolHost, ToolHostResponse, ViewTarget, WheelScheme, canvas_space, easing_view, ruler_guide, tool_pass,
+    Canvas, CanvasOutput, CanvasScrollbars, CanvasSpace, CoveredEdges, Extent, NavigationOptions, PageBorder, PageFrame, Pasteboard, PasteboardColor,
+    PixelRect, RasterDisplay, RasterSource, RotateView, ToolHost, ToolHostResponse, ViewTarget, WheelScheme, canvas_space, easing_view, ruler_guide, tool_pass,
 };
 use craft::ui::canvas_controls::{GuidesOutput, path_runs};
 use craft::ui::contract::{Bind, Props, Show, ShowContainer};
@@ -27,6 +27,18 @@ use photocraft_geom::Rect as DRect;
 #[cfg(test)]
 #[path = "layer_edges_drawing_tests.rs"]
 mod layer_edges_drawing_tests;
+
+#[cfg(test)]
+#[path = "zoom_fit_margin_tests.rs"]
+mod zoom_fit_margin_tests;
+
+#[cfg(test)]
+#[path = "zoom_minimum_limits_tests.rs"]
+mod zoom_minimum_limits_tests;
+
+#[cfg(test)]
+#[path = "opening_zoom_ladder_tests.rs"]
+mod opening_zoom_ladder_tests;
 
 #[cfg(test)]
 #[path = "hand_scroll_all_windows_tests.rs"]
@@ -176,16 +188,33 @@ pub(crate) fn checkerboard(app: &PhotocraftApp) -> Option<Checker> {
     })
 }
 
+/// The room Fit on Screen leaves around the document on each side, in screen pixels: 11, and 10 in a Bitmap document,
+/// as the reference application measures it.
+const FIT_MARGIN_PX: f32 = 11.0;
+const FIT_MARGIN_BITMAP_PX: f32 = 10.0;
+
+/// How thick the scroll bars along the canvas's bottom and right edges are, in points; 0 when the screen mode hides
+/// them. Document chrome draws them `size.icon.md` thick, with no margin.
+pub(crate) fn scroll_bar_thickness(app: &PhotocraftApp, ui: &egui::Ui) -> f32 {
+    if app.ui.view.hides_chrome() { 0.0 } else { craft::ui::runtime::env::Env::of(ui).tokens.tokens().size.icon.md }
+}
+
 /// What the view commands fit and fill: the document, its artboard (the active board, else the last, production's
-/// Fit Artboard), and the resolutions Print Size and Actual Pixels read. Fit Layers asks [`layer_bounds`] itself.
-pub(crate) fn view_target(app: &PhotocraftApp, idx: usize) -> ViewTarget {
+/// Fit Artboard), and the resolutions Print Size and Actual Pixels read. Fit Layers asks [`layer_bounds`] itself. Fit
+/// on Screen fits inside the part of the canvas the scroll bars, `bars` points thick, leave, with a margin of whole
+/// screen pixels at `pixels_per_point`.
+pub(crate) fn view_target(app: &PhotocraftApp, idx: usize, pixels_per_point: f32, bars: f32) -> ViewTarget {
     let doc = &app.session.documents()[idx].doc;
+    let margin_px = if doc.mode == photocraft_doc::ColorMode::Bitmap { FIT_MARGIN_BITMAP_PX } else { FIT_MARGIN_PX };
+    let pixels_per_point = if pixels_per_point.is_finite() && pixels_per_point > 0.0 { pixels_per_point } else { 1.0 };
     let pages = super::artboard_ui::pages(app, idx);
     let screen_ppi = app.session.prefs().units_and_rulers.screen_resolution;
     // Print Size uses whole screen ppi. Keep sub-1 values from older settings usable.
     let mut target = ViewTarget::new(Size::new(f64::from(doc.size.width), f64::from(doc.size.height)))
         .ppi(f64::from(doc.resolution_dpi))
-        .screen_ppi(if screen_ppi >= 1.0 { screen_ppi.floor() } else { screen_ppi });
+        .screen_ppi(if screen_ppi >= 1.0 { screen_ppi.floor() } else { screen_ppi })
+        .fit_margin(f64::from(margin_px / pixels_per_point))
+        .covered(CoveredEdges::new(0.0, 0.0, bars, bars));
     if let Some(page) = pages.iter().find(|p| p.active == Some(true)).or_else(|| pages.last()) {
         target = target.artboard(page.rect);
     }
@@ -297,7 +326,7 @@ pub(crate) fn show(app: &mut PhotocraftApp, ui: &mut egui::Ui, view: &mut View, 
     let follows_pointer = view_follows_pointer(app, idx);
     let checker = checkerboard(app);
     let snap = super::snap_ui::snap(app, idx);
-    let target = view_target(app, idx);
+    let target = view_target(app, idx, ppp, scroll_bar_thickness(app, ui));
     let state = &app.session.documents()[idx];
     let (fit_doc, active, selected) = (std::sync::Arc::clone(&state.doc), state.active_layer, state.selected_layers.clone());
     let fit_layers = move || Some(layer_bounds(&fit_doc, active, &selected));
@@ -326,6 +355,9 @@ pub(crate) fn show(app: &mut PhotocraftApp, ui: &mut egui::Ui, view: &mut View, 
         .tool_regions(regions);
     if let Some((from, anchor)) = ease {
         canvas = canvas.ease_from(from, anchor);
+    }
+    if let Some((x, y)) = super::rulers::texts(app, idx) {
+        canvas = canvas.rulers(x, y);
     }
     let mut guides = None;
     let mut turned = None;
@@ -360,7 +392,10 @@ pub(crate) fn show(app: &mut PhotocraftApp, ui: &mut egui::Ui, view: &mut View, 
         selection_controls(app, ui, body.rect, idx, &label);
         // The Levels clipping display, over the picture and under the controls: it joins the canvas's picture slot
         // after the picture.
-        let clipping = if primary { crate::levels_clipping::shapes(app, ctx, &space.view, idx) } else { Vec::new() };
+        let mut clipping = if primary { crate::levels_clipping::shapes(app, ctx, &space.view, idx) } else { Vec::new() };
+        // A costly Move drag's picture of the layers, at the pointer, in every view of the dragged document (its
+        // canvas hides them meanwhile).
+        clipping.extend(crate::move_ui::snapshot_shapes(app, ctx, &space.view, idx));
         // Color Range's Selection Preview: the dialog's proxy mask, drawn by the selection overlay without ants.
         if let Some(preview) = crate::color_range_ui::selection_preview(app, ctx) {
             SelectionOverlay::new(format!("{label} Selection Preview"), &*preview.mask)
@@ -396,7 +431,10 @@ pub(crate) fn show(app: &mut PhotocraftApp, ui: &mut egui::Ui, view: &mut View, 
                     body_shown.move_snap = craft::ui::canvas::canvas_snap(&body.env);
                 }
             }
-            hosted = Some(tools::run(app, ui, host, &input, body_shown));
+            app.tip_cell = None;
+            let response = tools::run(app, ui, host, &input, body_shown);
+            crate::tools::brush_feedback::show_tip_cell(ui, app, body.rect, response.cursor.as_ref());
+            hosted = Some(response);
         }
         // The picture shows the document as the tools left it: a commit (a crop) can replace it.
         let current = app.session.documents().get(idx).map(|state| std::sync::Arc::clone(&state.doc));
@@ -571,12 +609,41 @@ fn layer_edge_shapes(view: &CanvasView, ppp: f32, edges: &craft::behavior::kurbo
         .collect()
 }
 
-/// The selection's marching ants.
-fn selection_controls(app: &mut PhotocraftApp, ui: &mut egui::Ui, rect: Rect, idx: usize, label: &str) {
+/// How document `idx` shows its selection outside a Selection Brush drag: where its marching ants are ([`ants_shown`];
+/// `None` hides them) and whether the Selection Brush's tint shows in their place. While the Selection Brush is active
+/// the tint replaces the ants wherever they would show (#16849).
+pub(crate) fn selection_look(app: &PhotocraftApp, idx: usize) -> (Option<(i32, i32)>, bool) {
     let ants = ants_shown(app, idx);
+    let tinted = ants.is_some() && crate::selection_brush_preview::tints_selection(app);
+    (ants.filter(|_| !tinted), tinted)
+}
+
+/// The selection's marching ants, or the selection a Selection Brush drag will commit as a tint in their place (#20340).
+/// While the Selection Brush is active the selection itself shows as that tint, without ants (#16849).
+fn selection_controls(app: &mut PhotocraftApp, ui: &mut egui::Ui, rect: Rect, idx: usize, label: &str) {
+    let color = app.ui.tool_options.selection_brush_overlay;
+    // Selection Edges off hides the preview as it hides the tint the stroke leaves.
+    let edges = app.ui.view.shows(app.ui.view.show.selection_edges);
+    if edges && let Some(preview) = app.session.documents().get(idx).and_then(|st| crate::selection_brush_preview::live(app, st.doc.id)) {
+        RasterDisplay::new(format!("{label} Selection Brush preview"), &preview.source(color) as &dyn RasterSource).show_at(ui, rect);
+        return;
+    }
+    let (ants, tinted) = selection_look(app, idx);
+    // Where a floating piece's selection shows; the tint takes the ants' place there too.
+    let offset = ants_shown(app, idx).unwrap_or((0, 0));
     if let Some(state) = app.session.documents().get(idx) {
         let doc = state.doc.clone();
         if let Some(selection) = doc.selection.as_ref() {
+            if tinted {
+                let tint = crate::selection_brush_preview::SelectionTint::new(selection, [doc.size.width, doc.size.height], color);
+                let display = RasterDisplay::new(format!("{label} Selection Brush overlay"), &tint as &dyn RasterSource);
+                // A floating piece's selection shows at its offset, as its ants would.
+                let display = match offset {
+                    (0, 0) => display,
+                    (dx, dy) => display.mapped(placement(DRect::from_xywh(dx, dy, doc.size.width, doc.size.height)), 1),
+                };
+                display.show_at(ui, rect);
+            }
             let mask = super::outline::SurfaceMask::new(selection, selection.generation(), [doc.size.width, doc.size.height]);
             // The map is `transform_tool::selection_map` while a Free Transform carries the selection.
             let mut overlay = SelectionOverlay::new(label.to_owned(), &mask).visible(ants.is_some()).offset(ants.map_or([0, 0], |(x, y)| [x, y]));
@@ -602,8 +669,11 @@ fn canvas_controls(
 ) -> Option<(photocraft_doc::LayerId, photocraft_doc::Fill)> {
     let pointer = ui.input(|i| i.pointer.hover_pos());
     let now = ui.input(|i| i.time);
+    let primary = host.is_primary(app);
     crate::distort_ui::show_in_canvas(app, ui, rect);
-    crate::blur_pins::overlay(app, ui, rect);
+    if primary && app.session.active_index() == Some(host.idx) {
+        crate::blur_pins::overlay(app, ui, rect);
+    }
     let doc = app.session.documents()[host.idx].doc.id;
     if let Some(shown) = crate::vector_ui::overlay::show_paths(app, ui, rect, doc) {
         let frame = craft::ui::runtime::pointer::frame(ui.ctx());
@@ -614,13 +684,13 @@ fn canvas_controls(
     crate::type_path_placement::show(app, ui, rect);
     // Only the document's own canvas shows and drives the open Free Transform (production's `paint_primary_overlays`):
     // a New Window copy of the document shows no box, and its tool keeps its presses.
-    let primary = host.is_primary(app);
     let session = if primary { crate::transform_tool::show_in_canvas(app, ui, rect, now) } else { crate::transform_tool::SessionShown::default() };
     let session_box_shown = session.shown;
     reported.transform_snapped = session.snapped;
     reported.transform_picture = session.picture;
     crate::cam_transform::show(app, ui, rect);
     super::transform_controls::show(app, ui, rect, session_box_shown);
+    crate::transform_tool::show_held_notice(app, ui.ctx());
     crate::move_box::show(app, ui, rect);
     crate::move_hover::show(app, ui, rect, pointer);
     crate::move_distance::show(app, ui, rect, pointer);
@@ -647,13 +717,13 @@ fn canvas_controls(
     // over a crop frame larger than the view would otherwise sit on the horizontal bar and take its presses (#16231).
     let mut bar_area = rect;
     if !app.ui.view.hides_chrome() {
-        // Document chrome draws the bars `size.icon.md` thick along the bottom and right edges, with no margin.
-        let thickness = craft::ui::runtime::env::Env::of(ui).tokens.tokens().size.icon.md;
+        let thickness = scroll_bar_thickness(app, ui);
         bar_area.max -= egui::vec2(thickness, thickness);
         let size = app.session.documents()[host.idx].doc.size;
         let bounds = Rect64::from_origin_size(Point::ZERO, Size::new(f64::from(size.width), f64::from(size.height)));
         CanvasScrollbars::new("Scroll bars", Bind::bound(&mut shown), bounds)
             .overscroll(app.session.prefs().tools.overscroll)
+            .covered(CoveredEdges::new(0.0, 0.0, thickness, thickness))
             .document_chrome()
             .show_at(ui, rect);
     }
@@ -678,7 +748,8 @@ fn canvas_controls(
         }
     }
     crate::vector_ui::shapes::show_preview(app, ui, rect, &space.view);
-    crate::tools::brush_feedback::show(ui, app, rect, pointer);
+    let active = app.session.active_index() == Some(host.idx);
+    crate::tools::brush_feedback::show(ui, app, rect, pointer, active);
     // A press belongs to the active document, so only its tile shows the "Choose an object" rectangle.
     if app.session.active_index() == Some(host.idx) {
         crate::adjustment_brush::show_choose_rect(app, ui, rect);
@@ -783,13 +854,17 @@ mod tests {
         view.center = [200.0, 150.0];
         view.clear_pending();
         h.run_steps(3);
+        // The bars cover the canvas's bottom and right edges, `bar` points thick: a document smaller than the view is
+        // centred in the part they leave, and they measure that part.
+        let bar = h.get_by_role_and_label(Role::ScrollBar, "Vertical scroll bar").rect().width();
+        let centred = Point::new(200.0 + f64::from(bar) / 2.0, 150.0 + f64::from(bar) / 2.0);
 
         for overscroll in [false, true] {
             h.state_mut().session.prefs.edit(|prefs| prefs.tools.overscroll = overscroll);
             h.run_steps(3);
             let view = testing::view(h.state()).expect("the document is shown");
             assert_eq!(view.zoom, 1.0, "100% at one pixel per point");
-            assert_eq!(view.center, Point::new(200.0, 150.0));
+            assert_eq!(view.center, centred, "centred in the part the {bar} point bars leave");
             assert!(view.rect.width() > 600.0 && view.rect.height() > 450.0, "the 400 × 300 document fits");
 
             let horizontal = h.get_by_role_and_label(Role::ScrollBar, "Horizontal scroll bar");
@@ -811,8 +886,8 @@ mod tests {
             // shorter one) stay in view at the opposite edge (#16328): the document plus, on each side, the visible
             // length less those points. The scroll room is that less the visible length.
             let room = |length: f32, document: f64| if overscroll { f64::from(length) + document - 2.0 * document.min(100.0) } else { 0.0 };
-            let x_room = room(view.rect.width(), 400.0);
-            let y_room = room(view.rect.height(), 300.0);
+            let x_room = room(view.rect.width() - bar, 400.0);
+            let y_room = room(view.rect.height() - bar, 300.0);
             assert_eq!(horizontal.accesskit_node().max_numeric_value(), Some(x_room), "horizontal scroll room with Overscroll {overscroll}");
             assert_eq!(vertical.accesskit_node().max_numeric_value(), Some(y_room), "vertical scroll room with Overscroll {overscroll}");
 
@@ -851,7 +926,7 @@ mod tests {
         // Turning Overscroll off after both axes have moved restores the centred view.
         h.state_mut().session.prefs.edit(|prefs| prefs.tools.overscroll = false);
         h.run_steps(3);
-        assert_eq!(testing::view(h.state()).expect("the document is shown").center, Point::new(200.0, 150.0));
+        assert_eq!(testing::view(h.state()).expect("the document is shown").center, centred);
         for label in ["Horizontal scroll bar", "Vertical scroll bar"] {
             let bar = h.get_by_role_and_label(Role::ScrollBar, label);
             assert_eq!(bar.accesskit_node().max_numeric_value(), Some(0.0), "{label} after turning Overscroll off");

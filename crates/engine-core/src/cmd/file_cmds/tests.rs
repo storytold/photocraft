@@ -1806,7 +1806,14 @@ fn save_a_copy_writes_the_dds_options_asked_for() {
     let mut s = session(8, 8, 8);
     let state = |s: &Session| s.active().map(|st| (st.revision, st.path.clone(), st.is_dirty()));
     let before = state(&s);
-    for bad in [json!({"ddsCompression": "bc7"}), json!({"ddsCompression": 1}), json!({"ddsMipmaps": "yes"}), json!({"ddsMipmaps": 1})] {
+    for bad in [
+        json!({"ddsCompression": "bc7"}),
+        json!({"ddsCompression": "bc4"}),
+        json!({"ddsCompression": "ati2"}),
+        json!({"ddsCompression": 1}),
+        json!({"ddsMipmaps": "yes"}),
+        json!({"ddsMipmaps": 1}),
+    ] {
         let out = join(&dir, "bad.dds");
         let mut p = bad.clone();
         p["path"] = json!(out);
@@ -4039,6 +4046,14 @@ fn save_a_copy_writes_the_tiff_pyramid_and_transparency_asked_for() {
         assert!(matches!(r, Err(EngineError::BadParams { .. })), "{key} {bad}: {r:?}");
         assert!(!std::path::Path::new(&out).exists(), "{key} {bad}: nothing written");
     }
+}
+
+#[test]
+fn sanitize_strips_mixed_dots_and_spaces_at_the_edges() {
+    assert_eq!(sanitize(". ."), "layer");
+    assert_eq!(sanitize(". . ."), "layer");
+    assert_eq!(sanitize("a ."), "a");
+    assert_eq!(sanitize(" . a"), "a");
 }
 
 #[test]
