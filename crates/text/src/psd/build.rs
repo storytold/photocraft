@@ -1,7 +1,7 @@
 use super::edit::{
     TEMPLATE_NODES, compact, copies_fit_plus, edited_object, fits, is_stub, names_one_frame, new_object, pad_frames, td_edited_object, with_modes,
 };
-use super::import::{OPENTYPE_KEYS, TXT2_FEATURES, TXT2_STYLISTIC_SETS, kern_units, manual, object_frame, pair_runs, parse_txt2, postscript_for, real};
+use super::import::{OPENTYPE_KEYS, TXT2_FEATURES, TXT2_STYLISTIC_SETS, arr_f, kern_units, manual, object_frame, pair_runs, parse_txt2, postscript_for, real};
 use super::{
     AntiAlias, Caps, CharStyle, Color, ColorMode, D, Descriptor, E, FontBaseline, Id, Kerning, Orientation, ParagraphStyle, TextAlign, TextLayer, TextShape,
     TySh, UnicodeString, ed, engine_data, enum_value, enumv, parse_tysh, write_tysh,
@@ -1008,20 +1008,29 @@ pub fn build_engine_data(layer: &TextLayer, template: Option<E>, dpi: f32) -> E 
             fonts.len() - 1
         }
     };
+    let old_style = template_runs(&e, "StyleRun");
+    let old_para = template_runs(&e, "ParagraphRun");
     let mut sruns = Vec::new();
     let mut slens = Vec::new();
+    let mut at16 = 0i64;
     for (ri, pair, n) in pair_runs(&ed_text, &runs) {
         let Some(r) = runs.get(ri) else { continue };
         let fi = font_index(postscript_for(&r.style));
         let mut data = style_sheet_data(&r.style, fi, k);
         data.set("AutoKerning", E::Bool(pair.0));
         data.set("Kerning", E::Int(pair.1));
+        // Keys the model doesn't hold (language, stroke, no-break, ...) stay as the run at the
+        // same place had them; an OpenType key the model leaves out means off, so it goes.
+        let old = run_at(&old_style, at16).and_then(|r| r.path(&["StyleSheet", "StyleSheetData"]));
+        let data = over(old, data, &OPENTYPE_KEYS.map(|(key, _)| key));
         sruns.push(E::Dict(vec![("StyleSheet".into(), E::Dict(vec![("StyleSheetData".into(), data)]))]));
         slens.push(E::Int(n as i64));
+        at16 += n as i64;
     }
     let mut pruns = Vec::new();
     let mut plens = Vec::new();
     let mut at = 0usize;
+    let mut at16 = 0i64;
     for (i, p) in paras.iter().enumerate() {
         let piece = &text[at..at + p.len];
         at += p.len;
@@ -1029,11 +1038,18 @@ pub fn build_engine_data(layer: &TextLayer, template: Option<E>, dpi: f32) -> E 
         if i + 1 == paras.len() {
             n += 1;
         }
-        pruns.push(E::Dict(vec![(
-            "ParagraphSheet".into(),
-            E::Dict(vec![("DefaultStyleSheet".into(), E::Int(0)), ("Properties".into(), paragraph_properties(&p.style, k))]),
-        )]));
+        // Spacing, hyphenation zones, composer, kinsoku and `LeadingType` aren't in the model:
+        // the paragraph at the same place keeps them.
+        let old = run_at(&old_para, at16).and_then(|r| r.path(&["ParagraphSheet", "Properties"]));
+        let mut props = paragraph_properties(&p.style, k);
+        // `LeadingType` 0 is only our default for a paragraph that has none.
+        if let (E::Dict(items), Some(_)) = (&mut props, old.and_then(|o| o.get("LeadingType"))) {
+            items.retain(|(key, _)| key != "LeadingType");
+        }
+        let props = over(old, props, &[]);
+        pruns.push(E::Dict(vec![("ParagraphSheet".into(), E::Dict(vec![("DefaultStyleSheet".into(), E::Int(0)), ("Properties".into(), props)]))]));
         plens.push(E::Int(n));
+        at16 += n;
     }
 
     let Some(dict) = e.get_mut("EngineDict") else {
@@ -1056,19 +1072,20 @@ pub fn build_engine_data(layer: &TextLayer, template: Option<E>, dpi: f32) -> E 
         sr.set("IsJoinable", E::Int(2));
     }
     dict.set("StyleRun", sr);
-    dict.set(
-        "AntiAlias",
-        E::Int(match layer.antialias {
-            AntiAlias::None => 0,
-            AntiAlias::Crisp => 1,
-            AntiAlias::Strong => 2,
-            AntiAlias::Smooth => 3,
-            AntiAlias::Sharp => 4,
-            // No Photoshop file confirms the platform modes' numbers here; the `AntA` descriptor
-            // carries the exact mode, and Smooth is the closest.
-            AntiAlias::Windows | AntiAlias::WindowsLcd => 3,
-        }),
-    );
+    let antialias = match layer.antialias {
+        AntiAlias::None => 0,
+        AntiAlias::Crisp => 1,
+        AntiAlias::Strong => 2,
+        AntiAlias::Smooth => 3,
+        AntiAlias::Sharp => 4,
+        // The platform modes have no number of their own here that we know; the `AntA`
+        // descriptor carries the exact mode. A platform-mode file keeps its own number (7 in the
+        // corpora); otherwise Smooth is the closest.
+        AntiAlias::Windows | AntiAlias::WindowsLcd => {
+            dict.get("AntiAlias").and_then(E::as_f64).filter(|n| n.is_finite() && engine_antialias(*n).is_none()).map_or(3, |n| n as i64)
+        }
+    };
+    dict.set("AntiAlias", E::Int(antialias));
     if dict.get("UseFractionalGlyphWidths").is_none() {
         dict.set("UseFractionalGlyphWidths", E::Bool(true));
     }
@@ -1149,6 +1166,41 @@ pub fn build_engine_data(layer: &TextLayer, template: Option<E>, dpi: f32) -> E 
         }
     }
     e
+}
+
+/// The template's runs of `EngineDict/<key>`, each with its UTF-16 start offset.
+fn template_runs(e: &E, key: &str) -> Vec<(i64, E)> {
+    let runs = e.path(&["EngineDict", key, "RunArray"]).and_then(E::as_array).map(<[E]>::to_vec).unwrap_or_default();
+    let lens = arr_f(e.path(&["EngineDict", key, "RunLengthArray"]));
+    let mut at = 0i64;
+    runs.into_iter()
+        .enumerate()
+        .map(|(i, r)| {
+            let start = at;
+            let n = lens.get(i).copied().filter(|n| n.is_finite() && *n > 0.0).unwrap_or(0.0);
+            at = at.saturating_add(n as i64);
+            (start, r)
+        })
+        .collect()
+}
+
+/// The template run covering UTF-16 offset `at` (the last one past the old text's end).
+fn run_at(runs: &[(i64, E)], at: i64) -> Option<&E> {
+    let i = runs.partition_point(|(start, _)| *start <= at);
+    runs.get(i.saturating_sub(1)).map(|(_, r)| r)
+}
+
+/// `model` over `old`: `old`'s keys, minus `drop`, then every key of `model` (in `old`'s order
+/// for keys both have). `old` that isn't a dictionary adds nothing.
+fn over(old: Option<&E>, model: E, drop: &[&str]) -> E {
+    let Some(E::Dict(items)) = old else { return model };
+    let mut out = E::Dict(items.iter().filter(|(k, _)| !drop.contains(&k.as_str())).cloned().collect());
+    if let E::Dict(model) = model {
+        for (k, v) in model {
+            out.set(&k, v);
+        }
+    }
+    out
 }
 
 /// The anti-aliasing mode for EngineData's `AntiAlias` number, as Photoshop writes it: 0 None,

@@ -4000,3 +4000,108 @@ fn vertical_path_decoration_clipping_and_warp() {
     assert!(!rect.is_empty(), "clipped vertical decoration must draw");
     assert!(rect.y0 >= 19 && rect.y1 <= 61, "decoration bounds should be within clipped range: {rect:?}");
 }
+
+/// A layer whose `TySh` EngineData is `edit`ed from what `layer` builds, as a file would hold it.
+fn with_engine_data(layer: &TextLayer, edit: impl FnOnce(&mut crate::engine_data::Value)) -> TextLayer {
+    let mut tysh = crate::psd::parse_tysh(&crate::psd::build_tysh(layer, 72.0, None).unwrap()).unwrap();
+    let mut e = crate::psd::engine_data(&tysh.text).unwrap();
+    edit(&mut e);
+    let item = tysh.text.items.iter_mut().find(|(k, _)| k.is("EngineData")).unwrap();
+    item.1 = craft_psd::descriptor::Value::RawData(crate::engine_data::write(&e));
+    TextLayer { psd_raw: Some(crate::psd::write_tysh(&tysh).unwrap().into()), ..layer.clone() }
+}
+
+fn rebuilt_engine_data(layer: &TextLayer) -> crate::engine_data::Value {
+    crate::psd::engine_data(&crate::psd::parse_tysh(&crate::psd::build_tysh(layer, 72.0, None).unwrap()).unwrap().text).unwrap()
+}
+
+/// #6129: an edit rebuilds the paragraph runs from the model, which has no word spacing,
+/// hyphenation zone, composer, kinsoku or leading type. Each paragraph keeps the file's values
+/// for those, while the keys the model holds take the edited values.
+#[test]
+fn tysh_rebuild_keeps_paragraph_keys_the_model_does_not_hold() {
+    use crate::engine_data::Value as E;
+    let source = TextLayer {
+        paragraphs: vec![
+            ParagraphRun { len: 4, style: ParagraphStyle { align: TextAlign::Right, ..Default::default() } },
+            ParagraphRun { len: 3, style: ParagraphStyle::default() },
+        ],
+        ..point("One\nTwo", 20.0)
+    };
+    let file = with_engine_data(&source, |e| {
+        let Some(E::Array(runs)) = e.get_mut("EngineDict").and_then(|d| d.get_mut("ParagraphRun")).and_then(|r| r.get_mut("RunArray")) else {
+            panic!("paragraph runs")
+        };
+        for (i, r) in runs.iter_mut().enumerate() {
+            let props = r.get_mut("ParagraphSheet").and_then(|s| s.get_mut("Properties")).unwrap();
+            props.set("WordSpacing", E::Array(vec![E::Real(0.5), E::Real(1.0), E::Real(1.5)]));
+            props.set("Zone", E::Real(30.0 + i as f64));
+            props.set("EveryLineComposer", E::Bool(true));
+            props.set("LeadingType", E::Int(1));
+        }
+    });
+    // The edit: new words, and the first paragraph centred.
+    let mut edited = TextLayer { text: "Uno\nDos".into(), ..file };
+    edited.paragraphs = vec![
+        ParagraphRun { len: 4, style: ParagraphStyle { align: TextAlign::Center, ..Default::default() } },
+        ParagraphRun { len: 3, style: ParagraphStyle::default() },
+    ];
+    let e = rebuilt_engine_data(&edited);
+    let runs = e.path(&["EngineDict", "ParagraphRun", "RunArray"]).and_then(E::as_array).unwrap();
+    assert_eq!(runs.len(), 2);
+    for (i, r) in runs.iter().enumerate() {
+        let p = r.path(&["ParagraphSheet", "Properties"]).unwrap();
+        assert_eq!(p.get("Zone").and_then(E::as_f64), Some(30.0 + i as f64), "paragraph {i} keeps its own zone");
+        assert_eq!(p.get("LeadingType").and_then(E::as_i64), Some(1));
+        assert_eq!(p.get("EveryLineComposer").and_then(E::as_bool), Some(true));
+        assert_eq!(p.get("WordSpacing").and_then(E::as_array).map(<[E]>::len), Some(3));
+    }
+    let justification = |i: usize| runs[i].path(&["ParagraphSheet", "Properties", "Justification"]).and_then(E::as_i64);
+    assert_ne!(justification(0), justification(1), "the edited alignment is written");
+}
+
+/// #6129: when an edit splits a style run, every new run keeps the style keys the model doesn't
+/// hold from the run it came from, and an OpenType feature the model turned off is not revived.
+#[test]
+fn tysh_rebuild_split_runs_keep_style_keys_the_model_does_not_hold() {
+    use crate::engine_data::Value as E;
+    let base = CharStyle { features: vec![FontFeature { tag: "swsh".into(), value: 1 }], ..Default::default() };
+    let file = with_engine_data(&styled("Hello", base.clone()), |e| {
+        let Some(E::Array(runs)) = e.get_mut("EngineDict").and_then(|d| d.get_mut("StyleRun")).and_then(|r| r.get_mut("RunArray")) else {
+            panic!("style runs")
+        };
+        for r in runs.iter_mut() {
+            let data = r.get_mut("StyleSheet").and_then(|s| s.get_mut("StyleSheetData")).unwrap();
+            data.set("Language", E::Int(14));
+            data.set("NoBreak", E::Bool(true));
+            assert_eq!(data.get("Swash").and_then(E::as_bool), Some(true));
+        }
+    });
+    let plain = CharStyle { features: vec![], ..base };
+    let wide = CharStyle { tracking: 200.0, ..plain.clone() };
+    let edited = TextLayer { runs: vec![TextRun { len: 2, style: plain }, TextRun { len: 3, style: wide }], ..file };
+    let e = rebuilt_engine_data(&edited);
+    let runs = e.path(&["EngineDict", "StyleRun", "RunArray"]).and_then(E::as_array).unwrap();
+    assert!(runs.len() >= 2, "the edit splits the run");
+    for r in runs {
+        let d = r.path(&["StyleSheet", "StyleSheetData"]).unwrap();
+        assert_eq!(d.get("Language").and_then(E::as_i64), Some(14));
+        assert_eq!(d.get("NoBreak").and_then(E::as_bool), Some(true));
+        assert_ne!(d.get("Swash").and_then(E::as_bool), Some(true), "swash was turned off");
+    }
+    let tracking: Vec<_> = runs.iter().filter_map(|r| r.path(&["StyleSheet", "StyleSheetData", "Tracking"]).and_then(E::as_i64)).collect();
+    assert!(tracking.contains(&0) && tracking.contains(&200), "the edited tracking is written: {tracking:?}");
+}
+
+/// #6129: a platform anti-alias mode keeps the file's own EngineData number (7 in the corpora),
+/// which no named mode uses; a switch to a named mode writes that mode's number.
+#[test]
+fn tysh_rebuild_keeps_the_platform_antialias_number() {
+    use crate::engine_data::Value as E;
+    let file = with_engine_data(&TextLayer { antialias: AntiAlias::Windows, ..point("Type", 20.0) }, |e| {
+        e.get_mut("EngineDict").unwrap().set("AntiAlias", E::Int(7));
+    });
+    let number = |l: &TextLayer| rebuilt_engine_data(l).path(&["EngineDict", "AntiAlias"]).and_then(E::as_i64);
+    assert_eq!(number(&TextLayer { text: "Edited".into(), ..file.clone() }), Some(7));
+    assert_eq!(number(&TextLayer { antialias: AntiAlias::Crisp, ..file }), Some(1));
+}
