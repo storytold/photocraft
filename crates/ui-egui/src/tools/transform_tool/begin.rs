@@ -135,6 +135,11 @@ fn begin_with(app: &mut PhotocraftApp, ctx: &egui::Context, entry: Entry) -> Res
     } else {
         photocraft_engine::transform_cmds::lone_target(&doc, st.active_layer, &target_params).map_err(|e| e.to_string())?.cloned()
     };
+    if lone.is_some() && photocraft_engine::transform_cmds::linked_mask_locked(&doc, st.active_layer, &target_params) {
+        // As on the layer path below: refuse before the box opens.
+        crate::dialogs::alerts::alert(app, tl!(LOCKED));
+        return Err(LOCKED.into());
+    }
     if let Some(surf) = lone {
         return begin_lone(app, ctx, doc, surf, target, entry);
     }

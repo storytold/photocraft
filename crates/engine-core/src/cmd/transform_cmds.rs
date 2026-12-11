@@ -239,6 +239,19 @@ pub fn lone_target<'a>(doc: &'a Document, layer: Option<LayerId>, p: &Value) -> 
     }
 }
 
+/// Is `layer`'s targeted *linked* mask a lone target of Free Transform (see [`lone_target`]) on a layer that is
+/// locked in place ([`locked_for_transform`])? The mask moves in the layer's place then, so it is refused as
+/// the layer is. An unlinked mask moves by itself whatever the layer's locks, as before.
+pub fn linked_mask_locked(doc: &Document, layer: Option<LayerId>, p: &Value) -> bool {
+    use crate::channel_cmds::Target;
+    let Some(id) = layer else { return false };
+    let linked = doc.layer(id).and_then(|l| l.mask.as_ref()).is_some_and(|m| m.linked);
+    matches!(crate::channel_cmds::target_of(p), Target::Mask)
+        && linked
+        && lone_target(doc, layer, p).is_ok_and(|t| t.is_some())
+        && locked_for_transform(doc, id)
+}
+
 /// [`lone_target`], mutably.
 pub fn lone_target_mut<'a>(doc: &'a mut Document, layer: Option<LayerId>, p: &Value) -> Result<Option<&'a mut Surface>> {
     if lone_target(doc, layer, p)?.is_none() {
@@ -946,6 +959,10 @@ fn transform(s: &mut Session, p: &Value) -> Result<Value> {
     let explicit = crate::commands::explicit_layer(s, p)?;
     let id = explicit.or(st.active_layer);
     let lone = if many.is_some() { None } else { lone_target(&st.doc, id, p)? };
+    if linked_mask_locked(&st.doc, id, p) {
+        let name = id.and_then(|id| st.doc.layer(id)).map_or("", |l| l.name.as_str());
+        return Err(EngineError::Other(format!("layer \"{name}\" is locked")));
+    }
     let id = match (id, lone.is_some() && crate::channel_cmds::is_channel_target(p)) {
         (_, true) => None,
         (Some(id), false) => Some(id),

@@ -941,3 +941,28 @@ fn adjustment_layer_linked_mask_is_lone_target() {
     assert!(mask_at(&s, 15, 15) > 0.99, "vacated adjustment mask reads as default");
     assert_eq!(s.active().unwrap().doc.selection.as_ref().unwrap().content_bounds(), Rect::new(40, 10, 60, 30));
 }
+
+#[test]
+fn position_lock_refuses_a_lone_linked_mask_but_not_an_unlinked_one() {
+    let lock = |s: &mut Session, id: LayerId| {
+        s.edit("lock", |doc, _| {
+            doc.layer_mut(id).unwrap().locks.position = true;
+            Ok(())
+        })
+        .unwrap();
+    };
+    let mut s = masked(&[Rect::new(10, 10, 20, 20)], true);
+    let id = s.active().unwrap().active_layer.unwrap();
+    lock(&mut s, id);
+    s.execute("select.rect", json!({"x": 10, "y": 10, "width": 10, "height": 10})).unwrap();
+    let before = mask_at(&s, 15, 15);
+    assert!(s.execute("edit.transform", json!({"matrix": [1, 0, 0, 1, 0, 40], "target": "mask"})).is_err(), "selected linked mask of a locked layer");
+    assert_eq!(mask_at(&s, 15, 15), before, "a refused transform changes nothing");
+
+    let mut s = crate::session();
+    s.execute("file.new", json!({"width": 80, "height": 80, "background": "white"})).unwrap();
+    s.execute("layer.newAdjustmentLayer.invert", json!({})).unwrap();
+    let id = s.active().unwrap().active_layer.unwrap();
+    lock(&mut s, id);
+    assert!(s.execute("edit.transform", json!({"matrix": [1, 0, 0, 1, 30, 0], "target": "mask"})).is_err(), "adjustment layer's mask, no selection");
+}
