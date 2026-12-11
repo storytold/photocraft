@@ -170,7 +170,7 @@ fn import_pages(name: &str, bytes: &[u8], opts: &ImportOptions, ctl: &Interrupt,
                     if layers.iter().any(|layer| matches!(&layer.content, LayerContent::Text(_))) {
                         editable_text = true;
                     }
-                    let group = Group { children: layers, expanded: true, artboard: Some(Artboard::new(rect)), frame_stroke: None };
+                    let group = Group { children: layers, expanded: true, artboard: Some(page_artboard(rect, transparent)), frame_stroke: None };
                     doc.layers.push(Layer::new(format!("Page {page_number}"), LayerContent::Group(group)));
                     x = x.saturating_add(width).saturating_add(GAP);
                     ctl.progress((index + 1) as f32 / count as f32);
@@ -245,11 +245,7 @@ fn import_pages(name: &str, bytes: &[u8], opts: &ImportOptions, ctl: &Interrupt,
             surface.write_region(Rect::from_xywh(x as i32, top, width, band_height), &data);
         }
         let layer = Layer::new(format!("Page {page_number}"), LayerContent::Raster(surface));
-        let mut artboard = Artboard::new(rect);
-        if transparent {
-            artboard.background = ArtboardBackground::Transparent;
-        }
-        let group = Group { children: vec![layer], expanded: true, artboard: Some(artboard), frame_stroke: None };
+        let group = Group { children: vec![layer], expanded: true, artboard: Some(page_artboard(rect, transparent)), frame_stroke: None };
         doc.layers.push(Layer::new(format!("Page {page_number}"), LayerContent::Group(group)));
         x = x.saturating_add(width).saturating_add(GAP);
         ctl.progress((index + 1) as f32 / count as f32);
@@ -300,6 +296,16 @@ fn render_page<'a>(
 }
 
 /// One page's raster width or height in pixels at `dpi`, at least one.
+/// A page's artboard: white like a PDF page, or transparent for artwork with no page (an EPS).
+#[cfg(not(target_arch = "wasm32"))]
+fn page_artboard(rect: Rect, transparent: bool) -> Artboard {
+    let mut artboard = Artboard::new(rect);
+    if transparent {
+        artboard.background = ArtboardBackground::Transparent;
+    }
+    artboard
+}
+
 #[cfg(not(target_arch = "wasm32"))]
 fn page_pixels(points: f64, dpi: f64) -> u32 {
     (points * dpi / 72.0).round().max(1.0) as u32
