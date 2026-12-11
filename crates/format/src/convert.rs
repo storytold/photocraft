@@ -201,6 +201,7 @@ fn layer_m(l: &Layer, sink: &mut dyn Sink) -> LayerM {
             }),
             warp: s.warp.clone(),
             stack_mode: s.stack_mode,
+            interpolation: s.interpolation,
             perspective: s.perspective,
         },
     };
@@ -293,6 +294,7 @@ pub(crate) fn doc_m(d: &Document, sink: &mut dyn Sink) -> Result<DocM> {
         clipping_path: d.clipping_path.clone(),
         quick_mask: d.quick_mask.as_ref().map(|c| channel_m(c, sink, false)),
         quick_mask_unselected: d.quick_mask_unselected,
+        mask_overlay: d.mask_overlay,
         patterns: d
             .patterns
             .iter()
@@ -595,6 +597,7 @@ impl Loader<'_> {
                 filter_mask,
                 warp,
                 stack_mode,
+                interpolation,
                 perspective,
             } => LayerContent::Smart(SmartObject {
                 contents_id: self.contents_id(*contents_id, source),
@@ -635,6 +638,7 @@ impl Loader<'_> {
                 },
                 warp: warp.clone().filter(|w| w.mesh.as_ref().is_none_or(|m| m.is_valid())),
                 stack_mode: *stack_mode,
+                interpolation: *interpolation,
                 perspective: perspective.filter(|p| p.iter().all(|v| v.is_finite())),
             }),
         };
@@ -800,6 +804,8 @@ impl Loader<'_> {
             clipping_path: m.clipping_path.clone(),
             quick_mask,
             quick_mask_unselected: m.quick_mask_unselected,
+            // An opacity outside 0..1 is damage: the session's value applies instead.
+            mask_overlay: m.mask_overlay.filter(|o| (0.0..=1.0).contains(&o.opacity)),
             patterns,
             color_table: m.color_table.clone(),
             color_indices: None,

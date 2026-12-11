@@ -22,7 +22,6 @@ mod raw_defaults;
 mod read_roots;
 mod renderer_save;
 mod save_snapshot;
-mod scratch_save;
 mod smart_filter_authorization;
 mod smart_filter_stack_cache;
 

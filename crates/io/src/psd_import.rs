@@ -761,6 +761,7 @@ impl Ctx<'_> {
             filter_mask,
             warp,
             stack_mode: None,
+            interpolation: None,
             perspective,
         };
         crate::smart_map::pin_puppet_meshes(&mut sm);
@@ -1073,6 +1074,22 @@ fn mark_background(file: &PsdFile, layers: &mut [Layer]) {
     }
 }
 
+/// Layer Mask Display Options from the global layer mask info: colour space 0 (RGB) with 16-bit
+/// components, and the opacity in percent. Another colour space, or a short or out-of-range record,
+/// gives `None`: the document then opens with the value last confirmed.
+fn mask_overlay(file: &PsdFile) -> Option<photocraft_doc::MaskOverlay> {
+    let m = file.global_layer_mask.as_ref()?;
+    if m.overlay_color_space()? != 0 {
+        return None;
+    }
+    let [r, g, b, _] = m.color_components()?;
+    let opacity = m.opacity().filter(|&o| o <= 100)?;
+    // The kind byte ends the required record; one cut before it is short.
+    m.kind()?;
+    let c = |v: u16| f32::from(v) / 65535.0;
+    Some(photocraft_doc::MaskOverlay { color: photocraft_doc::Color::rgb(c(r), c(g), c(b)), opacity: f32::from(opacity) / 100.0 })
+}
+
 /// Converts a parsed PSD into a document, preserving best-effort recovery warnings.
 pub fn psd_to_document(file: &PsdFile) -> (Document, Vec<String>) {
     // Never cancelled, so always `Some`; the fallback is unreachable.
@@ -1357,6 +1374,7 @@ fn psd_to_document_global(
         warnings.push(format!("unknown color mode {}; importing as RGB", h.color_mode.as_u16()));
     }
     let mut doc = Document::new("Untitled", Size::new(h.width, h.height), mode, depth);
+    doc.mask_overlay = mask_overlay(file);
     let (damaged, pattern_error) = read_initial_metadata(file, &global, &mut doc, layered, multichannel, &mut warnings);
 
     let fmt = doc.pixel_format();
@@ -1457,6 +1475,8 @@ fn decode_merged(
     }
 }
 
+/// Fill `doc` from a decoded PSD: its Multichannel planes, its layers, or its flattened
+/// composite, whichever the file holds, then the alpha and spot channels beside them.
 fn import_decoded_content(import: DecodedImport<'_>, doc: &mut Document, cx: &mut Ctx<'_>) {
     if cx.fatal_error.is_some() {
         return;
@@ -1475,6 +1495,8 @@ fn import_decoded_content(import: DecodedImport<'_>, doc: &mut Document, cx: &mu
     }
 }
 
+/// Fill `doc` from a Multichannel PSD's merged planes, with the channel names the file carries.
+/// A plane size that overflows `usize` fails the import with an error; a missing plane is a warning.
 fn import_multichannel(file: &PsdFile, merged: &Option<craft_psd::Result<Vec<u8>>>, doc: &mut Document, cx: &mut Ctx<'_>) {
     if let Some(Ok(all)) = merged {
         let names = file.alpha_channel_names();

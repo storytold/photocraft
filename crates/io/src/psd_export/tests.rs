@@ -609,6 +609,7 @@ fn a_linked_fifo_is_not_read() {
         filter_mask: None,
         warp: None,
         stack_mode: None,
+        interpolation: Default::default(),
         perspective: None,
         historical_xcf_sample_order: None,
         historical_xcf_link_digest: None,
