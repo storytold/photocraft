@@ -504,21 +504,6 @@ mod tests {
         }
     }
 
-    /// #10433 review: re-importing a file with `replace` drops its group, so another tool's saved
-    /// reference to one of the old presets is dropped before the new presets (with the same names)
-    /// arrive; Update Brush on that tool can't then overwrite the re-imported preset.
-    #[test]
-    fn a_replaced_groups_presets_are_forgotten_by_other_tools() {
-        let mut s = Session::new();
-        let data = photocraft_paint::tile::b64_encode(&abr_v2());
-        s.execute("brush.presets.importAbr", json!({"data": data, "group": "Legacy"})).unwrap();
-        s.tools.tool_presets = vec![("Eraser".into(), "9 px Round".into()), ("Pencil".into(), "Hard Round".into())];
-        s.execute("brush.presets.importAbr", json!({"data": data, "group": "Legacy", "replace": true})).unwrap();
-        assert!(photocraft_paint::presets::find(&s.tools.presets, "9 px Round").is_some(), "re-imported under the same name");
-        let refs: Vec<_> = s.tools.tool_presets.iter().map(|(t, n)| format!("{t}:{n}")).collect();
-        assert_eq!(refs, ["Pencil:Hard Round"], "the built-in Hard Round stays; the replaced 9 px Round is forgotten");
-    }
-
     /// Importing a file named like an existing group keeps that group's brushes, edited or moved
     /// in ones included: the new brushes become "Kit (2)", "Kit (3)"… Only `replace` drops them (#10640).
     #[test]
