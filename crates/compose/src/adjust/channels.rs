@@ -121,9 +121,11 @@ fn square_point(turns: f32, r: f32) -> (f32, f32) {
 pub fn lab_hue_saturation(ch: &mut [f32; 3], hue: f32, saturation: f32, lightness: f32, table: Option<&[Vec<f32>; 3]>) {
     let (a, b) = (ch[1] * 255.0 - 128.0, ch[2] * 255.0 - 128.0);
     let (h0, r) = square_hue(a, b);
+    // A pixel with no chroma has no hue, so no colour range weighs on it (its square hue of 0
+    // would otherwise be the centre of the Reds range, and float noise can put a grey anywhere).
     let (dh, ds, dl) = match table {
-        Some(t) => (lut(&t[0], h0), lut(&t[1], h0), lut(&t[2], h0)),
-        None => (0.0, 0.0, 0.0),
+        Some(t) if r > 0.01 => (lut(&t[0], h0), lut(&t[1], h0), lut(&t[2], h0)),
+        _ => (0.0, 0.0, 0.0),
     };
     // L is not clamped here, so a 32-bit L above 1 keeps its range: lowering scales it towards 0,
     // raising never pulls it back down to 1. Bounded depths clamp at the output.

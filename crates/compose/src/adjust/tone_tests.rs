@@ -773,6 +773,27 @@ fn lab_hue_saturation_lightness_keeps_32_bit_l_above_1() {
 }
 
 #[test]
+fn lab_hue_saturation_range_lightness_leaves_greys_alone() {
+    // Every range at Lightness -50: a colour without chroma has no hue, so none applies.
+    let mut ranges = HueRange::defaults();
+    for r in &mut ranges {
+        r.lightness = -50.0;
+    }
+    let table = hue_range_tables(&ranges);
+    let neutral = 128.0 / 255.0;
+    // Exactly neutral and with the float noise a round trip through RGB leaves behind.
+    for (da, db) in [(0.0, 0.0), (-0.0002, 0.00005), (0.0002, -0.0002)] {
+        let mut ch = [0.5, neutral + da / 255.0, neutral + db / 255.0];
+        lab_hue_saturation(&mut ch, 0.0, 0.0, 0.0, Some(&table));
+        assert_eq!(ch[0], 0.5, "a grey with a, b = {da}, {db} changed L");
+    }
+    // A coloured pixel still follows its range.
+    let mut red = [0.5, (60.0 + 128.0) / 255.0, (30.0 + 128.0) / 255.0];
+    lab_hue_saturation(&mut red, 0.0, 0.0, 0.0, Some(&table));
+    assert!(red[0] < 0.5, "a red kept L at {}", red[0]);
+}
+
+#[test]
 fn lab_hue_saturation_lightness_alone_keeps_out_of_range_chroma() {
     // a = 200, beyond the stored -128..127 range a 32-bit document can still hold.
     let ab = [(200.0 + 128.0) / 255.0, (-150.0 + 128.0) / 255.0];
