@@ -149,6 +149,29 @@ fn links_to_one_font_do_not_crowd_out_another() {
     let _ = std::fs::remove_dir_all(&dir);
 }
 
+/// A font name turned into a hard link to another font in the folder gives the linked font's
+/// family on the next open, not the family the session registered under that name.
+#[cfg(unix)]
+#[test]
+fn a_font_name_relinked_to_another_font_loads_that_font() {
+    let dir = tempfile_dir();
+    std::fs::write(dir.join("poster.png"), png()).unwrap();
+    let fonts = dir.join("Document Fonts");
+    std::fs::create_dir(&fonts).unwrap();
+    std::fs::write(fonts.join("a.ttf"), photocraft_text::fonts::INTER_REGULAR.as_slice()).unwrap();
+
+    let mut headless = Headless::with_workspace(AuthorizedWorkspace::new(Some(&dir), Some(&dir)).unwrap());
+    let opened = headless.handle("doc.open", json!({"path": "poster.png"})).unwrap();
+    assert!(opened["documentFonts"].as_array().is_some_and(|f| f.iter().any(|f| f == "Inter")), "{opened}");
+
+    std::fs::write(fonts.join("z.ttf"), photocraft_text::fonts::JETBRAINS_MONO_REGULAR.as_slice()).unwrap();
+    std::fs::remove_file(fonts.join("a.ttf")).unwrap();
+    std::fs::hard_link(fonts.join("z.ttf"), fonts.join("a.ttf")).unwrap();
+    let opened = headless.handle("doc.open", json!({"path": "poster.png"})).unwrap();
+    assert!(opened["documentFonts"].as_array().is_some_and(|f| f.iter().any(|f| f == "JetBrains Mono")), "{opened}");
+    let _ = std::fs::remove_dir_all(&dir);
+}
+
 fn png() -> Vec<u8> {
     let image = photocraft_codecs::Image::from_u8(2, 2, photocraft_codecs::ChannelLayout::Rgba, [32, 64, 128, 255].repeat(4)).unwrap();
     photocraft_codecs::encode(&image, photocraft_codecs::Format::Png, &Default::default()).unwrap()

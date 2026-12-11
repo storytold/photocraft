@@ -127,3 +127,23 @@ fn a_broken_font_replaced_by_a_good_one_loads_on_the_next_open() {
     assert!(reported(&r, family), "{r}");
     assert!(installed(family));
 }
+
+/// A font replaced under the same name gives its new family on the next open, not the one the
+/// session registered from the old file.
+#[test]
+fn a_font_replaced_under_the_same_name_loads_on_the_next_open() {
+    let (first, second) = ("Document Folder Swap A", "Document Folder Swapped Font B");
+    let dir = tempfile::tempdir().unwrap();
+    let doc = dir.path().join("poster.png");
+    write_png(&doc);
+    std::fs::create_dir(dir.path().join("Document Fonts")).unwrap();
+    let font = dir.path().join("Document Fonts").join("Swapped.otf");
+    std::fs::write(&font, renamed_font(first)).unwrap();
+    let r = Session::new().execute("file.openAs", json!({"path": doc})).unwrap();
+    assert!(reported(&r, first), "{r}");
+
+    std::fs::write(&font, renamed_font(second)).unwrap();
+    let r = Session::new().execute("file.openAs", json!({"path": doc})).unwrap();
+    assert!(reported(&r, second), "{r}");
+    assert!(installed(second));
+}

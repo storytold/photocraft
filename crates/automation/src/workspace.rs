@@ -155,7 +155,10 @@ impl AuthorizedWorkspace {
         files.truncate(fonts::MAX_FILES);
         let families = files
             .iter()
-            .flat_map(|(_, name)| fonts::register(root.path.join(parent).join(folder).join(name), || read_font_in(&base, &folder.join(name))))
+            .flat_map(|(metadata, name)| {
+                let key = root.path.join(parent).join(folder).join(name);
+                fonts::register(key, font_stamp(metadata), || read_font_in(&base, &folder.join(name)))
+            })
             .collect();
         fonts::sorted(families)
     }
@@ -411,6 +414,19 @@ const MAX_JPEG_SEGMENTS: usize = 4096;
 /// How many stray bytes and `0xFF` fill bytes together [`jpeg_frame_format`] accepts ahead of one
 /// marker.
 const MAX_JPEG_PADDING: usize = 64;
+
+/// The file a document font's metadata describes, so a font replaced under the same name is read
+/// again rather than taken from the session's registrations.
+fn font_stamp(metadata: &cap_std::fs::Metadata) -> photocraft_engine::document_fonts::Stamp {
+    #[cfg(unix)]
+    let id = {
+        use cap_std::fs::MetadataExt;
+        Some((metadata.dev(), metadata.ino()))
+    };
+    #[cfg(not(unix))]
+    let id = None;
+    photocraft_engine::document_fonts::Stamp::new(metadata.len(), metadata.modified().ok().map(|t| t.into_std()), id)
+}
 
 /// One regular font file at `path` below `dir`, if it is no larger than a document font may be.
 /// The open does not wait on a FIFO or device that has no writer; the regular-file check on the

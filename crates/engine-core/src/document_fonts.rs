@@ -6,6 +6,7 @@
 use std::collections::HashMap;
 use std::path::{Path, PathBuf};
 use std::sync::{Mutex, OnceLock};
+use std::time::SystemTime;
 
 /// The folder name looked for beside an opened file.
 pub const FOLDER: &str = "Document Fonts";
@@ -15,11 +16,41 @@ pub const MAX_FILES: usize = 512;
 /// The largest font file read (a big CJK collection is under this).
 pub const MAX_FILE_BYTES: u64 = 256 * 1024 * 1024;
 
-/// Font files already registered this session, by path, with the families each gave, so opening
-/// a second document from the same folder registers nothing twice. A file that gave no family is
-/// not kept, so a broken font replaced by a good one loads on the next open.
-fn registered() -> &'static Mutex<HashMap<PathBuf, Vec<String>>> {
-    static REGISTERED: OnceLock<Mutex<HashMap<PathBuf, Vec<String>>>> = OnceLock::new();
+/// What a font file was when it was registered: its length, modification time and, where the
+/// platform has one, its file identity. A path whose file no longer matches is read again, so a
+/// font replaced under the same name loads on the next open.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct Stamp {
+    len: u64,
+    modified: Option<SystemTime>,
+    id: Option<(u64, u64)>,
+}
+
+impl Stamp {
+    /// A stamp from a file's length, modification time and (device, inode) identity.
+    pub fn new(len: u64, modified: Option<SystemTime>, id: Option<(u64, u64)>) -> Self {
+        Self { len, modified, id }
+    }
+
+    fn of(metadata: &std::fs::Metadata) -> Self {
+        #[cfg(unix)]
+        let id = {
+            use std::os::unix::fs::MetadataExt;
+            Some((metadata.dev(), metadata.ino()))
+        };
+        #[cfg(not(unix))]
+        let id = None;
+        Self::new(metadata.len(), metadata.modified().ok(), id)
+    }
+}
+
+/// Font files already registered this session, by path, with the file they were and the families
+/// they gave, so opening a second document from the same folder registers nothing twice. A file
+/// that gave no family is not kept, so a broken font replaced by a good one loads on the next open.
+type Registered = HashMap<PathBuf, (Stamp, Vec<String>)>;
+
+fn registered() -> &'static Mutex<Registered> {
+    static REGISTERED: OnceLock<Mutex<Registered>> = OnceLock::new();
     REGISTERED.get_or_init(Default::default)
 }
 
@@ -48,26 +79,30 @@ pub fn activate(document: &Path) -> Vec<String> {
     let Ok(entries) = std::fs::read_dir(&folder) else {
         return Vec::new();
     };
-    let mut files: Vec<PathBuf> = entries
+    let mut files: Vec<(PathBuf, Stamp)> = entries
         .filter_map(|e| e.ok())
         .map(|e| e.path())
         .filter(|p| is_font_file(p))
         .filter_map(|p| p.canonicalize().ok())
-        .filter(|p| p.starts_with(&base) && p.is_file())
+        .filter(|p| p.starts_with(&base))
+        .filter_map(|p| {
+            let metadata = std::fs::metadata(&p).ok().filter(|m| m.is_file())?;
+            Some((p, Stamp::of(&metadata)))
+        })
         .collect();
-    files.sort();
-    files.dedup();
+    files.sort_by(|a, b| a.0.cmp(&b.0));
+    files.dedup_by(|a, b| a.0 == b.0);
     files.truncate(MAX_FILES);
 
-    let families = files.into_iter().flat_map(|file| register(file.clone(), || read_font(&file))).collect();
+    let families = files.into_iter().flat_map(|(file, stamp)| register(file.clone(), stamp, || read_font(&file))).collect();
     sorted(families)
 }
 
-/// Registers the font file known as `key`, read by `read` unless it is already registered, and
-/// returns its families. Callers that hold their own read authority (the automation workspace)
-/// read through it and use this for the session's bookkeeping.
-pub fn register(key: PathBuf, read: impl FnOnce() -> Option<Vec<u8>>) -> Vec<String> {
-    if let Some(names) = registered().lock().unwrap_or_else(|e| e.into_inner()).get(&key) {
+/// Registers the font file known as `key`, read by `read` unless it is already registered as the
+/// file `stamp` describes, and returns its families. Callers that hold their own read authority
+/// (the automation workspace) read through it and use this for the session's bookkeeping.
+pub fn register(key: PathBuf, stamp: Stamp, read: impl FnOnce() -> Option<Vec<u8>>) -> Vec<String> {
+    if let Some((_, names)) = registered().lock().unwrap_or_else(|e| e.into_inner()).get(&key).filter(|(s, _)| *s == stamp) {
         return names.clone();
     }
     let Some(bytes) = read() else {
@@ -75,7 +110,7 @@ pub fn register(key: PathBuf, read: impl FnOnce() -> Option<Vec<u8>>) -> Vec<Str
     };
     let names = photocraft_text::shared().lock().unwrap_or_else(|e| e.into_inner()).register_font_data(bytes);
     if !names.is_empty() {
-        registered().lock().unwrap_or_else(|e| e.into_inner()).insert(key, names.clone());
+        registered().lock().unwrap_or_else(|e| e.into_inner()).insert(key, (stamp, names.clone()));
     }
     names
 }
