@@ -15,7 +15,7 @@ use super::text_layer;
 use crate::PhotocraftApp;
 use crate::canvas::testing::{ToolEvent, tool_event};
 
-fn new_app() -> PhotocraftApp {
+fn new_app() -> Box<PhotocraftApp> {
     let mut app = PhotocraftApp::new(photocraft_engine::Session::new(), crate::Services::default());
     app.run("file.new", json!({"width": 1600, "height": 900})).unwrap();
     app.sync_views();
@@ -189,9 +189,9 @@ fn a_text_color_picked_for_a_type_target_leaves_new_type_on_the_foreground() {
         assert_eq!(text(&app, id).char_runs()[0].style.color.to_rgba8(), [51, 102, 153, 255], "editing: {edit}");
         assert_eq!(app.session.tools.foreground, foreground, "editing: {edit}");
         assert_eq!(app.ui.tool_options, options, "editing: {edit}: the pick is not a tool default");
-        assert_eq!(super::default_style_params(&app)["color"], json!(super::hex(foreground)), "editing: {edit}");
+        assert_eq!(super::default_style_params(&app, &app.ui.tool_options)["color"], json!(super::hex(foreground)), "editing: {edit}");
         app.run("tools.setColors", json!({"foreground": "#ff8800"})).unwrap();
-        assert_eq!(super::default_style_params(&app)["color"], "#ff8800", "editing: {edit}");
+        assert_eq!(super::default_style_params(&app, &app.ui.tool_options)["color"], "#ff8800", "editing: {edit}");
     }
 }
 
@@ -205,7 +205,7 @@ fn a_color_applied_to_a_type_target_is_not_a_default() {
     assert_eq!(text(&app, id).char_runs()[0].style.color.to_rgba8(), [51, 102, 153, 255]);
     assert_eq!(app.ui.tool_options.type_style_defaults.get("tracking"), Some(&json!(40)), "other settings are kept");
     assert!(!app.ui.tool_options.type_style_defaults.contains_key("color"));
-    assert_eq!(super::default_style_params(&app)["color"], json!(super::hex(app.session.tools.foreground)));
+    assert_eq!(super::default_style_params(&app, &app.ui.tool_options)["color"], json!(super::hex(app.session.tools.foreground)));
 }
 
 /// Selecting a styled layer shows its settings in the options bar and the panels; the next new
