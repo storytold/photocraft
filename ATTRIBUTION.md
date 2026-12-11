@@ -147,7 +147,7 @@ Mac Nightly metadata tests (`packaging/macos/nightly_plist_tests.py`) generate p
 
 Windows nightly signing-policy tests generate dummy environment values, signature-status objects and owned sentinel bytes. They never contain signing material or invoke a compiler, signing tool or network; @skylartaylor.
 
-## Refreshed flyout preview dependency notices
+## Shared SDK dependency notices
 
 | Dependency | Source | Licence |
 |---|---|---|

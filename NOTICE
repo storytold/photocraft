@@ -245,7 +245,7 @@ Original src/avx2/fdct.rs opening notice
  * Copyright (C) 1999-2006, MIYASAKA Masaru.
  */
 
-Refreshed shared SDK preview dependencies
+Shared SDK dependency notices
 
 aes 0.9.4 (unmodified dependency), MIT OR Apache-2.0.
 Copyright (c) 2018-2024 The RustCrypto Project Developers
@@ -258,6 +258,7 @@ Source: https://crates.io/crates/cipher/0.5.2 and https://github.com/RustCrypto/
 
 cpubits 0.1.1 (unmodified dependency), MIT OR Apache-2.0.
 Copyright (c) 2023-2026 The RustCrypto Project Developers
+Copyright (c) 2014 Alex Crichton (vendored cfg_if macro).
 Source: https://crates.io/crates/cpubits/0.1.1 and https://github.com/RustCrypto/utils.
 
 inout 0.2.6 (unmodified dependency), MIT OR Apache-2.0.
