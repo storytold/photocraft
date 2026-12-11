@@ -5,6 +5,8 @@
 //! A pass applies only the edit events of its own input (the controls report only those), so a second pass in one
 //! frame never applies an earlier pass's events again.
 
+use std::sync::PoisonError;
+
 use craft::behavior::{EditEvent, Mixed, Preview};
 use craft::font_manager::axes::{FontAxis, NamedInstance};
 use craft::text::ui::DocUnit;
