@@ -454,6 +454,7 @@ fn count_number_height(label_size: u32) -> f32 {
     while let Some(shape) = stack.pop() {
         match shape {
             Shape::Vec(v) => stack.extend(v.iter()),
+            Shape::PaintChunk(v) => stack.extend(v.iter().map(|clipped| &clipped.shape)),
             Shape::Text(t) if t.galley.text() == "1" => heights.push(t.galley.size().y),
             _ => {}
         }

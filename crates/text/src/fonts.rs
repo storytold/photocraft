@@ -9,8 +9,8 @@ use std::collections::HashSet;
 use std::sync::atomic::{AtomicU64, Ordering};
 use std::sync::{Arc, LazyLock};
 
-use craft::font_catalog::{Catalog, FontEnv, Limits, Os, Source};
-use craft::font_manager::axes::{FontAxis, NamedInstance, read_axes, read_named_instances};
+use craft_font_catalog::{Catalog, FontEnv, Limits, Os, Source};
+use craft_font_manager::axes::{FontAxis, NamedInstance, read_axes, read_named_instances};
 use parley::FontContext;
 use parley::fontique::{Blob, Collection, CollectionOptions, FontInfoOverride, FontStyle, FontWeight, FontWidth, GenericFamily, SourceCache};
 use skrifa::raw::{FileRef, TableProvider, types::Tag};
@@ -234,7 +234,7 @@ pub struct InstalledUpdate {
     /// (canonical path, path) of each new file.
     files: Vec<(std::path::PathBuf, std::path::PathBuf)>,
     /// New faces without a file (a suitcase font).
-    unfiled: Vec<craft::font_catalog::FaceInfo>,
+    unfiled: Vec<craft_font_catalog::FaceInfo>,
     /// The families text lays out differently with once the update is applied: those of the new
     /// faces (legacy names too, as PSD files give them) and those removed.
     pub families: Vec<String>,
@@ -334,7 +334,7 @@ impl FontDb {
 
     /// Registers `faces` (faces without a file) from the bytes `catalog` loads, each blob once.
     #[cfg(not(target_arch = "wasm32"))]
-    fn register_unfiled<'a>(&mut self, catalog: &Catalog, faces: impl Iterator<Item = &'a craft::font_catalog::FaceInfo>) {
+    fn register_unfiled<'a>(&mut self, catalog: &Catalog, faces: impl Iterator<Item = &'a craft_font_catalog::FaceInfo>) {
         let mut loaded = Vec::new();
         let mut seen = HashSet::new();
         for face in faces {
@@ -1053,7 +1053,7 @@ pub fn installed_catalog() -> &'static Arc<Catalog> {
 /// changed; the app then finds the update with [`FontDb::installed_update`].
 #[cfg(not(target_arch = "wasm32"))]
 pub fn start_catalog(wake: impl Fn() + Send + Sync + 'static) {
-    use craft::font_catalog::app::{self, AppFonts};
+    use craft_font_catalog::app::{self, AppFonts};
     app::start(AppFonts { on_change: Some(Arc::new(move |_: &Catalog| wake())), ..AppFonts::default() });
 }
 
@@ -1061,7 +1061,7 @@ pub fn start_catalog(wake: impl Fn() + Send + Sync + 'static) {
 /// a worker thread, without blocking.
 #[cfg(not(target_arch = "wasm32"))]
 pub fn catalog_activated() {
-    craft::font_catalog::app::on_activated();
+    craft_font_catalog::app::on_activated();
 }
 
 /// Fonts reserved for the system UI (PingFangUI.ttc among them). Core Text offers them, but
@@ -1076,7 +1076,7 @@ fn is_private_font_path(path: &std::path::Path) -> bool {
 
 /// Whether `face` comes from the machine's own fonts (not a served, embedded or bundled one).
 #[cfg(not(target_arch = "wasm32"))]
-fn is_installed_face(face: &craft::font_catalog::FaceInfo) -> bool {
+fn is_installed_face(face: &craft_font_catalog::FaceInfo) -> bool {
     matches!(face.source, Source::System | Source::Store | Source::App)
 }
 
@@ -1091,7 +1091,7 @@ pub fn installed_font_files() -> Vec<std::path::PathBuf> {
 /// The files of `faces` whose canonical path isn't in `seen` yet (each added to it), in order,
 /// without the macOS private UI fonts.
 #[cfg(not(target_arch = "wasm32"))]
-fn new_font_files<'a>(faces: impl Iterator<Item = &'a craft::font_catalog::FaceInfo>, seen: &mut HashSet<std::path::PathBuf>) -> Vec<std::path::PathBuf> {
+fn new_font_files<'a>(faces: impl Iterator<Item = &'a craft_font_catalog::FaceInfo>, seen: &mut HashSet<std::path::PathBuf>) -> Vec<std::path::PathBuf> {
     let mut files = Vec::new();
     for face in faces {
         let Some(path) = &face.path else { continue };
@@ -1134,7 +1134,7 @@ mod tests {
     #[cfg(not(target_arch = "wasm32"))]
     #[test]
     fn a_family_installed_into_the_store_reaches_the_database() {
-        use craft::font_catalog::{FontEnv, Os};
+        use craft_font_catalog::{FontEnv, Os};
         let family = "Zetbrains Test";
         let dir = std::env::temp_dir().join(format!("photocraft-store-test-{}", std::process::id()));
         let store = dir.join("store");
