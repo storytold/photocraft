@@ -62,10 +62,17 @@ pub(crate) fn placement_store(settings: Option<&std::path::Path>) -> Option<Arc<
 }
 
 /// Installs the runtime on `ctx` with `fonts`, the root window's decided `frame` (`None` where
-/// the platform decides none) and the window placement store of the settings folder `settings`
-/// ([`placement_store`]), unless it is there already (`setup_window` again for the same context).
+/// the platform decides none), the window placement store of the settings folder `settings`
+/// ([`placement_store`]) and the window system `windows` (`None`: the platform's own, which lists
+/// no monitors), unless it is there already (`setup_window` again for the same context).
 /// Only `theme::install_runtime` calls it.
-pub(crate) fn install(ctx: &egui::Context, fonts: &UiFonts<'_>, frame: Option<Decision>, settings: Option<&std::path::Path>) {
+pub(crate) fn install(
+    ctx: &egui::Context,
+    fonts: &UiFonts<'_>,
+    frame: Option<Decision>,
+    settings: Option<&std::path::Path>,
+    windows: Option<Arc<dyn WindowSystem>>,
+) {
     // The wheel zooms with the canvas's own keys and scrolls sideways with Shift or Command, as
     // PhotoCraft's input always has.
     let wheel = WheelModifiers::new(egui::Modifiers::NONE, egui::Modifiers::SHIFT | egui::Modifiers::COMMAND);
@@ -73,7 +80,8 @@ pub(crate) fn install(ctx: &egui::Context, fonts: &UiFonts<'_>, frame: Option<De
     // Only a window the platform decided a frame for has a desktop behind it. A headless context (integration tests,
     // benches, the web) gets none: otherwise the held buttons Windows reports (no real button is down) end every
     // scripted press as a lost release.
-    let desktop: Arc<dyn WindowSystem> = if frame.is_some() { Arc::new(Desktop) } else { Arc::new(NoWindows) };
+    // A window system the caller gives (the desktop app's lists the connected monitors, #13599) is used as given.
+    let desktop: Arc<dyn WindowSystem> = windows.unwrap_or_else(|| if frame.is_some() { Arc::new(Desktop) } else { Arc::new(NoWindows) });
     // The same goes for the OS's appearance: a headless context starts no desktop watcher. Each watcher has a worker
     // thread, and a test binary that runs every test in one process (plain `cargo test` on FreeBSD and Windows) would
     // otherwise keep one per context until it can spawn no more threads.
@@ -905,7 +913,7 @@ impl SectionStore for PrefSections {
 #[cfg(test)]
 pub(crate) fn close_path_frame(app: &mut PhotocraftApp, input: egui::RawInput) -> egui::FullOutput {
     let ctx = app.ctx().clone();
-    install(&ctx, &UiFonts::new(&craft::ui::fonts::I18nScripts), None, None);
+    install(&ctx, &UiFonts::new(&craft::ui::fonts::I18nScripts), None, None, None);
     ctx.run_ui(input, |ui| embed::logic(ui.ctx(), || crate::discard_ui::close_decision(app)))
 }
 
