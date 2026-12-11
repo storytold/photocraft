@@ -186,6 +186,7 @@ fn edit_selected_guides_opens_new_guide_on_the_guide_and_applies_the_edit() {
     let g = &h.state().session.active().unwrap().doc.guides;
     assert_eq!((g.color(true, 60.0), g.color(false, 30.0)), (Some([0xff, 0x00, 0xff]), None));
     assert_eq!(selected(h.state()), Some((true, 1)), "the edited guide stays selected");
+    assert_eq!(h.state().session.active().unwrap().history.undo_label(), Some("Edit Selected Guides"));
 }
 
 /// Types `text` into the dialog's Position field and leaves it with Tab, which commits the text.
@@ -270,7 +271,7 @@ fn alt_click_turns_a_guide_at_its_own_number() {
     let g = &app.session.active().unwrap().doc.guides;
     assert_eq!(g.color(true, 30.0), Some([0xff, 0x00, 0xff]));
     assert_eq!(selected(&app), Some((true, 1)));
-    assert_eq!(app.session.active().unwrap().history.undo_label(), Some("Edit Guide"));
+    assert_eq!(app.session.active().unwrap().history.undo_label(), Some("Drag Guide"));
     app.session.undo();
     assert_eq!(guides(&app), (vec![50.0], vec![30.0]));
     app.ui.extras.lock_guides = true;

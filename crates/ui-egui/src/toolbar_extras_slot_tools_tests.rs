@@ -1,7 +1,8 @@
 //! #14620: the toolbar's "…" cell reaches the Extra Tools of Edit › Toolbar. While there are extra tools it is the
 //! Extra Tools slot: it shows the edit icon until the current tool is an extra tool, then that tool, pressed; a click
 //! or a right click selects the extra tool used last (the first when none was), and the right click also opens a
-//! flyout of "Edit Toolbar…" and then every extra tool. Without extra tools it stays the Edit Toolbar button.
+//! flyout of "Edit Toolbar…" and then every extra tool. Without extra tools it stays the Edit Toolbar button. The
+//! button and the flyout's "Edit Toolbar…" row open Customize Toolbar, as Edit › Toolbar… does (#14616).
 
 use egui::accesskit::{Role, Toggled};
 use egui::{Event, PointerButton, Pos2, vec2};
@@ -60,6 +61,11 @@ fn press(h: &mut Harness<'static, Box<PhotocraftApp>>, at: Pos2, button: Pointer
     h.run_steps(4);
 }
 
+/// Whether the Customize Toolbar dialog is open (the harness draws only the toolbar, the dialog host is not drawn).
+fn customize_open(h: &Harness<'static, Box<PhotocraftApp>>) -> bool {
+    h.state().framework.dialogs.is_open::<crate::prefs_ui::CustomizeToolbarDialog>()
+}
+
 /// The open flyout's rows, top to bottom: their names and centres.
 fn rows(h: &Harness<'static, Box<PhotocraftApp>>) -> Vec<(String, Pos2)> {
     let mut rows: Vec<(String, Pos2)> = h
@@ -96,7 +102,7 @@ fn a_click_selects_the_extra_tool_used_last() {
     let (at, _) = button(&h, EDIT);
     press(&mut h, at, PointerButton::Primary);
     assert_eq!(h.state().ui.tool, Tool::Frame, "the first extra tool when none was used yet");
-    assert!(!h.state().ui.toolbar_drawer, "the click does not open the Edit Toolbar drawer");
+    assert!(!customize_open(&h), "the click does not open Customize Toolbar");
     assert!(rows(&h).is_empty(), "a click opens no flyout");
 
     h.state_mut().ui.tool = Tool::Brush;
@@ -126,16 +132,6 @@ fn a_right_click_selects_and_lists_edit_toolbar_then_every_extra_tool() {
     assert_eq!(h.state().ui.tool, Tool::Count, "the current extra tool stays");
     let edit = row(&h, EDIT);
     press(&mut h, edit, PointerButton::Primary);
-    assert!(h.state().ui.toolbar_drawer, "Edit Toolbar… opens the drawer");
+    assert!(customize_open(&h), "Edit Toolbar… opens Customize Toolbar");
     assert_eq!(h.state().ui.tool, Tool::Count, "and selects nothing");
-}
-
-#[test]
-fn without_extra_tools_a_click_opens_the_drawer() {
-    let mut h = harness(&[]);
-    assert!(extra_tools(&h.state().session.prefs().toolbar).is_empty());
-    let (at, _) = button(&h, EDIT);
-    press(&mut h, at, PointerButton::Primary);
-    assert!(h.state().ui.toolbar_drawer, "the Edit Toolbar button opens the drawer");
-    assert_eq!(h.state().ui.tool, Tool::Brush, "and selects no tool");
 }

@@ -43,11 +43,11 @@ fn each_document_keeps_its_own_targets_and_a_new_one_starts_with_the_active_ones
 
     activate(&mut app, 0);
     assert_eq!(checked(&app), first, "the first document keeps its targets after the second changes its own");
-    assert!(crate::canvas::snap_ui::options(&app).layers, "the first document snaps by its own targets");
+    assert!(crate::canvas::snap_ui::options(&app, app.session.active().map(|st| st.doc.id)).layers, "the first document snaps by its own targets");
 
     activate(&mut app, 1);
     assert_eq!(checked(&app), second, "the second document keeps its change");
-    assert!(!crate::canvas::snap_ui::options(&app).layers, "the second document snaps by its own targets");
+    assert!(!crate::canvas::snap_ui::options(&app, app.session.active().map(|st| st.doc.id)).layers, "the second document snaps by its own targets");
 
     // With no document open, the next one starts with the targets of the last one used: close the
     // first document, then the second.
