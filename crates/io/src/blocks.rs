@@ -4,19 +4,16 @@
 use craft_psd::descriptor::{Descriptor, Id, UnicodeString, Value, VersionedDescriptor};
 use craft_psd::layer::BlendingRanges;
 use photocraft_color::{Color, ColorMode};
+use photocraft_doc::effects::GradientInterpolation;
 use photocraft_doc::{AdvancedBlending, BlendIf, BlendRange, Fill, GradientStyle, Knockout, LabelColor, Locks};
 use photocraft_geom::Affine;
 
 /// `brst` (channel blending restrictions): a list of big-endian u32 channel indices left out of
 /// blending → a bit mask (bit `i` = channel `i`; indices above 31 are ignored).
-pub fn parse_brst(data: &[u8]) -> u32 {
-    data.as_chunks::<4>().0.iter().map(|c| u32::from_be_bytes([c[0], c[1], c[2], c[3]])).filter(|&i| i < 32).fold(0, |m, i| m | 1 << i)
-}
+pub use craft_psd::tagged::channel_restrictions as parse_brst;
 
 /// Inverse of [`parse_brst`]; `None` when every channel blends (no block).
-pub fn brst_data(mask: u32) -> Option<Vec<u8>> {
-    (mask != 0).then(|| (0..32u32).filter(|i| mask & 1 << i != 0).flat_map(u32::to_be_bytes).collect())
-}
+pub use craft_psd::tagged::channel_restrictions_data as brst_data;
 
 /// The Advanced Blending blocks, as (key, value for `a`, Photoshop's default value): `knko`
 /// (0 none, 1 shallow, 2 deep), `infx`, `clbl`, `tsly`, `lmgm`, `vmgm`. Each is stored as one
@@ -255,6 +252,7 @@ pub(crate) fn gradient_style(d: &Descriptor) -> GradientStyle {
         Some(b"Angl") => GradientStyle::Angle,
         Some(b"Rflc") => GradientStyle::Reflected,
         Some(b"Dmnd") => GradientStyle::Diamond,
+        Some(b"shapeburst") => GradientStyle::ShapeBurst,
         _ => GradientStyle::Linear,
     }
 }
@@ -266,6 +264,7 @@ pub(crate) fn gradient_style_value(s: GradientStyle) -> Value {
         GradientStyle::Angle => "Angl",
         GradientStyle::Reflected => "Rflc",
         GradientStyle::Diamond => "Dmnd",
+        GradientStyle::ShapeBurst => "shapeburst",
     };
     Value::Enumerated { type_id: Id::new("GrdT"), value: Id::new(v) }
 }
@@ -298,15 +297,13 @@ pub(crate) struct RawStops {
 
 /// Stops of a gradient fill layer, kept editable: when Photoshop's interpolation is plain
 /// (no smoothness, Classic method) the stops stay as they are with their midpoints, else they
-/// are baked like [`gradient_stops_with`] (midpoints folded in). Opacity stops that are all
-/// 100 % come back empty.
-pub(crate) fn gradient_stops_editable(grad: &Descriptor, method: Option<&[u8]>) -> RawStops {
+/// are baked like [`gradient_stops_with`] (midpoints folded in) and Photoshop's own gradient
+/// comes back with them (#13557). Opacity stops that are all 100 % come back empty.
+pub(crate) fn gradient_stops_editable(grad: &Descriptor, method: Option<&[u8]>) -> (RawStops, Option<GradientInterpolation>) {
     let mut raw = gradient_stops_raw(grad);
-    let m = crate::gradient_bake::Method::from_code(method);
-    // Lab stops (Lab documents) interpolate in L*a*b*, which only baking reproduces.
-    let lab = raw.stops.iter().all(|(_, c)| c.mode == photocraft_color::ColorMode::Lab);
-    if raw.stops.len() >= 2 && (raw.smooth > 0.0 || m != crate::gradient_bake::Method::Classic || lab) {
-        raw.stops = crate::gradient_bake::bake(std::mem::take(&mut raw.stops), &raw.mids, raw.smooth, m);
+    let source = gradient_interpolation(grad, method, true);
+    if let Some(src) = &source {
+        raw.stops = crate::gradient_bake::bake_interpolation(src);
         raw.mids.clear();
     }
     if raw.mids.iter().all(|m| (m - 0.5).abs() < 1e-3) {
@@ -315,7 +312,37 @@ pub(crate) fn gradient_stops_editable(grad: &Descriptor, method: Option<&[u8]>) 
     if raw.opacity.iter().all(|o| (o.1 - 1.0).abs() < 1e-4) {
         raw.opacity.clear();
     }
-    raw
+    (raw, source)
+}
+
+/// Photoshop's own gradient of a `Grdn` descriptor (colour stops, midpoints, Smoothness, method
+/// and opacity stops), when it needs baking to render: Smoothness above 0, a method other than
+/// Classic, or Lab stops (Lab documents interpolate in L*a*b*). `None` for a plain gradient,
+/// whose stops render as they are (#13557).
+///
+/// `renders_midpoints`: the gradient's owner renders colour midpoints itself (a fill layer), so
+/// they alone need no baking; a layer effect's gradient has none, so midpoints off the middle
+/// (colour or opacity) keep the gradient too.
+pub(crate) fn gradient_interpolation(grad: &Descriptor, method: Option<&[u8]>, renders_midpoints: bool) -> Option<GradientInterpolation> {
+    let raw = gradient_stops_raw(grad);
+    let m = crate::gradient_bake::Method::from_code(method);
+    let lab = raw.stops.iter().all(|(_, c)| c.mode == ColorMode::Lab);
+    let plain = |mids: &[f32]| mids.iter().all(|m| (m - 0.5).abs() < 1e-3);
+    let (opacity, opacity_mids) = raw_opacity_stops(grad);
+    let opaque = opacity.iter().all(|o| (o.1 - 1.0).abs() < 1e-4);
+    let midpoints_baked = !renders_midpoints && (!plain(&raw.mids) || (!opaque && !plain(&opacity_mids)));
+    if raw.stops.len() < 2 || !(raw.smooth > 0.0 || m != crate::gradient_bake::Method::Classic || lab || midpoints_baked) {
+        return None;
+    }
+    let smooth = if raw.smooth.is_finite() { raw.smooth.clamp(0.0, 1.0) } else { 0.0 };
+    Some(GradientInterpolation {
+        method: m.name().to_string(),
+        smoothness: smooth * 100.0,
+        midpoints: if plain(&raw.mids) { Vec::new() } else { raw.mids },
+        stops: raw.stops,
+        opacity_midpoints: if opaque || plain(&opacity_mids) { Vec::new() } else { opacity_mids },
+        opacity_stops: if opaque { Vec::new() } else { opacity },
+    })
 }
 
 /// The exact, constant-RGB subset of Photoshop noise gradients. If every RGB component has the
@@ -388,11 +415,20 @@ pub(crate) fn gradient_desc_with(stops: &[(f32, Color)], opacity: &[(f32, f32)],
     if !mids.is_empty() {
         stops.sort_by(|a, b| a.0.total_cmp(&b.0));
     }
+    let op: Vec<(f32, f32)> = if opacity.is_empty() { stops.iter().map(|(t, c)| (*t, c.alpha)).collect() } else { opacity.to_vec() };
+    // Our stops interpolate linearly (Photoshop smoothness is baked into them on import).
+    gradient_desc_parts(&stops, mids, &op, &[], 0.0)
+}
+
+/// A `Grdn` descriptor: colour stops (each segment's midpoint stored on the stop that ends it),
+/// opacity stops likewise, and Smoothness (`Intr`, 0..=4096).
+fn gradient_desc_parts(stops: &[(f32, Color)], mids: &[f32], op: &[(f32, f32)], op_mids: &[f32], intr: f64) -> Descriptor {
+    let mid_of = |mids: &[f32], i: usize| i.checked_sub(1).and_then(|k| mids.get(k)).copied().filter(|m| m.is_finite()).unwrap_or(0.5);
     let clrs = stops
         .iter()
         .enumerate()
         .map(|(i, (t, c))| {
-            let mid = i.checked_sub(1).and_then(|k| mids.get(k)).copied().unwrap_or(0.5);
+            let mid = mid_of(mids, i);
             Value::Descriptor(
                 Descriptor::new("Clrt")
                     .with("Clr ", Value::Descriptor(color_to_desc(c)))
@@ -402,25 +438,60 @@ pub(crate) fn gradient_desc_with(stops: &[(f32, Color)], opacity: &[(f32, f32)],
             )
         })
         .collect();
-    let op: Vec<(f32, f32)> = if opacity.is_empty() { stops.iter().map(|(t, c)| (*t, c.alpha)).collect() } else { opacity.to_vec() };
     let trns = op
         .iter()
-        .map(|(t, a)| {
+        .enumerate()
+        .map(|(i, (t, a))| {
             Value::Descriptor(
                 Descriptor::new("TrnS")
                     .with("Opct", Value::UnitFloat { unit: *b"#Prc", value: f64::from(a * 100.0) })
                     .with("Lctn", Value::Integer((t * 4096.0).round() as i32))
-                    .with("Mdpn", Value::Integer(50)),
+                    .with("Mdpn", Value::Integer((mid_of(op_mids, i).clamp(0.05, 0.95) * 100.0).round() as i32)),
             )
         })
         .collect();
     Descriptor::new("Grdn")
         .with("Nm  ", Value::Text(UnicodeString::new_nul("Custom")))
         .with("GrdF", Value::Enumerated { type_id: Id::new("GrdF"), value: Id::new("CstS") })
-        // Our stops interpolate linearly (Photoshop smoothness is baked into them on import).
-        .with("Intr", Value::Double(0.0))
+        .with("Intr", Value::Double(intr))
         .with("Clrs", Value::List(clrs))
         .with("Trns", Value::List(trns))
+}
+
+/// A `Grdn` descriptor for Photoshop's own gradient (#13557): its colour and opacity stops with
+/// their midpoints, and Smoothness (`Intr`, in 4096ths). Hostile values are clamped.
+/// Without opacity stops of its own the gradient has `opacity` (the render opacity stops; empty
+/// or all 100 % = opaque).
+pub(crate) fn gradient_desc_source(src: &GradientInterpolation, opacity: &[(f32, f32)]) -> Descriptor {
+    let unit = |v: f32| if v.is_finite() { v.clamp(0.0, 1.0) } else { 0.0 };
+    let mut stops: Vec<(f32, Color)> = src.stops.iter().map(|(t, c)| (unit(*t), *c)).collect();
+    stops.sort_by(|a, b| a.0.total_cmp(&b.0));
+    let own = !src.opacity_stops.is_empty();
+    let mut op: Vec<(f32, f32)> = if own { &src.opacity_stops } else { opacity }.iter().map(|(t, o)| (unit(*t), unit(*o))).collect();
+    op.sort_by(|a, b| a.0.total_cmp(&b.0));
+    let alpha_from_colours = op.iter().all(|o| o.1 >= 1.0 - 1e-4) && stops.iter().any(|s| s.1.alpha < 1.0 - 1e-4);
+    if alpha_from_colours {
+        // Translucent stop colours render their alpha; a saved stop colour carries none, so it
+        // goes into the opacity stops.
+        op = stops.iter().map(|(t, c)| (*t, unit(c.alpha))).collect();
+    } else if op.iter().all(|o| o.1 >= 1.0 - 1e-4) {
+        // Fully opaque (Photoshop's stop colours carry no alpha).
+        op = vec![(0.0, 1.0), (1.0, 1.0)];
+    } else if let [(_, a)] = op[..] {
+        // One opacity stop holds across the whole gradient.
+        op = vec![(0.0, a), (1.0, a)];
+    }
+    let op_mids: &[f32] = if own && !alpha_from_colours { &src.opacity_midpoints } else { &[] };
+    let smooth = if src.smoothness.is_finite() { src.smoothness.clamp(0.0, 100.0) } else { 0.0 };
+    gradient_desc_parts(&stops, &src.midpoints, &op, op_mids, f64::from((smooth / 100.0 * 4096.0).round()))
+}
+
+/// The `gradientInterpolationMethodType` enum of a kept gradient's method (`Gcls` for Classic).
+pub(crate) fn interpolation_method_value(src: &GradientInterpolation) -> Value {
+    let code = crate::gradient_bake::interpolation_method(src)
+        .and_then(crate::gradient_bake::Method::code)
+        .map_or("Gcls", |c| std::str::from_utf8(c).unwrap_or("Gcls"));
+    Value::Enumerated { type_id: Id::new("gradientInterpolationMethodType"), value: Id::new(code) }
 }
 
 /// Opacity stops of a `Grdn` descriptor with Photoshop's smoothness, opacity midpoints and
@@ -428,6 +499,14 @@ pub(crate) fn gradient_desc_with(stops: &[(f32, Color)], opacity: &[(f32, f32)],
 /// Gradient fill layers and the gradient layer effects share it: Photoshop renders their
 /// transparency identically.
 fn baked_opacity_stops(grad: &Descriptor, method: Option<&[u8]>) -> Vec<(f32, f32)> {
+    let (stops, mids) = raw_opacity_stops(grad);
+    let smooth = num(grad.get("Intr")).map_or(0.0, |v| (v / 4096.0) as f32);
+    crate::gradient_bake::bake_opacity(stops, &mids, smooth, crate::gradient_bake::Method::from_code(method))
+}
+
+/// Opacity stops of a `Grdn` descriptor as stored, sorted, with the midpoint of each segment
+/// between them.
+fn raw_opacity_stops(grad: &Descriptor) -> (Vec<(f32, f32)>, Vec<f32>) {
     let mut stops = Vec::new();
     let mut mids = Vec::new();
     if let Some(Value::List(items)) = grad.get("Trns") {
@@ -442,8 +521,8 @@ fn baked_opacity_stops(grad: &Descriptor, method: Option<&[u8]>) -> Vec<(f32, f3
     let mut order: Vec<usize> = (0..stops.len()).collect();
     order.sort_by(|a, b| stops[*a].0.total_cmp(&stops[*b].0));
     let mids: Vec<f32> = order.iter().skip(1).filter_map(|i| mids.get(*i).copied()).collect();
-    let smooth = num(grad.get("Intr")).map_or(0.0, |v| (v / 4096.0) as f32);
-    crate::gradient_bake::bake_opacity(stops, &mids, smooth, crate::gradient_bake::Method::from_code(method))
+    let sorted: Vec<(f32, f32)> = order.iter().filter_map(|i| stops.get(*i).copied()).collect();
+    (sorted, mids)
 }
 
 /// Parses a fill block (`SoCo`, `GdFl`, `PtFl`).
@@ -463,10 +542,14 @@ pub fn fill_from_desc(key: &[u8; 4], d: &Descriptor) -> Option<Fill> {
             let scale = num(d.get("Scl ")).map_or(1.0, |v| v as f32 / 100.0);
             let gradient = get_desc(d, "Grad");
             let raw = gradient.map(|g| gradient_stops_editable(g, gradient_method(d)));
-            let (mut stops, midpoints) = raw.map(|r| (r.stops, r.mids)).unwrap_or_default();
+            let (mut stops, midpoints, interpolation) = raw.map(|(r, source)| (r.stops, r.mids, source)).unwrap_or_default();
             // Opacity stops with Photoshop's smoothness, opacity midpoints and method applied
             // (raw when the interpolation is plain); none when fully opaque.
-            let mut opacity_stops = get_desc(d, "Grad").map(|g| baked_opacity_stops(g, gradient_method(d))).unwrap_or_default();
+            let mut opacity_stops = match interpolation.as_ref().and_then(crate::gradient_bake::bake_interpolation_opacity) {
+                // Baked from the kept gradient, so a save recognises them as its own (#13557).
+                Some(baked) => baked,
+                None => get_desc(d, "Grad").map(|g| baked_opacity_stops(g, gradient_method(d))).unwrap_or_default(),
+            };
             if opacity_stops.iter().all(|o| o.1 >= 1.0 - 1e-4) {
                 opacity_stops.clear();
             }
@@ -496,6 +579,7 @@ pub fn fill_from_desc(key: &[u8; 4], d: &Descriptor) -> Option<Fill> {
                 offset,
                 dither: bool_of(d, "Dthr"),
                 align: !matches!(d.get("Algn"), Some(Value::Boolean(false))),
+                interpolation: interpolation.map(Box::new),
             })
         }
         b"PtFl" => {
@@ -518,13 +602,21 @@ pub fn write_fill(f: &Fill) -> ([u8; 4], Vec<u8>) {
 pub fn fill_to_desc(f: &Fill) -> ([u8; 4], Descriptor) {
     match f {
         Fill::Solid(c) => (*b"SoCo", Descriptor::new("null").with("Clr ", Value::Descriptor(color_to_desc_with_pc_alpha(c)))),
-        Fill::Gradient { stops, angle, scale, style, reverse, opacity_stops, midpoints, offset, dither, align } => {
+        Fill::Gradient { stops, angle, scale, style, reverse, opacity_stops, midpoints, offset, dither, align, interpolation } => {
             let prc = |v: f32| Value::UnitFloat { unit: *b"#Prc", value: f64::from(v * 100.0) };
             let mut d = Descriptor::new("null")
                 .with("Angl", Value::UnitFloat { unit: *b"#Ang", value: f64::from(*angle) })
                 .with("Type", gradient_style_value(*style))
-                .with("Scl ", prc(*scale))
-                .with("Grad", Value::Descriptor(gradient_desc_with(stops, opacity_stops, midpoints)));
+                .with("Scl ", prc(*scale));
+            // Photoshop's own gradient while the render stops are still it baked (#13557).
+            match interpolation.as_ref().filter(|src| crate::gradient_bake::interpolation_matches(src, stops, opacity_stops)) {
+                Some(src) => {
+                    d = d
+                        .with("Grad", Value::Descriptor(gradient_desc_source(src, opacity_stops)))
+                        .with("gradientsInterpolationMethod", interpolation_method_value(src));
+                }
+                None => d = d.with("Grad", Value::Descriptor(gradient_desc_with(stops, opacity_stops, midpoints))),
+            }
             if *reverse {
                 d = d.with("Rvrs", Value::Boolean(true));
             }
@@ -713,18 +805,7 @@ pub(crate) fn quilt_knots(env: &Descriptor, key: &str, patches: usize) -> Option
 
 /// Text content and transform from a `TySh` block (best effort).
 pub fn parse_tysh(data: &[u8]) -> Option<(String, Affine)> {
-    let f = |at: usize| data.get(at..at + 8).map(|b| f64::from_be_bytes(b.try_into().unwrap_or([0; 8])));
-    let mut m = [0.0; 6];
-    for (i, v) in m.iter_mut().enumerate() {
-        *v = f(2 + i * 8)?;
-    }
-    // text version (2) at 50, descriptor version (4) at 52, descriptor at 56.
-    let rest = data.get(52..)?;
-    let text = parse_prefix_versioned(rest).and_then(|d| match d.get("Txt ") {
-        Some(Value::Text(t)) => Some(t.to_string_lossy()),
-        _ => None,
-    });
-    Some((text.unwrap_or_default(), Affine { m }))
+    craft_psd::text::envelope::parse_tysh_text_prefix(data).map(|(text, m)| (text, Affine { m }))
 }
 
 /// Parses a version-16 descriptor at the start of `data` (trailing bytes allowed).
