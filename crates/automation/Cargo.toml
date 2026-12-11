@@ -55,6 +55,8 @@ photocraft-raw = { workspace = true, features = ["testgen"] }
 # (no multi-gigabyte fixture or global override).
 photocraft-io = { workspace = true, features = ["testgen"] }
 craft-psd = { workspace = true, features = ["testgen"] }
+# A font file for the Document Fonts folder test (#5464).
+photocraft-text = { workspace = true }
 rmcp = { version = "3.5", default-features = false, features = ["client", "server", "macros", "transport-io"] }
 tokio = { version = "1", features = ["rt-multi-thread", "macros", "io-std", "sync", "net", "io-util", "time"] }
 

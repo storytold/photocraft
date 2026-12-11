@@ -201,13 +201,19 @@ impl Headless {
     /// Open a file with custom import options and make it the active document.
     pub fn open_with_options(&mut self, path: &Path, opts: &photocraft_io::ImportOptions) -> Result<Value, AutomationError> {
         let requested = path.to_str().ok_or_else(|| AutomationError::BadRequest("automation paths must be valid UTF-8".into()))?;
-        let (mut o, save_path) = match &self.filesystem {
+        let (mut o, save_path, document_fonts) = match &self.filesystem {
             Filesystem::Denied => return Err(AutomationError::BadRequest("automation filesystem access is not granted: read authority is absent".into())),
-            Filesystem::TrustedLocal => (files::open_with_options(path, opts)?, Some(requested.to_string())),
+            Filesystem::TrustedLocal => {
+                let fonts = photocraft_engine::document_fonts::activate(path);
+                (files::open_with_options(path, opts)?, Some(requested.to_string()), fonts)
+            }
             Filesystem::Workspace(workspace) => {
                 let (bytes, save_path) = workspace.read_with_save_path(requested)?;
+                // The folder sits beside a file already read inside a read root, and
+                // `activate` reads nothing outside that file's own folder.
+                let fonts = workspace.location(requested).map(|at| photocraft_engine::document_fonts::activate(&at)).unwrap_or_default();
                 let name = path.file_name().and_then(|name| name.to_str()).unwrap_or(requested);
-                (files::open_bytes_with_options(name, &bytes, opts)?, save_path)
+                (files::open_bytes_with_options(name, &bytes, opts)?, save_path, fonts)
             }
         };
         // Preferences › Raw Defaults › Resolution, as the app's File › Open applies it.
@@ -233,6 +239,7 @@ impl Headless {
             "height": d.doc.size.height,
             "layers": d.doc.layer_count(),
             "warnings": warnings,
+            "documentFonts": document_fonts,
         }))
     }
 

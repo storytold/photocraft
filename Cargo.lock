@@ -6763,6 +6763,7 @@ dependencies = [
  "photocraft-io",
  "photocraft-raster",
  "photocraft-raw",
+ "photocraft-text",
  "pollster 1.0.1",
  "rmcp",
  "rustix 1.1.6",
