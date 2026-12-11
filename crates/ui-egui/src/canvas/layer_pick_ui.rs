@@ -96,7 +96,7 @@ pub fn choose(app: &mut PhotocraftApp, layer: u64) {
     }
 }
 
-/// Isolate Layers from the Frame tool's picker: close the menu and isolate the selected layers.
+/// Close the picker and isolate the selected layers.
 pub fn isolate(app: &mut PhotocraftApp) {
     app.ui.canvas_tool_menu = None;
     if let Err(e) = app.run(ISOLATE, json!({})) {
@@ -104,9 +104,29 @@ pub fn isolate(app: &mut PhotocraftApp) {
     }
 }
 
+/// Marquee and lasso tools add Isolate Layers to their Cmd/Ctrl layer picker.
+pub(super) fn selection_isolate(tool: Tool, mods: Mods) -> bool {
+    mods.cmd
+        && !mods.alt
+        && matches!(
+            tool,
+            Tool::RectMarquee
+                | Tool::EllipseMarquee
+                | Tool::SingleRowMarquee
+                | Tool::SingleColumnMarquee
+                | Tool::Lasso
+                | Tool::PolygonLasso
+                | Tool::MagneticLasso
+        )
+}
+
 #[cfg(test)]
 #[path = "layer_pick_ui/frame_picker_tests.rs"]
 mod frame_picker_tests;
+
+#[cfg(test)]
+#[path = "ctrl_right_click_isolate_tests.rs"]
+mod ctrl_right_click_isolate_tests;
 
 #[cfg(test)]
 mod tests {
@@ -237,5 +257,27 @@ mod tests {
         let (req, _rx) = crate::control::ControlRequest::new("ui.inspect", Value::Null);
         let crate::control::Reply::Done(v) = crate::control::handle(h.state_mut(), &ctx, &req) else { panic!("inspect") };
         assert_eq!(v["result"]["layerMenu"]["layers"][0]["name"], "Red");
+    }
+
+    /// With the Zoom tool, a right-click opens the view menu, and a ⌘ right-click the layer menu, as with the other
+    /// tools (`docs/control-protocol.md`, `ui.pointer`; #9931).
+    #[test]
+    fn zoom_right_click_opens_the_view_menu_and_command_the_layer_menu() {
+        for command in [false, true] {
+            let (mut a, _, red, _) = app();
+            a.ui.tool = Tool::Zoom;
+            let mut h = harness(a);
+            let ctx = h.ctx.clone();
+            let events = json!([{"kind": "down", "x": 100, "y": 100}, {"kind": "up", "x": 100, "y": 100}]);
+            let (req, _rx) = crate::control::ControlRequest::new("ui.pointer", json!({"button": "right", "command": command, "events": events}));
+            let _ = crate::control::handle(h.state_mut(), &ctx, &req);
+            h.run_steps(4);
+            let kind = h.state().ui.canvas_tool_menu.as_ref().map(|m| m.kind.clone());
+            if command {
+                assert_eq!(layer_ids(h.state()).and_then(|l| l.first().copied()), Some(red), "{kind:?}");
+            } else {
+                assert_eq!(kind, Some(MenuKind::View));
+            }
+        }
     }
 }
