@@ -534,23 +534,27 @@ pub fn plane_matrix(pl: &Placement, origin: (f64, f64)) -> Option<Homography> {
 }
 
 /// Photomerge's working-memory budget in bytes, from [`budget_from`]: the `memoryBudget` param,
-/// else `PHOTOCRAFT_PHOTOMERGE_BUDGET_MB`, else half of the machine's physical memory.
+/// else `PHOTOCRAFT_PHOTOMERGE_BUDGET_MB`, else half of physical memory bounded by the available
+/// RAM on Linux. The shared detector includes the process's memory cgroup.
 fn photomerge_memory_budget(p: &Value) -> usize {
     let env_mb = std::env::var("PHOTOCRAFT_PHOTOMERGE_BUDGET_MB").ok();
-    budget_from(p.get("memoryBudget").and_then(Value::as_u64), env_mb.as_deref(), crate::memory::physical_memory())
+    budget_from(p.get("memoryBudget").and_then(Value::as_u64), env_mb.as_deref(), crate::memory::physical_memory(), || {
+        if cfg!(target_os = "linux") { photocraft_raster::memory::system::current().available_ram } else { None }
+    })
 }
 
-/// The budget: `param` (bytes) wins, then `env_mb` (a budget in MiB), then half of `ram` bytes
-/// (4 GiB assumed when unknown) but at least 1 GiB.
-fn budget_from(param: Option<u64>, env_mb: Option<&str>, ram: Option<u64>) -> usize {
+/// Explicit limits take precedence. Cap the automatic allowance after applying the usual RAM
+/// floor, so a small or exhausted container cannot be given a budget larger than its headroom.
+fn budget_from(param: Option<u64>, env_mb: Option<&str>, ram: Option<u64>, available_ram: impl FnOnce() -> Option<u64>) -> usize {
     if let Some(b) = param {
         return usize::try_from(b).unwrap_or(usize::MAX);
     }
     if let Some(mb) = env_mb.and_then(|v| v.trim().parse::<u64>().ok()) {
         return usize::try_from(mb.saturating_mul(1 << 20)).unwrap_or(usize::MAX);
     }
-    let ram = ram.unwrap_or(4 << 30);
-    usize::try_from((ram / 2).max(1 << 30)).unwrap_or(usize::MAX)
+    let default = (ram.unwrap_or(4 << 30) / 2).max(1 << 30);
+    let budget = available_ram().map_or(default, |available| default.min(available.saturating_sub(photocraft_io::memory::RESERVE)));
+    usize::try_from(budget).unwrap_or(usize::MAX)
 }
 
 /// Estimated peak working memory of a Photomerge and the part of it that stays allocated while
@@ -1661,7 +1665,7 @@ pub fn specs() -> Vec<CommandSpec> {
             label: "Photomerge…",
             menu: &["File", "Automate"],
             shortcut: None,
-            params: r##"{"paths":[str]|folder,"useOpenDocuments":bool=false,"layout":"auto|perspective|cylindrical|spherical|collage|reposition","blend":bool=true,"vignetteRemoval":bool=false,"geometricCorrection":bool=false,"contentAwareFill":bool=false,"focalLength":mm=0 (35 mm equivalent; 0 = EXIF or estimated),"memoryBudget":bytes?=half of RAM} → new document, one masked layer per image"##,
+            params: r##"{"paths":[str]|folder,"useOpenDocuments":bool=false,"layout":"auto|perspective|cylindrical|spherical|collage|reposition","blend":bool=true,"vignetteRemoval":bool=false,"geometricCorrection":bool=false,"contentAwareFill":bool=false,"focalLength":mm=0 (35 mm equivalent; 0 = EXIF or estimated),"memoryBudget":bytes? (defaults to half of RAM, capped by available memory on Linux)} → new document, one masked layer per image"##,
             enabled: always,
             run: photomerge,
             journal: true,

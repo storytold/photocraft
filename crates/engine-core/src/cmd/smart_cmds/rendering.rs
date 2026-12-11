@@ -253,13 +253,13 @@ fn place_with_svg(
                 let [h0, h1, h2, h3, h4, h5, h6, h7, h8] = *p;
                 let h = Homography([h0 / k, h1 / k, h2, h3 / k, h4 / k, h5, h6 / k, h7 / k, h8]);
                 crate::transform_cmds::check_budget(img.bounds, &h, "smart object", fmt)?;
-                photocraft_algo::warp::place_source_projective(&img.surface, img.bounds, &h, None)?
+                photocraft_algo::warp::place_source_projective_sampled(&img.surface, img.bounds, &h, None, sm.sampling())?
             }
             None => {
                 let [a, b, c, d, e, f] = sm.transform.m;
                 let t = Affine { m: [a / k, b / k, c / k, d / k, e, f] };
                 crate::transform_cmds::check_budget(img.bounds, &affine_homography(&t), "smart object", fmt)?;
-                photocraft_algo::warp::place_source(&img.surface, img.bounds, &t, None)?
+                photocraft_algo::warp::place_source_sampled(&img.surface, img.bounds, &t, None, sm.sampling())?
             }
         });
     }
@@ -275,8 +275,8 @@ fn place_with_svg(
     crate::transform_cmds::check_budget(img.bounds, &h, "smart object", fmt)?;
     // Through the warp (source space) and the transform in one pass; whole-pixel moves are exact.
     Ok(match &sm.perspective {
-        Some(_) => photocraft_algo::warp::place_source_projective(&img.surface, img.bounds, &h, sm.warp.as_ref())?,
-        None => photocraft_algo::warp::place_source(&img.surface, img.bounds, &sm.transform, sm.warp.as_ref())?,
+        Some(_) => photocraft_algo::warp::place_source_projective_sampled(&img.surface, img.bounds, &h, sm.warp.as_ref(), sm.sampling())?,
+        None => photocraft_algo::warp::place_source_sampled(&img.surface, img.bounds, &sm.transform, sm.warp.as_ref(), sm.sampling())?,
     })
 }
 
@@ -391,10 +391,10 @@ pub(super) fn display_source(sm: &SmartObject, bytes: &Arc<Vec<u8>>) -> Arc<Vec<
 /// The box of a smart object's source in source pixels (what its warp's `us`/`vs` span), or `None`
 /// when the source can't be read.
 ///
-/// An SVG (or a native source's SVG preview) without Stack Mode is rendered by the bounded
+/// A plain SVG (or a native source's SVG preview) without Stack Mode is rendered by the bounded
 /// whole-drawing path, so its box only needs the canvas bounds: no editable layer caches are
-/// built, and a drawing whose layer caches exceed the budget still gets a warp frame. Stack Mode
-/// keeps the strict layered import it renders with.
+/// built, and a drawing whose layer caches exceed the budget still gets a warp frame. For other
+/// sources, including SVGZ, use the same import admission as the existing object's render.
 pub(crate) fn source_box(doc: &Document, sm: &SmartObject) -> Option<[f64; 4]> {
     let (name, bytes) = source_bytes(&doc.metadata, &sm.source)?;
     let bytes = display_source(sm, &bytes);
@@ -402,7 +402,7 @@ pub(crate) fn source_box(doc: &Document, sm: &SmartObject) -> Option<[f64; 4]> {
     let r = match sm.stack_mode {
         None if photocraft_io::svg::is_svg(&bytes) => photocraft_io::svg::bounded_canvas_bounds(&bytes, 24_000_000).ok()?,
         Some(mode) => stack_image(&name, &bytes, fmt, mode).ok()?.bounds,
-        None => super::source::source_image(&name, &bytes, fmt).ok()?.bounds,
+        None => super::source::source_image_classified(&name, &bytes, fmt, false).ok()?.bounds,
     };
     Some([f64::from(r.x0), f64::from(r.y0), f64::from(r.x1), f64::from(r.y1)])
 }

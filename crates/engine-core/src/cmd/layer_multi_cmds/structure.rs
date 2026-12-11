@@ -115,10 +115,25 @@ pub(crate) fn check_group_depth(doc: &Document, what: &str) -> Result<()> {
     Ok(())
 }
 
-/// Group from Layers is greyed while the Background or an artboard is among the selected layers,
-/// as in the menus (#14709, #18190).
-pub(super) fn can_group_from_layers(s: &Session) -> std::result::Result<(), String> {
+/// Grouping is unavailable in an Indexed Color document, whose one layer can't go into a group
+/// (#20028). Bitmap and Multichannel were not measured and keep today's behaviour.
+fn not_indexed(s: &Session) -> std::result::Result<(), String> {
+    match s.active().ok_or("no document open")?.doc.mode {
+        photocraft_color::ColorMode::Indexed => Err("not available in Indexed Color mode".into()),
+        _ => Ok(()),
+    }
+}
+
+/// Group Layers (⌘G) needs a layer and refuses an Indexed Color document (#20028).
+pub(crate) fn can_group_layers(s: &Session) -> std::result::Result<(), String> {
     super::has_layer(s)?;
+    not_indexed(s)
+}
+
+/// Group from Layers is greyed while the Background or an artboard is among the selected layers,
+/// as in the menus (#14709, #18190), and in an Indexed Color document (#20028).
+pub(super) fn can_group_from_layers(s: &Session) -> std::result::Result<(), String> {
+    can_group_layers(s)?;
     let d = s.active().ok_or("no document open")?;
     if d.selected_layers().iter().any(|id| d.doc.is_background(*id)) {
         return Err("the Background layer can't go into a group".into());
@@ -142,7 +157,8 @@ pub(super) fn group_from_layers(s: &mut Session, p: &Value) -> Result<Value> {
     group_layers_with(s, p, &ids, true)
 }
 
-/// Group Layers (⌘G) moves the explicit layer or the selection into a new, collapsed group.
+/// Group Layers (⌘G) moves the explicit layer or the selection into a new group: open when it
+/// holds one layer or group, collapsed for a multi-selection (#18492).
 pub fn group_layers(s: &mut Session, p: &Value) -> Result<Value> {
     let ids = match crate::commands::explicit_layer(s, p)? {
         Some(id) => vec![id],
@@ -158,7 +174,8 @@ fn group_layers_with(s: &mut Session, p: &Value, ids: &[LayerId], from_layers: b
         return Err(EngineError::Other("no layer selected".into()));
     }
     let opts = crate::group_options::GroupOptions::parse("layer.groupLayers", p)?;
-    let expanded = from_layers && ids.len() == 1;
+    // Both commands open the group when it holds one layer or group (#18492).
+    let expanded = ids.len() == 1;
     let history_label = if from_layers { "Create Group from Layers" } else { "Group Layers" };
     let gid = s.edit(history_label, |doc, active| {
         // A base takes the layers clipped to it into the group, still clipped, whether they were

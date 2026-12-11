@@ -155,6 +155,9 @@ pub struct Framework {
     pub(crate) refused: bool,
     /// The commands the runtime's components ran since the last frame, for the action recorder in `logic`.
     pub(crate) delivered: Vec<Fired>,
+    /// The brush-tip step key held down, so the runtime keeps key repeats on through the idle passes
+    /// before the OS repeat starts ([`brush_shortcut_repeats`](crate::shortcut_dispatch::brush_shortcut_repeats)).
+    pub(crate) brush_step_held: Option<egui::Key>,
     /// The suite's theme selection, shared with the other Craft apps.
     suite: SuiteClient,
     /// The theme slots and mode as PhotoCraft's preferences and the suite last agreed on them.
@@ -304,6 +307,12 @@ fn base_root() -> RootEnv {
     root.values.set(craft::ui::contract::MoveBandCursor::Arrow);
     // File > New's preset cards: line-art sheets on flat cards, a clipboard on the Clipboard card (#18413).
     root.values.set(craft::ui::patterns::form_dialogs::PresetCardLook::Glyph);
+    // On Windows tool pointers come as a 1x bitmap below 150 % display scaling and a 2x one from 150 %; brush tips keep
+    // the canvas scale (#19624).
+    root.values.set(craft::ui::runtime::cursor::WindowsToolCursorScale::OneOrTwo);
+    // The reference application's pointers are black and white in every theme: no accent tint on the painted ones
+    // (#21093).
+    root.values.set(craft::ui::primitives::DrawingCursorLook::Monochrome);
     root
 }
 
@@ -364,6 +373,7 @@ impl Framework {
             fired: Vec::new(),
             refused: false,
             delivered: Vec::new(),
+            brush_step_held: None,
             suite: SuiteClient::memory(),
             synced: None,
             synced_rev: None,
@@ -396,6 +406,7 @@ impl Framework {
         theme: &AppTheme,
         gate: craft::ui::runtime::commands::CommandGate,
         latched: craft::keymap::Mods,
+        shortcuts_repeat: bool,
     ) -> FrameInput {
         self.sections.sync(session);
         let lang = i18n::current().code();
@@ -415,6 +426,7 @@ impl Framework {
             .density(suite_size(session.prefs().interface.density));
         // Read each frame, so a preference change shows at once.
         root.canvas_pattern = session.prefs().interface.show_canvas_dots;
+        root.shortcuts_repeat = shortcuts_repeat;
         // Framework tooltips do not consult the egui style delay used by legacy controls.
         root.tooltips = session.prefs().interface.show_tooltips && session.prefs().tools.show_tooltips;
         root.values.set(craft::ui::canvas::ShowReadouts(session.prefs().tools.show_transformation_values));
@@ -691,14 +703,19 @@ pub(crate) struct HeldStates {
     pub(crate) states: Tracked<CommandStates>,
 }
 
-/// The tool commands: the current tool's row is checked.
-fn build_tool_states(app: &PhotocraftApp) -> SourceStates {
-    Tool::ALL.iter().map(|&tool| (CommandRef::from(crate::panels::tool_commands::command_of(tool)), CommandState::new().checked(app.ui.tool == tool))).collect()
-}
-
-/// [`build_tool_states`], derived from the tool.
+/// The tool buttons and flyout rows use the frame's language and check the active tool.
 fn tool_states(app: &PhotocraftApp, name: &'static str) -> Arc<SourceStates> {
-    derived_states(app, name, &(app.ui.tool as u64), || build_tool_states(app))
+    let lang = i18n::current();
+    derived_states(app, name, &(app.ui.tool as u64, lang.code()), || {
+        Tool::ALL
+            .iter()
+            .map(|&tool| {
+                let command = CommandRef::from(crate::panels::tool_commands::command_of(tool));
+                let state = CommandState::new().checked(app.ui.tool == tool).title(i18n::tr(lang, tool.label()));
+                (command, state)
+            })
+            .collect()
+    })
 }
 
 /// Brings the held states up to date for the coming frame. A source whose states are the `Arc` it last gave costs a
@@ -749,7 +766,7 @@ impl PhotocraftApp {
     /// input for this one. Of the output, PhotoCraft keeps the fired commands (`shortcuts::handle`
     /// runs them), the commands the canvas ran (`record_view_commands`, in `logic`) and whether a
     /// component refused its input.
-    pub(crate) fn framework_before_input(&mut self, ctx: &egui::Context) {
+    pub(crate) fn framework_before_input_with_repeat(&mut self, ctx: &egui::Context, shortcuts_repeat: bool) {
         // The catalog's rows change with the action names and the shortcut preferences (the letters users share
         // between tools give rows of their own, #14208); the bindings with the rows and the shortcut preferences.
         let list = &self.session.actions().list;
@@ -790,8 +807,13 @@ impl PhotocraftApp {
             self.framework.fired.extend(output.fired);
             self.framework.delivered.extend(output.delivered);
             self.framework.refused |= output.refused;
-            self.framework.frame_input(&mut self.session, ctx, &self.ui.theme, gate, latched)
+            self.framework.frame_input(&mut self.session, ctx, &self.ui.theme, gate, latched, shortcuts_repeat)
         });
+    }
+
+    #[cfg(test)]
+    pub(crate) fn framework_before_input(&mut self, ctx: &egui::Context) {
+        self.framework_before_input_with_repeat(ctx, false);
     }
 
     /// Whether a dialog is open, PhotoCraft's own or a framework one: the canvas, shortcuts, menus and tools under it
