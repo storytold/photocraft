@@ -242,6 +242,11 @@ pub fn line(a: (f64, f64), b: (f64, f64), weight: f64) -> Path {
     Path::new(vec![Subpath::polygon(&[(a.0 + nx, a.1 + ny), (b.0 + nx, b.1 + ny), (b.0 - nx, b.1 - ny), (a.0 - nx, a.1 - ny)])])
 }
 
+/// Relative tolerance of an arrow line's 1 px minimums (its length here, and its head and shaft sizes in the engine's
+/// live checks): a size equal to the minimum can land a few ulps under it after scale arithmetic, and is drawn the
+/// same once clamped.
+pub const ARROW_MIN_TOLERANCE: f64 = 1e-9;
+
 /// A filled vector line with optional arrowheads at its endpoints (#6408).
 /// `width` and `length` measure the head in document pixels, independently of the shaft weight.
 /// `concavity` is -50..50 percent of `length`: the middle of the head's rear edge bends that far
@@ -260,7 +265,7 @@ pub fn arrow_line(a: (f64, f64), b: (f64, f64), weight: f64, start: bool, end: b
     if !start && !end {
         return line(a, b, weight);
     }
-    if distance < 1.0 {
+    if distance < 1.0 - ARROW_MIN_TOLERANCE {
         return Path::default();
     }
     let (ux, uy) = (dx / distance, dy / distance);
@@ -334,6 +339,17 @@ mod tests {
     fn rejects_non_finite_arrowhead_coordinates() {
         let path = arrow_line((1.5e308, 0.0), (1.5e308, 200.0), 8.0, false, true, f64::MAX, 50.0, 0.0);
         assert!(path.subpaths.is_empty());
+    }
+
+    /// A line resized to its reported minimum length (1 px) can land a few ulps under it; it is drawn, as the
+    /// engine's live checks keep it (the line from [10,20] to [11,21] at W 1, H 12 is 0.999999999999998 long).
+    #[test]
+    fn draws_a_line_a_few_ulps_under_the_minimum_length() {
+        let distance = 0.999_999_999_999_998_f64;
+        let path = arrow_line((0.0, 0.0), (distance, 0.0), 3.0, false, true, 12.0, std::f64::consts::SQRT_2, 20.0);
+        assert!(!path.subpaths.is_empty());
+        // Clearly under the minimum, it is still not drawn.
+        assert!(arrow_line((0.0, 0.0), (0.99, 0.0), 3.0, false, true, 12.0, 1.0, 0.0).subpaths.is_empty());
     }
 
     #[test]

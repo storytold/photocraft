@@ -334,8 +334,9 @@ fn is_line_frame_scale(live: &LiveShape, m: &[f64; 6]) -> bool {
 
 /// Relative tolerance of the arrow minimum-size checks in [`transform_shape`] (before and after
 /// the transform): a size equal to [`line_frame_min_size`] can land a few ulps under its minimum
-/// after the scale arithmetic, and is drawn the same once clamped.
-const MIN_TOL: f64 = 1e-9;
+/// after the scale arithmetic, and is drawn the same once clamped. The renderer uses the same one,
+/// so a line kept live here is still drawn when it is regenerated.
+const MIN_TOL: f64 = vector::shapes::ARROW_MIN_TOLERANCE;
 
 /// Applies an affine transform to a shape's path, keeping the live shape when the transform
 /// is a translation plus axis-aligned scale (otherwise the shape stops being parametric).

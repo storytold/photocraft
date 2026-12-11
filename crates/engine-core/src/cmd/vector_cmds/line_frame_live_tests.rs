@@ -98,3 +98,30 @@ fn a_line_resized_to_the_minimum_stays_live_through_the_next_edit() {
     transform_shape(&mut sh, &Affine { m: [1.0, 0.0, 0.0, 1.0, 5.0, 7.0] });
     assert!(sh.live.is_some());
 }
+
+/// At the reported minimum the stored line length can sit a few ulps under 1 px: the line stays live, and
+/// regenerating it (a later `arrowConcavity` edit) still draws it.
+#[test]
+fn a_line_at_the_minimum_length_still_draws_after_a_concavity_edit() {
+    let live = LiveShape::ArrowLine {
+        from: [10.0, 20.0],
+        to: [11.0, 21.0],
+        weight: 3.0,
+        start: false,
+        end: true,
+        width: 12.0,
+        length: std::f64::consts::SQRT_2,
+        concavity: 0.0,
+    };
+    let (min_w, _) = line_frame_min_size(&live).unwrap();
+    assert!((min_w - 1.0).abs() < 1e-9, "{min_w}");
+    let mut sh = ShapeLayer { path: vector::shapes::live_path(&live), live: Some(live.clone()), ..ShapeLayer::default() };
+    let m = line_frame_scale(&live, min_w, 12.0).unwrap();
+    transform_shape(&mut sh, &m);
+    let Some(LiveShape::ArrowLine { from, to, weight, start, end, width, length, .. }) = sh.live.clone() else {
+        panic!("the line stays live at its minimum: {:?}", sh.live);
+    };
+    assert!(!sh.path.subpaths.is_empty());
+    let edited = LiveShape::ArrowLine { from, to, weight, start, end, width, length, concavity: 20.0 };
+    assert!(!vector::shapes::live_path(&edited).subpaths.is_empty(), "{edited:?}");
+}
