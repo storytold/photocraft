@@ -1811,6 +1811,20 @@ mod tests {
         );
     }
 
+    #[test]
+    fn eps_ignores_pdf_page_ranges_but_pdf_and_pdf_compatible_ai_do_not() {
+        let options = crate::ImportOptions { pdf_dpi: 72.0, pdf_pages: Some((2, 2)), ..Default::default() };
+        let eps = crate::import_with_options("art.eps", EPS, &options).expect("an EPS has no PDF page selection");
+        assert_eq!(eps.document.artboards().len(), 1);
+        assert_eq!(eps.document.size.width, 72, "the EPS still uses the configured DPI");
+        left_red_right_clear(&eps);
+
+        for (name, ai_private_data) in [("art.pdf", false), ("illustration.ai", true)] {
+            let error = crate::import_with_options(name, &one_page_pdf(ai_private_data), &options).expect_err("a PDF page range still applies");
+            assert!(error.to_string().contains("PDF page range starts at 2"), "{name}: {error}");
+        }
+    }
+
     /// A one-page PDF with a blue square, optionally marked as an AI save.
     fn one_page_pdf(ai_private_data: bool) -> Vec<u8> {
         use lopdf::{Document as PdfDocument, Object, Stream, dictionary};
