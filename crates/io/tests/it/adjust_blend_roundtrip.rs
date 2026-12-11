@@ -66,7 +66,7 @@ fn adjustments() -> Vec<(Adjustment, bool)> {
             true,
         ),
         (Adjustment::Exposure { exposure: 0.75, offset: -0.0125, gamma: 0.9 }, true),
-        (Adjustment::Vibrance { vibrance: 60.0, saturation: -25.0 }, true),
+        (Adjustment::Vibrance { vibrance: 60.0, saturation: -25.0, temperature: 40.0, tint: -15.0, use_legacy: true }, true),
         (Adjustment::HueSaturation { hue: 40.0, saturation: -30.0, lightness: 10.0, colorize: false, ranges: HueRange::defaults() }, true),
         (Adjustment::HueSaturation { hue: 200.0, saturation: 50.0, lightness: -10.0, colorize: true, ranges: HueRange::defaults() }, true),
         (
@@ -84,7 +84,12 @@ fn adjustments() -> Vec<(Adjustment, bool)> {
         (
             Adjustment::ColorLookup {
                 name: "Look.cube".into(),
-                source: Some(adjust::LutSource { format: adjust::LutFormat::Cube, bytes: Arc::new(craft_cms::lutfile::write_cube(&lut).into_bytes()) }),
+                source: Some(adjust::LutSource {
+                    format: adjust::LutFormat::Cube,
+                    bytes: Arc::new(craft_cms::lutfile::write_cube(&lut).into_bytes()),
+                    data_order_bgr: false,
+                    table_order_rgb: false,
+                }),
                 lut: Some(Arc::new(lut.data)),
                 size: 5,
                 tetrahedral: false,

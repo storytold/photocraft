@@ -238,7 +238,7 @@ fn create_triangle_ok(set: impl FnOnce(&mut ToolOptions), from_center: bool) -> 
     let layers = layer_count(&app);
     crate::dialogs::testing::confirm(&mut app, id).unwrap();
     assert_eq!(layer_count(&app), layers + 1, "OK draws the triangle");
-    app.ui.tool_options.clone()
+    (*app.ui.tool_options).clone()
 }
 
 #[test]
