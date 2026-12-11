@@ -1158,9 +1158,17 @@ impl ThumbPaper {
         Self { colors, points }
     }
 
-    /// The colour of the cell under texel `i` of a thumbnail `width` texels wide, at `pixels_per_point`.
-    fn at(&self, i: usize, width: usize, pixels_per_point: f32) -> [u8; 3] {
-        let side = (self.points * pixels_per_point).max(1.0);
+    /// How many texels of the thumbnail image make a point on screen. The image's side is the cell's rounded up to a
+    /// multiple of 16 and is scaled down into the cell, by up to 15 pixels; the cell is somewhere in that range, so
+    /// take the middle of it, which keeps a grid cell near the theme's size on screen.
+    fn texels_per_point(request: &ThumbRequest) -> f32 {
+        let side = request.side.max(1) as f32;
+        request.pixels_per_point * side / (side - 7.5).max(1.0)
+    }
+
+    /// The colour of the cell under texel `i` of a thumbnail `width` texels wide, at `texels_per_point`.
+    fn at(&self, i: usize, width: usize, texels_per_point: f32) -> [u8; 3] {
+        let side = (self.points * texels_per_point).max(1.0);
         let x = (((i % width.max(1)) as f32 + 0.5) / side) as usize;
         let y = (((i / width.max(1)) as f32 + 0.5) / side) as usize;
         self.colors[(x + y) & 1]
@@ -1168,11 +1176,12 @@ impl ThumbPaper {
 
     /// `image` over the grid, opaque, blended as the shared thumbnail painter blends a picture over its own grid; this
     /// grid then covers that one.
-    fn under(&self, mut image: egui::ColorImage, pixels_per_point: f32) -> egui::ColorImage {
+    fn under(&self, mut image: egui::ColorImage, request: &ThumbRequest) -> egui::ColorImage {
+        let texels_per_point = Self::texels_per_point(request);
         let width = image.size[0];
         for (i, pixel) in image.pixels.iter_mut().enumerate() {
             if pixel.a() < 255 {
-                let [r, g, b] = self.at(i, width, pixels_per_point);
+                let [r, g, b] = self.at(i, width, texels_per_point);
                 *pixel = egui::Color32::from_rgb(r, g, b).blend(*pixel);
             }
         }
@@ -1220,7 +1229,8 @@ impl LayerThumbDisplay {
 
         // The shared thumbnail painter blends its picture in sRGB. Composite the checker here
         // in linear light, including the fully transparent texels, so its grid stays continuous.
-        let paper_at = |i: usize| paper.at(i, w as usize, request.pixels_per_point).map(|v| srgb_to_linear(f32::from(v) / 255.0));
+        let texels_per_point = ThumbPaper::texels_per_point(request);
+        let paper_at = |i: usize| paper.at(i, w as usize, texels_per_point).map(|v| srgb_to_linear(f32::from(v) / 255.0));
         // When the canvas accepts the linear sRGB values directly, keep the full range until
         // after blending. Other profiles use the shared canvas transform before the UI blend.
         if self.canvas.encode_srgb && self.canvas.transform.is_none() {
@@ -1335,7 +1345,7 @@ impl ThumbSource<LayerThumb<LayerId>> for PhotoThumbs<'_> {
         match self.picture(key, request) {
             // A layer's picture sits on the transparency grid; its masks have none.
             ThumbRender::Ready(image) if matches!(key.kind, LayerThumbKind::Pixels | LayerThumbKind::FrameContent) => {
-                ThumbRender::Ready(self.paper.under(image, request.pixels_per_point))
+                ThumbRender::Ready(self.paper.under(image, request))
             }
             render => render,
         }
