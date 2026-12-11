@@ -585,6 +585,52 @@ fn preview_tiles_share_the_same_blur_across_partial_cells_and_clamped_image_edge
     }
 }
 
+// The plans only exist for areas of at least 1024 px on the shorter side, so the smaller
+// dispatcher tests never reach them. Check the tiled result of such an area against the
+// per-tile kernels over rectangles that straddle the stripe and tile seams.
+#[test]
+fn large_smart_sharpen_areas_match_the_per_tile_kernels_across_stripe_and_tile_seams() {
+    let extent = Rect::new(-37, -29, 1003, 1011);
+    let surface = source(extent, PixelFormat::RGBA32F);
+    let mut selection = Surface::new(PixelFormat::GRAY8);
+    selection.fill_rect(extent, &[0.4]);
+    selection.fill_rect(Rect::new(60, -29, 300, 700), &[1.0]);
+    let ctx = Ctx { bounds: extent, mode: ColorMode::Rgb, alpha: true };
+    // The native exact path works in stripes this wide.
+    let stripe = 128;
+    let seams = [
+        Rect::new(extent.x0 + stripe - 9, extent.y0, extent.x0 + stripe + 11, extent.y0 + 40),
+        Rect::new(extent.x0 + 3 * stripe - 5, 500, extent.x0 + 3 * stripe + 7, 530),
+        Rect::new(extent.x1 - 30, extent.y1 - 30, extent.x1, extent.y1),
+        Rect::new(extent.x0 + 1024 - 12, extent.y0 + 1024 - 12, extent.x0 + 1024 + 12, extent.y1),
+        Rect::new(50, 40, 320, 80),
+    ];
+    let params = |radius| crate::FilterParams::SmartSharpen { amount: 435.0, radius, reduce_noise: 67.0 };
+    let mixed = |mut data: Vec<f32>, rect: Rect, src: &Image| {
+        crate::mix_selection(&mut data, rect, &selection, src, true);
+        data
+    };
+
+    let radius = 24.0;
+    let exact = crate::try_apply_in_with(&surface, &params(radius), extent, extent, Some(&selection), extent, &Interrupt::NONE).unwrap();
+    for rect in seams {
+        let src = Image::read_clamped(&surface, rect.inflate(exact::halo(radius)), extent);
+        let expected = mixed(smart_with(&src, rect, &ctx, 435.0, radius, 67.0, &Interrupt::NONE).unwrap(), rect, &src);
+        same_bits(&exact.read_region(rect), &expected);
+    }
+
+    for radius in [24.0, 40.0] {
+        let scale = preview::scale(radius).unwrap();
+        let quick = crate::try_apply_preview_in_with(&surface, &params(radius), extent, extent, Some(&selection), extent, &Interrupt::NONE).unwrap();
+        for rect in seams {
+            let src = Image::read_clamped(&surface, rect.inflate(exact::halo(radius) + preview::halo(scale)), extent);
+            let combine = smart_combine(435.0, 67.0);
+            let expected = mixed(preview::run(&src, rect, true, radius, scale, &Interrupt::NONE, &combine).unwrap(), rect, &src);
+            same_bits(&quick.read_region(rect), &expected);
+        }
+    }
+}
+
 #[test]
 fn filter_halos_repeat_the_nearest_source_sample_including_corners() {
     let extent = Rect::new(-3, -2, 7, 5);

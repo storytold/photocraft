@@ -149,8 +149,8 @@ pub(crate) fn ensure_filter_preview(app: &mut PhotocraftApp, idx: usize, ctx: &e
     app.filter_live.begin(session_of(&request), PixelRect::new(bounds.x0, bounds.y0, bounds.x1, bounds.y1));
     let key = request.doc.0 ^ (1u64 << 61);
     // Every filter's preview computes off the UI thread in the desktop app: Gaussian Blur at
-    // 1000 px takes long enough to freeze the window. Once the slider settles, a preview still
-    // running for an older value is cancelled.
+    // 1000 px takes long enough to freeze the window. A refinement running for an older value is
+    // cancelled at once; any other preview once the slider settles.
     #[cfg(not(target_arch = "wasm32"))]
     if app.background_jobs {
         let now = crate::gpu_canvas::now_ms();
@@ -181,7 +181,7 @@ pub(crate) fn ensure_filter_preview(app: &mut PhotocraftApp, idx: usize, ctx: &e
         }
         let current = app.filter_preview.as_ref().filter(|p| p.key == request);
         let refining = current.is_some_and(|p| p.fast);
-        let wait_to_refine = refining && app.filter_preview_worker.published_in(ctx);
+        let wait_to_refine = app.filter_preview_worker.waits_to_refine(ctx, refining);
         if (current.is_none() || refining) && !wait_to_refine && !app.filter_preview_worker.busy() {
             let fast = !refining && can_preview_fast(app, &request);
             let doc = app.session.documents().get(idx)?.doc.clone();

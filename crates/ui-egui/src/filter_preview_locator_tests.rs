@@ -229,20 +229,22 @@ fn smart_sharpen_refines_both_a_quick_edit_and_a_released_slider() {
     h.state_mut().preview_test_area_multiplier = 100;
     h.state_mut().background_jobs = true;
     let before = edits(&h);
+    // A generous bound on frames, so a hang fails instead of running forever on a slow machine.
+    const STEP_LIMIT: u32 = 120_000;
     let wait = |h: &mut Harness<'static, Box<PhotocraftApp>>, radius: f64, fast: bool| {
-        let deadline = std::time::Instant::now() + std::time::Duration::from_secs(10);
-        loop {
+        // Wait on the published preview, not the clock: the bound only stops a hang.
+        for _ in 0..STEP_LIMIT {
             if let Some(preview) = &h.state().filter_preview
                 && preview.key.params["radius"].as_f64() == Some(radius)
                 && preview.result.is_some()
             {
                 assert_eq!(preview.fast, fast, "unexpected first result for Radius {radius}");
-                break;
+                return;
             }
-            assert!(std::time::Instant::now() < deadline, "no preview for Radius {radius}");
             h.run_steps(1);
-            std::thread::yield_now();
+            std::thread::sleep(std::time::Duration::from_millis(1));
         }
+        panic!("no preview for Radius {radius}");
     };
     crate::canvas::testing::control(h.state_mut(), "ui.dialog.set", json!({"dialog":"top", "field":"radius", "value":16}));
     wait(&mut h, 16.0, true);
@@ -261,15 +263,17 @@ fn smart_sharpen_refines_both_a_quick_edit_and_a_released_slider() {
     assert!(radius > 16.0, "dragging the slider moved Radius into its wide range");
     button(&mut h, at, false);
     wait(&mut h, radius, true);
-    let deadline = std::time::Instant::now() + std::time::Duration::from_secs(10);
+    let mut steps = 0;
     while h
         .state()
         .filter_preview
         .as_ref()
         .is_none_or(|preview| preview.fast || preview.result.is_none() || preview.key.params["radius"].as_f64() != Some(radius))
     {
-        assert!(std::time::Instant::now() < deadline, "the released slider did not get its exact result");
+        steps += 1;
+        assert!(steps < STEP_LIMIT, "the released slider did not get its exact result");
         h.run_steps(1);
+        std::thread::sleep(std::time::Duration::from_millis(1));
     }
     assert_eq!(edits(&h), before);
 }

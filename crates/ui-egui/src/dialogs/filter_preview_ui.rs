@@ -76,8 +76,8 @@ fn picture_factor(app: &PhotocraftApp, id: DialogId, dialog: &HostedParamDialog,
 
 /// Gives every open dialog that has a preview pane its picture: [`HostedParamDialog::set_preview`] each pass.
 ///
-/// A second pass in one frame hands the same picture: nothing here reads the frame's input or drains a queue, and
-/// the texture cache uploads nothing for a picture that did not change.
+/// A second pass in one frame hands the same picture: the first pass takes the one-shot pane composite, but the
+/// texture cache keeps the texture it uploaded and uploads nothing for a picture whose key did not change.
 pub(crate) fn feed(app: &mut PhotocraftApp, ctx: &egui::Context) {
     let composite = app.filter_preview.as_mut().and_then(|p| p.pane_composite.take());
     let ids: Vec<DialogId> = app.framework.dialogs.stack().ids().collect();

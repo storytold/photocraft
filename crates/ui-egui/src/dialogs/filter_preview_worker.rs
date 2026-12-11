@@ -17,7 +17,8 @@ pub(crate) struct Computed {
     pub fast: bool,
 }
 
-/// How long the dialog's values must stay unchanged before a stale preview is cancelled. Shorter
+/// How long the dialog's values must stay unchanged before a stale preview (other than a
+/// refinement, which is cancelled at once) is cancelled. Shorter
 /// than a pause in a drag is long; cancelling on every slider step meant no preview finished
 /// until the slider stopped.
 pub(crate) const SETTLE_MS: f64 = 150.0;
@@ -70,10 +71,11 @@ impl Worker {
         Ok(true)
     }
 
-    /// The dialog wants `latest` at time `now_ms`. Once that request has been unchanged for
-    /// [`SETTLE_MS`], a running preview for anything else is cancelled, so it stops at its next
-    /// check and the latest can start (the caller discards its result). While the request keeps
-    /// changing (a slider drag) the running preview is left to finish and be shown.
+    /// The dialog wants `latest` at time `now_ms`. A running refinement for anything else is
+    /// cancelled at once. Any other running preview is cancelled once the request has been
+    /// unchanged for [`SETTLE_MS`]; it then stops at its next check and the latest can start (the
+    /// caller discards its result). While the request keeps changing (a slider drag) such a
+    /// preview is left to finish and be shown.
     pub fn supersede(&mut self, latest: &FilterPreviewKey, now_ms: f64) {
         let since = match &self.latest {
             Some((key, t)) if key == latest => *t,
@@ -94,6 +96,11 @@ impl Worker {
     /// competes with their compositing for worker threads.
     pub fn first_frame_published(&mut self, ctx: &egui::Context) {
         self.first_frame = Some((ctx.viewport_id(), ctx.cumulative_frame_nr()));
+    }
+
+    /// Whether a refinement (`refining`) waits out the egui frame that shows the first frame.
+    pub fn waits_to_refine(&self, ctx: &egui::Context, refining: bool) -> bool {
+        refining && self.published_in(ctx)
     }
 
     pub fn published_in(&self, ctx: &egui::Context) -> bool {
@@ -149,11 +156,16 @@ mod tests {
         ctx.run_ui(Default::default(), |ui| {
             worker.first_frame_published(ui.ctx());
             assert!(worker.published_in(ui.ctx()));
+            assert!(worker.waits_to_refine(ui.ctx(), true), "the refinement waits for the frame that shows the first frame");
+            assert!(!worker.waits_to_refine(ui.ctx(), false), "a request without a frame to show starts at once");
         })
         .textures_delta
         .clear();
         ctx.run_ui(Default::default(), |ui| {
             assert!(!worker.published_in(ui.ctx()));
+            assert!(!worker.waits_to_refine(ui.ctx(), true));
+            assert!(worker.start(key(1, 0, 8), ui.ctx().clone(), true, |_| Computed { result: None, ms: 0.0, fast: false }).unwrap());
+            assert!(worker.busy(), "the refinement is running");
         })
         .textures_delta
         .clear();
