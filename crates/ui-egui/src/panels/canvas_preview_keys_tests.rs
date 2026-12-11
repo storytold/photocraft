@@ -262,7 +262,8 @@ fn harness() -> Harness<'static, Box<PhotocraftApp>> {
 
 /// The previews `canvas::display_doc` shows from another module, as its source names them (`crate::<path>(`).
 fn display_doc_sources() -> Vec<String> {
-    let source = include_str!("../canvas/display.rs");
+    // A Windows checkout may hold the file with CRLF line ends; the function's end is found on LF ones.
+    let source = include_str!("../canvas/display.rs").replace("\r\n", "\n");
     let start = source.find("fn display_doc_live(").expect("canvas::display_doc_live");
     let body = &source[start..];
     let body = &body[..body.find("\n}\n").expect("the function's end")];
