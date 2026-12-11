@@ -81,12 +81,15 @@ fn a_different_native_copy_keeps_pixels_and_reopens_without_runtime_source_prote
     std::fs::write(&source, &bytes).unwrap();
     let mut s = open_import(&source, &bytes);
     let before = s.active().unwrap().clone();
+    assert!(!before.mask_overlay_own, "the imported document only inherits its overlay");
     s.execute("file.saveACopy", json!({"path":native})).unwrap();
     assert_eq!(std::fs::read(&source).unwrap(), bytes);
-    assert!(Arc::ptr_eq(&before.doc, &s.active().unwrap().doc));
-    assert_eq!(s.active().unwrap().path, None);
-    assert_eq!(s.active().unwrap().saved_revision, before.saved_revision);
-    assert_eq!(s.active().unwrap().history.past_len(), before.history.past_len());
+    let after = s.active().unwrap();
+    assert!(Arc::ptr_eq(&before.doc, &after.doc));
+    assert!(!after.mask_overlay_own, "saving a copy leaves ownership on the open document as it was");
+    assert_eq!(after.path, None);
+    assert_eq!(after.saved_revision, before.saved_revision);
+    assert_eq!(after.history.past_len(), before.history.past_len());
     // This is the normal successful Save As identity handoff. It must not forget
     // the original import-only file while this session remains open.
     s.saved_to(native.to_str().unwrap().into());
@@ -98,6 +101,7 @@ fn a_different_native_copy_keeps_pixels_and_reopens_without_runtime_source_prote
     assert!(!fresh.source_read_only);
     assert!(fresh.protected_import_source.is_none());
     assert_eq!(fresh.path.as_deref(), native.to_str());
+    assert_eq!(fresh.doc.mask_overlay, Some(before.mask_overlay), "the copy carries the visible overlay");
     assert_eq!(photocraft_compose::flatten(&fresh.doc).get(0, 0), [0., 1., 0., 1.]);
 }
 
