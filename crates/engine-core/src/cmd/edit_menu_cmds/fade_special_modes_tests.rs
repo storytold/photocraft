@@ -6,6 +6,8 @@
 use photocraft_color::blend::composite;
 use serde_json::json;
 
+use photocraft_geom::Rect;
+
 use crate::Session;
 
 /// The issue's sample points: inside the blue, green and grey blocks.
@@ -17,17 +19,21 @@ fn blocks(depth: u32) -> Session {
     let mut s = crate::session();
     s.execute("file.new", json!({"width": 400, "height": 300, "depth": depth, "background": "white"})).unwrap();
     s.execute("layer.new.layer", json!({"name": "Paint"})).unwrap();
-    for (x, y, w, h, color) in [
-        (0, 0, 200, 150, "#ff0000"),
-        (200, 0, 200, 150, "#0080ff"),
-        (0, 150, 200, 150, "#40c840"),
-        (200, 150, 200, 150, "#808080"),
-        (50, 50, 100, 100, "#ffff00"),
-    ] {
-        s.execute("select.rect", json!({"x": x, "y": y, "width": w, "height": h})).unwrap();
-        s.execute("edit.fill", json!({"color": color})).unwrap();
-    }
-    s.execute("select.deselect", json!({})).unwrap();
+    s.edit("paint", |doc, active| {
+        let surf = doc.layer_mut(active.unwrap()).unwrap().surface_mut().unwrap();
+        for (x, y, w, h, color) in [
+            (0, 0, 200, 150, [255, 0, 0]),
+            (200, 0, 200, 150, [0, 128, 255]),
+            (0, 150, 200, 150, [64, 200, 64]),
+            (200, 150, 200, 150, [128, 128, 128]),
+            (50, 50, 100, 100, [255, 255, 0]),
+        ] {
+            let [r, g, b] = color.map(|c| c as f32 / 255.0);
+            surf.fill_rect(Rect::new(x, y, x + w, y + h), &[r, g, b, 1.0]);
+        }
+        Ok(())
+    })
+    .unwrap();
     s
 }
 
@@ -113,17 +119,23 @@ fn a_16_bit_layer_keeps_the_mix() {
     assert_near(levels(got), [40.0, 126.0, 40.0], "16-bit Color Burn 37 % at (100, 225)");
 }
 
-/// Where the layer was transparent before the step, a Fill-mode fade leaves the faded pixels as
+/// Where the layer was transparent before the step (here a Clouds render of one colour), a Fill-mode fade leaves the faded pixels as
 /// the mix does: the new colour at the opacity's alpha. Where it was opaque, the blend changes.
 #[test]
 fn a_pixel_transparent_before_the_step_fades_to_the_new_colour_at_the_opacity() {
     let mut s = crate::session();
     s.execute("file.new", json!({"width": 40, "height": 20, "depth": 8, "background": "white"})).unwrap();
     s.execute("layer.new.layer", json!({"name": "T"})).unwrap();
-    s.execute("select.rect", json!({"x": 0, "y": 0, "width": 20, "height": 20})).unwrap();
-    s.execute("edit.fill", json!({"color": "#40c840"})).unwrap();
-    s.execute("select.all", json!({})).unwrap();
-    s.execute("edit.fill", json!({"color": "#bf37bf"})).unwrap();
+    s.edit("paint", |doc, active| {
+        doc.layer_mut(active.unwrap()).unwrap().surface_mut().unwrap().fill_rect(Rect::new(0, 0, 20, 20), &[64.0 / 255.0, 200.0 / 255.0, 64.0 / 255.0, 1.0]);
+        Ok(())
+    })
+    .unwrap();
+    // Clouds between two equal colours renders that colour over the whole layer.
+    let new = [191.0 / 255.0, 55.0 / 255.0, 191.0 / 255.0, 1.0];
+    s.tools.foreground = new;
+    s.tools.background = new;
+    s.execute("filter.render.clouds", json!({})).unwrap();
     s.execute("edit.fade", json!({"opacity": 37, "mode": "Color Burn"})).unwrap();
     let clear = rgba(&s, 30, 10);
     assert_near(levels(clear), [191.0, 55.0, 191.0], "over transparency");
