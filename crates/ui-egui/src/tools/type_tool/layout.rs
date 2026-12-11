@@ -65,12 +65,11 @@ fn hit_of(app: &mut PhotocraftApp, id: LayerId, x: f64, y: f64, slop: f32) -> Op
     let shown = shown_bounds(app, id, 0.0).map(|r| rect_distance(r, x, y));
     // Text on a path or warped is drawn off its laid-out lines: there the pixels its glyphs cover stand for them,
     // and the empty rest of their bounds is a `Bounds` hit.
-    let (deformed, covered) = app
-        .session
-        .active()
-        .and_then(|st| text_layer(&st.doc, id))
-        .map_or((false, false), |t| (photocraft_text::warp::deforms(t), photocraft_text::warp::covers(t, x, y)));
-    if deformed && covered {
+    let (deformed, covered) = app.session.active().and_then(|st| text_layer(&st.doc, id)).map_or((false, false), |t| {
+        let deformed = photocraft_text::warp::deforms(t);
+        (deformed, deformed && photocraft_text::warp::covers(t, x, y))
+    });
+    if covered {
         return Some(Hit::Line);
     }
     let mut laid = None;
@@ -139,7 +138,7 @@ fn segment_distance(p: kurbo::Point, a: kurbo::Point, b: kurbo::Point) -> f64 {
 }
 
 /// The two areas [`hit_layer`] finds `id` in, as document quads: its shown pixels' bounds and its layout's bounds
-/// through its transform (`text_point_inside`), each grown by `slop`.
+/// through its transform (`text_point_inside`), each grown by `slop` document units.
 fn hit_quads(app: &mut PhotocraftApp, id: LayerId, slop: f32) -> Vec<[kurbo::Point; 4]> {
     let mut quads = Vec::new();
     if let Some(r) = shown_bounds(app, id, slop) {
@@ -147,8 +146,13 @@ fn hit_quads(app: &mut PhotocraftApp, id: LayerId, slop: f32) -> Vec<[kurbo::Poi
     }
     let laid = layout(app, id).and_then(|(l, aff, _)| Some((l.bounds()?, aff)));
     if let Some((b, aff)) = laid {
+        // The slop in text units along each axis: a side moves `slop` away from the opposite one in the document,
+        // as `hit_of` measures it, whatever the layer's scale or skew.
+        let [xx, xy, yx, yy, _, _] = aff.m;
+        let det = aff.determinant().abs();
         let s = f64::from(slop);
-        let text = kurbo::Rect::new(f64::from(b[0]) - s, f64::from(b[1]) - s, f64::from(b[2]) + s, f64::from(b[3]) + s);
+        let (sx, sy) = if det > 0.0 { (s * yx.hypot(yy) / det, s * xx.hypot(xy) / det) } else { (s, s) };
+        let text = kurbo::Rect::new(f64::from(b[0]) - sx, f64::from(b[1]) - sy, f64::from(b[2]) + sx, f64::from(b[3]) + sy);
         quads.extend(crate::type_transform::quad_of(text, &aff));
     }
     quads

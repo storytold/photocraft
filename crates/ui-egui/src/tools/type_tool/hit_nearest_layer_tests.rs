@@ -197,3 +197,44 @@ fn a_click_between_warped_glyphs_edits_the_line_below() {
 
     assert_eq!(clicked(&mut app, x, y), Some(lower), "the line under the pointer, not the empty bounds above it");
 }
+
+/// Whether `(x, y)` lies inside the polygon `poly` (even-odd).
+fn inside(poly: &[craft::behavior::kurbo::Point], x: f64, y: f64) -> bool {
+    let mut odd = false;
+    for (k, a) in poly.iter().enumerate() {
+        let b = poly[(k + 1) % poly.len()];
+        if (a.y > y) != (b.y > y) && x < a.x + (y - a.y) / (b.y - a.y) * (b.x - a.x) {
+            odd = !odd;
+        }
+    }
+    odd
+}
+
+/// With another text being edited, a press in a scaled-down layer's slop goes to that layer, as it does with no edit
+/// open: the band it claims from the edit is as wide on the canvas as the one `hit_layer` accepts.
+#[test]
+fn with_an_edit_open_a_press_near_scaled_down_text_still_reaches_it() {
+    let mut app = app();
+    let slop = 6.0 / f64::from(app.point_zoom());
+    // Empty last lines keep the box's bottom edge far from the ink.
+    let small = text(&mut app, "Small\n\n\n\n\n\n\n\n", 300.0, 100.0);
+    app.run("edit.transform", json!({"scaleX": 10, "scaleY": 10})).unwrap();
+    let (l, aff, _) = layout(&mut app, small).unwrap();
+    let [x0, _, x1, y1] = l.bounds().unwrap().map(f64::from);
+    let bottom = aff.apply(Point::new((x0 + x1) / 2.0, y1));
+    let (x, y) = (bottom.x, bottom.y + 0.7 * slop);
+    let ink = super::text_layer(&app.session.active().unwrap().doc, small).unwrap().cache.as_ref().unwrap().content_bounds();
+    assert!(f64::from(ink.y1) + slop < y, "the ink is out of reach");
+    assert_eq!(hit_layer(&mut app, x, y), Some(small), "with no edit open the press reaches the scaled text");
+
+    // Another text just below, within the edit's move reach of the point, opened for editing.
+    let edited = text(&mut app, "Edited", x - 20.0, y + 30.0);
+    let [ex0, ey0, ex1, ey1] = line_box(&mut app, edited, 0);
+    assert!(ey0 - y > slop, "the point is off the edited text");
+    click(&mut app, (ex0 + ex1) / 2.0, (ey0 + ey1) / 2.0, Modifiers::NONE);
+    assert_eq!(app.ui.text_edit.as_ref().map(|ed| LayerId(ed.layer)), Some(edited));
+    assert_eq!(hit_layer(&mut app, x, y), Some(small));
+
+    let regions = super::layout::claimed_regions(&mut app);
+    assert!(regions.iter().any(|r| inside(r, x, y)), "the press commits the edit for the scaled text, not the edit's move");
+}
