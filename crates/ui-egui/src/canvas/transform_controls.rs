@@ -89,7 +89,12 @@ pub(crate) fn frame(app: &PhotocraftApp) -> Option<kurbo::Rect> {
 fn framed(app: &PhotocraftApp, pressed: bool) -> Option<kurbo::Rect> {
     let st = app.session.active()?;
     let layers = framed_layers(app, pressed);
-    let b = layers.iter().map(|l| photocraft_engine::transform_cmds::transform_frame(&st.doc, l)).filter(|b| !b.is_empty()).reduce(|a, b| a.union(&b))?;
+    // The frame the session opens on (`transform_tool::begin`), so a paragraph's controls start on its text box.
+    let ids: Vec<_> = layers.iter().map(|l| l.id).collect();
+    let b = photocraft_engine::transform_cmds::transform_frame_of(&st.doc, &ids);
+    if b.is_empty() {
+        return None;
+    }
     // Floating selected pixels are framed by their outline, as their ants are (#7538), not by the
     // selection they were cut with; a frame round other selected layers too keeps them all.
     let alone = matches!(layers.as_slice(), [l] if photocraft_engine::float_cmds::floating(st).is_some_and(|f| f.layer == l.id));

@@ -161,6 +161,9 @@ fn begin_with(app: &mut PhotocraftApp, ctx: &egui::Context, entry: Entry) -> Res
         warn_smart_filters(app, ctx, &doc, &[id]);
     }
     crate::type_tool::commit(app);
+    // Use the same Free Transform frame as the multi-layer and rect-less engine routes.
+    // The ordinary ink check above still handles empty layers and the independent preview path.
+    let b = photocraft_engine::transform_cmds::transform_frame_of(&doc, &[id]);
     let rect = [b.x0 as f64, b.y0 as f64, b.x1 as f64, b.y1 as f64];
     // A smart object's box frames its own bounds, so it reopens on the object as placed. Its
     // pixels move whole, so no selection lifts any.
@@ -923,7 +926,12 @@ fn enter_type_warp(app: &mut PhotocraftApp, ctx: &egui::Context) {
         tt.warp = None;
         photocraft_engine::type_cmds::refresh(&doc, tt);
     }
-    let Some(b) = plain.layer(id).map(|l| photocraft_engine::transform_cmds::transform_bounds(&plain, l)).filter(|b| !b.is_empty()) else { return };
+    // The same frame `begin` opened the session and read its preview image over (a paragraph's text
+    // box), so the warp mesh covers the image the preview stretches across it.
+    let b = photocraft_engine::transform_cmds::transform_frame_of(&plain, &[id]);
+    if b.is_empty() {
+        return;
+    }
     let rect = [b.x0 as f64, b.y0 as f64, b.x1 as f64, b.y1 as f64];
     if current.is_some()
         && let Some(pv) = app.transform_preview.as_mut()
