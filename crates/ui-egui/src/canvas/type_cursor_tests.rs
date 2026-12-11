@@ -1,0 +1,107 @@
+//! #12060: the Horizontal Type tool's pointer is an I-beam inside a dotted box where a click starts new text, and the
+//! plain I-beam over the glyphs of type a click would edit. Driven through real egui input on the real canvas; the
+//! assertions read the cursor the tool asked the tool host for.
+
+use craft::behavior::{Cursor, CursorIcon, PaintedCursor};
+use craft::ui::runtime::windows::WindowHost;
+use egui::Modifiers;
+use egui_kittest::Harness;
+use serde_json::json;
+
+use super::new_text_rings;
+use crate::PhotocraftApp;
+use crate::guide_cursor_tests::{harness, hover};
+use crate::state::Tool;
+
+/// Clear of the fixture's guide at x = 200 and of the text [`with_text`] adds.
+const EMPTY: (f32, f32) = (100.0, 250.0);
+/// On the glyphs of the text [`with_text`] adds.
+const ON_TEXT: (f32, f32) = (60.0, 105.0);
+
+fn new_text() -> Option<Cursor> {
+    Some(Cursor::Painted(PaintedCursor::strokes(new_text_rings())))
+}
+
+fn plain() -> Option<Cursor> {
+    Some(Cursor::System(CursorIcon::Text))
+}
+
+fn add_text(h: &mut Harness<'static, Box<PhotocraftApp>>) {
+    h.state_mut().run("type.create", json!({"text": "ABCDEFGH", "size": 48, "x": 40, "y": 120})).unwrap();
+    h.run_steps(2);
+}
+
+fn with_text() -> Harness<'static, Box<PhotocraftApp>> {
+    let mut h = harness(Tool::Type);
+    add_text(&mut h);
+    h
+}
+
+fn cursor_at(h: &mut Harness<'static, Box<PhotocraftApp>>, (x, y): (f32, f32), m: Modifiers) -> Option<Cursor> {
+    hover(h, x, y, m);
+    h.state().canvas_tools.last_response.as_ref().and_then(|r| r.cursor.clone())
+}
+
+#[test]
+fn empty_canvas_shows_the_new_text_cursor() {
+    let mut h = with_text();
+    assert_eq!(cursor_at(&mut h, EMPTY, Modifiers::NONE), new_text());
+}
+
+#[test]
+fn text_a_click_would_edit_shows_the_plain_i_beam() {
+    let mut h = with_text();
+    assert_eq!(cursor_at(&mut h, ON_TEXT, Modifiers::NONE), plain());
+}
+
+#[test]
+fn shift_over_text_starts_new_text_so_shows_the_new_text_cursor() {
+    let mut h = with_text();
+    assert_eq!(cursor_at(&mut h, ON_TEXT, Modifiers::SHIFT), new_text());
+}
+
+#[test]
+fn text_added_under_a_still_pointer_turns_the_cursor_plain() {
+    // The hover hit is remembered for a still pointer; a document change must not keep the stale answer.
+    let mut h = harness(Tool::Type);
+    assert_eq!(cursor_at(&mut h, ON_TEXT, Modifiers::NONE), new_text());
+    add_text(&mut h);
+    assert_eq!(cursor_at(&mut h, ON_TEXT, Modifiers::NONE), plain());
+}
+
+#[test]
+fn precise_other_cursors_keep_the_type_cursors() {
+    // The Type tool is not among the tools Precise Other Cursors swaps for the crosshair, before or after #12060.
+    let mut h = with_text();
+    WindowHost::of(&h.ctx).set_caps_lock(Some(false));
+    h.state_mut().run("prefs.set", json!({"path": "cursors.other", "value": "precise"})).unwrap();
+    assert_eq!(cursor_at(&mut h, EMPTY, Modifiers::NONE), new_text());
+    assert_eq!(cursor_at(&mut h, ON_TEXT, Modifiers::NONE), plain());
+}
+
+#[test]
+fn the_other_type_tools_keep_their_cursors_over_empty_canvas() {
+    for tool in [Tool::HorizontalTypeMask, Tool::VerticalTypeMask] {
+        let mut h = harness(tool);
+        let cursor = cursor_at(&mut h, EMPTY, Modifiers::NONE);
+        assert_ne!(cursor, new_text(), "{tool:?}");
+        assert!(matches!(cursor, Some(Cursor::System(_))), "{tool:?}: {cursor:?}");
+    }
+}
+
+#[test]
+fn the_new_text_rings_are_an_i_beam_on_its_baseline_inside_a_dotted_box() {
+    let rings = new_text_rings();
+    let points = || rings.iter().flatten();
+    // The stem runs through the hotspot, upright, longer above it than below (the hotspot is the baseline point).
+    let stem = rings.iter().find(|r| r.len() == 2 && r[0].x == 0.0 && r[1].x == 0.0).expect("an upright stem on the hotspot");
+    let (top, bottom) = (stem[0].y.min(stem[1].y), stem[0].y.max(stem[1].y));
+    assert!(top < 0.0 && bottom > 0.0, "the hotspot lies on the stem");
+    assert!(-top > bottom, "the hotspot sits low on the stem, at the baseline");
+    // The box is around the whole I-beam, made of many short dashes rather than four lines.
+    let (min_x, max_x) = points().fold((f32::MAX, f32::MIN), |(a, b), p| (a.min(p.x), b.max(p.x)));
+    let (min_y, max_y) = points().fold((f32::MAX, f32::MIN), |(a, b), p| (a.min(p.y), b.max(p.y)));
+    assert!(min_y < top && max_y > bottom && min_x < 0.0 && max_x > 0.0, "the box encloses the I-beam");
+    let dashes = rings.iter().filter(|r| r.iter().all(|p| p.x == min_x || p.x == max_x || p.y == min_y || p.y == max_y)).count();
+    assert!(dashes > 8, "a dotted box, not four lines: {dashes} dashes");
+}
