@@ -361,6 +361,18 @@ pub fn new_layer(s: &Session, doc: &Document, p: &Value) -> Result<Layer> {
     Ok(l)
 }
 
+/// The layer `gradient.fill.create` puts its new layer above when that isn't the active layer:
+/// the topmost of several selected layers (#17516). `None` for one selected layer, and for a
+/// selection with a group or a layer inside a group (not measured), which keep the active layer,
+/// and for one that includes a layer with Lock All, which keeps it too (the fill would otherwise go
+/// above that locked layer).
+pub fn create_anchor(st: &crate::DocState) -> Option<LayerId> {
+    if st.selected_layers().iter().any(|id| st.doc.layer(*id).is_some_and(|l| l.locks.all)) {
+        return None;
+    }
+    crate::layer_place::topmost_ungrouped_selection(&st.doc, st.selected_layers())
+}
+
 /// `f` interpolated with the Smooth method, which a new Gradient Fill layer stores (#12006), and
 /// baked. Smoothness stays 0: Smooth's colour curve doesn't depend on it, and the opacity ramp
 /// keeps its straight interpolation (Smooth transparency was measured only for the Classic drag).
@@ -380,9 +392,10 @@ fn create(s: &mut Session, p: &Value) -> Result<Value> {
         }
         new_layer(s, &d.doc, p)?
     };
+    let top = s.active().and_then(create_anchor);
     let id = s.edit("New Gradient Fill Layer", |doc, active| {
         doc.selection = None;
-        let id = crate::layer_place::insert_new(doc, *active, layer, crate::layer_place::Place::AutoEditable);
+        let id = crate::layer_place::insert_new(doc, top.or(*active), layer, crate::layer_place::Place::AutoEditable);
         *active = Some(id);
         Ok(id)
     })?;
@@ -391,7 +404,7 @@ fn create(s: &mut Session, p: &Value) -> Result<Value> {
 
 fn set(s: &mut Session, p: &Value) -> Result<Value> {
     let id = layer_param(s, p)?;
-    let gesture = Gesture::of(SET, p)?;
+    let gesture = Gesture::of(SET, p, &Gesture::SET_GESTURES)?;
     let (fill, _) = gradient_of(s, id, SET)?;
     let (fg, bg) = (s.tools.foreground, s.tools.background);
     let (layer, canvas) = {
@@ -421,16 +434,9 @@ pub enum Gesture {
 }
 
 impl Gesture {
-    /// Every gesture.
-    const ALL: [Self; 7] = [
-        Self::MoveEndpoint,
-        Self::MoveGradient,
-        Self::NewColorStop,
-        Self::MoveColorStop,
-        Self::DeleteColorStop,
-        Self::ChangeColorSpread,
-        Self::ChangeStopColor,
-    ];
+    /// The History gestures accepted by the gradient settings command.
+    const SET_GESTURES: [Self; 6] =
+        [Self::MoveEndpoint, Self::MoveGradient, Self::NewColorStop, Self::MoveColorStop, Self::DeleteColorStop, Self::ChangeColorSpread];
 
     /// The gesture's `gesture` param and the name of the History state it records (the reference application's),
     /// the one place that lists them.
@@ -457,11 +463,11 @@ impl Gesture {
     }
 
     /// The `gesture` param of `p`: `None` when the call names none.
-    fn of(cmd: &str, p: &Value) -> Result<Option<Self>> {
+    fn of(cmd: &str, p: &Value, allowed: &[Self]) -> Result<Option<Self>> {
         match p.get("gesture") {
             None | Some(Value::Null) => Ok(None),
-            Some(Value::String(g)) => Self::ALL.into_iter().find(|gesture| gesture.param() == g).map(Some).ok_or_else(|| {
-                let names = Self::ALL.map(Self::param).join("|");
+            Some(Value::String(g)) => allowed.iter().copied().find(|gesture| gesture.param() == g).map(Some).ok_or_else(|| {
+                let names = allowed.iter().copied().map(Self::param).collect::<Vec<_>>().join("|");
                 bad(cmd, format!("unknown `gesture` `{g}` ({names})"))
             }),
             Some(_) => Err(bad(cmd, "`gesture` is a string")),
@@ -645,7 +651,7 @@ fn ramp_color_alpha(f: &Fill, t: f32) -> f32 {
 
 fn stop(s: &mut Session, p: &Value) -> Result<Value> {
     let id = layer_param(s, p)?;
-    let gesture = Gesture::of(STOP, p)?;
+    let gesture = Gesture::of(STOP, p, &[Gesture::ChangeStopColor])?;
     let (fill, _) = gradient_of(s, id, STOP)?;
     let new = apply_stop(&fill, p, s.tools.foreground, s.tools.background)?;
     if new != fill {
@@ -760,6 +766,10 @@ mod gradient_fill_method_tests;
 #[cfg(test)]
 #[path = "gradient_fill_mode_refusal_tests.rs"]
 mod gradient_fill_mode_refusal_tests;
+
+#[cfg(test)]
+#[path = "gradient_fill_multi_select_tests.rs"]
+mod gradient_fill_multi_select_tests;
 
 #[cfg(test)]
 #[path = "gradient_fill_fg_bg_stops_tests.rs"]

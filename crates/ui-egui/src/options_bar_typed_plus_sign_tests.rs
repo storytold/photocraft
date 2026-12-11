@@ -17,6 +17,7 @@ fn bar(tool: Tool) -> H {
     app.ui.tool = tool;
     crate::paint_mouse::sync_tool_brush(&mut app);
     app.ui.tool_options.feather = 10.0;
+    app.ui.tool_options.tolerance = 10.0;
     app.ui.tool_options.fill_opacity = 50.0;
     app.session.tools.brush.opacity = 0.5;
     app.session.tools.brush.flow = 0.5;
@@ -36,7 +37,7 @@ fn field<'a>(h: &'a H, caption: &str) -> egui_kittest::Node<'a> {
         .expect("the options field")
 }
 
-fn type_into(h: &mut H, caption: &str, text: &str) {
+fn select_field(h: &mut H, caption: &str) {
     let at = field(h, caption).rect().center();
     h.hover_at(at);
     h.run_steps(1);
@@ -45,10 +46,36 @@ fn type_into(h: &mut H, caption: &str, text: &str) {
         h.run_steps(1);
     }
     h.key_press_modifiers(Modifiers::COMMAND, Key::A);
-    h.event(egui::Event::Text(text.into()));
+}
+
+fn enter_text(h: &mut H, caption: &str, event: egui::Event) {
+    select_field(h, caption);
+    h.event(event);
     h.run_steps(1);
     h.key_press(Key::Enter);
     h.run_steps(3);
+}
+
+fn type_into(h: &mut H, caption: &str, text: &str) {
+    enter_text(h, caption, egui::Event::Text(text.into()));
+}
+
+fn paste_into(h: &mut H, caption: &str, text: &str) {
+    enter_text(h, caption, egui::Event::Paste(text.into()));
+}
+
+#[test]
+fn an_opacity_plus_reaches_the_typed_draft_before_the_number() {
+    let mut h = bar(Tool::Brush);
+    select_field(&mut h, "Opacity");
+    h.event(egui::Event::Text("+".into()));
+    h.run_steps(1);
+    assert_eq!(field(&h, "Opacity").accesskit_node().value().as_deref(), Some("+"), "the sign must reach the draft instead of being discarded");
+    h.event(egui::Event::Text("4".into()));
+    h.run_steps(1);
+    h.key_press(Key::Enter);
+    h.run_steps(3);
+    assert!((h.state().session.tools.brush.opacity * 100.0 - 4.0).abs() < 1e-5, "typed +4 commits absolute Opacity");
 }
 
 #[test]
@@ -66,18 +93,30 @@ fn leading_plus_sets_feather_and_opacity_instead_of_adding() {
 }
 
 #[test]
-fn options_arithmetic_and_unmeasured_leading_products_keep_working() {
+fn feather_typed_arithmetic_and_leading_products_keep_working() {
     for (text, expected) in [("10+5", 15.0), ("2*3", 6.0), ("70-3", 67.0), ("100/4", 25.0), ("*2", 20.0), ("/2", 5.0)] {
         let mut h = bar(Tool::RectMarquee);
         type_into(&mut h, "Feather", text);
         assert_eq!(h.state().ui.tool_options.feather, expected, "Feather {text}");
     }
+}
+
+#[test]
+fn pasted_opacity_arithmetic_and_relative_flow_keep_working() {
+    // Brush percent fields keep the measured typing filter; expressions arrive through paste.
     for (text, expected) in [("10+5", 15.0), ("100/4", 25.0), ("70-3", 67.0), ("*2", 100.0), ("/2", 25.0)] {
         let mut h = bar(Tool::Brush);
-        type_into(&mut h, "Opacity", text);
+        paste_into(&mut h, "Opacity", text);
         assert!((h.state().session.tools.brush.opacity * 100.0 - expected).abs() < 1e-5, "Opacity {text}");
     }
     let mut h = bar(Tool::Brush);
-    type_into(&mut h, "Flow", "+4");
-    assert!((h.state().session.tools.brush.flow * 100.0 - 54.0).abs() < 1e-5, "unmeasured Flow remains relative");
+    paste_into(&mut h, "Flow", "+4");
+    assert!((h.state().session.tools.brush.flow * 100.0 - 54.0).abs() < 1e-5, "pasted Flow remains relative");
+}
+
+#[test]
+fn bucket_tolerance_still_adds_to_the_previous_value() {
+    let mut h = bar(Tool::PaintBucket);
+    type_into(&mut h, "Tolerance", "+4");
+    assert_eq!(h.state().ui.tool_options.tolerance, 14.0);
 }
