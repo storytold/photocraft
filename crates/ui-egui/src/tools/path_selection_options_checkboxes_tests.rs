@@ -124,6 +124,40 @@ fn a_move_with_align_edges_on_lands_on_whole_pixels() {
     }
 }
 
+/// Align Edges snaps what the shape paints, the stroke's outer edge included, as the renderer does: a 1 px drag of a
+/// rectangle at (10.5, 11.5) with a 1.5 px outside stroke (painted from (9, 10)) moves it 1 px, not 1.5, and leaves y
+/// alone (CodeRabbit on #22806).
+#[test]
+fn a_move_with_align_edges_snaps_the_painted_edge() {
+    let mut app = PhotocraftApp::new(photocraft_engine::Session::new(), crate::Services::default());
+    app.run("file.new", json!({"width": 200, "height": 100})).unwrap();
+    app.ui.tool = Tool::PathSelection;
+    let r = app
+        .run(
+            "shape.create",
+            json!({"kind": "rect", "rect": [10.5, 11.5, 30, 20], "fill": "#2050c0", "useAlignedRendering": true,
+                "stroke": {"color": "#000000", "width": 1.5, "align": "outside"}}),
+        )
+        .unwrap();
+    let id = LayerId(r["layer"].as_u64().unwrap());
+    drag(&mut app, [20.0, 20.0], [21.0, 20.0]);
+    let got = bounds(&app, id);
+    assert!((got.0 - 11.5).abs() < 1e-6 && (got.1 - 11.5).abs() < 1e-6, "the path moves 1 px: {got:?}");
+}
+
+/// A drag too short to round to a pixel (0.3, 0.3) leaves an Align Edges shape where it is (CodeRabbit on #22806).
+#[test]
+fn a_drag_that_rounds_to_nothing_leaves_an_aligned_shape_alone() {
+    let mut app = PhotocraftApp::new(photocraft_engine::Session::new(), crate::Services::default());
+    app.run("file.new", json!({"width": 200, "height": 100})).unwrap();
+    app.ui.tool = Tool::PathSelection;
+    let r = app.run("shape.create", json!({"kind": "rect", "rect": [10.4, 20.4, 30, 20], "fill": "#2050c0", "useAlignedRendering": true})).unwrap();
+    let id = LayerId(r["layer"].as_u64().unwrap());
+    drag(&mut app, [20.0, 30.0], [20.3, 30.3]);
+    let got = bounds(&app, id);
+    assert!((got.0 - 10.4).abs() < 1e-9 && (got.1 - 20.4).abs() < 1e-9, "the shape stays: {got:?}");
+}
+
 /// With a raster layer active and nothing targeted, the readout shows the aligned distance of the shape the release
 /// picks and moves.
 #[test]

@@ -1043,22 +1043,31 @@ fn aligned_offset_on(app: &PhotocraftApp, target: Option<(PathRef, &Path)>, offs
     if app.ui.tool != Tool::PathSelection || targeted_vector_mask(app).is_some() || some_components {
         return offset;
     }
-    let Some((crate::direct_select::PathRef::Layer(id), path)) = target else { return offset };
-    let aligned = app
-        .session
-        .active()
-        .and_then(|st| st.doc.layer(photocraft_doc::LayerId(id)))
-        .is_some_and(|l| matches!(&l.content, LayerContent::Shape(sh) if sh.use_aligned_rendering));
-    // Align Edges off: no need to walk the outline on every drag frame.
-    if !aligned {
+    // A drag that rounds to nothing leaves the shape where it is (CodeRabbit on #22806).
+    if offset == [0.0; 2] {
         return offset;
     }
-    let Some(bounds) = outline_bounds(path) else { return offset };
+    let Some((crate::direct_select::PathRef::Layer(id), path)) = target else { return offset };
+    let shape = app.session.active().and_then(|st| st.doc.layer(photocraft_doc::LayerId(id))).and_then(|l| match &l.content {
+        LayerContent::Shape(sh) if sh.use_aligned_rendering => Some(sh),
+        _ => None,
+    });
+    // Align Edges off: no need to walk the outline on every drag frame.
+    let Some(shape) = shape else { return offset };
+    // The edges the renderer snaps: what the shape paints, its stroke's outer edge included (`align_edges`), so the
+    // painted edge moves as far as the drag. With nothing painted, the outline.
+    let Some((x0, y0)) = photocraft_vector::align_edges::painted_box(path, shape, photocraft_vector::DEFAULT_TOLERANCE)
+        .map(|b| (b.0, b.1))
+        .or_else(|| outline_bounds(path).map(|b| (b.x0, b.y0)))
+    else {
+        return offset;
+    };
+    // As the renderer rounds: a half rounds up.
     let snap = |edge: f64, d: f64| {
-        let r = (edge + d).round() - edge;
+        let r = (edge + d + 0.5).floor() - edge;
         if r.is_finite() { r } else { d }
     };
-    [snap(bounds.x0, offset[0]), snap(bounds.y0, offset[1])]
+    [snap(x0, offset[0]), snap(y0, offset[1])]
 }
 
 /// Selects the layer a Path Selection click picked. With Select: Active Layers a pick of one of several selected layers
