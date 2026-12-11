@@ -1020,6 +1020,35 @@ fn a_drag_just_outside_the_typed_text_moves_it() {
     assert_affine(text(h.state(), id).transform, after.transform);
 }
 
+/// #11829: zoomed in, a drag from just outside the text by a part of a pixel moves it by whole document pixels, as
+/// the Move tool does, so the glyphs rasterize as before.
+#[test]
+fn a_drag_just_outside_the_text_moves_it_by_whole_pixels() {
+    let (app, id) = transform_app(false, false, Affine::translate(500.0, 350.0));
+    let mut h = harness(1.0, app);
+    let f = frame_of(h.state_mut()).unwrap();
+    let mid = (f.quad[1][1] + f.quad[2][1]) / 2.0;
+    set_view(&mut h, 4.0, [f.quad[1][0] as f32, mid as f32]);
+    let zoom = f64::from(h.state().point_zoom());
+    let near = frame_point(h.state(), [f.quad[1][0] + 20.0 / zoom, mid]);
+    let before = text(h.state(), id).transform;
+    // 2.5 and 1.5 document pixels at 400 %.
+    let pointer = [10.0 / zoom, 6.0 / zoom];
+    assert!(pointer.iter().all(|v| v.fract().abs() > 0.1), "the drag is a part of a pixel: {pointer:?}");
+    transform_drag(&mut h, near, near + egui::vec2(10.0, 6.0), Modifiers::NONE, false);
+    let after = text(h.state(), id).transform;
+    let moved = [after.m[4] - before.m[4], after.m[5] - before.m[5]];
+    for (m, p) in moved.into_iter().zip(pointer) {
+        assert!((m - m.round()).abs() < 1e-6, "moved by whole pixels: {moved:?}");
+        assert!((m - p).abs() <= 0.5 + 1e-6, "moved {moved:?} with the pointer {pointer:?}");
+    }
+    assert_eq!(after.m[..4], before.m[..4], "a move only");
+    // The reference point moves with the text, so the next rotation turns about the text's centre.
+    let g = frame_of(h.state_mut()).unwrap();
+    let pivot = [f.pivot[0] + moved[0], f.pivot[1] + moved[1]];
+    assert!(g.pivot.iter().zip(pivot).all(|(a, b)| (a - b).abs() < 1e-6), "pivot {:?} moved with the text to {pivot:?}", g.pivot);
+}
+
 /// #5956 review: the reach is screen points as the view draws them, so a pixel-aspect stretch
 /// doesn't widen it.
 #[test]
