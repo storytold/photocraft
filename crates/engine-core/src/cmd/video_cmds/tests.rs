@@ -403,7 +403,8 @@ fn animated_gif_delay_follows_timelines_under_one_fps() {
     let mut s = session();
     s.execute("timeline.create", json!({"duration": 2, "fps": 0.5})).unwrap();
     assert_eq!(rendered_gif_delays(&s), [200, 200]);
-    // A loaded timeline with an unusable rate falls back to 30 fps (3 cs), as with no timeline.
+    // A loaded timeline with an unusable rate falls back to 30 fps, as with no timeline: frames
+    // of 1/30 s in whole hundredths, ending at the hundredths nearest 1/30 and 2/30 s.
     let mut doc = (*s.active().unwrap().doc).clone();
     doc.timeline = Some(Timeline::new(2, f32::NAN));
     {
@@ -411,7 +412,7 @@ fn animated_gif_delay_follows_timelines_under_one_fps() {
         *st.doc_mut() = std::sync::Arc::new(doc);
         st.revision += 1;
     }
-    assert_eq!(rendered_gif_delays(&s), [3, 3]);
+    assert_eq!(rendered_gif_delays(&s), [3, 4]);
 }
 
 #[test]
