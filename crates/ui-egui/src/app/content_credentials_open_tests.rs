@@ -31,6 +31,29 @@ fn manifest_store(extra: usize) -> Vec<u8> {
     out
 }
 
+/// The 33-byte superbox whose description ends right after its toggles byte: no label, which C2PA requires.
+fn description_without_label() -> Vec<u8> {
+    let mut out = 33u32.to_be_bytes().to_vec();
+    out.extend_from_slice(b"jumb");
+    out.extend_from_slice(&25u32.to_be_bytes());
+    out.extend_from_slice(b"jumd");
+    out.extend_from_slice(&[0x63, 0x32, 0x70, 0x61, 0x00, 0x11, 0x00, 0x10, 0x80, 0x00, 0x00, 0xAA, 0x00, 0x38, 0x9B, 0x71]);
+    out.push(0x03);
+    assert_eq!(out.len(), 33);
+    out
+}
+
+/// A document as a file that carries Content Credentials reads: the `CAI ` block with a whole manifest store, and the
+/// flag `on` (a `.pcraft` saved with them on restores both).
+fn carrying_document(on: bool) -> photocraft_doc::Document {
+    let mut s = Session::new();
+    s.execute("file.new", json!({"width": 8, "height": 8})).unwrap();
+    let mut doc = (*s.active().unwrap().doc).clone();
+    doc.metadata.psd_global_blocks.push((*b"8BIM", *b"CAI ", Arc::new([vec![0, 0, 0, 3, 0, 0, 0, 0], manifest_store(64)].concat())));
+    doc.content_credentials = on;
+    doc
+}
+
 /// A PSD carrying `cai` as its `CAI ` block, or none.
 fn psd(cai: Option<Vec<u8>>) -> Vec<u8> {
     let mut s = Session::new();
@@ -224,6 +247,14 @@ fn a_malformed_or_cut_short_manifest_opens_them_off_without_asking() {
     // The description box says it is longer than the superbox around it.
     let mut description_too_long = whole.clone();
     description_too_long[8..12].copy_from_slice(&100u32.to_be_bytes());
+    // The toggles byte, then the label `c2pa\0`, at these offsets of `manifest_store`'s output.
+    let (toggles, nul) = (32, 37);
+    let mut label_toggle_off = whole.clone();
+    label_toggle_off[toggles] = 0x01;
+    let mut unterminated_label = whole.clone();
+    unterminated_label[nul] = b'x';
+    let mut signature_missing = whole.clone();
+    signature_missing[toggles] = 0x0b;
     for (what, block) in [
         ("cut short", whole[..whole.len() - 10].to_vec()),
         ("only the header", whole[..10].to_vec()),
@@ -231,6 +262,10 @@ fn a_malformed_or_cut_short_manifest_opens_them_off_without_asking() {
         ("a length past the block", too_long),
         ("a description past its superbox", description_too_long),
         ("no superbox", b"jumd c2pa garbage".to_vec()),
+        ("a description that ends after its toggles", description_without_label()),
+        ("a description without Label Present", label_toggle_off),
+        ("a label without its terminating NUL", unterminated_label),
+        ("a signature toggle without the signature", signature_missing),
         ("empty", Vec::new()),
     ] {
         for (document, ask) in [("none", true), ("all", true)] {
@@ -270,4 +305,68 @@ fn a_background_open_asks_before_the_document_opens() {
     crate::jobs_ui::tick(&mut app, &ctx);
     assert!(!asking(&app));
     assert_eq!(flags(&app), [true]);
+}
+
+#[test]
+fn none_opens_a_flag_the_file_restored_on_as_off() {
+    for ask in [true, false] {
+        let app = app("none", ask);
+        let mut doc = carrying_document(true);
+        assert!(photocraft_io::carries_content_credentials(&doc));
+        let asks = photocraft_engine::file_cmds::content_credentials_on_open(&app.session, &mut doc);
+        assert_eq!(asks, ask, "ask when opening {ask}");
+        assert!(!doc.content_credentials, "None leaves them off (ask when opening {ask})");
+    }
+    // A file without a manifest store keeps its own flag.
+    let app = app("none", true);
+    let mut doc = carrying_document(true);
+    doc.metadata.psd_global_blocks.clear();
+    assert!(!photocraft_engine::file_cmds::content_credentials_on_open(&app.session, &mut doc));
+    assert!(doc.content_credentials);
+}
+
+#[test]
+fn saving_a_psd_that_keeps_its_manifest_store_says_it_could_not_be_updated() {
+    let opts = photocraft_io::ExportOptions { document_save: true, ..Default::default() };
+    let warned = |doc: &photocraft_doc::Document, name: &str| photocraft_io::export(doc, name, &opts).unwrap();
+    let doc = carrying_document(true);
+    for name in ["kept.psd", "kept.psb"] {
+        let r = warned(&doc, name);
+        assert!(r.warnings.iter().any(|w| w == photocraft_io::CONTENT_CREDENTIALS_NOT_UPDATED), "{name}: {:?}", r.warnings);
+        assert!(!r.warnings.iter().any(|w| w == photocraft_io::CONTENT_CREDENTIALS_NOT_ATTACHED), "{name}: {:?}", r.warnings);
+        assert!(r.bytes.windows(4).any(|w| w == b"CAI "), "{name}: the block is kept");
+    }
+    // A PNG can't keep the block: it is written without them.
+    let r = warned(&doc, "flat.png");
+    assert!(r.warnings.iter().any(|w| w == photocraft_io::CONTENT_CREDENTIALS_NOT_ATTACHED), "{:?}", r.warnings);
+    // A PSD of a document without a store: nothing is kept.
+    let mut plain = carrying_document(true);
+    plain.metadata.psd_global_blocks.clear();
+    let r = warned(&plain, "plain.psd");
+    assert!(r.warnings.iter().any(|w| w == photocraft_io::CONTENT_CREDENTIALS_NOT_ATTACHED), "{:?}", r.warnings);
+}
+
+#[cfg(not(target_arch = "wasm32"))]
+#[test]
+fn a_background_open_that_asks_keeps_the_open_tabs_and_the_active_one() {
+    let mut app = app("none", true);
+    app.run("file.new", json!({"width": 4, "height": 4, "name": "A"})).unwrap();
+    app.run("file.new", json!({"width": 4, "height": 4, "name": "B"})).unwrap();
+    app.session.set_active(0);
+    let ids = |app: &PhotocraftApp| app.session.documents().iter().map(|st| st.doc.id).collect::<Vec<_>>();
+    let (before, active) = (ids(&app), app.session.active().unwrap().doc.id);
+    app.background_jobs = true;
+    app.open_bytes("with.psd", &with_credentials()).unwrap();
+    let jobs: Vec<_> = app.session.jobs().iter().map(|j| j.id).collect();
+    for id in jobs {
+        app.session.wait_job(id).unwrap();
+    }
+    let ctx = app.ctx().clone();
+    crate::jobs_ui::tick(&mut app, &ctx);
+    assert!(asking(&app), "the prompt is up");
+    assert_eq!(ids(&app), before, "the file waits outside the tabs");
+    assert_eq!(app.session.active().unwrap().doc.id, active, "A stays active while the prompt is up");
+    answer(&mut app, "proceed", false);
+    assert_eq!(app.session.documents().len(), 3);
+    assert!(flags(&app)[2], "the file opens with them on");
 }

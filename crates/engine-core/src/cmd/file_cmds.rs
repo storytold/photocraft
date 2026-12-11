@@ -70,7 +70,11 @@ pub fn content_credentials_on_open(s: &Session, doc: &mut Document) -> bool {
             doc.content_credentials = true;
             false
         }
-        crate::prefs::CredentialsDocuments::None => settings.ask_when_opening,
+        crate::prefs::CredentialsDocuments::None => {
+            // Also a flag restored on (a `.pcraft` saved with them on): None opens them off until the prompt's Enable.
+            doc.content_credentials = false;
+            settings.ask_when_opening
+        }
     }
 }
 #[cfg(test)]

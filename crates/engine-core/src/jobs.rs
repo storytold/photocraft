@@ -1417,7 +1417,9 @@ impl Session {
                     let raw = r.warnings.iter().any(|w| w.contains(photocraft_io::raw::DEVELOPED_NOTE));
                     let damaged = confirm_damage && damaged;
                     let question = s.color().open_question(&r.document).filter(|_| !raw);
-                    if damaged || question.is_some() {
+                    // An interactive open whose Content Credentials are asked about waits for the answer like the other
+                    // prompts, so the existing tabs and the active one don't change before it (#16839).
+                    if damaged || question.is_some() || (confirm_damage && credentials) {
                         let held = s.hold_open(r.document, r.source_read_only);
                         return Ok(
                             json!({"held": held, "name": name_a, "warnings": r.warnings, "color": question, "damaged": damaged, "credentials": credentials}),

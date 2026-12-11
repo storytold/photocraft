@@ -1769,12 +1769,29 @@ fn holds_c2pa_store(data: &[u8]) -> bool {
         }
         // The description box: its length, `jumd`, then the type of the superbox; the whole box ends inside the superbox.
         let jumd = start + header;
-        let fits = be32(jumd).and_then(|n| jumd.checked_add(n as usize)).is_some_and(|jumd_end| jumd_end >= jumd + 25 && jumd_end <= end);
-        if fits && data.get(jumd + 4..jumd + 8) == Some(b"jumd".as_slice()) && data.get(jumd + 8..jumd + 24) == Some(C2PA_STORE_UUID.as_slice()) {
+        let Some(jumd_end) = be32(jumd).and_then(|n| jumd.checked_add(n as usize)).filter(|&e| e >= jumd + 25 && e <= end) else { continue };
+        if data.get(jumd + 4..jumd + 8) == Some(b"jumd".as_slice())
+            && data.get(jumd + 8..jumd + 24) == Some(C2PA_STORE_UUID.as_slice())
+            && description_fields_fit(data.get(jumd + 24..jumd_end).unwrap_or_default())
+        {
             return true;
         }
     }
     false
+}
+
+/// Whether a C2PA description box's fields after its type (`fields`: the toggles byte to the box's end) are whole: C2PA
+/// requires a label, so the Label Present toggle (bit 1) must be set and the label's terminating NUL must be inside the
+/// box; an ID (bit 2, 4 bytes) and a signature (bit 3, 32 bytes) must fit after it (ISO/IEC 19566-5).
+fn description_fields_fit(fields: &[u8]) -> bool {
+    let Some((&toggles, rest)) = fields.split_first() else { return false };
+    if toggles & 0x02 == 0 {
+        return false;
+    }
+    let Some(nul) = rest.iter().position(|&b| b == 0) else { return false };
+    let id = if toggles & 0x04 != 0 { 4 } else { 0 };
+    let signature = if toggles & 0x08 != 0 { 32 } else { 0 };
+    nul + 1 + id + signature <= rest.len()
 }
 
 #[cfg(test)]

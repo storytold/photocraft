@@ -1238,8 +1238,12 @@ fn checked_stages(
     // `as_deref_mut` would tie the trait object's lifetime to this function's; the closure shortens it.
     #[allow(clippy::option_as_ref_deref)]
     let mut r = export_stages_with_renderer(doc, name_or_ext, opts, ctl, renderer.as_mut().map(|r| -> &mut dyn BandRenderer { &mut **r }))?;
-    if opts.document_save && doc.content_credentials && extension(name_or_ext) != photocraft_format::EXTENSION {
-        r.warnings.push(CONTENT_CREDENTIALS_NOT_ATTACHED.to_string());
+    let ext = extension(name_or_ext);
+    if opts.document_save && doc.content_credentials && ext != photocraft_format::EXTENSION {
+        // A PSD or PSB keeps the opened file's manifest store (its `CAI ` block): those credentials are written, only not
+        // updated (#16839).
+        let kept = matches!(ext.as_str(), "psd" | "psb") && carries_content_credentials(doc);
+        r.warnings.push(if kept { CONTENT_CREDENTIALS_NOT_UPDATED } else { CONTENT_CREDENTIALS_NOT_ATTACHED }.to_string());
     }
     if let Err(e) = photocraft_raster::spill::check_since(scratch_generation)
         .map_err(IoError::Unsupported)
@@ -1263,6 +1267,11 @@ fn checked_stages(
 /// says so. A `.pcraft` file keeps the document's flag itself and gets no warning; exports get none either.
 pub const CONTENT_CREDENTIALS_NOT_ATTACHED: &str =
     "Content Credentials could not be attached: PhotoCraft cannot write them yet, so the file was saved without them.";
+
+/// The warning of a PSD or PSB document save whose document has Content Credentials on and still holds the manifest
+/// store it was opened with (#16839): the file keeps that store, which PhotoCraft cannot update yet (#1050).
+pub const CONTENT_CREDENTIALS_NOT_UPDATED: &str = "Content Credentials could not be updated: PhotoCraft cannot write them yet, so the file keeps \
+the Content Credentials it was opened with, which don't record the changes made since.";
 
 /// Run `f` with an interrupt whose progress `0..=1` fills `lo..=hi` of `ctl`'s (same cancellation).
 pub(crate) fn with_span<R>(ctl: &photocraft_raster::Interrupt, lo: f32, hi: f32, f: impl FnOnce(&photocraft_raster::Interrupt) -> R) -> R {
