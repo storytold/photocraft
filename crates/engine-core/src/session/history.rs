@@ -1,14 +1,102 @@
+use photocraft_ops::{History, LegacyToggle};
+
 use super::documents::fix_active;
 use super::{Arc, DocState, Document, LayerId, LayerTarget, Session, channel_cmds};
 
+/// A History call that moves to another state: given the current document, it returns the
+/// document to make current and the layers it targeted ([`History::undo`] and its kin).
+type HistoryMove = fn(&mut History, Arc<Document>) -> Option<(Arc<Document>, LayerTarget)>;
+
 impl Session {
     /// Undo a document step or restore Clear History's rows and source without editing pixels.
+    /// In a run started with Use Legacy Undo Shortcuts it is Step Backward, part of a run of
+    /// steps the legacy ⌘Z takes back as one state change ([`Self::legacy_toggle`]).
     pub fn undo(&mut self) -> bool {
+        let anchor = self.step_run_anchor();
+        let taken = self.history_move(|s| s.undo_step(History::undo));
+        self.continue_step_run(anchor, taken);
+        taken
+    }
+
+    /// Runs a history move with the layer and mask bookkeeping every move takes.
+    fn history_move(&mut self, step: impl FnOnce(&mut Self) -> bool) -> bool {
         let before = self.active_layer_stamp();
-        let taken = self.undo_step();
+        let taken = step(self);
         self.note_layer_change(before);
         self.sync_mask_overlays_after(taken);
         taken
+    }
+
+    /// In a run started with Use Legacy Undo Shortcuts: the state a step about to be taken
+    /// starts or continues a run from, the run's start or else the current state.
+    fn step_run_anchor(&self) -> Option<u64> {
+        if !self.prefs().legacy_undo_keys {
+            return None;
+        }
+        let history = &self.active()?.history;
+        if history.is_cleared() {
+            return None;
+        }
+        Some(history.step_run().map_or(history.current_id(), |run| run.anchor))
+    }
+
+    /// After a step from [`Self::step_run_anchor`]: the run goes on from `anchor`.
+    fn continue_step_run(&mut self, anchor: Option<u64>, taken: bool) {
+        if taken
+            && let Some(anchor) = anchor
+            && let Some(st) = self.active_mut()
+        {
+            st.history.set_step_run(anchor, None);
+        }
+    }
+
+    /// Edit › Undo/Redo, ⌘Z in a run started with Use Legacy Undo Shortcuts (#18435). After a
+    /// step it undoes that one step and takes it off the History list, and pressed again it
+    /// redoes it; it never goes further back. After a run of Step Backward / Step Forward moves
+    /// it returns to the state current before the run, and pressed again to where the run stood.
+    /// Undo Clear History, and a later state left by a click in the History panel, step as
+    /// Toggle Last State does. No History state is recorded. Returns whether the state changed.
+    pub(crate) fn legacy_toggle(&mut self) -> bool {
+        let Some(st) = self.active() else { return false };
+        match st.history.legacy_toggle() {
+            LegacyToggle::UndoClear => self.history_move(|s| s.undo_step(History::undo)),
+            LegacyToggle::Restore => self.history_move(|s| s.redo_step(History::restore_held)),
+            LegacyToggle::Revert { anchor } => {
+                let stood = st.history.current_id();
+                self.state_change(anchor, anchor, Some(stood))
+            }
+            LegacyToggle::Resume { anchor, stood } => self.state_change(anchor, stood, None),
+            LegacyToggle::Redo => self.history_move(|s| s.redo_step(History::redo)),
+            LegacyToggle::Hold => self.history_move(|s| s.undo_step(History::hold_current)),
+            LegacyToggle::Nothing => false,
+        }
+    }
+
+    /// Step along the History list to the state with id `target`, then note the run of steps
+    /// begun at `anchor` again, with `stood` when it reached `target` (a toggle within a run
+    /// starts no new one). Returns whether the state changed.
+    fn state_change(&mut self, anchor: u64, target: u64, stood: Option<u64>) -> bool {
+        self.history_move(|s| {
+            let mut moved = false;
+            let rows = s.active().map_or(0, |st| st.history.row_ids().count());
+            for _ in 0..rows {
+                let Some((at, to)) = s.active().map(|st| (st.history.past_len(), st.history.row_of(target))) else { break };
+                let stepped = match to.map(|to| to.cmp(&at)) {
+                    Some(std::cmp::Ordering::Less) => s.undo_step(History::undo),
+                    Some(std::cmp::Ordering::Greater) => s.redo_step(History::redo),
+                    Some(std::cmp::Ordering::Equal) | None => break,
+                };
+                if !stepped {
+                    break;
+                }
+                moved = true;
+            }
+            if moved && let Some(st) = s.active_mut() {
+                let reached = st.history.current_id() == target;
+                st.history.set_step_run(anchor, if reached { stood } else { None });
+            }
+            moved
+        })
     }
 
     /// A history step taken outside `dispatch` brings back the Layer Mask Display Options the state
@@ -19,7 +107,8 @@ impl Session {
         }
     }
 
-    fn undo_step(&mut self) -> bool {
+    /// Step back with `step` ([`History::undo`], or [`History::hold_current`] for legacy ⌘Z).
+    fn undo_step(&mut self, step: HistoryMove) -> bool {
         // A background job is computing from the current state: it must not move under it.
         if self.active_job().is_some() {
             return false;
@@ -36,7 +125,7 @@ impl Session {
         let changed = st.history.current_visibility().to_vec();
         let left = st.history.row_id(st.history.past_len());
         let doc = st.doc.clone();
-        match st.history.undo(doc) {
+        match step(&mut st.history, doc) {
             // Undo Clear History: the list comes back, the document is the same one. Not an
             // edit: keep a clean document clean (the revision still moves for the panels).
             Some((d, layers)) if Arc::ptr_eq(&d, &st.doc) => {
@@ -77,15 +166,17 @@ impl Session {
     }
 
     /// Restore the next document state and its selection/visibility bookkeeping through the ordinary history path.
+    /// In a run started with Use Legacy Undo Shortcuts it is Step Forward, part of a run of steps
+    /// (see [`Self::undo`]).
     pub fn redo(&mut self) -> bool {
-        let before = self.active_layer_stamp();
-        let taken = self.redo_step();
-        self.note_layer_change(before);
-        self.sync_mask_overlays_after(taken);
+        let anchor = self.step_run_anchor();
+        let taken = self.history_move(|s| s.redo_step(History::redo));
+        self.continue_step_run(anchor, taken);
         taken
     }
 
-    fn redo_step(&mut self) -> bool {
+    /// Step forward with `step` ([`History::redo`], or [`History::restore_held`] for legacy ⌘Z).
+    fn redo_step(&mut self, step: HistoryMove) -> bool {
         if self.active_job().is_some() {
             return false;
         }
@@ -95,7 +186,7 @@ impl Session {
         st.coalesce = None;
         let left = st.history.row_id(st.history.past_len());
         let doc = st.doc.clone();
-        match st.history.redo(doc) {
+        match step(&mut st.history, doc) {
             Some((mut d, layers)) => {
                 if d.name != st.doc.name {
                     Arc::make_mut(&mut d).name.clone_from(&st.doc.name);

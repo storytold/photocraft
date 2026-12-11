@@ -1085,8 +1085,31 @@ fn auto_adjust(s: &mut Session, kind: &str) -> Result<Value> {
 
 fn toggle_last_state(s: &mut Session) -> Result<Value> {
     let st = s.active().ok_or(EngineError::NoDocument)?;
+    // A run started with Use Legacy Undo Shortcuts gives ⌘Z this command: it toggles one step,
+    // or a run of Step Backward / Step Forward moves as one state change (#18435).
+    if s.prefs().legacy_undo_keys {
+        return Ok(json!(s.legacy_toggle()));
+    }
     let redo = st.history.can_redo();
     Ok(json!(if redo { s.redo() } else { s.undo() }))
+}
+
+/// The Edit menu's first entry in a run started with Use Legacy Undo Shortcuts, which runs
+/// `edit.toggleLastState` on ⌘Z (#18435): `Undo <step>` after a step, `Redo <step>` after ⌘Z
+/// took it back, `Undo State Change` after a run of Step Backward / Step Forward moves and
+/// `Redo State Change` after ⌘Z took that run back. Plain `Undo` with nothing to toggle.
+pub fn legacy_toggle_label(s: &Session) -> String {
+    use photocraft_ops::LegacyToggle;
+    let Some(history) = s.active().map(|st| &st.history) else { return "Undo".into() };
+    let named = |verb: &str, step: Option<&str>| step.map_or_else(|| verb.to_string(), |step| format!("{verb} {step}"));
+    match history.legacy_toggle() {
+        LegacyToggle::UndoClear | LegacyToggle::Hold => named("Undo", history.undo_label()),
+        LegacyToggle::Restore => named("Redo", history.held_label()),
+        LegacyToggle::Revert { .. } => "Undo State Change".into(),
+        LegacyToggle::Resume { .. } => "Redo State Change".into(),
+        LegacyToggle::Redo => named("Redo", history.redo_label()),
+        LegacyToggle::Nothing => "Undo".into(),
+    }
 }
 
 /// Edit › Transform › Again: replay the last `edit.transform` on the selected layers (#6501).

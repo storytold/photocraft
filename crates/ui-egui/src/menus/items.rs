@@ -380,10 +380,29 @@ pub fn base_rows(app: &PhotocraftApp) -> Vec<Row> {
     {
         row.label = label.into();
     }
+    legacy_undo_block(app, &mut rows);
     for row in &mut rows {
         decorate(row);
     }
     rows
+}
+
+/// A run started with Use Legacy Undo Shortcuts (#18435): Edit's top block is the ⌘Z entry, named for what it
+/// undoes or redoes, then Step Forward and Step Backward, with no separate Undo and Redo.
+fn legacy_undo_block(app: &PhotocraftApp, rows: &mut Vec<Row>) {
+    if !app.session.prefs().legacy_undo_keys {
+        return;
+    }
+    rows.retain(|row| !matches!(row.command.id.as_str(), "edit.undo" | "edit.redo"));
+    let Some(at) = rows.iter().position(|row| row.command.id == "edit.toggleLastState") else { return };
+    rows[at].label = photocraft_engine::edit_cmds::legacy_toggle_label(&app.session);
+    for (k, (id, label)) in [("history.stepForward", "Step Forward"), ("history.stepBackward", "Step Backward")].into_iter().enumerate() {
+        let mut row = Row::new(&["Edit"], id, label).enabled(is_enabled(app, id));
+        if let Some(chord) = shortcut_of(app, id, None) {
+            row = row.shortcut(chord);
+        }
+        rows.insert(at + 1 + k, with_state(app, id, row));
+    }
 }
 
 /// [`base_rows`] as the menus show them: Layer › New's two Background entries narrowed to the one that applies, then
