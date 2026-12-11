@@ -72,7 +72,7 @@ fn invalid_tiff_package_options_leave_no_output() {
     crate::file_cmds::save_doc(&s.active().unwrap().doc, &external, None).unwrap();
     s.edit("Add external link", |doc, active| {
         let layer = Layer::new("Linked", LayerContent::Smart(SmartObject::new(SmartSource::Linked { path: external.clone() }, Affine::IDENTITY, None)));
-        doc.insert_above(active, layer);
+        doc.insert_above(*active, layer);
         Ok(())
     })
     .unwrap();
