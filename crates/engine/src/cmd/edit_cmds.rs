@@ -206,6 +206,13 @@ fn active_id(s: &Session) -> Result<LayerId> {
 /// Copy or Select All, Copy costs a pointer per tile; only the other tiles are read and written,
 /// one at a time, instead of the whole area as one `f32` buffer.
 fn lift(src: &Surface, sel: Option<&Surface>, canvas: Rect) -> Result<Clip> {
+    lift_taking(src, sel, canvas, false)
+}
+
+/// [`lift`]; with `cut` each pixel keeps `min(alpha, selection)` instead of `alpha × selection`,
+/// the coverage Cut and Layer via Cut remove from the source ([`clear_coverage`]), so what leaves
+/// the layer is what the clipboard or the new layer receives.
+fn lift_taking(src: &Surface, sel: Option<&Surface>, canvas: Rect, cut: bool) -> Result<Clip> {
     let fmt = src.format();
     let with_alpha = PixelFormat::new(fmt.mode, fmt.sample, true);
     let area = match sel {
@@ -230,7 +237,7 @@ fn lift(src: &Surface, sel: Option<&Surface>, canvas: Rect) -> Result<Clip> {
             shared.push((tc, tile.clone()));
             continue;
         }
-        let px = lift_region(src, sel, tr, with_alpha.channels())?;
+        let px = lift_region(src, sel, tr, with_alpha.channels(), cut)?;
         out.try_write_region(tr, &px).map_err(|e| EngineError::Other(format!("not enough memory while copying pixels ({e}); the document was not changed")))?;
     }
     out.put_tiles(shared);
@@ -241,7 +248,7 @@ fn lift(src: &Surface, sel: Option<&Surface>, canvas: Rect) -> Result<Clip> {
 
 /// [`lift`] over one rectangle: `src`'s pixels with alpha (`n` channels), the selection
 /// multiplied into it.
-fn lift_region(src: &Surface, sel: Option<&Surface>, r: Rect, n: usize) -> Result<Vec<f32>> {
+fn lift_region(src: &Surface, sel: Option<&Surface>, r: Rect, n: usize, cut: bool) -> Result<Vec<f32>> {
     let fmt = src.format();
     let mut px = if fmt.alpha {
         crate::allocation::read_region(src, r, "copying pixels")?
@@ -271,7 +278,8 @@ fn lift_region(src: &Surface, sel: Option<&Surface>, r: Rect, n: usize) -> Resul
         let mk = m.format().channels().max(1);
         for (p, a) in px.chunks_exact_mut(n.max(1)).zip(mask.chunks_exact(mk)) {
             if let Some(alpha) = p.last_mut() {
-                *alpha *= a[0];
+                // A layer without alpha is opaque, where the two rules agree.
+                *alpha = if cut { alpha.min(a[0]) } else { *alpha * a[0] };
             }
         }
     }
@@ -285,6 +293,11 @@ fn merged_surface(doc: &Document) -> Surface {
 }
 
 fn copy(s: &mut Session, merged: bool) -> Result<Value> {
+    copy_taking(s, merged, false)
+}
+
+/// [`copy`]; with `cut` the clipboard gets the coverage Cut removes ([`lift_taking`]).
+fn copy_taking(s: &mut Session, merged: bool, cut: bool) -> Result<Value> {
     let d = s.active().ok_or(EngineError::NoDocument)?;
     let canvas = d.doc.bounds();
     let clip = if merged {
@@ -297,7 +310,7 @@ fn copy(s: &mut Session, merged: bool) -> Result<Value> {
             copy_linked_sources(&d.doc, copies)?;
         }
         match (d.doc.layer(id).and_then(Layer::surface).filter(|_| several.is_empty()), &layers) {
-            (Some(surf), _) => Clip { components: None, layers, ..lift(surf, d.doc.selection.as_ref(), canvas)? },
+            (Some(surf), _) => Clip { components: None, layers, ..lift_taking(surf, d.doc.selection.as_ref(), canvas, cut)? },
             // A group or fill layer has no pixels of its own: the clipboard pixels are what it
             // shows. Adjustment layers show nothing by themselves, so their clip spans the canvas
             // they apply to: Paste places them as a full-canvas layer, and the UI still mirrors
@@ -751,7 +764,7 @@ fn layer_via(s: &mut Session, cut: bool) -> Result<Value> {
         return Ok(json!({"layer": nid.0}));
     }
     let surf = d.doc.layer(id).and_then(Layer::surface).ok_or(EngineError::Other("the active layer has no pixels".into()))?;
-    let clip = lift(surf, d.doc.selection.as_ref(), d.doc.bounds())?;
+    let clip = lift_taking(surf, d.doc.selection.as_ref(), d.doc.bounds(), cut)?;
     if clip.bounds.is_empty() {
         return Err(EngineError::Other("Could not complete the command: the selected area is empty".into()));
     }
@@ -1229,7 +1242,7 @@ pub fn specs() -> Vec<CommandSpec> {
                 if let Some(k) = crate::channel_clip::paste_color_target(s, p) {
                     return crate::channel_clip::cut(s, id, k);
                 }
-                let r = copy(s, false)?;
+                let r = copy_taking(s, false, true)?;
                 let bg = s.tools.background;
                 s.edit("Cut Pixels", |doc, _| clear_selected(doc, id, bg))?;
                 Ok(r)
