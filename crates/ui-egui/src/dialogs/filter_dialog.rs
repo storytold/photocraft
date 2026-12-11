@@ -1372,6 +1372,18 @@ pub(crate) fn run(app: &mut PhotocraftApp, ctx: &egui::Context, result: ParamRes
     }
 }
 
+/// After OK ran `cmd` with `params`: a filter that runs as a background job (`running`) keeps its
+/// preview on screen until the job lands (`canvas::committed_filter_preview`) instead of flashing
+/// the unfiltered image; otherwise the preview goes. Clouds at seed 0 showed no preview
+/// ([`draws_new_clouds`]), so a preview kept from an earlier seed never stands in for its new clouds.
+/// A smart-filter edit runs `layer.smartFilter.setParams` and keeps its preview.
+fn settle_preview(app: &mut PhotocraftApp, cmd: &str, params: &Value, running: bool) {
+    match app.filter_preview.as_mut() {
+        Some(p) if running && !draws_new_clouds(cmd, || params.clone()) => p.committing = true,
+        _ => app.filter_preview = None,
+    }
+}
+
 /// Lets the playing action drop the step of a dialog that did not run.
 fn abandon(app: &mut PhotocraftApp, token: Option<u64>) {
     if let Some(token) = token {
@@ -1434,14 +1446,9 @@ fn finish(
     {
         crate::view_cmds::dialogs::calculations_confirmed(app, doc, &result.fields);
     }
-    // A filter that runs as a background job keeps its preview on screen until the job
-    // lands (`canvas::committed_filter_preview`) instead of flashing the unfiltered image.
     let running =
         app.session.active().is_some_and(|st| app.filter_preview.as_ref().is_some_and(|p| p.key.doc == st.doc.id) && app.session.job_on(st.doc.id).is_some());
-    match app.filter_preview.as_mut() {
-        Some(p) if outcome.is_ok() && running => p.committing = true,
-        _ => app.filter_preview = None,
-    }
+    settle_preview(app, &cmd, &params, outcome.is_ok() && running);
     // A finished Layer Comps to Files says so (#13953); scripts get the reply and no alert.
     if outcome.is_ok() && cmd == "file.export.layerCompsToFiles" {
         crate::dialogs::alerts::alert(app, tl!("Layer Comps To Files was successful."));

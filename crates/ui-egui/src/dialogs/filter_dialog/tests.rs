@@ -1674,6 +1674,44 @@ fn editing_a_clouds_smart_filter_at_seed_0_keeps_its_preview() {
     }
 }
 
+/// #11338 review: a seed-7 Clouds preview, then seed 0 (no preview), then OK on desktop: the stored
+/// seed-7 preview must not stand in for the background job, which draws new clouds. A chosen seed and
+/// a smart-filter edit at seed 0 still keep their preview until the job lands.
+#[test]
+fn ok_at_clouds_seed_0_drops_the_earlier_seed_preview() {
+    let mut app = new_app();
+    app.run("file.new", json!({"width": 32, "height": 32})).unwrap();
+    let id = open(&mut app, "filter.render.clouds").unwrap();
+    passes(&mut app, 2);
+    let st = app.session.active().unwrap();
+    let key = FilterPreviewKey {
+        doc: st.doc.id,
+        revision: st.revision,
+        sources: Vec::new(),
+        dialog: id,
+        open: app.framework.dialogs.open_serial(id).unwrap_or(0),
+        active: st.active_layer,
+        target: st.channel_view.target,
+        command: "filter.render.clouds".into(),
+        params: json!({"seed": 7}),
+        k: 1,
+        tool_colors: (app.session.tools.foreground, app.session.tools.background),
+        scratch: crate::scratch_reads::generation(),
+    };
+    let cases = [
+        ("filter.render.clouds", json!({"seed": 0}), false),
+        ("filter.render.clouds", json!({}), false),
+        ("filter.render.differenceClouds", json!({"seed": 0}), false),
+        ("filter.render.clouds", json!({"seed": 7}), true),
+        ("layer.smartFilter.setParams", json!({"layer": 1, "index": 0, "params": {"seed": 0}, "replace": false}), true),
+    ];
+    for (cmd, params, kept) in cases {
+        app.filter_preview = Some(FilterPreview { key: key.clone(), result: None, committing: false });
+        settle_preview(&mut app, cmd, &params, true);
+        assert_eq!(app.filter_preview.as_ref().map(|p| p.committing), kept.then_some(true), "{cmd} {params}");
+    }
+}
+
 /// The table behind [`every_preview_shows_what_ok_applies`]: every previewed command at a
 /// plain 1/4 proxy and at its chosen factor, on each test image.
 /// `cargo test -p photocraft-ui-egui --lib filter_dialog::tests::sweep_all_previews -- --ignored --nocapture`
