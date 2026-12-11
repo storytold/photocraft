@@ -273,11 +273,11 @@ fn grow_canvas_by_steps(doc: &mut Document, extra: &[Rect]) -> (i32, i32) {
         Some((i32::try_from(before).ok()?, total))
     };
     let (Some((sx, w)), Some((sy, h))) = (grow(&|r| (r.x0, r.x1), doc.size.width), grow(&|r| (r.y0, r.y1), doc.size.height)) else {
-        return fit_canvas(doc);
+        return fit_canvas_over(doc, extra);
     };
     // `translate_doc` checks before it moves anything, so a refusal leaves the document as is.
     if (sx, sy) != (0, 0) && crate::image_cmds::translate_doc(doc, "artboard", sx, sy).is_err() {
-        return fit_canvas(doc);
+        return fit_canvas_over(doc, extra);
     }
     let size = Size::new(w, h);
     if size != doc.size {
@@ -302,8 +302,14 @@ mod from_group_canvas_growth_tests;
 /// caller passes it on.
 #[must_use = "pass the shift to `follow_shift`, or the Color Samplers and symmetry stay behind (#9302)"]
 pub(crate) fn fit_canvas(doc: &mut Document) -> (i32, i32) {
+    fit_canvas_over(doc, &[])
+}
+
+/// [`fit_canvas`]'s exact growth over every board and the `extra` rects (moved loose layers,
+/// when growing by whole canvas steps would pass the largest canvas).
+fn fit_canvas_over(doc: &mut Document, extra: &[Rect]) -> (i32, i32) {
     let max = i64::from(crate::document_preset_cmds::MAX_DIMENSION);
-    let boards: Vec<Rect> = doc.artboards().iter().map(|b| b.2.rect).collect();
+    let boards: Vec<Rect> = doc.artboards().iter().map(|b| b.2.rect).chain(extra.iter().copied()).collect();
     // The canvas and every board, per axis (`lo` ≤ 0 is the canvas origin or a board past it).
     let span = |edges: &dyn Fn(&Rect) -> (i32, i32), len: u32| {
         boards.iter().map(edges).fold((0, i64::from(len)), |(lo, hi), (a, b)| (lo.min(i64::from(a)), hi.max(i64::from(b))))

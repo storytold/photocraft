@@ -205,6 +205,15 @@ pub fn translate(s: &mut Session, p: &Value) -> Result<Value> {
             }
             ids.push(id);
         }
+        // The Move tool carries the selection along when it moves several layers whole, or a
+        // lone shape, type or smart object, as Photoshop does (#7538, #21860): one step, so Undo
+        // takes both back. It wraps only as [`carried_selection_wraps`] says. Before the canvas
+        // grows below: the wrap tile is the canvas before the move, and the growth shifts the
+        // selection with the layers.
+        if carry {
+            let sel_wrap = tile.filter(|_| sel_wraps);
+            doc.selection = doc.selection.as_ref().map(|sel| move_surface(sel, dx, dy, sel_wrap));
+        }
         // A board moved past any canvas edge grows the canvas, as a new one does (#1531, #3070).
         if ids.iter().any(|id| doc.layer(*id).is_some_and(|l| l.artboard().is_some())) {
             shift = crate::artboard_cmds::fit_canvas(doc);
@@ -213,13 +222,6 @@ pub fn translate(s: &mut Session, p: &Value) -> Result<Value> {
         // isn't cut off (#23473).
         let (lx, ly) = crate::artboard_cmds::fit_canvas_for_moved_layers(doc, &moved_whole);
         shift = (shift.0.saturating_add(lx), shift.1.saturating_add(ly));
-        // The Move tool carries the selection along when it moves several layers whole, or a
-        // lone shape, type or smart object, as Photoshop does (#7538, #21860): one step, so Undo
-        // takes both back. It wraps only as [`carried_selection_wraps`] says.
-        if carry {
-            let sel_wrap = tile.filter(|_| sel_wraps);
-            doc.selection = doc.selection.as_ref().map(|sel| move_surface(sel, dx, dy, sel_wrap));
-        }
         Ok(nested)
     })?;
     crate::artboard_cmds::follow_shift(s, shift);

@@ -637,6 +637,29 @@ fn loose_layer_fitting_follows_the_moved_pixels() {
     assert!(doc(&s).size.width > before.width, "moving the layer itself grows the canvas");
 }
 
+/// #23474 review: under View > Pattern Preview the carried selection wraps in the canvas before
+/// the move, so it moves before the canvas grows and shifts with the layer; and near the largest
+/// canvas, where growing by whole canvas widths can't fit, the canvas still grows exactly over the
+/// moved layer.
+#[test]
+fn loose_layer_fitting_keeps_the_selection_and_the_size_limit() {
+    let mut s = session(8);
+    let board = LayerId(s.execute("layer.new.artboard", json!({"rect": [0, 0, 100, 80]})).unwrap()["layer"].as_u64().unwrap());
+    add_square(&mut s, Rect::new(-10, 10, 10, 30), [1.0, 0.0, 0.0, 1.0]);
+    s.execute("select.rect", json!({"x": 0, "y": 10, "width": 10, "height": 20})).unwrap();
+    s.execute("layer.translate", json!({"dx": 1, "dy": 0, "wrap": true, "selection": true})).unwrap();
+    let x = board_rect(&s, board.0).x0;
+    let sel = doc(&s).selection.as_ref().unwrap().content_bounds();
+    assert_eq!((sel.x0, sel.x1), (x + 1, x + 11), "the selection moved one pixel along the board");
+
+    let mut s = crate::session();
+    s.execute("file.new", json!({"width": 200_000, "height": 10, "depth": 8})).unwrap();
+    s.execute("layer.new.artboard", json!({"rect": [0, 0, 100, 10]})).unwrap();
+    let red = add_square(&mut s, Rect::new(199_970, 2, 199_990, 8), [1.0, 0.0, 0.0, 1.0]);
+    s.execute("layer.translate", json!({"layer": red.0, "dx": 20, "dy": 0})).unwrap();
+    assert!(doc(&s).bounds().contains_rect(&content(&s, red)), "the layer fits on the canvas");
+}
+
 #[test]
 fn moving_an_artboard_past_the_canvas_keeps_its_shapes_whole() {
     // #2389: a shape's pixels are cut at the canvas; the board moved before the canvas grew,
