@@ -69,6 +69,19 @@ fn a_hidden_or_locked_empty_layer_keeps_getting_a_new_layer() {
 }
 
 #[test]
+fn an_empty_layer_in_a_locked_or_hidden_group_keeps_getting_a_new_layer() {
+    for props in [json!({"visible": false}), json!({"locks": {"all": true}})] {
+        let mut s = session();
+        let top = add_layer(&mut s, "Top");
+        let group = LayerId(s.execute("layer.groupLayers", json!({})).unwrap()["layer"].as_u64().unwrap());
+        let mut p = props.clone();
+        p["layer"] = json!(group.0);
+        s.execute("layer.setProps", p).unwrap();
+        assert!(crate::gradient_fill_cmds::convert_target(&s.active().unwrap().doc, Some(top)).is_none(), "{props}");
+    }
+}
+
+#[test]
 fn the_converted_layer_keeps_its_link_effects_and_fill_opacity() {
     let mut s = session();
     let top = add_layer(&mut s, "Top");
