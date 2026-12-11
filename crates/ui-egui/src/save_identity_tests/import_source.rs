@@ -146,3 +146,43 @@ fn desktop_save_as_protects_compressed_xcf_sources_disguised_as_native_files() {
         assert_eq!(std::fs::read(&alias).unwrap(), bytes);
     }
 }
+
+#[test]
+fn desktop_copy_snapshots_the_inherited_overlay_without_adopting_it() {
+    let directory = tempfile::tempdir().unwrap();
+    let source = directory.path().join("source.kra");
+    let bytes = import_only_bytes();
+    std::fs::write(&source, &bytes).unwrap();
+    for background in [false, true] {
+        let mut app = imported_app(&source, &bytes, [0., 1., 0., 1.]);
+        app.background_jobs = background;
+        app.services.write = Some(Box::new(|path, bytes| std::fs::write(path, bytes).map_err(|error| error.to_string())));
+        app.services.save_file = Some(Arc::new(|doc, path, _, ctl| {
+            let exported = photocraft_io::export(doc, path, &Default::default()).map_err(|error| error.to_string())?;
+            ctl.commit()?;
+            std::fs::write(path, exported.bytes).map_err(|error| error.to_string())?;
+            Ok(exported.warnings)
+        }));
+        let before = app.session.active().unwrap().clone();
+        assert!(!before.mask_overlay_own);
+        let path = directory.path().join(if background { "background.pcraft" } else { "inline.pcraft" });
+        let result = app.write_document(path.to_str().unwrap().into(), &ExportSettings::default(), true).unwrap();
+        assert_eq!(result.is_none(), background);
+        let ctx = app.ctx().clone();
+        let start = std::time::Instant::now();
+        while !app.jobs.saves.is_empty() {
+            crate::jobs_ui::tick(&mut app, &ctx);
+            assert!(start.elapsed() < std::time::Duration::from_secs(30), "the copy worker did not complete");
+            std::thread::yield_now();
+        }
+        let copied = photocraft_format::load_from_bytes(&std::fs::read(path).unwrap()).unwrap();
+        assert_eq!(copied.mask_overlay, Some(before.mask_overlay));
+        let after = app.session.active().unwrap();
+        assert!(!after.mask_overlay_own);
+        assert!(Arc::ptr_eq(&before.doc, &after.doc));
+        assert_eq!((after.revision, after.saved_revision), (before.revision, before.saved_revision));
+        assert_eq!(after.path, before.path);
+        assert_eq!(after.protected_import_source, before.protected_import_source);
+        assert_eq!(std::fs::read(&source).unwrap(), bytes);
+    }
+}

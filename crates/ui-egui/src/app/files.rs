@@ -1,6 +1,7 @@
 use craft::behavior::PixelSize;
 use craft::ui::patterns::form_dialogs::DocumentOptions;
 use photocraft_engine::color_cmds::ColorExt;
+use std::sync::Arc;
 
 use super::{
     DocId, ExportSettings, FormatChoices, PhotocraftApp, SAVE_OPTIONS_OPEN, SaveKind, Value, file_open, jobs_ui, json, notices, open_prompt, plain_raster,
@@ -603,20 +604,30 @@ impl PhotocraftApp {
         let st = self.session.active().ok_or("no document")?;
         photocraft_engine::file_cmds::check_import_destination(st, &path).map_err(|error| error.to_string())?;
         ensure_memory_to_save(&st.doc, &path)?;
-        // A refused save leaves the document untouched. Once preflight succeeds, the file keeps
-        // the Layer Mask Display Options the document shows, including an inherited value.
-        if let Some(index) = self.session.active_index() {
-            self.session.own_mask_overlay(index);
-        }
+        let snapshot = self.save_snapshot(copy)?;
         let st = self.session.active().ok_or("no document")?;
         let (doc, written, previous) = (st.doc.id, st.revision, st.saved_revision);
         let export = self.services.export.as_ref().ok_or("no exporter configured")?;
-        let (bytes, warnings) = export(&st.doc, &path, settings)?;
+        let (bytes, warnings) = export(&snapshot, &path, settings)?;
         let write = self.services.write.as_mut().ok_or("no writer configured")?;
         write(&path, &bytes)?;
         let revision = saved_revision_after_write(!self.services.write_unconfirmed, written, previous);
         self.saved(doc, revision, &path, &warnings, copy);
         Ok(Some((path, warnings)))
+    }
+
+    /// After preflight, prepare a file snapshot with the visible Layer Mask Display Options.
+    /// A copy includes inherited options in its snapshot and leaves the live document alone.
+    pub(crate) fn save_snapshot(&mut self, copy: bool) -> Result<Arc<photocraft_doc::Document>, String> {
+        if !copy && let Some(index) = self.session.active_index() {
+            self.session.own_mask_overlay(index);
+        }
+        let st = self.session.active().ok_or("no document")?;
+        let mut snapshot = Arc::clone(&st.doc);
+        if copy && snapshot.mask_overlay != Some(st.mask_overlay) {
+            Arc::make_mut(&mut snapshot).mask_overlay = Some(st.mask_overlay);
+        }
+        Ok(snapshot)
     }
 
     /// After `saver` was written to `path`, any other open document bound to that file no longer
