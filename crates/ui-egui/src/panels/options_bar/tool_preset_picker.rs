@@ -3,7 +3,8 @@
 //! a double click applies it and closes the picker. Current Tool Only is the Tool Presets panel's own setting.
 //!
 //! The grip at its bottom right resizes it (#19786): the top left stays under the icon, it is never smaller than its
-//! default size, and the size the user leaves it at is one size for every tool, kept across restarts.
+//! default size nor larger than the room right of and below the icon, and the size the user leaves it at is one size
+//! for every tool, kept across restarts.
 //!
 //! The view only draws and reports [`PickerEvent`]s; the options bar applies them through the panel's paths
 //! (`tool.presets.select`).
@@ -12,7 +13,7 @@ use craft::behavior::Selection;
 use craft::behavior::overlay::{Align, Side};
 use craft::ui::choice::Checkbox;
 use craft::ui::contract::overlay::{Anchor, Place, ResizeEdges};
-use craft::ui::contract::{Bind, MemoProps, Props as _, SaveKey, Show as _, ShowContainer as _, clicked};
+use craft::ui::contract::{Bind, MemoProps, Props as _, SaveKey, Show as _, ShowContainer as _, SizeLimits, clicked};
 use craft::ui::layout_components::Stack;
 use craft::ui::patterns::presets::{PresetBrowser, PresetEvent, PresetFns, PresetRowMenu, PresetSource, PresetState, PresetView};
 use craft::ui::popover::Popover;
@@ -89,6 +90,10 @@ pub(super) fn show(ui: &mut egui::Ui, opener: &egui::Response, props: &PickerPro
         let mut state: PresetState<PresetKey> = ui.ctx().data(|d| d.get_temp(key)).unwrap_or_default();
         // The popover's layer, for its size: the size `ui.inspect` reports.
         let layer = std::cell::Cell::new(None);
+        // The most it may grow is the room right of and below the icon, so the window never pushes its top left away
+        // from under the icon.
+        let room = ui.ctx().content_rect();
+        let most = egui::vec2(room.right() - opener.rect.left(), room.bottom() - opener.rect.bottom()).max(DEFAULT_SIZE);
         let shown = Popover::new(tl!("Tool Preset Picker").to_owned(), Bind::bound(&mut open))
             .opened_by(opener)
             .collection_body()
@@ -101,7 +106,7 @@ pub(super) fn show(ui: &mut egui::Ui, opener: &egui::Response, props: &PickerPro
                     .place(Place::anchored(Anchor::Response, Side::Below, Align::Start))
                     .resize_edges(ResizeEdges::RIGHT.union(ResizeEdges::BOTTOM))
                     .size(DEFAULT_SIZE)
-                    .min_size(DEFAULT_SIZE)
+                    .size_limits(SizeLimits::new(DEFAULT_SIZE, most))
             })
             .show(ui, |ui, body| {
                 layer.set(Some(ui.layer_id()));

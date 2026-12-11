@@ -153,3 +153,19 @@ fn the_size_is_kept_on_reopen_and_for_every_tool_and_ui_inspect_reports_it() {
         "another tool's picker opens at the size it was left at: {resized:?} vs {reopened:?}"
     );
 }
+
+#[test]
+fn a_drag_past_the_window_edge_stops_the_picker_there_with_its_top_left_under_the_icon() {
+    let mut h = opened(Tool::Gradient);
+    let before = picker(&h).unwrap();
+    let screen = h.ctx.content_rect();
+    // Far past the window's right and bottom edges: wider and taller than the room right of and below the icon.
+    drag(&mut h, grip(before), screen.size() * 2.0);
+    let after = picker(&h).expect("the picker stays open after the drag");
+    assert!(after.width() > before.width() && after.height() > before.height(), "the grip grew it: {before:?} -> {after:?}");
+    assert!(
+        (after.left() - before.left()).abs() <= 1.0 && (after.top() - before.top()).abs() <= 1.0,
+        "the top left stays under the icon: {before:?} -> {after:?}"
+    );
+    assert!(screen.contains_rect(after), "the picker stays inside the window: {after:?} in {screen:?}");
+}
