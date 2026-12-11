@@ -295,6 +295,18 @@ pub fn builtin() -> Vec<Group<ShapePreset>> {
     ]
 }
 
+/// Renames each of `groups` (preset groups, saved before "Custom Shapes" was reserved) named [`CUSTOM_GROUP`] to a
+/// numbered name, so the name means only the Define Custom Shape results and the panel keys the two groups apart.
+pub(crate) fn rename_reserved_groups(groups: &mut [Group<ShapePreset>]) {
+    for i in 0..groups.len() {
+        if groups[i].name != CUSTOM_GROUP {
+            continue;
+        }
+        let name = super::unique_group(CUSTOM_GROUP, |n| n == CUSTOM_GROUP || groups.iter().any(|g| g.name == n));
+        groups[i].name = name;
+    }
+}
+
 /// Edit › Define Custom Shape results, in the order defined.
 pub fn custom_shapes(s: &Session) -> Vec<ShapePreset> {
     s.edit_state.custom_shapes.iter().map(|c| ShapePreset { name: c.name.clone(), path: c.path.clone(), id: None }).collect()
@@ -325,7 +337,8 @@ fn preset_name(p: &Value) -> Option<&str> {
 /// The groups of `groups` (as [`all_groups`] lists them) that a `group` name and a `position` count through, in order:
 /// every group of that name. For [`CUSTOM_GROUP`] the last group, the defined custom shapes when there are any, comes
 /// first, so their positions are their indexes in `shape.presets.list`'s top-level `shapes` also when a library group
-/// has the same name (CSH import, Migrate Presets, a saved library, a new preset or a move into a group of that name).
+/// has the same name. The commands keep the name for the defined shapes (#23426: CSH import, Migrate Presets and loading
+/// number such a group, the group commands refuse the name), so only a library edited in place still has one.
 fn named_groups(groups: &[Group<ShapePreset>], group: &str) -> Vec<usize> {
     let mut named: Vec<usize> = groups.iter().enumerate().filter(|(_, g)| g.name == group).map(|(gi, _)| gi).collect();
     if group == CUSTOM_GROUP
@@ -520,6 +533,9 @@ fn new_preset(s: &mut Session, p: &Value) -> Result<Value> {
     }
     // Normalise into the 100 box so thumbnails and placing don't depend on where it was drawn.
     let path = fit(&path, [0.0, 0.0, 100.0, 100.0], true);
+    if str_param(p, "group") == Some(CUSTOM_GROUP) {
+        return Err(bad(CMD, format!("\"{CUSTOM_GROUP}\" is the group of Define Custom Shape results; choose another group")));
+    }
     let name = unique_name(&s.presets().shapes, str_param(p, "name").unwrap_or("Shape"));
     let gi = group_index(&mut s.presets_mut().shapes, str_param(p, "group"));
     let group = s.presets().shapes[gi].name.clone();
@@ -531,6 +547,16 @@ fn new_preset(s: &mut Session, p: &Value) -> Result<Value> {
 fn edit(s: &mut Session, p: &Value) -> Result<Value> {
     const CMD: &str = "shape.presets.edit";
     let action = req_str(p, "action", CMD)?.to_string();
+    // "Custom Shapes" is the group `all_groups` lists the Define Custom Shape results under, so no preset group may take
+    // that name: a lookup by group name would find the preset group as well as the custom shapes.
+    let reserved = match action.as_str() {
+        "newGroup" | "renameGroup" => str_param(p, "name"),
+        "move" => str_param(p, "to"),
+        _ => None,
+    };
+    if reserved == Some(CUSTOM_GROUP) {
+        return Err(bad(CMD, format!("\"{CUSTOM_GROUP}\" is the group of Define Custom Shape results; choose another group name")));
+    }
     // Define Custom Shape results live in the edit state; rename/delete them there. They are the last group of
     // `all_groups`, and may share a name, so a `position` picks one of them (#14291); a name alone is the first. A
     // `position` picks a preset of a group the same way: a preset can share its name with a custom shape, or with a
@@ -598,7 +624,7 @@ fn reset(s: &mut Session, p: &Value) -> Result<Value> {
 
 /// `shape.presets.edit`'s params: the preset panels' group edits, plus `position` for custom shapes, which may share a
 /// name (#14291).
-const EDIT_PARAMS: &str = r##"{"action":"rename|delete|move|newGroup|renameGroup|deleteGroup","preset":name|[names] (rename/delete/move; a name is the first shape of that name),"group":name? (narrows the lookup; the group for renameGroup/deleteGroup),"position":n? (rename/delete: the shape at this index of `group`, as shape.presets.list lists it; a defined custom shape is in group "Custom Shapes" at its index in the list's top-level `shapes`, and a library group of that name counts on after them; `preset`, when given, must be its name),"name":str (rename: new name; newGroup/renameGroup: group name),"to":group (move),"index":n? (move)}"##;
+const EDIT_PARAMS: &str = r##"{"action":"rename|delete|move|newGroup|renameGroup|deleteGroup","preset":name|[names] (rename/delete/move; a name is the first shape of that name),"group":name? (narrows the lookup; the group for renameGroup/deleteGroup),"position":n? (rename/delete: the shape at this index of `group`, as shape.presets.list lists it; a defined custom shape is in group "Custom Shapes" at its index in the list's top-level `shapes`, and a library group of that name counts on after them; `preset`, when given, must be its name),"name":str (rename: new name; newGroup/renameGroup: group name, never "Custom Shapes"),"to":group (move; never "Custom Shapes"),"index":n? (move)}"##;
 
 pub fn specs() -> Vec<CommandSpec> {
     vec![
@@ -628,7 +654,7 @@ pub fn specs() -> Vec<CommandSpec> {
             label: "New Shape Preset",
             menu: &[],
             shortcut: None,
-            params: r##"{"name":str="Shape","id":str? (an imported library's opaque identity),"group":name?,"path":{…path}|"M x y L …" (preset path language)|"work"|saved path name? (default: work path, active shape layer or vector mask)}"##,
+            params: r##"{"name":str="Shape","id":str? (an imported library's opaque identity),"group":name? (never "Custom Shapes", the Define Custom Shape results),"path":{…path}|"M x y L …" (preset path language)|"work"|saved path name? (default: work path, active shape layer or vector mask)}"##,
             enabled: always,
             run: new_preset,
             journal: true,

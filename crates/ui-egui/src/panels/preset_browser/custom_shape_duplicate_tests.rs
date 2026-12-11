@@ -415,8 +415,8 @@ fn moving_shapes_keeps_the_tool_on_its_shape() {
     assert_eq!(chosen(&app), (Some((gi, 0)), Some((gi, 0))), "the tool and the selection stay on that shape");
 }
 
-/// A library group may be named "Custom Shapes", as on main (CSH import, Migrate Presets, a saved library, a new preset
-/// or a move into a group of that name). Its shapes get keys of their own, after the custom shapes' positions, so a
+/// A library group named "Custom Shapes" (the commands number or refuse that name, #23426, so only a library edited in
+/// place has one). Its shapes get keys of their own, after the custom shapes' positions, so a
 /// "TriS" in it and the two custom "TriS" are three shapes, and the panel's Delete on the library one deletes only it.
 #[test]
 fn a_library_group_named_like_the_custom_shapes_is_keyed_apart() {
@@ -443,27 +443,23 @@ fn a_library_group_named_like_the_custom_shapes_is_keyed_apart() {
     assert_eq!(library(&app), [("TriS".to_string(), 3), ("TriS".to_string(), 4)], "the custom shapes stay");
 }
 
-/// A Move To a group named "Custom Shapes" makes a library group of that name before the custom shapes, as on main.
-/// The Custom Shape tool on the first custom "TriS" and the selection on the second stay on their shapes.
+/// A Move To a group named "Custom Shapes" is refused: the name is the defined custom shapes' group (#23426). No library
+/// group of that name is made, the Star stays where it was, and the Custom Shape tool on the first custom "TriS" and the
+/// selection on the second stay on their shapes.
 #[test]
-fn a_move_into_a_new_custom_shapes_group_keeps_the_tool_on_its_shape() {
+fn a_move_into_the_custom_shapes_group_is_refused() {
     let ctx = egui::Context::default();
     let mut app = app();
     let keys = custom_keys(&app);
     app.ui.presets_ui.custom_shape = keys[0].clone();
     app.ui.presets_ui.selected.insert(SHAPES.id.into(), keys[1].clone());
+    let before: Vec<String> = all_groups(&app.session).iter().map(|g| g.name.clone()).collect();
     apply(&mut app, &ctx, SHAPES, &[], &[], vec![PresetEvent::move_to(PresetKey::Item("Star".into()), PresetKey::Group(CUSTOM_GROUP.into()))]);
     let groups = all_groups(&app.session);
-    assert_eq!(groups[groups.len() - 2].name, CUSTOM_GROUP, "the move made a library group of that name");
+    assert_eq!(groups.iter().map(|g| g.name.clone()).collect::<Vec<_>>(), before, "no library group took the name");
+    assert!(groups.iter().filter(|g| g.name != CUSTOM_GROUP).any(|g| g.items.iter().any(|i| i.name == "Star")), "the Star stays");
     let custom = groups.len() - 1;
     assert_eq!(super::shape_at(&groups, &app.ui.presets_ui.custom_shape), Some((custom, 0)), "the tool stays on the first TriS");
     let selected = app.ui.presets_ui.selected.get(SHAPES.id).and_then(|key| super::shape_at(&groups, key));
     assert_eq!(selected, Some((custom, 1)), "the selection stays on the second");
-    // A second move into the library group, which now exists, comes after the defined shapes' group by name too.
-    apply(&mut app, &ctx, SHAPES, &[], &[], vec![PresetEvent::move_to(PresetKey::Item("Heart".into()), PresetKey::Group(CUSTOM_GROUP.into()))]);
-    let groups = all_groups(&app.session);
-    assert_eq!(groups[custom - 1].items.len(), 2, "the Heart joined the library group");
-    assert_eq!(super::shape_at(&groups, &app.ui.presets_ui.custom_shape), Some((custom, 0)), "the tool still on the first TriS");
-    let selected = app.ui.presets_ui.selected.get(SHAPES.id).and_then(|key| super::shape_at(&groups, key));
-    assert_eq!(selected, Some((custom, 1)), "the selection still on the second");
 }

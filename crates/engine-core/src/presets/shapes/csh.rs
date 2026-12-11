@@ -70,7 +70,9 @@ fn import(s: &mut Session, p: &Value) -> Result<Value> {
             Ok((group, items))
         },
         |s, (group, mut items)| {
-            let group = super::super::gradients::unique_group(&s.presets().shapes, &group);
+            // "Custom Shapes" lists the Define Custom Shape results, so an imported group of that name is numbered.
+            let taken = |n: &str| n == super::CUSTOM_GROUP || s.presets().shapes.iter().any(|g| g.name == n);
+            let group = crate::presets::unique_group(&group, taken);
             let mut taken: HashSet<String> = s.presets().shapes.iter().flat_map(|g| g.items.iter().map(|i| i.name.clone())).collect();
             taken.extend(s.edit_state.custom_shapes.iter().map(|c| c.name.clone()));
             let mut suffixes: HashMap<String, usize> = HashMap::new();
