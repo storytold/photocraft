@@ -177,3 +177,33 @@ fn other_tools_keep_their_saved_control_editable() {
     h.run_steps(2);
     assert_controller(&h, "Fade", false);
 }
+
+#[test]
+fn pressure_overrides_disable_the_minimum_that_painting_ignores() {
+    for (section, label, stored) in
+        [(1, "Minimum Diameter", Control::Fade), (1, "Minimum Diameter", Control::Off), (6, "Minimum", Control::Fade), (6, "Minimum", Control::Off)]
+    {
+        let opacity = section == 6;
+        let mut h = harness(section, Tool::Pencil);
+        let brush = &mut h.state_mut().session.tools.brush;
+        brush.transfer.enabled = true;
+        if opacity {
+            brush.transfer.opacity.control = stored;
+        } else {
+            brush.shape_dynamics.size.control = stored;
+        }
+        h.run_steps(3);
+        let disabled = |h: &Harness<'static, Box<PhotocraftApp>>| h.query_all_by_label(label).next().expect(label).accesskit_node().is_disabled();
+        assert_eq!(disabled(&h), stored == Control::Off, "{label} follows the saved {stored:?}");
+
+        h.state_mut().session.tools.brush.pressure_size = !opacity;
+        h.state_mut().session.tools.brush.pressure_opacity = opacity;
+        h.run_steps(3);
+        assert!(disabled(&h), "{label} is disabled while the toggle overrides the row (saved {stored:?})");
+
+        h.state_mut().session.tools.brush.pressure_size = false;
+        h.state_mut().session.tools.brush.pressure_opacity = false;
+        h.run_steps(3);
+        assert_eq!(disabled(&h), stored == Control::Off, "{label} follows the saved {stored:?} again");
+    }
+}

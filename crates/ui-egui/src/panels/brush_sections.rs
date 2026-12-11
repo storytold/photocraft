@@ -268,14 +268,19 @@ impl Pane<'_> {
         }
     }
 
-    /// `Control: [Off ▾] [25] [~]`, with this dynamic's response curve editor under it while it is open.
-    /// `angle` offers the direction controls (Photoshop only has them for Angle Jitter).
-    fn control_row(&mut self, ui: &mut Ui, id: &'static str, d: &mut Dynamic, angle: bool) {
-        let pressure_override = match id {
+    /// Whether a Pencil pressure toggle has taken over the Control row `id`.
+    fn pressure_override(&self, id: &str) -> bool {
+        match id {
             "brush-size-ctl" => self.pressure_size,
             "brush-opacity-ctl" => self.pressure_opacity,
             _ => false,
-        };
+        }
+    }
+
+    /// `Control: [Off ▾] [25] [~]`, with this dynamic's response curve editor under it while it is open.
+    /// `angle` offers the direction controls (Photoshop only has them for Angle Jitter).
+    fn control_row(&mut self, ui: &mut Ui, id: &'static str, d: &mut Dynamic, angle: bool) {
+        let pressure_override = self.pressure_override(id);
         // Flow and Opacity offer five controls (#17757). A saved controller remains in `d` until the user edits it.
         let n = if matches!(id, "brush-opacity-ctl" | "brush-flow-ctl") {
             5
@@ -352,7 +357,9 @@ impl Pane<'_> {
         self.field(ui, label, &mut d.jitter, reset.jitter, AMOUNT, true);
         self.control_row(ui, id, d, angle);
         if let Some(label) = minimum {
-            self.field(ui, label, &mut d.minimum, reset.minimum, AMOUNT, d.control != Control::Off);
+            // The pressure toggle ignores the saved Minimum, so the field stays disabled while it is on.
+            let enabled = d.control != Control::Off && !self.pressure_override(id);
+            self.field(ui, label, &mut d.minimum, reset.minimum, AMOUNT, enabled);
         }
     }
 
@@ -422,7 +429,9 @@ impl Pane<'_> {
         let (sd, dd) = (&mut b.shape_dynamics, &d.shape_dynamics);
         self.field(ui, tl!("Size Jitter"), &mut sd.size.jitter, dd.size.jitter, AMOUNT, true);
         self.control_row(ui, "brush-size-ctl", &mut sd.size, false);
-        self.field(ui, tl!("Minimum Diameter"), &mut sd.size.minimum, dd.size.minimum, AMOUNT, sd.size.control != Control::Off);
+        // The pressure toggle ignores the saved Minimum Diameter, so the field stays disabled while it is on.
+        let minimum_enabled = sd.size.control != Control::Off && !self.pressure_override("brush-size-ctl");
+        self.field(ui, tl!("Minimum Diameter"), &mut sd.size.minimum, dd.size.minimum, AMOUNT, minimum_enabled);
         // Tilt Scale applies with the size control on Pen Tilt (greyed out otherwise, like Photoshop).
         let tilt = sd.size.control == Control::PenTilt;
         self.field(ui, tl!("Tilt Scale"), &mut sd.tilt_scale, dd.tilt_scale, Shown::percent(0.0, 200.0), tilt);
