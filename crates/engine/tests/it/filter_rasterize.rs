@@ -3,6 +3,7 @@
 
 use photocraft_doc::LayerContent;
 use photocraft_engine::Session;
+use photocraft_engine::actions_cmds::{Action, ActionsExt};
 use serde_json::json;
 
 /// The issue's document: a 600×300 white canvas with an ellipse shape layer, active.
@@ -97,4 +98,21 @@ fn last_filter_on_a_shapes_mask_leaves_the_shape() {
     s.execute("filter.blur.gaussianBlur", json!({"radius": 4, "target": "mask"})).unwrap();
     s.execute("filter.lastFilter", json!({"target": "mask", "rasterize": true})).unwrap();
     assert!(active_is_shape(&s), "repeating a mask filter rasterized the shape");
+}
+
+fn allow_all(_: &str, _: &serde_json::Value) -> photocraft_engine::Result<()> {
+    Ok(())
+}
+
+#[test]
+fn a_rolled_back_rasterize_leaves_the_recording_the_users() {
+    let mut s = blob();
+    s.actions_mut().list.push(Action::new("A", vec![])).unwrap();
+    s.execute("actions.record", json!({"action": "A"})).unwrap();
+    // An automation request during the user's recording; its filter fails after rasterizing.
+    s.authorize = Some(allow_all);
+    assert!(s.execute("filter.lastFilter", json!({"rasterize": true})).is_err());
+    s.authorize = None;
+    let a = s.actions().list.actions().iter().find(|a| a.name == "A").unwrap();
+    assert!(!a.automation, "the rolled-back rasterize marked the recording as automation's");
 }

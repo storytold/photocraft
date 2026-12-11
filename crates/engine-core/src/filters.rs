@@ -299,6 +299,8 @@ pub(crate) fn rasterize_then_filter(s: &mut Session, id: &str, params: &Value, b
     let Some((command, layer)) = command else { return Some(s.dispatch(id, params, background)) };
     let checkpoint = s.active.and_then(|index| s.docs.get(index).map(|state| (index, state.clone())));
     let journal = s.journal.len();
+    // The rasterize step marks a recording automation's (`note_step_origin`); a rollback drops that step.
+    let provenance = s.recording.target.and_then(|(_, idx)| crate::actions_cmds::ActionsExt::actions(s).list.action(idx).map(|a| (idx, a.automation)));
     if let Err(e) = s.dispatch(command, json!({ "layer": layer.0 }), false) {
         return Some(Err(e));
     }
@@ -309,6 +311,9 @@ pub(crate) fn rasterize_then_filter(s: &mut Session, id: &str, params: &Value, b
     {
         s.docs[index] = state;
         s.journal.truncate(journal);
+        if let Some((idx, automation)) = provenance {
+            let _ = crate::actions_cmds::ActionsExt::actions_mut(s).list.set_automation(idx, automation);
+        }
     }
     Some(result)
 }
