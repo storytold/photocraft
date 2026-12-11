@@ -173,3 +173,23 @@ fn escape_after_enter_and_another_drag_restores_the_value_at_open() {
     assert_eq!(h.query_all_by_role(Role::Slider).count(), 0);
     assert_eq!(opacity(&h), at_open, "Escape restores the value at popup open");
 }
+
+/// Pressing the arrow and dragging is one gesture with the slider: its release closes the popup and keeps the value.
+#[test]
+fn a_drag_from_the_arrow_keeps_the_value_on_release() {
+    let mut h = bar();
+    let arrow = h.get_by_role_and_label(Role::Button, "Slider").rect().center();
+    h.hover_at(arrow);
+    h.drag_at(arrow);
+    h.run_steps(2);
+    for step in 1..=6 {
+        h.hover_at(arrow - vec2(10.0 * step as f32, 0.0));
+        h.run_steps(1);
+    }
+    let dragged = opacity(&h);
+    assert!(dragged < 100.0, "the drag moved the value: {dragged}");
+    h.drop_at(arrow - vec2(60.0, 0.0));
+    h.run_steps(5);
+    assert_eq!(h.query_all_by_role(Role::Slider).count(), 0, "the release closed the popup");
+    assert!((opacity(&h) - dragged).abs() < 0.01, "the release keeps the dragged value: {} vs {dragged}", opacity(&h));
+}

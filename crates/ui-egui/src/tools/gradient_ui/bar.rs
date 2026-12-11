@@ -1,6 +1,6 @@
 //! The Gradient tool's options-bar cells: Mode (live Gradient or Classic gradient), the gradient swatch and the arrow
-//! that opens the gradient presets, the style, and for the Classic gradient the blend mode and Opacity, then Reverse
-//! and Dither.
+//! that opens the gradient presets, the style, then Mode and Opacity when painting a layer mask or using Classic
+//! gradient, followed by Reverse and Dither.
 
 use craft::behavior::{IconId, NumberCodec};
 use craft::color_ui::ui::gradient::GradientStops;
@@ -16,6 +16,7 @@ use craft::ui::runtime::access::PopupKind;
 use craft::ui::runtime::env::{Env, Label};
 use craft::ui::text::NumberField;
 use photocraft_doc::BlendMode;
+use photocraft_engine::channel_cmds::ChannelTarget;
 use photocraft_engine::presets::PresetsExt;
 
 use super::{fill_layer_active, options_changed, stops};
@@ -78,7 +79,14 @@ pub(crate) fn bar(app: &mut PhotocraftApp, ui: &mut egui::Ui) {
     let words = Env::of(ui).words::<GradientFillWords>();
     let styles: Vec<Entry<GradientStyle>> = GradientStyle::ALL.iter().map(|style| Entry::new(*style, style.label(&words)).icon(style.icon())).collect();
     let modes = [Entry::new(false, tl!("Gradient").to_owned()), Entry::new(true, tl!("Classic gradient").to_owned())];
-    let pixels = crate::canvas::paint_target(app) == serde_json::json!("pixels");
+    let target = crate::canvas::paint_target(app);
+    let pixels = target.as_str() == Some("pixels");
+    // A hidden Gradient Fill still has a targetable mask, but keeps its Gradient-mode layout.
+    let mask_controls = target.as_str() == Some("mask")
+        && app.session.active().is_some_and(|st| {
+            !matches!(st.channel_view.target, ChannelTarget::VectorMask)
+                && st.active_layer.and_then(|id| st.doc.layer(id)).is_some_and(|layer| super::fill_of(layer).is_none())
+        });
     let blends = mode_entries(app);
     let open_editor;
     let presets;
@@ -103,7 +111,7 @@ pub(crate) fn bar(app: &mut PhotocraftApp, ui: &mut egui::Ui) {
         if let Some(next) = Segmented::new(Label::from(tl!("Gradient style").to_string()), Bind::given(style), &styles).show(ui).value().copied() {
             app.ui.tool_options.gradient_style = stops::style_name(next).to_owned();
         }
-        if classic {
+        if classic || mask_controls {
             let fill_opacity = app.ui.tool_options.fill_opacity;
             {
                 let o = &app.ui.tool_options;
@@ -121,11 +129,11 @@ pub(crate) fn bar(app: &mut PhotocraftApp, ui: &mut egui::Ui) {
             }
             labelled(ui, tl!("Opacity"), |ui| {
                 let reader = Env::of(ui).units().reader(None);
-                let decimal = reader.decimal_separator();
-                // Three decimals, as the field writes without a codec.
-                let codec = NumberCodec::new(reader, 3).parse_with(move |text| opacity_typed(text, decimal));
-                // The overlay layer takes Escape and a press outside out of the input, so a close with no Enter and no
-                // press outside the popup is the Escape (the press is read from the pointer's own record, not egui's).
+                // The codec displays existing fractional values; the field rounds typed commits.
+                let codec = NumberCodec::new(reader, 3).filtered_decimal();
+                // The overlay layer takes Escape and a press outside out of the input, so a close with no Enter, no pointer
+                // release and no press outside the popup is the Escape (the press is read from the pointer's own record,
+                // not egui's).
                 // The value to restore is the one shown while no keys popup was open: the value at the moment it opened (#18643).
                 let escape_key = ui.make_persistent_id("classic_gradient_opacity_escape");
                 let keys_filter = craft::ui::runtime::overlay::OpenFilter::Keys;
@@ -136,12 +144,15 @@ pub(crate) fn bar(app: &mut PhotocraftApp, ui: &mut egui::Ui) {
                 }
                 let shown = NumberField::new(tl!("Opacity").to_owned(), Bind::given(Some(f64::from(fill_opacity))))
                     .range(1.0..=100.0)
+                    .commit_decimals(0)
                     .unit("%")
                     .scrub_by_label()
                     .popup_slider(1.0..=100.0)
                     .codec(codec)
                     .show(ui);
                 let open_after = craft::ui::runtime::overlay::any_open(ui.ctx(), keys_filter);
+                // A drag from the arrow closes the popup with its release, which is not an Escape.
+                let released = ui.input(|i| i.pointer.primary_released());
                 if let Some(next) = shown.value().copied().flatten() {
                     app.ui.tool_options.fill_opacity = next as f32;
                 }
@@ -161,8 +172,9 @@ pub(crate) fn bar(app: &mut PhotocraftApp, ui: &mut egui::Ui) {
                 // Enter accepts the slider value. The popup may close a pass after the key that asked for it.
                 held.accepted |= held.ours && enter;
                 if held.ours && !open_after {
-                    // The popup closes by Escape without a press outside it; a click away or Enter keeps the slider value.
-                    if !held.clicked_away && !held.accepted {
+                    // A click away, Enter or the release of a drag keeps the slider value; only Escape restores. The popup
+                    // may close a pass after the release.
+                    if !held.clicked_away && !held.accepted && !released && !held.released {
                         app.ui.tool_options.fill_opacity = held.at_open;
                     }
                     held.ours = false;
@@ -170,6 +182,7 @@ pub(crate) fn bar(app: &mut PhotocraftApp, ui: &mut egui::Ui) {
                     held.clicked_away = false;
                 }
                 held.was_open = open_after;
+                held.released = released;
                 ui.data_mut(|d| d.insert_temp(escape_key, held));
             });
         }
@@ -196,6 +209,8 @@ pub(crate) fn bar(app: &mut PhotocraftApp, ui: &mut egui::Ui) {
 /// The classic gradient Opacity popup slider's Escape restore state (#18643).
 #[derive(Clone, Copy, Debug, Default)]
 struct OpacityBeforePopup {
+    /// The primary button was released on the last pass.
+    released: bool,
     /// Opacity as of the last pass with no keys popup open: the value when the popup opened.
     at_open: f32,
     /// The open keys popup is this field's slider.
@@ -278,20 +293,17 @@ fn preset_picker(app: &mut PhotocraftApp, ui: &mut egui::Ui, at: egui::Pos2) {
 }
 
 #[cfg(test)]
+#[path = "../../gradient_opacity_whole_numbers_tests.rs"]
+mod gradient_opacity_whole_numbers_tests;
+
+#[cfg(test)]
 #[path = "../../gradient_mask_target_greyed_modes_tests.rs"]
 mod gradient_mask_target_greyed_modes_tests;
 
 #[cfg(test)]
+#[path = "../gradient_bar_mask_target_tests.rs"]
+mod gradient_bar_mask_target_tests;
+
+#[cfg(test)]
 #[path = "../../gradient_opacity_text_filter_tests.rs"]
 mod gradient_opacity_text_filter_tests;
-
-/// The Classic Opacity field's reading of typed text (#18642): every character but the ASCII digits, `-` and the
-/// locale's decimal separator `decimal` is dropped first, so "a7" is 7, "1e2" is 12 and, with a decimal comma, "33.6"
-/// is 336. `None` when no digit is typed or what is left is not one number.
-pub(crate) fn opacity_typed(text: &str, decimal: char) -> Option<f64> {
-    if !text.chars().any(|c| c.is_ascii_digit()) {
-        return None;
-    }
-    let kept: String = text.chars().filter(|&c| c.is_ascii_digit() || c == '-' || c == decimal).map(|c| if c == decimal { '.' } else { c }).collect();
-    kept.parse::<f64>().ok().filter(|v| v.is_finite())
-}
