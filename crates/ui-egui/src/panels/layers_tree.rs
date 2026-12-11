@@ -597,7 +597,16 @@ impl LayerTree for PhotoLayers {
             (adjustments, styles)
         });
         footer.adjustment_menu = adjustments;
-        footer.style_menu = styles;
+        // The ten effect entries are check items, ticked when the active layer already has that effect, like the
+        // fx-badge menu on the layer's own row.
+        let has = |kind: &str| active.is_some_and(|l| l.effects.items.iter().any(|e| photocraft_engine::layer_style::kind_of(e) == kind));
+        footer.style_menu = styles
+            .into_iter()
+            .map(|entry| match entry.value().filter(|k| crate::layer_style::KINDS.iter().any(|(c, _)| c == *k)).map(|k| has(k)) {
+                Some(on) => entry.checked(on),
+                None => entry,
+            })
+            .collect();
         footer
     }
 
