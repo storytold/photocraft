@@ -33,8 +33,8 @@ pub(super) fn tab_widths(layout: &Layout<RunBrush>, tabs: &[usize], styles: &[Ch
                 continue;
             }
             seen.push(run.index());
-            for c in run.visual_clusters() {
-                let scale = styles.get(c.first_style().brush.0 as usize).map_or(1.0, |st| if st.horizontal_scale > 0.0 { st.horizontal_scale } else { 1.0 });
+            let scales = super::lines::cluster_scales(run, styles);
+            for (c, &scale) in run.visual_clusters().zip(&scales) {
                 let advance = c.advance();
                 match tabs.binary_search(&c.text_range().start).ok().and_then(|i| out.get_mut(i)) {
                     Some(t) => {

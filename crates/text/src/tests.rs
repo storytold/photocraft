@@ -4039,3 +4039,35 @@ fn horizontally_scaled_text_keeps_its_alignment() {
         }
     }
 }
+
+/// A ligature drawn across a horizontal-scale change (Inter's `->` is one glyph, scaled by its
+/// first character's style) keeps its carets ending where the right-aligned line ends.
+#[test]
+fn ligature_across_scale_change_keeps_carets_on_the_line() {
+    let mut e = TextEngine::new();
+    let base = CharStyle { font_family: "Inter".into(), size_pt: 20.0, ..Default::default() };
+    let runs = vec![TextRun { len: 1, style: CharStyle { horizontal_scale: 1.5, ..base.clone() } }, TextRun { len: 1, style: base }];
+    let t = TextLayer { text: "->".into(), runs, ..Default::default() };
+    let l = e.layout(&with_para(t, ParagraphStyle { align: TextAlign::Right, ..Default::default() }), 72.0);
+    assert!(l.glyphs.len() < l.clusters.len(), "the arrow is one ligature glyph: {:?}", l.glyph_ranges);
+    let ln = &l.lines[0];
+    let end = l.clusters.iter().map(|c| c.x + c.advance).fold(f32::MIN, f32::max);
+    assert!((end - ln.x1).abs() < 0.01, "carets end at {end}, {ln:?}");
+}
+
+/// A right-aligned or centred box line wider than the box starts at the box edge, as unscaled
+/// text does, when a later line of its paragraph (wrapped at the word) is horizontally scaled.
+#[test]
+fn overflowing_line_stays_at_box_edge_beside_scaled_text() {
+    let mut e = TextEngine::new();
+    let base = CharStyle { font_family: "Inter".into(), size_pt: 20.0, ..Default::default() };
+    let boxed = TextShape::Box { x: 0.0, y: 0.0, width: 1.0, height: 200.0 };
+    let runs = vec![TextRun { len: 2, style: base.clone() }, TextRun { len: 1, style: CharStyle { horizontal_scale: 1.5, ..base } }];
+    for align in [TextAlign::Right, TextAlign::Center] {
+        let t = TextLayer { text: "W i".into(), runs: runs.clone(), shape: boxed.clone(), ..Default::default() };
+        let l = e.layout(&with_para(t, ParagraphStyle { align, ..Default::default() }), 72.0);
+        let ln = &l.lines[0];
+        assert!(ln.x1 - ln.x0 > 1.0, "{align:?}: the W is wider than the box: {ln:?}");
+        assert!(ln.x0.abs() < 0.01, "{align:?}: the overflowing line starts at the box edge: {ln:?}");
+    }
+}
