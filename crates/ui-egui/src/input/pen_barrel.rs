@@ -23,6 +23,19 @@ pub struct BarrelInput {
     pub tipless: bool,
 }
 
+/// The modifiers held at the end of the frame's raw input: its last change, else the state it came with. The hook runs
+/// before egui takes the batch, so the context still has the last pass's.
+pub(crate) fn batch_modifiers(raw: &egui::RawInput) -> Modifiers {
+    raw.events
+        .iter()
+        .rev()
+        .find_map(|e| match e {
+            Event::ModifiersChanged(m) => Some(*m),
+            _ => None,
+        })
+        .unwrap_or(raw.modifiers)
+}
+
 /// A pen wobbles while it taps: moves this close to a right press (in points) are held back, so
 /// the tap stays a click (egui counts 6 points of movement as a drag). Farther, it is a right-drag.
 const JITTER: f32 = 12.0;
@@ -61,6 +74,9 @@ impl BarrelRightClick {
         if let Some(r) = self.press.as_mut() {
             r.tipless &= input.tipless;
         }
+        // A contact that also lifts in this batch is over before the pen's pressure is read, so that reading (0 once
+        // the tip is up) cannot tell a tap from a press in the air: its moves decide, as for a tap.
+        let lifts = events.iter().any(|e| matches!(e, Event::PointerButton { button: PointerButton::Primary, pressed: false, .. }));
         let mut out = Vec::with_capacity(events.len() + 3);
         for e in events.drain(..) {
             match e {
@@ -77,7 +93,7 @@ impl BarrelRightClick {
                     out.push(e);
                 }
                 Event::PointerButton { pos, button: PointerButton::Primary, pressed: true, modifiers } if active && self.press.is_none() => {
-                    self.press = Some(RightPress { origin: pos, dragging: false, tipless: input.tipless });
+                    self.press = Some(RightPress { origin: pos, dragging: false, tipless: input.tipless && !lifts });
                     self.used = true;
                     self.last_pos = Some(pos);
                     out.push(Event::PointerButton { pos, button: PointerButton::Secondary, pressed: true, modifiers });
@@ -174,6 +190,16 @@ mod tests {
         assert_eq!(run(&mut b, NONE, vec![moved(210.0)]), vec![moved(210.0)], "later moves pass again");
     }
 
+    /// A drag made with the button held whose press and release land in one batch reads pressure 0 (the tip is up
+    /// again by then): it is still a right-drag, not a press in the air.
+    #[test]
+    fn a_whole_drag_in_one_batch_stays_a_right_drag() {
+        let mut b = BarrelRightClick::default();
+        let in_air = BarrelInput { tipless: true, ..HELD };
+        let got = run(&mut b, in_air, vec![button(50.0, PointerButton::Primary, true), moved(80.0), button(80.0, PointerButton::Primary, false)]);
+        assert_eq!(got, vec![button(50.0, PointerButton::Secondary, true), moved(80.0), button(80.0, PointerButton::Secondary, false)]);
+    }
+
     #[test]
     fn a_right_press_whose_tip_presses_after_all_may_drag_again() {
         let mut b = BarrelRightClick::default();
@@ -189,6 +215,15 @@ mod tests {
         let got = run(&mut b, CLICK, vec![]);
         assert_eq!(got, vec![moved(70.0), button(70.0, PointerButton::Secondary, true), button(70.0, PointerButton::Secondary, false)]);
         assert_eq!(run(&mut b, NONE, vec![]), vec![], "once");
+    }
+
+    /// Ctrl going down in the same batch as the driver's click is held for that click.
+    #[test]
+    fn a_batchs_own_modifier_change_wins_over_the_state_it_came_with() {
+        let raw = egui::RawInput { modifiers: Modifiers::NONE, events: vec![Event::ModifiersChanged(Modifiers::CTRL)], ..Default::default() };
+        assert!(batch_modifiers(&raw).ctrl);
+        let raw = egui::RawInput { modifiers: Modifiers::SHIFT, ..Default::default() };
+        assert!(batch_modifiers(&raw).shift, "without a change, the batch's state");
     }
 
     #[test]

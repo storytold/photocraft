@@ -343,7 +343,7 @@ impl eframe::App for PhotocraftApp {
         // The pen's barrel button is the right button (Windows Ink drops it; pen_barrel.rs).
         if let Some(read) = self.services.pen_barrel.as_mut() {
             let input = read();
-            let modifiers = ctx.input(|i| i.modifiers);
+            let modifiers = crate::pen_barrel::batch_modifiers(raw_input);
             self.stylus.barrel.apply(input, &mut raw_input.events, modifiers);
         }
         // A pen held still is no touch screen's press-and-hold right click (stylus.rs).
