@@ -970,8 +970,11 @@ fn shape_picker_data(session: &photocraft_engine::Session) -> (Vec<(String, Vec<
     let all = photocraft_engine::presets::shapes::all_groups(session);
     let keys = shape_keys(&all);
     let library = session.presets().shapes.len();
-    let mut groups: Vec<(String, Vec<Swatch>)> =
-        all.into_iter().zip(keys).map(|(group, keys)| (group.name, keys.into_iter().zip(group.items).map(|(key, shape)| shape_swatch(key, shape)).collect())).collect();
+    let mut groups: Vec<(String, Vec<Swatch>)> = all
+        .into_iter()
+        .zip(keys)
+        .map(|(group, keys)| (group.name, keys.into_iter().zip(group.items).map(|(key, shape)| shape_swatch(key, shape)).collect()))
+        .collect();
     // `all_groups` adds the defined shapes as one last group, after the library's.
     let top = if groups.len() > library { groups.pop().map(|(_, shapes)| shapes).unwrap_or_default() } else { Vec::new() };
     (groups, top)
