@@ -1,7 +1,7 @@
 //! Edit › Free Transform / Transform: projective transforms of layers (and the selection).
 
 use photocraft_algo::transform::{
-    Homography, Interp, WARP_REACH, warp_output_clipped, warp_output_size, warp_surface, warp_surface_in_canvas_with, warp_surface_with,
+    Homography, Interp, WARP_REACH, warp_output_clipped, warp_output_size, warp_surface, warp_surface_in_canvas, warp_surface_in_canvas_with, warp_surface_with,
 };
 use photocraft_color::{ColorMode, PixelFormat, SampleType};
 use photocraft_doc::{Document, Layer, LayerContent, LayerId, Locks};
@@ -92,6 +92,12 @@ pub(crate) fn whole_layer_bounds(doc: &Document, layer: &Layer) -> Rect {
 /// Warp a surface whose pixels outside the content read as `default` (masks, selections):
 /// warp the content with alpha, then flatten back onto the default value.
 pub fn warp_gray(s: &Surface, h: &Homography, interp: Interp) -> Result<Surface> {
+    warp_gray_in(s, h, interp, None)
+}
+
+/// [`warp_gray`] whose downscale repeats `canvas`'s edge, when given, instead of fading to the
+/// default, as the pixels it masks do (Convert to Layers, #16932).
+fn warp_gray_in(s: &Surface, h: &Homography, interp: Interp, canvas: Option<Rect>) -> Result<Surface> {
     let default = s.default_pixel().first().copied().unwrap_or(0.0);
     let fmt = s.format();
     let src = s.content_bounds();
@@ -110,7 +116,10 @@ pub fn warp_gray(s: &Surface, h: &Homography, interp: Interp) -> Result<Surface>
         px.copy_from_slice(&[*g, 1.0]);
     }
     tmp.try_write_region(src, &lifted)?;
-    let w = warp_surface(&tmp, src, h, interp)?;
+    let w = match canvas {
+        Some(canvas) => warp_surface_in_canvas(&tmp, src, h, interp, canvas)?,
+        None => warp_surface(&tmp, src, h, interp)?,
+    };
     // Certify the actual bilinear output of an integral move of a proven rectangle.
     let preserve_proof = interp == Interp::Bilinear
         && matches!(h.0, [1.0, 0.0, dx, 0.0, 1.0, dy, 0.0, 0.0, 1.0] if dx.fract() == 0.0 && dy.fract() == 0.0)
@@ -534,7 +543,8 @@ struct LayerInterpolation {
     pixels: Interp,
     other: Interp,
     smart_placement: Option<Interp>,
-    /// The canvas whose edge a pixel layer's downscale repeats instead of fading (Convert to Layers).
+    /// The canvas whose edge a pixel layer's downscale, and its linked mask's, repeats instead of
+    /// fading (Convert to Layers).
     canvas: Option<Rect>,
 }
 
@@ -666,7 +676,7 @@ fn apply_transform(
     {
         m.surface = match mask_sel {
             Some(sel) => warp_gray_selected(&m.surface, sel, h, interp.pixels)?,
-            None => warp_gray(&m.surface, h, interp.pixels)?,
+            None => warp_gray_in(&m.surface, h, interp.pixels, interp.canvas)?,
         };
     }
     if let Some(vm) = l.vector_mask.as_mut()
