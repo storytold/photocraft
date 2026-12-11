@@ -273,6 +273,7 @@ fn options_bar_edits_are_one_set_brush_per_gesture() {
     let n = h.state().session.journal.len();
     h.run_steps(3);
     assert_eq!(h.state().session.journal.len(), n, "showing the bar issues nothing");
+    let initial_brush = (*h.state().session.tools.brush).clone();
     // Drag the Opacity field left: many frames, one journal entry.
     let label = caption_rect(&h, "Opacity");
     let start = egui::pos2(label.right() + 40.0, label.center().y);
@@ -306,9 +307,10 @@ fn options_bar_edits_are_one_set_brush_per_gesture() {
     assert_eq!(h.state().session.tools.brush.pressure_size, !was);
     assert_eq!(h.state().session.journal.len(), n + 2);
     assert_eq!(h.state().session.journal.last().unwrap().1["brush"], json!({"pressureSize": !was}));
-    // Replaying the journal gives the same brush.
+    // Replay the two sparse brush edits from the same preset the Options bar started with.
     let mut s = photocraft_engine::Session::new();
-    for (id, p) in &h.state().session.journal {
+    *s.tools.brush = initial_brush;
+    for (id, p) in &h.state().session.journal[n..] {
         s.execute(id, p.clone()).unwrap();
     }
     assert_eq!(*s.tools.brush, *h.state().session.tools.brush);
@@ -672,11 +674,13 @@ fn options_pane_does_not_repeat_the_selected_sections_name() {
 }
 
 #[test]
-fn f5_edits_the_default_brush_with_every_section() {
+fn f5_edits_a_brush_with_disabled_sections() {
     let mut h = app_harness();
+    // This test exercises enabling a section; the Brush preset enables it by default (#17626).
+    h.state_mut().run("tools.setBrush", json!({"brush": {"shapeDynamics": {"enabled": false}}})).unwrap();
     assert!(!crate::panels::panel_docking::is_shown(h.state(), "brushSettings"));
     let fresh = (*h.state().session.tools.brush).clone();
-    assert!(!fresh.shape_dynamics.enabled && !fresh.transfer.enabled, "the default round brush has no dynamics yet");
+    assert!(!fresh.shape_dynamics.enabled && !fresh.transfer.enabled, "the fixture starts with both tested sections disabled");
     h.key_press(egui::Key::F5);
     h.run_steps(3);
     assert!(crate::panels::panel_docking::is_shown(h.state(), "brushSettings"), "F5 shows Brush Settings");
@@ -776,7 +780,7 @@ fn fixed_size_shows_and_takes_the_unit_picked_on_its_fields() {
     let has = |h: &Harness<'static, Box<PhotocraftApp>>, v: f64| h.query_all_by_role(Role::SpinButton).any(|n| n.accesskit_node().numeric_value() == Some(v));
     assert!(has(&h, 100.0) && has(&h, 50.0));
 
-    // A right-click on Width lists the units; Millimeters shows both sides in mm.
+    // A right-click on Width lists the units; Millimeters shows Width in mm, Height keeps its own unit (#18145).
     h.query_all_by_role(Role::SpinButton).find(|n| n.accesskit_node().numeric_value() == Some(100.0)).unwrap().click_secondary();
     h.run_steps(3);
     h.get_by_label("Millimeters").click();
@@ -784,7 +788,7 @@ fn fixed_size_shows_and_takes_the_unit_picked_on_its_fields() {
     let o = &h.state().ui.tool_options;
     assert_eq!(o.marquee_unit, "mm");
     assert_eq!((o.marquee_width, o.marquee_height), (100.0, 50.0), "the size itself stays in pixels");
-    assert!(has(&h, 10.0) && has(&h, 5.0), "100 x 50 px at 254 ppi is 10 x 5 mm");
+    assert!(has(&h, 10.0) && has(&h, 50.0), "100 px at 254 ppi is 10 mm; Height stays 50 px");
 
     // A number typed now is in mm.
     let field = h.query_all_by_role(Role::SpinButton).position(|n| n.accesskit_node().numeric_value() == Some(10.0)).unwrap();
@@ -800,7 +804,7 @@ fn fixed_size_shows_and_takes_the_unit_picked_on_its_fields() {
 
     // Entering and leaving a field without an edit keeps the pixels, even where the unit rounds
     // them (50 px at 254 ppi is 0.197 in, which reads back as 50.038 px).
-    h.query_all_by_role(Role::SpinButton).find(|n| n.accesskit_node().numeric_value() == Some(5.0)).unwrap().click_secondary();
+    h.query_all_by_role(Role::SpinButton).find(|n| n.accesskit_node().numeric_value() == Some(50.0)).unwrap().click_secondary();
     h.run_steps(3);
     h.get_by_label("Inches").click();
     h.run_steps(4);
@@ -809,7 +813,7 @@ fn fixed_size_shows_and_takes_the_unit_picked_on_its_fields() {
     h.run_steps(2);
     h.key_press(egui::Key::Enter);
     h.run_steps(3);
-    assert_eq!(h.state().ui.tool_options.marquee_unit, "inches");
+    assert_eq!(h.state().ui.tool_options.marquee_height_unit(), "inches");
     assert_eq!(h.state().ui.tool_options.marquee_height, 50.0);
 }
 
