@@ -267,7 +267,6 @@ pub fn open_bytes_as_with_options(
     if let Some(st) = s.active_mut() {
         st.source_read_only = r.source_read_only;
     }
-    let mut warnings = r.warnings;
     if let Some(settings) = raw_settings
         && let Some(notice) = super::raw_open::finish(s, settings)?
     {
