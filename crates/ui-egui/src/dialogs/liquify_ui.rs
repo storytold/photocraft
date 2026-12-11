@@ -538,9 +538,144 @@ impl Engine {
 
 /// The backdrop the workspace shows, rendered by the app.
 struct Backdrop {
-    image: Option<ColorImage>,
+    image: Option<BackdropPixels>,
     canvas: Rect,
     revision: u64,
+}
+
+/// Show Backdrop's picture over the canvas, premultiplied, as levels: the first at document resolution, each next one
+/// box-averaged by 2 from the one before. A read at factor 2^n with a region on that level's grid is a copy of
+/// level n's rows, so the backdrop costs no more to draw than a point-sampled copy while every texel stays the
+/// average of the pixels it covers.
+struct BackdropPixels {
+    levels: Vec<Grid>,
+}
+
+/// Premultiplied pixels, row-major.
+struct Grid {
+    w: usize,
+    h: usize,
+    px: Vec<Color32>,
+}
+
+impl Grid {
+    /// The average of the pixels in `x0..x1` × `y0..y1`; pixels outside the grid count as transparent.
+    fn average(&self, x0: i32, y0: i32, x1: i32, y1: i32) -> Color32 {
+        let area = i64::from(x1) - i64::from(x0);
+        let area = area * (i64::from(y1) - i64::from(y0));
+        if area <= 0 {
+            return Color32::TRANSPARENT;
+        }
+        let clip = |v: i32, max: usize| v.clamp(0, max as i32) as usize;
+        let (cx0, cx1, cy0, cy1) = (clip(x0, self.w), clip(x1, self.w), clip(y0, self.h), clip(y1, self.h));
+        let mut sum = [0u64; 4];
+        for row in self.px.chunks_exact(self.w.max(1)).take(cy1).skip(cy0) {
+            for p in &row[cx0..cx1] {
+                for (s, c) in sum.iter_mut().zip(p.to_array()) {
+                    *s += u64::from(c);
+                }
+            }
+        }
+        let area = area as u64;
+        let [r, g, b, a] = sum.map(|s| ((s + area / 2) / area) as u8);
+        Color32::from_rgba_premultiplied(r, g, b, a)
+    }
+
+    /// This grid box-averaged by 2 each way; an odd last row or column counts the pixels past the edge as
+    /// transparent, so its coverage stays partial as a read at level 0 would give it.
+    fn halved(&self) -> Grid {
+        let (w, h) = (self.w.div_ceil(2), self.h.div_ceil(2));
+        let mut px = vec![Color32::TRANSPARENT; w * h];
+        let fill = |y: usize, row: &mut [Color32]| {
+            for (x, o) in row.iter_mut().enumerate() {
+                let (x0, y0) = (x as i32 * 2, y as i32 * 2);
+                *o = self.average(x0, y0, x0 + 2, y0 + 2);
+            }
+        };
+        #[cfg(not(target_arch = "wasm32"))]
+        {
+            use rayon::prelude::*;
+            px.par_chunks_mut(w.max(1)).enumerate().for_each(|(y, row)| fill(y, row));
+        }
+        #[cfg(target_arch = "wasm32")]
+        px.chunks_mut(w.max(1)).enumerate().for_each(|(y, row)| fill(y, row));
+        Grid { w, h, px }
+    }
+}
+
+impl BackdropPixels {
+    /// `px` (straight RGBA, `w` × `h`) premultiplied, with its halved levels down to one pixel.
+    fn new(px: &[[f32; 4]], w: usize, h: usize) -> Option<BackdropPixels> {
+        if w == 0 || h == 0 || w.checked_mul(h) != Some(px.len()) {
+            return None;
+        }
+        let byte = |v: f32| (v.clamp(0.0, 1.0) * 255.0).round() as u8;
+        let premultiply = |p: &[f32; 4]| {
+            let a = p[3].clamp(0.0, 1.0);
+            Color32::from_rgba_premultiplied(byte(p[0] * a), byte(p[1] * a), byte(p[2] * a), byte(a))
+        };
+        #[cfg(not(target_arch = "wasm32"))]
+        let full = {
+            use rayon::prelude::*;
+            px.par_iter().map(premultiply).collect()
+        };
+        #[cfg(target_arch = "wasm32")]
+        let full = px.iter().map(premultiply).collect();
+        let mut levels = vec![Grid { w, h, px: full }];
+        while let Some(last) = levels.last().filter(|g| g.w > 1 || g.h > 1) {
+            let next = last.halved();
+            levels.push(next);
+        }
+        Some(BackdropPixels { levels })
+    }
+
+    /// Writes `region` (document pixels, relative to the canvas's corner) into `out`, one texel per `factor`
+    /// pixels, each the average of the pixels it covers.
+    fn read(&self, region: PixelRect, factor: u32, out: &mut ColorImage) {
+        let factor = factor.clamp(1, 1 << 30);
+        // The coarsest level whose pixels tile the texels exactly: 2^n dividing `factor` and the region's corner,
+        // so no texel takes in a document pixel outside its own footprint.
+        let level = factor.trailing_zeros().min(region.x0.trailing_zeros()).min(region.y0.trailing_zeros()) as usize;
+        let level = level.min(self.levels.len().saturating_sub(1));
+        let Some(grid) = self.levels.get(level) else { return };
+        let step = 1i32 << level;
+        let per_texel = (factor >> level) as i32;
+        let ow = out.size[0].max(1);
+        let (gx, gy) = (region.x0.div_euclid(step), region.y0.div_euclid(step));
+        let fill = |oy: usize, row: &mut [Color32]| {
+            if per_texel == 1 {
+                // Texel = level pixel: copy the part of the row inside the grid.
+                row.fill(Color32::TRANSPARENT);
+                let y = gy.saturating_add(oy as i32);
+                if y < 0 || y as usize >= grid.h {
+                    return;
+                }
+                let (from, to) = (gx.max(0), gx.saturating_add(row.len() as i32).min(grid.w as i32));
+                if from < to {
+                    let src = &grid.px[y as usize * grid.w..][from as usize..to as usize];
+                    row[(from - gx) as usize..(to - gx) as usize].copy_from_slice(src);
+                }
+                return;
+            }
+            // The level pixels texel `i` from level pixel `start` covers.
+            let cells = |start: i32, i: usize| {
+                let c0 = start.saturating_add((i as i32).saturating_mul(per_texel));
+                (c0, c0.saturating_add(per_texel))
+            };
+            let (y0, y1) = cells(gy, oy);
+            for (ox, o) in row.iter_mut().enumerate() {
+                let (x0, x1) = cells(gx, ox);
+                *o = grid.average(x0, y0, x1, y1);
+            }
+        };
+        #[cfg(not(target_arch = "wasm32"))]
+        {
+            use rayon::prelude::*;
+            out.pixels.par_chunks_mut(ow).enumerate().for_each(|(y, row)| fill(y, row));
+        }
+        #[cfg(target_arch = "wasm32")]
+        out.pixels.chunks_mut(ow).enumerate().for_each(|(y, row)| fill(y, row));
+    }
 }
 
 /// The warped proxy as the workspace's picture.
@@ -616,25 +751,13 @@ impl RasterSource for BackdropView {
 
     fn read(&self, region: PixelRect, factor: u32, out: &mut ColorImage) {
         let b = lock(&self.0);
-        let factor = factor.max(1) as i32;
-        let [ow, oh] = out.size;
-        let Some(img) = &b.image else { return };
-        let [iw, ih] = img.size;
-        let (cw, ch) = (b.canvas.width().max(1) as i64, b.canvas.height().max(1) as i64);
-        for oy in 0..oh {
-            let y = region.y0 + oy as i32 * factor;
-            for ox in 0..ow {
-                let x = region.x0 + ox as i32 * factor;
-                let inside = x >= b.canvas.x0 && x < b.canvas.x1 && y >= b.canvas.y0 && y < b.canvas.y1;
-                out.pixels[oy * ow + ox] = if inside {
-                    let ix = ((i64::from(x - b.canvas.x0) * iw as i64) / cw).clamp(0, iw as i64 - 1) as usize;
-                    let iy = ((i64::from(y - b.canvas.y0) * ih as i64) / ch).clamp(0, ih as i64 - 1) as usize;
-                    img.pixels[iy * iw + ix]
-                } else {
-                    Color32::TRANSPARENT
-                };
-            }
-        }
+        let Some(img) = &b.image else {
+            out.pixels.fill(Color32::TRANSPARENT);
+            return;
+        };
+        let (dx, dy) = (b.canvas.x0, b.canvas.y0);
+        let local = PixelRect::new(region.x0.saturating_sub(dx), region.y0.saturating_sub(dy), region.x1.saturating_sub(dx), region.y1.saturating_sub(dy));
+        img.read(local, factor, out);
     }
 }
 
@@ -964,13 +1087,10 @@ pub(crate) fn describe(app: &PhotocraftApp) -> Option<Value> {
 /// The backdrop for Show Backdrop › Use `of`: the document as it is (All Layers, the liquified
 /// layer's own pixels included, as in Photoshop) or that one layer alone. A layer that is gone
 /// shows All Layers.
-fn load_backdrop(app: &PhotocraftApp, of: Option<u64>, canvas: Rect) -> Option<ColorImage> {
+fn load_backdrop(app: &PhotocraftApp, of: Option<u64>, canvas: Rect) -> Option<BackdropPixels> {
     let st = app.session.active()?;
     let buf = photocraft_compose::render(&backdrop_doc(&st.doc, of), canvas);
-    let mut s = photocraft_raster::Surface::new(photocraft_color::PixelFormat::RGBA8);
-    let flat: Vec<f32> = buf.px.iter().flat_map(|p| *p).collect();
-    s.write_region(canvas, &flat);
-    Some(crate::distort_ui::surface_image(&s, canvas, PROXY_SIDE))
+    BackdropPixels::new(&buf.px, canvas.width() as usize, canvas.height() as usize)
 }
 
 /// The document [`load_backdrop`] renders for Use `of`.

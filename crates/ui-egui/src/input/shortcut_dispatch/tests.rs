@@ -30,13 +30,15 @@ fn realistic() -> photocraft_engine::Session {
     s.execute("file.new", json!({"width": 240, "height": 160})).unwrap();
     s.execute("layer.new.layer", json!({"name": "in-group"})).unwrap();
     s.execute("layer.groupLayers", json!({"name": "group"})).unwrap();
+    // Group Layers opens a one-layer group; close it so the layers created next stay at the root.
+    let group = s.active().unwrap().active_layer.unwrap();
+    s.execute("layer.setExpanded", json!({"layer": group.0, "expanded": false})).unwrap();
     s.execute("type.create", json!({"x": 20, "y": 60, "text": "Hello"})).unwrap();
     let paint = s.execute("layer.new.layer", json!({"name": "paint"})).unwrap()["layer"].as_u64().unwrap();
     s.execute("select.rect", json!({"x": 20, "y": 20, "width": 80, "height": 60})).unwrap();
     s.execute("edit.fill", json!({"color": "#3070c0"})).unwrap();
     s.execute("layer.select", json!({"layer": paint})).unwrap();
-    // Group Layers makes a collapsed group; open it so the panel shows the layer inside. (Opened
-    // last: an open active group would take the new layers above inside it, as in Photoshop.)
+    // Open every group last so the panel shows the layer inside, and the rows the walk expects.
     s.execute("layer.setExpanded", json!({"all": true, "expanded": true})).unwrap();
     s
 }
@@ -98,6 +100,73 @@ fn press(h: &mut Harness<'_, Box<PhotocraftApp>>, sc: &str) {
         egui::Event::ModifiersChanged(Modifiers::NONE),
     ]);
     h.run_steps(2);
+}
+
+#[test]
+fn brush_bracket_repeats_step_size_and_hardness() {
+    let mut h = harness();
+    h.state_mut().ui.tool = Tool::Brush;
+    h.run_steps(2);
+    h.state_mut().run("tools.setBrush", json!({"size": 13.0, "hardness": 0.5})).unwrap();
+    let tip = |h: &Harness<'_, Box<PhotocraftApp>>| {
+        let brush = &h.state().session.tools.brush;
+        (brush.size, brush.hardness)
+    };
+    let send = |h: &mut Harness<'_, Box<PhotocraftApp>>, key, modifiers, pressed, repeat| {
+        h.event(egui::Event::ModifiersChanged(modifiers));
+        h.event(egui::Event::Key { key, physical_key: None, pressed, repeat, modifiers });
+        h.run_steps(2);
+    };
+    // Each step moves the size or the hardness in its direction, on the press and again on every repeat.
+    let stepped = |h: &mut Harness<'_, Box<PhotocraftApp>>, key, modifiers, repeat, hardness: bool, up: bool, what: &str| {
+        let pick = |tip: (f32, f32)| if hardness { tip.1 } else { tip.0 };
+        let before = pick(tip(h));
+        send(h, key, modifiers, true, repeat);
+        let after = pick(tip(h));
+        assert!(if up { after > before } else { after < before }, "{key:?}: {what} (from {before} to {after})");
+    };
+    // A repeat steps the tip exactly as far as a fresh press from the same tip does: not twice, not by another amount.
+    let cycle = |h: &mut Harness<'_, Box<PhotocraftApp>>, key, modifiers, hardness: bool, up: bool| {
+        stepped(h, key, modifiers, false, hardness, up, "initial press");
+        let pressed = tip(h);
+        stepped(h, key, modifiers, true, hardness, up, "repeat while held");
+        let repeated = tip(h);
+        send(h, key, modifiers, false, false);
+        assert_eq!(tip(h), repeated, "{key:?}: release leaves the tip alone");
+        h.state_mut().run("tools.setBrush", json!({"size": pressed.0, "hardness": pressed.1})).unwrap();
+        send(h, key, modifiers, true, false);
+        assert_eq!(tip(h), repeated, "{key:?}: a repeat steps like one press");
+        send(h, key, modifiers, false, false);
+    };
+    for (key, modifiers, hardness, up) in [
+        (Key::CloseBracket, Modifiers::NONE, false, true),
+        (Key::OpenBracket, Modifiers::NONE, false, false),
+        (Key::OpenBracket, Modifiers::SHIFT, true, false),
+        (Key::CloseBracket, Modifiers::SHIFT, true, true),
+    ] {
+        cycle(&mut h, key, modifiers, hardness, up);
+    }
+
+    h.state_mut().session.edit_prefs(|prefs| {
+        prefs.shortcuts.insert("tools.increaseBrushSize".into(), "Alt+Shift+F8".into());
+    });
+    h.run_steps(2);
+    let remap = Modifiers { alt: true, shift: true, ..Modifiers::NONE };
+    cycle(&mut h, Key::F8, remap, false, true);
+    h.state_mut().session.edit_prefs(|prefs| {
+        prefs.shortcuts.remove("tools.increaseBrushSize");
+    });
+
+    // The Magnetic Lasso also binds brackets, but steps its width only on the press.
+    h.state_mut().ui.tool = Tool::MagneticLasso;
+    h.run_steps(2);
+    h.state_mut().ui.tool_options.magnetic.width = 10.0;
+    send(&mut h, Key::CloseBracket, Modifiers::NONE, true, false);
+    let width = h.state().ui.tool_options.magnetic.width;
+    assert!(width > 10.0, "the first press steps the Lasso width");
+    send(&mut h, Key::CloseBracket, Modifiers::NONE, true, true);
+    send(&mut h, Key::CloseBracket, Modifiers::NONE, false, false);
+    assert_eq!(h.state().ui.tool_options.magnetic.width, width);
 }
 
 fn click(h: &mut Harness<'_, Box<PhotocraftApp>>, at: Pos2) {

@@ -26,6 +26,7 @@ pub use cmd::layer_xmp_cmds;
 pub use cmd::notes_cmds;
 pub use cmd::path_edit_cmds;
 pub use cmd::rasterize_style_cmds;
+pub use cmd::shape_attributes_cmds;
 pub use cmd::smart_svg_cmds;
 pub use cmd::trap_cmds;
 pub use cmd::type_area_cmds;
