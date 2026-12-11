@@ -161,7 +161,7 @@ impl ScratchFile {
 
     /// Read an extent into `buf` (resized to it) and check its CRC.
     pub fn read_into(&self, extent: Extent, buf: &mut Vec<u8>) -> std::io::Result<()> {
-        buf.resize(extent.len as usize, 0);
+        zeroed(buf, extent.len as usize)?;
         read_exact_at(self.reader(), buf, extent.offset)?;
         if crc32fast::hash(buf) != extent.crc32 {
             return Err(std::io::Error::new(std::io::ErrorKind::InvalidData, format!("scratch CRC mismatch at offset {}", extent.offset)));
@@ -364,6 +364,16 @@ pub(crate) fn read_exact_at(_file: &File, _buf: &mut [u8], _offset: u64) -> std:
     Err(std::io::ErrorKind::Unsupported.into())
 }
 
+/// Make `buf` `len` zero bytes. A buffer that can't be allocated is an `OutOfMemory` error, never
+/// an abort: a reload under memory pressure then makes its tile unreadable (#22716).
+fn zeroed(buf: &mut Vec<u8>, len: usize) -> std::io::Result<()> {
+    buf.clear();
+    buf.try_reserve_exact(len)
+        .map_err(|e| std::io::Error::new(std::io::ErrorKind::OutOfMemory, format!("not enough memory to read back a {len}-byte scratch block: {e}")))?;
+    buf.resize(len, 0);
+    Ok(())
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -526,5 +536,16 @@ mod tests {
         let path = scratch.path().to_path_buf();
         drop(scratch);
         assert!(!path.exists(), "scratch file is removed on drop");
+    }
+
+    // #22716 review: `read_into` grew its buffer with an infallible `resize`, which aborts when the
+    // allocation fails; now that is an `OutOfMemory` error the reload turns into an unreadable tile.
+    #[test]
+    fn a_read_buffer_that_cannot_be_allocated_is_an_error() {
+        let mut buf = vec![7u8; 3];
+        let error = zeroed(&mut buf, usize::MAX).unwrap_err();
+        assert_eq!(error.kind(), std::io::ErrorKind::OutOfMemory);
+        zeroed(&mut buf, 16).unwrap();
+        assert_eq!(buf, [0; 16]);
     }
 }

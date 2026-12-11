@@ -1485,4 +1485,32 @@ mod tests {
         drop((tile, file));
         let _ = std::fs::remove_dir(&dir);
     }
+
+    // #22716 review: when the reload fails to allocate, `try_bytes` returned the error only after
+    // `bytes()` had built a zeroed placeholder of the tile's full length, an allocation that can
+    // fail (and abort) just like the reload's. Here the length is past `isize::MAX`, so the
+    // placeholder's `vec!` panics with a capacity overflow where real memory pressure would abort.
+    #[test]
+    fn try_bytes_reports_a_failed_reload_without_building_a_placeholder() {
+        let _serial = READ_FAILURES.lock().unwrap_or_else(PoisonError::into_inner);
+        let dir = std::env::temp_dir().join(format!("photocraft-reload-placeholder-{}", std::process::id()));
+        let file = Arc::new(ScratchFile::create(&dir).unwrap());
+        let extent = file.write(&lz4_flex::block::compress(&[42; 1024])).unwrap();
+        // A spilled tile too long for any buffer, built by hand: `Cell::new` would need its bytes.
+        let cell = Cell {
+            data: RwLock::new(None),
+            len: isize::MAX as usize + 1,
+            error: Mutex::new(None),
+            slot: Mutex::new(Some((file.clone(), extent))),
+            referenced: AtomicBool::new(true),
+        };
+        M.live.fetch_add(1, Ordering::Relaxed);
+        let tile = crate::Tile { cell: Arc::new(cell) };
+
+        let Err(error) = tile.try_bytes() else { panic!("a reload with no memory must fail") };
+        assert!(error.contains("not enough memory"), "{error}");
+        assert!(tile.scratch_health().is_err());
+        drop((tile, file));
+        let _ = std::fs::remove_dir_all(&dir);
+    }
 }
