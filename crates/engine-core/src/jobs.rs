@@ -107,6 +107,8 @@ struct Shared {
     batch_decision: Condvar,
     batch_preview: Mutex<Option<BatchPreview>>,
     batch_preview_generation: std::sync::atomic::AtomicU64,
+    /// The work checks its pixels per item ([`JobCtx::checks_items`]): a failure fails that item, not the job.
+    item_checks: std::sync::atomic::AtomicBool,
 }
 
 /// The current folder Batch input, published as an immutable snapshot for the desktop canvas.
@@ -164,6 +166,12 @@ impl JobCtx {
                 message.clone_into(&mut m);
             }
         }
+    }
+
+    /// Says that the work checks the scratch pixels of each item it writes and reports a failed one with the others
+    /// (Save Images): the job then keeps its report instead of failing as a whole on an unreadable scratch read.
+    pub fn checks_items(&self) {
+        self.shared.item_checks.store(true, Ordering::Relaxed);
     }
 
     /// Has the job been cancelled? Long loops check this and stop early.
@@ -730,6 +738,12 @@ fn import_path(
     Err(photocraft_io::IoError::Read(format!("cannot open paths on the web: {path}")))
 }
 
+/// Jobs whose worker stops after the item it is on when cancelled and reports what it finished: Batch and RAW
+/// Develop's Save Images. Their cancel waits for that report, which ends the job as `Done` marked `cancelled`.
+pub(crate) fn reports_partial(command: &str) -> bool {
+    matches!(command, "file.automate.batch" | crate::file_cmds::RAW_SAVE_IMAGES)
+}
+
 /// Run a job-capable command's heavy part. `work` runs on a worker thread when the command was
 /// started with [`Session::start`] (inline otherwise, and always on wasm); `apply` then runs on
 /// the calling thread with its output and returns the command's result. With `lock_document`,
@@ -753,7 +767,9 @@ pub fn run<T: Send + 'static>(
         health()?;
         let generation = photocraft_raster::spill::read_error_generation();
         let value = work(ctx)?;
-        photocraft_raster::spill::check_since(generation).map_err(EngineError::Other)?;
+        if !ctx.shared.item_checks.load(Ordering::Relaxed) {
+            photocraft_raster::spill::check_since(generation).map_err(EngineError::Other)?;
+        }
         health()?;
         Ok(value)
     };
@@ -1594,7 +1610,7 @@ impl Session {
         let Some(i) = self.jobs.running.iter().position(|r| r.id == id) else { return Err(CancelRefused::NotRunning) };
         // Earlier batch outputs are already on disk. Let the worker stop after its current
         // input and return the completed and skipped lists.
-        if self.jobs.running[i].command == "file.automate.batch" {
+        if reports_partial(&self.jobs.running[i].command) {
             return if self.jobs.running[i].ctx.cancel_if_running() { Ok(()) } else { Err(CancelRefused::Finishing) };
         }
         // A print worker can already have handed the job to the OS. Discarding its result
@@ -1684,6 +1700,11 @@ impl Session {
         self.jobs.running.iter().find(|r| r.doc == Some(doc)).map(Running::info)
     }
 
+    /// Whether a running job locks document `doc` ([`Self::job_on`] without building its info).
+    pub(crate) fn job_locks(&self, doc: DocId) -> bool {
+        self.jobs.running.iter().any(|r| r.doc == Some(doc))
+    }
+
     /// The running job that locks the active document, if any.
     pub fn active_job(&self) -> Option<JobInfo> {
         self.active().and_then(|st| self.job_on(st.doc.id))
@@ -1741,6 +1762,7 @@ impl Session {
         // authorization, validation, floating-selection and admission failures.
         let live_commit = self.live_commit.take();
         self.sync_scratch_state();
+        self.sync_mask_overlays();
         // A refused Exact conversion must also undo its automatic floating-selection drop.
         let checkpoint = if id == "image.mode.indexedColor" && params.get("palette").and_then(Value::as_str) == Some("exact") {
             self.active.and_then(|index| {
@@ -1760,6 +1782,7 @@ impl Session {
             self.docs[index] = state;
             self.action_history = action_history;
         }
+        self.sync_mask_overlays();
         result
     }
 
@@ -2052,12 +2075,12 @@ impl Session {
         let (outcome, error) = match r {
             Err(EngineError::Cancelled) => (JobOutcome::Cancelled, None),
             Err(e) => (JobOutcome::Failed(e.to_string()), Some(e)),
-            Ok(_) if job.ctx.cancelled() && job.command != "file.automate.batch" => (JobOutcome::Cancelled, None),
+            Ok(_) if job.ctx.cancelled() && !reports_partial(&job.command) => (JobOutcome::Cancelled, None),
             Ok(payload) => match self.apply_job(&job, apply, payload) {
                 Ok(mut v) => {
                     // A batch may take its final cancellation snapshot before the worker
                     // finishes. A cancellation accepted during that interval still counts.
-                    if job.command == "file.automate.batch"
+                    if reports_partial(&job.command)
                         && job.ctx.cancelled()
                         && let Some(result) = v.as_object_mut()
                     {
@@ -2070,6 +2093,8 @@ impl Session {
             },
         };
         self.end_job_with_error(&job, outcome, error);
+        // Its document was left out while it ran.
+        self.sync_mask_overlays();
     }
 
     /// Apply a finished job's `payload` on this thread and do the command's bookkeeping, journaling
@@ -2195,7 +2220,7 @@ impl Session {
         // and discarded results whose document was closed or changed.
         self.live_commit = None;
         let (state, result, error) = match &outcome {
-            JobOutcome::Done(v) if job.command == "file.automate.batch" && v.get("cancelled").and_then(Value::as_bool) == Some(true) => {
+            JobOutcome::Done(v) if reports_partial(&job.command) && v.get("cancelled").and_then(Value::as_bool) == Some(true) => {
                 ("cancelled", Some(v.clone()), None)
             }
             JobOutcome::Done(v) => ("done", Some(v.clone()), None),

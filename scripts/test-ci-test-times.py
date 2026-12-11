@@ -155,22 +155,43 @@ class TestTimes(unittest.TestCase):
                         requests.extend(api.requests)
                     return path.read_text(), len(api.requests)
 
-    def test_linux_timing_refresh_accepts_both_runner_names_and_preserves_windows(self):
-        saved = 'bin\twindows\told\t1\t9.00\n'
-        for runner in ('ubuntu-24.04', 'artcraft-k8s-main'):
+    def test_each_linux_runner_kind_refreshes_its_own_rows_and_shard_1_counts(self):
+        saved = '# linux-cluster rows: run 7\nbin\tlinux-cluster\told\t1\t3.00\nbin\twindows\told\t1\t9.00\n'
+        gpu_log = COMPLETE_LOG.replace('cmd::slow_one', 'gpu_tests::slow_one')
+        for runner, rows in (('ubuntu-24.04', 'linux'), ('artcraft-k8s-main', 'linux-cluster')):
             with self.subTest(runner=runner):
                 jobs = [
-                    {'name': f'gate / test 1/2 ({runner})', 'conclusion': 'skipped', 'databaseId': 8},
+                    {'name': f'gate / test 1/2 ({runner})', 'conclusion': 'success', 'databaseId': 8},
                     {'name': f'gate / test 2/2 ({runner})', 'conclusion': 'success', 'databaseId': 9},
                 ]
-                result, calls = self.refresh(jobs, saved, log=COMPLETE_LOG)
-                self.assertEqual(calls, 3)
-                self.assertIn('bin\tlinux\tphotocraft-engine\t1\t1.67\n', result)
-                self.assertIn(saved, result)
+                result, calls = self.refresh(jobs, saved, log=[gpu_log, COMPLETE_LOG])
+                self.assertEqual(calls, 4)
+                self.assertIn(f'bin\t{rows}\tphotocraft-engine\t2\t3.35\n', result)
+                self.assertIn(f'# {rows} rows: run 123\n', result)
+                self.assertIn('bin\twindows\told\t1\t9.00\n', result)
+                self.assertIn('# windows rows: run unknown\n', result)
+                cluster_kept = rows == 'linux'
+                self.assertEqual('bin\tlinux-cluster\told\t1\t3.00\n' in result, cluster_kept)
+                self.assertEqual('# linux-cluster rows: run 7\n' in result, cluster_kept)
+                # A skipped shard 1 would leave its tests out of the rows.
+                self.refresh([dict(jobs[0], conclusion='skipped'), jobs[1]], saved, error='ended skipped', log=COMPLETE_LOG)
+
+    def test_the_gpu_shard_runs_test_and_panic_hunt_twice(self):
+        lines = COMPLETE_LOG.splitlines()
+        gpu_round = lines[:2] + ['2026-12-02T07:36:13.0Z shard 1: the gpu group of 6 test binaries'] + lines[2:]
+        second_round = [line.replace('slow_one', 'other_one') for line in lines[2:]]
+        self.assertEqual(len(times.complete_timings('\n'.join(gpu_round + second_round))), 2)
+        # A log cut off after the gpu round would drop the shard's other tests from the rows.
+        with self.assertRaisesRegex(ValueError, 'unexpected Nextest invocation sequence'):
+            times.complete_timings('\n'.join(gpu_round))
+        with self.assertRaisesRegex(ValueError, 'unexpected Nextest invocation sequence'):
+            times.complete_timings('\n'.join(gpu_round + second_round + lines[5:]))
+        # A GPU shard from before the second round ran the group once.
+        self.assertEqual(len(times.complete_timings(COMPLETE_LOG)), 1)
 
     def test_matrix_failure_or_missing_shard_keeps_the_entire_table_even_with_force(self):
         saved = 'bin\tlinux\told\t1\t1.50\nbin\twindows\told\t1\t9.00\n'
-        linux = {'name': 'gate / test 2/2 (ubuntu-24.04)', 'conclusion': 'success', 'databaseId': 9}
+        linux = {'name': 'gate / test 1/1 (ubuntu-24.04)', 'conclusion': 'success', 'databaseId': 9}
         first = {'name': 'windows / test 1/2 (windows-latest)', 'conclusion': 'success', 'databaseId': 10}
         last = {'name': 'windows / test 2/2 (windows-latest)', 'conclusion': 'cancelled', 'databaseId': 11}
         scenarios = [
@@ -201,7 +222,7 @@ class TestTimes(unittest.TestCase):
 
     def test_every_shard_empty_on_one_platform_keeps_the_entire_table(self):
         jobs = [
-            {'name': 'gate / test 2/2 (artcraft-k8s-main)', 'conclusion': 'success', 'databaseId': 9},
+            {'name': 'gate / test 1/1 (artcraft-k8s-main)', 'conclusion': 'success', 'databaseId': 9},
             {'name': 'windows / test 1/1 (windows-latest)', 'conclusion': 'success', 'databaseId': 10},
         ]
         saved = 'bin\tlinux\tstale\t1\t4.00\nbin\twindows\told\t1\t9.00\n'
@@ -262,16 +283,16 @@ class TestTimes(unittest.TestCase):
 
     def test_the_same_timing_identity_on_different_platforms_is_valid(self):
         jobs = [
-            {'name': 'gate / test 2/2 (artcraft-k8s-main)', 'conclusion': 'success', 'databaseId': 9},
+            {'name': 'gate / test 1/1 (artcraft-k8s-main)', 'conclusion': 'success', 'databaseId': 9},
             {'name': 'windows / test 1/1 (windows-latest)', 'conclusion': 'success', 'databaseId': 10},
         ]
         result, calls = self.refresh(jobs, '', log=COMPLETE_LOG)
         self.assertEqual(calls, 4)
-        self.assertIn('bin\tlinux\tphotocraft-engine\t1\t1.67\n', result)
+        self.assertIn('bin\tlinux-cluster\tphotocraft-engine\t1\t1.67\n', result)
         self.assertIn('bin\twindows\tphotocraft-engine\t1\t1.67\n', result)
 
     def test_requests_name_only_validated_pieces_and_keep_the_token_off_redirects(self):
-        jobs = [{'name': 'gate / test 2/2 (ubuntu-24.04)', 'conclusion': 'success', 'databaseId': 9}]
+        jobs = [{'name': 'gate / test 1/1 (ubuntu-24.04)', 'conclusion': 'success', 'databaseId': 9}]
         requests = []
         self.refresh(jobs, '', log=COMPLETE_LOG, requests=requests)
         self.assertEqual([request.full_url for request in requests], [
@@ -286,7 +307,7 @@ class TestTimes(unittest.TestCase):
 
     def test_every_page_of_jobs_is_read(self):
         filler = [{'name': f'other job {n}', 'conclusion': 'success', 'databaseId': 1000 + n} for n in range(205)]
-        shard = {'name': 'gate / test 2/2 (ubuntu-24.04)', 'conclusion': 'success', 'databaseId': 9}
+        shard = {'name': 'gate / test 1/1 (ubuntu-24.04)', 'conclusion': 'success', 'databaseId': 9}
         requests = []
         result, _ = self.refresh([*filler, shard], '', log=COMPLETE_LOG, requests=requests)
         self.assertIn('bin\tlinux\tphotocraft-engine\t1\t1.67\n', result)

@@ -172,6 +172,8 @@ fn kept_by_reset_tool(tool: Tool) -> &'static [&'static str] {
         Tool::ObjectSelection => &["object_overlay_color", "object_overlay_outline", "object_overlay_show", "object_show_all_objects"],
         // "Choose an object" stays as the user left it, as the reference application's does (#17619).
         Tool::AdjustmentBrush => &["adjustment_brush_choose_object"],
+        // Select: stays as the user left it, as measured (#13272).
+        Tool::PathSelection => &["path_select_all_layers"],
         _ => &[],
     }
 }
@@ -184,6 +186,12 @@ pub fn reset_options(o: &mut ToolOptions, tool: Tool) {
     let keys = option_keys(tool);
     let kept = kept_by_reset_tool(tool);
     if keys.is_empty() {
+        return;
+    }
+    // A tool whose every option Reset Tool keeps (Path Selection's Select:, #13272) rebuilds nothing: the round
+    // trip below would clear the options serde skips, such as the Adjustment Brush's followed adjustment.
+    if keys.iter().all(|k| kept.contains(k)) {
+        reset_sample_all(o, tool);
         return;
     }
     let (Ok(Value::Object(mut cur)), Ok(Value::Object(d))) = (serde_json::to_value(&*o), serde_json::to_value(ToolOptions::default())) else {
@@ -206,7 +214,11 @@ pub fn reset_options(o: &mut ToolOptions, tool: Tool) {
         o.transform.aspect_linked = before.aspect_linked;
         o.transform.size_unit = before.size_unit;
     }
-    // Sample All Layers is each tool's own (#5524): only `tool`'s goes back.
+    reset_sample_all(o, tool);
+}
+
+/// Sample All Layers is each tool's own (#5524): only `tool`'s goes back.
+fn reset_sample_all(o: &mut ToolOptions, tool: Tool) {
     let d = ToolOptions::default();
     if let Some(all) = o.sample_all.slot_mut(tool) {
         *all = d.sample_all.get(tool);
@@ -285,7 +297,7 @@ pub fn option_keys(tool: Tool) -> &'static [&'static str] {
         Tool::Brush => reset!(brush_clear),
         Tool::Pencil => reset!(pencil_auto_erase, pencil_clear),
         Tool::Eraser => reset!(eraser_mode, erase_to_history),
-        Tool::Remove => reset!(remove_new_layer, remove_after_each_stroke, remove_subtract),
+        Tool::Remove => reset!(remove_new_layer, remove_after_each_stroke, remove_subtract, remove_generative),
         // Add and the Magenta overlay again; Size, Hardness and Opacity come back with its brush (#16848, #16849).
         Tool::SelectionBrush => reset!(selection_brush_subtract, selection_brush_overlay),
         Tool::AdjustmentBrush => reset!(adjustment_brush_kind, adjustment_brush_subtract, adjustment_brush_overlay, adjustment_brush_choose_object),
@@ -387,13 +399,13 @@ pub fn option_keys(tool: Tool) -> &'static [&'static str] {
             )
         }
         Tool::MixerBrush => reset!(mixer_combination),
+        Tool::PathSelection => reset!(path_select_all_layers),
         Tool::ColorSampler
         | Tool::Ruler
         | Tool::Note
         | Tool::Count
         | Tool::RotateView
         | Tool::HistoryBrush
-        | Tool::PathSelection
         | Tool::DirectSelection
         | Tool::SliceSelect
         | Tool::AddAnchorPoint

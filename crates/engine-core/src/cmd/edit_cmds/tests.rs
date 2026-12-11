@@ -1061,6 +1061,14 @@ fn merge_visible_keeps_hidden_layers() {
     s.execute("layer.new.layer", json!({})).unwrap();
     let hidden = s.active().unwrap().active_layer.unwrap();
     s.execute("layer.setProps", json!({"layer": hidden.0, "visible": false})).unwrap();
+    let state = |s: &Session| {
+        let active = s.active().unwrap();
+        (active.doc.clone(), active.active_layer, active.revision, active.history.past_len())
+    };
+    let before = state(&s);
+    let error = s.execute("layer.mergeVisible", json!({"duplicate": true})).unwrap_err().to_string();
+    assert!(error.contains("unknown parameter `duplicate`"), "{error}");
+    assert_eq!(state(&s), before, "a rejected merge leaves the stack and History intact");
     s.execute("layer.mergeVisible", json!({})).unwrap();
     let d = &s.active().unwrap().doc;
     assert_eq!(d.layers.len(), 2);

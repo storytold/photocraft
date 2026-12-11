@@ -89,6 +89,10 @@ pub fn is_enabled(app: &PhotocraftApp, id: &str) -> bool {
     if crate::rasterize_prompt::filter_needs(app, id).is_some() {
         return true;
     }
+    // Rulers, Flip Horizontal, Pattern Preview, Extras and Pixel Aspect Ratio are greyed with no document open (#19551).
+    if crate::view_cmds::needs_document(id) {
+        return app.session.active().is_some();
+    }
     if let Some(e) = crate::workspace_ui::is_enabled(app, id) {
         return e;
     }
