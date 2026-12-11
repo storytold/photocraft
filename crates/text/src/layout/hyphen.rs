@@ -60,12 +60,13 @@ pub(super) fn points<'a>(content: &str, start: usize, language: impl Fn(usize) -
         let Some(ws) = word_start.take() else { continue };
         // Each part of the word in one language hyphenates in that language, so punctuation in
         // another run (an opening parenthesis) doesn't decide the language of the letters.
+        // Tags that name the same language (none and `en-US`) don't split the word.
         let mut part = ws;
         for b in content[ws..i].char_indices().skip(1).map(|(b, _)| ws + b).chain(std::iter::once(i)) {
-            if b < i && language(start + b) == language(start + part) {
+            let lang = ProofLang::from_tag(language(start + part));
+            if b < i && ProofLang::from_tag(language(start + b)) == lang {
                 continue;
             }
-            let lang = ProofLang::from_tag(language(start + part));
             let at: Vec<usize> = content[part..b].char_indices().map(|(c, _)| c).collect();
             out.extend(hyphen_points_in(&content[part..b], &limits, lang).into_iter().filter_map(|c| at.get(c)).map(|c| start + part + c));
             part = b;
@@ -86,7 +87,20 @@ pub(super) fn hyphen_glyph(font: &parley::FontData, coords: &[i16], size: f32) -
 
 #[cfg(test)]
 mod tests {
-    use super::Hyphens;
+    use super::{Hyphens, points};
+
+    /// Runs whose tags name the same language hyphenate the word as one, not as fragments too
+    /// short to hyphenate.
+    #[test]
+    fn equivalent_language_tags_keep_a_word_whole() {
+        let whole = points("hyphenation", 0, |_| None);
+        if whole.is_empty() {
+            eprintln!("skipped: built without craft-i18n's hyphenation data (set CRAFT_I18N_DIR)");
+            return;
+        }
+        let mixed = points("hyphenation", 0, |at| [None, Some("en-US")][at / 3 % 2]);
+        assert_eq!(mixed, whole);
+    }
 
     /// A point that ends a line in a font with no hyphen glyph would split the word with nothing
     /// drawn: the next pass drops it.
