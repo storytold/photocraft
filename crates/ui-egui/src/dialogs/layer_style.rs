@@ -858,6 +858,10 @@ pub(crate) fn take(app: &mut PhotocraftApp, ctx: &egui::Context) {
                 // The stored defaults reach new instances from the next open and, through `set_defaults`, the open dialog.
                 match app.run("layer.layerStyle.makeDefault", json!({"kind": kind.key(), "params": style_params_json(&params)})) {
                     Ok(_) => {
+                        // A newly saved Satin default replaces the remembered confirmed settings.
+                        if kind == EffectKind::Satin {
+                            app.last_satin = None;
+                        }
                         if let Some(dialog) = app.framework.dialogs.get_mut_by_id::<HostedLayerStyle>(id) {
                             dialog.set_defaults(kind, params);
                         }
