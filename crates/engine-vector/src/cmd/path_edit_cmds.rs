@@ -111,7 +111,18 @@ fn edit_path(s: &mut Session, cmd: &str, p: &Value, label: &str, f: impl FnOnce(
             let path = s.edit(label, |doc, _| {
                 let path = path_mut(doc, &name, layer)?;
                 f(path).map_err(|e| bad(cmd, e))?;
-                Ok(path_json(path))
+                let edited = path_json(path);
+                // A symmetry path edited into one that gives no symmetry is no longer the active one, as with `path.set`;
+                // the flag changes in this step, so Undo brings it back with the geometry.
+                if layer.is_none()
+                    && let Some(named) = doc.paths.iter_mut().find(|q| q.name == name)
+                    && named.symmetry.as_ref().is_some_and(|sym| sym.active)
+                    && !symmetry_cmds::gives_symmetry(named)
+                    && let Some(sym) = named.symmetry.as_mut()
+                {
+                    sym.active = false;
+                }
+                Ok(edited)
             })?;
             if follows {
                 symmetry_cmds::follow_path_edit(s, &source);
