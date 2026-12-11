@@ -314,7 +314,9 @@ fn rgb32_mask_smooth_bake(stops: Vec<(f32, [f32; 4])>) -> Vec<(f32, [f32; 4])> {
     let greys: Vec<(f32, f32)> = stops.iter().map(|(t, c)| (*t, c[0])).collect();
     let mids = vec![0.5; greys.len().saturating_sub(1)];
     let baked = photocraft_io::gradient_bake::bake_smooth_mask_opacity(greys, &mids);
-    // Opacity uses L^1.75 (#18670); colour levels need L^1.715 so the midpoint is 0.3021.
+    // Opacity uses L^1.75 (#18670). COLOUR_POWER is not a measured response: it is fitted to the
+    // one measured Smooth midpoint (0.3021; this path gives 0.3010, within the 0.002 #18671
+    // allows). Interim: once #17547 lands, reuse its 16-bit result and remove this exponent.
     const OPACITY_POWER: f32 = 1.75;
     const COLOUR_POWER: f32 = 1.715;
     let scale = COLOUR_POWER / OPACITY_POWER;
