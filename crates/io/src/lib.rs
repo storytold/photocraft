@@ -1018,7 +1018,7 @@ fn import_stages(name: &str, bytes: &[u8], ctl: &photocraft_raster::Interrupt, o
             let mut document = photocraft_format::load_from_bytes(bytes)?;
             // The file's own name, as every other format gives it: a renamed or copied bundle
             // still carries the name it was saved under (#13412).
-            if let Some(file) = file_name_of(name) {
+            if let Some(file) = opened_file_name(name) {
                 document.name = file.to_string();
             }
             Ok(ImportResult { warnings: open_warnings(&document), document, source_read_only: false, preview_only: false })
@@ -1092,6 +1092,16 @@ pub fn named_for_file<'a>(doc: &'a Document, name: &str) -> std::borrow::Cow<'a,
 /// The file name in `name` (a file name, path or bare extension); `None` for a bare extension.
 fn file_name_of(name: &str) -> Option<&str> {
     let file = name.contains(['/', '\\', '.']).then(|| name.rsplit(['/', '\\']).next().unwrap_or(name))?;
+    (!file.is_empty()).then_some(file)
+}
+
+/// The file name of an opened bundle. Unlike `file_name_of`, a name without any '.' or separator
+/// is a file name too (a bundle renamed to `Y`), unless it is the bare extension `pcraft`.
+fn opened_file_name(name: &str) -> Option<&str> {
+    if name.eq_ignore_ascii_case("pcraft") {
+        return None;
+    }
+    let file = name.rsplit(['/', '\\']).next().unwrap_or(name);
     (!file.is_empty()).then_some(file)
 }
 

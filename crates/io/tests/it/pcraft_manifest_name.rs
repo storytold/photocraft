@@ -46,6 +46,15 @@ fn a_renamed_bundle_opens_under_its_file_name() {
     assert_eq!(import_for_open("/copies/Y.pcraft", &saved, &ImportOptions::default()).expect("open").0.document.name, "Y.pcraft");
 }
 
+/// A bundle renamed to a name with no extension still opens under that name.
+#[test]
+fn a_bundle_renamed_without_an_extension_opens_under_its_file_name() {
+    let saved = export(&doc(), "X.pcraft", &ExportOptions::default()).expect("export").bytes;
+    assert_eq!(import("Y", &saved).expect("import").document.name, "Y");
+    assert_eq!(import_for_open("/copies/Y", &saved, &ImportOptions::default()).expect("open").0.document.name, "Y");
+    assert_eq!(import("pcraft", &saved).expect("import").document.name, "X.pcraft");
+}
+
 /// Opened from disk, the name is the file's on disk.
 #[test]
 fn a_renamed_bundle_on_disk_opens_under_its_file_name() {
