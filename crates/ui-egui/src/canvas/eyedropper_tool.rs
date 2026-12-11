@@ -62,8 +62,9 @@ mod ring_look_tests;
 #[path = "../eyedropper_ctrl_sampler_tests.rs"]
 mod eyedropper_ctrl_sampler_tests;
 
-/// The tip of the Color Sampler tool's pipette in its 24-unit icon box, as the framework places it.
-const SAMPLER_HOTSPOT: [f32; 2] = [2.0, 22.0];
+/// The centre of the Color Sampler tool's icon in its 24-unit icon box. The icon is a crosshair in every icon set,
+/// so the point it samples is its centre, not a pipette's tip (#22807).
+const SAMPLER_HOTSPOT: [f32; 2] = [12.0, 12.0];
 
 /// The most one grab of the window's frame may hold, for the Eyedropper's samples outside the image area.
 const FRAME_BYTES: usize = 256 * 1024 * 1024;
