@@ -44,7 +44,10 @@ pub(crate) fn before(app: &mut PhotocraftApp) -> Option<Result<Before, String>> 
     let (document, layer) = target(app)?;
     if alerts::dismissed(app, PREF) {
         let retain = app.session.prefs().dialogs.get(PREF).and_then(|v| v.get("retainFilters")).and_then(Value::as_bool).unwrap_or(true);
-        return Some(convert(app, layer, retain).map(Before::Ran));
+        return Some(convert(app, layer, retain).map(|reply| {
+            report_discarded(app, retain, &reply);
+            Before::Ran(reply)
+        }));
     }
     let prompt = StandardPrompt::custom(tl!("Keep the smart filters? Yes applies them to the pixels of the converted layers; No discards them.").to_owned())
         .title(tl!("Convert to Layers").to_owned())
@@ -55,17 +58,21 @@ pub(crate) fn before(app: &mut PhotocraftApp) -> Option<Result<Before, String>> 
     Some(Ok(Before::Asked(alerts::open_prompt(app, prompt).unwrap_or_else(|open| open))))
 }
 
-/// Converts `layer`; when Yes could not keep every filter (contents of several layers, hidden filters), the status
-/// line says so, since the question promised them.
 fn convert(app: &mut PhotocraftApp, layer: LayerId, retain: bool) -> Result<Value, String> {
-    let reply = app.run(COMMAND, json!({"layer": layer.0, "retainFilters": retain}))?;
+    app.run(COMMAND, json!({"layer": layer.0, "retainFilters": retain}))
+}
+
+/// When Yes could not keep every filter (contents of several layers, hidden filters), the status line says so, since
+/// the question promised them. `true` when it did.
+fn report_discarded(app: &mut PhotocraftApp, retain: bool, reply: &Value) -> bool {
     let discarded = reply.get("discardedSmartFilters").and_then(Value::as_u64).unwrap_or(0);
-    if retain && discarded > 0 {
-        app.ui.status =
-            crate::i18n::fmt(tl!("Converted to layers. Smart filters that could not be kept were discarded: {count}"), &[("count", &discarded.to_string())]);
-        app.ui.status_error = true;
+    if !retain || discarded == 0 {
+        return false;
     }
-    Ok(reply)
+    app.ui.status =
+        crate::i18n::fmt(tl!("Converted to layers. Smart filters that could not be kept were discarded: {count}"), &[("count", &discarded.to_string())]);
+    app.ui.status_error = true;
+    true
 }
 
 /// The `PROMPTS` entry: Yes and No convert, keeping or dropping the filters, and a ticked "Don't show again" keeps
@@ -82,21 +89,29 @@ pub(crate) fn answer(app: &mut PhotocraftApp, _ctx: &egui::Context, answer: &mut
     } else {
         Err(tl!("The smart object changed before it could be converted.").into())
     };
-    match result {
-        Ok(_) if answer.skip => remember(app, retain),
-        Ok(_) => {}
-        Err(error) => alerts::report_error(app, error),
+    let reply = match result {
+        Ok(reply) => reply,
+        Err(error) => {
+            alerts::report_error(app, error);
+            return true;
+        }
+    };
+    // Saving the remembered answer sets the status line too; the discarded count comes after it so it stays, with a
+    // failed save's message kept beside it.
+    let saved = if answer.skip { remember(app, retain) } else { Ok(()) };
+    let reported = report_discarded(app, retain, &reply);
+    if let Err(error) = saved {
+        let message = crate::i18n::fmt(tl!("The preference could not be saved: {error}"), &[("error", &error)]);
+        app.ui.status = if reported { format!("{} {message}", app.ui.status) } else { message };
+        app.ui.status_error = true;
     }
     true
 }
 
 /// Keeps "Don't show again" with the answer it stands for.
-fn remember(app: &mut PhotocraftApp, retain: bool) {
+fn remember(app: &mut PhotocraftApp, retain: bool) -> Result<(), String> {
     app.session.edit_prefs(|prefs| {
         prefs.dialogs.insert(PREF.into(), json!({"skip": true, "retainFilters": retain}));
     });
-    if let Err(error) = crate::prefs_ui::save_preferences(app) {
-        app.ui.status = crate::i18n::fmt(tl!("The preference could not be saved: {error}"), &[("error", &error)]);
-        app.ui.status_error = true;
-    }
+    crate::prefs_ui::save_preferences(app)
 }

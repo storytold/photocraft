@@ -72,6 +72,8 @@ pub(crate) use dialogs::set_draft;
 pub use dialogs::{apply_window, invoke, open_preferences, window_open};
 pub(crate) use dialogs::{feed, overlay_preview, overlay_preview_key, take as take_window};
 pub(crate) use presets::{PRESETS_FAMILY, take as take_presets};
+#[cfg(test)]
+pub(crate) use save::SAVE_FAILED_TITLE;
 pub(crate) use save::save_preferences;
 pub use save::{autosave_now, tick};
 pub use shortcuts::{open as open_shortcuts, recording, shortcuts_open, show as show_shortcuts};

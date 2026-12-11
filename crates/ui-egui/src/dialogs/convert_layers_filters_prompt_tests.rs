@@ -32,7 +32,11 @@ fn convert_to_smart_object(mut app: Box<PhotocraftApp>, filtered: bool) -> Box<P
 
 /// A smart object made from two red blocks, blurred by a smart filter: Yes can't keep the blur.
 fn two_layer_app() -> Box<PhotocraftApp> {
-    let mut app = PhotocraftApp::new(photocraft_engine::Session::new(), crate::Services::default());
+    two_layer_app_with(crate::Services::default())
+}
+
+fn two_layer_app_with(services: crate::Services) -> Box<PhotocraftApp> {
+    let mut app = PhotocraftApp::new(photocraft_engine::Session::new(), services);
     app.run("file.new", json!({"width": 40, "height": 30})).unwrap();
     let mut layers = Vec::new();
     for x in [4, 22] {
@@ -176,4 +180,16 @@ fn yes_that_cannot_keep_the_filters_says_so() {
         assert!(!smart(&app), "remembered {remembered}: converted");
         assert!(app.ui.status_error && !app.ui.status.is_empty(), "remembered {remembered}: the dropped blur is reported");
     }
+}
+
+#[test]
+fn yes_remembered_after_a_failed_save_still_reports_the_dropped_filters() {
+    let files = std::sync::Arc::new(craft::settings::testing::MemoryFiles::new());
+    let mut app = two_layer_app_with(crate::testing::services_over(&files));
+    // An earlier preferences write failed: the next successful save says "Preferences saved".
+    crate::notices::post(&mut app, crate::prefs_ui::SAVE_FAILED_TITLE, Vec::new(), craft::theme::variant::Tone::Bad, None);
+    menu(&mut app);
+    answer(&mut app, "proceed", true);
+    assert!(!smart(&app), "converted");
+    assert!(app.ui.status_error, "the dropped blur is still reported after the answer is saved: {}", app.ui.status);
 }
