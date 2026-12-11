@@ -763,7 +763,8 @@ pub(crate) enum PathSelectionEvent {
     /// The release: the drag from `start` to `end`, pulled `snap` further by View › Snap To, with the
     /// press-time owner `drain` set (none when no owner was set).
     /// `shift` is Shift as held at the press: an empty click then keeps the selected layers.
-    Release { start: [f64; 2], end: [f64; 2], snap: [f64; 2], shift: bool, owner: Option<super::VectorOwner> },
+    /// `duplicate` for a press with ⌥ alone ([`duplicates`]).
+    Release { start: [f64; 2], end: [f64; 2], snap: [f64; 2], shift: bool, owner: Option<super::VectorOwner>, duplicate: bool },
 }
 
 /// A Path Selection drag in progress.
@@ -906,7 +907,7 @@ impl craft::ui::canvas::CanvasTool for PathSelectionPass<'_> {
         let Some(d) = self.tool.drag.take() else { return };
         let end = doc_point(pointer, cx).unwrap_or(d.last);
         let snap = self.snap_at(&d, end, cx);
-        self.tool.events.push(PathSelectionEvent::Release { start: d.start, end, snap, shift: d.mods.shift, owner: d.owner });
+        self.tool.events.push(PathSelectionEvent::Release { start: d.start, end, snap, shift: d.mods.shift, owner: d.owner, duplicate: duplicates(d.mods) });
     }
 
     fn cancel(&mut self, _reason: craft::behavior::CancelReason, _cx: &mut craft::ui::canvas::ToolContext<'_>) {
@@ -958,37 +959,63 @@ pub(crate) enum MovedPath {
     Saved,
     /// The path of the shape layer being dragged.
     Shape(u64),
+    /// The targeted vector mask of the layer, during an ⌥-drag that copies its components (#13280). A plain drag keeps
+    /// the mask's stationary outline.
+    Mask(u64),
 }
 
 /// The outline of a Path Selection drag, moved to the offset used by [`path_selection_finish`].
-/// The preview never edits the document. A vector mask keeps its ordinary outline during a drag.
+/// The preview never edits the document. A vector mask keeps its ordinary outline during a plain drag; an ⌥-drag shows
+/// its copies.
 pub(crate) fn path_selection_preview(app: &PhotocraftApp, doc: &Document) -> Option<(MovedPath, Path)> {
     let d = app.canvas_tools.vector.path_selection.drag().filter(|d| d.owner.as_ref().is_some_and(|o| o.valid(app)))?;
     if app.session.active().is_none_or(|st| st.doc.id != doc.id) {
         return None;
     }
     let [dx, dy] = snapped_offset(d.start, d.last, d.snap).filter(|o| o.iter().all(|v| v.is_finite()))?;
+    if duplicates(d.mods)
+        && let Some((r, path)) = crate::path_components::duplicated_selected(app, [dx, dy])
+    {
+        // The copies of every selected component are what the release appends, so they all show (#13280).
+        return Some((preview_kind(app, doc, r, &path, true)?, path));
+    }
+    if duplicates(d.mods)
+        && target_path(app).is_none()
+        && let Some(id) = path_selection_pick(app, d.start, crate::path_components::press_tolerance(app))
+        && let Some(LayerContent::Shape(shape)) = doc.layer(id).map(|layer| &layer.content)
+    {
+        // With no path targeted the release selects the shape under the press and copies its component there, so the
+        // preview shows that copy already (CodeRabbit on #22587).
+        let path = crate::path_components::duplicated_at(&shape.path, d.start, crate::path_components::press_tolerance(app), [dx, dy])?;
+        return Some((preview_kind(app, doc, PathRef::Layer(id.0), &path, true)?, path));
+    }
     if let Some((r, path)) = crate::path_components::moved_selected(app, [dx, dy]) {
-        return Some((preview_kind(app, doc, r, &path)?, path));
+        return Some((preview_kind(app, doc, r, &path, false)?, path));
     }
     let (target, path) = target_path(app)?;
-    let moved = preview_kind(app, doc, target, &path)?;
+    let moved = preview_kind(app, doc, target, &path, false)?;
     // The preview lands where the release will (#13279).
     let [dx, dy] = aligned_offset(app, [dx, dy]);
     Some((moved, path.transform(&Affine::translate(dx, dy))))
 }
 
-fn preview_kind(app: &PhotocraftApp, doc: &Document, target: PathRef, path: &Path) -> Option<MovedPath> {
+/// What the preview of `path` moves. A move of several selected components of one shape layer shows its original
+/// outline; `duplicate` (an ⌥-drag, whose preview holds the sources and their copies) shows them all.
+fn preview_kind(app: &PhotocraftApp, doc: &Document, target: PathRef, path: &Path, duplicate: bool) -> Option<MovedPath> {
     match target {
         PathRef::Work => Some(MovedPath::Work),
         PathRef::Saved(_) => Some(MovedPath::Saved),
         PathRef::Layer(id) => {
             let layer = doc.layer(photocraft_doc::LayerId(id))?;
-            if !matches!(&layer.content, LayerContent::Shape(_)) || !crate::direct_select::writable(app, &target) {
+            if !crate::direct_select::writable(app, &target) {
                 return None;
             }
+            if !matches!(&layer.content, LayerContent::Shape(_)) {
+                // A targeted vector mask shows its copies during an ⌥-drag; a plain drag keeps its outline still.
+                return (duplicate && targeted_vector_mask_id(app) == Some(id)).then_some(MovedPath::Mask(id));
+            }
             let selection = &app.ui.direct_selection;
-            if selection.target == Some(target) && path.subpaths.len() > 1 {
+            if !duplicate && selection.target == Some(target) && path.subpaths.len() > 1 {
                 let components = path.components();
                 let mut selected = components.iter().filter(|component| selection.anchors.iter().any(|[subpath, _]| component.contains(subpath)));
                 if selected.nth(1).is_some() {
@@ -1044,12 +1071,19 @@ fn select_picked_layer(app: &mut PhotocraftApp, id: photocraft_doc::LayerId) {
 }
 
 pub fn path_selection_finish(app: &mut PhotocraftApp, start: [f64; 2], end: [f64; 2]) {
-    path_selection_finish_snapped(app, start, end, [0.0; 2], false);
+    path_selection_finish_snapped(app, start, end, [0.0; 2], false, false);
+}
+
+/// Whether a Path Selection drag pressed with `mods` duplicates what it drags (#13280): ⌥ alone.
+/// ⌥ with ⇧, ⌘ or Ctrl was not measured and moves as before.
+pub(super) fn duplicates(mods: craft::keymap::Mods) -> bool {
+    mods.alt && !mods.shift && !mods.cmd && !mods.ctrl
 }
 
 /// [`path_selection_finish`] for a drag View › Snap To pulled `snap` further than the pointer went (#19817), and for a
-/// press with Shift held (`shift`), whose empty click keeps the selected layers.
-pub(super) fn path_selection_finish_snapped(app: &mut PhotocraftApp, start: [f64; 2], end: [f64; 2], snap: [f64; 2], shift: bool) {
+/// press with Shift held (`shift`), whose empty click keeps the selected layers. With `duplicate` (an ⌥-drag), copies
+/// of the selected components move instead, or of the component under `start` when none is selected (#13280).
+pub(super) fn path_selection_finish_snapped(app: &mut PhotocraftApp, start: [f64; 2], end: [f64; 2], snap: [f64; 2], shift: bool, duplicate: bool) {
     let tol = 6.0 / f64::from(app.point_zoom().max(0.01));
     let Some([dx, dy]) = snapped_offset(start, end, snap) else {
         match path_selection_pick(app, start, tol) {
@@ -1076,6 +1110,19 @@ pub(super) fn path_selection_finish_snapped(app: &mut PhotocraftApp, start: [f64
     if snap != [0.0; 2] && dx == 0.0 && dy == 0.0 {
         return;
     }
+    if duplicate {
+        // A press that selected the shape layer above has not picked its component yet.
+        if crate::path_components::selected(app).is_none() {
+            crate::path_components::press(app, start, false);
+        }
+        if let Some(r) = crate::path_components::duplicate_selected(app, [dx, dy]) {
+            if let Err(e) = r {
+                app.ui.status = e;
+                app.ui.status_error = true;
+            }
+            return;
+        }
+    }
     // Path Selection with Align Edges on the moved shape layer: its edges land on whole pixels
     // (#13279). A move that rounds back to the start leaves no History step either.
     let aligned = aligned_offset(app, [dx, dy]);
@@ -1098,10 +1145,19 @@ pub(super) fn path_selection_finish_snapped(app: &mut PhotocraftApp, start: [f64
         PathRef::Layer(id) if targeted_vector_mask(app).is_some_and(|(mask, _)| mask == id) => {
             app.run("layer.vectorMask.edit", json!({"layer": id, "path": moved_json()}))
         }
-        PathRef::Layer(id) => app.run("shape.edit", json!({"layer": id, "move": [dx, dy]})),
+        PathRef::Layer(id) => {
+            let mut params = json!({"layer": id, "move": [dx, dy]});
+            if crate::path_components::drags_as_paths(app, target) {
+                params["stepName"] = json!(crate::path_components::DRAG_PATHS);
+            }
+            app.run("shape.edit", params)
+        }
         PathRef::Work | PathRef::Saved(_) => {
             let mut params = target.params(app);
             params["path"] = moved_json();
+            if crate::path_components::drags_as_paths(app, target) {
+                params["historyName"] = json!(crate::path_components::DRAG_PATHS);
+            }
             app.run("path.set", params)
         }
         PathRef::TypePath(_) | PathRef::Pen => return,
