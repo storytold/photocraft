@@ -235,4 +235,22 @@ fn export_as_opens_with_step_six_and_a_preference_uses_the_nearest_step() {
     open(app.as_mut()).unwrap();
     let opened = app.framework.dialogs.get::<HostedExportAs>().expect("Export As is open").options();
     assert_eq!(opened.quality, 3, "a preference of 43 opens on the nearest step");
+    // The preference is always a 1..100 quality, never a step: a low one opens on the low step, at
+    // both ends of the scale and in between.
+    for (preference, want_step) in [(1u32, 1u8), (5, 1), (7, 1), (8, 1), (100, 7)] {
+        let mut app = new_app(preference);
+        open(app.as_mut()).unwrap();
+        let opened = app.framework.dialogs.get::<HostedExportAs>().expect("Export As is open").options();
+        assert_eq!(opened.quality, want_step, "a preference of {preference} opens on step {want_step}");
+        let written = settings(&jpg_fields(u32::from(opened.quality))).jpeg_quality;
+        assert_eq!(written, Some(jpg_encoder_quality(want_step)), "a preference of {preference} writes step {want_step}'s quality");
+    }
+}
+
+#[test]
+fn a_preference_quality_is_always_read_as_1_to_100() {
+    // Unlike a dialog value, the preference cannot hold a step, so 1..7 take the nearest step too.
+    for (preference, want_step) in [(1u8, 1u8), (5, 1), (7, 1), (27, 1), (28, 2), (43, 3), (84, 5), (85, 6), (100, 7)] {
+        assert_eq!(jpg_step_of_preference(preference), want_step, "a preference of {preference}");
+    }
 }

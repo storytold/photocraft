@@ -109,8 +109,9 @@ fn step_six_tables() -> photocraft_codecs::JpegQuantisationTables {
 }
 
 /// The JPG Quality step a quality in the dialog's settings carries: a value inside the scale is the
-/// step itself, and an old 1..100 quality (a preference, a saved preset or a recorded Export As
-/// step) is the step whose encoder quality is nearest, a tie going to the lower step. Nothing here
+/// step itself, and an old 1..100 quality (a saved preset or a recorded Export As step) is the step
+/// whose encoder quality is nearest, a tie going to the lower step. The Export preference is read
+/// with [`jpg_step_of_preference`] instead. Nothing here
 /// is an error: #13722 asks that an old value still load.
 pub(crate) fn jpg_quality_step(quality: u8) -> u8 {
     if quality <= JPG_QUALITY_MAX {
@@ -127,6 +128,14 @@ pub(crate) fn jpg_quality_step(quality: u8) -> u8 {
     }
     // Seven steps: the index plus the scale's start is at most `JPG_QUALITY_MAX`.
     (nearest + usize::from(JPG_QUALITY_MIN)) as u8
+}
+
+/// The JPG Quality step the engine's Export preference opens on. Unlike a value the dialog stored,
+/// the preference is always a 1..100 quality and never a step, so every value, 1..7 included, is
+/// the step whose encoder quality is nearest, a tie going to the lower step: a preference of 5
+/// opens on step 1 (encoder 20), not step 5 (encoder 75).
+pub(crate) fn jpg_step_of_preference(quality: u8) -> u8 {
+    jpg_quality_step(quality.max(JPG_QUALITY_MAX + 1))
 }
 
 /// The encoder quality a JPG Quality `step` writes; a step outside the scale takes the nearest end
@@ -354,7 +363,7 @@ fn open_sized(app: &mut PhotocraftApp, stem: String, title: Option<String>, sour
     let mut options = ExportOptions::default();
     // JPG's Quality is the 1..7 scale (#13722); the Export preference still carries the old 1..100
     // quality, so it opens as the nearest step, and with the shipped default 85 that is step 6.
-    let jpeg_quality = jpg_quality_step(u8::try_from(prefs.jpeg_quality.clamp(1, 100)).unwrap_or(JPG_QUALITY_DEFAULT));
+    let jpeg_quality = jpg_step_of_preference(u8::try_from(prefs.jpeg_quality.clamp(1, 100)).unwrap_or(85));
     options.quality = jpeg_quality;
     options.lossless = prefs.webp_lossless;
     let mut defaults = ExportFormatDefaults::default();
