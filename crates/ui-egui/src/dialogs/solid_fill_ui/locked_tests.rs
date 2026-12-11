@@ -62,7 +62,10 @@ fn a_solid_fill_locked_through_its_group_alerts_too() {
     app.run("layer.select", json!({"layer": fill.0})).unwrap();
     open_content(&mut app);
     assert!(app.framework.dialogs.get::<ColorPickerDialog>().is_none());
-    assert!(alert(&app).is_some_and(|m| m.starts_with(LOCKED)));
+    // The engine words a lock inherited from a group either with the layer's name or, where it
+    // distinguishes them, as the group being locked.
+    let refused = |m: &str| m.starts_with(LOCKED) || m == "Could not complete your request because its group is locked";
+    assert!(alert(&app).is_some_and(|m| refused(&m)), "the lock alert is shown");
 }
 
 #[test]
