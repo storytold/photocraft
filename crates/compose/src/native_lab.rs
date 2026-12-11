@@ -4,7 +4,9 @@
 //! which clips colours outside the display gamut, and adjustments Photoshop evaluates on L, a and
 //! b ([`adjust::lab_stored_op`]) can then only see those clipped colours: an inverted or levelled
 //! saturated colour comes out several levels off. When every visible layer is a plain Lab raster
-//! layer in Normal mode or such an adjustment layer, the stack is worked out on the stored values
+//! layer, a type, shape or smart object layer through its rendered Lab pixels, a solid colour fill
+//! or a fill carrying its rendered pixels (all in Normal mode), or such an adjustment layer, the
+//! stack is worked out on the stored values
 //! instead: Normal mixes L, a and b linearly, as Photoshop does in Lab, and an opaque layer keeps
 //! them exactly. A layer mask (unfeathered) scales the mix.
 //!
@@ -13,7 +15,7 @@
 
 use photocraft_color::blend::BlendMode;
 use photocraft_color::{ColorMode, PixelFormat, SampleType};
-use photocraft_doc::{Document, Layer, LayerContent, LayerMask};
+use photocraft_doc::{Document, Fill, Layer, LayerContent, LayerMask};
 use photocraft_geom::Rect;
 use photocraft_raster::Surface;
 
@@ -41,6 +43,8 @@ fn simple(layer: &Layer) -> bool {
 /// One step of a native stack, at the layer's opacity × fill, through its mask.
 enum Item<'a> {
     Layer(&'a Surface, f32, Option<&'a LayerMask>),
+    /// A solid colour fill: its stored L, a and b (colour alpha folded into the opacity).
+    Solid([f32; LAB], f32, Option<&'a LayerMask>),
     Adjust(LabOp<'a>, f32, Option<&'a LayerMask>),
 }
 
@@ -78,12 +82,49 @@ fn collect<'a>(layers: &'a [Layer], depth: SampleType, adjustments: bool, items:
                 continue;
             }
             LayerContent::Raster(s) if simple(layer) && s.format().mode == ColorMode::Lab => Item::Layer(s, alpha, mask),
+            // Type, shape and smart object layers through their rendered pixels (in the document's
+            // model, so their Lab values are exact). A stroked shape at partial Fill needs the
+            // compositor's split of fill and stroke.
+            LayerContent::Text(_) | LayerContent::Shape(_) | LayerContent::Smart(_) if simple(layer) && !crate::split_layer_fill(layer) => {
+                match layer.surface() {
+                    Some(s) if s.format().mode == ColorMode::Lab => Item::Layer(s, alpha, mask),
+                    Some(_) => return None,
+                    None => continue,
+                }
+            }
+            // Fills carrying the pixels they were rendered to, and solid colours; gradients and
+            // patterns without such pixels keep the RGB compositor.
+            LayerContent::Fill(f) if simple(layer) => match &layer.fill_cache {
+                Some(c) if c.fill == *f && c.surface.format().mode == ColorMode::Lab => Item::Layer(&c.surface, alpha, mask),
+                Some(c) if c.fill == *f => return None,
+                _ => match f {
+                    Fill::Solid(c) => {
+                        let c = c.in_mode(ColorMode::Lab);
+                        Item::Solid([c.c[0], c.c[1], c.c[2]], alpha * c.alpha.clamp(0.0, 1.0), mask)
+                    }
+                    _ => return None,
+                },
+            },
             LayerContent::Adjustment(adj) if adjustments && simple(layer) => Item::Adjust(adjust::lab_stored_op(adj, Some(depth))?, alpha, mask),
             _ => return None,
         };
         items.push(item);
     }
     Some(())
+}
+
+/// `s` (L, a, b, ...) at coverage `sa` over the straight L, a, b and alpha `d`.
+fn over(d: &mut [f32; LAB + 1], s: &[f32], sa: f32) {
+    if sa <= 0.0 {
+        return;
+    }
+    let oa = sa + d[LAB] * (1.0 - sa);
+    let keep = d[LAB] * (1.0 - sa);
+    for (c, v) in s.iter().take(LAB).enumerate() {
+        // An opaque pixel replaces what is below exactly (no rounding through the mix).
+        d[c] = if sa >= 1.0 { *v } else { (v * sa + d[c] * keep) / oa };
+    }
+    d[LAB] = oa;
 }
 
 /// A Lab document's visible layers, prepared for compositing on their stored L, a and b.
@@ -95,8 +136,8 @@ pub struct LabStack<'a> {
 }
 
 impl<'a> LabStack<'a> {
-    /// `None` unless `doc` is Lab and every visible layer is a plain Lab raster layer, an
-    /// adjustment layer [`adjust::lab_stored_op`] evaluates, or a group that can be inlined (see
+    /// `None` unless `doc` is Lab and every visible layer is a plain Lab pixel layer (see the module
+    /// docs), an adjustment layer [`adjust::lab_stored_op`] evaluates, or a group that can be inlined (see
     /// the module docs and [`collect`]).
     pub fn new(doc: &'a Document) -> Option<Self> {
         if doc.mode != ColorMode::Lab {
@@ -138,16 +179,16 @@ impl<'a> LabStack<'a> {
                     masked(*mask, mv);
                     for ((d, s), k) in acc.iter_mut().zip(src.chunks_exact(sn)).zip(mv.iter()) {
                         let sa = if sf.alpha { s.get(LAB).copied().unwrap_or(1.0) } else { 1.0 } * opacity * k.clamp(0.0, 1.0);
-                        if sa <= 0.0 {
-                            continue;
-                        }
-                        let oa = sa + d[LAB] * (1.0 - sa);
-                        let keep = d[LAB] * (1.0 - sa);
-                        for (c, v) in s.iter().take(LAB).enumerate() {
-                            // An opaque pixel replaces what is below exactly (no rounding through the mix).
-                            d[c] = if sa >= 1.0 { *v } else { (v * sa + d[c] * keep) / oa };
-                        }
-                        d[LAB] = oa;
+                        over(d, s, sa);
+                    }
+                }
+                Item::Solid(lab, opacity, mask) => {
+                    if *opacity <= 0.0 {
+                        continue;
+                    }
+                    masked(*mask, mv);
+                    for (d, k) in acc.iter_mut().zip(mv.iter()) {
+                        over(d, lab, opacity * k.clamp(0.0, 1.0));
                     }
                 }
                 Item::Adjust(op, opacity, mask) => {
