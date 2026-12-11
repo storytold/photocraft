@@ -187,8 +187,12 @@ fn features_area_perimeter_circularity() {
 fn measurement_log_uses_the_lower_middle_gray_sample_for_an_even_selection() {
     let mut s = crate::session();
     s.execute("file.new", json!({"width": 4, "height": 1, "mode": "grayscale", "depth": 8, "background": "white"})).unwrap();
-    s.execute("select.rect", json!({"x": 0, "y": 0, "width": 2, "height": 1})).unwrap();
-    s.execute("edit.fill", json!({"color": "#000000"})).unwrap();
+    let background = s.active().unwrap().doc.background().unwrap().id;
+    s.edit("Pixels", |doc, _| {
+        doc.layer_mut(background).unwrap().surface_mut().unwrap().fill_rect(photocraft_geom::Rect::new(0, 0, 2, 1), &[0.0, 0.0, 0.0, 1.0]);
+        Ok(())
+    })
+    .unwrap();
     s.execute("select.all", json!({})).unwrap();
 
     let r = s.execute("image.analysis.recordMeasurements", json!({"source": "selection"})).unwrap();
