@@ -4,6 +4,7 @@
 
 use std::ops::RangeInclusive;
 
+use craft::behavior::overlay::Align;
 use craft::behavior::{EditEvents, IconId, NumberCodec};
 use craft::ui::bars::{Bar, BarHome, BarKind, BarOutput, BarTool};
 use craft::ui::buttons::{IconButton, PopupMark, ToggleButton};
@@ -166,7 +167,7 @@ fn right_end(ui: &mut egui::Ui, searching: bool, workspaces: &[Entry<crate::work
     // One button with its arrow: a press on either opens the menu.
     let tip = tl!("Choose a Workspace");
     let switcher = IconButton::new(IconId::new("app_window")).label(tip.to_owned()).tooltip(tip).popup(PopupKind::Menu).popup_mark(PopupMark::Menu).show(ui);
-    if let Some(pick) = Menu::new(tip.to_owned()).opened_by(&switcher.response, Trigger::Press).pick(ui, workspaces).picked {
+    if let Some(pick) = Menu::new(tip.to_owned()).opened_by(&switcher.response, Trigger::Press).align(Align::End).pick(ui, workspaces).picked {
         send(RightEnd::Workspace(pick));
     }
 }
