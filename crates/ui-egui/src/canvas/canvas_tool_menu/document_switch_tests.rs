@@ -20,6 +20,8 @@ fn two_documents(tool: Tool) -> (Box<PhotocraftApp>, egui::Context) {
     activate(&mut app, 0);
     app.sync_views();
     app.ui.tool = tool;
+    // The selection's contextual task bar (#16752) hangs under the selection and would take the presses below.
+    app.ui.panels.context_task_bar = false;
     let ctx = app.ctx().clone();
     (app, ctx)
 }

@@ -17,6 +17,8 @@ fn app(depth: u32) -> Box<PhotocraftApp> {
     app.run("file.new", json!({"width": 64, "height": 64, "depth": depth})).unwrap();
     app.sync_views();
     app.ui.tool = Tool::RectMarquee;
+    // The selection's contextual task bar (#16752) hangs under the selection and would take the presses below.
+    app.ui.panels.context_task_bar = false;
     app.ui.extras.snap = false;
     app.ui.view.show.smart_guides = false;
     app.ui.views[0].zoom = 1.0;

@@ -243,3 +243,7 @@ fn enter_task_bar_context_clears_only_an_unpinned_place_on_a_change() {
     ui.enter_task_bar_context(TaskBarContext::Frame { doc: 1, layer: 3 });
     assert_eq!((ui.panels.task_bar.pinned, ui.panels.task_bar.at), (true, Some([1.0, 2.0])), "pinned: kept");
 }
+
+/// The selection's contextual task bar (#16752), which keeps a context per selection.
+#[path = "task_bar_selection_tests.rs"]
+mod task_bar_selection_tests;

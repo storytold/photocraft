@@ -459,6 +459,8 @@ fn selected_pixels(depth: u32) -> (Box<PhotocraftApp>, photocraft_doc::LayerId) 
     app.ui.tool_options.move_auto_select = true;
     app.ui.extras.snap = false;
     app.ui.view.show.smart_guides = false;
+    // The selection's contextual task bar (#16752) hangs under the selection and would take the presses below.
+    app.ui.panels.context_task_bar = false;
     let id = app.session.active().unwrap().active_layer.unwrap();
     (app, id)
 }
