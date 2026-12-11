@@ -488,7 +488,15 @@ impl Para<'_> {
         for (ci, c) in run.visual_clusters().enumerate() {
             let a = c.advance() * hs + lc.kern_px.get(base + ci).copied().unwrap_or(0.0);
             let r = c.text_range();
-            if (r.end > self.prefix.len() || self.prefix.is_empty()) && !self.is_soft_hyphen(&r) {
+            if self.is_soft_hyphen(&r) {
+                // The hyphen drawn where it ends the line belongs to the letter before it.
+                let at = self.map_offset(r.start);
+                if self.hyphens.end_width(at).is_some()
+                    && let Some(owner) = out.clusters.last_mut().filter(|o| o.line == lc.line_index && o.range.end == at)
+                {
+                    owner.advance += a;
+                }
+            } else if r.end > self.prefix.len() || self.prefix.is_empty() {
                 out.clusters.push(ClusterInfo {
                     range: self.map_offset(r.start)..self.map_offset(r.end),
                     x: cx,

@@ -30,15 +30,18 @@ impl Hyphens {
         self.ends.binary_search_by_key(&at, |e| e.0).ok().and_then(|i| self.ends.get(i)).map(|e| e.1)
     }
 
-    /// The plan for the next pass, given the points that end lines now (`ends`); `None` when the
-    /// lines already end where this plan widened them.
-    pub(super) fn next(&self, ends: Vec<(usize, f32)>) -> Option<Hyphens> {
-        if ends.iter().map(|e| e.0).eq(self.ends.iter().map(|e| e.0)) {
+    /// The plan for the next pass, given the points that end lines now (`ends`, `None` where the
+    /// font has no hyphen to draw); `None` when the lines already end where this plan widened them.
+    pub(super) fn next(&self, ends: Vec<(usize, Option<f32>)>) -> Option<Hyphens> {
+        // A point whose font has no hyphen can't show its break: it isn't a hyphenation point.
+        let bare: Vec<usize> = ends.iter().filter(|e| e.1.is_none()).map(|e| e.0).collect();
+        let ends: Vec<(usize, f32)> = ends.into_iter().filter_map(|(p, w)| Some((p, w?))).collect();
+        if bare.is_empty() && ends.iter().map(|e| e.0).eq(self.ends.iter().map(|e| e.0)) {
             return None;
         }
         // A widened point that no longer ends its line had no room for its hyphen there.
         let lost: Vec<usize> = self.ends.iter().map(|e| e.0).filter(|p| ends.binary_search_by_key(p, |e| e.0).is_err()).collect();
-        let points = self.points.iter().copied().filter(|p| !lost.contains(p)).collect();
+        let points = self.points.iter().copied().filter(|p| !lost.contains(p) && !bare.contains(p)).collect();
         Some(Hyphens { points, ends })
     }
 }
@@ -55,10 +58,18 @@ pub(super) fn points<'a>(content: &str, start: usize, language: impl Fn(usize) -
             continue;
         }
         let Some(ws) = word_start.take() else { continue };
-        let word = &content[ws..i];
-        let lang = ProofLang::from_tag(language(start + ws));
-        let at: Vec<usize> = word.char_indices().map(|(b, _)| b).collect();
-        out.extend(hyphen_points_in(word, &limits, lang).into_iter().filter_map(|c| at.get(c)).map(|b| start + ws + b));
+        // Each part of the word in one language hyphenates in that language, so punctuation in
+        // another run (an opening parenthesis) doesn't decide the language of the letters.
+        let mut part = ws;
+        for b in content[ws..i].char_indices().skip(1).map(|(b, _)| ws + b).chain(std::iter::once(i)) {
+            if b < i && language(start + b) == language(start + part) {
+                continue;
+            }
+            let lang = ProofLang::from_tag(language(start + part));
+            let at: Vec<usize> = content[part..b].char_indices().map(|(c, _)| c).collect();
+            out.extend(hyphen_points_in(&content[part..b], &limits, lang).into_iter().filter_map(|c| at.get(c)).map(|c| start + part + c));
+            part = b;
+        }
     }
     out
 }
@@ -71,4 +82,19 @@ pub(super) fn hyphen_glyph(font: &parley::FontData, coords: &[i16], size: f32) -
     let coords: Vec<skrifa::instance::NormalizedCoord> = coords.iter().map(|&c| skrifa::instance::NormalizedCoord::from_bits(c)).collect();
     let advance = f.glyph_metrics(skrifa::instance::Size::new(size), skrifa::instance::LocationRef::new(&coords)).advance_width(gid)?;
     Some((gid.to_u32(), advance))
+}
+
+#[cfg(test)]
+mod tests {
+    use super::Hyphens;
+
+    /// A point that ends a line in a font with no hyphen glyph would split the word with nothing
+    /// drawn: the next pass drops it.
+    #[test]
+    fn a_point_without_a_hyphen_glyph_is_dropped() {
+        let plan = Hyphens { points: vec![3, 9], ends: Vec::new() };
+        let next = plan.next(vec![(3, None), (9, Some(5.0))]).expect("the lines changed");
+        assert!(!next.points.contains(&3) && next.end_width(3).is_none(), "{next:?}");
+        assert!(next.points.contains(&9) && next.end_width(9).is_some(), "{next:?}");
+    }
 }

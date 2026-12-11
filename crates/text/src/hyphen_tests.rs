@@ -131,3 +131,70 @@ fn hyphenation_follows_the_text_language() {
     let english = e.layout(&layer(text, Some("en-US"), boxed(width), true), 72.0);
     assert_eq!(english.lines[1].range.start, word, "{:?}", english.lines);
 }
+
+/// A word hyphenates by the language of its letters, not of punctuation before them in another
+/// run.
+#[test]
+fn hyphenation_language_comes_from_the_letters_not_leading_punctuation() {
+    if !has_hyphenation_data() {
+        return;
+    }
+    let mut e = TextEngine::new();
+    let text = "Diese (Rechtschreibung)";
+    let paren = text.find('(').unwrap_or(0);
+    let word = paren + 1;
+    let mut t = layer(text, Some("de-DE"), boxed(point_width(&mut e, "Diese (Rechtschrei-") + 2.0), true);
+    let de = t.runs[0].style.clone();
+    let en = CharStyle { language: Some("en-US".into()), ..de.clone() };
+    t.runs = vec![TextRun { len: paren, style: de.clone() }, TextRun { len: 1, style: en }, TextRun { len: text.len() - word, style: de }];
+    let l = e.layout(&t, 72.0);
+    // Recht·schrei·bung: the German word breaks at one of its syllables.
+    let end = l.lines[0].range.end;
+    assert!([word + 5, word + 11].contains(&end), "{:?}", l.lines);
+}
+
+/// The hyphen drawn at a line's end is part of its letter's extent, as a selection paints it.
+#[test]
+fn line_end_hyphen_is_inside_its_letters_extent() {
+    if !has_hyphenation_data() {
+        return;
+    }
+    let mut e = TextEngine::new();
+    let text = "The international communication of hyphenation";
+    let width = text.split(' ').map(|w| point_width(&mut e, w)).fold(0.0, f32::max) + 2.0;
+    let hyphen_id = e.layout(&layer("-", None, TextShape::Point, false), 72.0).glyphs[0].id;
+    let on = e.layout(&layer(text, None, boxed(width), true), 72.0);
+    let split: Vec<usize> = (0..on.lines.len()).filter(|&i| ends_inside_a_word(text, &on, i)).collect();
+    assert!(!split.is_empty(), "no word hyphenated: {:?}", on.lines);
+    let hyphen_x = point_width(&mut e, "-");
+    for i in split {
+        let end = on.lines[i].range.end;
+        let (hyphen, _) = line_glyphs(&on, i).find(|(g, _)| g.id == hyphen_id).expect("a hyphen ends the line");
+        let owner = on.clusters.iter().find(|c| c.line == i && c.range.end == end).expect("the line's last letter");
+        assert!(owner.x < hyphen.x && owner.x + owner.advance >= hyphen.x + hyphen_x * 0.5, "{owner:?} vs hyphen at {}", hyphen.x);
+    }
+}
+
+/// Hyphenation's extra breaks don't use up an area paragraph's passes: text that lays out without
+/// hyphenation lays out with it.
+#[test]
+fn area_hyphenation_hides_no_text_that_fits_without_it() {
+    if !has_hyphenation_data() {
+        return;
+    }
+    use photocraft_doc::vector::{Path, Subpath};
+    let mut e = TextEngine::new();
+    let text = "international communication hyphenation ".repeat(6);
+    let text = text.trim_end();
+    // Each row: a span too narrow for any word, then a wide one. Every line is planned in the
+    // narrow span first and costs a pass to move.
+    let path = Path::new(vec![
+        Subpath::polygon(&[(0.0, 0.0), (30.0, 0.0), (30.0, 2000.0), (0.0, 2000.0)]),
+        Subpath::polygon(&[(60.0, 0.0), (260.0, 0.0), (260.0, 2000.0), (60.0, 2000.0)]),
+    ]);
+    let off = e.layout(&layer(text, None, TextShape::Area { path: path.clone() }, false), 72.0);
+    assert_eq!(off.lines.last().map(|l| l.range.end), Some(text.len()), "{:?}", off.lines);
+    let on = e.layout(&layer(text, None, TextShape::Area { path }, true), 72.0);
+    assert!((0..on.lines.len()).any(|i| ends_inside_a_word(text, &on, i)), "no word hyphenated: {:?}", on.lines);
+    assert_eq!(on.lines.last().map(|l| l.range.end), Some(text.len()), "{:?}", on.lines);
+}

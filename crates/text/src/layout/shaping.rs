@@ -356,6 +356,9 @@ impl<'a> Para<'a> {
         let ParaText { ptext, synthetic_small_caps, tabs, remap } =
             paragraph_text(self.env, self.prefix, &(self.start..self.content_end), self.content_end, &hyphens.points);
         (self.ptext, self.synthetic_small_caps, self.tabs, self.remap, self.hyphens) = (ptext, synthetic_small_caps, tabs, remap, hyphens);
+        // Each break of the paragraph gets the area passes of a first break: hyphenation can't
+        // hide text that lays out without it.
+        self.area_budget.set(MAX_AREA_PASSES);
         self
     }
 
@@ -371,8 +374,9 @@ impl<'a> Para<'a> {
         self.is_soft_hyphen(r) && self.hyphens.end_width(self.map_offset(r.start)).is_none()
     }
 
-    /// The hyphenation points that end a line of `layout`, each with the advance of its hyphen.
-    pub(super) fn hyphen_ends(&self, layout: &Layout<RunBrush>) -> Vec<(usize, f32)> {
+    /// The hyphenation points that end a line of `layout`, each with the advance of its hyphen
+    /// (`None` when the font has no hyphen).
+    pub(super) fn hyphen_ends(&self, layout: &Layout<RunBrush>) -> Vec<(usize, Option<f32>)> {
         let mut ends = Vec::new();
         for line in layout.lines() {
             let end = line.text_range().end;
@@ -387,7 +391,7 @@ impl<'a> Para<'a> {
                 }
                 _ => None,
             });
-            ends.push((self.map_offset(at), width.unwrap_or(0.0)));
+            ends.push((self.map_offset(at), width));
         }
         ends
     }
