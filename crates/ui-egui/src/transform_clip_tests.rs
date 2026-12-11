@@ -442,3 +442,29 @@ fn a_group_made_opaque_under_the_box_shows_the_moving_clipped_layer() {
     opacity(&mut app, 1.0);
     assert!(is_blue(at(&composite(&app), 70.0, 70.0)), "{:?}", at(&composite(&app), 70.0, 70.0));
 }
+
+/// A moving base that is not a pixel layer (a fill layer with a mask) carries the layer clipped to
+/// it to where the box takes it, with its mask applied once.
+#[test]
+fn a_moving_fill_layer_base_carries_its_clipped_layer() {
+    let mut app = PhotocraftApp::new(photocraft_engine::Session::new(), crate::Services::default());
+    app.run("file.new", json!({"width": 200, "height": 160, "mode": "rgb", "depth": 8})).unwrap();
+    app.run("select.rect", json!({"x": 60, "y": 60, "width": 40, "height": 40})).unwrap();
+    app.run("layer.newFillLayer.solidColor", json!({"color": "#ff0000"})).unwrap();
+    let base = active(&app);
+    app.run("layer.new.layer", json!({ "name": "clipped" })).unwrap();
+    app.run("select.all", json!({})).unwrap();
+    app.run("edit.fill", json!({ "color": "#0000ff" })).unwrap();
+    app.run("select.deselect", json!({})).unwrap();
+    app.run("layer.createClippingMask", json!({})).unwrap();
+    app.sync_views();
+    begin_on(&mut app, base);
+    shift(&mut app, 50.0, 0.0);
+    let c = composite(&app);
+    assert!(is_blue(at(&c, 130.0, 80.0)), "inside the moved base: {:?}", at(&c, 130.0, 80.0));
+    assert_eq!(at(&c, 70.0, 80.0)[3], 0.0, "where the base was, nothing is drawn over the box");
+    crate::transform_tool::commit(&mut app);
+    let doc = &app.session.active().unwrap().doc;
+    let done = |x, y| photocraft_compose::render(doc, photocraft_geom::Rect::new(x, y, x + 1, y + 1)).px[0];
+    assert!(is_blue(done(130, 80)) && !is_blue(done(70, 80)), "the preview showed what the commit leaves");
+}
