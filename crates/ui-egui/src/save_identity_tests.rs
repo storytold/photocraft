@@ -344,6 +344,25 @@ fn save_as_tiff_is_a_copy_when_the_tiff_cant_keep_the_layers() {
     }
 }
 
+/// The Save dialog suggests the document's own TIFF only while that TIFF can keep its layers; a
+/// layered RGB document converted to Lab is offered a PSD instead.
+#[test]
+fn save_dialog_suggests_the_tiff_only_while_it_keeps_the_layers() {
+    for (lab, suggested) in [(false, "art.tif"), (true, "art.psd")] {
+        let files = std::sync::Arc::new(craft::host::ScriptedFiles::new());
+        let mut app = app_over(Some(files.clone()));
+        let ctx = app.ctx().clone();
+        menus::invoke(&mut app, &ctx, "file.saveAs", json!({"path": "art.tif", "tiffCompression": "none", "tiffLayers": true})).unwrap();
+        assert_eq!(app.session.active().unwrap().path.as_deref(), Some("art.tif"));
+        if lab {
+            app.run("image.mode.lab", json!({})).unwrap();
+        }
+        let _ = app.save_as(None);
+        let asked = files.requests().pop().expect("the save dialog was asked");
+        assert!(asked.file_name.as_deref().is_some_and(|n| n.ends_with(suggested)), "lab: {lab}: {:?}", asked.file_name);
+    }
+}
+
 /// The same through TIFF Options, as interactive Save As asks it: OK writes the parked save as a
 /// copy for a layered Lab document, and as the document's file for a layered RGB one.
 #[test]
