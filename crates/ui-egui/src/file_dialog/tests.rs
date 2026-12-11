@@ -1771,14 +1771,16 @@ fn psb_is_its_own_open_type_after_the_layered_format() {
 }
 
 /// #20435: a system dialog that never shows never answers. Asking again right away is refused, but
-/// once the pick has waited long enough the next ask replaces it, so one dead dialog does not block
-/// Save, Quit and every other dialog until the app restarts.
+/// once a portal Save has waited long enough the next ask replaces it, so one dead dialog does not
+/// block Save, Quit and every other dialog until the app restarts.
 #[test]
 fn a_file_dialog_nobody_answers_is_replaced_by_the_next_ask() {
     let ctx = egui::Context::default();
     let (mut app, files, _) = app();
     menus::invoke(&mut app, &ctx, "file.save", json!({})).unwrap();
     assert_eq!(files.open(), 1);
+    // As on Linux, where the file service can close the portal's Save dialog.
+    app.file_dialog.as_mut().expect("the dialog is pending").closable = true;
 
     assert!(menus::invoke(&mut app, &ctx, "file.save", json!({})).is_err(), "a fresh dialog is still refused a twin");
     assert_eq!(files.open(), 1);
@@ -1799,4 +1801,18 @@ fn a_file_dialog_nobody_answers_is_replaced_by_the_next_ask() {
     cancel(&files);
     app.poll_file_dialog();
     assert!(!app.file_dialog_open());
+}
+
+/// #20435: the file service can close only a portal Save. Any other dialog stays on screen after it
+/// is forgotten and a new one would only queue behind it, so it is never replaced: the next ask is
+/// refused, and the dialog in use keeps its answer.
+#[test]
+fn a_file_dialog_that_cannot_be_closed_is_never_replaced() {
+    let ctx = egui::Context::default();
+    let (mut app, files, _) = app();
+    menus::invoke(&mut app, &ctx, "file.open", json!({})).unwrap();
+    let pending = app.file_dialog.as_mut().expect("the dialog is pending");
+    pending.since = pending.since.checked_sub(std::time::Duration::from_secs(60)).expect("an earlier instant");
+    assert!(menus::invoke(&mut app, &ctx, "file.open", json!({})).is_err(), "no twin is queued behind it");
+    assert_eq!((files.requests().len(), files.open()), (1, 1), "the first pick is still the one waited for");
 }
