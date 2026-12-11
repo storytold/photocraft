@@ -9,7 +9,6 @@ use craft::keymap::{Key, Mods};
 use craft::ui::canvas::{CanvasTool, ToolAccess, ToolAction, ToolContext, ToolHostResponse, ToolPass, ToolPath, ToolPointer};
 use craft::ui::primitives::{DataWidth, Draw, PaintShape};
 use craft::ui::runtime::pointer;
-use craft::ui::runtime::pointer;
 use craft::ui::style::DataColor;
 use egui::{Color32, Pos2};
 use photocraft_doc::LayerId;
