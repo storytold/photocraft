@@ -190,3 +190,30 @@ fn a_size_kept_in_a_larger_window_reopens_in_the_room_under_the_icon_after_the_w
     );
     assert!(h.ctx.content_rect().contains_rect(reopened), "the picker stays inside the smaller window: {reopened:?}");
 }
+
+#[test]
+fn in_a_right_to_left_language_the_picker_hangs_from_the_icons_right_edge_and_the_left_grip_resizes_it() {
+    if !crate::i18n::needs_catalogs() {
+        return;
+    }
+    let mut h = harness(Tool::Gradient);
+    h.state_mut().run("prefs.set", json!({"path": "interface.language", "value": "he"})).expect("choose Hebrew");
+    h.run_steps(4);
+    assert!(crate::direction::is_rtl(), "Hebrew draws right-to-left");
+    let label = crate::i18n::tr(crate::i18n::current(), Tool::Gradient.label());
+    let icon = h.query_all_by_label(label).map(|n| n.rect()).min_by(|a, b| a.top().total_cmp(&b.top())).expect("the options bar's tool icon");
+    click(&mut h, icon.center());
+    assert!(picker(&h).is_some(), "a click on the tool icon opens the picker");
+    let before = picker(&h).expect("the picker is open");
+    // The picker's width is what the strip between the icon and the window's right edge would leave (about 80 points)
+    // if its bounds began at the icon's left edge.
+    assert!(before.width() > 120.0, "the picker is not squeezed beside the icon: {before:?}");
+    assert!((before.right() - icon.right()).abs() <= 1.0, "its right edge is under the icon's: {icon:?} -> {before:?}");
+    drag(&mut h, before.left_bottom() + vec2(2.0, -2.0), vec2(-100.0, 80.0));
+    let after = picker(&h).expect("the picker stays open after the drag");
+    assert!(after.width() > before.width() + 50.0 && after.height() > before.height() + 40.0, "the left grip grows it: {before:?} -> {after:?}");
+    assert!(
+        (after.right() - before.right()).abs() <= 1.0 && (after.top() - before.top()).abs() <= 1.0,
+        "its top right stays under the icon: {before:?} -> {after:?}"
+    );
+}

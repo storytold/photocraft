@@ -4,7 +4,8 @@
 //!
 //! The grips on its right and bottom edges and the corner between them resize it (#19786): the top left stays under the icon, it is never smaller than its
 //! default size nor larger than the room right of and below the icon, and the size the user leaves it at is one size
-//! for every tool, kept across restarts.
+//! for every tool, kept across restarts. In a right-to-left language the picker hangs from the icon's right edge and
+//! its grips are on the left and bottom edges.
 //!
 //! The view only draws and reports [`PickerEvent`]s; the options bar applies them through the panel's paths
 //! (`tool.presets.select`).
@@ -90,27 +91,39 @@ pub(super) fn show(ui: &mut egui::Ui, opener: &egui::Response, props: &PickerPro
         let mut state: PresetState<PresetKey> = ui.ctx().data(|d| d.get_temp(key)).unwrap_or_default();
         // The popover's layer, for its size: the size `ui.inspect` reports.
         let layer = std::cell::Cell::new(None);
-        // The most it may grow is the room right of and below the icon, so the window never pushes its top left away
-        // from under the icon. The same room bounds the layer, so a size remembered in a larger window is held to it too.
+        // The most it may grow is the room beside and below the icon, so the window never pushes the picker's start
+        // corner away from under the icon: to the right of the icon, or to the left of it in a right-to-left language,
+        // where the options bar is mirrored and the popover extends from the icon's right edge. The same room bounds the
+        // layer, so a size remembered in a larger window is held to it too.
+        let rtl = crate::direction::is_rtl();
         let room = ui.ctx().content_rect();
-        let most = egui::vec2(room.right() - opener.rect.left(), room.bottom() - opener.rect.bottom()).max(DEFAULT_SIZE);
+        let below = opener.rect.left_bottom();
+        let (bounds, side, width) = if rtl {
+            let start = egui::pos2(room.left().min(opener.rect.right() - DEFAULT_SIZE.x), below.y);
+            (
+                egui::Rect::from_min_max(start, egui::pos2(opener.rect.right(), room.bottom().max(below.y + DEFAULT_SIZE.y))),
+                ResizeEdges::LEFT,
+                opener.rect.right() - room.left(),
+            )
+        } else {
+            let end = egui::pos2(room.right().max(below.x + DEFAULT_SIZE.x), room.bottom().max(below.y + DEFAULT_SIZE.y));
+            (egui::Rect::from_min_max(below, end), ResizeEdges::RIGHT, room.right() - opener.rect.left())
+        };
+        let most = egui::vec2(width, room.bottom() - opener.rect.bottom()).max(DEFAULT_SIZE);
         let shown = Popover::new(tl!("Tool Preset Picker").to_owned(), Bind::bound(&mut open))
             .opened_by(opener)
             .collection_body()
-            // Only the bottom right grows: the grips of the right and bottom edges and the corner between them, so the
-            // top left stays under the icon.
+            // Only the end and bottom grow: the grips of the bottom edge, the edge away from the icon (right, or left in
+            // a right-to-left language) and the corner between them, so the popover's start corner stays under the icon.
             .resizable(true)
             .remember(SIZE_KEY)
             .overlay(|overlay| {
                 overlay
                     .place(Place::anchored(Anchor::Response, Side::Below, Align::Start))
-                    .resize_edges(ResizeEdges::RIGHT.union(ResizeEdges::BOTTOM))
+                    .resize_edges(side.union(ResizeEdges::BOTTOM))
                     .size(DEFAULT_SIZE)
                     .size_limits(SizeLimits::new(DEFAULT_SIZE, most))
-                    .bounds(egui::Rect::from_min_max(
-                        egui::pos2(opener.rect.left(), opener.rect.bottom()),
-                        room.max.max(opener.rect.left_bottom() + DEFAULT_SIZE),
-                    ))
+                    .bounds(bounds)
             })
             .show(ui, |ui, body| {
                 layer.set(Some(ui.layer_id()));
