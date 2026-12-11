@@ -366,7 +366,19 @@ fn refine_buffer_with(img: Option<&RgbImage>, m: &[f32], w: usize, h: usize, p: 
         }
     }
     a = gaussian_blur(&a, w, h, p.feather_sigma());
-    if p.contrast > 0.0 {
+    let contrast_only = p.radius == 0.0 && !p.smart_radius && p.smooth == 0.0 && p.feather == 0.0 && p.shift_edge == 0.0;
+    if contrast_only && p.contrast > 0.0 && p.contrast < 100.0 {
+        // The measured 50% curve with all other refinements off raises the coverage odds to the fifth power (#16716).
+        // Between the endpoints, increase that power monotonically, with the same peak
+        // slope as the maximum. An overflow in the inverse odds maps to zero coverage.
+        let strength = p.contrast / 100.0;
+        let power = (1.0 + 4.0 * strength / (1.0 - strength)).min(100.0);
+        for v in &mut a {
+            let coverage = v.clamp(0.0, 1.0);
+            *v = if coverage > 0.0 && coverage < 1.0 { 1.0 / (1.0 + ((1.0 - coverage) / coverage).powf(power)) } else { coverage };
+        }
+    } else if p.contrast > 0.0 {
+        // Keep the existing response when combined with other refinements and at the maximum.
         let gain = 1.0 / (1.0 - 0.99 * p.contrast.clamp(0.0, 100.0) / 100.0);
         for v in &mut a {
             *v = ((*v - 0.5) * gain + 0.5).clamp(0.0, 1.0);
@@ -1322,6 +1334,29 @@ mod tests {
         let s = refine_buffer(Some(&sharp), &m, w, h, &RefineParams { radius: 10.0, smart_radius: true, ..Default::default() });
         let soft = s[10 * w..11 * w].iter().filter(|v| **v > 0.05 && **v < 0.95).count();
         assert!(soft <= 2, "sharp edge became soft: {soft}");
+    }
+
+    #[test]
+    fn contrast_matches_the_measured_soft_edge_at_fifty_percent() {
+        let input: [u8; 12] = [0, 34, 50, 70, 92, 115, 140, 163, 185, 205, 221, 255];
+        let mask = input.map(|v| f32::from(v) / 255.0);
+        let refine = |contrast| refine_buffer(None, &mask, mask.len(), 1, &RefineParams { contrast, ..Default::default() });
+        assert_eq!(refine(0.0), mask);
+
+        let bytes: Vec<u8> = refine(50.0).into_iter().map(|v| (v * 255.0).round() as u8).collect();
+        assert_eq!(bytes, [0, 0, 0, 2, 14, 69, 186, 241, 253, 255, 255, 255]);
+
+        let edge = |contrast| {
+            let refined = refine(contrast);
+            (refined[5], refined[6])
+        };
+        let (mut lower, mut upper) = edge(0.0);
+        for contrast in [25.0, 50.0, 75.0, 99.0, 100.0] {
+            let (low, high) = edge(contrast);
+            assert!(low <= lower && high >= upper, "contrast {contrast}: {low}, {high}");
+            (lower, upper) = (low, high);
+        }
+        assert_eq!((lower, upper), (0.0, 1.0));
     }
 
     #[test]
