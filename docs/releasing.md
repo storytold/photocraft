@@ -65,6 +65,11 @@ changes are required: publishing a newer stable GitHub Release makes it discover
    Quote numbers with the baseline's machine and load average.
 6. **Publish** the draft in the GitHub UI. Publishing creates the `v0.2.0` tag. Versions with a
    pre-release suffix (`-rc.1`) are marked as pre-releases.
+   Publishing also starts the Release workflow's `flatpak-oci` job, which pushes the Flatpak OCI
+   images the build staged to `ghcr.io/storytold/photocraft` (`<version>-<arch>` and, for a stable
+   version, `stable-<arch>`). The build itself pushes no registry tag, so nothing reaches Flatpak
+   users while the release is a draft. If that job fails, rerun it, or run the workflow by hand on
+   `release` with `flatpak-oci-tag` set to the tag (`v0.2.0`).
 
 Pushing to `release` again before you publish rebuilds the same draft and replaces its assets.
 After the draft is published, the workflow refuses to touch that version again, so bump it first.
