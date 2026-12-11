@@ -256,13 +256,15 @@ fn cmyk_and_lab_sources_keep_the_list_of_today() {
     }
 }
 
-/// Select… Load Selection reads the shared list: it keeps its entries, its order and its selection entry (#14521
-/// touches only the Calculations arm). Image ▸ Apply Image no longer does (#14484): its Channel list is the chosen
-/// source layer's, which `apply_image_channel_list_tests` pins; here only the Merged one it opens on.
+/// Select… Load Selection keeps its entries, its order and its selection entry (#14521 touches only the Calculations
+/// arm); its dialog (`selection_channel_ui`, #12877) names an alpha channel by its index. Image ▸ Apply Image no longer
+/// reads the shared list (#14484): its Channel list is the chosen source layer's, which `apply_image_channel_list_tests`
+/// pins; here only the Merged one it opens on.
 #[test]
 fn load_selection_keeps_its_channel_list_and_apply_image_opens_on_the_merged_one() {
-    let app = target();
-    let want = ["RGB", "Red", "Green", "Blue", "Alpha 1", "transparency", "mask", "selection"].to_vec();
-    assert_eq!(ids(&rows(&app, "select.loadSelection"), "channel"), want, "Load Selection");
+    let mut app = target();
+    let dialog = crate::selection_channel_ui::open(&mut app, "select.loadSelection").expect("Load Selection opens");
+    let listed: Vec<String> = crate::selection_channel_ui::testing::options(&app, dialog, "channel").into_iter().map(|(id, _)| id).collect();
+    assert_eq!(listed, ["RGB", "Red", "Green", "Blue", "0", "transparency", "mask", "selection"], "Load Selection");
     assert_eq!(ids(&rows(&app, "image.applyImage"), "sourceChannel"), ["RGB", "Red", "Green", "Blue", "Alpha 1"], "Apply Image");
 }
