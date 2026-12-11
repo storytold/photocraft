@@ -140,6 +140,11 @@ fn key_of_name(doc: &Document, name: &str, active: Option<photocraft_doc::LayerI
 /// commands read as another path ("work" in any spelling, "layer"), and then the name alone
 /// points at the wrong row.
 fn selected_key(doc: &Document, active: Option<photocraft_doc::LayerId>, name: Option<&str>, selected: Option<PathRef>) -> Option<PathRef> {
+    // A saved row that is gone: the name alone must not resolve to another path (a saved path
+    // named "layer" would land in the active layer's path), so the selection means nothing.
+    if selection_is_gone(doc, name, selected) {
+        return None;
+    }
     match selected_ref(doc, name, selected) {
         // The layer's path row is the active layer's, as it is now: the id it was selected with
         // may belong to a layer that is no longer active.
@@ -171,6 +176,13 @@ pub(crate) fn selected_ref(doc: &Document, name: Option<&str>, selected: Option<
         Some(key @ (PathRef::Layer(_) | PathRef::TypePath(_))) => (name == "layer").then_some(key),
         _ => None,
     }
+}
+
+/// Whether the panel's selection named a saved row that is gone: its path was deleted and the
+/// name it carried is left behind. The name alone must not resolve to another path then — a
+/// saved path named "layer" would land in the active layer's path.
+pub(crate) fn selection_is_gone(doc: &Document, name: Option<&str>, selected: Option<PathRef>) -> bool {
+    matches!(selected, Some(PathRef::Saved(_))) && name.is_some() && selected_ref(doc, name, selected).is_none()
 }
 
 /// Whether the row `key` is the selected one. The row's identity decides: a saved path may
@@ -422,6 +434,9 @@ pub fn paths_panel(app: &mut PhotocraftApp, ui: &mut egui::Ui) {
     let can_fill = st.active_layer.and_then(|id| doc.layer(id)).is_some_and(|l| l.surface().is_some());
     let selected = app.ui.selected_path.clone();
     let selected_ref = selected_ref(&doc, selected.as_deref(), app.ui.selected_path_ref);
+    // A saved row that is gone marks no row: its name alone would mark the row the name stands
+    // for (the active layer's path for a saved path named "layer").
+    let gone = selection_is_gone(&doc, selected.as_deref(), app.ui.selected_path_ref);
     let rows: Vec<FwRow<PathRef>> = keyed_rows(&doc, st.active_layer)
         .into_iter()
         .map(|(key, entry)| {
@@ -430,7 +445,7 @@ pub fn paths_panel(app: &mut PhotocraftApp, ui: &mut egui::Ui) {
             let name = if entry.kind == PathRow::Work { tl!("Work Path").to_string() } else { entry.name.clone() };
             let symmetry = is_active_symmetry(st, &key);
             let mut row = FwRow::new(key, kind, name, outline(&entry.path));
-            row.selected = selected.is_some() && selected == engine_name && row_is_selected(&key, selected_ref);
+            row.selected = !gone && selected.is_some() && selected == engine_name && row_is_selected(&key, selected_ref);
             row.symmetry = symmetry;
             row
         })

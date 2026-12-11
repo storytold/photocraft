@@ -14,7 +14,7 @@ use serde_json::{Value, json};
 use crate::PhotocraftApp;
 use crate::direct_select::PathRef;
 use crate::path_components;
-use crate::tools::vector_ui::paths_panel::{PathRow, path_rows, selected_ref};
+use crate::tools::vector_ui::paths_panel::{PathRow, path_rows, selected_ref, selection_is_gone};
 
 /// The live component selection as copy/cut address it: the engine's target params for the
 /// selected path plus every subpath of each selected component (a `PathOp::Join` subpath
@@ -38,14 +38,47 @@ pub(crate) fn live_selection(app: &PhotocraftApp) -> Option<(PathRef, Value)> {
 /// The path a name stands for when the path commands read it as another path: "work" in any
 /// spelling is the work path, "layer" the active layer's path. A saved path carrying such a
 /// name has no address of its own.
-fn reserved_name(name: &str) -> Option<&'static str> {
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum Reserved {
+    /// "work" in any spelling: the work path.
+    Work,
+    /// "layer": the active layer's path.
+    Layer,
+}
+
+/// The path the name stands for, as the path commands read it.
+fn reserved_name(name: &str) -> Option<Reserved> {
     if photocraft_engine::vector_cmds::is_work(Some(name)) {
-        Some("the work path")
+        Some(Reserved::Work)
     } else if name == "layer" {
-        Some("the active layer's path")
+        Some(Reserved::Layer)
     } else {
         None
     }
+}
+
+/// The path the name stands for, as the commands say it.
+fn taken_by(reserved: Reserved) -> &'static str {
+    match reserved {
+        Reserved::Work => "the work path",
+        Reserved::Layer => "the active layer's path",
+    }
+}
+
+/// Whether the path a command works on is the path a reserved name stands for.
+fn stands_for(target: PathRef, reserved: Reserved) -> bool {
+    matches!((target, reserved), (PathRef::Work, Reserved::Work) | (PathRef::Layer(_) | PathRef::TypePath(_), Reserved::Layer))
+}
+
+/// The saved row the Paths panel has selected, when its name stands for another path: the canvas
+/// edits the path the name stands for, so a command on it would work on that path while the
+/// panel shows the saved row.
+fn reserved_selected_row(app: &PhotocraftApp) -> Option<(String, Reserved)> {
+    if !matches!(app.ui.selected_path_ref, Some(PathRef::Saved(_))) {
+        return None;
+    }
+    let name = app.ui.selected_path.as_deref()?;
+    Some((name.to_owned(), reserved_name(name)?))
 }
 
 /// The name of the saved path at `index` in the active document.
@@ -81,6 +114,12 @@ enum PanelTarget {
 fn panel_target(app: &PhotocraftApp) -> PanelTarget {
     let Some(st) = app.session.active() else { return PanelTarget::None };
     let Some(sel) = app.ui.selected_path.as_deref() else { return PanelTarget::None };
+    // A saved row that is gone (its path was deleted) leaves the name behind: the name alone
+    // must not resolve to another path — a saved path named "layer" would land in the active
+    // layer's path — so the selection means no destination.
+    if selection_is_gone(&st.doc, Some(sel), app.ui.selected_path_ref) {
+        return PanelTarget::None;
+    }
     let rows = path_rows(&st.doc, st.active_layer);
     let work = photocraft_engine::vector_cmds::is_work(Some(sel));
     let layer = sel == "layer";
@@ -89,8 +128,8 @@ fn panel_target(app: &PhotocraftApp) -> PanelTarget {
         // own: the components would land in the work path or in the active layer's path
         // instead, so the paste is refused.
         Some(PathRef::Saved(_)) => {
-            if let Some(taken_by) = reserved_name(sel) {
-                return PanelTarget::Ambiguous { name: sel.to_owned(), taken_by };
+            if let Some(reserved) = reserved_name(sel) {
+                return PanelTarget::Ambiguous { name: sel.to_owned(), taken_by: taken_by(reserved) };
             }
             PanelTarget::Path(json!({"name": sel}))
         }
@@ -142,9 +181,17 @@ pub(crate) fn intercept(app: &mut PhotocraftApp, id: &str, params: &Value) -> Op
             // component there. The command is refused instead of taking the wrong path.
             if let PathRef::Saved(i) = target
                 && let Some(name) = saved_name(app, i)
-                && let Some(taken_by) = reserved_name(&name)
+                && let Some(reserved) = reserved_name(&name)
             {
-                return Some(Err(format!("the saved path \"{name}\" cannot be addressed: the path commands read that name as {taken_by}")));
+                return Some(Err(format!("the saved path \"{name}\" cannot be addressed: the path commands read that name as {}", taken_by(reserved))));
+            }
+            // The panel's saved row can carry such a name while the canvas edits the path the
+            // name stands for: the copy would take that path's geometry while the panel shows
+            // the saved row. The command is refused there too.
+            if let Some((name, reserved)) = reserved_selected_row(app)
+                && stands_for(target, reserved)
+            {
+                return Some(Err(format!("the saved path \"{name}\" cannot be addressed: the path commands read that name as {}", taken_by(reserved))));
             }
             let cmd = if id == "edit.copy" { "path.copy" } else { "path.cut" };
             let r = app.run(cmd, params);
@@ -791,5 +838,126 @@ mod tests {
         assert!(app.run("edit.cut", json!({})).is_err(), "the cut is refused");
         let work = app.session.active().unwrap().doc.work_path.clone().expect("the work path");
         assert_eq!(work.subpaths.len(), 1, "the work path is untouched");
+    }
+
+    /// A saved row that was deleted leaves its name behind: the name must not resolve to another
+    /// path — a saved path named "layer" would land in the active layer's path — but the paste
+    /// goes back to the path the components came from (review on #10482).
+    #[test]
+    fn a_deleted_saved_row_does_not_resolve_to_another_path() {
+        let mut app = app();
+        // The work path…
+        app.run("path.set", json!({"name": "work", "path": {"subpaths": [{"closed": true, "knots": [[150, 20], [190, 20], [190, 60], [150, 60]]}]}})).unwrap();
+        // …and a shape layer, whose path the name "layer" stands for.
+        square(&mut app, 20.0, 20.0, 40.0);
+        // A saved path named "layer", as a PSD can carry.
+        app.session
+            .edit("Add path", |doc, _| {
+                doc.paths.push(photocraft_doc::NamedPath {
+                    name: "layer".into(),
+                    path: photocraft_doc::Path::new(vec![photocraft_doc::vector::Subpath::polygon(&[
+                        (120.0, 120.0),
+                        (160.0, 120.0),
+                        (160.0, 160.0),
+                        (120.0, 160.0),
+                    ])]),
+                    psd_raw: None,
+                    symmetry: None,
+                });
+                Ok(())
+            })
+            .unwrap();
+        // The panel selects the work path, and the Path Selection copies its component.
+        app.ui.selected_path = Some("work".into());
+        app.ui.selected_path_ref = Some(PathRef::Work);
+        app.ui.tool = Tool::PathSelection;
+        crate::path_components::press(&mut app, [170.0, 40.0], false);
+        app.run("edit.copy", json!({})).unwrap();
+        assert!(app.session.path_clipboard.is_some(), "the work path's component is on the clipboard");
+        // The panel selects the saved "layer" row, which is then deleted: the name it carried is
+        // left behind.
+        app.ui.selected_path = Some("layer".into());
+        app.ui.selected_path_ref = Some(PathRef::Saved(saved_index(&app, "layer")));
+        app.session
+            .edit("Delete path", |doc, _| {
+                doc.paths.retain(|p| p.name != "layer");
+                Ok(())
+            })
+            .unwrap();
+        // The paste goes back to the work path the component came from, not into the layer.
+        app.run("edit.paste", json!({})).unwrap();
+        let work = app.session.active().unwrap().doc.work_path.clone().expect("the work path");
+        assert_eq!(work.subpaths.len(), 2, "the component went back to the work path");
+        assert_eq!(shape(&app).1.path.subpaths.len(), 1, "the layer's path is untouched");
+    }
+
+    /// A saved path named exactly like the work path has no address of its own: the canvas edits
+    /// the work path itself, so a copy would take its geometry while the panel shows the saved
+    /// row — the command is refused instead (review on #10482).
+    #[test]
+    fn a_copy_beside_a_saved_row_named_work_is_refused() {
+        let mut app = app();
+        // The work path…
+        app.run("path.set", json!({"name": "work", "path": {"subpaths": [{"closed": true, "knots": [[150, 20], [190, 20], [190, 60], [150, 60]]}]}})).unwrap();
+        // …and a saved path named exactly "work" beside it, as a PSD can carry.
+        app.session
+            .edit("Add path", |doc, _| {
+                doc.paths.push(photocraft_doc::NamedPath {
+                    name: "work".into(),
+                    path: photocraft_doc::Path::new(vec![photocraft_doc::vector::Subpath::polygon(&[(20.0, 20.0), (60.0, 20.0), (60.0, 60.0), (20.0, 60.0)])]),
+                    psd_raw: None,
+                    symmetry: None,
+                });
+                Ok(())
+            })
+            .unwrap();
+        // The panel selects the saved row; the canvas edits the work path (the name stands for it).
+        app.ui.selected_path = Some("work".into());
+        app.ui.selected_path_ref = Some(PathRef::Saved(saved_index(&app, "work")));
+        app.ui.tool = Tool::PathSelection;
+        crate::path_components::press(&mut app, [170.0, 40.0], false);
+        // The copy is refused: the saved row the panel shows has no address.
+        let err = app.run("edit.copy", json!({})).unwrap_err();
+        assert!(err.contains("cannot be addressed"), "{err}");
+        assert!(app.session.path_clipboard.is_none(), "nothing was copied");
+        let work = app.session.active().unwrap().doc.work_path.clone().expect("the work path");
+        assert_eq!(work.subpaths.len(), 1, "the work path is untouched");
+    }
+
+    /// The same for a saved path named "layer" beside the layer's path: the canvas edits the
+    /// layer's path (the name stands for it), so a copy would take its geometry while the panel
+    /// shows the saved row (review on #10482).
+    #[test]
+    fn a_copy_beside_a_saved_row_named_layer_is_refused() {
+        let mut app = app();
+        // A shape layer, whose path the name "layer" stands for.
+        square(&mut app, 20.0, 20.0, 40.0);
+        // A saved path named "layer", as a PSD can carry.
+        app.session
+            .edit("Add path", |doc, _| {
+                doc.paths.push(photocraft_doc::NamedPath {
+                    name: "layer".into(),
+                    path: photocraft_doc::Path::new(vec![photocraft_doc::vector::Subpath::polygon(&[
+                        (120.0, 120.0),
+                        (160.0, 120.0),
+                        (160.0, 160.0),
+                        (120.0, 160.0),
+                    ])]),
+                    psd_raw: None,
+                    symmetry: None,
+                });
+                Ok(())
+            })
+            .unwrap();
+        // The panel selects the saved row; the canvas edits the layer's path.
+        app.ui.selected_path = Some("layer".into());
+        app.ui.selected_path_ref = Some(PathRef::Saved(saved_index(&app, "layer")));
+        app.ui.tool = Tool::PathSelection;
+        crate::path_components::press(&mut app, [40.0, 40.0], false);
+        // The copy is refused: the saved row the panel shows has no address.
+        let err = app.run("edit.copy", json!({})).unwrap_err();
+        assert!(err.contains("cannot be addressed"), "{err}");
+        assert!(app.session.path_clipboard.is_none(), "nothing was copied");
+        assert_eq!(shape(&app).1.path.subpaths.len(), 1, "the layer's path is untouched");
     }
 }
