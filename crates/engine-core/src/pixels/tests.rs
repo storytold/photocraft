@@ -107,6 +107,9 @@ fn tiled_adjustment_matches_one_pass_over_the_content() {
     // remaining (mode, sample, alpha) format with both a value adjustment (`invert`) and a
     // position-dependent dithered adjustment (`gradientMap`), both unmasked (`None`) and with a
     // soft selection (`Some(&soft)`).
+    // Coverage tradeoff: each adjustment and each format is covered on its own, but not their full interaction matrix.
+    // The non-RGBA8 formats only run Invert and Gradient Map (unmasked and with the soft selection), so an adjustment
+    // that goes wrong in one format only (other than those two) is not caught here.
     let representative = [&adjustments[0], &adjustments[14]];
     for (idx, fmt) in formats.into_iter().enumerate() {
         let s = layer(fmt);
