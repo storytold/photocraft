@@ -250,6 +250,70 @@ fn tabs_keep_point_text_alignment() {
 }
 
 #[test]
+fn justify_all_expands_only_the_final_lines_word_spaces() {
+    let mut engine = TextEngine::new();
+    let text = "  Nova blue sky  ";
+    let layer = TextLayer { shape: TextShape::Box { x: 0.0, y: 0.0, width: 300.0, height: 100.0 }, ..point(text, 20.0) };
+    let natural = engine.layout(&with_para(layer.clone(), ParagraphStyle { align: TextAlign::JustifyLeft, ..Default::default() }), 72.0);
+    let justified = engine.layout(&with_para(layer, ParagraphStyle { align: TextAlign::JustifyAll, ..Default::default() }), 72.0);
+    assert_eq!(justified.lines.len(), 1);
+    assert!((justified.lines[0].x1 - 300.0).abs() < 0.01);
+
+    let space_growth: Vec<f32> = natural
+        .clusters
+        .iter()
+        .zip(&justified.clusters)
+        .filter_map(|(before, after)| {
+            let growth = after.advance - before.advance;
+            if [6, 11].contains(&before.range.start) {
+                Some(growth)
+            } else {
+                assert!(growth.abs() < 0.01, "only spaces between words should grow: {after:?}");
+                None
+            }
+        })
+        .collect();
+    assert_eq!(space_growth.len(), 2);
+    let extra = justified.lines[0].x1 - natural.lines[0].x1;
+    assert!(extra > 0.0);
+    assert!(space_growth.iter().all(|growth| (growth - extra / 2.0).abs() < 0.01));
+
+    for ((before, after), range) in natural.glyphs.iter().zip(&justified.glyphs).zip(&natural.glyph_ranges) {
+        let spaces_before = [6, 11].into_iter().filter(|space| *space < range.start).count();
+        assert!((after.x - before.x - extra * spaces_before as f32 / 2.0).abs() < 0.01, "glyph at {range:?} should move with its word");
+    }
+}
+
+#[test]
+fn justify_all_keeps_a_right_to_left_final_line_inside_its_box() {
+    let mut engine = TextEngine::new();
+    let text = "שלום עולם";
+    let layer = TextLayer { shape: TextShape::Box { x: 0.0, y: 0.0, width: 300.0, height: 100.0 }, ..point(text, 20.0) };
+    let style = ParagraphStyle { align: TextAlign::JustifyAll, direction: TextDirection::Rtl, first_line_indent_pt: 20.0, ..Default::default() };
+    let justified = engine.layout(&with_para(layer, style), 72.0);
+    let line = &justified.lines[0];
+    assert!(line.x0.abs() < 0.01 && (line.x1 - 280.0).abs() < 0.01, "{line:?}");
+    let (left, right) = justified
+        .clusters
+        .iter()
+        .filter(|c| text.get(c.range.clone()) != Some(" "))
+        .fold((f32::INFINITY, f32::NEG_INFINITY), |(left, right), c| (left.min(c.x), right.max(c.x + c.advance)));
+    assert!((left - line.x0).abs() < 0.01 && (right - line.x1).abs() < 0.01, "{left}..{right}, {line:?}");
+}
+
+#[test]
+fn justify_all_does_not_stretch_a_word_without_an_interword_gap() {
+    let mut engine = TextEngine::new();
+    let layer = TextLayer { shape: TextShape::Box { x: 0.0, y: 0.0, width: 300.0, height: 100.0 }, ..point("  office  ", 20.0) };
+    let natural = engine.layout(&with_para(layer.clone(), ParagraphStyle { align: TextAlign::JustifyLeft, ..Default::default() }), 72.0);
+    let justified = engine.layout(&with_para(layer, ParagraphStyle { align: TextAlign::JustifyAll, ..Default::default() }), 72.0);
+    assert!((justified.lines[0].x1 - natural.lines[0].x1).abs() < 0.01);
+    for (before, after) in natural.glyphs.iter().zip(&justified.glyphs) {
+        assert!((before.x - after.x).abs() < 0.01);
+    }
+}
+
+#[test]
 fn metrics_are_stable_and_scale_with_dpi() {
     let mut e = TextEngine::new();
     let a = e.layout(&point("Hamburgefonstiv", 12.0), 72.0);
