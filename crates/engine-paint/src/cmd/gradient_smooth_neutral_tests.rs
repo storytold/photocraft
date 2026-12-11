@@ -200,3 +200,24 @@ fn off_grid_inset_stops_keep_vivid_light_plateaus_exact() {
         }
     }
 }
+
+#[test]
+fn a_coincident_edge_keeps_its_sampling_and_the_opposite_plateau_stays_exact() {
+    let black = [0.0, 0.0, 0.0, 1.0];
+    let white = [1.0; 4];
+    for (stops, near_start, near_end) in [
+        (json!([[0.253, "#000000"], [0.253, "#808080"], [0.627, "#ffffff"]]), RED, white),
+        (json!([[0.253, "#000000"], [0.627, "#808080"], [0.627, "#ffffff"]]), black, RED),
+    ] {
+        let gradient = json!({"stops": stops});
+        for method in [GradientMethod::Smooth, GradientMethod::Perceptual] {
+            for dither in [None, Some(false)] {
+                let painted = draw_gradient(method, BlendMode::VividLight, dither, RED, gradient.clone());
+                let surface = painted_surface(&painted);
+                // The adjacent sample still straddles the coincident transition. The distinct edge has an exact plateau.
+                assert_eq!(surface.rgba(252, ROW), near_start, "{method:?}, {dither:?}, start of {gradient}");
+                assert_eq!(surface.rgba(478, ROW), near_end, "{method:?}, {dither:?}, end of {gradient}");
+            }
+        }
+    }
+}

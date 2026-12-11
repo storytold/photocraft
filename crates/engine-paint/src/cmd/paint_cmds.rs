@@ -188,12 +188,12 @@ fn gradient(s: &mut Session, p: &Value) -> Result<Value> {
             let source = if neutral_linear || split_opacity { gradients::tool_fill_stops(s, p)? } else { None };
             let colors = source.as_ref().map_or(&[][..], |(colors, _)| colors.as_slice());
             let ends = colors.first().zip(colors.last());
-            // Coincident edge stops can encode a hard transition. Keep their existing sampling.
-            let plateau_ends = ends
-                .filter(|((start, _), (end, _))| {
-                    neutral_linear && colors.get(1).is_some_and(|(next, _)| next > start) && colors.iter().rev().nth(1).is_some_and(|(prev, _)| prev < end)
-                })
-                .map(|(first, last)| [*first, *last]);
+            // Preserve each edge independently. Coincident stops at that edge can encode a hard transition.
+            let plateau_ends = ends.filter(|_| neutral_linear).map(|(first, last)| {
+                let first = colors.get(1).filter(|next| next.0 > first.0).map(|_| *first);
+                let last = colors.iter().rev().nth(1).filter(|prev| prev.0 < last.0).map(|_| *last);
+                [first, last]
+            });
             let dither = if neutral_linear && dither == GradientDither::On {
                 // Opacity knots and the baked sample grid can extend past the original colour stops.
                 let (start, end) = ends.map_or((0.0, 1.0), |(first, last)| (first.0, last.0));
@@ -238,7 +238,7 @@ fn gradient(s: &mut Session, p: &Value) -> Result<Value> {
                         .collect()
                 }
             };
-            if let Some(ends) = plateau_ends {
+            if let Some(ends) = plateau_ends.filter(|ends| ends.iter().any(Option::is_some)) {
                 retain_gradient_plateaus(&mut baked, ends);
             }
             (baked, dither)
@@ -292,9 +292,10 @@ fn gradient(s: &mut Session, p: &Value) -> Result<Value> {
 
 /// Preserve the end colours after baking, including when an edge falls between bake samples.
 /// Added positions take their alpha from the finished opacity curve.
-fn retain_gradient_plateaus(baked: &mut gradients::Stops, ends: [(f32, photocraft_color::Color); 2]) {
-    let ends = ends.map(|(t, color)| (t, color.to_rgb()));
-    let missing = ends.map(|(t, [r, g, b])| {
+fn retain_gradient_plateaus(baked: &mut gradients::Stops, ends: [Option<(f32, photocraft_color::Color)>; 2]) {
+    let ends = ends.map(|edge| edge.map(|(t, color)| (t, color.to_rgb())));
+    let missing = ends.map(|edge| {
+        let (t, [r, g, b]) = edge?;
         let index = baked.partition_point(|(position, _)| *position < t);
         if baked.get(index).is_some_and(|(position, _)| *position == t) {
             return None;
@@ -304,12 +305,16 @@ fn retain_gradient_plateaus(baked: &mut gradients::Stops, ends: [(f32, photocraf
     for (index, stop) in missing.into_iter().rev().flatten() {
         baked.insert(index, stop);
     }
-    let [(start, first), (end, last)] = ends;
+    let [first, last] = ends;
     for (t, color) in baked {
-        if *t <= start {
-            color[..3].copy_from_slice(&first);
-        } else if *t >= end {
-            color[..3].copy_from_slice(&last);
+        if let Some((start, rgb)) = first
+            && *t <= start
+        {
+            color[..3].copy_from_slice(&rgb);
+        } else if let Some((end, rgb)) = last
+            && *t >= end
+        {
+            color[..3].copy_from_slice(&rgb);
         }
     }
 }
