@@ -1483,11 +1483,16 @@ fn fs_mglow(in: VOut) -> @location(0) vec4<f32> {
         let a = textureLoad(tex_b, p, 0).r;
         if (a == 0.0) { return mout(0.0); }
         // Linear contour and 50% Range double the raw falloff.
-        if (a < 1.0 && uniform_partial_alpha(p, a)) {
-            return mout((1.0 - (a + op.p1.y) / op.p0.y) * a);
-        }
         let d = textureLoad(tex_a, p, 0).r + 0.5;
-        return mout(clamp(1.0 - d / op.p0.y, 0.0, 1.0) * a);
+        var ramp = 1.0;
+        if (d > 0.0) { ramp = clamp(1.0 - d / op.p0.y, 0.0, 1.0); }
+        var uniform_w = 0.0;
+        if (a < 1.0) { uniform_w = partial_alpha_patch(p, a); }
+        if (uniform_w > 0.0) {
+            let plateau = 1.0 - (a + op.p1.y) / op.p0.y;
+            ramp = ramp + uniform_w * (plateau - ramp);
+        }
+        return mout(ramp * a);
     }
     let d = textureLoad(tex_a, p, 0).r + 0.5;
     var m = 0.5 * clamp(1.0 - (d - op.p0.x) / op.p0.y, 0.0, 1.0);
@@ -1495,27 +1500,26 @@ fn fs_mglow(in: VOut) -> @location(0) vec4<f32> {
     return mout(m);
 }
 
-fn uniform_partial_alpha(p: vec2<i32>, a: f32) -> bool {
-    let x = vec2(-1, 0);
-    let y = vec2(0, -1);
-    var sides = vec4(textureLoad(tex_b, p + x, 0).r, textureLoad(tex_b, p - x, 0).r,
-                     textureLoad(tex_b, p + y, 0).r, textureLoad(tex_b, p - y, 0).r);
-    var corners = vec4(textureLoad(tex_b, p + x + y, 0).r, textureLoad(tex_b, p - x + y, 0).r,
-                       textureLoad(tex_b, p + x - y, 0).r, textureLoad(tex_b, p - x - y, 0).r);
-    if (all(p > vec2(0)) && all(p + vec2(1) < chunk.size)) {
-        if (all(sides == vec4(a)) && all(corners == vec4(a))) { return true; }
-    } else {
-        let bounds = vec4(p.x > 0, p.x + 1 < chunk.size.x, p.y > 0, p.y + 1 < chunk.size.y);
-        sides = select(vec4(0.0), sides, bounds);
-        corners = select(vec4(0.0), corners, select(vec4(false), bounds.xyxy, bounds.zzww));
+// How much a translucent pixel follows the uniform-patch value (`effects::translucent_patch`):
+// 1 for a uniform neighbourhood, falling linearly to 0 as the non-zero neighbours' alpha departs
+// from `a` (p1.z = slack, p1.w = limit). Pixels outside the chunk count as transparent; an
+// isolated partial pixel (fewer than four non-zero pixels around it) gets 0.
+fn partial_alpha_patch(p: vec2<i32>, a: f32) -> f32 {
+    var covered = 1.0;
+    var deviation = 0.0;
+    for (var dy = -1; dy <= 1; dy++) {
+        for (var dx = -1; dx <= 1; dx++) {
+            let q = p + vec2(dx, dy);
+            if ((dx == 0 && dy == 0) || any(q < vec2(0)) || any(q >= chunk.size)) { continue; }
+            let v = textureLoad(tex_b, q, 0).r;
+            if (v != 0.0) {
+                covered += 1.0;
+                deviation = max(deviation, abs(v - a));
+            }
+        }
     }
-    // Allow transparent neighbours at hard boundaries, provided at least three others match.
-    let same_sides = sides == vec4(a);
-    let same_corners = corners == vec4(a);
-    let other_sides = select(sides != vec4(0.0), vec4(false), same_sides);
-    let other_corners = select(corners != vec4(0.0), vec4(false), same_corners);
-    let matching = select(vec4(0.0), vec4(1.0), same_sides) + select(vec4(0.0), vec4(1.0), same_corners);
-    return !any(select(other_sides, vec4(true), other_corners)) && dot(matching, vec4(1.0)) >= 3.0;
+    if (covered < 4.0) { return 0.0; }
+    return 1.0 - clamp((deviation - op.p1.z) / (op.p1.w - op.p1.z), 0.0, 1.0);
 }
 
 // Last step of a coverage map: p0 = (|A - B| (satin), 1 - v (1: before the contour, 2: after it,

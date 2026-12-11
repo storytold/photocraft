@@ -536,22 +536,35 @@ pub fn precise_inner_glow_uses_alpha(g: &Glow, inner: bool) -> bool {
 /// Calibrates the alpha-based distance to both RGB/8 rows measured in #14928.
 pub const PRECISE_INNER_GLOW_ALPHA_OFFSET: f32 = 1.0 / 32.0;
 
-/// A translucent patch has a uniform nonempty neighbourhood. Transparent neighbours are
-/// allowed (including at a hard corner), while a transition in coverage uses the edge ramp.
-fn translucent_patch(shape: &Map, x: usize, y: usize, alpha: f32) -> bool {
-    let mut matching = 0;
+/// Alpha variation in a 3×3 neighbourhood that still counts as a uniform translucent patch
+/// (quantised alpha repeats in short runs, a level or two apart).
+pub const PRECISE_INNER_GLOW_PATCH_SLACK: f32 = 2.0 / 255.0;
+
+/// Alpha variation from which a neighbourhood is a transition and uses the edge ramp alone.
+pub const PRECISE_INNER_GLOW_PATCH_LIMIT: f32 = 0.25;
+
+/// How much a translucent pixel follows the uniform-patch value rather than the edge ramp:
+/// 1 for a uniform nonempty neighbourhood, falling linearly to 0 as the non-zero neighbours'
+/// alpha departs from the pixel's own, so smoothly varying alpha gives a smooth glow.
+/// Transparent neighbours are allowed (including at a hard corner), but an isolated partial
+/// pixel (fewer than four non-zero pixels in its neighbourhood) uses the edge ramp.
+fn translucent_patch(shape: &Map, x: usize, y: usize, alpha: f32) -> f32 {
+    let mut covered = 0;
+    let mut deviation = 0.0f32;
     for y in y.saturating_sub(1)..(y + 2).min(shape.h) {
         let row = y * shape.w;
-        let Some(window) = shape.v.get(row + x.saturating_sub(1)..row + (x + 2).min(shape.w)) else { return false };
+        let Some(window) = shape.v.get(row + x.saturating_sub(1)..row + (x + 2).min(shape.w)) else { return 0.0 };
         for &a in window {
-            if a == alpha {
-                matching += 1;
-            } else if a != 0.0 {
-                return false;
+            if a != 0.0 {
+                covered += 1;
+                deviation = deviation.max((a - alpha).abs());
             }
         }
     }
-    matching >= 4
+    if covered < 4 {
+        return 0.0;
+    }
+    1.0 - ((deviation - PRECISE_INNER_GLOW_PATCH_SLACK) / (PRECISE_INNER_GLOW_PATCH_LIMIT - PRECISE_INNER_GLOW_PATCH_SLACK)).clamp(0.0, 1.0)
 }
 
 fn precise_inner_glow_map(shape: &Map, g: &Glow) -> Map {
@@ -575,13 +588,14 @@ fn precise_inner_glow_map(shape: &Map, g: &Glow) -> Map {
                     continue;
                 }
                 let d = *v + 0.5;
-                let raw = if alpha < 1.0 && translucent_patch(shape, x, y, alpha) {
+                let ramp = if d <= 0.0 { 1.0 } else { 0.5 * (1.0 - d / soft).clamp(0.0, 1.0) };
+                let patch = if alpha < 1.0 { translucent_patch(shape, x, y, alpha) } else { 0.0 };
+                let raw = if patch > 0.0 {
                     // The translucent plateau uses its alpha as a subpixel offset on the ramp.
-                    0.5 * (1.0 - (alpha + PRECISE_INNER_GLOW_ALPHA_OFFSET) / soft)
-                } else if d <= 0.0 {
-                    1.0
+                    let plateau = 0.5 * (1.0 - (alpha + PRECISE_INNER_GLOW_ALPHA_OFFSET) / soft);
+                    ramp + patch * (plateau - ramp)
                 } else {
-                    0.5 * (1.0 - d / soft).clamp(0.0, 1.0)
+                    ramp
                 };
                 *v = lut.as_deref().map_or(raw, |lut| lut_at(lut, raw)) * alpha;
             }

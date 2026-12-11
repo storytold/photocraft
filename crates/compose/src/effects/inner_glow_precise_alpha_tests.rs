@@ -111,3 +111,17 @@ fn precise_inner_glow_preserves_transitions_and_isolated_pixels() {
     let map = super::glow_map(&shape, &precise, true, (0, 0));
     assert_eq!(map.v, original.v);
 }
+
+#[test]
+fn precise_inner_glow_is_smooth_through_gradually_varying_alpha() {
+    let mut shape = super::Map::new(64, 9, 0.0);
+    for row in shape.v.chunks_exact_mut(shape.w) {
+        for (x, a) in row.iter_mut().enumerate() {
+            *a = (96 + x / 4) as f32 / 255.0;
+        }
+    }
+    let map = super::glow_map(&shape, &glow(GlowTechnique::Precise), true, (0, 0));
+    let row: Vec<f32> = (8..56).map(|x| map.v[4 * shape.w + x]).collect();
+    assert!(row.iter().all(|&v| v > 0.0), "gaps in the glow: {row:?}");
+    assert!(row.windows(2).all(|w| w[1] >= w[0] - 1.0 / 255.0), "alpha stripes in the glow: {row:?}");
+}

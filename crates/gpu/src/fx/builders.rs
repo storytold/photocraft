@@ -58,6 +58,8 @@ impl B {
             let mut s = stage(Kernel::MGlow, Some(d), Some(In::Shape), [0.0, g.size + 1.0, 0.0, 0.0], 1);
             s.p1[0] = 1.0;
             s.p1[1] = fx::PRECISE_INNER_GLOW_ALPHA_OFFSET;
+            s.p1[2] = fx::PRECISE_INNER_GLOW_PATCH_SLACK;
+            s.p1[3] = fx::PRECISE_INNER_GLOW_PATCH_LIMIT;
             s.out = Some(0);
             self.stages.push(s);
             return 1;
