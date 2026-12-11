@@ -346,11 +346,10 @@ fn editor_target(app: &PhotocraftApp) -> Option<(EditorSink, usize, [f32; 3])> {
         return None;
     }
     let rgb = match stop.sink {
+        // The stops the editor shows: a fill's source stops, not the ones it is drawn with (`cmds::source_view`).
         EditorSink::Layer(_) => {
-            let Fill::Gradient { stops, .. } = fill_of(&selected_gradient(app)?)?.clone() else { return None };
-            let mut sorted = stops;
-            sorted.sort_by(|a, b| a.0.total_cmp(&b.0));
-            sorted.get(stop.index)?.1.to_rgb()
+            let c = stops::of_fill(fill_of(&selected_gradient(app)?)?).color.get(stop.index)?.color;
+            [c.r, c.g, c.b]
         }
         EditorSink::Tool => {
             let (fg, bg) = (app.session.tools.foreground, app.session.tools.background);
