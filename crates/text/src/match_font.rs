@@ -354,9 +354,9 @@ fn glyphs_of(cov: &Coverage, min_line: f32, min_part: f32) -> Vec<Glyph> {
     }
     // A band of detached parts only (the dots over a line of i and j, accents) joins the band
     // just below when each part sits over a glyph of it, so the parts stay with their glyphs
-    // whether or not a taller letter spans the gap. Dots and accents are no taller than about
-    // their width; a part taller than that is a stroke of a smaller line of text, which stays
-    // its own band.
+    // whether or not a taller letter spans the gap. Dots and accents are no taller than twice
+    // their width, even in narrowed type; a part taller than that is a stroke of a smaller line
+    // of text, which stays its own band.
     let parts = |(top, bottom): (usize, usize)| comps.iter().filter(move |c| c.pixels >= 3 && c.y0 >= top && c.y1 <= bottom);
     let mut bands: Vec<(usize, usize)> = Vec::new();
     for line in lines {
@@ -415,9 +415,10 @@ fn stacked(a: &Component, b: &Component) -> bool {
     overlap * 2 >= (a.x1 - a.x0).min(b.x1 - b.x0)
 }
 
-/// Whether `c` is shaped like a dot or an accent: no taller than one and a half times its width.
+/// Whether `c` is shaped like a dot or an accent: no taller than twice its width, so the dot
+/// of narrowed type still counts.
 fn is_mark(c: &Component) -> bool {
-    (c.y1 - c.y0) * 2 <= (c.x1 - c.x0) * 3
+    c.y1 - c.y0 <= (c.x1 - c.x0) * 2
 }
 
 /// The [`Glyph`] of the components `labels_in` inside `u`.
@@ -643,6 +644,27 @@ mod tests {
         for (a, b) in alone.iter().zip(&beside) {
             assert_eq!(a.cells, b.cells, "the dotted stem reads differently without a taller neighbour");
         }
+    }
+
+    #[test]
+    fn a_narrow_dot_stays_with_its_stem_without_a_taller_neighbour() {
+        // A narrowed i: a 5x8 dot 5 px over a 4x36 stem.
+        let (width, height) = (30, 54);
+        let letters = |tall: bool| {
+            let mut ink = vec![0.0; width * height];
+            let mut fill = |x0: usize, x1: usize, y0: usize, y1: usize| (y0..y1).for_each(|y| (x0..x1).for_each(|x| ink[y * width + x] = 1.0));
+            fill(5, 10, 2, 10);
+            fill(5, 9, 15, 51);
+            if tall {
+                fill(20, 24, 2, 51);
+            }
+            Coverage { width, height, ink }
+        };
+        let alone = glyphs_of(&letters(false), 0.7, 0.25);
+        let beside = glyphs_of(&letters(true), 0.7, 0.25);
+        assert_eq!(alone.len(), 1);
+        assert_eq!(beside.len(), 2);
+        assert_eq!(alone[0].cells, beside[0].cells, "the narrow dot left its stem without a taller neighbour");
     }
 
     #[test]
