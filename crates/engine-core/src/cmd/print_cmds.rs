@@ -1032,6 +1032,7 @@ fn do_print(s: &mut Session, p: &Value, cmd: &str) -> Result<Value> {
     let d = s.active().ok_or(EngineError::NoDocument)?;
     let doc = d.doc.clone();
     let doc_id = doc.id;
+    let label_text = label_text(d, p);
     let params = p.clone();
     let worker_params = params.clone();
     let command = cmd.to_string();
@@ -1045,7 +1046,7 @@ fn do_print(s: &mut Session, p: &Value, cmd: &str) -> Result<Value> {
             false,
             move |ctx| {
                 ctx.progress(0.0, "Print");
-                render_and_spool(&doc, &worker_params, &command, spooler.as_ref())
+                render_and_spool(&doc, &worker_params, &command, spooler.as_ref(), label_text)
             },
             move |s, result| {
                 remember_print(s, &params);
@@ -1063,7 +1064,7 @@ fn do_print(s: &mut Session, p: &Value, cmd: &str) -> Result<Value> {
             },
         );
     }
-    let result = render_and_spool(&doc, p, cmd, spooler.as_ref())?;
+    let result = render_and_spool(&doc, p, cmd, spooler.as_ref(), label_text)?;
     remember_print(s, p);
     crate::automate_cmds::fire_event(s, "print");
     Ok(result)
@@ -1109,9 +1110,39 @@ fn driver_printable(p: &Value) -> Option<Value> {
     Some(json!([pg.printable.0, pg.printable.1, pg.printable.2, pg.printable.3]))
 }
 
+/// The document's tab title without a view (#14142): "name (Layer 1, RGB/8)", the name, the active layer unless it
+/// is the Background, and the mode and depth, as the tab shows them for a document at the given zoom.
+fn headless_title(d: &crate::DocState) -> String {
+    use photocraft_doc::ColorMode;
+    let doc = &d.doc;
+    let layer = d.active_layer.and_then(|id| doc.layer(id)).filter(|l| !doc.is_background(l.id)).map(|l| format!("{}, ", l.name)).unwrap_or_default();
+    let bits = doc.depth.bits();
+    let mode = match doc.mode {
+        ColorMode::Rgb => format!("RGB/{bits}"),
+        ColorMode::Grayscale => format!("Gray/{bits}"),
+        ColorMode::Cmyk => format!("CMYK/{bits}"),
+        ColorMode::Lab => format!("Lab/{bits}"),
+        ColorMode::Duotone => format!("Duotone/{bits}"),
+        ColorMode::Multichannel => format!("Multichannel/{bits}"),
+        ColorMode::Indexed => "Index".to_string(),
+        ColorMode::Bitmap => "Bitmap".to_string(),
+    };
+    format!("{} ({layer}{mode})", doc.name)
+}
+
+/// The text of the page label (#14142): the document window's title, then the unsaved mark. A shell that has the
+/// view passes the title as `labelText`; without one the label is [`headless_title`]. `None` with Labels off.
+fn label_text(d: &crate::DocState, p: &Value) -> Option<String> {
+    if !p.get("labels").and_then(Value::as_bool).unwrap_or(false) {
+        return None;
+    }
+    let title = p.get("labelText").and_then(Value::as_str).filter(|t| !t.is_empty()).map_or_else(|| headless_title(d), str::to_string);
+    Some(if d.is_dirty() { format!("{title} *") } else { title })
+}
+
 /// Lays out and renders the print page as a PDF for `cmd` and, when the params ask for it, sends
 /// it to the printer through `spooler`; returns the job summary (paper, image rect, spooler).
-fn render_and_spool(doc: &Document, p: &Value, cmd: &str, spooler: Option<&Spooler>) -> Result<Value> {
+fn render_and_spool(doc: &Document, p: &Value, cmd: &str, spooler: Option<&Spooler>, label: Option<String>) -> Result<Value> {
     let fit = p.get("scaleToFit").and_then(Value::as_bool).unwrap_or(false);
     let driver = (fit && native_route(p, spooler)).then(|| with_driver_printable(p));
     let p = driver.as_ref().unwrap_or(p);
@@ -1122,7 +1153,6 @@ fn render_and_spool(doc: &Document, p: &Value, cmd: &str, spooler: Option<&Spool
         .and_then(Value::as_bool)
         .unwrap_or(false)
         .then(|| crate::file_cmds::read_file_info(doc.metadata.xmp.as_deref())["description"].as_str().unwrap_or_default().to_string());
-    let label = p.get("labels").and_then(Value::as_bool).unwrap_or(false).then(|| doc.name.clone());
     let page = PrintPage { paper: (pw, ph), image: img, rect: (x, y, w, h), marks, description, label, emulsion_down };
     let output = p.get("output").and_then(Value::as_str).filter(|v| !v.is_empty()).map(str::to_string);
     let send = p.get("send").and_then(Value::as_bool).unwrap_or(output.is_none());
@@ -1269,6 +1299,16 @@ fn native_rgb_compatible(page: &PrintPage, handling: &str) -> bool {
         && page.label.as_deref().is_none_or(str::is_empty)
 }
 
+/// The `run_params` hook: the journal (recorded actions, Batch) keeps a print without the label text the desktop
+/// passed. That is the title of the document printed then; played on another document, the label is its own.
+pub(crate) fn journal_params(_: &Session, id: &str, p: &mut Value) {
+    if matches!(id, "file.print" | "file.printOneCopy")
+        && let Some(o) = p.as_object_mut()
+    {
+        o.remove("labelText");
+    }
+}
+
 /// Where the settings of the last print are kept in Preferences' remembered dialog settings.
 pub const REMEMBERED: &str = "file.print";
 
@@ -1284,6 +1324,9 @@ pub fn remember_print(s: &mut Session, p: &Value) {
         // The driver's printable area belongs to the printer and paper chosen now: the dialog
         // reads it again, and a later print to PDF or another printer must not inherit it.
         o.remove("printable");
+        // The label is the title of the document that was printed, not a setting: the next print
+        // of another document must label that document's own title.
+        o.remove("labelText");
     }
     let kept = remembered.clone();
     s.prefs.edit(|prefs| {
@@ -1816,7 +1859,7 @@ pub fn specs() -> Vec<CommandSpec> {
             CommandSpec { id: $id, label: $label, menu: $menu, shortcut: $sc, params: $params, enabled: $enabled, journal: true, run: $run }
         };
     }
-    const PRINT_PARAMS: &str = r##"{"printerSettings":hex? (Windows driver settings),"printer":name? (default printer),"copies":1..999=1,"duplex":"off|longEdge|shortEdge"? (absent keeps the printer's default),"grayscale":bool=false,"paper":"letter|legal|tabloid|a3|a4|a5|4x6|5x7"|[w,h] pt="letter","orientation":"portrait|landscape"="portrait","center":bool=true,"top":in?,"left":in?,"scale":%=100,"scaleToFit":bool=false,"printable":[x,y,w,h] pt? (the driver's printable area from the paper's top-left, as file.print.page reports it; Scale to Fit Media fits it, else the paper minus 18 pt; a native Windows print reads the driver's own instead),"colorHandling":"printerManages|photocraftManages|noColorManagement"="printerManages","printerProfile":profile? (photocraftManages),"intent":"perceptual|relative|saturation|absolute"="relative","bpc":bool=true,"cornerCropMarks":bool,"centerCropMarks":bool,"registrationMarks":bool,"bleed":in=0 (Functions › Bleed: corner crop marks this far inside the image edge, on the trim line),"description":bool,"labels":bool,"emulsionDown":bool=false (mirror the page left to right, for sublimation and other transfer printing),"output":pdf path? (print to PDF; then "send" defaults to false),"send":bool?,"printServer":"host[:port]|socket path"? (default: the system's CUPS; a named server is always printed to over IPP),"dryRun":bool=false (render the PDF, report the backend command, don't spool; write a PDF only at an explicit output path)} → {pdf:path|null (null without explicit output), imageRect, command:diagnostic array|null, sent, spooler:where the job went|null, backend:"lp|windows|ipp|portal"|null}"##;
+    const PRINT_PARAMS: &str = r##"{"printerSettings":hex? (Windows driver settings),"printer":name? (default printer),"copies":1..999=1,"duplex":"off|longEdge|shortEdge"? (absent keeps the printer's default),"grayscale":bool=false,"paper":"letter|legal|tabloid|a3|a4|a5|4x6|5x7"|[w,h] pt="letter","orientation":"portrait|landscape"="portrait","center":bool=true,"top":in?,"left":in?,"scale":%=100,"scaleToFit":bool=false,"printable":[x,y,w,h] pt? (the driver's printable area from the paper's top-left, as file.print.page reports it; Scale to Fit Media fits it, else the paper minus 18 pt; a native Windows print reads the driver's own instead),"colorHandling":"printerManages|photocraftManages|noColorManagement"="printerManages","printerProfile":profile? (photocraftManages),"intent":"perceptual|relative|saturation|absolute"="relative","bpc":bool=true,"cornerCropMarks":bool,"centerCropMarks":bool,"registrationMarks":bool,"bleed":in=0 (Functions › Bleed: corner crop marks this far inside the image edge, on the trim line),"description":bool,"labels":bool,"labelText":string? (the label's text, the document's tab title; without it name, active layer and mode/depth; " *" is added when unsaved),"emulsionDown":bool=false (mirror the page left to right, for sublimation and other transfer printing),"output":pdf path? (print to PDF; then "send" defaults to false),"send":bool?,"printServer":"host[:port]|socket path"? (default: the system's CUPS; a named server is always printed to over IPP),"dryRun":bool=false (render the PDF, report the backend command, don't spool; write a PDF only at an explicit output path)} → {pdf:path|null (null without explicit output), imageRect, command:diagnostic array|null, sent, spooler:where the job went|null, backend:"lp|windows|ipp|portal"|null}"##;
 
     vec![
         spec!("file.print", "Print…", &["File"], Some("Cmd+P"), PRINT_PARAMS, native_doc, print),
@@ -1906,3 +1949,7 @@ mod package_layer_rename_tests;
 #[cfg(test)]
 #[path = "print_cmds/package_psd_embedded_tests.rs"]
 mod package_psd_embedded_tests;
+
+#[cfg(test)]
+#[path = "print_cmds/label_text_tests.rs"]
+mod label_text_tests;
