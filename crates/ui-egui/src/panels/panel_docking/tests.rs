@@ -455,7 +455,7 @@ fn the_short_actions_panel_menu_opens_the_atn_picker() {
     let top = h.get_by_label("New Action…").rect().center();
     h.hover_at(top);
     for _ in 0..12 {
-        if let Some(row) = h.query_by_label("Load Actions…").filter(|row| h.ctx.content_rect().contains(row.rect().center())) {
+        if let Some(row) = h.query_by_label("Load Actions…").filter(|row| row.rect().height() > 0.0 && h.ctx.content_rect().contains(row.rect().center())) {
             row.click();
             h.run_steps(4);
             let requests = files.requests();
