@@ -98,9 +98,9 @@ pub fn sync_tool_brush(app: &mut PhotocraftApp) {
             };
             // The Remove tool starts at its measured 19 px; the rest is the current brush (#12548).
             let size = if tool == Tool::Remove { REMOVE_TOOL_SIZE } else { current.size };
-            // Blur's Pressure for Size is its own bar control, off at first use whatever the outgoing brush has
+            // Blur's and Sharpen's (#12947) Pressure for Size is its own bar control, off at first use whatever the outgoing brush has
             // (CodeRabbit on #16117).
-            let pressure_size = if matches!(tool, Tool::Blur | Tool::HistoryBrush) { false } else { current.pressure_size };
+            let pressure_size = if matches!(tool, Tool::Blur | Tool::Sharpen | Tool::HistoryBrush) { false } else { current.pressure_size };
             // The History Brush's Angle, Airbrush and pressure toggles are its own bar controls, so they start
             // at 0° and off too, whatever the outgoing brush has (#12848).
             let (pressure_opacity, build_up, angle) =
