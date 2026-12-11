@@ -437,6 +437,9 @@ pub(crate) mod params {
             if key.as_deref() == Some(super::lens_batch_ui::COMMAND) && footer.as_deref() == Some("lensProfile") {
                 super::lens_batch_ui::choose(app, id);
             }
+            if key.as_deref() == Some(super::file_forms::CREATE_DROPLET) && footer.as_deref() == Some(super::file_forms::CHOOSE_DROPLET_OUTPUT) {
+                super::file_forms::choose_droplet_output(app, id);
+            }
             if let (Some(action), Some(footer)) = (footer, family.and_then(|family| family.footer)) {
                 footer(app, ctx, id, &action);
             }
