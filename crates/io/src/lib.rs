@@ -397,10 +397,14 @@ pub struct ExportOptions {
     /// Write PSB even for `.psd` names when the document is small.
     pub force_psb: bool,
     /// TIFF: keep the layers (Photoshop layer data in tag 37724). Off by default, so scripted
-    /// and agent saves (CLI, batch, MCP) write a flat TIFF unless they ask for layers; the app's
-    /// Save As sets it from its Layers option, which keeps them as Photoshop does. `false` is
-    /// Photoshop's "Discard Layers and Save a Copy".
+    /// and agent saves (CLI, batch, MCP) write a flat TIFF unless they ask for layers; Save As
+    /// sets it from its Layers option, which keeps them as Photoshop does. `false` is Photoshop's
+    /// "Discard Layers and Save a Copy". Overridden when `tiff_ccitt_g4` is true (G4 always writes
+    /// a flat 1-bit bilevel TIFF).
     pub tiff_layers: bool,
+    /// TIFF: CCITT Group 4 (T.6) compression for bilevel (1-bit / Bitmap mode) images. Always
+    /// writes a flat 1-bit TIFF even when `tiff_layers` is true.
+    pub tiff_ccitt_g4: bool,
     /// TIFF: Photoshop's "Save Transparency" for the composite (the merged image other readers
     /// see; each layer of a layered TIFF keeps its own transparency either way). `Some(true)`
     /// stores the transparency as the first extra sample (unassociated alpha), ahead of any
@@ -459,6 +463,7 @@ impl Default for ExportOptions {
             encode: EncodeOptions::default(),
             force_psb: false,
             tiff_layers: false,
+            tiff_ccitt_g4: false,
             tiff_transparency: None,
             preserve_alpha: false,
             xmp: XmpEmbed::All,
@@ -1295,6 +1300,15 @@ fn export_stages_with_renderer(
             "XCF is GIMP's own format and PhotoCraft only opens it; save as .pcraft to keep the layers, or export a flat image".into(),
         ));
     }
+    if opts.tiff_ccitt_g4 && photocraft_formats::from_extension(&ext) != Some(photocraft_formats::Format::Tiff) {
+        let known = matches!(ext.as_str(), "ora" | "pdf" | "psd" | "psb")
+            || ext == photocraft_format::EXTENSION
+            || photocraft_formats::from_extension(&ext).and_then(photocraft_formats::Format::raster_codec).is_some();
+        if !known {
+            return Err(IoError::UnknownFormat(name_or_ext.to_string()));
+        }
+        return Err(IoError::Unsupported("CCITT Group 4 (G4) compression is only supported for bilevel (Bitmap mode) TIFF exports".into()));
+    }
     if ext == "ora" {
         let mut res = ora::export(doc)?;
         if let Some(r) = renderer {
@@ -1375,7 +1389,7 @@ fn export_stages_with_renderer(
     let format = photocraft_formats::from_extension(&ext)
         .and_then(photocraft_formats::Format::raster_codec)
         .ok_or_else(|| IoError::UnknownFormat(name_or_ext.to_string()))?;
-    if format == photocraft_codecs::Format::Tiff && opts.tiff_layers && tiff_layers::would_write_layers(doc) {
+    if format == photocraft_codecs::Format::Tiff && !opts.tiff_ccitt_g4 && opts.tiff_layers && tiff_layers::would_write_layers(doc) {
         if opts.strip_exif {
             return Err(IoError::Unsupported("EXIF removal requires a flat TIFF output; turn off layers".into()));
         }
