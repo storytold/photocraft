@@ -375,15 +375,22 @@ fn headless_save_protects_each_opened_import_source_and_allows_a_distinct_output
     std::fs::hard_link(&source, &alias).unwrap();
     let mut headless = roots.headless();
     headless.open(Path::new("source.png")).unwrap();
-    assert!(headless.session.active().unwrap().path.is_none());
+    let before = headless.session.active().unwrap().clone();
+    assert!(before.path.is_none());
+    assert!(!before.mask_overlay_own);
     for destination in ["source.png", "alias.png"] {
         let error = headless.save(None, Some(Path::new(destination)), None, &Default::default()).unwrap_err();
         assert!(error.to_string().contains("import-only source"), "{error}");
+        let after = headless.session.active().unwrap();
+        assert!(std::sync::Arc::ptr_eq(&before.doc, &after.doc));
+        assert!(!after.mask_overlay_own);
     }
     let mut trusted = Headless::trusted_local();
     trusted.open(&source).unwrap();
+    let trusted_source = trusted.session.active().unwrap().doc.clone();
     let error = trusted.save(None, Some(&source), None, &Default::default()).unwrap_err();
     assert!(error.to_string().contains("import-only source"), "{error}");
+    assert!(std::sync::Arc::ptr_eq(&trusted_source, &trusted.session.active().unwrap().doc));
     assert_eq!(std::fs::read(&source).unwrap(), bytes);
     assert_eq!(std::fs::read(&alias).unwrap(), bytes);
 
@@ -391,7 +398,16 @@ fn headless_save_protects_each_opened_import_source_and_allows_a_distinct_output
     std::fs::write(&library_source, &bytes).unwrap();
     let mut headless = roots.headless();
     headless.open(Path::new("source.png")).unwrap();
+    let before = headless.session.active().unwrap().clone();
     headless.save(None, Some(Path::new("source.png")), None, &Default::default()).unwrap();
+    assert!(std::sync::Arc::ptr_eq(&before.doc, &headless.session.active().unwrap().doc));
     assert_eq!(std::fs::read(library_source).unwrap(), bytes);
     assert!(std::fs::read(source).unwrap().starts_with(b"\x89PNG"));
+
+    headless.save(None, Some(Path::new("native.pcraft")), None, &Default::default()).unwrap();
+    let after = headless.session.active().unwrap();
+    assert_eq!(after.path.as_deref(), Some("native.pcraft"));
+    assert_eq!(after.doc.mask_overlay, Some(before.mask_overlay));
+    let native = photocraft_format::load_from_bytes(&std::fs::read(roots.work.join("native.pcraft")).unwrap()).unwrap();
+    assert_eq!(native.mask_overlay, Some(before.mask_overlay));
 }
