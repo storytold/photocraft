@@ -1278,15 +1278,17 @@ fn pattern_sample(d: vec2<i32>) -> vec4<f32> {
 }
 
 // Effect paint colour at `d`: p2.z = 0 solid (`color`), 1 gradient (stops in `lut_tex`,
-// dithered when p3.x is set), 2 pattern (4, a glow's gradient, is resolved in `fs_fxpaint`).
+// dithered when p3.x is set, to p3.y levels), 2 pattern (4, a glow's gradient, is resolved in `fs_fxpaint`).
 fn fx_color(d: vec2<i32>) -> vec4<f32> {
     let kind = i32(op.p2.z);
     if (kind == 1) {
         let t = gradient_t(d);
         let c = vec4(lut(0, t), lut(1, t), lut(2, t), lut(3, t));
         if (op.p3.x > 0.5) {
-            // effects::paint_gradient: the Gradient Fill noise, left in float.
-            return vec4(clamp(c.rgb + (dither_noise(d) - 0.5) / 255.0, vec3(0.0), vec3(1.0)), c.a);
+            // effects::paint_gradient: the Gradient Fill noise, rounded to p3.y levels on integer documents.
+            var rgb = clamp(c.rgb + (dither_noise(d) - 0.5) / 255.0, vec3(0.0), vec3(1.0));
+            if (op.p3.y > 0.0) { rgb = floor(rgb * op.p3.y + 0.5) / op.p3.y; }
+            return vec4(rgb, c.a);
         }
         return c;
     }

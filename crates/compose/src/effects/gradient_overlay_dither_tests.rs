@@ -63,3 +63,36 @@ fn dither_moves_no_pixel_by_more_than_one_level() {
     }
     assert!(changed > 0, "Dither on changes some pixels of the overlay");
 }
+
+/// A black overlay with Dither under a 247/255 Color Dodge layer, 8 bit then 32 bit. The noise only
+/// means something on whole levels: in the 8-bit document it rounds away to black, so the dodge has
+/// nothing to amplify and the result matches the undithered one; left in float, a 0.002 lift turns
+/// into some 16 levels of speckle (as Gradient Fill's dither, #2755). The float document keeps it.
+#[test]
+fn dither_is_rounded_to_the_documents_levels_before_later_blends() {
+    let dodged = |depth: SampleType, dither: bool| {
+        let mut doc = Document::with_background("Dodge", Size::new(32, 8), ColorMode::Rgb, depth, Color::WHITE);
+        let mut layer = Layer::raster("Black", doc.pixel_format());
+        layer.surface_mut().unwrap().fill_rect(Rect::from_xywh(0, 0, 32, 8), &[0.0, 0.0, 0.0, 1.0]);
+        let gradient = Gradient { stops: vec![(0.0, Color::BLACK), (1.0, Color::BLACK)], ..Gradient::default() };
+        layer.effects.items.push(Effect::GradientOverlay { common: FxCommon::new(BlendMode::Normal, 1.0), gradient, dither, interpolation: None });
+        doc.layers.push(layer);
+        let mut dodge = Layer::raster("Dodge", doc.pixel_format());
+        let v = 247.0 / 255.0;
+        dodge.surface_mut().unwrap().fill_rect(Rect::from_xywh(0, 0, 32, 8), &[v, v, v, 1.0]);
+        dodge.blend = BlendMode::ColorDodge;
+        doc.layers.push(dodge);
+        crate::render(&doc, doc.bounds())
+    };
+    let level = |v: f32| (v * 255.0).round() as i32;
+    let spread = |b: &crate::Buffer| {
+        let reds: Vec<i32> = b.px.iter().map(|p| level(p[0])).collect();
+        reds.iter().max().unwrap() - reds.iter().min().unwrap()
+    };
+    let (plain, dithered) = (dodged(SampleType::U8, false), dodged(SampleType::U8, true));
+    assert!(spread(&plain) == 0, "the undithered dodge is flat");
+    for (p, d) in plain.px.iter().zip(&dithered.px) {
+        assert!((level(p[0]) - level(d[0])).abs() <= 1, "8 bit: the dithered dodge {} strays from the plain {}", level(d[0]), level(p[0]));
+    }
+    assert!(spread(&dodged(SampleType::F32, true)) > 1, "32 bit: the noise stays in float and the dodge amplifies it");
+}

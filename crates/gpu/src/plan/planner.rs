@@ -1867,8 +1867,10 @@ impl<'a> Planner<'a> {
                 p.params[2][0] = offset.0;
                 p.params[2][1] = offset.1;
                 p.params[2][2] = 1.0;
-                // p3.x: dither, in float as compose's effects do.
+                // p3.x: dither; p3.y: the depth's levels a dithered pixel is rounded to (0: float),
+                // as compose's effects do.
                 p.params[3][0] = if *dither { 1.0 } else { 0.0 };
+                p.params[3][1] = photocraft_compose::adjustment_quantum(self.cx.depth).unwrap_or(0.0);
                 p.lut = Some(gradient_rows(g));
             }
             Paint::GlowGradient(g, gain) => {

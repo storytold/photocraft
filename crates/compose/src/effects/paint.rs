@@ -723,7 +723,7 @@ pub(super) fn paint_fx(
 ) {
     match p {
         FxPaint::Color(c) => paint_color(dst, m, rgb(c), blend, opacity),
-        FxPaint::Gradient(g) => paint_gradient(dst, m, g, false, shape_bounds, blend, opacity),
+        FxPaint::Gradient(g) => paint_gradient(dst, m, g, None, shape_bounds, blend, opacity),
         FxPaint::Pattern { name, id, scale } => {
             paint_pattern(dst, m, patterns, name, id, Placement::anchored(anchor, true, (0.0, 0.0), *scale, 0.0), big, blend, opacity)
         }
@@ -732,8 +732,8 @@ pub(super) fn paint_fx(
 
 /// A gradient's paint over its map `m`, laid out in `shape_bounds`. `dither` adds the Gradient Fill
 /// layers' noise (`gradient_fill::dither`, at each document pixel), as Gradient Overlay's Dither
-/// does (#14901).
-pub(super) fn paint_gradient(dst: &mut Buffer, m: &Map, g: &Gradient, dither: bool, shape_bounds: Rect, blend: BlendMode, opacity: f32) {
+/// does (#14901), rounded to the document depth's levels it holds (`None` inside: a float document).
+pub(super) fn paint_gradient(dst: &mut Buffer, m: &Map, g: &Gradient, dither: Option<Option<f32>>, shape_bounds: Rect, blend: BlendMode, opacity: f32) {
     let prepared = PreparedGradient::new(g);
     let (angle, scale, offset) = crate::fill_layout::gradient_layout(g.style, g.angle, g.scale, g.offset, shape_bounds);
     let big = dst.rect;
@@ -744,8 +744,8 @@ pub(super) fn paint_gradient(dst: &mut Buffer, m: &Map, g: &Gradient, dither: bo
         |i| {
             let (px, py) = (big.x0 + (i % w) as i32, big.y0 + (i / w) as i32);
             let mut c = prepared.sample(gradient_t(g.style, angle, scale, g.reverse, offset, shape_bounds, px as f32 + 0.5, py as f32 + 0.5));
-            if dither {
-                crate::gradient_fill::dither(&mut c, px, py);
+            if let Some(quantum) = dither {
+                crate::gradient_fill::dither_to(&mut c, px, py, quantum);
             }
             c
         },
