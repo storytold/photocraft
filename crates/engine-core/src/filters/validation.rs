@@ -1,7 +1,7 @@
 //! Validate new filter and adjustment invocations against their parameter schema (the
 //! command's `params` doc, read by [`crate::param_schema`]), without changing how old
-//! smart-filter records decode. The doc is the one copy of the bounds and choices: there is no
-//! table beside it to keep in sync (#7597).
+//! smart-filter records decode. The doc supplies bounds and choices (#7597), and Hue/Saturation
+//! uses the adjustment's own bounds to select the range for the current mode.
 
 use serde_json::Value;
 
@@ -47,6 +47,12 @@ pub(crate) fn validate_params(id: &str, params: &Value) -> Result<()> {
             // documented -50..100 of the modern mode (#14346).
             (Some(p), "contrast") if id == "image.adjustments.brightnessContrast" && map.get("legacy") == Some(&Value::Bool(true)) => {
                 (value.as_f64().is_some_and(|n| (-100.0..=100.0).contains(&n)) || (value.is_null() && p.optional()), "a number in -100..100".into())
+            }
+            (Some(_), "hue") if id == "image.adjustments.hueSaturation" => {
+                let colorize = map.get("colorize").and_then(Value::as_bool) == Some(true);
+                let (min, max) = crate::adjust_params::hue_saturation_bounds(colorize);
+                let valid = value.as_f64().is_some_and(|hue| (f64::from(min)..=f64::from(max)).contains(&hue));
+                (valid, format!("a number in {min}..{max}"))
             }
             (Some(_), "shapeId" | "shapeName") if id == "filter.blur.shapeBlur" => (value.as_str().is_some_and(|s| !s.is_empty()), "a nonempty string".into()),
             (Some(_), "shapePath") if id == "filter.blur.shapeBlur" => {
