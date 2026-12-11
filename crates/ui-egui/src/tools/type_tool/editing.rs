@@ -276,6 +276,13 @@ pub(crate) fn commit_before_selecting(app: &mut PhotocraftApp, selected: &[u64])
     commit_ending(app, !switches);
 }
 
+/// End the match selection Find and Replace Text showed on the canvas. Showing a match is a view of it, not an
+/// edit the user ends, so an unchanged selection records no state; the window's replacements are its own
+/// "Find Replace" state (#14667).
+pub(crate) fn end_find_match(app: &mut PhotocraftApp) {
+    commit_ending(app, false);
+}
+
 /// [`commit_with`]'s body. `by_user`: the user ended the edit (a commit gesture), rather than a
 /// layer or document change that takes the work over implicitly and records nothing for an
 /// unchanged session (#12050).
