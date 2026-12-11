@@ -337,8 +337,9 @@ mod tests {
         assert_eq!(export(json!({"hue": -400, "lightness": 101, "layer": 3})), json!({"colorize": false, "hue": -180, "saturation": 0, "lightness": 100}));
         assert_eq!(export(J::Null), json!({"colorize": false, "hue": 0, "saturation": 0, "lightness": 0}));
         assert_eq!(export(json!({"reds": null})), json!({"colorize": false, "hue": 0, "saturation": 0, "lightness": 0}));
-        // Colorize starts at 25 % saturation and wraps the hue into 0..360.
-        assert_eq!(export(json!({"colorize": true, "hue": -30})), json!({"colorize": true, "hue": 330, "saturation": 25, "lightness": 0}));
+        // Colorize starts at 25 % saturation. Its hue is clamped to 0..360 as the command clamps it (#22001), not
+        // wrapped.
+        assert_eq!(export(json!({"colorize": true, "hue": -30})), json!({"colorize": true, "hue": 0, "saturation": 25, "lightness": 0}));
         // The full set (`to_params`): neutral ranges at their default extent are left out, reds
         // are written within one turn.
         let mut full = json!({"hue": 0, "saturation": 0, "lightness": 0, "colorize": false});
@@ -430,7 +431,6 @@ mod tests {
             p["hue"] = json!(hue);
             assert_eq!(export(p), json!({"colorize": true, "hue": want, "saturation": 50, "lightness": 0}), "top-level hue {hue}");
         }
-        assert_eq!(export(json!({"colorize": true, "hue": -30})), json!({"colorize": true, "hue": 0, "saturation": 25, "lightness": 0}));
     }
 
     #[test]
