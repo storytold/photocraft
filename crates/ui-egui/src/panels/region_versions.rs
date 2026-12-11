@@ -507,13 +507,20 @@ fn view_key(view: &crate::state::View) -> impl Hash + '_ {
 mod tests {
     use super::*;
 
+    /// The Layers and Glyphs versions hold the font families ([`crate::type_tool::families_key`]), which move when the
+    /// system font scan ends (a plain `cargo test` starts it in any test that reaches the shared engine) and when other
+    /// tests serve families. Waits for the scan, then holds off the tests that add families while a test compares versions.
+    fn steady_fonts() -> std::sync::RwLockReadGuard<'static, ()> {
+        let _ = photocraft_text::shared();
+        crate::served_fonts::steady_catalog()
+    }
+
     /// The brush, the colours, the type defaults, the tool options, the type caret, the Move tool's rollover, an
     /// adjustment's live preview and the status message move the versions of the bars and panels that show them and of no other, so a drag that
     /// edits one leaves the rest replaying; a version that missed one would replay a stale bar or panel.
     #[test]
     fn what_a_region_shows_moves_only_its_version() {
-        // The Layers and Glyphs versions hold the served families, which other tests add to the process-wide catalog.
-        let _catalog = crate::served_fonts::steady_catalog();
+        let _catalog = steady_fonts();
         let mut app = PhotocraftApp::new(photocraft_engine::Session::new(), Default::default());
         let regions = |app: &PhotocraftApp| -> Vec<(&'static str, u64)> {
             let mut all: Vec<(&'static str, u64)> = [
@@ -666,6 +673,7 @@ mod tests {
     #[test]
     fn a_tool_switch_a_layer_click_and_a_command_hold_the_regions_that_show_none_of_them() {
         use photocraft_engine::presets::PresetsExt;
+        let _catalog = steady_fonts();
         let mut app = PhotocraftApp::new(photocraft_engine::Session::new(), Default::default());
         app.session.execute("file.new", serde_json::json!({"width": 64, "height": 64})).unwrap();
         let first = app.session.execute("layer.new.layer", serde_json::json!({})).unwrap()["layer"].as_u64().unwrap();
@@ -723,8 +731,7 @@ mod tests {
     /// versions (#15493). While an action is recorded it is one, because the Actions panel lists the step.
     #[test]
     fn a_view_command_is_no_command_run_unless_an_action_is_recorded() {
-        // The Layers version holds the served families, which other tests add to the process-wide catalog.
-        let _catalog = crate::served_fonts::steady_catalog();
+        let _catalog = steady_fonts();
         let mut app = PhotocraftApp::new(photocraft_engine::Session::new(), Default::default());
         let ctx = egui::Context::default();
         let before = (app.commands_run, panel(&app, "layers"), panel(&app, "history"));
