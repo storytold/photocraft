@@ -571,8 +571,9 @@ fn selective_row(r: i32, w: f32, c: vec3<f32>, relative: bool) -> vec3<f32> {
     if (relative) {
         d = d * (1.0 - c);
     }
-    // Clamped to what the ink can take: −ink … 1 − ink, i.e. c − 1 … c.
-    d = min(max(d, c - 1.0), c);
+    // Clamped to what the ink can take: −ink … 1 − ink, i.e. c − 1 … c, with 0 always inside
+    // so out-of-range (32-bit) samples are not moved by zero sliders.
+    d = min(max(d, min(c - 1.0, vec3(0.0))), max(c, vec3(0.0)));
     return select(vec3(0.0), d * w, w > 0.0);
 }
 

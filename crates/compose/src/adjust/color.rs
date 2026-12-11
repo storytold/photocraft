@@ -307,7 +307,9 @@ pub fn selective_color(c: [f32; 3], relative: bool, adj: &[[f32; 4]; 9]) -> [f32
             let d = a[i] + a[3] + a[i] * a[3];
             let d = if relative { d * ink } else { d };
             // `max` then `min` rather than `clamp`: never panics, even on an out-of-range pixel.
-            let d = d.max(-ink).min(1.0 - ink);
+            // The bounds always contain 0, so a superwhite or negative (32-bit) pixel with
+            // all sliders at 0 is left alone.
+            let d = d.max((-ink).min(0.0)).min((1.0 - ink).max(0.0));
             delta[i] += d * wr;
         }
     }
