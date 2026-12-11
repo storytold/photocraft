@@ -182,6 +182,17 @@ fn an_empty_name_gives_the_default_and_opacity_is_clamped() {
         h.run_steps(2);
         h.key_press(Key::Enter);
         h.run_steps(4);
+        if typed != "37" {
+            // The Enter that puts in the closest value shows the range alert over the dialog and
+            // does not also press OK (craft-libs#3303); OK on the alert, then Enter converts.
+            assert!(has_background(h.state()), "{typed}: the clamping Enter does not convert");
+            let alerts = crate::dialogs::alerts::alerts(h.state());
+            assert_eq!(alerts.len(), 1, "{typed}: the range alert");
+            crate::dialogs::testing::confirm(h.state_mut(), alerts[0]).unwrap();
+            h.run_steps(4);
+            h.key_press(Key::Enter);
+            h.run_steps(4);
+        }
         assert!(!has_background(h.state()), "{typed}: OK converted");
         let l = bottom(h.state());
         assert_eq!(l.name, "Layer 0", "{typed}: an empty Name gives the default");
