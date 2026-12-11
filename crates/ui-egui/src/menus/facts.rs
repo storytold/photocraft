@@ -158,6 +158,8 @@ struct ShownFacts<'a> {
     /// Edit › Free Transform's Path label: it follows the targeted path and the anchors selected on it, UI state no
     /// document revision moves with (#19685).
     free_transform_path: bool,
+    /// Window › Custom Panels › <panel> rows: each custom panel's name and tick (`custom_panels::rows`).
+    custom_panels: Vec<(String, bool)>,
 }
 
 impl<'a> MenuFacts<'a> {
@@ -194,6 +196,12 @@ impl<'a> MenuFacts<'a> {
                 recent_files: &ui.recent_files,
                 workspaces: &app.workspaces,
                 free_transform_path: super::items::free_transform_reads_path(app),
+                custom_panels: ui
+                    .custom_panels
+                    .panels
+                    .iter()
+                    .map(|panel| (panel.name.clone(), crate::panel_docking::window_menu_checked(app, &crate::custom_panels::dock_id(panel.uid))))
+                    .collect(),
             },
         }
     }

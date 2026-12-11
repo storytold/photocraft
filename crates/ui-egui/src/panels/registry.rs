@@ -324,10 +324,22 @@ pub(crate) fn normalize(name: &str) -> Option<&'static str> {
     labels.iter().find(|(id, label)| id.eq_ignore_ascii_case(name) || label.eq_ignore_ascii_case(name)).map(|(id, _)| *id)
 }
 
-/// Whether the workspace may hold `panel`: the canvas or a registered panel.
+/// Whether the workspace may hold `panel`: the canvas, a registered panel or a custom panel
+/// (`custom_panels::DOCK_PREFIX` and its uid; Window › Custom Panels makes them at run time).
 pub(crate) fn registered(panel: &str) -> bool {
-    panel == CANVAS || entry(panel).is_some()
+    panel == CANVAS || entry(panel).is_some() || is_custom(panel)
 }
+
+/// Whether `panel` is a user-built custom panel's dock id.
+pub(crate) fn is_custom(panel: &str) -> bool {
+    crate::custom_panels::uid_of(panel).is_some()
+}
+
+/// The icon of every custom panel's iconic form.
+pub(crate) const CUSTOM_ICON: &str = "grid";
+
+/// The least body size of a custom panel.
+pub(crate) const CUSTOM_MIN: [f32; 2] = [160.0, LEAST];
 
 /// What may happen to `panel`: the canvas stays docked and open and takes no tabs, but panels open beside it; the
 /// toolbar never collapses to icons, never shares its column or tab group and docks only in dock columns, so it is

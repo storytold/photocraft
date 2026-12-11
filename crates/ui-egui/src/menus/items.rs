@@ -35,6 +35,7 @@ pub fn is_live(id: &str) -> bool {
         || crate::view_cmds::handles(id)
         || crate::shortcut_dispatch::is_bridged(id)
         || crate::workspace_ui::handles(id)
+        || crate::custom_panels::handles(id)
 }
 
 /// Commands outside the catalogue that belong right after a catalogue item: `(id, after)`.
@@ -244,6 +245,7 @@ pub fn base_rows(app: &PhotocraftApp) -> Vec<Row> {
         }
     }
     crate::plugin_ui::rows(app, &mut rows);
+    crate::custom_panels::rows(app, &mut rows);
     if let Some(mask) = app.session.active().and_then(|s| s.active_layer.and_then(|id| s.doc.layer(id))).and_then(|l| l.mask.as_ref())
         && let Some(item) = find(&mut rows, "layer.layerMask.enabled")
     {

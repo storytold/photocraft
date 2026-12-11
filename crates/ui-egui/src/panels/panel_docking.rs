@@ -224,6 +224,8 @@ pub(crate) struct DockSpecs {
     toolbar_cells: usize,
     /// A standalone Tool Presets window can be narrower than a docked or shared group.
     tool_presets_floating_alone: bool,
+    /// The custom panels' dock ids, names and float widths (`custom_panels`).
+    custom: Vec<(String, String, f32)>,
 }
 
 impl DockSpecs {
@@ -236,6 +238,7 @@ impl DockSpecs {
             documents: tl!("Documents").to_string(),
             toolbar_cells: super::toolbar::cells(app),
             tool_presets_floating_alone: tool_presets_floating_alone(app),
+            custom: crate::custom_panels::dock_specs(app),
         }
     }
 }
@@ -275,6 +278,7 @@ fn dock_specs(app: &mut PhotocraftApp) -> Arc<Tracked<DockSpecs>> {
         || held.toolbar_cells != toolbar_cells
         || held.tool_presets_floating_alone != tool_presets_floating_alone(app)
         || held.labels.is_empty()
+        || held.custom != crate::custom_panels::dock_specs(app)
     {
         app.dock_model.specs = Arc::new(Tracked::new(DockSpecs::of(app)));
     }
@@ -287,6 +291,15 @@ fn spec(specs: &DockSpecs, panel: &str) -> PanelSpec {
     if panel == CANVAS {
         let least = SizeLimits::at_least(egui::vec2(CANVAS_MIN[0], CANVAS_MIN[1]));
         return PanelSpec::new(specs.documents.clone()).canvas().limits(least).allow_native(false);
+    }
+    if registry::is_custom(panel) {
+        let (name, width) =
+            specs.custom.iter().find(|(id, _, _)| id == panel).map_or_else(|| (panel.to_owned(), FLOAT_SIZE[0]), |(_, name, width)| (name.clone(), *width));
+        let [least_width, least_height] = registry::CUSTOM_MIN;
+        return PanelSpec::new(name)
+            .icon(IconSpec::svg(IconId::new(registry::CUSTOM_ICON)))
+            .limits(SizeLimits::at_least(egui::vec2(least_width, least_height)))
+            .float_size(egui::vec2(width, FLOAT_SIZE[1]));
     }
     let Some(entry) = registry::entry(panel) else { return PanelSpec::new(panel.to_owned()) };
     let label = specs.labels.iter().find(|(id, _)| id == panel).map_or_else(|| (entry.label)(), |(_, label)| label.clone());
@@ -374,6 +387,10 @@ impl DockPanels<String> for Panels<'_> {
 
 /// Draws panel `id`'s body in `ui`, the group's body room. Each body fills that room and scrolls itself.
 pub(crate) fn body(app: &mut PhotocraftApp, ui: &mut egui::Ui, id: &str) {
+    if registry::is_custom(id) {
+        crate::custom_panels::panel_body(app, ui, id);
+        return;
+    }
     let Some(entry) = registry::entry(id) else { return };
     (entry.body)(app, ui);
 }
