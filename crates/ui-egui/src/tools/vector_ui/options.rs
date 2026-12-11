@@ -136,7 +136,7 @@ fn bar(app: &mut PhotocraftApp, ui: &mut egui::Ui, tool: Tool, open: &mut BarOpe
         // Path operations, alignment and arrangement, in Shape and Path mode.
         Divider::vertical().show(ui);
         path_operations_menu(app, ui);
-        path_alignment_menu(app, ui);
+        path_alignment_menu(app, ui, true);
         path_arrangement_menu(app, ui);
     }
     if tool == Tool::Rectangle {
@@ -245,7 +245,7 @@ fn pen_bar(app: &mut PhotocraftApp, ui: &mut egui::Ui, tool: Tool, open: &mut Ba
     path_operations_menu(app, ui);
     // Path alignment and Path arrangement right after Path Operations (#12901). The Pen tools show no component
     // selection, so every entry stays greyed, as measured with no path or a single component.
-    path_alignment_menu(app, ui);
+    path_alignment_menu(app, ui, false);
     path_arrangement_menu(app, ui);
     if tool == Tool::Pen {
         Divider::vertical().show(ui);
