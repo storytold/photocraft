@@ -164,7 +164,10 @@ fn cpu_time(doc: &Document, region: Rect) -> f64 {
 
 /// `--compare a.psd b.psd …`: GPU vs CPU max difference (premultiplied, /255) per file.
 fn compare(files: &[String]) {
-    let Some(mut g) = gpu() else { return };
+    let Some(mut g) = gpu() else {
+        eprintln!("GPU initialization failed; no file was compared");
+        return;
+    };
     let mut worst_all = 0.0f32;
     let mut compared = 0usize;
     for (p, doc) in comparison_documents(files, MAX_BENCH_PIXELS) {
