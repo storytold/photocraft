@@ -105,6 +105,28 @@ fn a_click_on_lower_text_beside_a_short_upper_line_edits_the_lower_text() {
     assert_eq!(clicked(&mut app, wide_end - 2.0, first_top + 2.0), Some(upper), "the upper text itself still edits");
 }
 
+/// With the upper text open for editing, the lower text's line inside the upper layer's bounds, off its lines, is
+/// still the lower layer's press: it commits the edit there, and off that line the upper bounds stay the edit's.
+#[test]
+fn with_the_upper_text_open_a_press_on_lower_text_in_its_bounds_commits_the_edit() {
+    let mut app = app();
+    let upper = text(&mut app, "A much wider first line\nI", 60.0, 200.0);
+    let [_, top, short_end, _] = line_box(&mut app, upper, 1);
+    let [_, first_top, wide_end, _] = line_box(&mut app, upper, 0);
+    let lower = text(&mut app, "lo", short_end + 30.0, 200.0 + top - first_top);
+    app.run("layer.arrange.sendBackward", json!({"layer": lower.0})).unwrap();
+    let [lx0, ly0, lx1, ly1] = line_box(&mut app, lower, 0);
+    let (x, y) = ((lx0 + lx1) / 2.0, (ly0 + ly1) / 2.0);
+    assert_eq!(hit_layer(&mut app, x, y), Some(lower));
+
+    click(&mut app, wide_end - 2.0, first_top + 2.0, Modifiers::NONE);
+    assert_eq!(app.ui.text_edit.as_ref().map(|ed| LayerId(ed.layer)), Some(upper));
+    let regions = super::layout::claimed_regions(&mut app);
+    assert!(regions.iter().any(|r| inside(r, x, y)), "the lower line commits the edit");
+    let off = ((short_end + lx0) / 2.0, y);
+    assert!(!regions.iter().any(|r| inside(r, off.0, off.1)), "the upper bounds off that line stay the edit's");
+}
+
 /// Document bounds of where layer `id` takes a press: its laid-out text box through its transform and its shown pixels.
 fn hit_box(app: &mut PhotocraftApp, id: LayerId) -> craft::behavior::kurbo::Rect {
     let (l, aff, _) = layout(app, id).unwrap();

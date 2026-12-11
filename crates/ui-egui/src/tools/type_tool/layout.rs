@@ -182,7 +182,7 @@ fn line_quads(app: &mut PhotocraftApp, id: LayerId) -> Vec<[kurbo::Point; 4]> {
 /// edited paragraph box first (`box_handle_at`, pointer.rs:31-52), then a type layer other than the edited one that
 /// [`hit_layer`] finds there (it commits, and is never the move reach), then the edited text or the inside of
 /// its box (the caret). So the areas are each other layer's hit areas, less the edited layer's text bounds where it lies above
-/// that layer, less the edited layer's lines where it lies below that layer (the other's own lines stay), less the edited box and its handle squares. They are kept to the edited frame grown by the move reach:
+/// that layer (that layer's own lines stay, off the edited lines), less the edited layer's lines where it lies below that layer (the other's own lines stay), less the edited box and its handle squares. They are kept to the edited frame grown by the move reach:
 /// further out nothing of the edit takes a press, which is the tool's anyway.
 pub(crate) fn claimed_regions(app: &mut PhotocraftApp) -> Vec<Vec<kurbo::Point>> {
     let Some(ed) = app.ui.text_edit.clone() else { return Vec::new() };
@@ -214,6 +214,7 @@ pub(crate) fn claimed_regions(app: &mut PhotocraftApp) -> Vec<Vec<kurbo::Point>>
     let edited = if edited_at.is_some() { hit_quads(app, id, 0.0) } else { Vec::new() };
     // The edited text's own lines win over the slop and the empty bounds of a layer above it, as `hit_layer` ranks them.
     let edited_lines = if edited_at.is_some() { line_quads(app, id) } else { Vec::new() };
+    let edited_deformed = app.session.active().and_then(|st| text_layer(&st.doc, id)).is_some_and(photocraft_text::warp::deforms);
     let mut regions = Vec::new();
     for (at, &other) in ids.iter().enumerate() {
         if other == id {
@@ -231,7 +232,21 @@ pub(crate) fn claimed_regions(app: &mut PhotocraftApp) -> Vec<Vec<kurbo::Point>>
             pieces.extend(other_lines.iter().map(clipped));
         }
         let below_edited = edited_at.is_some_and(|edited_at| edited_at < at);
-        for cut in edited.iter().filter(|_| below_edited).chain(&cuts) {
+        for cut in edited.iter().filter(|_| below_edited) {
+            pieces = pieces.iter().flat_map(|piece| minus(piece, cut)).collect();
+        }
+        // Its own lines it keeps in the edited text's bounds, off the edited lines; deformed edited glyphs leave
+        // their lines, so there nothing is kept.
+        if below_edited && !edited_deformed {
+            for line in &other_lines {
+                let mut kept = vec![clipped(line)];
+                for edited_line in &edited_lines {
+                    kept = kept.iter().flat_map(|piece| minus(piece, edited_line)).collect();
+                }
+                pieces.extend(kept);
+            }
+        }
+        for cut in &cuts {
             pieces = pieces.iter().flat_map(|piece| minus(piece, cut)).collect();
         }
         regions.extend(pieces.into_iter().filter(|piece| piece.len() >= 3));
