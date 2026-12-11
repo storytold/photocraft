@@ -341,6 +341,10 @@ pub(crate) fn params(app: &mut PhotocraftApp, command: &str, spec: &str) -> Vec<
         .into_iter()
         // Optional parameters the generic dialog can't express keep their defaults.
         .filter(|p| {
+            // This answer belongs to the confirmation, never a remembered form setting.
+            if command == CONVERT_PROFILE && p.key == "adjustmentLayers" {
+                return false;
+            }
             // These optional profile sources belong to scripting and the batch chooser. The
             // generic form cannot express an absent path/XML/boolean and would send invalid defaults.
             if command == photocraft_engine::lens_cmds::LENS && matches!(p.key.as_str(), "profilePath" | "profileXml" | "matchBestProfile") {
@@ -787,7 +791,7 @@ pub(crate) fn offers_profile_load(cmd: &str) -> bool {
 ///
 /// Proof Setup selects any imported destination, including a scanner. Color Settings selects a
 /// CMYK or Gray working space, and an RGB working space only for a display or colour-space
-/// profile: a scanner or printer stays in the folder for proof and print and is not the working RGB.
+/// profile. An RGB scanner or printer profile stays in the folder without changing the working RGB.
 pub(crate) fn imported_profile_field(cmd: &str, space: &str, class: &str) -> Option<&'static str> {
     if cmd == "view.proofSetup" {
         return Some("profile");
@@ -825,19 +829,7 @@ pub(crate) fn profile_load(app: &mut PhotocraftApp, _ctx: &egui::Context, id: Di
         let name = std::path::Path::new(path).file_stem().and_then(|s| s.to_str()).unwrap_or_default();
         // The command reads the selected path with the profile byte limit before allocating.
         let imported = app.run("edit.importProfile", json!({"path": path, "name": name}))?;
-        let path = imported.get("path").and_then(Value::as_str).unwrap_or("").to_owned();
-        let space = imported.get("colorSpace").and_then(Value::as_str).unwrap_or("").to_owned();
-        let class = imported.get("class").and_then(Value::as_str).unwrap_or("").to_owned();
-        let description = imported.get("description").and_then(Value::as_str).filter(|s| !s.is_empty()).unwrap_or(path.as_str()).to_owned();
-        if let Some(key) = imported_profile_field(&cmd, &space, &class)
-            && !path.is_empty()
-            && (key != "workingRgb" || usable_working_rgb(app, id, &path))
-            && let Some(dialog) = app.framework.dialogs.get_mut_by_id::<HostedParamDialog>(id)
-        {
-            dialog.set_field(key, FieldValue::Text(path));
-        }
-        app.ui.status_error = false;
-        app.ui.status = description;
+        finish_profile_load(app, id, &cmd, &imported);
         Ok(Value::Null)
     });
     if let Err(e) = load
@@ -845,6 +837,30 @@ pub(crate) fn profile_load(app: &mut PhotocraftApp, _ctx: &egui::Context, id: Di
     {
         crate::dialogs::alerts::report_error(app, e);
     }
+}
+
+/// Apply the dialog selection after the profile has already been copied into the Profiles folder.
+fn finish_profile_load(app: &mut PhotocraftApp, id: DialogId, cmd: &str, imported: &Value) {
+    let path = imported.get("path").and_then(Value::as_str).unwrap_or("");
+    let space = imported.get("colorSpace").and_then(Value::as_str).unwrap_or("");
+    let class = imported.get("class").and_then(Value::as_str).unwrap_or("");
+    let description = imported.get("description").and_then(Value::as_str).filter(|s| !s.is_empty()).unwrap_or(path);
+    let selected = if let Some(key) = imported_profile_field(cmd, space, class)
+        && !path.is_empty()
+        && (key != "workingRgb" || usable_working_rgb(app, id, path))
+        && let Some(dialog) = app.framework.dialogs.get_mut_by_id::<HostedParamDialog>(id)
+    {
+        dialog.set_field(key, FieldValue::Text(path.to_owned()));
+        true
+    } else {
+        false
+    };
+    app.ui.status_error = false;
+    app.ui.status = if cmd == "edit.colorSettings" && !selected {
+        crate::i18n::fmt(tl!("Imported {profile}. It cannot be selected as a working space in Color Settings."), &[("profile", description)])
+    } else {
+        description.to_owned()
+    };
 }
 
 /// Whether the imported `path` can be the working RGB space for the rendering intent the Color Settings dialog `id`
@@ -1294,11 +1310,18 @@ fn warp_defaults(app: &PhotocraftApp, fields: &mut Map<String, Value>) {
     fields.insert("orientation".into(), json!(if w.horizontal { "horizontal" } else { "vertical" }));
 }
 
-/// Global Light reflects the active document's current shared lighting, never remembered values.
+/// Global Light reflects the active document's current shared lighting, or the new-document default when none is open.
 fn global_light_defaults(app: &PhotocraftApp, fields: &mut Map<String, Value>) {
-    let Some(st) = app.session.active() else { return };
-    fields.insert("angle".into(), json!(st.doc.global_light.angle));
-    fields.insert("altitude".into(), json!(st.doc.global_light.altitude));
+    let light = match app.session.active() {
+        Some(st) => st.doc.global_light,
+        None => {
+            // Without an open document, Photoshop shows the smaller default-setting variant without Preview.
+            fields.remove("__preview");
+            app.session.prefs().global_light
+        }
+    };
+    fields.insert("angle".into(), json!(light.angle));
+    fields.insert("altitude".into(), json!(light.altitude));
 }
 
 /// Proof Setup reflects the active document's current proofing condition, never remembered values.
@@ -1367,6 +1390,25 @@ pub(crate) fn run_command(app: &mut PhotocraftApp, ctx: &egui::Context, command:
         abandon(app, token);
         return Err(error);
     }
+    if command == "edit.convertToProfile" {
+        let asks = photocraft_engine::color_cmds::convert_profile_needs_adjustment_warning(&app.session, &params).map_err(|error| error.to_string());
+        match asks {
+            Ok(true) => {
+                let outcome = super::convert_profile_adjustment_alert::open(app, result, params, captured, token);
+                if outcome.is_err() {
+                    app.filter_preview = None;
+                    abandon(app, token);
+                }
+                return outcome;
+            }
+            Err(error) => {
+                app.filter_preview = None;
+                abandon(app, token);
+                return Err(error);
+            }
+            Ok(false) => {}
+        }
+    }
     if needs_displace_map(command, &params) {
         app.filter_preview = None;
         let outcome = ask_displace_map(app, command.to_owned(), result);
@@ -1417,7 +1459,7 @@ fn auto_align_no_match(app: &mut PhotocraftApp, command: &str, error: &str) -> b
 }
 
 /// Lets the playing action drop the step of a dialog that did not run.
-fn abandon(app: &mut PhotocraftApp, token: Option<u64>) {
+pub(super) fn abandon(app: &mut PhotocraftApp, token: Option<u64>) {
     if let Some(token) = token {
         crate::actions::abandoned(app, token);
     }
@@ -1425,7 +1467,7 @@ fn abandon(app: &mut PhotocraftApp, token: Option<u64>) {
 
 /// The tail of [`run_command`], shared with the Displace map answer: the smart-filter edit, the
 /// command, its preview and the action's next step.
-fn finish(
+pub(super) fn finish(
     app: &mut PhotocraftApp,
     ctx: &egui::Context,
     command: &str,

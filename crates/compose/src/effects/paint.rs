@@ -474,15 +474,14 @@ pub fn shape_burst_t(e: f32, width: f32, center: bool) -> f32 {
     (t / 255.0).clamp(0.0, 1.0)
 }
 
-/// Paints gradient `g` through coverage `m` with per-pixel positions `t` (row-major over `m`),
-/// reversed if the gradient is.
-pub(super) fn paint_burst(dst: &mut Buffer, m: &Map, g: &Gradient, t: &[f32], blend: BlendMode, opacity: f32) {
+/// Paints gradient `g` through coverage `m`, sampling the position only at covered pixels.
+pub(super) fn paint_burst(dst: &mut Buffer, m: &Map, g: &Gradient, position: impl Fn(usize) -> f32, blend: BlendMode, opacity: f32) {
     let prepared = PreparedGradient::new(g);
     paint(
         dst,
         m,
         |i| {
-            let t = t.get(i).copied().unwrap_or(0.0);
+            let t = position(i);
             prepared.sample(if g.reverse { 1.0 - t } else { t })
         },
         blend,
@@ -724,25 +723,35 @@ pub(super) fn paint_fx(
 ) {
     match p {
         FxPaint::Color(c) => paint_color(dst, m, rgb(c), blend, opacity),
-        FxPaint::Gradient(g) => {
-            let prepared = PreparedGradient::new(g);
-            let (angle, scale, offset) = crate::fill_layout::gradient_layout(g.style, g.angle, g.scale, g.offset, shape_bounds);
-            let w = big.width() as usize;
-            paint(
-                dst,
-                m,
-                |i| {
-                    let (x, y) = ((big.x0 + (i % w) as i32) as f32 + 0.5, (big.y0 + (i / w) as i32) as f32 + 0.5);
-                    prepared.sample(gradient_t(g.style, angle, scale, g.reverse, offset, shape_bounds, x, y))
-                },
-                blend,
-                opacity,
-            )
-        }
+        FxPaint::Gradient(g) => paint_gradient(dst, m, g, None, shape_bounds, blend, opacity),
         FxPaint::Pattern { name, id, scale, angle, link, phase } => {
             paint_pattern(dst, m, patterns, name, id, Placement::anchored(anchor, *link, *phase, *scale, *angle), big, blend, opacity)
         }
     }
+}
+
+/// A gradient's paint over its map `m`, laid out in `shape_bounds`. `dither` adds the Gradient Fill
+/// layers' noise (`gradient_fill::dither_to`, at each document pixel), as Gradient Overlay's Dither
+/// does (#14901), rounded to the document depth's levels it holds (`None` inside: a float document).
+pub(super) fn paint_gradient(dst: &mut Buffer, m: &Map, g: &Gradient, dither: Option<Option<f32>>, shape_bounds: Rect, blend: BlendMode, opacity: f32) {
+    let prepared = PreparedGradient::new(g);
+    let (angle, scale, offset) = crate::fill_layout::gradient_layout(g.style, g.angle, g.scale, g.offset, shape_bounds);
+    let big = dst.rect;
+    let w = big.width() as usize;
+    paint(
+        dst,
+        m,
+        |i| {
+            let (px, py) = (big.x0 + (i % w) as i32, big.y0 + (i / w) as i32);
+            let mut c = prepared.sample(gradient_t(g.style, angle, scale, g.reverse, offset, shape_bounds, px as f32 + 0.5, py as f32 + 0.5));
+            if let Some(quantum) = dither {
+                crate::gradient_fill::dither_to(&mut c, px, py, quantum);
+            }
+            c
+        },
+        blend,
+        opacity,
+    )
 }
 
 /// The opacity gain of a gradient glow: it is opaque from strength `range²` on (see [`paint_glow`]).
