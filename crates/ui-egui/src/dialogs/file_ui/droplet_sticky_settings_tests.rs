@@ -113,3 +113,30 @@ fn cancel_before_ok_and_wrong_typed_memory_keep_field_defaults() {
     assert_eq!(field(&app, id, "set"), json!("First set"));
     assert_eq!(field(&app, id, "action"), json!("First action"));
 }
+
+#[test]
+fn switching_actions_requires_fresh_consent_to_replace_the_remembered_droplet() {
+    let dir = tempfile::tempdir().unwrap();
+    let path = dir.path().join("first.pcdroplet");
+    let values = saved_settings(&path, &dir.path().join("output"));
+    let mut app = app();
+    save(&mut app, &values);
+    let original = std::fs::read(&path).unwrap();
+    app.ui.actions.panel.selected = Some(ActionSelection::Action(1));
+    let id = open(&mut app);
+    assert_settings(&app, id, &values);
+    set(&mut app, id, "name", json!("Second droplet"));
+    assert!(crate::dialogs::testing::confirm(&mut app, id).is_err());
+    assert_eq!(std::fs::read(&path).unwrap(), original);
+    set(&mut app, id, "replaceDroplet", json!(true));
+    crate::dialogs::testing::confirm(&mut app, id).unwrap();
+    let replaced: Value = serde_json::from_slice(&std::fs::read(&path).unwrap()).unwrap();
+    assert_eq!(replaced["name"], json!("Second droplet"));
+
+    let id = open(&mut app);
+    assert!(crate::dialogs::testing::confirm(&mut app, id).is_err(), "replacement consent is never remembered");
+    let other = dir.path().join("other.pcdroplet");
+    set(&mut app, id, "path", json!(other.to_string_lossy()));
+    crate::dialogs::testing::confirm(&mut app, id).unwrap();
+    assert!(other.is_file(), "a different path needs no replacement consent");
+}

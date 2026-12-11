@@ -130,7 +130,22 @@ pub(crate) fn open_create_droplet(app: &mut PhotocraftApp) -> Result<DialogId, S
             .remember_text(),
     );
     rows.push(Param::new("format", tl!("Format"), ParamKind::choice(ids(&["same", "png", "jpg", "psd", "tiff"]), Some("same".into()))));
-    Ok(open_form(app, CREATE_DROPLET, tl!("Create Droplet"), rows))
+    // Set and Action follow the panel, so a restored path can belong to another action. Keep
+    // the last successful path visible, but never carry permission to replace its file across opens.
+    use craft::ui::runtime::memory::{SaveKey, saved_value};
+    let saved = saved_value::<Option<DialogFields>>(app.ctx(), &SaveKey::named(params::memory_scope(CREATE_DROPLET)));
+    let Some(path) = saved.as_ref().and_then(|fields| fields.text("path")).filter(|path| !path.is_empty()) else {
+        return Ok(open_form(app, CREATE_DROPLET, tl!("Create Droplet"), rows));
+    };
+    let path = path.to_owned();
+    rows.push(
+        Param::new("replaceDroplet", tl!("Replace the previously saved droplet"), ParamKind::bool(false)).not_remembered().visible_when("path", path.clone()),
+    );
+    Ok(params::open_param(app, CREATE_DROPLET, DialogFields::new(), Value::Null, move |fields| {
+        let replacing = fields.text("path") == Some(path.as_str()) && fields.bool("replaceDroplet") != Some(true);
+        let dialog = ParamDialog::command(CREATE_DROPLET, tl!("Create Droplet"), rows.clone()).values(Bind::bound(fields));
+        if replacing { dialog.ok_enabled(false).ok_reason(Label::from(tl!("Choose a different path or confirm replacement."))) } else { dialog }
+    }))
 }
 
 /// File › Scripts › Script Events Manager.
