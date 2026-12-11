@@ -177,7 +177,14 @@ fn show_next_group_rename(ui: &mut egui::Ui, panel: &str, groups: &[GroupView], 
 }
 
 /// Render the card rename popup, including the adapter's real preset preview in its first column.
-fn show_next_item_rename(ui: &mut egui::Ui, panel: &str, groups: &[GroupView], actions: &mut Vec<BrowserAction>, paint_item: &mut PaintItem<'_>) {
+fn show_next_item_rename(
+    ui: &mut egui::Ui,
+    panel: &str,
+    groups: &[GroupView],
+    actions: &mut Vec<BrowserAction>,
+    paint_item: &mut PaintItem<'_>,
+    tiny_thumbnail_border: bool,
+) {
     let ctx = ui.ctx().clone();
     let request_id = egui::Id::new((RENAME_CARD, panel, "request"));
     let defer = ctx.data_mut(|data| data.remove_temp::<bool>(request_id.with("defer")).unwrap_or(false));
@@ -229,7 +236,7 @@ fn show_next_item_rename(ui: &mut egui::Ui, panel: &str, groups: &[GroupView], a
     let mut name = ctx.data(|data| data.get_temp::<String>(name_id)).unwrap_or_else(|| item.name.clone());
     let mut decision = None;
     let title = format!("{} Name", card_type_name(panel));
-    show_card_name_editor(&ctx, request_id, &title, &group, &item, groups, paint_item, &mut name, &mut decision);
+    show_card_name_editor(&ctx, request_id, &title, &group, &item, groups, paint_item, tiny_thumbnail_border, &mut name, &mut decision);
 
     match decision {
         Some(true) if !name.trim().is_empty() => {
@@ -256,8 +263,9 @@ pub(crate) fn show_rename_selection_dialog(
     groups: &[GroupView],
     actions: &mut Vec<BrowserAction>,
     paint_item: &mut PaintItem<'_>,
+    tiny_thumbnail_border: bool,
 ) {
-    show_next_item_rename(ui, panel, groups, actions, paint_item);
+    show_next_item_rename(ui, panel, groups, actions, paint_item, tiny_thumbnail_border);
     show_next_group_rename(ui, panel, groups, actions);
 }
 
@@ -343,6 +351,7 @@ fn show_card_name_editor(
     item: &crate::pickers::browser::asset_browser::ItemView,
     groups: &[GroupView],
     paint_item: &mut PaintItem<'_>,
+    _tiny_thumbnail_border: bool,
     name: &mut String,
     decision: &mut Option<bool>,
 ) {
@@ -911,7 +920,7 @@ mod tests {
         let mut harness = Harness::builder().with_size(vec2(640.0, 480.0)).build_ui_state(
             |ui, actions: &mut Vec<super::BrowserAction>| {
                 let mut paint = |_: &egui::Ui, _: egui::Rect, _: usize, _: usize, _: super::ItemPaintState| {};
-                show_rename_selection_dialog(ui, "rename-test", &[], actions, &mut paint);
+                show_rename_selection_dialog(ui, "rename-test", &[], actions, &mut paint, false);
                 assert!(actions.is_empty(), "the rename request is consumed by the dialog");
             },
             initial,
@@ -937,7 +946,7 @@ mod tests {
         let mut harness = Harness::builder().with_size(vec2(640.0, 480.0)).build_ui_state(
             |ui, actions: &mut Vec<super::BrowserAction>| {
                 let mut paint = |_: &egui::Ui, _: egui::Rect, _: usize, _: usize, _: super::ItemPaintState| {};
-                show_rename_selection_dialog(ui, "folder-rename-test", &[], actions, &mut paint);
+                show_rename_selection_dialog(ui, "folder-rename-test", &[], actions, &mut paint, false);
             },
             initial,
         );
@@ -975,7 +984,7 @@ mod tests {
         let mut harness = Harness::builder().with_size(vec2(640.0, 480.0)).build_ui_state(
             |ui, actions: &mut Vec<BrowserAction>| {
                 let mut paint_item = |_: &egui::Ui, _: egui::Rect, _: usize, _: usize, _: ItemPaintState| {};
-                show_rename_selection_dialog(ui, "gradients", &groups, actions, &mut paint_item);
+                show_rename_selection_dialog(ui, "gradients", &groups, actions, &mut paint_item, false);
             },
             initial,
         );

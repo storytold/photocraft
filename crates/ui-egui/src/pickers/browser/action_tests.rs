@@ -219,7 +219,7 @@ fn group_rename_dialog_receives_every_selected_group_in_sequence() {
     let mut harness = egui_kittest::Harness::builder().with_size(egui::vec2(420.0, 320.0)).build_ui_state(
         |ui, actions: &mut Vec<BrowserAction>| {
             let mut paint = |_: &egui::Ui, _: egui::Rect, _: usize, _: usize, _: crate::pickers::browser::asset_browser::ItemPaintState| {};
-            super::popup_dialogs::show_rename_selection_dialog(ui, "action-tests", &[], actions, &mut paint);
+            super::popup_dialogs::show_rename_selection_dialog(ui, "action-tests", &[], actions, &mut paint, false);
         },
         vec![BrowserAction::BeginRenameSelection { targets: groups.iter().cloned().map(super::selection::SelectionTarget::Group).collect() }],
     );

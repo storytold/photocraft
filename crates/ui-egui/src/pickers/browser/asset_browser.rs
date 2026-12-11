@@ -529,7 +529,7 @@ pub(crate) struct BrowserCapabilities {
     pub(crate) empty_area_context_menu: bool,
     /// Whether item cards use the pointing-hand cursor on hover.
     pub(crate) pointing_hand_cursor: bool,
-    /// Whether tiny-thumbnail cards retain the shared outer border.
+    /// Whether the browser paints the top and left edges of tiny-thumbnail cards.
     pub(crate) tiny_thumbnail_border: bool,
 }
 
@@ -851,7 +851,11 @@ fn paint_browser_item(
     } else {
         asset_browser_item_info(response, name, selected);
         painters.item(ui, rect, group_index, item_index, ItemPaintState::Item { selected });
-        if display_mode != crate::pickers::state::PickerDisplayMode::TinyThumbnail || tiny_thumbnail_border {
+        if display_mode == crate::pickers::state::PickerDisplayMode::TinyThumbnail {
+            if tiny_thumbnail_border {
+                paint_tiny_thumbnail_border(ui, rect);
+            }
+        } else {
             ui.painter().rect_stroke(
                 rect,
                 CornerRadius::ZERO,
@@ -863,6 +867,14 @@ fn paint_browser_item(
         }
     }
     None
+}
+
+/// Paint the subtle top/left edge used by the Swatches tiny-thumbnail presentation.
+/// This decoration belongs to the containing UI, never to the swatch's colour preview.
+pub(crate) fn paint_tiny_thumbnail_border(ui: &egui::Ui, rect: Rect) {
+    let border = Tokens::get(ui.ctx()).card_border;
+    ui.painter().rect_filled(Rect::from_min_size(rect.min, egui::vec2(rect.width(), 1.0)), CornerRadius::ZERO, border);
+    ui.painter().rect_filled(Rect::from_min_size(rect.min, egui::vec2(1.0, rect.height())), CornerRadius::ZERO, border);
 }
 
 /// Prepare the hit target and selection state for one item; painting follows in the segment loop.

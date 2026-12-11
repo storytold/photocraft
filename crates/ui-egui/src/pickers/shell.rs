@@ -138,7 +138,9 @@ pub(crate) fn picker_shell(ui: &mut egui::Ui, st: &mut PresetUi, adapter: &mut B
         CreationWorkflow::AdapterOwned => {}
     }
     crate::pickers::browser::popup_dialogs::show_new_group_dialog(ui, &panel, adapter.groups, &mut events);
-    crate::pickers::browser::popup_dialogs::show_rename_selection_dialog(ui, &panel, adapter.groups, &mut events, adapter.paint_item);
+    let tiny_thumbnail_border =
+        st.display_mode(&panel) == crate::pickers::state::PickerDisplayMode::TinyThumbnail && adapter.capabilities.tiny_thumbnail_border;
+    crate::pickers::browser::popup_dialogs::show_rename_selection_dialog(ui, &panel, adapter.groups, &mut events, adapter.paint_item, tiny_thumbnail_border);
     let events = crate::pickers::browser::popup_dialogs::confirm_deletions(ui, &panel, adapter.groups, events);
     crate::pickers::browser::popup_dialogs::show_picker_error_dialog(ui, st, &panel);
     events

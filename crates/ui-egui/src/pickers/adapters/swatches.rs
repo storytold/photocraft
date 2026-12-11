@@ -157,7 +157,7 @@ pub fn panel(app: &mut PhotocraftApp, ui: &mut egui::Ui) {
             },
             // Cross-group membership uses the Swatches domain command; sibling/group order is saved
             // in the canonical picker layout state.
-            capabilities: BrowserCapabilities { tiny_thumbnail_border: false, ..Default::default() },
+            capabilities: BrowserCapabilities { tiny_thumbnail_border: true, ..Default::default() },
             item_context_menu: Some(standard_item_context_menu),
             group_context_menu: Some(standard_group_context_menu),
             nested_group_context_menu: None,
@@ -169,11 +169,6 @@ pub fn panel(app: &mut PhotocraftApp, ui: &mut egui::Ui) {
             paint_item: &mut |ui, rect: Rect, group_index, item_index, _paint_state: ItemPaintState| {
                 let color = table.get(group_index).and_then(|items| items.get(item_index)).copied().unwrap_or(Color32::GRAY);
                 ui.painter().rect_filled(rect, CornerRadius::ZERO, color);
-                if tiny_thumbnail {
-                    let border = crate::theme::Tokens::get(ui.ctx()).card_border;
-                    ui.painter().rect_filled(Rect::from_min_size(rect.min, egui::vec2(rect.width(), 1.0)), CornerRadius::ZERO, border);
-                    ui.painter().rect_filled(Rect::from_min_size(rect.min, egui::vec2(1.0, rect.height())), CornerRadius::ZERO, border);
-                }
             },
             paint_list_item: None,
         };

@@ -513,7 +513,7 @@ mod tests {
                 let mut paint = |ui: &egui::Ui, rect: egui::Rect, _: usize, _: usize, _: crate::pickers::browser::asset_browser::ItemPaintState| {
                     ui.painter().rect_filled(rect, 0.0, egui::Color32::WHITE);
                 };
-                crate::pickers::browser::popup_dialogs::show_rename_selection_dialog(ui, "gradients", &groups, &mut actions, &mut paint);
+                crate::pickers::browser::popup_dialogs::show_rename_selection_dialog(ui, "gradients", &groups, &mut actions, &mut paint, false);
             },
             app,
         );
@@ -573,7 +573,7 @@ mod tests {
                 });
                 let mut actions = Vec::new();
                 let mut paint = |_: &egui::Ui, _: egui::Rect, _: usize, _: usize, _: crate::pickers::browser::asset_browser::ItemPaintState| {};
-                crate::pickers::browser::popup_dialogs::show_rename_selection_dialog(ui, "gradients", &[], &mut actions, &mut paint);
+                crate::pickers::browser::popup_dialogs::show_rename_selection_dialog(ui, "gradients", &[], &mut actions, &mut paint, false);
             },
             (app, state),
         );

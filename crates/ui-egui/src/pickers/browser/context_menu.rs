@@ -666,7 +666,14 @@ mod tests {
                 super::standard_group_context_menu(ui, &mut state, "brushes", &group, &mut captured.borrow_mut());
             });
             let mut paint = |_: &egui::Ui, _: egui::Rect, _: usize, _: usize, _: crate::pickers::browser::asset_browser::ItemPaintState| {};
-            super::super::popup_dialogs::show_rename_selection_dialog(ui, "brushes", std::slice::from_ref(&group), &mut captured.borrow_mut(), &mut paint);
+            super::super::popup_dialogs::show_rename_selection_dialog(
+                ui,
+                "brushes",
+                std::slice::from_ref(&group),
+                &mut captured.borrow_mut(),
+                &mut paint,
+                false,
+            );
         });
         crate::PhotocraftApp::setup_context(&harness.ctx, crate::theme::ThemeKind::ProMedium);
         harness.run_steps(2);
