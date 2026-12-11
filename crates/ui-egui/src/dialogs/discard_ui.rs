@@ -6,7 +6,7 @@
 //! tracked by id, not tab index, so closing one elsewhere while the prompt is up can't retarget it.
 
 use craft::quit::{CloseAnswer, CloseScope};
-use craft::ui::dialog::{DialogResult, UnsavedAnswer, UnsavedChangesDialog};
+use craft::ui::dialog::{DialogResult, HostedUnsavedChangesDialog, UnsavedAnswer, UnsavedChangesDialog};
 use craft::ui::shell::embed::CloseDecision;
 use photocraft_doc::DocId;
 use photocraft_engine::jobs::JobId;
@@ -22,6 +22,8 @@ pub struct Prompt {
     params: Value,
     /// The document the command was aimed at (`document` param, else the active one), if it has one.
     target: Option<DocId>,
+    /// Save may temporarily activate an inactive target; its close keeps the request's original identity.
+    original_active: Option<DocId>,
     docs: Vec<DocId>,
     /// The document the open question was opened for. A prompt that replaced this one (quitting
     /// over a pending close) starts with `None`, so the question still open is recognised as the
@@ -81,6 +83,10 @@ fn discarded(app: &PhotocraftApp, id: &str, params: &Value) -> (Option<DocId>, V
 
 /// Park `id` behind a prompt if it would discard unsaved work. Returns whether it did.
 pub fn intercept(app: &mut PhotocraftApp, id: &str, params: &Value) -> bool {
+    // A pending Perspective Crop quad asks "Crop the image before closing?" before the unsaved-changes question (#18074).
+    if crate::perspective_crop_ui::ask_before_close(app, id, params) {
+        return true;
+    }
     let (target, docs) = discarded(app, id, params);
     if docs.is_empty() {
         return false;
@@ -97,6 +103,7 @@ pub fn intercept(app: &mut PhotocraftApp, id: &str, params: &Value) -> bool {
         id: id.to_string(),
         params: params.clone(),
         target,
+        original_active: app.session.active().map(|state| state.doc.id),
         docs,
         asked: None,
         auto: None,
@@ -162,6 +169,7 @@ pub fn close_decision(app: &mut PhotocraftApp) -> CloseDecision {
 /// Moves on to the next document, or runs the parked action once none are left.
 fn advance(app: &mut PhotocraftApp, ctx: &egui::Context) {
     let Some(p) = app.discard.as_mut() else { return };
+    let original_active = p.original_active;
     let answered = (!p.docs.is_empty()).then(|| p.docs.remove(0));
     let (next, one_by_one) = (p.docs.first().copied(), !matches!(reach(&p.id), Some(Reach::Target)));
     // Close All, Close Others and quitting close each document once it is answered, as Photoshop
@@ -169,7 +177,7 @@ fn advance(app: &mut PhotocraftApp, ctx: &egui::Context) {
     // looks like it is being asked about again (#2547). Cancel then keeps only the unanswered ones.
     if one_by_one {
         if let Some(i) = answered.and_then(|d| index_of(app, d))
-            && let Err(e) = crate::menus::invoke_unguarded(app, ctx, "file.close", json!({"document": i}))
+            && let Err(e) = invoke_after_prompt(app, ctx, "file.close", json!({"document": i}), original_active)
         {
             app.ui.status = e;
             app.ui.status_error = true;
@@ -200,25 +208,39 @@ fn advance(app: &mut PhotocraftApp, ctx: &egui::Context) {
             return;
         }
     }
-    let Some(Prompt { id, mut params, target, .. }) = app.discard.take() else { return };
+    let Some(Prompt { id, mut params, target, original_active, .. }) = app.discard.take() else { return };
     if id == EXIT {
         app.allow_close = true;
         ctx.send_viewport_cmd(egui::ViewportCommand::Close);
         return;
     }
-    if let Some(target) = target {
+    // Close All has no document parameter: only targeted commands need their tab index refreshed.
+    if !matches!(reach(&id), Some(Reach::All))
+        && let Some(target) = target
+    {
         // The tab may have moved since the command was issued; aim it at the same document.
-        params = match index_of(app, target) {
-            Some(i) => json!({"document": i}),
-            // Close All may have closed its target above already; it still closes the rest.
-            None if matches!(reach(&id), Some(Reach::All)) => json!({}),
+        match index_of(app, target) {
+            // Revert reads the active document and takes no document parameter.
+            Some(i) if id == "file.revert" => {
+                app.session.set_active(i);
+            }
+            Some(i) => params = json!({"document": i}),
             None => return,
-        };
+        }
     }
-    if let Err(e) = crate::menus::invoke_unguarded(app, ctx, &id, params) {
+    if let Err(e) = invoke_after_prompt(app, ctx, &id, params, original_active) {
         app.ui.status = e;
         app.ui.status_error = true;
     }
+}
+
+/// Carry the request's identity without changing which tab Save or a hook left active.
+/// Restore an enclosing close context even when invocation refuses the close.
+fn invoke_after_prompt(app: &mut PhotocraftApp, ctx: &egui::Context, id: &str, params: Value, original_active: Option<DocId>) -> Result<Value, String> {
+    let previous = app.close_request_active.replace(original_active);
+    let result = crate::menus::invoke_unguarded(app, ctx, id, params);
+    app.close_request_active = previous;
+    result
 }
 
 /// Saves `doc`; true once it is saved. A document without a file to write back to asks where in
@@ -336,7 +358,7 @@ pub(crate) fn take(app: &mut PhotocraftApp, ctx: &egui::Context) {
     }
     // The answer of the open question. The host reports `Cancel` only for a question it closed from
     // outside (a control client's cancel): the client wants the prompt dropped like Esc would.
-    let result = match app.framework.dialogs.take::<UnsavedChangesDialog>() {
+    let result = match app.framework.dialogs.take::<HostedUnsavedChangesDialog>() {
         Some(DialogResult::Ok(given)) => Some((answer_choice(given), given.apply_to_all)),
         Some(_) => Some((Answer::Cancel, false)),
         None => None,
@@ -358,11 +380,11 @@ pub(crate) fn take(app: &mut PhotocraftApp, ctx: &egui::Context) {
         }
         return;
     }
-    if !app.framework.dialogs.is_open::<UnsavedChangesDialog>() {
+    if !app.framework.dialogs.is_open::<HostedUnsavedChangesDialog>() {
         let remaining = app.discard.as_ref().map_or(1, |p| p.docs.len());
         // Apply to All is offered only while several documents are left, and never for a revert:
         // the dialog decides from `remaining` and the scope.
-        app.framework.dialogs.open(UnsavedChangesDialog::new(scope, name).remaining(remaining));
+        app.framework.dialogs.open(HostedUnsavedChangesDialog::new(UnsavedChangesDialog::new(scope, name).remaining(remaining)));
         if let Some(p) = app.discard.as_mut() {
             p.asked = Some(doc);
         }
@@ -383,14 +405,14 @@ fn scope_of(id: &str) -> CloseScope {
 /// quitting replaced it, or its front document moved on. The result the host keeps for it is
 /// dropped here so it is not taken as an answer.
 fn close_stale_question(app: &mut PhotocraftApp, ctx: &egui::Context) {
-    if !app.framework.dialogs.is_open::<UnsavedChangesDialog>() {
+    if !app.framework.dialogs.is_open::<HostedUnsavedChangesDialog>() {
         return;
     }
     let front = app.discard.as_ref().and_then(|p| p.docs.first().copied());
     let asked = app.discard.as_ref().and_then(|p| p.asked);
     if front.is_none() || front != asked {
-        app.framework.dialogs.cancel::<UnsavedChangesDialog>(ctx);
-        let _ = app.framework.dialogs.take::<UnsavedChangesDialog>();
+        app.framework.dialogs.cancel::<HostedUnsavedChangesDialog>(ctx);
+        let _ = app.framework.dialogs.take::<HostedUnsavedChangesDialog>();
     }
 }
 
@@ -454,7 +476,7 @@ pub const CONTROL_ID: &str = "discard";
 
 /// The host's id of the open question, for a control request naming [`CONTROL_ID`].
 pub(crate) fn host_id(app: &PhotocraftApp) -> Option<craft::ui::dialog::DialogId> {
-    app.framework.dialogs.get::<UnsavedChangesDialog>().map(craft::ui::dialog::StackDialog::id)
+    app.framework.dialogs.get::<HostedUnsavedChangesDialog>().map(craft::ui::dialog::StackDialog::id)
 }
 
 /// Lists the open question in `dialogs` (the host's `ui.inspect` entries) under [`CONTROL_ID`], its fields adding the
