@@ -33,6 +33,14 @@ fn row<'a>(rows: &'a [Value], target: &str) -> &'a Value {
     rows.iter().find(|item| item["id"] == id).unwrap_or_else(|| panic!("missing {id}"))
 }
 
+fn invoke_snap_to(app: &mut PhotocraftApp, target: &str, params: Value) -> Value {
+    let ctx = app.ctx().clone();
+    let id = format!("view.snapTo.{target}");
+    let (request, _response) = ControlRequest::new("ui.menu.invoke", json!({"id": id, "params": params}));
+    let Reply::Done(reply) = crate::control::handle(app, &ctx, &request) else { panic!("menu invoke replies immediately") };
+    reply
+}
+
 #[test]
 fn snap_to_submenu_disables_without_a_document_and_reenables_when_one_opens() {
     let mut app = PhotocraftApp::new(Session::new(), Default::default());
@@ -41,6 +49,13 @@ fn snap_to_submenu_disables_without_a_document_and_reenables_when_one_opens() {
     for target in TARGETS.into_iter().chain(["all"]) {
         assert_eq!(row(&rows, target)["enabled"], false, "{target}");
     }
+
+    app.set_snap(false);
+    let stored = app.ui.view.snap_to;
+    let refused = invoke_snap_to(&mut app, "guides", json!({}));
+    assert_eq!(refused["ok"], false, "{refused}");
+    assert_eq!(app.ui.view.snap_to, stored);
+    assert!(!app.active_snap(), "the refused click leaves View > Snap off");
 
     app.run("file.new", json!({"width": 48, "height": 32})).unwrap();
     assert!(snap_to_parent_enabled(&app));
@@ -79,24 +94,21 @@ fn snap_to_invoke_refuses_disabled_targets_without_changing_saved_flags() {
     app.ui.extras.grid = true;
     app.ui.view.show.slices = true;
     let stored = app.ui.view.snap_to;
-    let ctx = app.ctx().clone();
-    let invoke = |app: &mut PhotocraftApp, target: &str| {
-        let id = format!("view.snapTo.{target}");
-        let (request, _response) = ControlRequest::new("ui.menu.invoke", json!({"id": id, "params": {"on": false}}));
-        let Reply::Done(reply) = crate::control::handle(app, &ctx, &request) else { panic!("menu invoke replies immediately") };
-        reply
-    };
+    let history = app.session.active().unwrap().history.past_len();
+    let journal = app.session.journal.len();
 
     for target in ["guides", "grid", "slices"] {
         app.ui.view.extras = false;
         assert_eq!(row(&snap_to_rows(&mut app), target)["enabled"], false);
-        let refused = invoke(&mut app, target);
+        let refused = invoke_snap_to(&mut app, target, json!({"on": false}));
         assert_eq!(refused["ok"], false, "{target}: {refused}");
         assert_eq!(app.ui.view.snap_to, stored, "{target} must keep its saved flag");
+        assert_eq!(app.session.active().unwrap().history.past_len(), history);
+        assert_eq!(app.session.journal.len(), journal);
 
         app.ui.view.extras = true;
         assert_eq!(row(&snap_to_rows(&mut app), target)["enabled"], true);
-        let accepted = invoke(&mut app, target);
+        let accepted = invoke_snap_to(&mut app, target, json!({"on": false}));
         assert_eq!(accepted["ok"], true, "{target}: {accepted}");
         assert_eq!(row(&snap_to_rows(&mut app), target)["checked"], false);
         app.ui.view.snap_to = stored;

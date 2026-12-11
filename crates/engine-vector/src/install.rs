@@ -19,6 +19,7 @@ const TABLES: &[Table] = &[
     ("type_caret_cmds", crate::type_caret_cmds::specs),
     ("align_cmds", crate::align_cmds::specs),
     ("layer_css_cmds", crate::layer_css_cmds::specs),
+    ("shape_attributes_cmds", crate::shape_attributes_cmds::specs),
     ("layer_xmp_cmds", crate::layer_xmp_cmds::specs),
     ("comps_cmds", crate::comps_cmds::specs),
     ("notes_cmds", crate::notes_cmds::specs),

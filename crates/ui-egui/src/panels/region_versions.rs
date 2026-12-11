@@ -16,6 +16,7 @@
 use std::hash::{Hash, Hasher};
 
 use craft::ui::contract::{MemoKey, MemoProps, MemoView};
+use photocraft_engine::color_cmds::ColorExt;
 
 use super::PhotocraftApp;
 use crate::color_picker_ui::PickWindow;
@@ -160,7 +161,10 @@ pub(crate) fn panel(app: &PhotocraftApp, id: &str) -> u64 {
             let requests = (app.layers_rename, app.find_layers_focus, app.pending_reveal.as_ref().map(|(layer, _)| *layer), app.move_pick, filter_pick);
             // A pending crop's rows, and the background colour its Background row shows (#17661).
             let crop = crate::layer_row_ui::CropRows::of(app).map(|rows| (rows, app.session.tools.background.map(f32::to_bits)));
-            version(app, (app.canvas_hover_layer, app.session.active_tracked().map(|st| st.revision().count), requests, crop))
+            // The platform can report a new monitor profile without running an editor command.
+            let monitor =
+                app.session.active().filter(|st| super::layers_tree::uses_thumbnail_display(&st.doc)).map(|_| app.session.color().monitor().content_hash());
+            version(app, (app.canvas_hover_layer, app.session.active_tracked().map(|st| st.revision().count), requests, crop, monitor))
         }
         "info" => {
             let crop = crate::crop_ui::info_size(app).map(|size| size.map(f64::to_bits));
@@ -335,7 +339,8 @@ pub(crate) fn canvas_dock(app: &PhotocraftApp) -> u64 {
 /// go with the screen mode); the tool options and the on-canvas state of the tools (a transform box, a crop frame and whether its crop is pending, a pen draft, the
 /// type caret, a picked guide, the samplers, slices, frames and artboards), whose drags and keys change them without a
 /// command; the canvas menu and where the Brush Preset picker is open; whether a dialog is open (it holds back the tools and the task bars); the Layers panel's hovered layer, which the Move tool outlines; the previews a dialog or a panel drag shows
-/// on the canvas (an adjustment's live values or its held previous state, a filter's or Levels' preview, Color Range's mask); the opening files
+/// on the canvas (an adjustment's live values or its held previous state, a filter's or Levels' preview, Color Range's mask, the blend mode
+/// the Layers panel's list previews); the opening files
 /// and their progress; the Batch input shown in place of the documents; the display the window is on; and the blocks a background redraw has landed
 /// (`background_redraw::poll`). A run that waits for work of its own (a preview worker, a tile stream) asks for its
 /// next pass through the framework, which runs the view then.
@@ -376,6 +381,7 @@ pub(crate) fn canvas(app: &PhotocraftApp) -> u64 {
         crate::color_range_ui::canvas_key(app),
         crate::prefs_ui::overlay_preview_key(app),
         crate::filter_dialog::convert_profile_previewing(app),
+        crate::blend_preview::canvas_key(app),
     );
     let opening: Vec<_> = crate::jobs_ui::open_tabs(app).into_iter().map(|(job, _, fraction)| (job, fraction.map(f32::to_bits))).collect();
     let display = crate::monitor_status::view_display(app, app.ctx());
