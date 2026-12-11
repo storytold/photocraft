@@ -292,14 +292,19 @@ impl Para<'_> {
         let env = self.env;
         let mut kern_px: Vec<f32> = vec![0.0; slots.len()];
         for j in 0..slots.len().saturating_sub(1) {
-            let (a, b) = (&slots[j], &slots[j + 1]);
-            if a.start < self.prefix.len() {
+            let a = &slots[j];
+            // A hyphenation point's soft hyphen isn't a character: the pair is the letters around it.
+            let Some(b) = slots[j + 1..].iter().find(|s| !self.is_hidden_soft_hyphen(&s.text_range)) else {
+                continue;
+            };
+            if a.start < self.prefix.len() || self.is_soft_hyphen(&a.text_range) {
                 continue;
             }
             let st = &env.styles[env.style_at(self.map_offset(a.start))];
             let next = &env.styles[env.style_at(self.map_offset(b.start))];
             let mut units = if st.kern.is_finite() { st.kern } else { 0.0 };
-            if optical_pair(st, next, a, b) {
+            // The drawn hyphen isn't the glyph shaped for the soft hyphen: no optical pair with it.
+            if optical_pair(st, next, a, b) && !self.is_soft_hyphen(&b.text_range) {
                 units += optical_kern(optical, st, a, b).unwrap_or(0.0);
             }
             kern_px[j] = units / 1000.0 * a.size;
@@ -483,7 +488,7 @@ impl Para<'_> {
         for (ci, c) in run.visual_clusters().enumerate() {
             let a = c.advance() * hs + lc.kern_px.get(base + ci).copied().unwrap_or(0.0);
             let r = c.text_range();
-            if r.end > self.prefix.len() || self.prefix.is_empty() {
+            if (r.end > self.prefix.len() || self.prefix.is_empty()) && !self.is_soft_hyphen(&r) {
                 out.clusters.push(ClusterInfo {
                     range: self.map_offset(r.start)..self.map_offset(r.end),
                     x: cx,
@@ -514,16 +519,32 @@ impl Para<'_> {
             if let Some(c) = cursor.as_deref_mut() {
                 c.before_glyph(lc.kern_px, &mut state.extra);
             }
+            let mut id = g.id;
+            let mut range = self.map_offset(source_range.start)..self.map_offset(source_range.end);
+            if self.is_soft_hyphen(&source_range) {
+                // A soft hyphen draws a hyphen where it ends the line, and nothing elsewhere. The
+                // hyphen belongs to the character before it.
+                let hyphen = self.hyphens.end_width(range.start).and(super::hyphen::hyphen_glyph(run.font(), run.normalized_coords(), run.font_size()));
+                let owner = out.clusters.iter().rev().take_while(|c| c.line == lc.line_index).find(|c| c.range.end == range.start).map(|c| c.range.clone());
+                match (hyphen, owner) {
+                    (Some((gid, _)), Some(owner)) => (id, range) = (gid, owner),
+                    _ => {
+                        state.extra += g.advance * (hs - 1.0);
+                        pen += g.advance;
+                        continue;
+                    }
+                }
+            }
             out.glyphs.push(PlacedGlyph {
                 face,
-                id: g.id,
+                id,
                 x: lc.dx + pen + g.x + state.extra,
                 y: lc.baseline + g.y,
                 style: gr.style().brush.0,
                 orient: GlyphOrient::Horizontal,
                 line_center: None,
             });
-            out.glyph_ranges.push(self.map_offset(source_range.start)..self.map_offset(source_range.end));
+            out.glyph_ranges.push(range);
             if let Some(v) = &vm {
                 let upright = class == 1 || (class == 2 && !plain.contains(&g.id));
                 state.vinfo.push(VGlyph {

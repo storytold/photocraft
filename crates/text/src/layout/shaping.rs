@@ -9,6 +9,7 @@ use parley::{Alignment, AlignmentOptions, FontFeatures, Layout, LayoutContext, P
 use photocraft_doc::text::{CharStyle, ParagraphStyle, TextAlign, TextDirection};
 
 use super::area::{LineMetrics, MAX_AREA_PASSES, area_metrics, break_area};
+use super::hyphen::{Hyphens, SOFT_HYPHEN};
 use super::paragraphs::{TabWidth, strip_break, tab_widths};
 use super::style::{
     SYNTHETIC_SMALL_CAPS_SCALE, SmallCapsMode, drawn_style, effective_horizontal_scale, feature_list, hangul_runs, probe_smcp, small_caps_mode, style_props,
@@ -85,13 +86,13 @@ struct ParaText {
     synthetic_small_caps: Vec<(Range<usize>, f32)>,
     /// Offsets in `ptext` of the spaces standing in for tabs.
     tabs: Vec<usize>,
-    /// Where a digit style drew a digit with another UTF-8 length.
+    /// Where a digit style drew a digit with another UTF-8 length, and where soft hyphens went.
     remap: Remap,
 }
 
 /// Where `ptext` and the paragraph content stop lining up byte for byte: after each digit drawn in
-/// a script whose digits have another UTF-8 length, the pair (content offset, `ptext` offset)
-/// just past it, both ascending.
+/// a script whose digits have another UTF-8 length, and after each soft hyphen inserted at a
+/// hyphenation point, the pair (content offset, `ptext` offset) just past it, both ascending.
 #[derive(Default)]
 struct Remap(Vec<(usize, usize)>);
 
@@ -113,8 +114,9 @@ impl Remap {
     }
 }
 
-/// The shaped text of the paragraph at `range` (`content_end` excludes its break), led by `prefix`.
-fn paragraph_text(env: &Env<'_>, prefix: &str, range: &Range<usize>, content_end: usize) -> ParaText {
+/// The shaped text of the paragraph at `range` (`content_end` excludes its break), led by `prefix`,
+/// with a soft hyphen before each of the layer offsets `hyphens`.
+fn paragraph_text(env: &Env<'_>, prefix: &str, range: &Range<usize>, content_end: usize, hyphens: &[usize]) -> ParaText {
     let content = &env.text[range.start..content_end];
     let mut ptext = String::with_capacity(prefix.len() + content.len());
     ptext.push_str(prefix);
@@ -122,7 +124,12 @@ fn paragraph_text(env: &Env<'_>, prefix: &str, range: &Range<usize>, content_end
     let mut tabs = Vec::new();
     let mut remap = Remap::default();
     let mut ctx = crate::digits::Context::default();
+    let mut hyphens = hyphens.iter().peekable();
     for (i, ch) in content.char_indices() {
+        if hyphens.next_if(|&&h| h <= range.start + i).is_some_and(|&h| h == range.start + i) {
+            ptext.push_str(SOFT_HYPHEN);
+            remap.0.push((i, ptext.len()));
+        }
         // A forced line break ends the line but not the paragraph. The line breaker knows
         // it as a newline, which has the same length, so text offsets don't move.
         if ch == FORCED_LINE_BREAK {
@@ -237,6 +244,8 @@ pub(super) struct Para<'a> {
     /// Offsets in the paragraph text of the spaces standing in for tabs.
     pub(super) tabs: Vec<usize>,
     remap: Remap,
+    /// Where the paragraph hyphenates (Paragraph › Hyphenate).
+    pub(super) hyphens: Hyphens,
     /// Runs intersecting the paragraph: `si0..si_end`.
     si0: usize,
     si_end: usize,
@@ -267,7 +276,15 @@ impl<'a> Para<'a> {
             TextDirection::Ltr => LRM,
             TextDirection::Rtl => RLM,
         };
-        let ParaText { ptext, synthetic_small_caps, tabs, remap } = paragraph_text(env, prefix, &range, content_end);
+        // Box and area text hyphenate; point text has no width to break at, and vertical type
+        // isn't hyphenated.
+        let hyphens = if ps.hyphenate && env.wraps && !env.vertical {
+            let language = |at: usize| env.styles.get(env.style_at(at)).and_then(|s| s.language.as_deref());
+            Hyphens { points: super::hyphen::points(&env.text[range.start..content_end], range.start, language), ends: Vec::new() }
+        } else {
+            Hyphens::default()
+        };
+        let ParaText { ptext, synthetic_small_caps, tabs, remap } = paragraph_text(env, prefix, &range, content_end, &hyphens.points);
         // Scripts the loaded fonts may lack (Arabic, Japanese, …): a host serving a font for them
         // fetches it (`served`); it joins the fallback stack once it arrives.
         crate::served::request_for_text(&ptext);
@@ -292,6 +309,7 @@ impl<'a> Para<'a> {
             synthetic_small_caps,
             tabs,
             remap,
+            hyphens,
             si0,
             si_end,
             roman: Vec::new(),
@@ -331,6 +349,47 @@ impl<'a> Para<'a> {
             }
         }
         roman
+    }
+
+    /// The paragraph shaped again with the hyphenation `hyphens`.
+    pub(super) fn with_hyphens(mut self, hyphens: Hyphens) -> Self {
+        let ParaText { ptext, synthetic_small_caps, tabs, remap } =
+            paragraph_text(self.env, self.prefix, &(self.start..self.content_end), self.content_end, &hyphens.points);
+        (self.ptext, self.synthetic_small_caps, self.tabs, self.remap, self.hyphens) = (ptext, synthetic_small_caps, tabs, remap, hyphens);
+        self
+    }
+
+    /// Whether paragraph text range `r` is a soft hyphen inserted at a hyphenation point (one
+    /// typed in the text covers a layer range of its own).
+    pub(super) fn is_soft_hyphen(&self, r: &Range<usize>) -> bool {
+        !self.hyphens.points.is_empty() && self.ptext.get(r.clone()) == Some(SOFT_HYPHEN) && self.map_offset(r.start) == self.map_offset(r.end)
+    }
+
+    /// Whether paragraph text range `r` is an inserted soft hyphen that ends no line: it takes no
+    /// room and draws nothing.
+    pub(super) fn is_hidden_soft_hyphen(&self, r: &Range<usize>) -> bool {
+        self.is_soft_hyphen(r) && self.hyphens.end_width(self.map_offset(r.start)).is_none()
+    }
+
+    /// The hyphenation points that end a line of `layout`, each with the advance of its hyphen.
+    pub(super) fn hyphen_ends(&self, layout: &Layout<RunBrush>) -> Vec<(usize, f32)> {
+        let mut ends = Vec::new();
+        for line in layout.lines() {
+            let end = line.text_range().end;
+            let at = end.saturating_sub(SOFT_HYPHEN.len());
+            if !self.is_soft_hyphen(&(at..end)) {
+                continue;
+            }
+            let width = line.items().find_map(|item| match item {
+                PositionedLayoutItem::GlyphRun(gr) if gr.run().text_range().contains(&at) => {
+                    let run = gr.run();
+                    super::hyphen::hyphen_glyph(run.font(), run.normalized_coords(), run.font_size()).map(|g| g.1)
+                }
+                _ => None,
+            });
+            ends.push((self.map_offset(at), width.unwrap_or(0.0)));
+        }
+        ends
     }
 
     pub(super) fn first_style(&self) -> &'a CharStyle {
@@ -396,6 +455,13 @@ impl<'a> Para<'a> {
         // default rules break between any two Hangul syllables, mid-word (#5959).
         for range in hangul_runs(&self.ptext) {
             b.push(StyleProperty::WordBreak(parley::WordBreak::KeepAll), range);
+        }
+        // A soft hyphen takes no room, but a hyphen's where it ends a line.
+        if !self.hyphens.points.is_empty() {
+            for (at, _) in self.ptext.match_indices(SOFT_HYPHEN).filter(|(at, _)| self.is_soft_hyphen(&(*at..at + SOFT_HYPHEN.len()))) {
+                let width = self.hyphens.end_width(self.map_offset(at)).unwrap_or(0.0);
+                b.push(StyleProperty::LetterSpacing(width), at..at + SOFT_HYPHEN.len());
+            }
         }
         for (&at, &spacing) in self.tabs.iter().zip(tab_spacing) {
             b.push(StyleProperty::LetterSpacing(spacing), at..at + 1);
