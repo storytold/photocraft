@@ -12,15 +12,35 @@ use std::sync::{Mutex, Weak};
 /// Layer › Smart Objects › Stack Mode: the source's layers (or, when it holds a single group, the
 /// group's layers) combined per pixel with `mode`. Cached like [`super::source_image`], keyed by mode.
 pub fn stack_image(file_name: &str, bytes: &[u8], fmt: PixelFormat, mode: photocraft_doc::StackMode) -> Result<SourceImage> {
-    stack_image_classified(file_name, bytes, fmt, mode, None)
+    stack_image_classified(file_name, bytes, fmt, stack_depth(fmt), mode, None)
 }
 
-fn stack_image_classified(file_name: &str, bytes: &[u8], fmt: PixelFormat, mode: photocraft_doc::StackMode, svg: Option<bool>) -> Result<SourceImage> {
+/// The statistics a document of pixel format `fmt` is stacked with.
+fn stack_depth(fmt: PixelFormat) -> photocraft_algo::stack::Depth {
+    if fmt.sample == photocraft_color::SampleType::F32 { photocraft_algo::stack::Depth::Float } else { photocraft_algo::stack::Depth::Integer }
+}
+
+/// Stacks the source rendered in `fmt` with the statistics of `depth`, the document's depth (an
+/// SVG renders in float whatever the document's depth is).
+fn stack_image_classified(
+    file_name: &str,
+    bytes: &[u8],
+    fmt: PixelFormat,
+    depth: photocraft_algo::stack::Depth,
+    mode: photocraft_doc::StackMode,
+    svg: Option<bool>,
+) -> Result<SourceImage> {
     use photocraft_algo::stack::Stat;
     let mut key = cache_key(bytes, fmt);
-    // Keep the filename in the key because fallback import uses it to choose a format.
-    // Use a separate domain from entries that predate plain SVG completeness checks.
-    key.0 = *blake3::hash(&[&key.0[..], b"stack-source-v3:", blake3::hash(file_name.as_bytes()).as_bytes(), mode.id().as_bytes()].concat()).as_bytes();
+    // Keep the filename in the key because fallback import uses it to choose a format, and the
+    // depth because the same render stacks differently at 8/16 bits and at 32.
+    // Use a separate domain from entries that predate the depth in the key.
+    let depth_tag: &[u8] = match depth {
+        photocraft_algo::stack::Depth::Integer => b"integer:",
+        photocraft_algo::stack::Depth::Float => b"float:",
+    };
+    key.0 =
+        *blake3::hash(&[&key.0[..], b"stack-source-v4:", depth_tag, blake3::hash(file_name.as_bytes()).as_bytes(), mode.id().as_bytes()].concat()).as_bytes();
     if let Some(img) = cache_get(&key) {
         return Ok(img);
     }
@@ -66,7 +86,6 @@ fn stack_image_classified(file_name: &str, bytes: &[u8], fmt: PixelFormat, mode:
         photocraft_doc::StackMode::Summation => Stat::Summation,
         photocraft_doc::StackMode::Variance => Stat::Variance,
     };
-    let depth = if fmt.sample == photocraft_color::SampleType::F32 { photocraft_algo::stack::Depth::Float } else { photocraft_algo::stack::Depth::Integer };
     let buf = photocraft_compose::Buffer { rect: bounds, px: photocraft_algo::stack::combine(&frames, stat, depth) };
     let img = SourceImage { surface: Arc::new(source_surface_from_buffer(&doc, &buf, fmt)?), bounds };
     cache_put(key, img.clone());
@@ -218,9 +237,9 @@ fn place_with_svg(
         });
     }
     let img = match sm.stack_mode {
-        Some(mode) if is_svg => convert_svg_source(stack_image_classified(name, bytes, PixelFormat::RGBA32F, mode, Some(is_svg))?, doc)?,
+        Some(mode) if is_svg => convert_svg_source(stack_image_classified(name, bytes, PixelFormat::RGBA32F, stack_depth(fmt), mode, Some(is_svg))?, doc)?,
         None if is_svg => svg(bytes, 1.0)?,
-        Some(mode) => stack_image_classified(name, bytes, fmt, mode, Some(is_svg))?,
+        Some(mode) => stack_image_classified(name, bytes, fmt, stack_depth(fmt), mode, Some(is_svg))?,
         None => super::source::source_image_classified(name, bytes, fmt, is_svg)?,
     };
     // The placed stage is unclipped: a large enough placement (an image scaled to fill a huge
