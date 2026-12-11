@@ -152,8 +152,8 @@ protocol messages. For `serve`, explicit credential flags require `--port` (or
 - `render_preview`: bounded PNG content; `index` and `max_side` (default 1024, maximum 2048).
 - `ui_inspect` and `ui_screenshot`: live app state/window in bridge mode.
 
-Existing document/session/job/UI tools remain listed, including the documented
-`doc_render_preview` spelling. There are no hidden legacy aliases. Every tool has a title
+`render_preview` is the only preview tool listed. Existing clients can still call the
+`doc_render_preview` alias. Every listed tool has a title
 and all four annotation hints. Reads (`command_list`, `doc_inspect`, `session_list`, the
 previews, `ui_inspect`, `ui_screenshot`, `jobs_list`) are read-only and idempotent. `doc_new`,
 `doc_open`, `doc_place`, `doc_select` and the scoped exports (`doc_export_layers`,

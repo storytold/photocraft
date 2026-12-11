@@ -597,18 +597,6 @@ fn main() -> eframe::Result {
     #[cfg(target_os = "macos")]
     let apple_events = &apple_events;
 
-    // The macOS pen tablet monitor (installed once eframe created the app, see below); it lives
-    // until the event loop returns.
-    #[cfg(target_os = "macos")]
-    let tablet_monitor = std::cell::OnceCell::new();
-    #[cfg(target_os = "macos")]
-    let tablet_monitor = &tablet_monitor;
-    // The Windows pointer message hook; dropping it unhooks when the event loop returns.
-    #[cfg(target_os = "windows")]
-    let tablet_monitor_win = std::cell::OnceCell::new();
-    #[cfg(target_os = "windows")]
-    let tablet_monitor_win = &tablet_monitor_win;
-
     // Read the displays' ICC profiles while the window opens (colour-managed canvas; `None`
     // where the platform has no reader).
     #[cfg(target_os = "linux")]
@@ -725,10 +713,9 @@ fn main() -> eframe::Result {
             let mut services = services::native(automation, wake, settings);
             services.preset_store = presets;
             #[cfg(target_os = "linux")]
-            let display = tablet::DisplayKind::of(cc);
-            #[cfg(target_os = "linux")]
             {
-                services.is_wayland = display == Some(tablet::DisplayKind::Wayland);
+                use eframe::wgpu::rwh::{HasDisplayHandle, RawDisplayHandle};
+                services.is_wayland = matches!(cc.display_handle().map(|d| d.as_raw()), Ok(RawDisplayHandle::Wayland(_)));
                 if services.is_wayland {
                     let var = |name| std::env::var(name).ok();
                     services.xwayland_command =
@@ -889,33 +876,12 @@ fn main() -> eframe::Result {
             // Caps Lock state (X11/Windows/macOS; `None` on native Wayland): the canvas shows the
             // precise crosshair for painting tools while it is toggled on (#1758).
             app.services.caps_lock = caps_lock::service(cc);
-            // Tablet pressure/tilt/eraser (winit drops them): the macOS monitor and the X11 reader
-            // write into the stylus feed. The monitor goes in here, not before the event loop:
-            // AppKit's shared application only exists once winit created it (#759).
-            #[cfg(target_os = "macos")]
-            if let Some(monitor) = tablet::install_macos(&app.stylus.feed) {
-                let _ = tablet_monitor.set(monitor);
-            }
-            #[cfg(target_os = "windows")]
-            if let Some(monitor) = tablet::install_windows() {
-                let _ = tablet_monitor_win.set(monitor);
-            }
-            // With Windows Ink disabled for the tablet, WinTab supplies the pen pressure, tilt,
-            // rotation and eraser end; the vendor driver still moves the cursor.
-            #[cfg(target_os = "windows")]
-            if let Some(poll) =
-                tablet::install_wintab(cc, &app.stylus.feed, app.session.prefs().tools.tablet_input == photocraft_engine::prefs::TabletInput::WinTab)
-            {
-                app.services.tablet_poll = Some(poll);
-            }
-            #[cfg(target_os = "linux")]
-            tablet::spawn_x11(&app.stylus.feed, display);
-            // Native Wayland: the tablet protocol on winit's connection gives the pen's moves,
-            // presses and readings, which the poll hands to the window's input each frame.
-            #[cfg(target_os = "linux")]
-            if let Some(poll) = tablet::install_wayland(cc, &app.stylus.feed, display) {
-                app.services.tablet_poll = Some(poll);
-            }
+            // Tablet pressure/tilt/eraser (winit drops them) into the stylus feed, and on native Wayland the pen's
+            // moves and presses into the window's input. It starts here, not before the event loop: AppKit's shared
+            // application only exists once winit created it (#759). The poll keeps the readers until the app drops.
+            let wintab = app.session.prefs().tools.tablet_input == photocraft_engine::prefs::TabletInput::WinTab;
+            let mut pen = tablet::start(cc, &app.stylus.feed, wintab);
+            app.services.tablet_poll = Some(Box::new(move |ctx, raw_input| pen.raw_input_hook(ctx, raw_input)));
             app.services.right_button_down = tablet::right_button_service();
             app.services.pen_end = tablet::pen_end_service();
             // Paths on the command line (Linux/Windows file associations, `photocraft a.psd`).
