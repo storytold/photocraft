@@ -1739,7 +1739,13 @@ const C2PA_STORE_UUID: [u8; 16] = [0x63, 0x32, 0x70, 0x61, 0x00, 0x11, 0x00, 0x1
 /// C2PA manifest store, a JUMBF superbox (`jumb`) whose description box (`jumd`) has the C2PA store type and which ends
 /// inside the block. A block without one, or one cut short, carries none.
 pub fn carries_content_credentials(doc: &Document) -> bool {
-    doc.metadata.psd_global_blocks.iter().any(|(_, key, data)| *key == CONTENT_CREDENTIALS && holds_c2pa_store(data))
+    content_credentials_blocks(doc).next().is_some()
+}
+
+/// `doc`'s `CAI ` blocks that hold a whole C2PA manifest store (see [`carries_content_credentials`]), as
+/// `(signature, key, data)`.
+pub(crate) fn content_credentials_blocks(doc: &Document) -> impl Iterator<Item = &([u8; 4], [u8; 4], Arc<Vec<u8>>)> {
+    doc.metadata.psd_global_blocks.iter().filter(|(_, key, data)| *key == CONTENT_CREDENTIALS && holds_c2pa_store(data))
 }
 
 /// Whether `data` holds a C2PA manifest store superbox that fits in it.

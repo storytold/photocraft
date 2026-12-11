@@ -1242,10 +1242,9 @@ fn checked_stages(
     let mut r = export_stages_with_renderer(doc, name_or_ext, opts, ctl, renderer.as_mut().map(|r| -> &mut dyn BandRenderer { &mut **r }))?;
     let ext = extension(name_or_ext);
     if opts.document_save && doc.content_credentials && ext != photocraft_format::EXTENSION {
-        // A PSD or PSB keeps the opened file's manifest store (its `CAI ` block): those credentials are written, only not
-        // updated (#16839). A layered TIFF drops the block: its layout is unknown to the transcoder, which can't write it
-        // in the little-endian order PhotoCraft's TIFFs use.
-        let kept = matches!(ext.as_str(), "psd" | "psb") && carries_content_credentials(doc);
+        // A file that keeps the opened file's manifest store (its `CAI ` block) has those credentials, only not updated
+        // (#16839); any other file is saved without them.
+        let kept = keeps_content_credentials(doc, &ext, opts);
         r.warnings.push(if kept { CONTENT_CREDENTIALS_NOT_UPDATED } else { CONTENT_CREDENTIALS_NOT_ATTACHED }.to_string());
     }
     if let Err(e) = photocraft_raster::spill::check_since(scratch_generation)
@@ -1263,6 +1262,22 @@ fn checked_stages(
     }
     ctl.check().map_err(|_| IoError::Cancelled)?;
     Ok(r)
+}
+
+/// Whether saving `doc` as `ext` writes a `CAI ` block that holds the manifest store it was opened with (#16839). A PSD
+/// or PSB writes the document's global blocks, except one kept as stored from a little-endian TIFF, which is dropped
+/// ([`tiff_layers::strip_foreign_order_blocks`]). A TIFF holds global blocks only in its layer data, which the craft-psd
+/// transcoder converts to the TIFF's byte order ([`tiff_layers::layer_data_order`]): a block whose layout it can't read
+/// is dropped
+/// ([`tiff_layers::global_block_survives`]). No other format holds the block.
+fn keeps_content_credentials(doc: &Document, ext: &str, opts: &ExportOptions) -> bool {
+    let mut blocks = psd_import::content_credentials_blocks(doc);
+    if matches!(ext, "psd" | "psb") {
+        return blocks.any(|(signature, _, _)| !craft_psd::TaggedBlock::is_foreign_order_signature(signature));
+    }
+    let tiff = photocraft_formats::from_extension(ext).and_then(photocraft_formats::Format::raster_codec) == Some(photocraft_codecs::Format::Tiff);
+    tiff && tiff_layers::writes_layer_data(doc, opts)
+        && blocks.any(|(signature, key, data)| tiff_layers::global_block_survives(*signature, *key, data, tiff_layers::layer_data_order()))
 }
 
 /// The warning of a document save ([`ExportOptions::document_save`]) whose document has Content Credentials on

@@ -158,8 +158,9 @@ fn a_failed_local_write_does_not_say_the_file_was_saved_without_credentials() {
     cleanup(&dir);
 }
 
-/// A `CAI ` block as a file that carries Content Credentials holds it: an 8-byte header, then a C2PA manifest store
-/// superbox (`jumb`, its `jumd` description with the store's type and the label `c2pa`, then content).
+/// A `CAI ` block that carries Content Credentials: an 8-byte header, then a C2PA manifest store superbox (`jumb`, its
+/// `jumd` description with the store's type and the label `c2pa`, then content). Not the descriptor form Photoshop
+/// writes; a PSD save keeps either form.
 fn cai_block() -> Vec<u8> {
     let mut jumd = b"jumd".to_vec();
     jumd.extend_from_slice(&[0x63, 0x32, 0x70, 0x61, 0x00, 0x11, 0x00, 0x10, 0x80, 0x00, 0x00, 0xAA, 0x00, 0x38, 0x9B, 0x71]);

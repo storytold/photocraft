@@ -32,6 +32,38 @@ pub fn would_write_layers(doc: &Document) -> bool {
     !(single_layer(doc).is_some() && doc.layers.first().is_some_and(|l| l.locks.transparency))
 }
 
+/// `true` when a TIFF save of `doc` with `opts` writes layer data (the PSD layer and mask section, tag 37724): layers
+/// asked for, more than a lone Background ([`would_write_layers`]) and a mode a layered TIFF can hold.
+pub(crate) fn writes_layer_data(doc: &Document, opts: &ExportOptions) -> bool {
+    opts.tiff_layers && !opts.strip_exif && would_write_layers(doc) && layered_mode(doc)
+}
+
+/// The byte order of a layered TIFF's layer data: the order the TIFF encoder writes the file in, which is the host's
+/// ([`codecs::tiff_writes_little_endian`], craft-image-codecs: `cfg!(target_endian = "little")`), so little-endian on
+/// the platforms PhotoCraft ships for. The layer data is transcoded from the PSD model's big-endian order to it.
+pub(crate) fn layer_data_order() -> ByteOrder {
+    if codecs::tiff_writes_little_endian() { ByteOrder::Little } else { ByteOrder::Big }
+}
+
+/// Whether the global block `(signature, key, data)` of a document stays in a layered TIFF's layer data written in
+/// `order`. The block goes through the same craft-psd transcoder as the whole section does: it converts a block whose
+/// layout it reads, keeps one kept as stored from a little-endian TIFF as it was, and drops one it can't read.
+pub(crate) fn global_block_survives(signature: [u8; 4], key: [u8; 4], data: &[u8], order: ByteOrder) -> bool {
+    let Ok(len) = u32::try_from(data.len()) else { return false };
+    let mut block = Vec::new();
+    if block.try_reserve_exact(data.len().saturating_add(12)).is_err() {
+        return false;
+    }
+    block.extend_from_slice(&signature);
+    block.extend_from_slice(&key);
+    block.extend_from_slice(&len.to_be_bytes());
+    block.extend_from_slice(data);
+    matches!(
+        craft_psd::tiff::transcode::transcode_blocks(&block, craft_psd::Version::Psd, ByteOrder::Big, order),
+        Ok((out, _)) if !out.is_empty()
+    )
+}
+
 /// Documents a layered TIFF can hold: the TIFF composite must be in the document's model so
 /// that the layer channels inside the tag match it (Lab TIFFs are not decoded or encoded by
 /// `photocraft-codecs`), and there must be layers to keep (a Multichannel document has none:
@@ -386,7 +418,7 @@ pub(crate) fn export_layered(doc: &Document, opts: &ExportOptions, ctl: &photocr
     // A cancelled conversion stops early with an incomplete model: never encode it.
     ctl.check().map_err(|_| IoError::Cancelled)?;
     warnings.extend(w);
-    let order = if codecs::tiff_writes_little_endian() { ByteOrder::Little } else { ByteOrder::Big };
+    let order = layer_data_order();
     let mut has_alpha = file.layer_info.as_ref().is_some_and(|l| l.merged_alpha);
     // The layers move out of the model rather than being copied, and are freed once written
     // (#6607); the model keeps its header, resources and composite for the image below.

@@ -43,8 +43,8 @@ fn description_without_label() -> Vec<u8> {
     out
 }
 
-/// A document as a file that carries Content Credentials reads: the `CAI ` block with a whole manifest store, and the
-/// flag `on` (a `.pcraft` saved with them on restores both).
+/// A document as a file that carries Content Credentials reads: the `CAI ` block with a whole manifest store (after an
+/// 8-byte header, not in the descriptor form of [`descriptor_block`]), and the flag `on` (a `.pcraft` saved with them on restores both).
 fn carrying_document(on: bool) -> photocraft_doc::Document {
     let mut s = Session::new();
     s.execute("file.new", json!({"width": 8, "height": 8})).unwrap();
@@ -350,23 +350,95 @@ fn saving_a_psd_that_keeps_its_manifest_store_says_it_could_not_be_updated() {
     assert!(r.warnings.iter().any(|w| w == photocraft_io::CONTENT_CREDENTIALS_NOT_ATTACHED), "{:?}", r.warnings);
 }
 
-/// A TIFF, layered or flat, can't keep the store: a layered TIFF's layer data is little-endian, and the transcoder drops
-/// the `CAI ` block, whose layout it doesn't know. So both say the credentials could not be attached, and the reopened
-/// file carries none.
-#[test]
-fn a_tiff_save_says_the_credentials_could_not_be_attached_as_it_drops_the_store() {
+/// A `CAI ` block in the form Photoshop writes it, as craft-psd's TIFF transcoder and ag-psd read it: a 32-bit version
+/// (3), then a versioned descriptor, here holding the manifest store as raw data (`tdta`), then 8 zero bytes.
+fn descriptor_block() -> Vec<u8> {
+    use craft_psd::descriptor::{Descriptor, Value, VersionedDescriptor};
+    let descriptor = Descriptor::new("null").with("enab", Value::Boolean(true)).with("c2pa", Value::RawData(manifest_store(64)));
+    [3u32.to_be_bytes().to_vec(), VersionedDescriptor::new(descriptor).to_bytes(), vec![0; 8]].concat()
+}
+
+/// [`carrying_document`] with `cai` (signed `signature`) as its only `CAI ` block, and a second layer, so a TIFF save
+/// with layers on writes layer data.
+fn layered_carrying(signature: [u8; 4], cai: Vec<u8>) -> photocraft_doc::Document {
     let mut doc = carrying_document(true);
+    doc.metadata.psd_global_blocks = vec![(signature, *b"CAI ", Arc::new(cai))];
     let mut top = doc.layers[0].clone();
     top.name = "top".into();
     doc.layers.push(top);
-    for layers in [true, false] {
-        let opts = photocraft_io::ExportOptions { document_save: true, tiff_layers: layers, ..Default::default() };
-        let r = photocraft_io::export(&doc, "credentials.tif", &opts).unwrap();
-        assert!(r.warnings.iter().any(|w| w == photocraft_io::CONTENT_CREDENTIALS_NOT_ATTACHED), "layers {layers}: {:?}", r.warnings);
-        assert!(!r.warnings.iter().any(|w| w == photocraft_io::CONTENT_CREDENTIALS_NOT_UPDATED), "layers {layers}: {:?}", r.warnings);
-        let reopened = photocraft_io::import_with_options("credentials.tif", &r.bytes, &Default::default()).unwrap().document;
-        assert_eq!(reopened.layers.len(), if layers { 2 } else { 1 }, "layers {layers}");
-        assert!(!photocraft_io::carries_content_credentials(&reopened), "layers {layers}: the TIFF has no store");
+    doc
+}
+
+/// Saves `doc` as a TIFF (`layers`: with layer data when it has any) and reopens it: the save's warnings and whether the
+/// reopened file carries a manifest store.
+fn tiff_round_trip(doc: &photocraft_doc::Document, layers: bool) -> (Vec<String>, bool) {
+    let opts = photocraft_io::ExportOptions { document_save: true, tiff_layers: layers, ..Default::default() };
+    let r = photocraft_io::export(doc, "credentials.tif", &opts).unwrap();
+    let reopened = photocraft_io::import_with_options("credentials.tif", &r.bytes, &Default::default()).unwrap().document;
+    (r.warnings, photocraft_io::carries_content_credentials(&reopened))
+}
+
+fn says(warnings: &[String], warning: &str) -> bool {
+    warnings.iter().any(|w| w == warning)
+}
+
+/// A layered TIFF keeps a `CAI ` block in the descriptor form: the transcoder converts it to the layer data's
+/// little-endian order, the reopened file carries the store, and the save says the credentials could not be updated,
+/// as a PSD does.
+#[test]
+fn a_layered_tiff_save_keeps_a_descriptor_form_store_and_says_it_could_not_be_updated() {
+    let doc = layered_carrying(*b"8BIM", descriptor_block());
+    assert!(photocraft_io::carries_content_credentials(&doc));
+    let (warnings, carries) = tiff_round_trip(&doc, true);
+    assert!(says(&warnings, photocraft_io::CONTENT_CREDENTIALS_NOT_UPDATED), "{warnings:?}");
+    assert!(!says(&warnings, photocraft_io::CONTENT_CREDENTIALS_NOT_ATTACHED), "{warnings:?}");
+    assert!(carries, "the reopened TIFF carries the store");
+}
+
+/// A flat TIFF has no layer data, so no global blocks: the store is not written, whatever the block's form.
+#[test]
+fn a_flat_tiff_save_says_the_credentials_could_not_be_attached() {
+    let layered = layered_carrying(*b"8BIM", descriptor_block());
+    // A lone Background writes no layer data even with layers on.
+    let mut background = carrying_document(true);
+    background.metadata.psd_global_blocks = layered.metadata.psd_global_blocks.clone();
+    assert!(!photocraft_io::tiff_layers::would_write_layers(&background));
+    for (name, doc, layers) in [("layers off", &layered, false), ("lone Background", &background, true)] {
+        let (warnings, carries) = tiff_round_trip(doc, layers);
+        assert!(says(&warnings, photocraft_io::CONTENT_CREDENTIALS_NOT_ATTACHED), "{name}: {warnings:?}");
+        assert!(!says(&warnings, photocraft_io::CONTENT_CREDENTIALS_NOT_UPDATED), "{name}: {warnings:?}");
+        assert!(!carries, "{name}: the TIFF has no store");
+    }
+}
+
+/// A `CAI ` block that isn't in the descriptor form (here the store after an 8-byte header) can't be read by the
+/// transcoder, which drops it from a layered TIFF's little-endian layer data: the save says the credentials could not
+/// be attached, and the reopened file carries none.
+#[test]
+fn a_layered_tiff_save_drops_a_block_the_transcoder_cannot_read_and_says_it_could_not_be_attached() {
+    let doc = layered_carrying(*b"8BIM", [vec![0, 0, 0, 3, 0, 0, 0, 0], manifest_store(64)].concat());
+    let (warnings, carries) = tiff_round_trip(&doc, true);
+    if photocraft_codecs::tiff_writes_little_endian() {
+        assert!(says(&warnings, photocraft_io::CONTENT_CREDENTIALS_NOT_ATTACHED), "{warnings:?}");
+        assert!(!says(&warnings, photocraft_io::CONTENT_CREDENTIALS_NOT_UPDATED), "{warnings:?}");
+        assert!(!carries, "the TIFF has no store");
+    }
+}
+
+/// A block kept as stored from a little-endian TIFF (a foreign-order signature) goes back into a layered TIFF as it was,
+/// but a PSD save drops it: the PSD says the credentials could not be attached.
+#[test]
+fn a_foreign_order_block_stays_in_a_layered_tiff_and_leaves_a_psd() {
+    let doc = layered_carrying(*b"MIB8", [vec![0, 0, 0, 3, 0, 0, 0, 0], manifest_store(64)].concat());
+    assert!(photocraft_io::carries_content_credentials(&doc));
+    let opts = photocraft_io::ExportOptions { document_save: true, ..Default::default() };
+    let r = photocraft_io::export(&doc, "foreign.psd", &opts).unwrap();
+    assert!(says(&r.warnings, photocraft_io::CONTENT_CREDENTIALS_NOT_ATTACHED), "{:?}", r.warnings);
+    assert!(!says(&r.warnings, photocraft_io::CONTENT_CREDENTIALS_NOT_UPDATED), "{:?}", r.warnings);
+    if photocraft_codecs::tiff_writes_little_endian() {
+        let (warnings, carries) = tiff_round_trip(&doc, true);
+        assert!(says(&warnings, photocraft_io::CONTENT_CREDENTIALS_NOT_UPDATED), "{warnings:?}");
+        assert!(carries, "the reopened TIFF carries the store");
     }
 }
 
