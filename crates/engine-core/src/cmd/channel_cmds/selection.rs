@@ -140,6 +140,8 @@ impl Luminosity {
     }
 }
 
+/// `select.loadSelection`: combine a channel, a layer's transparency or a saved selection with
+/// the selection, as a background job.
 pub(super) fn load_selection(s: &mut Session, p: &Value) -> Result<Value> {
     let cmd = "select.loadSelection";
     let mode = match operation(p, "operation") {
@@ -209,6 +211,19 @@ pub(super) fn load_selection(s: &mut Session, p: &Value) -> Result<Value> {
             m.format() == PixelFormat::GRAY8 && m.default_pixel().first().is_none_or(|v| *v == 0.0) && m.content_bounds().intersect(&area) == m.content_bounds()
         });
     let label_owned = label.to_string();
+    // Which thumbnails built the selection, for Paste Into Each Selected Layer: a ⌘-click
+    // starts the list, a ⌘⇧-click adds to it if the selection is still the one the list built,
+    // and any other load (subtract, intersect, a channel) forgets it.
+    let sources = match (src.transparency_layer(target.doc.id), mode) {
+        (Some(id), SelectionMode::Replace) => Some(vec![id]),
+        (Some(id), SelectionMode::Add) => target.selection_sources().map(|mut ids| {
+            if !ids.contains(&id) {
+                ids.push(id);
+            }
+            ids
+        }),
+        _ => None,
+    };
     crate::jobs::run(
         s,
         label,
@@ -243,6 +258,9 @@ pub(super) fn load_selection(s: &mut Session, p: &Value) -> Result<Value> {
                 doc.selection = selection;
                 Ok(doc.selection.is_some())
             })?;
+            if let Some(st) = s.active_mut() {
+                st.selection_layers = st.doc.selection.clone().zip(sources);
+            }
             Ok(json!({ "selected": selected }))
         },
     )
