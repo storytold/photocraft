@@ -703,6 +703,9 @@ pub fn render_video_with(
         // would show for no time at all (rates over 100 fps) is left out, unless it is the only one.
         let start_cs = |i: usize| (i as f64 * 100.0 / f64::from(fps)).round();
         let mut gframes = Vec::with_capacity(frames);
+        // A CMYK frame is read as RGB through the document's own profile, as the document is
+        // shown and as the movie and image-sequence outputs read it.
+        let cmyk = photocraft_compose::cmyk_space(&base);
         for (i, &f) in plan.frames.iter().enumerate() {
             let delay = start_cs(i + 1) - start_cs(i);
             if delay >= 1.0 || (i + 1 == frames && gframes.is_empty()) {
@@ -713,7 +716,7 @@ pub fn render_video_with(
                 sync(&mut doc);
                 let surf = plan.scaled(crate::file_cmds::flattened(&doc, fmt), bounds);
                 let mut px = vec![[0.0f32; 4]; w * h];
-                surf.read_rgba_into(out, &mut px);
+                photocraft_color::convert::with_cmyk_space(cmyk.as_ref(), || surf.read_rgba_into(out, &mut px));
                 gframes.push(gif_frame(px, w, delay.clamp(1.0, 65535.0) as u16)?);
             }
             // The final report follows encoding/writing, so total means the output exists.

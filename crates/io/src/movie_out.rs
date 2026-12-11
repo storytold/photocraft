@@ -79,19 +79,21 @@ fn encode_err(e: impl std::fmt::Display) -> MovieError {
 
 /// A frame rate as the integer ratio the container stores: whole rates as `n / 1`, the NTSC
 /// rates (23.976, 29.97, 59.94) as `n·1000 / 1001`, other rates of 1 fps and over as thousandths,
-/// and slower ones by their frame duration in milliseconds. `None` for a rate too slow for that.
+/// and slower ones by their frame duration in milliseconds. `None` for a rate too slow or too fast
+/// for that: the container's 32-bit fields can't hold it, and no other rate is stored instead.
 pub fn rate_ratio(fps: f32) -> Option<(u32, u32)> {
     let f = f64::from(fps);
+    let max = f64::from(u32::MAX);
     if f >= 1.0 && (f - f.round()).abs() < 1e-3 {
-        return Some((f.round() as u32, 1));
+        return (f.round() <= max).then(|| (f.round() as u32, 1));
     }
     let ntsc = (f * 1.001).round();
-    if ntsc >= 1.0 && (f - ntsc * 1000.0 / 1001.0).abs() < 1e-3 {
+    if ntsc >= 1.0 && ntsc * 1000.0 <= max && (f - ntsc * 1000.0 / 1001.0).abs() < 1e-3 {
         return Some((ntsc as u32 * 1000, 1001));
     }
     let (n, d) = if f >= 1.0 { ((f * 1000.0).round(), 1000.0) } else { (1000.0, (1000.0 / f).round()) };
     // Also refuses what isn't a rate (NaN, 0) rather than store some other one.
-    if !(n >= 1.0 && d >= 1.0 && n <= f64::from(u32::MAX) && d <= f64::from(u32::MAX)) {
+    if !(n >= 1.0 && d >= 1.0 && n <= max && d <= max) {
         return None;
     }
     let (n, d) = (n as u32, d as u32);
@@ -389,8 +391,7 @@ fn h264_start(width: u32, height: u32, rate: u32, frame_duration: u32) -> Result
     let mut cfg = EncoderConfig::new(width, height, rate, frame_duration);
     cfg.profile = Profile::High;
     cfg.rate = RateControl::Crf(18.0);
-    // A keyframe every two seconds, or so.
-    cfg.keyint = (2 * rate / frame_duration.max(1)).max(1);
+    cfg.keyint = keyframe_interval(rate, frame_duration);
     cfg.bframes = 2;
     cfg.threads = 0;
     // BT.601 (SMPTE 170M) limited range, as the reference application's H.264 output.
@@ -400,6 +401,15 @@ fn h264_start(width: u32, height: u32, rate: u32, frame_duration: u32) -> Result
     // The parameter sets are final only once the stream is; `finish` stores them.
     let (sps, pps) = enc.sps_pps();
     Ok((Encoding::H264(Box::new(enc)), h264_entry(sps, pps, width as u16, height as u16), Brand::Mp4))
+}
+
+/// The H.264 keyframe interval in frames: a keyframe every two seconds, or so, at `rate /
+/// frame_duration` frames a second. Worked out in 64 bits, so no rate the container stores
+/// overflows it.
+#[cfg(feature = "h264")]
+fn keyframe_interval(rate: u32, frame_duration: u32) -> u32 {
+    let frames = 2 * u64::from(rate) / u64::from(frame_duration.max(1));
+    u32::try_from(frames).unwrap_or(u32::MAX).max(1)
 }
 
 #[cfg(not(feature = "h264"))]
@@ -456,6 +466,23 @@ mod tests {
         // Timelines can be slower than a thousandth of a frame a second; the movie keeps the rate.
         assert!((ratio(0.0001) / 0.0001 - 1.0).abs() < 1e-3, "{}", ratio(0.0001));
         assert_eq!(rate_ratio(1e-9), None, "too slow to store is refused, not replaced");
+        // eliets2's review of #16727: faster than the container's 32-bit fields hold is refused,
+        // not saturated to u32::MAX frames a second.
+        assert_eq!(rate_ratio(1e10), None, "a whole rate over u32::MAX");
+        assert_eq!(rate_ratio(u32::MAX as f32 / 2.0), Some((2_147_483_648, 1)), "the largest rates that fit are kept");
+        assert!(MovieWriter::new(MovieCodec::Uncompressed, 4, 4, 1e10).is_err(), "and the movie is refused");
+    }
+
+    /// eliets2's review of #16727: the keyframe interval of the fastest rate the container
+    /// stores doesn't overflow.
+    #[cfg(feature = "h264")]
+    #[test]
+    fn the_keyframe_interval_of_any_stored_rate_fits() {
+        assert_eq!(keyframe_interval(30, 1), 60);
+        assert_eq!(keyframe_interval(30000, 1001), 59);
+        assert_eq!(keyframe_interval(u32::MAX, 1), u32::MAX, "saturates rather than wraps");
+        assert_eq!(keyframe_interval(u32::MAX / 2 + 1, 1), u32::MAX);
+        assert_eq!(keyframe_interval(1, 1000), 1, "at least every frame");
     }
 
     #[test]

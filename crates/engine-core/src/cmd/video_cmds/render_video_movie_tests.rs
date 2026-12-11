@@ -100,10 +100,9 @@ fn the_range_size_and_rate_shape_the_movie() {
     }
 }
 
-/// A CMYK document tagged with its own profile is written as it is shown: its inks read through
-/// that profile, not the built-in coated CMYK.
-#[test]
-fn a_cmyk_movie_reads_the_inks_through_the_documents_profile() {
+/// A session holding a one-frame CMYK document tagged with its own profile, one ink throughout;
+/// with that ink in 8-bit RGB as the document shows it and as the built-in coated CMYK would.
+fn cmyk_session() -> (Session, [u8; 3], [u8; 3]) {
     use photocraft_color::convert::{cmyk_to_rgb, with_cmyk_space};
     use photocraft_color::{ColorMode, PixelFormat, SampleType};
     let mut doc = Document::new("cmyk", photocraft_doc::Size::new(4, 2), ColorMode::Cmyk, SampleType::U16);
@@ -128,10 +127,51 @@ fn a_cmyk_movie_reads_the_inks_through_the_documents_profile() {
     assert!(shown.iter().zip(builtin).any(|(a, b)| a.abs_diff(b) > 3), "the profiles tell the inks apart");
     let mut s = crate::session();
     s.add_document(doc, None);
+    (s, shown, builtin)
+}
+
+/// A CMYK document tagged with its own profile is written as it is shown: its inks read through
+/// that profile, not the built-in coated CMYK.
+#[test]
+fn a_cmyk_movie_reads_the_inks_through_the_documents_profile() {
+    let (s, shown, builtin) = cmyk_session();
     let files = render(&s, json!({"format": "mov", "preset": "uncompressed"})).unwrap();
     let m = movie(&files[0].1);
     let got = &m.samples[0][..3];
     assert!(got.iter().zip(shown).all(|(a, b)| a.abs_diff(b) <= 1), "{got:?} for {shown:?}, not the built-in {builtin:?}");
+}
+
+/// eliets2's review of #16727: an animated GIF of the same CMYK document reads its inks through
+/// the document's profile too, so it shows the colours the movie does.
+#[test]
+fn a_cmyk_gif_reads_the_inks_through_the_documents_profile() {
+    let (s, shown, builtin) = cmyk_session();
+    let files = render(&s, json!({"format": "gif"})).unwrap();
+    let mut got = Vec::new();
+    photocraft_io::import_gif_frames("cmyk.gif", &files[0].1, &mut |doc, _| {
+        let px = photocraft_compose::flatten_to_surface(&doc, doc.pixel_format(), None).pixel(1, 1);
+        got.push([0, 1, 2].map(|c| (px[c] * 255.0).round() as u8));
+        Ok(())
+    })
+    .unwrap();
+    assert_eq!(got.len(), 1);
+    assert!(got[0].iter().zip(shown).all(|(a, b)| a.abs_diff(b) <= 1), "{:?} for {shown:?}, not the built-in {builtin:?}", got[0]);
+}
+
+/// eliets2's review of #16727: a loaded timeline faster than a movie can store is refused, not
+/// written at some other rate.
+#[test]
+fn a_timeline_too_fast_for_a_movie_is_refused() {
+    let mut s = distinct_frames(2);
+    let mut doc = (*s.active().unwrap().doc).clone();
+    doc.timeline.as_mut().unwrap().fps = 1e10;
+    {
+        let st = s.active_mut().unwrap();
+        *st.doc_mut() = std::sync::Arc::new(doc);
+        st.revision += 1;
+    }
+    let err = render(&s, json!({"format": "mov"})).expect_err("1e10 fps is refused").to_string();
+    assert!(err.contains("frames a second"), "{err}");
 }
 
 #[test]
