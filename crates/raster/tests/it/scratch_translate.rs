@@ -43,3 +43,36 @@ fn translations_and_shared_fills_preserve_spilled_pixels_at_every_depth() {
     spill::configure(None, 0).unwrap();
     let _ = std::fs::remove_dir_all(dir);
 }
+
+#[test]
+fn translated_windows_identify_the_source_crop_until_either_copy_is_edited() {
+    let _scratch = crate::lock(&crate::SCRATCH);
+    let mut src = Surface::with_default(PixelFormat::RGBA8, &[0.0, 0.0, 0.0, 0.2]);
+    let crop = Rect::new(-29, -3, 271, 24);
+    src.fill_rect(crop, &[0.5, 0.3, 0.1, 0.8]);
+    let first = src.translated_with_source(-11, 7, crop);
+    let plain = src.translated(-11, 7, crop);
+    assert!(plain.translation().is_none());
+    assert_eq!(plain, first);
+    let second = src.clone().translated_with_source(17, -4, crop);
+    let a = first.translation().unwrap();
+    let b = second.translation().unwrap();
+    let window = crop.inflate(8);
+    let old = window.translate(-11, 7);
+    let new = window.translate(17, -4);
+    assert!(b.same_window(new, a, old));
+    assert_eq!(first.to_interleaved(old), second.to_interleaved(new));
+    assert!(!b.same_window(new.translate(1, 0), a, old));
+    assert!(!b.same_window(new.inflate(1), a, old));
+
+    let smaller = src.translated_with_source(17, -4, crop.inflate(-2));
+    assert!(!smaller.translation().unwrap().same_window(new, a, old));
+    assert!(src.translated_with_source(TILE_SIZE, 0, crop).translation().is_none());
+    assert!(src.translated_with_source(i32::MAX, 0, crop).translation().is_none());
+    let mut edited = second.clone();
+    edited.fill_rect(Rect::new(0, 0, 2, 2), &[0.0; 4]);
+    assert!(edited.translation().is_none());
+    assert_eq!(second.translation(), Some(b));
+    src.fill_rect(Rect::new(0, 0, 2, 2), &[0.0; 4]);
+    assert!(!src.translated_with_source(17, -4, crop).translation().unwrap().same_window(new, a, old));
+}

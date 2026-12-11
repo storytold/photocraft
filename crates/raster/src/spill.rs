@@ -1399,6 +1399,10 @@ mod tests {
 
     #[test]
     fn failed_read_retains_backing_and_blocks_commit_until_repaired() {
+        let crop = photocraft_geom::Rect::new(0, 0, 2, 2);
+        let src = crate::Surface::new(photocraft_color::PixelFormat::RGBA8);
+        let moved = src.translated_with_source(1, 2, crop);
+        assert!(moved.translation().is_some());
         let dir = std::env::temp_dir().join(format!("photocraft-read-failure-{}", std::process::id()));
         let file = Arc::new(ScratchFile::create(&dir).unwrap());
         let mut tile = crate::Tile { cell: Cell::new(vec![73; 1024]) };
@@ -1409,6 +1413,8 @@ mod tests {
 
         assert!(tile.try_bytes().is_err());
         let failed_generation = read_error_generation();
+        assert!(moved.translation().is_none());
+        let during_failure = src.translated_with_source(2, 1, crop);
         assert!(tile.cell.data.read().unwrap().is_none(), "placeholder must never become stored pixels");
         assert!(check_integrity().is_err());
         assert!(tile.scratch_health().is_err(), "the tile reports its own failure");
@@ -1427,6 +1433,8 @@ mod tests {
         assert_eq!(&*tile.try_bytes().unwrap(), &[73; 1024]);
         assert!(check_integrity().is_ok());
         assert!(tile.scratch_health().is_ok());
+        assert!(moved.translation().is_none());
+        assert!(during_failure.translation().is_none());
         assert!(check_since(generation).is_err(), "repairing or dropping a failed tile must not validate an earlier result");
         assert!(check_since(failed_generation).is_err(), "recovery must reject a computation begun during the failure");
         assert_eq!(tile.cell.evict(&file).unwrap(), 1024);

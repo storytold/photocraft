@@ -9,6 +9,54 @@ use photocraft_geom::{Rect, TILE_SIZE, TileCoord};
 
 use super::{Surface, Tile, TileBytes, UniformTiles, scratch};
 
+/// Identifies the source pixels copied by a sub-tile shift. It holds no source tiles.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct Translation {
+    source: u64,
+    crop: Rect,
+    dx: i32,
+    dy: i32,
+    read_generation: u64,
+}
+
+impl Translation {
+    fn new(src: &Surface, crop: Rect, dx: i32, dy: i32) -> Option<Self> {
+        let read_generation = super::spill::read_error_generation();
+        if super::spill::any_failed() || crop.is_empty() || crop.translate(dx, dy).size() != crop.size() {
+            return None;
+        }
+        Some(Self { source: src.generation(), crop, dx, dy, read_generation })
+    }
+
+    /// Whether these two output rectangles read the same rectangle of the same source crop.
+    pub fn same_window(self, window: Rect, previous: Self, old_window: Rect) -> bool {
+        self.source == previous.source
+            && self.crop == previous.crop
+            && self.read_generation == previous.read_generation
+            && window.size() == old_window.size()
+            && i64::from(window.x0) - i64::from(self.dx) == i64::from(old_window.x0) - i64::from(previous.dx)
+            && i64::from(window.y0) - i64::from(self.dy) == i64::from(old_window.y0) - i64::from(previous.dy)
+    }
+}
+
+impl Surface {
+    /// Shift pixels and retain their origin for a renderer that can reuse translated coverage.
+    pub fn translated_with_source(&self, dx: i32, dy: i32, crop: Rect) -> Self {
+        // Whole-tile moves share entire boundary tiles, even when the crop is smaller.
+        // Capture scratch health before reading the source, so a failed read invalidates the proof.
+        let origin = if dx % TILE_SIZE == 0 && dy % TILE_SIZE == 0 { None } else { Translation::new(self, crop, dx, dy) };
+        let mut out = self.translated(dx, dy, crop);
+        out.translation = origin.map(Arc::new);
+        out
+    }
+
+    /// The shift that produced these pixels, while they are unedited and scratch reads are healthy.
+    pub fn translation(&self) -> Option<Translation> {
+        let translation = **self.translation.as_ref()?;
+        (translation.read_generation == super::spill::read_error_generation() && !super::spill::any_failed()).then_some(translation)
+    }
+}
+
 /// What the target tiles of one shift share: the offset, the source's content bounds, rows of the
 /// default pixel, which source tiles are one solid value, and the tiles already built.
 pub(super) struct ShiftBuilder {
@@ -224,6 +272,7 @@ impl TranslateSteps {
         let out = Surface {
             generation: super::unassigned_generation(),
             known_solid_selection: None,
+            translation: None,
             format: src.format,
             default_pixel: src.default_pixel.clone(),
             tiles: Default::default(),
@@ -283,6 +332,7 @@ impl TranslateSteps {
                     Surface {
                         generation: super::unassigned_generation(),
                         known_solid_selection: None,
+                        translation: None,
                         format: self.src.format,
                         default_pixel: self.src.default_pixel.clone(),
                         tiles: Default::default(),
