@@ -221,15 +221,13 @@ pub(super) fn layer_ref(p: &Value) -> Option<D> {
 /// Write the recorded form, including the padded four-byte ordinal codes.
 pub(super) fn recorded_layer_ref(p: &Value) -> Option<D> {
     let Some(Value::Object(selector)) = p.get("layer") else { return layer_ref(p) };
-    if !selector.contains_key("index") && !selector.contains_key("ordinal") && !selector.contains_key("psdId") {
+    if !selector.contains_key("index") && !selector.contains_key("ordinal") {
         return layer_ref(p);
     }
     if selector.len() != 1 {
         return None;
     }
-    let item = if let Some(id) = selector.get("psdId") {
-        ReferenceItem::Identifier { class: class("Lyr "), id: u32::try_from(id.as_u64()?).ok()? }
-    } else if let Some(index) = selector.get("index") {
+    let item = if let Some(index) = selector.get("index") {
         ReferenceItem::Index { class: class("Lyr "), index: u32::try_from(index.as_u64()?).ok()? }
     } else {
         let ordinal = selector.get("ordinal")?.as_str()?;

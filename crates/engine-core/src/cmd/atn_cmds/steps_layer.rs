@@ -88,8 +88,17 @@ pub(super) fn select_to(id: &str, p: &Value) -> Option<Descriptor> {
             let reference = if let Some(name) = p.get("name") {
                 name_ref("Lyr ", name.as_str()?)
             } else {
-                p.get("layer").filter(|v| !v.is_null())?;
-                recorded_layer_ref(p).or_else(|| layer_ref(p))?
+                match p.get("layer") {
+                    None | Some(Value::Null) => return None,
+                    // A Select by id imports as `psdId` (#12804), so only that id is written as
+                    // one: an engine layer id would come back naming another layer.
+                    Some(Value::Number(_)) => return None,
+                    Some(Value::Object(selector)) if selector.len() == 1 && selector.contains_key("psdId") => {
+                        let id = u32::try_from(selector.get("psdId")?.as_u64()?).ok()?;
+                        D::Reference(vec![ReferenceItem::Identifier { class: class("Lyr "), id }])
+                    }
+                    Some(_) => recorded_layer_ref(p).or_else(|| layer_ref(p))?,
+                }
             };
             let mut d = desc("null").with("null", reference);
             match jstr(p, "mode") {

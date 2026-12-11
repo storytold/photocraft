@@ -564,3 +564,21 @@ fn layer_id_selects_the_layer_with_that_psd_id() {
     assert!(s.execute(&missing.steps[0].command, missing.steps[0].params.clone()).is_err());
     assert_eq!(selection(&s), before);
 }
+
+/// Only Select reads an id back as a PSD layer id, so only a Select by `psdId` saves as an id: an
+/// engine layer id, or a `psdId` on a Move (which reads ids as engine ids), would play back on
+/// another layer. Those steps are skipped on save instead (#12804).
+#[test]
+fn only_a_select_by_psd_id_saves_as_a_layer_id() {
+    let step = |command: &str, params: Value| Action::new("Select", vec![ActionStep::new(command, params)]);
+    for action in [
+        step("layer.select", json!({"layer":7})),
+        step("layer.translate", json!({"layer":{"psdId":501},"dx":1,"dy":0})),
+        step("layer.arrange.bringToFront", json!({"layer":{"psdId":501}})),
+    ] {
+        let (_, skipped) = atn_cmds::export("References", &[&action], &[], true).unwrap();
+        assert!(!skipped.is_empty(), "{:?}", action.steps);
+    }
+    let reference = ReferenceItem::Identifier { class: class("Lyr "), id: 501 };
+    roundtrip(&step("layer.select", json!({"layer":{"psdId":501}})), &reference, None);
+}
