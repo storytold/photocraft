@@ -14,6 +14,7 @@
 //! - With two or more layers or a group selected, no bar is shown.
 //! - On the Background layer, Free Transform is greyed.
 //! - On a smart object or a locked layer, Remove background is greyed: it takes unlocked pixel layers.
+//! - On a video layer with Lock All on or hidden, Free Transform is greyed.
 
 use craft::behavior::IconId;
 use craft::behavior::kurbo::Point;
@@ -180,8 +181,10 @@ fn contents(app: &mut PhotocraftApp, ui: &mut egui::Ui, cx: &mut TaskBarCx<'_>, 
         let not_indexed = st.doc.mode != photocraft_doc::ColorMode::Indexed;
         let can_cutout = not_indexed;
         let can_remove = can_remove_background(app);
-        // On Background, Free Transform is greyed.
-        let can_transform = not_indexed && !st.doc.is_background(active_id);
+        // On Background, Free Transform is greyed. So it is on a video layer with Lock All on or
+        // hidden: the reference greys only that control there and leaves the rest as it is.
+        let video_held = layer.video.is_some() && (layer.locks.all || !layer.visible);
+        let can_transform = not_indexed && !st.doc.is_background(active_id) && !video_held;
 
         // 1. Remove background (text button)
         if Button::new(tl!("Remove background")).icon(IconSpec::svg(IconId::new("scissors"))).enabled(can_remove).show(ui).clicked() {
@@ -229,6 +232,11 @@ fn contents(app: &mut PhotocraftApp, ui: &mut egui::Ui, cx: &mut TaskBarCx<'_>, 
 mod tests {
     use super::*;
     use serde_json::json;
+
+    /// #19743: the bar on video layers, in the test file of its own.
+    mod task_bar_video_layer_tests {
+        include!("../task_bar_video_layer_tests.rs");
+    }
 
     fn app_with_doc() -> Box<PhotocraftApp> {
         let mut app = PhotocraftApp::new(photocraft_engine::Session::new(), crate::Services::default());
