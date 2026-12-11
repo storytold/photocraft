@@ -225,3 +225,40 @@ fn indexed_threshold_keeps_locked_partial_alpha() {
     assert!(px[0] < 0.5 && px[1] > 0.5, "the click painted the green source, got {px:?}");
     assert!((px[3] - 0.25).abs() < 0.01, "locked partial alpha kept, got {px:?}");
 }
+
+/// A colour mode's name and the fixture that opens a document in it.
+type NamedSession = (&'static str, fn() -> Session);
+
+/// Every pixel of layer 0 of `doc`, as `snapshot_pixels` reads the session.
+fn doc_pixels(doc: &Document) -> Vec<[u8; 3]> {
+    let surf = doc.layers[0].surface().unwrap();
+    (0..80)
+        .flat_map(|y| (0..80).map(move |x| (x, y)))
+        .map(|(x, y)| {
+            let p = surf.rgba(x, y);
+            [0, 1, 2].map(|c| (p[c].clamp(0.0, 1.0) * 255.0).round() as u8)
+        })
+        .collect()
+}
+
+#[test]
+fn threshold_live_preview_shows_what_is_committed() {
+    // #20096: the live preview of a Threshold stroke (a click, or a Flow 100 % drag) paints the
+    // same hard, all-or-nothing pixels the command commits.
+    use crate::retouch_cmds::LiveRetouch;
+    let strokes = [
+        json!({"points": [[30, 40], [50, 44]], "size": 20, "hardness": 0, "opacity": 70, "snapshot": 0}),
+        json!({"points": [[30, 40], [50, 44]], "size": 20, "hardness": 0, "opacity": 40, "snapshot": 0}),
+        json!({"points": [[40, 40]], "size": 20, "hardness": 0, "opacity": 100, "flow": 10, "snapshot": 0}),
+    ];
+    let sessions: [NamedSession; 2] = [("Indexed", indexed_session), ("Bitmap", || bitmap_session("#ffffff"))];
+    for (name, session) in sessions {
+        for p in &strokes {
+            let mut s = session();
+            let live = LiveRetouch::begin(&s, "paint.historyBrush", p).unwrap();
+            let preview = doc_pixels(&live.doc);
+            s.execute("paint.historyBrush", p.clone()).unwrap();
+            assert_eq!(preview, snapshot_pixels(&s), "{name} preview matches the commit for {p}");
+        }
+    }
+}
