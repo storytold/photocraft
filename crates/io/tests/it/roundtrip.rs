@@ -418,7 +418,11 @@ fn effects_roundtrip_typed_and_raw() {
     assert_eq!(fx.items.len(), 3);
     // Imported in Photoshop's canonical list order — the strokes above the drop shadow whatever
     // order the in-memory document held them in.
-    assert!(matches!(fx.items[0], Effect::Stroke(_)) && matches!(fx.items[1], Effect::Stroke(_)) && matches!(fx.items[2], Effect::DropShadow(_)), "{:?}", fx.items);
+    assert!(
+        matches!(fx.items[0], Effect::Stroke(_)) && matches!(fx.items[1], Effect::Stroke(_)) && matches!(fx.items[2], Effect::DropShadow(_)),
+        "{:?}",
+        fx.items
+    );
     let raw = fx.psd_raw.clone().expect("lfx2 kept");
     // Unchanged → the same lfx2 bytes are written again.
     let f = document_to_psd(&back).unwrap();

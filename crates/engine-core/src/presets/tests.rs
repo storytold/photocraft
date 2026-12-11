@@ -919,16 +919,9 @@ fn an_applied_style_preset_lands_in_canonical_order() {
     let mut s = session(8);
     s.execute("layer.new.layer", json!({})).unwrap();
     // Saved shadow-first, overlay-last: the reverse of the canonical list.
-    s.execute(
-        "style.presets.new",
-        json!({"name": "Shuffled", "effects": [["dropShadow", {}], ["colorOverlay", {"color": "#ff8000"}]]}),
-    )
-    .unwrap();
+    s.execute("style.presets.new", json!({"name": "Shuffled", "effects": [["dropShadow", {}], ["colorOverlay", {"color": "#ff8000"}]]})).unwrap();
     s.execute("style.presets.apply", json!({"preset": "Shuffled"})).unwrap();
     let d = s.active().unwrap();
     let l = d.doc.layer(d.active_layer.unwrap()).unwrap();
-    assert_eq!(
-        l.effects.items.iter().map(photocraft_doc::Effect::label).collect::<Vec<_>>(),
-        ["Color Overlay", "Drop Shadow"]
-    );
+    assert_eq!(l.effects.items.iter().map(photocraft_doc::Effect::label).collect::<Vec<_>>(), ["Color Overlay", "Drop Shadow"]);
 }

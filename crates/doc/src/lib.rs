@@ -36,7 +36,7 @@ pub use blend_if::{BlendIf, BlendRange};
 pub use comps::{Artboard, ArtboardBackground, CompAppearance, CompLayerState, LayerComp};
 pub use effects::{
     Bevel, BevelContour, BevelStyle, BevelTechnique, BevelTexture, CANONICAL_KINDS, Contour, Effect, FxCommon, FxPaint, GlobalLight, Glow, GlowSource,
-    GlowTechnique, Gradient, GradientStyle, Satin, Shadow, sort_effects_canonical, StrokeFx, StrokePosition,
+    GlowTechnique, Gradient, GradientStyle, Satin, Shadow, StrokeFx, StrokePosition, sort_effects_canonical,
 };
 pub use frame::Frame;
 pub use mode::{ColorIndices, ColorTable, Duotone, DuotoneInk, StackMode};

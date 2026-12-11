@@ -1135,8 +1135,5 @@ fn pasted_layer_style_lands_in_canonical_order() {
     s.execute("layer.new.layer", json!({})).unwrap();
     let target = active(&s).id;
     s.execute("layer.layerStyle.pasteLayerStyle", json!({"layer": target.0})).unwrap();
-    assert_eq!(
-        layer_of(&s, target.0).effects.items.iter().map(photocraft_doc::Effect::label).collect::<Vec<_>>(),
-        ["Color Overlay", "Drop Shadow"]
-    );
+    assert_eq!(layer_of(&s, target.0).effects.items.iter().map(photocraft_doc::Effect::label).collect::<Vec<_>>(), ["Color Overlay", "Drop Shadow"]);
 }

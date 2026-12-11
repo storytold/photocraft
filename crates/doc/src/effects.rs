@@ -452,18 +452,8 @@ impl Effect {
 /// effect list order. A layer stores its effects in this order whatever order they were added in
 /// (PSD and `.pcraft` files too: import and every edit put the stack back in order), the order
 /// within one kind kept. The index into this list is [`Effect::canonical_rank`].
-pub const CANONICAL_KINDS: [&str; 10] = [
-    "bevelEmboss",
-    "stroke",
-    "innerShadow",
-    "innerGlow",
-    "satin",
-    "colorOverlay",
-    "gradientOverlay",
-    "patternOverlay",
-    "outerGlow",
-    "dropShadow",
-];
+pub const CANONICAL_KINDS: [&str; 10] =
+    ["bevelEmboss", "stroke", "innerShadow", "innerGlow", "satin", "colorOverlay", "gradientOverlay", "patternOverlay", "outerGlow", "dropShadow"];
 
 /// Puts a layer's effects into Photoshop's canonical kind order ([`CANONICAL_KINDS`],
 /// [`Effect::canonical_rank`]), stable within a kind: reordering across kinds changes nothing in
