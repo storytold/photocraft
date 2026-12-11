@@ -73,8 +73,9 @@ struct Documents<'a> {
 struct SessionFacts {
     clipboard: Revision,
     style_clipboard: Revision,
-    /// The path fill and stroke clipboards: Paste Shape Fill and Stroke.
-    path_clipboards: (bool, bool),
+    /// The path fill and stroke clipboards and the shape attributes one: Paste Shape Fill and Stroke, Paste Shape
+    /// Attributes.
+    path_clipboards: (bool, bool, bool),
     presets: Revision,
     no_patterns: bool,
     type_defaults: bool,
@@ -154,6 +155,9 @@ struct ShownFacts<'a> {
     ticks: Arc<Vec<bool>>,
     recent_files: &'a Tracked<Vec<String>>,
     workspaces: &'a Tracked<crate::workspace_ui::Workspaces>,
+    /// Edit › Free Transform's Path label: it follows the targeted path and the anchors selected on it, UI state no
+    /// document revision moves with (#19685).
+    free_transform_path: bool,
 }
 
 impl<'a> MenuFacts<'a> {
@@ -189,6 +193,7 @@ impl<'a> MenuFacts<'a> {
                 ticks: window_ticks(app),
                 recent_files: &ui.recent_files,
                 workspaces: &app.workspaces,
+                free_transform_path: super::items::free_transform_reads_path(app),
             },
         }
     }
@@ -229,7 +234,7 @@ impl<'a> RuleFacts<'a> {
             session: SessionFacts {
                 clipboard: s.clipboard.revision(),
                 style_clipboard: s.style_clipboard.revision(),
-                path_clipboards: (s.path_fill_clipboard.is_some(), s.path_stroke_clipboard.is_some()),
+                path_clipboards: (s.path_fill_clipboard.is_some(), s.path_stroke_clipboard.is_some(), s.shape_attributes_clipboard.is_some()),
                 presets: s.presets().revision(),
                 no_patterns: s.patterns.items.is_empty(),
                 type_defaults: s.type_defaults.is_some(),
@@ -283,8 +288,10 @@ const OTHER_PANELS: [&str; 6] = ["dock", "tools", "options", "modifierKeys", cra
 fn window_ticks(app: &PhotocraftApp) -> Arc<Vec<bool>> {
     let key = (app.ui.docking.revision(), app.ui.flyout.as_deref());
     craft::ui::runtime::derived::derived(app.ctx(), egui::Id::unique("photocraft-window-ticks"), &key, || {
-        let registry = crate::panels::registry::PANELS.iter().map(|panel| crate::panel_docking::is_checked(app, panel.id));
-        let others = OTHER_PANELS.iter().flat_map(|panel| [crate::panel_docking::is_checked(app, panel), crate::panel_docking::is_shown(app, panel)]);
+        let registry = crate::panels::registry::PANELS.iter().map(|panel| crate::panel_docking::window_menu_checked(app, panel.id));
+        let others = OTHER_PANELS.iter().flat_map(|panel| {
+            [crate::panel_docking::is_checked(app, panel), crate::panel_docking::window_menu_checked(app, panel), crate::panel_docking::is_shown(app, panel)]
+        });
         registry.chain(others).collect()
     })
 }
