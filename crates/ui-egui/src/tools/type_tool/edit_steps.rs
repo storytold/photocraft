@@ -18,6 +18,10 @@ fn direction(id: &str) -> Option<&'static str> {
 /// Whether the open session has a change for `id` (Undo or Redo) to step through.
 fn has_step(app: &PhotocraftApp, id: &str) -> bool {
     let (Some(ed), Some(st)) = (app.ui.text_edit.as_ref(), app.session.active()) else { return false };
+    // A background job is computing from the current state; Undo waits for it too.
+    if app.session.active_job().is_some() {
+        return false;
+    }
     let (back, forward) = st.type_steps.available(&ed.session, st.coalesce.as_deref());
     match direction(id) {
         Some("back") => back > 0,
@@ -37,9 +41,12 @@ pub fn intercept(app: &mut PhotocraftApp, id: &str) -> Option<Result<Value, Stri
     let before = current_text(app, layer).unwrap_or_default();
     let r = app.run("type.editStep", json!({"session": session, "direction": direction}));
     let after = current_text(app, layer).unwrap_or_default();
-    // The caret goes to the end of what the step changed, as after typing it.
-    let at = changed_end(&before, &after);
-    if let Some(ed) = app.ui.text_edit.as_mut() {
+    // The caret goes to the end of what the step changed, as after typing it. A style change
+    // leaves the text as it was, and the selection it was made on stays.
+    if before != after
+        && let Some(ed) = app.ui.text_edit.as_mut()
+    {
+        let at = changed_end(&before, &after);
         (ed.anchor, ed.caret) = (at, at);
     }
     Some(r)

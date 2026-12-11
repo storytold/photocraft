@@ -91,3 +91,60 @@ fn only_the_latest_open_session_has_steps() {
     }
     assert_eq!(step(&mut s, "drag", "back")["stepped"], false);
 }
+
+/// A step keeps the file's current name: Save As renames outside history, as Undo leaves it.
+#[test]
+fn a_step_keeps_the_name_save_as_gave() {
+    let mut s = session();
+    let id = s.execute("type.create", json!({"x": 10, "y": 50, "text": "", "size": 20, "coalesce": "type-1"})).unwrap()["layer"].as_u64().unwrap();
+    append(&mut s, id, "type-1", "Hello");
+    let st = s.active_mut().unwrap();
+    std::sync::Arc::make_mut(st.doc_mut()).name = "Renamed".into();
+    step(&mut s, "type-1", "back");
+    assert_eq!(s.active().unwrap().doc.name, "Renamed");
+    step(&mut s, "type-1", "forward");
+    assert_eq!(s.active().unwrap().doc.name, "Renamed");
+}
+
+/// The texts a replay of the journal makes: the journal is what an action recording keeps.
+fn replayed(s: &Session) -> Vec<String> {
+    let mut r = crate::session();
+    for (id, p) in s.journal.clone() {
+        r.execute(&id, p).unwrap();
+    }
+    let doc = &r.active().unwrap().doc;
+    doc.walk()
+        .into_iter()
+        .filter_map(|(_, _, l)| match &l.content {
+            LayerContent::Text(t) => Some(t.text.clone()),
+            _ => None,
+        })
+        .collect()
+}
+
+/// Steps back and forward leave the journal, and with it a recording, with the text the user
+/// sees: the undone keystrokes do not come back when it plays.
+#[test]
+fn the_journal_follows_the_steps() {
+    // A new text: its keystrokes fold into its own entry.
+    let mut s = session();
+    let id = s.execute("type.create", json!({"x": 10, "y": 50, "text": "", "size": 20, "coalesce": "type-1"})).unwrap()["layer"].as_u64().unwrap();
+    append(&mut s, id, "type-1", "Hello");
+    append(&mut s, id, "type-1", "X");
+    step(&mut s, "type-1", "back");
+    assert_eq!(replayed(&s), [text(&s, id)], "the undone keystroke is not replayed");
+    step(&mut s, "type-1", "forward");
+    assert_eq!(replayed(&s), [text(&s, id)], "the redone keystroke is");
+
+    // An existing text, after another step: each change is an entry of its own.
+    let mut s = session();
+    let id = s.execute("type.create", json!({"x": 10, "y": 50, "text": "Hi", "size": 20})).unwrap()["layer"].as_u64().unwrap();
+    s.execute("type.create", json!({"x": 10, "y": 80, "text": "Other", "size": 20})).unwrap();
+    append(&mut s, id, "type-2", "!");
+    s.execute("type.edit", json!({"layer": id, "replace": {"start": 3, "end": 3, "text": "?"}, "coalesce": "type-2"})).unwrap();
+    step(&mut s, "type-2", "back");
+    assert_eq!(text(&s, id), "Hi!");
+    assert!(replayed(&s).contains(&"Hi!".to_string()), "{:?}", s.journal);
+    step(&mut s, "type-2", "forward");
+    assert!(replayed(&s).contains(&"Hi!?".to_string()), "{:?}", s.journal);
+}

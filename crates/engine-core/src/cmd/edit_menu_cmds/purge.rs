@@ -44,6 +44,7 @@ pub(super) fn purge(s: &mut Session, what: &str) -> Result<Value> {
                 // engine's record of that choice goes with it (#12845).
                 st.source_state_id = None;
                 st.coalesce = None;
+                st.type_steps = Default::default();
             }
             freed += b;
             items.push("histories");
