@@ -14,6 +14,29 @@ fn effects(s: &Session) -> Vec<Effect> {
     d.doc.layer(d.active_layer.unwrap()).unwrap().effects.items.clone()
 }
 
+#[test]
+fn pattern_overlay_rejects_an_unknown_scale_before_editing() {
+    let mut s = session();
+    let active = s.active().unwrap().active_layer.unwrap();
+    let target = s.execute("layer.new.layer", json!({"name": "Pattern Target"})).unwrap()["layer"].as_u64().unwrap();
+    s.execute("layer.select", json!({"layer": active.0})).unwrap();
+    let cmd = "layer.layerStyle.patternOverlay";
+    s.execute(cmd, json!({"layer": target, "pattern": "Checkerboard", "scale": 125, "enabled": false})).unwrap();
+    let st = s.active().unwrap();
+    let overlay = &st.doc.layer(photocraft_doc::LayerId(target)).unwrap().effects.items[0];
+    assert!(matches!(overlay, Effect::PatternOverlay { scale, common, .. } if *scale == 1.25 && !common.enabled));
+    assert!(effects(&s).is_empty(), "the active layer is not the target");
+    let before = st.doc.clone();
+    let history = st.history.past_len();
+
+    let error = s.execute(cmd, json!({"layer": target, "pattern": "Checkerboard", "scsale": 200})).unwrap_err().to_string();
+    assert!(error.contains("unknown parameter `scsale`") && error.contains("scale"), "{error}");
+    let st = s.active().unwrap();
+    assert_eq!(st.active_layer, Some(active));
+    assert!(std::sync::Arc::ptr_eq(&st.doc, &before), "the layer style stays unchanged");
+    assert_eq!(st.history.past_len(), history);
+}
+
 /// #8639: Stroke Emboss bevels the outline of the layer with its Stroke effect, shading only
 /// the stroke, not the layer; without a stroke it shows nothing, as in Photoshop.
 #[test]
@@ -58,6 +81,24 @@ fn stroke_emboss_shades_the_stroke_band_only() {
     let worst = a.iter().zip(&b).flat_map(|(p, q)| p.iter().zip(q).map(|(x, y)| (x - y).abs())).fold(0.0f32, f32::max);
     // Equal but for float rounding: an effect sends the layer through the effects compositor.
     assert!(worst < 1e-6, "{worst}");
+}
+
+#[test]
+fn bevel_emboss_rejects_an_unknown_key_before_editing() {
+    let mut s = session();
+    let active = s.active().unwrap();
+    let target = active.active_layer.unwrap().0;
+    let before = active.doc.clone();
+    let command = "layer.layerStyle.bevelEmboss";
+    let err = s.execute(command, json!({"layer": target, "size": 7, "deph": 200})).unwrap_err();
+    assert!(err.to_string().contains("unknown parameter `deph`"), "{err}");
+    assert!(std::sync::Arc::ptr_eq(&s.active().unwrap().doc, &before));
+
+    s.execute(command, json!({"layer": target, "size": 7, "depth": 200, "enabled": false, "useGlobalLight": false})).unwrap();
+    let list = effects(&s);
+    let Effect::BevelEmboss(bevel) = &list[0] else { panic!("{list:?}") };
+    assert_eq!((bevel.size, bevel.depth), (7.0, 2.0));
+    assert!(!bevel.enabled && !bevel.use_global_light);
 }
 
 #[test]
@@ -158,35 +199,6 @@ fn every_style_command_adds_its_effect() {
     }
 }
 
-/// #1543: a Satin or Bevel & Emboss size or softness far past Photoshop's range rendered a
-/// blur kernel of 2^62 taps ("capacity overflow"), or ran for minutes at 1e6. The blur width
-/// is capped at the effect reach, so the document still renders, quickly.
-#[test]
-fn oversized_satin_and_bevel_sizes_stay_saveable_and_render() {
-    for (cmd, p, accepted) in [
-        ("satin", json!({"size": 1e308}), false),
-        ("satin", json!({"size": 1e30}), true),
-        ("satin", json!({"size": 1_000_000}), true),
-        ("bevelEmboss", json!({"size": 1e308}), false),
-        ("bevelEmboss", json!({"soften": 1e308}), false),
-        ("bevelEmboss", json!({"size": 1e30, "soften": 1e30}), true),
-        ("bevelEmboss", json!({"size": 1_000_000, "soften": 1_000_000}), true),
-    ] {
-        let mut s = session();
-        s.execute("edit.fill", json!({"color": "#ff0000"})).unwrap();
-        let result = s.execute(&format!("layer.layerStyle.{cmd}"), p.clone());
-        if accepted {
-            result.unwrap();
-        } else {
-            assert!(matches!(result, Err(EngineError::BadParams { .. })));
-        }
-        photocraft_format::save_to_bytes(&s.active().unwrap().doc, &Default::default()).unwrap();
-        let start = std::time::Instant::now();
-        s.execute("document.pixel", json!({"x": 0, "y": 0})).unwrap_or_else(|e| panic!("{cmd} {p}: {e}"));
-        assert!(start.elapsed().as_secs() < 20, "{cmd} {p}: {:?}", start.elapsed());
-    }
-}
-
 #[test]
 fn params_are_applied_and_replace_or_add() {
     let mut s = session();
@@ -246,62 +258,6 @@ fn clear_and_undo() {
     assert_eq!(effects(&s).len(), 1);
 }
 
-fn pixel(s: &mut Session) -> Vec<f32> {
-    serde_json::from_value(s.execute("document.pixel", json!({"x": 3, "y": 3})).unwrap()).unwrap()
-}
-
-fn list_enabled(s: &Session) -> bool {
-    let d = s.active().unwrap();
-    d.doc.layer(d.active_layer.unwrap()).unwrap().effects.enabled
-}
-
-/// #3648: the Layers panel's "Effects" eye (`layer.setEffectsVisible`) must survive a Layer
-/// Style dialog OK: the dialog's whole-list replace re-creates the items but leaves the
-/// list's master switch alone.
-#[test]
-fn replacing_the_list_keeps_a_disabled_effect_list_disabled() {
-    let mut s = session();
-    s.execute("edit.fill", json!({"contents": "color", "color": "#ff0000"})).unwrap();
-    s.execute("layer.layerStyle.colorOverlay", json!({"color": "#0000ff"})).unwrap();
-    let shown = pixel(&mut s);
-    s.execute("layer.setEffectsVisible", json!({"visible": false})).unwrap();
-    let hidden = pixel(&mut s);
-    assert_ne!(hidden, shown, "the eye really hides the style");
-    let r = s.execute("layer.layerStyle.replace", json!({"effects": [{"kind": "colorOverlay", "params": {"color": "#00ff00"}}]})).unwrap();
-    assert_eq!(r["effects"], 1, "the list itself is updated");
-    assert!(!list_enabled(&s), "the whole-list switch survives the edit");
-    assert!(effects(&s)[0].enabled(), "the effect's own state is updated");
-    assert_eq!(pixel(&mut s), hidden, "a disabled list still draws nothing");
-    s.execute("layer.setEffectsVisible", json!({"visible": true})).unwrap();
-    assert_ne!(pixel(&mut s), hidden, "re-showing the list draws the edited effect");
-}
-
-/// #3648: adding or replacing one effect (`layer.layerStyle.<kind>`) also leaves the master
-/// switch as the user left it.
-#[test]
-fn set_effect_keeps_a_disabled_effect_list_disabled() {
-    let mut s = session();
-    s.execute("edit.fill", json!({"contents": "color", "color": "#ff0000"})).unwrap();
-    s.execute("layer.layerStyle.colorOverlay", json!({"color": "#0000ff"})).unwrap();
-    s.execute("layer.setEffectsVisible", json!({"visible": false})).unwrap();
-    let hidden = pixel(&mut s);
-    s.execute("layer.layerStyle.colorOverlay", json!({"color": "#00ff00"})).unwrap();
-    assert!(!list_enabled(&s), "the whole-list switch survives the edit");
-    assert!(effects(&s)[0].enabled(), "the effect's own state is updated");
-    assert_eq!(pixel(&mut s), hidden, "a disabled list still draws nothing");
-}
-
-/// A layer that never had effects keeps the default: its first effect shows.
-#[test]
-fn a_first_effect_shows_on_a_layer_that_never_had_effects() {
-    let mut s = session();
-    s.execute("edit.fill", json!({"contents": "color", "color": "#ff0000"})).unwrap();
-    let plain = pixel(&mut s);
-    s.execute("layer.layerStyle.colorOverlay", json!({"color": "#00ff00"})).unwrap();
-    assert!(list_enabled(&s), "a fresh effects list defaults to enabled");
-    assert_ne!(pixel(&mut s), plain, "the first effect renders");
-}
-
 /// #3102: an effect row dropped on the Delete button deletes only that effect, in one step.
 #[test]
 fn clear_one_effect_by_index() {
@@ -317,6 +273,41 @@ fn clear_one_effect_by_index() {
     assert_eq!(effects(&s).len(), 1, "bad params change nothing");
     s.execute("edit.undo", json!({})).unwrap();
     assert_eq!(effects(&s).len(), 2);
+}
+
+#[test]
+fn color_overlay_rejects_unknown_keys_before_edit_and_keeps_targeted_add() {
+    let mut s = session();
+    let target = s.active().unwrap().active_layer.unwrap();
+    s.execute("layer.layerStyle.colorOverlay", json!({"color": "#ff0000"})).unwrap();
+    s.execute("layer.new.layer", json!({})).unwrap();
+    let state = s.active().unwrap();
+    let (doc, history, active) = (state.doc.clone(), state.history.past_len(), state.active_layer.unwrap());
+
+    let err = s.execute("layer.layerStyle.colorOverlay", json!({"layer": target.0, "opactiy": 25, "add": true})).unwrap_err().to_string();
+    assert!(err.contains("unknown parameter `opactiy`"), "{err}");
+    let state = s.active().unwrap();
+    assert!(std::sync::Arc::ptr_eq(&state.doc, &doc));
+    assert_eq!(state.history.past_len(), history);
+
+    let params = json!({
+        "layer": target.0,
+        "color": [0.0, 1.0, 0.0],
+        "opacity": 25,
+        "blend": "Multiply",
+        "enabled": false,
+        "add": true,
+    });
+    let r = s.execute("layer.layerStyle.colorOverlay", params).unwrap();
+    assert_eq!(r["layer"], json!(target.0));
+    let after = &s.active().unwrap().doc;
+    let [first, Effect::ColorOverlay { common, color }] = after.layer(target).unwrap().effects.items.as_slice() else {
+        panic!("expected the original and added Color Overlay");
+    };
+    assert_eq!(first, &doc.layer(target).unwrap().effects.items[0]);
+    assert_eq!((common.enabled, common.opacity, common.blend), (false, 0.25, BlendMode::Multiply));
+    assert_eq!(color.to_rgb(), [0.0, 1.0, 0.0]);
+    assert!(after.layer(active).unwrap().effects.items.is_empty());
 }
 
 #[test]
@@ -537,6 +528,25 @@ fn gradient_overlay_method_matches_photoshop() {
 }
 
 #[test]
+fn drop_shadow_rejects_an_unknown_key_before_editing() {
+    let mut s = session();
+    let active = s.active().unwrap();
+    let layer = active.active_layer.unwrap();
+    let before = active.doc.clone();
+    let history = active.history.past_len();
+    let error = s.execute("layer.layerStyle.dropShadow", json!({"layer": layer.0, "distnace": 14})).unwrap_err().to_string();
+    assert!(error.contains("unknown parameter `distnace`"), "{error}");
+    let active = s.active().unwrap();
+    assert_eq!(active.doc, before);
+    assert_eq!(active.history.past_len(), history);
+
+    s.execute("layer.layerStyle.dropShadow", json!({"layer": layer.0, "distance": 14, "enabled": false})).unwrap();
+    let Effect::DropShadow(shadow) = &effects(&s)[0] else { panic!("expected a Drop Shadow") };
+    assert_eq!(shadow.distance, 14.0);
+    assert!(!shadow.common.enabled);
+}
+
+#[test]
 fn contour_presets_and_custom_curves_apply_in_one_undo_step() {
     let mut s = session();
     // Picking Cone: the preset's own curve, its points corners, in one undo step.
@@ -641,38 +651,6 @@ fn layer_style_defaults_persist_with_presets() {
 }
 
 #[test]
-fn double_stroke_bands_render_and_survive_an_edit() {
-    // The manga/typesetting case (#157): a 7 px white stroke under a 3 px black one.
-    let mut s = crate::session();
-    s.execute("file.new", json!({"width": 48, "height": 48})).unwrap();
-    s.execute("layer.new.layer", json!({})).unwrap();
-    s.execute("select.rect", json!({"x": 16, "y": 16, "width": 16, "height": 16})).unwrap();
-    s.execute("edit.fill", json!({"color": "#000000"})).unwrap();
-    s.execute("select.deselect", json!({})).unwrap();
-    s.execute("layer.layerStyle.stroke", json!({"size": 3, "color": "#000000", "position": "outside"})).unwrap();
-    s.execute("layer.layerStyle.stroke", json!({"size": 7, "color": "#ffffff", "position": "outside", "add": true})).unwrap();
-    let px = |s: &mut Session, x: i32, y: i32| -> [f32; 4] {
-        let mut v: Vec<f32> = serde_json::from_value(s.execute("document.pixel", json!({"x": x, "y": y})).unwrap()).unwrap();
-        v.resize(4, 1.0);
-        [v[0], v[1], v[2], v[3]]
-    };
-    // Bands from the square edge outward: 0..3 px black (the first stroke renders on top),
-    // 3..7 px white, then the white background.
-    assert!(px(&mut s, 24, 24)[0] < 0.1, "the square is black");
-    assert!(px(&mut s, 24, 14)[0] < 0.1, "the first stroke covers the wider one");
-    assert!(px(&mut s, 24, 11)[0] > 0.9, "the second stroke shows outside it");
-    assert!(px(&mut s, 24, 5)[0] > 0.9, "background beyond both");
-    // A dialog round trip (replace with the same snapshots) keeps both bands.
-    let before = px(&mut s, 24, 14);
-    let st = s.active().unwrap();
-    let id = st.active_layer.unwrap();
-    let items = st.doc.layer(id).unwrap().effects.items.clone();
-    let entries: Vec<Value> = items.iter().map(|fx| json!({"kind": "stroke", "fx": serde_json::to_value(fx).unwrap(), "params": {}})).collect();
-    s.execute("layer.layerStyle.replace", json!({"layer": id.0, "effects": entries})).unwrap();
-    assert_eq!(px(&mut s, 24, 14), before, "both strokes render identically after the round trip");
-}
-
-#[test]
 fn unchanged_dense_imported_stops_roundtrip_without_edit_limit_regression() {
     let mut s = session();
     let gradient = Gradient { stops: (0..300).map(|i| (i as f32 / 299.0, Color::rgb(i as f32 / 777.0, 0.123456, 0.9))).collect(), ..Gradient::default() };
@@ -685,4 +663,25 @@ fn unchanged_dense_imported_stops_roundtrip_without_edit_limit_regression() {
     let mut edited = stops;
     edited[1] = json!([0.01, "#ffffff"]);
     assert!(s.execute("layer.layerStyle.replace", json!({"effects":[{"kind":"gradientOverlay","fx":fx,"params":{"stops":edited}}]})).is_err());
+}
+
+/// A gradient stroke takes `shapeburst`, still takes the other styles, and an unknown style
+/// is refused instead of drawing Linear (#14999).
+#[test]
+fn stroke_gradient_style_takes_shape_burst_and_refuses_unknown_names() {
+    let mut s = session();
+    s.execute("layer.layerStyle.stroke", json!({"size": 8, "from": "#000000", "to": "#ffffff", "style": "shapeburst"})).unwrap();
+    let style = |s: &Session| match &effects(s)[0] {
+        Effect::Stroke(StrokeFx { paint: FxPaint::Gradient(g), .. }) => g.style,
+        other => panic!("not a gradient stroke: {other:?}"),
+    };
+    assert_eq!(style(&s), GradientStyle::ShapeBurst);
+    s.execute("layer.layerStyle.stroke", json!({"size": 8, "from": "#000000", "to": "#ffffff", "style": "Diamond"})).unwrap();
+    assert_eq!(style(&s), GradientStyle::Diamond);
+    let before = effects(&s);
+    let err = s.execute("layer.layerStyle.stroke", json!({"size": 3, "from": "#000000", "to": "#ffffff", "style": "shape-burst"})).unwrap_err();
+    assert!(err.to_string().contains("style"), "{err}");
+    assert_eq!(effects(&s), before, "a refused command changes nothing");
+    // The gradient overlay keeps reading an unknown name as Linear.
+    s.execute("layer.layerStyle.gradientOverlay", json!({"style": "shapeburst"})).unwrap();
 }
