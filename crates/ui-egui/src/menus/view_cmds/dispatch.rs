@@ -127,9 +127,10 @@ pub fn leave_full_screen_without_document(app: &mut PhotocraftApp) {
 
 pub fn checked(app: &PhotocraftApp, id: &str) -> Option<bool> {
     let o = &app.ui.view;
-    // A dormant Artboard Guides flag does not tick Guides in a canvas-only document (#18903).
+    // A dormant Artboard Guides flag does not tick Guides in a document with guides: they are drawn by Canvas Guides
+    // alone, so with it off none shows (#18903).
     if id == "view.show.guides" {
-        return Some(o.show.canvas_guides || (o.show.artboard_guides && !super::canvas_guides_only(app)));
+        return Some(o.show.canvas_guides || (o.show.artboard_guides && !super::document_has_guides(app)));
     }
     if let Some(k) = id.strip_prefix("view.show.") {
         let mut s = o.show;

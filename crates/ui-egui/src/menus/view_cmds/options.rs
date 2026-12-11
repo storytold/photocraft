@@ -148,6 +148,13 @@ pub fn restore(app: &mut PhotocraftApp) {
             *slot = on;
         }
     }
+    // The stored Guides flag was the only guides setting remembered before View › Show › Guides mastered Canvas
+    // Guides and Artboard Guides (#18533): guides hidden then come back hidden, with the check mark and the
+    // flags that gate selecting and snapping in line.
+    if flag("guides") == Some(false) {
+        app.ui.view.show.canvas_guides = false;
+        app.ui.view.show.artboard_guides = false;
+    }
     for (k, v) in saved.get("snapTo").and_then(Value::as_object).into_iter().flatten() {
         if let (Some(slot), Some(on)) = (snap_slot(&mut app.ui.view.snap_to, k), v.as_bool()) {
             *slot = on;

@@ -25,6 +25,12 @@ use dispatch::is_enabled_with_engine;
 pub use dispatch::{checked, handles, invoke, is_enabled, leave_full_screen_without_document};
 pub use options::{persist, pixel_aspect_ratio, restore};
 
+/// Whether the active document has any guide. Every guide of a document is drawn by Canvas Guides alone; Artboard
+/// Guides draws nothing of its own.
+pub(super) fn document_has_guides(app: &PhotocraftApp) -> bool {
+    app.session.active().is_some_and(|active| !active.doc.guides.vertical.is_empty() || !active.doc.guides.horizontal.is_empty())
+}
+
 pub(super) fn canvas_guides_only(app: &PhotocraftApp) -> bool {
     let Some(active) = app.session.active() else { return false };
     let guides = &active.doc.guides;
