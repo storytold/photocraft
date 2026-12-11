@@ -137,3 +137,22 @@ fn a_mask_typed_into_after_an_empty_start_still_becomes_the_selection() {
         assert_eq!(history(&app).len(), states.len() + 1, "{what}: one state");
     }
 }
+
+/// A History step taken while the empty mask is open is the step itself: ending the mask first
+/// would undo its state and then step once more, taking the real edit before it too (Step
+/// Backward), or bring the working layer back after the session ended (Toggle Last State).
+#[test]
+fn a_history_step_after_an_empty_mask_keeps_the_edit_before_it() {
+    for id in ["history.stepBackward", "edit.toggleLastState"] {
+        for (tool, paragraph) in cases() {
+            let what = format!("{id}, {tool:?}, paragraph={paragraph}");
+            let mut app = new_app(tool);
+            app.run("layer.new.layer", json!({})).unwrap();
+            let before = layers(&app);
+            empty_mask(&mut app, paragraph);
+            app.run(id, json!({})).unwrap();
+            testing::frame(&mut app);
+            assert_eq!(layers(&app), before, "{what}: the new layer stays and no type layer is left");
+        }
+    }
+}

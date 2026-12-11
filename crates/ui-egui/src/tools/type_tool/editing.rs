@@ -487,13 +487,15 @@ pub fn end_if_left(app: &mut PhotocraftApp) {
 /// layer is undone only while the session's step is the latest, so a command that records a step
 /// of its own would leave the layer and its "New Type Layer" state behind. The reference
 /// application ends the mask session first: History then reads only the command's state. The
-/// session's own commands (its coalesce key) and Undo / Redo, which reach the session's step
-/// themselves, keep it open; a mask with text keeps today's behaviour.
+/// session's own commands (its coalesce key) and the History steps (Undo / Redo, Step Backward /
+/// Forward, Toggle Last State and the History panel's states), which reach the session's step
+/// themselves, keep it open; ending it first would spend one of their steps. A mask with text keeps
+/// today's behaviour.
 pub(crate) fn end_empty_mask_before(app: &mut PhotocraftApp, id: &str, params: &serde_json::Value) {
     let Some(ed) = app.ui.text_edit.as_ref().filter(|ed| ed.mask) else { return };
     let own = format!("{}-", ed.session);
     let key = params.get("coalesce").and_then(serde_json::Value::as_str);
-    if key.is_some_and(|k| k == ed.session || k.starts_with(own.as_str())) || matches!(id, "edit.undo" | "edit.redo") {
+    if key.is_some_and(|k| k == ed.session || k.starts_with(own.as_str())) || steps_history(id) {
         return;
     }
     let Some(home) = edit_home(app, ed).and_then(|i| app.session.documents().get(i)) else { return };
@@ -501,6 +503,14 @@ pub(crate) fn end_empty_mask_before(app: &mut PhotocraftApp, id: &str, params: &
     if empty {
         commit_ending(app, false);
     }
+}
+
+/// Commands that move through the History instead of recording a step of their own.
+fn steps_history(id: &str) -> bool {
+    matches!(
+        id,
+        "edit.undo" | "edit.redo" | "history.stepBackward" | "history.stepForward" | "edit.toggleLastState" | "history.selectState" | "history.selectSnapshot"
+    )
 }
 
 /// Cancel the editing session: undo it back to where it started (removes a new layer).
