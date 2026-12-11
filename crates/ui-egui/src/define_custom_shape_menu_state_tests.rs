@@ -182,3 +182,41 @@ fn a_targeted_saved_path_opens_the_dialog_and_is_the_one_defined() {
     app.session.execute(ID, params).expect("the targeted path is defined");
     assert_eq!(app.session.edit_state.custom_shapes.len(), 1);
 }
+
+/// A saved path may be named `layer` (`path.rename` allows it, and the Paths panel then targets it). With no layer path
+/// row on the active layer, that name is the saved path, not the synthetic row: it enables the item with any tool and
+/// the opener hands it on (CodeRabbit on #16186).
+#[test]
+fn a_saved_path_named_layer_is_targeted_on_a_pixel_layer() {
+    use craft::ui::patterns::form_dialogs::HostedParamDialog;
+    let mut app = app();
+    app.run("path.rename", json!({"name": "Badge", "to": "layer"})).unwrap();
+    app.ui.selected_path = Some("layer".into());
+    for tool in PATH_TOOLS.into_iter().chain(OTHER_TOOLS) {
+        assert!(enabled_with(&mut app, tool), "saved path named layer targeted, {tool:?}");
+    }
+    assert_eq!(crate::menus::targeted_custom_shape_path(&app).as_deref(), Some("layer"));
+    let ctx = egui::Context::default();
+    let opened = crate::prefs_ui::invoke(&mut app, &ctx, ID, &json!({})).expect("the Edit menu opens it").expect("it opens with the saved path targeted");
+    assert!(opened.get("dialog").is_some());
+    crate::dialogs::testing::show(&mut app);
+    let params = crate::filter_dialog::command_params(ID, app.framework.dialogs.get::<HostedParamDialog>().expect("the dialog is open").fields());
+    assert_eq!(params.get("path").and_then(|p| p.as_str()), Some("layer"));
+}
+
+/// The synthetic layer path row stays excluded, even when a saved path shares its name: on a shape layer `layer` is
+/// the layer's own row, so the shape-layer rule applies.
+#[test]
+fn the_synthetic_layer_row_stays_excluded_when_a_saved_path_shares_its_name() {
+    let mut app = app();
+    app.run("path.rename", json!({"name": "Badge", "to": "layer"})).unwrap();
+    add_shape_layer(&mut app);
+    app.ui.selected_path = Some("layer".into());
+    for tool in PATH_TOOLS {
+        assert!(enabled_with(&mut app, tool), "shape layer, {tool:?}");
+    }
+    for tool in OTHER_TOOLS {
+        assert!(!enabled_with(&mut app, tool), "shape layer, {tool:?}");
+    }
+    assert_eq!(crate::menus::targeted_custom_shape_path(&app), None);
+}
