@@ -121,6 +121,9 @@ pub fn background_eraser_stroke(stroke: &Stroke) -> Stroke {
     let mut stroke = stroke.clone();
     stroke.brush.opacity = 1.0;
     stroke.brush.erase = false;
+    // Retained mixed-pressure strokes also contain light dabs: only painted Pencil ink gets
+    // the minimum footprint. Carry this transient policy through both commit and live runners.
+    stroke.brush.pencil_pressure_floor_disabled = true;
     // The reference leaves the layer untouched at the lightest pen pressure (#18060): when every
     // point's tip is narrower than half a pixel the stroke paints nothing. The floor that keeps a
     // painted dab half a pixel wide would otherwise erase a 1 px line. A stroke whose pressure
@@ -134,7 +137,7 @@ pub fn background_eraser_stroke(stroke: &Stroke) -> Stroke {
 /// Whether `p`'s tip diameter is below the half pixel a dab's radius is floored at.
 fn tip_narrower_than_half_a_pixel(brush: &crate::BrushSettings, p: &crate::StrokePoint) -> bool {
     let step = crate::dynamics::StepInput { point: *p, direction: 0.0, initial_direction: 0.0, step: 0, path: 0.0 };
-    crate::dynamics::base_diameter(brush, &step) < 0.5
+    crate::dynamics::unfloored_base_diameter(brush, &step) < 0.5
 }
 
 /// One Background Eraser dab's edit of a working copy of `pre` (the target before the stroke):

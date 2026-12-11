@@ -168,6 +168,21 @@ fn camera_value(h: &H, label: &str) -> String {
     h.get_by(|node| camera_value_node(node, label)).accesskit_node().value().unwrap().to_owned()
 }
 
+/// The first line of `label`'s text that reaches into its view. The view's accessibility bounds stay on the view as
+/// it scrolls, so the folded text input, laid out with the text, tells which line the view shows at its top.
+fn first_line_in_view(h: &H, label: &str) -> Option<usize> {
+    use egui::accesskit::Role;
+
+    fn input(node: egui_kittest::kittest::AccessKitNode<'_>) -> Option<egui_kittest::kittest::AccessKitNode<'_>> {
+        if node.role() == Role::MultilineTextInput { Some(node) } else { node.children().find_map(input) }
+    }
+
+    let value = h.get_by(|node| camera_value_node(node, label));
+    let top = f64::from(value.rect().top());
+    let input = value.accesskit_node().parent()?.children().find_map(input)?;
+    input.children().position(|run| run.bounding_box().is_some_and(|line| line.y1 > top + 0.5))
+}
+
 #[test]
 fn file_info_history_shows_selectable_text_and_keeps_it_through_ok() {
     let mut h = harness(vec2(1200.0, 900.0), false);
@@ -199,6 +214,7 @@ fn file_info_history_shows_selectable_text_and_keeps_it_through_ok() {
         if title.is_none() {
             let text = h.get_by(|node| camera_value_node(node, "History")).rect();
             let footer = h.get_by_role_and_label(Role::Button, "OK").rect();
+            let top_line = first_line_in_view(&h, "History").expect("the History text has lines");
             h.hover_at(text.left_top() + vec2(10.0, 10.0));
             for _ in 0..4 {
                 h.event(egui::Event::MouseWheel {
@@ -210,8 +226,8 @@ fn file_info_history_shows_selectable_text_and_keeps_it_through_ok() {
                 });
                 h.run_steps(1);
             }
-            let moved_y = h.query_by(|node| camera_value_node(node, "History")).map(|node| node.rect().top());
-            assert_ne!(moved_y, Some(text.top()), "the History field really scrolled");
+            let scrolled_to = first_line_in_view(&h, "History").expect("the History text has lines");
+            assert!(scrolled_to > top_line, "the History field really scrolled: line {top_line} -> {scrolled_to}");
             assert_eq!(h.get_by_role_and_label(Role::Button, "OK").rect(), footer);
         }
         let rejected = call(&mut h, "ui.dialog.set", json!({"dialog": "top", "field": "history", "value": "replacement"}));
