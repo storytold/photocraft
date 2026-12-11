@@ -248,6 +248,9 @@ pub fn background_eraser_effect(pre: &Surface, bs: &BgEraseSettings) -> Option<i
                 } else if let Some(near) = near.as_ref()
                     && !near[i]
                     && *wv > 0.0
+                    // The column right after the edge stays at its Contiguous value; only what lies
+                    // further beyond keeps more (#18062).
+                    && !neighbours(i, w, h).any(|j| near[j])
                 {
                     let (x, y) = (r.x0 + (i % w) as i32, r.y0 + (i / w) as i32);
                     let c = work.px(x, y);

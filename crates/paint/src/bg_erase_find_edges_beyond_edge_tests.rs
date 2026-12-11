@@ -45,9 +45,14 @@ fn find_edges_keeps_more_past_a_low_contrast_block_edge() {
         let mut co = blocks();
         click(&mut fe, (90.0, 450.0), tol, Limits::FindEdges);
         click(&mut co, (90.0, 450.0), tol, Limits::Contiguous);
-        // First column of block 1 (x 100): Find Edges keeps clearly more.
+        // First column of block 1 (x 100), right after the edge: not kept more than Contiguous.
         let (f, c) = (alpha(&fe, 100, 450), alpha(&co, 100, 450));
-        assert!(f >= c + 60, "tol {tol}: Find Edges {f} should keep ≥60 more than Contiguous {c}");
+        assert!(f <= c, "tol {tol}: edge column Find Edges {f} should stay at or below Contiguous {c}");
+        // Block 1 further under the tip (x 101-105): Find Edges keeps clearly more.
+        for x in 101..106 {
+            let (f, c) = (alpha(&fe, x, 450), alpha(&co, x, 450));
+            assert!(f >= c + 60, "tol {tol} x {x}: Find Edges {f} should keep ≥60 more than Contiguous {c}");
+        }
         // Sample-side column at the edge is not erased more than Contiguous.
         assert!(alpha(&fe, 99, 450) + 5 >= alpha(&co, 99, 450), "tol {tol}: sample-side column");
     }
