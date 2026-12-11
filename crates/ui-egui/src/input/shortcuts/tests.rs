@@ -213,6 +213,28 @@ fn a_held_clipboard_shortcut_fires_once() {
     assert_eq!(presses(&r, Key::C), 1, "another clipboard key is not a repeat");
 }
 
+/// #21320: on Windows and Linux the letter of a held ⌘V gives no key event, so tapping V again with
+/// ⌘ still down is another Paste with nothing before it. It fires when it follows a pause longer
+/// than a held key's repeats leave, while the repeats of one hold, however long, never do.
+#[test]
+fn a_second_tap_after_a_pause_pastes_again() {
+    let ctx = egui::Context::default();
+    let paste_at = |time: f64| {
+        let mut r = egui::RawInput { events: vec![egui::Event::Paste("x".into())], time: Some(time), ..Default::default() };
+        clipboard_keys(&ctx, false, &mut r);
+        r.events.iter().filter(|e| matches!(e, egui::Event::Key { key: Key::V, pressed: true, .. })).count()
+    };
+    let mut r = egui::RawInput { events: vec![egui::Event::ModifiersChanged(Modifiers::COMMAND)], time: Some(0.0), ..Default::default() };
+    clipboard_keys(&ctx, false, &mut r);
+    assert_eq!(paste_at(0.0), 1, "the first press fires");
+    // The hold: a long initial delay, then quick repeats for much longer than that delay.
+    let repeats: usize = (0..200).map(|i| paste_at(0.6 + f64::from(i) * 0.03)).sum();
+    assert_eq!(repeats, 0, "a hold's repeats add nothing");
+    // A tap after the hold's last repeat and a pause, with ⌘ never released.
+    assert_eq!(paste_at(20.0), 1, "a second tap after a pause fires again");
+    assert_eq!(paste_at(20.03), 0, "and its own repeats add nothing");
+}
+
 /// #21320: a key typed in a text field is a real key event like any other: it ends the hold the
 /// last fire ran for, so a paste outside the field afterwards is a fresh press, not a repeat.
 #[test]
