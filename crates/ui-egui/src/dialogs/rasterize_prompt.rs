@@ -237,9 +237,10 @@ fn rasterize(app: &mut PhotocraftApp, kind: Kind, doc: u64, layer: u64) -> Resul
     }
     let revision = app.session.active().map(|st| st.revision);
     let r = app.run(kind.command(), json!({ "layer": layer }))?;
-    // A painting tool's type prompt names its step as the reference does (#12888); Layer ›
-    // Rasterize › Type keeps "Rasterize Type". Only a step this run added is renamed.
-    if kind == Kind::Type
+    // A painting tool's prompt names its step as the reference does (#12888, #17562): "Rasterize
+    // Layer" for type, smart object and fill layers. The shape prompt is not measured and keeps
+    // today's name; Layer › Rasterize › … keeps its own names. Only a step this run added is renamed.
+    if kind != Kind::Shape
         && let Some(st) = app.session.active_mut().filter(|st| Some(st.revision) != revision)
     {
         st.history.set_current_label("Rasterize Layer");
