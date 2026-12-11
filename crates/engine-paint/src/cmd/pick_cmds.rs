@@ -16,20 +16,23 @@ fn has_doc(s: &Session) -> std::result::Result<(), String> {
 
 /// Layers with visible pixels at (x, y), topmost first (hidden layers and hidden groups skipped).
 pub fn layers_at(doc: &Document, x: i32, y: i32) -> Vec<LayerId> {
-    layers_hit(doc, x, y, false)
+    layers_hit(doc, x, y, false, false)
 }
 
 /// [`layers_at`], but with `type_bounds` a type layer is hit anywhere inside the bounds of its
-/// rendered text (the gaps between glyphs included), as Photoshop's Auto-Select does.
-fn layers_hit(doc: &Document, x: i32, y: i32, type_bounds: bool) -> Vec<LayerId> {
+/// rendered text (the gaps between glyphs included), as Photoshop's Auto-Select does. With
+/// `pasteboard`, a layer's own content outside the canvas is hit too, as Auto-Select does (#23499).
+fn layers_hit(doc: &Document, x: i32, y: i32, type_bounds: bool, pasteboard: bool) -> Vec<LayerId> {
     // A 1×1 read at i32::MAX would be an empty rect (huge `x` params saturate there).
     if x.checked_add(1).is_none() || y.checked_add(1).is_none() {
         return Vec::new();
     }
     // Off the canvas nothing is drawn (only artboard documents show layers over the pasteboard,
-    // #5712), so pixels hanging past the edge and fill layers can't be hit there: a pasteboard
-    // click with Auto-Select clears the layer selection instead of picking them (#10665).
-    if !doc.has_artboards() && !doc.bounds().contains(x, y) {
+    // #5712). Auto-Select still picks a layer's own pixels or shape there (#23499), but never a fill
+    // layer, which covers only the canvas: a click on an empty spot of the pasteboard clears the
+    // layer selection (#10665). The other users of the hit test see nothing there.
+    let off_canvas = !doc.has_artboards() && !doc.bounds().contains(x, y);
+    if off_canvas && !pasteboard {
         return Vec::new();
     }
     let rows = doc.walk();
@@ -56,7 +59,15 @@ fn layers_hit(doc: &Document, x: i32, y: i32, type_bounds: bool) -> Vec<LayerId>
         }
         let alpha = match &l.content {
             // Fill layers cover the canvas (their mask limits them).
+            LayerContent::Fill(_) if off_canvas => 0.0,
             LayerContent::Fill(_) => 1.0,
+            // A shape's rendered pixels stop at the canvas edge: off it, render its outline at the point.
+            LayerContent::Shape(sh) if off_canvas => {
+                let r = Rect::from_xywh(x, y, 1, 1);
+                let mut px = [[0.0f32; 4]; 1];
+                photocraft_vector::render_shape(sh, doc.pixel_format(), r).read_rgba_into(r, &mut px);
+                px[0][3]
+            }
             // Reuse the compositor's tile-identity cache for text bounds: pointer movement must not rescan unchanged glyph pixels.
             LayerContent::Text(t) if type_bounds && t.cache.as_ref().is_some_and(|c| photocraft_compose::bounds::content_bounds(c).contains(x, y)) => 1.0,
             _ => match l.surface() {
@@ -104,7 +115,7 @@ pub fn move_auto_select_target(doc: &Document, x: i32, y: i32, group: bool) -> O
 /// picks nothing, so the Move tool deselects every layer and moves nothing (#18150).
 fn pick_target(doc: &Document, x: i32, y: i32, group: bool, move_auto_select: bool) -> Option<LayerId> {
     let is_board = |id: LayerId| doc.layer(id).is_some_and(|l| l.artboard().is_some());
-    let hit = layers_hit(doc, x, y, true).into_iter().find(|id| {
+    let hit = layers_hit(doc, x, y, true, true).into_iter().find(|id| {
         let locks = crate::layer_multi_cmds::move_locks(doc, *id);
         is_board(*id) || (!locks.all && (!move_auto_select || !locks.position))
     })?;
@@ -118,7 +129,7 @@ fn pick_target(doc: &Document, x: i32, y: i32, group: bool, move_auto_select: bo
 /// topmost first: the visible layers with pixels there that Auto-Select could pick (the same hit
 /// test, the same locks skipped), never the Background or an artboard.
 pub fn boundary_candidates(doc: &Document, x: i32, y: i32) -> Vec<LayerId> {
-    layers_hit(doc, x, y, true)
+    layers_hit(doc, x, y, true, false)
         .into_iter()
         .filter(|id| {
             let locks = crate::layer_multi_cmds::move_locks(doc, *id);
@@ -172,7 +183,7 @@ fn pick(s: &mut Session, p: &Value) -> Result<Value> {
     let doc = s.active().ok_or(EngineError::NoDocument)?.doc.clone();
     // The right-click list includes type layers between glyphs, like Auto-Select.
     if p.get("list").and_then(Value::as_bool).unwrap_or(false) {
-        let hits = layers_hit(&doc, x, y, true);
+        let hits = layers_hit(&doc, x, y, true, false);
         let names: Vec<Value> = hits.iter().filter_map(|id| doc.layer(*id)).map(|l| json!({"layer": l.id.0, "name": l.name})).collect();
         return Ok(json!({ "layers": names }));
     }
@@ -193,8 +204,9 @@ fn pick(s: &mut Session, p: &Value) -> Result<Value> {
 
 /// Visible layers whose content touches document rect `r`, top to bottom, excluding the locked
 /// Background and layers with effective All locks. A layer on an artboard counts only where the
-/// board shows it, and without artboards only where the canvas does (#10665). With `group`,
-/// each counts as its outermost group (deduplicated).
+/// board shows it. Without artboards a layer's own pixels or shape count also outside the canvas
+/// (#23499), where a fill layer doesn't reach (#10665). With `group`, each counts as its outermost
+/// group (deduplicated).
 pub fn layers_in_rect(doc: &Document, r: Rect, group: bool) -> Vec<LayerId> {
     layers_in_rect_with_locks(doc, r, group, false)
 }
@@ -202,7 +214,6 @@ pub fn layers_in_rect(doc: &Document, r: Rect, group: bool) -> Vec<LayerId> {
 fn layers_in_rect_with_locks(doc: &Document, r: Rect, group: bool, skip_position_locked: bool) -> Vec<LayerId> {
     let mut out = Vec::new();
     let canvas = doc.bounds();
-    let r = if doc.has_artboards() { r } else { r.intersect(&canvas) };
     if r.is_empty() {
         return out;
     }
@@ -218,6 +229,12 @@ fn layers_in_rect_with_locks(doc: &Document, r: Rect, group: bool, skip_position
             continue;
         }
         let mut b = photocraft_compose::layer_bounds(l, canvas);
+        // `layer_bounds` keeps a shape to the canvas, where it is drawn; its outline reaches past it.
+        if let LayerContent::Shape(sh) = &l.content
+            && let Some(outline) = photocraft_compose::hard_shape_bounds(sh)
+        {
+            b = if b.is_empty() { outline } else { b.union(&outline) };
+        }
         if let Some(board) = path.first().and_then(|i| doc.layers.get(*i)).and_then(|t| t.artboard()) {
             b = b.intersect(&board.rect);
         }
@@ -593,28 +610,35 @@ mod tests {
         assert!(empty.execute("layer.pickAt", json!({"x": 1, "y": 1})).is_err());
     }
 
-    /// #10665: off the canvas nothing is drawn, so a fill layer or pixels hanging past the edge
-    /// are neither picked there nor caught by a marquee that touches only the pasteboard.
+    /// #10665, #23499: off the canvas Auto-Select picks a layer's own pixels or shape, as a click or a
+    /// marquee on the pasteboard does in the reference application, but never a fill layer, which
+    /// covers only the canvas. The right-click list there stays empty.
     #[test]
-    fn nothing_is_hit_off_the_canvas() {
+    fn auto_select_hits_layer_content_off_the_canvas_but_not_fills() {
         let mut s = crate::session();
         s.execute("file.new", json!({"width": 40, "height": 40, "background": "transparent"})).unwrap();
         let fill = s.execute("layer.newFillLayer.solidColor", json!({"color": "#00ff00"})).unwrap()["layer"].as_u64().unwrap();
         s.execute("layer.new.layer", json!({"name": "Off"})).unwrap();
         let off = s.active().unwrap().active_layer.unwrap();
         s.edit("paint past the edge", |doc, _| {
-            doc.layer_mut(off).unwrap().surface_mut().unwrap().fill_rect(Rect::new(-20, 0, 10, 40), &[1.0, 0.0, 0.0, 1.0]);
+            doc.layer_mut(off).unwrap().surface_mut().unwrap().fill_rect(Rect::new(-20, 0, 10, 20), &[1.0, 0.0, 0.0, 1.0]);
             Ok(())
         })
         .unwrap();
+        let shape = s.execute("shape.create", json!({"kind": "rect", "rect": [-30, 25, 10, 10], "fill": "#0000ff"})).unwrap()["layer"].as_u64().unwrap();
         let pick = |s: &mut Session, x: i32, y: i32| s.execute("layer.pickAt", json!({"x": x, "y": y, "select": false})).unwrap()["layer"].clone();
         assert_eq!(pick(&mut s, 5, 5), off.0, "on the canvas");
         assert_eq!(pick(&mut s, 20, 5), fill, "the fill layer covers the canvas");
-        assert_eq!(pick(&mut s, -10, 5), Value::Null, "the pasteboard, over Off's hidden pixels and the fill");
+        assert_eq!(pick(&mut s, -10, 5), off.0, "the pasteboard, over Off's pixels past the edge");
+        assert_eq!(pick(&mut s, -25, 30), shape, "the pasteboard, inside a shape that lies off the canvas");
+        assert_eq!(pick(&mut s, -10, 30), Value::Null, "an empty spot of the pasteboard: not the fill");
         assert_eq!(s.execute("layer.pickAt", json!({"x": -10, "y": 5, "list": true})).unwrap()["layers"], json!([]));
-        let in_rect = |s: &mut Session, x: f64| s.execute("layer.selectInRect", json!({"x": x, "y": 0, "width": 5, "height": 5})).unwrap()["layers"].clone();
-        assert_eq!(in_rect(&mut s, -15.0), json!([]), "a marquee on the pasteboard only");
-        assert_eq!(in_rect(&mut s, -3.0), json!([off.0, fill]), "a marquee reaching onto the canvas");
+        let in_rect =
+            |s: &mut Session, x: f64, y: f64| s.execute("layer.selectInRect", json!({"x": x, "y": y, "width": 5, "height": 5})).unwrap()["layers"].clone();
+        assert_eq!(in_rect(&mut s, -15.0, 0.0), json!([off.0]), "a marquee on the pasteboard touching Off's pixels");
+        assert_eq!(in_rect(&mut s, -24.0, 28.0), json!([shape]), "a marquee on the pasteboard touching the shape");
+        assert_eq!(in_rect(&mut s, -15.0, 28.0), json!([]), "a marquee on an empty spot of the pasteboard");
+        assert_eq!(in_rect(&mut s, -3.0, 0.0), json!([off.0, fill]), "a marquee reaching onto the canvas");
     }
 
     /// A hide-all mask at density 0 hides nothing (the compositor applies density through
