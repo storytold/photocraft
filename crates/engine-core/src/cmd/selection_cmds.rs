@@ -339,6 +339,15 @@ fn lab_transform(s: &Session) -> Result<std::sync::Arc<craft_cms::Transform>> {
         .map_err(|e| EngineError::Other(format!("colour management: {e}")))
 }
 
+/// A tool colour → CIE Lab D50 (L 0–100, a and b −128–127), converted from Color Settings'
+/// working RGB, where the tool colours live, as Color Range converts its samples. `None` when
+/// colour management can't build the transform.
+pub(crate) fn working_rgb_to_lab(s: &Session, rgb: [f32; 3]) -> Option<[f32; 3]> {
+    let src = s.color().working(photocraft_doc::ColorMode::Rgb);
+    let t = craft_cms::cached(&src, craft_cms::Builtin::LabD50.profile(), craft_cms::TransformOptions::default()).ok()?;
+    Some(colour_to_lab(&t, rgb))
+}
+
 /// The Lab profile's normalised encoding (ICC v4) → L 0–100, a and b −128–127.
 fn decode_lab(v: [f32; 3]) -> [f32; 3] {
     [v[0] * 100.0, v[1] * 255.0 - 128.0, v[2] * 255.0 - 128.0]
