@@ -608,6 +608,8 @@ fn artboard_from_layers(s: &mut Session, p: &Value) -> Result<Value> {
             }
             None => doc.insert_above(None, g),
         };
+        // The moved layers now sit in the board: one clipped to a base that stayed behind is released (clip groups).
+        crate::clip_group::settle(doc, &ids, &clips, false);
         crate::layer_multi_cmds::check_group_depth(doc, "Artboard from Layers")?;
         let shift = fit_canvas(doc);
         *active = Some(gid);

@@ -171,3 +171,26 @@ fn the_new_board_goes_above_the_layers_clipped_to_the_old_board() {
     assert!(at("Artboard 2") < at("Teal") && at("Teal") < at("Artboard 1"), "{top_to_bottom:?}");
     assert!(s.active().unwrap().doc.layer(teal).unwrap().clipped, "Teal still clips to the old board");
 }
+
+/// CodeRabbit on #16267: a clipped layer taken out of its board without its base is released in the new board, so
+/// it does not clip to the unrelated layer it now sits on.
+#[test]
+fn a_clipped_layer_moved_without_its_base_is_released_in_the_new_board() {
+    let mut s = session();
+    let keep = ids(&s, "Keep");
+    s.edit("Clip", |doc, _| {
+        doc.layer_mut(keep).expect("Keep").clipped = true;
+        Ok(())
+    })
+    .unwrap();
+    // A top-level layer below the board, so the board's `Keep*` lands above it in the new board.
+    select(&mut s, &["Background"]);
+    s.execute("layer.new.layer", json!({"name": "Under"})).unwrap();
+    select(&mut s, &["Under", "Keep"]);
+    s.execute(FROM_LAYERS, json!({"name": "Artboard 2"})).unwrap();
+    let doc = &s.active().unwrap().doc;
+    let new_board = doc.layer(ids(&s, "Artboard 2")).unwrap();
+    let kids: Vec<&str> = new_board.children().unwrap().iter().map(|l| l.name.as_str()).collect();
+    assert_eq!(kids, ["Under", "Keep"], "set up: Keep sits above Under in the new board");
+    assert!(!doc.layer(keep).unwrap().clipped, "Keep's base (Plum) stayed behind, so Keep is released, not clipped to Under");
+}
