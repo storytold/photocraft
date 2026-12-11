@@ -33,7 +33,7 @@ fn the_background_drag_reads_the_offset_then_enter_converts_without_moving() {
         let mut app = app(depth);
         let state = app.session.active().unwrap();
         let background = state.doc.background().unwrap();
-        let (id, bounds, before) = (background.id, background.surface().unwrap().content_bounds(), state.history.past_len());
+        let (bounds, before) = (background.surface().unwrap().content_bounds(), state.history.past_len());
         let readout = drag_until_held(&mut app).expect("the held drag has the ordinary offset readout");
         assert_eq!(readout.rows.into_iter().map(|(_, value)| value).collect::<Vec<_>>(), ["22 px", "9 px"]);
         assert!(alerts::prompt_tagged::<BackgroundTarget>(&app).is_none(), "the prompt waits for release");
@@ -44,7 +44,8 @@ fn the_background_drag_reads_the_offset_then_enter_converts_without_moving() {
         testing::key(&mut app, Key::Enter, Modifiers::NONE);
         let state = app.session.active().unwrap();
         assert!(state.doc.background().is_none(), "the default action converts the Background");
-        assert_eq!(state.doc.layer(id).unwrap().surface().unwrap().content_bounds(), bounds);
+        let converted = state.active_layer.expect("the conversion selects its normal layer");
+        assert_eq!(state.doc.layer(converted).unwrap().surface().unwrap().content_bounds(), bounds);
         assert_eq!(state.history.past_len(), before + 1);
     }
 }
@@ -66,17 +67,41 @@ fn clicking_or_canceling_the_conversion_keeps_the_background_and_history() {
     assert_eq!(state.history.past_len(), before);
 }
 
-#[test]
-fn a_background_under_another_layer_keeps_the_existing_lock_alert() {
+fn app_with_background_below_another_layer(zoom: f32) -> Box<PhotocraftApp> {
     let mut app = app(8);
     let id = app.session.active().unwrap().doc.background().unwrap().id;
     app.run("layer.new.layer", json!({})).unwrap();
     app.run("layer.select", json!({"layer": id})).unwrap();
+    let view = &mut app.ui.views[0];
+    view.zoom = zoom;
+    view.clear_pending();
+    testing::shown(&mut app);
+    assert_eq!(app.current_zoom(), zoom);
+    app
+}
+
+#[test]
+fn a_background_under_another_layer_keeps_the_existing_lock_alert() {
+    let mut app = app_with_background_below_another_layer(0.75);
     let before = app.session.active().unwrap().history.past_len();
     assert!(drag_until_held(&mut app).is_none());
     let alert = app.framework.dialogs.get::<HostedAlert>().unwrap().json_fields().unwrap();
     assert_eq!(alert["message"], MESSAGE);
     release(&mut app);
+    assert!(alerts::prompt_tagged::<BackgroundTarget>(&app).is_none());
+    assert_eq!(app.session.active().unwrap().history.past_len(), before);
+}
+
+#[test]
+fn a_background_under_another_layer_at_actual_size_shows_the_lock_alert_on_release() {
+    let mut app = app_with_background_below_another_layer(1.0);
+    let before = app.session.active().unwrap().history.past_len();
+    assert!(drag_until_held(&mut app).is_none());
+    assert!(app.framework.dialogs.get::<HostedAlert>().is_none(), "the lock alert waits for release");
+
+    release(&mut app);
+    let alert = app.framework.dialogs.get::<HostedAlert>().unwrap().json_fields().unwrap();
+    assert_eq!(alert["message"], MESSAGE);
     assert!(alerts::prompt_tagged::<BackgroundTarget>(&app).is_none());
     assert_eq!(app.session.active().unwrap().history.past_len(), before);
 }

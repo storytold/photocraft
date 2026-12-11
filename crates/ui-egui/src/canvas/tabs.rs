@@ -268,14 +268,24 @@ pub(crate) fn tab_title_at(app: &PhotocraftApp, i: usize, zoom: f32) -> String {
     } else {
         mode_label(&st.doc).to_string()
     };
-    let layer = active_layer.map(|l| format!("{}, ", l.name)).unwrap_or_default();
+    // A pending crop in default mode names the Crop Preview layer at depth 8 whatever the document's depth, as
+    // Photoshop does (#17662). Measured on RGB and Lab documents with the composite targeted; the other modes and
+    // targets keep the active layer.
+    let crop_preview = app.session.active_index() == Some(i)
+        && crate::crop_ui::previews_layer(app)
+        && !mask
+        && !quick_mask
+        && st.channel_view.target == ChannelTarget::Composite
+        && matches!(st.doc.mode, photocraft_doc::ColorMode::Rgb | photocraft_doc::ColorMode::Lab);
+    let layer = if crop_preview { format!("{}, ", tl!("Crop Preview")) } else { active_layer.map(|l| format!("{}, ", l.name)).unwrap_or_default() };
+    let bits = if crop_preview { 8 } else { st.doc.depth.bits() };
     // An Indexed or Bitmap document names only its mode, with no bit depth: "(Index)",
     // "(Bitmap)" (#17607). Indexed Quick Mask also omits the bit depth (#19009).
     let mode = match (mask, quick_mask, st.doc.mode) {
         (_, true, photocraft_doc::ColorMode::Indexed) => model,
         (false, false, photocraft_doc::ColorMode::Indexed) => "Index".to_string(),
         (false, false, photocraft_doc::ColorMode::Bitmap) => "Bitmap".to_string(),
-        _ => format!("{model}/{}", st.doc.depth.bits()),
+        _ => format!("{model}/{bits}"),
     };
     // A save in progress: "name @ 100% (Layer 1, RGB/16) - Saving 45%", as Photoshop does (#3389).
     let saving = crate::jobs_ui::save_progress(app, st.doc.id).map(|s| format!(" - {s}")).unwrap_or_default();
@@ -290,8 +300,12 @@ pub(crate) fn tab_title_at(app: &PhotocraftApp, i: usize, zoom: f32) -> String {
 /// The document's name as its tab and window title show it: "© name" when File Info marks it
 /// Copyrighted, as Photoshop does (#13821).
 pub(crate) fn titled_name(app: &PhotocraftApp, st: &photocraft_engine::DocState) -> String {
-    let copyrighted = app.doc_queries.copyrighted(&app.session, st);
-    format!("{}{}", if copyrighted { "\u{a9} " } else { "" }, st.doc.name)
+    format!("{}{}", copyright_prefix(app, st), st.doc.name)
+}
+
+/// "© " when File Info marks the document Copyrighted, otherwise nothing.
+pub(crate) fn copyright_prefix(app: &PhotocraftApp, st: &photocraft_engine::DocState) -> &'static str {
+    if app.doc_queries.copyrighted(&app.session, st) { "\u{a9} " } else { "" }
 }
 
 /// The documents with a tab in the main window, in document order: every one not floating in its own window.
@@ -301,7 +315,7 @@ pub(super) fn docked_document_indices(app: &PhotocraftApp) -> Vec<usize> {
 
 /// The document the main window's single canvas shows: the active one, or the first docked one while the active
 /// document floats.
-pub(super) fn main_canvas_document(app: &PhotocraftApp) -> Option<usize> {
+pub(crate) fn main_canvas_document(app: &PhotocraftApp) -> Option<usize> {
     let active = app.session.active()?;
     if !crate::view_cmds::document_is_floating(app, active.doc.id) {
         return app.session.active_index();
@@ -323,6 +337,10 @@ pub(super) fn move_target_after_filter(visible: &[usize], from: usize, to: usize
 #[cfg(test)]
 #[path = "../file_info_copyright_title_tests.rs"]
 mod file_info_copyright_title_tests;
+
+#[cfg(test)]
+#[path = "crop_preview_title_tests.rs"]
+mod crop_preview_title_tests;
 
 #[cfg(test)]
 #[path = "../quick_mask_indexed_tab_title_tests.rs"]
