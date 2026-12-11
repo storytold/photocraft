@@ -293,6 +293,66 @@ fn vector_stroke_stays_above_interior_effects_and_below_the_stroke_effect() {
     assert!(close4(px(&d, 20, 20), [0.0, 0.0, 1.0, 1.0]), "overlay on the fill: {:?}", px(&d, 20, 20));
 }
 
+/// A Multiply shape layer with a drop shadow merges into the backdrop before its interior
+/// effects. Its vector stroke is still the layer's own pixels, so it multiplies too: a white
+/// stroke leaves a mid-grey backdrop grey, at full and reduced Fill (#21901).
+#[test]
+fn a_premerged_layers_vector_stroke_takes_the_layer_blend_mode() {
+    let grey = [0.5, 0.5, 0.5, 1.0];
+    let mut d = Document::with_background("t", Size::new(40, 40), ColorMode::Rgb, SampleType::U8, Color::rgb(0.5, 0.5, 0.5));
+    let vs = ShapeStroke { width: 4.0, align: StrokeAlign::Inside, paint: Fill::Solid(Color::WHITE), ..ShapeStroke::default() };
+    let mut l = shape(10.0, 30.0, Fill::Solid(Color::WHITE), Some(vs));
+    l.blend = BlendMode::Multiply;
+    l.effects.items = vec![Effect::DropShadow(Shadow {
+        common: FxCommon::new(BlendMode::Multiply, 0.75),
+        color: Color::BLACK,
+        angle: 90.0,
+        distance: 3.0,
+        size: 0.0,
+        use_global_light: false,
+        spread: 0.0,
+        contour: Contour::Linear,
+        anti_alias: false,
+        noise: 0.0,
+        knocks_out: true,
+    })];
+    d.layers.push(l);
+    assert!(effects::premerges_layer(&d.layers[1]));
+    for fill in [1.0, 0.5] {
+        d.layers[1].fill_opacity = fill;
+        assert!(close4(px(&d, 20, 20), grey), "Fill {fill}: white fill multiplies to the backdrop: {:?}", px(&d, 20, 20));
+        assert!(close4(px(&d, 12, 20), grey), "Fill {fill}: white stroke multiplies to the backdrop: {:?}", px(&d, 12, 20));
+    }
+}
+
+/// The premerged layer's vector stroke covers an opaque colour overlay (it sits above the
+/// interior effects) and blends against the backdrop, not the overlay; the Stroke effect stays
+/// on top, and the layer Opacity and mask apply once (#21901).
+#[test]
+fn a_premerged_layers_vector_stroke_covers_interior_effects_in_the_layer_mode() {
+    let mut d = Document::with_background("t", Size::new(40, 40), ColorMode::Rgb, SampleType::U8, Color::rgb(0.5, 0.5, 0.5));
+    let vs = ShapeStroke { width: 4.0, align: StrokeAlign::Inside, paint: Fill::Solid(Color::rgb(0.5, 1.0, 1.0)), ..ShapeStroke::default() };
+    let mut l = shape(10.0, 30.0, Fill::Solid(Color::WHITE), Some(vs));
+    l.blend = BlendMode::Multiply;
+    l.effects.items = vec![
+        Effect::ColorOverlay { common: FxCommon::new(BlendMode::Normal, 1.0), color: Color::rgb(0.0, 0.0, 1.0) },
+        stroke(1.0, StrokePosition::Inside, FxPaint::Color(Color::rgb(1.0, 1.0, 0.0))),
+    ];
+    d.layers.push(l);
+    assert!(close4(px(&d, 10, 20), [1.0, 1.0, 0.0, 1.0]), "stroke effect on top: {:?}", px(&d, 10, 20));
+    assert!(close4(px(&d, 20, 20), [0.0, 0.0, 1.0, 1.0]), "overlay on the fill: {:?}", px(&d, 20, 20));
+    // (0.5, 1, 1) multiplied onto grey: (0.25, 0.5, 0.5), with no trace of the blue overlay.
+    assert!(close4(px(&d, 12, 20), [0.25, 0.5, 0.5, 1.0]), "vector stroke multiplied onto the backdrop: {:?}", px(&d, 12, 20));
+
+    // Opacity 50 % and a 50 % mask: a quarter of the way from the backdrop to the stroke.
+    d.layers[1].opacity = 0.5;
+    let mut m = LayerMask::reveal_all();
+    m.surface = photocraft_raster::Surface::with_default(PixelFormat::GRAY8, &[0.5]);
+    d.layers[1].mask = Some(m);
+    let p = px(&d, 12, 20);
+    assert!(close4(p, [0.4375, 0.5, 0.5, 1.0]), "mask and opacity once: {p:?}");
+}
+
 #[test]
 fn a_stroked_shapes_mask_applies_to_fill_and_stroke_together() {
     let mut d = Document::new("t", Size::new(40, 40), ColorMode::Rgb, SampleType::U8);
