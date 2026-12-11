@@ -1,0 +1,149 @@
+//! #16838: Preferences › History & Content Credentials shows the Content Credentials (Beta): Document Settings group:
+//! three radios and the Ask when opening row with their labels and tooltips, the row greyed (keeping its value) unless
+//! None is selected, the Description box filled while the pointer is on the group, and OK storing what Cancel drops.
+use egui::accesskit::{Role, Toggled};
+use egui_kittest::Harness;
+use egui_kittest::kittest::{NodeT as _, Queryable};
+use serde_json::{Value, json};
+
+use super::custom_rows::content_credentials::{ASK_CHECKBOX, ASK_LABEL, DESCRIPTION, DESCRIPTION_TITLE, RADIOS, TITLE};
+use crate::PhotocraftApp;
+
+type H = Harness<'static, Box<PhotocraftApp>>;
+
+const NONE: &str = RADIOS[0].1;
+const SAVED: &str = RADIOS[1].1;
+const ALL: &str = RADIOS[2].1;
+
+fn window(document: &str, ask: bool) -> H {
+    let document = document.to_string();
+    let mut h = Harness::builder().with_size(egui::vec2(1600.0, 1000.0)).with_step_dt(1.0 / 60.0).with_max_steps(64).build_eframe(move |cc| {
+        PhotocraftApp::setup_context(&cc.egui_ctx, Default::default());
+        let mut app = PhotocraftApp::with_context(cc.egui_ctx.clone(), photocraft_engine::Session::new(), Default::default());
+        app.background_jobs = false;
+        let values = json!({
+            "interface.language": "en",
+            "interface.showTooltips": true,
+            "historyLog.contentCredentials.document": document,
+            "historyLog.contentCredentials.askWhenOpening": ask,
+        });
+        app.run("prefs.set", json!({"values": values})).unwrap();
+        crate::prefs_ui::open_preferences(&mut app, "historyLog");
+        app
+    });
+    h.run_steps(5);
+    h
+}
+
+fn stored(h: &H) -> Value {
+    h.state().session.prefs().get("historyLog.contentCredentials").unwrap()
+}
+
+fn radio_checked(h: &H, label: &str) -> bool {
+    h.get_by_role_and_label(Role::Group, TITLE).get_by_role_and_label(Role::RadioButton, label).accesskit_node().toggled() == Some(Toggled::True)
+}
+
+/// The Ask when opening checkbox: (checked, enabled).
+fn ask(h: &H) -> (bool, bool) {
+    let node = h.get_by_role_and_label(Role::Group, TITLE).get_by_role_and_label(Role::CheckBox, ASK_CHECKBOX);
+    let node = node.accesskit_node();
+    (node.toggled() == Some(Toggled::True), !node.is_disabled())
+}
+
+fn click(h: &mut H, role: Role, label: &str) {
+    h.get_by_role_and_label(Role::Group, TITLE).get_by_role_and_label(role, label).click();
+    h.run_steps(4);
+}
+
+fn description_shown(h: &H) -> bool {
+    h.get_by_role_and_label(Role::Group, DESCRIPTION_TITLE).query_by_label(DESCRIPTION).is_some()
+}
+
+fn hover(h: &mut H, pos: egui::Pos2) {
+    h.hover_at(pos);
+    h.run_steps(3);
+}
+
+#[test]
+fn the_group_shows_the_three_radios_and_the_ask_row_with_their_tooltips() {
+    let h = window("none", true);
+    let group = h.get_by_role_and_label(Role::Group, TITLE);
+    for (_, label, tooltip) in RADIOS {
+        let radio = group.get_by_role_and_label(Role::RadioButton, label);
+        assert_eq!(radio.accesskit_node().description().as_deref(), Some(tooltip), "{label}");
+    }
+    assert!(radio_checked(&h, NONE), "None is selected by default");
+    assert!(!radio_checked(&h, SAVED) && !radio_checked(&h, ALL));
+    let checkbox = group.get_by_role_and_label(Role::CheckBox, ASK_CHECKBOX);
+    assert_eq!(checkbox.accesskit_node().description().as_deref(), Some(RADIOS[0].2));
+    assert!(group.query_by_label(ASK_LABEL).is_some(), "the row's label");
+    assert_eq!(ask(&h), (true, true), "checked and enabled under None");
+}
+
+#[test]
+fn the_ask_row_is_greyed_unless_none_and_keeps_its_value() {
+    for (document, label) in [("saved", SAVED), ("all", ALL)] {
+        for checked in [true, false] {
+            let mut h = window(document, checked);
+            assert!(radio_checked(&h, label), "{document}");
+            assert_eq!(ask(&h), (checked, false), "{document}: greyed, keeping {checked}");
+            // A click on the greyed checkbox changes nothing.
+            click(&mut h, Role::CheckBox, ASK_CHECKBOX);
+            assert_eq!(ask(&h), (checked, false));
+        }
+    }
+    // Picking another radio greys or frees the row in the window, before OK.
+    let mut h = window("none", false);
+    click(&mut h, Role::RadioButton, SAVED);
+    assert_eq!(ask(&h), (false, false));
+    click(&mut h, Role::RadioButton, NONE);
+    assert_eq!(ask(&h), (false, true));
+}
+
+#[test]
+fn hovering_a_control_of_the_group_fills_the_description_box() {
+    let mut h = window("none", true);
+    hover(&mut h, egui::pos2(2.0, 998.0));
+    assert!(!description_shown(&h), "empty while the pointer is elsewhere");
+    let group = h.get_by_role_and_label(Role::Group, TITLE);
+    let targets = [
+        group.get_by_role_and_label(Role::RadioButton, NONE).rect().center(),
+        group.get_by_role_and_label(Role::RadioButton, ALL).rect().center(),
+        group.get_by_role_and_label(Role::CheckBox, ASK_CHECKBOX).rect().center(),
+    ];
+    for pos in targets {
+        hover(&mut h, pos);
+        assert!(description_shown(&h), "at {pos:?}");
+        hover(&mut h, egui::pos2(2.0, 998.0));
+        assert!(!description_shown(&h));
+    }
+    // Also while the row is greyed.
+    let mut h = window("saved", true);
+    let pos = h.get_by_role_and_label(Role::Group, TITLE).get_by_role_and_label(Role::CheckBox, ASK_CHECKBOX).rect().center();
+    hover(&mut h, pos);
+    assert!(description_shown(&h), "on the greyed checkbox");
+}
+
+#[test]
+fn ok_stores_the_group_and_cancel_leaves_it_unchanged() {
+    let mut h = window("none", true);
+    click(&mut h, Role::CheckBox, ASK_CHECKBOX);
+    click(&mut h, Role::RadioButton, ALL);
+    assert_eq!(stored(&h), json!({"document": "none", "askWhenOpening": true}), "nothing is written before OK");
+    h.get_by_label("Cancel").click();
+    h.run_steps(4);
+    assert_eq!(stored(&h), json!({"document": "none", "askWhenOpening": true}), "Cancel");
+
+    let mut h = window("none", true);
+    click(&mut h, Role::CheckBox, ASK_CHECKBOX);
+    click(&mut h, Role::RadioButton, SAVED);
+    h.get_by_label("OK").click();
+    h.run_steps(4);
+    assert_eq!(stored(&h), json!({"document": "saved", "askWhenOpening": false}), "OK");
+
+    // Reopened, the page shows the stored values.
+    crate::prefs_ui::open_preferences(h.state_mut(), "historyLog");
+    h.run_steps(5);
+    assert!(radio_checked(&h, SAVED));
+    assert_eq!(ask(&h), (false, false));
+}
