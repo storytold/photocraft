@@ -540,6 +540,9 @@ mod convert_point_delete_key_tests;
 mod free_transform_points_tests;
 
 #[cfg(test)]
+mod anchor_snap_guides_only_tests;
+
+#[cfg(test)]
 mod freeform_command_tests {
     use super::*;
     use crate::canvas::testing::{move_to, press, release};
