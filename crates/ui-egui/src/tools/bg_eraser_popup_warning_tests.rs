@@ -46,7 +46,7 @@ fn rendered_warnings(size: &str, tolerance: &str) -> usize {
     set_size_control(&mut brush, size);
     let mut tolerance = tolerance.to_string();
     let mut h = Harness::new_ui(move |ui| {
-        rows(ui, &mut brush, &mut tolerance);
+        rows(ui, &mut brush, Some(&mut tolerance));
     });
     h.run();
     h.query_all_by_label(PRESSURE_WARNING).count()

@@ -128,7 +128,7 @@ fn a_tool_dropped_inside_a_group_joins_it_and_between_groups_becomes_its_own_gro
     let (from, to) = (rect(&h, "SingleColumnMarquee").center(), below(&h, "Lasso"));
     drag(&mut h, from, to);
     let after = lists(&h);
-    assert!(after.toolbar.contains(&group(&["Lasso", "SingleColumnMarquee", "PolygonLasso", "MagneticLasso"])), "{:?}", after.toolbar);
+    assert!(after.toolbar.contains(&group(&["SelectionBrush", "Lasso", "SingleColumnMarquee", "PolygonLasso", "MagneticLasso"])), "{:?}", after.toolbar);
     assert!(after.toolbar.contains(&group(&["RectMarquee", "EllipseMarquee", "SingleRowMarquee"])), "it left its own group");
     // Single Row Marquee onto the rule under the Lasso group: a group of its own between Lasso and Object Selection.
     let groups = after.toolbar.len();
@@ -246,7 +246,7 @@ fn tools_cross_between_the_lists_into_an_empty_extra_tools_list_and_back() {
     drag(&mut h, from, to);
     let after = lists(&h);
     assert_eq!(after.extras, [group(&["SingleColumnMarquee"])]);
-    assert!(after.toolbar.contains(&group(&["Lasso", "PolygonLasso", "SingleRowMarquee", "MagneticLasso"])), "{:?}", after.toolbar);
+    assert!(after.toolbar.contains(&group(&["SelectionBrush", "Lasso", "PolygonLasso", "SingleRowMarquee", "MagneticLasso"])), "{:?}", after.toolbar);
 }
 
 #[test]
@@ -295,7 +295,7 @@ fn while_dragging_a_see_through_copy_follows_the_pointer_and_the_lists_stay_unti
 fn a_moved_tool_keeps_its_letter_done_stores_the_layout_and_cancel_drops_it() {
     let mut h = harness();
     let id = open(&mut h);
-    let letter = |h: &H| h.state().framework.dialogs.get::<CustomizeToolbarDialog>().unwrap().rows.get(&Tool::EllipseMarquee).map(|(_, letter)| letter.clone());
+    let letter = |h: &H| h.state().framework.dialogs.get::<CustomizeToolbarDialog>().unwrap().letters.get(&Tool::EllipseMarquee).cloned();
     let before = letter(&h).expect("Elliptical Marquee has a letter");
     let (from, to) = (rect(&h, "EllipseMarquee").center(), below(&h, "Lasso"));
     drag(&mut h, from, to);
@@ -348,7 +348,7 @@ fn the_move_field_makes_the_same_moves_over_the_control_channel() {
     assert_eq!(lists(&h), before, "the refused moves changed nothing");
     // The drags' moves: a tool into a group, a tool to a group of its own in the empty Extra Tools, a whole group.
     for mv in [
-        json!({"tool": "SingleColumnMarquee", "to": "toolbar", "into": [2, 1]}),
+        json!({"tool": "SingleColumnMarquee", "to": "toolbar", "into": [2, 2]}),
         json!({"tool": "Frame", "to": "extras", "before": 0}),
         json!({"group": "Artboard", "to": "extras", "before": 1}),
     ] {
@@ -356,7 +356,7 @@ fn the_move_field_makes_the_same_moves_over_the_control_channel() {
         assert!(!refused(&reply), "{mv}: {reply}");
     }
     let after = lists(&h);
-    assert!(after.toolbar.contains(&group(&["Lasso", "SingleColumnMarquee", "PolygonLasso", "MagneticLasso"])), "{:?}", after.toolbar);
+    assert!(after.toolbar.contains(&group(&["SelectionBrush", "Lasso", "SingleColumnMarquee", "PolygonLasso", "MagneticLasso"])), "{:?}", after.toolbar);
     assert_eq!(after.extras, [group(&["Frame"]), group(&["Move", "Artboard"])]);
     assert!(after.toolbar.iter().all(|tools| !tools.is_empty()), "no empty group left");
     let reply = call(&mut h, "ui.dialog.confirm", json!({"dialog": target}));

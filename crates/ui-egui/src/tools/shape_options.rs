@@ -271,6 +271,9 @@ fn corner_radius_change(o: &mut crate::state::ToolOptions, kind: ShapeKind, rect
     rect_target.then(|| json!({"radii": [rf, rf, rf, rf]}))
 }
 
+/// The Line tool's W and H range in pixels, as the reference's Shape W/H (#19759).
+const LINE_SIZE_RANGE: std::ops::RangeInclusive<f64> = 1.0..=300_000.0;
+
 /// The value a W or H field's event proposes, as [`proposal`] reads the bar's events.
 fn number_proposal(event: &EditEvent<Option<f64>>) -> Option<f64> {
     match event {
@@ -285,15 +288,16 @@ fn number_proposal(event: &EditEvent<Option<f64>>) -> Option<f64> {
 /// rotated frame, 0 px with no live line. A typed W or H resizes the line along or across itself
 /// (`shape.edit {transform}`, one "Scale Paths" step per gesture); the tool's own Weight and
 /// arrowhead settings for the next line stay as they are. What the link does was not measured: it
-/// shows off and changes nothing.
-fn line_size_fields(app: &mut PhotocraftApp, ui: &mut egui::Ui, tool: Tool, target: Option<&SelectedShape>) {
+/// shows off and changes nothing. Each takes 1 to 300000 px, decimals kept (#19759); a typed value past that
+/// becomes the closest end, and its range alert comes back for the bar to show.
+fn line_size_fields(app: &mut PhotocraftApp, ui: &mut egui::Ui, tool: Tool, target: Option<&SelectedShape>) -> Option<RangeAlert> {
     use craft::ui::contract::{ShowContainer as _, SideLabel};
     use craft::ui::form::Field;
     use craft::ui::runtime::env::{Label, UnitKind};
     use craft::ui::text::NumberField;
 
     if tool != Tool::Line {
-        return;
+        return None;
     }
     let live = target.and_then(|s| s.live.as_ref().map(|l| (s.doc, s.layer, l.clone())));
     let size = live.as_ref().and_then(|(_, _, l)| photocraft_engine::vector_cmds::line_frame_size(l));
@@ -306,16 +310,23 @@ fn line_size_fields(app: &mut PhotocraftApp, ui: &mut egui::Ui, tool: Tool, targ
             .show(ui, |ui, _| {
                 // Two decimals, as the reference shows a line's length (223.61 px); a whole number shows none.
                 let codec = craft::behavior::NumberCodec::new(Env::of(ui).units().reader(Some(UnitKind::Pixels)), 2);
-                NumberField::new(caption.clone(), Bind::given(Some(value))).unit_kind(UnitKind::Pixels).codec(codec).scrub_by_label().show(ui).edit.events
+                let shown = NumberField::new(caption.clone(), Bind::given(Some(value)))
+                    .range(LINE_SIZE_RANGE)
+                    .unit_kind(UnitKind::Pixels)
+                    .codec(codec)
+                    .scrub_by_label()
+                    .show(ui);
+                (shown.edit.events, shown.out_of_range)
             })
             .inner
             .unwrap_or_default()
     };
     Divider::vertical().show(ui);
-    let w_events = field(ui, "line-w", tl!("W:"), w);
+    let (w_events, w_alert) = field(ui, "line-w", tl!("W:"), w);
     let _ = craft::ui::text::link_toggle(Label::from(tl!("Maintain aspect ratio").to_owned()), Bind::given(false)).show(ui);
-    let h_events = field(ui, "line-h", tl!("H:"), h);
-    let (Some((doc, layer, live)), Some((w, h))) = (live, size) else { return };
+    let (h_events, h_alert) = field(ui, "line-h", tl!("H:"), h);
+    let alert = w_alert.or(h_alert);
+    let (Some((doc, layer, live)), Some((w, h))) = (live, size) else { return alert };
     for (axis, events) in [("w", w_events), ("h", h_events)] {
         for event in &events {
             let Some(value) = number_proposal(event) else { continue };
@@ -331,9 +342,10 @@ fn line_size_fields(app: &mut PhotocraftApp, ui: &mut egui::Ui, tool: Tool, targ
                 app.ui.status_error = true;
             }
             // The first value applied changes the line: later events of this pass would scale from stale sizes.
-            return;
+            return alert;
         }
     }
+    alert
 }
 
 pub(crate) fn options_bar(app: &mut PhotocraftApp, ui: &mut egui::Ui, tool: Tool, paint: bool) {
@@ -385,7 +397,7 @@ pub(crate) fn options_bar(app: &mut PhotocraftApp, ui: &mut egui::Ui, tool: Tool
         .chips(|which, chip, chip_ui| decorate_chip(chip, which, &mut library, chip_ui))
         .show(ui);
     let (fill_gradient, stroke_gradient) = (library.gradient(ShapePaint::Fill), library.gradient(ShapePaint::Stroke));
-    line_size_fields(app, ui, tool, target.as_ref());
+    let line_size_alert = line_size_fields(app, ui, tool, target.as_ref());
     tool_extras(app, ui, tool);
 
     let mut recent: Option<[f32; 3]> = None;
@@ -490,7 +502,7 @@ pub(crate) fn options_bar(app: &mut PhotocraftApp, ui: &mut egui::Ui, tool: Tool
     if let Some((which, gesture)) = out.screen_pick {
         crate::screen_picker::hold(app, ui.ctx(), ("shape-bar", which), gesture);
     }
-    let alert = match out.out_of_range {
+    let alert = match out.out_of_range.or(line_size_alert) {
         Some(range) => Some(bar_range_alert(kind, range, &Env::of(ui))),
         None => star_points_alert.then(|| star_points_range_alert(range_title(kind), &Env::of(ui))),
     };
@@ -639,6 +651,10 @@ mod polygon_sides_alert_tests;
 #[cfg(test)]
 #[path = "line_wh_fields_tests.rs"]
 mod line_wh_fields_tests;
+
+#[cfg(test)]
+#[path = "../line_tool_wh_range_tests.rs"]
+mod line_tool_wh_range_tests;
 
 #[cfg(test)]
 #[path = "star_points_field_tests.rs"]
