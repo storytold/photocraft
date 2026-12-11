@@ -1270,7 +1270,7 @@ fn an_alpha_to_spot_conversion_keeps_intermediate_greys_at_every_depth() {
 /// included.
 #[test]
 fn an_alpha_to_spot_conversion_turns_every_row_of_a_tall_channel() {
-    let mut s = Session::new();
+    let mut s = crate::session();
     s.execute("file.new", json!({"width": 8, "height": 600})).unwrap();
     s.execute("channel.new", json!({"fill": "white"})).unwrap();
     s.execute("channel.options", json!({"channel": 0, "indicates": "spot"})).unwrap();
