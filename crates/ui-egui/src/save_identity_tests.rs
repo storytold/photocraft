@@ -322,3 +322,64 @@ fn unconfirmed_download_names_the_document_but_keeps_it_unsaved() {
     app.save_as(Some("download.psd".into())).unwrap();
     assert!(!app.has_unsaved_work());
 }
+
+/// A layered Lab (or Multichannel) document saved as TIFF is written flat, so the TIFF can't hold
+/// its layers: the save is a copy, the document keeps its file and its edits stay unsaved, as for
+/// any other flat file (#2550). An RGB document's layered TIFF keeps its layers and becomes its file.
+#[test]
+fn save_as_tiff_is_a_copy_when_the_tiff_cant_keep_the_layers() {
+    for (mode, keeps) in [("lab", false), ("rgb", true)] {
+        let mut app = app();
+        app.run("file.new", json!({"width": 4, "height": 4, "name": "Untitled-2", "mode": mode})).unwrap();
+        app.run("layer.new.layer", json!({})).unwrap();
+        let ctx = app.ctx().clone();
+        let before = identity(&app);
+        menus::invoke(&mut app, &ctx, "file.saveAs", json!({"path": "art.tif", "tiffCompression": "none", "tiffLayers": true})).unwrap();
+        let st = app.session.active().unwrap();
+        if keeps {
+            assert_eq!((st.path.as_deref(), st.saved_revision), (Some("art.tif"), st.revision), "{mode}");
+        } else {
+            assert_eq!(identity(&app), before, "{mode}: the flat TIFF is a copy");
+        }
+    }
+}
+
+/// The Save dialog suggests the document's own TIFF only while that TIFF can keep its layers; a
+/// layered RGB document converted to Lab is offered a PSD instead.
+#[test]
+fn save_dialog_suggests_the_tiff_only_while_it_keeps_the_layers() {
+    for (lab, suggested) in [(false, "art.tif"), (true, "art.psd")] {
+        let files = std::sync::Arc::new(craft::host::ScriptedFiles::new());
+        let mut app = app_over(Some(files.clone()));
+        let ctx = app.ctx().clone();
+        menus::invoke(&mut app, &ctx, "file.saveAs", json!({"path": "art.tif", "tiffCompression": "none", "tiffLayers": true})).unwrap();
+        assert_eq!(app.session.active().unwrap().path.as_deref(), Some("art.tif"));
+        if lab {
+            app.run("image.mode.lab", json!({})).unwrap();
+        }
+        let _ = app.save_as(None);
+        let asked = files.requests().pop().expect("the save dialog was asked");
+        assert!(asked.file_name.as_deref().is_some_and(|n| n.ends_with(suggested)), "lab: {lab}: {:?}", asked.file_name);
+    }
+}
+
+/// The same through TIFF Options, as interactive Save As asks it: OK writes the parked save as a
+/// copy for a layered Lab document, and as the document's file for a layered RGB one.
+#[test]
+fn save_as_tiff_through_tiff_options_is_a_copy_when_the_tiff_cant_keep_the_layers() {
+    for (mode, keeps) in [("lab", false), ("rgb", true)] {
+        let mut app = app();
+        app.run("file.new", json!({"width": 4, "height": 4, "name": "Untitled-2", "mode": mode})).unwrap();
+        app.run("layer.new.layer", json!({})).unwrap();
+        let ctx = app.ctx().clone();
+        let before = identity(&app);
+        app.save_as(Some("art.tif".into())).unwrap();
+        crate::format_prompts::confirm(&mut app, &ctx);
+        let st = app.session.active().unwrap();
+        if keeps {
+            assert_eq!((st.path.as_deref(), st.saved_revision), (Some("art.tif"), st.revision), "{mode}");
+        } else {
+            assert_eq!(identity(&app), before, "{mode}: the flat TIFF is a copy");
+        }
+    }
+}
