@@ -112,6 +112,9 @@ fn main() {
 
     let t = Instant::now();
     // A cache entry is a regular file of at most 1 GiB: a sparse or special file planted at the name is refused.
+    // The type is checked before opening: opening a FIFO would block until a writer shows up.
+    let before = std::fs::metadata(&src).expect("stat");
+    assert!(before.is_file(), "{} is not a regular cache file", src.display());
     let mut file = std::fs::File::open(&src).expect("read");
     let meta = file.metadata().expect("stat");
     assert!(meta.is_file() && meta.len() <= 1 << 30, "{} is not a regular cache file", src.display());
