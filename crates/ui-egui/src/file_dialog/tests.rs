@@ -878,6 +878,64 @@ fn relink_to_file_picks_a_file_for_every_instance() {
 }
 
 #[test]
+fn smart_object_source_picker_reports_an_unapplied_filter() -> Result<(), String> {
+    const FILTER_NAME: &str = "Retained fixture filter";
+    let (mut app, files, _, [id, _]) = smart_app();
+    let ctx = egui::Context::default();
+    let doc = &app.session.active().ok_or("missing document")?.doc;
+    let png = photocraft_io::export(doc, "png", &Default::default()).map_err(|e| e.to_string())?.bytes;
+    let dir = tempfile::tempdir().map_err(|e| e.to_string())?;
+    let convert_to = dir.path().join("converted.png");
+    let relink_to = dir.path().join("relinked.png");
+    std::fs::write(&relink_to, &png).map_err(|e| e.to_string())?;
+    let convert_to = convert_to.to_str().ok_or("fixture path is not UTF-8")?;
+    let relink_to = relink_to.to_str().ok_or("fixture path is not UTF-8")?;
+
+    app.session
+        .edit("retain an unsupported filter", |doc, _| {
+            let id = photocraft_doc::LayerId(id);
+            let Some(photocraft_doc::LayerContent::Smart(sm)) = doc.layer_mut(id).map(|layer| &mut layer.content) else {
+                return Err(photocraft_engine::EngineError::Other("fixture is not a Smart Object".into()));
+            };
+            sm.smart_filters.push(photocraft_doc::SmartFilter {
+                command: "filter.fixtureUnsupported".into(),
+                params: json!({"name": FILTER_NAME}),
+                blend: photocraft_doc::BlendMode::Normal,
+                opacity: 1.0,
+                visible: true,
+            });
+            Ok(())
+        })
+        .map_err(|e| e.to_string())?;
+
+    for (command, picked, expected) in [
+        ("layer.smartObjects.replaceContents", Picked::Contents(vec![("replacement.png".into(), png)]), "replacement.png"),
+        ("layer.smartObjects.convertToLinked", chose(convert_to), convert_to),
+        ("layer.smartObjects.relinkToFile", chose(relink_to), relink_to),
+    ] {
+        let notices_before = app.ui.notices.len();
+        menus::invoke(&mut app, &ctx, command, json!({}))?;
+        app.ui.status.clear();
+        answer(&files, picked);
+        app.poll_file_dialog();
+
+        assert_eq!(app.ui.notices.len(), notices_before + 1, "{command}");
+        let lines = &app.ui.notices[notices_before].lines;
+        assert_eq!(lines.len(), 1, "{command}");
+        let warning = &lines[0];
+        assert!(warning.contains(FILTER_NAME) && warning.contains("not applied"), "{command}: {warning}");
+        assert!(app.ui.status.contains(warning.as_str()), "{command}: {}", app.ui.status);
+        let source = smart_source(&app, id);
+        if command == "layer.smartObjects.replaceContents" {
+            assert!(matches!(source, photocraft_doc::SmartSource::Embedded { file_name, .. } if file_name == expected));
+        } else {
+            assert_eq!(source, photocraft_doc::SmartSource::Linked { path: expected.into() });
+        }
+    }
+    Ok(())
+}
+
+#[test]
 fn export_contents_suggests_the_contents_file_name() {
     let (mut app, files, written, _) = smart_app();
     let ctx = egui::Context::default();
@@ -910,6 +968,8 @@ fn convert_to_linked_asks_where_to_write_the_contents() {
 #[test]
 fn quick_export_selected_layers_writes_separate_pngs_with_one_prompt() {
     let (mut app, files, written) = app();
+    app.services.write_new = app.services.write.take();
+    let out = tempfile::tempdir().unwrap();
     app.run("layer.new.layer", json!({"name": "Same/name"})).unwrap();
     app.run("paint.bucket", json!({"x": 0, "y": 0, "color": "#ff0000"})).unwrap();
     app.run("layer.new.layer", json!({"name": "Same/name"})).unwrap();
@@ -932,12 +992,13 @@ fn quick_export_selected_layers_writes_separate_pngs_with_one_prompt() {
     assert_eq!(files.requests().len(), 1, "one destination for the entire selection");
     // Selection changes while choosing a destination must not change the captured sources.
     app.run("layer.select", json!({"layer": selected[0].0})).unwrap();
-    answer(&files, chose("selected.png"));
+    assert_eq!(files.requests()[0].kind, craft::host::PickKind::Folder);
+    answer(&files, Picked::Paths(vec![out.path().to_path_buf()]));
     app.poll_file_dialog();
     assert_eq!(written.borrow().len(), selected.len());
     assert_eq!(sources.borrow().len(), selected.len());
-    assert_eq!(written.borrow()[0], "selected.png");
-    assert_eq!(written.borrow()[1], "selected-2-Same_name.png");
+    assert_eq!(written.borrow()[0], out.path().join("Same_name-1.png").to_string_lossy());
+    assert_eq!(written.borrow()[1], out.path().join("Same_name.png").to_string_lossy());
     assert_eq!(selected.len(), 2, "Select All Layers leaves the locked Background out");
     assert_eq!(app.session.active().unwrap().doc, before);
     assert!(!app.ui.status_error, "{}", app.ui.status);
@@ -1050,6 +1111,8 @@ fn an_unavailable_dialog_is_reported_and_a_cancelled_one_is_not() {
 #[test]
 fn openraster_save_never_overwrites_what_it_cannot_hold() {
     let (mut app, files, written) = app();
+    // The plain in-place-save control deliberately excludes metadata OpenRaster cannot hold.
+    Arc::make_mut(app.session.active_mut().unwrap().doc_mut()).metadata.xmp = None;
     app.run("layer.new.layer", json!({})).unwrap();
     app.session.active_mut().unwrap().path = Some("/pics/art.ora".into());
     let ctx = egui::Context::default();
@@ -1441,10 +1504,10 @@ fn save_a_copy_appends_copy_unless_the_preference_says_not_to() {
 }
 
 #[test]
-fn import_variable_data_sets_menu_asks_for_a_csv_and_imports_it() {
+fn parameterized_import_without_a_path_keeps_the_scripted_csv_picker() {
     let (mut app, files, _) = app();
     let ctx = egui::Context::default();
-    assert_eq!(crate::menus::invoke(&mut app, &ctx, "file.import.variableDataSets", json!({})).unwrap(), json!({"fileDialog": "open"}));
+    assert_eq!(crate::menus::invoke(&mut app, &ctx, "file.import.variableDataSets", json!({"delimiter": ","})).unwrap(), json!({"fileDialog": "open"}));
     let asked = last_request(&files);
     assert_eq!((asked.kind, asked.filters), (PickKind::Open, vec![FileFilter::new("Supported Files", &["csv", "txt"])]));
     answer(&files, Picked::Contents(vec![("sets.csv".into(), b"headline\nHello\nWorld\n".to_vec())]));
@@ -1690,7 +1753,19 @@ fn save_types_list_the_document_formats_then_the_rest_by_name() {
     let key = |name: &&str| name.to_ascii_lowercase();
     assert!(names[3..].is_sorted_by_key(key), "{:?}", &names[3..]);
     let names: Vec<&str> = filters::OPEN_FILTERS.iter().map(|(name, _)| *name).collect();
-    assert_eq!(names[..2], ["Photoshop", "PhotoCraft"]);
+    assert_eq!(names[..3], ["Photoshop", "Large Document Format", "PhotoCraft"]);
     let formats = names.iter().position(|name| *name == "Brushes").expect("the app's own resources");
-    assert!(names[2..formats].is_sorted_by_key(key), "{:?}", &names[2..formats]);
+    assert!(names[3..formats].is_sorted_by_key(key), "{:?}", &names[3..formats]);
+}
+
+/// File › Open lists `.psb` as its own type, right after the layered document format, so a folder
+/// of large documents can be narrowed to them (#14055); All Formats still matches it.
+#[test]
+fn psb_is_its_own_open_type_after_the_layered_format() {
+    let types = open_filters(PickRequest::open("document"), &[]).filters;
+    let names: Vec<&str> = types.iter().map(|t| t.name.as_str()).collect();
+    assert_eq!(names[1..4], ["Photoshop", "Large Document Format", "PhotoCraft"]);
+    assert_eq!(types[2], FileFilter::new("Large Document Format", &["psb"]));
+    assert!(!types[1].extensions.iter().any(|e| e == "psb"), "{:?}", types[1]);
+    assert!(types[0].extensions.iter().any(|e| e == "psb"), "All Formats lost .psb");
 }

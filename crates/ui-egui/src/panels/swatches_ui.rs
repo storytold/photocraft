@@ -22,12 +22,16 @@ use craft::color_ui::ui::{SwatchAt, SwatchEdit, SwatchKey, SwatchesCommand, Swat
 use craft::theme::Srgba;
 use craft::theme::variant::Tone;
 use craft::ui::bars::StatusMessage;
-use craft::ui::contract::{Bind, CommandSet};
+use craft::ui::choice::Swatch;
+use craft::ui::contract::{Bind, CommandSet, Show as _};
 use craft::ui::menu::PanelRow;
+use craft::ui::patterns::form_dialogs::{DialogFields, Param, ParamDialog, ParamKind, ParamResult};
 use craft::ui::patterns::presets::{PresetFileRequest, PresetWords};
 use craft::ui::runtime::commands::{CommandRef, CommandState};
+use craft::ui::runtime::env::Label;
 
 use crate::PhotocraftApp;
+use crate::dialogs::params::{self, ParamFamily};
 
 /// Runs engine command `cmd`; a failure goes to the status line and gives `None`.
 fn run(app: &mut PhotocraftApp, cmd: &str, params: Value) -> Option<Value> {
@@ -233,13 +237,32 @@ fn answer_file(app: &mut PhotocraftApp, request: PresetFileRequest) {
             let extensions: Vec<&str> = extensions.iter().map(String::as_str).collect();
             app.pick_file_bytes_filtered(&extensions, move |app, name, bytes| import_bytes(app, &name, &bytes, replace))
         }
-        PresetFileRequest::Save { file_name, bytes, .. } => app.pick_save(&file_name, move |app, path| {
-            let write = app.services.write.as_mut().ok_or("no writer configured")?;
-            write(&path, &bytes)?;
-            app.ui.status_error = false;
-            app.ui.status = crate::i18n::fmt(tl!("Exported to {file}"), &[("file", &crate::file_open::display_name(&path))]);
-            Ok(json!({"path": path}))
-        }),
+        PresetFileRequest::Save { ref file_name, .. } => {
+            let file_name = file_name.clone();
+            // The opaque export report belongs to this save, not a later request. The picker never
+            // calls back on Cancel or an unavailable dialog, so dropping it also drops the report.
+            let mut pending = std::mem::take(&mut app.ui.swatches);
+            app.ui.swatches.browser = pending.browser.clone();
+            app.ui.swatches.selection = pending.selection.clone();
+            app.ui.swatches.rename = pending.rename.clone();
+            app.pick_save(&file_name, move |app, path| {
+                let PresetFileRequest::Save { bytes, .. } = &request else { return Err(crate::file_dialog::UNEXPECTED.into()) };
+                let write = app.services.write.as_mut().ok_or("no writer configured")?;
+                write(&path, bytes)?;
+                let shown = crate::file_open::display_name(&path);
+                let env = craft::ui::runtime::env::Env::of_root(app.ctx());
+                let (swatch_words, preset_words) = words(app.ctx());
+                let status =
+                    request.saved(&shown).and_then(|event| SwatchesPanel::apply_file(&mut pending, &event, &swatch_words, &preset_words, env.format()).status);
+                if let Some(status) = status {
+                    show_status(app, &status);
+                } else {
+                    app.ui.status_error = false;
+                    app.ui.status = crate::i18n::fmt(tl!("Exported to {file}"), &[("file", &shown)]);
+                }
+                Ok(json!({"path": path}))
+            })
+        }
         _ => Ok(Value::Null),
     };
     if let Err(e) = started {
@@ -281,15 +304,47 @@ pub(crate) fn run_fired(app: &mut PhotocraftApp, ctx: &egui::Context, command: &
     true
 }
 
-/// The Color Picker's Add to Swatches: the picked colour, in the model the user typed it in
-/// (CMYK or Lab values kept by the picker), else RGB.
+/// The key of the Color Picker's Color Swatch Name dialog (#16745).
+const SWATCH_NAME: &str = "colorPicker.swatchName";
+
+/// The Color Swatch Name dialog's result handler.
+pub(crate) const SWATCH_NAME_FAMILY: ParamFamily =
+    ParamFamily { check: Some(check_swatch_name), ..ParamFamily::new(|key| key == SWATCH_NAME, run_swatch_name) };
+
+/// The Color Picker's Add to Swatches: asks for the name first in the Color Swatch Name dialog (#16745), which shows
+/// the colour and offers the first free "Swatch N" selected. The colour is kept in the model the user typed it in
+/// (CMYK or Lab values kept by the picker), else RGB. The picker stays open.
 pub fn add_from_picker(app: &mut PhotocraftApp, picked: PickedColor) {
     let color = match picked.model {
         Some(m) if m.model == "cmyk" => json!({"model": "cmyk", "values": &m.values[..4]}),
         Some(m) if m.model == "lab" => json!({"model": "lab", "values": &m.values[..3]}),
         _ => json!(picked.color.to_hex()),
     };
-    if let Some(r) = run(app, "swatches.add", json!({"color": color})) {
+    let taken = |name: &str| app.session.presets().swatches.iter().any(|g| g.entries.iter().any(|e| e.name == name));
+    let template = "Swatch {n}";
+    let name = (1u32..).map(|n| crate::i18n::fmt(tl!(template), &[("n", &n.to_string())])).find(|name| !taken(name)).unwrap_or_default();
+    let chip = picked.color;
+    params::open_param_unsaved(app, SWATCH_NAME, DialogFields::new(), json!({"color": color}), move |fields: &mut DialogFields| {
+        let rows = vec![
+            Param::custom("swatch", Label::Empty, move |ui, _fields, _cx| Swatch::new(Label::from(tl!("Swatch color")), chip).show(ui).response).full_width(),
+            Param::new("name", tl!("Name:"), ParamKind::text(name.clone())).select_on_focus(),
+        ];
+        ParamDialog::command(SWATCH_NAME, tl!("Color Swatch Name"), rows).values(Bind::bound(fields))
+    });
+}
+
+/// Keeps the dialog open on a blank name, which `swatches.add` refuses.
+fn check_swatch_name(_app: &mut PhotocraftApp, result: &ParamResult) -> Result<(), Label> {
+    match result.fields.text("name") {
+        Some(name) if !name.trim().is_empty() => Ok(()),
+        _ => Err(Label::from(tl!("Enter a name for the swatch."))),
+    }
+}
+
+/// OK: adds the colour the dialog opened with under the typed name and selects it.
+fn run_swatch_name(app: &mut PhotocraftApp, _ctx: &egui::Context, result: ParamResult) {
+    let color = params::captured(app, SWATCH_NAME)["color"].clone();
+    if let Some(r) = run(app, "swatches.add", json!({"color": color, "name": result.fields.text("name")})) {
         let name = r["name"].as_str().unwrap_or_default().to_string();
         app.ui.status_error = false;
         let template = "Added swatch {name}";
@@ -389,7 +444,11 @@ mod tests {
         let dark = app.session.presets().swatches.iter().find(|g| g.name == "Dark").unwrap();
         assert_eq!(dark.entries.last().unwrap().name, "Color Swatch 1", "into the selected swatch's group");
         assert_eq!(app.ui.swatches.rename, Some(SwatchKey::Swatch("Color Swatch 1".into())), "renamed in place");
+        // The picker's Add to Swatches asks for the name first (#16745); OK adds it.
         add_from_picker(&mut app, PickedColor::cmyk(Srgba::rgb(0.0, 1.0, 1.0), [100.0, 0.0, 0.0, 0.0]));
+        crate::dialogs::testing::show(&mut app);
+        let id = app.framework.dialogs.open_dialogs().last().expect("the Color Swatch Name dialog").id;
+        crate::dialogs::testing::confirm(&mut app, id).unwrap();
         let s = app.session.presets().swatches[0].entries.last().unwrap();
         assert_eq!(s.color(), Some(&photocraft_engine::presets::swatches::SwatchColor::Cmyk([1.0, 0.0, 0.0, 0.0])));
     }
@@ -440,5 +499,146 @@ mod tests {
         assert_eq!(order[0], last, "the dragged folder moved to the front: {order:?}");
         assert_eq!(order[1], names[0]);
         assert_ne!(app.session.presets().revision(), rev, "the library saves its new order");
+    }
+
+    type ExportWrites = std::sync::Arc<std::sync::Mutex<Vec<(String, Vec<u8>)>>>;
+
+    // Original swatches generated here; no external palette or reference-app data.
+    fn export_fixture(answers: Vec<craft::host::Picked>, fail_write: bool, lossy: bool) -> (Box<PhotocraftApp>, ExportWrites) {
+        use craft::color_ui::palette::{SwatchEntry, SwatchGroup, SwatchKind};
+        let files: std::sync::Arc<dyn craft::host::Files> = std::sync::Arc::new(craft::host::ScriptedFiles::answering(answers));
+        let written: ExportWrites = Default::default();
+        let sink = written.clone();
+        let mut app = PhotocraftApp::new(
+            photocraft_engine::Session::new(),
+            crate::Services {
+                files: Some(files),
+                write: Some(Box::new(move |path, bytes| {
+                    sink.lock().unwrap().push((path.to_owned(), bytes.to_vec()));
+                    if fail_write { Err("export destination is read-only".into()) } else { Ok(()) }
+                })),
+                ..Default::default()
+            },
+        );
+        app.run("file.new", json!({"width": 8, "height": 8})).unwrap();
+        let mut red = SwatchEntry::new("Red", SwatchColor::Rgb([1.0, 0.0, 0.0]));
+        let teal = SwatchEntry::new("Teal", SwatchColor::Rgb([0.0, 0.5, 0.5]));
+        app.session.presets_mut().swatches = if lossy {
+            red.kind = SwatchKind::Spot;
+            vec![SwatchGroup { name: "First".into(), entries: vec![red] }, SwatchGroup { name: "Second".into(), entries: vec![teal] }]
+        } else {
+            vec![SwatchGroup { name: "First".into(), entries: vec![red, teal] }]
+        };
+        app.ui.swatches.selection = Selection::single(SwatchKey::Swatch("Red".into()));
+        app.ui.swatches.rename = Some(SwatchKey::Swatch("Red".into()));
+        app.ui.status = "Previous status".into();
+        app.ui.status_error = false;
+        (app, written)
+    }
+
+    fn export_request(app: &mut PhotocraftApp, command: SwatchesCommand) -> PresetFileRequest {
+        let (words, _) = words(app.ctx());
+        let foreground = Srgba::from_array(app.session.tools.foreground);
+        let output = SwatchesMenu::run_command(&app.session.presets().swatches, &mut app.ui.swatches, command, foreground, &words);
+        assert!(output.edit.is_none() && output.status.is_none(), "asking for a file neither edits nor reports success");
+        output.file.expect("the nonempty library can export")
+    }
+
+    #[test]
+    fn swatch_save_reports_every_loss_after_writing_and_keeps_newer_panel_state() {
+        use craft::color_ui::palette::{SwatchFormat, SwatchNote, write_swatches};
+        let (mut app, written) = export_fixture(vec![craft::host::Picked::Paths(vec!["Saved.aco".into()])], false, true);
+        let library = app.session.presets().swatches.clone();
+        let document = app.session.active().unwrap().doc.clone();
+        let history = app.session.active().unwrap().history.entries();
+        let colors = (app.session.tools.foreground, app.session.tools.background);
+        let panel = app.ui.swatches.clone();
+        let (_, report) = write_swatches(&library, SwatchFormat::Aco).unwrap();
+        assert!(report.notes.contains(&SwatchNote::GroupsFlattened) && report.notes.contains(&SwatchNote::KindsDropped(1)));
+        let env = craft::ui::runtime::env::Env::of_root(app.ctx());
+        let (swatch_words, _) = words(app.ctx());
+        let lines = SwatchesPanel::note_lines(&report, true, &swatch_words, env.format());
+        let request = export_request(&mut app, SwatchesCommand::Export);
+        answer_file(&mut app, request);
+        assert!(written.lock().unwrap().is_empty(), "the deferred picker has not written yet");
+        assert_eq!(app.ui.status, "Previous status", "loss notes wait for a successful write");
+        assert_eq!(app.ui.swatches, panel, "starting the save retains the public panel state, without its pending report");
+        // A save completes asynchronously: its old state must not replace newer UI choices.
+        app.ui.swatches.browser.zoom += 0.125;
+        app.ui.swatches.selection = Selection::single(SwatchKey::Group("Second".into()));
+        app.ui.swatches.rename = Some(SwatchKey::Swatch("Teal".into()));
+        let newer_panel = app.ui.swatches.clone();
+        app.poll_file_dialog();
+        assert_eq!(written.lock().unwrap().len(), 1);
+        for line in lines {
+            assert!(app.ui.status.contains(&line), "the saved status lost note {line:?}: {}", app.ui.status);
+        }
+        assert!(!app.ui.status_error, "a saved warning is not a write failure");
+        assert_eq!(app.ui.swatches, newer_panel, "Saved only consumes its captured report");
+        assert_eq!(app.session.presets().swatches, library);
+        assert!(std::sync::Arc::ptr_eq(&app.session.active().unwrap().doc, &document));
+        assert_eq!(app.session.active().unwrap().history.entries(), history);
+        assert_eq!((app.session.tools.foreground, app.session.tools.background), colors);
+    }
+
+    #[test]
+    fn cancelled_or_failed_swatch_saves_leave_no_report_for_a_late_completion() {
+        let cases = [
+            (craft::host::Picked::Cancelled, false, "Previous status", 0),
+            (craft::host::Picked::Unavailable("picker unavailable".into()), false, "picker unavailable", 0),
+            (craft::host::Picked::Paths(vec!["Read-only.aco".into()]), true, "export destination is read-only", 1),
+        ];
+        for (answer, fail_write, status, attempts) in cases {
+            let (mut app, written) = export_fixture(vec![answer], fail_write, true);
+            let library = app.session.presets().swatches.clone();
+            let document = app.session.active().unwrap().doc.clone();
+            let history = app.session.active().unwrap().history.entries();
+            let panel = app.ui.swatches.clone();
+            let request = export_request(&mut app, SwatchesCommand::Export);
+            // Hostile late acknowledgement control, not an actual successful write.
+            let late = request.saved("Not-written.aco").unwrap();
+            answer_file(&mut app, request);
+            app.poll_file_dialog();
+            assert_eq!(written.lock().unwrap().len(), attempts);
+            assert_eq!(app.ui.status, status);
+            assert_eq!(app.ui.status_error, attempts != 0 || status != "Previous status");
+            assert_eq!(app.ui.swatches, panel);
+            let env = craft::ui::runtime::env::Env::of_root(app.ctx());
+            let (swatch_words, preset_words) = words(app.ctx());
+            let stale = SwatchesPanel::apply_file(&mut app.ui.swatches, &late, &swatch_words, &preset_words, env.format());
+            assert!(stale.report.is_none() && stale.status.is_none(), "an abandoned save must not leave success notes in the live state");
+            assert_eq!(app.session.presets().swatches, library);
+            assert!(std::sync::Arc::ptr_eq(&app.session.active().unwrap().doc, &document));
+            assert_eq!(app.session.active().unwrap().history.entries(), history);
+        }
+    }
+
+    #[test]
+    fn successful_aco_and_ase_saves_keep_their_bytes_and_clean_status() {
+        use craft::color_ui::palette::{SwatchGroup, read_swatches};
+        fn color_count(groups: &[SwatchGroup]) -> usize {
+            groups.iter().flat_map(|group| &group.entries).filter(|entry| entry.color().is_some()).count()
+        }
+        for (command, file) in [(SwatchesCommand::Export, "Saved.aco"), (SwatchesCommand::ExportExchange, "Saved.ase")] {
+            let (mut app, written) = export_fixture(vec![craft::host::Picked::Paths(vec![file.into()])], false, false);
+            let library = app.session.presets().swatches.clone();
+            let document = app.session.active().unwrap().doc.clone();
+            let history = app.session.active().unwrap().history.entries();
+            let panel = app.ui.swatches.clone();
+            let request = export_request(&mut app, command);
+            answer_file(&mut app, request);
+            app.poll_file_dialog();
+            let written = written.lock().unwrap();
+            assert_eq!(written.len(), 1);
+            assert_eq!(written[0].0, file);
+            let (back, _) = read_swatches(&written[0].1, file).unwrap();
+            assert_eq!(color_count(&back), color_count(&library));
+            assert_eq!(app.ui.status, crate::i18n::fmt(tl!("Exported to {file}"), &[("file", file)]));
+            assert!(!app.ui.status_error);
+            assert_eq!(app.ui.swatches, panel);
+            assert_eq!(app.session.presets().swatches, library);
+            assert!(std::sync::Arc::ptr_eq(&app.session.active().unwrap().doc, &document));
+            assert_eq!(app.session.active().unwrap().history.entries(), history);
+        }
     }
 }
