@@ -1,5 +1,6 @@
-//! The main window's document tab strip: one framework `DocumentTabs` over the docked documents and the files still
-//! opening, the tab menu, and the title a document's tab and canvas show.
+//! The main window's document tab strips: one framework `DocumentTabs` over the docked documents and the files still
+//! opening, or, while Window › Arrange's n-up or Tile panes show, one in each pane over that pane's documents; the tab
+//! menu, and the title a document's tab and canvas show.
 
 use craft::ui::contract::overlay::Anchor;
 use craft::ui::contract::{Bind, BodyCx, Entry, Remember as _, Trigger};
@@ -42,36 +43,77 @@ pub(super) fn strip(app: &mut PhotocraftApp, ui: &mut egui::Ui, cx: &mut BodyCx<
     if response.rect.is_positive() {
         app.dock_drop_rect = Some(response.rect);
     }
-    if let Some(menu) = apply(app, &ctx, out) {
-        cx.keep::<TabMenu>().0 = Some(menu);
+    let mut menu = cx.keep::<TabMenu>().0;
+    if let Some(asked) = apply(app, &ctx, out) {
+        menu = Some(asked);
     }
-    tab_menu(app, ui, cx, &response);
+    tab_menu(app, ui, &mut menu, &response);
+    cx.keep::<TabMenu>().0 = menu;
 }
 
 /// The tab strip: a tab per docked document, in document order, then one per file still opening. The tab of the
 /// document the main canvas shows is selected, or the opening file whose progress is shown.
 pub(super) fn tabs(app: &PhotocraftApp, ui: &mut egui::Ui) -> DocumentTabsOutput<DocTab> {
     let docs = app.session.documents();
-    let mut tabs: Vec<DocumentTab<DocTab>> = docked_document_indices(app)
-        .into_iter()
-        .filter_map(|i| {
+    let selected = app.jobs.focus.map(DocTab::Opening).or_else(|| main_canvas_document(app).and_then(|i| docs.get(i)).map(|st| DocTab::Doc(st.doc.id)));
+    show_tabs(app, ui, &docked_document_indices(app), true, selected)
+}
+
+/// The tab strip of pane `group` of Window › Arrange's n-up or Tile panes (docked group `group`): a tab per document
+/// of that group, in document order, with the one the pane shows selected. The first pane's strip also holds the files
+/// still opening, as the documents they open into join it.
+pub(super) fn pane_tabs(app: &PhotocraftApp, ui: &mut egui::Ui, group: usize) -> DocumentTabsOutput<DocTab> {
+    let Some(docked) = app.ui.document_windows.docked.get(group) else { return show_tabs(app, ui, &[], false, None) };
+    let mut documents: Vec<usize> = docked.documents.iter().filter_map(|&id| document_index(app, id)).collect();
+    documents.sort_unstable();
+    let selected = docked.shown.or_else(|| docked.documents.first().copied()).map(DocTab::Doc);
+    show_tabs(app, ui, &documents, group == 0, selected)
+}
+
+/// A strip over the documents at `documents` (session indices, in the order shown), then the files still opening when
+/// `opening`, with `selected` selected.
+fn show_tabs(app: &PhotocraftApp, ui: &mut egui::Ui, documents: &[usize], opening: bool, selected: Option<DocTab>) -> DocumentTabsOutput<DocTab> {
+    let docs = app.session.documents();
+    let mut tabs: Vec<DocumentTab<DocTab>> = documents
+        .iter()
+        .filter_map(|&i| {
             let st = docs.get(i)?;
             let zoom = app.ui.views.get(i).map_or(100.0, |v| v.zoom * 100.0);
             Some(DocumentTab::new(DocTab::Doc(st.doc.id), tab_title_at(app, i, zoom)).modified(st.is_dirty()))
         })
         .collect();
-    tabs.extend(
-        crate::jobs_ui::open_tabs(app)
-            .into_iter()
-            .map(|(job, name, fraction)| DocumentTab::new(DocTab::Opening(job), name).progress(fraction).close_label(tl!("Cancel opening"))),
-    );
-    let selected = app.jobs.focus.map(DocTab::Opening).or_else(|| main_canvas_document(app).and_then(|i| docs.get(i)).map(|st| DocTab::Doc(st.doc.id)));
+    if opening {
+        tabs.extend(
+            crate::jobs_ui::open_tabs(app)
+                .into_iter()
+                .map(|(job, name, fraction)| DocumentTab::new(DocTab::Opening(job), name).progress(fraction).close_label(tl!("Cancel opening"))),
+        );
+    }
     let mut strip =
         DocumentTabs::new(tl!("Documents"), &tabs).reorderable(true).tear_off(true).large(app.session.prefs().workspace.large_tabs).takes_files(true);
     if let Some(tab) = selected {
         strip = strip.selected(tab);
     }
     strip.show(ui)
+}
+
+/// Applies what the user did on a pane's strip ([`pane_tabs`]) through [`apply`], and shows the tab menu a right click
+/// on it asked for, which the context keeps under `menu_key` between passes.
+pub(super) fn apply_pane(app: &mut PhotocraftApp, ui: &mut egui::Ui, out: DocumentTabsOutput<DocTab>, menu_key: egui::Id) {
+    let ctx = ui.ctx().clone();
+    let response = out.response.clone();
+    let mut menu = ctx.data(|data| data.get_temp::<Option<(DocId, Pos2)>>(menu_key)).flatten();
+    if let Some(asked) = apply(app, &ctx, out) {
+        menu = Some(asked);
+    }
+    tab_menu(app, ui, &mut menu, &response);
+    ctx.data_mut(|data| {
+        if menu.is_some() {
+            data.insert_temp(menu_key, menu);
+        } else {
+            data.remove::<Option<(DocId, Pos2)>>(menu_key);
+        }
+    });
 }
 
 /// Applies what the user did on the strip this pass. The strip reports only the input its own pass received, so a
@@ -182,11 +224,11 @@ fn run(app: &mut PhotocraftApp, ctx: &egui::Context, id: &'static str, params: s
 }
 
 /// The tab menu for the document a right click (or the menu key) named, at the place the request gave. It closes
-/// when an entry runs, when it is dismissed and when its document is gone.
-fn tab_menu(app: &mut PhotocraftApp, ui: &mut egui::Ui, cx: &mut BodyCx<'_>, strip: &Response) {
-    let Some((id, at)) = cx.keep::<TabMenu>().0 else { return };
+/// when an entry runs, when it is dismissed and when its document is gone. `menu` is the strip's open menu.
+fn tab_menu(app: &mut PhotocraftApp, ui: &mut egui::Ui, menu: &mut Option<(DocId, Pos2)>, strip: &Response) {
+    let Some((id, at)) = *menu else { return };
     let Some(index) = document_index(app, id) else {
-        cx.keep::<TabMenu>().0 = None;
+        *menu = None;
         return;
     };
     let count = app.session.documents().len();
@@ -203,7 +245,7 @@ fn tab_menu(app: &mut PhotocraftApp, ui: &mut egui::Ui, cx: &mut BodyCx<'_>, str
     let picked =
         Menu::new(tl!("Document Tab")).opened_by(strip, Trigger::Manual).anchor(Anchor::Point(at)).open(Bind::bound(&mut open)).pick(ui, &entries).picked;
     if !open || picked.is_some() {
-        cx.keep::<TabMenu>().0 = None;
+        *menu = None;
     }
     if let Some((_, command, params, _)) = picked.and_then(|row| items.into_iter().nth(row)) {
         run(app, ui.ctx(), command, params);

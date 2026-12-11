@@ -103,3 +103,7 @@ fn a_zoomed_document_keeps_its_zoom_through_a_layout_and_back_to_tabs() {
     assert!(h.state().0.ui.document_windows.arrangement.is_none(), "the tabs are back");
     assert_kept(&before, &cameras(&h), "Consolidate All to Tabs");
 }
+
+/// #16886: each arranged pane's own tab and status bars.
+#[path = "arrange_pane_tabs_tests.rs"]
+mod arrange_pane_tabs_tests;
