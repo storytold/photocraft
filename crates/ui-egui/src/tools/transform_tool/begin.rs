@@ -786,6 +786,9 @@ pub fn enter_warp(app: &mut PhotocraftApp, ctx: &egui::Context) {
     if warps_type(app) {
         return enter_type_warp(app, ctx);
     }
+    if !over_all_pixels(app, ctx) {
+        return;
+    }
     let existing = app.session.active().and_then(|d| d.doc.layer(LayerId(layer)).and_then(photocraft_engine::warp_cmds::smart_warp_doc_space));
     if untouched && existing.is_some() {
         finish_preview(app, ctx, true);
@@ -839,6 +842,60 @@ pub fn enter_warp(app: &mut PhotocraftApp, ctx: &egui::Context) {
     if let Some(t) = app.ui.transform.as_mut() {
         t.free_transform_warp = untouched;
     }
+}
+
+/// Widens a box its layer's mask narrowed to what the mask shows (#12724) to all of the layer's
+/// pixels before Warp: Warp moves only the pixels inside its frame, and the hidden ones must move
+/// with the shown ones. An edited box is applied first and a new one opened, as for Warp Text.
+/// False when that left no box to warp (the apply was refused or the new box could not open).
+fn over_all_pixels(app: &mut PhotocraftApp, ctx: &egui::Context) -> bool {
+    if mask_narrowed(app).is_none() {
+        return true;
+    }
+    if app.ui.transform.as_ref().is_some_and(|t| !t.untouched()) {
+        commit(app);
+        if app.ui.transform.is_some() {
+            return false; // refused: the box stays as it was
+        }
+        if let Err(e) = begin(app, ctx) {
+            app.ui.status = e;
+            return false;
+        }
+    } else {
+        finish_preview(app, ctx, true);
+    }
+    // Read again: an applied box moved the pixels.
+    let Some(full) = mask_narrowed(app) else { return app.ui.transform.is_some() };
+    let (Some(st), Some(t)) = (app.session.active(), app.ui.transform.as_ref()) else { return false };
+    let (id, session, doc) = (LayerId(t.layer), t.id, st.doc.clone());
+    let rect = [full.x0 as f64, full.y0 as f64, full.x1 as f64, full.y1 as f64];
+    if let Some(pv) = app.transform_preview.as_mut() {
+        let max_side = ctx.input(|i| i.max_texture_side).max(app.gpu.as_ref().map_or(1, |g| g.max_texture_side()));
+        let (image, uv) = preview_image(&doc, id, None, full, max_side, pv.styled.is_some());
+        pv.textures = PreviewTextures::new(&mut app.texture_serials, format!("transform-{session}"), PreviewPixels::new(image, uv));
+    }
+    let session = open_session(app, rect, type_allow(false), true);
+    if let Some(t) = app.ui.transform.as_mut() {
+        t.session = session;
+    }
+    true
+}
+
+/// All of the box's layer's pixels, when the box over it frames less of them because its mask
+/// hides the rest; `None` for any other box.
+fn mask_narrowed(app: &PhotocraftApp) -> Option<photocraft_geom::Rect> {
+    let t = app.ui.transform.as_ref()?;
+    if t.placed.is_some() || t.selection || t.path.is_some() || t.target.is_some() || !t.layers.is_empty() || t.content_aware.is_some() {
+        return None;
+    }
+    let doc = &app.session.active()?.doc;
+    if doc.selection.is_some() {
+        return None;
+    }
+    let layer = doc.layer(LayerId(t.layer))?;
+    let full = photocraft_engine::transform_cmds::transform_bounds(doc, layer);
+    let frame = photocraft_engine::transform_cmds::transform_frame(doc, layer);
+    (!full.is_empty() && full != frame && t.rect_array() == [frame.x0 as f64, frame.y0 as f64, frame.x1 as f64, frame.y1 as f64]).then_some(full)
 }
 
 /// Whether the active layer is warped: a Warp box is open on it, or it is a smart object with a
