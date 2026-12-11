@@ -92,6 +92,38 @@ fn escape_dismisses_the_question_and_enter_opens_the_workspace() {
     assert_eq!(h.state().session.active().unwrap().history.past_len(), history);
 }
 
+#[cfg(not(target_arch = "wasm32"))]
+#[test]
+fn automation_can_choose_either_layer_mask_action() {
+    use crate::control::{ControlRequest, Reply, handle};
+
+    for (choice, opens_workspace) in [(Some("alternate"), false), (Some("proceed"), true), (None, true)] {
+        let (mut h, layer) = harness(&Arc::new(MemoryFiles::new()));
+        double_click(&mut h, layer, LayerPart::LayerMask);
+        let ctx = h.ctx.clone();
+
+        let (invalid, _) = ControlRequest::new("ui.dialog.confirm", json!({"dialog": "top", "choice": "cancel"}));
+        assert!(matches!(handle(h.state_mut(), &ctx, &invalid), Reply::Done(reply) if reply["ok"] == false));
+        assert_eq!(h.state_mut().run("prefs.get", json!({"path": ANSWERED})).unwrap(), false);
+
+        let mut params = json!({"dialog": "top"});
+        if let Some(choice) = choice {
+            params["choice"] = json!(choice);
+        }
+        let (request, _) = ControlRequest::new("ui.dialog.confirm", params);
+        let Reply::Done(reply) = handle(h.state_mut(), &ctx, &request) else { panic!("expected an immediate prompt answer") };
+        assert_eq!(reply["ok"], true, "automation refused {choice:?}: {reply}");
+        h.run_steps(4);
+
+        assert_eq!(workspace(&h), opens_workspace);
+        if !opens_workspace {
+            assert!(crate::panel_docking::is_front(h.state(), "properties"));
+        }
+        assert_eq!(h.state_mut().run("prefs.get", json!({"path": PREF})).unwrap(), opens_workspace);
+        assert_eq!(h.state_mut().run("prefs.get", json!({"path": ANSWERED})).unwrap(), true);
+    }
+}
+
 #[test]
 fn a_vector_mask_or_disabled_setting_leaves_the_question_for_a_later_pixel_mask() {
     let (mut h, layer) = harness(&Arc::new(MemoryFiles::new()));

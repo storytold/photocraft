@@ -2,7 +2,7 @@
 //! vector mask's picture.
 
 use craft::behavior::IconId;
-use craft::ui::dialog::{DialogId, DialogResult, DialogStack, PromptChoice, StackDialog, StandardPrompt, dialog_id};
+use craft::ui::dialog::{DialogId, DialogResult, DialogStack, FieldRefusal, PromptChoice, StackDialog, StandardPrompt, dialog_id};
 use craft::ui::runtime::overlay::CloseReason;
 use egui::Color32;
 use photocraft_doc::{DocId, Document, Layer, LayerId, VectorMask};
@@ -95,7 +95,7 @@ pub(crate) fn activate_pixel(app: &mut PhotocraftApp, ctx: &egui::Context, layer
     }
     let Some(document) = app.session.active().map(|st| st.doc.id) else { return };
     if app.framework.dialogs.get::<MaskDoubleClickQuestion>().is_none() {
-        app.framework.dialogs.open(MaskDoubleClickQuestion { document, layer });
+        app.framework.dialogs.open(MaskDoubleClickQuestion { document, layer, choice: PromptChoice::Proceed });
     }
 }
 
@@ -103,6 +103,7 @@ pub(crate) fn activate_pixel(app: &mut PhotocraftApp, ctx: &egui::Context, layer
 struct MaskDoubleClickQuestion {
     document: DocId,
     layer: LayerId,
+    choice: PromptChoice,
 }
 
 impl StackDialog for MaskDoubleClickQuestion {
@@ -133,7 +134,23 @@ impl StackDialog for MaskDoubleClickQuestion {
     }
 
     fn confirm(&mut self, _: &egui::Context) -> Option<Self::Result> {
-        Some((*self, PromptChoice::Proceed))
+        Some((*self, self.choice))
+    }
+
+    fn json_fields(&self) -> Option<Value> {
+        Some(json!({"choice": self.choice}))
+    }
+
+    fn set_json_field(&mut self, _: &egui::Context, field: &str, value: Value) -> Result<(), String> {
+        if field != "choice" {
+            return Err(FieldRefusal::Unknown.message(field));
+        }
+        self.choice = match value.as_str() {
+            Some("proceed") => PromptChoice::Proceed,
+            Some("alternate") => PromptChoice::Alternate,
+            _ => return Err(FieldRefusal::Rejects(&value).message(field)),
+        };
+        Ok(())
     }
 }
 
