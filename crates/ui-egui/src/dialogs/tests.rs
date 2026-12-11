@@ -205,6 +205,28 @@ fn the_move_keeps_the_layers_to_files_quality_apart_from_the_dialogs_memory() {
     assert_eq!(prefs.dialogs.get(key), Some(&json!({"quality": 7.0})), "the quality stays where the dialog reads it");
 }
 
+/// A profile from before the move keeps the dialog's values under the command id: they reach the dialog's memory, the
+/// quality stays in the preferences, and a second run finds nothing more to move.
+#[test]
+fn the_move_gives_a_pre_move_layers_to_files_entry_to_the_dialogs_memory_and_keeps_its_quality() {
+    let host = Host::builder(AppInfo { id: "photocraft", name: "PhotoCraft", version: "0" }).settings(Arc::new(MemorySections::default())).build();
+    let key = crate::view_cmds::dialogs::LAYERS_TO_FILES;
+    let memory = Remembered::<toml::Table>::new(params::memory_scope(key));
+    let mut prefs = photocraft_engine::prefs::Preferences::default();
+    prefs.dialogs.insert(key.into(), json!({"format": "jpg", "visibleOnly": false, "trim": true, "quality": 4.0, "prefix": null}));
+    move_memories(&mut prefs, &host);
+    let saved = memory.recall(&host).expect("the dialog's values moved");
+    assert_eq!(saved.get("format"), Some(&toml::Value::String("jpg".into())));
+    assert_eq!(saved.get("visibleOnly"), Some(&toml::Value::Boolean(false)));
+    assert_eq!(saved.get("trim"), Some(&toml::Value::Boolean(true)));
+    assert!(!saved.contains_key("quality") && !saved.contains_key("prefix"), "the quality and nulls do not move");
+    assert_eq!(prefs.dialogs.get(key), Some(&json!({"quality": 4.0})));
+
+    memory.store(&host, &toml::Table::new());
+    move_memories(&mut prefs, &host);
+    assert_eq!(memory.recall(&host), Some(toml::Table::new()), "a second run moves nothing");
+}
+
 struct MarkA;
 struct MarkB;
 
