@@ -133,6 +133,7 @@ fn collect_kern_slots(line: &Line<'_>, para: &Para<'_>) -> Vec<KernSlot> {
         }
         line_runs.push(run.index());
         let hs = env.styles.get(gr.style().brush.0 as usize).map_or(1.0, scale_of);
+        let hidden = (!env.wraps).then(|| hidden_clusters(run, para));
         for c in run.visual_clusters() {
             let mut gl = c.glyphs();
             let first = gl.next().map(|g| g.id);
@@ -147,7 +148,11 @@ fn collect_kern_slots(line: &Line<'_>, para: &Para<'_>) -> Vec<KernSlot> {
                 coords: run.normalized_coords().to_vec(),
                 size: run.font_size(),
                 rtl: c.is_rtl(),
-                blank: first.is_none() || c.is_space_or_nbsp() || c.text_range().end <= para.prefix.len(),
+                blank: c.text_range().end <= para.prefix.len()
+                    || match &hidden {
+                        Some(h) => h.binary_search(&c.text_range().start).is_ok(),
+                        None => first.is_none() || c.is_space_or_nbsp(),
+                    },
                 upright: env.vertical && c.first_style().brush.1 != VClass::Rotate as u8,
                 advance: c.advance() * hs,
                 growth: c.advance() * (hs - 1.0),
@@ -156,6 +161,35 @@ fn collect_kern_slots(line: &Line<'_>, para: &Para<'_>) -> Vec<KernSlot> {
         }
     }
     slots
+}
+
+/// Format characters that join or separate their neighbours and have no ink of their own.
+fn invisible_joiner(ch: char) -> bool {
+    matches!(ch, '\u{200C}' | '\u{200D}' | '\u{2060}')
+}
+
+/// Point text: the starts, in ascending order, of the clusters of `run` that draw nothing, so a
+/// line ending in them hangs them like trailing spaces (#12326). These are spaces, invisible
+/// joiners and clusters without glyphs, except that a ligature continuation follows the cluster
+/// that starts its ligature: a joiner shaped into the ligature of a visible glyph keeps that
+/// glyph's advance inside the line.
+fn hidden_clusters(run: &Run<'_, RunBrush>, para: &Para<'_>) -> Vec<usize> {
+    let mut out = Vec::new();
+    let mut start_hidden = false;
+    for c in run.clusters() {
+        let range = c.text_range();
+        let hidden = if c.is_ligature_continuation() {
+            start_hidden
+        } else {
+            start_hidden = c.glyphs().next().is_none() || c.is_space_or_nbsp() || para.text_of(range.clone()).chars().all(invisible_joiner);
+            start_hidden
+        };
+        if hidden {
+            out.push(range.start);
+        }
+    }
+    out.sort_unstable();
+    out
 }
 
 /// Both characters of a pair kern optically: a mode change splits shaping runs, which ends
@@ -370,6 +404,20 @@ impl Para<'_> {
         }
     }
 
+    /// The unscaled advance of the line's trailing whitespace (`parley`'s measure), which is
+    /// outside its extent. Point text also hangs the trailing clusters that draw nothing but that
+    /// Parley does not count as whitespace, such as a space followed by an invisible joiner
+    /// (#12326). Lines with right-to-left clusters keep Parley's measure: it hangs their
+    /// whitespace on the left through the line offset.
+    fn trailing_blank(&self, slots: &[KernSlot], parley: f32) -> f32 {
+        if self.env.wraps || slots.iter().any(|s| s.rtl) {
+            return parley;
+        }
+        let ink_end = slots.iter().filter(|s| !s.blank).map(|s| s.text_range.end).max().unwrap_or(0);
+        let hung: f32 = slots.iter().filter(|s| s.blank && s.text_range.start >= ink_end).map(|s| s.advance - s.growth).sum();
+        hung.max(parley)
+    }
+
     /// The width the line may fill: its area slot's, else the box's.
     fn line_avail(&self, f: &LineFrame) -> Option<f32> {
         f.slot.map(|s| s.width).or(self.avail)
@@ -411,8 +459,8 @@ impl Para<'_> {
     pub(super) fn place_line(&self, optical: &mut crate::optical::Cache, out: &mut TextLayout, line: &Line<'_>, f: &LineFrame) {
         let env = self.env;
         let m = *line.metrics();
-        let adv = m.advance - m.trailing_whitespace;
         let slots = collect_kern_slots(line, self);
+        let adv = m.advance - self.trailing_blank(&slots, m.trailing_whitespace);
         let mut kern_px = self.kerning(optical, &slots);
         let (trailing_tabs, trailing_growth) = self.apply_tab_stops(&slots, &mut kern_px, f.index);
         let line_kern: f32 = kern_px.iter().sum::<f32>() - trailing_tabs;

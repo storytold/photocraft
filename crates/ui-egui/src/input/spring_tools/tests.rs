@@ -12,7 +12,7 @@ const DT: f32 = 1.0 / 60.0;
 
 /// The whole app with a 400×300 document at 100 %: the runtime takes the keys of a frame and reports the fired
 /// commands to the app in the next one, so every key event runs two frames (`key_event`).
-fn harness(tool: Tool) -> Harness<'static, PhotocraftApp> {
+fn harness(tool: Tool) -> Harness<'static, Box<PhotocraftApp>> {
     let mut h = Harness::builder().with_size(vec2(1000.0, 700.0)).with_step_dt(DT).with_max_steps(64).build_eframe(move |cc| {
         PhotocraftApp::setup_context(&cc.egui_ctx, Default::default());
         let mut app = PhotocraftApp::with_context(cc.egui_ctx.clone(), photocraft_engine::Session::new(), crate::Services::default());
@@ -32,43 +32,43 @@ fn harness(tool: Tool) -> Harness<'static, PhotocraftApp> {
 }
 
 /// The screen point of the document point (`x`, `y`) through the view the canvas shows.
-fn screen(h: &mut Harness<'static, PhotocraftApp>, x: f32, y: f32) -> Pos2 {
+fn screen(h: &mut Harness<'static, Box<PhotocraftApp>>, x: f32, y: f32) -> Pos2 {
     crate::canvas::testing::to_screen(h.state_mut(), [f64::from(x), f64::from(y)])
 }
 
 /// One key event with its modifiers, then two frames: the pass that takes the key and the one that runs its command.
-fn key_event(h: &mut Harness<'static, PhotocraftApp>, k: Key, pressed: bool, repeat: bool, m: Modifiers) {
+fn key_event(h: &mut Harness<'static, Box<PhotocraftApp>>, k: Key, pressed: bool, repeat: bool, m: Modifiers) {
     h.event(Event::ModifiersChanged(m));
     h.event(Event::Key { key: k, physical_key: None, pressed, repeat, modifiers: m });
     h.run_steps(2);
 }
 
-fn down(h: &mut Harness<'static, PhotocraftApp>, k: Key) {
+fn down(h: &mut Harness<'static, Box<PhotocraftApp>>, k: Key) {
     key_event(h, k, true, false, Modifiers::NONE);
 }
 
-fn up(h: &mut Harness<'static, PhotocraftApp>, k: Key) {
+fn up(h: &mut Harness<'static, Box<PhotocraftApp>>, k: Key) {
     key_event(h, k, false, false, Modifiers::NONE);
     h.run_steps(2);
 }
 
 /// Wait `secs` of input time.
-fn wait(h: &mut Harness<'static, PhotocraftApp>, secs: f64) {
+fn wait(h: &mut Harness<'static, Box<PhotocraftApp>>, secs: f64) {
     h.run_steps((secs / f64::from(DT)).ceil() as usize);
 }
 
-fn button(h: &mut Harness<'static, PhotocraftApp>, p: Pos2, pressed: bool, m: Modifiers) {
+fn button(h: &mut Harness<'static, Box<PhotocraftApp>>, p: Pos2, pressed: bool, m: Modifiers) {
     h.event(Event::PointerButton { pos: p, button: PointerButton::Primary, pressed, modifiers: m });
     h.run_steps(1);
 }
 
-fn move_to(h: &mut Harness<'static, PhotocraftApp>, x: f32, y: f32) {
+fn move_to(h: &mut Harness<'static, Box<PhotocraftApp>>, x: f32, y: f32) {
     let p = screen(h, x, y);
     h.event(Event::PointerMoved(p));
     h.run_steps(1);
 }
 
-fn click(h: &mut Harness<'static, PhotocraftApp>, x: f32, y: f32, m: Modifiers) {
+fn click(h: &mut Harness<'static, Box<PhotocraftApp>>, x: f32, y: f32, m: Modifiers) {
     move_to(h, x, y);
     let p = screen(h, x, y);
     button(h, p, true, m);
@@ -168,9 +168,10 @@ fn the_newest_letter_wins_and_release_restores_the_original() {
     let mut h = harness(Tool::Brush);
     down(&mut h, Key::E);
     down(&mut h, Key::L);
-    assert_eq!(h.state().ui.tool, Tool::Lasso);
+    // L picks the lasso slot's first tool, the Selection Brush (#20339).
+    assert_eq!(h.state().ui.tool, Tool::SelectionBrush);
     up(&mut h, Key::E);
-    assert_eq!(h.state().ui.tool, Tool::Lasso, "L is still held");
+    assert_eq!(h.state().ui.tool, Tool::SelectionBrush, "L is still held");
     up(&mut h, Key::L);
     assert_eq!(h.state().ui.tool, Tool::Brush);
 }
@@ -186,4 +187,34 @@ fn a_tool_picked_while_a_letter_is_held_stands() {
     up(&mut h, Key::E);
     assert_eq!(h.state().ui.tool, Tool::Lasso);
     assert_eq!(h.state().ui.spring, None);
+}
+
+#[test]
+fn releasing_a_held_bucket_key_commits_the_shown_background_mode_without_a_drag() {
+    for behind in [false, true] {
+        for background in [false, true] {
+            let mut h = harness(Tool::Brush);
+            h.state_mut().run("file.new", json!({"width": 40, "height": 30, "background": "white"})).unwrap();
+            if !background {
+                h.state_mut().run("layer.new.layer", json!({"name": "Pixels"})).unwrap();
+            }
+            h.state_mut().ui.remember_group_tool(Tool::PaintBucket);
+            h.state_mut().ui.tool_options.bucket_clear = !behind;
+            h.state_mut().ui.tool_options.bucket_behind = behind;
+            h.run_steps(3);
+            down(&mut h, Key::G);
+            wait(&mut h, SPRING_HOLD_SECS + 0.1);
+            assert_eq!(h.state().ui.tool, Tool::PaintBucket);
+            assert_eq!(h.state().ui.tool_options.bucket_clear, !behind);
+            assert_eq!(h.state().ui.tool_options.bucket_behind, behind);
+            up(&mut h, Key::G);
+            assert_eq!(h.state().ui.tool, Tool::Brush);
+            assert!(h.state().ui.spring.is_none());
+            assert_eq!(h.state().ui.tool_options.bucket_clear, !background && !behind);
+            assert_eq!(h.state().ui.tool_options.bucket_behind, !background && behind);
+            if background {
+                assert_eq!(h.state().ui.tool_options.bucket_blend_mode, photocraft_doc::BlendMode::Normal);
+            }
+        }
+    }
 }

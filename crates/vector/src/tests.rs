@@ -12,6 +12,22 @@ fn cov(path: &Path, rect: Rect) -> Vec<f32> {
     path_coverage(path, rect)
 }
 
+/// Shape Burst only means something in a stroke: a shape fill carrying it is laid out and sampled
+/// as Linear, snapping included.
+#[test]
+fn a_shape_burst_fill_samples_like_a_linear_one() {
+    let fill = |style| Fill::gradient(vec![(0.0, Color::BLACK), (1.0, Color::WHITE)], 30.0, 1.0, style, false);
+    let frame = (0.0, 0.0, 4.0, 4.0);
+    let burst = Paint::from_fill(&fill(photocraft_doc::GradientStyle::ShapeBurst), frame, frame);
+    let linear = Paint::from_fill(&fill(photocraft_doc::GradientStyle::Linear), frame, frame);
+    for y in 0..4 {
+        for x in 0..4 {
+            let (x, y) = (f64::from(x) + 0.5, f64::from(y) + 0.5);
+            assert_eq!(burst.at(x, y), linear.at(x, y), "({x},{y})");
+        }
+    }
+}
+
 #[test]
 fn circle_area_matches_analytic() {
     for r in [3.3, 10.0, 47.5, 200.25] {
@@ -238,6 +254,26 @@ fn render_shape_formats_and_paint() {
 }
 
 #[test]
+fn native_cmyk_shape_drops_invisible_ink_in_alpha_free_output() {
+    let ink = [1.0, 0.0, 0.0, 0.0];
+    let canvas = Rect::new(0, 0, 20, 20);
+    let format = PixelFormat::new(ColorMode::Cmyk, SampleType::U8, false);
+    let mut shape = ShapeLayer {
+        path: shapes::rect(2.0, 2.0, 10.0, 10.0),
+        fill: Some(Fill::Solid(Color { mode: ColorMode::Cmyk, c: ink, alpha: 0.0 })),
+        ..Default::default()
+    };
+
+    let transparent = render_shape(&shape, format, canvas);
+    assert_eq!(transparent.pixel(7, 7), vec![0.0; 4]);
+    assert!(transparent.content_bounds().is_empty());
+
+    shape.fill = Some(Fill::Solid(Color { mode: ColorMode::Cmyk, c: ink, alpha: 1.0 }));
+    let opaque = render_shape(&shape, format, canvas);
+    assert_eq!(opaque.pixel(7, 7), ink);
+}
+
+#[test]
 fn gradient_fill_spans_bounds() {
     let sh = ShapeLayer {
         path: shapes::rect(0.0, 0.0, 100.0, 10.0),
@@ -272,6 +308,7 @@ fn gradient_midpoints_opacity_stops_offset_and_sorted_stops() {
         offset,
         dither: false,
         align: true,
+        interpolation: None,
     };
     // Midpoint 0.25: the colour is half-way at t = 0.25 (pixel 25).
     let px = grad(g(vec![0.25], vec![], (0.0, 0.0), vec![(0.0, Color::BLACK), (1.0, Color::WHITE)]), Rect::new(0, 0, 100, 10));
@@ -301,6 +338,7 @@ fn gradient_without_align_with_layer_uses_the_canvas_frame() {
         offset: (0.0, 0.0),
         dither: false,
         align,
+        interpolation: None,
     };
     // Aligned: the 100-px path bounds are the frame, pixel 55 sits at t = 0.55.
     let px = grad(g(true), canvas);
@@ -323,6 +361,7 @@ fn gradient_dither_is_deterministic_and_one_level() {
         offset: (0.1, -0.1),
         dither,
         align: true,
+        interpolation: None,
     };
     let a = grad(g(true), Rect::new(0, 0, 100, 10));
     let b = grad(g(true), Rect::new(0, 0, 100, 10));
@@ -613,6 +652,16 @@ fn gradient_stops_are_found_by_bisection_and_agree_with_a_scan() {
         sample_color(&many, &[], 0.9 + i as f32 * 1e-7);
     }
     assert!(started.elapsed().as_secs() < 5, "{:?}", started.elapsed());
+}
+
+#[test]
+fn feathered_fill_plane_is_bounded_by_the_mask_budget() {
+    // 512 MiB / 12 bytes a pixel: about 44.7 Mpx.
+    assert!(fits_feather_budget(6000, 7000));
+    assert!(!fits_feather_budget(7000, 7000));
+    // Two contours at opposite corners of a 300000 px canvas.
+    assert!(!fits_feather_budget(300_000, 300_000));
+    assert!(!fits_feather_budget(usize::MAX, usize::MAX));
 }
 
 /// Cancellable coverage preserves curved boolean geometry, and discards partial scanlines.

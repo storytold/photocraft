@@ -25,7 +25,7 @@ fn mods_of(m: Modifiers) -> Mods {
 }
 
 /// A 200 × 100 document, red on the left half and green on the right, the foreground blue and `tool`'s brush at 40 px.
-fn app(tool: Tool) -> PhotocraftApp {
+fn app(tool: Tool) -> Box<PhotocraftApp> {
     let mut app = PhotocraftApp::new(photocraft_engine::Session::new(), Default::default());
     app.run("file.new", json!({"width": 200, "height": 100, "background": "white"})).unwrap();
     app.run("layer.new.layer", json!({})).unwrap();
@@ -127,7 +127,7 @@ fn rows() -> Vec<Row> {
     use PointerButton::{Primary, Secondary};
     let mut rows = Vec::new();
     // Control+Alt with the primary button resizes every brush tool and Quick Selection.
-    let resizing: Vec<Tool> = Tool::ALL.into_iter().filter(|t| PaintResize::takes(*t, Primary, mods_of(ctrl_alt()))).collect();
+    let resizing: Vec<Tool> = Tool::ALL.into_iter().filter(|t| PaintResize::takes(&app(*t), Primary, mods_of(ctrl_alt()))).collect();
     assert!(resizing.len() > 10 && resizing.contains(&Tool::Brush) && resizing.contains(&Tool::Eraser) && resizing.contains(&Tool::CloneStamp));
     assert!(resizing.contains(&Tool::QuickSelection) && resizing.contains(&Tool::Pencil) && resizing.contains(&Tool::BackgroundEraser));
     for tool in resizing {
@@ -197,7 +197,7 @@ fn resize_chords_and_alt_sampling_route_by_tool() {
 #[test]
 fn other_tools_and_strokes_in_progress_are_untouched() {
     use PointerButton::Primary;
-    assert!(!PaintResize::takes(Tool::Move, Primary, mods_of(ctrl_alt())), "the Move tool has no brush");
+    assert!(!PaintResize::takes(&app(Tool::Move), Primary, mods_of(ctrl_alt())), "the Move tool has no brush");
     let mut a = app(Tool::Move);
     let j0 = a.session.journal.len();
     drive(&mut a, Primary, [10.0, 10.0], [10.0, 10.0], ctrl_alt());

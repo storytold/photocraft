@@ -16,7 +16,7 @@ use crate::state::Tool;
 const SAVED: &str = "Path 1";
 
 /// A saved path of two squares (the second combined), targeted, with Direct Selection.
-fn app() -> PhotocraftApp {
+fn app() -> Box<PhotocraftApp> {
     let mut app = PhotocraftApp::new(photocraft_engine::Session::new(), crate::Services::default());
     app.run("file.new", json!({"width": 400, "height": 300})).unwrap();
     app.sync_views();
@@ -32,10 +32,10 @@ fn saved(app: &PhotocraftApp) -> Path {
 }
 
 /// The vector tools' options bar for `tool`, laid out once.
-fn bar(app: PhotocraftApp, tool: Tool) -> Harness<'static, PhotocraftApp> {
+fn bar(app: Box<PhotocraftApp>, tool: Tool) -> Harness<'static, Box<PhotocraftApp>> {
     let ctx = app.ctx().clone();
     let mut h = Harness::builder().with_size(vec2(1400.0, 400.0)).with_context(ctx).build_ui_state(
-        move |ui, app: &mut PhotocraftApp| {
+        move |ui, app: &mut Box<PhotocraftApp>| {
             if ui.ctx().fonts(|f| f.families().contains(&egui::FontFamily::Name("medium".into()))) {
                 ui.horizontal(|ui| crate::vector_ui::options_bar(app, ui, tool));
             }
@@ -47,7 +47,7 @@ fn bar(app: PhotocraftApp, tool: Tool) -> Harness<'static, PhotocraftApp> {
     h
 }
 
-fn open_path_operations(h: &mut Harness<'_, PhotocraftApp>) {
+fn open_path_operations(h: &mut Harness<'_, Box<PhotocraftApp>>) {
     h.get_by_label("Path operations").click();
     h.run_steps(3);
 }
@@ -75,15 +75,22 @@ fn new_layer_stays_greyed_with_the_pen_in_shape_mode() {
     assert_eq!(h.get_by_label("Combine Shapes").accesskit_node().toggled(), Some(Toggled::True), "not the greyed New Layer");
 }
 
-/// With a saved path targeted both tools draw Path operations at the same place.
+/// With a saved path targeted both tools draw Path operations; Path Selection's bar has Select: (#13272) before it,
+/// which Direct Selection's picking does not read, so its bar leaves it out and Path operations comes first.
 #[test]
 fn the_bar_matches_path_selection_without_a_shape_layer() {
-    let x = |tool: Tool| {
+    let bar_of = |tool: Tool| {
         let mut app = app();
         app.ui.tool = tool;
-        bar(app, tool).get_by_label("Path operations").rect().min.x
+        let h = bar(app, tool);
+        let x = h.get_by_label("Path operations").rect().min.x;
+        let select = h.query_by_label("Select:").is_some();
+        (x, select)
     };
-    assert_eq!(x(Tool::DirectSelection), x(Tool::PathSelection));
+    let (direct_x, direct_select) = bar_of(Tool::DirectSelection);
+    let (path_x, path_select) = bar_of(Tool::PathSelection);
+    assert!(path_select && !direct_select, "only Path Selection's bar has Select:");
+    assert!(direct_x < path_x, "Path operations leads Direct Selection's bar: {direct_x} against {path_x}");
 }
 
 /// A shape layer of two squares at `y`, 80 px each, active; its id.
@@ -134,7 +141,7 @@ fn a_picked_operation_acts_on_the_component_with_a_selected_anchor() {
     assert_eq!(saved(app).subpaths.iter().map(|s| s.op).collect::<Vec<_>>(), [PathOp::Combine, PathOp::Subtract]);
     assert_eq!(app.session.active().unwrap().history.past_len(), steps + 1);
     assert_eq!(app.ui.direct_selection.anchors, [[1, 1]], "the anchor stays selected");
-    assert_eq!(app.ui.tool_options.pen_path_op, "subtract", "the tool keeps it for the next path, as Path Selection does");
+    assert_eq!(app.ui.tool_options.pen_path_op, "subtract", "the tool keeps it for the next path (Direct Selection, not measured in #13290)");
 }
 
 /// The saved path is targeted, but the anchor is selected on the shape layer: Merge Shape

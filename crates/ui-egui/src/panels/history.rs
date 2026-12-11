@@ -16,7 +16,7 @@ pub(super) fn history(app: &mut PhotocraftApp, ui: &mut egui::Ui) {
     let events = {
         let shown: &PhotocraftApp = app;
         let st = shown.session.active();
-        let rows = st.map(rows).unwrap_or_default();
+        let rows: std::sync::Arc<[HistoryRow]> = st.map_or_else(|| Vec::new().into(), |st| shown.doc_queries.history_rows(&shown.session, st, || rows(st)));
         let thumbs = st.map(|st| SnapshotThumbs::new(shown, st.doc.id));
         let mut panel =
             HistoryPanel::new(&rows, current_key(shown)).source(st.and_then(source_key)).can_delete(|key| can_delete(shown, key)).footer(footer(shown));
@@ -38,15 +38,28 @@ pub(super) fn history(app: &mut PhotocraftApp, ui: &mut egui::Ui) {
 /// oldest to newest ending with the current one, then the redo states, next redo first. A state's key is
 /// its row id, which stays when the states before it go.
 pub(crate) fn rows(st: &photocraft_engine::DocState) -> Vec<HistoryRow> {
-    let mut rows: Vec<HistoryRow> = st.snapshots.iter().map(|snap| HistoryRow::snapshot(snap.id, snap.name.clone())).collect();
+    let mut rows: Vec<HistoryRow> = st.snapshots().iter().map(|snap| HistoryRow::snapshot(snap.id, snap.name.clone())).collect();
     let past = st.history.past_len();
     let labels = st.history.entries().into_iter().chain(st.history.redo_labels().map(str::to_string));
     for (i, label) in labels.enumerate() {
         let Some(id) = st.history.row_id(i) else { continue };
+        // The icon follows the engine's stable English name; only the text the panel shows is translated.
         let icon = step_icon(&label);
-        rows.push(HistoryRow::state(id, label).icon(icon).redo(i > past));
+        rows.push(HistoryRow::state(id, step_text(&label)).icon(icon).redo(i > past));
     }
     rows
+}
+
+/// The text a state row shows for the engine's step name `label`: the application-owned names of the Content-Aware Move
+/// tool are translated (each spelled out so `cargo xtask i18n-coverage` lists it); every other name is shown as the
+/// engine wrote it. Snapshot names are the user's own and never pass through here. It matches on the label text, so a
+/// script that passes the same `historyName` gets the translated text too.
+pub(crate) fn step_text(label: &str) -> String {
+    match label {
+        "Content-Aware Move Tool" => tl!("Content-Aware Move Tool").to_string(),
+        "Content-Aware Move Selection" => tl!("Content-Aware Move Selection").to_string(),
+        other => other.to_string(),
+    }
 }
 
 /// The row shown selected: the selected snapshot, else the current state (Photoshop highlights one row).
@@ -58,8 +71,8 @@ fn current_key(app: &PhotocraftApp) -> Option<HistoryKey> {
     st.history.row_id(st.history.past_len()).map(HistoryKey::State)
 }
 
-/// The row that is the History Brush's source.
-fn source_key(st: &photocraft_engine::DocState) -> Option<HistoryKey> {
+/// The row that is the History Brush's source: the open snapshot by default (#12845).
+pub(crate) fn source_key(st: &photocraft_engine::DocState) -> Option<HistoryKey> {
     match photocraft_engine::history_source_cmds::source(st)? {
         HistorySource::State(row) => st.history.row_id(row).map(HistoryKey::State),
         HistorySource::Snapshot(id) => Some(HistoryKey::Snapshot(id)),
@@ -71,7 +84,7 @@ fn source_key(st: &photocraft_engine::DocState) -> Option<HistoryKey> {
 pub(crate) fn can_delete(app: &PhotocraftApp, key: &HistoryKey) -> bool {
     let Some(st) = app.session.active() else { return false };
     match *key {
-        HistoryKey::Snapshot(id) => st.snapshots.iter().any(|snap| snap.id == id),
+        HistoryKey::Snapshot(id) => st.snapshots().iter().any(|snap| snap.id == id),
         HistoryKey::State(id) => match st.history.row_of(id) {
             None | Some(0) => false,
             Some(row) if row > st.history.past_len() => st.history.non_linear && app.session.is_enabled("history.deleteState"),
@@ -221,14 +234,14 @@ pub(crate) fn apply(app: &mut PhotocraftApp, event: HistoryEvent) {
 pub(crate) fn step_icon(step: &str) -> IconId {
     IconId::new(match step {
         s if s.contains("Brush") || s.contains("Eraser") => "brush",
-        // Applying a patch edits pixels; only the Patch tool's lasso is a selection step.
-        "Patch Selection" => "adjustments",
+        // Applying a patch or a content-aware move edits pixels; only these tools' lassos are selection steps.
+        "Patch Selection" | "Content-Aware Move Selection" => "adjustments",
         // The Layers panel's controls (layer.setProps).
-        "Opacity Change" | "Fill Opacity Change" | "Blending Change" => "layers",
+        "Master Opacity Change" | "Fill Opacity Change" | "Blending Change" => "layers",
         s if s.contains("Layer") => "layers",
         s if s.contains("Select") || s.contains("Marquee") || s.contains("Deselect") || s.contains("Lasso") => "rect_dashed",
-        // The selections the Patch tool draws (select.lasso's historyName).
-        "Patch Tool" => "rect_dashed",
+        // The selections the Patch and Content-Aware Move tools draw (select.lasso's historyName).
+        "Patch Tool" | "Content-Aware Move Tool" => "rect_dashed",
         s if s.contains("Fill") => "paint_bucket",
         // The opening state: "Open" for a file, "New" for a document from File › New (#14029).
         "Open" | "New" => "image",
@@ -260,7 +273,7 @@ pub(crate) fn select_snapshot(app: &mut PhotocraftApp, id: u64) {
 pub(crate) fn selected_snapshot(app: &PhotocraftApp) -> Option<u64> {
     let st = app.session.active()?;
     let (doc, id, spot) = app.ui.history_snapshot.as_ref()?;
-    (*doc == st.doc.id && *spot == history_spot(st) && st.snapshots.iter().any(|snap| snap.id == *id)).then_some(*id)
+    (*doc == st.doc.id && *spot == history_spot(st) && st.snapshots().iter().any(|snap| snap.id == *id)).then_some(*id)
 }
 
 /// Drops a selection that no longer holds, so the history returning to the same spot later does not
@@ -270,3 +283,7 @@ fn forget_stale_selection(app: &mut PhotocraftApp) {
         app.ui.history_snapshot = None;
     }
 }
+
+#[cfg(test)]
+#[path = "layers_opacity_history_name_tests.rs"]
+mod layers_opacity_history_name_tests;

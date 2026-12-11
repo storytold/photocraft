@@ -73,7 +73,32 @@ fn salt(app: &PhotocraftApp) -> Option<(DocId, u64, Tool)> {
 fn box_shows(app: &PhotocraftApp) -> bool {
     app.ui.transform.is_none()
         && app.ui.view.shows(app.ui.view.show.target_path)
-        && matches!(app.ui.tool, Tool::PathSelection | Tool::Rectangle | Tool::EllipseShape | Tool::Triangle | Tool::Polygon | Tool::Star | Tool::Line)
+        && matches!(
+            app.ui.tool,
+            Tool::PathSelection | Tool::Rectangle | Tool::EllipseShape | Tool::Triangle | Tool::Polygon | Tool::Star | Tool::Line | Tool::CustomShape
+        )
+}
+
+/// The shape layers the box or a corner widget is editing: the selected shape layers while one of them holds a press.
+/// They are not snap targets, so a handle does not snap to the starting edges and centres of the shapes it scales.
+pub(crate) fn pressed_layers(app: &PhotocraftApp) -> Vec<LayerId> {
+    if !editing(app) {
+        return Vec::new();
+    }
+    let mut layers: Vec<LayerId> = if box_shows(app) {
+        selection(app, live_line(app).is_some()).map(|(layers, _)| layers.into_iter().map(LayerId).collect()).unwrap_or_default()
+    } else {
+        Vec::new()
+    };
+    // The corner widgets show without the box (Target Path hidden, the Move tool) and beside other layers in a mixed
+    // selection: the shapes they round are not targets either.
+    for target in corner_targets(app) {
+        let id = LayerId(target.key);
+        if !layers.contains(&id) {
+            layers.push(id);
+        }
+    }
+    layers
 }
 
 /// The selected shape layers and the box round their paths `[x0, y0, x1, y1]`. `None` unless at least
@@ -85,9 +110,19 @@ fn selection(app: &PhotocraftApp, flat_ok: bool) -> Option<(Vec<u64>, [f64; 4])>
     if ids.is_empty() {
         return None;
     }
+    // #13472: with the Custom Shape tool, the box goes on the layer that tool last placed, and on no other
+    // selection. A placed custom shape is a plain path shape in the document, like a Pen or Make Shape one,
+    // so those layers keep today's no-box look with this tool (not measured); the placement record lives in
+    // the Shapes panel's state, set by the tool's own drag.
+    if app.ui.tool == Tool::CustomShape {
+        let (doc, placed) = app.ui.presets_ui.placed_custom_shape?;
+        if st.doc.id != doc || ids != [LayerId(placed)] {
+            return None;
+        }
+    }
     let mut layers = Vec::with_capacity(ids.len());
     let mut rect: Option<[f64; 4]> = None;
-    for id in ids {
+    for &id in ids {
         let l = st.doc.layer(id)?;
         let LayerContent::Shape(sh) = &l.content else { return None };
         let (x0, y0, x1, y1) = sh.path.control_bounds()?;
@@ -335,7 +370,8 @@ pub(crate) fn corner_targets(app: &PhotocraftApp) -> Vec<CornerTarget> {
     let Some(st) = app.session.active() else { return Vec::new() };
     let mut out: Vec<CornerTarget> = st
         .selected_layers()
-        .into_iter()
+        .iter()
+        .copied()
         .filter_map(|id| {
             let l = st.doc.layer(id)?;
             let LayerContent::Shape(sh) = &l.content else { return None };
