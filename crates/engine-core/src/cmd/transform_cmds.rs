@@ -39,6 +39,12 @@ pub fn moves_whole(layer: &Layer) -> bool {
     matches!(layer.content, LayerContent::Group(_) | LayerContent::Text(_) | LayerContent::Shape(_) | LayerContent::Smart(_))
 }
 
+/// Does a transform of `layer` move editable type: a type layer, or a group holding one at any
+/// depth? Type keeps its transform, which is affine, so Distort and Perspective refuse it (#6069).
+pub fn holds_type(layer: &Layer) -> bool {
+    matches!(layer.content, LayerContent::Text(_)) || layer.children().is_some_and(|children| children.iter().any(holds_type))
+}
+
 /// Does a transform of the layers `ids` take the selection outline along? Only when one of them
 /// moves just its selected pixels: layers that [move whole](moves_whole) leave the selection where
 /// it is, as the reference application's Free Transform of a shape does (#21860).
