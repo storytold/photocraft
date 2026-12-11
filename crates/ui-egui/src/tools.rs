@@ -19,6 +19,7 @@ pub mod eyedropper_ui;
 pub mod frame_tool;
 pub mod gradient_ui;
 pub mod magnetic_lasso_ui;
+pub mod mask_task_bar;
 pub mod move_box;
 pub mod move_distance;
 pub mod move_hover;
