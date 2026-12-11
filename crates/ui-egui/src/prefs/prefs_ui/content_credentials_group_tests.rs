@@ -129,17 +129,17 @@ fn ok_stores_the_group_and_cancel_leaves_it_unchanged() {
     let mut h = window("none", true);
     click(&mut h, Role::CheckBox, ASK_CHECKBOX);
     click(&mut h, Role::RadioButton, ALL);
-    assert_eq!(stored(&h), json!({"document": "none", "askWhenOpening": true}), "nothing is written before OK");
+    assert_eq!(stored(&h), json!({"document": "none", "askWhenOpening": true, "export": "none"}), "nothing is written before OK");
     h.get_by_label("Cancel").click();
     h.run_steps(4);
-    assert_eq!(stored(&h), json!({"document": "none", "askWhenOpening": true}), "Cancel");
+    assert_eq!(stored(&h), json!({"document": "none", "askWhenOpening": true, "export": "none"}), "Cancel");
 
     let mut h = window("none", true);
     click(&mut h, Role::CheckBox, ASK_CHECKBOX);
     click(&mut h, Role::RadioButton, SAVED);
     h.get_by_label("OK").click();
     h.run_steps(4);
-    assert_eq!(stored(&h), json!({"document": "saved", "askWhenOpening": false}), "OK");
+    assert_eq!(stored(&h), json!({"document": "saved", "askWhenOpening": false, "export": "none"}), "OK");
 
     // Reopened, the page shows the stored values.
     crate::prefs_ui::open_preferences(h.state_mut(), "historyLog");

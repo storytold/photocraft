@@ -94,6 +94,12 @@ choice!(
     /// Credentials. `saved`: saved documents that already have them; `all`: those and new documents.
     CredentialsDocuments { None = "none", Saved = "saved", All = "all" } default None
 );
+choice!(
+    /// History & Content Credentials › Content Credentials (Beta): Export As Options (#16840): what Export As offers
+    /// first for a document with Content Credentials on. `attach`: attach them to a JPG or PNG file. No cloud choice:
+    /// PhotoCraft has no Content Credentials cloud.
+    CredentialsExport { None = "none", Attach = "attach" } default None
+);
 choice!(Ask { Always = "always", Never = "never", Ask = "ask" } default Always);
 choice!(QuickExportFormat { Png = "png", Jpg = "jpg", Gif = "gif", Webp = "webp", Exr = "exr" } default Png);
 choice!(ExportLocation { Ask = "ask", SameFolder = "sameFolder" } default Ask);
@@ -652,11 +658,13 @@ pub struct ContentCredentials {
     pub document: CredentialsDocuments,
     /// "Enable collecting attribution and history data: Ask when opening", offered with `none` only.
     pub ask_when_opening: bool,
+    /// Export As Options (#16840): the Content Credentials choice Export As opens with on a document that has them on.
+    pub export: CredentialsExport,
 }
 
 impl Default for ContentCredentials {
     fn default() -> Self {
-        Self { document: CredentialsDocuments::None, ask_when_opening: true }
+        Self { document: CredentialsDocuments::None, ask_when_opening: true, export: CredentialsExport::None }
     }
 }
 

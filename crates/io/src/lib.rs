@@ -454,6 +454,10 @@ pub struct ExportOptions {
     /// A document save (File › Save, Save As, Save a Copy), not an export: a document with Content Credentials on gets
     /// [`CONTENT_CREDENTIALS_NOT_ATTACHED`] among the warnings (#16838). Off by default, so exports are unchanged.
     pub document_save: bool,
+    /// Export As › Content Credentials (Beta): Attach to file (#16840), set by Export As only for a document with
+    /// Content Credentials on. A JPG or PNG export gets [`CONTENT_CREDENTIALS_NOT_ATTACHED_TO_EXPORT`] among the
+    /// warnings until the C2PA writer exists (#1050); other formats can't carry them and are unchanged. Off by default.
+    pub attach_content_credentials: bool,
 }
 
 impl Default for ExportOptions {
@@ -476,6 +480,7 @@ impl Default for ExportOptions {
             pdf_spot_plates: true,
             pcraft_full_composite: false,
             document_save: false,
+            attach_content_credentials: false,
         }
     }
 }
@@ -1264,6 +1269,12 @@ fn checked_stages(
 pub const CONTENT_CREDENTIALS_NOT_ATTACHED: &str =
     "Content Credentials could not be attached: PhotoCraft cannot write them yet, so the file was saved without them.";
 
+/// The warning of an Export As to JPG or PNG with Attach to file chosen ([`ExportOptions::attach_content_credentials`],
+/// #16840): PhotoCraft cannot write the C2PA manifest yet (#1050), so the file is written without them and the export
+/// says so rather than reporting a plain success.
+pub const CONTENT_CREDENTIALS_NOT_ATTACHED_TO_EXPORT: &str =
+    "Content Credentials could not be attached: PhotoCraft cannot write them yet, so the file was exported without them.";
+
 /// Run `f` with an interrupt whose progress `0..=1` fills `lo..=hi` of `ctl`'s (same cancellation).
 pub(crate) fn with_span<R>(ctl: &photocraft_raster::Interrupt, lo: f32, hi: f32, f: impl FnOnce(&photocraft_raster::Interrupt) -> R) -> R {
     let cancelled = || ctl.cancelled();
@@ -1399,7 +1410,9 @@ fn export_stages_with_renderer(
         }
         return Ok(res.into());
     }
-    flat::export_flat_with_renderer(doc, format, opts, ctl, renderer).map(EncodedExport::from)
+    let mut r = flat::export_flat_with_renderer(doc, format, opts, ctl, renderer)?;
+    flat::attach_content_credentials(format, opts, &mut r.warnings);
+    Ok(r.into())
 }
 
 /// The flattened document at its canvas size, in 8-bit RGBA like a `.pcraft` file's two previews,

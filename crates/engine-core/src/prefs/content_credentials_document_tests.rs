@@ -31,7 +31,7 @@ fn the_page_and_menu_entry_read_history_and_content_credentials() {
 #[test]
 fn defaults_are_none_and_ask_when_opening() {
     let mut s = crate::session();
-    assert_eq!(credentials(&mut s), json!({"document": "none", "askWhenOpening": true}));
+    assert_eq!(credentials(&mut s), json!({"document": "none", "askWhenOpening": true, "export": "none"}));
     // The History Log settings are where they were.
     let log = s.execute("prefs.get", json!({})).unwrap()["historyLog"].clone();
     assert_eq!(log["enabled"], json!(false));
@@ -58,7 +58,7 @@ fn an_unknown_value_is_an_error_and_changes_nothing() {
     }
     assert!(set(&mut s, "historyLog.contentCredentials.askWhenOpening", json!("yes")).is_err());
     assert!(set(&mut s, "historyLog.contentCredentials.other", json!(true)).is_err());
-    assert_eq!(credentials(&mut s), json!({"document": "saved", "askWhenOpening": true}));
+    assert_eq!(credentials(&mut s), json!({"document": "saved", "askWhenOpening": true, "export": "none"}));
 }
 
 #[test]
@@ -67,7 +67,7 @@ fn reset_section_restores_the_defaults() {
     set(&mut s, "historyLog.contentCredentials.document", json!("all")).unwrap();
     set(&mut s, "historyLog.contentCredentials.askWhenOpening", json!(false)).unwrap();
     s.execute("prefs.reset", json!({"path": "historyLog"})).unwrap();
-    assert_eq!(credentials(&mut s), json!({"document": "none", "askWhenOpening": true}));
+    assert_eq!(credentials(&mut s), json!({"document": "none", "askWhenOpening": true, "export": "none"}));
 }
 
 #[test]
