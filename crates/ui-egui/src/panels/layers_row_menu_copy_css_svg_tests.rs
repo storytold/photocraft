@@ -28,7 +28,6 @@ fn target(id: LayerId) -> MenuTarget<LayerId> {
 
 fn menu(app: &PhotocraftApp, target: &MenuTarget<LayerId>) -> Vec<Entry<String>> {
     let tree = PhotoLayers::new(app, app.session.active().unwrap(), &Default::default(), false, None);
-    assert!(tree.label_colors_in_menu(target), "this row keeps the panel's Label Color submenu");
     row_menu(app, &tree, target)
 }
 
@@ -43,15 +42,19 @@ fn the_copy_css_block_sits_after_rename_and_follows_the_layer_menu_state() {
     app.run("shape.create", json!({"kind": "rect", "rect": [10, 10, 15, 12], "fill": "#00ff00"})).unwrap();
     let shape = active(&app);
 
-    let rows = menu(&app, &target(shape));
-    let copies_at = rows.len() - 3;
+    let tree = PhotoLayers::new(&app, app.session.active().unwrap(), &Default::default(), false, None);
+    let shape_row = target(shape);
+    assert!(tree.label_colors_in_menu(&shape_row), "the shape keeps the panel's Label Color submenu");
+    assert!(!tree.label_colors_in_menu(&target(background)), "the Background name row omits Label Color");
+    let rows = row_menu(&app, &tree, &shape_row);
+    let copies_at = rows.len() - 2;
     assert!(rows[..copies_at].iter().any(|entry| entry.value().map(String::as_str) == Some(RENAME)), "Rename precedes the Copy CSS block");
     let tail = &rows[copies_at..];
     assert!(tail[0].is_separator());
     assert_eq!(tail[1].value().map(String::as_str), Some(COPY_CSS));
     assert_eq!(tail[1].label().as_str(), "Copy CSS");
     assert!(tail[1].is_enabled());
-    assert!(tail[2].is_separator(), "Label Color follows this separator");
+    assert!(!rows[copies_at - 1].is_separator(), "only one separator precedes Copy CSS");
 
     let mut thumbnail = target(shape);
     thumbnail.part = Some(LayerPart::Pixels);

@@ -1072,7 +1072,10 @@ pub(crate) fn row_menu_rows(app: &PhotocraftApp, tree: &PhotoLayers, target: &Me
                 && !l.is_group()
                 && let Some(css) = commands(vec![Some(("Copy CSS", photocraft_engine::layer_css_cmds::ID))], false, Some(l)).pop()
             {
-                out.extend([Entry::separator(), css, Entry::separator()]);
+                if out.last().is_some_and(Entry::is_item) {
+                    out.push(Entry::separator());
+                }
+                out.push(css);
             }
             let clipping_mask =
                 out.iter().position(|entry| matches!(entry.value().map(String::as_str), Some("layer.createClippingMask" | "layer.releaseClippingMask")));
