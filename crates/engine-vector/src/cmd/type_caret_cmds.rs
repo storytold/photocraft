@@ -93,6 +93,12 @@ fn doc_point(aff: Affine, x: f32, y: f32, cmd: &str) -> Result<[f64; 2]> {
 }
 
 impl Frame {
+    /// On one of the laid-out lines, the Type tool's first choice among overlapping layers.
+    fn on_line(&self, x: f64, y: f64) -> bool {
+        let (tx, ty) = to_text(self.transform, x, y);
+        photocraft_text::text_point_on_line(&self.layout, tx, ty)
+    }
+
     /// Same hit as the Type tool, without its zoom slop: the laid-out line boxes or the rendered ink.
     fn contains(&self, x: f64, y: f64) -> bool {
         let (tx, ty) = to_text(self.transform, x, y);
@@ -101,7 +107,8 @@ impl Frame {
     }
 }
 
-/// Topmost visible type layer under the point. `walk` is bottom-up; the Type tool hits the top first.
+/// Topmost visible type layer under the point, as the Type tool picks it: one with a line there
+/// first, then one whose bounds hold it (#16612). `walk` is bottom-up; the Type tool hits the top first.
 fn topmost(doc: &Document, x: f64, y: f64) -> Option<Frame> {
     let mut ids: Vec<LayerId> = doc
         .walk()
@@ -110,10 +117,17 @@ fn topmost(doc: &Document, x: f64, y: f64) -> Option<Frame> {
         .map(|(_, _, layer)| layer.id)
         .collect();
     ids.reverse();
-    ids.into_iter().find_map(|id| {
-        let f = frame(doc, id, "type.hitTest").ok()?;
-        f.contains(x, y).then_some(f)
-    })
+    let mut bounds = None;
+    for id in ids {
+        let Ok(f) = frame(doc, id, "type.hitTest") else { continue };
+        if f.on_line(x, y) {
+            return Some(f);
+        }
+        if bounds.is_none() && f.contains(x, y) {
+            bounds = Some(f);
+        }
+    }
+    bounds
 }
 
 /// Line-space column for a document x. Translate and scale keep that x as the same column on
@@ -447,6 +461,30 @@ mod tests {
         for mov in ["wordNext", "wordPrev", "lineNext", "linePrev", "lineStart", "lineEnd", "start", "end"] {
             assert_eq!(go(&mut s, empty, 0, mov, None), 0, "{mov}");
         }
+    }
+
+    /// #16612: beside a short last line, inside the upper layer's bounds but off its lines, the lower text there is hit.
+    #[test]
+    fn automatic_hit_test_prefers_a_line_below_to_the_bounds_above() {
+        let mut s = session();
+        let mid = |s: &mut Session, layer: u64, index: usize| {
+            let c = s.execute("type.caret", json!({"layer": layer, "index": index})).unwrap();
+            let at = |i: usize, k: usize| c["segment"][i][k].as_f64().unwrap();
+            [(at(0, 0) + at(1, 0)) / 2.0, (at(0, 1) + at(1, 1)) / 2.0]
+        };
+        let upper = create(&mut s, json!({"x": 50, "y": 80, "text": "A much wider first line\nI", "size": 24, "font": "Inter"}));
+        let first = mid(&mut s, upper, 0);
+        let wide_end = mid(&mut s, upper, 23)[0];
+        let short_end = mid(&mut s, upper, 25);
+        // Same style: made at y = 80 its line would sit on the upper's first; shifted down by a line it sits on the second.
+        let lower = create(&mut s, json!({"x": short_end[0] + 30.0, "y": 80.0 + short_end[1] - first[1], "text": "lo", "size": 24, "font": "Inter"}));
+        s.execute("layer.arrange.sendBackward", json!({"layer": lower})).unwrap();
+        let [x, y] = mid(&mut s, lower, 1);
+        assert!(x > short_end[0] && x < wide_end, "the point is beside the short line, under the wide one");
+
+        assert_eq!(u(&s.execute("type.hitTest", json!({"x": x, "y": y})).unwrap(), "layer"), lower);
+        let [x, y] = mid(&mut s, upper, 3);
+        assert_eq!(u(&s.execute("type.hitTest", json!({"x": x, "y": y})).unwrap(), "layer"), upper, "the upper text itself");
     }
 
     #[test]

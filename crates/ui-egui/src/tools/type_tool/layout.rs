@@ -26,23 +26,57 @@ pub(super) fn to_text(aff: &Affine, x: f64, y: f64) -> (f32, f32) {
     (p.x as f32, p.y as f32)
 }
 
-/// Topmost shown type layer (it and every group around it visible, #4320) whose laid-out text
-/// contains the document point. The press and the canvas hover (`hover_path_target`) share it, so
-/// the pointer never promises a path click that the press would turn into editing this layer.
+/// The shown type layer (it and every group around it visible, #4320) the document point lands on.
+/// The press and the canvas hover (`hover_path_target`) share it, so the pointer never promises a
+/// path click that the press would turn into editing this layer. The text under the point wins
+/// over a layer it is only near (#16612): the topmost layer with a laid-out line there, else the
+/// topmost whose text or shown pixels' bounds hold the point, else the nearest within the slop.
 pub(crate) fn hit_layer(app: &mut PhotocraftApp, x: f64, y: f64) -> Option<LayerId> {
     let slop = hit_slop(app);
-    hit_candidates(app)?.into_iter().find(|id| {
-        // The pixels shown count too: a PSD's type keeps Photoshop's rendering until edited,
-        // which can sit off our layout when fonts are substituted (#123).
-        let shown = shown_bounds(app, *id, slop).is_some_and(|r| x >= r.x0 && x <= r.x1 && y >= r.y0 && y <= r.y1);
-        // The hover calls this every frame: skip the layout when the pixels already answer.
-        if shown {
-            return true;
+    let mut best: Option<(Hit, LayerId)> = None;
+    for id in hit_candidates(app)? {
+        let Some(hit) = hit_of(app, id, x, y, slop) else { continue };
+        if hit == Hit::Line {
+            return Some(id);
         }
-        let Some((l, aff, _)) = layout(app, *id) else { return false };
+        // Strictly better only, so a tie keeps the layer above.
+        if best.is_none_or(|(b, _)| hit < b) {
+            best = Some((hit, id));
+        }
+    }
+    best.map(|(_, id)| id)
+}
+
+/// How a point lands on a type layer, best first.
+#[derive(Clone, Copy, PartialEq, PartialOrd)]
+enum Hit {
+    /// On one of its laid-out lines.
+    Line,
+    /// In the bounds of its text or of the pixels it shows, off its lines.
+    Bounds,
+    /// Outside both, this far from the nearer (document units, or text units for the layout).
+    Near(f64),
+}
+
+/// How document point (`x`, `y`) lands on layer `id`, `None` further than `slop` from it.
+fn hit_of(app: &mut PhotocraftApp, id: LayerId, x: f64, y: f64, slop: f32) -> Option<Hit> {
+    // The pixels shown count too: a PSD's type keeps Photoshop's rendering until edited,
+    // which can sit off our layout when fonts are substituted (#123).
+    let shown = shown_bounds(app, id, 0.0).map(|r| rect_distance(r, x, y));
+    let mut laid = None;
+    if let Some((l, aff, _)) = layout(app, id) {
         let (tx, ty) = to_text(&aff, x, y);
-        photocraft_text::text_point_inside(&l, tx, ty, slop)
-    })
+        if photocraft_text::text_point_on_line(&l, tx, ty) {
+            return Some(Hit::Line);
+        }
+        // A corrupt size lays out non-finite lines, which `max` would read as a hit.
+        laid = l.bounds().filter(|b| b.iter().all(|v| v.is_finite())).map(|b| {
+            let text = kurbo::Rect::new(f64::from(b[0]), f64::from(b[1]), f64::from(b[2]), f64::from(b[3]));
+            rect_distance(text, f64::from(tx), f64::from(ty))
+        });
+    }
+    let d = [shown, laid].into_iter().flatten().fold(f64::INFINITY, f64::min);
+    if d == 0.0 { Some(Hit::Bounds) } else { (d <= f64::from(slop)).then_some(Hit::Near(d)) }
 }
 
 /// How far from a type layer's text a press still lands on it, in document units: 6 screen points.
@@ -72,6 +106,13 @@ fn shown_bounds(app: &PhotocraftApp, id: LayerId, slop: f32) -> Option<kurbo::Re
     (!r.is_empty()).then(|| kurbo::Rect::new(f64::from(r.x0) - s, f64::from(r.y0) - s, f64::from(r.x1) + s, f64::from(r.y1) + s))
 }
 
+/// How far (`x`, `y`) lies outside `r`; zero inside or on its edge.
+fn rect_distance(r: kurbo::Rect, x: f64, y: f64) -> f64 {
+    let dx = (r.x0 - x).max(x - r.x1).max(0.0);
+    let dy = (r.y0 - y).max(y - r.y1).max(0.0);
+    dx.hypot(dy)
+}
+
 /// The two areas [`hit_layer`] finds `id` in, as document quads: its shown pixels' bounds and its layout's bounds
 /// through its transform (`text_point_inside`), each grown by `slop`.
 fn hit_quads(app: &mut PhotocraftApp, id: LayerId, slop: f32) -> Vec<[kurbo::Point; 4]> {
@@ -92,8 +133,8 @@ fn hit_quads(app: &mut PhotocraftApp, id: LayerId, slop: f32) -> Vec<[kurbo::Poi
 /// edit's (its move reach, its caret, its box), in document units. Production's order of checks for that press
 /// (pc-prod-e76 tools/type_tool/pointer.rs:117-150, tools/type_transform.rs:185-196, 303-330): a handle of the
 /// edited paragraph box first (`box_handle_at`, pointer.rs:31-52), then a type layer other than the edited one that
-/// [`hit_layer`] finds topmost there (it commits, and is never the move reach), then the edited text or the inside of
-/// its box (the caret). So the areas are each other layer's hit areas, less the edited layer's where it lies above
+/// [`hit_layer`] finds there (it commits, and is never the move reach), then the edited text or the inside of
+/// its box (the caret). So the areas are each other layer's hit areas, less the edited layer's text bounds where it lies above
 /// that layer, less the edited box and its handle squares. They are kept to the edited frame grown by the move reach:
 /// further out nothing of the edit takes a press, which is the tool's anyway.
 pub(crate) fn claimed_regions(app: &mut PhotocraftApp) -> Vec<Vec<kurbo::Point>> {
@@ -122,7 +163,8 @@ pub(crate) fn claimed_regions(app: &mut PhotocraftApp) -> Vec<Vec<kurbo::Point>>
             cuts.push(square(edited_frame[2], 11.0 / 2.0 * std::f64::consts::SQRT_2 / zoom));
         }
     }
-    let edited = if edited_at.is_some() { hit_quads(app, id, slop) } else { Vec::new() };
+    // Only the edited text itself covers a layer below: in its slop that layer's own text wins (`hit_layer`).
+    let edited = if edited_at.is_some() { hit_quads(app, id, 0.0) } else { Vec::new() };
     let mut regions = Vec::new();
     for (at, &other) in ids.iter().enumerate() {
         if other == id {
