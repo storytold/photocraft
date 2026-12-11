@@ -10,6 +10,95 @@ use super::*;
 const CMYKA8: PixelFormat = PixelFormat { mode: ColorMode::Cmyk, sample: SampleType::U8, alpha: true };
 const CMYK8: PixelFormat = PixelFormat { mode: ColorMode::Cmyk, sample: SampleType::U8, alpha: false };
 
+#[test]
+fn zero_fill_shape_retains_its_cmyk_vector_stroke() {
+    use photocraft_color::Color;
+    use photocraft_doc::Fill;
+    use photocraft_doc::vector::{Path, ShapeLayer, ShapeStroke, StrokeAlign, Subpath};
+
+    let mut d = doc(12, 8);
+    d.layers.push(paper(12, 8, [0.0; 4]));
+    let ink = Color { mode: ColorMode::Cmyk, c: [0.0, 1.0, 0.0, 0.0], alpha: 1.0 };
+    let path = Path::new(vec![Subpath::polygon(&[(2.0, 1.0), (10.0, 1.0), (10.0, 7.0), (2.0, 7.0)])]);
+    let stroke = ShapeStroke { width: 1.0, paint: Fill::Solid(ink), align: StrokeAlign::Inside, ..ShapeStroke::default() };
+    let mut shape = ShapeLayer { path, fill: Some(Fill::Solid(Color::BLACK)), stroke: Some(stroke), ..ShapeLayer::default() };
+    shape.cache = Some(photocraft_vector::render_shape(&shape, CMYKA8, d.bounds()));
+    let mut stroked = Layer::new("shape", LayerContent::Shape(shape));
+    stroked.fill_opacity = 0.0;
+    d.layers.push(stroked);
+
+    let inks = render_cmyk(&d, d.bounds()).expect("the composite keeps its CMYK inks");
+    assert_eq!(inks.px[3 * 12 + 2], [0.0, 1.0, 0.0, 0.0, 1.0], "the edge keeps its magenta ink");
+    assert_eq!(inks.px[3 * 12 + 4], [0.0, 0.0, 0.0, 0.0, 1.0], "the interior shows the paper");
+    let surface = crate::flatten_to_surface(&d, CMYKA8, None);
+    assert_eq!(surface.pixel(2, 3), inks.px[3 * 12 + 2]);
+
+    // The same shape can be the clipped layer. Fill must not hide its stroke there
+    // either, and the stroke cannot paint outside the clipping base.
+    d.layers[0] = layer(&[(Rect::new(0, 0, 6, 8), [0.0, 0.0, 0.0, 0.0, 1.0])]);
+    d.layers[1].clipped = true;
+    let inks = render_cmyk(&d, d.bounds()).expect("the clipping group keeps its CMYK inks");
+    assert_eq!(inks.px[3 * 12 + 2], [0.0, 1.0, 0.0, 0.0, 1.0], "the stroke paints inside the clipping base");
+    assert_eq!(inks.px[3 * 12 + 9][4], 0.0, "the other edge stays clipped");
+}
+
+#[test]
+fn reduced_fill_shape_keeps_its_gradient_frame_and_feather_across_tiles_and_bands() {
+    use photocraft_doc::vector::{Path, ShapeLayer, ShapeStroke, Subpath};
+    use photocraft_doc::{Fill, GradientStyle};
+
+    let mut d = doc(560, 48);
+    let path = Path::new(vec![Subpath::polygon(&[(8.5, 6.0), (551.0, 9.5), (547.5, 41.0), (11.0, 39.5)])]);
+    let cyan = cmyk_color([1.0, 0.0, 0.0, 0.0], 1.0);
+    let yellow = cmyk_color([0.0, 0.0, 1.0, 0.0], 1.0);
+    let mut fill = Fill::gradient(vec![(0.0, cyan), (1.0, yellow)], 0.0, 1.0, GradientStyle::Linear, false);
+    if let Fill::Gradient { align, .. } = &mut fill {
+        *align = false;
+    }
+    let mut shape =
+        ShapeLayer { path, fill: Some(fill), stroke: Some(ShapeStroke { width: 3.0, ..ShapeStroke::default() }), feather: 2.0, ..ShapeLayer::default() };
+    shape.cache = Some(photocraft_vector::render_shape(&shape, CMYKA8, d.bounds()));
+    let mut layer = Layer::new("shape", LayerContent::Shape(shape));
+    layer.fill_opacity = 0.5;
+    d.layers.push(layer);
+
+    let rect = d.bounds();
+    let whole = render_cmyk_tiled(&d, rect, 600).expect("native inks");
+    assert!(whole.px[25 * 560 + 450][4] > 0.45, "the shape's interior must render");
+    assert_ne!(whole.px[25 * 560 + 100], whole.px[25 * 560 + 450], "the interior must vary across the gradient");
+    let tiled = render_cmyk_tiled(&d, rect, 97).expect("native inks");
+    let mut bands = CmykBuffer::transparent(rect);
+    render_cmyk_bands(&d, rect, 11, |band| {
+        place(&mut bands, &band);
+        Ok::<_, ()>(())
+    })
+    .expect("native inks")
+    .expect("successful band sink");
+    for (i, ((a, b), c)) in whole.px.iter().zip(&tiled.px).zip(&bands.px).enumerate() {
+        // Clipping an antialiased raster at a tile boundary can round an edge by one level.
+        assert!((0..5).all(|k| (a[k] - b[k]).abs() <= 1.0 / 255.0 && (a[k] - c[k]).abs() <= 1.0 / 255.0), "pixel {i}: {a:?}, {b:?}, {c:?}");
+    }
+}
+
+#[test]
+fn zero_fill_shape_keeps_float_inks_from_its_stroke_cache() {
+    use photocraft_doc::vector::{Path, ShapeLayer, ShapeStroke, Subpath};
+
+    let mut d = Document::new("c", Size::new(8, 8), ColorMode::Cmyk, SampleType::F32);
+    let path = Path::new(vec![Subpath::polygon(&[(2.0, 2.0), (6.0, 2.0), (6.0, 6.0), (2.0, 6.0)])]);
+    let stroke = ShapeStroke { width: 2.0, ..ShapeStroke::default() };
+    let mut shape = ShapeLayer { path, stroke: Some(stroke), ..ShapeLayer::default() };
+    let mut cached = photocraft_vector::render_shape(&shape, d.pixel_format(), d.bounds());
+    cached.fill_rect(Rect::from_xywh(2, 3, 1, 1), &[0.0, 1.25, 0.0, 0.0, 1.0]);
+    shape.cache = Some(cached);
+    let mut layer = Layer::new("shape", LayerContent::Shape(shape));
+    layer.fill_opacity = 0.0;
+    d.layers.push(layer);
+
+    let inks = render_cmyk(&d, d.bounds()).expect("the composite keeps its CMYK inks");
+    assert_eq!(inks.px[3 * 8 + 2], [0.0, 1.25, 0.0, 0.0, 1.0]);
+}
+
 fn doc(w: u32, h: u32) -> Document {
     Document::new("c", Size::new(w, h), ColorMode::Cmyk, SampleType::U8)
 }
@@ -1929,13 +2018,28 @@ fn rgb_colours_become_ink_through_the_document_profile() {
     check(&exact, "solid fill");
 
     let mut overlay = doc(8, 4);
-    overlay.icc_profile = Some(bytes);
+    overlay.icc_profile = Some(bytes.clone());
     let mut l = layer(&[(Rect::new(0, 0, 8, 4), [0.0, 0.0, 0.0, 1.0, 1.0])]);
     l.effects.enabled = true;
     l.effects.items.push(Effect::ColorOverlay { common: FxCommon::new(BlendMode::Normal, 1.0), color: rgb });
     overlay.layers.push(l);
     assert!(!supports(&overlay) && split::supports(&overlay));
     check(&overlay, "colour overlay");
+
+    use photocraft_doc::vector::{Path, ShapeLayer, ShapeStroke, StrokeAlign, Subpath};
+    let mut shape_doc = doc(8, 8);
+    shape_doc.icc_profile = Some(bytes);
+    let path = Path::new(vec![Subpath::polygon(&[(2.0, 2.0), (6.0, 2.0), (6.0, 6.0), (2.0, 6.0)])]);
+    let stroke = ShapeStroke { width: 1.0, paint: photocraft_doc::Fill::Solid(rgb), align: StrokeAlign::Inside, ..ShapeStroke::default() };
+    let fill = photocraft_doc::Fill::Solid(cmyk_color([0.0, 0.0, 0.0, 1.0], 1.0));
+    let mut shape = ShapeLayer { path, fill: Some(fill), stroke: Some(stroke), ..ShapeLayer::default() };
+    shape.cache = Some(photocraft_color::convert::with_cmyk_space(space.as_ref(), || photocraft_vector::render_shape(&shape, CMYKA8, shape_doc.bounds())));
+    let mut l = Layer::new("shape", LayerContent::Shape(shape));
+    l.fill_opacity = 0.0;
+    shape_doc.layers.push(l);
+    let full = render_cmyk(&shape_doc, shape_doc.bounds()).expect("the shape composites in CMYK");
+    let p = full.px[3 * 8 + 2];
+    assert!((0..4).all(|i| (p[i] - want[i]).abs() <= 1.0 / 255.0) && p[4] == 1.0, "vector stroke: {p:?}, want {want:?}");
 }
 
 /// The split route and the exact path give the same inks for `s`, alpha included.
