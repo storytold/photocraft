@@ -1,0 +1,108 @@
+//! Warp Text's Style menu (#3656): an icon beside each style, drawn from the style's own warp, and the styles in the
+//! reference application's groups: None ― Arc · Arc Lower · Arc Upper ― Arch · Bulge · Shell Lower · Shell Upper ―
+//! Flag · Wave · Fish · Rise ― Fisheye · Inflate · Squeeze · Twist.
+
+use craft::ui::contract::{MemoKey, MemoProps};
+use craft::ui::patterns::form_dialogs::{Param, ParamKind};
+use craft::ui::primitives::{Glyph, IconSpec};
+use craft::ui::style::UiTokens;
+use egui::{Color32, Painter, Pos2, Rect, Shape, Stroke};
+use photocraft_geom::warp::{Warp, WarpStyle};
+
+pub(super) const COMMAND: &str = "type.warpText";
+pub(super) const KEY: &str = "style";
+
+/// The style each group of the menu starts with, after None.
+const GROUP_STARTS: [WarpStyle; 4] = [WarpStyle::Arc, WarpStyle::Arch, WarpStyle::Flag, WarpStyle::Fisheye];
+
+/// The icon of one style: a 3 × 3 grid over a unit box, warped by the style at its default Bend (None: the
+/// untouched grid). Our own art.
+pub(super) struct StyleGlyph(WarpStyle);
+
+impl MemoProps for StyleGlyph {
+    fn key(&self, key: &mut MemoKey) {
+        self.0.id().key(key);
+    }
+}
+
+/// One glyph per style the menu lists, so an option's icon can borrow it for the whole run.
+static GLYPHS: [StyleGlyph; 16] = [
+    StyleGlyph(WarpStyle::None),
+    StyleGlyph(WarpStyle::Arc),
+    StyleGlyph(WarpStyle::ArcLower),
+    StyleGlyph(WarpStyle::ArcUpper),
+    StyleGlyph(WarpStyle::Arch),
+    StyleGlyph(WarpStyle::Bulge),
+    StyleGlyph(WarpStyle::ShellLower),
+    StyleGlyph(WarpStyle::ShellUpper),
+    StyleGlyph(WarpStyle::Flag),
+    StyleGlyph(WarpStyle::Wave),
+    StyleGlyph(WarpStyle::Fish),
+    StyleGlyph(WarpStyle::Rise),
+    StyleGlyph(WarpStyle::Fisheye),
+    StyleGlyph(WarpStyle::Inflate),
+    StyleGlyph(WarpStyle::Squeeze),
+    StyleGlyph(WarpStyle::Twist),
+];
+
+/// Lines across and down the icon's grid, and the points along each.
+const CELLS: usize = 3;
+const STEPS: usize = 12;
+
+impl StyleGlyph {
+    /// The warped grid's lines in unit coordinates.
+    fn lines(&self) -> Vec<Vec<(f64, f64)>> {
+        let unit = [0.0, 0.0, 1.0, 1.0];
+        let warp = if self.0.is_preset() { Warp::preset(self.0, 50.0, unit) } else { Warp::none(unit) };
+        let line = |fixed: f64, across: bool| -> Vec<(f64, f64)> {
+            (0..=STEPS)
+                .map(|k| {
+                    let t = k as f64 / STEPS as f64;
+                    if across { warp.map(t, fixed) } else { warp.map(fixed, t) }
+                })
+                .filter(|(x, y)| x.is_finite() && y.is_finite())
+                .collect()
+        };
+        (0..=CELLS).flat_map(|i| [line(i as f64 / CELLS as f64, true), line(i as f64 / CELLS as f64, false)]).collect()
+    }
+}
+
+/// A warp's shape has no reading direction: the icons never mirror.
+impl Glyph for StyleGlyph {
+    fn paint(&self, painter: &Painter, tokens: &UiTokens, rect: Rect, color: Color32, _mirrored: bool) {
+        if !rect.is_finite() || rect.width() <= 0.0 || rect.height() <= 0.0 {
+            return;
+        }
+        let lines = self.lines();
+        let (x0, y0, x1, y1) =
+            lines.iter().flatten().fold((f64::MAX, f64::MAX, f64::MIN, f64::MIN), |b, &(x, y)| (b.0.min(x), b.1.min(y), b.2.max(x), b.3.max(y)));
+        if !(x1 > x0 && y1 > y0) {
+            return;
+        }
+        // Fitted into the icon's box with the warp's aspect kept, centred.
+        let scale = (f64::from(rect.width()) / (x1 - x0)).min(f64::from(rect.height()) / (y1 - y0));
+        let (cx, cy) = (f64::from(rect.center().x), f64::from(rect.center().y));
+        let at = |(x, y): (f64, f64)| Pos2::new((cx + scale * (x - (x0 + x1) / 2.0)) as f32, (cy + scale * (y - (y0 + y1) / 2.0)) as f32);
+        let thin = tokens.stroke.thin;
+        let stroke = Stroke::new(if thin.is_finite() { thin.max(0.0) } else { 1.0 }, color);
+        for line in lines.into_iter().filter(|l| l.len() >= 2) {
+            painter.add(Shape::line(line.into_iter().map(at).collect(), stroke));
+        }
+    }
+}
+
+/// The Style row with an icon beside each option and a separator before each group.
+pub(super) fn style_row(mut p: Param) -> Param {
+    let ParamKind::Choice { options, .. } = &p.kind else { return p };
+    let ids: Vec<String> = options.iter().map(|(id, _)| id.clone()).collect();
+    for (index, id) in ids.iter().enumerate() {
+        let Some(style) = WarpStyle::parse(id) else { continue };
+        if let Some(glyph) = GLYPHS.iter().find(|g| g.0 == style) {
+            p = p.option_icon(id.clone(), IconSpec::glyph(glyph));
+        }
+        if GROUP_STARTS.contains(&style) {
+            p = p.separated_at(index);
+        }
+    }
+    p
+}
