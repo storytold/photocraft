@@ -259,7 +259,7 @@ fn rows(shown: Arc<Shown>, count: usize) -> Vec<Param> {
     // radio's fields stand under it, the three combo boxes under radio 1 and the EV under radio 2.
     vec![
         Param::section_end(IMAGE_PANE),
-        Param::custom(AT, Label::Empty, move |ui, fields, _| image_row(ui, fields, &shown, count)).full_width().companions([SEEN, SET]),
+        Param::custom(AT, Label::Empty, move |ui, fields, _| image_row(ui, fields, &shown, count)).full_width().companions([SEEN, SET]).on_set(set_image),
         Param::section_end(VALUES_PANE).beside(),
         Param::new(
             BY,
@@ -274,6 +274,26 @@ fn rows(shown: Arc<Shown>, count: usize) -> Vec<Param> {
         combo(ISO, tl!("ISO:"), &ISOS, DEFAULT_ISO).under_option(CAMERA),
         Param::new(EV, tl!("EV:"), ParamKind::number(None, None, 0.0, 0.1, 2)).enabled_when(BY, EV_MODE).disabled_value(0.0).under_option(EV_MODE),
     ]
+}
+
+/// Automation's write to the image row: an `image` position steps there as **<** / **>** do ([`go`]), and a position
+/// past the images is refused; `seen` and `set` take a list with one entry per image. The image count is the length
+/// of the `seen` list, which [`open`] creates with one entry per image.
+fn set_image(fields: &mut DialogFields, key: &str, value: Value) -> Result<(), String> {
+    let count = json_list(fields, SEEN).len();
+    if key == AT {
+        let to = value.as_u64().and_then(|i| usize::try_from(i).ok()).filter(|i| *i < count);
+        let to = to.ok_or_else(|| format!("the image must be a position from 0 to {}", count.saturating_sub(1)))?;
+        go(fields, to, count);
+        return Ok(());
+    }
+    match value {
+        Value::Array(list) if list.len() == count => {
+            fields.set(key, FieldValue::Json(Value::Array(list)));
+            Ok(())
+        }
+        _ => Err(format!("{key} must be a list with one entry per image ({count})")),
+    }
 }
 
 /// The preview of the image shown, **<** and **>**, "Image N of M" and the file name.
