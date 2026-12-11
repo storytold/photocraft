@@ -14,6 +14,9 @@ const STILL_APPLYING: &str = "Free Transform is still being applied";
 
 const STILL_WARPING: &str = "Warp is still being applied";
 
+/// The commands an open box refuses until it is applied or cancelled.
+const COMMIT_FIRST: &str = "Commit or cancel the transform first";
+
 /// A smart object's box that no longer maps its source anywhere.
 pub(super) const DEGENERATE_BOX: &str = "The transform box is degenerate";
 
@@ -481,6 +484,31 @@ const COPY_CSS: &str = photocraft_engine::layer_css_cmds::ID;
 const SHARE_MENU: &str = "file.export.shareJpg";
 const SHARE: &str = "file.export.share";
 
+/// Save, Save As and Save a Copy: refused under an open box too, as they would write the committed
+/// document without the box and mark it saved (#22850).
+const SAVE: &str = "file.save";
+const SAVE_AS: &str = "file.saveAs";
+const SAVE_A_COPY: &str = "file.saveACopy";
+
+/// Whether `id` is one of the commands an open box refuses because it writes the document's file.
+pub(crate) fn writes_document(id: &str) -> bool {
+    matches!(id, SAVE_FOR_WEB | SAVE | SAVE_AS | SAVE_A_COPY)
+}
+
+/// Why an open box greys `id`, one of the commands [`writes_document`] names, as [`intercept`] refuses it; `None` for
+/// other commands or with no box. A shortcut for a greyed command reports this instead of the generic reason.
+pub(crate) fn save_refusal(app: &PhotocraftApp, id: &str) -> Option<&'static str> {
+    let warping = app.ui.transform.as_ref()?.session.warp().is_some();
+    if !writes_document(id) {
+        return None;
+    }
+    Some(match committing(app) {
+        Some(_) if warping => STILL_WARPING,
+        Some(_) => STILL_APPLYING,
+        None => COMMIT_FIRST,
+    })
+}
+
 /// While transforming, Undo and Redo apply to the box: `Some(enabled)` for those commands (and
 /// Toggle Last State, which would change the document under the box), `None` for the rest.
 pub fn is_enabled(app: &PhotocraftApp, id: &str) -> Option<bool> {
@@ -518,7 +546,8 @@ pub fn is_enabled(app: &PhotocraftApp, id: &str) -> Option<bool> {
         "edit.toggleLastState" | "history.selectState" | "edit.contentAwareScale" | "edit.puppetWarp" => Some(false),
         // Save for Web exports the committed document and would ignore the pending box (#6737).
         // Copy CSS, likewise, would copy the layers' bounds from before the box.
-        SAVE_FOR_WEB | COPY_CSS | SHARE_MENU | SHARE => Some(false),
+        // Save, Save As and Save a Copy, likewise, would save without the box (#22850).
+        SAVE_FOR_WEB | COPY_CSS | SHARE_MENU | SHARE | SAVE | SAVE_AS | SAVE_A_COPY => Some(false),
         // Rotate and Flip turn the box (not while warping, where the mesh is the box).
         _ if preset_for_command(id).is_some() => Some(t.session.warp().is_none()),
         // Editable type can't be distorted (#2630, as #2701 rules for the menus outside a box).
@@ -541,7 +570,18 @@ pub(super) fn moves_type(app: &PhotocraftApp, t: &FreeTransform) -> bool {
 fn box_command(id: &str) -> bool {
     matches!(
         id,
-        "edit.undo" | "edit.redo" | "edit.toggleLastState" | "edit.contentAwareScale" | "edit.puppetWarp" | SAVE_FOR_WEB | COPY_CSS | SHARE_MENU | SHARE
+        "edit.undo"
+            | "edit.redo"
+            | "edit.toggleLastState"
+            | "edit.contentAwareScale"
+            | "edit.puppetWarp"
+            | SAVE_FOR_WEB
+            | COPY_CSS
+            | SHARE_MENU
+            | SHARE
+            | SAVE
+            | SAVE_AS
+            | SAVE_A_COPY
     ) || preset_for_command(id).is_some()
 }
 
@@ -554,13 +594,21 @@ pub fn intercept(app: &mut PhotocraftApp, id: &str) -> Option<Result<serde_json:
     match id {
         "edit.undo" => Some(Ok(step(app, false))),
         "edit.redo" => Some(Ok(step(app, true))),
-        "edit.toggleLastState" | "history.selectState" | "edit.contentAwareScale" | "edit.puppetWarp" | SAVE_FOR_WEB | COPY_CSS | SHARE_MENU | SHARE => {
-            Some(Err("Commit or cancel the transform first".into()))
-        }
+        "edit.toggleLastState"
+        | "history.selectState"
+        | "edit.contentAwareScale"
+        | "edit.puppetWarp"
+        | SAVE_FOR_WEB
+        | COPY_CSS
+        | SHARE_MENU
+        | SHARE
+        | SAVE
+        | SAVE_AS
+        | SAVE_A_COPY => Some(Err(COMMIT_FIRST.into())),
         _ => {
             let preset = preset_for_command(id)?;
             if warping {
-                return Some(Err("Commit or cancel the transform first".into()));
+                return Some(Err(COMMIT_FIRST.into()));
             }
             let now = app.nudge_bundle.now;
             if let Some(t) = app.ui.transform.as_mut() {
