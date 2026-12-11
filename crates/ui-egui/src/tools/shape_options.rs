@@ -6,13 +6,13 @@ use craft::draw::stroke::StrokeStyle;
 use craft::draw::ui::RADIUS_RANGE;
 use craft::draw::ui::shape::{LINE_WEIGHT_RANGE, ShapeAppearance, ShapeBar, ShapeChange, ShapePaint, ShapeToolSettings, ShapeWords};
 use craft::draw::ui::shape_drag::ShapeKind;
-use craft::ui::contract::{Bind, Props as _, Show as _, ShowContainer as _, bind_tracked};
+use craft::ui::contract::{Bind, LabelKind, Props as _, Show as _, ShowContainer as _, SideLabel, Sizing, bind_tracked};
 use craft::ui::dialog::{Alert, HostedAlert};
 use craft::ui::display::Divider;
 use craft::ui::form::Field;
 use craft::ui::runtime::env::{Env, Label};
 use craft::ui::runtime::memory::{global, with_session};
-use craft::ui::text::{RangeAlert, link_toggle};
+use craft::ui::text::{NumberField, RangeAlert, link_toggle};
 use photocraft_doc::{Fill, LayerContent};
 use photocraft_engine::presets::PresetsExt;
 use serde_json::{Value, json};
@@ -177,16 +177,14 @@ fn tool_extras(app: &mut PhotocraftApp, ui: &mut egui::Ui, tool: Tool) {
             crate::option_cells::range_alert(app, ui, &alert);
         }
     } else if tool == Tool::Star {
-        use crate::option_cells::{number, range_alert};
-
         Divider::vertical().show(ui);
         // Reset Tool and tool presets rebuild the serialized options. The link
         // belongs to the session and starts linked when the application opens.
         let link_slot = global("photocraft.star.corner_radii_unlinked", ());
         let linked = with_session(ui.ctx(), link_slot, |unlinked: &mut bool| !*unlinked);
-        let outer =
-            number(tl!("Outer Corner Radius"), bind_tracked!(app.ui.tool_options => star_outer_corner_radius), RADIUS_RANGE).unit("px").popup_slider().show(ui);
-        if linked && (outer.events.committed().is_some() || outer.out_of_range.is_some()) {
+        let (outer_changed, outer_alert) =
+            star_radius(ui, tl!("Outer Corner Radius").into(), tl!("Outer").into(), bind_tracked!(app.ui.tool_options => star_outer_corner_radius));
+        if linked && outer_changed {
             app.ui.tool_options.star_inner_corner_radius = app.ui.tool_options.star_outer_corner_radius;
         }
 
@@ -196,16 +194,33 @@ fn tool_extras(app: &mut PhotocraftApp, ui: &mut egui::Ui, tool: Tool) {
             with_session(ui.ctx(), link_slot, |unlinked: &mut bool| *unlinked = !next_linked);
         }
 
-        let inner =
-            number(tl!("Inner Corner Radius"), bind_tracked!(app.ui.tool_options => star_inner_corner_radius), RADIUS_RANGE).unit("px").popup_slider().show(ui);
-        if linked && (inner.events.committed().is_some() || inner.out_of_range.is_some()) {
+        let (inner_changed, inner_alert) =
+            star_radius(ui, tl!("Inner Corner Radius").into(), tl!("Inner").into(), bind_tracked!(app.ui.tool_options => star_inner_corner_radius));
+        if linked && inner_changed {
             app.ui.tool_options.star_outer_corner_radius = app.ui.tool_options.star_inner_corner_radius;
         }
 
-        if let Some(alert) = outer.out_of_range.or(inner.out_of_range) {
-            range_alert(app, ui, &alert);
+        if let Some(alert) = outer_alert.or(inner_alert) {
+            crate::option_cells::range_alert(app, ui, &alert);
         }
     }
+}
+
+/// Keep room for the controls that follow the two Star fields. The short caption still scrubs;
+/// the full radius name labels the field and its tooltip.
+fn star_radius(ui: &mut egui::Ui, name: Label, short: Label, mut value: Bind<'_, f32>) -> (bool, Option<RangeAlert>) {
+    let side = SideLabel::new().kind(LabelKind::Short(short)).scrub(true);
+    let shown = Field::new(name.clone()).side(side).sizing(Sizing::Content).show(ui, |ui, _| {
+        NumberField::named(name.clone(), value.reborrowed())
+            .range(RADIUS_RANGE)
+            .unit("px")
+            .popup_slider(RADIUS_RANGE)
+            .scrub_by_label()
+            .tooltip(name.clone())
+            .show(ui)
+    });
+    let Some(field) = shown.inner else { return (false, None) };
+    (field.edit.events.committed().is_some() || field.out_of_range.is_some(), field.out_of_range)
 }
 
 /// The points a Star tool's star may have: whole numbers 3 to 20, as the reference's options bar (#16867).

@@ -25,7 +25,7 @@ fn new_app() -> Box<PhotocraftApp> {
 
 fn bar() -> Harness<'static, Box<PhotocraftApp>> {
     let app = new_app();
-    let mut h = Harness::builder().with_context(app.ctx().clone()).with_size(vec2(1800.0, 300.0)).with_step_dt(1.0 / 60.0).build_ui_state(
+    let mut h = Harness::builder().with_context(app.ctx().clone()).with_size(vec2(1280.0, 300.0)).with_step_dt(1.0 / 60.0).build_ui_state(
         |ui, app| {
             crate::panels::options_bar(app, ui);
             crate::dialogs::run(app, ui);
@@ -82,6 +82,15 @@ fn star_radius_options_link_only_on_edit_and_round_the_next_drag() {
     assert_eq!(options(h.state()), (20.0, 5.0));
     type_radius(&mut h, INNER, "6");
     assert_eq!(options(h.state()), (6.0, 6.0));
+
+    let outer = h.get_by_role_and_label(Role::SpinButton, OUTER).rect();
+    let link = h.get_by_label(LINK).rect();
+    let inner = h.get_by_role_and_label(Role::SpinButton, INNER).rect();
+    let align = h.get_by_label("Align Edges");
+    assert!(outer.right() <= link.left() && link.right() <= inner.left() && inner.right() <= align.rect().left());
+    align.click();
+    h.run_steps(3);
+    assert!(!h.state().ui.tool_options.align_edges, "Align Edges still receives a pointer click after both fields");
 
     let app = h.state_mut();
     app.sync_views();
