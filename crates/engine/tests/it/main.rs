@@ -80,6 +80,7 @@ mod explicit_layer_target;
 mod export_shape_strokes;
 mod fill_lock_transparency;
 mod filter_locked;
+mod filter_rasterize;
 mod finite_command_params;
 mod flatten_background;
 mod gallery_colours;

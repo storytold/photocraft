@@ -615,11 +615,15 @@ impl<'a> Planner<'a> {
     }
 
     /// `check_dividing_shapeless` for a layer drawn atop its clipping base (`composite_atop`), which also
-    /// stays on the CPU for Transparency Shapes Layer off with effects or a special-eight blend.
+    /// stays on the CPU for Transparency Shapes Layer off with effects or a special-eight blend, and
+    /// for a pass-through group whose adjustments act on the base (`clipped_group_passes_through`).
     fn check_clipped(&self, layer: &Layer) -> Result<(), Unsupported> {
         self.check_dividing_shapeless(layer)?;
         if let Some(option) = clipped_on_cpu(layer) {
             return Err(Unsupported(format!("Advanced Blending on `{}`: {option} (composited on the CPU)", layer.name)));
+        }
+        if photocraft_compose::clipped_group_passes_through(layer, self.cx.mode) {
+            return Err(Unsupported(format!("clipped pass-through group `{}` with adjustment layers (composited on the CPU)", layer.name)));
         }
         Ok(())
     }
@@ -1380,8 +1384,13 @@ impl<'a> Planner<'a> {
             return Ok(merged);
         }
         self.effect_layer_base(&mut work);
-        self.effect_paints(&mut work);
-        self.effect_vector_stroke(&mut work);
+        if photocraft_compose::effects::stroke_under_interior(layer) {
+            self.effect_vector_stroke(&mut work);
+            self.effect_paints(&mut work);
+        } else {
+            self.effect_paints(&mut work);
+            self.effect_vector_stroke(&mut work);
+        }
         self.effect_inside_strokes(&mut work);
         self.effect_inner_bevel(&mut work);
         self.effect_alpha(&mut work);
@@ -1519,8 +1528,8 @@ impl<'a> Planner<'a> {
             }
         }
         for &(_, e) in &rev {
-            if let Effect::GradientOverlay { common, gradient, .. } = e {
-                l = self.paint(l, content, Cov::One, &Paint::Gradient(gradient), common.blend, common.opacity, F_GATE, clip, sb);
+            if let Effect::GradientOverlay { common, gradient, dither, .. } = e {
+                l = self.paint(l, content, Cov::One, &Paint::Gradient(gradient, *dither), common.blend, common.opacity, F_GATE, clip, sb);
             }
         }
         for &(_, e) in &rev {
@@ -1814,7 +1823,7 @@ impl<'a> Planner<'a> {
     fn fx_paint(&self, p: &'a FxPaint, anchor: (f64, f64)) -> Paint<'a> {
         match p {
             FxPaint::Color(c) => Paint::Color(c.to_rgb()),
-            FxPaint::Gradient(g) => Paint::Gradient(g),
+            FxPaint::Gradient(g) => Paint::Gradient(g, false),
             FxPaint::Pattern { name, id, scale } => match photocraft_doc::pattern::find(self.cx.patterns, id, name).filter(|p| p.is_paintable()) {
                 Some(pat) => Paint::Pattern(pat, placement(anchor, true, (0.0, 0.0), *scale, 0.0)),
                 None => Paint::None,
@@ -1859,14 +1868,18 @@ impl<'a> Planner<'a> {
         match paint {
             Paint::None => {}
             Paint::Color(c) => p.color = [c[0], c[1], c[2], 1.0],
-            Paint::Gradient(g) => {
-                // effects::paint_fx: whole-pixel end points (fill_layout::gradient_layout).
+            Paint::Gradient(g, dither) => {
+                // effects::paint_gradient: whole-pixel end points (fill_layout::gradient_layout).
                 let (angle, scale, offset) = photocraft_compose::fill_layout::gradient_layout(g.style, g.angle, g.scale, g.offset, sb);
                 p.params[0] = [angle, scale, if g.reverse { 1.0 } else { 0.0 }, style_index(g.style)];
                 p.params[1] = [sb.x0 as f32, sb.y0 as f32, sb.width() as f32, sb.height() as f32];
                 p.params[2][0] = offset.0;
                 p.params[2][1] = offset.1;
                 p.params[2][2] = 1.0;
+                // p3.x: dither; p3.y: the depth's levels a dithered pixel is rounded to (0: float),
+                // as compose's effects do.
+                p.params[3][0] = if *dither { 1.0 } else { 0.0 };
+                p.params[3][1] = photocraft_compose::adjustment_quantum(self.cx.depth).unwrap_or(0.0);
                 p.lut = Some(gradient_rows(g));
             }
             Paint::GlowGradient(g, gain) => {
