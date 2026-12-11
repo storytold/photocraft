@@ -503,8 +503,8 @@ pub fn finish_content_aware_move(app: &mut PhotocraftApp, start: [f64; 2], end: 
 /// refusals are an alert with one OK button. Other engine errors (too large, a zero offset that
 /// reached the command) stay on the status bar.
 pub(crate) fn content_aware_move_failed(app: &mut PhotocraftApp, e: String) {
-    if content_aware_move_alert(&e) {
-        let params = json!({ "message": e }).as_object().cloned().unwrap_or_default();
+    if let Some(message) = content_aware_move_alert(&e) {
+        let params = json!({ "message": message }).as_object().cloned().unwrap_or_default();
         app.ui.open_dialog(crate::state::DialogKind::Error, params);
     } else {
         app.ui.status = e;
@@ -512,15 +512,24 @@ pub(crate) fn content_aware_move_failed(app: &mut PhotocraftApp, e: String) {
     }
 }
 
-/// The four alerts `paint.contentAwareMove` returns word for word (#12181).
-fn content_aware_move_alert(message: &str) -> bool {
-    matches!(
-        message,
-        "Could not use the Content-Aware Move tool because the selected area is empty."
-            | "Could not use the Content-Aware Move tool because the layer is locked."
-            | "Could not use the Content-Aware Move tool because the target layer is hidden."
-            | "Could not use the Content-Aware Move tool because it does not work with Indexed Color images (convert image to RGB Color mode to edit)."
-    )
+/// The four alerts `paint.contentAwareMove` returns word for word (#12181), in the UI language:
+/// `None` for any other message.
+fn content_aware_move_alert(message: &str) -> Option<&'static str> {
+    Some(match message {
+        "Could not use the Content-Aware Move tool because the selected area is empty." => {
+            tl!("Could not use the Content-Aware Move tool because the selected area is empty.")
+        }
+        "Could not use the Content-Aware Move tool because the layer is locked." => {
+            tl!("Could not use the Content-Aware Move tool because the layer is locked.")
+        }
+        "Could not use the Content-Aware Move tool because the target layer is hidden." => {
+            tl!("Could not use the Content-Aware Move tool because the target layer is hidden.")
+        }
+        "Could not use the Content-Aware Move tool because it does not work with Indexed Color images (convert image to RGB Color mode to edit)." => {
+            tl!("Could not use the Content-Aware Move tool because it does not work with Indexed Color images (convert image to RGB Color mode to edit).")
+        }
+        _ => return None,
+    })
 }
 
 /// The Content-Aware Move tool's "Don't show again" for [`content_aware_move_no_pixels`].
