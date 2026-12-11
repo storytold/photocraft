@@ -35,8 +35,8 @@ fn scalar_color_native_controls_match_caches_and_rerender_after_reopen_at_each_d
             "gegl:vibrance",
             vec![("vibrance", W::Float(25.)), ("saturation", W::Float(3.))],
             vec![
-                filter("image.adjustments.vibrance", json!({"vibrance":25.,"saturation":100.})),
-                filter("image.adjustments.vibrance", json!({"vibrance":0.,"saturation":50.})),
+                filter("image.adjustments.vibrance", json!({"vibrance":25.,"saturation":100.,"useLegacy":true})),
+                filter("image.adjustments.vibrance", json!({"vibrance":0.,"saturation":50.,"useLegacy":true})),
             ],
         ),
         (
