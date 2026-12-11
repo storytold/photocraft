@@ -1,5 +1,5 @@
 use super::planes::{channel_format, next_alpha_name, plane_surface, read_plane};
-use super::refs::{ChanRef, bad, doc_index, parse_ref, source};
+use super::refs::{ChanRef, ResolvedSource, bad, doc_index, parse_ref, resolve_source};
 use super::view::{ChannelTarget, QuickMaskOptions};
 use super::{
     AlphaChannel, ColorIndicates, ColorMode, Document, EngineError, PixelFormat, Rect, Result, SelectionMode, Session, Surface, Value, json, operation, sel,
@@ -90,9 +90,10 @@ fn load_label(doc: &Document, p: &Value) -> &'static str {
 /// tone curve) a middle grey loads about half selected, with a dot gain gray clearly less, and the 50 % ants move
 /// with it. `None` for any other channel or document mode, which loads its values as before. Source: Greg Benz,
 /// "How to optimize your gray working space for better luminosity masks" (gregbenzphotography.com).
-fn composite_luminosity(s: &Session, p: &Value, cmd: &str) -> Result<Option<Vec<f32>>> {
-    // Pixels converted per call, so the interleaved RGB copy stays small.
-    const BAND: usize = 1 << 16;
+///
+/// Resolved on the calling thread (it needs the session's colour settings); [`Luminosity::gray`] reads and
+/// converts the pixels, on a job's worker.
+fn composite_luminosity(s: &Session, p: &Value, cmd: &str) -> Result<Option<Luminosity>> {
     let di = doc_index(s, p, "document")?;
     let Some(doc) = s.documents().get(di).map(|st| &st.doc) else { return Ok(None) };
     if doc.mode != ColorMode::Rgb || p.get("channel").and_then(|v| parse_ref(v, doc)) != Some(ChanRef::Composite) {
@@ -103,22 +104,40 @@ fn composite_luminosity(s: &Session, p: &Value, cmd: &str) -> Result<Option<Vec<
     if let Some(m) = plain.as_object_mut() {
         m.remove("invert");
     }
-    let planes = source(s, &plain, cmd, false)?;
-    let [red, green, blue] = planes.as_slice() else { return Ok(None) };
+    let src = resolve_source(s, &plain, cmd, false)?;
     let color = s.color();
     let options = TransformOptions { intent: color.settings.intent(), bpc: color.settings.bpc, ..TransformOptions::default() };
     let transform = craft_cms::cached(&document_profile(doc), &color.working(ColorMode::Grayscale), options).map_err(cms_err)?;
-    let mut gray = vec![0.0f32; red.len()];
-    let mut rgb = Vec::with_capacity(BAND * 3);
-    for (((out, r), g), b) in gray.chunks_mut(BAND).zip(red.chunks(BAND)).zip(green.chunks(BAND)).zip(blue.chunks(BAND)) {
-        rgb.clear();
-        rgb.extend(r.iter().zip(g).zip(b).flat_map(|((&r, &g), &b)| [r, g, b]));
-        transform.convert_f32(&rgb, 3, out, 1, false).map_err(cms_err)?;
+    Ok(Some(Luminosity { src, transform, invert: p.get("invert").and_then(Value::as_bool).unwrap_or(false) }))
+}
+
+/// A composite luminosity load, resolved by [`composite_luminosity`].
+struct Luminosity {
+    src: ResolvedSource,
+    transform: std::sync::Arc<craft_cms::Transform>,
+    invert: bool,
+}
+
+impl Luminosity {
+    /// The luminosity plane; `None` when the composite did not read as three planes (the caller
+    /// then loads the channel's values).
+    fn gray(&self, cmd: &str) -> Result<Option<Vec<f32>>> {
+        // Pixels converted per call, so the interleaved RGB copy stays small.
+        const BAND: usize = 1 << 16;
+        let planes = self.src.planes(cmd)?;
+        let [red, green, blue] = planes.as_slice() else { return Ok(None) };
+        let mut gray = vec![0.0f32; red.len()];
+        let mut rgb = Vec::with_capacity(BAND * 3);
+        for (((out, r), g), b) in gray.chunks_mut(BAND).zip(red.chunks(BAND)).zip(green.chunks(BAND)).zip(blue.chunks(BAND)) {
+            rgb.clear();
+            rgb.extend(r.iter().zip(g).zip(b).flat_map(|((&r, &g), &b)| [r, g, b]));
+            self.transform.convert_f32(&rgb, 3, out, 1, false).map_err(cms_err)?;
+        }
+        if self.invert {
+            gray.iter_mut().for_each(|v| *v = 1.0 - *v);
+        }
+        Ok(Some(gray))
     }
-    if p.get("invert").and_then(Value::as_bool).unwrap_or(false) {
-        gray.iter_mut().for_each(|v| *v = 1.0 - *v);
-    }
-    Ok(Some(gray))
 }
 
 pub(super) fn load_selection(s: &mut Session, p: &Value) -> Result<Value> {
@@ -147,43 +166,86 @@ pub(super) fn load_selection(s: &mut Session, p: &Value) -> Result<Value> {
         };
     }
     let p = &targeted;
-    // An RGB composite loads its luminosity in the working gray; other channels (colour channels, alphas, masks)
+    // Resolve (and report bad params) now; read the pixels in the job below. An RGB composite
+    // loads its luminosity in the working gray; other channels (colour channels, alphas, masks)
     // load their values, as ⌘-clicking them does.
-    let mut plane = match composite_luminosity(s, p, cmd)? {
-        Some(plane) => plane,
-        None => source(s, p, cmd, true)?.into_iter().next().ok_or_else(|| bad(cmd, "the channel has no pixels"))?,
-    };
+    let luminosity = composite_luminosity(s, p, cmd)?;
+    let src = resolve_source(s, p, cmd, true)?;
     // A Selected Areas alpha stores the gray it shows, black where selected (#17641). The
     // conversion is its own inverse, so it commutes with `invert`.
-    let src = &s.documents()[doc_index(s, p, "document")?];
-    // `{"targeted": true}` reaches `source` unresolved; it reads the source document's target.
+    let source = &s.documents()[doc_index(s, p, "document")?];
+    // `{"targeted": true}` reaches `resolve_source` unresolved; it reads the source document's target.
     let alpha = match p.get("channel") {
-        Some(v) if *v == json!({"targeted": true}) => match src.channel_view.target {
+        Some(v) if *v == json!({"targeted": true}) => match source.channel_view.target {
             ChannelTarget::Alpha(i) => Some(i),
             _ => None,
         },
-        Some(v) => match parse_ref(v, &src.doc) {
+        Some(v) => match parse_ref(v, &source.doc) {
             Some(ChanRef::Alpha(i)) => Some(i),
             _ => None,
         },
         None => None,
     };
-    if let Some(ch) = alpha.and_then(|i| src.doc.channels.get(i)) {
-        plane.iter_mut().for_each(|v| *v = ch.selection_strength(*v));
-    }
-    let doc = &s.active().ok_or(EngineError::NoDocument)?.doc;
-    let label = load_label(doc, p);
-    // A loaded channel meets the selection with channel arithmetic (multiply, screen), as Photoshop combines one:
-    // ⌘⇧⌥-clicking the composite again narrows a luminosity selection to brighter tones each time (lights,
-    // brighter lights, … up to the pure whites), where min / max would leave it unchanged.
-    let selected = s.edit(label, |doc, _| {
-        // Loading into no selection starts one, including Subtract and Intersect thumbnail clicks.
-        // A stored selection (even a full tileless surface) keeps its original channel arithmetic.
-        let mode = if doc.selection.is_none() && matches!(mode, SelectionMode::Subtract | SelectionMode::Intersect) { SelectionMode::Replace } else { mode };
-        doc.selection = sel::combine_scaled(doc.selection.as_ref(), &plane, doc.bounds(), mode);
-        Ok(doc.selection.is_some())
-    })?;
-    Ok(json!({ "selected": selected }))
+    let source_doc = source.doc.clone();
+    let target = s.active().ok_or(EngineError::NoDocument)?;
+    let label = load_label(&target.doc, p);
+    // Reading the channel renders composites and walks whole planes: seconds on a large
+    // document. Run on the UI thread, that froze the window long enough for the Wayland
+    // compositor to drop the connection ("Broken pipe"), which closed PhotoCraft with all its
+    // documents. As a job it runs on a worker while the window keeps drawing. The target is
+    // locked meanwhile, so the selection captured here is still current when the result lands.
+    let (old, area) = (target.doc.selection.clone(), target.doc.bounds());
+    // Loading into no selection starts one, including Subtract and Intersect thumbnail clicks.
+    // A stored selection (even a full tileless surface) keeps its original channel arithmetic.
+    let mode = if old.is_none() && matches!(mode, SelectionMode::Subtract | SelectionMode::Intersect) { SelectionMode::Replace } else { mode };
+    // Add and Subtract keep the old selection outside the band, while the full-canvas path
+    // keeps only the canvas: take the band path only when that is the same thing (the old
+    // selection lies within the canvas, as it does unless a transform moved it past an edge,
+    // and is unselected where it has no tiles).
+    let keeps_outside = matches!(mode, SelectionMode::Add | SelectionMode::Subtract);
+    // An imported selection may not be GRAY8: the full-canvas path quantizes it as before.
+    let band_matches = !keeps_outside
+        || old.as_ref().is_none_or(|m| {
+            m.format() == PixelFormat::GRAY8 && m.default_pixel().first().is_none_or(|v| *v == 0.0) && m.content_bounds().intersect(&area) == m.content_bounds()
+        });
+    let label_owned = label.to_string();
+    crate::jobs::run(
+        s,
+        label,
+        true,
+        move |ctx| {
+            ctx.progress(0.0, "Reading channel");
+            // A layer's transparency (⌘-click its thumbnail): only the part the layer covers,
+            // combined as a band, never a canvas-sized plane (see `transparency_band`). Neither
+            // the luminosity nor an alpha's strength applies to a transparency source.
+            if let Some((band, plane)) = band_matches.then(|| src.transparency_band(&|| ctx.cancelled())).flatten() {
+                ctx.check()?;
+                ctx.progress(0.5, "Making selection");
+                return Ok(sel::combine_band_scaled(old.as_ref(), &plane, band, mode));
+            }
+            let mut plane = match luminosity.map(|l| l.gray(cmd)).transpose()?.flatten() {
+                Some(plane) => plane,
+                None => src.planes(cmd)?.into_iter().next().ok_or_else(|| bad(cmd, "the channel has no pixels"))?,
+            };
+            if let Some(ch) = alpha.and_then(|i| source_doc.channels.get(i)) {
+                plane.iter_mut().for_each(|v| *v = ch.selection_strength(*v));
+            }
+            ctx.check()?;
+            ctx.progress(0.5, "Making selection");
+            // A loaded channel meets the selection with channel arithmetic (multiply, screen), as the
+            // reference application combines one: ⌘⇧⌥-clicking the composite again narrows a luminosity
+            // selection to brighter tones each time (lights, brighter lights, … up to the pure whites),
+            // where min / max would leave it unchanged.
+            Ok(sel::combine_scaled(old.as_ref(), &plane, area, mode))
+        },
+        move |s, selection| {
+            let selected = s.edit(&label_owned, |doc, _| {
+                doc.selection = selection;
+                Ok(doc.selection.is_some())
+            })?;
+            Ok(json!({ "selected": selected }))
+        },
+    )
 }
 
 // ---------------------------------------------------------------------------------------------
