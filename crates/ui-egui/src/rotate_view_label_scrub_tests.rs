@@ -1,5 +1,4 @@
-//! #19012: Rotate View label scrubs are live, bounded view-only edits. Requires the shared
-//! NavigateBar label scrub implementation and a separate merged-only craft-libs pin update.
+//! #19012: Live, bounded Rotate View label scrubs with the shared NavigateBar implementation.
 
 use egui::accesskit::Role;
 use egui::{Event, Key, Modifiers, PointerButton, Pos2, vec2};
