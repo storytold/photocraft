@@ -220,7 +220,7 @@ pub(crate) mod params {
     }
 
     /// The scope a family's dialog remembers its values under, and the scope [`move_memories`] moves the old value to.
-    pub(super) fn memory_scope(key: &str) -> String {
+    pub(crate) fn memory_scope(key: &str) -> String {
         format!("photocraft.{key}")
     }
 
@@ -803,8 +803,15 @@ pub fn open_command_dialog(app: &mut PhotocraftApp, command: &str, label: &str) 
 
 /// Preference entries the engine reads itself, by key: the engine has no settings store, so they cannot move.
 /// Contact Sheet II keeps its folder and font there (#13695); every Color fill keeps the Fill dialog's colour (#17471).
-const ENGINE_READ: &[&str] =
-    &["ui.layersPanelOptions", "file.print", "file.export.saveForWebLegacy", contact_sheet_ui::COMMAND, photocraft_engine::fill_cmds::REMEMBERED_COLOR];
+/// Layer Comps to Files keeps its JPEG quality there, a row the dialog's own memory skips (#13954).
+const ENGINE_READ: &[&str] = &[
+    "ui.layersPanelOptions",
+    "file.print",
+    "file.export.saveForWebLegacy",
+    contact_sheet_ui::COMMAND,
+    photocraft_engine::fill_cmds::REMEMBERED_COLOR,
+    crate::view_cmds::dialogs::LAYER_COMPS_TO_FILES,
+];
 
 /// Preference entries the engine reads that a workspace also remembers in the framework's store: they stay, and are
 /// copied there only while it holds none. An empty recorded Content-Aware Fill step plays with the engine's copy (#14254).
