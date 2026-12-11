@@ -117,6 +117,14 @@ fn a_complete_quad_leaves_other_tabs_and_the_file_close_command_available() -> R
 
     let ctx = h.ctx.clone();
     crate::menus::invoke(h.state_mut(), &ctx, "file.close", json!({}))?;
+    h.run_steps(2);
+    // File Close is available: with the quad pending it asks "Crop the image before closing?" first (#18074),
+    // and answering Crop goes on to the dirty document's own question.
+    assert!(h.state().discard.is_none(), "the crop question comes before the dirty-document question");
+    let id = h.state().framework.dialogs.open_dialogs().last().expect("the crop prompt is open").id;
+    h.state_mut().framework.dialogs.set_json_field(&ctx, id, "choice", json!("proceed")).unwrap();
+    crate::dialogs::confirm(h.state_mut(), &ctx, id).unwrap();
+    h.run_steps(2);
     assert!(h.state().discard.is_some(), "File Close still asks before closing the dirty document");
     Ok(())
 }

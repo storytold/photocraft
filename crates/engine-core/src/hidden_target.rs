@@ -1,18 +1,31 @@
 //! Photoshop refuses to paint on or move a hidden layer (#571): the painting and retouching
 //! tools, the Paint Bucket, the Gradient and the Move tool stop with "the target layer is hidden"
 //! instead of changing pixels nobody can see. A layer inside a hidden group is hidden too. An
-//! alpha channel or Quick Mask target has no layer, so it is never refused.
+//! alpha channel or Quick Mask target has no layer. An Eraser stroke checks an ordinary alpha
+//! channel's own visibility instead.
 
-use photocraft_doc::{Document, LayerId};
+use photocraft_doc::{Document, LayerContent, LayerId};
 use serde_json::Value;
 
 use crate::Session;
+use crate::channel_cmds::{ChannelTarget, Target, target_of};
+use crate::doc_state::DocState;
 
 /// Photoshop's alert text.
 pub const HIDDEN: &str = "Could not complete your request because the target layer is hidden.";
 
 /// The Art History Brush's own alert text (#12638).
 pub const ART_HISTORY_HIDDEN: &str = "Could not use the art history brush because the target layer is hidden.";
+/// The Art History Brush's 16-bit alert. In the cases [`art_history_bits16_first`] names it replaces the
+/// hidden, Lock All and group alerts (#18505).
+pub const ART_HISTORY_BITS16: &str =
+    "Could not use the art history brush because it does not work with 16 bit per channel images (convert image to 8 bit per channel to edit).";
+
+/// The Background Eraser's layer alert (#18095).
+pub const BACKGROUND_ERASER_HIDDEN: &str = "Could not use the background eraser because the target layer is hidden.";
+
+/// The Eraser cannot edit an ordinary alpha channel with its eye turned off (#17707).
+pub const ERASER_ALPHA_HIDDEN: &str = "Could not use the eraser because the target channel is hidden.";
 
 /// The gradient's alerts for a pixel layer's mask it can't draw into (#18637): the layer is hidden, or it has Lock All
 /// (its own or a group's). Measured with the Gradient tool in Gradient mode.
@@ -55,6 +68,26 @@ const GATED: &[&str] = &[
     "layer.translate",
 ];
 
+/// Whether the Art History Brush answers a layer's pixels with its 16-bit alert (`ART_HISTORY_BITS16`) in place
+/// of the layer's own alert (#18505). Only the cases measured in the reference application: an RGB, 16-bit document
+/// with more than one layer, and a top-level target that is a pixel layer, hidden with no pixel lock, or shown with
+/// Lock All, or an empty shown group. Other modes, Smart Object, type and shape layers, nested layers and other
+/// lock combinations keep their own alerts (not measured).
+pub fn art_history_bits16_first(doc: &Document, id: LayerId) -> bool {
+    use photocraft_color::{ColorMode, SampleType};
+    let (Some(layer), Some(path)) = (doc.layer(id), doc.path_of(id)) else { return false };
+    if doc.depth != SampleType::U16 || doc.mode != ColorMode::Rgb || doc.layer_count() < 2 || path.len() != 1 {
+        return false;
+    }
+    let locks = doc.effective_locks(id);
+    match &layer.content {
+        LayerContent::Group(g) => g.children.is_empty() && layer.visible,
+        LayerContent::Raster(_) if !layer.visible => !(locks.all || locks.pixels || locks.transparency),
+        LayerContent::Raster(_) => locks.all,
+        _ => false,
+    }
+}
+
 /// Is the layer shown: it and every group around it visible.
 fn shown(doc: &Document, id: LayerId) -> bool {
     doc.path_of(id).is_some_and(|path| (1..=path.len()).all(|n| path.get(..n).and_then(|p| doc.layer_at(p)).is_some_and(|l| l.visible)))
@@ -63,16 +96,17 @@ fn shown(doc: &Document, id: LayerId) -> bool {
 /// Whether the current target is an ordinary alpha channel whose own eye is off.
 /// The canvas uses this separately from the general hidden-layer probe, which is shared by painting tools.
 pub fn hidden_alpha_target(s: &Session) -> bool {
-    use crate::channel_cmds::ChannelTarget;
-
     let Some(st) = s.active() else { return false };
     let ChannelTarget::Alpha(index) = st.channel_view.target else { return false };
+    hidden_alpha(st, index)
+}
+
+fn hidden_alpha(st: &DocState, index: usize) -> bool {
     st.doc.channels.get(index).is_some_and(|channel| channel.spot.is_none() && !st.channel_view.alpha_shown(index))
 }
 
-/// Why command `id` with `params` must not run: its target layer is hidden, or a Color Replacement
-/// target it can't recolour ([`color_replacement_target`]). `None` for other commands, channel
-/// targets, and visible layers.
+/// Why command `id` with `params` must not run: a hidden layer, a hidden ordinary alpha channel
+/// the Eraser targets, or a Color Replacement target it can't recolour ([`color_replacement_target`]).
 pub fn refusal(s: &Session, id: &str, params: &Value) -> Option<&'static str> {
     if !GATED.contains(&id) {
         return None;
@@ -91,18 +125,50 @@ pub fn refusal(s: &Session, id: &str, params: &Value) -> Option<&'static str> {
     {
         return Some(why);
     }
-    if crate::channel_cmds::is_channel_target(&params) {
+    let target = target_of(&params);
+    if let Target::Alpha(index) = target {
+        let eraser = matches!(id, "paint.stroke" | "paint.pencil")
+            && params.get("erase").and_then(Value::as_bool) == Some(true)
+            && !params.get("mode").and_then(Value::as_str).is_some_and(|mode| mode.eq_ignore_ascii_case("clear"));
+        return (eraser && s.active().is_some_and(|st| hidden_alpha(st, index))).then_some(ERASER_ALPHA_HIDDEN);
+    }
+    if target == Target::QuickMask {
         return None;
     }
     let st = s.active()?;
     if id == "layer.translate" && matches!(crate::commands::explicit_layer(s, &params), Ok(None)) && st.selected_layers().len() > 1 {
         return None;
     }
-    let layer = crate::commands::layer_param(s, &params).ok()?;
+    let layer = st.doc.layer(crate::commands::layer_param(s, &params).ok()?)?;
+    if shown(&st.doc, layer.id) {
+        return None;
+    }
     // The Art History Brush's text was measured on a layer's pixels only.
-    let pixels = crate::channel_cmds::target_of(&params) == crate::channel_cmds::Target::Pixels;
-    let why = if id == "paint.artHistoryBrush" && pixels { ART_HISTORY_HIDDEN } else { HIDDEN };
-    (st.doc.layer(layer).is_some() && !shown(&st.doc, layer)).then_some(why)
+    Some(match id {
+        "paint.artHistoryBrush" if target == Target::Pixels => {
+            if art_history_bits16_first(&st.doc, layer.id) {
+                ART_HISTORY_BITS16
+            } else {
+                ART_HISTORY_HIDDEN
+            }
+        }
+        "paint.backgroundEraser" if background_eraser_hidden_is_measured(&st.doc, layer, target) => BACKGROUND_ERASER_HIDDEN,
+        _ => HIDDEN,
+    })
+}
+
+/// A filter mask and the unmeasured colour modes keep the ordinary hidden-layer error.
+fn background_eraser_hidden_is_measured(doc: &Document, layer: &photocraft_doc::Layer, target: Target) -> bool {
+    use photocraft_doc::{ColorMode, LayerContent};
+    if doc.depth == photocraft_color::SampleType::F32 {
+        return false;
+    }
+    match (&layer.content, target) {
+        (LayerContent::Raster(_), Target::Pixels) => true,
+        (LayerContent::Raster(_), Target::Mask) => matches!(doc.mode, ColorMode::Rgb | ColorMode::Lab | ColorMode::Grayscale),
+        (LayerContent::Adjustment(_) | LayerContent::Group(_), Target::Pixels | Target::Mask) => doc.mode == ColorMode::Rgb,
+        _ => false,
+    }
 }
 
 /// Why `paint.gradient` with `params` (its `target` filled in) can't draw into a pixel layer's mask (#18637): the layer is
@@ -132,7 +198,6 @@ fn gradient_mask_refusal(s: &Session, params: &Value) -> Option<&'static str> {
 /// modes, a smart object's filter mask and the masks of type, shape, fill and smart object layers
 /// keep the command's generic refusal.
 pub fn color_replacement_target(s: &Session, params: &Value) -> Option<&'static str> {
-    use crate::channel_cmds::{Target, target_of};
     let st = s.active()?;
     if st.doc.mode != photocraft_doc::ColorMode::Rgb {
         return None;
@@ -164,6 +229,10 @@ pub fn color_replacement_target(s: &Session, params: &Value) -> Option<&'static 
 #[cfg(test)]
 #[path = "brush_hidden_channel_tests.rs"]
 mod brush_hidden_channel_tests;
+
+#[cfg(test)]
+#[path = "eraser_hidden_channel_tests.rs"]
+mod eraser_hidden_channel_tests;
 
 #[cfg(test)]
 #[path = "cmd/layer_multi_cmds/move_hidden_in_selection_tests.rs"]
