@@ -267,16 +267,24 @@ pub(crate) fn one_layer_distort(s: &Session) -> std::result::Result<(), String> 
     Ok(())
 }
 
-/// Does the call name its own `"layer"`? Puppet and Perspective Warp then act on that layer
-/// whatever else is selected, as the commit of an open warp session does.
-fn names_layer(p: &Value) -> bool {
+/// Does the call name its own `"layer"`? Puppet Warp, Perspective Warp and Content-Aware Scale
+/// then act on that layer whatever else is selected, as the commit of an open session does.
+pub(crate) fn names_layer(p: &Value) -> bool {
     p.get("layer").is_some_and(|l| !l.is_null())
 }
 
-/// The precondition of Puppet / Perspective Warp for a call that names its `"layer"`: the
-/// selection no longer matters. `None` for other commands or calls without a layer.
+const CONTENT_AWARE_SCALE: &str = "edit.contentAwareScale";
+
+/// The precondition of Puppet / Perspective Warp / Content-Aware Scale for a call that names its
+/// `"layer"`: the selection no longer matters and the kind is that of the named layer, which is
+/// the one the command acts on. `None` for other commands or calls without a layer.
 pub(crate) fn named_layer_enabled(id: &str, s: &Session, p: &Value) -> Option<std::result::Result<(), String>> {
-    (matches!(id, PUPPET | PERSPECTIVE) && names_layer(p)).then(|| pixel_layer_kind(s))
+    if !(matches!(id, PUPPET | PERSPECTIVE | CONTENT_AWARE_SCALE) && names_layer(p)) {
+        return None;
+    }
+    Some(target(s, p).map_err(|e| e.to_string()).and_then(|layer| {
+        if id == CONTENT_AWARE_SCALE { crate::edit_menu_cmds::pixel_layer_id(s, layer).map(|_| ()) } else { pixel_layer_kind_of(s, layer, "layer") }
+    }))
 }
 
 fn pixel_layer(s: &Session) -> std::result::Result<(), String> {
@@ -287,10 +295,16 @@ fn pixel_layer(s: &Session) -> std::result::Result<(), String> {
 fn pixel_layer_kind(s: &Session) -> std::result::Result<(), String> {
     let d = s.active().ok_or("no document open")?;
     let id = d.active_layer.ok_or("no active layer")?;
+    pixel_layer_kind_of(s, id, "active layer")
+}
+
+/// `id` is a pixel layer or a smart object with a rendered cache; `who` names it in the refusal.
+fn pixel_layer_kind_of(s: &Session, id: LayerId, who: &str) -> std::result::Result<(), String> {
+    let d = s.active().ok_or("no document open")?;
     match &d.doc.layer(id).ok_or("no active layer")?.content {
         LayerContent::Raster(_) => Ok(()),
         LayerContent::Smart(sm) if sm.cache.is_some() => Ok(()),
-        other => Err(format!("needs a pixel layer or smart object (active layer is {} {} layer)", other.article(), other.kind_name())),
+        other => Err(format!("needs a pixel layer or smart object ({who} is {} {} layer)", other.article(), other.kind_name())),
     }
 }
 

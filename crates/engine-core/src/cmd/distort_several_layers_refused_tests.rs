@@ -77,6 +77,36 @@ fn one_selected_linked_layer_keeps_distorts_enabled() {
 }
 
 #[test]
+fn content_aware_scale_naming_its_layer_runs_with_several_layers_selected() {
+    let (mut s, a, b, _) = setup(false);
+    let before = s.active().unwrap().doc.clone();
+    let params = json!({"layer": a.0, "scaleX": 50, "scaleY": 50});
+    assert!(s.is_enabled_with("edit.contentAwareScale", &params));
+    assert!(!s.is_enabled("edit.contentAwareScale"), "the menu stays greyed");
+    s.execute("edit.contentAwareScale", params).unwrap();
+    assert!(!Arc::ptr_eq(&before, &s.active().unwrap().doc), "the named layer was scaled");
+    assert_eq!(s.active().unwrap().active_layer, Some(b), "the active layer is kept");
+}
+
+#[test]
+fn a_named_layer_is_checked_by_its_own_kind_not_the_active_layers() {
+    let (mut s, a, b, _) = setup(false);
+    s.execute("type.create", json!({"x": 2, "y": 10, "text": "Hi", "size": 8})).unwrap();
+    let text = s.active().unwrap().active_layer.unwrap();
+    assert_ne!(text, a);
+    // A pixel layer named while a type layer is active is enabled.
+    for cmd in [PUPPET, PERSPECTIVE, "edit.contentAwareScale"] {
+        assert!(s.is_enabled_with(cmd, &json!({"layer": a.0})), "{cmd}: a pixel layer named, a type layer active");
+        assert!(!s.is_enabled_with(cmd, &json!({"layer": text.0})), "{cmd}: a type layer named");
+    }
+    // A type layer named while a pixel layer is active is not.
+    s.select_layer(b).unwrap();
+    for cmd in [PUPPET, PERSPECTIVE, "edit.contentAwareScale"] {
+        assert!(!s.is_enabled_with(cmd, &json!({"layer": text.0})), "{cmd}: a type layer named, a pixel layer active");
+    }
+}
+
+#[test]
 fn a_warp_naming_its_layer_runs_with_several_layers_selected() {
     for cmd in [PUPPET, PERSPECTIVE] {
         let (mut s, a, b, _) = setup(false);
