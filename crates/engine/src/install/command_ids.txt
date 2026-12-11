@@ -910,6 +910,7 @@ tool.presets.new
 tool.presets.select
 tool.presets.edit
 tool.presets.reset
+tool.presets.convert
 cloneSource.list
 cloneSource.select
 cloneSource.set
