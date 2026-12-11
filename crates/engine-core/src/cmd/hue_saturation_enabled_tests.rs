@@ -19,8 +19,20 @@ fn doc_at(depth: u32) -> Session {
     let mut s = crate::session();
     s.execute("file.new", json!({"width": 40, "height": 30, "depth": depth, "background": "white"})).unwrap();
     s.execute("layer.new.layer", json!({})).unwrap();
-    s.execute("edit.fill", json!({"color": "#ff0000"})).unwrap();
+    paint(&mut s, [1.0, 0.0, 0.0, 1.0]);
     s
+}
+
+/// Fills the whole active layer with `rgba` directly, as Edit › Fill (in photocraft-engine-paint)
+/// or, with alpha 0, the Eraser (which keeps the colour bytes) would.
+fn paint(s: &mut Session, rgba: [f32; 4]) {
+    s.edit("paint", |doc, active| {
+        let surf = doc.layer_mut(active.unwrap()).unwrap().surface_mut().unwrap();
+        let px = photocraft_raster::from_rgba(&surf.format(), rgba);
+        surf.fill_rect(photocraft_geom::Rect::new(0, 0, 40, 30), &px);
+        Ok(())
+    })
+    .unwrap();
 }
 
 fn steps(s: &Session) -> usize {
@@ -108,14 +120,13 @@ fn an_empty_layer_stops_with_the_empty_layer_alert() {
 #[test]
 fn an_erased_layer_stops_with_the_empty_layer_alert() {
     let mut s = doc();
-    let erase = json!({"points": [[-10, 15], [50, 15]], "size": 120, "erase": true, "brush": {"hardness": 1.0}});
-    s.execute("paint.stroke", erase).unwrap();
+    paint(&mut s, [1.0, 0.0, 0.0, 0.0]);
     let before = steps(&s);
     let err = s.execute(HS, params()).unwrap_err().to_string();
     assert!(err.contains(HUE_SATURATION_EMPTY), "{err}");
     assert_eq!(steps(&s), before, "no history state");
     // A pixel painted again makes the layer non-empty.
-    s.execute("edit.fill", json!({"color": "#ff0000"})).unwrap();
+    paint(&mut s, [1.0, 0.0, 0.0, 1.0]);
     assert_works(&mut s, "painted again");
 }
 
@@ -155,11 +166,11 @@ fn locked_pixels_stay_refused() {
 
 #[test]
 fn the_other_adjustments_keep_todays_behaviour() {
-    // This item changes Hue/Saturation only: Brightness/Contrast still runs on a hidden layer and
-    // in Grayscale today (its own refusals are #14359).
+    // This item changes Hue/Saturation only: Levels still runs on a hidden layer, and Brightness/
+    // Contrast in Grayscale (its refusal of a hidden layer is #14359's).
     let mut s = doc();
     s.execute("layer.setProps", json!({"visible": false})).unwrap();
-    assert!(s.is_enabled("image.adjustments.brightnessContrast"));
+    assert!(s.is_enabled("image.adjustments.levels"));
     let mut s = doc();
     s.execute("image.mode.grayscale", json!({})).unwrap();
     assert!(s.is_enabled("image.adjustments.brightnessContrast"));
