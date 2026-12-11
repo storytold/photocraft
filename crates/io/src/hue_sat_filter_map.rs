@@ -165,6 +165,12 @@ pub(super) fn export_item(f: &SmartFilter) -> Result<Descriptor, String> {
         None => false,
         Some(v) => v.as_bool().ok_or("Hue/Saturation `colorize` must be true or false")?,
     };
+    // The command clamps a Colorize hue to 0..360 (`hue_saturation_bounds`), named or top-level, so
+    // -30 is 0, not 330.
+    let clamped = |k: &str, v: &J| match v.as_f64() {
+        Some(hue) if colorize && k == "hue" && hue.is_finite() => json!(hue.clamp(0.0, 360.0)),
+        _ => v.clone(),
+    };
     // The active set: its named object (`masterValues` / `colorizeValues`) under the top-level
     // values, as the command reads it. `HStr` has no observed slot for the hidden set (#14747).
     let mut active = Map::new();
@@ -176,12 +182,7 @@ pub(super) fn export_item(f: &SmartFilter) -> Result<Descriptor, String> {
                 if colorize {
                     active.insert("hue".into(), json!(HUE_SATURATION_COLORIZE_DEFAULTS[0]));
                 }
-                // A `null` component is an omitted one, as in the command. The command clamps a
-                // named Colorize hue to 0..360 (`hue_sat_set`), so -30 is 0, not 330.
-                let clamped = |k: &str, v: &J| match v.as_f64() {
-                    Some(hue) if colorize && k == "hue" && hue.is_finite() => json!(hue.clamp(0.0, 360.0)),
-                    _ => v.clone(),
-                };
+                // A `null` component is an omitted one, as in the command.
                 active.extend(o.iter().filter(|(k, v)| !v.is_null() && SETTINGS.iter().any(|(_, n)| n == k)).map(|(k, v)| (k.clone(), clamped(k, v))));
             }
             Some(J::Object(_)) => {}
@@ -190,7 +191,7 @@ pub(super) fn export_item(f: &SmartFilter) -> Result<Descriptor, String> {
     }
     for (_, k) in SETTINGS {
         if let Some(v) = p.get(k).filter(|v| !v.is_null()) {
-            active.insert(k.into(), v.clone());
+            active.insert(k.into(), clamped(k, v));
         }
     }
     let a = &J::Object(active);
@@ -422,6 +423,14 @@ mod tests {
             export(json!({"colorize": true, "colorizeValues": {"hue": 390, "saturation": 50}})),
             json!({"colorize": true, "hue": 0, "saturation": 50, "lightness": 0})
         );
+        // A top-level Colorize hue wins over the named one and is clamped the same way (CodeRabbit on #22789).
+        let named = json!({"colorize": true, "colorizeValues": {"hue": 200, "saturation": 50}});
+        for (hue, want) in [(-30, 0), (40, 40), (400, 0)] {
+            let mut p = named.clone();
+            p["hue"] = json!(hue);
+            assert_eq!(export(p), json!({"colorize": true, "hue": want, "saturation": 50, "lightness": 0}), "top-level hue {hue}");
+        }
+        assert_eq!(export(json!({"colorize": true, "hue": -30})), json!({"colorize": true, "hue": 0, "saturation": 25, "lightness": 0}));
     }
 
     #[test]
