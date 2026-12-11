@@ -570,10 +570,14 @@ impl CanvasTool for PaintTool<'_> {
                 // second point: it paints its one dab.
                 let (x, y) = snap_aliased_tip(app, stroke.tool, x, y);
                 // The connected Selection Brush click already has an anchor and the press.
-                // Keep that endpoint for the same small movement ignored by the drag path.
+                // Keep that endpoint for a release within the click slop of the press (at least the small
+                // movement the drag path ignores), so a wobble of a screen pixel at low zoom is still a click.
                 let connected_click = stroke.tool == Tool::SelectionBrush && stroke.line && stroke.points.len() == 2;
-                let append_release =
-                    stroke.points.last().is_none_or(|p| if connected_click { (p[0] - x).abs() + (p[1] - y).abs() > 0.25 } else { p[0] != x || p[1] != y });
+                let click_reach = (f64::from(cx.slop) / f64::from(zoom.max(0.01))).max(0.25);
+                let append_release = stroke
+                    .points
+                    .last()
+                    .is_none_or(|p| if connected_click { (p[0] - x).abs() + (p[1] - y).abs() > click_reach } else { p[0] != x || p[1] != y });
                 if append_release {
                     let pressure = stroke.points.last().map_or(1.0, |p| p[2]);
                     stroke.points.push([x, y, pressure]);
