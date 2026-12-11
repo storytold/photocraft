@@ -498,12 +498,17 @@ pub(crate) fn overrides(app: &PhotocraftApp, rows: &[CommandDef]) -> Overrides {
 }
 
 /// The layout Use Legacy Channel Shortcuts gives the active document's channel keys now: `None` while it is off, with
-/// no document, or in a mode the reference application wasn't measured in (#14325, #18436).
+/// no document, or in a mode the reference application wasn't measured in (#14325, #18436). CMYK, Lab and Grayscale
+/// were measured at 8 bits with no layer mask selected; at 16 or 32 bits or with a layer mask selected they keep the
+/// default keys, as before #18436. RGB keeps the legacy keys in every case, as since #14325.
 pub(crate) fn legacy_channel_layout(app: &PhotocraftApp) -> Option<photocraft_engine::prefs::LegacyChannelLayout> {
     if !app.session.prefs().use_legacy_channel_shortcuts {
         return None;
     }
-    app.session.active().and_then(|st| photocraft_engine::prefs::legacy_channel_layout(st.doc.mode))
+    let st = app.session.active()?;
+    let mask_selected = app.ui.mask_target && st.active_layer.and_then(|id| st.doc.layer(id)).is_some_and(|layer| layer.mask.is_some());
+    let measured = st.doc.mode == photocraft_doc::ColorMode::Rgb || (st.doc.depth == photocraft_color::SampleType::U8 && !mask_selected);
+    photocraft_engine::prefs::legacy_channel_layout(st.doc.mode).filter(|_| measured)
 }
 
 /// Whether Use Legacy Channel Shortcuts applies now ([`legacy_channel_layout`]).

@@ -1276,6 +1276,34 @@ fn legacy_channel_keys_follow_cmyk_lab_and_grayscale() {
     assert_eq!(today[0], ["channel.target.slot3"], "⌘3 is Cyan with the box off");
 }
 
+/// CodeRabbit on #23099: CMYK, Lab and Grayscale were measured at 8 bits with no layer mask selected. At 16 bits, or
+/// with a layer mask selected, they keep the default keys (⌘1 100%, ⌘3 the first colour channel), as before #18436.
+#[test]
+fn legacy_channel_keys_leave_unmeasured_cmyk_cases_alone() {
+    for (depth, mask) in [(16, false), (8, true)] {
+        let mut session = photocraft_engine::Session::new();
+        session.execute("file.new", json!({"width": 64, "height": 48, "mode": "cmyk", "depth": depth})).unwrap();
+        session.execute("layer.new.layer", json!({})).unwrap();
+        session.prefs.edit(|p| p.use_legacy_channel_shortcuts = true);
+        let mut h = app_harness(PhotocraftApp::new(session, services()));
+        if mask {
+            h.state_mut().run("layer.layerMask.revealAll", json!({})).unwrap();
+            assert!(h.state().ui.mask_target, "the new mask is selected");
+        }
+        put_focus(&mut h, Place::Canvas);
+        set_dry_run(&h.ctx, true);
+        let fired: Vec<Vec<String>> = ["Cmd+1", "Cmd+3"]
+            .iter()
+            .map(|key| {
+                press(&mut h, key);
+                logged(&h)
+            })
+            .collect();
+        assert!(!fired[0].iter().any(|id| id.starts_with("channel.")), "depth {depth}, mask {mask}: ⌘1 isn't a channel key: {:?}", fired[0]);
+        assert_eq!(fired[1], ["channel.target.slot3"], "depth {depth}, mask {mask}: ⌘3 keeps its default slot");
+    }
+}
+
 /// #18436: ⌘8 and ⌘9 reach the seventh and eighth slot after the colours, and ⌥ with a channel key loads that channel;
 /// ⌥⌘` loads the composite's luminosity. With the box off ⌥⌘2 is Load Luminosity again.
 #[test]

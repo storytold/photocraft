@@ -335,7 +335,9 @@ fn slot_ok<const N: usize>(s: &Session) -> std::result::Result<(), String> {
         return Ok(());
     }
     // Name the key that reached slot N: with Use Legacy Channel Shortcuts on, the legacy key (#14325, #18436).
-    let key = match crate::prefs::legacy_channel_layout(d.doc.mode).filter(|_| s.prefs().use_legacy_channel_shortcuts) {
+    // CMYK, Lab and Grayscale take them only at 8 bits (measured there), as the shell's keymap does.
+    let measured = d.doc.mode == ColorMode::Rgb || d.doc.depth == photocraft_color::SampleType::U8;
+    let key = match crate::prefs::legacy_channel_layout(d.doc.mode).filter(|_| s.prefs().use_legacy_channel_shortcuts && measured) {
         Some(layout) => crate::prefs::legacy_channel_key(layout, N),
         None => (N <= 9).then(|| N.to_string()),
     };
