@@ -1253,11 +1253,41 @@ fn legacy_channel_keys_target_the_channels_one_key_lower_in_rgb() {
     assert_eq!(item.shortcut.as_ref().map(|c| c.portable()).as_deref(), Some("Cmd+1"), "View › 100% still shows ⌘1");
 }
 
-/// #14325: a Grayscale document keeps today's keys with the box on.
+/// #18436: the legacy keys follow CMYK, Lab and Grayscale: ⌘1 is the first colour channel (Gray in Grayscale), ⌘` the
+/// composite. The RGB-only gate is gone.
 #[test]
-fn legacy_channel_keys_leave_a_grayscale_document_alone() {
-    let fired = legacy_channel_fired(true, "grayscale", json!({}), &["Cmd+4"]);
-    assert_eq!(fired[0], ["channel.target.slot4"], "⌘4 keeps its slot in Grayscale");
+fn legacy_channel_keys_follow_cmyk_lab_and_grayscale() {
+    let cases: [(&str, &[(&str, &str)]); 3] = [
+        (
+            "cmyk",
+            &[("Cmd+1", "channel.target.slot3"), ("Cmd+4", "channel.target.slot6"), ("Cmd+5", "channel.target.slot7"), ("Cmd+`", "channel.target.composite")],
+        ),
+        ("lab", &[("Cmd+1", "channel.target.slot3"), ("Cmd+4", "channel.target.slot6"), ("Cmd+`", "channel.target.composite")]),
+        ("grayscale", &[("Cmd+1", "channel.target.composite"), ("Cmd+2", "channel.target.slot3"), ("Cmd+`", "channel.target.composite")]),
+    ];
+    for (mode, keys) in cases {
+        let pressed: Vec<&str> = keys.iter().map(|(key, _)| *key).collect();
+        let fired = legacy_channel_fired(true, mode, json!({}), &pressed);
+        for ((key, want), log) in keys.iter().zip(&fired) {
+            assert_eq!(log, &[want.to_string()], "{mode} {key} with the box on");
+        }
+    }
+    let today = legacy_channel_fired(false, "cmyk", json!({}), &["Cmd+3"]);
+    assert_eq!(today[0], ["channel.target.slot3"], "⌘3 is Cyan with the box off");
+}
+
+/// #18436: ⌘8 and ⌘9 reach the seventh and eighth slot after the colours, and ⌥ with a channel key loads that channel;
+/// ⌥⌘` loads the composite's luminosity. With the box off ⌥⌘2 is Load Luminosity again.
+#[test]
+fn legacy_channel_keys_reach_cmd_9_and_load_with_alt() {
+    let keys = ["Cmd+8", "Cmd+9", "Cmd+Alt+1", "Cmd+Alt+4", "Cmd+Alt+`"];
+    let fired = legacy_channel_fired(true, "rgb", json!({}), &keys);
+    let want = ["channel.target.slot10", "channel.target.slot11", "channel.load.slot3", "channel.load.slot6", "select.loadLuminosity"];
+    for ((key, log), want) in keys.iter().zip(&fired).zip(want) {
+        assert_eq!(log, &[want.to_string()], "{key} with the box on");
+    }
+    let today = legacy_channel_fired(false, "rgb", json!({}), &["Cmd+Alt+2"]);
+    assert_eq!(today[0], ["select.loadLuminosity"], "⌥⌘2 is Load Luminosity with the box off");
 }
 
 /// CodeRabbit on #14859: the legacy keys replace only the default ⌘-digit keys. A key the user assigned to one of those

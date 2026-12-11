@@ -497,24 +497,37 @@ pub(crate) fn overrides(app: &PhotocraftApp, rows: &[CommandDef]) -> Overrides {
     overrides
 }
 
-/// Whether Use Legacy Channel Shortcuts applies now: it is on and the active document is RGB (#14325).
-pub(crate) fn legacy_channel_keys_on(app: &PhotocraftApp) -> bool {
-    app.session.prefs().use_legacy_channel_shortcuts && app.session.active().is_some_and(|st| st.doc.mode == photocraft_doc::ColorMode::Rgb)
+/// The layout Use Legacy Channel Shortcuts gives the active document's channel keys now: `None` while it is off, with
+/// no document, or in a mode the reference application wasn't measured in (#14325, #18436).
+pub(crate) fn legacy_channel_layout(app: &PhotocraftApp) -> Option<photocraft_engine::prefs::LegacyChannelLayout> {
+    if !app.session.prefs().use_legacy_channel_shortcuts {
+        return None;
+    }
+    app.session.active().and_then(|st| photocraft_engine::prefs::legacy_channel_layout(st.doc.mode))
 }
 
-/// Use Legacy Channel Shortcuts (#14325): in an RGB document ⌘1…⌘7 target the channels one key lower
-/// ([`photocraft_engine::prefs::LEGACY_CHANNEL_SHORTCUTS`]). They take the default ⌘-digit keys of 100%, the composite
-/// and the channel slots, never a key the user gave a command or an action holds; ⌥⌘0 still zooms to 100%. Only the
-/// keymap changes: the menus ([`crate::menus::items`]) and Edit › Keyboard Shortcuts show the commands' own keys, as
-/// the reference application does.
+/// Whether Use Legacy Channel Shortcuts applies now ([`legacy_channel_layout`]).
+pub(crate) fn legacy_channel_keys_on(app: &PhotocraftApp) -> bool {
+    legacy_channel_layout(app).is_some()
+}
+
+/// Use Legacy Channel Shortcuts (#14325, #18436): ⌘` and ⌘1…⌘9 target the channels of an RGB, CMYK, Lab or Grayscale
+/// document and ⌥ with them loads them ([`photocraft_engine::prefs::legacy_channel_shortcuts`]). They take the default
+/// ⌘-digit and ⌥⌘-digit keys of 100%, the composite, Load Luminosity and the channel slots, never a key the user gave a
+/// command or an action holds; ⌥⌘0 still zooms to 100%. Only the keymap changes: the menus ([`crate::menus::items`])
+/// and Edit › Keyboard Shortcuts show the commands' own keys, as the reference application does.
 fn legacy_channel_keys(app: &PhotocraftApp, rows: &[CommandDef], taken: &[Chord], overrides: &mut Overrides) {
-    use photocraft_engine::prefs::{LEGACY_CHANNEL_SHORTCUTS, replaced_by_legacy_channel_keys};
-    if !legacy_channel_keys_on(app) {
-        return;
-    }
+    use photocraft_engine::prefs::{legacy_channel_shortcuts, replaced_by_legacy_channel_keys};
+    let Some(layout) = legacy_channel_layout(app) else { return };
+    let table = legacy_channel_shortcuts(layout);
     let prefs = app.session.prefs();
     let chord = |key: &str| Chord::parse(key).ok();
-    let digits: Vec<Chord> = (1..=9).filter_map(|n| chord(&format!("Cmd+{n}"))).collect();
+    // The keys the table owns: every ⌘-digit and ⌥⌘-digit key, and ⌘` / ⌥⌘`.
+    let digits: Vec<Chord> = ["`", "1", "2", "3", "4", "5", "6", "7", "8", "9"]
+        .iter()
+        .flat_map(|key| [format!("Cmd+{key}"), format!("Cmd+Alt+{key}")])
+        .filter_map(|key| chord(&key))
+        .collect();
     // A key the user gave the command (main or further) is theirs, not a default the table replaces.
     let explicit = |id: &str, key: &str| {
         let key = chord(key);
@@ -530,17 +543,29 @@ fn legacy_channel_keys(app: &PhotocraftApp, rows: &[CommandDef], taken: &[Chord]
         keys.retain(|key| !held_by_action(taken, key) && (explicit(id, key) || !chord(key).is_some_and(|c| digits.contains(&c))));
         // A command the user left without a key stays without one.
         let cleared = prefs.shortcuts.get(id).is_some_and(String::is_empty);
-        if let Some((key, _)) = LEGACY_CHANNEL_SHORTCUTS.iter().find(|(_, command)| *command == id)
-            && !cleared
-            && !held_by_action(taken, key)
-            && !chord(key).is_some_and(|c| user.contains(&c))
-        {
-            keys.push((*key).to_string());
+        for (key, _) in table.iter().filter(|(_, command)| *command == id) {
+            if !cleared && !held_by_action(taken, key) && !chord(key).is_some_and(|c| user.contains(&c)) && !keys.contains(key) {
+                keys.push(key.clone());
+            }
         }
         match runtime_by_id().get(id) {
             Some(bridged) => overrides.insert(bridged.command().key(), keys),
             None => overrides.insert(id, keys),
         };
+    }
+}
+
+/// The commands a legacy ⌥⌘ channel key runs: they warn when the channel they loaded leaves no pixel more than half
+/// selected (#18436).
+pub(crate) fn loads_channel_by_key(id: &str) -> bool {
+    id == "select.loadLuminosity" || id.starts_with("channel.load.slot")
+}
+
+/// After a channel load by key ([`loads_channel_by_key`]) whose `result` reports no pixel more than half selected:
+/// the reference application's warning, after the step was recorded (#18436).
+pub(crate) fn warn_weak_channel_load(app: &mut PhotocraftApp, id: &str, result: &serde_json::Value) {
+    if loads_channel_by_key(id) && result.get("noPixelsAbove50Percent").and_then(serde_json::Value::as_bool) == Some(true) {
+        crate::dialogs::alerts::alert(app, tl!("No pixels are more than 50% selected. The selection edges will not be visible."));
     }
 }
 
