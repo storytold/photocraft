@@ -1091,10 +1091,11 @@ fn base_row(s: &mut Session, d: &Document, source: &str, label: &str, now: &str)
     );
     m.insert("scale".into(), json!(sc.describe()));
     m.insert("scaleUnits".into(), json!(sc.units));
-    // The log uses pixels per logical unit. Imported scales may contain invalid lengths.
+    // The log uses pixels per logical unit. Imported scales may contain invalid lengths;
+    // those, like an overflowing ratio, have no meaningful factor and are logged as null.
     let valid_lengths = sc.pixel_length.is_finite() && sc.pixel_length > 0.0 && sc.logical_length.is_finite() && sc.logical_length > 0.0;
-    let scale_factor = if valid_lengths { sc.pixel_length / sc.logical_length } else { 1.0 };
-    m.insert("scaleFactor".into(), json!(scale_factor));
+    let scale_factor = if valid_lengths { json!(sc.pixel_length / sc.logical_length) } else { Value::Null };
+    m.insert("scaleFactor".into(), scale_factor);
     let _ = s;
     m
 }
