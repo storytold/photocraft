@@ -260,6 +260,18 @@ fn stroke_target(s: &Session, p: &Value, brush: BrushSettings) -> Result<(Option
     Ok((id, brush, num(p, "zoom").unwrap_or(1.0)))
 }
 
+/// Whether this stroke is the Eraser painting pixels of a Bitmap document (#17703): it uses an
+/// aliased tip (ignoring hardness) and a 50 % `opacity × selection` switch instead of blending.
+fn is_bitmap_eraser(doc: &photocraft_doc::Document, p: &Value, brush: &BrushSettings) -> bool {
+    doc.mode == photocraft_color::ColorMode::Bitmap && crate::channel_cmds::target_of(p) == crate::channel_cmds::Target::Pixels && brush.erase && !clear_mode(p)
+}
+
+/// A single-point Eraser stroke (a click) below 50 % flow: #17703 did not measure whether flow
+/// builds up past the switch in so short a stroke, so it keeps today's blended erase.
+fn is_short_low_flow(brush: &BrushSettings, pts: &[StrokePoint]) -> bool {
+    pts.len() == 1 && brush.flow < 0.5
+}
+
 /// Erasing a layer with locked transparency (e.g. the Background) can't remove opacity, so it
 /// paints the background colour instead (Photoshop).
 fn erase_locked(brush: &mut BrushSettings, lock: bool, bg: [f32; 4], bg_inks: Option<[f32; 4]>) {
@@ -295,7 +307,14 @@ fn stroke_with(s: &mut Session, cmd: &str, p: &Value, label: &str, brush: BrushS
     let mut auto_erase_background = None;
     // The live stroke the canvas already rendered for exactly these params: take its pixels
     // instead of rendering the whole stroke again (the hitch at pen-up).
-    let live = s.live_commit.take().filter(|l| l.matches(s, cmd, p, &pts));
+    // The live preview always uses the Bitmap switch; a short low-flow click does not (see
+    // `is_short_low_flow`), so it renders again instead of taking those pixels.
+    let short_low_flow = is_short_low_flow(&brush, &pts);
+    let live = s
+        .live_commit
+        .take()
+        .filter(|l| l.matches(s, cmd, p, &pts))
+        .filter(|_| !(short_low_flow && s.active().is_some_and(|st| is_bitmap_eraser(&st.doc, p, &brush))));
     let from_live = live.is_some();
     let is_bitmap_pixels = s.active().is_some_and(|st| st.doc.mode == photocraft_color::ColorMode::Bitmap)
         && crate::channel_cmds::target_of(p) == crate::channel_cmds::Target::Pixels;
@@ -312,6 +331,7 @@ fn stroke_with(s: &mut Session, cmd: &str, p: &Value, label: &str, brush: BrushS
             }
             let sel = doc.selection.clone();
             let table = paint_color_table(doc, p);
+            let bitmap_eraser = is_bitmap_eraser(doc, p, &brush) && !short_low_flow;
             let canvas = doc.bounds();
             let (surf, lock) = crate::channel_cmds::target_surface(doc, id, p)?;
             let clip = paintable_area(canvas, surf);
@@ -321,6 +341,9 @@ fn stroke_with(s: &mut Session, cmd: &str, p: &Value, label: &str, brush: BrushS
             }
             if let Some(c) = bitmap_fg {
                 brush.color = c;
+            }
+            if bitmap_eraser {
+                brush.aliased = true;
             }
             erase_locked(&mut brush, lock, bitmap_bg.unwrap_or(bg), bg_inks);
             if auto_erase {
@@ -338,20 +361,37 @@ fn stroke_with(s: &mut Session, cmd: &str, p: &Value, label: &str, brush: BrushS
                 ));
             }
             let unpainted = table.as_ref().map(|_| surf.clone());
+            let run_single = |surf: &mut Surface| {
+                if !bitmap_eraser {
+                    return render_stroke_clipped(surf, &brush, &pts, sel.as_ref(), lock, zoom, Some(clip));
+                }
+                if pts.is_empty() {
+                    return Rect::EMPTY;
+                }
+                let pre = surf.clone();
+                let mut r = StrokeRenderer::new(&brush, Some(surf.format()), zoom).with_clip(clip).with_bitmap_threshold(true);
+                r.push(&pts);
+                r.finish();
+                r.composite(&pre, surf, sel.as_ref(), lock, true)
+            };
             let damage = if let Some(axis) = &symmetry {
                 let reflected = axis.reflected_passes(&pts);
                 let copies: Vec<_> = reflected
                     .iter()
                     .filter(|p| crate::symmetry_cmds::SymmetryAxis::has_distinct_mirror(&pts, p))
                     .map(|p| {
-                        let mut renderer = StrokeRenderer::new(&brush, Some(surf.format()), zoom).with_geometric_sampled_anchor().with_clip(clip);
+                        let mut renderer = StrokeRenderer::new(&brush, Some(surf.format()), zoom)
+                            .with_geometric_sampled_anchor()
+                            .with_clip(clip)
+                            .with_bitmap_threshold(bitmap_eraser);
                         renderer.push(p);
                         renderer.finish();
                         renderer
                     })
                     .collect();
                 let pre = surf.clone();
-                let mut original = StrokeRenderer::new(&brush, Some(surf.format()), zoom).with_geometric_sampled_anchor().with_clip(clip);
+                let mut original =
+                    StrokeRenderer::new(&brush, Some(surf.format()), zoom).with_geometric_sampled_anchor().with_clip(clip).with_bitmap_threshold(bitmap_eraser);
                 original.push(&pts);
                 original.finish();
                 if copies.is_empty() {
@@ -360,7 +400,7 @@ fn stroke_with(s: &mut Session, cmd: &str, p: &Value, label: &str, brush: BrushS
                     original.composite_union_many(&copies, &pre, surf, sel.as_ref(), lock)
                 }
             } else {
-                render_stroke_clipped(surf, &brush, &pts, sel.as_ref(), lock, zoom, Some(clip))
+                run_single(surf)
             };
             if let (Some(table), Some(pre)) = (&table, &unpainted) {
                 keep_in_color_table(table, pre, surf, damage);
@@ -885,9 +925,13 @@ impl LiveStroke {
         let sel = doc.selection.clone();
         let table = paint_color_table(&doc, p);
         let is_bitmap_pixels = doc.mode == photocraft_color::ColorMode::Bitmap && crate::channel_cmds::target_of(p) == crate::channel_cmds::Target::Pixels;
+        let bitmap_eraser = is_bitmap_eraser(&doc, p, &brush);
         let canvas = doc.bounds();
         let (surf, lock) = crate::channel_cmds::target_surface(&mut doc, layer, p)?;
         let clip = paintable_area(canvas, surf);
+        if bitmap_eraser {
+            brush.aliased = true;
+        }
         let bg = crate::color_cmds::swatch_in_doc(s, s.tools.background);
         let bg_inks = s.tools.picked_role_cmyk(1);
         if !pencil && threshold_mode(s, p).is_some() {
@@ -915,10 +959,12 @@ impl LiveStroke {
             None
         };
         let symmetry = s.active().and_then(|st| st.symmetry.clone());
-        let renderer = StrokeRenderer::new(&brush, Some(surf.format()), zoom).with_clip(clip);
+        let renderer = StrokeRenderer::new(&brush, Some(surf.format()), zoom).with_clip(clip).with_bitmap_threshold(bitmap_eraser);
         let renderer = if symmetry.is_some() { renderer.with_geometric_sampled_anchor() } else { renderer };
         let mirrors: Vec<_> = (0..symmetry.as_ref().map_or(0, |s| s.mirror_count()))
-            .map(|_| StrokeRenderer::new(&brush, Some(surf.format()), zoom).with_geometric_sampled_anchor().with_clip(clip))
+            .map(|_| {
+                StrokeRenderer::new(&brush, Some(surf.format()), zoom).with_geometric_sampled_anchor().with_clip(clip).with_bitmap_threshold(bitmap_eraser)
+            })
             .collect();
         let mirror_distinct = vec![false; mirrors.len()];
         let pre = surf.clone();
