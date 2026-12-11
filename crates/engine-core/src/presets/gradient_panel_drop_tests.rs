@@ -100,8 +100,65 @@ fn drops_edit_shape_and_gradient_fill_in_place() {
 }
 
 #[test]
-fn a_drop_between_glyphs_adds_one_smooth_gradient_overlay() {
+fn drops_convert_solid_and_pattern_fills_in_place() {
+    use photocraft_doc::{Color, Layer, Pattern};
+    use photocraft_geom::Rect;
+    use photocraft_raster::Surface;
+
+    for from_pattern in [false, true] {
+        let mut s = session();
+        let background = s.active().unwrap().active_layer.unwrap();
+        let name = if from_pattern { "Pat" } else { "Solid" };
+        let (target, upper) = s
+            .edit("fill with a transparent raster above it", |doc, _| {
+                let fill = if from_pattern {
+                    let mut tile = Surface::new(doc.pixel_format());
+                    tile.fill_rect(Rect::new(0, 0, 2, 2), &[0.0, 1.0, 0.0, 1.0]);
+                    let pattern = Pattern::new("Opaque pattern", tile, 2, 2);
+                    let fill = Fill::Pattern { name: pattern.name.clone(), id: pattern.id.clone(), scale: 1.0, angle: 0.0, link: true, phase: (0.0, 0.0) };
+                    doc.patterns.push(pattern);
+                    fill
+                } else {
+                    Fill::Solid(Color::rgb(1.0, 0.0, 0.0))
+                };
+                let target = Layer::new(name, LayerContent::Fill(fill));
+                let upper = Layer::new("Empty top", LayerContent::Raster(Surface::new(doc.pixel_format())));
+                let ids = (target.id, upper.id);
+                doc.layers.extend([target, upper]);
+                let mut selection = Surface::new(photocraft_color::PixelFormat::GRAY8);
+                selection.fill_rect(Rect::new(0, 0, 20, 20), &[1.0]);
+                doc.selection = Some(selection);
+                Ok(ids)
+            })
+            .unwrap();
+        let before = s.active().unwrap();
+        let doc = before.doc.clone();
+        let steps = before.history.past_len();
+        assert_eq!(apply_at(&mut s, 110, 70), target);
+        history(&s, "Change gradient preset");
+        let after = s.active().unwrap();
+        assert_eq!(after.history.past_len(), steps + 1);
+        assert_eq!(after.active_layer, Some(background));
+        assert_eq!(after.doc.layers.iter().map(|layer| layer.id).collect::<Vec<_>>(), [background, target, upper]);
+        assert_eq!(after.doc.selection, doc.selection);
+        let layer = after.doc.layer(target).unwrap();
+        assert_eq!(layer.name, name);
+        assert!(!layer.clipped);
+        let LayerContent::Fill(Fill::Gradient { stops, .. }) = &layer.content else { panic!("the same layer became a Gradient Fill") };
+        assert_eq!(stops.iter().map(|(_, color)| color.to_rgb()).collect::<Vec<_>>(), [[0.0; 3], [1.0; 3]]);
+        s.execute("edit.undo", json!({})).unwrap();
+        assert!(std::sync::Arc::ptr_eq(&s.active().unwrap().doc, &doc));
+        assert_eq!(s.active().unwrap().active_layer, Some(background));
+    }
+}
+
+#[test]
+fn a_drop_between_glyphs_adds_a_smooth_gradient_overlay_and_the_next_drop_replaces_it() {
     let mut s = session();
+    let other = Effect::ColorOverlay {
+        common: photocraft_doc::FxCommon::new(photocraft_doc::BlendMode::Normal, 0.5),
+        color: photocraft_doc::Color::rgb(1.0, 1.0, 0.0),
+    };
     let text = s
         .edit("two glyphs with a gap", |doc, _| {
             use photocraft_doc::{Layer, TextLayer};
@@ -112,32 +169,61 @@ fn a_drop_between_glyphs_adds_one_smooth_gradient_overlay() {
             for x in [10, 20] {
                 cache.fill_rect(Rect::new(x, 10, x + 4, 20), &[0.0, 0.0, 0.0, 1.0]);
             }
-            let layer = Layer::new("Type", LayerContent::Text(TextLayer { cache: Some(cache), ..Default::default() }));
+            let mut layer = Layer::new("Type", LayerContent::Text(TextLayer { cache: Some(cache), ..Default::default() }));
+            layer.effects.items.push(other.clone());
             let id = layer.id;
             doc.layers.push(layer);
             Ok(id)
         })
         .unwrap();
+    let before = s.active().unwrap().doc.clone();
+    let steps = s.active().unwrap().history.past_len();
     assert_eq!(apply_at(&mut s, 17, 15), text);
     history(&s, "Gradient Overlay");
-    let layer = s.active().unwrap().doc.layer(text).unwrap();
-    let [Effect::GradientOverlay { common, gradient, dither, interpolation: Some(source) }] = layer.effects.items.as_slice() else {
-        panic!("a single Gradient Overlay with its editable source")
+    let after_first = s.active().unwrap().doc.clone();
+    let layer = after_first.layer(text).unwrap();
+    let [kept, Effect::GradientOverlay { common, gradient, dither, interpolation: Some(source) }] = layer.effects.items.as_slice() else {
+        panic!("one Gradient Overlay with its editable source alongside the existing effect")
     };
+    assert_eq!(kept, &other);
     assert!(layer.effects.enabled && common.enabled && !*dither);
     assert_eq!((common.blend, common.opacity), (photocraft_doc::BlendMode::Normal, 1.0));
     assert_eq!((gradient.angle, gradient.scale, gradient.style, gradient.offset), (90.0, 1.0, GradientStyle::Linear, (0.0, 0.0)));
     assert!(gradient.align && !gradient.reverse);
     assert_eq!(source.method, "smooth");
-    s.execute("gradient.presets.apply", json!({"layer": text.0, "stops": ["#ff0000", "#0000ff"]})).unwrap();
-    let layer = s.active().unwrap().doc.layer(text).unwrap();
-    assert_eq!(layer.effects.items.len(), 2);
-    let Effect::GradientOverlay { gradient: newest, .. } = &layer.effects.items[0] else { panic!("new Gradient Overlay") };
-    assert_eq!(newest.stops.first().unwrap().1.to_rgb(), [1.0, 0.0, 0.0]);
+    assert_eq!(s.active().unwrap().history.past_len(), steps + 1);
+
+    let trailing_effect = Effect::ColorOverlay {
+        common: photocraft_doc::FxCommon::new(photocraft_doc::BlendMode::Multiply, 0.75),
+        color: photocraft_doc::Color::rgb(0.0, 1.0, 1.0),
+    };
+    s.edit("place another effect after the first drop", |doc, _| {
+        doc.layer_mut(text).unwrap().effects.items.push(trailing_effect.clone());
+        Ok(())
+    })
+    .unwrap();
+    let before_second = s.active().unwrap().doc.clone();
+    let result = s.execute("gradient.presets.apply", json!({"at": [17, 15], "stops": ["#0000ff", "#ff00ff"]})).unwrap();
+    assert_eq!(result["layer"], text.0);
+    history(&s, "Gradient Overlay");
+    let after_second = s.active().unwrap();
+    assert_eq!(after_second.history.past_len(), steps + 3);
+    assert_eq!(after_second.doc.layers.len(), before.layers.len());
+    let layer = after_second.doc.layer(text).unwrap();
+    let [kept, Effect::GradientOverlay { gradient: newest, interpolation: Some(source), .. }, trailing] = layer.effects.items.as_slice() else {
+        panic!("the existing Gradient Overlay was replaced between the other two effects")
+    };
+    assert_eq!(kept, &other);
+    assert_eq!(trailing, &trailing_effect);
+    assert_eq!(newest.stops.first().unwrap().1.to_rgb(), [0.0, 0.0, 1.0]);
+    assert_eq!(newest.stops.last().unwrap().1.to_rgb(), [1.0, 0.0, 1.0]);
+    assert_eq!(source.method, "smooth");
     s.execute("edit.undo", json!({})).unwrap();
-    assert_eq!(s.active().unwrap().doc.layer(text).unwrap().effects.items.len(), 1);
+    assert!(std::sync::Arc::ptr_eq(&s.active().unwrap().doc, &before_second));
     s.execute("edit.undo", json!({})).unwrap();
-    assert!(s.active().unwrap().doc.layer(text).unwrap().effects.items.is_empty());
+    assert!(std::sync::Arc::ptr_eq(&s.active().unwrap().doc, &after_first));
+    s.execute("edit.undo", json!({})).unwrap();
+    assert!(std::sync::Arc::ptr_eq(&s.active().unwrap().doc, &before));
 }
 
 #[test]

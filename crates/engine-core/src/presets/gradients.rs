@@ -726,11 +726,24 @@ fn apply(s: &mut Session, p: &Value) -> Result<Value> {
                 apply_shape_preset(s, id, &g, "Set Shape Layer Fill")?;
                 return Ok(json!({"layer": id.0, "preset": g.name}));
             }
-            LayerContent::Fill(Fill::Gradient { .. }) => {
+            LayerContent::Fill(fill) => {
                 if doc.effective_locks(id).all {
                     return Err(bad(CMD, "the drop target fill is locked"));
                 }
-                replace_gradient_fill_preset(s, id, &g, "Change gradient preset")?;
+                if matches!(fill, Fill::Gradient { .. }) {
+                    replace_gradient_fill_preset(s, id, &g, "Change gradient preset")?;
+                } else {
+                    let (stops, opacity) = g.fill_stops(s.tools.foreground, s.tools.background);
+                    s.edit("Change gradient preset", |doc, _| {
+                        let mut fill = Fill::gradient(stops, 90.0, 1.0, photocraft_doc::GradientStyle::Linear, false).in_mode(doc.mode);
+                        if let Fill::Gradient { opacity_stops, .. } = &mut fill {
+                            *opacity_stops = opacity;
+                        }
+                        let layer = doc.layer_mut(id).ok_or(crate::EngineError::NoLayer(id))?;
+                        layer.content = LayerContent::Fill(fill);
+                        Ok(())
+                    })?;
+                }
                 return Ok(json!({"layer": id.0, "preset": g.name}));
             }
             LayerContent::Text(_) => {
@@ -829,18 +842,18 @@ fn apply_text_overlay(s: &mut Session, id: LayerId, preset: &GradientPreset) -> 
         };
         let target = doc.layer_mut(id).ok_or(crate::EngineError::NoLayer(id))?;
         target.effects.enabled = true;
+        let overlay = Effect::GradientOverlay {
+            common: photocraft_doc::FxCommon::new(photocraft_color::BlendMode::Normal, 1.0),
+            gradient,
+            dither: false,
+            interpolation: Some(source),
+        };
         let items = &mut target.effects.items;
-        // Overlays paint in reverse list order, so insert before the first existing Gradient Overlay.
-        let index = items.iter().position(|effect| matches!(effect, Effect::GradientOverlay { .. })).unwrap_or(items.len());
-        items.insert(
-            index,
-            Effect::GradientOverlay {
-                common: photocraft_doc::FxCommon::new(photocraft_color::BlendMode::Normal, 1.0),
-                gradient,
-                dither: false,
-                interpolation: Some(source),
-            },
-        );
+        if let Some(existing) = items.iter_mut().find(|effect| matches!(effect, Effect::GradientOverlay { .. })) {
+            *existing = overlay;
+        } else {
+            items.push(overlay);
+        }
         Ok(())
     })
 }
