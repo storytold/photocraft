@@ -1,6 +1,6 @@
-//! #19786: the tool preset picker under the options bar's tool icon grows by the grip at its bottom right. Its top left
-//! stays under the icon, it never gets smaller than its default size, the list grows with it, and the size is one size
-//! for every tool, kept when the picker closes and reopens and reported by `ui.inspect`.
+//! #19786: the tool preset picker under the options bar's tool icon grows by the grips on its right and bottom edges
+//! and the corner between them. Its top left stays under the icon, it never gets smaller than its default size, the
+//! list grows with it, and the size is one size for every tool, kept when the picker closes and reopens and reported by `ui.inspect`.
 
 use egui::accesskit::Role;
 use egui::{Modifiers, Pos2, Rect, Vec2, vec2};
@@ -168,4 +168,25 @@ fn a_drag_past_the_window_edge_stops_the_picker_there_with_its_top_left_under_th
         "the top left stays under the icon: {before:?} -> {after:?}"
     );
     assert!(screen.contains_rect(after), "the picker stays inside the window: {after:?} in {screen:?}");
+}
+
+#[test]
+fn a_size_kept_in_a_larger_window_reopens_in_the_room_under_the_icon_after_the_window_shrinks() {
+    let mut h = opened(Tool::Gradient);
+    let before = picker(&h).unwrap();
+    let screen = h.ctx.content_rect();
+    drag(&mut h, grip(before), screen.size() * 2.0);
+    h.key_press(egui::Key::Escape);
+    h.run_steps(4);
+    assert!(picker(&h).is_none(), "Escape closes it");
+    h.set_size(vec2(500.0, 400.0));
+    h.run_steps(4);
+    let icon = tool_icon(&h, Tool::Gradient);
+    click(&mut h, icon.center());
+    let reopened = picker(&h).expect("the picker opens again");
+    assert!(
+        (reopened.left() - icon.left()).abs() <= 1.0 && (reopened.top() - icon.bottom()).abs() <= 1.0,
+        "the top left stays under the icon: {icon:?} -> {reopened:?}"
+    );
+    assert!(h.ctx.content_rect().contains_rect(reopened), "the picker stays inside the smaller window: {reopened:?}");
 }

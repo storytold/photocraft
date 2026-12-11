@@ -2,7 +2,7 @@
 //! tool presets, the same rows as Window › Tool Presets. A click on a row applies the preset and keeps the picker open;
 //! a double click applies it and closes the picker. Current Tool Only is the Tool Presets panel's own setting.
 //!
-//! The grip at its bottom right resizes it (#19786): the top left stays under the icon, it is never smaller than its
+//! The grips on its right and bottom edges and the corner between them resize it (#19786): the top left stays under the icon, it is never smaller than its
 //! default size nor larger than the room right of and below the icon, and the size the user leaves it at is one size
 //! for every tool, kept across restarts.
 //!
@@ -91,7 +91,7 @@ pub(super) fn show(ui: &mut egui::Ui, opener: &egui::Response, props: &PickerPro
         // The popover's layer, for its size: the size `ui.inspect` reports.
         let layer = std::cell::Cell::new(None);
         // The most it may grow is the room right of and below the icon, so the window never pushes its top left away
-        // from under the icon.
+        // from under the icon. The same room bounds the layer, so a size remembered in a larger window is held to it too.
         let room = ui.ctx().content_rect();
         let most = egui::vec2(room.right() - opener.rect.left(), room.bottom() - opener.rect.bottom()).max(DEFAULT_SIZE);
         let shown = Popover::new(tl!("Tool Preset Picker").to_owned(), Bind::bound(&mut open))
@@ -107,6 +107,10 @@ pub(super) fn show(ui: &mut egui::Ui, opener: &egui::Response, props: &PickerPro
                     .resize_edges(ResizeEdges::RIGHT.union(ResizeEdges::BOTTOM))
                     .size(DEFAULT_SIZE)
                     .size_limits(SizeLimits::new(DEFAULT_SIZE, most))
+                    .bounds(egui::Rect::from_min_max(
+                        egui::pos2(opener.rect.left(), opener.rect.bottom()),
+                        room.max.max(opener.rect.left_bottom() + DEFAULT_SIZE),
+                    ))
             })
             .show(ui, |ui, body| {
                 layer.set(Some(ui.layer_id()));
