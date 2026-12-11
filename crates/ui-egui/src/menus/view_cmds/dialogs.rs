@@ -5,8 +5,9 @@ use craft::ui::choice::Checkbox;
 use craft::ui::contract::{Bind, Outcome as _, Props as _, Show as _};
 use craft::ui::dialog::DialogId;
 use craft::ui::patterns::form_dialogs::{DialogFields, FieldValue, Param, ParamDialog, ParamKind, ParamResult};
-use craft::ui::runtime::env::Label;
+use craft::ui::runtime::env::{Label, UnitKind};
 use craft::ui::runtime::requests::PathKind;
+use craft::ui::value_drag::SliderScale;
 
 #[path = "artboard_export_options.rs"]
 mod artboard_export_options;
@@ -97,6 +98,7 @@ fn derive(id: &str, fields: &mut DialogFields) {
         artboard_name_options::derive(fields);
     }
     if id == "image.applyImage" {
+        apply_image_additive_derive(fields);
         apply_image_source_derive(fields);
         apply_image_mask_derive(fields);
     }
@@ -164,6 +166,39 @@ fn blend_modes() -> Vec<(String, Label)> {
         ("add", tl!("Add")),
         ("subtract", tl!("Subtract")),
     ])
+}
+
+/// The Blending row of Image ▸ Calculations (#14523): the reference application's modes in its order, with a line
+/// after Normal, Linear Burn, Linear Dodge (Add), Hard Mix and Subtract. Darker Color and Lighter Color are left out
+/// until the engine accepts them for Calculations (#14513). Add and Subtract have no letter and head their own group.
+fn calculations_blending() -> Param {
+    use craft::ui::patterns::blend_keys::BlendKeyEntry;
+    use photocraft_color::BlendMode;
+    let mode = |key: &str, m: BlendMode, label: &'static str| (crate::panels::blend_entry(key.to_owned(), m), Label::from(label));
+    let modes = vec![
+        mode("normal", BlendMode::Normal, tl!("Normal")),
+        mode("darken", BlendMode::Darken, tl!("Darken")),
+        mode("multiply", BlendMode::Multiply, tl!("Multiply")),
+        mode("colorBurn", BlendMode::ColorBurn, tl!("Color Burn")),
+        mode("linearBurn", BlendMode::LinearBurn, tl!("Linear Burn")),
+        mode("lighten", BlendMode::Lighten, tl!("Lighten")),
+        mode("screen", BlendMode::Screen, tl!("Screen")),
+        mode("colorDodge", BlendMode::ColorDodge, tl!("Color Dodge")),
+        mode("linearDodge", BlendMode::LinearDodge, tl!("Linear Dodge (Add)")),
+        mode("overlay", BlendMode::Overlay, tl!("Overlay")),
+        mode("softLight", BlendMode::SoftLight, tl!("Soft Light")),
+        mode("hardLight", BlendMode::HardLight, tl!("Hard Light")),
+        mode("vividLight", BlendMode::VividLight, tl!("Vivid Light")),
+        mode("linearLight", BlendMode::LinearLight, tl!("Linear Light")),
+        mode("pinLight", BlendMode::PinLight, tl!("Pin Light")),
+        mode("hardMix", BlendMode::HardMix, tl!("Hard Mix")),
+        (BlendKeyEntry::unlettered("add".to_owned()).heads_group(), Label::from(tl!("Add"))),
+        (BlendKeyEntry::unlettered("subtract".to_owned()), Label::from(tl!("Subtract"))),
+        mode("difference", BlendMode::Difference, tl!("Difference")),
+        mode("exclusion", BlendMode::Exclusion, tl!("Exclusion")),
+        mode("divide", BlendMode::Divide, tl!("Divide")),
+    ];
+    Param::new("blending", tl!("Blending"), ParamKind::blend(modes, Some("multiply".to_owned())))
 }
 
 /// A choice id read as words ("colorDodge" is "Color dodge"), translated when the catalog has the sentence.
@@ -794,7 +829,6 @@ fn channel_form(app: &PhotocraftApp, id: &str) -> Option<(Vec<Param>, DialogFiel
             let layers: Vec<(String, Label)> = entries.iter().map(|(id, label, _)| (id.clone(), label.clone())).collect();
             let on_target = |row: Param| row.visible_when(SOURCE_IS_TARGET, true);
             let mut rows = apply_image_source_rows(app);
-            // Scale and Offset only affect Add and Subtract.
             rows.push(on_target(choice("sourceLayer", tl!("Layer"), layers, &layer)));
             // The Channel list follows the chosen source layer (#14484): the layer the dialog opens on keeps
             // `sourceChannel`, every other layer has a row of its own, and only the chosen layer's is shown.
@@ -814,10 +848,16 @@ fn channel_form(app: &PhotocraftApp, id: &str) -> Option<(Vec<Param>, DialogFiel
                 Param::new("sourceInvert", tl!("Invert"), ParamKind::bool(false)),
                 Param::read_only_text("__target", tl!("Target"), d.name.clone()),
                 choice("blending", tl!("Blending"), blend_modes(), "multiply"),
-                Param::new("opacity", tl!("Opacity"), ParamKind::number(Some(0.0), Some(100.0), 100.0, 1.0, 0)),
-                Param::new("scale", tl!("Scale"), ParamKind::number(Some(0.001), Some(2.0), 1.0, 0.1, 3)),
-                Param::new("offset", tl!("Offset"), ParamKind::int(Some(-255), Some(255), 0)),
-                Param::new("preserveTransparency", tl!("Preserve Transparency"), ParamKind::bool(false)),
+                // A whole percent with "%" and an arrow that opens a 0-100 slider (#14488).
+                Param::new("opacity", tl!("Opacity"), ParamKind::range(0.0, 100.0, 100.0, SliderScale::Linear))
+                    .decimals(0)
+                    .unit(UnitKind::Percent)
+                    .popup_slider(),
+                // Scale and Offset only affect Add and Subtract, so only those show them; hidden, OK sends 1 and 0
+                // (`apply_image_additive_derive`).
+                Param::new("scale", tl!("Scale"), ParamKind::number(Some(0.001), Some(2.0), 1.0, 0.1, 3)).visible_when_in("blending", ADDITIVE),
+                Param::new("offset", tl!("Offset"), ParamKind::int(Some(-255), Some(255), 0)).visible_when_in("blending", ADDITIVE),
+                apply_image_preserve_row(app),
             ]);
             rows.extend(apply_image_mask_rows(app));
             rows
@@ -840,7 +880,7 @@ fn channel_form(app: &PhotocraftApp, id: &str) -> Option<(Vec<Param>, DialogFiel
                 Param::new("source1Invert", tl!("Invert Source 1"), ParamKind::bool(false)).not_remembered(),
                 choice("source2Channel", tl!("Source 2 Channel"), list, &default).not_remembered(),
                 Param::new("source2Invert", tl!("Invert Source 2"), ParamKind::bool(false)).not_remembered(),
-                choice("blending", tl!("Blending"), blend_modes(), "multiply"),
+                calculations_blending(),
                 Param::new("opacity", tl!("Opacity"), ParamKind::number(Some(0.0), Some(100.0), 100.0, 1.0, 0)).not_remembered(),
                 choice(
                     "result",
@@ -1284,6 +1324,34 @@ fn apply_image_mask_derive(fields: &mut DialogFields) {
 #[path = "../../dialogs/apply_image_mask_group_tests.rs"]
 mod apply_image_mask_group_tests;
 
+/// The blend modes that show Apply Image's Scale and Offset rows (#14488).
+const ADDITIVE: [&str; 2] = ["add", "subtract"];
+
+/// Scale and Offset only take part in Add and Subtract: with any other blending they are hidden, and OK sends Scale 1
+/// and Offset 0 (#14488).
+fn apply_image_additive_derive(fields: &mut DialogFields) {
+    if fields.text("blending").is_some_and(|mode| !ADDITIVE.contains(&mode)) {
+        fields.set("scale", FieldValue::Number(1.0));
+        fields.set("offset", FieldValue::Int(0));
+    }
+}
+
+/// Apply Image's Preserve Transparency row, greyed where the target has no transparency to keep (#14488): the
+/// Background layer, and a single targeted channel (one colour channel or an alpha channel).
+fn apply_image_preserve_row(app: &PhotocraftApp) -> Param {
+    use photocraft_engine::channel_cmds::ChannelTarget;
+    let row = Param::new("preserveTransparency", tl!("Preserve Transparency"), ParamKind::bool(false));
+    let Some(st) = app.session.active() else { return row };
+    let background = st.active_layer.is_some_and(|id| st.doc.background().is_some_and(|bg| bg.id == id));
+    let one_channel =
+        photocraft_engine::color_channels::selected(&app.session).is_some_and(|c| c.len() == 1) || matches!(st.channel_view.target, ChannelTarget::Alpha(_));
+    if background || one_channel { row.disabled() } else { row }
+}
+
+#[cfg(test)]
+#[path = "../../dialogs/apply_image_layout_tests.rs"]
+mod apply_image_layout_tests;
+
 /// The Channel options of one Image ▸ Calculations source (#14521), in the reference application's
 /// order: the composite read as "Gray", the mode's colour channels, then the source layer's Layer
 /// Mask and Transparency — Layer Mask only when that layer has one — and then the document's alpha
@@ -1607,6 +1675,9 @@ pub(super) fn front(app: &mut PhotocraftApp, ctx: &egui::Context, id: &str, para
         "file.openAsSmartObject" => Some(app.open_dialog_as_smart_object()),
         "file.saveACopy" => Some(save_a_copy(app)),
         "file.placeEmbedded" | "file.placeLinked" => {
+            if let Some(why) = app.refuse_place() {
+                return Some(Err(why));
+            }
             if app.ui.transform.is_some() {
                 return Some(Err("Commit or cancel the transform first".into()));
             }
@@ -1837,6 +1908,9 @@ mod artboards_to_pdf_mode_tests;
 #[cfg(test)]
 #[path = "../../artboards_to_pdf_selected_tests.rs"]
 mod artboards_to_pdf_selected_tests;
+#[cfg(test)]
+#[path = "calculations_blending_list_tests.rs"]
+mod calculations_blending_list_tests;
 #[cfg(test)]
 #[path = "calculations_channel_list_tests.rs"]
 mod calculations_channel_list_tests;

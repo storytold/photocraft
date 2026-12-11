@@ -16,8 +16,9 @@ use crate::PhotocraftApp;
 use crate::option_cells::number;
 use crate::state::Tool;
 
-/// The Smudge tool's Painting Modes in the reference application's order (#12959), a separator between its groups.
-fn smudge_modes() -> Vec<Entry<BlendMode>> {
+/// The Blur and Smudge tools' Painting Modes in the reference application's order (#12642, #12959),
+/// a separator between its groups.
+fn painting_modes() -> Vec<Entry<BlendMode>> {
     let mode = |m: BlendMode| Entry::new(m, m.label());
     vec![
         mode(BlendMode::Normal),
@@ -67,12 +68,16 @@ pub(super) fn dodge_burn(ui: &mut egui::Ui, app: &mut PhotocraftApp) -> Option<R
 
 /// The options of Sponge.
 pub(super) fn sponge(ui: &mut egui::Ui, app: &mut PhotocraftApp) -> Option<RangeAlert> {
-    let (sponge_mode, sponge_flow, vibrance) = bind_tracked!(app.ui.tool_options => sponge_mode, sponge_flow, vibrance);
+    let (sponge_mode, sponge_flow) = bind_tracked!(app.ui.tool_options => sponge_mode, sponge_flow);
     let modes = string_entries(&[("desaturate", tl!("Desaturate")), ("saturate", tl!("Saturate"))]);
     choose(ui, tl!("Mode"), sponge_mode, &modes, true, None);
     let flow = number(tl!("Flow"), sponge_flow, 1.0..=100.0).whole().unit("%").popup_slider().show(ui).out_of_range;
+    // Angle and Pressure for Size edit the Sponge's own brush, like the Brush Settings panel (#13026).
+    let angle = brush_angle(ui, app);
+    let vibrance = bind_tracked!(app.ui.tool_options => vibrance);
     check(ui, tl!("Vibrance"), vibrance, true, None);
-    flow
+    brush_pressure_size(ui, app);
+    flow.or(angle)
 }
 
 /// Smudge and Color Replacement keep the original Angle field's truncation of typed fractions.
@@ -167,8 +172,11 @@ fn brush_pressure_size(ui: &mut egui::Ui, app: &mut PhotocraftApp) {
 
 /// The options of Blur, Sharpen and Smudge.
 pub(super) fn blur_sharpen_smudge(ui: &mut egui::Ui, app: &mut PhotocraftApp, tool: Tool) -> Option<RangeAlert> {
+    if tool == Tool::Blur {
+        choose(ui, tl!("Mode"), bind_tracked!(app.ui.tool_options => blur_mode), &painting_modes(), true, Some(tl!("Painting Mode")));
+    }
     if tool == Tool::Smudge {
-        choose(ui, tl!("Mode"), bind_tracked!(app.ui.tool_options => smudge_mode), &smudge_modes(), true, Some(tl!("Painting Mode")));
+        choose(ui, tl!("Mode"), bind_tracked!(app.ui.tool_options => smudge_mode), &painting_modes(), true, Some(tl!("Painting Mode")));
     }
     // The cell writes only on a commit, so a shared fraction is not rounded (#12650).
     let strength = number(tl!("Strength"), bind_tracked!(app.ui.tool_options => strength), 1.0..=100.0).whole().unit("%").show(ui).out_of_range;
