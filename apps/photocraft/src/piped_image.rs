@@ -123,6 +123,7 @@ mod tests {
             job: photocraft_engine::jobs::JobId(1),
             name: "Untitled-1".into(),
             path: None,
+            error_source: None,
             slot: None,
             order: None,
         });
