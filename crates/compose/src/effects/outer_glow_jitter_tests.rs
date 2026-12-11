@@ -8,7 +8,7 @@
 
 use super::{Contour, Effect, FxPaint, Glow, GlowSource, GlowTechnique, Gradient, GradientStyle};
 use photocraft_color::{BlendMode, Color, ColorMode, SampleType};
-use photocraft_doc::{Document, FxCommon, Layer};
+use photocraft_doc::{Document, FxCommon, Layer, adjust::CurvePoint};
 use photocraft_geom::{Rect, Size};
 
 fn red_to_blue() -> FxPaint {
@@ -99,4 +99,26 @@ fn jitter_leaves_a_solid_glow_alone() {
 fn jitter_leaves_a_gradients_opacity_alone() {
     let fading_red = || gradient(Color::rgb(1.0, 0.0, 0.0), vec![(0.0, 1.0), (1.0, 0.0)]);
     assert!(render(outer_glow(fading_red(), 1.0)) == render(outer_glow(fading_red(), 0.0)));
+}
+
+/// Jitter with another blend mode, Spread, Noise or a custom contour was not measured, so those
+/// glows keep painting without scatter: Jitter 100 matches Jitter 0.
+#[test]
+fn unmeasured_combinations_ignore_jitter() {
+    let base = || outer_glow(red_to_blue(), 1.0);
+    let cone = Contour::Custom {
+        name: "Cone".into(),
+        points: [(0.0, 0.0), (0.5, 1.0), (1.0, 0.0)].map(|(input, output)| CurvePoint { input, output }).to_vec(),
+        corners: vec![],
+    };
+    let cases = [
+        ("Multiply", Glow { common: FxCommon::new(BlendMode::Multiply, 1.0), ..base() }),
+        ("Spread 20", Glow { spread: 0.2, ..base() }),
+        ("Noise 20", Glow { noise: 0.2, ..base() }),
+        ("a custom contour", Glow { contour: cone, ..base() }),
+    ];
+    for (name, glow) in cases {
+        let unjittered = Glow { jitter: 0.0, ..glow.clone() };
+        assert!(render(glow) == render(unjittered), "{name}: Jitter 100 changed the image");
+    }
 }

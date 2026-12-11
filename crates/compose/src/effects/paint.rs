@@ -759,8 +759,9 @@ pub fn glow_gradient_gain(range: f32) -> f32 {
 /// on (photoshop corpus outer-glow-gradient.psd: 1.4/255 mean, against bands across the canvas;
 /// psd-tools layer_params.psd). Glows have no gradient angle, style or Reverse.
 ///
-/// The glow's `jitter` (`0..=1`, Outer Glow's Jitter; Inner Glow's callers zero it until it is
-/// measured) moves each pixel's gradient colour position by up to ± `jitter` ([`glow_jitter`]);
+/// The glow's `jitter` (`0..=1`, Outer Glow's Jitter, in its measured case only:
+/// [`measured_glow_jitter`]; Inner Glow's callers zero it until it is measured) moves each
+/// pixel's gradient colour position by up to ± `jitter` ([`glow_jitter`]);
 /// the gradient's opacity stays at the unmoved position, so the coverage stays the same and a
 /// solid colour and the area beyond the glow's reach do not change (#14949).
 pub(super) fn paint_glow(dst: &mut Buffer, m: &Map, g: &Glow, shape_bounds: Rect, anchor: (f64, f64), big: Rect, patterns: &PreparedPatterns<'_>) {
@@ -770,6 +771,7 @@ pub(super) fn paint_glow(dst: &mut Buffer, m: &Map, g: &Glow, shape_bounds: Rect
     let prepared = PreparedGradient::new(gradient);
     let gain = glow_gradient_gain(g.range);
     let strength = Map { w: m.w, h: m.h, v: m.v.iter().map(|v| (v * gain).min(1.0)).collect() };
+    let jitter = measured_glow_jitter(g);
     let w = m.w.max(1);
     paint(
         dst,
@@ -777,13 +779,22 @@ pub(super) fn paint_glow(dst: &mut Buffer, m: &Map, g: &Glow, shape_bounds: Rect
         |i| {
             let t = 1.0 - m.v.get(i).copied().unwrap_or(0.0).clamp(0.0, 1.0);
             let (x, y) = (i64::from(big.x0) + (i % w) as i64, i64::from(big.y0) + (i / w) as i64);
-            let mut c = prepared.sample(glow_jitter(t, g.jitter, x, y));
+            let mut c = prepared.sample(glow_jitter(t, jitter, x, y));
             c[3] = prepared.alpha(t);
             c
         },
         g.common.blend,
         g.common.opacity,
     );
+}
+
+/// The Jitter a glow paints with: its `jitter` with the Normal blend mode, no Spread, no Noise and
+/// the Linear contour, the only case the reference application was measured in; any other
+/// combination keeps painting without scatter until it is measured (#14949). The GPU planner
+/// sends the same value.
+pub fn measured_glow_jitter(g: &Glow) -> f32 {
+    let measured = g.common.blend == BlendMode::Normal && g.spread <= 0.0 && g.noise <= 0.0 && matches!(g.contour, Contour::Linear);
+    if measured && g.jitter.is_finite() { g.jitter.clamp(0.0, 1.0) } else { 0.0 }
 }
 
 /// A glow's gradient position `t` at document pixel `(x, y)` moved by Jitter `amount` (`0..=1`):
