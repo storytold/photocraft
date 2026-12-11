@@ -13,6 +13,9 @@ use crate::PhotocraftApp;
 use crate::input::shortcut_dispatch::tests::app_harness;
 use crate::state::Tool;
 
+#[path = "options_bar_preset_picker_click_outside_tests.rs"]
+mod options_bar_preset_picker_click_outside_tests;
+
 type H = Harness<'static, Box<PhotocraftApp>>;
 
 const PICKER: &str = "Tool Preset Picker";
