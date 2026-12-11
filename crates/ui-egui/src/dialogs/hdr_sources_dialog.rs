@@ -313,6 +313,15 @@ pub(crate) fn run(app: &mut PhotocraftApp, ctx: &egui::Context, result: ParamRes
         return;
     }
     let align = result.fields.bool(ALIGN).unwrap_or(true);
+    // Automation pressing the rendered OK reaches this without `dialogs::confirm`, so the merge's policy is applied
+    // here too, before any file is read (#14013).
+    if app.automation_input
+        && let Some(authorize) = app.services.automation_command.as_ref()
+        && let Err(error) = authorize(COMMAND, &json!({"paths": list, "useOpenDocuments": false, "align": align}))
+    {
+        crate::notices::error(app, error);
+        return;
+    }
     let sources = match photocraft_engine::photo_cmds::hdr_sources::hdr_sources(&app.session, &list, PREVIEW_SIDE) {
         Ok(sources) => sources,
         Err(error) => {
