@@ -32,7 +32,7 @@ fn record(st: &photocraft_engine::DocState, labels: &mut HashMap<u64, bool>, id:
 
 /// The label associated with these settings. Unrelated history steps can inherit the label
 /// while the settings on this layer stay the same.
-pub(super) fn is_manual(app: &PhotocraftApp, ui: &Ui, layer: LayerId, adjustment: &Adjustment) -> bool {
+pub(crate) fn is_manual(app: &PhotocraftApp, ui: &Ui, layer: LayerId, adjustment: &Adjustment) -> bool {
     let Some(st) = app.session.active_tracked() else { return false };
     let key = history_key(st.source(), layer);
     ui.data_mut(|data| {
@@ -72,7 +72,7 @@ fn value(values: Vec<f64>, manual: bool) -> AdjustValue {
     AdjustValue::Exposure { values, manual }
 }
 
-pub(super) fn show(ui: &mut Ui, values: &mut Vec<f64>, manual: &mut bool, context: AdjustContext) -> EditEvents<AdjustValue> {
+pub(super) fn show_menu(ui: &mut Ui, values: &mut Vec<f64>, manual: &mut bool) -> EditEvents<AdjustValue> {
     let active = if *manual { CUSTOM } else { STOPS.iter().position(|&stops| *values == [stops, 0.0, 1.0]).unwrap_or(CUSTOM) };
     let entries = [
         Entry::new(0, tl!("Default")),
@@ -96,7 +96,11 @@ pub(super) fn show(ui: &mut Ui, values: &mut Vec<f64>, manual: &mut bool, contex
             }
         }
     });
+    edit
+}
 
+pub(super) fn show(ui: &mut Ui, values: &mut Vec<f64>, manual: &mut bool, context: AdjustContext) -> EditEvents<AdjustValue> {
+    let mut edit = show_menu(ui, values, manual);
     let fields = AdjustField::exposure(&Env::of(ui).words::<AdjustWords>());
     let sliders = AdjustSliders::new("Exposure", &fields, Bind::bound(values)).context(context).show(ui);
     if sliders.events.committed().is_some() {
