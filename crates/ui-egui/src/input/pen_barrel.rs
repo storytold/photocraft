@@ -23,9 +23,9 @@ pub struct BarrelInput {
     pub tipless: bool,
 }
 
-/// The modifiers held at the end of the frame's raw input: its last change, else the state it came with. The hook runs
-/// before egui takes the batch, so the context still has the last pass's.
-pub(crate) fn batch_modifiers(raw: &egui::RawInput) -> Modifiers {
+/// The modifiers held at the end of the frame's raw input: its last change, else `held`, the last pass's. The hook
+/// runs before egui takes the batch, so the context still has the last pass's.
+pub(crate) fn batch_modifiers(raw: &egui::RawInput, held: Modifiers) -> Modifiers {
     raw.events
         .iter()
         .rev()
@@ -33,7 +33,7 @@ pub(crate) fn batch_modifiers(raw: &egui::RawInput) -> Modifiers {
             Event::ModifiersChanged(m) => Some(*m),
             _ => None,
         })
-        .unwrap_or(raw.modifiers)
+        .unwrap_or(held)
 }
 
 /// A pen wobbles while it taps: moves this close to a right press (in points) are held back, so
@@ -220,10 +220,9 @@ mod tests {
     /// Ctrl going down in the same batch as the driver's click is held for that click.
     #[test]
     fn a_batchs_own_modifier_change_wins_over_the_state_it_came_with() {
-        let raw = egui::RawInput { modifiers: Modifiers::NONE, events: vec![Event::ModifiersChanged(Modifiers::CTRL)], ..Default::default() };
-        assert!(batch_modifiers(&raw).ctrl);
-        let raw = egui::RawInput { modifiers: Modifiers::SHIFT, ..Default::default() };
-        assert!(batch_modifiers(&raw).shift, "without a change, the batch's state");
+        let raw = egui::RawInput { events: vec![Event::ModifiersChanged(Modifiers::CTRL)], ..Default::default() };
+        assert!(batch_modifiers(&raw, Modifiers::NONE).ctrl);
+        assert!(batch_modifiers(&egui::RawInput::default(), Modifiers::SHIFT).shift, "without a change, the last pass's");
     }
 
     #[test]
