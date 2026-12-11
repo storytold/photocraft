@@ -193,6 +193,11 @@ impl Session {
         if spec.id == crate::background_cmds::CMD && params.get("layer").is_some_and(|l| !l.is_null()) {
             return crate::background_cmds::can_convert_active(self);
         }
+        // An Outline Fill on a new layer paints only that layer, so the target needn't be paintable: a type or Smart
+        // Object layer can sit under it. In place, the usual check stands.
+        if spec.id == "paint.outlineFill" && params.get("newLayer").and_then(Value::as_bool) == Some(true) {
+            return self.active().map(|_| ()).ok_or_else(|| "no document open".into());
+        }
         channel_cmds::mask_target_enabled(self, spec.id, params).unwrap_or_else(|| (spec.enabled)(self))
     }
 

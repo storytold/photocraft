@@ -163,6 +163,21 @@ fn new_layer_fills_over_a_hidden_layer() {
 }
 
 #[test]
+fn clear_with_new_layer_checked_is_refused_at_the_press_on_a_hidden_layer() {
+    // Clear erases, so the fill stays in place and the hidden layer refuses it before any outline is drawn.
+    let mut app = app();
+    app.run("layer.hideLayers", json!({})).unwrap();
+    app.ui.tool_options.outline_fill_new_layer = true;
+    app.ui.tool_options.outline_fill_clear = true;
+    let before = past(&app);
+    testing::press(&mut app, SQUARE[0], Modifiers::NONE);
+    assert!(!app.canvas_tools.outline_fill.outline_open(), "the press does not start an outline");
+    assert_eq!(app.ui.status, photocraft_engine::hidden_target::HIDDEN);
+    testing::release(&mut app, SQUARE[0], Modifiers::NONE);
+    assert_eq!(past(&app), before);
+}
+
+#[test]
 fn average_fills_with_the_mean_colour_inside_and_all_layers_reads_the_image() {
     let mut app = app();
     // The square's left half red and its right half yellow, on the Background.

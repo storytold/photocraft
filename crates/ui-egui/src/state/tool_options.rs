@@ -959,6 +959,12 @@ impl ToolOptions {
         self.bucket_behind = false;
         self.bucket_blend_mode = photocraft_color::BlendMode::Normal;
     }
+
+    /// Whether an Outline Fill paints a new layer: New Layer is on and the mode is not Clear, which erases and so
+    /// paints nothing a new layer could hold.
+    pub(crate) fn outline_fill_makes_layer(&self) -> bool {
+        self.outline_fill_new_layer && !self.outline_fill_clear
+    }
 }
 
 #[cfg(test)]

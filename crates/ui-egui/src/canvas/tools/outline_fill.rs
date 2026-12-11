@@ -114,8 +114,7 @@ pub(crate) fn fill(app: &mut PhotocraftApp, points: &[Point]) {
         "strokeWidth": o.outline_fill_stroke_width.clamp(1.0, 250.0),
         "strokeLocation": o.outline_fill_stroke_location,
         "feather": o.outline_fill_feather.clamp(0.0, 250.0),
-        // Erasing paints nothing a new layer could hold.
-        "newLayer": o.outline_fill_new_layer && !o.outline_fill_clear,
+        "newLayer": o.outline_fill_makes_layer(),
         "target": crate::canvas::strokes::paint_target(app),
     });
     match app.run("paint.outlineFill", params) {

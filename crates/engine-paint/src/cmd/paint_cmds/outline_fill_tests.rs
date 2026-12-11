@@ -243,6 +243,19 @@ mod stroke_feather_layer {
     }
 
     #[test]
+    fn a_type_layer_takes_a_new_layer_above_but_is_not_filled_in_place() {
+        let mut s = white();
+        s.execute("type.create", json!({"x": 2, "y": 15, "text": "Hi", "size": 12, "color": "#000000"})).unwrap();
+        let before = past(&s);
+        assert!(s.execute("paint.outlineFill", boxed(json!({}))).is_err(), "a type layer is not painted in place");
+        assert_eq!(past(&s), before);
+        let r = s.execute("paint.outlineFill", boxed(json!({"newLayer": true}))).unwrap();
+        assert_eq!(r["filled"], true, "{r}");
+        assert!(red(&px(&s, 10, 10)), "the new layer is painted");
+        assert_eq!(past(&s), before + 1);
+    }
+
+    #[test]
     fn bad_values_are_refused_without_a_state() {
         let mut s = white();
         let before = past(&s);

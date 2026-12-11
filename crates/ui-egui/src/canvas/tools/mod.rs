@@ -303,7 +303,7 @@ fn hidden_target(app: &PhotocraftApp, tool: Tool) -> Option<&'static str> {
         // layer; only the classic one paints the target itself.
         Tool::Gradient if !app.ui.tool_options.gradient_classic => return None,
         // Likewise an Outline Fill with New Layer paints a new layer above the target.
-        Tool::OutlineFill if app.ui.tool_options.outline_fill_new_layer => return None,
+        Tool::OutlineFill if app.ui.tool_options.outline_fill_makes_layer() => return None,
         // Every painting command follows the same target (layer, mask or channel) as a stroke.
         t if t.is_brushlike() || matches!(t, Tool::Gradient | Tool::PaintBucket | Tool::OutlineFill | Tool::MagicEraser) => "paint.stroke",
         _ => return None,
