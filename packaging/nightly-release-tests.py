@@ -713,6 +713,28 @@ def caller_pin(name):
     return re.findall(r"(?m)^      tooling-revision: (\S+)$", (ROOT / ".github/workflows" / name).read_text())[0]
 
 
+def producer_web_packages(source):
+    """Accept the producer's canonical literal input syntax; reject ambiguous keys."""
+    lines = source.splitlines()
+    inputs = [i for i, line in enumerate(lines) if line == "    with:"]
+    if len(inputs) != 1:
+        raise ValueError("producer must have one literal with: block")
+    values = {}
+    for line in lines[inputs[0] + 1:]:
+        if not line.strip() or line.lstrip().startswith("#"):
+            continue
+        if not line.startswith("      "):
+            break
+        entry = re.fullmatch(r"      ([a-z][a-z0-9-]*): (.+)", line)
+        if not entry or entry[1] in values:
+            raise ValueError("producer inputs must use distinct plain keys")
+        values[entry[1]] = entry[2]
+    setting = values.get("web-packages", "false")
+    if setting not in ("true", "false"):
+        raise ValueError("web-packages must use a literal true or false")
+    return setting == "true"
+
+
 class NightlyInstalledPolicy(unittest.TestCase):
     """The installed v3 policy matches the callers, the repository and its documented sources."""
 
@@ -751,11 +773,18 @@ class NightlyInstalledPolicy(unittest.TestCase):
         producer = (ROOT / ".github/workflows/nightly.yml").read_text()
         built = producer_platforms(producer)
         self.assertEqual(set(self.policy["platforms"]), set(built))
-        web_setting = re.findall(r"(?m)^      web-packages: (.+)$", producer)
-        self.assertIn(web_setting, ([], ["false"], ["true"]), "use one literal web-packages switch")
         signer_formats = self.policy["platforms"].get("linux-x86_64", {}).get("package_formats", [])
-        self.assertEqual(web_setting == ["true"], "web" in signer_formats,
+        self.assertEqual(producer_web_packages(producer), "web" in signer_formats,
                          "producer and reviewed signer policy must opt into web together")
+
+    def test_producer_web_setting_rejects_noncanonical_keys(self):
+        caller = "    with:\n      app-name: photocraft\n"
+        self.assertFalse(producer_web_packages(caller))
+        self.assertFalse(producer_web_packages(caller + "      web-packages: false\n"))
+        self.assertTrue(producer_web_packages(caller + "      web-packages: true\n"))
+        for spelling in ('"web-packages"', "'web-packages'"):
+            with self.subTest(spelling=spelling), self.assertRaisesRegex(ValueError, "plain keys"):
+                producer_web_packages(caller + f"      {spelling}: true\n")
 
     def test_bounds(self):
         self.assertIs(type(self.policy["max_age_seconds"]), int)
