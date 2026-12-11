@@ -444,10 +444,7 @@ fn refresh_printers(app: &mut PhotocraftApp, ctx: &egui::Context) {
                     ctx.request_repaint_after(std::time::Duration::from_millis(100));
                 }
             }
-            Err(error) => {
-                app.ui.status = error;
-                app.ui.status_error = true;
-            }
+            Err(error) => printer_discovery_error(app, ctx, error),
         }
         return;
     }
@@ -474,6 +471,26 @@ fn refresh_printers(app: &mut PhotocraftApp, ctx: &egui::Context) {
     }
 }
 
+fn printer_discovery_error(app: &mut PhotocraftApp, ctx: &egui::Context, error: String) {
+    ctx.data_mut(|data| data.insert_temp(egui::Id::new("last_printer_discovery_error"), error.clone()));
+    app.ui.status = error;
+    app.ui.status_error = true;
+}
+
+fn clear_printer_discovery_error(app: &mut PhotocraftApp, ctx: &egui::Context) {
+    let id = egui::Id::new("last_printer_discovery_error");
+    let previous = ctx.data_mut(|data| {
+        let previous = data.get_temp::<String>(id);
+        data.remove_temp::<String>(id);
+        previous
+    });
+    // Other work may have set a newer status while the printer request was running.
+    if app.ui.status_error && previous.as_deref() == Some(app.ui.status.as_str()) {
+        app.ui.status.clear();
+        app.ui.status_error = false;
+    }
+}
+
 // Forward only the current dialog's answer. The shared panel owns pending/selection
 // state and notices a disconnected channel on failure or cancellation.
 fn poll_printers(app: &mut PhotocraftApp, ctx: &egui::Context) {
@@ -489,12 +506,11 @@ fn poll_printers(app: &mut PhotocraftApp, ctx: &egui::Context) {
                 Ok(list) => default_first(list.into_iter().map(|p| (p.name, p.default)).collect()),
                 Err(_) => printer_list(system.get("printers")),
             };
-            let _ = tx.send(list);
+            if tx.send(list).is_ok() {
+                clear_printer_discovery_error(app, ctx);
+            }
         }
-        Err(error) => {
-            app.ui.status = error;
-            app.ui.status_error = true;
-        }
+        Err(error) => printer_discovery_error(app, ctx, error),
     }
 }
 
@@ -650,12 +666,11 @@ pub(super) fn take(app: &mut PhotocraftApp, ctx: &egui::Context) {
             app.printer_discovery = None;
             return finish(app, answer);
         }
-        Some(DialogResult::Cancel) => {
+        // Cancellation and unrecognized terminal results both release the discovery ticket.
+        Some(_) => {
             app.printer_discovery = None;
             return;
         }
-        // `DialogResult` is non-exhaustive; a result this code does not know files nothing.
-        Some(_) => return,
         None => {}
     }
     if app.framework.dialogs.get_mut::<HostedPrint>().is_none() {
@@ -894,6 +909,26 @@ mod discovery_tests {
         assert!(app.printer_discovery.is_none());
         assert!(answer.send(Err("old dialog".into())).is_err());
         assert_eq!(rx.try_recv().unwrap_err(), std::sync::mpsc::TryRecvError::Disconnected);
+    }
+
+    #[test]
+    fn successful_discovery_clears_its_prior_error_but_not_an_unrelated_status() {
+        for preserve_other_error in [false, true] {
+            let mut app = PhotocraftApp::new(photocraft_engine::Session::new(), crate::Services::default());
+            let ctx = egui::Context::default();
+            printer_discovery_error(&mut app, &ctx, "discovery failed".to_string());
+            if preserve_other_error {
+                app.ui.status = "unrelated error".to_string();
+            }
+            let (answer, ticket) = super::super::PrinterDiscovery::test_ticket();
+            let (tx, rx) = std::sync::mpsc::channel();
+            app.printer_discovery = Some((tx, ticket));
+            answer.send(Ok((json!({"printers": []}), Err(craft_print::rgb::PrintError::Unsupported)))).unwrap();
+            poll_printers(&mut app, &ctx);
+            assert!(rx.try_recv().unwrap().is_empty());
+            assert_eq!(app.ui.status_error, preserve_other_error);
+            assert_eq!(app.ui.status, if preserve_other_error { "unrelated error" } else { "" });
+        }
     }
 
     #[test]
