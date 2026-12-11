@@ -182,12 +182,13 @@ impl Recovery {
 
     /// The claimed entries read at launch, newest first. A `.pcraft` without a readable sidecar
     /// is not offered (and stays in storage). The bytes move into each entry's loader, so they
-    /// are freed as soon as that document is decoded.
+    /// are freed as soon as that document is decoded; skipped, damaged, foreign, and sidecar
+    /// records are dropped from memory immediately.
     pub fn recoverable(&self) -> Vec<Recoverable> {
         let mut found: Vec<(RecoveryInfo, Vec<u8>)> = self
             .with(|s| {
-                let infos: Vec<RecoveryInfo> = s
-                    .loaded
+                let mut loaded = std::mem::take(&mut s.loaded);
+                let infos: Vec<RecoveryInfo> = loaded
                     .iter()
                     .filter(|(_, b)| b.len() <= SIDECAR_MAX)
                     .filter_map(|(name, bytes)| {
@@ -197,7 +198,7 @@ impl Recovery {
                             return None;
                         }
                         // Browsers evict storage under pressure: a half-evicted entry is reported, not an error.
-                        if !s.loaded.contains_key(&bundle_name(key)) {
+                        if !loaded.contains_key(&bundle_name(key)) {
                             log::warn!(
                                 "Recovery data for \"{}\" is incomplete (the browser may have cleared part of it), so it is not offered",
                                 info.document_name
@@ -210,7 +211,7 @@ impl Recovery {
                 infos
                     .into_iter()
                     .filter_map(|info| {
-                        let bytes = s.loaded.remove(&bundle_name(&info.key))?;
+                        let bytes = loaded.remove(&bundle_name(&info.key))?;
                         Some((info, bytes))
                     })
                     .collect()
@@ -329,7 +330,21 @@ mod tests {
         let batch = Recovery::new("old".into()).snapshot(&doc("Lost"), 1, None, 5).unwrap();
         let now = reload(&batch);
         assert_eq!(now.recoverable().len(), 1);
+        assert!(now.0.borrow().loaded.is_empty(), "sidecars and bundles are released from memory");
         assert!(now.recoverable().is_empty(), "the loader owns the only copy of the bytes");
+    }
+
+    #[test]
+    fn recoverable_drops_skipped_damaged_and_foreign_records_from_memory() {
+        let r = Recovery::new("s".into());
+        r.claim("x");
+        r.load("web-x-1.json", b"not json".to_vec());
+        r.load("web-x-1.pcraft", vec![1; 64]);
+        r.load("web-x-2.json", br#"{"key":"web-x-2","document_name":"Half","original_path":null,"saved_at":1,"revision":1}"#.to_vec());
+        r.load("web-other-3.json", br#"{"key":"web-other-3","document_name":"Live","original_path":null,"saved_at":1,"revision":1}"#.to_vec());
+        r.load("web-other-3.pcraft", vec![2; 64]);
+        assert!(r.recoverable().is_empty());
+        assert!(r.0.borrow().loaded.is_empty(), "skipped, damaged, incomplete, and foreign records are not retained");
     }
 
     #[test]
@@ -383,21 +398,53 @@ mod tests {
         assert!((found.remove(0).load)().is_err());
     }
 
-    /// A quota error aborts the write transaction, so the previous snapshot stays whole; the failure
-    /// is reported and a snapshot that is refused up front produces no batch to write at all.
+    /// A capped write that does not fit leaves the stored batch untouched (mirroring
+    /// `indexed_presets::write_capped`), the failure is reported through `take_completed`, and a
+    /// snapshot refused up front produces no batch to write at all.
     #[test]
     fn a_failed_write_leaves_the_previous_recovery_intact() {
+        fn apply_capped(store: &mut Files, batch: &Files, cap: u64) -> Result<(), String> {
+            let sizes = store.iter().filter_map(|(name, bytes)| bytes.as_ref().map(|b| (name.clone(), b.len() as u64)));
+            if !crate::preset_bridge::fits_total(sizes, batch, cap) {
+                return Err(TOTAL_LIMIT_MSG.into());
+            }
+            for (name, bytes) in batch {
+                match bytes {
+                    Some(b) => {
+                        store.insert(name.clone(), Some(b.clone()));
+                    }
+                    None => {
+                        store.remove(name);
+                    }
+                }
+            }
+            Ok(())
+        }
+
         let r = Recovery::new("q".into());
-        let d = doc("Keep");
-        let stored = r.snapshot(&d, 1, None, 1).unwrap();
-        let _next = r.snapshot(&d, 2, None, 2).unwrap(); // its write fails with a quota error below
-        r.finish(d.id.0, 2, Err("QuotaExceededError".into()));
-        assert_eq!(r.take_completed(), vec![(d.id.0, 2, Err("QuotaExceededError".into()))]);
+        let d1 = doc("Keep");
+        let mut stored = r.snapshot(&d1, 1, None, 1).unwrap();
+        let cap: u64 = stored.values().flatten().map(|b| b.len() as u64).sum();
+
+        // Revision 2 is strictly larger than the cap (longer path + name), so the capped write
+        // refuses it and leaves revision 1 untouched in storage.
+        let mut d2 = (*d1).clone();
+        d2.name = "Keep (revision 2)".into();
+        let d2 = Arc::new(d2);
+        let long_path = format!("{}.pcraft", "a".repeat(4096));
+        let next = r.snapshot(&d2, 2, Some(&long_path), 2).unwrap();
+        let err = apply_capped(&mut stored, &next, cap).unwrap_err();
+        r.finish(d1.id.0, 2, Err(err.clone()));
+        assert_eq!(r.take_completed(), vec![(d1.id.0, 2, Err(err))]);
+
         let mut found = reload(&stored).recoverable();
         assert_eq!(found.len(), 1, "revision 1 is still recoverable");
-        assert_eq!((found.remove(0).load)().unwrap(), *d);
+        let entry = found.remove(0);
+        assert_eq!(entry.name, "Keep");
+        assert_eq!((entry.load)().unwrap(), *d1);
+
         let tight = Recovery::with_max_snapshot("q".into(), 16);
-        assert!(tight.snapshot(&d, 3, None, 3).is_err(), "refused before anything is written");
+        assert!(tight.snapshot(&d1, 3, None, 3).is_err(), "refused before anything is written");
     }
 
     /// Two tabs with the same document id (ids restart every page load) write to different entries,

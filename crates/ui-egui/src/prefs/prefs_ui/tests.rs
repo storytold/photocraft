@@ -1658,7 +1658,8 @@ fn turning_autosave_off_discards_the_stored_recovery_copies() {
     assert_eq!(log.lock().unwrap().len(), 2, "and only once");
     app.run("prefs.set", json!({"path": "fileHandling.autosave", "value": true})).unwrap();
     autosave_dirty_now(&mut app);
-    assert_eq!(log.lock().unwrap().len(), 3, "back on: the unsaved document is saved again");
+    let rev = app.session.active().unwrap().revision;
+    assert_eq!(log.lock().unwrap()[2..], [format!("save {rev}")], "back on: the unsaved document is saved again");
 }
 
 #[test]
