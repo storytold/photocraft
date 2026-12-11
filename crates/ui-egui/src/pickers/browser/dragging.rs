@@ -179,14 +179,9 @@ pub(super) fn register_card(
         (
             Rect::from_min_max(pos2(left, rect.top()), pos2(rect.center().x, rect.bottom())),
             Rect::from_min_max(pos2(rect.center().x, rect.top()), pos2(right, rect.bottom())),
-            vertical_root_marker((rect.left() - 1.0).max(clip.left() + 2.0), rect),
-            vertical_root_marker((rect.right() + 1.0).min(clip.right() - 2.0), rect),
+            vertical_root_marker(left.max(clip.left() + 2.0).min(clip.right() - 2.0), rect),
+            vertical_root_marker(right.max(clip.left() + 2.0).min(clip.right() - 2.0), rect),
         )
-    };
-    let leading_marker = if !list && previous.is_none_or(|neighbor| (neighbor.center().y - rect.center().y).abs() >= 0.5) {
-        vertical_root_marker((rect.left() + 1.0).max(clip.left() + 2.0), rect)
-    } else {
-        leading_marker
     };
     push(drag, DropObject::Card(id.clone()), DropArea::Before, leading, leading_marker, depth);
     push(drag, DropObject::Card(id.clone()), DropArea::After, trailing, trailing_marker, depth);
@@ -256,7 +251,7 @@ pub(super) fn register_root_objects(ui: &mut egui::Ui, hierarchy: &PickerBrowser
         } else if list {
             horizontal_marker(rect, rect.top().max(clip.top() + 2.0))
         } else {
-            vertical_root_marker((rect.left() - 1.0).max(clip.left() + 2.0), rect)
+            vertical_root_marker(rect.left().max(clip.left() + 2.0).min(clip.right() - 2.0), rect)
         };
         push_boundary(drag, DropObject::RootSequence(Some(first.id().clone())), DropArea::Before, hit, marker, 0);
     } else {
@@ -275,7 +270,11 @@ pub(super) fn register_root_objects(ui: &mut egui::Ui, hierarchy: &PickerBrowser
             row.zip(visible_bottom).map(|(row, bottom)| horizontal_marker(row, bottom)).unwrap_or_else(|| horizontal_marker(clip, end_top))
         }
         Some(last) if !last.is_group() && !list => {
-            bounds.get(last.id()).copied().map(|rect| vertical_root_marker(rect.right() + 1.0, rect)).unwrap_or_else(|| horizontal_marker(clip, end_top))
+            bounds
+                .get(last.id())
+                .copied()
+                .map(|rect| vertical_root_marker(rect.right().max(clip.left() + 2.0).min(clip.right() - 2.0), rect))
+                .unwrap_or_else(|| horizontal_marker(clip, end_top))
         }
         Some(last) if !last.is_group() => {
             bounds.get(last.id()).copied().map(|rect| horizontal_marker(rect, rect.bottom())).unwrap_or_else(|| horizontal_marker(clip, end_top))
@@ -533,6 +532,23 @@ mod object_geometry_tests {
     use crate::pickers::browser::dragging_model::DropIndicator;
     use crate::pickers::browser::path_identity_model::{DropPosition, HierarchyNode, PickerBrowserHierarchy, PickerId};
     use egui::{Pos2, Rect};
+
+    #[test]
+    fn grid_card_markers_are_centered_on_the_same_boundaries_as_the_drop_regions() {
+        let drag = super::BrowserDragState::default();
+        let previous = Rect::from_min_max(Pos2::new(10.0, 20.0), Pos2::new(110.0, 120.0));
+        let current = Rect::from_min_max(Pos2::new(130.0, 20.0), Pos2::new(230.0, 120.0));
+        let next = Rect::from_min_max(Pos2::new(250.0, 20.0), Pos2::new(350.0, 120.0));
+        let clip = Rect::from_min_max(Pos2::ZERO, Pos2::new(400.0, 200.0));
+
+        super::register_card(&drag, PickerId::from("current"), current, 0, false, clip, Some(previous), Some(next), None);
+
+        let hits = drag.canonical_drop.object_hits.borrow();
+        let before = hits.iter().find(|hit| hit.area == DropArea::Before).unwrap();
+        let after = hits.iter().find(|hit| hit.area == DropArea::After).unwrap();
+        assert_eq!(before.indicator.center().x, 120.0, "the leading marker belongs in the gap midpoint");
+        assert_eq!(after.indicator.center().x, 240.0, "the trailing marker belongs in the gap midpoint");
+    }
 
     #[test]
     fn group_header_edges_own_the_adjacent_spacing_and_open_subtree_end() {

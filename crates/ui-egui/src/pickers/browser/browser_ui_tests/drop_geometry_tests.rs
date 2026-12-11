@@ -54,7 +54,7 @@ fn root_end_after_a_card_uses_the_cards_vertical_trailing_marker() {
         .find(|(object, area, _, _)| object == "RootSequence(None)" && *area == DropArea::Append)
         .map(|(_, _, _, marker)| marker)
         .expect("root trailing-card marker");
-    assert_eq!(trailing_marker.center().x, last_card.right() + 1.0, "root trailing marker should be centered in the 2px gap after the card");
+    assert_eq!(trailing_marker.center().x, last_card.right(), "root trailing marker should be centered on the card's trailing boundary");
     let target = pos2(last_card.center().x, last_card.bottom() + 8.0);
     h.event(Event::PointerMoved(source));
     h.run_steps(1);
@@ -68,7 +68,7 @@ fn root_end_after_a_card_uses_the_cards_vertical_trailing_marker() {
     let accent = crate::theme::Tokens::get(&h.ctx).accent.to_array();
     let image = h.render().expect("render root card append preview");
     let ppp = h.ctx.pixels_per_point();
-    let x = ((last_card.right() + 1.0) * ppp).round() as i32;
+    let x = (last_card.right() * ppp).round() as i32;
     let y = (last_card.center().y * ppp).round() as i32;
     let has_accent = |px: i32, py: i32| {
         (px - 2..=px + 2).any(|x| {
@@ -200,7 +200,7 @@ fn grid_card_sibling_hit_areas_meet_at_the_visual_gap_midpoint() {
     assert_eq!(after_marker.width(), 3.0, "vertical card separators should retain their standard thickness");
     assert_eq!(
         before_marker.center().x,
-        (card.left() + 1.0).max(geometry.browser_parent_clip.left() + 2.0),
+        card.left().max(geometry.browser_parent_clip.left() + 2.0),
         "the leading marker stays fully visible when the first card touches the viewport edge"
     );
     assert_eq!(after_marker.center().x, card.right() + 1.0, "After indicator should be centered in the 2px gap after the card");
