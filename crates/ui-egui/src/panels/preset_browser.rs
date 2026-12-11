@@ -948,14 +948,7 @@ fn keep_picker_state(presets: &mut PresetUi, id: &str, state: PresetState<String
 /// Options-bar shape picker for the Custom Shape tool.
 pub fn shape_picker(app: &mut PhotocraftApp, ui: &mut egui::Ui) {
     const ID: &str = "shapePicker";
-    let all = photocraft_engine::presets::shapes::all_groups(&app.session);
-    let keys = shape_keys(&all);
-    let groups: Vec<(String, Vec<Swatch>)> = all
-        .into_iter()
-        .zip(keys)
-        .map(|(group, keys)| (group.name, keys.into_iter().zip(group.items).map(|(key, shape)| shape_swatch(key, shape)).collect()))
-        .collect();
-    let source = PresetSource::new(groups, PresetFns::new(shape_rows));
+    let source = PresetSource::new(shape_picker_data(&app.session), PresetFns::new(shape_rows));
     let mut value = Some(app.ui.presets_ui.shape().to_string());
     let before = value.clone();
     let mut state = picker_state(&app.ui.presets_ui, ID);
@@ -969,15 +962,32 @@ pub fn shape_picker(app: &mut PhotocraftApp, ui: &mut egui::Ui) {
 /// The key prefix of a shape group's row in the shape picker.
 const SHAPE_GROUP: &str = "group:";
 
-/// The shape picker's rows: each group, then its shapes with their rasters, named in their tooltips.
-fn shape_rows(groups: &Vec<(String, Vec<Swatch>)>, _: &Env) -> Vec<PresetRow<String>> {
+/// What the Shape picker lists: the library's groups with their swatches, and the Define Custom Shape results, which sit
+/// at the top level after the last group, as in the reference application (#14296). They come from their own list, not
+/// from a group's name, so a library group named like them keeps its folder. Each swatch has its [`shape_keys`] key,
+/// so two shapes of one name stay apart (#14291).
+fn shape_picker_data(session: &photocraft_engine::Session) -> (Vec<(String, Vec<Swatch>)>, Vec<Swatch>) {
+    let all = photocraft_engine::presets::shapes::all_groups(session);
+    let keys = shape_keys(&all);
+    let library = session.presets().shapes.len();
+    let mut groups: Vec<(String, Vec<Swatch>)> =
+        all.into_iter().zip(keys).map(|(group, keys)| (group.name, keys.into_iter().zip(group.items).map(|(key, shape)| shape_swatch(key, shape)).collect())).collect();
+    // `all_groups` adds the defined shapes as one last group, after the library's.
+    let top = if groups.len() > library { groups.pop().map(|(_, shapes)| shapes).unwrap_or_default() } else { Vec::new() };
+    (groups, top)
+}
+
+/// The Shape picker's rows: each library group with its shapes, then the defined shapes at the top level.
+fn shape_rows((groups, top): &(Vec<(String, Vec<Swatch>)>, Vec<Swatch>), _: &Env) -> Vec<PresetRow<String>> {
+    let row = |shape: &Swatch, depth| {
+        PresetRow::item(shape.key.clone(), shape.name.clone(), depth).tooltip(shape.name.clone()).preview_face(ThumbAspect::SQUARE, shape.face(2.0))
+    };
     let mut rows = Vec::new();
     for (group, shapes) in groups {
         rows.push(PresetRow::group(format!("{SHAPE_GROUP}{group}"), group.clone(), 0));
-        for shape in shapes {
-            rows.push(PresetRow::item(shape.key.clone(), shape.name.clone(), 1).tooltip(shape.name.clone()).preview_face(ThumbAspect::SQUARE, shape.face(2.0)));
-        }
+        rows.extend(shapes.iter().map(|shape| row(shape, 1)));
     }
+    rows.extend(top.iter().map(|shape| row(shape, 0)));
     rows
 }
 
@@ -1017,15 +1027,7 @@ pub fn finish_custom_shape(app: &mut PhotocraftApp, rect: [f64; 4], keep: bool, 
 /// presets.
 pub fn tool_presets_panel(app: &mut PhotocraftApp, ui: &mut egui::Ui) {
     let only = current_tool_only(app);
-    let current = app.ui.tool;
-    let presets: Vec<(String, String)> = app
-        .session
-        .presets()
-        .tool_presets
-        .iter()
-        .filter(|preset| !only || Tool::from_name(&preset.tool) == Some(current))
-        .map(|preset| (preset.name.clone(), preset.tool.clone()))
-        .collect();
+    let presets = tool_presets::listed(app);
     let source = PresetSource::new(presets.as_slice(), PresetFns::new(tool_preset_rows));
     // The footer's closure is `Fn`, so the check box's value goes through a cell.
     let flag = std::cell::Cell::new(only);
@@ -1047,8 +1049,9 @@ pub fn tool_presets_panel(app: &mut PhotocraftApp, ui: &mut egui::Ui) {
     apply(app, ui.ctx(), TOOL_PRESETS, &[], &keys, events);
 }
 
-/// The Tool Presets rows: each preset, as (name, tool name), with its tool's icon.
-fn tool_preset_rows(presets: &&[(String, String)], _: &Env) -> Vec<PresetRow<PresetKey>> {
+/// The Tool Presets rows: each preset, as (name, tool name), with its tool's icon. The options bar's tool preset picker
+/// shows the same rows.
+pub(super) fn tool_preset_rows(presets: &&[(String, String)], _: &Env) -> Vec<PresetRow<PresetKey>> {
     presets
         .iter()
         .map(|(name, tool)| {
@@ -1227,7 +1230,7 @@ fn apply(app: &mut PhotocraftApp, ctx: &egui::Context, panel: PresetPanel, names
         }
         match act {
             Act::MoveFolder { from, before } => app.ui.presets_ui.move_group(panel.id, names, &from, before.as_deref()),
-            Act::CustomShapeTool => app.ui.tool = Tool::CustomShape,
+            Act::CustomShapeTool => crate::tool_memory::select(app, Tool::CustomShape),
             Act::ToolPreset(name) => tool_presets::select(app, &name),
             Act::ConfirmToolPresetDelete(name) => ask_to_delete_tool_preset(app, &name),
             Act::Rename(name) => PresetBrowser::request_rename(ctx, browser_id(panel), &PresetKey::Item(name)),
@@ -1573,6 +1576,10 @@ mod tests;
 #[cfg(test)]
 #[path = "preset_browser/custom_shape_duplicate_tests.rs"]
 mod custom_shape_duplicate_tests;
+
+#[cfg(test)]
+#[path = "shape_picker_groups_tests.rs"]
+mod shape_picker_groups_tests;
 
 #[cfg(test)]
 #[path = "tool_presets_delete_confirm_tests.rs"]
