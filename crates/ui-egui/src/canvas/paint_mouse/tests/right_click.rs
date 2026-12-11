@@ -84,3 +84,30 @@ fn a_hud_color_picker_press_moved_a_few_pixels_opens_no_menu() {
         assert!(strokes(&h).is_empty(), "{by:?}");
     }
 }
+
+/// A plain right-click on the canvas while the Brush Preset picker is open closes it, and does not open it again at
+/// the new point (#23076). The right-click after that opens it.
+#[test]
+fn a_right_click_on_the_canvas_closes_an_open_brush_picker() {
+    let mut h = harness(None);
+    let canvas = h.state().last_canvas_rect;
+    let right_click = |h: &mut Harness<'static, Box<PhotocraftApp>>, p: Pos2| {
+        h.event(egui::Event::PointerMoved(p));
+        h.run_steps(1);
+        button(h, p, PointerButton::Secondary, true);
+        button(h, p, PointerButton::Secondary, false);
+        h.run_steps(2);
+    };
+    // The picker hangs from the point it opens at; the second click is on the canvas, above and left of it.
+    // Document point (40, 40), on the image near its top-left corner: a right-click off the image opens the pasteboard
+    // menu instead.
+    let view = h.state().ui.views[0].clone();
+    let first = canvas.center();
+    let second = first + vec2(40.0 - view.center[0] as f32, 40.0 - view.center[1] as f32) * view.zoom;
+    right_click(&mut h, first);
+    assert!(picker_at(&h).is_some(), "a right-click opens the picker");
+    right_click(&mut h, second);
+    assert!(nothing_opened(&h), "a right-click while it is open closes it and opens nothing: {:?}", picker_at(&h));
+    right_click(&mut h, second);
+    assert!(picker_at(&h).is_some(), "the next right-click opens it again");
+}

@@ -1836,6 +1836,11 @@ fn open_at_from(app: &mut PhotocraftApp, tool: Tool, mods: Mods, at: Pos2, doc: 
             }
             opened
         }
+        // A right-click while the picker is open closes it rather than moving it to the new point (#23076).
+        Some(ContextPopup::BrushPicker) if crate::brush_picker::opened_at(app).is_some() => {
+            crate::brush_picker::close(app);
+            false
+        }
         Some(ContextPopup::BrushPicker) => {
             crate::brush_picker::open(app, [at.x, at.y]);
             true
