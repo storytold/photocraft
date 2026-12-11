@@ -71,14 +71,17 @@ pub fn click(app: &mut PhotocraftApp, tool: Tool, x: f64, y: f64) -> bool {
         return true;
     }
     let o = &app.ui.tool_options;
+    // Tolerance and Opacity are sent as the whole numbers the bar shows, so a fraction restored from
+    // tool memory erases the same as it reads. The bar's 0-decimal formatting rounds a .5 tie to the
+    // even neighbour, so this does too (42.5 shows 42, 43.5 shows 44).
     let p = json!({
         "x": x.floor(),
         "y": y.floor(),
-        "tolerance": o.tolerance,
+        "tolerance": o.tolerance.round_ties_even(),
         "antiAlias": o.anti_alias,
         "contiguous": o.contiguous,
         "sampleAllLayers": o.sample_all.magic_eraser,
-        "opacity": o.magic_eraser_opacity,
+        "opacity": o.magic_eraser_opacity.round_ties_even(),
     });
     let r = app.run("paint.magicEraser", p);
     if let Err(e) = &r
@@ -91,12 +94,15 @@ pub fn click(app: &mut PhotocraftApp, tool: Tool, x: f64, y: f64) -> bool {
 }
 
 /// Finishes a Background Eraser stroke. Returns false for other tools.
-pub fn finish_stroke(app: &mut PhotocraftApp, tool: Tool, points: &[[f64; 3]], line: bool) -> bool {
+pub fn finish_stroke(app: &mut PhotocraftApp, tool: Tool, points: &[[f64; 3]], line: bool, mouse_shift_click: bool) -> bool {
     if tool != Tool::BackgroundEraser {
         return false;
     }
     let mut p = background_eraser_params(app, points);
     crate::canvas::unsmoothed_line(&mut p, line);
+    if mouse_shift_click {
+        p["mouseShiftClick"] = json!(true);
+    }
     let r = app.run("paint.backgroundEraser", p);
     report(app, r);
     true
@@ -135,6 +141,14 @@ pub fn block_mode(app: &PhotocraftApp, tool: Tool) -> bool {
     tool == Tool::Eraser && app.ui.tool_options.eraser_mode == "block"
 }
 
+/// Whether the fired command `id` is a brush size or hardness key (`[`, `]`, ⇧[, ⇧]) that the Eraser in Block mode
+/// ignores, as in Photoshop: the block is 16 screen pixels whatever the tip, so the keys change nothing and leave the
+/// stored tip for Brush and Pencil mode, with no journal or history entry (#17695).
+pub(crate) fn block_mode_ignores_key(app: &PhotocraftApp, id: &str) -> bool {
+    block_mode(app, app.ui.tool)
+        && matches!(id, "tools.decreaseBrushSize" | "tools.increaseBrushSize" | "tools.decreaseBrushHardness" | "tools.increaseBrushHardness")
+}
+
 /// The Block's edge in document pixels at the current zoom (what the engine erases).
 pub fn block_size(app: &PhotocraftApp) -> f32 {
     photocraft_engine::brush_cmds::block_size(f64::from(app.point_zoom()))
@@ -168,14 +182,30 @@ pub fn options_bar(ui: &mut egui::Ui, app: &mut PhotocraftApp, tool: Tool) -> bo
 }
 
 fn magic_eraser_members(ui: &mut egui::Ui, app: &mut PhotocraftApp) {
-    // The field clamps without an alert, as the reference's Magic Eraser Tolerance does.
-    let _ = option_cells::number(tl!("Tolerance:"), bind_tracked!(app.ui.tool_options => tolerance), 0.0..=255.0).show(ui);
+    // Whole numbers; a value past the range keeps the closest one and says so (#12019).
+    let mut alerts = Vec::new();
+    let tolerance = option_cells::number(tl!("Tolerance:"), bind_tracked!(app.ui.tool_options => tolerance), 0.0..=255.0)
+        .whole()
+        .tooltip(tl!("Erase range of similar colors"))
+        .show(ui);
+    alerts.extend(tolerance.out_of_range);
     let (anti_alias, contiguous, sample_all) = bind_tracked!(app.ui.tool_options => anti_alias, contiguous, sample_all.magic_eraser);
-    check(ui, tl!("Anti-alias"), anti_alias, None);
-    check(ui, tl!("Contiguous"), contiguous, None);
-    check(ui, tl!("Sample All Layers"), sample_all, None);
+    check(ui, tl!("Anti-alias"), anti_alias, Some(tl!("Smoothes edge transition")));
+    check(ui, tl!("Contiguous"), contiguous, Some(tl!("Erase only contiguous pixels")));
+    check(ui, tl!("Sample All Layers"), sample_all, Some(tl!("Use merged data to determine areas to erase")));
     Divider::vertical().show(ui);
-    let _ = option_cells::number(tl!("Opacity:"), bind_tracked!(app.ui.tool_options => magic_eraser_opacity), 1.0..=100.0).unit("%").show(ui);
+    let opacity = option_cells::number(tl!("Opacity:"), bind_tracked!(app.ui.tool_options => magic_eraser_opacity), 1.0..=100.0)
+        .whole()
+        .unit("%")
+        .tooltip(tl!("Set opacity for fill"))
+        .show(ui);
+    for alert in &alerts {
+        option_cells::range_alert(app, ui, alert);
+    }
+    // The framework would write "1 %" with a space; the reference writes "1%", as for the Paint Bucket's Opacity.
+    if opacity.out_of_range.is_some() {
+        let _ = crate::dialogs::alerts::alert(app, tl!(crate::panels::options_bar::fill::PAINT_BUCKET_OPACITY_ALERT));
+    }
 }
 
 fn background_eraser_members(ui: &mut egui::Ui, app: &mut PhotocraftApp) {
@@ -245,20 +275,28 @@ fn background_eraser_members(ui: &mut egui::Ui, app: &mut PhotocraftApp) {
 
     check(ui, tl!("Protect Foreground Color"), bind_tracked!(app.ui.tool_options => bg_protect_fg), Some(tl!("Do not erase the foreground swatch color")));
 
-    let pressure = ToggleButton::new(tl!("Always use pressure for size"), Bind::given(brush.pressure_size))
-        .icon(IconId::new("target"))
-        .icon_only()
-        .tooltip(tl!("Always use Pressure for Size. When off, Brush Preset controls pressure").to_owned())
-        .show(ui);
-    if let Some(on) = pressure.value().copied() {
+    let (picked, pressure_key) = pressure_size_toggle(ui, brush.pressure_size);
+    if let Some(on) = picked {
         brush.pressure_size = on;
-        key = pressure.events.iter().find_map(|e| crate::history_keys::coalesce("brush", e)).or(key);
+        key = pressure_key.or(key);
     }
     crate::brush_panel::commit_keyed(app, &before, &brush, key);
 
     for alert in &alerts {
         option_cells::range_alert(app, ui, alert);
     }
+}
+
+/// The options bar's "Pressure for Size" toggle button over a tool brush's `pressure_size` (the Background Eraser's,
+/// Smudge's and the Blur tool's, #12648).
+/// Returns the value picked this frame and the history key of its gesture.
+pub(crate) fn pressure_size_toggle(ui: &mut egui::Ui, on: bool) -> (Option<bool>, Option<String>) {
+    let out = ToggleButton::new(tl!("Always use pressure for size"), Bind::given(on))
+        .icon(IconId::new("target"))
+        .icon_only()
+        .tooltip(tl!("Always use Pressure for Size. When off, Brush Preset controls pressure").to_owned())
+        .show(ui);
+    (out.value().copied(), out.events.iter().find_map(|e| crate::history_keys::coalesce("brush", e)))
 }
 
 #[cfg(test)]
@@ -341,3 +379,7 @@ mod tests {
         }
     }
 }
+
+#[cfg(test)]
+#[path = "eraser_block_mode_keys_tests.rs"]
+mod eraser_block_mode_keys_tests;

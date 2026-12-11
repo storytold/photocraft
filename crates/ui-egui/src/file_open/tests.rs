@@ -61,8 +61,8 @@ fn chosen(paths: &[String]) -> Picked {
 
 /// Files named `names` (holding `bytes`) in a fresh directory for `tag`: (directory, paths).
 fn files(tag: &str, names: &[&str], bytes: &[u8]) -> (std::path::PathBuf, Vec<String>) {
-    let dir = std::env::temp_dir().join(format!("photocraft-file-open-{tag}-{}", std::process::id()));
-    std::fs::create_dir_all(&dir).unwrap();
+    // A private, unpredictable directory (callers remove it): a planted symlink cannot redirect the writes.
+    let dir = tempfile::Builder::new().prefix(&format!("photocraft-file-open-{tag}-")).tempdir().unwrap().keep();
     let paths = names
         .iter()
         .map(|name| {
@@ -93,6 +93,31 @@ fn open_file_sets_name_path_and_recent() {
     assert_eq!(*app.ui.recent_files, vec!["/pics/cat.psd".to_string()]);
     assert!(!app.ui.status_error);
     assert!(app.ui.notices.is_empty());
+}
+
+/// A `.tx` render texture opens read-only on the inline and automation paths too (the
+/// background open gets it from the importer): Save asks for a new file instead of writing a
+/// plain TIFF over the texture.
+#[test]
+fn tx_texture_does_not_acquire_its_path() {
+    let img = photocraft_codecs::Image::from_u8(2, 2, photocraft_codecs::ChannelLayout::Gray, vec![40; 4]).unwrap();
+    let tiff = photocraft_codecs::encode(&img, photocraft_codecs::Format::Tiff, &Default::default()).unwrap();
+    for automation in [false, true] {
+        let (mut app, _written) = app_with(vec![Picked::Cancelled]);
+        if automation {
+            app.open_automation_bytes("wall.tx", &tiff).unwrap();
+        } else {
+            app.open_file("/tex/wall.tx", &tiff).unwrap();
+        }
+        let st = app.session.active().unwrap();
+        assert!(st.source_read_only, "automation: {automation}");
+        assert!(st.path.is_none(), "automation: {automation}");
+        assert_eq!(menus::invoke(&mut app, &egui::Context::default(), "file.save", json!({})).unwrap(), json!({"fileDialog": "save"}));
+    }
+    // The same bytes under a TIFF name keep their path, as before.
+    let (mut app, _written) = app_with(vec![Picked::Cancelled]);
+    app.open_file("/tex/wall.tif", &tiff).unwrap();
+    assert!(!app.session.active().unwrap().source_read_only);
 }
 
 #[test]
@@ -1110,8 +1135,8 @@ fn closing_the_document_while_its_file_is_placed_places_nothing_elsewhere() {
     assert_eq!((layer_count(&app), history_steps(&app)), (b_layers, b_steps));
 }
 
-/// Without background jobs too: leaving A's Free Transform for B cancels that place (#1099) and A's
-/// next file waits for A instead of going into B.
+/// Without background jobs too: leaving A's Free Transform for B applies that place in A (#9735)
+/// and A's next file waits for A instead of going into B.
 #[test]
 fn inline_drops_stay_with_their_document_when_the_tab_changes() {
     let mut app = app_with_canvas();
@@ -1131,7 +1156,7 @@ fn inline_drops_stay_with_their_document_when_the_tab_changes() {
     app.sync_views();
     app.place_next_dropped(&ctx);
     assert_eq!(app.ui.transform.as_ref().and_then(|t| t.made), Some(crate::state::MadeLayer::Place));
-    assert_eq!(layer_count(&app), layers + 1, "the first was cancelled by leaving it, the second placed");
+    assert_eq!(layer_count(&app), layers + 2, "the first was applied in A on leaving it, the second placed");
     let st = app.session.active().unwrap();
     assert_eq!(st.doc.layer(st.active_layer.unwrap()).unwrap().name, "second");
 }
@@ -1504,7 +1529,9 @@ fn export_as_is_recorded_and_replayed() {
     // The dialog's next pass takes the answered path and exports.
     control(&mut app, "ui.dialog.confirm", json!({"dialog": id}));
     app.run("actions.stop", json!({})).unwrap();
-    assert_eq!(*exported.borrow(), [("/pics/out.jpg".to_string(), 20, 10, Some(70))]);
+    // The control channel still carries the old 1..100 quality 70, which Export As maps to the
+    // lower of the two nearest steps, encoder quality 65 (#13722).
+    assert_eq!(*exported.borrow(), [("/pics/out.jpg".to_string(), 20, 10, Some(65))]);
     let craft::automation::actions::ActionStep { command: step_id, params: step } = app.session.actions().list.actions()[0].steps.last().cloned().unwrap();
     assert_eq!(step_id, "file.export.exportAs");
     // The scale is the dialog's percentage, a number whatever its JSON form (`50` or `50.0`).
@@ -1517,7 +1544,7 @@ fn export_as_is_recorded_and_replayed() {
     exported.borrow_mut().clear();
     let played = app.run("actions.play", json!({"action": 0})).unwrap();
     assert!(played.get("failed").is_none(), "{played}");
-    assert_eq!(*exported.borrow(), [("/pics/out.jpg".to_string(), 50, 30, Some(70))], "the played document, scaled as recorded");
+    assert_eq!(*exported.borrow(), [("/pics/out.jpg".to_string(), 50, 30, Some(65))], "the played document, scaled as recorded");
     assert!(!app.dialog_open(), "no dialog on playback");
 }
 

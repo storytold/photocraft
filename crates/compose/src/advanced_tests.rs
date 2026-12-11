@@ -221,6 +221,17 @@ fn blend_clipped_layers_individually() {
         d.layers[1].opacity = 0.5;
         // Base at 50 %: (.75, .5, .5); the multiply then mixes in at 50 %: (.375, .25, .5).
         check(&d, 2, 2, [0.375, 0.25, 0.5, 1.0], "half-opacity base");
+
+        let mut opaque = solid(&d, "opaque base", full(&d), RED);
+        opaque.blend = BlendMode::Screen;
+        opaque.advanced.blend_clipped = false;
+        d.layers[1] = opaque;
+        let mut top = solid(&d, "top clip", full(&d), GREEN);
+        top.clipped = true;
+        top.blend = BlendMode::Screen;
+        d.layers.push(top);
+        // The opaque base lets both clipped layers act on the result of the prior layer.
+        check(&d, 9, 2, [0.0, 1.0, 0.5, 1.0], "opaque base with two clipped layers");
     }
 }
 
@@ -464,6 +475,54 @@ fn layer_mask_hides_effects() {
     }
 }
 
+/// Where a mask hides a layer's effects completely the backdrop stays as it was, so HDR values do
+/// not depend on whether a render tile reaches the layer (tiles beyond its effects skip it).
+#[test]
+fn fully_hiding_mask_keeps_hdr_backdrop_in_every_tile() {
+    let mut d = Document::new("t", Size::new(600, 64), ColorMode::Rgb, SampleType::F32);
+    let mut hdr = Layer::raster("hdr", d.pixel_format());
+    let px: Vec<f32> = (0..600 * 64).flat_map(|_| [2.0, 1.5, 1.25, 1.0]).collect();
+    hdr.surface_mut().unwrap().write_region(Rect::from_xywh(0, 0, 600, 64), &px);
+    d.layers.push(hdr);
+    let mut l = solid(&d, "fx", Rect::new(100, 16, 140, 48), BLUE);
+    l.effects.items.push(Effect::default_drop_shadow());
+    l.mask = Some(LayerMask::hide_all());
+    l.advanced.layer_mask_hides_effects = true;
+    d.layers.push(l);
+    let a = render_tiled(&d, d.bounds(), 256);
+    let b = render_tiled(&d, d.bounds(), 64);
+    assert!(a.px == b.px, "tile size changes the result");
+    for (x, y, what) in [(560, 30, "far from the layer"), (120, 30, "under the hidden layer")] {
+        let got = a.px[y * 600 + x];
+        assert!(got[..3].iter().all(|&v| v > 1.0), "{what}: HDR value clamped, got {got:?}");
+    }
+}
+
+/// A partly hiding mask mixes, and so clamps, only within reach of the layer and its effects:
+/// HDR values farther out stay, whether or not a render tile reaches the layer.
+#[test]
+fn partly_hiding_mask_keeps_hdr_backdrop_beyond_the_effects_reach() {
+    let mut d = Document::new("t", Size::new(600, 64), ColorMode::Rgb, SampleType::F32);
+    let mut hdr = Layer::raster("hdr", d.pixel_format());
+    let px: Vec<f32> = (0..600 * 64).flat_map(|_| [2.0, 1.5, 1.25, 1.0]).collect();
+    hdr.surface_mut().unwrap().write_region(Rect::from_xywh(0, 0, 600, 64), &px);
+    d.layers.push(hdr);
+    let mut l = solid(&d, "fx", Rect::new(100, 16, 140, 48), BLUE);
+    l.effects.items.push(Effect::default_drop_shadow());
+    l.mask = Some(LayerMask { surface: photocraft_raster::Surface::with_default(PixelFormat::GRAY8, &[0.5]), ..LayerMask::reveal_all() });
+    l.advanced.layer_mask_hides_effects = true;
+    d.layers.push(l);
+    let a = render_tiled(&d, d.bounds(), 256);
+    let b = render_tiled(&d, d.bounds(), 64);
+    assert!(a.px.iter().zip(&b.px).all(|(a, b)| a.iter().zip(b).all(|(a, b)| (a - b).abs() <= 1e-5)), "tile size changes the result");
+    for (x, y, what) in [(560, 30, "far from the layer"), (200, 30, "beyond the layer in its first tile")] {
+        let got = a.px[y * 600 + x];
+        assert!(got[..3].iter().all(|&v| v > 1.0), "{what}: HDR value clamped, got {got:?}");
+    }
+    let under = a.px[30 * 600 + 120];
+    assert!(under[..3].iter().all(|&v| v <= 1.0), "under the layer the partial mix clamps, got {under:?}");
+}
+
 #[test]
 fn vector_mask_hides_effects() {
     use photocraft_doc::{Path, Subpath, VectorMask};
@@ -670,6 +729,58 @@ fn transparency_shapes_off_ignores_masks_and_reaches_groups() {
         d.layers.push(g);
         check(&d, 2, 4, px([105, 123, 137], 1.0), "group, alpha 30 %");
         check(&d, 9, 4, px([148, 151, 150], 1.0), "group, alpha 70 %");
+    }
+}
+
+/// A Frame's stroke lies outside the frame's vector mask, so the mask doesn't cover it. In one of
+/// the special eight with Transparency Shapes Layer off the stroke still draws as it does with the
+/// option on, and the frame's content still blends its alpha as Fill (#15600).
+#[test]
+fn transparency_shapes_off_keeps_a_frames_stroke() {
+    use photocraft_doc::vector::{Path, ShapeStroke, StrokeAlign, Subpath, VectorMask};
+    let base_px = [90.0 / 255.0, 110.0 / 255.0, 130.0 / 255.0, 1.0];
+    let photo_px = [200.0 / 255.0, 150.0 / 255.0, 80.0 / 255.0];
+    for depth in DEPTHS {
+        for mode in [BlendMode::ColorDodge, BlendMode::LinearDodge, BlendMode::Difference] {
+            let make = |tsl: bool, photo: bool| {
+                let mut d = doc(depth, false);
+                let base = solid(&d, "base", full(&d), base_px);
+                let content = if photo { vec![solid(&d, "photo", full(&d), [photo_px[0], photo_px[1], photo_px[2], 0.3])] } else { vec![] };
+                // The frame is x 4..8, y 2..6; its 2 px outside stroke covers x 2..4 left of it.
+                let mut frame = Layer::group("Frame 1", content);
+                frame.vector_mask = Some(VectorMask::new(Path::new(vec![Subpath::polygon(&[(4.0, 2.0), (8.0, 2.0), (8.0, 6.0), (4.0, 6.0)])])));
+                if let LayerContent::Group(g) = &mut frame.content {
+                    g.frame_stroke =
+                        Some(ShapeStroke { width: 2.0, align: StrokeAlign::Outside, paint: Fill::Solid(Color::rgb(0.0, 0.0, 1.0)), ..Default::default() });
+                }
+                frame.blend = mode;
+                frame.advanced.transparency_shapes = tsl;
+                d.layers.extend([base, frame]);
+                d
+            };
+            let at = |d: &Document, x: i32, y: i32| render(d, Rect::from_xywh(x, y, 1, 1)).px[0];
+            for photo in [false, true] {
+                let (off, on) = (make(false, photo), make(true, photo));
+                let what = format!("{mode:?} ({depth:?}), {}", if photo { "a photo inside" } else { "empty" });
+                assert!(!close(at(&on, 3, 4), base_px), "{what}: the stroke draws with the option on: {:?}", at(&on, 3, 4));
+                check(&off, 3, 4, at(&on, 3, 4), &format!("{what}: the stroke outside the frame's mask"));
+                assert!(close(at(&off, 0, 4), base_px), "{what}: nothing past the stroke: {:?}", at(&off, 0, 4));
+            }
+            // Alpha as Fill: the photo opaque over the base at a Fill of 30 % reads the same pixel.
+            let mut filled = doc(depth, false);
+            let mut opaque = solid(&filled, "photo", full(&filled), [photo_px[0], photo_px[1], photo_px[2], 1.0]);
+            opaque.blend = mode;
+            opaque.fill_opacity = 0.3;
+            let base = solid(&filled, "base", full(&filled), base_px);
+            filled.layers.extend([base, opaque]);
+            let want = at(&filled, 6, 4);
+            let (off, on) = (make(false, true), make(true, true));
+            // A 32-bit document's Linear Dodge doesn't clip at 1 (psblend::HDR), so Fill and alpha agree there.
+            if !(depth == SampleType::F32 && mode == BlendMode::LinearDodge) {
+                assert!(!close(want, at(&on, 6, 4)), "{mode:?} ({depth:?}): Fill 30 % differs from the option on: {want:?}");
+            }
+            check(&off, 6, 4, want, &format!("{mode:?} ({depth:?}): the content's alpha is Fill with the option off"));
+        }
     }
 }
 

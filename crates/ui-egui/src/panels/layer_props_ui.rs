@@ -1,15 +1,15 @@
 //! Properties panel for pixel (and other bounded) layers, Photoshop 2026 style: a Transform section
-//! (W/H/X/Y of the layer content, editable), Align and Distribute, the kind's sections and Quick Actions. Edits dispatch
-//! `edit.transform`, `layer.translate`, `layer.align.*` and selection commands.
+//! (W/H/X/Y of the layer content, or with Path Selection of the selected path components' box, editable), Align and
+//! Distribute, the kind's sections and Quick Actions. Edits dispatch `edit.transform`, `layer.translate`,
+//! `path.transform` (the selected components), `layer.align.*` and selection commands.
 
 use craft::behavior::geometry::quad::BoxState;
 use craft::behavior::kurbo::{Point, Rect, Size};
 use craft::behavior::{ColumnWidth, EditEvent, EditEvents, Mixed, RulerUnits, Ticks};
 use craft::draw::ui::{SizeUnit, TransformFields, TransformGroups, TransformRow};
-use craft::ui::bars::AlignBar;
-use craft::ui::buttons::Button;
+use craft::ui::buttons::{Button, IconButton};
 use craft::ui::canvas::{CanvasRulers, RulerText};
-use craft::ui::contract::{Bind, Props as _, Show as _, ShowContainer as _, Sizing};
+use craft::ui::contract::{Bind, MemoKey, MemoProps, MemoView, Props as _, Show as _, ShowContainer as _, Sizing};
 use craft::ui::layout_components::Grid;
 use craft::ui::runtime::commands::CommandRef;
 use craft::ui::sections::Section;
@@ -161,11 +161,46 @@ fn apply_transform(app: &mut PhotocraftApp, layer: &Layer, linked: bool, tol: (f
 /// While a transform box is open (Free Transform, Edit › Transform, the Move tool's handles) the section only reads:
 /// the fields take no caret and no edit, so Enter and Escape stay the transform's. A live shape's fields are greyed
 /// as well; the others keep their look.
+///
+/// The section is a memoized view keyed by everything it shows: the layer, its box, the unit, the document's size
+/// and resolution, the link, whether a transform box is open and the language. A command that changes none of them (a
+/// layer's opacity, its blend mode) replays it while the rest of the panel runs. It applies its edits in its run, so a
+/// replay applies none.
 fn transform_section(app: &mut PhotocraftApp, ui: &mut egui::Ui, layer: &Layer, bb: [f64; 4]) {
     let (unit, dpi, ppi) = ruler_unit(app);
     let (dw, dh) = app.session.active().map_or((1.0, 1.0), |s| (f64::from(s.doc.size.width), f64::from(s.doc.size.height)));
     let step = |extent: f64| (unit.to_px(0.05, dpi, extent, ppi) - unit.to_px(0.0, dpi, extent, ppi)).abs();
     let tol = (edit_tolerance(layer, step(dw)), edit_tolerance(layer, step(dh)));
+    let mut key = MemoKey::new();
+    key.feed_hash(&(layer.id, bb.map(f64::to_bits), format!("{unit:?}"), [dpi, ppi, dw, dh].map(f64::to_bits), tol.0.to_bits(), tol.1.to_bits()));
+    key.feed_hash(&(app.ui.properties_linked, app.session.prefs.settings_rev(), crate::i18n::current().code()));
+    key.feed_hash(&(app.ui.transform.is_some(), matches!(layer.content, LayerContent::Shape(_))));
+    let body = TransformBody { key: key.finish(), app, layer, bb, unit: (unit, dpi, ppi), doc: (dw, dh), tol };
+    let _ = MemoView::new(("photocraft.properties.transform", layer.id.0), body, transform_body).show(ui);
+}
+
+/// The Transform section's props: its key and what it reads, which the key stands for.
+#[derive(MemoProps)]
+struct TransformBody<'a> {
+    key: u128,
+    #[memo_props(covered_by = "key", reason = "the key holds the layer, its box, the unit, the document, the link and whether a transform box is open")]
+    app: &'a mut PhotocraftApp,
+    #[memo_props(covered_by = "key", reason = "the key holds the layer's id, whether it is a shape and the tolerance its kind sets")]
+    layer: &'a Layer,
+    #[memo_props(covered_by = "key", reason = "the key holds the box")]
+    bb: [f64; 4],
+    #[memo_props(covered_by = "key", reason = "the key holds the unit, the resolution and the points per inch")]
+    unit: (Unit, f64, f64),
+    #[memo_props(covered_by = "key", reason = "the key holds the document's size")]
+    doc: (f64, f64),
+    #[memo_props(covered_by = "key", reason = "the key holds the tolerances")]
+    tol: (f32, f32),
+}
+
+/// The Transform section's run: the fields, then the edits they report.
+fn transform_body(body: &mut TransformBody<'_>, ui: &mut egui::Ui) {
+    let TransformBody { app, layer, bb, unit: (unit, dpi, ppi), doc: (dw, dh), tol, .. } = body;
+    let (unit, dpi, ppi, dw, dh, bb) = (*unit, *dpi, *ppi, *dw, *dh, *bb);
     let (x_text, y_text) = (ruler_text(unit, dpi, ppi, dw), ruler_text(unit, dpi, ppi, dh));
     // `TransformGroups` is non-exhaustive: start from none and switch the shown groups on.
     let mut groups = TransformGroups::NONE;
@@ -219,14 +254,15 @@ fn transform_section(app: &mut PhotocraftApp, ui: &mut egui::Ui, layer: &Layer, 
     let Some(out) = shown.inner else { return };
     // The bound link already holds this pass's toggle; a toggle carries no edit.
     let linked = app.ui.properties_linked;
-    apply_transform(app, layer, linked, tol, &out.events);
+    apply_transform(app, layer, linked, *tol, &out.events);
 }
 
 /// Properties body for a non-adjustment layer: Transform, Align and Distribute, the kind's own
 /// sections (Character/Paragraph/Type Options for type, Appearance/Shape for shapes), then Quick
-/// Actions, all with the same collapsible headers (#155).
-pub fn properties(app: &mut PhotocraftApp, ui: &mut egui::Ui, layer: &Layer) {
-    if let Some(s) = layer.surface() {
+/// Actions, all with the same collapsible headers (#155). `components`: the Transform of selected path components is
+/// already shown, in place of the layer's.
+pub fn properties(app: &mut PhotocraftApp, ui: &mut egui::Ui, layer: &Layer, components: bool) {
+    if !components && let Some(s) = layer.surface() {
         let bb = frame(layer, app.layer_frame_bounds(layer, s));
         transform_section(app, ui, layer, bb);
     }
@@ -234,7 +270,7 @@ pub fn properties(app: &mut PhotocraftApp, ui: &mut egui::Ui, layer: &Layer) {
     if matches!(layer.content, LayerContent::Fill(photocraft_doc::Fill::Gradient { .. })) {
         crate::gradient_ui::properties(app, ui, layer);
     } else {
-        align_and_distribute(ui);
+        align_and_distribute(app, ui);
     }
     match &layer.content {
         LayerContent::Text(_) => crate::type_tool::type_properties(app, ui),
@@ -249,18 +285,130 @@ pub fn properties(app: &mut PhotocraftApp, ui: &mut egui::Ui, layer: &Layer) {
     quick_actions_section(app, ui, &content);
 }
 
+/// The Transform section of the path components Path Selection has selected, when there are any: for a layer's path
+/// and for its targeted vector mask, whose Properties show the mask's own sections below it (#13296).
+pub(crate) fn components_transform(app: &mut PhotocraftApp, ui: &mut egui::Ui) -> bool {
+    let Some(bb) = component_box(app) else { return false };
+    components_transform_section(app, ui, bb);
+    true
+}
+
+/// The box of the path components Path Selection has selected, which the Transform section shows and edits instead of
+/// the layer's (#13296); `None` with none selected, with another tool, or for a live shape's components, which keep
+/// the shape's own Properties.
+fn component_box(app: &PhotocraftApp) -> Option<[f64; 4]> {
+    if app.ui.tool != crate::state::Tool::PathSelection {
+        return None;
+    }
+    let (r, bb) = crate::path_components::selected_bounds(app)?;
+    if let crate::direct_select::PathRef::Layer(id) = r {
+        let mask = crate::vector_ui::targeted_vector_mask(app).is_some_and(|(m, _)| m == id);
+        let live =
+            app.session.active().and_then(|st| st.doc.layer(LayerId(id))).is_some_and(|l| matches!(&l.content, LayerContent::Shape(sh) if sh.live.is_some()));
+        if live && !mask {
+            return None;
+        }
+    }
+    Some(bb)
+}
+
+/// The Transform section over the selected path components' box `bb`: X, Y, W and H as for a layer (the box's top-left
+/// is the reference point, W and H scale from it), each edit one `path.transform` of only those components (#13296).
+fn components_transform_section(app: &mut PhotocraftApp, ui: &mut egui::Ui, bb: [f64; 4]) {
+    let (unit, dpi, ppi) = ruler_unit(app);
+    let (dw, dh) = app.session.active().map_or((1.0, 1.0), |s| (f64::from(s.doc.size.width), f64::from(s.doc.size.height)));
+    let (x_text, y_text) = (ruler_text(unit, dpi, ppi, dw), ruler_text(unit, dpi, ppi, dh));
+    let mut groups = TransformGroups::NONE;
+    groups.position = true;
+    groups.size = true;
+    let rect = Rect::new(bb[0], bb[1], bb[2], bb[3]);
+    let corners = [Point::new(bb[0], bb[1]), Point::new(bb[2], bb[1]), Point::new(bb[2], bb[3]), Point::new(bb[0], bb[3])];
+    let row = TransformRow::new(BoxState::new(corners, corners[0]), 0.0);
+    // The fields stay put while other components are selected: the selection is their edit target, so a value typed
+    // and not committed is dropped when it changes, not applied to the new components.
+    let target = (app.session.active().map(|s| s.doc.id), crate::path_components::selected(app).map(|(r, _, heads)| (r, heads)));
+    let shown = Section::new(tl!("Transform")).show(ui, |ui, _| {
+        TransformFields::new(tl!("Transform"), Bind::given(row), rect, Bind::bound(&mut app.ui.properties_linked))
+            .groups(groups)
+            .document(Size::new(dw, dh))
+            .rulers(CanvasRulers::new(x_text, y_text, Point::ZERO))
+            .size_unit(SizeUnit::length(x_text, y_text))
+            .edit_target(target.clone())
+            .show(ui)
+    });
+    let Some(out) = shown.inner else { return };
+    let linked = app.ui.properties_linked;
+    for event in out.events.iter() {
+        let (EditEvent::Commit { before: Mixed::Same(before), after, .. } | EditEvent::Set { before: Mixed::Same(before), after, .. }) = event else {
+            continue;
+        };
+        // Each edit maps the components as they are now: an earlier edit of the same pass has already moved them.
+        let Some((_, bb)) = crate::path_components::selected_bounds(app) else { break };
+        let (cw, ch) = (bb[2] - bb[0], bb[3] - bb[1]);
+        let ((bw, bh), (aw, ah)) = (box_size(before), box_size(after));
+        let (w_typed, h_typed) = ((aw - bw).abs() > 1e-9, (ah - bh).abs() > 1e-9);
+        // A box with no width or height has nothing to scale: say so instead of dropping the typed size.
+        if (w_typed && cw <= 0.0) || (h_typed && ch <= 0.0) {
+            app.ui.status = tl!("The selected components have no width or height to resize").to_string();
+            app.ui.status_error = true;
+        }
+        // A typed size keeps at least one pixel, as the layer fields do: 0 would flatten the components for good. The
+        // ratio is to the box as it is now, not as the pass began with.
+        let sx = if w_typed && cw > 0.0 { aw.max(1.0) / cw } else { 1.0 };
+        let sy = if h_typed && ch > 0.0 { ah.max(1.0) / ch } else { 1.0 };
+        // Linked, the typed side carries the other one along.
+        let (sx, sy) = match (linked, w_typed, h_typed) {
+            (true, true, false) if ch > 0.0 => (sx, sx),
+            (true, false, true) if cw > 0.0 => (sy, sy),
+            _ => (sx, sy),
+        };
+        // The edit's move applies to where the box is now, so an earlier edit of the pass is not undone.
+        let x0 = bb[0] + (after.state.pivot.x - before.state.pivot.x);
+        let y0 = bb[1] + (after.state.pivot.y - before.state.pivot.y);
+        let matrix = [sx, 0.0, 0.0, sy, x0 - sx * bb[0], y0 - sy * bb[1]];
+        if matrix == [1.0, 0.0, 0.0, 1.0, 0.0, 0.0] {
+            continue;
+        }
+        if let Some(Err(e)) = crate::path_components::transform_selected(app, matrix) {
+            app.ui.status = e;
+            app.ui.status_error = true;
+        }
+    }
+}
+
 /// The Align and Distribute section: the framework's align bar. The align commands are app commands
 /// that `crate::align_bar` states and runs, so the section only shows the bar.
-fn align_and_distribute(ui: &mut egui::Ui) {
+fn align_and_distribute(app: &PhotocraftApp, ui: &mut egui::Ui) {
     Section::new(tl!("Align and Distribute")).show(ui, |ui, _| {
-        AlignBar::new().show(ui);
+        crate::align_bar::bar(app, ui);
+    });
+}
+
+/// The Layer menu's operations for several selected layers, with the same command state and dispatch.
+/// Activations go through the frame's command queue; merging shapes never removes a layer during this panel pass.
+pub(super) fn combine_shapes(app: &PhotocraftApp, ui: &mut egui::Ui) {
+    Section::new(tl!("Combine Shapes")).show(ui, |ui, _| {
+        ui.horizontal_wrapped(|ui| {
+            for (command, icon, label) in [
+                ("layer.combineShapes.unite", "path-op-combine", "Unite Shapes"),
+                ("layer.combineShapes.subtractFrontShape", "path-op-subtract", "Subtract Front Shape"),
+                ("layer.combineShapes.intersectShapeAreas", "path-op-intersect", "Unite Shapes at Overlap"),
+                ("layer.combineShapes.excludeOverlappingShapes", "path-op-exclude", "Subtract Shapes at Overlap"),
+                ("layer.combineShapes.mergeShapeComponents", "path-op-merge", "Merge Shape Components"),
+            ] {
+                IconButton::command(craft::behavior::IconId::new(icon), CommandRef::new(command))
+                    .enabled(crate::menus::is_enabled(app, command))
+                    .tooltip(craft::ui::contract::TooltipSpec::new(tl!(label).to_string()))
+                    .show(ui);
+            }
+        });
     });
 }
 
 /// Several layers selected with the Background active: Photoshop's Properties keeps Align and
 /// Distribute for the selection there, above the Document properties (#4608).
-pub fn selection_align(ui: &mut egui::Ui) {
-    align_and_distribute(ui);
+pub fn selection_align(app: &PhotocraftApp, ui: &mut egui::Ui) {
+    align_and_distribute(app, ui);
 }
 
 /// The Quick Actions a layer kind offers, as (label, command id), Photoshop-style: pixel layers get
@@ -493,3 +641,7 @@ mod tests {
         assert_eq!(edit_tolerance(st.doc.layer(st.active_layer.unwrap()).unwrap(), step_px), 0.5, "a pixel layer keeps half a pixel");
     }
 }
+
+#[cfg(test)]
+#[path = "path_components_properties_tests.rs"]
+mod path_components_properties_tests;

@@ -170,10 +170,10 @@ fn the_fill_dialog_remembers_the_last_script() {
     let id = super::super::fill_ui::open(&mut app);
     set(&mut app, id, "contents", json!("pattern"));
     set(&mut app, id, "script", json!(true));
-    set(&mut app, id, "scriptName", json!("spiral"));
+    set(&mut app, id, "scriptName", json!("symmetryFill"));
     confirm(&mut app, id);
     pass(&mut app);
-    // Spiral has no layout yet: the fill is refused as not supported instead of filling.
+    // Symmetry Fill has no layout yet: the fill is refused as not supported instead of filling.
     assert_eq!(alpha(&app, 3, 3), 0.0);
     while open_count(&app) > 0 {
         let top = newest(&app);
@@ -181,7 +181,7 @@ fn the_fill_dialog_remembers_the_last_script() {
     }
     let id = super::super::fill_ui::open(&mut app);
     let fields = app.framework.dialogs.get_by_id::<HostedParamDialog>(id).unwrap().fields().clone();
-    assert_eq!(fields.text("scriptName"), Some("spiral"));
+    assert_eq!(fields.text("scriptName"), Some("symmetryFill"));
 }
 
 #[test]
@@ -256,4 +256,135 @@ fn cancel_in_cross_weave_fills_nothing() {
     cancel(&mut app, top);
     assert_eq!(open_count(&app), 0);
     assert_eq!(past(&app), before);
+}
+
+/// Whether the Max distance from path field of the open script dialog is greyed.
+fn distance_greyed(app: Box<PhotocraftApp>) -> (bool, Box<PhotocraftApp>) {
+    let h = harness(app);
+    let field = h.query_all_by_role(Role::SpinButton).find(|n| n.accesskit_node().label().is_some_and(|l| l.starts_with("Max distance from path")));
+    let greyed = field.expect("the Max distance from path field").accesskit_node().is_disabled();
+    (greyed, h.into_state())
+}
+
+/// Whether any pixel of row `y` of the active layer is painted.
+fn row_painted(app: &PhotocraftApp, y: i32) -> bool {
+    (0..120).any(|x| alpha(app, x, y) > 0.0)
+}
+
+#[test]
+fn random_fill_greys_max_distance_without_a_selected_path_and_keeps_to_the_selected_one() {
+    // #17431: no selected path: the field is greyed and the tiles spread over the whole layer.
+    let mut app = app();
+    app.run("path.set", json!({"name": "Line", "path": {"subpaths": [{"closed": false, "knots": [[10, 45], [110, 45]]}]}})).unwrap();
+    app.ui.selected_path = None;
+    fill_with_script(&mut app, "randomFill");
+    assert_eq!(top_key(&app).as_deref(), Some("edit.fill.script.randomFill"));
+    assert_eq!(field(&app, "density"), Some(2.0));
+    let fields = app.framework.dialogs.get_by_id::<HostedParamDialog>(newest(&app)).unwrap().fields().clone();
+    assert_eq!(fields.bool("rotatePattern"), Some(true), "Rotate pattern is a ticked check box");
+    let (greyed, mut app) = distance_greyed(app);
+    assert!(greyed, "greyed without a selected path");
+    let id = newest(&app);
+    set(&mut app, id, "density", json!(10));
+    confirm(&mut app, id);
+    assert!(row_painted(&app, 3) && row_painted(&app, 87), "over the whole layer");
+    // The selected path enables the field and keeps the tiles near it.
+    let mut app = self::app();
+    app.run("path.set", json!({"name": "Line", "path": {"subpaths": [{"closed": false, "knots": [[10, 45], [110, 45]]}]}})).unwrap();
+    app.ui.selected_path = Some("Line".into());
+    fill_with_script(&mut app, "randomFill");
+    let (greyed, mut app) = distance_greyed(app);
+    assert!(!greyed, "enabled with a selected path");
+    let id = newest(&app);
+    set(&mut app, id, "maxDistanceFromPath", json!(0));
+    confirm(&mut app, id);
+    assert!(row_painted(&app, 45), "on the path");
+    assert!(!row_painted(&app, 3) && !row_painted(&app, 87), "nothing far from the path");
+}
+
+#[test]
+fn cancel_in_random_fill_leaves_no_history_state() {
+    let mut app = app();
+    let before = past(&app);
+    fill_with_script(&mut app, "randomFill");
+    let top = newest(&app);
+    cancel(&mut app, top);
+    assert_eq!(open_count(&app), 0);
+    assert_eq!(past(&app), before);
+}
+
+#[test]
+fn spiral_has_the_keep_upright_check_box_and_its_ok_fills_with_it() {
+    let mut app = app();
+    let before = past(&app);
+    fill_with_script(&mut app, "spiral");
+    assert_eq!(top_key(&app).as_deref(), Some("edit.fill.script.spiral"));
+    let fields = app.framework.dialogs.get_by_id::<HostedParamDialog>(newest(&app)).unwrap().fields().clone();
+    assert_eq!(fields.bool("keepUpright"), Some(false), "off by default");
+    assert_eq!((field(&app, "ringSpacing"), field(&app, "patternSpacing")), (Some(0.0), Some(0.0)));
+    let mut h = harness(app);
+    assert!(h.query_all_by_role(Role::Dialog).any(|n| n.accesskit_node().label().as_deref() == Some("Spiral")));
+    let at = h.get_by_role_and_label(Role::CheckBox, "Keep pattern upright").rect().center();
+    click(&mut h, at);
+    h.run_steps(3);
+    let mut app = h.into_state();
+    assert_eq!(text(&app, "preset").as_deref(), Some("custom"), "ticking it leaves the factory values");
+    let id = newest(&app);
+    let fields = app.framework.dialogs.get_by_id::<HostedParamDialog>(id).unwrap().fields().clone();
+    assert_eq!(super::params("spiral", &fields, &json!({}))["keepUpright"], json!(true), "the fill gets the ticked box");
+    confirm(&mut app, id);
+    assert_eq!(past(&app), before + 1, "one history state");
+    assert!(alpha(&app, 60, 45) > 0.99, "the centre tile is painted");
+    // The next Spiral opens with the box still ticked.
+    fill_with_script(&mut app, "spiral");
+    let fields = app.framework.dialogs.get_by_id::<HostedParamDialog>(newest(&app)).unwrap().fields().clone();
+    assert_eq!(fields.bool("keepUpright"), Some(true));
+}
+
+#[test]
+fn place_along_path_without_a_selected_path_is_refused_without_its_dialog() {
+    let mut app = app();
+    app.run("path.set", json!({"name": "line", "path": {"subpaths": [{"closed": false, "knots": [[10, 45], [110, 45]]}]}})).unwrap();
+    app.ui.selected_path = None;
+    let before = past(&app);
+    fill_with_script(&mut app, "placeAlongPath");
+    assert_eq!(open_count(&app), 0, "the script dialog does not open");
+    assert!(app.ui.status_error && app.ui.status.contains("No path selected"), "{}", app.ui.status);
+    assert_eq!(past(&app), before, "no history state");
+    assert_eq!(alpha(&app, 15, 45), 0.0, "no pixels");
+}
+
+#[test]
+fn place_along_path_follows_the_selected_path_and_greys_what_a_check_box_overrides() {
+    let mut app = app();
+    app.run("path.set", json!({"name": "line", "path": {"subpaths": [{"closed": false, "knots": [[10, 45], [110, 45]]}]}})).unwrap();
+    app.ui.selected_path = Some("line".into());
+    let before = past(&app);
+    fill_with_script(&mut app, "placeAlongPath");
+    assert_eq!(top_key(&app).as_deref(), Some("edit.fill.script.placeAlongPath"));
+    let fields = app.framework.dialogs.get_by_id::<HostedParamDialog>(newest(&app)).unwrap().fields().clone();
+    assert_eq!(
+        (fields.bool("alternatePatterns"), fields.bool("adjustSpacingToFit"), fields.bool("skipSymbolRotation")),
+        (Some(true), Some(false), Some(false))
+    );
+    let greyed = |h: &H, name: &str| {
+        h.query_all_by_role(Role::SpinButton)
+            .find(|n| n.accesskit_node().label().is_some_and(|l| l.starts_with(name)))
+            .unwrap_or_else(|| panic!("the {name} field"))
+            .accesskit_node()
+            .is_disabled()
+    };
+    let mut h = harness(app);
+    assert!(!greyed(&h, "Spacing") && !greyed(&h, "Angle from path"));
+    let id = newest(h.state());
+    set(h.state_mut(), id, "adjustSpacingToFit", json!(true));
+    set(h.state_mut(), id, "skipSymbolRotation", json!(true));
+    h.run_steps(3);
+    assert!(greyed(&h, "Spacing"), "Adjust spacing to fit greys Spacing");
+    assert!(greyed(&h, "Angle from path"), "Skip symbol rotation greys Angle from path");
+    let mut app = h.into_state();
+    confirm(&mut app, id);
+    assert_eq!(past(&app), before + 1, "one history state");
+    assert!(alpha(&app, 15, 45) > 0.99, "a tile on the path");
+    assert_eq!(alpha(&app, 15, 5), 0.0, "nothing away from it");
 }
