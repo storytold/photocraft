@@ -192,6 +192,8 @@ pub fn translate(s: &mut Session, p: &Value) -> Result<Value> {
         move_layers_wrapped(doc, &before, &moves, tile)?;
         // In the same step, so Undo takes the move and the change of board back together.
         let nested = if nest { auto_nest(doc, &ids) } else { Vec::new() };
+        // The layers whose pixels moved: a mask moved alone leaves its layer's pixels where they are.
+        let moved_whole = ids.clone();
         for id in alone {
             let locks = move_locks(doc, id);
             let l = doc.layer_mut(id).ok_or(EngineError::NoLayer(id))?;
@@ -206,10 +208,11 @@ pub fn translate(s: &mut Session, p: &Value) -> Result<Value> {
         // A board moved past any canvas edge grows the canvas, as a new one does (#1531, #3070).
         if ids.iter().any(|id| doc.layer(*id).is_some_and(|l| l.artboard().is_some())) {
             shift = crate::artboard_cmds::fit_canvas(doc);
-        } else {
-            // A loose layer moved past the canvas grows it too, so it isn't cut off (#23473).
-            shift = crate::artboard_cmds::fit_canvas_for_moved_layers(doc, &ids);
         }
+        // A loose layer moved past the canvas grows it too, also beside a moved board, so it
+        // isn't cut off (#23473).
+        let (lx, ly) = crate::artboard_cmds::fit_canvas_for_moved_layers(doc, &moved_whole);
+        shift = (shift.0.saturating_add(lx), shift.1.saturating_add(ly));
         // The Move tool carries the selection along when it moves several layers whole, or a
         // lone shape, type or smart object, as Photoshop does (#7538, #21860): one step, so Undo
         // takes both back. It wraps only as [`carried_selection_wraps`] says.

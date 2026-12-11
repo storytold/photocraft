@@ -610,6 +610,33 @@ fn moving_a_loose_layer_past_the_canvas_grows_it_in_an_artboard_document() {
     assert_eq!(doc(&s).size, before, "no artboards: no growth");
 }
 
+/// #23474 review: a loose layer moved together with a board grows the canvas too, and moving only a
+/// layer's unlinked mask leaves the canvas alone, even when the layer's pixels already stick out.
+#[test]
+fn loose_layer_fitting_follows_the_moved_pixels() {
+    let mut s = session(8);
+    let board = LayerId(s.execute("layer.new.artboard", json!({"rect": [0, 0, 20, 20]})).unwrap()["layer"].as_u64().unwrap());
+    let red = add_square(&mut s, Rect::new(70, 10, 90, 30), [1.0, 0.0, 0.0, 1.0]);
+    let before = doc(&s).size;
+    s.execute("layer.select", json!({"layer": board.0, "mode": "replace"})).unwrap();
+    s.execute("layer.select", json!({"layer": red.0, "mode": "add"})).unwrap();
+    s.execute("layer.translate", json!({"dx": 20, "dy": 0})).unwrap();
+    assert!(doc(&s).bounds().contains_rect(&content(&s, red)), "the loose layer beside the moved board is on the canvas");
+    assert!(doc(&s).size.width > before.width);
+
+    let mut s = session(8);
+    s.execute("layer.new.artboard", json!({"rect": [0, 0, 20, 20]})).unwrap();
+    let red = add_square(&mut s, Rect::new(90, 10, 110, 30), [1.0, 0.0, 0.0, 1.0]);
+    let before = doc(&s).size;
+    s.execute("layer.select", json!({"layer": red.0, "mode": "replace"})).unwrap();
+    s.execute("layer.layerMask.revealAll", json!({})).unwrap();
+    s.execute("layer.layerMask.linked", json!({"linked": false})).unwrap();
+    s.execute("layer.translate", json!({"dx": 1, "dy": 0, "target": "mask"})).unwrap();
+    assert_eq!(doc(&s).size, before, "only the mask moved");
+    s.execute("layer.translate", json!({"dx": 1, "dy": 0})).unwrap();
+    assert!(doc(&s).size.width > before.width, "moving the layer itself grows the canvas");
+}
+
 #[test]
 fn moving_an_artboard_past_the_canvas_keeps_its_shapes_whole() {
     // #2389: a shape's pixels are cut at the canvas; the board moved before the canvas grew,
