@@ -295,7 +295,7 @@ fn framework_dialogs_are_set_confirmed_and_cancelled_by_id() {
         ("ui.dialog.confirm", json!({"choice": "delete"}), true, false),
     ];
     for (method, extra, accepted, kept) in routes {
-        let (command, mark) = crate::mask_trash_prompt::drop_action(layer.0, crate::mask_thumbs_ui::MaskKind::Pixel);
+        let (command, mark) = crate::mask_trash_prompt::drop_action(layer.0, crate::mask_thumbs_ui::MaskKind::Pixel, false);
         crate::mask_trash_prompt::intercept(&mut app, &command, &mark).expect("the drop opens the prompt").unwrap();
         let prompt = top(&mut app).expect("the prompt is listed")["id"].clone();
         let mut params = extra.clone();
@@ -383,7 +383,8 @@ fn shell_dialogs_are_listed_and_driven_through_ui_dialog() {
     assert_eq!(top_dialog(&mut app, &ctx)["fields"]["notes"], false);
     assert_eq!(call(&mut app, &ctx, "ui.dialog.confirm", json!({"dialog": id}))["ok"], true);
     assert!(!app.ui.view.show.notes && dialogs(&mut app, &ctx).is_empty());
-    // An OK that fails keeps the dialog open and says why.
+    // An OK that fails keeps the dialog open and says why. Pixel Aspect Ratio needs an open document (#19551).
+    app.run("file.new", json!({"width": 40, "height": 30})).unwrap();
     crate::menus::invoke(&mut app, &ctx, "view.pixelAspectRatio.custom", json!({})).unwrap();
     let id = top_dialog(&mut app, &ctx)["id"].clone();
     let r = call(&mut app, &ctx, "ui.dialog.confirm", json!({"dialog": id}));
@@ -448,7 +449,7 @@ fn agent_right_click_with_the_zoom_tool_opens_and_runs_the_view_menu() {
     let inspected = call(&mut app, &ctx, "ui.inspect", json!({}));
     let entries = inspected.pointer("/result/canvasToolMenu/entries").and_then(Value::as_array).unwrap();
     let ids: Vec<_> = entries.iter().filter_map(|row| row.get("id").and_then(Value::as_str)).collect();
-    assert_eq!(ids, ["view.fitOnScreen", "view.fillScreen", "view.actualPixels", "view.twoHundredPercent", "view.printSize", "view.zoomIn", "view.zoomOut"]);
+    assert_eq!(ids, ["view.fitOnScreen", "view.actualPixels", "view.twoHundredPercent", "view.printSize", "view.zoomIn", "view.zoomOut"]);
     assert_eq!(call(&mut app, &ctx, "ui.context.choose", json!({"id":"select.all"}))["ok"], false);
     assert_eq!(call(&mut app, &ctx, "ui.context.choose", json!({"id":"view.twoHundredPercent"}))["ok"], true);
     // The canvas runs the view command the row asked of it in its next frame.
@@ -735,7 +736,7 @@ fn ui_set_drives_the_crop_overlay_options() {
         json!({"cropOverlay": "spiral"}),
         json!({"cropOverlay": 1}),
         json!({"cropOverlayShow": "sometimes"}),
-        json!({"cropOverlayOrientation": 4}),
+        json!({"cropOverlayOrientation": 8}),
         json!({"cropOverlayOrientation": -1}),
         json!({"cropOverlayOrientation": "1"}),
         json!({"cropOverlay": "grid", "cropOverlayShow": "nope"}),
@@ -2277,6 +2278,27 @@ fn shift_right_menu_choose_rejects_bad_choices_and_sets_the_tool() {
     // Magic Eraser has no menu.
     shift_right(&mut app, "magicEraser");
     assert!(inspect(&app, &ctx)["brushModeMenu"].is_null());
+}
+
+/// #13165: `ui.window.open` names a document, which would become the active one under an open modal dialog.
+/// It is refused with an error, and neither the active document nor the windows change.
+#[test]
+fn window_open_is_refused_while_a_modal_dialog_is_open() {
+    use craft::ui::dialog::{PromptKind, StandardPrompt};
+    let mut app = PhotocraftApp::new(photocraft_engine::Session::new(), crate::Services::default());
+    let ctx = app.ctx().clone();
+    app.run("file.new", json!({"width": 32, "height": 32, "background": "white"})).unwrap();
+    app.run("file.new", json!({"width": 48, "height": 48, "background": "white"})).unwrap();
+    let active = app.session.active_index();
+    let other = if active == Some(0) { 1 } else { 0 };
+    app.framework.dialogs.open(StandardPrompt::new(PromptKind::TrashMask));
+    let windows = app.ui.windows.len();
+    let reply = call(&mut app, &ctx, "ui.window.open", json!({"document": other}));
+    assert_eq!(reply["ok"], false, "{reply}");
+    assert!(reply["error"].as_str().is_some_and(|e| e.contains("modal dialog")), "{reply}");
+    assert_eq!(app.session.active_index(), active, "the refused open leaves the active document");
+    assert_eq!(app.ui.windows.len(), windows);
+    assert!(app.dialog_open(), "the dialog stays open");
 }
 
 #[test]

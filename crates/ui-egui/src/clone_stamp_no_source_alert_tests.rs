@@ -66,3 +66,20 @@ fn the_healing_brush_keeps_its_status_line() {
     assert!(alerts(&app).is_empty());
     assert!(app.ui.status_error && app.ui.status.contains("source point to clone from"), "{}", app.ui.status);
 }
+
+/// #21421: an ⌥-click whose `cloneSource.set` is refused (here, a point past the clone range)
+/// says why and keeps the source it had, for both tools, instead of reporting a source set.
+#[test]
+fn a_refused_source_point_is_reported_and_keeps_the_old_source() {
+    use photocraft_engine::presets::PresetsExt;
+    for tool in [Tool::CloneStamp, Tool::Healing] {
+        let mut app = app(tool);
+        crate::retouch_ui::set_source(&mut app, 10.0, 10.0);
+        let before = (app.ui.clone_source, app.session.presets().clone.active().source);
+        assert!(before.0.is_some() && !app.ui.status_error, "{tool:?}: the first point is set");
+        crate::retouch_ui::set_source(&mut app, 2.0e7, 10.0);
+        assert!(app.ui.status_error, "{tool:?}: the refusal is an error: {}", app.ui.status);
+        assert!(!app.ui.status.starts_with("Clone source set"), "{tool:?}: {}", app.ui.status);
+        assert_eq!((app.ui.clone_source, app.session.presets().clone.active().source), before, "{tool:?}: the old source stays");
+    }
+}

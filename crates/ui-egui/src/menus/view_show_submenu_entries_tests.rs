@@ -20,6 +20,7 @@ fn show_menu_groups_display_overlays_separately_from_extras_options() {
             "view.show.guides",
             "view.show.canvasGuides",
             "view.show.artboardGuides",
+            "view.show.artboardNames",
             "view.show.count",
             "view.show.smartGuides",
             "view.show.slices",
