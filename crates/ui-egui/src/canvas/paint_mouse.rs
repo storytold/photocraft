@@ -111,6 +111,9 @@ pub fn sync_tool_brush(app: &mut PhotocraftApp) {
             let mut b = BrushSettings {
                 smoothing: first_smoothing(),
                 mode: photocraft_color::BlendMode::Normal,
+                // Behind is a Mode too: a Behind Brush doesn't make the first History Brush or
+                // Pattern Stamp paint behind (CodeRabbit on #22020).
+                behind: false,
                 opacity,
                 flow,
                 size,
