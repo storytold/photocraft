@@ -75,6 +75,8 @@ pub fn open(app: &mut PhotocraftApp) -> Result<DialogId, String> {
     let proposal = std::sync::Mutex::new(name.clone().unwrap_or_default());
     // Whether Document was New in the pass before, so only the change to New moves the focus.
     let chose_new = std::sync::Mutex::new(false);
+    // Set by the change to New, cleared when Name draws: a pass that only builds the rows (automation's set) leaves it.
+    let focus_name = std::sync::Arc::new(std::sync::atomic::AtomicBool::new(false));
     Ok(params::open_param(app, KEY, DialogFields::new(), captured, move |fields: &mut DialogFields| {
         if let Some((copy, plain)) = &names {
             let chosen = fields.text("document").map(str::to_owned);
@@ -103,21 +105,23 @@ pub fn open(app: &mut PhotocraftApp) -> Result<DialogId, String> {
         // only for a new document (#14602), and choosing New moves the focus into it (#21920).
         let new = fields.text("document") == Some("new");
         let mut was_new = chose_new.lock().unwrap_or_else(std::sync::PoisonError::into_inner);
-        let focus = new && !*was_new;
+        if new != *was_new {
+            focus_name.store(new, std::sync::atomic::Ordering::Relaxed);
+        }
         *was_new = new;
-        rows.push(document_name(focus));
+        rows.push(document_name(std::sync::Arc::clone(&focus_name)));
         // OK and Cancel stand in a column on the right, as in the reference (#21920).
         ParamDialog::command(KEY, title, rows).values(Bind::bound(fields)).shaped(|dialog| dialog.button_place(ButtonPlace::Side))
     }))
 }
 
-/// The Destination › Name row: a text row that takes the focus in the pass `focus` is set, the pass after Document
-/// turned to New.
-fn document_name(focus: bool) -> Param {
+/// The Destination › Name row: a text row that takes the focus the first time it draws with `focus` set, after
+/// Document turned to New.
+fn document_name(focus: std::sync::Arc<std::sync::atomic::AtomicBool>) -> Param {
     Param::custom("documentName", tl!("Name:"), move |ui, fields, cx| {
         let name = fields.text("documentName").unwrap_or_default().to_owned();
         let field = TextField::new(tl!("Name:"), Bind::given(name));
-        let shown = if focus { field.request_focus(FocusRequest::Take) } else { field }.show(ui);
+        let shown = if focus.swap(false, std::sync::atomic::Ordering::Relaxed) { field.request_focus(FocusRequest::Take) } else { field }.show(ui);
         if let Some(value) = shown.value() {
             fields.set("documentName", FieldValue::Text(value.clone()));
         }

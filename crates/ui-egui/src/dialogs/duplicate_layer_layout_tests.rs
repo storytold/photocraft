@@ -111,6 +111,18 @@ fn choosing_new_moves_the_focus_into_name() {
     assert!(!field(&h, "Name").accesskit_node().is_disabled());
 }
 
+/// Automation sets Document and then Name before the next draw: building the rows for the second set must not use up
+/// the move of the focus (CodeRabbit on #23387).
+#[test]
+fn new_set_with_a_name_before_a_draw_still_focuses_name() {
+    let mut h = dialog(false);
+    let id = top(h.state());
+    set(h.state_mut(), id, "document", json!("new")).unwrap();
+    set(h.state_mut(), id, "documentName", json!("Scan")).unwrap();
+    h.run_steps(4);
+    assert!(field(&h, "Name").is_focused(), "Name has the focus after Document = New set by automation");
+}
+
 #[test]
 fn ok_and_cancel_are_stacked_right_of_the_rows() {
     let h = dialog(false);
