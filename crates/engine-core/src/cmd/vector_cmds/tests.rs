@@ -1625,7 +1625,8 @@ fn deleting_the_active_symmetry_vector_mask_turns_symmetry_off_and_undo_restores
     let mut s = session(100, 100, 8);
     s.execute("layer.new.layer", json!({})).unwrap();
     let id = s.active().unwrap().active_layer.unwrap();
-    s.execute("layer.vectorMask.revealAll", json!({})).unwrap();
+    // A reveal-all mask has no segments to mirror across, so the mask needs a real path.
+    s.execute("layer.vectorMask.add", json!({"path": {"subpaths": [{"knots": [[0, 0], [50, 0], [50, 50]]}]}})).unwrap();
     s.execute("paint.symmetryFromPath", json!({"name": "layer"})).unwrap();
     assert!(s.active().unwrap().symmetry.is_some());
     s.execute("path.delete", json!({"name": "layer", "layer": id.0})).unwrap();
@@ -1641,9 +1642,12 @@ fn deleting_a_shape_layers_mask_keeps_symmetry_on_its_shape_path() {
     let mut s = session(100, 100, 8);
     s.execute("shape.create", json!({"kind": "rect", "rect": [10, 10, 40, 40]})).unwrap();
     let id = s.active().unwrap().active_layer.unwrap();
-    s.execute("layer.vectorMask.revealAll", json!({})).unwrap();
+    // The commands refuse a vector mask on a shape layer, so put one on the document directly.
+    let mask = parse_path(&json!({"subpaths": [{"knots": [[0, 0], [50, 0], [50, 50]]}]})).unwrap();
+    std::sync::Arc::make_mut(s.active_mut().unwrap().doc_mut()).layer_mut(id).unwrap().vector_mask = Some(VectorMask::new(mask));
     s.execute("paint.symmetryFromPath", json!({"name": "layer"})).unwrap();
     s.execute("path.delete", json!({"name": "layer", "layer": id.0})).unwrap();
+    assert!(doc(&s).layer(id).unwrap().vector_mask.is_none());
     assert!(s.active().unwrap().symmetry.is_some(), "the shape path is still the symmetry source");
 }
 
