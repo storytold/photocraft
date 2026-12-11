@@ -1059,8 +1059,11 @@ pub(super) fn path_selection_finish_snapped(app: &mut PhotocraftApp, start: [f64
         return;
     }
     let Some((target, path)) = target_path(app) else { return };
+    // All its components selected: the move keeps them selected, so the next drag acts alike.
+    let kept = crate::path_components::selected(app).is_some() && !matches!(target, PathRef::TypePath(_) | PathRef::Pen);
+    let selection = kept.then(|| std::mem::take(&mut app.ui.direct_selection));
     let moved_json = || photocraft_engine::vector_cmds::path_json(&path.transform(&Affine::translate(dx, dy)));
-    let _ = match target {
+    let moved = match target {
         // The targeted vector mask's pixels move through its own command; a shape layer's through the shape's.
         PathRef::Layer(id) if targeted_vector_mask(app).is_some_and(|(mask, _)| mask == id) => {
             app.run("layer.vectorMask.edit", json!({"layer": id, "path": moved_json()}))
@@ -1073,6 +1076,9 @@ pub(super) fn path_selection_finish_snapped(app: &mut PhotocraftApp, start: [f64
         }
         PathRef::TypePath(_) | PathRef::Pen => return,
     };
+    if let Some(selection) = selection {
+        crate::path_components::keep_selection_after_move(app, selection, moved.is_ok());
+    }
 }
 
 #[cfg(test)]

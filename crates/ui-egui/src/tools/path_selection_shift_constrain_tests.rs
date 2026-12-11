@@ -150,6 +150,23 @@ fn shift_drag_with_no_component_selected_moves_freely() {
     shift_drag_of_the_triangle_moves_freely(&mut app);
 }
 
+/// A whole-path move keeps the component selection, as a partial one does, so the next ⇧ drag of
+/// the same components locks alike: the gesture does not depend on a click before it.
+#[test]
+fn shift_locks_a_second_drag_after_a_whole_path_move() {
+    let mut app = setup();
+    let to = drag_to(&mut app, ON_SQUARE, [10.0, 0.0], Modifiers::NONE, Modifiers::NONE);
+    tool_event(&mut app, ToolEvent::Up { x: to[0], y: to[1] }, Modifiers::NONE);
+    let before = work(&app);
+    let on_square = [ON_SQUARE[0] + 10.0, ON_SQUARE[1]];
+    let to = drag_to(&mut app, on_square, [60.0, 25.0], Modifiers::NONE, Modifiers::SHIFT);
+    let shown = preview(&app).expect("the drag previews the move");
+    tool_event(&mut app, ToolEvent::Up { x: to[0], y: to[1] }, Modifiers::SHIFT);
+    let after = work(&app);
+    assert_eq!(after, shown, "the release lands where the live outline showed");
+    assert_eq!(after, before.transform(&Affine::translate(60.0, 0.0)));
+}
+
 /// Not measured: the switch from the axis to 45° lies where the shorter leg is half the longer
 /// one (the exact tie goes through the screen mapping's rounding, so either side of it is tested).
 #[test]

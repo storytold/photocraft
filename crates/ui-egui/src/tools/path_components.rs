@@ -252,6 +252,20 @@ pub(crate) fn move_selected(app: &mut PhotocraftApp, d: [f64; 2]) -> Option<Resu
     Some(moved)
 }
 
+/// Gives back `selection`, taken out of the app before a move of the whole path, as
+/// [`run_selected_command`] does for a move of some of it: re-signed for the moved path when the
+/// move worked. Without it the next press finds nothing selected and a repeated drag of the same
+/// components acts differently (⇧'s lock needs a selected component).
+pub(crate) fn keep_selection_after_move(app: &mut PhotocraftApp, mut selection: DirectSelection, moved: bool) {
+    if moved {
+        let Some(r) = selection.target else { return };
+        selection.signature = crate::direct_select::path_of(app, &r).map(|p| selection_signature(&p));
+    } else if !crate::direct_select::still_valid(app, &selection) {
+        return;
+    }
+    crate::direct_select::keep_after_command(app, selection);
+}
+
 /// The path [`move_selected`] moves components of, with some but not all of them selected.
 fn moving_selected(app: &PhotocraftApp) -> Option<(PathRef, Path)> {
     let (r, path, heads) = selected(app)?;
