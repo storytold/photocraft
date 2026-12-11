@@ -156,6 +156,7 @@ pub use targeting::restrict_to_color;
 pub use targeting::target_layer_mask;
 pub use targeting::target_of;
 pub use targeting::target_surface;
+pub use targeting::uses_multichannel_shortcuts;
 pub use targeting::{FILL_KEY_IDS, follows_filter_mask, follows_target, follows_vector_mask_target, gray_target, read_target_surface};
 use targeting::{SLOT_KEY, target_cmd, target_slot};
 pub(crate) use targeting::{
@@ -283,7 +284,7 @@ pub fn specs() -> Vec<CommandSpec> {
             run: |s, _| Ok(list(s)),
             journal: false,
         },
-        spec!("channel.target.composite", "Target Composite Channel", [], Some("Cmd+2"), "{}", has_doc, |s, _| target_slot(s, 2)),
+        spec!("channel.target.composite", "Target Composite Channel", [], Some("Cmd+2"), "{}", slot_ok::<2>, |s, _| target_slot(s, 2)),
         // ⌘\ targets the active layer's mask, as clicking its thumbnail does.
         spec!("channel.target.layerMask", "Target Layer Mask", [], Some("Cmd+\\"), "{}", has_layer_mask, |s, _| target_cmd(
             s,
@@ -313,10 +314,11 @@ fn has_layer_mask(s: &Session) -> std::result::Result<(), String> {
 
 fn slot_ok<const N: usize>(s: &Session) -> std::result::Result<(), String> {
     let d = s.active().ok_or("no document open")?;
-    let shown = targeting::shortcut_color_count(&d.doc);
-    // With Use Legacy Channel Shortcuts on, an RGB document reaches slot N with ⌘(N−2) (#14325).
-    let key = if s.prefs().use_legacy_channel_shortcuts && d.doc.mode == ColorMode::Rgb { N - 2 } else { N };
-    if N - 3 < shown + d.doc.channels.len() { Ok(()) } else { Err(format!("no channel for {SLOT_KEY}{key}")) }
+    targeting::shortcut_target(&d.doc, N).map(|_| ()).ok_or_else(|| {
+        // With Use Legacy Channel Shortcuts on, an RGB document reaches slot N with ⌘(N−2) (#14325).
+        let key = if s.prefs().use_legacy_channel_shortcuts && d.doc.mode == ColorMode::Rgb { N - 2 } else { N };
+        format!("no channel for {SLOT_KEY}{key}")
+    })
 }
 
 fn has_apply_target(s: &Session) -> std::result::Result<(), String> {

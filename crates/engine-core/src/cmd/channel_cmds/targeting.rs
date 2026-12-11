@@ -537,22 +537,39 @@ pub(super) fn target_cmd(s: &mut Session, p: &Value) -> Result<Value> {
 /// The channel shortcuts' modifier as the platform writes it, for error messages (`⌘4`, `Ctrl+4`).
 pub(super) const SLOT_KEY: &str = if cfg!(target_os = "macos") { "⌘" } else { "Ctrl+" };
 
-/// Number of component shortcuts before the alpha shortcuts, matching the channel rows in Indexed mode.
-pub(super) fn shortcut_color_count(doc: &Document) -> usize {
-    let count = color_names(display_mode(doc)).len();
-    if count > 1 { count } else { 0 }
+/// Multichannel documents with multiple channels number the displayed inks and alpha channels.
+/// A single-channel Multichannel document keeps the existing bindings.
+pub fn uses_multichannel_shortcuts(doc: &Document) -> bool {
+    doc.mode == ColorMode::Multichannel && doc.channels.len() > 1
 }
 
-/// ⌘2 composite, ⌘3… colour channels then alpha channels (Photoshop CC defaults).
+/// Resolve a number through the same mapping for command availability and execution.
+pub(super) fn shortcut_target(doc: &Document, slot: usize) -> Option<ChannelTarget> {
+    if uses_multichannel_shortcuts(doc) {
+        let index = slot.checked_sub(3)?;
+        if index < doc.channels.len() {
+            return Some(ChannelTarget::Alpha(index));
+        }
+        // The Quick Mask row uses the composite target while the mask is active.
+        return (index == doc.channels.len() && doc.quick_mask.is_some()).then_some(ChannelTarget::Composite);
+    }
+    if slot == 2 {
+        return Some(ChannelTarget::Composite);
+    }
+    let index = slot.checked_sub(3)?;
+    let colors = color_names(display_mode(doc)).len();
+    let shown_colors = if colors > 1 { colors } else { 0 };
+    match index.checked_sub(shown_colors) {
+        None => Some(ChannelTarget::Color(index)),
+        Some(alpha) if alpha < doc.channels.len() => Some(ChannelTarget::Alpha(alpha)),
+        _ => None,
+    }
+}
+
+/// Target the channel shown for the numbered shortcut.
 pub(super) fn target_slot(s: &mut Session, slot: usize) -> Result<Value> {
     let doc = &s.active().ok_or(EngineError::NoDocument)?.doc;
-    let shown_colors = shortcut_color_count(doc);
-    let t = match slot {
-        2 => ChannelTarget::Composite,
-        n if n - 3 < shown_colors => ChannelTarget::Color(n - 3),
-        n if n - 3 - shown_colors < doc.channels.len() => ChannelTarget::Alpha(n - 3 - shown_colors),
-        _ => return Err(EngineError::Other(format!("no channel for {SLOT_KEY}{slot}"))),
-    };
+    let t = shortcut_target(doc, slot).ok_or_else(|| EngineError::Other(format!("no channel for {SLOT_KEY}{slot}")))?;
     target(s, t);
     Ok(list(s))
 }
