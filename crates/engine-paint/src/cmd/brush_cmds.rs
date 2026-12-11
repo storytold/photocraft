@@ -1924,7 +1924,7 @@ fn bitmap_threshold_color(s: &Session, c: [f32; 4]) -> [f32; 4] {
             let mut out = [0.0f32; 16];
             (t.eval(&[c[0], c[1], c[2]], &mut out).is_ok() && out[0].is_finite()).then(|| out[0].clamp(0.0, 1.0))
         })
-        .unwrap_or_else(|| photocraft_color::convert::rgb_to_gray([c[0], c[1], c[2]]));
+        .unwrap_or_else(|| bitmap_gray_fallback(c, dot_gain_20));
     let bw = if gray <= cutoff { 0.0 } else { 1.0 };
     [bw, bw, bw, c[3]]
 }
