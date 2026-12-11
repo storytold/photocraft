@@ -2,6 +2,33 @@
 
 Раздел 5 — хронология (новое сверху). Один датированный раздел на проход, ≤30 строк.
 
+## 5.20 — 2026-12-11 — дрейф main сведён: truth 0428448aa1, гейт локально зелёный
+
+- Пункт `photocraft-main-drift-20261211` закрыт. К моменту работы `fetch`
+  дал `origin/main` `ac59c85a1c` — на 12 коммитов новее записанного в очередь
+  `c2dfe5f835`; в truth `a7d07e3af6` сведён текущий head (896 коммитов).
+- Конфликт `.github/workflows/ci.yml` разрешён в пользу `fork/main`: эта
+  копия уже лежала в truth, `git diff` по файлу пуст. Авто-мерж добавил
+  27 строк в `release.yml`; они откачены отдельным коммитом, чтобы
+  `.github/workflows/` остался побайтно равен `fork/main` и CI в PR не менялся.
+- `docs/scorecard.md` регенерирован (`cargo xtask scorecard`, дельта две
+  строки: 28 из 28 crate roots — upstream убрал один считаемый корень;
+  `crates/engine` с `[lib] path = "src/facade.rs"` счётчик не видит).
+  `Cargo.lock` обновлён: версия адаптера следует workspace `0.24.6`.
+- Локальный гейт на мереженной голове `2afe992891` (cc-обёртка `/tmp/ccroot`):
+  `fmt --all --check`, `xtask layers` 30 крейтов без нарушений,
+  `clippy -p photocraft-collab-adapter --all-targets -- -D warnings`, тесты
+  крейта 82/82 (8 unit + 74 it), `photocraft-io` 790 + 662 (0 failed),
+  wasm32-check крейта — чисто. HEAD `0428448aa1` отличается от прогнанной
+  головы только `release.yml`.
+- Truth запушен в форк: `fork/collab/integration` `a7d07e3af6 → 0428448aa1`,
+  read-back `ls-remote` совпал. Форк-CI по-прежнему 422 (пункт
+  `photocraft-fork-ci-actions-disabled`); локальный прогон — вспомогательное
+  свидетельство, не замена CI (house rule 33).
+- Инкремент 9 (`a60eccfcf4`, 105 тестов) в truth не втянут: следующий шаг —
+  свести `collab/adapter`, затем документный кодекс на `craft-crdt`/
+  `craft-libs#160`.
+
 ## 5.19 — 2026-12-11 — main-мерж закрыт: scorecard, локальный гейт, truth в форке
 
 - Пункт `integration-main-merge-photocraft` закрыт. Кандидат `91615fb62d`
@@ -498,18 +525,15 @@
 ## Next session
 
 0. Свести `collab/adapter` `a60eccfcf4` (инкремент 9, 105 тестов) в truth
-   `a7d07e3af6`; гейт-ветка `668b355109`, форк-CI 422 — пункт
+   `0428448aa1`; гейт-ветка `668b355109`, форк-CI 422 — пункт
    `photocraft-fork-ci-actions-disabled`.
-1. Дрейф `origin/main` `c2dfe5f835` (884 коммита): `merge-tree` rc=1, конфликт
-   только `.github/workflows/ci.yml`; свести в truth, перегенерировать
-   scorecard и прогнать гейт на мереженной голове.
-2. Документный кодекс на конверте: structural-дельта (`Create` везёт `Layer`)
+1. Документный кодекс на конверте: structural-дельта (`Create` везёт `Layer`)
    и join из компактного журнала (`Document`). Сейчас они отвергаются
    `WireError::Unsupported`; нужен общий `craft-crdt`/`craft-libs#160`, чтобы
    отправить их, не меняя документную половину.
-3. Сверить с контрактами `craft-crdt` (#345) и `craft-libs#160`, когда они
+2. Сверить с контрактами `craft-crdt` (#345) и `craft-libs#160`, когда они
    появляются в пине; заменить локальный seam на общий.
-4. Измерить на гейт-ране: размер `Patch` для реального штриха, `Document::clone`,
+3. Измерить на гейт-ране: размер `Patch` для реального штриха, `Document::clone`,
    compose на 100 МП, детерминизм `paint.stroke` между платформами.
-5. Проводка в `apps/photocraft-web`: `WebSocketLink` + `BrowserSession` за
+4. Проводка в `apps/photocraft-web`: `WebSocketLink` + `BrowserSession` за
    feature flag, sync-CI кабинета; TLS и подпись идентичности — на стороне хоста.
