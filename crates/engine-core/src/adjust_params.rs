@@ -470,7 +470,9 @@ fn color_of(cmd: &str, key: &str, v: &Value) -> Result<[f32; 3]> {
     match v {
         Value::String(s) => {
             let h = s.trim_start_matches('#');
-            let b = |i: usize| h.get(i..i + 2).and_then(|x| u8::from_str_radix(x, 16).ok()).map(|x| f32::from(x) / 255.0);
+            let b = |i: usize| {
+                h.get(i..i + 2).filter(|x| x.bytes().all(|c| c.is_ascii_hexdigit())).and_then(|x| u8::from_str_radix(x, 16).ok()).map(|x| f32::from(x) / 255.0)
+            };
             match (h.len(), b(0), b(2), b(4)) {
                 (6 | 8, Some(r), Some(g), Some(bb)) => Ok([r, g, bb]),
                 _ => Err(err()),
@@ -564,21 +566,24 @@ fn channel_mixer(r: &Reader<'_>, p: &Value, base: Option<&Adjustment>, mode: Col
     Ok(Adjustment::ChannelMixer { matrix, monochrome, cmyk: None })
 }
 
+/// Hue/Saturation's hue range: a shift of -180..180, or with Colorize an absolute hue of 0..360.
+pub(crate) fn hue_saturation_bounds(colorize: bool) -> (f32, f32) {
+    if colorize { (0.0, 360.0) } else { (-180.0, 180.0) }
+}
+
 /// The param holding Hue/Saturation's master hue / saturation / lightness, whichever is active.
 const HUE_SAT_MASTER_KEY: &str = "masterValues";
 /// The param holding Hue/Saturation's Colorize hue / saturation / lightness.
 const HUE_SAT_COLORIZE_KEY: &str = "colorizeValues";
 
-/// One Hue/Saturation set read from `key` over `base` (`None` when neither has it): master hue
-/// -180..180 and saturation -100..100, Colorize hue 0..360 and saturation 0..100.
+/// One Hue/Saturation set read from `key` over `base` (`None` when neither has it): hue in
+/// [`hue_saturation_bounds`], saturation -100..100 (Colorize 0..100).
 fn hue_sat_set(r: &Reader<'_>, key: &str, base: Option<[f32; 3]>, colorize: bool) -> Result<Option<[f32; 3]>> {
     let Some(o) = r.object(key)? else { return Ok(base) };
     let [h, s, l] = base.unwrap_or(if colorize { HUE_SATURATION_COLORIZE_DEFAULTS } else { HUE_SATURATION_MASTER_DEFAULTS });
-    let (hue, saturation) = if colorize {
-        (o.num("hue", h.rem_euclid(360.0), 0.0, 360.0)?, o.num("saturation", s, 0.0, 100.0)?)
-    } else {
-        (o.num("hue", h, -180.0, 180.0)?, o.num("saturation", s, -100.0, 100.0)?)
-    };
+    let (hue_min, hue_max) = hue_saturation_bounds(colorize);
+    let hue = o.num("hue", if colorize { h.rem_euclid(hue_max) } else { h }, hue_min, hue_max)?;
+    let saturation = o.num("saturation", s, if colorize { 0.0 } else { -100.0 }, 100.0)?;
     Ok(Some([hue, saturation, o.num("lightness", l, -100.0, 100.0)?]))
 }
 
@@ -605,8 +610,8 @@ fn hue_saturation(r: &Reader<'_>, base: Option<&Adjustment>) -> Result<Adjustmen
     let carried = colorize && active.is_none();
     let [h, s, l] = active.unwrap_or(if colorize { [h, s, l] } else { HUE_SATURATION_MASTER_DEFAULTS });
     // The top-level values are the active set and win over its named object.
-    // Colorize hue is 0..360, a shift is -180..180.
-    let hue = if colorize { r.num("hue", h.rem_euclid(360.0), 0.0, 360.0)? } else { r.num("hue", h, -180.0, 180.0)? };
+    let (hue_min, hue_max) = hue_saturation_bounds(colorize);
+    let hue = r.num("hue", if colorize { h.rem_euclid(hue_max) } else { h }, hue_min, hue_max)?;
     // Turning Colorize on starts at 25% saturation unless one is given, like the dialog's
     // checkbox and Photoshop; an explicit 0 stays 0, which colorizes to grey (#2326).
     let s = if colorize && !c && carried { s.max(25.0) } else { s };

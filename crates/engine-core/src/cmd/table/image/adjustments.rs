@@ -27,7 +27,7 @@ pub fn specs() -> Vec<CommandSpec> {
         (
             "hueSaturation",
             "Hue/Saturation…",
-            r##"{"hue":-180..180=0,"saturation":-100..100=0,"lightness":-100..100=0,"colorize":bool=false,"reds":json,"yellows":json,"greens":json,"cyans":json,"blues":json,"magentas":json,"masterValues":json,"colorizeValues":json} (per range {"hue","saturation","lightness","range":[4 hue degrees]}; colorize: hue 0..360, saturation 0..100; hue/saturation/lightness are the active set, masterValues and colorizeValues each {"hue","saturation","lightness"} keep both sets, and switching colorize shows the other set)"##,
+            r##"{"hue":-180..180|0..360=0,"saturation":-100..100=0,"lightness":-100..100=0,"colorize":bool=false,"reds":json,"yellows":json,"greens":json,"cyans":json,"blues":json,"magentas":json,"masterValues":json,"colorizeValues":json} (hue shift -180..180; colorize uses absolute hue 0..360 and saturation 0..100; per range {"hue","saturation","lightness","range":[4 hue degrees]}; hue/saturation/lightness are the active set, masterValues and colorizeValues each {"hue","saturation","lightness"} keep both sets, and switching colorize shows the other set)"##,
         ),
         (
             "colorBalance",
