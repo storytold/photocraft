@@ -1,6 +1,8 @@
 //! Edit › Free Transform / Transform: projective transforms of layers (and the selection).
 
-use photocraft_algo::transform::{Homography, Interp, WARP_REACH, warp_output_clipped, warp_output_size, warp_surface, warp_surface_with};
+use photocraft_algo::transform::{
+    Homography, Interp, WARP_REACH, warp_output_clipped, warp_output_size, warp_surface, warp_surface_in_canvas_with, warp_surface_with,
+};
 use photocraft_color::{ColorMode, PixelFormat, SampleType};
 use photocraft_doc::{Document, Layer, LayerContent, LayerId, Locks};
 use photocraft_geom::{Affine, Rect};
@@ -503,6 +505,13 @@ pub(crate) fn transform_layer(doc_sel: Option<&Surface>, group: Locks, l: &mut L
     transform_layer_with(doc_sel, group, l, h, affine, interp, &Interrupt::NONE)
 }
 
+/// [`transform_layer`] of a smart object's unpacked contents, whose canvas is `canvas`: a pixel
+/// layer that reaches the canvas edge keeps it when shrunk, as the smart object's render does.
+pub(crate) fn transform_layer_in_canvas(l: &mut Layer, h: &Homography, affine: Option<Affine>, interp: Interp, canvas: Rect) -> Result<()> {
+    check_layer_budget(None, l, h)?;
+    apply_transform(None, Locks::default(), l, h, affine, LayerInterpolation { canvas: Some(canvas), ..LayerInterpolation::uniform(interp) }, &Interrupt::NONE)
+}
+
 /// [`transform_layer`] with progress and cancellation for the pixel warp (the slow part on a
 /// large layer, #1015).
 fn transform_layer_with(
@@ -525,17 +534,19 @@ struct LayerInterpolation {
     pixels: Interp,
     other: Interp,
     smart_placement: Option<Interp>,
+    /// The canvas whose edge a pixel layer's downscale repeats instead of fading (Convert to Layers).
+    canvas: Option<Rect>,
 }
 
 impl LayerInterpolation {
     fn uniform(interp: Interp) -> Self {
-        Self { pixels: interp, other: interp, smart_placement: None }
+        Self { pixels: interp, other: interp, smart_placement: None, canvas: None }
     }
 
     fn free_transform(doc: &Document, requested: Option<Interp>) -> Self {
         let other = requested.unwrap_or_default();
         let pixels = if doc.mode == ColorMode::Rgb && doc.depth == SampleType::F32 && other != Interp::Nearest { Interp::Bilinear } else { other };
-        Self { pixels, other, smart_placement: requested }
+        Self { pixels, other, smart_placement: requested, canvas: None }
     }
 }
 
@@ -640,7 +651,11 @@ fn apply_transform(
                     }
                     None => {
                         let src = surf.content_bounds();
-                        warp_surface_with(surf, src, h, pixel_interp, ctl)?.ok_or(EngineError::Cancelled)?
+                        match interp.canvas {
+                            Some(canvas) => warp_surface_in_canvas_with(surf, src, h, pixel_interp, canvas, ctl)?,
+                            None => warp_surface_with(surf, src, h, pixel_interp, ctl)?,
+                        }
+                        .ok_or(EngineError::Cancelled)?
                     }
                 };
             }
