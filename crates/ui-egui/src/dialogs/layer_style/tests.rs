@@ -642,6 +642,34 @@ fn an_inner_shadow_lit_by_the_global_light_still_takes_the_shown_angle() {
     assert_eq!(f64::from(after.angle), 45.0, "the field showed the light's 45, so OK stores 45");
 }
 
+/// The Jitter slider shows whole percents. An untouched OK keeps an imported fractional Jitter;
+/// a moved slider still applies.
+#[test]
+fn unedited_outer_glow_keeps_imported_fractional_jitter() {
+    for typed in [None, Some(70.0)] {
+        let mut s = session();
+        s.execute("layer.layerStyle.outerGlow", json!({})).unwrap();
+        s.edit("imported jitter", |doc, active| {
+            let Effect::OuterGlow(g) = &mut doc.layer_mut(active.unwrap()).unwrap().effects.items[0] else { panic!("outer glow") };
+            g.jitter = 0.404;
+            Ok(())
+        })
+        .unwrap();
+        let id = s.active().unwrap().active_layer.unwrap();
+        let mut d = LayerStyleDraft::new(drafted(&s));
+        let glow = d.style.instances(EffectKind::OuterGlow).next().unwrap();
+        if let Some(jitter) = typed {
+            d.set_param(glow, "jitter", StyleValue::Number(jitter));
+        }
+        apply(&d.style, id, None, |cmd, p| s.execute(cmd, p).map_err(|e| e.to_string())).unwrap();
+        let Effect::OuterGlow(after) = &layer_effects(&s)[0] else { panic!("outer glow") };
+        match typed {
+            None => assert_eq!(after.jitter, 0.404, "an untouched slider keeps the imported jitter"),
+            Some(_) => assert!(after.jitter > 0.5, "a moved slider applies: {}", after.jitter),
+        }
+    }
+}
+
 fn overlay_color(doc: &photocraft_doc::Document, layer: photocraft_doc::LayerId) -> photocraft_color::Color {
     match &doc.layer(layer).unwrap().effects.items[0] {
         Effect::ColorOverlay { color, .. } => *color,

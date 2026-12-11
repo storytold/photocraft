@@ -897,6 +897,16 @@ fn effect_entry(fx: Option<&Value>, kind: &str, mut params: Value, initial_light
                     edits.remove("angle");
                 }
             }
+            if kind == "outerGlow"
+                && let Ok(original) = serde_json::from_value::<Effect>(fx.clone())
+                && let Some(edits) = params.as_object_mut()
+            {
+                // The slider shows whole percents; an untouched one must not round an imported Jitter.
+                let shown = values_of(&original, initial_light_angle.unwrap_or(120.0) as f32);
+                if edits.get("jitter") == shown.get("jitter") {
+                    edits.remove("jitter");
+                }
+            }
             if kind == "gradientOverlay"
                 && let Ok(original) = serde_json::from_value::<Effect>(fx.clone())
                 && let Some(edits) = params.as_object_mut()
