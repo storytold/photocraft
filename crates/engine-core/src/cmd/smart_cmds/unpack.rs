@@ -231,8 +231,10 @@ pub(super) fn convert_to_layers(s: &mut Session, p: &Value) -> Result<Value> {
     let src = source(s, doc, sm)?;
     // Keeping the filters needs one layer of contents (filters that act on the whole smart object
     // can't be baked into several), as the reference drops them otherwise; only the layer count
-    // is needed, so the contents are not converted. Filters the build can't render drop too.
-    let kept = if retain && !sm.smart_filters.is_empty() && src.layers.len() == 1 { baked(doc, so)? } else { None };
+    // is needed, so the contents are not converted. A group as the only top-level layer holds
+    // several layers, so it unpacks too. Filters the build can't render drop too.
+    let one_layer = matches!(src.layers.as_slice(), [only] if !only.is_group());
+    let kept = if retain && !sm.smart_filters.is_empty() && one_layer { baked(doc, so)? } else { None };
     let (out, discarded, patterns) = match kept {
         Some(out) => (out, unrendered_filters(sm), Vec::new()),
         None => {
