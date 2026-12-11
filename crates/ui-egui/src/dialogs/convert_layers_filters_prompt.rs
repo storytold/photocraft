@@ -55,8 +55,17 @@ pub(crate) fn before(app: &mut PhotocraftApp) -> Option<Result<Before, String>> 
     Some(Ok(Before::Asked(alerts::open_prompt(app, prompt).unwrap_or_else(|open| open))))
 }
 
+/// Converts `layer`; when Yes could not keep every filter (contents of several layers, hidden filters), the status
+/// line says so, since the question promised them.
 fn convert(app: &mut PhotocraftApp, layer: LayerId, retain: bool) -> Result<Value, String> {
-    app.run(COMMAND, json!({"layer": layer.0, "retainFilters": retain}))
+    let reply = app.run(COMMAND, json!({"layer": layer.0, "retainFilters": retain}))?;
+    let discarded = reply.get("discardedSmartFilters").and_then(Value::as_u64).unwrap_or(0);
+    if retain && discarded > 0 {
+        app.ui.status =
+            crate::i18n::fmt(tl!("Converted to layers. Smart filters that could not be kept were discarded: {count}"), &[("count", &discarded.to_string())]);
+        app.ui.status_error = true;
+    }
+    Ok(reply)
 }
 
 /// The `PROMPTS` entry: Yes and No convert, keeping or dropping the filters, and a ticked "Don't show again" keeps

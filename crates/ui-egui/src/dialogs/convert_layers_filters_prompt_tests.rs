@@ -19,11 +19,30 @@ fn app(filtered: bool) -> Box<PhotocraftApp> {
     app.run("select.rect", json!({"x": 10, "y": 8, "width": 16, "height": 12})).unwrap();
     app.run("edit.fill", json!({"color": "#ff0000"})).unwrap();
     app.run("select.deselect", json!({})).unwrap();
+    convert_to_smart_object(app, filtered)
+}
+
+fn convert_to_smart_object(mut app: Box<PhotocraftApp>, filtered: bool) -> Box<PhotocraftApp> {
     app.run("layer.smartObjects.convertToSmartObject", json!({})).unwrap();
     if filtered {
         app.run("filter.blur.gaussianBlur", json!({"radius": 4})).unwrap();
     }
     app
+}
+
+/// A smart object made from two red blocks, blurred by a smart filter: Yes can't keep the blur.
+fn two_layer_app() -> Box<PhotocraftApp> {
+    let mut app = PhotocraftApp::new(photocraft_engine::Session::new(), crate::Services::default());
+    app.run("file.new", json!({"width": 40, "height": 30})).unwrap();
+    let mut layers = Vec::new();
+    for x in [4, 22] {
+        layers.push(app.run("layer.new.layer", json!({})).unwrap()["layer"].clone());
+        app.run("select.rect", json!({"x": x, "y": 8, "width": 12, "height": 12})).unwrap();
+        app.run("edit.fill", json!({"color": "#ff0000"})).unwrap();
+        app.run("select.deselect", json!({})).unwrap();
+    }
+    app.run("layer.select", json!({"layers": layers})).unwrap();
+    convert_to_smart_object(app, true)
 }
 
 fn menu(app: &mut PhotocraftApp) -> Value {
@@ -139,4 +158,22 @@ fn reset_all_warning_dialogs_asks_again() {
     app.run(photocraft_engine::prefs::RESET_WARNING_DIALOGS, json!({})).unwrap();
     menu(&mut app);
     assert!(asking(&app), "Reset All Warning Dialogs brings the question back");
+}
+
+#[test]
+fn yes_that_cannot_keep_the_filters_says_so() {
+    for remembered in [false, true] {
+        let mut app = two_layer_app();
+        if remembered {
+            app.session.edit_prefs(|prefs| {
+                prefs.dialogs.insert(super::convert_layers_filters_prompt::PREF.into(), json!({"skip": true, "retainFilters": true}));
+            });
+            menu(&mut app);
+        } else {
+            menu(&mut app);
+            answer(&mut app, "proceed", false);
+        }
+        assert!(!smart(&app), "remembered {remembered}: converted");
+        assert!(app.ui.status_error && !app.ui.status.is_empty(), "remembered {remembered}: the dropped blur is reported");
+    }
 }
