@@ -62,6 +62,7 @@ mod multichannel_map;
 mod ora;
 mod palette_map;
 pub use ora::losses as ora_losses;
+mod eps_import;
 pub mod pattern_map;
 mod pcraft_cache;
 pub mod pdf;
@@ -585,7 +586,9 @@ pub fn import_preflight(name: &str, bytes: &[u8]) -> ImportPreflight {
             | photocraft_formats::Format::Raw
             | photocraft_formats::Format::Svg
             | photocraft_formats::Format::Svgz
-            | photocraft_formats::Format::Pdf,
+            | photocraft_formats::Format::Pdf
+            | photocraft_formats::Format::Eps
+            | photocraft_formats::Format::Illustrator,
         ) => ImportPreflight::Unbounded,
         _ => ImportPreflight::Flat,
     }
@@ -1047,6 +1050,10 @@ fn import_stages(
 ) -> Result<ImportResult, IoError> {
     let selected = if let Some(ext) = as_ext {
         let ext = ext.trim_start_matches('.').to_ascii_lowercase();
+        // An `.ai` saved without PDF compatibility is PostScript: it takes the EPS importer.
+        if ext == "eps" || (ext == "ai" && !bytes.starts_with(b"%PDF-")) {
+            return eps_import::import(name, bytes, opts, ctl);
+        }
         if matches!(ext.as_str(), "pdf" | "ai") {
             return pdf_import::import(name, bytes, opts, ctl);
         }
@@ -1057,10 +1064,14 @@ fn import_stages(
         if is_svg_input(name, bytes) {
             return svg::import_svg_with_group_depth(name, bytes, opts.max_group_depth);
         }
-        // PDF (craft-pdf, pure Rust). `.ai` files that start with `%PDF-` are PDFs and take this
-        // importer too; a recognized raster signature wins over a misleading `.pdf` suffix.
-        if photocraft_formats::detect(name, bytes) == Some(photocraft_formats::Format::Pdf) {
-            return pdf_import::import(name, bytes, opts, ctl);
+        // PDF (craft-pdf, pure Rust), and EPS through it (craft-ps). AI documents that
+        // start with `%PDF-` are PDFs; older PostScript-based ones are read as EPS. A recognized
+        // raster signature wins over a misleading `.pdf` suffix.
+        match photocraft_formats::detect(name, bytes) {
+            Some(photocraft_formats::Format::Illustrator) if bytes.starts_with(b"%PDF-") => return pdf_import::import(name, bytes, opts, ctl),
+            Some(photocraft_formats::Format::Pdf) => return pdf_import::import(name, bytes, opts, ctl),
+            Some(photocraft_formats::Format::Eps | photocraft_formats::Format::Illustrator) => return eps_import::import(name, bytes, opts, ctl),
+            _ => {}
         }
         route(name, bytes)
     };
@@ -1753,6 +1764,55 @@ mod tests {
     /// PDF importer rather than the flat decoder.
     #[test]
     fn an_ai_with_pdf_content_takes_the_pdf_importer() {
+        let bytes = one_page_pdf(false);
+        assert!(crate::pdf_import::is_pdf(&bytes));
+        assert_eq!(import_preflight("illustration.ai", &bytes), ImportPreflight::Unbounded);
+        let result = import("illustration.ai", &bytes).expect("an .ai starting with %PDF- takes the PDF importer");
+        assert_eq!(result.document.artboards().len(), 1);
+    }
+
+    /// AI files saved with PDF compatibility carry `/AIPrivateData` keys, which the shared
+    /// sniffer reports as an AI document rather than a PDF: they still take the PDF
+    /// importer, whatever the file is named (#11631).
+    #[test]
+    fn a_pdf_with_ai_private_data_takes_the_pdf_importer() {
+        let bytes = one_page_pdf(true);
+        for name in ["illustration.ai", "contents"] {
+            assert_eq!(import_preflight(name, &bytes), ImportPreflight::Unbounded, "{name}");
+            let result = import(name, &bytes).unwrap_or_else(|e| panic!("{name}: {e}"));
+            assert_eq!(result.document.artboards().len(), 1, "{name}");
+        }
+    }
+
+    /// A 2:1 EPS that paints its left half red.
+    const EPS: &[u8] = b"%!PS-Adobe-3.0 EPSF-3.0\n%%BoundingBox: 0 0 72 36\n%%EndComments\n1 0 0 setrgbcolor\n0 0 36 36 rectfill\nshowpage\n%%EOF\n";
+
+    fn left_red_right_clear(result: &crate::ImportResult) {
+        let flat = photocraft_compose::flatten(&result.document);
+        let (w, h) = ((flat.rect.x1 - flat.rect.x0) as usize, (flat.rect.y1 - flat.rect.y0) as usize);
+        assert!(w > h, "the bounding box keeps its 2:1 shape: {w}x{h}");
+        let (left, right) = (flat.px[h / 2 * w + w / 4], flat.px[h / 2 * w + w * 3 / 4]);
+        assert!(left[0] > 0.9 && left[1] < 0.1 && left[3] > 0.9, "painted: {left:?}");
+        assert!(right[3] < 0.1, "unpainted: {right:?}");
+    }
+
+    /// EPS (and PostScript-based AI documents) render through the PDF importer, by
+    /// content and by an explicit `.eps`/`.ai` type (#11631).
+    #[test]
+    fn eps_renders_what_its_postscript_paints() {
+        assert_eq!(import_preflight("art.eps", EPS), ImportPreflight::Unbounded);
+        left_red_right_clear(&import("art.eps", EPS).expect("EPS by content"));
+        left_red_right_clear(&crate::import_with_options_as("contents", EPS, Some("eps"), &crate::ImportOptions::default()).expect("EPS by explicit type"));
+        let legacy = [&b"%!PS-Adobe-3.0\n%AI5_FileFormat 3\n"[..], &EPS[EPS.iter().position(|&b| b == b'\n').unwrap_or(0) + 1..]].concat();
+        assert_eq!(photocraft_formats::detect("old.ai", &legacy), Some(photocraft_formats::Format::Illustrator));
+        left_red_right_clear(&import("old.ai", &legacy).expect("PostScript-based .ai by content"));
+        left_red_right_clear(
+            &crate::import_with_options_as("old", &legacy, Some("ai"), &crate::ImportOptions::default()).expect("PostScript-based .ai by explicit type"),
+        );
+    }
+
+    /// A one-page PDF with a blue square, optionally marked as an AI save.
+    fn one_page_pdf(ai_private_data: bool) -> Vec<u8> {
         use lopdf::{Document as PdfDocument, Object, Stream, dictionary};
         let mut pdf = PdfDocument::with_version("1.5");
         let pages_id = pdf.new_object_id();
@@ -1773,13 +1833,14 @@ mod tests {
                 "Count" => 1,
             }),
         );
-        let catalog = pdf.add_object(dictionary! { "Type" => "Catalog", "Pages" => pages_id });
+        let mut catalog = dictionary! { "Type" => "Catalog", "Pages" => pages_id };
+        if ai_private_data {
+            catalog.set("AIPrivateData1", Object::Null);
+        }
+        let catalog = pdf.add_object(catalog);
         pdf.trailer.set("Root", catalog);
         let mut bytes = Vec::new();
         pdf.save_to(&mut bytes).expect("writing the .ai fixture");
-        assert!(crate::pdf_import::is_pdf(&bytes));
-        assert_eq!(import_preflight("illustration.ai", &bytes), ImportPreflight::Unbounded);
-        let result = import("illustration.ai", &bytes).expect("an .ai starting with %PDF- takes the PDF importer");
-        assert_eq!(result.document.artboards().len(), 1);
+        bytes
     }
 }

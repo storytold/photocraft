@@ -20,7 +20,7 @@ use craft_pdf::raster::{self, RenderCache};
 #[cfg(not(target_arch = "wasm32"))]
 use photocraft_color::{ColorMode, PixelFormat, SampleType};
 #[cfg(not(target_arch = "wasm32"))]
-use photocraft_doc::{Artboard, Document, Group, Layer, LayerContent};
+use photocraft_doc::{Artboard, ArtboardBackground, Document, Group, Layer, LayerContent};
 #[cfg(not(target_arch = "wasm32"))]
 use photocraft_geom::{Rect, Size};
 use photocraft_raster::Interrupt;
@@ -48,6 +48,18 @@ pub fn import(_name: &str, _bytes: &[u8], _opts: &ImportOptions, _ctl: &Interrup
 /// Renders the selected PDF pages and opens each as one artboard.
 #[cfg(not(target_arch = "wasm32"))]
 pub fn import(name: &str, bytes: &[u8], opts: &ImportOptions, ctl: &Interrupt) -> Result<ImportResult, IoError> {
+    import_pages(name, bytes, opts, ctl, false)
+}
+
+/// [`import`] with the pages left transparent where nothing is painted, for a PDF made from
+/// artwork that has no page of its own (a converted EPS).
+#[cfg(not(target_arch = "wasm32"))]
+pub(crate) fn import_transparent(name: &str, bytes: &[u8], opts: &ImportOptions, ctl: &Interrupt) -> Result<ImportResult, IoError> {
+    import_pages(name, bytes, opts, ctl, true)
+}
+
+#[cfg(not(target_arch = "wasm32"))]
+fn import_pages(name: &str, bytes: &[u8], opts: &ImportOptions, ctl: &Interrupt, transparent: bool) -> Result<ImportResult, IoError> {
     /// The most pages one import renders.
     const MAX_PAGES: usize = 16;
     /// Gap between the artboards, in document pixels.
@@ -184,9 +196,9 @@ pub fn import(name: &str, bytes: &[u8], opts: &ImportOptions, ctl: &Interrupt) -
             offset: [0.0, 0.0],
             // PDF pages composite onto white, as every PDF viewer and the previous importer did.
             // craft-pdf returns premultiplied RGBA8; an opaque background makes alpha 1, so the
-            // bytes below can be written as straight alpha. A transparent background would need
-            // un-premultiplying (dividing each colour by alpha) first.
-            background: [255, 255, 255, 255],
+            // bytes below can be written as straight alpha. A transparent background is
+            // un-premultiplied (each colour divided by alpha) as it is converted.
+            background: if transparent { [0, 0, 0, 0] } else { [255, 255, 255, 255] },
             color_replacement: None,
             // craft-pdf's own default: up to 2^31 coverage values per page.
             max_coverage: None,
@@ -219,13 +231,25 @@ pub fn import(name: &str, bytes: &[u8], opts: &ImportOptions, ctl: &Interrupt) -
         for (band, rows) in bytes.chunks(band_bytes).enumerate() {
             ctl.check().map_err(|_| IoError::Cancelled)?;
             data.clear();
-            data.extend(rows.iter().map(|&value| f32::from(value) / 255.0));
+            if transparent {
+                data.extend(rows.as_chunks::<4>().0.iter().flat_map(|px| {
+                    let alpha = f32::from(px[3]) / 255.0;
+                    let straight = |v: u8| if alpha > 0.0 { (f32::from(v) / 255.0 / alpha).min(1.0) } else { 0.0 };
+                    [straight(px[0]), straight(px[1]), straight(px[2]), alpha]
+                }));
+            } else {
+                data.extend(rows.iter().map(|&value| f32::from(value) / 255.0));
+            }
             let top = (band * BAND_ROWS) as i32;
             let band_height = (rows.len() / row_bytes) as u32;
             surface.write_region(Rect::from_xywh(x as i32, top, width, band_height), &data);
         }
         let layer = Layer::new(format!("Page {page_number}"), LayerContent::Raster(surface));
-        let group = Group { children: vec![layer], expanded: true, artboard: Some(Artboard::new(rect)), frame_stroke: None };
+        let mut artboard = Artboard::new(rect);
+        if transparent {
+            artboard.background = ArtboardBackground::Transparent;
+        }
+        let group = Group { children: vec![layer], expanded: true, artboard: Some(artboard), frame_stroke: None };
         doc.layers.push(Layer::new(format!("Page {page_number}"), LayerContent::Group(group)));
         x = x.saturating_add(width).saturating_add(GAP);
         ctl.progress((index + 1) as f32 / count as f32);
