@@ -100,3 +100,23 @@ fn shift_keeps_the_row_and_the_column_at_zoom_levels_that_do_not_round_trip() {
         assert_eq!(samplers(&app), vec![[379.5, 289.5]], "zoom {zoom}: +10,+100 keeps the column");
     }
 }
+
+/// CodeRabbit on #14678: an equal-distance diagonal stays free with Shift, so the carried marker sits where it
+/// would without Shift, not on the centre of the pixel.
+#[test]
+fn an_equal_distance_diagonal_keeps_the_marker_where_the_pointer_is() {
+    let mut carried = Vec::new();
+    for shift in [SHIFT, NONE] {
+        let mut app = app();
+        // At 100% the screen round trip is exact, so the two distances stay exactly equal.
+        app.sync_views();
+        app.ui.views[0].zoom = 1.0;
+        app.ui.views[0].center = [400.0, 300.0];
+        app.ui.views[0].clear_pending();
+        crate::canvas::tool_event(&mut app, ToolEvent::Down { x: 100.25, y: 100.25, pressure: 1.0 }, shift);
+        crate::canvas::tool_event(&mut app, ToolEvent::Move { x: 120.25, y: 120.25, pressure: 1.0 }, shift);
+        carried.push(super::canvas::carried_sampler(&app).expect("a point is being carried"));
+    }
+    let (with, without) = (carried[0], carried[1]);
+    assert!((with[0] - without[0]).abs() < 1e-3 && (with[1] - without[1]).abs() < 1e-3, "{with:?} vs {without:?}");
+}
