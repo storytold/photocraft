@@ -1755,3 +1755,57 @@ fn invalid_object_pressure_presence_rejects_the_whole_stroke_without_document_ch
         }
     }
 }
+
+/// #11351: a Brush dab into a feathered layer mask changes the composite past the dab, as far as
+/// the feather blurs it. The stroke's own (dab-tight) hint must not narrow the edit's damage back
+/// to the dab, or the canvas redraws the stroke clipped to hard-edged blocks until something
+/// (moving the Feather slider) redraws everything. A mask without a feather keeps the tight hint.
+#[test]
+fn a_brush_dab_into_a_feathered_mask_damages_the_feathers_halo() {
+    use photocraft_doc::{Document, LayerMask};
+    let composite = |d: &Document| photocraft_compose::render(d, d.bounds());
+    // The composite of `after` equals `before`'s outside `damage`.
+    let unchanged_outside = |before: &Document, after: &Document, damage: Rect| {
+        let (x, y) = (composite(before), composite(after));
+        let w = before.bounds().width() as i32;
+        x.px.iter().zip(&y.px).enumerate().all(|(i, (p, q))| p == q || damage.contains(i as i32 % w, i as i32 / w))
+    };
+    let mut s = session(1024, 768);
+    s.execute("layer.new.layer", json!({})).unwrap();
+    s.execute("edit.fill", json!({"contents": "color", "color": [0.4, 0.5, 0.6, 1.0]})).unwrap();
+    let id = s.active().unwrap().active_layer.unwrap();
+    s.edit("mask", |doc, _| {
+        doc.layer_mut(id).unwrap().mask = Some(LayerMask { feather: 10.0, ..LayerMask::reveal_all() });
+        Ok(())
+    })
+    .unwrap();
+    let dab_at = |s: &mut Session, x: i32, y: i32| {
+        let r = s.execute("paint.stroke", json!({"points": [[x, y]], "size": 20, "hardness": 100, "color": "#000000", "target": "mask"})).unwrap();
+        let v = |i: usize| r["damage"][i].as_i64().unwrap() as i32;
+        Rect::new(v(0), v(1), v(0) + v(2), v(1) + v(3))
+    };
+    let before = s.active().unwrap().doc.clone();
+    let reach = photocraft_compose::masks::pixel_feather_reach(before.layer(id).unwrap());
+    assert!(reach > 30, "three sigmas of a 10 px feather: {reach}");
+    let dab = dab_at(&mut s, 500, 400);
+    let after = s.active().unwrap().doc.clone();
+    assert!(!dab.is_empty() && composite(&before).px != composite(&after).px, "the dab painted the mask");
+    assert_eq!(s.damage_misses, 0);
+    let d = s.active().unwrap().last_damage.expect("a bounded dab");
+    // The damage reaches past the dab on every side (the feather's halo) ...
+    assert!(d.x0 < dab.x0 && d.y0 < dab.y0 && d.x1 > dab.x1 && d.y1 > dab.y1, "damage {d:?} misses the feather around {dab:?}");
+    // ... without covering the whole canvas, and no changed pixel escapes it.
+    assert!(d.size().area() < after.bounds().size().area() / 4, "still a local redraw: {d:?}");
+    assert!(unchanged_outside(&before, &after, d), "the feathered stroke changed pixels outside {d:?}");
+
+    // Without a feather the composite changes only under the dab: the hint stays tight.
+    s.edit("no feather", |doc, _| {
+        doc.layer_mut(id).unwrap().mask.as_mut().unwrap().feather = 0.0;
+        Ok(())
+    })
+    .unwrap();
+    let before = s.active().unwrap().doc.clone();
+    let dab = dab_at(&mut s, 200, 200);
+    assert_eq!(s.active().unwrap().last_damage, Some(dab));
+    assert!(unchanged_outside(&before, &s.active().unwrap().doc, dab));
+}
