@@ -168,3 +168,20 @@ fn a_linked_smart_object_in_an_artboard_keeps_the_smart_object_badge() {
     assert!(!h.state().session.missing_links().is_empty(), "the watcher saw it go");
     assert_eq!(badge(&h, linked), Some(ThumbBadge::SmartObject));
 }
+
+/// A linked file that is there but may not be read is located, not missing: the plain chain link, as measured in the
+/// reference application (#15393).
+#[cfg(unix)]
+#[test]
+fn a_linked_file_that_is_there_but_unreadable_keeps_the_plain_chain_link() {
+    use std::os::unix::fs::PermissionsExt;
+    let (_directory, file) = png();
+    let (mut h, _, linked) = harness(&file);
+    look(&mut h);
+    std::fs::set_permissions(&file, std::fs::Permissions::from_mode(0o000)).unwrap();
+    look(&mut h);
+    assert!(h.state().session.missing_links().is_empty(), "{:?}", h.state().session.missing_links());
+    assert_eq!(badge(&h, linked), Some(ThumbBadge::Linked));
+    let shown = said(&h, "Linked");
+    assert!(shown.contains(LINKED) && !shown.contains(MISSING), "{shown:?}");
+}

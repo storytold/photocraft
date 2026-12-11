@@ -337,8 +337,8 @@ pub(crate) fn thumb_badge(doc: &Document, l: &Layer, missing: &HashSet<String>) 
 
 /// Whether the reference measurements in #14118 cover linked smart object `l` of `doc`, linking `path`. They don't for
 /// Indexed, Bitmap and 32-bit documents, for layers in an artboard, or for a link to a network share; those keep the
-/// smart object badge. A link to a file that is there but can't be read is not measured either; it is linked and
-/// present, so it gets the plain chain link.
+/// smart object badge. A link to a file that is there but can't be read is located, so it gets the plain chain link,
+/// as measured (#15393): the watcher's `missing` goes by the file's metadata, which answers without read access.
 fn link_badge_measured(doc: &Document, l: &Layer, path: &str) -> bool {
     use photocraft_doc::{ColorMode, SampleType};
     use photocraft_io::doc_path::{NotFollowed, Refused, resolve};
