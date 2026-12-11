@@ -352,7 +352,11 @@ pub(super) fn stroke_dist_outside(s: &Map, m: Metric) -> Vec<f32> {
             (d, near.into_iter().map(|q| q as usize).collect())
         }
     };
-    let sharp = sharp_edges(s);
+    // A partly covered seed, which the measurement below places by its coverage.
+    let partial_seed = |a: f32| !(a.is_nan() || a <= INSIDE_EPS || a >= 1.0 - INSIDE_EPS);
+    let any_partial = s.v.iter().any(|&a| partial_seed(a));
+    // Hard-edged shapes have no seed to place: skip the edge fit and the seed scan.
+    let sharp = if any_partial { sharp_edges(s) } else { SharpEdges::empty(s.w, s.h) };
     let (wi, hi) = (w as i64, h as i64);
     par_fill(w, h, 0.0f32, |y, row| {
         for (x, out) in row.iter_mut().enumerate() {
@@ -367,6 +371,10 @@ pub(super) fn stroke_dist_outside(s: &Map, m: Metric) -> Vec<f32> {
                 *out = d[i] - 0.5;
                 continue;
             };
+            if !any_partial {
+                *out = d[i] - (aq.min(1.0) - 0.5);
+                continue;
+            }
             // d[i] is the length from the nearest seed's centre; the plain field moves it to the
             // seed's edge as if that edge were axis-aligned. Where partly covered seeds are near,
             // every seed around the nearest one is measured to its own edge instead.
@@ -380,7 +388,7 @@ pub(super) fn stroke_dist_outside(s: &Map, m: Metric) -> Vec<f32> {
                     }
                     let (dx, dy) = (x as f32 - sx as f32, y as f32 - sy as f32);
                     let len = dx.hypot(dy);
-                    best = best.min(if a >= 1.0 - INSIDE_EPS {
+                    best = best.min(if !partial_seed(a) {
                         metric_len(m, dx, dy) - 0.5
                     } else {
                         partial = true;
@@ -437,7 +445,9 @@ pub(super) fn stroke_inside_distance(s: &Map, raster: bool) -> Vec<f32> {
         };
     }
     let (chamfer, near) = chamfer_from(seeds.clone(), s.w, s.h);
-    let sharp = sharp_edges(s);
+    // Without a partly covered seed there is nothing to measure: skip the edge fit and the scan.
+    let any_partial = seeds.iter().zip(&s.v).any(|(&seed, &alpha)| !(seed >= CHAMFER_INF || alpha <= INSIDE_EPS));
+    let sharp = if any_partial { sharp_edges(s) } else { SharpEdges::empty(s.w, s.h) };
     let (w, wi, hi) = (s.w, s.w as i64, s.h as i64);
     // The distance of a fully covered pixel to the edge, measured from the seeds around its
     // nearest one, or `None` when none of them is partly covered.
@@ -473,7 +483,7 @@ pub(super) fn stroke_inside_distance(s: &Map, raster: bool) -> Vec<f32> {
                 // Translucent raster interiors also take the stroke. Apply the distance
                 // locally, so it cannot move the stroke boundary in nearby opaque pixels.
                 0.0
-            } else if seeds[i] >= CHAMFER_INF {
+            } else if any_partial && seeds[i] >= CHAMFER_INF {
                 measured(i).unwrap_or(d - 0.5)
             } else {
                 d - 0.5
