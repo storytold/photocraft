@@ -2,6 +2,36 @@
 
 Раздел 5 — хронология (новое сверху). Один датированный раздел на проход, ≤30 строк.
 
+## 5.21 — 2026-12-11 — инкремент 9 сведён в truth: 9a2232bb33, гейт на agents зелёный
+
+- Пункт `photocraft-adapter-increment-9` закрыт. `collab/adapter` `a60eccfcf4`
+  (инкременты 8–9, 105 тестов) втянут в truth `0428448aa1` merge-коммитом
+  `099596ceb6`; FF невозможен (truth ушёл на 8028 коммитов), конфликтов нет.
+- `.github` закреплён побайтно на `fork/main`: merge нёс
+  `nightly-signing-policy.json` из `origin/main`; коммит `bd94881774` вернул
+  копию форка (`producer_tooling_revision` 605d5876, `release_branch` release).
+  `git diff fork/main -- .github` пуст.
+- Дрейф `main` добит: `origin/main` ушёл на `d67f2883df` (+3 коммита: macOS
+  nightly packaging, Freeform Pen); merge `9a2232bb33` — без конфликтов.
+- Гейт на `agents` (head `9a2232bb33`): `fmt --all --check` чисто;
+  `xtask layers` 30 крейтов без нарушений; `clippy -p collab-adapter -p
+  engine-core -p io --all-targets -- -D warnings` чисто (одно cargo-предупреждение
+  `unused_dependencies` про `semver` — не escalates); адаптер 105/105
+  (15 unit + 90 it); engine-core 4696 + 4695 passed; io 790 unit + 662 it.
+- io `--test it` под параллельным `cargo test`: 2 падения
+  `native_psd_text_dependency_*_raster_returns_with_engine_held` — изоляция
+  тестов (общий текстовый движок-мьютекс); последовательный прогон 662/662
+  зелёный, nextest в CI гоняет каждый тест отдельным процессом.
+- wasm: `xtask wasm` 22 крейта + `io --features heif` ok; примеры
+  `browser_conformance`/`browser_ws_conformance` под wasm32 ok; `relay_host`
+  нативный, для wasm не собирается by design.
+- Truth запушен: `fork/collab/integration` `0428448aa1 → 9a2232bb33`,
+  read-back `ls-remote` совпал. Форк-CI 422 — пункт
+  `photocraft-fork-ci-actions-disabled`; прогон — вспомогательное
+  свидетельство, не замена CI (house rule 33).
+- Дальше: документный кодекс на конверте (structural + join из компактного
+  журнала) на `craft-crdt`/`craft-libs#160`; в инкремент 9 не втягивался.
+
 ## 5.20 — 2026-12-11 — дрейф main сведён: truth 0428448aa1, гейт локально зелёный
 
 - Пункт `photocraft-main-drift-20261211` закрыт. К моменту работы `fetch`
@@ -524,16 +554,15 @@
 
 ## Next session
 
-0. Свести `collab/adapter` `a60eccfcf4` (инкремент 9, 105 тестов) в truth
-   `0428448aa1`; гейт-ветка `668b355109`, форк-CI 422 — пункт
-   `photocraft-fork-ci-actions-disabled`.
-1. Документный кодекс на конверте: structural-дельта (`Create` везёт `Layer`)
+Truth `collab/integration` `9a2232bb33`: инкремент 9 втянут (2026-12-11).
+
+0. Документный кодекс на конверте: structural-дельта (`Create` везёт `Layer`)
    и join из компактного журнала (`Document`). Сейчас они отвергаются
    `WireError::Unsupported`; нужен общий `craft-crdt`/`craft-libs#160`, чтобы
    отправить их, не меняя документную половину.
-2. Сверить с контрактами `craft-crdt` (#345) и `craft-libs#160`, когда они
+1. Сверить с контрактами `craft-crdt` (#345) и `craft-libs#160`, когда они
    появляются в пине; заменить локальный seam на общий.
-3. Измерить на гейт-ране: размер `Patch` для реального штриха, `Document::clone`,
+2. Измерить на гейт-ране: размер `Patch` для реального штриха, `Document::clone`,
    compose на 100 МП, детерминизм `paint.stroke` между платформами.
-4. Проводка в `apps/photocraft-web`: `WebSocketLink` + `BrowserSession` за
+3. Проводка в `apps/photocraft-web`: `WebSocketLink` + `BrowserSession` за
    feature flag, sync-CI кабинета; TLS и подпись идентичности — на стороне хоста.

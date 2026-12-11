@@ -384,6 +384,30 @@
 - Что не установлено: TLS (терминирует кабинет), идентичность подписью (в v1
   пир из target), 100+ МП, PSD после мержа.
 
+## Девятый инкремент в truth (2026-12-11, `collab/integration` `9a2232bb33`)
+
+- `a60eccfcf4` втянут в truth `0428448aa1` merge-коммитом `099596ceb6`
+  (FF невозможен: truth ушёл на 8028 коммитов, конфликтов нет). `.github`
+  закреплён на `fork/main` коммитом `bd94881774`: merge нёс
+  `nightly-signing-policy.json` из `origin/main`, файл возвращён к копии форка;
+  `git diff fork/main -- .github` пуст.
+- Дрейф `origin/main` `d67f2883df` (+3 коммита: macOS nightly packaging,
+  Freeform Pen) сведён в `9a2232bb33` без конфликтов.
+- Гейт на `agents` (head `9a2232bb33`): `fmt --all --check` чисто;
+  `xtask layers` 30 крейтов без нарушений; `clippy -p collab-adapter -p
+  engine-core -p io --all-targets -- -D warnings` чисто (одно cargo-
+  предупреждение `unused_dependencies` про `semver` не escalates); адаптер
+  105/105 (15 unit + 90 it); engine-core 4696 + 4695; io 790 unit + 662 it.
+  Параллельный `cargo test` даёт 2 падения `native_psd_text_dependency_*`
+  (изоляция общего text-engine мьютекса); последовательно 662/662, nextest в
+  CI — отдельные процессы.
+- wasm: `xtask wasm` 22 крейта + `io --features heif`; `browser_conformance` и
+  `browser_ws_conformance` собираются под wasm32 (`relay_host` нативный by
+  design).
+- Truth запушен в форк: `fork/collab/integration` `0428448aa1 → 9a2232bb33`,
+  read-back `ls-remote` совпал. Форк-CI 422 — пункт
+  `photocraft-fork-ci-actions-disabled`; прогон вспомогательный (house rule 33).
+
 ## Что осталось до Phase 1 (по возрастанию цены)
 
 | шаг | где |
