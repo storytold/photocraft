@@ -1144,9 +1144,7 @@ fn can_transform_again(s: &Session) -> std::result::Result<(), String> {
         && (h.0[6].abs() >= 1e-12 || h.0[7].abs() >= 1e-12)
         && s.active().is_some_and(|st| {
             let selected = crate::transform_cmds::selection_targets(st);
-            crate::transform_cmds::box_targets(&st.doc, &selected)
-                .into_iter()
-                .any(|id| st.doc.layer(id).is_some_and(|layer| matches!(layer.content, LayerContent::Text(_))))
+            crate::transform_cmds::box_targets(&st.doc, &selected).into_iter().any(|id| st.doc.layer(id).is_some_and(crate::transform_cmds::holds_type))
         })
     {
         return Err("Distort and Perspective need rasterized type (Type › Rasterize Type Layer)".into());
