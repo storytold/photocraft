@@ -1031,6 +1031,10 @@ pub(crate) fn take(app: &mut PhotocraftApp, ctx: &egui::Context) {
                         if kind == EffectKind::OuterGlow {
                             set_run_value(app.ctx(), &OUTER_GLOW_SESSION, Some(values));
                         }
+                        if kind == EffectKind::ColorOverlay {
+                            // A Make Default after the last OK is the newer choice: new overlays start from it.
+                            craft::ui::runtime::memory::set_saved_value::<Option<Value>>(app.ctx(), &last_committed_key(kind), None);
+                        }
                         if let Some(dialog) = app.framework.dialogs.get_mut_by_id::<HostedLayerStyle>(id) {
                             dialog.set_defaults(kind, params);
                         }

@@ -5,9 +5,10 @@
 use craft::imaging::layer_style::{EffectKind, StyleValue};
 use craft::theme::Srgba;
 use craft::ui::runtime::memory::{saved_value, set_saved_value};
+use egui_kittest::kittest::Queryable as _;
 use serde_json::{Value, json};
 
-use super::tests::{app_with_layer, cancel, draft, edit, first_of, ok};
+use super::tests::{app_with_layer, cancel, draft, edit, first_of, harness, ok};
 use super::{DialogId, last_committed_key, open, reset_to_default, style_params_json};
 use crate::PhotocraftApp;
 
@@ -129,4 +130,25 @@ fn reset_to_a_partial_saved_default_replaces_every_remembered_field() {
     app.run("layer.layerStyle.makeDefault", json!({"kind": "colorOverlay", "params": {"opacity": 25.0}})).unwrap();
     other_document(&mut app);
     assert_eq!(reset_values(&mut app), want, "the saved Opacity over the factory values, none of the last OK's");
+}
+
+#[test]
+fn a_make_default_after_the_last_ok_wins_for_a_new_color_overlay() {
+    let mut app = app_with_layer(48);
+    commit_overlay(&mut app);
+    other_document(&mut app);
+    let id = new_overlay(&mut app);
+    let overlay = first_of(&app, id, EffectKind::ColorOverlay);
+    edit(&mut app, id, |d| {
+        d.set_param(overlay, "blend", StyleValue::Text("Screen".into()));
+        d.set_param(overlay, "color", StyleValue::Color(Srgba::from_rgb_array([0.0, 1.0, 0.0])));
+        d.set_param(overlay, "opacity", StyleValue::Number(80.0));
+    });
+    let user = values(&app, id);
+    let mut h = harness(app);
+    h.get_by_label("Make Default").click();
+    h.run_steps(3);
+    cancel(h.state_mut(), id);
+    let next = new_overlay(h.state_mut());
+    assert_eq!(values(h.state(), next), user, "the Make Default is newer than the last OK");
 }
