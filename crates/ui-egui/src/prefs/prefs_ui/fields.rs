@@ -300,7 +300,10 @@ const TOOLS_TIPS: &[(&str, craft::i18n::Word)] = &[
     ),
     (
         "tools.rightClickWithPaintingTools",
-        craft::i18n::Word::keyed("setting.tools.rightClickWithPaintingTools.help", "Choose what a right-click opens while a painting tool is active."),
+        craft::i18n::Word::keyed(
+            "setting.tools.rightClickWithPaintingTools.help",
+            "Choose whether the right mouse button opens the brush picker or erases as you drag.",
+        ),
     ),
     ("tools.useTabletPressure", craft::i18n::Word::keyed("setting.tools.useTabletPressure.help", "Use pen pressure, tilt and rotation when painting.")),
     (
