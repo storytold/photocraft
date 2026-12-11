@@ -61,12 +61,19 @@ fn layers_hit(doc: &Document, x: i32, y: i32, type_bounds: bool, pasteboard: boo
             // Fill layers cover the canvas (their mask limits them).
             LayerContent::Fill(_) if off_canvas => 0.0,
             LayerContent::Fill(_) => 1.0,
-            // A shape's rendered pixels stop at the canvas edge: off it, render its outline at the point.
+            // A shape's rendered pixels stop at the canvas edge: off it, render the shape at the point, its
+            // gradients laid out in the document's frame as the cache does and a feather blurred over its reach
+            // around the point. A fill that shows everywhere (inverted, or below 100 % density) covers only the
+            // canvas, like a fill layer.
             LayerContent::Shape(sh) if off_canvas => {
                 let r = Rect::from_xywh(x, y, 1, 1);
-                let mut px = [[0.0f32; 4]; 1];
-                photocraft_vector::render_shape(sh, doc.pixel_format(), r).read_rgba_into(r, &mut px);
-                px[0][3]
+                if sh.fill.is_some() && (sh.path.inverted || (sh.density.is_finite() && sh.density < 1.0)) {
+                    0.0
+                } else {
+                    let reach = photocraft_vector::feather::grow(r, photocraft_vector::feather::feather_sigma(sh.feather));
+                    let shape = photocraft_vector::CompiledShape::with_frames(sh, photocraft_vector::DEFAULT_TOLERANCE, reach, doc.bounds());
+                    shape.render_rgba(r).first().map_or(0.0, |p| p[3])
+                }
             }
             // Reuse the compositor's tile-identity cache for text bounds: pointer movement must not rescan unchanged glyph pixels.
             LayerContent::Text(t) if type_bounds && t.cache.as_ref().is_some_and(|c| photocraft_compose::bounds::content_bounds(c).contains(x, y)) => 1.0,
@@ -229,11 +236,12 @@ fn layers_in_rect_with_locks(doc: &Document, r: Rect, group: bool, skip_position
             continue;
         }
         let mut b = photocraft_compose::layer_bounds(l, canvas);
-        // `layer_bounds` keeps a shape to the canvas, where it is drawn; its outline reaches past it.
+        // `layer_bounds` keeps a shape to the canvas, where it is drawn; what it draws (miters and feather
+        // included) reaches past it.
         if let LayerContent::Shape(sh) = &l.content
-            && let Some(outline) = photocraft_compose::hard_shape_bounds(sh)
+            && let Some(drawn) = crate::layer_multi_cmds::shape_pixel_bounds(sh, canvas, doc.pixel_format().sample)
         {
-            b = if b.is_empty() { outline } else { b.union(&outline) };
+            b = if b.is_empty() { drawn } else { b.union(&drawn) };
         }
         if let Some(board) = path.first().and_then(|i| doc.layers.get(*i)).and_then(|t| t.artboard()) {
             b = b.intersect(&board.rect);
@@ -639,6 +647,32 @@ mod tests {
         assert_eq!(in_rect(&mut s, -24.0, 28.0), json!([shape]), "a marquee on the pasteboard touching the shape");
         assert_eq!(in_rect(&mut s, -15.0, 28.0), json!([]), "a marquee on an empty spot of the pasteboard");
         assert_eq!(in_rect(&mut s, -3.0, 0.0), json!([off.0, fill]), "a marquee reaching onto the canvas");
+    }
+
+    /// Review of #23500: off the canvas a shape is probed as it renders. A gradient not aligned with
+    /// the layer lays out in the document's frame (its opacity stop hides the shape near the canvas
+    /// and shows it past it), and a feather reaches past the path, for a click and for a marquee.
+    #[test]
+    fn off_canvas_shapes_are_hit_as_they_render() {
+        let mut s = crate::session();
+        s.execute("file.new", json!({"width": 40, "height": 40, "background": "transparent"})).unwrap();
+        let gradient = json!({"gradient": {"stops": [[0, "#ff0000"], [1, "#ff0000"]], "angle": 0, "scale": 100, "align": false, "opacityStops": [[0, 0], [0.25, 0], [1, 1]]}});
+        let faded = s.execute("shape.create", json!({"kind": "rect", "rect": [-20, 0, 80, 20], "fill": gradient})).unwrap()["layer"].as_u64().unwrap();
+        let pick = |s: &mut Session, x: i32, y: i32| s.execute("layer.pickAt", json!({"x": x, "y": y, "select": false})).unwrap()["layer"].clone();
+        assert_eq!(pick(&mut s, 45, 5), faded, "past the canvas the gradient is opaque");
+        assert_eq!(pick(&mut s, -10, 5), Value::Null, "before the canvas its opacity stop hides it");
+        let soft = s.execute("shape.create", json!({"kind": "rect", "rect": [-40, 25, 10, 10], "fill": "#00ff00"})).unwrap()["layer"].as_u64().unwrap();
+        s.edit("feather", |doc, _| {
+            if let Some(LayerContent::Shape(sh)) = doc.layer_mut(LayerId(soft)).map(|l| &mut l.content) {
+                sh.feather = 4.0;
+            }
+            Ok(())
+        })
+        .unwrap();
+        assert_eq!(pick(&mut s, -28, 30), soft, "the feather past the path's edge");
+        let in_rect = |s: &mut Session, x: f64| s.execute("layer.selectInRect", json!({"x": x, "y": 28, "width": 2, "height": 4})).unwrap()["layers"].clone();
+        assert_eq!(in_rect(&mut s, -28.0), json!([soft]), "a marquee on the feather past the path's edge");
+        assert_eq!(in_rect(&mut s, -12.0), json!([]), "past the feather");
     }
 
     /// A hide-all mask at density 0 hides nothing (the compositor applies density through
