@@ -96,11 +96,11 @@ pub fn open_smart_filter(app: &mut PhotocraftApp, recorded: &Value, target: Valu
 mod tests {
     use super::*;
 
-    /// Installs a plug-in with one `amount` parameter (default 50) that sets every sample from the length of the
-    /// parameters it is given, so amounts written with different digit counts render differently.
-    fn install_amount_plugin(app: &mut PhotocraftApp, id: &str) {
+    /// Installs a plug-in with one number parameter `param` (default 50) that sets every sample from the length of
+    /// the parameters it is given, so amounts written with different digit counts render differently.
+    fn install_amount_plugin(app: &mut PhotocraftApp, id: &str, param: &str) {
         let manifest = format!(
-            r#"{{"id":"{id}","name":"Amount","version":"1","kind":"filter","params":{{"amount":{{"type":"number","min":0,"max":100,"default":50}}}}}}"#
+            r#"{{"id":"{id}","name":"Amount","version":"1","kind":"filter","params":{{"{param}":{{"type":"number","min":0,"max":100,"default":50}}}}}}"#
         );
         let src = format!(
             r#"(module
@@ -134,16 +134,26 @@ mod tests {
     /// value does.
     #[test]
     fn a_plugin_smart_filter_reopens_its_dialog_and_ok_edits_it() {
+        reopen_and_edit("amount");
+    }
+
+    /// A plug-in parameter named `params` is a parameter like any other, not the nested parameter object.
+    #[test]
+    fn a_plugin_parameter_named_params_edits_like_any_other() {
+        reopen_and_edit("params");
+    }
+
+    fn reopen_and_edit(param: &str) {
         let _registry = registry_guard();
         const ID: &str = "test.ui.smartfilter.amount";
         let smart_object = |amount: f64| {
             let mut app = PhotocraftApp::new(photocraft_engine::Session::new(), crate::Services::default());
-            install_amount_plugin(&mut app, ID);
+            install_amount_plugin(&mut app, ID, param);
             app.run("file.new", json!({"width": 16, "height": 16, "background": "#ffffff"})).unwrap();
             app.run("layer.new.layer", json!({})).unwrap();
             app.run("edit.fill", json!({"contents": "color", "color": "#2060c0"})).unwrap();
             let id = app.run("layer.smartObjects.convertToSmartObject", json!({})).unwrap()["layer"].as_u64().unwrap();
-            app.run("plugin.run", json!({"id": ID, "amount": amount})).unwrap();
+            app.run("plugin.run", json!({"id": ID, "params": {param: amount}})).unwrap();
             (app, photocraft_doc::LayerId(id))
         };
         let filters = |app: &PhotocraftApp, id| match &app.session.active().unwrap().doc.layer(id).unwrap().content {
@@ -162,8 +172,8 @@ mod tests {
             crate::smart_ui::open_editor(app, &ctx, id.0, &sm, 0);
             crate::dialogs::testing::show(app);
             let open = app.framework.dialogs.open_dialogs().pop().expect("the plug-in's dialog opened");
-            assert_eq!(open.fields.as_ref().and_then(|f| f["amount"].as_f64()), Some(5.0), "the recorded value, not the default");
-            app.framework.dialogs.set_json_field(&ctx, open.id, "amount", json!(87.0)).unwrap();
+            assert_eq!(open.fields.as_ref().and_then(|f| f[param].as_f64()), Some(5.0), "the recorded value, not the default");
+            app.framework.dialogs.set_json_field(&ctx, open.id, param, json!(87.0)).unwrap();
             open.id
         };
 

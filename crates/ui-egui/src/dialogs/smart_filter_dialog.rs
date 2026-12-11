@@ -112,8 +112,12 @@ pub(crate) fn params_command(app: &PhotocraftApp, target: &Value, command: &str,
     let replace = command.starts_with("image.adjustments.");
     // A plug-in filter records `{"id", "params"}` while its dialog holds the plug-in's parameters at the top level:
     // nest them as a run records them, all of them, so they replace the recorded ones.
+    // Nested explicitly, so a plug-in parameter named `params` is not read as the nested object.
     if command == photocraft_engine::plugin_cmds::RUN {
-        let params = photocraft_engine::plugin_cmds::recorded_params(&params).map_err(|e| e.to_string())?;
+        let mut fields = params.as_object().cloned().unwrap_or_default();
+        let id = fields.remove("id").unwrap_or_default();
+        fields.retain(|k, _| !k.starts_with("__"));
+        let params = photocraft_engine::plugin_cmds::recorded_params(&json!({"id": id, "params": fields})).map_err(|e| e.to_string())?;
         return Ok(("layer.smartFilter.setParams".into(), json!({"layer": layer.0, "index": index, "params": params, "replace": true})));
     }
     Ok(("layer.smartFilter.setParams".into(), json!({"layer": layer.0, "index": index, "params": params, "replace": replace})))
