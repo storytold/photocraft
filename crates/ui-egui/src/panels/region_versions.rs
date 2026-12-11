@@ -64,8 +64,9 @@ pub(crate) fn take_panel_runs() -> Vec<String> {
 /// cells and hints of an edit the canvas opens or ends ([`options_bar::edit_key`](super::options_bar::edit_key)), the
 /// Zoom and Rotate View tools' zoom and rotation ([`bar_view`]), an open Free Transform, Puppet Warp or Perspective Warp, which shows its own members in place
 /// of the tool's, with what a drag on the canvas changes (the box, the picked pin, the planes; Escape ends them without
-/// a command, #15547), the Crop tool's frame state, the type members' caret or selection and the font families they
-/// list ([`families_key`](crate::type_tool::families_key)), the brush and its presets, the colours, and the vector bar's "Make" row's own two ingredients: the Pen draft's anchor count and the Work Path the
+/// a command, #15547), the Crop tool's frame state, the Frame tool's stroke, the type members' caret or selection and
+/// the font families they list ([`families_key`](crate::type_tool::families_key)), the brush and its presets, the colours,
+/// and the vector bar's "Make" row's own two ingredients: the Pen draft's anchor count and the Work Path the
 /// app hides (#12892), which a Pen drawing click by click changes with no History step (#12890). Which path is
 /// selected is already in [`version`]; the hidden path is held as its document's place, since its content can only
 /// change with the document's revision, which `version` holds too.
@@ -86,7 +87,9 @@ pub(crate) fn options_bar_layout(app: &PhotocraftApp) -> u64 {
 fn options_bar_of(app: &PhotocraftApp, transform: Option<u64>) -> u64 {
     let panels = (super::panel_docking::is_shown(app, "brushSettings"), super::panel_docking::is_shown(app, "cloneSource"), app.ui.tool_preset_picker);
     let sessions = (panels, transform, crate::puppet_ui::bar_key(app), crate::perspective_ui::bar_key(app), crate::crop_ui::bar::bar_key(app));
-    let shown = (app.ui.tool_options.revision(), super::options_bar::edit_key(app), text_target(app), crate::type_tool::families_key());
+    // Confirming a color already first in Recents changes the Frame stroke without changing preferences.
+    let frame_stroke = (app.ui.tool == Tool::Frame).then(|| serialized(&app.ui.frame_tool.stroke));
+    let shown = (app.ui.tool_options.revision(), super::options_bar::edit_key(app), text_target(app), crate::type_tool::families_key(), frame_stroke);
     // A canvas gesture's start and end change what the bar enables (the symmetry menu's Transform entry), and ⇧ held
     // over the canvas the mode a marquee shows (#18124): a key held there is no input to the bar. The Selection
     // Brush's and the Brush's Enter ask the bar's Opacity field to take the keyboard (#20341, #17611).

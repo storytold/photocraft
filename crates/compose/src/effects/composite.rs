@@ -313,11 +313,11 @@ pub(crate) fn composite_with_effects_prepared_with<A: BufferAlloc>(
     let strokes: Vec<&photocraft_doc::StrokeFx> = pass.items.iter().filter_map(|e| if let Effect::Stroke(s) = e { Some(s) } else { None }).collect();
     let fields = pass.stroke_fields(!strokes.is_empty());
     if stroke_under_interior(layer) {
-        pass.paint_vector_stroke(&mut lay, &shape);
+        pass.paint_vector_stroke(&mut lay, &shape, premerge.then_some((&work, gamma)));
         pass.paint_interior(&mut lay, &shape);
     } else {
         pass.paint_interior(&mut lay, &shape);
-        pass.paint_vector_stroke(&mut lay, &shape);
+        pass.paint_vector_stroke(&mut lay, &shape, premerge.then_some((&work, gamma)));
     }
     pass.paint_inside_strokes_with(&mut lay, &shape, &strokes, &fields, alloc)?;
     pass.paint_bevel(&mut lay, BevelPaint::Inner, Some(&shape));
@@ -583,14 +583,23 @@ impl<'a> EffectPass<'a> {
 
     /// A stroked shape's vector stroke: Photoshop draws it above the fill's clipped layers and
     /// interior effects, below the stroke effect (psd-tools stroke-composite).
-    fn paint_vector_stroke(&self, lay: &mut Buffer, shape: &Map) {
+    ///
+    /// `premerged` is the backdrop (with the exterior effects) and the text gamma when the layer
+    /// merged into it before its interior effects ([`premerges_layer`]). The stroke is part of the
+    /// layer's own pixels, so it then takes the layer's mode against that backdrop and covers the
+    /// interior effects by its coverage; the final merge is Normal (#21901).
+    fn paint_vector_stroke(&self, lay: &mut Buffer, shape: &Map, premerged: Option<(&Buffer, f32)>) {
         let Some(vs) = self.vstroke else {
             return;
         };
         let opacity = if crate::split_layer_fill(self.layer) { 1.0 } else { self.layer.fill_opacity };
         for (i, ((p, s), a)) in lay.px.iter_mut().zip(&vs.stroke.px).zip(&shape.v).enumerate() {
             if s[3] > 0.0 && inside(*a) {
-                *p = psblend::composite(BlendMode::Normal, *p, [s[0], s[1], s[2], opacity * (self.kmask(i) * s[3] / a).min(1.0)], 1.0);
+                let rgb = match premerged.and_then(|(work, gamma)| work.px.get(i).map(|w| (w, gamma))) {
+                    Some((w, gamma)) => psblend::composite_gamma(self.layer.blend, *w, [s[0], s[1], s[2], 1.0], 1.0, gamma),
+                    None => *s,
+                };
+                *p = psblend::composite(BlendMode::Normal, *p, [rgb[0], rgb[1], rgb[2], opacity * (self.kmask(i) * s[3] / a).min(1.0)], 1.0);
             }
         }
     }

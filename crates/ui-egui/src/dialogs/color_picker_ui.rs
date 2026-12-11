@@ -46,6 +46,8 @@ pub(crate) enum PickTarget {
     CropShield,
     /// The Artboard tool's custom background.
     ArtboardBackground,
+    /// The Frame tool's stroke color for new frames.
+    FrameToolStroke,
     /// The Note tool's colour for new notes.
     NoteColor,
     /// The pasteboard's custom colour.
@@ -86,6 +88,7 @@ impl PickTarget {
             PickTarget::Request { key, .. } | PickTarget::Window { key, .. } => key.clone(),
             PickTarget::CropShield => "cropShield".into(),
             PickTarget::ArtboardBackground => "artboardBackground".into(),
+            PickTarget::FrameToolStroke => "frameToolStroke".into(),
             PickTarget::NoteColor => "noteColor".into(),
             PickTarget::Pasteboard => "pasteboard".into(),
             PickTarget::RemoveOverlayColor => "removeOverlayColor".into(),
@@ -113,6 +116,7 @@ impl PickTarget {
             PickTarget::Background => Identity::Plain("background"),
             PickTarget::CropShield => Identity::Plain("cropShield"),
             PickTarget::ArtboardBackground => Identity::Plain("artboardBackground"),
+            PickTarget::FrameToolStroke => Identity::Plain("frameToolStroke"),
             PickTarget::NoteColor => Identity::Plain("noteColor"),
             PickTarget::Pasteboard => Identity::Plain("pasteboard"),
             PickTarget::RemoveOverlayColor => Identity::Plain("removeOverlayColor"),
@@ -512,6 +516,10 @@ fn commit(app: &mut PhotocraftApp, _id: DialogId, target: PickTarget, picked: &P
             let shown = crate::artboard_tool::bar::shown_background(app).1;
             let unchanged = parse_hex(&shown).map(hex).as_deref() == Some(color.as_str());
             crate::artboard_tool::bar::set_custom_background_from_picker(app, &color, unchanged)
+        }
+        PickTarget::FrameToolStroke => {
+            crate::frame_tool::confirm_stroke_color(app, picked.color);
+            Ok(json!({ "color": color }))
         }
         // The Note tool's colour for new notes (#2144).
         PickTarget::NoteColor => {

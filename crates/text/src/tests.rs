@@ -4024,6 +4024,35 @@ fn vertical_path_decoration_clipping_and_warp() {
     assert!(rect.y0 >= 19 && rect.y1 <= 61, "decoration bounds should be within clipped range: {rect:?}");
 }
 
+/// A trailing space followed by an invisible joiner hangs like a plain trailing space, so centred
+/// and right-aligned point text keeps its anchor, at 100% and reduced horizontal scale (#12326).
+/// A joiner shaped into a visible glyph's ligature keeps that advance inside the line.
+#[test]
+fn trailing_space_before_a_joiner_keeps_point_text_alignment() {
+    let mut e = TextEngine::new();
+    for hs in [1.0f32, 0.5] {
+        for align in [TextAlign::Right, TextAlign::Center] {
+            let mut lay = |text: &str| {
+                let style = CharStyle { font_family: "Inter".into(), size_pt: 20.0, horizontal_scale: hs, ..Default::default() };
+                e.layout(&with_para(styled(text, style), ParagraphStyle { align, ..Default::default() }), 72.0)
+            };
+            let b_end = |l: &crate::TextLayout| l.clusters.iter().find(|c| c.range.start == 1).map(|c| c.x + c.advance).unwrap();
+            let plain = lay("ab ");
+            for text in ["ab \u{200D}", "ab  \u{200D}"] {
+                let joined = lay(text);
+                let (p, j) = (&plain.lines[0], &joined.lines[0]);
+                assert!((j.x0 - p.x0).abs() < 0.01 && (j.x1 - p.x1).abs() < 0.01, "{hs} {align:?} {text:?}: {j:?} vs {p:?}");
+                assert!((b_end(&joined) - b_end(&plain)).abs() < 0.01, "{hs} {align:?} {text:?}: b moved");
+                assert!((j.x1 - b_end(&joined)).abs() < 0.01, "{hs} {align:?} {text:?}: the extent ends at b");
+            }
+            // The ligature of b and the joiner: the extent ends after the whole ligature.
+            let lig = lay("ab\u{200D}");
+            let end = lig.clusters.iter().map(|c| c.x + c.advance).fold(f32::MIN, f32::max);
+            assert!((lig.lines[0].x1 - end).abs() < 0.01 && end > b_end(&lig), "{hs} {align:?}: {:?}", lig.lines[0]);
+        }
+    }
+}
+
 /// A layer whose `TySh` EngineData is `edit`ed from what `layer` builds, as a file would hold it.
 fn with_engine_data(layer: &TextLayer, edit: impl FnOnce(&mut crate::engine_data::Value)) -> TextLayer {
     let mut tysh = crate::psd::parse_tysh(&crate::psd::build_tysh(layer, 72.0, None).unwrap()).unwrap();
