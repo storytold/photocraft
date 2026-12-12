@@ -141,7 +141,20 @@ fn new_filters_work_at_16_and_32_bit() {
         let mut s = crate::session();
         s.execute("file.new", json!({"width": 24, "height": 16, "depth": depth, "mode": mode})).unwrap();
         s.execute("layer.new.layer", json!({})).unwrap();
-        s.execute("edit.fill", json!({"color": "#3366cc"})).ok();
+        // A wash written directly: `edit.fill` belongs to another engine crate.
+        s.edit("wash", |doc, active| {
+            let surf = doc.layer_mut(active.unwrap()).unwrap().surface_mut().unwrap();
+            let mut px = vec![0.4f32; surf.channels()];
+            px[0] = 0.2;
+            *px.last_mut().unwrap() = 1.0;
+            for y in 0..16 {
+                for x in 0..24 {
+                    surf.write_pixel(x, y, &px);
+                }
+            }
+            Ok(())
+        })
+        .unwrap();
         for id in IDS {
             s.execute(id, test_params(id)).unwrap_or_else(|e| panic!("{id} at {depth}-bit {mode}: {e}"));
         }
