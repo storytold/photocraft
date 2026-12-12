@@ -816,6 +816,8 @@ mod alpha_channel_swatch_pair_tests;
 #[cfg(test)]
 mod artboard_add_mode_tests;
 #[cfg(test)]
+mod artboard_from_group_tool_tests;
+#[cfg(test)]
 mod artboards_to_files_background_tests;
 #[cfg(test)]
 mod background_eraser_tolerance_field_tests;
@@ -848,6 +850,8 @@ mod menu_automate_groups_tests;
 #[cfg(test)]
 mod paint_bucket_options_fields_tests;
 #[cfg(test)]
+mod paint_bucket_pattern_picker_tests;
+#[cfg(test)]
 mod panel_layers_missing_font_badge_tests;
 #[cfg(test)]
 mod patch_click_deselects_tests;
@@ -861,6 +865,8 @@ mod paths_scroll_tests;
 mod pattern_stamp_bar_controls_tests;
 #[cfg(test)]
 mod pencil_pressure_toggles_tests;
+#[cfg(test)]
+mod sharpen_bar_pressure_size_tests;
 #[cfg(test)]
 mod smart_objects_edit_contents_hint_tests;
 #[cfg(test)]
@@ -1024,6 +1030,8 @@ mod edit_paste_no_document_tests;
 #[cfg(test)]
 mod paste_shortcut_copied_files_tests;
 #[cfg(test)]
+mod transform_clip_tests;
+#[cfg(test)]
 mod transform_controls_pointer_tests;
 #[cfg(test)]
 mod transform_fx_tests;
@@ -1047,6 +1055,8 @@ mod free_transform_video_layer_tests;
 mod layer_props_ui_tests;
 #[cfg(test)]
 mod notice_text_tests;
+#[cfg(test)]
+mod transform_reference_pointer_lost_tests;
 #[cfg(test)]
 mod transform_rotate90_bounds_tests;
 #[cfg(test)]
@@ -1195,6 +1205,9 @@ mod options_bar_mode_wheel_tests;
 mod options_bar_preset_picker_tests;
 
 #[cfg(test)]
+mod type_options_style_wheel_tests;
+
+#[cfg(test)]
 mod gradient_behind_mode_bar_tests;
 
 #[cfg(test)]
@@ -1291,6 +1304,8 @@ mod export_quality_tests;
 mod layer_comps_to_files_destination_tests;
 #[cfg(test)]
 mod layer_comps_to_files_index_dialog_tests;
+#[cfg(test)]
+mod layer_comps_to_files_remember_tests;
 #[cfg(test)]
 mod layer_comps_to_files_selected_tests;
 #[cfg(test)]
