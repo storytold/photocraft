@@ -4682,7 +4682,7 @@ fn make_document_duplicate_stops_the_action() {
         item("FltI", "Flatten Image", None),
         item("CnvM", "Convert Mode", Some(desc("null").with("T   ", D::Class(class("CMYM"))))),
     ];
-    let mut s = Session::new();
+    let mut s = crate::session();
     s.execute("file.new", json!({"width": 8, "height": 6})).unwrap();
     s.execute("layer.new.layer", json!({"name": "Ink"})).unwrap();
     let r = s.execute("actions.load", json!({"data": set_of("Mattifier", vec![("A", items)])})).unwrap();
