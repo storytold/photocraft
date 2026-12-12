@@ -395,6 +395,10 @@ mod clone_stamp_refusal_alert_tests;
 mod paint_bucket_refusal_alerts_tests;
 
 #[cfg(test)]
+#[path = "history_brush_format_alert_tests.rs"]
+mod history_brush_format_alert_tests;
+
+#[cfg(test)]
 #[path = "../eraser_adjustment_content_tests.rs"]
 mod eraser_adjustment_content_tests;
 
