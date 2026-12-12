@@ -58,6 +58,10 @@ fn ok(app: &mut PhotocraftApp, id: DialogId) {
     assert!(app.framework.dialogs.get_by_id::<HostedParamDialog>(id).is_none(), "OK closes the dialog");
 }
 
+fn field_json(app: &PhotocraftApp, id: DialogId, key: &str) -> Value {
+    serde_json::to_value(fields_of(app, id)).expect("fields serialize").get(key).cloned().unwrap_or(Value::Null)
+}
+
 fn labelled(h: &Harness<'_, Box<PhotocraftApp>>, name: &str) -> bool {
     h.query_all_by(|node| node.label().as_deref().is_some_and(|label| label.trim_end_matches(':') == name)).next().is_some()
 }
@@ -107,20 +111,20 @@ fn a_look_picked_in_the_menu_drops_a_recorded_encoding_and_format() {
     assert!(params.get("lutFormat").is_none_or(|v| v == "auto"), "{params}");
 }
 
-/// Interpolation has no control in the dialog, so a value left by one OK, a script's or a recorded step's, would
-/// come back on every later opening with nothing to show or reset it: each opening starts from the default.
+/// Interpolation has no control in the dialog, but it is still remembered between openings, as it was before the
+/// row was hidden: a value OK'd once is what the next opening holds and what the command then gets.
 #[test]
-fn a_hidden_interpolation_is_not_remembered_between_openings() {
+fn a_hidden_interpolation_is_remembered_between_openings() {
     let mut app = app_with_doc();
     let id = open(&mut app, COLOR_LOOKUP).unwrap();
-    let first = fields_of(&app, id);
+    let first = field_json(&app, id, "interpolation");
     set(&mut app, id, "interpolation", json!("trilinear"));
-    set(&mut app, id, "dither", json!(false));
     ok(&mut app, id);
     let again = open(&mut app, COLOR_LOOKUP).unwrap();
     let fields = fields_of(&app, again);
-    assert_eq!(fields.get("interpolation"), first.get("interpolation"), "the hidden row opens as it first did");
-    assert_eq!(fields.bool("dither"), Some(false), "the row that is shown is still remembered");
+    assert_ne!(first, json!("trilinear"), "the test needs a value that is not the default");
+    assert_eq!(field_json(&app, again, "interpolation"), json!("trilinear"), "the next opening holds the OK'd value");
+    assert_eq!(command_params(COLOR_LOOKUP, &fields)["interpolation"], json!("trilinear"), "and the command gets it");
 }
 
 /// A value outside a hidden row's choices is refused when it is set, as the choice rows refused it before they were
