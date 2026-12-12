@@ -55,6 +55,7 @@ pub(crate) fn properties(app: &mut PhotocraftApp, ui: &mut Ui, l: &Layer) {
 
     let mut geometry: Option<([f64; 4], stroke::Change)> = None;
     let mut stroke_change = None;
+    let mut pick_stroke = false;
     let mut picked_target = None;
     let mut import = false;
     let mut fit: Vec<&'static str> = Vec::new();
@@ -82,9 +83,9 @@ pub(crate) fn properties(app: &mut PhotocraftApp, ui: &mut Ui, l: &Layer) {
             if let Some(ch) = edited {
                 geometry = Some((values, ch));
             }
-            if let Some(ch) = stroke::cells(ui, &mut stroke_value, &format!("frame:{}:stroke", id.0)) {
-                stroke_change = Some(ch);
-            }
+            let (ch, pick) = stroke::cells(ui, &mut stroke_value, &format!("frame:{}:stroke", id.0));
+            stroke_change = ch;
+            pick_stroke = pick;
             Divider::horizontal().show(ui);
             let pick = Segmented::new(tl!("Target"), Bind::given(current), &targets).show(ui).events;
             if let Some(t) = pick.landed() {
@@ -111,6 +112,11 @@ pub(crate) fn properties(app: &mut PhotocraftApp, ui: &mut Ui, l: &Layer) {
     if let Some(ch) = stroke_change {
         let r = app.run("layer.frame.set", json!({"layer":id.0,"stroke":stroke::param(&stroke_value),"coalesce":ch.coalesce}));
         report(app, r);
+    }
+    // The well opens the app's Color Picker, as every other colour well does (#2144).
+    if pick_stroke && let (Some(document), Some(s)) = (app.session.active().map(|st| st.doc.id), stroke_value.as_ref()) {
+        let title = crate::color_picker_ui::title_for(tl!("Stroke Color"));
+        crate::color_picker_ui::open_for(app, &title, stroke::color_of(s), None, crate::color_picker_ui::PickTarget::FrameStroke { document, layer: id });
     }
     if let Some(t) = picked_target {
         select(app, id, t);

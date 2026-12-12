@@ -3,9 +3,9 @@
 
 use crate::PhotocraftApp;
 use craft::behavior::EditEvents;
-use craft::color_ui::ui::{ColorPopover, PaintChip, PickedColor};
+use craft::color_ui::ui::PaintChip;
 use craft::theme::Srgba;
-use craft::ui::choice::Checkbox;
+use craft::ui::choice::{Checkbox, Swatch};
 use craft::ui::contract::{Bind, Entry, Props as _, Show as _, ShowContainer as _};
 use craft::ui::form::Field;
 use craft::ui::pickers::Select;
@@ -53,29 +53,19 @@ pub(super) fn json(s: &ShapeStroke) -> Value {
     v
 }
 
-/// The stroke check box and, with a stroke, its colour (with alpha), width and alignment. `key` prefixes the
-/// coalesce key of each gesture. Returns the change made in this pass; a pass applies only its own input.
-pub(super) fn cells(ui: &mut Ui, value: &mut Option<ShapeStroke>, key: &str) -> Option<Change> {
+/// The stroke check box and, with a stroke, its colour well, width and alignment. `key` prefixes the coalesce key of
+/// each gesture. Returns the change made in this pass (a pass applies only its own input) and whether the colour well
+/// was clicked: the caller opens the Color Picker for it (#2144).
+pub(super) fn cells(ui: &mut Ui, value: &mut Option<ShapeStroke>, key: &str) -> (Option<Change>, bool) {
     let mut change = None;
     let on = Checkbox::new(Bind::given(value.is_some())).label(tl!("Stroke")).show(ui).events;
     if let Some((on, c)) = land(key, &on) {
         *value = on.then(ShapeStroke::default);
         change = Some(c);
     }
-    let Some(s) = value else { return change };
+    let Some(s) = value else { return (change, false) };
 
-    let color = match s.paint {
-        Fill::Solid(c) => c,
-        _ => Color::BLACK,
-    };
-    let [r, g, b] = color.to_rgb();
-    let well =
-        ColorPopover::new(tl!("Stroke Color"), Bind::given(PickedColor::rgb(Srgba::new(r, g, b, color.alpha)))).picker(|p| p.alpha(true)).show(ui).events;
-    if let Some((picked, c)) = land(key, &well) {
-        let p = picked.color;
-        s.paint = Fill::Solid(Color::rgba(p.r, p.g, p.b, p.a));
-        change = Some(c);
-    }
+    let pick = Swatch::new(tl!("Stroke Color"), color_of(s)).show(ui).clicked;
 
     let width = Field::new(tl!("Stroke:"))
         .show(ui, |ui, _| {
@@ -95,7 +85,17 @@ pub(super) fn cells(ui: &mut Ui, value: &mut Option<ShapeStroke>, key: &str) -> 
         s.align = align;
         change = Some(c);
     }
-    change
+    (change, pick)
+}
+
+/// The colour a stroke's well shows: its solid colour, else black.
+pub(super) fn color_of(s: &ShapeStroke) -> Srgba {
+    let color = match s.paint {
+        Fill::Solid(c) => c,
+        _ => Color::BLACK,
+    };
+    let [r, g, b] = color.to_rgb();
+    Srgba::new(r, g, b, color.alpha)
 }
 
 /// The frame stroke a task-bar pass landed on, and its change.

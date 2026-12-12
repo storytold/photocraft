@@ -48,6 +48,8 @@ pub(crate) enum PickTarget {
     ArtboardBackground,
     /// The Frame tool's stroke color for new frames.
     FrameToolStroke,
+    /// The stroke colour of frame `layer` in `document` (Properties).
+    FrameStroke { document: DocId, layer: LayerId },
     /// The Note tool's colour for new notes.
     NoteColor,
     /// The pasteboard's custom colour.
@@ -89,6 +91,7 @@ impl PickTarget {
             PickTarget::CropShield => "cropShield".into(),
             PickTarget::ArtboardBackground => "artboardBackground".into(),
             PickTarget::FrameToolStroke => "frameToolStroke".into(),
+            PickTarget::FrameStroke { .. } => "frameStroke".into(),
             PickTarget::NoteColor => "noteColor".into(),
             PickTarget::Pasteboard => "pasteboard".into(),
             PickTarget::RemoveOverlayColor => "removeOverlayColor".into(),
@@ -107,6 +110,7 @@ enum Identity<'a> {
     Shape(bool, Option<u64>),
     SolidFill(u64, u64),
     NewSolidFill(u64),
+    FrameStroke(u64, u64),
 }
 
 impl PickTarget {
@@ -126,6 +130,7 @@ impl PickTarget {
             PickTarget::Shape(t) => Identity::Shape(t.which == crate::shape_fill_ui::Paint::Stroke, t.layer.map(|l| l.0)),
             PickTarget::SolidFill { document, layer } => Identity::SolidFill(document.0, layer.0),
             PickTarget::NewSolidFill { document } => Identity::NewSolidFill(document.0),
+            PickTarget::FrameStroke { document, layer } => Identity::FrameStroke(document.0, layer.0),
         }
     }
 }
@@ -521,6 +526,7 @@ fn commit(app: &mut PhotocraftApp, _id: DialogId, target: PickTarget, picked: &P
             crate::frame_tool::confirm_stroke_color(app, picked.color);
             Ok(json!({ "color": color }))
         }
+        PickTarget::FrameStroke { document, layer } => crate::frame_tool::confirm_frame_stroke_color(app, *document, *layer, picked.color),
         // The Note tool's colour for new notes (#2144).
         PickTarget::NoteColor => {
             app.ui.analysis.note_color = picked.color.to_rgb_array();
