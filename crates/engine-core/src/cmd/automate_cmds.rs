@@ -401,6 +401,39 @@ fn create_droplet(s: &mut Session, p: &Value) -> Result<Value> {
             options.insert(k.into(), v.clone());
         }
     }
+    // The launcher choice travels with the droplet. A run has to know whether the `.command` name
+    // next to this file belongs to the droplet before it may write its error log there, and the file
+    // itself cannot say: the droplet's own earlier log can be sitting at that very path (#15869
+    // review). Only a choice that was given is stored, so a droplet saved without the key keeps the
+    // options it had before and takes this command's own default.
+    if let Some(shim @ Value::Bool(_)) = p.get("shim") {
+        options.insert("shim".into(), shim.clone());
+    }
+    // The Errors dropdown (#13713): the choice becomes the policy Batch already reads, so a droplet
+    // saved without it keeps today's behaviour (go on after a failure, write no log).
+    match p.get("errors") {
+        None | Some(Value::Null) => {}
+        Some(Value::String(mode)) => match mode.as_str() {
+            "stop" => {
+                options.insert("stopOnError".into(), json!(true));
+            }
+            "log" => {
+                options.insert("stopOnError".into(), json!(false));
+                // Type-checked where it is stored, the way Batch's own policy parse reads it: a run
+                // takes the saved value with `as_str`, so a number saved here would later write no
+                // log and report no error. `null` stays "not given", as elsewhere in this command.
+                match p.get("errorLog") {
+                    None | Some(Value::Null) => {}
+                    Some(path @ Value::String(_)) => {
+                        options.insert("errorLog".into(), path.clone());
+                    }
+                    Some(_) => return Err(bad(cmd, "\"errorLog\" must be a file path string")),
+                }
+            }
+            other => return Err(bad(cmd, format!("\"errors\" is \"stop\" or \"log\", not `{other}`"))),
+        },
+        Some(_) => return Err(bad(cmd, "\"errors\" must be \"stop\" or \"log\"")),
+    }
     // The dialog's Play checkboxes are saved with the droplet, which hands them to each run.
     for k in DROPLET_PLAY_OPTIONS {
         match p.get(k) {
@@ -437,18 +470,96 @@ fn create_droplet(s: &mut Session, p: &Value) -> Result<Value> {
     Ok(out)
 }
 
+/// The droplet path as the launcher names it: canonicalised, so a droplet reached through two
+/// spellings gets one launcher.
+#[cfg(not(windows))]
+fn canonical_droplet(droplet: &str) -> String {
+    std::fs::canonicalize(droplet).map(|p| p.to_string_lossy().into_owned()).unwrap_or_else(|_| droplet.to_string())
+}
+
+/// The launcher that belongs to a canonicalised droplet path: the `.command` script next to it.
+/// `create_droplet` writes it (`write_shim`); a run needs the same name to keep its error log off it.
+#[cfg(not(windows))]
+fn launcher_for(canonical_droplet: &str) -> String {
+    format!("{}.command", canonical_droplet.trim_end_matches(".pcdroplet").trim_end_matches(".json"))
+}
+
+/// The launcher name `create_droplet` gives the droplet at `droplet`: the `.command` script on Unix.
+#[cfg(not(windows))]
+fn droplet_launcher(droplet: &str) -> String {
+    launcher_for(&canonical_droplet(droplet))
+}
+
+/// The launcher name `create_droplet` gives the droplet at `droplet`: on Windows the `.lnk` shortcut
+/// named after the droplet's full file name (`write_windows_shortcut`).
+#[cfg(windows)]
+fn droplet_launcher(droplet: &str) -> String {
+    let abs = std::path::absolute(droplet).map_or_else(|_| droplet.to_string(), |abs| abs.to_string_lossy().into_owned());
+    format!("{abs}.lnk")
+}
+
+/// Does this droplet have a launcher of its own, by its own record: the `"shim"` choice saved with it,
+/// or `create_droplet`'s default where the key is absent (written on Unix and Windows). A file at
+/// the launcher path proves nothing - it may be the log an earlier run of this very droplet left there
+/// (#15869 review).
+fn launcher_expected(options: &Value) -> bool {
+    options.get("shim").and_then(Value::as_bool).unwrap_or(cfg!(unix) || cfg!(windows))
+}
+
+/// The launcher of a droplet that is about to run, when the droplet's record says it has one AND the
+/// file at the launcher name really is a launcher (see [`is_a_launcher`]). A droplet that was told not
+/// to generate a launcher keeps the `.command` name free for the log its Errors row chose, and a
+/// droplet whose launcher was deleted can log there too: the protection is for the launcher, not for
+/// whatever file happens to carry the name - once a run has logged there, the next run of the same
+/// droplet has to update that log rather than read it as a launcher (#15869 review, third round).
+fn launcher_of_droplet(droplet: &str, options: &Value) -> Option<String> {
+    if !launcher_expected(options) {
+        return None;
+    }
+    let launcher = droplet_launcher(droplet);
+    is_a_launcher(&launcher).then_some(launcher)
+}
+
+/// The first 20 bytes of every Shell Link (`.lnk`): its header size, then LinkCLSID
+/// 00021401-0000-0000-C000-000000000046 (`shell_link` writes them).
+const SHELL_LINK_HEADER: [u8; 20] = [0x4C, 0, 0, 0, 0x01, 0x14, 0x02, 0, 0, 0, 0, 0, 0xC0, 0, 0, 0, 0, 0, 0, 0x46];
+
+/// What `write_shim` puts on the second line of every launcher it writes, and what a run looks for
+/// before it protects a `.command` name. The writer and the reader name the same line so they cannot
+/// drift apart.
+const SHIM_MARKER: &str = "# PhotoCraft droplet: runs the action on the files given (or dropped).";
+
+/// Is the file at this path a launcher? A launcher announces itself: `write_shim`'s marker line, or the
+/// `#!` first line that a launcher from an earlier build, or one a person wrote by hand, always
+/// carries, or on Windows the Shell Link header `write_windows_shortcut` starts with. A droplet's own
+/// log at that name announces nothing of the kind - it is UTF-16 big-endian
+/// with a `FE FF` BOM (see `file_cmds::encode_droplet_error_log`) - so a run reading its own earlier
+/// log updates it instead of protecting it. A missing file, or one that cannot be read, is no launcher
+/// either.
+fn is_a_launcher(path: &str) -> bool {
+    let Ok(mut file) = std::fs::File::open(path) else { return false };
+    // Only the head of the file matters: a launcher announces itself on its first two lines, and a
+    // log of an earlier run can be long.
+    let mut head = [0u8; 512];
+    let Ok(kept) = std::io::Read::read(&mut file, &mut head) else { return false };
+    if head[..kept].starts_with(&SHELL_LINK_HEADER) {
+        return true;
+    }
+    let head = String::from_utf8_lossy(&head[..kept]);
+    head.contains(SHIM_MARKER) || head.lines().next().is_some_and(|line| line.starts_with("#!"))
+}
+
 /// A tiny shell script next to the droplet: drop files on it (or pass them) to run the droplet.
 #[cfg(all(not(target_arch = "wasm32"), not(windows)))]
 fn write_shim(droplet: &str) -> Result<String> {
-    let abs = std::fs::canonicalize(droplet).map(|p| p.to_string_lossy().into_owned()).unwrap_or_else(|_| droplet.to_string());
-    let base = abs.trim_end_matches(".pcdroplet").trim_end_matches(".json");
-    let shim = format!("{base}.command");
+    let abs = canonical_droplet(droplet);
+    let shim = launcher_for(&abs);
     // Single quotes keep shell expansions inert; embedded quotes need to end the
     // quoted segment, emit a literal quote, then resume it.
     let quoted_abs = format!("'{}'", abs.replace('\'', "'\\''"));
     let body = format!(
         r#"#!/bin/sh
-# PhotoCraft droplet: runs the action on the files given (or dropped).
+{SHIM_MARKER}
 if [ -n "${{PHOTOCRAFT_CLI:-}}" ]; then
   cli="$PHOTOCRAFT_CLI"
 elif [ -x /Applications/PhotoCraft.app/Contents/MacOS/photocraft-cli ]; then
@@ -636,10 +747,19 @@ fn run_droplet(s: &mut Session, p: &Value) -> Result<Value> {
     if inputs.is_empty() {
         return Err(bad(cmd, "no input images"));
     }
+    // A droplet that logs errors writes the log itself, so its frame lines say Droplet (#13713).
+    // Batch is deliberately not given `errorLog`: its own log rules (#13665) stay untouched.
+    let error_log = opts.get("errorLog").and_then(Value::as_str).filter(|path| !path.trim().is_empty()).map(str::to_string);
     // Destination None never reaches Batch (#13711): it keeps the opened documents here and writes
-    // nothing, and a headless run of it is refused - see `run_droplet_open`.
+    // nothing but the error log, and a headless run of it is refused - see `run_droplet_open`. The
+    // Errors choice applies to it as to the other destinations.
     if destination == "none" {
-        return run_droplet_open(s, cmd, path, &steps, &inputs, v.get("calledActions"));
+        let stop_on_error = opts.get("stopOnError").and_then(Value::as_bool).unwrap_or(false);
+        let mut result = run_droplet_open(s, cmd, path, &steps, &inputs, v.get("calledActions"), stop_on_error)?;
+        if let Some(log) = error_log {
+            write_droplet_log(&mut result, &log, &inputs, &[], path, &opts);
+        }
+        return Ok(result);
     }
     let mut bp = json!({"steps": steps, "input": inputs, "format": opts.get("format").cloned().unwrap_or(json!("same"))});
     let output = if destination == "saveAndClose" {
@@ -659,10 +779,11 @@ fn run_droplet(s: &mut Session, p: &Value) -> Result<Value> {
     }
     // Override Open is saved with the droplet: a recorded Open then reads each dropped input, and the
     // two Suppress options open the inputs as Batch does with them; Include All Subfolders was applied
-    // above, where the dropped folders became files. The stored Override "Save As" tick is not passed
+    // above, where the dropped folders became files. The Errors dropdown's stopOnError goes with them,
+    // so a droplet stops or goes on as saved (#13713). The stored Override "Save As" tick is not passed
     // on: its effect during a droplet run is not measured (#13711), so the run keeps today's Batch
     // behaviour exactly.
-    for key in ["quality", "overrideOpen", "suppressOpenOptions", "suppressWarnings"] {
+    for key in ["quality", "overrideOpen", "stopOnError", "suppressOpenOptions", "suppressWarnings"] {
         if let Some(value) = opts.get(key) {
             bp[key] = value.clone();
         }
@@ -671,7 +792,47 @@ fn run_droplet(s: &mut Session, p: &Value) -> Result<Value> {
         bp["calledActions"] = called.clone();
     }
     let r = s.execute("file.automate.batch", bp)?;
-    Ok(json!({"droplet": path, "output": output, "files": r["files"], "errors": r["errors"]}))
+    let mut result = json!({"droplet": path, "output": output, "files": r["files"], "errors": r["errors"]});
+    for key in ["stopped", "skipped"] {
+        if let Some(value) = r.get(key) {
+            result[key] = value.clone();
+        }
+    }
+    if let Some(log) = error_log {
+        let names = |key: &str| -> Vec<String> {
+            r.get(key).and_then(Value::as_array).map(|list| list.iter().filter_map(Value::as_str).map(str::to_string).collect()).unwrap_or_default()
+        };
+        // The results the run returned in `files` are not enough: an entry that failed has a
+        // planned output Batch still protected its log against, and Batch reports that plan in
+        // `plannedOutputs` so the guard can use it too (#13713 review).
+        let outputs: Vec<String> = names("files").into_iter().chain(names("plannedOutputs")).collect();
+        write_droplet_log(&mut result, &log, &inputs, &outputs, path, &opts);
+    }
+    Ok(result)
+}
+
+/// Writes a droplet's own error log (#13713) from the run's `errors`, or says in `errorLogError` why
+/// it could not. The log may never replace a file of its own run: the same rule Batch applies to its
+/// log (#13665), checked against the dropped inputs, the run's outputs (written or planned) and the
+/// droplet being run. The droplet file is in neither of the first two lists: a dropped folder only
+/// contributes images and Batch never writes a result under the droplet's name, so a droplet saved
+/// with its log aimed at its own file replaced its definition and the next run of it could no
+/// longer be read (#13713 review).
+/// The `.command` launcher saved next to the droplet is protected too: it is no image, no result and
+/// not the definition, so a log aimed at it wrote UTF-16 log bytes over the shell script and the next
+/// launch had no script to run (#15869 review). Whether the droplet has one comes from its own record
+/// and the file's own first lines, see [`launcher_of_droplet`].
+fn write_droplet_log(result: &mut Value, log: &str, inputs: &[String], outputs: &[String], droplet: &str, options: &Value) {
+    let none = Vec::new();
+    let entries = crate::file_cmds::error_log_entries(result.get("errors").and_then(Value::as_array).unwrap_or(&none));
+    let bytes = crate::file_cmds::encode_droplet_error_log(entries.iter().map(|(file, error)| (file.as_str(), error.as_str())));
+    let launcher = launcher_of_droplet(droplet, options);
+    let mut protected = inputs.iter().chain(outputs).map(String::as_str).chain(launcher.as_deref()).chain(std::iter::once(droplet));
+    if protected.any(|file| crate::file_cmds::same_destination(log, file)) {
+        result["errorLogError"] = json!(crate::file_cmds::ERROR_LOG_CONFLICT);
+    } else if let Err(error) = write_file(log, &bytes) {
+        result["errorLogError"] = json!(error.to_string());
+    }
 }
 
 /// Destination None of the Create Droplet dialog (#13711), run in the app: each input opens as a
@@ -682,7 +843,7 @@ fn run_droplet(s: &mut Session, p: &Value) -> Result<Value> {
 /// and there the run is refused with an error naming the app instead of opening documents nobody
 /// will see. (The shells attach the store a few frames into startup; a droplet drop or a menu run
 /// is a user action after that, and an early refusal says so rather than guessing.)
-fn run_droplet_open(s: &mut Session, cmd: &str, path: &str, steps: &Value, inputs: &[String], called: Option<&Value>) -> Result<Value> {
+fn run_droplet_open(s: &mut Session, cmd: &str, path: &str, steps: &Value, inputs: &[String], called: Option<&Value>, stop_on_error: bool) -> Result<Value> {
     if s.preset_store().is_none() {
         return Err(EngineError::Other(format!(
             "{cmd}: this droplet's Destination is None, which leaves the opened documents in the app: run it in the app, or give the droplet a Folder or Save and Close"
@@ -708,7 +869,8 @@ fn run_droplet_open(s: &mut Session, cmd: &str, path: &str, steps: &Value, input
     let previous_depth = s.recording.batch_depth;
     s.recording.batch_depth = previous_depth.saturating_add(1);
     let mut errors = Vec::new();
-    for input in inputs {
+    let mut stopped = None;
+    for (index, input) in inputs.iter().enumerate() {
         let ran = (|| -> Result<()> {
             // The shared open core, as File > Open and Batch's scratch run use it: import options,
             // Raw Defaults resolution, the Color Settings policy and the read-only source mark -
@@ -740,18 +902,34 @@ fn run_droplet_open(s: &mut Session, cmd: &str, path: &str, steps: &Value, input
             Ok(())
         })();
         if let Err(error) = ran {
-            let mut entry = json!({"file": input, "error": error.to_string()});
-            // The mark Batch's FileFailure puts on a limit stop, so the next enclosing run (and
-            // its parent through `limit_stop`) promotes it instead of swallowing it.
-            if matches!(error, EngineError::BatchLimit(_)) {
-                entry["limit"] = json!(true);
+            errors.push(open_run_failure(input, &error));
+            // Stop for Errors (#13713): the run ends at the first failing input, and the inputs
+            // not reached are reported as Batch reports them.
+            if stop_on_error {
+                stopped = Some((input.clone(), inputs.get(index + 1..).unwrap_or_default().to_vec()));
+                break;
             }
-            errors.push(entry);
         }
     }
     s.recording.batch_depth = previous_depth;
     s.actions_mut().called = previous_called;
-    Ok(json!({"droplet": path, "output": null, "files": [], "errors": errors}))
+    let mut result = json!({"droplet": path, "output": null, "files": [], "errors": errors});
+    if let Some((at, skipped)) = stopped {
+        result["stopped"] = json!(at);
+        result["skipped"] = json!(skipped);
+    }
+    Ok(result)
+}
+
+/// The `errors` entry of a Destination None input that failed. A limit stop carries the mark
+/// Batch's FileFailure puts on it, so the next enclosing run (and its parent through `limit_stop`)
+/// promotes it instead of swallowing it.
+fn open_run_failure(input: &str, error: &EngineError) -> Value {
+    let mut entry = json!({"file": input, "error": error.to_string()});
+    if matches!(error, EngineError::BatchLimit(_)) {
+        entry["limit"] = json!(true);
+    }
+    entry
 }
 
 /// The images a dropped folder contributes: its own, sorted by name, or with Include All
@@ -977,7 +1155,7 @@ pub fn specs() -> Vec<CommandSpec> {
             "file.automate.createDroplet",
             "Create Droplet…",
             &["File", "Automate"],
-            r##"{"path":str (.pcdroplet),"steps":[[id,params]…]?,"action":name|index|[steps]? (used only when steps is absent; named actions exclude disabled steps),"set":str? (with a named action: that set's action of the name),"name":str?,"destination":"none|folder|saveAndClose"? (#13711, stored with the droplet; an omitted destination stores no key and the droplet runs as folder, as before),"output":folder? (stored only with a folder destination),"format":"same|png|jpg|…"?,"quality":0..12?,"overrideOpen":bool?,"includeSubfolders":bool?,"suppressOpenOptions":bool?,"suppressWarnings":bool? (the Play options, saved in the droplet and used by each run),"overrideSaveAs":bool? (the form's Override Action "Save As" Commands tick, stored; a run does not act on it yet),"shim":bool=true on Unix and Windows (Unix writes <name>.command, Windows a <droplet file name>.lnk shortcut, both calling `photocraft-cli droplet`; a none droplet gets no shim - its headless run is refused)} → {path, shim, shimWarning?} (shimWarning: a launcher not asked for by "shim" could not be written, e.g. no photocraft-cli.exe found; the actions its Play Action and Conditional steps call are saved in the droplet)"##,
+            r##"{"path":str (.pcdroplet),"steps":[[id,params]…]?,"action":name|index|[steps]? (used only when steps is absent; named actions exclude disabled steps),"set":str? (with a named action: that set's action of the name),"name":str?,"destination":"none|folder|saveAndClose"? (#13711, stored with the droplet; an omitted destination stores no key and the droplet runs as folder, as before),"output":folder? (stored only with a folder destination),"format":"same|png|jpg|…"?,"quality":0..12?,"overrideOpen":bool?,"includeSubfolders":bool?,"suppressOpenOptions":bool?,"suppressWarnings":bool? (the Play options, saved in the droplet and used by each run),"overrideSaveAs":bool? (the form's Override Action "Save As" Commands tick, stored; a run does not act on it yet),"errors":"stop|log"? (saved with the droplet as Batch's stopOnError and errorLog: stop ends a run at the first failing file, log goes on and writes the file),"errorLog":path? (with errors "log": the log the run writes; blank or absent writes none),"shim":bool=true on Unix and Windows (Unix writes <name>.command, Windows a <droplet file name>.lnk shortcut, both calling `photocraft-cli droplet`; a none droplet gets no shim - its headless run is refused; a choice that was given is saved with the droplet, so a later run knows to keep its errorLog off that launcher)} → {path, shim, shimWarning?} (shimWarning: a launcher not asked for by "shim" could not be written, e.g. no photocraft-cli.exe found; the actions its Play Action and Conditional steps call are saved in the droplet)"##,
             native,
             create_droplet
         ),
@@ -985,7 +1163,7 @@ pub fn specs() -> Vec<CommandSpec> {
             "file.automate.runDroplet",
             "Run Droplet",
             &[],
-            r##"{"droplet":path,"input":[files or folders],"output":folder? (default: droplet's, else <input folder>/droplet-output)} → {files, errors} (an input whose output name was already written in the run goes to errors; the droplet's stored "destination" (#13711): folder and a stored or absent output write copies there as before, saveAndClose overwrites each input in its own format and takes no output, none opens each input in the running app, keeps it changed and writes nothing - refused in a headless session, where no app stays open; a folder gives its own images, or with the droplet's includeSubfolders also its subfolders' depth first, written flat into output, a later one replacing an earlier one of the same name)"##,
+            r##"{"droplet":path,"input":[files or folders],"output":folder? (default: droplet's, else <input folder>/droplet-output)} → {files, errors, stopped?, skipped? (with the droplet's stopOnError), errorLogError?} (an input whose output name was already written in the run goes to errors; the droplet's stored "destination" (#13711): folder and a stored or absent output write copies there as before, saveAndClose overwrites each input in its own format and takes no output, none opens each input in the running app, keeps it changed and writes nothing - refused in a headless session, where no app stays open; a folder gives its own images, or with the droplet's includeSubfolders also its subfolders' depth first, written flat into output, a later one replacing an earlier one of the same name; a droplet saved with errorLog writes its own log with Start Droplet / End Droplet, with every destination, refused through errorLogError when the path names a dropped input, the droplet file, the .command launcher saved with it or any output this run planned, including one whose entry failed)"##,
             native,
             run_droplet
         ),
@@ -1019,6 +1197,9 @@ pub fn specs() -> Vec<CommandSpec> {
 #[cfg(test)]
 #[path = "droplet_destination_tests.rs"]
 mod droplet_destination_tests;
+#[cfg(test)]
+#[path = "droplet_errors_tests.rs"]
+mod droplet_errors_tests;
 #[cfg(test)]
 #[path = "droplet_play_options_tests.rs"]
 mod droplet_play_options_tests;

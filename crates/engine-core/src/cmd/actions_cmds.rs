@@ -993,6 +993,11 @@ pub fn nested_failure(id: &str, value: &Value) -> Option<String> {
         let saved = value.get("files").and_then(Value::as_array).map_or(0, Vec::len);
         return Some(format!("Batch: {} file(s) failed, {saved} saved; first failure `{file}`: {error}", errors.len()));
     }
+    // A droplet's per-file errors stay its result, but a log it was saved to write and could not
+    // stops the caller as a nested Batch's does (`batch_stop`) (#13713 review).
+    if id == "file.automate.runDroplet" {
+        return value.get("errorLogError").and_then(Value::as_str).map(|error| format!("Droplet error log failed: {error}"));
+    }
     (id == "actions.play" || id == "actions.conditional").then(|| value.get("failed")).flatten().map(|failure| {
         format!(
             "action `{}` step {} failed: {}",

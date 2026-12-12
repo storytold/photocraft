@@ -190,6 +190,11 @@ fn execute_command(app: &mut PhotocraftApp, ctx: &egui::Context, req: &ControlRe
             "ok": false, "error": "command is unavailable while a modal dialog is open", "errorCode": "command_disabled", "reason": reason,
         }));
     }
+    // A Snap To row the menu greys, or any of them while the submenu is greyed with no document open, refuses a
+    // control-channel click before it changes a saved flag: the menu's own availability check (#19605).
+    if req.method == "ui.menu.invoke" && id.starts_with("view.snapTo.") && (app.session.active().is_none() || !crate::menus::is_enabled(app, id)) {
+        return control_error(EngineError::Automation { code: AutomationErrorCode::CommandDisabled, message: format!("{id} is not available now") });
+    }
     if req.method == "ui.menu.invoke" && id == "view.zoomOut" && crate::menus::zoom_out_at_minimum(app) {
         return control_error(EngineError::Automation {
             code: AutomationErrorCode::CommandDisabled,
@@ -462,11 +467,17 @@ impl UiSet {
         Ok(Self { tools, crop, panels, view, theme, brush, selection_brush, workspace })
     }
 
-    /// Apply (nothing but the frame selection and the final `brushSize` command can fail; the workspace list was checked).
+    /// Apply (nothing but the frame selection, the layer filter's deselection and the final `brushSize` command can fail;
+    /// the workspace list was checked).
     fn apply(mut self, app: &mut PhotocraftApp, ctx: &egui::Context) -> std::result::Result<Value, String> {
         // All fields are validated and the workspace list is checked. Select the requested frame
         // thumbnail before applying anything else, so a denied selection leaves every field intact.
         self.tools.select_frame_target(app)?;
+        // Then the layer filter, whose deselection an automation policy can refuse: a refusal puts the filter back
+        // and refuses the request before any other field changes (#10877).
+        if let Some(filter) = self.tools.layer_filter.take() {
+            crate::layer_filter_ui::apply(app, filter)?;
+        }
         if !self.workspace.is_empty() {
             crate::panel_docking::apply(app, std::mem::take(&mut self.workspace))?;
         }
@@ -545,7 +556,12 @@ impl ToolSet {
             object_show_all_objects: bool_field(p, "objectShowAllObjects")?,
             // Developer overlay of the active layer's storage tiles (tile_overlay.rs).
             tile_grid: bool_field(p, "tileGrid")?,
-            layer_filter: p.get("layerFilter").map(|v| crate::layer_filter_ui::patched(&app.ui.layer_filter, v)).transpose()?,
+            // The active document's filter (#10877): without a document there is none to set.
+            layer_filter: match p.get("layerFilter") {
+                Some(_) if app.session.active().is_none() => return Err("layerFilter needs an open document".into()),
+                Some(v) => Some(crate::layer_filter_ui::patched(&app.ui.layer_filter, v)?),
+                None => None,
+            },
             pen_mode: pen_mode_param(p)?,
             pen_path_op: pen_path_op_param(p)?,
             marquee_style,
@@ -621,14 +637,22 @@ impl ToolSet {
         if let Some(on) = self.tile_grid {
             app.ui.view.tile_grid = on;
         }
-        if let Some(f) = self.layer_filter {
-            crate::layer_filter_ui::apply(app, f);
-        }
         if let Some(m) = self.pen_mode {
             app.ui.tool_options.vector_mode = m;
         }
         if let Some(o) = self.pen_path_op {
-            app.ui.tool_options.pen_path_op = o;
+            // The reference's `shapeOperation` is the option of the tool that is active: the Pen
+            // family and the two selection tools now take the pick for the mode they are in, the
+            // Path-mode value all five share (#12905). With a Shape tool active it keeps today's
+            // route of writing the Pens' setting, which is what the control channel did there; the
+            // Path-mode value is pinned first, so an unset one does not follow that Shape-mode write.
+            if crate::vector_ui::is_shape_tool(app.ui.tool) {
+                let path_mode = crate::vector_ui::pen_path_mode_op(&app.ui.tool_options);
+                app.ui.tool_options.pen_path_mode_op.get_or_insert_with(|| path_mode.to_string());
+                app.ui.tool_options.pen_path_op = o;
+            } else {
+                crate::vector_ui::set_path_op(app, &o);
+            }
         }
         let o = &mut app.ui.tool_options;
         if let Some(style) = self.marquee_style {
