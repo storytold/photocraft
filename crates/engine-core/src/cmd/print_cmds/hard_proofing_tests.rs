@@ -47,6 +47,11 @@ fn normal_printing_is_what_it_was() {
 #[test]
 fn bad_proofing_values_are_an_error() {
     assert!(printed("#00ff00", json!({"proofing": "soft"})).is_err());
+    // A value that is not a string is refused, not taken as normal printing.
+    for value in [json!(1), json!(true), json!(["hard"])] {
+        assert!(printed("#00ff00", json!({"proofing": value})).is_err(), "{value}");
+        assert!(print_image(&doc("#00ff00"), &json!({"colorHandling": "printerManages", "proofing": value}), "file.print").is_err(), "{value}");
+    }
     assert!(printed("#00ff00", json!({"proofing": "hard", "proofProfile": "no-such-profile"})).is_err());
     // Hard Proofing needs a printer profile to convert to.
     for handling in ["printerManages", "noColorManagement"] {

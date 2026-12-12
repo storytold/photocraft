@@ -860,6 +860,11 @@ fn print_image(doc: &Document, p: &Value, cmd: &str) -> Result<(PrintImage, Valu
     t.add_document(doc.clone(), None);
     let handling = p.get("colorHandling").and_then(Value::as_str).unwrap_or("printerManages");
     let mut info = json!({"colorHandling": handling});
+    // Omitted means normal printing; a value that is given must name a proofing kind.
+    let proofing = match p.get("proofing") {
+        None | Some(Value::Null) => "normal",
+        Some(v) => v.as_str().ok_or_else(|| bad(cmd, format!("unknown proofing `{v}` (normal|hard)")))?,
+    };
     if !matches!(doc.mode, ColorMode::Rgb | ColorMode::Grayscale | ColorMode::Cmyk) {
         t.execute("image.mode.rgb", json!({}))?;
     }
@@ -868,7 +873,7 @@ fn print_image(doc: &Document, p: &Value, cmd: &str) -> Result<(PrintImage, Valu
             let profile = p.get("printerProfile").and_then(Value::as_str).ok_or_else(|| bad(cmd, "\"photocraftManages\" needs a \"printerProfile\""))?;
             let intent = p.get("intent").and_then(Value::as_str).unwrap_or("relative");
             let bpc = p.get("bpc").and_then(Value::as_bool).unwrap_or(true);
-            match p.get("proofing").and_then(Value::as_str).unwrap_or("normal") {
+            match proofing {
                 "normal" => t.execute("edit.convertToProfile", json!({"profile": profile, "intent": intent, "bpc": bpc}))?,
                 // Hard Proofing (#14126): the document goes through the proof profile on its way to
                 // the printer, so it prints as the proof device would show it. Simulate Paper Color
@@ -896,7 +901,7 @@ fn print_image(doc: &Document, p: &Value, cmd: &str) -> Result<(PrintImage, Valu
             info["intent"] = json!(intent);
             info["bpc"] = json!(bpc);
         }
-        "printerManages" | "noColorManagement" | "separations" if p.get("proofing").and_then(Value::as_str).is_some_and(|v| v != "normal") => {
+        "printerManages" | "noColorManagement" | "separations" if proofing != "normal" => {
             return Err(bad(cmd, "\"proofing\": \"hard\" needs \"colorHandling\": \"photocraftManages\" and a \"printerProfile\""));
         }
         "printerManages" | "noColorManagement" => {}
