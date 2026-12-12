@@ -41,6 +41,12 @@ pub(crate) fn follow(app: &mut PhotocraftApp, preview: Option<&str>, rested: Opt
     }
 }
 
+/// What the canvas shows of the preview, for its version (`region_versions::canvas`): the hovered family's key. The
+/// hover is input to the font list, not to the canvas.
+pub(crate) fn canvas_key(app: &PhotocraftApp) -> Option<u64> {
+    app.type_font_preview.as_ref().filter(|p| p.family.is_some()).map(|p| p.key)
+}
+
 pub(crate) fn display_doc(app: &mut PhotocraftApp, idx: usize) -> Option<(Arc<Document>, u64)> {
     let p = app.type_font_preview.as_ref()?;
     let family = p.family.as_deref()?;
