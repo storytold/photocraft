@@ -514,7 +514,7 @@ fn view_menu_commands_record_append_and_replay_after_resize() {
     let rect = egui::Rect::from_min_size(egui::Pos2::ZERO, egui::vec2(100.0, 100.0));
     let mut camera = app.ui.views[idx].canvas_view(rect, 1.0, false, 1.0);
     for request in &app.ui.views[idx].pending {
-        request.command().apply(&mut camera, &target, None, 1.0);
+        request.command().apply(&mut camera, &target, None, 1.0, &craft::behavior::canvas::ZoomScheme::PHOTOSHOP);
     }
     app.ui.views[idx].set_from(&camera, 1.0);
     assert_eq!(app.ui.views[idx].zoom, 0.75);
@@ -1997,6 +1997,23 @@ fn a_paused_playback_keeps_its_automation_gate_when_the_dialog_is_confirmed() {
     app.automation_input = false;
     assert!(app.session.active().unwrap().doc.selection.is_none(), "the denied step did not run");
     assert!(app.ui.status.contains("select.all denied"), "{}", app.ui.status);
+}
+
+/// A shortcut-played action that fails on Global Light keeps its "Step N (id) failed" status line (the played
+/// action's status is not translated a second time on the shortcut path).
+#[test]
+fn a_shortcut_played_action_failing_on_global_light_keeps_its_step_line() {
+    let mut app = PhotocraftApp::new(photocraft_engine::Session::new(), Default::default());
+    app.run("file.new", json!({"width": 8, "height": 8, "background": "white"})).unwrap();
+    add_action(&mut app, new_action("Light", vec![("layer.layerStyle.globalLight".into(), json!({"angle": 10, "altitude": 50}))]));
+    assign_shortcut(&mut app, "Light", "F9").unwrap();
+    let ctx = app.ctx().clone();
+    let catalog = "\tthe document has only the Background layer\tle document n'a que le calque d'arrière-plan\n";
+    for lang in [crate::i18n::Lang::EN, crate::i18n::fixture_lang("fr", catalog)] {
+        crate::i18n::with_language(lang, || crate::shortcut_dispatch::dispatch(&mut app, &ctx, &shortcut_id("Light")));
+        assert!(app.ui.status.starts_with("Step 1 (layer.layerStyle.globalLight) failed: "), "{}", app.ui.status);
+        assert!(app.ui.status.ends_with("only the Background layer") || app.ui.status.ends_with("calque d'arrière-plan"), "{}", app.ui.status);
+    }
 }
 
 /// An action automation wrote, bound to a key, plays under the desktop's automation policy

@@ -338,32 +338,56 @@ pub fn evaluate(s: &Session, condition: &str) -> Result<bool> {
     })
 }
 
-/// Photoshop's Insert Conditional as a step: test the condition, play `then` or `else`.
-fn conditional(s: &mut Session, p: &Value) -> Result<Value> {
-    let cmd = "actions.conditional";
-    let condition = match p.get("if") {
-        Some(Value::String(c)) => c.clone(),
-        _ => return Err(bad(cmd, format!("needs `if`, one of {}", CONDITIONS.join("|")))),
+/// The explicit set of a Conditional branch. Older steps may use one set for both branches.
+pub(super) fn conditional_scope<'a>(p: &'a Value, branch: &str) -> Option<&'a Value> {
+    let field = if branch == "then" { "thenSet" } else { "elseSet" };
+    p.get(field).filter(|value| !value.is_null()).or_else(|| p.get("set").filter(|value| !value.is_null()))
+}
+
+pub(super) fn conditional_branch_index(list: &[crate::actions_cmds::Action], p: &Value, branch: &str) -> Option<usize> {
+    let name = p.get(branch)?.as_str().filter(|name| !name.trim().is_empty())?;
+    let set = match conditional_scope(p, branch) {
+        Some(set) => Some(set.as_str()?),
+        None => None,
     };
-    let branch = |key: &str| -> Result<Option<String>> {
+    list.iter().position(|action| action.name == name && set.is_none_or(|set| action.set.as_deref() == Some(set)))
+}
+
+/// Resolve the selected Conditional branch for both headless and interactive playback.
+/// Keep unqualified names on the ordinary Play path. A qualified branch uses its exact row.
+pub fn conditional_playback(s: &Session, p: &Value) -> Result<(bool, Option<Value>)> {
+    let cmd = "actions.conditional";
+    let condition = p.get("if").and_then(Value::as_str).ok_or_else(|| bad(cmd, format!("needs `if`, one of {}", CONDITIONS.join("|"))))?;
+    let branch = |key: &str| -> Result<Option<&str>> {
         match p.get(key) {
             None | Some(Value::Null) => Ok(None),
-            Some(Value::String(n)) if !n.trim().is_empty() => Ok(Some(n.clone())),
+            Some(Value::String(n)) if !n.trim().is_empty() => Ok(Some(n)),
             Some(Value::String(_)) => Ok(None),
             Some(_) => Err(bad(cmd, format!("`{key}` must be an action name or null"))),
         }
     };
     let (then, otherwise) = (branch("then")?, branch("else")?);
-    let holds = evaluate(s, &condition)?;
-    let played = if holds { then } else { otherwise };
-    let mut out = json!({"if": condition, "holds": holds, "played": played});
-    if let Some(name) = played {
-        let r = s.execute("actions.play", json!({"action": name}))?;
+    let holds = evaluate(s, condition)?;
+    let (key, name) = if holds { ("then", then) } else { ("else", otherwise) };
+    let Some(name) = name else { return Ok((holds, None)) };
+    let Some(set) = conditional_scope(p, key) else { return Ok((holds, Some(json!({"action": name})))) };
+    let set = set.as_str().ok_or_else(|| bad(cmd, format!("`{key}` set must be a set name")))?;
+    let row = conditional_branch_index(s.actions().playable().actions(), p, key).ok_or_else(|| bad(cmd, format!("no action named `{name}` in set `{set}`")))?;
+    Ok((holds, Some(json!({"action": row}))))
+}
+
+/// Photoshop's Insert Conditional as a step: test the condition, play `then` or `else`.
+fn conditional(s: &mut Session, p: &Value) -> Result<Value> {
+    let (holds, target) = conditional_playback(s, p)?;
+    let mut out = json!({"if": p["if"], "holds": holds, "played": null});
+    if let Some(params) = target {
+        let r = s.execute("actions.play", params)?;
         if let Some(f) = r.get("failed") {
             out["failed"] = f.clone();
         }
         out["ran"] = r.get("ran").cloned().unwrap_or(json!(0));
-        out["action"] = json!(name);
+        out["action"] = r["action"].clone();
+        out["played"] = r["action"].clone();
     }
     Ok(out)
 }
@@ -475,7 +499,7 @@ pub fn specs() -> Vec<CommandSpec> {
             label: "Conditional",
             menu: &[],
             shortcut: None,
-            params: r##"{"if":condition, "then":action name|null, "else":action name|null} → {if, holds, played, ran?, failed?}. Photoshop's Insert Conditional: conditions always|never|isOpen|landscape|square|portrait|modeIsRGB|modeIsCMYK|modeIsGrayscale|modeIsLab|modeIsBitmap|modeIsIndexed|modeIsDuotone|modeIsMultichannel|depth8|depth16|depth32|unsaved|hasSelection|hasLayers|hasAlphaChannels|isBackground|isPixelLayer|isAdjustmentLayer|isShapeLayer|isTypeLayer|isSmartObject|isLayerGroup|isLocked|isVisible|hasPixelMask|hasVectorMask|hasEffects (layer conditions test the active layer). The branch plays as actions.play does; its failure stops the calling action."##,
+            params: r##"{"if":condition, "then":action name|null, "else":action name|null, "thenSet":set name?, "elseSet":set name?} → {if, holds, played, ran?, failed?}. Photoshop's Insert Conditional: conditions always|never|isOpen|landscape|square|portrait|modeIsRGB|modeIsCMYK|modeIsGrayscale|modeIsLab|modeIsBitmap|modeIsIndexed|modeIsDuotone|modeIsMultichannel|depth8|depth16|depth32|unsaved|hasSelection|hasLayers|hasAlphaChannels|isBackground|isPixelLayer|isAdjustmentLayer|isShapeLayer|isTypeLayer|isSmartObject|isLayerGroup|isLocked|isVisible|hasPixelMask|hasVectorMask|hasEffects (layer conditions test the active layer). The selected branch plays as actions.play does. A qualified branch requires its named set, and its failure stops the calling action."##,
             enabled: always,
             run: conditional,
             journal: true,
@@ -652,7 +676,7 @@ mod tests {
         s.execute("actions.stop", json!({})).unwrap();
         let i = r["index"].as_u64().unwrap() as usize;
         assert_eq!(s.actions().list.actions()[i].set.as_deref(), Some("Retouch"));
-        assert_eq!(set_names(&s), ["Set 1", "Retouch", "Set 2"], "Retouch now holds an action");
+        assert_eq!(set_names(&s), ["Set 1", "Set 2", "Retouch"], "Retouch keeps its place now that it holds an action");
         assert!(s.execute("actions.record", json!({"set": 3})).is_err());
     }
 

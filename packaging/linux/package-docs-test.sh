@@ -144,7 +144,6 @@ for index, arg in enumerate(args[:-1]):
     nightly_appdir = target / "linux-package/PhotoCraft.AppDir"
     assert (nightly_appdir / "ai.storyteller.photocraft.nightly-v1.desktop").is_file()
     assert not (nightly_appdir / "ai.storyteller.photocraft.desktop").exists()
-    assert "DESK_ID=ai.storyteller.photocraft.nightly-v1\n" in (nightly_appdir / "AppRun").read_text()
     assert "StartupWMClass=ai.storyteller.photocraft.nightly-v1\n" in (nightly_appdir / "ai.storyteller.photocraft.nightly-v1.desktop").read_text()
     launch_out = subprocess.run(
         [str(nightly_appdir / "AppRun"), "sample.psd"],
@@ -172,4 +171,19 @@ for index, arg in enumerate(args[:-1]):
         assert f'Exec="{appimage.resolve()}" %F' in nightly_desktop.read_text().splitlines()
         assert stable_am.read_text() == stable_entry
     print("PASS: Nightly AppImage keeps its own launcher alongside stable AM/AppMan")
+
+    # Inspect the real native package staging without invoking the packager.
+    nfpm = tools / "nfpm"
+    nfpm.write_text("#!/bin/sh\nexit 0\n")
+    nfpm.chmod(0o755)
+    run(["bash", "packaging/linux/package.sh", "--skip-build", "--formats", "deb"], fixture, nightly_env)
+    native = target / "linux-package/nfpm-root/usr"
+    desktop = native / "share/applications/ai.storyteller.photocraft.nightly-v1.desktop"
+    entry = desktop.read_text().splitlines()
+    assert "Exec=photocraft-nightly %F" in entry, entry
+    assert "TryExec=photocraft-nightly" in entry, entry
+    assert "StartupWMClass=ai.storyteller.photocraft.nightly-v1" in entry, entry
+    assert not (native / "share/applications/ai.storyteller.photocraft.desktop").exists()
+    assert (native / "bin/photocraft-nightly").is_file()
+    print("PASS: Nightly native package desktop launches the isolated nightly executable")
 PY

@@ -137,6 +137,17 @@ pub struct FindCursor {
     pub all_layers: bool,
 }
 
+/// Layer selection that a Find Next over several selected layers narrowed to its match layer, the
+/// document it was taken in, and that document's revision after Find's own last change.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct FindSelection {
+    pub doc: DocId,
+    pub active: Option<LayerId>,
+    pub selected: Vec<LayerId>,
+    pub anchor: Option<LayerId>,
+    pub revision: u64,
+}
+
 /// Edit-menu state kept by the session.
 #[derive(Clone, Debug, Default)]
 pub struct EditState {
@@ -147,55 +158,66 @@ pub struct EditState {
     pub find_cursor: Option<FindCursor>,
     /// First layer visited in the current Find Next round (so wrapping stops before it).
     pub find_start: Option<LayerId>,
+    /// Multi-selection a Find Next narrowed to its match layer, put back when the search ends.
+    pub find_selection: Option<FindSelection>,
 }
 
 // ---------------------------------------------------------------------------------------------
 // Image › Analysis (`analysis_cmds`)
 
 const COMMON: &[&str] = &["label", "dateTime", "document", "source", "scale", "scaleUnits", "scaleFactor"];
-const SELECTION_ONLY: &[&str] =
+const SELECTION: &[&str] =
     &["count", "area", "perimeter", "circularity", "height", "width", "grayMin", "grayMax", "grayMean", "grayMedian", "integratedDensity", "histogram"];
-const RULER_ONLY: &[&str] = &["length", "angle"];
-const COUNT_ONLY: &[&str] = &["count"];
+const RULER: &[&str] = &["count", "length", "angle"];
+const COUNT: &[&str] = &["count"];
 
-/// Data points a measurement source can record.
+/// The groups and their keys in the Select Data Points dialog. Count appears in all three source groups.
+pub const DATA_POINT_GROUPS: [&[&str]; 4] = [COMMON, SELECTION, RULER, COUNT];
+
+/// Data points a measurement source can offer.
 pub fn available(source: &str) -> Vec<&'static str> {
     let extra = match source {
-        "selection" => SELECTION_ONLY,
-        "ruler" => RULER_ONLY,
-        _ => COUNT_ONLY,
+        "selection" => SELECTION,
+        "ruler" => RULER,
+        _ => COUNT,
     };
     COMMON.iter().chain(extra).copied().collect()
 }
 
-/// Image › Analysis › Select Data Points: what Record Measurements writes per source.
+/// Image › Analysis › Select Data Points: one session-wide set, in Measurement Log column order.
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
 pub struct DataPoints {
-    pub selection: Vec<String>,
-    pub ruler: Vec<String>,
-    pub count: Vec<String>,
+    pub(crate) selected: Vec<String>,
 }
 
 impl Default for DataPoints {
     fn default() -> Self {
-        let all = |s| available(s).into_iter().map(String::from).collect();
-        Self { selection: all("selection"), ruler: all("ruler"), count: all("count") }
+        Self { selected: crate::analysis_cmds::COLUMNS.iter().map(|&(key, _)| String::from(key)).collect() }
     }
 }
 
 impl DataPoints {
-    pub(crate) fn of(&self, source: &str) -> &[String] {
-        match source {
-            "selection" => &self.selection,
-            "ruler" => &self.ruler,
-            _ => &self.count,
-        }
+    /// Whether the named point is enabled for recording.
+    pub fn contains(&self, key: &str) -> bool {
+        self.selected.iter().any(|point| point == key)
     }
-    pub(crate) fn of_mut(&mut self, source: &str) -> &mut Vec<String> {
-        match source {
-            "selection" => &mut self.selection,
-            "ruler" => &mut self.ruler,
-            _ => &mut self.count,
+
+    /// Selected keys that are available for the given source.
+    pub fn of(&self, source: &str) -> Vec<&'static str> {
+        available(source).into_iter().filter(|key| self.contains(key)).collect()
+    }
+
+    pub(crate) fn is_shared(key: &str) -> bool {
+        COMMON.contains(&key) || key == "count"
+    }
+
+    pub(crate) fn set(&mut self, key: &str, on: bool) {
+        if on {
+            if !self.contains(key) {
+                self.selected.push(key.into());
+            }
+        } else {
+            self.selected.retain(|point| point != key);
         }
     }
 }

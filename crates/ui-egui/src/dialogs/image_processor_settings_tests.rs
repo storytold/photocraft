@@ -106,6 +106,22 @@ fn invalid_settings_are_rejected() {
     assert!(settings::encode(&DialogFields::from_pairs([("input", "bad\0path")])).is_err());
 }
 
+/// An ampersand followed by something that cannot be a reference name is named as such, in text and in attributes;
+/// a well-formed name the file does not define keeps the reader's own error.
+#[test]
+fn a_malformed_reference_is_named_as_an_unescaped_ampersand() {
+    for xml in [
+        "<ImageProcessor><dest>A & B;</dest></ImageProcessor>",
+        "<ImageProcessor><dest>A &1x; B</dest></ImageProcessor>",
+        "<ImageProcessor><future label='A & B;'/></ImageProcessor>",
+    ] {
+        let error = settings::decode(xml.as_bytes()).unwrap_err();
+        assert!(error.contains("unescaped ampersand"), "{xml}: {error}");
+    }
+    let error = settings::decode(b"<ImageProcessor><dest>&bad;</dest></ImageProcessor>").unwrap_err();
+    assert!(!error.contains("unescaped ampersand"), "{error}");
+}
+
 #[test]
 fn escaped_ampersands_and_literal_cdata_remain_valid() {
     let xml = concat!(

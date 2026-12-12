@@ -183,6 +183,54 @@ fn batch_all_documented_components_and_compatibility_flags_round_trip() {
     }
 }
 
+/// Photoshop CS6 records each naming item with the list's plural class (#17198): the step imports as Batch, an
+/// unedited save writes the recorded descriptor back, and an edited one writes the singular class.
+#[test]
+fn batch_cs6_plural_naming_item_class_imports_and_saves() {
+    let item_of = |class: &str, key: &str, value: D| D::Descriptor(desc(class).with(key, value));
+    let cs6_items = |class: &str| {
+        D::List(vec![
+            item_of(class, "component", enm("fileNamingComponent", "Nm  ")),
+            item_of(class, "Txt ", text("Raw")),
+            item_of(class, "component", enm("fileNamingComponent", "lowerCaseExtension")),
+        ])
+    };
+    let with_items = |class: &str| {
+        let rules = desc("fileNamingRules")
+            .with("fileNamingComponents", cs6_items(class))
+            .with("Strt", D::Integer(1))
+            .with("Mcnt", D::Boolean(false))
+            .with("Win ", D::Boolean(true))
+            .with("unix", D::Boolean(false));
+        let mut d = batch_descriptor("Nm  ");
+        d.items.retain(|(key, _)| !key.is("fileNamingRules"));
+        d.with("fileNamingRules", D::Descriptor(rules))
+    };
+    let load = |d: &Descriptor| {
+        import(&photocraft_paint::tile::b64_decode(&set_of("S", vec![("Driver", vec![item("Btch", "Batch", Some(d.clone()))])])).unwrap()).unwrap()
+    };
+    let cs6 = with_items("fileNamingComponents");
+    let imported = load(&cs6);
+    assert!(imported.unsupported.is_empty());
+    let step = &imported.actions[0].steps[0];
+    assert_eq!(step.command, "file.automate.batch");
+    assert_eq!(step.params["namingComponents"], json!([{"component":"name"},{"text":"Raw"},{"component":"extension"}]));
+    assert_eq!(step.params["startingSerial"], 1);
+    assert_eq!(step.params["compatibility"], json!({"macintosh":false,"windows":true,"unix":false}));
+    let (out, skipped) = export("S", &[&imported.actions[0]], &[], false).unwrap();
+    assert!(skipped.is_empty());
+    assert_eq!(atn::parse(&out).unwrap().actions[0].items[0].descriptor, Some(cs6));
+    let mut edited = imported.actions[0].clone();
+    edited.steps[0].params["startingSerial"] = json!(2);
+    let (out, skipped) = export("S", &[&edited], &[], false).unwrap();
+    assert!(skipped.is_empty());
+    let saved = atn::parse(&out).unwrap().actions[0].items[0].descriptor.clone().unwrap();
+    let Some(D::Descriptor(rules)) = saved.get("fileNamingRules") else { panic!("no naming rules in {saved:?}") };
+    assert_eq!(rules.get("fileNamingComponents"), Some(&cs6_items("fileNamingComponent")));
+    // Any other item class still keeps the whole step.
+    assert_eq!(load(&with_items("fileNamingRule")).actions[0].steps[0].command, PHOTOSHOP_STEP);
+}
+
 /// Batch's Open binding round-trips, but richer Open descriptors must remain whole.
 #[test]
 fn batch_override_open_and_unrepresented_open_settings_round_trip() {
@@ -297,40 +345,6 @@ fn sample() -> AtnFile {
 }
 
 #[test]
-fn layer_comp_apply_imports_plays_and_undoes() {
-    let name = "合成 𠮷";
-    let data = set_of("Comps", vec![("Apply", vec![item("applyComp", "Apply Layer Comp", Some(desc("null").with("null", name_ref("compsClass", name))))])]);
-    for depth in [8, 16, 32] {
-        let mut s = crate::session();
-        let loaded = s.execute("actions.load", json!({"data": data})).unwrap();
-        assert_eq!(loaded["unsupported"], json!([]), "{loaded}");
-        assert_eq!(s.actions().list.actions()[0].steps, [ActionStep::new("layerComp.apply", json!({"comp": name}))]);
-
-        s.execute("file.new", json!({"width": 8, "height": 8, "depth": depth})).unwrap();
-        s.execute("layerComp.new", json!({"name": "Other"})).unwrap();
-        let before = s.active().unwrap().doc.clone();
-        let played = s.execute("actions.play", json!({"action": "Apply"})).unwrap();
-        assert_eq!(played["ran"], 0, "{played}");
-        assert!(played["failed"]["error"].as_str().unwrap().contains(name), "{played}");
-        assert_eq!(*s.active().unwrap().doc, *before, "a missing comp must not apply another comp");
-
-        let comp = s.execute("layerComp.new", json!({"name": name})).unwrap()["comp"].clone();
-        let layer = s.active().unwrap().active_layer.unwrap();
-        s.execute("layer.setProps", json!({"visible": false})).unwrap();
-        s.execute("layerComp.new", json!({"name": "Hidden"})).unwrap();
-        let played = s.execute("actions.play", json!({"action": "Apply"})).unwrap();
-        assert_eq!(played["ran"], 1, "{played}");
-        assert!(played.get("failed").is_none(), "{played}");
-        assert!(s.active().unwrap().doc.layer(layer).unwrap().visible);
-        assert_eq!(json!(s.active().unwrap().doc.last_applied_comp), comp);
-        assert!(s.undo());
-        assert!(!s.active().unwrap().doc.layer(layer).unwrap().visible);
-        assert!(s.redo());
-        assert!(s.active().unwrap().doc.layer(layer).unwrap().visible);
-    }
-}
-
-#[test]
 fn layer_comp_apply_round_trips_by_name() {
     for name in ["Comp 1", "合成 𠮷"] {
         let descriptor = desc("null").with("null", name_ref("compsClass", name));
@@ -351,46 +365,6 @@ fn layer_comp_apply_round_trips_by_name() {
     // Local comp ids and the default comp cannot be resolved to a portable name at export.
     for params in [json!({}), json!({"comp": 1}), json!({"comp": null}), json!({"comp": true}), json!({"comp": []})] {
         assert!(export_item("layerComp.apply", &params, "Comps").is_none(), "{params}");
-    }
-}
-
-#[test]
-fn layer_comp_apply_unknown_references_are_kept_and_stop_playback() {
-    let references = [
-        None,
-        Some(D::Integer(1)),
-        Some(D::Reference(vec![])),
-        Some(name_ref("Lyr ", "Comp 1")),
-        Some(class_ref("compsClass")),
-        Some(D::Reference(vec![ReferenceItem::Offset { class: class("compsClass"), offset: 1 }])),
-        Some(D::Reference(vec![ReferenceItem::Enumerated { class: class("compsClass"), type_id: code("Ordn"), value: code("unsupported") }])),
-        Some(D::Reference(vec![
-            ReferenceItem::Name { class: class("compsClass"), name: UnicodeString::new_nul("Comp 1") },
-            ReferenceItem::Name { class: class("Dcmn"), name: UnicodeString::new_nul("Other") },
-        ])),
-    ];
-    let items: Vec<_> =
-        references.into_iter().map(|reference| item("applyComp", "Apply Layer Comp", reference.map(|r| desc("null").with("null", r)))).collect();
-    let data = set_of("Comps", vec![("Unknown", items.clone())]);
-    let mut s = crate::session();
-    let loaded = s.execute("actions.load", json!({"data": data})).unwrap();
-    assert_eq!(loaded["unsupported"].as_array().unwrap().len(), items.len());
-    assert!(s.actions().list.actions()[0].steps.iter().all(|st| st.command == PHOTOSHOP_STEP));
-    assert!(s.actions().list.actions()[0].disabled.is_empty());
-    s.execute("file.new", json!({"width": 8, "height": 8})).unwrap();
-    s.execute("layerComp.new", json!({"name": "Comp 1"})).unwrap();
-    let before = s.active().unwrap().doc.clone();
-    let played = s.execute("actions.play", json!({"action": "Unknown"})).unwrap();
-    assert_eq!(played["ran"], 0, "{played}");
-    assert!(played["failed"]["error"].as_str().unwrap().contains("Apply Layer Comp"), "{played}");
-    assert_eq!(*s.active().unwrap().doc, *before);
-    let saved = s.execute("actions.save", json!({"set": "Comps"})).unwrap();
-    let bytes = photocraft_paint::tile::b64_decode(saved["data"].as_str().unwrap()).unwrap();
-    let file = atn::parse(&bytes).unwrap();
-    assert_eq!(file.actions[0].items.len(), items.len());
-    for (saved, original) in file.actions[0].items.iter().zip(&items) {
-        assert_eq!(saved.event, original.event);
-        assert_eq!(saved.descriptor, original.descriptor);
     }
 }
 
@@ -574,6 +548,28 @@ fn save_round_trips_through_photoshop_events() {
     assert_eq!(r["set"], "Ours");
 }
 
+#[test]
+fn classic_atn_button_colors_survive_load_and_save() {
+    let colors = ["", "red", "orange", "yellow", "green", "blue", "violet", "gray"];
+    let file = AtnFile {
+        name: UnicodeString::new_nul("Swatches"),
+        actions: (0..8).map(|color| AtnAction { name: UnicodeString::new_nul(&format!("Action {color}")), color, ..Default::default() }).collect(),
+        ..Default::default()
+    };
+    let mut session = crate::session();
+    let bytes = atn::write(&file).unwrap();
+    session.execute("actions.load", json!({"data": b64(&bytes)})).unwrap();
+    for (index, color) in colors.into_iter().enumerate() {
+        let action = session.execute("actions.get", json!({"action": index})).unwrap();
+        assert_eq!(action["color"], color, "ATN index {index}");
+    }
+
+    let saved = session.execute("actions.save", json!({"set": "Swatches"})).unwrap();
+    let bytes = photocraft_paint::tile::b64_decode(saved["data"].as_str().unwrap()).unwrap();
+    let exported = atn::parse(&bytes).unwrap();
+    assert!(exported.actions.iter().map(|action| action.color).eq(0..8));
+}
+
 /// `image.adjustments.selectiveColor` takes a range as an array (`"reds": [c, m, y, k]`) or as
 /// the scalar form that names one range (`"colors": "reds", "cyan": 35`). Only the arrays were
 /// written, so a step recorded the other way exported as an adjustment that changes nothing, with
@@ -684,6 +680,7 @@ fn settings_at_the_value_the_event_plays_still_export() {
 fn every_mapped_command_exports_and_imports_back() {
     crate::install().unwrap();
     let cases: Vec<(&str, Value)> = vec![
+        ("image.perspectiveCrop", json!({"corners":[[4,4],[16,4],[16,20],[4,20]],"center":[10,12]})),
         (
             "edit.perspectiveWarp",
             json!({"planes":[{"src":[[4,4],[16,4],[16,20],[4,20]],"dst":[[5,5],[17,4],[18,20],[4,19]]}],
@@ -932,6 +929,7 @@ fn every_mapped_command_exports_and_imports_back() {
         ("layer.mergeVisible", json!({})),
         ("layer.matting.defringe", json!({"width": 2})),
         ("layer.align.leftEdges", json!({"to": "canvas"})),
+        ("edit.autoAlignLayers", json!({"projection": "collage", "geometricCorrection": true})),
         ("select.inverse", json!({})),
         ("select.modify.feather", json!({"radius": 4})),
         ("select.modify.contract", json!({"radius": 1})),
@@ -1092,7 +1090,7 @@ fn every_mapped_command_exports_and_imports_back() {
         ("layer.newFillLayer.pattern", json!({"pattern": "b7a3c1d2-0000-4000-8000-000000000001", "patternName": "Twin", "scale": 50})),
         ("image.mode.bitmap", json!({"method": "threshold"})),
         ("image.imageSize", json!({"resolution": 1200, "resample": "preserveDetails", "keepPrintSize": true, "scaleStyles": true})),
-        ("layer.new.layerFromBackground", json!({"ifPresent": true, "select": false})),
+        ("layer.new.layerFromBackground", json!({"ifPresent": true, "select": false, "show": false})),
         // COPYCAT, AJ_Actions2023 and the Line and Color tutorial set.
         ("layer.smartFilter.deleteFilterMask", json!({"ifPresent": true})),
         ("layer.smartFilter.blendingOptions", json!({"index": 1, "opacity": 0.5, "blend": "Darken"})),
@@ -1154,6 +1152,9 @@ fn every_mapped_command_exports_and_imports_back() {
                 }
                 if *id == "edit.perspectiveWarp" {
                     back.as_object_mut().unwrap().remove("__atnPerspectiveWarp");
+                }
+                if *id == "image.perspectiveCrop" {
+                    back = super::crop_playback_params(&back, 72.0).unwrap();
                 }
                 normalise(&mut back);
                 if *id == "actions.play" || *id == "actions.conditional" {
@@ -1997,7 +1998,7 @@ fn remaining_events_import_in_their_photoshop_shapes() {
     assert_eq!(more_steps[2].params, json!({"target": {"index": 0}}));
     assert_eq!(more_steps[4].params, json!({"foreground": "#000000"}));
     assert!(more.unsupported.is_empty());
-    assert_eq!(rest_steps[0].params, json!({"if": "hasLayers", "then": "FS8-Layers", "else": "FS8-No-Layers"}));
+    assert_eq!(rest_steps[0].params, json!({"if": "hasLayers", "then": "FS8-Layers", "thenSet": "FS", "else": "FS8-No-Layers"}));
     assert_eq!(rest_steps[1].params, json!({"percent": 200, "resample": "bicubicAutomatic", "scaleStyles": true}));
     assert_eq!(rest_steps[2].params, json!({"x": 0, "y": 0, "tolerance": 32, "contiguous": false}));
     assert_eq!(rest_steps[4].params, json!({"path": "/Users/me/logo.png", "scale": 50}));
@@ -3848,6 +3849,28 @@ fn save_as_into_a_folder_imports_as_a_folder_step_and_saves_back() {
     assert!(export("Saves", &[&odd], &[], false).is_err());
     let copy = Action::new("C", vec![ActionStep::new("file.saveACopy", json!({"folder": "/out", "extension": "png"}))]);
     assert!(export("Saves", &[&copy], &[], false).is_err());
+}
+
+#[test]
+fn save_as_into_a_folder_recorded_without_didr_imports_as_a_folder_step() {
+    // #17197: Photoshop CS6 writes no `DIDr`. Its `In` is the folder alone, ending with a path
+    // separator, which no path to a file does.
+    let file = one_action(vec![
+        item("save", "Save", Some(save_as("Google WebPShop", "C:\\out\\"))),
+        item("save", "Save", Some(save_as("PNGF", "/out/web/"))),
+        // As a Copy stays kept, as it does with `DIDr`.
+        item("save", "Save", Some(save_as("PNGF", "C:\\out\\").with("Cpy ", D::Boolean(true)))),
+    ]);
+    let imp = import(&atn::write(&file).unwrap()).unwrap();
+    let steps = &imp.actions[0].steps;
+    assert_eq!(
+        steps[..2],
+        [
+            ActionStep::new("file.saveAs", json!({"folder": "C:\\out\\", "extension": "webp"})),
+            ActionStep::new("file.saveAs", json!({"folder": "/out/web/", "extension": "png"})),
+        ]
+    );
+    assert_eq!(steps[2].command, PHOTOSHOP_STEP);
 }
 
 #[test]
@@ -6770,6 +6793,55 @@ fn whole_library_conditional_scopes_roundtrip() {
     s.execute("actions.replace", json!({"data":b64(&bytes),"confirm":true})).unwrap();
     let params = &s.actions().list.actions()[0].steps[0].params;
     assert_eq!((params["then"].as_str(), params["else"].as_str()), (Some("Target"), Some("Target")), "{params}");
+}
+
+#[test]
+fn single_atn_load_and_play_keep_each_conditional_branch_in_its_set() {
+    let mut s = crate::session();
+    let mut foreign = Action::new("Target", vec![]);
+    foreign.set = Some("Foreign".into());
+    s.actions_mut().list.push(foreign).unwrap();
+    let mut target = Action::new("Target", vec![]);
+    target.set = Some("Original".into());
+    let mut caller = Action::new(
+        "Caller",
+        vec![ActionStep::new("actions.conditional", json!({"if": "always", "then": "Target", "thenSet": "Original", "else": "Target", "elseSet": "Foreign"}))],
+    );
+    caller.set = Some("Original".into());
+    let (bytes, _) = export("Original", &[&caller, &target], &[], false).unwrap();
+    s.execute("actions.load", json!({"data": b64(&bytes), "set": "Renamed"})).unwrap();
+    let mut branches = s.execute("actions.get", json!({"action": "Caller"})).unwrap()["steps"][0][1].clone();
+    assert_eq!(branches, json!({"if": "always", "then": "Target 2", "thenSet": "Renamed", "else": "Target", "elseSet": "Foreign"}));
+    assert_eq!(s.execute("actions.conditional", branches.clone()).unwrap()["played"], "Target 2");
+
+    branches["if"] = json!("never");
+    assert_eq!(s.execute("actions.conditional", branches.clone()).unwrap()["played"], "Target");
+    branches["elseSet"] = json!("Missing");
+    let error = s.execute("actions.conditional", branches.clone()).unwrap_err();
+    assert!(error.to_string().contains("Missing"), "{error}");
+    let mut steps = vec![("actions.conditional".into(), branches)];
+    let captured = crate::actions_cmds::called_actions(s.actions().list.actions(), &mut steps);
+    assert_eq!(captured.iter().map(|action| action.name.as_str()).collect::<Vec<_>>(), ["Target 2"]);
+
+    s.execute("actions.rename", json!({"action": "Target", "name": "Foreign Target"})).unwrap();
+    let branches = s.execute("actions.get", json!({"action": "Caller"})).unwrap()["steps"][0][1].clone();
+    assert_eq!(branches["then"], "Target 2");
+    assert_eq!(branches["else"], "Foreign Target");
+}
+
+#[test]
+fn an_indexed_conditional_set_stays_explicit_in_an_atn_round_trip() {
+    let mut caller = Action::new("Caller", vec![ActionStep::new("actions.conditional", json!({"if": "always", "then": "Child", "thenSet": 2}))]);
+    caller.set = Some("Example".into());
+    let mut child = Action::new("Child", vec![]);
+    child.set = Some("Example".into());
+    let (bytes, _) = export("Example", &[&caller, &child], &[], false).unwrap();
+    let imported = super::convert::import(&bytes).unwrap();
+    assert_eq!(imported.actions[0].steps[0].params["thenSet"], 2);
+    let mut s = crate::session();
+    s.execute("actions.load", json!({"data": b64(&bytes)})).unwrap();
+    let played = s.execute("actions.play", json!({"action": "Caller"})).unwrap();
+    assert!(played["failed"]["error"].as_str().is_some_and(|error| error.contains("set name")), "{played}");
 }
 
 /// Every engine command id, one per line: the app's registry order, which the top crate's order

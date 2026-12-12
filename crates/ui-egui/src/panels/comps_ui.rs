@@ -137,3 +137,7 @@ pub fn panel(app: &mut PhotocraftApp, ui: &mut egui::Ui) {
         }
     }
 }
+
+#[cfg(test)]
+#[path = "comps_panel_height_tests.rs"]
+mod comps_panel_height_tests;

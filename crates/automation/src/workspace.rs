@@ -666,6 +666,7 @@ pub fn authorize_engine_command(id: &str, params: &Value) -> Result<(), Automati
     }
     // Contents commands re-check the resolved source in the engine before any disk read.
     // Photoshop's embedded linked-layer blocks count as in-memory sources too.
+    // Stack Mode renders from layers already in the smart object; it never opens a path (#18298).
     let in_memory_smart_command = matches!(
         id,
         "layer.smartObjects.convertToSmartObject"
@@ -674,18 +675,18 @@ pub fn authorize_engine_command(id: &str, params: &Value) -> Result<(), Automati
             | "layer.smartObjects.saveContents"
             | "layer.smartObjects.exportSvg"
             | "layer.smartObjects.updateSvg"
-    );
+    ) || id.starts_with("layer.smartObjects.stackMode.");
     if (id.starts_with("layer.smartObjects.") && !in_memory_smart_command)
         || matches!(
             id,
             "pattern.import"
                 | "pattern.export"
                 | "edit.presets.migratePresets"
-                | "measurementLog.export"
                 | "layer.videoLayers.newVideoLayerFromFile"
                 | "layer.videoLayers.replaceFootage"
                 | "layer.videoLayers.reloadFrame"
         )
+        || (id == "measurementLog.export" && params.get("path").is_some())
         || command_uses_ambient_path(id, params)
         || profile_command_may_read_ambient(id, params)
         || preferences_may_grant_ambient_paths(id, params)
@@ -700,9 +701,10 @@ pub fn authorize_engine_command(id: &str, params: &Value) -> Result<(), Automati
 /// paths. Commands which implicitly resolve those settings are denied even
 /// when their request parameters contain no path. Fresh headless sessions
 /// cannot acquire such settings through the automation interface.
+/// The path-free Measurement Log CSV reply is available only to headless automation.
 pub fn authorize_desktop_engine_command(id: &str, params: &Value) -> Result<(), AutomationError> {
     authorize_engine_command(id, params)?;
-    if id.starts_with("image.mode.") {
+    if id.starts_with("image.mode.") || id == "measurementLog.export" {
         return Err(command_error(id));
     }
     Ok(())
@@ -723,6 +725,7 @@ fn params_contain_ambient_path(id: &str, params: &Value) -> bool {
     let keys: &[&str] = match id {
         "image.adjustments.colorLookup" | "layer.newAdjustmentLayer.colorLookup" | "layer.setAdjustment" => &["file"],
         "filter.distort.displace" => &["mapPath"],
+        "filter.lensCorrection" => &["profilePath"],
         "layer.quickExportAsPng"
         | "layer.exportAs"
         | "image.applyDataSet"
@@ -730,6 +733,8 @@ fn params_contain_ambient_path(id: &str, params: &Value) -> bool {
         | "layer.smartObjects.convertToLayers"
         | "layer.smartObjects.exportSvg"
         | "layer.smartObjects.updateSvg" => &["path"],
+        // The engine passes a linked smart object's file here before Stack Mode re-renders it (#18298).
+        id if id.starts_with("layer.smartObjects.stackMode.") => &["path"],
         "image.mode.rgb" | "image.mode.grayscale" | "image.mode.cmyk" | "image.mode.lab" => &["profile"],
         "edit.assignProfile" | "edit.convertToProfile" | "edit.profileInfo" | "view.proofSetup" | "view.gamutWarning" => &["profile"],
         // New Document's Color Profile (#321) can name an .icc file.
@@ -741,13 +746,13 @@ fn params_contain_ambient_path(id: &str, params: &Value) -> bool {
         params
             .get(*key)
             .and_then(Value::as_str)
-            .is_some_and(|value| if matches!(*key, "file" | "mapPath" | "path") { !value.is_empty() } else { looks_like_path(value) })
+            .is_some_and(|value| if matches!(*key, "file" | "mapPath" | "profilePath" | "path") { !value.is_empty() } else { looks_like_path(value) })
     })
 }
 
 fn profile_command_may_read_ambient(id: &str, params: &Value) -> bool {
     // Installed profiles scan OS and user directories even without a request path.
-    if matches!(id, "color.profileMismatch" | "edit.colorSettings" | "edit.installedProfiles" | "view.proofSetup") {
+    if matches!(id, "color.profileMismatch" | "edit.colorSettings" | "edit.importProfile" | "edit.installedProfiles" | "view.proofSetup") {
         return true;
     }
     // New Document skips exact `working` and `none`; the other working aliases resolve
@@ -797,12 +802,15 @@ fn command_uses_ambient_path(id: &str, params: &Value) -> bool {
         | "plugin.install"
         | "swatches.import"
         | "style.presets.importAsl"
-        | "layer.layerStyle.contours.load" => {
+        | "layer.layerStyle.contours.load"
+        | "curves.presets.load" => {
             // `data` wins over `path` in these commands; any `path` without it reads the filesystem.
             params.get("data").is_none() && params.get("path").is_some()
         }
         // With a `path` the file is written there; without one the bytes come back as `data`.
-        "actions.save" | "swatches.export" | "style.presets.exportAsl" | "layer.layerStyle.contours.save" => params.get("path").is_some(),
+        "actions.save" | "swatches.export" | "style.presets.exportAsl" | "layer.layerStyle.contours.save" | "curves.presets.save" => {
+            params.get("path").is_some()
+        }
         // Shortcut sets: a .kys read or written by path, or a Summarize page written by path.
         "edit.keyboardShortcuts" => {
             params.get("path").is_some() || ["importKys", "exportKys", "summarize"].iter().any(|k| params.get(*k).and_then(|v| v.get("path")).is_some())
@@ -896,3 +904,7 @@ impl Drop for ExportSequence {
 
 #[cfg(test)]
 mod tests;
+
+#[cfg(test)]
+#[path = "workspace/stack_mode_allowed_tests.rs"]
+mod stack_mode_allowed_tests;

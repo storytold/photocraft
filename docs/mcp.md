@@ -52,7 +52,8 @@ restarts or moves to another port.
 - **`--bridge` (or `PHOTOCRAFT_CONTROL_PORT`):** a `photocraft --control` app, as before.
 
 A session that went headless stays headless until the MCP client restarts it, so documents don't
-move under the agent. In the Flatpak the connection needs
+move under the agent. Save any headless work you want to keep before restarting the session.
+In the Flatpak the connection needs
 `flatpak override --user --share=network ai.storyteller.photocraft`.
 
 When `mcp` starts the app, macOS goes through LaunchServices (`open -a`) and Windows through
@@ -180,9 +181,11 @@ protocol messages. For `serve`, explicit credential flags require `--port` (or
 
 ## Tools and resources
 
-- `command_list`: discover engine ids, parameter docs and current enabled state; accepts
-  `filter` and `enabled_only`. Returns a bare JSON array of
-  `{id, label, menu, shortcut, params, enabled, disabledReason, needsDocument}` objects (see
+- `command_list`: start with `{"compact": true}` for `{id, label, enabled}` rows, then
+  request `{"id": "layer.new.layer"}` for one full row with its parameter docs and disabled
+  reason. Every mode returns a bare JSON array. An exact id with no match returns `[]`.
+  The default still returns `{id, label, menu, shortcut, params, enabled, disabledReason,
+  needsDocument}` rows. `filter` and `enabled_only` work with either row format (see
   [Command list replies](control-protocol.md#command-list-replies)).
 - `command_run`: `id`, optional `params` and `wait`. Command parameters remain engine-defined.
 - `command_batch`: ordered `steps`, optional `stop_on_error` (default true); stops at the first

@@ -1,9 +1,10 @@
 //! Image › Mode › Multichannel, and conversions out of it.
 //!
-//! A Multichannel document has no layers: its image is a set of ink channels, kept as spot
-//! channels in [`Document::channels`] (value = ink density, 1 = solid; the compositor prints them
-//! over white, see `photocraft_compose::multichannel`). Like Photoshop the conversion flattens and
-//! turns each colour channel into an ink:
+//! A Multichannel document's image is a set of ink channels, kept as spot channels in
+//! [`Document::channels`] (value = ink density, 1 = solid; the compositor prints them over white,
+//! see `photocraft_compose::multichannel`). The conversion retains a locked Background row with
+//! no pixels of its own, so it does not cover those inks. Like Photoshop the conversion flattens
+//! and turns each colour channel into an ink:
 //!
 //! * RGB → Cyan, Magenta, Yellow (the red, green and blue data read as ink: density = 1 − value);
 //! * CMYK → Cyan, Magenta, Yellow, Black (the plates as they are);
@@ -151,9 +152,14 @@ fn to_multichannel(s: &mut Session, _p: &Value) -> Result<Value> {
             channels.push(ch);
         }
         doc.channels = channels;
-        doc.layers.clear();
-        *active = None;
         doc.mode = ColorMode::Multichannel;
+        // The image stays in its channels. An opaque layer would cover the compositor's ink
+        // backdrop, so the Background row uses a sparse, transparent surface at this depth.
+        let mut background = Layer::raster("Background", doc.pixel_format());
+        background.locks.transparency = true;
+        background.locks.position = true;
+        *active = Some(background.id);
+        doc.layers = vec![background].into();
         doc.quick_mask = None;
         doc.color_table = None;
         doc.duotone = None;
@@ -259,6 +265,11 @@ pub fn ink_names(doc: &Document) -> Vec<String> {
     doc.channels.iter().filter(|c| c.spot.is_some()).map(|c| c.name.clone()).collect()
 }
 
+/// The ink (spot) channels of a Multichannel image, in order, to write into.
+pub fn inks_mut(doc: &mut Document) -> impl Iterator<Item = &mut Surface> {
+    doc.channels.iter_mut().filter(|c| c.spot.is_some()).map(|c| &mut c.surface)
+}
+
 pub fn specs() -> Vec<CommandSpec> {
     vec![CommandSpec {
         id: "image.mode.multichannel",
@@ -274,3 +285,7 @@ pub fn specs() -> Vec<CommandSpec> {
 
 #[cfg(test)]
 mod tests;
+
+#[cfg(test)]
+#[path = "multichannel_background_tests.rs"]
+mod background_tests;

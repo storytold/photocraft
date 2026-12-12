@@ -192,11 +192,24 @@ pub struct Shard {
     pub binaries: BTreeSet<String>,
     /// The split binaries among them, with the parts of their tests this shard runs.
     pub parts: BTreeMap<String, Vec<Part>>,
+    /// Advisory scheduling hints. The filter and archive membership never read them.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub prioritized: Vec<PriorityTest>,
     /// Estimated test-seconds, for the log.
     pub seconds: f64,
 }
 
+#[derive(Debug, Clone, PartialEq, Eq, PartialOrd, Ord, Serialize, Deserialize)]
+pub struct PriorityTest {
+    pub binary: String,
+    pub name: String,
+}
+
 impl Shard {
+    pub fn contains_test(&self, test: &PriorityTest) -> bool {
+        self.binaries.contains(&test.binary) && self.parts.get(&test.binary).is_none_or(|parts| parts.iter().any(|part| part.matches(&test.name)))
+    }
+
     /// The filterset that keeps the split binaries to this shard's parts; `None` when the shard runs
     /// whole binaries only.
     pub fn filter(&self) -> Option<String> {
@@ -543,7 +556,7 @@ bin\twindows\tui\t6\t600
         let shard = Shard {
             binaries: ["ui".to_string(), "e".to_string()].into(),
             parts: [("ui".to_string(), vec![Part::Module("a::b".into()), Part::Test("top".into())])].into(),
-            seconds: 0.0,
+            ..Shard::default()
         };
         assert_eq!(shard.filter().unwrap(), "not (binary_id(=ui)) | (binary_id(=ui) & (test(/^a::b::/) | test(=top)))");
         assert_eq!(shard.archive_filter(), "binary_id(=e) | binary_id(=ui)");

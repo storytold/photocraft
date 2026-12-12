@@ -101,6 +101,72 @@ fn load_selection_operations_and_invert() {
     assert_eq!(sel_at(&s, 25, 5), 1.0);
 }
 
+/// Paints the 40 × 20 background with neutral greys, `grey(x)` in column `x` (`edit.fill` is
+/// engine-paint's, not in this crate's session).
+fn paint_greys(s: &mut Session, grey: impl Fn(usize) -> f32) {
+    let d = s.active_mut().unwrap();
+    let id = d.active_layer.unwrap();
+    let surf = std::sync::Arc::make_mut(d.doc_mut()).layer_mut(id).unwrap().surface_mut().unwrap();
+    let n = surf.format().channels();
+    let mut px = vec![1.0; 40 * 20 * n];
+    for (i, p) in px.chunks_exact_mut(n).enumerate() {
+        p[..3].fill(grey(i % 40));
+    }
+    surf.write_region(Rect::new(0, 0, 40, 20), &px);
+}
+
+#[test]
+fn intersecting_the_composite_luminosity_with_itself_narrows_it_toward_the_whites() {
+    // Luminosity masks: ⌘-click the composite, then ⌘⇧⌥-click it again and again. Each step multiplies the
+    // selection by the luminosity, so it narrows to brighter tones while white stays fully selected; Select All
+    // minus the lights minus the darks leaves the midtones. Min / max combining left the first unchanged and the
+    // second empty.
+    for depth in [8, 16] {
+        let mut s = session_depth(depth);
+        // Neutral greys from black (x 0) to white (x 39).
+        paint_greys(&mut s, |x| x as f32 / 39.0);
+        let load = |s: &mut Session, operation: &str, invert: bool| {
+            s.execute("select.loadSelection", json!({"channel": "composite", "operation": operation, "invert": invert})).unwrap();
+            (0..40).map(|x| sel_at(s, x, 5)).collect::<Vec<f32>>()
+        };
+        let lights = load(&mut s, "new", false);
+        let lights2 = load(&mut s, "intersect", false);
+        let lights3 = load(&mut s, "intersect", false);
+        let step = 1.0 / 255.0 + 1e-6;
+        for x in 1..39 {
+            assert!(lights2[x] < lights[x] && lights3[x] <= lights2[x], "depth {depth}, x {x}: each step selects every grey less");
+            assert!((lights2[x] - lights[x] * lights[x]).abs() <= step, "depth {depth}, x {x}: the step multiplies by the luminosity");
+        }
+        assert!(lights3[20] < lights2[20], "depth {depth}: a middle grey keeps narrowing");
+        assert!([&lights, &lights2, &lights3].iter().all(|l| l[39] == 1.0 && l[0] == 0.0), "depth {depth}: white stays selected, black never is");
+        s.execute("select.all", json!({})).unwrap();
+        let darks = load(&mut s, "subtract", false);
+        assert!(darks[0] == 1.0 && darks[39] == 0.0 && darks[20] > 0.4, "depth {depth}: Select All minus the lights is the darks");
+        let mids = load(&mut s, "subtract", true);
+        assert!(mids[0] == 0.0 && mids[39] == 0.0, "depth {depth}: the midtones hold neither black nor white");
+        assert!(mids[20] > 0.2 && mids[20] > mids[5] && mids[20] > mids[34], "depth {depth}: they peak at the middle grey");
+    }
+}
+
+#[test]
+fn the_composite_loads_its_luminosity_in_the_working_gray() {
+    // ⌘-click on the composite converts it into Color Settings › Gray, as Photoshop does: a dot gain gray selects a
+    // middle grey clearly less than Gray Gamma 2.2 (about half), so the 50 % ants move with the setting. Inverting
+    // inverts that gray, not each colour plane before the conversion.
+    let load = |gray: &str, invert: bool| {
+        let mut s = session();
+        s.execute("edit.colorSettings", json!({"workingGray": gray})).unwrap();
+        paint_greys(&mut s, |_| 128.0 / 255.0);
+        s.execute("select.loadSelection", json!({"channel": "composite", "invert": invert})).unwrap();
+        sel_at(&s, 5, 5)
+    };
+    let (gamma, dot_gain) = (load("gray-gamma-2.2", false), load("dot-gain-20-compat", false));
+    assert!((gamma - 0.5).abs() < 0.03, "Gray Gamma 2.2: a middle grey is about half selected ({gamma})");
+    assert!(dot_gain < gamma - 0.05, "a dot gain gray selects it less ({dot_gain} vs {gamma})");
+    let inverted = load("dot-gain-20-compat", true);
+    assert!((inverted - (1.0 - dot_gain)).abs() <= 1.0 / 255.0 + 1e-6, "inverted: {inverted} vs 1 - {dot_gain}");
+}
+
 #[test]
 fn channel_management_and_view_state() {
     let mut s = session();

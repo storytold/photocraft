@@ -77,6 +77,37 @@ fn cropped_bands_match_dense_writeback_with_defaults_and_short_masks() {
 }
 
 #[test]
+fn scaled_combining_narrows_partial_coverage_and_keeps_hard_edges() {
+    use crate::selection::combine_scaled;
+    let area = Rect::new(0, 0, 256, 256);
+    let prev: Vec<f32> = (0..65536).map(|i| (i / 256) as f32 / 255.0).collect();
+    let mask: Vec<f32> = (0..65536).map(|i| (i % 256) as f32 / 255.0).collect();
+    let gray8 = crate::selection::mask_to_surface(&prev, area);
+    // An unusual (float) selection surface takes the float path; it must agree with the byte path everywhere.
+    let mut float = Surface::new(PixelFormat::new(ColorMode::Grayscale, SampleType::F32, false));
+    float.write_region(area, &prev);
+    for mode in MODES {
+        let scaled = combine_scaled(Some(&gray8), &mask, area, mode);
+        assert_eq!(scaled, combine_scaled(Some(&float), &mask, area, mode), "{mode:?}: float and byte paths");
+        let scaled = mask_from_surface(scaled.as_ref(), area);
+        let tools = mask_from_surface(combine(Some(&gray8), &mask, area, mode).as_ref(), area);
+        for (i, ((&p, &m), (&s, &t))) in prev.iter().zip(&mask).zip(scaled.iter().zip(&tools)).enumerate() {
+            if m == 0.0 || m == 1.0 {
+                assert_eq!(s, t, "{mode:?} {i}: a fully selected or unselected pixel combines as the tools do");
+                continue;
+            }
+            match mode {
+                SelectionMode::Add => assert!(s >= t, "{mode:?} {i}: adding partial coverage keeps at least the larger one"),
+                SelectionMode::Subtract => assert!(s >= t, "{mode:?} {i}: subtracting scales the selection, never below the difference"),
+                SelectionMode::Intersect if p == m && p > 0.0 => assert!(s < p, "{mode:?} {i}: intersecting a partial selection with itself narrows it"),
+                SelectionMode::Intersect => assert!(s <= t, "{mode:?} {i}: intersecting keeps no more than the smaller one"),
+                SelectionMode::Replace => assert_eq!(s, t),
+            }
+        }
+    }
+}
+
+#[test]
 fn unusual_selection_formats_keep_their_float_behavior() {
     let area = Rect::new(-2, -1, 3, 2);
     for sample in SampleType::ALL {

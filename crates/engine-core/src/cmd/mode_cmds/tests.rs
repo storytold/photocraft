@@ -649,7 +649,7 @@ fn bitmap_custom_pattern_accepts_compact_pattern_past_full_rgba_limit() {
     let mut surface = photocraft_raster::Surface::new(PixelFormat::RGBA8);
     surface.write_pixel(0, 0, &[0., 0., 0., 1.]);
     surface.write_pixel(w as i32 - 1, h as i32 - 1, &[0., 0., 0., 1.]);
-    let pattern = photocraft_doc::Pattern { id: "compact".into(), name: "Compact".into(), width: w, height: h, surface };
+    let pattern = photocraft_doc::Pattern { id: "compact".into(), name: "Compact".into(), width: w, height: h, source_mode: None, source_table: None, surface };
     assert!(pattern.is_paintable());
     assert!(pattern.pixel_count() * 16 > photocraft_doc::pattern::MAX_WORKING_BYTES);
     s.edit("pattern", |doc, _| {
@@ -675,6 +675,8 @@ fn bitmap_custom_pattern_rejects_excessive_ranking_workspace_before_reading_pixe
         name: "Large rank".into(),
         width: 6000,
         height: 5000,
+        source_mode: None,
+        source_table: None,
         surface: photocraft_raster::Surface::new(PixelFormat::RGBA8),
     };
     assert!(pattern.is_paintable());
@@ -875,7 +877,8 @@ fn bitmap_in_bands_matches_one_full_canvas_conversion() {
         let v = ((x % 61) as f32 / 61.0 * 0.6 + (y as f32 / 300.0) * 0.4).fract();
         [v, v, v, 1.0]
     });
-    add_pattern(&mut s, "Cells", 3, 2, &[10, 200, 90, 250, 150, 40]);
+    // Three pattern rows do not divide the 256-row band: restarting at its edge changes the result.
+    add_pattern(&mut s, "Cells", 3, 3, &[10, 200, 90, 250, 150, 40, 70, 220, 120]);
     let cases = [
         ("threshold", None, Some(BitmapMethod::Threshold)),
         ("pattern", None, Some(BitmapMethod::Pattern)),
@@ -1030,8 +1033,9 @@ fn duotone_to_colour_modes_keeps_the_ink_colours() {
                         o[..target.color_channels()].to_vec()
                     };
                     // The display's gradient map samples the inks at 33 stops; dark CMYK
-                    // separations magnify that a little.
-                    let tol = if target == ColorMode::Cmyk { 0.03 } else { 0.02 };
+                    // separations magnify that a little, more so with the trilinear Lab tables
+                    // of craft-libs#4055.
+                    let tol = if target == ColorMode::Cmyk { 0.035 } else { 0.02 };
                     for (g, w) in got.iter().zip(&want) {
                         assert!((g - w).abs() < tol, "{ctx} x={x}: got {got:?}, want {want:?}");
                     }

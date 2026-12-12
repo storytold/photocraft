@@ -55,7 +55,10 @@ pub mod shortcut_sets;
 mod slots;
 pub mod snap;
 mod state;
-pub use variables_cmds::{DATA_SET_FILE_MISSING, DATA_SET_LAYER_LOCKED, data_set_preview, export_data_sets_with, import_data_sets_text};
+pub use variables_cmds::{
+    DATA_SET_FILE_MISSING, DATA_SET_LAYER_LOCKED, DataSetsExportReport, StoppedDataSet, data_set_preview, export_data_sets_report_with, export_data_sets_with,
+    import_data_sets_text,
+};
 pub use video_cmds::render_video_with;
 
 use std::sync::Arc;
@@ -71,7 +74,7 @@ pub use photocraft_paint::BrushSettings;
 
 pub mod cmd;
 mod doc_state;
-mod error;
+pub mod error;
 mod install;
 pub mod registry;
 mod session;
@@ -81,7 +84,6 @@ pub use cmd as commands;
 pub use cmd::actions_cmds;
 pub use cmd::actions_edit_cmds;
 pub use cmd::adjust_cmds;
-pub use cmd::align_cmds;
 pub use cmd::analysis_cmds;
 pub use cmd::artboard_cmds;
 pub use cmd::atn_cmds;
@@ -91,7 +93,6 @@ pub use cmd::brush_preset_cmds;
 pub use cmd::channel_cmds;
 pub use cmd::color_cmds;
 pub use cmd::color_to_alpha_cmds;
-pub use cmd::comps_cmds;
 pub use cmd::contour_lib_cmds;
 pub use cmd::cutout_cmds;
 pub use cmd::distort_cmds;
@@ -117,22 +118,18 @@ pub use cmd::history_select_cmds;
 pub use cmd::history_source_cmds;
 pub use cmd::image_cmds;
 pub use cmd::layer_copy_cmds;
-pub use cmd::layer_css_cmds;
 pub use cmd::layer_label_cmds;
 pub use cmd::layer_list_cmds;
 pub use cmd::layer_mask_props_cmds;
 pub use cmd::layer_menu_cmds;
 pub use cmd::layer_multi_cmds;
 pub use cmd::layer_nav_cmds;
-pub use cmd::layer_xmp_cmds;
 pub use cmd::lens_cmds;
 pub use cmd::magnetic_cmds;
 pub use cmd::mask_view_cmds;
 pub use cmd::migrate_cmds;
 pub use cmd::mode_cmds;
 pub use cmd::multichannel_cmds;
-pub use cmd::notes_cmds;
-pub use cmd::path_edit_cmds;
 pub use cmd::pattern_cmds;
 pub use cmd::pattern_fill_cmds;
 pub use cmd::perspective_crop_cmds;
@@ -140,14 +137,12 @@ pub use cmd::photo_cmds;
 pub use cmd::plugin_cmds;
 pub use cmd::preset_import_cmds;
 pub use cmd::print_cmds;
-pub use cmd::rasterize_style_cmds;
 pub use cmd::render_cmds;
 pub use cmd::sample_cmds;
 pub use cmd::select_extra_cmds;
 pub use cmd::selection_cmds;
 pub use cmd::slice_cmds;
 pub use cmd::smart_cmds;
-pub use cmd::smart_svg_cmds;
 pub use cmd::smartselect_cmds;
 pub use cmd::solid_fill_cmds;
 pub use cmd::style_asl_cmds;
@@ -155,14 +150,9 @@ pub use cmd::swatch_cmds;
 pub use cmd::symmetry_cmds;
 pub use cmd::timeline_cmds;
 pub use cmd::transform_cmds;
-pub use cmd::trap_cmds;
-pub use cmd::type_area_cmds;
-pub use cmd::type_caret_cmds;
 pub use cmd::type_cmds;
 pub use cmd::type_extra_cmds;
-pub use cmd::type_mask_cmds;
 pub use cmd::type_spell_cmds;
-pub use cmd::type_styles_cmds;
 pub use cmd::variables_cmds;
 pub use cmd::vector_cmds;
 pub use cmd::video_cmds;
@@ -197,6 +187,16 @@ pub fn pixels_mut(l: &mut photocraft_doc::Layer) -> Result<&mut photocraft_raste
 }
 
 /// The active document's active layer, for `enabled` predicates.
+/// Why a pixel edit is refused when the active layer is the empty Background row of a Multichannel
+/// document ([`photocraft_doc::Document::is_multichannel_inks_only`]): the image lives in the ink
+/// channels, and that row never shows a pixel, so an edit of it would report success and change
+/// nothing (#18164). A targeted channel is edited instead.
+pub fn ink_background_refusal(s: &Session) -> Option<&'static str> {
+    let d = s.active()?;
+    (d.doc.is_multichannel_inks_only() && d.active_layer.is_some_and(|id| d.doc.is_background(id)))
+        .then_some("the image of a Multichannel document is in its channels; target a channel to edit it")
+}
+
 pub fn active_layer_of(s: &Session) -> std::result::Result<&photocraft_doc::Layer, String> {
     let d = s.active().ok_or("no document open")?;
     d.active_layer.and_then(|id| d.doc.layer(id)).ok_or_else(|| "no active layer".into())
@@ -237,7 +237,12 @@ pub struct Session {
     /// Text layer changed by the last journal entry, for folding Type tool keystrokes.
     typed_layer: Option<(photocraft_doc::DocId, LayerId)>,
     /// Coalescing key of the command being executed.
-    coalesce_request: Option<String>,
+    pub coalesce_request: Option<String>,
+    /// Set by the Type tools only while their gesture makes the layer a typing session edits
+    /// (#17921). `type.create` is refused in Indexed Color, Bitmap and Multichannel documents, but
+    /// the tools still edit and show their text on that working layer there, and their commit
+    /// decides what it becomes. No command, action, script or automation request sets it.
+    pub type_tool_working_layer: bool,
     /// The outer action's original document/history states, independent of command transactions.
     action_history: Option<action_history::ActionHistory>,
     /// Weak leases expire when every copy of a suspended continuation is abandoned.
@@ -248,11 +253,12 @@ pub struct Session {
     /// Pixels copied with Edit › Copy / Cut (shared by all documents, like Photoshop).
     pub clipboard: craft_tracked::Tracked<Option<state::Clip>>,
     /// Layer › Layer Style › Copy Layer Style: the effects and the Blending Options
-    /// ([`CopiedStyle`]: blend mode, fill opacity, Advanced Blending, Blend If, channels).
+    /// ([`CopiedStyle`]: layer opacity, blend mode, fill opacity, Advanced Blending, Blend If, channels).
     pub style_clipboard: craft_tracked::Tracked<Option<CopiedStyle>>,
     /// Shape path context menu: copied vector fill and stroke styles.
     pub path_fill_clipboard: Option<photocraft_doc::Fill>,
-    pub path_stroke_clipboard: Option<photocraft_doc::ShapeStroke>,
+    /// Complete stroke and the source layer's Align Edges setting.
+    pub path_stroke_clipboard: Option<(photocraft_doc::ShapeStroke, bool)>,
     /// Open Edit Contents documents and the smart objects they update.
     pub smart_links: Vec<state::SmartLink>,
     /// Type › Save Default Type Styles: character and paragraph style new type layers start from.
@@ -339,9 +345,19 @@ pub struct Session {
 }
 
 #[cfg(test)]
+mod bitmap_new_channel_tests;
+#[cfg(test)]
+mod bitmap_quick_mask_tests;
+#[cfg(test)]
 mod embed_all_linked_tests;
 #[cfg(test)]
 mod fill_layer_mode_tests;
+#[cfg(test)]
+mod locked_group_child_message_tests;
+#[cfg(test)]
+mod new_layer_name_counter_tests;
+#[cfg(test)]
+mod quick_mask_history_name_tests;
 
 #[cfg(test)]
 mod second_keys_zoom_actions_tests;

@@ -493,6 +493,10 @@ pub type CapsLockFn = Box<dyn FnMut() -> bool>;
 /// Called once per frame; `None` when the window is decorated or the platform needs no fixing.
 pub type WindowFrameFn = Box<dyn FnMut()>;
 
+/// Corrects the window state eframe has just put in its storage, given whether the window was maximized in Standard
+/// Screen Mode. Called on each of eframe's saves.
+pub type SaveWindowFn = Box<dyn FnMut(&mut dyn eframe::Storage, bool)>;
+
 /// Whether the physical primary mouse button is down now, read from the OS. A move of a floating document window by
 /// its title bar runs in the OS (its hit test answers the caption), so the app never sees the press or the release;
 /// the button going up ends the move (#16415).
@@ -540,6 +544,8 @@ pub struct Services {
     pub file_dialog: Option<FileDialogFn>,
     /// Write bytes to a path (native) or trigger a download (web).
     pub write: Option<WriteFn>,
+    /// Publish a new file on the desktop, leaving any occupied destination intact.
+    pub write_new: Option<WriteFn>,
     /// Size and modification time of a file (native); `None` on the web, where Save never
     /// writes back to a file.
     pub file_stamp: Option<FileStampFn>,
@@ -650,6 +656,9 @@ pub struct Services {
     /// (Windows custom title bar, #2246). Called once per frame; `None` when the window is
     /// decorated or the platform needs no fixing.
     pub window_frame: Option<WindowFrameFn>,
+    /// Keeps full screen out of the saved window state, so every launch opens in Standard Screen Mode's window
+    /// (desktop, #19901). `None` where eframe saves no window.
+    pub save_window: Option<SaveWindowFn>,
     /// Physical right mouse button or pen barrel button currently down.
     pub right_button_down: Option<RightButtonDownFn>,
     /// Physical primary mouse button currently down (Windows): ends an OS move of a floating document window.

@@ -39,8 +39,45 @@ pub fn combine_band(old: Option<&Surface>, mask: &[f32], band: Rect, mode: Selec
     (out.tile_count() > 0).then_some(out)
 }
 
+/// How two 8-bit coverages meet where both are partial. Fully selected and unselected pixels
+/// combine the same way under both.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(super) enum Arithmetic {
+    /// The selection tools': Add keeps the larger coverage, Subtract takes the clipped
+    /// difference and Intersect keeps the smaller.
+    Extremes,
+    /// A channel loaded as a selection (Photoshop's channel arithmetic): Add screens
+    /// (`a + b − a·b`), Subtract keeps what the new coverage leaves (`a·(1 − b)`) and Intersect
+    /// multiplies (`a·b`). Intersecting a partial selection with itself narrows it.
+    Scaled,
+}
+
+impl Arithmetic {
+    pub(super) fn apply(self, mode: SelectionMode, prev: u8, new: u8) -> u8 {
+        match (self, mode) {
+            (_, SelectionMode::Replace) => new,
+            (Arithmetic::Extremes, SelectionMode::Add) => prev.max(new),
+            (Arithmetic::Extremes, SelectionMode::Subtract) => prev.saturating_sub(new),
+            (Arithmetic::Extremes, SelectionMode::Intersect) => prev.min(new),
+            (Arithmetic::Scaled, SelectionMode::Add) => u8::MAX - mul8(u8::MAX - prev, u8::MAX - new),
+            (Arithmetic::Scaled, SelectionMode::Subtract) => mul8(prev, u8::MAX - new),
+            (Arithmetic::Scaled, SelectionMode::Intersect) => mul8(prev, new),
+        }
+    }
+}
+
+/// `a·b / 255` rounded to the nearest byte, exactly, for every pair of bytes.
+pub(super) fn mul8(a: u8, b: u8) -> u8 {
+    let t = u32::from(a) * u32::from(b) + 128;
+    u8::try_from((t + (t >> 8)) >> 8).unwrap_or(u8::MAX)
+}
+
 pub(super) fn gray8(old: Option<&Surface>, mask: &[f32], area: Rect, mode: SelectionMode, keep_outside: bool) -> Option<Surface> {
-    build(old, area, mode, keep_outside, |i| coverage8(mask.get(i).copied().unwrap_or(0.0)))
+    gray8_with(old, mask, area, mode, keep_outside, Arithmetic::Extremes)
+}
+
+pub(super) fn gray8_with(old: Option<&Surface>, mask: &[f32], area: Rect, mode: SelectionMode, keep_outside: bool, arithmetic: Arithmetic) -> Option<Surface> {
+    build(old, area, mode, keep_outside, arithmetic, |i| coverage8(mask.get(i).copied().unwrap_or(0.0)))
 }
 
 pub(super) fn gray8_bytes(old: Option<&Surface>, mask: &[u8], area: Rect, mode: SelectionMode) -> Option<Surface> {
@@ -48,10 +85,17 @@ pub(super) fn gray8_bytes(old: Option<&Surface>, mask: &[u8], area: Rect, mode: 
     if area.is_empty() {
         return if keep { old.cloned().filter(|s| !s.content_bounds().is_empty()) } else { None };
     }
-    build(old, area, mode, keep, |i| mask.get(i).copied().unwrap_or(0))
+    build(old, area, mode, keep, Arithmetic::Extremes, |i| mask.get(i).copied().unwrap_or(0))
 }
 
-fn build(old: Option<&Surface>, area: Rect, mode: SelectionMode, keep_outside: bool, sample: impl Fn(usize) -> u8 + Sync) -> Option<Surface> {
+fn build(
+    old: Option<&Surface>,
+    area: Rect,
+    mode: SelectionMode,
+    keep_outside: bool,
+    arithmetic: Arithmetic,
+    sample: impl Fn(usize) -> u8 + Sync,
+) -> Option<Surface> {
     let mut out = if keep_outside { old.cloned().unwrap_or_else(|| Surface::new(PixelFormat::GRAY8)) } else { Surface::new(PixelFormat::GRAY8) };
     let default = old.and_then(|s| s.default_bytes().first()).copied().unwrap_or(0);
     let out_default = out.default_bytes().first().copied().unwrap_or(0);
@@ -77,12 +121,7 @@ fn build(old: Option<&Surface>, area: Rect, mode: SelectionMode, keep_outside: b
             for (i, d) in dst.iter_mut().enumerate() {
                 let new = start.and_then(|j| j.checked_add(i)).map(&sample).unwrap_or(0);
                 let prev = src.and_then(|s| s.get(i)).copied().unwrap_or(default);
-                *d = match mode {
-                    SelectionMode::Replace => new,
-                    SelectionMode::Add => prev.max(new),
-                    SelectionMode::Subtract => prev.saturating_sub(new),
-                    SelectionMode::Intersect => prev.min(new),
-                };
+                *d = arithmetic.apply(mode, prev, new);
             }
         }
         let (lo, hi) = tile.bytes().iter().fold((u8::MAX, 0u8), |(lo, hi), b| (lo.min(*b), hi.max(*b)));
