@@ -612,7 +612,7 @@ pub use shortcuts::{
 use store::read_lenient;
 pub use store::{InvalidPref, PREFS_VERSION, PrefsStore, read_section};
 pub use validate::{
-    HIDDEN_UNTIL_IMPLEMENTED, LINUX_ONLY, SECTIONS, choices, gpu_adapter_matches, gridline_range, is_color, is_hidden, normalize_global_light, parse_hex, range,
+    HIDDEN_UNTIL_IMPLEMENTED, LINUX_ONLY, MAX_DATA_POINT_PRESETS, SECTIONS, choices, gpu_adapter_matches, gridline_range, is_color, is_hidden, normalize_global_light, parse_hex, range,
 };
 #[path = "prefs/theme_ids.rs"]
 pub mod theme_ids;
@@ -1889,6 +1889,9 @@ pub struct Preferences {
     pub toolbar: ToolbarCustomization,
     /// Edit > Customize Save Dialog File Formats, in the user's order in each list.
     pub save_formats: save_formats::SaveFormats,
+    /// Image › Analysis › Select Data Points: the chosen data points saved under a name (#16524), name → keys
+    /// in Measurement Log column order.
+    pub data_point_presets: BTreeMap<String, Vec<String>>,
     /// Edit › Check Spelling: words added to the dictionary ("Add").
     pub user_dictionary: Vec<String>,
     /// Saved layouts by name from before the framework's workspace set: read once, when the
@@ -2051,6 +2054,9 @@ impl Preferences {
         // Checked on the decoded result, so setting the list, `rawDefaults` or the whole store is covered alike.
         if next.raw_defaults.workflow_presets != self.raw_defaults.workflow_presets {
             validate::check_workflow_presets(&next.raw_defaults.workflow_presets)?;
+        }
+        if next.data_point_presets.len() > self.data_point_presets.len() {
+            validate::check_data_point_presets(&next.data_point_presets)?;
         }
         *self = next;
         Ok(())
