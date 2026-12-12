@@ -450,6 +450,29 @@ fn apply_char_features(s: &mut CharStyle, p: &Value) -> bool {
     any
 }
 
+/// Character fields that a copied run replaces exactly instead of merging with the caret's style.
+#[derive(serde::Deserialize)]
+#[serde(rename_all = "camelCase", deny_unknown_fields)]
+struct PastedCharStyle {
+    font_style: String,
+    postscript_name: Option<String>,
+    features: Vec<FontFeature>,
+    variations: Vec<FontVariation>,
+    rotate_roman: bool,
+    style_sheet: Option<photocraft_doc::text_styles::CharacterStyleDef>,
+}
+
+impl PastedCharStyle {
+    fn apply(&self, style: &mut CharStyle, destination_sheet: Option<u32>) {
+        style.font_style.clone_from(&self.font_style);
+        style.postscript_name.clone_from(&self.postscript_name);
+        style.features.clone_from(&self.features);
+        style.variations.clone_from(&self.variations);
+        style.rotate_roman = self.rotate_roman;
+        style.style_sheet = destination_sheet;
+    }
+}
+
 const DIGIT_NAMES: &str = "asTyped, western, contextual, devanagari, bengali, gurmukhi, gujarati, odia, tamil, telugu, kannada, malayalam";
 
 /// The digit style named `v` (the `digits` key of the type commands).
@@ -1127,7 +1150,7 @@ pub fn specs() -> Vec<CommandSpec> {
             label: "Edit Type",
             menu: &[],
             shortcut: None,
-            params: r##"{"layer":id?,"text":str? (replace all, styles kept),"replace":{"start":char,"end":char,"text":str}?,"runs":[{"start":char,"end":char,…character keys}]?,"box":[x,y,w,h]? (to paragraph text),"point":[x,y]? (to point text),"move":[dx,dy]?,"transform":[a,b,c,d,e,f]?,"antialias":"none|sharp|crisp|strong|smooth"?,"name":str?,"kerning":1/1000em|"metrics"|"optical"|"off"? (with "range":[startChar,endChar]?, default all),"kernPair":{"at":caretChar,"by":1/1000em}? (Alt+←/→: the pair before the caret becomes manual, its current kerning + by)}"##,
+            params: r##"{"layer":id?,"text":str? (replace all, styles kept),"replace":{"start":char,"end":char,"text":str}?,"runs":[{"start":char,"end":char,"pastedStyle":json?,…character keys}]?,"box":[x,y,w,h]? (to paragraph text),"point":[x,y]? (to point text),"move":[dx,dy]?,"transform":[a,b,c,d,e,f]?,"antialias":"none|sharp|crisp|strong|smooth"?,"name":str?,"kerning":1/1000em|"metrics"|"optical"|"off"? (with "range":[startChar,endChar]?, default all),"kernPair":{"at":caretChar,"by":1/1000em}? (Alt+←/→: the pair before the caret becomes manual, its current kerning + by)}"##,
             enabled: has_doc,
             journal: true,
             run: |s, p| {
@@ -1135,7 +1158,9 @@ pub fn specs() -> Vec<CommandSpec> {
                 let name = p.get("name").and_then(Value::as_str).map(str::to_string);
                 check_kerning(p).map_err(|m| bad("type.edit", m))?;
                 check_size_tracking(p).map_err(|m| bad("type.edit", m))?;
+                let mut pasted_styles = Vec::new();
                 if let Some(Value::Array(runs)) = p.get("runs") {
+                    let styles = &s.active().ok_or(EngineError::NoDocument)?.doc.text_styles.character;
                     for (i, r) in runs.iter().enumerate() {
                         check_kerning(r).map_err(|m| bad("type.edit", m))?;
                         // Checked before anything changes, so a bad run leaves the layer untouched (#714).
@@ -1146,6 +1171,19 @@ pub fn specs() -> Vec<CommandSpec> {
                             return Err(bad("type.edit", format!("runs[{i}]: `end` ({end}) is before `start` ({start})")));
                         }
                         check_size_tracking(r).map_err(|m| bad("type.edit", m))?;
+                        let pasted: Option<PastedCharStyle> = r
+                            .get("pastedStyle")
+                            .map(|value| serde_json::from_value(value.clone()))
+                            .transpose()
+                            .map_err(|error| bad("type.edit", format!("runs[{i}].pastedStyle: {error}")))?;
+                        if pasted.as_ref().is_some_and(|style| style.variations.iter().any(|axis| !axis.value.is_finite())) {
+                            return Err(bad("type.edit", format!("runs[{i}].pastedStyle: variation values must be finite")));
+                        }
+                        let sheet = pasted.as_ref().and_then(|style| style.style_sheet.as_ref()).and_then(|source| {
+                            // The source id belongs to a different document when a run is pasted or an action is replayed.
+                            styles.iter().find(|dest| dest.name == source.name && dest.attrs == source.attrs).map(|dest| dest.id)
+                        });
+                        pasted_styles.push((pasted, sheet));
                     }
                 }
                 let kern_pair = match p.get("kernPair") {
@@ -1202,11 +1240,14 @@ pub fn specs() -> Vec<CommandSpec> {
                         replace_text(t, a, b.max(a), new);
                     }
                     if let Some(Value::Array(runs)) = p.get("runs") {
-                        for r in runs {
+                        for (r, (pasted, sheet)) in runs.iter().zip(&pasted_styles) {
                             let a = byte_at(&t.text, r.get("start").and_then(Value::as_u64).unwrap_or(0) as usize);
                             let b = byte_at(&t.text, r.get("end").and_then(Value::as_u64).map_or(usize::MAX, |x| x as usize));
                             style_range(t, a, b, &|st| {
                                 apply_char_props(st, r);
+                                if let Some(pasted) = pasted {
+                                    pasted.apply(st, *sheet);
+                                }
                             });
                         }
                     }

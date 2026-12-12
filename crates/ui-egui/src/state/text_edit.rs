@@ -9,6 +9,8 @@ pub struct StyledTextClipboard {
     pub text: String,
     /// Contiguous character runs of `text`, each `(char_len, style)` in order.
     pub runs: Vec<(usize, photocraft_doc::text::CharStyle)>,
+    /// Named character style definitions referenced by the copied runs.
+    pub character_styles: Vec<photocraft_doc::text_styles::CharacterStyleDef>,
 }
 
 /// Style choices for subsequent typing, invalidated by navigation or a document edit.
