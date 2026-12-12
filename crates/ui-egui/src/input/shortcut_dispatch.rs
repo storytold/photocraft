@@ -298,8 +298,9 @@ pub(crate) fn command_rows(app: &PhotocraftApp) -> Vec<CommandDef> {
         if def.paths.is_empty() {
             def.paths.extend(menu_path(&def.command.id));
         }
-        // The Move tool's boundary keys are in no menu; they are filed under Tools, as in Photoshop's list.
-        if def.paths.is_empty() && crate::move_hover::boundary_command(&def.command.id).is_some() {
+        // The Move tool's boundary keys are in no menu; they are filed under Tools, as in Photoshop's list. So is
+        // Pick Screen Color, which has no key until it is given one there.
+        if def.paths.is_empty() && (crate::move_hover::boundary_command(&def.command.id).is_some() || def.command.id == crate::pick_screen_color::ID) {
             def.paths.push(vec!["Tools".into(), def.label.clone()]);
         }
         push_row(&mut rows, &mut index, def);
@@ -684,6 +685,7 @@ pub fn disabled_reason(app: &PhotocraftApp, id: &str) -> String {
         || match id {
             _ if locked_filter(app, id) => LAYER_LOCKED.into(),
             "tools.decreaseBrushHardness" | "tools.increaseBrushHardness" => "the current tool has no brush tip".into(),
+            crate::pick_screen_color::ID => crate::pick_screen_color::UNAVAILABLE.into(),
             _ if app.session.active().is_none() => "no document open".into(),
             _ => "not available in the current state".into(),
         },
