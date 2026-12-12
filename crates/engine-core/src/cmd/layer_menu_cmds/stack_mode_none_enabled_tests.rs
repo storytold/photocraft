@@ -165,3 +165,23 @@ fn a_batch_none_step_plays_on_a_smart_object_without_a_stack_mode() {
     assert!(s.active().unwrap().doc.walk().iter().any(|(_, _, l)| l.name == "After"), "the step after it ran: {r}");
     assert_eq!(stack_mode_of(&s, id), None);
 }
+
+/// A skipped None step still drops a floating selection, as the step did when it ran: the action does not go on
+/// with the piece floating.
+#[test]
+fn a_skipped_none_step_drops_a_floating_selection() {
+    use crate::actions_cmds::{Action, ActionStep, ActionsExt};
+    let (mut s, id) = one_layer_smart();
+    s.execute("layer.new.layer", json!({})).unwrap();
+    paint_active(&mut s, [0.1, 0.2, 0.8, 1.0]);
+    // An earlier step of the action floats the piece (playing the action drops one floating before it).
+    let steps = vec![
+        ActionStep::new("select.rect", json!({"x": 2, "y": 2, "width": 4, "height": 4})),
+        ActionStep::new("select.float", json!({"dx": 2})),
+        ActionStep::new(NONE, json!({"layer": id.0})),
+    ];
+    s.actions_mut().list.push(Action::new("None", steps)).unwrap();
+    let played = s.execute("actions.play", json!({"action": 0})).unwrap();
+    assert!(played.get("failed").is_none(), "{played}");
+    assert!(crate::float_cmds::floating(s.active().unwrap()).is_none(), "the skipped step dropped the piece");
+}

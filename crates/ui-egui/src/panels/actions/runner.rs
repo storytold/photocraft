@@ -479,13 +479,21 @@ impl ActionRunner for ShellRunner<'_> {
     }
 
     fn is_noop(&self, step: &ActionStep) -> bool {
+        // A skip that drops a floating selection needs the session: `run_step` does it.
         actions_cmds::noop_step(&self.app.session, &step.command, &step.params)
+            && !actions_cmds::skipping_changes_the_document(&self.app.session, &step.command)
     }
 
     fn run_step(&mut self, action: &Action, i: usize, step: &ActionStep, show_dialog: bool, budget: &mut PlaybackBudget) -> StepOutcome {
         let id = step.command.as_str();
         let p = self.resolved.take().unwrap_or_else(|| step.params.clone());
         let interactive = self.interactive;
+        if actions_cmds::noop_step(&self.app.session, id, &step.params) {
+            return match actions_cmds::skip_noop_step(&mut self.app.session, id) {
+                Ok(()) => StepOutcome::Done(Value::Null),
+                Err(error) => StepOutcome::Failed(error.to_string()),
+            };
+        }
         // A Stop shows its message or ends the playback (`stop_step`). Agents keep the headless
         // semantics of the engine command.
         if id == photocraft_engine::atn_cmds::STOP_MESSAGE && interactive {

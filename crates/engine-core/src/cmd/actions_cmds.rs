@@ -668,6 +668,21 @@ pub fn noop_step(s: &Session, id: &str, params: &Value) -> bool {
     crate::commands::layer_param(s, params).is_ok_and(|layer| super::ops::arrange_at_end(&d.doc, layer, dir))
 }
 
+/// Skipping a [`noop_step`]: a Stack Mode ▸ None step still drops a floating selection first, as running it did
+/// before #18291 greyed it (`float_cmds::before_command` runs before every command but the floating ones).
+pub fn skip_noop_step(s: &mut Session, id: &str) -> Result<()> {
+    if skipping_changes_the_document(s, id) {
+        crate::float_cmds::before_command(s, id)?;
+    }
+    Ok(())
+}
+
+/// Whether [`skip_noop_step`] has something to do for `id`: a player that can only skip a step without touching the
+/// session runs it through `skip_noop_step` instead.
+pub fn skipping_changes_the_document(s: &Session, id: &str) -> bool {
+    id == "layer.smartObjects.stackMode.none" && crate::float_cmds::drops_for(s, id)
+}
+
 pub const SAVE_CONTENTS: &str = "layer.smartObjects.saveContents";
 pub fn saves_smart_contents(s: &Session, id: &str) -> bool {
     id == "file.save" && s.is_enabled(SAVE_CONTENTS)
@@ -691,6 +706,10 @@ fn run_recorded(s: &mut Session, action: &Action, from: usize) -> (u64, Option<V
             break;
         }
         if noop_step(s, id, params) {
+            if let Err(e) = skip_noop_step(s, id) {
+                failed = Some(json!({"step": i, "id": id, "error": e.to_string()}));
+                break;
+            }
             ran += 1;
             continue;
         }
