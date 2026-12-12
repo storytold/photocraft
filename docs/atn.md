@@ -552,6 +552,13 @@ The Vibrance event and adjustment-opacity handling incorporate [@bommerts' contr
   Explicit pixel dimensions take precedence over `percent`; a side without an explicit size
   keeps its percentage. Strict export refuses an invalid supplied percentage even when explicit
   dimensions would override it. Crop and resolution-only resizing retain their existing behavior.
+- Image Size preserves `keepPrintSize` for a resolution-only step, which its default resampler
+  implies: the descriptor has no flag for it, so Save writes the interpolation the command runs with
+  (`Intr` bicubic) beside `Rslt`, and the step reads back with resampling on instead of changing the
+  resolution alone (#11515). A resolution-only step that does not ask for keep-print-size is refused
+  when it names a resampler other than `none` (#7245); with pixel units and `resample` left out it
+  saves and reads back as `resample: "none"`, which does the same thing, and an explicit
+  `resample: "none"` still saves as `Rslt` alone (#7189).
 - Convert to Profile preserves `Dthr`, `Fltt` and `rasterizePlaced`, defaulting to false.
   `sdwM` is written as the reference application records it (-1); other values and malformed
   flags remain kept steps. Absolute intent writes `AClr`, with `AbsC` still accepted on import.
