@@ -35,6 +35,10 @@ pub(crate) const KINDS: &[(&str, Opener)] = &[
     }),
     ("newSnapshot", |app, _, _| crate::snapshot_dialog::open(app).ok_or_else(|| "no document is open".to_string())),
     ("newBrushPreset", |app, _, _| Ok(crate::brush_preset_dialog::open(app, None))),
+    ("newToolPreset", |app, _, _| {
+        let tool = app.ui.tool;
+        crate::panels::preset_panels::new_tool_preset::open(app, tool)
+    }),
     ("channelOptions", |app, _, p| match p.get("channel") {
         Some(channel) => crate::channel_options_ui::open(app, channel).ok_or_else(|| "no channel to show options for".to_string()),
         None => crate::channel_options_ui::open_new_channel(app),
@@ -250,6 +254,7 @@ pub(crate) const FIELD_KEYS: &[FieldKey] = &[
     prompt!(crate::dialogs::preset_group_prompt::PresetClash, &[("new", "proceed"), ("replace", "alternate"), CANCEL]),
     prompt!(crate::dialogs::live_shape_prompt::LiveShapeAsk, &[("yes", "proceed"), ("no", "cancel"), CANCEL]),
     prompt!(crate::dialogs::assign_profile_layers_alert::AssignProfileAsk, &[("ok", "proceed"), CANCEL]),
+    prompt!(crate::dialogs::convert_layers_filters_prompt::ConvertLayersFilters, &[("yes", "proceed"), ("no", "alternate")]),
     prompt!(crate::dialogs::delete_group_alert::PendingGroupDelete, &[("groupAndContents", "proceed"), ("groupOnly", "alternate"), CANCEL]),
     prompt!(crate::dialogs::delete_layer_prompt::PendingDelete, &[("delete", "proceed"), CANCEL]),
     prompt!(crate::dialogs::open_prompt::DamageTag, &[("continue", "proceed"), ("open", "proceed"), CANCEL]),
@@ -340,6 +345,15 @@ fn command_of(app: &PhotocraftApp, id: DialogId, choice: &str) -> Option<(String
 /// engine command or a shell one such as `file.save`). Automation is judged for it when the dialog is confirmed.
 pub(crate) fn hosted_command(app: &PhotocraftApp, id: DialogId) -> Option<(String, Value)> {
     let key = key_of(app, id)?;
+    // Merge to HDR Pro's source dialog is no command, but its OK reads the files it lists (#14013): it is judged as
+    // the merge it collects the sources for, with those files as `paths`.
+    if key == crate::dialogs::hdr_sources_dialog::KEY {
+        use crate::dialogs::hdr_sources_dialog as sources;
+        let fields = fields_of(app, id);
+        let paths = fields.get(sources::FILES).cloned().unwrap_or_else(|| json!([]));
+        let align = fields.get(sources::ALIGN).cloned().unwrap_or(Value::Bool(true));
+        return Some((sources::COMMAND.to_owned(), json!({"paths": paths, "useOpenDocuments": false, "align": align})));
+    }
     (host(app).get_by_id::<craft::ui::patterns::form_dialogs::HostedParamDialog>(id).is_some() && crate::menus::is_live(&key)).then(|| {
         let params = crate::dialogs::filter_dialog::with_exr_parts_source(app, &key, fields_of(app, id));
         (key, params)
