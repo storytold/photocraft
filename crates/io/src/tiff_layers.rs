@@ -32,6 +32,29 @@ pub fn would_write_layers(doc: &Document) -> bool {
     !(single_layer(doc).is_some() && doc.layers.first().is_some_and(|l| l.locks.transparency))
 }
 
+/// Save a Copy with Alpha Channels off (#19865): takes the alpha channels out of `doc` before
+/// it is written to `path`, so the PSD/PSB or layered TIFF writers leave them out. The Quick
+/// Mask counts as an alpha channel, so the copy opens out of Quick Mask with only its colour
+/// channels; spot channels have their own option and stay. Returns whether anything was
+/// dropped. Only measured for PSD, PSB and a TIFF that keeps its layers (`tiff_layers`); other
+/// files (flat TIFF, PDF and the rest) are left as they are.
+pub fn drop_alpha_channels_for_copy(doc: &mut Document, path: &str, tiff_layers: bool) -> bool {
+    let ext = std::path::Path::new(path).extension().and_then(|e| e.to_str()).map(str::to_ascii_lowercase).unwrap_or_default();
+    let measured = match ext.as_str() {
+        "psd" | "psb" => true,
+        "tif" | "tiff" => tiff_layers && would_write_layers(doc),
+        _ => false,
+    };
+    if !measured {
+        return false;
+    }
+    let before = doc.channels.len();
+    doc.channels.retain(|c| c.spot.is_some());
+    let had_quick_mask = doc.quick_mask.take().is_some();
+    doc.quick_mask_unselected = false;
+    had_quick_mask || doc.channels.len() != before
+}
+
 /// Documents a layered TIFF can hold: the TIFF composite must be in the document's model so
 /// that the layer channels inside the tag match it (Lab TIFFs are not decoded or encoded by
 /// `photocraft-codecs`), and there must be layers to keep (a Multichannel document has none:
@@ -206,6 +229,7 @@ pub(crate) fn import_layered(name: &str, img: &Image, plan: LayeredPlan, ctl: &p
     let LayeredPlan { model, flatten_warning, mut warnings, required: _, tiles: _ } = plan;
     let Some(model) = model else {
         let mut r = image_to_document(name, img)?;
+        crate::annotations_map::import_scale_resource(&mut r.document, crate::annotations_map::tiff_scale_resource(img.meta.photoshop_resources.as_deref()));
         if let Some(warning) = flatten_warning {
             r.warnings.push(warning);
         }
@@ -368,6 +392,7 @@ pub(crate) fn export_layered(doc: &Document, opts: &ExportOptions, ctl: &photocr
         read_linked_files: opts.read_linked_files,
         // The layered TIFF reads the merged image's bytes directly: they stay in memory.
         stage_on_scratch_from: None,
+        embed_icc: opts.encode.embed_icc,
     };
     // TIFF has no palette, bitmap or duotone layout: the PSD model of an Indexed Color, Bitmap
     // or Duotone document is made in its pixel format (RGB or Grayscale), which the PSD exporter
@@ -380,7 +405,7 @@ pub(crate) fn export_layered(doc: &Document, opts: &ExportOptions, ctl: &photocr
     } else {
         doc
     };
-    let (mut file, w) = crate::with_span(ctl, 0.0, TIFF_MODEL_DONE, |ctl| crate::psd_export::document_to_psd_interruptible(doc, &psd_opts, ctl));
+    let (mut file, w) = crate::with_span(ctl, 0.0, TIFF_MODEL_DONE, |ctl| crate::psd_export::document_to_psd_interruptible(doc, &psd_opts, ctl))?;
     // A cancelled conversion stops early with an incomplete model: never encode it.
     ctl.check().map_err(|_| IoError::Cancelled)?;
     warnings.extend(w);
@@ -391,7 +416,7 @@ pub(crate) fn export_layered(doc: &Document, opts: &ExportOptions, ctl: &photocr
     let (layers, w) = match tiff_image_source(doc, &mut file, save_transparency && has_alpha).into_bytes(order) {
         Err(craft_psd::PsdError::LimitExceeded(_)) if !force_psb => {
             let psb_opts = PsdExportOptions { force_psb: true, ..psd_opts };
-            let (psb, w) = crate::with_span(ctl, 0.0, TIFF_MODEL_DONE, |ctl| crate::psd_export::document_to_psd_interruptible(doc, &psb_opts, ctl));
+            let (psb, w) = crate::with_span(ctl, 0.0, TIFF_MODEL_DONE, |ctl| crate::psd_export::document_to_psd_interruptible(doc, &psb_opts, ctl))?;
             ctl.check().map_err(|_| IoError::Cancelled)?;
             warnings.extend(w);
             warnings.push("layer data exceeds 4 GB; written with PSB-sized lengths, which some readers do not open".into());
@@ -741,6 +766,7 @@ pub(crate) fn flat_transparency_and_channels(
         }
     }
     warnings.extend(stamp_flat_channels(doc, img, save_transparency == Some(true), preserve_alpha)?);
+    crate::annotations_map::write_tiff_scale(doc, &mut img.meta.photoshop_resources)?;
     Ok(warnings)
 }
 
@@ -955,6 +981,10 @@ fn mask_from_plane(data: &[u8], w: u32, h: u32, n: usize, from: CSample, depth: 
     s.prune();
     Ok(s)
 }
+
+#[cfg(test)]
+#[path = "save_copy_alpha_quick_mask_tests.rs"]
+mod save_copy_alpha_quick_mask_tests;
 
 #[cfg(test)]
 mod tests {
