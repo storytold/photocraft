@@ -601,8 +601,9 @@ impl<'a> EffectPass<'a> {
         let Some(vs) = self.vstroke else {
             return;
         };
-        // A premerged special-eight stroke takes Fill inside its blend, like the body; its coverage is then whole.
-        let in_blend = premerged.is_some() && fill_in_blend(self.layer);
+        // A premerged special-eight stroke takes Fill inside its blend, like the body; its coverage is then whole. At
+        // Fill 0 the stroke keeps its whole blend, as without effects (`split_layer_fill`).
+        let in_blend = premerged.is_some() && fill_in_blend(self.layer) && !crate::split_layer_fill(self.layer);
         let opacity = if in_blend || crate::split_layer_fill(self.layer) { 1.0 } else { self.layer.fill_opacity };
         let fill = if in_blend { self.layer.fill_opacity } else { 1.0 };
         for (i, ((p, s), a)) in lay.px.iter_mut().zip(&vs.stroke.px).zip(&shape.v).enumerate() {
@@ -611,7 +612,9 @@ impl<'a> EffectPass<'a> {
                     Some((w, gamma)) => psblend::composite_fill(self.layer.blend, *w, [s[0], s[1], s[2], 1.0], 1.0, fill, gamma),
                     None => *s,
                 };
-                *p = psblend::composite(BlendMode::Normal, *p, [rgb[0], rgb[1], rgb[2], opacity * (self.kmask(i) * s[3] / a).min(1.0)], 1.0);
+                // Over transparency the Fill-aware blend covers only part of the pixel: its alpha scales the coverage.
+                let cover = if in_blend { rgb[3] } else { 1.0 };
+                *p = psblend::composite(BlendMode::Normal, *p, [rgb[0], rgb[1], rgb[2], opacity * cover * (self.kmask(i) * s[3] / a).min(1.0)], 1.0);
             }
         }
     }

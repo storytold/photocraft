@@ -1583,7 +1583,8 @@ impl<'a> Planner<'a> {
                 p.a = Some(self.retain(work.w));
                 p.b = Some(opaque);
                 p.mode = layer.blend;
-                if photocraft_compose::effects::fill_in_blend(layer) {
+                // At Fill 0 the stroke keeps its whole blend, as without effects (`split_layer_fill`).
+                if photocraft_compose::effects::fill_in_blend(layer) && !photocraft_compose::split_layer_fill(layer) {
                     p.fill = layer.fill_opacity;
                 }
                 p.flags = gamma_flag(layer);

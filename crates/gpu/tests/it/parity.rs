@@ -3072,6 +3072,11 @@ fn premerged_special_eight_fill_stays_in_the_blend() {
         layer.effects.items.push(Effect::ColorOverlay { common: FxCommon::new(BlendMode::Multiply, 0.4), color: Color::rgb(0.9, 0.9, 0.2) });
         d.layers.push(layer);
         check(&mut g, &d, &format!("premerged {mode:?} at Fill 50 %"));
+        // At Fill 0 the vector stroke keeps its whole blend, as without effects.
+        if let Some(l) = d.layers.last_mut() {
+            l.fill_opacity = 0.0;
+        }
+        check(&mut g, &d, &format!("premerged {mode:?} at Fill 0"));
     }
 }
 

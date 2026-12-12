@@ -364,8 +364,58 @@ fn a_special_eight_layers_fill_stays_in_its_blend_with_layer_effects() {
         })];
         assert!(effects::premerges_layer(&d.layers[1]));
         let fx = (px(&d, 20, 20), px(&d, 12, 20));
-        assert!(close4(fx.0, plain.0), "{mode:?}: the fill with an effect {:?} matches it without {:?}", fx.0, plain.0);
-        assert!(close4(fx.1, plain.1), "{mode:?}: the vector stroke with an effect {:?} matches it without {:?}", fx.1, plain.1);
+        assert!(within_a_level(fx.0, plain.0), "{mode:?}: the fill with an effect {:?} matches it without {:?}", fx.0, plain.0);
+        assert!(within_a_level(fx.1, plain.1), "{mode:?}: the vector stroke with an effect {:?} matches it without {:?}", fx.1, plain.1);
+    }
+}
+
+/// The issue's ±1 level (#23394).
+fn within_a_level(a: [f32; 4], b: [f32; 4]) -> bool {
+    a.iter().zip(b).all(|(x, y)| (x - y).abs() <= 1.0 / 255.0 + 1e-4)
+}
+
+/// The two edges of the special-eight Fill rule with an effect that premerges the layer: an unfilled stroked shape at
+/// Fill 50 % over transparency keeps its partial cover, and at Fill 0 the stroke keeps its whole blend, each as
+/// without the effect (#23394).
+#[test]
+fn a_special_eight_stroke_keeps_its_cover_over_transparency_and_at_fill_zero() {
+    let shadow = Effect::DropShadow(Shadow {
+        common: FxCommon::new(BlendMode::Normal, 1.0),
+        color: Color::BLACK,
+        angle: 180.0,
+        distance: 6.0,
+        size: 0.0,
+        use_global_light: false,
+        spread: 0.0,
+        contour: Contour::Linear,
+        anti_alias: false,
+        noise: 0.0,
+        knocks_out: true,
+    });
+    let vs = ShapeStroke { width: 4.0, align: StrokeAlign::Inside, paint: Fill::Solid(Color::rgb(0.8, 0.3, 0.6)), ..ShapeStroke::default() };
+    // (over transparency, unfilled, Fill)
+    for (transparent, unfilled, fill) in [(true, true, 0.5), (false, false, 0.0), (false, true, 0.0)] {
+        let mut d = if transparent {
+            Document::new("t", Size::new(40, 40), ColorMode::Rgb, SampleType::U8)
+        } else {
+            Document::with_background("t", Size::new(40, 40), ColorMode::Rgb, SampleType::U8, Color::rgb(0.5, 0.5, 0.5))
+        };
+        let mut l = shape(10.0, 30.0, Fill::Solid(Color::rgb(0.3, 0.6, 0.8)), Some(vs.clone()));
+        if unfilled && let LayerContent::Shape(sh) = &mut l.content {
+            sh.fill = None;
+            sh.cache = Some(photocraft_vector::render_shape(sh, PixelFormat::RGBA8, Rect::new(0, 0, 40, 40)));
+        }
+        l.blend = BlendMode::Difference;
+        l.fill_opacity = fill;
+        d.layers.push(l);
+        let top = d.layers.len() - 1;
+        let plain = px(&d, 12, 20);
+        d.layers[top].effects.items = vec![shadow.clone()];
+        assert!(effects::premerges_layer(&d.layers[top]));
+        let fx = px(&d, 12, 20);
+        let case = format!("transparent {transparent}, unfilled {unfilled}, Fill {fill}");
+        assert!(plain[3] > 0.0, "{case}: the stroke shows without the effect: {plain:?}");
+        assert!(within_a_level(fx, plain), "{case}: the stroke with an effect {fx:?} matches it without {plain:?}");
     }
 }
 
