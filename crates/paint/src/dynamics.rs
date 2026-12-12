@@ -875,9 +875,10 @@ impl DabBuilder {
             }
             // Transfer.
             let tr = &b.transfer;
-            // Pressure for Opacity turns Transfer on, as Brush Settings shows it (#20502), so its
-            // jitters and other controls apply with the stored check off too (#23682).
-            let transfer_on = tr.enabled || b.pressure_opacity;
+            // On the Pencil's aliased tip, Pressure for Opacity turns Transfer on, as Brush Settings
+            // shows it there (#20502), so its jitters and other controls apply with the stored check
+            // off too (#23682). Other tips keep the stored check, which their panel shows.
+            let transfer_on = tr.enabled || (b.pressure_opacity && b.aliased);
             let (mut opacity, mut flow) = (1.0, b.flow);
             if transfer_on {
                 // Pressure for Opacity overrides the preset's Opacity Control and its Minimum

@@ -125,3 +125,17 @@ fn pressure_for_opacity_applies_the_opacity_jitter_with_transfer_unchecked() {
     let plain: Vec<f32> = dabs(&Stroke { brush: b, points: points.to_vec() }).iter().map(|d| d.opacity).collect();
     assert!(plain.windows(2).all(|w| w[0] == w[1]), "toggle off and Transfer off: every dab alike");
 }
+
+/// Brush Settings shows Transfer on for Pressure for Opacity only with the Pencil, so a soft brush with the toggle on
+/// and Transfer unchecked paints as its panel says: no jitter.
+#[test]
+fn other_tips_keep_the_stored_transfer_check_with_pressure_for_opacity() {
+    let mut b = pencil();
+    b.aliased = false;
+    b.transfer = Transfer { enabled: false, opacity: Dynamic { jitter: 1.0, ..Dynamic::default() }, ..Default::default() };
+    b.pressure_opacity = true;
+    let points = [StrokePoint::new(50.0, 100.0, 0.8), StrokePoint::new(450.0, 100.0, 0.8)];
+    let opacities: Vec<f32> = dabs(&Stroke { brush: b, points: points.to_vec() }).iter().map(|d| d.opacity).collect();
+    assert!(opacities.len() > 10, "a stroke of many dabs");
+    assert!(opacities.windows(2).all(|w| w[0] == w[1]), "Transfer off as shown: every dab alike: {:?}", &opacities[..8]);
+}
