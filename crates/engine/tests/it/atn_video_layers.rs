@@ -155,10 +155,12 @@ fn a_toggle_or_extra_settings_refuse_export() {
 /// The footage events load as their commands with the path, and save back byte for byte.
 fn footage_events_round_trip() {
     for (event, command) in [("addVideoLayer", "layer.videoLayers.newVideoLayerFromFile"), ("replaceFootage", "layer.videoLayers.replaceFootage")] {
-        let d = footage("C:\\Footage\\clip ö.mp4");
+        // A local absolute path with a non-ASCII character: a drive path only where it is local.
+        let local = if cfg!(windows) { "C:\\Footage\\clip ö.mp4" } else { "/Footage/clip ö.mp4" };
+        let d = footage(local);
         let imported = atn_cmds::import(&file(item(event, Some(d.clone())))).unwrap();
         assert!(imported.unsupported.is_empty(), "{event}");
-        assert_eq!(imported.actions[0].steps[0], ActionStep::new(command, json!({"path": "C:\\Footage\\clip ö.mp4"})));
+        assert_eq!(imported.actions[0].steps[0], ActionStep::new(command, json!({"path": local})));
         let back = saved(&imported.actions[0]);
         assert_eq!((back.event, back.descriptor.map(|d| d.to_bytes())), (AtnEvent::name(event), Some(d.to_bytes())));
     }
@@ -177,6 +179,11 @@ fn other_footage_forms_stay_kept_steps() {
             Descriptor::new("null").with("null", path("")),
             Descriptor::new("other").with("null", path("/v/clip")),
             footage("/v/clip").with("frameSkip", D::Integer(2)),
+            footage("\\\\server\\share\\clip.mp4"),
+            footage("//server/share/clip.mp4"),
+            footage("\\\\.\\COM1"),
+            footage("clip.mp4"),
+            footage("/v/cl\0ip"),
             Descriptor::default(),
         ] {
             let imported = atn_cmds::import(&file(item(event, Some(d.clone())))).unwrap();

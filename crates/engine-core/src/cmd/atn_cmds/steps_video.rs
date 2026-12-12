@@ -73,7 +73,14 @@ pub(super) fn altered_to(p: &Value, show: bool) -> Option<Descriptor> {
 /// saves back unchanged maps; alias bytes, another header and anything beside the path keep the
 /// step as recorded.
 pub(super) fn footage_from(d: &Descriptor, id: &str) -> Mapped {
-    let path = d.get("null").and_then(path_text).filter(|path| footage_to(&json!({"path": path})).as_ref() == Some(d));
+    // An action file is shared like a document, and playback reads this path. Map only a path a
+    // document may name: a local absolute file. Others stay kept steps, so playing a downloaded
+    // set never opens a network share (which sends the user's credentials) or a device.
+    let path = d
+        .get("null")
+        .and_then(path_text)
+        .filter(|path| !path.contains('\0') && crate::doc_path::resolve_in(path, None).is_ok())
+        .filter(|path| footage_to(&json!({"path": path})).as_ref() == Some(d));
     path.map_or(Mapped::Unsupported { harmless: false }, |path| step(id, json!({"path": path})))
 }
 
