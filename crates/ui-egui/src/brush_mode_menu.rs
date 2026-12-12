@@ -219,7 +219,9 @@ pub(crate) fn gradient_behind_enabled(app: &PhotocraftApp) -> bool {
     if crate::doc_props_ui::is_background(&st.doc, l) {
         return false;
     }
-    if l.locks.all || l.locks.transparency || l.locks.pixels {
+    // A lock on an enclosing group counts too, as in the canvas menu's rule (`context_enabled`).
+    let locks = st.doc.effective_locks(id);
+    if locks.all || locks.transparency || locks.pixels {
         return false;
     }
     !matches!(l.content, photocraft_doc::LayerContent::Fill(photocraft_doc::Fill::Solid(_)))

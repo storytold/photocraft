@@ -44,6 +44,21 @@ fn behind_is_greyed_on_the_background_and_locked_or_solid_fill_layers() {
     assert!(!gradient_behind_enabled(&app), "image pixels locked");
     app.run("layer.lockLayers", json!({"pixels": false})).unwrap();
 
+    // A lock set on an enclosing group counts too, as in the canvas menu (effective locks).
+    let inner = active_id(&app);
+    app.run("layer.groupLayers", json!({"name": "Locked folder"})).unwrap();
+    let group = active_id(&app);
+    assert_ne!(group, inner, "the new group is active");
+    for lock in ["all", "transparency", "pixels"] {
+        app.run("layer.lockLayers", json!({ lock: true })).unwrap();
+        app.run("layer.select", json!({"layer": inner})).unwrap();
+        assert!(!gradient_behind_enabled(&app), "{lock} locked on the enclosing group");
+        app.run("layer.select", json!({"layer": group})).unwrap();
+        app.run("layer.lockLayers", json!({ lock: false })).unwrap();
+    }
+    app.run("layer.select", json!({"layer": inner})).unwrap();
+    assert!(gradient_behind_enabled(&app), "the group's locks are off again");
+
     app.run("layer.newFillLayer.solidColor", json!({"color": "#336699"})).unwrap();
     assert!(!gradient_behind_enabled(&app), "solid colour fill");
     assert!(matches!(
