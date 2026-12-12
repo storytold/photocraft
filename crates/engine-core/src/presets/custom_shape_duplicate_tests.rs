@@ -292,3 +292,18 @@ fn a_position_in_a_padded_group_name_counts_in_that_group() {
     edit(&mut s, json!({"action": "rename", "preset": "Badge", "group": " Set ", "name": "Mine"})).unwrap();
     assert_eq!(s.presets().shapes.iter().find(|g| g.name == " Set ").unwrap().items[0].name, "Mine", "the name alone renames it");
 }
+
+/// Saved presets with many library groups named "Custom Shapes" get their numbered names without a search from 1 for
+/// each: 3,000 groups take well under 2 seconds, and the names skip one the library already has.
+#[test]
+fn many_saved_custom_shapes_groups_are_numbered_quickly() {
+    let mut groups: Vec<super::Group<super::ShapePreset>> = (0..3000).map(|_| super::Group::new(CUSTOM_GROUP, vec![])).collect();
+    groups.insert(0, super::Group::new("Custom Shapes 2", vec![]));
+    let start = std::time::Instant::now();
+    super::rename_reserved_groups(&mut groups);
+    let took = start.elapsed();
+    assert_eq!(groups[1].name, "Custom Shapes 1");
+    assert_eq!(groups[2].name, "Custom Shapes 3", "a name the library has is skipped");
+    assert_eq!(groups.last().map(|g| g.name.as_str()), Some("Custom Shapes 3001"));
+    assert!(took < std::time::Duration::from_secs(2), "took {took:?}");
+}

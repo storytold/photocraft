@@ -297,13 +297,19 @@ pub fn builtin() -> Vec<Group<ShapePreset>> {
 
 /// Renames each of `groups` (preset groups, saved before "Custom Shapes" was reserved) named [`CUSTOM_GROUP`] to a
 /// numbered name, so the name means only the Define Custom Shape results and the panel keys the two groups apart.
+/// The names are `unique_group`'s, from a set of the names in use and a suffix that only goes up, so each suffix is
+/// tried once however many such groups there are.
 pub(crate) fn rename_reserved_groups(groups: &mut [Group<ShapePreset>]) {
-    for i in 0..groups.len() {
-        if groups[i].name != CUSTOM_GROUP {
-            continue;
-        }
-        let name = super::unique_group(CUSTOM_GROUP, |n| n == CUSTOM_GROUP || groups.iter().any(|g| g.name == n));
-        groups[i].name = name;
+    let mut taken: std::collections::HashSet<String> = groups.iter().map(|g| g.name.clone()).collect();
+    let mut next = 1usize;
+    for g in groups.iter_mut().filter(|g| g.name == CUSTOM_GROUP) {
+        g.name = loop {
+            let name = format!("{CUSTOM_GROUP} {next}");
+            next = next.saturating_add(1);
+            if taken.insert(name.clone()) {
+                break name;
+            }
+        };
     }
 }
 
