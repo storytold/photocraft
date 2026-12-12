@@ -1576,3 +1576,52 @@ fn a_solid_selection_proof_is_not_inferred_for_other_surfaces() {
     surface.fill_rect(Rect::EMPTY, &[1.0]);
     assert_eq!(surface.known_solid_selection(), None);
 }
+
+/// `write_regions_par` writes many disjoint regions exactly as `write_region` one after another
+/// would, at every depth: regions sharing a tile, straddling tile edges and on negative
+/// coordinates, onto shared (copy-on-write) and missing tiles. A copy taken before stays as it
+/// was, and a region whose data doesn't fit its rectangle is skipped (#2619).
+#[test]
+fn write_regions_par_matches_sequential_writes() {
+    let rects = [
+        Rect::new(0, 0, 64, 64),
+        Rect::new(64, 0, 128, 64),
+        Rect::new(192, 192, 320, 256),
+        Rect::new(-70, -3, -1, 60),
+        Rect::new(250, 300, 260, 600),
+        Rect::EMPTY,
+    ];
+    for mode in [ColorMode::Grayscale, ColorMode::Rgb, ColorMode::Cmyk, ColorMode::Lab] {
+        for sample in SampleType::ALL {
+            for alpha in [false, true] {
+                let fmt = PixelFormat::new(mode, sample, alpha);
+                let n = fmt.channels();
+                let mut base = Surface::with_default(fmt, &vec![0.25; n]);
+                base.fill_rect(Rect::new(-10, -10, 300, 300), &vec![0.5; n]);
+                let data: Vec<Vec<f32>> = rects
+                    .iter()
+                    .enumerate()
+                    .map(|(k, r)| (0..r.width() as usize * r.height() as usize * n).map(|i| ((i * 7 + k * 13) % 101) as f32 / 100.0).collect())
+                    .collect();
+                let snapshot = base.clone();
+                let snapshot_bytes = snapshot.to_interleaved(Rect::new(-80, -10, 330, 610));
+                let mut expected = base.clone();
+                for (r, d) in rects.iter().zip(&data) {
+                    if !r.is_empty() {
+                        expected.write_region(*r, d);
+                    }
+                }
+                let mut regions: Vec<(Rect, &[f32])> = rects.iter().zip(&data).map(|(r, d)| (*r, &d[..])).collect();
+                // Too short for its rectangle: left out, not a panic.
+                regions.push((Rect::new(400, 400, 410, 410), &data[0][..3]));
+                let mut actual = base;
+                actual.write_regions_par(&regions);
+                assert_eq!(actual, expected, "{fmt:?}");
+                assert_eq!(snapshot.to_interleaved(Rect::new(-80, -10, 330, 610)), snapshot_bytes, "COW snapshot changed, {fmt:?}");
+                // Again, onto tiles the surface now owns alone.
+                actual.write_regions_par(&regions);
+                assert_eq!(actual, expected, "{fmt:?}");
+            }
+        }
+    }
+}
