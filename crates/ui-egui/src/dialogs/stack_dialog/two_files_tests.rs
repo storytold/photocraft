@@ -115,3 +115,19 @@ fn folder_mode_and_statistics_keep_their_rules() {
     assert!(!disabled(&h, "OK"), "Statistics with one file");
     assert!(!disabled(&h, ALIGN));
 }
+
+#[test]
+fn files_that_are_not_images_leave_the_list_once_it_holds_an_image() {
+    let (_, paths) = pngs("non-image", &["a.png", "b.png"]);
+    let mut h = harness();
+    let id = open(h.state_mut());
+    h.run_steps(3);
+    let picked = vec![paths[0].clone(), "/stack-src/readme.txt".to_string(), paths[1].clone()];
+    source(&mut h, id, &picked, None);
+    let listed: Vec<String> =
+        fields(&h, id).list("files").unwrap().iter().filter_map(|v| if let FieldValue::Text(t) = v { Some(t.clone()) } else { None }).collect();
+    assert_eq!(listed, paths, "the text file is dropped, the images keep their order");
+    // A pick with no image at all is kept as it is.
+    source(&mut h, id, &["/stack-src/readme.txt".to_string()], None);
+    assert_eq!(fields(&h, id).list("files").unwrap().len(), 1);
+}

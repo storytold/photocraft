@@ -46,6 +46,7 @@ fn open_for(app: &mut PhotocraftApp, command: &'static str, title: &str, statist
     }
     let title = Label::from(title.to_string());
     params::open_param(app, command, DialogFields::new(), Value::Null, move |fields: &mut DialogFields| {
+        drop_non_images(fields);
         let ready = paths(fields, command).is_some();
         let mut rows = rows.clone();
         // Load Files into Stack's Align needs files to align: greyed (its tick kept) below two in Files mode (#14000).
@@ -64,6 +65,19 @@ fn open_for(app: &mut PhotocraftApp, command: &'static str, title: &str, statist
 /// Statistics takes one.
 fn min_files(command: &str) -> usize {
     if command == STATISTICS { 1 } else { 2 }
+}
+
+/// Files PhotoCraft can't open as images leave the list silently, by Folder mode's rule, once the list holds an image
+/// (#14005). A list with no image at all is kept as it is (not measured).
+fn drop_non_images(fields: &mut DialogFields) {
+    let Some(list) = fields.list("files") else { return };
+    let is_image = |v: &FieldValue| matches!(v, FieldValue::Text(path) if photocraft_engine::file_cmds::is_openable_image(path));
+    if list.iter().all(is_image) || !list.iter().any(is_image) {
+        return;
+    }
+    let kept: Vec<FieldValue> = list.iter().filter(|v| is_image(v)).cloned().collect();
+    drop(list);
+    fields.set("files", FieldValue::List(kept));
 }
 
 /// The open documents that have a file, in tab order (what Add Open Files adds).
