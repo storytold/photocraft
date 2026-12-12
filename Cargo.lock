@@ -2218,6 +2218,15 @@ dependencies = [
 ]
 
 [[package]]
+name = "craft-png"
+version = "0.1.0"
+source = "git+https://github.com/storytold/craft-libs?rev=6bc55e53820ebde79ef39e9d328d7abe7f50858e#6bc55e53820ebde79ef39e9d328d7abe7f50858e"
+dependencies = [
+ "png 0.18.1",
+ "thiserror 2.0.21",
+]
+
+[[package]]
 name = "craft-print"
 version = "0.1.0"
 source = "git+https://github.com/storytold/craft-libs?rev=6bc55e53820ebde79ef39e9d328d7abe7f50858e#6bc55e53820ebde79ef39e9d328d7abe7f50858e"
@@ -6718,9 +6727,11 @@ dependencies = [
  "craft-cms",
  "craft-image-codecs",
  "craft-nightly",
+ "craft-png",
  "craft-svg",
  "craft-tablet",
  "craft-update",
+ "craft-wayland",
  "craft-win32",
  "craft-xml",
  "eframe",
