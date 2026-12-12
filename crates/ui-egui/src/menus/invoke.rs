@@ -214,6 +214,14 @@ fn invoke_early_commands(app: &mut PhotocraftApp, ctx: &egui::Context, id: &str,
             }
         }));
     }
+    // Layer › Copy SVG, likewise, as plain text (#18300).
+    if id == photocraft_engine::layer_svg_cmds::ID {
+        return Some(app.run(id, params.clone()).inspect(|r| {
+            if let Some(svg) = r.get("svg").and_then(Value::as_str) {
+                ctx.copy_text(svg.to_string());
+            }
+        }));
+    }
     if id == "ui.symmetryTransform" {
         return Some(crate::symmetry_ui::begin(app).map(|_| Value::Null));
     }
@@ -395,6 +403,19 @@ fn invoke_file_commands(app: &mut PhotocraftApp, ctx: &egui::Context, id: &str, 
                 r
             })
         }
+        // File > Import > WIA Support… (#13938): with no WIA device, the reference application
+        // answers the menu item with the "WIA Support" error alert instead of nothing. A result
+        // that reports devices stays as silent as it is today, and off Windows the item keeps
+        // today's path whole (the reference was not measured there).
+        #[cfg(target_os = "windows")]
+        "file.import.wiaSupport" => {
+            let r = app.run("file.import.wiaSupport", params.clone())?;
+            if let Some((message, hint)) = wia_no_device_text(&r) {
+                let alert = craft::ui::dialog::Alert::new(tl!("WIA Support"), message).tone(craft::theme::variant::Tone::Bad, hint);
+                crate::dialogs::alerts::show(app, alert);
+            }
+            Ok(r)
+        }
         "file.save" => {
             // Writes back only to a layered file that holds the whole document; anything else
             // goes through Save As, so the original is never overwritten with less (#3806).
@@ -474,6 +495,28 @@ fn invoke_file_commands(app: &mut PhotocraftApp, ctx: &egui::Context, id: &str, 
         _ => return Ok(None),
     };
     result.map(Some)
+}
+
+/// The no-device alert's message and hint for a `file.import.wiaSupport` result, or `None` when
+/// it opens nothing: a list that names devices, or a result without one. An empty list from a
+/// real enumeration (`enumerated: true`) gets the "connect and switch it on" advice; today's
+/// Windows builds report `enumerated: false`, where a connected scanner would be missed too, so
+/// the alert says the search is not available yet instead of blaming the device. Only the
+/// Windows arm uses it; off Windows that arm is not built.
+#[cfg(target_os = "windows")]
+pub(crate) fn wia_no_device_text(result: &Value) -> Option<(&'static str, &'static str)> {
+    let devices = result.get("devices").and_then(Value::as_array)?;
+    if !devices.is_empty() {
+        return None;
+    }
+    if result.get("enumerated").and_then(Value::as_bool) == Some(true) {
+        Some((tl!("No WIA-compatible device was found."), tl!("Check that the device is connected to the computer and switched on.")))
+    } else {
+        Some((
+            tl!("PhotoCraft cannot search for WIA devices yet."),
+            tl!("A connected scanner or camera is not found either; importing through WIA is not available in this version."),
+        ))
+    }
 }
 
 /// Dispatch UI actions and dialogs, falling back to the engine for other commands.

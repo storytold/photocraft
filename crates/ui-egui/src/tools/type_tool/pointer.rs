@@ -48,6 +48,13 @@ pub(crate) struct TypeState {
     /// The press of this pass ended an open session (the editor commits on a background press): it starts no new
     /// text, as in Photoshop. Set by the canvas controls before the tool runs, taken by the press, cleared by `drain`.
     pub(super) began_with_session: bool,
+    /// The press that ended a session held ⇧ with the Type tool: it starts new text at its release, in the same click
+    /// (#17917), as a plain click there would (point text, or area text inside a closed work path; the path case is
+    /// not measured). A drag from it (not measured) still makes nothing. Set with `press`, taken by its release.
+    pub(super) shift_after_commit: bool,
+    /// The pointer moved a box's least size from that press at some point of the gesture: a drag, even one that comes
+    /// back to its start before release. Set by `drag`, taken by the release.
+    pub(super) shift_after_commit_moved: bool,
     /// Where a secondary press on the text editor was released and the modifiers held then, taken once by the canvas
     /// body for the canvas menu (the editor's part takes the press, so the host never reports it).
     pub(super) context: Option<(egui::Pos2, Mods)>,
@@ -71,6 +78,8 @@ pub(crate) fn drain(state: &mut TypeState, in_gesture: bool) {
     if !in_gesture {
         state.press = None;
         state.press_alt = false;
+        state.shift_after_commit = false;
+        state.shift_after_commit_moved = false;
         state.press_shift = false;
         state.press_snap_mods = Mods::NONE;
     }
@@ -181,8 +190,19 @@ pub(crate) fn hover_path_target(app: &mut PhotocraftApp, x: f64, y: f64, shift: 
 /// (at least 4 screen pixels both ways).
 fn makes_box(app: &PhotocraftApp, start: [f64; 2], end: [f64; 2]) -> bool {
     let (w, h) = ((end[0] - start[0]).abs(), (end[1] - start[1]).abs());
-    let min = 4.0 / app.point_zoom().max(0.01) as f64;
+    let min = box_min(app);
     w >= min && h >= min
+}
+
+/// The least drag on each axis, in document units, that makes a box: 4 screen points.
+fn box_min(app: &PhotocraftApp) -> f64 {
+    4.0 / app.point_zoom().max(0.01) as f64
+}
+
+/// Whether the pointer moved from `start` to `end` by a box's least size on either axis: a drag, flat or thin too.
+fn moved(app: &PhotocraftApp, start: [f64; 2], end: [f64; 2]) -> bool {
+    let min = box_min(app);
+    (end[0] - start[0]).abs() >= min || (end[1] - start[1]).abs() >= min
 }
 
 struct BoxDrag {
@@ -415,20 +435,28 @@ impl TypeTool<'_> {
         cx.gesture_id()?;
         let start = self.state.press?;
         let end = cx.space()?.view.to_doc(cx.pointer?.pos);
-        self.scope.with_app(|app| box_drag(app, start, end, self.state.press_alt, self.state.press_snap_mods, self.snap.as_ref()))
+        // Shift drags after committing text keep the ordinary outline.
+        let snap = self.snap.as_ref().filter(|_| !self.state.shift_after_commit);
+        self.scope.with_app(|app| box_drag(app, start, end, self.state.press_alt, self.state.press_snap_mods, snap))
     }
 }
 
 impl CanvasTool for TypeTool<'_> {
     fn press(&mut self, pointer: &ToolPointer, cx: &mut ToolContext<'_>) -> ToolAction {
         let Some(space) = cx.space() else { return ToolAction::Ignored };
-        // The press that ended a session (the editor's commit on a background press) only commits.
-        if std::mem::take(&mut self.state.began_with_session) {
+        // The press that ended a session (the editor's commit on a background press) only commits, unless ⇧ is held
+        // with the Type tool: then it also starts new text at the click, as in the reference (#17917). The
+        // vertical and mask tools are not measured and keep committing only.
+        let ended = std::mem::take(&mut self.state.began_with_session);
+        let shift_new = ended && pointer.mods.shift && self.scope.with_app(|app| app.ui.tool == crate::state::Tool::Type && app.ui.text_edit.is_none());
+        if ended && !shift_new {
             return ToolAction::Done;
         }
         let at = space.view.to_doc(pointer.pos);
         let ctx = self.scope.ctx().clone();
         let action = self.scope.with_app(|app| press_at(app, &ctx, at.x, at.y, pointer.mods));
+        self.state.shift_after_commit = shift_new && action == ToolAction::Claimed;
+        self.state.shift_after_commit_moved = false;
         self.state.press = (action == ToolAction::Claimed).then_some(at);
         self.state.press_alt = action == ToolAction::Claimed && pointer.mods.alt;
         self.state.press_shift = action == ToolAction::Claimed && pointer.mods.shift && !pointer.mods.alt && !pointer.mods.cmd && !pointer.mods.ctrl;
@@ -459,17 +487,37 @@ impl CanvasTool for TypeTool<'_> {
         }
     }
 
-    fn drag(&mut self, _pointer: &ToolPointer, _cx: &mut ToolContext<'_>) {}
+    /// The ⇧-press that committed follows every move until it has moved, so a drag out and back within one pass still
+    /// reads as a drag, not a click.
+    fn takes_every_move(&self) -> bool {
+        self.state.shift_after_commit && !self.state.shift_after_commit_moved
+    }
+
+    fn drag(&mut self, pointer: &ToolPointer, cx: &mut ToolContext<'_>) {
+        let (Some(start), Some(space)) = (self.state.press, cx.space()) else { return };
+        if !self.state.shift_after_commit || self.state.shift_after_commit_moved {
+            return;
+        }
+        let at = space.view.to_doc(pointer.pos);
+        self.state.shift_after_commit_moved = self.scope.with_app(|app| moved(app, [start.x, start.y], [at.x, at.y]));
+    }
 
     fn release(&mut self, pointer: &ToolPointer, cx: &mut ToolContext<'_>) {
         let Some(start) = self.state.press.take() else { return };
         let alt = std::mem::take(&mut self.state.press_alt);
+        let after_commit = std::mem::take(&mut self.state.shift_after_commit);
+        let dragged = std::mem::take(&mut self.state.shift_after_commit_moved);
         let shift = std::mem::take(&mut self.state.press_shift);
         let mods = std::mem::take(&mut self.state.press_snap_mods);
         let Some(space) = cx.space() else { return };
         let end = space.view.to_doc(pointer.pos);
         let ctx = self.scope.ctx().clone();
         self.scope.with_app(|app| {
+            // A ⇧-drag from the press that committed is not measured: it makes nothing, as before, whether or not it
+            // is big enough for a box, and also when it comes back near its start before release.
+            if after_commit && (dragged || moved(app, [start.x, start.y], [end.x, end.y])) {
+                return;
+            }
             let bounds = box_drag(app, start, end, alt, mods, self.snap.as_ref()).map(|drag| drag.params);
             create_text(app, [start.x, start.y], [end.x, end.y], bounds, alt, shift);
             // The new session's editor takes the keyboard from the pass it opens, as an edit of existing text does.
@@ -485,6 +533,8 @@ impl CanvasTool for TypeTool<'_> {
         self.state.press_shift = false;
         self.state.press_snap_mods = Mods::NONE;
         self.state.began_with_session = false;
+        self.state.shift_after_commit = false;
+        self.state.shift_after_commit_moved = false;
     }
 
     /// The box a drag makes, in document axes (#7063): a white line under a black dashed one, so it reads on any

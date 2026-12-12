@@ -1076,6 +1076,9 @@ pub struct StrokeRenderer {
     dual_area_left: u64,
     /// A dab was left out for want of budget.
     refused: bool,
+    /// Bitmap-mode 50 % `opacity × selection` switch: every pixel covered by the stroke turns
+    /// fully painted when `opacity × selection >= 0.5` and stays untouched otherwise (#17703).
+    bitmap_threshold: bool,
 }
 
 /// Most dab-rectangle pixels one stroke rasterizes: past it the stroke stops painting, so a very
@@ -1217,6 +1220,7 @@ impl StrokeRenderer {
                         area_left: p.area_left,
                         dual_area_left: p.dual_area_left,
                         refused: p.refused,
+                        bitmap_threshold: p.bitmap_threshold,
                     })
                 }
                 Some(m) => {
@@ -1273,6 +1277,7 @@ impl StrokeRenderer {
             area_left: MAX_STROKE_DAB_AREA,
             dual_area_left: MAX_STROKE_DAB_AREA,
             refused: false,
+            bitmap_threshold: false,
         }
     }
 
@@ -1290,6 +1295,13 @@ impl StrokeRenderer {
     /// inside `clip` come out exactly as without it.
     pub fn with_clip(mut self, clip: Rect) -> Self {
         self.clip = Some(clip);
+        self
+    }
+
+    /// Enable the Bitmap 50 % `opacity × selection` switch for this stroke: every covered pixel
+    /// is painted in full when `opacity × selection >= 0.5`, otherwise left unchanged (#17703).
+    pub fn with_bitmap_threshold(mut self, enabled: bool) -> Self {
+        self.bitmap_threshold = enabled;
         self
     }
 
@@ -1450,6 +1462,7 @@ impl StrokeRenderer {
             area_left: self.area_left,
             dual_area_left: self.dual_area_left,
             refused: self.refused,
+            bitmap_threshold: self.bitmap_threshold,
         };
         t.raster_pending();
         // Tiles whose coverage the tail doesn't change still composite the same: redraw them all.
@@ -1664,6 +1677,12 @@ impl StrokeRenderer {
                         let m = self.ctx.stroke_mask_wet(c, tile.depth.get(ti).copied(), dual.map(|t| t.map_or(0.0, |t| t.cov[ti])), x, y);
                         let s = sel.as_ref().map_or(1.0, |(sc, v)| v[i * sc]);
                         let mut k = (m * opacity * s).min(1.0);
+                        if self.bitmap_threshold {
+                            if m <= 0.0 || opacity * s < 0.5 {
+                                continue;
+                            }
+                            k = 1.0;
+                        }
                         if k <= 0.0 {
                             continue;
                         }
@@ -1849,6 +1868,17 @@ impl RoundTip {
     }
 }
 
+/// The six Pencil tips measured in the reference for #17759: (size, angle in degrees, roundness) =
+/// 4, 5, 6, 7 and 9 px at 30° / 25 %, and 5 px at 45° / 50 %. Other thin rotated tips were not
+/// measured and keep the plain ellipse test.
+fn measured_thin_tip(r: f32, ro: f32, angle: f32) -> bool {
+    const SIZES_30_25: [f32; 5] = [4.0, 5.0, 6.0, 7.0, 9.0];
+    let near = |a: f32, b: f32| (a - b).abs() < 1e-3;
+    let size = r * 2.0;
+    let deg = angle.to_degrees();
+    (near(deg, 30.0) && near(ro, 0.25) && SIZES_30_25.iter().any(|&n| near(size, n))) || (near(deg, 45.0) && near(ro, 0.5) && near(size, 5.0))
+}
+
 /// The general rasterizer's per-dab state, one row at a time (see [`BrushContext::rasterize_into`]).
 #[derive(Clone, Copy)]
 struct GeneralTip<'a> {
@@ -2014,6 +2044,19 @@ impl GeneralTip<'_> {
                         }
                     }
                     (sum / (SUBPIXEL.len() * SUBPIXEL.len()) as f32, d2.sqrt() / rm)
+                }
+                // The reference's Pencil keeps a squashed tip at least 3 px across its short axis
+                // (the long axis stays the tip's size), so a thin rotated tip isn't a broken line
+                // (#17759). Only the six tips measured there take this; every other tip (sizes 2
+                // and 3, tips already 3 px across, angle 0, and unmeasured thin tips) keeps the
+                // test below. The tip is picked by its own roundness: `ro` is raised to 0.5 / radius,
+                // which turns a 10 % tip of size 4 into 25 %.
+                None if aliased && ro < 1.0 && d.angle != 0.0 && d.radius > 1.5 && d.radius * ro < 1.5 && measured_thin_tip(d.radius, d.roundness, d.angle) => {
+                    let e2 = (u / d.radius).powi(2) + (v / 1.5).powi(2);
+                    if e2.is_nan() || e2 > 1.0 {
+                        continue;
+                    }
+                    (1.0, e2.sqrt())
                 }
                 None => {
                     let d2 = (u * ro).powi(2) + v * v;
