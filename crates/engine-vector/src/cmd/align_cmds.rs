@@ -286,11 +286,15 @@ fn blend_bytes_per_pixel(layers: u64, channels: u64, fuse: bool) -> u64 {
 const BLEND_BUFFERS: &str = "Auto-Blend Layers";
 
 /// The seam replaces the pixel mask. Only the retained vector mask affects coverage.
-fn panorama_mask(layer: &Layer, area: Rect) -> Result<Option<Surface>> {
+fn panorama_mask(layer: &Layer, area: Rect, canvas: Rect) -> Result<Option<Surface>> {
     use photocraft_vector::feather::{feather_sigma, path_area};
     let Some(mask) = layer.vector_mask.as_ref().filter(|mask| mask.enabled) else { return Ok(None) };
     let bounds = layer.surface().ok_or(EngineError::NoLayer(layer.id))?.content_bounds().intersect(&area);
-    let working = path_area(&mask.path, feather_sigma(mask.feather)).intersect(&bounds);
+    // Blurring needs the neighbouring path coverage even outside the raster. Keep
+    // the canvas edge for in-document pixels and any off-canvas extent being blended.
+    let sigma = feather_sigma(mask.feather);
+    let bounds = if sigma > 0.0 { photocraft_vector::feather::grow(bounds, sigma).intersect(&canvas.union(&bounds)) } else { bounds };
+    let working = path_area(&mask.path, sigma).intersect(&bounds);
     if !photocraft_compose::masks::mask_area_fits(working) {
         return Err(EngineError::Other("Auto-Blend cannot render this vector mask at full coverage. Blend a smaller area.".into()));
     }
@@ -375,7 +379,7 @@ fn auto_blend(s: &mut Session, p: &Value) -> Result<Value> {
     // Check every mask before allocating the dense blend buffers. A constant fallback
     // could give the whole overlap to a layer that the actual mask hides.
     let masks = if vector_masks > 0 {
-        ids.iter().map(|id| panorama_mask(doc.layer(*id).ok_or(EngineError::NoLayer(*id))?, area)).collect::<Result<Vec<_>>>()?
+        ids.iter().map(|id| panorama_mask(doc.layer(*id).ok_or(EngineError::NoLayer(*id))?, area, canvas)).collect::<Result<Vec<_>>>()?
     } else {
         Vec::new()
     };

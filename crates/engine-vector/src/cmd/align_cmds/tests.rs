@@ -643,8 +643,8 @@ fn panorama_refuses_a_constant_fallback_for_an_oversized_vector_mask() {
     s.execute("layer.vectorMask.add", json!({"layer":id.0, "path":path})).unwrap();
     let doc = &s.active().unwrap().doc;
     let layer = doc.layer(id).unwrap();
-    assert!(panorama_mask(layer, doc.bounds()).is_err());
-    let clipped = panorama_mask(layer, Rect::new(0, 0, 32, 32)).unwrap().unwrap();
+    assert!(panorama_mask(layer, doc.bounds(), doc.bounds()).is_err());
+    let clipped = panorama_mask(layer, Rect::new(0, 0, 32, 32), doc.bounds()).unwrap().unwrap();
     assert!(clipped.pixel(10, 10)[0] > 0.99);
 
     let other = texture_layer(&mut s, "Other", 0, 0);
@@ -652,4 +652,25 @@ fn panorama_refuses_a_constant_fallback_for_an_oversized_vector_mask() {
     let error = s.execute("edit.autoBlendLayers", json!({"method":"panorama", "seamlessTones": false})).unwrap_err();
     assert!(error.to_string().contains("vector mask"), "{error}");
     assert!(s.active().unwrap().doc.layer(id).unwrap().mask.is_none());
+}
+
+#[test]
+fn panorama_keeps_the_feather_tail_crossing_a_raster_edge() {
+    let mut s = crate::session();
+    s.execute("file.new", json!({"width":512,"height":256,"background":"transparent"})).unwrap();
+    let left = texture_layer(&mut s, "Left", 0, 0);
+    let right = texture_layer(&mut s, "Right", 256, 0);
+    let path = json!({"subpaths":[{"closed":true,"knots":[[0,0],[256,0],[256,256],[0,256]]}]});
+    s.execute("layer.vectorMask.add", json!({"layer":right.0,"path":path})).unwrap();
+    s.edit("Feather", |doc, _| {
+        doc.layer_mut(right).unwrap().vector_mask.as_mut().unwrap().feather = 10.0;
+        Ok(())
+    })
+    .unwrap();
+    select(&mut s, &[left, right]);
+    let sample = |s: &Session| photocraft_compose::render(&s.active().unwrap().doc, Rect::new(256, 128, 257, 129)).px[0][3];
+    let before = sample(&s);
+    assert!(before > 0.0 && before < 1.0);
+    s.execute("edit.autoBlendLayers", json!({"method":"panorama","seamlessTones":false})).unwrap();
+    assert!((sample(&s) - before).abs() < 1.0 / 255.0);
 }
