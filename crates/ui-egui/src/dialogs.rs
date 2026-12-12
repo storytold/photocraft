@@ -565,6 +565,7 @@ pub(crate) const PROMPTS: &[PromptRow] = &[
     rasterize_prompt::answer,
     crate::tools::perspective_crop_ui::answer,
     live_shape_prompt::answer,
+    full_screen_notice::answer,
     video_transform_prompt::answer,
     replace_layer_mask_prompt::answer,
     replace_vector_mask_prompt::answer,
@@ -992,6 +993,7 @@ pub(super) mod filter_preview_ui;
 pub(super) mod filter_preview_worker;
 pub(crate) mod find_replace_ui;
 pub(crate) mod format_prompts;
+pub(crate) mod full_screen_notice;
 pub mod gallery_ui;
 pub(crate) mod grayscale_mode_prompt;
 #[cfg(test)]

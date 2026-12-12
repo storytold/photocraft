@@ -102,6 +102,8 @@ fn warning_pref(prompt: &StandardPrompt) -> Option<&'static str> {
 
     if let Some(once) = prompt.tag_as::<AlertOnce>() {
         Some(once.pref)
+    } else if prompt.tag_as::<super::full_screen_notice::PendingFullScreen>().is_some() {
+        Some(super::full_screen_notice::PREF)
     } else if prompt.tag_as::<crate::panels::preset_panels::new_tool_preset::BrushPresetFirst>().is_some() {
         Some(crate::panels::preset_panels::new_tool_preset::PREF)
     } else if prompt.tag_as::<delete_layer_prompt::PendingDelete>().is_some() {

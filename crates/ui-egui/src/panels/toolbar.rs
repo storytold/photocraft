@@ -357,7 +357,8 @@ fn footer_now(app: &mut PhotocraftApp, ui: &mut egui::Ui, columns: usize, measur
             quick_mask_button(app, ui);
         }
         if show_screen_mode {
-            ScreenModeButton::new(app.ui.view.screen_mode).show(ui);
+            let button = ScreenModeButton::new(app.ui.view.screen_mode).show(ui);
+            crate::dialogs::full_screen_notice::after_button(app, ui, button.response.id);
         }
     };
     // The buttons sit centred in the rail's columns, side by side in two columns. A two-column rail is two cells wide,
