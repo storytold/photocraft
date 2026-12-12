@@ -15,8 +15,12 @@ const MATCH_ALL: &str = "window.arrange.matchAll";
 const ACTIONS: [&str; 2] = [MATCH_LOCATION, MATCH_ALL];
 
 fn harness(height: u32) -> H {
+    harness_with(height, 2)
+}
+
+fn harness_with(height: u32, documents: usize) -> H {
     let mut app = PhotocraftApp::new(photocraft_engine::Session::new(), Services::default());
-    for _ in 0..2 {
+    for _ in 0..documents {
         app.run("file.new", json!({"width": 2000, "height": height, "background": "transparent"})).unwrap();
     }
     app.session.prefs.edit(|prefs| {
@@ -90,6 +94,42 @@ fn match_location_and_all_stop_at_both_large_image_edges_on_a_hidden_tab() {
         }
         assert!(h.state().session.documents().iter().map(|doc| (doc.revision, doc.history.past_len())).eq(before));
     }
+}
+
+/// #20532: a tab a floating window does not show yet stops at the image edges of that window's body.
+#[test]
+fn match_location_clamps_a_hidden_tab_of_a_floating_window() {
+    let mut h = harness_with(1500, 3);
+    let ctx = h.ctx.clone();
+    let ids: Vec<_> = h.state().session.documents().iter().map(|doc| doc.doc.id).collect();
+    crate::menus::invoke(h.state_mut(), &ctx, "window.arrange.floatInWindow", json!({"document": ids[1].0})).unwrap();
+    {
+        let windows = &mut h.state_mut().ui.document_windows;
+        for group in &mut windows.docked {
+            group.documents.retain(|doc| *doc != ids[2]);
+            group.shown = Some(ids[0]);
+        }
+        windows.floating[0].0.documents.push(ids[2]);
+        windows.floating[0].0.shown = Some(ids[1]);
+    }
+    let window = h.state().ui.document_windows.floating[0].0.id;
+    menu(&mut h, "window.document.0");
+    set_camera(&mut h, 0, [100.0, 100.0], 1.0);
+    set_camera(&mut h, 2, [1000.0, 750.0], 1.0);
+    h.run_steps(6);
+    let body = ToolHost::shown_space(&h.ctx, CanvasHost { idx: 1, window: Some(window) }.canvas_id()).expect("the floating window draws").view.rect;
+    assert!(body.width() / 2.0 > 100.0 && body.height() / 2.0 > 100.0, "unclamped, the window's body would show pasteboard");
+
+    menu(&mut h, MATCH_LOCATION);
+    // Pick the hidden tab in its window, as a click on the window's tab strip does.
+    h.state_mut().ui.document_windows.floating[0].0.shown = Some(ids[2]);
+    h.state_mut().session.set_active(2);
+    h.run_steps(4);
+    let shown = active_view(h.state()).unwrap();
+    assert_eq!(shown.rect, body, "the picked tab uses the window's body");
+    let image = picture(shown, 1500.0);
+    near(image.left(), body.left());
+    near(image.top(), body.top());
 }
 
 #[test]

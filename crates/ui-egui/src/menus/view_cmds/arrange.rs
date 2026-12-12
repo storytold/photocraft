@@ -270,7 +270,13 @@ fn match_location_spaces(app: &PhotocraftApp) -> Vec<Option<CanvasSpace>> {
             } else if !document_is_floating(app, id) {
                 tab_body
             } else {
-                None
+                // A hidden tab of a floating window takes that window's body when picked, as a docked tab takes the main one.
+                windows.floating.iter().filter(|(group, _)| !app.ui.window_views.contains_key(&group.id) && group.documents.contains(&id)).find_map(
+                    |(group, _)| {
+                        let shown = crate::canvas::tabs::document_index(app, group.shown.or_else(|| group.documents.first().copied())?)?;
+                        shown_space(app, CanvasHost { idx: shown, window: Some(group.id) })
+                    },
+                )
             }
         })
         .collect()
