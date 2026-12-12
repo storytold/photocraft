@@ -268,6 +268,7 @@ pub fn finish_drag(app: &mut PhotocraftApp, kind: ShapeKind, geometry: &ShapeGeo
 /// at the release, `press` the ones held at the press, which can pick the path operation
 /// ([`press_path_op`]).
 pub fn finish_drag_pressed(app: &mut PhotocraftApp, kind: ShapeKind, geometry: &ShapeGeometry, mods: Mods, press: Mods) {
+    let original = geometry;
     let Some(geometry) = snapped(geometry, mods.shift, snaps_to_pixels(app, kind)) else { return };
     if draws_path(&app.ui.tool_options) {
         // Path mode: the outline joins the work path (one more subpath), and no layer is made.
@@ -292,7 +293,10 @@ pub fn finish_drag_pressed(app: &mut PhotocraftApp, kind: ShapeKind, geometry: &
         }
         let path = photocraft_engine::vector_cmds::path_json(&path);
         match app.run("path.set", json!({"name": "work", "path": path, "historyName": tool_history_name(kind)})) {
-            Ok(_) => app.ui.selected_path = Some("work".into()),
+            Ok(_) => {
+                app.ui.selected_path = Some("work".into());
+                remember_star_drag(app, kind, original);
+            }
             Err(e) => report(app, e),
         }
         return;
@@ -344,9 +348,24 @@ pub fn finish_drag_pressed(app: &mut PhotocraftApp, kind: ShapeKind, geometry: &
             p["addHistoryName"] = json!("Polygon Tool");
         }
     }
-    if let Err(e) = app.run("shape.create", p) {
-        report(app, e);
+    match app.run("shape.create", p) {
+        Ok(_) => remember_star_drag(app, kind, original),
+        Err(e) => report(app, e),
     }
+}
+
+/// Remember only successful Star commands: a full History list can evict a state without growing.
+/// Preserve the original drag's radii, independently of the command's pixel snapping.
+fn remember_star_drag(app: &PhotocraftApp, kind: ShapeKind, geometry: &ShapeGeometry) {
+    if kind != ShapeKind::Star {
+        return;
+    }
+    let (outer, ratio) = match geometry {
+        ShapeGeometry::Polygon { rect, star_ratio, .. } => (rect.width().abs().max(rect.height().abs()) / 2.0, *star_ratio),
+        ShapeGeometry::RadialPolygon { radius, star_ratio, .. } => (*radius, *star_ratio),
+        _ => return,
+    };
+    crate::dialogs::shape_dialog::remember_star_radii(app, (outer, outer * ratio));
 }
 
 /// The operation the next Shape-tool drag is added with: the one the modifiers held at the press
