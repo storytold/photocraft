@@ -259,6 +259,37 @@ pub(crate) fn switch_answer(app: &mut PhotocraftApp, _ctx: &egui::Context, answe
     true
 }
 
+/// What the invalid-quad alert asked about (#11970): the document whose quad was pending.
+pub(crate) struct InvalidQuad {
+    doc: u64,
+}
+
+/// Opens the alert, once: Cancel (the default, also Enter and Esc) goes back to the quad, Don't Crop ends the session
+/// without cropping. The reference application's text.
+fn open_invalid_alert(app: &mut PhotocraftApp) {
+    let Some(doc) = app.session.active().map(|st| st.doc.id.0) else { return };
+    let prompt = StandardPrompt::custom(
+        tl!("Could not use the perspective crop tool because the center point is not correctly placed or the corners are not properly selected.").to_owned(),
+    )
+    .title(tl!("PhotoCraft").to_owned())
+    .button(PromptChoice::Proceed, tl!("Cancel").to_owned())
+    .button(PromptChoice::Alternate, tl!("Don't Crop").to_owned())
+    .tag(InvalidQuad { doc });
+    // One prompt at a time: a second commit while the alert is open leaves it as it is.
+    let _ = crate::dialogs::alerts::open_prompt(app, prompt);
+}
+
+/// The `PROMPTS` entry of the invalid-quad alert: Cancel (Proceed, the default) leaves the quad for fixing, Don't Crop
+/// drops it and ends the session. Neither touches the document. An answer for another document than the one asked about
+/// changes nothing. `false` for another family's answer.
+pub(crate) fn invalid_answer(app: &mut PhotocraftApp, _ctx: &egui::Context, answer: &mut PromptAnswer) -> bool {
+    let Some(InvalidQuad { doc }) = answer.take_tag::<InvalidQuad>() else { return false };
+    if answer.choice == PromptChoice::Alternate && app.session.active().map(|st| st.doc.id.0) == Some(doc) {
+        cancel(app);
+    }
+    true
+}
+
 /// The Perspective Crop tool for one pass: the framework's pass over the family's state, with the options bar's Show
 /// Grid and the Perspective Crop shield. Its idle cursor, box and corner rules, clicks and preview are the pass's.
 pub(crate) fn tool<'a>(scope: &'a ToolScope<'a>, state: &'a mut PerspectiveCrop, _host: CanvasHost) -> FamilyTool<'a> {
@@ -364,6 +395,12 @@ fn document(app: &PhotocraftApp) -> Option<CropDocument> {
 /// takes the perspective size), each at least 1 px. An invalid quad stays for fixing, with the engine's reason.
 pub fn apply(app: &mut PhotocraftApp) {
     let Some(corners) = quad(app) else { return };
+    // A quad the crop can't use (its sides cross, or it has no area) gets the reference application's alert instead of
+    // the engine's reason in the status bar (#11970); the quad stays for fixing.
+    if !photocraft_algo::transform::convex_quad_any_winding(&corners) {
+        open_invalid_alert(app);
+        return;
+    }
     let mut params = json!({"corners": corners});
     if let Some(document) = document(app) {
         let target = app.ui.tool_options.perspective_crop.target(&document, &crate::crop_ui::units(app));
@@ -427,6 +464,10 @@ mod perspective_crop_close_prompt_tests;
 #[cfg(test)]
 #[path = "perspective_crop_switch_prompt_tests.rs"]
 mod perspective_crop_switch_prompt_tests;
+
+#[cfg(test)]
+#[path = "perspective_crop_invalid_alert_tests.rs"]
+mod perspective_crop_invalid_alert_tests;
 
 #[cfg(test)]
 #[path = "perspective_crop_session_keys_tests.rs"]
