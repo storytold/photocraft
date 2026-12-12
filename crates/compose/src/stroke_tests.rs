@@ -777,3 +777,80 @@ fn inverted_shape_masked_short_of_the_border_strokes_the_mask_edge() {
         ],
     );
 }
+
+#[test]
+fn authoritative_stroked_shape_composites_like_its_saved_pixels() {
+    for depth in [SampleType::U8, SampleType::U16, SampleType::F32] {
+        let mut d = Document::new("saved shape", Size::new(8, 6), ColorMode::Rgb, depth);
+        let mut sh = gradient_shape(8, 6);
+        sh.stroke.as_mut().unwrap().align = StrokeAlign::Outside;
+        let mut saved = photocraft_raster::Surface::new(d.pixel_format());
+        saved.fill_rect(d.bounds(), &[0.8, 0.1, 0.3, 0.75]);
+        saved.fill_rect(Rect::new(2, 1, 6, 5), &[0.1, 0.7, 0.4, 1.0]);
+        sh.cache = Some(saved.clone());
+        // Warm the split cache with precisely the same source and vector identities.
+        assert!(shape_split::split(&sh, d.bounds(), depth).is_some());
+        sh.cache_preserves_appearance = true;
+        assert!(shape_split::split(&sh, d.bounds(), depth).is_none());
+        let mut inside = sh.clone();
+        inside.stroke.as_mut().unwrap().align = StrokeAlign::Inside;
+        let authoritative = Layer::new("saved inside stroke", LayerContent::Shape(inside.clone()));
+        assert!(!uses_vector_effects(&authoritative));
+        assert!(effect_outline(&authoritative).is_none());
+        // With no saved pixels the vector model remains usable, even with a stale flag.
+        inside.cache = None;
+        let uncached = Layer::new("uncached", LayerContent::Shape(inside));
+        assert!(uses_vector_effects(&uncached));
+        assert!(effect_outline(&uncached).is_some());
+        let layer = Layer::new("saved shape", LayerContent::Shape(sh));
+        let mut clipped = Layer::raster("clipped", d.pixel_format());
+        clipped.surface_mut().unwrap().fill_rect(Rect::new(1, 0, 7, 6), &[0.2, 0.3, 0.9, 0.6]);
+        clipped.clipped = true;
+        d.layers = vec![layer, clipped].into();
+        for with_effect in [false, true] {
+            if with_effect {
+                d.layers[0].effects.items = vec![stroke(1.0, StrokePosition::Outside, blue())];
+            }
+            let mut raster = d.clone();
+            raster.layers[0].content = LayerContent::Raster(saved.clone());
+            assert_eq!(render(&d, d.bounds()).px, render(&raster, raster.bounds()).px, "{depth:?}, effect={with_effect}");
+        }
+    }
+}
+
+#[test]
+fn authoritative_shape_fill_scales_saved_pixels_on_rgb_and_native_cmyk_paths() {
+    for mode in [ColorMode::Cmyk, ColorMode::Rgb] {
+        for depth in [SampleType::U8, SampleType::U16, SampleType::F32] {
+            let mut doc = Document::new("saved shape fill", Size::new(8, 6), mode, depth);
+            let mut saved = photocraft_raster::Surface::new(doc.pixel_format());
+            if mode == ColorMode::Cmyk {
+                saved.fill_rect(doc.bounds(), &[0.1, 0.7, 0.3, 0.4, 0.75]);
+            } else {
+                saved.fill_rect(doc.bounds(), &[0.8, 0.1, 0.3, 0.75]);
+            }
+            let mut shape = gradient_shape(8, 6);
+            shape.cache = Some(saved.clone());
+            shape.cache_preserves_appearance = true;
+            doc.layers = vec![Layer::new("saved shape", LayerContent::Shape(shape))].into();
+            for fill in [0.5, 1.0] {
+                doc.layers[0].fill_opacity = fill;
+                let mut expected = doc.clone();
+                expected.layers[0].content = LayerContent::Raster(saved.clone());
+                if mode == ColorMode::Cmyk {
+                    assert!(crate::cmyk::supports(&doc), "exercise the native ink fast path");
+                    let actual = crate::cmyk::render_cmyk(&doc, doc.bounds()).expect("native CMYK fixture");
+                    let reference = crate::cmyk::render_cmyk(&expected, expected.bounds()).expect("native CMYK raster reference");
+                    assert_eq!(actual.px, reference.px, "{mode:?}/{depth:?}, Fill={fill}");
+                } else {
+                    assert_eq!(render(&doc, doc.bounds()).px, render(&expected, expected.bounds()).px, "{mode:?}/{depth:?}, Fill={fill}");
+                }
+                assert!(!split_layer_fill(&doc.layers[0]), "saved pixels cannot supply a vector fill/stroke split");
+            }
+            doc.layers[0].fill_opacity = 0.5;
+            let LayerContent::Shape(shape) = &mut doc.layers[0].content else { panic!("shape fixture") };
+            shape.cache_preserves_appearance = false;
+            assert!(split_layer_fill(&doc.layers[0]), "ordinary editable shapes keep main's split route");
+        }
+    }
+}
