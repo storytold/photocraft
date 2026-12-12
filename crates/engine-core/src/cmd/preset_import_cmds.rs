@@ -159,6 +159,8 @@ fn add_abr_presets(s: &mut Session, p: &Value, group: String, imp: photocraft_io
     // is only the file name, and the library is outside document history (#10640).
     let group = if p.get("replace").and_then(Value::as_bool).unwrap_or(false) {
         std::sync::Arc::make_mut(&mut *s.tools.presets).retain(|x| x.builtin || x.group != group);
+        // Before the new names arrive: a reference to a replaced preset mustn't land on its namesake.
+        s.tools.forget_missing_presets();
         group
     } else {
         // One pass over the library, not one per numbered candidate.
@@ -184,6 +186,8 @@ fn add_abr_presets(s: &mut Session, p: &Value, group: String, imp: photocraft_io
         b.opacity = b.opacity.max(0.01);
         s.load_brush_tips(&mut b).map_err(|e| bad("brush.presets.importAbr", e))?;
         *s.tools.brush = b;
+        // The picked preset is current, like Define Brush Preset's (an unnamed Update targets it).
+        s.tools.current_preset = Some(first.clone());
         s.tools.brush_changed();
     }
     // Distinct folder paths the file brought (its Photoshop folders, nested inside `group`).
