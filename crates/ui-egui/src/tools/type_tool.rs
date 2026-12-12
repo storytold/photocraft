@@ -133,6 +133,9 @@ mod panels_toggle_tests;
 mod paragraph_mixed_alignment_tests;
 
 #[cfg(test)]
+mod hit_nearest_layer_tests;
+
+#[cfg(test)]
 mod tab_key_tests;
 
 #[cfg(test)]

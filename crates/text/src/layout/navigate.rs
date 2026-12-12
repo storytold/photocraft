@@ -36,6 +36,13 @@ pub fn text_point_inside(layout: &TextLayout, x: f32, y: f32, slop: f32) -> bool
     layout.bounds().is_some_and(|b| x >= b[0] - slop && x <= b[2] + slop && y >= b[1] - slop && y <= b[3] + slop)
 }
 
+/// Text-space point on one laid-out line box: on a line of the text, not only somewhere in the
+/// rectangle around all of them (beside a short line, between paragraphs).
+pub fn text_point_on_line(layout: &TextLayout, x: f32, y: f32) -> bool {
+    let (x, y) = layout.to_line(x, y);
+    layout.lines.iter().any(|l| x >= l.x0 && x <= l.x1 && y >= l.baseline - l.ascent && y <= l.baseline + l.descent)
+}
+
 /// Character index of the word boundary before (`forward` is false) or after `idx`.
 ///
 /// A word is a run of alphanumeric characters, the rule the Type tool has always used.
