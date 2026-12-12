@@ -217,20 +217,28 @@ pub(crate) fn show_line_preview(ui: &mut egui::Ui, app: &crate::PhotocraftApp, p
         return;
     }
     StraightLinePreview::new(tl!("Line preview"), Point::new(from[0], from[1]), pointer).show(ui);
-    if preview_shows_footprint(app.session.prefs().cursors.painting, app.caps_lock) {
+    if line_preview_footprint(app, tool) {
         let half = f64::from(app.session.tools.brush.size) / 2.0;
         let cell = Rect::new(pointer.x - half, pointer.y - half, pointer.x + half, pointer.y + half);
         TipCell::new(cell, true).show(ui);
     }
 }
 
+/// Whether the line preview for `tool` draws the brush footprint: exactly when the painting cursor shows no tip.
+pub(crate) fn line_preview_footprint(app: &crate::PhotocraftApp, tool: Tool) -> bool {
+    let swaps = crate::tools::brush_cursor::caps_lock_swaps_precise(app, tool);
+    preview_shows_footprint(app.session.prefs().cursors.painting, app.caps_lock && swaps)
+}
+
 /// Whether the line preview draws the brush footprint: only while the painting cursor shows no tip. Caps Lock swaps
-/// Standard for the crosshair and Precise for the Normal Brush Tip ring (#16830).
-fn preview_shows_footprint(painting: photocraft_engine::prefs::PaintingCursor, caps_lock: bool) -> bool {
+/// Standard for the crosshair and Precise for the Normal Brush Tip ring (#16830); `precise_to_ring` is that swap of
+/// Precise, which the aliased tips (the Pencil, the Eraser's Pencil and Block modes) don't take, so they keep the
+/// crosshair and need the footprint.
+fn preview_shows_footprint(painting: photocraft_engine::prefs::PaintingCursor, precise_to_ring: bool) -> bool {
     use photocraft_engine::prefs::PaintingCursor;
     match painting {
         PaintingCursor::Standard => true,
-        PaintingCursor::Precise => !caps_lock,
+        PaintingCursor::Precise => !precise_to_ring,
         PaintingCursor::NormalTip | PaintingCursor::FullSizeTip => false,
     }
 }
