@@ -1734,8 +1734,10 @@ fn a_call_to_a_deleted_action_still_saves_as_a_play_of_its_name() {
     s.execute("actions.save", json!({"action": "Caller", "path": path.to_string_lossy()})).unwrap();
     let file = atn::parse(&std::fs::read(&path).unwrap()).unwrap();
     assert_eq!(file.actions[0].items.len(), 1);
-    s.execute("actions.load", json!({"data": b64(&std::fs::read(&path).unwrap())})).unwrap();
-    let loaded = s.actions().list.actions().iter().rfind(|a| a.name == "Caller").unwrap().steps.clone();
+    // A fresh session, so the lookup reads the imported Caller and not the marked original.
+    let mut fresh = crate::session();
+    fresh.execute("actions.load", json!({"data": b64(&std::fs::read(&path).unwrap())})).unwrap();
+    let loaded = fresh.actions().list.actions().iter().find(|a| a.name == "Caller").unwrap().steps.clone();
     assert_eq!(loaded[0].params["action"], "Removed");
 }
 
