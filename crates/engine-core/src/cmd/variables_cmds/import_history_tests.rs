@@ -162,7 +162,7 @@ A,true,,
 
 #[test]
 fn a_repeated_space_only_variable_name_is_refused() {
-    // A variable may be named " ": two " " columns would still give it two values.
+    // A variable may be named " ": two quoted " " columns (quotes keep the spaces) would still give it two values.
     let mut session = template();
     let defs = &session.active().unwrap().doc.variables.defs;
     let layer = defs[0].layer.0;
@@ -173,7 +173,7 @@ fn a_repeated_space_only_variable_name_is_refused() {
     ];
     session.execute("image.variables.define", json!({"defs": all})).unwrap();
     let before = session.active().unwrap().doc.clone();
-    let err = import_data_sets_text(&mut session, "Headline, , ,Badge\nA,x,y,true\n", &json!({})).unwrap_err().to_string();
+    let err = import_data_sets_text(&mut session, "Headline,\" \",\" \",Badge\nA,x,y,true\n", &json!({})).unwrap_err().to_string();
     assert!(err.contains("more than once"), "{err}");
     assert!(Arc::ptr_eq(&session.active().unwrap().doc, &before), "nothing imported");
 }
