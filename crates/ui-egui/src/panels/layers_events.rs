@@ -9,7 +9,11 @@ use craft::layers::ui::panel::{
 };
 use craft::layers::ui::rows::LayerPropertyEdit;
 use craft::layers::ui::tree::{LayerPart, LayerRowKey, LockKind, SubRowGroup};
+<<<<<<< HEAD
 use photocraft_doc::{Layer, LayerContent, LayerId, VideoSource};
+=======
+use photocraft_doc::{Fill, Layer, LayerContent, LayerId};
+>>>>>>> refs/sm/19219
 use serde_json::{Value, json};
 
 use super::layers_tree::{self, PhotoLayers};
@@ -417,6 +421,8 @@ fn target_on_click(app: &mut PhotocraftApp, l: &Layer, was_active: bool, part: O
         crate::frame_tool::select(app, l.id, target);
         return;
     }
+    // A Solid Color name targets the fill like its content thumbnail. A shape keeps its row behavior.
+    let part = part.or_else(|| (matches!(l.content, LayerContent::Fill(Fill::Solid(_))) && l.vector_mask.is_none()).then_some(LayerPart::Pixels));
     match part {
         // A second click on the targeted vector mask un-targets it: the pixels take the target and
         // Paths drops the mask's path (#16783). The layer mask stays targeted instead.
@@ -437,14 +443,14 @@ fn target_on_click(app: &mut PhotocraftApp, l: &Layer, was_active: bool, part: O
         }
         Some(LayerPart::FilterMask) => actions.push(("ui.filterMaskTarget".into(), json!(l.id.0))),
         Some(_) => {
-            // Clicking the layer thumbnail leaves mask view (#196).
+            // Clicking the layer content leaves mask view (#196).
             if let Some(v) = app.session.active().and_then(photocraft_engine::mask_view_cmds::current).filter(|v| v.layer == l.id) {
                 let mask = if v.filter { "filter" } else { "layer" };
                 actions.push((photocraft_engine::mask_view_cmds::ID.into(), json!({"layer": l.id.0, "mode": "off", "mask": mask})));
             }
             actions.push(("ui.maskTarget".into(), json!(false)));
         }
-        // Selecting an adjustment or fill row targets its mask; another row starts on its pixels.
+        // Other fill and adjustment rows keep selecting their mask.
         None if matches!(l.content, LayerContent::Adjustment(_) | LayerContent::Fill(_)) && l.mask.is_some() => {
             actions.push(("ui.maskTarget".into(), json!(true)))
         }
@@ -900,6 +906,7 @@ mod vector_mask_alt_click_tests;
 mod layers_mask_menu_tests;
 
 #[cfg(test)]
+<<<<<<< HEAD
 #[path = "../layers_frame_content_click_tests.rs"]
 mod layers_frame_content_click_tests;
 
@@ -910,3 +917,7 @@ mod layers_lock_board_tool_tests;
 #[cfg(test)]
 #[path = "../layers_blank_video_ctrl_click_tests.rs"]
 mod layers_blank_video_ctrl_click_tests;
+=======
+#[path = "layers_fill_row_target_tests.rs"]
+mod layers_fill_row_target_tests;
+>>>>>>> refs/sm/19219
