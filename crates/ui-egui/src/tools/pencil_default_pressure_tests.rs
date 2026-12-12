@@ -68,7 +68,14 @@ fn reset_all_restores_the_saved_pencil_without_changing_other_tools() {
     app.session.tools.brush.shape_dynamics.enabled = false;
     invoke(&mut app, "tools.select.brush", json!({}));
     invoke(&mut app, "tool.resetAll", json!({"confirmed": true}));
-    assert!(!app.session.tools.brush.shape_dynamics.enabled);
+    // Reset All restores each tool's own preset, including Brush's pressure-controlled size (#17626).
+    let brush = &app.session.tools.brush;
+    assert!(brush.shape_dynamics.enabled);
+    assert_eq!(brush.shape_dynamics.size, Dynamic::controlled(Control::PenPressure));
+    assert_eq!(brush.shape_dynamics.tilt_scale, 2.0);
+    assert_eq!(brush.shape_dynamics.roundness.minimum, 0.25);
+    assert_eq!((brush.shape_dynamics.angle.control, brush.shape_dynamics.roundness.control), (Control::Off, Control::Off));
+    assert!(!brush.pressure_size && !brush.pressure_opacity);
     invoke(&mut app, "tools.select.pencil", json!({}));
     assert_defaults(&app.session.tools.brush);
 
