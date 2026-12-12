@@ -34,6 +34,8 @@ photocraft-codecs = { workspace = true }
 photocraft-color = { workspace = true }
 photocraft-compose = { workspace = true }
 photocraft-doc = { workspace = true }
+# Core's allocation failpoints, which the Fade tests arm.
+photocraft-engine-core = { workspace = true, features = ["failpoints"] }
 photocraft-format = { workspace = true }
 photocraft-geom = { workspace = true }
 photocraft-io = { workspace = true, features = ["testgen"] }

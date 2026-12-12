@@ -135,6 +135,7 @@ mod paint_in_dense_budget;
 mod paint_in_edit_cmds;
 mod paint_in_edit_menu_cmds;
 mod paint_in_extra_cmds;
+mod paint_in_fade_refade;
 mod paint_in_file_cmds;
 mod paint_in_fill_layer_mode;
 mod paint_in_float_cmds;
