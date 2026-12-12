@@ -46,11 +46,19 @@ impl<'a> AllLayers<'a> {
 
     pub(super) fn dab(&mut self, work: &mut Region, fp: &Footprint, effect: impl FnOnce(&mut Region, &Footprint)) {
         let (pre, fmt) = (self.pre, self.fmt);
+        if work.rect.is_empty() {
+            // A dab off the canvas (`apply_dab_stroke_clipped`): nothing to composite or lay down,
+            // and the composite is made for the first dab that has a working copy.
+            return effect(work, fp);
+        }
         let visible = self.visible.get_or_insert_with(|| composite_region(pre, None, SampleLayers::All, work.rect, fmt));
         if visible.rect != work.rect || visible.ch != work.ch {
             return effect(work, fp);
         }
         effect(visible, fp);
+        // Only under the dab. On a canvas-clipped stroke that reaches into the halo ring past the
+        // canvas, which is never written back, so the composite's hidden pixels there never reach
+        // the layer; Smudge picks up only on the canvas.
         let r = fp.rect.intersect(&work.rect);
         for y in r.y0..r.y1 {
             for x in r.x0..r.x1 {

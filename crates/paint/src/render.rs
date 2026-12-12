@@ -694,7 +694,7 @@ impl BrushContext {
         let rect = self.dab_rect(d, false);
         let mut cov = Vec::new();
         self.rasterize(d, false, rect, &mut cov);
-        Footprint { dab: *d, index, rect, cov, mods: None }
+        Footprint { dab: *d, index, rect, cov, mods: None, clip: crate::retouch::UNCLIPPED }
     }
 
     /// [`footprint`](Self::footprint), additionally building the dab's [`Footprint::mods`] map for
@@ -707,14 +707,16 @@ impl BrushContext {
         let mut cov = Vec::new();
         self.rasterize(d, false, rect, &mut cov);
         let mods = self.dab_modulations(d, rect);
-        Footprint { dab: *d, index, rect, cov, mods }
+        Footprint { dab: *d, index, rect, cov, mods, clip: crate::retouch::UNCLIPPED }
     }
 
     /// The dab's strength at each pixel it covers once its own tip edge is forced to full coverage
     /// (the `mods` map of [`Footprint`], #13160): the per-tip Texture combine and the Wet Edges
     /// factor at the dab's depth, times the dab's alpha. `None` when the brush carries neither
     /// modulation — then the value the dab leaves at a fully covered pixel is just its alpha.
-    fn dab_modulations(&self, d: &Dab, rect: Rect) -> Option<Vec<f32>> {
+    /// Each pixel's value depends only on its position, so the map over part of the dab's
+    /// rectangle is that part of the full map ([`crate::retouch::footprint_within_with_mods`]).
+    pub(crate) fn dab_modulations(&self, d: &Dab, rect: Rect) -> Option<Vec<f32>> {
         let b = &self.brush;
         let wet = b.wet_edges;
         let tex_tip = b.texture.enabled && b.texture.each_tip && self.texture.is_some();
