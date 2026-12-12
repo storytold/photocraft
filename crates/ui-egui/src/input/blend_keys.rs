@@ -143,7 +143,7 @@ fn set_tool_mode(app: &mut PhotocraftApp, mode: Option<BlendMode>) {
     }
 }
 
-/// Selects Behind on the Brush, Pencil or Pattern Stamp, through the menu's own engine call.
+/// Selects Behind on the Brush, Pencil or either stamp, through the menu's own engine call.
 fn set_behind(app: &mut PhotocraftApp) {
     let tool = app.ui.tool;
     if app.session.active().is_none() {
