@@ -174,6 +174,19 @@ fn soft_shape_frame_skips_a_subtracted_margin() {
     }
 }
 
+/// A soft shape inside a large canvas keeps its exact frame, however many pixels the scan of its
+/// empty margin covers: the scan budget applies only beyond the canvas.
+#[test]
+fn soft_shape_transform_frame_is_exact_inside_a_large_canvas() {
+    let canvas = Rect::new(0, 0, 4000, 4000);
+    let mut cut = Subpath::polygon(&[(50.0, 50.0), (3950.0, 50.0), (3950.0, 3700.0), (50.0, 3700.0)]);
+    cut.op = photocraft_doc::vector::PathOp::Subtract;
+    let path = Path::new(vec![Subpath::polygon(&[(100.0, 100.0), (3900.0, 100.0), (3900.0, 3900.0), (100.0, 3900.0)]), cut]);
+    let sh = ShapeLayer { path, fill: Some(Fill::Solid(Color::BLACK)), density: 0.5, feather: 4.0, ..ShapeLayer::default() };
+    let format = doc(SampleType::U8).pixel_format();
+    assert_eq!(shape_transform_frame(&sh, format, canvas), Rect::new(100, 3700, 3900, 3900));
+}
+
 /// The frame scan renders a few strips per edge, not one per empty row or column: a 2-px
 /// painted spot in a 4000 × 3000 bounds takes a handful of renders and is found exactly.
 #[test]

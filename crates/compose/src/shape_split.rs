@@ -89,10 +89,21 @@ pub fn purge_cache() -> usize {
 /// (Photoshop's rendering, `sh.cache`) reach past our fill, the part the fill doesn't explain is
 /// stroke: the stroke follows Photoshop's coverage (psd-tools double-stroke-effects).
 pub fn split(sh: &ShapeLayer, canvas: Rect, depth: SampleType) -> Option<(Surface, Surface)> {
-    split_in_format(sh, canvas, PixelFormat::RGBA8.with_sample(depth))
+    split_in_format(sh, canvas, canvas, PixelFormat::RGBA8.with_sample(depth))
 }
 
-type CmykShapeSlot = Arc<OnceLock<CompiledSplit>>;
+/// Conversion can supply off-canvas cache pixels. Keep the fill/stroke split over
+/// those pixels while still anchoring both paints to the original canvas.
+pub(crate) fn split_for_render(sh: &ShapeLayer, canvas: Rect, rect: Rect, depth: SampleType) -> Option<(Surface, Surface)> {
+    let clip = if canvas.contains_rect(&rect) { canvas } else { cached_clip(sh, canvas) };
+    split_in_format(sh, canvas, clip, PixelFormat::RGBA8.with_sample(depth))
+}
+
+fn cached_clip(sh: &ShapeLayer, canvas: Rect) -> Rect {
+    sh.cache.as_ref().map_or(canvas, |cache| canvas.union(&crate::bounds::content_bounds(cache)))
+}
+
+type CmykShapeSlot = Arc<OnceLock<(CompiledSplit, Rect)>>;
 
 /// Prepared native CMYK shapes shared by the tiles and bands of one document render.
 #[derive(Default)]
@@ -102,9 +113,12 @@ impl RenderCmykShapes {
     /// Only document layers reach this path. Their addresses are stable throughout the render.
     pub(crate) fn split(&self, sh: &ShapeLayer, canvas: Rect, rect: Rect, depth: SampleType) -> (Surface, Surface) {
         let slot = self.0.lock().unwrap_or_else(|e| e.into_inner()).entry(std::ptr::from_ref(sh) as usize).or_default().clone();
-        let compiled = slot.get_or_init(|| CompiledSplit::new(sh, canvas));
+        let (compiled, clip) = slot.get_or_init(|| {
+            let clip = cached_clip(sh, canvas);
+            (CompiledSplit::new(sh, canvas, clip), clip)
+        });
         let fmt = PixelFormat::CMYKA8.with_sample(depth);
-        let clip = rect.intersect(&canvas);
+        let clip = rect.intersect(clip);
         let mut parts = compiled.render(fmt, clip);
         // Keep the full canvas as the gradient and feather frame, but only read this tile
         // from the layer's cache. No full-canvas split is needed even for oversized shapes.
@@ -124,7 +138,7 @@ struct CompiledSplit {
 }
 
 impl CompiledSplit {
-    fn new(sh: &ShapeLayer, canvas: Rect) -> Self {
+    fn new(sh: &ShapeLayer, canvas: Rect, coverage: Rect) -> Self {
         // Fit the whole shape (the stroke's outer edge) to pixels once, never each part
         // to its own bounds. Compiling also builds any feather plane before tiling.
         let aligned = photocraft_vector::align_edges::aligned_shape(sh, DEFAULT_TOLERANCE);
@@ -133,8 +147,8 @@ impl CompiledSplit {
         let fill = ShapeLayer { stroke: None, cache: None, use_aligned_rendering: false, ..base.clone() };
         let stroke = ShapeLayer { fill: None, cache: None, use_aligned_rendering: false, ..base.clone() };
         Self {
-            fill: CompiledShape::new(&fill, DEFAULT_TOLERANCE, canvas),
-            stroke: CompiledShape::new(&stroke, DEFAULT_TOLERANCE, canvas),
+            fill: CompiledShape::with_frames(&fill, DEFAULT_TOLERANCE, coverage, canvas),
+            stroke: CompiledShape::with_frames(&stroke, DEFAULT_TOLERANCE, coverage, canvas),
             cached_pattern: matches!(&sh.fill, Some(photocraft_doc::Fill::Pattern { .. })),
         }
     }
@@ -148,11 +162,11 @@ fn fitting_cache(sh: &ShapeLayer, fmt: PixelFormat) -> Option<&Surface> {
     sh.cache.as_ref().filter(|cache| fmt.mode != ColorMode::Cmyk || (cache.format().mode == fmt.mode && cache.format().alpha))
 }
 
-fn split_in_format(sh: &ShapeLayer, canvas: Rect, fmt: PixelFormat) -> Option<(Surface, Surface)> {
+fn split_in_format(sh: &ShapeLayer, canvas: Rect, clip: Rect, fmt: PixelFormat) -> Option<(Surface, Surface)> {
     let generation = photocraft_raster::spill::read_error_generation();
     sh.stroke.as_ref()?;
     let mut h = std::collections::hash_map::DefaultHasher::new();
-    (canvas.x0, canvas.y0, canvas.x1, canvas.y1).hash(&mut h);
+    (canvas.x0, canvas.y0, canvas.x1, canvas.y1, clip.x0, clip.y0, clip.x1, clip.y1).hash(&mut h);
     fmt.hash(&mut h);
     photocraft_color::convert::active_cmyk_space().map(|space| space.id).hash(&mut h);
     format!("{:?}{:?}{:?}{:?}", sh.path, sh.fill, sh.stroke, sh.live).hash(&mut h);
@@ -169,10 +183,10 @@ fn split_in_format(sh: &ShapeLayer, canvas: Rect, fmt: PixelFormat) -> Option<(S
     if let Some(parts) = get(cache(), key) {
         return Some(parts);
     }
-    let compiled = CompiledSplit::new(sh, canvas);
-    let mut parts = compiled.render(fmt, canvas);
+    let compiled = CompiledSplit::new(sh, canvas, clip);
+    let mut parts = compiled.render(fmt, clip);
     if let Some(cache) = fitting_cache(sh, fmt) {
-        fit_stroke(&mut parts, cache, canvas, compiled.cached_pattern);
+        fit_stroke(&mut parts, cache, clip, compiled.cached_pattern);
     }
     if photocraft_raster::spill::check_since(generation).is_err() || sh.cache.as_ref().is_some_and(|c| c.scratch_health().is_err()) {
         return Some(parts);

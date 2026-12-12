@@ -224,6 +224,25 @@ fn move_transform_controls_start_free_transform_for_vector_shapes() {
 }
 
 #[test]
+fn off_canvas_shape_move_controls_and_free_transform_frame_the_whole_shape() {
+    for (dx, dy) in [(130, 0), (-90, 0), (0, -60), (0, 100), (240, 0)] {
+        let mut app = PhotocraftApp::new(photocraft_engine::Session::new(), crate::Services::default());
+        app.session.execute("file.new", json!({"width": 240, "height": 160})).unwrap();
+        app.session.execute("shape.create", json!({"kind": "rect", "rect": [30, 40, 140, 70], "fill": "#ff0000"})).unwrap();
+        app.session.execute("layer.translate", json!({"dx": dx, "dy": dy})).unwrap();
+        app.sync_views();
+        app.ui.tool = Tool::Move;
+        app.ui.tool_options.move_show_transform = true;
+        let expected = [30 + dx, 40 + dy, 170 + dx, 110 + dy].map(f64::from);
+        assert_eq!(frame(&app).map(corners), Some(expected), "Move controls at ({dx}, {dy})");
+        let ctx = app.ctx().clone();
+        assert_eq!(begin_controls(&mut app, &ctx), ControlsPress::Started);
+        let transform = app.ui.transform.as_ref().expect("Move controls open Free Transform");
+        assert_eq!(corners(transform.session.rect()), expected, "Free Transform at ({dx}, {dy})");
+    }
+}
+
+#[test]
 fn move_transform_controls_follow_floating_selected_pixels() {
     let mut app = PhotocraftApp::new(photocraft_engine::Session::new(), crate::Services::default());
     app.run("file.new", json!({"width": 400, "height": 300})).unwrap();
