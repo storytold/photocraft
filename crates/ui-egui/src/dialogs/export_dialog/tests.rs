@@ -130,7 +130,8 @@ fn export_as_opens_with_the_settings_used_last() {
     h.run_steps(2);
     let mut chosen = dialog_options(&h);
     chosen.format = "jpg".into();
-    chosen.quality = 88;
+    // A step of JPG's 1..7 Quality scale (#13722).
+    chosen.quality = 3;
     chosen.size = DialogSize::Scale(37.0);
     chosen.transparency = false;
     chosen.metadata = ExportMetadata::All;
@@ -140,7 +141,7 @@ fn export_as_opens_with_the_settings_used_last() {
 
     let again = reopen(&mut h, open);
     assert_eq!(again.format, "jpg");
-    assert_eq!(again.quality, 88);
+    assert_eq!(again.quality, 3);
     assert_eq!(again.size, DialogSize::Scale(37.0));
     assert!(!again.transparency);
     assert_eq!(again.metadata, ExportMetadata::All);
@@ -310,7 +311,9 @@ fn remembering_keeps_only_the_dialog_settings() {
     let source = PixelSize::new(1200, 800);
     let mut options = ExportOptions::default();
     options.format = "jpg".into();
-    options.quality = 40;
+    // #13722: JPG's quality is a step of the dialog's 1..7 scale, so a remembered one reads back as
+    // itself; the old 1..100 values are mapped by `jpg_quality_tests`.
+    options.quality = 4;
     options.size = DialogSize::pixels(600, 400);
     options.lock_aspect = false;
     options.metadata = ExportMetadata::Exif;
@@ -584,7 +587,7 @@ fn export_document_scales_and_flattens() {
     assert_eq!(out.layers.len(), 1);
     let proxy = default_export_document(&doc, &f, Some(40)).unwrap();
     assert_eq!(proxy.size.width, 40);
-    assert_eq!(settings(&f).jpeg_quality, Some(85));
+    assert_eq!(settings(&f).jpeg_quality, Some(93), "no quality key: the scale's step 6, the default of #13722");
 }
 
 /// Read the main JPEG frame, skipping complete segments rather than searching marker bytes:
@@ -640,7 +643,7 @@ fn jpeg_export_sampling_skips_embedded_thumbnail() {
 }
 
 /// High-quality JPEG must keep the colour detail of a transparent graphic over its background;
-/// lower qualities use chroma subsampling, including at the quality-50 boundary.
+/// the lower steps of Export As's 1..7 Quality scale subsample the chroma (#7985, #13722).
 #[test]
 fn jpeg_export_preserves_fine_colour_edges() {
     use photocraft_doc::{Color, ColorMode, Layer, SampleType, Size};
@@ -658,7 +661,7 @@ fn jpeg_export_preserves_fine_colour_edges() {
             let fields = json!({"format": "jpg", "quality": quality, "scale": 100}).as_object().unwrap().clone();
             let out = default_export_document(&doc, &fields, None).unwrap();
             let encoded = photocraft_io::export(&out, "detail.jpg", &settings(&fields).io_options()).unwrap();
-            let expected_sampling = if quality <= 50 { [(2, 2), (1, 1), (1, 1)] } else { [(1, 1); 3] };
+            let expected_sampling = if jpg_quality_step(u8::try_from(quality).unwrap()) <= 4 { [(2, 2), (1, 1), (1, 1)] } else { [(1, 1); 3] };
             assert_eq!(jpeg_sampling_factors(&encoded.bytes), expected_sampling, "{depth:?}, quality {quality}: JPEG sampling");
             let decoded = photocraft_codecs::decode(&encoded.bytes).unwrap().convert(photocraft_codecs::ChannelLayout::Rgb, photocraft_codecs::SampleType::U8);
             assert_eq!(decoded.dimensions(), (32, 16), "{depth:?}, quality {quality}");
@@ -679,12 +682,25 @@ fn jpeg_export_preserves_fine_colour_edges() {
 }
 
 #[test]
-fn jpeg_export_settings_follow_quality_sampling_cutoff() {
-    for quality in 1..=100 {
-        let fields = json!({"format": "jpg", "quality": quality}).as_object().unwrap().clone();
+fn jpeg_export_settings_follow_the_quality_scale() {
+    // #13722: each of the seven steps writes its fixed encoder quality, and the 4:2:0 / 4:4:4 split
+    // follows the step. A quality an older setting still carries takes the nearest step.
+    for (carried, want_quality, want_sampled) in [
+        (1u32, 20u8, true),
+        (2, 35, true),
+        (3, 50, true),
+        (4, 65, true),
+        (5, 75, false),
+        (6, 93, false),
+        (7, 100, false),
+        (43, 50, true),
+        (85, 93, false),
+        (100, 100, false),
+    ] {
+        let fields = json!({"format": "jpg", "quality": carried}).as_object().unwrap().clone();
         let options = settings(&fields).io_options();
-        assert_eq!(options.encode.jpeg_quality, quality);
-        assert_eq!(options.encode.jpeg_chroma_subsampling, quality <= 50, "quality {quality}");
+        assert_eq!(options.encode.jpeg_quality, want_quality, "quality {carried}");
+        assert_eq!(options.encode.jpeg_chroma_subsampling, want_sampled, "quality {carried}");
     }
     // Save As retains the codec's existing sampling default.
     assert!(ExportSettings::default().io_options().encode.jpeg_chroma_subsampling);
@@ -766,7 +782,8 @@ fn layered_preview_runs_outside_the_ui_frame() {
 }
 
 /// Picking a format in the dialog's list gives it the quality its Export preference holds, JPEG
-/// and WebP each their own.
+/// and WebP each their own. JPEG's preference carries the old 1..100 scale, so it opens on the
+/// nearest step of the 1..7 Quality scale and writes that step's encoder quality (#13722).
 #[test]
 fn switching_export_formats_uses_independent_quality_preferences() {
     let mut app = export_app(20, 10);
@@ -779,7 +796,7 @@ fn switching_export_formats_uses_independent_quality_preferences() {
     open(h.state_mut()).unwrap();
     h.run_steps(3);
     let size = PixelSize::new(20, 10);
-    for (label, jpeg, webp) in [("WebP", None, Some(72)), ("JPG", Some(43), None)] {
+    for (label, jpeg, webp) in [("WebP", None, Some(72)), ("JPG", Some(50), None)] {
         h.get_by_role_and_label(egui::accesskit::Role::ComboBox, "Format").click();
         h.run_steps(3);
         h.get_by_label(label).click();
@@ -1098,4 +1115,30 @@ fn profile_and_metadata_follow_the_existing_exporter() {
     assert!(kept.windows(b"ICC_PROFILE".len()).any(|w| w == b"ICC_PROFILE"));
     assert!(kept.windows(b"secret".len()).any(|w| w == b"secret"));
     assert_eq!(doc, before);
+}
+
+/// A panorama's preview is the exported picture alone: the texture Export As shows has the export's
+/// proportions, and an opaque image previews opaque. A preview padded to a square would read as
+/// transparent bands above and below a wide image, as if the exported file had them.
+#[test]
+fn a_panorama_previews_at_its_own_proportions_with_no_transparent_bands() {
+    let mut h = harness(export_app(2172, 724));
+    super::open(h.state_mut()).unwrap();
+    settle_preview(&mut h);
+    let [w, h_px] = h.state().export_open.as_ref().expect("Export As is open").texture.as_ref().expect("the preview is shown").size();
+    assert!(w > h_px, "the preview is wider than tall: {w} × {h_px}");
+    let ratio = w as f64 / h_px as f64;
+    assert!((ratio - 3.0).abs() < 0.02, "the preview keeps 2172 × 724's proportions: {w} × {h_px}");
+
+    let doc = Document::with_background(
+        "panorama",
+        photocraft_doc::Size::new(2172, 724),
+        photocraft_doc::ColorMode::Rgb,
+        photocraft_doc::SampleType::U8,
+        photocraft_doc::Color::WHITE,
+    );
+    let f = Map::from_iter([("format".into(), json!("jpg")), ("scale".into(), json!(100))]);
+    let pixels = super::preview_pixels(&default_preview_proxy(&doc, &f).unwrap(), None);
+    assert_eq!(pixels.rgba.len(), pixels.width * pixels.height * 4);
+    assert!(pixels.rgba.as_chunks::<4>().0.iter().all(|px| px[3] == 255), "every preview pixel of an opaque image is opaque");
 }

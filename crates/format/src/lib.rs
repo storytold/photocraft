@@ -49,8 +49,8 @@ pub use autosave::RecoveryStore;
 pub use autosave::{Autosaver, RecoveryEntry, discard_recovery, list_recovery, recover};
 pub use convert::MAX_GROUP_DEPTH;
 pub use manifest::{FORMAT_VERSION, Manifest};
-pub use noreplace::{PublishNewError, rename_noreplace, write_noreplace};
-pub use read::{read_file, read_file_limited};
+pub use noreplace::{PublishNewError, rename_noreplace, write_export_noreplace, write_noreplace};
+pub use read::{read_file, read_file_limited, read_head};
 pub use store::{ByteSource, DEFAULT_REVERIFY_BUDGET, PcraftWriter, SaveStats, read_entry};
 
 /// File extension of the native format.
