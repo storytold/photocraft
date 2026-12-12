@@ -88,18 +88,28 @@ pub fn invoke(app: &mut PhotocraftApp, ctx: &egui::Context, id: &str, params: &V
         "file.scripts.statistics" => Ok(opened(crate::stack_dialog::open_statistics(app))),
         "file.scripts.browse" => {
             // The reference picker is titled "Load", its one filter named for scripts (#13846).
-            return Some(app.pick_file_bytes_titled(SCRIPT_EXTENSIONS, Some(tl!("Load")), Some(tl!("Script Files")), |app, name, bytes| {
-                // A script file on disk runs from its path, so an action recording it names the file (#13849); the web
-                // picks contents, which run as text.
-                let on_disk = cfg!(not(target_arch = "wasm32")) && std::path::Path::new(&name).is_absolute();
-                let params = if on_disk { json!({"path": name}) } else { json!({"name": name, "script": String::from_utf8_lossy(&bytes)}) };
-                let r = app.run("file.scripts.browse", params);
-                if r.is_ok() {
-                    let template = "Ran script {name}";
-                    app.ui.status = crate::i18n::fmt(tl!(template), &[("name", &name)]);
-                }
-                r
-            }));
+            // It starts in the folder of the script picked last, which a pick remembers before the file is read (#13848).
+            let start = app.scripts_start_dir();
+            let picked: fn(&mut PhotocraftApp, &str) = PhotocraftApp::remember_scripts_folder;
+            return Some(app.pick_file_bytes_titled(
+                SCRIPT_EXTENSIONS,
+                start,
+                Some(tl!("Load")),
+                Some(tl!("Script Files")),
+                Some(picked),
+                |app, name, bytes| {
+                    // A script file on disk runs from its path, so an action recording it names the file (#13849); the
+                    // web picks contents, which run as text.
+                    let on_disk = cfg!(not(target_arch = "wasm32")) && std::path::Path::new(&name).is_absolute();
+                    let params = if on_disk { json!({"path": name}) } else { json!({"name": name, "script": String::from_utf8_lossy(&bytes)}) };
+                    let r = app.run("file.scripts.browse", params);
+                    if r.is_ok() {
+                        let template = "Ran script {name}";
+                        app.ui.status = crate::i18n::fmt(tl!(template), &[("name", &name)]);
+                    }
+                    r
+                },
+            ));
         }
         "file.scripts.scriptEventsManager" => Ok(opened(crate::dialogs::file_forms::open_script_events(app))),
         "file.package" => package(app),
