@@ -6,7 +6,7 @@ use super::arrange::{arrange, command as arrange_command, layout_checked};
 use super::dialogs::front;
 use super::options::{pixel_aspect_ratio, show_slot, snap_slot};
 use super::screen_mode_names;
-use super::{LANGUAGE, PIXEL_ASPECTS, PhotocraftApp, SCREEN_MODES, Show, SnapTo, Value, json};
+use super::{LANGUAGE, PhotocraftApp, SCREEN_MODES, Show, SnapTo, Value, json};
 
 /// The ids `panel_docking::command` runs for Window › panels and the Type menu's Character and Paragraph.
 const PANEL_IDS: [&str; 27] = [
@@ -63,7 +63,7 @@ pub fn handles(id: &str) -> bool {
         return SCREEN_MODES.contains(&k) || matches!(k, "cycle" | "cycleBack");
     }
     if let Some(k) = id.strip_prefix("view.pixelAspectRatio.") {
-        return PIXEL_ASPECTS.contains(&k);
+        return super::is_factory_pixel_aspect(k);
     }
     if let Some(k) = id.strip_prefix("type.fontPreviewSize.") {
         return FontPreview::parse(k).is_some();
@@ -99,7 +99,7 @@ pub fn needs_document(id: &str) -> bool {
     matches!(
         id,
         "view.rulers" | "view.extras" | "view.flipHorizontal" | "view.patternPreview" | "view.pixelAspectRatioCorrection" | "view.pixelAspectRatio.custom"
-    ) || id.strip_prefix("view.pixelAspectRatio.").is_some_and(|k| PIXEL_ASPECTS.contains(&k))
+    ) || id.strip_prefix("view.pixelAspectRatio.").is_some_and(|k| super::is_factory_pixel_aspect(k) || k.starts_with("saved."))
 }
 
 /// Keep picker enablement testable with the engine's native filesystem check disabled.
@@ -167,7 +167,7 @@ pub fn checked(app: &PhotocraftApp, id: &str) -> Option<bool> {
         return SCREEN_MODES.contains(&k).then(|| screen_mode_names::name(o.screen_mode) == k);
     }
     if let Some(k) = id.strip_prefix("view.pixelAspectRatio.") {
-        return PIXEL_ASPECTS.contains(&k).then(|| o.pixel_aspect == k);
+        return super::is_factory_pixel_aspect(k).then(|| o.pixel_aspect == k);
     }
     if let Some(k) = id.strip_prefix("type.fontPreviewSize.") {
         return FontPreview::parse(k).map(|size| app.session.prefs().type_.font_preview == size);
@@ -406,6 +406,10 @@ fn run(app: &mut PhotocraftApp, id: &str, p: &Value) -> Result<Value, String> {
         return Ok(json!(on));
     }
     if let Some(k) = id.strip_prefix("view.pixelAspectRatio.") {
+        // A factory entry the user deleted is not in the submenu any more (`workspace_ui`).
+        if app.ui.shell.deleted_pars.iter().any(|deleted| deleted == k) {
+            return Err(format!("no pixel aspect ratio \"{k}\""));
+        }
         o.pixel_aspect = k.to_string();
         return Ok(json!({"pixelAspectRatio": pixel_aspect_ratio(k)}));
     }

@@ -158,6 +158,8 @@ struct ShownFacts<'a> {
     /// Edit › Free Transform's Path label: it follows the targeted path and the anchors selected on it, UI state no
     /// document revision moves with (#19685).
     free_transform_path: bool,
+    /// View › Pixel Aspect Ratio's list: the deleted factory entries and the saved ratios, folded into one value.
+    pixel_aspects: u64,
 }
 
 impl<'a> MenuFacts<'a> {
@@ -194,6 +196,7 @@ impl<'a> MenuFacts<'a> {
                 recent_files: &ui.recent_files,
                 workspaces: &app.workspaces,
                 free_transform_path: super::items::free_transform_reads_path(app),
+                pixel_aspects: crate::workspace_ui::pixel_aspect_list_key(app),
             },
         }
     }

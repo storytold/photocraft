@@ -208,7 +208,24 @@ mod screen_mode_names {
         Ok(parse(&saved).unwrap_or_default())
     }
 }
-const PIXEL_ASPECTS: [&str; 8] = ["square", "d1DvNtsc", "d1DvPal", "d1DvNtscWidescreen", "hdv1080", "d1DvPalWidescreen", "dvcproHd1080", "anamorphic2To1"];
+/// View › Pixel Aspect Ratio's factory entries as (id, factor), in submenu order. Square comes first and is never
+/// deleted; the user can delete the others (`workspace_ui`), but each id keeps its factor, so a view that uses a
+/// deleted entry keeps its look.
+pub(crate) const FACTORY_PIXEL_ASPECTS: [(&str, f32); 8] = [
+    ("square", 1.0),
+    ("d1DvNtsc", 0.91),
+    ("d1DvPal", 1.09),
+    ("d1DvNtscWidescreen", 1.21),
+    ("hdv1080", 1.33),
+    ("d1DvPalWidescreen", 1.46),
+    ("dvcproHd1080", 1.5),
+    ("anamorphic2To1", 2.0),
+];
+
+/// Whether `id` is a factory pixel aspect ratio's id.
+pub(crate) fn is_factory_pixel_aspect(id: &str) -> bool {
+    FACTORY_PIXEL_ASPECTS.iter().any(|(factory, _)| *factory == id)
+}
 
 const LANGUAGE: [&str; 3] = ["defaultFeatures", "eastAsianFeatures", "middleEasternFeatures"];
 #[cfg(test)]
