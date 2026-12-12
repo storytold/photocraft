@@ -59,7 +59,7 @@ fn a_hidden_adjustment_layer_counts_and_the_export_runs() {
     let id = s.active().unwrap().active_layer.unwrap();
     {
         let st = s.active_mut().unwrap();
-        std::sync::Arc::make_mut(&mut st.doc).layer_mut(id).unwrap().visible = false;
+        std::sync::Arc::make_mut(st.doc_mut()).layer_mut(id).unwrap().visible = false;
     }
     assert!(!s.active().unwrap().doc.layer(id).unwrap().visible);
     let r = s.execute(CMD, json!({"size": 3})).unwrap();
@@ -75,7 +75,7 @@ fn a_hidden_only_adjustment_stack_exports_the_identity_in_cmyk_and_lab() {
         let id = s.active().unwrap().active_layer.unwrap();
         {
             let st = s.active_mut().unwrap();
-            std::sync::Arc::make_mut(&mut st.doc).layer_mut(id).unwrap().visible = false;
+            std::sync::Arc::make_mut(st.doc_mut()).layer_mut(id).unwrap().visible = false;
         }
         let r = s.execute(CMD, json!({"size": 3})).unwrap_or_else(|e| panic!("{mode}: {e}"));
         assert!(r["cube"].as_str().unwrap().contains("0.500000 0.500000 0.500000"), "{mode}: the identity table");

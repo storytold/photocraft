@@ -2,7 +2,6 @@
 //! knot is smooth, `C` / `L` when it is a corner; the closing segment ends on the first knot.
 
 use super::paths_export_path_blocks_tests::{body, doc_with, paths_to_ai};
-use super::*;
 use photocraft_doc::{Knot, Subpath};
 use photocraft_geom::Point;
 

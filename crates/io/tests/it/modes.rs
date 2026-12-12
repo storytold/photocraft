@@ -179,8 +179,7 @@ fn indexed_png_reports_the_xmp_it_drops() {
             .into(),
     );
     let warned = |xmp: XmpEmbed| {
-        let mut opts = photocraft_io::ExportOptions::default();
-        opts.xmp = xmp;
+        let mut opts = photocraft_io::ExportOptions { xmp, ..Default::default() };
         opts.encode.embed_metadata = true;
         let r = photocraft_io::export(&d, "x.png", &opts).unwrap();
         assert_eq!(r.bytes[25], 3, "a palette PNG");
