@@ -71,6 +71,13 @@ fn dist(a: &[f32], b: &[f32]) -> f32 {
     up + down
 }
 
+/// Distance of a pixel (colour `c`, alpha `alpha`) from the sample (colour `s`, alpha `s_alpha`)
+/// (#18092): the colour distance, or how far the pixel is more than twice as opaque as the sample
+/// if that is larger. An opaque sample gives the colour distance alone.
+fn match_dist(c: &[f32], alpha: f32, s: &[f32], s_alpha: f32) -> f32 {
+    dist(c, s).max(alpha - 2.0 * s_alpha)
+}
+
 /// The Tolerance Protect Foreground Color leaves (#11903): it narrows to `limit`, the distance from
 /// the sampled colour to the foreground colour, so the sampled colour itself is still erased, the
 /// erase fades out towards the foreground, and colours at least as far from the sample as the
@@ -121,6 +128,9 @@ pub fn background_eraser_stroke(stroke: &Stroke) -> Stroke {
     let mut stroke = stroke.clone();
     stroke.brush.opacity = 1.0;
     stroke.brush.erase = false;
+    // Retained mixed-pressure strokes also contain light dabs: only painted Pencil ink gets
+    // the minimum footprint. Carry this transient policy through both commit and live runners.
+    stroke.brush.pencil_pressure_floor_disabled = true;
     // The reference leaves the layer untouched at the lightest pen pressure (#18060): when every
     // point's tip is narrower than half a pixel the stroke paints nothing. The floor that keeps a
     // painted dab half a pixel wide would otherwise erase a 1 px line. A stroke whose pressure
@@ -134,7 +144,7 @@ pub fn background_eraser_stroke(stroke: &Stroke) -> Stroke {
 /// Whether `p`'s tip diameter is below the half pixel a dab's radius is floored at.
 fn tip_narrower_than_half_a_pixel(brush: &crate::BrushSettings, p: &crate::StrokePoint) -> bool {
     let step = crate::dynamics::StepInput { point: *p, direction: 0.0, initial_direction: 0.0, step: 0 };
-    crate::dynamics::base_diameter(brush, &step) < 0.5
+    crate::dynamics::unfloored_base_diameter(brush, &step) < 0.5
 }
 
 /// One Background Eraser dab's edit of a working copy of `pre` (the target before the stroke):
@@ -159,7 +169,7 @@ pub fn background_eraser_effect(pre: &Surface, bs: &BgEraseSettings) -> Option<i
     let fg: Vec<f32> = native(bs.foreground, bs.foreground_cmyk).into_iter().map(|v| at_sample_precision(fmt.sample, v)).collect();
     let (sampling, limits, protect_foreground) = (bs.sampling, bs.limits, bs.protect_foreground);
     let float = fmt.sample == SampleType::F32;
-    let mut once: Option<Option<Vec<f32>>> = None;
+    let mut once: Option<Option<(Vec<f32>, f32)>> = None;
     let pre = pre.clone();
     // The pixels before the stroke under the working copy, read once per working area. Sampling
     // and matching read these, so a dab landing on pixels earlier dabs already erased still
@@ -175,21 +185,24 @@ pub fn background_eraser_effect(pre: &Surface, bs: &BgEraseSettings) -> Option<i
         }
         let Some(orig) = orig.as_ref() else { return };
         let (cx, cy) = (fp.dab.center.x.floor() as i32, fp.dab.center.y.floor() as i32);
-        // The hotspot's colour (None where it was transparent before the stroke or is off the
-        // working area).
-        let hotspot = || -> Option<Vec<f32>> {
+        // The hotspot's colour and alpha (None where it was transparent before the stroke or is off
+        // the working area).
+        let hotspot = || -> Option<(Vec<f32>, f32)> {
             if !orig.rect.contains(cx, cy) {
                 return None;
             }
             let p = orig.px(cx, cy);
-            (p[a] > 0.0).then(|| p[..nc].to_vec())
+            (p[a] > 0.0).then(|| (p[..nc].to_vec(), p[a]))
         };
         let sampled = match sampling {
             Sampling::Continuous => hotspot(),
             Sampling::Once => once.get_or_insert_with(hotspot).clone(),
-            Sampling::BackgroundSwatch => Some(swatch.clone()),
+            Sampling::BackgroundSwatch => Some((swatch.clone(), 1.0)),
         };
-        let Some(sampled) = sampled else { return };
+        let Some((sampled, sampled_alpha)) = sampled else { return };
+        // The issue measured 8/16-bit without Protect Foreground Color only (#18092); elsewhere the
+        // sample counts as opaque, which leaves the colour distance alone as before.
+        let sampled_alpha = if protect_foreground || float { 1.0 } else { sampled_alpha };
         // Protect Foreground Color narrows the Tolerance to the foreground colour (#11903), by the
         // same distance as the sample match: the reference application measures a foreground that
         // is off in two channels that way too.
@@ -220,10 +233,10 @@ pub fn background_eraser_effect(pre: &Surface, bs: &BgEraseSettings) -> Option<i
                     continue;
                 }
                 let i = (y - r.y0) as usize * w + (x - r.x0) as usize;
-                reach[i] = match_w(dist(&o[..nc], &sampled));
+                reach[i] = match_w(match_dist(&o[..nc], o[a], &sampled, sampled_alpha));
                 let c = work.px(x, y);
                 if c[a] > 0.0 {
-                    weight[i] = match_w(dist(&c[..nc], &sampled));
+                    weight[i] = match_w(match_dist(&c[..nc], c[a], &sampled, sampled_alpha));
                 }
             }
         }
@@ -391,6 +404,10 @@ mod decontamination_tests;
 #[cfg(test)]
 #[path = "bg_erase_lowest_pressure_tests.rs"]
 mod lowest_pressure_tests;
+
+#[cfg(test)]
+#[path = "bg_erase_semi_transparent_hotspot_tests.rs"]
+mod semi_transparent_hotspot_tests;
 
 #[cfg(test)]
 #[path = "bg_erase_contiguous_barrier_tests.rs"]

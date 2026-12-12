@@ -32,6 +32,29 @@ pub fn would_write_layers(doc: &Document) -> bool {
     !(single_layer(doc).is_some() && doc.layers.first().is_some_and(|l| l.locks.transparency))
 }
 
+/// Save a Copy with Alpha Channels off (#19865): takes the alpha channels out of `doc` before
+/// it is written to `path`, so the PSD/PSB or layered TIFF writers leave them out. The Quick
+/// Mask counts as an alpha channel, so the copy opens out of Quick Mask with only its colour
+/// channels; spot channels have their own option and stay. Returns whether anything was
+/// dropped. Only measured for PSD, PSB and a TIFF that keeps its layers (`tiff_layers`); other
+/// files (flat TIFF, PDF and the rest) are left as they are.
+pub fn drop_alpha_channels_for_copy(doc: &mut Document, path: &str, tiff_layers: bool) -> bool {
+    let ext = std::path::Path::new(path).extension().and_then(|e| e.to_str()).map(str::to_ascii_lowercase).unwrap_or_default();
+    let measured = match ext.as_str() {
+        "psd" | "psb" => true,
+        "tif" | "tiff" => tiff_layers && would_write_layers(doc),
+        _ => false,
+    };
+    if !measured {
+        return false;
+    }
+    let before = doc.channels.len();
+    doc.channels.retain(|c| c.spot.is_some());
+    let had_quick_mask = doc.quick_mask.take().is_some();
+    doc.quick_mask_unselected = false;
+    had_quick_mask || doc.channels.len() != before
+}
+
 /// Documents a layered TIFF can hold: the TIFF composite must be in the document's model so
 /// that the layer channels inside the tag match it (Lab TIFFs are not decoded or encoded by
 /// `photocraft-codecs`), and there must be layers to keep (a Multichannel document has none:
@@ -958,6 +981,10 @@ fn mask_from_plane(data: &[u8], w: u32, h: u32, n: usize, from: CSample, depth: 
     s.prune();
     Ok(s)
 }
+
+#[cfg(test)]
+#[path = "save_copy_alpha_quick_mask_tests.rs"]
+mod save_copy_alpha_quick_mask_tests;
 
 #[cfg(test)]
 mod tests {

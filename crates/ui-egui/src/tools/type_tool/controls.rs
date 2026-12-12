@@ -161,7 +161,8 @@ fn outline(app: &mut PhotocraftApp, ui: &mut egui::Ui, canvas: egui::Rect, id: L
             let warp = path_warp(app, id, &l);
             for ln in &l.lines {
                 // Horizontal: just under the baseline; vertical: the column's centre line.
-                let y = if l.vertical { ln.baseline } else { ln.baseline + ln.descent * 0.25 };
+                let baseline = ln.baseline - l.range_shift(ln.range.clone());
+                let y = if l.vertical { baseline } else { baseline + ln.descent * 0.25 };
                 let (x0, x1) = (ln.x0.min(0.0), ln.x1.max(ln.x0 + 1.0));
                 // Sampled, so it bends with path type.
                 let pieces = if warp.is_some() { ((x1 - x0) / 4.0).ceil().clamp(1.0, 512.0) as usize } else { 1 };
@@ -227,6 +228,7 @@ fn editor(app: &mut PhotocraftApp, ui: &mut egui::Ui, view: &craft::behavior::Ca
     if let Some(ed) = app.ui.text_edit.as_mut() {
         (ed.anchor, ed.caret) = (selection.anchor, selection.caret);
     }
+    super::glyph_alternates::after_editor(app, ui, view, id, &out.response);
     // A caret move that edits no text (arrows, Home/End, a click) drops the pending font, even when the caret comes
     // back to where the font was chosen. Typing keeps it (`insertion_style::replace` moves it with the caret).
     if out.selection_changed && !out.changed {
