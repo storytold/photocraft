@@ -241,17 +241,25 @@ pub(crate) fn family(tool: Tool) -> Family {
 }
 
 /// Whether holding ⌘ (Ctrl off the Mac) over `tool` makes the Move tool take the press: every tool but the ones ⌘ means
-/// something else to (Hand, Rotate View, the crops, Slice, the path and shape tools, the Type tools) and the Edit
-/// Toolbar pseudo-tool, which does nothing on the canvas. The Zoom tool is not one of them (#9931): ⌘ alone means
-/// nothing to it, and ⌘Space is the momentary Zoom's key, which wins. Rotate View hands off
-/// only drags, so it keeps the ordinary press behavior around guides and other controls. Perspective Crop hands off
-/// only while nothing is pending (`perspective_crop_ui::hands_command_to_move`), so `run` reads its state. The
-/// selection tools read ⌘ per press themselves and hand the press to the stand-in (`Ignored`) where ⌘ moves the layer.
-/// `run` installs the Command stand-in by it. Snapping also considers the Rotate View and Perspective Crop handoffs.
+/// something else to (Hand, Rotate View, the crops, Slice, the path and shape tools) and the Edit Toolbar
+/// pseudo-tool, which does nothing on the canvas. The Zoom tool is not one of them (#9931): ⌘ alone means
+/// nothing to it, and ⌘Space is the momentary Zoom's key, which wins. Rotate View hands off only drags, so it
+/// keeps the ordinary press behavior around guides and other controls. Perspective Crop hands off only while
+/// nothing is pending (`perspective_crop_ui::hands_command_to_move`), so `run` reads its state. The selection
+/// tools read ⌘ per press themselves and hand the press to the stand-in (`Ignored`) where ⌘ moves the layer,
+/// and so do the Type tools once the text is committed; while type is being edited ⌘ is the type box's
+/// ([`command_stand_in_now`]). `run` installs the Command stand-in by it. Snapping also considers the Rotate
+/// View and Perspective Crop handoffs.
 pub(crate) fn takes_command_stand_in(tool: Tool) -> bool {
-    !tool.is_type()
-        && !matches!(family(tool), Family::Move | Family::Hand | Family::RotateView | Family::Crop | Family::PerspectiveCrop | Family::Slice | Family::Inert)
+    !matches!(family(tool), Family::Move | Family::Hand | Family::RotateView | Family::Crop | Family::PerspectiveCrop | Family::Slice | Family::Inert)
         && family(tool) != Family::Vector
+}
+
+/// [`takes_command_stand_in`] for the selected tool as the app stands: a Type tool keeps ⌘ while its type box is open.
+/// As in the reference app an open box is being edited whatever is in it (a new, empty box, or one clicked into with nothing
+/// typed yet), so ⌘↵ commits and ⌘ still held then moves the text layer (#9994).
+pub(crate) fn command_stand_in_now(app: &PhotocraftApp) -> bool {
+    takes_command_stand_in(app.ui.tool) && !(app.ui.tool.is_type() && app.ui.text_edit.is_some())
 }
 
 /// The app for one tool method at a time. A tool in the pass holds the scope instead of `&mut PhotocraftApp`, so the
@@ -615,7 +623,7 @@ fn with_rig<R>(
     // No stand-in at all while anything is pending: the tool answers a press off its quad `Ignored`, and the host hands
     // an ignored press to the stand-in of a held key.
     let perspective_idle = fam == Family::PerspectiveCrop && crate::perspective_crop_ui::hands_command_to_move(&tools.perspective);
-    let command_wanted = stand_ins && !scale_ruler && !transform_open && (rotate_view || perspective_idle || takes_command_stand_in(tool));
+    let command_wanted = stand_ins && !scale_ruler && !transform_open && (rotate_view || perspective_idle || command_stand_in_now(app));
     let alt_wanted = stand_ins && !transform_open && super::cursor_policy::alt_eyedropper(tool);
     let source_wanted = stand_ins && matches!(tool, Tool::CloneStamp | Tool::Healing);
 
