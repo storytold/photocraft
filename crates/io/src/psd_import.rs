@@ -723,6 +723,8 @@ impl Ctx<'_> {
         });
         let mut sm = SmartObject {
             contents_id,
+            // The uuid of the file in the linked-layer blocks, embedded (`liFD`) or not: the bytes stay
+            // in the preserved block, and `linked::is_embedded` tells the two kinds apart.
             source: SmartSource::Linked { path: id },
             vector_preview,
             transform,
@@ -1184,13 +1186,23 @@ fn read_initial_metadata(
     warnings: &mut Vec<String>,
 ) -> (bool, Option<String>) {
     let header = &file.header;
+    // An unusable resolution is reported after the loop, once no later resource can set one.
+    let (mut resolution_set, mut unusable_resolution) = (false, None);
     for resource in &file.resources {
         match resource.id {
             ids::RESOLUTION_INFO => {
                 if let Ok(info) = craft_psd::ResolutionInfo::from_bytes(&resource.data) {
                     let (x, y) = (info.h_res(), info.v_res());
-                    doc.resolution_dpi = x as f32;
-                    warnings.extend(crate::unequal_resolution_warning(x, y));
+                    // Below 1 ppi (the low end of the document range) the field is not a usable
+                    // resolution: some converters write the raw integer 1, 1/65536 ppi, and type
+                    // sized in points then lays out under a pixel (#21255). Keep the default.
+                    if x.is_finite() && x >= 1.0 {
+                        doc.resolution_dpi = x as f32;
+                        resolution_set = true;
+                        warnings.extend(crate::unequal_resolution_warning(x, y));
+                    } else {
+                        unusable_resolution = Some((x, y));
+                    }
                 }
             }
             ids::ICC_PROFILE => doc.icc_profile = Some(Arc::new(resource.data.clone())),
@@ -1226,6 +1238,12 @@ fn read_initial_metadata(
             id if MAPPED_RESOURCES.contains(&id) => {}
             id => doc.metadata.psd_resources.push((id, String::from_utf8_lossy(&resource.name).into_owned(), Arc::new(resource.data.clone()))),
         }
+    }
+    if let (false, Some((x, y))) = (resolution_set, unusable_resolution) {
+        warnings.push(format!(
+            "the stored resolution ({x} ppi horizontal, {y} ppi vertical) is below 1 ppi; the document opens at {} ppi for both",
+            doc.resolution_dpi
+        ));
     }
     crate::guides_map::apply_colors(doc);
     doc.metadata.psd_global_blocks.extend(global.iter().cloned());
@@ -1742,3 +1760,7 @@ fn import_extra_channels(import: DecodedImport<'_>, doc: &mut Document, cx: &mut
 
 #[cfg(test)]
 mod tests;
+
+#[cfg(test)]
+#[path = "psd_import_embedded_smart_source_tests.rs"]
+mod embedded_smart_source_tests;

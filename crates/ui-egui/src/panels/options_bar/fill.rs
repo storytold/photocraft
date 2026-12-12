@@ -6,6 +6,8 @@ use craft::ui::patterns::blend_keys::{BlendKeyEntry, blend_entries};
 use craft::ui::pickers::Select;
 use photocraft_doc::BlendMode;
 
+use serde_json::json;
+
 use super::labelled;
 use super::paint::PaintMode;
 use crate::PhotocraftApp;
@@ -79,13 +81,14 @@ pub(crate) fn mode_entries(tool: Tool, behind_enabled: bool, threshold: bool) ->
     })
 }
 
-/// In Indexed and Bitmap documents the History Brush has the same rows as the Pattern Stamp
-/// (Threshold, Dissolve, Behind, then the blend groups) with its own enabled modes.
+/// The History Brush has the same rows as the Pattern Stamp (Normal, Dissolve, Behind, then the blend groups; #12849),
+/// Behind enabled (the options bar greys it on the Background). In Indexed and Bitmap documents Normal reads Threshold
+/// and only its own modes are enabled.
 pub(super) fn history_brush_mode_entries(doc_mode: Option<photocraft_doc::ColorMode>) -> Vec<Entry<PaintMode>> {
-    let Some(mode) = doc_mode else { return mode_entries(Tool::HistoryBrush, false, false) };
+    let Some(mode) = doc_mode else { return mode_entries(Tool::PatternStamp, false, false) };
     let greyed = photocraft_engine::retouch_cmds::history_brush_greyed_modes(mode);
     if greyed.is_empty() {
-        return mode_entries(Tool::HistoryBrush, false, false);
+        return mode_entries(Tool::PatternStamp, true, false);
     }
     static CACHE: crate::i18n::LangCache<photocraft_doc::ColorMode, Vec<Entry<PaintMode>>> = crate::i18n::LangCache::new();
     CACHE.get_or_build(mode, || {
@@ -161,6 +164,38 @@ pub(crate) fn bucket_mode_entries(app: &PhotocraftApp) -> Vec<Entry<PaintMode>> 
         .collect()
 }
 
+/// The swatch's tooltip: the pattern's name, size and, when known, the mode of the document it was defined from.
+pub(crate) fn pattern_tip(p: &photocraft_doc::Pattern) -> String {
+    let (w, h) = (p.width.to_string(), p.height.to_string());
+    match p.source_mode {
+        Some(mode) => {
+            let mode = tl!(crate::canvas::mode_name(mode));
+            // The name goes last: a placeholder written in it must not be filled in as one.
+            crate::i18n::fmt(tl!("{name} ({w} by {h} pixels, {mode} mode)"), &[("w", &w), ("h", &h), ("mode", mode), ("name", p.display_name())])
+        }
+        None => crate::i18n::fmt(tl!("{name} ({w} by {h} pixels)"), &[("w", &w), ("h", &h), ("name", p.display_name())]),
+    }
+}
+
+/// The swatch of the pattern a Pattern fill uses, with its picker. Greyed while the Source is Foreground. A pick selects
+/// the pattern in the library, which is the one the fill takes (#12532).
+fn pattern_swatch(app: &mut PhotocraftApp, ui: &mut egui::Ui) {
+    let held = photocraft_engine::presets::patterns::current(&app.session).or(app.session.patterns.items.first());
+    let id = held.map(|p| p.id.clone()).unwrap_or_default();
+    let tip = held.map(pattern_tip);
+    let on = app.ui.tool_options.bucket_fill_pattern;
+    let picked = ui.add_enabled_ui(on, |ui| crate::panels::preset_browser::pattern_picker_with_tip(app, ui, &id, tip)).inner;
+    if let Some(pattern) = picked {
+        select_bucket_pattern(app, &pattern);
+    }
+}
+
+/// Makes `pattern` the one the Paint Bucket fills with. It stays off the active Pattern Fill layer: this picks a
+/// source for the next fill, it does not edit the document.
+pub(crate) fn select_bucket_pattern(app: &mut PhotocraftApp, pattern: &str) {
+    let _ = app.run("pattern.presets.select", json!({"pattern": pattern, "applyToLayer": false}));
+}
+
 /// The Paint Bucket's members: Fill source, Mode, Opacity, Tolerance, Anti-alias, Contiguous and All Layers. Opacity
 /// takes whole percents 1..100 and Tolerance whole numbers 0..255; a value typed past either range becomes the
 /// closest one with the reference's alert, as does a fraction typed in Tolerance; a fraction typed in Opacity rounds
@@ -176,6 +211,7 @@ pub(super) fn members(app: &mut PhotocraftApp, ui: &mut egui::Ui) {
     Select::new(tl!("Source").to_owned(), bind_tracked!(app.ui.tool_options => bucket_fill_pattern), &sources)
         .tooltip(tl!("Set source for fill area").to_owned())
         .show(ui);
+    pattern_swatch(app, ui);
     let o = &app.ui.tool_options;
     let shown = if bucket_background_normal(app) {
         PaintMode::Blend(BlendMode::Normal)
