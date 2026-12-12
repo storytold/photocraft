@@ -200,6 +200,18 @@ fn the_limit_a_refusal_gives_is_taken_when_typed_and_the_next_hundredth_is_not()
     assert_eq!(beyond, 0.0, "{} in is refused: {alert}", limit + 0.01);
 }
 
+/// No width above zero fits a one-point image, so the alert does not offer a range that is empty (0.00 in or less
+/// reads as a width to type) and says what is taken: no bleed, entered as 0.
+#[test]
+fn a_print_too_small_for_any_bleed_says_to_enter_zero() {
+    let (mut h, id) = print_dialog_with(json!({"width": 1, "height": 1, "resolution": 72, "name": "Bleed"}), json!({}));
+    let alert = refusal_alert(&mut h, id, "in", "3");
+    assert!(alert.contains("Enter 0 in"), "{alert}");
+    assert!(!alert.contains("0.00"), "{alert}");
+    let (mut h, id) = print_dialog_with(json!({"width": 1, "height": 1, "resolution": 72, "name": "Bleed"}), json!({}));
+    assert_eq!(bleed_after_ok_in(&mut h, id, "in", "0"), 0.0, "zero is taken");
+}
+
 #[test]
 fn cancel_keeps_the_bleed() {
     let (mut h, id) = print_dialog();

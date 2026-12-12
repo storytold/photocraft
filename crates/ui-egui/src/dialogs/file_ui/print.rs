@@ -810,9 +810,14 @@ fn widest_bleed(doc: &photocraft_doc::Document, fields: &DialogFields, factor: f
 }
 
 /// The alert for a bleed the engine refuses, in the Bleed dialog's own unit (`unit`, its Width's unit id: Millimeters
-/// when it names none) and not the engine's inches. The limit is the widest width of two decimals the engine takes.
+/// when it names none) and not the engine's inches. The limit is the widest width of two decimals the engine takes, and a print that takes none says to enter 0.
 fn bleed_refusal(widest: Option<f64>, unit: &str) -> String {
     let Some(widest) = widest else { return tl!("This bleed does not fit the print layout.").to_string() };
+    // Not even the narrowest width fits: zero is the one the engine takes, and "0.00 or less" would read as a width
+    // to type.
+    if widest <= 0.0 {
+        return crate::i18n::fmt(tl!("Any bleed leaves no image inside the trim at this print size. Enter 0 {unit} for no bleed."), &[("unit", unit)]);
+    }
     crate::i18n::fmt(
         tl!("A bleed this wide leaves no image inside the trim. Use a width of {limit} {unit} or less."),
         &[("limit", &format!("{widest:.2}")), ("unit", unit)],
