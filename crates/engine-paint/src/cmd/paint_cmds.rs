@@ -313,7 +313,7 @@ fn rgb32_mask_smooth_bake(stops: Vec<(f32, [f32; 4])>) -> Vec<(f32, [f32; 4])> {
     use photocraft_algo::paint::sample_stops;
     let greys: Vec<(f32, f32)> = stops.iter().map(|(t, c)| (*t, c[0])).collect();
     let mids = vec![0.5; greys.len().saturating_sub(1)];
-    let baked = photocraft_io::gradient_bake::bake_smooth_mask_opacity(greys, &mids);
+    let baked = photocraft_io::gradient_bake::bake_smooth_mask_opacity(greys.clone(), &mids);
     // Opacity uses L^1.75 (#18670). COLOUR_POWER is not a measured response: it is fitted to the
     // one measured Smooth midpoint (0.3021; this path gives 0.3010, within the 0.002 #18671
     // allows). Interim: once #17547 lands, reuse its 16-bit result and remove this exponent.
@@ -323,11 +323,30 @@ fn rgb32_mask_smooth_bake(stops: Vec<(f32, [f32; 4])>) -> Vec<(f32, [f32; 4])> {
     baked
         .into_iter()
         .map(|(t, g)| {
-            let g = if (0.0..=1.0).contains(&g) && g != 0.0 && g != 1.0 { g.powf(scale) } else { g.clamp(0.0, 1.0) };
+            let g = retune_between_stops(&greys, t, g, scale);
             let a = sample_stops(&stops, t)[3];
             (t, [g, g, g, a])
         })
         .collect()
+}
+
+/// Applies `scale` to how far `g` has gone from the grey stop before `t` to the one after it, so
+/// the stops' own levels (and a flat ramp) stay where they are; black→white is `g^scale` itself.
+fn retune_between_stops(greys: &[(f32, f32)], t: f32, g: f32, scale: f32) -> f32 {
+    let after = greys.iter().position(|(at, _)| *at > t);
+    let (from, to) = match after {
+        Some(0) | None => return g.clamp(0.0, 1.0),
+        Some(i) => match (greys.get(i - 1), greys.get(i)) {
+            (Some(a), Some(b)) => (a.1, b.1),
+            _ => return g.clamp(0.0, 1.0),
+        },
+    };
+    let span = to - from;
+    if !g.is_finite() || !span.is_finite() || span.abs() <= f32::EPSILON {
+        return g.clamp(0.0, 1.0);
+    }
+    let u = ((g - from) / span).clamp(0.0, 1.0);
+    (from + span * u.powf(scale)).clamp(0.0, 1.0)
 }
 
 /// The History step `p` makes: a drag into a layer mask names the mask (#17519); every other

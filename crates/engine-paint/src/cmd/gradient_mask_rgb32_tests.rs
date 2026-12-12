@@ -71,6 +71,28 @@ fn black_to_white_ramps_match_reference_midpoints() {
     }
 }
 
+/// The Smooth retune bends the ramp between stops; it leaves the stops' own levels where Classic puts them.
+#[test]
+fn smooth_ramps_keep_their_stop_levels() {
+    for hex in ["#808080", "#ff0000"] {
+        let mut classic = mask_doc("rgb", 32);
+        let level = flat(&mut classic, hex, true);
+
+        let mut s = mask_doc("rgb", 32);
+        let p = paint(&mut s, json!({"colors": [hex, hex], "method": "smooth"}));
+        for x in [100, 400, 700] {
+            let got = sample_x(&s, &p, x);
+            assert!((got - level).abs() <= TOL, "{hex} flat Smooth at x {x}: got {got}, Classic level {level}");
+        }
+
+        let mut ramp = mask_doc("rgb", 32);
+        let p = paint(&mut ramp, json!({"colors": [hex, "#ffffff"], "method": "smooth"}));
+        let start = sample_x(&ramp, &p, 100);
+        assert!((start - level).abs() <= TOL, "{hex}→white Smooth start: got {start}, Classic level {level}");
+        assert!((sample_x(&ramp, &p, 700) - 1.0).abs() <= TOL, "{hex}→white Smooth white end");
+    }
+}
+
 #[test]
 fn eight_and_sixteen_bit_masks_keep_today() {
     for depth in [8u32, 16] {
