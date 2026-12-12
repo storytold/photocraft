@@ -23,7 +23,7 @@ use std::hash::Hash;
 
 use crate::PhotocraftApp;
 use crate::dialogs::{channel_options_ui, params};
-use crate::shape_fill_ui::ShapeTarget;
+use crate::shape_fill_ui::{GradientStopTarget, ShapeTarget};
 
 /// What a picker's OK sets.
 #[derive(Clone, Debug)]
@@ -36,6 +36,8 @@ pub(crate) enum PickTarget {
     Command { command: String, params: Value, document: Option<DocId> },
     /// A shape layer's fill or stroke, or the next shape's colours.
     Shape(ShapeTarget),
+    /// A single colour stop in a shape layer's gradient fill or stroke.
+    ShapeGradientStop(GradientStopTarget),
     /// The colour of a Solid Color fill layer.
     SolidFill { document: DocId, layer: LayerId },
     /// A Solid Color fill layer created on OK.
@@ -83,6 +85,7 @@ impl PickTarget {
             PickTarget::Background => "background".into(),
             PickTarget::Command { .. } => "command".into(),
             PickTarget::Shape(_) => "shape".into(),
+            PickTarget::ShapeGradientStop(_) => "shapeGradientStop".into(),
             PickTarget::SolidFill { .. } => "solidFill".into(),
             PickTarget::NewSolidFill { .. } => "newSolidFill".into(),
             PickTarget::Request { key, .. } | PickTarget::Window { key, .. } => key.clone(),
@@ -105,6 +108,7 @@ enum Identity<'a> {
     Window(PickWindow, &'a str),
     Command(&'a str, Option<u64>),
     Shape(bool, Option<u64>),
+    ShapeGradientStop(u64, u64, bool, usize),
     SolidFill(u64, u64),
     NewSolidFill(u64),
 }
@@ -124,6 +128,7 @@ impl PickTarget {
             PickTarget::Window { window, key } => Identity::Window(*window, key),
             PickTarget::Command { command, document, .. } => Identity::Command(command, document.map(|d| d.0)),
             PickTarget::Shape(t) => Identity::Shape(t.which == crate::shape_fill_ui::Paint::Stroke, t.layer.map(|l| l.0)),
+            PickTarget::ShapeGradientStop(t) => Identity::ShapeGradientStop(t.document.0, t.layer.0, t.which == crate::shape_fill_ui::Paint::Stroke, t.index),
             PickTarget::SolidFill { document, layer } => Identity::SolidFill(document.0, layer.0),
             PickTarget::NewSolidFill { document } => Identity::NewSolidFill(document.0),
         }
@@ -486,6 +491,7 @@ fn commit(app: &mut PhotocraftApp, _id: DialogId, target: PickTarget, picked: &P
             Ok(r)
         }
         PickTarget::Shape(t) => crate::shape_fill_ui::confirm(app, t, picked),
+        PickTarget::ShapeGradientStop(t) => crate::shape_fill_ui::confirm_gradient_stop(app, t, picked),
         PickTarget::SolidFill { document, layer } => crate::solid_fill_ui::confirm(app, *document, *layer, picked),
         PickTarget::NewSolidFill { document } => crate::solid_fill_ui::confirm_new(app, *document, picked),
         PickTarget::Request { parent, key } => {
