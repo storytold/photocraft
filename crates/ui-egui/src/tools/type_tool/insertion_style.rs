@@ -84,10 +84,7 @@ pub(super) fn set_font(app: &mut PhotocraftApp, props: &serde_json::Value) -> bo
 /// typing size in layer-shown points, leaving existing characters untouched.
 pub(super) fn step_size(app: &mut PhotocraftApp, by: f32) -> bool {
     update_caret_style(app, |next, t| {
-        let m = t.transform.m;
-        let scale = (m[0] * m[3] - m[1] * m[2]).abs().sqrt() as f32;
-        let scale = if scale.is_finite() && scale > 1e-3 { scale } else { 1.0 };
-        next.style.size_pt = (next.style.size_pt + by / scale)
+        next.style.size_pt = (next.style.size_pt + by / t.shown_scale())
             .clamp(photocraft_engine::type_cmds::TYPE_SIZE_MIN_PT as f32, photocraft_engine::type_cmds::TYPE_SIZE_MAX_PT as f32);
         next.size_explicit = true;
     })
@@ -296,6 +293,9 @@ fn drop_out_of_limit_metrics(run: &mut serde_json::Value) {
 /// Replace and style the inserted characters atomically, including paste and a composition's marked text.
 pub(super) fn replace(app: &mut PhotocraftApp, start: usize, end: usize, text: &str, kind: EditKind) -> bool {
     let Some(ed) = app.ui.text_edit.clone() else { return false };
+    if kind == EditKind::Pasted && super::editing::active_edit(app).is_none() {
+        return false;
+    }
     let styled_runs = (kind == EditKind::Pasted).then(|| matching_styled_runs(app, text, start)).flatten();
     let pending = pending(app).cloned().or_else(|| pending_across_deletion(app, start, end, kind));
     let caret = start.saturating_add(stored_chars(text));
@@ -331,6 +331,9 @@ pub(super) fn replace(app: &mut PhotocraftApp, start: usize, end: usize, text: &
         app.ui.status = e;
         app.ui.status_error = true;
         return false;
+    }
+    if kind == EditKind::Pasted {
+        super::editing::name_edit_history(app);
     }
     if let Some(ed) = app.ui.text_edit.as_mut() {
         ed.caret = caret;

@@ -367,7 +367,12 @@ fn artboard_export_moves_paths_notes_slices_and_marks_with_the_board() {
     let mut s = session(8);
     s.execute("layer.new.artboard", json!({"x": 200, "y": 100, "width": 50, "height": 50})).unwrap();
     s.edit("marks", |d, _| {
-        d.paths.push(NamedPath { name: "P".into(), path: Path::new(vec![Subpath::polygon(&[(210.0, 110.0), (240.0, 110.0), (240.0, 140.0)])]), psd_raw: None });
+        d.paths.push(NamedPath {
+            name: "P".into(),
+            path: Path::new(vec![Subpath::polygon(&[(210.0, 110.0), (240.0, 110.0), (240.0, 140.0)])]),
+            psd_raw: None,
+            symmetry: None,
+        });
         d.work_path = Some(Path::new(vec![Subpath::polygon(&[(205.0, 105.0), (215.0, 105.0), (215.0, 115.0)])]));
         d.notes.push(Note { position: [220.0, 120.0], popup: [220.0, 120.0, 260.0, 160.0], ..Default::default() });
         d.slices.list.push(Slice { id: 1, rect: Rect::new(210, 110, 230, 130), ..Default::default() });
@@ -574,6 +579,85 @@ fn moving_an_artboard_past_the_canvas_grows_it() {
     assert!(red_at(&s, 215, 75));
     s.undo();
     assert_eq!((doc(&s).size.width, doc(&s).size.height), (100, 80));
+}
+
+/// #23473: in an artboard document, a loose layer (a reference image beside the board) moved past
+/// the canvas grows it, as the reference application's Auto-size Canvas does, instead of being cut
+/// off at the old edge. A document without artboards keeps its canvas.
+#[test]
+fn moving_a_loose_layer_past_the_canvas_grows_it_in_an_artboard_document() {
+    let mut s = session(8);
+    let board = LayerId(s.execute("layer.new.artboard", json!({"rect": [0, 0, 100, 80]})).unwrap()["layer"].as_u64().unwrap());
+    let before = doc(&s).size;
+    let red = add_square(&mut s, Rect::new(10, 10, 30, 30), [1.0, 0.0, 0.0, 1.0]);
+    assert_eq!(doc(&s).artboard_of(red), None, "a loose layer");
+    s.execute("layer.translate", json!({"layer": red.0, "dx": -60, "dy": 0, "nest": true})).unwrap();
+    assert_eq!(doc(&s).artboard_of(red), None, "still loose, beside the board");
+    let canvas = doc(&s).bounds();
+    let square = content(&s, red);
+    assert!(doc(&s).size.width > before.width, "the canvas grew");
+    assert!(canvas.contains_rect(&square), "the square is on the canvas: {square:?} in {canvas:?}");
+    assert!(red_at(&s, (square.x0 + square.x1) / 2, (square.y0 + square.y1) / 2), "and drawn");
+    assert!(board_rect(&s, board.0).x0 >= square.x1, "the board stays right of it");
+    s.undo();
+    assert_eq!(doc(&s).size, before, "one undo step");
+
+    // The same move without artboards leaves the canvas as it is.
+    let mut s = session(8);
+    let before = doc(&s).size;
+    let red = add_square(&mut s, Rect::new(10, 10, 30, 30), [1.0, 0.0, 0.0, 1.0]);
+    s.execute("layer.translate", json!({"layer": red.0, "dx": -60, "dy": 0, "nest": true})).unwrap();
+    assert_eq!(doc(&s).size, before, "no artboards: no growth");
+}
+
+/// #23474 review: a loose layer moved together with a board grows the canvas too, and moving only a
+/// layer's unlinked mask leaves the canvas alone, even when the layer's pixels already stick out.
+#[test]
+fn loose_layer_fitting_follows_the_moved_pixels() {
+    let mut s = session(8);
+    let board = LayerId(s.execute("layer.new.artboard", json!({"rect": [0, 0, 20, 20]})).unwrap()["layer"].as_u64().unwrap());
+    let red = add_square(&mut s, Rect::new(70, 10, 90, 30), [1.0, 0.0, 0.0, 1.0]);
+    let before = doc(&s).size;
+    s.execute("layer.select", json!({"layer": board.0, "mode": "replace"})).unwrap();
+    s.execute("layer.select", json!({"layer": red.0, "mode": "add"})).unwrap();
+    s.execute("layer.translate", json!({"dx": 20, "dy": 0})).unwrap();
+    assert!(doc(&s).bounds().contains_rect(&content(&s, red)), "the loose layer beside the moved board is on the canvas");
+    assert!(doc(&s).size.width > before.width);
+
+    let mut s = session(8);
+    s.execute("layer.new.artboard", json!({"rect": [0, 0, 20, 20]})).unwrap();
+    let red = add_square(&mut s, Rect::new(90, 10, 110, 30), [1.0, 0.0, 0.0, 1.0]);
+    let before = doc(&s).size;
+    s.execute("layer.select", json!({"layer": red.0, "mode": "replace"})).unwrap();
+    s.execute("layer.layerMask.revealAll", json!({})).unwrap();
+    s.execute("layer.layerMask.linked", json!({"linked": false})).unwrap();
+    s.execute("layer.translate", json!({"dx": 1, "dy": 0, "target": "mask"})).unwrap();
+    assert_eq!(doc(&s).size, before, "only the mask moved");
+    s.execute("layer.translate", json!({"dx": 1, "dy": 0})).unwrap();
+    assert!(doc(&s).size.width > before.width, "moving the layer itself grows the canvas");
+}
+
+/// #23474 review: under View > Pattern Preview the carried selection wraps in the canvas before
+/// the move, so it moves before the canvas grows and shifts with the layer; and near the largest
+/// canvas, where growing by whole canvas widths can't fit, the canvas still grows exactly over the
+/// moved layer.
+#[test]
+fn loose_layer_fitting_keeps_the_selection_and_the_size_limit() {
+    let mut s = session(8);
+    let board = LayerId(s.execute("layer.new.artboard", json!({"rect": [0, 0, 100, 80]})).unwrap()["layer"].as_u64().unwrap());
+    add_square(&mut s, Rect::new(-10, 10, 10, 30), [1.0, 0.0, 0.0, 1.0]);
+    s.execute("select.rect", json!({"x": 0, "y": 10, "width": 10, "height": 20})).unwrap();
+    s.execute("layer.translate", json!({"dx": 1, "dy": 0, "wrap": true, "selection": true})).unwrap();
+    let x = board_rect(&s, board.0).x0;
+    let sel = doc(&s).selection.as_ref().unwrap().content_bounds();
+    assert_eq!((sel.x0, sel.x1), (x + 1, x + 11), "the selection moved one pixel along the board");
+
+    let mut s = crate::session();
+    s.execute("file.new", json!({"width": 200_000, "height": 10, "depth": 8})).unwrap();
+    s.execute("layer.new.artboard", json!({"rect": [0, 0, 100, 10]})).unwrap();
+    let red = add_square(&mut s, Rect::new(199_970, 2, 199_990, 8), [1.0, 0.0, 0.0, 1.0]);
+    s.execute("layer.translate", json!({"layer": red.0, "dx": 20, "dy": 0})).unwrap();
+    assert!(doc(&s).bounds().contains_rect(&content(&s, red)), "the layer fits on the canvas");
 }
 
 #[test]
@@ -1147,11 +1231,62 @@ fn a_layer_a_tenth_on_a_board_at_negative_coordinates_stays_off_it() {
     let id = add_square(&mut s, Rect::new(-24, 5, -14, 10), [1.0, 0.0, 0.0, 1.0]);
     assert_eq!(doc(&s).artboard_of(id), None);
     s.execute("layer.translate", json!({"layer": id.0, "dx": 15, "dy": 0, "nest": true})).unwrap();
-    assert_eq!(pixel_bounds(&s, id), Rect::new(-9, 5, 1, 10));
+    // Measured from the board: the layer sticks out past the canvas, which grows left over it and
+    // shifts the document (#23473).
+    let x = board_rect(&s, b.0).x0;
+    assert_eq!(pixel_bounds(&s, id), Rect::new(x - 9, 5, x + 1, 10));
     assert_eq!(doc(&s).artboard_of(id), None, "1 of 10 columns on B is not more than a tenth");
     // One pixel further right (-8..2) puts two tenths on the board, its centre still left of it (#18152).
     s.execute("layer.translate", json!({"layer": id.0, "dx": 1, "dy": 0, "nest": true})).unwrap();
     assert_eq!(doc(&s).artboard_of(id), Some(b));
+}
+
+#[test]
+fn artboard_edit_accepts_rect_and_individual_geometry() {
+    let mut s = session(8);
+    let artboard = s.execute("layer.new.artboard", json!({"rect": [0, 0, 50, 50]})).unwrap();
+    let id = LayerId(artboard["layer"].as_u64().unwrap());
+
+    // The canvas resize sends a rect without moving contents.
+    let resized = s.execute("layer.artboard.set", json!({"layer": id.0, "rect": [0, 0, 60, 55], "moveContents": false})).unwrap();
+    assert_eq!(resized["rect"], json!([0, 0, 60, 55]));
+    assert_eq!(doc(&s).layer(id).unwrap().artboard().unwrap().rect, Rect::from_xywh(0, 0, 60, 55));
+
+    let edited = s.execute("layer.artboard.set", json!({"layer": id.0, "x": 10, "y": 15, "width": 70, "height": 60})).unwrap();
+    assert_eq!(edited["rect"], json!([10, 15, 70, 60]));
+    assert_eq!(doc(&s).layer(id).unwrap().artboard().unwrap().rect, Rect::from_xywh(10, 15, 70, 60));
+
+    let resized = s.execute("layer.artboard.set", json!({"layer": id.0, "rect": [10, 15, 65, 60], "width": 20})).unwrap();
+    assert_eq!(resized["rect"], json!([10, 15, 65, 60]), "rect takes precedence over width");
+}
+
+#[test]
+fn artboard_edit_rejects_typos_and_keeps_imported_background_actions() {
+    let mut s = session(8);
+    let artboard = s.execute("layer.new.artboard", json!({"rect": [0, 0, 50, 50], "name": "Board A"})).unwrap();
+    let id = LayerId(artboard["layer"].as_u64().unwrap());
+    let before = doc(&s).layer(id).unwrap().artboard().unwrap();
+    let original_rect = before.rect;
+    let original_background = before.background;
+    let history = s.active().unwrap().history.entries().len();
+
+    let err = s.execute("layer.artboard.set", json!({"layer": id.0, "name": "Renamed", "widht": 100})).unwrap_err().to_string();
+    assert!(err.contains("unknown parameter `widht`"), "{err}");
+    assert_eq!(doc(&s).layer(id).unwrap().name, "Board A");
+    assert_eq!(s.active().unwrap().history.entries().len(), history);
+
+    s.execute(
+        "layer.artboard.set",
+        json!({
+            "background": "custom", "color": [0.25, 0.5, 0.75], "recordedColor": [63.75, 127.5, 191.25],
+            "recordedPreset": "", "recordedRect": [2, 2, 6, 6], "guideIDs": [], "changeSizes": 8, "changeBackground": 1
+        }),
+    )
+    .unwrap();
+    let after = doc(&s).layer(id).unwrap().artboard().unwrap();
+    assert_eq!(after.rect, original_rect);
+    assert_ne!(after.background, original_background);
+    assert_eq!(s.active().unwrap().history.entries().len(), history + 1);
 }
 
 #[test]
