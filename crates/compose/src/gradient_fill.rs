@@ -155,6 +155,11 @@ pub fn dither(c: &mut [f32; 4], x: i32, y: i32) {
     dither_channels(&mut c[..3], x, y);
 }
 
+/// [`dither`], then rounded to `quantum` steps when given (the document depth's levels).
+pub(crate) fn dither_to(c: &mut [f32; 4], x: i32, y: i32, quantum: Option<f32>) {
+    dither_channels_to(&mut c[..3], x, y, quantum);
+}
+
 fn dither_channels(c: &mut [f32], x: i32, y: i32) {
     dither_channels_to(c, x, y, None);
 }

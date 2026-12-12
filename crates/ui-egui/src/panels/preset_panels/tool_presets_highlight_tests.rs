@@ -88,7 +88,16 @@ fn new_rename_and_delete_keep_their_selection_behavior() {
     for only in [false, true] {
         let mut app = app(only);
         event(&mut app, PresetEvent::Footer(PresetFooterEvent::New));
+        // New asks for a name (#17816): the Brush tool is first asked about a brush preset, and answers No.
+        let ctx = app.ctx().clone();
+        let question = crate::dialogs::alerts::prompt_tagged::<crate::panels::preset_panels::new_tool_preset::BrushPresetFirst>(&app).unwrap();
+        app.framework.dialogs.set_json_field(&ctx, question, "choice", json!("alternate")).unwrap();
+        crate::dialogs::confirm(&mut app, &ctx, question).unwrap();
+        let dialog = crate::new_layer_ui::testing::top(&app);
+        crate::new_layer_ui::testing::set(&mut app, dialog, "name", json!("Highlight test New")).unwrap();
+        crate::dialogs::confirm(&mut app, &ctx, dialog).unwrap();
         let name = app.ui.presets_ui.selected.get(TOOL_PRESETS.id).unwrap().clone();
+        assert_eq!(name, "Highlight test New");
         crate::tool_memory::ended_by_tool(&mut app);
         assert_eq!(app.ui.presets_ui.selected.get(TOOL_PRESETS.id), Some(&name), "a new preset remains highlighted");
         event(&mut app, PresetEvent::rename(PresetKey::Item(name), "Renamed highlight test"));
