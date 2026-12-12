@@ -158,7 +158,8 @@ pub(super) fn remember_selection(app: &mut PhotocraftApp, selection: TextSelecti
 
 fn remember_range(app: &mut PhotocraftApp, a: usize, b: usize) {
     let Some(layer) = app.ui.text_edit.as_ref().map(|ed| ed.layer) else { return };
-    let Some(t) = app.session.active().and_then(|st| text_layer(&st.doc, LayerId(layer))) else { return };
+    let Some(doc) = app.session.active().map(|st| &st.doc) else { return };
+    let Some(t) = text_layer(doc, LayerId(layer)) else { return };
     let n = t.text.chars().count();
     let (a, b) = (a.min(b).min(n), a.max(b).min(n));
     if a >= b {
@@ -183,7 +184,9 @@ fn remember_range(app: &mut PhotocraftApp, a: usize, b: usize) {
     if runs.is_empty() {
         return;
     }
-    app.ui.styled_text_clipboard = Some(StyledTextClipboard { text, runs });
+    let character_styles =
+        doc.text_styles.character.iter().filter(|sheet| runs.iter().any(|(_, style)| style.style_sheet == Some(sheet.id))).cloned().collect();
+    app.ui.styled_text_clipboard = Some(StyledTextClipboard { text, runs, character_styles });
 }
 
 /// When `text` still matches the in-app styled copy, its character runs for a paste at `start`.
@@ -196,14 +199,20 @@ fn matching_styled_runs(app: &PhotocraftApp, text: &str, start: usize) -> Option
     let mut out = Vec::with_capacity(clip.runs.len());
     for (len, style) in &clip.runs {
         let end = at.saturating_add(*len);
-        out.push(run_props(at, end, style));
+        let sheet = clip.character_styles.iter().find(|sheet| Some(sheet.id) == style.style_sheet);
+        out.push(run_props(at, end, style, sheet));
         at = end;
     }
     Some(out)
 }
 
 /// `type.edit` run keys for one character style over `start..end`.
-fn run_props(start: usize, end: usize, style: &photocraft_doc::text::CharStyle) -> serde_json::Value {
+fn run_props(
+    start: usize,
+    end: usize,
+    style: &photocraft_doc::text::CharStyle,
+    style_sheet: Option<&photocraft_doc::text_styles::CharacterStyleDef>,
+) -> serde_json::Value {
     use photocraft_doc::text::{Caps, Digits, FontBaseline, Kerning};
     let rgb = style.color.to_rgb();
     let mut run = json!({
@@ -225,13 +234,15 @@ fn run_props(start: usize, end: usize, style: &photocraft_doc::text::CharStyle) 
         "fauxItalic": style.faux_italic,
         "ligatures": style.ligatures,
         "discretionaryLigatures": style.discretionary_ligatures,
+        "pastedStyle": {
+            "fontStyle": style.font_style,
+            "postscriptName": style.postscript_name,
+            "features": style.features,
+            "variations": style.variations,
+            "rotateRoman": style.rotate_roman,
+            "styleSheet": style_sheet,
+        },
     });
-    if !style.font_style.is_empty() {
-        run["fontStyle"] = json!(style.font_style);
-    }
-    if let Some(face) = &style.postscript_name {
-        run["postscriptName"] = json!(face);
-    }
     run["leading"] = match style.leading_pt {
         Some(pt) => json!(pt),
         None => json!("auto"),
@@ -251,12 +262,6 @@ fn run_props(start: usize, end: usize, style: &photocraft_doc::text::CharStyle) 
         FontBaseline::Subscript => "subscript",
         FontBaseline::Normal => "normal",
     });
-    if !style.features.is_empty() {
-        run["features"] = style.features.iter().map(|f| (f.tag.clone(), json!(f.value))).collect::<serde_json::Map<_, _>>().into();
-    }
-    if !style.variations.is_empty() {
-        run["variations"] = style.variations.iter().map(|v| (v.axis.clone(), json!(v.value))).collect::<serde_json::Map<_, _>>().into();
-    }
     // `null` clears a language the caret's own style carried, so a copied run without one pastes without one.
     run["language"] = style.language.as_ref().map_or(serde_json::Value::Null, |lang| json!(lang));
     run["digits"] = json!(match style.digits {
