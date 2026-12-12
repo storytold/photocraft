@@ -102,7 +102,11 @@ fn write_settings(fields: &mut DialogFields, settings: &Settings) {
 /// missing fields with defaults. The printer list is asked for by the dialog's first pass
 /// (`take`). Returns the dialog's id without submitting a print job.
 pub fn open_print(app: &mut PhotocraftApp) -> DialogId {
-    let last = photocraft_engine::print_cmds::last_print(&app.session);
+    let cmyk = app.session.active().is_some_and(|state| state.doc.mode == photocraft_doc::ColorMode::Cmyk);
+    let mut last = photocraft_engine::print_cmds::last_print(&app.session);
+    if let Some(last) = &mut last {
+        photocraft_engine::print_cmds::fit_color_handling(last, cmyk);
+    }
     let mut fields = DialogFields::new();
     let mut state = State::default();
     let mut paper = Value::String("letter".into());
@@ -133,7 +137,7 @@ pub fn open_print(app: &mut PhotocraftApp) -> DialogId {
     for (k, v) in [
         ("orientation", FieldValue::Text("portrait".into())),
         ("colorHandling", FieldValue::Text("printerManages".into())),
-        ("printerProfile", FieldValue::Text("coated-cmyk".into())),
+        ("printerProfile", FieldValue::Text(photocraft_engine::print_cmds::DEFAULT_PRINTER_PROFILE.into())),
         ("intent", FieldValue::Text("relative".into())),
         ("bpc", FieldValue::Bool(true)),
         ("center", FieldValue::Bool(true)),
@@ -152,10 +156,6 @@ pub fn open_print(app: &mut PhotocraftApp) -> DialogId {
         if !fields.contains(k) {
             fields.set(k, v);
         }
-    }
-    let cmyk = app.session.active().is_some_and(|state| state.doc.mode == photocraft_doc::ColorMode::Cmyk);
-    if !cmyk && fields.text("colorHandling") == Some("separations") {
-        fields.set("colorHandling", FieldValue::Text("photocraftManages".into()));
     }
     write_settings(&mut fields, &state.settings);
     let document_profile = app.session.active().map(|state| {
