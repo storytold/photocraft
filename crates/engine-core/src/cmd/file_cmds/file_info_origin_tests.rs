@@ -100,6 +100,17 @@ fn a_date_with_mixed_separators_is_not_a_date() {
 }
 
 #[test]
+fn second_sixty_is_not_a_time() {
+    let mut s = session();
+    for text in ["2024/05/06 07:08:60", "2016-12-31T23:59:60"] {
+        assert_eq!(normalize_date_created(text), None, "{text}");
+        let error = info(&mut s, json!({"dateCreated": text})).expect_err(text);
+        assert!(matches!(error, crate::EngineError::BadParams { .. }), "{text}: {error}");
+    }
+    assert!(normalize_date_created("2024/05/06 07:08:59").is_some());
+}
+
+#[test]
 fn a_whole_number_urgency_is_accepted_however_the_number_is_written() {
     let mut s = session();
     for (value, stored) in [(json!(5), "5"), (json!(5.0), "5"), (json!(1.0), "1"), (json!(8.0), "8"), (json!("5"), "5")] {

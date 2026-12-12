@@ -66,6 +66,10 @@ pub fn normalize_date_created(text: &str) -> Option<String> {
     }
     let fixed = format!("{} {}", text[..10].replace('-', "/"), &text[11..]);
     let date = chrono::NaiveDateTime::parse_from_str(&fixed, "%Y/%m/%d %H:%M:%S").ok()?;
+    // chrono reads second 60 as a leap second at any time of day; the field's seconds run 00 to 59.
+    if chrono::Timelike::nanosecond(&date) >= 1_000_000_000 {
+        return None;
+    }
     Some(date.format("%Y-%m-%dT%H:%M:%S").to_string())
 }
 
