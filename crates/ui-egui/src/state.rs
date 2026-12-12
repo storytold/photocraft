@@ -286,6 +286,12 @@ pub struct UiState {
     /// Font for subsequent typing at this caret, separate from existing character runs.
     #[serde(default)]
     pub type_insertion_style: Option<TypeInsertionStyle>,
+    /// Explicit horizontal new-type sizes, keyed by each open tracked document source (not its saved ID).
+    #[serde(skip)]
+    pub type_size_overrides: HashMap<u64, f32>,
+    /// Last explicit writer of the shared Type size, separate from the currently active tab.
+    #[serde(skip)]
+    pub type_size_default_choice: Option<(u64, f32)>,
     /// Tool to restore when an inline type edit session commits or cancels (e.g. Move tool, #1132).
     #[serde(skip)]
     pub text_edit_return_tool: Option<Tool>,
@@ -618,6 +624,8 @@ impl Default for UiState {
             focus_brush_opacity: false,
             type_insertion_style: None,
             styled_text_clipboard: None,
+            type_size_overrides: HashMap::new(),
+            type_size_default_choice: None,
             text_edit_return_tool: None,
             type_transform: None,
             type_transform_pivot: None,

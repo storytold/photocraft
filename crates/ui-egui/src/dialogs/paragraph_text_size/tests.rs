@@ -248,13 +248,13 @@ fn the_layer_keeps_the_tool_and_options_active_at_the_drag() {
     let mut app = app();
     app.ui.tool_options.type_font = "Drag Font".into();
     app.ui.tool_options.type_style = "Regular".into();
-    app.ui.tool_options.type_size = 24.0;
+    crate::type_tool::apply_defaults(&mut app, &json!({"size": 24.0}));
     drag(&mut app, [10.0, 10.0], [109.5, 60.0], Modifiers::ALT, Modifiers::ALT);
     let (d, _) = only_dialog(&app);
     // Change the settings the dialog is about to read, while it is open.
     app.ui.tool = Tool::VerticalType;
     app.ui.tool_options.type_font = "Later Font".into();
-    app.ui.tool_options.type_size = 72.0;
+    crate::type_tool::apply_defaults(&mut app, &json!({"size": 72.0}));
     let ctx = app.ctx().clone();
     crate::dialogs::confirm(&mut app, &ctx, d).unwrap();
     let ed = app.ui.text_edit.as_ref().expect("OK starts the edit session, as the drag does");
@@ -287,7 +287,7 @@ fn a_plain_drag_reads_the_settings_at_its_own_release() {
     let mut app = app();
     app.ui.tool = Tool::VerticalType;
     app.ui.tool_options.type_font = "Drag Font".into();
-    app.ui.tool_options.type_size = 24.0;
+    crate::type_tool::apply_defaults(&mut app, &json!({"size": 24.0}));
     drag(&mut app, [10.0, 10.0], [110.0, 60.0], Modifiers::NONE, Modifiers::NONE);
     let ed = app.ui.text_edit.as_ref().expect("the drag creates the text at once");
     let t = text(&app, ed.layer);
@@ -302,7 +302,7 @@ fn a_plain_drag_reads_the_settings_at_its_own_release() {
 fn a_click_reads_the_settings_at_its_own_release() {
     let mut app = app();
     app.session.edit_prefs(|p| p.type_.fill_new_type_layers_with_placeholder = false);
-    app.ui.tool_options.type_size = 30.0;
+    crate::type_tool::apply_defaults(&mut app, &json!({"size": 30.0}));
     drag(&mut app, [50.0, 100.0], [50.0, 100.0], Modifiers::NONE, Modifiers::NONE);
     let ed = app.ui.text_edit.as_ref().expect("the click creates point text");
     let t = text(&app, ed.layer);

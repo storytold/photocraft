@@ -177,8 +177,12 @@ pub(super) fn default_styles(app: &PhotocraftApp) -> (photocraft_doc::text::Char
 
 /// Change tool defaults without creating a document edit. The engine owns the style schema;
 /// keep its property names rather than maintaining another style parser in the shell.
-pub(super) fn apply_defaults(app: &mut PhotocraftApp, props: &serde_json::Value) {
+/// An explicit size also becomes the active document's choice for new horizontal type.
+pub(crate) fn apply_defaults(app: &mut PhotocraftApp, props: &serde_json::Value) {
     let Some(props) = props.as_object() else { return };
+    if let Some(size) = props.get("size").and_then(serde_json::Value::as_f64) {
+        super::options_bar::remember_size_choice(app, size as f32);
+    }
     let o = &mut app.ui.tool_options;
     for (key, value) in props {
         match key.as_str() {
@@ -252,10 +256,13 @@ pub(super) fn apply(app: &mut PhotocraftApp, props: serde_json::Value, coalesce:
     if let Some(key) = app.ui.text_edit.as_ref().map(|ed| ed.session.clone()).or(coalesce) {
         p["coalesce"] = json!(key);
     }
-    if app.run("type.setStyle", p).is_ok()
-        && let Some(kept) = kept
-    {
-        insertion_style::rebase(app, kept, &props);
+    if app.run("type.setStyle", p).is_ok() {
+        if let Some(size) = props.get("size").and_then(serde_json::Value::as_f64) {
+            super::options_bar::remember_size_choice(app, size as f32);
+        }
+        if let Some(kept) = kept {
+            insertion_style::rebase(app, kept, &props);
+        }
     }
 }
 
