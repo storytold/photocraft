@@ -125,7 +125,7 @@ pub fn specs() -> Vec<CommandSpec> {
             label: "Fill Behind",
             menu: &[],
             shortcut: None,
-            params: r##"{"layer":id|name? (default active: the fill goes directly below it),"color":"#rrggbb"|[r,g,b,a?]=foreground,"cmyk":[c,m,y,k]? (inks 0..1 the colour was picked as: a CMYK document keeps exactly these)} → {layer}"##,
+            params: r##"{"layer":id|name? (default active: the fill goes directly below it; below a clipped layer, below its clipping base),"color":"#rrggbb"|[r,g,b,a?]=foreground,"cmyk":[c,m,y,k]? (inks, each clamped to 0..1, the colour was picked as: only a CMYK document uses them; other modes take `color`)} → {layer}"##,
             enabled: |s| s.active().map(|_| ()).ok_or_else(|| "no document open".into()),
             run: fill_behind,
             journal: true,
