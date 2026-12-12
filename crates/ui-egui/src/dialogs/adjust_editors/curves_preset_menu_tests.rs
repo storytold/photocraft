@@ -188,7 +188,7 @@ fn a_current_user_preset_makes_the_delete_row_live() {
 
 #[test]
 fn the_other_adjustment_dialogs_have_no_gear() {
-    for command in ["image.adjustments.levels", "image.adjustments.exposure", "image.adjustments.hueSaturation"] {
+    for command in ["image.adjustments.levels", "image.adjustments.exposure", "image.adjustments.colorBalance"] {
         let files = Arc::new(ScriptedFiles::held());
         let mut h = harness(app(files));
         adjust_dialog::open(h.state_mut(), command).expect("the dialog opens");

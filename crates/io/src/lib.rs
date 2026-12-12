@@ -37,6 +37,7 @@
 pub mod abr_map;
 mod adjust_map;
 pub mod affinity;
+pub mod ahu_preset;
 pub mod annotations_map;
 pub mod asl_map;
 pub mod blocks;

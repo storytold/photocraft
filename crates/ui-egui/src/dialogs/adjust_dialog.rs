@@ -34,7 +34,7 @@ use serde_json::{Map, Value, json};
 
 use crate::PhotocraftApp;
 use crate::adjust_editors::values::{self, ValueCx};
-use crate::adjust_editors::{self, AdjustAsk, AdjustValue, CurvesPresetAsk, EditorSetup};
+use crate::adjust_editors::{self, AdjustAsk, AdjustValue, EditorSetup, PresetAsk};
 use crate::tone::{self, HistSource};
 
 const PREFIX: &str = "image.adjustments.";
@@ -988,6 +988,10 @@ fn answer_asks(app: &mut PhotocraftApp, id: DialogId) {
                 let r = curves_preset_ask(app, id, row);
                 preset_report(app, r);
             }
+            AdjustAsk::HueSaturationPreset(row) => {
+                let r = hue_saturation_preset_ask(app, id, row);
+                preset_report(app, r);
+            }
             AdjustAsk::PickColor(request) => {
                 crate::color_picker_ui::open_for_request(app, id, request);
             }
@@ -1007,11 +1011,11 @@ fn answer_asks(app: &mut PhotocraftApp, id: DialogId) {
 /// curves to a file the user names, Load Preset… reads a `.pcrv` file and writes its curves into
 /// the dialog, and Delete Current Preset drops the current preset from the session's user list —
 /// the file on disk is the user's and stays.
-fn curves_preset_ask(app: &mut PhotocraftApp, id: DialogId, row: CurvesPresetAsk) -> Result<Value, String> {
+fn curves_preset_ask(app: &mut PhotocraftApp, id: DialogId, row: PresetAsk) -> Result<Value, String> {
     match row {
-        CurvesPresetAsk::Save => save_curve_preset(app, id),
-        CurvesPresetAsk::Load => load_curve_preset(app, id),
-        CurvesPresetAsk::Delete => {
+        PresetAsk::Save => save_curve_preset(app, id),
+        PresetAsk::Load => load_curve_preset(app, id),
+        PresetAsk::Delete => {
             let r = app.run("curves.presets.delete", json!({}));
             follow_preset_list(app, id);
             r
@@ -1019,8 +1023,8 @@ fn curves_preset_ask(app: &mut PhotocraftApp, id: DialogId, row: CurvesPresetAsk
     }
 }
 
-/// The open dialog's curves without its addressing keys: what a preset file holds.
-fn preset_curves(app: &PhotocraftApp) -> Option<Value> {
+/// The open dialog's values without its addressing keys: what a preset file holds.
+fn preset_values(app: &PhotocraftApp) -> Option<Value> {
     let mut params = open_params(app)?;
     if let Some(object) = params.as_object_mut() {
         for key in ["target", "layer", "document"] {
@@ -1035,7 +1039,7 @@ fn preset_curves(app: &PhotocraftApp) -> Option<Value> {
 /// only then let the command add the preset to the user's list — the order the Layer Style contour
 /// library uses, so a file the user cannot write leaves no preset behind.
 fn save_curve_preset(app: &mut PhotocraftApp, id: DialogId) -> Result<Value, String> {
-    let curves = preset_curves(app).ok_or("the Curves dialog closed")?;
+    let curves = preset_values(app).ok_or("the Curves dialog closed")?;
     app.pick_save("Curves.pcrv", move |app, path| {
         let name = std::path::Path::new(&path).file_stem().map(|s| s.to_string_lossy().trim().to_string()).filter(|s| !s.is_empty());
         let mut asked = json!({ "curves": curves, "record": false });
@@ -1135,6 +1139,56 @@ fn load_curve_preset(app: &mut PhotocraftApp, id: DialogId) -> Result<Value, Str
         let template = "Loaded curve preset {name} from {file}";
         app.ui.status =
             crate::i18n::fmt(tl!(template), &[("name", loaded["name"].as_str().unwrap_or_default()), ("file", &crate::file_open::display_name(&name))]);
+        Ok(loaded)
+    })
+}
+
+/// The Hue/Saturation gear menu's rows (#14756), answered through the engine's
+/// `hueSaturation.presets.*` commands so the CLI, the control channel and MCP run the same two
+/// things: Save Preset… writes the dialog's values to a `.ahu` file the user names, and Load
+/// Preset… reads one and writes its values into the dialog. A saved preset joins no list (the
+/// dialog has no Preset dropdown), so Delete Current Preset is greyed and runs nothing.
+fn hue_saturation_preset_ask(app: &mut PhotocraftApp, id: DialogId, row: PresetAsk) -> Result<Value, String> {
+    match row {
+        PresetAsk::Save => save_hue_saturation_preset(app),
+        PresetAsk::Load => load_hue_saturation_preset(app, id),
+        PresetAsk::Delete => Ok(Value::Null),
+    }
+}
+
+/// Save Preset…: ask where to write, get the file's bytes from `hueSaturation.presets.save` and
+/// lay them at the chosen path through the app's writer.
+fn save_hue_saturation_preset(app: &mut PhotocraftApp) -> Result<Value, String> {
+    let values = preset_values(app).ok_or("the Hue/Saturation dialog closed")?;
+    app.pick_save(&format!("Untitled.{}", photocraft_engine::presets::hue_saturation::EXT), move |app, path| {
+        let saved = app.run("hueSaturation.presets.save", json!({ "hueSaturation": values }))?;
+        let bytes = saved["data"].as_str().and_then(photocraft_engine::paint::tile::b64_decode).ok_or("the preset command returned no bytes")?;
+        let write = app.services.write.as_mut().ok_or("no writer configured")?;
+        write(&path, &bytes)?;
+        app.ui.status_error = false;
+        app.ui.status = crate::i18n::fmt(tl!("Saved Hue/Saturation preset to {file}"), &[("file", &crate::file_open::display_name(&path))]);
+        Ok(json!({ "path": path }))
+    })
+}
+
+/// Load Preset…: ask for a `.ahu` file, run `hueSaturation.presets.load` for it, and apply its
+/// values to the dialog. A file the command refuses leaves the dialog as it was.
+fn load_hue_saturation_preset(app: &mut PhotocraftApp, id: DialogId) -> Result<Value, String> {
+    app.pick_file_bytes_filtered(&[photocraft_engine::presets::hue_saturation::EXT], move |app, name, bytes| {
+        if !app.adjust_open.iter().any(|open| open.id == id && open.kind == "hueSaturation") {
+            return Err("the Hue/Saturation dialog closed".into());
+        }
+        // The picker has read the file, so a refusal means its bytes are not a preset; the
+        // command's English reason stays with automation.
+        let loaded = app
+            .run("hueSaturation.presets.load", crate::swatches_ui::source(&name, &bytes))
+            .map_err(|_| crate::i18n::fmt(tl!("{file} is not a Hue/Saturation preset file."), &[("file", &crate::file_open::display_name(&name))]))?;
+        let values = loaded.get("hueSaturation").ok_or("the preset command returned no values")?;
+        if !apply_params(app, id, values) {
+            return Err("the preset's values do not fit the open dialog".into());
+        }
+        app.ui.status_error = false;
+        app.ui.status = crate::i18n::fmt(tl!("Loaded Hue/Saturation preset from {file}"), &[("file", &crate::file_open::display_name(&name))]);
         Ok(loaded)
     })
 }

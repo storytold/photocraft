@@ -16,6 +16,8 @@
 //!   `crate::swatch_cmds`, `.aco`/`.ase` import and export).
 //! - curve presets ([`curves`]): the Curves dialog's gear menu (`curves.presets.*`), one file per
 //!   preset in our own `.pcrv` format.
+//! - Hue/Saturation preset files ([`hue_saturation`]): the Hue/Saturation dialog's gear menu
+//!   (`hueSaturation.presets.*`), `.ahu` files in the PSD Hue/Saturation layout.
 //!
 //! The built-in groups are our own (clean-room): colours, styles and shapes were designed here,
 //! not copied from Photoshop's presets. User edits persist with the preferences document: see
@@ -24,6 +26,7 @@
 pub mod clone_source;
 pub mod curves;
 pub mod gradients;
+pub mod hue_saturation;
 pub mod patterns;
 pub mod shapes;
 pub mod styles;
@@ -32,6 +35,8 @@ pub mod tools;
 
 #[cfg(test)]
 mod curves_preset_file_tests;
+#[cfg(test)]
+mod hue_saturation_preset_file_tests;
 #[cfg(test)]
 #[path = "presets_pattern_selection_persist_tests.rs"]
 mod pattern_selection_persist_tests;
@@ -605,6 +610,7 @@ pub fn specs() -> Vec<CommandSpec> {
     v.extend(tools::specs());
     v.extend(clone_source::specs());
     v.extend(curves::specs());
+    v.extend(hue_saturation::specs());
     v
 }
 
