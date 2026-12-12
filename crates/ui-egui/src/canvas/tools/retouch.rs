@@ -113,7 +113,8 @@ fn red_eye_pixels(box_: &RedEyeBox) -> Option<Rect> {
 }
 
 /// `r` cut to a square of its shorter side: kept at the corner the drag started from (`from`), or
-/// trimmed evenly on both sides when the box grows from its centre. `r` is whole pixels.
+/// trimmed evenly on both sides when the box grows from its centre. `r` is whole pixels; the corners
+/// are already 1 : 1 (`red_eye_follow`), so this only evens out the rounding to whole pixels.
 fn shorter_square(r: Rect, from: Point, to: Point, centre: bool) -> Rect {
     let n = r.width().min(r.height());
     let cut = |lo: f64, hi: f64, from: f64, to: f64| {
@@ -199,12 +200,15 @@ fn red_eye_follow(box_: &mut RedEyeBox, pointer: &ToolPointer, cx: &mut ToolCont
     box_.dragged |= (raw[0] - box_.start[0]).hypot(raw[1] - box_.start[1]) >= 3.0;
     let space = cx.held(Key::Space);
     let at = if space { Point::new(raw[0], raw[1]) } else { cx.snap(Point::new(raw[0], raw[1])) };
-    let mut corners = box_.gesture.size_to(at, space, Constraint::Free);
+    // ⇧ squares on the shorter side (#12569, measured): the 1 : 1 ratio, where the gesture's own
+    // square takes the longer one.
+    let constraint = if box_.gesture.square_and_centre().0 { Constraint::Ratio(1.0, 1.0) } else { Constraint::Free };
+    let mut corners = box_.gesture.size_to(at, space, constraint);
     if space {
         let by = cx.snap_rect(corners.rect());
         if by != Vec2::ZERO {
             // A second Space step by the snap offset moves both corners, as the marquee's does.
-            corners = box_.gesture.size_to(at + by, true, Constraint::Free);
+            corners = box_.gesture.size_to(at + by, true, constraint);
         }
     }
     box_.corners = Some(corners);
