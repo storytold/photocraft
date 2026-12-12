@@ -152,8 +152,9 @@ fn only_the_folder_destination_asks_for_a_folder() {
         let droplet = dir.path().join("Invert.pcdroplet").to_string_lossy().into_owned();
         let id = open(&mut app);
         set(&mut app, &ctx, id, "path", json!(droplet.clone()));
-        set(&mut app, &ctx, id, "destination", json!(destination));
+        set(&mut app, &ctx, id, "destination", json!("folder"));
         set(&mut app, &ctx, id, "output", json!(""));
+        set(&mut app, &ctx, id, "destination", json!(destination));
         crate::dialogs::confirm(&mut app, &ctx, id).unwrap_or_else(|e| panic!("{destination}: {e}"));
         assert!(alerts(&app).is_empty(), "{destination}: {:?}", alerts(&app));
         assert!(std::path::Path::new(&droplet).exists(), "{destination}: the droplet is written");
