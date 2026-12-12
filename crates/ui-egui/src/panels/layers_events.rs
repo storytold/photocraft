@@ -9,11 +9,7 @@ use craft::layers::ui::panel::{
 };
 use craft::layers::ui::rows::LayerPropertyEdit;
 use craft::layers::ui::tree::{LayerPart, LayerRowKey, LockKind, SubRowGroup};
-<<<<<<< HEAD
-use photocraft_doc::{Layer, LayerContent, LayerId, VideoSource};
-=======
-use photocraft_doc::{Fill, Layer, LayerContent, LayerId};
->>>>>>> refs/sm/19219
+use photocraft_doc::{Fill, Layer, LayerContent, LayerId, VideoSource};
 use serde_json::{Value, json};
 
 use super::layers_tree::{self, PhotoLayers};
@@ -906,7 +902,6 @@ mod vector_mask_alt_click_tests;
 mod layers_mask_menu_tests;
 
 #[cfg(test)]
-<<<<<<< HEAD
 #[path = "../layers_frame_content_click_tests.rs"]
 mod layers_frame_content_click_tests;
 
@@ -917,7 +912,7 @@ mod layers_lock_board_tool_tests;
 #[cfg(test)]
 #[path = "../layers_blank_video_ctrl_click_tests.rs"]
 mod layers_blank_video_ctrl_click_tests;
-=======
+
+#[cfg(test)]
 #[path = "layers_fill_row_target_tests.rs"]
 mod layers_fill_row_target_tests;
->>>>>>> refs/sm/19219
