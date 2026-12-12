@@ -23,6 +23,10 @@ mod info_cmyk_values_tests;
 #[path = "info_document_sizes_tests.rs"]
 mod info_document_sizes_tests;
 
+#[cfg(test)]
+#[path = "info_units_menu_tests.rs"]
+mod info_units_menu_tests;
+
 /// A missing Info readout value, as craft's Info panel draws it.
 const DASH: &str = "–";
 
@@ -366,7 +370,16 @@ pub(super) fn info_panel(app: &mut PhotocraftApp, ui: &mut egui::Ui) {
     } else {
         let sizes = sizes.map(|[flat, layered]| InfoDocumentSizes::new(flat, layered));
         let readings = readings.document_sizes(sizes);
-        InfoPanel::new(tl!("Info"), &readings).show(ui);
+        let units = [Unit::Pixels, Unit::Inches, Unit::Centimeters, Unit::Millimeters, Unit::Points, Unit::Picas, Unit::Percent];
+        let current = app.session.prefs().units_and_rulers.rulers;
+        let (_, picked) =
+            InfoPanel::new(tl!("Info"), &readings).show_with_ruler_units(ui, &units.map(crate::prefs::unit_kind), crate::prefs::unit_kind(current));
+        if let Some(unit) = picked.and_then(|kind| units.into_iter().find(|&unit| crate::prefs::unit_kind(unit) == kind))
+            && unit != current
+            && let Err(error) = app.run("prefs.set", json!({"path": "unitsAndRulers.rulers", "value": unit.name()}))
+        {
+            app.ui.status = error;
+        }
     }
     if let Some(hint) = hint(app) {
         Text::new(hint).shade(Shade::Faint).elide(Elide::End).show(ui);
