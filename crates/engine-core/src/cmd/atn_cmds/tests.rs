@@ -6873,3 +6873,23 @@ fn an_indexed_conditional_set_stays_explicit_in_an_atn_round_trip() {
 /// Every engine command id, one per line: the app's registry order, which the top crate's order
 /// test keeps equal to the ids every engine crate installs.
 const ENGINE_COMMAND_IDS: &str = include_str!("../../../../engine/src/install/command_ids.txt");
+
+#[test]
+fn hue_saturation_exports_the_active_named_set_with_top_level_overrides() {
+    let id = "image.adjustments.hueSaturation";
+    let mut p = json!({"masterValues": {"hue": -30, "lightness": 12}, "colorizeValues": {"hue": 200, "saturation": 50}});
+    let (_, master) = group_round_trip(id, &p).unwrap();
+    assert_eq!(master["hue"], -30.0);
+    assert_eq!(master["lightness"], 12.0);
+
+    p["colorize"] = json!(true);
+    let (_, colorized) = group_round_trip(id, &p).unwrap();
+    assert_eq!(colorized["hue"], 200.0);
+    assert_eq!(colorized["saturation"], 50.0);
+    assert_eq!(colorized["lightness"], 0.0);
+
+    p["saturation"] = json!(0);
+    let (_, overridden) = group_round_trip(id, &p).unwrap();
+    assert_eq!(overridden["hue"], 200.0);
+    assert_eq!(overridden["saturation"], 0.0);
+}

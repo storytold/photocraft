@@ -199,7 +199,17 @@ fn hue_entry(p: &Value, range: Option<(usize, &Value)>) -> Option<Descriptor> {
 // step (Paint Bucket without a tolerance).
 fn hue_sat_to(p: &Value) -> Option<Descriptor> {
     let d = desc("HStr").with("presetKind", enm("presetKindType", "presetKindCustom")).with("Clrz", D::Boolean(jbool(p, "colorize").unwrap_or(false)));
-    let mut entries = vec![D::Descriptor(hue_entry(p, None)?)];
+    // Resolve the active set with the command's defaults and top-level overrides. Keep range
+    // entries sparse: only the ranges explicitly recorded in the action belong in Adjs.
+    let resolved;
+    let master = if p.get("masterValues").is_some() || p.get("colorizeValues").is_some() {
+        let adjustment = crate::adjust_params::from_params("hueSaturation", p, None, photocraft_color::ColorMode::Rgb).ok()?;
+        resolved = crate::adjust_params::to_params(&adjustment);
+        &resolved
+    } else {
+        p
+    };
+    let mut entries = vec![D::Descriptor(hue_entry(master, None)?)];
     for (i, name) in HUE_RANGES.iter().enumerate() {
         if let Some(r) = p.get(*name).filter(|v| v.is_object()) {
             entries.push(D::Descriptor(hue_entry(r, Some((i, r)))?));
