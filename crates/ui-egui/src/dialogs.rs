@@ -161,6 +161,8 @@ pub(crate) mod params {
         },
         ParamFamily { cancel: Some(filter_dialog::cancel), ..ParamFamily::new(file_forms::owns, file_forms::run) },
         ParamFamily { listing: Some(stack_dialog::listing), ..ParamFamily::new(stack_dialog::owns, stack_dialog::run) },
+        ParamFamily { footer: Some(super::hdr_sources_dialog::footer), ..ParamFamily::new(super::hdr_sources_dialog::owns, super::hdr_sources_dialog::run) },
+        ParamFamily::new(super::hdr_manual_ev::owns, super::hdr_manual_ev::run),
         ParamFamily {
             check: Some(crate::canvas_tool_menu::pen_dialogs::check),
             ..ParamFamily::new(crate::canvas_tool_menu::pen_dialogs::owns, crate::canvas_tool_menu::pen_dialogs::run)
@@ -218,7 +220,7 @@ pub(crate) mod params {
     }
 
     /// The scope a family's dialog remembers its values under, and the scope [`move_memories`] moves the old value to.
-    pub(super) fn memory_scope(key: &str) -> String {
+    pub(crate) fn memory_scope(key: &str) -> String {
         format!("photocraft.{key}")
     }
 
@@ -559,6 +561,7 @@ pub(crate) const PROMPTS: &[PromptRow] = &[
     assign_profile_layers_alert::answer,
     convert_profile_adjustment_alert::answer,
     mode_change_vibrance::answer,
+    grayscale_mode_prompt::answer,
     preset_group_prompt::answer,
     crate::panels::preset_browser::answer_tool_preset_delete,
     open_prompt::answer_prompt,
@@ -800,8 +803,15 @@ pub fn open_command_dialog(app: &mut PhotocraftApp, command: &str, label: &str) 
 
 /// Preference entries the engine reads itself, by key: the engine has no settings store, so they cannot move.
 /// Contact Sheet II keeps its folder and font there (#13695); every Color fill keeps the Fill dialog's colour (#17471).
-const ENGINE_READ: &[&str] =
-    &["ui.layersPanelOptions", "file.print", "file.export.saveForWebLegacy", contact_sheet_ui::COMMAND, photocraft_engine::fill_cmds::REMEMBERED_COLOR];
+/// Layer Comps to Files keeps its JPEG quality there, a row the dialog's own memory skips (#13954).
+const ENGINE_READ: &[&str] = &[
+    "ui.layersPanelOptions",
+    "file.print",
+    "file.export.saveForWebLegacy",
+    contact_sheet_ui::COMMAND,
+    photocraft_engine::fill_cmds::REMEMBERED_COLOR,
+    crate::view_cmds::dialogs::LAYER_COMPS_TO_FILES,
+];
 
 /// Preference entries the engine reads that a workspace also remembers in the framework's store: they stay, and are
 /// copied there only while it holds none. An empty recorded Content-Aware Fill step plays with the engine's copy (#14254).
@@ -904,6 +914,7 @@ mod assign_profile_layers_alert_tests;
 #[cfg(test)]
 mod auto_align_dialog_tests;
 pub(crate) mod auto_align_ui;
+pub(crate) mod auto_blend_ui;
 pub(crate) mod bitmap_dialog;
 pub mod blend_options;
 pub mod blur_pins;
@@ -911,6 +922,8 @@ pub mod brush_preset_dialog;
 #[cfg(test)]
 mod brush_preset_dialog_defaults_tests;
 pub mod caf_ui;
+#[cfg(test)]
+mod calculations_mask_group_tests;
 #[cfg(test)]
 mod calculations_preview_tests;
 pub(crate) mod calculations_ui;
@@ -968,8 +981,13 @@ pub(super) mod filter_preview_worker;
 pub(crate) mod find_replace_ui;
 pub(crate) mod format_prompts;
 pub mod gallery_ui;
+pub(crate) mod grayscale_mode_prompt;
+#[cfg(test)]
+mod grayscale_mode_prompt_tests;
 pub(crate) mod guide_edit;
 pub mod guide_layout_ui;
+pub mod hdr_manual_ev;
+pub mod hdr_sources_dialog;
 pub mod history_options_ui;
 pub(crate) mod image_processor_ui;
 pub mod jpeg_options_ui;

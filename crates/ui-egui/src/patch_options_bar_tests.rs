@@ -1,4 +1,5 @@
-//! #12128: Content-Aware Patch uses the same whole-number ranges for typing and its popup sliders.
+//! #12128: Content-Aware Patch uses the same whole-number ranges for typing and its popup sliders;
+//! Normal Patch's Source/Destination is one segmented control with the measured tooltips.
 use egui::accesskit::Role;
 use egui_kittest::Harness;
 use egui_kittest::kittest::{NodeT, Queryable};
@@ -26,6 +27,44 @@ fn bar() -> Bar {
         );
     h.run_steps(4);
     h
+}
+
+/// The same bar in Normal mode (Source/Destination, Transparent, Diffusion).
+fn normal_bar() -> Bar {
+    let mut h = bar();
+    h.state_mut().ui.tool_options.patch_content_aware = false;
+    h.run_steps(3);
+    h
+}
+
+fn segment<'a>(h: &'a Bar, label: &'a str) -> egui_kittest::Node<'a> {
+    h.get_by_role_and_label(Role::RadioButton, label)
+}
+
+#[test]
+fn patch_source_and_destination_are_one_segmented_control_with_their_tooltips() {
+    use egui::accesskit::Toggled;
+    let mut h = normal_bar();
+    assert_eq!(
+        segment(&h, "Source").accesskit_node().description().as_deref(),
+        Some("Patch source from destination"),
+        "the Source segment carries its measured tooltip"
+    );
+    assert_eq!(
+        segment(&h, "Destination").accesskit_node().description().as_deref(),
+        Some("Patch destination from source"),
+        "the Destination segment carries its measured tooltip"
+    );
+    assert_eq!(segment(&h, "Source").accesskit_node().toggled(), Some(Toggled::True), "Source is the default segment");
+    segment(&h, "Destination").click();
+    h.run_steps(3);
+    assert_eq!(h.state().ui.tool_options.patch_mode, "destination");
+    assert_eq!(segment(&h, "Destination").accesskit_node().toggled(), Some(Toggled::True));
+    assert_ne!(segment(&h, "Source").accesskit_node().toggled(), Some(Toggled::True));
+    segment(&h, "Source").click();
+    h.run_steps(3);
+    assert_eq!(h.state().ui.tool_options.patch_mode, "source");
+    assert_eq!(segment(&h, "Source").accesskit_node().toggled(), Some(Toggled::True));
 }
 
 fn number(h: &Bar, field: &str) -> f64 {
