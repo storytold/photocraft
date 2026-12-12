@@ -110,3 +110,13 @@ fn disabled_without_a_type_layer_and_bad_params_are_errors() {
     }
     assert_eq!(text(&s, id).antialias, AntiAlias::Crisp);
 }
+
+#[test]
+fn resets_at_the_smallest_tool_size_as_the_ui_sends_it() {
+    // The tool's size option holds an `f32`; the UI sends it widened, and 0.01 then reads just below 0.01 (#12053).
+    let mut s = session();
+    let id = styled(&mut s, "Tiny");
+    s.execute(CMD, json!({"size": f64::from(0.01f32)})).unwrap();
+    assert!(styles(&s, id).iter().all(|st| st.size_pt == 0.01f32), "{:?}", styles(&s, id));
+    assert!(s.execute(CMD, json!({"size": 0.009})).is_err(), "just below the minimum stays an error");
+}
