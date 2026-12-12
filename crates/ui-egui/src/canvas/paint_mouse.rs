@@ -100,7 +100,11 @@ pub fn sync_tool_brush(app: &mut PhotocraftApp) {
             let size = if tool == Tool::Remove { REMOVE_TOOL_SIZE } else { current.size };
             // Blur's and Sharpen's (#12947) Pressure for Size is its own bar control, off at first use whatever the outgoing brush has
             // (CodeRabbit on #16117).
-            let pressure_size = if matches!(tool, Tool::Blur | Tool::Sharpen) { false } else { current.pressure_size };
+            let pressure_size = if matches!(tool, Tool::Blur | Tool::Sharpen | Tool::HistoryBrush) { false } else { current.pressure_size };
+            // The History Brush's Angle, Airbrush and pressure toggles are its own bar controls, so they start
+            // at 0° and off too, whatever the outgoing brush has (#12848).
+            let (pressure_opacity, build_up, angle) =
+                if tool == Tool::HistoryBrush { (false, false, 0.0) } else { (current.pressure_opacity, current.build_up, current.angle) };
             // The Brush preset's pressure-controlled size is the Brush's own (#17626): a tool first picked
             // after a Brush whose preset dynamics are untouched gets the generic ones, as before the preset.
             let shape_dynamics = if outgoing_tool == Tool::Brush && current.shape_dynamics == brush_preset_dynamics() {
@@ -118,6 +122,9 @@ pub fn sync_tool_brush(app: &mut PhotocraftApp) {
                 flow,
                 size,
                 pressure_size,
+                pressure_opacity,
+                build_up,
+                angle,
                 shape_dynamics,
                 ..current
             };
