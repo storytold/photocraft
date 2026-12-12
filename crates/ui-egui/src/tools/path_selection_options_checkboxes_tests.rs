@@ -338,6 +338,59 @@ fn an_alt_drag_readout_shows_the_distance_the_copy_moves() {
     assert!((copy - 13.3).abs() < 1e-9, "the copy moved 3 px: {copy}");
 }
 
+/// An Alt-drag over a locked shape copies nothing on release, so it shows no copy distance either (CodeRabbit on
+/// #22421).
+#[test]
+fn an_alt_drag_over_a_locked_shape_shows_no_copy_distance() {
+    let alt = Modifiers { alt: true, ..Modifiers::NONE };
+    let mut app = PhotocraftApp::new(photocraft_engine::Session::new(), crate::Services::default());
+    app.run("file.new", json!({"width": 200, "height": 100})).unwrap();
+    app.ui.tool = Tool::PathSelection;
+    app.ui.extras.snap = false;
+    let background = app.session.active().unwrap().doc.layers[0].id;
+    let id = shape(&mut app, true);
+    app.run("layer.setProps", json!({"layer": id.0, "locks": {"all": true}})).unwrap();
+    app.run("layer.select", json!({"layer": background.0})).unwrap();
+    tool_event(&mut app, ToolEvent::Down { x: 20.0, y: 20.0, pressure: 1.0 }, alt);
+    tool_event(&mut app, ToolEvent::Move { x: 21.5, y: 21.0, pressure: 1.0 }, alt);
+    let response = tool_event_response(&mut app, ToolEvent::Move { x: 23.0, y: 22.0, pressure: 1.0 }, alt);
+    assert!(response.readout.is_none_or(|r| r.rows.is_empty()), "a locked shape shows no copy distance");
+    tool_event(&mut app, ToolEvent::Up { x: 23.0, y: 22.0 }, alt);
+    let LayerContent::Shape(sh) = &app.session.active().unwrap().doc.layer(id).unwrap().content else { panic!("not a shape") };
+    assert_eq!(sh.path.subpaths.len(), 1, "the locked shape was not copied");
+}
+
+/// An Alt-drag pressed in a rounded rectangle's corner, inside its bounds but off its outline, picks the shape but
+/// copies no component: the release moves the shape by the Align Edges distance, and the readout shows that one
+/// (CodeRabbit on #22421).
+#[test]
+fn an_alt_drag_off_the_component_shows_the_move_distance() {
+    use craft::ui::runtime::env::{Env, UnitKind};
+    let alt = Modifiers { alt: true, ..Modifiers::NONE };
+    let mut app = PhotocraftApp::new(photocraft_engine::Session::new(), crate::Services::default());
+    app.run("file.new", json!({"width": 200, "height": 100})).unwrap();
+    app.ui.tool = Tool::PathSelection;
+    app.ui.extras.snap = false;
+    let background = app.session.active().unwrap().doc.layers[0].id;
+    let r = app
+        .run("shape.create", json!({"kind": "roundedRect", "rect": [10.3, 10.6, 80, 60], "radii": 20, "fill": "#2050c0", "useAlignedRendering": true}))
+        .unwrap();
+    let id = LayerId(r["layer"].as_u64().unwrap());
+    app.run("layer.select", json!({"layer": background.0})).unwrap();
+    tool_event(&mut app, ToolEvent::Down { x: 11.0, y: 11.5, pressure: 1.0 }, alt);
+    tool_event(&mut app, ToolEvent::Move { x: 12.5, y: 12.5, pressure: 1.0 }, alt);
+    let response = tool_event_response(&mut app, ToolEvent::Move { x: 14.0, y: 13.5, pressure: 1.0 }, alt);
+    let readout = response.readout.expect("the picked shape requests a readout");
+    let units = Env::of_root(app.ctx()).units();
+    let values = readout.rows.iter().map(|(_, value)| value.clone()).collect::<Vec<_>>();
+    assert_eq!(values, [2.7, 2.4].map(|v: f64| units.text(UnitKind::Pixels, v, 1..=1)).to_vec());
+    tool_event(&mut app, ToolEvent::Up { x: 14.0, y: 13.5 }, alt);
+    let LayerContent::Shape(sh) = &app.session.active().unwrap().doc.layer(id).unwrap().content else { panic!("not a shape") };
+    assert_eq!(sh.path.subpaths.len(), 1, "the press off the outline copied nothing");
+    let got = bounds(&app, id);
+    assert!((got.0 - 13.0).abs() < 1e-9 && (got.1 - 13.0).abs() < 1e-9, "the release moved it as the readout says: {got:?}");
+}
+
 /// Constrain Path Dragging is not part of a Path Selection tool preset, as in the reference
 /// application: + doesn't store it, and choosing a preset that holds it leaves the checkbox alone.
 #[test]
