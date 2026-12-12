@@ -110,3 +110,46 @@ fn a_name_that_is_not_an_artboard_of_the_destination_is_an_error() {
     }
     assert_eq!(ab(&s).layer_count(), count, "nothing is copied");
 }
+
+/// A board far out on the destination: measuring the copy against it in place would overflow; the copy is centred in it.
+#[test]
+fn a_board_near_the_coordinate_limit_still_takes_the_copy() {
+    let (mut s, [top, _, _]) = session();
+    s.execute("layer.new.artboard", json!({"name": "Far", "rect": [2_147_483_500_i64, 0, 100, 100], "exactFit": true})).unwrap();
+    let id = copy(&mut s, top, json!({"artboard": "Far"}));
+    let (board_id, rect) = board(&s, "Far");
+    assert_eq!(ab(&s).artboard_of(id), Some(board_id));
+    assert!(rect.contains_rect(&bounds(&s, id)), "{:?} inside {rect:?}", bounds(&s, id));
+}
+
+/// Two clipped layers copied without their base onto an empty board: the lower copy becomes the base, the upper one
+/// still clips to it.
+#[test]
+fn clipped_copies_on_an_empty_board_clip_to_the_lowest_copy() {
+    let (mut s, [top, edge, _]) = session();
+    s.set_active(0);
+    s.edit("clip", |doc, _| {
+        for id in [top, edge] {
+            doc.layer_mut(id).ok_or_else(|| crate::EngineError::Other("no layer".into()))?.clipped = true;
+        }
+        Ok(())
+    })
+    .unwrap();
+    let out = s.execute("layer.copyToDocument", json!({"document": 1, "layers": [top.0, edge.0], "artboard": "AB One"})).unwrap();
+    let (one, _) = board(&s, "AB One");
+    let clipped: Vec<bool> = ab(&s).layer(one).unwrap().children().unwrap().iter().map(|l| l.clipped).collect();
+    assert_eq!(out["layers"].as_array().map(Vec::len), Some(2));
+    assert_eq!(clipped, [false, true], "the lowest copy is the base, the next clips to it");
+}
+
+/// An artboard can't go inside another: copying one into a board is refused and copies nothing.
+#[test]
+fn an_artboard_is_not_copied_into_an_artboard() {
+    let (mut s, _) = session();
+    s.set_active(0);
+    let src_board = s.execute("layer.new.artboard", json!({"name": "Source board", "rect": [0, 0, 100, 100]})).unwrap()["layer"].as_u64().unwrap();
+    let count = ab(&s).layer_count();
+    assert!(s.execute("layer.copyToDocument", json!({"document": 1, "layers": [src_board], "artboard": "AB One"})).is_err());
+    assert_eq!(ab(&s).layer_count(), count, "nothing is copied");
+    assert_eq!(ab(&s).artboards().len(), 2);
+}

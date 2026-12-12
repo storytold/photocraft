@@ -457,6 +457,10 @@ fn copy_to_document(s: &mut Session, p: &Value) -> Result<Value> {
     // Measured only when `centerOutside` is asked for: it can render a shape again. The group is centred only when
     // every copy lies wholly off the destination, by the joint bounds of the copies; if any copy meets the canvas,
     // all keep their place (CodeRabbit on #16086).
+    // Artboards stay at the top level, so they can't go inside one (#14613).
+    if board.is_some() && copies.layers.iter().any(|l| l.artboard().is_some()) {
+        return Err(bad("artboards can't be copied into an artboard"));
+    }
     let center_outside = p.get("centerOutside").and_then(Value::as_bool).unwrap_or(false);
     let (placed, outside) = if center_outside || board.is_some() {
         let sample = sdoc.pixel_format().sample;
@@ -464,23 +468,19 @@ fn copy_to_document(s: &mut Session, p: &Value) -> Result<Value> {
         let joint = each.iter().fold(Rect::EMPTY, |a, b| a.union(b));
         let placed = if joint.is_empty() { content } else { joint };
         // Into an artboard (#14613): the copies keep their source coordinates relative to the board's origin, and are
-        // centred in the board when that puts every one of them wholly off it.
-        let (placed, each, dest) = match board {
-            Some((_, b)) => {
-                let shift = |r: &Rect| Rect::new(r.x0 + b.x0, r.y0 + b.y0, r.x1 + b.x0, r.y1 + b.y0);
-                (shift(&placed), each.iter().map(shift).collect(), b)
-            }
-            None => (placed, each, ddoc.bounds()),
-        };
+        // centred in the board when that puts every one of them wholly off it. Measured against the board moved to the
+        // origin, so a board far out never pushes a source rectangle past the coordinates a layer can have.
+        let dest = board.map_or_else(|| ddoc.bounds(), |(_, b)| Rect::new(0, 0, b.x1.saturating_sub(b.x0), b.y1.saturating_sub(b.y0)));
         let all_off = if each.is_empty() { placed.intersect(&dest).is_empty() } else { each.iter().all(|r| r.intersect(&dest).is_empty()) };
         (placed, all_off)
     } else {
         (content, false)
     };
     let (dx, dy) = if let Some((_, b)) = board {
-        let (c, d) = (center(placed), center(b));
+        let (c, d) = (center(placed), center(Rect::new(0, 0, b.x1.saturating_sub(b.x0), b.y1.saturating_sub(b.y0))));
         let (bx, by) = (f64::from(b.x0), f64::from(b.y0));
-        // `placed` is already in the board's place; the shift back to the source position is part of the offset.
+        // `placed` is in source coordinates, measured against the board at the origin; the board's origin is part of
+        // the offset.
         if outside { ((d[0] - c[0]).floor() + bx, (d[1] - c[1]).floor() + by) } else { (bx, by) }
     } else if outside {
         let (c, d) = (center(placed), center(ddoc.bounds()));
@@ -495,6 +495,11 @@ fn copy_to_document(s: &mut Session, p: &Value) -> Result<Value> {
         point(p, "offset")?.map_or((0.0, 0.0), |o| (o[0], o[1]))
     };
     let (dx, dy) = (dx.round() as i32, dy.round() as i32);
+    // A board far out can put the copies past the coordinates a layer can have: refuse before anything moves.
+    let fits = |v: i32, d: i32| i32::try_from(i64::from(v) + i64::from(d)).is_ok();
+    if board.is_some() && !(fits(placed.x0, dx) && fits(placed.x1, dx) && fits(placed.y0, dy) && fits(placed.y1, dy)) {
+        return Err(bad("the copies would land outside the coordinates a layer can have on that artboard"));
+    }
     translate_copies(&mut copies, &ddoc, dx, dy);
     let patterns: Vec<_> = sdoc.patterns.iter().filter(|pat| !ddoc.patterns.iter().any(|d| d.id == pat.id)).cloned().collect();
     let linked = crate::edit_cmds::linked_to_land(&ddoc, &copies, "copy")?;
@@ -519,7 +524,9 @@ fn copy_to_document(s: &mut Session, p: &Value) -> Result<Value> {
             match on_board.or(top) {
                 Some(anchor) => above = Some(anchor),
                 None => {
-                    if let Some(l) = layers.next() {
+                    if let Some(mut l) = layers.next() {
+                        // Nothing below it on the empty board to clip to; the copies above keep clipping to it.
+                        l.clipped = false;
                         let id = l.id;
                         doc.layer_mut(board).and_then(Layer::children_mut).ok_or_else(|| bad("the artboard is gone"))?.push(l);
                         above = Some(id);
