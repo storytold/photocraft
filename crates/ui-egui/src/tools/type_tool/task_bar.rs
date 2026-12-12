@@ -5,7 +5,7 @@
 //! 1. the grip (the widget's);
 //! 2. font family dropdown;
 //! 3. font size field;
-//! 4. text colour swatch;
+//! 4. text colour swatch, disabled while type mask text is edited;
 //! 5. Left / Center / Right alignment buttons;
 //! 6. Warp Text button;
 //! 7. the ⋯ menu (the widget's).
@@ -208,9 +208,12 @@ fn contents(app: &mut PhotocraftApp, ui: &mut egui::Ui, cx: &mut TaskBarCx<'_>) 
     // run. Where those differ the swatch shows the mixed well with a question mark, as the reference application
     // does, still reporting "Mixed", and `pick_color` opens Color Picker (Text Color) at white.
     let color = super::values::character_values(app).color;
+    // Type mask text makes a selection, not pixels, so it has no colour: the swatch is greyed out.
+    let mask = app.ui.text_edit.as_ref().is_some_and(|ed| ed.mask);
     let swatch = Swatch::new(label(tl!("Set text color")), super::values::shown(color.map(Srgba::from)))
         .mixed_mark(MixedMark::Question)
         .tooltip(tl!("Set text color"))
+        .enabled(!mask)
         .show(ui);
     if swatch.clicked {
         super::values::pick_color(app, color.map(|v| v.to_rgb_array()));
@@ -407,3 +410,7 @@ mod tests {
 #[cfg(test)]
 #[path = "task_bar_size_field_tests.rs"]
 mod size_field_tests;
+
+#[cfg(test)]
+#[path = "task_bar_mask_swatch_tests.rs"]
+mod mask_swatch_tests;

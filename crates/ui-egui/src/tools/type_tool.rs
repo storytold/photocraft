@@ -14,6 +14,7 @@ use serde_json::json;
 use crate::PhotocraftApp;
 use crate::state::TextEdit;
 
+pub(crate) mod character_menu_ui;
 mod controls;
 mod defaults;
 mod editing;
@@ -38,8 +39,8 @@ use defaults::{default_style_params, default_styles, shown_scale};
 pub use defaults::{foreground_changed, open_color_picker};
 pub(crate) use defaults::{formatting_params, target, target_text};
 pub(crate) use editing::special_mode_mask_layer;
+pub(crate) use editing::{active_edit, commit_before_selecting, end_find_match, focus_editor, name_edit_history, paste_from_menu, step_bare_caret_size};
 pub use editing::{cancel, commit, commit_with, edit_active, edit_at, end_if_left};
-pub(crate) use editing::{commit_before_selecting, end_find_match, focus_editor, step_bare_caret_size};
 #[cfg(test)]
 pub(crate) use editing::{step_char_metric, toggle_char_style, toggle_hyphenate};
 pub(crate) use fonts::families_key;
@@ -155,6 +156,9 @@ mod unchanged_edit_history_tests;
 
 #[cfg(test)]
 mod vertical_mask_alt_drag_tests;
+
+#[cfg(test)]
+mod shift_click_while_editing_tests;
 
 #[cfg(test)]
 mod special_modes_overlay_tests;
