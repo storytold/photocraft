@@ -402,9 +402,15 @@ fn shift_click(app: &mut PhotocraftApp, x: f64, y: f64, alt: bool) {
     }
     if full {
         crate::analysis::canvas::open_max_samplers_alert(app);
-    } else if let Err(e) = app.run("view.colorSamplers.add", json!({"x": x, "y": y})) {
-        app.ui.status = e;
-        app.ui.status_error = true;
+        return;
+    }
+    match app.run("view.colorSamplers.add", json!({"x": x, "y": y})) {
+        // As the Color Sampler tool's click: a new point with no marker or Info row would look like nothing happened.
+        Ok(_) => app.ui.analysis.hide_color_samplers = false,
+        Err(e) => {
+            app.ui.status = e;
+            app.ui.status_error = true;
+        }
     }
 }
 

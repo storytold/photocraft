@@ -150,3 +150,14 @@ fn a_release_taken_by_another_tool_ends_the_shift_press() {
     click(&mut app, 200.0, 100.0, Modifiers::NONE);
     assert_eq!(foreground(&app), [255, 255, 255], "the press samples: the ⇧ press is over");
 }
+
+/// #19025: a Shift+click that adds a sampler while Color Samplers are hidden shows them again, as the Color Sampler
+/// tool does.
+#[test]
+fn shift_click_while_samplers_are_hidden_shows_them_again() {
+    let mut app = app();
+    app.ui.analysis.hide_color_samplers = true;
+    click(&mut app, 650.3, 400.3, SHIFT);
+    assert_eq!(samplers(&app).len(), 1, "the Shift+click added a sampler");
+    assert!(!app.ui.analysis.hide_color_samplers, "a successful add shows Color Samplers again");
+}
