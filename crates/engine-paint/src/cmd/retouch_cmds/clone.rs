@@ -317,6 +317,8 @@ pub struct LiveRetouch {
     tail: Rect,
     /// The document and revision the stroke started on.
     base: (photocraft_doc::DocId, u64),
+    gradient_damage: Option<crate::brush_cmds::live_damage::Tracker>,
+    initial_damage: Rect,
     brush: Box<BrushSettings>,
     /// Every point rendered so far, in order.
     points: Vec<StrokePoint>,
@@ -372,6 +374,8 @@ impl LiveRetouch {
         let sel = doc.selection.clone();
         let (surf, lock) = crate::channel_cmds::target_surface(&mut doc, id, p)?;
         let pre_surf = surf.clone();
+        let gradient_damage =
+            if matches!(&paint, LivePaint::History(_)) && super::targets_pixels(p) { crate::brush_cmds::live_damage::Tracker::new(&pre, id) } else { None };
         // Use the same coverage policy as the command's replay path.
         let renderer = if cmd == "paint.historyBrush" && !flag(p, "eraseToHistory", false) {
             photocraft_paint::StrokeRenderer::for_history_brush(&stroke.brush)
@@ -400,10 +404,13 @@ impl LiveRetouch {
             lock,
             tail: Rect::EMPTY,
             base,
+            gradient_damage,
+            initial_damage: Rect::EMPTY,
             brush,
             points: Vec::new(),
         };
-        live.push(&stroke.points)?;
+        let first_damage = live.push(&stroke.points)?;
+        live.initial_damage = if live.gradient_damage.is_some() { live.bounds().union(&first_damage) } else { live.bounds() };
         Ok(live)
     }
 
@@ -412,6 +419,12 @@ impl LiveRetouch {
     /// retouching strokes lay one dab however long the press is held.
     pub fn wants_time(&self) -> bool {
         self.cmd == "paint.historyBrush" && self.renderer.build_up_wants_time()
+    }
+
+    /// Composite damage of the points rendered by begin, including a changed gradient frame.
+    /// Kept separate from bounds(), which describes the painted pixels taken by the commit.
+    pub fn initial_damage(&self) -> Rect {
+        self.initial_damage
     }
 
     /// Everything the stroke has touched so far.
@@ -474,10 +487,14 @@ impl LiveRetouch {
     /// Only the position and pressure of `pts` are used (and the time, for the History Brush's
     /// Airbrush): the commands take no tilt.
     pub fn push(&mut self, pts: &[StrokePoint]) -> Result<Rect> {
-        let damage = self.push_inner(pts)?;
+        let raw_damage = self.push_inner(pts)?;
         if let Some(colors) = self.colors {
             let (surf, _) = crate::channel_cmds::target_surface(std::sync::Arc::make_mut(&mut self.doc), self.id, &self.params)?;
-            crate::color_channels::restrict_region(&self.pre_surf, surf, colors, damage)?;
+            crate::color_channels::restrict_region(&self.pre_surf, surf, colors, raw_damage)?;
+        }
+        let mut damage = raw_damage;
+        if let Some(tracker) = &mut self.gradient_damage {
+            damage = damage.union(&tracker.damage(&self.doc, raw_damage));
         }
         Ok(damage)
     }
