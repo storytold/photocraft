@@ -121,6 +121,7 @@ fn synthetic(w: u32, h: u32) -> Document {
             lightness: 0.0,
             colorize: false,
             ranges: photocraft_doc::adjust::HueRange::defaults(),
+            inactive: None,
         }),
     );
     adj.opacity = 0.9;
