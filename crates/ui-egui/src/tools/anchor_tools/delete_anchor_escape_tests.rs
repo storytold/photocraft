@@ -1,7 +1,8 @@
-//! #12773: with Delete Anchor Point, Esc first clears anchors selected on the saved path targeted
-//! in the Paths panel, then deselects that path, so its outline and anchors go and clicks delete
+//! With Delete Anchor Point, Esc first hides the anchors of the saved path targeted in the Paths
+//! panel, then deselects that path, so its outline and anchors go and clicks delete
 //! nothing. Esc never adds a History step.
 
+use craft::draw::ui::pen::BezierTool;
 use craft::ui::shell::ScreenMode;
 use egui::{Key, Modifiers, vec2};
 use egui_kittest::{Harness, kittest::Queryable};
@@ -11,7 +12,7 @@ use serde_json::json;
 use super::tests::{click, steps};
 use crate::PhotocraftApp;
 use crate::canvas::testing;
-use crate::direct_select::{PathRef, active_paths, candidates, editing};
+use crate::direct_select::{PathRef, active_paths, candidates, editing, selection};
 use crate::state::Tool;
 
 /// The issue's document: 800 x 600 with the saved path "Path 1", a corner square with an anchor
@@ -82,6 +83,9 @@ fn the_first_escape_clears_the_selected_anchor_and_the_second_deselects_the_path
     let n = steps(&app);
     escape(&mut app);
     assert!(app.ui.direct_selection.anchors.is_empty(), "the first Esc clears the anchor");
+    let shown = selection(&app, BezierTool::DeleteAnchor);
+    assert_eq!(shown.path, Some(PathRef::Saved(0).key()));
+    assert_eq!(shown.shown, Some(Vec::new()), "the first Esc hides the anchor handles");
     assert_eq!(app.ui.selected_path.as_deref(), Some("Path 1"), "and keeps Path 1 selected");
     assert!(!active_paths(&app).is_empty(), "its outline stays");
     escape(&mut app);
@@ -171,11 +175,29 @@ fn the_first_escape_without_a_selected_anchor_keeps_path_1_targeted() {
     let n = steps(&app);
     escape(&mut app);
     assert_eq!(app.ui.selected_path.as_deref(), Some("Path 1"), "the first Esc keeps Path 1 targeted");
+    let shown = selection(&app, BezierTool::DeleteAnchor);
+    assert_eq!(shown.path, Some(PathRef::Saved(0).key()));
+    assert_eq!(shown.shown, Some(Vec::new()), "the first Esc hides unselected anchor handles");
     assert!(!active_paths(&app).is_empty(), "its outline stays");
     escape(&mut app);
     assert_eq!(app.ui.selected_path, None, "the second Esc deselects Path 1");
     assert!(candidates(&app).is_empty(), "no outline or anchors are drawn");
     assert_eq!(steps(&app), n, "Esc adds no History step");
+}
+
+/// After the first Esc the path's anchors are hidden, so a click at one shows it again instead of deleting it.
+#[test]
+fn a_click_at_an_anchor_after_the_first_escape_shows_it_again_and_deletes_nothing() {
+    let mut app = app();
+    let (before, n) = (path_1(&app), steps(&app));
+    escape(&mut app);
+    assert_eq!(selection(&app, BezierTool::DeleteAnchor).shown, Some(Vec::new()), "the first Esc hides the handles");
+    click(&mut app, [300.0, 300.0], Modifiers::NONE);
+    assert_eq!(path_1(&app), before, "the anchor is not deleted");
+    assert_eq!(steps(&app), n, "the click adds no History step");
+    assert_eq!(app.ui.direct_selection.anchors, vec![[0, 1]], "the anchor is selected");
+    assert_ne!(selection(&app, BezierTool::DeleteAnchor).shown, Some(Vec::new()), "its handles show again");
+    assert_eq!(app.ui.selected_path.as_deref(), Some("Path 1"), "Path 1 stays targeted");
 }
 
 #[test]
@@ -195,6 +217,48 @@ fn an_escape_during_a_direct_selection_drag_keeps_the_anchors() {
 }
 
 #[test]
+fn returning_to_a_paths_panel_target_does_not_restore_its_first_escape() {
+    let mut h = Harness::builder().with_size(vec2(1440.0, 900.0)).with_step_dt(1.0 / 60.0).with_max_steps(64).build_eframe(|cc| {
+        PhotocraftApp::setup_context(&cc.egui_ctx, Default::default());
+        let mut app = app_on(cc.egui_ctx.clone());
+        let line = json!({"subpaths": [{"knots": [[600, 100], [700, 100]]}]});
+        app.run("path.set", json!({"name": "Path 2", "path": line})).unwrap();
+        crate::panel_docking::show_panel(&mut app, "paths", Some(true)).unwrap();
+        app
+    });
+    h.run_steps(8);
+    let n = steps(h.state());
+    let select_path = |h: &mut Harness<'_, Box<PhotocraftApp>>, name: &str| {
+        let pos = h.get_by_role_and_label(egui::accesskit::Role::ListItem, name).rect().left_center() + vec2(60.0, 0.0);
+        h.event(egui::Event::PointerMoved(pos));
+        h.step();
+        for pressed in [true, false] {
+            h.event(egui::Event::PointerButton { pos, button: egui::PointerButton::Primary, pressed, modifiers: Modifiers::NONE });
+            h.step();
+        }
+        assert_eq!(h.state().ui.selected_path.as_deref(), Some(name));
+    };
+    let hidden = |h: &Harness<'_, Box<PhotocraftApp>>| selection(h.state(), BezierTool::DeleteAnchor).shown;
+    h.key_press(Key::Escape);
+    h.run_steps(3);
+    assert_eq!(hidden(&h), Some(Vec::new()), "the first Esc hides Path 1's handles");
+
+    select_path(&mut h, "Path 2");
+    assert_eq!(hidden(&h), None, "Path 2's handles are visible");
+    select_path(&mut h, "Path 1");
+    assert_eq!(hidden(&h), None, "returning to Path 1 shows its handles again");
+
+    h.key_press(Key::Escape);
+    h.run_steps(3);
+    assert_eq!(h.state().ui.selected_path.as_deref(), Some("Path 1"), "the fresh first Esc keeps the path targeted");
+    assert_eq!(hidden(&h), Some(Vec::new()), "the fresh first Esc hides its handles");
+    h.key_press(Key::Escape);
+    h.run_steps(3);
+    assert_eq!(h.state().ui.selected_path, None, "the true second Esc deselects the path");
+    assert_eq!(steps(h.state()), n, "switching paths and pressing Esc adds no History step");
+}
+
+#[test]
 fn a_newly_targeted_path_starts_at_the_first_escape_again() {
     let mut app = app();
     let line = json!({"subpaths": [{"knots": [[600, 100], [700, 100]]}]});
@@ -202,6 +266,7 @@ fn a_newly_targeted_path_starts_at_the_first_escape_again() {
     escape(&mut app);
     assert_eq!(app.ui.selected_path.as_deref(), Some("Path 1"), "the first Esc keeps Path 1 targeted");
     app.ui.selected_path = Some("Path 2".into());
+    assert_eq!(selection(&app, BezierTool::DeleteAnchor).shown, None, "Path 1's first Esc does not hide Path 2's handles");
     escape(&mut app);
     assert_eq!(app.ui.selected_path.as_deref(), Some("Path 2"), "the first Esc on a new path keeps it targeted");
     escape(&mut app);
