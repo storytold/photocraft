@@ -3,8 +3,8 @@ use super::placing::detach_psd;
 use super::rendering::{refresh, refresh_or_fail, unapplied_filters};
 use super::source::{authorized_source_bytes, source_bytes};
 use super::{
-    Arc, DocId, Document, EngineError, LayerContent, LayerId, Metadata, Result, Session, SmartContentsId, SmartLink, SmartSource, Value, bad, base_name,
-    decode_source, encode_source, json, layer_param, other,
+    Arc, DocId, Document, EngineError, LayerContent, LayerId, Result, Session, SmartContentsId, SmartLink, SmartSource, Value, bad, base_name, decode_source,
+    encode_source, json, layer_param, other,
 };
 
 pub(super) fn path_param<'a>(cmd: &str, p: &'a Value) -> Result<&'a str> {
@@ -14,45 +14,6 @@ pub(super) fn path_param<'a>(cmd: &str, p: &'a Value) -> Result<&'a str> {
 /// Instances sharing contents in this document, including those inside groups.
 fn instances(doc: &Document, contents_id: SmartContentsId) -> Vec<LayerId> {
     doc.walk().into_iter().filter_map(|(_, _, l)| matches!(&l.content, LayerContent::Smart(sm) if sm.contents_id == contents_id).then_some(l.id)).collect()
-}
-
-/// Swaps shared contents, keeping each instance's transform and filters, and re-renders.
-pub(super) fn set_source(
-    s: &mut Session,
-    p: &Value,
-    label: &str,
-    keep_psd: bool,
-    make: impl FnOnce(&Metadata, &SmartSource) -> Result<SmartSource>,
-) -> Result<Value> {
-    let id = layer_param(s, p)?;
-    let doc = &s.active().ok_or(EngineError::NoDocument)?.doc;
-    let new = make(&doc.metadata, &smart(doc, id)?.source)?;
-    set_shared_source(s, id, label, keep_psd, new)
-}
-
-// Keep the shared-instance transaction out of the per-command source-builder instantiations.
-fn set_shared_source(s: &mut Session, id: LayerId, label: &str, keep_psd: bool, new: SmartSource) -> Result<Value> {
-    let (parent, contents_id, changed, warnings) = s.edit(label, |doc, _| {
-        let contents_id = smart(doc, id)?.contents_id;
-        let changed = instances(doc, contents_id);
-        let mut warnings = std::collections::BTreeSet::new();
-        for &instance in &changed {
-            smart_mut(doc, instance)?.source = new.clone();
-            if !keep_psd {
-                detach_psd(doc.layer_mut(instance).ok_or(EngineError::NoLayer(instance))?);
-            }
-            warnings
-                .extend(unapplied_filters(smart(doc, instance)?).into_iter().map(|n| format!("the {n} smart filter is not supported, so it was not applied")));
-            refresh_or_fail(doc, instance)?;
-        }
-        Ok((doc.id, contents_id, changed, warnings))
-    })?;
-    // An old editor must not overwrite newly replaced/relinked contents on close. Keep its
-    // document open, but the next Edit Contents opens the replacement source.
-    s.smart_links.retain(|l| l.parent != parent || l.contents_id != contents_id);
-    // Every instance changed, not only `layer`: list them, so a caller doesn't repeat the
-    // command once per copy (#4075).
-    Ok(json!({"layer": id.0, "instances": changed.iter().map(|l| l.0).collect::<Vec<_>>(), "warnings": warnings}))
 }
 
 /// Embed Linked: every linked smart object that shares this layer's file path becomes embedded in
@@ -79,11 +40,25 @@ pub(super) fn convert_to_embedded(s: &mut Session, p: &Value) -> Result<Value> {
             _ => None,
         })
         .collect();
+    // All same-path instances change together. Validate every interpretation against the
+    // one captured revision before editing, including independently placed instances.
+    for &instance in &changed {
+        super::rendering::check_historical_link(
+            smart(doc, instance)?,
+            match &new {
+                SmartSource::Embedded { bytes, .. } => bytes,
+                SmartSource::Linked { .. } => return Err(other("the embedded source is unavailable")),
+            },
+        )?;
+    }
     let contents: Vec<SmartContentsId> = changed.iter().map(|layer| smart(doc, *layer).map(|sm| sm.contents_id)).collect::<Result<_>>()?;
     let (parent, warnings) = s.edit("Convert to Embedded", |doc, _| {
         let mut warnings = std::collections::BTreeSet::new();
         for &instance in &changed {
-            smart_mut(doc, instance)?.source = new.clone();
+            let object = smart_mut(doc, instance)?;
+            object.source = new.clone();
+            object.historical_xcf_link_digest = None;
+            object.linked_source_baseline = None;
             warnings
                 .extend(unapplied_filters(smart(doc, instance)?).into_iter().map(|n| format!("the {n} smart filter is not supported, so it was not applied")));
             refresh_or_fail(doc, instance)?;
@@ -96,27 +71,32 @@ pub(super) fn convert_to_embedded(s: &mut Session, p: &Value) -> Result<Value> {
 
 pub(super) fn replace_contents(s: &mut Session, p: &Value) -> Result<Value> {
     let path = path_param("layer.smartObjects.replaceContents", p)?.to_string();
-    let bytes = photocraft_format::read_file(std::path::Path::new(&path)).map_err(|e| other(format!("can't read {path}: {e}")))?;
     let id = layer_param(s, p)?;
-    replace_contents_bytes(s, id, &base_name(&path), bytes)
+    replacement::run(s, id, replacement::Source::Path(path))
 }
 
-/// Replace Contents with a file the caller already read, for the smart object `p` names (`layer`,
-/// else the active layer): the body of the command minus its ambient path read (#8061).
+/// Replace contents already read by a caller; synchronous callers keep their existing result.
 pub fn replace_contents_from_bytes(s: &mut Session, p: &Value, file_name: &str, bytes: Vec<u8>) -> Result<Value> {
     let id = layer_param(s, p)?;
     replace_contents_bytes(s, id, file_name, bytes)
 }
 
-/// Replace Contents from a file's name and bytes: what the desktop and web file pickers hand over.
 pub fn replace_contents_bytes(s: &mut Session, id: LayerId, file_name: &str, bytes: Vec<u8>) -> Result<Value> {
-    decode_source(file_name, &bytes)?; // fail before touching the document
-    set_shared_source(s, id, "Replace Contents", false, SmartSource::Embedded { file_name: file_name.to_string(), bytes: Arc::new(bytes) })
+    replacement::run(s, id, replacement::Source::Bytes(file_name.into(), Arc::new(bytes)))
+}
+
+/// Prepare picker bytes off-thread, retaining the chosen layer and its document snapshot.
+/// Completion uses the normal locked-document job admission and one replacement undo step.
+pub fn start_replace_contents_bytes(s: &mut Session, id: LayerId, file_name: &str, bytes: Vec<u8>) -> Result<crate::jobs::Started> {
+    replacement::start(s, id, file_name, bytes)
 }
 
 /// The file name and bytes of smart object `id`'s contents.
 pub fn contents_of(doc: &Document, id: LayerId) -> Result<(String, Arc<Vec<u8>>)> {
-    source_bytes(&doc.metadata, &smart(doc, id)?.source).ok_or_else(|| other("the smart object's contents are unavailable"))
+    let object = smart(doc, id)?;
+    let source = source_bytes(&doc.metadata, &object.source).ok_or_else(|| other("the smart object's contents are unavailable"))?;
+    super::rendering::check_historical_link(object, &source.1)?;
+    Ok(source)
 }
 
 /// Writes the smart object's file as it is. To a path with another extension (a `.png` for
@@ -137,7 +117,8 @@ pub(super) fn export_contents(s: &mut Session, p: &Value) -> Result<Value> {
         crate::file_cmds::write_file(path, &bytes)?;
         return Ok(json!({"path": path, "fileName": name, "bytes": bytes.len(), "converted": false}));
     }
-    let contents = decode_source(&name, &bytes)?;
+    let order = smart(&s.active().ok_or(EngineError::NoDocument)?.doc, id)?.historical_xcf_sample_order;
+    let contents = super::decode_source_with_order(&name, &bytes, order)?;
     let r = photocraft_io::export(&contents, path, &photocraft_io::ExportOptions { read_linked_files: s.authorize.is_none(), ..Default::default() })
         .map_err(|e| other(format!("can't export the contents as {}: {e}", base_name(path))))?;
     crate::file_cmds::write_file(path, &r.bytes)?;
@@ -172,19 +153,36 @@ pub(super) fn edit_contents(s: &mut Session, p: &Value) -> Result<Value> {
         s.set_active(index);
         return Ok(json!({"document": index, "parentLayer": id.0}));
     }
-    let source = &smart(&st.doc, id)?.source;
+    let object = smart(&st.doc, id)?;
+    let source = &object.source;
     let (name, bytes) = authorized_source_bytes(s, "layer.smartObjects.editContents", &st.doc.metadata, source)?
         .ok_or_else(|| other("the smart object's contents are unavailable"))?;
-    let mut child = decode_source(&name, &bytes)?;
+    super::rendering::check_historical_link(object, &bytes)?;
+    let imported = super::decode_source_import_with_order(&name, &bytes, photocraft_io::svg::is_svg(&bytes), object.historical_xcf_sample_order)?;
+    admit_contents_import(s, parent, id, contents_id, name, imported)
+}
+
+/// Admit already-decoded contents without discarding its one-time view or import diagnostics.
+fn admit_contents_import(
+    s: &mut Session,
+    parent: DocId,
+    id: LayerId,
+    contents_id: SmartContentsId,
+    name: String,
+    imported: photocraft_io::ImportResult,
+) -> Result<Value> {
+    let mut child = imported.document;
+    let mut warnings = imported.warnings;
     // Bundles keep their document id; each open copy needs its own.
     child.id = DocId::fresh();
     child.name = name;
-    let index = s.add_document(child, None);
+    let (index, view_warning) = s.admit_import_with_initial_view(child, None, imported.source_read_only, imported.initial_view);
+    warnings.extend(view_warning);
     // Admission may replace an ID already owned by another open document.
     let child_id = s.documents().get(index).ok_or(EngineError::NoDocument)?.doc.id;
     s.smart_links.retain(|l| l.child != child_id);
     s.smart_links.push(SmartLink { child: child_id, parent, layer: id, contents_id });
-    Ok(json!({"document": index, "parentLayer": id.0}))
+    Ok(json!({"document": index, "parentLayer": id.0, "warnings": warnings}))
 }
 
 /// Writes an Edit Contents document back into all its parent instances (one undoable step in the
@@ -211,6 +209,9 @@ pub fn commit_child(s: &mut Session, index: usize) -> Result<bool> {
             };
             let stem = name.rsplit_once('.').map_or(name, |(stem, _)| stem);
             sm.source = SmartSource::Embedded { file_name: format!("{stem}.pcraft"), bytes: bytes.clone() };
+            sm.historical_xcf_sample_order = None;
+            sm.historical_xcf_link_digest = None;
+            sm.linked_source_baseline = None;
             detach_psd(doc.layer_mut(id).ok_or(EngineError::NoLayer(id))?);
             refresh_or_fail(doc, id)?;
         }
@@ -265,6 +266,16 @@ pub(super) fn update_all(s: &mut Session) -> Result<Value> {
     })?;
     Ok(json!({"updated": updated}))
 }
+
+#[cfg(test)]
+mod initial_view_tests;
+
+#[cfg(test)]
+mod command_validation_tests;
+
+mod historical_link;
+pub(super) use historical_link::{convert_to_linked, relink_to_file};
+mod replacement;
 
 #[cfg(test)]
 #[path = "edit_contents_topmost_tests.rs"]

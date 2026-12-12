@@ -70,6 +70,10 @@ impl Session {
     /// the saved one. File identity is not a history step; callers finish the write first and don't call this for a
     /// copy or export.
     pub fn saved_to(&mut self, path: String) {
+        if let Some(st) = self.active() {
+            let (doc, before) = (st.doc.id.0, st.path.clone());
+            self.invalidate_link_scan_for_save(doc, before.as_deref(), &path);
+        }
         let renamed = self.active_mut().is_some_and(|st| st.saved_to(path));
         if renamed {
             self.documents_generation = self.documents_generation.wrapping_add(1);
@@ -242,6 +246,7 @@ impl Session {
         }
         self.open_document_order.push(doc.id);
         let mut st = DocState::new(doc, path);
+        st.open_generation = self.documents_generation.wrapping_add(1);
         // A new document, or a file without its own, takes the Layer Mask Display Options last
         // confirmed in any document.
         if !st.mask_overlay_own {
@@ -258,8 +263,8 @@ impl Session {
             st.open_snapshot = None;
         }
         self.pcraft_caches.insert(st.doc.id, Default::default());
+        self.documents_generation = st.open_generation;
         self.docs.push(craft_tracked::Tracked::new(st));
-        self.documents_generation = self.documents_generation.wrapping_add(1);
         let i = self.docs.len() - 1;
         self.active = Some(i);
         self.note_active_change();
@@ -311,22 +316,41 @@ impl Session {
 
     /// Holds a decoded document back from opening (see `held_opens`); returns its id.
     pub(crate) fn hold_open(&mut self, doc: Document, source_read_only: bool) -> u64 {
+        self.hold_open_with_view(doc, source_read_only, None, None)
+    }
+
+    /// Retain the one-time view and known source origin until a prompt is answered.
+    pub(crate) fn hold_open_with_view(
+        &mut self,
+        document: Document,
+        source_read_only: bool,
+        initial_view: Option<photocraft_io::NativeInitialView>,
+        protected_import_source: Option<String>,
+    ) -> u64 {
         self.next_held_open = self.next_held_open.wrapping_add(1);
-        self.held_opens.push((self.next_held_open, doc, source_read_only));
+        self.held_opens.push((self.next_held_open, crate::jobs::HeldImportedDocument { document, source_read_only, initial_view, protected_import_source }));
         self.next_held_open
     }
 
     /// Whether a document held back for its prompt already has `name`.
     pub(crate) fn held_open_named(&self, name: &str) -> bool {
-        self.held_opens.iter().any(|(_, d, _)| d.name == name)
+        self.held_opens.iter().any(|(_, held)| held.document.name == name)
     }
 
     /// Takes a document a background open held back for the profile prompt: the document and
     /// whether its source is read-only. `None` when there is no such document (already taken).
+    /// This legacy projection drops view/origin hints; view-aware hosts use
+    /// [`Self::take_held_open_with_view`] instead.
     pub fn take_held_open(&mut self, id: u64) -> Option<(Document, bool)> {
-        let i = self.held_opens.iter().position(|(h, _, _)| *h == id)?;
-        let (_, doc, read_only) = self.held_opens.remove(i);
-        Some((doc, read_only))
+        self.take_held_open_with_view(id).map(|held| (held.document, held.source_read_only))
+    }
+
+    /// Consume a held payload once, preserving optional view and origin for admission.
+    /// Apply the host's answered color policy first, then pass its document, known origin,
+    /// read-only flag and view to [`Self::admit_import_with_initial_view`].
+    pub fn take_held_open_with_view(&mut self, id: u64) -> Option<crate::jobs::HeldImportedDocument> {
+        let i = self.held_opens.iter().position(|(held, _)| *held == id)?;
+        Some(self.held_opens.remove(i).1)
     }
 
     pub fn close(&mut self, index: usize) -> Option<DocState> {
@@ -341,7 +365,10 @@ impl Session {
             if self.link_missing.iter().any(|(d, _)| *d == id.0) {
                 self.link_missing.retain(|(d, _)| *d != id.0);
             }
-            self.link_scan = None;
+            self.invalidate_link_scan();
+            // A reopened native document can have the same saved ID, but it needs a fresh
+            // first-look fingerprint of its linked sources.
+            self.link_stamps.retain(|(doc, _), _| *doc != id.0);
         }
         let d = self.docs.remove(index).into_inner();
         self.pcraft_caches.remove(&d.doc.id);

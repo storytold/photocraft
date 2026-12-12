@@ -1,4 +1,4 @@
-use super::paths::{same_file, write_file};
+use super::paths::{check_import_destination, same_file, write_file};
 use super::{Document, EngineError, Layer, LayerContent, Result, Session, Value, f64_param, flattened_checked, json, str_param};
 
 /// Whether saving `doc` as a TIFF writes Photoshop layer data (anything beyond a lone
@@ -328,6 +328,7 @@ pub(crate) fn save_doc_as(doc: &Document, path: &str, format: &str, save: impl I
 pub(super) fn save_a_copy(s: &mut Session, p: &Value) -> Result<Value> {
     let path = str_param(p, "path", "file.saveACopy")?.to_string();
     let d = s.active().ok_or(EngineError::NoDocument)?;
+    check_import_destination(d, &path)?;
     // A copy over the document's own file replaces it, and a flat or lossy format can't be
     // undone, so it takes an explicit `overwrite` (#7437). The desktop dialog writes through the
     // shell, after the OS has confirmed the replace.
@@ -337,12 +338,10 @@ pub(super) fn save_a_copy(s: &mut Session, p: &Value) -> Result<Value> {
             msg: "`path` is the document's own file, so the copy would replace it: choose another path, or pass \"overwrite\": true".into(),
         });
     }
-    // The copy keeps the Layer Mask Display Options the document shows, also inherited ones.
-    if let Some(index) = s.active_index() {
-        s.own_mask_overlay(index);
-    }
-    let d = s.active().ok_or(EngineError::NoDocument)?;
+    // A copy writes the visible Layer Mask Display Options, including an inherited value,
+    // without changing the live document or its overlay ownership.
     let mut doc = (*d.doc).clone();
+    doc.mask_overlay = Some(d.mask_overlay);
     if p.get("layers").and_then(Value::as_bool) == Some(false) {
         // "Layers" unchecked in Save a Copy: write the flattened image.
         let fmt = doc.pixel_format();
