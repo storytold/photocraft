@@ -28,6 +28,7 @@ fn filter_dialog_with_preview(background: bool) -> (Box<PhotocraftApp>, DialogId
         command: "filter.blur.gaussianBlur".into(),
         params: serde_json::json!({"radius": 4.0}),
         k: 1,
+        overlay_only: false,
         tool_colors: (app.session.tools.foreground, app.session.tools.background),
         scratch: crate::scratch_reads::generation(),
     };

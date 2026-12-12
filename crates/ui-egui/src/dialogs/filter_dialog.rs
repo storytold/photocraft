@@ -1867,6 +1867,19 @@ pub struct FilterPreview {
     pub committing: bool,
 }
 
+pub(crate) struct PreparedPreview {
+    pub document: Arc<Document>,
+    /// The background texture's pixels, absent when the channel view covers it.
+    pub composite: Option<photocraft_compose::Buffer>,
+}
+
+impl PreparedPreview {
+    pub fn new(document: Document, overlay_only: bool) -> Self {
+        let composite = (!overlay_only).then(|| photocraft_compose::flatten(&document));
+        Self { document: Arc::new(document), composite }
+    }
+}
+
 /// Identity of one filter dialog's live preview: the request the preview worker computes.
 ///
 /// `PartialEq` is the whole request: it says a worker result is exactly what the dialog is asking
@@ -1884,6 +1897,8 @@ pub struct FilterPreviewKey {
     pub command: String,
     pub params: Value,
     pub k: u32,
+    /// An opaque channel view supplies the picture without a separate composite texture under it.
+    pub(crate) overlay_only: bool,
     pub tool_colors: ([f32; 4], [f32; 4]),
     /// The scratch read-error generation (`crate::scratch_reads`): a tile that fails to read and recovers changes
     /// the pixels without a new revision, and a preview computed during the error must not be kept.

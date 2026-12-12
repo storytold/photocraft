@@ -7,6 +7,7 @@ use photocraft_engine::color_cmds::ColorExt;
 use super::display::canvas_display;
 use super::textures::texture_buffer;
 use super::{Document, PhotocraftApp};
+use crate::filter_dialog::PreparedPreview;
 use photocraft_doc::LayerContent;
 
 #[cfg(test)]
@@ -132,6 +133,11 @@ pub(crate) fn ensure_filter_preview(app: &mut PhotocraftApp, idx: usize, ctx: &e
     let bounds = st.doc.bounds();
     // Fade previews at full size: it blends one area, like OK does, and has no proxy (#8230).
     let k = if cmd == FADE { 1 } else { direct_filter_preview_factor(app, &st.doc, &cmd, &params) };
+    // A view that shows only part of RGB draws an opaque channel picture over the composite.
+    // Channel adjustments do not change the canvas size or colour mode. The overlay reads the
+    // exact preview document, so it does not need a full RGB texture beneath it. Pattern Preview
+    // also draws the base picture outside the overlay, where it still needs the adjusted pixels.
+    let overlay_only = cmd.starts_with("image.adjustments.") && channel_covers_canvas(app, st);
     let request = crate::filter_dialog::FilterPreviewKey {
         doc: st.doc.id,
         revision: st.revision,
@@ -143,11 +149,12 @@ pub(crate) fn ensure_filter_preview(app: &mut PhotocraftApp, idx: usize, ctx: &e
         command: cmd,
         params,
         k,
+        overlay_only,
         tool_colors: (app.session.tools.foreground, app.session.tools.background),
         scratch: crate::scratch_reads::generation(),
     };
     app.filter_live.begin(session_of(&request), PixelRect::new(bounds.x0, bounds.y0, bounds.x1, bounds.y1));
-    let key = request.doc.0 ^ (1u64 << 61);
+    let key = filter_texture_key(request.doc);
     // Every filter's preview computes off the UI thread in the desktop app: Gaussian Blur at
     // 1000 px takes long enough to freeze the window. Once the slider settles, a preview still
     // running for an older value is cancelled.
@@ -202,10 +209,7 @@ pub(crate) fn ensure_filter_preview(app: &mut PhotocraftApp, idx: usize, ctx: &e
                         Some(task.tool_colors),
                     ),
                 }
-                .map(|doc| {
-                    let buffer = photocraft_compose::flatten(&doc);
-                    (std::sync::Arc::new(doc), buffer)
-                });
+                .map(|doc| PreparedPreview::new(doc, task.overlay_only));
                 crate::dialogs::filter_preview_worker::Computed { result, ms: crate::gpu_canvas::now_ms() - t0 }
             }) {
                 app.filter_preview = Some(crate::filter_dialog::FilterPreview { key: request.clone(), result: None, committing: false });
@@ -247,10 +251,7 @@ pub(crate) fn ensure_filter_preview(app: &mut PhotocraftApp, idx: usize, ctx: &e
                 Some(request.tool_colors),
             ),
         }
-        .map(|doc| {
-            let buffer = photocraft_compose::flatten(&doc);
-            (std::sync::Arc::new(doc), buffer)
-        });
+        .map(|doc| PreparedPreview::new(doc, request.overlay_only));
         publish_filter_preview(app, idx, request, computed, crate::gpu_canvas::now_ms() - t0);
     }
     let preview = app.filter_preview.as_ref()?;
@@ -258,12 +259,26 @@ pub(crate) fn ensure_filter_preview(app: &mut PhotocraftApp, idx: usize, ctx: &e
     Some((preview.key.k, key, [result.size.width, result.size.height]))
 }
 
+pub(super) fn channel_covers_canvas(app: &PhotocraftApp, st: &photocraft_engine::DocState) -> bool {
+    st.doc.mode == photocraft_color::ColorMode::Rgb
+        && matches!(st.channel_view.target, photocraft_engine::channel_cmds::ChannelTarget::Color(_))
+        && (1..3).contains(&st.channel_view.visible_colors(3))
+        && st.channel_view.layer_mask.is_none()
+        && st.doc.quick_mask.is_none()
+        && !app.ui.view.pattern_preview
+        && !crate::crop_ui::shows_beyond_canvas(app)
+}
+
+pub(super) fn filter_texture_key(doc: photocraft_doc::DocId) -> u64 {
+    doc.0 ^ (1u64 << 61)
+}
+
 const FADE: &str = "edit.fade";
 
 /// The preview session of `key`: everything that makes two requests the same target at any scale (document,
 /// revision, active layer, dialog and its open, the channel target, the addressed document, layer and mask or
 /// filter mask of the parameters, sources, command, tool colours and Match Color's source layer), not the other
-/// parameters and not `k`. A frame of another session is foreign to the dialog's preview.
+/// parameters, `k` or the presentation as an overlay. A frame of another session is foreign to the dialog's preview.
 pub(crate) fn session_of(key: &crate::filter_dialog::FilterPreviewKey) -> PreviewSession {
     let layer = key.active.map_or(0, |l| l.0 + 1);
     let addressed = ["document", "layer", "target", "sourceLayer"].map(|name| key.params.get(name));
@@ -296,25 +311,21 @@ pub(crate) fn filter_channel_preview(app: &mut PhotocraftApp, idx: usize, ctx: &
     Some((doc, key.finish() | (1 << 59)))
 }
 
-fn publish_filter_preview(
-    app: &mut PhotocraftApp,
-    idx: usize,
-    request: crate::filter_dialog::FilterPreviewKey,
-    computed: Option<(std::sync::Arc<photocraft_doc::Document>, photocraft_compose::Buffer)>,
-    ms: f64,
-) {
-    let result = computed.and_then(|(result, buffer)| {
+fn publish_filter_preview(app: &mut PhotocraftApp, idx: usize, request: crate::filter_dialog::FilterPreviewKey, computed: Option<PreparedPreview>, ms: f64) {
+    let result = computed.and_then(|result| {
+        let depth = app.session.documents().get(idx)?.doc.depth;
         let t0 = crate::gpu_canvas::now_ms();
-        let doc = app.session.documents().get(idx)?.doc.clone();
         // Shown through the preview's own colour management, as the result will be: Assign and
         // Convert to Profile change the profile (and Convert the mode), not just the pixels.
-        let (display, _) = canvas_display(app, &result, None);
         // A GPU texture is an optimisation: headless/CPU tests must still see the preview.
-        if let Some(gpu) = app.gpu.as_ref() {
-            gpu.upload_buffer_full(request.doc.0 ^ (1u64 << 61), &texture_buffer(display.as_deref(), &buffer), doc.depth);
+        if let Some(buffer) = result.composite {
+            let (display, _) = canvas_display(app, &result.document, None);
+            if let Some(gpu) = app.gpu.as_ref() {
+                gpu.upload_buffer_full(filter_texture_key(request.doc), &texture_buffer(display.as_deref(), &buffer), depth);
+            }
         }
-        app.perf.record("filter-preview", result.size.area(), ms, crate::gpu_canvas::now_ms() - t0);
-        Some(result)
+        app.perf.record("filter-preview", result.document.size.area(), ms, crate::gpu_canvas::now_ms() - t0);
+        Some(result.document)
     });
     app.filter_preview = Some(crate::filter_dialog::FilterPreview { key: request, result, committing: false });
 }
@@ -323,7 +334,7 @@ fn publish_filter_preview(
 /// preview's own result (it keeps the document's id, so Proof Colors still apply), else `doc`.
 /// Assign Profile changes only the profile, so through `doc`'s its preview looked unchanged.
 pub(super) fn filter_preview_display_doc(app: &PhotocraftApp, doc: &std::sync::Arc<Document>, key: u64) -> std::sync::Arc<Document> {
-    if key != doc.id.0 ^ (1u64 << 61) {
+    if key != filter_texture_key(doc.id) {
         return doc.clone();
     }
     app.filter_preview.as_ref().and_then(|p| p.result.clone()).filter(|r| r.id == doc.id).unwrap_or_else(|| doc.clone())
@@ -344,7 +355,7 @@ pub(crate) fn committed_filter_preview(app: &mut PhotocraftApp, idx: usize) -> O
         && st.revision == p.key.revision
         && app.session.job_on(p.key.doc).is_some()
     {
-        return Some(Some((p.key.k, p.key.doc.0 ^ (1u64 << 61), size)));
+        return Some(Some((p.key.k, filter_texture_key(p.key.doc), size)));
     }
     app.filter_preview = None;
     Some(None)

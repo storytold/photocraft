@@ -7,7 +7,9 @@ use craft::behavior::CanvasView;
 use craft::ui::canvas::AppPaint;
 
 use super::display::{LiveProposal, hdr_preview, sync_display_lut};
-use super::filter_preview::{ensure_adjust_proxy, ensure_filter_preview, ensure_proxy_preview, filter_preview_display_doc};
+use super::filter_preview::{
+    channel_covers_canvas, ensure_adjust_proxy, ensure_filter_preview, ensure_proxy_preview, filter_preview_display_doc, filter_texture_key,
+};
 use super::textures::{ensure_gpu, preview_bounds, redraw_focus};
 use super::{Document, PhotocraftApp, viewport_pages};
 use crate::gpu_canvas::ViewParams;
@@ -85,16 +87,24 @@ pub(crate) fn gpu_picture(app: &mut PhotocraftApp, req: &GpuRequest<'_>) -> Opti
             .or_else(|| ensure_filter_preview(app, idx, ctx))
             .or_else(|| ensure_proxy_preview(app, idx, req.render_zoom))
     {
-        app.navigator_gpu.remove(&doc.id);
-        let k = k.max(1);
-        let reduced = [doc.size.width.div_ceil(k), doc.size.height.div_ceil(k)];
-        let shown = filter_preview_display_doc(app, doc, key);
-        let display = sync_display_lut(app, &shown, key, output);
-        let view_key = egui::Id::unique(("pc-canvas-proxy", ctx.viewport_id(), idx)).value();
-        let params = base(key, preview_size, view_key, display, hdr_preview(app, doc));
-        let growth = [(preview_size[0] as f32 - reduced[0] as f32) / 2.0, (preview_size[1] as f32 - reduced[1] as f32) / 2.0];
-        let bounds = preview_bounds(doc.size, photocraft_geom::Size::new(preview_size[0], preview_size[1]), k);
-        return Some(GpuPicture { params, shows: Shows::Preview, k, growth, bounds });
+        let overlay_only = key == filter_texture_key(doc.id) && app.filter_preview.as_ref().is_some_and(|preview| preview.key.overlay_only);
+        if !overlay_only {
+            app.navigator_gpu.remove(&doc.id);
+            let k = k.max(1);
+            let reduced = [doc.size.width.div_ceil(k), doc.size.height.div_ceil(k)];
+            let shown = filter_preview_display_doc(app, doc, key);
+            let display = sync_display_lut(app, &shown, key, output);
+            let view_key = egui::Id::unique(("pc-canvas-proxy", ctx.viewport_id(), idx)).value();
+            let params = base(key, preview_size, view_key, display, hdr_preview(app, doc));
+            let growth = [(preview_size[0] as f32 - reduced[0] as f32) / 2.0, (preview_size[1] as f32 - reduced[1] as f32) / 2.0];
+            let bounds = preview_bounds(doc.size, photocraft_geom::Size::new(preview_size[0], preview_size[1]), k);
+            return Some(GpuPicture { params, shows: Shows::Preview, k, growth, bounds });
+        }
+        // The last frame has an adjusted document but no GPU texture. If the view now
+        // exposes the background, the CPU canvas can draw that same frame immediately.
+        if !channel_covers_canvas(app, app.session.documents().get(idx)?) {
+            return None;
+        }
     }
     let plain = |params: ViewParams, shows: Shows| GpuPicture { params, shows, k: 1, growth: [0.0, 0.0], bounds: doc.bounds() };
     if viewport_pages::show(app, ctx, idx, req.view, req.zoom, req.live) {

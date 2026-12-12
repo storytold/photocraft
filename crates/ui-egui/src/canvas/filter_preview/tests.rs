@@ -145,6 +145,7 @@ fn every_filter_previews_off_the_ui_thread_and_a_newer_value_cancels_the_old() {
         command: "filter.blur.gaussianBlur".into(),
         params: json!({"radius": 999.0}),
         k: 1,
+        overlay_only: false,
         tool_colors: (app.session.tools.foreground, app.session.tools.background),
         scratch: crate::scratch_reads::generation(),
     };
@@ -202,6 +203,7 @@ fn gated_blur_preview(app: &mut PhotocraftApp, ctx: &egui::Context) -> (std::syn
         command: command.into(),
         params,
         k: 1,
+        overlay_only: false,
         tool_colors: (app.session.tools.foreground, app.session.tools.background),
         scratch: crate::scratch_reads::generation(),
     };
@@ -224,10 +226,7 @@ fn gated_blur_preview(app: &mut PhotocraftApp, ctx: &egui::Context) -> (std::syn
                 &Default::default(),
                 Some(key.tool_colors),
             )
-            .map(|d| {
-                let buffer = photocraft_compose::flatten(&d);
-                (std::sync::Arc::new(d), buffer)
-            });
+            .map(|d| PreparedPreview::new(d, key.overlay_only));
             crate::dialogs::filter_preview_worker::Computed { result, ms: 0.0 }
         })
         .expect("the worker starts");
@@ -244,6 +243,87 @@ fn drive_until(app: &mut PhotocraftApp, ctx: &egui::Context, what: &str, done: i
         assert!(std::time::Instant::now() < deadline, "timed out waiting for {what}");
         ensure_filter_preview(app, 0, ctx);
         std::thread::sleep(std::time::Duration::from_millis(1));
+    }
+}
+
+#[cfg(not(target_arch = "wasm32"))]
+#[test]
+fn a_channel_preview_stays_visible_while_pattern_preview_needs_its_composite() {
+    let mut app = PhotocraftApp::new(photocraft_engine::Session::new(), Default::default());
+    app.background_jobs = false;
+    app.run("file.new", json!({"width": 32, "height": 24, "background": "#8040c0"})).unwrap();
+    app.run("channel.target", json!({"channel": "red"})).unwrap();
+    let ctx = app.ctx().clone();
+    let dialog = crate::adjust_dialog::open(&mut app, "image.adjustments.levels").unwrap();
+    assert!(crate::adjust_dialog::apply_params(&mut app, dialog, &json!({"red": {"inBlack": 100}})));
+    let (before, _) = filter_channel_preview(&mut app, 0, &ctx).expect("the red channel preview is visible");
+    assert!(app.filter_preview.as_ref().unwrap().key.overlay_only);
+
+    app.background_jobs = true;
+    app.ui.view.pattern_preview = true;
+    let (held, _) = filter_channel_preview(&mut app, 0, &ctx).expect("the existing preview is visible while its composite is pending");
+    assert!(app.filter_preview_worker.busy());
+    assert!(std::sync::Arc::ptr_eq(&held, &before));
+
+    drive_until(&mut app, &ctx, "the composite for the repeated views", |a| a.filter_preview.as_ref().is_some_and(|p| !p.key.overlay_only));
+    let (ready, _) = filter_channel_preview(&mut app, 0, &ctx).unwrap();
+    assert_eq!(ready.layers[0].surface().unwrap().pixel(0, 0), before.layers[0].surface().unwrap().pixel(0, 0));
+}
+
+#[cfg(not(target_arch = "wasm32"))]
+#[test]
+fn a_finished_rgb_preview_is_released_on_close_or_retarget() {
+    #[derive(Debug)]
+    enum Change {
+        Close,
+        Document,
+        Layer,
+        Pixels,
+    }
+
+    for change in [Change::Close, Change::Document, Change::Layer, Change::Pixels] {
+        let mut app = PhotocraftApp::new(photocraft_engine::Session::new(), Default::default());
+        app.run("file.new", json!({"width": 32, "height": 24, "background": "#8040c0"})).unwrap();
+        let original_layer = app.session.active().unwrap().active_layer.unwrap();
+        app.run("layer.new.layer", json!({"name": "Other layer"})).unwrap();
+        let other_layer = app.session.active().unwrap().active_layer.unwrap();
+        assert_ne!(original_layer, other_layer);
+        app.run("file.new", json!({"width": 24, "height": 16})).unwrap();
+        assert!(app.session.set_active(0));
+        app.session.select_layer(original_layer).unwrap();
+        app.run("channel.target", json!({"channel": "red"})).unwrap();
+        let ctx = app.ctx().clone();
+        let committed = app.session.active().unwrap().doc.clone();
+
+        app.background_jobs = true;
+        let dialog = crate::adjust_dialog::open(&mut app, "image.adjustments.levels").unwrap();
+        assert!(crate::adjust_dialog::apply_params(&mut app, dialog, &json!({"red": {"inBlack": 100}})));
+        drive_until(&mut app, &ctx, "a completed Red channel preview", |app| {
+            app.filter_preview.as_ref().is_some_and(|preview| preview.result.is_some()) && !app.filter_preview_worker.busy()
+        });
+        let (preview, _) = filter_channel_preview(&mut app, 0, &ctx).expect("the adjusted document is visible");
+        assert_ne!(
+            preview.layer(original_layer).unwrap().surface().unwrap().pixel(0, 0),
+            committed.layer(original_layer).unwrap().surface().unwrap().pixel(0, 0),
+        );
+        crate::dialogs::filter_preview_worker::discard_closed(&mut app);
+        assert!(app.filter_preview.is_some(), "an open dialog keeps its finished preview");
+
+        match change {
+            Change::Close => {
+                assert!(app.framework.dialogs.cancel_by_id(&ctx, dialog));
+                assert!(filter_channel_preview(&mut app, 0, &ctx).is_none(), "a closed dialog has no on-canvas preview");
+            }
+            Change::Document => assert!(app.session.set_active(1)),
+            Change::Layer => app.session.select_layer(other_layer).unwrap(),
+            Change::Pixels => {
+                assert!(crate::adjust_dialog::apply_params(&mut app, dialog, &json!({"target": "pixels"})));
+                assert!(crate::adjust_preview::on_layer(&mut app, 0));
+            }
+        }
+        crate::dialogs::filter_preview_worker::discard_closed(&mut app);
+        assert!(app.filter_preview.is_none(), "{change:?} retained a completed RGB preview");
+        assert!(std::sync::Arc::ptr_eq(&app.session.documents()[0].doc, &committed));
     }
 }
 
@@ -409,10 +489,7 @@ fn cross_scale_indexed_matte_preview_rejects_old_tool_colors_from_cached_and_wor
                 &color,
                 Some(old_worker.tool_colors),
             )
-            .map(|doc| {
-                let buffer = photocraft_compose::flatten(&doc);
-                (std::sync::Arc::new(doc), buffer)
-            });
+            .map(|doc| PreparedPreview::new(doc, old_worker.overlay_only));
             crate::dialogs::filter_preview_worker::Computed { result, ms: 0.0 }
         })
         .expect("the worker starts");
@@ -469,7 +546,7 @@ fn match_color_preview_rejects_cached_and_late_frames_from_an_old_source_layer_o
                 .start(old.clone(), ctx.clone(), move |_| {
                     wait.recv_timeout(std::time::Duration::from_secs(60)).expect("the test releases the job");
                     let buffer = photocraft_compose::flatten(&doc);
-                    Computed { result: Some((doc, buffer)), ms: 0.0 }
+                    Computed { result: Some(PreparedPreview { document: doc, composite: Some(buffer) }), ms: 0.0 }
                 })
                 .unwrap()
         );
@@ -605,6 +682,7 @@ fn a_mid_drag_empty_result_leaves_the_preview_alone() {
         command: "filter.blur.gaussianBlur".into(),
         params: json!({"radius": moved}),
         k: 1,
+        overlay_only: false,
         tool_colors: (app.session.tools.foreground, app.session.tools.background),
         scratch: crate::scratch_reads::generation(),
     };

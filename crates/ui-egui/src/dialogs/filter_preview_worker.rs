@@ -8,10 +8,10 @@ use std::sync::mpsc::{Receiver, TryRecvError};
 
 use photocraft_engine::jobs::JobCtx;
 
-use crate::filter_dialog::FilterPreviewKey;
+use crate::filter_dialog::{FilterPreviewKey, PreparedPreview};
 
 pub(crate) struct Computed {
-    pub result: Option<(std::sync::Arc<photocraft_doc::Document>, photocraft_compose::Buffer)>,
+    pub result: Option<PreparedPreview>,
     pub ms: f64,
 }
 
@@ -88,27 +88,52 @@ impl Worker {
             Err(TryRecvError::Empty) => return None,
             Err(TryRecvError::Disconnected) => Err("Filter preview worker disconnected".to_string()),
         };
-        let key = self.running.take()?.key;
-        Some((key, result))
+        let running = self.running.take()?;
+        // The request can have switched back while the cancelled job was winding down.
+        // Leave the slot free for a fresh computation, even when its key is identical.
+        (!running.job.cancelled()).then_some((running.key, result))
     }
 }
 
-/// Stop and release previews of closed dialogs even when their canvas is no longer being drawn.
-pub(crate) fn discard_closed(app: &mut crate::PhotocraftApp) {
+/// A preview belongs to the same opening and target while its dialog still requests a CPU preview.
+fn targets_open_preview(app: &crate::PhotocraftApp, key: &FilterPreviewKey, adjustment_on_layer: bool) -> bool {
     use craft::ui::dialog::StackDialog as _;
     use craft::ui::patterns::form_dialogs::HostedParamDialog;
-    // An open parameter dialog with its Preview box on keeps the preview alive; a smart filter edit also needs
-    // its target, read from the value the open captured.
-    let visible = app.framework.dialogs.stack().ids().any(|id| {
-        let Some(dialog) = app.framework.dialogs.get_by_id::<HostedParamDialog>(id) else { return false };
-        let Some(key) = dialog.key() else { return false };
-        let captured = crate::dialogs::params::captured(app, key);
-        dialog.is_previewing() && (!crate::smart_filter_dialog::is_target(&captured) || crate::smart_filter_dialog::validate_target(app, &captured).is_ok())
-    });
-    if !visible {
-        if let Some(r) = &app.filter_preview_worker.running {
-            r.job.cancel();
-        }
+
+    if app.framework.dialogs.open_serial(key.dialog) != Some(key.open)
+        || !app
+            .session
+            .active()
+            .is_some_and(|st| st.doc.id == key.doc && st.revision == key.revision && st.active_layer == key.active && st.channel_view.target == key.target)
+    {
+        return false;
+    }
+    if let Some(dialog) = crate::adjust_dialog::hosted(app, key.dialog) {
+        return dialog.is_previewing() && !adjustment_on_layer;
+    }
+    let Some(dialog) = app.framework.dialogs.get_by_id::<HostedParamDialog>(key.dialog) else { return false };
+    let Some(command) = dialog.key() else { return false };
+    let captured = crate::dialogs::params::captured(app, command);
+    dialog.is_previewing() && (!crate::smart_filter_dialog::is_target(&captured) || crate::smart_filter_dialog::validate_target(app, &captured).is_ok())
+}
+
+/// Stop obsolete workers and release completed previews even when their canvas is no longer drawn.
+pub(crate) fn discard_closed(app: &mut crate::PhotocraftApp) {
+    let cached = app.filter_preview.as_ref().filter(|preview| !preview.committing).map(|preview| &preview.key);
+    let running = app.filter_preview_worker.running.as_ref().map(|running| &running.key);
+    // A retarget can switch to the temporary adjustment layer while keeping the dialog open.
+    let check_layer = crate::adjust_dialog::open_value(app)
+        .is_some_and(|open| [cached, running].into_iter().flatten().any(|key| key.dialog == open.id && targets_open_preview(app, key, false)));
+    let adjustment_on_layer = check_layer && app.session.active_index().is_some_and(|idx| crate::adjust_preview::on_layer(app, idx));
+    // A confirmed filter's preview can stay on screen until the commit job replaces it.
+    if app.filter_preview.as_ref().is_some_and(|preview| !preview.committing && !targets_open_preview(app, &preview.key, adjustment_on_layer)) {
+        app.filter_preview = None;
+    }
+    let Some(running) = app.filter_preview_worker.running.as_ref() else { return };
+    // Press-and-hold compare can pause work while retaining the last result for when the original is released.
+    let comparing = crate::adjust_dialog::hosted(app, running.key.dialog).is_some_and(|dialog| dialog.is_comparing());
+    if comparing || !targets_open_preview(app, &running.key, adjustment_on_layer) {
+        running.job.cancel();
         let _ = app.filter_preview_worker.poll();
     }
 }
@@ -130,6 +155,7 @@ mod tests {
             command: "image.mode.indexedColor".into(),
             params: json!({"colors": colors}),
             k: 1,
+            overlay_only: false,
             tool_colors: ([0.0, 0.0, 0.0, 1.0], [1.0; 4]),
             scratch: 0,
         }
@@ -143,6 +169,27 @@ mod tests {
             }
             assert!(std::time::Instant::now() < deadline, "preview worker did not finish");
             std::thread::sleep(std::time::Duration::from_millis(1));
+        }
+    }
+
+    #[test]
+    fn a_cancelled_result_is_not_published_when_the_original_request_returns() {
+        let mut worker = Worker::default();
+        let original = key(1, 0, 8);
+        worker.start(original.clone(), Default::default(), |_| Computed { result: None, ms: 0.0 }).unwrap();
+        worker.running.as_ref().unwrap().job.cancel();
+        worker.supersede(&original, 0.0);
+        wait_for_cancellation(&mut worker);
+        assert!(worker.start(original.clone(), Default::default(), |_| Computed { result: None, ms: 0.0 }).unwrap());
+        assert_eq!(finish(&mut worker).0, original);
+    }
+
+    fn wait_for_cancellation(worker: &mut Worker) {
+        let deadline = std::time::Instant::now() + std::time::Duration::from_secs(5);
+        while worker.busy() {
+            assert!(worker.poll().is_none(), "a cancelled job must not replace the preview");
+            assert!(std::time::Instant::now() < deadline, "cancelled preview did not finish");
+            std::thread::yield_now();
         }
     }
 
@@ -224,8 +271,8 @@ mod tests {
         worker.supersede(&key(1, 0, 128), 1048.0 + SETTLE_MS);
         assert!(job.cancelled());
         release.send(()).unwrap();
-        let (finished, _) = finish(&mut worker);
-        assert_eq!(finished, key(1, 0, 8));
+        assert_eq!(worker.running.as_ref().unwrap().key, key(1, 0, 8));
+        wait_for_cancellation(&mut worker);
         // A running preview for the settled request itself is never cancelled.
         let (send_job, job) = std::sync::mpsc::channel();
         worker
@@ -238,5 +285,44 @@ mod tests {
         worker.supersede(&key(1, 0, 128), 99_999.0);
         assert!(!job.cancelled());
         let _ = finish(&mut worker);
+    }
+
+    #[test]
+    fn a_hosted_adjustment_keeps_only_the_worker_its_current_target_needs() {
+        let mut app = crate::PhotocraftApp::new(photocraft_engine::Session::new(), Default::default());
+        app.run("file.new", json!({"width": 16, "height": 16, "background": "transparent"})).unwrap();
+        app.run("edit.fill", json!({"color": "#8040c0"})).unwrap();
+        app.run("channel.target", json!({"channel":"red"})).unwrap();
+        let ctx = app.ctx().clone();
+        for retarget in [false, true] {
+            app.background_jobs = false;
+            let dialog = crate::adjust_dialog::open(&mut app, "image.adjustments.curves").unwrap();
+            crate::canvas::ensure_filter_preview(&mut app, 0, &ctx).expect("the red channel previews on the CPU");
+            let request = app.filter_preview.as_ref().unwrap().key.clone();
+            app.background_jobs = true;
+            let (send_job, job) = std::sync::mpsc::channel();
+            let (release, wait) = std::sync::mpsc::channel::<()>();
+            app.filter_preview_worker
+                .start(request, ctx.clone(), move |ctx| {
+                    send_job.send(ctx.clone()).unwrap();
+                    let _ = wait.recv_timeout(std::time::Duration::from_secs(5));
+                    Computed { result: None, ms: 0.0 }
+                })
+                .unwrap();
+            let job = job.recv_timeout(std::time::Duration::from_secs(5)).unwrap();
+
+            discard_closed(&mut app);
+            assert!(!job.cancelled(), "the visible adjustment still needs the worker");
+            if retarget {
+                assert!(crate::adjust_dialog::apply_params(&mut app, dialog, &json!({"target":"pixels"})));
+                assert!(crate::adjust_preview::on_layer(&mut app, 0), "retargeted to the layer preview");
+            } else {
+                crate::dialogs::cancel(&mut app, &ctx, dialog).unwrap();
+            }
+            discard_closed(&mut app);
+            assert!(job.cancelled(), "retargeting to the layer preview or cancelling releases the obsolete worker");
+            release.send(()).unwrap();
+            wait_for_cancellation(&mut app.filter_preview_worker);
+        }
     }
 }

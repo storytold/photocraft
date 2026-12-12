@@ -322,6 +322,8 @@ pub(crate) struct OverlayPrep {
     key: u64,
     revision: Revision,
     log_key: (photocraft_doc::DocId, u32),
+    /// Its own placement when the background is the committed GPU composite.
+    pub(crate) preview_bounds: Option<DRect>,
 }
 
 impl OverlayPrep {
@@ -339,7 +341,9 @@ impl OverlayPrep {
         let revision = shown.picture.revision(p.id, key);
         let log_key = cache_key(p.id, output);
         app.raster_logs.entry(log_key).or_default().overlay.record(revision, shown);
-        Some(OverlayPrep { idx, picture: p, overlay, tint, key, revision, log_key })
+        // Keep full-resolution pictures on the flat display path with its detail texture.
+        let preview_bounds = p.reduced.then_some(p.bounds);
+        Some(OverlayPrep { idx, picture: p, overlay, tint, key, revision, log_key, preview_bounds })
     }
 
     /// The source over `app`, the app this was prepared with.
