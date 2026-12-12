@@ -9,6 +9,7 @@
 //! answer with [`answer_for_window`].
 
 use craft::cms::convert::CmykConverter;
+use craft::color_ui::CmykModel;
 use craft::color_ui::ui::{ColorPickerDialog, ColorPickerResult, PickedColor};
 use craft::theme::{ModelValues, Srgba};
 use craft::ui::dialog::{DialogId, DialogResult, StackDialog};
@@ -175,15 +176,56 @@ pub(crate) fn same_inks(a: [f32; 4], b: [f32; 4]) -> bool {
     a.iter().zip(b).all(|(x, y)| (x - y).abs() < 1e-4)
 }
 
-/// The CMYK converter of the document colour settings; the built-in coated one when the profile is unusable.
-fn converter(app: &PhotocraftApp) -> CmykConverter {
-    CmykConverter::new(app.session.color().working(photocraft_doc::ColorMode::Cmyk)).ok().unwrap_or_else(|| CmykConverter::coated().clone())
+/// Tool colours use the active CMYK document's profile so the picker's fields and the sampled RGB
+/// stand-in describe the same inks. Other targets and modes use the session's working CMYK.
+fn converter(app: &PhotocraftApp, target: &PickTarget) -> CmykConverter {
+    use craft::theme::ColorModel as _;
+
+    let working = || CmykConverter::new(app.session.color().working(photocraft_doc::ColorMode::Cmyk)).unwrap_or_else(|_| CmykConverter::coated().clone());
+    let (role, [r, g, b, _]) = match target {
+        PickTarget::Foreground => (0, app.session.tools.foreground),
+        PickTarget::Background => (1, app.session.tools.background),
+        _ => return working(),
+    };
+    let document = app
+        .session
+        .active()
+        .filter(|st| st.doc.mode == photocraft_doc::ColorMode::Cmyk)
+        .map(|state| CmykConverter::new(app.session.color().document_profile(&state.doc)).unwrap_or_else(|_| CmykConverter::coated().clone()));
+
+    // Inks held in the tool swatches open through the profile they were entered in (the picker that stored them
+    // recorded it), then the active document's, then the working one; the first that gives back the swatch's RGB.
+    if let Some(inks) = app.session.tools.picked_role_cmyk(role) {
+        let values = inks_model(inks);
+        let rgb = Srgba::rgb(r, g, b);
+        let matches = |converter: &CmykConverter| CmykModel::new(converter.clone()).to_srgb(&values.values).same_rgb8(rgb);
+        let stored = app.tool_ink_converters.iter().rev().find(|(c, k, _)| *c == [r, g, b] && same_inks(*k, inks)).map(|(.., converter)| converter.clone());
+        if let Some(found) = stored.into_iter().chain(document.clone()).chain(std::iter::once_with(working)).find(|converter| matches(converter)) {
+            return found;
+        }
+    }
+
+    document.unwrap_or_else(working)
+}
+
+/// Remembers that the inks of tool colour `target` were entered through the converter its picker opened with.
+fn remember_ink_converter(app: &mut PhotocraftApp, target: &PickTarget, converter: CmykConverter) {
+    let color = match target {
+        PickTarget::Background => app.session.tools.background,
+        _ => app.session.tools.foreground,
+    };
+    let Some(inks) = app.session.tools.picked_role_cmyk(usize::from(matches!(target, PickTarget::Background))) else { return };
+    let rgb = [color[0], color[1], color[2]];
+    app.tool_ink_converters.retain(|(c, k, _)| *c != rgb || !same_inks(*k, inks));
+    app.tool_ink_converters.push((rgb, inks, converter));
+    let extra = app.tool_ink_converters.len().saturating_sub(photocraft_engine::ToolState::CMYK_PICKS);
+    app.tool_ink_converters.drain(..extra);
 }
 
 /// Opens `dialog` for `target` with the app's picker features, under `parent` when it has one. No screen eyedropper
 /// button: the reference application's picker has none and samples by a click on the canvas (#17017).
 fn launch(app: &mut PhotocraftApp, dialog: ColorPickerDialog, parent: Option<DialogId>, target: PickTarget) -> DialogId {
-    let mut dialog = dialog.cmyk(&converter(app)).canvas_samples(true).eyedropper(false).add_to_swatches(true).instance(target.identity());
+    let mut dialog = dialog.cmyk(&converter(app, &target)).canvas_samples(true).eyedropper(false).add_to_swatches(true).instance(target.identity());
     // In a Lab document the picker opens on `L:` (#19716) and keeps the Lab values it shows (#19720).
     if lab_document(app) {
         dialog = dialog.focus_lab_lightness().lab_values_as_shown();
@@ -461,7 +503,13 @@ fn set_tool_color(app: &mut PhotocraftApp, which: &str, picked: &PickedColor) ->
     if let Some(m) = picked.model.as_ref().filter(|m| m.model == "lab" && lab_document(app)) {
         params[format!("{which}Lab")] = json!(&m.values[..3]);
     }
+    let target = if which == "foreground" { PickTarget::Foreground } else { PickTarget::Background };
+    // Typed inks stay tied to the profile the picker converted them with, so another document's profile never reinterprets them.
+    let entered_through = inks_of(picked).map(|_| converter(app, &target));
     let r = app.run("tools.setColors", params)?;
+    if let Some(entered_through) = entered_through {
+        remember_ink_converter(app, &target, entered_through);
+    }
     if which == "foreground" {
         crate::apply_color::foreground_changed(app, None);
     }
