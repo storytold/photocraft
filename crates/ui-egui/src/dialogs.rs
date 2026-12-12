@@ -571,6 +571,7 @@ pub(crate) const PROMPTS: &[PromptRow] = &[
     crate::jobs_ui::answer,
     crate::gpu_status::answer,
     crate::actions::library::answer,
+    crate::workspace_ui::answer_reset_par,
 ];
 
 /// [`prompts_take`] over the rows `rows`.

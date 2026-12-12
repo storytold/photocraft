@@ -1,14 +1,15 @@
 //! Window › Workspace over the framework's `WorkspaceSet`, Window › Modifier Keys, and the shell dialogs of View:
-//! Save Pixel Aspect Ratio, Show Extras Options and 32-bit Preview Options.
+//! Save Pixel Aspect Ratio, Reset Pixel Aspect Ratios, Show Extras Options and 32-bit Preview Options.
 //!
 //! The set lives at `app.workspaces` and is written to `Preferences::workspace_set` by [`store`] after every change
 //! of it; what a workspace captures beside its layout (shortcuts, menus, toolbar) is in
 //! `Preferences::workspace_extras` by workspace id. [`ShellUi`] is the serialisable shell state of `UiState`.
 
+use craft::behavior::IconId;
 use craft::behavior::dock::{NamedWorkspace, WorkspaceChrome, WorkspaceError, WorkspaceKeeps, WorkspaceSet};
 use craft::keymap::{CommandRef, Mods};
 use craft::ui::contract::{Bind, CommandSet as _, Entry};
-use craft::ui::dialog::DialogResult;
+use craft::ui::dialog::{DialogResult, PromptAnswer, PromptChoice, StandardPrompt};
 use craft::ui::docking::{WorkspaceAsk, WorkspaceCommands, run_workspace, workspace_states};
 use craft::ui::patterns::dock::{HostedDeleteWorkspace, HostedNewWorkspace, NewWorkspace};
 use craft::ui::patterns::form_dialogs::{DialogFields, FieldValue, Param, ParamDialog, ParamKind, ParamLayout, ParamResult};
@@ -64,8 +65,10 @@ const EXTRAS: [&str; 3] = ["shortcuts", "menus", "toolbar"];
 const CUSTOM_PAR: &str = "view.pixelAspectRatio.custom";
 const PREVIEW32: &str = "view.thirtyTwoBitPreviewOptions";
 const EXTRAS_OPTIONS: &str = "view.show.showExtrasOptions";
+/// View › Pixel Aspect Ratio › Reset Pixel Aspect Ratios…: a prompt, not a parameter dialog.
+const RESET_PAR: &str = "view.pixelAspectRatio.reset";
 
-const IDS: [&str; 5] = ["window.panel.modifierKeys", "window.workspace.select", CUSTOM_PAR, EXTRAS_OPTIONS, PREVIEW32];
+const IDS: [&str; 6] = ["window.panel.modifierKeys", "window.workspace.select", CUSTOM_PAR, RESET_PAR, EXTRAS_OPTIONS, PREVIEW32];
 
 /// Menu ids handled here (live menu items).
 pub fn handles(id: &str) -> bool {
@@ -505,6 +508,9 @@ pub fn menu(app: &mut PhotocraftApp, id: &str, params: &Value) -> Option<Result<
         }
         CUSTOM_PAR if no_params(params) => open_custom_par(app),
         CUSTOM_PAR => custom_par(app, params),
+        // Only no params at all asks; anything else must name a mode.
+        RESET_PAR if params.is_null() || params.as_object().is_some_and(Map::is_empty) => open_reset_par(app),
+        RESET_PAR => reset_par(app, params),
         EXTRAS_OPTIONS if no_params(params) => open_extras(app),
         EXTRAS_OPTIONS => {
             let mut show = serde_json::to_value(app.ui.view.show).unwrap_or_default();
@@ -570,6 +576,84 @@ fn custom_par(app: &mut PhotocraftApp, p: &Value) -> Result<Value, String> {
     Ok(json!({"pixelAspectRatio": c.ratio, "name": c.name}))
 }
 
+/// The tag of the Reset Pixel Aspect Ratios… prompt.
+struct ParReset;
+
+/// Two ratios closer than this are the same entry: the Custom dialog keeps three decimals.
+const SAME_RATIO: f32 = 0.0005;
+
+/// The factory ratios: the catalog's View › Pixel Aspect Ratio presets.
+fn factory_ratios() -> Vec<f32> {
+    crate::menu_catalog::CATALOG
+        .iter()
+        .filter(|(path, ..)| *path == ["View", "Pixel Aspect Ratio"])
+        .filter_map(|(.., id)| id.strip_prefix("view.pixelAspectRatio."))
+        .filter(|key| !matches!(*key, "custom" | "reset"))
+        .map(crate::view_cmds::pixel_aspect_ratio)
+        .collect()
+}
+
+/// Reset Pixel Aspect Ratios…: asks whether the factory list replaces the saved ratios (OK) or the saved ones stay
+/// after it (Append). Another open question is answered first.
+fn open_reset_par(app: &mut PhotocraftApp) -> Result<Value, String> {
+    let prompt = StandardPrompt::custom(tl!("Replace current pixel aspect ratios with the default values?").to_owned())
+        .title(tl!("PhotoCraft").to_owned())
+        .icon(IconId::new("warning"))
+        .button(PromptChoice::Proceed, tl!("OK").to_owned())
+        .button(PromptChoice::Cancel, tl!("Cancel").to_owned())
+        .button(PromptChoice::Alternate, tl!("Append").to_owned())
+        .tag(ParReset);
+    match crate::dialogs::alerts::open_prompt(app, prompt) {
+        Ok(id) => Ok(json!({"dialog": id.value()})),
+        Err(_) => Err(tl!("Answer the open question first.").into()),
+    }
+}
+
+/// Reset Pixel Aspect Ratios without the prompt: `{mode: "replace"}` (OK) or `{mode: "append"}` (Append).
+fn reset_par(app: &mut PhotocraftApp, p: &Value) -> Result<Value, String> {
+    let o = p.as_object().ok_or("pass `mode`: \"replace\" or \"append\"")?;
+    if let Some(key) = o.keys().find(|k| *k != "mode") {
+        return Err(format!("unknown parameter `{key}` (mode)"));
+    }
+    let append = match o.get("mode").and_then(Value::as_str) {
+        Some("replace") => false,
+        Some("append") => true,
+        _ => return Err("pass `mode`: \"replace\" or \"append\"".into()),
+    };
+    Ok(reset_pars(app, append))
+}
+
+/// Replace empties the saved ratios; Append keeps them in order but drops each one a factory entry already gives.
+/// Neither touches the active ratio, a document or its history.
+fn reset_pars(app: &mut PhotocraftApp, append: bool) -> Value {
+    let pars = &mut app.ui.shell.custom_pars;
+    if append {
+        let factory = factory_ratios();
+        pars.retain(|c| !factory.iter().any(|f| (f - c.ratio).abs() < SAME_RATIO));
+    } else {
+        pars.clear();
+    }
+    json!({"mode": if append { "append" } else { "replace" }, "custom": pars.iter().map(|c| c.name.as_str()).collect::<Vec<_>>()})
+}
+
+/// The `PROMPTS` row of Reset Pixel Aspect Ratios…: OK replaces, Append appends, Cancel changes nothing. `false` for
+/// another family's answer.
+pub(crate) fn answer_reset_par(app: &mut PhotocraftApp, _ctx: &egui::Context, answer: &mut PromptAnswer) -> bool {
+    if answer.take_tag::<ParReset>().is_none() {
+        return false;
+    }
+    match answer.choice {
+        PromptChoice::Proceed => {
+            reset_pars(app, false);
+        }
+        PromptChoice::Alternate => {
+            reset_pars(app, true);
+        }
+        _ => {}
+    }
+    true
+}
+
 /// The Show Extras Options… checkboxes as (field, label). The fields are the serialized
 /// [`crate::view_cmds::Show`] names, the keys the dialog is seeded with and its command accepts.
 fn extras_options() -> [(&'static str, &'static str); 13] {
@@ -597,6 +681,11 @@ mod workspace_reset_captured_toolbar_tests;
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// View › Pixel Aspect Ratio › Reset Pixel Aspect Ratios… (the file sits beside this one).
+    mod pixel_aspect_reset_tests {
+        include!("pixel_aspect_reset_tests.rs");
+    }
 
     fn app() -> (Box<PhotocraftApp>, egui::Context) {
         let app = PhotocraftApp::new(photocraft_engine::Session::new(), crate::Services::default());
