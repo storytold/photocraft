@@ -238,36 +238,13 @@ pub(crate) fn tab_context_items(doc: DocId, index: usize, count: usize, has_path
 /// when a single colour or alpha channel is; the Background layer's name is omitted. The tab's modified mark shows
 /// unsaved changes, so the text carries none.
 pub(crate) fn tab_title_at(app: &PhotocraftApp, i: usize, zoom: f32) -> String {
-    use photocraft_engine::channel_cmds::{self, ChannelTarget};
+    use photocraft_engine::channel_cmds::ChannelTarget;
     let Some(st) = app.session.documents().get(i) else { return String::new() };
     // Quick Mask mode targets the mask, not the layer (see `paint_target`): painting and Free
     // Transform change the red overlay, so the tab names it after the layer, as Photoshop's does.
     let quick_mask = st.doc.quick_mask.is_some() && st.channel_view.target == ChannelTarget::Composite;
     let active_layer = st.active_layer.and_then(|id| st.doc.layer(id)).filter(|l| !st.doc.is_background(l.id));
     let mask = app.session.active_index() == Some(i) && app.ui.mask_target && active_layer.is_some_and(|l| l.mask.is_some());
-    // A single channel target names that channel, as Photoshop does (#17711): the Channels panel's
-    // colour names ("Red", "Cyan", "Lightness") or the alpha channel's own name. Two colour
-    // channels together, and the Background active, are not measured: they keep the mode's name.
-    let alone = |k: usize| st.channel_view.selected_colors.iter().all(|&c| c == k);
-    // A Multichannel document is its inks on a Background: the composite target means every ink
-    // is active, and the tab names the first one, "(Cyan/8)" (#19854).
-    let multichannel = st.doc.mode == photocraft_doc::ColorMode::Multichannel;
-    let channel = match st.channel_view.target {
-        ChannelTarget::Composite if multichannel => st.doc.channels.iter().find(|c| c.spot.is_some()).map(|c| c.name.clone()),
-        _ if active_layer.is_none() && !multichannel => None,
-        ChannelTarget::Alpha(k) => st.doc.channels.get(k).map(|c| c.name.clone()),
-        ChannelTarget::Color(k) if alone(k) => channel_cmds::color_names(st.doc.mode).get(k).map(|name| (*name).to_string()),
-        _ => None,
-    };
-    let model = if quick_mask {
-        tl!("Quick Mask").to_string()
-    } else if mask {
-        tl!("Layer Mask").to_string()
-    } else if let Some(name) = &channel {
-        name.clone()
-    } else {
-        mode_label(&st.doc).to_string()
-    };
     // A pending crop in default mode names the Crop Preview layer at depth 8 whatever the document's depth, as
     // Photoshop does (#17662). Measured on RGB and Lab documents with the composite targeted; the other modes and
     // targets keep the active layer.
@@ -278,14 +255,17 @@ pub(crate) fn tab_title_at(app: &PhotocraftApp, i: usize, zoom: f32) -> String {
         && st.channel_view.target == ChannelTarget::Composite
         && matches!(st.doc.mode, photocraft_doc::ColorMode::Rgb | photocraft_doc::ColorMode::Lab);
     let layer = if crop_preview { format!("{}, ", tl!("Crop Preview")) } else { active_layer.map(|l| format!("{}, ", l.name)).unwrap_or_default() };
-    let bits = if crop_preview { 8 } else { st.doc.depth.bits() };
-    // An Indexed or Bitmap document names only its mode, with no bit depth: "(Index)",
-    // "(Bitmap)" (#17607). Indexed Quick Mask also omits the bit depth (#19009).
-    let mode = match (mask, quick_mask, st.doc.mode) {
-        (_, true, photocraft_doc::ColorMode::Indexed) => model,
-        (false, false, photocraft_doc::ColorMode::Indexed) => "Index".to_string(),
-        (false, false, photocraft_doc::ColorMode::Bitmap) => "Bitmap".to_string(),
-        _ => format!("{model}/{bits}"),
+    let bits = st.doc.depth.bits();
+    let mode = if quick_mask {
+        // Indexed Quick Mask omits the bit depth (#19009).
+        let name = tl!("Quick Mask");
+        if st.doc.mode == photocraft_doc::ColorMode::Indexed { name.to_string() } else { format!("{name}/{bits}") }
+    } else if mask {
+        format!("{}/{bits}", tl!("Layer Mask"))
+    } else if crop_preview {
+        format!("{}/8", mode_label(&st.doc))
+    } else {
+        st.tab_mode_and_depth()
     };
     // A save in progress: "name @ 100% (Layer 1, RGB/16) - Saving 45%", as Photoshop does (#3389).
     let saving = crate::jobs_ui::save_progress(app, st.doc.id).map(|s| format!(" - {s}")).unwrap_or_default();
