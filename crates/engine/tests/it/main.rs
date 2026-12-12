@@ -75,6 +75,7 @@ mod duplicate_layer_comps;
 mod duplicate_slices;
 mod duplicate_variables;
 mod empty_selection_combine;
+mod eraser_bitmap_black_white;
 mod eraser_bitmap_threshold;
 mod eraser_locked;
 mod explicit_layer_target;

@@ -11,7 +11,7 @@
 use photocraft_engine::color_cmds::ColorExt;
 use std::sync::Arc;
 
-use craft::behavior::NumberCodec;
+use craft::behavior::{IconId, NumberCodec};
 use craft::host::{PickRequest, Picked};
 use craft::ui::contract::{Bind, Show as _};
 use craft::ui::dialog::{DialogId, StackDialog, dialog_id};
@@ -417,6 +417,9 @@ pub(crate) fn params(app: &mut PhotocraftApp, command: &str, spec: &str) -> Vec<
                     && let Some(allowed) = &allowed
                 {
                     options.retain(|(id, _)| allowed.contains(id));
+                }
+                if command == "type.warpText" && p.key == "style" {
+                    p = p.caption_icon(IconId::new("text_warp"));
                 }
             }
             // Find What / Change To stop at 255 characters (#18269).
@@ -1430,14 +1433,22 @@ pub(crate) fn run_command(app: &mut PhotocraftApp, ctx: &egui::Context, command:
     finish(app, ctx, command, params, &captured, &result, token)
 }
 
+#[cfg(test)]
+#[path = "../define_brush_empty_area_tests.rs"]
+mod define_brush_empty_area_tests;
+
 /// The `ParamFamily::run` of the generic filter family: runs the confirmed dialog under its own key
-/// and reports a failure through the notices.
+/// and shows a notice or a command-specific alert if it fails.
 pub(crate) fn run(app: &mut PhotocraftApp, ctx: &egui::Context, result: ParamResult) {
+    use photocraft_engine::brush_cmds::EMPTY_BRUSH_AREA;
+
     let command = result.key.clone();
-    if let Err(error) = run_command(app, ctx, &command, result)
-        && !auto_align_no_match(app, &command, &error)
-    {
-        crate::notices::error(app, error);
+    if let Err(error) = run_command(app, ctx, &command, result) {
+        if command == "edit.defineBrushPreset" && error == EMPTY_BRUSH_AREA {
+            crate::dialogs::alerts::alert(app, tl!(EMPTY_BRUSH_AREA));
+        } else if !auto_align_no_match(app, &command, &error) {
+            crate::notices::error(app, error);
+        }
     }
 }
 
