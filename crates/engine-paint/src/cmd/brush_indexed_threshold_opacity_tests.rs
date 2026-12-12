@@ -310,7 +310,12 @@ fn locked_indexed_fill_keeps_partial_alpha() {
         Ok(())
     })
     .unwrap();
-    s.execute("layer.lockLayers", json!({"transparency": true})).unwrap();
+    // The lock commands are greyed in Indexed Color (#21686), so the lock is set directly.
+    s.edit("lock transparent pixels", |doc, _| {
+        doc.layer_mut(id).unwrap().locks.transparency = true;
+        Ok(())
+    })
+    .unwrap();
     s.execute(
         "paint.stroke",
         json!({"points": [[20, 20], [60, 20], [60, 60], [20, 60]], "fill": true, "opacity": 1.0, "hardness": 1.0, "size": 20, "color": "#ff0000"}),
@@ -342,7 +347,12 @@ fn locked_indexed_fill_never_paints_the_transparent_entry() {
         Ok(())
     })
     .unwrap();
-    s.execute("layer.lockLayers", json!({"transparency": true})).unwrap();
+    // The lock commands are greyed in Indexed Color (#21686), so the lock is set directly.
+    s.edit("lock transparent pixels", |doc, _| {
+        doc.layer_mut(id).unwrap().locks.transparency = true;
+        Ok(())
+    })
+    .unwrap();
     s.execute(
         "paint.stroke",
         json!({"points": [[20, 20], [60, 20], [60, 60], [20, 60]], "fill": true, "mode": "difference", "opacity": 1.0, "hardness": 1.0, "size": 20, "color": "#ff0000"}),

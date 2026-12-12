@@ -41,6 +41,10 @@ use structure::{link_layers, lock_layers, merge_layers, rename_layer, reverse};
 fn has_layer(s: &Session) -> std::result::Result<(), String> {
     if selected(s).is_empty() { Err("no layer selected".into()) } else { Ok(()) }
 }
+fn can_lock(s: &Session) -> std::result::Result<(), String> {
+    has_layer(s)?;
+    crate::cmd::table::model::layer_menu::locks_available(s)
+}
 fn has_doc(s: &Session) -> std::result::Result<(), String> {
     doc_state(s).map(|_| ())
 }
@@ -169,7 +173,7 @@ pub fn specs() -> Vec<CommandSpec> {
             &["Layer"],
             Some("Cmd+/"),
             r##"{"transparency":bool?,"pixels":bool?,"position":bool?,"artboard":bool?,"all":bool?} (selected layers; none given: toggle lock all)"##,
-            has_layer,
+            can_lock,
             lock_layers
         ),
         spec!("layer.renameLayer", "Rename Layer", &["Layer"], None, r##"{"layer":id?,"name":str}"##, has_layer, rename_layer),

@@ -39,6 +39,35 @@ fn layer_locks_are_refused_in_an_indexed_document_and_change_nothing() {
     s.execute("layer.setProps", json!({"layer": layer.0, "name": "Renamed"})).unwrap();
 }
 
+/// The `/` key and Layer > Lock Layers are greyed in an Indexed document too, so they can't set a lock
+/// the greyed Lock row then can't clear (#21686). In RGB they still lock.
+#[test]
+fn the_lock_commands_are_greyed_in_an_indexed_document() {
+    let calls = [
+        ("layer.toggleLockTransparency", json!({})),
+        ("layer.lockLayers", json!({})),
+        ("layer.lockLayers", json!({"transparency": true})),
+        ("layer.lockLayers", json!({"all": true})),
+    ];
+    let mut s = document("indexed");
+    let (doc, history) = (s.active().unwrap().doc.clone(), s.active().unwrap().history.past_len());
+    for (id, params) in &calls {
+        assert!(!s.is_enabled(id), "{id}: greyed");
+        let result = s.execute(id, params.clone());
+        assert!(matches!(result, Err(EngineError::Disabled(..))), "{id} {params}: {result:?}");
+        let after = s.active().unwrap();
+        assert!(Arc::ptr_eq(&after.doc, &doc), "{id} {params}: the document is unchanged");
+        assert_eq!(after.history.past_len(), history, "{id} {params}: no history state");
+    }
+    for (id, params) in calls {
+        let mut s = document("rgb");
+        let layer = s.active().unwrap().active_layer.unwrap();
+        s.execute(id, params.clone()).unwrap_or_else(|e| panic!("{id} {params}: {e:?}"));
+        let locks = &s.active().unwrap().doc.layer(layer).unwrap().locks;
+        assert!(locks.transparency || locks.all, "{id} {params}: a lock is set");
+    }
+}
+
 #[test]
 fn layer_locks_still_apply_in_the_other_colour_modes() {
     for mode in ["rgb", "grayscale", "cmyk", "lab"] {

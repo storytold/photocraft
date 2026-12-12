@@ -218,8 +218,9 @@ fn indexed_threshold_keeps_locked_partial_alpha() {
                 surf.write_pixel(x, y, &px);
             }
         }
+        // The lock commands are greyed in Indexed Color (#21686), so the lock is set directly.
+        doc.layer_mut(id).unwrap().locks.transparency = true;
     }
-    s.execute("layer.lockLayers", json!({"transparency": true})).unwrap();
     s.execute("paint.historyBrush", json!({"points": [[40, 40]], "size": 20, "hardness": 100, "opacity": 100, "state": green_state})).unwrap();
     let px = s.active().unwrap().doc.layer(id).unwrap().surface().unwrap().rgba(40, 40);
     assert!(px[0] < 0.5 && px[1] > 0.5, "the click painted the green source, got {px:?}");
