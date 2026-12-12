@@ -383,3 +383,13 @@ eframe = { git = "https://github.com/storytold/egui.git", rev = "c81dc5608eb54a4
 egui_demo_lib = { git = "https://github.com/storytold/egui.git", rev = "c81dc5608eb54a4c3ab3894ac1bc4401a1c1befe" }
 egui_inspection = { git = "https://github.com/storytold/egui.git", rev = "c81dc5608eb54a4c3ab3894ac1bc4401a1c1befe" }
 winit = { git = "https://github.com/storytold/winit.git", rev = "229c560b19c161fbb3799fe77c727a6c658b94e2" }
+
+# TODO(wgpu-hal > 30.0.1): remove after an upstream release supports non-stretch
+# DX12 HWND presentation, and PhotoCraft verifies it (gfx-rs/wgpu#10196).
+# Depends on storytold/wgpu#1. Keep wgpu-hal and its internal path dependencies
+# on one source so the crate graph uses the same types.
+wgpu-hal = { git = "https://github.com/storytold/wgpu", rev = "a2b0df8059c81f88c75323faab12f1822324a767" }
+wgpu-types = { git = "https://github.com/storytold/wgpu", rev = "a2b0df8059c81f88c75323faab12f1822324a767" }
+wgpu-naga-bridge = { git = "https://github.com/storytold/wgpu", rev = "a2b0df8059c81f88c75323faab12f1822324a767" }
+naga = { git = "https://github.com/storytold/wgpu", rev = "a2b0df8059c81f88c75323faab12f1822324a767" }
+naga-types = { git = "https://github.com/storytold/wgpu", rev = "a2b0df8059c81f88c75323faab12f1822324a767" }
