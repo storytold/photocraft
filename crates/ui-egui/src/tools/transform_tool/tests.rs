@@ -208,6 +208,67 @@ fn moved_place() -> (Box<PhotocraftApp>, LayerId, photocraft_geom::Rect, usize) 
     (app, placed, frame, steps)
 }
 
+/// Supply a failing build through the same deferred preview path as a Move handle drag.
+fn defer_failing_preview(app: &mut PhotocraftApp, ctx: &egui::Context) {
+    let transform = app.ui.transform.take().unwrap();
+    let doc = app.session.active().unwrap().doc.clone();
+    let cooperative = app.session.cooperative_jobs();
+    app.session.set_cooperative_jobs(true);
+    preview::open_preview(app, ctx, begin::Entry::Controls, transform, doc, |_| Err("preview failed".into())).unwrap();
+    app.session.set_cooperative_jobs(cooperative);
+}
+
+#[test]
+fn a_failed_transform_preview_keeps_the_live_canvas_during_apply() {
+    let (mut app, layer, before, _) = moved_place();
+    let ctx = app.ctx().clone();
+    defer_failing_preview(&mut app, &ctx);
+    app.session
+        .edit("opacity", |doc, _| {
+            doc.layer_mut(layer).unwrap().opacity = 0.5;
+            Ok(())
+        })
+        .unwrap();
+
+    commit(&mut app);
+    let job = committing(&app).expect("the transform is applying in the background");
+    preview::finish_preview(&mut app, &ctx, true);
+    assert_eq!(committing(&app), Some(job), "preview failure leaves the Apply job running");
+    let idx = app.session.active_index().unwrap();
+    let live = app.session.active().unwrap().doc.clone();
+    let (shown, _) = crate::canvas::display_doc(&mut app, idx);
+    assert!(Arc::ptr_eq(&shown, &live), "the canvas keeps the current document");
+
+    land_jobs(&mut app);
+    assert_eq!(frame_of(&app, layer), Some(before.translate(8, 0)), "Apply still moves the layer");
+}
+
+#[test]
+fn a_refused_apply_closes_a_failed_preview() {
+    let mut app = app_with_square(64, photocraft_geom::Rect::new(8, 8, 24, 24));
+    let ctx = app.ctx().clone();
+    let live = app.session.active().unwrap().doc.clone();
+    let history = app.session.active().unwrap().history.past_len();
+    begin(&mut app, &ctx).unwrap();
+    scale_box(&mut app, 100_000.0, 100_000.0);
+    defer_failing_preview(&mut app, &ctx);
+    app.background_jobs = true;
+
+    commit(&mut app);
+    let job = committing(&app).expect("Apply starts a worker");
+    preview::finish_preview(&mut app, &ctx, true);
+    assert_eq!(committing(&app), Some(job), "the preview failure does not cancel Apply");
+    land_jobs(&mut app);
+
+    assert!(app.ui.transform.is_none() && app.transform_preview.is_none(), "the refused Apply leaves no failed box to edit");
+    assert!(app.ui.status.contains("too large to transform"), "{}", app.ui.status);
+    let state = app.session.active().unwrap();
+    assert!(Arc::ptr_eq(&state.doc, &live));
+    assert_eq!(state.history.past_len(), history);
+    begin(&mut app, &ctx).unwrap();
+    assert!(preview_ready(&app), "a new transform can display the live layer");
+}
+
 fn frame_of(app: &PhotocraftApp, layer: LayerId) -> Option<photocraft_geom::Rect> {
     let st = app.session.active()?;
     Some(photocraft_engine::transform_cmds::transform_frame(&st.doc, st.doc.layer(layer)?))
@@ -316,6 +377,37 @@ fn clicking_another_layer_row_applies_the_transform() {
     assert_ne!(h.state().session.active().unwrap().active_layer, Some(layer), "the click selected the Background");
     assert!(h.state().ui.transform.is_none(), "the box ended");
     assert_eq!(frame_of(h.state(), layer), Some(before.translate(8, 0)), "the move was applied");
+}
+
+#[test]
+fn transform_menu_keeps_the_requested_mode_when_a_large_preview_finishes() {
+    let mut app = PhotocraftApp::new(photocraft_engine::Session::new(), crate::Services::default());
+    app.session.execute("file.new", json!({"width": 4097, "height": 4096, "background": "transparent"})).unwrap();
+    app.sync_views();
+    app.session.execute("layer.new.layer", json!({})).unwrap();
+    app.session
+        .edit("paint opposite corners", |doc, active| {
+            let pixels = doc.layer_mut(active.unwrap()).unwrap().surface_mut().unwrap();
+            for pixel in [photocraft_geom::Rect::new(0, 0, 1, 1), photocraft_geom::Rect::new(4096, 4095, 4097, 4096)] {
+                pixels.fill_rect(pixel, &[1.0, 0.0, 0.0, 1.0]);
+            }
+            Ok(())
+        })
+        .unwrap();
+
+    // The bounds trigger the worker with two painted tiles. Egui's font atlas needs a width of at least 1024.
+    let ctx = app.ctx().clone();
+    let mut out = ctx.run_ui(egui::RawInput { max_texture_side: Some(1024), ..Default::default() }, |_| {});
+    out.textures_delta.clear();
+    app.background_jobs = true;
+    crate::menus::invoke(&mut app, &ctx, "edit.transform.skew", json!({})).unwrap();
+    assert!(app.transform_preparing.is_some(), "the preview must be prepared asynchronously");
+    assert!(app.ui.transform.is_none());
+
+    land_jobs(&mut app);
+    let transform = open(&app);
+    assert_eq!(transform.session.current_mode(), TransformMode::Skew);
+    assert_eq!(transform.layer, app.session.active().unwrap().active_layer.unwrap().0);
 }
 
 // ---- Commit and cancel ----
@@ -1150,6 +1242,133 @@ fn plain_layers_still_cover_the_moving_one_under_a_blend_or_adjustment_layer() {
     }
 }
 
+/// #11486: the adjustment layers over the moving layer adjust its pixels in the box, as on the
+/// canvas, where their masks have them; one clipped to another layer leaves them alone.
+#[test]
+fn adjustment_layers_over_the_moving_layer_adjust_its_preview() {
+    #[derive(Debug, Clone, Copy)]
+    enum Case {
+        Over,
+        ClippedToAnother,
+        LeftHalfMasked,
+    }
+    for case in [Case::Over, Case::ClippedToAnother, Case::LeftHalfMasked] {
+        let mut app = app_with_square(64, photocraft_geom::Rect::new(8, 8, 24, 24));
+        let red = app.session.active().unwrap().active_layer.unwrap();
+        if matches!(case, Case::ClippedToAnother) {
+            app.session.execute("layer.new.layer", json!({})).unwrap();
+        }
+        app.session.execute("layer.newAdjustmentLayer.invert", json!({})).unwrap();
+        let invert = app.session.active().unwrap().active_layer.unwrap();
+        app.session
+            .edit("adjustment", |doc, _| {
+                let l = doc.layer_mut(invert).unwrap();
+                match case {
+                    Case::Over => {}
+                    Case::ClippedToAnother => l.clipped = true,
+                    Case::LeftHalfMasked => {
+                        let mut mask = photocraft_doc::LayerMask::reveal_all();
+                        mask.surface.fill_rect(photocraft_geom::Rect::new(0, 0, 16, 64), &[0.0]);
+                        l.mask = Some(mask);
+                    }
+                }
+                Ok(())
+            })
+            .unwrap();
+        app.session.execute("layer.select", json!({"layer": red.0})).unwrap();
+        begin(&mut app, &gpu_ctx()).unwrap();
+        let (image, _) = app.transform_preview.as_ref().unwrap().textures.level_image(0).expect("the moving pixels");
+        let at = |x: usize, y: usize| image.pixels[y * image.size[0] + x];
+        let cyan = Color32::from_rgb(0, 255, 255);
+        // Texels of the square 8,8 to 24,24: canvas x 10 is under the mask's hidden half, 20 not.
+        let (left, right) = (at(2, 8), at(12, 8));
+        match case {
+            Case::Over => assert_eq!((left, right), (cyan, cyan), "inverted red is cyan"),
+            Case::ClippedToAnother => assert_eq!((left, right), (Color32::RED, Color32::RED), "clipped to another layer"),
+            Case::LeftHalfMasked => assert_eq!((left, right), (Color32::RED, cyan), "the mask hides the left half's adjustment"),
+        }
+        cancel(&mut app);
+    }
+}
+
+/// A red layer filling a `w` by `h` RGB document, with `over` stacked over it: (document, red).
+fn red_under(w: u32, h: u32, over: Vec<photocraft_doc::Layer>) -> (Document, LayerId) {
+    let mut doc = Document::new("", photocraft_geom::Size::new(w, h), photocraft_doc::ColorMode::Rgb, photocraft_doc::SampleType::U8);
+    let mut red = photocraft_doc::Layer::raster("red", photocraft_color::PixelFormat::RGBA8);
+    red.surface_mut().unwrap().fill_rect(photocraft_geom::Rect::new(0, 0, w as i32, h as i32), &[1.0, 0.0, 0.0, 1.0]);
+    let id = red.id;
+    doc.layers.push(red);
+    doc.layers.extend(over);
+    (doc, id)
+}
+
+fn invert() -> photocraft_doc::Layer {
+    photocraft_doc::Layer::new("invert", LayerContent::Adjustment(photocraft_doc::Adjustment::Invert))
+}
+
+/// #11486: at a reduced preview, each texel reads an adjustment's mask inside the source pixels
+/// it shows, not past the edge of the box.
+#[test]
+fn a_reduced_preview_reads_adjustment_masks_inside_the_box() {
+    let mut adjustment = invert();
+    let mut mask = photocraft_doc::LayerMask::reveal_all();
+    mask.surface.fill_rect(photocraft_geom::Rect::new(0, 0, 9, 1), &[0.0]);
+    adjustment.mask = Some(mask);
+    let (doc, red) = red_under(9, 2, vec![adjustment]);
+    // Row 0 only, three source pixels per texel: the mask hides the adjustment over all of it.
+    let (image, _) = preview_image(&doc, red, None, photocraft_geom::Rect::new(0, 0, 9, 1), 3, false);
+    assert!(image.size[0] < 9, "the preview is reduced");
+    assert!(image.pixels.iter().all(|&p| p == Color32::RED), "{:?}", image.pixels);
+}
+
+/// #11486: a Pass Through group's adjustments reach the moving layer as the canvas applies them:
+/// through the group's opacity and mask, and not at all when the group renders isolated.
+#[test]
+fn pass_through_group_adjustments_keep_the_group_mixing() {
+    #[derive(Debug, Clone, Copy)]
+    enum Case {
+        Plain,
+        HalfFill,
+        Transparent,
+        LeftHalfMasked,
+        RedExcluded,
+        LeftHalfArtboard,
+    }
+    let cyan = Color32::from_rgb(0, 255, 255);
+    for case in [Case::Plain, Case::HalfFill, Case::Transparent, Case::LeftHalfMasked, Case::RedExcluded, Case::LeftHalfArtboard] {
+        let mut group = photocraft_doc::Layer::group("pass through", vec![invert()]);
+        match case {
+            Case::Plain => {}
+            Case::HalfFill => group.fill_opacity = 0.5,
+            Case::Transparent => group.opacity = 0.0,
+            Case::LeftHalfMasked => {
+                let mut mask = photocraft_doc::LayerMask::reveal_all();
+                mask.surface.fill_rect(photocraft_geom::Rect::new(0, 0, 8, 16), &[0.0]);
+                group.mask = Some(mask);
+            }
+            Case::RedExcluded => group.excluded_channels = 1,
+            Case::LeftHalfArtboard => {
+                if let LayerContent::Group(g) = &mut group.content {
+                    let mut board = photocraft_doc::Artboard::new(photocraft_geom::Rect::new(0, 0, 8, 16));
+                    board.background = photocraft_doc::ArtboardBackground::Transparent;
+                    g.artboard = Some(board);
+                }
+            }
+        }
+        let (doc, red) = red_under(16, 16, vec![group]);
+        let (image, _) = preview_image(&doc, red, None, photocraft_geom::Rect::new(0, 0, 16, 16), 4096, false);
+        let at = |x: usize| image.pixels[4 * image.size[0] + x];
+        let expected = match case {
+            Case::Plain => (cyan, cyan),
+            Case::HalfFill | Case::Transparent => (Color32::RED, Color32::RED),
+            Case::LeftHalfMasked => (Color32::RED, cyan),
+            Case::RedExcluded => (Color32::WHITE, Color32::WHITE),
+            Case::LeftHalfArtboard => (cyan, Color32::RED),
+        };
+        assert_eq!((at(2), at(12)), expected, "{case:?}");
+    }
+}
+
 #[test]
 fn plain_layers_from_the_top_cover_the_moving_one() {
     use photocraft_color::BlendMode;
@@ -1404,16 +1623,25 @@ fn full_resolution_unless_over_the_texture_limit() {
     let full = super::preview::read_surface(&s, r, 8192);
     assert_eq!(full.image.size, [500, 300]);
     assert_eq!(full.base_uv, [1.0, 1.0]);
-    assert_eq!(full.image.pixels[0], Color32::WHITE);
-    assert_eq!(full.image.pixels[1].a(), 0);
-    // Over the limit: box-filtered (grey-ish average), uv covers the padded edge.
+    for (at, pixel) in full.image.pixels.iter().enumerate() {
+        let expected = if (at / 500 + at % 500) % 2 == 0 { Color32::WHITE } else { Color32::TRANSPARENT };
+        assert_eq!(*pixel, expected, "full-size texel {at}");
+    }
+
+    // Over the limit: every complete 2 x 2 block has two opaque and two transparent pixels.
+    let half = Color32::from_rgba_premultiplied(128, 128, 128, 128);
     let small = super::preview::read_surface(&s, r, 256);
     assert_eq!(small.image.size, [250, 150]);
-    assert!((100..=155).contains(&small.image.pixels[0].a()), "{:?}", small.image.pixels[0]);
+    assert!(small.image.pixels.iter().all(|color| *color == half));
     assert_eq!(small.base_uv, [1.0, 1.0]);
-    let odd = super::preview::read_surface(&s, photocraft_geom::Rect::new(0, 0, 301, 3), 256);
-    assert_eq!(odd.image.size, [151, 2]);
+
+    // An unaligned rectangle crosses the tile boundary and ends with a partial batch and texels.
+    let odd = super::preview::read_surface(&s, photocraft_geom::Rect::new(0, 247, 301, 268), 256);
+    assert_eq!(odd.image.size, [151, 11]);
     assert!(odd.base_uv[0] < 1.0 && odd.base_uv[1] < 1.0);
+    let (corner, rest) = odd.image.pixels.split_last().unwrap();
+    assert!(rest.iter().all(|color| *color == half));
+    assert_eq!(*corner, Color32::TRANSPARENT);
     // Empty rect: a placeholder, no panic.
     assert_eq!(super::preview::read_surface(&s, photocraft_geom::Rect::new(5, 5, 5, 9), 256).image.size, [1, 1]);
 }
@@ -1945,6 +2173,26 @@ fn free_transform_moves_the_selected_path_not_pixels() {
     assert!(crate::vector_ui::free_transform_path(&app).is_none());
 }
 
+#[test]
+fn warp_on_edited_type_discards_the_old_deferred_preview() {
+    let mut app = PhotocraftApp::new(photocraft_engine::Session::new(), crate::Services::default());
+    app.run("file.new", json!({"width": 200, "height": 100})).unwrap();
+    app.sync_views();
+    app.run("type.create", json!({"x": 10, "y": 60, "text": "Hello"})).unwrap();
+    let ctx = app.ctx().clone();
+    begin(&mut app, &ctx).unwrap();
+    defer_failing_preview(&mut app, &ctx);
+    let layer = LayerId(open(&app).layer);
+    let before = frame_of(&app, layer).unwrap();
+    move_box(&mut app, 12.0, 0.0);
+
+    crate::menus::invoke(&mut app, &ctx, "edit.transform.warp", json!({})).unwrap();
+
+    assert_eq!(frame_of(&app, layer), Some(before.translate(12, 0)), "Warp applies the edit first");
+    assert!(session_warp(&app).on_type, "Warp opens on the moved editable type");
+    assert!(preview_ready(&app), "Warp has a prepared preview of the moved layer");
+}
+
 /// Edit › Transform › Warp on editable type (#3004), as in Photoshop: no rasterize prompt, no
 /// mesh to drag, only the warp styles; the commit is the type's own Warp Text, one step, and
 /// the layer stays type.
@@ -2243,6 +2491,9 @@ mod warp_remove_split_tests;
 
 #[path = "group_warp_greyed_tests.rs"]
 mod group_warp_greyed_tests;
+
+#[path = "warp_bend_handle_tests.rs"]
+mod warp_bend_handle_tests;
 
 // ---- A smart object's box keeps referencing its own bounds ----
 
