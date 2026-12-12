@@ -311,6 +311,15 @@ fn stroke_target(s: &Session, p: &Value, brush: BrushSettings) -> Result<(Option
     if gray && is_eraser && is_measured_rgb_mask_erase_target(s, target, id) {
         brush.color = mask_rgb_gray(brush.color);
     }
+    // Only the measured single RGB8 component takes the Eraser background's flat mask gray (#17705).
+    // Channel writeback still restores the unselected samples and original transparency.
+    if is_eraser
+        && target == Target::Pixels
+        && colors.is_some_and(|colors| colors.len() == 1)
+        && s.active().is_some_and(|st| st.doc.mode == photocraft_color::ColorMode::Rgb && st.doc.depth == photocraft_color::SampleType::U8)
+    {
+        brush.color = mask_rgb_gray(brush.color);
+    }
     Ok((id, brush, num(p, "zoom").unwrap_or(1.0)))
 }
 
