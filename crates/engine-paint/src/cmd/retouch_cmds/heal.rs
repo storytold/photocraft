@@ -134,6 +134,16 @@ pub const HISTORY_BRUSH_LACKS_LAYER: &str = "Could not use the history brush bec
 pub const HISTORY_BRUSH_CANVAS_SIZE: &str = "Could not use the history brush because the current canvas size does not match that of the history state.";
 pub const HISTORY_BRUSH_NO_SOURCE: &str = "Could not use the history brush because no history state has been designated as the source for painting.";
 
+/// Whether the History Brush's measured texts (#12850) apply: its own stroke (not Erase to History)
+/// on a layer's pixels, outside Indexed and Bitmap documents (not measured, they keep today's errors).
+fn history_brush_measured(st: &crate::DocState, cmd: &str, p: &Value) -> bool {
+    use crate::channel_cmds::{Target, target_of};
+    cmd == "paint.historyBrush"
+        && !flag(p, "eraseToHistory", false)
+        && target_of(p) == Target::Pixels
+        && !matches!(st.doc.mode, photocraft_color::ColorMode::Indexed | photocraft_color::ColorMode::Bitmap)
+}
+
 /// The History Brush's precondition: a pixel layer, with the measured group alert when a group
 /// without a mask is active. A group's targeted mask still paints.
 pub(super) fn history_brush_enabled(s: &Session) -> std::result::Result<(), String> {
@@ -187,9 +197,10 @@ fn history_source_indexed(s: &Session, id: Option<LayerId>, p: &Value, cmd: &str
     let st = s.active().ok_or(EngineError::NoDocument)?;
     let target = target_of(p);
     let erase = flag(p, "eraseToHistory", false);
+    let measured = history_brush_measured(st, cmd, p);
     let source_doc = match checked_source(st, p, cmd)? {
         Ok(doc) => doc,
-        Err(why) if cmd == "paint.historyBrush" && !erase && target == Target::Pixels => {
+        Err(why) if measured => {
             // The History Brush's own text for its source refusals (#12850); the Art History
             // Brush and Fill › History word them themselves.
             let why = match why {
@@ -212,7 +223,7 @@ fn history_source_indexed(s: &Session, id: Option<LayerId>, p: &Value, cmd: &str
     }
     let missing = || {
         EngineError::Other(
-            if cmd == "paint.historyBrush" && !erase && target == Target::Pixels {
+            if measured {
                 HISTORY_BRUSH_LACKS_LAYER
             } else {
                 "the target did not exist (as pixels, a mask or a channel) in that history state"
@@ -326,12 +337,12 @@ pub(super) fn history_brush_scatters(mode: BlendMode, p: &Value, doc_mode: photo
 /// The History Brush's group and locks on a layer's pixels, with the reference application's alert
 /// texts (#12850). A mask or channel target keeps the shared refusals (not measured).
 fn refuse_history_brush_layer(s: &Session, id: Option<LayerId>, p: &Value) -> Result<()> {
-    use crate::channel_cmds::{Target, target_of};
-    // Erase to History keeps the shared refusals; the measured texts are the History Brush's alone (#12850).
-    if target_of(p) != Target::Pixels || flag(p, "eraseToHistory", false) {
+    // Erase to History, a mask or channel target and Indexed or Bitmap documents keep the shared
+    // refusals; the measured texts are the History Brush's alone (#12850).
+    let (Some(id), Some(st)) = (id, s.active()) else { return Ok(()) };
+    if !history_brush_measured(st, "paint.historyBrush", p) {
         return Ok(());
     }
-    let (Some(id), Some(st)) = (id, s.active()) else { return Ok(()) };
     let Some(layer) = st.doc.layer(id) else { return Ok(()) };
     if layer.is_group() {
         return Err(EngineError::Other(HISTORY_BRUSH_GROUP.into()));

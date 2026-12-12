@@ -122,6 +122,19 @@ fn no_source_is_set() {
     assert_eq!(e, HISTORY_BRUSH_NO_SOURCE);
 }
 
+/// Indexed Color was not measured (#12850): with no source the History Brush keeps today's text.
+#[test]
+fn an_indexed_document_keeps_todays_no_source_text() {
+    let mut s = crate::session();
+    s.execute("file.new", json!({"width": 48, "height": 32, "background": "white"})).unwrap();
+    s.execute("image.mode.indexedColor", json!({"palette": "exact", "forced": "none", "dither": "none"})).unwrap();
+    let snap = s.execute("history.newSnapshot", json!({})).unwrap()["snapshot"].clone();
+    s.execute("history.setSource", json!({"snapshot": snap})).unwrap();
+    s.execute("history.deleteSnapshot", json!({"snapshot": snap})).unwrap();
+    let e = refused(&mut s, "paint.historyBrush", json!({"target": "pixels"}));
+    assert!(e.contains("the History Brush source was deleted"), "{e}");
+}
+
 /// No source and another canvas size: the missing source is reported, as before.
 #[test]
 fn no_source_comes_before_the_canvas_size() {
