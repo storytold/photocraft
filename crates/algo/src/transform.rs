@@ -260,55 +260,39 @@ pub fn quad_size(q: &[[f64; 2]; 4]) -> (f64, f64) {
     ((len(tl, tr) + len(bl, br)) / 2.0, (len(tl, bl) + len(tr, br)) / 2.0)
 }
 
-/// How much the depth must change across the quad, as a fraction, for a pair of sides to count as
-/// converging. Below this the recovered proportions are dominated by a pixel of click error.
-const MIN_FORESHORTENING: f64 = 0.005;
+/// Treat a depth change below two parts per thousand along either axis as effectively parallel.
+/// This covers click error around almost rectangular quads and keeps the measured perspective cases.
+const MIN_FORESHORTENING: f64 = 0.002;
 /// How many times larger or smaller than the quad's longest edge an estimated side may be.
 const MAX_ESTIMATE_RATIO: f64 = 4.0;
-/// How far, as a fraction, one pixel of error on one corner may move the recovered proportions.
-/// Quads from a camera model move about 1 %; the issue's measured skewed quad moves 5.3 %.
-const MAX_ASPECT_SWING: f64 = 0.1;
 
 /// The free output size of a Perspective Crop of `q` (TL, TR, BR, BL) in an image centred on
-/// `center`: the rectangle the quad shows in perspective, or the quad's longest edges when its
-/// sides are too close to parallel to recover that, the estimate would not survive a pixel of
-/// click error, or it is implausible.
+/// `center`: the rectangle the quad shows in perspective, or its longest edges when the sides
+/// are effectively parallel or the estimate has no real, plausible solution. Plausibility is
+/// judged on the horizontal-only scale; a both-axis size past [`MAX_ESTIMATE_RATIO`] times the
+/// longest edges is scaled down to that limit with its proportions kept, so a strongly
+/// foreshortened quad still grows instead of dropping back to its edges.
 pub fn quad_free_size(q: &[[f64; 2]; 4], center: [f64; 2]) -> (f64, f64) {
     let len = |a: [f64; 2], b: [f64; 2]| (b[0] - a[0]).hypot(b[1] - a[1]);
     let [tl, tr, br, bl] = *q;
     let (edge_w, edge_h) = (len(tl, tr).max(len(bl, br)), len(tl, bl).max(len(tr, br)));
     let near = |v: f64, edge: f64| v.is_finite() && v >= edge / MAX_ESTIMATE_RATIO && v <= edge * MAX_ESTIMATE_RATIO;
-    match perspective_size(q, center) {
-        Some((w, h)) if near(w, edge_w) && near(h, edge_h) => (w, h),
+    match perspective_estimate(q, center) {
+        Some((width, horizontal, aspect)) if near(horizontal, edge_w) && near(horizontal / aspect, edge_h) => {
+            let width = width.min(edge_w * MAX_ESTIMATE_RATIO).min(edge_h * MAX_ESTIMATE_RATIO * aspect);
+            (width, width / aspect)
+        }
         _ => (edge_w, edge_h),
     }
 }
 
-/// The size [`perspective_estimate`] gives `q`, or `None` when moving any corner one pixel along
-/// either axis loses the estimate or swings its proportions by more than [`MAX_ASPECT_SWING`].
-fn perspective_size(q: &[[f64; 2]; 4], center: [f64; 2]) -> Option<(f64, f64)> {
-    let (width, aspect) = perspective_estimate(q, center)?;
-    for corner in 0..4 {
-        for axis in 0..2 {
-            for step in [-1.0, 1.0] {
-                let mut nudged = *q;
-                nudged[corner][axis] += step;
-                let (_, other) = perspective_estimate(&nudged, center)?;
-                if (other / aspect - 1.0).abs() > MAX_ASPECT_SWING {
-                    return None;
-                }
-            }
-        }
-    }
-    Some((width, width / aspect))
-}
-
-/// The width and the aspect ratio of the rectangle `q` shows. The width is the largest horizontal
-/// scale at a corner of the unit-square-to-quad map, so the nearest part of the quad keeps its
-/// detail. The aspect ratio is recovered with the principal point at `center` (Zhang and He,
+/// The width, the horizontal-only width and the aspect ratio of the rectangle `q` shows. At each
+/// corner the width keeps enough samples for both axes of the unit-square-to-quad map; the
+/// horizontal-only width looks at the horizontal axis alone. The aspect ratio is recovered
+/// with the principal point at `center` (Zhang and He,
 /// "Whiteboard scanning and image enhancement", 2007). `None` when two sides are nearly parallel,
 /// which leaves the focal length undefined.
-fn perspective_estimate(q: &[[f64; 2]; 4], [cx, cy]: [f64; 2]) -> Option<(f64, f64)> {
+fn perspective_estimate(q: &[[f64; 2]; 4], [cx, cy]: [f64; 2]) -> Option<(f64, f64, f64)> {
     let Homography([a, b, _, d, e, _, g, h, _]) = Homography::rect_to_quad([0.0, 0.0, 1.0, 1.0], *q)?;
     if g.abs().min(h.abs()) < MIN_FORESHORTENING {
         return None;
@@ -320,10 +304,16 @@ fn perspective_estimate(q: &[[f64; 2]; 4], [cx, cy]: [f64; 2]) -> Option<(f64, f
     }
     let focal = focal2.sqrt();
     let aspect = ux.hypot(uy).hypot(g * focal) / vx.hypot(vy).hypot(h * focal);
-    let scale_at = |[s, t]: [f64; 2], [x, y]: [f64; 2]| (a - x * g).hypot(d - y * g) / (1.0 + g * s + h * t);
+    let widths_at = |[s, t]: [f64; 2], [x, y]: [f64; 2]| {
+        let depth = 1.0 + g * s + h * t;
+        let horizontal = (a - x * g).hypot(d - y * g) / depth;
+        let vertical = (b - x * h).hypot(e - y * h) / depth;
+        (horizontal.max(vertical * aspect), horizontal)
+    };
     let [tl, tr, br, bl] = *q;
-    let width = [scale_at([0.0, 0.0], tl), scale_at([1.0, 0.0], tr), scale_at([1.0, 1.0], br), scale_at([0.0, 1.0], bl)].into_iter().fold(0.0, f64::max);
-    Some((width, aspect))
+    let corners = [widths_at([0.0, 0.0], tl), widths_at([1.0, 0.0], tr), widths_at([1.0, 1.0], br), widths_at([0.0, 1.0], bl)];
+    let (width, horizontal) = corners.into_iter().fold((0.0, 0.0), |(w, hw), (cw, chw)| (f64::max(w, cw), f64::max(hw, chw)));
+    Some((width, horizontal, aspect))
 }
 
 /// The homography taking the quad `q` (TL, TR, BR, BL) onto the rectangle (0, 0)–(`w`, `h`), corner
@@ -872,7 +862,13 @@ fn warp(
 }
 
 #[cfg(test)]
+mod perspective_free_size_fallback_tests;
+
+#[cfg(test)]
 mod tests;
 
 #[cfg(test)]
 mod perspective_bilinear_reduction_tests;
+
+#[cfg(test)]
+mod perspective_free_size_scale_tests;

@@ -6930,6 +6930,7 @@ name = "photocraft-engine-paint"
 version = "0.24.6"
 dependencies = [
  "craft-cms",
+ "craft-image-codecs",
  "photocraft-algo",
  "photocraft-color",
  "photocraft-compose",
