@@ -478,11 +478,12 @@ impl CanvasTool for RetouchTool<'_> {
         }
     }
 
-    /// Object Selection's outline drag takes every move from the press, as the marquee's own does; the Patch and
-    /// Content-Aware Move lasso takes them as the lasso says.
+    /// Object Selection's outline drag and the Red Eye box take every move from the press, as the marquee's own does
+    /// (the box's click-or-box choice sees every excursion of the pointer); the Patch and Content-Aware Move lasso
+    /// takes them as the lasso says.
     fn takes_every_move(&self) -> bool {
         let mut state = self.state.borrow_mut();
-        state.drag.active() || (self.lassos() && state.lasso.pass(&self.probe).takes_every_move())
+        state.drag.active() || state.red_eye.is_some() || (self.lassos() && state.lasso.pass(&self.probe).takes_every_move())
     }
 
     fn command_form(&self) -> ToolPath {
