@@ -116,6 +116,7 @@ fn create_droplet_stores_the_form_naming_rows_in_the_droplet() {
     let path = dir.path().join("named.pcdroplet").to_string_lossy().into_owned();
     let id = open_create_droplet(&mut app).unwrap();
     set(&mut app, &ctx, id, "path", json!(path));
+    set(&mut app, &ctx, id, "destination", json!("folder"));
     set(&mut app, &ctx, id, "output", json!(dir.path().join("out").to_string_lossy()));
     set(&mut app, &ctx, id, "namingComponents", json!([{"component": "serial3"}, {"text": "_x"}, {"component": "extension"}]));
     set(&mut app, &ctx, id, "startingSerial", json!(7));
@@ -167,7 +168,8 @@ fn naming_rows_round_trip_components_and_typed_text() {
 
 /// Independent-review MF2: picking `None` in a rule row clears that row instead of leaving the
 /// old rule's LABEL in the field, which would store as literal text: the droplet keeps only the
-/// extension row, not a `Document Name` text component.
+/// extension row, not a `Document Name` text component. The cleared row keeps its place while the
+/// form is open: the extension row stays second instead of moving up into it.
 #[test]
 fn picking_none_in_a_rule_row_leaves_no_label_text_behind() {
     use egui::accesskit::Role;
@@ -181,6 +183,7 @@ fn picking_none_in_a_rule_row_leaves_no_label_text_behind() {
     let id = open_create_droplet(&mut app).unwrap();
     let ctx = app.ctx().clone();
     set(&mut app, &ctx, id, "path", json!(path));
+    set(&mut app, &ctx, id, "destination", json!("folder"));
     set(&mut app, &ctx, id, "output", json!(dir.path().join("out").to_string_lossy()));
     let mut h = egui_kittest::Harness::builder()
         .with_context(ctx)
@@ -197,6 +200,9 @@ fn picking_none_in_a_rule_row_leaves_no_label_text_behind() {
     let hosted = h.state().framework.dialogs.get_by_id::<HostedParamDialog>(id).expect("the form is still open");
     let naming = serde_json::to_value(hosted.fields().get("namingComponents").expect("the naming rows")).expect("a field value");
     assert_eq!(naming, json!([{"component": "extension"}]), "the row whose rule was set to None stores nothing, not its label");
+    h.run_steps(2);
+    let shown: Vec<String> = h.query_all_by_role(Role::ComboBox).filter_map(|node| node.value()).filter(|v| v == "None" || v == "extension").take(2).collect();
+    assert_eq!(shown, ["None", "extension"], "the cleared row keeps its place and extension stays in row 2");
 }
 
 /// Starting Serial # takes 0..9999; a typed 12345, Tab-ed out, takes the closest value 9999 and
@@ -212,6 +218,8 @@ fn starting_serial_past_the_range_takes_the_closest_value_and_alerts() {
     crate::i18n::sync_context(app.ctx(), "en");
     push_rotate(&mut app);
     let id = open_create_droplet(&mut app).unwrap();
+    let ctx = app.ctx().clone();
+    set(&mut app, &ctx, id, "destination", json!("folder"));
     let mut h = egui_kittest::Harness::builder()
         .with_context(app.ctx().clone())
         .with_size(egui::vec2(760.0, 700.0))
@@ -328,4 +336,64 @@ fn create_droplet_greys_choose_and_override_until_folder_is_picked() {
     pick(&mut h, "Folder");
     assert!(!greyed(&h, "Override Action \"Save As\" Commands"), "the box is live with Folder");
     assert_eq!(browses(&h), vec![false], "and Choose... opens the folder picker with Folder");
+}
+
+/// #13712: the File Naming rows, Starting Serial # and Compatibility take input only with
+/// Destination Folder, as in the reference; with the form's default None they are greyed.
+#[test]
+fn naming_rows_serial_and_compatibility_are_greyed_until_folder() {
+    use egui::accesskit::Role;
+    use egui_kittest::kittest::{NodeT, Queryable};
+    let mut app = droplet_app();
+    app.session.prefs.edit(|p| p.interface.language = "en".into());
+    crate::i18n::sync_context(app.ctx(), "en");
+    let id = open_create_droplet(&mut app).unwrap();
+    let ctx = app.ctx().clone();
+    let mut h = egui_kittest::Harness::builder()
+        .with_context(ctx.clone())
+        .with_size(egui::vec2(1000.0, 1400.0))
+        .with_step_dt(1.0 / 60.0)
+        .build_ui_state(|ui, app: &mut Box<PhotocraftApp>| crate::dialogs::run(app, ui), app);
+    h.run_steps(4);
+    let greyed = |h: &egui_kittest::Harness<'_, Box<PhotocraftApp>>| {
+        (
+            h.get_by_role_and_label(Role::SpinButton, "Starting Serial #").accesskit_node().is_disabled(),
+            h.get_by_role_and_label(Role::CheckBox, "Unix").accesskit_node().is_disabled(),
+        )
+    };
+    assert_eq!(greyed(&h), (true, true), "greyed with Destination None");
+    set(h.state_mut(), &ctx, id, "destination", json!("folder"));
+    h.run_steps(3);
+    assert_eq!(greyed(&h), (false, false), "live with Folder");
+}
+
+/// A literal File Naming text longer than Batch's 255 bytes (128 two-byte letters) holds OK with
+/// the reason under the rows: the form stays open and no droplet is written, instead of closing
+/// on the command's refusal.
+#[test]
+fn an_overlong_naming_text_holds_ok_in_the_form() {
+    use egui::accesskit::Role;
+    use egui_kittest::kittest::Queryable;
+    let mut app = droplet_app();
+    app.session.prefs.edit(|p| p.interface.language = "en".into());
+    crate::i18n::sync_context(app.ctx(), "en");
+    let dir = tempfile::tempdir().unwrap();
+    let path = dir.path().join("long.pcdroplet");
+    let id = open_create_droplet(&mut app).unwrap();
+    let ctx = app.ctx().clone();
+    set(&mut app, &ctx, id, "path", json!(path.to_string_lossy()));
+    set(&mut app, &ctx, id, "output", json!(dir.path().join("out").to_string_lossy()));
+    set(&mut app, &ctx, id, "destination", json!("folder"));
+    set(&mut app, &ctx, id, "namingComponents", json!([{"text": "\u{e9}".repeat(128)}, {"component": "extension"}]));
+    let mut h = egui_kittest::Harness::builder()
+        .with_context(ctx)
+        .with_size(egui::vec2(1000.0, 1400.0))
+        .with_step_dt(1.0 / 60.0)
+        .build_ui_state(|ui, app: &mut Box<PhotocraftApp>| crate::dialogs::run(app, ui), app);
+    h.run_steps(4);
+    h.get_by_label("File Naming text can be at most 255 bytes long.");
+    h.get_by_role_and_label(Role::Button, "OK").click();
+    h.run_steps(4);
+    assert!(h.state().framework.dialogs.get_by_id::<HostedParamDialog>(id).is_some(), "the form stays open");
+    assert!(!path.exists(), "no droplet is written");
 }

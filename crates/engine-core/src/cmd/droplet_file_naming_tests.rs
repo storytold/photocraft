@@ -193,3 +193,23 @@ fn create_droplet_refuses_a_literal_name_batch_could_never_write() {
     assert!(e.to_string().contains("255"), "{e}");
     assert!(!std::path::Path::new(&format!("{dir}/Rotate.pcdroplet")).exists(), "nothing was written");
 }
+
+/// The naming rows name a folder run's outputs only (the reference greys them unless Destination
+/// is Folder): a none or saveAndClose droplet stores none of them, while a folder one does.
+#[test]
+fn only_a_folder_droplet_stores_the_naming_options() {
+    let dir = tmp("destination");
+    for destination in ["none", "saveAndClose", "folder"] {
+        let mut extra = naming_options();
+        extra["destination"] = json!(destination);
+        extra["path"] = json!(format!("{dir}/{destination}"));
+        let dp = droplet(&dir, &extra);
+        let v: Value = serde_json::from_slice(&std::fs::read(&dp).unwrap()).unwrap();
+        let stored: Vec<&str> = ["namingComponents", "startingSerial", "compatibility"].into_iter().filter(|k| v["options"].get(*k).is_some()).collect();
+        if destination == "folder" {
+            assert_eq!(stored.len(), 3, "a folder droplet keeps its naming: {v}");
+        } else {
+            assert!(stored.is_empty(), "a {destination} droplet stores no naming: {v}");
+        }
+    }
+}

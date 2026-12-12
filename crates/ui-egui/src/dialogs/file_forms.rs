@@ -133,12 +133,11 @@ pub(crate) fn open_create_droplet(app: &mut PhotocraftApp) -> Result<DialogId, S
         Param::new("output", tl!("Output"), ParamKind::text(format!("{dir}/droplet-output"))).browse(PathKind::Folder).enabled_when("destination", "folder"),
     );
     rows.push(Param::new("format", tl!("Format"), ParamKind::choice(ids(&["same", "png", "jpg", "psd", "tiff"]), Some("same".into()))));
-    // File Naming rows, the starting serial and the Compatibility checkboxes (#13712). The
-    // reference greys them unless Destination is Folder; that dropdown is #13711's (#15562, open),
-    // and this form has no destination state, so the rows stay visible like the output row.
-    rows.push(naming_rows_param());
-    rows.push(Param::new("startingSerial", tl!("Starting Serial #"), ParamKind::int(Some(0), Some(9999), 1)));
-    rows.push(compatibility_param());
+    // File Naming rows, the starting serial and the Compatibility checkboxes (#13712), greyed
+    // unless Destination is Folder, as in the reference; the command stores them only then.
+    rows.push(naming_rows_param().enabled_when("destination", "folder"));
+    rows.push(Param::new("startingSerial", tl!("Starting Serial #"), ParamKind::int(Some(0), Some(9999), 1)).enabled_when("destination", "folder"));
+    rows.push(compatibility_param().enabled_when("destination", "folder"));
     Ok(open_form(app, CREATE_DROPLET, tl!("Create Droplet"), rows))
 }
 
@@ -330,7 +329,7 @@ const NAMING_RULES: &[(&str, &str)] = &[
 ];
 
 /// One shown row: the chosen rule id (`NAMING_NONE` for a literal-text row) and the field text.
-#[derive(Clone, PartialEq)]
+#[derive(Clone, Debug, PartialEq)]
 struct NamingRow {
     rule: String,
     text: String,
@@ -399,12 +398,25 @@ fn naming_example(fields: &DialogFields) -> String {
         .unwrap_or_default()
 }
 
+/// The longest literal text Batch names with, in UTF-8 bytes (`batch_naming::components`).
+const NAMING_TEXT_MAX_BYTES: usize = 255;
+
+/// The rows to show: the positions the form keeps while it is open, as long as they still stand
+/// for the stored components, else the rows rebuilt from them. Storing drops an emptied row, so
+/// without the kept positions the rows below it would move up under the user's cursor.
+fn shown_naming_rows(fields: &DialogFields, kept: Option<Vec<NamingRow>>) -> Vec<NamingRow> {
+    let stored = naming_rows(fields);
+    kept.filter(|rows| naming_components(rows) == naming_components(&stored)).unwrap_or(stored)
+}
+
 /// The File Naming custom row: the Example line, then six rows of text field plus rule dropdown
 /// with the reference's static "+" right of rows 1-5. Picking an entry writes its label into the
-/// field; typing turns the row into literal text and jumps its dropdown to `None`.
+/// field; typing turns the row into literal text and jumps its dropdown to `None`. A literal text
+/// Batch could not name with holds OK, with the reason under the rows.
 fn naming_rows_param() -> Param {
-    Param::custom("namingComponents", Label::from(tl!("File Naming")), |ui, fields, _cx| {
-        let before = naming_rows(fields);
+    Param::custom("namingComponents", Label::from(tl!("File Naming")), |ui, fields, cx| {
+        let kept_id = ui.id().with("droplet-naming-rows");
+        let before = shown_naming_rows(fields, ui.data(|data| data.get_temp::<Vec<NamingRow>>(kept_id)));
         let mut rows = before.clone();
         let mut response = ui
             .horizontal(|ui| {
@@ -450,6 +462,12 @@ fn naming_rows_param() -> Param {
                 None => drop(fields.remove("namingComponents")),
             }
         }
+        let too_long = rows.iter().any(|row| row.rule == NAMING_NONE && row.text.len() > NAMING_TEXT_MAX_BYTES);
+        if too_long && ui.is_enabled() {
+            cx.unparsed(true);
+            ui.colored_label(ui.visuals().error_fg_color, tl!("File Naming text can be at most 255 bytes long."));
+        }
+        ui.data_mut(|data| data.insert_temp(kept_id, rows));
         response
     })
     .opens_with(FieldValue::Json(json!([{"component": "name"}, {"component": "extension"}])))
