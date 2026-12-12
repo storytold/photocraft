@@ -68,6 +68,10 @@ fn the_entry_converts_the_background_like_the_layer_menu_entry() {
     let ctx = app.ctx().clone();
     crate::shortcut_dispatch::run_fired(&mut app, &ctx, &[crate::blend_keys::test_fired(CommandRef::new(FROM_BACKGROUND))]);
     assert!(!app.ui.status_error, "{}", app.ui.status);
+    // It asks with the New Layer dialog first, as the Layer menu entry does (#14819).
+    assert!(background(&app).is_some(), "nothing converts until OK");
+    let dialog = crate::new_layer_ui::testing::top(&app);
+    crate::dialogs::confirm(&mut app, &ctx, dialog).unwrap();
     assert_eq!(background(&app), None, "the Background became a normal layer");
     assert!(!row_ids(&app).iter().flatten().any(|id| id == FROM_BACKGROUND), "and the entry leaves the menu");
 }
