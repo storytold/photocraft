@@ -7,9 +7,9 @@
 
 pub use craft::imaging::raw::{GradeWheel as Wheel, MAX_CURVE_POINTS, RawDevelopSettings as CameraRaw, VignetteStyle as StoredVignetteStyle, validate_curve};
 pub use craft_develop::camera_raw::{
-    CURVE_LUT, Clarity, Dehaze, DevelopInputs, Grade, Grain, HSL_BANDS, LocalTone, PerPixel, Texture, ToneKind, TonePass, Vignette, VignetteStyle, WB_STEPS,
-    WhitesBlacks, WhitesBlacksModel, band_weights, calibration_weights, curve_lut, local_tone, migrate_to_develop_settings, quantile_rank, white_balance_gains,
-    whites_blacks_model,
+    CURVE_LUT, Clarity, Dehaze, DevelopInputs, DevelopRegion, Grade, Grain, HSL_BANDS, LocalTone, PerPixel, Texture, ToneKind, TonePass, Vignette,
+    VignetteStyle, WB_STEPS, WhitesBlacks, WhitesBlacksModel, band_weights, calibration_weights, curve_lut, local_tone, migrate_to_develop_settings,
+    quantile_rank, white_balance_gains, whites_blacks_model,
 };
 
 pub mod spatial {
@@ -165,6 +165,55 @@ pub fn develop(px: &mut [[f32; 4]], w: usize, h: usize, p: &CameraRaw, inputs: &
 /// [`develop`], asking `stop` before each stage: `false` when it ended early, with `px` part-way and not to be shown.
 pub fn develop_until(px: &mut [[f32; 4]], w: usize, h: usize, p: &CameraRaw, inputs: &DevelopInputs, float: bool, stop: &dyn Fn() -> bool) -> bool {
     craft_develop::camera_raw::develop_until(px, w, h, &to_shared(p), inputs, float, stop)
+}
+
+/// Whether a part of a frame developed on its own needs the frame's measurements first ([`prepare_region_until`]):
+/// Dehaze (the haze over the frame), Shadows and Highlights (a pyramid over the frame), Whites and Blacks (the
+/// frame's black and white points).
+pub fn region_needs_frame(p: &CameraRaw) -> bool {
+    [p.dehaze, p.shadows, p.highlights, p.whites, p.blacks].iter().any(|v| *v != 0.0)
+}
+
+/// The frame's measurements a part of it is developed with, as the whole develop measures them.
+pub struct PreparedRegion(craft_develop::camera_raw::PreparedRegionDevelop);
+
+impl PreparedRegion {
+    /// The input a develop of `output` reads, its filters' reach included.
+    pub fn required_input(&self, output: DevelopRegion) -> Option<DevelopRegion> {
+        self.0.required_input(output)
+    }
+
+    /// [`develop_region_until`] with the frame's measurements, for the settings it was prepared with.
+    pub fn develop_until(&self, px: &mut [[f32; 4]], input: DevelopRegion, output: DevelopRegion, float: bool, stop: &dyn Fn() -> bool) -> bool {
+        self.0.develop_padded_until(px, input, output, float, stop)
+    }
+}
+
+/// Measures the frame `px` (`frame_size`, straight RGBA) for the parts of it developed with `p`; asks `stop` between
+/// the measurements. `None` when nothing needs measuring, the frame is invalid or `stop` ended it.
+pub fn prepare_region_until(px: &[[f32; 4]], frame_size: [usize; 2], p: &CameraRaw, inputs: &DevelopInputs, stop: &dyn Fn() -> bool) -> Option<PreparedRegion> {
+    craft_develop::camera_raw::PreparedRegionDevelop::new_until(px, frame_size, &to_shared(p), inputs, stop).map(PreparedRegion)
+}
+
+/// The input a develop of `output` reads without prepared measurements, its filters' reach included: `None` when
+/// the settings need them ([`region_needs_frame`]) or the part can't be developed on its own.
+pub fn region_input(output: DevelopRegion, p: &CameraRaw, inputs: &DevelopInputs) -> Option<DevelopRegion> {
+    output.required_input(&to_shared(p), inputs)
+}
+
+/// Develops `px`, the `input` part of a frame, so that its `output` part has the whole develop's pixels; asks `stop`
+/// before each stage. `false` when the part can't be developed so (the settings need the frame's measurements, see
+/// [`PreparedRegion::develop_until`]), with `px` untouched, or when `stop` ended it, with `px` part-way.
+pub fn develop_region_until(
+    px: &mut [[f32; 4]],
+    input: DevelopRegion,
+    output: DevelopRegion,
+    p: &CameraRaw,
+    inputs: &DevelopInputs,
+    float: bool,
+    stop: &dyn Fn() -> bool,
+) -> bool {
+    craft_develop::camera_raw::develop_padded_region_until(px, input, output, &to_shared(p), inputs, float, stop)
 }
 
 /// Per-pixel stages packed for the GPU preview pass.

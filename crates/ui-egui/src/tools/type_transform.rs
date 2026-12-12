@@ -223,7 +223,15 @@ fn affine(t: &TypeTransform) -> Option<Affine> {
         return None;
     }
     let (ax, ay, bx, by) = ((b.x - a.x) / w, (b.y - a.y) / w, (d.x - a.x) / h, (d.y - a.y) / h);
-    let out = Affine { m: [ax, ay, bx, by, a.x - ax * r.x0 - bx * r.y0, a.y - ay * r.x0 - by * r.y0] };
+    let mut out = Affine { m: [ax, ay, bx, by, a.x - ax * r.x0 - bx * r.y0, a.y - ay * r.x0 - by * r.y0] };
+    // A move goes by whole document pixels, as the Move tool's does (#11829): a fractional offset changes how the glyphs
+    // rasterize. Scaling, rotating and skewing keep their fractional result.
+    let o = t.original.m;
+    if out.m[..4].iter().zip(&o[..4]).all(|(a, b)| (a - b).abs() <= 1e-9 * b.abs().max(1.0)) {
+        out.m[..4].copy_from_slice(&o[..4]);
+        out.m[4] = o[4] + (out.m[4] - o[4]).round();
+        out.m[5] = o[5] + (out.m[5] - o[5]).round();
+    }
     let xs = quad.map(|p| p.x);
     let ys = quad.map(|p| p.y);
     let width = xs.into_iter().fold(f64::MIN, f64::max) - xs.into_iter().fold(f64::MAX, f64::min);
@@ -255,6 +263,14 @@ pub(crate) fn finish(app: &mut PhotocraftApp) {
     let pivot = t.session.pivot();
     app.ui.type_transform_pivot = Some([pivot.x, pivot.y]);
     let Some(transform) = affine(&t) else { return };
+    // A move rounds the text's offset to whole pixels (#11829); the reference point goes with the text, not the box.
+    let r = t.session.rect();
+    let corner = transform.apply(Point::new(r.x0, r.y0));
+    let [a, ..] = t.session.quad();
+    let pivot = [pivot.x + corner.x - a.x, pivot.y + corner.y - a.y];
+    if pivot.iter().all(|v| v.is_finite()) {
+        app.ui.type_transform_pivot = Some(pivot);
+    }
     // Pivot-only and out-and-back gestures leave no history entry, even in an untouched session. The pointer reaches
     // the box in single-precision screen points, so a box dragged back to where it started is compared by where its
     // corners are, to a thousandth of a document unit, not by exact matrix entries.

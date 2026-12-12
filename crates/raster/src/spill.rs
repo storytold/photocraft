@@ -513,11 +513,11 @@ impl Manager {
         }
     }
 
-    /// Open the scratch file and check its volume's room, waiting up to [`QUERY_WAIT`]; an answer
+    /// Open the scratch file and check its volume's room, waiting up to `wait`; an answer
     /// that comes later is applied by [`Manager::settle`]. Pauses (and says why) on failure or
     /// silence. The caller holds no lock.
-    fn prepare(&self, dir: &Path) {
-        let done = ask(dir, true);
+    fn prepare(&self, dir: &Path, wait: Duration) {
+        let done = ask(dir, true, wait);
         let mut c = self.config();
         if c.dir.as_deref() != Some(dir) || done.as_ref().is_some_and(|d| d.finished()) {
             return;
@@ -532,7 +532,7 @@ impl Manager {
 
     /// Measure the volume's free space, waiting up to [`QUERY_WAIT`]. The caller holds no lock.
     fn measure(&self, dir: &Path) {
-        let done = ask(dir, false);
+        let done = ask(dir, false, QUERY_WAIT);
         let mut c = self.config();
         if c.dir.as_deref() != Some(dir) || done.as_ref().is_some_and(|d| d.finished()) {
             return;
@@ -570,7 +570,7 @@ impl Manager {
             p.retry_at = Instant::now().checked_add(wait).unwrap_or_else(Instant::now);
         }
         drop(c);
-        self.prepare(&dir);
+        self.prepare(&dir, QUERY_WAIT);
     }
 
     /// The scratch file, if spilling is on and the volume still has room.
@@ -594,7 +594,7 @@ impl Manager {
         if used < self.space_limit.load(Ordering::Relaxed) {
             // Ask in the background: this can be any thread, the UI's too. The answer moves the limit.
             drop(c);
-            let query = start_query(&dir, false);
+            let query = start_query(&dir, false, QUERY_WAIT);
             let c = self.config();
             // A rejected request must remain due. Don't overwrite a new folder's state or an
             // answer that arrived before this lock was reacquired.
@@ -701,7 +701,7 @@ fn not_responding(dir: &Path) -> String {
 
 /// Start (or join) a query about `dir`: the same question is never asked by a second thread, and
 /// at most [`MAX_QUERIES`] run at once. `None` if no thread could be started.
-fn start_query(dir: &Path, prepare: bool) -> Option<(Arc<QueryDone>, Instant)> {
+fn start_query(dir: &Path, prepare: bool, wait: Duration) -> Option<(Arc<QueryDone>, Instant)> {
     let mut queries = QUERIES.lock().unwrap_or_else(PoisonError::into_inner);
     if let Some(q) = queries.iter().find(|q| q.prepare == prepare && q.dir.as_path() == dir) {
         return Some((q.done.clone(), q.deadline));
@@ -710,7 +710,7 @@ fn start_query(dir: &Path, prepare: bool) -> Option<(Arc<QueryDone>, Instant)> {
         return None;
     }
     let now = Instant::now();
-    let deadline = now.checked_add(QUERY_WAIT).unwrap_or(now);
+    let deadline = now.checked_add(wait).unwrap_or(now);
     let done = Arc::new(QueryDone::default());
     queries.push(Query { dir: dir.to_path_buf(), prepare, deadline, done: done.clone() });
     let (job_dir, job_done) = (dir.to_path_buf(), done.clone());
@@ -724,9 +724,9 @@ fn start_query(dir: &Path, prepare: bool) -> Option<(Arc<QueryDone>, Instant)> {
     Some((done, deadline))
 }
 
-/// Ask about `dir` and wait up to [`QUERY_WAIT`] for the answer. The caller holds no lock.
-fn ask(dir: &Path, prepare: bool) -> Option<Arc<QueryDone>> {
-    let (done, deadline) = start_query(dir, prepare)?;
+/// Ask about `dir` and wait for the answer up to the query deadline. The caller holds no lock.
+fn ask(dir: &Path, prepare: bool, wait: Duration) -> Option<Arc<QueryDone>> {
+    let (done, deadline) = start_query(dir, prepare, wait)?;
     done.wait_until(deadline);
     Some(done)
 }
@@ -997,6 +997,10 @@ pub fn set_size_cap(cap: Option<u64>) {
 /// retried with backoff (spilling stays paused meanwhile); the error is returned and reported.
 /// Waits up to 2 s for the folder; a folder that doesn't answer counts as unusable until it does.
 pub fn configure(dir: Option<&Path>, budget_bytes: usize) -> Result<(), String> {
+    configure_with_wait(dir, budget_bytes, QUERY_WAIT)
+}
+
+fn configure_with_wait(dir: Option<&Path>, budget_bytes: usize, wait: Duration) -> Result<(), String> {
     let dir = dir.filter(|_| budget_bytes > 0).map(Path::to_path_buf);
     let mut c = M.config();
     let old = if dir != c.dir {
@@ -1016,11 +1020,11 @@ pub fn configure(dir: Option<&Path>, budget_bytes: usize) -> Result<(), String> 
     let start = Instant::now();
     let closing = old.map(retire);
     if let Some(dir) = &dir {
-        M.prepare(dir);
+        M.prepare(dir, wait);
     }
     // One wait for the whole change: closing the old file gets what the new folder left over.
     if let Some(closing) = closing {
-        closing.wait_until(start.checked_add(QUERY_WAIT).unwrap_or(start));
+        closing.wait_until(start.checked_add(wait).unwrap_or(start));
     }
     let c = M.config();
     if c.dir != dir {
@@ -1195,6 +1199,14 @@ pub fn check_since(generation: u64) -> Result<(), String> {
 #[doc(hidden)]
 pub fn scratch_handle_for_tests() -> Option<std::fs::File> {
     M.config().file.as_ref().and_then(|f| f.duplicate_handle().ok())
+}
+
+/// Configure a real scratch file for a test that needs spilled tiles, not a deadline check.
+/// Allow slower test runners to complete the single filesystem query, without retrying it or
+/// ignoring a real setup error. Tests for unresponsive folders must use the production API.
+#[doc(hidden)]
+pub fn configure_for_tests(dir: &Path, budget_bytes: usize) -> Result<(), String> {
+    configure_with_wait(Some(dir), budget_bytes, Duration::from_secs(15))
 }
 
 /// Use a volume with ample space for scratch tests. Missing folders still report unknown space.
@@ -1398,12 +1410,12 @@ mod tests {
     fn query_threads_stay_capped_and_single_flight() {
         set_query_hook_for_tests(Some(hold_capped));
         let base = std::env::temp_dir().join(format!("photocraft-capped-{}", std::process::id()));
-        let first = start_query(&base, false).unwrap();
-        let again = start_query(&base, false).unwrap();
+        let first = start_query(&base, false, QUERY_WAIT).unwrap();
+        let again = start_query(&base, false, QUERY_WAIT).unwrap();
         assert!(Arc::ptr_eq(&first.0, &again.0) && first.1 == again.1, "the same question must not start a second thread");
         let mut started = 1;
         for i in 0..2 * MAX_QUERIES {
-            if start_query(&base.join(format!("photocraft-capped-{i}")), false).is_some() {
+            if start_query(&base.join(format!("photocraft-capped-{i}")), false, QUERY_WAIT).is_some() {
                 started += 1;
             }
         }
