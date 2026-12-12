@@ -397,10 +397,28 @@ fn with_released_movement_locks<R>(l: &mut Layer, f: impl FnOnce(&mut Layer) -> 
 
 // ---------- flatten helpers ----------
 
-/// The flattened image as straight RGBA (over white when `opaque`).
-fn composite(doc: &Document, opaque: bool) -> Vec<[f32; 4]> {
-    let buf = photocraft_compose::flatten(doc);
-    if opaque { buf.over_background([1.0, 1.0, 1.0]).into_px() } else { buf.into_px() }
+/// The flattened image as straight RGBA (over white when `opaque`), or `cmd`'s refusal of a
+/// canvas past the compositor's limit (whose flatten would be empty, not the canvas's size) or
+/// whose four floats a pixel are past the working-memory budget.
+fn composite(doc: &Document, opaque: bool, cmd: &str) -> Result<Vec<[f32; 4]>> {
+    crate::file_cmds::check_flattenable(doc, cmd)?;
+    // The flattened image (four floats a pixel), the layer's pixels made from it (its channels
+    // as floats, up to four, reserved at once) while it is still held, and the palette index of
+    // each pixel; beside them the 8-bit surface they are written to, charged by its whole tiles.
+    let surface = photocraft_raster::tile_storage_bytes(doc.bounds(), &storage_format(ColorMode::Indexed));
+    crate::allocation::check_dense_with(doc.bounds(), 2 * std::mem::size_of::<[f32; 4]>() as u64 + 1, surface, "Indexed Color")?;
+    let mut px = crate::image_cmds::flatten_whole(doc, cmd)?.into_px();
+    // Over white in place: a composited copy beside the flatten would double the budget charged.
+    if opaque {
+        for p in &mut px {
+            let a = p[3];
+            for c in &mut p[..3] {
+                *c = *c * a + (1.0 - a);
+            }
+            p[3] = 1.0;
+        }
+    }
+    Ok(px)
 }
 
 /// Replace the document's layers by one 8-bit layer holding `px` in `mode`'s storage format.
@@ -408,7 +426,8 @@ fn single_layer(doc: &mut Document, active: &mut Option<LayerId>, mode: ColorMod
     let fmt = storage_format(mode);
     // Reuse one format-sized pixel buffer instead of allocating a Vec for every pixel.
     let mut pixel = vec![0.0; fmt.channels()];
-    let mut data = Vec::new();
+    // Its whole size at once: a growing Vec can hold up to twice what it needs.
+    let mut data = Vec::with_capacity(px.len().saturating_mul(fmt.channels()));
     for q in px {
         photocraft_raster::from_rgba_into(&fmt, *q, &mut pixel);
         data.extend_from_slice(&pixel);
@@ -542,7 +561,7 @@ fn indexed_color(s: &mut Session, p: &Value) -> Result<Value> {
     let transparency = p.get("transparency").and_then(Value::as_bool).unwrap_or(true);
     let matte = indexed_matte(s, p)?;
     let (pal_len, transparent) = s.edit("Indexed Color", |doc, active| {
-        let mut px = composite(doc, !transparency && matte.is_none());
+        let mut px = composite(doc, !transparency && matte.is_none(), CMD)?;
         if let Some(matte) = matte {
             for pixel in &mut px {
                 let alpha = pixel[3].clamp(0.0, 1.0);

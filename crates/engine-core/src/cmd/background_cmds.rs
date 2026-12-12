@@ -143,6 +143,7 @@ fn background_from_layer(s: &mut Session, p: &Value) -> Result<Value> {
         only.clipped = false;
         let visible = l.visible;
         let fmt = doc.pixel_format();
+        crate::allocation::check_layer(doc.bounds(), fmt.bytes_per_pixel() as u64, "Background From Layer")?;
         let blend_background = blends_with_background(&only, doc.mode);
         let rest = std::mem::replace(&mut doc.layers, vec![only].into());
         // In CMYK, keep the existing matte if the layer cannot blend directly on its inks.

@@ -555,6 +555,13 @@ pub struct Services {
     /// the framework's web `Files` exists (FW-264).
     #[cfg(target_arch = "wasm32")]
     pub file_dialog: Option<FileDialogFn>,
+    /// Starts JavaScript runs (`.js`, `.jsx`): a script host process per run on the desktop.
+    /// `None` where no script service is installed (the web build, for now).
+    pub scripts: Option<crate::scripts::StartScriptFn>,
+    /// The folder File › Scripts lists scripts from (on the desktop, `Scripts` in the settings
+    /// directory); `None` lists none.
+    #[cfg(not(target_arch = "wasm32"))]
+    pub scripts_folder: Option<std::path::PathBuf>,
     /// Write bytes to a path (native) or trigger a download (web).
     pub write: Option<WriteFn>,
     /// Publish a new file on the desktop, leaving any occupied destination intact.
