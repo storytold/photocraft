@@ -57,6 +57,21 @@ fn a_layer_made_from_the_background_is_refused_against_a_source_from_before() {
     assert_eq!(pixel(&s, layer, 70, 70), RED);
 }
 
+/// The Art History Brush wasn't measured: a source from before still finds the converted layer.
+#[test]
+fn the_art_history_brush_still_finds_the_layer_made_from_the_background() {
+    let (mut s, _, _) = document();
+    s.execute("layer.new.layerFromBackground", json!({})).unwrap();
+    let layer = active(&s);
+    let steps = s.active().unwrap().history.past_len();
+    s.execute(
+        "paint.artHistoryBrush",
+        json!({"layer": layer.0, "points": [[60, 70], [80, 70]], "size": 20, "hardness": 100, "style": "tightMedium", "snapshot": 1}),
+    )
+    .unwrap();
+    assert_eq!(s.active().unwrap().history.past_len(), steps + 1, "the stroke paints");
+}
+
 #[test]
 fn convert_undo_convert_again_keeps_the_selection_on_the_layer() {
     let (mut s, background, _) = document();

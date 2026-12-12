@@ -577,6 +577,7 @@ fn layer_from_background(s: &mut Session, p: &Value) -> Result<Value> {
     crate::layer_multi_cmds::reselect(s, ids, active);
     if let Some(st) = s.active_mut() {
         st.former_background = Some(old_id);
+        st.layer_from_background = Some(id);
     }
     Ok(json!({"layer": id.0}))
 }

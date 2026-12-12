@@ -129,6 +129,10 @@ pub struct DocState {
     /// (#12621). The next Layer > New > Background from Layer gives the new Background that id, so a History Brush
     /// source from before both steps finds the Background again (#17804). Kept for the session only.
     pub(crate) former_background: Option<LayerId>,
+    /// The new id Layer > New > Layer from Background gave the layer whose old id is
+    /// [`Self::former_background`]: the Art History Brush (not measured) still finds that layer
+    /// under its old id in a source from before the step, as before #12621. Kept for the session only.
+    pub(crate) layer_from_background: Option<LayerId>,
     /// The count of steps whose damage was not empty: pixel thumbnails (the Channels panel's composite and colour
     /// rows) change only when it moves, so a selection-only or view-only step keeps them. Written only by
     /// `Session::dispatch` and the job apply path.
@@ -163,6 +167,12 @@ impl std::ops::Deref for DocState {
 }
 
 impl DocState {
+    /// The id layer `id` had as the Background, when Layer > New > Layer from Background gave it its
+    /// id (#12621) and no layer holds the old id now.
+    pub fn id_before_layer_from_background(&self, id: LayerId) -> Option<LayerId> {
+        self.former_background.filter(|old| self.layer_from_background == Some(id) && self.doc.layer(*old).is_none())
+    }
+
     /// Trim the history to its budget, counting the tiles only History panel snapshots hold
     /// against it too (#4530). Returns how many states were dropped.
     pub fn trim_history(&mut self) -> usize {
@@ -236,6 +246,7 @@ impl DocState {
             open_snapshot: Some(0),
             typed_names: Default::default(),
             former_background: None,
+            layer_from_background: None,
             pixel_revision: 0,
         }
     }
