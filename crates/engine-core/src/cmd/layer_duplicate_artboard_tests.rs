@@ -153,3 +153,46 @@ fn an_artboard_is_not_copied_into_an_artboard() {
     assert_eq!(ab(&s).layer_count(), count, "nothing is copied");
     assert_eq!(ab(&s).artboards().len(), 2);
 }
+
+/// A copy with no pixel bounds (type with no ink) keeps its place relative to the board: with nothing measured it is not
+/// taken to be wholly off the board and centred.
+#[test]
+fn a_copy_without_pixel_bounds_keeps_its_place_on_the_board() {
+    let (mut s, _) = session();
+    s.set_active(0);
+    let blank = s
+        .edit("blank type", |doc, _| {
+            let text = photocraft_doc::TextLayer { text: " ".into(), transform: photocraft_geom::Affine::translate(30.0, 20.0), ..Default::default() };
+            let layer = photocraft_doc::Layer::new("Blank", photocraft_doc::LayerContent::Text(text));
+            let id = layer.id;
+            doc.layers.push(layer);
+            Ok(id)
+        })
+        .unwrap();
+    assert!(super::layer_copy_cmds::shown_bounds(s.documents()[0].doc.layer(blank).unwrap()).is_none(), "the type has no pixel bounds");
+    let id = copy(&mut s, blank, json!({"artboard": "AB Two"}));
+    let (_, rect) = board(&s, "AB Two");
+    let photocraft_doc::LayerContent::Text(t) = &ab(&s).layer(id).unwrap().content else { panic!("a type copy") };
+    assert_eq!((t.transform.m[4], t.transform.m[5]), (30.0 + f64::from(rect.x0), 20.0 + f64::from(rect.y0)), "offset by the board's origin only");
+}
+
+/// A linked mask that reaches past the layer's pixels moves with the copy: a board that would push it past the
+/// coordinates a layer can have refuses the copy, and nothing is copied.
+#[test]
+fn a_linked_mask_past_the_coordinate_limit_refuses_the_copy() {
+    let (mut s, [top, _, _]) = session();
+    s.set_active(0);
+    s.edit("mask", |doc, _| {
+        let mut mask = photocraft_doc::LayerMask::reveal_all();
+        mask.surface.write_region(Rect::from_xywh(300, 130, 10, 10), &[0.0; 100]);
+        doc.layer_mut(top).ok_or_else(|| crate::EngineError::Other("no layer".into()))?.mask = Some(mask);
+        Ok(())
+    })
+    .unwrap();
+    s.set_active(1);
+    s.execute("layer.new.artboard", json!({"name": "Far", "rect": [2_147_483_500_i64, 0, 100, 100], "exactFit": true})).unwrap();
+    let count = ab(&s).layer_count();
+    s.set_active(0);
+    assert!(s.execute("layer.copyToDocument", json!({"document": 1, "layers": [top.0], "artboard": "Far"})).is_err());
+    assert_eq!(ab(&s).layer_count(), count, "nothing is copied");
+}

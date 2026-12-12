@@ -348,6 +348,13 @@ pub(crate) fn translate_copies(copies: &mut Document, destination: &Document, dx
     }
 }
 
+/// The bounds of what `layer`'s linked masks and its children's hold other than their default value: a translation
+/// moves them with the layer.
+fn linked_mask_bounds(layer: &Layer) -> Rect {
+    let own = layer.mask.as_ref().filter(|m| m.linked).map_or(Rect::EMPTY, |m| m.surface.content_bounds());
+    layer.children().unwrap_or_default().iter().fold(own, |r, l| r.union(&linked_mask_bounds(l)))
+}
+
 /// `layer.copyToDocument`.
 fn copy_to_document(s: &mut Session, p: &Value) -> Result<Value> {
     let dest = doc_index(s, p, "document")?.ok_or_else(|| bad("missing `document` (the destination's index)"))?;
@@ -438,10 +445,11 @@ fn copy_to_document(s: &mut Session, p: &Value) -> Result<Value> {
     // Measure in source space: destination refresh may clip a shape before it is moved.
     // Missing caches must participate too, including shapes nested inside groups.
     prepare_shapes(&mut copies.layers, &sdoc, false);
-    // What a centred or dropped copy is centred on, and what `centerOutside` falls back to when no copy has pixel
-    // bounds; the default offset placement doesn't measure.
+    // What a centred or dropped copy is centred on, and what `centerOutside` and a copy into an artboard fall back to
+    // when no copy has pixel bounds (a fill or adjustment layer stays in place); the default offset placement doesn't
+    // measure.
     let flag = |key: &str| p.get(key).and_then(Value::as_bool).unwrap_or(false);
-    let content = if flag("center") || flag("centerOutside") || p.get("at").is_some() {
+    let content = if flag("center") || flag("centerOutside") || p.get("at").is_some() || board.is_some() {
         let bounds = copies.layers.iter().filter_map(shown_bounds).fold(Rect::EMPTY, |a, b| a.union(&b));
         if bounds.is_empty() { sdoc.bounds() } else { bounds }
     } else {
@@ -496,8 +504,10 @@ fn copy_to_document(s: &mut Session, p: &Value) -> Result<Value> {
     };
     let (dx, dy) = (dx.round() as i32, dy.round() as i32);
     // A board far out can put the copies past the coordinates a layer can have: refuse before anything moves.
+    // Linked masks move with their layers, also where they reach past the layer's pixels.
+    let moved = copies.layers.iter().fold(placed, |r, l| r.union(&linked_mask_bounds(l)));
     let fits = |v: i32, d: i32| i32::try_from(i64::from(v) + i64::from(d)).is_ok();
-    if board.is_some() && !(fits(placed.x0, dx) && fits(placed.x1, dx) && fits(placed.y0, dy) && fits(placed.y1, dy)) {
+    if board.is_some() && !(fits(moved.x0, dx) && fits(moved.x1, dx) && fits(moved.y0, dy) && fits(moved.y1, dy)) {
         return Err(bad("the copies would land outside the coordinates a layer can have on that artboard"));
     }
     translate_copies(&mut copies, &ddoc, dx, dy);
