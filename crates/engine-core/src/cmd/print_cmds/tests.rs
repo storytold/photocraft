@@ -298,6 +298,7 @@ fn page_of(channels: usize, data: Vec<u8>, emulsion_down: bool) -> PrintPage {
         description: None,
         label: None,
         emulsion_down,
+        style: PageStyle::default(),
     }
 }
 
