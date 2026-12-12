@@ -140,7 +140,8 @@ pub fn alert(app: &PhotocraftApp, tool: Tool, hidden: bool) -> Option<String> {
     let name = tool_name(app, tool)?;
     // The Blur tool's (#12653), the Art History Brush's (#12638), the Color Replacement tool's (#11924) and the Dodge tool's (#12685) hidden alerts
     // were measured on a layer's pixels only: a hidden mask or channel target keeps the status bar.
-    if hidden && matches!(tool, Tool::Blur | Tool::ArtHistoryBrush | Tool::ColorReplacement | Tool::Dodge) && !pixels_target(&crate::canvas::paint_target(app)) {
+    if hidden && matches!(tool, Tool::Blur | Tool::ArtHistoryBrush | Tool::ColorReplacement | Tool::Dodge) && !pixels_target(&crate::canvas::paint_target(app))
+    {
         return None;
     }
     // In the cases measured for #18505 the Art History Brush's 16-bit alert outranks the hidden, Lock All and group
