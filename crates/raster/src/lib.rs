@@ -185,12 +185,17 @@ impl Tile {
         self.cell.read_error().map_or(Ok(()), Err)
     }
     /// Fallible pixel access for callers that can propagate a scratch read failure.
+    /// A failed reload is returned as it is: no placeholder is built, since allocating one can fail
+    /// (and abort) under the same memory pressure that failed the reload.
     pub fn try_bytes(&self) -> Result<TileBytes<'_>, String> {
-        let bytes = self.bytes();
-        match self.cell.read_error() {
-            Some(error) => Err(error),
-            None => Ok(bytes),
+        let guard = self.cell.read();
+        if let Some(error) = self.cell.read_error() {
+            return Err(error);
         }
+        if guard.is_none() {
+            return Err("a spilled tile could not be read back".to_string());
+        }
+        Ok(TileBytes(guard, Vec::new()))
     }
     /// Tile-local half-open bounds `(x0, y0, x1, y1)` of the pixels that differ from the encoded
     /// pixel `dp` (one pixel of the tile's format), or `None` when every pixel equals it (or `dp`
