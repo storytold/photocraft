@@ -377,7 +377,7 @@ impl<'a> Para<'a> {
         let mut b = lcx.ranged_builder(fcx, &self.ptext, 1.0, false);
         // Paragraph-start style as the default (covers the direction mark and empty
         // paragraphs), then every run piece intersecting this paragraph.
-        for p in style_props(&env.styles[self.si0], env.k, &self.fallback, self.si0 as u32, env.small_caps[self.si0]) {
+        for p in style_props(&env.styles[self.si0], env.k, &self.fallback, self.si0 as u32, env.small_caps[self.si0], env.vertical) {
             b.push_default(p);
         }
         // Paragraph text breaks a word wider than the box at the box edge, as Photoshop
@@ -388,6 +388,11 @@ impl<'a> Para<'a> {
         }
         for ri in self.si0..self.si_end {
             self.push_run_piece(&mut b, ri);
+        }
+        // The direction mark is ours, not the text's: letter spacing (tracking, faux bold's
+        // widening) would give it an advance and start the paragraph late.
+        if !self.prefix.is_empty() {
+            b.push(StyleProperty::LetterSpacing(0.0), 0..self.prefix.len());
         }
         for (range, size) in &self.synthetic_small_caps {
             b.push(StyleProperty::FontSize(*size), range.clone());
@@ -418,7 +423,7 @@ impl<'a> Para<'a> {
             return;
         }
         let range = self.to_ptext(a)..self.to_ptext(z);
-        for p in style_props(&env.styles[ri], env.k, &self.fallback, ri as u32, env.small_caps[ri]) {
+        for p in style_props(&env.styles[ri], env.k, &self.fallback, ri as u32, env.small_caps[ri], env.vertical) {
             b.push(p, range.clone());
         }
         if env.vertical {
