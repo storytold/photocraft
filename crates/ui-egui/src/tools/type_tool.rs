@@ -19,6 +19,7 @@ mod controls;
 mod defaults;
 mod editing;
 mod fonts;
+mod glyph_alternates;
 mod host;
 mod insertion_style;
 mod layout;
@@ -156,6 +157,9 @@ mod unchanged_edit_history_tests;
 
 #[cfg(test)]
 mod vertical_mask_alt_drag_tests;
+
+#[cfg(test)]
+mod shift_click_while_editing_tests;
 
 #[cfg(test)]
 mod special_modes_overlay_tests;

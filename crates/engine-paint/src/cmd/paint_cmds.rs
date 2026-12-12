@@ -147,6 +147,29 @@ fn bucket(s: &mut Session, p: &Value) -> Result<Value> {
     Ok(json!({ "filled": filled }))
 }
 
+/// RGB 32-bit can't draw the 12 modes its dropdown greys (#17531). Lab and Grayscale draw every
+/// mode, also the ones greyed there, so only RGB 32-bit is checked.
+fn check_gradient_mode(s: &Session, mode: FillMode) -> Result<()> {
+    if let FillMode::Blend(blend) = mode
+        && let Some(st) = s.active()
+        && st.doc.mode == photocraft_color::ColorMode::Rgb
+        && st.doc.depth == photocraft_color::SampleType::F32
+    {
+        crate::pixel_fill::check_mode_available("paint.gradient", &st.doc, blend)?;
+    }
+    Ok(())
+}
+
+/// [`check_gradient_mode`] for `paint.gradient`'s params, checked as the command is admitted, so a
+/// refused mode leaves a floating selection floating. Params `gradient` rejects for another reason
+/// pass here and get that error from it.
+pub(crate) fn gradient_mode_refusal(s: &Session, p: &Value) -> Result<()> {
+    match fill_mode(p, "paint.gradient", false) {
+        Ok(mode) => check_gradient_mode(s, mode),
+        Err(_) => Ok(()),
+    }
+}
+
 fn gradient(s: &mut Session, p: &Value) -> Result<Value> {
     let from = point(p, "from").ok_or_else(|| EngineError::BadParams { cmd: "paint.gradient".into(), msg: "missing from".into() })?;
     let to = point(p, "to").ok_or_else(|| EngineError::BadParams { cmd: "paint.gradient".into(), msg: "missing to".into() })?;
@@ -223,6 +246,7 @@ fn gradient(s: &mut Session, p: &Value) -> Result<Value> {
     if mode == FillMode::Behind && target != crate::channel_cmds::Target::Pixels {
         return Err(EngineError::BadParams { cmd: "paint.gradient".into(), msg: "mode `behind` paints only a layer's pixels, not a mask or channel".into() });
     }
+    check_gradient_mode(s, mode)?;
     let dither = b(p, "dither", true); // Photoshop dithers gradients by default (reduces banding).
     let layer = if p.get("layer").is_some() { Some(crate::commands::layer_param(s, p)?) } else { s.active().and_then(|st| st.active_layer) };
     s.edit(step_name(p), |doc, _| {
@@ -365,6 +389,10 @@ pub fn specs() -> Vec<CommandSpec> {
 
 #[cfg(test)]
 mod tests;
+
+#[cfg(test)]
+#[path = "gradient_32bit_modes_tests.rs"]
+mod gradient_32bit_modes_tests;
 
 #[cfg(test)]
 #[path = "gradient_mask_greyed_modes_tests.rs"]

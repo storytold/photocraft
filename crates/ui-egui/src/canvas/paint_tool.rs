@@ -480,7 +480,7 @@ impl CanvasTool for PaintTool<'_> {
             // The Selection Brush's preview follows every pass, not only a move: a press that never
             // moves and a size or hardness key during the drag show before the release (#20340).
             if stroke.tool == Tool::SelectionBrush {
-                crate::selection_brush_preview::feed(app, &stroke.points, stroke.modifiers.alt);
+                crate::selection_brush_preview::feed(app, &stroke.points, stroke.modifiers.alt, stroke.line);
             }
             if hold_due(app, now_ms) {
                 let Some(stroke) = state.stroke.as_mut() else { return };
@@ -521,7 +521,18 @@ impl CanvasTool for PaintTool<'_> {
             let start = stroke.constraint_start();
             let [x, y] = crate::stroke_constraint::constrain(stroke.tool, &mut stroke.constrain, start, last, at, pointer.mods.shift, zoom);
             stroke.pointer_at = Some([x, y]);
-            let moved = stroke.points.last().is_none_or(|p| (p[0] - x).abs() + (p[1] - y).abs() > 0.25);
+            // A connected Selection Brush click keeps its two points while the pointer stays within the
+            // click slop (in document px), so a wobble of a screen pixel at low zoom is still a click.
+            let connected_click = stroke.tool == Tool::SelectionBrush && stroke.line && stroke.points.len() == 2;
+            let moved = stroke.points.last().is_none_or(|p| {
+                if connected_click {
+                    let reach = (f64::from(cx.slop) / f64::from(zoom.max(0.01))).max(0.25);
+                    let (dx, dy) = (p[0] - x, p[1] - y);
+                    dx * dx + dy * dy > reach * reach
+                } else {
+                    (p[0] - x).abs() + (p[1] - y).abs() > 0.25
+                }
+            });
             if moved || hold_due(app, now_ms) {
                 push_point(app, stroke, [x, y]);
             }
@@ -534,7 +545,7 @@ impl CanvasTool for PaintTool<'_> {
             // paints on release, a live stroke that could not start) shows its footprint trail.
             if stroke.tool == Tool::SelectionBrush {
                 // The selection it will commit, not a trail (#20340).
-                crate::selection_brush_preview::feed(app, &stroke.points, stroke.modifiers.alt);
+                crate::selection_brush_preview::feed(app, &stroke.points, stroke.modifiers.alt, stroke.line);
             } else if !(strokes_live(stroke.tool) && app.live_stroke.is_some()) {
                 crate::stroke_trail::feed(app, stroke.tool, &stroke.points);
             }
@@ -579,7 +590,20 @@ impl CanvasTool for PaintTool<'_> {
                 // The release point snaps like the press did, so a click that never moved adds no
                 // second point: it paints its one dab.
                 let (x, y) = snap_aliased_tip(app, stroke.tool, x, y);
-                if stroke.points.last().is_none_or(|p| p[0] != x || p[1] != y) {
+                // The connected Selection Brush click already has an anchor and the press.
+                // Keep that endpoint for a release within the click slop of the press (at least the small
+                // movement the drag path ignores), so a wobble of a screen pixel at low zoom is still a click.
+                let connected_click = stroke.tool == Tool::SelectionBrush && stroke.line && stroke.points.len() == 2;
+                let click_reach = (f64::from(cx.slop) / f64::from(zoom.max(0.01))).max(0.25);
+                let append_release = stroke.points.last().is_none_or(|p| {
+                    if connected_click {
+                        let (dx, dy) = (p[0] - x, p[1] - y);
+                        dx * dx + dy * dy > click_reach * click_reach
+                    } else {
+                        p[0] != x || p[1] != y
+                    }
+                });
+                if append_release {
                     let pressure = stroke.points.last().map_or(1.0, |p| p[2]);
                     stroke.points.push([x, y, pressure]);
                     app.stylus.record_point();
