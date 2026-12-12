@@ -352,6 +352,11 @@ impl ActionHistoryContinuation {
     }
 }
 
+/// Publish the completed prefix of a live-document Batch while its desktop prompt waits.
+pub(crate) fn suspend_document_history(s: &mut Session) -> Option<ActionHistoryContinuation> {
+    s.action_history.as_ref().is_some_and(|group| group.external).then(|| ActionHistoryContinuation::capture(s))
+}
+
 /// Publish the completed prefix, then release the active scope while a dialog is open.
 pub fn suspend_history(s: &mut Session) -> Option<ActionHistoryContinuation> {
     if s.recording.playing != 1 {

@@ -313,3 +313,91 @@ fn stop_for_errors_a_refused_desktop_batch_leaves_no_question_behind() {
     assert!(!parked, "the refused Batch's opt-in leaked into the next one, which parked on a question no one answers");
     assert_eq!(result["asked"], json!(null), "an un-armed Batch keeps the stop-at-first-failure answer");
 }
+
+/// Fill the desktop tabs with two failures separated by a document the same action can edit.
+fn opened_files_fixture(h: &mut Harness<'_, Box<PhotocraftApp>>, all_good: bool) -> serde_json::Value {
+    let app = h.state_mut();
+    app.session.close_and_release(0);
+    app.session.prefs.edit(|p| p.actions.create_single_history_state = true);
+    for (name, succeeds) in [("First failed input", false), ("First good input", true), ("Second failed input", false), ("Last good input", true)] {
+        app.session.execute("file.new", json!({"name": name, "width": 12, "height": 12})).unwrap();
+        if succeeds || all_good {
+            app.session.execute("layer.new.layer", json!({"name": "Batch target"})).unwrap();
+        }
+    }
+    app.sync_views();
+    json!({
+        "source":"open",
+        "stopOnError":true,
+        "steps":[["layer.select",{"layer":"Batch target"}],["layer.new.layer",{"name":"Batch result"}]]
+    })
+}
+
+fn visited_opened_files<'a>(h: &'a Harness<'_, Box<PhotocraftApp>>) -> Vec<&'a str> {
+    h.state().session.documents().iter().filter(|s| s.doc.layers.iter().any(|layer| layer.name == "Batch result")).map(|s| s.doc.name.as_str()).collect()
+}
+
+#[test]
+fn opened_files_continue_reaches_the_next_input_and_can_ask_again() {
+    let mut h = app_harness();
+    let params = opened_files_fixture(&mut h, false);
+    let reply = h.state_mut().run("file.automate.batch", params).unwrap();
+    assert_eq!(reply["pending"], true);
+    frames_until(&mut h, 1, |h| {
+        matches!(h.state().session.opened_batch_question(), Some(photocraft_engine::jobs::BatchQuestion::Failure { input, .. }) if input == "First failed input")
+            && h.query_by_label("Continue").is_some()
+    });
+    assert!(visited_opened_files(&h).is_empty(), "later tabs wait for the first answer");
+
+    h.key_press(egui::Key::Enter);
+    frames_until(&mut h, 1, |h| {
+        matches!(h.state().session.opened_batch_question(), Some(photocraft_engine::jobs::BatchQuestion::Failure { input, .. }) if input == "Second failed input")
+            && h.query_by_label("Continue").is_some()
+    });
+    assert_eq!(visited_opened_files(&h), ["First good input"]);
+
+    h.get_by_label("Stop").click();
+    frames_until(&mut h, 1, |h| h.query_by_label(STOP_CONFIRM).is_some());
+    assert_eq!(visited_opened_files(&h), ["First good input"], "the second prompt still holds the remaining inputs");
+    h.get_by_label("Continue").click();
+    frames_until(&mut h, 1, |h| h.state().session.opened_batch_question().is_none());
+    assert_eq!(visited_opened_files(&h), ["First good input", "Last good input"]);
+    let session = &h.state().session;
+    assert_eq!(session.active().unwrap().doc.name, "Last good input", "the run restores its original active document");
+    assert_eq!(session.documents()[1].doc.layers.iter().filter(|l| l.name == "Batch result").count(), 1, "resuming never reruns the completed document");
+}
+
+#[test]
+fn opened_files_can_stop_and_keeps_the_synchronous_automation_route() {
+    let mut h = app_harness();
+    let params = opened_files_fixture(&mut h, false);
+    let reply = h.state_mut().run("file.automate.batch", params.clone()).unwrap();
+    assert_eq!(reply["pending"], true);
+    frames_until(&mut h, 1, |h| h.query_by_label("Stop").is_some());
+    h.get_by_label("Stop").click();
+    frames_until(&mut h, 1, |h| h.query_by_label(STOP_CONFIRM).is_some());
+    h.key_press(egui::Key::Enter);
+    frames_until(&mut h, 1, |h| h.state().session.opened_batch_question().is_none());
+    assert!(visited_opened_files(&h).is_empty());
+
+    let ctx = h.ctx.clone();
+    let (req, _rx) = crate::ControlRequest::new("ui.menu.invoke", json!({"command":"file.automate.batch","params":params,"wait":false}));
+    let crate::control::Reply::Done(control) = crate::control::handle(h.state_mut(), &ctx, &req) else {
+        panic!("a control-channel batch responds synchronously")
+    };
+    assert_eq!(control["result"]["stopped"], "First failed input");
+    assert_eq!(control["result"]["errors"].as_array().map(Vec::len), Some(1));
+    assert!(h.state().session.opened_batch_question().is_none());
+    assert!(visited_opened_files(&h).is_empty());
+}
+
+#[test]
+fn opened_files_without_a_failure_never_waits_for_a_prompt() {
+    let mut h = app_harness();
+    let params = opened_files_fixture(&mut h, true);
+    let result = h.state_mut().run("file.automate.batch", params).unwrap();
+    assert_eq!(result["documents"], 4);
+    assert_eq!(visited_opened_files(&h).len(), 4);
+    h.run_steps(3);
+    assert!(!h.state().framework.dialogs.is_open::<StandardPrompt>());
+}

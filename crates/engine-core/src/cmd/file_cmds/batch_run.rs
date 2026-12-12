@@ -1001,43 +1001,28 @@ pub(super) fn batch(s: &mut Session, p: &Value) -> Result<Value> {
     };
     if source == "open" {
         let save = SaveOpts::from_params(s, p, cmd)?;
-        // A caller's recording index belongs to its original library, not an embedded namespace.
-        // As in ordinary named playback, suspend it while executing and restore the Batch owner.
-        let previous_recording = if named {
-            crate::actions_cmds::flush_recording(s)?;
-            s.recording.target.take()
-        } else {
-            None
+        let questions = std::mem::take(&mut s.jobs.batch_failure_questions)
+            && policy.stop_on_error
+            && !nested
+            && s.recording.script_depth == 0
+            && s.authorize.is_none()
+            && s.action_history.is_none();
+        if questions && s.jobs.opened_batch.is_some() {
+            return Err(EngineError::Other("an Opened Files batch is already waiting for an answer".into()));
+        }
+        let batch = OpenedBatch::new(s, p, &output, &format, &policy, save)?;
+        let started = OpenedBatchRun {
+            batch,
+            steps,
+            action_name,
+            playback: run,
+            called: actions.called,
+            named,
+            history: None,
+            document_path: crate::doc_path::current(),
         };
-        // Swap only the execution context (the playback counters and the actions playback calls);
-        // the user's list, the recorder and the script counters stay.
-        let previous_playing = std::mem::replace(&mut s.recording.playing, run.playing);
-        let previous_stack = std::mem::replace(&mut s.recording.playback_stack, run.playback_stack);
-        let previous_steps = std::mem::replace(&mut s.recording.playback_steps, run.playback_steps);
-        // The nesting depth and shared budget of the levels above travel with the run too.
-        let previous_shared = std::mem::replace(&mut s.recording.budget_shared, run.budget_shared);
-        let previous_depth = std::mem::replace(&mut s.recording.batch_depth, run.batch_depth);
-        let previous_called = std::mem::replace(&mut s.actions_mut().called, actions.called);
-        let owns_history = s.action_history.is_none() && s.prefs().actions.create_single_history_state;
-        if owns_history {
-            crate::actions_cmds::begin_document_history(s, &action_name);
-        }
-        let result = batch_open_documents(s, &steps, p, &output, &format, &policy, save);
-        if owns_history {
-            crate::actions_cmds::finish_document_history(s);
-        }
-        s.recording.playing = previous_playing;
-        s.recording.playback_stack = previous_stack;
-        s.recording.budget_shared = previous_shared;
-        s.recording.batch_depth = previous_depth;
-        s.actions_mut().called = previous_called;
-        if previous_playing == 0 && !previous_shared {
-            s.recording.playback_steps = previous_steps;
-        }
-        if named {
-            s.recording.target = previous_recording;
-        }
-        return result;
+        let progress = started.drive(s, questions)?;
+        return Ok(s.keep_opened_batch(progress));
     }
     let check_duplicates = recorded_output_guard(p);
     // A folder input the opener will refuse fails before its action starts, so it takes no serial.
@@ -1307,68 +1292,213 @@ fn recorded_output_guard(p: &Value) -> bool {
         || p.get("namingComponents").is_some_and(|value| !value.is_null())
 }
 
-/// Source: Opened Files runs on the live documents, so edits remain in their histories.
-/// Documents are identified before playback; a step that closes or reorders tabs cannot make
-/// the next input silently become a different document.
-fn batch_open_documents(
-    s: &mut Session,
-    steps: &[(String, Value)],
-    p: &Value,
-    output: &str,
-    format: &str,
-    policy: &BatchPolicy,
+/// Live-document playback stays on the caller's thread. Only the desktop can retain
+/// this state after a failed document and resume it from a prompt answer.
+struct OpenedBatchRun {
+    batch: OpenedBatch,
+    steps: Vec<(String, Value)>,
+    action_name: String,
+    playback: crate::ActionRecording,
+    called: Option<crate::actions_cmds::ActionList>,
+    named: bool,
+    history: Option<crate::action_history::ActionHistoryContinuation>,
+    document_path: Option<std::path::PathBuf>,
+}
+
+pub(crate) struct PausedOpenedBatch {
+    run: OpenedBatchRun,
+    input: String,
+    message: String,
+}
+
+enum OpenedBatchProgress {
+    Done(Value),
+    Paused(Box<PausedOpenedBatch>),
+}
+
+impl OpenedBatchRun {
+    fn drive(self, s: &mut Session, questions: bool) -> Result<OpenedBatchProgress> {
+        let Self { mut batch, steps, action_name, mut playback, mut called, named, history, document_path } = self;
+        let _document = crate::doc_path::scope(document_path.as_deref());
+        // Flush against the caller's library, before installing Batch's called-action namespace.
+        if named {
+            crate::actions_cmds::flush_recording(s)?;
+        }
+        let owns_history = history.is_some() || (s.action_history.is_none() && s.prefs().actions.create_single_history_state);
+        if let Some(history) = history {
+            history.resume(s)?;
+        } else if owns_history {
+            crate::actions_cmds::begin_document_history(s, &action_name);
+        }
+        let previous_recording = if named { s.recording.target.take() } else { None };
+        let previous_playing = std::mem::replace(&mut s.recording.playing, playback.playing);
+        std::mem::swap(&mut s.recording.playback_stack, &mut playback.playback_stack);
+        std::mem::swap(&mut s.recording.playback_steps, &mut playback.playback_steps);
+        let previous_shared = std::mem::replace(&mut s.recording.budget_shared, playback.budget_shared);
+        let previous_depth = std::mem::replace(&mut s.recording.batch_depth, playback.batch_depth);
+        std::mem::swap(&mut s.actions_mut().called, &mut called);
+
+        let failure = if batch.policy.stop_on_error {
+            batch.advance_until_failure(s, &steps)
+        } else {
+            while batch.advance(s, &steps).is_some() {}
+            None
+        };
+        let progress = match failure {
+            Some((input, message)) if questions => {
+                let history = if owns_history { crate::action_history::suspend_document_history(s) } else { None };
+                Err((batch, input, message, history))
+            }
+            failure => {
+                let result = batch.finish(s, failure.map(|(input, _)| input));
+                if owns_history {
+                    crate::actions_cmds::finish_document_history(s);
+                }
+                Ok(result)
+            }
+        };
+        s.recording.playing = previous_playing;
+        std::mem::swap(&mut s.recording.playback_stack, &mut playback.playback_stack);
+        if previous_playing == 0 && !previous_shared {
+            std::mem::swap(&mut s.recording.playback_steps, &mut playback.playback_steps);
+        }
+        s.recording.budget_shared = previous_shared;
+        s.recording.batch_depth = previous_depth;
+        std::mem::swap(&mut s.actions_mut().called, &mut called);
+        if named {
+            s.recording.target = previous_recording;
+        }
+        Ok(match progress {
+            Ok(result) => OpenedBatchProgress::Done(result),
+            Err((batch, input, message, history)) => {
+                let run = Self { batch, steps, action_name, playback, called, named, history, document_path };
+                OpenedBatchProgress::Paused(Box::new(PausedOpenedBatch { run, input, message }))
+            }
+        })
+    }
+}
+
+impl Session {
+    fn keep_opened_batch(&mut self, progress: OpenedBatchProgress) -> Value {
+        match progress {
+            OpenedBatchProgress::Done(result) => result,
+            OpenedBatchProgress::Paused(waiting) => {
+                self.jobs.opened_batch = Some(waiting);
+                json!({"pending": true})
+            }
+        }
+    }
+
+    /// The failure in an Opened Files run launched by the interactive Batch dialog.
+    pub fn opened_batch_question(&self) -> Option<crate::jobs::BatchQuestion> {
+        let paused = self.jobs.opened_batch.as_ref()?;
+        Some(crate::jobs::BatchQuestion::Failure { input: paused.input.clone(), message: paused.message.clone() })
+    }
+
+    /// Resolve the paused failure. Continue runs only the remaining original tabs.
+    pub fn answer_opened_batch(&mut self, continue_next: bool) -> Option<Result<Value>> {
+        let paused = self.jobs.opened_batch.take()?;
+        let before = self.active_layer_stamp();
+        let PausedOpenedBatch { run, input, .. } = *paused;
+        let result =
+            if continue_next { run.drive(self, true).map(|progress| self.keep_opened_batch(progress)) } else { Ok(run.batch.finish(self, Some(input))) };
+        self.note_layer_change(before);
+        Some(result)
+    }
+}
+
+/// The planned identities, completed writes and results of one Opened Files run.
+/// The command still takes every turn in order, and finalizes once after the last turn or Stop.
+struct OpenedBatch {
+    originals: Vec<(u64, String, String)>,
+    previous: Option<u64>,
+    planned: Option<Vec<String>>,
+    format: String,
+    policy: BatchPolicy,
     save: SaveOpts,
-) -> Result<Value> {
-    let originals: Vec<(u64, String, String)> = s
-        .documents()
-        .iter()
-        .map(|state| {
-            let path = state.path.clone().unwrap_or_else(|| format!("{}.psd", state.doc.name));
-            (state.doc.id.0, state.doc.name.clone(), path)
+    files: Vec<String>,
+    errors: Vec<Value>,
+    done: usize,
+    written: OutputClaims,
+    check_duplicates: bool,
+}
+
+impl OpenedBatch {
+    fn new(s: &Session, p: &Value, output: &str, format: &str, policy: &BatchPolicy, save: SaveOpts) -> Result<Self> {
+        let originals: Vec<(u64, String, String)> = s
+            .documents()
+            .iter()
+            .map(|state| {
+                let path = state.path.clone().unwrap_or_else(|| format!("{}.psd", state.doc.name));
+                (state.doc.id.0, state.doc.name.clone(), path)
+            })
+            .collect();
+        if originals.is_empty() {
+            return Err(EngineError::NoDocument);
+        }
+        let previous = s.active().map(|state| state.doc.id.0);
+        let virtual_inputs: Vec<BatchInput> = originals.iter().map(|(_, _, path)| BatchInput { path: path.clone(), rel_dir: String::new() }).collect();
+        let planned = if output.is_empty() {
+            None
+        } else {
+            let named = batch_naming::plan(&virtual_inputs, output, format, p)?;
+            Some(match named {
+                Some(paths) => paths,
+                None => virtual_inputs
+                    .iter()
+                    .map(|input| {
+                        let ext = if format == "same" { same_format(&input.path) } else { format.trim_start_matches('.').to_ascii_lowercase() };
+                        join(output, &format!("{}.{ext}", stem(&input.path)))
+                    })
+                    .collect(),
+            })
+        };
+        // As for a folder: no result may replace another open document's file.
+        #[cfg(not(target_arch = "wasm32"))]
+        if let Some(paths) = &planned {
+            let plan: Vec<(String, String)> = originals.iter().map(|(_, _, path)| path.clone()).zip(paths.iter().cloned()).collect();
+            validate_flat_outputs(&plan)?;
+        }
+        validate_error_log(policy, originals.iter().map(|(_, _, path)| path.clone()), planned.iter().flat_map(|paths| paths.iter().cloned()))?;
+        Ok(Self {
+            originals,
+            previous,
+            planned,
+            format: format.to_owned(),
+            policy: policy.clone(),
+            save,
+            files: Vec::new(),
+            errors: Vec::new(),
+            done: 0,
+            written: OutputClaims::default(),
+            check_duplicates: recorded_output_guard(p),
         })
-        .collect();
-    if originals.is_empty() {
-        return Err(EngineError::NoDocument);
     }
-    let previous = s.active().map(|state| state.doc.id.0);
-    let virtual_inputs: Vec<BatchInput> = originals.iter().map(|(_, _, path)| BatchInput { path: path.clone(), rel_dir: String::new() }).collect();
-    let planned = if output.is_empty() {
+
+    fn advance_until_failure(&mut self, s: &mut Session, steps: &[(String, Value)]) -> Option<(String, String)> {
+        while let Some(turn) = self.advance(s, steps) {
+            if let Err(failure) = turn {
+                return Some(failure);
+            }
+        }
         None
-    } else {
-        let named = batch_naming::plan(&virtual_inputs, output, format, p)?;
-        Some(match named {
-            Some(paths) => paths,
-            None => virtual_inputs
-                .iter()
-                .map(|input| {
-                    let ext = if format == "same" { same_format(&input.path) } else { format.trim_start_matches('.').to_ascii_lowercase() };
-                    join(output, &format!("{}.{ext}", stem(&input.path)))
-                })
-                .collect(),
-        })
-    };
-    // As for a folder: no result may replace another open document's file.
-    #[cfg(not(target_arch = "wasm32"))]
-    if let Some(paths) = &planned {
-        let plan: Vec<(String, String)> = originals.iter().map(|(_, _, path)| path.clone()).zip(paths.iter().cloned()).collect();
-        validate_flat_outputs(&plan)?;
     }
-    validate_error_log(policy, originals.iter().map(|(_, _, path)| path.clone()), planned.iter().flat_map(|paths| paths.iter().cloned()))?;
-    let mut files = Vec::new();
-    let mut errors = Vec::new();
-    let mut stopped = None;
-    let mut done = 0;
-    let mut written = OutputClaims::default();
-    let check_duplicates = recorded_output_guard(p);
-    for (index, (id, name, path)) in originals.iter().enumerate() {
+
+    /// Executes one original document. A later call starts at the next identity.
+    fn advance(&mut self, s: &mut Session, steps: &[(String, Value)]) -> Option<std::result::Result<(), (String, String)>> {
+        let index = self.done;
+        let (id, name, path) = self.originals.get(index)?;
+        self.done += 1;
         // The document a recorded Save / Save As marked as saved, with its earlier saved
         // revision: when Batch then writes nothing, it reads as changed again.
         let mut marked: Option<(u64, u64)> = None;
         let result = (|| -> std::result::Result<(), FileFailure> {
             // A rejected destination cannot edit the next document either.
-            if check_duplicates && let Some(paths) = &planned {
+            if self.check_duplicates
+                && let Some(paths) = &self.planned
+            {
                 let out = paths.get(index).ok_or_else(|| EngineError::Other("batch output plan is incomplete".into()))?;
-                written.check(out).map_err(EngineError::Other)?;
+                self.written.check(out).map_err(EngineError::Other)?;
             }
             let position = s.documents().iter().position(|state| state.doc.id.0 == *id).ok_or(EngineError::NoDocument)?;
             s.set_active(position);
@@ -1380,7 +1510,7 @@ fn batch_open_documents(
                     let state = s.active_mut().ok_or(EngineError::NoDocument)?;
                     saved = Some(state.doc.clone());
                     // With no destination nothing is written, so the document stays changed.
-                    if command != "file.saveACopy" && planned.is_some() {
+                    if command != "file.saveACopy" && self.planned.is_some() {
                         if marked.is_none() {
                             marked = Some((state.doc.id.0, state.saved_revision));
                         }
@@ -1394,20 +1524,19 @@ fn batch_open_documents(
                     return Err(FileFailure { error: EngineError::Other(error), result: Some(response) });
                 }
             }
-            let Some(paths) = &planned else { return Ok(()) };
+            let Some(paths) = &self.planned else { return Ok(()) };
             let out = paths.get(index).ok_or_else(|| EngineError::Other("batch output plan is incomplete".into()))?;
             let doc = match saved {
                 Some(saved) if s.active().is_some_and(|state| state.doc.id == saved.id) => s.active().ok_or(EngineError::NoDocument)?.doc.clone(),
                 Some(saved) => saved,
                 None => s.documents().iter().find(|state| state.doc.id.0 == *id).ok_or(EngineError::NoDocument)?.doc.clone(),
             };
-            let ext = if format == "same" { same_format(path) } else { format.trim_start_matches('.').to_ascii_lowercase() };
-            save_doc_as(&doc, out, &ext, save)?;
-            written.record(out, path);
-            files.push(out.clone());
+            let ext = if self.format == "same" { same_format(path) } else { self.format.trim_start_matches('.').to_ascii_lowercase() };
+            save_doc_as(&doc, out, &ext, self.save)?;
+            self.written.record(out, path);
+            self.files.push(out.clone());
             Ok(())
         })();
-        done = index + 1;
         if result.is_err()
             && let Some((doc, revision)) = marked
             && let Some(position) = s.documents().iter().position(|state| state.doc.id.0 == doc)
@@ -1418,27 +1547,29 @@ fn batch_open_documents(
             }
         }
         if let Err(error) = result {
-            errors.push(error.value("document", name));
-            if policy.stop_on_error {
-                stopped = Some(name.clone());
-                break;
-            }
+            self.errors.push(error.value("document", name));
+            return Some(Err((name.clone(), error.error.to_string())));
         }
+        Some(Ok(()))
     }
-    if let Some(id) = previous
-        && let Some(position) = s.documents().iter().position(|state| state.doc.id.0 == id)
-    {
-        s.set_active(position);
+
+    fn finish(self, s: &mut Session, stopped: Option<String>) -> Value {
+        if let Some(id) = self.previous
+            && let Some(position) = s.documents().iter().position(|state| state.doc.id.0 == id)
+        {
+            s.set_active(position);
+        }
+        let log_failure = error_log_failure(self.policy.error_log.as_deref(), &self.errors);
+        let skipped = self.originals.iter().skip(self.done).map(|(_, name, _)| name.clone()).collect();
+        let mut result =
+            batch_outcome(self.files, self.errors, stopped.map(|at| (at, skipped)), self.policy.error_log.as_deref().filter(|_| log_failure.is_none()));
+        if let Some(error) = log_failure {
+            result["errorLogError"] = json!(error);
+        }
+        result["documents"] = json!(self.originals.len());
+        mark_script_limit(s, &mut result);
+        result
     }
-    let log_failure = error_log_failure(policy.error_log.as_deref(), &errors);
-    let skipped = originals.iter().skip(done).map(|(_, name, _)| name.clone()).collect();
-    let mut result = batch_outcome(files, errors, stopped.map(|at| (at, skipped)), policy.error_log.as_deref().filter(|_| log_failure.is_none()));
-    if let Some(error) = log_failure {
-        result["errorLogError"] = json!(error);
-    }
-    result["documents"] = json!(originals.len());
-    mark_script_limit(s, &mut result);
-    Ok(result)
 }
 
 /// A Batch run from a script charges each step it executes to the script's total, as nested
