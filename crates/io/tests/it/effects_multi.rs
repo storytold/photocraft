@@ -81,3 +81,48 @@ fn joined_shape_components_roundtrip() {
     let m = max_diff(&d, &back);
     assert!(m <= 1.0 / 255.0 + 1e-5, "render changed by {m}");
 }
+
+/// A legacy `lrFX` drop shadow, as Photoshop writes beside `lfx2` (version 0, one `dsdw` record).
+fn legacy_drop_shadow() -> Vec<u8> {
+    let mut d = vec![0, 0, 0, 1];
+    d.extend_from_slice(b"8BIMdsdw");
+    let mut rec = Vec::new();
+    rec.extend_from_slice(&2u32.to_be_bytes());
+    rec.extend_from_slice(&(7u32 << 16).to_be_bytes());
+    rec.extend_from_slice(&0u32.to_be_bytes());
+    rec.extend_from_slice(&(90u32 << 16).to_be_bytes());
+    rec.extend_from_slice(&(4u32 << 16).to_be_bytes());
+    rec.extend_from_slice(&[0, 0, 0xff, 0xff, 0, 0, 0, 0, 0, 0]);
+    rec.extend_from_slice(b"8BIMmul ");
+    rec.extend_from_slice(&[1, 1, 128]);
+    rec.extend_from_slice(&[0; 10]);
+    d.extend_from_slice(&(rec.len() as u32).to_be_bytes());
+    d.extend(rec);
+    d
+}
+
+/// #23841: a layer read with `lfx2` and a legacy `lrFX` (as Photoshop saves its effects) keeps the
+/// `lrFX` while its effects are unchanged; once its style is cleared, the saved file reads back
+/// with no effects, not with the old `lrFX` ones.
+#[test]
+fn a_cleared_style_does_not_come_back_from_the_legacy_effects_block() {
+    let mut d = Document::with_background("t", Size::new(64, 48), ColorMode::Rgb, SampleType::U8, Color::WHITE);
+    let mut l = Layer::raster("art", PixelFormat::RGBA8);
+    l.surface_mut().unwrap().fill_rect(Rect::new(20, 14, 44, 34), &[0.8, 0.2, 0.1, 1.0]);
+    l.effects.items = vec![Effect::default_drop_shadow(), stroke(3.0, StrokePosition::Outside, FxPaint::Color(Color::rgb(0.0, 0.0, 0.0)), 1.0)];
+    d.layers.push(l);
+    // As a Photoshop file reads: effects from `lfx2` (kept as read), the legacy block beside them.
+    let mut read = roundtrip(&d);
+    assert!(read.layers[1].effects.psd_raw.is_some(), "the layer keeps the lfx2 it was read with");
+    read.layers[1].psd_blocks.push((*b"lrFX", std::sync::Arc::new(legacy_drop_shadow())));
+    let read = read;
+    let legacy = |doc: &Document| doc.layers[1].psd_blocks.iter().any(|(k, _)| k == b"lrFX");
+    assert_eq!(read.layers[1].effects.items.len(), 2);
+    assert!(legacy(&roundtrip(&read)), "an unchanged style keeps its legacy block");
+
+    let mut cleared = read.clone();
+    cleared.layers[1].effects = Effects { enabled: true, ..Default::default() };
+    let back = roundtrip(&cleared);
+    assert_eq!(back.layers[1].effects.items, Vec::<Effect>::new(), "no effects after Clear Layer Style");
+    assert!(!legacy(&back), "the stale legacy block is not written back");
+}
