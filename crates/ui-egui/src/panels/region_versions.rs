@@ -174,7 +174,7 @@ pub(crate) fn title_bar(app: &PhotocraftApp) -> u64 {
 /// Size it samples at, the Crop tool's frame size, Gradient drag readings, the Zoom hint inputs and whether the Type tool has a text edit open;
 /// the Clone Source panel the pairing at the last hover point, the
 /// Modifier Keys panel the latched keys, which their use releases, the Properties panel the colour its well's open
-/// Color Picker previews, the answer that picker left and whether a job holds the active document, the Histogram the adjustment preview it counts and the
+/// Color Picker previews, the answer it left, the live transform box, and whether a job holds the active document, the Histogram the adjustment preview it counts and the
 /// histograms its worker lands (`histogram_panel::update`, with no command). Brush
 /// Settings and Brushes show the brush and its presets; Color, Swatches, Gradients and the Gradient Editor show the
 /// colours, and so do Properties (a shape layer's fill and stroke swatches, a gradient fill's Foreground and
@@ -233,6 +233,7 @@ pub(crate) fn panel(app: &PhotocraftApp, id: &str) -> u64 {
                 colours(app),
                 text_target(app),
                 crate::type_tool::families_key(),
+                crate::transform_tool::bar_key(app),
                 app.session.active_job().is_some(),
             ),
         ),
