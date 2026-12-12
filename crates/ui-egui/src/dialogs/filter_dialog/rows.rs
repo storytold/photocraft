@@ -357,22 +357,25 @@ fn order_row(key: &str, label: Label, default: &str) -> Param {
 }
 
 /// Writes a picked choice as the command's `lut` / `file` parameters; the loaded LUT already held is no pick.
+///
+/// A new pick also drops a recorded step's Data Encoding and Lut Format: they describe that step's data, and the
+/// dialog does not show them (#14420).
 fn set_lut_choice(fields: &mut DialogFields, choice: &LutChoice) {
     let clear = |fields: &mut DialogFields, keys: &[&str]| keys.iter().for_each(|key| drop(fields.remove(key)));
     fields.remove(LUT_ERROR);
     match choice {
         LutChoice::None => {
             fields.set("lut", "none");
-            clear(fields, &["file", "data", "fileName", LUT_SIZE, LUT_PICKED]);
+            clear(fields, &["file", "data", "fileName", LUT_SIZE, LUT_PICKED, "dataEncoding", "lutFormat"]);
         }
         LutChoice::Builtin(id) => {
             fields.set("lut", *id);
-            clear(fields, &["file", "data", "fileName", LUT_SIZE, LUT_PICKED]);
+            clear(fields, &["file", "data", "fileName", LUT_SIZE, LUT_PICKED, "dataEncoding", "lutFormat"]);
         }
         LutChoice::Folder(path) => {
             fields.set("lut", "none");
             fields.set("file", path.to_string_lossy().into_owned());
-            clear(fields, &["data", "fileName", LUT_SIZE, LUT_PICKED]);
+            clear(fields, &["data", "fileName", LUT_SIZE, LUT_PICKED, "dataEncoding", "lutFormat"]);
         }
         _ => {}
     }
@@ -395,9 +398,16 @@ pub(crate) fn take_loaded_lut(fields: &mut DialogFields, lut: &craft::cms::lutfi
 /// The picker is a `Param::custom` row and the spec's `lut` choice row is dropped, so none of those keys is ever
 /// remembered: an OK with a built-in look or a LUT file leaves the next opening at "no LUT", as the reference
 /// application does (#14422). The rows that are remembered, Dither and Interpolation, come back as OK'd.
+///
+/// The dialog shows the 3D LUT File row, Dither and Preview, as the reference application's does (#14420):
+/// Interpolation, Data, Data Encoding, File Name and Lut Format are rows that are never shown, so their values, a
+/// recorded step's and a script's included, still reach the command.
 fn color_lookup(app: &PhotocraftApp, params: &mut Vec<Param>) {
     let at = params.iter().position(|p| p.key == "lut").unwrap_or(params.len());
     params.retain(|p| !matches!(p.key.as_str(), "lut" | "file"));
+    for p in params.iter_mut().filter(|p| matches!(p.key.as_str(), "interpolation" | "data" | "dataEncoding" | "fileName" | "lutFormat")) {
+        p.shown = false;
+    }
     let folder = Some(app.session.prefs().file_handling.lut_folder.clone()).filter(|f| !f.is_empty()).map(PathBuf::from);
     // PLAN: `craft::cms` needs the umbrella's `cms` feature in crates/ui-egui/Cargo.toml (as `panels/adjust_ui.rs`).
     // The folder is read from the preferences here: `__lutFolder` cannot be a `DialogFields` key.
@@ -423,7 +433,7 @@ fn color_lookup(app: &PhotocraftApp, params: &mut Vec<Param>) {
         }
         out.edit.response
     })
-    .companions(["file", "data", "fileName"]);
+    .companions(["file", "data", "fileName", "interpolation", "dataEncoding", "lutFormat"]);
     params.insert(at.min(params.len()), row);
     for (key, label, default) in [("dataOrder", Label::from(tl!("Data Order")), "rgb"), ("tableOrder", Label::from(tl!("Table Order")), "bgr")] {
         if let Some(p) = params.iter_mut().find(|p| p.key == key) {
