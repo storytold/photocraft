@@ -106,3 +106,23 @@ fn print_one_copy_keeps_separations_on_a_cmyk_document() {
     assert_eq!(result["color"]["colorHandling"], "separations");
     assert!(String::from_utf8_lossy(&std::fs::read(&path).unwrap()).contains("/Count 4"));
 }
+
+#[test]
+fn a_remembered_profile_is_kept_and_a_null_or_empty_one_falls_back_to_the_default() {
+    for (remembered, used) in
+        [(json!("coated-gracol"), json!("coated-gracol")), (Value::Null, json!(DEFAULT_PRINTER_PROFILE)), (json!(""), json!(DEFAULT_PRINTER_PROFILE))]
+    {
+        let mut settings = json!({"colorHandling": "separations", "printerProfile": remembered});
+        fit_color_handling(&mut settings, true);
+        assert_eq!(settings["colorHandling"], "separations");
+        fit_color_handling(&mut settings, false);
+        assert_eq!(settings["colorHandling"], "photocraftManages");
+        assert_eq!(settings["printerProfile"], used);
+    }
+    let mut session = crate::session();
+    session.execute("file.new", json!({"width": 5, "height": 4, "mode": "cmyk"})).unwrap();
+    session.execute("file.print", json!({"colorHandling": "separations", "printerProfile": null, "dryRun": true})).unwrap();
+    session.execute("file.new", json!({"width": 5, "height": 4, "mode": "rgb"})).unwrap();
+    let result = session.execute("file.printOneCopy", json!({"dryRun": true})).unwrap();
+    assert_eq!(result["color"]["printerProfile"], DEFAULT_PRINTER_PROFILE);
+}

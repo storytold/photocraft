@@ -1392,14 +1392,18 @@ pub const DEFAULT_PRINTER_PROFILE: &str = "coated-cmyk";
 
 /// Separations print only a CMYK document. Remembered settings that chose them fall back to
 /// PhotoCraft Manages Colors on any other document, for Print One Copy as for the Print dialog
-/// (#23552), with the dialog's default printer profile when none was remembered.
+/// (#23552), with the dialog's default printer profile when none (or no usable name) was
+/// remembered: separations ignore the profile, so it may have been null or empty.
 pub fn fit_color_handling(settings: &mut Value, cmyk: bool) {
     if cmyk || settings.get("colorHandling").and_then(Value::as_str) != Some("separations") {
         return;
     }
+    let named = settings.get("printerProfile").and_then(Value::as_str).is_some_and(|v| !v.trim().is_empty());
     if let Some(o) = settings.as_object_mut() {
         o.insert("colorHandling".into(), json!("photocraftManages"));
-        o.entry("printerProfile").or_insert_with(|| json!(DEFAULT_PRINTER_PROFILE));
+        if !named {
+            o.insert("printerProfile".into(), json!(DEFAULT_PRINTER_PROFILE));
+        }
     }
 }
 
