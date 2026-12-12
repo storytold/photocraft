@@ -7,7 +7,7 @@ use craft::behavior::kurbo::Size;
 use craft::host::target::WindowState;
 use craft::ui::canvas::ToolHost;
 use craft::ui::contract::{Show as _, ShowContainer as _, SizeLimits};
-use craft::ui::runtime::windows::{WindowAction, WindowHost};
+use craft::ui::runtime::windows::{WindowAction, WindowHost, WindowLevel};
 use craft::ui::shell::{DocumentWindow, ScreenMode, Title, TitleBar, Wrapped};
 use craft::ui::tabs::{DocumentTab, DocumentTabs};
 use craft::window::policy::Frame;
@@ -356,6 +356,32 @@ pub(crate) fn invert_resize_for_ctrl_alt_zoom(input: &egui::InputState) -> bool 
     })
 }
 
+/// The level the floating window `id` stands at: a palette, in front of the main window, while nothing is open over the
+/// main window, and an ordinary window while a dialog or a popup (a menu, a flyout, a list) is. A framework palette
+/// hides under such a layer, and a document window must stay shown: a filter dialog previews its result on the
+/// document's canvas, and a menu is covered by the window as by any palette-level window. Under a popup the window is
+/// also raised, so the main window the menu belongs to does not come in front of it. A window already open is told
+/// its new level: the framework reads the level a window opens with only once.
+fn document_window_level(ctx: &egui::Context, id: u64, dialog: bool) -> WindowLevel {
+    let popup = !craft::ui::runtime::overlay::open_popups(ctx).is_empty();
+    let lowered = dialog || popup;
+    let level = if lowered { WindowLevel::Normal } else { WindowLevel::Palette };
+    let key = egui::Id::unique(("floating document level", id));
+    let before = ctx.data(|d| d.get_temp::<bool>(key)).unwrap_or(false);
+    if before != lowered {
+        let viewport = ctx.data(|d| d.get_temp::<egui::ViewportId>(egui::Id::unique(("floating document viewport", id))));
+        if let Some(viewport) = viewport {
+            let host = WindowHost::of(ctx);
+            host.act(viewport, WindowAction::SetLevel(level));
+            if lowered && !dialog {
+                host.act(viewport, WindowAction::Raise);
+            }
+        }
+        ctx.data_mut(|d| d.insert_temp(key, lowered));
+    }
+    level
+}
+
 /// Closes the floating window `id`: its own view goes, and its documents return to the docked tabs.
 fn close_window(app: &mut PhotocraftApp, id: u64) {
     app.ui.window_views.remove(&id);
@@ -546,7 +572,14 @@ pub fn extra_windows(app: &mut PhotocraftApp, ui: &mut egui::Ui) {
         let mut clicked = false;
         let mut sampling_press = false;
         let mut sampling_viewport = egui::ViewportId::ROOT;
-        let inner = DocumentWindow::new(title).first_placed(rect).overlay(|o| o.size_limits(SizeLimits::at_least(MIN_SIZE))).show(ui, |ui, cx| {
+        // A palette stays in front of the main window while the app is active, so a click on the toolbar or a panel
+        // no longer sends the document behind it (#10893), and behind other apps' windows while the app is inactive.
+        // The framework hides a palette while a dialog or a popup shows in the main window, which would hide the
+        // document a filter dialog previews on; under either the window is an ordinary one instead, so it stays
+        // visible.
+        let level = document_window_level(ui.ctx(), id, app.dialog_open());
+        let window = DocumentWindow::new(title).first_placed(rect).level(level);
+        let inner = window.overlay(|o| o.size_limits(SizeLimits::at_least(MIN_SIZE))).show(ui, |ui, cx| {
             clicked |= ui.rect_contains_pointer(ui.max_rect()) && ui.input(|i| i.pointer.any_pressed());
             // Ctrl+Alt++ / Ctrl+Alt+- invert Resize Windows to Fit for this zoom only; the preference stays (#18196).
             // The zoom eases in over a few passes, so the press is kept until the pass that lands it. The key is
