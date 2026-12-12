@@ -2,6 +2,34 @@
 
 Раздел 5 — хронология (новое сверху). Один датированный раздел на проход, ≤30 строк.
 
+## 5.27 — 2026-12-12 — дрейф `origin/main` 945140dcd (148 коммитов) сведён в truth 9b5aec6a56
+
+- Truth `collab/integration` `97c51fee76` → merge `origin/main` `945140dcd`
+  (148 коммитов, 116 файлов: hue/saturation set multiply, PhotoMerge без
+  выравнивания, Frame Fit, quick PNG transparency, настройка шорткатов,
+  autosave/roundtrip-тесты) merge-коммитом `9b5aec6a56`;
+  `merge-tree --write-tree` rc=0, конфликтов нет.
+- `.github` merge не тронул: база `5ff182d254` уже несла main-версии, а truth
+  пинован на `fork/main` побайтно (12 файлов в диффе truth↔main — это пин, не
+  дрейф). Push по SSH-ключу прошёл без workflow scope; content-commit рецепт
+  не понадобился.
+- `Cargo.lock` согласован merge без правок; шаг `scorecard` гейта зелёный —
+  `docs/scorecard.md` после merge побайтно совпал с регенерацией (231
+  prefs-поле, 673 пункта меню / 28 крейтов).
+- Гейт `agents` `cargo xtask ci` (umask 022, `CRAFT_FONTS_DIR`,
+  `CRAFT_I18N_DIR`): fmt, egui-fork, clippy, layers, panel-commands,
+  test-binaries, script-hosts, scorecard зелёные; nextest **22867/22890**
+  (23 падения). Все — host/env в файлах, побайтно равных `origin/main`:
+  16 `camera_raw_scope` — `/tmp` хоста 96% (spilling paused), i18n/palette/
+  file_open — каталоги `/home/markin/craft-i18n` новее пина, text direction —
+  шрифты. Адаптер в прогоне зелёный.
+- Push truth → `fork/collab/integration` (`97c51fee76..9b5aec6a56`),
+  `ls-remote` совпал. #16984 — docs-носитель (ветка `collab/docs` получила эту
+  запись, MERGEABLE); #16985/#21782 не трогались; форк-PR #2 не тронут.
+- Дальше — документный кодекс на конверте (structural + join из компактного
+  журнала) на `craft-crdt`/`craft-libs#160`; per-user undo на клавишу и
+  host-bridge §6 в web-проводке.
+
 ## 5.26 — 2026-12-12 — live-сессия в `photocraft-web` за feature `collab`
 
 - Ветка `collab/web-wiring` от truth `85096977e7`: feature `collab` →
@@ -683,17 +711,16 @@
 
 ## Next session
 
-Truth `collab/integration` `97c51fee76` = `85096977e7` + `collab/web-wiring`
-(проводка live-сессии в `photocraft-web` за feature `collab`); гейт
-`cargo xtask ci` — lint зелёные, тесты падают только на host/upstream-дрейфе
-(`/tmp`, каталоги craft-i18n, `mcp_wait`), см. 5.26.
+Truth `collab/integration` `9b5aec6a56` = `97c51fee76` + merge `origin/main`
+`945140dcd` (148 коммитов, 5.27); `.github` = `fork/main` побайтно, гейт —
+lint зелёные, `test` падает только на host/env.
 
-0. Дрейф `origin/main` `693e20fe5a` (+132, `merge-tree` в truth rc=0):
-   merge, `.github` вернуть к `fork/main`, гейт — отдельный проход.
-1. Документный кодекс на конверте: structural-дельта (`Create` везёт `Layer`)
+0. Документный кодекс на конверте: structural-дельта (`Create` везёт `Layer`)
    и join из компактного журнала (`Document`) — нужен
    `craft-crdt`/`craft-libs#160`.
-2. Проводка: per-user undo адаптера на клавишу, host-bridge §6 (`session`,
+1. Проводка: per-user undo адаптера на клавишу, host-bridge §6 (`session`,
    `wsUrl`, `token`), endpoint кабинета; TLS/подпись — на стороне хоста.
-3. Контракты `craft-crdt` #345 / `craft-libs` #160 в пине → заменить локальный
+2. Контракты `craft-crdt` #345 / `craft-libs` #160 в пине → заменить локальный
    seam; замеры §2 (5.22) не повторять.
+3. Дрейф `origin/main` — рутинный пункт: merge в truth, `.github` не менять
+   (пин `fork/main`), гейт на `agents`, push ключом форка.
