@@ -548,6 +548,9 @@ impl PhotocraftApp {
         if let Err(e) = &r
             && e != CANCELLED
         {
+            // The Save dialog is modal: its document is still the active one.
+            let doc = self.session.active().map(|st| st.doc.id);
+            crate::dialogs::save_all::failed(self, doc, e);
             self.ui.status = e.clone();
             self.ui.status_error = true;
         }

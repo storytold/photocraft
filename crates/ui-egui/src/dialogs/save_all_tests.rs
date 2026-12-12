@@ -92,6 +92,44 @@ fn a_cancelled_save_skips_its_document_and_is_reported() {
     assert!(reported, "a notice names the unsaved document: {:?}", h.state().ui.notices);
 }
 
+/// A save that fails after the Save dialog answers, inline or in its background write, is
+/// reported with the reason, not only the document's name.
+#[test]
+fn a_save_that_fails_after_its_save_dialog_is_reported_with_the_reason() {
+    for background in [false, true] {
+        let (files, written) = (Arc::new(ScriptedFiles::held()), Rc::default());
+        let mut h = app_with(files.clone(), &[(None, true), (Some("/pics/a.psd"), true)], &written);
+        let full = |p: &str| if p == "/pics/full.psd" { Err("disk full".to_string()) } else { Ok(()) };
+        h.state_mut().services.write = Some(Box::new(move |p: &str, _: &[u8]| full(p)));
+        if background {
+            h.state_mut().background_jobs = true;
+            h.state_mut().services.save_file =
+                Some(Arc::new(move |_: &photocraft_doc::Document, p: &str, _: &crate::ExportSettings, _: &crate::jobs_ui::SaveCtl| {
+                    full(p).map(|()| Vec::new())
+                }));
+        }
+        let name = h.state().session.documents()[0].doc.name.clone();
+        save_all(&mut h);
+        files.answer(Picked::Paths(vec!["/pics/full.psd".into()]));
+        let ctx = h.ctx.clone();
+        for _ in 0..200 {
+            h.run_steps(1);
+            if h.state().save_all.is_none() {
+                break;
+            }
+            crate::jobs_ui::tick(h.state_mut(), &ctx);
+            std::thread::sleep(std::time::Duration::from_millis(5));
+        }
+        assert!(h.state().save_all.is_none(), "background={background}: the run ended");
+        assert_eq!(dirty(&h), [true, false], "background={background}: the rest is still saved");
+        let lines: Vec<String> = h.state().ui.notices.iter().filter(|n| n.tone == Tone::Bad).flat_map(|n| n.lines.clone()).collect();
+        assert!(
+            lines.iter().any(|l| l.starts_with(&name) && l.contains("disk full")),
+            "background={background}: the report names the document and why: {lines:?}"
+        );
+    }
+}
+
 /// A web download leaves its document marked unsaved, so the run counts what was written, not
 /// what was asked: a cancelled Save dialog is still reported.
 #[test]

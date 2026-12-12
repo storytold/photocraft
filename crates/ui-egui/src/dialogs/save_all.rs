@@ -36,6 +36,8 @@ pub struct Run {
     revision: u64,
     /// Whether the current save journaled its step, which [`note_saves`] may have taken out since.
     wrote: bool,
+    /// Why the current save failed once `file.save` had returned, as reported to [`failed`].
+    error: Option<String>,
     /// Whether the user was told that Save All is not recorded.
     told: bool,
     /// The documents saved so far, each with the revision written where the platform could not
@@ -68,7 +70,8 @@ pub(crate) fn start(app: &mut PhotocraftApp, ctx: &egui::Context) -> Result<Valu
     let count = queue.len();
     if count > 0 {
         let active = app.session.active().map(|d| d.doc.id);
-        app.save_all = Some(Run { queue, current: None, active, journal: 0, revision: 0, wrote: false, told: false, saved: Vec::new(), unsaved: Vec::new() });
+        app.save_all =
+            Some(Run { queue, current: None, active, journal: 0, revision: 0, wrote: false, error: None, told: false, saved: Vec::new(), unsaved: Vec::new() });
         take(app, ctx);
     }
     Ok(json!({"documents": count}))
@@ -126,7 +129,20 @@ fn judge(app: &mut PhotocraftApp, doc: DocId) {
     } else if unconfirmed && wrote {
         run.saved.push((doc, Some(revision)));
     } else {
-        run.unsaved.push((doc, name));
+        let line = match run.error.take() {
+            Some(error) => crate::i18n::fmt(tl!("{name}: {error}"), &[("name", &name), ("error", &error)]),
+            None => name,
+        };
+        run.unsaved.push((doc, line));
+    }
+}
+
+/// A save of `doc` failed after `file.save` had returned: the Save dialog's answer, a format
+/// prompt's, or its background write. While it is the run's current save, the report gives
+/// `error` as the reason.
+pub(crate) fn failed(app: &mut PhotocraftApp, doc: Option<DocId>, error: &str) {
+    if let Some(run) = app.save_all.as_mut().filter(|run| run.current.is_some() && run.current == doc) {
+        run.error = Some(error.to_owned());
     }
 }
 
@@ -173,6 +189,7 @@ fn save(app: &mut PhotocraftApp, ctx: &egui::Context, doc: DocId) {
         run.journal = app.session.journal.len();
         run.revision = revision;
         run.wrote = false;
+        run.error = None;
     }
     let result = crate::menus::invoke_unguarded(app, ctx, "file.save", json!({}));
     note_saves(app);
