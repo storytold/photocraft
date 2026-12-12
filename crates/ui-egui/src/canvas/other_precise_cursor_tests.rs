@@ -93,3 +93,25 @@ fn shift_shows_the_sampler_cursor() {
         "the Alt stand-in keeps its cursor"
     );
 }
+
+/// #22807: the ⇧ sampler cursor is a crosshair, so its hotspot is the crosshair's centre, not a corner of the icon.
+#[test]
+fn shift_sampler_cursor_samples_at_the_crosshair_centre() {
+    let mut h = harness(Tool::Eyedropper);
+    WindowHost::of(&h.ctx).set_caps_lock(Some(false));
+    let shift = pointer(&mut h, Modifiers::SHIFT);
+    let Cursor::Painted(painted @ PaintedCursor::Tool { .. }) = shift else {
+        panic!("Shift should show the sampler cursor, got {shift:?}");
+    };
+    let bitmap = painted_image(&Env::of_root(&h.ctx), &painted, 2.0).expect("the sampler cursor has a bitmap");
+    let width = usize::from(bitmap.size[0]);
+    let inked: Vec<(usize, usize)> =
+        bitmap.rgba.as_chunks::<4>().0.iter().enumerate().filter(|(_, px)| px[3] > 0).map(|(i, _)| (i % width, i / width)).collect();
+    let span = |axis: fn(&(usize, usize)) -> usize| {
+        let (lo, hi) = (inked.iter().map(axis).min().expect("ink"), inked.iter().map(axis).max().expect("ink"));
+        (lo + hi) as f32 / 2.0
+    };
+    let centre = [span(|p| p.0), span(|p| p.1)];
+    let [hx, hy] = bitmap.hotspot.map(f32::from);
+    assert!((hx - centre[0]).abs() <= 1.5 && (hy - centre[1]).abs() <= 1.5, "the hotspot {:?} sits on the drawn crosshair's centre {centre:?}", bitmap.hotspot);
+}
