@@ -373,6 +373,11 @@ pub fn create_anchor(st: &crate::DocState) -> Option<LayerId> {
     crate::layer_place::topmost_ungrouped_selection(&st.doc, st.selected_layers())
 }
 
+/// A new Gradient Fill layer's fill: Smooth method, converted to `mode` ([`fill_in_mode`]).
+pub(crate) fn default_method_in_mode(f: Fill, mode: ColorMode) -> Fill {
+    fill_in_mode(with_default_method(f), mode)
+}
+
 /// `f` interpolated with the Smooth method, which a new Gradient Fill layer stores (#12006), and
 /// baked. Smoothness stays 0: Smooth's colour curve doesn't depend on it, and the opacity ramp
 /// keeps its straight interpolation (Smooth transparency was measured only for the Classic drag).
