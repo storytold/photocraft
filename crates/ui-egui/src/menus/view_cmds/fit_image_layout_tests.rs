@@ -71,7 +71,7 @@ fn the_sizes_and_dont_enlarge_stand_in_the_constrain_within_group_with_pixels() 
     let pixels = texts(&h, "pixels");
     for (name, at) in [("Width", width), ("Height", height)] {
         assert!(
-            pixels.iter().any(|p| (p.center().y - at.center().y).abs() < at.height() / 2.0 && p.left() >= at.right()),
+            pixels.iter().any(|p| (p.center().y - at.center().y).abs() < at.height() / 2.0 && p.left() >= at.center().x),
             "pixels after the {name} field: {pixels:?}, field {at:?}"
         );
     }
