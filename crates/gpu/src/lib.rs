@@ -123,6 +123,8 @@ pub struct Compositor {
     acc_format: wgpu::TextureFormat,
     /// `CmykSpace::id` of the document being encoded (0: built-in coated CMYK).
     cmyk: u64,
+    /// The plan being drawn composites stored L, a, b ([`plan::Plan::native_lab`]).
+    native_lab: bool,
     /// The device's health (see [`Compositor::set_health`]); `None` = assumed healthy.
     health: Option<DeviceHealth>,
     /// Timestamp queries measuring how long the GPU spends on a refresh (see

@@ -530,7 +530,7 @@ impl Compositor {
             return None;
         }
         let format = surface.format();
-        let kind = TexKind::for_surface(key.1, format);
+        let kind = TexKind::for_plan(self.native_lab, key.1, format);
         let cmyk = if format.mode == photocraft_color::ColorMode::Cmyk { self.cmyk } else { 0 };
         let default_pixel = surface.default_pixel();
         let default_bits: Vec<u32> = default_pixel.iter().map(|v| v.to_bits()).collect();

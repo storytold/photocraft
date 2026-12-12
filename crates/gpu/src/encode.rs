@@ -134,6 +134,13 @@ impl Compositor {
         let canvas = doc.bounds();
         let region = region.intersect(&canvas);
         let plan = plan(doc)?;
+        // Cached composites hold stored L, a, b or screen colour; a layer above the cached ones
+        // can switch between them.
+        if self.native_lab != plan.native_lab {
+            self.prefix.clear();
+            self.suffix.clear();
+        }
+        self.native_lab = plan.native_lab;
         self.check_accumulation(&plan)?;
         self.check_fx(doc, &plan)?;
         self.pattern_space = photocraft_compose::pattern::PatternSpace::of(doc);

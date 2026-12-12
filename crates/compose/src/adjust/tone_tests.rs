@@ -961,3 +961,44 @@ fn other_modes_and_adjustments_keep_the_screen_colour_path() {
     }
     assert!(t.px[0][1] == 2.0);
 }
+
+/// A 16-bit Lab document's a and b curves, measured in Photoshop (a 1024×1024 gradient of every a
+/// and b, one Curves layer): the curve's 0..255 grid spans the whole 16-bit range, 0..65535, so a
+/// stored a or b (0..1 over -128..127) enters the curve at 256/257 of its value and leaves it
+/// scaled back. Knots at -64 to -90 and 64 to 90 give a = 0 as -0.148; -32 to 31 gives a = -32
+/// as 31.145 (the plain 0..255 grid gave +0.155 and 31.0).
+#[test]
+fn a_16_bit_lab_curve_follows_the_full_16_bit_range() {
+    let p = |i: f32, o: f32| CurvePoint { input: i / 255.0, output: o / 255.0 };
+    let curves = |points: Vec<CurvePoint>| Adjustment::Curves {
+        master: Vec::new(),
+        per_channel: [Vec::new(), points, Vec::new()],
+        space: ToneSpace::Lab,
+        black: Vec::new(),
+        pencil: false,
+    };
+    let at = |adj: &Adjustment, a: f32| lut(&tone_luts_depth(adj, Some(SampleType::U16))[1], (a + 128.0) / 255.0) * 255.0 - 128.0;
+    let s_curve = curves(vec![p(0.0, 0.0), p(64.0, 38.0), p(192.0, 218.0), p(255.0, 255.0)]);
+    let one_knot = curves(vec![p(0.0, 0.0), p(96.0, 159.0), p(255.0, 255.0)]);
+    assert!((at(&s_curve, 0.0) + 0.148).abs() < 0.05, "{}", at(&s_curve, 0.0));
+    assert!((at(&one_knot, -32.0) - 31.145).abs() < 0.05, "{}", at(&one_knot, -32.0));
+}
+
+/// The same 16-bit Lab range for Levels, measured in Photoshop on the b channel (input 0..255,
+/// gamma 0.7, output 30..220): b = 96 comes out as 59.73 (the plain 0..255 grid gave 59.88).
+#[test]
+fn a_16_bit_lab_levels_follow_the_full_16_bit_range() {
+    let adj = Adjustment::Levels {
+        master: Default::default(),
+        per_channel: [
+            Default::default(),
+            Default::default(),
+            LevelsChannel { in_black: 0.0, in_white: 1.0, gamma: 0.7, out_black: 30.0 / 255.0, out_white: 220.0 / 255.0 },
+        ],
+        space: ToneSpace::Lab,
+        black: Default::default(),
+    };
+    let luts = tone_luts_depth(&adj, Some(SampleType::U16));
+    let b = lut(&luts[2], (96.0 + 128.0) / 255.0) * 255.0 - 128.0;
+    assert!((b - 59.73).abs() < 0.05, "{b}");
+}

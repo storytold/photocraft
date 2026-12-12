@@ -1,6 +1,6 @@
 use super::lower::{
-    Paint, adjustment_on_gpu, adjustment_program, check_gradient_stops, clipped_on_cpu, dividing_shapeless_on_cpu, gradient_rows, placement, shapeless_blend,
-    single_content_pass, stroke_widths, style_index,
+    KIND_LAB_DISPLAY, KIND_LAB_STORED, KIND_LAB_TONE, Paint, adjustment_on_gpu, adjustment_program, check_gradient_stops, clipped_on_cpu,
+    dividing_shapeless_on_cpu, gradient_rows, placement, shapeless_blend, single_content_pass, stroke_widths, style_index,
 };
 use super::types::{Checkpoint, DocCtx, FxLayer, Kernel, MapRef, MaskUse, Pass, Role, SurfaceRef, TexUse, Unsupported};
 use crate::textures::TexKind;
@@ -268,7 +268,7 @@ impl<'a> Planner<'a> {
     }
 
     pub(super) fn finish(self, root: Slot) -> Plan<'a> {
-        Plan { passes: self.passes, slots: self.refs.len() as u32, root, fx: self.fx, checkpoints: self.checkpoints }
+        Plan { native_lab: self.cx.native_lab, passes: self.passes, slots: self.refs.len() as u32, root, fx: self.fx, checkpoints: self.checkpoints }
     }
 
     fn alloc(&mut self) -> Slot {
@@ -294,7 +294,8 @@ impl<'a> Planner<'a> {
     fn emit(&mut self, mut pass: Pass<'a>) -> Slot {
         let dst = self.alloc();
         pass.dst = dst;
-        if self.cx.mode == photocraft_color::ColorMode::Lab {
+        // Stored L, a and b mix linearly: Normal needs no round trip through CIELAB.
+        if self.cx.mode == photocraft_color::ColorMode::Lab && !self.cx.native_lab {
             pass.flags |= F_LAB;
         }
         if self.cx.depth == photocraft_color::SampleType::F32 {
@@ -331,7 +332,10 @@ impl<'a> Planner<'a> {
             if base.visible {
                 let ko = self.knockout_target(base, floor)?;
                 backdrop = self.layer(base, clipped, backdrop, ko)?;
-                if let (LayerContent::Adjustment(_), Some(q)) = (&base.content, photocraft_compose::adjustment_quantum(self.cx.depth)) {
+                // On stored Lab values the adjustment's mix rounds only what it changed.
+                if !self.cx.native_lab
+                    && let (LayerContent::Adjustment(_), Some(q)) = (&base.content, photocraft_compose::adjustment_quantum(self.cx.depth))
+                {
                     // compose: adjustment results are rounded to the document's depth.
                     let mut p = Pass::new(Kernel::Lerp, 0);
                     p.a = Some(backdrop);
@@ -846,6 +850,9 @@ impl<'a> Planner<'a> {
             p.mode = layer.blend;
             (p.opacity, p.fill) = adjustment_fill(layer, opacity);
             p.mask = self.mask_use(layer);
+            if self.cx.native_lab {
+                p.params[0][0] = photocraft_compose::adjustment_quantum(self.cx.depth).unwrap_or(0.0);
+            }
             return Ok(self.emit(p));
         }
 
@@ -1081,7 +1088,7 @@ impl<'a> Planner<'a> {
 
     fn surface_tex(&self, p: &mut Pass<'a>, id: LayerId, s: &'a Surface) {
         let dp = s.default_pixel();
-        p.color = photocraft_raster::to_rgba(&s.format(), &dp);
+        p.color = if self.cx.native_lab { crate::convert::stored_lab(&s.format(), &dp) } else { photocraft_raster::to_rgba(&s.format(), &dp) };
         if s.tile_count() > 0 {
             p.tex = Some(TexUse { layer: id, role: Role::Content, surface: SurfaceRef::Doc(s) });
         }
@@ -1172,6 +1179,17 @@ impl<'a> Planner<'a> {
         Ok(self.emit(p))
     }
 
+    /// A native Lab stack's accumulator (stored L, a, b) as screen colour; other plans unchanged.
+    pub(super) fn display_lab(&mut self, src: Slot) -> Slot {
+        if !self.cx.native_lab {
+            return src;
+        }
+        let mut p = Pass::new(Kernel::Adjust, 0);
+        p.a = Some(src);
+        p.adjust_kind = KIND_LAB_DISPLAY;
+        self.emit(p)
+    }
+
     /// adjust::apply_with on a slot (consumes it).
     fn adjust(&mut self, adj: &Adjustment, src: Slot) -> Result<Slot, Unsupported> {
         if !adjustment_on_gpu(adj, self.cx.mode) {
@@ -1190,7 +1208,14 @@ impl<'a> Planner<'a> {
         }
         let mut p = Pass::new(Kernel::Adjust, 0);
         p.a = Some(src);
-        let (kind, params, lut) = adjustment_program(adj, self.cx.transfer, self.cx.depth, self.cx.mode);
+        let (mut kind, params, lut) = adjustment_program(adj, self.cx.transfer, self.cx.depth, self.cx.mode);
+        if self.cx.native_lab {
+            // The same tables, looked up on the stored values instead of through screen colour.
+            if kind != KIND_LAB_TONE {
+                return Err(Unsupported(format!("{} on stored L, a and b (evaluated on the CPU)", adj.label())));
+            }
+            kind = KIND_LAB_STORED;
+        }
         p.adjust_kind = kind;
         p.params = params;
         p.lut = lut;
