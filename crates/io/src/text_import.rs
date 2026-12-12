@@ -58,13 +58,18 @@ fn render_bounded(eng: &mut photocraft_text::TextEngine, t: &mut TextLayer, dpi:
 ///   until it is edited.
 ///
 /// Documents with no editable type at any nesting depth return before acquiring
-/// the shared text engine; cached type still requires the preparation above.
-pub(crate) fn prepare(doc: &mut Document, txt2: Option<&photocraft_text::engine_data::Value>) {
+/// the shared text engine; cached type still requires the preparation above. Stops between
+/// layers when `ctl` is cancelled.
+pub(crate) fn prepare(
+    doc: &mut Document,
+    txt2: Option<&photocraft_text::engine_data::Value>,
+    ctl: &photocraft_raster::Interrupt,
+) -> Result<(), photocraft_raster::Cancelled> {
     if !doc.walk().iter().any(|(_, _, l)| matches!(l.content, LayerContent::Text(_))) {
-        return;
+        return Ok(());
     }
     let mut unlimited = u64::MAX;
-    let _ = prepare_within(doc, txt2, &mut unlimited, &photocraft_raster::Interrupt::NONE);
+    prepare_within(doc, txt2, &mut unlimited, ctl).map(|_| ())
 }
 
 /// [`prepare`] with the pixels it may draw limited to `budget` bytes for the whole document

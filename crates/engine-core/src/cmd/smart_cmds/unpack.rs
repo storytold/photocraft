@@ -14,6 +14,7 @@ use craft_cms::Intent;
 use photocraft_algo::transform::Interp;
 use photocraft_color::BlendMode;
 use photocraft_doc::{Document, Group, Knockout, Layer, LayerContent, LayerId, Metadata, Pattern, SmartObject, SmartSource};
+use photocraft_geom::Rect;
 use serde_json::{Value, json};
 
 use super::{authorize_source, authorized_source_bytes, bad, decode_source, detach_psd, other, placement, shift_layer, smart};
@@ -29,8 +30,9 @@ fn source(s: &Session, doc: &Document, sm: &SmartObject) -> Result<Document> {
 
 /// The decoded contents `src` as layers in `doc`'s colour model, profile and depth, still in
 /// source pixel coordinates, with the contents' patterns that `doc` lacks (pattern fills and
-/// effects reference them by id). A Background becomes a normal layer (it can't sit above others).
-fn contents(s: &Session, doc: &Document, mut src: Document, intent: Intent, bpc: bool) -> Result<(Vec<Layer>, Vec<Pattern>)> {
+/// effects reference them by id), and the contents' canvas. A Background becomes a normal layer
+/// (it can't sit above others).
+fn contents(s: &Session, doc: &Document, mut src: Document, intent: Intent, bpc: bool) -> Result<(Vec<Layer>, Vec<Pattern>, Rect)> {
     let mode = doc.pixel_format().mode;
     if src.pixel_format().mode != mode || src.icc_profile != doc.icc_profile {
         // An untagged document is taken in its working space (#14224): the contents are re-encoded
@@ -54,7 +56,7 @@ fn contents(s: &Session, doc: &Document, mut src: Document, intent: Intent, bpc:
         embed_nested(&src.metadata, l);
     }
     let patterns = std::mem::take(&mut src.patterns).into_iter().filter(|p| !doc.patterns.iter().any(|d| d.id == p.id)).collect();
-    Ok((layers, patterns))
+    Ok((layers, patterns, src.bounds()))
 }
 
 /// Nested PSD placed layers find their files in the contents' own global blocks, which stay
@@ -77,8 +79,9 @@ fn embed_nested(meta: &Metadata, l: &mut Layer) {
 
 /// Moves unpacked layers from source pixels to where the smart object placed them: an exact
 /// shift for whole-pixel moves, else its transform (type, shapes and nested smart objects stay
-/// live; Distort and Perspective need them rasterized, as Free Transform does).
-fn place(s: &Session, doc: &Document, sm: &SmartObject, layers: &mut [Layer]) -> Result<()> {
+/// live; Distort and Perspective need them rasterized, as Free Transform does). Pixels repeat the
+/// contents' `canvas` edge when shrunk, as the smart object's own render does (#16932).
+fn place(s: &Session, doc: &Document, sm: &SmartObject, layers: &mut [Layer], canvas: Rect) -> Result<()> {
     if sm.warp.as_ref().is_some_and(|w| !w.is_identity()) {
         return Err(other("a warped smart object can't be converted to layers; rasterize it instead (Layer › Smart Objects › Rasterize)"));
     }
@@ -109,7 +112,7 @@ fn place(s: &Session, doc: &Document, sm: &SmartObject, layers: &mut [Layer]) ->
         check_destination_shapes(layers, transform, doc.size, doc.pixel_format().bytes_per_pixel()).map_err(other)?;
     }
     for l in layers {
-        released(l, |l| crate::transform_cmds::transform_layer(None, photocraft_doc::Locks::default(), l, &h, affine, Interp::Bicubic))?;
+        released(l, |l| crate::transform_cmds::transform_layer_in_canvas(l, &h, affine, Interp::Bicubic, canvas))?;
         crate::transform_cmds::refresh_text(doc, l);
     }
     Ok(())
@@ -238,8 +241,8 @@ pub(super) fn convert_to_layers(s: &mut Session, p: &Value) -> Result<Value> {
     let (out, discarded, patterns) = match kept {
         Some(out) => (out, unrendered_filters(sm), Vec::new()),
         None => {
-            let (mut layers, patterns) = contents(s, doc, src, intent, bpc)?;
-            place(s, doc, sm, &mut layers)?;
+            let (mut layers, patterns, canvas) = contents(s, doc, src, intent, bpc)?;
+            place(s, doc, sm, &mut layers, canvas)?;
             (unpacked(so, layers), sm.smart_filters.len(), patterns)
         }
     };

@@ -1310,11 +1310,18 @@ fn warp_defaults(app: &PhotocraftApp, fields: &mut Map<String, Value>) {
     fields.insert("orientation".into(), json!(if w.horizontal { "horizontal" } else { "vertical" }));
 }
 
-/// Global Light reflects the active document's current shared lighting, never remembered values.
+/// Global Light reflects the active document's current shared lighting, or the new-document default when none is open.
 fn global_light_defaults(app: &PhotocraftApp, fields: &mut Map<String, Value>) {
-    let Some(st) = app.session.active() else { return };
-    fields.insert("angle".into(), json!(st.doc.global_light.angle));
-    fields.insert("altitude".into(), json!(st.doc.global_light.altitude));
+    let light = match app.session.active() {
+        Some(st) => st.doc.global_light,
+        None => {
+            // Without an open document, Photoshop shows the smaller default-setting variant without Preview.
+            fields.remove("__preview");
+            app.session.prefs().global_light
+        }
+    };
+    fields.insert("angle".into(), json!(light.angle));
+    fields.insert("altitude".into(), json!(light.altitude));
 }
 
 /// Proof Setup reflects the active document's current proofing condition, never remembered values.
@@ -1483,7 +1490,8 @@ pub(super) fn finish(
             return Err(error);
         }
     };
-    // Calculations keeps its values for the document it ran on, which a New Document result is not (#14531).
+    // Calculations keeps its values for the document it ran on, which a New Document result is not (#14531); Apply
+    // Image its Source document (#14487).
     let opened_on = app.session.active().map(|st| st.doc.id);
     let previous_brush = if cmd == "edit.defineBrushPreset" && token.is_none() { crate::paint_mouse::brush_before_define(app) } else { None };
     let held_flatten = (cmd == CONVERT_PROFILE && result.fields.bool(CONVERT_FLATTEN_ENABLED) == Some(false))
@@ -1512,6 +1520,13 @@ pub(super) fn finish(
         && let Some(doc) = opened_on
     {
         crate::view_cmds::dialogs::calculations_confirmed(app, doc, &result.fields);
+    }
+    // Apply Image keeps the Source document of the last OK on the target it ran on (#14487).
+    if outcome.is_ok()
+        && cmd == "image.applyImage"
+        && let Some(doc) = opened_on
+    {
+        crate::view_cmds::dialogs::apply_image_confirmed(app, doc, &result.fields);
     }
     // A filter that runs as a background job keeps its preview on screen until the job
     // lands (`canvas::committed_filter_preview`) instead of flashing the unfiltered image.
@@ -1888,6 +1903,8 @@ mod convert_profile_options_tests;
 mod fade_layout_tests;
 #[cfg(test)]
 mod global_light_angle_range_tests;
+#[cfg(test)]
+mod hdr_toning_methods_tests;
 #[cfg(test)]
 mod hdr_toning_range_tests;
 #[cfg(test)]

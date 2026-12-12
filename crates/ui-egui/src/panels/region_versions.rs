@@ -44,8 +44,9 @@ pub(crate) fn show_panel(app: &mut PhotocraftApp, ui: &mut egui::Ui, id: &str) {
 /// cells and hints of an edit the canvas opens or ends ([`options_bar::edit_key`](super::options_bar::edit_key)), the
 /// Zoom and Rotate View tools' zoom and rotation ([`bar_view`]), an open Free Transform, Puppet Warp or Perspective Warp, which shows its own members in place
 /// of the tool's, with what a drag on the canvas changes (the box, the picked pin, the planes; Escape ends them without
-/// a command, #15547), the Crop tool's frame state, the type members' caret or selection and the font families they
-/// list ([`families_key`](crate::type_tool::families_key)), the brush and its presets, the colours, and the vector bar's "Make" row's own two ingredients: the Pen draft's anchor count and the Work Path the
+/// a command, #15547), the Crop tool's frame state, the Frame tool's stroke, the type members' caret or selection and
+/// the font families they list ([`families_key`](crate::type_tool::families_key)), the brush and its presets, the colours,
+/// and the vector bar's "Make" row's own two ingredients: the Pen draft's anchor count and the Work Path the
 /// app hides (#12892), which a Pen drawing click by click changes with no History step (#12890). Which path is
 /// selected is already in [`version`]; the hidden path is held as its document's place, since its content can only
 /// change with the document's revision, which `version` holds too.
@@ -65,7 +66,9 @@ pub(crate) fn options_bar_layout(app: &PhotocraftApp) -> u64 {
 /// [`options_bar`] with `transform` as the open Free Transform's key.
 fn options_bar_of(app: &PhotocraftApp, transform: Option<u64>) -> u64 {
     let sessions = (transform, crate::puppet_ui::bar_key(app), crate::perspective_ui::bar_key(app), crate::crop_ui::bar::bar_key(app));
-    let shown = (app.ui.tool_options.revision(), super::options_bar::edit_key(app), text_target(app), crate::type_tool::families_key());
+    // Confirming a color already first in Recents changes the Frame stroke without changing preferences.
+    let frame_stroke = (app.ui.tool == Tool::Frame).then(|| serialized(&app.ui.frame_tool.stroke));
+    let shown = (app.ui.tool_options.revision(), super::options_bar::edit_key(app), text_target(app), crate::type_tool::families_key(), frame_stroke);
     // A canvas gesture's start and end change what the bar enables (the symmetry menu's Transform entry), and ⇧ held
     // over the canvas the mode a marquee shows (#18124): a key held there is no input to the bar. The Selection
     // Brush's and the Brush's Enter ask the bar's Opacity field to take the keyboard (#20341, #17611).
@@ -174,7 +177,7 @@ pub(crate) fn panel(app: &PhotocraftApp, id: &str) -> u64 {
             // whether a text edit is open (#17908). Only the Type tool's hint shows the edit, so the key is
             // Type-tool scoped: a text edit opened by another tool (Vertical Type, a Type Mask session, the Move
             // tool's double-click, the paragraph dialog) leaves the Info body alone.
-            let hints = (super::info::zoom_hint_inputs(app), app.ui.tool == Tool::Type && app.ui.text_edit.is_some());
+            let hints = (super::info::zoom_hint_inputs(app), app.ui.tool == Tool::Type && app.ui.text_edit.is_some(), super::info::tool_color_picker_open(app));
             version(app, (pointer, sample, crop, app.ui.analysis.hide_color_samplers, hints))
         }
         "cloneSource" => version(app, app.ui.presets_ui.clone_cursor.map(|(document, at)| (document, at.map(f64::to_bits)))),
@@ -334,7 +337,7 @@ pub(crate) fn canvas_dock(app: &PhotocraftApp) -> u64 {
 /// The version of the tabs and document canvas, which keys their view and contributes to the dock group's version.
 /// It holds what the tabs and every shown canvas draw that can change while no input reaches the area and its run
 /// asked for no pass: what every slot holds ([`version`]); each document's revision and unsaved mark (the tabs, the
-/// arranged panes); each view as stored, with the view commands queued for its next pass and a zoom ease asked; the
+/// arranged panes); each view as stored, with the view commands queued for its next pass and its requested zoom motion (an ease or a direct jump); the
 /// document windows, the arrangement and its dividers; the View menu's options and the panels shown (the scroll bars
 /// go with the screen mode); the tool options and the on-canvas state of the tools (a transform box, a crop frame and whether its crop is pending, a pen draft, the
 /// type caret, a picked guide, the samplers, slices, frames and artboards), whose drags and keys change them without a
@@ -403,7 +406,7 @@ pub(crate) fn canvas(app: &PhotocraftApp) -> u64 {
 }
 
 /// A view as its canvas shows it next: the camera, the document size it last showed, how many view commands wait for
-/// its next pass (only that pass drains them) and a zoom ease asked.
+/// its next pass (only that pass drains them) and its requested zoom motion.
 fn view_key(view: &crate::state::View) -> impl Hash + '_ {
     let bits = |[x, y]: [f32; 2]| [x.to_bits(), y.to_bits()];
     (
@@ -411,7 +414,7 @@ fn view_key(view: &crate::state::View) -> impl Hash + '_ {
         bits(view.center),
         view.doc_size,
         view.pending.len(),
-        view.zoom_animating,
+        (view.zoom_animating, view.zoom_jumping),
         view.zoom_anchor.map(|(doc, screen)| (doc.map(f64::to_bits), bits(screen))),
         view.zoom_from.map(|(zoom, center)| (zoom.to_bits(), bits(center))),
     )
