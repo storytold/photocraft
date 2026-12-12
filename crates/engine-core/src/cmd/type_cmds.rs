@@ -162,11 +162,9 @@ pub fn check_size_tracking(p: &Value) -> std::result::Result<(), String> {
 /// Only an exact face is named: layout picks a named face before weight and italic, so naming a
 /// nearby face would override the requested weight (a variable font's axis, a weight between two
 /// faces) or italic. Without an exact face the style keeps no name and layout matches as before.
-fn installed_postscript(family: &str, weight: u16, italic: bool) -> Option<String> {
+fn installed_postscript(family: &str, weight: u16, italic: bool, requested_style: Option<&str>) -> Option<String> {
     let mut shared = photocraft_text::shared().lock().unwrap_or_else(|e| e.into_inner());
-    let faces = shared.fonts.faces(family);
-    let face = faces.iter().find(|f| f.italic == italic && f.weight.round() as u16 == weight)?;
-    face.postscript_name.clone()
+    shared.fonts.postscript_at_weight(family, weight, italic, requested_style)
 }
 
 /// Photoshop's leading range in points.
@@ -260,7 +258,9 @@ fn apply_font_props(s: &mut CharStyle, p: &Value) -> bool {
     let mut any = false;
     let mut hit = |b: bool| any |= b;
     let font_key = ["font", "family", "fontStyle", "weight", "italic"].iter().any(|k| p.get(k).is_some());
-    if let Some(v) = p.get("font").or_else(|| p.get("family")).and_then(Value::as_str) {
+    let family = p.get("font").or_else(|| p.get("family")).and_then(Value::as_str);
+    let font_style = p.get("fontStyle").and_then(Value::as_str);
+    if let Some(v) = family {
         s.font_family = v.to_string();
         s.postscript_name = None;
         // Photoshop accepts either a family name or a face's PostScript name in the font field.
@@ -278,7 +278,7 @@ fn apply_font_props(s: &mut CharStyle, p: &Value) -> bool {
         }
         hit(true);
     }
-    if let Some(v) = p.get("fontStyle").and_then(Value::as_str) {
+    if let Some(v) = font_style {
         s.font_style = v.to_string();
         s.postscript_name = None;
         // The style sets the weight, so a weight slider value set earlier stops overriding it
@@ -319,10 +319,36 @@ fn apply_font_props(s: &mut CharStyle, p: &Value) -> bool {
     }
     // A font named by family (or a style that matched no face) has no PostScript name yet: fill in
     // the installed face's real name, so the PSD does not invent "<Family>-Regular" (#3556).
-    if font_key && s.postscript_name.is_none() {
-        s.postscript_name = installed_postscript(&s.font_family, s.weight, s.italic);
+    if family.is_some() && font_style.is_none() {
+        if s.postscript_name.is_some() {
+            s.font_style.clear();
+        } else {
+            let mut text = photocraft_text::shared().lock().unwrap_or_else(|e| e.into_inner());
+            // Choose the new family's default face. Keep the old label only when it describes
+            // that face, or states the requested weight and slant when there is no exact face.
+            let face = text.fonts.face_at_weight(&s.font_family, s.weight, s.italic, None);
+            keep_family_face(s, face);
+        }
+    } else if font_key && s.postscript_name.is_none() {
+        let requested_style = (!s.font_style.is_empty()).then_some(s.font_style.as_str());
+        s.postscript_name = installed_postscript(&s.font_family, s.weight, s.italic, requested_style);
     }
     any
+}
+
+fn keep_family_face(s: &mut CharStyle, face: Option<photocraft_text::fonts::FaceInfo>) {
+    if let Some(face) = face {
+        if face.postscript_name.is_none() {
+            // Without a PostScript name the actual subfamily is needed to distinguish
+            // different faces with the same weight and slant.
+            s.font_style = face.style;
+        } else if !s.font_style.eq_ignore_ascii_case(&face.style) {
+            s.font_style.clear();
+        }
+        s.postscript_name = face.postscript_name;
+    } else if !s.font_style.is_empty() && !s.font_style.eq_ignore_ascii_case(&photocraft_text::fonts::fallback_style(f32::from(s.weight), s.italic)) {
+        s.font_style.clear();
+    }
 }
 
 fn apply_char_values(s: &mut CharStyle, p: &Value) -> bool {
