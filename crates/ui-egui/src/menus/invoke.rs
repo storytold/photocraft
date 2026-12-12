@@ -195,6 +195,13 @@ fn invoke_early_commands(app: &mut PhotocraftApp, ctx: &egui::Context, id: &str,
     if id == "layer.frame.convert" && params.as_object().is_none_or(|o| o.is_empty()) {
         return Some(frame_convert_dialog(app, id));
     }
+    // Type menu convert slot: run the matching engine convert (#18338).
+    if id == "type.convertTextShape" {
+        // Through the same dispatch as the engine id, so a guard on that id (the Point Text overflow warning, #18341)
+        // also covers the slot instead of being bypassed by a direct `app.run`.
+        let cmd = super::state::type_convert_command(app);
+        return Some(invoke_unguarded(app, ctx, cmd, params.clone()));
+    }
     // Row menus may name a layer. Confirmed fields and explicit automation/replay continue to
     // the engine; only the UI's empty or layer-only request asks for the dialog first.
     if id == "layer.new.frameFromLayers" && (params.is_null() || params.as_object().is_some_and(|p| p.keys().all(|key| key == "layer"))) {
@@ -497,6 +504,12 @@ fn invoke_file_commands(app: &mut PhotocraftApp, ctx: &egui::Context, id: &str, 
     result.map(Some)
 }
 
+// Ids that reached `invoke_unguarded`, in order, so a test can see a command re-enter the shared dispatch.
+#[cfg(test)]
+thread_local! {
+    pub(crate) static DISPATCHED: std::cell::RefCell<Vec<String>> = const { std::cell::RefCell::new(Vec::new()) };
+}
+
 /// The no-device alert's message and hint for a `file.import.wiaSupport` result, or `None` when
 /// it opens nothing: a list that names devices, or a result without one. An empty list from a
 /// real enumeration (`enumerated: true`) gets the "connect and switch it on" advice; today's
@@ -521,6 +534,8 @@ pub(crate) fn wia_no_device_text(result: &Value) -> Option<(&'static str, &'stat
 
 /// Dispatch UI actions and dialogs, falling back to the engine for other commands.
 pub(crate) fn invoke_unguarded(app: &mut PhotocraftApp, ctx: &egui::Context, id: &str, params: Value) -> Result<Value, String> {
+    #[cfg(test)]
+    DISPATCHED.with(|log| log.borrow_mut().push(id.to_owned()));
     // File › Save and the unsaved-changes prompt's Save write from here without `run`: they must
     // not write Apply Data Set's Preview either. The dialog shows it again on the next frame.
     crate::panels::apply_data_set_ui::end_preview(app);
