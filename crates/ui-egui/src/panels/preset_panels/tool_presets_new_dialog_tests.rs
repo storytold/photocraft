@@ -129,6 +129,16 @@ fn the_brush_tool_asks_about_a_brush_preset_first_and_names_the_preset_after_the
 }
 
 #[test]
+fn a_tool_whose_preset_keeps_no_brush_is_not_named_after_the_tip() {
+    for (tool, keeps) in [(Tool::PatternStamp, false), (Tool::Remove, false), (Tool::AdjustmentBrush, false), (Tool::Pencil, true)] {
+        let mut app = app_with(tool);
+        app.run("tools.setBrush", json!({"preset": "Chalk"})).unwrap();
+        let name = new_tool_preset::default_name(&app, tool);
+        assert_eq!(name.contains("Chalk"), keeps, "{tool:?}: {name}");
+    }
+}
+
+#[test]
 fn yes_opens_the_new_brush_dialog_and_cancel_does_nothing() {
     let mut app = app_with(Tool::Brush);
     let before = preset_names(&app);

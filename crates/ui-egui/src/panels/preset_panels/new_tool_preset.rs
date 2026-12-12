@@ -59,9 +59,16 @@ pub fn suggested_name(taken: &[String], tool: &str, tip: Option<&str>) -> String
     (1..).map(named).find(|name| !taken.iter().any(|t| t.eq_ignore_ascii_case(name))).unwrap_or_else(|| base.chars().take(limit).collect())
 }
 
+/// Whether the engine's `tool.presets.new` stores the current brush in a preset of `tool`: the brush tools except Pattern
+/// Stamp, Remove and Adjustment Brush, whose presets keep no brush.
+fn keeps_brush(tool: Tool) -> bool {
+    brush_tool(tool) && !matches!(tool, Tool::PatternStamp | Tool::Remove | Tool::AdjustmentBrush)
+}
+
 /// The name of the brush tip a new preset of `tool` is named after: the current brush preset's, when it still exists.
+/// None for a tool whose preset keeps no brush, since the name would name a tip the preset does not have.
 fn tip_name(app: &PhotocraftApp, tool: Tool) -> Option<String> {
-    if !brush_tool(tool) {
+    if !keeps_brush(tool) {
         return None;
     }
     let current = app.session.tools.current_preset.as_deref()?;
