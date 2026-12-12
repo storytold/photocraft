@@ -107,7 +107,9 @@ fn precise_outer_glow_handles_empty_and_single_pixel_shapes() {
 
     shape.v[4 * 9 + 4] = 0.5;
     let single = super::glow_map(&shape, &effect, false, (0, 0));
-    assert_eq!(single.get(4, 4), 1.0);
+    // An isolated translucent pixel is a flat translucent area: it is attenuated like one.
+    let center = single.get(4, 4);
+    assert!(center > 0.5 && center < 1.0, "single pixel coverage {center}");
     assert!((single.get(5, 4) - 0.75).abs() < 1e-6);
 }
 
@@ -129,9 +131,16 @@ fn precise_outer_glow_has_no_stripes_under_a_smooth_alpha_ramp() {
 
 #[test]
 fn precise_outer_glow_treats_the_canvas_edge_of_a_flat_translucent_layer_like_its_interior() {
-    let shape = super::Map::new(12, 12, 0.25);
-    let map = super::glow_map(&shape, &glow(GlowTechnique::Precise), false, (0, 0));
-    for (x, y) in [(0, 6), (6, 0), (11, 6), (6, 11), (0, 0), (11, 11)] {
-        assert_eq!(map.get(x, y), map.get(5, 5), "edge pixel ({x}, {y})");
+    // The effect map is padded past the canvas, so the layer's rim has transparent neighbours.
+    let mut doc = Document::with_background("Outer Glow", Size::new(40, 40), ColorMode::Rgb, SampleType::U8, Color::WHITE);
+    let mut layer = Layer::raster("Flat", doc.pixel_format());
+    layer.surface_mut().unwrap().fill_rect(Rect::new(0, 0, 40, 40), &[1.0, 128.0 / 255.0, 0.0, 0.25]);
+    layer.effects.items.push(Effect::OuterGlow(glow(GlowTechnique::Precise)));
+    doc.layers.push(layer);
+    let image = crate::flatten(&doc);
+    let center = rgb(&image, 20, 20);
+    assert_eq!(center, [89, 57, 25]);
+    for (x, y) in [(0, 20), (20, 0), (39, 20), (20, 39), (0, 0), (39, 39), (1, 20), (20, 1)] {
+        assert_eq!(rgb(&image, x, y), center, "pixel ({x}, {y})");
     }
 }

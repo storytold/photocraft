@@ -639,25 +639,26 @@ pub fn precise_outer_glow_alpha_distance_scale(g: &Glow, inner: bool) -> f32 {
     }
 }
 
-/// The spread of alpha in a pixel's 3×3 neighbourhood at which the translucent-interior
-/// adjustment has faded out completely. The GPU's `fs_mglow` uses the same value.
+/// How much more opaque than a pixel its most opaque 3×3 neighbour is when the
+/// translucent-interior adjustment has faded out completely. The GPU's `fs_mglow` uses the same value.
 const GLOW_ALPHA_RANGE: f32 = 0.25;
 
-/// How much of the translucent-interior adjustment a pixel gets: 1 where its 3×3 neighbourhood
-/// (clamped at the map edge) has one alpha, falling linearly to 0 as the neighbours' alpha spreads
-/// by [`GLOW_ALPHA_RANGE`]. A smooth gradient or soft brush therefore changes the glow smoothly,
-/// while an antialiased edge of an opaque shape keeps full coverage.
-fn glow_alpha_weight(shape: &Map, x: usize, y: usize) -> f32 {
-    let (mut lo, mut hi) = (f32::MAX, f32::MIN);
+/// How much of the translucent-interior adjustment a pixel with alpha `alpha` gets: 1 where no
+/// pixel of its 3×3 neighbourhood is more opaque, falling linearly to 0 as the most opaque
+/// neighbour exceeds it by [`GLOW_ALPHA_RANGE`]. A smooth gradient or soft brush therefore
+/// changes the glow smoothly, the rim of a flat translucent area (whose neighbours are
+/// transparent) keeps the adjustment, and an antialiased edge of an opaque shape (which has a
+/// more opaque neighbour) keeps full coverage.
+fn glow_alpha_weight(shape: &Map, x: usize, y: usize, alpha: f32) -> f32 {
+    let mut hi = alpha;
     for ny in y.saturating_sub(1)..=(y + 1).min(shape.h.saturating_sub(1)) {
         for nx in x.saturating_sub(1)..=(x + 1).min(shape.w.saturating_sub(1)) {
             if let Some(&a) = shape.v.get(ny * shape.w + nx) {
-                lo = lo.min(a);
                 hi = hi.max(a);
             }
         }
     }
-    (1.0 - (hi - lo) / GLOW_ALPHA_RANGE).clamp(0.0, 1.0)
+    (1.0 - (hi - alpha) / GLOW_ALPHA_RANGE).clamp(0.0, 1.0)
 }
 
 pub(super) fn glow_map(shape: &Map, g: &Glow, inner: bool, origin: (i32, i32)) -> Map {
@@ -704,7 +705,7 @@ pub(super) fn glow_map(shape: &Map, g: &Glow, inner: bool, origin: (i32, i32)) -
                                 && alpha > 0.0
                                 && alpha < 1.0
                             {
-                                d = (1.0 - alpha) * alpha_distance_scale * glow_alpha_weight(shape, x, y);
+                                d = (1.0 - alpha) * alpha_distance_scale * glow_alpha_weight(shape, x, y, alpha);
                             }
                             let v = coverage(d);
                             *value = lut.as_deref().map_or(v, |lut| lut_at(lut, v));

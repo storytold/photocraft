@@ -1603,18 +1603,16 @@ fn fs_mglow(in: VOut) -> @location(0) vec4<f32> {
         let a = textureLoad(tex_b, p, 0).r;
         if (a > 0.0 && a < 1.0) {
             // The 3x3 neighbourhood clamped at the map edge (`paint::glow_alpha_weight`): the
-            // adjustment fades out as the neighbouring alpha spreads by 0.25 (GLOW_ALPHA_RANGE).
-            var lo = a;
+            // adjustment fades out as the most opaque neighbour exceeds `a` by 0.25 (GLOW_ALPHA_RANGE).
             var hi = a;
             for (var j = -1; j <= 1; j++) {
                 for (var i = -1; i <= 1; i++) {
                     let q = clamp(p + vec2(i, j), vec2(0), chunk.size - vec2(1));
                     let n = textureLoad(tex_b, q, 0).r;
-                    lo = min(lo, n);
                     hi = max(hi, n);
                 }
             }
-            d = (1.0 - a) * op.p0.z * clamp(1.0 - (hi - lo) / 0.25, 0.0, 1.0);
+            d = (1.0 - a) * op.p0.z * clamp(1.0 - (hi - a) / 0.25, 0.0, 1.0);
         }
     }
     var m = 0.5 * clamp(1.0 - (d - op.p0.x) / op.p0.y, 0.0, 1.0);
