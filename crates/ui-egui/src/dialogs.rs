@@ -928,7 +928,11 @@ fn move_layers_to_files(prefs: &mut Preferences, host: &Host) {
     let quality = rest.remove("quality").filter(Value::is_number);
     if !rest.is_empty() {
         let Ok(table) = toml::Table::try_from(without_nulls(Value::Object(rest))) else { return };
-        Remembered::<toml::Table>::new(params::memory_scope(key)).store(host, &table);
+        // Settings the dialog already remembers are newer than the pre-move entry: they stay.
+        let remembered = Remembered::<toml::Table>::new(params::memory_scope(key));
+        if remembered.recall(host).is_none() {
+            remembered.store(host, &table);
+        }
         let kept = quality.map_or_else(serde_json::Map::new, |quality| serde_json::Map::from_iter([("quality".to_owned(), quality)]));
         prefs.dialogs.insert(key.into(), Value::Object(kept));
     }
