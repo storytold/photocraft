@@ -93,7 +93,6 @@ fn each_panel_uses_a_preset_its_own_way() {
         (STYLES, PresetEvent::select(group("G"), none), None),
         (GRADIENTS, PresetEvent::select(item("g"), none), run("gradient.presets.select", json!({"preset": "g"}))),
         (GRADIENTS, PresetEvent::activate(item("g"), none), Some(Act::Rename("g".into()))),
-        (GRADIENTS, PresetEvent::drop_at(item("g"), at, none), run("gradient.presets.apply", json!({"preset": "g"}))),
         (SHAPES, PresetEvent::select(item("Star"), none), Some(Act::CustomShapeTool)),
         (
             SHAPES,
@@ -107,6 +106,19 @@ fn each_panel_uses_a_preset_its_own_way() {
     for (panel, event, expected) in cases {
         assert_eq!(panel_act(&app, panel, &event), expected, "{}: {event:?}", panel.id);
     }
+    let gradient_drop = canvas_drop_rect(&app).center();
+    let point = crate::canvas::document_display::doc_point_at(&app, gradient_drop).expect("the drop is on the canvas");
+    assert_eq!(
+        panel_act(&app, GRADIENTS, &PresetEvent::drop_at(item("g"), gradient_drop, none)),
+        run("gradient.presets.apply", json!({"preset": "g", "at": [point.x.floor() as i32, point.y.floor() as i32]}))
+    );
+    let canvas = canvas_drop_rect(&app).shrink(2.0);
+    let bounds = app.session.active().unwrap().doc.bounds();
+    let pasteboard = [canvas.left_top(), canvas.right_top(), canvas.left_bottom(), canvas.right_bottom()]
+        .into_iter()
+        .find(|p| crate::canvas::document_display::doc_point_at(&app, *p).is_some_and(|doc| !bounds.contains(doc.x.floor() as i32, doc.y.floor() as i32)))
+        .expect("the canvas shows pasteboard around the small document");
+    assert_eq!(panel_act(&app, GRADIENTS, &PresetEvent::drop_at(item("g"), pasteboard, none)), None);
     // A shape dropped on the canvas lands in a square centred on the drop, of 30 % of the shorter side.
     let drop = canvas_drop_rect(&app).center();
     let c = craft::behavior::kurbo::Point::new(32.0, 24.0);
