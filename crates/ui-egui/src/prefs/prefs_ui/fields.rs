@@ -169,6 +169,8 @@ pub(super) fn rules(ctx: &egui::Context) -> Vec<SettingRule> {
         "interface.favoriteThemes",
         "interface.density",
         "unitsAndRulers.showRulers",
+        // The folder of the last save, kept for Save As to Original Folder (#9656).
+        "fileHandling.lastSaveFolder",
         "performance.useGpu",
         "performance.gpuAdapter",
         "rawDefaults.ignoreXmpSidecars",
@@ -273,6 +275,7 @@ fn label_override(key: &str) -> Option<&'static str> {
         "darkTheme" => "Dark Theme",
         "lightTheme" => "Light Theme",
         "automaticallyCheckUpdates" => "Automatically Check for Updates",
+        "saveAsToOriginalFolder" => "Save As to Original Folder",
         // Units & Rulers › Column Size (in points), as translated for New Guide Layout.
         "columnWidth" => "Column width",
         // These controls appear only for WebP, so they reuse the translated labels.
