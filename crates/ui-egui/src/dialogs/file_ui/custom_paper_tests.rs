@@ -150,10 +150,19 @@ pub(super) fn fields(h: &Harness<'_, Box<PhotocraftApp>>, id: DialogId) -> Map<S
     open.into_iter().find(|d| d.id == id).and_then(|d| d.fields).and_then(|v| v.as_object().cloned()).expect("the Print dialog's values")
 }
 
+/// Private (0700 whatever the umask) and unpredictable: the PDF writer follows symlinks.
+fn private_tempdir() -> tempfile::TempDir {
+    let builder = &mut tempfile::Builder::new();
+    #[cfg(unix)]
+    builder.permissions(<std::fs::Permissions as std::os::unix::fs::PermissionsExt>::from_mode(0o700));
+    builder.tempdir().unwrap()
+}
+
 #[test]
 fn custom_paper_ui_edits_reach_preview_and_pdf_and_restore_when_reopened() {
     let (mut app, id) = app();
-    let output = std::env::temp_dir().join(format!("pc-custom-paper-{}.pdf", std::process::id()));
+    let tmp = private_tempdir();
+    let output = tmp.path().join("custom-paper.pdf");
     set_fields(&mut app, id, json!({"output": output.to_string_lossy(), "dryRun": true}));
     let mut h = harness(app);
     // The paper control has no label of its own: it shows the chosen preset's display name
@@ -244,7 +253,8 @@ fn remembered_paper_alias_selects_the_canonical_preset() {
 #[test]
 fn invalid_custom_paper_is_rejected_without_printing_or_changing_the_document() {
     let (mut app, id) = app();
-    let output = std::env::temp_dir().join(format!("pc-invalid-custom-paper-{}.pdf", std::process::id()));
+    let tmp = private_tempdir();
+    let output = tmp.path().join("invalid-custom-paper.pdf");
     set_fields(&mut app, id, json!({"output": output.to_string_lossy()}));
     let before = app.session.active().unwrap().doc.clone();
     let mut h = harness(app);
