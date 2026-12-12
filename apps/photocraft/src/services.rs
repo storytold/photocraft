@@ -12,6 +12,8 @@ use std::sync::Arc;
 
 #[cfg(test)]
 mod recovery_tests;
+#[cfg(any(target_os = "windows", test))]
+mod windows_dib;
 
 /// Runs `future` to completion on this thread, sleeping until it is woken.
 pub(crate) fn block_on<T>(future: impl Future<Output = T>) -> T {
@@ -491,6 +493,32 @@ fn clipboard_read<T>(read: Result<T, arboard::Error>) -> Result<Option<T>, Strin
     }
 }
 
+#[cfg(target_os = "windows")]
+fn packed_windows_bitmap() -> Option<(u32, u32, Vec<u8>)> {
+    use clipboard_win::{Clipboard, formats::CF_DIBV5, raw};
+    use windows_dib::{HEADER_BYTES, PackedBgra};
+
+    if !clipboard_win::is_format_avail(CF_DIBV5) {
+        return None;
+    }
+    let clipboard = Clipboard::new().ok()?;
+    let length = raw::size(CF_DIBV5)?.get();
+    let mut header = [0; HEADER_BYTES];
+    if raw::get(CF_DIBV5, &mut header).ok()? != HEADER_BYTES {
+        return None;
+    }
+    let layout = PackedBgra::from_header(&header, length)?;
+    let logical_len = layout.byte_len();
+    let mut bytes = Vec::new();
+    bytes.try_reserve_exact(logical_len).ok()?;
+    bytes.resize(logical_len, 0);
+    if raw::get(CF_DIBV5, &mut bytes).ok()? != logical_len {
+        return None;
+    }
+    drop(clipboard);
+    layout.decode(bytes)
+}
+
 /// Clipboard text as [`clipboard_image`] takes it: like [`clipboard_read`], except that text that
 /// isn't UTF-8 is `None`, like other text that isn't SVG markup.
 fn clipboard_text(read: Result<String, arboard::Error>) -> Result<Option<String>, String> {
@@ -663,6 +691,12 @@ pub fn native(
                     |cb| match cb.get_image() {
                         Ok(img) => Ok(Some((img.width as u32, img.height as u32, img.bytes.into_owned()))),
                         Err(error) => {
+                            #[cfg(target_os = "windows")]
+                            if matches!(error, arboard::Error::ConversionFailure)
+                                && let Some(image) = packed_windows_bitmap()
+                            {
+                                return Ok(Some(image));
+                            }
                             #[cfg(target_os = "linux")]
                             if let Some(image) = wayland_clipboard_image() {
                                 return Ok(Some(image));
