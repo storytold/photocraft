@@ -17,6 +17,9 @@ pub struct SaveOpts {
     pub quality: Option<f64>,
     /// JPEG Options › Format Options (`"jpegFormat"`); unset, Baseline ("Standard").
     pub jpeg_format: Option<photocraft_codecs::JpegFormat>,
+    /// JPEG chroma subsampling: `Some(false)` writes full-resolution colour (1x1 sampling);
+    /// unset, the codec's default (2x2).
+    pub jpeg_chroma_subsampling: Option<bool>,
     /// TIFF: keep the layers. Off unless a command's params ask (`"tiffLayers": true`).
     pub tiff_layers: bool,
     /// Targa: 24 or 32 bits per pixel (`"tgaBits"`); unset, 32 with an alpha channel or
@@ -64,6 +67,7 @@ impl Default for SaveOpts {
         SaveOpts {
             quality: None,
             jpeg_format: None,
+            jpeg_chroma_subsampling: None,
             tiff_layers: false,
             tga_bits: None,
             bmp_bits: None,
@@ -96,6 +100,7 @@ impl SaveOpts {
         Ok(SaveOpts {
             quality: f64_param(p, "quality"),
             jpeg_format: jpeg_format_param(p, cmd)?,
+            jpeg_chroma_subsampling: None,
             tiff_layers: p.get("tiffLayers").and_then(Value::as_bool).unwrap_or(false),
             tga_bits: tga_bits_param(p, cmd)?,
             bmp_bits: None,
@@ -300,6 +305,9 @@ pub(crate) fn encode(doc: &Document, path: &str, save: impl Into<SaveOpts>) -> R
     }
     if let Some(f) = save.jpeg_format {
         opts.encode.jpeg_format = f;
+    }
+    if let Some(on) = save.jpeg_chroma_subsampling {
+        opts.encode.jpeg_chroma_subsampling = on;
     }
     photocraft_io::export(doc, path, &opts).map(|r| (r.bytes, r.warnings)).map_err(|e| EngineError::Other(format!("{path}: {e}")))
 }
