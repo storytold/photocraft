@@ -378,3 +378,8 @@ display_name = "mexicann"
 
 [people.webglobepl]
 real_name = "Maciej Malinowski"
+
+[people.tronicum]
+real_name = "Stefan Sels"
+display_name = "tronicum"
+sync_github_name = false
