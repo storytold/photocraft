@@ -176,6 +176,11 @@ pub(super) fn finish(s: &mut Session, settings: CameraRaw) -> Result<Option<&'st
         s.execute("filter.cameraRaw", Value::Object(params))?;
     }
     let notice = apply_raw_color_space(s, &defaults.color_space)?;
+    // Image Sizing › Resize to Fit (#17775), with the app's default resampling, before a Smart Object would wrap it.
+    let size = s.active().ok_or(EngineError::NoDocument)?.doc.size;
+    if let Some((width, height)) = defaults.resized(size.width, size.height) {
+        s.execute("image.imageSize", json!({"width": width, "height": height}))?;
+    }
     if defaults.bit_depth == crate::prefs::RawDepth::Eight {
         s.execute("image.mode.bits8", json!({}))?;
     }
@@ -184,6 +189,10 @@ pub(super) fn finish(s: &mut Session, settings: CameraRaw) -> Result<Option<&'st
     }
     Ok(notice)
 }
+
+#[cfg(test)]
+#[path = "raw_defaults_resize_tests.rs"]
+mod raw_defaults_resize_tests;
 
 #[cfg(test)]
 #[path = "raw_defaults_sharpen_tests.rs"]
