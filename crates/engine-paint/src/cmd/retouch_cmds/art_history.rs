@@ -169,6 +169,7 @@ fn stamp_region(
 pub const LOCKED: &str = "Could not use the art history brush because the layer is locked.";
 pub const GROUP: &str = "Could not use the art history brush because the pixels in a group cannot be edited without merging the group.";
 pub const LACKS_LAYER: &str = "Could not use the art history brush because the history state lacks a corresponding layer.";
+pub const LACKS_CHANNEL: &str = "Could not use the art history brush because the history state lacks a corresponding channel.";
 pub const CANVAS_SIZE: &str = "Could not use the art history brush because the current canvas size does not match that of the history state.";
 pub const NO_SOURCE: &str = "Could not use the art history brush because no history state has been designated as the source for painting.";
 pub const MULTICHANNEL: &str = "Could not use the art history brush because it paints only when either all default channels or any single channel is selected.";
@@ -195,10 +196,19 @@ pub(super) fn enabled(s: &Session) -> std::result::Result<(), String> {
 /// precondition lets through for its mask), or Lock All or Lock Image Pixels, refused with the
 /// alert texts. In the measured 16-bit cases (`art_history_bits16_first`), Lock All and a group take
 /// the 16-bit text (#18505); everything else, such as Lock Image Pixels, keeps today's texts (not
-/// measured). A mask or channel target keeps the shared checks (not measured).
+/// measured). A layer-mask target refuses Lock All the same way as the pixels (#18337); Lock Image
+/// Pixels on a mask, alpha channels and the Quick Mask keep the shared checks (not measured).
 fn refuse_layer(s: &Session, id: Option<photocraft_doc::LayerId>, p: &Value) -> Result<()> {
     let (Some(id), Some(st)) = (id, s.active()) else { return Ok(()) };
-    let Some(layer) = st.doc.layer(id).filter(|_| pixel_target(p)) else { return Ok(()) };
+    let Some(layer) = st.doc.layer(id) else { return Ok(()) };
+    match crate::channel_cmds::target_of(p) {
+        crate::channel_cmds::Target::Pixels => {}
+        crate::channel_cmds::Target::Mask => {
+            let measured = photocraft_engine_core::hidden_target::art_history_mask_measured(layer);
+            return if measured && st.doc.effective_locks(id).all { Err(EngineError::Other(LOCKED.into())) } else { Ok(()) };
+        }
+        _ => return Ok(()),
+    }
     let bits16 = art_history_bits16_first(&st.doc, id);
     if layer.is_group() {
         return Err(EngineError::Other(if bits16 { BITS16 } else { GROUP }.into()));
@@ -215,6 +225,10 @@ fn refuse_layer(s: &Session, id: Option<photocraft_doc::LayerId>, p: &Value) -> 
 
 fn pixel_target(p: &Value) -> bool {
     crate::channel_cmds::target_of(p) == crate::channel_cmds::Target::Pixels
+}
+
+fn mask_target(p: &Value) -> bool {
+    crate::channel_cmds::target_of(p) == crate::channel_cmds::Target::Mask
 }
 
 /// An 8-bit Multichannel image whose pixels live in its ink channels (other depths were not
@@ -251,12 +265,15 @@ fn source_mode(st: &crate::DocState, p: &Value) -> Option<photocraft_color::Colo
 /// the History panel's source, through the shared [`super::history_source`]), refused with the
 /// alert texts: no source, then another canvas size (unless a 16-bit Background-only document
 /// takes the 16-bit text, #18504), then another colour mode or a depth but 8 bits
-/// ([`refuse_format`]), then a target layer the source state lacks. A mask or channel target keeps
-/// the History Brush's texts for the source refusals (not measured).
+/// ([`refuse_format`]), then a target layer the source state lacks. A layer-mask target uses the
+/// "lacks a corresponding channel" text (#18337); alpha channel and Quick Mask targets keep
+/// today's texts (not measured).
 fn source_surface(s: &Session, id: Option<photocraft_doc::LayerId>, p: &Value) -> Result<photocraft_raster::Surface> {
     use crate::history_source::{SourceRefusal, checked_source, paint_source};
     let st = s.active().ok_or(EngineError::NoDocument)?;
     let pixels = pixel_target(p);
+    // Only an enabled mask on a layer that is not a group takes the measured text (#18337).
+    let mask = mask_target(p) && id.and_then(|id| st.doc.layer(id)).is_some_and(photocraft_engine_core::hidden_target::art_history_mask_measured);
     let doc = if pixels {
         match checked_source(st, p, CMD)? {
             Ok(doc) => doc,
@@ -276,8 +293,19 @@ fn source_surface(s: &Session, id: Option<photocraft_doc::LayerId>, p: &Value) -
         paint_source(st, p, CMD)?
     };
     refuse_format(&st.doc, &doc, pixels)?;
-    super::history_source(s, id, p, CMD)
-        .map_err(|e| if pixels && crate::channel_cmds::read_target_surface(&doc, id, p).is_err() { EngineError::Other(LACKS_LAYER.into()) } else { e })
+    super::history_source(s, id, p, CMD).map_err(|e| {
+        if crate::channel_cmds::read_target_surface(&doc, id, p).is_err() {
+            if pixels {
+                EngineError::Other(LACKS_LAYER.into())
+            } else if mask {
+                EngineError::Other(LACKS_CHANNEL.into())
+            } else {
+                e
+            }
+        } else {
+            e
+        }
+    })
 }
 
 /// A Bitmap pixel stroke refuses before the source-mode comparison. An Indexed Color pixel stroke
@@ -726,6 +754,10 @@ mod refusal_tests;
 #[cfg(test)]
 #[path = "art_history_multichannel_tests.rs"]
 mod art_history_multichannel_tests;
+
+#[cfg(test)]
+#[path = "art_history_mask_refusal_tests.rs"]
+mod art_history_mask_refusal_tests;
 
 #[cfg(test)]
 #[path = "art_history_hsl_lab_cmyk_tests.rs"]

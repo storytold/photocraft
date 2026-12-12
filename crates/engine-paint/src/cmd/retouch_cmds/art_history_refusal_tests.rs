@@ -151,15 +151,15 @@ fn a_group_with_a_mask_and_its_pixels_targeted() {
     assert_eq!(refused(&mut s, "paint.artHistoryBrush", json!({"target": "pixels"})), GROUP);
 }
 
-/// A mask target was not measured: a hidden layer, no source and another canvas size keep the
-/// History Brush's texts.
+/// Unmeasured mask-target source refusals (no source and another canvas size) keep the History
+/// Brush's texts; a hidden layer's mask now uses the measured Art History text (#18337).
 #[test]
 fn a_mask_target_keeps_todays_texts() {
     let (mut s, id) = session();
     s.execute("layer.layerMask.revealAll", json!({})).unwrap();
     let mask = json!({"target": "mask"});
     s.execute("layer.setProps", json!({"layer": id, "visible": false})).unwrap();
-    assert_eq!(refused(&mut s, "paint.artHistoryBrush", mask.clone()), HIDDEN);
+    assert_eq!(refused(&mut s, "paint.artHistoryBrush", mask.clone()), ART_HISTORY_HIDDEN);
     s.execute("layer.setProps", json!({"layer": id, "visible": true})).unwrap();
     s.execute("image.canvasSize", json!({"width": 60, "height": 32, "anchor": "topLeft"})).unwrap();
     let e = refused(&mut s, "paint.artHistoryBrush", mask.clone());

@@ -92,20 +92,32 @@ fn target_the_mask(app: &mut PhotocraftApp) {
     app.session.active_mut().unwrap().channel_view.target = photocraft_engine::channel_cmds::ChannelTarget::LayerMask;
 }
 
-/// The alerts were measured on a layer's pixels only: a hidden layer with its mask targeted keeps
-/// the status bar's text.
+/// #18337: a hidden layer, Lock All, or a missing source channel with the layer mask targeted opens
+/// the measured Art History alert without a status-bar error.
 #[test]
-fn a_hidden_layer_with_its_mask_targeted_keeps_the_status_bar() {
+fn a_hidden_layer_with_its_mask_targeted_opens_the_alert() {
     let mut app = art_history();
     let id = active(&app);
     target_the_mask(&mut app);
     app.run("layer.setProps", json!({"layer": id, "visible": false})).unwrap();
-    let before = steps(&app);
-    stroke(&mut app);
-    assert!(alerts(&app).is_empty(), "{:?}", alerts(&app));
-    assert_eq!(steps(&app), before);
-    assert!(app.ui.status_error && app.ui.status.contains("target layer is hidden"), "{:?}", app.ui.status);
-    assert!(!app.ui.status.contains("art history"), "{}", app.ui.status);
+    refused(&mut app, "Could not use the art history brush because the target layer is hidden.");
+    assert!(app.ui.status.is_empty() || !app.ui.status_error, "no status-bar error as well: {:?}", app.ui.status);
+}
+
+#[test]
+fn lock_all_and_lacks_channel_with_the_mask_targeted_open_alerts() {
+    let mut app = art_history();
+    target_the_mask(&mut app);
+    // Row 1 predates `layer.layerMask.revealAll`, so the source lacks the mask channel.
+    refused(&mut app, "Could not use the art history brush because the history state lacks a corresponding channel.");
+    assert!(app.ui.status.is_empty() || !app.ui.status_error, "no status-bar error as well: {:?}", app.ui.status);
+
+    let mut app = art_history();
+    target_the_mask(&mut app);
+    app.run("history.setSource", json!({"state": steps(&app)})).unwrap();
+    app.run("layer.lockLayers", json!({"all": true})).unwrap();
+    refused(&mut app, "Could not use the art history brush because the layer is locked.");
+    assert!(app.ui.status.is_empty() || !app.ui.status_error, "no status-bar error as well: {:?}", app.ui.status);
 }
 
 /// A release-time refusal of a mask target stays in the status bar too, here the 32-bit one;
@@ -162,4 +174,26 @@ fn layered_16_bit_hidden_lock_all_and_group_show_the_16_bit_alert() {
     app.run("image.mode.bits16", json!({})).unwrap();
     app.run("layer.lockLayers", json!({"all": true})).unwrap();
     refused(&mut app, "Could not use the art history brush because the layer is locked.");
+}
+
+/// A disabled mask keeps the status bar (#18337 measured enabled layer masks only), hidden or Lock All.
+#[test]
+fn a_disabled_mask_keeps_the_status_bar() {
+    for hide in [true, false] {
+        let mut app = art_history();
+        let id = active(&app);
+        target_the_mask(&mut app);
+        app.run("layer.layerMask.enabled", json!({"layer": id, "enabled": false})).unwrap();
+        app.run("history.setSource", json!({"state": steps(&app)})).unwrap();
+        if hide {
+            app.run("layer.setProps", json!({"layer": id, "visible": false})).unwrap();
+        } else {
+            app.run("layer.lockLayers", json!({"all": true})).unwrap();
+        }
+        let before = steps(&app);
+        stroke(&mut app);
+        assert!(alerts(&app).is_empty(), "hidden {hide}: {:?}", alerts(&app));
+        assert_eq!(steps(&app), before);
+        assert!(app.ui.status_error, "hidden {hide}: {:?}", app.ui.status);
+    }
 }
