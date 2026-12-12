@@ -9,11 +9,19 @@ use crate::PhotocraftApp;
 use crate::state::Tool;
 
 fn harness() -> Harness<'static, Box<PhotocraftApp>> {
+    harness_with_dt(None)
+}
+
+fn harness_with_dt(step_dt: Option<f32>) -> Harness<'static, Box<PhotocraftApp>> {
     let mut app = PhotocraftApp::new(photocraft_engine::Session::new(), crate::Services::default());
     app.run("file.new", json!({"width": 200, "height": 100, "background": "white"})).unwrap();
     app.sync_views();
     app.ui.tool = Tool::Brush;
-    let mut h = Harness::builder().with_context(app.ctx().clone()).with_size(vec2(900.0, 600.0)).build_ui_state(
+    let mut builder = Harness::builder().with_context(app.ctx().clone()).with_size(vec2(900.0, 600.0));
+    if let Some(dt) = step_dt {
+        builder = builder.with_step_dt(dt);
+    }
+    let mut h = builder.build_ui_state(
         |ui, app: &mut Box<PhotocraftApp>| {
             let ctx = ui.ctx().clone();
             if !ctx.fonts(|f| f.families().contains(&egui::FontFamily::Name("medium".into()))) {
@@ -508,4 +516,50 @@ fn a_shift_click_dodge_line_commits_its_live_pixels_unsmoothed() {
     assert_eq!(p["smoothing"], json!(0.0));
     assert!(app.retouch_from_live, "the release took the live pixels instead of rendering the line again");
     assert_eq!(app.session.tools.brush.smoothing.amount, 0.6);
+}
+
+/// A fast Smudge drag with Spacing unchecked spreads dabs by pointer speed (leaving gaps between
+/// dabs, unlike Spacing checked), commits its live preview, and replays identically (#23527).
+#[test]
+fn smudge_with_spacing_off_spreads_dabs_on_a_fast_canvas_drag() {
+    let run = |spacing_enabled: bool| {
+        let mut h = harness_with_dt(Some(1.0 / 60.0));
+        h.state_mut().run("paint.stroke", json!({"points": [[0, 50], [32, 50]], "size": 40, "hardness": 100, "color": "#ff0000"})).unwrap();
+        h.state_mut().ui.tool = Tool::Smudge;
+        crate::paint_mouse::sync_tool_brush(h.state_mut());
+        h.run_steps(1);
+        h.state_mut().ui.tool_options.strength = 100.0;
+        let brush_cfg = json!({"brush": {"size": 12, "hardness": 1.0, "spacing": 0.1, "spacingEnabled": spacing_enabled, "smoothing": {"amount": 0.0}}});
+        h.state_mut().run("tools.setBrush", brush_cfg.clone()).unwrap();
+        move_to(&mut h, 16.0, 50.0);
+        button(&mut h, 16.0, 50.0, true);
+        // Fast 60 fps drag (80 px per 16.7 ms frame) so Spacing-off leaves gaps between 12 px dabs.
+        for x in [96.0, 176.0] {
+            move_to(&mut h, x, 50.0);
+        }
+        h.state_mut().retouch_from_live = false;
+        button(&mut h, 176.0, 50.0, false);
+        h.run_steps(2);
+        let app = h.state();
+        assert!(app.retouch_from_live, "spacing_enabled={spacing_enabled}: took live preview");
+        let (_, p) = app.session.journal.iter().rev().find(|(id, _)| id == "paint.smudge").cloned().expect("committed paint.smudge");
+        let times: Vec<f64> = p["points"].as_array().unwrap().iter().filter_map(|q| q.get(6).and_then(Value::as_f64)).collect();
+        assert!(times.len() >= 3 && times[0] == 0.0 && *times.last().unwrap_or(&0.0) > 0.0, "committed Smudge points carry times: {times:?}");
+        let st = app.session.active().unwrap();
+        let rendered = photocraft_compose::render(&st.doc, st.doc.bounds());
+        let mut fresh = photocraft_engine::Session::new();
+        fresh.execute("file.new", json!({"width": 200, "height": 100, "background": "white"})).unwrap();
+        fresh.execute("paint.stroke", json!({"points": [[0, 50], [32, 50]], "size": 40, "hardness": 100, "color": "#ff0000"})).unwrap();
+        fresh.execute("tools.setBrush", brush_cfg).unwrap();
+        fresh.execute("paint.smudge", p).unwrap();
+        let replayed = photocraft_compose::render(&fresh.active().unwrap().doc, st.doc.bounds());
+        assert_eq!(rendered.px, replayed.px, "spacing_enabled={spacing_enabled}: live commit and replay match");
+        // Count how many columns along y = 50 in x = 40..170 received smudged red (green dropped below white).
+        (40..170).filter(|&x| rendered.px[50 * 200 + x][1] < 0.9).count()
+    };
+
+    let off_cols = run(false);
+    let on_cols = run(true);
+    assert!(on_cols > 100, "Spacing on smears continuously across the span: {on_cols}");
+    assert!(off_cols < on_cols / 2, "Spacing off leaves gaps on a fast drag: off={off_cols} vs on={on_cols}");
 }
