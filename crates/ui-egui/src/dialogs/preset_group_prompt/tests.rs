@@ -199,3 +199,23 @@ fn a_file_name_over_the_group_limit_still_asks_on_reimport() {
     app.open_bytes(&name, &bytes).unwrap();
     assert!(alerts::prompt_tagged::<PresetClash>(&app).is_some(), "the import question opens");
 }
+
+/// A group stored under the full long name by an earlier version still opens the question.
+#[test]
+fn a_group_stored_under_the_full_long_name_still_asks() {
+    use craft_psd::abr::{LegacyBrush, LegacyTip, write_v12};
+    let brush =
+        LegacyBrush { name: String::new(), spacing: 25, anti_alias: true, tip: LegacyTip::Computed { diameter: 9, hardness: 100, angle: 0, roundness: 100 } };
+    let bytes = write_v12(2, &[brush], true).unwrap();
+    let full = "筆".repeat(100);
+    let name = format!("{full}.abr");
+    let mut app = PhotocraftApp::new(photocraft_engine::Session::new(), crate::Services::default());
+    app.open_bytes(&name, &bytes).unwrap();
+    let mut legacy = app.session.tools.presets.iter().find(|p| !p.builtin).cloned().unwrap();
+    legacy.group = full.clone();
+    legacy.name = "Legacy".into();
+    std::sync::Arc::make_mut(&mut *app.session.tools.presets).retain(|p| p.builtin);
+    std::sync::Arc::make_mut(&mut *app.session.tools.presets).push(legacy);
+    app.open_bytes(&name, &bytes).unwrap();
+    assert!(alerts::prompt_tagged::<PresetClash>(&app).is_some(), "the import question opens");
+}

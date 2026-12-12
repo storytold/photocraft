@@ -102,7 +102,9 @@ pub fn open(app: &mut PhotocraftApp, name: &str, bytes: &[u8]) -> Option<Result<
         .filter(|s| !s.is_empty())
         .unwrap_or_else(|| tl!("Imported").into());
     // A brush import cuts the group name to this many bytes, so the clash check must too.
-    if what == "brushes" {
+    // A library made before that cut can hold a group under the full name: keep the full name
+    // then, so the question still opens and Replace drops that group (the engine stores the cut).
+    if what == "brushes" && !app.session.tools.presets.iter().any(|x| !x.builtin && x.group == stem) {
         stem.truncate(stem.floor_char_boundary(photocraft_io::abr_map::MAX_GROUP_NAME_BYTES));
         stem.truncate(stem.trim_end().len());
     }
