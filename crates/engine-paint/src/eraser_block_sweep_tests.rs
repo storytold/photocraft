@@ -119,6 +119,26 @@ fn a_fractional_end_point_still_erases_its_full_square() {
     assert_eq!(erased(&s).1, 0, "no partly transparent pixels");
 }
 
+/// The issue's measured L: click 100,300, Shift+click 400,300, Shift+click 400,500 erases 8256 px.
+#[test]
+fn the_measured_l_erases_its_two_bands_and_nothing_else() {
+    let mut s = crate::session();
+    s.execute("file.new", json!({"width": 500, "height": 600, "background": "transparent"})).unwrap();
+    s.execute("edit.fill", json!({"color": "#0000ff"})).unwrap();
+    block(&mut s, &[[100, 300]]);
+    block(&mut s, &[[100, 300], [400, 300]]);
+    block(&mut s, &[[400, 300], [400, 500]]);
+    let alphas: Vec<f32> = (0..600).flat_map(|y| (0..500).map(move |x| (x, y))).map(|(x, y)| alpha(&s, x, y)).collect();
+    assert_eq!(alphas.iter().filter(|&&a| a < 1.0).count(), 8256);
+    assert!(alphas.iter().all(|&a| a == 0.0 || a == 1.0), "no partly transparent pixels");
+    for y in [400, 508] {
+        assert_eq!(alpha(&s, 393, y), 0.0, "row {y}: the vertical band's left edge");
+        assert_eq!(alpha(&s, 408, y), 0.0, "row {y}: the vertical band's right edge");
+        assert_eq!(alpha(&s, 392, y), 1.0, "row {y}: left of the band");
+        assert_eq!(alpha(&s, 409, y), 1.0, "row {y}: right of the band");
+    }
+}
+
 #[test]
 fn the_vertical_leg_of_an_l_stays_sixteen_wide() {
     let mut s = doc();
