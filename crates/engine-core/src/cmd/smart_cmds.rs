@@ -74,7 +74,7 @@ pub fn decode_source(file_name: &str, bytes: &[u8]) -> Result<Document> {
     }
     // Non-SVG sources must keep the common engine admission path, including its
     // allocation checkpoint, typed memory refusals and preview-only rejection.
-    crate::file_cmds::import(file_name, bytes)
+    crate::file_cmds::import(file_name, bytes).map_err(|e| vector_refusal(file_name, bytes).unwrap_or(e))
 }
 
 /// Reuse the central format decision made by this render operation.
@@ -86,21 +86,25 @@ fn decode_source_classified(file_name: &str, bytes: &[u8], svg: bool) -> Result<
             .map(|imported| imported.document)
             .map_err(|e| other(format!("can't read SVG smart object contents: {e}")));
     }
-    // AI, PDF and EPS artwork has no PhotoCraft importer: PSD import keeps those bytes only for
-    // external editing, and the object's pixels for display. When such a file can't be read, say
-    // so and name the way out, instead of the codec's `unrecognized image format`, which told a
-    // user nothing about their edited `.ai` file (#11529). A file that reads anyway (a raster
-    // mislabeled `.ai`) still reads, as any other extension does.
+    crate::file_cmds::import(file_name, bytes).map_err(|e| match vector_refusal(file_name, bytes) {
+        Some(refusal) => refusal,
+        None => other(format!("can't read smart object contents \"{file_name}\": {e}")),
+    })
+}
+
+/// The refusal for AI, PDF and EPS artwork that can't be read as smart-object contents. These have no
+/// PhotoCraft importer: PSD import keeps those bytes only for external editing, and the object's pixels
+/// for display. When such a file can't be read, say so and name the way out, instead of the codec's
+/// `unrecognized image format`, which told a user nothing about their edited `.ai` file (#11529). A file
+/// that reads anyway (a raster mislabeled `.ai`) still reads, as any other extension does. `None` when
+/// the file isn't named or sniffed as such artwork.
+fn vector_refusal(file_name: &str, bytes: &[u8]) -> Option<EngineError> {
     let vector = photocraft_io::vector_preview::is_native_source(bytes)
         || matches!(file_name.rsplit('.').next().unwrap_or("").to_ascii_lowercase().as_str(), "ai" | "pdf" | "eps");
-    crate::file_cmds::import(file_name, bytes).map_err(|e| {
-        other(if vector {
-            format!(
-                "can't read smart object contents \"{file_name}\": PhotoCraft doesn't open AI, PDF or EPS artwork; update the vector with layer.smartObjects.updateVectorSource, or replace the contents with an SVG, PNG, PSD or .pcraft file"
-            )
-        } else {
-            format!("can't read smart object contents \"{file_name}\": {e}")
-        })
+    vector.then(|| {
+        other(format!(
+            "can't read smart object contents \"{file_name}\": PhotoCraft doesn't open AI, PDF or EPS artwork; update the vector with layer.smartObjects.updateVectorSource, or replace the contents with an SVG, PNG, PSD or .pcraft file"
+        ))
     })
 }
 
