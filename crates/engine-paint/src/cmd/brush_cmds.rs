@@ -249,13 +249,14 @@ fn damage_json(s: &mut Session, dmg: Rect) -> Value {
 
 /// The target layer (`None` for a channel), brush and zoom of a stroke. On a mask or channel the
 /// eraser paints the background colour (Photoshop).
-fn stroke_target(s: &Session, p: &Value, brush: BrushSettings) -> Result<(Option<photocraft_doc::LayerId>, BrushSettings, f32)> {
+fn stroke_target(s: &Session, p: &Value, brush: BrushSettings, ink_erase: bool) -> Result<(Option<photocraft_doc::LayerId>, BrushSettings, f32)> {
     use crate::channel_cmds::{Target, target_of};
 
     let target = target_of(p);
+    // An Eraser stroke on a Multichannel document's inks has no layer to name: an imported one has none.
     let channel = matches!(target, Target::Alpha(_) | Target::QuickMask);
-    let gray = is_mask_target(p) || channel || crate::color_channels::target(s, p)?.is_some();
-    let id = if channel { None } else { Some(layer_id(s, p)?) };
+    let gray = is_mask_target(p) || channel || crate::color_channels::stroke_target(s, p)?.is_some();
+    let id = if channel || ink_erase { None } else { Some(layer_id(s, p)?) };
     let brush = if gray && brush.erase { target.erase_with_background(s, brush) } else { brush };
     Ok((id, brush, num(p, "zoom").unwrap_or(1.0)))
 }
@@ -302,7 +303,10 @@ fn stroke_with(s: &mut Session, cmd: &str, p: &Value, label: &str, brush: BrushS
     let bg = crate::color_cmds::swatch_in_doc(s, raw_bg);
     let fg = brush.color;
     let symmetry = s.active().and_then(|st| st.symmetry.clone());
-    let (id, brush, zoom) = stroke_target(s, p, brush)?;
+    let ink_erase = ink_erase_grey(s, p, &brush, raw_bg)?;
+    // A colour-component target (`{"color":i}`, `{"colors":[..]}`, or the Channels panel's selection) names the inks to erase.
+    let ink_colors = if ink_erase.is_some() { crate::color_channels::stroke_target(s, p)? } else { None };
+    let (id, brush, zoom) = stroke_target(s, p, brush, ink_erase.is_some())?;
     let cmyk = doc_cmyk_space(s);
     let mut auto_erase_background = None;
     // The live stroke the canvas already rendered for exactly these params: take its pixels
@@ -324,6 +328,9 @@ fn stroke_with(s: &mut Session, cmd: &str, p: &Value, label: &str, brush: BrushS
     let threshold = cmd == "paint.stroke" && threshold_mode(s, p).is_some();
     let dmg = photocraft_color::convert::with_cmyk_space(cmyk.as_ref(), || {
         s.edit(label, |doc, _| {
+            if let Some(grey) = ink_erase {
+                return Ok(erase_inks(doc, &brush, grey, &pts, zoom, ink_colors));
+            }
             if let Some(l) = live {
                 let (surf, _) = crate::channel_cmds::target_surface(doc, id, p)?;
                 *surf = l.surface;
@@ -418,6 +425,74 @@ fn stroke_with(s: &mut Session, cmd: &str, p: &Value, label: &str, brush: BrushS
     Ok(r)
 }
 
+/// The grey an Eraser stroke writes into every ink channel of an 8-bit Multichannel document, whose
+/// image lives in its channels with no pixels of its own (#17684), or `None` for any other stroke.
+/// The reference writes the background colour's one grey (RGB 0,200,0 gives 153: its Dot Gain 20% grey,
+/// not Fill's Gray Gamma 2.2) into each ink. With Symmetry on it is refused (it would not be mirrored). Any other stroke on such a document is refused, with the same words as every
+/// command that edits the image there; a stroke on one targeted channel is an ordinary channel stroke.
+fn ink_erase_grey(s: &Session, p: &Value, brush: &BrushSettings, background: [f32; 4]) -> Result<Option<[f32; 4]>> {
+    use crate::channel_cmds::{Target, target_of};
+    let Some(st) = s.active() else { return Ok(None) };
+    if target_of(p) != Target::Pixels || !st.doc.is_multichannel_inks_only() || st.doc.depth != photocraft_color::SampleType::U8 {
+        return Ok(None);
+    }
+    if !brush.erase || clear_mode(p) {
+        return Err(EngineError::Other("the image of a Multichannel document is in its channels; target a channel to edit it".into()));
+    }
+    // The ink path draws each dab once; it does not mirror them, so say so instead of ignoring the setting.
+    if st.symmetry.is_some() {
+        return Err(EngineError::Other("the Eraser can't paint with Symmetry in a Multichannel document; turn Symmetry off or target one channel".into()));
+    }
+    // Build-up deposits while the pointer is held, which needs a live stroke; the ink path has none and would drop the held time.
+    if brush.build_up {
+        return Err(EngineError::Other("the Eraser can't use Build-up in a Multichannel document; turn Build-up off or target one channel".into()));
+    }
+    Ok(Some(ink_erase_tone(s, background)))
+}
+
+/// The background colour as the Eraser's Multichannel tone: converted into the Dot Gain 20% grey the
+/// reference measures (RGB 128,128,128 gives 105, 255,0,0 gives 107, 0,0,255 gives 51). A failed
+/// conversion keeps the colour.
+fn ink_erase_tone(s: &Session, c: [f32; 4]) -> [f32; 4] {
+    use crate::color_cmds::ColorExt;
+    let dst = std::sync::Arc::new(craft_cms::Builtin::DotGain20Compat.profile().clone());
+    let opts = craft_cms::TransformOptions { intent: craft_cms::Intent::RelativeColorimetric, bpc: true, ..Default::default() };
+    let Ok(t) = craft_cms::cached(&s.color().working(photocraft_color::ColorMode::Rgb), &dst, opts) else { return c };
+    let mut out = [0.0f32; 16];
+    if t.eval(&[c[0], c[1], c[2]], &mut out).is_err() || !out[0].is_finite() {
+        return c;
+    }
+    let g = out[0].clamp(0.0, 1.0);
+    [g, g, g, c[3]]
+}
+
+/// An Eraser stroke in a Multichannel document: `grey` (a tone) painted into every ink channel,
+/// which stores density, blended per channel as the dab covers it. With a colour-component selection
+/// only those inks change. Returns the damage.
+fn erase_inks(
+    doc: &mut photocraft_doc::Document,
+    brush: &BrushSettings,
+    grey: [f32; 4],
+    pts: &[StrokePoint],
+    zoom: f32,
+    colors: Option<crate::color_channels::ColorChannels>,
+) -> Rect {
+    let sel = doc.selection.clone();
+    let canvas = doc.bounds();
+    let ink = 1.0 - grey[0];
+    // The tone is a density, not a colour to vary: Color Dynamics would turn it into a hue.
+    let brush = BrushSettings { erase: false, color: [ink, ink, ink, grey[3]], color_cmyk: None, color_dynamics: Default::default(), ..brush.clone() };
+    let mut dmg = Rect::EMPTY;
+    for (k, surf) in photocraft_engine_core::multichannel_cmds::inks_mut(doc).enumerate() {
+        if colors.is_some_and(|c| !c.contains(k)) {
+            continue;
+        }
+        let clip = paintable_area(canvas, surf);
+        dmg = dmg.union(&render_stroke_clipped(surf, &brush, pts, sel.as_ref(), false, zoom, Some(clip)));
+    }
+    dmg
+}
+
 /// Pencil Auto Erase: a stroke that starts on a pixel of the foreground colour paints the
 /// background colour instead (Photoshop). The match is exact (#11966): the foreground as the
 /// layer would store it (its mode and depth) against the pixel, its alpha aside, so one level
@@ -473,7 +548,7 @@ fn pencil_brush(s: &Session, p: &Value) -> Result<BrushSettings> {
     if is_mask_target(p) || crate::channel_cmds::is_channel_target(p) {
         return Ok(brush);
     }
-    let colors = crate::color_channels::target(s, p)?;
+    let colors = crate::color_channels::stroke_target(s, p)?;
     if colors.is_none() {
         brush.color = pencil_gray_in_doc(s, brush.color);
     } else if colors.is_some_and(|set| set.len() == 1)
@@ -724,6 +799,14 @@ pub fn paint_stroke(s: &mut Session, p: &Value) -> Result<Value> {
     let brush = mask_gray_in_doc(s, p, with_brush_blend_mode(resolve_brush(s, p, "paint.stroke")?, p, threshold_mode(s, p)));
     let label = if brush.erase && !clear_mode(p) { "Eraser" } else { "Brush Tool" };
     if flag(p, "fill", false) {
+        // The command's guard admits a Multichannel document for the Eraser. A fill has no ink
+        // behaviour, so it is refused there, not painted onto the empty layer (the reference is unmeasured).
+        if ink_erase_grey(s, p, &brush, s.tools.background)?.is_some() {
+            return Err(bad(
+                "paint.stroke",
+                "\"fill\" can't erase the channels of a Multichannel document; erase with a stroke, or select the region and delete it",
+            ));
+        }
         return fill_region(s, p, label, brush, pts);
     }
     let warning = spacing_warning(&brush, &pts);
@@ -751,7 +834,7 @@ fn fill_region(s: &mut Session, p: &Value, label: &str, brush: BrushSettings, pt
     if pts.len() < 3 {
         return Err(bad("paint.stroke", "\"fill\" needs at least three points (a closed region)"));
     }
-    let (id, mut brush, _zoom) = stroke_target(s, p, brush)?;
+    let (id, mut brush, _zoom) = stroke_target(s, p, brush, false)?;
     // Indexed and Bitmap fill by Threshold, as their strokes do: full or nothing, hard-edged, and
     // the filled pixels kept in the table (black or white in Bitmap).
     let doc_threshold = threshold_mode(s, p);
@@ -908,7 +991,7 @@ impl LiveStroke {
     pub fn begin_with(s: &Session, cmd: &str, p: &Value) -> Result<Self> {
         let captured = crate::channel_cmds::inject_target(s, cmd, p.clone());
         let p = &captured;
-        has_paintable(s).map_err(EngineError::Other)?;
+        crate::cmd::has_paintable_or_ink_erase(s).map_err(EngineError::Other)?;
         let pts = parse_points(p, cmd)?;
         let pencil = match cmd {
             "paint.stroke" => false,
@@ -918,7 +1001,11 @@ impl LiveStroke {
         let brush =
             if pencil { pencil_brush(s, p)? } else { mask_gray_in_doc(s, p, with_brush_blend_mode(resolve_brush(s, p, cmd)?, p, threshold_mode(s, p))) };
         let (seed, fg) = (brush.seed, brush.color);
-        let (layer, mut brush, zoom) = stroke_target(s, p, brush)?;
+        // An Eraser stroke on a Multichannel document's inks has no layer to preview on; it is drawn on release.
+        if ink_erase_grey(s, p, &brush, s.tools.background)?.is_some() {
+            return Err(EngineError::Other("an Eraser stroke in a Multichannel document has no live preview".into()));
+        }
+        let (layer, mut brush, zoom) = stroke_target(s, p, brush, false)?;
         let st = s.active().ok_or(EngineError::NoDocument)?;
         let base = (st.doc.id, st.revision);
         let mut doc = (*st.doc).clone();
@@ -979,7 +1066,7 @@ impl LiveStroke {
             mirror_distinct,
             union_live: None,
             pre,
-            colors: crate::color_channels::target(s, p)?,
+            colors: crate::color_channels::stroke_target(s, p)?,
             sel,
             lock,
             layer,
@@ -1878,7 +1965,7 @@ pub fn specs() -> Vec<CommandSpec> {
             "paint.pencil",
             "Pencil",
             r##"{"points":[[x,y,pressure?,tiltX?,tiltY?,rotation?,timeMs?,wheel?],…],"brush":{…}?,"preset":name?,"size":0.5..5000 px?,"opacity":0..1?,"color":"#rrggbb"?=foreground,"mode":"normal|multiply|screen|…|behind (paints beneath existing pixels)|clear (erases with this brush)"="normal","erase":bool?,"block":bool=false (a hard 16×16 screen-px square, 16/zoom doc px, from 7 screen px before each point to 9 after, each edge rounded; size, opacity, flow, hardness and dynamics ignored: the Eraser's Block mode),"zoom":view zoom=1,"autoErase":bool=false,"autoEraseBackground":bool? (reuse an Auto Erase choice from an earlier segment),"seed":u64?,"target":"pixels"|"mask"|"filterMask"|"quickMask"|{"channel":i}=Channels panel target}"##,
-            has_paintable,
+            crate::cmd::has_paintable_or_ink_erase,
             pencil,
             true
         ),
@@ -2104,6 +2191,10 @@ mod brush_bitmap_threshold_tests;
 #[cfg(test)]
 #[path = "../pencil_color_channel_grey_tests.rs"]
 mod pencil_color_channel_grey_tests;
+
+#[cfg(test)]
+#[path = "../eraser_multichannel_tests.rs"]
+mod eraser_multichannel_tests;
 
 #[cfg(test)]
 #[path = "../eraser_block_smoothing_tests.rs"]

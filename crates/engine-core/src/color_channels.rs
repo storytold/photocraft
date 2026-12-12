@@ -46,9 +46,22 @@ pub fn target(s: &Session, p: &Value) -> Result<Option<ColorChannels>> {
     if p.get("target").is_some() { explicit(p, count) } else { Ok(selected(s)) }
 }
 
+/// The colour target of a Brush or Pencil stroke. In an 8-bit Multichannel document whose image is only
+/// its inks, the components are the inks (the document's pixel format is an RGB stand-in with three
+/// components, whatever the ink count), so an index is checked against the ink count; elsewhere it is
+/// [`target`].
+pub fn stroke_target(s: &Session, p: &Value) -> Result<Option<ColorChannels>> {
+    let Some(st) = s.active() else { return target(s, p) };
+    if !(st.doc.mode == ColorMode::Multichannel && st.doc.depth == SampleType::U8 && st.doc.is_multichannel_inks_only()) {
+        return target(s, p);
+    }
+    let count = crate::multichannel_cmds::ink_names(&st.doc).len();
+    if p.get("target").is_some() { explicit(p, count) } else { Ok(st.channel_view.color_selection(count)) }
+}
+
 /// Protect unsupported operations before either the UI or automation can edit a whole layer.
 pub(crate) fn refusal(s: &Session, id: &str, p: &Value) -> Option<String> {
-    let colors = match target(s, p) {
+    let colors = match if matches!(id, "paint.stroke" | "paint.pencil") { stroke_target(s, p) } else { target(s, p) } {
         Ok(Some(c)) => c,
         Ok(None) => return None,
         Err(e) => return Some(e.to_string()),
