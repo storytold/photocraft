@@ -488,7 +488,7 @@ fn save_text(app: &mut PhotocraftApp, state: &mut DialogState, suggested: &str, 
 /// [`save_text`] without the dialog; with `open_after` the saved file opens in the default application.
 pub(super) fn save_file(app: &mut PhotocraftApp, suggested: &str, text: String, open_after: bool) -> Result<Value, String> {
     // A set name can hold characters a file name can't.
-    let name: String = suggested.chars().map(|c| if matches!(c, '/' | '\' | ':' | '*' | '?' | '"' | '<' | '>' | '|') { '_' } else { c }).collect();
+    let name: String = suggested.chars().map(|c| if matches!(c, '/' | '\\' | ':' | '*' | '?' | '"' | '<' | '>' | '|') { '_' } else { c }).collect();
     app.pick_save(&name, move |app, path| {
         let write = app.services.write.as_mut().ok_or("no writer configured")?;
         write(&path, text.as_bytes())?;
