@@ -1,5 +1,7 @@
 //! Bounded historical evidence for conversions whose native policy belongs here.
 
+mod text;
+
 use std::sync::Arc;
 
 use craft_xcf::effects::{self, OwnedEffect};
@@ -10,7 +12,6 @@ use photocraft_doc::{Document, Layer, LayerContent};
 use photocraft_geom::Rect;
 use photocraft_raster::Interrupt;
 
-use super::text_source::{Mapping, TextSource};
 use super::{IoError, Result, Warnings};
 
 const MAX_EFFECT_REPORT_ENTRIES: usize = 4_096;
@@ -146,7 +147,7 @@ impl<'a> Report<'a> {
         eligible &= records.len() == inventory.offsets.len() && mappings.len() == records.len();
         let mut installed = false;
         let mut installed_note = None;
-        let mut mask_header = None;
+        let mut mask_evidence = None;
         let mut mask_attempted = false;
         let mut refusal = if self.limited || records.len() > 32 { Some(ConversionReason::RetentionLimit) } else { None };
         if eligible
@@ -189,7 +190,7 @@ impl<'a> Report<'a> {
                     let effect = records.first().and_then(|record| record.effect.as_ref()).ok_or_else(|| super::invalid("missing admitted source effect"))?;
                     match super::effects::coverage::decode(xcf, &effect.record, admission, &mut remaining, &mut self.native_work, ctl) {
                         Ok(decoded) => {
-                            mask_header = Some(decoded.header);
+                            mask_evidence = Some(decoded.evidence);
                             let mut budgets = super::effects::installer::Budgets { retained: &mut remaining, work: &mut self.native_work };
                             let stage = mappings.first().ok_or_else(|| super::invalid("missing admitted native Exposure"))?;
                             super::effects::installer::prepare_masked_exposure(
@@ -249,6 +250,9 @@ impl<'a> Report<'a> {
             if let Some(note) = installed_note {
                 warnings.layer(&layer.name, note);
             }
+            if let Some(note) = mask_evidence.as_ref().and_then(|evidence| evidence.note()) {
+                warnings.note(note);
+            }
         } else {
             unapplied(warnings, layer);
         }
@@ -257,7 +261,7 @@ impl<'a> Report<'a> {
         }
         if mask_attempted {
             let offset = records.first().and_then(|record| record.effect.as_ref()).map_or(0, |effect| effect.record.mask_offset);
-            self.record_mask(layer, index, offset, mask_header.as_ref(), installed, refusal);
+            self.record_mask(layer, index, offset, mask_evidence.as_ref(), installed, refusal);
         }
         Ok(())
     }
@@ -267,7 +271,7 @@ impl<'a> Report<'a> {
         layer: &Layer,
         index: usize,
         offset: u64,
-        header: Option<&craft_xcf::samples::EffectMaskHeader<'_>>,
+        evidence: Option<&super::effects::coverage::Evidence<'_>>,
         installed: bool,
         refusal: Option<ConversionReason>,
     ) {
@@ -275,6 +279,7 @@ impl<'a> Report<'a> {
             self.limited = true;
             return;
         }
+        let header = evidence.map(|evidence| &evidence.header);
         let source = SourceItemRef {
             kind: "effect_mask".into(),
             ordinal: 0,
@@ -298,14 +303,36 @@ impl<'a> Report<'a> {
                 lost = true;
             }
         }
+        let native_description = if installed {
+            let mut text = String::from(
+                "The native F32 Smart Filter mask stores coverage separately from the Exposure filter's opacity. Channel display properties remain source evidence.",
+            );
+            if let Some(note) = evidence.and_then(|evidence| evidence.note()) {
+                text.push(' ');
+                text.push_str(note);
+            }
+            text
+        } else {
+            "PhotoCraft preserved the original layer pixels and left the effect mask unapplied.".into()
+        };
         self.report.entries.push(ConversionEntry {
-            feature_code: "xcf.effect_mask".into(), source,
+            feature_code: "xcf.effect_mask".into(),
+            source,
             targets: vec![NativeTargetRef { layer_id: Some(layer.id), label: "Native Smart Filter mask".into(), ..Default::default() }],
             disposition: if installed { ConversionDisposition::NativeApproximation } else { ConversionDisposition::SkippedNonessential },
-            reason: if lost { ConversionReason::RetentionLimit } else if installed { ConversionReason::NativePolicy } else { refusal.unwrap_or(ConversionReason::NativeLimitation) },
-            source_description: header.map_or_else(|| "Unusable source effect coverage".into(), |header| format!("{}x{} image-global source coverage",header.width(),header.height())),
-            native_description: if installed { "Independent native F32 Smart Filter coverage; source opacity stays on the native Exposure filter. Channel display properties remain source evidence.".into() }
-                else { "Auxiliary coverage was not installed; original owner pixels were preserved.".into() }, attachments,
+            reason: if lost {
+                ConversionReason::RetentionLimit
+            } else if installed {
+                ConversionReason::NativePolicy
+            } else {
+                refusal.unwrap_or(ConversionReason::NativeLimitation)
+            },
+            source_description: header.map_or_else(
+                || "Unusable source effect coverage".into(),
+                |header| format!("{}x{} image-global source coverage", header.width(), header.height()),
+            ),
+            native_description,
+            attachments,
         });
     }
 
@@ -389,49 +416,6 @@ impl<'a> Report<'a> {
             native_description,
             attachments: retained.into_iter().collect(),
         });
-    }
-
-    pub(super) fn text(&mut self, index: usize, layer: &Layer, text: &TextSource<'_>, mapping: &Mapping) -> Result<()> {
-        use ConversionDisposition as Disposition;
-        use ConversionReason as Reason;
-        use craft_xcf::records::StopReason;
-
-        let record = text.configuration_bytes();
-        let source = SourceItemRef {
-            kind: "layer".into(),
-            ordinal: index as u32,
-            record_offset: record.map(|(offset, _)| offset as u64),
-            name: bounded_text(&layer.name),
-            ..Default::default()
-        };
-        let retained = record.and_then(|(_, bytes)| self.retain_record(&source, "xcf.text", "xcf_text_configuration", bytes));
-        let (disposition, reason, summary) = match mapping {
-            Mapping::Converted { .. } => (
-                Disposition::NativeApproximation,
-                Reason::NativePolicy,
-                "Editable native text keeps the saved raster appearance. Native text layout applies after editing.".into(),
-            ),
-            Mapping::Missing => (Disposition::SkippedNonessential, Reason::MissingMapping, "The layer was imported as its saved pixels.".into()),
-            Mapping::Preserved { reason, source_reason } => {
-                let disposition = if retained.is_some() { Disposition::RetainedUnapplied } else { Disposition::SkippedNonessential };
-                let policy = match source_reason {
-                    Some(StopReason::Malformed) => Reason::InvalidOptionalData,
-                    Some(StopReason::Unsupported) | None => Reason::NativeLimitation,
-                    Some(_) => Reason::RetentionLimit,
-                };
-                (disposition, policy, bounded_text(reason))
-            }
-        };
-        self.append(ConversionEntry {
-            feature_code: "xcf.text".into(),
-            source,
-            targets: vec![NativeTargetRef { layer_id: Some(layer.id), label: bounded_text(&layer.name), ..Default::default() }],
-            disposition,
-            reason,
-            source_description: "XCF text layer".into(),
-            native_description: summary,
-            attachments: retained.into_iter().collect(),
-        })
     }
 
     fn retain_record(&mut self, owner: &SourceItemRef, kind: &str, encoding: &str, raw: &[u8]) -> Option<u32> {

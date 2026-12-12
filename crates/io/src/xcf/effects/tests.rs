@@ -308,6 +308,13 @@ fn shared_record_decoder_feeds_native_preparation_without_an_app_wire_parser() {
     assert_eq!(mapped.envelope.opacity, 0.375);
     assert_eq!(mapped.filters[0].params, json!({"exposure":0.75,"offset":-0.0,"gamma":1.}));
     assert_eq!(bytes, original);
+
+    // Even a zero value for an opaque property cannot authorize native defaults.
+    let tail = bytes.split_off(bytes.len() - 16);
+    property(&mut bytes, 46, &0u32.to_be_bytes());
+    bytes.extend(tail);
+    let uncertain = Reader::new(&bytes, 26).read(owner, 8, &mut Budget::default(), &|| true).unwrap();
+    assert!(matches!(map(&uncertain, &Interrupt::NONE), Err(Failure::Unsupported(_))));
 }
 
 #[test]

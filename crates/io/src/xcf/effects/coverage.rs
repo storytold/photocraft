@@ -1,11 +1,11 @@
-//! Private, source-bound coverage for the proven XCF22 U8/U16 Exposure subset.
+//! Private, source-bound coverage for the XCF22 U8/U16 Exposure subset.
 use super::installer::ResolvedMask;
 use crate::xcf::raster::TileWriter;
 use craft_xcf::{
     BaseType, Error, Xcf,
     effects::StoredEffect,
     records,
-    samples::{EffectMaskError, EffectMaskHeader, SampleOptions},
+    samples::{EffectMaskError, EffectMaskHeader, SampleOptions, TileOrigin},
 };
 use photocraft_color::{ColorMode, PixelFormat, SampleType};
 use photocraft_doc::LayerMask;
@@ -19,9 +19,29 @@ pub(in crate::xcf) struct Admission<'a> {
     pub options: SampleOptions,
 }
 pub(in crate::xcf) struct Decoded<'a> {
-    pub header: EffectMaskHeader<'a>,
+    pub evidence: Evidence<'a>,
     pub native: ResolvedMask,
 }
+
+/// Keep interpretation details private until the prepared effect is installed.
+pub(in crate::xcf) struct Evidence<'a> {
+    pub header: EffectMaskHeader<'a>,
+    assumed_transfer: bool,
+    synthesized: bool,
+}
+
+impl Evidence<'_> {
+    pub(in crate::xcf) fn note(&self) -> Option<&'static str> {
+        if self.synthesized {
+            Some("The effect mask had no stored tiles. PhotoCraft filled it with zeros.")
+        } else if self.assumed_transfer {
+            Some("The effect mask's transfer curve is unknown. PhotoCraft used its sample values directly as coverage.")
+        } else {
+            None
+        }
+    }
+}
+
 #[derive(Debug)]
 pub(in crate::xcf) enum Failure {
     Cancelled,
@@ -56,7 +76,7 @@ pub(in crate::xcf) fn decode<'a>(
             EffectMaskError::Metadata(_) => Failure::Limit,
         })?
         .ok_or(Failure::Invalid)?;
-    // This slice proves image-global selection snapshots only. Do not guess a
+    // Accept image-global selection snapshots only. Do not guess a
     // different frame, custom placement or mask child-effect execution policy.
     if (header.width(), header.height()) != (image.width, image.height) {
         return Err(Failure::Unsupported);
@@ -84,14 +104,17 @@ pub(in crate::xcf) fn decode<'a>(
     }
     let mut writer = TileWriter::new(format, (0, 0), &[], false, true, *retained);
     let mut consumer_failed = false;
-    xcf.visit_effect_mask_tiles(&header, admission.options, admission.source, &|| !ctl.cancelled(), |tile| {
-        writer.write(tile).inspect_err(|_| consumer_failed = true)
-    })
-    .map_err(|error| match error {
-        Error::Cancelled => Failure::Cancelled,
-        Error::Invalid(_) if consumer_failed => Failure::Resource,
-        Error::Invalid(_) => Failure::Invalid,
-    })?;
+    let mut synthesized = false;
+    let info = xcf
+        .visit_effect_mask_tiles(&header, admission.options, admission.source, &|| !ctl.cancelled(), |tile| {
+            synthesized |= tile.origin == TileOrigin::SynthesizedZero;
+            writer.write(tile).inspect_err(|_| consumer_failed = true)
+        })
+        .map_err(|error| match error {
+            Error::Cancelled => Failure::Cancelled,
+            Error::Invalid(_) if consumer_failed => Failure::Resource,
+            Error::Invalid(_) => Failure::Invalid,
+        })?;
     let (surface, clamped) = writer.finish(retained);
     if clamped {
         return Err(Failure::Invalid);
@@ -100,5 +123,5 @@ pub(in crate::xcf) fn decode<'a>(
     // Channel overlay opacity/color/visibility are retained as source evidence;
     // they are display controls, not extra factors in the coverage samples.
     let native = ResolvedMask { source_offset: header.source_offset(), mask: LayerMask { surface, enabled: true, linked: true, density: 1., feather: 0. } };
-    Ok(Decoded { header, native })
+    Ok(Decoded { evidence: Evidence { header, assumed_transfer: info.transfer_is_assumed, synthesized }, native })
 }

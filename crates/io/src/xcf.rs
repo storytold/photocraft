@@ -12,7 +12,6 @@ mod report;
 mod saved_view;
 #[cfg(test)]
 mod tests;
-mod text_source;
 pub(crate) mod transport;
 
 #[cfg(test)]
@@ -118,9 +117,6 @@ struct Mapper<'a, 'c> {
     options: SampleOptions,
     report: report::Report<'a>,
     view: saved_view::SavedView,
-    resolution: (f32, f32),
-    text_budget: text_source::NativeBudget,
-    text_colors: Option<text_source::NativeColors>,
     clipped_to_backdrop: usize,
     linear_compositing: bool,
     warnings: Warnings,
@@ -186,7 +182,7 @@ impl Mapper<'_, '_> {
                 .visit_layer_tiles(index, self.options, &mut self.source_budget, &|| !self.ctl.cancelled(), |tile| writer.write(tile))
                 .map_err(map_error)?
                 .ok_or_else(|| invalid("layer pixels are missing"))?;
-            let (surface, clamped) = writer.finish(&mut self.budget);
+            let (surface, clamped) = writer.finish_with_warnings(&mut self.budget, &mut self.warnings);
             layer.locks.transparency |= opaque;
             if clamped {
                 self.warnings.layer(name, "has alpha samples outside the supported range");
@@ -200,7 +196,7 @@ impl Mapper<'_, '_> {
             .map_err(map_error)?
             .is_some()
         {
-            let (surface, clamped) = writer.finish(&mut self.budget);
+            let (surface, clamped) = writer.finish_with_warnings(&mut self.budget, &mut self.warnings);
             if clamped {
                 self.warnings.layer(name, "has mask samples outside the supported range");
             }
@@ -210,8 +206,8 @@ impl Mapper<'_, '_> {
         self.linear_compositing |= linear;
         let properties = self.xcf.layer_properties(index, records::Limits::default(), &mut self.record_budget, &|| !self.ctl.cancelled()).map_err(map_error)?;
         self.view.layer(&properties, index, &layer, &mut self.record_budget, self.ctl)?;
-        if !source.group && !source.floating_selection {
-            self.map_text(&properties, index, source, &mut layer)?;
+        if source.text && !source.group && !source.floating_selection {
+            self.report.text(index, &layer, &properties, &mut self.record_budget, &mut self.warnings, self.ctl)?;
         }
         self.report.layer_effects(
             self.xcf,
@@ -227,34 +223,6 @@ impl Mapper<'_, '_> {
             self.ctl,
         )?;
         Ok((layer, linear))
-    }
-
-    fn map_text(&mut self, properties: &records::Scan<records::Property<'_>>, index: usize, source: &craft_xcf::Layer, layer: &mut Layer) -> Result<()> {
-        use text_source::{Mapping, NativeOptions, TextSource};
-
-        if !source.text && !properties.records.iter().any(|property| property.kind == 21) {
-            return Ok(());
-        }
-        let text = text_source::read_layer(properties, &mut self.record_budget, self.ctl)?;
-        if !source.text && matches!(text, TextSource::Missing) {
-            return Ok(());
-        }
-        let options = NativeOptions { resolution: self.resolution, offset: (source.x, source.y), colors: self.text_colors.as_ref() };
-        let mapping = if source.link {
-            Mapping::Preserved { reason: "the link record takes precedence over its text configuration".into(), source_reason: None }
-        } else {
-            text_source::map_layer(layer, &text, options, &mut self.text_budget, &mut self.record_budget, self.ctl)?
-        };
-        match &mapping {
-            Mapping::Missing => self.warnings.layer(&layer.name, "is a text layer and opens as pixels"),
-            Mapping::Converted { notes } => {
-                for note in notes {
-                    self.warnings.layer(&layer.name, note);
-                }
-            }
-            Mapping::Preserved { reason, .. } => self.warnings.layer(&layer.name, &format!("is a text layer and opens as pixels ({reason})")),
-        }
-        self.report.text(index, layer, &text, &mapping)
     }
 
     fn build(&mut self, tree: &[TreeNode]) -> Result<Vec<Layer>> {
@@ -336,9 +304,6 @@ pub(crate) fn import_with_samples(name: &str, bytes: &[u8], ctl: &Interrupt<'_>,
         options,
         report: report::Report::new(bytes, image.version).with_native_context(&document),
         view: saved_view::SavedView::default(),
-        resolution: source_axes,
-        text_budget: text_source::NativeBudget::default(),
-        text_colors: text_source::NativeColors::new(&color.bytes, mode).ok(),
         clipped_to_backdrop: 0,
         linear_compositing: false,
         warnings,
@@ -363,7 +328,7 @@ pub(crate) fn import_with_samples(name: &str, bytes: &[u8], ctl: &Interrupt<'_>,
         let mut writer = TileWriter::new(mask_fmt, (0, 0), &[], false, true, mapper.budget);
         let (channel, _) =
             xcf.visit_channel_tiles(index, options, &mut mapper.source_budget, &|| !ctl.cancelled(), |tile| writer.write(tile)).map_err(map_error)?;
-        let (surface, clamped) = writer.finish(&mut mapper.budget);
+        let (surface, clamped) = writer.finish_with_warnings(&mut mapper.budget, &mut mapper.warnings);
         if clamped {
             mapper.warnings.note(&format!("XCF channel '{}' has samples outside the supported range", channel.name));
         }
