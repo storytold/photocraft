@@ -116,13 +116,26 @@ fn effects_export_keeps_an_unedited_legacy_block_with_unreadable_effects() {
     let kept = paint.block(b"lrFX").expect("legacy block kept");
     assert_eq!(&kept.data[..legacy.len()], legacy.as_slice());
 
+    // Reopening an unchanged file must not lose the unsupported bevel to a generated modern style.
+    let mut reopened = crate::import("effects.psd", &file.to_bytes().unwrap()).unwrap().document;
+    let again = written_psd(&reopened);
+    let paint = again.layers().iter().find(|l| l.name() == "Paint").unwrap();
+    assert_eq!(&paint.block(b"lrFX").unwrap().data[..legacy.len()], legacy.as_slice());
+
+    // Clearing a legacy-only style must not bring back its shadow on the next import.
+    doc.layers[0].effects = Default::default();
+    let cleared = written_psd(&doc);
+    assert!(cleared.layers().iter().all(|l| l.block(b"lrFX").is_none()));
+    let cleared = crate::import("effects.psd", &cleared.to_bytes().unwrap()).unwrap().document;
+    assert!(cleared.layers[0].effects.items.is_empty());
+
     // Editing the style replaces the legacy block.
-    doc.layers[0].effects.items.clear();
-    doc.layers[0].effects.items.push(photocraft_doc::Effect::ColorOverlay {
+    reopened.layers[0].effects.items.clear();
+    reopened.layers[0].effects.items.push(photocraft_doc::Effect::ColorOverlay {
         common: photocraft_doc::FxCommon::new(photocraft_color::BlendMode::Normal, 1.0),
         color: photocraft_color::Color::rgb(1.0, 0.0, 0.0),
     });
-    let file = written_psd(&doc);
+    let file = written_psd(&reopened);
     let paint = file.layers().iter().find(|l| l.name() == "Paint").unwrap();
     assert!(paint.block(b"lrFX").is_none());
     assert!(paint.block(b"lfx2").is_some());

@@ -403,11 +403,17 @@ impl Ex<'_> {
                 }
             }
         }
+        // A generated modern style would supersede the legacy block on reopen, losing
+        // effects we cannot decode (such as bevels). Keep the original alone until edited.
+        let multi = extra.iter().any(|b| &b.key == b"lmfx");
+        let legacy = extra.iter().find(|b| &b.key == b"lrFX").and_then(|b| crate::effects_map::parse_lrfx(&b.data));
+        let legacy_unchanged = fx.psd_raw.is_none() && !multi && legacy.as_ref().is_some_and(|(enabled, items)| *enabled == fx.enabled && *items == fx.items);
         let lfx2 = match effects_unchanged(l) {
+            _ if legacy_unchanged => None,
             Some(true) | None if fx.psd_raw.is_some() => fx.psd_raw.as_ref().map(|r| r.to_vec()),
             _ => (!fx.items.is_empty()).then(|| crate::effects_map::write_lfx2(fx.enabled, &fx.items)),
         };
-        let has_modern_effects = lfx2.is_some() || extra.iter().any(|b| &b.key == b"lmfx");
+        let has_modern_effects = lfx2.is_some() || multi;
         if has_modern_effects {
             flags.0 |= LAYER_HAS_EFFECTS;
         }
@@ -415,19 +421,9 @@ impl Ex<'_> {
             let key = if l.is_group() { *b"lfxs" } else { *b"lfx2" };
             blocks.push(TaggedBlock::new(key, d));
         }
-        // A legacy effect can override the modern style in Photoshop (#16908). A style that was
-        // read only from `lrFX` and is unedited keeps that block: the import skips some of its
-        // effects (bevels), which no regenerated `lfx2` could carry.
-        let legacy_only_unchanged = fx.psd_raw.is_none()
-            && !extra.iter().any(|b| &b.key == b"lmfx")
-            && extra
-                .iter()
-                .find(|b| &b.key == b"lrFX")
-                .and_then(|b| crate::effects_map::parse_lrfx(&b.data))
-                .is_some_and(|(enabled, items)| enabled == fx.enabled && items == fx.items);
-        // A `psd_raw` shows that a modern style superseded the legacy block, even when the effects
-        // were cleared since and no modern block is written any more.
-        let drop_legacy = (has_modern_effects || fx.psd_raw.is_some()) && !legacy_only_unchanged;
+        // A cleared legacy style has no modern block or raw style to signal the edit.
+        let cleared = !l.is_group() && fx.items.is_empty() && legacy.is_some_and(|(_, items)| !items.is_empty());
+        let drop_legacy = has_modern_effects || fx.psd_raw.is_some() || cleared;
         blocks.extend(extra.into_iter().filter(|b| &b.key != b"lrFX" || !drop_legacy));
         for block in &mut blocks {
             align_layer_block(block);
