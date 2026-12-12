@@ -110,8 +110,13 @@
 5. **Commit.** `Headless::save` на сервере; адаптер отдаёт авторитетный
    `Document`, не байты файла. Callback объявлен (`commit::CommitSink`, четвёртый
    инкремент): релей передаёт документ и версию, коммит не двигает head и журнал.
-   Сам кодировщик `.pcraft` — в слое сервера (`format` L3 выше адаптера L2);
-   сквозной round-trip проверен тестом `photocraft-io`.
+   С пятнадцатого инкремента owner просит commit **по проводу**
+   (`ClientMsg::Commit` → `ServerMsg::Committed`): сервер сериализует свой
+   документ, ответ — квитанция `{version, bytes:<размер>}`, поэтому отставшая
+   реплика не становится источником файла. Кодировщик `.pcraft` — в слое сервера
+   (`format` L3 выше адаптера L2); сквозной round-trip проверен тестом
+   `photocraft-io`. Если у релея нет sink, owner кодирует свою реплику, и байты
+   идут в кабинет transferred `ArrayBuffer` через `craft::web_host`, не base64.
    **Снапшот** — второй callback того же разреза (`snapshot::SnapshotSink`):
    сервер пишет образ авторитетного документа на текущей версии, и эта версия
    становится точкой компакции. `MockRelay::snapshot()` сначала зовёт sink, потом
@@ -493,11 +498,32 @@
 - Гейт — см. STATUS 5.34; truth `2ffdc116f7` (+ merge `origin/main`
   `44f5906913`).
 
+## Пятнадцатый инкремент (2026-12-12, `collab/increment15-commit` `922076fdcb`)
+
+- `wire`: `ClientMsg::Commit { id }` / `ServerMsg::Committed { id, version,
+  bytes }`; `WireSession::commit` возвращает `CommitReceipt`, `RelayService`
+  зовёт `MockClient::commit`, роль по-прежнему проверяет релей. Документ и
+  его байты по проводу не едут: ответ — квитанция, документ сериализует
+  серверный `CommitSink`.
+- `browser_session`: `Request::Commit`, `Flight::Committing`,
+  `BrowserSession::request_commit` и `BrowserEvent::Committed`; отказ
+  `Unsupported` — сигнал fallback, `needs_reload` не ставится. `commit()`
+  остаётся локальным путём владельца (кодек).
+- Host-bridge §6: `photocraft:committed` `{id?, version, bytes:<размер>}` —
+  квитанция без base64. Fallback-байты идут общим save-сообщением
+  `craft::web_host` (`Host::post_save`, transferred `ArrayBuffer`, тот же `id`);
+  `SaveSink` — тестируемый шов, `HostSave` — wasm-реализация. `Lane` сначала
+  спрашивает сервер, локальный кодек — только при `Unsupported`; ошибка
+  отвечается `photocraft:failed`, файл остаётся открытым.
+- Тесты: адаптер 118 (102 it + 16 unit; wire-commit, browser-commit, no-sink
+  refusal, lagging owner), web 44 (квитанция + save-шов). fmt/clippy/layers и
+  wasm32 check чисты; `Cargo.lock` и `.github` не менялись.
+
 ## Что осталось до Phase 1 (по возрастанию цены)
 
 | шаг | где |
 |---|---|
-| commit-байты как transferred `ArrayBuffer` через `craft-web-host` (без base64) и серверный commit через `CommitSink` для отставшей replica | приложение/кабинет |
+| production-`CommitSink` в кабинетном хосте (`Headless::save` → хранилище кабинета), TLS и подпись идентичности | кабинет |
 | 100+ МП PSD round-trip после мержа; замеры `Patch`/`clone`/`compose`/digest сделаны (STATUS 5.22) | тесты/клиент |
 | Замена локального `seam` общим контрактом `craft-crdt`/`craft-libs` | контракты |
 

@@ -2,6 +2,34 @@
 
 Раздел 5 — хронология (новое сверху). Один датированный раздел на проход, ≤30 строк.
 
+## 5.37 — 2026-12-12 — инкремент 15: серверный commit по проводу, байты owner'а — transferred ArrayBuffer
+
+- `wire`: `ClientMsg::Commit { id }` и `ServerMsg::Committed { id, version,
+  bytes }` — owner просит релей сериализовать **свой** авторитетный документ
+  через `CommitSink`; ответ — только квитанция (версия и размер), документ по
+  проводу не едет. `WireSession::commit` (блокирующий) отдаёт `CommitReceipt`;
+  `RelayService::handle` зовёт `MockClient::commit`, роль проверяет релей.
+- `browser_session`: `Request::Commit`, `Flight::Committing`,
+  `BrowserSession::request_commit` и `BrowserEvent::Committed { version,
+  bytes }`; отказ `Unsupported` (у релея нет sink) — путь fallback. Роль
+  владельца проверяется до отправки; `needs_reload` не ставится.
+- Host-bridge §6: `photocraft:committed` стал квитанцией `{id?, version,
+  bytes:<размер>}` без base64. Fallback владельца отдаёт байты через общий
+  `craft::web_host` (`Host::post_save` → transferred `ArrayBuffer`, тот же
+  `id`), а не внутри JSON; `SaveSink`/`HostSave` — шов для тестов и wasm.
+- `Lane` спрашивает сервер первым; только на `Unsupported` кодирует реплику
+  локально и постит save. Отказ/офлайн отвечается `photocraft:failed`, файл
+  остаётся открытым; локальная очередь и inflight по-прежнему дренируются до
+  запроса.
+- Тесты: адаптер 118 (102 it + 16 unit; +2 it wire/browser commit, +2
+  codec-кейса), web 44. `cargo fmt --all --check` чисто; clippy adapter и web
+  `-D warnings` чисто; wasm32 `check -p photocraft-web` с `--features collab` и
+  без — без новых предупреждений (старые warning'и upstream не трогались).
+  `Cargo.lock` не менялся, `.github` не тронут.
+- Ветки: `collab/increment15-commit` `922076fdcb`, truth
+  `collab/integration` `5609eae79f` (merge), запушены в форк. CI форка всё
+  ещё 422 (Actions выключены) — вспомогательный гейт на agents, не замена CI.
+
 ## 5.36 — 2026-12-12 — PR #21782: блок craft-agents поднят до канона 4c019fabad68, agents=ok
 
 - Ветка `chore/app-agents-bb36ef2` (`1665a2c016`, форк) поднимает блок
@@ -966,15 +994,16 @@
 
 ## Next session
 
-Truth `collab/integration` `508b9d83cf` = `2ffdc116f7` + merge `origin/main`
-`79b43c3c99` (138 коммитов, 92 файла); `.github` побайтно `fork/main`. Гейт
-см. 5.35.
+Truth `collab/integration` `5609eae79f` = `508b9d83cf` + merge
+`collab/increment15-commit` `922076fdcb`; `.github` побайтно `fork/main`.
+Гейт см. 5.37.
 
-0. Host-bridge §6 закрыт: `commit`/`committed` и `open`/`save` на
-   `craft::web_host` (5.34). Дальше — передавать commit-байты как transferred
-   `ArrayBuffer` через `craft-web-host` (без base64) и добавить серверный
-   commit (`CommitSink`) запросом по проводу, чтобы отставшая replica не была
-   источником файла; TLS и подпись идентичности — на стороне кабинета.
+0. Commit больше не зависит от реплики-источника: owner просит сервер
+   (`ClientMsg::Commit` → `CommitSink`), ответ — квитанция; fallback-байты идут
+   transferred `ArrayBuffer` через `craft::web_host` (5.37). Дальше по
+   `adapters.md` — production-`CommitSink` в кабинетном хосте (сейчас шов
+   объявлен, тестовый `PcraftSink` — в `photocraft-io`), TLS и подпись
+   идентичности — на стороне кабинета.
 1. Контракты `craft-crdt` #345 / `craft-libs` #160 в пине → заменить локальный
    codec/seam общим; production-кодек `photocraft_io::collab_codec` (5.34)
    остаётся источником для серверной реализации. Замеры §2 (5.22) не
