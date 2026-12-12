@@ -72,7 +72,7 @@ fn valid_setting(key: &str, v: &Value) -> bool {
         "width" | "height" => num(1.0, MAX_PX),
         "lossless" | "transparency" | "lockAspect" | "embedProfile" => v.is_boolean(),
         "resample" => v.as_str().is_some_and(|s| export_resample(s).is_ok()),
-        "metadata" => one_of(&["none", "exif", "all"]),
+        "metadata" => one_of(&["none", "copyright", "exif", "all"]),
         "tgaBits" => one_of(&["auto", "24", "32"]),
         "sizing" => one_of(&["scale", "pixels"]),
         "profile" => one_of(&["document", "srgb"]),
@@ -756,6 +756,12 @@ fn tga_bits(f: &Map<String, Value>) -> Option<photocraft_io::TgaBits> {
     s(f, "tgaBits").parse().ok().and_then(photocraft_io::TgaBits::from_bits)
 }
 
+/// Metadata: `none` or `copyright` (Copyright and Contact Info). The dialog's earlier `exif` and
+/// `all`, still in remembered settings, presets and recorded actions, load as Copyright.
+fn metadata_choice(f: &Map<String, Value>) -> &'static str {
+    if matches!(s(f, "metadata").as_str(), "copyright" | "exif" | "all") { "copyright" } else { "none" }
+}
+
 fn settings(f: &Map<String, Value>) -> ExportSettings {
     let fmt = s_fmt(f);
     let quality = n(f, "quality", 85.0).clamp(1.0, 100.0) as u8;
@@ -771,7 +777,8 @@ fn settings(f: &Map<String, Value>) -> ExportSettings {
         jpeg_quantisation_tables: (fmt == "jpg" && jpg_step == JPG_QUALITY_DEFAULT).then(step_six_tables),
         webp_lossless: fmt != "webp" || lossless(f),
         webp_quality: (fmt == "webp" && !lossless(f)).then_some(quality),
-        xmp_all: metadata == "all",
+        xmp_all: false,
+        xmp_contact: metadata_choice(f) == "copyright",
         tga_bits: if fmt == "tga" { tga_bits(f) } else { None },
         embed_icc: f.get("embedProfile").and_then(Value::as_bool).unwrap_or(true),
         // Metadata: None drops EXIF and resolution as well as XMP. A missing key keeps them,
@@ -1530,6 +1537,8 @@ pub fn share(app: &mut PhotocraftApp) -> Result<Value, String> {
 
 #[cfg(test)]
 mod preserve_details_tests;
+#[cfg(test)]
+mod metadata_choice_tests;
 #[cfg(test)]
 mod srgb_default_tests;
 #[cfg(test)]
