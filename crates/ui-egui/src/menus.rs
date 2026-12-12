@@ -15,7 +15,7 @@ pub mod enable_rules;
 pub(crate) mod facts;
 #[cfg(test)]
 mod fade_label_tests;
-mod invoke;
+pub(crate) mod invoke;
 mod items;
 pub mod native_menu;
 pub mod parity;
@@ -159,7 +159,11 @@ mod arrange_menu_order_tests;
 mod view_show_guides_master_tests;
 
 #[cfg(test)]
+#[cfg(test)]
 mod view_show_mesh_edit_pins_tests;
+
+#[cfg(test)]
+mod type_point_overflow_prompt_tests;
 
 #[cfg(test)]
 mod arrange_menu_icons_tests;

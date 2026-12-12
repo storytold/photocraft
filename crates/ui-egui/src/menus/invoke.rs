@@ -854,8 +854,82 @@ fn invoke_export_command(app: &mut PhotocraftApp, id: &str, params: &Value) -> R
     Ok(result)
 }
 
+/// Preference key for the Convert to Point Text overflow warning (#18341).
+pub(crate) const POINT_OVERFLOW_PREF: &str = "type.convertToPointText.overflow";
+
+/// Held while the overflow warning is open, with the document and the state of it the warning was about.
+pub(crate) struct PointOverflowAsk {
+    params: Value,
+    document: photocraft_doc::DocId,
+    revision: u64,
+}
+
+/// Whether the paragraph type layer the command targets (`params.layer`, else the active layer) has a box that hides
+/// any of its text.
+fn paragraph_overflows(app: &PhotocraftApp, params: &Value) -> bool {
+    let Some(st) = app.session.active() else { return false };
+    let target = params.get("layer").and_then(Value::as_u64).map(photocraft_doc::LayerId).or(st.active_layer);
+    let Some(layer) = target.and_then(|id| st.doc.layer(id)) else { return false };
+    let photocraft_doc::LayerContent::Text(text) = &layer.content else { return false };
+    if !matches!(text.shape, photocraft_doc::text::TextShape::Box { .. }) {
+        return false;
+    }
+    let layout = photocraft_text::shared().lock().unwrap_or_else(|e| e.into_inner()).layout(text, st.doc.resolution_dpi);
+    // Vertical type keeps its hidden text when converted, so there is nothing to warn about.
+    !layout.vertical && layout.overflows(&text.text)
+}
+
+/// Opens the overflow warning; returns true when the caller should stop (dialog open or already open).
+fn ask_point_overflow(app: &mut PhotocraftApp, params: &Value) -> bool {
+    if !paragraph_overflows(app, params) || crate::dialogs::alerts::dismissed(app, POINT_OVERFLOW_PREF) {
+        return false;
+    }
+    let Some((document, revision)) = app.session.active().map(|st| (st.doc.id, st.revision)) else { return false };
+    use craft::behavior::IconId;
+    use craft::ui::dialog::{PromptChoice, StandardPrompt};
+    let prompt = StandardPrompt::custom(tl!("Some of the text does not fit in its box and will be deleted if you convert to point text. Continue?").to_owned())
+        .title(tl!("Convert to Point Text").to_owned())
+        .icon(IconId::new("warning"))
+        .button(PromptChoice::Proceed, tl!("OK").to_owned())
+        .button(PromptChoice::Cancel, tl!("Cancel").to_owned())
+        .dont_show_again()
+        .tag(PointOverflowAsk { params: params.clone(), document, revision });
+    let _ = crate::dialogs::alerts::open_prompt(app, prompt);
+    true
+}
+
+/// `PROMPTS` row for the Convert to Point Text overflow warning (#18341).
+pub(crate) fn answer_point_overflow(app: &mut PhotocraftApp, _ctx: &egui::Context, answer: &mut craft::ui::dialog::PromptAnswer) -> bool {
+    use craft::ui::dialog::PromptChoice;
+    let Some(ask) = answer.take_tag::<PointOverflowAsk>() else { return false };
+    if answer.choice != PromptChoice::Proceed {
+        return true;
+    }
+    // The warning was about one document as it was then: another document made active, or an edit since, would
+    // convert (and drop text from) something the warning did not look at.
+    if app.session.active().is_none_or(|st| st.doc.id != ask.document || st.revision != ask.revision) {
+        crate::dialogs::alerts::report_error(app, tl!("The document changed. Choose Convert to Point Text again."));
+        return true;
+    }
+    let history = crate::panels::history::mark(app);
+    let result = app.run("type.convertToPointText", ask.params);
+    crate::panels::history::file(app, history);
+    match result {
+        Ok(_) if answer.skip => crate::dialogs::alerts::remember_skip(app, POINT_OVERFLOW_PREF),
+        Ok(_) => {}
+        Err(error) => crate::dialogs::alerts::report_error(app, error),
+    }
+    true
+}
+
 fn invoke_type_command(app: &mut PhotocraftApp, ctx: &egui::Context, id: &str, params: &Value) -> Option<Result<Value, String>> {
     match id {
+        "type.convertToPointText" => Some((|| {
+            if ask_point_overflow(app, params) {
+                return Ok(Value::Null);
+            }
+            app.run(id, params.clone())
+        })()),
         "type.pasteLoremIpsum" if app.ui.text_edit.is_none() && params.as_object().is_none_or(|object| object.is_empty()) => Some(Ok(Value::Null)),
         "type.increaseSize" | "type.decreaseSize" | "type.increaseSizeMore" | "type.decreaseSizeMore"
             if params.as_object().is_none_or(|object| object.is_empty()) =>
