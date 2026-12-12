@@ -34,6 +34,15 @@ fn u64_param(p: &Value, key: &str) -> Option<u64> {
     p.get(key).and_then(Value::as_u64)
 }
 
+/// `app.save`'s `documentSave`: a document save unless `false` (the MCP bridge's `doc_export`, #16838).
+fn document_save_param(p: &Value) -> std::result::Result<bool, String> {
+    match p.get("documentSave") {
+        None | Some(Value::Null) => Ok(true),
+        Some(Value::Bool(b)) => Ok(*b),
+        Some(_) => Err("expected boolean for `documentSave`".into()),
+    }
+}
+
 pub(super) fn wait_param(p: &Value) -> bool {
     p.get("wait").and_then(Value::as_bool).unwrap_or(true)
 }
@@ -1606,16 +1615,16 @@ fn app_methods(app: &mut PhotocraftApp, ctx: &egui::Context, req: &ControlReques
             },
             None => err("missing `path`"),
         },
-        "app.save" => match crate::FormatChoices::from_params(p, "app.save") {
-            Ok(choices) => {
+        "app.save" => match (crate::FormatChoices::from_params(p, "app.save"), document_save_param(p)) {
+            (Ok(choices), Ok(document_save)) => {
                 let path = str_param(p, "path").map(str::to_string);
                 run_waiting(app, wait_param(p), move |app| {
                     // Saving bypasses `menus::invoke`: a Type box drag in progress applies its box first.
                     crate::type_box_preview::end_drag(app);
-                    app.save_automation_with(path, choices)
+                    app.save_automation_as(path, choices, document_save)
                 })
             }
-            Err(e) => err(e),
+            (Err(e), _) | (_, Err(e)) => err(e),
         },
         "app.quit" => {
             app.allow_close = true;

@@ -45,9 +45,11 @@ pub enum ParkedFormat {
 impl ParkedSave {
     /// The save settings of the waiting document (its path resolves linked smart objects), even
     /// if another tab is active now. Closed meanwhile, the active tab's, and the write reports
-    /// the closed document.
+    /// the closed document. Save a Copy is not a document save, so it gets no Content Credentials
+    /// warning (#16838).
     pub fn settings(&self, app: &mut PhotocraftApp) -> ExportSettings {
-        app.with_document(self.doc, |app| Ok(app.save_settings())).unwrap_or_else(|_| app.save_settings())
+        let settings = app.with_document(self.doc, |app| Ok(app.save_settings())).unwrap_or_else(|_| app.save_settings());
+        ExportSettings { document_save: self.record != "file.saveACopy", ..settings }
     }
 
     /// The params the answered save is recorded with before the format adds its own: the path,
