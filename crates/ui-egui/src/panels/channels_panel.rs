@@ -175,9 +175,39 @@ pub(crate) fn rows(app: &PhotocraftApp) -> Vec<ChannelRow<Row>> {
             let mut row = ChannelRow::new(key, row_kind(key, &context), name);
             row.visible = visible;
             row.targeted = selected;
+            // In Quick Mask the footer greys Save Selection and lets Delete leave Quick Mask (#19852).
+            row.quick_mask_footer = key == Row::QuickMask;
             row
         })
         .collect()
+}
+
+/// With Use Legacy Channel Shortcuts on, the key column shows the legacy keys (#18436): RGB `Ctrl+~`, Red `Ctrl+1` …,
+/// Alpha 1 `Ctrl+4`; Grayscale Gray `Ctrl+1`, Alpha 1 `Ctrl+2`. `None` while the default keys apply, which the panel
+/// numbers itself.
+pub(crate) fn legacy_shortcut_labels(app: &PhotocraftApp, rows: &[ChannelRow<Row>]) -> Option<Vec<Option<String>>> {
+    let layout = crate::shortcut_dispatch::legacy_channel_layout(app)?;
+    let colors = rows.iter().filter(|row| matches!(row.key, Row::Color(_))).count();
+    let label = |row: &ChannelRow<Row>| {
+        let slot = match row.key {
+            Row::Composite => 2,
+            Row::Color(k) => 3 + k,
+            Row::Alpha(i) => 3 + colors + i,
+            Row::QuickMask | Row::LayerMask => return None,
+        };
+        legacy_chord_text(&photocraft_engine::prefs::legacy_channel_key(layout, slot)?)
+    };
+    Some(rows.iter().map(label).collect())
+}
+
+/// The chord text of the legacy channel key `key` (a digit or `` ` ``) on this platform. The reference application
+/// names the key left of 1 by its shifted glyph: `Ctrl+~`.
+fn legacy_chord_text(key: &str) -> Option<String> {
+    let chord = craft::keymap::Chord::new(Mods::CMD, craft::keymap::Key::parse(key)?).display(craft::keymap::Platform::current());
+    match key {
+        "`" => chord.strip_suffix('`').map(|mods| format!("{mods}~")),
+        _ => Some(chord),
+    }
 }
 
 /// The layer whose mask the temporary mask row shows.
@@ -207,6 +237,9 @@ pub fn show(app: &mut PhotocraftApp, ui: &mut egui::Ui) {
         let Some(st) = app.session.active() else { return };
         let source = ChannelThumbs::new(app, st);
         let mut panel = ChannelsPanel::new(&rows).thumbnails(&thumbnails, &source);
+        if let Some(labels) = legacy_shortcut_labels(app, &rows) {
+            panel = panel.shortcut_labels(labels);
+        }
         if let Some(key) = rename {
             panel = panel.start_rename(key);
         }
@@ -334,6 +367,8 @@ fn drop_action(row: Row, name: &str, mask_layer: Option<u64>, on: ChannelsFooter
         (ChannelsFooterButton::Delete, Row::LayerMask) => {
             Some(crate::mask_trash_prompt::drop_action(mask_layer?, crate::mask_thumbs_ui::MaskKind::Pixel, false))
         }
+        // Delete on the Quick Mask row leaves Quick Mask, as the Quick Mask button does (#19852).
+        (ChannelsFooterButton::Delete, Row::QuickMask) => Some(("select.editInQuickMaskMode".into(), json!({ "on": false }))),
         (ChannelsFooterButton::Delete, _) => None,
         // The engine would name a mask's copy after the composite; Photoshop says "Layer 1 Mask copy".
         (ChannelsFooterButton::New, Row::LayerMask) => Some(("channel.duplicate".into(), json!({ "channel": "mask", "name": format!("{name} copy") }))),
@@ -348,7 +383,8 @@ fn drop_action(row: Row, name: &str, mask_layer: Option<u64>, on: ChannelsFooter
 fn run_drop(app: &mut PhotocraftApp, key: Row, button: ChannelsFooterButton) {
     let name = rows(app).into_iter().find(|r| r.key == key).map(|r| r.name).unwrap_or_default();
     if let Some((cmd, params)) = drop_action(key, &name, masked_layer(app), button) {
-        let _ = app.run(&cmd, params);
+        // Leaving Quick Mask goes where the Quick Mask button goes, so an empty mask warns "No pixels are selected.".
+        let _ = if cmd == super::QUICK_MASK { super::run_quick_mask(app, params) } else { app.run(&cmd, params) };
     }
 }
 
@@ -377,7 +413,7 @@ fn run_command(app: &mut PhotocraftApp, ctx: &egui::Context, command: ChannelsCo
             return;
         }
         ChannelsCommands::ExitQuickMask => {
-            let _ = app.run("select.editInQuickMaskMode", json!({ "on": false }));
+            let _ = super::run_quick_mask(app, json!({ "on": false }));
             return;
         }
         _ => {}
@@ -499,9 +535,17 @@ pub(crate) fn run_fired(app: &mut PhotocraftApp, ctx: &egui::Context, command: &
 mod tests;
 
 #[cfg(test)]
+#[path = "channels_legacy_keys_tests.rs"]
+mod channels_legacy_keys_tests;
+
+#[cfg(test)]
 #[path = "channels_indexed_rows_tests.rs"]
 mod channels_indexed_rows_tests;
 
 #[cfg(test)]
 #[path = "channels_multichannel_thumbnail_tests.rs"]
 mod channels_multichannel_thumbnail_tests;
+
+#[cfg(test)]
+#[path = "channels_quick_mask_footer_tests.rs"]
+mod channels_quick_mask_footer_tests;

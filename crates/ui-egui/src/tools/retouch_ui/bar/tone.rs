@@ -16,8 +16,9 @@ use crate::PhotocraftApp;
 use crate::option_cells::number;
 use crate::state::Tool;
 
-/// The Smudge tool's Painting Modes in the reference application's order (#12959), a separator between its groups.
-fn smudge_modes() -> Vec<Entry<BlendMode>> {
+/// The Blur and Smudge tools' Painting Modes in the reference application's order (#12642, #12959),
+/// a separator between its groups.
+fn painting_modes() -> Vec<Entry<BlendMode>> {
     let mode = |m: BlendMode| Entry::new(m, m.label());
     vec![
         mode(BlendMode::Normal),
@@ -176,8 +177,11 @@ fn brush_pressure_size(ui: &mut egui::Ui, app: &mut PhotocraftApp) {
 
 /// The options of Blur, Sharpen and Smudge.
 pub(super) fn blur_sharpen_smudge(ui: &mut egui::Ui, app: &mut PhotocraftApp, tool: Tool) -> Option<RangeAlert> {
+    if tool == Tool::Blur {
+        choose(ui, tl!("Mode"), bind_tracked!(app.ui.tool_options => blur_mode), &painting_modes(), true, Some(tl!("Painting Mode")));
+    }
     if tool == Tool::Smudge {
-        choose(ui, tl!("Mode"), bind_tracked!(app.ui.tool_options => smudge_mode), &smudge_modes(), true, Some(tl!("Painting Mode")));
+        choose(ui, tl!("Mode"), bind_tracked!(app.ui.tool_options => smudge_mode), &painting_modes(), true, Some(tl!("Painting Mode")));
     }
     // The cell writes only on a commit, so a shared fraction is not rounded (#12650).
     let strength = number(tl!("Strength"), bind_tracked!(app.ui.tool_options => strength), 1.0..=100.0).whole().unit("%").show(ui).out_of_range;
@@ -194,6 +198,8 @@ pub(super) fn blur_sharpen_smudge(ui: &mut egui::Ui, app: &mut PhotocraftApp, to
     }
     if tool == Tool::Sharpen {
         check(ui, tl!("Protect Detail"), bind_tracked!(app.ui.tool_options => protect_detail), true, None);
+        // Sharpen ends with Pressure for Size on its own brush, off by default (#12947).
+        brush_pressure_size(ui, app);
     }
     if tool == Tool::Smudge {
         check(ui, tl!("Finger Painting"), bind_tracked!(app.ui.tool_options => finger_painting), true, None);
