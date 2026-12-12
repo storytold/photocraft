@@ -1531,7 +1531,9 @@ fn artboards_to_pdf(s: &mut Session, p: &Value) -> Result<Value> {
     // A bare file name (no folder) writes to the working directory as before.
     #[cfg(not(target_arch = "wasm32"))]
     {
-        let destination = if per_artboard { dir.clone() } else { folder_of(&path) };
+        // The writer's own (native) parent: a `\` is part of a file name off Windows.
+        let destination =
+            if per_artboard { dir.clone() } else { std::path::Path::new(&path).parent().map(|p| p.to_string_lossy().into_owned()).unwrap_or_default() };
         if !destination.is_empty() && matches!(std::path::Path::new(&destination).try_exists(), Ok(false)) {
             return Err(EngineError::Other(format!("Destination does not exist: {destination}")));
         }

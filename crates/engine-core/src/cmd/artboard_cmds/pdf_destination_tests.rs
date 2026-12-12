@@ -33,3 +33,14 @@ fn a_missing_destination_is_refused_and_nothing_is_created() {
     }
     assert_eq!(std::fs::read_dir(parent.path()).unwrap().count(), 0, "nothing is written");
 }
+
+/// Off Windows a backslash is a file name character, so a multi-page `path` with one names a file in its folder.
+#[cfg(unix)]
+#[test]
+fn a_backslash_in_a_multipage_file_name_is_not_a_folder() {
+    let parent = tempfile::tempdir().unwrap();
+    let path = parent.path().join("report\\draft.pdf");
+    let mut s = session();
+    s.execute(CMD, json!({"path": path})).unwrap();
+    assert!(path.is_file(), "the PDF is written under its own name");
+}
