@@ -212,6 +212,8 @@ impl Headless {
         };
         // Preferences › Raw Defaults › Resolution, as the app's File › Open applies it.
         file_cmds::raw_defaults(&self.session, &o.warnings, &mut o.document);
+        // Preferences › History & Content Credentials › Document Settings; automation never asks (#16839).
+        let _ = file_cmds::content_credentials_on_open(&self.session, &mut o.document);
         let path = match file_cmds::template_name(&self.session, requested) {
             Some(untitled) => {
                 o.document.name = untitled;
@@ -440,7 +442,7 @@ impl Headless {
                     // Keep the export diagnostics for the caller, as the local save path does:
                     // they are reported with the write error and by the next drain, even when the
                     // renderer's `push_diagnostic` is the default no-op.
-                    self.pending_diagnostics.extend(warnings);
+                    self.pending_diagnostics.extend(files::kept_after_failed_write(warnings));
                     return Err(error);
                 }
                 warnings

@@ -129,6 +129,8 @@ impl PhotocraftApp {
         let name = &opened_name;
         // Preferences › Raw Defaults › Resolution, as the engine's open applies it.
         photocraft_engine::file_cmds::raw_defaults(&self.session, &warnings, &mut doc);
+        // Content Credentials the file carries: on, off, or asked about before the file opens (#16839).
+        let credentials_pending = photocraft_engine::file_cmds::content_credentials_on_open(&self.session, &mut doc);
         // Edit › Color Settings policies apply on open; Ask When Opening holds the file back
         // until its prompt is answered, and later files wait behind it (`open_prompt`).
         // Missing fonts are read from the document itself: it may not be open yet (#4559).
@@ -143,6 +145,7 @@ impl PhotocraftApp {
                 doc,
                 read_only: photocraft_io::affinity::is_affinity(bytes) || photocraft_io::is_tx_texture(name, bytes),
                 damage_pending: damaged,
+                credentials_pending,
                 name: name.to_string(),
                 path: path.map(str::to_string),
                 warnings: warnings.clone(),
@@ -190,6 +193,8 @@ impl PhotocraftApp {
         opts.psd_high_memory_approved = approved;
         let (mut doc, warnings) = import(name, bytes, &opts)?;
         photocraft_engine::file_cmds::raw_defaults(&self.session, &warnings, &mut doc);
+        // Automation never asks about Content Credentials: under None they stay off (#16839).
+        let _ = photocraft_engine::file_cmds::content_credentials_on_open(&self.session, &mut doc);
         // The caller records the path it read from.
         self.session.add_document(doc, None);
         if let Some(st) = self.session.active_mut() {
@@ -541,6 +546,9 @@ impl PhotocraftApp {
             image_previews: previews,
             psd_maximize_compatibility: maximize,
             pcraft_full_composite: file_handling.pcraft_full_composite,
+            // Save and Save As say when a document's Content Credentials could not be attached (#16838); Save a Copy
+            // turns this off (`ParkedSave::settings`, `write_copy`).
+            document_save: true,
             ..ExportSettings::default()
         };
         if let Some(st) = self.session.active() {
@@ -820,6 +828,12 @@ impl PhotocraftApp {
     /// with an alpha channel or transparency, else 24; a DDS texture's: uncompressed without
     /// mipmaps; a JPEG's: the file's own quality, Baseline). Automation saves never prompt.
     pub fn save_automation_with(&mut self, path: Option<String>, choices: FormatChoices) -> Result<Value, String> {
+        self.save_automation_as(path, choices, true)
+    }
+
+    /// [`Self::save_automation_with`] as a document save (`document_save`, which says when the document's Content
+    /// Credentials could not be attached) or as an export (the MCP bridge's `doc_export`, which says nothing; #16838).
+    pub fn save_automation_as(&mut self, path: Option<String>, choices: FormatChoices, document_save: bool) -> Result<Value, String> {
         let target = {
             let state = self.session.active().ok_or("no document")?;
             // As File › Save: without `path` only a layered file is written back (#416).
@@ -830,7 +844,7 @@ impl PhotocraftApp {
         let reply = |path: &str, warnings: &[String]| json!({"path": path, "warnings": warnings});
         // Only the target is granted: a linked smart object's stored path is document data, so
         // PSD export writes that layer as pixels instead of embedding the file.
-        let settings = ExportSettings { read_linked_files: false, ..choices.apply(self.save_settings()) };
+        let settings = ExportSettings { read_linked_files: false, document_save, ..choices.apply(self.save_settings()) };
         // #2017: the File › Save worker path, so the encode doesn't block the frame loop.
         if self.background_jobs
             && let Some(save) = self.services.automation_save.clone()

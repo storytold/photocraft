@@ -1753,6 +1753,80 @@ fn import_extra_channels(import: DecodedImport<'_>, doc: &mut Document, cx: &mut
     }
 }
 
+/// The PSD global block that holds a file's Content Credentials.
+const CONTENT_CREDENTIALS: [u8; 4] = *b"CAI ";
+/// The JUMBF description type of a C2PA manifest store (C2PA specification, "Manifest Store").
+const C2PA_STORE_UUID: [u8; 16] = [0x63, 0x32, 0x70, 0x61, 0x00, 0x11, 0x00, 0x10, 0x80, 0x00, 0x00, 0xAA, 0x00, 0x38, 0x9B, 0x71];
+
+/// Whether `doc`, as read from its file, carries Content Credentials (#16839): a PSD `CAI ` block that holds a whole
+/// C2PA manifest store, a JUMBF superbox (`jumb`) whose description box (`jumd`) has the C2PA store type and which ends
+/// inside the block. A block without one, or one cut short, carries none.
+pub fn carries_content_credentials(doc: &Document) -> bool {
+    content_credentials_blocks(doc).next().is_some()
+}
+
+/// `doc`'s `CAI ` blocks that hold a whole C2PA manifest store (see [`carries_content_credentials`]), as
+/// `(signature, key, data)`.
+pub(crate) fn content_credentials_blocks(doc: &Document) -> impl Iterator<Item = &([u8; 4], [u8; 4], Arc<Vec<u8>>)> {
+    doc.metadata.psd_global_blocks.iter().filter(|(_, key, data)| *key == CONTENT_CREDENTIALS && holds_c2pa_store(data))
+}
+
+/// Whether `data` holds a C2PA manifest store superbox that fits in it.
+fn holds_c2pa_store(data: &[u8]) -> bool {
+    let be32 = |at: usize| data.get(at..at.checked_add(4)?).map(|b| u32::from_be_bytes([b[0], b[1], b[2], b[3]]));
+    let be64 = |at: usize| data.get(at..at.checked_add(8)?).map(|b| u64::from_be_bytes([b[0], b[1], b[2], b[3], b[4], b[5], b[6], b[7]]));
+    let mut from = 0;
+    while let Some(found) = data.get(from..).and_then(|rest| rest.windows(4).position(|w| w == b"jumb")) {
+        let tbox = from + found;
+        from = tbox + 1;
+        // The box starts with its length, before the type.
+        let Some(start) = tbox.checked_sub(4) else { continue };
+        let Some(lbox) = be32(start) else { continue };
+        let (length, header) = match lbox {
+            // To the end of the block.
+            0 => (data.len() - start, 8),
+            // The length follows the type, as 64 bits.
+            1 => match be64(tbox + 4).and_then(|n| usize::try_from(n).ok()) {
+                Some(n) => (n, 16),
+                None => continue,
+            },
+            n => (n as usize, 8),
+        };
+        let Some(end) = start.checked_add(length) else { continue };
+        if length < header || end > data.len() {
+            continue;
+        }
+        // The description box: its length, `jumd`, then the type of the superbox; the whole box ends inside the superbox.
+        let jumd = start + header;
+        let Some(jumd_end) = be32(jumd).and_then(|n| jumd.checked_add(n as usize)).filter(|&e| e >= jumd + 25 && e <= end) else { continue };
+        if data.get(jumd + 4..jumd + 8) == Some(b"jumd".as_slice())
+            && data.get(jumd + 8..jumd + 24) == Some(C2PA_STORE_UUID.as_slice())
+            && description_fields_fit(data.get(jumd + 24..jumd_end).unwrap_or_default())
+        {
+            return true;
+        }
+    }
+    false
+}
+
+/// Whether a C2PA description box's fields after its type (`fields`: the toggles byte to the box's end) are whole: C2PA
+/// requires a label, so the Label Present toggle (bit 1) must be set and the label, which is `c2pa` for the Manifest
+/// Store, must end with its NUL inside the box; an ID (bit 2, 4 bytes) and a signature (bit 3, 32 bytes) must fit after
+/// it (ISO/IEC 19566-5).
+fn description_fields_fit(fields: &[u8]) -> bool {
+    let Some((&toggles, rest)) = fields.split_first() else { return false };
+    if toggles & 0x02 == 0 {
+        return false;
+    }
+    let Some(nul) = rest.iter().position(|&b| b == 0) else { return false };
+    if rest.get(..nul) != Some(b"c2pa".as_slice()) {
+        return false;
+    }
+    let id = if toggles & 0x04 != 0 { 4 } else { 0 };
+    let signature = if toggles & 0x08 != 0 { 32 } else { 0 };
+    nul + 1 + id + signature <= rest.len()
+}
+
 #[cfg(test)]
 mod tests;
 

@@ -48,6 +48,35 @@ pub use export::{LayerExportReport, SkippedExportLayer, bake_cube, export_layers
 use export::{color_lookup_tables, layers_to_files, push_unique};
 use info::file_info;
 pub use info::{CAMERA_FIELDS, camera_data, copyright_marked, read_file_info, starting_xmp, write_file_info};
+
+/// Whether a document created now starts with Content Credentials on: Preferences › History & Content Credentials ›
+/// Document Settings is "Enable for new and saved documents" (#16838).
+pub fn new_document_credentials(s: &Session) -> bool {
+    s.prefs().history_log.content_credentials.document == crate::prefs::CredentialsDocuments::All
+}
+
+/// What opening `doc` does with the Content Credentials its file carries (#16839), by Preferences › History & Content
+/// Credentials › Document Settings: either Enable choice turns them on; None leaves them off and returns `true` when
+/// Ask when opening is on, so an interactive open asks ("Enable Content Credentials (Beta)?"). Automation never asks and
+/// opens with them off. A file without them (or with a manifest store that is cut short or malformed) keeps the
+/// document's own flag and never asks.
+pub fn content_credentials_on_open(s: &Session, doc: &mut Document) -> bool {
+    if !photocraft_io::carries_content_credentials(doc) {
+        return false;
+    }
+    let settings = &s.prefs().history_log.content_credentials;
+    match settings.document {
+        crate::prefs::CredentialsDocuments::Saved | crate::prefs::CredentialsDocuments::All => {
+            doc.content_credentials = true;
+            false
+        }
+        crate::prefs::CredentialsDocuments::None => {
+            // Also a flag restored on (a `.pcraft` saved with them on): None opens them off until the prompt's Enable.
+            doc.content_credentials = false;
+            settings.ask_when_opening
+        }
+    }
+}
 #[cfg(test)]
 use info::{exposure_text, find_element};
 pub use open::{PLACE_EMBEDDED, RAW_LAYOUT_KEYS, open_bytes_as, open_bytes_as_with_options, place_bytes, place_refusal, raw_defaults, raw_layout_param};

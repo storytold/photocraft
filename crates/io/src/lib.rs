@@ -108,7 +108,7 @@ pub use png_steps::PngImport;
 #[doc(hidden)]
 pub use flat::image_to_document;
 pub use psd_export::{PsdExportOptions, document_to_psd, document_to_psd_with};
-pub use psd_import::{psd_to_document, psd_to_document_with};
+pub use psd_import::{carries_content_credentials, psd_to_document, psd_to_document_with};
 
 /// Errors from import/export.
 #[derive(Debug, thiserror::Error)]
@@ -451,6 +451,11 @@ pub struct ExportOptions {
     /// omit it; check the manifest's `full_composite` member ([`photocraft_format::read_full_composite`]
     /// reads it). Off by default.
     pub pcraft_full_composite: bool,
+    /// A document save (File › Save, Save As), not an export or Save a Copy: a document with Content Credentials on gets
+    /// [`CONTENT_CREDENTIALS_NOT_ATTACHED`] among the warnings (#16838), or [`CONTENT_CREDENTIALS_NOT_UPDATED`] when a PSD
+    /// or PSB keeps the manifest store the document was opened with (#16839). Off by default, so exports are
+    /// unchanged.
+    pub document_save: bool,
 }
 
 impl Default for ExportOptions {
@@ -472,6 +477,7 @@ impl Default for ExportOptions {
             read_linked_files: true,
             pdf_spot_plates: true,
             pcraft_full_composite: false,
+            document_save: false,
         }
     }
 }
@@ -1233,7 +1239,14 @@ fn checked_stages(
     let mut renderer = renderer;
     // `as_deref_mut` would tie the trait object's lifetime to this function's; the closure shortens it.
     #[allow(clippy::option_as_ref_deref)]
-    let r = export_stages_with_renderer(doc, name_or_ext, opts, ctl, renderer.as_mut().map(|r| -> &mut dyn BandRenderer { &mut **r }))?;
+    let mut r = export_stages_with_renderer(doc, name_or_ext, opts, ctl, renderer.as_mut().map(|r| -> &mut dyn BandRenderer { &mut **r }))?;
+    let ext = extension(name_or_ext);
+    if opts.document_save && doc.content_credentials && ext != photocraft_format::EXTENSION {
+        // A file that keeps the opened file's manifest store (its `CAI ` block) has those credentials, only not updated
+        // (#16839); any other file is saved without them.
+        let kept = keeps_content_credentials(doc, &ext, opts);
+        r.warnings.push(if kept { CONTENT_CREDENTIALS_NOT_UPDATED } else { CONTENT_CREDENTIALS_NOT_ATTACHED }.to_string());
+    }
     if let Err(e) = photocraft_raster::spill::check_since(scratch_generation)
         .map_err(IoError::Unsupported)
         .and_then(|()| doc.scratch_health().map_err(IoError::Unsupported))
@@ -1250,6 +1263,33 @@ fn checked_stages(
     ctl.check().map_err(|_| IoError::Cancelled)?;
     Ok(r)
 }
+
+/// Whether saving `doc` as `ext` writes a `CAI ` block that holds the manifest store it was opened with (#16839). A PSD
+/// or PSB writes the document's global blocks, except one kept as stored from a little-endian TIFF, which is dropped
+/// ([`tiff_layers::strip_foreign_order_blocks`]). A TIFF holds global blocks only in its layer data, which the craft-psd
+/// transcoder converts to the TIFF's byte order ([`tiff_layers::layer_data_order`]): a block whose layout it can't read
+/// is dropped
+/// ([`tiff_layers::global_block_survives`]). No other format holds the block.
+fn keeps_content_credentials(doc: &Document, ext: &str, opts: &ExportOptions) -> bool {
+    let mut blocks = psd_import::content_credentials_blocks(doc);
+    if matches!(ext, "psd" | "psb") {
+        return blocks.any(|(signature, _, _)| !craft_psd::TaggedBlock::is_foreign_order_signature(signature));
+    }
+    let tiff = photocraft_formats::from_extension(ext).and_then(photocraft_formats::Format::raster_codec) == Some(photocraft_codecs::Format::Tiff);
+    tiff && tiff_layers::writes_layer_data(doc, opts)
+        && blocks.any(|(signature, key, data)| tiff_layers::global_block_survives(*signature, *key, data, tiff_layers::layer_data_order()))
+}
+
+/// The warning of a document save ([`ExportOptions::document_save`]) whose document has Content Credentials on
+/// (#16838): PhotoCraft cannot write the C2PA manifest yet (#1050), so the file is written without them and the save
+/// says so. A `.pcraft` file keeps the document's flag itself and gets no warning; exports get none either.
+pub const CONTENT_CREDENTIALS_NOT_ATTACHED: &str =
+    "Content Credentials could not be attached: PhotoCraft cannot write them yet, so the file was saved without them.";
+
+/// The warning of a PSD or PSB document save whose document has Content Credentials on and still holds the manifest
+/// store it was opened with (#16839): the file keeps that store, which PhotoCraft cannot update yet (#1050).
+pub const CONTENT_CREDENTIALS_NOT_UPDATED: &str = "Content Credentials could not be updated: PhotoCraft cannot write them yet, so the file keeps \
+the Content Credentials it was opened with, which don't record the changes made since.";
 
 /// Run `f` with an interrupt whose progress `0..=1` fills `lo..=hi` of `ctl`'s (same cancellation).
 pub(crate) fn with_span<R>(ctl: &photocraft_raster::Interrupt, lo: f32, hi: f32, f: impl FnOnce(&photocraft_raster::Interrupt) -> R) -> R {

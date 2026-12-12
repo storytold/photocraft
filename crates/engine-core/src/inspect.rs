@@ -62,6 +62,7 @@ fn document_with(d: &DocState, detail: bool) -> Value {
         "revision": d.revision,
         "channels": crate::channel_cmds::channels_json(d),
         "quickMask": doc.quick_mask.is_some(),
+        "contentCredentials": doc.content_credentials,
         "symmetry": d.symmetry.as_ref().map(|s| s.inspect()),
         "layerMaskView": crate::mask_view_cmds::view_json(d),
         "layerComps": doc.layer_comps.iter().map(|c| json!({"id": c.id, "name": c.name})).collect::<Vec<_>>(),
