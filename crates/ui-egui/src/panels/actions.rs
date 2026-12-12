@@ -135,13 +135,13 @@ pub fn selected_action(app: &PhotocraftApp) -> Option<&Action> {
         .or_else(|| list.action(0))
 }
 
-/// One Action dropdown entry of the Batch and Create Droplet dialogs: what the form submits and
-/// what the dropdown shows. Owner decision (a) on #13672: the value is the action's INDEX in the
-/// action list - the `"action": <index>` form the command already takes - not its name.
+/// One Action dropdown entry of the Batch and Create Droplet dialogs.
 pub struct ActionChoice {
-    /// The index in the action list: the value the dropdown submits and the command runs.
+    /// The action's index in the action list.
     pub index: usize,
-    /// The action's name: what the dropdown lists.
+    /// The action's name: what the dropdown lists and what the form sends. The list keeps action names unique
+    /// across all its sets, so a name picks the same one action its position does, and a recorded step keeps
+    /// naming that action when the list is reordered or shortened.
     pub name: String,
 }
 
@@ -149,9 +149,8 @@ pub struct ActionChoice {
 /// actions outside any set form one entry with the empty id, which the dialogs show as the
 /// reference application words it.
 pub struct ActionSetChoices {
-    /// The set the entry shows; `""` stands for the actions outside any set. The row only filters
-    /// the Action list - the action index names the action on its own, so this is no command
-    /// parameter.
+    /// The set the entry shows; `""` stands for the actions outside any set, which the form sends
+    /// without a set.
     pub id: String,
     /// The entry's actions in list order - actions without steps included - each by its index in
     /// the action list and its name; empty for an empty set.
@@ -162,8 +161,7 @@ pub struct ActionSetChoices {
 /// (#13672): the actions outside any set first when the list holds any, then every set in
 /// panel order, empty sets included - and each entry's actions in list order, actions without
 /// steps included. The list keeps action names unique across all its sets, so no entry repeats
-/// a name the reference application's would; the choice is still carried by the list index, which
-/// names the action without the set.
+/// a name the reference application's would.
 pub fn action_form_choices(app: &PhotocraftApp) -> Vec<ActionSetChoices> {
     let list = &app.session.actions().list;
     let offered = |indices: Vec<usize>| -> Vec<ActionChoice> {
@@ -181,7 +179,7 @@ pub fn action_form_choices(app: &PhotocraftApp) -> Vec<ActionSetChoices> {
 }
 
 /// The action the two forms open on, as its index in the list: the same selection rule as
-/// [`selected_action`] (#10612), in the index form the rows submit.
+/// [`selected_action`] (#10612).
 fn opened_action_index(app: &PhotocraftApp) -> Option<usize> {
     let list = &app.session.actions().list;
     selected_action_index(app)
@@ -190,97 +188,122 @@ fn opened_action_index(app: &PhotocraftApp) -> Option<usize> {
         .filter(|index| list.action(*index).is_some())
 }
 
+/// The name of the action `value` names in the list's `names`: a name as it is, or an index into
+/// the list, as the two commands take both.
+fn action_name(names: &[String], value: &Value) -> Option<String> {
+    match value {
+        Value::String(name) => Some(name.clone()),
+        index => index.as_u64().and_then(|index| usize::try_from(index).ok()).and_then(|index| names.get(index)).cloned(),
+    }
+}
+
 /// The Set and Action rows of the Batch and Create Droplet forms (#13672). Set is always shown
 /// with every entry of [`action_form_choices`]; the rows open on the panel's selected action
-/// (#10612). The Action dropdown lists only the chosen set's actions, in list order, and submits
-/// that action's index in the action list; it follows the Set row like Match Color's layer follows
-/// its document: changing the set selects that set's first action, and an index the chosen set
-/// does not hold falls back to it. An empty set offers no action and sends none, which the command
-/// refuses as its own.
-pub(crate) fn set_and_action_rows(app: &PhotocraftApp) -> Option<Vec<Param>> {
-    let open = opened_action_index(app)?;
-    let choices = action_form_choices(app);
-    let open_set = app.session.actions().list.set_of(open).unwrap_or_default().to_owned();
-    let set_options: Vec<(String, Label)> = choices
+/// (#10612), or on the step's own set and action in a recorded step's editor (`recorded`), where a
+/// set or action that is not loaded stays selectable so confirming the editor keeps it. The Action
+/// dropdown lists only the chosen set's actions, in list order, and holds the chosen action's name
+/// (a script may write its list index; the row turns it into the name). It follows the Set row like
+/// Match Color's layer follows its document: an action the chosen set does not hold falls back to
+/// that set's first action, so changing the set selects it. An empty set offers no action and sends
+/// none, which the command refuses as its own.
+pub(crate) fn set_and_action_rows(app: &PhotocraftApp, recorded: Option<&Value>) -> Option<Vec<Param>> {
+    let list = &app.session.actions().list;
+    let names: Vec<String> = list.actions().iter().map(|action| action.name.clone()).collect();
+    let recorded_set = recorded.and_then(|values| values.get("set")).and_then(Value::as_str).unwrap_or_default().to_owned();
+    let recorded_action = recorded.and_then(|values| values.get("action")).and_then(|action| action_name(&names, action)).filter(|name| !name.is_empty());
+    let (open_set, open_action) = match recorded {
+        Some(_) => (recorded_set.clone(), recorded_action.clone().unwrap_or_default()),
+        None => {
+            let open = opened_action_index(app)?;
+            (list.set_of(open).unwrap_or_default().to_owned(), names.get(open).cloned().unwrap_or_default())
+        }
+    };
+    let mut listing: Vec<(String, Vec<String>)> =
+        action_form_choices(app).into_iter().map(|entry| (entry.id, entry.actions.into_iter().map(|action| action.name).collect())).collect();
+    if recorded.is_some() {
+        if !listing.iter().any(|(id, _)| *id == recorded_set) {
+            listing.push((recorded_set.clone(), Vec::new()));
+        }
+        if let Some(name) = recorded_action
+            && let Some((_, offered)) = listing.iter_mut().find(|(id, _)| *id == recorded_set)
+            && !offered.contains(&name)
+        {
+            offered.push(name);
+        }
+    }
+    let set_options: Vec<(String, Label)> = listing
         .iter()
-        .map(|entry| {
-            let shown = if entry.id.is_empty() { Label::from(tl!("Ungrouped Actions")) } else { Label::from(entry.id.clone()) };
-            (entry.id.clone(), shown)
+        .map(|(id, _)| {
+            let shown = if id.is_empty() { Label::from(tl!("Ungrouped Actions")) } else { Label::from(id.clone()) };
+            (id.clone(), shown)
         })
         .collect();
-    let listing = Arc::new(choices);
+    let listing = Arc::new(listing);
     let label = Label::from(tl!("Action"));
-    // A list index is kept as the field's whole number, which is what the command reads as its
-    // `action` index; a list can never hold more actions than an i64 counts.
     Some(vec![
-        Param::new("set", tl!("Set"), ParamKind::choice(set_options, Some(open_set))).resets(["action"]),
+        Param::new("set", tl!("Set"), ParamKind::choice(set_options, Some(open_set))),
         Param::custom("action", label.clone(), move |ui, fields, _cx| {
             let set = fields.text("set").unwrap_or_default().to_owned();
-            let actions: &[ActionChoice] = listing.iter().find(|entry| entry.id == set).map(|entry| entry.actions.as_slice()).unwrap_or_default();
-            let held = fields.int("action");
-            let shown =
-                held.filter(|index| actions.iter().any(|action| *index == action.index as i64)).or_else(|| actions.first().map(|action| action.index as i64));
-            if shown != held {
-                match shown {
-                    Some(index) => fields.set("action", index),
+            let offered: &[String] = listing.iter().find(|(id, _)| *id == set).map(|(_, offered)| offered.as_slice()).unwrap_or_default();
+            let held = fields.text("action").map(str::to_owned).or_else(|| fields.int("action").and_then(|index| action_name(&names, &json!(index))));
+            let shown = held.filter(|name| offered.contains(name)).or_else(|| offered.first().cloned());
+            if fields.text("action") != shown.as_deref() {
+                match &shown {
+                    Some(name) => fields.set("action", FieldValue::Text(name.clone())),
                     // An empty set offers nothing: the key goes, and the command reports.
                     None => drop(fields.remove("action")),
                 }
             }
-            let entries: Vec<Entry<i64>> = actions.iter().map(|action| Entry::new(action.index as i64, Label::from(action.name.clone()))).collect();
-            let out = Select::new(label.clone(), Bind::given(shown.unwrap_or_default()), &entries).enabled(!actions.is_empty()).show(ui);
-            if let Some(index) = out.value() {
-                fields.set("action", *index);
+            let entries: Vec<Entry<&str>> = offered.iter().map(|name| Entry::new(name.as_str(), Label::from(name.clone()))).collect();
+            let out = Select::new(label.clone(), Bind::given(shown.as_deref().unwrap_or_default()), &entries).enabled(!offered.is_empty()).show(ui);
+            if let Some(name) = out.value().copied() {
+                fields.set("action", FieldValue::Text(name.to_owned()));
             }
             out.response().clone()
         })
-        .opens_with(FieldValue::Int(open as i64)),
+        .opens_with(FieldValue::Text(open_action)),
     ])
 }
 
-/// The Action the Batch and Create Droplet dropdowns mean at OK time (#13672, owner decision (a):
-/// the Action row submits the action's index in the action list). The Action row follows the Set
-/// row in its draw, but a value can lag the set between two writes no frame drew between them: a
-/// set picked and OK pressed at once. Such a lagging pair - no index, or one another entry of
-/// [`action_form_choices`] offers, or a value that is no index at all - becomes the chosen entry's
-/// first action, the pick its dropdown shows. An index no entry offers at all (the action was
-/// deleted while the dialog was open) stays as it is, so the command reports it as it does today,
-/// and a run whose form had no Set row is the command's own shape (a headless run or a recorded
-/// step). The `set` field is the row's filter, never a parameter: the dialog's field-to-parameter
-/// conversion (`filter_dialog::command_params`) drops it, so the index is the one parameter
-/// carrying the choice.
+/// The action the Batch and Create Droplet forms send at OK (#13672). The Action row follows the
+/// Set row in its draw, but a value can lag the set between two writes no frame drew between them
+/// (a set picked and OK pressed at once, or a script writing a list index): a missing action, or
+/// one another set offers, becomes the chosen set's first action, the pick its dropdown shows. The
+/// action goes to the command by its name, with its set (`filter_dialog::command_params` drops the
+/// ungrouped entry's empty set): names are unique in the list, so the pair names exactly the action
+/// the row showed. A recorded step keeps naming it when the list changes later, and an action
+/// deleted while the dialog was open is refused by the command instead of being replaced by the one
+/// that took its place.
 pub(crate) fn playback_params(app: &PhotocraftApp, command: &str, fields: &DialogFields, params: Value) -> Value {
     if !matches!(command, "file.automate.batch" | "file.automate.createDroplet") {
         return params;
     }
     let mut params = params;
     let Some(map) = params.as_object_mut() else { return params };
-    let Some(set) = fields.text("set").map(str::to_owned) else { return params };
+    let Some(set) = fields.text("set") else { return params };
+    let names: Vec<String> = app.session.actions().list.actions().iter().map(|action| action.name.clone()).collect();
+    let raw = map.get("action").filter(|action| !action.is_null()).cloned();
+    let held = raw.as_ref().and_then(|action| action_name(&names, action));
     let choices = action_form_choices(app);
     let Some(entry) = choices.iter().find(|choice| choice.id == set) else {
-        // The set the form opened on is gone, so no index can be checked against it: the command
-        // reports the missing action rather than running some other set's.
-        drop(map.remove("action"));
+        // The chosen set is not loaded (gone since the dialog opened, or a recorded step's): the
+        // command judges the pair as chosen.
+        if let Some(name) = held {
+            drop(map.insert("action".into(), json!(name)));
+        }
         return params;
     };
-    let offered = |index: i64| entry.actions.iter().any(|action| action.index as i64 == index);
-    let elsewhere = |index: i64| choices.iter().any(|other| other.actions.iter().any(|action| action.index as i64 == index));
-    let lagging = match map.get("action") {
-        None => true,
-        Some(Value::Number(index)) => match index.as_i64() {
-            Some(index) => !offered(index) && elsewhere(index),
-            None => true,
-        },
-        // A name is no index: a value an earlier build or a script left in the field.
-        Some(_) => true,
+    let offered = |name: &str| entry.actions.iter().any(|action| action.name == name);
+    let chosen = match (held, raw) {
+        // An action no set holds (deleted while the dialog was open) is the command's to refuse.
+        (Some(name), _) if offered(&name) || !names.contains(&name) => Some(json!(name)),
+        // So is an index past the end of the list.
+        (None, Some(index)) if index.is_number() => Some(index),
+        _ => entry.actions.first().map(|action| json!(action.name)),
     };
-    if lagging {
-        if let Some(first) = entry.actions.first() {
-            drop(map.insert("action".into(), json!(first.index)));
-        } else {
-            // An empty set offers nothing: the key goes, and the command reports.
-            drop(map.remove("action"));
-        }
+    match chosen {
+        Some(action) => drop(map.insert("action".into(), action)),
+        None => drop(map.remove("action")),
     }
     params
 }

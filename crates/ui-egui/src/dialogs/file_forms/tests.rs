@@ -69,11 +69,9 @@ fn create_droplet_uses_the_action_selected_in_the_form() {
     }
     app.ui.actions.panel.selected = Some(ActionSelection::Action(0));
     let id = open_create_droplet(&mut app).unwrap();
-    // Owner decision (a) on #13672: the Action row submits the action's index in the action list.
-    // It takes an index write as an open row does - a closed choice list refused one - and its next
-    // draw keeps an index the chosen Set entry holds.
-    assert!(app.framework.dialogs.set_json_field(&ctx, id, "action", json!(7)).is_ok(), "the follow row takes the write");
-    set(&mut app, &ctx, id, "action", json!(1));
+    // The Action row follows the Set row (#13672): it takes a write as an open row does, and its next draw keeps an
+    // action the chosen Set entry holds.
+    set(&mut app, &ctx, id, "action", json!("Rotate"));
     pass(&mut app);
     set(&mut app, &ctx, id, "path", json!(path));
     // #13711: the form opens on Destination None; this flow runs a droplet, so it picks Folder.
@@ -81,7 +79,7 @@ fn create_droplet_uses_the_action_selected_in_the_form() {
     set(&mut app, &ctx, id, "output", json!(output));
     crate::dialogs::confirm(&mut app, &ctx, id).unwrap();
     let saved: Value = serde_json::from_slice(&std::fs::read(&path).unwrap()).unwrap();
-    assert_eq!(saved["action"]["steps"], json!([["image.imageRotation.90cw", {}]]), "the droplet holds the action at index 1");
+    assert_eq!(saved["action"]["steps"], json!([["image.imageRotation.90cw", {}]]), "the droplet holds the chosen action");
     let result = photocraft_engine::Session::new().execute("file.automate.runDroplet", json!({"droplet": path, "input": [input]})).unwrap();
     assert_eq!(result["errors"], json!([]));
     let image = photocraft_io::import("source.png", &std::fs::read(result["files"][0].as_str().unwrap()).unwrap()).unwrap().document;
