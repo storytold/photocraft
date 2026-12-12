@@ -1,17 +1,19 @@
 use craft::behavior::geometry::OutlineDraft;
 use craft::behavior::kurbo::Rect;
-use craft::behavior::{EditEvent, IconId};
+use craft::behavior::{EditEvent, IconId, NumberCodec};
 use craft::color_ui::ui::Paint;
 use craft::draw::ui::pen::PathOptionsPopover;
 use craft::draw::ui::shape::{self as fw, Arrowheads, ArrowheadsPopover, ShapePanel, StrokeCells, VectorMode, VectorModeSelect};
 use craft::theme::Srgba;
-use craft::ui::choice::Checkbox;
-use craft::ui::contract::{Bind, Props as _, Show as _, ShowContainer as _, SideLabel, bind_tracked};
+use craft::ui::buttons::IconButton;
+use craft::ui::choice::{Checkbox, Radio, RadioGroup};
+use craft::ui::contract::{Bind, PopupKind, Props as _, Show as _, ShowContainer as _, SideLabel, Sizing, bind_tracked, clicked};
 use craft::ui::display::{Divider, Text};
 use craft::ui::form::Field;
-use craft::ui::layout_components::Row;
-use craft::ui::runtime::env::{Label, UnitKind};
-use craft::ui::text::NumberField;
+use craft::ui::layout_components::{Row, Stack};
+use craft::ui::popover::Popover;
+use craft::ui::runtime::env::{Env, Label, UnitKind};
+use craft::ui::text::{NumberField, RangeAlert};
 use photocraft_engine::presets::PresetsExt;
 
 use super::path_menus::{path_alignment_menu, path_arrangement_menu, path_operations_menu};
@@ -29,6 +31,7 @@ struct BarOpen {
     path_options: bool,
     arrows: bool,
     rect_gear: bool,
+    shape_gear: bool,
 }
 
 /// A label from a translated string.
@@ -152,6 +155,11 @@ fn bar(app: &mut PhotocraftApp, ui: &mut egui::Ui, tool: Tool, open: &mut BarOpe
             crate::option_cells::range_alert(app, ui, &alert);
         }
     }
+    if tool == Tool::CustomShape {
+        // The Custom Shape tool's own gear: what a drag keeps the placed shape to (#13465).
+        Divider::vertical().show(ui);
+        custom_shape_gear(app, ui, &mut open.shape_gear);
+    }
     if tool == Tool::Line {
         Divider::vertical().show(ui);
         let ppi = document_ppi(app);
@@ -183,6 +191,81 @@ fn bar(app: &mut PhotocraftApp, ui: &mut egui::Ui, tool: Tool, open: &mut BarOpe
         Divider::vertical().show(ui);
         super::alignment::shape_tool_option(app, ui);
     }
+}
+
+/// The Custom Shape tool's gear: its constrain radios, the stored name and the label shown (#13465).
+const CUSTOM_CONSTRAINTS: [(&str, &str); 4] =
+    [("unconstrained", "Unconstrained"), ("definedProportions", "Defined Proportions"), ("definedSize", "Defined Size"), ("fixedSize", "Fixed Size")];
+
+/// The Custom Shape gear's Fixed Size fields, in whole pixels: a value typed past the range is
+/// clamped to it and raises the reference's alert ("a value between 1 px and 300000 px").
+const CUSTOM_FIXED: std::ops::RangeInclusive<f64> = 1.0..=300_000.0;
+
+/// The Custom Shape tool's gear (#13465): Unconstrained (the default), Defined Proportions, Defined
+/// Size, Fixed Size with its W and H, and the From Center check. Defined Proportions and Defined
+/// Size hold the drag to the picked preset's own path bounds, so they have no fields of their own;
+/// Fixed Size takes the typed W and H and is the only radio whose fields are enabled. The gear is
+/// the Custom Shape tool's own: the Rectangle keeps the framework's gear and its settings.
+fn custom_shape_gear(app: &mut PhotocraftApp, ui: &mut egui::Ui, open: &mut bool) {
+    let words = tl!("Set additional shape and path options");
+    let gear = IconButton::new(IconId::new("settings")).label(label(words)).tooltip(label(words)).popup(PopupKind::Dialog).expanded(*open).show(ui).response;
+    if clicked(&gear) {
+        // The popover's opener is manual: the gear's press is the pattern's to apply.
+        *open = !*open;
+    }
+    // W and H belong to the Fixed Size radio: greyed out while another one is chosen. Their value
+    // at the pass' start, so a pick and its fields agree in the same pass.
+    let fixed_on = app.ui.tool_options.custom_constraint == "fixedSize";
+    let mut alert: Option<RangeAlert> = None;
+    {
+        let o = &mut app.ui.tool_options;
+        Popover::new(label(words), Bind::bound(open)).opened_by(&gear).show(ui, |ui, _| {
+            Stack::new().show(ui, |ui, _| {
+                let picked = RadioGroup::new(label(words), Bind::given(o.custom_constraint.clone()))
+                    .show(ui, |ui, _| {
+                        for (value, text) in CUSTOM_CONSTRAINTS {
+                            if value == "fixedSize" {
+                                Row::new().show(ui, |ui, _| {
+                                    Radio::new(value.to_owned()).label(label(tl!(text))).show(ui);
+                                    let width = fixed_size_field(ui, tl!("W:"), &mut o.custom_fixed_width, fixed_on);
+                                    let height = fixed_size_field(ui, tl!("H:"), &mut o.custom_fixed_height, fixed_on);
+                                    alert = alert.take().or(width).or(height);
+                                });
+                            } else {
+                                Radio::new(value.to_owned()).label(label(tl!(text))).show(ui);
+                            }
+                        }
+                    })
+                    .output
+                    .value()
+                    .cloned();
+                if let Some(picked) = picked {
+                    o.custom_constraint = picked;
+                }
+                Checkbox::new(Bind::bound(&mut o.custom_from_center)).label(label(tl!("From Center"))).show(ui);
+            });
+        });
+    }
+    // A W or H typed past 1..=300,000 px comes back clamped, with the alert of the reference (#13465).
+    if let Some(alert) = alert {
+        crate::option_cells::range_alert(app, ui, &alert);
+    }
+}
+
+/// One of the Custom Shape gear's Fixed Size fields, in whole pixels. The stored 0 is the empty
+/// field: it shows blank, and emptying the text stores 0 again, so W or H can be cleared after a
+/// size was typed. A typed number past [`CUSTOM_FIXED`] (0 included) is clamped and its range
+/// alert returned.
+fn fixed_size_field(ui: &mut egui::Ui, caption: &str, value: &mut f32, enabled: bool) -> Option<RangeAlert> {
+    let mut shown = (value.is_finite() && *value > 0.0).then_some(f64::from(*value));
+    let mut alert = None;
+    Field::new(label(caption)).enabled(enabled).side(SideLabel::new().scrub(true)).sizing(Sizing::Content).show(ui, |ui, _| {
+        let codec = NumberCodec::new(Env::of(ui).units().reader(None), 0);
+        let field = NumberField::new(label(caption), Bind::bound(&mut shown)).range(CUSTOM_FIXED).step(1.0).codec(codec).commit_decimals(0).scrub_by_label();
+        alert = field.show(ui).out_of_range;
+    });
+    *value = shown.map_or(0.0, |v| v as f32);
+    alert
 }
 
 /// The Pen, Freeform Pen and Curvature Pen bar.
