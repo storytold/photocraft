@@ -1054,15 +1054,17 @@ pub(crate) fn take(app: &mut PhotocraftApp, _ctx: &egui::Context) {
     let ask = app.framework.dialogs.get_mut_by_id::<CustomizeToolbarDialog>(dialog_key()).and_then(|dialog| dialog.ask.take());
     let asked = match ask {
         Some(PresetAsk::Save) => app.pick_save(PRESET_NAME, |app, path| save_preset(app, &path)),
-        // The file usually comes after this pump returns, when an error would only reach the status bar: a refused
-        // file waits as the dialog's alert instead.
-        Some(PresetAsk::Load) => app.pick_file_bytes_limited(&["tbr"], craft_psd::tbr::MAX_BYTES as u64, |app, _name, bytes| {
-            load_preset(app, &bytes).or_else(|error| match app.framework.dialogs.get_mut_by_id::<CustomizeToolbarDialog>(dialog_key()) {
-                Some(dialog) => {
-                    dialog.alert = Some(error);
-                    Ok(Value::Null)
+        // The file usually comes after this pump returns, when an error would only reach the status bar: a file that
+        // can't be read (too large, say) or that the command refuses waits as the dialog's alert instead.
+        Some(PresetAsk::Load) => app.pick_file_bytes_limited(&["tbr"], craft_psd::tbr::MAX_BYTES as u64, |app, file| {
+            file.and_then(|(_, bytes)| load_preset(app, &bytes)).or_else(|error| {
+                match app.framework.dialogs.get_mut_by_id::<CustomizeToolbarDialog>(dialog_key()) {
+                    Some(dialog) => {
+                        dialog.alert = Some(error);
+                        Ok(Value::Null)
+                    }
+                    None => Err(error),
                 }
-                None => Err(error),
             })
         }),
         None => Ok(Value::Null),

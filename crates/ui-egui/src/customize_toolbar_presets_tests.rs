@@ -258,3 +258,25 @@ fn a_second_preset_keeps_the_letters_of_the_first_on_tools_it_does_not_name() {
     assert_eq!(prefs.shortcut(MOVE, Some("V")), Some("J"), "Done keeps the first preset's letter");
     assert_eq!(prefs.shortcut("tools.select.zoom", Some("Z")), Some("K"), "and the second's");
 }
+
+#[test]
+fn a_file_too_large_for_a_preset_gives_an_alert_before_it_is_read() {
+    let big = vec![b'x'; craft_psd::tbr::MAX_BYTES + 1];
+    let on_disk = std::env::temp_dir().join(format!("photocraft-oversized-{}.tbr", std::process::id()));
+    std::fs::write(&on_disk, &big).unwrap();
+    for picked in [Picked::Contents(vec![("Huge.tbr".into(), big.clone())]), Picked::Paths(vec![on_disk.clone()])] {
+        let files = Arc::new(ScriptedFiles::held());
+        let mut app = PhotocraftApp::new(photocraft_engine::Session::new(), Services { files: Some(files.clone()), ..Default::default() });
+        let id = open(&mut app);
+        let before = lists(&app, id);
+        app.framework.dialogs.get_mut_by_id::<CustomizeToolbarDialog>(id).unwrap().ask = Some(PresetAsk::Load);
+        let ctx = app.ctx().clone();
+        super::take(&mut app, &ctx);
+        files.answer(picked).expect("the Open dialog is up");
+        app.poll_file_dialog();
+        super::take(&mut app, &ctx);
+        assert!(!crate::dialogs::alerts::alerts(&app).is_empty(), "the oversized file gives an alert, not only a status line");
+        assert_eq!(lists(&app, id), before, "and the dialog stays as it was");
+    }
+    let _ = std::fs::remove_file(&on_disk);
+}

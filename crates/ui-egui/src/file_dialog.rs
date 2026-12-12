@@ -344,18 +344,19 @@ impl PhotocraftApp {
     }
 
     /// [`Self::pick_file_bytes_filtered`] for a file that is never larger than `max` bytes (a preset): a larger one fails
-    /// with "<file name>: <why>" before its contents are read.
+    /// with "<file name>: <why>" before its contents are read. `then` gets the chosen file or why it couldn't be read, so
+    /// a dialog can show either the same way; a cancelled picker doesn't call it.
     pub(crate) fn pick_file_bytes_limited(
         &mut self,
         extensions: &[&str],
         max: u64,
-        then: impl FnOnce(&mut Self, String, Vec<u8>) -> Result<Value, String> + 'static,
+        then: impl FnOnce(&mut Self, Result<(String, Vec<u8>), String>) -> Result<Value, String> + 'static,
     ) -> Result<Value, String> {
         let mut request = open_filters(PickRequest::new(PickKind::Open, "file"), extensions);
         if let Some(dir) = last_used_dir(&self.ui.recent_files) {
             request = request.directory(dir);
         }
-        self.ask_file(request, move |app, picked| {
+        let read = move |picked| -> Result<(String, Vec<u8>), String> {
             let (name, bytes) = match picked {
                 Picked::Paths(paths) => {
                     let path = path_string(paths.first().ok_or(CANCELLED)?);
@@ -367,7 +368,11 @@ impl PhotocraftApp {
             if bytes.len() as u64 > max {
                 return Err(format!("{}: the file is larger than {max} bytes", display_name(&name)));
             }
-            then(app, name, bytes)
+            Ok((name, bytes))
+        };
+        self.ask_file(request, move |app, picked| match read(picked) {
+            Err(error) if error == CANCELLED => Err(error),
+            file => then(app, file),
         })
     }
 
