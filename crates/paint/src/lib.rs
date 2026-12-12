@@ -183,6 +183,8 @@ pub struct Dab {
     /// The pen pressure at this dab (0..1, 1 for an input without pen data), for effects whose
     /// own setting follows it, like Color Replacement's Tolerance control (#17786).
     pub pressure: f32,
+    /// Laid by the airbrush's clock rather than by spacing ([`dynamics::StepInput::timed`]).
+    pub timed: bool,
 }
 
 impl Dab {
@@ -205,6 +207,7 @@ impl Dab {
             wet: 1.0,
             mix: 1.0,
             pressure: 1.0,
+            timed: false,
         }
     }
 }

@@ -670,6 +670,7 @@ fn protect_detail_sharpens_with_every_stamp_of_a_count_but_not_with_airbrush_rep
                 direction: 0.0,
                 initial_direction: 0.0,
                 step: 0,
+                timed: false,
             };
             photocraft_paint::dynamics::DabBuilder::new(&b).build(&step, &mut dabs);
             dabs.len() == 4 && dabs[1..].iter().any(|d| d.radius > dabs[0].radius + 3.0)
@@ -722,6 +723,7 @@ fn protect_detail_dabs_on_one_centre_apply_at_most_one_dab_at_each_pixel() {
         wet: 1.0,
         mix: 1.0,
         pressure: 1.0,
+        timed: false,
     };
     let mut shares = super::dab::ProtectDetailShares::default();
     let (mut applied, mut largest) = (std::collections::HashMap::new(), std::collections::HashMap::new());
@@ -2421,7 +2423,7 @@ fn live_dab_batches_match_the_accumulating_renderer() {
                 p["flow"] = json!(63);
                 let (stroke, _) = parse_brush(&s, &p, cmd).unwrap();
                 let (tool, _) = DabTool::parse(&s, cmd, &p, &stroke).unwrap();
-                let mut effect = tool.effect(pre.format(), stroke.brush.spacing);
+                let mut effect = tool.effect(pre.format(), stroke.brush.spacing, false);
                 let mut reference = StrokeRenderer::new(&stroke.brush, None, 1.0).record_dabs();
                 // A fixed region containing all dabs plus their read neighbourhoods.
                 let orig = Region::read(&pre, Rect::new(-128, -128, 384, 256));

@@ -2,8 +2,11 @@ use super::sampling::{AllLayers, sample_all_layers};
 use super::{
     BlendMode, BrushSettings, Document, EngineError, Footprint, IndexedParallelIterator, LayerId, ParallelIterator, ParallelSliceMut, PixelFormat, Rect,
     Region, Result, Session, Smudge, Stroke, StrokePoint, Surface, ToneRange, Value, alpha_index, apply_dab_stroke, bad, damage_json, dodge_burn, flag,
-    from_rgba_into, has_pixel_layer, json, local_sharpen, num, parse_blend, parse_brush, run_stroke, sponge, string, to_rgba,
+    from_rgba_into, has_pixel_layer, json, local_sharpen, num, parse_blend, parse_brush_timed, run_stroke, sponge, string, to_rgba,
 };
+// `smudge_mode_tests` builds a stroke through the entry point that takes no times.
+#[cfg(test)]
+use super::parse_brush;
 use photocraft_algo::retouch::{
     SPONGE_SINGLE_CHANNEL_FLOW, local_blur3x3, local_sharpen3x3, luma, single_channel_midtones, sponge_chroma_gain, sponge_oklab_chroma, sponge_rgb,
     sponge_single_channel, tone_curve,
@@ -166,7 +169,19 @@ fn lab_chroma_dab(work: &mut Region, fp: &Footprint, spacing: f32) {
 /// brush stroke, capped at full coverage, so Exposure caps a stroke the way Opacity caps a paint
 /// stroke: overlapping dabs and passes within one stroke don't compound the tone curve, and a
 /// new stroke builds on the last.
-fn tone_stroke(fmt: PixelFormat, toned: impl Fn([f32; 3]) -> [f32; 3] + Send + 'static) -> DabEffect {
+///
+/// `airbrush` is the brush's Airbrush build-up, which the Dodge bar offers (#12682). With it on a
+/// dab the airbrush's clock lays ([`photocraft_paint::Dab::timed`], a pointer held still) that finds
+/// the pixel already at the stroke's full coverage still deposits: it tones the pixel as it now
+/// stands, mixed by that dab's own coverage, so the lightening keeps building while the pointer is
+/// held and stops at the tone curve's own limit, and a dab that only grazes the pixel - the edge of
+/// a soft tip over a spot another stroke filled - deposits only that much. The dabs spacing lays
+/// along a drag, and the doubled first dab of a click, stay under the cap as with Airbrush off: in
+/// the reference a quick drag and a click tone the same with the toggle on or off. The cap itself
+/// is untouched - a pixel the stroke has not filled yet accumulates coverage exactly as before - so
+/// the only dabs that get a second pass are timed ones the cap would otherwise have thrown away. With build-up off the stroke is the capped one pass it always was, and Burn takes no
+/// `airbrush` at all (its toggle is #12665), so its path is the untouched one.
+fn tone_stroke(fmt: PixelFormat, airbrush: bool, toned: impl Fn([f32; 3]) -> [f32; 3] + Send + 'static) -> DabEffect {
     /// Side of the cells that remember, per touched pixel, the coverage applied so far and the
     /// original pixel (copied from the working pixels the first time a dab reaches it). Dense
     /// cells rather than a map per pixel: a map lookup per covered pixel made long strokes with
@@ -197,8 +212,8 @@ fn tone_stroke(fmt: PixelFormat, toned: impl Fn([f32; 3]) -> [f32; 3] + Send + '
                 let cell = cells.entry((cx, cy)).or_insert_with(|| Cell { cov: vec![-1.0; len], orig: vec![0.0; len * n] });
                 for y in part.y0..part.y1 {
                     for x in part.x0..part.x1 {
-                        let k = fp.at(x, y).clamp(0.0, 1.0);
-                        if k <= 0.0 {
+                        let add = fp.at(x, y).clamp(0.0, 1.0);
+                        if add <= 0.0 {
                             continue;
                         }
                         let i = ((y - cr.y0) * CELL + (x - cr.x0)) as usize;
@@ -209,9 +224,30 @@ fn tone_stroke(fmt: PixelFormat, toned: impl Fn([f32; 3]) -> [f32; 3] + Send + '
                             *prev = 0.0;
                         }
                         // Dabs build up the stroke's coverage as a brush stroke's do (flow), up
-                        // to full coverage; the tone is applied once, from the original.
-                        let k = *prev + k * (1.0 - *prev);
+                        // to full coverage; the tone is applied once, from the original. `add` stays
+                        // the dab's own coverage: a soft edge that lands on a pixel the stroke has
+                        // already filled is still only a soft edge.
+                        let k = *prev + add * (1.0 - *prev);
                         if k <= *prev {
+                            // The stroke already has this pixel at full coverage, so this dab adds
+                            // nothing - unless the brush's Airbrush is on and its clock laid this
+                            // dab, and then it still deposits: a fresh pass over the pixel as it now
+                            // stands, mixed by this dab's own coverage, which is the held build-up
+                            // that goes past the stroke's limit (#12682). Otherwise this is the cap,
+                            // exactly where it always stopped.
+                            if !(airbrush && fp.dab.timed) {
+                                continue;
+                            }
+                            let o = to_rgba(&fmt, work.px(x, y));
+                            let t = toned([o[0], o[1], o[2]]);
+                            let m = [o[0] + (t[0] - o[0]) * add, o[1] + (t[1] - o[1]) * add, o[2] + (t[2] - o[2]) * add];
+                            from_rgba_into(&fmt, [m[0], m[1], m[2], o[3]], &mut enc);
+                            let px = work.px_mut(x, y);
+                            for c in 0..n {
+                                if Some(c) != a {
+                                    px[c] = enc[c];
+                                }
+                            }
                             continue;
                         }
                         *prev = k;
@@ -437,8 +473,10 @@ impl DabTool {
         }
     }
 
-    /// The per-dab effect on a working copy in `fmt`, for a brush of `spacing`.
-    pub(super) fn effect(&self, fmt: PixelFormat, spacing: f32) -> DabEffect {
+    /// The per-dab effect on a working copy in `fmt`, for a brush of `spacing`. `airbrush` is that
+    /// brush's Airbrush build-up, which only the Dodge tone path takes (#12682): with it on, the
+    /// dabs a pointer held still keeps laying are not bound by the stroke's coverage cap.
+    pub(super) fn effect(&self, fmt: PixelFormat, spacing: f32, airbrush: bool) -> DabEffect {
         let sp = spacing;
         match self.clone() {
             // An 8-bit Grayscale document or layer mask has its own default curve in the reference
@@ -447,7 +485,7 @@ impl DabTool {
             Self::Tone { burn, range: ToneRange::Midtones, exposure, protect: true, single: true }
                 if fmt.mode == ColorMode::Grayscale && fmt.sample == SampleType::U8 && (exposure - MEASURED_SINGLE_CHANNEL_EXPOSURE).abs() < 1e-4 =>
             {
-                tone_stroke(fmt, move |c| c.map(|v| single_channel_midtones(v, burn)))
+                tone_stroke(fmt, airbrush, move |c| c.map(|v| single_channel_midtones(v, burn)))
             }
             // A 32-bit RGB document holds linear values, which the reference's default Dodge and Burn
             // tone with their own curve. Grayscale, the other ranges, Protect Tones off and the other
@@ -456,12 +494,12 @@ impl DabTool {
             Self::Tone { burn, range: ToneRange::Midtones, exposure, protect: true, .. }
                 if fmt.sample == SampleType::F32 && fmt.mode == ColorMode::Rgb && (exposure - MEASURED_LINEAR_EXPOSURE).abs() < 1e-4 =>
             {
-                tone_stroke(fmt, move |c| c.map(|v| linear_midtones(v, exposure, burn)))
+                tone_stroke(fmt, airbrush, move |c| c.map(|v| linear_midtones(v, exposure, burn)))
             }
             Self::Tone { burn, range, exposure, protect, .. } if fmt.sample == SampleType::F32 => {
-                tone_stroke(fmt, move |c| dodge_burn_float(c, exposure, range, burn, protect))
+                tone_stroke(fmt, airbrush, move |c| dodge_burn_float(c, exposure, range, burn, protect))
             }
-            Self::Tone { burn, range, exposure, protect, .. } => tone_stroke(fmt, move |c| dodge_burn(c, exposure, range, burn, protect)),
+            Self::Tone { burn, range, exposure, protect, .. } => tone_stroke(fmt, airbrush, move |c| dodge_burn(c, exposure, range, burn, protect)),
             // A grey has no saturation, so an 8-bit Grayscale document or layer mask has its own
             // response in the reference (#13034), measured at Flow 50 % with Vibrance on. Other
             // depths, flows, Vibrance off and the other single-channel targets weren't measured
@@ -727,11 +765,21 @@ fn mode_refusal(s: &Session, cmd: &str) -> Result<()> {
     Err(EngineError::Other(format!("Could not use the {tool} because {why}")))
 }
 
+/// Does a stroke of `cmd` with this brush keep laying dabs while the pointer is held still
+/// (#12682)? Only the Dodge tool, and only with the brush's Airbrush build-up on: the options bar's
+/// toggle writes that brush setting, so it travels with the tool's own brush like its tip does, and
+/// Reset Tool turns it off with the rest of that brush. Burn, Sponge, Blur, Sharpen and Smudge take
+/// none of it - Burn's toggle is #12665 - and their strokes stay as they are.
+fn airbrush_build_up(cmd: &str, brush: &BrushSettings) -> bool {
+    cmd == "paint.dodge" && brush.build_up
+}
+
 /// Dodge, Burn, Sponge, Blur, Sharpen and Smudge: each dab edits a working copy in order
 /// (`apply_dab_stroke`). Blur, Sharpen and Smudge can sample all layers.
 pub(super) fn dab_cmd(s: &mut Session, p: &Value, cmd: &str) -> Result<Value> {
     mode_refusal(s, cmd)?;
-    let (stroke, id) = parse_brush(s, p, cmd)?;
+    let airbrush = airbrush_build_up(cmd, &s.tools.brush);
+    let (stroke, id) = parse_brush_timed(s, p, cmd, airbrush)?;
     let (tool, label) = DabTool::parse(s, cmd, p, &stroke)?;
     let all = matches!(tool, DabTool::Focus { .. } | DabTool::Smudge { .. }) && sample_all_layers(p);
     // The live stroke the canvas already drew for exactly this commit (`LiveDab::into_commit`):
@@ -744,7 +792,7 @@ pub(super) fn dab_cmd(s: &mut Session, p: &Value, cmd: &str) -> Result<Value> {
             return Ok(l.bounds);
         }
         let fmt = surf.format();
-        let mut effect = tool.effect(fmt, stroke.brush.spacing);
+        let mut effect = tool.effect(fmt, stroke.brush.spacing, airbrush);
         let mut sampler = all.then(|| AllLayers::new(pre, fmt));
         apply_dab_stroke(surf, &stroke, sel, lock, tool.neighborhood().halo(), |work, fp| match &mut sampler {
             Some(all) => all.dab(work, fp, |w, f| effect(w, f)),
@@ -881,6 +929,9 @@ pub struct LiveDab {
     footprint_mods: bool,
     /// Every point rendered so far, in order.
     points: Vec<StrokePoint>,
+    /// The stroke keeps laying dabs while the pointer is held still (Dodge with Airbrush on,
+    /// #12682), so its points keep the time the canvas gave them.
+    airbrush: bool,
 }
 
 impl LiveDab {
@@ -894,11 +945,12 @@ impl LiveDab {
         // The stroke's target when the params name none: the tool is chosen by it, as in the command.
         let captured = crate::channel_cmds::inject_target(s, cmd, p.clone());
         let p = &captured;
-        let (stroke, id) = parse_brush(s, p, cmd)?;
+        let airbrush = airbrush_build_up(cmd, &s.tools.brush);
+        let (stroke, id) = parse_brush_timed(s, p, cmd, airbrush)?;
         let (tool, _) = DabTool::parse(s, cmd, p, &stroke)?;
         let (neighborhood, spacing, brush) = (tool.neighborhood(), stroke.brush.spacing, Box::new(stroke.brush.clone()));
         let effect = tool.clone();
-        let mut live = Self::with_neighborhood(s, cmd, p, stroke, id, neighborhood, |pre| effect.effect(pre.format(), spacing))?;
+        let mut live = Self::with_neighborhood(s, cmd, p, stroke, id, neighborhood, |pre| effect.effect(pre.format(), spacing, airbrush))?;
         live.tool = Some((tool, brush));
         Ok(live)
     }
@@ -998,6 +1050,7 @@ impl LiveDab {
             base: None,
             footprint_mods: false,
             points: Vec::new(),
+            airbrush: airbrush_build_up(cmd, &stroke.brush),
         };
         live.push(&stroke.points)?;
         Ok(live)
@@ -1030,6 +1083,14 @@ impl LiveDab {
     /// Everything the stroke has touched so far.
     pub fn bounds(&self) -> Rect {
         self.bounds
+    }
+
+    /// Does the stroke keep changing while the pointer is held still? Only a Dodge stroke whose
+    /// brush has Airbrush build-up on: the canvas then repeats the held point and keeps the stroke's
+    /// clock running, as it does for the Brush (#12682). Every other retouching stroke is laid out
+    /// along its path and changes nothing while the pointer stands still.
+    pub fn wants_time(&self) -> bool {
+        self.airbrush
     }
 
     /// Run this batch's primary dabs in order, rasterizing each footprint exactly once.
@@ -1066,7 +1127,8 @@ impl LiveDab {
 
     /// Render more points; returns the rectangle that changed.
     /// Invalid coordinates reject the whole batch without changing the preview.
-    /// Only the position and pressure (with whether it was supplied) of `pts` are used: the commands take no tilt or times.
+    /// The position and pressure of `pts` are used, and - for a Dodge stroke with Airbrush build-up
+    /// on - their times; no stroke takes the tilt or rotation (#12682).
     pub fn push(&mut self, pts: &[StrokePoint]) -> Result<Rect> {
         let damage = self.push_inner(pts)?;
         if let Some(colors) = self.colors {
@@ -1078,7 +1140,17 @@ impl LiveDab {
 
     fn push_inner(&mut self, pts: &[StrokePoint]) -> Result<Rect> {
         crate::brush_cmds::check_coords(pts, &self.cmd)?;
-        let pts: Vec<_> = pts.iter().map(|q| StrokePoint { pressure_present: q.pressure_present, ..StrokePoint::new(q.x, q.y, q.pressure) }).collect();
+        // A held pointer's repeats only reach a stroke that builds up in time, and their points are
+        // kept as its command parses them - with the time when it parses one, so the commit that
+        // takes these pixels matches the stroke it re-paints (#12682).
+        let pts: Vec<_> = pts
+            .iter()
+            .map(|q| StrokePoint {
+                pressure_present: q.pressure_present,
+                time: if self.airbrush { q.time } else { 0.0 },
+                ..StrokePoint::new(q.x, q.y, q.pressure)
+            })
+            .collect();
         self.points.extend_from_slice(&pts);
         self.generator.push(&pts, &mut self.pending, &mut self.dual_pending);
         let dmg = self.run_new_dabs();
@@ -1130,7 +1202,7 @@ impl LiveDab {
         let (Some((tool, brush)), Some(base)) = (self.tool.take(), self.base) else {
             return Err(bad(&self.cmd, "this stroke's commit renders itself"));
         };
-        let (stroke, id) = parse_brush(s, &self.params, &self.cmd)?;
+        let (stroke, id) = parse_brush_timed(s, &self.params, &self.cmd, self.airbrush)?;
         let (now, _) = DabTool::parse(s, &self.cmd, &self.params, &stroke)?;
         if now != tool || stroke.brush != *brush || id != self.id {
             return Err(bad(&self.cmd, "the brush, tool options or layer changed during the stroke"));
