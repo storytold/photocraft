@@ -1324,7 +1324,11 @@ fn place_scale_marker(s: &mut Session, p: &Value) -> Result<Value> {
         if show_text {
             // Under the bar the baseline sits in the room reserved above (`text_h`), a quarter of the
             // caption size above the bottom margin, as it did before that room grew (#16547).
-            let baseline = if text_top { f64::from(bar.y0) - font_px * 0.3 } else { f64::from(bar.y1) + font_px * 2.0 };
+            // When that room does not fit and the bar was pulled up to the top, the baseline goes no lower than
+            // where the measured placement puts it in a full-size image (a quarter caption above the bottom
+            // margin), and never above the old place just under the bar, so the caption stays on the canvas.
+            let under = (f64::from(bar.y1) + font_px * 2.0).min((h - margin_y - font_px * 0.25).max(f64::from(bar.y1) + font_px));
+            let baseline = if text_top { f64::from(bar.y0) - font_px * 0.3 } else { under };
             let mut tp = json!({"x": bar.x0, "y": baseline, "text": label, "size": font_size, "color": [rgb[0], rgb[1], rgb[2], 1.0], "name": label});
             if let Some(f) = &font {
                 tp["font"] = json!(f);
