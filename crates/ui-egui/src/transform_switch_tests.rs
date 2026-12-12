@@ -9,10 +9,10 @@ use crate::PhotocraftApp;
 
 /// The app with a 400 × 300 document: a red 100 × 60 rectangle at (100, 100) on its own layer
 /// above the Background.
-fn app() -> Harness<'static, PhotocraftApp> {
+fn app() -> Harness<'static, Box<PhotocraftApp>> {
     let mut h = Harness::builder().with_size(egui::vec2(1400.0, 900.0)).with_max_steps(64).build_eframe(|cc| {
         PhotocraftApp::setup_context(&cc.egui_ctx, Default::default());
-        let mut app = PhotocraftApp::new(photocraft_engine::Session::new(), crate::Services::default());
+        let mut app = PhotocraftApp::with_context(cc.egui_ctx.clone(), photocraft_engine::Session::new(), crate::Services::default());
         app.run("file.new", json!({"width": 400, "height": 300, "background": "white"})).unwrap();
         app.run("layer.new.layer", json!({})).unwrap();
         app.run("select.rect", json!({"x": 100, "y": 100, "width": 100, "height": 60})).unwrap();
@@ -25,19 +25,23 @@ fn app() -> Harness<'static, PhotocraftApp> {
 }
 
 /// Open Free Transform and move the box 50 px right, 40 px down.
-fn transform_and_move(h: &mut Harness<'static, PhotocraftApp>) {
+fn transform_and_move(h: &mut Harness<'static, Box<PhotocraftApp>>) {
     let ctx = h.ctx.clone();
     crate::menus::invoke(h.state_mut(), &ctx, "edit.freeTransform", json!({})).unwrap();
     h.run_steps(2);
     let t = h.state_mut().ui.transform.as_mut().expect("Free Transform is open");
-    for p in &mut t.quad {
-        p[0] += 50.0;
-        p[1] += 40.0;
-    }
+    t.edit_box(|b| *b = b.moved((50.0, 40.0).into()));
     h.run_steps(2);
 }
 
-fn red_bounds(h: &Harness<'static, PhotocraftApp>) -> photocraft_geom::Rect {
+/// Clicks the toolbar's Eyedropper Tool: a tool that stays in view at 900 pt, where the tool
+/// column scrolls and its last tools (Hand, Zoom) lie past its end.
+fn pick_another_tool(h: &Harness<'static, Box<PhotocraftApp>>) {
+    // The framework names a toolbar button on its node and on its child: the first node is the button itself.
+    h.get_all_by_label_contains("Eyedropper Tool").next().expect("the toolbar's Eyedropper Tool").click();
+}
+
+fn red_bounds(h: &Harness<'static, Box<PhotocraftApp>>) -> photocraft_geom::Rect {
     let st = h.state().session.active().unwrap();
     let top = st.doc.layers.last().unwrap();
     top.surface().unwrap().content_bounds()
@@ -47,8 +51,7 @@ fn red_bounds(h: &Harness<'static, PhotocraftApp>) -> photocraft_geom::Rect {
 fn picking_another_tool_in_the_toolbar_applies_the_transform() {
     let mut h = app();
     transform_and_move(&mut h);
-    let hand = h.query_by_label_contains("Hand Tool").expect("the toolbar's Hand Tool");
-    hand.click();
+    pick_another_tool(&h);
     h.run_steps(4);
     assert!(h.state().ui.transform.is_none(), "the box closed");
     assert_eq!(red_bounds(&h), photocraft_geom::Rect::new(150, 140, 250, 200), "the move was applied, not cancelled");
@@ -57,10 +60,10 @@ fn picking_another_tool_in_the_toolbar_applies_the_transform() {
 /// The app with the red rectangle on a layer the last step made (Layer via Copy, which deselects in
 /// the same step), as Place Embedded leaves it for the box `begin_placed` opens: cancelling the
 /// place takes that step back.
-fn placed_app() -> Harness<'static, PhotocraftApp> {
+fn placed_app() -> Harness<'static, Box<PhotocraftApp>> {
     let mut h = Harness::builder().with_size(egui::vec2(1400.0, 900.0)).with_max_steps(64).build_eframe(|cc| {
         PhotocraftApp::setup_context(&cc.egui_ctx, Default::default());
-        let mut app = PhotocraftApp::new(photocraft_engine::Session::new(), crate::Services::default());
+        let mut app = PhotocraftApp::with_context(cc.egui_ctx.clone(), photocraft_engine::Session::new(), crate::Services::default());
         app.run("file.new", json!({"width": 400, "height": 300, "background": "white"})).unwrap();
         app.run("select.rect", json!({"x": 100, "y": 100, "width": 100, "height": 60})).unwrap();
         app.run("edit.fill", json!({"color": "#ff0000"})).unwrap();
@@ -72,20 +75,17 @@ fn placed_app() -> Harness<'static, PhotocraftApp> {
     h
 }
 
-fn history(h: &Harness<'static, PhotocraftApp>) -> Vec<String> {
+fn history(h: &Harness<'static, Box<PhotocraftApp>>) -> Vec<String> {
     h.state().session.active().unwrap().history.entries().to_vec()
 }
 
 /// The box on a just-placed layer (a file dropped on the canvas), moved.
-fn placed_and_moved(h: &mut Harness<'static, PhotocraftApp>) {
+fn placed_and_moved(h: &mut Harness<'static, Box<PhotocraftApp>>) {
     let ctx = h.ctx.clone();
     crate::transform_tool::begin_placed(h.state_mut(), &ctx).unwrap();
     h.run_steps(2);
     let t = h.state_mut().ui.transform.as_mut().expect("Free Transform is open");
-    for p in &mut t.quad {
-        p[0] += 50.0;
-        p[1] += 40.0;
-    }
+    t.edit_box(|b| *b = b.moved((50.0, 40.0).into()));
     h.run_steps(2);
 }
 
@@ -93,7 +93,7 @@ fn placed_and_moved(h: &mut Harness<'static, PhotocraftApp>) {
 fn a_placed_image_is_applied_when_another_tool_is_picked() {
     let mut h = placed_app();
     placed_and_moved(&mut h);
-    h.query_by_label_contains("Hand Tool").expect("the toolbar's Hand Tool").click();
+    pick_another_tool(&h);
     h.run_steps(4);
     assert!(h.state().ui.transform.is_none());
     assert_eq!(h.state().session.active().unwrap().doc.layers.len(), 2, "the placed layer stays");
@@ -109,7 +109,8 @@ fn picking_another_layer_in_the_panel_applies_the_transform() {
         } else {
             transform_and_move(&mut h);
         }
-        h.get_by_label("Background").click();
+        let at = crate::layers_panel_nodes::row(&h, "Background").center();
+        crate::layers_panel_nodes::click(&mut h, at, egui::Modifiers::NONE);
         h.run_steps(4);
         assert!(h.state().ui.transform.is_none(), "placed {placed}");
         assert_eq!(h.state().session.active().unwrap().doc.layers.len(), 2, "placed {placed}");
@@ -154,7 +155,7 @@ fn an_untouched_placed_image_stays_when_another_tool_or_layer_is_picked() {
             let bg = h.state().session.active().unwrap().doc.layers[0].id;
             h.state_mut().run("layer.select", json!({"layer": bg.0})).unwrap();
         } else {
-            h.query_by_label_contains("Hand Tool").expect("Hand Tool").click();
+            pick_another_tool(&h);
         }
         h.run_steps(4);
         let st = h.state().session.active().unwrap();
@@ -195,7 +196,7 @@ fn a_refused_transform_keeps_the_placed_layer_and_refuses_the_new_layer() {
     let mut h = placed_app();
     placed_and_moved(&mut h);
     let t = h.state_mut().ui.transform.as_mut().unwrap();
-    t.quad = [[0.0, 0.0], [4.0e6, 0.0], [4.0e6, 4.0e6], [0.0, 4.0e6]];
+    t.edit_box(|b| b.quad = [[0.0, 0.0], [4.0e6, 0.0], [4.0e6, 4.0e6], [0.0, 4.0e6]].map(|[x, y]: [f64; 2]| (x, y).into()));
     h.run_steps(2);
     let before = history(&h);
     let r = h.state_mut().run("layer.new.layer", json!({}));
@@ -220,4 +221,38 @@ fn new_layer_with_bad_params_leaves_the_box_open() {
         assert_eq!(history(&h), before, "{bad}: nothing applied");
         assert_eq!(red_bounds(&h), photocraft_geom::Rect::new(100, 100, 200, 160), "{bad}");
     }
+}
+
+/// #9735: a placed image whose box is still open when File › New makes another document stays
+/// in its own document, moved as the box left it, and the new document gets nothing.
+#[test]
+fn a_placed_image_stays_when_a_new_document_opens() {
+    let mut h = placed_app();
+    let before = history(&h);
+    placed_and_moved(&mut h);
+    h.state_mut().run("file.new", json!({"width": 200, "height": 100, "background": "white"})).unwrap();
+    h.run_steps(4);
+    assert!(h.state().ui.transform.is_none(), "the box closed");
+    let fresh = h.state().session.active().unwrap();
+    assert_eq!((fresh.doc.layers.len(), fresh.doc.size.width), (1, 200), "the new document is active and untouched");
+    h.state_mut().run("document.activate", json!({"document": 0})).unwrap();
+    h.run_steps(4);
+    assert_eq!(h.state().session.active().unwrap().doc.layers.len(), 2, "the placed layer stays");
+    assert_eq!(red_bounds(&h), photocraft_geom::Rect::new(150, 140, 250, 200), "moved as the box left it");
+    assert_eq!(history(&h).len(), before.len(), "the move folds into the place's step");
+}
+
+/// The box applied in its own document on File › New is not a switch back to it: the new document
+/// keeps Crop's Content-Aware Fill, as any new document does (#10894).
+#[test]
+fn applying_the_box_on_a_new_document_keeps_crops_fill() {
+    use craft::draw::ui::crop::CropFill;
+    let mut h = placed_app();
+    placed_and_moved(&mut h);
+    h.state_mut().ui.tool_options.crop.fill = CropFill::ContentAware;
+    h.state_mut().run("file.new", json!({"width": 200, "height": 100, "background": "white"})).unwrap();
+    h.run_steps(4);
+    assert!(h.state().ui.transform.is_none(), "the box closed");
+    assert_eq!(h.state().session.active_index(), Some(1), "the new document is active");
+    assert_eq!(h.state().ui.tool_options.crop.fill, CropFill::ContentAware, "the new document keeps it");
 }
