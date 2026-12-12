@@ -4,7 +4,7 @@ use serde_json::json;
 
 use super::*;
 
-type H = Harness<'static, PhotocraftApp>;
+type H = Harness<'static, Box<PhotocraftApp>>;
 
 /// One 4 × 2 inch document at 100 ppi, with the rulers in `unit`, under a harness whose passes run the dialog host.
 fn harness(unit: &str) -> H {
@@ -15,11 +15,11 @@ fn harness(unit: &str) -> H {
     with_app(app)
 }
 
-fn with_app(app: PhotocraftApp) -> H {
-    Harness::<'static, PhotocraftApp>::builder()
+fn with_app(app: Box<PhotocraftApp>) -> H {
+    Harness::<'static, Box<PhotocraftApp>>::builder()
         .with_context(app.ctx().clone())
         .with_size(egui::vec2(1000.0, 700.0))
-        .build_ui_state(|ui: &mut egui::Ui, app: &mut PhotocraftApp| crate::dialogs::run(app, ui), app)
+        .build_ui_state(|ui: &mut egui::Ui, app: &mut Box<PhotocraftApp>| crate::dialogs::run(app, ui), app)
 }
 
 /// Opens New Guide and shows its first pass, which recalls the remembered values.
@@ -347,4 +347,18 @@ fn refused_edit_draft_cannot_follow_a_document_switch() {
     assert_eq!(history(&h), before);
     assert!(h.state().guide_edit.is_none());
     assert!(!h.state().framework.dialogs.is_open::<HostedNewGuideDialog>());
+}
+
+/// The canvas is memoized: Edit Selected Guides' draft moves with the typed position, with no input reaching the
+/// canvas.
+#[test]
+fn typing_a_position_changes_the_canvas_version() {
+    let mut h = harness("pixels");
+    h.state_mut().run(COMMAND, json!({"orientation": "vertical", "position": 10})).unwrap();
+    crate::guide_select::select(h.state_mut(), true, 0);
+    let id = open_edit_dialog(&mut h);
+    set(&mut h, id, "position", json!(20.0));
+    let first = crate::panels::region_versions::canvas(h.state());
+    set(&mut h, id, "position", json!(30.0));
+    assert_ne!(crate::panels::region_versions::canvas(h.state()), first);
 }
