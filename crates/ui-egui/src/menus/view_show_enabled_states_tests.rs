@@ -138,6 +138,45 @@ fn field_blur_enables_edit_pins_and_greys_what_it_hides() {
     }
 }
 
+/// The cached menu model's `enabled` of View › Show item `key`.
+fn row_enabled(app: &mut PhotocraftApp, key: &str) -> bool {
+    let ctx = app.ctx().clone();
+    let id = format!("{SHOW}{key}");
+    crate::menus::row(crate::menus::model(app, &ctx).rows(), &id).unwrap_or_else(|| panic!("{id} has a row")).enabled
+}
+
+#[test]
+fn the_cached_model_follows_the_picked_path() {
+    let mut app = with_document();
+    let path = json!({"subpaths": [{"closed": true, "knots": [
+        {"anchor": [10, 10], "in": [10, 10], "out": [10, 10]},
+        {"anchor": [80, 10], "in": [80, 10], "out": [80, 10]},
+        {"anchor": [80, 80], "in": [80, 80], "out": [80, 80]}
+    ]}]});
+    app.run("path.set", json!({"name": "Outline", "path": path})).unwrap();
+    app.ui.selected_path = None;
+    assert!(!row_enabled(&mut app, "targetPath"));
+    app.ui.selected_path = Some("Outline".into());
+    assert!(on(&app, "targetPath"));
+    assert!(row_enabled(&mut app, "targetPath"), "the row follows the Paths panel's pick");
+    app.ui.selected_path = None;
+    assert!(!row_enabled(&mut app, "targetPath"), "and its release");
+}
+
+#[test]
+fn the_cached_model_follows_the_pin_warp() {
+    let mut app = with_document();
+    app.run("select.all", json!({})).unwrap();
+    app.run("edit.fill", json!({"color": "#000000"})).unwrap();
+    app.run("select.deselect", json!({})).unwrap();
+    app.run("select.rect", json!({"x": 10, "y": 10, "width": 50, "height": 50})).unwrap();
+    assert!(!row_enabled(&mut app, "mesh") && row_enabled(&mut app, "selectionEdges"));
+    let ctx = app.ctx().clone();
+    crate::puppet_ui::begin(&mut app, &ctx, "edit.puppetWarp").unwrap();
+    assert!(row_enabled(&mut app, "mesh"), "Mesh is enabled during the warp");
+    assert!(!row_enabled(&mut app, "selectionEdges"), "Selection Edges is greyed during the warp");
+}
+
 #[test]
 fn automation_refuses_a_greyed_item_and_leaves_its_flag() {
     let mut app = with_document();

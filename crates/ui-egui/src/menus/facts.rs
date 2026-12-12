@@ -131,6 +131,10 @@ struct UiRuleFacts<'a> {
     document_windows: (usize, usize),
     /// File › Automate › Batch: an action is selected in the Actions panel.
     batch_action: bool,
+    /// View › Show: Target Path needs a path targeted (the Paths panel's pick moves no document revision) and Mesh and
+    /// Selection Edges follow the pin warp session.
+    path_targeted: bool,
+    pin_warp: bool,
 }
 
 /// The shell's state the rows show beside the rules: ticks, labels and the lists they name.
@@ -259,6 +263,8 @@ impl<'a> RuleFacts<'a> {
                 workspaces_locked: app.workspaces.set.locked,
                 document_windows: (ui.document_windows.docked.len(), ui.document_windows.floating.len()),
                 batch_action: crate::actions::selected_action(app).is_some(),
+                path_targeted: crate::view_cmds::active_path_targeted(app),
+                pin_warp: app.distort.puppet.is_some(),
             },
         }
     }

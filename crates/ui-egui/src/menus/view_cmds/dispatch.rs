@@ -109,6 +109,12 @@ fn blur_with_pins(app: &PhotocraftApp) -> Option<BlurKind> {
     app.framework.dialogs.open_dialogs().iter().rev().find_map(|d| crate::blur_pins::kind_of(d.key.as_deref()?))
 }
 
+/// Whether a path is targeted in the active document ([`path_targeted`]); `false` without one. The menu model's
+/// facts read it, as View › Show › Target Path follows it.
+pub fn active_path_targeted(app: &PhotocraftApp) -> bool {
+    app.session.active().is_some_and(|st| path_targeted(app, &st.doc))
+}
+
 /// A path is targeted in the Paths panel: the work path or a saved path picked there, or the active
 /// layer's vector mask, shape path or Type Path.
 fn path_targeted(app: &PhotocraftApp, doc: &photocraft_doc::Document) -> bool {
