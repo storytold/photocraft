@@ -31,6 +31,9 @@ pub mod font_class;
 pub mod fonts;
 pub mod glyphs;
 pub mod layout;
+pub mod match_font;
+#[cfg(test)]
+mod match_font_recognition_tests;
 pub mod optical;
 pub mod psd;
 mod psd_path;

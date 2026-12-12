@@ -101,6 +101,16 @@ enum MaskGeometry {
     Path(Rasterizer),
 }
 
+/// Bytes a feathered fill's dense coverage plane and blur may hold: three `f32` planes over the
+/// fill's area, as the compositor charges a feathered vector mask.
+const MAX_FEATHER_WORKING_BYTES: u64 = 512 << 20;
+
+/// Whether a `w` x `h` feathered plane fits the feather's working budget (`MAX_FEATHER_WORKING_BYTES`);
+/// a fill whose plane does not is rendered with a hard edge.
+pub fn fits_feather_budget(w: usize, h: usize) -> bool {
+    (w as u64).checked_mul(h as u64).and_then(|px| px.checked_mul(3 * size_of::<f32>() as u64)).is_some_and(|b| b <= MAX_FEATHER_WORKING_BYTES)
+}
+
 /// A vector mask's immutable geometry and density, reusable across render rectangles.
 pub struct CompiledVectorMask {
     geometry: MaskGeometry,
@@ -337,6 +347,19 @@ impl Paint {
             }
         }
     }
+    /// The most alpha the paint has anywhere (an upper bound; dither moves only the colour).
+    fn max_alpha(&self) -> f32 {
+        match self {
+            Paint::None => 0.0,
+            Paint::Solid(c) => c[3],
+            Paint::Cmyk(_, alpha) => *alpha,
+            Paint::Gradient { stops, opacity_stops, .. } => {
+                let colour = stops.iter().map(|s| s.1[3]).fold(0.0, f32::max);
+                let opacity = if opacity_stops.is_empty() { 1.0 } else { opacity_stops.iter().map(|s| s.1).fold(0.0, f32::max) };
+                colour * opacity
+            }
+        }
+    }
     fn cmyka_at(&self, x: f64, y: f64) -> [f32; 5] {
         if let Self::Cmyk([c, m, y, k], alpha) = *self {
             return [c, m, y, k, alpha];
@@ -535,6 +558,12 @@ impl FillCoverage {
         let outside = far.first().copied().unwrap_or(0.0);
         let region = feather::path_area(&shape.path, sigma).intersect(&canvas);
         let (w, h) = (region.width() as usize, region.height() as usize);
+        // The plane spans the path's whole bounds, so a few distant contours can make it
+        // canvas-sized; with the blur's line buffers it is held at once. Same budget as the
+        // compositor's feathered vector masks (`photocraft-compose::masks::build_mask`).
+        if !fits_feather_budget(w, h) {
+            return FillCoverage::Dense(area.clone(), density);
+        }
         let mut values = Vec::new();
         if values.try_reserve_exact(w.saturating_mul(h)).is_err() {
             // Too large to blur: keep the edge hard rather than fail the render.
@@ -735,6 +764,29 @@ impl CompiledShape {
         render_bands(&mut s, area, &|band| photocraft_color::convert::with_cmyk_space(space.as_ref(), || render(band)));
         s
     }
+}
+
+/// Whether `shape` can draw anything a document of sample type `sample` stores: false when its fill and
+/// stroke paints are clear, or together so faint that every pixel's alpha rounds to zero there (the
+/// alpha [`Surface::covered_bounds`] reads). Decided from the paints alone, without building the
+/// shape's coverage or blurring its feather.
+pub fn shape_may_draw(shape: &ShapeLayer, sample: photocraft_color::SampleType) -> bool {
+    let none = (0.0, 0.0, 0.0, 0.0);
+    let fill = shape.fill.as_ref().map_or(0.0, |f| Paint::from_fill(f, none, none).max_alpha());
+    let stroke = shape
+        .stroke
+        .as_ref()
+        .filter(|s| s.width > 0.0 && s.opacity > 0.0)
+        .map_or(0.0, |s| Paint::from_fill(&s.paint, none, none).max_alpha() * s.opacity.clamp(0.0, 1.0));
+    // The stroke composites over the fill (in the renderer's order), so a pixel holds at most both
+    // together. The margin keeps the bound above float rounding the render adds (a blurred feather's
+    // coverage can pass 1 by an ulp): a bound too high only renders a probe that finds nothing.
+    let (fill, stroke) = (fill.clamp(0.0, 1.0), stroke.clamp(0.0, 1.0));
+    let alpha = (stroke + fill * (1.0 - stroke)) * 1.001;
+    let format = PixelFormat::new(ColorMode::Grayscale, sample, true);
+    let mut px = vec![0u8; format.bytes_per_pixel()];
+    photocraft_raster::encode_pixel(&format, &[0.0, alpha], &mut px);
+    px.get(format.bytes_per_pixel() - sample.bytes()..).is_some_and(|a| a.iter().any(|&b| b != 0))
 }
 
 /// Renders a shape layer's appearance (fill, then stroke over it) in `format`, clipped to

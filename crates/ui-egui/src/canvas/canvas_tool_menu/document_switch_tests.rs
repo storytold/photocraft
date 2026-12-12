@@ -43,6 +43,11 @@ fn a_selection_row_chosen_after_a_document_switch_runs_nowhere() {
     right_click(&mut app, 16.0, 16.0);
     assert!(app.ui.canvas_tool_menu.is_some(), "the menu opens on A");
     let before = state(&app);
+    let rejected = call(&mut app, &ctx, "engine.execute", json!({"command": "document.activate", "params": {"document": 1, "ofset": 1}}));
+    assert_eq!(rejected["ok"], false, "the mistaken switch is refused: {rejected}");
+    assert!(rejected.to_string().contains("unknown parameter `ofset`"), "{rejected}");
+    assert_eq!(app.session.active_index(), Some(0), "A remains active");
+    assert!(app.ui.canvas_tool_menu.is_some(), "the menu stays open on A");
     // Document B becomes active over the control channel, as in the issue.
     let r = call(&mut app, &ctx, "engine.execute", json!({"command": "document.activate", "params": {"document": 1}}));
     assert_eq!(r["ok"], true, "{r}");

@@ -56,7 +56,7 @@ fn caps_lock_still_gives_the_crosshair_elsewhere() {
 }
 
 /// The Normal Brush Tip swap that Precise gets from Caps Lock (#16830) hides the pointer for a pixel tip as wide as
-/// the crosshair, and the app draws no outline for it: the Pencil and the Eraser's Pencil mode keep the crosshair.
+/// the crosshair: the Pencil and the Eraser's Pencil mode keep the crosshair.
 #[test]
 fn precise_with_caps_lock_keeps_the_crosshair_for_the_pencil() {
     for (tool, mode) in [(Tool::Pencil, "brush"), (Tool::Eraser, "pencil")] {

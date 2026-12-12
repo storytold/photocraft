@@ -295,7 +295,7 @@ fn framework_dialogs_are_set_confirmed_and_cancelled_by_id() {
         ("ui.dialog.confirm", json!({"choice": "delete"}), true, false),
     ];
     for (method, extra, accepted, kept) in routes {
-        let (command, mark) = crate::mask_trash_prompt::drop_action(layer.0, crate::mask_thumbs_ui::MaskKind::Pixel);
+        let (command, mark) = crate::mask_trash_prompt::drop_action(layer.0, crate::mask_thumbs_ui::MaskKind::Pixel, false);
         crate::mask_trash_prompt::intercept(&mut app, &command, &mark).expect("the drop opens the prompt").unwrap();
         let prompt = top(&mut app).expect("the prompt is listed")["id"].clone();
         let mut params = extra.clone();
@@ -383,7 +383,8 @@ fn shell_dialogs_are_listed_and_driven_through_ui_dialog() {
     assert_eq!(top_dialog(&mut app, &ctx)["fields"]["notes"], false);
     assert_eq!(call(&mut app, &ctx, "ui.dialog.confirm", json!({"dialog": id}))["ok"], true);
     assert!(!app.ui.view.show.notes && dialogs(&mut app, &ctx).is_empty());
-    // An OK that fails keeps the dialog open and says why.
+    // An OK that fails keeps the dialog open and says why. Pixel Aspect Ratio needs an open document (#19551).
+    app.run("file.new", json!({"width": 40, "height": 30})).unwrap();
     crate::menus::invoke(&mut app, &ctx, "view.pixelAspectRatio.custom", json!({})).unwrap();
     let id = top_dialog(&mut app, &ctx)["id"].clone();
     let r = call(&mut app, &ctx, "ui.dialog.confirm", json!({"dialog": id}));
@@ -2119,6 +2120,33 @@ fn ui_set_filter_mask_target_needs_a_smart_object_with_filters() {
     assert_eq!(call(&mut app, &ctx, "ui.set", json!({"maskTarget": false}))["ok"], true);
     assert!(!app.filter_mask_targeted());
     assert_eq!(crate::canvas::paint_target(&app), json!("pixels"));
+}
+
+/// #13157: a `layerFilter` that hides the active smart object deselects it, so a `filterMaskTarget` in the
+/// same call is refused and neither field changes; a filter that keeps it listed takes both.
+#[test]
+fn ui_set_layer_filter_and_filter_mask_target_apply_together_or_not_at_all() {
+    let mut app = PhotocraftApp::new(photocraft_engine::Session::new(), crate::Services::default());
+    let ctx = app.ctx().clone();
+    app.run("file.new", json!({"width": 32, "height": 32})).unwrap();
+    app.run("layer.new.layer", json!({"name": "Other"})).unwrap();
+    app.run("layer.new.layer", json!({"name": "Smart"})).unwrap();
+    app.run("edit.fill", json!({"contents": "color", "color": "#ff0000"})).unwrap();
+    app.run("layer.smartObjects.convertToSmartObject", json!({})).unwrap();
+    app.run("filter.blur.gaussianBlur", json!({"radius": 2})).unwrap();
+    let smart = app.session.active().unwrap().active_layer;
+    let before = app.ui.layer_filter.clone();
+    let hides = json!({"layerFilter": {"by": "name", "name": "Other"}, "filterMaskTarget": true});
+    let bad = call(&mut app, &ctx, "ui.set", hides);
+    assert_eq!(bad["ok"], false, "{bad}");
+    assert_eq!(app.ui.layer_filter, before, "the filter is unchanged");
+    assert_eq!(app.session.active().unwrap().active_layer, smart, "the smart object stays active");
+    assert!(!app.filter_mask_targeted());
+    let keeps = json!({"layerFilter": {"by": "name", "name": "Smart"}, "filterMaskTarget": true});
+    let good = call(&mut app, &ctx, "ui.set", keeps);
+    assert_eq!(good["ok"], true, "{good}");
+    assert_eq!(app.ui.layer_filter.name, "Smart");
+    assert!(app.filter_mask_targeted());
 }
 
 /// FILE-215-3: with the filter mask shown (⌥-click its thumbnail), targeting the layer mask
