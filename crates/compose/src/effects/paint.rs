@@ -404,10 +404,11 @@ pub fn gradient_t(style: GradientStyle, angle: f32, scale: f32, reverse: bool, o
 /// (the reference application's (200, 150) on a 200 × 150 layer at (100, 75)) instead of between
 /// four; a Diamond's radius is one pixel short of half its length (its row and column then
 /// match the measured ones exactly). Linear and Reflected are [`gradient_t`] bit for bit. Gradient
-/// fills, gradient strokes and shape gradients were not measured and keep [`gradient_t`].
+/// fills, gradient strokes, shape gradients and overlays on `bounds` with an odd width or height
+/// ([`crate::fill_layout::overlay_centres_on_corner`]) were not measured and keep [`gradient_t`].
 #[allow(clippy::too_many_arguments)]
 pub fn overlay_gradient_t(style: GradientStyle, angle: f32, scale: f32, reverse: bool, offset: (f32, f32), bounds: Rect, x: f32, y: f32) -> f32 {
-    gradient_t_at(style, angle, scale, reverse, offset, bounds, x, y, true)
+    gradient_t_at(style, angle, scale, reverse, offset, bounds, x, y, crate::fill_layout::overlay_centres_on_corner(bounds))
 }
 
 #[allow(clippy::too_many_arguments)]
@@ -768,27 +769,30 @@ pub(super) fn paint_fx(
 ) {
     match p {
         FxPaint::Color(c) => paint_color(dst, m, rgb(c), blend, opacity),
-        FxPaint::Gradient(g) => paint_gradient(dst, m, g, None, shape_bounds, blend, opacity, false),
+        FxPaint::Gradient(g) => paint_gradient(dst, m, g, None, shape_bounds, blend, opacity),
         FxPaint::Pattern { name, id, scale } => {
             paint_pattern(dst, m, patterns, name, id, Placement::anchored(anchor, true, (0.0, 0.0), *scale, 0.0), big, blend, opacity)
         }
     }
 }
 
-/// A Gradient Overlay's paint: [`paint_fx`]'s gradient laid out and sampled the overlay way
-/// ([`crate::fill_layout::overlay_gradient_layout`], [`overlay_gradient_t`]; #14907), with the
-/// overlay's `dither` as in [`paint_gradient`].
-#[allow(clippy::too_many_arguments)]
-pub(super) fn paint_gradient_overlay(dst: &mut Buffer, m: &Map, g: &Gradient, dither: Option<Option<f32>>, shape_bounds: Rect, blend: BlendMode, opacity: f32) {
-    paint_gradient(dst, m, g, dither, shape_bounds, blend, opacity, true);
-}
-
 /// A gradient's paint over its map `m`, laid out in `shape_bounds`. `dither` adds the Gradient Fill
 /// layers' noise (`gradient_fill::dither_to`, at each document pixel), as Gradient Overlay's Dither
 /// does (#14901), rounded to the document depth's levels it holds (`None` inside: a float document).
-/// `overlay` lays the gradient out and samples it the Gradient Overlay way (#14907).
+pub(super) fn paint_gradient(dst: &mut Buffer, m: &Map, g: &Gradient, dither: Option<Option<f32>>, shape_bounds: Rect, blend: BlendMode, opacity: f32) {
+    paint_gradient_at(dst, m, g, dither, shape_bounds, blend, opacity, false);
+}
+
+/// A Gradient Overlay's paint: [`paint_gradient`] laid out and sampled the overlay way
+/// ([`crate::fill_layout::overlay_gradient_layout`], [`overlay_gradient_t`]; #14907) when
+/// `shape_bounds` is even-sized ([`crate::fill_layout::overlay_centres_on_corner`]), else as today.
+pub(super) fn paint_gradient_overlay(dst: &mut Buffer, m: &Map, g: &Gradient, dither: Option<Option<f32>>, shape_bounds: Rect, blend: BlendMode, opacity: f32) {
+    paint_gradient_at(dst, m, g, dither, shape_bounds, blend, opacity, crate::fill_layout::overlay_centres_on_corner(shape_bounds));
+}
+
+/// [`paint_gradient`]; `overlay` lays the gradient out and samples it the Gradient Overlay way (#14907).
 #[allow(clippy::too_many_arguments)]
-fn paint_gradient(dst: &mut Buffer, m: &Map, g: &Gradient, dither: Option<Option<f32>>, shape_bounds: Rect, blend: BlendMode, opacity: f32, overlay: bool) {
+fn paint_gradient_at(dst: &mut Buffer, m: &Map, g: &Gradient, dither: Option<Option<f32>>, shape_bounds: Rect, blend: BlendMode, opacity: f32, overlay: bool) {
     let prepared = PreparedGradient::new(g);
     let (angle, scale, offset) = if overlay {
         crate::fill_layout::overlay_gradient_layout(g.style, g.angle, g.scale, g.offset, shape_bounds)
