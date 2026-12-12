@@ -744,11 +744,12 @@ impl NumeralsStyle {
 }
 
 /// Is the OpenType toggle `tag` on for a character style? (`liga`/`dlig` have dedicated fields.)
+/// The toggle is the style's first entry for the tag, on at 1; a character's own alternate follows it.
 pub fn feature_on(st: &photocraft_doc::text::CharStyle, tag: &str) -> bool {
     match tag {
         "liga" => st.ligatures,
         "dlig" => st.discretionary_ligatures,
-        _ => st.features.iter().any(|f| f.tag == tag && f.value > 0),
+        _ => st.features.iter().find(|f| f.tag == tag).is_some_and(|f| f.value == 1),
     }
 }
 
@@ -787,6 +788,13 @@ fn set_feature(st: &mut photocraft_doc::text::CharStyle, tag: &str, on: bool) {
         "liga" => st.ligatures = on,
         "dlig" => st.discretionary_ligatures = on,
         _ => {
+            // A character's own alternate from a PSD follows the flag (`feature_on`) as a later
+            // entry; Photoshop keeps it apart from the flag, so only the flag changes.
+            let first = st.features.iter().position(|f| f.tag == tag);
+            if let Some(i) = first.filter(|&i| st.features[i + 1..].iter().any(|f| f.tag == tag)) {
+                st.features[i].value = u16::from(on);
+                return;
+            }
             st.features.retain(|f| f.tag != tag);
             if on {
                 st.features.push(FontFeature { tag: tag.into(), value: 1 });

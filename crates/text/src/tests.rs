@@ -1103,6 +1103,82 @@ fn txt2_carries_opentype_features() {
     assert_eq!(feats(&t), vec![vec![f("ss01", 0)]]);
 }
 
+/// [`txt2_with_styles`] plus the text model's glyph alternates (`/9 /0`), each run's alternate
+/// given as its `/0` dictionary's EngineData text (`""` for none).
+fn txt2_with_alternates(text: &str, styles: &[(usize, String)], alternates: &[(usize, &str)]) -> Vec<u8> {
+    let mut v = txt2_with_styles(text, styles);
+    let tail = b"] >> >> >> ] >>";
+    v.truncate(v.len() - tail.len());
+    v.extend_from_slice(b"] >> /9 << /0 [ ");
+    for (len, pick) in alternates {
+        v.extend_from_slice(format!("<< /0 << {pick} >> /1 {len} >> ").as_bytes());
+    }
+    v.extend_from_slice(b"] >> >> >> ] >>");
+    v
+}
+
+/// A character set to one of its alternates in Photoshop (the Glyphs panel) is kept only in
+/// `Txt2`'s glyph alternates, as the feature and alternate number that pick it: "MIKA" with the
+/// A at its second stylistic alternate (`(salt) [ 2 ]`). Import gives that character `salt` at 2,
+/// which our layout draws as Photoshop does; before, the A fell back to its default glyph. The
+/// alternate follows the run's on/off flag for the feature (0 when off), which stays the first
+/// entry: saving reads the flag from it, so an unedited save writes the file's `Txt2` back
+/// whatever the alternate's number, with the flag on or off.
+#[test]
+fn txt2_glyph_alternates_pick_the_characters_glyph() {
+    let feats = |l: &TextLayer| {
+        l.char_runs().iter().map(|r| (r.len, r.style.features.iter().map(|f| (f.tag.clone(), f.value)).collect::<Vec<_>>())).collect::<Vec<_>>()
+    };
+    let f = |tag: &str, value: u16| (tag.to_string(), value);
+    let text = "MIKA";
+    let tysh = with_text_index(&crate::psd::build_tysh(&styled(text, CharStyle::default()), 72.0, None).unwrap(), 0);
+    let salt_a = "/0 << /0 264 /1 (salt) /2 [ 2 ] >>";
+    let prev = txt2_with_alternates(text, &[(5, "/11 1 /28 false".into())], &[(3, ""), (1, salt_a), (1, "")]);
+    let mut back = crate::psd::text_layer_from_tysh(&tysh, 72.0).unwrap();
+    crate::psd::apply_txt2(&mut back, &tysh, &crate::psd::parse_txt2(&prev).unwrap());
+    assert_eq!(feats(&back), vec![(3, vec![]), (1, vec![f("salt", 0), f("salt", 2)])]);
+    // Saving: the unedited layer writes the file's block back byte for byte (#2374). The
+    // alternate is no flag: an edited save (another tracking) keeps the A's `/28` off, and
+    // EngineData gets no `StylisticAlternates`.
+    assert_eq!(crate::psd::build_txt2(&[(0, &back)], Some(&prev)), prev);
+    let mut edited = back.clone();
+    edited.runs.iter_mut().for_each(|r| r.style.tracking = 50.0);
+    let out = crate::psd::parse_txt2(&crate::psd::build_txt2(&[(0, &edited)], Some(&prev))).unwrap();
+    let runs =
+        out.path(&["1", "1"]).and_then(|o| o.as_array()).and_then(|a| a.first()).and_then(|o| o.path(&["0", "6", "0"])).and_then(|r| r.as_array()).unwrap();
+    let flags: Vec<Option<bool>> = runs.iter().map(|r| r.path(&["0", "0", "6", "28"]).and_then(|v| v.as_bool())).collect();
+    assert!(!flags.is_empty() && flags.iter().all(|v| *v == Some(false)), "{runs:?}");
+    let engine = String::from_utf8_lossy(&crate::engine_data::write(&crate::psd::build_engine_data(&back, None, 72.0))).into_owned();
+    assert!(!engine.contains("StylisticAlternates"), "{engine}");
+    // A character's own alternate comes after its run's flag (on here), so it wins when shaping
+    // (the later setting does), and the run keeps its flag. With the flag on and alternate 3, or
+    // the flag off and alternate 1, the unedited save still writes the file's block back.
+    let prev = txt2_with_alternates(text, &[(5, "/11 1 /28 true".into())], &[(3, ""), (1, "/0 << /0 271 /1 (salt) /2 [ 3 ] >>")]);
+    let mut back = crate::psd::text_layer_from_tysh(&tysh, 72.0).unwrap();
+    crate::psd::apply_txt2(&mut back, &tysh, &crate::psd::parse_txt2(&prev).unwrap());
+    assert_eq!(feats(&back), vec![(3, vec![f("salt", 1)]), (1, vec![f("salt", 1), f("salt", 3)])]);
+    assert_eq!(crate::psd::build_txt2(&[(0, &back)], Some(&prev)), prev, "flag on, alternate 3");
+    let prev = txt2_with_alternates(text, &[(5, "/11 1 /28 false".into())], &[(3, ""), (1, "/0 << /0 257 /1 (salt) /2 [ 1 ] >>")]);
+    let mut back = crate::psd::text_layer_from_tysh(&tysh, 72.0).unwrap();
+    crate::psd::apply_txt2(&mut back, &tysh, &crate::psd::parse_txt2(&prev).unwrap());
+    assert_eq!(feats(&back), vec![(3, vec![]), (1, vec![f("salt", 0), f("salt", 1)])]);
+    assert_eq!(crate::psd::build_txt2(&[(0, &back)], Some(&prev)), prev, "flag off, alternate 1");
+    // Malformed alternates change nothing and don't panic: a tag that is no OpenType tag, a zero,
+    // negative or oversized number, no number, wrong types, and lengths past the text.
+    let odd = [
+        (1, "/0 << /0 1 /1 (salty) /2 [ 2 ] >>"),
+        (1, "/0 << /0 1 /1 (salt) /2 [ 0 ] >>"),
+        (1, "/0 << /0 1 /1 (salt) /2 [ -2 ] >>"),
+        (1, "/0 << /0 1 /1 (salt) /2 [ 99999999999 ] >>"),
+        (1, "/0 << /1 (salt) /2 [ ] >>"),
+        (1, "/0 (salt)"),
+        (100, "/0 << /0 1 /1 7 /2 2 >>"),
+    ];
+    let mut back = crate::psd::text_layer_from_tysh(&tysh, 72.0).unwrap();
+    crate::psd::apply_txt2(&mut back, &tysh, &crate::psd::parse_txt2(&txt2_with_alternates(text, &[(5, "/11 1".into())], &odd)).unwrap());
+    assert_eq!(feats(&back), vec![(4, vec![])]);
+}
+
 /// A `Txt2` written by [`crate::psd::build_txt2`] (what PSD export writes for the type layers)
 /// restores every auto-kern mode on import (#1348: a new Optical layer used to reopen as
 /// Metrics, because EngineData's `AutoKerning true` covers both).
