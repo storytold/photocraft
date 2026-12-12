@@ -7215,6 +7215,7 @@ dependencies = [
  "egui_extras",
  "egui_kittest",
  "log",
+ "memory-stats",
  "photocraft-algo",
  "photocraft-color",
  "photocraft-compose",

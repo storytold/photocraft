@@ -249,30 +249,70 @@ fn drop_canvas(app: &mut PhotocraftApp, fault: &photocraft_gpu::Fault) -> bool {
 
 /// English diagnostics for issue reports (Copy and the control API), independent of UI language.
 pub fn system_info(app: &PhotocraftApp) -> Vec<String> {
-    crate::i18n::with_language(crate::i18n::Lang::EN, || system_info_ui(app))
+    english(app, &crate::system_info::machine())
 }
 
-/// Help › System Info's on-screen text: version, platform and the graphics state.
+/// [`report`] in English.
+fn english(app: &PhotocraftApp, machine: &crate::system_info::Machine) -> Vec<String> {
+    crate::i18n::with_language(crate::i18n::Lang::EN, || report(app, machine))
+}
+
+/// Help › System Info's on-screen text, in the interface language.
 pub fn system_info_ui(app: &PhotocraftApp) -> Vec<String> {
-    let mut v = vec![format!("PhotoCraft {}", photocraft_engine::build_info::long_version()), {
-        let template = "Platform: {os} {arch}";
-        crate::i18n::fmt(tl!(template), &[("os", std::env::consts::OS), ("arch", std::env::consts::ARCH)])
-    }];
+    report(app, &crate::system_info::machine())
+}
+
+/// The System Info lines for `machine`, in Photoshop's order: version, operating system,
+/// processor, memory, the performance preferences, then the graphics state (adapter, driver and
+/// the card's own memory together) and the monitors. The first line is the dialog's summary.
+pub(crate) fn report(app: &PhotocraftApp, machine: &crate::system_info::Machine) -> Vec<String> {
+    // Each label is a literal `tl!` so `cargo xtask i18n-report` sees it; this only fills it in.
+    let line = |template: &str, value: &str| crate::i18n::fmt(template, &[("value", value)]);
+    let mb = |bytes: u64| (bytes >> 20).to_string();
+    let perf = &app.session.prefs().performance;
+    let arch = match &machine.cpu {
+        Some(cpu) => format!("{}, {cpu}", std::env::consts::ARCH),
+        None => std::env::consts::ARCH.to_string(),
+    };
+    let mut v = vec![
+        line(tl!("PhotoCraft version: {value}"), &photocraft_engine::build_info::long_version()),
+        line(tl!("Operating system: {value}"), machine.os.as_deref().unwrap_or(std::env::consts::OS)),
+        line(tl!("System architecture: {value}"), &arch),
+    ];
+    if let Some(n) = machine.threads {
+        v.push(line(tl!("Logical processor count: {value}"), &n.to_string()));
+    }
+    if let Some(bytes) = machine.installed_memory {
+        v.push(line(tl!("Built-in memory: {value} MB"), &mb(bytes)));
+    }
+    v.push(line(tl!("Memory available to PhotoCraft: {value} MB"), &perf.memory_usage_mb.to_string()));
+    if let Some(bytes) = machine.process_memory {
+        v.push(line(tl!("Memory used by PhotoCraft: {value} MB"), &mb(bytes)));
+    }
+    v.push(line(tl!("History states: {value}"), &perf.history_states.to_string()));
+    v.push(line(tl!("Cache levels: {value}"), &perf.cache_levels.to_string()));
+    v.push(line(tl!("Cache tile size: {value} px"), &perf.cache_tile_size.to_string()));
     v.extend(app.perf.gpu_info.lines());
     v.extend(crate::monitor_status::summary_lines(app));
     v
 }
 
-/// The `help.systemInfo` result: the same facts as JSON.
+/// The `help.systemInfo` result: the same facts as JSON, read once so `lines` agrees with them.
 pub fn system_info_json(app: &PhotocraftApp) -> serde_json::Value {
+    let m = crate::system_info::machine();
     json!({
         "version": photocraft_engine::build_info::long_version(),
         "os": std::env::consts::OS,
+        "osVersion": m.os,
         "arch": std::env::consts::ARCH,
+        "cpu": m.cpu,
+        "logicalProcessors": m.threads,
+        "physicalMemory": m.installed_memory,
+        "processMemory": m.process_memory,
         "gpu": app.perf.gpu_info,
         "monitor": app.session.color().monitor_status(),
         "displays": app.session.color().display_statuses(),
-        "lines": system_info(app),
+        "lines": english(app, &m),
     })
 }
 
@@ -389,6 +429,94 @@ fn choose_recovery(app: &mut PhotocraftApp, retry: bool) -> Result<(), String> {
 mod tests {
     use super::*;
 
+    use crate::system_info::Machine;
+
+    /// A machine with every fact known, so the report is fixed.
+    fn known() -> Machine {
+        Machine {
+            os: Some("macOS 26.5.1".into()),
+            cpu: Some("Apple M5 Pro".into()),
+            threads: Some(18),
+            installed_memory: Some(48 << 30),
+            process_memory: Some(231 << 20),
+        }
+    }
+
+    /// The process memory moves between two reads, so reports read moments apart differ there.
+    fn steady(lines: &[String]) -> Vec<String> {
+        lines.iter().filter(|l| !l.starts_with("Memory used by PhotoCraft:")).cloned().collect()
+    }
+
+    /// Photoshop's order: version, OS, processor, memory, the performance preferences, then the
+    /// graphics lines (the card's own memory with the adapter and driver, before the backend
+    /// choices) and the monitors last.
+    #[test]
+    fn system_info_lists_the_machine_first_in_photoshops_order() {
+        let mut app = PhotocraftApp::new(photocraft_engine::Session::new(), crate::Services::default());
+        app.perf.gpu_info.adapter = "Test GPU".into();
+        app.perf.gpu_info.video_memory_mb = Some(8192);
+        let lines = crate::i18n::with_language(crate::i18n::Lang::EN, || report(&app, &known()));
+        let perf = app.session.prefs().performance.clone();
+        let expected = [
+            format!("PhotoCraft version: {}", photocraft_engine::build_info::long_version()),
+            "Operating system: macOS 26.5.1".into(),
+            format!("System architecture: {}, Apple M5 Pro", std::env::consts::ARCH),
+            "Logical processor count: 18".into(),
+            "Built-in memory: 49152 MB".into(),
+            format!("Memory available to PhotoCraft: {} MB", perf.memory_usage_mb),
+            "Memory used by PhotoCraft: 231 MB".into(),
+            format!("History states: {}", perf.history_states),
+            format!("Cache levels: {}", perf.cache_levels),
+            format!("Cache tile size: {} px", perf.cache_tile_size),
+            "Graphics adapter: Test GPU".into(),
+        ];
+        assert_eq!(lines.get(..expected.len()), Some(&expected[..]), "{lines:#?}");
+        let at = |prefix: &str| lines.iter().position(|l| l.starts_with(prefix)).unwrap_or_else(|| panic!("{prefix} {lines:#?}"));
+        let card = at("Graphics memory:");
+        assert!(at("Graphics adapter:") < card && at("Driver") < card, "the card's memory follows the adapter and driver: {lines:#?}");
+        assert!(card < at("GPU backend preference:"), "and comes before the backend choices: {lines:#?}");
+        assert!(at("Built-in memory:") < card, "installed RAM and the card's memory stay apart: {lines:#?}");
+        assert!(lines.last().is_some_and(|l| l.starts_with("Monitor profile")), "monitors come last: {lines:#?}");
+    }
+
+    /// A fact the platform doesn't report leaves its line out rather than printing a blank.
+    #[test]
+    fn system_info_leaves_out_what_the_platform_does_not_report() {
+        let app = PhotocraftApp::new(photocraft_engine::Session::new(), crate::Services::default());
+        let lines = crate::i18n::with_language(crate::i18n::Lang::EN, || report(&app, &Machine::default()));
+        assert_eq!(lines.get(1), Some(&format!("Operating system: {}", std::env::consts::OS)), "no version names the OS family");
+        assert_eq!(lines.get(2), Some(&format!("System architecture: {}", std::env::consts::ARCH)));
+        for gone in ["Logical processor count:", "Built-in memory:", "Memory used by PhotoCraft:"] {
+            assert!(!lines.iter().any(|l| l.starts_with(gone)), "{gone} {lines:#?}");
+        }
+        assert!(lines.iter().any(|l| l.starts_with("Memory available to PhotoCraft:")), "a preference is always known");
+    }
+
+    /// `help.systemInfo` returns the machine facts, and its lines say the same numbers.
+    #[test]
+    fn help_system_info_returns_the_machine_facts() {
+        let mut app = PhotocraftApp::new(photocraft_engine::Session::new(), crate::Services::default());
+        let app_ctx = app.ctx().clone();
+        let result = crate::menus::invoke(&mut app, &app_ctx, "help.systemInfo", json!({})).unwrap();
+        let info = &result["info"];
+        assert!(info["osVersion"].as_str().is_some_and(|s| !s.is_empty()) || info["osVersion"].is_null(), "{info}");
+        assert!(info["cpu"].is_string() || info["cpu"].is_null(), "{info}");
+        for key in ["logicalProcessors", "physicalMemory", "processMemory"] {
+            assert!(info[key].is_u64() || info[key].is_null(), "{key}: {info}");
+        }
+        let lines: Vec<String> = serde_json::from_value(info["lines"].clone()).unwrap();
+        let os = info["osVersion"].as_str().unwrap_or(std::env::consts::OS);
+        assert_eq!(lines.get(1), Some(&format!("Operating system: {os}")));
+        if let Some(bytes) = info["processMemory"].as_u64() {
+            let line = format!("Memory used by PhotoCraft: {} MB", bytes >> 20);
+            assert!(lines.contains(&line), "the lines and the fields are one reading: {line} {lines:#?}");
+        }
+        if cfg!(any(target_os = "macos", target_os = "linux", windows)) {
+            assert!(info["logicalProcessors"].as_u64().is_some_and(|n| n >= 1), "{info}");
+            assert!(info["processMemory"].as_u64().is_some_and(|b| b > 1 << 20), "{info}");
+        }
+    }
+
     #[test]
     fn system_info_copy_and_api_stay_english_in_czech_ui() {
         if !crate::i18n::needs_catalogs() {
@@ -397,20 +525,22 @@ mod tests {
         let mut app = PhotocraftApp::new(photocraft_engine::Session::new(), crate::Services::default());
         app.perf.gpu_info.adapter = "Test GPU".into();
         app.perf.gpu_info.preference = "auto".into();
-        let english = crate::i18n::with_language(crate::i18n::Lang::EN, || system_info(&app));
+        let en = crate::i18n::with_language(crate::i18n::Lang::EN, || report(&app, &known()));
         crate::i18n::with_language(crate::i18n::Lang::from_code("cs").unwrap(), || {
-            assert_eq!(system_info(&app), english, "clipboard diagnostics include English monitor profiles too");
+            assert_eq!(english(&app, &known()), en, "clipboard diagnostics include English monitor profiles too");
+            assert_eq!(steady(&system_info(&app)), steady(&english(&app, &crate::system_info::machine())));
             let app_ctx = app.ctx().clone();
             let result = crate::menus::invoke(&mut app, &app_ctx, "help.systemInfo", json!({})).unwrap();
-            assert_eq!(result["info"]["lines"], json!(english));
+            let api: Vec<String> = serde_json::from_value(result["info"]["lines"].clone()).unwrap();
+            assert_eq!(steady(&api), steady(&system_info(&app)), "the API lists the clipboard's lines");
             assert_eq!(crate::i18n::current().code(), "cs", "diagnostics restore the drawing language");
-            let screen = system_info_ui(&app);
+            let screen = report(&app, &known());
             let cs = crate::i18n::current();
             let adapter = crate::i18n::fmt(crate::i18n::tr(cs, "Graphics adapter: {adapter}"), &[("adapter", "Test GPU")]);
             assert!(screen.contains(&adapter), "{screen:?}");
             let profile = crate::i18n::tr(cs, "Monitor profile: {profile}").split('{').next().unwrap_or_default();
             assert!(screen.iter().any(|line| line.starts_with(profile)), "{screen:?}");
-            assert!(english.iter().any(|line| line == "GPU backend preference: auto"));
+            assert!(en.iter().any(|line| line == "GPU backend preference: auto"));
         });
     }
 
@@ -423,10 +553,10 @@ mod tests {
         // Hardware names are opaque even when they happen to match a lookup key.
         app.perf.gpu_info.adapter = "auto".into();
         crate::i18n::with_language(crate::i18n::Lang::from_code("cs").unwrap(), || {
-            let empty = system_info_ui(&app);
+            let empty = report(&app, &known());
             app.perf.gpu_info.preference = "auto".into();
             app.perf.gpu_info.selected = "auto".into();
-            assert_eq!(system_info_ui(&app), empty);
+            assert_eq!(report(&app, &known()), empty);
             let cs = crate::i18n::current();
             let adapter = crate::i18n::fmt(crate::i18n::tr(cs, "Graphics adapter: {adapter}"), &[("adapter", "auto")]);
             assert!(empty.contains(&adapter), "{empty:?}");

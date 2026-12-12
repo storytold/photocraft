@@ -65,6 +65,7 @@ pub mod proxy;
 pub mod render_path;
 pub(crate) mod scratch_reads;
 pub mod state;
+pub mod system_info;
 pub mod texel_guard;
 pub mod theme;
 pub mod tone;
