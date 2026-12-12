@@ -30,6 +30,7 @@ pub(crate) use bar::help_entries;
 pub use bar::menu_bar;
 pub use invoke::invoke;
 pub(crate) use invoke::{invoke_unguarded, panel_alias};
+pub(crate) use items::holdings;
 pub use items::{MenuModel, base_rows, is_live, menu_rows, model, row};
 #[cfg(test)]
 pub(crate) use items::{fresh_bar, model_id};
@@ -170,6 +171,9 @@ mod bar_cursor_tests;
 
 #[cfg(all(test, not(target_arch = "wasm32")))]
 mod zoom_out_at_minimum_tests;
+
+#[cfg(test)]
+mod wia_no_device_tests;
 
 #[cfg(test)]
 mod open_recent_tests {

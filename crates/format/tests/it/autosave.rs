@@ -273,18 +273,26 @@ fn flush_writes_every_queued_autosave_before_returning() {
 /// write failed) still has its entry removed, so it doesn't come back at the next launch.
 #[test]
 fn discard_after_flush_removes_the_entry() {
+    let snapshot = |id, x| {
+        let mut doc = Document::new("Discard after flush", photocraft_geom::Size::new(8, 8), ColorMode::Rgb, SampleType::U8);
+        doc.id = DocId(id);
+        let mut layer = photocraft_doc::Layer::raster("Pixels", doc.pixel_format());
+        layer.surface_mut().unwrap().write_pixel(x, 0, &[1.0, 0.0, 0.0, 1.0]);
+        doc.layers.push(layer);
+        Arc::new(doc)
+    };
     let dir = temp_dir("discard-after-flush");
     let mut store = RecoveryStore::new(&dir);
-    store.autosave_checked(&Arc::new(version(1, 3, ColorMode::Rgb)), 4, None).unwrap();
+    store.autosave_checked(&snapshot(1, 3), 4, None).unwrap();
     assert_eq!(store.flush(), vec![(1, 4, Ok(()))]);
     assert_eq!(list_recovery(&dir).len(), 1);
     store.discard(1).unwrap();
     assert!(list_recovery(&dir).is_empty(), "the flushed document's entry is gone");
     // And after a retry wrote the entry again through a new worker.
-    store.autosave_checked(&Arc::new(version(2, 5, ColorMode::Rgb)), 6, None).unwrap();
-    store.flush();
-    store.autosave_checked(&Arc::new(version(2, 6, ColorMode::Rgb)), 7, None).unwrap();
-    store.flush();
+    store.autosave_checked(&snapshot(2, 5), 6, None).unwrap();
+    assert_eq!(store.flush(), vec![(2, 6, Ok(()))]);
+    store.autosave_checked(&snapshot(2, 6), 7, None).unwrap();
+    assert_eq!(store.flush(), vec![(2, 7, Ok(()))]);
     assert_eq!(list_recovery(&dir).len(), 1, "one entry per document");
     store.discard(2).unwrap();
     assert!(list_recovery(&dir).is_empty());
@@ -294,16 +302,24 @@ fn discard_after_flush_removes_the_entry() {
 
 #[test]
 fn new_documents_never_overwrite_surviving_entries() {
+    let snapshot = |x, mode| {
+        let mut doc = Document::new("Recovery collision", photocraft_geom::Size::new(12, 8), mode, SampleType::U8);
+        doc.id = DocId(1);
+        let mut layer = photocraft_doc::Layer::raster("Pixels", doc.pixel_format());
+        layer.surface_mut().unwrap().write_pixel(x, 0, &[1.0; 4]);
+        doc.layers.push(layer);
+        doc
+    };
     let dir = temp_dir("collision");
     // An earlier launch (including builds that keyed entries by bare document id) left `doc-1`.
-    let old = version(1, 3, ColorMode::Rgb);
+    let old = snapshot(3, ColorMode::Rgb);
     save_once(&dir, "doc-1", old.clone());
     // A store from another launch left an entry for its own document 1 too.
-    let other = version(1, 6, ColorMode::Grayscale);
+    let other = snapshot(6, ColorMode::Grayscale);
     RecoveryStore::new(&dir).autosave(&Arc::new(other.clone()), 2, None);
     assert_eq!(list_recovery(&dir).len(), 2);
     // This launch adopts `doc-1` for its document 5, and its own new document 1 autosaves.
-    let fresh = version(1, 8, ColorMode::Rgb);
+    let fresh = snapshot(8, ColorMode::Rgb);
     {
         let mut launch = RecoveryStore::new(&dir);
         launch.adopt(5, "doc-1");
