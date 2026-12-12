@@ -238,6 +238,10 @@ fn tone_stroke(fmt: PixelFormat, airbrush: bool, toned: impl Fn([f32; 3]) -> [f3
                             if !(airbrush && fp.dab.timed) {
                                 continue;
                             }
+                            // f32 can stall `k` just short of 1 (repeated 0.25 coverage stops at
+                            // 0.99999988): mark the pixel full now, so a later dab with more
+                            // coverage can't tone it again from the original and drop the build-up.
+                            *prev = 1.0;
                             let o = to_rgba(&fmt, work.px(x, y));
                             let t = toned([o[0], o[1], o[2]]);
                             let m = [o[0] + (t[0] - o[0]) * add, o[1] + (t[1] - o[1]) * add, o[2] + (t[2] - o[2]) * add];
