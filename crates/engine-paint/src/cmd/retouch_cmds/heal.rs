@@ -222,16 +222,28 @@ pub fn history_brush_greyed_modes(mode: photocraft_color::ColorMode) -> &'static
     }
 }
 
-pub(super) fn history_mode(s: &Session, p: &Value) -> Result<BlendMode> {
+/// Check the mode of a History Brush stroke, including the Eraser's Erase to History exception.
+pub fn history_mode(s: &Session, p: &Value) -> Result<BlendMode> {
     const CMD: &str = "paint.historyBrush";
-    let mode = blend_param(p, CMD)?;
+    let mode = if history_behind(p) { BlendMode::Normal } else { blend_param(p, CMD)? };
     if !flag(p, "eraseToHistory", false)
         && let Some(st) = s.active()
         && history_brush_greyed_modes(st.doc.mode).contains(&mode)
     {
         return Err(bad(CMD, format!("{} is unavailable for the History Brush in this color mode", mode.label())));
     }
+    // Behind is greyed with the restricted Indexed and Bitmap lists (#12849): refused rather than
+    // laid as a Threshold restore.
+    if history_behind(p) && !flag(p, "eraseToHistory", false) && s.active().is_some_and(|st| !history_brush_greyed_modes(st.doc.mode).is_empty()) {
+        return Err(bad(CMD, "Behind is unavailable for the History Brush in this color mode"));
+    }
     Ok(mode)
+}
+
+/// Behind (#12849), as the Pattern Stamp's: a painting mode, not a blend mode. The source goes
+/// beneath the layer's pixels in Normal, so it shows only where the layer is transparent.
+pub(super) fn history_behind(p: &Value) -> bool {
+    p.get("mode").and_then(Value::as_str).is_some_and(|m| m.eq_ignore_ascii_case("behind"))
 }
 
 /// `paint.historyBrush`: paints the stroke from the `history_source` surface. With `eraseToHistory`
@@ -245,6 +257,7 @@ pub(super) fn history_brush(s: &mut Session, p: &Value) -> Result<Value> {
     // points and brush size, before the source surface is cloned or anything is rendered (#4961).
     reject_huge_stroke(CMD, &stroke)?;
     let erase = flag(p, "eraseToHistory", false);
+    let behind = !erase && history_behind(p);
     // #17837: in Indexed Color and Bitmap documents, History Brush works as Threshold: a hard
     // aliased disc regardless of hardness, opacity < 50 % changes nothing while still recording
     // "History Brush", >= 50 % copies full source pixels, and a single click ignores low Flow.
@@ -314,6 +327,8 @@ pub(super) fn history_brush(s: &mut Session, p: &Value) -> Result<Value> {
                 set_alpha(surf, dmg, Some(kept));
             }
             Ok(dmg)
+        } else if behind {
+            Ok(super::pattern_stamp::lay_coverage(surf, bounds, &cov, stroke.brush.opacity, sel, lock, &paint, mode, true))
         } else {
             Ok(restore_coverage(surf, bounds, &cov, stroke.brush.opacity, sel, lock, &paint, mode))
         }
@@ -505,3 +520,7 @@ mod history_brush_indexed_threshold_tests;
 #[cfg(test)]
 #[path = "history_brush_mask_channel_refusal_tests.rs"]
 mod history_brush_mask_channel_refusal_tests;
+
+#[cfg(test)]
+#[path = "history_brush_behind_tests.rs"]
+mod history_brush_behind_tests;

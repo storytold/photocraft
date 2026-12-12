@@ -1,0 +1,101 @@
+use egui::Modifiers;
+use photocraft_doc::LayerId;
+use serde_json::json;
+
+use crate::PhotocraftApp;
+use crate::canvas::testing;
+
+fn paint_block(app: &mut PhotocraftApp, name: &str, x: i32) -> LayerId {
+    let id = app.run("layer.new.layer", json!({"name": name})).unwrap()["layer"].as_u64().unwrap();
+    app.run("select.rect", json!({"x": x, "y": 200, "width": 80, "height": 80})).unwrap();
+    app.run("edit.fill", json!({"contents": "color", "color": "#b01020"})).unwrap();
+    app.run("select.deselect", json!({})).unwrap();
+    LayerId(id)
+}
+
+fn app() -> (Box<PhotocraftApp>, LayerId, LayerId) {
+    let mut app = PhotocraftApp::new(photocraft_engine::Session::new(), crate::Services::default());
+    app.run("file.new", json!({"width": 800, "height": 500, "background": "white"})).unwrap();
+    app.sync_views();
+    app.ui.extras.rulers = false;
+    app.ui.extras.snap = false;
+    app.ui.panels.context_task_bar = false;
+    app.ui.tool = crate::state::Tool::Move;
+    app.ui.tool_options.move_auto_select = true;
+    app.ui.tool_options.move_target = "layer".into();
+    let other = paint_block(&mut app, "Other", 540);
+    let paint = paint_block(&mut app, "Paint", 140);
+    let ctx = app.ctx().clone();
+    crate::menus::invoke(&mut app, &ctx, "edit.freeTransform", json!({})).unwrap();
+    app.ui.transform.as_mut().unwrap().edit_box(|b| *b = b.scaled_about_pivot(0.75, 0.75));
+    testing::shown(&mut app);
+    (app, paint, other)
+}
+
+fn bounds(app: &PhotocraftApp, layer: LayerId) -> photocraft_geom::Rect {
+    app.session.active().unwrap().doc.layer(layer).unwrap().surface().unwrap().content_bounds()
+}
+
+fn drag(app: &mut PhotocraftApp, from: [f64; 2], to: [f64; 2], mods: Modifiers) {
+    let view = testing::view(app).unwrap();
+    assert!(view.rect.contains(testing::to_screen(app, from)));
+    assert!(view.rect.contains(testing::to_screen(app, to)));
+    testing::press(app, from, mods);
+    testing::move_to(app, to, mods);
+    testing::release(app, to, mods);
+}
+
+#[test]
+fn free_transform_far_drag_commits_over_another_layers_pixels() {
+    let (mut app, paint, other) = app();
+    let before = app.session.active().unwrap().history.past_len();
+    let other_bounds = bounds(&app, other);
+    let from = [570.0, 230.0];
+    let to = [560.0, 315.0];
+    assert!(testing::to_screen(&app, from).x - testing::to_screen(&app, [210.0, 230.0]).x > 200.0);
+
+    drag(&mut app, from, to, Modifiers::NONE);
+
+    assert!(app.ui.transform.is_none(), "the far drag should commit the pending transform");
+    let active = app.session.active().unwrap();
+    assert_eq!(active.history.past_len(), before + 1);
+    assert_eq!(active.history.undo_label(), Some("Free Transform"));
+    assert_eq!(active.selected_layers(), vec![paint], "the same drag cannot select or move the layer under it");
+    assert_eq!(bounds(&app, other), other_bounds);
+    assert_eq!(bounds(&app, paint), photocraft_geom::Rect::new(150, 210, 210, 270), "only the pending scale was committed");
+}
+
+#[test]
+fn free_transform_far_drag_keeps_rotation_for_ctrl_nearby_and_background_presses() {
+    for (from, mods) in [([570.0, 230.0], Modifiers::CTRL | Modifiers::COMMAND), ([260.0, 230.0], Modifiers::NONE), ([570.0, 345.0], Modifiers::NONE)] {
+        let (mut app, _, _) = app();
+        craft::ui::testing::windows::set_os(app.ctx(), craft::host::target::Os::Windows);
+        let before = app.session.active().unwrap().history.past_len();
+        let angle = app.ui.transform.as_ref().unwrap().session.state().angle();
+        drag(&mut app, from, [from[0], from[1] + 75.0], mods);
+        let transform = app.ui.transform.as_ref().expect("rotating leaves Free Transform open");
+        assert!((transform.session.state().angle() - angle).abs() > 5.0, "the drag rotated the box");
+        assert_eq!(app.session.active().unwrap().history.past_len(), before);
+    }
+}
+
+#[test]
+fn free_transform_far_drag_commits_on_the_pasteboard_at_reduced_zoom() {
+    let (mut app, _, _) = app();
+    let view_index = app.session.active_index().unwrap();
+    let pixels_per_point = app.ctx().pixels_per_point();
+    app.ui.views[view_index].set_zoom(0.75, pixels_per_point);
+    app.ui.transform.as_mut().unwrap().edit_box(|b| *b = b.turned_about_pivot(30.0_f64.to_radians()));
+    testing::shown(&mut app);
+    let before = app.session.active().unwrap().history.past_len();
+    let view = testing::view(&app).unwrap();
+    let top = view.to_doc(egui::pos2(view.rect.center().x, view.rect.top() + 8.0)).y;
+    assert!(top < 0.0, "the viewport must show the pasteboard above the document");
+
+    drag(&mut app, [575.0, top / 2.0], [575.0, 40.0], Modifiers::NONE);
+
+    assert!(app.ui.transform.is_none(), "the press commits based on its start on the pasteboard");
+    let history = &app.session.active().unwrap().history;
+    assert_eq!(history.past_len(), before + 1);
+    assert_eq!(history.undo_label(), Some("Free Transform"));
+}

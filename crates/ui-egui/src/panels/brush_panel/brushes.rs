@@ -228,7 +228,8 @@ fn show_panel(props: &mut BrushesProps<'_>, ui: &mut egui::Ui) {
         .delete_keys(false)
         .label_double_click_rename(true)
         .size_available(props.sized)
-        .size_scale(SliderScale::custom(size_track_position, size_at_track));
+        .size_scale(SliderScale::custom(size_track_position, size_at_track))
+        .settings(true);
 
     if let Some(current) = props.current.clone() {
         panel = panel.selected(current);
@@ -313,7 +314,13 @@ pub(crate) fn run_picks(app: &mut PhotocraftApp, picks: Vec<BrushPick<BrushKey>>
             BrushPick::Import => {
                 let _ = crate::preset_files_ui::import_brushes(app);
             }
-            BrushPick::OpenSettings => {}
+            BrushPick::OpenSettings => {
+                let ctx = app.ctx().clone();
+                if let Err(e) = crate::menus::invoke(app, &ctx, "window.panel.brushSettings", serde_json::json!({"show": true})) {
+                    app.ui.status = e;
+                    app.ui.status_error = true;
+                }
+            }
             _ => {}
         }
     }
@@ -557,6 +564,9 @@ fn reorder_command(presets: &[BrushPreset], mv: &ReorderMove<BrushKey>, rows: &[
     }
 }
 
+#[cfg(test)]
+#[path = "brushes_settings_tab_tests.rs"]
+mod brushes_settings_tab_tests;
 #[cfg(test)]
 #[path = "brushes_size_alert_tests.rs"]
 mod brushes_size_alert_tests;

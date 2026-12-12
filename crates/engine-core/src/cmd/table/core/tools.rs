@@ -69,13 +69,11 @@ pub fn specs() -> Vec<CommandSpec> {
             Ok(Value::Null)
         }),
         cmd!("tools.defaultColors", "Default Foreground and Background Colors", [], Some("D"), "{}", always, |s, _| {
-            if s.tools.mask_targeted || (!s.tools.quick_mask_on && s.tools.mask_swatches_active()) {
-                s.tools.foreground = crate::ToolState::MASK_COLORS[0];
-                s.tools.background = crate::ToolState::MASK_COLORS[1];
-            } else {
-                s.tools.foreground = [0.0, 0.0, 0.0, 1.0];
-                s.tools.background = [1.0, 1.0, 1.0, 1.0];
-            }
+            // Quick Mask resets its own pair, regardless of which channel or layer mask is targeted.
+            let [foreground, background] =
+                if !s.tools.quick_mask_on && s.tools.mask_swatches_active() { crate::ToolState::MASK_COLORS } else { crate::ToolState::PIXEL_COLORS };
+            s.tools.foreground = foreground;
+            s.tools.background = background;
             s.tools.clear_role_cmyk(0);
             s.tools.clear_role_cmyk(1);
             s.tools.model_roles = [None; 2];
