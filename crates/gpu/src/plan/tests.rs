@@ -38,6 +38,46 @@ fn narrow_peak_gradient_map_dither_stays_on_the_cpu() {
 }
 
 #[test]
+fn accepted_spacing_sharp_peak_gradient_map_dither_stays_on_the_cpu() {
+    let stops = vec![(0.0, [0.5; 3]), (0.49975, [0.5; 3]), (0.5, [0.525; 3]), (0.50025, [0.5; 3]), (1.0, [0.5; 3])];
+    assert!(check_gradient_stops(&stops).is_ok());
+
+    for reverse in [false, true] {
+        let adj = Adjustment::GradientMap { stops: stops.clone(), reverse, dither: true, source: None };
+        let mut doc = Document::new("sharp-peak", Size::new(16, 4), ColorMode::Rgb, SampleType::U8);
+        doc.layers.push(Layer::new("gm", LayerContent::Adjustment(adj)));
+        let Err(e) = plan(&doc) else { panic!("sharp corner clipped by LUT must fall back to CPU (reverse={reverse})") };
+        assert!(e.0.contains("sharp gradient map corner"), "{}", e.0);
+    }
+
+    let undithered = Adjustment::GradientMap { stops: stops.clone(), reverse: false, dither: false, source: None };
+    let mut doc = Document::new("undithered", Size::new(8, 8), ColorMode::Rgb, SampleType::U8);
+    doc.layers.push(Layer::new("gm", LayerContent::Adjustment(undithered)));
+    assert!(plan(&doc).is_ok());
+
+    for depth in [SampleType::U16, SampleType::F32] {
+        let adj = Adjustment::GradientMap { stops: stops.clone(), reverse: false, dither: true, source: None };
+        let mut doc = Document::new("ordered", Size::new(8, 8), ColorMode::Rgb, depth);
+        doc.layers.push(Layer::new("gm", LayerContent::Adjustment(adj)));
+        assert!(plan(&doc).is_ok(), "{depth:?} uses ordered Bayer dither");
+    }
+
+    for ordinary in [vec![(0.0, [0.0; 3]), (0.3, [0.9, 0.2, 0.1]), (1.0, [1.0; 3])], vec![(0.0, [0.0; 3]), (0.5, [1.0; 3]), (1.0, [0.0; 3])]] {
+        let adj = Adjustment::GradientMap { stops: ordinary, reverse: false, dither: true, source: None };
+        let mut doc = Document::new("ordinary", Size::new(8, 8), ColorMode::Rgb, SampleType::U8);
+        doc.layers.push(Layer::new("gm", LayerContent::Adjustment(adj)));
+        assert!(plan(&doc).is_ok());
+    }
+
+    for invalid in [vec![(0.5, [0.0; 3]), (0.2, [1.0; 3]), (1.0, [0.0; 3])], vec![(0.0, [0.0; 3]), (0.5, [f32::NAN; 3]), (1.0, [1.0; 3])]] {
+        let adj = Adjustment::GradientMap { stops: invalid, reverse: false, dither: true, source: None };
+        let mut doc = Document::new("invalid", Size::new(8, 8), ColorMode::Rgb, SampleType::U8);
+        doc.layers.push(Layer::new("gm", LayerContent::Adjustment(adj)));
+        assert!(plan(&doc).is_err());
+    }
+}
+
+#[test]
 fn gradient_map_dither_mode_follows_the_cpu() {
     // compose::adjust: slope-scaled noise (1.0) for 8-bit documents only; 16- and 32-bit keep
     // the ordered dither (2.0).

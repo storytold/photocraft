@@ -1,5 +1,6 @@
 use super::lower::{
-    Paint, adjustment_on_gpu, adjustment_program, check_gradient_stops, gradient_rows, placement, single_content_pass, stroke_widths, style_index,
+    Paint, adjustment_on_gpu, adjustment_program, check_gradient_map_dither_lut, check_gradient_stops, gradient_rows, placement, single_content_pass,
+    stroke_widths, style_index,
 };
 use super::types::{Checkpoint, DocCtx, FxLayer, Kernel, MapRef, MaskUse, Pass, Role, SurfaceRef, TexUse, Unsupported};
 use super::{Adjustment, BlendMode, Effect, Fill, FxPaint, Glow, Layer, LayerContent, LayerId, Plan, Rect, Slot, Surface, bounds, has_effects};
@@ -790,8 +791,11 @@ impl<'a> Planner<'a> {
         if !adjustment_on_gpu(adj, self.cx.mode) {
             return Err(Unsupported(format!("{} on CMYK/Lab channels (evaluated on the CPU)", adj.label())));
         }
-        if let Adjustment::GradientMap { stops, .. } = adj {
+        if let Adjustment::GradientMap { stops, dither, .. } = adj {
             check_gradient_stops(stops)?;
+            if *dither && self.cx.depth == photocraft_color::SampleType::U8 {
+                check_gradient_map_dither_lut(stops)?;
+            }
         }
         let mut p = Pass::new(Kernel::Adjust, 0);
         p.a = Some(src);
