@@ -129,6 +129,8 @@ mod crop_overlay_orientation_tests;
 mod pointer_color_picker_sample_tests;
 #[cfg(test)]
 mod tests;
+#[cfg(test)]
+mod xcf_open_tests;
 
 pub(super) const METHODS: &[&str] = &[
     "app.open",

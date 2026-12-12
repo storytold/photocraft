@@ -205,7 +205,11 @@ pub(crate) mod params {
             cancel: Some(filter_dialog::cancel),
             ..ParamFamily::new(|key| key == "file.export.layerCompsToFiles", filter_dialog::run)
         },
-        ParamFamily { cancel: Some(filter_dialog::cancel), ..ParamFamily::new(crate::view_cmds::dialogs::is_form, filter_dialog::run) },
+        ParamFamily {
+            footer: Some(crate::view_cmds::dialogs::footer_action),
+            cancel: Some(filter_dialog::cancel),
+            ..ParamFamily::new(crate::view_cmds::dialogs::is_form, filter_dialog::run)
+        },
         crate::prefs_ui::PRESETS_FAMILY,
         crate::swatches_ui::SWATCH_NAME_FAMILY,
         ParamFamily { check: Some(crate::crop_presets::check), ..ParamFamily::new(crate::crop_presets::owns, crate::crop_presets::run) },
@@ -1116,3 +1120,5 @@ mod convert_layers_filters_prompt_tests;
 mod convert_profile_adjustment_alert;
 #[cfg(test)]
 mod convert_profile_adjustment_alert_tests;
+
+pub(crate) mod historical_open;

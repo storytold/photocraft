@@ -26,9 +26,8 @@ pub(crate) fn is_input(p: &Path) -> bool {
         matches!(e, "pcraft" | "psd" | "psb" | "pdn" | "ora" | "kra" | "krz" | "af" | "afdesign" | "afphoto" | "afpub" | "xcf" | "xcfgz" | "tx")
             || photocraft_codecs::from_extension(e).is_some_and(|f| photocraft_codecs::caps(f).read)
     };
-    // Only GIMP's compound suffix is an image; an arbitrary .gz is not a batch input.
-    let gzipped_xcf = p.file_name().is_some_and(|name| name.to_string_lossy().to_ascii_lowercase().ends_with(".xcf.gz"));
-    p.is_file() && (gzipped_xcf || p.extension().is_some_and(|e| known(&e.to_string_lossy().to_ascii_lowercase())))
+    let xcf = p.file_name().is_some_and(|name| photocraft_io::is_xcf_input_name(&name.to_string_lossy()));
+    p.is_file() && (xcf || p.extension().is_some_and(|e| known(&e.to_string_lossy().to_ascii_lowercase())))
 }
 
 /// Drops the Save and view steps the desktop records from `action` (Batch saves each result
@@ -136,7 +135,17 @@ pub(crate) fn batch(a: &BatchArgs, out: &mut dyn Write, err: &mut dyn Write) -> 
             // Steps that play another action find it in the set; the session's playback stack
             // stops an action that calls itself.
             h.session.actions_mut().list = ActionList::from_file(ActionsFile::new(set.clone(), Vec::new()));
-            let opened = h.open_with_approval(input, a.approve_high_memory)?;
+            let import_options = photocraft_io::ImportOptions {
+                psd_high_memory_approved: a.approve_high_memory,
+                historical_xcf_order: a
+                    .historical_xcf_sample_order
+                    .map_or(photocraft_io::HistoricalXcfOrder::RequireExplicit, photocraft_io::HistoricalXcfOrder::Explicit),
+                ..Default::default()
+            };
+            if let Some(order) = a.historical_xcf_sample_order {
+                h.session.bind_batch_open_sample_order(input, order);
+            }
+            let opened = h.open_with_options(input, &import_options)?;
             import_warnings = serde_json::from_value(opened["warnings"].clone()).unwrap_or_default();
             for warning in &import_warnings {
                 let _ = writeln!(err, "warning: {}: {warning}", input.display());
@@ -360,14 +369,27 @@ mod tests {
     use std::sync::atomic::{AtomicUsize, Ordering};
 
     #[test]
-    fn batch_inputs_recognize_gimp_xcf_names_but_not_arbitrary_gzip() {
+    fn batch_inputs_recognize_all_xcf_transports_and_choose_writable_same_outputs() {
         let dir = tempfile::tempdir().unwrap();
-        for name in ["plain.xcf", "upper.XCF", "alias.xcfgz", "upper-alias.XCFGZ", "compressed.xcf.gz", "upper-compressed.XCF.GZ", "ordinary.PNG"] {
+        for name in [
+            "plain.xcf",
+            "upper.XCF",
+            "alias.xcfgz",
+            "upper-alias.XCFGZ",
+            "compressed.xcf.gz",
+            "upper-compressed.XCF.GZ",
+            "compressed.xcf.bz2",
+            "alias.XCFBZ2",
+            "compressed.XCF.XZ",
+            "alias.xcfxz",
+            "ordinary.PNG",
+        ] {
             let path = dir.path().join(name);
             std::fs::write(&path, b"").unwrap();
             assert!(is_input(&path), "{name} should be selected");
+            assert_eq!(photocraft_engine::file_cmds::batch_same_format(name), if name == "ordinary.PNG" { "png" } else { "psd" }, "{name}");
         }
-        for name in ["notes.txt.gz", "archive.tar.gz", "backup.xcf.gz.tmp", "notes.txt"] {
+        for name in ["notes.txt.gz", "archive.tar.gz", "archive.tar.bz2", "archive.tar.xz", "backup.xcf.bz2.tmp", "backup.xcf.gz.tmp", "notes.txt"] {
             let path = dir.path().join(name);
             std::fs::write(&path, b"").unwrap();
             assert!(!is_input(&path), "{name} should be skipped");
@@ -479,3 +501,6 @@ mod tests {
         let _ = std::fs::remove_dir_all(&tmp);
     }
 }
+
+#[cfg(test)]
+mod historical_order_tests;

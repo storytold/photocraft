@@ -103,9 +103,11 @@ fn gzipped_svg_stack_retains_ordinary_import_for_misnamed_sources() {
         assert!(ordinary.warnings.iter().any(|warning| warning.contains("embedded image was omitted")));
         assert!(decode_source(name, &bytes).is_err());
         smart.stack_mode = Some(photocraft_doc::StackMode::Mean);
-        let rendered = render(doc, &smart).unwrap().unwrap();
-        assert_eq!(rendered.rgba(1, 1), [1., 0., 0., 1.]);
-        assert_eq!(source_box(doc, &smart), Some([0., 0., 2., 2.]));
+        for _ in 0..2 {
+            let rendered = render(doc, &smart).unwrap().unwrap();
+            assert_eq!(rendered.rgba(1, 1), [1., 0., 0., 1.]);
+            assert_eq!(source_box(doc, &smart), Some([0., 0., 2., 2.]));
+        }
     }
 }
 
@@ -137,6 +139,88 @@ fn reset_transform_keeps_existing_svgz_with_an_omitted_image() {
         let (retained_name, retained_bytes) = contents_of(&s.active().unwrap().doc, id).unwrap();
         assert_eq!(retained_name, name);
         assert!(Arc::ptr_eq(&bytes, &retained_bytes));
+    }
+}
+
+#[test]
+fn svg_contents_replacement_rejects_omissions_without_changing_target() {
+    let svg = incomplete_svg();
+    let wrapped = gzip(&svg);
+    let mut padded_svg = vec![b' '; 4096];
+    padded_svg.extend_from_slice(&svg);
+    let wrapped_names =
+        ["contents.svgz", "contents.gz", "contents.psd", "contents.afphoto", "contents.afdesign", "contents.afpub", "contents.AfPhOtO", "without-extension"];
+    let cases = wrapped_names.into_iter().map(|name| (name, wrapped.as_slice())).chain(std::iter::once(("contents.svg", padded_svg.as_slice())));
+    for (name, bytes) in cases {
+        let opened = photocraft_io::import(name, bytes).unwrap();
+        assert!(opened.warnings.iter().any(|warning| warning.contains("embedded image was omitted")), "{name}");
+        assert_eq!(photocraft_compose::flatten(&opened.document).get(1, 1), [1., 0., 0., 1.]);
+        let mut s = session(8);
+        paint(&mut s);
+        let id = LayerId(convert(&mut s));
+        s.active_mut().unwrap().source_read_only = true;
+        let before = s.active().unwrap().clone();
+        let pixels = flat(&s);
+        let (old_name, old_bytes) = contents_of(&before.doc, id).unwrap();
+        let error = replace_contents_bytes(&mut s, id, name, bytes.to_vec()).unwrap_err().to_string();
+        assert!(error.contains("incomplete smart object contents"), "{name}: {error}");
+        let after = s.active().unwrap();
+        assert!(Arc::ptr_eq(&before.doc, &after.doc), "{name}");
+        assert_eq!(after.revision, before.revision);
+        assert_eq!(after.saved_revision, before.saved_revision);
+        assert_eq!(after.history.past_len(), before.history.past_len());
+        assert_eq!(after.path, before.path);
+        assert_eq!(after.source_read_only, before.source_read_only);
+        assert_eq!(flat(&s), pixels);
+        let (retained_name, retained_bytes) = contents_of(&after.doc, id).unwrap();
+        assert_eq!(retained_name, old_name);
+        assert!(Arc::ptr_eq(&retained_bytes, &old_bytes));
+    }
+}
+
+#[test]
+fn complete_svgz_replacement_keeps_encoded_bytes_and_accepts_supported_utf16() {
+    let xml = r#"<svg xmlns="http://www.w3.org/2000/svg" width="2" height="2"><rect width="2" height="2" fill="red"/></svg>"#;
+    let bytes = gzip(xml.as_bytes());
+    for source_name in
+        ["complete.svgz", "complete.gz", "complete.psd", "complete.afphoto", "complete.afdesign", "complete.afpub", "complete.AfPhOtO", "without-extension"]
+    {
+        let mut s = session(8);
+        paint(&mut s);
+        let id = LayerId(convert(&mut s));
+        let before = s.active().unwrap().clone();
+        replace_contents_bytes(&mut s, id, source_name, bytes.clone()).unwrap();
+        let after = s.active().unwrap();
+        assert_eq!(after.revision, before.revision + 1);
+        assert_eq!(after.history.past_len(), before.history.past_len() + 1);
+        let (name, retained) = contents_of(&after.doc, id).unwrap();
+        assert_eq!(name, source_name);
+        assert_eq!(retained.as_slice(), bytes);
+        let decoded = decode_source(&name, &retained).unwrap();
+        assert_eq!(decoded.size, Size::new(2, 2));
+        assert_eq!(photocraft_compose::flatten(&decoded).get(1, 1), [1., 0., 0., 1.]);
+    }
+    for name in ["explicit.af", "explicit.AF", ".af"] {
+        assert!(decode_source(name, &bytes).is_err(), "{name}: the explicit Affinity route must retain priority");
+    }
+    // BOM-marked UTF-16 is now an intentional ordinary and strict SVG input.
+    // Replacement must keep its encoded source, not silently rewrite it to UTF-8.
+    for little in [true, false] {
+        let mut encoded = if little { vec![0xff, 0xfe] } else { vec![0xfe, 0xff] };
+        for unit in xml.encode_utf16() {
+            encoded.extend_from_slice(&if little { unit.to_le_bytes() } else { unit.to_be_bytes() });
+        }
+        let malformed = gzip(&[encoded.as_slice(), &[0]].concat()); // Odd final UTF-16 byte.
+        let encoded = gzip(&encoded);
+        assert_eq!(photocraft_io::import("supported.svgz", &encoded).unwrap().document.size, Size::new(2, 2));
+        assert_eq!(decode_source("supported.svgz", &encoded).unwrap().size, Size::new(2, 2));
+        let mut s = session(8);
+        paint(&mut s);
+        let id = LayerId(convert(&mut s));
+        replace_contents_bytes(&mut s, id, "supported.svgz", encoded.clone()).unwrap();
+        assert_eq!(contents_of(&s.active().unwrap().doc, id).unwrap().1.as_slice(), encoded);
+        assert!(photocraft_io::import("malformed.svgz", &malformed).is_err());
+        assert!(decode_source("malformed.svgz", &malformed).is_err());
     }
 }
 
@@ -202,7 +286,7 @@ fn svgz_contents_replacement_rejects_omissions_without_changing_target() {
 }
 
 #[test]
-fn complete_svgz_replacement_keeps_encoded_bytes_and_existing_encoding_refusals() {
+fn complete_svgz_replacement_accepts_xml_prolog_and_comment() {
     let xml = r#"<?xml version="1.0"?><!-- saved vector artwork --><svg xmlns="http://www.w3.org/2000/svg" width="2" height="2"><rect width="2" height="2" fill="red"/></svg>"#;
     let bytes = gzip(xml.as_bytes());
     for source_name in
@@ -225,17 +309,6 @@ fn complete_svgz_replacement_keeps_encoded_bytes_and_existing_encoding_refusals(
     }
     for name in ["explicit.af", "explicit.AF", ".af"] {
         assert!(decode_source(name, &bytes).is_err(), "{name}: the explicit Affinity route must retain priority");
-    }
-    // The shared classifier reads UTF-16, but the app's SVG parser still requires
-    // UTF-8. Recognition must not turn an existing format refusal into success.
-    for little in [true, false] {
-        let mut encoded = if little { vec![0xff, 0xfe] } else { vec![0xfe, 0xff] };
-        for unit in xml.encode_utf16() {
-            encoded.extend_from_slice(&if little { unit.to_le_bytes() } else { unit.to_be_bytes() });
-        }
-        let encoded = gzip(&encoded);
-        assert!(photocraft_io::import("unsupported.svgz", &encoded).is_err());
-        assert!(decode_source("unsupported.svgz", &encoded).is_err());
     }
 }
 
