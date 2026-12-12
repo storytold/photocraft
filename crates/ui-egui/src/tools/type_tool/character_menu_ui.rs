@@ -76,6 +76,8 @@ pub(crate) enum CharacterMenuCommand {
 
 use CharacterMenuCommand as C;
 
+const RESET_CHARACTER: &str = "type.resetCharacter";
+
 /// The OpenType submenu, in the order of the panel's OpenType buttons ([`OPENTYPE_BUTTONS`]).
 const OPENTYPE: [C; 8] = [
     C::StandardLigatures,
@@ -92,7 +94,7 @@ const OPENTYPE: [C; 8] = [
 const TOGGLES: [C; 8] = [C::FauxBold, C::FauxItalic, C::AllCaps, C::SmallCaps, C::Superscript, C::Subscript, C::Underline, C::Strikethrough];
 
 /// The rows PhotoCraft has no command for yet: greyed, the first with its check.
-const GREYED: [(C, bool); 8] = [
+const GREYED: [(C, bool); 7] = [
     (C::StandardVerticalRomanAlignment, true),
     (C::TateChuYoko, false),
     (C::CharacterAlignment, false),
@@ -100,7 +102,6 @@ const GREYED: [(C, bool); 8] = [
     (C::SystemLayout, false),
     (C::NoBreak, false),
     (C::MiddleEasternFeatures, false),
-    (C::ResetCharacter, false),
 ];
 
 /// The Type › OpenType command the OpenType row `command` mirrors.
@@ -144,6 +145,7 @@ pub(crate) fn panel_rows(_app: &PhotocraftApp) -> Vec<PanelRow> {
 struct Shown(u32);
 
 const TARGET: u32 = 1;
+const CAN_RESET_CHARACTER: u32 = 1 << 1;
 const TOGGLE_AT: u32 = 2;
 const OPENTYPE_AT: u32 = TOGGLE_AT + TOGGLES.len() as u32;
 
@@ -161,6 +163,9 @@ impl Shown {
             v.strikethrough == Some(true),
         ];
         let mut bits = if super::target_text(app).is_some() { TARGET } else { 0 };
+        if can_reset_character(app) {
+            bits |= CAN_RESET_CHARACTER;
+        }
         for (i, on) in toggles.into_iter().enumerate() {
             bits |= u32::from(on) << (TOGGLE_AT as usize + i);
         }
@@ -190,6 +195,7 @@ impl Shown {
 
     fn states(self) -> Vec<(CommandRef, CommandState)> {
         let mut states = vec![(CommandRef::from(C::ChangeTextOrientation), CommandState::new().enabled(self.0 & TARGET != 0))];
+        states.push((CommandRef::from(C::ResetCharacter), CommandState::new().enabled(self.0 & CAN_RESET_CHARACTER != 0)));
         for command in OPENTYPE.into_iter().chain(TOGGLES) {
             states.push((CommandRef::from(command), CommandState::new().checked(self.checked(command))));
         }
@@ -222,7 +228,19 @@ fn toggle_props(command: C, on: bool) -> Option<Value> {
     })
 }
 
+fn can_reset_character(app: &PhotocraftApp) -> bool {
+    // The command resets whole layers. Leave the inline editor's character selection alone.
+    app.ui.text_edit.is_none() && crate::menus::is_enabled(app, RESET_CHARACTER)
+}
+
 fn run(app: &mut PhotocraftApp, ctx: &egui::Context, command: C) -> Result<(), String> {
+    if command == C::ResetCharacter {
+        if can_reset_character(app) {
+            let size = app.ui.tool_options.type_size;
+            crate::menus::invoke(app, ctx, RESET_CHARACTER, json!({"size": size}))?;
+        }
+        return Ok(());
+    }
     let shown = Shown::of(app);
     if let Some(id) = opentype_id(command) {
         toggle_opentype(app, id, shown.checked(command));
