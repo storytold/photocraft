@@ -557,6 +557,10 @@ mod art_history_bar_controls_tests;
 mod healing_mode_menu_tests;
 
 #[cfg(test)]
+#[path = "../healing_source_bar_tests.rs"]
+mod healing_source_bar_tests;
+
+#[cfg(test)]
 #[path = "../options_bar_search_button_tests.rs"]
 mod options_bar_search_button_tests;
 
