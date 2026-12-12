@@ -183,6 +183,24 @@ fn object_selection_point_honours_the_modes() {
 }
 
 #[test]
+fn object_selection_rejects_unknown_options_without_changing_the_selection() {
+    let (mut s, _) = disc(8);
+    s.execute("select.all", json!({})).unwrap();
+    let before = s.active().unwrap();
+    let (doc, history) = (before.doc.clone(), before.history.past_len());
+    let err = s.execute("select.object", json!({"point": [100, 80], "mdoe": "subtract"})).unwrap_err().to_string();
+    assert!(err.contains("unknown parameter ") && err.contains("mdoe"), "{err}");
+    let after = s.active().unwrap();
+    assert!(std::sync::Arc::ptr_eq(&after.doc, &doc));
+    assert_eq!(after.history.past_len(), history);
+
+    s.execute("select.object", json!({"point": [100, 80], "mode": "subtract", "sampleAllLayers": false, "hardEdge": true})).unwrap();
+    assert!(cov(&s, 100, 80) < 0.5 && cov(&s, 3, 3) >= 0.5);
+    s.execute("select.object", json!({"rect": [40, 20, 120, 120], "recordEmptyArea": true})).unwrap();
+    assert!(cov(&s, 100, 80) >= 0.5 && cov(&s, 3, 3) < 0.5);
+}
+
+#[test]
 fn object_selection_disc() {
     for depth in [8, 16, 32] {
         let (mut s, inside) = disc(depth);
