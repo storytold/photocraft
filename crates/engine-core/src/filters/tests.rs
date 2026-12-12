@@ -649,7 +649,7 @@ fn displace_frames_the_layers_pixels_past_the_canvas() {
         ((px[0] * 255.0).round() as i32 - x, (px[1] * 255.0).round() as i32 - 64)
     };
     let distorted = |smart: bool, id: &str, params: Value| {
-        let mut s = Session::new();
+        let mut s = crate::session();
         s.execute("file.new", json!({"width": 256, "height": 256})).unwrap();
         ramp(&mut s, 256, false);
         s.execute("file.new", json!({"width": 256, "height": 256, "background": "transparent"})).unwrap();
@@ -741,7 +741,7 @@ fn displace_admits_a_layer_pixel_far_past_the_canvas_on_both_axes() {
 #[test]
 fn displace_in_a_colour_channel_frames_the_layers_pixels_past_the_canvas() {
     let run = |target: Option<Value>, fit: &str, undefined: &str| {
-        let mut s = Session::new();
+        let mut s = crate::session();
         displace_map_document(&mut s, (8, 8), 4, 96.0, 160.0);
         coded_layer_document(&mut s, (256, 256), 8, photocraft_geom::Rect::new(0, 0, 256, 256));
         s.execute("image.canvasSize", json!({"width": 128, "height": 128, "anchor": "topLeft"})).unwrap();
@@ -810,7 +810,7 @@ fn sampled_from(s: &Session, x: i32, y: i32) -> (i32, i32) {
 /// 8 px; stretched over the layer's pixels (x 32 to 160) it would move x 110 too.
 #[test]
 fn displace_frames_the_canvas_on_a_layer_inside_it() {
-    let mut s = Session::new();
+    let mut s = crate::session();
     displace_map_document(&mut s, (256, 64), 128, 128.0, 160.0);
     coded_layer_document(&mut s, (256, 64), 8, photocraft_geom::Rect::new(32, 0, 160, 64));
     s.execute("filter.distort.displace", json!({"horizontal": 25, "vertical": 0, "fit": "stretch", "undefinedAreas": "repeat", "mapDocument": 0})).unwrap();
@@ -825,7 +825,7 @@ fn displace_frames_the_canvas_on_a_layer_inside_it() {
 #[test]
 fn displace_wraps_around_the_far_side_of_a_layer_past_the_canvas() {
     for smart in [false, true] {
-        let mut s = Session::new();
+        let mut s = crate::session();
         displace_map_document(&mut s, (8, 8), 0, 96.0, 96.0);
         coded_layer_document(&mut s, (256, 256), 8, photocraft_geom::Rect::new(0, 0, 256, 256));
         s.execute("image.canvasSize", json!({"width": 128, "height": 128, "anchor": "topLeft"})).unwrap();
@@ -844,7 +844,7 @@ fn displace_wraps_around_the_far_side_of_a_layer_past_the_canvas() {
 fn displace_at_zero_scale_leaves_the_pixels_bit_for_bit() {
     for depth in [8, 16, 32] {
         for past_canvas in [false, true] {
-            let mut s = Session::new();
+            let mut s = crate::session();
             displace_map_document(&mut s, (8, 8), 4, 0.0, 255.0);
             coded_layer_document(&mut s, (256, 256), depth, photocraft_geom::Rect::new(16, 8, 240, 200));
             if past_canvas {

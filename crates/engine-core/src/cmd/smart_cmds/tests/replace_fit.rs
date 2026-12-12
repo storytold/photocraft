@@ -226,7 +226,7 @@ fn the_frame_survives_a_pcraft_save_and_reopen() {
     let (mut s, id) = vector_session("Topper", Affine::translate(4.0, 6.0), true);
     replace(&mut s, &dir, id, "square.png", 20, 20);
     let saved = encode_source(&s.active().unwrap().doc).unwrap();
-    let mut s = Session::new();
+    let mut s = crate::session();
     s.add_document(decode_source("Topper.pcraft", &saved).unwrap(), None);
     let doc = s.active().unwrap().doc.clone();
     let (id, restored) = first_smart(&doc);
@@ -251,7 +251,7 @@ fn the_frame_survives_a_psd_save_and_reopen() {
     assert_eq!(bbox(&original), [-6.0, 5.0, 40.0, 38.0], "the converted layer's own box");
     replace(&mut s, &dir, id, "square.png", 8, 8);
     let bytes = photocraft_io::export(&s.active().unwrap().doc, "psd", &Default::default()).unwrap().bytes;
-    let mut s = Session::new();
+    let mut s = crate::session();
     s.add_document(photocraft_io::import("topper.psd", &bytes).unwrap().document, None);
     let doc = s.active().unwrap().doc.clone();
     let (id, reopened) = first_smart(&doc);

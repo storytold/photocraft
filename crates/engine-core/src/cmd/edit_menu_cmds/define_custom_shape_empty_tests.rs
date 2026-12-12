@@ -10,7 +10,7 @@ use super::{EMPTY_PATH, ShapeRefusal, define_custom_shape_refusal};
 use crate::Session;
 
 fn with_work_path(path: Path) -> Session {
-    let mut s = Session::new();
+    let mut s = crate::session();
     s.execute("file.new", json!({"width": 160, "height": 120, "background": "white"})).unwrap();
     s.edit("path", |doc, _| {
         doc.work_path = Some(path);

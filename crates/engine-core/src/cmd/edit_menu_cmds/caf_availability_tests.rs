@@ -10,7 +10,7 @@ const CAF: &str = "edit.contentAwareFill";
 
 /// A 48 × 32 document of `new` with a striped pixel layer "Paint" and a selection over its middle.
 fn session(new: Value) -> Session {
-    let mut s = Session::new();
+    let mut s = crate::session();
     s.execute("file.new", new).unwrap();
     s.execute("layer.new.layer", json!({"name": "Paint"})).unwrap();
     for x in (0..48).step_by(8) {

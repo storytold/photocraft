@@ -9,7 +9,7 @@ use super::*;
 
 /// A 64 × 64 `mode` document of `depth`, mid grey with a black spot for the brush to heal.
 fn spotted(mode: ColorMode, depth: SampleType) -> Session {
-    let mut s = Session::new();
+    let mut s = crate::session();
     s.add_document(Document::with_background("t", Size::new(64, 64), mode, depth, Color::rgb(0.5, 0.5, 0.5)), None);
     s.execute("select.rect", json!({"x": 28, "y": 28, "width": 8, "height": 8})).unwrap();
     s.execute("edit.fill", json!({"contents": "color", "color": "#000000"})).unwrap();

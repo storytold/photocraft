@@ -6,7 +6,7 @@ use serde_json::{Value, json};
 use crate::Session;
 
 fn session() -> Session {
-    let mut s = Session::new();
+    let mut s = crate::session();
     s.execute("file.new", json!({"width": 800, "height": 600, "background": "white"})).unwrap();
     s
 }

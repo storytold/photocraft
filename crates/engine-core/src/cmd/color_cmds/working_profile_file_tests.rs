@@ -12,7 +12,7 @@ fn replacing_the_working_profile_file_drops_the_cached_answer() {
     let p3 = Builtin::DisplayP3.profile().to_bytes();
     std::fs::write(&file, srgb.as_slice()).unwrap();
 
-    let mut s = Session::new();
+    let mut s = crate::session();
     s.color_mut().settings.working_rgb = file.to_string_lossy().into_owned();
     let tag = p3.clone();
     assert!(s.color().differs_from_working(ColorMode::Rgb, &tag), "Display P3 differs from the sRGB file");

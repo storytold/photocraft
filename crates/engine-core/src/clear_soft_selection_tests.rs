@@ -10,7 +10,7 @@ use serde_json::json;
 
 /// A white Background with a transparent layer on top, holding a soft (hardness 0) black stroke.
 fn session() -> Session {
-    let mut s = Session::new();
+    let mut s = crate::session();
     s.execute("file.new", json!({"width": 120, "height": 80, "background": "white"})).unwrap();
     s.execute("layer.new.layer", json!({})).unwrap();
     s.execute("paint.stroke", json!({"points": [[20, 40], [100, 40]], "size": 24, "hardness": 0.0, "color": "#000000"})).unwrap();
@@ -52,7 +52,7 @@ fn a_selection_from_the_layers_own_transparency_clears_it_whole() {
 
 #[test]
 fn opaque_pixels_under_a_feathered_selection_clear_as_before() {
-    let mut s = Session::new();
+    let mut s = crate::session();
     s.execute("file.new", json!({"width": 120, "height": 80, "background": "white"})).unwrap();
     s.execute("layer.new.layer", json!({})).unwrap();
     s.execute("edit.fill", json!({"contents": "color", "color": [1.0, 0.0, 0.0, 1.0]})).unwrap();

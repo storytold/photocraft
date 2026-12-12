@@ -748,7 +748,7 @@ fn lens_filters_and_vanishing_point_stay_enabled_on_a_colour_set() {
 
 /// A levels adjustment layer whose mask reveals a 30×20 block, in a document of `mode`.
 fn adjustment_with_mask(mode: &str) -> Session {
-    let mut s = Session::new();
+    let mut s = crate::session();
     s.execute("file.new", json!({"width": 80, "height": 60, "mode": mode})).unwrap();
     s.execute("layer.newAdjustmentLayer.levels", json!({})).unwrap();
     s.execute("select.rect", json!({"x": 20, "y": 15, "width": 30, "height": 20})).unwrap();

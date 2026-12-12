@@ -9,7 +9,7 @@ use photocraft_geom::Rect;
 /// 20 x 10 with no Background: transparent except a 50 % opaque green (0,160,0) pixel at (5,5)
 /// and an opaque blue one at (15,5).
 fn session() -> Session {
-    let mut s = Session::new();
+    let mut s = crate::session();
     let mut doc = photocraft_doc::Document::new("quick", Size::new(20, 10), photocraft_color::ColorMode::Rgb, photocraft_color::SampleType::U8);
     let fmt = doc.pixel_format();
     let mut l = Layer::raster("Pixels", fmt);

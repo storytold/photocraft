@@ -29,7 +29,7 @@ const KEPT: [&str; 4] = ["Harbor Study", "Test Author", "Example Studio 2026", "
 const LEFT_OUT: [&str; 3] = ["boats", "Private caption", "Head of nothing"];
 
 fn session() -> Session {
-    let mut s = Session::new();
+    let mut s = crate::session();
     s.execute("file.new", json!({"width": 16, "height": 12})).unwrap();
     s.edit("metadata", |d, _| {
         d.metadata.xmp = Some(PACKET.into());
@@ -143,7 +143,7 @@ fn a_png_that_does_not_parse_is_returned_as_it_was() {
 /// author, title or notice that says `unknown` is kept.
 #[test]
 fn a_field_that_literally_says_unknown_is_kept() {
-    let mut s = Session::new();
+    let mut s = crate::session();
     s.execute("file.new", json!({"width": 16, "height": 12})).unwrap();
     let packet = PACKET.replace("Test Author", "unknown").replace("Harbor Study", "unknown").replace("Example Studio 2026", "unknown");
     s.edit("metadata", |d, _| {

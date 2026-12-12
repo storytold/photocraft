@@ -11,7 +11,7 @@ const NO_ADJUSTMENT: &str = "Could not export Color Lookup Tables because this d
 const CMD: &str = "file.export.colorLookupTables";
 
 fn doc(mode: &str, background: &str, invert: bool) -> Session {
-    let mut s = Session::new();
+    let mut s = crate::session();
     s.execute("file.new", json!({"width": 20, "height": 10, "mode": mode, "background": background})).unwrap();
     if invert {
         s.execute("layer.newAdjustmentLayer.invert", json!({})).unwrap();
@@ -32,7 +32,7 @@ fn refused(mut s: Session) -> String {
 
 #[test]
 fn the_menu_entry_is_enabled_whenever_a_document_is_open() {
-    let mut s = Session::new();
+    let mut s = crate::session();
     assert!(!s.is_enabled(CMD), "greyed with no document");
     s.execute("file.new", json!({"width": 20, "height": 10})).unwrap();
     assert!(s.is_enabled(CMD), "enabled for any open document, even without an adjustment layer");

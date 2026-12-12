@@ -7,7 +7,7 @@ const EXPORT: &str = "file.export.layersToFiles";
 
 /// A document with the layers `Top` and `Background`.
 fn session() -> Session {
-    let mut s = Session::new();
+    let mut s = crate::session();
     s.execute("file.new", json!({"width": 8, "height": 8})).unwrap();
     s.execute("layer.new.layer", json!({"name": "Top"})).unwrap();
     s

@@ -14,7 +14,7 @@ const BITMAP: &str = "Could not use the background eraser because it does not wo
 /// A 64 × 48 white document in `mode` at `depth`, its Background active.
 fn session(mode: ColorMode, depth: SampleType) -> Session {
     let d = Document::with_background("meadow", Size::new(64, 48), mode, depth, Color::WHITE);
-    let mut s = Session::new();
+    let mut s = crate::session();
     s.add_document(d, None);
     s
 }
