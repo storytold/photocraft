@@ -1066,3 +1066,33 @@ row = "Move transform controls, 2 layers on 24 MP: first drag frame"
 metric = "max"
 budget_ms = 16
 enforce = true  # #11103: worst of 9 first drag frames on 24 MP fell from 197.97 ms to 9.24 ms (Ryzen 7 5800X).
+
+[[scenario]]
+id = "P126"
+title = "Cancel a Perspective Warp job on 24 MP (until the worker exits)"
+issue = 210
+bench = "perf_scenarios"
+row = "cancel Perspective Warp job on 24 MP"
+metric = "p95"
+budget_ms = 200
+enforce = false  # new; no baseline yet
+
+[[scenario]]
+id = "P127"
+title = "Cancel a Liquify job on 24 MP (until the worker exits)"
+issue = 210
+bench = "perf_scenarios"
+row = "cancel Liquify job on 24 MP"
+metric = "p95"
+budget_ms = 200
+enforce = false  # new; no baseline yet
+
+[[scenario]]
+id = "P128"
+title = "Cancel a Puppet Warp job on 24 MP (until the worker exits)"
+issue = 210
+bench = "perf_scenarios"
+row = "cancel Puppet Warp job on 24 MP"
+metric = "p95"
+budget_ms = 200
+enforce = false  # new; no baseline yet
