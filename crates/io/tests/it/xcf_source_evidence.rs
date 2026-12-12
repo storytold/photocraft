@@ -77,24 +77,21 @@ fn archived_fractional_paths_keep_names_order_handles_and_off_canvas_geometry() 
 }
 
 #[test]
-fn archived_unicode_text_retains_ambiguous_colors_and_independently_modified_pixels() {
+fn archived_unicode_text_retains_opaque_source_and_independently_modified_pixels() {
     let name = "text-unicode-fixed-markup.xcf";
     let source = fixture(name);
     let imported = photocraft_io::import(name, &source).unwrap();
     assert!(imported.source_read_only && !imported.preview_only);
     let layer = imported.document.layers.iter().find(|layer| layer.name == "héλlo ...").unwrap();
-    // Only the lambda/lo span has portable foreground markup. The initial hé and
-    // trailing CJK runs use a GEGL native-float base color whose author byte
-    // order is not recorded; drawable byte order cannot establish that color.
-    let LayerContent::Raster(surface) = &layer.content else { panic!("ambiguous base color must keep the saved appearance") };
+    let LayerContent::Raster(surface) = &layer.content else { panic!("text must keep the saved appearance") };
     assert!(surface.tiles().next().is_some());
     let entry = report(&imported.document).entries.iter().find(|entry| entry.feature_code == "xcf.text").unwrap();
     assert_eq!(entry.disposition, ConversionDisposition::RetainedUnapplied);
     assert_eq!(entry.reason, ConversionReason::NativeLimitation);
-    assert!(entry.native_description.contains("byte-order evidence"));
+    assert!(entry.native_description.contains("pixels"));
     assert_eq!(entry.targets[0].layer_id, Some(layer.id));
     assert!(!entry.attachments.is_empty());
-    assert!(imported.warnings.iter().any(|warning| warning.contains("byte-order evidence")));
+    assert!(imported.warnings.iter().any(|warning| warning.contains("without editable text")));
     assert_attachment_source(&imported.document, &source);
     let reopened = reopen(&imported.document);
     assert_attachment_source(&reopened, &source);
@@ -121,36 +118,26 @@ fn archived_unicode_text_retains_ambiguous_colors_and_independently_modified_pix
 }
 
 #[test]
-fn archived_legacy_numeric_color_text_stays_editable_with_its_saved_appearance() {
+fn archived_legacy_text_keeps_the_original_payload_and_saved_appearance() {
     let name = "historical-2-10-32-legacy-text-path.xcf";
     let source = fixture(name);
     let imported = photocraft_io::import(name, &source).unwrap();
     assert!(imported.source_read_only && !imported.preview_only);
-    let layer = imported
-        .document
-        .layers
-        .iter()
-        .find(|layer| matches!(&layer.content, LayerContent::Text(text) if text.text == "Legacy XCF"))
-        .expect("portable producer text remains editable");
-    let LayerContent::Text(text) = &layer.content else { panic!("editable legacy text") };
-    // This historical file has no fixed-name flag.
-    assert!(!text.keep_layer_name);
-    assert!(text.cache_uses_raster_blending);
-    assert!(text.cache.as_ref().is_some_and(|cache| cache.tiles().next().is_some()));
-    assert_eq!(text.color.alpha, 1.);
-    assert!(text.color.c.iter().take(3).all(|sample| sample.abs() < 0.001));
-    assert_eq!(text.runs.iter().map(|run| run.len).sum::<usize>(), text.text.len());
-    assert_eq!(text.paragraphs[0].style.direction, photocraft_doc::text::TextDirection::Ltr);
-    let entry = report(&imported.document).entries.iter().find(|entry| entry.feature_code == "xcf.text").unwrap();
-    assert_eq!(entry.disposition, ConversionDisposition::NativeApproximation);
+    let evidence = report(&imported.document);
+    let entry = evidence.entries.iter().find(|entry| entry.feature_code == "xcf.text").unwrap();
+    assert_eq!(entry.disposition, ConversionDisposition::RetainedUnapplied);
+    assert_eq!(entry.reason, ConversionReason::NativeLimitation);
+    let layer = imported.document.layer(entry.targets[0].layer_id.unwrap()).unwrap();
+    let LayerContent::Raster(surface) = &layer.content else { panic!("legacy text must stay raster") };
+    assert!(surface.tiles().next().is_some());
     assert_eq!(entry.targets[0].layer_id, Some(layer.id));
-    assert!(!entry.attachments.is_empty());
+    let original = &evidence.attachments[entry.attachments[0] as usize];
+    assert!(original.bytes.windows(b"Legacy XCF".len()).any(|span| span == b"Legacy XCF"));
+    assert!(imported.warnings.iter().any(|warning| warning.contains("without editable text")));
     assert_attachment_source(&imported.document, &source);
     let reopened = reopen(&imported.document);
-    let LayerContent::Text(reopened_text) = &reopened.layers.iter().find(|candidate| candidate.id == layer.id).unwrap().content else {
-        panic!("editable after save")
-    };
-    assert_eq!(reopened_text.text, "Legacy XCF");
+    let LayerContent::Raster(reopened_pixels) = &reopened.layer(layer.id).unwrap().content else { panic!("saved text pixels missing after reopen") };
+    assert_eq!(reopened_pixels, surface);
     assert_attachment_source(&reopened, &source);
 }
 

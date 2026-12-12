@@ -1,5 +1,7 @@
 //! Bounded historical evidence for conversions whose native policy belongs here.
 
+mod text;
+
 use std::sync::Arc;
 
 use craft_xcf::effects::{self, OwnedEffect};
@@ -9,7 +11,6 @@ use photocraft_doc::import_conversion::{
 use photocraft_doc::{Document, Layer};
 use photocraft_raster::Interrupt;
 
-use super::text_source::{Mapping, TextSource};
 use super::{IoError, Result, Warnings};
 
 const MAX_EFFECT_REPORT_ENTRIES: usize = 4_096;
@@ -108,49 +109,6 @@ impl<'a> Report<'a> {
             native_description: native_description.into(),
             attachments: retained.into_iter().collect(),
         });
-    }
-
-    pub(super) fn text(&mut self, index: usize, layer: &Layer, text: &TextSource<'_>, mapping: &Mapping) -> Result<()> {
-        use ConversionDisposition as Disposition;
-        use ConversionReason as Reason;
-        use craft_xcf::records::StopReason;
-
-        let record = text.configuration_bytes();
-        let source = SourceItemRef {
-            kind: "layer".into(),
-            ordinal: index as u32,
-            record_offset: record.map(|(offset, _)| offset as u64),
-            name: bounded_text(&layer.name),
-            ..Default::default()
-        };
-        let retained = record.and_then(|(_, bytes)| self.retain_record(&source, "xcf.text", "xcf_text_configuration", bytes));
-        let (disposition, reason, summary) = match mapping {
-            Mapping::Converted { .. } => (
-                Disposition::NativeApproximation,
-                Reason::NativePolicy,
-                "Editable native text keeps the saved raster appearance. Native text layout applies after editing.".into(),
-            ),
-            Mapping::Missing => (Disposition::SkippedNonessential, Reason::MissingMapping, "The layer was imported as its saved pixels.".into()),
-            Mapping::Preserved { reason, source_reason } => {
-                let disposition = if retained.is_some() { Disposition::RetainedUnapplied } else { Disposition::SkippedNonessential };
-                let policy = match source_reason {
-                    Some(StopReason::Malformed) => Reason::InvalidOptionalData,
-                    Some(StopReason::Unsupported) | None => Reason::NativeLimitation,
-                    Some(_) => Reason::RetentionLimit,
-                };
-                (disposition, policy, bounded_text(reason))
-            }
-        };
-        self.append(ConversionEntry {
-            feature_code: "xcf.text".into(),
-            source,
-            targets: vec![NativeTargetRef { layer_id: Some(layer.id), label: bounded_text(&layer.name), ..Default::default() }],
-            disposition,
-            reason,
-            source_description: "XCF text layer".into(),
-            native_description: summary,
-            attachments: retained.into_iter().collect(),
-        })
     }
 
     fn retain_record(&mut self, owner: &SourceItemRef, kind: &str, encoding: &str, raw: &[u8]) -> Option<u32> {

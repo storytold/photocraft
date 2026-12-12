@@ -407,8 +407,8 @@ fn automation_sync_and_worker_save_use_the_same_authorized_destination() {
 }
 
 #[test]
-fn imported_text_edits_follow_the_saved_xcf_naming_flag() {
-    for (flags, expected) in [(None, "Goodbye"), (Some(0u32), "Goodbye"), (Some(1u32), "Hello")] {
+fn imported_xcf_text_keeps_its_saved_name_and_rejects_type_edits() {
+    for flags in [None, Some(0u32), Some(1u32)] {
         let mut xcf = Wire(b"gimp xcf v003\0".to_vec());
         for value in [1, 1, 0] {
             xcf.word(value);
@@ -444,10 +444,28 @@ fn imported_text_edits_follow_the_saved_xcf_naming_flag() {
         let mut session = Session::new();
         let id = imported.document.layers[0].id;
         assert_eq!(imported.document.layers[0].name, "Hello", "import keeps the saved name");
+        assert!(imported.warnings.iter().any(|warning| warning.contains("without editable text")));
+        let saved = imported.document.layers[0].clone();
+        assert!(matches!(saved.content, photocraft_doc::LayerContent::Raster(_)));
         session.admit_import_with_initial_view(imported.document, None, imported.source_read_only, imported.initial_view);
+        assert!(session.execute("type.edit", json!({"layer": id.0, "text": "Goodbye"})).is_err());
+        assert_eq!(session.active().unwrap().doc.layer(id).unwrap(), &saved);
+    }
+}
+
+#[test]
+fn admitted_native_text_edits_follow_the_saved_naming_policy() {
+    for (keep_layer_name, expected) in [(false, "Goodbye"), (true, "Hello")] {
+        let mut document = Document::new("Native text", Size::new(64, 32), ColorMode::Rgb, SampleType::U8);
+        let text = photocraft_doc::TextLayer { text: "Hello".into(), font_family: "Inter".into(), keep_layer_name, ..Default::default() };
+        let layer = photocraft_doc::Layer::new("Hello", photocraft_doc::LayerContent::Text(text));
+        let id = layer.id;
+        document.layers.push(layer);
+        let mut session = Session::new();
+        session.admit_import_with_initial_view(document, None, true, None);
         session.execute("type.edit", json!({"layer": id.0, "text": "Goodbye"})).unwrap();
         let layer = session.active().unwrap().doc.layer(id).unwrap();
-        assert_eq!(layer.name, expected, "saved flags: {flags:?}");
+        assert_eq!(layer.name, expected, "keep layer name: {keep_layer_name}");
         assert!(matches!(&layer.content, photocraft_doc::LayerContent::Text(text) if text.text == "Goodbye"));
     }
 }

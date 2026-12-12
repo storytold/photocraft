@@ -1,7 +1,7 @@
 //! Maps shared source tiles to a private native surface. The importer publishes the
 //! surface only after the complete drawable is decoded.
 
-use craft_xcf::samples::{SourceSample, SourceTile};
+use craft_xcf::samples::{SourceSample, SourceTile, TileOrigin};
 use craft_xcf::{Error, Result};
 use photocraft_color::{PixelFormat, SampleType};
 use photocraft_geom::Rect;
@@ -18,6 +18,8 @@ pub(super) struct TileWriter<'a> {
     f32_words: Vec<[u8; 4]>,
     admitted: bool,
     clamped: bool,
+    assumed_transfer: bool,
+    synthesized: bool,
 }
 
 impl<'a> TileWriter<'a> {
@@ -33,11 +35,15 @@ impl<'a> TileWriter<'a> {
             f32_words: Vec::new(),
             admitted: false,
             clamped: false,
+            assumed_transfer: false,
+            synthesized: false,
         }
     }
 
     pub(super) fn write(&mut self, tile: SourceTile<'_>) -> Result<()> {
         let source = tile.drawable;
+        self.assumed_transfer |= source.transfer_is_assumed;
+        self.synthesized |= tile.origin == TileOrigin::SynthesizedZero;
         let channels = self.surface.channels();
         let expected = source.channels + 2 * usize::from(source.indexed) + usize::from(self.opaque);
         if expected != channels {
@@ -115,6 +121,21 @@ impl<'a> TileWriter<'a> {
             self.clamped |= clamp_f32_coverage(self.f32_words.chunks_exact_mut(channels).filter_map(<[_]>::last_mut));
         }
         self.surface.try_write_interleaved(rect, self.f32_words.as_flattened()).map_err(|error| Error::Invalid(error.to_string()))
+    }
+
+    /// Report each assumption once across the image, after the drawable has decoded.
+    pub(super) fn finish_with_warnings(self, budget: &mut usize, warnings: &mut super::Warnings) -> (Surface, bool) {
+        if self.assumed_transfer {
+            if self.coverage {
+                warnings.note("The transfer curve for mask or channel data is unknown. PhotoCraft used the sample values directly as coverage.");
+            } else {
+                warnings.note("The transfer curve for some layer data is unknown. PhotoCraft used the image color profile.");
+            }
+        }
+        if self.synthesized {
+            warnings.note("An XCF image level had no stored tiles. PhotoCraft filled its samples with zeros.");
+        }
+        self.finish(budget)
     }
 
     pub(super) fn finish(mut self, budget: &mut usize) -> (Surface, bool) {
