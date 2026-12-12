@@ -543,6 +543,39 @@ pub const PAPERS: &[(&str, f64, f64)] = &[
     ("4cut", 720.00, 864.57),
 ];
 
+/// The name the Print dialog's Paper menu shows for the built-in paper `name` (a key of [`PAPERS`]), `None` for
+/// another name. A saved paper preset may not take one of these, so the menu never lists two papers under one name.
+pub fn paper_label(name: &str) -> Option<&'static str> {
+    Some(match name {
+        "letter" => "Letter",
+        "legal" => "Legal",
+        "tabloid" => "Tabloid",
+        "a3" => "A3",
+        "a4" => "A4",
+        "a5" => "A5",
+        "a6" => "A6",
+        "4x6" => "4 × 6 in",
+        "5x7" => "5 × 7 in",
+        "postcard" => "はがき (100 × 148 mm)",
+        "double-postcard" => "往復はがき (148 × 200 mm)",
+        "b5" => "JIS B5 (182 × 257 mm)",
+        "b4" => "JIS B4 (257 × 364 mm)",
+        "l" => "L判 (89 × 127 mm)",
+        "2l" => "2L判 (127 × 178 mm)",
+        "kg" => "KG判 (102 × 152 mm)",
+        "6cut" => "六切 (203 × 254 mm)",
+        "4cut" => "四切 (254 × 305 mm)",
+        _ => return None,
+    })
+}
+
+/// Whether `name` names a built-in paper: its key, an alias, or the label the Paper menu shows for it, ignoring case,
+/// spaces and punctuation as [`paper_size`] does.
+pub fn is_built_in_paper_name(name: &str) -> bool {
+    let n = normalize_paper(name);
+    paper_size(name).is_some() || (!n.is_empty() && PAPERS.iter().filter_map(|p| paper_label(p.0)).any(|label| normalize_paper(label) == n))
+}
+
 /// Japanese customary names and other spellings for the papers in [`PAPERS`], matched after
 /// [`normalize_paper`]: `はがき` is `postcard`, `L判` is `l`, `JIS B5` is `b5`, and so on.
 const PAPER_ALIASES: &[(&str, &str)] = &[
@@ -904,6 +937,9 @@ fn print_image(doc: &Document, p: &Value, cmd: &str) -> Result<(PrintImage, Valu
     Ok((PrintImage { width: d.size.width, height: d.size.height, channels: k, data, icc }, info))
 }
 
+/// A paper must be larger than this on each side, in points (half an inch).
+pub const MIN_PAPER_SIDE: f64 = 36.0;
+
 fn paper(p: &Value, cmd: &str) -> Result<(f64, f64)> {
     let (w, h) = match p.get("paper") {
         None => (612.0, 792.0),
@@ -913,7 +949,7 @@ fn paper(p: &Value, cmd: &str) -> Result<(f64, f64)> {
         Some(Value::Array(a)) if a.len() == 2 => (a[0].as_f64().unwrap_or(0.0), a[1].as_f64().unwrap_or(0.0)),
         _ => return Err(bad(cmd, "paper is a name or [width, height] in points")),
     };
-    if !(w > 36.0 && h > 36.0) {
+    if !(w > MIN_PAPER_SIDE && h > MIN_PAPER_SIDE) {
         return Err(bad(cmd, "paper is too small"));
     }
     Ok(if p.get("orientation").and_then(Value::as_str) == Some("landscape") { (h.max(w), w.min(h)) } else { (w, h) })

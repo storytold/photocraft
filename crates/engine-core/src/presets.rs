@@ -96,6 +96,8 @@ pub struct PresetState {
     pub recent_documents: Vec<crate::document_preset_cmds::DocumentSettings>,
     /// File › Export › Export As: named export configurations.
     pub export_presets: Vec<crate::export_preset_cmds::ExportPreset>,
+    /// File › Print › Paper: the user's named paper sizes.
+    pub paper_presets: Vec<crate::paper_preset_cmds::PaperPreset>,
     pub clone: clone_source::CloneSources,
     /// The user defaults "Make Default" in the Layer Style dialog saves
     /// (effect kind → param set); "Reset to Default" restores them.
@@ -126,6 +128,7 @@ impl Default for PresetState {
             documents: Vec::new(),
             recent_documents: Vec::new(),
             export_presets: Vec::new(),
+            paper_presets: Vec::new(),
             clone: Default::default(),
             layer_defaults: BTreeMap::new(),
             swatches: craft::color_ui::palette::default_swatches(),
@@ -163,6 +166,8 @@ struct Persisted {
     recent_documents: Option<Value>,
     #[serde(default)]
     export_presets: Option<Value>,
+    #[serde(default)]
+    paper_presets: Option<Value>,
     #[serde(default)]
     custom_shapes: Option<Vec<crate::edit_menu_cmds::CustomShape>>,
     #[serde(default)]
@@ -239,6 +244,7 @@ impl PresetState {
             documents: Some(json!(self.documents)),
             recent_documents: Some(json!(self.recent_documents)),
             export_presets: Some(json!(self.export_presets)),
+            paper_presets: Some(json!(self.paper_presets)),
             custom_shapes: Some(s.edit_state.custom_shapes.clone()),
             layer_defaults: Some(self.layer_defaults.clone()),
             swatches: keep(&self.swatches, builtin.map(|b| &b.swatches)),
@@ -286,6 +292,8 @@ impl PresetsExt for Session {
         st.swatches = b.swatches.clone();
         // The file can't hold the null that selects the Default curve: no key selects it here.
         st.curves_preset = None;
+        // A settings file without paper presets (one written before they existed) has none.
+        st.paper_presets = Vec::new();
         self.load_presets_json(v);
         // A file with no presets at all (not an object) skips the loader's own sort: the built-in
         // set comes back sorted while the session's sort is on.
@@ -311,6 +319,7 @@ impl PresetsExt for Session {
             documents: take(&mut m, "documents"),
             recent_documents: take(&mut m, "recent_documents"),
             export_presets: take(&mut m, "export_presets"),
+            paper_presets: take(&mut m, "paper_presets"),
             custom_shapes: take(&mut m, "custom_shapes"),
             layer_defaults: take(&mut m, "layer_defaults"),
             swatches: {
@@ -392,6 +401,9 @@ impl PresetsExt for Session {
         }
         if let Some(e) = p.export_presets {
             st.export_presets = crate::export_preset_cmds::load(e);
+        }
+        if let Some(e) = p.paper_presets {
+            st.paper_presets = crate::paper_preset_cmds::load(e);
         }
         if let Some(d) = p.layer_defaults {
             st.layer_defaults = d;

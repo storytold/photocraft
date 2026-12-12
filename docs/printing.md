@@ -26,6 +26,22 @@ are aliases: `はがき`/`ハガキ`/`葉書`/`ポストカード`, `往復は�
 `L判`/`Lサイズ`/`L-size`, `2L判`, `KG判`, `六切`/`6切`, `四切`/`4切`. A size not in the table can be
 given as points (`[width, height]`), which is what the dialog's Custom row does.
 
+### Paper presets
+
+A custom size can be kept as a named paper preset. In the Print dialog choose Custom, type the
+size and a Preset Name, then press Save Paper Preset under the Preset Name box. Saved presets are
+listed in the Paper menu between the built-in papers and Custom, and are kept with the other
+presets in the preferences. With a saved preset chosen, Delete Paper Preset under the Paper menu
+removes it and leaves its size chosen as Custom; built-in papers show neither button. A preset
+prints as its `[width, height]`: `file.print` and recorded actions never depend on a preset being
+saved. A remembered size that matches a preset reopens as that preset; when several presets have
+that size, it reopens as the first of them in the Paper menu, which may not be the one you chose.
+
+Agents and scripts manage the presets with `file.print.paperPresets.list`, `.get`, `.save`
+(`{"name", "width", "height"}` in portrait points, each side more than 36 and at most 14400),
+`.rename` and `.delete`. A preset may not take a built-in paper's name, alias or Paper menu label
+(such as `4 × 6 in`), or `Custom`.
+
 ## Positioning the preview
 
 Drag the visible image on the paper to change Top and Left. Starting a drag switches Center
@@ -121,5 +137,9 @@ job went) and `pdf` (the page's path, only when `output` named one).
   `lp` taking the job when it is on the path; the IPP route when it is not (a child process
   with an empty path); the app's spooler when preferred, as the fallback without a printer, and
   skipped when a server is named; print to PDF untouched.
+- `crates/engine-core/src/cmd/paper_preset_cmds.rs`: paper presets saved, renamed, refused and
+  read back from the preferences; a preset's paper laid out by `file.print`.
+- `crates/ui-egui/src/dialogs/file_ui/custom_paper_tests.rs`: Save and Delete Paper Preset through
+  the real dialog, the preset in the Paper menu and a remembered size reopening as its preset.
 - `apps/photocraft/src/print_portal.rs`: the request path rule and the paper/copies seeding of
   the dialog (PWG names for the standard papers, millimetres for custom sizes).
