@@ -158,6 +158,9 @@ mod unchanged_edit_history_tests;
 mod vertical_mask_alt_drag_tests;
 
 #[cfg(test)]
+mod shift_click_while_editing_tests;
+
+#[cfg(test)]
 mod special_modes_overlay_tests;
 
 /// Enter Type mode with the byte range returned by the engine selected. A search is a view

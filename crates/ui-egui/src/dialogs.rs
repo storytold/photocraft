@@ -424,7 +424,7 @@ pub(crate) mod params {
                 dialog.answer_color(&row, colour);
             }
             if let Some(request) = path {
-                start_pick(app, ctx, id, request);
+                start_pick(app, ctx, id, file_forms::with_pick_defaults(key.as_deref(), request));
             }
             if let Some(request) = dropper {
                 canvas_input::arm_dropper(app, id, request.key);
@@ -560,6 +560,7 @@ pub(crate) const PROMPTS: &[PromptRow] = &[
     replace_vector_mask_prompt::answer,
     assign_profile_layers_alert::answer,
     convert_profile_adjustment_alert::answer,
+    convert_layers_filters_prompt::answer,
     mode_change_vibrance::answer,
     grayscale_mode_prompt::answer,
     preset_group_prompt::answer,
@@ -1078,6 +1079,9 @@ pub(crate) mod testing {
     }
 }
 
+pub(crate) mod convert_layers_filters_prompt;
+#[cfg(test)]
+mod convert_layers_filters_prompt_tests;
 mod convert_profile_adjustment_alert;
 #[cfg(test)]
 mod convert_profile_adjustment_alert_tests;

@@ -103,7 +103,8 @@ pub(super) fn layers(app: &mut PhotocraftApp, ui: &mut egui::Ui) {
     if filter != before {
         app.ui.layer_filter = filter;
     }
-    if out.hovered.is_some() {
+    // A replay reports no hover: only the real run's says where the pointer is, and a replay keeps the last one.
+    if out.requests_taken {
         app.hover_layer = out.hovered;
     }
     // Preview on Canvas When Reordering Layers: the move the release would make.
