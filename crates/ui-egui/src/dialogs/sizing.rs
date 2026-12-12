@@ -217,7 +217,7 @@ pub(crate) fn open(app: &mut PhotocraftApp, command: &str) -> Option<DialogId> {
     open_with(app, command, &Value::Null)
 }
 
-/// [`open`] with the `width`, `height`, `resolution` and `resample` of a recorded step applied, in pixels.
+/// [`open`] with the size in pixels and any recorded Image Size options.
 pub(crate) fn open_with(app: &mut PhotocraftApp, command: &str, params: &Value) -> Option<DialogId> {
     let prefs = app.session.prefs();
     let ur = &prefs.units_and_rulers;
@@ -263,7 +263,7 @@ pub(crate) fn open_with(app: &mut PhotocraftApp, command: &str, params: &Value) 
 fn seed(app: &mut PhotocraftApp, id: DialogId, image: bool, params: &Value) {
     let ctx = app.ctx().clone();
     // Resample first: it decides which fields take input.
-    let keys: &[&str] = if image { &["resample", "resolution", "width", "height"] } else { &["width", "height"] };
+    let keys: &[&str] = if image { &["resample", "resolution", "width", "height", "scaleStyles"] } else { &["width", "height"] };
     for key in keys {
         let Some(value) = params.get(*key) else { continue };
         let value = match (*key, value.as_str()) {
@@ -327,6 +327,7 @@ fn image_params(app: &PhotocraftApp, r: &ImageSizeResult) -> Value {
         "height": r.size.height,
         "resolution": resolution,
         "resample": r.resample.map_or("none", resample_key),
+        "scaleStyles": r.scale_styles,
     })
 }
 
@@ -385,9 +386,15 @@ fn finish(app: &mut PhotocraftApp, id: DialogId, command: &str, params: Option<V
 }
 
 #[cfg(test)]
+mod canvas_extension_greyed_tests;
+#[cfg(test)]
 mod canvas_size_readout_tests;
 #[cfg(test)]
 mod tests;
 
 #[cfg(test)]
 mod canvas_sticky_tests;
+
+#[cfg(test)]
+#[path = "image_size_scale_styles_tests.rs"]
+mod image_size_scale_styles_tests;
