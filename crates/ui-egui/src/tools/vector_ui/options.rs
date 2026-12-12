@@ -92,14 +92,8 @@ fn bar(app: &mut PhotocraftApp, ui: &mut egui::Ui, tool: Tool, open: &mut BarOpe
         Divider::vertical().show(ui);
     }
     // Direct Selection shares the Path Selection bar (#13219).
-    if matches!(tool, Tool::PathSelection | Tool::DirectSelection) && !crate::direct_select::active_paths(app).is_empty() {
-        path_operations_menu(app, ui);
-        Divider::vertical().show(ui);
-    }
-    if matches!(tool, Tool::PathSelection | Tool::DirectSelection) && target.is_none() {
-        if tool == Tool::PathSelection {
-            hint(ui, if app.ui.vector_mask_target { "Drag to move the targeted vector mask" } else { tl!("Drag to move the selected path") });
-        }
+    if matches!(tool, Tool::PathSelection | Tool::DirectSelection) {
+        path_selection_bar(app, ui, tool, target, open);
         return;
     }
     if tool == Tool::AddAnchorPoint {
@@ -183,6 +177,69 @@ fn bar(app: &mut PhotocraftApp, ui: &mut egui::Ui, tool: Tool, open: &mut BarOpe
         Divider::vertical().show(ui);
         super::alignment::shape_tool_option(app, ui);
     }
+}
+
+/// The Path Selection bar, in the reference's order (#13808): the selected shape layer's cells (Fill, Stroke, stroke
+/// width, stroke type), then the Path operations button, then Align Edges, the gear and Constrain Path Dragging. With
+/// no shape layer selected, or with a saved path targeted, stroke width and stroke type show greyed and empty in
+/// place of the shape's cells. Direct Selection draws the same bar (#13219) without the last three controls and the
+/// hint.
+fn path_selection_bar(app: &mut PhotocraftApp, ui: &mut egui::Ui, tool: Tool, target: Option<photocraft_doc::LayerId>, open: &mut BarOpen) {
+    let saved_path = matches!(super::path_ops::target_path(app), Some((crate::direct_select::PathRef::Saved(_), _)));
+    let shape = target.filter(|_| !saved_path);
+    if shape.is_some() {
+        // Path Selection edits the selected shape layer: the Shape tools' Path mode isn't its to show or change.
+        let mut mode = VectorMode::Shape;
+        VectorModeSelect::new(Bind::bound(&mut mode), &SHAPE_ONLY).show(ui);
+        Divider::vertical().show(ui);
+        crate::shape_options::options_bar(app, ui, tool, true);
+    } else {
+        greyed_stroke_cells(ui);
+    }
+    if !crate::direct_select::active_paths(app).is_empty() {
+        Divider::vertical().show(ui);
+        path_operations_menu(app, ui);
+    }
+    if tool != Tool::PathSelection {
+        return;
+    }
+    Divider::vertical().show(ui);
+    path_selection_cells(app, ui, target, open);
+    if target.is_none() {
+        Divider::vertical().show(ui);
+        hint(ui, if app.ui.vector_mask_target { "Drag to move the targeted vector mask" } else { tl!("Drag to move the selected path") });
+    }
+}
+
+/// Stroke width and stroke type with no shape to show: greyed, the width empty and the type showing no stroke.
+fn greyed_stroke_cells(ui: &mut egui::Ui) {
+    let words = craft::ui::runtime::env::Env::of(ui).words::<fw::ShapeWords>();
+    Row::new().enabled(false).show(ui, |ui, _| {
+        let side = SideLabel::new().kind(craft::ui::contract::LabelKind::Hidden);
+        let _ = Field::new(words.stroke_width.clone()).id_salt("stroke-width-greyed").side(side).show(ui, |ui, _| {
+            let _ = NumberField::new(words.stroke_width.clone(), Bind::given(None)).unit_kind(UnitKind::Pixels).show(ui);
+        });
+        let _ = craft::draw::ui::StrokeButton::new(words.stroke_style.clone(), Bind::given(craft::draw::ui::StrokeStyle::default()), Bind::given(false))
+            .stroked(false)
+            .show(ui);
+    });
+}
+
+/// The Path Selection bar's Align Edges, Path Options gear and Constrain Path Dragging, in that
+/// order after the path menus (#13279). Align Edges shows and edits the selected shape layer's
+/// flag; it is greyed with no shape layer selected, or while a saved path, the work path or a
+/// vector mask is the target. The gear edits the Pen's Path Options, the overlay's line thickness
+/// and colour. Constrain Path Dragging only stores its value: its effect was not measured.
+fn path_selection_cells(app: &mut PhotocraftApp, ui: &mut egui::Ui, target: Option<photocraft_doc::LayerId>, open: &mut BarOpen) {
+    let live = target.filter(|id| {
+        matches!(super::path_ops::target_path(app), Some((crate::direct_select::PathRef::Layer(t), _)) if t == id.0)
+            && super::path_ops::targeted_vector_mask(app).is_none()
+    });
+    super::alignment::option(app, ui, live, false, live.is_some());
+    // PLAN: `PathOptionsOutput::pick_color` (key PATH_OPTIONS_COLOR_KEY) is answered by the owner of the colour picker dialog.
+    let _ = PathOptionsPopover::new(label(tl!("Set additional pen and path options")), bind_tracked!(app.ui.tool_options => path_options))
+        .show(ui, &mut open.path_options);
+    Checkbox::new(bind_tracked!(app.ui.tool_options => path_constrain_dragging)).label(label(tl!("Constrain Path Dragging"))).show(ui);
 }
 
 /// The Pen, Freeform Pen and Curvature Pen bar.
