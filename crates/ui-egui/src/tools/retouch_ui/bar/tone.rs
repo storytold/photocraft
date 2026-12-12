@@ -36,7 +36,7 @@ fn painting_modes() -> Vec<Entry<BlendMode>> {
 
 /// The options of Dodge and Burn.
 pub(super) fn dodge_burn(ui: &mut egui::Ui, app: &mut PhotocraftApp) -> Option<RangeAlert> {
-    let (tone_range, exposure, protect) = bind_tracked!(app.ui.tool_options => tone_range, exposure, protect_tones);
+    let (tone_range, exposure) = bind_tracked!(app.ui.tool_options => tone_range, exposure);
     let ranges = string_entries(&[("shadows", tl!("Shadows")), ("midtones", tl!("Midtones")), ("highlights", tl!("Highlights"))]);
     choose(ui, tl!("Range"), tone_range, &ranges, true, Some(tl!("Painting Mode")));
     // Whole numbers 1..100 with the range alert and a slider arrow; Dodge shares the field (#12669).
@@ -58,6 +58,8 @@ pub(super) fn dodge_burn(ui: &mut egui::Ui, app: &mut PhotocraftApp) -> Option<R
         .show(ui);
     let mut key = angle.events.iter().find_map(|event| crate::history_keys::coalesce("brush", event));
 
+    // Bound after the Airbrush toggle, which takes the whole app.
+    let protect = bind_tracked!(app.ui.tool_options => protect_tones);
     check(ui, tl!("Protect Tones"), protect, true, Some(tl!("Minimizes clipping in shadows and highlights, and keeps colors from shifting hue")));
 
     let pressure = ToggleButton::new(tl!("Always use pressure for size"), Bind::given(brush.pressure_size))
