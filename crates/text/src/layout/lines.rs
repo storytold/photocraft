@@ -144,20 +144,16 @@ fn collect_kern_slots(line: &Line<'_>, para: &Para<'_>) -> Vec<KernSlot> {
         // Each cluster's own scale: styles that differ only in horizontal scale (applied after
         // shaping) share a shaping run, and their glyphs are drawn at their own scales. A
         // ligature's later characters go with its glyph, drawn at its first character's scale.
-        let mut ligature_scale = 1.0;
-        let scales: Vec<(usize, f32)> = run
-            .clusters()
-            .map(|c| {
-                if !c.is_ligature_continuation() {
-                    ligature_scale = cluster_scale(env.styles, &c);
-                }
-                (c.text_range().start, ligature_scale)
-            })
-            .collect();
+        // In visual order a ligature's start comes before its continuations in either direction
+        // (Parley lists an RTL run's continuations before their start in logical order).
         let hidden = (!env.wraps).then(|| hidden_clusters(run, para));
+        let mut ligature_scale = None;
         for c in run.visual_clusters() {
-            let start = c.text_range().start;
-            let hs = scales.binary_search_by_key(&start, |s| s.0).ok().and_then(|i| scales.get(i)).map_or_else(|| cluster_scale(env.styles, &c), |s| s.1);
+            let hs = match ligature_scale {
+                Some(hs) if c.is_ligature_continuation() => hs,
+                _ => cluster_scale(env.styles, &c),
+            };
+            ligature_scale = Some(hs);
             let mut gl = c.glyphs();
             let first = gl.next().map(|g| g.id);
             let last = gl.last().map(|g| g.id).or(first);

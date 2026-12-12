@@ -479,6 +479,40 @@ fn point_alignment_scales_a_ligature_by_its_first_character() {
     }
 }
 
+/// A right-to-left ligature's later characters count at its scale too. Parley lists an RTL
+/// run's clusters with a ligature's continuations before its start, so taking the scale in that
+/// order gave Arabic lam-alef ("لا", one glyph) at 50% a continuation at the previous scale: the
+/// line and caret stops came out wider than the glyph, which then fell short of a right anchor.
+#[test]
+fn point_alignment_scales_a_right_to_left_ligature() {
+    let mut e = TextEngine::with_system_fonts();
+    let style = |family: &str, hs: f32| CharStyle { font_family: family.into(), size_pt: 40.0, horizontal_scale: hs, ..Default::default() };
+    let one_glyph = |e: &mut TextEngine, family: &str| {
+        let l = e.layout(&runs_of("لا", &[(2, style(family, 1.0))]), 72.0);
+        (l.glyphs.len() == 1 && l.glyphs[0].id != 0).then_some(l)
+    };
+    let Some((family, full)) =
+        ["DejaVu Sans", "Noto Sans Arabic", "Segoe UI", "Arial", "Tahoma"].into_iter().find_map(|f| one_glyph(&mut e, f).map(|l| (f, l)))
+    else {
+        eprintln!("skipping: no font here draws lam-alef as one glyph");
+        return;
+    };
+    let style = |hs: f32| style(family, hs);
+    let width = full.lines[0].x1 - full.lines[0].x0;
+    for align in [TextAlign::Left, TextAlign::Right] {
+        let l = e.layout(&with_para(runs_of("لا", &[(2, style(0.5))]), ParagraphStyle { align, ..Default::default() }), 72.0);
+        assert_eq!(l.glyphs.len(), 1, "{align:?}: still one glyph");
+        let ln = &l.lines[0];
+        assert!((ln.x1 - ln.x0 - width * 0.5).abs() < 0.01, "{align:?}: half as wide: {ln:?} vs {width}");
+        let carets: f32 = l.clusters.iter().map(|c| c.advance).sum();
+        assert!((carets - width * 0.5).abs() < 0.01, "{align:?}: caret stops span the glyph: {carets} vs {width}");
+        if align == TextAlign::Right {
+            let end = l.glyphs[0].x + width * 0.5;
+            assert!(end.abs() < 0.01 && ln.x1.abs() < 0.01, "ends at the anchor: {end} {ln:?}");
+        }
+    }
+}
+
 #[test]
 fn rtl_text_is_reordered() {
     let mut e = TextEngine::new();
