@@ -615,13 +615,20 @@ fn block_brush(b: BrushSettings, p: &Value) -> Result<BrushSettings> {
         None => 1.0,
         Some(v) => v.as_f64().filter(|z| z.is_finite() && *z > 0.0).ok_or_else(|| bad("paint.pencil", "`zoom` must be a positive number"))?,
     };
+    let size = block_size(zoom);
     Ok(BrushSettings {
-        size: block_size(zoom),
+        size,
         aliased: true,
         square: true,
         pressure_size: false,
         pressure_opacity: false,
-        spacing: 0.25,
+        // One dab per screen pixel along the segment (at least one per document pixel when zoomed in) sweeps the
+        // square with edges straight to the pixel (#17666); a 4 px step steps them. A step of a whole document
+        // pixel at any zoom would stamp a zoomed-out square (up to 100 px, 10,000 pixels a dab) once per
+        // document pixel of path, many times slower, so the step grows with the square: `size / 16` document
+        // pixels, a screen pixel. The walker's `end_step` (#17667) puts the last dab on the segment's end, so
+        // the full square is there.
+        spacing: (1.0 / size).clamp(1.0 / BLOCK_SCREEN_PX as f32, 0.25),
         color: b.color,
         color_cmyk: b.color_cmyk,
         background: b.background,
@@ -2104,6 +2111,10 @@ mod brush_bitmap_threshold_tests;
 #[cfg(test)]
 #[path = "../pencil_color_channel_grey_tests.rs"]
 mod pencil_color_channel_grey_tests;
+
+#[cfg(test)]
+#[path = "../eraser_block_sweep_tests.rs"]
+mod eraser_block_sweep_tests;
 
 #[cfg(test)]
 #[path = "../eraser_block_smoothing_tests.rs"]
