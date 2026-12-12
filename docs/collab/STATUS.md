@@ -2,6 +2,37 @@
 
 Раздел 5 — хронология (новое сверху). Один датированный раздел на проход, ≤30 строк.
 
+## 5.26 — 2026-12-12 — live-сессия в `photocraft-web` за feature `collab`
+
+- Ветка `collab/web-wiring` от truth `85096977e7`: feature `collab` →
+  optional `photocraft-collab-adapter` (path, wasm-половина target-gated).
+  Без флага сборка и поведение не меняются, optional-зависимость не компилируется.
+- `collab.rs`: `?host=parent&room=&author=` (+`relay=`/`ws=`, `role=viewer`)
+  → `SessionQuery`; `relay_url` = `wss://<host>/collab/<room>/session?peer=…`
+  или явная база; автор → relay-safe peer (ASCII, ≤64, хеш) и стабильный
+  `Actor`. `?room=` без флага игнорируется с логом.
+- `Lane` над `WebSocketLink`+`BrowserSession`: join при открытом документе,
+  observer движка → `diff` → очередь (64), доставки показываются только при
+  пустой очереди, применение через `Session::edit("collab.remote")` с
+  подавлением observer'а; presence по активному слою и `ParticipantsPanel`;
+  reconnect (3), различение `Offline`/`Stale`/`Resync`; статус и участники —
+  в верхней полосе страницы. Per-user undo на клавише ещё не подключён.
+- Конформанс: `examples/browser_ws_conformance` дополнительно проверяет
+  presence-панель (alice в панели bob, self-row); native — два профиля через
+  `BridgedLink`, `PASS … head=2`.
+- Гейты на `agents` (head `492b5c1d5d`): `cargo xtask ci` — fmt, egui-fork,
+  clippy, layers, panel-commands, test-binaries, script-hosts, scorecard
+  зелёные; `test` падает на 24 тестах в файлах, побайтно равных `origin/main`:
+  `camera_raw_scope` — `/tmp` хоста занят на 94% (scratch paused),
+  i18n/palette/text — каталоги `/home/markin/craft-i18n` новее пина,
+  `mcp_wait` — память. Изолированно: web 31/31, адаптер 105/105, `xtask wasm`
+  22 крейта + heif, `cargo check --features collab --target wasm32` для web.
+  Форк-CI — 422.
+- Доставка truth: merge `collab/web-wiring` → `collab/integration`
+  `97c51fee76`, push в форк (`ls-remote` совпал); #16984/#16985/#21782 —
+  MERGEABLE. `origin/main` ушёл на `693e20fe5a` (+132): `merge-tree` в truth
+  rc=0, `.github` дрейф трогает — отдельный пункт очереди, не этот инкремент.
+
 ## 5.25 — 2026-12-12 — дрейф `origin/main` 5ff182d254 (55 коммитов) сведён в truth 85096977e7
 
 - Truth `collab/integration` `cc41717eeb` → merge `origin/main` `5ff182d254`
@@ -652,20 +683,17 @@
 
 ## Next session
 
-Truth `collab/integration` `85096977e7`: дрейф `origin/main` `5ff182d254`
-(55 коммитов) сведён и запушен; гейт `cargo xtask ci` на `agents` — lint
-зелёные, nextest 22787/22790 (3 падения в неизменённых upstream-файлах:
-font-stack `ja` и `mcp_wait`-память), 2026-12-12.
+Truth `collab/integration` `97c51fee76` = `85096977e7` + `collab/web-wiring`
+(проводка live-сессии в `photocraft-web` за feature `collab`); гейт
+`cargo xtask ci` — lint зелёные, тесты падают только на host/upstream-дрейфе
+(`/tmp`, каталоги craft-i18n, `mcp_wait`), см. 5.26.
 
-0. Документный кодекс на конверте: structural-дельта (`Create` везёт `Layer`)
-   и join из компактного журнала (`Document`). Сейчас они отвергаются
-   `WireError::Unsupported`; нужен общий `craft-crdt`/`craft-libs#160`, чтобы
-   отправить их, не меняя документную половину.
-1. Сверить с контрактами `craft-crdt` (#345) и `craft-libs#160`, когда они
-   появляются в пине; заменить локальный seam на общий.
-2. Замеры §2 сделаны (5.22): `Patch` штриха — один кадр 308 КиБ,
-   `Document::clone` 31 µs (все тайлы по `Arc`), 100 МП compose 0.5–0.8 с,
-   digest Linux=Windows x86-64. Повторять не нужно; MSVC/macOS/ARM — при
-   появлении такого CI.
-3. Проводка в `apps/photocraft-web`: `WebSocketLink` + `BrowserSession` за
-   feature flag, sync-CI кабинета; TLS и подпись идентичности — на стороне хоста.
+0. Дрейф `origin/main` `693e20fe5a` (+132, `merge-tree` в truth rc=0):
+   merge, `.github` вернуть к `fork/main`, гейт — отдельный проход.
+1. Документный кодекс на конверте: structural-дельта (`Create` везёт `Layer`)
+   и join из компактного журнала (`Document`) — нужен
+   `craft-crdt`/`craft-libs#160`.
+2. Проводка: per-user undo адаптера на клавишу, host-bridge §6 (`session`,
+   `wsUrl`, `token`), endpoint кабинета; TLS/подпись — на стороне хоста.
+3. Контракты `craft-crdt` #345 / `craft-libs` #160 в пине → заменить локальный
+   seam; замеры §2 (5.22) не повторять.

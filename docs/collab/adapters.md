@@ -408,6 +408,39 @@
   read-back `ls-remote` совпал. Форк-CI 422 — пункт
   `photocraft-fork-ci-actions-disabled`; прогон вспомогательный (house rule 33).
 
+## Десятый инкремент (2026-12-12, `collab/web-wiring` `492b5c1d5d`, truth `97c51fee76`)
+
+- `apps/photocraft-web`: feature `collab` включает optional
+  `photocraft-collab-adapter` (path) и его wasm-половину; без флага страница —
+  прежний single-user редактор, optional-зависимость не компилируется.
+- `collab.rs`: `SessionQuery::parse` читает `?host=parent&room=&author=`
+  (плюс `relay=`/`ws=`, `role=viewer`), `relay_url` даёт
+  `wss://<host>/collab/<room>/session?peer=…` или явную базу; автор
+  превращается в relay-safe peer (ASCII, ≤64, короткий хеш) и стабильный
+  `Actor`. `?room=` без флага — лог и обычный single-user запуск.
+- `Lane`: `WebSocketLink` + `BrowserSession` поверх открытого документа;
+  `Session::add_edit_observer` → `diff` → ограниченная очередь (64), доставки
+  показываются только при пустой очереди (несent локальная правка не теряется),
+  применение — `Session::edit("collab.remote")` с подавлением observer'а;
+  presence по активному слою, `ParticipantsPanel`; reconnect (3 попытки),
+  `Offline`/`Stale`/`Resync` различаются; строка статуса и участники — в
+  верхней полосе страницы, над панелью предупреждений о пресетах.
+- Конформанс: `examples/browser_ws_conformance` (native — два профиля через
+  `BridgedLink`) дополнительно проверяет presence-панель: alice видна в
+  панели bob, self-row на месте; `PASS two browser profiles over one WebSocket
+  room: head=2`. wasm32-половина (`run`, два контекста Chromium) не менялась.
+- Границы: per-user undo адаптера не на клавише — обычный undo движка идёт
+  edit-ом и уходит операцией; endpoint кабинета (`/collab/<room>/session`) —
+  наш контракт до появления `wsUrl`/`token` в host-bridge §6; TLS и подпись
+  идентичности остаются на стороне кабинета.
+- Гейты (`agents`, 2026-12-12, head `492b5c1d5d`): `cargo xtask ci` — fmt,
+  egui-fork, clippy, layers, panel-commands, test-binaries, script-hosts,
+  scorecard зелёные; `test` падает только в файлах, побайтно равных
+  `origin/main` (`/tmp` хоста 94%, каталоги `/home/markin/craft-i18n` новее
+  пина, `mcp_wait`-память). Изолированно: web 31/31, адаптер 105/105,
+  `xtask wasm` 22 крейта + heif, `check --features collab` wasm32 ok, пример
+  `PASS … head=2`. Форк-CI — 422 (пункт в очереди).
+
 ## Что осталось до Phase 1 (по возрастанию цены)
 
 | шаг | где |
