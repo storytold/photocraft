@@ -1,5 +1,6 @@
 pub(super) mod alt_grab;
 pub(super) mod blend_keys;
+pub(crate) mod gradient_enter;
 pub mod hold_keys;
 pub mod nudge_bundle;
 pub(super) mod opacity_keys;
