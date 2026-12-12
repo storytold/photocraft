@@ -1099,7 +1099,7 @@ fn reset_character(s: &mut Session, p: &Value) -> Result<Value> {
     let size = match p.get("size") {
         None | Some(Value::Null) => photocraft_doc::text::CharStyle::default().size_pt,
         Some(v) => match v.as_f64() {
-            Some(pt) if pt.is_finite() && (crate::type_cmds::TYPE_SIZE_MIN_PT..=crate::type_cmds::TYPE_SIZE_MAX_PT).contains(&pt) => pt as f32,
+            Some(pt) if crate::type_cmds::type_size_in_range(pt) => pt as f32,
             _ => return Err(bad(format!("size must be between {} and {} pt", crate::type_cmds::TYPE_SIZE_MIN_PT, crate::type_cmds::TYPE_SIZE_MAX_PT))),
         },
     };
@@ -1271,7 +1271,7 @@ pub fn specs() -> Vec<CommandSpec> {
             "type.resetCharacter",
             "Reset Character",
             &[],
-            r##"{"layer":id? or "layers":[id,…]? (default selected Type layers),"size":pt? (0.1..=1296, the Type tool's size option; default 12)} (every character setting back to its default; Sharp anti-aliasing as a second state when it changes)"##,
+            r##"{"layer":id? or "layers":[id,…]? (default selected Type layers),"size":pt? (0.01..=1296, the Type tool's size option; default 12)} (every character setting back to its default; Sharp anti-aliasing as a second state when it changes)"##,
             has_format_target,
             reset_character
         ),
