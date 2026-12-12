@@ -805,9 +805,10 @@ fn run_move(doc: &mut Document, sel: &Surface, plan: &Plan, p: &Value, ctx: &cra
             let src = if src.is_empty() { plan.area } else { src };
             let source = read(doc, plan.target, p, src)?;
             // The edge band's colour is mixed by alpha, so transparent neighbours add none (#20993 review).
+            // Without alpha it is the content's own resample, so `land_at` uses the content.
             let band_colour = if plan.structure >= 3 {
-                let alpha = alpha_index(&crate::channel_cmds::target_surface(doc, plan.target.id, p)?.0.format());
-                Some(resample_straight(&source, inv, win, alpha))
+                alpha_index(&crate::channel_cmds::target_surface(doc, plan.target.id, p)?.0.format())
+                    .map(|alpha| resample_straight(&source, inv, win, Some(alpha)))
             } else {
                 None
             };
