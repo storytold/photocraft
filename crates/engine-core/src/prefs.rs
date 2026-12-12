@@ -1987,13 +1987,10 @@ pub struct Preferences {
     pub use_legacy_channel_shortcuts: bool,
     pub menus: MenuCustomization,
     pub toolbar: ToolbarCustomization,
-<<<<<<< HEAD:crates/engine-core/src/prefs.rs
     /// Edit > Customize Save Dialog File Formats, in the user's order in each list.
     pub save_formats: save_formats::SaveFormats,
-=======
     /// The Count tool's next new group (#11767).
     pub count_group: CountGroupDefaults,
->>>>>>> refs/sm/14742:crates/engine/src/prefs.rs
     /// Edit › Check Spelling: words added to the dictionary ("Add").
     pub user_dictionary: Vec<String>,
     /// Saved layouts by name from before the framework's workspace set: read once, when the
