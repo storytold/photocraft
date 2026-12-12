@@ -195,6 +195,11 @@ fn invoke_early_commands(app: &mut PhotocraftApp, ctx: &egui::Context, id: &str,
     if id == "layer.frame.convert" && params.as_object().is_none_or(|o| o.is_empty()) {
         return Some(frame_convert_dialog(app, id));
     }
+    // Artboard from Group from the menu makes the Artboard tool current, its bar showing the new board, as in Photoshop
+    // (#14563). Run through the engine, an action or the control channel's command, the tool stays.
+    if id == "layer.new.artboardFromGroup" {
+        return Some(app.run(id, params.clone()).inspect(|_| crate::tool_memory::select(app, crate::state::Tool::Artboard)));
+    }
     // Row menus may name a layer. Confirmed fields and explicit automation/replay continue to
     // the engine; only the UI's empty or layer-only request asks for the dialog first.
     if id == "layer.new.frameFromLayers" && (params.is_null() || params.as_object().is_some_and(|p| p.keys().all(|key| key == "layer"))) {
@@ -691,10 +696,19 @@ pub(crate) fn invoke_unguarded(app: &mut PhotocraftApp, ctx: &egui::Context, id:
         "select.transformSelection" if params.as_object().is_none_or(|o| o.is_empty()) => {
             crate::transform_tool::begin_selection(app, ctx).map(|_| transform_reply(app))
         }
+        // With path components selected, Copy copies them, not the layer (#7321).
+        "edit.copy" if params.as_object().is_none_or(|o| o.is_empty()) && crate::path_components::copies(app) => crate::path_components::copy(app),
         "edit.paste" if app.session.active().is_some() && params.as_object().is_none_or(|o| o.is_empty()) => {
+            // An image copied in another app since the path components is newer: it is read first.
+            let read = app.import_os_clipboard();
+            // While a Copy job still runs, the pixels it makes are the newer copy: Paste waits for
+            // it (the busy error from the read) rather than pasting the older components.
+            if app.session.clipboard_busy().is_none() && crate::path_components::pastes(app) {
+                return crate::path_components::paste(app);
+            }
+            read?;
             // The engine centres on an active selection first. Without one, a visible in-app
             // copy keeps its origin and anything else is centred in the view.
-            app.import_os_clipboard()?;
             app.clip_read_for_paste = true;
             let external = app.clip_external;
             let visible = !external
@@ -711,6 +725,17 @@ pub(crate) fn invoke_unguarded(app: &mut PhotocraftApp, ctx: &egui::Context, id:
                 _ => json!({}),
             };
             app.run("edit.paste", p)
+        }
+        // Components copied after any pixels paste in place here too (they always paste in place);
+        // otherwise the engine's Paste in Place runs as before.
+        "edit.pasteSpecial.pasteInPlace" if app.session.active().is_some() && params.as_object().is_none_or(|o| o.is_empty()) => {
+            let read = app.import_os_clipboard();
+            if app.session.clipboard_busy().is_none() && crate::path_components::pastes(app) {
+                return crate::path_components::paste(app);
+            }
+            read?;
+            app.clip_read_for_paste = true;
+            app.run("edit.pasteSpecial.pasteInPlace", json!({}))
         }
         // Layer › New › Layer… (⇧⌘N) asks first, as in Photoshop; with params it runs as is.
         crate::new_layer_ui::COMMAND if params.as_object().is_none_or(|o| o.is_empty()) || crate::new_layer_ui::from_footer_request(&params) => {
@@ -854,8 +879,28 @@ fn invoke_type_command(app: &mut PhotocraftApp, ctx: &egui::Context, id: &str, p
             fire(ctx, CommandRef::new(EditCommands::SelectAll.id()), FireSource::Menu);
             Some(Ok(Value::Null))
         }
+        // Copy/Cut/Paste while the type editor holds the keyboard: the editor takes the framework's `EditCommands` itself
+        // (its copy hook keeps the character runs, #18251). Without the editor's focus (an options-bar combo, a panel) the
+        // engine paths below stay in charge, so an image or a copied layer still pastes.
+        "edit.copy" | "edit.cut" if app.ui.text_edit.is_some() && type_editor_has_focus(ctx) => {
+            use craft::ui::runtime::commands::{CommandSet, EditCommands, FireSource, fire};
+            let command = if id == "edit.cut" { EditCommands::Cut } else { EditCommands::Copy };
+            fire(ctx, CommandRef::new(command.id()), FireSource::Menu);
+            Some(Ok(Value::Null))
+        }
+        // Only a bare Paste: one with parameters (such as `as`) stays on the engine path.
+        "edit.paste" if app.ui.text_edit.is_some() && type_editor_has_focus(ctx) && params.as_object().is_none_or(|object| object.is_empty()) => {
+            use craft::ui::runtime::commands::{CommandSet, EditCommands, FireSource, fire};
+            fire(ctx, CommandRef::new(EditCommands::Paste.id()), FireSource::Menu);
+            Some(Ok(Value::Null))
+        }
         _ => None,
     }
+}
+
+/// Whether keyboard focus is on a framework text editor (the type editor is the one open while `text_edit` is set).
+fn type_editor_has_focus(ctx: &egui::Context) -> bool {
+    craft::ui::runtime::focus::focused_rec(ctx).is_some_and(|rec| rec.stop.text && !rec.stop.host)
 }
 
 fn type_command_target(app: &PhotocraftApp) -> Option<Value> {
@@ -973,6 +1018,16 @@ fn invoke_view_command(app: &mut PhotocraftApp, ctx: &egui::Context, id: &str, p
         // Edit › Assign Profile on a document with layers asks first (#14235).
         "edit.assignProfile" if params.as_object().is_none_or(|object| object.is_empty()) && crate::dialogs::assign_profile_layers_alert::asks(app) => {
             Some(Ok(dialog_reply(crate::dialogs::assign_profile_layers_alert::open(app))))
+        }
+        // Convert to Layers on a smart object with smart filters asks whether to keep them (#18469).
+        "layer.smartObjects.convertToLayers" if params.as_object().is_none_or(|object| object.is_empty()) => {
+            use crate::dialogs::convert_layers_filters_prompt::{Before, before};
+            before(app).map(|r| {
+                r.map(|b| match b {
+                    Before::Asked(id) => dialog_reply(id),
+                    Before::Ran(reply) => reply,
+                })
+            })
         }
         fl if crate::filter_dialog::has_dialog(fl) && params.as_object().is_none_or(|object| object.is_empty()) => {
             Some(crate::filter_dialog::open(app, fl).map(dialog_reply))

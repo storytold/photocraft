@@ -817,6 +817,8 @@ mod alpha_channel_swatch_pair_tests;
 #[cfg(test)]
 mod artboard_add_mode_tests;
 #[cfg(test)]
+mod artboard_from_group_tool_tests;
+#[cfg(test)]
 mod artboards_to_files_background_tests;
 #[cfg(test)]
 mod background_eraser_tolerance_field_tests;
@@ -1202,6 +1204,9 @@ mod options_bar_mode_wheel_tests;
 
 #[cfg(test)]
 mod options_bar_preset_picker_tests;
+
+#[cfg(test)]
+mod type_options_style_wheel_tests;
 
 #[cfg(test)]
 mod gradient_behind_mode_bar_tests;
