@@ -452,11 +452,12 @@ pub(super) fn stroke_params(app: &PhotocraftApp, d: &PaintStroke, points: &[Vec<
 }
 
 /// A ⇧-click line isn't smoothed, so it ends at the click whatever Catch-up on Stroke End is set
-/// to (#11887). Applied to the params of every painting tool's live preview and commit alike, so
-/// a retouching stroke's commit still takes the pixels its preview drew.
+/// to (#11887), and its joints stay sharp: Smoothing at 0 % would still round them (#2138).
+/// Applied to the params of every painting tool's live preview and commit alike, so a retouching
+/// stroke's commit still takes the pixels its preview drew.
 pub(crate) fn unsmoothed_line(p: &mut serde_json::Value, line: bool) {
     if line && let Some(o) = p.as_object_mut() {
-        o.insert("smoothing".into(), json!(0.0));
+        o.insert("smoothing".into(), json!(false));
     }
 }
 
