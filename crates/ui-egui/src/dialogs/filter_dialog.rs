@@ -209,6 +209,8 @@ pub const PREVIEWED: &[&str] = &[
     MATCH_COLOR,
     "image.adjustments.hdrToning",
     "image.mode.indexedColor",
+    // The pending table shows on the canvas, as Photoshop's Preview does (#14368).
+    "image.mode.colorTable",
     "image.mode.bitmap",
     "image.mode.duotone",
     "layer.matting.defringe",
@@ -249,7 +251,6 @@ pub fn has_dialog(command: &str) -> bool {
                 | "image.rotation.arbitrary"
                 | "view.proofSetup"
                 | "layer.layerStyle.globalLight"
-                | "image.mode.colorTable"
                 | "edit.definePattern"
                 | "select.convertToShape"
                 | "layer.new.artboardFromLayers"
@@ -1507,6 +1508,7 @@ pub(super) fn finish(
             crate::paint_mouse::select_defined_brush(app, previous);
         }
         report_file_errors(app, command, r);
+        crate::view_cmds::dialogs::photomerge_landed(app, &cmd, r);
         if command == "file.openExrParts"
             && let Some(path) = params["path"].as_str()
         {
