@@ -213,4 +213,14 @@ fn split_runs_keeps_one_texture_for_blends_and_group_opacity() {
         })
         .unwrap();
     assert!(!split(&app), "a group at half opacity keeps the single texture");
+    app.session
+        .edit("fill", |doc, _| {
+            let path = doc.path_of(a).unwrap();
+            let group = doc.layer_at_mut(&path[..path.len() - 1]).unwrap();
+            group.opacity = 1.0;
+            group.fill_opacity = 0.5;
+            Ok(())
+        })
+        .unwrap();
+    assert!(!split(&app), "a group at half Fill keeps the single texture");
 }

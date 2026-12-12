@@ -1068,11 +1068,11 @@ pub(super) fn split_runs(doc: &Document, ids: &[LayerId]) -> Option<SplitRuns> {
             _ => return None,
         }
     };
-    // A group's own opacity or mask applies once to what is inside it: split across textures it would apply to each,
-    // and overlapping pixels would take it twice.
+    // A group's own opacity, Fill or mask applies once to what is inside it: split across textures it would apply to
+    // each, and overlapping pixels would take it twice.
     for depth in 1..=parent.len() {
         let group = doc.layer_at(parent.get(..depth)?)?;
-        if group.opacity < 1.0 || group.mask.is_some() {
+        if group.opacity < 1.0 || group.fill_opacity < 1.0 || group.mask.is_some() {
             return None;
         }
     }
