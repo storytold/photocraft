@@ -104,7 +104,11 @@ pub(crate) fn open_gradient_stop(app: &mut PhotocraftApp, layer: LayerId, which:
 pub(crate) fn confirm_gradient_stop(app: &mut PhotocraftApp, target: &GradientStopTarget, picked: &PickedColor) -> Result<Value, String> {
     let rgb = picked.color.to_rgb_array();
     let Some(st) = app.session.active().filter(|st| st.doc.id == target.document) else { return Ok(Value::Null) };
-    if rgb == target.rgb || paint_of(&st.doc, target.layer, target.which).flatten().as_ref() != Some(&target.paint) {
+    // The system picker hands the opening colour back rounded to 8 bits: OK on it is no edit either. A finer
+    // pick (the built-in picker) that rounds to the same hex still is one.
+    let eight_bit = rgb.iter().all(|c| (c * 255.0 - (c * 255.0).round()).abs() < 1e-3);
+    let unchanged = rgb == target.rgb || (eight_bit && hex(rgb) == hex(target.rgb));
+    if unchanged || paint_of(&st.doc, target.layer, target.which).flatten().as_ref() != Some(&target.paint) {
         return Ok(Value::Null);
     }
     app.run(

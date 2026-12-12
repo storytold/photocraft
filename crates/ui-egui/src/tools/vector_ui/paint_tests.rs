@@ -964,3 +964,32 @@ fn a_gradient_fill_runs_from_the_foreground_to_the_background_colour() {
     assert_eq!(ends, [[1.0, 0.0, 0.0], [0.0, 0.0, 1.0]], "red to blue, not the tool's black to white");
     assert_eq!(h.state().ui.tool_options.shape_fill_color, [0.0, 0.0, 0.0, 1.0], "the solid fill colour is unchanged");
 }
+
+/// #19294 review: the system Color Picker hands the opening stop colour back rounded to 8 bits;
+/// OK on it adds no History step, while a finer pick that rounds to the same hex still edits the stop.
+#[test]
+fn ok_on_an_8_bit_rounding_of_the_stop_colour_is_no_edit() -> Result<(), String> {
+    use craft::color_ui::ui::{ColorPickerDialog, PickedColor};
+    use photocraft_doc::{Color, GradientStyle, LayerId};
+
+    let mut app = app("rgb", 8);
+    let created = app.run("shape.create", json!({"rect": [10, 10, 60, 50], "fill": "#336699"}))?;
+    let layer = LayerId(created["layer"].as_u64().ok_or("the shape has no layer id")?);
+    let gradient = Fill::gradient(vec![(0.0, Color::rgb(0.5, 0.25, 0.75)), (1.0, Color::WHITE)], 0.0, 1.0, GradientStyle::Linear, false);
+    photocraft_engine::vector_cmds::with_shape(&mut app.session, layer, "Test gradient", |shape, _| {
+        shape.fill = Some(gradient.clone());
+        Ok(())
+    })
+    .map_err(|error| error.to_string())?;
+    let pick = |app: &mut PhotocraftApp, rgb: [f32; 3]| -> Result<usize, String> {
+        let dialog = crate::shape_fill_ui::open_gradient_stop(app, layer, crate::shape_fill_ui::Paint::Fill, 0).ok_or("the stop picker did not open")?;
+        let picker = app.framework.dialogs.get_mut_by_id::<ColorPickerDialog>(dialog).ok_or("the picker is not open")?;
+        picker.set_color(PickedColor::rgb(Srgba::from_rgb_array(rgb)));
+        let before = history(app);
+        crate::dialogs::testing::confirm(app, dialog)?;
+        Ok(history(app) - before)
+    };
+    assert_eq!(pick(&mut app, [128.0 / 255.0, 64.0 / 255.0, 191.0 / 255.0])?, 0, "the 8-bit rounding of the stop is no edit");
+    assert_eq!(pick(&mut app, [0.501, 0.25, 0.75])?, 1, "a finer pick is one");
+    Ok(())
+}
