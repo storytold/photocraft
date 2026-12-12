@@ -1056,8 +1056,9 @@ fn aligned_offset_on(app: &PhotocraftApp, target: Option<(PathRef, &Path)>, offs
         LayerContent::Shape(sh) if sh.use_aligned_rendering => Some(sh),
         _ => None,
     });
-    // Align Edges off: no need to walk the outline on every drag frame.
-    let Some(shape) = shape else { return offset };
+    // Align Edges off, or an inverted path, which the renderer doesn't align either (`align_edges::aligned_path`): no
+    // need to walk the outline on every drag frame.
+    let Some(shape) = shape.filter(|_| !path.inverted) else { return offset };
     // The edges the renderer snaps: what the shape paints, its stroke's outer edge included (`align_edges`), so the
     // painted edge moves as far as the drag. With nothing painted, the outline.
     let Some((x0, y0)) = photocraft_vector::align_edges::painted_box(path, shape, photocraft_vector::DEFAULT_TOLERANCE)

@@ -158,6 +158,22 @@ fn a_drag_that_rounds_to_nothing_leaves_an_aligned_shape_alone() {
     assert!((got.0 - 10.4).abs() < 1e-9 && (got.1 - 20.4).abs() < 1e-9, "the shape stays: {got:?}");
 }
 
+/// The renderer doesn't align an inverted path (`align_edges::aligned_path`), so a drag of an inverted Align Edges shape
+/// keeps the pointer's travel (local CodeRabbit on #22806).
+#[test]
+fn a_move_of_an_inverted_aligned_shape_keeps_the_drag() {
+    let mut app = PhotocraftApp::new(photocraft_engine::Session::new(), crate::Services::default());
+    app.run("file.new", json!({"width": 200, "height": 100})).unwrap();
+    app.ui.tool = Tool::PathSelection;
+    let square = [[10.25, 20.25], [40.25, 20.25], [40.25, 40.25], [10.25, 40.25]];
+    let path = json!({"subpaths": [{"closed": true, "knots": square}], "inverted": true});
+    let r = app.run("shape.create", json!({"kind": "path", "path": path, "fill": "#2050c0", "useAlignedRendering": true})).unwrap();
+    let id = LayerId(r["layer"].as_u64().unwrap());
+    drag(&mut app, [20.0, 30.0], [21.0, 30.0]);
+    let got = bounds(&app, id);
+    assert!((got.0 - 11.25).abs() < 1e-9 && (got.1 - 20.25).abs() < 1e-9, "the shape moves 1 px right only: {got:?}");
+}
+
 /// With a raster layer active and nothing targeted, the readout shows the aligned distance of the shape the release
 /// picks and moves.
 #[test]
