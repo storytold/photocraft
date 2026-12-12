@@ -2,6 +2,40 @@
 
 Раздел 5 — хронология (новое сверху). Один датированный раздел на проход, ≤30 строк.
 
+## 5.29 — 2026-12-12 — per-user undo на клавишу и host-bridge §6 в web-проводке
+
+- Инкремент 11 (`collab/undo-hostbridge` `8e89dfbc9f`): в joined-комнате
+  Ctrl/Cmd+Z и Ctrl/Cmd+Y (или Shift+Ctrl/Cmd+Z) перехватываются до движка и
+  идут в per-user журнал автора (`BrowserSession::undo`/`redo`) новой
+  операцией; текстовые поля сохраняют свой undo (проверка фокуса). Без
+  комнаты и без feature `collab` клавиши и весь single-user режим не меняются.
+- Host-bridge §6 в query `?host=parent`: читаются `session`/`sessionId`,
+  `wsUrl` (плюс прежние `relay`/`ws`) и `token`; без `room` комната берётся
+  из session. `wsUrl` замещает endpoint кабинета
+  (`/collab/<room>/session`), `session=` едет в URL, `token` — нет и в лог не
+  попадает (ADR-0008; `Debug` редактирует его).
+- Состояние соединения, роль (Owner/Editor/Viewer) и размер комнаты теперь
+  выводятся в существующей строке статуса страницы через shell-слот
+  `Services::session_status`; отдельная верхняя полоса `browser_collab`
+  убрана. `lane::status_text` собирает эту строку.
+- Тест (host, без браузера): два `DocSession` над `MockRelay`; undo/redo
+  bob'а меняют только его поле и оставляют имя alice, затем undo alice
+  оставляет opacity bob'а. Плюс тесты разбора host-bridge и клавиш.
+- Дрейф: `origin/main` `73e239402d` (40 коммитов после `291245c491`) влит в
+  ветку; `.github` и `Cargo.lock` не менялись (диф пуст).
+- Гейт `agents` `cargo xtask ci` на `8e89dfbc9f`: lint (fmt, egui-fork,
+  clippy, layers, panel-commands, test-binaries, script-hosts, scorecard)
+  зелёные; `test` остановился на первом падении `mcp_wait` (память).
+  Полный повтор с `--no-fail-fast`: **23025/23032**, 7 падений, 95 skipped —
+  только host/env в файлах, побайтно равных `origin/main`: 1 `mcp_wait` и 6
+  `print_scale_range`/`print_size_link` (нет глифа «は», шрифты хоста).
+  `photocraft-web` в nextest exempt; изолированно web **34/34**, clippy
+  web+ui-egui `-D warnings`, wasm32 `check --features collab` — чисто.
+- Push — в `fork/collab/undo-hostbridge`; PR не открывался (truth ведёт
+  integrator). #16984/#16985/#21782 не тронуты.
+- Дальше — документный кодекс на конверте (structural + join из компактного
+  журнала) на `craft-crdt`/`craft-libs#160`.
+
 ## 5.28 — 2026-12-12 — дрейф `origin/main` 291245c491 (90 коммитов) сведён в truth 1fd7dac78d
 
 - Truth `collab/integration` `9b5aec6a56` → merge `origin/main` `291245c491`
@@ -743,9 +777,10 @@ lint зелёные, `test` падает только на host/env (9/22959).
 0. Документный кодекс на конверте: structural-дельта (`Create` везёт `Layer`)
    и join из компактного журнала (`Document`) — нужен
    `craft-crdt`/`craft-libs#160`.
-1. Проводка: per-user undo адаптера на клавишу, host-bridge §6 (`session`,
-   `wsUrl`, `token`), endpoint кабинета; TLS/подпись — на стороне хоста.
-2. Контракты `craft-crdt` #345 / `craft-libs` #160 в пине → заменить локальный
+1. Контракты `craft-crdt` #345 / `craft-libs` #160 в пине → заменить локальный
    seam; замеры §2 (5.22) не повторять.
+2. Host-bridge §6 outgoing: `photocraft:session-state`/`presence` в iframe
+   кабинета (вход `session`/`wsUrl`/`token` уже читается; TLS/подпись — на
+   стороне хоста).
 3. Дрейф `origin/main` — рутинный пункт: merge в truth, `.github` не менять
    (пин `fork/main`), гейт на `agents`, push ключом форка.
