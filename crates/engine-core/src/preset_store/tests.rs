@@ -487,6 +487,25 @@ fn folders_moved_into_other_folders_persist() {
     assert_eq!(folder(&t, "Kit Nib"), "Kit:Inks/Fine");
 }
 
+/// #10585: the remembered folder state of a set the loaded library doesn't have is dropped at attach; the sets of
+/// the stored actions and the session's own sets keep theirs.
+#[test]
+fn action_folder_preferences_of_missing_sets_are_dropped_at_attach() {
+    let mem = MemBackend::default();
+    let file = r#"{"version":1,"actions":[{"name":"Sharpen","steps":[],"set":"Kept.Set"}]}"#;
+    mem.files.lock().unwrap().insert(ACTIONS_FILE.into(), file.as_bytes().to_vec());
+    let mut s = crate::session();
+    s.edit_prefs(|prefs| {
+        for name in ["Kept.Set", "Empty.Set", "Gone.Set"] {
+            prefs.collapsed_action_sets.insert(name.into(), true);
+        }
+    });
+    s.execute("actions.newSet", json!({"name": "Empty.Set"})).unwrap();
+    s.attach_preset_store(open(Box::new(mem)));
+    let kept: Vec<&str> = s.prefs().collapsed_action_sets.keys().map(String::as_str).collect();
+    assert_eq!(kept, ["Empty.Set", "Kept.Set"]);
+}
+
 #[test]
 fn an_actions_file_that_failed_to_load_is_not_overwritten() {
     // e.g. written by a newer PhotoCraft: skipped on load, so recording an action must not replace it.
@@ -494,7 +513,11 @@ fn an_actions_file_that_failed_to_load_is_not_overwritten() {
     let newer = br#"{"version":2,"actions":[{"name":"Keep","steps":[]}]}"#.to_vec();
     mem.files.lock().unwrap().insert(ACTIONS_FILE.into(), newer.clone());
     let mut s = crate::session();
+    s.edit_prefs(|prefs| {
+        prefs.collapsed_action_sets.insert("Unread.Set".into(), true);
+    });
     s.attach_preset_store(open(Box::new(mem.clone())));
+    assert_eq!(s.prefs().collapsed_action_sets.get("Unread.Set"), Some(&true));
     s.execute("actions.record", json!({"name": "New"})).unwrap();
     s.execute("actions.stop", json!({})).unwrap();
     s.sync_preset_store();
