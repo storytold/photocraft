@@ -1301,6 +1301,27 @@ fn a_non_linear_step_releases_the_kept_source_mark() {
 }
 
 #[test]
+/// A non-linear record that is rolled back (a cancelled compound step) puts the kept source back on
+/// the later side, and it is kept again: listed, not a state to step forward to (#12844 review).
+fn rolling_back_a_non_linear_record_keeps_the_source_again() {
+    let mut h = History::new(50);
+    let mut cur = Arc::new(base());
+    edit(&mut h, &mut cur, "A", |d| d.name = "a".into());
+    edit(&mut h, &mut cur, "B", |d| d.name = "b".into());
+    cur = h.undo(cur).unwrap().0;
+    assert!(h.set_brush_source(2), "the later B row as the source");
+    let kept = h.row_id(2).unwrap();
+    edit(&mut h, &mut cur, "C", |d| d.name = "c".into());
+    h.non_linear = true;
+    edit(&mut h, &mut cur, "D", |d| d.name = "d".into());
+    assert!(!h.is_kept_source(kept));
+    cur = h.rollback().unwrap().0;
+    assert_eq!(cur.name, "c", "the record is taken back");
+    assert!(h.is_kept_source(kept), "B is kept again");
+    assert!(!h.can_redo(), "and is not a state to step forward to");
+}
+
+#[test]
 /// A grouped action may move the source to another row; the fold then releases the state the
 /// previous step kept only as a source, as choosing another source does (#12844 review).
 fn consolidating_a_group_that_moved_the_source_releases_the_kept_state() {

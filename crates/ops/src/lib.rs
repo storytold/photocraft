@@ -114,6 +114,9 @@ struct LastRecord {
     /// Their tiles are no longer counted; they are only held until the next change to the
     /// list, so a rollback can put them back where they were.
     evicted: Vec<(usize, HistoryState)>,
+    /// [`History::kept_source`] before it: a non-linear record releases the kept source, and a
+    /// rollback that moves that state back to the later side marks it again (#12844).
+    kept_source_before: Option<u64>,
 }
 
 /// The undo and redo states [`History::clear_states`] removed, and the History Brush source set
@@ -203,6 +206,7 @@ impl History {
         self.next_id = self.next_id.wrapping_add(1);
         self.undo.push_back(HistoryState { label: prev_label, doc: before.clone(), layers: prev_layers, visibility: prev_visibility, id: prev_id });
         let mut moved = 0;
+        let kept_source_before = self.kept_source;
         if self.non_linear {
             // `redo` holds the next state last; the list order is oldest first. Their tiles stay
             // counted: they only move from the redo side to the undo side.
@@ -230,7 +234,7 @@ impl History {
             }
             evicted.push((at, state));
         }
-        self.last_record = Some(LastRecord { before, moved, evicted, visibility_capture_before: self.visibility_capture.clone() });
+        self.last_record = Some(LastRecord { before, moved, evicted, visibility_capture_before: self.visibility_capture.clone(), kept_source_before });
     }
 
     /// Forget the later (redo) states a new step discards, except the one that is the History
@@ -673,7 +677,7 @@ impl History {
         if self.undo.len().saturating_add(held.evicted.len()) <= held.moved {
             return None;
         }
-        let LastRecord { moved, evicted, visibility_capture_before, .. } = self.last_record.take()?;
+        let LastRecord { moved, evicted, visibility_capture_before, kept_source_before, .. } = self.last_record.take()?;
         self.visibility_capture = visibility_capture_before;
         // Put each back where it was taken off, the last one taken off first.
         for (at, state) in evicted.into_iter().rev() {
@@ -686,6 +690,11 @@ impl History {
             // Tiles stay counted: they only move back to the redo side.
             let state = self.undo.pop_back()?;
             self.redo.push(state);
+        }
+        // A non-linear record released the kept source (#12844); back on the later side, and still
+        // the source, it is kept again, as before the record.
+        if kept_source_before.is_some_and(|id| self.brush_source == Some(id) && self.redo.iter().any(|state| state.id == id)) {
+            self.kept_source = kept_source_before;
         }
         let prev = self.undo.pop_back()?;
         if let Some(tiles) = &mut self.tiles {
