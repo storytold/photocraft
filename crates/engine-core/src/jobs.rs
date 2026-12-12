@@ -713,7 +713,9 @@ pub struct Jobs {
     inline: Option<JobCtx>,
     /// The next spawned Batch worker may pause on a Stop For Errors failure and ask the
     /// desktop ([`Session::set_batch_failure_questions`], #13667).
-    batch_failure_questions: bool,
+    pub(crate) batch_failure_questions: bool,
+    /// A live-document Batch waits between inputs; it never owns a worker.
+    pub(crate) opened_batch: Option<Box<crate::file_cmds::PausedOpenedBatch>>,
     /// No worker threads: [`StepWork`] jobs are stepped by [`Session::poll_jobs`], everything else
     /// runs inline. On for wasm; see [`Session::set_cooperative_jobs`].
     cooperative: bool,
@@ -737,6 +739,7 @@ impl Default for Jobs {
             draining: Vec::new(),
             inline: None,
             batch_failure_questions: false,
+            opened_batch: None,
             cooperative: cfg!(target_arch = "wasm32"),
             step_budget: STEP_BUDGET,
         }
