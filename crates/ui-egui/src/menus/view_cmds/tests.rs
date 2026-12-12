@@ -525,7 +525,7 @@ fn a_literal_triple_dash_is_kept_in_the_batch_and_apply_image_lists() {
     for (set, name, step) in [("A", "Invert", "image.adjustments.invert"), ("---", "---", "image.imageRotation.90cw")] {
         let mut action = Action::new(name, vec![ActionStep::new(step, json!({}))]);
         action.set = Some(set.into());
-        app.session.actions.list.push(action).unwrap();
+        app.session.actions_mut().list.push(action).unwrap();
     }
     app.ui.actions.panel.selected = Some(ActionSelection::Action(0));
     let id = open_form(&mut app, &ctx, "file.automate.batch");
