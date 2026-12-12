@@ -559,12 +559,23 @@ pub(crate) fn edit_groups<T: Named>(groups: &mut Vec<Group<T>>, action: &str, p:
         "move" => {
             let name = req_str(p, "preset", cmd)?;
             let to = req_str(p, "to", cmd)?;
-            let (gi, ii) = find(groups, name, group).ok_or_else(|| bad(cmd, format!("no preset \"{name}\"")))?;
+            let source_position = p.get("position").filter(|value| !value.is_null());
+            let (gi, ii) = if let Some(position) = source_position {
+                let group = req_str(p, "group", cmd)?;
+                let gi = groups.iter().position(|g| g.name == group).ok_or_else(|| bad(cmd, format!("no group \"{group}\"")))?;
+                let ii = position.as_u64().and_then(|i| usize::try_from(i).ok()).ok_or_else(|| bad(cmd, "position must be a nonnegative integer"))?;
+                if !groups[gi].items.get(ii).is_some_and(|item| item.name() == name) {
+                    return Err(bad(cmd, format!("no preset \"{name}\" at position {ii} in group \"{group}\"")));
+                }
+                (gi, ii)
+            } else {
+                find(groups, name, group).ok_or_else(|| bad(cmd, format!("no preset \"{name}\"")))?
+            };
             let item = groups[gi].items.remove(ii);
             let ti = group_index(groups, Some(to));
             let at = p.get("index").and_then(Value::as_u64).map_or(groups[ti].items.len(), |i| (i as usize).min(groups[ti].items.len()));
             groups[ti].items.insert(at, item);
-            Ok(json!({"group": to}))
+            if source_position.is_some() { Ok(json!({"group": to, "position": at})) } else { Ok(json!({"group": to})) }
         }
         "newGroup" => {
             let base = str_param(p, "name").unwrap_or("Group");
@@ -594,7 +605,7 @@ pub(crate) fn edit_groups<T: Named>(groups: &mut Vec<Group<T>>, action: &str, p:
 }
 
 /// Params doc for the generic group commands.
-pub(crate) const GROUP_EDIT_PARAMS: &str = r##"{"action":"rename|delete|move|newGroup|renameGroup|deleteGroup","preset":name|[names] (rename/delete/move),"group":name? (narrows the lookup; the group for renameGroup/deleteGroup),"name":str (rename: new name; newGroup/renameGroup: group name),"to":group (move),"index":n? (move)}"##;
+pub(crate) const GROUP_EDIT_PARAMS: &str = r##"{"action":"rename|delete|move|newGroup|renameGroup|deleteGroup","preset":name|[names] (rename/delete/move),"group":name? (narrows the lookup; the group for renameGroup/deleteGroup),"name":str (rename: new name; newGroup/renameGroup: group name),"to":group (move),"position":n? (move source, zero-based, requires group and matching preset),"index":n? (move destination, zero-based after removing the source)}"##;
 
 /// Every preset-panel command.
 pub fn specs() -> Vec<CommandSpec> {
