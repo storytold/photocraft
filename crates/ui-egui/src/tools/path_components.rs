@@ -78,15 +78,21 @@ pub(crate) fn selected_op(app: &PhotocraftApp) -> Option<&'static str> {
     ops.all(|o| o == first).then_some(first)
 }
 
-/// A Path Operations pick (menu or key): the selected components take `op`, and the tool keeps it
-/// for the next path. New Layer is not an operation a component can have: it only sets the tool.
-/// The first component always combines (it is what the others act on), so it keeps its operation.
+/// A Path Operations pick (menu or key): the selected components take `op`. With none selected,
+/// the tool keeps it for the next path; with Path Selection and components selected the tool's
+/// own operation stays as it was, as measured in #13290 (Direct Selection, not measured, still sets
+/// it). New Layer is not an operation a component can have: it only sets the tool. The first
+/// component always combines (it is what the others act on), so it keeps its operation.
 pub(crate) fn set_op(app: &mut PhotocraftApp, op: &str) -> Result<(), String> {
-    *crate::vector_ui::path_op_field(app) = op.into();
     if op == "newLayer" {
+        *crate::vector_ui::path_op_field(app) = op.into();
         return Ok(());
     }
-    let Some((r, path, heads)) = selected(app) else { return Ok(()) };
+    let selection = selected(app);
+    if !(app.ui.tool == Tool::PathSelection && selection.is_some()) {
+        *crate::vector_ui::path_op_field(app) = op.into();
+    }
+    let Some((r, path, heads)) = selection else { return Ok(()) };
     let heads: Vec<usize> = heads.into_iter().filter(|h| *h != 0).collect();
     if heads.iter().all(|h| path.subpaths.get(*h).is_some_and(|s| op_value(s.op) == op)) {
         return Ok(());
@@ -94,6 +100,10 @@ pub(crate) fn set_op(app: &mut PhotocraftApp, op: &str) -> Result<(), String> {
     let mut params = r.params(app);
     params["subpaths"] = json!(heads);
     params["op"] = json!(op);
+    // Path Selection's pick is the reference's "Set Operation" step (#13290); Direct Selection's keeps its name.
+    if app.ui.tool == Tool::PathSelection {
+        params["stepName"] = json!("Set Operation");
+    }
     run_selected_command(app, "path.setOperation", params)
 }
 
@@ -242,6 +252,9 @@ pub(crate) fn move_selected(app: &mut PhotocraftApp, d: [f64; 2]) -> Option<Resu
     let mut params = r.params(app);
     params["anchors"] = json!(app.ui.direct_selection.anchors);
     params["move"] = json!(d);
+    if drags_as_paths(app, r) {
+        params["stepName"] = json!(DRAG_PATHS);
+    }
     let moved = run_selected_command(app, "path.moveAnchors", params);
     if moved.is_ok() {
         // The geometry changed: re-sign the selection, so later unrelated edits keep it (the
@@ -249,6 +262,81 @@ pub(crate) fn move_selected(app: &mut PhotocraftApp, d: [f64; 2]) -> Option<Resu
         app.ui.direct_selection.signature = crate::direct_select::path_of(app, &r).map(|p| selection_signature(&p));
     }
     Some(moved)
+}
+
+/// Path Selection's ⌥-drag by `d` (#13280): copies of the selected components, moved by `d`, go
+/// last in the path they are in (a shape layer's copies stay in that layer); the sources stay and
+/// the copies become the selection. One History step, "Duplicate Paths". `None` with no component
+/// selected on the path Path Selection edits.
+pub(crate) fn duplicate_selected(app: &mut PhotocraftApp, d: [f64; 2]) -> Option<Result<(), String>> {
+    let (r, mut path, anchors) = duplicating_selected(app)?;
+    // Where the copies land: the command copies the same way.
+    let copies = photocraft_vector::edit::duplicate_subpaths(&mut path, &anchors, d);
+    let mut params = r.params(app);
+    params["anchors"] = json!(anchors);
+    params["move"] = json!(d);
+    params["duplicate"] = json!(true);
+    params["stepName"] = json!("Duplicate Paths");
+    let duplicated = run_selected_command(app, "path.moveAnchors", params);
+    if duplicated.is_ok()
+        && let Ok(copies) = copies
+    {
+        let signature = crate::direct_select::path_of(app, &r).map(|p| selection_signature(&p));
+        app.ui.direct_selection =
+            DirectSelection { target: Some(r), anchors: copies, owner: crate::direct_select::Owner::current(app), signature, ..Default::default() };
+    }
+    Some(duplicated)
+}
+
+/// The path [`duplicate_selected`] copies components of and every anchor of the selected
+/// components, ordered by subpath and knot.
+fn duplicating_selected(app: &PhotocraftApp) -> Option<(PathRef, Path, Vec<[usize; 2]>)> {
+    let (r, path, heads) = selected(app)?;
+    if target(app).map(|(t, _)| t) != Some(r) {
+        return None;
+    }
+    let anchors: Vec<[usize; 2]> = path
+        .components()
+        .into_iter()
+        .filter(|c| heads.contains(&c.start))
+        .flatten()
+        .flat_map(|s| (0..path.subpaths.get(s).map_or(0, |sp| sp.knots.len())).map(move |k| [s, k]))
+        .collect();
+    (!anchors.is_empty()).then_some((r, path, anchors))
+}
+
+/// The path [`duplicate_selected`] leaves after a drag by `d`, for the drag's live preview.
+pub(crate) fn duplicated_selected(app: &PhotocraftApp, d: [f64; 2]) -> Option<(PathRef, Path)> {
+    let (r, mut path, anchors) = duplicating_selected(app)?;
+    photocraft_vector::edit::duplicate_subpaths(&mut path, &anchors, d).ok()?;
+    Some((r, path))
+}
+
+/// The History step of a Path Selection drag, as the reference names it (#13290).
+pub(crate) const DRAG_PATHS: &str = "Drag Paths";
+
+/// Whether a Path Selection drag of `r` records [`DRAG_PATHS`]: the reference was measured on saved
+/// paths and shape layers; the Work Path and a vector mask keep their own names.
+pub(crate) fn drags_as_paths(app: &PhotocraftApp, r: PathRef) -> bool {
+    match r {
+        PathRef::Saved(_) => true,
+        PathRef::Layer(id) => app
+            .session
+            .active()
+            .and_then(|st| st.doc.layer(photocraft_doc::LayerId(id)))
+            .is_some_and(|l| matches!(l.content, photocraft_doc::LayerContent::Shape(_))),
+        PathRef::Work | PathRef::TypePath(_) | PathRef::Pen => false,
+    }
+}
+
+/// `path` after an ⌥-drag by `d` pressed at `at` with no component selected: the component under `at` within `tol` is
+/// copied, as the release copies it once it has selected that component (#13280). `None` off every component.
+pub(crate) fn duplicated_at(path: &Path, at: [f64; 2], tol: f64, d: [f64; 2]) -> Option<Path> {
+    let hit = component_at(path, at, tol)?;
+    let anchors: Vec<[usize; 2]> = hit.flat_map(|s| (0..path.subpaths.get(s).map_or(0, |sp| sp.knots.len())).map(move |k| [s, k])).collect();
+    let mut copied = path.clone();
+    photocraft_vector::edit::duplicate_subpaths(&mut copied, &anchors, d).ok()?;
+    Some(copied)
 }
 
 /// The path [`move_selected`] moves components of, with some but not all of them selected.
@@ -350,3 +438,11 @@ mod path_selection_enter_escape_tests;
 #[cfg(test)]
 #[path = "path_selection_delete_key_tests.rs"]
 mod path_selection_delete_key_tests;
+
+#[cfg(test)]
+#[path = "path_selection_alt_duplicate_tests.rs"]
+mod path_selection_alt_duplicate_tests;
+
+#[cfg(test)]
+#[path = "path_selection_history_names_tests.rs"]
+mod path_selection_history_names_tests;

@@ -1737,7 +1737,7 @@ pub fn specs() -> Vec<CommandSpec> {
             "image.mode.grayscale",
             "Grayscale",
             ["Image", "Mode"],
-            r##"{"profile":"<builtin id>|working|/path/to/profile.icc"=working,"intent":"perceptual|relative|saturation|absolute"="relative","bpc":bool=true,"flatten":bool=false (flatten before converting RGB 8-bit documents with a Vibrance layer)}"##,
+            r##"{"profile":"<builtin id>|working|/path/to/profile.icc"=working,"intent":"perceptual|relative|saturation|absolute"="relative","bpc":bool=true,"flatten":bool=false (flatten the layers before converting)}"##,
             has_doc,
             |s, p| convert_mode(s, ColorMode::Grayscale, p)
         ),
