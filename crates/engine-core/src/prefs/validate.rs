@@ -123,7 +123,9 @@ pub fn choices(path: &str) -> Option<&'static [&'static str]> {
         "general.imageInterpolation" => Interpolation::NAMES,
         "interface.appearanceMode" => AppearanceMode::NAMES,
         "interface.density" => UiDensity::NAMES,
-        "interface.canvasColor" => CanvasColor::NAMES,
+        "interface.canvasColor" | "interface.fullScreenWithMenusCanvasColor" | "interface.fullScreenCanvasColor" | "interface.artboardsCanvasColor" => {
+            CanvasColor::NAMES
+        }
         "interface.canvasBorder" => CanvasBorder::NAMES,
         "interface.uiScale" => UiScale::NAMES,
         "interface.uiFontSize" => UiFontSize::NAMES,
@@ -209,6 +211,9 @@ pub fn is_color(path: &str) -> bool {
             | "gridColor"
             | "sliceColor"
             | "canvasCustomColor"
+            | "fullScreenWithMenusCanvasCustomColor"
+            | "fullScreenCanvasCustomColor"
+            | "artboardsCanvasCustomColor"
             | "brushPreviewColor"
             | "brushLeashColor"
             | "gamutWarningColor"

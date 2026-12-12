@@ -863,3 +863,6 @@ fn crop_menu_rows_act_like_the_options_bar() {
     assert_eq!(frame_of(&app), None);
     assert_eq!(app.session.active().unwrap().doc.size, size);
 }
+
+#[path = "../pasteboard_menu_screen_mode_tests.rs"]
+mod pasteboard_menu_screen_mode_tests;
