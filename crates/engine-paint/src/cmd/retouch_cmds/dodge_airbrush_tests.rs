@@ -168,10 +168,10 @@ fn a_hold_after_a_drag_builds_up_under_the_tool_s_own_smoothing() {
 }
 
 #[test]
-fn airbrush_on_deposits_at_every_dab_and_off_stops_at_the_cap() {
-    // With Build-up on, every dab that finds the spot already covered still deposits - along a drag
-    // as well as under a held pointer, which is what an airbrush does. With it off the stroke's cap
-    // holds however many dabs cross the same pixel.
+fn airbrush_on_deposits_at_its_timed_dabs_and_off_stops_at_the_cap() {
+    // With Build-up on, a dab the airbrush's clock lays still deposits where the spot is already
+    // covered - along a drag whose points carry times as well as under a held pointer. With it off
+    // the stroke's cap holds however many dabs cross the same pixel.
     let (off4, on4, off8, on8) = (
         grey_smoothed(false, &moving_points(4), 10.0),
         grey_smoothed(true, &moving_points(4), 10.0),
@@ -182,6 +182,16 @@ fn airbrush_on_deposits_at_every_dab_and_off_stops_at_the_cap() {
     assert_eq!(off4, off8, "off, twice the dabs over the spot are still one pass: {off4} vs {off8}");
     assert!(on4 > off4 && on8 > on4, "on, each further dab adds its deposit: {off4} -> {on4} -> {on8}");
     assert!(on8 <= 255, "and the tone curve bounds it: {on8}");
+}
+
+#[test]
+fn a_click_and_an_untimed_drag_tone_the_same_with_airbrush_on_or_off() {
+    // In the reference a click on grey 128 at Exposure 10 % gives the same grey with the toggle on
+    // or off, and so does a quick drag: only the dabs the airbrush's clock lays pass the stroke's
+    // cap, not the doubled first dab of a click or the dabs spacing lays along a drag.
+    assert_eq!(grey_dodged(true, &held_points(0), 10.0), grey_dodged(false, &held_points(0), 10.0), "a click");
+    let drag: Vec<Value> = (0..=8).map(|k| json!([12.0 + 6.0 * k as f64, 20.0, 1.0])).collect();
+    assert_eq!(grey_dodged(true, &drag, 10.0), grey_dodged(false, &drag, 10.0), "a drag whose points carry no times");
 }
 
 #[test]

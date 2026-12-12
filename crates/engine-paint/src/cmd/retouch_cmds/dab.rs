@@ -171,13 +171,15 @@ fn lab_chroma_dab(work: &mut Region, fp: &Footprint, spacing: f32) {
 /// new stroke builds on the last.
 ///
 /// `airbrush` is the brush's Airbrush build-up, which the Dodge bar offers (#12682). With it on a
-/// dab that finds the pixel already at the stroke's full coverage still deposits: it tones the pixel
-/// as it now stands, mixed by that dab's own coverage, so the lightening keeps building while the
-/// pointer is held and stops at the tone curve's own limit, and a dab that only grazes the pixel -
-/// the edge of a soft tip over a spot another stroke filled - deposits only that much. The cap
-/// itself is untouched - a pixel the stroke has not filled yet accumulates coverage exactly as
-/// before - so the only dabs that get a second pass are ones the cap would otherwise have thrown
-/// away. With build-up off the stroke is the capped one pass it always was, and Burn takes no
+/// dab the airbrush's clock lays ([`photocraft_paint::Dab::timed`], a pointer held still) that finds
+/// the pixel already at the stroke's full coverage still deposits: it tones the pixel as it now
+/// stands, mixed by that dab's own coverage, so the lightening keeps building while the pointer is
+/// held and stops at the tone curve's own limit, and a dab that only grazes the pixel - the edge of
+/// a soft tip over a spot another stroke filled - deposits only that much. The dabs spacing lays
+/// along a drag, and the doubled first dab of a click, stay under the cap as with Airbrush off: in
+/// the reference a quick drag and a click tone the same with the toggle on or off. The cap itself
+/// is untouched - a pixel the stroke has not filled yet accumulates coverage exactly as before - so
+/// the only dabs that get a second pass are timed ones the cap would otherwise have thrown away. With build-up off the stroke is the capped one pass it always was, and Burn takes no
 /// `airbrush` at all (its toggle is #12665), so its path is the untouched one.
 fn tone_stroke(fmt: PixelFormat, airbrush: bool, toned: impl Fn([f32; 3]) -> [f32; 3] + Send + 'static) -> DabEffect {
     /// Side of the cells that remember, per touched pixel, the coverage applied so far and the
@@ -228,12 +230,12 @@ fn tone_stroke(fmt: PixelFormat, airbrush: bool, toned: impl Fn([f32; 3]) -> [f3
                         let k = *prev + add * (1.0 - *prev);
                         if k <= *prev {
                             // The stroke already has this pixel at full coverage, so this dab adds
-                            // nothing - unless the brush's Airbrush is on, and then it still
-                            // deposits: a fresh pass over the pixel as it now stands, mixed by this
-                            // dab's own coverage, which is the held build-up that goes past the
-                            // stroke's limit (#12682). Off, this is the cap, exactly where it always
-                            // stopped.
-                            if !airbrush {
+                            // nothing - unless the brush's Airbrush is on and its clock laid this
+                            // dab, and then it still deposits: a fresh pass over the pixel as it now
+                            // stands, mixed by this dab's own coverage, which is the held build-up
+                            // that goes past the stroke's limit (#12682). Otherwise this is the cap,
+                            // exactly where it always stopped.
+                            if !(airbrush && fp.dab.timed) {
                                 continue;
                             }
                             let o = to_rgba(&fmt, work.px(x, y));

@@ -30,7 +30,7 @@ fn width(b: &BrushSettings, pressure: f32, format: PixelFormat) -> usize {
 }
 
 fn diameter(b: &BrushSettings, pressure: f32) -> f32 {
-    base_diameter(b, &StepInput { point: StrokePoint::new(100.0, 100.0, pressure), direction: 0.0, initial_direction: 0.0, step: 0 })
+    base_diameter(b, &StepInput { point: StrokePoint::new(100.0, 100.0, pressure), direction: 0.0, initial_direction: 0.0, step: 0, timed: false })
 }
 
 #[test]
@@ -93,7 +93,7 @@ fn nonpressure_size_controls_and_minimum_keep_their_existing_meaning() {
     // With the options-bar override off, the preset control and Minimum keep driving.
     b.pressure_size = false;
     b.shape_dynamics.size = Dynamic { control: Control::Fade, fade_steps: 1, ..Dynamic::default() };
-    assert_eq!(base_diameter(&b, &StepInput { point: StrokePoint::default(), direction: 0.0, initial_direction: 0.0, step: 1 }), 0.0);
+    assert_eq!(base_diameter(&b, &StepInput { point: StrokePoint::default(), direction: 0.0, initial_direction: 0.0, step: 1, timed: false }), 0.0);
     b.shape_dynamics.size = Dynamic { control: Control::PenPressure, minimum: 0.5, ..Dynamic::default() };
     assert_eq!(diameter(&b, 0.01), 41.0 * (0.5 + 0.5 * 0.01));
 }

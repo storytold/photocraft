@@ -337,6 +337,10 @@ pub struct StepInput {
     pub initial_direction: f32,
     /// Sequential step number (0 = first).
     pub step: u64,
+    /// Laid by the airbrush's clock (Build-up) rather than by distance along the path: the dabs
+    /// a pointer held still keeps adding. Dodge's held build-up goes past its stroke's cap with
+    /// these dabs only (#12682).
+    pub timed: bool,
 }
 
 /// Walks a polyline and emits steps every `step_len(point)` pixels, plus airbrush steps in time.
@@ -482,10 +486,19 @@ impl PathWalker {
     }
 
     fn emit(&mut self, point: StrokePoint, out: &mut impl FnMut(StepInput)) {
+        self.emit_step(point, false, out);
+    }
+
+    /// An airbrush step in time (see [`StepInput::timed`]).
+    fn emit_timed(&mut self, point: StrokePoint, out: &mut impl FnMut(StepInput)) {
+        self.emit_step(point, true, out);
+    }
+
+    fn emit_step(&mut self, point: StrokePoint, timed: bool, out: &mut impl FnMut(StepInput)) {
         if self.step >= MAX_STEPS_PER_STROKE {
             return;
         }
-        let s = StepInput { point, direction: self.dir, initial_direction: self.initial_dir.unwrap_or(self.dir), step: self.step };
+        let s = StepInput { point, direction: self.dir, initial_direction: self.initial_dir.unwrap_or(self.dir), step: self.step, timed };
         self.step += 1;
         self.stepped = Some((point.x, point.y));
         out(s);
@@ -561,7 +574,7 @@ impl PathWalker {
                 if dt > iv * MAX_AIRBRUSH_DABS_PER_SEGMENT as f64 {
                     // A stalled or hostile timestamp must not replay an arbitrarily long backlog.
                     self.time_acc = 0.0;
-                    self.emit(p, out);
+                    self.emit_timed(p, out);
                     self.last = Some(p);
                     return;
                 }
@@ -573,7 +586,7 @@ impl PathWalker {
                     let q = lerp_pt(&a, &p, f);
                     // A dab inside the segment leaves the end as covered as spacing left it.
                     let stepped = self.stepped;
-                    self.emit(q, out);
+                    self.emit_timed(q, out);
                     if (q.x, q.y) != (p.x, p.y) {
                         self.stepped = stepped;
                     }
@@ -730,7 +743,7 @@ pub(crate) fn pencil_pressure_minimum(b: &BrushSettings) -> Option<f32> {
 /// Whether pressure enlarged this dab before jitter. Only pressure-controlled size can get
 /// the floor, so the other StepInput fields cannot affect this comparison.
 pub(crate) fn pencil_pressure_floor_applies(b: &BrushSettings, pressure: f32) -> bool {
-    let s = StepInput { point: StrokePoint { pressure, ..Default::default() }, direction: 0.0, initial_direction: 0.0, step: 0 };
+    let s = StepInput { point: StrokePoint { pressure, ..Default::default() }, direction: 0.0, initial_direction: 0.0, step: 0, timed: false };
     base_diameter(b, &s) > unfloored_base_diameter(b, &s)
 }
 /// Size control before the Pencil footprint floor. Background Eraser uses this for its
@@ -754,7 +767,7 @@ pub(crate) fn unfloored_base_diameter(b: &BrushSettings, s: &StepInput) -> f32 {
 fn step_len_for(brush: &BrushSettings, p: &StrokePoint, step: u64) -> f64 {
     // The two initial Airbrush dabs share Fade step zero, as in DabBuilder::build_step.
     let step = if brush.build_up { step.saturating_sub(1) } else { step };
-    let s = StepInput { point: *p, direction: 0.0, initial_direction: 0.0, step };
+    let s = StepInput { point: *p, direction: 0.0, initial_direction: 0.0, step, timed: false };
     let d = base_diameter(brush, &s).max(1.0);
     let short_axis = if !brush.spacing_enabled || (brush.aliased && brush.square) { d } else { d * brush.roundness.clamp(0.01, 1.0) };
     f64::from(short_axis * brush.spacing.max(0.01)).max(0.5)
@@ -932,6 +945,7 @@ impl DabBuilder {
                 wet,
                 mix,
                 pressure: s.point.pressure.clamp(0.0, 1.0),
+                timed: s.timed,
             });
         }
     }
@@ -988,6 +1002,7 @@ impl DualBuilder {
                 wet: 1.0,
                 mix: 1.0,
                 pressure: 1.0,
+                timed: s.timed,
             });
         }
     }
