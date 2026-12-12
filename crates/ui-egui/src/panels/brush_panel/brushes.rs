@@ -192,6 +192,7 @@ enum BrushesEvent {
 /// The `brushes` registry body: the Size field over the presets, in a list or a grid. A memoized view: it runs when the
 /// presets, the current preset, the size or its list state change, or when input reaches it.
 pub(crate) fn panel(app: &mut PhotocraftApp, ui: &mut egui::Ui) {
+    let revision = app.ui.brushes_panel.revision();
     let mut sent = Vec::new();
     let props = BrushesProps {
         presets: &app.session.tools.presets,
@@ -202,6 +203,9 @@ pub(crate) fn panel(app: &mut PhotocraftApp, ui: &mut egui::Ui) {
         out: Outbox::new(&mut sent),
     };
     let _ = MemoView::new("brushes", props, show_panel).show(ui);
+    if app.ui.brushes_panel.revision() != revision {
+        persist_view(app);
+    }
     for event in sent {
         match event {
             BrushesEvent::Size(events) => {
@@ -215,6 +219,31 @@ pub(crate) fn panel(app: &mut PhotocraftApp, ui: &mut egui::Ui) {
                 let _ = crate::dialogs::alerts::show(app, Alert::new(tl!("PhotoCraft"), tl!("The value entered is not a valid number.")));
             }
         }
+    }
+}
+
+/// The preference key of the Brushes panel's remembered view.
+const VIEW_PREF: &str = "brushesPanel";
+
+/// Remembers the Brushes panel's view across launches (#23603): list or grid, the zoom and the groups opened or closed.
+/// The search text is not kept.
+pub(crate) fn persist_view(app: &mut PhotocraftApp) {
+    let mut kept = (*app.ui.brushes_panel).clone();
+    kept.filter.clear();
+    let Ok(value) = serde_json::to_value(&kept) else { return };
+    if app.session.prefs().dialogs.get(VIEW_PREF) != Some(&value) {
+        app.session.prefs.remember(|p| {
+            p.dialogs.insert(VIEW_PREF.into(), value);
+        });
+    }
+}
+
+/// Restores the Brushes panel's remembered view at launch; a missing or unreadable one keeps the default.
+pub(crate) fn restore_view(app: &mut PhotocraftApp) {
+    let Some(saved) = app.session.prefs().dialogs.get(VIEW_PREF).cloned() else { return };
+    match crate::state::brushes_saved(saved) {
+        Ok(state) => app.ui.brushes_panel = state,
+        Err(err) => log::warn!("Preferences: ignoring the remembered Brushes panel view: {err}"),
     }
 }
 

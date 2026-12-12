@@ -590,7 +590,7 @@ fn brushes_list() -> Tracked<PresetState<BrushKey>> {
 
 /// A saved Brushes panel state: groups opened or closed under a built-in group's old name keep
 /// that state under its new name (#17654).
-fn brushes_saved<'de, D: serde::Deserializer<'de>>(d: D) -> Result<Tracked<PresetState<BrushKey>>, D::Error> {
+pub(crate) fn brushes_saved<'de, D: serde::Deserializer<'de>>(d: D) -> Result<Tracked<PresetState<BrushKey>>, D::Error> {
     let mut state = <PresetState<BrushKey> as serde::Deserialize>::deserialize(d)?;
     state.toggled = std::mem::take(&mut state.toggled)
         .into_iter()
