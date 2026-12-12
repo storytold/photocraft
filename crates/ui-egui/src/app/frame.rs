@@ -314,6 +314,8 @@ impl PhotocraftApp {
         tool_memory::persist(self, &ctx);
         // So are View › Extras, Show and Snap To (#3762).
         view_cmds::persist(self, &ctx);
+        // And the Color panel's options (#9592, #22756).
+        crate::color_panel_ui::persist(self);
         self.automation_input = false;
         native_menu::sync(self, &ctx);
     }

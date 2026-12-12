@@ -399,6 +399,7 @@ pub(crate) fn save_on_exit(app: &mut PhotocraftApp) -> Result<(), String> {
     let ctx = app.ctx().clone();
     crate::last_brush::persist(app, &ctx);
     persist(app, &ctx);
+    crate::color_panel_ui::persist(app);
     // The task bar's hidden and pinned states, which no layout change saves (#19762).
     crate::dock::persist_task_bar(app);
     crate::prefs_ui::save_preferences(app)
