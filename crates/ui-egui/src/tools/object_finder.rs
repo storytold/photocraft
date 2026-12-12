@@ -221,7 +221,10 @@ pub(crate) fn update(app: &mut PhotocraftApp, at: Option<[f64; 2]>, pressed: boo
     let at = at.filter(|p| p[0].is_finite() && p[1].is_finite());
     // Show all objects needs no pointer over the canvas (#18430).
     let show_all = app.ui.tool_options.object_show_all_objects;
-    if !active(app, pressed) || (at.is_none() && !show_all) {
+    // With the Adjustment Brush's "Choose an object" on, ⌥ and Ctrl stand in for the Eyedropper and
+    // Move, and neither tints the object (#20043); ⇧ keeps the tint, as does Object Selection.
+    let stands_in = app.ui.tool == Tool::AdjustmentBrush && ctx.input(|i| i.modifiers.alt || i.modifiers.command);
+    if !active(app, pressed) || stands_in || (at.is_none() && !show_all) {
         idle(app);
         return Update::default();
     }
