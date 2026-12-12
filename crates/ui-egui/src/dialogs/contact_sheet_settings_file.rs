@@ -91,7 +91,13 @@ pub(super) fn write(f: &Map<String, Value>, stamp: &Stamp) -> String {
     let mode = text(f, "mode", "");
     let depth = f.get("depth").and_then(Value::as_f64).map_or(0, |d| d as u64);
     let (units, width, height) = size_in_entry_units(f);
-    let spacing = format!("{:.3} in", 1.0 / SPACING_PPI);
+    // The spacing in the command's shape (Units at the sheet's resolution), written in whole pixels counted at 72 px/in.
+    let units_now = text(f, "units", "inches");
+    let ppi = number(f, "resolution", 300.0);
+    let spacing = |key: &str| {
+        let px = f.get(key).and_then(Value::as_f64).map_or(1.0, |v| unit_of(&units_now).to_px(v, ppi, 0.0, 72.0).round().clamp(0.0, 29_000.0));
+        format!("{:.3} in", px / SPACING_PPI)
+    };
     let source = [
         ("imageSource", "Folder".into()),
         ("path", text(f, "input", "")),
@@ -115,8 +121,8 @@ pub(super) fn write(f: &Map<String, Value>, stamp: &Stamp) -> String {
         ("rows", num(number(f, "rows", 0.0))),
         ("bestFit", flag(f, "rotateForBestFit", false).to_string()),
         ("useAutospacing", flag(f, "autoSpacing", true).to_string()),
-        ("horz", spacing.clone()),
-        ("vert", spacing),
+        ("horz", spacing("horizontal")),
+        ("vert", spacing("vertical")),
     ];
     let font = [("name", postscript_name(&text(f, "font", ""))), ("size", num(number(f, "fontSize", 0.0)))];
     let caption = flag(f, "caption", true);
@@ -189,9 +195,9 @@ pub(super) fn read(xml: &str, current: &Map<String, Value>) -> Result<Map<String
     }
     put(&mut f, "font", font.and_then(|n| n.attribute("name")).and_then(family_of).map(|family| json!(family)));
     put(&mut f, "fontSize", font.and_then(|n| n.attribute("size")).and_then(parse).and_then(finite));
-    // The spacing in the sheet's units, the engine's `horizontal` and `vertical`. The dialog has
-    // no control for them yet (#13689), so the dialog leaves them out. Only at a resolution the
-    // dialog takes: a broken one would give a broken spacing.
+    // The spacing in the sheet's units, the engine's `horizontal` and `vertical`, which Load…
+    // shows in the Vertical and Horizontal rows (#13689). Only at a resolution the dialog takes:
+    // a broken one would give a broken spacing.
     let units = unit_of(&text(&f, "units", ""));
     if let Some(ppi) = f.get("resolution").and_then(Value::as_f64).filter(|r| (RES_MIN..=RES_MAX).contains(r)) {
         for (key, at) in [("horizontal", "horz"), ("vertical", "vert")] {
