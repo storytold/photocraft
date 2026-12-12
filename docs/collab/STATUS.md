@@ -2,6 +2,56 @@
 
 Раздел 5 — хронология (новое сверху). Один датированный раздел на проход, ≤30 строк.
 
+## 5.36 — 2026-12-12 — PR #21782: блок craft-agents поднят до канона 4c019fabad68, agents=ok
+
+- Ветка `chore/app-agents-bb36ef2` (`1665a2c016`, форк) поднимает блок
+  `craft-agents` в `upstream/AGENTS.md` с `bb36ef21` на канон
+  `4c019fabad682a1c3e9560eb244a5fb6db2ff6e4`: тело заменено, маркер
+  `source=4c019fa… sha256=20a1813e…`; дельта к bb36ef2 — одна строка правила 4
+  без ссылки на `standards/releases.md`. Diff ветки — 2 строки, `.github` не
+  тронут.
+- `scripts/craft-rules.sh check photocraft` на содержимом ветки — `agents=ok`
+  (временный `origin/main` = HEAD, ref восстановлен в `d26138e5a0`).
+  PR #21782 OPEN, head `1665a2c016`, `mergeable=MERGEABLE`, заголовок и
+  описание обновлены на 4c019fa.
+- Rebase ветки на `origin/main` `d26138e5a0` локально собрался
+  (`37ee25a9e9`), но пуш отклонён GitHub: обновление `.github/workflows/ci.yml`
+  требует scope `workflow` даже ключом форка. Ветка оставлена
+  fast-forward на прежней базе (`d8f65ef → 1665a2c0`), пуш прошёл; PR
+  держится без ребейза. Пункт очереди `photocraft-workflow-scope-rebase`:
+  снять, когда появится ключ/scope с правом workflows.
+- #16984/#16985 не трогались; заодно 5.35 возвращён в начало хронологии.
+
+## 5.35 — 2026-12-12 — дрейф `origin/main` 79b43c3c99 сведён в truth 508b9d83cf
+
+- Truth `collab/integration` `2ffdc116f7` + merge `origin/main` `79b43c3c99`
+  merge-коммитом `508b9d83cf`; от базы `44f5906913` — 138 коммитов, 92 файла
+  (+4900/−449), `git merge-tree --write-tree` rc=0, конфликтов нет.
+- `.github` в диапазоне main не менялся: пин `fork/main` сохранён,
+  `git diff fork/main HEAD -- .github` пуст; workflow scope не понадобился.
+  `Cargo.lock` merge не менял; шаг гейта `scorecard` зелёный.
+- Наши поверхности не тронуты: 92 файла main не пересекаются с
+  `crates/collab-adapter` и `apps/photocraft-web/src`; hook
+  `Session::add_edit_observer` на месте (`session/execute.rs:313`), в
+  `engine-core/src/lib.rs` main добавил только строку тест-модуля.
+- Гейт `agents` (`cargo xtask ci`, umask 022, `CRAFT_FONTS_DIR`/
+  `CRAFT_I18N_DIR`, `CARGO_INCREMENTAL=0`, `CARGO_BUILD_JOBS=4`) на
+  `508b9d83cf`: lint-шаги (fmt, egui-fork, clippy, layers, panel-commands,
+  test-binaries, script-hosts, scorecard) зелёные; nextest **23334/23358**,
+  24 падения, 92 skipped — host/env в файлах, побайтно равных `origin/main`:
+  8 `camera_raw_scope` (`/tmp` хоста был занят, spilling paused), 14
+  i18n/palette/display_names/file_open (каталоги craft-i18n новее пина),
+  1 text-direction (шрифты хоста), 1 `mcp_wait` (память). Перед прогоном
+  снят `target/debug/incremental` (29 ГБ) — диск не мешал.
+- Изолированно на `508b9d83cf`: `cargo test -p photocraft-web` **44/44**;
+  wasm32 `check -p photocraft-web` с `--features collab` и без — Finished.
+- Push truth → `fork/collab/integration` (`2ffdc116f7..508b9d83cf`) ключом
+  форка; docs-запись на `collab/docs`; #16984/#16985/#21782 не трогались.
+- Дальше — commit-байты как transferred `ArrayBuffer` через
+  `craft-web-host` и серверный commit (`CommitSink`) по проводу для
+  отставшей replica; контракты `craft-crdt`/`craft-libs#160` при входе в пин
+  заменят локальный codec/seam.
+
 ## 5.34 — 2026-12-12 — инкремент 14: host-bridge commit/committed и open/save; truth 2ffdc116f7
 
 - Truth `collab/integration` `2ffdc116f7` = `021a4f1d69` + инкремент 14
@@ -913,36 +963,6 @@
   реализован.
 - Дальше: `upstream/docs/collab/study.md` + `options.md`, `artifact` в
   `study/photocraft`, proposal по единице операции, ревью и голоса.
-
-## 5.35 — 2026-12-12 — дрейф `origin/main` 79b43c3c99 сведён в truth 508b9d83cf
-
-- Truth `collab/integration` `2ffdc116f7` + merge `origin/main` `79b43c3c99`
-  merge-коммитом `508b9d83cf`; от базы `44f5906913` — 138 коммитов, 92 файла
-  (+4900/−449), `git merge-tree --write-tree` rc=0, конфликтов нет.
-- `.github` в диапазоне main не менялся: пин `fork/main` сохранён,
-  `git diff fork/main HEAD -- .github` пуст; workflow scope не понадобился.
-  `Cargo.lock` merge не менял; шаг гейта `scorecard` зелёный.
-- Наши поверхности не тронуты: 92 файла main не пересекаются с
-  `crates/collab-adapter` и `apps/photocraft-web/src`; hook
-  `Session::add_edit_observer` на месте (`session/execute.rs:313`), в
-  `engine-core/src/lib.rs` main добавил только строку тест-модуля.
-- Гейт `agents` (`cargo xtask ci`, umask 022, `CRAFT_FONTS_DIR`/
-  `CRAFT_I18N_DIR`, `CARGO_INCREMENTAL=0`, `CARGO_BUILD_JOBS=4`) на
-  `508b9d83cf`: lint-шаги (fmt, egui-fork, clippy, layers, panel-commands,
-  test-binaries, script-hosts, scorecard) зелёные; nextest **23334/23358**,
-  24 падения, 92 skipped — host/env в файлах, побайтно равных `origin/main`:
-  8 `camera_raw_scope` (`/tmp` хоста был занят, spilling paused), 14
-  i18n/palette/display_names/file_open (каталоги craft-i18n новее пина),
-  1 text-direction (шрифты хоста), 1 `mcp_wait` (память). Перед прогоном
-  снят `target/debug/incremental` (29 ГБ) — диск не мешал.
-- Изолированно на `508b9d83cf`: `cargo test -p photocraft-web` **44/44**;
-  wasm32 `check -p photocraft-web` с `--features collab` и без — Finished.
-- Push truth → `fork/collab/integration` (`2ffdc116f7..508b9d83cf`) ключом
-  форка; docs-запись на `collab/docs`; #16984/#16985/#21782 не трогались.
-- Дальше — commit-байты как transferred `ArrayBuffer` через
-  `craft-web-host` и серверный commit (`CommitSink`) по проводу для
-  отставшей replica; контракты `craft-crdt`/`craft-libs#160` при входе в пин
-  заменят локальный codec/seam.
 
 ## Next session
 
