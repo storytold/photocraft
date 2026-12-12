@@ -292,11 +292,11 @@ To use the bundled CLI, run `./photocraft-<version>-linux-x86_64.AppImage --cli 
 
 On a Wayland session, files dropped on the window don't open yet: winit 0.30, the windowing library under egui, has no Wayland drag and drop (#386). Use File › Open, or copy the image in your file manager and paste it with Ctrl+V. To drag and drop, start PhotoCraft under XWayland: `WAYLAND_DISPLAY= photocraft`, `WAYLAND_DISPLAY= ./photocraft-<version>-linux-x86_64.AppImage`, or `flatpak run --nosocket=wayland --socket=x11 ai.storyteller.photocraft`. On Wayland, PhotoCraft shows the command for your install in a notice until you dismiss it. Preferences › Performance › Linux display server = X11 does the same on every launch. With a fractional display scale (125%, 150%, 175%) an XWayland window is drawn at a lower resolution and enlarged by the compositor, so the interface is blurred there; native Wayland stays sharp (#1072).
 
-On macOS, the command-line tool comes as `photocraft-cli-<version>-macos-universal.zip`. The binary is signed with the same Developer ID as the app and notarized by Apple. A bare binary can't carry a stapled notarization ticket the way the DMG does, so the first time you run it macOS checks the notarization online. You can confirm it yourself:
+For Apple silicon (`aarch64`) and Intel (`x86_64`), the command-line tool comes as `photocraft-cli-<version>-macos-<arch>.zip`. The binary is signed with the same Developer ID as the app and notarized by Apple. A bare binary can't carry a stapled notarization ticket the way the DMG does, so the first time you run it macOS checks the notarization online. You can confirm it yourself:
 
 ```sh
-ditto -x -k photocraft-cli-<version>-macos-universal.zip .
-spctl --assess --type install -vv photocraft-cli-<version>-macos-universal/photocraft-cli
+ditto -x -k photocraft-cli-<version>-macos-<arch>.zip .
+spctl --assess --type install -vv photocraft-cli-<version>-macos-<arch>/photocraft-cli
 # ... accepted, source=Notarized Developer ID
 ```
 
@@ -360,10 +360,12 @@ Installers and executables are code-signed.
 
 ### macOS
 
+Choose `aarch64` for Apple silicon or `x86_64` for Intel wherever the filename uses `<arch>`. The `universal` download runs on either Mac.
+
 | Build | File | Notes |
 |---|---|---|
-| App, universal (Apple silicon + Intel) | `photocraft-<ver>-macos-universal.dmg` | Signed and notarized |
-| Command-line tool, universal | `photocraft-cli-<ver>-macos-universal.zip` | Signed and notarized |
+| App, Apple silicon or Intel | `photocraft-<ver>-macos-<arch>.dmg` | Signed and notarized |
+| Command-line tool, Apple silicon or Intel | `photocraft-cli-<ver>-macos-<arch>.zip` | Signed and notarized |
 
 ### Linux
 
