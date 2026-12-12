@@ -19,7 +19,7 @@ const EMPTY_LAYER: &str = "Could not complete the Color Lookup command because t
 /// A 32 x 24 white-background document in `mode`.
 fn session(mode: ColorMode) -> Session {
     let d = Document::with_background("lookup", Size::new(32, 24), mode, SampleType::U8, Color::WHITE);
-    let mut s = Session::new();
+    let mut s = crate::session();
     s.add_document(d, None);
     s
 }
@@ -128,7 +128,7 @@ fn an_empty_pixel_layer_gets_its_own_message() {
 fn rgb_at_every_depth_and_a_smart_object_keep_working() {
     for depth in [SampleType::U8, SampleType::U16, SampleType::F32] {
         let d = Document::with_background("rgb", Size::new(16, 12), ColorMode::Rgb, depth, Color::WHITE);
-        let mut s = Session::new();
+        let mut s = crate::session();
         s.add_document(d, None);
         assert!(s.is_enabled("image.adjustments.colorLookup"), "{depth:?}: enabled");
         let before = s.active().unwrap().history.past_len();
@@ -396,16 +396,29 @@ fn a_selection_still_applies_inside_it_with_one_history_step() {
 }
 
 /// The Background (white, so not empty) and a "top" layer above it, which is the active one. The
-/// bucket floods "top" when `fill` is set, otherwise it stays an empty pixel layer. Returns the
+/// whole of "top" is filled when `fill` is set, otherwise it stays an empty pixel layer. Returns the
 /// session with both layer ids.
 fn bg_and_top(fill: bool) -> (Session, u64, u64) {
     let mut s = session(ColorMode::Rgb);
     let bg = s.active().unwrap().active_layer.unwrap().0;
     let top = s.execute("layer.new.layer", json!({"name": "top"})).unwrap()["layer"].as_u64().unwrap();
     if fill {
-        s.execute("paint.bucket", json!({"x": 5, "y": 5})).unwrap();
+        flood(&mut s);
     }
     (s, bg, top)
+}
+
+/// Fill the whole active pixel layer with opaque mid gray, painted directly, since the Paint Bucket
+/// and Edit > Fill live in photocraft-engine-paint.
+fn flood(s: &mut Session) {
+    s.edit("flood", |doc, active| {
+        let bounds = doc.bounds();
+        let surf = doc.layer_mut(active.unwrap()).unwrap().surface_mut().unwrap();
+        let gray = photocraft_raster::from_rgba(&surf.format(), [0.5, 0.5, 0.5, 1.0]);
+        surf.fill_rect(bounds, &gray);
+        Ok(())
+    })
+    .unwrap();
 }
 
 /// The pixel at (16, 12) of layer `id`.
@@ -455,7 +468,7 @@ fn an_empty_explicit_target_gets_the_empty_layer_message_although_the_active_lay
     assert_eq!(pixel(&s, bg), before, "the filled active layer was not edited");
 }
 
-/// The Background, a "top" pixel layer (flooded with the bucket when `fill`), and an empty group
+/// The Background, a "top" pixel layer (filled when `fill`), and an empty group
 /// above them. Creating a group makes it the active layer, so this is the Layers panel state the
 /// reference still runs Color Lookup from when the step names a pixel layer (#14429).
 fn top_and_group(fill: bool) -> (Session, u64, u64, u64) {
