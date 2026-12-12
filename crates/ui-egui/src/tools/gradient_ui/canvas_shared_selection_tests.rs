@@ -163,6 +163,30 @@ fn deleting_and_undo_keep_both_on_the_same_stop_or_none() {
     assert!(past(h.state()) >= before);
 }
 
+/// While a drag in Properties previews a fill with other stops, the canvas reads the shared selection against that
+/// preview, not the committed fill; once the preview ends it reads the committed fill again.
+#[test]
+fn the_canvas_resolves_the_selection_against_the_properties_preview() {
+    let mut app = make_fill_app();
+    let layer = fill_layer(&app);
+    let stops = app.run(cmds::GET, json!({})).unwrap();
+    assert_eq!(stops["stops"].as_array().unwrap().len(), 2, "the committed fill has two colour stops");
+
+    let preview = json!({
+        "stops": [[0.0, [0.0, 0.0, 0.0, 1.0]], [0.5, [1.0, 0.0, 0.0, 1.0]], [1.0, [1.0, 1.0, 1.0, 1.0]]],
+        "transparency": [[0.0, 100.0], [1.0, 100.0]],
+        "midpoints": [0.5, 0.5],
+    });
+    app.gradient.panel = Some((layer, preview));
+    set_shared_selection(layer, Some(StopRef::Color(2)));
+    frame(&mut app);
+    assert_eq!(shared_selection(layer), Some(StopRef::Color(2)), "the third stop of the preview stays selected on the canvas");
+
+    app.gradient.panel = None;
+    frame(&mut app);
+    assert_eq!(shared_selection(layer), None, "without the preview the committed fill has no third stop");
+}
+
 /// Two open documents can hold the same layer id: a stop selected in one is not selected in the other.
 #[test]
 fn a_selection_does_not_cross_to_another_document_with_the_same_layer_id() {
