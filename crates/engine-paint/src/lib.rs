@@ -45,6 +45,8 @@ mod brush_pressure_size_default_tests;
 #[cfg(test)]
 mod brush_selected_areas_channel_tests;
 #[cfg(test)]
+mod clear_soft_selection_tests;
+#[cfg(test)]
 mod eraser_gray_background_tests;
 #[cfg(test)]
 mod fill_quick_mask_refusals_tests;

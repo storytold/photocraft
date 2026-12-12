@@ -339,7 +339,8 @@ fn a_live_shapes_transform_header_still_toggles_under_the_box() {
     assert!(!toggle.accesskit_node().is_disabled(), "the header toggle stays enabled");
     toggle.click();
     h.run_steps(4);
-    let fields = h.query_all_by_role_and_label(Role::SpinButton, "Width").filter(|node| node.rect().min.y > 100.0).count();
+    // "X position" is the Transform section's alone: a live shape's own section below carries a Width field too.
+    let fields = h.query_all_by_role_and_label(Role::SpinButton, "X position").filter(|node| node.rect().min.y > 100.0).count();
     assert_eq!(fields, 0, "the toggle closed the section");
     assert!(is_open(&h), "the box stays open");
 }

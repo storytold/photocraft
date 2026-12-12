@@ -306,7 +306,8 @@ fn the_ruler_readouts_follow_the_units_preference() {
         app.run("image.analysis.rulerTool", json!({"start": [50, 10], "end": [150, 10]})).unwrap();
         app.run("prefs.set", json!({"path": "unitsAndRulers.rulers", "value": unit})).unwrap();
         let h = ruler_bar(app);
-        h.get_by_label("X").accesskit_node().value().unwrap_or_default().to_string()
+        // The readout is the labelled group; its caption is a Label of the same name.
+        h.get_by_role_and_label(egui::accesskit::Role::Group, "X").accesskit_node().value().unwrap_or_default().to_string()
     };
     let (pixels, percent) = (x_in("pixels"), x_in("percent"));
     assert!(!pixels.is_empty() && !pixels.contains('%'), "pixels: {pixels:?}");

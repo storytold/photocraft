@@ -56,7 +56,17 @@ fn session() -> Session {
     let mut s = crate::session();
     s.execute("file.new", json!({"width": 48, "height": 32})).unwrap();
     s.execute("layer.new.layer", json!({})).unwrap();
-    s.execute("edit.fill", json!({"color": "#3366cc"})).ok();
+    // A blue wash written directly: `edit.fill` belongs to another engine crate.
+    s.edit("wash", |doc, active| {
+        let surf = doc.layer_mut(active.unwrap()).unwrap().surface_mut().unwrap();
+        for y in 0..32 {
+            for x in 0..48 {
+                surf.write_pixel(x, y, &[0.2, 0.4, 0.8, 1.0]);
+            }
+        }
+        Ok(())
+    })
+    .unwrap();
     s
 }
 
