@@ -25,7 +25,8 @@ pub(crate) fn owns(key: &str) -> bool {
 
 /// Opens Load Files into Stack… with an empty Files list.
 pub fn open(app: &mut PhotocraftApp) -> DialogId {
-    open_for(app, COMMAND, tl!("Load Files into Stack…"), false)
+    // The window is titled "Load Layers", as the reference's is; the menu item keeps its name (#14006).
+    open_for(app, COMMAND, tl!("Load Layers"), false)
 }
 
 /// Opens Image Statistics with an empty Files list.
@@ -39,7 +40,12 @@ fn open_for(app: &mut PhotocraftApp, command: &'static str, title: &str, statist
         let modes = photocraft_doc::StackMode::ALL.iter().map(|m| (m.id().to_string(), Label::from(m.label().to_string()))).collect();
         rows.push(Param::new("mode", tl!("Choose Stack Mode:"), ParamKind::choice(modes, Some("median".into()))));
     }
-    rows.push(Param::files("files", tl!("Source Files")).folder_mode(true).open_files(open_files(app)));
+    let mut source = Param::files("files", tl!("Source Files")).folder_mode(true).open_files(open_files(app));
+    // The reference's hint for Load Layers (#14006); Statistics keeps none (not measured there).
+    if !statistics {
+        source = source.hint(tl!("Choose two or more files to load into an image stack."));
+    }
+    rows.push(source);
     rows.push(Param::new("align", tl!("Attempt to Automatically Align Source Images"), ParamKind::bool(false)));
     if !statistics {
         rows.push(Param::new("smartObject", tl!("Create Smart Object after Loading Layers"), ParamKind::bool(false)));

@@ -131,3 +131,18 @@ fn files_that_are_not_images_leave_the_list_once_it_holds_an_image() {
     source(&mut h, id, &["/stack-src/readme.txt".to_string()], None);
     assert_eq!(fields(&h, id).list("files").unwrap().len(), 1);
 }
+
+#[test]
+fn the_window_is_load_layers_with_the_hint_and_statistics_keeps_its_title() {
+    const HINT: &str = "Choose two or more files to load into an image stack.";
+    let mut h = harness();
+    open(h.state_mut());
+    h.run_steps(3);
+    assert!(h.query_by_label("Load Layers").is_some(), "the window is titled Load Layers");
+    assert!(h.query_by_label(HINT).is_some(), "the hint is shown");
+    let mut h = harness();
+    open_statistics(h.state_mut());
+    h.run_steps(3);
+    assert!(h.query_by_label("Image Statistics").is_some());
+    assert!(h.query_by_label(HINT).is_none(), "Statistics has no hint");
+}
