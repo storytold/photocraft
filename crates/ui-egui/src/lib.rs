@@ -849,6 +849,8 @@ mod menu_automate_groups_tests;
 #[cfg(test)]
 mod paint_bucket_options_fields_tests;
 #[cfg(test)]
+mod paint_bucket_pattern_picker_tests;
+#[cfg(test)]
 mod panel_layers_missing_font_badge_tests;
 #[cfg(test)]
 mod patch_click_deselects_tests;
@@ -1296,6 +1298,8 @@ mod export_quality_tests;
 mod layer_comps_to_files_destination_tests;
 #[cfg(test)]
 mod layer_comps_to_files_index_dialog_tests;
+#[cfg(test)]
+mod layer_comps_to_files_remember_tests;
 #[cfg(test)]
 mod layer_comps_to_files_selected_tests;
 #[cfg(test)]
