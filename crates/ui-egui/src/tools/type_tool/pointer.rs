@@ -88,8 +88,28 @@ pub(crate) struct TypeTool<'a> {
 /// on a path's outline, type on the path from that point.
 #[derive(Clone, Debug, PartialEq)]
 pub(crate) enum PathClick {
-    Area { shape: Option<u64> },
-    OnPath { shape: Option<u64>, subpath: usize, start: f64 },
+    Area { source: PathSource },
+    OnPath { source: PathSource, subpath: usize, start: f64 },
+}
+
+/// The path a [`PathClick`] uses: the work path, a shape layer's path or a saved path.
+#[derive(Clone, Debug, PartialEq)]
+pub(crate) enum PathSource {
+    Work,
+    Shape(u64),
+    Saved(String),
+}
+
+impl PathSource {
+    /// `params` with the key that names this path to `type.attachToPath` and `type.fillPath`.
+    fn add_to(&self, mut params: serde_json::Value) -> serde_json::Value {
+        match self {
+            PathSource::Work => {}
+            PathSource::Shape(id) => params["shape"] = json!(id),
+            PathSource::Saved(name) => params["path"] = json!(name),
+        }
+        params
+    }
 }
 
 /// Arc length (px) along `sub` from its first anchor to segment `seg` at curve parameter `t`.
@@ -110,18 +130,23 @@ fn arc_length_to(sub: &photocraft_doc::Subpath, seg: usize, t: f64) -> f64 {
 }
 
 /// The path a Type tool click at document `(x, y)` would use: on the outline (within 6 screen px)
-/// of the active shape layer's path, else of the work path, type on that path; inside a closed
-/// one, area type. The work path's inside counts only while the canvas draws it (selected in the
-/// Paths panel, #6551): a hidden Work Path left after Load as Selection must not turn a plain
-/// click into area type. None while View › Show › Target Path (or Extras) hides paths.
+/// of the active shape layer's path, else of the path selected in the Paths panel (a saved path
+/// or the work path), type on that path; inside a closed one, area type. The work path counts only
+/// while the canvas draws it (selected in the Paths panel, #6551): a hidden Work Path left after
+/// Load as Selection must not turn a plain click into type on or in it (#12704). None while
+/// View › Show › Target Path (or Extras) hides paths.
 pub(crate) fn path_target(app: &PhotocraftApp, x: f64, y: f64) -> Option<PathClick> {
     use photocraft_vector::edit::{Hit, hit};
     if !app.ui.view.shows(app.ui.view.show.target_path) {
         return None;
     }
     let shape_path = crate::vector_ui::active_shape_path(app);
-    let work = app.session.active().and_then(|s| s.doc.work_path.clone());
-    let work_shown = app.ui.selected_path.as_deref() == Some("work");
+    let doc = &app.session.active()?.doc;
+    let selected = match app.ui.selected_path.as_deref() {
+        Some("work") => doc.work_path.as_ref().map(|w| (w, PathSource::Work)),
+        Some(name) => doc.paths.iter().find(|n| n.name == name).map(|n| (&n.path, PathSource::Saved(name.to_owned()))),
+        None => None,
+    };
     // The canvas hover runs this every frame and `hit` samples every segment, so a path with more
     // anchors than this is not a click target (the click and the pointer agree: plain point
     // text). 4096 anchors is far beyond hand-drawn paths and shapes yet keeps a frame cheap, and
@@ -132,11 +157,11 @@ pub(crate) fn path_target(app: &PhotocraftApp, x: f64, y: f64) -> Option<PathCli
     // Only the horizontal Type tool starts type on a path: vertical type on a path is not laid
     // out yet.
     let vertical = app.ui.tool.is_vertical_type();
-    let outline = |path: &photocraft_doc::vector::Path, shape: Option<u64>| {
+    let outline = |path: &photocraft_doc::vector::Path, source: &PathSource| {
         let on_path = |sp: usize, k: usize, t: f64| {
             // Type on a path needs a segment to run along (`type.attachToPath` rejects one anchor).
             let sub = path.subpaths.get(sp).filter(|s| !vertical && s.knots.len() >= 2)?;
-            Some(PathClick::OnPath { shape, subpath: sp, start: arc_length_to(sub, k, t) })
+            Some(PathClick::OnPath { source: source.clone(), subpath: sp, start: arc_length_to(sub, k, t) })
         };
         match hit(path, Point::new(x, y), tol, &[]) {
             Some(Hit::Segment([sp, k], t)) => on_path(sp, k, t),
@@ -145,19 +170,16 @@ pub(crate) fn path_target(app: &PhotocraftApp, x: f64, y: f64) -> Option<PathCli
         }
     };
     let inside = |path: &photocraft_doc::vector::Path| photocraft_text::area::AreaShape::new(path, false).is_some_and(|a| a.contains(x as f32, y as f32));
-    if let Some((id, p)) = shape_path.as_ref().filter(|(_, p)| small(p)) {
-        if let Some(c) = outline(p, Some(*id)) {
+    let shape = shape_path.as_ref().map(|(id, p)| (p, PathSource::Shape(*id)));
+    for (path, source) in [shape, selected].into_iter().flatten().filter(|(p, _)| small(p)) {
+        if let Some(c) = outline(path, &source) {
             return Some(c);
         }
-        if inside(p) {
-            return Some(PathClick::Area { shape: Some(*id) });
+        if inside(path) {
+            return Some(PathClick::Area { source });
         }
     }
-    let w = work.as_ref().filter(|w| small(w))?;
-    if let Some(c) = outline(w, None) {
-        return Some(c);
-    }
-    (work_shown && inside(w)).then_some(PathClick::Area { shape: None })
+    None
 }
 
 /// What the Type tool's pointer over document `(x, y)` shows (#218): the path click a press there
@@ -323,9 +345,9 @@ pub(crate) fn create_layer(app: &mut PhotocraftApp, mut p: serde_json::Value, ta
     };
     // A failed follow-up leaves point text; say why instead of passing over it.
     let follow_up = match &target {
-        Some(PathClick::Area { shape }) => app.run("type.fillPath", json!({"layer": id, "shape": shape, "coalesce": key})),
-        Some(PathClick::OnPath { shape, subpath, start }) => {
-            app.run("type.attachToPath", json!({"layer": id, "shape": shape, "subpath": subpath, "start": start, "coalesce": key}))
+        Some(PathClick::Area { source }) => app.run("type.fillPath", source.add_to(json!({"layer": id, "coalesce": key}))),
+        Some(PathClick::OnPath { source, subpath, start }) => {
+            app.run("type.attachToPath", source.add_to(json!({"layer": id, "subpath": subpath, "start": start, "coalesce": key})))
         }
         None => Ok(serde_json::Value::Null),
     };

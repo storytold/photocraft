@@ -57,7 +57,7 @@ pub(crate) use options_bar::styles_at;
 pub(crate) use panel::toggle_opentype;
 pub use panel::{character_panel, type_properties};
 #[cfg(test)]
-pub(crate) use pointer::{PathClick, path_target};
+pub(crate) use pointer::{PathClick, PathSource, path_target};
 pub(crate) use pointer::{TypeSnapshot, TypeState, box_shape, create_layer, create_params, drain, tool};
 pub use task_bar::show as show_task_bar;
 pub(crate) use values::doc_unit;
@@ -122,6 +122,8 @@ mod vertical_cursor_tests;
 mod canvas_tests;
 #[cfg(test)]
 mod ctrl_period_cancel_tests;
+#[cfg(test)]
+mod saved_path_tests;
 
 #[cfg(test)]
 mod font_commit_tests;

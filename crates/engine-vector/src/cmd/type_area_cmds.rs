@@ -3,12 +3,12 @@
 
 use photocraft_doc::text::TextShape;
 use photocraft_doc::vector::{Knot, Path};
-use photocraft_doc::{Document, LayerContent, LayerId};
+use photocraft_doc::{Document, LayerContent};
 use photocraft_geom::Point;
 use serde_json::{Value, json};
 
 use crate::commands::{CommandSpec, layer_param};
-use crate::type_extra_cmds::with_text;
+use crate::type_extra_cmds::{type_path_source, with_text};
 use crate::{EngineError, Result, Session};
 
 const CMD: &str = "type.fillPath";
@@ -29,20 +29,10 @@ fn has_text(s: &Session) -> std::result::Result<(), String> {
     }
 }
 
-/// The path area type fills, in document space: the work path (default) or a shape layer's
-/// path (`"shape":id`). Every closed subpath counts, with its path operation.
+/// The path area type fills, in document space: [`type_path_source`]'s path.
+/// Every closed subpath counts, with its path operation.
 fn area_source(doc: &Document, p: &Value) -> Result<Path> {
-    let path = match p.get("shape") {
-        None | Some(Value::Null) => doc.work_path.as_ref().ok_or_else(|| bad("the document has no work path; draw a closed path or pass \"shape\":layerId"))?,
-        Some(v) => {
-            let id = v.as_u64().ok_or_else(|| bad("\"shape\" must be a layer id"))?;
-            match doc.layer(LayerId(id)).map(|l| &l.content) {
-                Some(LayerContent::Shape(sh)) => &sh.path,
-                Some(_) => return Err(bad("\"shape\" is not a shape layer")),
-                None => return Err(EngineError::NoLayer(LayerId(id))),
-            }
-        }
-    };
+    let path = type_path_source(doc, p, CMD)?;
     let knots = path.subpaths.iter().fold(0usize, |n, s| n.saturating_add(s.knots.len()));
     if knots > MAX_AREA_KNOTS {
         return Err(bad("the path has too many anchor points"));
@@ -84,7 +74,7 @@ pub fn specs() -> Vec<CommandSpec> {
         label: "Area Type",
         menu: &[],
         shortcut: None,
-        params: r##"{"layer":id? (default active Type layer),"shape":layerId? (a shape layer; default the work path)} → the text wraps inside the path's closed subpaths, holes included"##,
+        params: r##"{"layer":id? (default active Type layer),"shape":layerId? (a shape layer; default the work path),"path":name? (a saved path in the Paths panel, instead of "shape")} → the text wraps inside the path's closed subpaths, holes included"##,
         enabled: has_text,
         journal: true,
         run: fill_path,
@@ -94,3 +84,7 @@ pub fn specs() -> Vec<CommandSpec> {
 #[cfg(test)]
 #[path = "type_area_cmds/tests.rs"]
 mod tests;
+
+#[cfg(test)]
+#[path = "type_area_cmds/saved_path_tests.rs"]
+mod saved_path_tests;
