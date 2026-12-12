@@ -218,10 +218,7 @@ fn note(app: &mut PhotocraftApp, ui: &mut egui::Ui, doc: &photocraft_doc::Docume
         None => app.ui.analysis.note_default_author.clone_from(&app.ui.analysis.note_author),
         // Enter commits it to the selected note: one "Note Author" step. An unchanged author runs nothing, so a
         // recorded action gets no step for it.
-        Some(i)
-            if submitted
-                && app.session.active().and_then(|d| d.doc.notes.get(i)).is_some_and(|n| n.author != app.ui.analysis.note_author) =>
-        {
+        Some(i) if submitted && app.session.active().and_then(|d| d.doc.notes.get(i)).is_some_and(|n| n.author != app.ui.analysis.note_author) => {
             let params = json!({"index": i, "author": app.ui.analysis.note_author});
             run(app, "notes.set", params);
         }

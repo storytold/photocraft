@@ -738,7 +738,8 @@ impl Component for NoteCards {
         // note's icon also shows text lines and a pencil, as the reference's does. Our own drawing; the shadow's offset
         // and the pencil's exact shape were not measured.
         let fold = 6.0;
-        let sheet = |r: Rect| vec![r.left_top(), r.right_top(), Pos2::new(r.right(), r.bottom() - fold), Pos2::new(r.right() - fold, r.bottom()), r.left_bottom()];
+        let sheet =
+            |r: Rect| vec![r.left_top(), r.right_top(), Pos2::new(r.right(), r.bottom() - fold), Pos2::new(r.right() - fold, r.bottom()), r.left_bottom()];
         for (i, card) in self.cards.iter().enumerate() {
             let r = note_icon_rect(space.view.to_screen(Point::new(card.at[0], card.at[1])));
             draw.data_fill(&PaintShape::Polygon(sheet(r.translate(vec2(1.0, 2.0)))), DataColor::new(Color32::from_black_alpha(70)));
@@ -746,7 +747,10 @@ impl Component for NoteCards {
             draw.stroke(&PaintShape::Polygon(sheet(r)), StrokeWidth::Hairline, style.halo);
             let shade = |c: u8| (u16::from(c) * 3 / 4) as u8;
             let flap = vec![Pos2::new(r.right() - fold, r.bottom()), Pos2::new(r.right() - fold, r.bottom() - fold), Pos2::new(r.right(), r.bottom() - fold)];
-            draw.data_fill(&PaintShape::Polygon(flap.clone()), DataColor::new(Color32::from_rgb(shade(card.color.r()), shade(card.color.g()), shade(card.color.b()))));
+            draw.data_fill(
+                &PaintShape::Polygon(flap.clone()),
+                DataColor::new(Color32::from_rgb(shade(card.color.r()), shade(card.color.g()), shade(card.color.b()))),
+            );
             draw.stroke(&PaintShape::Polygon(flap), StrokeWidth::Hairline, style.halo);
             if self.selected == Some(i) {
                 for (k, len) in [9.0, 7.0, 5.0].into_iter().enumerate() {
