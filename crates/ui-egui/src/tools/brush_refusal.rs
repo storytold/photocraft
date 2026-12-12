@@ -44,11 +44,12 @@ fn mode_tool_name(tool: Tool) -> Option<&'static str> {
 }
 
 /// The tool's name in the alerts, for the tools whose wording was measured: the Brush, the
-/// Sharpen tool (#12952), the Sponge (#13030), the Smudge tool (#12965), the Burn tool (#12672), the Healing Brush (#12111), the Art History Brush
+/// Blur tool (#12653), the Sharpen tool (#12952), the Sponge (#13030), the Smudge tool (#12965), the Burn tool (#12672), the Healing Brush (#12111), the Art History Brush
 /// (#12638), the Clone Stamp (#12608), the Paint Bucket (#12537), the Color Replacement tool (#11924) and the Classic gradient (the live Gradient makes a fill layer and isn't measured, #12017).
 pub fn tool_name(app: &PhotocraftApp, tool: Tool) -> Option<&'static str> {
     match tool {
         Tool::Brush => Some(tl!("brush tool")),
+        Tool::Blur => Some(tl!("blur tool")),
         // The Magic Eraser's click (#12020).
         Tool::MagicEraser => Some(tl!("magic eraser")),
         Tool::Sharpen => Some(tl!("sharpen tool")),
@@ -115,6 +116,17 @@ pub fn alert(app: &PhotocraftApp, tool: Tool, hidden: bool) -> Option<String> {
     {
         return Some(tl!(why).to_owned());
     }
+    // Visible and hidden Levels content get the same Eraser refusal before the hidden-layer fallback (#17710).
+    // Restrict it to Levels with a mask: other adjustments and missing masks were not measured.
+    // Do not add Eraser to `tool_name`, which would also enable its unrelated layer alerts.
+    if tool == Tool::Eraser
+        && adjustment_content_targeted(app)
+        && app.session.active().and_then(|st| st.doc.layer(st.active_layer?)).is_some_and(|layer| {
+            layer.mask.is_some() && matches!(layer.content, photocraft_doc::LayerContent::Adjustment(photocraft_doc::Adjustment::Levels { .. }))
+        })
+    {
+        return Some(tl!("The Eraser cannot edit this adjustment layer's content directly.").to_owned());
+    }
     if tool == Tool::BackgroundEraser {
         use photocraft_engine::hidden_target::{BACKGROUND_ERASER_HIDDEN, refusal};
 
@@ -154,9 +166,10 @@ pub fn alert(app: &PhotocraftApp, tool: Tool, hidden: bool) -> Option<String> {
         }
     }
     let name = tool_name(app, tool)?;
-    // The Art History Brush's (#12638), the Color Replacement tool's (#11924) and the Dodge tool's (#12685) hidden alerts
+    // The Blur tool's (#12653), the Art History Brush's (#12638), the Color Replacement tool's (#11924) and the Dodge tool's (#12685) hidden alerts
     // were measured on a layer's pixels only: a hidden mask or channel target keeps the status bar.
-    if hidden && matches!(tool, Tool::ArtHistoryBrush | Tool::ColorReplacement | Tool::Dodge) && !pixels_target(&crate::canvas::paint_target(app)) {
+    if hidden && matches!(tool, Tool::Blur | Tool::ArtHistoryBrush | Tool::ColorReplacement | Tool::Dodge) && !pixels_target(&crate::canvas::paint_target(app))
+    {
         return None;
     }
     // In the cases measured for #18505 the Art History Brush's 16-bit alert outranks the hidden, Lock All and group
@@ -179,7 +192,8 @@ pub fn alert(app: &PhotocraftApp, tool: Tool, hidden: bool) -> Option<String> {
     }
     // An adjustment layer's content targeted (its thumbnail, or ⌘2 / `channel.target composite`):
     // the Brush alerts instead of painting the mask that `paint_target` falls back to (#17640).
-    // Measured for the Brush only; the other tools keep painting the mask.
+    // Measured for the Brush only, apart from the Eraser's own Levels refusal above (#17710); the
+    // other tools keep painting the mask.
     if !hidden && tool == Tool::Brush && adjustment_content_targeted(app) {
         return Some(crate::i18n::fmt(tl!(CONTENT), &[("tool", name)]));
     }
@@ -239,14 +253,15 @@ fn layer_refusal(app: &PhotocraftApp, tool: Tool) -> Option<&'static str> {
     }
 }
 
-/// Whether `locks` refuse `tool`: Lock All, and for the Sharpen, Sponge, Smudge, Dodge (#12685) and Burn tools, the
+/// Whether `locks` refuse `tool`: Lock All, and for the Blur, Sharpen, Sponge, Smudge, Dodge (#12685) and Burn tools, the
 /// Art History Brush, the Magic Eraser, the Paint Bucket (#12537) and the Color Replacement tool (#17787)
 /// Lock Image Pixels as well (measured for them; the Brush keeps today's behaviour there).
 fn locked(locks: photocraft_doc::Locks, tool: Tool) -> bool {
     locks.all
         || (matches!(
             tool,
-            Tool::Sharpen
+            Tool::Blur
+                | Tool::Sharpen
                 | Tool::Sponge
                 | Tool::Smudge
                 | Tool::Dodge
@@ -361,6 +376,10 @@ mod spot_healing_refusal_alert_tests;
 mod retouch_mode_refusal_alert_tests;
 
 #[cfg(test)]
+#[path = "../blur_refusal_alert_tests.rs"]
+mod blur_refusal_alert_tests;
+
+#[cfg(test)]
 #[path = "../dodge_refusal_alert_tests.rs"]
 mod dodge_refusal_alert_tests;
 
@@ -407,6 +426,10 @@ mod clone_stamp_refusal_alert_tests;
 #[cfg(test)]
 #[path = "../paint_bucket_refusal_alerts_tests.rs"]
 mod paint_bucket_refusal_alerts_tests;
+
+#[cfg(test)]
+#[path = "../eraser_adjustment_content_tests.rs"]
+mod eraser_adjustment_content_tests;
 
 #[cfg(test)]
 mod background_eraser_target_alert_tests {
