@@ -201,6 +201,11 @@ impl Session {
         if spec.id == crate::background_cmds::CMD && params.get("layer").is_some_and(|l| !l.is_null()) {
             return crate::background_cmds::can_convert_active(self);
         }
+        // A warp that names its layer (an open warp session's commit) runs whatever else is
+        // selected; the menu (no params) is greyed with several layers selected.
+        if let Some(r) = crate::distort_cmds::named_layer_enabled(spec.id, self, params) {
+            return r;
+        }
         // A named layer takes Paste Shape Attributes whatever else is selected: the check resolves
         // the named layer itself, so an enablement query (no temporary activation) sees the same
         // target as the call; the menu (no params) checks every selected layer (#18487).
