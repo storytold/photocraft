@@ -211,12 +211,14 @@ pub(crate) fn fast_floor(x: f32) -> f32 {
 pub struct Mips {
     /// (width, height, values), level 0 = full resolution.
     pub levels: Vec<(usize, usize, Vec<f32>)>,
+    /// Classify the source once when preparing the cached pyramid, not on every dab.
+    pub(crate) binary: bool,
 }
 
 impl Mips {
     pub fn new(t: &GrayTile) -> Self {
         if !t.is_valid() {
-            return Self { levels: vec![(1, 1, vec![0.0])] };
+            return Self { levels: vec![(1, 1, vec![0.0])], binary: true };
         }
         let mut levels = vec![(t.width as usize, t.height as usize, t.to_f32())];
         while let Some((w, h, v)) = levels.last() {
@@ -243,7 +245,7 @@ impl Mips {
             }
             levels.push((nw, nh, nv));
         }
-        Self { levels }
+        Self { levels, binary: t.data.iter().all(|v| *v == 0 || *v == u16::MAX) }
     }
 
     /// Mip level for drawing the tile at `px` pixels across its larger side.

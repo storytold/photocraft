@@ -10,11 +10,14 @@
 
 use super::*;
 
-fn tmp(name: &str) -> String {
-    let d = std::env::temp_dir().join(format!("photocraft-droplet-errors-{}-{name}", std::process::id()));
-    let _ = std::fs::remove_dir_all(&d);
-    std::fs::create_dir_all(&d).unwrap();
-    d.to_string_lossy().into_owned()
+/// The fixture folder for one test: a `tempfile` folder that is taken away when the returned
+/// `TempDir` goes out of scope, even if the test panics. The caller holds the `TempDir` and names
+/// paths with the `String`.
+fn tmp(name: &str) -> (tempfile::TempDir, String) {
+    let root = tempfile::tempdir().expect("a fixture folder");
+    let d = root.path().join(name);
+    std::fs::create_dir_all(&d).expect("the fixture folder");
+    (root, d.to_string_lossy().into_owned())
 }
 
 fn small_png(path: &str) {
@@ -75,7 +78,7 @@ fn decode_be(bytes: &[u8]) -> String {
 /// Stop for Errors: the droplet carries Batch's own `stopOnError`, so a run needs no new key.
 #[test]
 fn stop_for_errors_is_stored_in_the_droplet() {
-    let dir = tmp("store-stop");
+    let (_tmp, dir) = tmp("store-stop");
     let dp = failing_droplet(&dir, json!({"errors": "stop"}));
     let saved: Value = serde_json::from_slice(&std::fs::read(&dp).unwrap()).unwrap();
     assert_eq!(saved["options"]["stopOnError"], json!(true), "{saved}");
@@ -85,7 +88,7 @@ fn stop_for_errors_is_stored_in_the_droplet() {
 /// Log Errors to File: the chosen log path is stored, and the run goes on after a failure.
 #[test]
 fn log_errors_to_file_stores_the_log_path() {
-    let dir = tmp("store-log");
+    let (_tmp, dir) = tmp("store-log");
     let log = format!("{dir}/droplog.txt");
     let dp = failing_droplet(&dir, json!({"errors": "log", "errorLog": log}));
     let saved: Value = serde_json::from_slice(&std::fs::read(&dp).unwrap()).unwrap();
@@ -98,7 +101,7 @@ fn log_errors_to_file_stores_the_log_path() {
 /// whether the `.command` name next to the file is a launcher (#15869 review).
 #[test]
 fn a_droplet_saved_without_the_choice_stores_neither_key() {
-    let dir = tmp("store-none");
+    let (_tmp, dir) = tmp("store-none");
     let dp = failing_droplet(&dir, json!({}));
     let saved: Value = serde_json::from_slice(&std::fs::read(&dp).unwrap()).unwrap();
     assert_eq!(saved["options"], json!({"format": "png", "output": format!("{dir}/out"), "shim": false}), "{saved}");
@@ -106,7 +109,7 @@ fn a_droplet_saved_without_the_choice_stores_neither_key() {
 
 #[test]
 fn the_errors_choice_is_only_stop_or_log() {
-    let dir = tmp("store-bad");
+    let (_tmp, dir) = tmp("store-bad");
     let error = crate::session()
         .execute(
             "file.automate.createDroplet",
@@ -121,7 +124,7 @@ fn the_errors_choice_is_only_stop_or_log() {
 /// A null stays "not given", as everywhere else in this command.
 #[test]
 fn a_log_path_that_is_not_a_string_is_refused() {
-    let dir = tmp("store-log-type");
+    let (_tmp, dir) = tmp("store-log-type");
     let error = crate::session()
         .execute(
             "file.automate.createDroplet",
@@ -142,7 +145,7 @@ fn a_log_path_that_is_not_a_string_is_refused() {
 /// Stop for Errors reaches Batch: the failing file is the last one the run touches.
 #[test]
 fn stop_for_errors_ends_the_run_at_the_first_failing_file() {
-    let dir = tmp("stop");
+    let (_tmp, dir) = tmp("stop");
     let (a, b) = (format!("{dir}/a.png"), format!("{dir}/b.jpg"));
     small_png(&a);
     small_png(&b);
@@ -158,7 +161,7 @@ fn stop_for_errors_ends_the_run_at_the_first_failing_file() {
 /// behaviour, pinned as a guard.
 #[test]
 fn a_droplet_without_the_new_keys_goes_on_after_a_failure() {
-    let dir = tmp("old-go-on");
+    let (_tmp, dir) = tmp("old-go-on");
     let (a, b) = inputs(&dir);
     let dp = failing_droplet(&dir, json!({}));
     let log = format!("{dir}/droplog.txt");
@@ -171,7 +174,7 @@ fn a_droplet_without_the_new_keys_goes_on_after_a_failure() {
 /// Log Errors to File goes on: both failures are listed, in dropped order.
 #[test]
 fn log_errors_to_file_runs_every_file() {
-    let dir = tmp("log-go-on");
+    let (_tmp, dir) = tmp("log-go-on");
     let (a, b) = inputs(&dir);
     let log = format!("{dir}/droplog.txt");
     let dp = failing_droplet(&dir, json!({"errors": "log", "errorLog": log}));
@@ -192,7 +195,7 @@ fn log_errors_to_file_runs_every_file() {
 /// An error-free run still writes the log: 62 bytes, BOM plus `Start Droplet`, blank, `End Droplet`.
 #[test]
 fn an_error_free_run_writes_exactly_62_bytes() {
-    let dir = tmp("log-clean");
+    let (_tmp, dir) = tmp("log-clean");
     let log = format!("{dir}/droplog.txt");
     let dp = working_droplet(&dir, json!({"errors": "log", "errorLog": log}));
     let (a, b) = inputs(&dir);
@@ -207,7 +210,7 @@ fn an_error_free_run_writes_exactly_62_bytes() {
 /// #13665's Batch lines next to the droplet's Droplet lines.
 #[test]
 fn the_droplet_log_says_droplet_where_the_batch_log_says_batch() {
-    let dir = tmp("frames");
+    let (_tmp, dir) = tmp("frames");
     let (a, _) = inputs(&dir);
     let droplet_log = format!("{dir}/droplet.txt");
     let dp = failing_droplet(&dir, json!({"errors": "log", "errorLog": droplet_log}));
@@ -225,7 +228,7 @@ fn the_droplet_log_says_droplet_where_the_batch_log_says_batch() {
 /// The same rule driven through the command, so a Batch run keeps #13665's frame lines.
 #[test]
 fn a_batch_run_still_writes_batch_frame_lines() {
-    let dir = tmp("batch-neighbour");
+    let (_tmp, dir) = tmp("batch-neighbour");
     let log = format!("{dir}/batchlog.txt");
     let missing = format!("{dir}/in/missing.png");
     let r = crate::session().execute("file.automate.batch", json!({"steps": [], "input": [missing], "output": format!("{dir}/out"), "errorLog": log})).unwrap();
@@ -239,7 +242,7 @@ fn a_batch_run_still_writes_batch_frame_lines() {
 /// nothing in the log of a droplet that logs.
 #[test]
 fn a_dropped_text_file_stays_silent_in_both_modes() {
-    let dir = tmp("log-non-image");
+    let (_tmp, dir) = tmp("log-non-image");
     let log = format!("{dir}/droplog.txt");
     let txt = format!("{dir}/notes.txt");
     std::fs::write(&txt, "just some notes").unwrap();
@@ -266,7 +269,7 @@ fn a_dropped_text_file_stays_silent_in_both_modes() {
 /// run finishes, the bytes stay, and the refusal reaches `errorLogError` in Batch's own wording.
 #[test]
 fn an_error_log_naming_an_input_or_a_planned_output_never_replaces_it() {
-    let dir = tmp("log-collision");
+    let (_tmp, dir) = tmp("log-collision");
     let (a, b) = inputs(&dir);
     // Aimed at a dropped input: the run goes on over the failing step, and a.png keeps its PNG bytes.
     let dropped = std::fs::read(&a).unwrap();
@@ -303,7 +306,7 @@ fn an_error_log_naming_an_input_or_a_planned_output_never_replaces_it() {
 /// droplet found UTF-16 log bytes where the steps were. The definition's bytes must stay.
 #[test]
 fn an_error_log_naming_the_droplet_file_itself_never_replaces_it() {
-    let dir = tmp("log-self");
+    let (_tmp, dir) = tmp("log-self");
     let (a, b) = inputs(&dir);
     let dp = failing_droplet(&dir, json!({"errors": "log", "errorLog": format!("{dir}/Fails.pcdroplet")}));
     let definition = std::fs::read(&dp).unwrap();
@@ -322,7 +325,7 @@ fn an_error_log_naming_the_droplet_file_itself_never_replaces_it() {
 /// entry wrote it. A log aimed there replaced the result an earlier run left under that name.
 #[test]
 fn an_error_log_naming_the_planned_output_of_a_failed_entry_never_replaces_it() {
-    let dir = tmp("log-failed-planned");
+    let (_tmp, dir) = tmp("log-failed-planned");
     let (a, b) = inputs(&dir);
     // What the run plans to write for the two dropped images, left there by an earlier run.
     std::fs::create_dir_all(format!("{dir}/out")).unwrap();
@@ -349,7 +352,7 @@ fn an_error_log_naming_the_planned_output_of_a_failed_entry_never_replaces_it() 
 /// with `"shim": true` records a launcher on every platform and gets the same protection there.
 #[test]
 fn an_error_log_naming_the_droplet_launcher_never_replaces_it() {
-    let dir = tmp("log-launcher");
+    let (_tmp, dir) = tmp("log-launcher");
     let (a, b) = inputs(&dir);
     let launcher = format!("{dir}/Fails.command");
     let dp = failing_droplet(&dir, json!({"errors": "log", "errorLog": launcher.clone(), "shim": true}));
@@ -371,7 +374,7 @@ fn an_error_log_naming_the_droplet_launcher_never_replaces_it() {
 /// `shim` choice, not whether some file stands at the launcher path.
 #[test]
 fn a_log_named_like_a_launcher_writes_when_no_launcher_was_generated() {
-    let dir = tmp("log-launcher-none");
+    let (_tmp, dir) = tmp("log-launcher-none");
     let (a, b) = inputs(&dir);
     let log = format!("{dir}/Fails.command");
     let dp = failing_droplet(&dir, json!({"errors": "log", "errorLog": log.clone()}));
@@ -399,7 +402,7 @@ fn a_log_named_like_a_launcher_writes_when_no_launcher_was_generated() {
 /// a droplet log, UTF-16 with a BOM, never does.
 #[test]
 fn a_droplet_that_lost_its_launcher_still_updates_its_own_log() {
-    let dir = tmp("log-launcher-deleted");
+    let (_tmp, dir) = tmp("log-launcher-deleted");
     let (a, b) = inputs(&dir);
     let log = format!("{dir}/Fails.command");
     let dp = failing_droplet(&dir, json!({"errors": "log", "errorLog": log.clone(), "shim": true}));
@@ -424,7 +427,7 @@ fn a_droplet_that_lost_its_launcher_still_updates_its_own_log() {
 /// writes its log to that name.
 #[test]
 fn a_default_droplet_protects_its_launcher_only_where_one_was_written() {
-    let dir = tmp("log-launcher-default");
+    let (_tmp, dir) = tmp("log-launcher-default");
     let (a, b) = inputs(&dir);
     let launcher = format!("{dir}/Default.command");
     let dp = crate::session()
@@ -450,4 +453,64 @@ fn a_default_droplet_protects_its_launcher_only_where_one_was_written() {
             assert!(text.starts_with("Start Droplet\r\n\r\n"), "{text:?}");
         }
     }
+}
+
+// ---------------------------------------------------------------- Destination None and scripts
+
+/// A session with an attached preset store, as the desktop and web apps have: only there does a
+/// Destination None droplet run (#13711).
+fn app_session() -> Session {
+    use crate::preset_store::PresetStoreExt;
+    let mut s = crate::session();
+    s.attach_preset_store(crate::preset_store::open(Box::new(crate::preset_store::MemBackend::default())));
+    s
+}
+
+/// The Errors choice is the droplet's, whatever its Destination: a None droplet (#13711) stops at the
+/// first failing file with Stop for Errors, and with Log Errors to File goes on and writes its log.
+#[test]
+fn a_destination_none_droplet_follows_the_errors_choice() {
+    let (_tmp, dir) = tmp("none-errors");
+    let (a, b) = inputs(&dir);
+    let dp = failing_droplet(&dir, json!({"path": format!("{dir}/Stop"), "destination": "none", "errors": "stop"}));
+    let r = app_session().execute("file.automate.runDroplet", json!({"droplet": dp, "input": [a.clone(), b.clone()]})).unwrap();
+    assert_eq!(r["errors"].as_array().map(Vec::len), Some(1), "{r}");
+    assert_eq!(r["stopped"], json!(a), "{r}");
+    assert_eq!(r["skipped"], json!([b.clone()]), "{r}");
+    let log = format!("{dir}/droplog.txt");
+    let dp = failing_droplet(&dir, json!({"path": format!("{dir}/Log"), "destination": "none", "errors": "log", "errorLog": log}));
+    let r = app_session().execute("file.automate.runDroplet", json!({"droplet": dp, "input": [a, b]})).unwrap();
+    assert_eq!(r["errors"].as_array().map(Vec::len), Some(2), "{r}");
+    assert!(r.get("skipped").is_none(), "{r}");
+    let text = decode_be(&std::fs::read(&log).expect("the None droplet writes its log"));
+    assert!(text.starts_with("Start Droplet\r\n\r\n") && text.ends_with("\r\nEnd Droplet\r\n"), "{text:?}");
+    assert_eq!(text.matches("File: ").count(), 2, "{text:?}");
+}
+
+/// #13713 review: a droplet whose log could not be written stops the script that ran it, as a
+/// nested Batch with the same failure does; its per-file errors alone do not.
+#[test]
+fn a_droplet_whose_log_is_refused_stops_the_enclosing_script() {
+    let (_tmp, dir) = tmp("script-log");
+    let (a, b) = inputs(&dir);
+    let script = |dp: &str| {
+        json!({"steps": [
+            ["file.automate.runDroplet", {"droplet": dp, "input": [a.clone(), b.clone()]}],
+            ["file.new", {"width": 4, "height": 4}],
+        ]})
+    };
+    // Aimed at a dropped input: refused, so the script ends at the droplet.
+    let dp = working_droplet(&dir, json!({"errors": "log", "errorLog": a.clone()}));
+    let mut s = crate::session();
+    let r = s.execute("file.scripts.browse", script(&dp)).unwrap();
+    assert_eq!(r["ok"], json!(false), "{r}");
+    assert_eq!(r["results"].as_array().map(Vec::len), Some(1), "the step after the droplet did not run: {r}");
+    assert!(s.documents().is_empty(), "{r}");
+    // Per-file errors with a log that was written: the script goes on.
+    let log = format!("{dir}/droplog.txt");
+    let dp = failing_droplet(&dir, json!({"errors": "log", "errorLog": log}));
+    let mut s = crate::session();
+    let r = s.execute("file.scripts.browse", script(&dp)).unwrap();
+    assert_eq!(r["results"].as_array().map(Vec::len), Some(2), "{r}");
+    assert_eq!(s.documents().len(), 1, "{r}");
 }
