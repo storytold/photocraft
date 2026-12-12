@@ -19,7 +19,7 @@ use craft::ui::patterns::form_dialogs::{
 };
 use craft::ui::patterns::presets::{GroupPath, NamedPresetEvent, PresetLibrary};
 use craft::ui::runtime::requests::PathKind;
-use photocraft_doc::{ColorMode, Document, LayerId};
+use photocraft_doc::{ColorMode, Document, LayerId, SampleType};
 use serde_json::{Map, Value, json};
 use unicode_normalization::UnicodeNormalization;
 
@@ -514,7 +514,7 @@ fn write_quick_pngs(app: &mut PhotocraftApp, docs: &[Document], paths: impl Into
     for (doc, path) in docs.iter().zip(paths) {
         crate::app::ensure_memory_to_save(doc, &path)?;
         let export = app.services.export.as_ref().ok_or("no exporter configured")?;
-        let (bytes, warnings) = export(doc, &path, &ExportSettings { xmp_all: false, ..Default::default() })?;
+        let (bytes, warnings) = export(doc, &path, &ExportSettings { layer_alpha: true, xmp_all: false, ..Default::default() })?;
         // A file may have appeared at a generated path while the encoder was running.
         let write = if new_files_only {
             app.services.write_new.as_mut().ok_or("no exclusive export writer configured")?
@@ -780,8 +780,27 @@ fn settings(f: &Map<String, Value>) -> ExportSettings {
         // Export As's JPGs are progressive (SOF2) in the reference application, measured at its
         // default quality; the scan layout is one setting for the whole dialog.
         jpeg_format: photocraft_codecs::JpegFormat::Progressive,
+        // A layer's PNG keeps its alpha channel (#14816): the dialog exports one layer when it
+        // carries `__layer` (its first layer) or `__layers` (several, one file each). File >
+        // Export As has neither and keeps today's RGB for an opaque composite. Transparency off
+        // flattens the layer and asks for no alpha, and only PNG was measured, so other formats
+        // keep today's layout (#14968 review).
+        layer_alpha: (f.contains_key("__layer") || f.contains_key("__layers"))
+            && f.get("transparency").and_then(Value::as_bool).unwrap_or(true)
+            && fmt == "png",
         ..Default::default()
     }
+}
+
+/// `settings` with the layer branches' kept alpha checked against the source document: the kept
+/// alpha is measured only for an RGB document at 8 bits (#14816), and under the dialog's default
+/// "Convert to sRGB" `export_document` converts a grayscale or CMYK source into an RGB 8-bit copy
+/// before the encoder runs - so the decision happens here, on the source, not on that copy
+/// (#14968 review).
+fn source_scoped_settings(doc: &Document, f: &Map<String, Value>) -> ExportSettings {
+    let mut s = settings(f);
+    s.layer_alpha &= doc.mode == ColorMode::Rgb && doc.depth == SampleType::U8;
+    s
 }
 
 /// The preview and size estimate share a single reduced document. Resizing every layer twice is
@@ -805,7 +824,7 @@ fn scaled_estimate(bytes: usize, doc: &Document, proxy: &Document, f: &Map<Strin
 /// Estimated size (bytes) from the already prepared proxy encode, scaled by pixel count.
 fn estimate(app: &PhotocraftApp, doc: &Document, proxy: &Document, f: &Map<String, Value>) -> Option<u64> {
     let export = app.services.export.as_ref()?;
-    let (bytes, _) = export(proxy, &format!("estimate.{}", s_fmt(f)), &settings(f)).ok()?;
+    let (bytes, _) = export(proxy, &format!("estimate.{}", s_fmt(f)), &source_scoped_settings(doc, f)).ok()?;
     Some(scaled_estimate(bytes.len(), doc, proxy, f))
 }
 
@@ -887,7 +906,7 @@ fn poll_or_start_preview(
 /// The native exporter uses this same IO encoder. Keep the entire estimate off the UI thread.
 #[cfg(not(target_arch = "wasm32"))]
 fn estimate_native(doc: &Document, proxy: &Document, f: &Map<String, Value>) -> Option<u64> {
-    let bytes = photocraft_io::export(proxy, &format!("estimate.{}", s_fmt(f)), &settings(f).io_options()).ok()?.bytes;
+    let bytes = photocraft_io::export(proxy, &format!("estimate.{}", s_fmt(f)), &source_scoped_settings(doc, f).io_options()).ok()?.bytes;
     Some(scaled_estimate(bytes.len(), doc, proxy, f))
 }
 
@@ -908,7 +927,7 @@ fn exact_estimate(doc: &Document, f: &Map<String, Value>, source_profile: &Profi
         return None;
     }
     let full = export_for_encoding(doc, f, None, source_profile).ok()?;
-    let bytes = photocraft_io::export(&full, &format!("estimate.{}", s_fmt(f)), &settings(f).io_options()).ok()?.bytes;
+    let bytes = photocraft_io::export(&full, &format!("estimate.{}", s_fmt(f)), &source_scoped_settings(doc, f).io_options()).ok()?.bytes;
     u64::try_from(bytes.len()).ok()
 }
 
@@ -1311,7 +1330,7 @@ fn write_export_file(
     let out = export_for_encoding(doc, f, None, source_profile)?;
     crate::app::ensure_memory_to_save(&out, path)?;
     let export = app.services.export.as_ref().ok_or("no exporter configured")?;
-    let (bytes, warnings) = export(&out, path, &settings(f))?;
+    let (bytes, warnings) = export(&out, path, &source_scoped_settings(doc, f))?;
     let write = if new_file_only {
         app.services.write_new.as_mut().ok_or("no exclusive export writer configured")?
     } else {
@@ -1357,12 +1376,13 @@ fn export_layers(app: &mut PhotocraftApp, f: &Map<String, Value>, ids: &[LayerId
     if ids.is_empty() {
         return Err("no selected layers".into());
     }
+
     // `layer_file_names` numbers a shared layer name from the upper layer down over bottom-to-top
     // input (#14808), so the documents are built in that order for the names.
     let mut rows_bottom_up: Vec<LayerId> = ids.to_vec();
     rows_bottom_up.reverse();
     let mut docs = exportable_layers(&st.doc, &rows_bottom_up)?;
-    let settings = settings(f);
+    let settings = source_scoped_settings(&st.doc, f);
     let folder = docs.len() > 1 && !cfg!(target_arch = "wasm32");
     let paths: Vec<String> = if folder {
         // A folder holds one file per layer by name, so its rows are written in the order they are
@@ -1545,6 +1565,9 @@ mod jpg_quality_tests;
 mod jpg_quality_ui_tests;
 #[cfg(test)]
 mod layer_name_sanitise_tests;
+
+#[cfg(test)]
+mod layer_png_rgba_tests;
 
 #[cfg(all(test, unix))]
 mod batch_name_tests {
