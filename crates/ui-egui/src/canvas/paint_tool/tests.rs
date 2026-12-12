@@ -342,11 +342,212 @@ fn mixer_drag_above_the_preview_size_paints_on_release() {
 }
 
 #[test]
+fn soft_brush_click_stays_inside_the_selected_cursor_outline() {
+    use photocraft_engine::prefs::PaintingCursor;
+
+    for (mode, setting) in [(PaintingCursor::NormalTip, "normalTip"), (PaintingCursor::FullSizeTip, "fullSizeTip")] {
+        let mut app = PhotocraftApp::new(photocraft_engine::Session::new(), Default::default());
+        app.run("file.new", json!({"width": 128, "height": 128, "background": "transparent"})).unwrap();
+        app.run("tools.setBrush", json!({"brush": {"size": 80, "hardness": 0.0}})).unwrap();
+        app.run("prefs.set", json!({"values": {"cursors.painting": setting}})).unwrap();
+        assert_eq!(app.session.prefs().cursors.painting, mode);
+        app.ui.tool = Tool::Brush;
+
+        let radius = if mode == PaintingCursor::NormalTip { 27.2_f32 } else { 60.0 };
+        let check = |doc: &Document| {
+            let s = doc.layers[0].surface().unwrap();
+            assert!(s.rgba(64, 64)[3] > 0.9);
+            assert!(s.rgba(64 + (radius * 0.75) as i32, 64)[3] > 0.05);
+            assert_eq!(s.rgba(64 + radius.ceil() as i32 + 1, 64)[3], 0.0, "paint outside {mode:?}");
+        };
+        tool_event(&mut app, ToolEvent::Down { x: 64.5, y: 64.5, pressure: 1.0 }, M);
+        let (shown, key) = display_doc(&mut app, 0);
+        assert_ne!(key, 0);
+        check(&shown);
+        tool_event(&mut app, ToolEvent::Up { x: 64.5, y: 64.5 }, M);
+        check(&app.session.active().unwrap().doc);
+    }
+}
+
+#[test]
+fn one_pixel_soft_normal_brush_respects_its_unclamped_outline() {
+    let mut app = PhotocraftApp::new(photocraft_engine::Session::new(), Default::default());
+    app.run("file.new", json!({"width": 32, "height": 32, "background": "transparent"})).unwrap();
+    app.run("tools.setBrush", json!({"brush": {"size": 1, "hardness": 0.0}})).unwrap();
+    app.ui.tool = Tool::Brush;
+    assert_eq!(app.session.prefs().cursors.painting, photocraft_engine::prefs::PaintingCursor::NormalTip);
+
+    // The selected tip has a 0.34 px Normal radius. At a pixel corner, all four
+    // adjacent pixel centres lie outside the ring. A centred click still paints.
+    for (point_x, point_y, painted) in [(16.0, 16.0, false), (23.5, 16.5, true)] {
+        let check = |doc: &Document| {
+            let surface = doc.layers[0].surface().unwrap();
+            let px = point_x as i32;
+            for y in 15..=17 {
+                for x in px - 1..=px + 1 {
+                    assert_eq!(surface.rgba(x, y)[3] > 0.0, painted && (x, y) == (px, 16), "pixel ({x}, {y})");
+                }
+            }
+        };
+        tool_event(&mut app, ToolEvent::Down { x: point_x, y: point_y, pressure: 1.0 }, M);
+        check(&display_doc(&mut app, 0).0);
+        tool_event(&mut app, ToolEvent::Up { x: point_x, y: point_y }, M);
+        check(&app.session.active().unwrap().doc);
+    }
+}
+
+fn soft_boundary_app(tool: Tool) -> Box<PhotocraftApp> {
+    let mut app = PhotocraftApp::new(photocraft_engine::Session::new(), Default::default());
+    app.run("file.new", json!({"width": 200, "height": 100, "background": "transparent"})).unwrap();
+    if tool == Tool::Eraser {
+        app.run("edit.fill", json!({"color": "#000000"})).unwrap();
+    }
+    let ctx = app.ctx().clone();
+    crate::menus::invoke(&mut app, &ctx, if tool == Tool::Brush { "tools.select.brush" } else { "tools.select.eraser" }, json!({})).unwrap();
+    app.run(
+        "tools.setBrush",
+        json!({"brush": {
+            "size": 41, "hardness": 0.0, "spacing": 0.25, "pressureSize": false,
+            "shapeDynamics": {"enabled": false}, "smoothing": {"amount": 0.0}
+        }}),
+    )
+    .unwrap();
+    app.run("prefs.set", json!({"values": {"cursors.painting": "normalTip"}})).unwrap();
+    app
+}
+
+fn affected(doc: &Document, tool: Tool, x: i32, y: i32) -> bool {
+    let alpha = doc.layers[0].surface().unwrap().rgba(x, y)[3];
+    if tool == Tool::Eraser { alpha < 1.0 } else { alpha > 0.0 }
+}
+
+#[test]
+fn moving_soft_brush_rebuilds_the_stationary_preview_and_replays_the_same_pixels() {
+    for tool in [Tool::Brush, Tool::Eraser] {
+        let mut app = soft_boundary_app(tool);
+        let ctx = app.ctx().clone();
+        tool_event(&mut app, ToolEvent::Down { x: 30.5, y: 50.5, pressure: 1.0 }, M);
+        assert!(!affected(&display_doc(&mut app, 0).0, tool, 30, 66), "the stationary dab stays inside its 13.94 px ring");
+        let seed = app.live_stroke.as_ref().unwrap().seed;
+        let seen = composite_revision(&mut app, &ctx, 0, None);
+        tool_event(&mut app, ToolEvent::Move { x: 170.5, y: 50.5, pressure: 1.0 }, M);
+        assert_eq!(app.live_stroke.as_ref().unwrap().seed, seed, "one rebuild keeps the original jitter sequence");
+        assert!(redrawn_since(&mut app, &ctx, seen).is_none(), "the old bounded preview cannot supply cached tiles");
+        let moving = display_doc(&mut app, 0).0;
+        assert!(affected(&moving, tool, 30, 66), "the first dab is rebuilt too, not only subsequent dabs");
+        assert!(affected(&moving, tool, 100, 66), "the moving stroke keeps its original soft profile");
+        tool_event(&mut app, ToolEvent::Up { x: 170.5, y: 50.5 }, M);
+        let committed = app.session.active().unwrap().doc.clone();
+        assert!(
+            (0..100).all(|y| (0..200).all(|x| { moving.layers[0].surface().unwrap().rgba(x, y) == committed.layers[0].surface().unwrap().rgba(x, y) })),
+            "the last moving preview matches commit for {tool:?}"
+        );
+        let params = app.session.journal.iter().rev().find(|(id, _)| id == "paint.stroke").unwrap().1.clone();
+        assert!(params.get("tipBoundary").is_none(), "replay records the moving policy");
+        assert_eq!(params["seed"].as_u64(), seed);
+        app.run("edit.undo", json!({})).unwrap();
+        app.run("paint.stroke", params).unwrap();
+        assert_eq!(*app.session.active().unwrap().doc, *committed, "journal replay for {tool:?}");
+    }
+}
+
+#[test]
+fn a_stationary_pressure_change_keeps_the_cursor_boundary_in_preview_commit_and_replay() {
+    for tool in [Tool::Brush, Tool::Eraser] {
+        let mut app = soft_boundary_app(tool);
+        tool_event(&mut app, ToolEvent::Down { x: 30.5, y: 50.5, pressure: 0.5 }, M);
+        tool_event(&mut app, ToolEvent::Move { x: 30.5, y: 50.5, pressure: 1.0 }, M);
+        assert!(!affected(&display_doc(&mut app, 0).0, tool, 30, 66));
+        tool_event(&mut app, ToolEvent::Up { x: 30.5, y: 50.5 }, M);
+        let committed = app.session.active().unwrap().doc.clone();
+        assert!(!affected(&committed, tool, 30, 66));
+        let params = app.session.journal.iter().rev().find(|(id, _)| id == "paint.stroke").unwrap().1.clone();
+        assert!(params.get("tipBoundary").is_some(), "pressure alone never changes the policy");
+        app.run("edit.undo", json!({})).unwrap();
+        app.run("paint.stroke", params).unwrap();
+        assert_eq!(*app.session.active().unwrap().doc, *committed);
+    }
+}
+
+#[test]
+fn release_and_escape_use_the_same_moving_policy_as_the_preview() {
+    for escape in [false, true] {
+        let mut app = soft_boundary_app(Tool::Brush);
+        tool_event(&mut app, ToolEvent::Down { x: 30.5, y: 50.5, pressure: 1.0 }, M);
+        assert!(!affected(&display_doc(&mut app, 0).0, Tool::Brush, 30, 66));
+        if escape {
+            tool_event(&mut app, ToolEvent::Move { x: 170.5, y: 50.5, pressure: 1.0 }, M);
+            testing::key(&mut app, egui::Key::Escape, M);
+        } else {
+            // No intermediate move: the release itself supplies the genuine endpoint.
+            tool_event(&mut app, ToolEvent::Up { x: 170.5, y: 50.5 }, M);
+        }
+        let doc = &app.session.active().unwrap().doc;
+        assert!(affected(doc, Tool::Brush, 30, 66) && affected(doc, Tool::Brush, 100, 66));
+        let params = &app.session.journal.iter().rev().find(|(id, _)| id == "paint.stroke").unwrap().1;
+        assert!(params.get("tipBoundary").is_none(), "ending via Escape={escape}");
+    }
+}
+
+#[test]
+fn subpixel_soft_brush_uses_the_displayed_outline() {
+    // The plain Full Size radius is 0.375 px. A traced Full Size tip shows a 0.25 px radius.
+    for (mode, angle, inside, outside) in [("fullSizeTip", 0.0, 0.25, 0.5), ("fullSizeTip", 30.0, 0.125, 0.375), ("normalTip", 30.0, 0.125, 0.1875)] {
+        let mut app = PhotocraftApp::new(photocraft_engine::Session::new(), Default::default());
+        app.run("file.new", json!({"width": 32, "height": 32, "background": "transparent", "depth": 32})).unwrap();
+        app.run("tools.setBrush", json!({"brush": {"size": 0.5, "hardness": 0.0, "angle": angle}})).unwrap();
+        app.run("prefs.set", json!({"values": {"cursors.painting": mode}})).unwrap();
+        app.ui.tool = Tool::Brush;
+        assert_eq!(app.session.tools.brush.size, 0.5);
+        for (y, distance, painted) in [(12, outside, false), (20, inside, true), (24, 0.0, true)] {
+            let x = 16.5 - distance;
+            let point_y = f64::from(y) + 0.5;
+            let check = |doc: &Document| {
+                let surface = doc.layers[0].surface().unwrap();
+                assert_eq!(surface.rgba(16, y)[3] > 0.0, painted, "{mode}, angle {angle}, distance {distance}");
+                assert_eq!(surface.rgba(17, y)[3], 0.0);
+            };
+            tool_event(&mut app, ToolEvent::Down { x, y: point_y, pressure: 1.0 }, M);
+            check(&display_doc(&mut app, 0).0);
+            tool_event(&mut app, ToolEvent::Up { x, y: point_y }, M);
+            check(&app.session.active().unwrap().doc);
+        }
+    }
+}
+
+#[test]
+fn soft_brush_in_standard_and_precise_cursors_keeps_coverage_past_the_nominal_radius() {
+    use photocraft_engine::prefs::PaintingCursor;
+
+    for (mode, setting) in [(PaintingCursor::Standard, "standard"), (PaintingCursor::Precise, "precise")] {
+        let mut app = PhotocraftApp::new(photocraft_engine::Session::new(), Default::default());
+        app.run("file.new", json!({"width": 128, "height": 128, "background": "transparent"})).unwrap();
+        app.run("tools.setBrush", json!({"brush": {"size": 80, "hardness": 0.0}})).unwrap();
+        app.run("prefs.set", json!({"values": {"cursors.painting": setting}})).unwrap();
+        assert_eq!(app.session.prefs().cursors.painting, mode);
+        app.ui.tool = Tool::Brush;
+        let check = |doc: &Document| {
+            let s = doc.layers[0].surface().unwrap();
+            assert!(s.rgba(64, 64)[3] > 0.9);
+            // 45 px is past the 40 px nominal radius; these cursors have no outline to clip to.
+            assert!(s.rgba(64 + 45, 64)[3] > 0.0, "{mode:?}");
+        };
+        tool_event(&mut app, ToolEvent::Down { x: 64.5, y: 64.5, pressure: 1.0 }, M);
+        check(&display_doc(&mut app, 0).0);
+        tool_event(&mut app, ToolEvent::Up { x: 64.5, y: 64.5 }, M);
+        check(&app.session.active().unwrap().doc);
+        let (_, params) = app.session.journal.iter().rev().find(|(id, _)| id == "paint.stroke").unwrap();
+        assert!(params.get("tipBoundary").is_none(), "{mode:?} {params}");
+    }
+}
+
+#[test]
 fn brush_drag_shows_the_real_stroke_and_commits_it() {
     // The drag shows the real soft stroke, not a hard flat stand-in.
     let mut app = PhotocraftApp::new(photocraft_engine::Session::new(), Default::default());
     app.run("file.new", json!({"width": 120, "height": 60, "background": "transparent"})).unwrap();
-    app.run("tools.setBrush", json!({"brush": {"size": 20, "hardness": 0.0}})).unwrap();
+    // Check the ordinary live stroke without the default smoothing lag; catch-up is exercised separately below.
+    app.run("tools.setBrush", json!({"brush": {"size": 20, "hardness": 0.0, "smoothing": {"amount": 0.0}}})).unwrap();
     app.ui.tool = Tool::Brush;
     let alpha = |d: &Document, x, y| d.layers[0].surface().unwrap().rgba(x, y)[3];
     let rev = app.session.documents()[0].revision;
@@ -356,8 +557,9 @@ fn brush_drag_shows_the_real_stroke_and_commits_it() {
     }
     let (shown, key) = display_doc(&mut app, 0);
     assert_ne!(key, 0);
-    // A partial value two thirds of the way out: the soft tip, not a hard flat stand-in.
+    // A moving stroke uses the original soft profile, including coverage beyond the stationary Normal ring.
     assert!(alpha(&shown, 40, 30) > 0.5 && (0.01..0.95).contains(&alpha(&shown, 40, 36)), "soft stroke while drawing");
+    assert!(alpha(&shown, 40, 38) > 0.0, "a moving soft stroke keeps coverage beyond the stationary Normal tip boundary");
     assert_eq!(alpha(&app.session.documents()[0].doc, 40, 30), 0.0, "not committed yet");
     // The canvas redraws only what the stroke touched.
     let dk = canvas_display(&app, &app.session.documents()[0].doc, None).1;
@@ -366,7 +568,12 @@ fn brush_drag_shows_the_real_stroke_and_commits_it() {
     tool_event(&mut app, ToolEvent::Up { x: 100.0, y: 30.0 }, M);
     let doc = app.session.documents()[0].doc.clone();
     assert!(app.live_stroke.is_none() && display_doc(&mut app, 0).1 == 0);
-    assert_eq!((alpha(&doc, 40, 30), alpha(&doc, 40, 38)), (alpha(&shown, 40, 30), alpha(&shown, 40, 38)), "commit matches the preview");
+    assert!(
+        (0..60).all(|y| (0..120).all(|x| doc.layers[0].surface().unwrap().rgba(x, y) == shown.layers[0].surface().unwrap().rgba(x, y))),
+        "commit matches the entire preview"
+    );
+    let (_, params) = app.session.journal.iter().rev().find(|(id, _)| id == "paint.stroke").unwrap();
+    assert!(params.get("tipBoundary").is_none(), "moving strokes keep the original soft profile in replay");
 }
 
 #[test]
@@ -451,7 +658,7 @@ fn smoothed_stroke_shows_its_catch_up_tail_while_drawing() {
     // #73: with smoothing the brush lags behind the pointer and catches up at the end; the
     // preview draws that tail live, so no frame after release is missing the end.
     let xs = [30.0, 50.0, 70.0, 90.0, 110.0, 130.0, 150.0, 170.0];
-    let (live, done, partial, _) = drag_frames(0.5, &xs);
+    let (live, done, partial, app) = drag_frames(0.5, &xs);
     assert!(same_pixels(&live, &done), "preview at the last move = committed stroke, tail included");
     assert!(partial);
     let end = |d: &Document| (0..200).rev().find(|&x| (0..80).any(|y| d.layers[0].surface().unwrap().rgba(x, y)[3] > 0.0)).unwrap();
@@ -465,7 +672,9 @@ fn smoothed_stroke_shows_its_catch_up_tail_while_drawing() {
     s.execute("tools.setBrush", json!({"brush": {"size": 16, "hardness": 0.5, "smoothing": {"amount": 0.5, "catchUpOnEnd": true}}})).unwrap();
     let mut pts = vec![json!([10.0, 40.0, 1.0])];
     pts.extend(xs.iter().map(|&x| json!([x, 40.0 + (x / 7.0).sin() * 8.0, 1.0])));
-    // (Round tips without dynamics draw the same for any seed.)
+    let (_, params) = app.session.journal.iter().rev().find(|(id, _)| id == "paint.stroke").unwrap();
+    assert!(params.get("tipBoundary").is_none(), "a moving smoothed stroke does not retain its stationary boundary");
+    // Round tips without dynamics draw the same for any seed; moving strokes use the ordinary profile.
     s.execute("paint.stroke", json!({"points": pts, "seed": 0})).unwrap();
     // The drag reaches the tool through the pointer, as f32 screen points, so its points carry f32 rounding that
     // these f64 points don't: the two strokes may differ by one 8-bit level where a dab edge falls.
