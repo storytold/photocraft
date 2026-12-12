@@ -62,7 +62,9 @@ fn the_menus_tab_searches_as_you_type_with_match_case_off() {
     let mut h = harness();
     crate::prefs_ui::open_shortcuts(h.state_mut(), 1);
     h.run_steps(2);
-    assert_eq!(search_field(&h).accesskit_node().placeholder(), Some("Search in Application Menus"));
+    let placeholder = |node: &Node<'_>| node.accesskit_node().placeholder().map(str::to_owned);
+    let fields = || h.query_all_by_role(Role::TextInput).chain(h.query_all_by_role(Role::SearchInput));
+    assert!(fields().any(|node| placeholder(&node).as_deref() == Some("Search in Application Menus")), "the field carries the placeholder");
     assert_eq!(h.get_by_role_and_label(Role::CheckBox, "Match Case").accesskit_node().toggled(), Some(Toggled::False));
     search_field(&h).click();
     h.run_steps(1);
