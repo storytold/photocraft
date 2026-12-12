@@ -168,6 +168,80 @@ fn camera_value(h: &H, label: &str) -> String {
     h.get_by(|node| camera_value_node(node, label)).accesskit_node().value().unwrap().to_owned()
 }
 
+/// The first line of `label`'s text that reaches into its view. The view's accessibility bounds stay on the view as
+/// it scrolls, so the folded text input, laid out with the text, tells which line the view shows at its top.
+fn first_line_in_view(h: &H, label: &str) -> Option<usize> {
+    use egui::accesskit::Role;
+
+    fn input(node: egui_kittest::kittest::AccessKitNode<'_>) -> Option<egui_kittest::kittest::AccessKitNode<'_>> {
+        if node.role() == Role::MultilineTextInput { Some(node) } else { node.children().find_map(input) }
+    }
+
+    let value = h.get_by(|node| camera_value_node(node, label));
+    let top = f64::from(value.rect().top());
+    let input = value.accesskit_node().parent()?.children().find_map(input)?;
+    input.children().position(|run| run.bounding_box().is_some_and(|line| line.y1 > top + 0.5))
+}
+
+#[test]
+fn file_info_history_shows_selectable_text_and_keeps_it_through_ok() {
+    let mut h = harness(vec2(1200.0, 900.0), false);
+    let history = "  Opened\n  Saved\n".repeat(20);
+    let property = format!("<p:History><![CDATA[{history}]]></p:History>");
+    let packet = format!(
+        r#"<rdf:RDF xmlns:rdf="http://www.w3.org/1999/02/22-rdf-syntax-ns#" xmlns:p="http://ns.adobe.com/photoshop/1.0/"><rdf:Description rdf:about="">{property}</rdf:Description></rdf:RDF>"#
+    );
+    h.state_mut()
+        .session
+        .edit("History fixture", |doc, _| {
+            doc.metadata.xmp = Some(packet.into());
+            Ok(())
+        })
+        .unwrap();
+
+    for title in [None, Some("Revised title")] {
+        open(&mut h);
+        if let Some(title) = title {
+            set(&mut h, "category", json!("basic"));
+            set(&mut h, "title", json!(title));
+        }
+        h.get_by_role_and_label(Role::ListItem, "History").click();
+        h.run_steps(5);
+        let fields = dialog(&mut h)["fields"].clone();
+        assert_eq!(fields["category"], "history");
+        assert_eq!(fields["history"], history);
+        assert_eq!(camera_value(&h, "History"), history);
+        if title.is_none() {
+            let text = h.get_by(|node| camera_value_node(node, "History")).rect();
+            let footer = h.get_by_role_and_label(Role::Button, "OK").rect();
+            let top_line = first_line_in_view(&h, "History").expect("the History text has lines");
+            h.hover_at(text.left_top() + vec2(10.0, 10.0));
+            for _ in 0..4 {
+                h.event(egui::Event::MouseWheel {
+                    source: egui::MouseWheelSource::Unknown,
+                    unit: egui::MouseWheelUnit::Line,
+                    delta: vec2(0.0, -1.0),
+                    phase: egui::TouchPhase::Move,
+                    modifiers: Default::default(),
+                });
+                h.run_steps(1);
+            }
+            let scrolled_to = first_line_in_view(&h, "History").expect("the History text has lines");
+            assert!(scrolled_to > top_line, "the History field really scrolled: line {top_line} -> {scrolled_to}");
+            assert_eq!(h.get_by_role_and_label(Role::Button, "OK").rect(), footer);
+        }
+        let rejected = call(&mut h, "ui.dialog.set", json!({"dialog": "top", "field": "history", "value": "replacement"}));
+        assert_eq!(rejected["ok"], false, "{rejected}");
+        h.get_by_role_and_label(Role::Button, "OK").click();
+        h.run_steps(5);
+        assert!(h.state().framework.dialogs.is_empty());
+        let info = h.state_mut().session.execute("file.fileInfo", json!({})).unwrap();
+        assert_eq!(info["title"], title.unwrap_or_default());
+        assert_eq!(info["history"], history);
+        assert!(h.state().session.active().unwrap().doc.metadata.xmp.as_deref().unwrap().contains(&property));
+    }
+}
+
 #[test]
 fn file_info_lists_twelve_categories_in_order_with_only_measured_tooltips() {
     let mut h = harness(vec2(1200.0, 900.0), false);

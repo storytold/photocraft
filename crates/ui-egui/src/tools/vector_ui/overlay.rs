@@ -27,6 +27,7 @@ pub(crate) fn shows_anchors(tool: Tool) -> bool {
     matches!(tool, Tool::PathSelection | Tool::Pen | Tool::FreeformPen | Tool::CurvaturePen)
 }
 
+#[cfg(test)]
 /// The saved path selected in the Paths panel: Photoshop's target path, drawn on the canvas with
 /// any tool (#6550). `None` when the panel selects the work path, a layer's path or nothing.
 pub(crate) fn selected_saved_path(app: &PhotocraftApp) -> Option<&Path> {
@@ -90,13 +91,19 @@ fn shown_paths(app: &PhotocraftApp, doc: &Document) -> Vec<(PathRef, EditPath)> 
             let transforming_this_shape =
                 app.ui.transform.as_ref().is_some_and(|t| t.layer == l.id.0 && !t.selection && t.target.is_none() && t.path.is_none());
             if !transforming_this_shape {
-                add(PathRef::Layer(l.id.0), &sh.path);
+                add(PathRef::Layer(l.id.0), moved(MovedPath::Shape(l.id.0)).unwrap_or(&sh.path));
             }
+        }
+        // An ⌥-drag of a shape that is not the active layer yet (Select: All Layers): its release selects it (#13280).
+        if let Some((MovedPath::Shape(id), p)) = moving.as_ref()
+            && st.and_then(|s| s.active_layer).is_none_or(|active| active.0 != *id)
+        {
+            add(PathRef::Layer(*id), p);
         }
         if active {
             // A targeted vector mask shows its path with any tool (#196).
             if let Some((id, p)) = targeted_vector_mask(app) {
-                add(PathRef::Layer(id), &p);
+                add(PathRef::Layer(id), moved(MovedPath::Mask(id)).unwrap_or(&p));
             }
             // So does type on a path's Type Path, which the Pen's Auto Add/Delete edits (#9114).
             if let Some((id, p)) = active_type_path(app) {

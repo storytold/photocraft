@@ -46,6 +46,35 @@ fn recovery_keeps_the_source_image_count() {
     std::fs::remove_dir_all(dir).unwrap();
 }
 
+/// Autosaves are unsaved documents: on Unix the folders the autosaver makes are owner-only, and a
+/// recovery folder that already exists keeps its mode.
+#[cfg(unix)]
+#[test]
+fn the_autosaver_makes_owner_only_folders() {
+    use std::os::unix::fs::PermissionsExt as _;
+    let mode = |p: &std::path::Path| std::fs::metadata(p).unwrap().permissions().mode() & 0o777;
+    let base = temp_dir("recovery-modes");
+    let doc = Arc::new(rich_doc(ColorMode::Rgb, SampleType::U8));
+    // A recovery folder that doesn't exist yet is made with the first autosave, owner-only like
+    // its bundle.
+    let new = base.join("new");
+    let saver = Autosaver::new(&new, "doc-1");
+    saver.request(doc.clone(), 1, None, SaveOptions::default());
+    saver.flush().expect("a save ran").unwrap();
+    assert_eq!(mode(&new), 0o700);
+    assert_eq!(mode(&new.join("doc-1.pcraft")), 0o700);
+    // A folder that already exists keeps its mode; the bundle made inside it is owner-only.
+    let old = base.join("old");
+    std::fs::create_dir_all(&old).unwrap();
+    std::fs::set_permissions(&old, std::fs::Permissions::from_mode(0o755)).unwrap();
+    let saver = Autosaver::new(&old, "doc-1");
+    saver.request(doc, 1, None, SaveOptions::default());
+    saver.flush().expect("a save ran").unwrap();
+    assert_eq!(mode(&old), 0o755);
+    assert_eq!(mode(&old.join("doc-1.pcraft")), 0o700);
+    std::fs::remove_dir_all(base).unwrap();
+}
+
 /// A queued snapshot can fail later; callers must observe and retry that revision.
 #[test]
 fn background_save_outcomes_report_failure_then_recovery() {
@@ -218,7 +247,15 @@ fn recovered_entries_survive_a_second_crash_until_saved_or_closed() {
 #[test]
 fn flush_writes_every_queued_autosave_before_returning() {
     let dir = temp_dir("flush");
-    let (a, b) = (version(1, 3, ColorMode::Rgb), version(2, 5, ColorMode::Grayscale));
+    let snapshot = |id, x, mode| {
+        let mut doc = Document::new("Queued autosave", photocraft_geom::Size::new(8, 8), mode, SampleType::U8);
+        doc.id = DocId(id);
+        let mut layer = photocraft_doc::Layer::raster("Pixels", doc.pixel_format());
+        layer.surface_mut().unwrap().write_pixel(x, 0, &[1.0; 4]);
+        doc.layers.push(layer);
+        doc
+    };
+    let (a, b) = (snapshot(1, 3, ColorMode::Rgb), snapshot(2, 5, ColorMode::Grayscale));
     let mut store = RecoveryStore::new(&dir);
     store.autosave_checked(&Arc::new(a.clone()), 4, None).unwrap();
     store.autosave_checked(&Arc::new(b.clone()), 6, Some("/work/b.pcraft".into())).unwrap();
@@ -230,7 +267,7 @@ fn flush_writes_every_queued_autosave_before_returning() {
     assert_eq!(docs.len(), 2);
     assert!(docs.values().any(|d| *d == same(a.clone())) && docs.values().any(|d| *d == same(b.clone())));
     // A later autosave (trying a failed write again) starts a new worker on the same entry.
-    let newer = version(1, 4, ColorMode::Rgb);
+    let newer = snapshot(1, 4, ColorMode::Rgb);
     store.autosave_checked(&Arc::new(newer.clone()), 5, None).unwrap();
     assert_eq!(store.flush(), vec![(1, 5, Ok(()))]);
     let docs = recovered(&RecoveryStore::new(&dir));
@@ -244,18 +281,26 @@ fn flush_writes_every_queued_autosave_before_returning() {
 /// write failed) still has its entry removed, so it doesn't come back at the next launch.
 #[test]
 fn discard_after_flush_removes_the_entry() {
+    let snapshot = |id, x| {
+        let mut doc = Document::new("Discard after flush", photocraft_geom::Size::new(8, 8), ColorMode::Rgb, SampleType::U8);
+        doc.id = DocId(id);
+        let mut layer = photocraft_doc::Layer::raster("Pixels", doc.pixel_format());
+        layer.surface_mut().unwrap().write_pixel(x, 0, &[1.0, 0.0, 0.0, 1.0]);
+        doc.layers.push(layer);
+        Arc::new(doc)
+    };
     let dir = temp_dir("discard-after-flush");
     let mut store = RecoveryStore::new(&dir);
-    store.autosave_checked(&Arc::new(version(1, 3, ColorMode::Rgb)), 4, None).unwrap();
+    store.autosave_checked(&snapshot(1, 3), 4, None).unwrap();
     assert_eq!(store.flush(), vec![(1, 4, Ok(()))]);
     assert_eq!(list_recovery(&dir).len(), 1);
     store.discard(1).unwrap();
     assert!(list_recovery(&dir).is_empty(), "the flushed document's entry is gone");
     // And after a retry wrote the entry again through a new worker.
-    store.autosave_checked(&Arc::new(version(2, 5, ColorMode::Rgb)), 6, None).unwrap();
-    store.flush();
-    store.autosave_checked(&Arc::new(version(2, 6, ColorMode::Rgb)), 7, None).unwrap();
-    store.flush();
+    store.autosave_checked(&snapshot(2, 5), 6, None).unwrap();
+    assert_eq!(store.flush(), vec![(2, 6, Ok(()))]);
+    store.autosave_checked(&snapshot(2, 6), 7, None).unwrap();
+    assert_eq!(store.flush(), vec![(2, 7, Ok(()))]);
     assert_eq!(list_recovery(&dir).len(), 1, "one entry per document");
     store.discard(2).unwrap();
     assert!(list_recovery(&dir).is_empty());
@@ -265,16 +310,24 @@ fn discard_after_flush_removes_the_entry() {
 
 #[test]
 fn new_documents_never_overwrite_surviving_entries() {
+    let snapshot = |x, mode| {
+        let mut doc = Document::new("Recovery collision", photocraft_geom::Size::new(12, 8), mode, SampleType::U8);
+        doc.id = DocId(1);
+        let mut layer = photocraft_doc::Layer::raster("Pixels", doc.pixel_format());
+        layer.surface_mut().unwrap().write_pixel(x, 0, &[1.0; 4]);
+        doc.layers.push(layer);
+        doc
+    };
     let dir = temp_dir("collision");
     // An earlier launch (including builds that keyed entries by bare document id) left `doc-1`.
-    let old = version(1, 3, ColorMode::Rgb);
+    let old = snapshot(3, ColorMode::Rgb);
     save_once(&dir, "doc-1", old.clone());
     // A store from another launch left an entry for its own document 1 too.
-    let other = version(1, 6, ColorMode::Grayscale);
+    let other = snapshot(6, ColorMode::Grayscale);
     RecoveryStore::new(&dir).autosave(&Arc::new(other.clone()), 2, None);
     assert_eq!(list_recovery(&dir).len(), 2);
     // This launch adopts `doc-1` for its document 5, and its own new document 1 autosaves.
-    let fresh = version(1, 8, ColorMode::Rgb);
+    let fresh = snapshot(8, ColorMode::Rgb);
     {
         let mut launch = RecoveryStore::new(&dir);
         launch.adopt(5, "doc-1");
@@ -340,43 +393,38 @@ fn a_listing_during_an_autosave_sees_the_entry_exactly_once() {
     let dir = temp_dir("listing-during-autosave");
     let doc = Document::new("Busy", photocraft_doc::Size { width: 4, height: 4 }, ColorMode::Rgb, SampleType::U8);
     save_once(&dir, "busy", doc.clone());
-    let done = Arc::new(std::sync::atomic::AtomicBool::new(false));
-    let writer = {
-        let (dir, done) = (dir.clone(), done.clone());
-        std::thread::spawn(move || {
-            // Sets `done` however the thread ends, so a failing writer stops the listing loop
-            // and `join` reports its panic instead of the test hanging.
-            struct SetOnDrop(Arc<std::sync::atomic::AtomicBool>);
-            impl Drop for SetOnDrop {
-                fn drop(&mut self) {
-                    self.0.store(true, std::sync::atomic::Ordering::SeqCst);
-                }
-            }
-            let _done = SetOnDrop(done);
-            let saver = Autosaver::new(&dir, "busy");
-            for revision in 2..=200 {
-                saver.request(Arc::new(doc.clone()), revision, None, SaveOptions::default());
-                // Wait for this write, so every revision replaces the sidecar once.
-                let completed = loop {
-                    let completed = saver.take_completed();
-                    if !completed.is_empty() {
-                        break completed;
-                    }
-                    std::thread::yield_now();
-                };
-                assert!(completed.iter().all(|(_, result)| result.is_ok()), "revision {revision}: {completed:?}");
-            }
-            saver.flush()
-        })
-    };
-    let mut listings = 0u32;
-    while !done.load(std::sync::atomic::Ordering::SeqCst) {
+    let doc = Arc::new(doc);
+    let saver = Autosaver::new(&dir, "busy");
+    let listed_revision = || {
         let entries = list_recovery(&dir);
-        let keys: Vec<&str> = entries.iter().map(|e| e.info.key.as_str()).collect();
-        assert_eq!(keys, ["busy"], "listing {listings} during an autosave: {entries:?}");
-        listings += 1;
+        let [entry] = entries.as_slice() else { panic!("expected one entry during autosave: {entries:?}") };
+        assert_eq!(entry.info.key, "busy");
+        entry.info.revision
+    };
+    let deadline = std::time::Instant::now() + std::time::Duration::from_secs(5 * 60);
+    // Each replacement is another opportunity to observe a transient missing sidecar.
+    for revision in 2..=200 {
+        saver.request_checked(doc.clone(), revision, None, SaveOptions::default()).unwrap();
+        loop {
+            let completed = saver.take_completed();
+            // List on this thread while the autosave worker writes. The preceding sidecar or
+            // its replacement supplies the revision. A sidecar-less fallback reports zero.
+            let listed = listed_revision();
+            match completed.as_slice() {
+                [] => {
+                    assert!((revision - 1..=revision).contains(&listed), "listed revision {listed} while writing {revision}");
+                    assert!(std::time::Instant::now() < deadline, "autosave did not complete revision {revision}");
+                }
+                [(written, result)] => {
+                    assert_eq!(*written, revision);
+                    result.as_ref().unwrap();
+                    assert_eq!(listed, revision, "the completed replacement is visible");
+                    break;
+                }
+                _ => panic!("expected one completed write: {completed:?}"),
+            }
+        }
     }
-    assert!(writer.join().unwrap().is_some_and(|r| r.is_ok()));
-    assert!(listings > 0);
+    assert!(saver.flush().is_some_and(|r| r.is_ok()));
     std::fs::remove_dir_all(dir).unwrap();
 }
