@@ -6873,3 +6873,31 @@ fn an_indexed_conditional_set_stays_explicit_in_an_atn_round_trip() {
 /// Every engine command id, one per line: the app's registry order, which the top crate's order
 /// test keeps equal to the ids every engine crate installs.
 const ENGINE_COMMAND_IDS: &str = include_str!("../../../../engine/src/install/command_ids.txt");
+
+/// Frequency-separation actions often end by switching to the Mixer Brush, which Photoshop records as the
+/// class `MixB` (not a `…Tl` code). The switch changes no pixels: it loads switched off, so the action plays to
+/// the end instead of stopping at its last step.
+#[test]
+fn a_mixer_brush_switch_loads_switched_off() {
+    let mut s = crate::session();
+    let file = AtnFile {
+        name: UnicodeString::new_nul("Retouch"),
+        expanded: true,
+        actions: vec![AtnAction {
+            name: UnicodeString::new_nul("Split"),
+            items: vec![item("Invs", "Inverse", None), item("slct", "Select", Some(desc("null").with("null", class_ref("MixB"))))],
+            ..Default::default()
+        }],
+        ..Default::default()
+    };
+    let r = s.execute("actions.load", json!({"data": b64(&atn::write(&file).unwrap())})).unwrap();
+    assert_eq!(r["unsupported"].as_array().map(Vec::len), Some(1), "listed, as other tool switches are");
+    let action = &s.actions().list.actions()[0];
+    assert!(action.disabled.contains(&1), "the tool switch is switched off");
+    s.execute("file.new", json!({"width": 8, "height": 8})).unwrap();
+    s.execute("select.all", json!({})).unwrap();
+    // Playback reports a failed step in `failed` rather than as an error: none fails, and the one enabled step runs.
+    let played = s.execute("actions.play", json!({"action": "Split"})).unwrap();
+    assert!(played.get("failed").is_none(), "the action plays to the end: {played}");
+    assert_eq!(played["ran"], 1);
+}
