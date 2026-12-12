@@ -27,7 +27,9 @@ pub(super) fn kind(key: &str) -> EffectKind {
 
 /// The factory parameters of a kind, which the draft's `add_instance` starts from.
 pub(super) fn defaults(kind: EffectKind) -> StyleParams {
-    EffectSpec::photoshop(kind).defaults
+    // The page's factory values as `specs` seeds them: the engine's over the framework spec's (#14878 moved the
+    // Drop Shadow's engine values away from the spec's).
+    style_params(kind, &super::defaults(kind.key()), None).over(&EffectSpec::photoshop(kind).defaults)
 }
 
 /// An app with a `size` square document and one empty layer.
