@@ -129,6 +129,23 @@ fn temporary_zoom_preserves_scrubbing_alt_space_and_clicks() {
 }
 
 #[test]
+fn a_secondary_click_while_temporary_zoom_is_held_opens_the_zoom_menu() {
+    let mut h = harness(false);
+    let at = active_view(h.state()).unwrap().rect.center();
+    pointer(&mut h, at, Modifiers::NONE);
+    let mods = primary();
+    key(&mut h, Key::Space, true, mods);
+    for pressed in [true, false] {
+        h.event_modifiers(Event::PointerButton { pos: at, button: PointerButton::Secondary, pressed, modifiers: mods }, mods);
+        h.step();
+    }
+    let menu = h.state().ui.canvas_tool_menu.as_ref().expect("the temporary Zoom menu");
+    assert_eq!(menu.kind, crate::canvas_tool_menu::MenuKind::View);
+    assert_eq!(menu.tool, Tool::Zoom);
+    assert_eq!(h.state().ui.tool, Tool::Move, "the shortcut leaves the selected tool alone");
+}
+
+#[test]
 fn held_z_still_uses_the_selected_zoom_tool_options() {
     let mut h = harness(false);
     let from = start_drag(&mut h, Key::Z, Modifiers::NONE);
@@ -141,4 +158,23 @@ fn held_z_still_uses_the_selected_zoom_tool_options() {
     h.run_steps(2);
     assert!(zoom(&h) > 2.0);
     assert_eq!(h.state().ui.tool, Tool::Move);
+}
+
+/// The selected Hand's own Cmd and Alt zoom with no key held is not a held Zoom: Cmd+right-click
+/// still lists the layers under the pointer and Alt+right-click opens nothing (#20622).
+#[test]
+fn the_selected_hands_modifier_zoom_does_not_take_the_secondary_click() {
+    let mut h = harness(false);
+    h.state_mut().ui.tool = Tool::Hand;
+    let at = active_view(h.state()).unwrap().rect.center();
+    for (mods, layers) in [(primary(), true), (Modifiers::ALT, false)] {
+        pointer(&mut h, at, mods);
+        for pressed in [true, false] {
+            h.event_modifiers(Event::PointerButton { pos: at, button: PointerButton::Secondary, pressed, modifiers: mods }, mods);
+            h.step();
+        }
+        let kind = h.state_mut().ui.canvas_tool_menu.take().map(|m| m.kind);
+        assert_eq!(matches!(kind, Some(crate::canvas_tool_menu::MenuKind::Layers { .. })), layers, "{mods:?}: {kind:?}");
+        assert_eq!(kind.is_some(), layers, "{mods:?}: {kind:?}");
+    }
 }
