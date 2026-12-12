@@ -114,6 +114,7 @@ mod live_line_transform;
 mod load_stack_smart_name;
 mod magnetic_lasso_composite;
 mod mask_lock_all;
+mod measurement_channel_histograms;
 mod memory_prefs;
 mod merge_transparent_bounds;
 mod missing_layer_error;

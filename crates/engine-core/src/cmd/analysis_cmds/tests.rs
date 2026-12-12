@@ -170,7 +170,7 @@ fn features_area_perimeter_circularity() {
     assert_eq!(f[0].gray_min, 0.0);
     assert_eq!(f[0].gray_max, 255.0);
     assert!((f[0].gray_mean - 127.5).abs() < 3.0);
-    assert_eq!(f[0].histogram.iter().sum::<u64>(), 100);
+    assert_eq!(f[0].histograms.iter().map(|h| h.iter().sum::<u64>()).collect::<Vec<_>>(), [100]);
     assert_eq!(f[1].area, 5.0);
     // A disc's circularity approaches 1.
     let (w, h) = (101usize, 101usize);
@@ -616,12 +616,12 @@ fn geometric_features_match_full_measurements_without_gray() {
     let mask = [true, true, false, false, false, false, false, true, true];
     let gray = [0.2; 9];
     let full = measure_features(&mask, &gray, 3, 3, (4, 7), 255.0);
-    let geometric = measure_features_impl(&mask, None, 3, 3, (4, 7), 255.0);
+    let geometric = measure_features_impl(&mask, None, None, 3, 3, (4, 7), 255.0);
     assert_eq!(full.len(), 2);
     for (a, b) in full.iter().zip(&geometric) {
         assert_eq!(a.area, b.area);
         assert_eq!(a.perimeter, b.perimeter);
         assert_eq!(a.bounds, b.bounds);
-        assert!(b.histogram.is_empty());
+        assert!(b.histograms.is_empty());
     }
 }

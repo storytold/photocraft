@@ -12,6 +12,8 @@
 //! (exact along straight edges, √2 per diagonal step), circularity 4π·area/perimeter², gray
 //! values the luminosity (0.30 R + 0.59 G + 0.11 B) of the composite in the document's value
 //! range (0–255 at 8 bits, 0–32768 at 16 bits, 0–1 at 32 bits), integrated density area × mean.
+//! The histogram has one 256-level vector per colour channel of an RGB, CMYK or Lab document, in
+//! the levels its merged PSD image stores (#16501); other modes keep the gray value's one vector.
 //! Lengths and areas are scaled by the measurement scale.
 //!
 //! Straighten Layer is offered where the reference application offers it: the ruler line is needed,
@@ -21,7 +23,7 @@
 
 use std::sync::Arc;
 
-use photocraft_color::{Color, SampleType};
+use photocraft_color::{Color, ColorMode, SampleType};
 use photocraft_doc::{CountGroup, Document, Layer, MeasurementScale, Ruler};
 use photocraft_geom::Rect;
 use rayon::prelude::*;
@@ -423,7 +425,9 @@ pub struct Feature {
     pub gray_max: f64,
     pub gray_mean: f64,
     pub gray_median: f64,
-    pub histogram: Vec<u64>,
+    /// One 256-level histogram per document colour channel ([`channel_levels`]), or the gray
+    /// value's alone; empty when gray values were not measured.
+    pub histograms: Vec<Vec<u64>>,
 }
 
 impl Feature {
@@ -454,10 +458,12 @@ fn gray_range(depth: SampleType) -> f64 {
 /// gray image `gray` (0–1). Returns features in scan order of their first pixel; `origin` offsets
 /// the reported bounds.
 pub fn measure_features(mask: &[bool], gray: &[f32], w: usize, h: usize, origin: (i32, i32), range: f64) -> Vec<Feature> {
-    measure_features_impl(mask, Some(gray), w, h, origin, range)
+    measure_features_impl(mask, Some(gray), None, w, h, origin, range)
 }
 
-fn measure_features_impl(mask: &[bool], gray: Option<&[f32]>, w: usize, h: usize, origin: (i32, i32), range: f64) -> Vec<Feature> {
+/// [`measure_features`] with gray values optional and, with `levels` (one plane of 0–255 levels per
+/// colour channel, as [`channel_levels`] gives), one histogram per channel instead of the gray one.
+fn measure_features_impl(mask: &[bool], gray: Option<&[f32]>, levels: Option<&[Vec<u8>]>, w: usize, h: usize, origin: (i32, i32), range: f64) -> Vec<Feature> {
     // Two-pass connected components.
     let mut label = vec![u32::MAX; w * h];
     let mut parent: Vec<u32> = Vec::new();
@@ -560,7 +566,11 @@ fn measure_features_impl(mask: &[bool], gray: Option<&[f32]>, w: usize, h: usize
             bounds: Rect::EMPTY,
             gray_min: f64::MAX,
             gray_max: f64::MIN,
-            histogram: if gray.is_some() { vec![0; 256] } else { Vec::new() },
+            histograms: match (levels, gray) {
+                (Some(levels), _) => vec![vec![0; 256]; levels.len()],
+                (None, Some(_)) => vec![vec![0; 256]],
+                (None, None) => Vec::new(),
+            },
             ..Default::default()
         })
         .collect();
@@ -582,8 +592,17 @@ fn measure_features_impl(mask: &[bool], gray: Option<&[f32]>, w: usize, h: usize
                 f.gray_min = f.gray_min.min(g);
                 f.gray_max = f.gray_max.max(g);
                 sums[l as usize] += g;
-                f.histogram[(g.clamp(0.0, 1.0) * 255.0).round() as usize] += 1;
+                if levels.is_none()
+                    && let Some(hist) = f.histograms.first_mut()
+                {
+                    hist[(g.clamp(0.0, 1.0) * 255.0).round() as usize] += 1;
+                }
                 values[l as usize].push((g.clamp(0.0, 1.0) * 65535.0).round() as u16);
+            }
+            for (hist, plane) in f.histograms.iter_mut().zip(levels.unwrap_or_default()) {
+                if let Some(&level) = plane.get(y * w + x) {
+                    hist[usize::from(level)] += 1;
+                }
             }
         }
     }
@@ -611,10 +630,12 @@ fn median(v: &mut [u16]) -> f64 {
 /// Summary over features (area-weighted mean, pooled median).
 fn summary(feats: &[Feature], all_values_median: f64) -> Feature {
     let area: f64 = feats.iter().map(|f| f.area).sum();
-    let mut hist = vec![0u64; 256];
+    let mut hists = feats.first().map(|f| vec![vec![0u64; 256]; f.histograms.len()]).unwrap_or_default();
     let mut b = Rect::EMPTY;
     for f in feats {
-        hist.iter_mut().zip(&f.histogram).for_each(|(a, v)| *a += v);
+        for (hist, channel) in hists.iter_mut().zip(&f.histograms) {
+            hist.iter_mut().zip(channel).for_each(|(a, v)| *a += v);
+        }
         b = if b.is_empty() { f.bounds } else { b.union(&f.bounds) };
     }
     Feature {
@@ -625,7 +646,7 @@ fn summary(feats: &[Feature], all_values_median: f64) -> Feature {
         gray_max: feats.iter().map(|f| f.gray_max).fold(f64::MIN, f64::max),
         gray_mean: feats.iter().map(|f| f.gray_mean * f.area).sum::<f64>() / area.max(1.0),
         gray_median: all_values_median,
-        histogram: hist,
+        histograms: hists,
     }
 }
 
@@ -645,9 +666,59 @@ fn selection_mask(d: &Document, r: Rect, n: usize) -> Vec<bool> {
     }
 }
 
-fn gray_image(d: &Document, r: Rect) -> Vec<f32> {
+/// The luminosity of the composite over `r`, and its [`channel_levels`].
+fn gray_image(d: &Document, r: Rect) -> (Vec<f32>, Option<Vec<Vec<u8>>>) {
     let buf = photocraft_compose::render(d, r);
-    buf.px.par_iter().map(|p| 0.30 * p[0] + 0.59 * p[1] + 0.11 * p[2]).collect()
+    let gray = buf.px.par_iter().map(|p| 0.30 * p[0] + 0.59 * p[1] + 0.11 * p[2]).collect();
+    (gray, channel_levels(d, r, &buf.px))
+}
+
+/// Pixels converted per task in [`channel_levels`] (each task sets the document's CMYK profile).
+const LEVEL_CHUNK: usize = 1 << 16;
+
+/// The composite's colour channels over `r` as 0–255 levels, one plane per channel in document
+/// order, read as the merged image of a saved PSD stores them: CMYK inverted (255 = no ink), Lab's
+/// a and b centred on 128 (#16501). `rendered` is the RGB composite of `r`; a CMYK document mixed
+/// on its inks reads its inks instead. `None` for documents that are not RGB, CMYK or Lab.
+fn channel_levels(d: &Document, r: Rect, rendered: &[[f32; 4]]) -> Option<Vec<Vec<u8>>> {
+    let level = |x: f32| (x.clamp(0.0, 1.0) * 255.0).round() as u8;
+    let channels = match d.mode {
+        ColorMode::Rgb | ColorMode::Lab => 3,
+        ColorMode::Cmyk => 4,
+        _ => return None,
+    };
+    let mut planes = vec![Vec::with_capacity(rendered.len()); channels];
+    if d.mode == ColorMode::Cmyk
+        && let Some(inks) = photocraft_compose::cmyk::render_cmyk(d, r)
+    {
+        for (c, plane) in planes.iter_mut().enumerate() {
+            plane.extend(inks.px.iter().map(|p| level(1.0 - p[c])));
+        }
+        return Some(planes);
+    }
+    let fmt = d.pixel_format();
+    let space = photocraft_compose::cmyk_space(d);
+    let parts: Vec<Vec<[f32; 5]>> = rendered
+        .par_chunks(LEVEL_CHUNK)
+        .map(|part| {
+            photocraft_color::convert::with_cmyk_space(space.as_ref(), || {
+                part.iter()
+                    .map(|p| {
+                        let mut v = [0.0f32; 5];
+                        photocraft_raster::from_rgba_into(&fmt, *p, &mut v);
+                        v
+                    })
+                    .collect()
+            })
+        })
+        .collect();
+    let invert = d.mode == ColorMode::Cmyk;
+    for v in parts.iter().flatten() {
+        for (c, plane) in planes.iter_mut().enumerate() {
+            plane.push(level(if invert { 1.0 - v[c] } else { v[c] }));
+        }
+    }
+    Some(planes)
 }
 
 fn selection_rows(d: &Document, needs_gray: bool) -> Result<(Feature, Vec<Feature>)> {
@@ -671,9 +742,10 @@ fn selection_rows(d: &Document, needs_gray: bool) -> Result<(Feature, Vec<Featur
     };
     let (w, h) = (r.width() as usize, r.height() as usize);
     let mask = selection_mask(d, r, n);
-    let gray = needs_gray.then(|| gray_image(d, r));
+    let (gray, levels) = if needs_gray { gray_image(d, r) } else { (Vec::new(), None) };
+    let gray = needs_gray.then_some(gray);
     let range = gray_range(d.depth);
-    let feats = measure_features_impl(&mask, gray.as_deref(), w, h, (r.x0, r.y0), range);
+    let feats = measure_features_impl(&mask, gray.as_deref(), levels.as_deref(), w, h, (r.x0, r.y0), range);
     if feats.is_empty() {
         return Err(EngineError::Other("the selection is empty".into()));
     }
@@ -1108,7 +1180,7 @@ fn feature_values(m: &mut Map<String, Value>, f: &Feature, count: usize, factor:
     m.insert("grayMean".into(), json!(round4(f.gray_mean)));
     m.insert("grayMedian".into(), json!(round4(f.gray_median)));
     m.insert("integratedDensity".into(), json!(round4(f.area * f.gray_mean)));
-    m.insert("histogram".into(), json!(f.histogram));
+    m.insert("histogram".into(), json!(f.histograms));
 }
 
 /// The start of Record Measurements' error when no data point is enabled for the source it records; the source's
@@ -1249,6 +1321,12 @@ fn csv_field(v: &Value) -> String {
             format!("'{s}")
         }
         Value::String(s) => s.clone(),
+        // A histogram: each channel's levels separated by spaces, the channels by semicolons.
+        Value::Array(a) if !a.is_empty() && a.iter().all(Value::is_array) => a
+            .iter()
+            .map(|c| c.as_array().map_or_else(String::new, |c| c.iter().map(Value::to_string).collect::<Vec<_>>().join(" ")))
+            .collect::<Vec<_>>()
+            .join("; "),
         Value::Array(a) => a.iter().map(|x| x.to_string()).collect::<Vec<_>>().join(" "),
         Value::Null => String::new(),
         other => other.to_string(),
