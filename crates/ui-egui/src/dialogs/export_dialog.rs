@@ -14,8 +14,8 @@ use craft::cms::Profile;
 use craft::ui::contract::SaveKey;
 use craft::ui::dialog::{DialogId, DialogResult};
 use craft::ui::patterns::form_dialogs::{
-    ExportAsResult, ExportFormat, ExportFormatDefaults, ExportMetadata, ExportOptions, ExportPreview, ExportProfile, ExportSize as DialogSize, HostedExportAs,
-    PreviewRequest, PreviewState, Resample, ScaleRow, SizeEstimate,
+    EXPORT_MAX_SCALE, ExportAsResult, ExportFormat, ExportFormatDefaults, ExportMetadata, ExportOptions, ExportPreview, ExportProfile,
+    ExportSize as DialogSize, HostedExportAs, PreviewRequest, PreviewState, Resample, ScaleRow, SizeEstimate,
 };
 use craft::ui::patterns::presets::{GroupPath, NamedPresetEvent, PresetLibrary};
 use craft::ui::runtime::requests::PathKind;
@@ -69,7 +69,8 @@ fn valid_setting(key: &str, v: &Value) -> bool {
     match key {
         "format" => v.as_str().is_some_and(|s| FORMATS.iter().any(|(k, _)| *k == s)),
         "quality" => num(1.0, 100.0),
-        "scale" => num(1.0, MAX_SCALE),
+        // Scale takes decimals up to 7500 % (#13738).
+        "scale" => num(1.0, EXPORT_MAX_SCALE),
         "width" | "height" => num(1.0, MAX_PX),
         "lossless" | "transparency" | "lockAspect" | "embedProfile" => v.is_boolean(),
         "resample" => v.as_str().is_some_and(|s| export_resample(s).is_ok()),
@@ -176,11 +177,9 @@ pub(crate) fn options_of(f: &Map<String, Value>) -> ExportOptions {
     if let Some(v) = f.get("embedProfile").and_then(Value::as_bool) {
         o.embed_profile = v;
     }
-    o.metadata = match s(&f, "metadata").as_str() {
-        "exif" => ExportMetadata::Exif,
-        "all" => ExportMetadata::All,
-        _ => ExportMetadata::None,
-    };
+    // Metadata is None or Copyright and Contact Info (#13729); the earlier `exif` and `all`, still in
+    // remembered settings, presets and recorded actions, load as Copyright.
+    o.metadata = if metadata_choice(&f) == "copyright" { ExportMetadata::Copyright } else { ExportMetadata::None };
     o.profile = match s(&f, "profile").as_str() {
         "srgb" => ExportProfile::Srgb,
         "document" => ExportProfile::Document,
@@ -217,7 +216,7 @@ pub(crate) fn options_of(f: &Map<String, Value>) -> ExportOptions {
 pub(crate) fn settings_from(options: &ExportOptions, source: PixelSize) -> Map<String, Value> {
     let size = options.output_size(source);
     let (sizing, scale) = match options.size {
-        DialogSize::Pixels { width, .. } => ("pixels", (f64::from(width) / f64::from(source.width.max(1)) * 100.0).clamp(1.0, 1000.0)),
+        DialogSize::Pixels { width, .. } => ("pixels", (f64::from(width) / f64::from(source.width.max(1)) * 100.0).clamp(1.0, EXPORT_MAX_SCALE)),
         DialogSize::Scale(scale) => ("scale", scale),
         _ => ("scale", 100.0),
     };
@@ -233,8 +232,7 @@ pub(crate) fn settings_from(options: &ExportOptions, source: PixelSize) -> Map<S
         _ => DEFAULT_RESAMPLE,
     };
     let metadata = match options.metadata {
-        ExportMetadata::Exif => "exif",
-        ExportMetadata::All => "all",
+        ExportMetadata::Copyright | ExportMetadata::Exif | ExportMetadata::All => "copyright",
         _ => "none",
     };
     let bits = match options.bits {
@@ -1153,11 +1151,24 @@ fn working_profile_hash(app: &PhotocraftApp) -> Option<String> {
 
 /// One preset edit of the dialog, stored through the engine's commands. `created` holds the values
 /// of the presets the dialog made this pass.
+/// The settings a saved preset stores for `options`: [`settings_from`] in values every build's
+/// preset list accepts. Copyright and Contact Info is stored as `all`, which loads back as it
+/// (#13729), and the scale is held to the preset list's 1..=1000 % (#13738).
+fn preset_settings(options: &ExportOptions, source: PixelSize) -> Map<String, Value> {
+    let mut f = settings_from(options, source);
+    if metadata_choice(&f) == "copyright" {
+        f.insert("metadata".into(), json!("all"));
+    }
+    let scale = n(&f, "scale", 100.0);
+    f.insert("scale".into(), json!(if scale.is_finite() { scale.clamp(1.0, 1000.0) } else { 100.0 }));
+    f
+}
+
 fn store_preset(app: &mut PhotocraftApp, source: PixelSize, event: NamedPresetEvent<String>, created: &[(String, ExportOptions)]) {
     let (id, params) = match event {
         NamedPresetEvent::Create { name, .. } => {
             let Some((_, options)) = created.iter().find(|(made, _)| *made == name) else { return };
-            ("file.export.presets.save", json!({"name": name, "settings": settings_from(options, source)}))
+            ("file.export.presets.save", json!({"name": name, "settings": preset_settings(options, source)}))
         }
         NamedPresetEvent::Delete(name) => ("file.export.presets.delete", json!({"name": name})),
         NamedPresetEvent::Rename { key, text, .. } => ("file.export.presets.rename", json!({"name": key, "newName": text})),
@@ -1626,6 +1637,8 @@ pub fn share(app: &mut PhotocraftApp) -> Result<Value, String> {
 mod preserve_details_tests;
 #[cfg(test)]
 mod metadata_choice_tests;
+#[cfg(test)]
+mod scale_range_tests;
 #[cfg(test)]
 mod srgb_default_tests;
 #[cfg(test)]

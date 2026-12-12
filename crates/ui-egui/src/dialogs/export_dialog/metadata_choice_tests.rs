@@ -3,11 +3,9 @@
 //! the document and instance ids) as XMP; None writes no XMP and no EXIF from the document.
 
 use super::*;
-use egui::accesskit::{Role, Toggled};
-use egui_kittest::{
-    Harness,
-    kittest::{NodeT, Queryable},
-};
+use craft::ui::runtime::memory::set_saved_value;
+use egui::accesskit::Role;
+use egui_kittest::{Harness, kittest::Queryable};
 use photocraft_doc::{Color, SampleType, Size};
 use std::sync::Arc;
 
@@ -101,66 +99,75 @@ fn none_writes_no_xmp_and_no_exif() {
     }
 }
 
-/// The earlier choices load as Copyright and Contact Info: remembered, from a preset and from a
-/// recorded action. They never fail and never write the whole packet.
+/// The earlier choices load as Copyright and Contact Info: from a preset and from a recorded
+/// action. They never fail and never write the whole packet; a preset stores Copyright as `all`,
+/// a value every build's preset list accepts, which loads back as Copyright.
 #[test]
 fn earlier_exif_and_all_load_as_copyright() {
     for old in ["exif", "all"] {
         assert!(valid_setting("metadata", &json!(old)));
         let f = json!({"metadata": old}).as_object().unwrap().clone();
         assert_eq!(metadata_choice(&f), "copyright");
+        assert_eq!(options_of(&f).metadata, ExportMetadata::Copyright, "{old}: a preset or recorded step opens on Copyright");
         let s = settings(&f);
         assert!(!s.xmp_all && s.xmp_contact && s.embed_metadata, "{old}");
-        assert_eq!(preset_settings(&f)["metadata"], "all", "{old}: saved as a value every preset list accepts");
         let bytes = export_with(old, "jpg");
         assert!(KEPT.iter().all(|k| contains(&bytes, k)) && LEFT_OUT.iter().all(|l| !contains(&bytes, l)), "{old}");
     }
-    let none = json!({"metadata": "none"}).as_object().unwrap().clone();
-    assert_eq!(preset_settings(&none)["metadata"], "none");
+    let source = PixelSize::new(16, 12);
+    let mut copyright = ExportOptions::default();
+    copyright.metadata = ExportMetadata::Copyright;
+    let stored = preset_settings(&copyright, source);
+    assert_eq!(stored["metadata"], "all", "saved as a value every preset list accepts");
+    assert_eq!(options_of(&stored).metadata, ExportMetadata::Copyright, "and it loads back as Copyright");
+    assert_eq!(settings_from(&copyright, source)["metadata"], "copyright", "a recorded step names the choice");
+    assert_eq!(preset_settings(&ExportOptions::default(), source)["metadata"], "none");
     assert!(!valid_setting("metadata", &json!("everything")));
 }
 
-fn harness() -> Harness<'static, PhotocraftApp> {
-    Harness::builder().with_size(egui::vec2(1100.0, 800.0)).with_max_steps(64).build_eframe(|cc| {
-        PhotocraftApp::setup_context(&cc.egui_ctx, Default::default());
-        let mut app = PhotocraftApp::new(photocraft_engine::Session::new(), crate::Services::default());
-        app.session.add_document(doc(), None);
-        app
-    })
+type MetaHarness = Harness<'static, Box<PhotocraftApp>>;
+
+/// The Export As dialog over [`doc`], opened after `remembered` was stored as its last-used settings.
+fn harness(remembered: Option<ExportOptions>) -> MetaHarness {
+    let mut app = PhotocraftApp::new(photocraft_engine::Session::new(), crate::Services::default());
+    app.session.add_document(doc(), None);
+    if let Some(options) = remembered {
+        set_saved_value(app.ctx(), &REMEMBER, Some(options));
+    }
+    let mut h = Harness::builder()
+        .with_size(egui::vec2(1100.0, 900.0))
+        .with_step_dt(1.0 / 60.0)
+        .with_context(app.ctx().clone())
+        .build_ui_state(|ui, app: &mut Box<PhotocraftApp>| crate::dialogs::run(app, ui), app);
+    open(h.state_mut()).unwrap();
+    h.run_steps(4);
+    h
 }
 
-fn open_dialog(h: &mut Harness<'_, PhotocraftApp>) {
-    let ctx = h.ctx.clone();
-    crate::menus::invoke(h.state_mut(), &ctx, COMMAND, json!({})).unwrap();
-    h.run_steps(6);
-}
-
-fn selected(h: &Harness<'_, PhotocraftApp>, label: &str) -> bool {
-    h.get_by_role_and_label(Role::RadioButton, label).accesskit_node().toggled() == Some(Toggled::True)
+/// The Metadata choice the open dialog holds.
+fn shown(h: &MetaHarness) -> ExportMetadata {
+    h.state().framework.dialogs.get::<HostedExportAs>().expect("Export As is open").options().metadata
 }
 
 #[test]
 fn metadata_is_two_radio_buttons_none_first_and_selected() {
-    let mut h = harness();
-    open_dialog(&mut h);
+    let mut h = harness(None);
     let none = h.get_by_role_and_label(Role::RadioButton, "None").rect();
     let copyright = h.get_by_role_and_label(Role::RadioButton, COPYRIGHT).rect();
     assert!(none.min.y < copyright.min.y, "None comes first");
-    assert!(selected(&h, "None") && !selected(&h, COPYRIGHT), "None by default");
-    assert!(h.query_by_label("EXIF").is_none() && h.query_by_label("All").is_none(), "no earlier entries");
+    assert_eq!(shown(&h), ExportMetadata::None, "None by default");
+    assert!(h.query_by_label("EXIF").is_none(), "no earlier entries");
     h.get_by_role_and_label(Role::RadioButton, COPYRIGHT).click();
     h.run_steps(4);
-    assert!(selected(&h, COPYRIGHT) && !selected(&h, "None"));
+    assert_eq!(shown(&h), ExportMetadata::Copyright);
 }
 
 #[test]
 fn a_remembered_exif_opens_on_copyright() {
-    let mut h = harness();
-    h.state_mut().session.prefs.edit(|p| {
-        p.dialogs.insert(COMMAND.into(), json!({"metadata": "exif"}));
-    });
-    open_dialog(&mut h);
-    assert!(selected(&h, COPYRIGHT));
+    let mut remembered = ExportOptions::default();
+    remembered.metadata = ExportMetadata::Exif;
+    let h = harness(Some(remembered));
+    assert_eq!(shown(&h), ExportMetadata::Copyright);
 }
 
 const HEAD: &str = r#"<x:xmpmeta xmlns:x="adobe:ns:meta/"><rdf:RDF xmlns:rdf="http://www.w3.org/1999/02/22-rdf-syntax-ns#" xmlns:dc="http://purl.org/dc/elements/1.1/" xmlns:mm="http://ns.adobe.com/xap/1.0/mm/" xmlns:photoshop="http://ns.adobe.com/photoshop/1.0/">"#;
