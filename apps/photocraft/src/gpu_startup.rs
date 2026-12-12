@@ -582,10 +582,16 @@ impl Sentinel {
     pub fn finish(mut self) {
         if let Some(f) = self.file.take() {
             // Empty means "no crash" even if removing fails (another instance has it open).
-            let _ = f.set_len(0);
+            if let Err(e) = f.set_len(0) {
+                log::warn!("could not clear the graphics start marker {}: {e}", self.path.display());
+            }
             drop(f);
         }
-        let _ = std::fs::remove_file(&self.path);
+        if let Err(e) = std::fs::remove_file(&self.path)
+            && e.kind() != std::io::ErrorKind::NotFound
+        {
+            log::debug!("could not remove the graphics start marker {}: {e}", self.path.display());
+        }
     }
 }
 
