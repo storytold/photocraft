@@ -368,7 +368,7 @@ pub struct PathWalker {
     /// steps set it: speed spacing and airbrush build-up leave their gaps on purpose.
     cell: Option<StrokePoint>,
     /// Step on the stroke's last point too, where spacing left it (see [`PathWalker::end_step`]).
-    end_step: bool,
+    end_step_tolerance: Option<f64>,
     /// Where the last step along the path was, for [`PathWalker::end_step`]. An airbrush dab short
     /// of a segment's end does not move it, so an end that spacing reached is not stepped twice.
     stepped: Option<(f64, f64)>,
@@ -389,7 +389,7 @@ impl PathWalker {
             speed_acc: 0.0,
             grid: None,
             cell: None,
-            end_step: false,
+            end_step_tolerance: None,
             stepped: None,
         }
     }
@@ -398,7 +398,7 @@ impl PathWalker {
     /// where the pointer did: the Eraser's Block, whose square follows the pointer's sub-pixel
     /// position (#17667).
     pub fn end_step(mut self) -> Self {
-        self.end_step = true;
+        self.end_step_tolerance = Some(0.0);
         self
     }
 
@@ -593,8 +593,10 @@ impl PathWalker {
         if let Some(f) = self.pending_first.take() {
             self.emit_first(f, out);
         }
-        if let Some(l) = self.last.filter(|l| self.end_step && self.stepped != Some((l.x, l.y))) {
-            self.emit(l, out);
+        if let (Some(last), Some(tolerance)) = (self.last, self.end_step_tolerance)
+            && self.stepped.is_none_or(|(x, y)| (last.x - x).hypot(last.y - y) > tolerance)
+        {
+            self.emit(last, out);
         }
     }
 }
@@ -722,6 +724,33 @@ pub fn dynamic_color(b: &BrushSettings, s: &StepInput, seed: u64, index: u64) ->
 
 /// Base (pre-jitter) diameter at a step: size × size control (pressure etc.). Drives spacing.
 pub fn base_diameter(b: &BrushSettings, s: &StepInput) -> f32 {
+    let diameter = unfloored_base_diameter(b, s);
+    pencil_pressure_minimum(b).map_or(diameter, |minimum| diameter.max(minimum))
+}
+
+/// The pre-jitter minimum for a qualifying pressure-controlled Pencil; other tips have no floor.
+pub(crate) fn pencil_pressure_minimum(b: &BrushSettings) -> Option<f32> {
+    let sd = &b.shape_dynamics;
+    let pressure_controlled = b.pressure_size || (sd.enabled && sd.size.control == Control::PenPressure);
+    let eligible = !b.pencil_pressure_floor_disabled
+        && pressure_controlled
+        && b.aliased
+        && !b.square
+        && b.hardness >= 1.0
+        && matches!(&*b.tip, crate::brush::TipShape::Round);
+    // Cap small tips at their nominal diameter, retaining the existing spacing and footprint policy.
+    eligible.then(|| (b.size * 0.5).ceil().min(3.0).min(b.size))
+}
+
+/// Whether pressure enlarged this dab before jitter. Only pressure-controlled size can get
+/// the floor, so the other StepInput fields cannot affect this comparison.
+pub(crate) fn pencil_pressure_floor_applies(b: &BrushSettings, pressure: f32) -> bool {
+    let s = StepInput { point: StrokePoint { pressure, ..Default::default() }, direction: 0.0, initial_direction: 0.0, step: 0 };
+    base_diameter(b, &s) > unfloored_base_diameter(b, &s)
+}
+/// Size control before the Pencil footprint floor. Background Eraser uses this for its
+/// sub-half-pixel no-op gate, which must not inherit a painted Pencil footprint.
+pub(crate) fn unfloored_base_diameter(b: &BrushSettings, s: &StepInput) -> f32 {
     let sd = &b.shape_dynamics;
     let mut f = 1.0;
     // The options bar's Pressure for Size overrides the preset's Size Control and Minimum
@@ -1056,6 +1085,13 @@ pub struct DabGenerator {
 }
 
 impl DabGenerator {
+    pub(crate) fn with_endpoint_dab(mut self) -> Self {
+        // Treat a dab already within a small fraction of a document pixel as the endpoint.
+        // A screen round trip can otherwise make a second dab build up almost on top of it.
+        self.walker.end_step_tolerance = Some(1.0 / 256.0);
+        self
+    }
+
     pub(crate) fn for_history_brush(mut self) -> Self {
         self.builder.history_brush = true;
         self
@@ -1150,6 +1186,28 @@ impl DabGenerator {
 #[cfg(test)]
 mod walker_budget_tests {
     use super::*;
+
+    #[test]
+    fn endpoint_dab_fills_a_shortfall_without_doubling_a_nearby_step() {
+        let brush = BrushSettings {
+            size: 100.0,
+            spacing: 0.1,
+            spacing_enabled: true,
+            smoothing: Smoothing { enabled: false, ..Default::default() },
+            ..Default::default()
+        };
+        for span in [399.99997, 400.0, 400.00001, 405.25] {
+            let x = 100.0 + span;
+            let points = [StrokePoint::without_pressure(100.0, 550.0), StrokePoint::without_pressure(x, 550.0)];
+            let mut generator = DabGenerator::new(&brush, 1.0).with_endpoint_dab();
+            let (mut dabs, mut dual) = (Vec::new(), Vec::new());
+            generator.push(&points, &mut dabs, &mut dual);
+            generator.finish(&mut dabs, &mut dual);
+            let near_end = dabs.iter().filter(|dab| (dab.center.x - x).abs() < 0.01).count();
+            assert_eq!(near_end, 1, "the end gets exactly one dab at span {span}");
+            assert!((dabs[1].center.x - 110.0).abs() < 1e-9, "interior spacing is unchanged");
+        }
+    }
 
     #[test]
     fn one_far_segment_emits_a_bounded_number_of_steps() {
