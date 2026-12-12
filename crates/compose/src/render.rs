@@ -123,6 +123,7 @@ fn render_tiled_with_alloc<A: BufferAlloc + Sync>(
     // documents don't clip Add / Divide or Hue / Saturation / Color / Luminosity at 1 (psblend::HDR).
     let lab = doc.mode == photocraft_color::ColorMode::Lab;
     let hdr = doc.depth == photocraft_color::SampleType::F32;
+    let eight_bit = eight_bit_rgb(doc);
     // CMYK layers are read through the document's own CMYK profile (thread-local scope).
     let cmyk = cmyk_space(doc);
     let cmyk = cmyk.as_ref();
@@ -143,14 +144,16 @@ fn render_tiled_with_alloc<A: BufferAlloc + Sync>(
     }
     cx.set_fx_clip(rect);
     let prefix = cache.and_then(|c| c.prepare(doc).map(|p| (c, p)));
-    let run = |t: Rect| photocraft_color::convert::with_cmyk_space(cmyk, || in_blend_space(lab, hdr, || render_tile(doc, t, cx, prefix, alloc)));
+    let run = |t: Rect| photocraft_color::convert::with_cmyk_space(cmyk, || in_blend_space(lab, hdr, eight_bit, || render_tile(doc, t, cx, prefix, alloc)));
     if i64::from(rect.width()) <= i64::from(tile) && i64::from(rect.height()) <= i64::from(tile) {
         return run(rect);
     }
     // Effect maps are built once, here, before any tile needs them (#276): only those of the
     // layers above the cached composite when it covers every tile.
     let skip = prefix.filter(|&(c, p)| c.covers(tile_rects(rect, tile), p)).map_or(0, |(_, p)| p.at);
-    prepare_effects_with(&doc.layers[skip..], rect, cx, alloc, |f| photocraft_color::convert::with_cmyk_space(cmyk, || in_blend_space(lab, hdr, f)))?;
+    prepare_effects_with(&doc.layers[skip..], rect, cx, alloc, |f| {
+        photocraft_color::convert::with_cmyk_space(cmyk, || in_blend_space(lab, hdr, eight_bit, f))
+    })?;
     // Tiles are written straight into the output, one row of tiles (a band) at a time, so the
     // peak is the output plus the tiles in flight, not a second full-size copy.
     let w = rect.width() as usize;
@@ -215,11 +218,18 @@ fn render_tiled_with_alloc<A: BufferAlloc + Sync>(
     Ok(out)
 }
 
-/// Runs `f` with this thread's document blend flags set ([`psblend::LAB_MIX`], [`psblend::HDR`]),
+/// Whether `doc` is an 8-bit RGB document ([`psblend::EIGHT_BIT`]); other depths and modes were
+/// not measured (#17533).
+fn eight_bit_rgb(doc: &Document) -> bool {
+    doc.depth == photocraft_color::SampleType::U8 && doc.mode == photocraft_color::ColorMode::Rgb
+}
+
+/// Runs `f` with this thread's document blend flags set ([`psblend::LAB_MIX`], [`psblend::HDR`],
+/// [`psblend::EIGHT_BIT`]),
 /// then restores the values they had (also on unwind): a nested rayon job can run another tile
 /// on this thread mid-composite, and clearing the flags there broke the outer tile (#1112).
-pub(crate) fn in_blend_space<R>(lab: bool, hdr: bool, f: impl FnOnce() -> R) -> R {
-    psblend::with_lab_mix(lab, || psblend::with_hdr(hdr, f))
+pub(crate) fn in_blend_space<R>(lab: bool, hdr: bool, eight_bit: bool, f: impl FnOnce() -> R) -> R {
+    psblend::with_lab_mix(lab, || psblend::with_hdr(hdr, || psblend::with_eight_bit(eight_bit, f)))
 }
 
 /// The document's own CMYK profile for reading its CMYK pixels (`None`: not a CMYK document,
@@ -479,10 +489,11 @@ pub fn render_layer_in(doc: &Document, layer: &Layer, rect: Rect) -> Buffer {
     let cx = Ctx { doc: None, ..Ctx::for_doc(doc, &patterns) };
     let lab = doc.mode == photocraft_color::ColorMode::Lab;
     let hdr = doc.depth == photocraft_color::SampleType::F32;
+    let eight_bit = eight_bit_rgb(doc);
     let cmyk = cmyk_space(doc);
     photocraft_color::convert::with_cmyk_space(cmyk.as_ref(), || {
         let mut buf = Buffer::transparent(rect);
-        in_blend_space(lab, hdr, || composite_stack_at(std::slice::from_ref(layer), &mut buf, &cx, advanced::Scope::ROOT));
+        in_blend_space(lab, hdr, eight_bit, || composite_stack_at(std::slice::from_ref(layer), &mut buf, &cx, advanced::Scope::ROOT));
         buf
     })
 }

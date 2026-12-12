@@ -1,6 +1,8 @@
 //! Paint helpers: Paint Bucket and Gradient tool.
 
-use photocraft_algo::paint::{FillMode, GradientShape, bucket_fill_inks, bucket_fill_region_inks, paint_gradient};
+use photocraft_algo::paint::{
+    FillMode, GradientShape, bucket_fill_inks, bucket_fill_region_inks, in_linear_light, paint_gradient, smooth_black_to_white_in_linear_light,
+};
 use photocraft_color::{ColorMode, SampleType};
 use serde_json::{Value, json};
 
@@ -36,6 +38,14 @@ fn point(p: &Value, k: &str) -> Option<(f32, f32)> {
     Some((a.first()?.as_f64()? as f32, a.get(1)?.as_f64()? as f32))
 }
 
+/// Two opaque stops, black at 0 and white at 1: the pair whose 32-bit ramp was measured (#17541).
+fn black_to_white(stops: &[(f32, [f32; 4])]) -> bool {
+    let [(t0, c0), (t1, c1)] = stops else { return false };
+    let half_code = 0.5 / 255.0;
+    let grey = |c: [f32; 4], v: f32| c[3] > 1.0 - half_code && [c[0], c[1], c[2]].iter().all(|x| (x - v).abs() <= half_code);
+    t0.abs() <= half_code && (t1 - 1.0).abs() <= half_code && grey(*c0, 0.0) && grey(*c1, 1.0)
+}
+
 /// `opacity` (1..100 %) as a coverage in 0.01..=1, clamped like the Magic Eraser's: a value
 /// above 1 would overshoot the blend (#4167).
 fn opacity(p: &Value, cmd: &str) -> Result<f32> {
@@ -62,6 +72,17 @@ fn fill_mode(p: &Value, cmd: &str, clear: bool) -> Result<FillMode> {
 /// The reference's alert for a Paint Bucket click in a Bitmap document (#12536).
 pub const BITMAP_REFUSAL: &str = "Could not use the paint bucket because it does not work with Bitmap images (convert image to Grayscale mode to edit).";
 
+/// The colour-table entry a colour fill of `p`'s target writes in an Indexed Color document: the
+/// nearest opaque entry to `c`, at full alpha. `None` outside Indexed Color, and for masks and
+/// channels, which are gray.
+fn indexed_fill_color(doc: &photocraft_doc::Document, p: &Value, c: [f32; 4]) -> Option<[f32; 4]> {
+    let pixels = crate::channel_cmds::target_of(p) == crate::channel_cmds::Target::Pixels;
+    let table = doc.color_table.as_ref().filter(|_| pixels && doc.mode == photocraft_color::ColorMode::Indexed)?;
+    let level = |v: f32| (v.clamp(0.0, 1.0) * 255.0).round() as u8;
+    let [r, g, b] = table.rgb(table.nearest_opaque([level(c[0]), level(c[1]), level(c[2])])?);
+    Some([r, g, b, 1.0])
+}
+
 fn bucket(s: &mut Session, p: &Value) -> Result<Value> {
     let fg = s.tools.foreground;
     let c = color(p.get("color"), fg);
@@ -74,17 +95,59 @@ fn bucket(s: &mut Session, p: &Value) -> Result<Value> {
     if s.active().is_some_and(|d| d.doc.mode == photocraft_color::ColorMode::Bitmap) {
         return Err(EngineError::Other(BITMAP_REFUSAL.into()));
     }
+    // Fill source: foreground colour (default) or a pattern (the Paint Bucket "Fill" dropdown).
+    let source = p.get("contents").or_else(|| p.get("source")).and_then(Value::as_str).unwrap_or("foreground");
+    // An Indexed Color fill writes one colour-table entry over the whole region, so it never adds
+    // a colour outside the table, and Anti-alias has no effect (#17746). Patterns and opacity
+    // below 100 % (#17747) keep today's fill. A blend mode or a partly selected pixel mixes the
+    // entry with what is there, so those pixels snap back into the table afterwards.
+    let indexed = s
+        .active()
+        .filter(|_| source != "pattern" && opacity >= 1.0)
+        .and_then(|d| indexed_fill_color(&d.doc, p, c).map(|entry| (entry, d.doc.color_table.clone())));
+    let (c, aa, table) = match indexed {
+        Some((entry, table)) => (entry, false, table),
+        None => (c, aa, None),
+    };
     // Other visible layers can define the region, but the fill still writes only to the target.
     let region = if all {
-        let (area, img) = crate::selection_cmds::sample_rgba8(s, true)?;
-        let region = photocraft_algo::selection::wand_region(&img, area, (x, y), tol, contiguous, aa);
-        drop(img);
-        region
+        // All Layers matches the composite as a single-layer fill matches its own pixels (#17734),
+        // measured for RGB/8 with Anti-alias off into a layer whose transparency is not locked.
+        // RGB/16 takes its single-layer rule too, which reads a candidate's stored alpha where the
+        // seed's is an exact 8-bit step, so its composite is sampled with those alphas. Anti-alias
+        // on, a transparency-locked target, and the other modes and depths keep the Magic Wand's
+        // rule.
+        let rgb = |depth| s.active().is_some_and(|d| d.doc.mode == ColorMode::Rgb && d.doc.depth == depth);
+        // A `layer` that does not resolve reads as unlocked here and fails the command where it did.
+        let locked = crate::commands::layer_param(s, p).is_ok_and(|id| s.active().is_some_and(|d| d.doc.effective_locks(id).transparency));
+        if !aa && !locked && rgb(SampleType::U8) {
+            let (area, img) = crate::selection_cmds::sample_rgba8(s, true)?;
+            let region = photocraft_algo::selection::bucket_region_rgba8(&img, None, area, (x, y), tol, contiguous, aa);
+            drop(img);
+            region
+        } else if !aa && !locked && rgb(SampleType::U16) {
+            let d = s.active().ok_or(EngineError::NoDocument)?;
+            let area = d.doc.bounds();
+            let rendered = photocraft_compose::render(&d.doc, area);
+            let q = |v: f32| (v.clamp(0.0, 1.0) * 255.0 + 0.5) as u8;
+            let mut stored = photocraft_raster::Surface::new(photocraft_color::PixelFormat::new(ColorMode::Rgb, SampleType::U16, true));
+            // A canvas over the renderer's pixel cap comes back empty: no region, as at 8 bits.
+            let region = stored.try_write_region(area, rendered.px.as_flattened()).ok().and_then(|()| {
+                let img: Vec<[u8; 4]> = rendered.px.iter().map(|p| p.map(q)).collect();
+                drop(rendered);
+                photocraft_algo::selection::bucket_region_rgba8(&img, Some(&stored), area, (x, y), tol, contiguous, aa)
+            });
+            drop(stored);
+            region
+        } else {
+            let (area, img) = crate::selection_cmds::sample_rgba8(s, true)?;
+            let region = photocraft_algo::selection::wand_region(&img, area, (x, y), tol, contiguous, aa);
+            drop(img);
+            region
+        }
     } else {
         None
     };
-    // Fill source: foreground colour (default) or a pattern (the Paint Bucket "Fill" dropdown).
-    let source = p.get("contents").or_else(|| p.get("source")).and_then(Value::as_str).unwrap_or("foreground");
     let pattern = if source == "pattern" {
         let pat = crate::pattern_cmds::resolve_param(s, "paint.bucket", p)?;
         // Through the grey profile where Edit › Fill and a pattern fill layer paint so (#14975).
@@ -117,32 +180,39 @@ fn bucket(s: &mut Session, p: &Value) -> Result<Value> {
         crate::channel_cmds::target_surface(&mut probe, layer, p)?;
         return Ok(json!({ "filled": false }));
     }
-    let filled = s.edit("Paint Bucket", |doc, _| {
-        let area = doc.bounds();
-        let sel = doc.selection.clone();
-        let (surf, lock) = crate::channel_cmds::target_surface(doc, layer, p)?;
-        let ok = if all && region.is_none() {
-            false
-        } else if let Some((tile, scale, angle, phase)) = &pattern {
-            // Render the pattern over the canvas once, then sample it at each filled pixel.
-            let place = photocraft_compose::pattern::Placement::new(photocraft_geom::Rect::EMPTY, false, *phase, *scale, *angle);
-            let rendered = photocraft_compose::pattern::render(tile, &place, area);
-            let w = area.width() as usize;
-            let src = |px: i32, py: i32| rendered[(py - area.y0) as usize * w + (px - area.x0) as usize];
-            if let Some(region) = &region {
-                bucket_fill_region_inks(surf, region, opacity, sel.as_ref(), lock, src, None, mode);
+    let doc_mode = s.active().map(|d| d.doc.mode);
+    let filled = photocraft_algo::paint::in_document_mode(doc_mode, || {
+        s.edit("Paint Bucket", |doc, _| {
+            let area = doc.bounds();
+            let sel = doc.selection.clone();
+            let (surf, lock) = crate::channel_cmds::target_surface(doc, layer, p)?;
+            let pre = table.as_ref().map(|_| surf.clone());
+            let ok = if all && region.is_none() {
+                false
+            } else if let Some((tile, scale, angle, phase)) = &pattern {
+                // Render the pattern over the canvas once, then sample it at each filled pixel.
+                let place = photocraft_compose::pattern::Placement::new(photocraft_geom::Rect::EMPTY, false, *phase, *scale, *angle);
+                let rendered = photocraft_compose::pattern::render(tile, &place, area);
+                let w = area.width() as usize;
+                let src = |px: i32, py: i32| rendered[(py - area.y0) as usize * w + (px - area.x0) as usize];
+                if let Some(region) = &region {
+                    bucket_fill_region_inks(surf, region, opacity, sel.as_ref(), lock, src, None, mode);
+                    true
+                } else {
+                    bucket_fill_inks(surf, area, (x, y), tol, contiguous, aa, opacity, sel.as_ref(), lock, src, None, mode)
+                }
+            } else if let Some(region) = &region {
+                bucket_fill_region_inks(surf, region, opacity, sel.as_ref(), lock, |_, _| c, inks, mode);
                 true
             } else {
-                bucket_fill_inks(surf, area, (x, y), tol, contiguous, aa, opacity, sel.as_ref(), lock, src, None, mode)
+                bucket_fill_inks(surf, area, (x, y), tol, contiguous, aa, opacity, sel.as_ref(), lock, |_, _| c, inks, mode)
+            };
+            if let (Some(t), Some(pre)) = (&table, &pre) {
+                crate::brush_cmds::keep_in_color_table(t, pre, surf, area);
             }
-        } else if let Some(region) = &region {
-            bucket_fill_region_inks(surf, region, opacity, sel.as_ref(), lock, |_, _| c, inks, mode);
-            true
-        } else {
-            bucket_fill_inks(surf, area, (x, y), tol, contiguous, aa, opacity, sel.as_ref(), lock, |_, _| c, inks, mode)
-        };
-        surf.prune();
-        Ok(ok)
+            surf.prune();
+            Ok(ok)
+        })
     })?;
     Ok(json!({ "filled": filled }))
 }
@@ -225,6 +295,13 @@ fn gradient(s: &mut Session, p: &Value) -> Result<Value> {
     // where straight stops give 0.0625.
     let method_param = p.get("method");
     let method = method_param.and_then(Value::as_str).and_then(photocraft_io::GradientMethod::from_name);
+    // A 32-bit RGB or Grayscale layer holds a black → white ramp in linear light (#17541), measured
+    // for two opaque stops at 0 and 1 with a method. The other documents and stops keep the ramp
+    // as baked for 8 bits.
+    let linear_light = black_to_white(&stops)
+        && method.is_some()
+        && crate::channel_cmds::target_of(p) == crate::channel_cmds::Target::Pixels
+        && s.active().is_some_and(|st| matches!((st.doc.mode, st.doc.depth), (ColorMode::Rgb | ColorMode::Grayscale, SampleType::F32)));
     let stops = match method {
         Some(m) if stops.len() >= 2 => {
             let smoothness = (f(p, "smoothness", 100.0) / 100.0).clamp(0.0, 1.0);
@@ -246,6 +323,8 @@ fn gradient(s: &mut Session, p: &Value) -> Result<Value> {
                 }
                 Some(split) => smooth_split_stops(split),
                 None => {
+                    // In a 32-bit document Linear and Classic are one ramp: Classic's curve in linear light.
+                    let m = if linear_light && m == photocraft_io::GradientMethod::Linear { photocraft_io::GradientMethod::Classic } else { m };
                     let colors = stops.iter().map(|(t, c)| (*t, photocraft_color::Color::rgba(c[0], c[1], c[2], c[3]))).collect();
                     let mids = vec![0.5; stops.len() - 1];
                     let baked = if m == photocraft_io::GradientMethod::Smooth {
@@ -263,6 +342,13 @@ fn gradient(s: &mut Session, p: &Value) -> Result<Value> {
                 }
             }
         }
+        _ => stops,
+    };
+    let stops = match (linear_light, method) {
+        // The Smooth table was measured at Smoothness 100 only; lower values keep the baked ramp.
+        (true, Some(photocraft_io::GradientMethod::Smooth)) if f(p, "smoothness", 100.0) >= 100.0 => smooth_black_to_white_in_linear_light(),
+        (true, Some(photocraft_io::GradientMethod::Perceptual)) => in_linear_light(&stops),
+        // Classic is its curve in linear light already; Linear was baked as Classic.
         _ => stops,
     };
     let reverse = b(p, "reverse", false);
@@ -308,8 +394,11 @@ fn gradient(s: &mut Session, p: &Value) -> Result<Value> {
         } else {
             mode
         };
+        let doc_mode = Some(doc.mode);
         let (surf, lock) = crate::channel_cmds::target_surface(doc, layer, p)?;
-        paint_gradient(surf, area, from, to, shape, &stops, reverse, opacity, mode, dither, sel.as_ref(), lock);
+        photocraft_algo::paint::in_document_mode(doc_mode, || {
+            paint_gradient(surf, area, from, to, shape, &stops, reverse, opacity, mode, dither, sel.as_ref(), lock);
+        });
         Ok(())
     })?;
     Ok(Value::Null)
@@ -439,6 +528,9 @@ mod bucket_no_op_history_tests;
 mod bucket_bitmap_tests;
 
 #[cfg(test)]
+mod paint_bucket_all_layers_rule_tests;
+
+#[cfg(test)]
 #[path = "gradient_mask_smooth_transparency_tests.rs"]
 mod gradient_mask_smooth_transparency_tests;
 
@@ -456,3 +548,6 @@ mod gradient_classic_bitmap_tests;
 #[cfg(test)]
 #[path = "gradient_dissolve_tests.rs"]
 mod gradient_dissolve_tests;
+
+#[cfg(test)]
+mod gradient_32bit_linear_tests;
