@@ -453,6 +453,7 @@ fn set(app: &mut PhotocraftApp, ctx: &egui::Context, id: DialogId, p: &Value) ->
         if let Err(e) = app.framework.dialogs.set_json_field(ctx, id, &field, value) {
             return err(e);
         }
+        crate::dialogs::sizing::remember_canvas_fields(app, id, Some(&field));
     }
     crate::dialogs::take_results(app, ctx);
     ok(Value::Null)

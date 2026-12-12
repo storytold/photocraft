@@ -259,3 +259,25 @@ fn canvas_size_replays_the_other_percentage_when_an_axis_clamps() {
         assert_eq!(doc_size(&other), photocraft_doc::Size::new(expected.0, expected.1));
     }
 }
+
+#[test]
+fn canvas_size_automation_retains_the_first_field_across_edits_to_the_other_row() {
+    use crate::control::{ControlRequest, Reply, handle};
+    for fields in [[("height", 0), ("width", 125)], [("width", 125), ("height", 0)]] {
+        let mut app = app_with(30, 20, 72);
+        app.run("actions.record", json!({"name":"Resize"})).unwrap();
+        let id = open_with(&mut app, CANVAS_COMMAND, &json!({"units":"percent"})).unwrap();
+        let ctx = app.ctx().clone();
+        for (field, value) in fields {
+            let (req, _rx) = ControlRequest::new("ui.dialog.set", json!({"dialog":id.value().to_string(), "field":field, "value":value}));
+            assert!(matches!(handle(&mut app, &ctx, &req), Reply::Done(_)));
+        }
+        confirm_by_id(&mut app, id);
+        app.run("actions.stop", json!({})).unwrap();
+        let action = app.session.actions().list.action(0).unwrap();
+        let step = action.steps.iter().find(|step| step.command == CANVAS_COMMAND).unwrap();
+        let mut other = app_with(60, 40, 72);
+        other.run(CANVAS_COMMAND, step.params.clone()).unwrap();
+        assert_eq!(doc_size(&other), photocraft_doc::Size::new(75, 1));
+    }
+}
