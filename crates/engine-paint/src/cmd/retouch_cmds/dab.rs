@@ -1,8 +1,8 @@
 use super::sampling::{AllLayers, sample_all_layers};
 use super::{
-    BlendMode, BrushSettings, Document, EngineError, Footprint, IndexedParallelIterator, LayerId, ParallelIterator, ParallelSliceMut, PixelFormat, Rect,
-    Region, Result, Session, Smudge, Stroke, StrokePoint, Surface, ToneRange, Value, alpha_index, apply_dab_stroke, bad, damage_json, dodge_burn, flag,
-    from_rgba_into, has_pixel_layer, json, local_sharpen, num, parse_blend, parse_brush, run_stroke, sponge, string, to_rgba,
+    BlendMode, BrushSettings, Document, EngineError, Footprint, IndexedParallelIterator, LayerId, ParallelIterator, ParallelSliceMut, PixelFormat, PointBounds,
+    Rect, Region, Result, Session, Smudge, Stroke, StrokePoint, Surface, ToneRange, Value, alpha_index, apply_dab_stroke, bad, damage_json, dodge_burn, flag,
+    from_rgba_into, has_pixel_layer, json, local_sharpen, num, parse_blend, parse_brush, reject_huge_stroke, run_stroke, sponge, string, to_rgba,
 };
 use photocraft_algo::retouch::{
     SPONGE_SINGLE_CHANNEL_FLOW, local_blur3x3, local_sharpen3x3, luma, single_channel_midtones, sponge_chroma_gain, sponge_oklab_chroma, sponge_rgb,
@@ -732,7 +732,9 @@ fn mode_refusal(s: &Session, cmd: &str) -> Result<()> {
 pub(super) fn dab_cmd(s: &mut Session, p: &Value, cmd: &str) -> Result<Value> {
     mode_refusal(s, cmd)?;
     let (stroke, id) = parse_brush(s, p, cmd)?;
+    reject_huge_stroke(cmd, &stroke)?;
     let (tool, label) = DabTool::parse(s, cmd, p, &stroke)?;
+    super::reject_huge_extent(cmd, &stroke, tool.neighborhood().halo(), super::MAX_STROKE_PIXELS)?;
     let all = matches!(tool, DabTool::Focus { .. } | DabTool::Smudge { .. }) && sample_all_layers(p);
     // The live stroke the canvas already drew for exactly this commit (`LiveDab::into_commit`):
     // take its pixels instead of running every dab again (the hitch on release).
@@ -881,6 +883,7 @@ pub struct LiveDab {
     footprint_mods: bool,
     /// Every point rendered so far, in order.
     points: Vec<StrokePoint>,
+    point_bounds: PointBounds,
 }
 
 impl LiveDab {
@@ -964,6 +967,11 @@ impl LiveDab {
         neighborhood: DabNeighborhood,
         effect: impl FnOnce(&Surface) -> DabEffect,
     ) -> Result<Self> {
+        // Background Eraser initializes without points so it can disable the transparency lock
+        // before painting. `push` checks the bounds when those points arrive (#8666).
+        if !stroke.points.is_empty() {
+            reject_huge_stroke(cmd, &stroke)?;
+        }
         let colors = crate::color_channels::explicit(p, crate::channel_cmds::color_count(&doc))?;
         let sel = doc.selection.clone();
         let (surf, lock) = crate::channel_cmds::target_surface(&mut doc, id, p)?;
@@ -998,6 +1006,7 @@ impl LiveDab {
             base: None,
             footprint_mods: false,
             points: Vec::new(),
+            point_bounds: PointBounds::EMPTY,
         };
         live.push(&stroke.points)?;
         Ok(live)
@@ -1079,6 +1088,13 @@ impl LiveDab {
     fn push_inner(&mut self, pts: &[StrokePoint]) -> Result<Rect> {
         crate::brush_cmds::check_coords(pts, &self.cmd)?;
         let pts: Vec<_> = pts.iter().map(|q| StrokePoint { pressure_present: q.pressure_present, ..StrokePoint::new(q.x, q.y, q.pressure) }).collect();
+        // A live stroke grows after it starts: admit the grown box before anything is mutated (#8666).
+        if !pts.is_empty() {
+            let mut grown = self.point_bounds;
+            grown.add(&pts);
+            grown.reject_huge(&self.cmd, &self.ctx.brush)?;
+            self.point_bounds = grown;
+        }
         self.points.extend_from_slice(&pts);
         self.generator.push(&pts, &mut self.pending, &mut self.dual_pending);
         let dmg = self.run_new_dabs();
