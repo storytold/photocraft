@@ -194,6 +194,12 @@ pub fn edit_preview<'a>(app: &'a PhotocraftApp, doc: &photocraft_doc::Document) 
     crate::guide_edit::preview(app, doc)
 }
 
+/// What the canvas shows of the draft, for its version (`region_versions::canvas`): the draft's guides.
+pub(crate) fn canvas_key(app: &PhotocraftApp) -> Option<String> {
+    let doc = &app.session.active()?.doc;
+    edit_preview(app, doc).map(|guides| format!("{guides:?}"))
+}
+
 /// The open New Guide dialog's id (also while Edit Selected Guides is open), for drivers outside the crate.
 pub fn dialog_id(app: &PhotocraftApp) -> Option<DialogId> {
     app.framework.dialogs.get::<HostedNewGuideDialog>().map(StackDialog::id)

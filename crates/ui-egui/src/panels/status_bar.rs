@@ -2,9 +2,11 @@ use craft::behavior::CanvasView;
 use craft::behavior::kurbo::Size;
 use craft::theme::variant::Tone;
 use craft::ui::bars::{Bar, BarKind, StatusItem, StatusMessage, StatusProgress, StatusReadout, StatusValues};
-use craft::ui::contract::{Bind, MemoProps, MemoView, Outbox, ShowContainer as _};
+use craft::ui::contract::{Bind, MemoProps, MemoView, Outbox, PaneEdge, Props as _, ShellPane, ShowContainer as _};
 use craft::ui::layout_components::Row;
 use craft::ui::runtime::commands::CommandRef;
+use craft::ui::runtime::env::{BodyMode, Env, Label, ShellEntry};
+use craft::ui::shell::{ShellRegion, ShellWords};
 use craft::ui::text::InvalidZoom;
 
 use super::{PhotocraftApp, chrome_ui};
@@ -68,11 +70,55 @@ enum StatusEvent {
     CancelJob,
 }
 
-/// The status bar, in the shell's status slot: the zoom readout of the active document and the latest status
+/// Retain the shell status slot when an arrangement shows multiple docked document groups.
+pub(crate) fn uses_shell_slot(app: &PhotocraftApp) -> bool {
+    let windows = &app.ui.document_windows;
+    let count = windows.docked.len();
+    count >= 2 && windows.arrangement.is_some_and(|layout| layout.group_count(count).is_some())
+}
+
+/// Lay out the single status bar at the bottom of the dock's document area.
+pub(crate) fn document_area_status(app: &mut PhotocraftApp, ui: &mut egui::Ui) {
+    let env = Env::of(ui);
+    let normal_body = env.get::<ShellEntry>().0.is_some_and(|shell| shell.body_mode() == BodyMode::Normal);
+    if !normal_body || !app.ui.panels.status_bar || app.home_screen_up() || uses_shell_slot(app) {
+        return;
+    }
+    let label = env.words::<ShellWords>().status.clone();
+    let version = super::region_versions::status_bar(app);
+    // Reserve the bottom pane every pass, even when its chrome and controls replay.
+    egui::Panel::bottom(ui.scope_id().with(("document_status", ui.is_sizing_pass())))
+        .frame(egui::Frame::NONE)
+        .resizable(false)
+        .show_separator_line(false)
+        .exact_size(env.tokens.size.bar.status)
+        .show(ui, |ui| {
+            let props = StatusRegion { version, rect: ui.max_rect(), label, app };
+            let _ = MemoView::new("document_status", props, status_region).show(ui);
+        });
+}
+
+/// The document status pane, versioned like an AppShell status slot and replayable independently of the canvas.
+#[derive(MemoProps)]
+struct StatusRegion<'a> {
+    version: u64,
+    rect: egui::Rect,
+    label: Label,
+    #[memo_props(covered_by = "version", reason = "the status version holds the app data the bar shows")]
+    app: &'a mut PhotocraftApp,
+}
+
+fn status_region(region: &mut StatusRegion<'_>, ui: &mut egui::Ui) {
+    let pane = ShellPane::new("document_status").edge(PaneEdge::Bottom).at(region.rect);
+    ShellRegion::chrome(pane).label(region.label.clone()).show(ui, |ui, _| status_bar(region.app, ui));
+    ui.expand_to_include_rect(region.rect);
+}
+
+/// The status bar: the zoom readout of the active document and the latest status
 /// message, and at the far end the render-path note, the background redraw and the background jobs' progress with
-/// Cancel (#210). The slot replays while `region_versions::status_bar` holds; when it runs, the body and the trailing
-/// group are a memoized view each, so a frame that changed only one runs only that one. The bar itself stays the slot
-/// pane's direct child: it fills the slot's height and centres its content there, where a memoized view around it
+/// Cancel (#210). The surrounding region replays while its version holds. The body and the trailing group each
+/// replay separately, so a run that changed only one runs only that one. The bar stays the pane's direct child.
+/// It fills the pane's height and centres its content there, where a memoized view around it
 /// would be moved down onto the slot row's line and clipped at the window's bottom edge.
 pub fn status_bar(app: &mut PhotocraftApp, ui: &mut egui::Ui) {
     let job = crate::jobs_ui::status_job(app);
@@ -155,7 +201,7 @@ fn body_view(props: &mut StatusProps<'_>, ui: &mut egui::Ui) {
 fn body_members(props: &mut StatusProps<'_>, ui: &mut egui::Ui) {
     match (props.document, props.zoom) {
         (Some(size), Some(zoom)) => {
-            let out = StatusReadout::new(Bind::given(zoom), size, props.item, &props.values).show(ui);
+            let out = StatusReadout::new(Bind::given(zoom), size, props.item, &props.values).clamp_out_of_range(true).colon_ratio(true).show(ui);
             if let Some(picked) = out.item {
                 props.out.send(StatusEvent::Item(picked));
             }
@@ -188,7 +234,7 @@ pub(crate) fn document_window_status(app: &mut PhotocraftApp, ui: &mut egui::Ui,
     let (mut picked, mut edited, mut invalid_zoom) = (None, None, None);
     Bar::new("", BarKind::Status).show(ui, |ui, _| {
         if let (Some(size), Some(view)) = (size, view) {
-            let out = StatusReadout::new(Bind::given(view.zoom), size, item, &values).show(ui);
+            let out = StatusReadout::new(Bind::given(view.zoom), size, item, &values).clamp_out_of_range(true).colon_ratio(true).show(ui);
             picked = out.item;
             edited = out.zoom_edits.value().map(|zoom| {
                 let mut zoomed = view;
@@ -204,3 +250,7 @@ pub(crate) fn document_window_status(app: &mut PhotocraftApp, ui: &mut egui::Ui,
     chrome_ui::zoom_alert(app, invalid_zoom);
     edited
 }
+
+#[cfg(test)]
+#[path = "status_bar_zoom_alert_tests.rs"]
+mod zoom_alert_tests;
