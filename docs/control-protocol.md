@@ -479,6 +479,31 @@ and returns an unknown-tool protocol error for direct calls. If a live session h
 to headless, its tool error asks the user to save any headless work they want to keep, open
 PhotoCraft with agent connections allowed, and restart the MCP session.
 
+### MCP error codes
+
+A failed tool reports `isError: true` with a stable `structuredContent.code` and a readable
+`structuredContent.error`. Use the code for decisions and the message for display. The existing
+text content remains available, including the message when a large reply has room only for the
+code in structured content. JSON-RPC tool request errors retain their protocol error number and
+include the application code in `error.data.code`.
+
+| Code | Meaning |
+|---|---|
+| `unknown_command` | The tool or command name is unrecognized. |
+| `command_disabled` | The command cannot run in the current state. The `reason` field explains a known refusal. |
+| `no_document` | The operation requires an open document. |
+| `invalid_parameters` | The arguments are missing, invalid, or unsupported in the active mode. |
+| `path_not_authorized` | The session does not grant the requested file access. For a refused action step, `partialResult` contains the playback report and the number of steps that ran. |
+| `file_not_found` | An authorized file or required directory was not found. |
+| `cancelled` | A job was cancelled. A cancelled Batch can include completed output in `partialResult`. |
+| `budget_exceeded` | An operation or its response exceeds a limit. PSD memory refusals retain their byte counts. |
+| `internal_error` | The failure has no more specific category. |
+
+The same code names apply in headless and bridge mode. Desktop control replies use `errorCode`
+alongside the existing `error` field, including on terminal entries from `jobs.list`. Older
+desktop replies without a known code use `internal_error`. A command batch reports a failed
+step's code in that step's result.
+
 **Security note:** TCP control uses a bearer token, not client identity or general per-method
 authorization. A client that possesses the token receives the non-filesystem control surface,
 including UI input, command execution, and application control. Keep token files private, do not

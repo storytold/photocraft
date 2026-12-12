@@ -180,15 +180,22 @@ fn save_through(
     path: &str,
     settings: &photocraft_ui_egui::ExportSettings,
     ctl: &photocraft_ui_egui::jobs_ui::SaveCtl,
-    write: impl Fn(&str, &photocraft_io::Encoded, &dyn Fn(f32)) -> Result<(), String>,
-) -> Result<Vec<String>, String> {
+    write: impl Fn(&str, &photocraft_io::Encoded, &dyn Fn(f32)) -> photocraft_engine::Result<()>,
+) -> photocraft_engine::Result<Vec<String>> {
+    use photocraft_engine::EngineError;
     ctl.progress(0.0, "Encoding");
     let opts = export_options(settings);
     let cancelled = || ctl.check().is_err();
     let progress = |f: f32| ctl.progress(f * ENCODE_SHARE, "");
     let interrupt = photocraft_raster::Interrupt::new(&cancelled, &progress);
-    let r = crate::crash_guard::guard("Save", || photocraft_io::encode_with(doc, path, &opts, &interrupt).map_err(|e| e.to_string()))?;
-    ctl.commit()?;
+    let r = crate::crash_guard::guard("Save", || Ok(photocraft_io::encode_with(doc, path, &opts, &interrupt))).map_err(EngineError::Other)?;
+    let r = r.map_err(|error| match error {
+        photocraft_io::IoError::Unsupported(_) | photocraft_io::IoError::UnknownFormat(_) => {
+            photocraft_automation::AutomationError::from(error).into_engine_error()
+        }
+        _ => EngineError::Other(error.to_string()),
+    })?;
+    ctl.commit().map_err(EngineError::Other)?;
     ctl.progress(ENCODE_SHARE, "Writing");
     // The last bit is the flush and rename after the last chunk: 100% only once they're done.
     write(path, &r.encoded, &|f| ctl.progress(ENCODE_SHARE + (0.99 - ENCODE_SHARE) * f, ""))?;
@@ -202,7 +209,10 @@ fn save_file(
     settings: &photocraft_ui_egui::ExportSettings,
     ctl: &photocraft_ui_egui::jobs_ui::SaveCtl,
 ) -> Result<Vec<String>, String> {
-    save_through(doc, path, settings, ctl, |p, encoded, progress| write_encoded_atomic(Path::new(p), encoded, progress))
+    save_through(doc, path, settings, ctl, |p, encoded, progress| {
+        write_encoded_atomic(Path::new(p), encoded, progress).map_err(photocraft_engine::EngineError::Other)
+    })
+    .map_err(|error| error.to_string())
 }
 
 type SharedRecovery = Rc<RefCell<Option<RecoveryStore>>>;
@@ -564,18 +574,21 @@ fn shell_word(s: &str) -> String {
 pub fn automation(workspace: Option<photocraft_automation::AuthorizedWorkspace>) -> photocraft_ui_egui::AutomationServices {
     let read = workspace.clone().map(|workspace| {
         Box::new(move |path: &str| {
-            let (bytes, save_path) = workspace.read_with_save_path(path).map_err(|error| error.to_string())?;
+            let (bytes, save_path) = workspace.read_with_save_path(path).map_err(photocraft_automation::AutomationError::into_engine_error)?;
             let name = Path::new(path).file_name().and_then(|name| name.to_str()).unwrap_or(path).to_string();
             Ok(photocraft_ui_egui::AutomationReadResult { name, bytes, save_path })
         }) as photocraft_ui_egui::AutomationReadFn
     });
     let write = workspace.clone().map(|workspace| {
-        Box::new(move |path: &str, bytes: &[u8]| workspace.write(path, bytes).map_err(|error| error.to_string())) as photocraft_ui_egui::AutomationWriteFn
+        Box::new(move |path: &str, bytes: &[u8]| workspace.write(path, bytes).map_err(photocraft_automation::AutomationError::into_engine_error))
+            as photocraft_ui_egui::AutomationWriteFn
     });
     let open_pcraft = workspace.clone().map(|workspace| {
         Box::new(move |path: &str| {
             let name = Path::new(path).file_name().and_then(|name| name.to_str()).unwrap_or(path).to_string();
-            let opened = crate::crash_guard::guard("Open", || workspace.open_pcraft(path).map_err(|e| e.to_string()))?;
+            let opened = crate::crash_guard::guard("Open", || Ok(workspace.open_pcraft(path)))
+                .map_err(photocraft_engine::EngineError::Other)?
+                .map_err(photocraft_automation::AutomationError::into_engine_error)?;
             Ok(opened.map(|doc| (name, doc)))
         }) as photocraft_ui_egui::AutomationOpenPcraftFn
     });
@@ -584,15 +597,16 @@ pub fn automation(workspace: Option<photocraft_automation::AuthorizedWorkspace>)
     });
     let save = workspace.clone().map(|workspace| {
         std::sync::Arc::new(move |doc: &Document, path: &str, settings: &photocraft_ui_egui::ExportSettings, ctl: &photocraft_ui_egui::jobs_ui::SaveCtl| {
-            save_through(doc, path, settings, ctl, |p, encoded, _| workspace.write_stream(p, &mut |w| encoded.write_to(w)).map_err(|e| e.to_string()))
-        }) as photocraft_ui_egui::SaveFileFn
+            save_through(doc, path, settings, ctl, |p, encoded, _| {
+                workspace.write_stream(p, &mut |w| encoded.write_to(w)).map_err(photocraft_automation::AutomationError::into_engine_error)
+            })
+        }) as photocraft_ui_egui::AutomationSaveFn
     });
     let step: photocraft_ui_egui::AutomationAuthorizeFn = photocraft_automation::workspace::authorize_desktop_engine_step;
     let authorize = workspace.is_some().then_some(step);
     let command = workspace.map(|_| {
-        Box::new(|id: &str, params: &serde_json::Value| {
-            photocraft_automation::workspace::authorize_desktop_engine_command(id, params).map_err(|error| error.to_string())
-        }) as photocraft_ui_egui::AutomationCommandFn
+        Box::new(|id: &str, params: &serde_json::Value| photocraft_automation::workspace::authorize_desktop_engine_step(id, params))
+            as photocraft_ui_egui::AutomationCommandFn
     });
     photocraft_ui_egui::AutomationServices { read, write, open_pcraft, locate, save, command, authorize }
 }
@@ -609,6 +623,13 @@ pub fn agent_automation(settings: &craft::automation::agents::AgentSettings) -> 
     }
 }
 
+fn import_native(name: &str, bytes: &[u8], opts: &photocraft_io::ImportOptions) -> photocraft_engine::Result<(Document, Vec<String>)> {
+    crate::crash_guard::guard("Open", || Ok(photocraft_io::import_with_options(name, bytes, opts)))
+        .map_err(photocraft_engine::EngineError::Other)?
+        .map(|result| (result.document, result.warnings))
+        .map_err(|error| photocraft_automation::AutomationError::from(error).into_engine_error())
+}
+
 /// Every native service. `wake` requests a repaint from any thread; the file panels answer through it.
 /// `settings` is the opened [`settings_store`].
 pub fn native(
@@ -621,11 +642,7 @@ pub fn native(
     let clip_unreadable: Rc<Cell<bool>> = Rc::default();
     let automation = self::automation(automation);
     Services {
-        import: Some(Box::new(|name: &str, bytes: &[u8], opts: &photocraft_io::ImportOptions| {
-            crate::crash_guard::guard("Open", || {
-                photocraft_io::import_with_options(name, bytes, opts).map(|r| (r.document, r.warnings)).map_err(|e| e.to_string())
-            })
-        })),
+        import: Some(Box::new(|name, bytes, opts| import_native(name, bytes, opts).map_err(|error| error.to_string()))),
         export: Some(Box::new(|doc: &Document, path: &str, settings: &photocraft_ui_egui::ExportSettings| {
             let opts = export_options(settings);
             crate::crash_guard::guard("Export", || photocraft_io::export(doc, path, &opts).map(|r| (r.bytes, r.warnings)).map_err(|e| e.to_string()))
@@ -644,6 +661,7 @@ pub fn native(
         })),
         same_file: Some(Box::new(|a: &str, b: &str| same_entry(Path::new(a), Path::new(b), same_file))),
         automation_read: automation.read,
+        automation_import: Some(import_native),
         automation_write: automation.write,
         automation_open_pcraft: automation.open_pcraft,
         automation_locate: automation.locate,

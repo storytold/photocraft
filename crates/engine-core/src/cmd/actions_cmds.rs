@@ -21,6 +21,7 @@ use craft::automation::actions::ActionListError;
 use serde_json::{Value, json};
 
 use crate::commands::CommandSpec;
+use crate::error::AutomationErrorCode;
 use crate::{EngineError, Result, Session};
 
 /// The action model is craft-automation's: one list type for the engine, the CLI and the panel.
@@ -800,22 +801,54 @@ pub fn saves_smart_contents(s: &Session, id: &str) -> bool {
     id == "file.save" && s.is_enabled(SAVE_CONTENTS)
 }
 
+fn recorded_step_error(step: usize, id: &str, error: &EngineError) -> Value {
+    let mut failure = json!({"step": step, "id": id, "error": error.to_string()});
+    error.insert_automation_fields(&mut failure);
+    failure
+}
+
+/// The child's specific failure code, or the cancellation recorded by a Batch result.
+pub fn nested_failure_code(result: &Value) -> Option<Value> {
+    result
+        .pointer("/failed/errorCode")
+        .filter(|code| code.is_string())
+        .cloned()
+        .or_else(|| (result.get("cancelled") == Some(&Value::Bool(true))).then(|| json!(AutomationErrorCode::Cancelled)))
+}
+
+fn nested_step_failure(step: usize, id: &str, error: String, result: Value) -> Value {
+    let code = nested_failure_code(&result).unwrap_or_else(|| json!(AutomationErrorCode::InternalError));
+    json!({"step": step, "id": id, "error": error, "errorCode": code, "result": result})
+}
+
 /// Run enabled steps from `from`, retaining child results when nested work fails.
 fn run_recorded(s: &mut Session, action: &Action, from: usize) -> (u64, Option<Value>) {
     let mut ran = 0u64;
     let mut failed = None;
     for (i, ActionStep { command: id, params }) in action.enabled_steps().skip_while(|(i, _)| *i < from) {
         if !consume_playback_step(s) {
-            failed = Some(json!({"step": i, "id": id, "error": format!("action playback exceeded the {}-step limit", MAX_PLAYBACK_STEPS), "limit": true}));
+            failed = Some(json!({
+                "step": i, "id": id, "error": format!("action playback exceeded the {}-step limit", MAX_PLAYBACK_STEPS),
+                "errorCode": AutomationErrorCode::BudgetExceeded, "limit": true
+            }));
             break;
         }
         let effective = crate::file_cmds::batch_open_params(s, id, params);
         let params = effective.as_ref().unwrap_or(params);
-        if let Some(auth) = s.authorize
-            && let Err(e) = auth(id, params)
-        {
-            failed = Some(json!({"step": i, "id": id, "error": e.to_string()}));
-            break;
+        if let Some(auth) = s.authorize {
+            // Recorded actions can name shell commands such as File Open. They still go through
+            // the authorization hook, while an unknown id fails before the hook's file rules.
+            let known = crate::registry::spec(id).map(|_| ()).or_else(|error| {
+                if matches!(error, EngineError::UnknownCommand(_)) && crate::shell_commands::SHELL_COMMANDS.iter().any(|row| row.0 == id.as_str()) {
+                    Ok(())
+                } else {
+                    Err(error)
+                }
+            });
+            if let Err(e) = known.and_then(|()| auth(id, params)) {
+                failed = Some(recorded_step_error(i, id, &e));
+                break;
+            }
         }
         if noop_step(s, id, params) {
             ran += 1;
@@ -826,32 +859,34 @@ fn run_recorded(s: &mut Session, action: &Action, from: usize) -> (u64, Option<V
                 // A nested batch or action that stopped at a limit stops this action too.
                 if let Some(error) = limit_stop(&value) {
                     // The child result stays, so the files a nested batch wrote before the stop are visible.
-                    let mut failure = json!({"step": i, "id": id, "error": error, "limit": true});
+                    let mut failure = json!({"step": i, "id": id, "error": error, "errorCode": AutomationErrorCode::BudgetExceeded, "limit": true});
                     failure["result"] = value;
                     failed = Some(failure);
                     break;
                 }
                 if let Some(error) = nested_failure(id, &value) {
                     // Like Scripts, retain the child result so partial Batch outputs remain visible.
-                    let mut failure = json!({"step": i, "id": id, "error": error});
-                    failure["result"] = value;
-                    failed = Some(failure);
+                    failed = Some(nested_step_failure(i, id, error, value));
                     break;
                 }
                 ran += 1;
             }
             Err(e) => {
-                failed = Some(json!({"step": i, "id": id, "error": e.to_string()}));
-                if matches!(e, EngineError::BatchLimit(_))
-                    && let Some(f) = failed.as_mut()
-                {
-                    f["limit"] = json!(true);
+                let mut failure = recorded_step_error(i, id, &e);
+                if matches!(e, EngineError::BatchLimit(_)) {
+                    failure["limit"] = json!(true);
                 }
+                failed = Some(failure);
                 break;
             }
         }
     }
     (ran, failed)
+}
+
+/// A playback report carries a typed path refusal even though some earlier steps may have run.
+pub fn action_path_refused(value: &Value) -> bool {
+    value["failed"]["errorCode"] == "path_not_authorized"
 }
 
 /// Suspend recording while a called action executes. Keep its commands in the journal
