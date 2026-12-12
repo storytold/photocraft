@@ -991,11 +991,7 @@ fn converting_the_document_waits_until_liquify_closes() {
     sweep(&mut app, 40.0);
     let field = eng(&app).field.clone();
     let doc = app.session.active().unwrap().doc.clone();
-    for (id, params) in [
-        ("edit.convertToProfile", json!({"profile": "linear-srgb"})),
-        ("image.mode.bits16", json!({})),
-        ("image.mode.lab", json!({})),
-    ] {
+    for (id, params) in [("edit.convertToProfile", json!({"profile": "linear-srgb"})), ("image.mode.bits16", json!({})), ("image.mode.lab", json!({}))] {
         let err = app.session.execute(id, params).unwrap_err().to_string();
         assert!(err.contains("Close Liquify"), "{id}: {err}");
         assert!(std::sync::Arc::ptr_eq(&doc, &app.session.active().unwrap().doc), "{id}: the document is untouched");

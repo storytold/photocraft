@@ -163,8 +163,7 @@ pub use targeting::{FILL_KEY_IDS, follows_filter_mask, follows_target, follows_v
 use targeting::{SLOT_KEY, target_cmd, target_slot};
 pub(crate) use targeting::{
     channel_surface_for_filter, clear_channel, clear_color_channel, filter_mask_layer, filters_target_a_channel, invert_region, is_spot_target,
-    mask_target_enabled, routed,
-    targeted_channel,
+    mask_target_enabled, routed, targeted_channel,
 };
 pub use tone_target::{ToneTarget, resolve_tone_target};
 pub use view::{ChannelTarget, ChannelView, QuickMaskOptions, color_names, composite_name, display_mode};
