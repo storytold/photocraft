@@ -189,8 +189,10 @@ fn pressure_overrides_disable_the_minimum_that_painting_ignores() {
         brush.transfer.enabled = true;
         if opacity {
             brush.transfer.opacity.control = stored;
+            brush.transfer.opacity.jitter = 0.5;
         } else {
             brush.shape_dynamics.size.control = stored;
+            brush.shape_dynamics.size.jitter = 0.0;
         }
         h.run_steps(3);
         let disabled = |h: &Harness<'static, Box<PhotocraftApp>>| h.query_all_by_label(label).next().expect(label).accesskit_node().is_disabled();
@@ -200,6 +202,18 @@ fn pressure_overrides_disable_the_minimum_that_painting_ignores() {
         h.state_mut().session.tools.brush.pressure_opacity = opacity;
         h.run_steps(3);
         assert!(disabled(&h), "{label} is disabled while the toggle overrides the row (saved {stored:?})");
+
+        if !opacity {
+            h.state_mut().session.tools.brush.shape_dynamics.size.jitter = 0.5;
+            h.run_steps(3);
+            assert!(!disabled(&h), "active Size Jitter still uses Minimum Diameter (saved {stored:?})");
+
+            h.state_mut().session.tools.brush.shape_dynamics.enabled = false;
+            h.run_steps(3);
+            assert!(disabled(&h), "disabled Shape Dynamics does not use the jitter floor");
+
+            h.state_mut().session.tools.brush.shape_dynamics.enabled = true;
+        }
 
         h.state_mut().session.tools.brush.pressure_size = false;
         h.state_mut().session.tools.brush.pressure_opacity = false;
