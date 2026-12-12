@@ -1757,5 +1757,8 @@ fn a_pathless_png_keeps_no_bytes() {
 #[path = "sidecar_choice_tests.rs"]
 mod sidecar_choice_tests;
 
+#[path = "open_formats_tests.rs"]
+mod open_formats_tests;
+
 #[path = "raw_ratings_tests.rs"]
 mod raw_ratings_tests;
