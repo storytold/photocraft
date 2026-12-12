@@ -21,6 +21,8 @@ pub(crate) struct Prepared {
     opacity: f32,
     styled: bool,
     clip: Option<super::clip::ClipPreview>,
+    /// [`super::OpenPreview::texture_rect`]: the area `pixels` cover when it is more than the frame.
+    texture_rect: Option<photocraft_geom::Rect>,
 }
 
 impl Prepared {
@@ -41,6 +43,7 @@ impl Prepared {
         preview.several = self.several;
         preview.styled = self.styled.then(|| StyledPreview::new(format!("transform-{session}-styled")));
         preview.clip = self.clip;
+        preview.texture_rect = self.texture_rect;
         preview.follow = selected.map(|ids| Follow { revision, hidden: self.hidden, selected: Some(ids) });
         app.transform_preview = Some(preview);
     }
@@ -226,7 +229,10 @@ pub(super) fn prepare_layer(
     check_cancel(canceled)?;
     let above = plan.image(max_side);
     check_cancel(canceled)?;
-    let (image, uv) = preview_image(doc, id, lifted.as_ref(), b, max_side, styled);
+    // A paragraph's frame is its text box, but its letters can draw outside it (descenders,
+    // accents): the image covers both, and the frame's transform carries that area (`texture_quad`).
+    let texture = if matches!(layer.content, LayerContent::Text(_)) { b.union(&photocraft_engine::transform_cmds::transform_frame(doc, layer)) } else { b };
+    let (image, uv) = preview_image(doc, id, lifted.as_ref(), texture, max_side, styled);
     Ok(Prepared {
         doc: if frame_only { doc.clone() } else { Arc::new(pd) },
         pixels: PreviewPixels::new(image, uv),
@@ -237,6 +243,7 @@ pub(super) fn prepare_layer(
         opacity: layer.opacity * layer.fill_opacity,
         several: None,
         clip,
+        texture_rect: (texture != b).then_some(texture),
     })
 }
 
@@ -281,7 +288,18 @@ pub(super) fn prepare_several(
     let mut several = Several { name: format!("transform-{session}"), max_side, moving: Several::shown(doc, &ids, &lifted), lifted, ids, frame: b, rect: b };
     check_cancel(canceled)?;
     let pixels = several.pixels();
-    Ok(Prepared { doc: Arc::new(under), pixels, above: Some(above), hidden, area: None, styled: false, opacity: 1.0, several: Some(several), clip: None })
+    Ok(Prepared {
+        doc: Arc::new(under),
+        pixels,
+        above: Some(above),
+        hidden,
+        area: None,
+        styled: false,
+        opacity: 1.0,
+        several: Some(several),
+        clip: None,
+        texture_rect: None,
+    })
 }
 
 pub(super) fn prepare_lone(
@@ -321,6 +339,7 @@ pub(super) fn prepare_lone(
         opacity: 0.6,
         several: None,
         clip: None,
+        texture_rect: None,
     })
 }
 

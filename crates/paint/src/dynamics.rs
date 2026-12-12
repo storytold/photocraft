@@ -279,6 +279,11 @@ impl Smoother {
         }
     }
 
+    /// Where smoothing has the brush now, once the stroke has begun.
+    fn brush_position(&self) -> Option<StrokePoint> {
+        self.pos
+    }
+
     /// The string between the brush and the pointer: `(brush, pointer)` document positions while
     /// smoothing holds the brush back from the last input point, `None` when they coincide (or
     /// smoothing is off). The canvas draws it, as Photoshop does for Pulled String Mode.
@@ -1260,6 +1265,12 @@ impl DabGenerator {
         self.walker.interval.is_some() || self.smoother.lagging()
     }
 
+    /// Does airbrush build-up change the stroke while the pointer is held still? Unlike
+    /// [`DabGenerator::wants_time`] this is false while only smoothing catches up.
+    pub fn build_up_wants_time(&self) -> bool {
+        self.walker.interval.is_some()
+    }
+
     /// See [`Smoother::string`].
     pub fn smoothing_string(&self) -> Option<([f64; 2], [f64; 2])> {
         self.smoother.string()
@@ -1327,7 +1338,20 @@ impl DabGenerator {
             if !p.pressure_present {
                 p = resolve_no_pen(&self.builder.brush, p);
             }
+            let before = sm.len();
             self.smoother.push(p, &mut sm);
+            // Smoothing that holds the brush still (a paused pointer without Stroke Catch-Up, a slack
+            // string) gives the walker nothing, so Build-up would see no time pass. The brush stays where
+            // it is, and the time still elapses there.
+            if sm.len() == before
+                && self.walker.interval.is_some()
+                && p.time.is_finite()
+                && p.x.is_finite()
+                && p.y.is_finite()
+                && let Some(held) = self.smoother.brush_position()
+            {
+                sm.push(StrokePoint { time: p.time, ..held });
+            }
         }
         self.walk(&sm, dabs, dual);
         self.scratch = sm;

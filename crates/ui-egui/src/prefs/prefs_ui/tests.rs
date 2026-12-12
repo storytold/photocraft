@@ -2170,3 +2170,25 @@ fn memory_usage_percent_keeps_its_label_whole_in_a_wider_window() {
     let label = rect("Memory Usage Percent");
     assert!(label.height() < line * 1.5, "Memory Usage Percent stays on one line: {label:?}, a line is {line}");
 }
+
+/// #10585: the Actions panel's closed set folders come back after a restart, a folder opened again comes back open,
+/// and a change of the preference from outside the panel shows in it.
+#[test]
+fn collapsed_action_set_folders_survive_a_restart() {
+    let (mut app, files) = app_with_store();
+    let ctx = app.ctx().clone();
+    tick(&mut app, &ctx);
+    app.ui.actions.panel.settings.collapsed_sets = vec!["Retouch".into(), "Web.Export".into()];
+    tick(&mut app, &ctx);
+    let mut restarted = app_on(&files);
+    tick(&mut restarted, &ctx);
+    assert_eq!(restarted.ui.actions.panel.settings.collapsed_sets, ["Retouch", "Web.Export"]);
+    restarted.ui.actions.panel.settings.collapsed_sets.retain(|set| set != "Retouch");
+    tick(&mut restarted, &ctx);
+    let mut again = app_on(&files);
+    tick(&mut again, &ctx);
+    assert_eq!(again.ui.actions.panel.settings.collapsed_sets, ["Web.Export"]);
+    again.run("prefs.set", json!({"path": "collapsedActionSets", "value": {"Portrait": true}})).unwrap();
+    tick(&mut again, &ctx);
+    assert_eq!(again.ui.actions.panel.settings.collapsed_sets, ["Portrait"]);
+}

@@ -662,6 +662,7 @@ fn record(s: &mut Session, p: &Value) -> Result<Value> {
         s.actions_mut().list.push(Action { set, ..Action::new(name, Vec::new()) }).map_err(|e| list_error("actions.record", e))?
     };
     s.recording.target = Some((s.journal.len(), idx));
+    s.recording.script_files.clear();
     note_automation_edit(s, idx);
     s.recording.take = s.recording.take.wrapping_add(1);
     let name = s.actions().list.action(idx).map(|a| a.name.clone()).unwrap_or_default();
@@ -669,9 +670,15 @@ fn record(s: &mut Session, p: &Value) -> Result<Value> {
 }
 
 /// Whether a journal entry is recorded as an action step: a replayable command, except Check
-/// Spelling's corrections and lookups.
+/// Spelling's corrections and lookups, and a script file run through Browse… (#13849).
 fn recorded(id: &str, p: &Value) -> bool {
-    replayable(id) && (id != "edit.checkSpelling" || crate::type_spell_cmds::records(p))
+    (replayable(id) && (id != "edit.checkSpelling" || crate::type_spell_cmds::records(p))) || browse_file_step(id, p).is_some()
+}
+
+/// The script file a recorded File › Scripts › Browse… step runs (#13849): one step stands for
+/// the whole run, which [`replayable`] leaves out for scripts given as text or steps (#3057).
+pub fn browse_file_step<'a>(id: &str, p: &'a Value) -> Option<&'a str> {
+    (id == "file.scripts.browse").then(|| p.get("path").and_then(Value::as_str)).flatten()
 }
 
 /// Commands recorded with their step's dialog on: Check Spelling.
@@ -680,7 +687,15 @@ const RECORDED_WITH_DIALOG: &[&str] = &["edit.checkSpelling"];
 /// Replayable journal entries not yet committed to this action while recording.
 pub fn pending_steps(s: &Session, action: usize) -> impl Iterator<Item = &(String, Value)> {
     let from = s.recording.target.filter(|(_, i)| *i == action).map_or(s.journal.len(), |(from, _)| from);
-    s.journal.iter().skip(from).filter(|(id, p)| recorded(id, p) && (s.recording.record_tools || !tool_stroke(id)))
+    let files = &s.recording.script_files;
+    let in_file = move |at: usize| files.iter().any(|&(start, end)| at >= start && end.is_none_or(|end| at < end));
+    s.journal
+        .iter()
+        .enumerate()
+        .skip(from)
+        .filter(move |(at, _)| !in_file(*at))
+        .map(|(_, entry)| entry)
+        .filter(|(id, p)| recorded(id, p) && (s.recording.record_tools || !tool_stroke(id)))
 }
 
 pub(crate) fn flush_recording(s: &mut Session) -> Result<()> {
@@ -760,6 +775,7 @@ fn stop(s: &mut Session, _p: &Value) -> Result<Value> {
     };
     flush_recording(s)?;
     s.recording.target = None;
+    s.recording.script_files.clear();
     let action = &s.actions().list.actions()[idx];
     Ok(json!({"action": action.name, "steps": action.steps.len()}))
 }

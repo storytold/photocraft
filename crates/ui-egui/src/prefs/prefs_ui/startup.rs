@@ -13,6 +13,31 @@ pub(super) fn sync_rulers(app: &mut PhotocraftApp) {
     }
 }
 
+/// The Actions panel's set folders are kept across restarts (#10585) in `collapsedActionSets`, by set name. A folder
+/// the panel closes or opens (by the user, or opened to show a recording) is written there; a change of the
+/// preference from elsewhere (`prefs.set`, a reset, another instance's save) is shown in the panel.
+pub(super) fn sync_action_sets(app: &mut PhotocraftApp) {
+    let shown = app.ui.actions.panel.settings.collapsed_sets.clone();
+    if let Some((_, matched)) = &app.prefs_rt.action_sets_state
+        && *matched != shown
+    {
+        let closed: Vec<String> = shown.iter().filter(|set| !matched.contains(set)).cloned().collect();
+        let opened: Vec<String> = matched.iter().filter(|set| !shown.contains(set)).cloned().collect();
+        app.session.prefs.edit(|p| {
+            for set in closed {
+                p.collapsed_action_sets.insert(set, true);
+            }
+            for set in &opened {
+                p.collapsed_action_sets.remove(set);
+            }
+        });
+    } else if app.prefs_rt.action_sets_state.as_ref().map(|(rev, _)| *rev) != Some(app.session.prefs.rev()) {
+        let saved: Vec<String> = app.session.prefs().collapsed_action_sets.iter().filter(|(_, collapsed)| **collapsed).map(|(set, _)| set.clone()).collect();
+        app.ui.actions.panel.settings.collapsed_sets = saved;
+    }
+    app.prefs_rt.action_sets_state = Some((app.session.prefs.rev(), app.ui.actions.panel.settings.collapsed_sets.clone()));
+}
+
 /// View › Rulers was toggled: remember it for the next launch (Photoshop keeps the last state).
 pub(crate) fn remember_rulers(app: &mut PhotocraftApp, on: bool) {
     if app.session.prefs().units_and_rulers.show_rulers != on {
@@ -51,6 +76,9 @@ pub fn load(app: &mut PhotocraftApp) {
     app.sync_recent();
     // The store holds what was loaded; only a change from here on is handed to it.
     app.prefs_rt.saved_rev = app.session.prefs.rev();
+    // A set the stored Actions list no longer has keeps no folder state; this is handed to the store as a change.
+    photocraft_engine::preset_store::prune_missing_action_set_preferences(&mut app.session);
+    sync_action_sets(app);
     if !reset.is_empty() {
         repair_invalid(app, &reset);
     }
