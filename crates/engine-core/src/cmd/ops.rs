@@ -180,6 +180,12 @@ pub(crate) fn translate_layer_wrapped(doc: &Document, l: &mut Layer, dx: i32, dy
     {
         m.surface = move_px(&m.surface, mask_wrap);
     }
+    // A video layer moves as a whole: every frame and its original footage, not only the frame the content shows.
+    if let Some(v) = l.video.as_mut() {
+        for f in v.frames.iter_mut().chain(v.original_frames.iter_mut().flatten()) {
+            *f = move_px(f, wrap);
+        }
+    }
     match &mut l.content {
         LayerContent::Raster(s) => *s = move_px(s, wrap),
         LayerContent::Text(t) => {
