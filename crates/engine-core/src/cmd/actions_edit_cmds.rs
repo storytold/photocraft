@@ -369,6 +369,8 @@ pub fn conditional_playback(s: &Session, p: &Value) -> Result<(bool, Option<Valu
     let (then, otherwise) = (branch("then")?, branch("else")?);
     let holds = evaluate(s, condition)?;
     let (key, name) = if holds { ("then", then) } else { ("else", otherwise) };
+    // Only the branch that would play matters: a deleted action on the other one is harmless.
+    crate::actions_cmds::refuse_deleted(p, key, cmd)?;
     let Some(name) = name else { return Ok((holds, None)) };
     let Some(set) = conditional_scope(p, key) else { return Ok((holds, Some(json!({"action": name})))) };
     let set = set.as_str().ok_or_else(|| bad(cmd, format!("`{key}` set must be a set name")))?;

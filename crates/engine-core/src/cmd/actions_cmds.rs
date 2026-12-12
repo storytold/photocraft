@@ -274,11 +274,15 @@ pub(crate) fn pair_calls(steps: &mut [(String, Value)]) -> impl Iterator<Item = 
 
 /// Visit calls in the current namespace, leaving embedded inline Batch scopes untouched.
 fn visit_calls<'a>(steps: impl IntoIterator<Item = (&'a str, &'a mut Value)>, f: &mut impl FnMut(&str, &mut Value, bool)) {
+    visit_calls_with_droplets(steps, false, f);
+}
+
+fn visit_calls_with_droplets<'a>(steps: impl IntoIterator<Item = (&'a str, &'a mut Value)>, inline_droplets: bool, f: &mut impl FnMut(&str, &mut Value, bool)) {
     let mut pending: Vec<_> = steps.into_iter().map(|(id, params)| (id.to_owned(), params)).collect();
     pending.reverse();
     while let Some((id, params)) = pending.pop() {
         let scoped = id == "file.automate.batch" && params.get("calledActions").is_some_and(|v| !v.is_null());
-        if id == "file.automate.batch" {
+        if id == "file.automate.batch" || (inline_droplets && id == "file.automate.createDroplet") {
             let inline = if params.get("steps").is_some() { Some("steps") } else { params.get("action").is_some_and(Value::is_array).then_some("action") };
             if let Some(key) = inline {
                 if scoped {
@@ -311,11 +315,11 @@ fn visit_calls<'a>(steps: impl IntoIterator<Item = (&'a str, &'a mut Value)>, f:
 }
 
 /// Shift the numeric selectors of one step of the session list after `count` actions were
-/// inserted at `at`, including calls in unscoped inline Batch steps. It is the `shift` hook of
+/// inserted at `at`, including inline Batch and Create Droplet calls in the caller's list. It is the `shift` hook of
 /// [`ActionList::duplicate_action`] and [`ActionList::duplicate_set`].
 pub(crate) fn shift_action_calls(step: &mut ActionStep, at: usize, count: usize) {
-    visit_calls(step_calls(std::slice::from_mut(step)), &mut |id, params, _| {
-        if !matches!(id, "actions.play" | "file.automate.batch") {
+    visit_calls_with_droplets(step_calls(std::slice::from_mut(step)), true, &mut |id, params, _| {
+        if !matches!(id, "actions.play" | "file.automate.batch" | "file.automate.createDroplet") {
             return;
         }
         let Some(value) = params.get("action") else { return };
@@ -459,10 +463,30 @@ fn num(v: &Value) -> Option<i64> {
     v.as_i64().or_else(|| v.as_f64().filter(|f| f.is_finite()).map(|f| f.round() as i64))
 }
 
+/// The parameter that marks the call `key` (`action`, `then` or `else`) as one to an action that was deleted.
+fn deleted_key(key: &str) -> String {
+    format!("{key}Deleted")
+}
+
+/// Whether the call `key` of `p` names an action that was deleted, so a later action given that name is not called.
+fn deleted_flag(p: &Value, key: &str) -> bool {
+    p.get(deleted_key(key)).and_then(Value::as_bool).unwrap_or(false)
+}
+
+/// Refuse a call to an action that was deleted, naming it.
+pub(crate) fn refuse_deleted(p: &Value, key: &str, cmd: &str) -> Result<()> {
+    if deleted_flag(p, key) {
+        let name = p.get(key).and_then(Value::as_str).unwrap_or_default();
+        return Err(bad(cmd, format!("action `{name}` was deleted")));
+    }
+    Ok(())
+}
+
 pub(crate) fn resolve(list: &[Action], p: &Value, cmd: &str) -> Result<usize> {
     let Some(v) = p.get("action") else {
         return Err(bad(cmd, "needs \"action\" (a name or an index)"));
     };
+    refuse_deleted(p, "action", cmd)?;
     if let Some(i) = num(v) {
         if i < 0 {
             return Err(bad(cmd, "action index is negative"));
@@ -922,10 +946,75 @@ fn delete(s: &mut Session, p: &Value) -> Result<Value> {
     if s.recording.target.is_some() {
         return Err(bad("actions.delete", "stop recording before deleting an action"));
     }
-    let name = s.actions_mut().list.delete_action(idx).map_err(|e| list_error("actions.delete", e))?.name;
-    // Its function keys go with it, or the next action given the same name would inherit them.
-    remove_shortcuts(s, std::iter::once(name.as_str()));
-    Ok(json!({"deleted": name}))
+    let list = &mut s.actions_mut().list;
+    let deleted = list.delete_action(idx).map_err(|e| list_error("actions.delete", e))?;
+    let name_survives = list.actions().iter().any(|action| action.name == deleted.name);
+    let scoped_name_survives = list.actions().iter().any(|action| action.name == deleted.name && action.set == deleted.set);
+    update_calls_after_delete(list, idx, &deleted, name_survives, scoped_name_survives);
+    // A function key belongs to the name; only remove it when the last match disappears.
+    if !name_survives {
+        remove_shortcuts(s, std::iter::once(deleted.name.as_str()));
+    }
+    Ok(json!({"deleted": deleted.name}))
+}
+
+/// Update remaining selectors after a Classic Actions deletion. The shared call walker skips
+/// steps inside Batch's embedded action scope, but the named Batch's own selector uses the caller.
+fn update_calls_after_delete(list: &mut ActionList, deleted_index: usize, deleted: &Action, name_survives: bool, scoped_name_survives: bool) {
+    let surviving = list.actions().len();
+    let old_len = surviving + 1;
+    for row in 0..surviving {
+        for step in 0..list.step_count(row) {
+            let original = &list.actions()[row].steps[step];
+            if !matches!(original.command.as_str(), "actions.play" | "actions.conditional" | "file.automate.batch" | "file.automate.createDroplet") {
+                continue;
+            }
+            let mut edited = original.clone();
+            let mut changed = false;
+            visit_calls_with_droplets(step_calls(std::slice::from_mut(&mut edited)), true, &mut |id, params, _| {
+                let keys: &[&str] = match id {
+                    "actions.play" | "file.automate.batch" | "file.automate.createDroplet" => &["action"],
+                    "actions.conditional" => &["then", "else"],
+                    _ => return,
+                };
+                let set = matches!(id, "file.automate.batch" | "file.automate.createDroplet").then(|| params.get("set").filter(|set| !set.is_null())).flatten();
+                let deleted_name_in_scope = match set {
+                    None => !name_survives,
+                    Some(set) => !scoped_name_survives && set.as_str().is_some_and(|set| Some(set) == deleted.set.as_deref()),
+                };
+                let unqualified = set.is_none();
+                for &key in keys {
+                    let Some(target) = params.get(key) else { continue };
+                    if deleted_flag(params, key) {
+                        continue;
+                    }
+                    // A deleted target keeps its name, so the step still says what it called and the
+                    // exporter can write it, and is marked so a later action of that name is not called.
+                    let now_deleted = if key == "action"
+                        && unqualified
+                        && let Some(index) = num(target).and_then(|index| usize::try_from(index).ok())
+                        && (deleted_index..old_len).contains(&index)
+                    {
+                        if index != deleted_index {
+                            params[key] = json!(index - 1);
+                            changed = true;
+                        }
+                        index == deleted_index
+                    } else {
+                        deleted_name_in_scope && target.as_str() == Some(deleted.name.as_str())
+                    };
+                    if now_deleted {
+                        params[key] = json!(deleted.name);
+                        params[deleted_key(key)] = json!(true);
+                        changed = true;
+                    }
+                }
+            });
+            if changed {
+                let _ = list.replace_step(row, step, edited);
+            }
+        }
+    }
 }
 
 /// The Actions panel check marks. With `step`, switch one step on or off; without it, switch
@@ -1126,7 +1215,7 @@ fn rename_call(before: &[Action], idx: usize, id: &str, params: &mut Value, old:
         _ => &[],
     };
     for key in keys {
-        if params.get(*key).and_then(Value::as_str) == Some(old) {
+        if params.get(*key).and_then(Value::as_str) == Some(old) && !deleted_flag(params, key) {
             params[*key] = json!(new);
         }
     }
