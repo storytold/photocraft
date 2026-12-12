@@ -12,7 +12,7 @@
 //! bound in Preferences (`scriptEvents`) and fired by [`fire_event`]: the engine fires New,
 //! Close, Print and Export itself; the app shell fires Start, Open and Save.
 
-use crate::actions_cmds::ActionsExt;
+use crate::actions_cmds::{Action, ActionList, ActionsExt, ActionsFile};
 use crate::preset_store::PresetStoreExt;
 use photocraft_doc::{Layer, LayerContent};
 use serde_json::{Value, json};
@@ -79,6 +79,16 @@ pub fn parse_action(v: &Value, cmd: &str) -> Result<Vec<(String, Value)>> {
         _ => return Err(bad(cmd, "an action must be an array of steps or an object")),
     };
     parse_steps(steps, cmd)
+}
+
+/// Read a droplet's optional action dependencies in their stored order. An empty array is an
+/// explicit empty scope. A missing or null value has no stored scope.
+pub fn parse_called_actions(value: Option<&Value>, cmd: &str) -> Result<Option<Vec<Action>>> {
+    let Some(value) = value.filter(|value| !value.is_null()) else { return Ok(None) };
+    if value.as_array().is_some_and(|actions| actions.len() > 4096) {
+        return Err(bad(cmd, "\"calledActions\" holds more than 4096 actions"));
+    }
+    serde_json::from_value(value.clone()).map(Some).map_err(|e| bad(cmd, format!("\"calledActions\": {e}")))
 }
 
 fn parse_steps(v: &Value, cmd: &str) -> Result<Vec<(String, Value)>> {
@@ -342,7 +352,9 @@ fn create_droplet(s: &mut Session, p: &Value) -> Result<Value> {
     // Play Action steps need their actions when the droplet runs on its own (#2794). Not under
     // `actions`: the CLI reads that key as an action set.
     let called = crate::actions_cmds::called_actions(s.actions().list.actions(), &mut steps);
-    let path = if path.ends_with(".pcdroplet") || path.ends_with(".json") { path.to_string() } else { format!("{path}.pcdroplet") };
+    // The extension is taken as it is spelled: Browse can pick an existing `Photo.PCDROPLET`.
+    let lower = path.to_ascii_lowercase();
+    let path = if lower.ends_with(".pcdroplet") || lower.ends_with(".json") { path.to_string() } else { format!("{path}.pcdroplet") };
     let name = p.get("name").and_then(Value::as_str).map(str::to_string).unwrap_or_else(|| stem(&path));
     let steps_json: Vec<Value> = steps.iter().map(|(id, pr)| json!([id, pr])).collect();
     let mut options = serde_json::Map::new();
@@ -559,17 +571,7 @@ fn run_droplet_open(s: &mut Session, cmd: &str, path: &str, steps: &Value, input
     // The droplet plays from the actions it captured (#2794's rule): install them for this run, as
     // the folder path forwards `calledActions` to Batch, so a Play Action step cannot fall back to
     // - or play a wrong same-named action of - the app's live list.
-    let embedded = match called {
-        None | Some(Value::Null) => None,
-        Some(v) => {
-            let actions: Vec<crate::actions_cmds::Action> = serde_json::from_value(v.clone()).map_err(|e| bad(cmd, format!("\"calledActions\": {e}")))?;
-            if actions.len() > 4096 {
-                return Err(bad(cmd, "\"calledActions\" holds more than 4096 actions"));
-            }
-            // In the droplet's order, so its calls by index keep their targets (Batch's own rule).
-            Some(crate::actions_cmds::ActionList::from_file(crate::actions_cmds::ActionsFile::new(actions, Vec::new())))
-        }
-    };
+    let embedded = parse_called_actions(called, cmd)?.map(|actions| ActionList::from_file(ActionsFile::new(actions, Vec::new())));
     let previous_called = std::mem::replace(&mut s.actions_mut().called, embedded);
     // The folder run nests through Batch's own scratch sessions, each raised `batch_depth`; this
     // run plays in the caller's session, so it raises the depth itself and hands it back - a

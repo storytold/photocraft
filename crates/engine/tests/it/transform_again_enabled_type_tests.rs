@@ -135,3 +135,16 @@ fn a_projective_repeat_on_a_group_holding_type_is_disabled_and_does_not_edit() -
     s.execute(AGAIN, json!({}))?;
     Ok(())
 }
+
+/// #6069: a group holding type moves that type, so a projective repeat on the group is greyed too.
+#[test]
+fn a_projective_repeat_on_a_group_holding_type_is_disabled() -> Result<()> {
+    let (mut s, _) = document(json!({"rect": FRAME, "quad": DISTORT}))?;
+    let text = id_of(s.execute("type.create", json!({"x": 55, "y": 48, "text": "Editable"}))?)?;
+    s.execute("layer.select", json!({"layer": text.0}))?;
+    s.execute("layer.groupLayers", json!({}))?;
+    let st = s.active().ok_or(EngineError::NoDocument)?;
+    assert!(st.active_layer.and_then(|id| st.doc.layer(id)).is_some_and(|l| l.is_group()), "the group is active");
+    assert!(!s.is_enabled(AGAIN));
+    Ok(())
+}

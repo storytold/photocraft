@@ -332,7 +332,7 @@ impl LiveRetouch {
             return Self::with_paint(s, cmd, p, st.stroke, st.id, paint, st.mode);
         }
         let (stroke, id) = parse_brush(s, p, cmd)?;
-        let mode = blend_param(p, cmd)?;
+        let mode = if cmd == "paint.historyBrush" { super::heal::history_mode(s, p)? } else { blend_param(p, cmd)? };
         let paint = match cmd {
             "paint.cloneStamp" | "paint.healingBrush" => {
                 let f = *stroke.points.first().ok_or_else(|| bad(cmd, "`points` is empty"))?;
@@ -518,15 +518,16 @@ impl LiveRetouch {
             LivePaint::History(src) => Region::read(src, r),
             LivePaint::Pattern { tile, place, .. } => pattern_stamp::paint_region(tile, place, &self.pre_surf.format(), r),
         };
-        // The Pattern Stamp's Behind goes beneath the pixels, as its commit lays it.
-        let behind = matches!(self.paint, LivePaint::Pattern { behind: true, .. });
         let clone = matches!(self.paint, LivePaint::Clone { .. });
         let history = matches!(self.paint, LivePaint::History(_));
+        // The Pattern Stamp's and History Brush's Behind go beneath the pixels, as their commits lay them.
+        let behind = matches!(self.paint, LivePaint::Pattern { behind: true, .. })
+            || (history && !flag(&self.params, "eraseToHistory", false) && super::heal::history_behind(&self.params));
         let (surf, _) = crate::channel_cmds::target_surface(std::sync::Arc::make_mut(&mut self.doc), self.id, &self.params)?;
         surf.write_region(r, &self.pre_surf.read_region(r));
         let damage = if clone {
             apply_clone_coverage(surf, r, cov, self.opacity, self.sel.as_ref(), self.lock, &paint, self.mode)
-        } else if history {
+        } else if history && !behind {
             // As the commit paints it (`heal::history_brush`): the source state replaces the pixels.
             restore_coverage(surf, r, cov, self.opacity, self.sel.as_ref(), self.lock, &paint, self.mode)
         } else {
