@@ -1,4 +1,4 @@
-use craft::draw::ui::pen::{AnchorsShown, BezierOutput, BezierOverlay, BezierTool, EditPath, PathMode};
+use craft::draw::ui::pen::{AnchorsShown, BezierOutput, BezierOverlay, BezierTool, EditPath, PathMode, PathSelection};
 use craft::keymap::Mods;
 use craft::ui::contract::{Bind, Show as _};
 use photocraft_doc::vector::Path;
@@ -134,6 +134,34 @@ fn plan(app: &PhotocraftApp, doc: DocId, mods: Mods) -> (BezierTool, Vec<(PathRe
     (BezierTool::Anchors, shown_paths(app, &state.doc).into_iter().map(|(r, p)| (r, p, anchors)).collect())
 }
 
+/// The overlay can hide one path's anchors through its selection while keeping its pointer targets.
+fn overlay_selection(app: &PhotocraftApp, tool: BezierTool) -> PathSelection {
+    let mut selection = crate::direct_select::selection(app, tool);
+    if app.ui.tool != Tool::ConvertPoint || tool != BezierTool::Convert {
+        return selection;
+    }
+    let Some(index) = app.ui.direct_selection.escape_hidden else { return selection };
+    let Some(path) = app.session.active().and_then(|state| state.doc.paths.get(index)) else { return selection };
+    if app.ui.selected_path.as_deref() != Some(path.name.as_str()) {
+        return selection;
+    }
+
+    let saved = PathRef::Saved(index).key();
+    // A fresh anchor selection takes precedence. A different path's segment uses the same
+    // primary selection slot, so keep it when it is active.
+    if selection.segment.is_some() || (selection.path == Some(saved) && !selection.anchors.is_empty()) {
+        return selection;
+    }
+    let anchors = std::mem::take(&mut selection.anchors);
+    if let Some(other) = selection.path.filter(|path| *path != saved)
+        && !anchors.is_empty()
+    {
+        selection = selection.also(other, anchors);
+    }
+    selection.path = Some(saved);
+    selection.shown(Some(Vec::new()))
+}
+
 /// Shows the paths of the canvas of `doc` as one `BezierOverlay` over `at` and returns
 /// its report with the path of each `EditPath`. `None` when no path shows; the editing state is
 /// then told so (`edits::not_shown`).
@@ -146,7 +174,7 @@ pub(crate) fn show_paths(app: &mut PhotocraftApp, ui: &mut egui::Ui, at: egui::R
     }
     let anchors = shown.first().map_or(AnchorsShown::Hidden, |(_, _, a)| *a);
     let (refs, paths): (Vec<PathRef>, Vec<EditPath>) = shown.into_iter().map(|(r, p, _)| (r, p)).unzip();
-    let selection = crate::direct_select::selection(app, tool);
+    let selection = overlay_selection(app, tool);
     // Given, not bound: the paths come from the document each pass and only an edit's end (`Commit`, `Set`) changes
     // the document, so a drag's own updates are no outside change that cancels it.
     let output =
@@ -157,5 +185,12 @@ pub(crate) fn show_paths(app: &mut PhotocraftApp, ui: &mut egui::Ui, at: egui::R
 /// What [`show_paths`] would show in the canvas of `doc` with no modifier held, without a pass.
 #[cfg(test)]
 pub(crate) fn overlay_paths(app: &PhotocraftApp, doc: DocId) -> Vec<(PathRef, EditPath, AnchorsShown)> {
-    plan(app, doc, Mods::default()).1
+    let (tool, mut paths) = plan(app, doc, Mods::default());
+    let selection = overlay_selection(app, tool);
+    for (_, path, anchors) in &mut paths {
+        if !path.subpaths.is_empty() && (0..path.subpaths.len()).all(|subpath| !selection.shows(path.key, subpath)) {
+            *anchors = AnchorsShown::Hidden;
+        }
+    }
+    paths
 }
