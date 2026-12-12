@@ -2,6 +2,31 @@
 
 Раздел 5 — хронология (новое сверху). Один датированный раздел на проход, ≤30 строк.
 
+## 5.25 — 2026-12-12 — дрейф `origin/main` 5ff182d254 (55 коммитов) сведён в truth 85096977e7
+
+- Truth `collab/integration` `cc41717eeb` → merge `origin/main` `5ff182d254`
+  (55 коммитов, 56 файлов: HDR toning, панель символов, retouch/eraser,
+  history brush, Auto Blend и слияние it-бинарников) merge-коммитом
+  `85096977e7`; `merge-tree --write-tree` rc=0, конфликтов нет.
+- `.github` дрейф не трогал (0 файлов): побайтно = truth и `fork/main`,
+  workflow scope не нужен. `Cargo.lock` согласован merge без ручных правок
+  (craft-libs → `fe49a18926`, наш — только +18 строк адаптера).
+- `docs/scorecard.md` перегенерирован на хосте после merge — побайтно тот же
+  (673 пункта меню / 28 крейтов), отдельный коммит не понадобился.
+- Гейт `agents`: `cargo xtask ci` на `85096977e7` — lint-шаги (fmt,
+  egui-fork, clippy, layers, panel-commands, test-binaries, script-hosts,
+  scorecard) зелёные; nextest **22787/22790**. На хосте не было
+  `cargo-nextest` (поставлен 0.9.152) и CJK-шрифтов; с
+  `CRAFT_FONTS_DIR`/`CRAFT_FONTS_REQUIRED=1` 6 print-тестов зелёные.
+- Остались 3 падения в файлах, побайтно равных `origin/main`: два font-stack
+  (`ja` выбирает Shippori Mincho вместо BIZ UDPGothic при пине craft-fonts
+  cc9269c) и `mcp_wait` (память; под `cargo test` отдельно — зелёный).
+  К адаптеру отношения не имеют; это host/upstream-дрейф, не merge.
+- Push truth → `fork/collab/integration` (`cc41717eeb..85096977e7`).
+  PR #16984 (docs), #16985 (adapter), #21782 (chore) — MERGEABLE.
+- Дальше — `adapters.md` §0: документный кодекс на конверте для
+  structural-дельты и join из компактного журнала (`craft-crdt`/`craft-libs#160`).
+
 ## 5.24 — 2026-12-11 — дрейф `origin/main` c7df53ccba (43 коммита) сведён в truth cc41717eeb
 
 - Truth `collab/integration` `9c61f19bc2` → merge `origin/main` `c7df53ccba`
@@ -627,9 +652,10 @@
 
 ## Next session
 
-Truth `collab/integration` `cc41717eeb`: инкремент 9 втянут, дрейф
-`origin/main` `c7df53ccba` (43 коммита) сведён и запушен, гейт на `agents`
-зелёный (2026-12-11).
+Truth `collab/integration` `85096977e7`: дрейф `origin/main` `5ff182d254`
+(55 коммитов) сведён и запушен; гейт `cargo xtask ci` на `agents` — lint
+зелёные, nextest 22787/22790 (3 падения в неизменённых upstream-файлах:
+font-stack `ja` и `mcp_wait`-память), 2026-12-12.
 
 0. Документный кодекс на конверте: structural-дельта (`Create` везёт `Layer`)
    и join из компактного журнала (`Document`). Сейчас они отвергаются
