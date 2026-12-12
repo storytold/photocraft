@@ -15,8 +15,8 @@ pub(super) fn output_sharpening(d: &photocraft_engine::prefs::RawDefaults, rest:
     if d.apply_output_sharpening(rest) { vec!["sharpenFor"] } else { Vec::new() }
 }
 
-/// The Camera Raw Defaults [`apply_raw_conversions`] applies. Resolution is not among them: the
-/// open itself sets it (`file_cmds::raw_defaults`), and a re-develop keeps it.
+/// The Camera Raw Defaults [`apply_raw_conversions`] applies, in the order it applies them. Resolution is not among
+/// them: the open itself sets it (`file_cmds::raw_defaults`), and a re-develop keeps it.
 pub(super) fn raw_conversions(d: &photocraft_engine::prefs::RawDefaults) -> Vec<&'static str> {
     use photocraft_engine::prefs::{RawColorSpace, RawDepth};
     let mut out = Vec::new();
@@ -24,6 +24,10 @@ pub(super) fn raw_conversions(d: &photocraft_engine::prefs::RawDefaults) -> Vec<
     // conversion.
     if d.color_space != RawColorSpace::ProPhoto {
         out.push("colorSpace");
+    }
+    // Image Sizing › Resize to Fit (#17775) follows the colour conversion, as in a batch open.
+    if d.resize_to_fit {
+        out.push("resizeToFit");
     }
     if d.bit_depth == RawDepth::Eight {
         out.push("bitDepth");
@@ -50,6 +54,10 @@ pub(super) fn apply_raw_conversions(app: &mut PhotocraftApp, index: usize, d: &p
                     None,
                 );
             }
+            continue;
+        }
+        if step == "resizeToFit" {
+            photocraft_engine::file_cmds::apply_raw_resize(&mut app.session, d).map_err(|e| e.to_string())?;
             continue;
         }
         let (id, params) = match step {
