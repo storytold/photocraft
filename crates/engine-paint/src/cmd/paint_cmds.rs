@@ -164,10 +164,22 @@ fn check_gradient_mode(s: &Session, mode: FillMode) -> Result<()> {
     Ok(())
 }
 
-/// [`check_gradient_mode`] for `paint.gradient`'s params, checked as the command is admitted, so a
-/// refused mode leaves a floating selection floating. Params `gradient` rejects for another reason
-/// pass here and get that error from it.
+/// A Classic gradient on pixels in an Indexed Color document is refused (#17536). Measured on pixels
+/// only: a mask, alpha channel or Quick Mask keeps today's behaviour.
+fn check_gradient_indexed(s: &Session, p: &Value) -> Result<()> {
+    if crate::channel_cmds::target_of(p) == crate::channel_cmds::Target::Pixels
+        && s.active().is_some_and(|st| st.doc.mode == photocraft_color::ColorMode::Indexed)
+    {
+        return Err(EngineError::Other(GRADIENT_INDEXED_ERROR.into()));
+    }
+    Ok(())
+}
+
+/// [`check_gradient_indexed`] and [`check_gradient_mode`] for `paint.gradient`'s params, checked as
+/// the command is admitted, so a refused gradient leaves a floating selection floating. Params
+/// `gradient` rejects for another reason pass here and get that error from it.
 pub(crate) fn gradient_mode_refusal(s: &Session, p: &Value) -> Result<()> {
+    check_gradient_indexed(s, p)?;
     match fill_mode(p, "paint.gradient", false) {
         Ok(mode) => check_gradient_mode(s, mode),
         Err(_) => Ok(()),
@@ -175,12 +187,7 @@ pub(crate) fn gradient_mode_refusal(s: &Session, p: &Value) -> Result<()> {
 }
 
 fn gradient(s: &mut Session, p: &Value) -> Result<Value> {
-    // Measured on pixels only: a mask, alpha channel or Quick Mask keeps today's behaviour.
-    if crate::channel_cmds::target_of(p) == crate::channel_cmds::Target::Pixels
-        && s.active().is_some_and(|st| st.doc.mode == photocraft_color::ColorMode::Indexed)
-    {
-        return Err(EngineError::Other(GRADIENT_INDEXED_ERROR.into()));
-    }
+    check_gradient_indexed(s, p)?;
     let from = point(p, "from").ok_or_else(|| EngineError::BadParams { cmd: "paint.gradient".into(), msg: "missing from".into() })?;
     let to = point(p, "to").ok_or_else(|| EngineError::BadParams { cmd: "paint.gradient".into(), msg: "missing to".into() })?;
     let shape = match p.get("style").and_then(Value::as_str).unwrap_or("linear") {

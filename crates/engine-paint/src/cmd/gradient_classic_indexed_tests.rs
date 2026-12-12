@@ -63,3 +63,20 @@ fn a_mask_target_in_an_indexed_document_keeps_painting_the_gradient() {
     s.execute("paint.gradient", params).unwrap_or_else(|e| panic!("a mask target is not refused: {e}"));
     assert_eq!(s.active().unwrap().history.past_len(), steps + 1, "the mask took the gradient as one History state");
 }
+
+/// The refusal runs as the command is admitted, before a moved floating selection drops: the piece
+/// still floats and no Move step is added.
+#[test]
+fn a_refused_indexed_gradient_leaves_a_floating_selection_floating() {
+    let mut s = crate::session();
+    let mut doc = Document::with_background("idx", Size::new(64, 32), ColorMode::Indexed, SampleType::U8, Color::WHITE);
+    doc.color_table = Some(ColorTable { colors: vec![[0, 0, 0], [255, 255, 255]], transparent: None });
+    s.add_document(doc, None);
+    s.execute("select.rect", json!({"x": 4, "y": 4, "width": 8, "height": 8})).unwrap();
+    s.execute("select.float", json!({"dx": 4, "dy": 0})).unwrap();
+    let steps = s.active().unwrap().history.past_len();
+    let err = s.execute("paint.gradient", json!({"from": [0, 16], "to": [64, 16], "colors": ["#000000", "#ffffff"]})).unwrap_err().to_string();
+    assert_eq!(err, GRADIENT_INDEXED_ERROR);
+    assert!(s.active().unwrap().floating.is_some(), "the piece still floats");
+    assert_eq!(s.active().unwrap().history.past_len(), steps, "no Move step");
+}

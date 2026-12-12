@@ -67,7 +67,7 @@ pub fn register(install: &mut Install) {
     let hooks = &mut install.hooks;
     hooks.coalesce_journal.push(crate::brush_cmds::coalesce_journal);
     // Refuse eraser targets at admission so an invalid stroke leaves a floating selection in place.
-    // The Gradient's RGB 32-bit mode refusal (#17531) is checked there too, for the same reason.
+    // The Gradient's Indexed Color (#17536) and RGB 32-bit mode (#17531) refusals are checked there too, for the same reason.
     hooks.admit.push(|s, id, params| {
         let refusal = match id {
             "paint.magicEraser" => s.active().and_then(|st| crate::eraser_cmds::magic_eraser_refusal(&st.doc)),
