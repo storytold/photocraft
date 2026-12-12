@@ -321,7 +321,8 @@ impl eframe::App for PhotocraftApp {
     /// Drain the platform's tablet reader (WinTab, Wayland) before the frame's input is processed.
     fn raw_input_hook(&mut self, ctx: &egui::Context, raw_input: &mut egui::RawInput) {
         let frame_start = gpu_canvas::now_ms();
-        self.framework_before_input(ctx);
+        let brush_repeats = crate::shortcut_dispatch::brush_shortcut_repeats(self, raw_input);
+        self.framework_before_input_with_repeat(ctx, brush_repeats);
         #[cfg(not(target_arch = "wasm32"))]
         crate::text::installed_fonts::on_input(raw_input);
         if let Some(tablet_poll) = self.services.tablet_poll.as_mut() {
@@ -339,6 +340,12 @@ impl eframe::App for PhotocraftApp {
         shortcuts::clipboard_keys(ctx, ctx.text_edit_focused() || self.ui.text_edit.is_some(), raw_input);
         #[cfg(not(target_arch = "wasm32"))]
         self.withdraw_stale_input(ctx);
+        // The pen's barrel button is the right button (Windows Ink drops it; pen_barrel.rs).
+        if let Some(read) = self.services.pen_barrel.as_mut() {
+            let input = read();
+            let modifiers = crate::pen_barrel::batch_modifiers(raw_input, ctx.input(|i| i.modifiers));
+            self.stylus.barrel.apply(input, &mut raw_input.events, modifiers);
+        }
         // A pen held still is no touch screen's press-and-hold right click (stylus.rs).
         let pen_down = self.stylus.pen_contacts.observe(&raw_input.events);
         stylus::pen_hold_is_no_right_click(ctx, pen_down);

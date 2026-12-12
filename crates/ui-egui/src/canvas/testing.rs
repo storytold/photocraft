@@ -213,6 +213,12 @@ pub(crate) fn press(app: &mut PhotocraftApp, at: [f64; 2], mods: Modifiers) {
 /// Moves the pointer to `at`; a drag while the button is down.
 pub(crate) fn move_to(app: &mut PhotocraftApp, at: [f64; 2], mods: Modifiers) {
     shown(app);
+    move_to_in_shown_view(app, at, mods);
+}
+
+/// Drives one move and waits for its delivery. The caller must already have a settled view and
+/// verify that it stays fixed throughout the gesture.
+pub(crate) fn move_to_in_shown_view(app: &mut PhotocraftApp, at: [f64; 2], mods: Modifiers) {
     let pos = to_screen(app, at);
     WindowHost::of(&ctx(app)).inject_move(egui::ViewportId::ROOT, pos, held(mods), 0.0);
     settle(app);
@@ -276,6 +282,7 @@ pub(crate) fn modifiers(app: &mut PhotocraftApp, mods: Modifiers) {
 pub(crate) fn document_area(app: &mut PhotocraftApp, ui: &mut egui::Ui) {
     super::document_area::each_pass(app, ui.ctx());
     super::document_area(app, ui);
+    crate::layer_transfer::finish(app, ui.ctx());
 }
 
 /// Gives every open document a view that opens exactly fitted, as a document opened before #17927 did (it now opens on
