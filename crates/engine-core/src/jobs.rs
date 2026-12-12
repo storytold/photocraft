@@ -92,6 +92,7 @@ pub struct JobId(pub u64);
 #[derive(Clone, Default)]
 pub struct JobCtx {
     shared: Arc<Shared>,
+    fast_filter_preview: bool,
 }
 
 #[derive(Default)]
@@ -152,6 +153,16 @@ impl std::fmt::Debug for JobCtx {
 impl JobCtx {
     pub fn new() -> Self {
         Self::default()
+    }
+
+    /// A context for an interactive filter's first frame. It shares cancellation with
+    /// the caller. Normal command jobs and the full preview use the default context.
+    pub fn for_fast_filter_preview(&self) -> Self {
+        Self { shared: self.shared.clone(), fast_filter_preview: true }
+    }
+
+    pub(crate) fn fast_filter_preview(&self) -> bool {
+        self.fast_filter_preview
     }
 
     /// Report progress in `0.0..=1.0` with a short status (empty keeps the previous one).
@@ -1806,6 +1817,9 @@ impl Session {
         let automation = self.authorize.is_some();
         let _authorization = AuthorizationScope::enter(self.authorize);
         let _document = crate::doc_path::scope(self.active().and_then(|d| d.path.as_deref()).map(std::path::Path::new));
+        if let Some(started) = crate::filters::rasterize_then_filter(self, id, &params, background) {
+            return started;
+        }
         if let Some((other, p)) = hooks.redirect.iter().find_map(|f| f(self, id, &params)) {
             return self.dispatch(&other, p, background);
         }
