@@ -11,7 +11,6 @@ use craft::draw::ui::VectorMode;
 use craft::keymap::Mods;
 use egui::Modifiers;
 use egui_kittest::Harness;
-use egui_kittest::kittest::Queryable;
 use serde_json::{Value, json};
 
 use super::line_menu_tests::{greyed, menu, shown};
@@ -77,7 +76,7 @@ fn shape_layer_filled(tool: Tool, filled: bool) -> Box<PhotocraftApp> {
     app.ui.tool_options.shape_fill = filled;
     app.ui.tool_options.stroke_width = 2.0;
     let rect = craft::behavior::kurbo::Rect::new(40.0, 40.0, 120.0, 120.0);
-    let shape = if tool == Tool::Triangle { ShapeGeometry::Triangle { rect } } else { ShapeGeometry::Rect { rect, radii: [0.0; 4] } };
+    let shape = if tool == Tool::Triangle { ShapeGeometry::Triangle { rect, corner_radius: 0.0 } } else { ShapeGeometry::Rect { rect, radii: [0.0; 4] } };
     crate::vector_ui::create_geometry(&mut app, &shape, crate::vector_ui::kind_of(tool), None).unwrap();
     let st = app.session.active().unwrap();
     assert_eq!(st.doc.layer(st.active_layer.unwrap()).unwrap().content.kind_name(), "Shape", "{tool:?} made a shape layer");
@@ -126,7 +125,7 @@ pub(super) fn opens_nothing(h: &mut Harness<'static, Box<PhotocraftApp>>, doc: [
 
 /// Click the open menu's row `label`, which closes the menu.
 fn pick_row(h: &mut Harness<'static, Box<PhotocraftApp>>, label: &str) {
-    h.get_by_label(label).click();
+    super::tests::menu_row(h, label).unwrap_or_else(|| panic!("the {label} row")).click();
     h.run_steps(2);
     assert!(h.state().ui.canvas_tool_menu.is_none(), "{label} closes the menu");
 }

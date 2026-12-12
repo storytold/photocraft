@@ -95,14 +95,14 @@ fn an_unlocked_visible_layer_still_heals() {
 }
 
 #[test]
-fn the_clone_stamp_keeps_the_status_bar() {
+fn the_clone_stamp_has_its_own_wording() {
+    // Its own alerts since #12608.
     let mut app = app(Tool::CloneStamp);
     set_source(&mut app, 50.0, 32.0);
     let id = active(&app);
     app.run("layer.setProps", json!({"layer": id, "visible": false})).unwrap();
     stroke(&mut app);
-    assert!(alerts(&app).is_empty());
-    assert_eq!(app.ui.status, photocraft_engine::hidden_target::HIDDEN);
+    assert_eq!(alerts(&app), ["Could not use the clone stamp tool because the target layer is hidden."]);
 }
 
 /// Through the real canvas: a press reaches the tool through the host's preflight, which is where
