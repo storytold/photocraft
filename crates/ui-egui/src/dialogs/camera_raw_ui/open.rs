@@ -37,6 +37,8 @@ pub struct RawOpen {
     /// The crop of the file's sidecar (in the raw's stored orientation): Open re-develops and
     /// crops to it. The settings have no crop, so the dialog previews the whole frame.
     pub crop: Option<photocraft_io::camera_raw_xmp::Crop>,
+    /// The settings initially shown when RAW Defaults applies Auto. Reset still uses the original settings.
+    pub(super) initial_auto: Option<std::sync::Arc<CameraRaw>>,
     /// The rating and label: its sidecar's, then the dialog's when it finishes. A sidecar written
     /// for it keeps them.
     pub marks: photocraft_io::camera_raw_xmp::Marks,
@@ -91,6 +93,7 @@ pub fn queue_open_dialog(
         crop: report.crop,
         marks: report.marks,
         trash: false,
+        initial_auto: None,
     };
     let held = super::filmstrip::HeldRaw::new(app, raw);
     app.raw_shelf.push(held);
@@ -449,6 +452,7 @@ pub fn opened_without_dialog(app: &mut PhotocraftApp, index: usize, name: &str, 
         developed_with: method,
         demosaic: method,
         crop: None,
+        initial_auto: None,
         marks: Default::default(),
         trash: false,
     };
