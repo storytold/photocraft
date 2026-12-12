@@ -99,10 +99,15 @@ fn bucket(s: &mut Session, p: &Value) -> Result<Value> {
     let source = p.get("contents").or_else(|| p.get("source")).and_then(Value::as_str).unwrap_or("foreground");
     // An Indexed Color fill writes one colour-table entry over the whole region, so it never adds
     // a colour outside the table, and Anti-alias has no effect (#17746). Patterns and opacity
-    // below 100 % (#17747) keep today's fill.
-    let (c, aa) = match s.active().filter(|_| source != "pattern" && opacity >= 1.0).and_then(|d| indexed_fill_color(&d.doc, p, c)) {
-        Some(entry) => (entry, false),
-        None => (c, aa),
+    // below 100 % (#17747) keep today's fill. A blend mode or a partly selected pixel mixes the
+    // entry with what is there, so those pixels snap back into the table afterwards.
+    let indexed = s
+        .active()
+        .filter(|_| source != "pattern" && opacity >= 1.0)
+        .and_then(|d| indexed_fill_color(&d.doc, p, c).map(|entry| (entry, d.doc.color_table.clone())));
+    let (c, aa, table) = match indexed {
+        Some((entry, table)) => (entry, false, table),
+        None => (c, aa, None),
     };
     // Other visible layers can define the region, but the fill still writes only to the target.
     let region = if all {
@@ -179,6 +184,7 @@ fn bucket(s: &mut Session, p: &Value) -> Result<Value> {
         let area = doc.bounds();
         let sel = doc.selection.clone();
         let (surf, lock) = crate::channel_cmds::target_surface(doc, layer, p)?;
+        let pre = table.as_ref().map(|_| surf.clone());
         let ok = if all && region.is_none() {
             false
         } else if let Some((tile, scale, angle, phase)) = &pattern {
@@ -199,6 +205,9 @@ fn bucket(s: &mut Session, p: &Value) -> Result<Value> {
         } else {
             bucket_fill_inks(surf, area, (x, y), tol, contiguous, aa, opacity, sel.as_ref(), lock, |_, _| c, inks, mode)
         };
+        if let (Some(t), Some(pre)) = (&table, &pre) {
+            crate::brush_cmds::keep_in_color_table(t, pre, surf, area);
+        }
         surf.prune();
         Ok(ok)
     })?;

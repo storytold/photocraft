@@ -166,3 +166,16 @@ fn the_transparent_entry_is_never_written() {
     fill(&mut s, 5, 10, [255, 255, 255], json!({}));
     assert_eq!(levels(&s)[5], opaque([250, 250, 250]), "the grey patch takes the nearest opaque entry");
 }
+
+/// A blend mode mixes the entry with the patch (Multiply of (40, 90, 20) over grey 128 is a colour
+/// of its own): the filled pixels still end up in the palette.
+#[test]
+fn a_blend_mode_fill_stays_in_the_palette() {
+    let mut s = patches();
+    let table = s.active().unwrap().doc.color_table.clone().unwrap();
+    let before = levels(&s);
+    fill(&mut s, 10, 10, [0, 255, 0], json!({"mode": "multiply"}));
+    let after = levels(&s);
+    assert_ne!(after, before, "the fill changed the patch");
+    assert!(after.iter().all(|p| p[3] == 255 && table.colors.contains(&[p[0], p[1], p[2]])), "every pixel is a palette colour");
+}
