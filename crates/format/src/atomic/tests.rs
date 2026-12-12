@@ -677,6 +677,141 @@ fn a_refused_full_flush_falls_back_to_a_plain_fsync_on_apple_only() {
     assert!(or_plain_fsync(Ok(()), || panic!("no fallback after a full flush")).is_ok());
 }
 
+/// Backdates a file's modification time, so a leftover looks like it was abandoned `by` ago.
+#[cfg(unix)]
+fn backdate(path: &Path, by: std::time::Duration) {
+    let f = std::fs::OpenOptions::new().write(true).open(path).unwrap();
+    f.set_modified(std::time::SystemTime::now() - by).unwrap();
+}
+
+#[cfg(unix)]
+const DAY: std::time::Duration = std::time::Duration::from_secs(24 * 60 * 60);
+
+/// #6604: a successful save clears the temp files an interrupted save left beside the file,
+/// but only those whose owner process is gone (or whose PID cannot vouch for them), that are
+/// long untouched, and whose ownership is unambiguous.
+#[cfg(unix)]
+#[test]
+fn a_save_sweeps_orphan_temps_but_keeps_live_and_foreign_ones() {
+    let d = TempDir::new("sweep");
+    let p = d.0.join("doc.psd");
+    std::fs::write(&p, ORIGINAL).unwrap();
+    // i32::MAX is never a live pid: kill(pid, 0) answers ESRCH.
+    let dead = d.0.join(format!("doc.psd.{}-0.pcsave.tmp", i32::MAX));
+    let dead_old_form = d.0.join(format!(".doc.psd.{}-0.pcsave.tmp", i32::MAX));
+    let init = d.0.join("doc.psd.1-0.pcsave.tmp");
+    let own = d.0.join(format!("doc.psd.{}-1.pcsave.tmp", std::process::id()));
+    let other_file = d.0.join(format!("other.psd.{}-0.pcsave.tmp", i32::MAX));
+    let bogus = d.0.join("doc.psd.not-a-pid-0.pcsave.tmp");
+    let dirlike = d.0.join(format!("doc.psd.{}-2.pcsave.tmp", i32::MAX - 1));
+    for f in [&dead, &dead_old_form, &init, &own, &other_file, &bogus] {
+        std::fs::write(f, b"tmp").unwrap();
+    }
+    std::fs::create_dir(&dirlike).unwrap();
+    for f in [&dead, &dead_old_form, &init, &own, &other_file, &bogus] {
+        backdate(f, 2 * DAY);
+    }
+    // Written moments ago, so possibly a save in flight: an own-PID temp (Flatpak instances share
+    // one PID, so a leftover looks the same) and one of a PID the probe calls gone but that may
+    // live in another PID namespace or on another machine sharing the folder (#6662 review).
+    let own_recent = d.0.join(format!("doc.psd.{}-7.pcsave.tmp", std::process::id()));
+    let other_namespace = d.0.join(format!("doc.psd.{}-3.pcsave.tmp", i32::MAX - 2));
+    // Dead PID, untouched for longer than the grace but not for a day.
+    let abandoned = d.0.join(format!("doc.psd.{}-4.pcsave.tmp", i32::MAX - 3));
+    for f in [&own_recent, &other_namespace, &abandoned] {
+        std::fs::write(f, b"tmp").unwrap();
+    }
+    backdate(&abandoned, ORPHAN_GRACE * 2);
+
+    atomic_write(&p, b"new").unwrap();
+
+    assert!(!dead.exists(), "the orphan of a dead process is swept by the save");
+    assert!(
+        dead_old_form.exists(),
+        "the dot-prefixed form older versions wrote is kept: it is spelled exactly like the dot file `.doc.psd`'s own temp, so no sweep can tell them apart (#6662 review)"
+    );
+    assert!(init.exists(), "a running process's temp file is kept");
+    assert!(!own.exists(), "an own-PID temp untouched for a day is an earlier instance's leftover (Flatpak PIDs repeat)");
+    assert!(own_recent.exists(), "a recent own-PID temp may be a save in flight");
+    assert!(other_namespace.exists(), "a freshly written temp of a PID the probe cannot see is kept");
+    assert!(!abandoned.exists(), "a dead PID's temp untouched past the grace is swept");
+    assert!(other_file.exists() && bogus.exists() && dirlike.is_dir(), "anything else is left alone");
+}
+
+#[test]
+fn sweeping_a_missing_folder_is_a_no_op() {
+    sweep_stale_temps(Path::new("/nonexistent-pc-6604/doc.psd"));
+}
+
+/// #6662 review: a bare relative name (`doc.psd`) has the empty path as its parent; the sweep
+/// must fall back to the current directory exactly like the write does.
+#[test]
+fn a_bare_relative_name_sweeps_the_current_folder() {
+    assert_eq!(sibling_dir(Path::new("doc.psd")), Path::new("."));
+    assert_eq!(sibling_dir(Path::new("./doc.psd")), Path::new("."));
+    assert_eq!(sibling_dir(Path::new("/some/dir/doc.psd")), Path::new("/some/dir"));
+}
+
+/// #6662 review: `temp_name` truncates at 64 chars, so two destinations sharing their first 64
+/// characters have indistinguishable temps. A save of one must not delete the other's orphan.
+#[cfg(unix)]
+#[test]
+fn a_long_destination_name_skips_the_ambiguous_sweep() {
+    let d = TempDir::new("sweep-long");
+    let stem: String = "l".repeat(TEMP_STEM_CHARS);
+    let one = d.0.join(format!("{stem}-one.psd"));
+    let two = d.0.join(format!("{stem}-two.psd"));
+    std::fs::write(&one, ORIGINAL).unwrap();
+    std::fs::write(&two, ORIGINAL).unwrap();
+    // A dead process's temp beside `two`, indistinguishable from one of `one`.
+    let foreign = d.0.join(format!("{stem}.{}-0.pcsave.tmp", i32::MAX));
+    std::fs::write(&foreign, b"tmp").unwrap();
+    backdate(&foreign, 2 * DAY);
+
+    atomic_write(&one, b"new").unwrap();
+
+    assert!(foreign.exists(), "a {TEMP_STEM_CHARS}-char name is ambiguous, so the sweep is skipped and the other file's temp survives");
+}
+
+/// #6662 review: a save claims only the temps its own file name spells exactly. The orphan here
+/// belongs to `doc.psd.backup` — its name merely starts with `doc.psd.` — and must survive.
+#[cfg(unix)]
+#[test]
+fn a_save_keeps_the_orphan_of_a_file_whose_name_starts_with_this_one() {
+    let d = TempDir::new("sweep-prefix");
+    let p = d.0.join("doc.psd");
+    std::fs::write(&p, ORIGINAL).unwrap();
+    let backup_orphan = d.0.join(format!("doc.psd.backup.{}-0.pcsave.tmp", i32::MAX));
+    std::fs::write(&backup_orphan, b"tmp").unwrap();
+    backdate(&backup_orphan, 2 * DAY);
+
+    atomic_write(&p, b"new").unwrap();
+
+    assert!(backup_orphan.exists(), "doc.psd.backup's orphan survives a save of doc.psd");
+}
+
+/// #6662 review: `.doc.psd.{pid}-{n}.pcsave.tmp` has two possible owners — the dot file
+/// `.doc.psd`'s temp today, or `doc.psd`'s temp in the form the versions before #11624 wrote.
+/// A save of either keeps it: the ownership cannot be judged, and keeping is the safe call.
+#[cfg(unix)]
+#[test]
+fn a_save_keeps_a_temp_whose_name_has_two_possible_owners() {
+    let d = TempDir::new("sweep-dot");
+    let ambiguous = d.0.join(format!(".doc.psd.{}-0.pcsave.tmp", i32::MAX));
+    std::fs::write(&ambiguous, b"tmp").unwrap();
+    backdate(&ambiguous, 2 * DAY);
+
+    let p = d.0.join("doc.psd");
+    std::fs::write(&p, ORIGINAL).unwrap();
+    atomic_write(&p, b"new").unwrap();
+    assert!(ambiguous.exists(), "a save of doc.psd keeps it: it may be the dot file `.doc.psd`'s own temp");
+
+    let dot = d.0.join(".doc.psd");
+    std::fs::write(&dot, ORIGINAL).unwrap();
+    atomic_write(&dot, b"new").unwrap();
+    assert!(ambiguous.exists(), "a save of .doc.psd keeps it: it may be doc.psd's older-form orphan");
+}
+
 #[test]
 fn sync_file_flushes_a_local_file() {
     let dir = TempDir::new("sync");

@@ -21,6 +21,8 @@
 //! - **Network shares (macOS):** `sync_all` asks for a full flush to the disk's platters
 //!   (`F_FULLFSYNC`), which SMB shares and some virtual file systems refuse while a plain `fsync`
 //!   works. [`sync_file`] falls back to the plain one there (#1336).
+//! - **Orphans:** after a successful save, [`sweep_stale_temps`] removes temp files an earlier
+//!   interrupted save of the same file left beside it, once their owner process is gone (#6604).
 //! - **Hidden flags (network shares):** the temporary file's name never starts with a dot. An SMB
 //!   server that hides dot files marks one hidden when it is created, the mark survives the
 //!   rename, and the saved document then doesn't show in Finder (#11624). See [`temp_name`].
@@ -392,11 +394,8 @@ impl Seek for Progress<'_, '_> {
 fn replace_with(fs: &dyn AtomicFs, retry: RenameRetry, path: &Path, follow: bool, write_tmp: &mut dyn FnMut(&Path) -> io::Result<()>) -> io::Result<()> {
     let target = if follow { resolve_symlink(path).map_err(|e| context(e, format!("cannot save {}", path.display())))? } else { path.to_path_buf() };
     let name = target.file_name().ok_or_else(|| io::Error::new(io::ErrorKind::InvalidInput, format!("{}: not a file path", path.display())))?;
-    let dir = match target.parent() {
-        Some(d) if !d.as_os_str().is_empty() => d.to_path_buf(),
-        _ => PathBuf::from("."),
-    };
-    std::fs::create_dir_all(&dir).map_err(|e| context(e, format!("cannot create the folder {}", dir.display())))?;
+    let dir = sibling_dir(&target);
+    std::fs::create_dir_all(dir).map_err(|e| context(e, format!("cannot create the folder {}", dir.display())))?;
     if fs.is_readonly(&target) {
         return Err(io::Error::new(io::ErrorKind::PermissionDenied, format!("cannot save {}: the file is read-only; {UNCHANGED}", path.display())));
     }
@@ -415,7 +414,7 @@ fn replace_with(fs: &dyn AtomicFs, retry: RenameRetry, path: &Path, follow: bool
             Err(e) => {
                 // A partial temp file may exist; the destination was never touched.
                 let _ = fs.remove(&candidate);
-                return Err(write_error(e, path, &dir));
+                return Err(write_error(e, path, dir));
             }
         }
     }
@@ -458,9 +457,11 @@ fn replace_with(fs: &dyn AtomicFs, retry: RenameRetry, path: &Path, follow: bool
     // so the caller keeps the document unsaved and its recovery data instead of discarding them
     // on a save that may not last.
     #[cfg(windows)]
-    dir_synced(fs.sync_dir(&dir)).map_err(|e| publication_error(e, path))?;
+    dir_synced(fs.sync_dir(dir)).map_err(|e| publication_error(e, path))?;
     #[cfg(not(windows))]
-    dir_synced(fs.sync_dir(&dir)).map_err(|e| unconfirmed_error(e, path))?;
+    dir_synced(fs.sync_dir(dir)).map_err(|e| unconfirmed_error(e, path))?;
+    // The save succeeded: clear any temp files an earlier interrupted save of this file left (#6604).
+    sweep_stale_temps(&target);
     Ok(())
 }
 
@@ -586,6 +587,15 @@ fn resolve_symlink(path: &Path) -> io::Result<PathBuf> {
     Err(io::Error::new(io::ErrorKind::InvalidInput, format!("{}: too many levels of symbolic links", path.display())))
 }
 
+/// The directory a write happens beside `path`: its parent, or the current directory for a bare
+/// relative name (`doc.psd`'s parent is the empty path, which no file call accepts).
+fn sibling_dir(path: &Path) -> &Path {
+    match path.parent() {
+        Some(d) if !d.as_os_str().is_empty() => d,
+        _ => Path::new("."),
+    }
+}
+
 /// What every [`temp_name`] ends with.
 const TEMP_SUFFIX: &str = ".pcsave.tmp";
 
@@ -602,7 +612,10 @@ const TEMP_STEM_CHARS: usize = 64;
 /// document stays visible until it is removed (#6604). The
 /// process id, counter and suffix keep it apart from the files people name, and it is created
 /// with `create_new`, so it can never replace one. Older versions wrote
-/// `.{file}.{pid}-{n}.pcsave.tmp`; [`temp_owner`] recognizes both.
+/// `.{file}.{pid}-{n}.pcsave.tmp`; [`temp_owner`] recognizes both, and the recovery sweep in
+/// [`crate::autosave`] removes both there. A save's own [`sweep_stale_temps`] removes only
+/// today's form: the dot-prefixed one is spelled exactly like a dot file's own temp, so its
+/// owner cannot be judged (#6662 review).
 pub fn temp_name(file: &str) -> String {
     static COUNTER: AtomicU64 = AtomicU64::new(0);
     let n = COUNTER.fetch_add(1, Ordering::Relaxed);
@@ -615,24 +628,144 @@ pub fn temp_name(file: &str) -> String {
 /// `{file}.{pid}-{n}.pcsave.tmp` or the `.{file}.{pid}-{n}.pcsave.tmp` older versions wrote, so
 /// their leftovers are still cleaned up.
 pub fn temp_owner(name: &str) -> Option<u32> {
+    temp_parts(name).map(|(_, pid)| pid)
+}
+
+/// The file part and the writer's pid of a [`temp_name`], or `None` when `name` is not a temp
+/// file name `temp_name` could have written.
+///
+/// The file part is at most `TEMP_STEM_CHARS` characters, or one more when the first is the dot
+/// older versions put in front of it, and is never empty or the dot alone. `{pid}-{n}` is plain
+/// decimal digits with no leading zero (a lone "0" is fine): a `u32` pid and the `u64` counter
+/// `temp_name` counts with. Any other name is someone else's file, and a sweep must not delete
+/// it.
+fn temp_parts(name: &str) -> Option<(&str, u32)> {
     let rest = name.strip_suffix(TEMP_SUFFIX)?;
-    let (stem, ids) = rest.rsplit_once('.')?;
+    let (part, ids) = rest.rsplit_once('.')?;
     let (pid, n) = ids.split_once('-')?;
     // Only a file part `temp_name` writes: at most `TEMP_STEM_CHARS` characters, or one more when
     // the first is the dot older versions put in front of them.
-    let chars = stem.chars().count();
-    if chars > TEMP_STEM_CHARS && !(chars == TEMP_STEM_CHARS + 1 && stem.starts_with('.')) {
+    let chars = part.chars().count();
+    if chars > TEMP_STEM_CHARS && !(chars == TEMP_STEM_CHARS + 1 && part.starts_with('.')) {
         return None;
     }
-    let stem = stem.strip_prefix('.').unwrap_or(stem);
-    // Only numbers `temp_name` writes: plain decimal digits with no leading zero (a lone "0" is
-    // fine), a `u32` pid and the `u64` counter it counts with. Any other name is someone else's
-    // file, and the sweep must not delete it.
     let decimal = |s: &str| !s.is_empty() && s.bytes().all(|b| b.is_ascii_digit()) && (s == "0" || !s.starts_with('0'));
-    if stem.is_empty() || !decimal(pid) || !decimal(n) || n.parse::<u64>().is_err() {
+    let file = part.strip_prefix('.').unwrap_or(part);
+    if file.is_empty() || !decimal(pid) || !decimal(n) || n.parse::<u64>().is_err() {
         return None;
     }
-    pid.parse().ok()
+    Some((part, pid.parse().ok()?))
+}
+
+/// How long a temporary file must have been untouched before a save may remove it when the PID
+/// in its name cannot vouch for it: where no PID probe exists (Windows), or when the PID is this
+/// process's own and so cannot tell this process's save from an earlier instance's leftover
+/// (Flatpak gives every instance the same PID). Far longer than any save takes, so an
+/// in-progress write is never mistaken for an orphan (#6604).
+const STALE_TEMP_AGE: std::time::Duration = std::time::Duration::from_secs(24 * 60 * 60);
+
+/// How long a temporary file whose owner PID is gone must also have been untouched before a save
+/// removes it on Unix. A PID probe only sees this host and PID namespace, so a live save from a
+/// sandbox, the host or another machine on a shared folder looks gone; its file is still being
+/// written, so it is recent.
+#[cfg(unix)]
+const ORPHAN_GRACE: std::time::Duration = std::time::Duration::from_secs(60 * 60);
+
+/// Best-effort removal of the temporary files an interrupted save left beside `path` (#6604).
+///
+/// Removes only regular files named exactly like this file's atomic-write temp of today
+/// ({`name`}.{pid}-{n}[`TEMP_SUFFIX`], see [`temp_name`], validated by [`temp_parts`]) whose
+/// owner process is gone: on Unix the PID in the name is probed with the null signal and the
+/// file must also be untouched for [`ORPHAN_GRACE`]; elsewhere (no PID probe without a new
+/// dependency) only files untouched for [`STALE_TEMP_AGE`] go. A temp with this process's own PID
+/// goes only after [`STALE_TEMP_AGE`] too (a concurrent save may be mid-write, yet a Flatpak
+/// instance shares its PID with every other). Symlinks, directories and names that do not match
+/// are never touched. Errors are ignored: cleanup must never fail a save.
+///
+/// Ownership that cannot be judged is kept, never guessed at (#6662 review): a name only this
+/// destination's temp can spell exactly is swept, so `doc.psd.backup`'s orphan — which merely
+/// starts with `doc.psd.` — is not; a destination of `TEMP_STEM_CHARS` characters or more is
+/// skipped, because `temp_name` truncates and such a name shares its temp prefix with the next
+/// one; and every dot-prefixed name is skipped, because `.doc.psd`'s temp is spelled exactly like
+/// the `.{file}…` form the versions before #11624 wrote for `doc.psd`, so neither side's
+/// ownership can be told apart.
+pub fn sweep_stale_temps(path: &Path) {
+    let Some(name) = path.file_name().and_then(|n| n.to_str()) else { return };
+    // `temp_name` truncates the file name to `TEMP_STEM_CHARS` characters: a name that long can
+    // share its temp prefix with another destination, so sweeping could delete that file's orphan.
+    // Skip the ambiguous case; the temps stay until the file they belong to is saved again.
+    if name.chars().count() >= TEMP_STEM_CHARS {
+        return;
+    }
+    // A dot-prefixed destination's temp (`.doc.psd.{pid}-{n}.pcsave.tmp`) is spelled exactly like
+    // the `.{file}…` form the versions before #11624 wrote for `doc.psd`, so it cannot be told
+    // apart from that other file's orphan (#6662 review). Skip the ambiguous destination.
+    if name.starts_with('.') {
+        return;
+    }
+    let dir = sibling_dir(path);
+    let Ok(rd) = std::fs::read_dir(dir) else { return };
+    // Only a temp whose file part is exactly this destination's name is unambiguously its own:
+    // `temp_parts` judges the `{pid}-{n}` part strictly, and the dot-prefixed older form stays
+    // with the dot file it is indistinguishable from.
+    for e in rd.flatten() {
+        let file_name = e.file_name();
+        let Some(entry) = file_name.to_str() else { continue };
+        let Some((_, pid)) = temp_parts(entry).filter(|(part, _)| *part == name) else { continue };
+        if !e.file_type().is_ok_and(|ft| ft.is_file()) {
+            continue;
+        }
+        if temp_is_stale(pid, &e.path()) {
+            let _ = std::fs::remove_file(e.path());
+        }
+    }
+}
+
+/// Whether a temp file owned by `pid` may be removed while saving beside it.
+///
+/// A PID only means something in the PID namespace and on the machine that wrote it, and a
+/// sandbox (Flatpak) gives every instance the same small PID. So the PID alone never condemns a
+/// file, and a write in progress keeps touching its file:
+///
+/// - A temp carrying this process's PID may be one of its own saves in flight, or a leftover of
+///   an earlier instance that had the same PID (every Flatpak instance does). Only
+///   [`STALE_TEMP_AGE`] of silence tells the leftover apart.
+/// - On Unix, any other PID is probed, and a gone process's file is removed once it has also been
+///   untouched for [`ORPHAN_GRACE`]: the probe cannot see a writer in another namespace or on
+///   another machine sharing the folder, whose live temp is recent.
+/// - Elsewhere there is no probe, and [`STALE_TEMP_AGE`] of silence decides.
+fn temp_is_stale(pid: u32, path: &Path) -> bool {
+    let untouched = |min: std::time::Duration| {
+        std::fs::symlink_metadata(path)
+            .ok()
+            .and_then(|m| m.modified().ok())
+            .and_then(|t| std::time::SystemTime::now().duration_since(t).ok())
+            .is_some_and(|age| age >= min)
+    };
+    if pid == std::process::id() {
+        return untouched(STALE_TEMP_AGE);
+    }
+    #[cfg(unix)]
+    {
+        !pid_is_running(pid) && untouched(ORPHAN_GRACE)
+    }
+    #[cfg(not(unix))]
+    {
+        untouched(STALE_TEMP_AGE)
+    }
+}
+
+/// Whether process `pid` exists right now. `kill(pid, 0)` only checks: success or `EPERM` means
+/// the process exists (it may belong to another user), `ESRCH` means it is gone. Any other error
+/// (e.g. a seccomp-filtered errno) and a PID that is not a valid `pid_t` are treated as running:
+/// keeping a file we cannot judge is the safe call.
+#[cfg(unix)]
+fn pid_is_running(pid: u32) -> bool {
+    let Some(p) = i32::try_from(pid).ok().and_then(rustix::process::Pid::from_raw) else { return true };
+    match rustix::process::test_kill_process(p) {
+        Ok(()) => true,
+        Err(e) => e != rustix::io::Errno::SRCH,
+    }
 }
 
 fn context(e: io::Error, msg: String) -> io::Error {
