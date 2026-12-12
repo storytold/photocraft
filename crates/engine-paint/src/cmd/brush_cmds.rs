@@ -385,6 +385,7 @@ fn stroke_with(s: &mut Session, cmd: &str, p: &Value, label: &str, brush: BrushS
                     .filter(|p| crate::symmetry_cmds::SymmetryAxis::has_distinct_mirror(&pts, p))
                     .map(|p| {
                         let mut renderer = StrokeRenderer::new(&brush, Some(surf.format()), zoom)
+                            .with_brush_clear(brush_clear)
                             .with_geometric_sampled_anchor()
                             .with_clip(clip)
                             .with_bitmap_threshold(bitmap_eraser);
