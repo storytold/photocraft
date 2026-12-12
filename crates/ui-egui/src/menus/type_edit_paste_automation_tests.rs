@@ -117,3 +117,67 @@ fn ui_key_ctrl_v_leaves_the_paste_to_another_focused_text_field() {
     let _ = crate::control::handle(&mut app, &ctx, &req);
     assert_eq!(layer_text(&app, layer).as_deref(), Some("World"), "the type layer is not written while another field has focus");
 }
+
+/// An app editing "World" with "Hello" on the clipboard, and the layer being edited.
+fn editing() -> (Box<PhotocraftApp>, egui::Context, LayerId) {
+    let mut app = PhotocraftApp::new(Session::new(), services_with_text(Some("Hello")));
+    let ctx = app.ctx().clone();
+    app.run("file.new", json!({"width": 200, "height": 100, "background": "white"})).unwrap();
+    app.sync_views();
+    let layer = begin_editing_world(&mut app, &ctx);
+    (app, ctx, layer)
+}
+
+fn key(app: &mut PhotocraftApp, ctx: &egui::Context, params: Value) {
+    let (req, _rx) = ControlRequest::new("ui.key", params);
+    let _ = crate::control::handle(app, ctx, &req);
+}
+
+/// The flags may be grouped under `modifiers`, as `ui.key` takes them.
+#[test]
+fn ui_key_with_grouped_modifiers_pastes_too() {
+    let (mut app, ctx, layer) = editing();
+    key(&mut app, &ctx, json!({"key": "V", "modifiers": {"command": true}}));
+    assert_eq!(layer_text(&app, layer).as_deref(), Some("WorldHello"));
+}
+
+/// A modifier flag of the wrong type is `ui.key`'s error, not a paste.
+#[test]
+fn ui_key_with_a_flag_that_is_not_a_boolean_pastes_nothing() {
+    for params in [
+        json!({"key": "V", "command": true, "shift": "yes"}),
+        json!({"key": "V", "modifiers": {"command": true, "alt": 1}}),
+        json!({"key": "V", "command": true, "hold": "no"}),
+    ] {
+        let (mut app, ctx, layer) = editing();
+        key(&mut app, &ctx, params.clone());
+        assert_eq!(layer_text(&app, layer).as_deref(), Some("World"), "{params}");
+    }
+}
+
+/// A modal dialog over the edit takes the key, as it takes a real one.
+#[test]
+fn ui_key_paste_leaves_the_type_alone_under_a_modal_dialog() {
+    let (mut app, ctx, layer) = editing();
+    crate::menus::invoke(&mut app, &ctx, "help.about", json!({})).unwrap();
+    assert!(app.dialog_open() && app.ui.text_edit.is_some(), "About is open over the type edit");
+    key(&mut app, &ctx, json!({"key": "V", "command": true}));
+    assert_eq!(layer_text(&app, layer).as_deref(), Some("World"));
+}
+
+/// A request queued before the paste selected another layer: the paste does not write into the edited one.
+#[test]
+fn a_paste_after_another_layer_was_selected_writes_nothing() {
+    for menu in [false, true] {
+        let (mut app, ctx, layer) = editing();
+        let other = app.session.active().unwrap().doc.layers.iter().map(|l| l.id).find(|id| *id != layer).unwrap();
+        app.session.execute("layer.select", json!({"layer": other.0})).unwrap();
+        if menu {
+            let (req, _rx) = ControlRequest::new("ui.menu.invoke", json!({"id": "edit.paste"}));
+            let _ = crate::control::handle(&mut app, &ctx, &req);
+        } else {
+            key(&mut app, &ctx, json!({"key": "V", "command": true}));
+        }
+        assert_eq!(layer_text(&app, layer).as_deref(), Some("World"), "menu: {menu}");
+    }
+}
