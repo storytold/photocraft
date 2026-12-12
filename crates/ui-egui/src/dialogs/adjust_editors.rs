@@ -47,6 +47,9 @@ pub mod values;
 #[cfg(test)]
 mod curves_preset_menu_tests;
 
+#[cfg(test)]
+mod hue_saturation_preset_menu_tests;
+
 pub(crate) use session::PropertiesAdjust;
 pub use session::{layer_editor, layer_reset};
 
@@ -178,41 +181,39 @@ pub enum AdjustAsk {
     /// [`answer_color`].
     PickColor(ColorRequest),
     /// The Curves gear menu's row the app must answer (#14379): the host runs the preset command.
-    CurvesPreset(CurvesPresetAsk),
+    CurvesPreset(PresetAsk),
+    /// The Hue/Saturation gear menu's row the app must answer (#14756): the host runs the preset command.
+    HueSaturationPreset(PresetAsk),
     /// The Vibrance Properties' White balance button was toggled (#18838): the host arms (`true`) or disarms its
     /// canvas eyedropper.
     WhiteBalance(bool),
 }
 
-/// Which row of the Curves dialog's gear menu was picked (#14379).
+/// Which row of a dialog's Preset gear menu was picked: Curves (#14379), Hue/Saturation (#14756).
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
-pub enum CurvesPresetAsk {
-    /// Save Preset…: write the dialog's curves to a file the host asks for.
+pub enum PresetAsk {
+    /// Save Preset…: write the dialog's values to a file the host asks for.
     Save,
-    /// Load Preset…: read a file the host asks for and write its curves into the dialog.
+    /// Load Preset…: read a file the host asks for and write its values into the dialog.
     Load,
     /// Delete Current Preset: drop the current preset from the user list.
     Delete,
 }
 
-/// The Curves gear menu's rows (#14379): which row, its label, and whether it runs, top to bottom;
+/// A Preset gear menu's rows (Curves #14379, Hue/Saturation #14756): which row, its label, and whether it runs, top to bottom;
 /// [`preset_menu_entries`] puts the separator between the second and the third. Delete is greyed
 /// while no user preset is the current one — the Default curve, or a built-in preset, which the
 /// Preset dropdown (#9221) adds.
-pub fn preset_menu_rows(current: Option<&str>) -> [(CurvesPresetAsk, &'static str, bool); 3] {
-    [
-        (CurvesPresetAsk::Save, "Save Preset…", true),
-        (CurvesPresetAsk::Load, "Load Preset…", true),
-        (CurvesPresetAsk::Delete, "Delete Current Preset", current.is_some()),
-    ]
+pub fn preset_menu_rows(current: Option<&str>) -> [(PresetAsk, &'static str, bool); 3] {
+    [(PresetAsk::Save, "Save Preset…", true), (PresetAsk::Load, "Load Preset…", true), (PresetAsk::Delete, "Delete Current Preset", current.is_some())]
 }
 
 /// The gear menu's entries as the framework menu gets them (#14379): [`preset_menu_rows`] with a
 /// [`Entry::separator`] after the second row, which divides the two rows that ask for a file from
 /// the row that only changes the session's list.
-pub fn preset_menu_entries(current: Option<&str>) -> Vec<Entry<CurvesPresetAsk>> {
+pub fn preset_menu_entries(current: Option<&str>) -> Vec<Entry<PresetAsk>> {
     let rows = preset_menu_rows(current);
-    let mut entries: Vec<Entry<CurvesPresetAsk>> = Vec::with_capacity(rows.len() + 1);
+    let mut entries: Vec<Entry<PresetAsk>> = Vec::with_capacity(rows.len() + 1);
     for (at, (row, text, enabled)) in rows.into_iter().enumerate() {
         if at == 2 {
             entries.push(Entry::separator());
@@ -288,13 +289,14 @@ fn word(text: &str) -> Label {
     Label::from(text.to_string())
 }
 
-/// The Curves dialog's Preset gear (#14379): the button with the small arrow and its menu of
-/// [`preset_menu_rows`], with the separator before the last row. It only reports the row picked;
-/// the host answers it through the `curves.presets.*` commands, which the CLI, the control channel
-/// and MCP run the same way.
-fn curves_preset_menu(ui: &mut Ui, setup: &EditorSetup) -> Option<CurvesPresetAsk> {
+/// A dialog's Preset gear, Curves (#14379) and Hue/Saturation (#14756): the button with the small
+/// arrow and its menu of [`preset_menu_rows`], with the separator before the last row; `current`
+/// is the user preset Delete would drop. It only reports the row picked; the host answers it
+/// through the `curves.presets.*` or `hueSaturation.presets.*` commands, which the CLI, the
+/// control channel and MCP run the same way.
+fn preset_menu(ui: &mut Ui, current: Option<&str>) -> Option<PresetAsk> {
     let name = word(tl!("Preset options"));
-    let entries = preset_menu_entries(setup.curves_current.as_deref());
+    let entries = preset_menu_entries(current);
     let mut picked = None;
     Row::new().show(ui, |ui, _| {
         let button = IconButton::new(IconId::new("settings"))
@@ -356,7 +358,7 @@ fn show(kind: &str, setup: &EditorSetup, ui: &mut Ui, value: &mut AdjustValue, c
         ("curves", AdjustValue::Curves { curves }) => {
             // The Preset gear at the top of the dialog, where the reference puts it right of the
             // Preset dropdown (#9221 adds that row); the Properties panel has no preset menu.
-            let preset = context.is_dialog().then(|| curves_preset_menu(ui, setup)).flatten();
+            let preset = context.is_dialog().then(|| preset_menu(ui, setup.curves_current.as_deref())).flatten();
             let mut panel = CurvesPanel::new("Curves", Bind::bound(&mut *curves), setup.channels.clone())
                 .histograms(&setup.histograms)
                 .sampler(values::curve_sampler)
@@ -437,8 +439,11 @@ fn show(kind: &str, setup: &EditorSetup, ui: &mut Ui, value: &mut AdjustValue, c
             lifted(out.events, |values| AdjustValue::Posterize { values })
         }
         ("hueSaturation", AdjustValue::HueSaturation { value }) => {
+            // The Preset gear at the top of the dialog, as on Curves (#14756). A saved preset joins
+            // no list, since the dialog has no Preset dropdown (#9245), so Delete stays greyed.
+            let preset = context.is_dialog().then(|| preset_menu(ui, None)).flatten();
             let out = HueSaturationEditor::new("Hue/Saturation", Bind::bound(value)).adjusted(&values::hue_saturation_adjusted).context(context).show(ui);
-            lifted(out.edit.events, |value| AdjustValue::HueSaturation { value })
+            AdjustOut { ask: preset.map(AdjustAsk::HueSaturationPreset), ..lifted(out.edit.events, |value| AdjustValue::HueSaturation { value }) }
         }
         ("colorBalance", AdjustValue::ColorBalance { value }) => {
             let mut editor = ColorBalanceEditor::new("Color Balance", Bind::bound(value)).context(context);
