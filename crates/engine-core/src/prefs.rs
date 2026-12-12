@@ -583,6 +583,8 @@ mod cmds;
 mod customize;
 mod files;
 #[cfg(test)]
+mod guides_grid_defaults_tests;
+#[cfg(test)]
 mod legacy_channel_tests;
 #[cfg(test)]
 mod legacy_undo_tests;
@@ -1153,13 +1155,13 @@ impl Default for GuidesGridAndSlices {
             show_inactive_artboard_guides: false,
             inactive_artboard_guide_color: "#4a84ff".into(),
             inactive_artboard_guide_style: GuideLineStyle::Dashed,
-            smart_guide_color: "#ff00ff".into(),
-            grid_color: "#8c8c8c".into(),
+            smart_guide_color: "#ff4aff".into(),
+            grid_color: "#828282".into(),
             grid_style: LineStyle::Lines,
-            gridline_every: 1.0,
-            grid_unit: Unit::Inches,
+            gridline_every: 2.0,
+            grid_unit: Unit::Centimeters,
             subdivisions: 4,
-            slice_color: "#38b5ff".into(),
+            slice_color: "#4a84ff".into(),
             show_slice_numbers: true,
         }
     }
