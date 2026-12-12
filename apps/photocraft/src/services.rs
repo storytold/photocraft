@@ -606,6 +606,7 @@ pub fn native(
         files: Some(Arc::new(files)),
         file_panels: Some(file_panels),
         settings: Some(settings),
+        scripts: Some(crate::scripts::service()),
         write: Some(Box::new(|path: &str, bytes: &[u8]| write_atomic(Path::new(path), bytes))),
         write_new: Some(Box::new(|path, bytes| photocraft_format::write_export_noreplace(Path::new(path), bytes).map_err(|e| format!("{path}: {e}")))),
         trash: Some(Box::new(|path: &str| craft::platform::trash::move_to_trash(Path::new(path)))),

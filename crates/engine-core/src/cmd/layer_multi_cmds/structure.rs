@@ -320,7 +320,7 @@ pub(super) fn merge_layers(s: &mut Session) -> Result<Value> {
             merged.id = lowest_id;
             merged.blend = base.blend;
             merged.opacity = 1.0;
-            *crate::pixels_mut(&mut merged)? = crate::pixels::composite_layers(&solo, fmt, None);
+            *crate::pixels_mut(&mut merged)? = crate::pixels::composite_layers(&solo, fmt, None)?;
             for id in &ids[1..] {
                 doc.remove(*id);
             }
@@ -340,7 +340,7 @@ pub(super) fn merge_layers(s: &mut Session) -> Result<Value> {
             // lower chain's pixels to the upper chain's base.
             let base = crate::clip_group::base_of(doc, top_id);
             merged.clipped = base.is_some() && solo.layers.iter().all(|l| l.clipped && crate::clip_group::base_of(doc, l.id) == base);
-            *crate::pixels_mut(&mut merged)? = crate::pixels::composite_layers_uncropped(&solo, fmt);
+            *crate::pixels_mut(&mut merged)? = crate::pixels::composite_layers_uncropped(&solo, fmt)?;
             // The result keeps the top layer's identity, as the reference does, so the History
             // Brush and Fill › History match it to the top layer in older states (#17802). Merges
             // with a hidden, clipped or group layer were not measured and keep a fresh id.
@@ -400,9 +400,9 @@ fn merge_clipping_mask(s: &mut Session, base_id: LayerId) -> Result<Value> {
         solo.layers = stack.into();
         // A Background stays canvas-sized and opaque; any other layer keeps its pixels outside the canvas.
         let pixels = if doc.is_background(base_id) {
-            crate::pixels::composite_layers(&solo, format, None)
+            crate::pixels::composite_layers(&solo, format, None)?
         } else {
-            crate::pixels::composite_layers_uncropped(&solo, PixelFormat::new(format.mode, format.sample, true))
+            crate::pixels::composite_layers_uncropped(&solo, PixelFormat::new(format.mode, format.sample, true))?
         };
         let mut merged = Layer::new(base.name.clone(), LayerContent::Raster(pixels));
         merged.id = base_id;
