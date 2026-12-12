@@ -449,3 +449,7 @@ mod gradient_opacity_step_tests;
 #[cfg(test)]
 #[path = "gradient_classic_bitmap_tests.rs"]
 mod gradient_classic_bitmap_tests;
+
+#[cfg(test)]
+#[path = "gradient_dissolve_tests.rs"]
+mod gradient_dissolve_tests;
