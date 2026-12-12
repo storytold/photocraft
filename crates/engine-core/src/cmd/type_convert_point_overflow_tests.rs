@@ -85,3 +85,52 @@ fn an_overflowing_box_converts_to_as_many_lines_as_it_showed() {
     assert!(out["dropped"].as_u64().unwrap() > 0, "{out}");
     assert_eq!(text_of(&s, id).split('\n').count(), shown, "one line per line the box showed");
 }
+
+/// Vertical type was not measured (#18341), so an overflowing vertical box converts as before: every character is kept.
+#[test]
+fn an_overflowing_vertical_box_keeps_every_character() {
+    let mut s = crate::session();
+    s.execute("file.new", json!({"width": 800, "height": 600, "resolution": 72})).unwrap();
+    let text = "Vertical text that runs over several columns in a narrow box.";
+    let r = s
+        .execute(
+            "type.create",
+            json!({"x": 100.0, "y": 100.0, "text": text, "font": "Arial", "size": 24, "orientation": "vertical", "box": [100.0, 100.0, 30.0, 200.0]}),
+        )
+        .unwrap();
+    let id = LayerId(r["layer"].as_u64().unwrap());
+    let overflows = {
+        let st = s.active().unwrap();
+        let LayerContent::Text(t) = &st.doc.layer(id).unwrap().content else { panic!("text") };
+        let layout = photocraft_text::shared().lock().unwrap_or_else(|e| e.into_inner()).layout(t, st.doc.resolution_dpi);
+        layout.vertical && layout.overflows(&t.text)
+    };
+    assert!(overflows, "the vertical box hides some of its text");
+    let out = s.execute("type.convertToPointText", json!({})).unwrap();
+    let kept: String = text_of(&s, id).chars().filter(|c| !c.is_whitespace()).collect();
+    let all: String = text.chars().filter(|c| !c.is_whitespace()).collect();
+    assert_eq!(kept, all, "{out}");
+    assert_eq!(out["dropped"].as_u64().unwrap_or(0), 0, "{out}");
+}
+
+/// All caps shapes ß as SS. However narrow the box, converting keeps whole characters: what is left is the start of
+/// the text, with hard returns where the box wrapped.
+#[test]
+fn all_caps_sharp_s_in_a_narrow_box_converts_to_whole_characters() {
+    let text = "ßßßßßßßß";
+    for width in (8..=60).step_by(2) {
+        let mut s = crate::session();
+        s.execute("file.new", json!({"width": 800, "height": 600, "resolution": 72})).unwrap();
+        let r = s
+            .execute(
+                "type.create",
+                json!({"x": 100.0, "y": 100.0, "text": text, "font": "Arial", "size": 24, "caps": "all", "box": [100.0, 100.0, width as f32, 30.0]}),
+            )
+            .unwrap();
+        let id = LayerId(r["layer"].as_u64().unwrap());
+        let out = s.execute("type.convertToPointText", json!({})).unwrap();
+        let after = text_of(&s, id);
+        let kept: String = after.chars().filter(|c| *c != '\n').collect();
+        assert!(text.starts_with(&kept), "width {width}: {after:?} ({out})");
+    }
+}

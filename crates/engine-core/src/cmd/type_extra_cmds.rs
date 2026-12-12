@@ -265,8 +265,9 @@ fn to_point(s: &mut Session, p: &Value) -> Result<Value> {
         let mut breaks: Vec<usize> = l.lines.windows(2).filter(|w| w[0].paragraph == w[1].paragraph).map(|w| boundary(&t.text, w[1].range.start)).collect();
         breaks.sort_unstable();
         breaks.dedup();
-        // Lines the box hides are dropped (#18341); automation and OK follow this path.
-        let dropped = if l.overflows(&t.text) {
+        // Lines the box hides are dropped (#18341); automation and OK follow this path. Vertical type was not
+        // measured there and keeps every character, as before.
+        let dropped = if !l.vertical && l.overflows(&t.text) {
             let end = boundary(&t.text, l.lines.last().map_or(0, |ln| ln.range.end));
             let gone = t.text[end..].chars().count();
             replace_text(t, end, t.text.len(), "");

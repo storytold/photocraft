@@ -18,9 +18,14 @@ const TEXT: &str = "Paragraph text that wraps over several lines in a box.";
 
 /// A document with one paragraph layer whose box is too small for its text.
 fn harness() -> H {
+    harness_with(json!({"x": 100.0, "y": 280.0, "text": TEXT, "font": "Arial", "size": 24, "box": [100.0, 280.0, 300.0, 30.0]}))
+}
+
+/// A document with the one type layer `type.create` makes from `create`.
+fn harness_with(create: Value) -> H {
     let mut s = Session::new();
     s.execute("file.new", json!({"width": 800, "height": 600, "resolution": 72})).unwrap();
-    s.execute("type.create", json!({"x": 100.0, "y": 280.0, "text": TEXT, "font": "Arial", "size": 24, "box": [100.0, 280.0, 300.0, 30.0]})).unwrap();
+    s.execute("type.create", create).unwrap();
     let mut h = Harness::builder().with_size(egui::vec2(1440.0, 900.0)).with_step_dt(1.0 / 60.0).with_max_steps(64).build_eframe(|cc| {
         PhotocraftApp::setup_context(&cc.egui_ctx, Default::default());
         PhotocraftApp::with_context(cc.egui_ctx.clone(), s, crate::Services::default())
@@ -128,4 +133,47 @@ fn the_warning_follows_the_layer_param_not_the_active_layer() {
     crate::menus::invoke(h.state_mut(), &ctx, "type.convertToPointText", json!({"layer": overflowing.0})).unwrap();
     h.run_steps(3);
     assert!(asking(&h), "the targeted layer overflows, so the warning opens");
+}
+
+/// The warning is about the document as it was when it opened: after an edit made while it is open, OK converts
+/// nothing (the edit could have changed what the box hides, or which layer is meant).
+#[test]
+fn ok_after_the_document_changed_converts_nothing() {
+    let mut h = harness();
+    let layer = h.state().session.active().unwrap().active_layer.unwrap();
+    convert(&mut h).unwrap();
+    assert!(asking(&h), "the overflow warning opens");
+    h.state_mut().run("layer.setProps", json!({"layer": layer.0, "name": "Renamed"})).unwrap();
+    let before = (text(&h), steps(&h));
+    answer(&mut h, false, true);
+    assert_eq!((text(&h), steps(&h)), before, "OK on a stale warning leaves the layer a paragraph");
+}
+
+/// Reset All Warning Dialogs brings the warning back with its "Don't show again" box ticked, as the other warnings.
+#[test]
+fn after_reset_all_warning_dialogs_the_box_starts_ticked() {
+    let mut h = harness();
+    convert(&mut h).unwrap();
+    answer(&mut h, true, true);
+    h.state_mut().run("edit.undo", json!({})).unwrap();
+    h.state_mut().run(RESET_WARNING_DIALOGS, json!({})).unwrap();
+    convert(&mut h).unwrap();
+    let ctx = h.ctx.clone();
+    alerts::feed_restored_warning(h.state_mut(), &ctx);
+    let fields = h.state().framework.dialogs.get::<StandardPrompt>().expect("the prompt").json_fields().unwrap();
+    assert_eq!(fields["skip"], json!(true), "the box starts ticked");
+}
+
+/// Vertical type keeps its hidden text when converted (#18341 did not measure it), so there is nothing to warn about.
+#[test]
+fn an_overflowing_vertical_box_converts_without_asking() {
+    let written = "Vertical text that runs over several columns in a narrow box.";
+    let mut h = harness_with(
+        json!({"x": 100.0, "y": 100.0, "text": written, "font": "Arial", "size": 24, "orientation": "vertical", "box": [100.0, 100.0, 30.0, 200.0]}),
+    );
+    convert(&mut h).unwrap();
+    assert!(!asking(&h), "no warning");
+    let (kept, point) = text(&h);
+    assert!(point, "converted at once");
+    assert_eq!(kept.chars().filter(|c| !c.is_whitespace()).count(), written.chars().filter(|c| !c.is_whitespace()).count(), "{kept:?}");
 }

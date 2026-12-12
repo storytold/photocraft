@@ -810,9 +810,11 @@ fn invoke_export_command(app: &mut PhotocraftApp, id: &str, params: &Value) -> R
 /// Preference key for the Convert to Point Text overflow warning (#18341).
 pub(crate) const POINT_OVERFLOW_PREF: &str = "type.convertToPointText.overflow";
 
-/// Held while the overflow warning is open.
-struct PointOverflowAsk {
+/// Held while the overflow warning is open, with the document and the state of it the warning was about.
+pub(crate) struct PointOverflowAsk {
     params: Value,
+    document: photocraft_doc::DocId,
+    revision: u64,
 }
 
 /// Whether the paragraph type layer the command targets (`params.layer`, else the active layer) has a box that hides
@@ -826,7 +828,8 @@ fn paragraph_overflows(app: &PhotocraftApp, params: &Value) -> bool {
         return false;
     }
     let layout = photocraft_text::shared().lock().unwrap_or_else(|e| e.into_inner()).layout(text, st.doc.resolution_dpi);
-    layout.overflows(&text.text)
+    // Vertical type keeps its hidden text when converted, so there is nothing to warn about.
+    !layout.vertical && layout.overflows(&text.text)
 }
 
 /// Opens the overflow warning; returns true when the caller should stop (dialog open or already open).
@@ -834,6 +837,7 @@ fn ask_point_overflow(app: &mut PhotocraftApp, params: &Value) -> bool {
     if !paragraph_overflows(app, params) || crate::dialogs::alerts::dismissed(app, POINT_OVERFLOW_PREF) {
         return false;
     }
+    let Some((document, revision)) = app.session.active().map(|st| (st.doc.id, st.revision)) else { return false };
     use craft::behavior::IconId;
     use craft::ui::dialog::{PromptChoice, StandardPrompt};
     let prompt = StandardPrompt::custom(tl!("Some of the text does not fit in its box and will be deleted if you convert to point text. Continue?").to_owned())
@@ -842,7 +846,7 @@ fn ask_point_overflow(app: &mut PhotocraftApp, params: &Value) -> bool {
         .button(PromptChoice::Proceed, tl!("OK").to_owned())
         .button(PromptChoice::Cancel, tl!("Cancel").to_owned())
         .dont_show_again()
-        .tag(PointOverflowAsk { params: params.clone() });
+        .tag(PointOverflowAsk { params: params.clone(), document, revision });
     let _ = crate::dialogs::alerts::open_prompt(app, prompt);
     true
 }
@@ -854,7 +858,16 @@ pub(crate) fn answer_point_overflow(app: &mut PhotocraftApp, _ctx: &egui::Contex
     if answer.choice != PromptChoice::Proceed {
         return true;
     }
-    match app.run("type.convertToPointText", ask.params) {
+    // The warning was about one document as it was then: another document made active, or an edit since, would
+    // convert (and drop text from) something the warning did not look at.
+    if app.session.active().is_none_or(|st| st.doc.id != ask.document || st.revision != ask.revision) {
+        crate::dialogs::alerts::report_error(app, tl!("The document changed. Choose Convert to Point Text again."));
+        return true;
+    }
+    let history = crate::panels::history::mark(app);
+    let result = app.run("type.convertToPointText", ask.params);
+    crate::panels::history::file(app, history);
+    match result {
         Ok(_) if answer.skip => crate::dialogs::alerts::remember_skip(app, POINT_OVERFLOW_PREF),
         Ok(_) => {}
         Err(error) => crate::dialogs::alerts::report_error(app, error),
