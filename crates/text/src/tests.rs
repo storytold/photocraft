@@ -2669,8 +2669,18 @@ fn a_paragraph_frame_used_by_a_preserved_object_is_not_replaced() {
     let before = crate::psd::parse_txt2(&previous).unwrap();
     let updated = crate::psd::build_txt2(&[(0, &layer)], Some(&previous));
     let after = crate::psd::parse_txt2(&updated).unwrap();
-    assert_eq!(after.path(&["0", "8", "0"]), before.path(&["0", "8", "0"]));
-    assert_eq!(after.path(&["1", "1"]).unwrap().index(1), before.path(&["1", "1"]).unwrap().index(1));
+    // The writer pads to the object-slot count. Compare the frame both objects actually name.
+    let old_frame = before.path(&["0", "8", "0"]).unwrap().index(0).unwrap();
+    let shared_frame = after.path(&["0", "8", "0"]).unwrap().index(0).unwrap();
+    assert_eq!(shared_frame, old_frame);
+
+    let objects = after.path(&["1", "1"]).unwrap();
+    let preserved = objects.index(1).unwrap();
+    assert_eq!(preserved, before.path(&["1", "1"]).unwrap().index(1).unwrap());
+    for object in [objects.index(0).unwrap(), preserved] {
+        let named_frame = object.path(&["1", "0"]).unwrap().index(0).unwrap().get("0").unwrap();
+        assert_eq!(named_frame.as_i64(), Some(0));
+    }
 }
 
 /// #1317: point text whose anchor Photoshop keeps only in its `Txt2` frame (EngineData's
