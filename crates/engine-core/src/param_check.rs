@@ -32,7 +32,6 @@ pub(crate) const INCOMPLETE: &[&str] = &[
     "file.printOneCopy",
     "file.printers",
     "file.scripts.browse",
-    "image.adjustments.colorLookup",
     "image.adjustments.curves",
     "image.adjustments.levels",
     "layer.groupLayers",
@@ -89,6 +88,8 @@ fn implied(id: &str, key: &str) -> bool {
         || (id == "select.modify.border" && key == "applyAtCanvasBounds")
         // Older Replace Color dialogs could put these UI-only values in Actions and saved filters.
         || (id == "image.adjustments.replaceColor" && matches!(key, "sampleTool" | "resultPicked"))
+        // Older Color Lookup dialogs could put these UI-only values in Actions and saved filters.
+        || (id == "image.adjustments.colorLookup" && matches!(key, "lutCube" | "lutSize" | "lutPicked" | "lutError"))
         || key.starts_with('_')
 }
 
