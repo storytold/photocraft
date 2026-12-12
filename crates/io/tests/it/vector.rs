@@ -328,33 +328,36 @@ fn rectangle_appearance_alphas_survive_psd_and_redraw() {
 
 #[test]
 fn custom_stroke_styles_roundtrip_through_psd_vstk() {
+    let base = doc();
+    let clip = base.bounds();
     for align in [StrokeAlign::Inside, StrokeAlign::Center, StrokeAlign::Outside] {
         for (cap, join) in [(LineCap::Butt, LineJoin::Miter), (LineCap::Round, LineJoin::Round), (LineCap::Square, LineJoin::Bevel)] {
+            let want = ShapeStroke {
+                width: 5.0,
+                paint: Fill::Solid(Color::rgb(0.0, 0.0, 1.0)),
+                opacity: 0.5,
+                align,
+                cap,
+                join,
+                miter_limit: 2.0,
+                dashes: vec![0.0, 2.0, 4.0, 1.0],
+                dash_offset: -0.5,
+            };
+            let shape = ShapeLayer {
+                path: Path::new(vec![Subpath::polygon(&[(32.0, 32.0), (160.0, 32.0), (96.0, 160.0)])]),
+                stroke: Some(want.clone()),
+                ..Default::default()
+            };
+            // The RGBA8 cache and the reference pixels are independent of PSD sample depth.
+            let before = photocraft_vector::CompiledShape::new(&shape, 0.01, clip).render_rgba(clip);
+            let cached = shape_layer(shape).content;
             for depth in [SampleType::U8, SampleType::U16, SampleType::F32] {
-                let mut d = doc();
+                let mut d = base.clone();
                 d.depth = depth;
-                let want = ShapeStroke {
-                    width: 5.0,
-                    paint: Fill::Solid(Color::rgb(0.0, 0.0, 1.0)),
-                    opacity: 0.5,
-                    align,
-                    cap,
-                    join,
-                    miter_limit: 2.0,
-                    dashes: vec![0.0, 2.0, 4.0, 1.0],
-                    dash_offset: -0.5,
-                };
-                let sh = ShapeLayer {
-                    path: Path::new(vec![Subpath::polygon(&[(32.0, 32.0), (160.0, 32.0), (96.0, 160.0)])]),
-                    stroke: Some(want.clone()),
-                    ..Default::default()
-                };
-                d.layers.push(shape_layer(sh.clone()));
+                d.layers.push(Layer::new("Shape", cached.clone()));
                 let back = roundtrip(&d);
                 let LayerContent::Shape(result) = &back.layers[1].content else { panic!("not a shape") };
                 assert_eq!(result.stroke.as_ref().unwrap(), &want);
-                let clip = d.bounds();
-                let before = photocraft_vector::CompiledShape::new(&sh, 0.01, clip).render_rgba(clip);
                 let after = photocraft_vector::CompiledShape::new(result, 0.01, clip).render_rgba(clip);
                 assert_eq!(before, after);
             }
