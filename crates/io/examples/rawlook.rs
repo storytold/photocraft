@@ -184,7 +184,7 @@ fn main() {
             _ => files.push(a),
         }
     }
-    println!("| file | fit | ΔE grid fallback → fit | ΔE full fallback → fit | fit ms | develop ms |");
+    println!("| file | fit | grid neutral fallback → fit (ΔE; L* for a black-and-white fit) | ΔE full default develop → fit | fit ms | develop ms |");
     println!("|---|---|---|---|---|---|");
     for f in files {
         let bytes = std::fs::read(&f).expect("read");
@@ -221,7 +221,8 @@ fn main() {
         let a = after.as_ref().map(|d| to_srgb(&d.rgb));
         let de_after = a.as_ref().map(|a| mean_de(&resample(a, dw, dh, gw, gh), &jref));
         let (verdict, grid) = match &fit {
-            Ok(l) => ("used".to_string(), format!("{:.1} → {:.1}", l.delta_e_fallback, l.delta_e)),
+            // A black-and-white camera JPEG fits only the tone curve: its errors are mean |ΔL*|.
+            Ok(l) => ("used".to_string(), format!("{} {:.1} → {:.1}", if l.tone_only { "L*" } else { "ΔE" }, l.delta_e_fallback, l.delta_e)),
             Err(e) => (format!("rejected: {e}"), "-".into()),
         };
         println!("| {name} | {verdict} | {grid} | {de_before:.1} → {} | {fit_ms:.0} | {dev_ms:.0} |", de_after.map_or("-".into(), |v| format!("{v:.1}")));
