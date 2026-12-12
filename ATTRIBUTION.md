@@ -120,6 +120,8 @@ Files copied into `corpus/` by hand (tiff, exr, raw) must be MIT, BSD or CC0.
 
 | Path | Title | Author | Source | License |
 |---|---|---|---|---|
+| `crates/io/src/xcf/report/text.rs` | XCF text evidence with duplicate and oversized records | PhotoCraft contributors | Generated in memory from original RGBA samples and opaque byte strings with the [XCF test writer](crates/io/src/xcf/tests.rs), using the published [XCF specification](https://developer.gimp.org/core/standards/xcf/) and [parasite registry](https://developer.gimp.org/core/specifications/parasites/) | MIT OR Apache-2.0 |
+| `crates/io/src/xcf/tests.rs`, `crates/io/src/xcf/tests/streamed_raster.rs` | XCF coverage, perceptual float and empty-level cases | PhotoCraft contributors | Generated in memory by the test writers from original color and coverage samples, with the version 12 perceptual header documented in [craft-xcf's fixture provenance](https://github.com/storytold/craft-libs/blob/be34168ef1bca7582d9bbc4e9161b4a77534ba8a/crates/xcf/PROVENANCE.md) | MIT OR Apache-2.0 |
 | `crates/engine/tests/fixtures/atn/v12-commands.atn` | Independently encoded ATN version-12 parser fixture (Gaussian Blur, Levels, Select All, Make Layer; 404 bytes, sha256 `451958b686da9aab45e65ae902c86333b7149d72021c21904e3aae8e39eb77cb`), copied from the PSD crate's fixtures, which now live in craft-libs' `craft-psd` | PhotoCraft contributors (@yoriswind) | Original synthetic test data | MIT OR Apache-2.0 |
 
 ## Embedded-vector editor source
