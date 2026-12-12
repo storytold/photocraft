@@ -554,13 +554,8 @@ impl PlaceInput {
                 return Err(EngineError::BadParams { cmd: "file.placeEmbedded".into(), msg: "expected boolean for \"approveHighMemory\"".into() });
             }
         };
+        // `page` (#14109) is read once the file's bytes are: see [`PlaceInput::apply_page`].
         let mut opts = crate::jobs::import_options(prefs);
-        // `page` (#14109): one page of a PDF, over Preferences ▸ File Handling's page range. Other files ignore it,
-        // whatever its value.
-        let page = if place_file_is_pdf(name, &file) { page_param(p, if linked.is_some() { "file.placeLinked" } else { "file.placeEmbedded" })? } else { None };
-        if let Some(page) = page {
-            opts.pdf_pages = Some((page, page));
-        }
         opts.psd_high_memory_approved = approve;
         opts.psd_approved_estimate = None;
         Ok(Self {
@@ -595,28 +590,25 @@ impl PlaceInput {
     pub(crate) fn command(&self) -> &'static str {
         if self.linked.is_some() { "file.placeLinked" } else { "file.placeEmbedded" }
     }
-}
 
-/// The `page` param of a place (#14109): the 1-based page of a PDF to place, `None` without it.
-/// Other file types ignore it. A value that is not a whole number from 1 is an error; a page the
-/// PDF does not have is refused by the import.
-/// Whether the placed file is a PDF: its first bytes are `%PDF-`, or (unreadable here) its name ends in `.pdf`.
-fn place_file_is_pdf(name: &str, file: &PlaceFile) -> bool {
-    const MAGIC: &[u8] = b"%PDF-";
-    let named = name.to_ascii_lowercase().ends_with(".pdf");
-    match file {
-        PlaceFile::Bytes(bytes) => bytes.starts_with(MAGIC),
-        PlaceFile::Path(path) => {
-            use std::io::Read;
-            let mut head = [0u8; 5];
-            match std::fs::File::open(path).and_then(|mut f| f.read_exact(&mut head)) {
-                Ok(()) => head == *MAGIC,
-                Err(_) => named,
-            }
+    /// Applies the `page` param (#14109) to the import once the file's `bytes` are read (a path is
+    /// read on the job's worker, not before the job starts): a PDF (its first bytes are `%PDF-`)
+    /// places only that page, over Preferences ▸ File Handling's page range. Other files ignore
+    /// it, whatever its value.
+    pub(super) fn apply_page(&mut self, bytes: &[u8]) -> Result<()> {
+        if !bytes.starts_with(b"%PDF-") {
+            return Ok(());
         }
+        if let Some(page) = page_param(&self.params, self.command())? {
+            self.opts.pdf_pages = Some((page, page));
+        }
+        Ok(())
     }
 }
 
+/// The `page` param of a place (#14109): the 1-based page of a PDF to place, `None` without it.
+/// A value that is not a whole number from 1 is an error; a page the PDF does not have is
+/// refused by the import.
 fn page_param(p: &Value, cmd: &str) -> Result<Option<u32>> {
     match p.get("page") {
         None | Some(Value::Null) => Ok(None),

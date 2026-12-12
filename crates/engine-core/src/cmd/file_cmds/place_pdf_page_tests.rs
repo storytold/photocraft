@@ -93,3 +93,17 @@ fn a_file_that_is_not_a_pdf_ignores_the_page() {
         assert!((aspect(&r) - 2.0).abs() < 0.05, "{page}");
     }
 }
+
+#[test]
+fn a_placed_path_takes_the_page_once_the_job_reads_it() {
+    let dir = tempfile::tempdir().unwrap();
+    let path = dir.path().join("pres.pdf");
+    std::fs::write(&path, pdf(&[(100, 60), (80, 80)])).unwrap();
+    let path = path.to_string_lossy().into_owned();
+    let mut s = session();
+    let r = s.execute("file.placeEmbedded", json!({"path": path, "fit": false, "page": 2})).unwrap();
+    assert!((aspect(&r) - 1.0).abs() < 0.02, "page 2 is square");
+    let before = s.active().unwrap().doc.layers.len();
+    assert!(s.execute("file.placeEmbedded", json!({"path": path, "page": 9})).is_err());
+    assert_eq!(s.active().unwrap().doc.layers.len(), before, "a page the PDF does not have places nothing");
+}

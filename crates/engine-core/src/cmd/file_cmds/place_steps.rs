@@ -141,6 +141,7 @@ impl PlaceSteps {
                 Arc::new(bytes)
             }
         };
+        self.input.apply_page(&self.bytes)?;
         let (name, fmt) = (&self.input.name, self.input.fmt);
         crate::memory_gate::ensure(&format!("place \u{201c}{}\u{201d}", file_name(name)), crate::memory_gate::place_need(&self.bytes, fmt.bytes_per_pixel()))?;
         // A path isn't read when the input is made, so whether it is a vector source is decided now.
