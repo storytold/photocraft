@@ -41,10 +41,10 @@ fn non_strict_embedded_svg_records_isolation_failure_but_omits_invalid_images() 
         resolver: Arc::new(craft_svg::tree::ValidatedImageResolver::new(tree_limits(MAX_XML_DEPTH, MAX_RASTER_PIXELS))),
     }));
     let invalid = image_svg(&embedded_image("image/svg+xml", b"<not-svg/>"));
-    parse_image_bounded_with(invalid.as_bytes(), budget.clone(), inter_only).unwrap();
+    parse_image_bounded_with(invalid.as_bytes(), budget.clone(), inter_only, MAX_BOUNDED_SVG_BYTES).unwrap();
     assert!(budget.lock().unwrap().error.is_none(), "ordinary invalid images are still omitted");
     let svg = image_svg("<text>x</text>");
-    let error = parse_image_bounded_with(svg.as_bytes(), budget.clone(), panic_fonts).unwrap_err();
+    let error = parse_image_bounded_with(svg.as_bytes(), budget.clone(), panic_fonts, MAX_BOUNDED_SVG_BYTES).unwrap_err();
     assert!(error.to_string().contains("bounded SVG worker failed"));
     assert_eq!(budget.lock().unwrap().error.as_deref(), Some(error.to_string().as_str()));
 }
@@ -124,12 +124,27 @@ fn preview_work_counts_large_compressed_rasters_on_tiny_canvases() {
     assert_eq!(same.document.size, imported.document.size);
 }
 
+/// Builds the full-size white preview source without holding all its source pixels at once.
+fn preview_photo_data() -> String {
+    use photocraft_codecs::{ChannelLayout, Image, PngRows};
+
+    const WIDTH: u32 = 6000;
+    const HEIGHT: u32 = 4000;
+    const BAND_ROWS: u32 = 16;
+    let band = Image::from_u8(WIDTH, BAND_ROWS, ChannelLayout::Rgb, vec![255; (WIDTH * BAND_ROWS * 3) as usize]).unwrap();
+    let mut bytes = Vec::new();
+    let mut png = PngRows::new(&mut bytes, &band, HEIGHT, &Default::default()).unwrap();
+    for _ in 0..HEIGHT / BAND_ROWS {
+        png.push(&band).unwrap();
+    }
+    png.finish().unwrap();
+    bytes.iter().map(|byte| format!("%{byte:02X}")).collect()
+}
+
 /// A full-size input and output may each use the existing 24 MP component allowance.
 #[test]
 fn preview_work_can_pay_for_both_a_24mp_image_and_a_24mp_canvas() {
-    let image = photocraft_codecs::Image::from_u8(6000, 4000, photocraft_codecs::ChannelLayout::Rgb, vec![255; 6000 * 4000 * 3]).unwrap();
-    let png = photocraft_codecs::encode(&image, photocraft_codecs::Format::Png, &Default::default()).unwrap();
-    let data = png.iter().map(|byte| format!("%{byte:02X}")).collect::<String>();
+    let data = preview_photo_data();
     let svg =
         format!(r#"<svg xmlns="http://www.w3.org/2000/svg" width="6000" height="4000"><image width="6000" height="4000" href="data:image/png,{data}"/></svg>"#);
     assert!(import_svg_bounded_with_work("work", svg.as_bytes(), 48_000_000 - 1).is_err());
@@ -141,9 +156,7 @@ fn preview_work_can_pay_for_both_a_24mp_image_and_a_24mp_canvas() {
 
 #[test]
 fn preview_work_plain_paths_and_artboard_clip_do_not_repeat_photo_decode() {
-    let image = photocraft_codecs::Image::from_u8(6000, 4000, photocraft_codecs::ChannelLayout::Rgb, vec![255; 6000 * 4000 * 3]).unwrap();
-    let png = photocraft_codecs::encode(&image, photocraft_codecs::Format::Png, &Default::default()).unwrap();
-    let data = png.iter().map(|byte| format!("%{byte:02X}")).collect::<String>();
+    let data = preview_photo_data();
     let svg = format!(
         r#"<svg xmlns="http://www.w3.org/2000/svg" width="6000" height="4000"><defs><clipPath id="page"><path d="M0 0H6000V4000H0Z"/></clipPath></defs><g clip-path="url(#page)"><image width="6000" height="4000" href="data:image/png,{data}"/><path d="M0 0H4V4Z"/><path d="M5 5H9V9Z"/><path d="M10 10H14V14Z"/><path d="M15 15H19V19Z"/></g></svg>"#
     );
@@ -335,6 +348,9 @@ fn text_without_any_font_is_reported_not_silently_dropped() {
     let r = import_parsed("t", parsed, MAX_GROUP_DEPTH, Some(MAX_RASTER_PIXELS), false).unwrap();
     assert!(r.document.layers.is_empty());
     assert!(r.warnings.iter().any(|w| w.contains("font")), "{:?}", r.warnings);
+    let (parsed, _) = parse_bounded_inner_with(svg, MAX_RASTER_PIXELS, no_fonts).unwrap();
+    let error = import_parsed_with_limits("t", parsed, MAX_GROUP_DEPTH, None, false, MAX_PIXEL_BYTES, OmissionPolicy::Reject).unwrap_err();
+    assert!(error.to_string().contains("incomplete smart object contents"));
     // A drawing without text never loads or misses fonts.
     let parsed =
         parse_with(b"<svg xmlns=\"http://www.w3.org/2000/svg\" width=\"10\" height=\"10\"><rect width=\"10\" height=\"10\"/></svg>", no_fonts).unwrap();
@@ -770,6 +786,28 @@ fn rasterized_groups_stop_at_the_aggregate_pixel_budget() {
 }
 
 #[test]
+fn strict_conversion_rejects_missing_pixels_but_preserves_shapes_without_caches() {
+    let raster = photocraft_codecs::Image::from_u8(1, 1, photocraft_codecs::ChannelLayout::Rgba, vec![0, 255, 0, 255]).unwrap();
+    let png = photocraft_codecs::encode(&raster, photocraft_codecs::Format::Png, &Default::default()).unwrap();
+    let image = embedded_image("image/png", &png);
+    let shape = r#"<rect width="1" height="1" fill="red"/>"#;
+    let mixed = image_svg(&format!("{shape}{image}"));
+    let parse_strict = |svg: &str| {
+        let parsed = parse_bounded(svg.as_bytes(), MAX_RASTER_PIXELS).unwrap();
+        assert_eq!(omitted_image_count(parsed.image_usage), 0);
+        import_parsed_with_limits("budget", parsed, MAX_GROUP_DEPTH, None, false, 0, OmissionPolicy::Reject)
+    };
+    let error = parse_strict(&mixed).unwrap_err();
+    assert!(error.to_string().contains("incomplete smart object contents"));
+    let shapes = parse_strict(&image_svg(shape)).unwrap();
+    assert_eq!(shapes.document.layers.len(), 1);
+    let LayerContent::Shape(shape) = &shapes.document.layers[0].content else { panic!("expected an editable shape") };
+    assert!(shape.cache.is_none());
+    let raster = photocraft_vector::render_shape(shape, shapes.document.pixel_format(), shapes.document.bounds());
+    assert_eq!(raster.rgba(0, 0), [1., 0., 0., 1.]);
+}
+
+#[test]
 fn oversized_raster_does_not_consume_budget_for_later_layers() {
     let svg = br##"<svg xmlns="http://www.w3.org/2000/svg" width="5100" height="4800">
             <defs>
@@ -1061,26 +1099,32 @@ fn non_image_data_urls_remain_ignored_without_decoding() {
     }
 }
 
-/// resvg reuses one scratch surface per level of nested SVG images, so side-by-side SVG
-/// images (icons in a layout) cost one drawing-sized surface, not one each, and a drawing
-/// rendered at up to the 24 MP output limit with one level of them still renders.
+/// Sibling SVG images reuse one scratch surface, and a scaled render charges it at the output size.
 #[test]
 fn side_by_side_svg_images_need_one_scratch_surface() {
+    let pixel_budget = 240_000;
     let icon = "<svg xmlns=\"http://www.w3.org/2000/svg\" width=\"10\" height=\"10\"><rect width=\"10\" height=\"10\" fill=\"#0000ff\"/></svg>";
     let images: String = (0..12)
         .map(|i| {
             let data = icon.bytes().map(|byte| format!("%{byte:02X}")).collect::<String>();
-            format!("<image x=\"{}\" width=\"100\" height=\"100\" href=\"data:image/svg+xml,{data}\"/>", i * 150)
+            format!("<image x=\"{}\" width=\"10\" height=\"10\" href=\"data:image/svg+xml,{data}\"/>", i * 15)
         })
         .collect();
-    let layout = format!("<svg xmlns=\"http://www.w3.org/2000/svg\" width=\"1920\" height=\"1080\">{images}</svg>");
-    assert!(parse_bounded(layout.as_bytes(), 24_000_000).is_ok(), "12 icons on a 2 MP canvas");
-    let buf = rasterize_bounded(layout.as_bytes(), 2.0, 24_000_000).unwrap();
-    assert_eq!((buf.rect.width(), buf.rect.height()), (3840, 2160));
-    assert!(buf.px[100 * 3840 + 100][2] > 0.99, "the first icon draws");
-    let one = format!("<svg xmlns=\"http://www.w3.org/2000/svg\" width=\"400\" height=\"300.1\">{}</svg>", &images[..images.find("/>").unwrap() + 2]);
-    let big = rasterize_bounded(one.as_bytes(), 10.0, 24_000_000).unwrap();
-    assert_eq!((big.rect.width(), big.rect.height()), (4000, 3001), "a 12 MP render with one SVG image");
+    let layout = format!("<svg xmlns=\"http://www.w3.org/2000/svg\" width=\"192\" height=\"108\">{images}</svg>");
+    // Counting one scratch surface per sibling would exceed this budget even before scaling.
+    assert!(parse_bounded(layout.as_bytes(), pixel_budget).is_ok());
+    let buf = rasterize_bounded(layout.as_bytes(), 2.0, pixel_budget).unwrap();
+    assert_eq!((buf.rect.width(), buf.rect.height()), (384, 216));
+    for i in 0..12 {
+        assert!(buf.px[10 * 384 + 30 * i + 10][2] > 0.99, "icon {i} draws");
+    }
+    let one = format!("<svg xmlns=\"http://www.w3.org/2000/svg\" width=\"40\" height=\"30.1\">{}</svg>", &images[..images.find("/>").unwrap() + 2]);
+    // At this scale one scratch surface fits, but charging it twice exceeds the budget.
+    let single = rasterize_bounded(one.as_bytes(), 10.0, pixel_budget).unwrap();
+    assert_eq!((single.rect.width(), single.rect.height()), (400, 301));
+    let below_render_area = 400 * 301 - 1;
+    let result = rasterize_bounded(one.as_bytes(), 10.0, below_render_area);
+    assert!(matches!(result, Err(IoError::Svg(message)) if message.contains("rendered pixel budget")));
 }
 
 /// usvg parses an embedded SVG on top of the drawing's own recursion: 511 + 511 levels, each fine
