@@ -85,7 +85,7 @@ fn accepted(s: &Session, p: &Value) -> HashSet<String> {
 
 fn layers_param(s: &Session, p: &Value) -> Result<Vec<LayerId>> {
     let st = s.active().ok_or(EngineError::NoDocument)?;
-    if p.get("allLayers").and_then(Value::as_bool) == Some(false) || p.get("layer").is_some() {
+    if p.get("layer").is_some() {
         let active = layer_param(s, p)?;
         return Ok(type_layers(&st.doc, None).into_iter().filter(|id| *id == active).collect());
     }
@@ -96,6 +96,18 @@ fn layers_param(s: &Session, p: &Value) -> Result<Vec<LayerId>> {
         Some(Value::Null) => None,
         Some(v) => Some(v.as_u64().map(LayerId).ok_or_else(|| bad("edit.checkSpelling", "`from` must be a layer id"))?),
     };
+    if p.get("allLayers").and_then(Value::as_bool) == Some(false) {
+        // Check All Layers off: the selected type layers, in the same start-at-active, upward,
+        // wrap order (#14184). The dialog passes the selection it was opened with as `layers`.
+        let selected = match p.get("layers") {
+            None => st.selected_layers().to_vec(),
+            Some(v) => v
+                .as_array()
+                .and_then(|ids| ids.iter().map(|id| id.as_u64().map(LayerId)).collect::<Option<Vec<_>>>())
+                .ok_or_else(|| bad("edit.checkSpelling", "`layers` must be an array of layer ids"))?,
+        };
+        return Ok(type_layers(&st.doc, start).into_iter().filter(|id| selected.contains(id)).collect());
+    }
     Ok(type_layers(&st.doc, start))
 }
 
@@ -291,7 +303,7 @@ pub fn specs() -> Vec<CommandSpec> {
             label: "Check Spelling…",
             menu: &["Edit"],
             shortcut: None,
-            params: r#"{"action":"list|change|changeAll|addToDictionary|removeFromDictionary|suggest"="list","allLayers":bool=true,"layer":id|name? (check one layer),"from":id|null? (all layers: start at this type layer, go up and wrap; default: the active layer; null, or a `from` that is not a type layer: top to bottom),"ignore":[word]? (Ignore All for this check),"suggestions":n=5; change: "layer"? (default: the active layer),"start","end" (chars),"word"? (verified),"replace"; changeAll: "word","replace"; addToDictionary/removeFromDictionary/suggest: "word"} → list: {"misspellings":[{"layer","start","end","word","suggestions"}],"count"} (an action records only a call without "action", as {"allLayers"} with its dialog on)"#,
+            params: r#"{"action":"list|change|changeAll|addToDictionary|removeFromDictionary|suggest"="list","allLayers":bool=true (false: the selected type layers),"layers":[id]? (with allLayers false: these layers instead of the selected ones),"layer":id|name? (check one layer),"from":id|null? (all layers: start at this type layer, go up and wrap; default: the active layer; null, or a `from` that is not a type layer: top to bottom),"ignore":[word]? (Ignore All for this check),"suggestions":n=5; change: "layer"? (default: the active layer),"start","end" (chars),"word"? (verified),"replace"; changeAll: "word","replace"; addToDictionary/removeFromDictionary/suggest: "word"} → list: {"misspellings":[{"layer","start","end","word","suggestions"}],"count"} (an action records only a call without "action", as {"allLayers"} with its dialog on)"#,
             // Any open document, also one without type layers, where it lists nothing.
             enabled: crate::commands::has_doc,
             journal: true,
@@ -506,3 +518,7 @@ mod enabled_tests;
 #[cfg(test)]
 #[path = "type_spell_order_tests.rs"]
 mod order_tests;
+
+#[cfg(test)]
+#[path = "type_spell_selected_tests.rs"]
+mod selected_tests;
