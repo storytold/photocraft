@@ -81,6 +81,11 @@ pub const MYANMAR_FAMILIES: &[&str] = &["Myanmar Sangam MN", "Myanmar MN", "Myan
 /// Georgian-capable families: craft-fonts and Linux (Noto), Windows (Sylfaen), macOS (".SF Georgian",
 /// a hidden system face). Georgian in a font without Mkhedruli glyphs falls back to these.
 pub const GEORGIAN_FAMILIES: &[&str] = &["Noto Sans Georgian", "Noto Serif Georgian", "Sylfaen", ".SF Georgian"];
+/// Ethiopic-capable families: Linux (Noto, and SIL's Abyssinica from `fonts-sil-abyssinica`), macOS
+/// ("Kefa III" on current releases, "Kefa" on older ones) and Windows (Ebrima from Windows 8, Nyala
+/// before it). Ethiopic in a font without Ge'ez
+/// glyphs had no candidate to fall back to and drew .notdef boxes (#18046).
+pub const ETHIOPIC_FAMILIES: &[&str] = &["Noto Sans Ethiopic", "Noto Serif Ethiopic", "Abyssinica SIL", "Kefa III", "Kefa", "Ebrima", "Nyala"];
 /// Indic-script families for document text. Windows has `Nirmala UI` for all nine scripts (from
 /// Windows 8); macOS has the Kohinoor and Sangam MN families; Linux has Noto Sans. Indic text in a
 /// font without these glyphs had no candidate to fall back to and drew .notdef boxes (#218).
@@ -132,6 +137,7 @@ pub fn fallback_candidates(order: &[crate::cjk::CjkScript; 4]) -> Vec<&'static s
     v.extend_from_slice(LAO_FAMILIES);
     v.extend_from_slice(MYANMAR_FAMILIES);
     v.extend_from_slice(GEORGIAN_FAMILIES);
+    v.extend_from_slice(ETHIOPIC_FAMILIES);
     for fams in INDIC_FAMILIES {
         for f in *fams {
             // Nirmala UI covers all nine scripts and is listed by each; probe it once.
