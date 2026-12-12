@@ -2,6 +2,33 @@
 
 Раздел 5 — хронология (новое сверху). Один датированный раздел на проход, ≤30 строк.
 
+## 5.31 — 2026-12-12 — дрейф `origin/main` a72d0250 (36 коммитов) сведён в truth eec5ba5788
+
+- Truth `collab/integration` `cb9ac912e7` + merge `origin/main` `a72d0250`
+  (36 коммитов: tool presets — `presets/tools.rs`, `new_tool_preset.rs`;
+  artboard-from-layers в `engine-core/src/cmd/artboard_cmds.rs`; Contact Sheet
+  II в `ui-egui/src/dialogs/*`; patch-use-pattern в `engine-paint`) →
+  `eec5ba5788`; конфликтов нет, merge прошёл автоматически.
+- `.github` origin с прошлого дрейфа не менял: дерево `415d7d33` = `fork/main`
+  побайтно на HEAD (и на родителе), `git merge-tree` дал тот же tree, что и
+  git merge.
+- Наши поверхности merge не тронул: `crates/collab-adapter`,
+  `apps/photocraft-web/src`, `engine-core/src/session` без изменений; hook
+  `EditObserver`/`Session::add_edit_observer` на месте (origin этих строк не
+  менял); `Cargo.lock` не изменился.
+- Гейт на `agents` для `eec5ba5788`: `cargo fmt --all --check` чисто; clippy
+  `-p …-collab-adapter -p …-engine-core --all-targets -- -D warnings` OK
+  (1 manifest-warning `unused dependency semver` из upstream
+  `engine-core/Cargo.toml`); `cargo test -j 12` по тем же пакетам —
+  адаптер 105/105 (15 unit + 90 it), engine-core все бинарники зелёные
+  (4846 passed/0 failed/10 ignored в крупнейшем, 4856 collected).
+- Push truth в форк (`cb9ac912e7..eec5ba5788`); форк-CI по-прежнему 422
+  (Actions выключены), прогон вспомогательный (house rule 33).
+- Дальше — инкремент 12 (`adapters.md` §0): документный кодекс на конверте
+  для structural-дельты и join из компактного журнала
+  (`craft-crdt`/`craft-libs#160`). Инкремент 11 (`undo-hostbridge`
+  `8e89dfbc9f`) в truth не влит — пункт интегратору.
+
 ## 5.30 — 2026-12-12 — дрейф `origin/main` 7713187ab9 (74 коммита) сведён в truth cb9ac912e7
 
 - Truth `collab/integration` `1fd7dac78d` + merge `origin/main` `7713187ab9`
@@ -796,9 +823,9 @@
 
 ## Next session
 
-Truth `collab/integration` `cb9ac912e7` = `1fd7dac78d` + merge `origin/main`
-`7713187ab9` (74 коммита, 5.30); `.github` = `fork/main` побайтно, гейт fmt/
-clippy зелёные, `test` по adapter+engine-core exit 0 (105/105 и 4806/4806).
+Truth `collab/integration` `eec5ba5788` = `cb9ac912e7` + merge `origin/main`
+`a72d0250` (36 коммитов, 5.31); `.github` = `fork/main` побайтно, гейт fmt/
+clippy зелёные, `test` по adapter+engine-core exit 0 (105/105 и 4846/4846).
 Инкремент 11 (`undo-hostbridge` `8e89dfbc9f`) в truth не влит — пункт
 интегратору.
 
