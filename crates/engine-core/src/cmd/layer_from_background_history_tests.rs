@@ -172,3 +172,33 @@ fn redo_of_layer_from_background_keeps_a_later_solo_change() {
     s.execute("layer.showOnly", json!({"layer": y})).unwrap();
     assert!(!layer_visible(&s, hidden), "⌥-click on Y restores the layer that was hidden before the solo");
 }
+
+/// No solo while converting, one made after: undo still renames the solo layer back to the Background's id, so
+/// ⌥-click on the Background restores the visibilities from before.
+#[test]
+fn undo_of_layer_from_background_renames_a_solo_made_after_it() {
+    let (mut s, _x, _y, hidden) = solo_document_without_visibility_history();
+    let background = s.active().unwrap().doc.background().map(|l| l.id.0).unwrap();
+    let converted = s.execute(CMD, json!({})).unwrap()["layer"].as_u64().unwrap();
+    s.execute("layer.showOnly", json!({"layer": converted})).unwrap();
+    s.execute("edit.undo", json!({})).unwrap();
+    assert_eq!(solo_layer(&s), Some(background), "the Background is the solo layer after the undo");
+    s.execute("layer.showOnly", json!({"layer": background})).unwrap();
+    assert!(!layer_visible(&s, hidden), "⌥-click on the Background restores the layer that was hidden before the solo");
+}
+
+/// A hidden Background converted without showing it, then soloed: undo keeps the layer shown, as visibility changes
+/// are not undoable, so ⌥-click on it still restores the visibilities from before.
+#[test]
+fn undo_of_layer_from_background_keeps_a_later_visibility_of_the_converted_layer() {
+    let (mut s, x, _y, hidden) = solo_document_without_visibility_history();
+    let background = s.active().unwrap().doc.background().map(|l| l.id.0).unwrap();
+    s.execute("layer.showOnly", json!({"layer": x})).unwrap();
+    let converted = s.execute(CMD, json!({"show": false, "select": false})).unwrap()["layer"].as_u64().unwrap();
+    assert!(!layer_visible(&s, converted), "the converted layer keeps the Background's hidden state");
+    s.execute("layer.showOnly", json!({"layer": converted})).unwrap();
+    s.execute("edit.undo", json!({})).unwrap();
+    assert!(layer_visible(&s, background), "the Background keeps the visibility its layer had");
+    s.execute("layer.showOnly", json!({"layer": background})).unwrap();
+    assert!(!layer_visible(&s, hidden), "⌥-click on the Background restores the visibilities from before");
+}

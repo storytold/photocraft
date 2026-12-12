@@ -15,6 +15,9 @@ pub(crate) struct SoloStep {
     /// The id the step renamed, and the one it gave.
     pub from: LayerId,
     pub to: LayerId,
+    /// Whether the layer was visible before the step (under `from`) and right after it (under `to`), so undo and redo
+    /// can tell a later, unrecorded visibility change from the step's own.
+    pub shown: (Option<bool>, Option<bool>),
 }
 
 /// Per-document editing state. Plain data: the session holds each in a `Tracked`, whose revision moves with every

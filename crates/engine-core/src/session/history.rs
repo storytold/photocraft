@@ -49,6 +49,7 @@ impl Session {
                 }
                 if keep_visibility {
                     carry_visibility(&st.doc, &mut d, &changed);
+                    crate::extra_cmds::carry_renamed_visibility(st, &mut d, left, true);
                 }
                 // Pixels this step can have touched, so the canvas recomposites only that
                 // (it recomposited everything before).
@@ -95,6 +96,7 @@ impl Session {
                     // The step being redone sets the visibility it changed again.
                     let changed = st.history.current_visibility().to_vec();
                     carry_visibility(&st.doc, &mut d, &changed);
+                    crate::extra_cmds::carry_renamed_visibility(st, &mut d, left, false);
                 }
                 let damage = crate::damage::step_damage(&st.doc, &d);
                 let before = std::mem::replace(st.doc_mut(), d);

@@ -709,15 +709,32 @@ pub(crate) fn solo_before_step(s: &Session) -> Option<(u64, Option<crate::doc_st
 pub(crate) fn retarget_show_only_in_step(s: &mut Session, before: Option<(u64, Option<crate::doc_state::ShowOnly>)>, from: LayerId, to: LayerId) {
     let Some(st) = s.active_mut() else { return };
     retarget_show_only(st, from, to);
+    // Kept even when no solo state changed: a solo made after the step names the new id, which undo must rename back.
     let Some((start, saved)) = before else { return };
-    if saved == st.show_only {
-        return;
-    }
     let Some(end) = st.history.row_id(st.history.past_len()) else { return };
     let history = &st.history;
     st.undo_show_only.retain(|kept| kept.end != end && history.row_of(kept.start).is_some() && history.row_of(kept.end).is_some());
+    let shown_before = history.row_of(start).and_then(|row| history.row_doc(row, &st.doc)).and_then(|doc| doc.layer(from).map(|l| l.visible));
+    let shown = (shown_before, st.doc.layer(to).map(|l| l.visible));
     let after = st.show_only.clone();
-    st.undo_show_only.push(crate::doc_state::SoloStep { start, end, before: saved, after, from, to });
+    st.undo_show_only.push(crate::doc_state::SoloStep { start, end, before: saved, after, from, to, shown });
+}
+
+/// Undo or redo of a retargeting step with layer visibility changes not undoable: a visibility the renamed layer got
+/// after the step (not recorded, so not undone) is kept under the id the state `d` brings back. `left` is the state
+/// left, `st.history` already stands at the new one; the step's own visibility change is still undone and redone.
+pub(crate) fn carry_renamed_visibility(st: &crate::doc_state::DocState, d: &mut std::sync::Arc<Document>, left: Option<u64>, undo: bool) {
+    let (Some(left), Some(id)) = (left, st.history.row_id(st.history.past_len())) else { return };
+    let (start, end) = if undo { (id, left) } else { (left, id) };
+    let Some(step) = st.undo_show_only.iter().find(|step| step.start == start && step.end == end) else { return };
+    let (live_id, live_shown, restored_id) = if undo { (step.to, step.shown.1, step.from) } else { (step.from, step.shown.0, step.to) };
+    let Some(live) = st.doc.layer(live_id).map(|l| l.visible) else { return };
+    if Some(live) == live_shown || d.layer(restored_id).is_none_or(|l| l.visible == live) {
+        return;
+    }
+    if let Some(l) = std::sync::Arc::make_mut(d).layer_mut(restored_id) {
+        l.visible = live;
+    }
 }
 
 /// Undo just left the state `left` for the current one: when that undid a retargeting step, the saved solo state
