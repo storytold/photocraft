@@ -1414,8 +1414,10 @@ impl BackgroundEraserSpacing {
             return false;
         }
         let first = dabs.len();
-        builder
-            .build_step(StepInput { point, direction: walker.dir, initial_direction: walker.initial_dir.unwrap_or(walker.dir), step: self.nominal_step }, dabs);
+        builder.build_step(
+            StepInput { point, direction: walker.dir, initial_direction: walker.initial_dir.unwrap_or(walker.dir), step: self.nominal_step, timed: false },
+            dabs,
+        );
         if let Some(tip) = dabs.get(first) {
             let (sin, cos) = f64::from(tip.angle).sin_cos();
             self.last =
