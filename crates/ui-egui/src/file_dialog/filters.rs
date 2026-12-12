@@ -144,11 +144,17 @@ fn netpbm_as_pnm(suggested: &str) -> String {
 }
 
 /// The save type `ext` names, by its ID (first extension): the type it is first for (`.psb` is
-/// PSB, not PSD's second extension), else any type that lists it (`.jpeg` is JPEG).
+/// PSB, not PSD's second extension), else any type that lists it (`.jpeg` is JPEG), else the type
+/// of the writable codec it is an alias of (`.fts` is FITS, which lists only `.fits` and `.fit`).
 fn save_type(ext: &str) -> Option<&'static str> {
     let ext = ext.to_ascii_lowercase();
     let own = SAVE_FILTERS.iter().find(|(_, exts)| exts[0] == ext);
-    own.or_else(|| SAVE_FILTERS.iter().find(|(_, exts)| exts.contains(&ext.as_str()))).map(|(_, exts)| exts[0])
+    let listed = own.or_else(|| SAVE_FILTERS.iter().find(|(_, exts)| exts.contains(&ext.as_str()))).map(|(_, exts)| exts[0]);
+    listed.or_else(|| {
+        let format = photocraft_codecs::from_extension(&ext).filter(|format| format.caps().write)?;
+        let id = format.extensions().first()?;
+        SAVE_FILTERS.iter().find(|(_, exts)| exts[0] == *id).map(|(_, exts)| exts[0])
+    })
 }
 
 /// Lists the save dialog's file types with the `suggested` type first (added if unlisted), so the dialog keeps that extension instead of .psd.
@@ -173,7 +179,10 @@ fn save_filters(suggested: &Path, copy: Option<SaveCopyFormats>, formats: Option
     // The type the extension is first for (`.psb` starts on PSB, not on PSD's second extension),
     // else any type that lists it.
     let own = v.iter().position(|(_, exts)| exts.first() == Some(&ext));
-    match own.or_else(|| v.iter().position(|(_, exts)| exts.contains(&ext))) {
+    let listed = own.or_else(|| v.iter().position(|(_, exts)| exts.contains(&ext)));
+    // An alias only the codec knows (`.fts`) starts on its type, not on a type of its own.
+    let alias = || save_type(&ext).and_then(|id| v.iter().position(|(_, exts)| exts.first().is_some_and(|first| first == id)));
+    match listed.or_else(alias) {
         Some(i) => {
             let (name, mut exts) = v.remove(i);
             // Windows adds the first type's first extension to a bare name: `cat.jpeg` stays

@@ -97,6 +97,25 @@ fn a_document_whose_own_format_is_disabled_is_offered_psd_under_its_own_name() {
     assert_eq!(ask(&mut app, &files, "file.saveAs"), (vec!["psd".into(), "psb".into(), "png".into()], "photo.psd".into()));
 }
 
+/// `.fts` is FITS too, though the FITS save type lists only `.fits` and `.fit`: disabled, the document is offered PSD
+/// under its own name; enabled, the FITS type leads with `.fts` and no separate FTS type is added.
+#[test]
+fn an_alias_only_the_codec_knows_counts_as_its_type() {
+    let (mut app, files) = app();
+    app.session.active_mut().unwrap().path = Some("/scans/scan.fts".into());
+    customize(&mut app, &["psd", "png", "psb"]);
+    assert_eq!(ask(&mut app, &files, "file.saveAs"), (vec!["psd".into(), "png".into(), "psb".into()], "scan.psd".into()));
+    customize(&mut app, &["psd", "fits", "png", "psb"]);
+    let (offered, suggested) = ask(&mut app, &files, "file.saveAs");
+    assert_eq!((offered, suggested), (vec!["fts".into(), "psd".into(), "png".into(), "psb".into()], "scan.fts".into()));
+    let ctx = app.ctx().clone();
+    menus::invoke(&mut app, &ctx, "file.saveAs", json!({})).unwrap();
+    let first = last_request(&files).filters.into_iter().next().expect("a type");
+    assert_eq!((first.name.as_str(), first.extensions), ("FITS", vec!["fts".to_string(), "fits".into(), "fit".into()]));
+    files.answer(craft::host::Picked::Cancelled).expect("a dialog is open");
+    app.poll_file_dialog();
+}
+
 #[test]
 fn save_a_copy_still_hides_the_types_the_document_cannot_hold() {
     let (mut app, files) = app();
