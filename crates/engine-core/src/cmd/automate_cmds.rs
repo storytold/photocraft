@@ -6,7 +6,8 @@
 //! droplet) or a plain-text list with one `command.id {json params}` per line (`#` comments).
 //! Droplets are JSON files (`.pcdroplet`) holding an action plus batch options; `photocraft-cli
 //! droplet <file> <inputs…>` runs one, and on Unix a `.command` shim makes it
-//! double-clickable / drop-target-able from the shell.
+//! double-clickable / drop-target-able from the shell. On Windows a `.lnk` shortcut to the CLI
+//! beside the droplet takes File Explorer drops and runs them through the CLI (#13718).
 //!
 //! Script events (Start Application, New / Open / Save / Close Document, Print, Export) are
 //! bound in Preferences (`scriptEvents`) and fired by [`fire_event`]: the engine fires New,
@@ -407,13 +408,25 @@ fn create_droplet(s: &mut Session, p: &Value) -> Result<Value> {
     // A none droplet writes no shim (#13711 review): its shim calls `photocraft-cli droplet`, and
     // a headless run of a none droplet is always refused - a launcher built from it could only
     // ever print that refusal.
-    let shim = dest_choice != Some("none") && p.get("shim").and_then(Value::as_bool).unwrap_or(cfg!(unix));
-    let shim_path = if shim { Some(write_shim(&path)?) } else { None };
-    Ok(json!({"path": path, "shim": shim_path, "steps": steps.len()}))
+    let asked = p.get("shim").and_then(Value::as_bool);
+    let shim = dest_choice != Some("none") && asked.unwrap_or(cfg!(unix) || cfg!(windows));
+    let mut out = json!({"path": path, "shim": null, "steps": steps.len()});
+    if shim {
+        match write_shim(&path) {
+            Ok(shim_path) => out["shim"] = json!(shim_path),
+            Err(e) if asked.is_none() => {
+                // The droplet itself is saved; a launcher nobody asked for by name that could not
+                // be written (no photocraft-cli.exe found on Windows) is reported, not failed on.
+                out["shimWarning"] = json!(format!("the droplet was saved, but no drop launcher was written: {e}"));
+            }
+            Err(e) => return Err(e),
+        }
+    }
+    Ok(out)
 }
 
 /// A tiny shell script next to the droplet: drop files on it (or pass them) to run the droplet.
-#[cfg(not(target_arch = "wasm32"))]
+#[cfg(all(not(target_arch = "wasm32"), not(windows)))]
 fn write_shim(droplet: &str) -> Result<String> {
     let abs = std::fs::canonicalize(droplet).map(|p| p.to_string_lossy().into_owned()).unwrap_or_else(|_| droplet.to_string());
     let base = abs.trim_end_matches(".pcdroplet").trim_end_matches(".json");
@@ -445,6 +458,108 @@ exec "$cli" droplet {quoted_abs} "$@"
         let _ = std::fs::set_permissions(&shim, std::fs::Permissions::from_mode(0o700));
     }
     Ok(shim)
+}
+
+/// Windows launcher for the droplet (#13718): a shortcut `<droplet file name>.lnk` beside it that
+/// starts `photocraft-cli.exe droplet "<droplet>"`. File Explorer hands the files and folders
+/// dropped on a shortcut to the program it points at, after the shortcut's own arguments, with no
+/// cmd.exe in between. Explorer quotes only the dropped paths that hold a space, so a `.cmd`
+/// launcher let cmd.exe split a dropped `a&calc&b.png` and run `calc`, and eat the `^` of `x^y.png`;
+/// through the shortcut both reach the CLI unchanged. The full droplet file name in the shortcut's
+/// name keeps `a.json` and `a.pcdroplet` in one folder apart. The CLI is the one [`windows_cli`]
+/// finds when the droplet is written; with none found no shortcut is written and the answer says
+/// so.
+#[cfg(windows)]
+fn write_shim(droplet: &str) -> Result<String> {
+    let var = |key: &str| std::env::var_os(key);
+    let exe = std::env::current_exe().ok();
+    let cli = windows_cli(&var, exe.as_deref().and_then(std::path::Path::parent)).ok_or_else(|| {
+        EngineError::Other("photocraft-cli.exe was not found beside this program, in the install folders or on PATH; set PHOTOCRAFT_CLI to its path".into())
+    })?;
+    write_windows_shortcut(droplet, &cli)
+}
+
+/// Writes the shortcut of [`write_shim`] for the CLI at `cli` and answers its path.
+#[cfg(windows)]
+fn write_windows_shortcut(droplet: &str, cli: &std::path::Path) -> Result<String> {
+    // `absolute`, not `canonicalize`: the shortcut's arguments carry the plain `C:\…` form, never
+    // the `\?\` one. A Windows path holds no `"`, so the quoted argument cannot be ended early.
+    let abs = std::path::absolute(droplet).map_err(|e| EngineError::Other(format!("{droplet}: {e}")))?;
+    let abs = abs.to_string_lossy();
+    let link = format!("{abs}.lnk");
+    let bytes = shell_link(&cli.to_string_lossy(), &format!("droplet \"{abs}\""))
+        .ok_or_else(|| EngineError::Other(format!("the path of photocraft-cli.exe is too long for a shortcut: {}", cli.display())))?;
+    write_file(&link, &bytes)?;
+    Ok(link)
+}
+
+/// The `photocraft-cli.exe` a droplet shortcut starts, the first that exists of: `PHOTOCRAFT_CLI`,
+/// the folder of the running program `beside` (an installed app has both exes side by side), the
+/// per-user install folder (`%LOCALAPPDATA%\Programs\ArtCraft\PhotoCraft`), the per-machine ones
+/// (`%ProgramFiles%` and `%ProgramFiles(x86)%`, each with `ArtCraft\PhotoCraft`; the 64-bit MSI's
+/// default machine folder is the x86 one, `packaging/windows/install-policy.wxi`), then PATH. The
+/// installer does not add its folder to PATH, so PATH alone misses a default install.
+#[cfg(windows)]
+fn windows_cli(var: &dyn Fn(&str) -> Option<std::ffi::OsString>, beside: Option<&std::path::Path>) -> Option<std::path::PathBuf> {
+    use std::path::PathBuf;
+    const EXE: &str = "photocraft-cli.exe";
+    let set = |key: &str| var(key).filter(|value| !value.is_empty());
+    let install = |key: &str, sub: &str| set(key).map(|root| PathBuf::from(root).join(sub).join(EXE));
+    let path = set("PATH");
+    let mut candidates: Vec<PathBuf> = set("PHOTOCRAFT_CLI").map(PathBuf::from).into_iter().collect();
+    candidates.extend(beside.map(|dir| dir.join(EXE)));
+    candidates.extend(install("LOCALAPPDATA", r"Programs\ArtCraft\PhotoCraft"));
+    candidates.extend(install("ProgramFiles", r"ArtCraft\PhotoCraft"));
+    candidates.extend(install("ProgramFiles(x86)", r"ArtCraft\PhotoCraft"));
+    candidates.extend(path.iter().flat_map(std::env::split_paths).map(|dir| dir.join(EXE)));
+    candidates.into_iter().find(|candidate| candidate.is_file())
+}
+
+/// A Shell Link (`.lnk`, the MS-SHLLINK format) that starts `target` with `args`: the header, the
+/// arguments as UTF-16 string data and the target in an environment-variable block, a form the
+/// shell resolves without an item-id list or link info. `None` when `target` does not fit the
+/// block's 260 UTF-16 units or `args` the string data's count.
+#[cfg(windows)]
+fn shell_link(target: &str, args: &str) -> Option<Vec<u8>> {
+    const HAS_ARGUMENTS: u32 = 0x20;
+    const IS_UNICODE: u32 = 0x80;
+    const HAS_EXP_STRING: u32 = 0x200;
+    const SHOW_NORMAL: u32 = 1;
+    const TARGET_UNITS: usize = 260;
+    let target_units: Vec<u16> = target.encode_utf16().collect();
+    let arg_units: Vec<u16> = args.encode_utf16().collect();
+    if target_units.len() >= TARGET_UNITS {
+        return None;
+    }
+    let arg_count = u16::try_from(arg_units.len()).ok()?;
+    let mut out = Vec::with_capacity(0x4C + 2 + 2 * arg_units.len() + 0x314 + 4);
+    // ShellLinkHeader: its size, LinkCLSID 00021401-0000-0000-C000-000000000046, the flags, then
+    // file attributes, three file times, file size and icon index (all zero), the show command,
+    // and hot key and reserved fields (zero).
+    out.extend(0x4Cu32.to_le_bytes());
+    out.extend([0x01, 0x14, 0x02, 0, 0, 0, 0, 0, 0xC0, 0, 0, 0, 0, 0, 0, 0x46]);
+    out.extend((HAS_ARGUMENTS | IS_UNICODE | HAS_EXP_STRING).to_le_bytes());
+    out.extend([0u8; 4 + 3 * 8 + 4 + 4]);
+    out.extend(SHOW_NORMAL.to_le_bytes());
+    out.extend([0u8; 2 + 2 + 4 + 4]);
+    // COMMAND_LINE_ARGUMENTS: a count of UTF-16 units, then the units.
+    out.extend(arg_count.to_le_bytes());
+    out.extend(arg_units.iter().flat_map(|unit| unit.to_le_bytes()));
+    // EnvironmentVariableDataBlock: size, signature, the target in 260 ANSI bytes (ASCII here, any
+    // other character as `?`; the shell reads the UTF-16 copy) and in 260 UTF-16 units.
+    out.extend(0x314u32.to_le_bytes());
+    out.extend(0xA000_0001u32.to_le_bytes());
+    let mut ansi = [0u8; TARGET_UNITS];
+    for (slot, c) in ansi.iter_mut().zip(target.chars()) {
+        *slot = if c.is_ascii() { u8::try_from(c).unwrap_or(b'?') } else { b'?' };
+    }
+    out.extend(ansi);
+    let mut wide = [0u16; TARGET_UNITS];
+    wide[..target_units.len()].copy_from_slice(&target_units);
+    out.extend(wide.iter().flat_map(|unit| unit.to_le_bytes()));
+    // TerminalBlock.
+    out.extend(0u32.to_le_bytes());
+    Some(out)
 }
 #[cfg(target_arch = "wasm32")]
 fn write_shim(_: &str) -> Result<String> {
@@ -850,7 +965,7 @@ pub fn specs() -> Vec<CommandSpec> {
             "file.automate.createDroplet",
             "Create Droplet…",
             &["File", "Automate"],
-            r##"{"path":str (.pcdroplet),"steps":[[id,params]…]?,"action":name|index|[steps]? (used only when steps is absent; named actions exclude disabled steps),"set":str? (with a named action: that set's action of the name),"name":str?,"destination":"none|folder|saveAndClose"? (#13711, stored with the droplet; an omitted destination stores no key and the droplet runs as folder, as before),"output":folder? (stored only with a folder destination),"format":"same|png|jpg|…"?,"quality":0..12?,"overrideOpen":bool?,"includeSubfolders":bool?,"suppressOpenOptions":bool?,"suppressWarnings":bool? (the Play options, saved in the droplet and used by each run),"overrideSaveAs":bool? (the form's Override Action "Save As" Commands tick, stored; a run does not act on it yet),"shim":bool=true on Unix (writes <name>.command calling `photocraft-cli droplet`; a none droplet gets no shim - its headless run is refused)} → {path, shim} (the actions its Play Action and Conditional steps call are saved in the droplet)"##,
+            r##"{"path":str (.pcdroplet),"steps":[[id,params]…]?,"action":name|index|[steps]? (used only when steps is absent; named actions exclude disabled steps),"set":str? (with a named action: that set's action of the name),"name":str?,"destination":"none|folder|saveAndClose"? (#13711, stored with the droplet; an omitted destination stores no key and the droplet runs as folder, as before),"output":folder? (stored only with a folder destination),"format":"same|png|jpg|…"?,"quality":0..12?,"overrideOpen":bool?,"includeSubfolders":bool?,"suppressOpenOptions":bool?,"suppressWarnings":bool? (the Play options, saved in the droplet and used by each run),"overrideSaveAs":bool? (the form's Override Action "Save As" Commands tick, stored; a run does not act on it yet),"shim":bool=true on Unix and Windows (Unix writes <name>.command, Windows a <droplet file name>.lnk shortcut, both calling `photocraft-cli droplet`; a none droplet gets no shim - its headless run is refused)} → {path, shim, shimWarning?} (shimWarning: a launcher not asked for by "shim" could not be written, e.g. no photocraft-cli.exe found; the actions its Play Action and Conditional steps call are saved in the droplet)"##,
             native,
             create_droplet
         ),
@@ -898,6 +1013,9 @@ mod droplet_play_options_tests;
 #[cfg(test)]
 #[path = "droplet_skip_non_images_tests.rs"]
 mod droplet_skip_non_images_tests;
+#[cfg(test)]
+#[path = "droplet_windows_shim_tests.rs"]
+mod droplet_windows_shim_tests;
 #[cfg(test)]
 #[path = "automate_cmds/tests.rs"]
 mod tests;
