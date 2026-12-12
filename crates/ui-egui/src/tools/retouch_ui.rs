@@ -74,6 +74,12 @@ fn clone_params_for(app: &PhotocraftApp, stroke_tool: Tool) -> Option<Value> {
     Some(p)
 }
 
+/// The Spot Healing Brush in an Indexed Color document, which it refuses; its options bar then offers only Create
+/// Texture and greys Sample All Layers, as the reference's does (#12582).
+pub(crate) fn spot_healing_indexed(app: &PhotocraftApp) -> bool {
+    app.ui.tool == Tool::SpotHealing && app.session.active().is_some_and(|st| st.doc.mode == photocraft_doc::ColorMode::Indexed)
+}
+
 /// The Clone Stamp in an Indexed Color document, where the reference greys Sample at Current Layer
 /// and names the Normal Mode "Threshold" (#12613).
 pub(crate) fn clone_stamp_indexed(app: &PhotocraftApp) -> bool {
@@ -244,7 +250,20 @@ pub(crate) fn finish_stroke_with(app: &mut PhotocraftApp, tool: Tool, points: &[
     // before the run: the new layer is the active one afterwards.
     let remove_edits = tool == Tool::Remove && remove_on_smart_object(app);
     let (cmd, mut p): (&str, Value) = match tool {
-        Tool::SpotHealing => ("paint.spotHealing", json!({"type": o.spot_type, "sampleAllLayers": o.sample_all.spot_healing})),
+        Tool::SpotHealing => {
+            // Indexed Color: the reference's alert with OK, and nothing heals (#12582); the engine refuses with the same
+            // words.
+            // The stroke's own tool decides, not the tool chosen now: it may have changed before the release
+            // (CodeRabbit on #16105).
+            if app.session.active().is_some_and(|st| st.doc.mode == photocraft_doc::ColorMode::Indexed) {
+                let _ = crate::dialogs::alerts::alert(
+                    app,
+                    tl!("Could not use the spot healing brush because it does not work with Indexed Color images (convert image to RGB Color mode to edit)."),
+                );
+                return true;
+            }
+            ("paint.spotHealing", json!({"type": o.spot_type, "sampleAllLayers": o.sample_all.spot_healing}))
+        }
         Tool::Remove => {
             // The bar's Subtract from brushed area, or Alt held during the drag (#12543), takes the
             // stroke's footprint out of the pending area instead of adding to it. That holds with
@@ -798,9 +817,18 @@ pub fn finish_patch(app: &mut PhotocraftApp, start: [f64; 2], end: [f64; 2]) {
             "sampleAllLayers": o.sample_all.patch,
             "target": crate::canvas::paint_target(app),
         });
+        // Its refusals (a locked layer, Indexed Color, a hidden layer) come as the reference's alert too, not only in
+        // the status bar (CodeRabbit on #16178).
         if let Err(e) = app.run("paint.patch", p) {
-            app.ui.status = e;
-            app.ui.status_error = true;
+            match patch_refusal(&e) {
+                Some(alert) => {
+                    let _ = crate::dialogs::alerts::alert(app, alert);
+                }
+                None => {
+                    app.ui.status = e;
+                    app.ui.status_error = true;
+                }
+            }
         }
         return;
     }
@@ -827,11 +855,30 @@ pub fn finish_patch(app: &mut PhotocraftApp, start: [f64; 2], end: [f64; 2]) {
     }
     match app.run("paint.patch", p) {
         Ok(_) => crate::patch_preview::committed(app, preview, off),
-        Err(e) => {
-            app.ui.status = e;
-            app.ui.status_error = true;
-        }
+        Err(e) => match patch_refusal(&e) {
+            // The reference's refusals come as an alert with OK (#12120); other errors stay in the status bar.
+            Some(alert) => {
+                let _ = crate::dialogs::alerts::alert(app, alert);
+            }
+            None => {
+                app.ui.status = e;
+                app.ui.status_error = true;
+            }
+        },
     }
+}
+
+/// The alert of a Patch the engine refused as the reference does (#12120), in the UI's language; `None` for other
+/// errors. The engine's own constants classify the error, so a refusal keeps its alert when its words change.
+pub(crate) fn patch_refusal(error: &str) -> Option<&'static str> {
+    use photocraft_engine::retouch_cmds::{PATCH_EMPTY_AREA, PATCH_INDEXED, PATCH_LOCKED};
+    let alerts = [
+        (PATCH_EMPTY_AREA, tl!("Could not use the patch tool because the selected area is empty.")),
+        (PATCH_LOCKED, tl!("Could not use the patch tool because the layer is locked.")),
+        (photocraft_engine::hidden_target::PATCH_HIDDEN, tl!("Could not use the patch tool because the target layer is hidden.")),
+        (PATCH_INDEXED, tl!("Could not use the patch tool because it does not work with Indexed Color images (convert image to RGB Color mode to edit).")),
+    ];
+    alerts.into_iter().find(|(engine, _)| *engine == error).map(|(_, alert)| alert)
 }
 
 /// Content-Aware Move Tool: the selection was dragged from `start` to `end`. The engine runs it as
@@ -1091,6 +1138,14 @@ mod tests;
 mod healing_indexed_alert_tests;
 
 #[cfg(test)]
+#[path = "../spot_healing_indexed_alert_tests.rs"]
+mod spot_healing_indexed_alert_tests;
+
+#[cfg(test)]
+#[path = "../patch_content_aware_alert_tests.rs"]
+mod patch_content_aware_alert_tests;
+
+#[cfg(test)]
 #[path = "../clone_stamp_no_source_alert_tests.rs"]
 mod clone_stamp_no_source_alert_tests;
 
@@ -1145,3 +1200,7 @@ mod history_brush_mask_channel_alert_tests;
 #[cfg(test)]
 #[path = "remove_generative_mode_tests.rs"]
 mod remove_generative_mode_tests;
+
+#[cfg(test)]
+#[path = "remove_pending_controls_tests.rs"]
+mod remove_pending_controls_tests;
