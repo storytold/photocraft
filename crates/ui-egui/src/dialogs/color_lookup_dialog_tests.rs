@@ -44,6 +44,20 @@ fn set(app: &mut PhotocraftApp, id: DialogId, key: &str, value: Value) {
     app.framework.dialogs.set_json_field(&ctx, id, key, value).unwrap_or_else(|e| panic!("{key}: {e}"));
 }
 
+fn try_set(app: &mut PhotocraftApp, id: DialogId, key: &str, value: Value) -> Result<(), String> {
+    let ctx = app.ctx().clone();
+    app.framework.dialogs.set_json_field(&ctx, id, key, value)
+}
+
+fn ok(app: &mut PhotocraftApp, id: DialogId) {
+    let ctx = app.ctx().clone();
+    let _ = crate::dialogs::confirm(app, &ctx, id);
+    for _ in 0..3 {
+        crate::testing::run_ui(&ctx, Default::default(), |ui| crate::dialogs::run(app, ui));
+    }
+    assert!(app.framework.dialogs.get_by_id::<HostedParamDialog>(id).is_none(), "OK closes the dialog");
+}
+
 fn labelled(h: &Harness<'_, Box<PhotocraftApp>>, name: &str) -> bool {
     h.query_all_by(|node| node.label().as_deref().is_some_and(|label| label.trim_end_matches(':') == name)).next().is_some()
 }
@@ -91,4 +105,43 @@ fn a_look_picked_in_the_menu_drops_a_recorded_encoding_and_format() {
     assert_eq!(params["lut"], json!("warm"), "the pick took: {params}");
     assert!(params.get("dataEncoding").is_none_or(|v| v == "text"), "{params}");
     assert!(params.get("lutFormat").is_none_or(|v| v == "auto"), "{params}");
+}
+
+/// Interpolation has no control in the dialog, so a value left by one OK, a script's or a recorded step's, would
+/// come back on every later opening with nothing to show or reset it: each opening starts from the default.
+#[test]
+fn a_hidden_interpolation_is_not_remembered_between_openings() {
+    let mut app = app_with_doc();
+    let id = open(&mut app, COLOR_LOOKUP).unwrap();
+    let first = fields_of(&app, id);
+    set(&mut app, id, "interpolation", json!("trilinear"));
+    set(&mut app, id, "dither", json!(false));
+    ok(&mut app, id);
+    let again = open(&mut app, COLOR_LOOKUP).unwrap();
+    let fields = fields_of(&app, again);
+    assert_eq!(fields.get("interpolation"), first.get("interpolation"), "the hidden row opens as it first did");
+    assert_eq!(fields.bool("dither"), Some(false), "the row that is shown is still remembered");
+}
+
+/// A value outside a hidden row's choices is refused when it is set, as the choice rows refused it before they were
+/// hidden, not only when the command runs on OK; each choice the command takes is still accepted.
+#[test]
+fn the_rows_not_shown_refuse_a_value_outside_their_choices() {
+    let (mut h, id) = dialog();
+    let app = h.state_mut();
+    for (key, valid, invalid) in [
+        ("interpolation", ["trilinear", "tetrahedral"].as_slice(), "cubic"),
+        ("dataEncoding", &["text", "base64"], "hex"),
+        ("lutFormat", &["auto", "cube", "3dl", "look"], "csp"),
+    ] {
+        for choice in valid {
+            try_set(app, id, key, json!(choice)).unwrap_or_else(|e| panic!("{key} {choice}: {e}"));
+        }
+        let held = fields_of(app, id).get(key).cloned();
+        assert!(try_set(app, id, key, json!(invalid)).is_err(), "{key} refuses {invalid}");
+        assert!(try_set(app, id, key, json!(3)).is_err(), "{key} refuses a number");
+        assert_eq!(fields_of(app, id).get(key).cloned(), held, "{key}: a refused value changes nothing");
+        try_set(app, id, key, Value::Null).unwrap_or_else(|e| panic!("{key} null: {e}"));
+        assert!(fields_of(app, id).get(key).is_none(), "{key}: null clears it");
+    }
 }
