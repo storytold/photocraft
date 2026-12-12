@@ -355,22 +355,23 @@ fn collinear_anchors_frame_their_component_and_move_alone() {
     assert_eq!(anchors(&path1(&app), 1), vec![[400.0, 300.0], [700.0, 300.0]], "the line stayed");
 }
 
-/// Path Selection's component pick fills the same anchor list; the tool is checked first, so Ctrl+T
-/// keeps the whole-path transform.
+/// Path Selection's component pick fills the same anchor list; the tool is checked first, so Ctrl+T names the
+/// picked component (`subpaths`), not the anchors: #13288 measured that Path Selection transforms only the
+/// selected subpath, as one Transform Path step, and the line stays.
 #[test]
-fn a_path_selection_component_pick_keeps_the_whole_path() {
+fn a_path_selection_component_pick_transforms_only_that_component() {
     let mut app = saved_path_app();
     app.ui.tool = Tool::PathSelection;
     click(&mut app, [200.0, 400.0], Modifiers::NONE);
     assert!(!app.ui.direct_selection.anchors.is_empty(), "the component pick writes the anchors it covers");
     open_box(&mut app);
-    assert_eq!(box_rect(&app), [100.0, 300.0, 700.0, 500.0], "the box frames the whole path");
-    assert_eq!(box_params(&app), json!({"name": "Path 1"}), "no anchors are named");
+    assert_eq!(box_rect(&app), [100.0, 300.0, 300.0, 500.0], "the box frames the picked component");
+    assert_eq!(box_params(&app), json!({"name": "Path 1", "subpaths": [0]}), "the component is named, no anchors");
     move_box(&mut app, 20.0, 20.0);
     commit_box(&mut app);
     assert_eq!(last_step(&app).as_deref(), Some("Transform Path"));
     assert_eq!(anchors(&path1(&app), 0), vec![[120.0, 320.0], [320.0, 320.0], [320.0, 520.0], [120.0, 520.0]]);
-    assert_eq!(anchors(&path1(&app), 1), vec![[420.0, 320.0], [720.0, 320.0]]);
+    assert_eq!(anchors(&path1(&app), 1), vec![[400.0, 300.0], [700.0, 300.0]], "the line stayed");
 }
 
 /// #13284 makes Path Selection with Ctrl held act as Direct Selection, and the anchor it presses ends
