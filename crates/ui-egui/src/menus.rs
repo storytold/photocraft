@@ -147,6 +147,9 @@ mod appearance_menu_trials;
 mod open_recent_position_tests;
 
 #[cfg(test)]
+mod layer_style_check_marks_tests;
+
+#[cfg(test)]
 mod quick_mask_check_tests;
 
 #[cfg(test)]
