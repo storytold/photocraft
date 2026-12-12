@@ -270,8 +270,11 @@ fn airbrush_off_leaves_a_moving_stroke_at_one_pass() {
 
 /// The params for a soft tip: the same fixture with Hardness 50 %, so a dab's own coverage falls
 /// from 1.0 inside 10 px to 0 at the 20 px edge.
+///
+/// Smoothing is off here: the session's default 10 % Smoothing makes the brush trail the pointer to
+/// the second spot, so the probes would no longer sit at the distances the test reasons about.
 fn dodge_soft(points: &[Value], exposure: f64) -> Value {
-    json!({"points": points, "size": 40, "hardness": 50, "exposure": exposure, "range": "midtones", "protectTones": true})
+    json!({"points": points, "size": 40, "hardness": 50, "exposure": exposure, "range": "midtones", "protectTones": true, "smoothing": false})
 }
 
 #[test]

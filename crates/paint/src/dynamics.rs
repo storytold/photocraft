@@ -263,7 +263,10 @@ impl Smoother {
         // At most MAX_CATCH_UP_STEPS per report; the rest of a long gap is skipped, not owed, so a
         // pointer held for minutes keeps stepping (and an airbrush keeps building up).
         for _ in 0..(due - self.catch_up_steps).clamp(0.0, MAX_CATCH_UP_STEPS) as usize {
-            cur = pull(&cur, &target, a);
+            // A step taken while the pointer is held happens now: it carries this report's time, not
+            // the older sample's it steps towards, so an airbrush's clock keeps running (a hold's first
+            // interval was lost) and never runs back past the held points the walker is given.
+            cur = StrokePoint { time: p.time, ..pull(&cur, &target, a) };
             out.push(cur);
         }
         self.catch_up_steps = self.catch_up_steps.max(due);
