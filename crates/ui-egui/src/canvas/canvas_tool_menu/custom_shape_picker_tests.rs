@@ -78,6 +78,8 @@ fn command_right_click_does_not_open_the_picker() {
     let p = screen_of(h.state(), [150.0, 100.0]);
     right_click(&mut h, p, Modifiers::COMMAND);
     assert!(!picker_open(&h), "no Shape picker");
+    // Over the white Background: the layer picker lists it.
+    assert!(h.state().ui.canvas_tool_menu.as_ref().is_some_and(|m| matches!(m.kind, super::MenuKind::Layers { .. })), "the layer picker");
 }
 
 /// autocraft-bot review on #16181: only the on-image states were measured, so a right-click outside the image keeps
