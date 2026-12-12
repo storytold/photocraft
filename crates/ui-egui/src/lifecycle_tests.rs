@@ -150,6 +150,12 @@ pub(crate) fn answered(
 #[test]
 fn a_step_that_switches_the_document_delivers_the_rest_of_its_request() {
     let (mut h, transport) = app_harness(Services::default(), 2);
+    // The harness's egui context runs as a Linux one under a shell that runs as the host's OS; on a Mac host that mixed
+    // context drops the Control key `ui.key` sends, which is the Mac's own Ctrl+Tab. Make the whole context a Mac's.
+    if cfg!(target_os = "macos") {
+        craft::ui::testing::windows::set_os(&h.ctx, craft::host::target::Os::Mac);
+        h.run_steps(2);
+    }
     let before = h.state().session.active_generation();
     let reply = answered(&mut h, &transport, "ui.key", json!({"key": "Tab", "ctrl": true}));
     assert_eq!(reply["ok"], true, "{reply}");
