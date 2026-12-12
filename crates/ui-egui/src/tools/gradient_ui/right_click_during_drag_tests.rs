@@ -251,3 +251,51 @@ fn with_a_modifier_held_the_right_press_leaves_the_drag_going() {
     release(&mut app, B, Modifiers::NONE);
     assert_eq!(steps(&app), before + 1, "the release makes the gradient");
 }
+
+/// Two documents side by side: a right press during a drag in the second tile ends the drag where it is in that tile.
+/// The first tile is drawn first and also runs a tool host, but the drag is not its own, so it must not read the press
+/// through its own view.
+#[test]
+fn in_tiled_documents_the_right_press_ends_the_drag_in_its_own_tile() {
+    use egui::{Event, PointerButton, vec2};
+    let mut h = egui_kittest::Harness::builder().with_size(vec2(1440.0, 900.0)).with_max_steps(64).build_eframe(|cc| {
+        PhotocraftApp::setup_context(&cc.egui_ctx, crate::theme::AppTheme::pro());
+        PhotocraftApp::with_context(cc.egui_ctx.clone(), photocraft_engine::Session::new(), crate::Services::default())
+    });
+    for name in ["Left", "Right"] {
+        h.state_mut().run("file.new", json!({"width": 200, "height": 150, "name": name})).unwrap();
+    }
+    h.run_steps(4);
+    let ctx = h.ctx.clone();
+    crate::menus::invoke(h.state_mut(), &ctx, "window.arrange.twoUpVertical", json!({})).unwrap();
+    h.state_mut().ui.tool = Tool::Gradient;
+    h.state_mut().ui.tool_options.gradient_classic = true;
+    h.state_mut().ui.extras.snap = false;
+    h.run_steps(8);
+    assert_eq!(h.state().session.active_index(), Some(1));
+
+    let at = |h: &egui_kittest::Harness<'static, Box<PhotocraftApp>>, p: [f64; 2]| crate::canvas::testing::to_screen(h.state(), p);
+    let button = |h: &mut egui_kittest::Harness<'static, Box<PhotocraftApp>>, pos, button, pressed| {
+        h.event(Event::PointerButton { pos, button, pressed, modifiers: Modifiers::NONE });
+        h.run_steps(1);
+    };
+    let (a, mid, b) = (at(&h, A), at(&h, [100.0, 80.0]), at(&h, B));
+    h.event(Event::PointerMoved(a));
+    h.run_steps(1);
+    button(&mut h, a, PointerButton::Primary, true);
+    for pos in [mid, b] {
+        h.event(Event::PointerMoved(pos));
+        h.run_steps(1);
+    }
+    button(&mut h, b, PointerButton::Secondary, true);
+    button(&mut h, b, PointerButton::Secondary, false);
+    button(&mut h, b, PointerButton::Primary, false);
+    h.run_steps(3);
+
+    let (id, p) = h.state().session.journal.last().cloned().expect("a gradient was made");
+    assert_eq!(id, "paint.gradient");
+    let end = |key: &str| p[key].as_array().map(|v| [v[0].as_f64().unwrap(), v[1].as_f64().unwrap()]).unwrap();
+    let (from, to) = (end("from"), end("to"));
+    assert!((from[0] - A[0]).abs() < 1.5 && (from[1] - A[1]).abs() < 1.5, "starts at A: {p}");
+    assert!((to[0] - B[0]).abs() < 1.5 && (to[1] - B[1]).abs() < 1.5, "ends at B in its own tile: {p}");
+}

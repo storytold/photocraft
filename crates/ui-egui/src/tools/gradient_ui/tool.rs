@@ -74,13 +74,21 @@ pub(crate) fn tool<'a>(scope: &'a ToolScope<'a>, state: &'a mut GradientDraw, _h
 
 /// Ends a Gradient drag at the secondary press (#18703, #19050), before the host handles any later drag movement or
 /// release: the gradient is what a release at the press point would make, and the rest of both buttons changes nothing.
-/// With a modifier or the reposition key held the press is left to the host.
+/// With a modifier or the reposition key held (`reposition`, read from the pass's live tool state) the press is left
+/// to the host.
 ///
 /// `after_press` is for the check run once the host handled this pass's primary press, which is what started the drag
 /// when both buttons went down in one pass: only the secondary presses after that primary press count.
-pub(crate) fn secondary_press(app: &mut PhotocraftApp, state: &mut GradientDraw, ctx: &egui::Context, pass: &ToolPass, after_press: bool) -> bool {
+pub(crate) fn secondary_press(
+    app: &mut PhotocraftApp,
+    state: &mut GradientDraw,
+    ctx: &egui::Context,
+    pass: &ToolPass,
+    after_press: bool,
+    reposition: bool,
+) -> bool {
     if let (Some(from), Some(space)) = (state.from, &pass.space)
-        && !crate::hold_keys::reposition_held(app)
+        && !reposition
         && let Some(pos) = pointer::with_pass_pointer(ctx, |input| {
             let frame = input.frame.as_ref()?;
             if input.focus_lost || !frame.press_mods.unwrap_or(frame.mods).is_none() {

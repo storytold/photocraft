@@ -842,13 +842,19 @@ pub(crate) fn run(app: &mut PhotocraftApp, ui: &egui::Ui, host: CanvasHost, out:
     // A Zoom tool held by its key (spring-loaded) zooms only its own view: Zoom All Windows is the selected tool's.
     let temporary = crate::spring_tools::holds(app, tool);
     let dragging = tools.gradient.from.is_some();
-    let mut consumed_secondary = primary && crate::gradient_ui::tool::secondary_press(app, &mut tools.gradient, &ctx, out, false);
+    // The reposition key as the live state holds it: `app.canvas_tools` was taken for this pass.
+    let reposition = app.ui.text_edit.is_none() && tools.momentary.held() == Some(MomentaryCommands::Hand);
+    // The drag belongs to the canvas whose host holds its gesture: another tile (drawn first, and also its document's
+    // own canvas) would read the press through its own view.
+    let mut consumed_secondary = primary
+        && ToolHost::in_gesture(&ctx, host.canvas_id())
+        && crate::gradient_ui::tool::secondary_press(app, &mut tools.gradient, &ctx, out, false, reposition);
     let mut response = with_rig(app, &ctx, host, &mut tools, primary, shown, |selected, tool_host| {
         tool_host.smart_guide_color(smart).temporary_tool(temporary).run(ui, out, selected)
     });
     // A secondary press in the pass of the primary press that began the drag comes after the host started it.
     if primary && !dragging && !consumed_secondary && tools.gradient.from.is_some() {
-        consumed_secondary = crate::gradient_ui::tool::secondary_press(app, &mut tools.gradient, &ctx, out, true);
+        consumed_secondary = crate::gradient_ui::tool::secondary_press(app, &mut tools.gradient, &ctx, out, true, reposition);
     }
     if consumed_secondary && response.context.is_some_and(|request| matches!(request.source, ContextSource::Pointer)) {
         response.context = None;
