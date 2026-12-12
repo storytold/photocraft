@@ -185,3 +185,101 @@ fn a_clipboard_shortcut_leaves_its_letter_free() {
         assert_eq!(h.state().ui.tool, tool, "{key:?} after its clipboard shortcut");
     }
 }
+
+/// #21320: egui-winit ignores winit's repeat flag and sends a Copy, Cut or Paste event for every
+/// auto-repeat while the shortcut is held, so a held Ctrl+V used to paste on every repeat. One
+/// hold runs the command once: the repeats of the same key add no press, until a real key event
+/// or a change of modifiers re-arms the next one.
+#[test]
+fn a_held_clipboard_shortcut_fires_once() {
+    let ctx = egui::Context::default();
+    let cmd = Modifiers::COMMAND;
+    let paste = || egui::Event::Paste("x".into());
+    let presses = |r: &egui::RawInput, k| r.events.iter().filter(|e| matches!(e, egui::Event::Key { key, pressed: true, .. } if *key == k)).count();
+    // The hold: its first Paste fires, the auto-repeats that follow with no key event add nothing.
+    let mut r = egui::RawInput { events: vec![egui::Event::ModifiersChanged(cmd), paste(), paste(), paste()], ..Default::default() };
+    clipboard_keys(&ctx, false, &mut r);
+    assert_eq!(presses(&r, Key::V), 1, "one paste per hold");
+    // The next hold starts with its Ctrl press, a real key event: its first Paste fires again.
+    let mut r = egui::RawInput {
+        events: vec![egui::Event::Key { key: Key::ControlLeft, physical_key: None, pressed: true, repeat: false, modifiers: cmd }, paste()],
+        ..Default::default()
+    };
+    clipboard_keys(&ctx, false, &mut r);
+    assert_eq!(presses(&r, Key::V), 1, "a real key event re-arms the next hold");
+    // Another clipboard key is no repeat of this one: ⌘C still fires after the held paste.
+    let mut r = egui::RawInput { events: vec![egui::Event::Copy], ..Default::default() };
+    clipboard_keys(&ctx, false, &mut r);
+    assert_eq!(presses(&r, Key::C), 1, "another clipboard key is not a repeat");
+}
+
+/// #21320: on Windows and Linux the letter of a held ⌘V gives no key event, so tapping V again with
+/// ⌘ still down is another Paste with nothing before it. It fires when it follows a pause longer
+/// than a held key's repeats leave, while the repeats of one hold, however long, never do.
+#[test]
+fn a_second_tap_after_a_pause_pastes_again() {
+    let ctx = egui::Context::default();
+    let paste_at = |time: f64| {
+        let mut r = egui::RawInput { events: vec![egui::Event::Paste("x".into())], time: Some(time), ..Default::default() };
+        clipboard_keys(&ctx, false, &mut r);
+        r.events.iter().filter(|e| matches!(e, egui::Event::Key { key: Key::V, pressed: true, .. })).count()
+    };
+    let mut r = egui::RawInput { events: vec![egui::Event::ModifiersChanged(Modifiers::COMMAND)], time: Some(0.0), ..Default::default() };
+    clipboard_keys(&ctx, false, &mut r);
+    assert_eq!(paste_at(0.0), 1, "the first press fires");
+    // The hold: a long initial delay, then quick repeats for much longer than that delay.
+    let repeats: usize = (0..200).map(|i| paste_at(0.6 + f64::from(i) * 0.03)).sum();
+    assert_eq!(repeats, 0, "a hold's repeats add nothing");
+    // A tap after the hold's last repeat and a pause, with ⌘ never released.
+    assert_eq!(paste_at(20.0), 1, "a second tap after a pause fires again");
+    assert_eq!(paste_at(20.03), 0, "and its own repeats add nothing");
+}
+
+/// #21320: a key typed in a text field is a real key event like any other: it ends the hold the
+/// last fire ran for, so a paste outside the field afterwards is a fresh press, not a repeat.
+#[test]
+fn a_key_typed_in_a_text_field_rearms_the_held_shortcut() {
+    let ctx = egui::Context::default();
+    let cmd = Modifiers::COMMAND;
+    let paste = || egui::Event::Paste("x".into());
+    let presses = |r: &egui::RawInput, k| r.events.iter().filter(|e| matches!(e, egui::Event::Key { key, pressed: true, .. } if *key == k)).count();
+    // A paste outside the field runs; its auto-repeat adds nothing while the hold lasts.
+    let mut r = egui::RawInput { events: vec![egui::Event::ModifiersChanged(cmd), paste(), paste()], ..Default::default() };
+    clipboard_keys(&ctx, false, &mut r);
+    assert_eq!(presses(&r, Key::V), 1, "one paste per hold");
+    // The user types in a text field while ⌘ stays held.
+    let mut r = egui::RawInput {
+        events: vec![egui::Event::Key { key: Key::A, physical_key: None, pressed: true, repeat: false, modifiers: cmd }],
+        ..Default::default()
+    };
+    clipboard_keys(&ctx, true, &mut r);
+    // ⌘ never changed: the next paste outside the field is a fresh press, not the hold's repeat.
+    let mut r = egui::RawInput { events: vec![paste()], ..Default::default() };
+    clipboard_keys(&ctx, false, &mut r);
+    assert_eq!(presses(&r, Key::V), 1, "a key typed in a text field re-arms the next paste");
+}
+
+/// #21320 end to end: holding Ctrl+V pastes one layer, not one per auto-repeat. The repeats of
+/// the held shortcut arrive as more Paste events with no key event between them.
+#[test]
+fn a_held_paste_key_pastes_one_layer() {
+    let mut h = app_harness(PhotocraftApp::new(photocraft_engine::Session::new(), Default::default()));
+    h.state_mut().session.execute("file.new", json!({"width": 64, "height": 64})).unwrap();
+    h.state_mut().session.execute("select.rect", json!({"x": 0, "y": 0, "width": 8, "height": 8})).unwrap();
+    h.state_mut().session.execute("edit.copy", json!({})).unwrap();
+    let (layers, history) = {
+        let st = h.state().session.active().unwrap();
+        (st.doc.layers.len(), st.history.past_len())
+    };
+    h.run_steps(2);
+    // The hold: ⌘ down, then the paste event and the auto-repeats that follow it.
+    h.event(egui::Event::ModifiersChanged(Modifiers::COMMAND));
+    for _ in 0..6 {
+        h.event(egui::Event::Paste(String::new()));
+        h.run_steps(1);
+    }
+    h.run_steps(3);
+    let st = h.state().session.active().unwrap();
+    assert_eq!(st.doc.layers.len(), layers + 1, "one paste, not one per repeat");
+    assert_eq!(st.history.past_len(), history + 1, "one undo step");
+}
