@@ -88,6 +88,8 @@ fn several_layers_use_unfiltered_pixels_for_each_smart_object() {
 
     app.background_jobs = true;
     let ctx = app.ctx().clone();
+    assert_eq!(super::begin_warp(&mut app, &ctx).unwrap_err(), super::WARP_ONE_LAYER);
+    assert!(app.transform_preparing.is_none() && app.ui.transform.is_none());
     begin(&mut app, &ctx).unwrap();
     assert!(app.transform_preparing.is_some(), "filtered layers are composited on a worker");
     assert!(app.ui.transform.is_none());
@@ -232,4 +234,18 @@ fn a_large_source_with_a_small_filtered_cache_prepares_in_background() {
     app.session.cancel_job(job);
     super::land_jobs(&mut app);
     assert!(app.transform_preparing.is_none());
+}
+
+#[test]
+fn warp_started_from_controls_uses_the_unfiltered_texture_frame() {
+    let mut app = app_with_square(128, Rect::new(16, 16, 36, 36));
+    app.session.execute("layer.smartObjects.convertToSmartObject", json!({})).unwrap();
+    app.session.execute("filter.other.offset", json!({"horizontal": 40, "undefinedAreas": "transparent"})).unwrap();
+    let ctx = app.ctx().clone();
+    super::begin_from_controls(&mut app, &ctx).unwrap();
+    super::begin_warp(&mut app, &ctx).unwrap();
+    super::super::preview::finish_preview(&mut app, &ctx, true);
+    let frame = open(&app).placed.unwrap().frame;
+    assert_eq!(super::session_warp(&app).warp.bounds, [frame.x0, frame.y0, frame.x1, frame.y1]);
+    assert_eq!(preview_color(&app, [20, 26]), egui::Color32::RED);
 }

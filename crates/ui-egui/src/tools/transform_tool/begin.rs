@@ -472,19 +472,23 @@ fn warp_refusal(app: &PhotocraftApp) -> Option<&'static str> {
     if !t.layers.is_empty() { Some(WARP_ONE_LAYER) } else { moves_group(app, t).then_some(WARP_GROUP) }
 }
 
-/// Would [`begin`] box the active group as one layer? Asked before it runs: a large layer's box
-/// opens only when its preparing job lands, too late for [`warp_refusal`].
-fn opens_group_box(app: &PhotocraftApp) -> bool {
+/// Reject unsupported boxes before a deferred command can report success. Paths
+/// and lone masks or channels take precedence over the layer selection in begin_with.
+fn opening_warp_refusal(app: &PhotocraftApp) -> Option<&'static str> {
     if crate::vector_ui::free_transform_path(app).is_some() {
-        return false;
+        return None;
     }
+    let st = app.session.active()?;
+    let id = st.active_layer?;
     let target = crate::canvas::paint_target(app);
-    let Some(st) = app.session.active() else { return false };
-    let Some(id) = st.active_layer else { return false };
+    if photocraft_engine::transform_cmds::lone_target(&st.doc, Some(id), &json!({ "target": target })).ok()?.is_some() {
+        return None;
+    }
     let targets = photocraft_engine::transform_cmds::box_targets(&st.doc, &photocraft_engine::transform_cmds::selection_targets(st));
-    targets == [id]
-        && photocraft_engine::transform_cmds::lone_target(&st.doc, Some(id), &json!({ "target": target })).is_ok_and(|t| t.is_none())
-        && st.doc.layer(id).is_some_and(|l| matches!(l.content, LayerContent::Group(_)))
+    if targets != [id] {
+        return Some(WARP_ONE_LAYER);
+    }
+    matches!(st.doc.layer(id)?.content, LayerContent::Group(_)).then_some(WARP_GROUP)
 }
 
 /// Free Transform on a copy (⌥⌘T, no menu item): duplicates the active layer (with a selection,
@@ -829,8 +833,8 @@ pub fn begin_warp(app: &mut PhotocraftApp, ctx: &egui::Context) -> Result<(), St
         return Err(why.into());
     }
     if app.ui.transform.is_none() {
-        if opens_group_box(app) {
-            return Err(WARP_GROUP.into());
+        if let Some(why) = opening_warp_refusal(app) {
+            return Err(why.into());
         }
         begin(app, ctx)?;
         if let Some(preparing) = app.transform_preparing.as_mut() {
@@ -871,7 +875,9 @@ pub fn enter_warp(app: &mut PhotocraftApp, ctx: &egui::Context) {
         return enter_type_warp(app, ctx);
     }
     let existing = app.session.active().and_then(|d| d.doc.layer(LayerId(layer)).and_then(photocraft_engine::warp_cmds::smart_warp_doc_space));
-    if untouched && existing.is_some() {
+    // A controls gesture opens the box before its pixels arrive. Installing the
+    // unfiltered texture may change its frame, which the mesh must use even after a move.
+    if (untouched && existing.is_some()) || moves_kind(app, t, |c| matches!(c, LayerContent::Smart(sm) if has_rendered_smart_filters(sm))) {
         finish_preview(app, ctx, true);
     }
     // Back into Warp mode after leaving it: the texels it showed are kept.
