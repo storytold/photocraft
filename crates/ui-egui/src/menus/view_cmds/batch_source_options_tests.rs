@@ -232,6 +232,25 @@ fn driving_the_source_options_over_the_control_channel_gives_the_values_the_mous
     assert_eq!(field(&typed, typed_id, "suppressOpenOptions"), Some(json!(true)));
 }
 
+/// The Source rows take over the control channel only what their controls can hold: a tick is true or
+/// false and the folder is text. Anything else is refused where it is written, so it never waits in
+/// the form for OK to carry it to the engine.
+#[test]
+fn the_source_rows_refuse_values_their_controls_cannot_hold() {
+    let mut h = harness(0, Arc::new(ScriptedFiles::new()));
+    let id = open(&mut h);
+    for key in &KEYS[1..] {
+        for wrong in [json!("true"), json!(1), json!(null)] {
+            assert!(set(&mut h, id, key, wrong.clone()).is_err(), "{key}: {wrong} is not a tick");
+        }
+        assert!(field(&h, id, key).is_none(), "{key}: a refused value leaves nothing behind");
+        set(&mut h, id, key, json!(false)).unwrap();
+        assert_eq!(field(&h, id, key), Some(json!(false)), "{key}: false is still taken");
+    }
+    assert!(set(&mut h, id, "input", json!(7)).is_err(), "the folder is a path, not a number");
+    assert!(field(&h, id, "input").is_none());
+}
+
 /// Source Opened Files: no Choose…, no path label, no check boxes, and none of their values in what
 /// the command gets.
 #[test]

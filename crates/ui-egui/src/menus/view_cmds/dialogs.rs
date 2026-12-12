@@ -796,6 +796,12 @@ fn batch_folder_row(app: &PhotocraftApp) -> Param {
     // `ui.set` between the Source switch and OK would otherwise put `input` back with no draw to clear
     // it, and the form sends a folder it does not show.
     .enabled_when("source", "folder")
+    // A custom row stores whatever it is given; the folder the run reads is a path.
+    .on_set(|fields, key, value| {
+        let Value::String(path) = value else { return Err(format!("{key} must be text")) };
+        fields.set(key, FieldValue::Text(path));
+        Ok(())
+    })
 }
 
 /// One Batch Source check box: its own row and its own key, so a box nobody ticked is no value at all,
@@ -813,6 +819,13 @@ fn batch_check_row(key: &'static str, caption: &'static str) -> Param {
     })
     .full_width()
     .visible_when("source", "folder")
+    // A custom row stores whatever it is given: a `ui.set` of anything but true or false is refused here,
+    // as the check row it replaces refused it, and not only by the engine once OK sends it.
+    .on_set(|fields, key, value| {
+        let Value::Bool(on) = value else { return Err(format!("{key} must be true or false")) };
+        fields.set(key, FieldValue::Bool(on));
+        Ok(())
+    })
 }
 
 /// A Choose… pick nobody will read is forgotten, the way the application's own Browse route forgets a
@@ -988,7 +1001,21 @@ fn batch_form(app: &PhotocraftApp, dir: &str, recorded: Option<&Value>) -> Optio
 }
 
 /// The keys the Batch form's own rows hold.
-const BATCH_FORM_KEYS: [&str; 10] = ["set", "action", "source", "input", "includeSubfolders", "output", "format", "naming", "startingSerial", "quality"];
+const BATCH_FORM_KEYS: [&str; 13] = [
+    "set",
+    "action",
+    "source",
+    "input",
+    "overrideOpen",
+    "includeSubfolders",
+    "suppressOpenOptions",
+    "suppressWarnings",
+    "output",
+    "format",
+    "naming",
+    "startingSerial",
+    "quality",
+];
 
 const BATCH_ERRORS: &str = "__batchErrors";
 const BATCH_LOG_PICK: &str = "batch.errorLog";
