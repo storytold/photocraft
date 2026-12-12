@@ -337,6 +337,8 @@ pub(crate) fn params(app: &mut PhotocraftApp, command: &str, spec: &str) -> Vec<
         assign_profile_defaults(app, &mut listed);
         listed.get("__profiles").and_then(Value::as_array).into_iter().flatten().filter_map(Value::as_str).map(str::to_owned).collect::<Vec<_>>()
     });
+    // Assign Profile opens on the document's own profile (#14233): a profile the menu does not list is added as an entry.
+    let own_profile = (command == "edit.assignProfile").then(|| assign_profile_open(app)).flatten();
     let installed = photocraft_engine::installed_profiles::installed();
     let mut list: Vec<Param> = Param::parse_list(&documents_as_text(spec))
         .into_iter()
@@ -417,6 +419,9 @@ pub(crate) fn params(app: &mut PhotocraftApp, command: &str, spec: &str) -> Vec<
                     && let Some(allowed) = &allowed
                 {
                     options.retain(|(id, _)| allowed.contains(id));
+                    if let Some(AssignOpen { id, description: Some(description) }) = &own_profile {
+                        options.push((id.clone(), Label::from(description.clone())));
+                    }
                 }
             }
             // Find What / Change To stop at 255 characters (#18269).
@@ -427,7 +432,8 @@ pub(crate) fn params(app: &mut PhotocraftApp, command: &str, spec: &str) -> Vec<
             if matches!(p.kind, ParamKind::Text { .. }) {
                 p = p.not_remembered();
             }
-            if document_derived(command, &p.key) {
+            // The document's own profile wins over the one last confirmed in another document (#14233).
+            if document_derived(command, &p.key) || (command == "edit.assignProfile" && p.key == "profile" && assign_profile_measured(app)) {
                 p = p.not_remembered();
             }
             // Global Light's Altitude takes whole degrees, as its Angle does (#14980).
@@ -606,6 +612,11 @@ fn command_defaults(app: &PhotocraftApp, command: &str, params: &[Param]) -> Map
     }
     if command == "type.warpText" {
         warp_defaults(app, &mut map);
+    }
+    if command == "edit.assignProfile"
+        && let Some(open) = assign_profile_open(app)
+    {
+        map.insert("profile".into(), json!(open.id));
     }
     // Photoshop's Pattern Name dialog starts from the name the pattern would get anyway.
     if command == "edit.definePattern" {
@@ -1272,6 +1283,65 @@ fn assign_profile_defaults(app: &PhotocraftApp, fields: &mut Map<String, Value>)
         fields.insert("profile".into(), json!("working"));
     }
     fields.insert("__profiles".into(), json!(allowed));
+}
+
+/// What the Assign Profile menu opens on: the choice that is the document's current tag.
+struct AssignOpen {
+    /// The menu entry to select.
+    id: String,
+    /// The entry's label when the menu does not list it yet (a profile only the document carries).
+    description: Option<String>,
+}
+
+/// Whether the active document is one whose opening choice is specified (#14233). Duotone and
+/// 32-bit Gray documents are not: they keep the remembered choice they always opened on.
+fn assign_profile_measured(app: &PhotocraftApp) -> bool {
+    use photocraft_engine::color_cmds::mode_space;
+    app.session.active().is_some_and(|st| {
+        let doc = &st.doc;
+        let gray_32 = mode_space(doc.mode) == craft::cms::ColorSpace::Gray && doc.depth == photocraft_doc::SampleType::F32;
+        doc.mode != photocraft_doc::ColorMode::Duotone && !gray_32
+    })
+}
+
+/// The entry Assign Profile opens on, so OK at once keeps the document's profile (#14233): `none`
+/// for an untagged document, `working` for one tagged with its colour model's working space, else
+/// the listed profile with the same description and colours, else a `document` entry for the
+/// embedded one. `None` for a document whose opening is not specified (see
+/// [`assign_profile_measured`]).
+fn assign_profile_open(app: &PhotocraftApp) -> Option<AssignOpen> {
+    use photocraft_engine::color_cmds::{mode_space, profile_from_bytes};
+    if !assign_profile_measured(app) {
+        return None;
+    }
+    let doc = &app.session.active()?.doc;
+    let space = mode_space(doc.mode);
+    let tagged = doc.icc_profile.as_ref().and_then(|bytes| profile_from_bytes(bytes).ok()).filter(|p| p.color_space == space);
+    let Some(tagged) = tagged else { return Some(AssignOpen { id: "none".into(), description: None }) };
+    // The same description is not enough: two profiles can share one and differ in colours.
+    let working = app.session.color().working(doc.mode);
+    if working.description == tagged.description && working.same_colors(&tagged) {
+        return Some(AssignOpen { id: "working".into(), description: None });
+    }
+    let spec = photocraft_engine::commands::find("edit.assignProfile")?;
+    let builtin = Param::parse_list(spec.params).into_iter().filter(|p| p.key == "profile").flat_map(|p| match p.kind {
+        ParamKind::Choice { options, .. } => options.into_iter().map(|(id, _)| id).collect::<Vec<_>>(),
+        _ => Vec::new(),
+    });
+    let installed = photocraft_engine::installed_profiles::installed().into_iter().filter(|i| i.is_destination() && i.color_space == space).map(|i| i.path);
+    let same = |id: &String| {
+        !matches!(id.as_str(), "none" | "working")
+            && app
+                .session
+                .color()
+                .resolve(id, Some(doc), None)
+                .is_ok_and(|p| p.color_space == space && p.description == tagged.description && p.same_colors(&tagged))
+    };
+    let listed = builtin.chain(installed).find(same);
+    Some(match listed {
+        Some(id) => AssignOpen { id, description: None },
+        None => AssignOpen { id: "document".into(), description: Some(tagged.description.clone()) },
+    })
 }
 
 /// Arbitrary rotation starts at the angle that straightens the ruler line, when there is one.
