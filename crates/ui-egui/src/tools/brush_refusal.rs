@@ -144,7 +144,7 @@ pub fn alert(app: &PhotocraftApp, tool: Tool, hidden: bool) -> Option<String> {
     if hidden && matches!(tool, Tool::ColorReplacement | Tool::Dodge) && !pixels_target(&target) {
         return None;
     }
-    if hidden && tool == Tool::ArtHistoryBrush && !pixels_target(&target) && !mask_target(&target) {
+    if hidden && tool == Tool::ArtHistoryBrush && !pixels_target(&target) && !(mask_target(&target) && art_history_mask_measured(app)) {
         return None;
     }
     // In the cases measured for #18505 the Art History Brush's 16-bit alert outranks the hidden, Lock All and group
@@ -196,6 +196,13 @@ pub(crate) fn pixels_target(target: &serde_json::Value) -> bool {
     }
 }
 
+/// Whether the active layer's raster mask takes the Art History Brush's measured alerts (#18337): an enabled mask on a
+/// layer that is not a group.
+fn art_history_mask_measured(app: &PhotocraftApp) -> bool {
+    let Some(st) = app.session.active() else { return false };
+    st.active_layer.and_then(|id| st.doc.layer(id)).is_some_and(photocraft_engine::hidden_target::art_history_mask_measured)
+}
+
 /// Whether `target` is the active layer's mask thumbnail (`"mask"`), not a filter mask or channel.
 pub(crate) fn mask_target(target: &serde_json::Value) -> bool {
     target.as_str() == Some("mask")
@@ -224,7 +231,7 @@ fn layer_refusal(app: &PhotocraftApp, tool: Tool) -> Option<&'static str> {
     let target = crate::canvas::paint_target(app);
     if target != json!("pixels") {
         // Lock All protects the mask; pixel, transparency and position locks do not.
-        let mask = matches!(tool, Tool::Brush | Tool::ArtHistoryBrush) && mask_target(&target);
+        let mask = mask_target(&target) && (tool == Tool::Brush || (tool == Tool::ArtHistoryBrush && art_history_mask_measured(app)));
         (mask && st.doc.effective_locks(layer.id).all).then_some(LOCKED)
     } else if layer.is_group() {
         Some(GROUP)
