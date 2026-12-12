@@ -32,6 +32,8 @@ pub(crate) struct AnalysisTools {
     /// The document's points as the framework's collection, which the sampler pass borrows. It is rebuilt from the
     /// document at every pass (`tool`); it is storage for that borrow, not state.
     samplers: ColorSamplers,
+    /// Where a Color Sampler drag began, for its Shift axis lock (#11730).
+    shift: SamplerShift,
     count: CountTool,
     note: NoteTool,
 }
@@ -43,6 +45,7 @@ impl Default for AnalysisTools {
             scale: ScaleRuler::default(),
             sampler: ColorSamplerTool::new(),
             samplers: ColorSamplers::new(),
+            shift: SamplerShift::default(),
             count: CountTool::default(),
             note: NoteTool::default(),
         }
@@ -148,7 +151,7 @@ fn ruler_line(app: &PhotocraftApp) -> Option<RulerLine> {
 /// The tool of `Tool::{Ruler, ColorSampler, Count, Note}` for one pass.
 pub(crate) fn tool<'a>(scope: &'a ToolScope<'a>, state: &'a mut AnalysisTools, host: CanvasHost) -> FamilyTool<'a> {
     let tool = scope.with_app(|app| app.ui.tool);
-    let AnalysisTools { ruler, scale, sampler, samplers, count, note } = state;
+    let AnalysisTools { ruler, scale, sampler, samplers, shift, count, note } = state;
     match tool {
         Tool::Ruler if scope.with_app(|app| scale_ruler_on(app, host)) => Box::new(scale.tool.pass(scale.line)),
         Tool::Ruler => {
@@ -161,7 +164,7 @@ pub(crate) fn tool<'a>(scope: &'a ToolScope<'a>, state: &'a mut AnalysisTools, h
             Some((built, size)) => {
                 *samplers = built;
                 let samplers: &'a ColorSamplers = samplers;
-                Box::new(SamplerTool { inner: sampler.pass(samplers, size) })
+                Box::new(SamplerTool { inner: sampler.pass(samplers, size), samplers, size, shift })
             }
             None => Box::new(NoTool),
         },
@@ -174,12 +177,44 @@ pub(crate) fn tool<'a>(scope: &'a ToolScope<'a>, state: &'a mut AnalysisTools, h
     }
 }
 
-/// The Color Sampler tool with ⌘ (Ctrl off the Mac) as the reference application has it (#11731): a plain ⌘ press on
-/// a point carries the point as a plain press does, and off a point the press, the hover and the cursor are the
-/// temporary Move tool's (the layer moves). ⌘ with Alt or Shift is not measured and stays the Move tool's, as the
-/// Eyedropper's ⌘ press does (#11749).
+/// A Color Sampler drag's start, for the Shift axis lock (#11730).
+#[derive(Default)]
+pub(crate) struct SamplerShift {
+    /// Where the press of the running drag was, in document units.
+    press: Option<[f64; 2]>,
+    /// The point whose row or column the Shift drag keeps: the dragged sampler's own stored position, or for a new
+    /// point the press.
+    anchor: [f64; 2],
+}
+
+/// Where a Color Sampler drag at `p` puts its point. With Shift the drag keeps to its dominant axis, the larger of
+/// its horizontal and vertical distance from `press`: the point keeps the `anchor`'s row or column. Equal distances
+/// stay free, as without Shift.
+fn shift_target(press: [f64; 2], anchor: [f64; 2], p: [f64; 2]) -> [f64; 2] {
+    let (dx, dy) = ((p[0] - press[0]).abs(), (p[1] - press[1]).abs());
+    if dx > dy {
+        [p[0], anchor[1]]
+    } else if dy > dx {
+        [anchor[0], p[1]]
+    } else {
+        p
+    }
+}
+
+/// The framework's Color Sampler pass with the reference application's modifiers.
+///
+/// ⌘ (Ctrl off the Mac, #11731): a plain ⌘ press on a point carries the point as a plain press does, and off a point
+/// the press, the hover and the cursor are the temporary Move tool's (the layer moves). ⌘ with Alt or Shift is not
+/// measured and stays the Move tool's, as the Eyedropper's ⌘ press does (#11749).
+///
+/// Shift (#11730): a drag with Shift reaches the pass at the point held to a horizontal or vertical line, for an
+/// existing point and for a new one. Whether the drag ends on or off the document is still decided by the pointer
+/// itself, so a Shift drag off the document removes the point and places none, as without Shift.
 struct SamplerTool<'a> {
     inner: ColorSamplerPass<'a>,
+    samplers: &'a ColorSamplers,
+    size: [u32; 2],
+    shift: &'a mut SamplerShift,
 }
 
 impl SamplerTool<'_> {
@@ -193,26 +228,57 @@ impl SamplerTool<'_> {
         let pointer = cx.pointer.as_ref()?;
         self.inner.hit(cx, pointer.pos)
     }
+
+    /// `pointer` moved to the constrained point when Shift is held and a drag is running.
+    fn constrained(&self, pointer: &ToolPointer, cx: &ToolContext<'_>) -> ToolPointer {
+        let (Some(press), true) = (self.shift.press, pointer.mods.shift) else { return *pointer };
+        let (Some(space), Some(raw)) = (cx.space(), doc_at(cx, pointer.pos)) else { return *pointer };
+        let inside = (0.0..f64::from(self.size[0])).contains(&raw[0]) && (0.0..f64::from(self.size[1])).contains(&raw[1]);
+        if !inside {
+            return *pointer;
+        }
+        let to = shift_target(press, self.shift.anchor, raw);
+        let mut moved = *pointer;
+        // An equal-distance diagonal stays free, where the pointer is. A row or column goes to the centre of the pixel
+        // it falls in: the stored point is a pixel's top-left corner (a whole number), which the screen round trip can
+        // bring out just under itself, into the pixel before.
+        if to != raw {
+            let [x, y] = pixel_centre(to);
+            moved.pos = space.view.to_screen(Point::new(x, y));
+        }
+        moved
+    }
 }
 
 impl CanvasTool for SamplerTool<'_> {
     fn press(&mut self, pointer: &ToolPointer, cx: &mut ToolContext<'_>) -> ToolAction {
+        let hit_index = self.inner.hit(cx, pointer.pos);
         // Off a point a ⌘ press is the Move stand-in's.
-        if Self::command(pointer.mods) && self.inner.hit(cx, pointer.pos).is_none() {
+        if Self::command(pointer.mods) && hit_index.is_none() {
+            self.shift.press = None;
             return ToolAction::Ignored;
         }
-        self.inner.press(pointer, cx)
+        let at = doc_at(cx, pointer.pos);
+        let hit = hit_index.and_then(|i| self.samplers.points().get(i).copied());
+        let action = self.inner.press(pointer, cx);
+        self.shift.press = at.filter(|_| action == ToolAction::Claimed);
+        self.shift.anchor = hit.or(at).unwrap_or_default();
+        action
     }
 
     fn drag(&mut self, pointer: &ToolPointer, cx: &mut ToolContext<'_>) {
-        self.inner.drag(pointer, cx);
+        let pointer = self.constrained(pointer, cx);
+        self.inner.drag(&pointer, cx);
     }
 
     fn release(&mut self, pointer: &ToolPointer, cx: &mut ToolContext<'_>) {
-        self.inner.release(pointer, cx);
+        let pointer = self.constrained(pointer, cx);
+        self.shift.press = None;
+        self.inner.release(&pointer, cx);
     }
 
     fn cancel(&mut self, reason: CancelReason, cx: &mut ToolContext<'_>) {
+        self.shift.press = None;
         self.inner.cancel(reason, cx);
     }
 
@@ -242,6 +308,12 @@ impl CanvasTool for SamplerTool<'_> {
     fn command_form(&self) -> ToolPath {
         self.inner.command_form()
     }
+}
+
+/// The point the Color Sampler tool is carrying, as the marks draw it.
+#[cfg(test)]
+pub(super) fn carried_sampler(app: &PhotocraftApp) -> Option<[f64; 2]> {
+    app.canvas_tools.analysis.sampler.carried().map(|c| c.at)
 }
 
 /// Turns the events the tools reported into engine commands, in order.
