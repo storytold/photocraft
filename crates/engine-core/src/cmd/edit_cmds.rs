@@ -722,17 +722,42 @@ fn paste(s: &mut Session, p: &Value, in_place: bool) -> Result<Value> {
 /// The `lnk` records of `copies` that `dest` doesn't hold yet: what landing copied smart objects
 /// there must add so the ones naming a PSD-embedded linked file keep their contents (#3584, #16933).
 pub(crate) fn linked_to_land(dest: &Document, copies: &Document, verb: &str) -> Result<Vec<photocraft_doc::PsdGlobalBlock>> {
-    let mut linked = Vec::new();
-    for (signature, key, data) in copies.metadata.psd_global_blocks.iter().filter(|(_, k, _)| matches!(k, b"lnk2" | b"lnk3" | b"lnkD" | b"lnkE")) {
-        if dest.metadata.psd_global_blocks.iter().any(|(_, dk, dd)| dk == key && std::sync::Arc::ptr_eq(dd, data)) {
-            continue;
+    use std::collections::{HashMap, HashSet};
+    use std::sync::Arc;
+
+    let is_lnk = |k: &[u8; 4]| matches!(k, b"lnk2" | b"lnk3" | b"lnkD" | b"lnkE");
+    let source = copies
+        .metadata
+        .psd_global_blocks
+        .iter()
+        .filter(|(_, k, data)| is_lnk(k) && !dest.metadata.psd_global_blocks.iter().any(|(_, dk, dd)| dk == k && Arc::ptr_eq(dd, data)));
+    let no_memory = || EngineError::Other(format!("not enough memory to {verb} smart-object source records"));
+    let mut lengths = HashSet::new();
+    // Only equally long raw records can match. In particular, a normal paste has no linked
+    // blocks and need not hash any destination file bytes.
+    for (_, _, data) in source.clone() {
+        for record in photocraft_io::linked::records(data) {
+            lengths.try_reserve(1).map_err(|_| no_memory())?;
+            lengths.insert(record.len());
         }
-        // The clipboard may contain a subset of a destination block. Compare complete records,
-        // so copying one layer in the same document does not duplicate large embedded files.
-        let missing = photocraft_io::linked::select_items(data, &|_, raw| {
-            !dest.metadata.psd_global_blocks.iter().any(|(_, dk, dd)| dk == key && photocraft_io::linked::contains_item(dd, raw))
-        })
-        .map_err(|e| EngineError::Other(format!("Could not {verb} smart-object contents: {e}; the document was not changed")))?;
+    }
+    let mut present: HashMap<[u8; 4], HashSet<&[u8]>> = HashMap::new();
+    if !lengths.is_empty() {
+        for (_, key, data) in dest.metadata.psd_global_blocks.iter().filter(|(_, k, _)| is_lnk(k)) {
+            present.try_reserve(1).map_err(|_| no_memory())?;
+            let set = present.entry(*key).or_default();
+            for record in photocraft_io::linked::records(data).filter(|r| lengths.contains(&r.len())) {
+                set.try_reserve(1).map_err(|_| no_memory())?;
+                set.insert(record);
+            }
+        }
+    }
+
+    let mut linked = Vec::new();
+    for (signature, key, data) in source {
+        // Compare complete records, not just IDs: bytes and block key must both match.
+        let missing = photocraft_io::linked::select_items(data, &|_, raw| !present.get(key).is_some_and(|set| set.contains(raw)))
+            .map_err(|e| EngineError::Other(format!("Could not {verb} smart-object contents: {e}; the document was not changed")))?;
         let missing = missing.map(std::sync::Arc::new).unwrap_or_else(|| data.clone());
         if !missing.is_empty() {
             linked.try_reserve(1).map_err(|_| EngineError::Other(format!("not enough memory to {verb} smart-object source records")))?;
