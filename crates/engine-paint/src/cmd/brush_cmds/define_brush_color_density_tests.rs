@@ -60,7 +60,7 @@ fn sgray_matches_six_literal_density_targets_and_alpha_selection_controls() {
     assert_eq!(half_red, explicit_over_white);
 }
 
-use super::{GrayTile, Session, TipShape, json};
+use super::{EMPTY_BRUSH_AREA, GrayTile, Session, TipShape, json};
 
 const COMMANDS: [&str; 2] = ["brush.defineFromSelection", "edit.defineBrushPreset"];
 
