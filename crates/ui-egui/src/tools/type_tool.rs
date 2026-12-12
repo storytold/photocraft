@@ -163,6 +163,9 @@ mod shift_click_while_editing_tests;
 #[cfg(test)]
 mod special_modes_overlay_tests;
 
+#[cfg(test)]
+mod mixed_colour_swatch_tests;
+
 /// Enter Type mode with the byte range returned by the engine selected. A search is a view
 /// operation, so opening the selection does not re-render an imported type layer or add history.
 pub(crate) fn select_find_match(app: &mut PhotocraftApp, id: LayerId, range: std::ops::Range<usize>) -> Option<(String, usize, usize)> {

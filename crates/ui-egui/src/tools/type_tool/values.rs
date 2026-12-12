@@ -635,10 +635,13 @@ pub(crate) fn follow_family(app: &mut PhotocraftApp, preview: Preview<String>, r
     }
 }
 
-/// Opens the text colour picker for a colour well click; `None` (a mixed swatch) starts from the foreground.
+/// The colour a mixed well opens the picker at: white, the reference application's start for a target whose
+/// characters differ (#19548). The picked colour then replaces the mixed one on every targeted character.
+const MIXED_PICKER_START: [f32; 3] = [1.0, 1.0, 1.0];
+
+/// Opens the text colour picker for a colour well click; `None` (a mixed swatch) starts at [`MIXED_PICKER_START`].
 pub(crate) fn pick_color(app: &mut PhotocraftApp, rgb: Option<[f32; 3]>) {
-    let f = app.session.tools.foreground;
-    let _ = open_color_picker(app, rgb.unwrap_or([f[0], f[1], f[2]]));
+    let _ = open_color_picker(app, rgb.unwrap_or(MIXED_PICKER_START));
 }
 
 #[cfg(test)]
