@@ -10,13 +10,11 @@
 
 use super::*;
 
-fn destination_dir(name: &str) -> String {
-    static NEXT: std::sync::atomic::AtomicUsize = std::sync::atomic::AtomicUsize::new(0);
-    let id = NEXT.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
-    let d = std::env::temp_dir().join(format!("photocraft-batch-destination-{}-{name}-{id}", std::process::id()));
-    let _ = std::fs::remove_dir_all(&d);
-    std::fs::create_dir_all(&d).unwrap();
-    d.to_string_lossy().into_owned()
+/// A fresh folder for one test, and its path; the folder goes when the guard drops.
+fn destination_dir(name: &str) -> (tempfile::TempDir, String) {
+    let d = tempfile::Builder::new().prefix(&format!("photocraft-batch-destination-{name}-")).tempdir().unwrap();
+    let path = d.path().to_string_lossy().into_owned();
+    (d, path)
 }
 
 /// A solid-colour PNG written to `dir`, and its path.
@@ -36,7 +34,7 @@ fn top_left_pixel(doc: &Document) -> [f32; 4] {
 /// reference application shows every file on a tab, changed, with nothing written.
 #[test]
 fn batch_destination_none_opens_every_folder_file_and_writes_nothing() {
-    let dir = destination_dir("none-open");
+    let (_guard, dir) = destination_dir("none-open");
     let a = source_png(&dir, "a.png", "#ff0000");
     let b = source_png(&dir, "b.png", "#00ff00");
     let bytes_a = std::fs::read(&a).unwrap();
@@ -61,7 +59,7 @@ fn batch_destination_none_opens_every_folder_file_and_writes_nothing() {
 /// its history as one state, and Undo takes the step back without touching the file.
 #[test]
 fn batch_destination_none_leaves_each_opened_file_changed_with_the_step_in_its_history() {
-    let dir = destination_dir("none-changed");
+    let (_guard, dir) = destination_dir("none-changed");
     let a = source_png(&dir, "a.png", "#ff0000");
     let bytes = std::fs::read(&a).unwrap();
     let mut s = crate::session();
@@ -84,7 +82,7 @@ fn batch_destination_none_leaves_each_opened_file_changed_with_the_step_in_its_h
 /// document keeps its changed mark, as it does for Opened Files without an output folder.
 #[test]
 fn batch_destination_none_with_an_action_save_step_writes_no_file() {
-    let dir = destination_dir("none-save-step");
+    let (_guard, dir) = destination_dir("none-save-step");
     let a = source_png(&dir, "a.png", "#ff0000");
     let bytes = std::fs::read(&a).unwrap();
     let mut s = crate::session();
@@ -103,7 +101,7 @@ fn batch_destination_none_with_an_action_save_step_writes_no_file() {
 /// are played and nothing is written for them.
 #[test]
 fn batch_destination_none_on_opened_files_writes_nothing_and_leaves_them_changed() {
-    let dir = destination_dir("none-open-source");
+    let (_guard, dir) = destination_dir("none-open-source");
     let a = source_png(&dir, "a.png", "#ff0000");
     let mut s = crate::session();
     open_bytes_as(&mut s, "a.png", &std::fs::read(&a).unwrap(), None, Some(a.clone())).unwrap();
@@ -123,10 +121,10 @@ fn batch_destination_none_on_opened_files_writes_nothing_and_leaves_them_changed
 /// meaning for are refused instead of silently doing something else.
 #[test]
 fn batch_destination_none_refuses_the_recorded_folder_open_options() {
-    let dir = destination_dir("none-recorded-options");
+    let (_guard, dir) = destination_dir("none-recorded-options");
     let a = source_png(&dir, "a.png", "#ff0000");
     let mut s = crate::session();
-    for extra in [json!({"overrideOpen": true}), json!({"suppressOpenOptions": true}), json!({"suppressWarnings": true}), json!({"includeNonImages": true})] {
+    for extra in [json!({"overrideOpen": true}), json!({"suppressOpenOptions": true}), json!({"suppressWarnings": true})] {
         let mut p = json!({"input": [a.clone()], "destination": "none", "steps": []});
         for (key, value) in extra.as_object().unwrap() {
             p[key] = value.clone();
@@ -138,11 +136,34 @@ fn batch_destination_none_refuses_the_recorded_folder_open_options() {
     }
 }
 
+/// The dialog's Log Errors to File sends `includeNonImages`, and None keeps it: a folder's other
+/// file is listed as that input's error instead of refusing the whole run, and the images still play.
+#[test]
+fn batch_destination_none_logs_the_folder_files_that_are_not_images() {
+    let (_guard, dir) = destination_dir("none-non-images");
+    source_png(&dir, "a.png", "#ff0000");
+    let notes = join(&dir, "notes.txt");
+    std::fs::write(&notes, b"not an image").unwrap();
+    let mut s = crate::session();
+    let result = s
+        .execute(
+            "file.automate.batch",
+            json!({"input": dir.clone(), "destination": "none", "includeNonImages": true, "steps": [["image.adjustments.invert", {}]]}),
+        )
+        .unwrap();
+    let errors = result["errors"].as_array().unwrap();
+    assert!(errors.iter().any(|error| error["file"].as_str().is_some_and(|file| file.ends_with("notes.txt"))), "{result}");
+    assert!(errors.iter().all(|error| !error["file"].as_str().is_some_and(|file| file.ends_with("a.png"))), "{result}");
+    assert_eq!(result["documents"], json!(1), "the image still ran: {result}");
+    assert!(s.active().unwrap().is_dirty(), "and stays open, changed");
+    assert_eq!(std::fs::read_dir(&dir).unwrap().count(), 2, "nothing was written beside the two sources");
+}
+
 /// Destination None writes nothing, so an output folder would be a contradiction: the command
 /// refuses it rather than picking a destination out of the request.
 #[test]
 fn batch_destination_none_refuses_an_output_folder() {
-    let dir = destination_dir("none-output");
+    let (_guard, dir) = destination_dir("none-output");
     let a = source_png(&dir, "a.png", "#ff0000");
     let out = join(&dir, "out");
     let mut s = crate::session();
@@ -156,7 +177,7 @@ fn batch_destination_none_refuses_an_output_folder() {
 /// caller that names none keeps writing its copies.
 #[test]
 fn batch_destination_null_keeps_the_folder_default() {
-    let dir = destination_dir("null-default");
+    let (_guard, dir) = destination_dir("null-default");
     let a = source_png(&dir, "a.png", "#ff0000");
     let out = join(&dir, "out");
     std::fs::create_dir_all(&out).unwrap();
@@ -171,7 +192,7 @@ fn batch_destination_null_keeps_the_folder_default() {
 /// still needs its `output`, and without it still answers BadParams instead of opening files.
 #[test]
 fn batch_without_a_destination_still_requires_an_output_folder() {
-    let dir = destination_dir("no-destination");
+    let (_guard, dir) = destination_dir("no-destination");
     let a = source_png(&dir, "a.png", "#ff0000");
     let out = join(&dir, "out");
     std::fs::create_dir_all(&out).unwrap();
@@ -188,7 +209,7 @@ fn batch_without_a_destination_still_requires_an_output_folder() {
 /// and no document added to the session.
 #[test]
 fn batch_destination_folder_copies_and_opens_no_documents() {
-    let dir = destination_dir("explicit-folder");
+    let (_guard, dir) = destination_dir("explicit-folder");
     let a = source_png(&dir, "a.png", "#ff0000");
     let bytes = std::fs::read(&a).unwrap();
     let out = join(&dir, "out");
@@ -208,7 +229,7 @@ fn batch_destination_folder_copies_and_opens_no_documents() {
 /// nowhere: that is the half of the dropdown that already worked, pinned for the new default.
 #[test]
 fn batch_destination_save_and_close_still_overwrites_the_source() {
-    let dir = destination_dir("save-and-close");
+    let (_guard, dir) = destination_dir("save-and-close");
     let a = source_png(&dir, "a.png", "#ff0000");
     let bytes = std::fs::read(&a).unwrap();
     let mut s = crate::session();
@@ -224,7 +245,7 @@ fn batch_destination_save_and_close_still_overwrites_the_source() {
 /// Anything else is still a parameter error: the dropdown's three values are the whole set.
 #[test]
 fn batch_rejects_a_destination_that_is_not_none_folder_or_save_and_close() {
-    let dir = destination_dir("bad-destination");
+    let (_guard, dir) = destination_dir("bad-destination");
     let a = source_png(&dir, "a.png", "#ff0000");
     let mut s = crate::session();
     for bad in ["open", "None", "saveAndClose ", "inPlace"] {
@@ -238,7 +259,7 @@ fn batch_rejects_a_destination_that_is_not_none_folder_or_save_and_close() {
 /// the Log to File the run writes, while the input that did open stays on a tab, played.
 #[test]
 fn batch_destination_none_lists_an_unreadable_input_in_its_error_log() {
-    let dir = destination_dir("none-error-log");
+    let (_guard, dir) = destination_dir("none-error-log");
     let good = source_png(&dir, "good.png", "#ff0000");
     let corrupt = join(&dir, "corrupt.png");
     std::fs::write(&corrupt, b"not a PNG").unwrap();
@@ -271,7 +292,7 @@ fn batch_destination_none_lists_an_unreadable_input_in_its_error_log() {
 /// action must not play on the tabs the user already had open (#13659 review).
 #[test]
 fn batch_destination_none_on_an_empty_folder_runs_nothing_on_the_open_tabs() {
-    let dir = destination_dir("empty-folder");
+    let (_guard, dir) = destination_dir("empty-folder");
     let empty = join(&dir, "empty");
     std::fs::create_dir_all(&empty).unwrap();
     let a = source_png(&dir, "a.png", "#ff0000");
@@ -291,7 +312,7 @@ fn batch_destination_none_on_an_empty_folder_runs_nothing_on_the_open_tabs() {
 /// reaches the guard over the opened files (#13659 review): the run is refused before a tab opens.
 #[test]
 fn batch_destination_none_refuses_an_error_log_that_names_one_of_the_inputs() {
-    let dir = destination_dir("error-log-input");
+    let (_guard, dir) = destination_dir("error-log-input");
     let corrupt = join(&dir, "corrupt.png");
     std::fs::write(&corrupt, b"not a PNG").unwrap();
     let good = source_png(&dir, "good.png", "#ff0000");
@@ -317,7 +338,7 @@ fn batch_destination_none_refuses_an_error_log_that_names_one_of_the_inputs() {
 /// such combination, and the command keeps its existing rule: Save and Close needs a folder source.
 #[test]
 fn batch_destination_save_and_close_still_refuses_an_opened_files_source() {
-    let dir = destination_dir("save-close-open-source");
+    let (_guard, dir) = destination_dir("save-close-open-source");
     let a = source_png(&dir, "a.png", "#ff0000");
     let bytes = std::fs::read(&a).unwrap();
     let mut s = crate::session();

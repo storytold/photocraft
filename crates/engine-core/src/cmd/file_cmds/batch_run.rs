@@ -838,7 +838,9 @@ fn batch_destination<'a>(p: &'a Value, cmd: &str) -> Result<&'a str> {
 
 /// Destination None (#13659) writes nothing and opens each source itself, so it takes neither an
 /// output folder nor `recorded_open_options` (the flags that only steer how the scratch folder run
-/// opens a file: `overrideOpen`, `suppressOpenOptions`, `suppressWarnings`, `includeNonImages`).
+/// opens a file: `overrideOpen`, `suppressOpenOptions`, `suppressWarnings`). `includeNonImages`
+/// stays allowed: it only lists the folder's other files, and each of those fails to open as its
+/// own logged error, which is what the dialog's Log Errors to File asks for.
 fn check_none_destination(p: &Value, cmd: &str, recorded_open_options: bool) -> Result<()> {
     if p.get("output").is_some_and(|v| !v.is_null()) {
         return Err(EngineError::BadParams { cmd: cmd.into(), msg: "destination none opens each source; omit output".into() });
@@ -901,7 +903,7 @@ pub(super) fn batch(s: &mut Session, p: &Value) -> Result<Value> {
         _ => return Err(EngineError::BadParams { cmd: cmd.into(), msg: "includeNonImages must be a boolean".into() }),
     };
     if open_each_source {
-        check_none_destination(p, cmd, override_open || quiet_raw || quiet_profiles || include_non_images)?;
+        check_none_destination(p, cmd, override_open || quiet_raw || quiet_profiles)?;
     }
     let policy = BatchPolicy::parse(p, cmd)?;
     let source = match p.get("source") {

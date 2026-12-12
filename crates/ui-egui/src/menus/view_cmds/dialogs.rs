@@ -861,13 +861,42 @@ pub(crate) fn batch_recorded_editor(app: &mut PhotocraftApp, title: &str, values
 /// user changes Errors. This seed is never used for a fresh interactive Batch form.
 pub(crate) fn batch_recorded_values(values: &mut Value) {
     let Some(values) = values.as_object_mut() else { return };
+    // A step that names no destination is a Folder run (the command's default), not the None a fresh form opens on
+    // (#13659): confirming it unchanged must not turn it into a run that writes nothing.
+    if values.get("destination").is_none_or(Value::is_null) {
+        values.insert("destination".into(), json!("folder"));
+    }
     let stop = values.get("stopOnError").and_then(Value::as_bool).unwrap_or(false);
     values.insert(BATCH_ERRORS.into(), json!(if stop { "stop" } else { "log" }));
     values.insert(BATCH_RECORDED_ERRORS.into(), json!(true));
 }
 
+/// Destination decides what the command is asked for (#13659): None opens each source and Save and Close writes each
+/// source, so neither takes an output folder or a File Type - Save and Close writes every source in its own format and
+/// refuses any other, and None plays without ever encoding a result. Quality leaves with them: the command reads it
+/// through SaveOpts, so a greyed value kept from a Folder run would re-encode an in-place JPEG or WebP save. The rows
+/// keep their values on screen for the next Folder choice, but the run must not see them.
+///
+/// The Override box: None writes nothing an Override could route, and Save and Close refuses a ticked one. A fresh form
+/// sends it only ticked, since the command's recorded-Batch rules refuse an unticked one beside an action's own Save
+/// steps; a recorded step keeps the value it was recorded with.
+fn batch_destination_params(map: &mut serde_json::Map<String, Value>) {
+    let recorded = map.get(BATCH_RECORDED_ERRORS).and_then(Value::as_bool).unwrap_or(false);
+    let destination = map.get("destination").and_then(Value::as_str).unwrap_or("folder").to_owned();
+    if matches!(destination.as_str(), "none" | "saveAndClose") {
+        for key in ["output", "format", "quality"] {
+            map.remove(key);
+        }
+    }
+    let ticked = map.get("overrideSaveAs").and_then(Value::as_bool) == Some(true);
+    if destination == "none" || (destination == "saveAndClose" && ticked) || (!ticked && !recorded) {
+        map.remove("overrideSaveAs");
+    }
+}
+
 /// Only the Batch form translates the Errors choice. Script defaults and recorded ATN policy stay engine-owned.
 pub(crate) fn batch_error_params(map: &mut serde_json::Map<String, Value>) {
+    batch_destination_params(map);
     let logging = map.remove(BATCH_ERRORS).and_then(|value| value.as_str().map(|s| s == "log")).unwrap_or(false);
     let recorded = map.remove(BATCH_RECORDED_ERRORS).and_then(|value| value.as_bool()).unwrap_or(false);
     let originally_logging = map.get("stopOnError").and_then(Value::as_bool) != Some(true);
