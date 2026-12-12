@@ -275,6 +275,7 @@ impl PhotocraftApp {
         crate::workspace_ui::load(&mut app);
         layers_panel_ui::restore_options(&mut app);
         histogram_panel::restore_options(&mut app);
+        crate::brush_panel::brushes::restore_view(&mut app);
         // The dialogs' last-used values the preferences still hold move to the framework's saved
         // memory before the first frame.
         app.framework.move_memories(&mut app.session);
