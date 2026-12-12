@@ -177,3 +177,19 @@ fn an_overflowing_vertical_box_converts_without_asking() {
     assert!(point, "converted at once");
     assert_eq!(kept.chars().filter(|c| !c.is_whitespace()).count(), written.chars().filter(|c| !c.is_whitespace()).count(), "{kept:?}");
 }
+
+/// #23854: opening the warning returns its dialog id (as other prompts do), and refuses with an error when another
+/// prompt is already open.
+#[test]
+fn opening_the_warning_returns_its_dialog_id_and_refuses_when_another_prompt_is_open() {
+    let mut h = harness();
+    let reply = convert(&mut h).unwrap();
+    let id = h.state().framework.dialogs.get::<StandardPrompt>().expect("the prompt").id();
+    assert_eq!(reply, json!({"dialog": id.value().to_string()}));
+
+    // A second invocation while a prompt is already open returns an error and leaves the layer unconverted.
+    let err = convert(&mut h).unwrap_err();
+    assert!(!err.is_empty());
+    assert_eq!(h.state().framework.dialogs.get::<StandardPrompt>().expect("the first prompt").id(), id);
+    assert!(!text(&h).1, "still a paragraph");
+}

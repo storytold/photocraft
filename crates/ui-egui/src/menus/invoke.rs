@@ -879,12 +879,12 @@ fn paragraph_overflows(app: &PhotocraftApp, params: &Value) -> bool {
     !layout.vertical && layout.overflows(&text.text)
 }
 
-/// Opens the overflow warning; returns true when the caller should stop (dialog open or already open).
-fn ask_point_overflow(app: &mut PhotocraftApp, params: &Value) -> bool {
+/// Opens the overflow warning; returns `None` when the conversion can run without asking.
+fn ask_point_overflow(app: &mut PhotocraftApp, params: &Value) -> Option<Result<DialogId, String>> {
     if !paragraph_overflows(app, params) || crate::dialogs::alerts::dismissed(app, POINT_OVERFLOW_PREF) {
-        return false;
+        return None;
     }
-    let Some((document, revision)) = app.session.active().map(|st| (st.doc.id, st.revision)) else { return false };
+    let (document, revision) = app.session.active().map(|st| (st.doc.id, st.revision))?;
     use craft::behavior::IconId;
     use craft::ui::dialog::{PromptChoice, StandardPrompt};
     let prompt = StandardPrompt::custom(tl!("Some of the text does not fit in its box and will be deleted if you convert to point text. Continue?").to_owned())
@@ -894,8 +894,7 @@ fn ask_point_overflow(app: &mut PhotocraftApp, params: &Value) -> bool {
         .button(PromptChoice::Cancel, tl!("Cancel").to_owned())
         .dont_show_again()
         .tag(PointOverflowAsk { params: params.clone(), document, revision });
-    let _ = crate::dialogs::alerts::open_prompt(app, prompt);
-    true
+    Some(crate::dialogs::alerts::open_prompt(app, prompt).map_err(|_| tl!("Close the current confirmation before converting to point text.").into()))
 }
 
 /// `PROMPTS` row for the Convert to Point Text overflow warning (#18341).
@@ -924,12 +923,10 @@ pub(crate) fn answer_point_overflow(app: &mut PhotocraftApp, _ctx: &egui::Contex
 
 fn invoke_type_command(app: &mut PhotocraftApp, ctx: &egui::Context, id: &str, params: &Value) -> Option<Result<Value, String>> {
     match id {
-        "type.convertToPointText" => Some((|| {
-            if ask_point_overflow(app, params) {
-                return Ok(Value::Null);
-            }
-            app.run(id, params.clone())
-        })()),
+        "type.convertToPointText" => Some(match ask_point_overflow(app, params) {
+            Some(prompt) => prompt.map(dialog_reply),
+            None => app.run(id, params.clone()),
+        }),
         "type.pasteLoremIpsum" if app.ui.text_edit.is_none() && params.as_object().is_none_or(|object| object.is_empty()) => Some(Ok(Value::Null)),
         "type.increaseSize" | "type.decreaseSize" | "type.increaseSizeMore" | "type.decreaseSizeMore"
             if params.as_object().is_none_or(|object| object.is_empty()) =>
