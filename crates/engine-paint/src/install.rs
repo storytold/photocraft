@@ -66,11 +66,13 @@ pub fn register(install: &mut Install) {
     install.incomplete.push(INCOMPLETE);
     let hooks = &mut install.hooks;
     hooks.coalesce_journal.push(crate::brush_cmds::coalesce_journal);
-    // Refuse eraser targets at admission so an invalid stroke leaves a floating selection in place.
+    // Refuse eraser and Patch targets at admission so an invalid stroke leaves a floating selection in place.
     hooks.admit.push(|s, id, params| {
         let refusal = match id {
             "paint.magicEraser" => s.active().and_then(|st| crate::eraser_cmds::magic_eraser_refusal(&st.doc)),
             "paint.backgroundEraser" => crate::eraser_cmds::background_eraser_target_refusal(s, params),
+            // The Patch tool's refusals that need no geometry, before a floating selection drops (CodeRabbit on #16178).
+            "paint.patch" => crate::retouch_cmds::patch_admit_refusal(s, &crate::channel_cmds::inject_target(s, id, params.clone())),
             _ => None,
         };
         refusal.map_or(Ok(()), |why| Err(crate::EngineError::Other(why.into())))
