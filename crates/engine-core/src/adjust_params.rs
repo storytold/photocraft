@@ -601,8 +601,10 @@ fn hue_saturation(r: &Reader<'_>, base: Option<&Adjustment>) -> Result<Adjustmen
     let master = hue_sat_set(r, HUE_SAT_MASTER_KEY, master, false)?;
     let colorized = hue_sat_set(r, HUE_SAT_COLORIZE_KEY, colorized, true)?;
     let (active, inactive) = if colorize { (colorized, master) } else { (master, colorized) };
-    // A hidden set at its defaults is the same as none, as the PSD reader keeps it.
-    let inactive = inactive.filter(|set| *set != if colorize { HUE_SATURATION_MASTER_DEFAULTS } else { HUE_SATURATION_COLORIZE_DEFAULTS });
+    // A hidden master set at its defaults is the same as none, as the PSD reader keeps it: switching back shows the
+    // defaults either way. A hidden Colorize set is kept even at its defaults (#23565): `None` there means "never
+    // given", which carries the master values over when Colorize is switched on again. PSD writes the same bytes.
+    let inactive = inactive.filter(|set| !colorize || *set != HUE_SATURATION_MASTER_DEFAULTS);
     // Switching back to a master set that was never given shows it at its defaults, as
     // Photoshop shows the master values from before Colorize. Switching to a Colorize set that
     // was never given carries the values over, as before #14747 (the reference takes the

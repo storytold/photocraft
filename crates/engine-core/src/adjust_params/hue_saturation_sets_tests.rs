@@ -32,6 +32,26 @@ fn switching_colorize_shows_each_sets_own_values() {
 }
 
 #[test]
+fn a_colorize_set_at_its_defaults_comes_back_after_a_switch() {
+    // #23565: master 20/10/-5, Colorize set to 30/25/0 (its defaults), off, on again: 30/25/0, not the master carried over.
+    let master = hs(json!({"hue": 20, "saturation": 10, "lightness": -5}), None);
+    let on = hs(json!({"colorize": true, "hue": 30, "saturation": 25, "lightness": 0}), Some(&master));
+    let off = hs(json!({"colorize": false}), Some(&on));
+    assert_eq!(active(&off).0, [20.0, 10.0, -5.0]);
+    let again = hs(json!({"colorize": true}), Some(&off));
+    assert_eq!(active(&again).0, active(&on).0, "the Colorize set the user left comes back");
+    // The same through an adjustment layer's properties.
+    let mut s = session_with_pixels();
+    let r = s.execute("layer.newAdjustmentLayer.hueSaturation", json!({"hue": 20, "saturation": 10, "lightness": -5})).unwrap();
+    let id = LayerId(r["layer"].as_u64().unwrap());
+    s.execute("layer.setAdjustment", json!({"layer": id.0, "colorize": true, "hue": 30, "saturation": 25, "lightness": 0})).unwrap();
+    let set = active(&layer_adj(&s, id)).0;
+    s.execute("layer.setAdjustment", json!({"layer": id.0, "colorize": false})).unwrap();
+    s.execute("layer.setAdjustment", json!({"layer": id.0, "colorize": true})).unwrap();
+    assert_eq!(active(&layer_adj(&s, id)).0, set);
+}
+
+#[test]
 fn a_colorize_set_never_given_starts_as_before() {
     // Not measured for the command: with no stored Colorize set the hue carries over and the
     // saturation starts at 25 %, as on main.
