@@ -17,6 +17,10 @@ use crate::PhotocraftApp;
 
 #[path = "history_merge_tests.rs"]
 mod history_merge_tests;
+#[path = "vibrance_use_legacy_ui_tests.rs"]
+mod vibrance_use_legacy_ui_tests;
+#[path = "vibrance_white_balance_ui_tests.rs"]
+mod vibrance_white_balance_ui_tests;
 
 const ALL_KINDS: [&str; 16] = [
     "brightnessContrast",

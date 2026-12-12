@@ -14,10 +14,12 @@ use serde_json::json;
 use crate::PhotocraftApp;
 use crate::state::TextEdit;
 
+pub(crate) mod character_menu_ui;
 mod controls;
 mod defaults;
 mod editing;
 mod fonts;
+mod glyph_alternates;
 mod host;
 mod insertion_style;
 mod layout;
@@ -38,8 +40,8 @@ use defaults::{default_style_params, default_styles, shown_scale};
 pub use defaults::{foreground_changed, open_color_picker};
 pub(crate) use defaults::{formatting_params, target, target_text};
 pub(crate) use editing::special_mode_mask_layer;
+pub(crate) use editing::{active_edit, commit_before_selecting, end_find_match, focus_editor, name_edit_history, paste_from_menu, step_bare_caret_size};
 pub use editing::{cancel, commit, commit_with, edit_active, edit_at, end_if_left};
-pub(crate) use editing::{commit_before_selecting, end_find_match, focus_editor, step_bare_caret_size};
 #[cfg(test)]
 pub(crate) use editing::{step_char_metric, toggle_char_style, toggle_hyphenate};
 pub(crate) use fonts::families_key;
@@ -62,6 +64,9 @@ pub use task_bar::show as show_task_bar;
 pub(crate) use values::doc_unit;
 
 pub const PLACEHOLDER: &str = "Lorem Ipsum";
+/// The placeholder of a new paragraph box made by dragging with the Type tools, measured in Photoshop (#12046). Point
+/// text keeps [`PLACEHOLDER`].
+pub const PARAGRAPH_PLACEHOLDER: &str = "Lorem ipsum dolor sit amet, consectetur adipiscing elit, sed do eiusmod tempor incididunt ut labore et dolore magna aliqua. Quis ipsum suspendisse ultrices gravida. Risus commodo viverra maecenas accumsan lacus vel facilisis.";
 
 fn text_layer(doc: &Document, id: LayerId) -> Option<&TextLayer> {
     match &doc.layer(id)?.content {
@@ -152,6 +157,9 @@ mod unchanged_edit_history_tests;
 
 #[cfg(test)]
 mod vertical_mask_alt_drag_tests;
+
+#[cfg(test)]
+mod shift_click_while_editing_tests;
 
 #[cfg(test)]
 mod special_modes_overlay_tests;

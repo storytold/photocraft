@@ -190,3 +190,7 @@ mod tests {
         assert_eq!(command_params(&loaded_fields("custom"), kept.clone()), kept);
     }
 }
+
+#[cfg(test)]
+#[path = "color_table_preview_tests.rs"]
+mod color_table_preview_tests;

@@ -437,6 +437,10 @@ fn process_one(
                 return Err(EngineError::Cancelled.into());
             }
         }
+        // The file keeps the Layer Mask Display Options the document shows, also inherited ones.
+        if let Some(index) = scratch.active_index() {
+            scratch.own_mask_overlay(index);
+        }
         let d = scratch.active().ok_or(EngineError::NoDocument)?;
         if options.unique {
             let (bytes, warnings) = encode(&d.doc, out, save)?;
@@ -726,6 +730,13 @@ fn process_batch_outputs_with(
             Err(error) => {
                 errors.push(error.value("file", path));
                 if policy.stop_on_error {
+                    // Stop For Errors first asks the desktop over the same pause the Esc
+                    // question uses (#13667): Continue leaves the error recorded and processes
+                    // the next input. Stop, and a run no desktop can answer, end here with
+                    // today's partial result.
+                    if ctx.batch_pause_for_error(path, &error.error.to_string()) == Some(true) {
+                        continue;
+                    }
                     stopped = Some(path.clone());
                     break;
                 }
