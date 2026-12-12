@@ -170,7 +170,8 @@ pub(crate) fn symmetry_entries(app: &PhotocraftApp, key: &PathRef) -> Vec<MenuRo
 
 /// Runs an engine command; an error goes to the status line.
 fn run(app: &mut PhotocraftApp, command: &str, params: Value) -> Option<Value> {
-    match app.run(command, params) {
+    let ran = if command == "path.stroke" { crate::canvas_tool_menu::pen_dialogs::stroke_path(app, params) } else { app.run(command, params) };
+    match ran {
         Ok(v) => Some(v),
         Err(e) => {
             app.ui.status = e;
