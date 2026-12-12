@@ -278,6 +278,24 @@ fn layer_box_blurs_match_direct_convolution_at_any_radius() {
     }
 }
 
+/// Both outer strips and the last row task are partial. The horizontal rows kept for
+/// each strip can outnumber the output rows (halo) or fall short (repeated edges).
+#[test]
+fn box_passes_keep_partial_strips_aligned_when_the_row_count_changes() {
+    let out = Rect::new(-7, -3, STRIP + 5, 16);
+    let boxes = boxes_for_gauss(5.0, 3);
+    let reach = boxes.iter().map(|w| (w / 2) as i32).sum();
+    for src in [out.inflate(reach), Rect::new(-2, 0, STRIP, 11)] {
+        let surface = noisy(PixelFormat::RGBA32F, src, 1637);
+        let got = box_passes(&Image::read(&surface, src), out, true, &boxes);
+        let want = direct_boxes(&Image::read_clamped(&surface, out.inflate(reach), src), out, &boxes, true);
+        assert_eq!(got.len(), want.len());
+        for (i, (a, b)) in got.iter().zip(&want).enumerate() {
+            assert!((a - b).abs() < 2e-5, "sample {i} from {src:?}: {a} vs {b}");
+        }
+    }
+}
+
 #[test]
 fn layer_box_blurs_mix_by_the_selection_and_stop_when_cancelled() {
     let canvas = Rect::new(0, 0, 37, 23);
