@@ -71,7 +71,7 @@ pub(super) struct SamplingGrid {
     pub(super) opaque: Option<OpaqueTexels>,
 }
 
-/// Bounded per-texel opacity bits shared by GPU pages and uploaded CPU textures.
+/// Bounded per-texel opacity bits for overlapping GPU pages.
 /// Copy-on-write patches preserve the opacity of the picture the user actually pressed.
 #[derive(Clone)]
 pub(crate) struct OpaqueTexels {

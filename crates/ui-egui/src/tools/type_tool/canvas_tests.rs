@@ -785,7 +785,7 @@ fn cpu_type_click_uses_the_shown_texture_not_gpu_mips() {
                 let factor = detail.map_or_else(|| craft::ui::primitives::texture_factor(bounds.size(), texture_side), |plan| plan.factor);
                 let expected_side = if factor > 1 {
                     2 * factor
-                } else if zoom < 1.0 {
+                } else if zoom < 1.0 || zoom == 1.5 {
                     2
                 } else {
                     1
@@ -824,7 +824,7 @@ fn cpu_type_click_uses_the_shown_texture_not_gpu_mips() {
     }
 }
 
-/// The base is still visible through translucent detail, but fully opaque detail hides its coarse-only ink.
+/// CPU detail replaces the base mesh. Only the detail filter can bring nearby upper ink into the click.
 #[test]
 fn cpu_type_click_respects_detail_occlusion_of_base_ink() {
     use photocraft_color::PixelFormat;
@@ -837,6 +837,8 @@ fn cpu_type_click_respects_detail_occlusion_of_base_ink() {
         for ppp in [1.0, 2.0] {
             for opaque in [false, true] {
                 let mut app = new_app();
+                // The floating Type bar otherwise covers the pixel under test in this small viewport.
+                app.ui.panels.context_task_bar = false;
                 let doc = std::sync::Arc::make_mut(app.session.active_mut().unwrap().doc_mut());
                 doc.size.width = 4096;
                 doc.layers.clear();
@@ -844,7 +846,8 @@ fn cpu_type_click_respects_detail_occlusion_of_base_ink() {
                 let upper = LayerId(app.run("type.create", json!({"text":"UPPER","size":32,"x":3000,"y":100})).unwrap()["layer"].as_u64().unwrap());
                 for (id, x, color) in [(lower, 102, [0.0, 0.0, 1.0, if opaque { 1.0 } else { 0.5 }]), (upper, 101, [1.0, 0.0, 0.0, 1.0])] {
                     let mut cache = Surface::new(format);
-                    cache.fill_rect(Rect::new(x, 128, x + 1, 129), &color);
+                    let side = if id == lower { 2 } else { 1 };
+                    cache.fill_rect(Rect::new(x, 128, x + side, 128 + side), &color);
                     let state = app.session.active_mut().unwrap();
                     let doc = std::sync::Arc::make_mut(state.doc_mut());
                     let LayerContent::Text(text) = &mut doc.layer_mut(id).unwrap().content else { panic!("text") };
@@ -856,16 +859,23 @@ fn cpu_type_click_respects_detail_occlusion_of_base_ink() {
                 h.set_size(vec2(360.0, 240.0));
                 h.input_mut().max_texture_side = Some(1024);
                 set_view(&mut h, 1.5, [150.0, 128.0]);
-                let p = canvas_at(h.state(), 102.5, 128.5);
+                // Inside the blue patch even after rounding to a device pixel. The adjacent red
+                // texel contributes at the left edge, but not here, even through translucent blue.
+                let p = canvas_at(h.state(), 103.0, 129.0);
+                let sampling = crate::canvas::document_display::picture_sampling(h.state());
+                assert!(sampling.any_region(102.25, 128.5, |area| area.contains(101, 128)), "150% blends the red neighbour");
+                assert!(!sampling.any_region(103.0, 129.0, |area| area.contains(101, 128)), "no red from the coarse base");
                 if snapshots {
                     let image = h.render().unwrap();
                     let pixel = image.get_pixel((p.x * ppp).floor() as u32, (p.y * ppp).floor() as u32);
-                    assert_eq!(pixel[0] == 0, opaque, "opaque blue detail must hide red base; {format:?}, {ppp}");
+                    assert_eq!(pixel[0], pixel[1], "no red over the neutral checker; {format:?}, {ppp}, {p:?}: {pixel:?}");
+                    assert!(pixel[2] > pixel[0], "blue detail is visible");
+                    assert_eq!(pixel[0] == 0, opaque, "only translucent detail shows the checker; {format:?}, {ppp}, {p:?}: {pixel:?}");
                 }
                 click(&mut h, p);
                 assert_eq!(
                     h.state().ui.text_edit.as_ref().map(|edit| edit.layer),
-                    Some(if opaque { lower.0 } else { upper.0 }),
+                    Some(lower.0),
                     "only visible source grids may claim the click; {format:?}, {ppp}, opaque {opaque}",
                 );
                 if format == PixelFormat::RGBA8 {

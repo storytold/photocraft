@@ -57,11 +57,11 @@ pub use budget::{
 #[cfg(test)]
 use budget::{NVIDIA_VENDOR, bounded_output, drm_video_memory, parse_nvidia_smi};
 use callback::CanvasCallback;
+pub(crate) use callback::GpuSampling;
 #[cfg(test)]
 pub(crate) use callback::sampled_doc_rect;
-pub(crate) use callback::{GpuSampling, OpaqueTexels};
 #[cfg(test)]
-use callback::{filter_mode, map_doc_px, tile_screen_aabb};
+use callback::{OpaqueTexels, filter_mode, map_doc_px, tile_screen_aabb};
 use doc_textures::init_buffer;
 #[cfg(test)]
 use doc_textures::{mip_count, mip_damage};

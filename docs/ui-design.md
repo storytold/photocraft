@@ -132,8 +132,8 @@ cached ink in the last displayed canvas picture's source-pixel sampling footprin
 overall bounding rectangle. Pointer coordinates use that picture's saved camera, including during
 zoom transitions. GPU pictures use their resident source grids and reduction, exact nonzero sharp-filter
 weights, and conservative bilinear/trilinear mip support. CPU pictures use the uploaded base/detail
-grids and linear/nearest filters. Transparent detail leaves base pixels visible; opaque detail hides them.
-Small shared opacity masks track actual uploads and preserve prior pictures across partial updates.
+grids and linear/nearest filters. CPU detail replaces the base inside its region, even where transparent.
+On the GPU, translucent pages can reveal coarser pages. Shared opacity masks preserve prior pictures across partial updates.
 Renderer selection is per canvas/document, not the global performance report.
 Transparent corners of rotated text and padding outside that footprint do not intercept lower text. At a real
 overlap the topmost shown type layer wins; hidden groups are skipped. While editing, an

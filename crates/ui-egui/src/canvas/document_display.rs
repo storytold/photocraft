@@ -26,7 +26,7 @@ use photocraft_doc::LayerId;
 use photocraft_geom::Rect as DRect;
 
 mod cpu_sampling;
-use cpu_sampling::{CpuSampling, CpuSource};
+use cpu_sampling::CpuSampling;
 
 #[cfg(test)]
 #[path = "image_scroll_bounds_tests.rs"]
@@ -210,7 +210,6 @@ fn publish_picture(app: &PhotocraftApp, ctx: &egui::Context, host: CanvasHost, p
             let exists = picture_visible(app, *old);
             if !exists {
                 data.remove::<PaintedPicture>(old.canvas_id().with("sampling"));
-                data.remove::<cpu_sampling::DetailAlpha>(old.canvas_id().with("cpu-detail"));
             }
             exists
         });
@@ -222,8 +221,7 @@ fn publish_picture(app: &PhotocraftApp, ctx: &egui::Context, host: CanvasHost, p
     });
 }
 
-/// RasterDisplay uses linear minification, nearest magnification at full resolution, and always linear reduced
-/// textures. A reduced texel averages its whole factor-sized cell, counted from the texture region's own origin.
+/// A reduced texel averages its whole factor-sized cell, counted from the texture region's own origin.
 fn cpu_sampled_rect(x: f64, y: f64, bounds: PixelRect, factor: u32, linear: bool) -> DRect {
     if !x.is_finite() || !y.is_finite() || x < f64::from(bounds.x0) || x >= f64::from(bounds.x1) || y < f64::from(bounds.y0) || y >= f64::from(bounds.y1) {
         return DRect::EMPTY;
@@ -610,7 +608,6 @@ pub(crate) fn show(app: &mut PhotocraftApp, ui: &mut egui::Ui, view: &mut View, 
             // A nested measurement can prepare resources, but must not replace the picture a press saw.
             if !craft::ui::runtime::measure::active(ctx) && !ui.is_sizing_pass() {
                 let sampling = PictureSampling::Gpu(picture.sampling(app, (space.view.zoom * f64::from(ppp)) as f32));
-                ctx.data_mut(|data| data.remove::<cpu_sampling::DetailAlpha>(id.with("cpu-detail")));
                 publish_picture(app, ctx, host, PaintedPicture { document: doc.id, view: space.view, sampling });
             }
         } else if let Some(composite) = &composite {
@@ -618,25 +615,10 @@ pub(crate) fn show(app: &mut PhotocraftApp, ui: &mut egui::Ui, view: &mut View, 
             let bounds = region.map_or(PixelRect::of_size(size), |region| region.union(&PixelRect::of_size(size)));
             let side = craft::ui::primitives::texture_side(ctx);
             let factor = craft::ui::primitives::texture_factor(bounds.size(), side);
-            let scale = (space.view.zoom.min(space.view.zoom_x()) * f64::from(ppp)) as f32;
-            let plan = mapping.is_none().then(|| craft::ui::canvas::DetailPlan::in_view(&space.view, bounds, side, ppp)).flatten();
-            let source = CpuSource::new(composite, ctx, id.with("cpu-detail"), bounds, factor, scale, plan);
-            let (out, sampling) = if let Some(source) = source {
-                let out = frame.apply(RasterDisplay::new(label.clone(), &source)).picture().show_at(ui, body.rect);
-                let sampling = source.finish(out.detail);
-                (out, sampling)
-            } else {
-                // If exact detail occlusion cannot be retained, really draw only the base (mapped displays have no
-                // detail). Do not guess which hidden base pixels a detail texture would have exposed.
-                let display = frame.apply(RasterDisplay::new(label.clone(), composite as &dyn RasterSource));
-                let out = display.mapped(mapping.unwrap_or_else(|| placement(doc.bounds())), 1).picture().show_at(ui, body.rect);
-                ctx.data_mut(|data| data.remove::<cpu_sampling::DetailAlpha>(id.with("cpu-detail")));
-                let bounds = PixelRect::of_size(size);
-                let factor = craft::ui::primitives::texture_factor(bounds.size(), side);
-                (out, CpuSampling::base(bounds, factor, scale))
-            };
+            let out = frame.apply(RasterDisplay::new(label.clone(), composite as &dyn RasterSource)).picture().show_at(ui, body.rect);
             cpu_read = out.read.map(|read| (read, crate::gpu_canvas::now_ms() - started));
             if !craft::ui::runtime::measure::active(ctx) && !ui.is_sizing_pass() {
+                let sampling = CpuSampling::new(bounds, factor, out.detail, &space.view, ppp, mapping.is_some());
                 publish_picture(app, ctx, host, PaintedPicture { document: doc.id, view: space.view, sampling: PictureSampling::Cpu(sampling) });
             }
         }
