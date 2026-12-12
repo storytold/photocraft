@@ -77,6 +77,8 @@ mod crop_layers_panel_commit_tests;
 #[cfg(test)]
 mod crop_mode_tests;
 #[cfg(test)]
+mod crop_ratio_field_range_tests;
+#[cfg(test)]
 mod freeform_shift_tests;
 #[cfg(test)]
 mod gradient_options_bar_mode_tests;
@@ -124,3 +126,5 @@ mod object_selection_not_found_tests;
 
 #[cfg(test)]
 mod options_bar_field_labels_tests;
+#[cfg(test)]
+mod remove_overlay_options_tests;
