@@ -286,6 +286,9 @@ fn image_from_files(paths: &[PathBuf]) -> Option<(u32, u32, Vec<u8>)> {
     })
 }
 
+#[cfg(windows)]
+mod corel_clipboard;
+
 /// Whether the X11 clipboard advertises `text/uri-list`, or `None` when arboard uses Wayland,
 /// with no owner, or when the owner doesn't answer `TARGETS`. Asking an image-only owner for the file list can
 /// start an INCR transfer that arboard abandons, leaving the owner waiting and the following
@@ -660,14 +663,20 @@ pub fn native(
                 clipboard_image(
                     cb,
                     |cb| read_file_list(file_list, || cb.get().file_list()),
-                    |cb| match cb.get_image() {
-                        Ok(img) => Ok(Some((img.width as u32, img.height as u32, img.bytes.into_owned()))),
-                        Err(error) => {
-                            #[cfg(target_os = "linux")]
-                            if let Some(image) = wayland_clipboard_image() {
-                                return Ok(Some(image));
+                    |cb| {
+                        #[cfg(windows)]
+                        if let Some(image) = corel_clipboard::read_image() {
+                            return Ok(Some(image));
+                        }
+                        match cb.get_image() {
+                            Ok(img) => Ok(Some((img.width as u32, img.height as u32, img.bytes.into_owned()))),
+                            Err(error) => {
+                                #[cfg(target_os = "linux")]
+                                if let Some(image) = wayland_clipboard_image() {
+                                    return Ok(Some(image));
+                                }
+                                clipboard_read::<(u32, u32, Vec<u8>)>(Err(error))
                             }
-                            clipboard_read::<(u32, u32, Vec<u8>)>(Err(error))
                         }
                     },
                     |cb| clipboard_text(cb.get_text()),
