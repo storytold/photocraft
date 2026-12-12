@@ -164,7 +164,12 @@ pub fn alert(app: &PhotocraftApp, tool: Tool, hidden: bool) -> Option<String> {
     // the Brush (#17640) and the Mixer Brush (#17750) alert instead of painting the mask that `paint_target`
     // falls back to. Measured for those two only, apart from the Eraser's own Levels refusal above (#17710);
     // the other tools keep painting the mask.
-    if !hidden && matches!(tool, Tool::Brush | Tool::MixerBrush) && adjustment_content_targeted(app) {
+    let measured = match tool {
+        Tool::Brush => true,
+        Tool::MixerBrush => app.session.active().is_some_and(crate::app::mixer_refuses_adjustment_content),
+        _ => false,
+    };
+    if !hidden && measured && adjustment_content_targeted(app) {
         return Some(crate::i18n::fmt(tl!(CONTENT), &[("tool", name)]));
     }
     let template = if hidden { HIDDEN } else { layer_refusal(app, tool)? };

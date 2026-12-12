@@ -88,3 +88,39 @@ fn a_scripted_mixer_stroke_with_the_content_targeted_leaves_the_mask() {
     assert!(app.run("paint.mixerBrush", json!({"points": [[32.0, 32.0, 1.0]]})).is_err());
     assert_eq!((mask_level(&app, 32, 32), steps(&app)), (1.0, before));
 }
+
+/// An Invert adjustment layer with no mask keeps its old press: no content alert (not measured).
+#[test]
+fn a_maskless_invert_keeps_the_old_press() {
+    let mut app = invert();
+    app.run("layer.layerMask.delete", json!({})).unwrap();
+    app.run("channel.target.composite", json!({})).unwrap();
+    stroke(&mut app);
+    assert!(!alerts(&app).iter().any(|a| a.contains(CONTENT_ALERT)), "{:?}", alerts(&app));
+}
+
+/// With every colour channel hidden, an untargeted scripted Mixer stroke on Invert content is not sent to the mask.
+#[test]
+fn hidden_colour_channels_do_not_send_a_mixer_stroke_to_the_mask() {
+    let mut app = invert();
+    app.run("channel.target.composite", json!({})).unwrap();
+    app.run("channel.setVisible", json!({"channel": "composite", "visible": false})).unwrap();
+    let before = steps(&app);
+    assert!(app.run("paint.mixerBrush", json!({"points": [[32.0, 32.0, 1.0]]})).is_err());
+    assert_eq!((mask_level(&app, 32, 32), steps(&app)), (1.0, before));
+}
+
+/// Other adjustment kinds were not measured: on Levels with its content targeted the Mixer Brush still paints the
+/// mask, as before.
+#[test]
+fn a_levels_layer_keeps_painting_its_mask() {
+    let mut app = app(Tool::MixerBrush);
+    app.run("layer.newAdjustmentLayer.levels", json!({})).unwrap();
+    app.sync_views();
+    app.run("channel.target.composite", json!({})).unwrap();
+    assert_eq!(crate::canvas::paint_target(&app), json!("mask"));
+    app.run("tools.setColors", json!({"foreground": "#000000"})).unwrap();
+    stroke(&mut app);
+    assert!(alerts(&app).is_empty(), "no alert: {:?}", alerts(&app));
+    assert!(mask_level(&app, 32, 32) < 1.0, "the mask is painted");
+}

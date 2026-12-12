@@ -916,6 +916,7 @@ pub(crate) fn paint_target_for_document(app: &PhotocraftApp, st: &photocraft_eng
     // Brush with the content targeted does not: it refuses instead of painting the mask (#17750).
     let adjustment_mask = crate::adjustment_layer_active(st)
         && !(app.ui.tool == crate::state::Tool::MixerBrush
+            && crate::app::mixer_refuses_adjustment_content(st)
             && !app.ui.mask_target
             && st.channel_view.target != ChannelTarget::LayerMask
             && photocraft_engine::mask_view_cmds::current(st).is_none());
