@@ -409,6 +409,14 @@ fn invoke_file_commands(app: &mut PhotocraftApp, ctx: &egui::Context, id: &str, 
             app.pick_file_bytes_filtered(&["csv", "txt"], move |app, _name, bytes| {
                 app.refocus(doc)?;
                 let text = data_sets_text(bytes)?;
+                // A file that does not fit the document's variables is refused with an alert
+                // that says why, and nothing changes (#13923).
+                if let Some(problem) = photocraft_engine::data_sets_problem(&app.session, &text, &params) {
+                    let reason = problem_text(&problem);
+                    let message = format!("{} {reason}", tl!("This file can't be imported as data sets."));
+                    crate::dialogs::alerts::alert(app, message.clone());
+                    return Err(message);
+                }
                 let r = photocraft_engine::import_data_sets_text(&mut app.session, &text, &params).map_err(|e| e.to_string());
                 app.sync_views();
                 r
@@ -784,6 +792,20 @@ pub(crate) fn invoke_unguarded(app: &mut PhotocraftApp, ctx: &egui::Context, id:
             }
             app.run(id, params)
         }
+    }
+}
+
+/// `problem` in the UI language, its data set number or name filled in.
+fn problem_text(problem: &photocraft_engine::ImportProblem) -> String {
+    use photocraft_engine::ImportProblem as P;
+    match problem {
+        P::EmptyFile => tl!("The file is empty: it has no first line of variable names.").to_owned(),
+        P::TooManyNames => tl!("The first line lists more names than the document has variables.").to_owned(),
+        P::TooFewNames => tl!("The first line lists fewer names than the document has variables.").to_owned(),
+        P::UnknownName(name) => crate::i18n::fmt(tl!("'{name}' in the first line is not a variable in this document."), &[("name", name)]),
+        P::DuplicateName(name) => crate::i18n::fmt(tl!("'{name}' appears more than once in the first line."), &[("name", name)]),
+        P::MissingValue(set) => crate::i18n::fmt(tl!("Data set {set} lacks a value for at least one variable."), &[("set", &set.to_string())]),
+        P::ExtraValues(set) => crate::i18n::fmt(tl!("Data set {set} has more values than the first line has names."), &[("set", &set.to_string())]),
     }
 }
 
