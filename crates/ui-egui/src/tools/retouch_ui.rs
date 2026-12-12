@@ -91,7 +91,8 @@ fn history_brush_params_with(app: &PhotocraftApp, erase_to_history: bool) -> Val
     // is pressed mid-stroke.
     let brush = &*app.session.tools.brush;
     let mut p = json!({
-        "mode": brush.mode.label(),
+        // Behind is a mode of the History Brush's list (#12849), as of the Pattern Stamp's.
+        "mode": if brush.behind && app.ui.tool == Tool::HistoryBrush { "Behind" } else { brush.mode.label() },
         "opacity": brush.opacity * 100.0,
         "flow": brush.flow * 100.0,
         "size": brush.size,
@@ -134,7 +135,7 @@ pub(crate) fn history_params_at_press(app: &PhotocraftApp, tool: Tool, alt: bool
 pub(crate) fn dab_params(app: &PhotocraftApp, tool: Tool) -> Option<(&'static str, Value)> {
     let o = &app.ui.tool_options;
     Some(match tool {
-        Tool::Blur => ("paint.blur", json!({"strength": o.strength, "sampleAllLayers": o.sample_all.blur})),
+        Tool::Blur => ("paint.blur", json!({"strength": o.strength, "sampleAllLayers": o.sample_all.blur, "mode": o.blur_mode.label()})),
         Tool::Sharpen => ("paint.sharpen", json!({"strength": o.strength, "protectDetail": o.protect_detail, "sampleAllLayers": o.sample_all.sharpen})),
         Tool::Smudge => (
             "paint.smudge",

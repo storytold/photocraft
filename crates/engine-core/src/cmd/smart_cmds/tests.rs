@@ -1,5 +1,6 @@
 use super::*;
 
+mod edge_coverage;
 mod filter_mask_paint;
 mod selection;
 mod source_flatten;
