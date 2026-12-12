@@ -12,7 +12,7 @@ use egui_kittest::kittest::{NodeT, Queryable};
 use serde_json::{Value, json};
 
 use super::lens_batch_layout_tests::{H, field, open_in, params, set, source_folder};
-use super::lens_batch_sources::{UNSAVED, USE};
+use super::lens_batch_sources::{SELECTED, UNSAVED, USE};
 use crate::PhotocraftApp;
 
 fn en<T>(run: impl FnOnce() -> T) -> T {
@@ -195,4 +195,59 @@ fn ok_sends_the_listed_paths_in_folder_mode_too() {
         h.run_steps(4);
         assert!(out.path().join("b.psd").exists() && !out.path().join("a.psd").exists(), "only the listed file was corrected");
     });
+}
+
+/// A list set through `ui.dialog.set` holds each path once, as Browse… keeps it: the rows are keyed by path, so Remove
+/// takes out the one row.
+#[test]
+fn a_path_set_twice_is_listed_once() {
+    en(|| {
+        let (mut h, id, _) = opened_answering([]);
+        set(&mut h, id, "input", json!(["/a/one.png", "/a/two.png", "/a/one.png"]));
+        assert_eq!(listed(&h, id), ["/a/one.png", "/a/two.png"]);
+        h.get_by_label("one.png").click();
+        h.run_steps(3);
+        press(&mut h, "Remove");
+        assert_eq!(listed(&h, id), ["/a/two.png"]);
+    });
+}
+
+/// A selected row that a new list leaves out is no longer selected: listing the path again does not bring the
+/// selection (and Remove) back without a click.
+#[test]
+fn a_selection_a_new_list_leaves_out_does_not_come_back() {
+    en(|| {
+        let dir = source_folder();
+        let (mut h, id, _) = opened_answering([Picked::Paths(vec![dir.path().to_path_buf()])]);
+        set(&mut h, id, "input", json!(["/a/one.png", "/a/two.png"]));
+        h.get_by_label("two.png").click();
+        h.run_steps(3);
+        assert_eq!(field(&h, id, SELECTED), json!("/a/two.png"));
+        set(&mut h, id, "input", json!(["/a/one.png"]));
+        assert_eq!(field(&h, id, SELECTED), json!(""), "ui.dialog.set dropped the row");
+        set(&mut h, id, "input", json!(["/a/one.png", "/a/two.png"]));
+        assert!(!enabled(&h, "Remove"), "listed again, but not selected");
+
+        h.get_by_label("two.png").click();
+        h.run_steps(3);
+        set(&mut h, id, USE, json!("folder"));
+        press(&mut h, "Browse…");
+        assert_eq!(names(&h, id), ["a.png"]);
+        assert_eq!(field(&h, id, SELECTED), json!(""), "Browse… in Folder mode replaced the list");
+    });
+}
+
+/// A recorded step's folder string still reaches the command; anything else that is not a list is sent as no files.
+#[test]
+fn a_folder_string_input_reaches_the_command_unchanged() {
+    let sent = |input: Value| {
+        let mut map = serde_json::Map::new();
+        map.insert("input".into(), input);
+        super::command_params(&mut map);
+        map["input"].clone()
+    };
+    assert_eq!(sent(json!("/photos")), json!("/photos"));
+    assert_eq!(sent(json!(["/a/one.png"])), json!(["/a/one.png"]));
+    assert_eq!(sent(json!("")), json!([]));
+    assert_eq!(sent(json!(5)), json!([]));
 }
