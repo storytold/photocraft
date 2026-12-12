@@ -3645,6 +3645,35 @@ fn batch_include_all_subfolders() {
     assert!(s.execute("file.automate.batch", json!({"steps": [], "input": join(&dir, "nope"), "includeSubfolders": true, "output": out})).is_err());
 }
 
+#[cfg(target_os = "linux")]
+#[test]
+fn recursive_engine_batch_reports_an_unrepresentable_input_per_file() {
+    use std::os::unix::ffi::OsStrExt;
+
+    let dir = tmp("batch-native-name");
+    let input = join(&dir, "in");
+    let subfolder = join(&input, "sub");
+    std::fs::create_dir_all(&subfolder).unwrap();
+    png(&subfolder, "good.png", 8, 8, "#ff0000");
+    let bad = std::path::Path::new(&subfolder).join(std::ffi::OsStr::from_bytes(b"bad-\xff.txt"));
+    std::fs::write(&bad, b"unsupported").unwrap();
+
+    let output = join(&dir, "out");
+    let result = crate::session()
+        .execute(
+            "file.automate.batch",
+            json!({"steps": [], "input": input, "output": output, "format": "png", "includeSubfolders": true, "includeNonImages": true}),
+        )
+        .unwrap();
+    let exported = join(&output, "good.png");
+    assert_eq!(result["files"], json!([exported]), "{result}");
+    assert!(std::path::Path::new(&exported).is_file());
+    let errors = result["errors"].as_array().unwrap();
+    assert_eq!(errors.len(), 1, "{result}");
+    assert_eq!(errors[0]["file"].as_str(), Some(bad.to_string_lossy().as_ref()));
+    assert!(errors[0]["error"].as_str().unwrap().contains("unsupported Batch folder input"), "{result}");
+}
+
 /// The subfolder walk stops at `MAX_SUBFOLDER_DEPTH` levels.
 #[test]
 fn batch_subfolder_walk_is_depth_limited() {
