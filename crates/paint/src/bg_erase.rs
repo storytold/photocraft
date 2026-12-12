@@ -122,7 +122,7 @@ fn graded_weight(d: f32, tol: f32) -> f32 {
 /// alpha channel, an error when the stroke is too large to run.
 pub fn apply_background_eraser(target: &mut Surface, stroke: &Stroke, bs: &BgEraseSettings, selection: Option<&Surface>) -> Result<Rect, StrokeTooLarge> {
     let Some(effect) = background_eraser_effect(target, bs) else { return Ok(Rect::EMPTY) };
-    apply_background_eraser_dab_stroke(target, &background_eraser_stroke(stroke), selection, effect)
+    apply_background_eraser_dab_stroke(target, &background_eraser_stroke(stroke), selection, bs.limits, effect)
 }
 
 /// The stroke [`apply_background_eraser`] runs its dabs along: full opacity (the tool has none),

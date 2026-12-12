@@ -973,7 +973,10 @@ impl LiveDab {
         // its accumulated coverage isn't used here, and each effect rasterizes its own footprint.
         let ctx = photocraft_paint::BrushContext::new(&stroke.brush);
         let generator = photocraft_paint::dynamics::DabGenerator::new(&stroke.brush, 1.0);
-        let generator = if cmd == "paint.backgroundEraser" { generator.for_background_eraser() } else { generator };
+        // The commit's spacing rule: half a tip apart with Limits Contiguous only (#18099).
+        let limits = p.get("limits").and_then(|v| serde_json::from_value(v.clone()).ok()).unwrap_or(photocraft_paint::replace::Limits::Contiguous);
+        let half_tip = cmd == "paint.backgroundEraser" && photocraft_paint::retouch::background_eraser_half_tip(limits);
+        let generator = if half_tip { generator.for_background_eraser() } else { generator };
         let mut live = Self {
             doc: std::sync::Arc::new(doc),
             cmd: cmd.into(),

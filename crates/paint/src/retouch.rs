@@ -427,14 +427,23 @@ pub fn apply_dab_stroke_with_mods(
     apply_dab_stroke_opts(target, stroke, selection, lock_transparency, halo, DabStrokeMode::Modulated, effect)
 }
 
-/// Run Background Eraser dabs on the tool's half-tip spacing grid, including for a colour-channel target.
+/// Run Background Eraser dabs, including for a colour-channel target: on the tool's half-tip
+/// spacing grid with Limits Contiguous, on the nominal grid with the other Limits (#18099).
 pub fn apply_background_eraser_dab_stroke(
     target: &mut Surface,
     stroke: &Stroke,
     selection: Option<&Surface>,
+    limits: crate::replace::Limits,
     effect: impl FnMut(&mut Region, &Footprint),
 ) -> Result<Rect, StrokeTooLarge> {
-    apply_dab_stroke_opts(target, stroke, selection, false, 0, DabStrokeMode::BackgroundEraser, effect)
+    let mode = if background_eraser_half_tip(limits) { DabStrokeMode::BackgroundEraser } else { DabStrokeMode::Plain };
+    apply_dab_stroke_opts(target, stroke, selection, false, 0, mode, effect)
+}
+
+/// Whether Background Eraser dabs keep half a tip apart: measured with Limits Contiguous only;
+/// Discontiguous stays on the nominal grid and Find Edges (not measured) keeps it too (#18099).
+pub fn background_eraser_half_tip(limits: crate::replace::Limits) -> bool {
+    limits == crate::replace::Limits::Contiguous
 }
 
 #[derive(PartialEq, Eq)]
