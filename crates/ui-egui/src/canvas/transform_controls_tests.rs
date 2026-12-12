@@ -257,6 +257,43 @@ fn move_transform_controls_frame_the_selection() {
     assert_eq!(corners(app.ui.transform.as_ref().unwrap().session.rect()), [60.0, 80.0, 160.0, 200.0]);
 }
 
+/// #21860: with a selection, a lone shape shows no box, as in the reference application, so a
+/// press on its corner moves it instead of resizing it (and the selection).
+#[test]
+fn move_transform_controls_hide_on_a_shape_with_a_selection() {
+    let mut app = PhotocraftApp::new(photocraft_engine::Session::new(), crate::Services::default());
+    app.run("file.new", json!({"width": 400, "height": 300})).unwrap();
+    app.run("shape.create", json!({"kind": "rect", "rect": [100, 100, 100, 60], "fill": "#ff0000"})).unwrap();
+    app.ui.tool = Tool::Move;
+    app.ui.tool_options.move_show_transform = true;
+    assert!(frame(&app).is_some(), "no selection: the shape's box");
+    app.run("select.rect", json!({"x": 150, "y": 120, "width": 100, "height": 100})).unwrap();
+    assert_eq!(frame(&app), None);
+    let ctx = app.ctx().clone();
+    assert_eq!(begin_controls(&mut app, &ctx), ControlsPress::Missed);
+    assert!(app.ui.transform.is_none());
+}
+
+/// A cropped document whose only layer is the Background: a selection on it gets the box, and a
+/// press on it opens Free Transform on the selected pixels, as in the reference application. With
+/// no selection the lone Background still shows none (#11101).
+#[test]
+fn move_transform_controls_frame_a_selection_on_the_lone_background() {
+    let mut app = PhotocraftApp::new(photocraft_engine::Session::new(), crate::Services::default());
+    app.run("file.new", json!({"width": 400, "height": 300})).unwrap();
+    app.run("image.crop", json!({"x": 20, "y": 10, "width": 300, "height": 250})).unwrap();
+    app.ui.tool = Tool::Move;
+    app.ui.tool_options.move_show_transform = true;
+    assert_eq!(frame(&app), None, "no selection: no box on the Background");
+    app.run("select.rect", json!({"x": 60, "y": 80, "width": 100, "height": 120})).unwrap();
+    let doc = &app.session.active().unwrap().doc;
+    assert!(doc.layers.len() == 1 && doc.is_background(doc.layers[0].id), "the Background is the only layer");
+    assert_eq!(corners(frame(&app).expect("the selection is framed")), [60.0, 80.0, 160.0, 200.0]);
+    let ctx = app.ctx().clone();
+    assert_eq!(begin_controls(&mut app, &ctx), ControlsPress::Started);
+    assert_eq!(corners(app.ui.transform.as_ref().unwrap().session.rect()), [60.0, 80.0, 160.0, 200.0]);
+}
+
 /// #2585: Free Transform on a position-locked layer is refused before the box opens, with
 /// Photoshop's alert, from ⌘T and from the Move tool's transform controls alike. It used to
 /// open, preview every drag and fail only at commit.
@@ -332,6 +369,8 @@ fn move_transform_controls_follow_a_rotated_smart_object() {
     app.session.execute("file.new", json!({"width": 200, "height": 200, "background": "transparent"})).unwrap();
     app.session.execute("select.rect", json!({"x": 40, "y": 40, "width": 50, "height": 40})).unwrap();
     app.session.execute("edit.fill", json!({"color": "#ff0000"})).unwrap();
+    // With a selection a smart object shows no box (#21860).
+    app.session.execute("select.deselect", json!({})).unwrap();
     app.sync_views();
     app.ui.tool = Tool::Move;
     app.ui.tool_options.move_show_transform = true;

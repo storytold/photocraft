@@ -46,7 +46,7 @@ fn badge_of(c: &Option<Cursor>) -> Option<CursorBadge> {
 fn the_cursor_stays_the_same_with_shift_alt_or_both() {
     for mut h in [harness(Tool::ObjectSelection), selected(Tool::ObjectSelection)] {
         let plain = cursor_with(&mut h, Modifiers::NONE);
-        assert_eq!(plain, Some(Cursor::Painted(PaintedCursor::outline(object_selection_rings()))), "the dotted-rectangle crosshair");
+        assert_eq!(plain, Some(Cursor::Painted(PaintedCursor::strokes(object_selection_rings()))), "the dotted-rectangle crosshair");
         for m in [Modifiers::SHIFT, Modifiers::ALT, SHIFT_ALT] {
             assert_eq!(cursor_with(&mut h, m), plain, "{m:?}");
         }
@@ -56,7 +56,7 @@ fn the_cursor_stays_the_same_with_shift_alt_or_both() {
 #[test]
 fn the_options_bar_mode_still_shows_whatever_key_is_held() {
     let mut h = selected(Tool::ObjectSelection);
-    h.state_mut().ui.selection_mode = 1;
+    h.state_mut().ui.set_selection_mode(1);
     for m in [Modifiers::NONE, Modifiers::ALT, SHIFT_ALT] {
         assert_eq!(badge_of(&cursor_with(&mut h, m)), Some(CursorBadge::Add), "bar Add, {m:?}");
     }
@@ -105,7 +105,7 @@ fn precise_other_cursors_and_caps_lock_keep_the_plain_crosshair() {
 #[test]
 fn a_bar_mode_keeps_its_badge_with_precise_cursors_and_caps_lock() {
     let mut h = harness(Tool::ObjectSelection);
-    h.state_mut().ui.selection_mode = 2;
+    h.state_mut().ui.set_selection_mode(2);
     h.state_mut().run("prefs.set", json!({"path": "cursors.other", "value": "precise"})).unwrap();
     assert_eq!(badge_of(&cursor_with(&mut h, Modifiers::NONE)), Some(CursorBadge::Subtract), "Precise");
     h.state_mut().run("prefs.set", json!({"path": "cursors.other", "value": "standard"})).unwrap();

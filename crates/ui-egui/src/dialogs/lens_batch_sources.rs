@@ -65,8 +65,25 @@ fn as_value(list: Vec<String>) -> FieldValue {
     FieldValue::List(list.into_iter().map(FieldValue::Text).collect())
 }
 
+/// Replaces the list. A selected path the new list does not hold is dropped, so it cannot come back as the selection
+/// when the same path is listed again.
 fn set_list(fields: &mut DialogFields, list: Vec<String>) {
+    if stale_selection(fields, &list) {
+        fields.set(SELECTED, String::new());
+    }
     fields.set(INPUT, as_value(list));
+}
+
+/// Whether the selected path is one `list` does not hold.
+fn stale_selection(fields: &DialogFields, list: &[String]) -> bool {
+    fields.text(SELECTED).is_some_and(|selected| !selected.is_empty() && !list.iter().any(|path| path == selected))
+}
+
+/// `paths` without repeats, in order: the list holds each path once, as Browse… and Add Open Files keep it.
+fn distinct(paths: Vec<String>) -> Vec<String> {
+    let mut list = Vec::with_capacity(paths.len());
+    append(&mut list, paths);
+    list
 }
 
 /// Appends the paths not listed yet, in order.
@@ -82,13 +99,13 @@ fn folder_mode(fields: &DialogFields) -> bool {
     fields.text(USE) == Some("folder")
 }
 
-/// `ui.dialog.set` on the group: `input` takes a list of paths, `input.use` `"files"` or `"folder"`, `input.selected` a
-/// listed path.
+/// `ui.dialog.set` on the group: `input` takes a list of paths (a path given twice is listed once), `input.use`
+/// `"files"` or `"folder"`, `input.selected` a listed path.
 fn set(fields: &mut DialogFields, key: &str, value: Value) -> Result<(), String> {
     match key {
         INPUT => {
             let paths: Option<Vec<String>> = value.as_array().and_then(|list| list.iter().map(|v| v.as_str().map(str::to_owned)).collect());
-            set_list(fields, paths.ok_or_else(|| format!("`{INPUT}` takes a list of paths, got {value}"))?);
+            set_list(fields, distinct(paths.ok_or_else(|| format!("`{INPUT}` takes a list of paths, got {value}"))?));
         }
         USE => match value.as_str() {
             Some(mode @ ("files" | "folder")) => fields.set(USE, mode),
@@ -194,6 +211,9 @@ fn edit(app: &mut PhotocraftApp, id: DialogId, change: impl FnOnce(&mut Vec<Stri
     let dialog = app.framework.dialogs.get_mut_by_id::<HostedParamDialog>(id).ok_or("the dialog was closed")?;
     let mut list = listed(dialog.fields());
     change(&mut list);
+    if stale_selection(dialog.fields(), &list) {
+        dialog.set_field(SELECTED, FieldValue::Text(String::new()));
+    }
     dialog.set_field(INPUT, as_value(list));
     Ok(())
 }
@@ -250,7 +270,7 @@ impl DisplayOrder<PathBuf> for Rows<'_> {
     }
 
     fn key(&self, at: usize) -> PathBuf {
-        self.paths[at].clone()
+        self.paths.get(at).cloned().unwrap_or_default()
     }
 
     fn index_of(&self, key: &PathBuf) -> Option<usize> {

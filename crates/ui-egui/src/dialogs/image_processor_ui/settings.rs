@@ -158,22 +158,45 @@ fn xml_error(error: craft_xml::Error) -> String {
     crate::i18n::fmt(tl!("Could not read Image Processor settings: {error}"), &[("error", &error.to_string())])
 }
 
-/// A strict read rejects bare ampersands only with a generic syntax error, so a lenient pass names
-/// them first. Its event spans let us check the original text and attributes without treating
-/// CDATA, comments or instructions as XML text.
+/// A strict read rejects bare ampersands with the XML reader's own message, so a lenient pass names
+/// them first in the dialog's wording. Its event spans let us check the original text and
+/// attributes without treating CDATA, comments or instructions as XML text.
 fn validate_references(text: &str, options: &Options<'_>) -> Result<(), String> {
     let lenient = Options { strict: false, ..*options };
     let mut events = lenient.events(text.as_bytes());
-    while let Some(event) = events.next().map_err(xml_error)? {
+    while let Some(event) = events.next().map_err(reference_error)? {
         if !matches!(event, Event::Text(_) | Event::Start { .. }) {
             continue;
         }
         let raw = text.get(events.span()).ok_or_else(|| invalid(ROOT))?;
         if raw.split('&').skip(1).any(|tail| tail.split_once(';').and_then(|(name, _)| craft_xml::entity(name)).is_none()) {
-            return Err(tl!("Image Processor settings contain an unescaped ampersand.").into());
+            return Err(unescaped_ampersand());
         }
     }
     Ok(())
+}
+
+fn unescaped_ampersand() -> String {
+    tl!("Image Processor settings contain an unescaped ampersand.").into()
+}
+
+/// A lenient read takes `& B;` for a reference to an entity named ` B`; that is an unescaped ampersand, while a
+/// well-formed name the reader does not know (`&bad;`) keeps the reader's error.
+fn reference_error(error: craft_xml::Error) -> String {
+    match &error {
+        craft_xml::Error::UnknownEntity { name, .. } if !reference_token(name) => unescaped_ampersand(),
+        _ => xml_error(error),
+    }
+}
+
+/// `name` can follow `&` in a reference: a character reference (`#38`, `#x26`) or an XML name.
+fn reference_token(name: &str) -> bool {
+    if let Some(number) = name.strip_prefix('#') {
+        let (digits, hex) = number.strip_prefix('x').map_or((number, false), |digits| (digits, true));
+        return !digits.is_empty() && digits.chars().all(|c| if hex { c.is_ascii_hexdigit() } else { c.is_ascii_digit() });
+    }
+    let mut chars = name.chars();
+    chars.next().is_some_and(|c| c.is_alphabetic() || matches!(c, '_' | ':')) && chars.all(|c| c.is_alphanumeric() || matches!(c, '-' | '.' | '_' | ':'))
 }
 
 fn parse_value(kind: Kind, text: Cow<'_, str>, current: bool) -> Option<FieldValue> {

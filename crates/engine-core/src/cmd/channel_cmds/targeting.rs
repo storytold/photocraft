@@ -3,7 +3,6 @@ use super::planes::{GraySurface, color_count, materialize};
 use super::refs::{ChanRef, bad, parse_ref};
 use super::view::{ChannelTarget, color_names, display_mode, touch};
 use super::{ColorMode, Document, EngineError, Layer, LayerId, Rect, Result, Session, Surface, Value, from_rgba, json, list};
-use photocraft_doc::ColorIndicates;
 use photocraft_paint::BrushSettings;
 
 #[cfg(test)]
@@ -26,18 +25,10 @@ pub enum Target {
 }
 
 impl Target {
-    /// A gray target takes the Eraser's background as paint. For Selected Areas alpha, reverse
-    /// its displayed gray before storing it as selection strength.
-    pub fn erase_with_background(self, s: &Session, brush: BrushSettings, eraser_tool: bool) -> BrushSettings {
-        let mut color = crate::color_cmds::swatch_in_doc(s, s.tools.background);
-        if eraser_tool
-            && let Self::Alpha(i) = self
-            && s.active().and_then(|st| st.doc.channels.get(i)).is_some_and(|c| c.spot.is_none() && c.indicates == ColorIndicates::SelectedAreas)
-        {
-            let gray = 1.0 - photocraft_color::convert::rgb_to_gray([color[0], color[1], color[2]]);
-            color[..3].fill(gray);
-        }
-        BrushSettings { erase: false, color, ..brush }
+    /// A gray target takes the Eraser's background as paint. A saved channel stores the gray it
+    /// shows, so the background goes in as it is under either Color Indicates (#17641).
+    pub fn erase_with_background(self, s: &Session, brush: BrushSettings) -> BrushSettings {
+        BrushSettings { erase: false, color: crate::color_cmds::swatch_in_doc(s, s.tools.background), ..brush }
     }
 }
 
@@ -552,15 +543,23 @@ pub(super) fn shortcut_color_count(doc: &Document) -> usize {
     if count > 1 { count } else { 0 }
 }
 
+/// The channel slot `slot` reaches in `doc`: 2 the composite, 3… the colour channels then the alpha channels, as
+/// the default keys ⌘2, ⌘3… number them. `None` past the last channel.
+pub(super) fn slot_target(doc: &Document, slot: usize) -> Option<ChannelTarget> {
+    let shown_colors = shortcut_color_count(doc);
+    match slot.checked_sub(3) {
+        _ if slot == 2 => Some(ChannelTarget::Composite),
+        Some(n) if n < shown_colors => Some(ChannelTarget::Color(n)),
+        Some(n) if n - shown_colors < doc.channels.len() => Some(ChannelTarget::Alpha(n - shown_colors)),
+        _ => None,
+    }
+}
+
 /// ⌘2 composite, ⌘3… colour channels then alpha channels (Photoshop CC defaults).
 pub(super) fn target_slot(s: &mut Session, slot: usize) -> Result<Value> {
     let doc = &s.active().ok_or(EngineError::NoDocument)?.doc;
-    let shown_colors = shortcut_color_count(doc);
-    let t = match slot {
-        2 => ChannelTarget::Composite,
-        n if n - 3 < shown_colors => ChannelTarget::Color(n - 3),
-        n if n - 3 - shown_colors < doc.channels.len() => ChannelTarget::Alpha(n - 3 - shown_colors),
-        _ => return Err(EngineError::Other(format!("no channel for {SLOT_KEY}{slot}"))),
+    let Some(t) = slot_target(doc, slot) else {
+        return Err(EngineError::Other(format!("no channel for {SLOT_KEY}{slot}")));
     };
     target(s, t);
     Ok(list(s))

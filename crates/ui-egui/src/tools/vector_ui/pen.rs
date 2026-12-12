@@ -817,7 +817,12 @@ pub(super) fn merge_target(app: &PhotocraftApp) -> Option<(&'static str, Value, 
     if matches!(app.ui.tool, Tool::PathSelection | Tool::DirectSelection) {
         let anchored = crate::path_components::selected(app).filter(|_| app.ui.tool == Tool::DirectSelection).map(|(r, p, _)| (r, p));
         let (r, p) = anchored.or_else(|| crate::direct_select::active_paths(app).into_iter().next())?;
-        return Some(("path.mergeShapeComponents", r.params(app), p.components().len()));
+        let mut params = r.params(app);
+        // Path Selection's merge is the reference's "Combine Path Components" step (#13290).
+        if app.ui.tool == Tool::PathSelection {
+            params["stepName"] = json!("Combine Path Components");
+        }
+        return Some(("path.mergeShapeComponents", params, p.components().len()));
     }
     let st = app.session.active()?;
     if tool_in_shape_mode(app) {

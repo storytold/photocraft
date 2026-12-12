@@ -3,7 +3,8 @@
 //! `layer.layerMask.delete`, Cancel keeps the mask. A vector mask (#3119): "Delete the vector
 //! mask?" OK runs `layer.vectorMask.delete`, Cancel keeps it; a ticked "Don't show again" (kept with the
 //! other dialog preferences under [`VECTOR_PREF`], #19603) makes later vector mask drops delete without
-//! asking. A click on the Trash still deletes the targeted mask at once (#2197).
+//! asking. An Alt drop deletes either mask at once, without the prompt (#19602). A click on the Trash
+//! still deletes the targeted mask at once (#2197).
 //!
 //! The prompt is a `StandardPrompt` on the dialog host: `ui.inspect` shows it, `ui.dialog.confirm`
 //! applies (or deletes the vector mask), `ui.dialog.set` with `"skip": true` ticks the vector mask
@@ -42,8 +43,12 @@ impl MaskTrash {
 }
 
 /// The action a mask thumbnail dropped on the Trash pushes; [`intercept`] turns it into the prompt.
-pub fn drop_action(layer: u64, kind: MaskKind) -> (String, Value) {
+/// An Alt drop (`alt`) deletes the mask at once, a layer mask without applying it (#19602).
+pub fn drop_action(layer: u64, kind: MaskKind, alt: bool) -> (String, Value) {
     let command = if kind == MaskKind::Vector { VECTOR_MASK_DELETE } else { LAYER_MASK_DELETE };
+    if alt {
+        return (command.into(), json!({"layer": layer}));
+    }
     (command.into(), json!({"layer": layer, MARK: true}))
 }
 

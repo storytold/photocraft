@@ -176,7 +176,7 @@ pub(crate) fn canvas_controls(ui: &mut egui::Ui, app: &mut PhotocraftApp, at: eg
     let tool = app.ui.tool;
     let tool_on = is_slice_tool(tool);
     let Some(has_slices) = app.session.active().map(|d| !d.doc.slices.is_empty()) else { return };
-    if !(tool_on || (app.ui.view.shows(app.ui.view.show.slices) && has_slices)) {
+    if !(tool_on || app.ui.view.shows(app.ui.view.show.slices)) {
         return;
     }
     let items = items(app);
@@ -184,7 +184,8 @@ pub(crate) fn canvas_controls(ui: &mut egui::Ui, app: &mut PhotocraftApp, at: eg
     let settings = preview.as_ref().unwrap_or(&app.session.prefs().guides_grid_and_slices);
     let mut overlay = SliceOverlay::new("Slices", &items)
         .pick(tool == Tool::SliceSelect)
-        .hide_auto(!tool_on || app.ui.slices.hide_auto)
+        // In the passive overlay, show the whole-canvas auto slice only when no stored slices exist.
+        .hide_auto(if tool_on { app.ui.slices.hide_auto } else { has_slices })
         .numbers(settings.show_slice_numbers)
         .color(outline_color(&settings.slice_color))
         .locked(app.session.file_menu.slices_locked)
@@ -494,3 +495,7 @@ fn take_divide(app: &mut PhotocraftApp) {
 
 #[cfg(test)]
 mod tests;
+
+#[cfg(test)]
+#[path = "slice_auto_slice_overlay_tests.rs"]
+mod slice_auto_slice_overlay_tests;
