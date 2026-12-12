@@ -754,7 +754,7 @@ pub fn build_txt2_at(objects: &[(i32, &TextLayer)], previous: Option<&[u8]>, dpi
     let template = prev_objects.iter().rev().find(|o| names_one_frame(o) && fits(o, &mut { TEMPLATE_NODES }) && edited_object(o, "\r").is_some());
     // The frame each written object is drawn in, with its layer's shape (type on a path lives
     // only in the frame, #7962).
-    let mut frame_shapes: Vec<(usize, &TextShape)> = Vec::new();
+    let mut frame_shapes: Vec<(usize, usize, &TextShape)> = Vec::new();
     // A new or rebuilt object must not be drawn in a frame another object is drawn in: the two
     // layers would share one shape. The frames the file's objects name are taken; a free one is
     // found past the frame list and the slots (`pad_frames` adds it).
@@ -899,7 +899,7 @@ pub fn build_txt2_at(objects: &[(i32, &TextLayer)], previous: Option<&[u8]>, dpi
         }
         object.set("0", model);
         if let Some(frame) = object_frame(&object, true) {
-            frame_shapes.push((frame, &layer.shape));
+            frame_shapes.push((at, frame, &layer.shape));
         }
         if slots.len() <= at {
             slots.resize(at + 1, E::dict());
@@ -919,20 +919,25 @@ pub fn build_txt2_at(objects: &[(i32, &TextLayer)], previous: Option<&[u8]>, dpi
         ])
     });
     pad_frames(&mut outer, slots.len().max(frames_needed));
-    // A path layer's frame holds its path; a layer taken off its path loses its path frame. An
-    // unchanged path leaves the file's frame as it was, and so does a frame the file already had
-    // more than one object drawn in (which layer's shape it should hold is unknown).
+    // A frame follows its layer's shape. Never rewrite a shared frame: unexported objects kept
+    // from the input block can still use it.
     let mut claims: std::collections::HashMap<usize, usize> = std::collections::HashMap::new();
-    for (at, _) in &frame_shapes {
-        *claims.entry(*at).or_default() += 1;
+    for frame in slots.iter().filter_map(|object| object_frame(object, true)) {
+        *claims.entry(frame).or_default() += 1;
     }
     if let Some(E::Array(frames)) = outer.get_mut("0").and_then(|v| v.get_mut("8")).and_then(|v| v.get_mut("0")) {
-        for (at, shape) in frame_shapes {
-            if claims.get(&at) != Some(&1) {
+        for (slot, frame, shape) in frame_shapes {
+            if claims.get(&frame) != Some(&1) {
                 continue;
             }
-            if let Some(entry) = frames.get_mut(at) {
+            if let Some(entry) = frames.get_mut(frame) {
+                let box_to_point =
+                    matches!(shape, TextShape::Point) && entry.get("0").is_some_and(|frame| crate::psd_path::frame_kind(frame) == crate::psd_path::BOX_FRAME);
                 crate::psd_path::update_frame(entry, shape);
+                if box_to_point && let Some(E::Dict(object)) = slots.get_mut(slot) {
+                    // Pen positions laid out in the old paragraph rectangle no longer apply.
+                    object.retain(|(key, _)| key != "21");
+                }
             }
         }
     }

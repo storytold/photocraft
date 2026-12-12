@@ -2619,6 +2619,70 @@ fn txt2_with_frame(text: &str, point: Option<[f64; 2]>, matrix: [f64; 6]) -> Vec
     v
 }
 
+fn txt2_with_paragraph_frame(layer: &TextLayer, shared: bool) -> Vec<u8> {
+    use crate::engine_data::{Value as E, write_bare};
+
+    let mut block = crate::psd::parse_txt2(&crate::psd::build_txt2(&[(0, layer)], None)).unwrap();
+    let Some(E::Array(frames)) = block.get_mut("0").and_then(|v| v.get_mut("8")).and_then(|v| v.get_mut("0")) else { panic!("missing frame list") };
+    let frame = frames[0].get_mut("0").unwrap();
+    frame.get_mut("2").unwrap().set("0", E::Int(crate::psd_path::BOX_FRAME));
+    frame.set("1", E::Dict(vec![("0".into(), E::Array(vec![E::Real(150.0), E::Real(60.0)]))]));
+    let Some(E::Array(objects)) = block.get_mut("1").and_then(|v| v.get_mut("1")) else { panic!("missing text objects") };
+    objects[0].set("21", E::Dict(vec![("1".into(), E::Array(vec![E::Real(25.0)]))]));
+    if shared {
+        objects.push(objects[0].clone());
+    }
+    let E::Dict(fields) = block else { panic!("missing Txt2 root dictionary") };
+    write_bare(&fields)
+}
+
+#[test]
+fn a_paragraph_to_point_conversion_replaces_the_txt2_box_and_discards_its_layout() {
+    let mut layer = point("Wrap test", 24.0);
+    layer.shape = TextShape::Box { x: 0.0, y: 0.0, width: 150.0, height: 60.0 };
+    let old_tysh = crate::psd::build_tysh(&layer, 72.0, None).unwrap();
+    layer.psd_raw = Some(old_tysh.into());
+    let previous = txt2_with_paragraph_frame(&layer, false);
+
+    let control = crate::psd::build_txt2(&[(0, &layer)], Some(&previous));
+    let control = crate::psd::parse_txt2(&control).unwrap();
+    let frame = control.path(&["0", "8", "0"]).unwrap().index(0).unwrap().get("0").unwrap();
+    assert_eq!(crate::psd_path::frame_kind(frame), crate::psd_path::BOX_FRAME);
+    assert!(control.path(&["1", "1"]).unwrap().index(0).unwrap().get("21").is_some(), "the unconverted frame keeps its cache");
+
+    layer.shape = TextShape::Point;
+    let new_tysh = crate::psd::build_tysh(&layer, 72.0, Some([0.0, -20.0, 160.0, 0.0])).unwrap();
+    let reopened = crate::psd::text_layer_from_tysh(&new_tysh, 72.0).unwrap();
+    assert!(matches!(reopened.shape, TextShape::Point));
+    let updated = crate::psd::parse_txt2(&crate::psd::build_txt2(&[(0, &layer)], Some(&previous))).unwrap();
+    let entry = updated.path(&["0", "8", "0"]).unwrap().index(0).unwrap();
+    assert_eq!(entry, &crate::psd_path::point_frame());
+    let object = updated.path(&["1", "1"]).unwrap().index(0).unwrap();
+    assert!(object.get("21").is_none(), "the old box's cached glyph positions must go");
+    assert_eq!(object.path(&["0", "0"]).and_then(crate::engine_data::Value::as_str), Some("Wrap test\r"));
+}
+
+#[test]
+fn a_paragraph_frame_used_by_a_preserved_object_is_not_replaced() {
+    let layer = point("Shared frame", 24.0);
+    let previous = txt2_with_paragraph_frame(&layer, true);
+    let before = crate::psd::parse_txt2(&previous).unwrap();
+    let updated = crate::psd::build_txt2(&[(0, &layer)], Some(&previous));
+    let after = crate::psd::parse_txt2(&updated).unwrap();
+    // The writer pads to the object-slot count. Compare the frame both objects actually name.
+    let old_frame = before.path(&["0", "8", "0"]).unwrap().index(0).unwrap();
+    let shared_frame = after.path(&["0", "8", "0"]).unwrap().index(0).unwrap();
+    assert_eq!(shared_frame, old_frame);
+
+    let objects = after.path(&["1", "1"]).unwrap();
+    let preserved = objects.index(1).unwrap();
+    assert_eq!(preserved, before.path(&["1", "1"]).unwrap().index(1).unwrap());
+    for object in [objects.index(0).unwrap(), preserved] {
+        let named_frame = object.path(&["1", "0"]).unwrap().index(0).unwrap().get("0").unwrap();
+        assert_eq!(named_frame.as_i64(), Some(0));
+    }
+}
+
 /// #1317: point text whose anchor Photoshop keeps only in its `Txt2` frame (EngineData's
 /// `PointBase` at the origin, the transform far away) is placed at that anchor, not at the
 /// ink's top left. A rewritten `TySh` (bounds near the origin) is left alone.
