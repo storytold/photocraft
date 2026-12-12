@@ -407,7 +407,9 @@ impl Ex<'_> {
         // effects we cannot decode (such as bevels). Keep the original alone until edited.
         let multi = extra.iter().any(|b| &b.key == b"lmfx");
         let legacy = extra.iter().find(|b| &b.key == b"lrFX").and_then(|b| crate::effects_map::parse_lrfx(&b.data));
-        let legacy_unchanged = fx.psd_raw.is_none() && !multi && legacy.as_ref().is_some_and(|(enabled, items)| *enabled == fx.enabled && *items == fx.items);
+        // Groups ignore lrFX on import, even when a copied style happens to match it.
+        let legacy_unchanged =
+            !l.is_group() && fx.psd_raw.is_none() && !multi && legacy.as_ref().is_some_and(|(enabled, items)| *enabled == fx.enabled && *items == fx.items);
         let lfx2 = match effects_unchanged(l) {
             _ if legacy_unchanged => None,
             Some(true) | None if fx.psd_raw.is_some() => fx.psd_raw.as_ref().map(|r| r.to_vec()),

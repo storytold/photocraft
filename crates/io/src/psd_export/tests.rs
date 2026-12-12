@@ -82,8 +82,7 @@ fn effects_export_drops_a_legacy_block_when_writing_modern_effects() {
     assert!(written_psd(&opened).layers().iter().all(|l| l.block(b"lrFX").is_none()));
 }
 
-#[test]
-fn effects_export_keeps_an_unedited_legacy_block_with_unreadable_effects() {
+fn legacy_bevel_and_shadow() -> Vec<u8> {
     // Version 0, two records: a bevel the importer skips, then a drop shadow.
     let mut legacy = vec![0, 0, 0, 2];
     legacy.extend_from_slice(b"8BIMbevl");
@@ -102,6 +101,31 @@ fn effects_export_keeps_an_unedited_legacy_block_with_unreadable_effects() {
     rec.extend_from_slice(&[0; 10]);
     legacy.extend_from_slice(&(rec.len() as u32).to_be_bytes());
     legacy.extend(rec);
+    legacy
+}
+
+#[test]
+fn effects_export_writes_a_copied_shadow_even_if_the_group_has_the_same_legacy_block() {
+    let mut doc = document(8, 8);
+    let legacy = legacy_bevel_and_shadow();
+    let mut group = Layer::group("Group", vec![Layer::raster("Child", doc.pixel_format())]);
+    group.psd_blocks.push((*b"lrFX", std::sync::Arc::new(legacy.clone())));
+    let (enabled, items) = crate::effects_map::parse_lrfx(&legacy).unwrap();
+    // Copying the style copies the parsed effects and leaves the group's own blocks.
+    group.effects.enabled = enabled;
+    group.effects.items = items;
+    doc.layers.push(group);
+    let file = written_psd(&doc);
+    let reopened = crate::import("effects.psd", &file.to_bytes().unwrap()).unwrap().document;
+    let group = reopened.layers.iter().find(|layer| layer.is_group()).unwrap();
+    assert_eq!(group.effects.items.len(), 1, "group styles must survive reopening");
+    assert!(file.layers().iter().any(|layer| layer.block(b"lfxs").is_some()));
+    assert!(file.layers().iter().all(|layer| layer.block(b"lrFX").is_none()));
+}
+
+#[test]
+fn effects_export_keeps_an_unedited_legacy_block_with_unreadable_effects() {
+    let legacy = legacy_bevel_and_shadow();
     let (enabled, items) = crate::effects_map::parse_lrfx(&legacy).unwrap();
     assert_eq!(items.len(), 1);
 
