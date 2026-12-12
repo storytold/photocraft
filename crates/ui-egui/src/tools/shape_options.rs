@@ -361,6 +361,14 @@ fn shape_box(app: &PhotocraftApp, layer: photocraft_doc::LayerId) -> Option<[f64
     [x0, y0, x1, y1].iter().all(|v| v.is_finite()).then_some([x0, y0, x1, y1])
 }
 
+/// Whether `layer` is locked against shape edits: Lock All or Lock Image Pixels, its own or a group's.
+fn shape_locked(app: &PhotocraftApp, layer: photocraft_doc::LayerId) -> bool {
+    app.session.active().is_some_and(|st| {
+        let locks = st.doc.effective_locks(layer);
+        locks.all || locks.pixels
+    })
+}
+
 /// The transform that gives box `bb` the width `w` (`axis` "w") or the height (`axis` "h") `value`, the other side
 /// kept, scaled from the box's top-left corner (the reference point Properties' Transform scales W and H from).
 /// `None` for a value that is not a size (not finite, zero or negative), a box with no extent on that axis, or no
@@ -389,9 +397,15 @@ pub(crate) fn path_selection_size_fields(app: &mut PhotocraftApp, ui: &mut egui:
     let Some(bb) = shape_box(app, target.layer) else { return };
     let (w, h) = (bb[2] - bb[0], bb[3] - bb[1]);
     Divider::vertical().show(ui);
-    let (w_events, w_alert) = size_field(ui, "path-selection-w", tl!("W:"), w);
-    let _ = craft::ui::text::link_toggle(Label::from(tl!("Maintain aspect ratio").to_owned()), Bind::given(false)).show(ui);
-    let (h_events, h_alert) = size_field(ui, "path-selection-h", tl!("H:"), h);
+    // A locked shape can't be scaled (`shape.edit` refuses it): greyed, as the appearance controls before them.
+    let locked = shape_locked(app, target.layer);
+    let ((w_events, w_alert), (h_events, h_alert)) = ui
+        .add_enabled_ui(!locked, |ui| {
+            let w_field = size_field(ui, "path-selection-w", tl!("W:"), w);
+            let _ = craft::ui::text::link_toggle(Label::from(tl!("Maintain aspect ratio").to_owned()), Bind::given(false)).show(ui);
+            (w_field, size_field(ui, "path-selection-h", tl!("H:"), h))
+        })
+        .inner;
     if let Some(alert) = w_alert.or(h_alert) {
         crate::option_cells::range_alert(app, ui, &alert);
     }
@@ -433,12 +447,7 @@ pub(crate) fn options_bar(app: &mut PhotocraftApp, ui: &mut egui::Ui, tool: Tool
         && matches!(target.as_ref().and_then(|s| s.live.as_ref()), Some(photocraft_doc::LiveShape::Rect { .. }));
     let settings = tool_settings(o, kind, target.as_ref().and_then(|s| s.live.as_ref()), rect_target);
     let style = stroke.as_ref().map_or_else(|| o.shape_stroke.clone(), StrokeOptions::from);
-    let locked = target.as_ref().is_some_and(|s| {
-        app.session.active().is_some_and(|st| {
-            let locks = st.doc.effective_locks(s.layer);
-            locks.all || locks.pixels
-        })
-    });
+    let locked = target.as_ref().is_some_and(|s| shape_locked(app, s.layer));
     let appearance = craft::draw::ui::shape::ShapeAppearance::new(paint_of(fill.as_ref()), paint_of(stroke.as_ref().map(|s| &s.paint)), f64::from(width))
         .stroke_style(StrokeStyle::from(&style))
         .locked(locked);

@@ -225,6 +225,27 @@ fn with_a_saved_path_targeted_w_and_h_are_greyed_and_empty_before_path_operation
     assert!(bar_field(&h, HT).rect().right() <= bar_node(&h, PATH_OPS).rect().left(), "H before Path operations");
 }
 
+/// A live shape locked with Lock All or Lock Image Pixels can't be scaled (`shape.edit` refuses it), so W, link and H
+/// are greyed, still showing its size; unlocked again they are live (CodeRabbit on #22806).
+#[test]
+fn a_locked_live_shape_greys_w_link_and_h() {
+    let mut h = harness(Tool::PathSelection);
+    shape(&mut h);
+    let id = h.state().session.active().unwrap().active_layer.unwrap();
+    for locks in [json!({"all": true}), json!({"pixels": true})] {
+        h.state_mut().run("layer.setProps", json!({"layer": id.0, "locks": locks})).unwrap();
+        h.run_steps(4);
+        for label in [W, HT] {
+            assert!(bar_field(&h, label).accesskit_node().is_disabled(), "{locks}: {label} greyed");
+        }
+        assert!(bar_node(&h, LINK).accesskit_node().is_disabled(), "{locks}: link greyed");
+        assert_eq!((shown(&h, W), shown(&h, HT)), (30.0, 20.0), "{locks}: the size still shows");
+        h.state_mut().run("layer.setProps", json!({"layer": id.0, "locks": {"all": false, "pixels": false}})).unwrap();
+        h.run_steps(4);
+        assert!(!bar_field(&h, W).accesskit_node().is_disabled() && !bar_field(&h, HT).accesskit_node().is_disabled(), "unlocked: live");
+    }
+}
+
 #[test]
 fn box_axis_scale_refuses_what_is_not_a_size() {
     use crate::shape_options::box_axis_scale;
