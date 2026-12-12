@@ -1644,9 +1644,9 @@ pub fn share(app: &mut PhotocraftApp) -> Result<Value, String> {
 }
 
 #[cfg(test)]
-mod preserve_details_tests;
-#[cfg(test)]
 mod metadata_choice_tests;
+#[cfg(test)]
+mod preserve_details_tests;
 #[cfg(test)]
 mod scale_range_tests;
 #[cfg(test)]
