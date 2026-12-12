@@ -306,6 +306,23 @@ fn recorded_mode_uses_a_class_and_retains_layers_with_false_flags() {
     assert_eq!(s.active().unwrap().doc.layers.len(), 2);
 }
 
+/// A Grayscale step that flattens is saved with Flatten on, and the saved action flattens again.
+#[test]
+fn a_flattening_grayscale_step_saves_and_replays_its_flatten() {
+    let action = Action::new("Recorded", vec![ActionStep::new("image.mode.grayscale", json!({"flatten": true}))]);
+    let written = saved(&action).descriptor.unwrap();
+    assert_eq!(written.get("Fltt"), Some(&D::Boolean(true)));
+    let mut s = sized_document(4, 2, 72);
+    s.execute("layer.new.layer", json!({"name":"Second"})).unwrap();
+    replay_saved(&mut s, &action);
+    let doc = &s.active().unwrap().doc;
+    assert_eq!(doc.mode, photocraft_doc::ColorMode::Grayscale);
+    assert!(doc.layers.len() < 2, "the replayed step must flatten the layers");
+
+    let recorded_flatten = recorded(AtnEvent::Code(*b"CnvM"), written);
+    assert_eq!(recorded_flatten.steps, action.steps);
+}
+
 /// Unsupported dimension combinations and destructive mode choices must not become different edits.
 #[test]
 fn unrepresented_units_and_mode_choices_stay_verbatim() {
@@ -313,7 +330,8 @@ fn unrepresented_units_and_mode_choices_stay_verbatim() {
     let mode = || Descriptor::new("null").with("T   ", D::Class(class("Grys")));
     let canvas = || Descriptor::new("null").with("Wdth", D::UnitFloat { unit: *b"#Prc", value: 200.0 });
     for (event, d) in [
-        (*b"CnvM", mode().with("Fltt", D::Boolean(true))),
+        // Grayscale's Flatten maps since #23494; no other mode command flattens.
+        (*b"CnvM", Descriptor::new("null").with("T   ", D::Class(class("CMYM"))).with("Fltt", D::Boolean(true))),
         (*b"CnvM", mode().with("Rstr", D::Boolean(true))),
         (*b"CnvM", mode().with("Rstr", D::Integer(0))),
         (*b"CnvS", canvas().with("Hght", D::UnitFloat { unit: *b"#Pxl", value: 40.0 })),

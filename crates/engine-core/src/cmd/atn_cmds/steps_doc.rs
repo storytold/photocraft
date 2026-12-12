@@ -244,15 +244,20 @@ pub(super) fn export_to(_: &str, p: &Value) -> Option<Descriptor> {
     Some(desc("null").with("Usng", D::Descriptor(u)).with("In  ", path_value(path)))
 }
 
-/// Import layer-retaining conversions; keep unsupported destructive choices verbatim.
+/// Import layer-retaining conversions and Grayscale's Flatten; keep other destructive choices verbatim.
 pub(super) fn convert_mode_from(d: &Descriptor) -> Mapped {
     let layer_options = d.get("Fltt").is_some() || d.get("Rstr").is_some();
+    // Flatten on is checked once the mode is known: only Grayscale's command takes `flatten`.
+    let flatten = matches!(d.get("Fltt"), Some(D::Boolean(true)));
     for key in ["Fltt", "Rstr"] {
-        if !matches!(d.get(key), None | Some(D::Boolean(false))) {
+        if !(matches!(d.get(key), None | Some(D::Boolean(false))) || (key == "Fltt" && flatten)) {
             return Mapped::Unsupported { harmless: false };
         }
     }
     if let Some(depth) = get_num(d, "Dpth") {
+        if flatten {
+            return Mapped::Unsupported { harmless: false };
+        }
         return match depth as i64 {
             8 => none("image.mode.bits8"),
             16 => none("image.mode.bits16"),
@@ -282,6 +287,8 @@ pub(super) fn convert_mode_from(d: &Descriptor) -> Mapped {
         return Mapped::Unsupported { harmless: false };
     }
     match lookup(MODES, &mode) {
+        Some("grayscale") if flatten => step("image.mode.grayscale", json!({"flatten": true})),
+        Some(_) if flatten => Mapped::Unsupported { harmless: false },
         Some(m) => none(&format!("image.mode.{m}")),
         None => Mapped::Unsupported { harmless: false },
     }
@@ -313,7 +320,8 @@ fn bitmap_to(p: &Value) -> Option<Descriptor> {
     Some(desc("null").with("T   ", D::Descriptor(desc("BtmM").with("Mthd", enm("Mthd", method)))))
 }
 
-/// Write mode classes and the native CMS conversion's explicit layer-retaining policy.
+/// Write mode classes and the native CMS conversion's layer policy: Flatten for a flattening
+/// Grayscale step, layers kept otherwise.
 pub(super) fn convert_mode_to(id: &str, p: &Value) -> Option<Descriptor> {
     Some(match id {
         "image.mode.bits8" => desc("null").with("Dpth", long(8.0)),
@@ -324,7 +332,8 @@ pub(super) fn convert_mode_to(id: &str, p: &Value) -> Option<Descriptor> {
             let mode = id.strip_prefix("image.mode.")?;
             let mut d = desc("null").with("T   ", D::Class(class(lookup_back(MODES, mode)?)));
             if mode != "multichannel" {
-                d = d.with("Fltt", D::Boolean(false)).with("Rstr", D::Boolean(false));
+                let flatten = mode == "grayscale" && p.get("flatten").and_then(Value::as_bool).unwrap_or(false);
+                d = d.with("Fltt", D::Boolean(flatten)).with("Rstr", D::Boolean(false));
             }
             d
         }
