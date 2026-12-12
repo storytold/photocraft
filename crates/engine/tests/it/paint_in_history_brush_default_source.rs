@@ -4,6 +4,7 @@
 //! comparison is against the state captured at open, not a hand-written colour.
 
 use photocraft_engine::Session;
+use photocraft_engine::retouch_cmds::HISTORY_BRUSH_NO_SOURCE;
 use serde_json::{Value, json};
 
 /// A white 8×8 document.
@@ -73,7 +74,7 @@ fn deleting_the_open_snapshot_leaves_the_default_without_a_source() {
     assert!(photocraft_engine::inspect::document(s.active().unwrap())["historySource"].is_null());
     let before = rgba(&s, 3, 3);
     let e = paint(&mut s, json!({})).unwrap_err().to_string();
-    assert!(e.contains("source was deleted"), "{e}");
+    assert_eq!(e, HISTORY_BRUSH_NO_SOURCE);
     assert_eq!(rgba(&s, 3, 3), before, "nothing painted");
     // Setting a source makes it paint again: a snapshot of the red document, taken before the
     // canvas turns blue so a paint that did nothing cannot pass by leaving the red in place.
@@ -151,7 +152,7 @@ fn a_replacement_snapshot_named_after_the_document_leaves_the_brush_without_a_so
     assert!(photocraft_engine::inspect::document(s.active().unwrap())["historySource"].is_null());
     let before = rgba(&s, 3, 3);
     let e = paint(&mut s, json!({})).unwrap_err().to_string();
-    assert!(e.contains("source was deleted"), "{e}");
+    assert_eq!(e, HISTORY_BRUSH_NO_SOURCE);
     assert_eq!(rgba(&s, 3, 3), before, "nothing painted");
     // Picking that snapshot as the source paints again: turn the canvas blue first, so a paint
     // that did nothing cannot pass by leaving the red stroke in place.
