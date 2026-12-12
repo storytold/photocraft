@@ -351,8 +351,10 @@ fn arrange_layouts_floating_windows_and_matching() {
     assert!(app.ui.document_windows.floating.is_empty());
     menu(&mut app, &ctx, "window.arrange.newWindowForDocument", json!({})).unwrap();
     assert_eq!(app.ui.document_windows.floating.len(), 1);
-    // The new window starts on its own copy of the document's view, which Match All then takes too.
-    app.ui.views[2].zoom = 5.0;
+    // The new window starts on its own copy of the document's view, which Match All then takes too. Consolidate put
+    // the active document's tab first, so its view is found by the active index.
+    let active = app.session.active_index().expect("a document is active");
+    app.ui.views[active].zoom = 5.0;
     menu(&mut app, &ctx, "window.arrange.matchAll", json!({})).unwrap();
     let window = app.ui.document_windows.floating[0].0.id;
     assert_eq!(app.ui.window_views[&window].zoom, 5.0);
