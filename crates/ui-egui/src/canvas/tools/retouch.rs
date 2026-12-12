@@ -93,6 +93,9 @@ struct RedEyeBox {
     start: [f64; 2],
     /// The corners the gesture has given, once the drag has begun.
     corners: Option<MarqueeRect>,
+    /// The pointer has been 3 px or more from the press point at some time in the drag: the release
+    /// applies the box even when Space moved it back near the press point.
+    dragged: bool,
 }
 
 /// The box's pixel rectangle: `marquee_pixels` of its corners, squared by ⇧ while held. Unlike the
@@ -193,6 +196,7 @@ fn red_eye_follow(box_: &mut RedEyeBox, pointer: &ToolPointer, cx: &mut ToolCont
     box_.gesture.begin();
     box_.gesture.follow(Some(pointer.pos), pointer.mods);
     let raw = doc_point(pointer, cx);
+    box_.dragged |= (raw[0] - box_.start[0]).hypot(raw[1] - box_.start[1]) >= 3.0;
     let space = cx.held(Key::Space);
     let at = if space { Point::new(raw[0], raw[1]) } else { cx.snap(Point::new(raw[0], raw[1])) };
     let mut corners = box_.gesture.size_to(at, space, Constraint::Free);
@@ -296,7 +300,8 @@ impl CanvasTool for RetouchTool<'_> {
             // The box drag (#12569): the press is claimed and the release runs the tool. Like the
             // marquee with nothing selected, ⇧ squares and ⌥ centres from the first move; the press
             // mods pick nothing here.
-            state.red_eye = Some(RedEyeBox { gesture: MarqueeGesture::press(pointer.pos, Point::new(at[0], at[1]), Mods::NONE), start: at, corners: None });
+            state.red_eye =
+                Some(RedEyeBox { gesture: MarqueeGesture::press(pointer.pos, Point::new(at[0], at[1]), Mods::NONE), start: at, corners: None, dragged: false });
             return ToolAction::Claimed;
         }
         if self.drags_outline(at, mods) {
@@ -355,9 +360,7 @@ impl CanvasTool for RetouchTool<'_> {
             // The release follows the pointer once, as the marquee's does, then applies: under 3 px of
             // travel it is the tool's one-click correction at the press point, over it the box (#12569).
             red_eye_follow(&mut box_, pointer, cx);
-            let end = doc_point(pointer, cx);
-            let moved = (end[0] - box_.start[0]).hypot(end[1] - box_.start[1]);
-            let rect = red_eye_pixels(&box_).filter(|_| moved >= 3.0);
+            let rect = red_eye_pixels(&box_).filter(|_| box_.dragged);
             self.scope.with_app(|app| match rect {
                 Some(rect) => red_eye_box(app, rect),
                 None => red_eye_click(app, box_.start),

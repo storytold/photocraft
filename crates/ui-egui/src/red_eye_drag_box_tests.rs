@@ -156,6 +156,22 @@ fn space_mid_drag_moves_the_box_and_keeps_its_size() {
     assert_eq!(last_command(&app).1["rect"], json!([30, 30, 40, 20]), "the release applies the moved box");
 }
 
+/// A box moved by Space back near the press point is still the box on release, not a click at the
+/// press point: the drag travelled far enough once (CodeRabbit on #17125).
+#[test]
+fn a_box_moved_back_near_the_press_point_is_still_applied() {
+    let mut app = app();
+    tool_event(&mut app, ToolEvent::Down { x: 50.0, y: 40.0, pressure: 1.0 }, NONE);
+    tool_event(&mut app, ToolEvent::Move { x: 70.0, y: 60.0, pressure: 1.0 }, NONE);
+    control(&mut app, "ui.pointer", json!({"events": [{"kind": "move", "x": 51.0, "y": 41.0}], "modifiers": {"space": true}}));
+    let moved = app.canvas_tools.retouch.red_eye_box().expect("the box survives the Space step");
+    tool_event(&mut app, ToolEvent::Up { x: 51.0, y: 41.0 }, NONE);
+    let (cmd, params) = last_command(&app);
+    assert_eq!(cmd, "paint.redEye");
+    assert!(params.get("x").is_none(), "no click at the press point: {params}");
+    assert_eq!(params["rect"], json!([moved.x0 as i64, moved.y0 as i64, moved.width() as i64, moved.height() as i64]), "the shown box: {params}");
+}
+
 /// A release 2 px from the press is the tool's one-click correction at the press point: no `rect`,
 /// same options, still one state.
 #[test]
