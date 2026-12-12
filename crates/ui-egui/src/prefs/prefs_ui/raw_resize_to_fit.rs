@@ -39,13 +39,21 @@ fn pixels_per(unit: RawResizeUnit, resolution: f64) -> f64 {
 }
 
 /// What a size field takes in `unit`, and its decimals: whole pixels from 1, or 0.001 of an inch or a centimetre up to
-/// the largest pixel size at the resolution.
+/// the largest pixel size at the resolution. At a low resolution 0.001 of a centimetre is less than the smallest pixel
+/// size the setting keeps, so the lower end is never below that: a value the field takes is the value shown next.
 fn size_range(unit: RawResizeUnit, resolution: f64) -> ((f64, f64), usize) {
-    let (_, hi) = RawDefaults::RESIZE_PIXELS.into_inner();
+    let (least, hi) = RawDefaults::RESIZE_PIXELS.into_inner();
+    let per = pixels_per(unit, resolution);
     match unit {
         RawResizeUnit::Pixels => ((1.0, hi), 0),
-        _ => ((0.001, hi / pixels_per(unit, resolution)), 3),
+        _ => ((0.001_f64.max(least / per), hi / per), 3),
     }
+}
+
+/// The pixels a size shown in a unit worth `per` pixels stands for, within what the setting keeps.
+fn to_pixels(shown: f64, per: f64) -> f64 {
+    let (lo, hi) = RawDefaults::RESIZE_PIXELS.into_inner();
+    (shown * per).clamp(lo, hi)
 }
 
 pub(in super::super) fn row(ui: &mut egui::Ui, draft: &mut SettingsDraft) {
@@ -122,13 +130,11 @@ pub(in super::super) fn row(ui: &mut egui::Ui, draft: &mut SettingsDraft) {
     if dont_enlarge != raw.dont_enlarge {
         draft.set("rawDefaults.dontEnlarge", &dont_enlarge);
     }
-    let (lo, hi) = RawDefaults::RESIZE_PIXELS.into_inner();
-    let to_pixels = |shown: f64| (shown * per).clamp(lo, hi);
     if let Some(shown) = width {
-        draft.set("rawDefaults.resizeWidth", &to_pixels(shown));
+        draft.set("rawDefaults.resizeWidth", &to_pixels(shown, per));
     }
     if let Some(shown) = height {
-        draft.set("rawDefaults.resizeHeight", &to_pixels(shown));
+        draft.set("rawDefaults.resizeHeight", &to_pixels(shown, per));
     }
     if let Some(value) = megapixels {
         draft.set("rawDefaults.resizeMegapixels", &value);
@@ -161,3 +167,7 @@ fn number(ui: &mut egui::Ui, name: &str, value: Option<f64>, (lo, hi): (f64, f64
     }
     shown.edit.events.landed().cloned().flatten()
 }
+
+#[cfg(test)]
+#[path = "raw_resize_to_fit_tests.rs"]
+mod raw_resize_to_fit_tests;
