@@ -194,6 +194,13 @@ pub fn check_steps(p: &Value) -> std::result::Result<(), String> {
     Ok(())
 }
 
+/// Starting value in stored points for a relative leading step.
+pub fn leading_step_base(style: &CharStyle, auto_leading: f32) -> f32 {
+    let auto = if auto_leading.is_finite() && auto_leading > 0.0 { auto_leading } else { ParagraphStyle::default().auto_leading };
+    let base = style.leading_pt.unwrap_or(auto * style.size_pt);
+    if base.is_finite() { base } else { 0.0 }
+}
+
 /// Relative character steps (Photoshop's ⌥↑/↓ leading, ⇧⌥↑/↓ baseline shift and ⌥←/→ tracking
 /// over a selection): every character moves from its own value, so mixed values keep their
 /// differences. Auto leading starts from the value layout uses, the paragraph's auto-leading
@@ -229,10 +236,7 @@ fn step_char_metrics(t: &mut TextLayer, a: usize, b: usize, p: &Value) -> bool {
     for (pa, pb, auto) in pieces {
         style_range(t, pa, pb, &|st| {
             if let Some(by) = leading_by {
-                let auto = if auto.is_finite() && auto > 0.0 { auto } else { default_auto };
-                let base = st.leading_pt.unwrap_or(auto * st.size_pt);
-                let base = if base.is_finite() { base } else { 0.0 };
-                st.leading_pt = Some((base + by).clamp(LEADING_MIN_PT, LEADING_MAX_PT));
+                st.leading_pt = Some((leading_step_base(st, auto) + by).clamp(LEADING_MIN_PT, LEADING_MAX_PT));
             }
             if let Some(by) = shift_by {
                 let base = if st.baseline_shift_pt.is_finite() { st.baseline_shift_pt } else { 0.0 };
@@ -705,6 +709,19 @@ pub fn apply_box(t: &mut TextLayer, b: [f64; 4]) {
     t.transform = Affine { m: [lin[0], lin[1], lin[2], lin[3], x, y] };
 }
 
+/// [`refresh`] without the re-render: the pixels stay as they are, and so does a saved type
+/// record, which the transform already moved (`transform_cmds::apply_transform`) and which keeps
+/// its boxes, measured with the real font. Only a layer without one gets a record, built from `t`.
+pub(crate) fn refresh_record(doc: &Document, t: &mut TextLayer) {
+    if t.psd_raw.is_some() {
+        return;
+    }
+    let dpi = doc.resolution_dpi;
+    let mut eng = photocraft_text::shared().lock().unwrap_or_else(|e| e.into_inner());
+    let bounds = eng.layout(t, dpi).bounds();
+    t.psd_raw = photocraft_text::psd::build_tysh(t, dpi, bounds).map(Arc::new);
+}
+
 /// Refuses to change a type layer under Lock All (its own or an enclosing group's), with
 /// Photoshop's message. Every command that edits a type layer's text calls it first (#3132, #4188).
 pub(crate) fn check_text_unlocked(doc: &Document, id: LayerId) -> Result<()> {
@@ -830,9 +847,7 @@ fn shown_style_params<'a>(t: &TextLayer, p: &'a Value) -> Result<std::borrow::Co
     if p.get("metricsAsShown").and_then(Value::as_bool) != Some(true) {
         return Ok(std::borrow::Cow::Borrowed(p));
     }
-    let m = t.transform.m;
-    let scale = (m[0] * m[3] - m[1] * m[2]).abs().sqrt() as f32;
-    let scale = if scale.is_finite() && scale > 1e-3 { f64::from(scale) } else { 1.0 };
+    let scale = f64::from(t.shown_scale());
     let mut params = p.clone();
     for key in ["size", "leading", "leadingBy"] {
         if let Some(value) = p.get(key).and_then(Value::as_f64) {
@@ -1035,6 +1050,17 @@ pub fn commits_as_selection(mode: ColorMode, t: &TextLayer) -> bool {
     measured && matches!(mode, ColorMode::Indexed | ColorMode::Bitmap)
 }
 
+/// Whether committing the Type-tool text on working layer `layer` leaves no type layer in a
+/// Multichannel document (#17919): the glyphs are printed as 100 % ink, anti-aliased, into every
+/// active ink channel and their outline is selected. Only the measured case qualifies: horizontal
+/// point text in an 8-bit document whose channels [`crate::multichannel_cmds::active_inks`] can
+/// name. Paragraph and vertical text, 16-bit documents and other targets keep their type layer.
+/// The Type tool then runs `type.createSelection` with `removeLayer` and `fillInks`.
+pub fn commits_as_ink_fill(st: &crate::DocState, layer: LayerId) -> bool {
+    let Some(LayerContent::Text(t)) = st.doc.layer(layer).map(|l| &l.content) else { return false };
+    matches!(t.shape, TextShape::Point) && t.orientation == Orientation::Horizontal && crate::multichannel_cmds::active_inks(st, Some(layer)).is_some()
+}
+
 /// Name the step the Type tool's commit made in such a document (#12041). The commit runs the Type
 /// Mask tools' `type.createSelection` with `removeLayer` - the same conversion, coalesced into the
 /// one step of the typing session - and that command names the step "Type Mask", while Photoshop's
@@ -1085,8 +1111,11 @@ pub fn specs() -> Vec<CommandSpec> {
                 if let Some(given) = given {
                     note_typed_name(s, id, &given);
                 }
-                let bounds = s.active().and_then(|d| d.doc.layer(id)).and_then(|l| l.surface()).map(|c| c.content_bounds());
-                let mut out = json!({ "layer": id.0, "bounds": bounds.map(|r| [r.x0, r.y0, r.x1, r.y1]) });
+                let bounds = s.active().and_then(|d| d.doc.layer(id)).and_then(|l| l.surface()).map(|c| {
+                    let r = c.content_bounds();
+                    [r.x0, r.y0, r.x1, r.y1]
+                });
+                let mut out = json!({ "layer": id.0, "bounds": bounds, "boundsLTRB": bounds });
                 if let Some(LayerContent::Text(t)) = s.active().and_then(|d| d.doc.layer(id)).map(|l| &l.content) {
                     let warnings = crate::type_extra_cmds::missing_font_warnings_for_layer(t);
                     if !warnings.is_empty() {
@@ -1349,10 +1378,7 @@ fn step_size(s: &mut Session, p: &Value, up: bool, default_by: f32) -> Result<Va
     let id = layer_id(s, p)?;
     let by = f32p(p, "by").filter(|v| v.is_finite()).unwrap_or(default_by).abs().min(TYPE_SIZE_MAX_PT as f32);
     with_text_layer(s, p, "Change Type Size", |t, _, _| {
-        let m = t.transform.m;
-        let scale = (m[0] * m[3] - m[1] * m[2]).abs().sqrt() as f32;
-        let scale = if scale.is_finite() && scale > 1e-3 { scale } else { 1.0 };
-        let delta = if up { by } else { -by } / scale;
+        let delta = if up { by } else { -by } / t.shown_scale();
         let (a, b) = range_param(&t.text, p);
         style_range(t, a, b, &|st| st.size_pt = (st.size_pt + delta).clamp(TYPE_SIZE_MIN_PT as f32, TYPE_SIZE_MAX_PT as f32));
         Ok(())

@@ -1,8 +1,9 @@
 use craft::behavior::EditEvent;
 use craft::behavior::kurbo::Point;
-use craft::draw::ui::transform::{TransformEdit, TransformRequest};
+use craft::draw::ui::transform::{TransformEdit, TransformPreset, TransformRequest};
 
-use super::begin::{fold_made, moves_group, moves_kind, moving_layers, rect_to_quad_affine, take_back_made};
+use super::begin::{fold_made, moves_group, moving_layers, rect_to_quad_affine, take_back_made};
+use super::preview::Preparation;
 use super::{
     Arc, DocId, FreeTransform, JobEvent, JobId, JobOutcome, LayerContent, LayerId, MadeLayer, OpenPreview, PhotocraftApp, SessionWarp, Several, json,
     preset_for_command, swap_mode_texels,
@@ -12,6 +13,9 @@ use super::{
 const STILL_APPLYING: &str = "Free Transform is still being applied";
 
 const STILL_WARPING: &str = "Warp is still being applied";
+
+/// A smart object's box that no longer maps its source anywhere.
+pub(super) const DEGENERATE_BOX: &str = "The transform box is degenerate";
 
 /// Whether `layer` is a type layer with no Warp Text stored.
 fn unwarped_type(app: &PhotocraftApp, layer: u64) -> bool {
@@ -29,17 +33,22 @@ pub fn commit(app: &mut PhotocraftApp) {
     }
     let Some(mut t) = app.ui.transform.take() else { return };
     let mut preview = app.transform_preview.take();
-    // Read before the session's commit.
+    // Read before the session's commit. A smart object's box opens away from its frame's
+    // corners, so compare against the opened placement and preserve the identity step (#17911).
     let smart_step = untouched_smart_step(app, &t);
-    let untouched = t.session.is_untouched();
-    // An untouched box closes without a step (on one smart object it adds one, #17911): a ⌥⌘T copy or a place stays.
+    let (untouched, map) = (t.untouched(), t.doc_map());
+    // The framework regards the source rectangle as identity. For a placed object it may be a
+    // real edit from the opened placement, so keep its draft before the session closes it.
+    let source_box_result = (t.placed.is_some() && !untouched && t.session.warp().is_none() && t.session.is_untouched())
+        .then(|| (t.session.rect(), *t.session.state(), t.session.interpolation(), None));
     let result = match t.session.commit() {
-        TransformRequest::Apply(result) => Some(result),
+        TransformRequest::Apply(result) if !untouched => Some((result.rect, result.state, result.interpolation, result.warp)),
+        TransformRequest::CloseUntouched => source_box_result,
         _ => None,
     };
     // Type without a Warp Text opens at Arc 0 (#12499): left so, Enter adds no step and stores
     // no Warp Text. Type with one still goes to the engine, so it can be warped back to None.
-    let result = result.filter(|r| !r.warp.as_ref().is_some_and(|w| w.on_type && w.warp.is_identity() && unwarped_type(app, t.layer)));
+    let result = result.filter(|r| !r.3.as_ref().is_some_and(|w| w.on_type && w.warp.is_identity() && unwarped_type(app, t.layer)));
     if crate::frame_tool::frame_transform(&t) {
         app.frame_preview = None;
         if result.is_some() {
@@ -55,16 +64,33 @@ pub fn commit(app: &mut PhotocraftApp) {
         crate::cas_transform::commit(app, &t, options);
         return;
     }
-    let Some(result) = result else {
+    let Some((result_rect, state, interpolation, warp)) = result else {
         if smart_step && untouched {
             add_untouched_step(app, &t);
         }
         return;
     };
-    let rect = [result.rect.x0, result.rect.y0, result.rect.x1, result.rect.y1];
-    let quad = result.state.quad.map(|p| [whole_if_noise(p.x), whole_if_noise(p.y)]);
-    let interpolation = result.interpolation.id();
-    let warp = result.warp.map(|w| w.warp);
+    let rect = [result_rect.x0, result_rect.y0, result_rect.x1, result_rect.y1];
+    let quad = state.quad.map(|p| [whole_if_noise(p.x), whole_if_noise(p.y)]);
+    let interpolation = interpolation.id();
+    let warp = warp.map(|w| w.warp);
+    // A smart object's box is over its source: what the commit applies is the change in document
+    // space since the box opened, the preview rect's corners through it.
+    let (rect, quad) = match (t.placed, map) {
+        (Some(p), Some(m)) if warp.is_none() => {
+            let b = p.frame;
+            let mapped = [(b.x0, b.y0), (b.x1, b.y0), (b.x1, b.y1), (b.x0, b.y1)].map(|(x, y)| {
+                let at = m.apply(Point::new(x, y));
+                [at.x, at.y]
+            });
+            if mapped.iter().flatten().any(|v| !v.is_finite()) {
+                return keep_open(app, t, preview, DEGENERATE_BOX.into());
+            }
+            ([b.x0, b.y0, b.x1, b.y1], mapped)
+        }
+        (Some(_), None) if warp.is_none() => return keep_open(app, t, preview, DEGENERATE_BOX.into()),
+        _ => (rect, quad),
+    };
     if t.selection {
         let mut p = json!({"rect": rect, "interpolation": interpolation});
         match &warp {
@@ -77,9 +103,15 @@ pub fn commit(app: &mut PhotocraftApp) {
         return;
     }
     if let Some(target) = &t.path {
-        let mut p = target.clone();
+        // Transform Symmetry's box moves the painting symmetry, not a path of the document's (#17381).
+        let symmetry = target.get("symmetry").is_some();
+        let mut p = if symmetry { json!({}) } else { target.clone() };
         match &warp {
-            Some(w) => p["warp"] = json!(w),
+            // The box's own frame, so a selection with no area (one anchor) still warps over the box.
+            Some(w) => {
+                p["warp"] = json!(w);
+                p["rect"] = json!(rect);
+            }
             // Distort and Perspective map the path through the box (#3027).
             None => match rect_to_quad_affine(rect, quad) {
                 Some(a) => p["matrix"] = json!(a.m),
@@ -89,7 +121,7 @@ pub fn commit(app: &mut PhotocraftApp) {
                 }
             },
         }
-        if let Err(e) = app.run("path.transform", p) {
+        if let Err(e) = app.run(if symmetry { "paint.transformSymmetry" } else { "path.transform" }, p) {
             keep_open(app, t, preview, e);
         }
         return;
@@ -140,7 +172,7 @@ pub fn commit(app: &mut PhotocraftApp) {
 /// commit, adds "Free Transform" with the layer unchanged; on a pixel layer nothing; Esc nothing). Checked before the
 /// session's commit. Everything not measured closes without a step as before: other layer kinds, several layers, a
 /// selection, a path, a mask or channel, a placed or copied layer, the Edit › Transform modes and the Warp phase.
-/// (Edit › Transform › Scale opens the Free box itself here, so it counts as Free Transform.)
+/// (Edit › Transform › Scale counts as Free Transform here.)
 fn untouched_smart_step(app: &PhotocraftApp, t: &FreeTransform) -> bool {
     use craft::behavior::geometry::TransformMode;
     use craft::draw::ui::transform::TransformPhase;
@@ -150,7 +182,7 @@ fn untouched_smart_step(app: &PhotocraftApp, t: &FreeTransform) -> bool {
         && t.target.is_none()
         && t.made.is_none()
         && t.content_aware.is_none()
-        && t.session.current_mode() == TransformMode::Free
+        && matches!(t.session.current_mode(), TransformMode::Free | TransformMode::Scale)
         && t.session.phase() == TransformPhase::Box
         && !crate::frame_tool::frame_transform(t)
         && app.session.active().and_then(|st| st.doc.layer(LayerId(t.layer))).is_some_and(|l| matches!(l.content, LayerContent::Smart(_)))
@@ -275,12 +307,15 @@ pub fn on_job_event(app: &mut PhotocraftApp, e: &JobEvent) {
     }
     let after = app.after_transform_commit.take();
     let (Some(t), Some(mut pv)) = (app.ui.transform.take(), app.transform_preview.take()) else { return };
-    // A refused commit (a result over the pixel budget, #3773) keeps the box open, as inline,
-    // unless picking another tool or layer started it: then the box ends, as Esc would.
+    // A refused commit (a result over the pixel budget, #3773) keeps a usable box open, as
+    // inline. If its preview also failed or the user switched away (another document included),
+    // end it as Esc would.
     if let JobOutcome::Failed(msg) = &e.outcome {
+        let failed_preview = matches!(pv.preparation, Preparation::Failed);
+        let elsewhere = app.session.active().is_none_or(|st| st.doc.id != pv.doc.id);
         pv.committing = None;
         keep_open(app, t, Some(pv), msg.clone());
-        if switched_away(app) {
+        if failed_preview || elsewhere || switched_away(app) {
             cancel(app);
         }
         return;
@@ -331,7 +366,9 @@ pub fn end_if_left(app: &mut PhotocraftApp) {
     if editing_placed_smart_object {
         app.ui.transform = None;
         app.transform_preview = None;
-    } else if switched_document || moving_layers(t).iter().any(|id| st.doc.layer(*id).is_none()) || st.doc.layer(layer).is_none() {
+    } else if switched_document {
+        commit_in_home(app, preview_doc_id);
+    } else if moving_layers(t).iter().any(|id| st.doc.layer(*id).is_none()) || st.doc.layer(layer).is_none() {
         cancel(app);
     } else if switched_away(app) {
         commit(app);
@@ -342,6 +379,33 @@ pub fn end_if_left(app: &mut PhotocraftApp) {
         if app.ui.transform.is_some() && committing(app).is_none() {
             cancel(app);
         }
+    }
+}
+
+/// Another document became active while the box was open (a tab, File › New or Open, a dropped
+/// file): the box applies in its own document, as switching tools does, so a placed file stays
+/// there (#9735). A refused commit, or a box whose document or layers went away, ends as Esc would.
+/// A commit still running in the background ends the session when it lands (`on_job_event`).
+fn commit_in_home(app: &mut PhotocraftApp, home: Option<DocId>) {
+    let Some(t) = &app.ui.transform else { return };
+    let current = app.session.active_index();
+    let index = home.and_then(|id| app.session.documents().iter().position(|st| st.doc.id == id));
+    let intact = index
+        .and_then(|i| app.session.documents().get(i))
+        .is_some_and(|st| st.doc.layer(LayerId(t.layer)).is_some() && moving_layers(t).iter().all(|id| st.doc.layer(*id).is_some()));
+    let Some(index) = index.filter(|_| intact) else { return cancel(app) };
+    // The commit's view sync sees the box's document become active again. The user did not switch
+    // to it, so what a switch resets (Crop's Fill, #10894) stays as the user's document had it.
+    let (fill, viewed) = (app.ui.tool_options.crop.fill, app.path_document.clone());
+    app.session.set_active(index);
+    commit(app);
+    if app.ui.transform.is_some() && committing(app).is_none() {
+        cancel(app);
+    }
+    if let Some(current) = current {
+        app.session.set_active(current);
+        app.ui.tool_options.crop.fill = fill;
+        app.path_document = viewed;
     }
 }
 
@@ -378,6 +442,9 @@ fn selected_layers_changed(st: &photocraft_engine::DocState, t: &FreeTransform, 
 /// reads the preview, so it never caches a revision with the old preview.
 pub fn follow_edits(app: &mut PhotocraftApp) {
     let (Some(t), Some(pv)) = (&app.ui.transform, app.transform_preview.as_mut()) else { return };
+    if !pv.ready() {
+        return;
+    }
     let Some(follow) = pv.follow.as_mut() else { return };
     let Some(st) = app.session.active().filter(|st| st.doc.id == pv.doc.id && st.revision != follow.revision) else { return };
     let ids = moving_layers(t);
@@ -392,6 +459,31 @@ pub fn follow_edits(app: &mut PhotocraftApp) {
     if let (Some(a), Some(top)) = (pv.above.as_mut(), ids.last()) {
         a.rebuild(&st.doc, *top);
         a.hide_in(&mut pd.layers);
+    }
+    // A clipping mask made or released while the box is open changes the group it previews with.
+    let mut bare = None;
+    if let Some(c) = pv.clip.as_mut() {
+        c.follow(&st.doc, LayerId(t.layer));
+        c.hide_in(&mut pd);
+        if c.grouped() && pv.styled.is_none() {
+            pv.styled = Some(craft::imaging::ui::transform_preview::StyledPreview::new(format!("transform-{}-styled", pv.session)));
+            bare = Some(c.frame());
+        }
+    }
+    // A flattened layer's texels (type, shapes, smart objects, groups) hold its opacity and fill,
+    // which the composite now applies: prepare them again without, over the same rectangle.
+    if let Some((b, max_side)) = bare
+        && let Some(moving) = pv.doc.layer(LayerId(t.layer)).filter(|l| !matches!(l.content, LayerContent::Raster(_)))
+    {
+        let mut doc = (*st.doc).clone();
+        if let Some(l) = doc.layer_mut(moving.id) {
+            l.content = moving.content.clone();
+        }
+        // Hidden now, the layer or its groups may be shown again: the visibility hides the preview.
+        super::clip::show_with_ancestors(&mut doc, moving.id);
+        let (image, uv) = super::preview::preview_image(&doc, moving.id, None, b, max_side, true);
+        let pixels = craft::imaging::ui::transform_preview::PreviewPixels::new(image, uv);
+        pv.textures = craft::imaging::ui::transform_preview::PreviewTextures::new(&mut app.texture_serials, format!("transform-{}", pv.session), pixels);
     }
     // Several layers' opacity, fill, visibility and styles are in their composite: composite them
     // again when an edit changed how they look.
@@ -440,6 +532,9 @@ pub(crate) const SAVE_FOR_WEB: &str = "file.export.saveForWebLegacy";
 /// Layer › Copy CSS: refused under an open box too, as it would copy the bounds from before it.
 const COPY_CSS: &str = photocraft_engine::layer_css_cmds::ID;
 
+/// Layer › Copy SVG: refused under an open box for the same reason (#18300).
+const COPY_SVG: &str = photocraft_engine::layer_svg_cmds::ID;
+
 /// File › Share: refused under an open box too, as it would share the committed pixels without the box.
 /// Both ids: the menu and options-bar one, and the engine command the control channel can call.
 const SHARE_MENU: &str = "file.export.shareJpg";
@@ -481,8 +576,8 @@ pub fn is_enabled(app: &PhotocraftApp, id: &str) -> Option<bool> {
         // No Toggle Last State or history jump under the box, and one box at a time.
         "edit.toggleLastState" | "history.selectState" | "edit.contentAwareScale" | "edit.puppetWarp" => Some(false),
         // Save for Web exports the committed document and would ignore the pending box (#6737).
-        // Copy CSS, likewise, would copy the layers' bounds from before the box.
-        SAVE_FOR_WEB | COPY_CSS | SHARE_MENU | SHARE => Some(false),
+        // Copy CSS and Copy SVG, likewise, would copy the layers' bounds from before the box.
+        SAVE_FOR_WEB | COPY_CSS | COPY_SVG | SHARE_MENU | SHARE => Some(false),
         // Rotate and Flip turn the box (not while warping, where the mesh is the box).
         _ if preset_for_command(id).is_some() => Some(t.session.warp().is_none()),
         // Editable type can't be distorted (#2630, as #2701 rules for the menus outside a box).
@@ -493,7 +588,10 @@ pub fn is_enabled(app: &PhotocraftApp, id: &str) -> Option<bool> {
 
 /// Does the box move an editable type layer (not its selection outline, a lone mask or a path)?
 pub(super) fn moves_type(app: &PhotocraftApp, t: &FreeTransform) -> bool {
-    !t.selection && t.target.is_none() && t.path.is_none() && moves_kind(app, t, |c| matches!(c, LayerContent::Text(_)))
+    !t.selection
+        && t.target.is_none()
+        && t.path.is_none()
+        && app.session.active().is_some_and(|st| moving_layers(t).iter().any(|id| st.doc.layer(*id).is_some_and(photocraft_engine::transform_cmds::holds_type)))
 }
 
 /// While transforming, the box owns the history for every caller (menus, shortcuts, the control
@@ -505,7 +603,16 @@ pub(super) fn moves_type(app: &PhotocraftApp, t: &FreeTransform) -> bool {
 fn box_command(id: &str) -> bool {
     matches!(
         id,
-        "edit.undo" | "edit.redo" | "edit.toggleLastState" | "edit.contentAwareScale" | "edit.puppetWarp" | SAVE_FOR_WEB | COPY_CSS | SHARE_MENU | SHARE
+        "edit.undo"
+            | "edit.redo"
+            | "edit.toggleLastState"
+            | "edit.contentAwareScale"
+            | "edit.puppetWarp"
+            | SAVE_FOR_WEB
+            | COPY_CSS
+            | COPY_SVG
+            | SHARE_MENU
+            | SHARE
     ) || preset_for_command(id).is_some()
 }
 
@@ -518,9 +625,15 @@ pub fn intercept(app: &mut PhotocraftApp, id: &str) -> Option<Result<serde_json:
     match id {
         "edit.undo" => Some(Ok(step(app, false))),
         "edit.redo" => Some(Ok(step(app, true))),
-        "edit.toggleLastState" | "history.selectState" | "edit.contentAwareScale" | "edit.puppetWarp" | SAVE_FOR_WEB | COPY_CSS | SHARE_MENU | SHARE => {
-            Some(Err("Commit or cancel the transform first".into()))
-        }
+        "edit.toggleLastState"
+        | "history.selectState"
+        | "edit.contentAwareScale"
+        | "edit.puppetWarp"
+        | SAVE_FOR_WEB
+        | COPY_CSS
+        | COPY_SVG
+        | SHARE_MENU
+        | SHARE => Some(Err("Commit or cancel the transform first".into())),
         _ => {
             let preset = preset_for_command(id)?;
             if warping {
@@ -528,10 +641,23 @@ pub fn intercept(app: &mut PhotocraftApp, id: &str) -> Option<Result<serde_json:
             }
             let now = app.nudge_bundle.now;
             if let Some(t) = app.ui.transform.as_mut() {
+                let preset = on_screen(preset, t.session.state().angle());
                 t.session.apply(TransformEdit::Preset(preset), now);
             }
             Some(Ok(json!({"transform": app.ui.transform})))
         }
+    }
+}
+
+/// A flip mirrors the box as it lies on screen (#19621). With the box's top edge upright (a
+/// quarter turn either way), Flip Vertical mirrors along the box's own X axis and Flip Horizontal
+/// along its Y; other angles flip along the box's own axes as before.
+pub(super) fn on_screen(preset: TransformPreset, angle: f64) -> TransformPreset {
+    let upright = (angle.abs() - 90.0).abs() < 1e-6;
+    match preset {
+        TransformPreset::FlipVertical if upright => TransformPreset::FlipHorizontal,
+        TransformPreset::FlipHorizontal if upright => TransformPreset::FlipVertical,
+        other => other,
     }
 }
 
@@ -556,3 +682,7 @@ fn step(app: &mut PhotocraftApp, redo: bool) -> serde_json::Value {
 #[cfg(test)]
 #[path = "warp_history_name_tests.rs"]
 mod warp_history_name_tests;
+
+#[cfg(test)]
+#[path = "../../transform_flip_after_rotate_tests.rs"]
+mod transform_flip_after_rotate_tests;
