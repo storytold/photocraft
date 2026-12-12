@@ -106,6 +106,9 @@ mod web_slice_name_tests;
 mod custom_paper_tests;
 
 #[cfg(test)]
+mod print_done_tests;
+
+#[cfg(test)]
 mod print_label_title_tests;
 
 #[cfg(test)]
