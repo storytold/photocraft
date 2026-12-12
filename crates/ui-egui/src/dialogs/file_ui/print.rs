@@ -1,8 +1,8 @@
 use craft::behavior::EditEvent;
 use craft::ui::choice::Checkbox;
 use craft::ui::contract::{Bind, Outcome as _, Props as _, Show as _};
-use craft::ui::dialog::{DialogId, DialogResult, StackDialog as _};
-use craft::ui::patterns::form_dialogs::{DialogFields, FieldValue, NumberUnit, Param, ParamKind};
+use craft::ui::dialog::{DialogId, DialogResult, DialogStack, StackDialog};
+use craft::ui::patterns::form_dialogs::{DialogFields, FieldValue, HostedParamDialog, NumberUnit, Param, ParamDialog, ParamKind, ParamResult};
 use craft::ui::runtime::env::{Label, UnitKind};
 use craft::ui::runtime::requests::PathKind;
 use craft_print::ui::{
@@ -17,6 +17,15 @@ const COMMAND: &str = "file.print";
 
 /// Keys of `file.print` that the print panel's `Settings` carries instead of a section row.
 const SETTINGS_KEYS: [&str; 4] = ["printer", "copies", "duplex", "grayscale"];
+
+/// The action the Functions section's Bleed... button files.
+const BLEED_ACTION: &str = "bleed";
+
+/// The Bleed dialog's key. It runs no command: OK writes `bleed` into the Print dialog.
+const BLEED_KEY: &str = "file.print.bleed";
+
+/// The widest bleed the Bleed dialog takes, in inches (76.20 mm, measured).
+const MAX_BLEED_INCHES: f64 = 3.0;
 
 /// Number fields: a remembered whole number (`100`) is still a number field's value.
 const NUMERIC_KEYS: [&str; 4] = ["top", "left", "scale", "bleed"];
@@ -147,6 +156,7 @@ pub fn open_print(app: &mut PhotocraftApp) -> DialogId {
         ("description", FieldValue::Bool(false)),
         ("labels", FieldValue::Bool(false)),
         ("emulsionDown", FieldValue::Bool(false)),
+        ("bleed", FieldValue::Number(0.0)),
         ("output", FieldValue::Text(String::new())),
     ] {
         if !fields.contains(k) {
@@ -397,7 +407,7 @@ fn sections(fields: &DialogFields, document_profile: Option<Label>, cmyk: bool) 
             ],
         )
         .folded(false),
-        PrintSection::new(tl!("Functions"), vec![mark("emulsionDown", tl!("Emulsion Down"))]).folded(false),
+        PrintSection::new(tl!("Functions"), vec![mark("emulsionDown", tl!("Emulsion Down"))]).folded(false).button(BLEED_ACTION, tl!("Bleed..."), true),
         PrintSection::new(
             tl!("Save as PDF"),
             vec![Param::new("output", tl!("Save as PDF"), ParamKind::text("")).hint(tl!("(print to the printer)")).browse(PathKind::SaveFile)],
@@ -597,6 +607,7 @@ fn build_sheet(ctx: &egui::Context, doc: &photocraft_doc::Document, revision: u6
 /// The sheet is rebuilt only when the fields' parameters or the document's revision differ from
 /// the last sheet's; the open dialog gets it every pass.
 pub(super) fn take(app: &mut PhotocraftApp, ctx: &egui::Context) {
+    take_bleed(app);
     match app.framework.dialogs.take::<HostedPrint>() {
         Some(DialogResult::Ok(answer)) => return finish(app, answer),
         Some(DialogResult::Cancel) => return,
@@ -619,11 +630,15 @@ pub(super) fn take(app: &mut PhotocraftApp, ctx: &egui::Context) {
             dialog.fields_mut().set("printer", FieldValue::Text(name));
         }
     }
+    let bleed = dialog.take_action().as_deref() == Some(BLEED_ACTION);
     let moves = dialog.take_moves();
     let browse = dialog.requests_mut().take_path();
     let mut fields = dialog.fields_mut().clone();
     if refresh {
         refresh_printers(app, ctx);
+    }
+    if bleed {
+        open_bleed(app);
     }
     if properties {
         driver_properties(app, |job| craft_print::driver_settings_dialog(job, None));
@@ -681,6 +696,91 @@ pub(super) fn take(app: &mut PhotocraftApp, ctx: &egui::Context) {
         browse_pdf(app, &suggested);
     }
 }
+
+/// The Bleed dialog over the Print dialog: a Width field in Inches, Millimeters or Points (Millimeters first shown), its
+/// value kept in inches. Its own type, so its answer comes to Print (`take_bleed`) and not to the command forms' runner.
+struct BleedDialog(HostedParamDialog);
+
+impl StackDialog for BleedDialog {
+    type Result = ParamResult;
+
+    fn id(&self) -> DialogId {
+        StackDialog::id(&self.0)
+    }
+
+    fn show(&mut self, ui: &mut egui::Ui, stack: &DialogStack) -> Option<DialogResult<ParamResult>> {
+        StackDialog::show(&mut self.0, ui, stack)
+    }
+
+    fn key(&self) -> Option<&str> {
+        StackDialog::key(&self.0)
+    }
+
+    fn confirm(&mut self, ctx: &egui::Context) -> Option<ParamResult> {
+        StackDialog::confirm(&mut self.0, ctx)
+    }
+
+    fn json_fields(&self) -> Option<Value> {
+        StackDialog::json_fields(&self.0)
+    }
+
+    fn set_json_field(&mut self, ctx: &egui::Context, field: &str, value: Value) -> Result<(), String> {
+        StackDialog::set_json_field(&mut self.0, ctx, field, value)
+    }
+
+    fn set_json_fields(&mut self, ctx: &egui::Context, fields: &[(String, Value)]) -> Result<(), String> {
+        StackDialog::set_json_fields(&mut self.0, ctx, fields)
+    }
+
+    fn cancelled(&mut self, ctx: &egui::Context) {
+        StackDialog::cancelled(&mut self.0, ctx);
+    }
+}
+
+/// Bleed...: opens the Bleed dialog on the Print dialog's bleed.
+fn open_bleed(app: &mut PhotocraftApp) -> Option<DialogId> {
+    let bleed = app.framework.dialogs.get::<HostedPrint>()?.fields().number("bleed").unwrap_or(0.0);
+    let units = vec![
+        NumberUnit::new("in", UnitKind::Inches, tl!("Inches"), 1.0),
+        NumberUnit::new("mm", UnitKind::Millimetres, tl!("Millimeters"), 1.0 / 25.4),
+        NumberUnit::new("pt", UnitKind::Points, tl!("Points"), 1.0 / 72.0),
+    ];
+    let width = Param::number_with_units("width", tl!("Width"), 0.0, 0.01, 2, units).bounds(Some(0.0), Some(MAX_BLEED_INCHES)).default_unit("mm");
+    let rows = vec![width];
+    let dialog = HostedParamDialog::new(app.ctx(), BLEED_KEY, DialogFields::from_pairs([("width", bleed)]), move |fields| {
+        ParamDialog::new(BLEED_KEY, tl!("Bleed"), rows.clone()).values(Bind::bound(fields))
+    });
+    Some(app.framework.dialogs.open(BleedDialog(dialog)))
+}
+
+/// Answers the Bleed dialog: a clamped value shows its range alert, OK sets the Print dialog's `bleed` (inches) unless
+/// the engine refuses the layout it gives, Cancel keeps it.
+fn take_bleed(app: &mut PhotocraftApp) {
+    if let Some(alert) = app.framework.dialogs.get_mut::<BleedDialog>().and_then(|dialog| dialog.0.take_range_alert()) {
+        crate::dialogs::alerts::show(app, alert);
+    }
+    let Some(DialogResult::Ok(result)) = app.framework.dialogs.take::<BleedDialog>() else { return };
+    let Some(width) = result.fields.number("width") else { return };
+    let Some(print) = app.framework.dialogs.get::<HostedPrint>() else { return };
+    let mut fields = print.fields().clone();
+    fields.set("bleed", FieldValue::Number(width.clamp(0.0, MAX_BLEED_INCHES)));
+    // A bleed that leaves no image inside the trim is the engine's to refuse: its reason shows and the bleed stays.
+    let refused = app.session.active().and_then(|state| photocraft_engine::print_cmds::layout(&state.doc, &print_params(&fields), COMMAND).err());
+    match refused {
+        Some(error) => {
+            crate::dialogs::alerts::alert(app, error.to_string());
+        }
+        None => {
+            if let (Some(print), Some(bleed)) = (app.framework.dialogs.get_mut::<HostedPrint>(), fields.get("bleed")) {
+                print.fields_mut().set("bleed", bleed.clone());
+            }
+        }
+    }
+}
+
+#[cfg(test)]
+#[path = "../../../tests/it/print_bleed_button.rs"]
+mod print_bleed_button;
 
 /// Files the dialog's answer: Print runs `file.print`, Done keeps the settings without printing.
 /// The panel's printer, copies, two-sided mode and grayscale go into the parameters.
