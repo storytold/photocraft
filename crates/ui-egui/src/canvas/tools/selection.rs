@@ -17,6 +17,7 @@ use craft::imaging::ui::select::{
 use craft::keymap::Mods;
 use craft::ui::canvas::{CanvasTool, ToolAccess, ToolAction, ToolClaims, ToolContext, ToolHostResponse, ToolKey, ToolPath, ToolPointer};
 use craft::ui::primitives::Draw;
+use photocraft_doc::DocId;
 use serde_json::{Value, json};
 
 use super::{FamilyTool, ToolScope};
@@ -37,6 +38,8 @@ pub(crate) struct SelectionTools {
     pub(crate) marquee: MarqueeTool,
     /// The Lasso.
     pub(crate) lasso: LassoTool,
+    /// The canvas that began the outline, including when Alt keeps it open between clicks.
+    lasso_canvas: Option<(DocId, Option<u64>)>,
     /// The Polygonal Lasso.
     pub(crate) polygon: PolygonLassoTool,
     /// The Magnetic Lasso.
@@ -66,6 +69,7 @@ impl Default for SelectionTools {
         Self {
             marquee,
             lasso,
+            lasso_canvas: None,
             polygon,
             // PLAN: assumed `PcEdges: Default` (tools-w64).
             magnetic: MagneticLassoTool::new(PcEdges::default()),
@@ -105,6 +109,14 @@ impl SelectionTools {
         }
     }
 
+    /// Discard a lasso gesture when its document or window closes.
+    pub(crate) fn retain_lasso_canvas(&mut self, keep: impl FnOnce(DocId, Option<u64>) -> bool) {
+        if self.lasso_canvas.is_some_and(|(doc, window)| !keep(doc, window)) {
+            self.lasso.reset();
+            self.lasso_canvas = None;
+        }
+    }
+
     /// A Lasso, Polygonal Lasso or Magnetic Lasso outline is open.
     pub(crate) fn outline_open(&self) -> bool {
         [self.lasso.phase(), self.polygon.phase(), self.magnetic.phase()].iter().any(|p| matches!(p, SelectPhase::Outline { .. }))
@@ -120,6 +132,7 @@ impl SelectionTools {
     pub(crate) fn end_outlines_but(&mut self, tool: Tool) {
         if tool != Tool::Lasso {
             self.lasso.reset();
+            self.lasso_canvas = None;
         }
         if tool != Tool::PolygonLasso {
             self.polygon.reset();
@@ -514,8 +527,8 @@ fn constraint(app: &PhotocraftApp) -> Constraint {
 
 /// The selection family's tool for this pass. Before each run the options bar's operation and style are set on the
 /// tools.
-pub(crate) fn tool<'a>(scope: &'a ToolScope<'a>, state: &'a mut SelectionTools, _host: CanvasHost) -> FamilyTool<'a> {
-    let (mut probe, tool, bar, constraint, zoom) = scope.with_app(|app| {
+pub(crate) fn tool<'a>(scope: &'a ToolScope<'a>, state: &'a mut SelectionTools, host: CanvasHost) -> FamilyTool<'a> {
+    let (mut probe, tool, bar, constraint, zoom, canvas) = scope.with_app(|app| {
         let tool = app.ui.tool;
         if tool == Tool::MagneticLasso {
             // PLAN: assumed `magnetic_lasso_ui::prepare(app: &mut PhotocraftApp, tool: &mut MagneticLassoTool<PcEdges>)` (tools-w64).
@@ -527,6 +540,7 @@ pub(crate) fn tool<'a>(scope: &'a ToolScope<'a>, state: &'a mut SelectionTools, 
             crate::tool_feedback::selection_op(tool, app.ui.tool_options.selection_mode(tool), Mods::NONE, true),
             constraint(app),
             app.current_zoom(),
+            app.session.documents().get(host.idx).map(|state| (state.doc.id, host.window)),
         )
     });
     if zoom == 1.0
@@ -547,7 +561,7 @@ pub(crate) fn tool<'a>(scope: &'a ToolScope<'a>, state: &'a mut SelectionTools, 
     state.polygon.operation(bar);
     state.magnetic.operation(bar);
     state.wand.drag.operation(bar);
-    Box::new(SelectionPass { scope, state: RefCell::new(state), probe, which: which(tool), bar })
+    Box::new(SelectionPass { scope, state: RefCell::new(state), probe, which: which(tool), bar, canvas })
 }
 
 /// The pass's tool: the chosen framework tool built over this pass's probe in each call (the probe lives here, the
@@ -558,6 +572,7 @@ struct SelectionPass<'a> {
     probe: PcSelection,
     which: Which,
     bar: SelectionOperation,
+    canvas: Option<(DocId, Option<u64>)>,
 }
 
 impl SelectionPass<'_> {
@@ -567,6 +582,12 @@ impl SelectionPass<'_> {
         let s: &mut SelectionTools = &mut guard;
         match self.which {
             Which::Marquee => f(&mut s.marquee.pass(&self.probe)),
+            Which::Lasso if s.lasso_canvas.is_some() && s.lasso_canvas != self.canvas => {
+                // Other canvases still have the idle tool's cursor, but must not paint or advance this draft.
+                let mut idle = LassoTool::new();
+                idle.operation(self.bar);
+                f(&mut idle.pass(&self.probe))
+            }
             Which::Lasso => f(&mut s.lasso.pass(&self.probe)),
             Which::Polygon => f(&mut s.polygon.pass(&self.probe)),
             Which::Magnetic => f(&mut s.magnetic.pass(&self.probe)),
@@ -625,6 +646,15 @@ impl CanvasTool for SelectionPass<'_> {
                 run(app, "select.drop", json!({}));
                 PcSelection::of(app)
             });
+        }
+        if self.which == Which::Lasso && pointer.button == PointerButton::Primary {
+            let mut state = self.state.borrow_mut();
+            if state.lasso_canvas != self.canvas {
+                state.lasso.reset();
+                state.lasso_canvas = self.canvas;
+                // The pass before this press used an idle tool in this canvas.
+                state.lasso.pass(&self.probe).each_pass(cx);
+            }
         }
         self.with(|t| t.press(pointer, cx))
     }
