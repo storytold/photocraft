@@ -451,6 +451,9 @@ pub struct ExportOptions {
     /// omit it; check the manifest's `full_composite` member ([`photocraft_format::read_full_composite`]
     /// reads it). Off by default.
     pub pcraft_full_composite: bool,
+    /// A document save (File › Save, Save As), not an export or Save a Copy: a document with Content Credentials on gets
+    /// [`CONTENT_CREDENTIALS_NOT_ATTACHED`] among the warnings (#16838). Off by default, so exports are unchanged.
+    pub document_save: bool,
 }
 
 impl Default for ExportOptions {
@@ -472,6 +475,7 @@ impl Default for ExportOptions {
             read_linked_files: true,
             pdf_spot_plates: true,
             pcraft_full_composite: false,
+            document_save: false,
         }
     }
 }
@@ -1233,7 +1237,10 @@ fn checked_stages(
     let mut renderer = renderer;
     // `as_deref_mut` would tie the trait object's lifetime to this function's; the closure shortens it.
     #[allow(clippy::option_as_ref_deref)]
-    let r = export_stages_with_renderer(doc, name_or_ext, opts, ctl, renderer.as_mut().map(|r| -> &mut dyn BandRenderer { &mut **r }))?;
+    let mut r = export_stages_with_renderer(doc, name_or_ext, opts, ctl, renderer.as_mut().map(|r| -> &mut dyn BandRenderer { &mut **r }))?;
+    if opts.document_save && doc.content_credentials && extension(name_or_ext) != photocraft_format::EXTENSION {
+        r.warnings.push(CONTENT_CREDENTIALS_NOT_ATTACHED.to_string());
+    }
     if let Err(e) = photocraft_raster::spill::check_since(scratch_generation)
         .map_err(IoError::Unsupported)
         .and_then(|()| doc.scratch_health().map_err(IoError::Unsupported))
@@ -1250,6 +1257,12 @@ fn checked_stages(
     ctl.check().map_err(|_| IoError::Cancelled)?;
     Ok(r)
 }
+
+/// The warning of a document save ([`ExportOptions::document_save`]) whose document has Content Credentials on
+/// (#16838): PhotoCraft cannot write the C2PA manifest yet (#1050), so the file is written without them and the save
+/// says so. A `.pcraft` file keeps the document's flag itself and gets no warning; exports get none either.
+pub const CONTENT_CREDENTIALS_NOT_ATTACHED: &str =
+    "Content Credentials could not be attached: PhotoCraft cannot write them yet, so the file was saved without them.";
 
 /// Run `f` with an interrupt whose progress `0..=1` fills `lo..=hi` of `ctl`'s (same cancellation).
 pub(crate) fn with_span<R>(ctl: &photocraft_raster::Interrupt, lo: f32, hi: f32, f: impl FnOnce(&photocraft_raster::Interrupt) -> R) -> R {
