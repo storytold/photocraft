@@ -17,7 +17,7 @@ use super::defaults::{default_style_params, mask_style_from_active_layer, type_s
 use super::editing::begin_edit;
 use super::layout::{hit_layer, offset_at};
 
-use super::{LayerId, PLACEHOLDER, PhotocraftApp, Point, TextEdit, active_doc_id, json, session_key, text_layer};
+use super::{LayerId, PARAGRAPH_PLACEHOLDER, PLACEHOLDER, PhotocraftApp, Point, TextEdit, active_doc_id, json, session_key, text_layer};
 use crate::canvas::document_display::CanvasHost;
 use crate::canvas::tools::{FamilyTool, ToolScope};
 
@@ -42,6 +42,13 @@ pub(crate) struct TypeState {
     /// The press of this pass ended an open session (the editor commits on a background press): it starts no new
     /// text, as in Photoshop. Set by the canvas controls before the tool runs, taken by the press, cleared by `drain`.
     pub(super) began_with_session: bool,
+    /// The press that ended a session held ⇧ with the Type tool: it starts new text at its release, in the same click
+    /// (#17917), as a plain click there would (point text, or area text inside a closed work path; the path case is
+    /// not measured). A drag from it (not measured) still makes nothing. Set with `press`, taken by its release.
+    pub(super) shift_after_commit: bool,
+    /// The pointer moved a box's least size from that press at some point of the gesture: a drag, even one that comes
+    /// back to its start before release. Set by `drag`, taken by the release.
+    pub(super) shift_after_commit_moved: bool,
     /// Where a secondary press on the text editor was released and the modifiers held then, taken once by the canvas
     /// body for the canvas menu (the editor's part takes the press, so the host never reports it).
     pub(super) context: Option<(egui::Pos2, Mods)>,
@@ -65,6 +72,8 @@ pub(crate) fn drain(app: &mut PhotocraftApp, state: &mut TypeState, _response: &
     if !crate::canvas::tools::in_gesture(app) {
         state.press = None;
         state.press_alt = false;
+        state.shift_after_commit = false;
+        state.shift_after_commit_moved = false;
         state.press_shift = false;
     }
 }
@@ -173,8 +182,19 @@ pub(crate) fn hover_path_target(app: &mut PhotocraftApp, x: f64, y: f64, shift: 
 /// (at least 4 screen pixels both ways).
 fn makes_box(app: &PhotocraftApp, start: [f64; 2], end: [f64; 2]) -> bool {
     let (w, h) = ((end[0] - start[0]).abs(), (end[1] - start[1]).abs());
-    let min = 4.0 / app.point_zoom().max(0.01) as f64;
+    let min = box_min(app);
     w >= min && h >= min
+}
+
+/// The least drag on each axis, in document units, that makes a box: 4 screen points.
+fn box_min(app: &PhotocraftApp) -> f64 {
+    4.0 / app.point_zoom().max(0.01) as f64
+}
+
+/// Whether the pointer moved from `start` to `end` by a box's least size on either axis: a drag, flat or thin too.
+fn moved(app: &PhotocraftApp, start: [f64; 2], end: [f64; 2]) -> bool {
+    let min = box_min(app);
+    (end[0] - start[0]).abs() >= min || (end[1] - start[1]).abs() >= min
 }
 
 /// A press at document `(x, y)`: edits the type under it, or answers `Claimed` for a press that makes new text on
@@ -251,7 +271,13 @@ pub(crate) fn create_params(app: &PhotocraftApp, is_box: bool, s: &TypeSnapshot)
     // Horizontal Type Mask gets the Type tool's placeholder, as Photoshop's does (#12072); the
     // vertical mask's placeholder is not measured yet, so it keeps starting empty.
     let placeholder = s.tool != crate::state::Tool::VerticalTypeMask && s.placeholder;
-    let text = if placeholder { PLACEHOLDER } else { "" };
+    // A dragged box gets the whole Lorem ipsum paragraph (#12046); the Horizontal Type Mask's box follows the Type
+    // tool's, as #12072 measured.
+    let text = match (placeholder, is_box) {
+        (false, _) => "",
+        (true, true) => PARAGRAPH_PLACEHOLDER,
+        (true, false) => PLACEHOLDER,
+    };
     let mut p = default_style_params(app, &s.options);
     // #12077: the measured case - a click, not a paragraph box, with the Horizontal Type Mask over
     // a horizontal text layer - starts the mask in that layer's font, style and size, as the
@@ -371,13 +397,19 @@ fn create_text(app: &mut PhotocraftApp, start: [f64; 2], end: [f64; 2], alt_at_p
 impl CanvasTool for TypeTool<'_> {
     fn press(&mut self, pointer: &ToolPointer, cx: &mut ToolContext<'_>) -> ToolAction {
         let Some(space) = cx.space() else { return ToolAction::Ignored };
-        // The press that ended a session (the editor's commit on a background press) only commits.
-        if std::mem::take(&mut self.state.began_with_session) {
+        // The press that ended a session (the editor's commit on a background press) only commits, unless ⇧ is held
+        // with the Type tool: then it also starts new text at the click, as in the reference (#17917). The
+        // vertical and mask tools are not measured and keep committing only.
+        let ended = std::mem::take(&mut self.state.began_with_session);
+        let shift_new = ended && pointer.mods.shift && self.scope.with_app(|app| app.ui.tool == crate::state::Tool::Type && app.ui.text_edit.is_none());
+        if ended && !shift_new {
             return ToolAction::Done;
         }
         let at = space.view.to_doc(pointer.pos);
         let ctx = self.scope.ctx().clone();
         let action = self.scope.with_app(|app| press_at(app, &ctx, at.x, at.y, pointer.mods));
+        self.state.shift_after_commit = shift_new && action == ToolAction::Claimed;
+        self.state.shift_after_commit_moved = false;
         self.state.press = (action == ToolAction::Claimed).then_some(at);
         self.state.press_alt = action == ToolAction::Claimed && pointer.mods.alt;
         self.state.press_shift = action == ToolAction::Claimed && pointer.mods.shift && !pointer.mods.alt && !pointer.mods.cmd && !pointer.mods.ctrl;
@@ -398,16 +430,36 @@ impl CanvasTool for TypeTool<'_> {
         regions.into_iter().map(ToolRegion::polygon).collect()
     }
 
-    fn drag(&mut self, _pointer: &ToolPointer, _cx: &mut ToolContext<'_>) {}
+    /// The ⇧-press that committed follows every move until it has moved, so a drag out and back within one pass still
+    /// reads as a drag, not a click.
+    fn takes_every_move(&self) -> bool {
+        self.state.shift_after_commit && !self.state.shift_after_commit_moved
+    }
+
+    fn drag(&mut self, pointer: &ToolPointer, cx: &mut ToolContext<'_>) {
+        let (Some(start), Some(space)) = (self.state.press, cx.space()) else { return };
+        if !self.state.shift_after_commit || self.state.shift_after_commit_moved {
+            return;
+        }
+        let at = space.view.to_doc(pointer.pos);
+        self.state.shift_after_commit_moved = self.scope.with_app(|app| moved(app, [start.x, start.y], [at.x, at.y]));
+    }
 
     fn release(&mut self, pointer: &ToolPointer, cx: &mut ToolContext<'_>) {
         let Some(start) = self.state.press.take() else { return };
         let alt = std::mem::take(&mut self.state.press_alt);
+        let after_commit = std::mem::take(&mut self.state.shift_after_commit);
+        let dragged = std::mem::take(&mut self.state.shift_after_commit_moved);
         let shift = std::mem::take(&mut self.state.press_shift);
         let Some(space) = cx.space() else { return };
         let end = space.view.to_doc(pointer.pos);
         let ctx = self.scope.ctx().clone();
         self.scope.with_app(|app| {
+            // A ⇧-drag from the press that committed is not measured: it makes nothing, as before, whether or not it
+            // is big enough for a box, and also when it comes back near its start before release.
+            if after_commit && (dragged || moved(app, [start.x, start.y], [end.x, end.y])) {
+                return;
+            }
             create_text(app, [start.x, start.y], [end.x, end.y], alt, shift);
             // The new session's editor takes the keyboard from the pass it opens, as an edit of existing text does.
             if app.ui.text_edit.is_some() {
@@ -421,6 +473,8 @@ impl CanvasTool for TypeTool<'_> {
         self.state.press_alt = false;
         self.state.press_shift = false;
         self.state.began_with_session = false;
+        self.state.shift_after_commit = false;
+        self.state.shift_after_commit_moved = false;
     }
 
     /// The box a drag makes, in document axes (#7063): a white line under a black dashed one, so it reads on any
@@ -451,7 +505,7 @@ impl CanvasTool for TypeTool<'_> {
             Some(PathClick::OnPath { .. }) => Cursor::from(PaintedCursor::type_on(true)),
             // The Vertical Type tool's I-beam lies on its side inside a dotted box, over text too; the
             // Vertical Type Mask tool's has no box (#12063).
-            None if app.ui.tool == crate::state::Tool::VerticalType => Cursor::from(PaintedCursor::outline(super::vertical_cursor::rings())),
+            None if app.ui.tool == crate::state::Tool::VerticalType => Cursor::from(PaintedCursor::strokes(super::vertical_cursor::rings())),
             None if app.ui.tool.is_vertical_type() => Cursor::System(CursorIcon::VerticalText),
             None => Cursor::System(CursorIcon::Text),
         })
@@ -465,6 +519,10 @@ impl CanvasTool for TypeTool<'_> {
 #[cfg(test)]
 #[path = "mask_placeholder_tests.rs"]
 mod mask_placeholder_tests;
+
+#[cfg(test)]
+#[path = "paragraph_placeholder_tests.rs"]
+mod paragraph_placeholder_tests;
 
 #[cfg(test)]
 #[path = "mask_click_text_layer_tests.rs"]
