@@ -672,10 +672,20 @@ fn area_of(f: &Map<String, Value>, canvas: Size) -> Result<Option<Rect>, String>
 /// outside the area (a stroke-only shape's glow too) still reaches into it. The crop of that one
 /// pixel layer, on a private session, then brings everything else the document holds (channels,
 /// paths, guides) to the area as Image > Crop does.
+///
+/// A source tile that can't be read from scratch composites as zeros, and the one-layer copy holds
+/// only fresh tiles, so the checks after it would pass the damage into the file: the source's
+/// health is checked before compositing, and a read failing while it runs refuses the composite.
 fn crop_to(doc: &Document, area: Rect) -> Result<Document, String> {
+    doc.scratch_health()?;
+    let scratch = crate::scratch_reads::generation();
     let fmt = doc.pixel_format();
     let fmt = photocraft_color::PixelFormat::new(fmt.mode, fmt.sample, true);
     let composite = photocraft_compose::composite_to_surface(doc, area, fmt, None);
+    if crate::scratch_reads::generation() != scratch {
+        doc.scratch_health()?;
+        return Err("a tile could not be read from the scratch file while the export was composited; try again".into());
+    }
     let mut flat = doc.clone();
     flat.layers = vec![photocraft_doc::Layer::new(doc.name.clone(), photocraft_doc::LayerContent::Raster(composite))].into();
     flat.selection = None;

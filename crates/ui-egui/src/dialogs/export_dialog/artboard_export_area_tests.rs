@@ -48,6 +48,8 @@ fn artboard_app_with_picks(width: u32, height: u32) -> (Box<PhotocraftApp>, Sent
             Ok((Vec::new(), Vec::new()))
         })),
         write: Some(Box::new(|_, _| Ok(()))),
+        // Scale All writes each size as a new file only (#15028).
+        write_new: Some(Box::new(|_, _| Ok(()))),
         ..Default::default()
     };
     let mut app = PhotocraftApp::new(photocraft_engine::Session::new(), services);
