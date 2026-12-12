@@ -9,7 +9,8 @@ use std::sync::Arc;
 use photocraft_algo::resample::{Resample, resize_surface, translate_surface};
 use photocraft_doc::text::{ParagraphRun, TextRun};
 use photocraft_doc::variables::Value as VarValue;
-use photocraft_doc::{DataSet, DataValue, Document, LayerContent, LayerId, PixelAlign, PixelMethod, VarKind, VariableDef, Variables};
+use photocraft_doc::{DataSet, DataValue, Document, Layer, LayerContent, LayerId, PixelAlign, PixelMethod, SmartSource, VarKind, VariableDef, Variables};
+use photocraft_geom::{Affine, Rect};
 use serde_json::{Value, json};
 
 use crate::commands::CommandSpec;
@@ -213,7 +214,8 @@ fn apply_to_doc(doc: &mut Document, vars: &Variables, set: &DataSet) -> Result<(
     Ok(())
 }
 
-/// Replace a pixel layer's content with an image file, scaled (method) and aligned.
+/// Replace a pixel layer's or a smart object's content with an image file, scaled (method) and
+/// aligned.
 fn replace_pixels(doc: &mut Document, layer: LayerId, path: &str, method: PixelMethod, align: PixelAlign, clip: bool) -> Result<()> {
     let target = doc.layer(layer).and_then(|l| l.surface()).map(|s| s.content_bounds()).filter(|r| !r.is_empty()).unwrap_or_else(|| doc.bounds());
     if target.is_empty() {
@@ -243,7 +245,6 @@ fn replace_pixels(doc: &mut Document, layer: LayerId, path: &str, method: PixelM
         PixelMethod::Conform => (tw / iw, th / ih),
         PixelMethod::AsIs => (1.0, 1.0),
     };
-    let scaled = if (sx - 1.0).abs() > 1e-9 || (sy - 1.0).abs() > 1e-9 { resize_surface(&img, sx, sy, Resample::Bicubic) } else { img };
     let (sw, sh) = (iw * sx, ih * sy);
     // Aligned placement within the target rect.
     let fx = match align {
@@ -258,12 +259,57 @@ fn replace_pixels(doc: &mut Document, layer: LayerId, path: &str, method: PixelM
     };
     let dx = (target.x0 as f64 + (tw - sw) * fx).round() as i32;
     let dy = (target.y0 as f64 + (th - sh) * fy).round() as i32;
-    let placed = translate_surface(&scaled, dx, dy);
-    let placed = if clip { photocraft_algo::resample::crop_surface(&placed, target) } else { placed };
-    if let Some(l) = doc.layer_mut(layer)
-        && let LayerContent::Raster(sfc) = &mut l.content
-    {
-        *sfc = placed;
+    // The resized copy is needed for a pixel layer, and for a smart object only when clipping may
+    // cut it: an unclipped smart object embeds the file and its transform without resampling.
+    let raster = matches!(doc.layer(layer).map(|l| &l.content), Some(LayerContent::Raster(_)));
+    let placed = (raster || clip).then(|| {
+        let scaled = if (sx - 1.0).abs() > 1e-9 || (sy - 1.0).abs() > 1e-9 { resize_surface(&img, sx, sy, Resample::Bicubic) } else { img };
+        translate_surface(&scaled, dx, dy)
+    });
+    let clipped = placed.as_ref().filter(|_| clip).map(|p| photocraft_algo::resample::crop_surface(p, target));
+    match doc.layer(layer).map(|l| &l.content) {
+        Some(LayerContent::Raster(_)) => {
+            if let Some(l) = doc.layer_mut(layer)
+                && let LayerContent::Raster(sfc) = &mut l.content
+                && let Some(done) = clipped.or(placed)
+            {
+                *sfc = done;
+            }
+        }
+        // A smart object was left as it was, silently (#18043). It gets the image as its contents,
+        // landing where the pixels would on a pixel layer: the file itself, scaled and moved into
+        // place, so it keeps its full resolution; when clipping cuts the image, the clipped pixels.
+        Some(LayerContent::Smart(_)) => {
+            let name = std::path::Path::new(path).file_name().map_or_else(|| path.to_string(), |n| n.to_string_lossy().into_owned());
+            // The file is kept only when the whole image lands inside the bounds: rendered from the
+            // file, its edges blur by a pixel even where its resized copy is transparent.
+            let image = Rect::new(dx, dy, dx.saturating_add(sw.ceil() as i32), dy.saturating_add(sh.ceil() as i32));
+            match clipped.filter(|_| !target.contains_rect(&image)) {
+                None => {
+                    let source = SmartSource::Embedded { file_name: name, bytes: Arc::new(bytes) };
+                    crate::smart_cmds::replace_placed_contents(doc, layer, source, Affine { m: [sx, 0.0, 0.0, sy, f64::from(dx), f64::from(dy)] })?;
+                }
+                Some(cut) => {
+                    // The clipped pixels in a document of their own bounds, placed back where they
+                    // were. Clipping that left nothing visible gives empty contents the size of the
+                    // layer's bounds, as the pixel layer is left empty.
+                    let stem = name.rsplit_once('.').map_or(name.as_str(), |(stem, _)| stem).to_string();
+                    let visible = cut.content_bounds();
+                    let bounds = if visible.is_empty() { target } else { visible };
+                    let mut contents = Document::new(format!("{stem}.pcraft"), bounds.size(), doc.mode, doc.depth);
+                    contents.resolution_dpi = doc.resolution_dpi;
+                    contents.icc_profile = doc.icc_profile.clone();
+                    if !visible.is_empty() {
+                        let pixels = translate_surface(&photocraft_algo::resample::crop_surface(&cut, visible), -visible.x0, -visible.y0);
+                        contents.layers.push(Layer::new(stem, LayerContent::Raster(pixels)));
+                    }
+                    let bytes = crate::smart_cmds::encode_source(&contents)?;
+                    let source = SmartSource::Embedded { file_name: contents.name, bytes: Arc::new(bytes) };
+                    crate::smart_cmds::replace_placed_contents(doc, layer, source, Affine::translate(f64::from(bounds.x0), f64::from(bounds.y0)))?;
+                }
+            }
+        }
+        _ => {}
     }
     Ok(())
 }
@@ -874,3 +920,6 @@ mod missing_file_tests;
 
 #[cfg(test)]
 mod apply_history_name_tests;
+
+#[cfg(test)]
+mod smart_object_pixels_tests;
