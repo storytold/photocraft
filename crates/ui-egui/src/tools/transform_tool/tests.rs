@@ -2672,6 +2672,9 @@ fn a_paragraphs_preview_keeps_letters_outside_its_text_box() {
     enter_warp(&mut app, &ctx);
     let pv = app.transform_preview.as_ref().unwrap();
     assert!(pv.texture_rect.is_none(), "Warp stretches the texels over the frame, so they are read over it");
+    // The committed Warp Text bends the laid-out lines, not the box: the preview's mesh does too.
+    let bounds = open(&app).session.warp().expect("Warp mode").warp.bounds;
+    assert!(bounds != frame, "the warp is over the lines, not the box: {bounds:?} vs {frame:?}");
     leave_warp(&mut app);
     let pv = app.transform_preview.as_ref().unwrap();
     assert_eq!(pv.texture_rect, Some(texture), "back in the box, the letters outside it are shown again");

@@ -936,17 +936,15 @@ fn enter_type_warp(app: &mut PhotocraftApp, ctx: &egui::Context) {
         tt.warp = None;
         photocraft_engine::type_cmds::refresh(&doc, tt);
     }
-    // The same frame `begin` opened the session and read its preview image over (a paragraph's text
-    // box), so the warp mesh covers the image the preview stretches across it.
-    let b = photocraft_engine::transform_cmds::transform_frame_of(&plain, &[id]);
-    if b.is_empty() {
-        return;
-    }
+    // The committed Warp Text bends the laid-out lines' bounds (the text crate's `layout_warp`), not a
+    // paragraph's text box: the mesh and its texels cover the same bounds, so the preview keeps the
+    // shape the commit gives. The box `begin` framed stays the session's outside Warp.
+    let Some(b) = plain.layer(id).map(|l| photocraft_engine::transform_cmds::transform_bounds(&plain, l)).filter(|b| !b.is_empty()) else { return };
     let rect = [b.x0 as f64, b.y0 as f64, b.x1 as f64, b.y1 as f64];
-    // The warp stretches the texels over its mesh, which covers `b`: texels read over a wider area
-    // (letters outside the box) are read again over `b`, and kept as the box mode's texels for
-    // leaving Warp ([`OtherTexels`]).
-    if (current.is_some() || app.transform_preview.as_ref().is_some_and(|pv| pv.texture_rect.is_some()))
+    // Texels read over another area (a paragraph's box, letters outside it) are read again over `b`,
+    // and kept as the box mode's texels for leaving Warp ([`OtherTexels`]).
+    let reframed = photocraft_engine::transform_cmds::transform_frame_of(&plain, &[id]) != b;
+    if (current.is_some() || reframed || app.transform_preview.as_ref().is_some_and(|pv| pv.texture_rect.is_some()))
         && let Some(pv) = app.transform_preview.as_mut()
     {
         let max_side = ctx.input(|i| i.max_texture_side).max(app.gpu.as_ref().map_or(1, |g| g.max_texture_side()));
@@ -954,8 +952,9 @@ fn enter_type_warp(app: &mut PhotocraftApp, ctx: &egui::Context) {
         let (image, uv) = preview_image(&plain, id, None, b, max_side, pv.styled.is_some());
         let warped = PreviewTextures::new(&mut app.texture_serials, format!("transform-{session}"), PreviewPixels::new(image, uv));
         let wide = std::mem::replace(&mut pv.textures, warped);
-        if let Some(texture_rect) = pv.texture_rect.take() {
-            pv.other_texels = Some(OtherTexels { texture: wide, texture_rect: Some(texture_rect) });
+        let texture_rect = pv.texture_rect.take();
+        if texture_rect.is_some() || reframed {
+            pv.other_texels = Some(OtherTexels { texture: wide, texture_rect });
         }
     }
     // Unwarped type opens as Arc at Bend 0, H 0, V 0, as the reference does (#12499).
@@ -968,9 +967,9 @@ fn enter_type_warp(app: &mut PhotocraftApp, ctx: &egui::Context) {
         vertical: !w.horizontal,
         ..Warp::none(rect)
     });
-    // PLAN: the session's frame stays the box's; the warp's bounds carry the frame without the old Warp Text, and
-    // the preview and the commit read `warp.bounds`.
-    report_warp(app, warp, true, false);
+    // A paragraph's box is not the warp's bounds: the session takes them as its frame while in Warp
+    // and gives the box back on leaving it, as for a smart object's stored warp.
+    report_warp(app, warp, true, reframed);
 }
 
 /// Leave Warp mode (back to the box; warp edits are dropped, like Photoshop's mode toggle on an
