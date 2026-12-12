@@ -114,6 +114,24 @@ fn reset_after_typing_100_returns_to_the_last_confirmed_values() {
     assert_eq!(values(&h, id), at(20.0, "normal"));
 }
 
+/// A Mode change, then an Opacity typed to 100: the typed 100 / Normal is what a Mode-only Reset would write, but it is
+/// the user's Opacity change, so Reset returns to the last confirmed values (CodeRabbit on #15104).
+#[test]
+fn reset_after_a_mode_change_and_typing_100_returns_to_the_last_confirmed_values() {
+    let mut h = harness();
+    let id = invert_and_open_fade(&mut h);
+    set(&mut h, id, 20, "screen");
+    click(&mut h, "OK");
+    let id = invert_and_open_fade(&mut h);
+    set(&mut h, id, 20, "normal");
+    let ctx = h.ctx.clone();
+    h.state_mut().framework.dialogs.set_json_field(&ctx, id, "opacity", json!(100)).unwrap();
+    h.run_steps(2);
+    assert_eq!(values(&h, id), at(100.0, "normal"));
+    alt_reset(&mut h);
+    assert_eq!(values(&h, id), at(20.0, "screen"));
+}
+
 #[test]
 fn on_a_first_open_reset_returns_to_100_normal() {
     let mut h = harness();

@@ -801,31 +801,40 @@ struct FadeResetState {
     restores_opening: bool,
 }
 
+/// The key Fade's Reset writes along with its values, so the next build tells a Reset's change from the user's. The
+/// build takes it out again; `params_of` drops `__` keys, so no command sees it.
+const FADE_RESET_MARK: &str = "__fadeReset";
+
 /// Fade's Reset once the Opacity was changed from the one it opened with: the values it opened with (the last
 /// confirmed Fade's), not 100 % Normal, as the reference application does (#13812). `reset` without Opacity and Mode
 /// leaves those at their opening values. A Reset after changing only the Mode wasn't measured and keeps `reset`.
 ///
-/// Only the user's changes decide it, not a Reset's own writes (CodeRabbit on #15104): a change is a Reset's when the
-/// values before it differed from the opening ones (Reset is enabled only then) and it lands exactly on what Reset was
-/// set to give. Anything else, an Opacity typed back to 100 % included, is the user's.
-fn fade_reset(reset: &DialogFields, fields: &DialogFields, opening: &FadeKey, state: &Mutex<FadeResetState>) -> DialogFields {
+/// Only the user's changes decide it, not a Reset's own writes (CodeRabbit on #15104). Values alone can't tell them
+/// apart (an Opacity typed to 100 % after a Mode change is what Reset writes), so the Reset target carries
+/// [`FADE_RESET_MARK`]: a change that arrives with it is the Reset's.
+fn fade_reset(reset: &DialogFields, fields: &mut DialogFields, opening: &FadeKey, state: &Mutex<FadeResetState>) -> DialogFields {
+    let by_reset = fields.remove(FADE_RESET_MARK).is_some();
     let key = fade_key(fields);
     let mut state = state.lock().unwrap_or_else(PoisonError::into_inner);
     if state.last.as_ref() != Some(&key) {
-        let target = if state.restores_opening { opening.clone() } else { fade_key(reset) };
-        let by_reset = state.last.as_ref().is_some_and(|last| last != opening) && key == target;
         if !by_reset {
             state.restores_opening = key.0 != opening.0;
         }
-        state.last = Some(key);
+        state.last = Some(key.clone());
     }
-    if !state.restores_opening {
-        return reset.clone();
+    let mut target = reset.clone();
+    let goal = if state.restores_opening {
+        target.remove("opacity");
+        target.remove("mode");
+        opening.clone()
+    } else {
+        fade_key(reset)
+    };
+    // Marked only when Reset changes Opacity or Mode, so a Reset with nothing to change still has nothing to change.
+    if key != goal {
+        target.set(FADE_RESET_MARK, FieldValue::Bool(true));
     }
-    let mut kept = reset.clone();
-    kept.remove("opacity");
-    kept.remove("mode");
-    kept
+    target
 }
 
 #[cfg(test)]
