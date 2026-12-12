@@ -325,6 +325,50 @@ fn a_premerged_layers_vector_stroke_takes_the_layer_blend_mode() {
     }
 }
 
+/// In the special eight blend modes Fill below 100 % is part of the blend. A layer effect that does not touch the
+/// interior (a drop shadow beside the shape) leaves the layer's own colour as it is without effects, in its fill and
+/// its vector stroke (#23394).
+#[test]
+fn a_special_eight_layers_fill_stays_in_its_blend_with_layer_effects() {
+    let modes = [
+        BlendMode::ColorBurn,
+        BlendMode::LinearBurn,
+        BlendMode::ColorDodge,
+        BlendMode::LinearDodge,
+        BlendMode::VividLight,
+        BlendMode::LinearLight,
+        BlendMode::HardMix,
+        BlendMode::Difference,
+    ];
+    for mode in modes {
+        assert!(psblend::fill_is_special(mode), "{mode:?} is one of the special eight");
+        let mut d = Document::with_background("t", Size::new(40, 40), ColorMode::Rgb, SampleType::U8, Color::rgb(0.5, 0.5, 0.5));
+        let vs = ShapeStroke { width: 4.0, align: StrokeAlign::Inside, paint: Fill::Solid(Color::rgb(0.8, 0.3, 0.6)), ..ShapeStroke::default() };
+        let mut l = shape(10.0, 30.0, Fill::Solid(Color::rgb(0.3, 0.6, 0.8)), Some(vs));
+        l.blend = mode;
+        l.fill_opacity = 0.5;
+        d.layers.push(l);
+        let plain = (px(&d, 20, 20), px(&d, 12, 20));
+        d.layers[1].effects.items = vec![Effect::DropShadow(Shadow {
+            common: FxCommon::new(BlendMode::Normal, 1.0),
+            color: Color::BLACK,
+            angle: 180.0,
+            distance: 6.0,
+            size: 0.0,
+            use_global_light: false,
+            spread: 0.0,
+            contour: Contour::Linear,
+            anti_alias: false,
+            noise: 0.0,
+            knocks_out: true,
+        })];
+        assert!(effects::premerges_layer(&d.layers[1]));
+        let fx = (px(&d, 20, 20), px(&d, 12, 20));
+        assert!(close4(fx.0, plain.0), "{mode:?}: the fill with an effect {:?} matches it without {:?}", fx.0, plain.0);
+        assert!(close4(fx.1, plain.1), "{mode:?}: the vector stroke with an effect {:?} matches it without {:?}", fx.1, plain.1);
+    }
+}
+
 /// The premerged layer's vector stroke covers an opaque colour overlay (it sits above the
 /// interior effects) and blends against the backdrop, not the overlay; the Stroke effect stays
 /// on top, and the layer Opacity and mask apply once (#21901).

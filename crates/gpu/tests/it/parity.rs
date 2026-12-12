@@ -3051,6 +3051,30 @@ fn premerged_vector_stroke_takes_the_layer_blend_mode() {
     check(&mut g, &d, "premerged Screen vector stroke at partial Opacity");
 }
 
+/// A premerged special-eight shape layer below 100 % Fill takes Fill inside its blend, in its fill and its vector
+/// stroke, with layer effects as without them, as on the CPU (#23394).
+#[test]
+fn premerged_special_eight_fill_stays_in_the_blend() {
+    let Some(mut g) = gpu() else { return };
+    use photocraft_doc::vector::{Path, ShapeLayer, ShapeStroke, StrokeAlign, Subpath};
+    use photocraft_doc::{Effect, FxCommon};
+
+    for mode in [BlendMode::ColorBurn, BlendMode::LinearDodge, BlendMode::VividLight, BlendMode::HardMix, BlendMode::Difference] {
+        let mut d = Document::with_background("t", Size::new(64, 64), ColorMode::Rgb, SampleType::U8, Color::rgb(0.5, 0.5, 0.5));
+        let path = Path::new(vec![Subpath::polygon(&[(10.0, 10.0), (40.0, 10.0), (40.0, 40.0), (10.0, 40.0)])]);
+        let stroke = ShapeStroke { width: 4.0, align: StrokeAlign::Inside, paint: Fill::Solid(Color::rgb(0.8, 0.3, 0.6)), ..ShapeStroke::default() };
+        let mut shape = ShapeLayer { path, fill: Some(Fill::Solid(Color::rgb(0.3, 0.6, 0.8))), stroke: Some(stroke), ..ShapeLayer::default() };
+        shape.cache = Some(photocraft_vector::render_shape(&shape, d.pixel_format(), d.bounds()));
+        let mut layer = Layer::new("shape", LayerContent::Shape(shape));
+        layer.blend = mode;
+        layer.fill_opacity = 0.5;
+        layer.effects.items = vec![Effect::DropShadow(shadow(BlendMode::Normal, 1.0, 180.0, 6.0, 0.0, 0.0))];
+        layer.effects.items.push(Effect::ColorOverlay { common: FxCommon::new(BlendMode::Multiply, 0.4), color: Color::rgb(0.9, 0.9, 0.2) });
+        d.layers.push(layer);
+        check(&mut g, &d, &format!("premerged {mode:?} at Fill 50 %"));
+    }
+}
+
 #[test]
 fn stroked_shapes_with_clipped_layers() {
     let Some(mut g) = gpu() else { return };
