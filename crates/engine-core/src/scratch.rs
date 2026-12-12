@@ -61,6 +61,9 @@ mod native {
                         if measured.elapsed() >= Duration::from_secs(2) {
                             photocraft_raster::memory::refresh();
                             measured = Instant::now();
+                        } else {
+                            // Between measurements the budget follows the heap's live count.
+                            photocraft_raster::memory::refresh_fast();
                         }
                         photocraft_raster::spill::maintain_budget();
                     }
@@ -85,6 +88,30 @@ mod native {
     #[cfg(test)]
     mod tests {
         use super::*;
+
+        fn auto_percent_for(mb: u32, percent: Option<u8>) -> Option<u8> {
+            use crate::prefs::Preferences;
+            let mut prefs = Preferences::default();
+            prefs.performance.memory_usage_mb = mb;
+            prefs.performance.memory_usage_percent = percent;
+            super::super::Settings::of(&prefs).percent
+        }
+
+        #[test]
+        fn default_memory_usage_is_auto() {
+            use crate::prefs::{DEFAULT_MEMORY_USAGE_MB, Preferences};
+            let auto = Some(super::super::AUTO_PERCENT);
+            assert_eq!(super::super::Settings::of(&Preferences::default()).percent, auto);
+            assert_eq!(auto_percent_for(DEFAULT_MEMORY_USAGE_MB, None), auto, "an old file without a percentage");
+        }
+
+        #[test]
+        fn a_chosen_memory_usage_stays_a_cap() {
+            use crate::prefs::{DEFAULT_MEMORY_USAGE_MB, DEFAULT_MEMORY_USAGE_PERCENT};
+            assert_eq!(auto_percent_for(DEFAULT_MEMORY_USAGE_MB, Some(60)), Some(60));
+            assert_eq!(auto_percent_for(2048, Some(DEFAULT_MEMORY_USAGE_PERCENT)), Some(DEFAULT_MEMORY_USAGE_PERCENT));
+            assert_eq!(auto_percent_for(2048, None), None);
+        }
 
         #[test]
         fn workers_stop_join_and_can_restart() {
@@ -216,6 +243,10 @@ mod native {
     }
 }
 
+/// The ceiling Auto Memory Usage asks for: the most `memory::budgets` takes, so what the system
+/// has free (with its own safety margin) is the limit.
+const AUTO_PERCENT: u8 = 95;
+
 /// What [`configure`] reads from the preferences. An edit that leaves it the same leaves the
 /// scratch disk and the memory budgets as they are ([`crate::Session::apply_prefs`]): configuring
 /// them again re-measures memory, probes the scratch folder and restarts a paused disk's backoff,
@@ -237,8 +268,16 @@ pub(crate) struct Settings {
 
 impl Settings {
     pub(crate) fn of(prefs: &Preferences) -> Self {
+        // Memory Usage left at its default means Auto: only the hardware bounds the process (the
+        // RAM the system has free, less a safety margin for everything else; see `memory::budgets`),
+        // not a fixed 8 GB on a machine with 32 or 128. A percentage or size the user chose is a cap
+        // below that.
+        // A default install stores the default percentage (`Performance::default`), and an old
+        // file without one loads as None: both are the default.
+        let auto = matches!(prefs.performance.memory_usage_percent, None | Some(crate::prefs::DEFAULT_MEMORY_USAGE_PERCENT))
+            && prefs.performance.memory_usage_mb == crate::prefs::DEFAULT_MEMORY_USAGE_MB;
         Settings {
-            percent: prefs.performance.memory_usage_percent,
+            percent: if auto { Some(AUTO_PERCENT) } else { prefs.performance.memory_usage_percent },
             // The web build's cap applies here too (effective_memory_usage_mb).
             absolute_mb: prefs.performance.effective_memory_usage_mb(),
             #[cfg(not(target_arch = "wasm32"))]
