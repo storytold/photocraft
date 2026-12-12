@@ -1,6 +1,6 @@
 //! #12879: the Pattern Stamp's Mode list has Behind right after Dissolve (and no Clear); greyed on
 //! the Background. Picking it makes the stamp paint only where the layer is transparent; picking
-//! another mode leaves it. The Clone Stamp's and the History Brush's lists are not changed here.
+//! another mode leaves it. The Clone Stamp's list is covered by its own test file.
 
 use craft::keymap::Mods;
 use egui::{Context, Event, Key, Modifiers, RawInput};
@@ -13,7 +13,7 @@ use crate::state::Tool;
 
 /// A 64 × 64 document with the Pattern Stamp; with `layer`, a layer above the Background whose
 /// left half is red and whose right half is transparent.
-fn app(layer: bool) -> PhotocraftApp {
+fn app(layer: bool) -> Box<PhotocraftApp> {
     let mut app = PhotocraftApp::new(photocraft_engine::Session::new(), crate::Services::default());
     app.run("file.new", json!({"width": 64, "height": 64, "background": "white"})).unwrap();
     if layer {
@@ -53,17 +53,18 @@ fn stamp(app: &mut PhotocraftApp) {
     assert!(crate::retouch_ui::finish_stroke(app, Tool::PatternStamp, &[[12.0, 32.0, 1.0], [52.0, 32.0, 1.0]], Mods::default(), false));
 }
 
-/// Behind belongs to the Pattern Stamp alone (the Clone Stamp #12602 and the History Brush #12849
-/// are separate items), and the Background has no transparency to paint behind: the row is greyed,
-/// choosing it and its key do nothing.
+/// The Pattern Stamp, the Clone Stamp (#12602) and the History Brush (#12849) offer Behind, and
+/// the Background has no transparency to paint behind: the row is greyed, choosing it and its key
+/// do nothing.
 #[test]
-fn behind_is_offered_only_to_the_pattern_stamp_and_greyed_on_the_background() {
+fn behind_is_offered_to_the_stamps_and_greyed_on_the_background() {
     // (tool, on a pixel layer, listed, engine call, enabled where it is offered)
     let table = [
         (Tool::PatternStamp, true, true, true, Some(true)),
         (Tool::PatternStamp, false, true, true, Some(false)),
-        (Tool::CloneStamp, true, false, false, None),
-        (Tool::HistoryBrush, true, false, false, None),
+        (Tool::CloneStamp, true, true, true, Some(true)),
+        (Tool::CloneStamp, false, true, true, Some(false)),
+        (Tool::HistoryBrush, true, true, true, Some(true)),
         (Tool::Healing, true, false, false, None),
         (Tool::Gradient, true, false, false, None),
         (Tool::PaintBucket, true, false, false, None),

@@ -66,9 +66,32 @@ fn adjustments() -> Vec<(Adjustment, bool)> {
             true,
         ),
         (Adjustment::Exposure { exposure: 0.75, offset: -0.0125, gamma: 0.9 }, true),
-        (Adjustment::Vibrance { vibrance: 60.0, saturation: -25.0 }, true),
-        (Adjustment::HueSaturation { hue: 40.0, saturation: -30.0, lightness: 10.0, colorize: false, ranges: HueRange::defaults() }, true),
-        (Adjustment::HueSaturation { hue: 200.0, saturation: 50.0, lightness: -10.0, colorize: true, ranges: HueRange::defaults() }, true),
+        (Adjustment::Vibrance { vibrance: 60.0, saturation: -25.0, temperature: 40.0, tint: -15.0, use_legacy: true }, true),
+        (Adjustment::HueSaturation { hue: 40.0, saturation: -30.0, lightness: 10.0, colorize: false, ranges: HueRange::defaults(), inactive: None }, true),
+        (Adjustment::HueSaturation { hue: 200.0, saturation: 50.0, lightness: -10.0, colorize: true, ranges: HueRange::defaults(), inactive: None }, true),
+        // Master and Colorize keep their own values through `hue2` (#14747).
+        (
+            Adjustment::HueSaturation {
+                hue: 20.0,
+                saturation: 10.0,
+                lightness: -5.0,
+                colorize: false,
+                ranges: HueRange::defaults(),
+                inactive: Some([100.0, 50.0, 0.0]),
+            },
+            true,
+        ),
+        (
+            Adjustment::HueSaturation {
+                hue: 100.0,
+                saturation: 50.0,
+                lightness: 0.0,
+                colorize: true,
+                ranges: HueRange::defaults(),
+                inactive: Some([20.0, 10.0, -5.0]),
+            },
+            true,
+        ),
         (
             Adjustment::ColorBalance { shadows: [20.0, -10.0, 5.0], midtones: [-15.0, 10.0, 30.0], highlights: [0.0, 5.0, -20.0], preserve_luminosity: true },
             true,
@@ -78,13 +101,18 @@ fn adjustments() -> Vec<(Adjustment, bool)> {
         (Adjustment::BlackWhite { weights: [70.0, 20.0, 50.0, -10.0, 90.0, 130.0], tint: Some([0.9, 0.7, 0.5]) }, true),
         (Adjustment::PhotoFilter { color: [q16(60620), q16(35455), q16(0)], density: 0.4, preserve_luminosity: true }, true),
         (Adjustment::PhotoFilter { color: [q16(0), q16(39321), q16(65535)], density: 0.3, preserve_luminosity: false }, true),
-        (Adjustment::ChannelMixer { matrix: [[0.5, 0.3, 0.2, 0.0], [0.1, 0.8, 0.1, 0.05], [0.0, 0.2, 0.9, -0.05]], monochrome: false }, true),
-        (Adjustment::ChannelMixer { matrix: [[0.4, 0.4, 0.2, 0.0], [0.0, 1.0, 0.0, 0.0], [0.0, 0.0, 1.0, 0.0]], monochrome: true }, true),
+        (Adjustment::ChannelMixer { matrix: [[0.5, 0.3, 0.2, 0.0], [0.1, 0.8, 0.1, 0.05], [0.0, 0.2, 0.9, -0.05]], monochrome: false, cmyk: None }, true),
+        (Adjustment::ChannelMixer { matrix: [[0.4, 0.4, 0.2, 0.0], [0.0, 1.0, 0.0, 0.0], [0.0, 0.0, 1.0, 0.0]], monochrome: true, cmyk: None }, true),
         // The LUT file is embedded as loaded (here a .cube), so it reads back with its source.
         (
             Adjustment::ColorLookup {
                 name: "Look.cube".into(),
-                source: Some(adjust::LutSource { format: adjust::LutFormat::Cube, bytes: Arc::new(craft_cms::lutfile::write_cube(&lut).into_bytes()) }),
+                source: Some(adjust::LutSource {
+                    format: adjust::LutFormat::Cube,
+                    bytes: Arc::new(craft_cms::lutfile::write_cube(&lut).into_bytes()),
+                    data_order_bgr: false,
+                    table_order_rgb: false,
+                }),
                 lut: Some(Arc::new(lut.data)),
                 size: 5,
                 tetrahedral: false,

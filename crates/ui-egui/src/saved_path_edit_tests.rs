@@ -15,7 +15,7 @@ use crate::state::Tool;
 
 const NAME: &str = "Path 1";
 
-fn app(tool: Tool) -> PhotocraftApp {
+fn app(tool: Tool) -> Box<PhotocraftApp> {
     let mut app = PhotocraftApp::new(photocraft_engine::Session::new(), crate::Services::default());
     app.session.execute("file.new", json!({"width": 200, "height": 200})).unwrap();
     app.sync_views();
@@ -110,6 +110,8 @@ fn the_selected_saved_path_comes_before_the_work_path() {
 fn path_selection_moves_the_selected_saved_path() {
     let mut app = app(Tool::PathSelection);
     with_saved_path(&mut app);
+    // The moved path's centre comes 5 px from the canvas centre: with View › Snap on it would snap there (#19817).
+    app.ui.extras.snap = false;
     let n = steps(&app);
     drag(&mut app, [80.0, 40.0], [90.0, 55.0], Modifiers::NONE);
     assert_eq!(
