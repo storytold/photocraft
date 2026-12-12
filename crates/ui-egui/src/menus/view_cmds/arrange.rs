@@ -212,7 +212,10 @@ fn match_views(app: &mut PhotocraftApp, zoom: bool, loc: bool, rot: bool) -> Res
         v.clear_pending();
     };
     for (d, v) in app.ui.views.iter_mut().enumerate() {
-        if !loc || d != i {
+        if loc && d == i {
+            // The source keeps its camera, but a queued view command would move it off the matched one.
+            v.clear_pending();
+        } else {
             take(d, v, spaces.as_ref().and_then(|spaces| spaces.get(d).copied().flatten()));
         }
     }
