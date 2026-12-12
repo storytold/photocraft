@@ -112,7 +112,10 @@ pub(super) fn show(ui: &mut egui::Ui, opener: &egui::Response, props: &PickerPro
                             } else if !i.pointer.any_down() && !i.pointer.button_released(egui::PointerButton::Primary) {
                                 press_at = None;
                             }
-                            i.pointer.button_released(egui::PointerButton::Primary)
+                            // A click, not only a release: a drag that wandered off and returned to its start
+                            // is a release at the press point but never a click (egui's click carries the
+                            // accumulated movement and time), so it must not deselect.
+                            i.pointer.button_clicked(egui::PointerButton::Primary)
                         });
                         if let Some(p) = press_at {
                             ui.ctx().data_mut(|d| d.insert_temp(press_key, p));
