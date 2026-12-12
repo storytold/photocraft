@@ -457,6 +457,104 @@ fn run_continues_after_successful_action_and_exports() {
 }
 
 #[test]
+fn run_can_use_photo_automation_paths_without_an_initial_document() {
+    use photocraft_codecs::{ChannelLayout, EncodeOptions, Format, Image};
+
+    let dir = tempfile::tempdir().unwrap();
+    let (width, height) = (400_u32, 320_u32);
+    let write_tile = |name, offset: u32| {
+        let mut pixels = Vec::new();
+        for y in 0..height {
+            for x in 0..width {
+                // The same uneven texture appears in both crops of the panorama.
+                let x = u64::from((x + offset) / 6);
+                let y = u64::from(y / 6);
+                let seed = ((x * 73_856_093u64) ^ (y * 19_349_663u64)).wrapping_mul(83_492_791u64);
+                let gray = 32 + ((seed >> 24) % 180) as u8;
+                pixels.extend_from_slice(&[gray, gray, gray]);
+            }
+        }
+        let path = dir.path().join(name);
+        let image = Image::from_u8(width, height, ChannelLayout::Rgb, pixels).unwrap();
+        std::fs::write(&path, photocraft_codecs::encode(&image, Format::Png, &EncodeOptions::default()).unwrap()).unwrap();
+        path
+    };
+    let first = write_tile("first.png", 0);
+    let second = write_tile("second.png", 120);
+    let run = |id: &str, params: Value, name: &str| {
+        let output = dir.path().join(name);
+        let result = ok(bin().args(["run", "--cmd", id, "--params", &params.to_string(), "--cmd", "document.inspect", "--out"]).arg(&output));
+        let rows: Vec<Value> = result.stdout.lines().map(|line| serde_json::from_str(line).unwrap()).collect();
+        assert_eq!(rows.len(), 2, "{}", result.stdout);
+        assert_eq!(rows[1]["command"], "document.inspect");
+        assert!(output.is_file());
+        rows
+    };
+    let merged = run("file.automate.photomerge", json!({"paths": [&first, &second], "layout": "reposition", "blend": false}), "panorama.png");
+    assert_eq!(merged[0]["result"]["placed"].as_array().unwrap().len(), 2, "{merged:?}");
+    let hdr = run("file.automate.mergeToHdrPro", json!({"paths": [&first, &first], "exposures": [0, 1], "align": false, "mode": "8"}), "hdr.png");
+    assert_eq!(hdr[0]["result"]["exposureSource"], "params");
+    assert_eq!(hdr[1]["result"]["width"], width);
+
+    // An explicit overwrite still reaches the encoder.
+    ok(bin()
+        .args(["run", "--cmd", "file.automate.mergeToHdrPro", "--params"])
+        .arg(json!({"paths": [&first, &first], "exposures": [0, 1], "align": false, "mode": "8"}).to_string())
+        .args(["--in-place", "--out"])
+        .arg(&first));
+}
+
+#[test]
+fn run_does_not_overwrite_photos_named_by_an_automation_step() {
+    let d = tempfile::tempdir().unwrap();
+    let first = d.path().join("first.png");
+    let second = d.path().join("second.png");
+    write_png(&first, 16, 16, 1);
+    write_png(&second, 16, 16, 2);
+    let original = std::fs::read(&second).unwrap();
+    for (id, paths) in [("file.automate.photomerge", json!(d.path())), ("file.automate.mergeToHdrPro", json!([&first, &second]))] {
+        let output = bin()
+            .args(["run", "--cmd", id, "--params"])
+            .arg(json!({"paths": paths}).to_string())
+            .arg("--out")
+            .arg(d.path().join(".").join("second.png"))
+            .output()
+            .unwrap();
+        assert_eq!(output.status.code(), Some(1));
+        let stderr = String::from_utf8_lossy(&output.stderr);
+        assert!(stderr.contains("pass --in-place to overwrite it"), "{id}: {stderr}");
+        assert_eq!(std::fs::read(&second).unwrap(), original);
+    }
+}
+
+#[test]
+fn run_does_not_overwrite_an_open_photo_used_by_a_merge() {
+    let d = tempfile::tempdir().unwrap();
+    let first = d.path().join("first.png");
+    let second = d.path().join("second.png");
+    write_png(&first, 16, 16, 1);
+    write_png(&second, 16, 16, 2);
+    let original = std::fs::read(&second).unwrap();
+    let open = json!({"path": &second, "as": "png"}).to_string();
+
+    for id in ["file.automate.photomerge", "file.automate.mergeToHdrPro"] {
+        let output = bin()
+            .arg("run")
+            .arg(&first)
+            .args(["--cmd", "file.openAs", "--params", &open, "--cmd", id, "--params", r#"{"useOpenDocuments":true}"#, "--out"])
+            .arg(d.path().join(".").join("second.png"))
+            .output()
+            .unwrap();
+        assert_eq!(output.status.code(), Some(1));
+        let stdout = String::from_utf8_lossy(&output.stdout);
+        assert!(stdout.contains(r#""command":"file.openAs""#), "{id}: {stdout}");
+        let stderr = String::from_utf8_lossy(&output.stderr);
+        assert!(stderr.contains("pass --in-place to overwrite it"), "{id}: {stderr}");
+        assert_eq!(std::fs::read(&second).unwrap(), original);
+    }
+}
+
+#[test]
 fn run_errors() {
     let o = bin().args(["run", "--new", "{}", "--cmd", "no.such"]).output().unwrap();
     assert_eq!(o.status.code(), Some(1));
@@ -1770,8 +1868,8 @@ fn a_value_starting_with_a_dash_is_written_with_equals() {
     std::fs::remove_dir_all(d).unwrap();
 }
 
-/// `run` takes exactly one of `<FILE>` or `--new`, and `mcp`/`serve` one of `--control-token` or
-/// `--control-token-file`: anything else is a usage error naming the flags, before any work.
+/// `run` takes at most one of `<FILE>` or `--new`. Ordinary document commands need one.
+/// `mcp`/`serve` take one of `--control-token` or `--control-token-file`.
 #[test]
 fn either_or_flags_are_usage_errors() {
     let Invoke { code, stderr: err, .. } = invoke(&["run", "a.png", "--new", "{}", "--cmd", "layer.new.layer"]);
@@ -1780,6 +1878,11 @@ fn either_or_flags_are_usage_errors() {
     let Invoke { code, stderr: err, .. } = invoke(&["run", "--cmd", "layer.new.layer"]);
     assert_eq!(code, 2);
     assert!(err.contains("--new"), "{err}");
+    for args in [&["run", "--out", "out.png"][..], &["run", "--cmd", "layer.new.layer", "--cmd", "file.automate.photomerge"][..]] {
+        let Invoke { code, stdout, stderr } = invoke(args);
+        assert_eq!(code, 2, "{stderr}");
+        assert!(stdout.is_empty() && stderr.contains("--new"), "{stdout}{stderr}");
+    }
     let Invoke { code, stderr: err, .. } = invoke(&["run", "--new", "{}", "--cmd", "layer.new.layer", "--params", "{"]);
     assert_eq!(code, 2);
     assert!(err.contains("--params"), "{err}");
