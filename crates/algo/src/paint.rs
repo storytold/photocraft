@@ -68,6 +68,28 @@ pub fn sample_stops(stops: &[(f32, [f32; 4])], t: f32) -> [f32; 4] {
     }
 }
 
+thread_local! {
+    /// Whether the surface painted on this thread belongs to an RGB document ([`in_document_mode`]).
+    /// Indexed and Multichannel documents keep their layers in RGB surfaces, but only an RGB
+    /// document's 8-bit pixels compare Darker / Lighter Color by whole levels, as the document
+    /// render does (#17533). Unset, an RGB surface counts as an RGB document.
+    static RGB_DOCUMENT: std::cell::Cell<bool> = const { std::cell::Cell::new(true) };
+}
+
+/// Runs `f` painting into a document of colour mode `mode` (`None`: no document, an RGB surface
+/// counts as RGB), then restores the previous setting (also on unwind).
+pub fn in_document_mode<R>(mode: Option<photocraft_color::ColorMode>, f: impl FnOnce() -> R) -> R {
+    struct Restore(bool);
+    impl Drop for Restore {
+        fn drop(&mut self) {
+            RGB_DOCUMENT.with(|d| d.set(self.0));
+        }
+    }
+    let rgb = mode.is_none_or(|m| m == photocraft_color::ColorMode::Rgb);
+    let _restore = Restore(RGB_DOCUMENT.with(|d| d.replace(rgb)));
+    f()
+}
+
 /// Composites `color(i)` over `area` of the surface with per-pixel coverage. Where the coverage is
 /// zero, `rim(x, y)` (when given) is the strength of a bucket's transparent-seed fringe there: the
 /// pixel takes the fill at coverage `rim × (1 − α)`, its own transparency (#11354 review; see
@@ -96,7 +118,9 @@ fn composite_area(
         photocraft_color::SampleType::U16 => Some(65535.0),
         _ => None,
     };
-    let eight_bit_rgb = fmt.sample == photocraft_color::SampleType::U8 && fmt.mode == photocraft_color::ColorMode::Rgb;
+    // Read here, on the calling thread: the tiles below may run on other threads.
+    let eight_bit_rgb =
+        fmt.sample == photocraft_color::SampleType::U8 && fmt.mode == photocraft_color::ColorMode::Rgb && RGB_DOCUMENT.with(std::cell::Cell::get);
     let tiles: Vec<Rect> = area.tiles().map(|tc| tc.rect().intersect(&area)).filter(|r| !r.is_empty()).collect();
     let src: &Surface = s;
     let work = |r: &Rect| -> Option<(Rect, Vec<f32>)> {
@@ -579,6 +603,10 @@ mod paint_gradient_sample_tests;
 #[cfg(test)]
 #[path = "gradient_hard_mix_tie_tests.rs"]
 mod gradient_hard_mix_tie_tests;
+
+#[cfg(test)]
+#[path = "paint_darker_lighter_document_mode_tests.rs"]
+mod paint_darker_lighter_document_mode_tests;
 
 #[cfg(test)]
 #[path = "gradient_hard_mix_rounded_source_tests.rs"]

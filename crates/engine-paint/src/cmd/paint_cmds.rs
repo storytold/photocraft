@@ -180,7 +180,8 @@ fn bucket(s: &mut Session, p: &Value) -> Result<Value> {
         crate::channel_cmds::target_surface(&mut probe, layer, p)?;
         return Ok(json!({ "filled": false }));
     }
-    let filled = s.edit("Paint Bucket", |doc, _| {
+    let doc_mode = s.active().map(|d| d.doc.mode);
+    let filled = photocraft_algo::paint::in_document_mode(doc_mode, || s.edit("Paint Bucket", |doc, _| {
         let area = doc.bounds();
         let sel = doc.selection.clone();
         let (surf, lock) = crate::channel_cmds::target_surface(doc, layer, p)?;
@@ -210,7 +211,7 @@ fn bucket(s: &mut Session, p: &Value) -> Result<Value> {
         }
         surf.prune();
         Ok(ok)
-    })?;
+    }))?;
     Ok(json!({ "filled": filled }))
 }
 
@@ -391,8 +392,11 @@ fn gradient(s: &mut Session, p: &Value) -> Result<Value> {
         } else {
             mode
         };
+        let doc_mode = Some(doc.mode);
         let (surf, lock) = crate::channel_cmds::target_surface(doc, layer, p)?;
-        paint_gradient(surf, area, from, to, shape, &stops, reverse, opacity, mode, dither, sel.as_ref(), lock);
+        photocraft_algo::paint::in_document_mode(doc_mode, || {
+            paint_gradient(surf, area, from, to, shape, &stops, reverse, opacity, mode, dither, sel.as_ref(), lock);
+        });
         Ok(())
     })?;
     Ok(Value::Null)

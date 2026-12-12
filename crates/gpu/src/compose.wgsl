@@ -274,7 +274,10 @@ fn set_sat(c: vec3<f32>, s: f32) -> vec3<f32> {
 // arithmetic, as float division is not exact).
 fn color_lum(c: vec3<f32>) -> f32 {
     if ((op.flags & F_EIGHT_BIT) == 0u) { return lum(c); }
-    let q = vec3<u32>(floor(clamp(c, vec3(0.0), vec3(1.0)) * 255.0 + 0.5));
+    // floor plus the fraction's own test, like the CPU's round(): adding 0.5 first rounds a
+    // value just below a half level up in f32.
+    let s = clamp(c, vec3(0.0), vec3(1.0)) * 255.0;
+    let q = vec3<u32>(floor(s) + select(vec3(0.0), vec3(1.0), fract(s) >= vec3(0.5)));
     return f32((30u * q.r + 59u * q.g + 11u * q.b + 49u) / 100u);
 }
 
