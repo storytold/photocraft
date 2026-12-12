@@ -855,9 +855,42 @@ fn print_pdf_pages(page: &PrintPage, separations: bool) -> Vec<u8> {
 
 /// The flattened, colour-handled document as 8-bit samples in its print colour space.
 fn print_image(doc: &Document, p: &Value, cmd: &str) -> Result<(PrintImage, Value)> {
+    // RGB and Grayscale: the composite (16 B a pixel), its copy over the paper (16 B) and the
+    // 8-bit output (up to 3 B), over the whole canvas, refused past the working budget before
+    // anything is rendered. A CMYK print peaks at 44 B (below). A print that converts the
+    // document first (to the printer's profile, or out of a mode that doesn't print) isn't known
+    // to end in RGB, so it is charged 44 B, and keeps each converted layer beside that: its
+    // stored tiles at up to 20 B a pixel (five 32-bit channels), once per conversion (the
+    // print's own session keeps the step before as its history).
+    let handling = p.get("colorHandling").and_then(Value::as_str).unwrap_or("printerManages");
+    let managed = matches!(handling, "photocraftManages" | "photoshopManages");
+    let to_rgb = !matches!(doc.mode, ColorMode::Rgb | ColorMode::Grayscale | ColorMode::Cmyk);
+    let conversions = u64::from(managed) + u64::from(to_rgb);
+    let charge = if conversions > 0 || doc.mode == ColorMode::Cmyk { 44 } else { 36 };
+    let converted = if conversions == 0 {
+        0
+    } else {
+        let tile_px = (photocraft_geom::TILE_SIZE as u64).pow(2);
+        let tiles = doc.walk().iter().filter_map(|(_, _, l)| l.surface()).map(|s| s.tile_count() as u64).fold(0u64, u64::saturating_add);
+        let layers = tiles.saturating_mul(tile_px).saturating_mul(20).saturating_mul(conversions);
+        // A Multichannel document's mode change builds one canvas-sized RGB surface from its
+        // channels, whatever layers it has (the other modes convert layer by layer): charged by
+        // its whole tiles at the document's depth. A profile conversion after it converts that
+        // surface beside the one kept as history, at the profile's width: charged as CMYK (five
+        // channels), the widest it can be.
+        let canvas = if doc.mode == ColorMode::Multichannel {
+            let rgb = photocraft_raster::tile_storage_bytes(doc.bounds(), &Document::pixel_format_for(ColorMode::Rgb, doc.depth));
+            let profiled =
+                if managed { photocraft_raster::tile_storage_bytes(doc.bounds(), &Document::pixel_format_for(ColorMode::Cmyk, doc.depth)) } else { 0 };
+            rgb.saturating_add(profiled)
+        } else {
+            0
+        };
+        layers.saturating_add(canvas)
+    };
+    crate::allocation::check_dense_with(doc.bounds(), charge, converted, "printing")?;
     let mut t = Session::new();
     t.add_document(doc.clone(), None);
-    let handling = p.get("colorHandling").and_then(Value::as_str).unwrap_or("printerManages");
     let mut info = json!({"colorHandling": handling});
     if !matches!(doc.mode, ColorMode::Rgb | ColorMode::Grayscale | ColorMode::Cmyk) {
         t.execute("image.mode.rgb", json!({}))?;
@@ -888,6 +921,9 @@ fn print_image(doc: &Document, p: &Value, cmd: &str) -> Result<(PrintImage, Valu
             if gray { buf.px.iter().map(|p| to8(p[0])).collect() } else { buf.px.iter().flat_map(|p| [to8(p[0]), to8(p[1]), to8(p[2])]).collect() };
         return Ok((PrintImage { width: d.size.width, height: d.size.height, channels: if gray { 1 } else { 3 }, data, icc }, info));
     }
+    // CMYK: the flattened surface (up to 20 B a pixel at 32 bits), its five floats (20 B) and
+    // the 8-bit output (4 B) at once.
+    crate::allocation::check_dense(d.bounds(), 44, "printing")?;
     t.execute("layer.flattenImage", json!({}))?;
     let d = &t.active().ok_or(EngineError::NoDocument)?.doc;
     let fmt = d.pixel_format();
