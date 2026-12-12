@@ -68,3 +68,37 @@ fn an_edit_on_another_layer_keeps_the_held_stroke_previewed() {
     assert!(shown.is_some_and(|n| n > 1), "and it kept drawing the points held after the edit");
     assert_eq!(h.state().live_stroke.as_ref().and_then(|l| l.seed), seed, "the restarted preview keeps the seed that placed the dabs already shown");
 }
+
+/// The rebase is for Brush-style strokes only: a held Mixer Brush stroke is still dropped when an
+/// outside edit moves the document on (its picked-up paint belongs to the old picture), before
+/// `rebase_live_stroke` could restart it on the edited document.
+#[test]
+fn an_edit_during_a_held_mixer_stroke_still_drops_it() {
+    let mut h = canvas();
+    h.state_mut().ui.tool = crate::state::Tool::MixerBrush;
+    h.run_steps(2);
+    let from = crate::canvas::testing::to_screen(h.state(), [40.0, 100.0]);
+    h.event(egui::Event::PointerMoved(from));
+    h.run_steps(1);
+    h.event(egui::Event::PointerButton { pos: from, button: PointerButton::Primary, pressed: true, modifiers: Modifiers::NONE });
+    h.run_steps(1);
+    for i in 1..=3 {
+        h.event(egui::Event::PointerMoved(from + vec2(i as f32 * 20.0, 0.0)));
+        h.run_steps(1);
+    }
+    assert!(live(&h), "the held Mixer stroke is previewed");
+
+    let other = h.state().session.active().unwrap().doc.layers.iter().find(|l| l.name != "Background").expect("second layer").id;
+    h.state_mut().run("paint.stroke", json!({"layer": other.0, "points": [[300.0, 20.0], [340.0, 20.0]], "brush": {"size": 6}})).unwrap();
+    let steps = h.state().session.active().unwrap().history.past_len();
+    h.run_steps(2);
+    for i in 4..=6 {
+        h.event(egui::Event::PointerMoved(from + vec2(i as f32 * 20.0, 0.0)));
+        h.run_steps(1);
+    }
+    assert!(h.state().live_stroke.is_none(), "the stale Mixer preview is dropped, not restarted on the edited document");
+    let to = from + vec2(120.0, 0.0);
+    h.event(egui::Event::PointerButton { pos: to, button: PointerButton::Primary, pressed: false, modifiers: Modifiers::NONE });
+    h.run_steps(3);
+    assert_eq!(h.state().session.active().unwrap().history.past_len(), steps, "and the release commits nothing");
+}
