@@ -64,6 +64,9 @@ pub fn open(app: &mut PhotocraftApp) -> Result<DialogId, String> {
         (tl!("Duplicate Layer"), Some(st.doc.copy_name(&layer.name)))
     };
     let mut options: Vec<(String, Label)> = destinations(app).into_iter().map(|(key, name)| (key, Label::from(name))).collect();
+    let boards = artboards(app, source);
+    // The document the Artboard row was last filled for: picking another one shows its artboards and preselection.
+    let boards_for = std::sync::Mutex::new(String::new());
     options.push(("new".to_string(), Label::from(tl!("New"))));
     // Another document or New proposes the layer's own name; the source document, "<name> copy" again (#14604).
     // A group's naming is not measured and stays as it was (CodeRabbit on #16090).
@@ -102,6 +105,7 @@ pub fn open(app: &mut PhotocraftApp) -> Result<DialogId, String> {
         // The copy's destination rows stand in a framed Destination group (#21920).
         rows.push(Param::framed(tl!("Destination")));
         rows.push(Param::new("document", tl!("Document"), ParamKind::choice(options.clone(), Some(source.to_string()))));
+        rows.push(artboard_row(fields, &boards, &boards_for));
         // Photoshop's document `Name` starts empty; the engine defaults it when empty. It is always shown, taking input
         // only for a new document (#14602), and choosing New moves the focus into it (#21920).
         let new = fields.text("document") == Some("new");
@@ -114,6 +118,43 @@ pub fn open(app: &mut PhotocraftApp) -> Result<DialogId, String> {
         // OK and Cancel stand in a column on the right, as in the reference (#21920).
         ParamDialog::command(KEY, title, rows).values(Bind::bound(fields)).shaped(|dialog| dialog.button_place(ButtonPlace::Side))
     }))
+}
+
+/// The value of the Artboard row that puts the copy on the canvas.
+const CANVAS: &str = "canvas";
+
+/// Each other document's artboards, bottom to top as (layer id, name), and the one its active layer is on: what the
+/// Artboard row lists and preselects for it (#14613). The source document and New have none here: a copy within the
+/// source stays a plain duplicate.
+type Boards = std::collections::HashMap<String, (Vec<(String, String)>, Option<String>)>;
+
+fn artboards(app: &PhotocraftApp, source: u64) -> Boards {
+    app.session
+        .documents()
+        .iter()
+        .filter(|d| d.doc.id.0 != source)
+        .map(|d| {
+            let list: Vec<(String, String)> = d.doc.artboards().into_iter().map(|(id, name, _)| (id.0.to_string(), name.to_owned())).collect();
+            let on = d.active_layer.and_then(|id| d.doc.artboard_of(id)).map(|id| id.0.to_string());
+            (d.doc.id.0.to_string(), (list, on))
+        })
+        .collect()
+}
+
+/// Destination › Artboard (#14613): Canvas, then the chosen document's artboards bottom to top, preselecting the one
+/// its active layer is on. Greyed on Canvas when the chosen document has none (also the source and New).
+fn artboard_row(fields: &mut DialogFields, boards: &Boards, shown_for: &std::sync::Mutex<String>) -> Param {
+    let chosen = fields.text("document").unwrap_or_default().to_owned();
+    let (list, preselect) = boards.get(&chosen).map(|(list, on)| (list.as_slice(), on.clone())).unwrap_or_default();
+    let mut shown = shown_for.lock().unwrap_or_else(std::sync::PoisonError::into_inner);
+    if *shown != chosen {
+        fields.set("artboard", FieldValue::Text(preselect.clone().unwrap_or_else(|| CANVAS.to_owned())));
+        *shown = chosen;
+    }
+    let mut options = vec![(CANVAS.to_owned(), Label::from(tl!("Canvas")))];
+    options.extend(list.iter().map(|(id, name)| (id.clone(), Label::from(name.clone()))));
+    let row = Param::new("artboard", tl!("Artboard"), ParamKind::choice(options, Some(preselect.unwrap_or_else(|| CANVAS.to_owned())))).not_remembered();
+    if list.is_empty() { row.disabled_value(FieldValue::Text(CANVAS.to_owned())).disabled() } else { row }
 }
 
 /// Where the move of the focus into Name stands after Document turned to New.
@@ -226,6 +267,13 @@ fn duplicate(app: &mut PhotocraftApp, fields: &DialogFields) -> Result<Value, St
             params.insert("document".into(), json!(destination));
             // A copy that would land off the other document's canvas is centred on it (#14606).
             params.insert("centerOutside".into(), json!(true));
+            // An artboard picked in the Artboard row, by name as the command takes it (#14613).
+            let board = fields.text("artboard").filter(|id| *id != CANVAS).and_then(|id| id.parse::<u64>().ok());
+            if let Some(name) = board.and_then(|id| {
+                app.session.documents()[destination].doc.layer(photocraft_doc::LayerId(id)).filter(|l| l.artboard().is_some()).map(|l| l.name.clone())
+            }) {
+                params.insert("artboard".into(), json!(name));
+            }
             app.run_command("layer.copyToDocument", Value::Object(params))
         }
     }
@@ -368,6 +416,45 @@ mod tests {
             let poster = docs.iter().position(|d| d.doc.name == "Poster").unwrap();
             assert_eq!(docs[poster].doc.layer_count(), 2, "{change}: the source is untouched");
         }
+    }
+
+    /// Poster (active, with Ink) and "ab" with the artboards AB One and AB Two, its active layer on AB Two (#14613).
+    fn artboard_docs() -> Box<PhotocraftApp> {
+        let mut app = make_app();
+        app.session.execute("file.new", json!({"width":600,"height":400,"name":"ab"})).unwrap();
+        app.session.execute("layer.new.artboard", json!({"name":"AB One","rect":[0,0,200,150]})).unwrap();
+        app.session.execute("layer.new.artboard", json!({"name":"AB Two","rect":[300,100,200,150]})).unwrap();
+        app.session.execute("layer.new.layer", json!({"name":"Inside"})).unwrap();
+        app.session.set_active(0);
+        app
+    }
+    /// The id of the artboard `name` in the document at tab `i`.
+    fn board(app: &PhotocraftApp, i: usize, name: &str) -> photocraft_doc::LayerId {
+        app.session.documents()[i].doc.artboards().into_iter().find(|(_, n, _)| *n == name).map(|(id, _, _)| id).unwrap()
+    }
+    fn artboard_field(app: &mut PhotocraftApp) -> Option<String> {
+        crate::dialogs::testing::show(app);
+        crate::new_layer_ui::testing::fields(app, top(app)).text("artboard").map(str::to_owned)
+    }
+
+    #[test]
+    fn the_artboard_row_preselects_the_board_of_the_active_layer_and_the_copy_goes_into_the_picked_board() {
+        let mut app = artboard_docs();
+        let ctx = app.ctx().clone();
+        let dialog = invoke(&mut app);
+        assert_eq!(artboard_field(&mut app).as_deref(), Some(CANVAS), "the source has no artboard to pick");
+        let ab = key(&app, 1);
+        set(&mut app, dialog, "document", ab).unwrap();
+        let two = board(&app, 1, "AB Two");
+        assert_eq!(artboard_field(&mut app), Some(two.0.to_string()), "AB Two holds ab's active layer");
+        let one = board(&app, 1, "AB One");
+        set(&mut app, dialog, "artboard", json!(one.0.to_string())).unwrap();
+        confirm(&mut app, &ctx, dialog).unwrap();
+        let doc = &app.session.documents()[1].doc;
+        let ink = doc.walk().into_iter().find(|(_, _, l)| l.name == "Ink").map(|(_, _, l)| l.id).expect("the copy");
+        assert_eq!(doc.artboard_of(ink), Some(one), "the copy is inside the picked board");
+        let step = app.session.journal.iter().rev().find(|(id, _)| id == "layer.copyToDocument").map(|(_, p)| p.clone()).unwrap();
+        assert_eq!(step["artboard"], json!("AB One"), "the step names the board");
     }
 
     /// Closing the picked document refuses OK with the reason and keeps the dialog open.

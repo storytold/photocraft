@@ -1,0 +1,112 @@
+//! #14613: `layer.copyToDocument` with `artboard` puts the copy inside that artboard of the destination, at its
+//! source position offset by the board's origin, and centres it in the board when that puts it wholly off the board.
+use photocraft_doc::{Document, LayerId};
+use photocraft_geom::Rect;
+use serde_json::json;
+
+use crate::Session;
+
+/// A source document (index 0) with a 50 x 50 layer "Top" at 175,125, a 20 x 20 layer "Edge" at 190,40 and a 10 x 10
+/// layer "Low" at 10,270; and a destination "ab" (index 1, active) with the artboards "AB One" at 0,0 and "AB Two" at
+/// 300,100, both 200 x 150, and a layer "Inside" on AB Two.
+fn session() -> (Session, [LayerId; 3]) {
+    let mut s = crate::session();
+    s.execute("file.new", json!({"width": 400, "height": 300, "name": "source"})).unwrap();
+    let mut ids = [LayerId(0); 3];
+    for (slot, (name, x, y, side)) in ids.iter_mut().zip([("Top", 175, 125, 50), ("Edge", 190, 40, 20), ("Low", 10, 270, 10)]) {
+        *slot = LayerId(s.execute("layer.new.layer", json!({"name": name})).unwrap()["layer"].as_u64().unwrap());
+        paint(&mut s, *slot, Rect::from_xywh(x, y, side, side));
+    }
+    s.execute("file.new", json!({"width": 600, "height": 400, "name": "ab"})).unwrap();
+    s.execute("layer.new.artboard", json!({"name": "AB One", "rect": [0, 0, 200, 150]})).unwrap();
+    s.execute("layer.new.artboard", json!({"name": "AB Two", "rect": [300, 100, 200, 150]})).unwrap();
+    s.execute("layer.new.layer", json!({"name": "Inside"})).unwrap();
+    (s, ids)
+}
+
+/// Paints `rect` of layer `id` opaque red.
+fn paint(s: &mut Session, id: LayerId, rect: Rect) {
+    s.edit("paint", |doc, _| {
+        let surf = doc.layer_mut(id).and_then(photocraft_doc::Layer::surface_mut).ok_or_else(|| crate::EngineError::Other("no surface".into()))?;
+        let n = surf.channels();
+        let px: Vec<f32> = [1.0, 0.0, 0.0, 1.0].into_iter().take(n).collect();
+        let data: Vec<f32> = std::iter::repeat_n(px, (rect.width() * rect.height()) as usize).flatten().collect();
+        surf.write_region(rect, &data);
+        Ok(())
+    })
+    .unwrap();
+}
+
+/// Copies the source's `layer` into "ab" with `params` added, and returns the copy's id.
+fn copy(s: &mut Session, layer: LayerId, params: serde_json::Value) -> LayerId {
+    s.set_active(0);
+    let mut p = json!({"document": 1, "layers": [layer.0]});
+    p.as_object_mut().unwrap().extend(params.as_object().unwrap().clone());
+    let out = s.execute("layer.copyToDocument", p).unwrap();
+    LayerId(out["layers"][0].as_u64().unwrap())
+}
+
+fn ab(s: &Session) -> &Document {
+    &s.documents()[1].doc
+}
+
+fn board(s: &Session, name: &str) -> (LayerId, Rect) {
+    ab(s).artboards().into_iter().find(|(_, n, _)| *n == name).map(|(id, _, b)| (id, b.rect)).unwrap()
+}
+
+fn bounds(s: &Session, id: LayerId) -> Rect {
+    super::layer_copy_cmds::shown_bounds(ab(s).layer(id).unwrap()).unwrap()
+}
+
+#[test]
+fn a_copy_into_an_artboard_keeps_its_place_relative_to_the_board() {
+    let (mut s, [top, edge, _]) = session();
+    let source = |s: &Session, id: LayerId| super::layer_copy_cmds::shown_bounds(s.documents()[0].doc.layer(id).unwrap()).unwrap();
+    for (layer, name) in [(top, "AB One"), (edge, "AB Two")] {
+        let id = copy(&mut s, layer, json!({"artboard": name}));
+        let (board_id, rect) = board(&s, name);
+        assert_eq!(ab(&s).artboard_of(id), Some(board_id), "{name}: the copy is inside the board");
+        let (from, to) = (source(&s, layer), bounds(&s, id));
+        assert_eq!((to.x0 - from.x0, to.y0 - from.y0), (rect.x0, rect.y0), "{name}: offset by the board's origin");
+        assert_eq!(to.size(), from.size());
+    }
+}
+
+#[test]
+fn a_copy_that_would_land_off_the_board_is_centred_in_it() {
+    let (mut s, [_, _, low]) = session();
+    let id = copy(&mut s, low, json!({"artboard": "AB Two"}));
+    let (board_id, rect) = board(&s, "AB Two");
+    let to = bounds(&s, id);
+    assert_eq!(ab(&s).artboard_of(id), Some(board_id));
+    assert!(rect.contains_rect(&to), "{to:?} inside {rect:?}");
+    let gap = |a: i32, b: i32| (a - b).abs();
+    assert!(gap(to.x0 - rect.x0, rect.x1 - to.x1) <= 1 && gap(to.y0 - rect.y0, rect.y1 - to.y1) <= 1, "centred: {to:?} in {rect:?}");
+}
+
+#[test]
+fn the_copy_goes_above_the_active_layer_on_the_board_or_on_top_of_the_board() {
+    let (mut s, [top, _, _]) = session();
+    let inside = ab(&s).walk().into_iter().find(|(_, _, l)| l.name == "Inside").map(|(_, _, l)| l.id).unwrap();
+    let on_two = copy(&mut s, top, json!({"artboard": "AB Two"}));
+    let (two, _) = board(&s, "AB Two");
+    let children: Vec<LayerId> = ab(&s).layer(two).unwrap().children().unwrap().iter().map(|l| l.id).collect();
+    let at = |id: LayerId| children.iter().position(|c| *c == id).unwrap();
+    assert!(at(on_two) > at(inside), "above the active layer on that board: {children:?}");
+    // The active layer is now the copy on AB Two: a copy into AB One goes on top of AB One's own layers.
+    let on_one = copy(&mut s, top, json!({"artboard": "AB One"}));
+    let (one, _) = board(&s, "AB One");
+    assert_eq!(ab(&s).layer(one).unwrap().children().unwrap().last().map(|l| l.id), Some(on_one));
+}
+
+#[test]
+fn a_name_that_is_not_an_artboard_of_the_destination_is_an_error() {
+    let (mut s, [top, _, _]) = session();
+    let count = ab(&s).layer_count();
+    s.set_active(0);
+    for artboard in [json!("Nope"), json!("Top"), json!(3), json!(["AB One"])] {
+        let err = s.execute("layer.copyToDocument", json!({"document": 1, "layers": [top.0], "artboard": artboard}));
+        assert!(err.is_err(), "{artboard}");
+    }
+    assert_eq!(ab(&s).layer_count(), count, "nothing is copied");
+}
