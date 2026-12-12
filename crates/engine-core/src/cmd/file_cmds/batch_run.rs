@@ -820,6 +820,7 @@ pub(crate) fn check_batch_depth(s: &Session, cmd: &str) -> Result<()> {
 
 pub(crate) fn batch_action(list: &[crate::actions_cmds::Action], p: &Value) -> Result<usize> {
     const CMD: &str = "file.automate.batch";
+    crate::actions_cmds::refuse_deleted(p, "action", CMD)?;
     if let Some(set) = p.get("set").filter(|v| !v.is_null()) {
         let set = set.as_str().ok_or_else(|| EngineError::BadParams { cmd: CMD.into(), msg: "set must be a string".into() })?;
         let name =
@@ -917,7 +918,11 @@ pub(super) fn batch(s: &mut Session, p: &Value) -> Result<Value> {
         let index = batch_action(s.actions().playable().actions(), p)?;
         let (_, action, _) = crate::actions_cmds::playback_plan(s, &json!({"action": index}))?;
         called_name = Some(action.name.clone());
-        action.enabled_steps().map(|(_, step)| (step.command.clone(), step.params.clone())).collect()
+        let mut steps: Vec<_> = action.enabled_steps().map(|(_, step)| (step.command.clone(), step.params.clone())).collect();
+        if p.get("calledActions").is_some_and(|value| !value.is_null()) {
+            crate::actions_cmds::restore_embedded_indices(&mut steps);
+        }
+        steps
     };
     let action_name = s
         .action_history

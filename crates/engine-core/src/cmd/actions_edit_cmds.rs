@@ -10,7 +10,9 @@
 use crate::actions_cmds::ActionsExt;
 use serde_json::{Value, json};
 
-use crate::actions_cmds::{ActionStep, flush_recording, list_error, not_playing, note_automation_edit, pending_steps, resolve, shift_action_calls};
+use crate::actions_cmds::{
+    ActionStep, flush_recording, forget_attached_indices, list_error, not_playing, note_automation_edit, pending_steps, resolve, shift_action_calls,
+};
 use crate::commands::CommandSpec;
 use crate::{EngineError, Result, Session};
 
@@ -87,11 +89,12 @@ fn insert(s: &mut Session, p: &Value) -> Result<Value> {
     if !is_step_command(&id) {
         return Err(bad(cmd, format!("unknown command `{id}`")));
     }
-    let params = match p.get("params") {
+    let mut params = match p.get("params") {
         None | Some(Value::Null) => json!({}),
         Some(v @ Value::Object(_)) => v.clone(),
         Some(_) => return Err(bad(cmd, "`params` must be an object")),
     };
+    forget_attached_indices(&id, &mut params);
     if id == "actions.play" {
         // Refuse the one cycle visible here; deeper ones are caught at playback.
         let target = params.get("action");
@@ -369,6 +372,8 @@ pub fn conditional_playback(s: &Session, p: &Value) -> Result<(bool, Option<Valu
     let (then, otherwise) = (branch("then")?, branch("else")?);
     let holds = evaluate(s, condition)?;
     let (key, name) = if holds { ("then", then) } else { ("else", otherwise) };
+    // Only the branch that would play matters: a deleted action on the other one is harmless.
+    crate::actions_cmds::refuse_deleted(p, key, cmd)?;
     let Some(name) = name else { return Ok((holds, None)) };
     let Some(set) = conditional_scope(p, key) else { return Ok((holds, Some(json!({"action": name})))) };
     let set = set.as_str().ok_or_else(|| bad(cmd, format!("`{key}` set must be a set name")))?;
@@ -499,7 +504,7 @@ pub fn specs() -> Vec<CommandSpec> {
             label: "Conditional",
             menu: &[],
             shortcut: None,
-            params: r##"{"if":condition, "then":action name|null, "else":action name|null, "thenSet":set name?, "elseSet":set name?} → {if, holds, played, ran?, failed?}. Photoshop's Insert Conditional: conditions always|never|isOpen|landscape|square|portrait|modeIsRGB|modeIsCMYK|modeIsGrayscale|modeIsLab|modeIsBitmap|modeIsIndexed|modeIsDuotone|modeIsMultichannel|depth8|depth16|depth32|unsaved|hasSelection|hasLayers|hasAlphaChannels|isBackground|isPixelLayer|isAdjustmentLayer|isShapeLayer|isTypeLayer|isSmartObject|isLayerGroup|isLocked|isVisible|hasPixelMask|hasVectorMask|hasEffects (layer conditions test the active layer). The selected branch plays as actions.play does. A qualified branch requires its named set, and its failure stops the calling action."##,
+            params: r##"{"if":condition, "then":action name|null, "else":action name|null, "thenSet":set name?, "elseSet":set name?, "thenDeleted":bool?, "elseDeleted":bool?} → {if, holds, played, ran?, failed?}. Photoshop's Insert Conditional: conditions always|never|isOpen|landscape|square|portrait|modeIsRGB|modeIsCMYK|modeIsGrayscale|modeIsLab|modeIsBitmap|modeIsIndexed|modeIsDuotone|modeIsMultichannel|depth8|depth16|depth32|unsaved|hasSelection|hasLayers|hasAlphaChannels|isBackground|isPixelLayer|isAdjustmentLayer|isShapeLayer|isTypeLayer|isSmartObject|isLayerGroup|isLocked|isVisible|hasPixelMask|hasVectorMask|hasEffects (layer conditions test the active layer). The selected branch plays as actions.play does. A qualified branch requires its named set, and its failure stops the calling action. thenDeleted/elseDeleted mark a branch whose action was deleted (set by actions.delete): that branch refuses to play, the other one still plays."##,
             enabled: always,
             run: conditional,
             journal: true,

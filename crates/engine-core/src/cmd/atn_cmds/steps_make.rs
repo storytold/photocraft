@@ -581,6 +581,12 @@ pub(super) fn make_from(d: &Descriptor) -> Mapped {
     if let Some(mapped) = new_document_from_descriptor(d) {
         return mapped;
     }
+    // A Make aimed at a whole document is not a document duplicate (#15185). Measured in the
+    // reference application, `Mk  ` with a `Dcmn` target - the target ordinal with or without
+    // `Nm  ` and `Mrgd`, the document by its recorded title, or the `Dcmn` class with `Usng` =
+    // the target document - answers "The command Make is not currently available" and makes no
+    // copy. Those shapes stay kept steps that stop the action; only the `Dplc` event duplicates
+    // a document (`steps_layer::duplicate_from`).
     let Some(r) = get_ref(d, "null") else { return Mapped::Unsupported { harmless: false } };
     let using = get_obj(d, "Usng");
     let type_desc = using.and_then(|u| get_obj(u, "Type"));

@@ -378,7 +378,8 @@ fn begin(app: &mut PhotocraftApp, state: &mut PaintState, pointer: &ToolPointer,
     clear_off_on_background(app, tool);
     // Clear mode (`~` held, or chosen in the options bar) erases with the tool's own brush.
     let clear = clears(app, tool);
-    let erase = secondary == SecondaryUse::Erase || tool == Tool::Eraser || clear;
+    // The engine resolves a stored Pencil Clear against the target. Held Clear is explicit erase.
+    let erase = secondary == SecondaryUse::Erase || tool == Tool::Eraser || (clear && (tool != Tool::Pencil || app.held_erase));
     // A 1 px pencil line depends on the pixels, not where inside the pixel the click landed
     // (#4071). Snap both ends of the stroke to the aliased tip's grid.
     let (x, y) = snap_aliased_tip(app, tool, at[0], at[1]);
@@ -412,12 +413,11 @@ fn begin(app: &mut PhotocraftApp, state: &mut PaintState, pointer: &ToolPointer,
     stroke.clear = clear;
     stroke.line = from.is_some();
     stroke.pen = pointer.kind == PointerKind::Pen;
-    if tool == Tool::Pencil
-        && app.ui.tool_options.pencil_auto_erase
-        && !clear
-        && !app.session.tools.brush.behind
-        && pointer.kind == craft::behavior::PointerKind::Mouse
-    {
+    // A stored Clear or Behind that the target refuses paints as Normal (#17552), so it chains
+    // its Auto Erase choice like a Normal stroke. Held Clear is explicit erase.
+    let refused = |behind| photocraft_engine::brush_cmds::refuses_stroke_mode(&app.session, &json!({"target": paint_target(app)}), behind);
+    let paints_normal = || if clear { !app.held_erase && refused(false) } else { !app.session.tools.brush.behind || refused(true) };
+    if tool == Tool::Pencil && app.ui.tool_options.pencil_auto_erase && pointer.kind == craft::behavior::PointerKind::Mouse && paints_normal() {
         stroke.pencil_auto_erase_chain = super::strokes::PencilAutoEraseChain::at_press(app, stroke.line);
     }
     stroke.history_params = crate::retouch_ui::history_params_at_press(app, tool, mods.alt);
