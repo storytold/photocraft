@@ -1433,6 +1433,20 @@ fn a_menu_command_without_an_engine_menu_path_refuses_a_bare_key() {
     }
 }
 
+/// Window › Workspace's commands are the shell's, not bindable items, but they are menu commands: `set` refuses them a
+/// bare key as the dialog does, and still takes an F-key, or any key with `checkMenuKeys: false`.
+#[test]
+fn the_workspace_menu_commands_refuse_a_bare_key() {
+    for id in ["workspace.reset", "workspace.new", "workspace.delete", "workspace.lock"] {
+        assert!(is_menu_command(id), "{id}");
+        let mut s = session();
+        let e = s.execute("edit.keyboardShortcuts", json!({"set": {id: "A"}, "allowUnknown": true})).unwrap_err().to_string();
+        assert!(e.contains("A is an invalid shortcut"), "{id}: {e}");
+        s.execute("edit.keyboardShortcuts", json!({"set": {id: "Cmd+Shift+F11"}, "allowUnknown": true})).unwrap_or_else(|e| panic!("{id}: {e}"));
+        s.execute("edit.keyboardShortcuts", json!({"set": {id: "A"}, "allowUnknown": true, "checkMenuKeys": false})).unwrap_or_else(|e| panic!("{id}: {e}"));
+    }
+}
+
 /// `alternates` refuses a menu command a further key with neither Ctrl nor an F-key, as `set` does (#14307), and
 /// changes nothing. Ctrl and F-keys, a command's own default further key, tools and `checkMenuKeys: false` keep today's
 /// handling.
