@@ -38,6 +38,32 @@ const RANGE: f32 = 1.0152;
 /// Brightness levels of the piecewise-linear edge-aware average.
 const LEVELS: usize = 17;
 
+/// Accumulate weighted brightness and total weight for one guide level on the reduced grid.
+fn reduce_level(lum: &[f32], width: usize, scale: usize, guide: f32, grid: &mut [[f32; 2]]) {
+    let height = lum.len() / width;
+    let reduced_width = width.div_ceil(scale);
+    let fill_row = |y: usize, cells: &mut [[f32; 2]]| {
+        let first = y * scale;
+        let end = first + scale.min(height - first);
+        cells.fill([0.0; 2]);
+        for row in lum[first * width..end * width].chunks_exact(width) {
+            for ([sum, weight], pixels) in cells.iter_mut().zip(row.chunks(scale)) {
+                // Each cell still adds its pixels in raster order, independent of worker count.
+                for &brightness in pixels {
+                    let sample_weight = (1.0 - (brightness - guide).abs() / RANGE).max(0.0);
+                    *sum += sample_weight * brightness;
+                    *weight += sample_weight;
+                }
+            }
+        }
+    };
+    if lum.len() < 64 * 1024 {
+        grid.chunks_exact_mut(reduced_width).enumerate().for_each(|(y, cells)| fill_row(y, cells));
+    } else {
+        par_rows(grid, reduced_width, 1, fill_row);
+    }
+}
+
 /// Edge-aware neighbourhood brightness of `lum` (`w × h`) for Photoshop's Radius.
 fn neighbourhood(lum: &[f32], w: usize, h: usize, radius: f32) -> Vec<f32> {
     let mut guide = lum.to_vec();
@@ -57,13 +83,7 @@ fn neighbourhood(lum: &[f32], w: usize, h: usize, radius: f32) -> Vec<f32> {
     let mut buf = vec![0.0f32; 2 * cells];
     for (k, out) in avg.chunks_exact_mut(cells).enumerate() {
         let g = k as f32 * step;
-        buf.fill(0.0);
-        for (i, &l) in lum.iter().enumerate() {
-            let wgt = (1.0 - (l - g).abs() / RANGE).max(0.0);
-            let c = 2 * ((i / w) / d * rw + (i % w) / d);
-            buf[c] += wgt * l;
-            buf[c + 1] += wgt;
-        }
+        reduce_level(lum, w, d, g, buf.as_chunks_mut::<2>().0);
         gauss_blur_n(&mut buf, rw, rh, 2, sigma / d as f32);
         for (o, b) in out.iter_mut().zip(buf.as_chunks::<2>().0) {
             *o = if b[1] > 1e-6 { b[0] / b[1] } else { g };
@@ -207,14 +227,16 @@ const MIDTONE: [(f32, f32, f32); 11] = [
     (100.0, 1.9032, 4.850),
 ];
 
-fn midtone(m: f32, y: f32) -> f32 {
-    if m == 0.0 {
-        return y;
+fn midtone_curve(amount: f32) -> impl Fn(f32) -> f32 {
+    let ks = MIDTONE.map(|(value, k, _)| (value, k));
+    let ps = MIDTONE.map(|(value, _, p)| (value, p));
+    let (k, p) = (interp(&ks, amount), interp(&ps, amount));
+    move |y| {
+        if amount == 0.0 {
+            return y;
+        }
+        (y + k * (y - 0.5) * (4.0 * y * (1.0 - y)).max(0.0).powf(p)).clamp(0.0, 1.0)
     }
-    let ks: Vec<(f32, f32)> = MIDTONE.iter().map(|r| (r.0, r.1)).collect();
-    let ps: Vec<(f32, f32)> = MIDTONE.iter().map(|r| (r.0, r.2)).collect();
-    let (k, p) = (interp(&ks, m), interp(&ps, m));
-    (y + k * (y - 0.5) * (4.0 * y * (1.0 - y)).max(0.0).powf(p)).clamp(0.0, 1.0)
 }
 
 fn level(v: f32) -> usize {
@@ -229,12 +251,12 @@ pub fn shadows_highlights(px: &mut [[f32; 4]], w: usize, h: usize, p: &ShadowsHi
     let (sa, ha) = (p.shadow_amount, p.highlight_amount);
     let lum: Vec<f32> = px.iter().map(|q| (q[0].max(q[1]).max(q[2]) + luma([q[0], q[1], q[2]])) / 2.0).collect();
     let ls = (sa > 0.0).then(|| neighbourhood(&lum, w, h, p.shadow_radius));
-    let lh = (ha > 0.0).then(|| match &ls {
-        Some(l) if (p.highlight_radius - p.shadow_radius).abs() < 1e-3 => l.clone(),
-        _ => neighbourhood(&lum, w, h, p.highlight_radius),
-    });
+    let share_neighbourhood = ls.is_some() && (p.highlight_radius - p.shadow_radius).abs() < 1e-3;
+    let highlight = (ha > 0.0 && !share_neighbourhood).then(|| neighbourhood(&lum, w, h, p.highlight_radius));
+    let lh = if ha > 0.0 && share_neighbourhood { ls.as_deref() } else { highlight.as_deref() };
     let (ms, mh) = (tonal_mask(p.shadow_tone), tonal_mask(p.highlight_tone));
     let (ss, hs) = (strength(sa), strength(ha));
+    let midtone = midtone_curve(p.midtone);
     // The new luma of every pixel.
     let mut y2 = vec![0.0f32; px.len()];
     par_rows(&mut y2, w, 1, |y, row| {
@@ -248,19 +270,18 @@ pub fn shadows_highlights(px: &mut [[f32; 4]], w: usize, h: usize, p: &ShadowsHi
                     *v += m * (lift(ss, *v) - *v);
                 }
             }
-            if let Some(l) = &lh {
+            if let Some(l) = lh {
                 let m = mh[255 - level(l[i])];
                 for (v, &o) in adj.iter_mut().zip(&q[..3]) {
                     *v -= m * (lift(hs, 1.0 - o) - (1.0 - o));
                 }
             }
-            *out = midtone(p.midtone, luma(adj).clamp(0.0, 1.0));
+            *out = midtone(luma(adj).clamp(0.0, 1.0));
         }
     });
     clip_levels(&mut y2, px, p.black_clip, p.white_clip);
-    let gain = |f: f32| {
-        if p.color >= 0.0 { (interp(&COLOR_UP, p.color) * f).exp() } else { 1.0 + interp(&COLOR_DOWN, -p.color) * f }
-    };
+    let positive_color = p.color >= 0.0;
+    let color_gain = if positive_color { interp(&COLOR_UP, p.color) } else { interp(&COLOR_DOWN, -p.color) };
     par_rows(px, w, 1, |y, row| {
         for (x, q) in row.iter_mut().enumerate() {
             if q[3] <= 0.0 {
@@ -269,7 +290,7 @@ pub fn shadows_highlights(px: &mut [[f32; 4]], w: usize, h: usize, p: &ShadowsHi
             let y1 = luma([q[0], q[1], q[2]]);
             let yn = y2[y * w + x];
             let f = (yn - y1).abs() / yn.max(y1).max(1e-6);
-            let g = gain(f);
+            let g = if positive_color { (color_gain * f).exp() } else { 1.0 + color_gain * f };
             let d = [(q[0] - y1) * g, (q[1] - y1) * g, (q[2] - y1) * g];
             // Shorten the colour difference where it would leave 0..=1.
             let mut k = 1.0f32;
@@ -328,6 +349,31 @@ fn clip_levels(y2: &mut [f32], px: &[[f32; 4]], black: f32, white: f32) {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn reduced_levels_keep_raster_order_and_partial_cells() {
+        for (w, h) in [(1_usize, 1_usize), (1, 127), (129, 1), (19, 12), (389, 191)] {
+            let lum: Vec<f32> = (0..w * h).map(|i| (i * 37 % 229) as f32 / 197.0 - 0.08).collect();
+            for scale in [1, 2, 8, 64, 714] {
+                let columns = w.div_ceil(scale);
+                let cells = columns * h.div_ceil(scale);
+                for guide in [0.0, 0.375, 1.0] {
+                    let mut expected = vec![[0.0_f32; 2]; cells];
+                    for (i, &pixel) in lum.iter().enumerate() {
+                        let weight = (1.0 - (pixel - guide).abs() / RANGE).max(0.0);
+                        let cell = i / w / scale * columns + i % w / scale;
+                        expected[cell][0] += weight * pixel;
+                        expected[cell][1] += weight;
+                    }
+                    let mut actual = vec![[1.0_f32; 2]; cells];
+                    reduce_level(&lum, w, scale, guide, &mut actual);
+                    for (cell, (a, e)) in actual.iter().zip(&expected).enumerate() {
+                        assert_eq!(a.map(f32::to_bits), e.map(f32::to_bits), "{w}x{h}, scale {scale}, guide {guide}, cell {cell}");
+                    }
+                }
+            }
+        }
+    }
 
     /// A flat `w × h` grey or colour image with one different pixel in the middle; returns that
     /// pixel after Shadows/Highlights.
