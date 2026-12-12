@@ -165,3 +165,23 @@ fn full_opacity_dissolve_equals_normal() {
     dissolve(&mut n, 100.0, json!({"mode": "normal"}));
     assert_eq!(grey_values(&d), grey_values(&n));
 }
+
+/// Black to transparent in Dissolve at `opacity` percent on a white document of `depth` bits.
+fn fading_dissolve(depth: u32, opacity: f64) -> Vec<bool> {
+    let mut s = crate::session();
+    s.execute("file.new", json!({"width": SIZE, "height": SIZE, "depth": depth, "background": "white"})).unwrap();
+    let params = json!({"from": [0, 32], "to": [64, 32], "stops": [[0.0, "#000000"], [1.0, "#000000"]], "transparency": [[0.0, 100], [1.0, 0]],
+        "mode": "dissolve", "opacity": opacity, "dither": false});
+    s.execute("paint.gradient", params).unwrap();
+    painted(&s)
+}
+
+/// The 16-bit Classic gradient's 50 % coverage step (8-bit 128) is Normal's: Dissolve's strength
+/// stays the same at every depth and never falls as the opacity rises.
+#[test]
+fn a_fading_dissolve_at_half_opacity_paints_the_same_pixels_in_16_bit() {
+    let eight = fading_dissolve(8, 50.0);
+    assert_eq!(fading_dissolve(16, 50.0), eight, "16-bit paints the 8-bit pixels");
+    let above = fading_dissolve(16, 50.01);
+    assert!(eight.iter().zip(&above).all(|(was, is)| !*was || *is), "a higher opacity lost a pixel");
+}

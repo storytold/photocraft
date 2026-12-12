@@ -278,7 +278,10 @@ fn gradient(s: &mut Session, p: &Value) -> Result<Value> {
     let layer = if p.get("layer").is_some() { Some(crate::commands::layer_param(s, p)?) } else { s.active().and_then(|st| st.active_layer) };
     s.edit(step_name(p), |doc, _| {
         // The measured 50% setting uses 8-bit source coverage for these layer masks and Classic pixel gradients.
+        // Dissolve's strength already counts in 8-bit levels: it keeps 50 %, so its pixels are the same at
+        // every depth and a higher opacity never paints fewer (#18665).
         let opacity = if p.get("opacity").and_then(Value::as_f64) == Some(50.0)
+            && mode != FillMode::Blend(photocraft_color::BlendMode::Dissolve)
             && match target {
                 crate::channel_cmds::Target::Mask => {
                     matches!((doc.mode, doc.depth), (ColorMode::Rgb | ColorMode::Grayscale, _) | (ColorMode::Cmyk | ColorMode::Lab, SampleType::U8))
