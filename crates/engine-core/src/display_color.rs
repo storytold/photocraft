@@ -106,7 +106,7 @@ impl CanvasDisplay {
             }
             if let Some(transform) = &self.transform {
                 source[..count].copy_from_slice(dest);
-                transform.convert_u8(source[..count].as_flattened(), 4, dest.as_flattened_mut(), 4, true);
+                let _ = transform.convert_u8(source[..count].as_flattened(), 4, dest.as_flattened_mut(), 4, true);
             }
             for (rgba, pixel) in samples.iter().zip(dest.iter_mut()) {
                 if identity && rgba[3] <= 1.0 && rgba[..3].iter().all(|v| *v >= 0.0 && *v <= rgba[3]) {
