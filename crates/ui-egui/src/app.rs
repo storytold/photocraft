@@ -22,7 +22,7 @@ mod targets;
 pub(crate) mod thumbs;
 mod view;
 
-pub(crate) use targets::adjustment_layer_active;
+pub(crate) use targets::{adjustment_layer_active, mixer_refuses_adjustment_content};
 pub(crate) use thumbs::{layer_thumb_area, layer_thumb_frame, thumb_aspect_of};
 
 impl PhotocraftApp {

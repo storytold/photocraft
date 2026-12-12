@@ -912,7 +912,15 @@ pub(crate) fn paint_target_for_document(app: &PhotocraftApp, st: &photocraft_eng
     let has_mask = st.active_layer.and_then(|id| st.doc.layer(id)).is_some_and(|l| l.mask.is_some());
     // Viewing the mask (⌥-click its thumbnail, #196) paints the mask.
     let viewing = photocraft_engine::mask_view_cmds::current(st).is_some_and(|v| !v.filter);
-    let mask = app.ui.mask_target || viewing || crate::adjustment_layer_active(st);
+    // An adjustment layer usually has no pixels, so paint falls back to its mask (#4298). The Mixer
+    // Brush with the content targeted does not: it refuses instead of painting the mask (#17750).
+    let adjustment_mask = crate::adjustment_layer_active(st)
+        && !(app.ui.tool == crate::state::Tool::MixerBrush
+            && crate::app::mixer_refuses_adjustment_content(st)
+            && !app.ui.mask_target
+            && st.channel_view.target != ChannelTarget::LayerMask
+            && photocraft_engine::mask_view_cmds::current(st).is_none());
+    let mask = app.ui.mask_target || viewing || adjustment_mask;
     json!(if mask && has_mask { "mask" } else { "pixels" })
 }
 
