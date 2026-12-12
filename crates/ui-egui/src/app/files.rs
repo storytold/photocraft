@@ -267,7 +267,8 @@ impl PhotocraftApp {
             }
         };
         let doc = st.doc.id;
-        self.pick_save(&suggested, move |app, path| {
+        let title = (!plain_save).then(|| tl!("Save As").to_string());
+        self.pick_save_with_title(&suggested, title, move |app, path| {
             app.with_document(doc, |app| {
                 let own = app.session.active().and_then(|st| st.path.clone());
                 // Confirming the document's own file: ask first if another app changed it (#6596).

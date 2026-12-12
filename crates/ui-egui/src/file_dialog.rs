@@ -220,7 +220,17 @@ impl PhotocraftApp {
     /// (#1826, #1866). A caller's explicit directory is kept. The chosen folder is remembered for
     /// the document the dialog was asked for.
     pub(crate) fn pick_save(&mut self, suggested: &str, then: impl FnOnce(&mut Self, String) -> Result<Value, String> + 'static) -> Result<Value, String> {
-        self.pick_save_in(suggested, false, None, then)
+        self.pick_save_with_title(suggested, None, then)
+    }
+
+    /// A save picker with a command label on macOS, where the panel has no title bar.
+    pub(crate) fn pick_save_with_title(
+        &mut self,
+        suggested: &str,
+        title: Option<String>,
+        then: impl FnOnce(&mut Self, String) -> Result<Value, String> + 'static,
+    ) -> Result<Value, String> {
+        self.pick_save_in(suggested, false, None, title, then)
     }
 
     /// Save a Copy filters the picker by the copied document's mode and depth.
@@ -231,14 +241,14 @@ impl PhotocraftApp {
         depth: SampleType,
         then: impl FnOnce(&mut Self, String) -> Result<Value, String> + 'static,
     ) -> Result<Value, String> {
-        self.pick_save_in(suggested, false, SaveCopyFormats::for_document(mode, depth), then)
+        self.pick_save_in(suggested, false, SaveCopyFormats::for_document(mode, depth), Some(tl!("Save a Copy").to_string()), then)
     }
 
     /// [`Self::pick_save`] for the export flows (Export As, Quick Export, Save for Web, ...): starts in
     /// the folder [`export_start_dir`] picks (#10192), and once `then` has exported, remembers the
     /// chosen file's folder in `export.lastFolder`; a failed or cancelled export leaves it alone.
     pub(crate) fn pick_export(&mut self, suggested: &str, then: impl FnOnce(&mut Self, String) -> Result<Value, String> + 'static) -> Result<Value, String> {
-        self.pick_save_in(suggested, true, None, then)
+        self.pick_save_in(suggested, true, None, None, then)
     }
 
     #[cfg(not(target_arch = "wasm32"))]
@@ -274,6 +284,7 @@ impl PhotocraftApp {
         suggested: &str,
         export: bool,
         copy: Option<SaveCopyFormats>,
+        title: Option<String>,
         then: impl FnOnce(&mut Self, String) -> Result<Value, String> + 'static,
     ) -> Result<Value, String> {
         let mut suggested = PathBuf::from(suggested);
@@ -292,7 +303,13 @@ impl PhotocraftApp {
                 suggested = dir.join(suggested);
             }
         }
-        let request = save_request(if export { "export" } else { "document" }, &suggested.to_string_lossy(), copy);
+        let mut request = save_request(if export { "export" } else { "document" }, &suggested.to_string_lossy(), copy);
+        if let Some(title) = title
+            && cfg!(not(target_arch = "wasm32"))
+            && craft::ui::runtime::windows::os_of(self.ctx()) == craft::host::target::Os::Mac
+        {
+            request = request.title(title);
+        }
         self.ask_file(request, move |app, picked| {
             let Some(path) = path_strings(&picked).into_iter().next() else { return Err(UNEXPECTED.into()) };
             // Some pickers accept a typed extension outside their filter list.
