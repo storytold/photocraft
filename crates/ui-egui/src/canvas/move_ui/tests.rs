@@ -311,6 +311,33 @@ fn the_estimate_counts_reachable_target_tiles_and_what_moved_target_copies() {
     assert!(!super::exceeds(&st.doc, &[id], super::LIVE_LIMIT / 4, true), "dragging the unlinked mask alone copies the mask only");
 }
 
+/// Layers moving whole and masks moving alone spend one budget between them.
+#[test]
+fn whole_layers_and_lone_masks_share_the_live_limit() {
+    let mut app = PhotocraftApp::new(photocraft_engine::Session::new(), crate::Services::default());
+    app.session.execute("file.new", json!({"width": 64, "height": 64})).unwrap();
+    app.session.execute("layer.new.layer", json!({})).unwrap();
+    app.session.execute("edit.fill", json!({"color": "#ff0000"})).unwrap();
+    let whole = app.session.active().unwrap().active_layer.unwrap();
+    app.session.execute("layer.new.layer", json!({})).unwrap();
+    app.session.execute("layer.layerMask.hideAll", json!({})).unwrap();
+    app.session.execute("layer.layerMask.linked", json!({"linked": false})).unwrap();
+    let alone = app.session.active().unwrap().active_layer.unwrap();
+    app.session
+        .edit("mask", |doc, _| {
+            doc.layer_mut(alone).unwrap().mask.as_mut().unwrap().surface.fill_rect(Rect::new(8, 8, 16, 16), &[1.0]);
+            Ok(())
+        })
+        .unwrap();
+    let doc = &app.session.active().unwrap().doc;
+    let aim = super::MoveAim::Mask;
+    // The smallest limit each group fits in on its own.
+    let fits = |w: &[_], a: &[_]| (0..64).map(|p| 1u64 << p).find(|&l| !super::over_live_limit(doc, w, a, aim, l)).unwrap();
+    let larger = fits(&[whole], &[]).max(fits(&[], &[alone]));
+    assert!(fits(&[], &[alone]) > 1, "the mask costs something");
+    assert!(super::over_live_limit(doc, &[whole], &[alone], aim, larger), "together they are over what either fits in");
+}
+
 /// A group moves its contents whole; a group's unlinked mask dragged alone leaves them where they are.
 #[test]
 fn the_estimate_follows_a_group_into_its_contents() {
@@ -981,4 +1008,124 @@ fn a_drag_snapshot_of_layers_on_a_board_is_not_clipped_by_the_board() {
     let with_board = super::snapshot_document(&doc, &[board, id]);
     let photocraft_doc::LayerContent::Group(g) = &with_board.layer(board).unwrap().content else { panic!() };
     assert!(g.artboard.is_some(), "a board that moves keeps its frame");
+}
+
+#[test]
+fn a_targeted_vector_mask_moves_alone_only_when_unlinked() {
+    for linked in [false, true] {
+        let (mut app, path) = vector_masked(linked);
+        let m = egui::Modifiers::NONE;
+        let check = |d: &photocraft_doc::Document, id, dx: f64, dy: f64, what: &str| {
+            let l: &photocraft_doc::Layer = d.layer(id).unwrap();
+            assert_eq!(l.surface().unwrap().pixel(8, 8)[3] > 0.5, !linked, "{what} pixels, linked {linked}");
+            let moved = path.transform(&photocraft_geom::Affine::translate(dx, dy));
+            assert_eq!(l.vector_mask.as_ref().unwrap().path, moved, "{what} mask, linked {linked}");
+        };
+        let id = app.session.active().unwrap().active_layer.unwrap();
+        crate::canvas::tool_event(&mut app, ToolEvent::Down { x: 24.0, y: 24.0, pressure: 1.0 }, m);
+        crate::canvas::tool_event(&mut app, ToolEvent::Move { x: 34.0, y: 24.0, pressure: 1.0 }, m);
+        check(&super::display_doc(&mut app, 0).unwrap().0, id, 10.0, 0.0, "preview");
+        crate::canvas::tool_event(&mut app, ToolEvent::Up { x: 34.0, y: 24.0 }, m);
+        check(&app.session.active().unwrap().doc, id, 10.0, 0.0, "commit");
+        crate::move_mods::nudge(&mut app, 0.0, 1.0, false);
+        check(&app.session.active().unwrap().doc, id, 10.0, 1.0, "nudge");
+    }
+}
+
+/// A mask dragged alone leaves linked layers where they are, in the preview as on release.
+#[test]
+fn a_mask_dragged_alone_leaves_linked_layers_in_the_preview() {
+    let (mut app, _) = vector_masked(false);
+    let masked = app.session.active().unwrap().active_layer.unwrap();
+    app.session.execute("layer.new.layer", json!({})).unwrap();
+    let partner = app.session.active().unwrap().active_layer.unwrap();
+    app.session
+        .edit("paint", |doc, _| {
+            doc.layer_mut(partner).unwrap().surface_mut().unwrap().fill_rect(Rect::new(8, 8, 16, 16), &[0.0, 1.0, 0.0, 1.0]);
+            Ok(())
+        })
+        .unwrap();
+    app.session.execute("layer.select", json!({"layer": masked.0, "mode": "add"})).unwrap();
+    app.session.execute("layer.linkLayers", json!({})).unwrap();
+    app.session.execute("layer.select", json!({"layer": masked.0})).unwrap();
+    app.ui.vector_mask_target = true;
+    let m = egui::Modifiers::NONE;
+    crate::canvas::tool_event(&mut app, ToolEvent::Down { x: 20.0, y: 20.0, pressure: 1.0 }, m);
+    crate::canvas::tool_event(&mut app, ToolEvent::Move { x: 30.0, y: 20.0, pressure: 1.0 }, m);
+    let shown = super::display_doc(&mut app, 0).unwrap().0;
+    assert!(shown.layer(partner).unwrap().surface().unwrap().sample_channel(8, 8, 3) > 0.9, "the linked layer stays");
+}
+
+/// The layer under a mask dragged alone stays put, so the preview redraws it there however far the
+/// mask has gone.
+#[test]
+fn a_mask_drag_redraws_where_the_layer_stays() {
+    let (mut app, _) = vector_masked(false);
+    let m = egui::Modifiers::NONE;
+    crate::canvas::tool_event(&mut app, ToolEvent::Down { x: 60.0, y: 20.0, pressure: 1.0 }, m);
+    let mut keys = Vec::new();
+    for x in [4.0, 3.0] {
+        crate::canvas::tool_event(&mut app, ToolEvent::Move { x, y: 20.0, pressure: 1.0 }, m);
+        keys.push(super::display_doc(&mut app, 0).unwrap().1);
+    }
+    let st = app.session.active().unwrap();
+    let r = super::damage(&app, st.doc.id, st.revision, keys[0], keys[1]).unwrap();
+    assert!(r.contains(40, 20), "{r:?}");
+}
+
+/// Targeting the mask mid-drag rebuilds the preview under a new key, so it shows what the release
+/// will do and the canvas doesn't reuse what it drew before.
+#[test]
+fn targeting_the_mask_mid_drag_rebuilds_the_preview() {
+    let (mut app, _) = vector_masked(false);
+    app.ui.vector_mask_target = false;
+    let m = egui::Modifiers::NONE;
+    crate::canvas::tool_event(&mut app, ToolEvent::Down { x: 20.0, y: 20.0, pressure: 1.0 }, m);
+    crate::canvas::tool_event(&mut app, ToolEvent::Move { x: 30.0, y: 20.0, pressure: 1.0 }, m);
+    let (_, whole) = super::display_doc(&mut app, 0).unwrap();
+    app.ui.vector_mask_target = true;
+    let (shown, alone) = super::display_doc(&mut app, 0).unwrap();
+    let id = app.session.active().unwrap().active_layer.unwrap();
+    assert!(shown.layer(id).unwrap().surface().unwrap().sample_channel(8, 8, 3) > 0.9, "the pixels stay");
+    assert!(alone != whole && super::is_preview_key(alone), "{whole} {alone}");
+}
+
+/// With a selection, a targeted unlinked vector mask still moves alone: no pixels are cut.
+#[test]
+fn a_selection_does_not_turn_a_vector_mask_drag_into_a_pixel_move() {
+    let (mut app, path) = vector_masked(false);
+    app.session.execute("select.rect", json!({"x": 8, "y": 8, "width": 16, "height": 16})).unwrap();
+    app.ui.vector_mask_target = true;
+    let m = egui::Modifiers::NONE;
+    crate::canvas::tool_event(&mut app, ToolEvent::Down { x: 20.0, y: 20.0, pressure: 1.0 }, m);
+    crate::canvas::tool_event(&mut app, ToolEvent::Move { x: 30.0, y: 20.0, pressure: 1.0 }, m);
+    crate::canvas::tool_event(&mut app, ToolEvent::Up { x: 30.0, y: 20.0 }, m);
+    let st = app.session.active().unwrap();
+    let l = st.doc.layer(st.active_layer.unwrap()).unwrap();
+    assert!(l.surface().unwrap().sample_channel(8, 8, 3) > 0.9, "the pixels stay");
+    assert!(l.vector_mask.as_ref().unwrap().path != path, "the mask moved");
+}
+
+/// A layer of red pixels (8..48)² under a targeted vector mask, with the Move tool on.
+fn vector_masked(linked: bool) -> (Box<PhotocraftApp>, photocraft_doc::Path) {
+    let mut app = PhotocraftApp::new(photocraft_engine::Session::new(), crate::Services::default());
+    app.session.execute("file.new", json!({"width": 64, "height": 64, "background": "transparent"})).unwrap();
+    app.sync_views();
+    app.session.execute("layer.new.layer", json!({})).unwrap();
+    let path = photocraft_vector::shapes::rect(16.0, 16.0, 16.0, 16.0);
+    app.session
+        .edit("mask", |doc, a| {
+            let l = doc.layer_mut(a.unwrap()).unwrap();
+            l.surface_mut().unwrap().fill_rect(Rect::new(8, 8, 48, 48), &[1.0, 0.0, 0.0, 1.0]);
+            l.vector_mask = Some(photocraft_doc::VectorMask { linked, ..photocraft_doc::VectorMask::new(path.clone()) });
+            Ok(())
+        })
+        .unwrap();
+    app.ui.vector_mask_target = true;
+    assert!(app.vector_mask_targeted());
+    app.ui.tool = Tool::Move;
+    app.ui.tool_options.move_auto_select = false;
+    app.ui.extras.snap = false;
+    app.ui.view.show.smart_guides = false;
+    (app, path)
 }
