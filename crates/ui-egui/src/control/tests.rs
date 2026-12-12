@@ -883,6 +883,19 @@ fn ui_set_applies_all_fields_or_none() {
 }
 
 #[test]
+fn ui_set_keeps_a_rotation_at_either_end_of_the_range() {
+    let mut app = PhotocraftApp::new(photocraft_engine::Session::new(), crate::Services::default());
+    let ctx = app.ctx().clone();
+    app.run("file.new", json!({"width": 32, "height": 32})).unwrap();
+    app.sync_views();
+    for (given, kept) in [(-180.0, -180.0), (180.0, 180.0), (-200.0, 160.0)] {
+        let r = call(&mut app, &ctx, "ui.set", json!({"rotation": given}));
+        assert_eq!(r["ok"], true, "{r}");
+        assert_eq!(app.ui.views[0].rotation, kept, "ui.set rotation {given}");
+    }
+}
+
+#[test]
 fn ui_set_rejects_view_numbers_beyond_f32_range() {
     let mut app = PhotocraftApp::new(photocraft_engine::Session::new(), crate::Services::default());
     let ctx = app.ctx().clone();

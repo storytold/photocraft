@@ -68,8 +68,14 @@ impl View {
     pub(crate) fn set_from(&mut self, view: &CanvasView, ppp: f32) {
         self.zoom = (view.zoom * f64::from(ppp)) as f32;
         self.center = [view.center.x as f32, view.center.y as f32];
-        self.rotation = normalized_angle(view.rotation) as f32;
+        self.rotation = kept_angle(view.rotation) as f32;
     }
+}
+
+/// A view rotation in degrees as the app keeps it: an angle in -180..=180 comes back exactly, so -180 and 180 are both
+/// kept as given; any other angle is brought into (-180, 180], and one that is not finite is 0.
+pub(crate) fn kept_angle(deg: f64) -> f64 {
+    if (-180.0..=180.0).contains(&deg) { deg } else { normalized_angle(deg) }
 }
 
 /// Where a document canvas is shown: document `idx` in document window `window` (Window › New Window, a floating

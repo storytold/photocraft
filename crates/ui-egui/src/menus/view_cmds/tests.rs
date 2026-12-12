@@ -980,6 +980,10 @@ fn rotate_view_params_set_add_reset_and_reject() {
     run(&mut app, json!({"angle": 170.0})).unwrap();
     run(&mut app, json!({"delta": 20.0})).unwrap();
     assert_eq!(angle(&app), -170.0, "the angle wraps at 180");
+    for kept in [-180.0, 180.0] {
+        run(&mut app, json!({"angle": kept})).unwrap();
+        assert_eq!(angle(&app), kept, "an angle at either end of the range is kept as given");
+    }
     run(&mut app, json!({"angle": 32.0})).unwrap();
     for bad in [
         json!({}),

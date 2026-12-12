@@ -7,7 +7,6 @@ use super::params::{
 use super::{ControlRequest, PhotocraftApp, Reply, Tool, Value, json, run_waiting};
 use craft::behavior::dock::Action;
 use craft::behavior::geometry::CropGuide;
-use craft::behavior::geometry::crop::normalized_angle;
 use craft::behavior::kurbo::{Point, Size};
 use craft::behavior::{CanvasView, PointerButton, PointerSample};
 use craft::keymap::{CommandRef, Key, Mods};
@@ -1119,7 +1118,7 @@ impl ViewSet {
             app.ui.views[i].place(craft::ui::canvas::ViewCommands::FitOnScreen);
         }
         if let Some(r) = self.rotation {
-            app.ui.views[i].rotation = normalized_angle(r) as f32;
+            app.ui.views[i].rotation = crate::canvas::document_display::kept_angle(r) as f32;
         }
     }
 }
