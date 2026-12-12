@@ -926,7 +926,7 @@ children. Example stack, bottom to top: Background, L1, L2, *group end*, Gchild,
 | By name (`name`) | The layer with that name (the first match). | (supported) |
 | Target (`Ordn.Trgt`) | The active layer. | (supported) |
 | By index (`indx`) | Position in the stack above. With a Background, the Background is 0 and L1 is 1. Without one, the bottom layer is 1, and 0 fails. The group end is a position but cannot be selected: the step leaves the selection unchanged. A number past the top fails. | with Background: 0 Background, 1 L1, 2 L2, 3 (group end: no change), 4 Gchild, 5 G, 6 L3, 7 fails |
-| By id (`Idnt`) | The layer id of the document the step was recorded in (`LyrI`, never reused in that document). In another document it names an unrelated layer or none. | id 3 = L2 with a Background, L1 without |
+| By id (`Idnt`) | The layer id of the document the step was recorded in (`LyrI`, never reused in that document). In another document it names an unrelated layer or none. | id 3 = L2 with a Background, L1 without (supported for `select`: `{"psdId": n}`, the layer whose PSD file gave it that id; an id no layer has fails) |
 | By offset (`rele`) | Not supported for layers: every offset fails. | -3..3 all fail |
 | `Ordn.Frwr` / `Ordn.Bckw` | The next layer up / down in the stack, entering groups (group ends are skipped). | from L2: Frwr Gchild, Bckw L1 |
 | `Ordn.Frnt` / `Ordn.Back` | The top layer / the bottom layer (the Background when there is one). | L3 / Background |
