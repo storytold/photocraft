@@ -197,12 +197,31 @@ fn options() -> Options {
         o.undo = UndoButtons::Toggle;
         o.cell_edit = CellEdit::Pending;
         o.pending_note = Some(Box::new(|_, binding| action_key_note(binding)));
-        o.accept = Some(Box::new(menu_command_key));
+        o.accept = Some(Box::new(command_key));
         o.instructions = Some(
             tl!("To change a shortcut: choose the set to change, or make a copy with New Set. Click the command's shortcut, press the keys, then press Accept or Enter. OK saves the set.")
                 .to_string(),
         );
     })
+}
+
+/// The dialog's rule for a key typed into a row: a tool takes only a letter A-Z ([`tool_key`]), a menu command needs
+/// Ctrl or an F-key ([`menu_command_key`]).
+fn command_key(def: &CommandDef, binding: &Binding) -> Result<(), String> {
+    tool_key(def, binding)?;
+    menu_command_key(def, binding)
+}
+
+/// A tool refuses any key but a letter A-Z, alone or with Shift, with the reference application's message, and keeps
+/// its key (#14308): Ctrl, Cmd, Alt, F-keys, digits and punctuation. Held tools and the other rows filed under Tools
+/// (D, X, the bracket keys) are not tools and keep today's handling.
+pub(super) fn tool_key(def: &CommandDef, binding: &Binding) -> Result<(), String> {
+    let chord = binding.trigger.chord;
+    if !matches!(def.kind, CommandKind::Tool { .. }) || (chord.key.is_letter() && !chord.mods.cmd && !chord.mods.ctrl && !chord.mods.alt) {
+        return Ok(());
+    }
+    let key = binding.trigger.display(Platform::current());
+    Err(crate::i18n::fmt(tl!("{key} is an invalid shortcut.  You can only use A-Z for tool shortcuts."), &[("key", &key)]))
 }
 
 /// A menu command refuses a key with neither Ctrl (Cmd on macOS) nor an F-key, with the reference application's
