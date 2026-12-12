@@ -13,3 +13,11 @@ fn a_mid_grey_is_dark_against_the_linear_cutoff_and_the_encoded_one_alike() {
     assert!(bitmap_gray_fallback(c, true) <= 0.30, "{}", bitmap_gray_fallback(c, true));
     assert!(bitmap_gray_fallback(c, false) > 0.5, "{}", bitmap_gray_fallback(c, false));
 }
+
+#[test]
+fn a_bright_green_is_light_against_the_linear_cutoff() {
+    // 75 % green reflects about 0.37 of the light, weighted: above the Dot Gain 20 % cutoff, as the colour
+    // transform classifies it. Summing the encoded channels first would give about 0.16, below it.
+    let v = bitmap_gray_fallback([0.0, 0.75, 0.0, 1.0], true);
+    assert!(v > 0.30, "{v}");
+}

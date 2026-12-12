@@ -282,9 +282,14 @@ fn bitmap_erase_bg(s: &Session, c: [f32; 4]) -> [f32; 4] {
 
 /// The grey of `c` when the colour transform fails, in the space `bitmap_erase_bg` compares it in:
 /// linear reflectance for the Dot Gain 20 % cutoff, the encoded grey otherwise.
+/// The linear value weighs each channel's own reflectance, so the channels are decoded before they are summed.
 fn bitmap_gray_fallback(c: [f32; 4], linear: bool) -> f32 {
-    let gray = photocraft_color::convert::rgb_to_gray([c[0], c[1], c[2]]);
-    if linear { photocraft_color::convert::srgb_to_linear(gray) } else { gray }
+    let rgb = [c[0], c[1], c[2]];
+    if linear {
+        photocraft_color::convert::rgb_to_gray(rgb.map(photocraft_color::convert::srgb_to_linear))
+    } else {
+        photocraft_color::convert::rgb_to_gray(rgb)
+    }
 }
 
 fn bitmap_bw_table() -> photocraft_doc::ColorTable {
