@@ -48,10 +48,20 @@ pub(crate) fn select(app: &mut PhotocraftApp, tool: Tool) {
     // PLAN: R95 puts the end of a Type on a Path proposal (`type_path_placement::propose(app, None)`) in `tools::tool_changed` (canvas/tools/mod.rs), not here.
     if app.ui.tool != tool {
         crate::move_hover::tool_switched(app);
+        switch_stands(app, tool);
     }
     app.ui.tool = tool;
     ended_by_tool(app);
     crate::dialogs::canvas_input::tool_chosen(app);
+}
+
+/// A switch to `tool` that stands (the toolbar, a menu, a tapped tool letter, a letter with ⇧ or ⌥)
+/// ends the Adjustment Brush's "Choose an object" unless `tool` is the Adjustment Brush itself
+/// (#20043). A held letter that springs back is no such switch, and neither is a new document.
+pub(crate) fn switch_stands(app: &mut PhotocraftApp, tool: Tool) {
+    if tool != Tool::AdjustmentBrush {
+        app.ui.tool_options.adjustment_brush_choose_object = false;
+    }
 }
 
 /// Add New Artboard's placing mode ends with the Artboard tool (#11386): every place that sets

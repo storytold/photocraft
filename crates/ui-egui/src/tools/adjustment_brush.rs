@@ -77,6 +77,37 @@ pub fn choosing(app: &PhotocraftApp, tool: Tool) -> bool {
     tool == Tool::AdjustmentBrush && app.ui.tool_options.adjustment_brush_choose_object
 }
 
+/// The ⌥-click with "Choose an object" on (#20043): the pick goes to the foreground colour and the
+/// press paints nothing, so it costs no history state and the button stays on. False for another
+/// tool, another key or the button off, which leave the press to today's stroke.
+pub fn alt_click(app: &mut PhotocraftApp, mods: craft::keymap::Mods, at: [f64; 2]) -> bool {
+    if !crate::canvas::cursor_policy::adjustment_brush_alt_samples(app, mods) {
+        return false;
+    }
+    // Off the image or over transparency the Eyedropper leaves both swatches alone and says nothing.
+    if let Some([r, g, b]) = alt_pick(app, at)
+        && let Err(e) = app.run("tools.setColors", json!({"foreground": [r, g, b, 1.0]}))
+    {
+        app.ui.status = e;
+        app.ui.status_error = true;
+    }
+    true
+}
+
+/// What that ⌥-click reads: the targeted mask's value at the pixel under the pointer, else the
+/// colour under the Eyedropper's own Sample and Sample Size settings.
+fn alt_pick(app: &mut PhotocraftApp, at: [f64; 2]) -> Option<[f32; 3]> {
+    if crate::canvas::paint_target(app) != serde_json::json!("mask") {
+        return crate::canvas::sampling::eyedropper_color(app, at);
+    }
+    let value = {
+        let st = app.session.active()?;
+        let mask = st.doc.layer(st.active_layer?)?.mask.as_ref()?;
+        mask.surface.sample_channel(at[0].floor() as i32, at[1].floor() as i32, 0)
+    };
+    value.is_finite().then_some([value, value, value])
+}
+
 /// The rectangle a "Choose an object" drag spans, from its first point to its last, in document
 /// pixels; `None` for a click (under 2 px either way, as Object Selection tells a click from a
 /// rectangle).
@@ -361,6 +392,10 @@ mod adjustment_brush_task_bar_tests;
 #[cfg(test)]
 #[path = "../adjustment_brush_choose_object_tests.rs"]
 mod adjustment_brush_choose_object_tests;
+
+#[cfg(test)]
+#[path = "../adjustment_brush_choose_object_keys_tests.rs"]
+mod adjustment_brush_choose_object_keys_tests;
 
 #[cfg(test)]
 #[path = "../adjustment_brush_choose_rect_tests.rs"]
