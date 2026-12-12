@@ -372,7 +372,7 @@ fn stamp_members(app: &mut PhotocraftApp, ui: &mut egui::Ui, tool: Tool) {
     if !entries.is_empty() {
         let current = if tool == Tool::Healing && app.ui.tool_options.healing_replace {
             PaintMode::HealingReplace
-        } else if matches!(tool, Tool::PatternStamp | Tool::HistoryBrush) && brush.behind {
+        } else if matches!(tool, Tool::PatternStamp | Tool::CloneStamp | Tool::HistoryBrush) && brush.behind {
             PaintMode::Behind
         } else {
             PaintMode::Blend(crate::blend_keys::brush_tool_mode(tool, brush.mode))
@@ -397,7 +397,7 @@ fn stamp_members(app: &mut PhotocraftApp, ui: &mut egui::Ui, tool: Tool) {
                 match mode {
                     PaintMode::Blend(blend) => {
                         after.mode = blend;
-                        if matches!(tool, Tool::PatternStamp | Tool::HistoryBrush) {
+                        if matches!(tool, Tool::PatternStamp | Tool::CloneStamp | Tool::HistoryBrush) {
                             after.behind = false;
                         }
                     }
