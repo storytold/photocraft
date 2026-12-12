@@ -1370,6 +1370,7 @@ pub(crate) fn apply_image_confirmed(app: &PhotocraftApp, target: photocraft_doc:
         }
         d.insert_temp(apply_image_source_rows_memory(), rows);
     });
+    apply_image_mask_confirmed(app, fields);
 }
 
 /// The target's own Channel options: `load` (the Load Selection list: its first `chans` entries the composite, the
@@ -1668,7 +1669,7 @@ fn apply_image_layer_channels(
 /// Gray, the colour channels of a colour document, then its alpha channels (and Selection while it has one). A colour
 /// document starts at its first colour channel and separates the alpha channels with a rule. A one-channel document
 /// starts at Gray.
-fn apply_image_mask_channel_row(key: &str, doc: &photocraft_doc::Document, first_alpha: bool) -> Param {
+fn apply_image_mask_channel_row(key: &str, doc: &photocraft_doc::Document, first_alpha: bool, kept: Option<&str>) -> Param {
     let mode = doc.pixel_format().mode;
     let colour = mode.color_channels() > 1;
     let composite = photocraft_engine::channel_cmds::composite_name(mode).to_string();
@@ -1692,8 +1693,38 @@ fn apply_image_mask_channel_row(key: &str, doc: &photocraft_doc::Document, first
     if doc.selection.is_some() {
         list.extend(channels(&["selection".to_string()]));
     }
+    if let Some(kept) = kept.filter(|c| list.iter().any(|(id, _)| id == c)) {
+        default = kept.to_owned();
+    }
     let row = choice(key, tl!("Channel"), list, &default);
     if separate_alpha { row.separated_at(alpha_start) } else { row }
+}
+
+/// What the last OK in Apply Image kept of its Mask group for this session (#23604), by document rather than by its
+/// place in the list: the Source document, and `(document, layer, channel)` of each document's Layer and Channel rows.
+#[derive(Clone, Default)]
+struct MaskMemory {
+    source: Option<u64>,
+    rows: Vec<(u64, String, String)>,
+}
+
+/// Where [`apply_image_mask_confirmed`] keeps the [`MaskMemory`].
+fn apply_image_mask_memory() -> egui::Id {
+    egui::Id::unique("photocraft.image.applyImage.mask")
+}
+
+/// After a successful OK in Apply Image: keeps the Mask group's Source document and every document's mask Layer and
+/// Channel rows by document (#23604). Mask and Invert stay with the dialog's own memory.
+fn apply_image_mask_confirmed(app: &PhotocraftApp, fields: &DialogFields) {
+    let documents = app.session.documents();
+    let doc_at = |i: usize| documents.get(i).map(|st| st.doc.id.0);
+    let source = fields.text(MASK_SOURCE).and_then(|s| s.parse::<usize>().ok()).and_then(doc_at);
+    let rows = fields
+        .iter()
+        .filter_map(|(k, _)| k.strip_prefix("__maskLayer/").and_then(|i| i.parse::<usize>().ok()))
+        .filter_map(|i| Some((doc_at(i)?, fields.text(&mask_layer_key(i))?.to_owned(), fields.text(&mask_channel_key(i))?.to_owned())))
+        .collect();
+    app.ctx().data_mut(|d| d.insert_temp(apply_image_mask_memory(), MaskMemory { source, rows }));
 }
 
 /// Apply Image's Mask... checkbox and the group it opens (#14489): Source (the documents of [`apply_image_documents`],
@@ -1707,8 +1738,13 @@ fn apply_image_mask_rows(app: &PhotocraftApp, calculations: bool) -> Vec<Param> 
     let names: Vec<(String, Label)> = documents.iter().map(|(i, d)| (i.to_string(), Label::from(d.name.clone()))).collect();
     let active = app.session.active().map(|st| st.doc.id);
     let active_index = documents.iter().find(|(_, d)| Some(d.id) == active).map(|(i, _)| i.to_string());
-    let first = active_index.filter(|_| calculations).or_else(|| names.first().map(|(id, _)| id.clone())).unwrap_or_default();
-    let mut rows = vec![Param::new(MASK_ON, tl!("Mask…"), ParamKind::bool(false)), shown(choice(MASK_SOURCE, tl!("Source"), names, &first))];
+    // Apply Image's Source and Layer and Channel rows hold places in the document list, which closing a document
+    // changes: the dialog's own memory skips them, and the last OK's come back with their document (#23604).
+    // Calculations carries none of them to the next opening.
+    let kept = if calculations { MaskMemory::default() } else { app.ctx().data(|d| d.get_temp::<MaskMemory>(apply_image_mask_memory())).unwrap_or_default() };
+    let kept_source = kept.source.and_then(|source| documents.iter().find(|(_, d)| d.id.0 == source)).map(|(i, _)| i.to_string());
+    let first = kept_source.or_else(|| active_index.filter(|_| calculations)).or_else(|| names.first().map(|(id, _)| id.clone())).unwrap_or_default();
+    let mut rows = vec![Param::new(MASK_ON, tl!("Mask…"), ParamKind::bool(false)), shown(choice(MASK_SOURCE, tl!("Source"), names, &first)).not_remembered()];
     for (i, doc) in documents {
         let (mut layers, mut layer) = apply_image_layers(doc);
         // Calculations' Layer defaults to Merged whatever the document: a single-layer document offers its one layer
@@ -1717,8 +1753,12 @@ fn apply_image_mask_rows(app: &PhotocraftApp, calculations: bool) -> Vec<Param> 
             layers.insert(0, ("merged".to_string(), Label::from(tl!("Merged"))));
             layer = "merged".to_string();
         }
-        rows.push(choice(&mask_layer_key(i), tl!("Layer"), layers, &layer).separated_at(1).visible_when(mask_shown_key(i), true));
-        rows.push(apply_image_mask_channel_row(&mask_channel_key(i), doc, calculations).visible_when(mask_shown_key(i), true));
+        let (kept_layer, kept_channel) = kept.rows.iter().find(|(id, _, _)| *id == doc.id.0).map_or((None, None), |(_, l, c)| (Some(l), Some(c.as_str())));
+        if let Some(kept) = kept_layer.filter(|l| layers.iter().any(|(id, _)| id == *l)) {
+            layer = kept.clone();
+        }
+        rows.push(choice(&mask_layer_key(i), tl!("Layer"), layers, &layer).separated_at(1).visible_when(mask_shown_key(i), true).not_remembered());
+        rows.push(apply_image_mask_channel_row(&mask_channel_key(i), doc, calculations, kept_channel).visible_when(mask_shown_key(i), true).not_remembered());
     }
     rows.push(shown(Param::new(MASK_INVERT, tl!("Invert"), ParamKind::bool(false))));
     rows
