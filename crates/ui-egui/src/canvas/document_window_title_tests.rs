@@ -6,6 +6,7 @@ use std::cell::{Cell, RefCell};
 use std::collections::HashMap;
 use std::rc::Rc;
 
+use craft::ui::runtime::windows::{ResizeEdge, WindowHit, WindowHost};
 use egui::accesskit::{Node, NodeId, Role};
 use egui::{Event, Modifiers, PointerButton, Pos2, Rect, ViewportId, pos2, vec2};
 use egui_kittest::Harness;
@@ -152,6 +153,29 @@ fn a_floating_document_window_has_a_title_bar_at_its_top() {
     let bar = title_bar(&host, id).expect("the floating window has a title bar named after its document");
 
     assert!(close_button(&host, id).is_some_and(|c| bar.contains(c.center())), "the bar has a Close button");
+}
+
+#[test]
+fn floating_document_rulers_leave_the_resize_grips_reachable() {
+    let (mut h, host) = desktop();
+    craft::ui::testing::windows::set_os(&h.ctx, craft::host::target::Os::Windows);
+    h.state_mut().ui.extras.rulers = true;
+    let id = window(&host);
+    let window_host = WindowHost::of(&h.ctx);
+    let sink = window_host.install_hit_sink(id);
+    steps(&mut h, &host, id, 4);
+
+    let regions = window_host.caption_regions(id).expect("the floating window publishes its resize grips");
+    let vertical = nodes_bounds(&host, id, Role::Group, "Vertical ruler")[0];
+    let horizontal = nodes_bounds(&host, id, Role::Group, "Horizontal ruler")[0];
+    let left = vertical.left_center() + vec2(1.0, 0.0);
+    let right = horizontal.right_center() - vec2(1.0, 0.0);
+    for (edge, ruler_point) in [(ResizeEdge::Left, left), (ResizeEdge::Right, right)] {
+        let grip = regions.edges.iter().find(|(candidate, _)| *candidate == edge).expect("the side still has a resize grip").1;
+        let grip_point = pos2(grip.center().x, ruler_point.y);
+        assert_eq!(sink.answer(grip_point), Some(WindowHit::Resize(edge)));
+        assert_eq!(sink.answer(ruler_point), None, "the visible ruler must receive the press at {ruler_point:?}");
+    }
 }
 
 /// Runs `n` frames with the OS windows listed in the main window's input, the floating one with the keyboard, as an
