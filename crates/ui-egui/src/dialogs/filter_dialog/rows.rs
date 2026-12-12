@@ -32,6 +32,7 @@ use craft::ui::primitives::IconSpec;
 use craft::ui::runtime::env::{Env, Label, UnitKind};
 use craft::ui::runtime::requests::EyedropperRequest;
 use craft::ui::style::TypeRole;
+use craft::ui::text::NumberField;
 use photocraft_color::ColorMode;
 use photocraft_doc::Document;
 use photocraft_engine::installed_profiles::InstalledProfile;
@@ -45,6 +46,9 @@ const MATCH_COLOR: &str = "image.adjustments.matchColor";
 const COLOR_LOOKUP: &str = "image.adjustments.colorLookup";
 pub(crate) const REPLACE_COLOR: &str = "image.adjustments.replaceColor";
 const RADIAL_BLUR: &str = "filter.blur.radialBlur";
+const HDR_TONING: &str = "image.adjustments.hdrToning";
+/// The note HDR Toning shows in place of options for Highlight Compression and Equalize Histogram (#14725).
+const HDR_NO_OPTIONS: &str = "__hdrNoOptions";
 
 /// Where Indexed Color's custom matte colour is kept; `matte` is `custom` while it applies.
 pub(crate) const MATTE_COLOR: &str = "matteColor";
@@ -71,6 +75,7 @@ pub(crate) fn custom_rows(app: &mut PhotocraftApp, command: &str, params: &mut V
         REPLACE_COLOR => replace_color(app, params),
         RADIAL_BLUR => radial_blur(params),
         "edit.colorSettings" => color_settings_gray_spot(params),
+        HDR_TONING => hdr_toning(params),
         _ if crate::blur_pins::handles(command) => {
             if let Some((kind, bounds, start)) = crate::blur_pins::initial(app, command) {
                 let canvas = crate::blur_pins::canvas_bounds(app).unwrap_or(bounds);
@@ -263,25 +268,58 @@ fn color_settings_gray_spot(params: &mut [Param]) {
 }
 
 const SPOT_GAINS: [f64; 5] = [10.0, 15.0, 20.0, 25.0, 30.0];
+const SPOT_GAIN: &str = "spotDotGain";
+/// The value at which the user chose to edit a preset numerically in this dialog.
+const SPOT_CUSTOM_EDIT: &str = "__spotCustomEdit";
 
-/// Keep the engine/automation field numeric while showing the standard presets and the current custom value.
+/// Keep one numeric setting, with presets and an inline field for a custom value.
 fn spot_dot_gain_row(label: Label) -> Param {
     let name = label.clone();
-    Param::custom("spotDotGain", label, move |ui, fields, _| {
-        let gain = fields.number("spotDotGain").filter(|g| g.is_finite() && (0.0..=49.0).contains(g)).unwrap_or(20.0);
+    Param::custom(SPOT_GAIN, label, move |ui, fields, _| {
+        let gain = fields.number(SPOT_GAIN).filter(|g| g.is_finite() && (0.0..=49.0).contains(g)).unwrap_or(20.0);
+        let custom = !SPOT_GAINS.contains(&gain) || fields.number(SPOT_CUSTOM_EDIT) == Some(gain);
         let env = Env::of(ui);
         let units = env.units();
-        let mut entries: Vec<_> =
-            SPOT_GAINS.into_iter().map(|g| Entry::new(g, Label::from(crate::i18n::fmt(tl!("Dot Gain {value}"), &[("value", &units.percent(g))])))).collect();
-        if !SPOT_GAINS.contains(&gain) {
+        let custom_name = if custom {
             let text = units.text(UnitKind::Percent, gain, 0..=12);
-            entries.push(Entry::new(gain, Label::from(crate::i18n::fmt(tl!("Custom ({value})"), &[("value", &text)]))));
-        }
-        let out = Select::new(name.clone(), Bind::given(gain), &entries).show(ui);
-        if let Some(picked) = out.value().copied() {
-            fields.set("spotDotGain", picked);
-        }
-        out.response().clone()
+            Label::from(crate::i18n::fmt(tl!("Custom ({value})"), &[("value", &text)]))
+        } else {
+            Label::from(tl!("Custom"))
+        };
+        let mut entries = vec![Entry::new(None, custom_name)];
+        entries.extend(
+            SPOT_GAINS.into_iter().map(|g| Entry::new(Some(g), Label::from(crate::i18n::fmt(tl!("Dot Gain {value}"), &[("value", &units.percent(g))])))),
+        );
+        ui.vertical(|ui| {
+            let out = Select::new(name.clone(), Bind::given((!custom).then_some(gain)), &entries).show(ui);
+            let edit_custom = match out.value().copied() {
+                Some(Some(preset)) => {
+                    fields.set(SPOT_GAIN, preset);
+                    fields.remove(SPOT_CUSTOM_EDIT);
+                    false
+                }
+                Some(None) => {
+                    fields.set(SPOT_CUSTOM_EDIT, gain);
+                    true
+                }
+                None => custom,
+            };
+            if !edit_custom {
+                return out.response().clone();
+            }
+            let number = NumberField::new(tl!("Spot Dot Gain"), Bind::given(Some(gain)))
+                .range(0.0..=49.0)
+                .unit_kind(UnitKind::Percent)
+                .max_decimals(12)
+                .select_on_focus()
+                .show(ui);
+            if let Some(value) = number.edit.value().copied().flatten().filter(|g| (0.0..=49.0).contains(g)) {
+                fields.set(SPOT_GAIN, value);
+                fields.set(SPOT_CUSTOM_EDIT, value);
+            }
+            out.response().clone().union(number.edit.response)
+        })
+        .inner
     })
     .opens_with(20.0)
     .on_set(set_spot_dot_gain)
@@ -290,6 +328,7 @@ fn spot_dot_gain_row(label: Label) -> Param {
 fn set_spot_dot_gain(fields: &mut DialogFields, key: &str, value: Value) -> Result<(), String> {
     let gain = value.as_f64().filter(|g| g.is_finite() && (0.0..=49.0).contains(g)).ok_or_else(|| "spotDotGain must be a number in 0..49".to_string())?;
     fields.set(key, gain);
+    fields.remove(SPOT_CUSTOM_EDIT);
     Ok(())
 }
 
@@ -677,6 +716,34 @@ pub(crate) fn replace_color_sample(app: &mut PhotocraftApp, id: DialogId, at: [f
     true
 }
 
+// --- HDR Toning ------------------------------------------------------------------------------------------------
+
+/// HDR Toning's Method menu, in the reference application's order with Local Adaptation the default, and the rows
+/// each method shows (#14725): Local Adaptation all of them, Exposure and Gamma only those two, the other two a note.
+fn hdr_toning(params: &mut Vec<Param>) {
+    const LOCAL: &str = "localAdaptation";
+    const EXPOSURE_GAMMA: &str = "exposureGamma";
+    let options = vec![
+        (EXPOSURE_GAMMA.to_owned(), Label::from(tl!("Exposure and Gamma"))),
+        ("highlightCompression".to_owned(), Label::from(tl!("Highlight Compression"))),
+        ("equalizeHistogram".to_owned(), Label::from(tl!("Equalize Histogram"))),
+        (LOCAL.to_owned(), Label::from(tl!("Local Adaptation"))),
+    ];
+    let method = Param::new("method", Label::from(tl!("Method")), ParamKind::choice(options, Some(LOCAL.into())));
+    params.retain(|p| p.key != "method");
+    for p in params.iter_mut() {
+        *p = match p.key.as_str() {
+            "exposure" | "gamma" => p.clone().visible_when_in("method", [LOCAL, EXPOSURE_GAMMA]),
+            _ => p.clone().visible_when("method", LOCAL),
+        };
+    }
+    params.insert(0, method);
+    let note = Param::custom(HDR_NO_OPTIONS, Label::Empty, |ui, _, _| ui.label(tl!("There are no options for this HDR Toning method")))
+        .visible_when_in("method", ["highlightCompression", "equalizeHistogram"])
+        .not_remembered();
+    params.insert(1, note);
+}
+
 // --- Radial Blur -----------------------------------------------------------------------------------------------
 
 /// Radial Blur's centre is one point row, shown for the zoom method. `centerX` and `centerY` stay the command's
@@ -755,6 +822,53 @@ mod color_settings_gray_spot_list_tests {
         fixture.click(&choice).settle();
         assert_eq!(values.borrow().number("spotDotGain"), Some(25.0));
         assert!(matches!(values.borrow().get("spotDotGain"), Some(FieldValue::Number(_))));
+    }
+
+    #[test]
+    fn spot_custom_editor_commits_a_new_gain_and_reopens_it() {
+        use egui::accesskit::Role;
+        use egui_kittest::Harness;
+        use egui_kittest::kittest::{NodeT, Queryable};
+        let app = PhotocraftApp::new(photocraft_engine::Session::new(), Default::default());
+        let mut h = Harness::builder()
+            .with_size(egui::vec2(1440.0, 1100.0))
+            .with_step_dt(1.0 / 60.0)
+            .with_context(app.ctx().clone())
+            .build_ui_state(|ui, app: &mut Box<PhotocraftApp>| crate::dialogs::run(app, ui), app);
+        PhotocraftApp::setup_context(&h.ctx, Default::default());
+        let ctx = h.ctx.clone();
+        let command = "edit.colorSettings";
+        crate::menus::invoke(h.state_mut(), &ctx, command, json!({})).unwrap();
+        h.run_steps(4);
+        let spot = h
+            .query_all_by_role(Role::ComboBox)
+            .find(|node| node.accesskit_node().label().is_some_and(|label| label.starts_with("Spot")))
+            .expect("Spot preset menu");
+        assert_eq!(spot.accesskit_node().value().as_deref(), Some("Dot Gain 20%"));
+        spot.click();
+        h.run_steps(3);
+        h.get_by_role_and_label(Role::ListBoxOption, "Custom").click();
+        h.run_steps(4);
+
+        let editor = "Spot Dot Gain";
+        h.get_by_role_and_label(Role::SpinButton, editor).click();
+        h.run_steps(2);
+        h.key_press_modifiers(egui::Modifiers::COMMAND, egui::Key::A);
+        h.run_steps(1);
+        let decimal = craft::i18n::Region::system().decimal.filter(|c| *c == ',').unwrap_or('.');
+        h.event(egui::Event::Text(format!("12{decimal}5")));
+        h.run_steps(1);
+        h.key_press(egui::Key::Tab);
+        h.run_steps(4);
+        assert_eq!(h.get_by_role_and_label(Role::SpinButton, editor).accesskit_node().numeric_value(), Some(12.5));
+        h.get_by_role_and_label(Role::Button, "OK").click();
+        h.run_steps(4);
+        assert!(h.state().framework.dialogs.open_dialogs().is_empty(), "OK confirms the dialog");
+        assert_eq!(h.state().session.color().settings.spot_dot_gain, 12.5);
+
+        crate::menus::invoke(h.state_mut(), &ctx, command, json!({})).unwrap();
+        h.run_steps(4);
+        assert_eq!(h.get_by_role_and_label(Role::SpinButton, editor).accesskit_node().numeric_value(), Some(12.5));
     }
 
     #[test]
