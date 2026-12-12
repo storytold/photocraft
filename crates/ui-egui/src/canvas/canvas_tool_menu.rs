@@ -2429,7 +2429,7 @@ pub fn entries(app: &PhotocraftApp, menu: &CanvasToolMenu) -> Vec<Entry<String>>
     out
 }
 
-/// Takes an ordinary Eyedropper right-click in an inactive tile without changing the active document.
+/// Takes an ordinary Eyedropper right-click in another document's tile without changing the active document.
 fn eyedropper_inactive_tile(app: &mut PhotocraftApp, canvas: &CanvasOutput, request: ContextRequest) -> bool {
     if request.source != ContextSource::Pointer
         || request.mods != Mods::NONE
@@ -2437,7 +2437,13 @@ fn eyedropper_inactive_tile(app: &mut PhotocraftApp, canvas: &CanvasOutput, requ
     {
         return false;
     }
-    let Some(idx) = crate::canvas::document_area::inactive_tiled_document(app, canvas.response.id) else { return false };
+    // Only another document's pane samples without a menu: on the active document's other view the Eyedropper menu
+    // opens, as on the active tile (#16893).
+    let Some((key, idx)) =
+        crate::canvas::document_area::inactive_tiled_view(app, canvas.response.id).filter(|&(_, idx)| app.session.active_index() != Some(idx))
+    else {
+        return false;
+    };
     // Once the inactive tile owns the click, an unavailable sample must not open a menu for the active document.
     let Some(space) = canvas.space.as_ref().filter(|space| space.view.rect.contains(request.at)) else { return true };
     let point = space.view.to_doc(request.at);
@@ -2445,7 +2451,7 @@ fn eyedropper_inactive_tile(app: &mut PhotocraftApp, canvas: &CanvasOutput, requ
     if !(0.0..f64::from(size.width)).contains(&point.x) || !(0.0..f64::from(size.height)).contains(&point.y) {
         return true;
     }
-    let Some(([r, g, b], inks)) = super::sampling::inactive_pick(app, idx, [point.x, point.y]) else {
+    let Some(([r, g, b], inks)) = super::sampling::inactive_pick(app, key, [point.x, point.y]) else {
         app.ui.status = tl!("There is no color to sample at this point in this tile.").into();
         app.ui.status_error = true;
         return true;
@@ -2456,6 +2462,13 @@ fn eyedropper_inactive_tile(app: &mut PhotocraftApp, canvas: &CanvasOutput, requ
     }
     let _ = app.run("tools.setColors", params);
     true
+}
+
+/// The view of the active document that the canvas `canvas` shows when it is not the document's front view.
+fn other_view_of_active(app: &PhotocraftApp, canvas: egui::Id) -> Option<crate::state::ViewKey> {
+    use crate::canvas::document_windows::{active_key, host_of, views_of};
+    let active = active_key(app)?;
+    views_of(app, active.doc).into_iter().find(|key| *key != active && host_of(app, *key).is_some_and(|host| host.canvas_id() == canvas))
 }
 
 /// Runs every pass of the canvas that owns the menu. Closes a menu whose reason is gone, opens the
@@ -2492,10 +2505,24 @@ pub(crate) fn run(
         };
         if let Some(tool) = tool
             && !(tool == Tool::Eyedropper && request.momentary.is_none() && eyedropper_inactive_tile(app, canvas, request))
-            && let Some(view) = crate::canvas::document_display::active_view(app)
+            // The press maps through the canvas it landed on: a second view of the active document shows another
+            // zoom and centre than the front view (#16893).
+            && let Some(view) = canvas.space.as_ref().map(|space| space.view).or_else(|| crate::canvas::document_display::active_view(app))
         {
             let doc = view.to_doc(request.at);
-            open_at_from(app, tool, request.mods, request.at, [doc.x, doc.y], None, request.source);
+            if open_at_from(app, tool, request.mods, request.at, [doc.x, doc.y], None, request.source)
+                && let Some(key) = other_view_of_active(app, canvas.response.id)
+                && let Some(menu) = app.ui.canvas_tool_menu.as_ref()
+                && menu.tool == Tool::Eyedropper
+                && menu.kind == MenuKind::Tool
+            {
+                // The Eyedropper's colour reads the Sample Size box at the zoom of the view that was clicked, not at
+                // the front view's (#21700 review).
+                let color = crate::canvas::sampling::composite_color_in_view(app, key, doc.x, doc.y);
+                if let Some(menu) = app.ui.canvas_tool_menu.as_mut() {
+                    menu.color = color;
+                }
+            }
         }
     }
     if let Some((_, at)) = guides.and_then(|g| g.context)

@@ -209,7 +209,7 @@ fn root_input_batch_applies_focus_from_the_first_frame() {
 
 fn keyboard_document(h: &App, desktop: &Desktop) -> Option<DocId> {
     let window = desktop.windows.iter().find(|(viewport, _, _)| Some(*viewport) == desktop.keyboard)?.1;
-    h.state().ui.document_windows.floating.iter().find(|(group, _)| group.id == window)?.0.shown
+    h.state().ui.document_windows.floating.iter().find(|(group, _)| group.id == window)?.0.shown.map(|key| key.doc)
 }
 
 fn return_to_standard_preserves_document_and_native_focus(full_screen: &str, escape: bool) {
@@ -292,7 +292,7 @@ fn a_minimized_window_keeps_the_unmeasured_focus_path_while_hidden() {
 }
 
 fn pending_return(document: DocId) -> ScreenModeReturn {
-    ScreenModeReturn { document, eligible: true, opening_frame: None, requested_frame: None }
+    ScreenModeReturn { view: ViewKey::first(document), eligible: true, opening_frame: None, requested_frame: None }
 }
 
 #[test]
@@ -320,10 +320,10 @@ fn return_focus_waits_for_host_updates_but_never_repeats_a_focus_request() {
 fn an_explicit_activation_retargets_without_renewing_the_same_documents_wait() {
     let mut pending = pending_return(DocId(1));
     assert_eq!(pending.focus_step(20, true, true, false, true), ReturnFocus::Request);
-    pending.retarget(DocId(2));
-    assert_eq!(pending.document, DocId(2));
+    pending.retarget(ViewKey::first(DocId(2)));
+    assert_eq!(pending.view, ViewKey::first(DocId(2)));
     assert_eq!(pending.focus_step(20, true, true, false, true), ReturnFocus::Request);
-    pending.retarget(DocId(2));
+    pending.retarget(ViewKey::first(DocId(2)));
     assert_eq!(pending.focus_step(20, true, true, false, true), ReturnFocus::Wait);
     assert_eq!(pending.focus_step(21, true, true, true, false), ReturnFocus::Release);
 }
@@ -362,16 +362,16 @@ fn denied_focus_falls_back_once_and_a_late_native_focus_event_keeps_session_in_s
     for activate in [false, true] {
         let (mut h, desktop) = floating_pair();
         let mut requested = start_unacknowledged_return(&mut h, &desktop, 0);
-        let original_window = h.state().ui.document_windows.floating.iter().find(|(g, _)| g.shown == Some(requested)).unwrap().0.id;
+        let original_window = h.state().ui.document_windows.floating.iter().find(|(g, _)| g.shown == Some(ViewKey::first(requested))).unwrap().0.id;
         let mut expected_requests = vec![original_window];
         if activate {
             h.state_mut().run("document.activate", json!({"offset":1})).unwrap();
             requested = h.state().session.active().unwrap().doc.id;
-            let new_window = h.state().ui.document_windows.floating.iter().find(|(g, _)| g.shown == Some(requested)).unwrap().0.id;
+            let new_window = h.state().ui.document_windows.floating.iter().find(|(g, _)| g.shown == Some(ViewKey::first(requested))).unwrap().0.id;
             assert_ne!(new_window, original_window);
             expected_requests.push(new_window);
             // Hold physical focus on the other window while the newly selected document's request is denied.
-            let other = h.state().ui.document_windows.floating.iter().find(|(g, _)| g.shown != Some(requested)).unwrap().0.id;
+            let other = h.state().ui.document_windows.floating.iter().find(|(g, _)| g.shown != Some(ViewKey::first(requested))).unwrap().0.id;
             let viewport = desktop.borrow().windows.iter().find(|(_, id, _)| *id == other).unwrap().0;
             desktop.borrow_mut().keyboard = Some(viewport);
         }
@@ -385,7 +385,7 @@ fn denied_focus_falls_back_once_and_a_late_native_focus_event_keeps_session_in_s
         steps(&mut h, &desktop, 8);
         assert_eq!(desktop.borrow().raised.len(), raised);
         // The compositor may deliver the requested focus late, or the user may focus that window later.
-        let window = h.state().ui.document_windows.floating.iter().find(|(g, _)| g.shown == Some(requested)).unwrap().0.id;
+        let window = h.state().ui.document_windows.floating.iter().find(|(g, _)| g.shown == Some(ViewKey::first(requested))).unwrap().0.id;
         let viewport = desktop.borrow().windows.iter().find(|(_, id, _)| *id == window).unwrap().0;
         desktop.borrow_mut().keyboard = Some(viewport);
         steps(&mut h, &desktop, 4);
@@ -402,7 +402,7 @@ fn a_pointer_selection_cancels_an_unacknowledged_return() {
     let physical = keyboard_document(&h, &desktop.borrow()).unwrap();
     let chosen = h.state().session.documents().iter().find(|state| state.doc.id != physical).unwrap().doc.id;
     assert_eq!(chosen, requested, "the pointer chooses the document that a denied-request timeout would not select");
-    let window = h.state().ui.document_windows.floating.iter().find(|(g, _)| g.shown == Some(chosen)).unwrap().0.id;
+    let window = h.state().ui.document_windows.floating.iter().find(|(g, _)| g.shown == Some(ViewKey::first(chosen))).unwrap().0.id;
     let viewport = desktop.borrow().windows.iter().find(|(_, id, _)| *id == window).unwrap().0;
     desktop.borrow_mut().pointer_keeps_native_focus = true;
     desktop.borrow_mut().pointer_press = Some(viewport);
@@ -426,9 +426,9 @@ fn sampling_during_a_pending_return_cancels_restoration_but_defers_activation() 
     let active = start_unacknowledged_return(&mut h, &desktop, 0);
     let source = h.state().session.documents().iter().position(|state| state.doc.id != active).unwrap();
     let source_id = h.state().session.documents()[source].doc.id;
-    let window = h.state().ui.document_windows.floating.iter().find(|(group, _)| group.shown == Some(source_id)).unwrap().0.id;
+    let window = h.state().ui.document_windows.floating.iter().find(|(group, _)| group.shown == Some(ViewKey::first(source_id))).unwrap().0.id;
     let viewport = desktop.borrow().windows.iter().find(|(_, id, _)| *id == window).unwrap().0;
-    let host = CanvasHost { idx: source, window: Some(window) };
+    let host = CanvasHost { idx: source, window: Some(window), view: 0 };
     let at = ToolHost::shown_space(&h.ctx, host.canvas_id()).unwrap().view.rect.center();
     h.state_mut().ui.tool = crate::state::Tool::Eyedropper;
     {
@@ -445,4 +445,21 @@ fn sampling_during_a_pending_return_cancels_restoration_but_defers_activation() 
     assert_eq!(deferred.window, window);
     assert_eq!(deferred.viewport, viewport);
     assert!(desktop.borrow().raised.is_empty(), "a cancelled return must not focus its old target");
+}
+
+#[test]
+fn a_release_after_a_second_view_closed_activates_what_the_focused_window_shows_now() {
+    // The focused window showed big's second view, which closed in the same pass; the window now shows small.
+    let (mut h, desktop) = floating_pair();
+    let ids: Vec<DocId> = h.state().session.documents().iter().map(|st| st.doc.id).collect();
+    let (big, small) = (ids[0], ids[1]);
+    let closed = h.state_mut().ui.extra_views.mint(big);
+    h.state_mut().session.set_active(0);
+    let window = h.state().ui.document_windows.floating.iter().find(|(g, _)| g.documents.contains(&ViewKey::first(small))).unwrap().0.id;
+    steps(&mut h, &desktop, 2);
+    let returning = ScreenModeReturn { view: ViewKey::first(big), eligible: true, opening_frame: Some(0), requested_frame: Some(0) };
+    let facts = ReturnWindowFacts { windows_ready: true, focused_view: Some(closed), focused_window: Some(window), ..Default::default() };
+    let ctx = h.ctx.clone();
+    finish_screen_mode_return(h.state_mut(), &ctx, Some(returning), egui::Id::unique("screen mode floating document return"), facts);
+    assert_eq!(active_key(h.state()), Some(ViewKey::first(small)), "the release follows the view the focused window shows after the close");
 }

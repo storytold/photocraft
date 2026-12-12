@@ -51,9 +51,9 @@ fn view_snap_follows_document_identity_without_document_history() {
     app.run("document.activate", json!({"document": 0})).unwrap();
     assert!(!checked(&app));
     menu(&mut app, "window.arrange.newWindowForDocument");
-    let (group, _) = app.ui.document_windows.floating.last().expect("New Window opened a second view");
-    assert_eq!(group.documents, [before.id]);
-    assert!(app.ui.window_views.contains_key(&group.id));
+    let views = crate::canvas::document_windows::views_of(&app, before.id);
+    assert_eq!(views.len(), 2, "New Window opened a second view");
+    assert!(views.iter().all(|key| key.doc == before.id));
     assert_eq!(menu(&mut app, "view.snap"), true);
     assert!(canvas_snap(&app, 0), "all views use the same document Snap value");
 }

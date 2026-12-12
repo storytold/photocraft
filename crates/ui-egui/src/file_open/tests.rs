@@ -1314,7 +1314,7 @@ fn views_and_windows_stay_with_their_documents() {
     }
     // Each document also has a floating window; a window follows its document through moves and closes.
     let ids: Vec<photocraft_doc::DocId> = app.session.documents().iter().map(|d| d.doc.id).collect();
-    let made: Vec<u64> = ids.iter().map(|id| app.ui.document_windows.new_window_for(id, egui::Rect::NOTHING)).collect();
+    let made: Vec<u64> = ids.iter().map(|id| app.ui.document_windows.new_window_for(&crate::state::ViewKey::first(*id), egui::Rect::NOTHING)).collect();
     let zooms = |app: &PhotocraftApp| app.ui.views.iter().map(|v| v.zoom).collect::<Vec<_>>();
     // Each floating window with the index of the document it shows.
     let windows = |app: &PhotocraftApp| {
@@ -1323,7 +1323,7 @@ fn views_and_windows_stay_with_their_documents() {
             .document_windows
             .floating
             .iter()
-            .map(|(group, _)| (group.id, docs.iter().position(|d| d.doc.id == group.documents[0]).unwrap()))
+            .map(|(group, _)| (group.id, docs.iter().position(|d| d.doc.id == group.documents[0].doc).unwrap()))
             .collect::<Vec<_>>()
     };
     assert_eq!(app.run("document.move", json!({"document": 0, "to": 3})).unwrap(), json!({"document": 3}));
@@ -1345,7 +1345,9 @@ fn open_documents_as_tabs_preference_controls_floating_windows() {
     let (mut app, _) = app_with(Vec::new());
     app.session.edit_prefs(|p| p.workspace.open_documents_as_tabs = false);
     app.open_bytes("a.psd", b"x").unwrap();
-    let floating = |app: &PhotocraftApp| app.ui.document_windows.floating.iter().map(|(group, _)| group.documents.clone()).collect::<Vec<_>>();
+    let floating = |app: &PhotocraftApp| {
+        app.ui.document_windows.floating.iter().map(|(group, _)| group.documents.iter().map(|k| k.doc).collect::<Vec<_>>()).collect::<Vec<_>>()
+    };
     let id = |app: &PhotocraftApp, at: usize| app.session.documents()[at].doc.id;
     assert_eq!(floating(&app), [vec![id(&app, 0)]]);
 
