@@ -220,7 +220,10 @@ pub fn resolve_brush(s: &Session, p: &Value, cmd: &str) -> Result<BrushSettings>
     if let Some(v) = num(p, "spacing") {
         b.spacing = v.clamp(0.01, 10.0);
     }
-    if let Some(v) = num(p, "smoothing") {
+    // `false` turns Smoothing off, rounded corners included (#2138); a number ticks it.
+    if p.get("smoothing") == Some(&Value::Bool(false)) {
+        b.smoothing.enabled = false;
+    } else if let Some(v) = num(p, "smoothing") {
         b.smoothing.enabled = true;
         b.smoothing.amount = v.clamp(0.0, 1.0);
     }

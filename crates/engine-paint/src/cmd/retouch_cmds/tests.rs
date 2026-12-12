@@ -2100,9 +2100,12 @@ fn pattern_stamp_impressionist_is_seeded_and_replayable() {
     let mut off = params.clone();
     off["impressionist"] = json!(false);
     b.execute("paint.patternStamp", off).unwrap();
-    let smooth = rgba(&b, 36, 20);
-    let noisy = samples[1];
-    assert!((noisy[0] - smooth[0]).abs() > 1e-4 || (noisy[1] - smooth[1]).abs() > 1e-4, "impressionist should jitter the phase: {noisy:?} vs {smooth:?}");
+    // Along the stroke, not at one pixel: Bricks has wide flat areas a jittered phase can land in.
+    let differs = (14..59).any(|x| {
+        let (noisy, smooth) = (rgba(&a, x, 20), rgba(&b, x, 20));
+        (noisy[0] - smooth[0]).abs() > 1e-4 || (noisy[1] - smooth[1]).abs() > 1e-4
+    });
+    assert!(differs, "impressionist should jitter the phase along the stroke");
 }
 
 #[test]
