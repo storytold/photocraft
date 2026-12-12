@@ -300,9 +300,21 @@ pub(super) fn history_brush(s: &mut Session, p: &Value) -> Result<Value> {
     // instead of committing the previewed pixels.
     let live = s.live_commit.take().filter(|l| !threshold && l.matches(s, CMD, p, &stroke.points));
     let from_live = live.is_some();
+    // The stroke a Threshold restore paints: a hard aliased disc, full Flow for a click. Its dab
+    // spacing can differ from the brush's, so the source region below comes from it too.
+    let threshold_stroke = threshold.then(|| {
+        let mut ts = stroke.clone();
+        ts.brush.aliased = true;
+        ts.brush.hardness = 1.0;
+        if ts.points.len() == 1 {
+            ts.brush.flow = 1.0;
+        }
+        ts
+    });
+    let painted = threshold_stroke.as_ref().unwrap_or(&stroke);
     // A stroke reads only its own region of the source, so an Indexed source is repainted there only.
     let within = (doc_mode == Some(photocraft_color::ColorMode::Indexed))
-        .then(|| photocraft_paint::retouch::history_brush_coverage_within(&stroke, MAX_STROKE_PIXELS).map(|(bounds, _)| bounds.inflate(2)))
+        .then(|| photocraft_paint::retouch::history_brush_coverage_within(painted, MAX_STROKE_PIXELS).map(|(bounds, _)| bounds.inflate(2)))
         .flatten();
     let (src_surface, past_end) = history_source_indexed(s, id, p, CMD, within)?;
     let label = if erase { "History Eraser" } else { "History Brush" };
@@ -315,14 +327,8 @@ pub(super) fn history_brush(s: &mut Session, p: &Value) -> Result<Value> {
         let src = if src_surface.format() == fmt { src_surface } else { src_surface.convert(fmt) };
         let (bounds, cov) = if erase {
             coverage(CMD, &stroke)?
-        } else if threshold {
-            let mut ts = stroke.clone();
-            ts.brush.aliased = true;
-            ts.brush.hardness = 1.0;
-            if ts.points.len() == 1 {
-                ts.brush.flow = 1.0;
-            }
-            photocraft_paint::retouch::history_brush_coverage_within(&ts, MAX_STROKE_PIXELS)
+        } else if let Some(ts) = &threshold_stroke {
+            photocraft_paint::retouch::history_brush_coverage_within(ts, MAX_STROKE_PIXELS)
                 .ok_or_else(|| bad(CMD, format!("stroke too large (at most {MAX_STROKE_PIXELS} px)")))?
         } else {
             photocraft_paint::retouch::history_brush_coverage_within(&stroke, MAX_STROKE_PIXELS)
