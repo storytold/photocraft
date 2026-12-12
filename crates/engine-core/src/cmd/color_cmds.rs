@@ -436,6 +436,23 @@ impl ColorState {
             .unwrap_or_else(|| working_profile(mode))
     }
 
+    /// Whether resolving `spec` (as [`Self::resolve`] does with `mode`; `None` is the mode's
+    /// working space, as for an Image › Mode conversion without a `profile`) would read a
+    /// working space from Color Settings that is not a built-in profile, i.e. a file. Automation
+    /// sessions refuse that: it is a path the caller's directory capabilities do not cover.
+    pub fn working_reads_file(&self, spec: Option<&str>, mode: ColorMode) -> bool {
+        let space = match spec {
+            None | Some("working" | "default") => mode_space(mode),
+            Some("working-rgb" | "workingRgb") => ColorSpace::Rgb,
+            Some("working-cmyk" | "workingCmyk") => ColorSpace::Cmyk,
+            Some("working-gray" | "workingGray") => ColorSpace::Gray,
+            Some(_) => return false,
+        };
+        // As `resolve_profile` reads it: a stale id that is neither built in nor a path reads
+        // nothing (`working` falls back to the built-in default).
+        self.settings.working_spec(space).is_some_and(|working| Builtin::from_id(working).is_none() && spec_is_path(working))
+    }
+
     /// The working RGB "Monitor Color" sets, with Monitor Profile at `monitor_profile`: that
     /// profile when it names one; for `auto`, the built-in matching the main display's profile,
     /// sRGB when none does (a display profile is only bytes here, so it can't be a working
@@ -500,6 +517,14 @@ impl ColorState {
             }
             _ => Arc::new(Builtin::Srgb.profile().clone()),
         }
+    }
+
+    /// Whether this session takes `doc` in a working space that is a profile file: the document
+    /// has no usable embedded profile, so [`Self::untagged_profile`] falls back to Color Settings'
+    /// working space of its mode, and that setting is not built in (see
+    /// [`Self::working_reads_file`]). Automation sessions refuse to read it.
+    pub fn untagged_reads_file(&self, doc: &Document) -> bool {
+        matches!(doc.mode, ColorMode::Rgb | ColorMode::Grayscale) && embedded_profile(doc).is_none() && self.working_reads_file(None, doc.mode)
     }
 
     /// The working-space spec Color Settings holds for `mode`, with the intent that spec is
@@ -983,6 +1008,12 @@ pub fn composite_profile(doc: &Document) -> Arc<Profile> {
     }
 }
 
+/// Whether [`resolve_profile`] reads a spec that is not a built-in profile from the filesystem.
+fn spec_is_path(spec: &str) -> bool {
+    let lower = spec.to_ascii_lowercase();
+    lower.ends_with(".icc") || lower.ends_with(".icm") || spec.contains('/') || spec.contains('\\')
+}
+
 /// Resolves a profile parameter: a built-in id/alias/description, `"working"` (with `mode`),
 /// `"document"`, or a path to an `.icc`/`.icm` file.
 pub fn resolve_profile(spec: &str, doc: Option<&Document>, mode: Option<ColorMode>) -> Result<Arc<Profile>> {
@@ -1000,8 +1031,7 @@ pub fn resolve_profile(spec: &str, doc: Option<&Document>, mode: Option<ColorMod
     if let Some(b) = Builtin::from_id(spec) {
         return Ok(Arc::new(b.profile().clone()));
     }
-    let lower = spec.to_ascii_lowercase();
-    if lower.ends_with(".icc") || lower.ends_with(".icm") || spec.contains('/') || spec.contains('\\') {
+    if spec_is_path(spec) {
         // Regular files only: a device or FIFO path would be read until it ends, which it never does.
         let bytes = crate::file_cmds::read_file(spec).map_err(|e| EngineError::Other(format!("cannot read profile `{spec}`: {e}")))?;
         return Profile::parse(&bytes).map(Arc::new).map_err(cms_err);
@@ -1363,11 +1393,36 @@ pub fn convert_mode(s: &mut Session, mode: ColorMode, p: &Value) -> Result<Value
     if doc.mode == mode && p.get("profile").is_none() {
         return Ok(Value::Null);
     }
-    let preserve_indexed_rgb = p.get("profile").and_then(Value::as_str).is_none()
+    let spec = p.get("profile").and_then(Value::as_str);
+    let preserve_indexed_rgb = spec.is_none()
         && doc.mode == ColorMode::Indexed
         && mode == ColorMode::Rgb
         && doc.icc_profile.as_ref().is_none_or(|bytes| profile_from_bytes(bytes).ok().is_some_and(|p| p.color_space == ColorSpace::Rgb));
-    let dst = match p.get("profile").and_then(Value::as_str) {
+    // An automation gate means the caller only holds directory capabilities: a desktop working
+    // space stored as an .icc path is outside them (a fresh headless session's never is).
+    // Indexed → RGB without a profile keeps the document's own profile and reads no working space.
+    if s.authorize.is_some() && !preserve_indexed_rgb && s.color().working_reads_file(spec, mode) {
+        let example = match mode_space(mode) {
+            ColorSpace::Cmyk => Builtin::CoatedCmyk,
+            ColorSpace::Gray => Builtin::DotGain20Compat,
+            ColorSpace::Lab => Builtin::LabD50,
+            _ => Builtin::Srgb,
+        };
+        return Err(EngineError::Other(format!(
+            "the working {mode:?} space in Color Settings is a profile file, which automation can't read; pass a built-in `profile` (for example `{}`)",
+            example.id()
+        )));
+    }
+    // The conversion also starts from the document's profile, which for an untagged RGB or
+    // Grayscale document is Color Settings' working space (`untagged_profile` below).
+    let untagged_indexed_rgb = preserve_indexed_rgb && embedded_profile(doc).is_none() && s.color().working_reads_file(None, ColorMode::Rgb);
+    if s.authorize.is_some() && (s.color().untagged_reads_file(doc) || untagged_indexed_rgb) {
+        return Err(EngineError::Other(format!(
+            "the document has no profile, so it is taken in the working {:?} space in Color Settings, which is a profile file that automation can't read; assign a built-in profile first (`edit.assignProfile`)",
+            if untagged_indexed_rgb { ColorMode::Rgb } else { doc.mode }
+        )));
+    }
+    let dst = match spec {
         Some(spec) => s.color().resolve(spec, Some(doc), Some(mode))?,
         // Indexed → RGB keeps its samples and its ICC bytes, so the space of the document that
         // results is its embedded profile, or the working space of Color Settings when it carries
@@ -1387,8 +1442,9 @@ pub fn convert_mode(s: &mut Session, mode: ColorMode, p: &Value) -> Result<Value
     let intent = intent_or(p, s.color().settings.intent())?;
     let bpc = bool_param(p, "bpc", s.color().settings.bpc);
     // An untagged document starts in Color Settings' working space, the space the canvas shows it
-    // in, not in the mode's built-in default (#14224).
-    let untagged = s.color().untagged_profile(doc);
+    // in, not in the mode's built-in default (#14224). A tagged one converts from its embedded
+    // profile, so no working space is read for it.
+    let untagged = s.color().document_profile(doc);
     if preserve_indexed_rgb {
         s.edit("Mode Change", |doc, _| {
             doc.mode = ColorMode::Rgb;
