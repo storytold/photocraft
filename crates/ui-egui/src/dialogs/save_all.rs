@@ -138,12 +138,29 @@ fn judge(app: &mut PhotocraftApp, doc: DocId) {
 }
 
 /// A save of `doc` failed after `file.save` had returned: the Save dialog's answer, a format
-/// prompt's, or its background write. While it is the run's current save, the report gives
-/// `error` as the reason.
-pub(crate) fn failed(app: &mut PhotocraftApp, doc: Option<DocId>, error: &str) {
-    if let Some(run) = app.save_all.as_mut().filter(|run| run.current.is_some() && run.current == doc) {
+/// prompt's, Replace in the disk-change prompt, or its background write. While it is the run's
+/// current save, the report gives `error` as the reason.
+pub(crate) fn failed(app: &mut PhotocraftApp, doc: DocId, error: &str) {
+    if let Some(run) = app.save_all.as_mut().filter(|run| run.current == Some(doc)) {
         run.error = Some(error.to_owned());
     }
+}
+
+/// When a step of the run's save of `doc` left the Save dialog open, the answer's failure goes to
+/// [`failed`]. Tied to `doc` here: the answer runs on it without making it the active tab, which
+/// may be another document by then (a background open activates its tab).
+pub(crate) fn follow_dialog(app: &mut PhotocraftApp, doc: DocId) {
+    if !app.save_all.as_ref().is_some_and(|run| run.current == Some(doc)) {
+        return;
+    }
+    app.after_file_dialog(move |app, r| {
+        if let Err(e) = &r
+            && e != crate::file_dialog::CANCELLED
+        {
+            failed(app, doc, e);
+        }
+        r
+    });
 }
 
 /// The steps a File › Save journals: an Edit Contents document saves back into its smart object.
@@ -195,7 +212,10 @@ fn save(app: &mut PhotocraftApp, ctx: &egui::Context, doc: DocId) {
     note_saves(app);
     let Some(run) = app.save_all.as_mut() else { return };
     match result {
-        Ok(_) => run.current = Some(doc),
+        Ok(_) => {
+            run.current = Some(doc);
+            follow_dialog(app, doc);
+        }
         // Backing out of the Save dialog skips the document.
         Err(e) if e == crate::file_dialog::CANCELLED => run.unsaved.push((doc, name)),
         Err(e) => run.unsaved.push((doc, crate::i18n::fmt(tl!("{name}: {error}"), &[("name", &name), ("error", &e)]))),

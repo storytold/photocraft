@@ -93,7 +93,8 @@ fn a_cancelled_save_skips_its_document_and_is_reported() {
 }
 
 /// A save that fails after the Save dialog answers, inline or in its background write, is
-/// reported with the reason, not only the document's name.
+/// reported with the reason, not only the document's name, also when another tab was activated
+/// while the dialog was open (a background open does that).
 #[test]
 fn a_save_that_fails_after_its_save_dialog_is_reported_with_the_reason() {
     for background in [false, true] {
@@ -110,6 +111,8 @@ fn a_save_that_fails_after_its_save_dialog_is_reported_with_the_reason() {
         }
         let name = h.state().session.documents()[0].doc.name.clone();
         save_all(&mut h);
+        assert!(h.state().file_dialog_open());
+        h.state_mut().session.set_active(1);
         files.answer(Picked::Paths(vec!["/pics/full.psd".into()]));
         let ctx = h.ctx.clone();
         for _ in 0..200 {

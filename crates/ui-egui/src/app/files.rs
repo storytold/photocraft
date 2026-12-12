@@ -790,7 +790,7 @@ impl PhotocraftApp {
         }
         match written {
             Err(e) => {
-                crate::dialogs::save_all::failed(self, Some(doc), &e);
+                crate::dialogs::save_all::failed(self, doc, &e);
                 self.ui.status = crate::i18n::fmt(tl!("Save failed: {error}"), &[("error", &e)]);
                 self.ui.status_error = true;
             }
