@@ -105,8 +105,9 @@ enum MaskGeometry {
 /// fill's area, as the compositor charges a feathered vector mask.
 const MAX_FEATHER_WORKING_BYTES: u64 = 512 << 20;
 
-/// Whether a `w` x `h` feathered plane fits [`MAX_FEATHER_WORKING_BYTES`].
-fn fits_feather_budget(w: usize, h: usize) -> bool {
+/// Whether a `w` x `h` feathered plane fits the feather's working budget (`MAX_FEATHER_WORKING_BYTES`);
+/// a fill whose plane does not is rendered with a hard edge.
+pub fn fits_feather_budget(w: usize, h: usize) -> bool {
     (w as u64).checked_mul(h as u64).and_then(|px| px.checked_mul(3 * size_of::<f32>() as u64)).is_some_and(|b| b <= MAX_FEATHER_WORKING_BYTES)
 }
 

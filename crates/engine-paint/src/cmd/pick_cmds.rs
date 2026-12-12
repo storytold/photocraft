@@ -262,10 +262,29 @@ fn layers_in_rect_with_locks(doc: &Document, r: Rect, group: bool, skip_position
                 // when it draws something there. A box that large too counts as meeting it, unrendered.
                 let probe = shown(reach).intersect(&r);
                 let draws = px(probe) > crate::layer_multi_cmds::SHAPE_BOUNDS_MAX_PX || {
+                    // A feather blurred over more than its working budget renders hard-edged, so the probe goes in
+                    // tiles whose blur fits it, until one draws. Drawn means alpha the document stores: a colour
+                    // under alpha that rounds to zero draws nothing.
                     let sigma = photocraft_vector::feather::feather_sigma(part.feather);
-                    let coverage = photocraft_vector::feather::grow(probe, sigma);
-                    let shape = photocraft_vector::CompiledShape::with_frames(&part, photocraft_vector::DEFAULT_TOLERANCE, coverage, canvas);
-                    !shape.render(doc.pixel_format(), probe).content_bounds().is_empty()
+                    let fits = |side: u32| {
+                        let g = photocraft_vector::feather::grow(Rect::from_xywh(0, 0, side, side), sigma);
+                        photocraft_vector::fits_feather_budget(g.width() as usize, g.height() as usize)
+                    };
+                    let mut side = probe.width().max(probe.height());
+                    while side > 1 && !fits(side) {
+                        side /= 2;
+                    }
+                    let step = i32::try_from(side).unwrap_or(i32::MAX);
+                    let mut tiles = (probe.y0..probe.y1).step_by(side as usize).flat_map(|y| {
+                        (probe.x0..probe.x1)
+                            .step_by(side as usize)
+                            .map(move |x| Rect::new(x, y, x.saturating_add(step), y.saturating_add(step)).intersect(&probe))
+                    });
+                    tiles.any(|tile| {
+                        let coverage = photocraft_vector::feather::grow(tile, sigma);
+                        let shape = photocraft_vector::CompiledShape::with_frames(&part, photocraft_vector::DEFAULT_TOLERANCE, coverage, canvas);
+                        !shape.render(doc.pixel_format(), tile).covered_bounds().is_empty()
+                    })
                 };
                 draws.then_some(probe)
             } else {
@@ -747,6 +766,23 @@ mod tests {
         let clear = json!({"gradient": {"stops": [[0, "#ff0000"], [1, "#ff0000"]], "angle": 0, "opacityStops": [[0, 0], [1, 0]]}});
         s.execute("shape.create", json!({"kind": "rect", "rect": [-8232, 0, 8192, 8192], "fill": clear})).unwrap();
         assert_eq!(in_rect(&mut s, -100.0), json!([]), "a transparent shape above the render cap");
+        // Its colour under an alpha an 8-bit document stores as zero draws nothing either.
+        let faint = json!({"gradient": {"stops": [[0, "#ff0000"], [1, "#ff0000"]], "angle": 0, "opacityStops": [[0, 0.001], [1, 0.001]], "dither": false}});
+        let id = s.execute("shape.create", json!({"kind": "rect", "rect": [-8232, 0, 8192, 8192], "fill": faint})).unwrap()["layer"].clone();
+        assert_eq!(in_rect(&mut s, -100.0), json!([]), "a shape whose alpha rounds to zero");
+        s.execute("layer.delete", json!({"layer": id})).unwrap();
+        // A feather so wide that blurring the whole probe would pass its working budget (and lose the
+        // feather) still reaches the box past the path's edge.
+        let wide = s.execute("shape.create", json!({"kind": "rect", "rect": [-8232, 0, 8192, 8192], "fill": "#00ff00"})).unwrap()["layer"].as_u64().unwrap();
+        s.edit("feather", |doc, _| {
+            if let Some(LayerContent::Shape(sh)) = doc.layer_mut(LayerId(wide)).map(|l| &mut l.content) {
+                sh.feather = 700.0;
+            }
+            Ok(())
+        })
+        .unwrap();
+        let tall = s.execute("layer.selectInRect", json!({"x": -38, "y": 0, "width": 2, "height": 8192})).unwrap()["layers"].clone();
+        assert_eq!(tall, json!([wide]), "a tall marquee on a wide feather");
     }
 
     /// A hide-all mask at density 0 hides nothing (the compositor applies density through
