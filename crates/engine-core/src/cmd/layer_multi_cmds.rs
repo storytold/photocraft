@@ -18,7 +18,7 @@ mod moves;
 mod selection;
 mod structure;
 
-pub use crate::damage::{layer_bounds, same_pixels, selection_only_change, step_damage};
+pub use crate::damage::{SHAPE_BOUNDS_MAX_PX, layer_bounds, same_pixels, selection_only_change, shape_pixel_bounds, step_damage};
 use align::{align, distribute, position_locked};
 use moves::link_groups;
 pub use moves::shift_surface;
@@ -172,7 +172,15 @@ pub fn specs() -> Vec<CommandSpec> {
             has_layer,
             lock_layers
         ),
-        spec!("layer.renameLayer", "Rename Layer", &["Layer"], None, r##"{"layer":id?,"name":str}"##, has_layer, rename_layer),
+        spec!(
+            "layer.renameLayer",
+            "Rename Layer",
+            &["Layer"],
+            None,
+            r##"{"layer":id?,"layers":[id]?,"name":str,"number":bool=false,"start":0..999999999=1,"digits":1..9=3} (layers: rename each listed layer; number: append a space and a zero-padded count in list order)"##,
+            has_layer,
+            rename_layer
+        ),
     ]
 }
 

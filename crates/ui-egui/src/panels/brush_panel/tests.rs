@@ -780,7 +780,7 @@ fn fixed_size_shows_and_takes_the_unit_picked_on_its_fields() {
     let has = |h: &Harness<'static, Box<PhotocraftApp>>, v: f64| h.query_all_by_role(Role::SpinButton).any(|n| n.accesskit_node().numeric_value() == Some(v));
     assert!(has(&h, 100.0) && has(&h, 50.0));
 
-    // A right-click on Width lists the units; Millimeters shows both sides in mm.
+    // A right-click on Width lists the units; Millimeters shows Width in mm, Height keeps its own unit (#18145).
     h.query_all_by_role(Role::SpinButton).find(|n| n.accesskit_node().numeric_value() == Some(100.0)).unwrap().click_secondary();
     h.run_steps(3);
     h.get_by_label("Millimeters").click();
@@ -788,7 +788,7 @@ fn fixed_size_shows_and_takes_the_unit_picked_on_its_fields() {
     let o = &h.state().ui.tool_options;
     assert_eq!(o.marquee_unit, "mm");
     assert_eq!((o.marquee_width, o.marquee_height), (100.0, 50.0), "the size itself stays in pixels");
-    assert!(has(&h, 10.0) && has(&h, 5.0), "100 x 50 px at 254 ppi is 10 x 5 mm");
+    assert!(has(&h, 10.0) && has(&h, 50.0), "100 px at 254 ppi is 10 mm; Height stays 50 px");
 
     // A number typed now is in mm.
     let field = h.query_all_by_role(Role::SpinButton).position(|n| n.accesskit_node().numeric_value() == Some(10.0)).unwrap();
@@ -804,7 +804,7 @@ fn fixed_size_shows_and_takes_the_unit_picked_on_its_fields() {
 
     // Entering and leaving a field without an edit keeps the pixels, even where the unit rounds
     // them (50 px at 254 ppi is 0.197 in, which reads back as 50.038 px).
-    h.query_all_by_role(Role::SpinButton).find(|n| n.accesskit_node().numeric_value() == Some(5.0)).unwrap().click_secondary();
+    h.query_all_by_role(Role::SpinButton).find(|n| n.accesskit_node().numeric_value() == Some(50.0)).unwrap().click_secondary();
     h.run_steps(3);
     h.get_by_label("Inches").click();
     h.run_steps(4);
@@ -813,7 +813,7 @@ fn fixed_size_shows_and_takes_the_unit_picked_on_its_fields() {
     h.run_steps(2);
     h.key_press(egui::Key::Enter);
     h.run_steps(3);
-    assert_eq!(h.state().ui.tool_options.marquee_unit, "inches");
+    assert_eq!(h.state().ui.tool_options.marquee_height_unit(), "inches");
     assert_eq!(h.state().ui.tool_options.marquee_height, 50.0);
 }
 
