@@ -112,7 +112,12 @@ fn fade_base(s: &Session) -> Option<std::sync::Arc<Document>> {
     let st = s.active()?;
     let current = st.history.row_id(st.history.past_len());
     let again = s.edit_state.fade.as_ref().is_some_and(|f| f.faded.is_some_and(|(id, _)| current == Some(id)));
-    if again { st.history.state(st.history.past_len().checked_sub(1)?) } else { Some(st.doc.clone()) }
+    if !again {
+        return Some(st.doc.clone());
+    }
+    // The document the earlier Fade was recorded over, which taking it back restores: in non-linear
+    // history an undone Fade can sit right before it in the list, so not simply the row before.
+    st.history.recorded_before().or_else(|| st.history.state(st.history.past_len().checked_sub(1)?))
 }
 
 fn fade_job(s: &Session, p: &Value) -> Result<FadeJob> {

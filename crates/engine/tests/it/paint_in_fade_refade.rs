@@ -130,3 +130,22 @@ fn a_failed_second_fade_keeps_the_first() {
     assert_eq!(s.active().unwrap().history.entries().iter().filter(|e| e.starts_with("Fade")).count(), 1);
 }
 
+/// CodeRabbit on #15094: with non-linear history, a Fade made after undoing another Fade has that
+/// undone Fade right before it in the list. Fading again (and its live preview) still blends over the
+/// Invert's result, not over the undone Fade's.
+#[test]
+fn fading_again_in_non_linear_history_blends_over_the_step() {
+    let mut once = inverted();
+    once.execute("edit.fade", json!({"opacity": 50, "mode": "normal"})).unwrap();
+    let mut s = inverted();
+    s.execute("history.options", json!({"allowNonLinearHistory": true})).unwrap();
+    s.execute("edit.fade", json!({"opacity": 37, "mode": "multiply"})).unwrap();
+    assert!(s.undo());
+    s.execute("edit.fade", json!({"opacity": 20, "mode": "normal"})).unwrap();
+    assert!(s.is_enabled("edit.fade"));
+    let doc = fade_preview(&s, &json!({"opacity": 50, "mode": "normal"})).unwrap().render().unwrap();
+    let p = photocraft_compose::flatten(&doc).into_px()[25 * 50 + 25].map(|v| (v * 255.0).round() as u8);
+    assert_eq!([p[0], p[1], p[2]], pixel(&once), "the preview blends over the Invert's result");
+    s.execute("edit.fade", json!({"opacity": 50, "mode": "normal"})).unwrap();
+    assert_eq!(pixel(&s), pixel(&once), "and so does the Fade");
+}
