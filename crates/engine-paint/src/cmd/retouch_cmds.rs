@@ -190,6 +190,9 @@ fn parse_brush(s: &Session, p: &Value, cmd: &str) -> Result<(Stroke, Option<Laye
         _ => (*s.tools.brush).clone(),
     };
     let mut brush = stroke_brush(&base, p);
+    if !crate::brush_cmds::has_smoothing(cmd) {
+        brush.smoothing.enabled = false;
+    }
     // The Eraser's Erase to History in Pencil or Block mode paints back through that hard tip.
     if flag(p, "eraseToHistory", false) && (flag(p, "pencil", false) || flag(p, "block", false)) {
         brush = crate::brush_cmds::pencil_shape(brush, p)?;

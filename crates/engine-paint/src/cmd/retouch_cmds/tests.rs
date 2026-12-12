@@ -3770,3 +3770,27 @@ fn content_aware_move_of_an_inverted_selection_fills_the_strip_it_vacates_at_the
     let stale = before.iter().zip(&after).filter(|(b, a)| b == a).count();
     assert!(stale * 4 < strip.len(), "the vacated strip is filled, not left as it was ({stale} of {} unchanged)", strip.len());
 }
+
+#[test]
+fn tools_without_smoothing_keep_the_corners_of_a_fast_stroke() {
+    // The Clone Stamp and the healing brushes have no Smoothing in the reference application: a
+    // fast zigzag keeps its corners even while the brush has Smoothing ticked at 0 %, which rounds
+    // them for the tools that have it (#2138).
+    let zigzag = json!([[10, 40], [30, 10], [50, 40], [70, 10], [90, 40]]);
+    let paint = |cmd: &str, smoothing: bool| {
+        let mut s = session(100, 50, 8, "rgb");
+        paint_layer(&mut s, texture);
+        s.execute("tools.setBrush", json!({"brush": {"smoothing": {"enabled": smoothing, "amount": 0.0}}})).unwrap();
+        let mut p = json!({"points": zigzag, "size": 4, "hardness": 100, "spacing": 10});
+        if cmd != "paint.patternStamp" {
+            p["offset"] = json!([3, 5]);
+        }
+        s.execute(cmd, p).unwrap();
+        (0..50).flat_map(|y| (0..100).map(move |x| (x, y))).map(|(x, y)| rgba(&s, x, y)).collect::<Vec<_>>()
+    };
+    for cmd in ["paint.cloneStamp", "paint.healingBrush"] {
+        assert!(paint(cmd, true) == paint(cmd, false), "{cmd}: Smoothing at 0 % changed the stroke");
+    }
+    // A tool with Smoothing rounds them, so the comparison sees the difference.
+    assert!(paint("paint.patternStamp", true) != paint("paint.patternStamp", false), "the Pattern Stamp rounds the corners");
+}

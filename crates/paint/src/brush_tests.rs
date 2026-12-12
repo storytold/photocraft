@@ -945,7 +945,9 @@ fn smoothing_modes() {
     for p in [a, b, c, d] {
         s.push(p, &mut out);
     }
-    assert!(out.last().unwrap().x > 99.0, "{}", out.last().unwrap().x);
+    // One catch-up step every 50 ms: after 2 s most of the way there, still easing in (measured
+    // at 50 %: 165 px behind at release, 16 px after 2 s, #17732).
+    assert!(out.last().unwrap().x > 80.0, "{}", out.last().unwrap().x);
     let mut s = Smoother::new(&Smoothing { amount: 0.8, catch_up: false, catch_up_on_end: false, ..Default::default() }, 1.0);
     let mut out = Vec::new();
     for p in [a, b, c, d] {
@@ -1010,32 +1012,36 @@ fn smoothing_string_runs_from_the_lagging_brush_to_the_pointer() {
 }
 
 #[test]
-fn smoothing_pulls_by_time_not_by_how_often_the_device_reports() {
-    // The pointer jumps 100 px and is held there for 32 ms, reported at 1000 Hz or about 60 Hz.
-    let cfg = Smoothing { amount: 0.8, catch_up: true, catch_up_on_end: false, ..Default::default() };
-    let run = |interval: f64| {
+fn smoothing_steps_once_per_pen_sample_and_merges_fast_mouse_samples() {
+    // Measured in the reference application: a pen sample moves the brush the same share of the
+    // way whether samples come 8, 16 or 32 ms apart, towards the sample before it. Mouse moves
+    // that come faster than it reads them are merged, about one per frame (#17732).
+    let cfg = Smoothing { amount: 0.5, catch_up: false, catch_up_on_end: false, ..Default::default() };
+    let a = crate::dynamics::smoothing_pull(0.5);
+    let run = |interval: f64, pen: bool| {
         let mut s = Smoother::new(&cfg, 1.0);
         let mut out = Vec::new();
-        s.push(StrokePoint::new(0.0, 0.0, 1.0), &mut out);
-        let mut t = 0.0;
-        while t < 32.0 {
-            t += interval;
-            s.push(StrokePoint { time: t, ..StrokePoint::new(100.0, 0.0, 1.0) }, &mut out);
+        for i in 0..=10 {
+            let p = StrokePoint { time: f64::from(i) * interval, ..StrokePoint::new(f64::from(i) * 10.0, 0.0, 1.0) };
+            s.push(if pen { p } else { StrokePoint { pressure_present: false, ..p } }, &mut out);
         }
         out.last().map_or(0.0, |p| p.x)
     };
-    let (fast, slow) = (run(1.0), run(16.0));
-    // Two 16 ms steps of one step's pull `a`: 1 - (1 - a)² of the way.
-    let a = crate::dynamics::smoothing_pull(0.8);
-    assert!((slow - 100.0 * (1.0 - (1.0 - a).powi(2))).abs() < 1e-4, "{slow}");
-    assert!((fast - slow).abs() < 1e-4, "1000 Hz {fast} vs 60 Hz {slow}");
+    // Steps towards 0, 10, …, 90 px: the newest sample's step waits for the next report.
+    let want: f64 = (1..10).fold(0.0, |x, i| x + (f64::from(i) * 10.0 - x) * a);
+    for interval in [8.0, 16.0, 32.0] {
+        let got = run(interval, true);
+        assert!((got - want).abs() < 1e-9, "pen samples {interval} ms apart: {got}, want {want}");
+    }
+    assert!((run(16.0, false) - want).abs() < 1e-9, "a mouse at 60 Hz steps once per sample");
+    assert!(run(4.0, false) < want - 1.0, "a mouse at 250 Hz is merged, so the brush lags further");
     // Without timestamps each point is one step, as before.
     let mut s = Smoother::new(&cfg, 1.0);
     let mut out = Vec::new();
     for x in [0.0, 100.0] {
         s.push(StrokePoint::new(x, 0.0, 1.0), &mut out);
     }
-    assert!((out.last().map_or(0.0, |p| p.x) - 20.0).abs() < 1e-4);
+    assert!((out.last().map_or(0.0, |p| p.x) - 50.0).abs() < 1e-4);
 }
 
 #[test]
@@ -1096,7 +1102,7 @@ fn a_smoothed_brush_catches_up_with_a_pen_lifted_in_place() {
     assert!(out.last().unwrap().pressure > 0.5, "the brush trails in pressure: {:?}", out.last());
     assert!(s.lagging(), "a pose behind the pointer is still catching up");
     // Held long enough, the brush arrives and stops asking for time.
-    for i in 1..=200 {
+    for i in 1..=1000 {
         s.push(StrokePoint { time: 32.0 + f64::from(i) * 16.0, ..StrokePoint::new(50.0, 50.0, 0.0) }, &mut out);
     }
     assert!(!s.lagging(), "{:?}", out.last());
@@ -2182,9 +2188,11 @@ fn held(mut pts: Vec<StrokePoint>) -> Vec<StrokePoint> {
 }
 
 #[test]
-fn smoothing_rounds_the_corners_of_a_fast_stroke() {
-    // #2138: with Smoothing on, a fast curve is drawn as a curve, not a polygon through the
-    // pointer samples. Off, the samples are still joined by straight lines.
+fn smoothing_rounds_the_corners_of_a_fast_stroke_where_it_keeps_turning() {
+    // #2138: with Smoothing ticked, a fast curve is drawn as a curve, not a polygon through the
+    // pointer samples. Unticked, the samples are still joined by straight lines. Above 0 % the
+    // smoothed path is rounded where it keeps turning one way, as in the reference application,
+    // and a zigzag, turning left and right in turn, keeps its corners.
     let b = |enabled, amount, catch_up_on_end| BrushSettings {
         size: 10.0,
         spacing: 0.1,
@@ -2193,11 +2201,18 @@ fn smoothing_rounds_the_corners_of_a_fast_stroke() {
     };
     let polygon = sharpest_turn(&dabs_of(&b(false, 0.0, true), &fast_circle()));
     assert!(polygon > 25.0, "smoothing off keeps the corners ({polygon:.1}°)");
-    for amount in [0.0, 0.05, 0.2, 0.5] {
+    let zigzag: Vec<StrokePoint> =
+        (0..=8).map(|i| StrokePoint { time: f64::from(i) * 16.0, ..StrokePoint::new(f64::from(i) * 40.0, if i % 2 == 0 { 0.0 } else { 60.0 }, 1.0) }).collect();
+    for amount in [0.05, 0.2] {
+        let round = sharpest_turn(&dabs_of(&b(true, amount, false), &held(sparse_circle(50.0))));
+        assert!(round < 8.0, "Smoothing {amount}: the circle is rounded ({round:.1}°)");
+        let corners = sharpest_turn(&dabs_of(&b(true, amount, false), &zigzag));
+        assert!(corners > 20.0, "Smoothing {amount}: the zigzag keeps its corners ({corners:.1}°)");
+    }
+    {
+        let amount = 0.0;
         // Without the end catch-up, which jumps straight to the last pointer position. Samples
-        // still 41 px apart, but 50 ms: drawn in 96 ms, the circle is gone inside Smoothing's
-        // own lag at 20 % and up (#11888), which shrinks it to a loop that never goes round the
-        // centre. Then the pointer holds still and the brush catches up along its own path.
+        // 41 px apart, 50 ms; then the pointer holds still.
         let d = dabs_of(&b(true, amount, false), &held(sparse_circle(50.0)));
         // Net angle about the circle centre (100, 100), unwrapped per step.
         let swept: f64 = d
@@ -2227,8 +2242,7 @@ fn smoothing_rounds_the_corners_of_a_fast_stroke() {
 #[test]
 fn rounded_corners_keep_a_straight_stroke_straight_and_evenly_spaced() {
     let pts: Vec<_> = (0..=10).map(|i| StrokePoint { time: f64::from(i) * 8.0, ..StrokePoint::new(f64::from(i) * 20.0, 50.0, 1.0) }).collect();
-    // Catch-Up On Stroke End, so the brush lagging at 50 % (#11888) still reaches the end.
-    let on = BrushSettings { size: 10.0, spacing: 0.25, smoothing: Smoothing { amount: 0.5, catch_up_on_end: true, ..Default::default() }, ..brush() };
+    let on = BrushSettings { size: 10.0, spacing: 0.25, smoothing: Smoothing { amount: 0.0, ..Default::default() }, ..brush() };
     let d = dabs_of(&on, &pts);
     assert!(d.iter().all(|d| (d.center.y - 50.0).abs() < 1e-4), "dabs stay on the line");
     let gaps: Vec<f64> = d.windows(2).map(|w| w[1].center.x - w[0].center.x).collect();
@@ -2281,7 +2295,7 @@ fn rounded_corners_run_one_sample_behind_a_moving_pointer_and_catch_up_when_it_h
 #[test]
 fn rounded_corners_are_the_same_however_the_points_arrive() {
     // The live stroke feeds points in frame-sized batches; the commit feeds them all at once.
-    let b = BrushSettings { size: 10.0, spacing: 0.1, smoothing: Smoothing { amount: 0.4, ..Default::default() }, ..brush() };
+    let b = BrushSettings { size: 10.0, spacing: 0.1, smoothing: Smoothing { amount: 0.0, ..Default::default() }, ..brush() };
     let pts = fast_circle();
     let whole = dabs_of(&b, &pts);
     for chunk in [1, 2, 5] {
@@ -2310,7 +2324,7 @@ fn rounded_corners_do_not_replay_a_long_build_up_pause() {
         spacing: 0.25,
         build_up: true,
         build_up_rate: 20.0,
-        smoothing: Smoothing { enabled: smooth, amount: 0.05, ..Default::default() },
+        smoothing: Smoothing { enabled: smooth, amount: 0.0, ..Default::default() },
         ..brush()
     };
     let (off, on) = (dabs_of(&b(false), &pts).len(), dabs_of(&b(true), &pts).len());
@@ -2325,7 +2339,7 @@ fn build_up_accumulates_on_a_smoothed_hold() {
         flow: 0.05,
         size: 20.0,
         hardness: 1.0,
-        smoothing: Smoothing { enabled: true, amount: 0.05, catch_up: true, ..Default::default() },
+        smoothing: Smoothing { enabled: true, amount: 0.0, catch_up: true, ..Default::default() },
         ..brush()
     };
     let mut a = StrokePoint::new(50.0, 50.0, 1.0);
@@ -2337,7 +2351,7 @@ fn build_up_accumulates_on_a_smoothed_hold() {
 
 #[test]
 fn rounded_corners_survive_hostile_points() {
-    let b = BrushSettings { size: 10.0, spacing: 0.1, smoothing: Smoothing { amount: 0.5, ..Default::default() }, ..brush() };
+    let b = BrushSettings { size: 10.0, spacing: 0.1, smoothing: Smoothing { amount: 0.0, ..Default::default() }, ..brush() };
     let pts = [
         StrokePoint::new(0.0, 0.0, 1.0),
         StrokePoint::new(f64::NAN, 5.0, 1.0),
