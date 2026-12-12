@@ -309,6 +309,17 @@ fn deleting_an_action_does_not_rebind_named_calls_to_a_later_action() {
     assert_eq!(steps[2].params, json!({"if": "always", "then": "Target", "thenDeleted": true, "else": "Other"}));
 }
 
+#[test]
+fn a_marked_conditional_refuses_only_its_selected_deleted_branch() {
+    let mut s = crate::session();
+    s.actions_mut().list = list_of(vec![Action::new("Target", Vec::new()), Action::new("Other", Vec::new())]);
+    let step = |condition: &str| json!({"if": condition, "then": "Target", "thenDeleted": true, "else": "Other"});
+    let out = s.execute("actions.conditional", step("never")).unwrap();
+    assert_eq!(out["played"], "Other", "the surviving branch still plays: {out}");
+    let err = s.execute("actions.conditional", step("always")).unwrap_err().to_string();
+    assert!(err.contains("was deleted"), "a namesake does not stand in for the deleted branch: {err}");
+}
+
 fn translated_square(s: &mut Session, depth: u32) {
     s.execute("file.new", json!({"width": 20, "height": 8, "depth": depth, "background": "transparent"})).unwrap();
     s.edit("red square", |doc, _| {
