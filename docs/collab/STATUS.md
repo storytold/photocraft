@@ -29,6 +29,12 @@
 - Ветки: `collab/increment15-commit` `922076fdcb`, truth
   `collab/integration` `5609eae79f` (merge), запушены в форк. CI форка всё
   ещё 422 (Actions выключены) — вспомогательный гейт на agents, не замена CI.
+- Дрейф `origin/main` `f58d30c047` (4 коммита: окно документа, percent-slider)
+  тем же проходом сведён в truth `1b9767f0e8`; `.github` = `fork/main`
+  побайтно, конфликтов нет; `cargo fmt --all --check` и тесты adapter
+  (118) + web (44) после merge зелёные. При первом заходе диск хоста был
+  заполнен (`/` 100%): сняты `target/debug/incremental` всех проектов (71 ГБ),
+  это host/env, не результат кода.
 
 ## 5.36 — 2026-12-12 — PR #21782: блок craft-agents поднят до канона 4c019fabad68, agents=ok
 
@@ -994,9 +1000,8 @@
 
 ## Next session
 
-Truth `collab/integration` `5609eae79f` = `508b9d83cf` + merge
-`collab/increment15-commit` `922076fdcb`; `.github` побайтно `fork/main`.
-Гейт см. 5.37.
+Truth `collab/integration` `1b9767f0e8` = `5609eae79f` + merge `origin/main`
+`f58d30c047`; `.github` побайтно `fork/main`. Гейт см. 5.37.
 
 0. Commit больше не зависит от реплики-источника: owner просит сервер
    (`ClientMsg::Commit` → `CommitSink`), ответ — квитанция; fallback-байты идут
