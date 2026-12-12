@@ -590,6 +590,10 @@ pub(super) fn params_for(app: &mut PhotocraftApp, id: &str) -> Option<(Vec<Param
         }
         "file.export.colorLookupTables" => {
             let (_, _, name) = doc?;
+            // The document's checks come first: a refused document shows only the message (#13743).
+            if let Some(Err(msg)) = app.session.active().map(|st| photocraft_engine::file_cmds::color_lookup_check(&st.doc)) {
+                return Some(Err(msg));
+            }
             let base = stem(&name);
             // A selected adjustment is a common use case, but existing no-selection exports
             // continue to bake the entire visible stack. The scope remains explicit in the UI.
