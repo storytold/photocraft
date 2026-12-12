@@ -1854,6 +1854,32 @@ fn invalid_object_pressure_presence_rejects_the_whole_stroke_without_document_ch
 }
 
 #[test]
+fn light_pressure_brush_clear_matches_across_committed_and_live_symmetry() {
+    let mut s = session(128, 64);
+    s.execute("edit.fill", json!({"color": "#000000"})).unwrap();
+    s.execute("paint.setSymmetry", json!({"mode": "vertical", "center": [64, 32]})).unwrap();
+
+    let mut params = json!({
+        "points": [[24.5, 12.5, 0.01]], "size": 13, "mode": "clear", "smoothing": 0.0,
+        "brush": {"hardness": 1.0, "pressureSize": true}, "seed": 7
+    });
+    let mut live = LiveStroke::begin(&s, &params).unwrap();
+    live.push(&[StrokePoint::new(24.5, 52.5, 0.01)]).unwrap();
+    params["points"] = json!([[24.5, 12.5, 0.01], [24.5, 52.5, 0.01]]);
+    s.execute("paint.stroke", params).unwrap();
+
+    let committed = surface(&s);
+    let preview = live.doc.layer(s.active().unwrap().active_layer.unwrap()).unwrap().surface().unwrap();
+    let original = committed.rgba(24, 32)[3];
+    assert!(original < 0.75, "the original Clear stroke must reduce alpha at light pressure");
+    let mirrored = committed.rgba(103, 32)[3];
+    let alpha_step = 1.0 / 255.0 + f32::EPSILON;
+    assert!((mirrored - original).abs() <= alpha_step, "the mirrored Clear stroke left alpha {mirrored}, painted side {original}");
+    assert_eq!(committed.rgba(64, 32)[3], 1.0);
+    assert!(same_pixels(&committed, preview, Rect::new(0, 0, 128, 64)), "the standalone commit must match the live preview");
+}
+
+#[test]
 fn sampled_even_tip_symmetry_preserves_mirrored_geometry_in_live_and_committed_strokes() {
     for depth in [8, 16] {
         for mode in ["vertical", "horizontal", "dual"] {
