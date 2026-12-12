@@ -1610,7 +1610,8 @@ impl Session {
 
     /// Cancel job `id`: ordinary jobs stop at their next check, discard their result and leave
     /// the document unchanged; the document is unlocked at once. A batch finishes the current
-    /// input and reports outputs already written. False if no such job is running or it
+    /// input and reports outputs already written; a Data Sets as Files export finishes the set it
+    /// is writing and keeps the document until it stops. False if no such job is running or it
     /// can't be cancelled (see [`Self::try_cancel_job`]).
     pub fn cancel_job(&mut self, id: JobId) -> bool {
         self.try_cancel_job(id).is_ok()
@@ -1620,8 +1621,11 @@ impl Session {
     pub fn try_cancel_job(&mut self, id: JobId) -> std::result::Result<(), CancelRefused> {
         let Some(i) = self.jobs.running.iter().position(|r| r.id == id) else { return Err(CancelRefused::NotRunning) };
         // Earlier batch outputs are already on disk. Let the worker stop after its current
-        // input and return the completed and skipped lists.
-        if reports_partial(&self.jobs.running[i].command) {
+        // input and return the completed and skipped lists. A Data Sets as Files export (#13768)
+        // stops the same way, at its next set: until then it keeps the document held and stays
+        // the active job, so no newer export to the same folder starts while it can still write.
+        let command = self.jobs.running[i].command.as_str();
+        if reports_partial(command) || command == "file.export.dataSetsAsFiles" {
             return if self.jobs.running[i].ctx.cancel_if_running() { Ok(()) } else { Err(CancelRefused::Finishing) };
         }
         // A print worker can already have handed the job to the OS. Discarding its result
@@ -1747,6 +1751,13 @@ impl Session {
 
     /// Why command `id` can't run now because of a background job (None = no conflict).
     pub(crate) fn job_conflict(&self, id: &str, journal: bool) -> Option<String> {
+        // Data Sets as Files runs one at a time across documents: a form's run and its resumed run each find their
+        // journal step by its parameters once the job ends, so no other export may journal a step between.
+        if id == "file.export.dataSetsAsFiles"
+            && let Some(other) = self.jobs.running.iter().find(|r| r.command == id)
+        {
+            return Some(format!("“{}” is still running; wait for it to finish or cancel it (Esc)", other.label));
+        }
         if !journal || independent_of_document(id) {
             return None;
         }

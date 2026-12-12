@@ -1600,11 +1600,52 @@ pub(crate) fn data_sets_run(app: &mut PhotocraftApp, ctx: &egui::Context, mut re
     let params = crate::dialogs::filter_dialog::command_params(DATA_SETS, &result.fields);
     let journal = app.session.journal.len();
     let outcome = crate::dialogs::filter_dialog::run_command(app, ctx, DATA_SETS, result);
-    keep_prompt_params_out_of_the_journal(app, journal, false);
+    data_sets_ran(app, outcome, DataSetsRun { doc, params, skipped: Vec::new(), journal, resumed: None });
+}
+
+/// One run of the export, from the form or from Yes: what its end needs to go on. The document it ran on, its
+/// parameters, the sets skipped so far, where the journal stood when it started, and whether it resumed an export.
+pub(crate) struct DataSetsRun {
+    doc: Option<photocraft_doc::DocId>,
+    params: Value,
+    skipped: Vec<String>,
+    journal: usize,
+    /// The set a run after Yes resumed at; `None` for the form's run.
+    resumed: Option<usize>,
+}
+
+/// After a run was started: run in the background (the app's own runs), its reply is pending, so the run waits for the
+/// job's end ([`data_sets_job_ended`]); run inline, it goes on at once.
+fn data_sets_ran(app: &mut PhotocraftApp, outcome: Result<Value, String>, run: DataSetsRun) {
+    if outcome.as_ref().is_ok_and(|reply| reply.get("pending") == Some(&Value::Bool(true)))
+        && let Some(job) = app.jobs.last_started
+    {
+        app.jobs.data_sets.push((job, run));
+        return;
+    }
+    if outcome.is_ok() {
+        keep_prompt_params_out_of_the_journal(app, run.journal, run.resumed);
+    }
     match outcome {
-        Ok(reply) => data_sets_went_on(app, doc, params, Vec::new(), &reply),
+        Ok(reply) => data_sets_went_on(app, run.doc, run.params, run.skipped, &reply),
         Err(error) => crate::notices::error(app, error),
     }
+}
+
+/// The end of the export job a run waits on ([`data_sets_ran`]): its step, journaled as the job ended, leaves out the
+/// question's parameters, and a set it stopped at asks Yes / No, as after an inline run. `false` for any other job, and
+/// for a failed or cancelled export, which ends as any job does.
+pub(crate) fn data_sets_job_ended(app: &mut PhotocraftApp, e: &photocraft_engine::jobs::JobEvent) -> bool {
+    let Some(at) = app.jobs.data_sets.iter().position(|(job, _)| *job == e.id) else { return false };
+    let (_, run) = app.jobs.data_sets.remove(at);
+    // A failed or cancelled export journals no step, so there is nothing of its own to clean.
+    let photocraft_engine::jobs::JobOutcome::Done(reply) = &e.outcome else { return false };
+    keep_prompt_params_out_of_the_journal(app, run.journal, run.resumed);
+    app.sync_views();
+    app.ui.status.clone_from(&e.label);
+    app.ui.status_error = false;
+    data_sets_went_on(app, run.doc, run.params, run.skipped, reply);
+    true
 }
 
 /// `missingImage` and `start` belong to the question this form asks, not to the export: a recorded step
@@ -1612,27 +1653,27 @@ pub(crate) fn data_sets_run(app: &mut PhotocraftApp, ctx: &egui::Context, mut re
 /// or write from a position chosen for another document. The step the form ran loses `missingImage`
 /// (a playback is the plain export, and a missing image is an error again); the resumed run after Yes
 /// (`resumed`) is part of the same export, so its step is not recorded at all.
-fn keep_prompt_params_out_of_the_journal(app: &mut PhotocraftApp, from: usize, resumed: bool) {
+pub(crate) fn keep_prompt_params_out_of_the_journal(app: &mut PhotocraftApp, from: usize, resumed: Option<usize>) {
+    // The run's own step: the newest export step since the run started that still carries the question's parameters
+    // as this run sent them (`missingImage: "stop"`, and `start` at the set a resumed run went on from). A background
+    // export journals its step as its job ends; Data Sets as Files runs one at a time across documents
+    // (`Session::job_conflict`), so no other export journals between this run's start and its end, and an older
+    // export's step before `from` is never touched.
+    let own = |params: &Value| {
+        params.get("missingImage") == Some(&json!("stop"))
+            && match resumed {
+                Some(at) => params.get("start") == Some(&json!(at)),
+                None => params.get("start").is_none(),
+            }
+    };
     let journal = &mut app.session.journal;
-    if journal.len() <= from {
+    let Some(at) = journal.iter().enumerate().skip(from).rev().find(|(_, (id, params))| id == DATA_SETS && own(params)).map(|(at, _)| at) else {
         return;
-    }
-    if resumed {
-        let mut index = 0;
-        journal.retain(|(id, _)| {
-            let keep = index < from || id != DATA_SETS;
-            index += 1;
-            keep
-        });
-        return;
-    }
-    for (id, params) in journal.iter_mut().skip(from) {
-        if id == DATA_SETS
-            && let Some(map) = params.as_object_mut()
-        {
-            map.remove("missingImage");
-            map.remove("start");
-        }
+    };
+    if resumed.is_some() {
+        journal.remove(at);
+    } else if let Some(map) = journal[at].1.as_object_mut() {
+        map.remove("missingImage");
     }
 }
 
@@ -1744,11 +1785,7 @@ pub(crate) fn data_sets_answer(app: &mut PhotocraftApp, _ctx: &egui::Context, an
         Some(doc) => app.with_document(doc, run),
         None => run(app),
     };
-    keep_prompt_params_out_of_the_journal(app, journal, true);
-    match outcome {
-        Ok(reply) => data_sets_went_on(app, pending.doc, pending.params, pending.skipped, &reply),
-        Err(error) => crate::notices::error(app, error),
-    }
+    data_sets_ran(app, outcome, DataSetsRun { doc: pending.doc, params: pending.params, skipped: pending.skipped, journal, resumed: Some(pending.resume) });
     true
 }
 
