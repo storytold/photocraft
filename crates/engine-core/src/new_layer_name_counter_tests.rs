@@ -90,8 +90,7 @@ fn a_numbered_layer_inside_a_group_does_not_count() {
 fn layer_from_background_keeps_the_lowest_free_name() {
     let mut s = crate::session();
     s.execute("file.new", json!({"width": 400, "height": 300})).unwrap();
-    let bg = doc(&s).layers[0].id;
     s.execute("layer.new.layer", json!({ "name": "Layer 7" })).unwrap();
-    s.execute("layer.new.layerFromBackground", json!({})).unwrap();
-    assert_eq!(doc(&s).layer(bg).unwrap().name, "Layer 0", "the highest Layer N does not move this command's counter");
+    let converted = LayerId(s.execute("layer.new.layerFromBackground", json!({})).unwrap()["layer"].as_u64().unwrap());
+    assert_eq!(doc(&s).layer(converted).unwrap().name, "Layer 0", "the highest Layer N does not move this command's counter");
 }

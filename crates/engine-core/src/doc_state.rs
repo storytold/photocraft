@@ -1,5 +1,25 @@
 use super::{Arc, Document, History, LayerId, LayerTarget, channel_cmds, float_cmds, history_cmds, symmetry_cmds};
 
+/// The ⌥-click solo state: the layer shown alone and every layer's visibility before.
+pub type ShowOnly = (LayerId, Vec<(LayerId, bool)>);
+
+/// A history step that renamed the layer the saved solo state names (`extra_cmds::retarget_show_only_in_step`).
+#[derive(Debug, Clone, craft_ui_macros::PlainData)]
+pub(crate) struct SoloStep {
+    /// The ids of the history states the step started from and made.
+    pub start: u64,
+    pub end: u64,
+    /// The saved solo state before the step and the one it left.
+    pub before: Option<ShowOnly>,
+    pub after: Option<ShowOnly>,
+    /// The id the step renamed, and the one it gave.
+    pub from: LayerId,
+    pub to: LayerId,
+    /// Whether the layer was visible before the step (under `from`) and right after it (under `to`), so undo and redo
+    /// can tell a later, unrecorded visibility change from the step's own.
+    pub shown: (Option<bool>, Option<bool>),
+}
+
 /// Per-document editing state. Plain data: the session holds each in a `Tracked`, whose revision moves with every
 /// write, view state included.
 #[derive(Clone, Debug, craft_ui_macros::PlainData)]
@@ -57,7 +77,11 @@ pub struct DocState {
     pub fx_collapsed: Vec<LayerId>,
     /// ⌥-click on a layer's eye (`layer.showOnly`): the layer shown alone and every layer's
     /// visibility before, so the next ⌥-click restores it (view state, not history).
-    pub show_only: Option<(LayerId, Vec<(LayerId, bool)>)>,
+    pub show_only: Option<ShowOnly>,
+    /// The saved solo state undo and redo bring back across a conversion that renames the layer it names
+    /// (`extra_cmds::retarget_show_only_in_step`): the ids of the history states the step started from and made, the
+    /// state before it and the one it left, and the layer id it renamed. View state, not history.
+    pub(crate) undo_show_only: Vec<SoloStep>,
     /// A floating selection (`select.float`): the cut piece and where it floats, until dropped
     /// (view state: the document is unchanged until `select.drop`).
     pub floating: Option<float_cmds::Floating>,
@@ -101,6 +125,10 @@ pub struct DocState {
     /// type layer keeps such a name although it looks like a copy's ("Title copy 2"), while a
     /// name Duplicate Layer made still follows the text (#9023). Kept for the session only.
     pub(crate) typed_names: std::collections::HashMap<LayerId, String>,
+    /// The id the Background had when Layer > New > Layer from Background turned it into a layer with a new id
+    /// (#12621). The next Layer > New > Background from Layer gives the new Background that id, so a History Brush
+    /// source from before both steps finds the Background again (#17804). Kept for the session only.
+    pub(crate) former_background: Option<LayerId>,
     /// The count of steps whose damage was not empty: pixel thumbnails (the Channels panel's composite and colour
     /// rows) change only when it moves, so a selection-only or view-only step keeps them. Written only by
     /// `Session::dispatch` and the job apply path.
@@ -192,6 +220,7 @@ impl DocState {
             symmetry_hidden: false,
             fx_collapsed: Vec::new(),
             show_only: None,
+            undo_show_only: Vec::new(),
             floating: None,
             color_samplers: Vec::new(),
             mask_overlay,
@@ -206,6 +235,7 @@ impl DocState {
             // `add_document` clears it when Automatically Create First Snapshot is off.
             open_snapshot: Some(0),
             typed_names: Default::default(),
+            former_background: None,
             pixel_revision: 0,
         }
     }
