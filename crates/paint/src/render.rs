@@ -1697,6 +1697,15 @@ impl StrokeRenderer {
                         if k <= 0.0 {
                             continue;
                         }
+                        if b.threshold_opacity {
+                            // A 50 % switch (#17557) on the dab and its opacity: all or nothing,
+                            // never a blend. The selection's coverage still scales the result as
+                            // at 100 %, so a feathered edge paints the same at 50 % as at 100 %.
+                            if m * opacity < 0.5 {
+                                continue;
+                            }
+                            k = s.min(1.0);
+                        }
                         if b.mode == BlendMode::Dissolve {
                             k = if hash2(x, y, b.seed) < k { 1.0 } else { 0.0 };
                             if k == 0.0 {
