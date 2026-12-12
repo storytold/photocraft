@@ -1,7 +1,9 @@
 //! Session-only Learn pane. The body reserves its column before laying out the workspace.
 
 use craft::behavior::IconId;
-use craft::ui::primitives::{AppIcons, register_app_icons};
+use craft::ui::contract::Show as _;
+use craft::ui::display::Icon;
+use craft::ui::primitives::{AppIcons, IconSpec, register_app_icons};
 use egui::{Context, Id, Panel, ScrollArea, Ui};
 use serde_json::{Value, json};
 
@@ -32,7 +34,7 @@ struct State {
 }
 
 fn key() -> Id {
-    Id::new("photocraft.learn.pane")
+    Id::unique("photocraft.learn.pane")
 }
 
 fn state(ctx: &Context) -> State {
@@ -147,9 +149,7 @@ fn draw(ui: &mut Ui, view: &mut State) {
             for (index, skill) in skills().iter().enumerate() {
                 ui.push_id(index, |ui| {
                     ui.horizontal(|ui| {
-                        let icon = craft::ui::primitives::IconSpec::svg(IconId::new(skill.icon));
-                        use craft::ui::contract::Show as _;
-                        craft::ui::primitives::Icon::new(icon).show(ui);
+                        Icon::new(IconSpec::svg(IconId::new(skill.icon))).show(ui);
                         if ui.button(skill.title.as_str()).clicked() {
                             view.skill = Some(index);
                         }
