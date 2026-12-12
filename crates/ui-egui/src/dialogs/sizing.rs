@@ -206,6 +206,12 @@ fn seed(app: &mut PhotocraftApp, id: DialogId, image: bool, params: &Value) {
     }
 }
 
+#[derive(Clone, Copy)]
+pub(crate) struct CanvasPercent {
+    entered: [f64; 2],
+    shown: [f64; 2],
+}
+
 /// The form keeps only the last typed value. On editing the other row it displays
 /// the first as a percentage of rounded pixels. Keep the original input while it
 /// still explains that readout, including a zero or negative input clamped to 1 px.
@@ -221,22 +227,27 @@ pub(crate) fn remember_canvas_fields(app: &mut PhotocraftApp, id: DialogId, edit
             return None;
         }
         let size = app.session.active()?.doc.size;
+        let shown = [fields["width"].as_f64()?, fields["height"].as_f64()?];
         let axis = |name: &str, index: usize, extent: u32| {
-            let shown = fields[name].as_f64()?;
             let extent = f64::from(extent);
-            if edited != Some(name)
-                && let Some(previous) = app.canvas_size_percent
-            {
-                let pixels = (previous[index] * extent / 100.0).round().clamp(1.0, f64::from(photocraft_format::MAX_CANVAS_SIDE));
-                if shown == pixels / extent * 100.0 {
-                    return Some(previous[index]);
+            let value = shown[index];
+            if let Some(previous) = app.canvas_size_percent {
+                // A change to just this row is a new edit, even if the new input
+                // happens to equal the pixel-rounded form of its previous value.
+                let other = 1 - index;
+                let changed_here = edited.map_or_else(|| value != previous.shown[index] && shown[other] == previous.shown[other], |field| field == name);
+                if !changed_here {
+                    let pixels = (previous.entered[index] * extent / 100.0).round().clamp(1.0, f64::from(photocraft_format::MAX_CANVAS_SIDE));
+                    if value == pixels / extent * 100.0 {
+                        return previous.entered[index];
+                    }
                 }
             }
             // The command requires positive percentages. This produces one pixel even
             // at the maximum supported size and clamps to one on every smaller canvas.
-            Some(if shown > 0.0 { shown } else { 100.0 / f64::from(photocraft_format::MAX_CANVAS_SIDE) })
+            if value > 0.0 { value } else { 100.0 / f64::from(photocraft_format::MAX_CANVAS_SIDE) }
         };
-        Some([axis("width", 0, size.width)?, axis("height", 1, size.height)?])
+        Some(CanvasPercent { entered: [axis("width", 0, size.width), axis("height", 1, size.height)], shown })
     });
 }
 
@@ -296,7 +307,7 @@ fn image_params(app: &PhotocraftApp, r: &ImageSizeResult) -> Value {
 }
 
 /// The `image.canvasSize` parameters of a result: the size is absolute.
-fn canvas_params(r: &CanvasSizeResult, percent: Option<[f64; 2]>) -> Value {
+fn canvas_params(r: &CanvasSizeResult, percent: Option<CanvasPercent>) -> Value {
     let mut params = json!({
         "width": r.size.width,
         "height": r.size.height,
@@ -304,7 +315,7 @@ fn canvas_params(r: &CanvasSizeResult, percent: Option<[f64; 2]>) -> Value {
         "anchor": anchor_key(r.anchor),
         "extensionColor": extension_param(&r.extension),
     });
-    if let Some([width, height]) = percent {
+    if let Some(CanvasPercent { entered: [width, height], .. }) = percent {
         params["units"] = json!("percent");
         params["width"] = json!(width);
         params["height"] = json!(height);

@@ -281,3 +281,30 @@ fn canvas_size_automation_retains_the_first_field_across_edits_to_the_other_row(
         assert_eq!(doc_size(&other), photocraft_doc::Size::new(75, 1));
     }
 }
+
+#[test]
+fn canvas_size_accepts_an_explicit_edit_equal_to_the_previous_rounded_readout() {
+    let mut app = app_with(2, 20, 72);
+    app.run("actions.record", json!({"name":"Resize"})).unwrap();
+    let id = open_with(&mut app, CANVAS_COMMAND, &json!({"units":"percent"})).unwrap();
+    let ctx = app.ctx().clone();
+    for value in [125, 150] {
+        set(&mut app, id, "width", json!(value));
+        take(&mut app, &ctx);
+    }
+    confirm_by_id(&mut app, id);
+    app.run("actions.stop", json!({})).unwrap();
+    let action = app.session.actions().list.action(0).unwrap();
+    let step = action.steps.iter().find(|step| step.command == CANVAS_COMMAND).unwrap();
+    let mut other = app_with(400, 20, 72);
+    other.run(CANVAS_COMMAND, step.params.clone()).unwrap();
+    assert_eq!(doc_size(&other), photocraft_doc::Size::new(600, 20));
+}
+
+#[test]
+fn canvas_size_percent_confirm_rounds_half_pixels_as_the_dialog_does() {
+    let mut app = app_with(29, 29, 72);
+    let id = open_with(&mut app, CANVAS_COMMAND, &json!({"units":"percent","width":50,"height":50})).unwrap();
+    confirm_by_id(&mut app, id);
+    assert_eq!(doc_size(&app), photocraft_doc::Size::new(15, 15));
+}
