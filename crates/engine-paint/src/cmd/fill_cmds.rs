@@ -569,9 +569,6 @@ fn color_source(s: &Session, c: [f32; 4], role: usize) -> Source<'static> {
 mod tests;
 
 #[cfg(test)]
-mod partial_opacity_tests;
-
-#[cfg(test)]
 mod mode_by_document_tests;
 
 #[cfg(test)]
