@@ -52,3 +52,27 @@ fn the_canvas_preview_paints_a_saved_pattern_at_full_size() {
     assert!(used.width > held.width, "the preview paints the full pattern, not the library's small copy");
     assert!(app.session.active().unwrap().doc.patterns.iter().all(|p| p.id != pattern), "the document is untouched");
 }
+
+#[test]
+fn a_saved_pattern_named_after_another_ones_id_does_not_stand_in_for_it() {
+    let (mut app, pattern) = app_with_saved_pattern();
+    // A second saved pattern whose name is the first one's id, ahead of it in the library: the overlay names the
+    // first by its id, which the command resolves before any name.
+    let backend = MemBackend::default();
+    let mut other = session_on(&backend);
+    other.execute("file.new", json!({"width": 260, "height": 180})).unwrap();
+    other.execute("edit.definePattern", json!({"name": "Other"})).unwrap();
+    let mut decoy = other.patterns.items.iter().find(|p| p.name == "Other").unwrap().clone();
+    decoy.id = format!("{pattern}-decoy");
+    decoy.name = pattern.clone();
+    app.session.patterns.stored.insert(decoy.id.clone(), (260, 180));
+    app.session.patterns.items.insert(0, decoy);
+
+    let dialog = open(&mut app, Some(EffectKind::PatternOverlay.key())).unwrap();
+    let overlay = first_of(&app, dialog, EffectKind::PatternOverlay);
+    edit(&mut app, dialog, |d| d.set_param(overlay, "pattern", StyleValue::Text(pattern.clone())));
+    let (shown, _) = preview_document(&app).expect("the preview renders with the saved pattern");
+    let used = shown.patterns.iter().find(|p| p.id == pattern).expect("the preview document holds the named pattern");
+    let held = app.session.patterns.items.iter().find(|p| p.id == pattern).unwrap();
+    assert!(used.width > held.width, "the named pattern is read in full, not the one named after its id");
+}

@@ -1302,7 +1302,12 @@ fn scratch_patterns(session: &Session, style: &LayerStyle) -> PatternLibrary {
         _ => None,
     });
     for key in keys {
-        let Some(at) = library.items.iter().position(|p| library.stored.contains_key(&p.id) && (p.id == key || p.name == key)) else { continue };
+        // The pattern the command resolves `key` to (ids before names), when it is saved.
+        let Some(id) = photocraft_doc::pattern::find(&library.items, key, key).map(|p| p.id.clone()) else { continue };
+        if !library.stored.contains_key(&id) {
+            continue;
+        }
+        let Some(at) = library.items.iter().position(|p| p.id == id) else { continue };
         if let Ok(full) = photocraft_engine::pattern_cmds::full(session, &library.items[at]) {
             library.stored.remove(&full.id);
             library.items[at] = full;
