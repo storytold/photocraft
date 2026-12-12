@@ -15,7 +15,7 @@ use std::sync::Arc;
 
 use craft::behavior::{CursorBadge, EditEvent, IconId, Mixed};
 use craft::cms::lutfile::write_cube;
-use craft::cms::{ColorSpace, TransformOptions};
+use craft::cms::{Builtin, ColorSpace, TransformOptions};
 use craft::color_ui::ui::{LutChoice, LutPicker, LutPickerOutput};
 use craft::imaging::ui::color_range::{ColorSamples, SampleSign, SampleTool};
 use craft::keymap::Mods;
@@ -29,9 +29,10 @@ use craft::ui::layout_components::Row;
 use craft::ui::patterns::form_dialogs::{DialogFields, FieldValue, HostedParamDialog, Param, ParamKind};
 use craft::ui::pickers::Select;
 use craft::ui::primitives::IconSpec;
-use craft::ui::runtime::env::Label;
+use craft::ui::runtime::env::{Env, Label, UnitKind};
 use craft::ui::runtime::requests::EyedropperRequest;
 use craft::ui::style::TypeRole;
+use craft::ui::text::NumberField;
 use photocraft_color::ColorMode;
 use photocraft_doc::Document;
 use photocraft_engine::installed_profiles::InstalledProfile;
@@ -73,6 +74,7 @@ pub(crate) fn custom_rows(app: &mut PhotocraftApp, command: &str, params: &mut V
         COLOR_LOOKUP => color_lookup(app, params),
         REPLACE_COLOR => replace_color(app, params),
         RADIAL_BLUR => radial_blur(params),
+        "edit.colorSettings" => color_settings_gray_spot(params),
         HDR_TONING => hdr_toning(params),
         _ if crate::blur_pins::handles(command) => {
             if let Some((kind, bounds, start)) = crate::blur_pins::initial(app, command) {
@@ -248,6 +250,89 @@ pub(crate) fn lens_blur_channels(app: &PhotocraftApp, fields: &mut DialogFields)
     } else if source.as_deref().is_some_and(|s| s == "channel" || channel_of_choice(s).is_some()) {
         fields.set("depthMap", "none");
     }
+}
+
+// --- Color Settings: Gray and Spot -----------------------------------------------------------------------------
+
+/// Only these two working-space controls change; retain the installed profiles already appended by params().
+fn color_settings_gray_spot(params: &mut [Param]) {
+    if let Some(gray) = row(params, "workingGray")
+        && let ParamKind::Choice { options, .. } = &mut gray.kind
+    {
+        let installed: Vec<_> = options.iter().filter(|(id, _)| is_installed_id(id)).cloned().collect();
+        *options = Builtin::GRAY_WORKING_SPACES.into_iter().map(|b| (b.id().to_owned(), Label::from(b.description()))).chain(installed).collect();
+    }
+    if let Some(spot) = row(params, "spotDotGain") {
+        *spot = spot_dot_gain_row(spot.label.clone());
+    }
+}
+
+const SPOT_GAINS: [f64; 5] = [10.0, 15.0, 20.0, 25.0, 30.0];
+const SPOT_GAIN: &str = "spotDotGain";
+/// The value at which the user chose to edit a preset numerically in this dialog.
+const SPOT_CUSTOM_EDIT: &str = "__spotCustomEdit";
+
+/// Keep one numeric setting, with presets and an inline field for a custom value.
+fn spot_dot_gain_row(label: Label) -> Param {
+    let name = label.clone();
+    Param::custom(SPOT_GAIN, label, move |ui, fields, _| {
+        let gain = fields.number(SPOT_GAIN).filter(|g| g.is_finite() && (0.0..=49.0).contains(g)).unwrap_or(20.0);
+        let custom = !SPOT_GAINS.contains(&gain) || fields.number(SPOT_CUSTOM_EDIT) == Some(gain);
+        let env = Env::of(ui);
+        let units = env.units();
+        let custom_name = if custom {
+            let text = units.text(UnitKind::Percent, gain, 0..=12);
+            Label::from(crate::i18n::fmt(tl!("Custom ({value})"), &[("value", &text)]))
+        } else {
+            Label::from(tl!("Custom"))
+        };
+        let mut entries = vec![Entry::new(None, custom_name)];
+        entries.extend(
+            SPOT_GAINS.into_iter().map(|g| Entry::new(Some(g), Label::from(crate::i18n::fmt(tl!("Dot Gain {value}"), &[("value", &units.percent(g))])))),
+        );
+        ui.vertical(|ui| {
+            let out = Select::new(name.clone(), Bind::given((!custom).then_some(gain)), &entries).show(ui);
+            let edit_custom = match out.value().copied() {
+                Some(Some(preset)) => {
+                    fields.set(SPOT_GAIN, preset);
+                    fields.remove(SPOT_CUSTOM_EDIT);
+                    false
+                }
+                Some(None) => {
+                    fields.set(SPOT_CUSTOM_EDIT, gain);
+                    true
+                }
+                None => custom,
+            };
+            if !edit_custom {
+                return out.response().clone();
+            }
+            let number = NumberField::new(tl!("Spot Dot Gain"), Bind::given(Some(gain)))
+                .range(0.0..=49.0)
+                .unit_kind(UnitKind::Percent)
+                .max_decimals(12)
+                .select_on_focus()
+                .show(ui);
+            if let Some(alert) = number.out_of_range {
+                super::color_settings_presets::queue_range_alert(ui, alert);
+            }
+            if let Some(value) = number.edit.value().copied().flatten().filter(|g| (0.0..=49.0).contains(g)) {
+                fields.set(SPOT_GAIN, value);
+                fields.set(SPOT_CUSTOM_EDIT, value);
+            }
+            out.response().clone().union(number.edit.response)
+        })
+        .inner
+    })
+    .opens_with(20.0)
+    .on_set(set_spot_dot_gain)
+}
+
+fn set_spot_dot_gain(fields: &mut DialogFields, key: &str, value: Value) -> Result<(), String> {
+    let gain = value.as_f64().filter(|g| g.is_finite() && (0.0..=49.0).contains(g)).ok_or_else(|| "spotDotGain must be a number in 0..49".to_string())?;
+    fields.set(key, gain);
+    fields.remove(SPOT_CUSTOM_EDIT);
+    Ok(())
 }
 
 // --- Installed profiles ----------------------------------------------------------------------------------------
@@ -673,4 +758,159 @@ fn radial_blur(params: &mut Vec<Param>) {
     // is a fraction: the row opens at the middle, [50, 50], and `centerX`/`centerY` are fractions (dialogs-w24 scales).
     let centre = Param::new("center", Label::from(tl!("Center")), ParamKind::point([50.0, 50.0])).visible_when("method", "zoom");
     params.insert(at.min(params.len()), centre);
+}
+
+#[cfg(test)]
+mod color_settings_gray_spot_list_tests {
+    use super::*;
+    use craft::ui::patterns::form_dialogs::{ParamDialog, set_param_field};
+    use craft::ui::testing::Fixture;
+    use std::{cell::RefCell, rc::Rc};
+
+    #[test]
+    fn gray_builtins_use_descriptions_in_working_space_order() {
+        let mut params = vec![Param::new("workingGray", "Gray", ParamKind::choice(vec![], Some("dot-gain-20-compat".into())))];
+        color_settings_gray_spot(&mut params);
+        let ParamKind::Choice { options, default, .. } = &params[0].kind else { panic!("Gray remains a choice") };
+        assert_eq!(default.as_deref(), Some("dot-gain-20-compat"));
+        assert_eq!(options.len(), 8);
+        for ((id, label), builtin) in options.iter().zip(Builtin::GRAY_WORKING_SPACES) {
+            assert_eq!(id, builtin.id());
+            assert_eq!(label.as_str(), builtin.description());
+        }
+    }
+
+    #[test]
+    fn gray_first_open_keeps_installed_profiles_after_builtins_without_duplication() {
+        let installed =
+            vec![("D:/Profiles/Studio Gray.ICC".to_owned(), Label::from("Studio Gray")), ("/profiles/press-gray.icm".to_owned(), Label::from("Press Gray"))];
+        let mut options = vec![("sgray".into(), Label::from("old builtin label"))];
+        options.extend(installed.clone());
+        // params() has already appended installed_choices before custom_rows is called.
+        let selected = installed[0].0.clone();
+        let mut params = vec![Param::new("workingGray", "Gray", ParamKind::choice(options, Some(selected.clone())))];
+        for _ in 0..2 {
+            color_settings_gray_spot(&mut params);
+            let ParamKind::Choice { options, default, .. } = &params[0].kind else { panic!("Gray remains a choice") };
+            assert_eq!(default.as_deref(), Some(selected.as_str()), "the installed selection is preserved");
+            assert_eq!(options.len(), Builtin::GRAY_WORKING_SPACES.len() + installed.len());
+            for ((id, label), builtin) in options.iter().zip(Builtin::GRAY_WORKING_SPACES) {
+                assert_eq!(id, builtin.id());
+                assert_eq!(label.as_str(), builtin.description());
+            }
+            for ((id, label), (path, description)) in options[Builtin::GRAY_WORKING_SPACES.len()..].iter().zip(&installed) {
+                assert_eq!(id, path);
+                assert_eq!(label.as_str(), description.as_str());
+            }
+        }
+    }
+
+    #[test]
+    fn spot_dropdown_keeps_a_custom_numeric_value_and_selects_presets_as_numbers() {
+        let values = Rc::new(RefCell::new(DialogFields::new()));
+        values.borrow_mut().set("spotDotGain", 12.5);
+        let shown = values.clone();
+        let mut fixture = Fixture::new(move |ui| {
+            ParamDialog::new("spot-list-test", "Color Settings", vec![spot_dot_gain_row("Spot".into())]).values(Bind::bound(&mut *shown.borrow_mut())).show(ui);
+        });
+        fixture.settle();
+        assert_eq!(values.borrow().number("spotDotGain"), Some(12.5));
+        assert!(fixture.texts().iter().any(|text| text.text == "Custom (12.5%)"));
+        let select = fixture.by_label("Spot").expect("Spot dropdown");
+        fixture.click(&select).settle();
+        for label in ["Dot Gain 10%", "Dot Gain 15%", "Dot Gain 20%", "Dot Gain 25%", "Dot Gain 30%", "Custom (12.5%)"] {
+            assert!(fixture.by_label(label).is_some(), "listed {label}");
+        }
+        let choice = fixture.by_label("Dot Gain 25%").unwrap();
+        fixture.click(&choice).settle();
+        assert_eq!(values.borrow().number("spotDotGain"), Some(25.0));
+        assert!(matches!(values.borrow().get("spotDotGain"), Some(FieldValue::Number(_))));
+    }
+
+    #[test]
+    fn spot_custom_editor_commits_a_new_gain_and_reopens_it() {
+        // Confirming the dialog changes the compositor's process-wide gain. Keep that change
+        // isolated from channel-preview tests, including under the plain Cargo test runner.
+        const CHILD: &str = "PHOTOCRAFT_CUSTOM_SPOT_TEST_CHILD";
+        if std::env::var_os(CHILD).is_none() {
+            let module = module_path!().split_once("::").unwrap().1;
+            let test = format!("{module}::spot_custom_editor_commits_a_new_gain_and_reopens_it");
+            let result = std::process::Command::new(std::env::current_exe().unwrap()).args(["--exact", &test, "--nocapture"]).env(CHILD, "1").output().unwrap();
+            let stdout = String::from_utf8_lossy(&result.stdout);
+            assert!(result.status.success() && stdout.contains("1 passed"), "{stdout}\n{}", String::from_utf8_lossy(&result.stderr));
+            return;
+        }
+
+        use egui::accesskit::Role;
+        use egui_kittest::Harness;
+        use egui_kittest::kittest::{NodeT, Queryable};
+        let app = PhotocraftApp::new(photocraft_engine::Session::new(), Default::default());
+        let mut h = Harness::builder()
+            .with_size(egui::vec2(1440.0, 1100.0))
+            .with_step_dt(1.0 / 60.0)
+            .with_context(app.ctx().clone())
+            .build_ui_state(|ui, app: &mut Box<PhotocraftApp>| crate::dialogs::run(app, ui), app);
+        PhotocraftApp::setup_context(&h.ctx, Default::default());
+        let ctx = h.ctx.clone();
+        let command = "edit.colorSettings";
+        crate::menus::invoke(h.state_mut(), &ctx, command, json!({})).unwrap();
+        h.run_steps(4);
+        let spot = h
+            .query_all_by_role(Role::ComboBox)
+            .find(|node| node.accesskit_node().label().is_some_and(|label| label.starts_with("Spot")))
+            .expect("Spot preset menu");
+        assert_eq!(spot.accesskit_node().value().as_deref(), Some("Dot Gain 20%"));
+        spot.click();
+        h.run_steps(3);
+        h.get_by_role_and_label(Role::ListBoxOption, "Custom").click();
+        h.run_steps(4);
+
+        let editor = "Spot Dot Gain";
+        h.get_by_role_and_label(Role::SpinButton, editor).click();
+        h.run_steps(2);
+        h.key_press_modifiers(egui::Modifiers::COMMAND, egui::Key::A);
+        h.run_steps(1);
+        let decimal = craft::i18n::Region::system().decimal.filter(|c| *c == ',').unwrap_or('.');
+        h.event(egui::Event::Text(format!("12{decimal}5")));
+        h.run_steps(1);
+        h.key_press(egui::Key::Tab);
+        h.run_steps(4);
+        assert_eq!(h.get_by_role_and_label(Role::SpinButton, editor).accesskit_node().numeric_value(), Some(12.5));
+        h.get_by_role_and_label(Role::Button, "OK").click();
+        h.run_steps(4);
+        assert!(h.state().framework.dialogs.open_dialogs().is_empty(), "OK confirms the dialog");
+        assert_eq!(h.state().session.color().settings.spot_dot_gain, 12.5);
+
+        crate::menus::invoke(h.state_mut(), &ctx, command, json!({})).unwrap();
+        h.run_steps(4);
+        assert_eq!(h.get_by_role_and_label(Role::SpinButton, editor).accesskit_node().numeric_value(), Some(12.5));
+
+        h.get_by_role_and_label(Role::SpinButton, editor).click();
+        h.run_steps(2);
+        h.key_press_modifiers(egui::Modifiers::COMMAND, egui::Key::A);
+        h.run_steps(1);
+        h.event(egui::Event::Text("60".into()));
+        h.run_steps(1);
+        h.key_press(egui::Key::Tab);
+        h.run_steps(4);
+        let alert = h.get_by_role_and_label(Role::AlertDialog, "Color Settings");
+        let description = alert.accesskit_node().description().unwrap_or_default();
+        assert!(description.contains("Closest value inserted"), "{description}");
+        assert!(description.contains("49"), "{description}");
+        alert.get_by_role_and_label(Role::Button, "OK").click();
+        h.run_steps(4);
+        assert_eq!(h.get_by_role_and_label(Role::SpinButton, editor).accesskit_node().numeric_value(), Some(49.0));
+    }
+
+    #[test]
+    fn spot_automation_stays_numeric_and_rejects_invalid_values() {
+        let params = vec![spot_dot_gain_row("Spot".into())];
+        let mut fields = DialogFields::new();
+        set_param_field(&params, &mut fields, "spotDotGain", json!(12.375)).unwrap();
+        assert_eq!(fields.number("spotDotGain"), Some(12.375));
+        for bad in [json!(-1), json!(50), json!("20"), json!(true), Value::Null] {
+            assert!(set_param_field(&params, &mut fields, "spotDotGain", bad).is_err());
+            assert_eq!(fields.number("spotDotGain"), Some(12.375));
+        }
+    }
 }
