@@ -1481,8 +1481,18 @@ fn brush_capture_working_bytes(doc: &photocraft_doc::Document, area: Rect, nativ
     let len = u64::from(area.width()).saturating_mul(u64::from(area.height()));
     let mask_bytes = doc.selection.as_ref().map_or(0, |sel| (sel.channels() as u64).saturating_mul(4));
     let band_rows = area.height().min(photocraft_compose::band_rows_for(area.width(), 0) as u32);
-    // Native conversion keeps combined layer coverage alongside its source sample scratch.
-    let band_pixel_bytes = if native_gray { 40 } else { 16 };
+    let band_pixel_bytes = if native_gray {
+        let rgba = std::mem::size_of::<[f32; 4]>() as u64;
+        let cmyka = std::mem::size_of::<[f32; 5]>() as u64;
+        let coverage = std::mem::size_of::<f32>() as u64;
+        let tile = photocraft_compose::RENDER_TILE as u32;
+        // The tile backdrop stays live while native samples and their projected RGBA are read.
+        // A tiled band also retains the separate output that receives the finished tiles.
+        let separate_band = if area.width() > tile || band_rows > tile { rgba } else { 0 };
+        2 * rgba + cmyka + coverage + separate_band
+    } else {
+        16
+    };
     let band_bytes = u64::from(area.width()).saturating_mul(u64::from(band_rows)).saturating_mul(band_pixel_bytes);
     len.saturating_mul(4u64.saturating_add(mask_bytes)).saturating_add(band_bytes)
 }
@@ -1567,11 +1577,7 @@ fn define_from_selection_with_renderer_budget(
     // A selection mask, when present, is a second buffer of the same size; it must fail gracefully too
     // (review of #5469), so read it through the fallible allocator.
     let sv = sel.map(|sel| crate::allocation::read_region(sel, area, "defining a brush from the selection")).transpose()?;
-    // Native captures already arrive as numeric working Gray. Keep RGB's inherited profile
-    // conversion and native Gray's channel behavior unchanged.
-    let gray = if !matches!(source_tip, TipSource::Composite) || native_gray || d.doc.mode == ColorMode::Grayscale {
-        None
-    } else {
+    let make_gray = || {
         // The compositor keeps RGB document encoding; other document models produce
         // the existing RGB numeric view (including the document-profile CMYK conversion).
         let source = if d.doc.mode == ColorMode::Rgb {
@@ -1587,8 +1593,10 @@ fn define_from_selection_with_renderer_budget(
             (std::sync::Arc::new(craft_cms::Builtin::SGray.profile().clone()), craft_cms::Intent::RelativeColorimetric, true)
         };
         let options = craft_cms::TransformOptions { intent, bpc, ..Default::default() };
-        Some(craft_cms::cached(&source, &destination, options).map_err(|e| bad(cmd, format!("cannot convert brush source to gray: {e}")))?)
+        craft_cms::cached(&source, &destination, options).map_err(|e| bad(cmd, format!("cannot convert brush source to gray: {e}")))
     };
+    let gray_document = d.doc.mode == ColorMode::Grayscale;
+    let mut gray = if matches!(source_tip, TipSource::Composite) && !native_gray && !gray_document { Some(make_gray()?) } else { None };
     let mut converted = [0.0f32; 16];
     // Keep the allocation boundary fallible before entering compositor-owned scratch storage.
     crate::allocation::checkpoint("defining a brush from the selection")?;
@@ -1641,12 +1649,19 @@ fn define_from_selection_with_renderer_budget(
                     // Composite over white before the nonlinear gray conversion. The
                     // selection scales the resulting density once; alpha is already in it.
                     let over_white = [c[0], c[1], c[2]].map(|channel| channel * c[3] + (1.0 - c[3]));
-                    let value = if let Some(gray) = &gray {
-                        gray.eval(&over_white, &mut converted).map_err(|e| bad(cmd, format!("cannot convert brush source to gray: {e}")))?;
-                        converted[0]
-                    } else {
-                        // Gray is numeric here: native CMYK/Lab layers were converted before blending.
+                    // Native CMYK/Lab was converted before blending. Ordinary Gray pixels are
+                    // numeric too, but RGB metadata (such as a coloured artboard) can still
+                    // contribute chromatic pixels to a Grayscale document's composite.
+                    let numeric_gray = native_gray || (gray_document && c[0] == c[1] && c[1] == c[2]);
+                    let value = if numeric_gray {
                         over_white[0]
+                    } else {
+                        let transform = match &gray {
+                            Some(transform) => transform,
+                            None => gray.insert(make_gray()?),
+                        };
+                        transform.eval(&over_white, &mut converted).map_err(|e| bad(cmd, format!("cannot convert brush source to gray: {e}")))?;
+                        converted[0]
                     };
                     if !value.is_finite() {
                         return Err(bad(cmd, "brush source converted to a non-finite gray value"));
