@@ -188,3 +188,39 @@ fn an_action_automation_wrote_keeps_its_gate() {
     }
     assert!(s.authorize.is_none(), "the caller's session keeps no gate");
 }
+
+/// A called action that edits a smart object's contents and saves them commits those edits into the working copy: the
+/// Save inside the contents document is the contents commit, not a file save the processor makes itself.
+#[test]
+fn a_smart_object_contents_save_in_the_action_commits_the_edit() {
+    let dir = tempfile::tempdir().unwrap();
+    let mut s = crate::session();
+    s.execute("file.new", json!({"name": "Source", "width": 40, "height": 20, "depth": 8, "background": "#ffffff"})).unwrap();
+    s.execute("layer.new.layer", json!({"name": "Artwork"})).unwrap();
+    // engine-core has no `edit.fill`: paint the layer red directly.
+    s.edit("Red", |doc, active| {
+        let rect = doc.bounds();
+        let surface = doc.layer_mut(active.unwrap()).unwrap().surface_mut().unwrap();
+        let format = surface.format();
+        let pixels: Vec<_> = (0..rect.width() * rect.height()).flat_map(|_| photocraft_raster::from_rgba(&format, [1.0, 0.0, 0.0, 1.0])).collect();
+        surface.write_region(rect, &pixels);
+        Ok(())
+    })
+    .unwrap();
+    s.execute("layer.smartObjects.convertToSmartObject", json!({})).unwrap();
+    let steps = vec![
+        ActionStep::new("layer.smartObjects.editContents", json!({})),
+        ActionStep::new("image.adjustments.invert", json!({})),
+        ActionStep::new("file.save", json!({})),
+        ActionStep::new("file.close", json!({})),
+    ];
+    s.actions_mut().list.push(Action::new("Edit contents", steps)).unwrap();
+    // A called action plays through `run_recorded`, where the Save steps the processor leaves out are skipped.
+    s.actions_mut().list.push(Action::new("Outer", vec![ActionStep::new("actions.play", json!({"action": "Edit contents"}))])).unwrap();
+    let before = s.active().unwrap().doc.clone();
+
+    let r = s.execute(COMMAND, json!({"source": "current", "output": dir.path().join("o"), "format": "psd", "action": "Outer"})).unwrap();
+    assert_eq!(r["errors"], json!([]), "{r}");
+    assert!(red(&reopen(&r, 0).unwrap()) < 0.2, "the inverted contents reach the saved copy: {r}");
+    assert!(std::sync::Arc::ptr_eq(&s.active().unwrap().doc, &before), "the source document is untouched");
+}
