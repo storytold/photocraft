@@ -136,13 +136,13 @@ fn every_row_of_the_catalog_has_exactly_one_category() {
     assert!(twice.is_empty(), "no row shows in two categories: {twice:?}");
     // Where the rows that name no menu land: an action row and a command the menu catalog does not know.
     let action = rows.iter().find(|row| row.command.id == "actions.play:Trial").expect("the recorded action is a row");
-    assert_eq!(category_of(action), Some(MENU_AREA), "an action keeps one place");
+    assert_eq!(category_of(action), MENU_AREA, "an action keeps one place");
     let no_menu = rows.iter().find(|row| row.command.id == "prefs.get").expect("prefs.get is a row");
     assert!(no_menu.paths.is_empty(), "prefs.get names no menu: {:?}", no_menu.paths);
-    assert_eq!(category_of(no_menu), Some(MENU_AREA), "a row with no menu row is still reachable");
+    assert_eq!(category_of(no_menu), MENU_AREA, "a row with no menu row is still reachable");
     // A tool stays with the tools.
     let pencil = rows.iter().find(|row| row.command.id == "tools.select.pencil").expect("the Pencil row");
-    assert_eq!(category_of(pencil), Some(TOOL_AREA));
+    assert_eq!(category_of(pencil), TOOL_AREA);
 }
 
 /// A panel toggle and a workspace-opening command stay under Application Menus, where their menus
@@ -154,12 +154,12 @@ fn panel_toggles_and_workspace_openers_stay_under_application_menus() {
     open(&mut h);
     let rows = h.state().prefs_rt.shortcuts.as_ref().expect("the dialog is open").keymap.catalog().to_vec();
     let of = |id: &str| category_of(rows.iter().find(|row| row.command.id == id).unwrap_or_else(|| panic!("{id} is a row")));
-    assert_eq!(of("window.panel.actions"), Some(MENU_AREA), "Window > Actions keeps its menu place");
-    assert_eq!(of("type.panels.character"), Some(MENU_AREA), "Type > Panels > Character Panel keeps its menu place");
-    assert_eq!(of("select.selectAndMask"), Some(MENU_AREA), "Select > Select and Mask… keeps its menu place");
-    assert_eq!(of("edit.contentAwareFill"), Some(MENU_AREA), "Edit > Content-Aware Fill… keeps its menu place");
+    assert_eq!(of("window.panel.actions"), MENU_AREA, "Window > Actions keeps its menu place");
+    assert_eq!(of("type.panels.character"), MENU_AREA, "Type > Panels > Character Panel keeps its menu place");
+    assert_eq!(of("select.selectAndMask"), MENU_AREA, "Select > Select and Mask… keeps its menu place");
+    assert_eq!(of("edit.contentAwareFill"), MENU_AREA, "Edit > Content-Aware Fill… keeps its menu place");
     // Only the tool rail leaves Application Menus for now.
-    assert_eq!(of("tools.select.pencil"), Some(TOOL_AREA));
+    assert_eq!(of("tools.select.pencil"), TOOL_AREA);
     let areas = shortcuts_for();
     let holds = |id: &str, command: &str| {
         let row = rows.iter().find(|row| row.command.id == command).expect(command);

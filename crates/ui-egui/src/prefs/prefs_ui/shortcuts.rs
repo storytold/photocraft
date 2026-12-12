@@ -74,22 +74,22 @@ fn on_the_tool_rail(b: &craft::keymap::CommandDef) -> bool {
     is_tool(b) || b.paths.iter().any(|path| path.first().is_some_and(|top| *top == "Tools"))
 }
 
-/// The Shortcuts For category a catalog row belongs to, and `None` when it belongs to none of them.
+/// The Shortcuts For category a catalog row belongs to.
 /// One row lands in one category: the tool rail wins over a menu path, then the panel commands, then
 /// the workspaces. Application Menus is the last of the four and takes every other row, including a
 /// command the menu catalog and the tool rail both leave out (`prefs.get`, `channel.list`, ...): with
 /// only these four categories offered, a row without a home would be unreachable in the dialog.
 /// `every_row_of_the_catalog_has_exactly_one_category` keeps it that way.
-pub(crate) fn category_of(b: &craft::keymap::CommandDef) -> Option<&'static str> {
+pub(crate) fn category_of(b: &craft::keymap::CommandDef) -> &'static str {
     if on_the_tool_rail(b) {
-        Some(TOOL_AREA)
+        TOOL_AREA
     } else if is_panel(b) {
-        Some(PANEL_AREA)
+        PANEL_AREA
     } else if is_taskspace(b) {
-        Some(TASKSPACES_AREA)
+        TASKSPACES_AREA
     } else {
         // The application menus, and everything PhotoCraft has no menu row for.
-        Some(MENU_AREA)
+        MENU_AREA
     }
 }
 
@@ -97,10 +97,10 @@ pub(crate) fn category_of(b: &craft::keymap::CommandDef) -> Option<&'static str>
 /// menus, the panel commands, the tools, and the full-window workspaces.
 pub(crate) fn shortcuts_for() -> Vec<Area> {
     vec![
-        Area::new(MENU_AREA, "Application Menus", |b| category_of(b) == Some(MENU_AREA)),
-        Area::new(PANEL_AREA, "Panel Menus", |b| category_of(b) == Some(PANEL_AREA)),
-        Area::new(TOOL_AREA, "Tools", |b| category_of(b) == Some(TOOL_AREA)),
-        Area::new(TASKSPACES_AREA, "Taskspaces", |b| category_of(b) == Some(TASKSPACES_AREA)),
+        Area::new(MENU_AREA, tl!("Application Menus"), |b| category_of(b) == MENU_AREA),
+        Area::new(PANEL_AREA, tl!("Panel Menus"), |b| category_of(b) == PANEL_AREA),
+        Area::new(TOOL_AREA, tl!("Tools"), |b| category_of(b) == TOOL_AREA),
+        Area::new(TASKSPACES_AREA, tl!("Taskspaces"), |b| category_of(b) == TASKSPACES_AREA),
     ]
 }
 
