@@ -374,6 +374,16 @@ fn begin(app: &mut PhotocraftApp, state: &mut PaintState, pointer: &ToolPointer,
     if button == PointerButton::Primary && click_tool(app, tool, at) {
         return ToolAction::Done;
     }
+    // A background job on the document (a filter, say) refuses the stroke's commit: refuse the
+    // press and say why, rather than drawing a live stroke the release then drops (#17591). Every
+    // stroke command is a journaled document edit, so `paint.stroke` stands in for them all.
+    // A Remove stroke that only adds to the pending brushed area edits nothing and stays allowed.
+    let pending_only = tool == Tool::Remove && crate::retouch_ui::remove_stays_pending(&app.ui.tool_options, mods);
+    if let Some(reason) = app.session.job_conflict_reason("paint.stroke").filter(|_| !pending_only) {
+        app.ui.status = reason;
+        app.ui.status_error = true;
+        return ToolAction::Done;
+    }
     sync_tool_brush(app);
     clear_off_on_background(app, tool);
     // Clear mode (`~` held, or chosen in the options bar) erases with the tool's own brush.
@@ -746,6 +756,10 @@ mod pencil_auto_erase_chain_tests;
 #[cfg(test)]
 #[path = "paint_bucket_release_tests.rs"]
 mod paint_bucket_release_tests;
+
+#[cfg(test)]
+#[path = "paint_job_conflict_tests.rs"]
+mod paint_job_conflict_tests;
 
 #[cfg(test)]
 #[path = "paint_tool_shift_drag_no_connect_tests.rs"]
