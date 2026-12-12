@@ -319,6 +319,8 @@ fn the_override_open_tick_is_the_command_s_override_open() {
     for tick in [false, true] {
         let id = open(&mut h);
         set(&mut h, id, "input", json!(dir.join("in").to_string_lossy())).unwrap();
+        // The form opens on Destination None (#13659); a run into a folder picks Folder first.
+        set(&mut h, id, "destination", json!("folder")).unwrap();
         set(&mut h, id, "output", json!(dir.join(if tick { "out-on" } else { "out-off" }).to_string_lossy())).unwrap();
         set(&mut h, id, "overrideOpen", json!(tick)).unwrap();
         h.run_steps(2);
@@ -350,6 +352,7 @@ fn switching_the_source_over_the_control_channel_drops_the_options_before_ok_rea
     h.state_mut().run("file.saveACopy", json!({"path": dir.join("in").join("a.png").to_string_lossy()})).unwrap();
     let id = open(&mut h);
     set(&mut h, id, "input", json!(dir.join("in").to_string_lossy())).unwrap();
+    set(&mut h, id, "destination", json!("folder")).unwrap();
     set(&mut h, id, "output", json!(dir.join("out").to_string_lossy())).unwrap();
     // Nothing runs a frame between these writes and the OK: the fields are exactly as the last write
     // left them, with no draw to sweep them.

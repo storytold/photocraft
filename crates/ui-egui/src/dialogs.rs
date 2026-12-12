@@ -702,6 +702,9 @@ pub fn run(app: &mut PhotocraftApp, ui: &mut egui::Ui) {
     find_replace_ui::show(app, ui.ctx());
     app.framework.dialogs.run(ui);
     take_results(app, &ui.ctx().clone());
+    // A row of the Batch form answers its own tick with a note (#13659), read after the host pass so
+    // the tick the user just made is in the form's values and an OK that already ran is not.
+    crate::view_cmds::dialogs::note_batch_override(app, &ui.ctx().clone());
 }
 
 /// Answers dialog `id` with OK, as its default button would, and runs what OK does. A held OK is answered at once by the

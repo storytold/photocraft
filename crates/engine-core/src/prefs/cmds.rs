@@ -35,6 +35,7 @@ pub const WARNING_DIALOG_KEYS: &[&str] = &[
     "toolPresets.new.brushPreset",
     "image.mode.grayscale.discard",
     "batch.overrideOpenMessage",
+    "automate.batch.overrideSaveAs",
 ];
 /// A restored warning starts with its checkbox checked the first time the dialog is shown.
 pub const WARNING_DIALOG_RESTORED: &str = "checkByDefault";

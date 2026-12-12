@@ -977,7 +977,14 @@ fn batch_form(app: &PhotocraftApp, dir: &str, recorded: Option<&Value>) -> Optio
     // gives every control its own room and a Source of Opened Files leaves the whole group out.
     rows.extend(batch_source_rows(app));
     rows.extend([
-        folder("output", tl!("Output Folder"), format!("{dir}/batch")),
+        // Destination (#13659), worded as the reference application words its three choices, opening
+        // on None. The values stay the command's own words (`none`, `saveAndClose`, `folder`). Only a
+        // folder run names where its results go and how they are called, and only a folder run has an
+        // Override Save As to override, so the rows below it that a folder run owns are greyed until
+        // Folder is picked.
+        choice("destination", tl!("Destination"), opts(&[("none", tl!("None")), ("saveAndClose", tl!("Save and Close")), ("folder", tl!("Folder"))]), "none"),
+        Param::new("overrideSaveAs", tl!("Override Action \"Save As\" Commands"), ParamKind::bool(false)).enabled_when_in("destination", ["folder"]),
+        folder("output", tl!("Output Folder"), format!("{dir}/batch")).enabled_when("destination", "folder"),
         choice(
             "format",
             tl!("File Type"),
@@ -990,18 +997,56 @@ fn batch_form(app: &PhotocraftApp, dir: &str, recorded: Option<&Value>) -> Optio
                 ("webp", tl!("WebP")),
             ]),
             "same",
-        ),
-        Param::new("naming", tl!("File Naming"), ParamKind::text("")).hint("{name}").tooltip("{name} · {serial} · {date} (UTC)"),
-        Param::new("startingSerial", tl!("Starting Serial Number"), ParamKind::int(Some(1), None, 1)),
+        )
+        .enabled_when("destination", "folder"),
+        Param::new("naming", tl!("File Naming"), ParamKind::text(""))
+            .hint("{name}")
+            .tooltip("{name} · {serial} · {date} (UTC)")
+            .enabled_when("destination", "folder"),
+        Param::new("startingSerial", tl!("Starting Serial Number"), ParamKind::int(Some(1), None, 1)).enabled_when("destination", "folder"),
         // Off sends no quality, which keeps the command's JPEG and lossless WebP defaults.
-        Param::new("quality", tl!("Quality"), ParamKind::optional_number(0.0, 12.0, None, 8.0, 0)),
+        Param::new("quality", tl!("Quality"), ParamKind::optional_number(0.0, 12.0, None, 8.0, 0)).enabled_when("destination", "folder"),
         batch_errors_row(&unowned),
     ]);
     Some((rows, DialogFields::new()))
 }
 
+/// The Batch dialog's Override Action "Save As" Commands box (#13659): the note it answers its own
+/// tick with, as the reference application shows it, and the dialog preference that keeps a ticked
+/// "Don't show again".
+pub(super) const BATCH_OVERRIDE_NOTE: &str = "When this option is on, files will be saved to the destination folder only by \"save as\" steps in the action. \
+                                              If there are no \"save\" or \"save as\" steps, no files will be saved.";
+pub(crate) const BATCH_SAVE_AS_PREF: &str = "automate.batch.overrideSaveAs";
+
+/// The open hosted form of command `command`, if one is open.
+fn open_form_of(app: &PhotocraftApp, command: &str) -> Option<DialogId> {
+    use craft::ui::dialog::StackDialog;
+    use craft::ui::patterns::form_dialogs::HostedParamDialog;
+    let dialogs = &app.framework.dialogs;
+    dialogs.stack().ids().find(|id| dialogs.get_by_id::<HostedParamDialog>(*id).is_some_and(|form| StackDialog::key(form) == Some(command)))
+}
+
+/// Once per frame, the Batch dialog's Override Action "Save As" Commands box (#13659). The hosted
+/// form keeps its own values, so the app reads the open dialog: the tick that turns the box on opens
+/// the note once, and a box cleared and ticked anew opens it again. `alerts::alert_once` stays quiet
+/// once "Don't show again" was ticked for the note.
+pub(crate) fn note_batch_override(app: &mut PhotocraftApp, ctx: &egui::Context) {
+    use craft::ui::patterns::form_dialogs::HostedParamDialog;
+    let Some(id) = open_form_of(app, "file.automate.batch") else { return };
+    let ticked = app.framework.dialogs.get_by_id::<HostedParamDialog>(id).and_then(|form| form.fields().bool("overrideSaveAs")) == Some(true);
+    // The state of the box at the last pass of the dialogs, per open dialog: only a pass that finds
+    // the box newly ticked opens the note, so a second pass of the same frame and a held tick add nothing.
+    let seen = egui::Id::unique(("pc-batch-override-noted", id.value().to_string()));
+    let noted = ctx.data(|data| data.get_temp::<bool>(seen)).unwrap_or(false);
+    ctx.data_mut(|data| data.insert_temp(seen, ticked));
+    if !ticked || noted {
+        return;
+    }
+    let _ = crate::dialogs::alerts::alert_once(app, tl!(BATCH_OVERRIDE_NOTE), BATCH_SAVE_AS_PREF);
+}
+
 /// The keys the Batch form's own rows hold.
-const BATCH_FORM_KEYS: [&str; 13] = [
+const BATCH_FORM_KEYS: [&str; 15] = [
     "set",
     "action",
     "source",
@@ -1010,6 +1055,8 @@ const BATCH_FORM_KEYS: [&str; 13] = [
     "includeSubfolders",
     "suppressOpenOptions",
     "suppressWarnings",
+    "destination",
+    "overrideSaveAs",
     "output",
     "format",
     "naming",
@@ -1105,13 +1152,42 @@ pub(crate) fn batch_recorded_editor(app: &mut PhotocraftApp, title: &str, values
 /// user changes Errors. This seed is never used for a fresh interactive Batch form.
 pub(crate) fn batch_recorded_values(values: &mut Value) {
     let Some(values) = values.as_object_mut() else { return };
+    // A step that names no destination is a Folder run (the command's default), not the None a fresh form opens on
+    // (#13659): confirming it unchanged must not turn it into a run that writes nothing.
+    if values.get("destination").is_none_or(Value::is_null) {
+        values.insert("destination".into(), json!("folder"));
+    }
     let stop = values.get("stopOnError").and_then(Value::as_bool).unwrap_or(false);
     values.insert(BATCH_ERRORS.into(), json!(if stop { "stop" } else { "log" }));
     values.insert(BATCH_RECORDED_ERRORS.into(), json!(true));
 }
 
+/// Destination decides what the command is asked for (#13659): None opens each source and Save and Close writes each
+/// source, so neither takes an output folder or a File Type - Save and Close writes every source in its own format and
+/// refuses any other, and None plays without ever encoding a result. Quality leaves with them: the command reads it
+/// through SaveOpts, so a greyed value kept from a Folder run would re-encode an in-place JPEG or WebP save. The rows
+/// keep their values on screen for the next Folder choice, but the run must not see them.
+///
+/// The Override box: None writes nothing an Override could route, and Save and Close refuses a ticked one. A fresh form
+/// sends it only ticked, since the command's recorded-Batch rules refuse an unticked one beside an action's own Save
+/// steps; a recorded step keeps the value it was recorded with.
+fn batch_destination_params(map: &mut serde_json::Map<String, Value>) {
+    let recorded = map.get(BATCH_RECORDED_ERRORS).and_then(Value::as_bool).unwrap_or(false);
+    let destination = map.get("destination").and_then(Value::as_str).unwrap_or("folder").to_owned();
+    if matches!(destination.as_str(), "none" | "saveAndClose") {
+        for key in ["output", "format", "quality"] {
+            map.remove(key);
+        }
+    }
+    let ticked = map.get("overrideSaveAs").and_then(Value::as_bool) == Some(true);
+    if destination == "none" || (destination == "saveAndClose" && ticked) || (!ticked && !recorded) {
+        map.remove("overrideSaveAs");
+    }
+}
+
 /// Only the Batch form translates the Errors choice. Script defaults and recorded ATN policy stay engine-owned.
 pub(crate) fn batch_error_params(map: &mut serde_json::Map<String, Value>) {
+    batch_destination_params(map);
     let logging = map.remove(BATCH_ERRORS).and_then(|value| value.as_str().map(|s| s == "log")).unwrap_or(false);
     let recorded = map.remove(BATCH_RECORDED_ERRORS).and_then(|value| value.as_bool()).unwrap_or(false);
     let originally_logging = map.get("stopOnError").and_then(Value::as_bool) != Some(true);
