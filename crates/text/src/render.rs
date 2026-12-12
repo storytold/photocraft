@@ -14,6 +14,8 @@ use crate::raster::{Bounds, Coverage, LineSink, Pen, Xform, rect_to};
 use crate::warp::{Placement, Warp};
 
 #[cfg(not(target_arch = "wasm32"))]
+use crate::raster::Line;
+#[cfg(not(target_arch = "wasm32"))]
 use rayon::prelude::*;
 
 /// Faux-italic slant in degrees (Photoshop-like).
@@ -37,8 +39,9 @@ const MAX_PASS_PIXELS: u64 = MAX_PIXELS * 4;
 const MAX_RASTER_BYTES: u64 = if cfg!(target_pointer_width = "64") { 4 << 30 } else { 1 << 30 };
 
 /// Whether a `w` x `h` render's peak working bytes fit `max_bytes`: the f32 accumulator and the
-/// output surface (both `stride` deep), plus the coverage buffers live at the peak. A pass peaks
-/// inside `Coverage::finish`, which holds its accumulator and the vector it builds beside it.
+/// output surface (both `stride` deep), plus the coverage buffers. A pass is budgeted two, as
+/// when `Coverage::finish` built its coverage beside the accumulator; it now resolves in place,
+/// so that leaves headroom too.
 /// Faux bold draws its thickened outlines in that same pass; a `bold` render is still budgeted
 /// one buffer higher, as when it was stamped into a buffer of its own, which leaves it headroom.
 /// `false` when the arithmetic overflows, so an absurd size is refused rather than wrapping.
@@ -214,62 +217,16 @@ pub(crate) fn visible_color_passes(layout: &TextLayout, warp: Option<&Warp>) -> 
 /// Draws the glyphs and decorations of `layout` in `only` (or all of them when it is `None`) into `sink`, through `transform` (text space → sink space), bending
 /// the outlines with `warp` first (in text space). Faux bold glyphs are drawn from their outline
 /// thickened by [`faux_bold_radius`] ([`crate::embolden`]).
+///
+/// Off the web, the glyphs are decoded and flattened on all cores, a batch at a time, and their
+/// lines handed to `sink` in glyph order: the very lines, in the very order, of a serial walk.
+/// [`Coverage`] and [`Bounds`] take them on all cores too, bit for bit as one at a time (#7090).
 fn draw(layout: &TextLayout, transform: &Xform, sink: &mut impl LineSink, only: Option<&Pass>, warp: Option<&Warp>) {
     let glyphs: Box<dyn Iterator<Item = &PlacedGlyph>> = match only {
         Some(p) => Box::new(p.glyphs.iter().filter_map(|&i| layout.glyphs.get(i))),
         None => Box::new(layout.glyphs.iter()),
     };
-    for g in glyphs {
-        let st = &layout.styles[g.style as usize];
-        let face = &layout.faces[g.face as usize];
-        let Ok(font) = skrifa::FontRef::from_index(face.font.data.as_ref(), face.font.index) else {
-            continue;
-        };
-        let coords: Vec<NormalizedCoord> = face.coords.iter().map(|&c| NormalizedCoord::from_bits(c)).collect();
-        // Colour glyphs paint in their own colours ([`paint_color_glyphs`]); only their extent
-        // counts here.
-        if let Some(color) = color_glyph(&font, GlyphId::new(g.id), &coords) {
-            if only.is_none()
-                && let Some((glyph, bend)) = place(layout, g, &font, face.size_px, &coords, warp)
-            {
-                let unit = font_units(&font, face.size_px, &coords, glyph);
-                let outline = |shape: Shape, m: &Xform, s: &mut Bounds| shape_into(&font, &coords, shape, unit.mul(m), transform, bend, s);
-                let mut b = Bounds::default();
-                let _ = color.paint(LocationRef::new(&coords), &mut OutlineBounds::new(&mut b, outline));
-                if let Some([x0, y0, x1, y1]) = b.rect {
-                    rect_to(sink, &Xform::IDENTITY, x0, y0, x1, y1);
-                }
-            }
-            continue;
-        }
-        let Some(outline) = font.outline_glyphs().get(GlyphId::new(g.id)) else {
-            continue;
-        };
-        let Some((glyph, bend)) = place(layout, g, &font, face.size_px, &coords, warp) else {
-            continue;
-        };
-        let settings = || DrawSettings::unhinted(Size::new(face.size_px), LocationRef::new(&coords));
-        // Faux bold thickens the outline in font units, before faux italic and scaling, so the
-        // slant and proportions apply to the bold shape as they do to a real bold face. Other
-        // glyphs draw straight into the pen.
-        let mut bold = None;
-        if st.faux_bold || face.embolden {
-            let mut shape = crate::embolden::Outline::default();
-            if outline.draw(settings(), &mut shape).is_err() {
-                continue;
-            }
-            shape.embolden(f64::from(faux_bold_radius(face.size_px)));
-            bold = Some(shape);
-        }
-        let settings = settings();
-        match bend {
-            Some(w) => {
-                let mut ws = WarpSink { inner: &mut *sink, warp: w, post: *transform };
-                draw_glyph(&outline, settings, bold.as_ref(), &mut Pen::new(&mut ws, glyph));
-            }
-            None => draw_glyph(&outline, settings, bold.as_ref(), &mut Pen::new(&mut *sink, transform.mul(&glyph))),
-        }
-    }
+    draw_glyphs(layout, transform, sink, only.is_none(), warp, glyphs);
     let decorations: Box<dyn Iterator<Item = &DecorationRect>> = match only {
         Some(p) => Box::new(p.decorations.iter().filter_map(|&i| layout.decorations.get(i))),
         None => Box::new(layout.decorations.iter()),
@@ -289,6 +246,144 @@ fn draw(layout: &TextLayout, transform: &Xform, sink: &mut impl LineSink, only: 
             }
             None => rect_to(sink, transform, d.x0 as f64, d.y0 as f64, d.x1 as f64, d.y1 as f64),
         }
+    }
+}
+
+/// Glyphs decoded and flattened together before their lines go to the sink: enough to keep every
+/// core busy, few enough that the recorded lines stay small beside the coverage buffer.
+#[cfg(not(target_arch = "wasm32"))]
+const GLYPH_BATCH: usize = 1024;
+
+/// The most lines one glyph of a batch records. Recording and replay each hold at most
+/// [`GLYPH_BATCH`] times this many lines (64 MiB for both together). A glyph that draws more
+/// records none and is drawn straight into the sink in its turn instead.
+#[cfg(not(target_arch = "wasm32"))]
+const GLYPH_LINES: usize = 1024;
+
+/// The lines one glyph draws, recorded to be handed on in order; `None` once past [`GLYPH_LINES`].
+#[cfg(not(target_arch = "wasm32"))]
+struct Lines(Option<Vec<Line>>);
+
+#[cfg(not(target_arch = "wasm32"))]
+impl LineSink for Lines {
+    fn line(&mut self, p0: (f64, f64), p1: (f64, f64)) {
+        if let Some(lines) = &mut self.0 {
+            if lines.len() < GLYPH_LINES {
+                lines.push((p0, p1));
+            } else {
+                self.0 = None;
+            }
+        }
+    }
+}
+
+/// [`draw_one`] for each of `glyphs` into `sink`, in order: a batch of glyphs is flattened on all
+/// cores, then its lines go to [`LineSink::lines`] together, in glyph order. A glyph past
+/// [`GLYPH_LINES`] is drawn on its own between the lines before it and those after.
+#[cfg(not(target_arch = "wasm32"))]
+fn draw_glyphs<'a>(
+    layout: &'a TextLayout,
+    transform: &Xform,
+    sink: &mut impl LineSink,
+    bounds_only: bool,
+    warp: Option<&Warp>,
+    glyphs: impl Iterator<Item = &'a PlacedGlyph>,
+) {
+    let mut glyphs = glyphs.peekable();
+    let mut batch = Vec::with_capacity(GLYPH_BATCH);
+    while glyphs.peek().is_some() {
+        batch.clear();
+        batch.extend(glyphs.by_ref().take(GLYPH_BATCH));
+        let recorded: Vec<Option<Vec<Line>>> = batch
+            .par_iter()
+            .map(|g| {
+                let mut lines = Lines(Some(Vec::new()));
+                draw_one(layout, transform, &mut lines, bounds_only, warp, g);
+                lines.0
+            })
+            .collect();
+        // Reserve the exact maximum replay length for this batch; geometric growth could
+        // otherwise put the recording and replay allocations over the joint line bound.
+        let replay_len = recorded.iter().filter_map(Option::as_ref).map(Vec::len).sum();
+        let mut lines = Vec::with_capacity(replay_len);
+        for (g, recorded) in batch.iter().zip(recorded) {
+            match recorded {
+                Some(glyph) => lines.extend(glyph),
+                None => {
+                    sink.lines(&lines);
+                    lines.clear();
+                    draw_one(layout, transform, sink, bounds_only, warp, g);
+                }
+            }
+        }
+        sink.lines(&lines);
+    }
+}
+
+/// [`draw_one`] for each of `glyphs` into `sink`, in order.
+#[cfg(target_arch = "wasm32")]
+fn draw_glyphs<'a>(
+    layout: &'a TextLayout,
+    transform: &Xform,
+    sink: &mut impl LineSink,
+    bounds_only: bool,
+    warp: Option<&Warp>,
+    glyphs: impl Iterator<Item = &'a PlacedGlyph>,
+) {
+    for g in glyphs {
+        draw_one(layout, transform, sink, bounds_only, warp, g);
+    }
+}
+
+/// One glyph of [`draw`] into `sink`. A colour glyph adds only its extent, and only when
+/// `bounds_only`: its paint is [`paint_color_glyphs`]'s.
+fn draw_one(layout: &TextLayout, transform: &Xform, sink: &mut impl LineSink, bounds_only: bool, warp: Option<&Warp>, g: &PlacedGlyph) {
+    let st = &layout.styles[g.style as usize];
+    let face = &layout.faces[g.face as usize];
+    let Ok(font) = skrifa::FontRef::from_index(face.font.data.as_ref(), face.font.index) else {
+        return;
+    };
+    let coords: Vec<NormalizedCoord> = face.coords.iter().map(|&c| NormalizedCoord::from_bits(c)).collect();
+    // Colour glyphs paint in their own colours ([`paint_color_glyphs`]); only their extent
+    // counts here.
+    if let Some(color) = color_glyph(&font, GlyphId::new(g.id), &coords) {
+        if bounds_only && let Some((glyph, bend)) = place(layout, g, &font, face.size_px, &coords, warp) {
+            let unit = font_units(&font, face.size_px, &coords, glyph);
+            let outline = |shape: Shape, m: &Xform, s: &mut Bounds| shape_into(&font, &coords, shape, unit.mul(m), transform, bend, s);
+            let mut b = Bounds::default();
+            let _ = color.paint(LocationRef::new(&coords), &mut OutlineBounds::new(&mut b, outline));
+            if let Some([x0, y0, x1, y1]) = b.rect {
+                rect_to(sink, &Xform::IDENTITY, x0, y0, x1, y1);
+            }
+        }
+        return;
+    }
+    let Some(outline) = font.outline_glyphs().get(GlyphId::new(g.id)) else {
+        return;
+    };
+    let Some((glyph, bend)) = place(layout, g, &font, face.size_px, &coords, warp) else {
+        return;
+    };
+    let settings = || DrawSettings::unhinted(Size::new(face.size_px), LocationRef::new(&coords));
+    // Faux bold thickens the outline in font units, before faux italic and scaling, so the
+    // slant and proportions apply to the bold shape as they do to a real bold face. Other
+    // glyphs draw straight into the pen.
+    let mut bold = None;
+    if st.faux_bold || face.embolden {
+        let mut shape = crate::embolden::Outline::default();
+        if outline.draw(settings(), &mut shape).is_err() {
+            return;
+        }
+        shape.embolden(f64::from(faux_bold_radius(face.size_px)));
+        bold = Some(shape);
+    }
+    let settings = settings();
+    match bend {
+        Some(w) => {
+            let mut ws = WarpSink { inner: &mut *sink, warp: w, post: *transform };
+            draw_glyph(&outline, settings, bold.as_ref(), &mut Pen::new(&mut ws, glyph));
+        }
+        None => draw_glyph(&outline, settings, bold.as_ref(), &mut Pen::new(&mut *sink, transform.mul(&glyph))),
     }
 }
 
@@ -880,6 +975,80 @@ mod tests {
                 }
             }
         }
+    }
+
+    /// The glyphs flattened a batch at a time on all cores reach the sink as a serial walk would
+    /// send them: the same coverage bit for bit, and the same ink bounds, across batch edges and
+    /// for faux bold as well as plain glyphs (#7090).
+    /// `layout` drawn through [`draw`], a batch at a time, matches one glyph after another drawn
+    /// straight into the sink: the same ink bounds, and the same coverage bit for bit.
+    #[cfg(not(target_arch = "wasm32"))]
+    fn assert_batched_draw_is_serial(layout: &super::TextLayout) {
+        use super::{Bounds, Coverage, Xform, draw, draw_one};
+
+        let mut serial_bounds = Bounds::default();
+        layout.glyphs.iter().for_each(|g| draw_one(layout, &Xform::IDENTITY, &mut serial_bounds, true, None, g));
+        let mut bounds = Bounds::default();
+        draw(layout, &Xform::IDENTITY, &mut bounds, None, None);
+        let [x0, y0, x1, y1] = bounds.rect.expect("the text has ink");
+        assert_eq!(Some([x0, y0, x1, y1]), serial_bounds.rect);
+
+        let xf = Xform([1.0, 0.0, 0.0, 1.0, 1.0 - x0, 1.0 - y0]);
+        let (w, h) = ((x1 - x0).ceil() as usize + 2, (y1 - y0).ceil() as usize + 2);
+        let mut serial = Coverage::try_new(w, h).unwrap();
+        layout.glyphs.iter().for_each(|g| draw_one(layout, &xf, &mut serial, false, None, g));
+        let mut batched = Coverage::try_new(w, h).unwrap();
+        draw(layout, &xf, &mut batched, None, None);
+        let (serial, batched) = (serial.finish().unwrap(), batched.finish().unwrap());
+        assert!(serial.iter().any(|&c| c > 0.0), "the serial walk drew ink");
+        let differ = serial.iter().zip(&batched).filter(|(a, b)| a.to_bits() != b.to_bits()).count();
+        assert_eq!(differ, 0, "pixels whose coverage differs from the serial walk's");
+    }
+
+    /// The glyphs flattened a batch at a time on all cores reach the sink as a serial walk would
+    /// send them: the same coverage bit for bit, and the same ink bounds, across batch edges and
+    /// for faux bold as well as plain glyphs (#7090).
+    #[cfg(not(target_arch = "wasm32"))]
+    #[test]
+    fn batched_glyphs_draw_what_a_serial_walk_draws() {
+        use super::GLYPH_BATCH;
+        use photocraft_doc::TextLayer;
+        use photocraft_doc::text::{CharStyle, TextRun};
+
+        let line = "The quick brown fox jumps over the lazy dog. ";
+        let text = line.repeat((2 * GLYPH_BATCH + 100) / line.len() + 1);
+        let plain = CharStyle { size_pt: 9.0, ..Default::default() };
+        let bold = CharStyle { faux_bold: true, ..plain.clone() };
+        let half = text.len() / 2;
+        let runs = vec![TextRun { len: half, style: plain }, TextRun { len: text.len() - half, style: bold }];
+        let layer = TextLayer { text, font_family: "Inter".into(), runs, ..Default::default() };
+        let layout = crate::TextEngine::new().layout(&layer, 72.0);
+        assert!(layout.glyphs.len() > 2 * GLYPH_BATCH, "the text spans more than two batches");
+        assert_batched_draw_is_serial(&layout);
+    }
+
+    /// A glyph that draws more lines than a batch records for one is still drawn, in its turn
+    /// between the small glyphs either side of it.
+    #[cfg(not(target_arch = "wasm32"))]
+    #[test]
+    fn a_glyph_past_the_line_cap_is_drawn_in_its_turn() {
+        use super::{GLYPH_LINES, Lines, Xform, draw_one};
+        use photocraft_doc::TextLayer;
+        use photocraft_doc::text::{CharStyle, TextRun};
+
+        let small = CharStyle { size_pt: 12.0, ..Default::default() };
+        let big = CharStyle { size_pt: 400.0, ..small.clone() };
+        let (text, runs) =
+            ("abS@cd".to_string(), vec![TextRun { len: 2, style: small.clone() }, TextRun { len: 2, style: big }, TextRun { len: 2, style: small }]);
+        let layer = TextLayer { text, font_family: "Inter".into(), runs, ..Default::default() };
+        let layout = crate::TextEngine::new().layout(&layer, 72.0);
+        let over = layout.glyphs.iter().filter(|g| {
+            let mut lines = Lines(Some(Vec::new()));
+            draw_one(&layout, &Xform::IDENTITY, &mut lines, false, None, g);
+            lines.0.is_none()
+        });
+        assert!(over.count() > 0, "a glyph draws more than {GLYPH_LINES} lines");
+        assert_batched_draw_is_serial(&layout);
     }
 
     #[test]
