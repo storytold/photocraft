@@ -224,3 +224,43 @@ fn split_runs_keeps_one_texture_for_blends_and_group_opacity() {
         .unwrap();
     assert!(!split(&app), "a group at half Fill keeps the single texture");
 }
+
+/// Blend If on a moving layer, layer effects on the group holding the runs, and an adjustment over them all need what
+/// the other layers draw, so the box keeps one texture for them.
+#[test]
+fn split_runs_keeps_one_texture_for_blend_if_group_effects_and_adjustments_above() {
+    use photocraft_doc::{BlendRange, Effect, FxCommon, Layer, LayerContent};
+    let (mut app, [a, m, t]) = app_with_stack();
+    let split = |app: &PhotocraftApp| super::preview::split_runs(&app.session.active().unwrap().doc, &[a, t]).is_some();
+    let edit = |app: &mut PhotocraftApp, f: &dyn Fn(&mut photocraft_doc::Document)| {
+        app.session
+            .edit("setup", |doc, _| {
+                f(doc);
+                Ok(())
+            })
+            .unwrap();
+    };
+    assert!(split(&app), "plain layers around a visible one are split");
+    edit(&mut app, &|doc| doc.layer_mut(t).unwrap().blend_if.set(0, [BlendRange::FULL, BlendRange { black: [128, 128], white: [255, 255] }]));
+    assert!(!split(&app), "a moving layer with Blend If keeps the single texture");
+    edit(&mut app, &|doc| doc.layer_mut(t).unwrap().blend_if = Default::default());
+    assert!(split(&app));
+    edit(&mut app, &|doc| doc.layers.push(Layer::new("Invert", LayerContent::Adjustment(photocraft_doc::Adjustment::Invert))));
+    assert!(!split(&app), "an adjustment over the runs keeps the single texture");
+    edit(&mut app, &|doc| {
+        doc.layers.pop();
+    });
+    assert!(split(&app));
+    select(&mut app, &[a, m, t]);
+    app.session.execute("layer.groupLayers", json!({})).unwrap();
+    assert!(split(&app), "inside a plain group the layers are still split");
+    edit(&mut app, &|doc| {
+        let path = doc.path_of(a).unwrap();
+        let overlay =
+            Effect::ColorOverlay { common: FxCommon::new(photocraft_color::BlendMode::Normal, 1.0), color: photocraft_color::Color::rgba(0.2, 0.8, 0.4, 1.0) };
+        let group = doc.layer_at_mut(&path[..path.len() - 1]).unwrap();
+        group.effects.enabled = true;
+        group.effects.items.push(overlay);
+    });
+    assert!(!split(&app), "a group with layer effects keeps the single texture");
+}

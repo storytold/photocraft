@@ -1068,19 +1068,37 @@ pub(super) fn split_runs(doc: &Document, ids: &[LayerId]) -> Option<SplitRuns> {
             _ => return None,
         }
     };
-    // A group's own opacity, Fill or mask applies once to what is inside it: split across textures it would apply to
-    // each, and overlapping pixels would take it twice.
+    // A group's own opacity, Fill, mask or layer effects apply once to what is inside it: split across textures they
+    // would apply to each, overlapping pixels would take them twice and an effect's frame would shrink to each run.
     for depth in 1..=parent.len() {
         let group = doc.layer_at(parent.get(..depth)?)?;
-        if group.opacity < 1.0 || group.fill_opacity < 1.0 || group.mask.is_some() {
+        if group.opacity < 1.0 || group.fill_opacity < 1.0 || group.mask.is_some() || photocraft_compose::effects::has_effects(group) {
+            return None;
+        }
+    }
+    // An adjustment over the runs also applies to the layers between them, which their own texture draws without it.
+    let adjusts = |l: &photocraft_doc::Layer| l.visible && !l.clipped && matches!(l.content, LayerContent::Adjustment(_));
+    for depth in 0..parent.len() {
+        let index = *parent.get(depth)?;
+        let level: &[photocraft_doc::Layer] = if depth == 0 {
+            &doc.layers
+        } else {
+            match &doc.layer_at(parent.get(..depth)?)?.content {
+                LayerContent::Group(g) => &g.children,
+                _ => return None,
+            }
+        };
+        if level.get(index + 1..).is_some_and(|above| above.iter().any(adjusts)) {
             return None;
         }
     }
     let low = paths.iter().filter_map(|p| p.last().copied()).min()?;
     let high = paths.iter().filter_map(|p| p.last().copied()).max()?;
-    if siblings.get(low)?.clipped {
+    if siblings.get(low)?.clipped || siblings.get(high + 1..).is_some_and(|above| above.iter().any(adjusts)) {
         return None;
     }
+    // Blend If weighs a layer against what lies under it, which a texture of its own no longer holds.
+    let plain = |l: &photocraft_doc::Layer| plain(l) && !(l.visible && photocraft_compose::blend_if_active(l, doc.mode));
     let (mut runs, mut between) = (Vec::new(), Vec::new());
     let (mut run, mut pending): (Vec<LayerId>, Vec<LayerId>) = (Vec::new(), Vec::new());
     let mut start = low;
