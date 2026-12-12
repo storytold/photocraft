@@ -731,6 +731,7 @@ channel.target
 channel.setVisible
 channel.options
 channel.mergeSpot
+mask.luminosity
 channel.split
 channel.merge
 channel.list
