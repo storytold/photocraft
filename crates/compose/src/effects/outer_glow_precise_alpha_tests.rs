@@ -154,3 +154,15 @@ fn precise_outer_glow_treats_the_canvas_edge_of_a_flat_translucent_layer_like_it
         assert_eq!(rgb(&image, x, y), center, "pixel ({x}, {y})");
     }
 }
+
+#[test]
+fn precise_outer_glow_keeps_coverage_across_a_wide_opaque_edge() {
+    let mut shape = super::Map::new(9, 9, 0.0);
+    for row in shape.v.chunks_exact_mut(shape.w) {
+        row.copy_from_slice(&[0.0, 0.25, 0.375, 0.5, 0.625, 0.75, 0.875, 1.0, 1.0]);
+    }
+    let map = super::glow_map(&shape, &glow(GlowTechnique::Precise), false, (0, 0));
+    for x in 1..=6 {
+        assert_eq!(map.get(x, 4), map.get(7, 4), "fractional edge at x={x}");
+    }
+}

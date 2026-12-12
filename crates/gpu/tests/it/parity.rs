@@ -2064,6 +2064,9 @@ fn precise_outer_glow_matches_the_cpu_on_translucent_interiors_and_edges() {
     for (x, alpha) in [(32, 1.0), (112, 0.5), (192, 0.25)] {
         surface.fill_rect(Rect::new(x, 16, x + 80, 64), &[1.0, 0.5, 0.0, alpha]);
     }
+    for (x, alpha) in (288..).zip([0.25, 0.375, 0.5, 0.625, 0.75, 0.875, 1.0]) {
+        surface.fill_rect(Rect::new(x, 16, x + 1, 64), &[1.0, 0.5, 0.0, alpha]);
+    }
     let mut effect = glow(FxPaint::Color(Color::BLACK), GlowTechnique::Precise, 5.0, 0.0, GlowSource::Edge);
     effect.common = FxCommon::new(BlendMode::Normal, 1.0);
     layer.effects.items.push(Effect::OuterGlow(effect));

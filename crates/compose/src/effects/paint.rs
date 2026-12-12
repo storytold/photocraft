@@ -640,10 +640,10 @@ pub fn precise_outer_glow_alpha_distance_scale(g: &Glow, inner: bool) -> f32 {
 
 /// How much more opaque than a pixel its most opaque 3×3 neighbour is when the
 /// translucent-interior adjustment has faded out completely. The GPU's `fs_mglow` uses the same value.
-const GLOW_ALPHA_RANGE: f32 = 0.25;
+const GLOW_ALPHA_RANGE: f32 = 0.125;
 
 /// How much of the translucent-interior adjustment a pixel with alpha `alpha` gets: 1 where no
-/// pixel of its 3×3 neighbourhood is more opaque, falling linearly to 0 as the most opaque
+/// pixel of its 3×3 neighbourhood is more opaque, falling smoothly to 0 as the most opaque
 /// neighbour exceeds it by [`GLOW_ALPHA_RANGE`]. A smooth gradient or soft brush therefore
 /// changes the glow smoothly, the rim of a flat translucent area (whose neighbours are
 /// transparent) keeps the adjustment, and an antialiased edge of an opaque shape (which has a
@@ -657,7 +657,10 @@ fn glow_alpha_weight(shape: &Map, x: usize, y: usize, alpha: f32) -> f32 {
             }
         }
     }
-    (1.0 - (hi - alpha) / GLOW_ALPHA_RANGE).clamp(0.0, 1.0)
+    // Smoothstep keeps small 8-bit gradient steps close to flat coverage while
+    // giving a one-eighth rise along a wider antialiased edge the full glow.
+    let t = ((hi - alpha) / GLOW_ALPHA_RANGE).clamp(0.0, 1.0);
+    1.0 - t * t * (3.0 - 2.0 * t)
 }
 
 pub(super) fn glow_map(shape: &Map, g: &Glow, inner: bool, origin: (i32, i32)) -> Map {
