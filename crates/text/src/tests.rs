@@ -2632,7 +2632,7 @@ fn txt2_with_paragraph_frame(layer: &TextLayer, shared: bool) -> Vec<u8> {
     if shared {
         objects.push(objects[0].clone());
     }
-    let E::Dict(fields) = block else { unreachable!() };
+    let E::Dict(fields) = block else { panic!("missing Txt2 root dictionary") };
     write_bare(&fields)
 }
 
