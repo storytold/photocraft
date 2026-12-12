@@ -447,3 +447,22 @@ fn a_press_holding_shift_with_the_ellipse_tool_still_makes_a_new_layer() {
     assert!(squared, "Shift still squares the drag: {:?}", paths.iter().map(|p| box_of(&anchors(&p.subpaths[0]))).collect::<Vec<_>>());
     one_step(&app, before, "Ellipse Tool");
 }
+
+/// #16969 review: with two shape layers selected, Shift at the press keeps the options bar's rule
+/// (New Layer), as the Polygon tool's press does.
+#[test]
+fn a_press_holding_shift_with_two_shape_layers_selected_makes_a_new_layer() {
+    let mut app = app();
+    base_triangle(&mut app);
+    drag(&mut app, [100.0, 100.0], [200.0, 200.0], Modifiers::NONE, Modifiers::NONE);
+    let st = app.session.active().unwrap();
+    let shapes: Vec<u64> =
+        st.doc.layers.iter().filter(|l| matches!(l.content, LayerContent::Shape(_))).map(|l| l.id.0).collect();
+    for (i, layer) in shapes.iter().enumerate() {
+        app.run("layer.select", json!({"layer": layer, "mode": if i == 0 { "replace" } else { "add" }})).unwrap();
+    }
+    assert_eq!(app.session.active().unwrap().selected_layers().len(), 2);
+    let layers = shape_layers(&app);
+    drag(&mut app, [450.0, 450.0], [550.0, 550.0], Modifiers::SHIFT, Modifiers::SHIFT);
+    assert_eq!(shape_layers(&app), layers + 1, "two shape layers selected: a new shape layer");
+}

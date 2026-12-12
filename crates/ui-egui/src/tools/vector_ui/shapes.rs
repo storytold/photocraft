@@ -383,6 +383,10 @@ fn triangle_press_op(app: &PhotocraftApp, kind: ShapeKind, press: Mods) -> Optio
     if kind != ShapeKind::Triangle || app.ui.tool_options.shape_mode != super::VectorMode::Shape || press.cmd || press.ctrl {
         return None;
     }
+    // Several selected layers keep the options bar's rule, as for the Polygon tool's press.
+    if app.session.active().is_none_or(|st| st.selected_layers().len() != 1) {
+        return None;
+    }
     match (press.shift, press.alt) {
         (true, false) => Some("combine"),
         (false, true) => Some("subtract"),
