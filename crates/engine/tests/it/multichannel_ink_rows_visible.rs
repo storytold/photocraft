@@ -88,7 +88,7 @@ fn undoing_the_conversion_gives_back_the_channels_view() {
     s.execute("channel.setVisible", json!({"channel": "Alpha 1", "visible": false})).unwrap();
     let before = s.active().unwrap().channel_view.clone();
     convert(&mut s);
-    let view = &s.active().unwrap().channel_view;
+    let view = s.active().unwrap().channel_view.clone();
     assert!(view.all_inks, "every ink is the target after the conversion");
     assert_eq!((0..3).filter(|i| view.alpha_shown(*i)).count(), 3, "every ink's eye is on after the conversion");
     assert!(!view.alpha_shown(3), "and the alpha channel keeps the eye it had: off");
@@ -98,6 +98,11 @@ fn undoing_the_conversion_gives_back_the_channels_view() {
     assert_eq!(st.channel_view.target, ChannelTarget::Composite, "undo gives back the composite target");
     assert!(!st.channel_view.all_inks, "and no longer every ink");
     assert_eq!(st.channel_view.alpha_visible, before.alpha_visible, "undo gives back the alpha channel's eye");
+    let after = view.clone();
+    s.execute("edit.redo", json!({})).unwrap();
+    let st = s.active().unwrap();
+    assert_eq!(st.doc.channels.len(), 4, "redo gives back the three inks and the alpha channel");
+    assert_eq!(st.channel_view, after, "redo gives back the view the conversion left: every ink targeted and shown");
 }
 
 /// The first sample of each ink plate at (x, y), in plate order.
