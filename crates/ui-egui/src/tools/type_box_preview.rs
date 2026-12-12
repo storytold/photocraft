@@ -10,6 +10,12 @@
 //! a synchronous drag would have run for its last move, so the finished document and its history
 //! are exactly what they were before this preview existed.
 //!
+//! A zoomed-out view gets a provisional render at its own resolution (#7091): the text is drawn at a
+//! whole-number fraction of document resolution, at least one pixel per device pixel, and each drawn
+//! pixel fills a square of document pixels. It only ever reaches the canvas, through the document
+//! [`display_doc`] returns, which is never a session document; the release renders the box at full
+//! resolution, so a save, export or copy never sees it.
+//!
 //! A command that starts while a handle is held (Free Transform, a menu item, a shortcut) ends the
 //! drag first ([`end_drag`]), so it sees the box applied. If the document changed some other way
 //! during the drag, the preview is dropped and the gesture ends: the press-time box is never
@@ -39,6 +45,13 @@ const BASE: u64 = 1 << 46;
 const POLL_MS: u64 = 30;
 /// Results whose damage areas are remembered for canvas invalidation.
 const MAX_AREAS: usize = 128;
+/// The largest reduction a zoomed-out preview renders at (#7091).
+const MAX_REDUCTION: u8 = 16;
+/// The largest enlarged preview, in pixels: the area a full-resolution text render accepts, so a
+/// zoomed-out preview never shows a box the release would draw nothing for.
+const MAX_PREVIEW_PIXELS: u64 = 256 * 1024 * 1024;
+/// The most bytes an enlarged preview may hold: its interleaved copy and the tiles it fills.
+const MAX_PREVIEW_BYTES: u64 = if cfg!(target_pointer_width = "64") { 4 << 30 } else { 1 << 30 };
 
 #[cfg(test)]
 type Gate = Arc<(std::sync::Mutex<bool>, std::sync::Condvar)>;
@@ -246,8 +259,9 @@ fn spawn_if_idle(app: &mut PhotocraftApp) {
     let mut layer = t.clone();
     photocraft_engine::type_cmds::apply_box(&mut layer, boxed);
     let (dpi, format) = (st.doc.resolution_dpi, st.doc.pixel_format());
+    let reduce = app.session.documents().iter().position(|d| d.doc.id == p.document).and_then(|i| app.ui.views.get(i)).map_or(1, |v| reduction(v.zoom));
     let (ctx, hooks) = (p.ctx.clone(), p.hooks.clone());
-    let running = spawn(layer, dpi, format, boxed, ctx, hooks);
+    let running = spawn(layer, dpi, format, reduce, boxed, ctx, hooks);
     if let Some(p) = app.type_box_preview.as_mut() {
         #[cfg(test)]
         {
@@ -260,19 +274,80 @@ fn spawn_if_idle(app: &mut PhotocraftApp) {
     }
 }
 
+/// The whole-number reduction a preview renders at for a view at `zoom` (device pixels per document
+/// pixel): the largest that still gives every device pixel its own rendered pixel (#7091). At 100%
+/// and above it is 1, a full-resolution render.
+fn reduction(zoom: f32) -> i32 {
+    if !(zoom.is_finite() && zoom > 0.0) {
+        return 1;
+    }
+    // Truncation toward zero, clamped to the range.
+    (1.0 / zoom).floor().clamp(1.0, f32::from(MAX_REDUCTION)) as i32
+}
+
 /// Lay out and rasterize `layer` like `TextEngine::render`, but holding the shared engine only
 /// for the layout: the UI thread locks it every frame, and the rasterizing is most of the time.
-fn render(layer: &TextLayer, dpi: f32, format: PixelFormat) -> Surface {
+/// With `reduce` above 1 the ink is drawn at `1 / reduce` of document resolution and each drawn
+/// pixel is enlarged to a `reduce`-pixel square: a provisional render for a zoomed-out view, which
+/// only the canvas shows. The release applies the box with `type.edit` at full resolution.
+fn render(layer: &TextLayer, dpi: f32, format: PixelFormat, reduce: i32) -> Option<Surface> {
     let layout = {
         let mut engine = photocraft_text::shared().lock().unwrap_or_else(PoisonError::into_inner);
         engine.layout(layer, dpi)
     };
     let warp = photocraft_text::render::layout_deform(&layout, layer);
-    photocraft_text::render::rasterize_warped(&layout, &layer.transform, format, layer.antialias, warp.as_ref()).surface
+    // The release draws nothing for a box the full-resolution render refuses, so neither does the preview.
+    if reduce <= 1 || !photocraft_text::render::renders(&layout, &layer.transform, format, warp.as_ref()) {
+        return Some(photocraft_text::render::rasterize_warped(&layout, &layer.transform, format, layer.antialias, warp.as_ref()).surface);
+    }
+    let scaled = Affine { m: layer.transform.m.map(|v| v / f64::from(reduce)) };
+    let small = photocraft_text::render::rasterize_warped(&layout, &scaled, format, layer.antialias, warp.as_ref()).surface;
+    enlarge(&small, reduce)
+}
+
+/// `small` with each pixel made a `k`-by-`k` square, so its pixel `(x, y)` covers document pixels
+/// `k·x .. k·x + k` across and down. `None` when the enlarged area is over the preview's pixel or
+/// byte budget, or doesn't fit in memory.
+fn enlarge(small: &Surface, k: i32) -> Option<Surface> {
+    let mut out = Surface::with_default(small.format(), &small.default_pixel());
+    let r = small.content_bounds();
+    if r.is_empty() {
+        return Some(out);
+    }
+    let big = Rect::new(r.x0.checked_mul(k)?, r.y0.checked_mul(k)?, r.x1.checked_mul(k)?, r.y1.checked_mul(k)?);
+    let bpp = small.format().bytes_per_pixel();
+    let k = usize::try_from(k).ok()?;
+    let src = small.to_interleaved(r);
+    let width = usize::try_from(r.width()).ok()?;
+    let row_len = width.checked_mul(bpp)?;
+    // u64 so the check itself can't wrap on a 32-bit target; the interleaved copy and the tiles
+    // are both about `len` bytes.
+    let area = u64::from(big.width()).checked_mul(u64::from(big.height()))?;
+    let len = area.checked_mul(u64::try_from(bpp).ok()?)?;
+    if area > MAX_PREVIEW_PIXELS || len.checked_mul(2)? > MAX_PREVIEW_BYTES {
+        return None;
+    }
+    let mut bytes = Vec::new();
+    bytes.try_reserve_exact(usize::try_from(len).ok()?).ok()?;
+    let mut row = Vec::with_capacity(row_len * k);
+    for line in src.chunks_exact(row_len) {
+        row.clear();
+        for px in line.chunks_exact(bpp) {
+            for _ in 0..k {
+                row.extend_from_slice(px);
+            }
+        }
+        for _ in 0..k {
+            bytes.extend_from_slice(&row);
+        }
+    }
+    out.try_write_interleaved(big, &bytes).ok()?;
+    out.prune();
+    Some(out)
 }
 
 /// Starts a worker thread that renders `layer` and sends back its surface; `None` if no thread could be started.
-fn spawn(layer: TextLayer, dpi: f32, format: PixelFormat, boxed: [f64; 4], ctx: Option<egui::Context>, hooks: Hooks) -> Option<Running> {
+fn spawn(layer: TextLayer, dpi: f32, format: PixelFormat, reduce: i32, boxed: [f64; 4], ctx: Option<egui::Context>, hooks: Hooks) -> Option<Running> {
     let (tx, rx) = std::sync::mpsc::channel();
     #[cfg(test)]
     let (finished_tx, finished) = std::sync::mpsc::channel();
@@ -281,7 +356,7 @@ fn spawn(layer: TextLayer, dpi: f32, format: PixelFormat, boxed: [f64; 4], ctx: 
         .spawn(move || {
             hooks.wait();
             // A panic leaves no preview; the release still renders the box on the UI thread.
-            let surface = std::panic::catch_unwind(AssertUnwindSafe(|| render(&layer, dpi, format))).ok();
+            let surface = std::panic::catch_unwind(AssertUnwindSafe(|| render(&layer, dpi, format, reduce))).ok().flatten();
             // The receiver is gone when the drag ended meanwhile.
             let _ = tx.send(surface);
             #[cfg(test)]
@@ -535,6 +610,13 @@ mod tests {
         let r = a.content_bounds();
         r == b.content_bounds() && (r.y0..r.y1).all(|y| (r.x0..r.x1).all(|x| a.rgba(x, y) == b.rgba(x, y)))
     }
+    /// Show the document at `zoom` (device pixels per document pixel) before the drag.
+    fn zoom_to(app: &mut PhotocraftApp, zoom: f32) {
+        crate::canvas::testing::shown(app);
+        app.ui.views[0].zoom = zoom;
+        crate::canvas::testing::shown(app);
+        assert_eq!(app.ui.views[0].zoom, zoom, "the canvas shows the zoom");
+    }
     /// Turn background jobs on, as the desktop app does.
     fn background(app: &mut PhotocraftApp) {
         app.background_jobs = true;
@@ -571,6 +653,7 @@ mod tests {
     #[test]
     fn an_async_drag_leaves_the_document_alone_until_release_and_ends_as_the_sync_drag() {
         let (mut sync, id) = app_with_box();
+        zoom_to(&mut sync, 1.0);
         press(&mut sync);
         to(&mut sync, 520.0);
         to(&mut sync, 560.0);
@@ -581,6 +664,8 @@ mod tests {
         let (mut app, id) = app_with_box();
         background(&mut app);
         let (rev, steps) = (revision(&app), app.session.active().unwrap().history.past_len());
+        // At 100% the preview is the full-resolution render (zoomed out it is a provisional one, #7091).
+        zoom_to(&mut app, 1.0);
         press(&mut app);
         to(&mut app, 520.0);
         to(&mut app, 560.0);
@@ -602,6 +687,46 @@ mod tests {
         assert_eq!(got.transform.m, want.transform.m);
         assert!(same_pixels(&got, &want), "the finished layer is the sync drag's");
         assert!(same_pixels(&got, &preview), "and what the preview showed");
+    }
+
+    /// A zoomed-out view previews the drag at its own resolution, in whole squares of document pixels, and the
+    /// release still applies the full-resolution render the synchronous drag does: the provisional pixels only reach
+    /// the canvas (#7091).
+    #[test]
+    fn a_zoomed_out_drag_previews_at_view_resolution_and_releases_at_full_resolution() {
+        let (mut sync, id) = app_with_box();
+        zoom_to(&mut sync, 0.25);
+        press(&mut sync);
+        to(&mut sync, 560.0);
+        release(&mut sync, 560.0);
+        let want = session_layer(&sync, id);
+
+        let (mut app, id) = app_with_box();
+        background(&mut app);
+        zoom_to(&mut app, 0.25);
+        let k = reduction(app.ui.views[0].zoom);
+        press(&mut app);
+        to(&mut app, 560.0);
+        let (shown, _) = wait_idle(&mut app).expect("a preview once the render arrived");
+        let preview = layer_of(&shown, id);
+        assert_eq!(height(&preview), 260.0, "the newest box");
+        let pix = preview.cache.as_ref().unwrap();
+        let ink = want.cache.as_ref().unwrap().content_bounds();
+        assert!(!same_pixels(&preview, &want), "the preview is not the full-resolution render");
+        // Every k-pixel square on the document's k-pixel grid is one rendered pixel.
+        let b = pix.content_bounds();
+        let squares = (b.y0.div_euclid(k)..=b.y1.div_euclid(k)).flat_map(|by| (b.x0.div_euclid(k)..=b.x1.div_euclid(k)).map(move |bx| (bx * k, by * k)));
+        assert!(
+            squares.into_iter().all(|(x0, y0)| (y0..y0 + k).all(|y| (x0..x0 + k).all(|x| pix.rgba(x, y) == pix.rgba(x0, y0)))),
+            "each preview pixel covers a whole {k}-pixel square"
+        );
+        let near = Rect::new(ink.x0 - k, ink.y0 - k, ink.x1 + k, ink.y1 + k);
+        assert!(!b.is_empty() && near.union(&b) == near, "the preview draws the same text, where it is");
+
+        release(&mut app, 560.0);
+        let got = session_layer(&app, id);
+        assert_eq!(got.shape, want.shape);
+        assert!(same_pixels(&got, &want), "the finished layer is the full-resolution render, not the preview");
     }
 
     /// Moves while a render runs start no second one, and the next render draws the newest box.
@@ -934,6 +1059,43 @@ mod tests {
         to(&mut app, 600.0);
         release(&mut app, 600.0);
         assert_eq!(revision(&app), rev);
+    }
+
+    /// A reduced render that fits its own limits but would enlarge past the area a full-resolution
+    /// render accepts is refused before anything is allocated for it.
+    #[test]
+    fn an_enlarged_preview_past_the_full_resolution_limit_is_refused() {
+        let mut small = Surface::new(PixelFormat::RGBA8);
+        small.fill_rect(Rect::new(0, 0, 1025, 1024), &[1.0, 0.0, 0.0, 1.0]);
+        let k = i32::from(MAX_REDUCTION);
+        let big = u64::try_from(1025 * k).unwrap() * u64::try_from(1024 * k).unwrap();
+        assert!(big > MAX_PREVIEW_PIXELS, "the enlarged area is over the limit");
+        assert!(enlarge(&small, k).is_none());
+        // The same surface enlarged less stays inside it and is drawn.
+        let fits = enlarge(&small, 2).expect("an enlargement within the limit is drawn");
+        assert!(fits.content_bounds().width() > small.content_bounds().width());
+    }
+
+    /// A box the full-resolution render refuses (its working bytes are over budget) draws nothing on release,
+    /// so a zoomed-out preview of it draws nothing either, though the reduced render alone would fit.
+    #[test]
+    fn a_zoomed_out_preview_draws_nothing_where_the_release_draws_nothing() {
+        let (app, id) = app_with_box();
+        let doc = &app.session.active().unwrap().doc;
+        let (dpi, format) = (doc.resolution_dpi, doc.pixel_format());
+        let mut layer = session_layer(&app, id);
+        let layout = photocraft_text::shared().lock().unwrap_or_else(PoisonError::into_inner).layout(&layer, dpi);
+        let [x0, y0, x1, y1] = photocraft_text::render::ink_bounds(&layout).expect("the text has ink");
+        // About 13000 pixels square: inside the full render's pixel limit, over its byte budget for RGBA8.
+        let (sx, sy) = (13_000.0 / (x1 - x0), 13_000.0 / (y1 - y0));
+        layer.transform = Affine { m: [sx, 0.0, 0.0, sy, -x0 * sx, -y0 * sy] };
+        let warp = photocraft_text::render::layout_deform(&layout, &layer);
+        assert!(!photocraft_text::render::renders(&layout, &layer.transform, format, warp.as_ref()), "the release draws nothing");
+        let k = i32::from(MAX_REDUCTION);
+        let reduced = Affine { m: layer.transform.m.map(|v| v / f64::from(k)) };
+        assert!(photocraft_text::render::renders(&layout, &reduced, format, warp.as_ref()), "the reduced render alone fits");
+        let preview = render(&layer, dpi, format, k).expect("a preview surface");
+        assert!(preview.content_bounds().is_empty(), "the preview draws nothing either");
     }
 
     /// Type Mask edits drag synchronously, so their overlay matches the box.

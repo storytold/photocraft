@@ -589,6 +589,38 @@ pub fn rasterize_warped(layout: &TextLayout, transform: &Affine, format: PixelFo
     rasterize_passes(layout, transform, format, antialias, warp, true)
 }
 
+/// Whether [`rasterize_warped`] would draw anything for these arguments, decided from the ink
+/// bounds and the colours alone, without rasterizing: `false` for a render it refuses (over the
+/// pixel or byte budget) or one with no visible ink.
+pub fn renders(layout: &TextLayout, transform: &Affine, format: PixelFormat, warp: Option<&Warp>) -> bool {
+    let format = PixelFormat { alpha: true, ..format };
+    let rect = ink_rect_warped(layout, transform, warp);
+    if rect.width() == 0 || rect.height() == 0 || u64::from(rect.width()) * u64::from(rect.height()) > MAX_PIXELS {
+        return false;
+    }
+    let colors = visible_color_passes(layout, warp);
+    !colors.is_empty() && fits_budgets(rect, format, colors.iter().any(|(_, b, _)| *b))
+}
+
+/// Whether a render of `rect` in `format` (with alpha) fits the byte budgets: its peak working
+/// bytes and the output tiles allocated while the accumulator is live.
+fn fits_budgets(rect: Rect, format: PixelFormat, any_bold: bool) -> bool {
+    let (w, h) = (rect.width() as usize, rect.height() as usize);
+    let stride = format.mode.color_channels() + 1;
+    // The accumulator (f32 per sample) is live while the output tiles are allocated.
+    // u64 arithmetic: on a 32-bit target the usize product overflows before the budget check.
+    let Some(acc_bytes) = (w as u64).checked_mul(h as u64).and_then(|n| n.checked_mul((stride * size_of::<f32>()) as u64)) else {
+        return false;
+    };
+    let budget = byte_budget(h);
+    fits_raster_budget(w, h, stride, format.sample, any_bold, budget) && fits_tile_budget(rect, format, acc_bytes, budget)
+}
+
+/// The bytes a render `h` rows tall may keep live: [`MAX_RASTER_BYTES`] less its dirty-row flags.
+fn byte_budget(h: usize) -> u64 {
+    MAX_RASTER_BYTES.saturating_sub(h as u64)
+}
+
 /// [`rasterize_warped`] with every colour's coverage either confined to that colour's own ink
 /// (`per_colour`) or spanning the whole text, the oracle the tests compare it with (#8602).
 pub(crate) fn rasterize_passes(
@@ -612,14 +644,7 @@ pub(crate) fn rasterize_passes(
     }
     let n = format.mode.color_channels();
     let stride = n + 1;
-    let any_bold = colors.iter().any(|(_, b, _)| *b);
-    // The accumulator (f32 per sample) is live while the output tiles are allocated.
-    // u64 arithmetic: on a 32-bit target the usize product overflows before the budget check.
-    let Some(acc_bytes) = (w as u64).checked_mul(h as u64).and_then(|n| n.checked_mul((stride * size_of::<f32>()) as u64)) else {
-        return nothing(format);
-    };
-    let budget = MAX_RASTER_BYTES.saturating_sub(h as u64);
-    if !fits_raster_budget(w, h, stride, format.sample, any_bold, budget) || !fits_tile_budget(rect, format, acc_bytes, budget) {
+    if !fits_budgets(rect, format, colors.iter().any(|(_, b, _)| *b)) {
         return nothing(format);
     }
     // Premultiplied accumulation.
@@ -679,7 +704,7 @@ pub(crate) fn rasterize_passes(
     // Colour glyphs get what the plain passes left of both budgets: the bytes beside the
     // accumulator and the output surface ([`fits_raster_budget`]), and the pixel work.
     let deep = (w as u64).saturating_mul(h as u64).saturating_mul(stride as u64).saturating_mul(size_of::<f32>() as u64 + format.sample.bytes() as u64);
-    let limits = Limits { bytes: budget.saturating_sub(deep), work: MAX_PASS_PIXELS.saturating_sub(pass_pixels) };
+    let limits = Limits { bytes: byte_budget(h).saturating_sub(deep), work: MAX_PASS_PIXELS.saturating_sub(pass_pixels) };
     if paint_color_glyphs(layout, &xf, warp, &format, antialias, &mut acc, (w, h), limits, &mut dirty_rows).is_none() {
         return nothing(format);
     }
