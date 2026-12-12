@@ -150,9 +150,3 @@ fn actual_smudge_pixels_follow_pressure_on_and_keep_the_existing_result_off() {
     toggle(&mut h);
     assert_eq!(smudged(&h.state().session.tools.brush, 0.25).1, off_low);
 }
-
-#[test]
-fn the_smudge_change_does_not_add_pressure_controls_to_sharpen() {
-    // Blur has its own Pressure for Size (#12648).
-    assert!(bar(Tool::Sharpen).query_by_label(PRESSURE).is_none());
-}

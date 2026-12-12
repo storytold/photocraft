@@ -348,3 +348,17 @@ fn refused_edit_draft_cannot_follow_a_document_switch() {
     assert!(h.state().guide_edit.is_none());
     assert!(!h.state().framework.dialogs.is_open::<HostedNewGuideDialog>());
 }
+
+/// The canvas is memoized: Edit Selected Guides' draft moves with the typed position, with no input reaching the
+/// canvas.
+#[test]
+fn typing_a_position_changes_the_canvas_version() {
+    let mut h = harness("pixels");
+    h.state_mut().run(COMMAND, json!({"orientation": "vertical", "position": 10})).unwrap();
+    crate::guide_select::select(h.state_mut(), true, 0);
+    let id = open_edit_dialog(&mut h);
+    set(&mut h, id, "position", json!(20.0));
+    let first = crate::panels::region_versions::canvas(h.state());
+    set(&mut h, id, "position", json!(30.0));
+    assert_ne!(crate::panels::region_versions::canvas(h.state()), first);
+}

@@ -418,6 +418,14 @@ impl UiSet {
         let theme = theme_param(app, p)?;
         let brush = BrushSet::parse(app, p)?;
         let selection_brush = SelectionBrushSet::parse(app, p)?;
+        // The filter applies first and deselects the layers it hides: a `filterMaskTarget` it would leave
+        // without its smart object refuses the whole request (#13157).
+        if panels.filter_mask_target == Some(true)
+            && let Some(filter) = &tools.layer_filter
+            && !crate::layer_filter_ui::keeps_active(app, filter)
+        {
+            return Err("filterMaskTarget needs the active smart object, which layerFilter hides".into());
+        }
         // A refused `dock.order` or `dock.heights` refuses the whole request.
         let mut workspace = crate::panel_docking::legacy_actions(app, panels.panels_legacy.as_ref(), panels.dock_tabs.as_ref(), p.get("dock"))?;
         if let Some(total) = panels.dock_width {
@@ -486,6 +494,8 @@ struct ToolSet {
     pen_path_op: Option<String>,
     marquee_style: Option<String>,
     marquee_size: Option<[f32; 2]>,
+    /// Path Selection's Select: `"all"` (All Layers) or `"active"` (Active Layers), #13272.
+    path_select_all_layers: Option<bool>,
 }
 
 impl ToolSet {
@@ -518,6 +528,14 @@ impl ToolSet {
             pen_path_op: pen_path_op_param(p)?,
             marquee_style,
             marquee_size,
+            path_select_all_layers: match p.get("pathSelectLayers") {
+                None => None,
+                Some(v) => match v.as_str() {
+                    Some("all") => Some(true),
+                    Some("active") => Some(false),
+                    _ => return Err("pathSelectLayers must be active or all".into()),
+                },
+            },
         })
     }
 
@@ -596,6 +614,9 @@ impl ToolSet {
         }
         if let Some([w, h]) = self.marquee_size {
             (o.marquee_width, o.marquee_height) = (w, h);
+        }
+        if let Some(all) = self.path_select_all_layers {
+            o.path_select_all_layers = all;
         }
     }
 

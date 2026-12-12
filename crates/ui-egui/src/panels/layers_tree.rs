@@ -111,6 +111,7 @@ struct LayersFacts<'a> {
     fonts: Option<u64>,
     foreign_drag: bool,
     picked: Option<crate::smart_ui::FilterDrag>,
+    no_thumbnails: bool,
 }
 
 /// The id the Layers panel's model is derived under.
@@ -135,7 +136,7 @@ pub(crate) fn model(
     // The font scan ends on its own thread and wakes nobody: look again soon, so an idle window shows the
     // missing-font warnings once it can tell (#18326).
     if fonts.is_none() && photocraft_engine::type_extra_cmds::has_type_layers(&st.doc) {
-        app.ctx().request_repaint_after(std::time::Duration::from_millis(500));
+        craft::ui::runtime::frame::request_repaint_after(app.ctx(), 0.5);
     }
     let facts = LayersFacts {
         doc: st,
@@ -150,6 +151,7 @@ pub(crate) fn model(
         fonts,
         foreign_drag,
         picked,
+        no_thumbnails: no_thumbnails(app),
     };
     craft::ui::runtime::derived::derived(app.ctx(), model_id(), &facts, || Some(Tracked::new(PhotoLayers::new(app, st, filter, foreign_drag, picked))))
 }
@@ -211,14 +213,19 @@ pub(crate) struct PhotoLayers {
     working_text: Option<u64>,
     /// The empty layers, while the filter is Attribute Empty or Not Empty.
     empty: Option<Arc<HashSet<LayerId>>>,
-    /// The missing linked files, while the filter is Smart Object.
+    /// The missing linked files of the active document.
     missing: HashSet<String>,
+    /// The files embedded in an opened PSD: PSD import keeps
+    /// their uuids as `Linked` paths ([`photocraft_io::linked::embedded_uuids`]).
+    psd_embedded: HashSet<String>,
     /// The type layers that use a font that is not installed; none while the installed-font scan runs.
     missing_fonts: HashSet<LayerId>,
     /// A layer drag from another document (a transfer) is under way: rows take no drop.
     foreign_drag: bool,
     /// The Smart Filter row selected on its own, as stored ([`crate::smart_ui::selected`]).
     picked: Option<crate::smart_ui::FilterDrag>,
+    /// The rows show no thumbnails: each layer's kind glyph stands in for its thumbnail (#23461).
+    no_thumbnails: bool,
 }
 
 impl PhotoLayers {
@@ -227,7 +234,10 @@ impl PhotoLayers {
             (FilterBy::Attribute, LayerAttribute::Empty | LayerAttribute::NotEmpty) => crate::layer_filter_ui::attribute::empty_layers(app),
             _ => None,
         };
-        let missing = if filter.by == FilterBy::SmartObject { app.session.missing_links() } else { HashSet::new() };
+        // Read both whatever the filter is: the model outlives a switch from Kind to Smart Object, and
+        // would otherwise hide the PSD-embedded and missing rows (and clear their selection) until a rebuild.
+        let missing = app.session.missing_links();
+        let psd_embedded = photocraft_io::linked::embedded_uuids(&st.doc.metadata);
         let missing_fonts = photocraft_engine::type_extra_cmds::try_layers_with_missing_fonts(&st.doc).unwrap_or_default().into_iter().collect();
         let ui = &app.ui;
         let target = edit_target(app, st);
@@ -252,9 +262,11 @@ impl PhotoLayers {
             working_text: working_text(app),
             empty,
             missing,
+            psd_embedded,
             missing_fonts,
             foreign_drag,
             picked,
+            no_thumbnails: no_thumbnails(app),
         }
     }
 
@@ -448,6 +460,8 @@ impl LayerTree for PhotoLayers {
             }
             FilterBy::SmartObject => match &l.content {
                 LayerContent::Smart(sm) => filter.smart.iter().any(|k| match (k, &sm.source) {
+                    (SmartKind::Embedded, photocraft_doc::SmartSource::Linked { path }) => self.psd_embedded.contains(path),
+                    (_, photocraft_doc::SmartSource::Linked { path }) if self.psd_embedded.contains(path) => false,
                     (SmartKind::Linked, photocraft_doc::SmartSource::Linked { path }) => !self.missing.contains(path),
                     (SmartKind::Missing, photocraft_doc::SmartSource::Linked { path }) => self.missing.contains(path),
                     (SmartKind::Embedded, photocraft_doc::SmartSource::Embedded { .. }) => true,
@@ -690,6 +704,11 @@ impl LayerTree for PhotoLayers {
     }
 }
 
+/// Whether the Layers panel shows no thumbnails (No Thumbnails).
+fn no_thumbnails(app: &PhotocraftApp) -> bool {
+    app.ui.layers_settings.options.thumbnail_size == ThumbSize::None
+}
+
 /// Whether a plain group is among the selected layers: a multi-selection's row menu is then a group menu (#17357).
 fn selection_has_group(tree: &PhotoLayers) -> bool {
     tree.selected.iter().filter_map(|id| tree.layer(id)).any(crate::layer_menu_ui::plain_group)
@@ -746,8 +765,11 @@ fn menu_kind(tree: &PhotoLayers, target: &MenuTarget<LayerId>) -> MenuKind {
                 }
                 Some(LayerPart::LayerMask) if l.mask.is_some() => MenuKind::Mask(*id),
                 // A thumbnail opens the short menu for every kind (#16777). Frames, artboards and the
-                // hidden, locked or clipped rows the issue did not measure keep today's menu.
-                Some(LayerPart::Pixels) if l.frame.is_none() && l.artboard().is_none() && (measured_state || short_menu_today) => MenuKind::Thumbnail(*id),
+                // hidden, locked or clipped rows the issue did not measure keep today's menu, except at
+                // No Thumbnails: the kind glyph is then the row's only way to the sizes (#23461).
+                Some(LayerPart::Pixels) if l.frame.is_none() && l.artboard().is_none() && (measured_state || short_menu_today || tree.no_thumbnails) => {
+                    MenuKind::Thumbnail(*id)
+                }
                 Some(LayerPart::LayerMask | LayerPart::VectorMask | LayerPart::FilterMask) => MenuKind::None,
                 _ => MenuKind::Layer(*id),
             }
@@ -1053,6 +1075,17 @@ pub(crate) fn row_menu_rows(app: &PhotocraftApp, tree: &PhotoLayers, target: &Me
                     out.iter().position(|entry| entry.value().is_some_and(|value| value == "layer.selectLinkedLayers")).map_or(out.len(), |index| index + 1);
                 out.insert(at, Entry::new(RENAME.to_string(), tl!("Rename Layer…").to_string()));
             }
+            if target.part.is_none()
+                && !target.on_selection
+                && !background
+                && !l.is_group()
+                && let Some(css) = commands(vec![Some(("Copy CSS", photocraft_engine::layer_css_cmds::ID))], false, Some(l)).pop()
+            {
+                if out.last().is_some_and(Entry::is_item) {
+                    out.push(Entry::separator());
+                }
+                out.push(css);
+            }
             let clipping_mask =
                 out.iter().position(|entry| matches!(entry.value().map(String::as_str), Some("layer.createClippingMask" | "layer.releaseClippingMask")));
             let blending = out.iter().position(|entry| entry.value().is_some_and(|id| id == "layer.layerStyle.blendingOptions"));
@@ -1138,12 +1171,82 @@ pub(crate) struct PhotoThumbs<'a> {
     app: &'a PhotocraftApp,
     doc: &'a Document,
     display: Option<LayerThumbDisplay>,
+    paper: ThumbPaper,
+}
+
+/// The transparency grid a layer's picture is composited over: the two colours of Preferences › Transparency & Gamut,
+/// which the canvas shows too (#21045), at the theme's cell size. With the grid off, transparency shows white, as on
+/// the canvas.
+#[derive(Clone, Copy, PartialEq)]
+struct ThumbPaper {
+    colors: [[u8; 3]; 2],
+    points: f32,
+    /// The side, in points, of the box the Layers rows fit a picture's longer side into; 0 with no thumbnails.
+    fit: f32,
+}
+
+impl ThumbPaper {
+    fn of(app: &PhotocraftApp) -> Self {
+        let grid = &app.session.prefs().transparency_and_gamut;
+        let colors = if grid.square().is_some() { grid.colors() } else { [[255; 3]; 2] };
+        let size = app.ui.layers_settings.options.thumbnail_size;
+        let (points, fit) = StyleCx::with_root(app.ctx(), |cx| {
+            let tokens = cx.tokens;
+            let fits = &tokens.size.thumb.fit;
+            // As the list row fits its picture: a token side, or for a custom size the row less the room around the
+            // box and its frame.
+            let fit = match size {
+                ThumbSize::Small => fits.sm,
+                ThumbSize::Medium => fits.md,
+                ThumbSize::Large => fits.lg,
+                ThumbSize::Custom(points) => (f32::from(points.get()) - (2.0 * tokens.space.gap.row + tokens.stroke.thin) - 2.0 * tokens.stroke.thin).max(0.0),
+                _ => 0.0,
+            };
+            (tokens.size.checker, fit)
+        });
+        Self { colors, points, fit }
+    }
+
+    /// How many texels of the thumbnail image make a point on screen. The image's longer side, `request.side`, is
+    /// scaled into the row's fit box, so a point is `side / fit` texels. With no fit box (no thumbnails), the image's
+    /// side is the cell's rounded up to a multiple of 16, by up to 15 pixels; take the middle of that range.
+    fn texels_per_point(&self, request: &ThumbRequest) -> f32 {
+        let side = request.side.max(1) as f32;
+        if self.fit > 0.0 {
+            return side / self.fit;
+        }
+        request.pixels_per_point * side / (side - 7.5).max(1.0)
+    }
+
+    /// The colour of the cell under texel `i` of a thumbnail `width` texels wide, at `texels_per_point`.
+    fn at(&self, i: usize, width: usize, texels_per_point: f32) -> [u8; 3] {
+        let side = (self.points * texels_per_point).max(1.0);
+        let x = (((i % width.max(1)) as f32 + 0.5) / side) as usize;
+        let y = (((i / width.max(1)) as f32 + 0.5) / side) as usize;
+        self.colors[(x + y) & 1]
+    }
+
+    /// `image` over the grid, opaque, blended as the shared thumbnail painter blends a picture over its own grid; this
+    /// grid then covers that one.
+    fn under(&self, mut image: egui::ColorImage, request: &ThumbRequest) -> egui::ColorImage {
+        let texels_per_point = self.texels_per_point(request);
+        let width = image.size[0];
+        for (i, pixel) in image.pixels.iter_mut().enumerate() {
+            if pixel.a() < 255 {
+                let [r, g, b] = self.at(i, width, texels_per_point);
+                *pixel = egui::Color32::from_rgb(r, g, b).blend(*pixel);
+            }
+        }
+        image
+    }
+
+    fn revision(&self) -> impl std::hash::Hash {
+        (self.colors, self.points.to_bits(), self.fit.to_bits())
+    }
 }
 
 struct LayerThumbDisplay {
     canvas: Arc<CanvasDisplay>,
-    checker: [[u8; 4]; 2],
-    checker_points: f32,
 }
 
 pub(super) fn uses_thumbnail_display(doc: &Document) -> bool {
@@ -1156,14 +1259,10 @@ impl LayerThumbDisplay {
             return None;
         }
         let (canvas, _) = crate::canvas::canvas_display(app, doc, None);
-        let canvas = canvas?;
-        // The Layers panel's own white and grey cells, which its other pictures sit on too (#20346).
-        let checker = craft::layers::ui::panel::LAYER_THUMB_CHECKER.map(|colour| colour.to_array());
-        let checker_points = StyleCx::with_root(app.ctx(), |cx| cx.tokens.size.checker);
-        Some(Self { canvas, checker, checker_points })
+        Some(Self { canvas: canvas? })
     }
 
-    fn render(&self, surface: &Surface, frame: Rect, request: &ThumbRequest) -> egui::ColorImage {
+    fn render(&self, surface: &Surface, frame: Rect, request: &ThumbRequest, paper: &ThumbPaper) -> egui::ColorImage {
         // Keep sampling at thumbnail size, at the same texel centres as thumb_image.
         let (width, height) = (frame.width().max(1), frame.height().max(1));
         let scale = f64::from(request.side.max(1)) / f64::from(width.max(height));
@@ -1182,13 +1281,8 @@ impl LayerThumbDisplay {
 
         // The shared thumbnail painter blends its picture in sRGB. Composite the checker here
         // in linear light, including the fully transparent texels, so its grid stays continuous.
-        let checker = self.checker.map(|color| [color[0], color[1], color[2]].map(|v| srgb_to_linear(f32::from(v) / 255.0)));
-        let side = (self.checker_points * request.pixels_per_point).max(1.0);
-        let paper_at = |i: usize| {
-            let x = (((i % w as usize) as f32 + 0.5) / side) as usize;
-            let y = (((i / w as usize) as f32 + 0.5) / side) as usize;
-            checker[(x + y) & 1]
-        };
+        let texels_per_point = paper.texels_per_point(request);
+        let paper_at = |i: usize| paper.at(i, w as usize, texels_per_point).map(|v| srgb_to_linear(f32::from(v) / 255.0));
         // When the canvas accepts the linear sRGB values directly, keep the full range until
         // after blending. Other profiles use the shared canvas transform before the UI blend.
         if self.canvas.encode_srgb && self.canvas.transform.is_none() {
@@ -1231,7 +1325,7 @@ impl LayerThumbDisplay {
 
 impl<'a> PhotoThumbs<'a> {
     pub(crate) fn new(app: &'a PhotocraftApp, doc: &'a Document) -> Self {
-        Self { app, doc, display: LayerThumbDisplay::new(app, doc) }
+        Self { app, doc, display: LayerThumbDisplay::new(app, doc), paper: ThumbPaper::of(app) }
     }
 
     fn display_for(&self, surface: &Surface) -> Option<&LayerThumbDisplay> {
@@ -1292,15 +1386,27 @@ impl ThumbSource<LayerThumb<LayerId>> for PhotoThumbs<'_> {
         let area = crate::app::layer_thumb_area(self.doc, key.layer);
         let framed = self.frame_box(key).map(|r| (r.x0, r.y0, r.x1, r.y1, self.frame_filled(key.layer)));
         let revision = Revision::of(&(shown, clip, self.doc.size.width, self.doc.size.height, (area.x0, area.y0, area.x1, area.y1), scratch, framed));
-        if matches!(key.kind, LayerThumbKind::Pixels | LayerThumbKind::FrameContent)
-            && let Some(display) = l.surface().and_then(|surface| self.display_for(surface))
-        {
-            return Revision::of(&(revision.get(), display.canvas.key, display.checker, display.checker_points.to_bits(), request.pixels_per_point.to_bits()));
+        if !matches!(key.kind, LayerThumbKind::Pixels | LayerThumbKind::FrameContent) {
+            return revision;
         }
-        revision
+        let display = l.surface().and_then(|surface| self.display_for(surface)).map(|display| display.canvas.key);
+        Revision::of(&(revision.get(), display, self.paper.revision(), request.pixels_per_point.to_bits()))
     }
 
     fn render(&self, key: &LayerThumb<LayerId>, request: &ThumbRequest) -> ThumbRender {
+        match self.picture(key, request) {
+            // A layer's picture sits on the transparency grid; its masks have none.
+            ThumbRender::Ready(image) if matches!(key.kind, LayerThumbKind::Pixels | LayerThumbKind::FrameContent) => {
+                ThumbRender::Ready(self.paper.under(image, request))
+            }
+            render => render,
+        }
+    }
+}
+
+impl PhotoThumbs<'_> {
+    /// The picture of `key`, with its transparency.
+    fn picture(&self, key: &LayerThumb<LayerId>, request: &ThumbRequest) -> ThumbRender {
         let Some(l) = self.source(key) else { return ThumbRender::Blank };
         let canvas = self.doc.bounds();
         // A layer's own picture shows its artboard's board inside one; the masks show the canvas.
@@ -1354,7 +1460,7 @@ impl ThumbSource<LayerThumb<LayerId>> for PhotoThumbs<'_> {
                         _ => crate::app::layer_thumb_frame(l, area, key.contents == ThumbContents::LayerBounds),
                     };
                     if let Some(display) = self.display_for(surface) {
-                        return ThumbRender::Ready(display.render(surface, frame, request));
+                        return ThumbRender::Ready(display.render(surface, frame, request, &self.paper));
                     }
                     let n = surface.channels();
                     let mut px = [0.0f32; 8];
@@ -1403,6 +1509,10 @@ mod layers_thumbnail_menu_tests;
 mod layers_group_mask_menu_tests;
 
 #[cfg(test)]
+#[path = "layers_row_menu_copy_css_svg_tests.rs"]
+mod layers_row_menu_copy_css_svg_tests;
+
+#[cfg(test)]
 #[path = "layers_row_menu_type_entries_tests.rs"]
 mod layers_row_menu_type_entries_tests;
 
@@ -1445,3 +1555,7 @@ mod layers_row_menu_adjustment_entries_tests;
 #[cfg(test)]
 #[path = "layers_indexed_lock_row_tests.rs"]
 mod layers_indexed_lock_row_tests;
+
+#[cfg(test)]
+#[path = "../layers_thumbnail_transparency_grid_tests.rs"]
+mod layers_thumbnail_transparency_grid_tests;

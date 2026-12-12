@@ -1027,11 +1027,15 @@ mod tests {
             let b = doc.bounds();
             let surf = doc.layer_mut(active.unwrap()).unwrap().surface_mut().unwrap();
             let fmt = surf.format();
-            let mut data = Vec::new();
+            let palette: [Vec<f32>; 17] = std::array::from_fn(|i| {
+                let v = i as f32 / 17.0;
+                photocraft_raster::from_rgba(&fmt, [v, 1.0 - v, 0.5, 1.0])
+            });
+            let mut data = Vec::with_capacity(w as usize * h as usize * fmt.channels());
             for y in b.y0..b.y1 {
                 for x in b.x0..b.x1 {
-                    let v = ((x * 7 + y * 13) % 17) as f32 / 17.0;
-                    data.extend(photocraft_raster::from_rgba(&fmt, [v, 1.0 - v, 0.5, 1.0]));
+                    let index = ((x * 7 + y * 13) % 17) as usize;
+                    data.extend_from_slice(&palette[index]);
                 }
             }
             surf.write_region(b, &data);
