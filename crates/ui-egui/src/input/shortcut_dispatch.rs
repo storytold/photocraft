@@ -391,7 +391,7 @@ pub(crate) fn bridged_rows() -> Vec<CommandDef> {
 }
 
 /// The app's command catalog over `rows` ([`command_rows`]). The runtime rebuilds its keymap when `generation`
-/// changes, so the holder (`framework_before_input`) takes a new one only when it rebuilds the rows: when the actions
+/// changes, so the holder (`framework_before_input_with_repeat`) takes a new one only when it rebuilds the rows: when the actions
 /// list's revision moved.
 pub(crate) fn catalog(rows: Vec<CommandDef>, generation: u64) -> Option<AppCatalog> {
     // `command_rows` gives each id once and every row the app scope, the two things `new` refuses; a refusal leaves the
@@ -497,24 +497,42 @@ pub(crate) fn overrides(app: &PhotocraftApp, rows: &[CommandDef]) -> Overrides {
     overrides
 }
 
-/// Whether Use Legacy Channel Shortcuts applies now: it is on and the active document is RGB (#14325).
-pub(crate) fn legacy_channel_keys_on(app: &PhotocraftApp) -> bool {
-    app.session.prefs().use_legacy_channel_shortcuts && app.session.active().is_some_and(|st| st.doc.mode == photocraft_doc::ColorMode::Rgb)
+/// The layout Use Legacy Channel Shortcuts gives the active document's channel keys now: `None` while it is off, with
+/// no document, or in a mode the reference application wasn't measured in (#14325, #18436). CMYK, Lab and Grayscale
+/// were measured at 8 bits with no layer mask selected; at 16 or 32 bits or with a layer mask selected they keep the
+/// default keys, as before #18436. RGB keeps the legacy keys in every case, as since #14325.
+pub(crate) fn legacy_channel_layout(app: &PhotocraftApp) -> Option<photocraft_engine::prefs::LegacyChannelLayout> {
+    if !app.session.prefs().use_legacy_channel_shortcuts {
+        return None;
+    }
+    let st = app.session.active()?;
+    let mask_selected = app.ui.mask_target && st.active_layer.and_then(|id| st.doc.layer(id)).is_some_and(|layer| layer.mask.is_some());
+    let measured = st.doc.mode == photocraft_doc::ColorMode::Rgb || (st.doc.depth == photocraft_color::SampleType::U8 && !mask_selected);
+    photocraft_engine::prefs::legacy_channel_layout(st.doc.mode).filter(|_| measured)
 }
 
-/// Use Legacy Channel Shortcuts (#14325): in an RGB document ⌘1…⌘7 target the channels one key lower
-/// ([`photocraft_engine::prefs::LEGACY_CHANNEL_SHORTCUTS`]). They take the default ⌘-digit keys of 100%, the composite
-/// and the channel slots, never a key the user gave a command or an action holds; ⌥⌘0 still zooms to 100%. Only the
-/// keymap changes: the menus ([`crate::menus::items`]) and Edit › Keyboard Shortcuts show the commands' own keys, as
-/// the reference application does.
+/// Whether Use Legacy Channel Shortcuts applies now ([`legacy_channel_layout`]).
+pub(crate) fn legacy_channel_keys_on(app: &PhotocraftApp) -> bool {
+    legacy_channel_layout(app).is_some()
+}
+
+/// Use Legacy Channel Shortcuts (#14325, #18436): ⌘` and ⌘1…⌘9 target the channels of an RGB, CMYK, Lab or Grayscale
+/// document and ⌥ with them loads them ([`photocraft_engine::prefs::legacy_channel_shortcuts`]). They take the default
+/// ⌘-digit and ⌥⌘-digit keys of 100%, the composite, Load Luminosity and the channel slots, never a key the user gave a
+/// command or an action holds; ⌥⌘0 still zooms to 100%. Only the keymap changes: the menus ([`crate::menus::items`])
+/// and Edit › Keyboard Shortcuts show the commands' own keys, as the reference application does.
 fn legacy_channel_keys(app: &PhotocraftApp, rows: &[CommandDef], taken: &[Chord], overrides: &mut Overrides) {
-    use photocraft_engine::prefs::{LEGACY_CHANNEL_SHORTCUTS, replaced_by_legacy_channel_keys};
-    if !legacy_channel_keys_on(app) {
-        return;
-    }
+    use photocraft_engine::prefs::{legacy_channel_shortcuts, replaced_by_legacy_channel_keys};
+    let Some(layout) = legacy_channel_layout(app) else { return };
+    let table = legacy_channel_shortcuts(layout);
     let prefs = app.session.prefs();
     let chord = |key: &str| Chord::parse(key).ok();
-    let digits: Vec<Chord> = (1..=9).filter_map(|n| chord(&format!("Cmd+{n}"))).collect();
+    // The keys the table owns: every ⌘-digit and ⌥⌘-digit key, and ⌘` / ⌥⌘`.
+    let digits: Vec<Chord> = ["`", "1", "2", "3", "4", "5", "6", "7", "8", "9"]
+        .iter()
+        .flat_map(|key| [format!("Cmd+{key}"), format!("Cmd+Alt+{key}")])
+        .filter_map(|key| chord(&key))
+        .collect();
     // A key the user gave the command (main or further) is theirs, not a default the table replaces.
     let explicit = |id: &str, key: &str| {
         let key = chord(key);
@@ -530,17 +548,29 @@ fn legacy_channel_keys(app: &PhotocraftApp, rows: &[CommandDef], taken: &[Chord]
         keys.retain(|key| !held_by_action(taken, key) && (explicit(id, key) || !chord(key).is_some_and(|c| digits.contains(&c))));
         // A command the user left without a key stays without one.
         let cleared = prefs.shortcuts.get(id).is_some_and(String::is_empty);
-        if let Some((key, _)) = LEGACY_CHANNEL_SHORTCUTS.iter().find(|(_, command)| *command == id)
-            && !cleared
-            && !held_by_action(taken, key)
-            && !chord(key).is_some_and(|c| user.contains(&c))
-        {
-            keys.push((*key).to_string());
+        for (key, _) in table.iter().filter(|(_, command)| *command == id) {
+            if !cleared && !held_by_action(taken, key) && !chord(key).is_some_and(|c| user.contains(&c)) && !keys.contains(key) {
+                keys.push(key.clone());
+            }
         }
         match runtime_by_id().get(id) {
             Some(bridged) => overrides.insert(bridged.command().key(), keys),
             None => overrides.insert(id, keys),
         };
+    }
+}
+
+/// The commands a legacy ⌥⌘ channel key runs: they warn when the channel they loaded leaves no pixel more than half
+/// selected (#18436).
+pub(crate) fn loads_channel_by_key(id: &str) -> bool {
+    id == "select.loadLuminosity" || id.starts_with("channel.load.slot")
+}
+
+/// After a channel load by key ([`loads_channel_by_key`]) whose `result` reports no pixel more than half selected:
+/// the reference application's warning, after the step was recorded (#18436).
+pub(crate) fn warn_weak_channel_load(app: &mut PhotocraftApp, id: &str, result: &serde_json::Value) {
+    if loads_channel_by_key(id) && result.get("noPixelsAbove50Percent").and_then(serde_json::Value::as_bool) == Some(true) {
+        crate::dialogs::alerts::alert(app, tl!("No pixels are more than 50% selected. The selection edges will not be visible."));
     }
 }
 
@@ -737,8 +767,8 @@ pub(crate) fn record_chrome_toggles(ctx: &egui::Context, toggles: &[(egui::Viewp
 /// commands of its own pass only (`shortcuts::handle` takes them from the framework state), so a second pass in
 /// one frame applies no command twice.
 ///
-/// Per command: the held erase key; the opacity and blend keys (their own rules); a tool letter picks its
-/// group's tool on the press and releases the spring on the key-up; every other command runs on its press only.
+/// Erase, opacity, blend and tool letters keep their own phase rules. Brush-tip steps also run on
+/// key repeat while a brush tool is active. Other commands run on the press.
 /// A framework command goes to [`crate::app::framework::run_command`], a PhotoCraft id to [`dispatch_as`].
 pub(crate) fn run_fired(app: &mut PhotocraftApp, ctx: &egui::Context, fired: &[Fired]) {
     // A fired command is a command run, as `menus::invoke` counts one: many of these (the opacity and blend keys, the
@@ -800,11 +830,56 @@ pub(crate) fn run_fired(app: &mut PhotocraftApp, ctx: &egui::Context, fired: &[F
             }
             continue;
         }
-        if f.phase != FirePhase::Press {
-            continue;
+        let brush_repeat = f.phase == FirePhase::Repeat && f.source == FireSource::Key && brush_tip_step(id) && app.ui.tool.is_brushlike();
+        if f.phase == FirePhase::Press || brush_repeat {
+            run_pressed(app, ctx, f);
         }
-        run_pressed(app, ctx, f);
     }
+}
+
+const BRUSH_TIP_STEPS: [&str; 4] = ["tools.decreaseBrushSize", "tools.increaseBrushSize", "tools.decreaseBrushHardness", "tools.increaseBrushHardness"];
+
+fn brush_tip_step(id: &str) -> bool {
+    BRUSH_TIP_STEPS.contains(&id)
+}
+
+/// Whether the runtime should let a key repeat run a command on this input pass. The runtime reads the flag
+/// one pass late, and the first OS repeat comes after idle passes, so the flag stays on from the press of a
+/// brush-tip step key until that key is released, another key is pressed, focus leaves the window or the tool
+/// stops being a brush. The runtime still decides whether focus, a dialog, or a conflicting binding gets the key.
+pub(crate) fn brush_shortcut_repeats(app: &mut PhotocraftApp, input: &egui::RawInput) -> bool {
+    if !app.ui.tool.is_brushlike() {
+        app.framework.brush_step_held = None;
+        return false;
+    }
+    let mut held = app.framework.brush_step_held;
+    if held.is_some() || input.events.iter().any(|event| matches!(event, egui::Event::Key { pressed: true, .. })) {
+        let mut bindings = Vec::new();
+        for command in BRUSH_TIP_STEPS {
+            let default = crate::shortcuts::default_shortcut(command);
+            let main = crate::shortcuts::effective_shortcut(app, command, default.as_deref());
+            let alternates = app.session.prefs().alternates(command, main.as_deref());
+            bindings.extend(main.into_iter().chain(alternates).filter_map(|text| crate::shortcuts::parse(&text)));
+        }
+        // The same chord as the binding: Alt and Shift exactly, so Alt+[ (a layer command) is not a brush step.
+        let same_chord = |modifiers: egui::Modifiers, binding: egui::Modifiers| {
+            let command = |m: egui::Modifiers| m.ctrl || m.command || m.mac_cmd;
+            modifiers.alt == binding.alt && modifiers.shift == binding.shift && command(modifiers) == command(binding)
+        };
+        for event in &input.events {
+            match event {
+                egui::Event::Key { key, modifiers, pressed: true, .. } => {
+                    let step = bindings.iter().any(|binding| *key == binding.logical_key && same_chord(*modifiers, binding.modifiers));
+                    held = step.then_some(*key);
+                }
+                egui::Event::Key { key, pressed: false, .. } if held == Some(*key) => held = None,
+                egui::Event::WindowFocused(false) => held = None,
+                _ => {}
+            }
+        }
+    }
+    app.framework.brush_step_held = held;
+    held.is_some()
 }
 
 /// A letter a focused options-bar field would not type (the marquee Feather field, #18133) as the tool key it is
@@ -893,9 +968,10 @@ fn pick_tool(app: &mut PhotocraftApp, letter: char, step: PickStep, plain: bool,
 /// through [`dispatch_as`].
 fn run_pressed(app: &mut PhotocraftApp, ctx: &egui::Context, f: &Fired) {
     let id = f.command.id.as_str();
+    let delete = id == EditCommands::Delete.id();
     // A held primary stroke takes the brush size and hardness keys without modifying the stored tip.
     if f.source == FireSource::Key
-        && matches!(id, "tools.decreaseBrushSize" | "tools.increaseBrushSize" | "tools.decreaseBrushHardness" | "tools.increaseBrushHardness")
+        && brush_tip_step(id)
         && crate::canvas::paint_tool::stroking(app).is_some_and(|stroke| matches!(stroke.tool, Tool::Brush | Tool::Pencil | Tool::Eraser | Tool::MixerBrush))
         && ctx.input(|input| input.pointer.primary_down() && !input.pointer.button_down(egui::PointerButton::Secondary))
     {
@@ -935,7 +1011,7 @@ fn run_pressed(app: &mut PhotocraftApp, ctx: &egui::Context, f: &Fired) {
     if crate::eraser_ui::block_mode_ignores_key(app, id) {
         return;
     }
-    if id == EditCommands::Delete.id() {
+    if delete {
         // A finished work path shown by a Pen or Path Selection, or the path or segment Direct Selection targets:
         // ⌫/Delete edits the path, as in Photoshop (#5702, #12695, #13203), never Edit › Clear on the pixels under it.
         if let Some((command, params)) = crate::vector_ui::delete_key_edits_path(app) {
@@ -954,13 +1030,12 @@ fn run_pressed(app: &mut PhotocraftApp, ctx: &egui::Context, f: &Fired) {
         record(ctx, id, Outcome::Ran);
         return;
     }
-    // The Delete key is Edit › Clear, or deletes the layers when nothing is selected (`delete_key_command`).
-    let id = if id == EditCommands::Delete.id() { "edit.clear" } else { id };
-    let cleared = id == "edit.clear";
-    let id = clip_key_command(app, delete_key_command(app, id.to_string()));
+    // A shortcut assigned to Edit › Clear follows the menu. The Delete command has its own target handling.
+    let command = if delete { delete_key_command(app, "edit.clear".into()) } else { id.to_string() };
+    let id = clip_key_command(app, command);
     // A key that runs another command (Delete, the clip keys) runs it without the fired command's parameters.
     let command = if id == f.command.id { f.command.clone() } else { CommandRef::new(id) };
-    if cleared && command.id == crate::fill_ui::COMMAND {
+    if delete && command.id == crate::fill_ui::COMMAND {
         // Delete on the Background opens Fill with its own starting values (#18438).
         crate::fill_ui::opened_by_delete_key(ctx, || dispatch_as(app, ctx, &command, f.alt_variant));
         return;
