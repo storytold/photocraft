@@ -123,8 +123,8 @@ pub struct Framework {
     /// it is replaced only when the bindings it carries change.
     overrides: Arc<Overrides>,
     /// What `overrides` was built from: the preferences' catalog revision, the catalog's generation and whether the
-    /// legacy channel keys applied ([`legacy_channel_keys_on`](crate::shortcut_dispatch::legacy_channel_keys_on)).
-    overrides_key: Option<(u64, u64, bool)>,
+    /// legacy channel keys' layout ([`legacy_channel_layout`](crate::shortcut_dispatch::legacy_channel_layout)).
+    overrides_key: Option<(u64, u64, Option<photocraft_engine::prefs::LegacyChannelLayout>)>,
     /// Advances each time `overrides` is replaced.
     overrides_generation: u64,
     /// The app's command catalog, built from `catalog_rows`.
@@ -617,7 +617,7 @@ impl Framework {
     /// (Window › Color, Select › Modify › Feather) until those are a framework `CommandSet`. The
     /// held `Arc` is replaced only when the bindings differ, so the runtime rebuilds its keymap
     /// only on a change.
-    fn set_overrides(&mut self, key: (u64, u64, bool), mut overrides: Overrides) {
+    fn set_overrides(&mut self, key: (u64, u64, Option<photocraft_engine::prefs::LegacyChannelLayout>), mut overrides: Overrides) {
         self.overrides_key = Some(key);
         for command in [NavCommand::NextPane, NavCommand::PreviousPane] {
             overrides.insert(CommandRef::from(command).key(), Vec::new());
@@ -782,7 +782,7 @@ impl PhotocraftApp {
                 self.framework.set_catalog(actions_rev, actions, rows);
             }
         }
-        let overrides_key = (self.session.prefs.catalog_rev(), self.framework.catalog_generation, crate::shortcut_dispatch::legacy_channel_keys_on(self));
+        let overrides_key = (self.session.prefs.catalog_rev(), self.framework.catalog_generation, crate::shortcut_dispatch::legacy_channel_layout(self));
         if self.framework.overrides_key != Some(overrides_key) {
             let overrides = crate::shortcut_dispatch::overrides(self, &self.framework.catalog_rows);
             self.framework.set_overrides(overrides_key, overrides);
