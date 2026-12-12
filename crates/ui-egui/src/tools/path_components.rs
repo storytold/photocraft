@@ -417,6 +417,12 @@ pub(crate) fn duplicated_at(path: &Path, at: [f64; 2], tol: f64, d: [f64; 2]) ->
 }
 
 /// The path [`move_selected`] moves components of, with some but not all of them selected.
+/// Whether a move would take only some of the targeted path's components ([`move_selected`]): a component selection
+/// on another path doesn't count.
+pub(crate) fn moves_some(app: &PhotocraftApp) -> bool {
+    moving_selected(app).is_some()
+}
+
 fn moving_selected(app: &PhotocraftApp) -> Option<(PathRef, Path)> {
     let (r, path, heads) = selected(app)?;
     (target(app).map(|(t, _)| t) == Some(r) && heads.len() < path.components().len()).then_some((r, path))
