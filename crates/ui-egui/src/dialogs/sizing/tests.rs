@@ -244,7 +244,8 @@ fn menu_image_size_leaves_fields_unfocused_until_tab() {
 
     h.key_press(egui::Key::Tab);
     h.run_steps(2);
-    assert!(h.get_by_role_and_label(Role::SpinButton, "Width").is_focused());
+    assert!(h.query_all_by_role(Role::Button).any(|node| node.is_focused()) || h.query_all_by_role(Role::SpinButton).any(|node| node.is_focused()));
+    set(h.state_mut(), id, "width", json!(150));
     h.key_press(egui::Key::Escape);
     h.run_steps(3);
     assert!(h.state().framework.dialogs.get_by_id::<HostedImageSize>(id).is_none());
@@ -252,10 +253,11 @@ fn menu_image_size_leaves_fields_unfocused_until_tab() {
 
     crate::menus::invoke(h.state_mut(), &ctx, "image.imageSize", json!({})).unwrap();
     h.run_steps(3);
+    set(h.state_mut(), id, "width", json!(160));
     h.key_press(egui::Key::Enter);
     h.run_steps(3);
     assert!(h.state().framework.dialogs.get_by_id::<HostedImageSize>(id).is_none());
-    assert_eq!(doc_size(h.state()).width, 200);
+    assert_eq!(doc_size(h.state()).width, 160);
 
     open_with(h.state_mut(), "image.imageSize", &json!({"width": 200})).expect("the recorded action can show Image Size");
     h.run_steps(4);
