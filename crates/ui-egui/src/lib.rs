@@ -961,6 +961,8 @@ mod color_picker_drag_tests;
 #[cfg(test)]
 mod color_picker_position_memory_tests;
 #[cfg(test)]
+mod color_picker_shortcut_commands_tests;
+#[cfg(test)]
 mod color_swatch_tests;
 #[cfg(test)]
 mod dialog_title_ellipsis_tests;
