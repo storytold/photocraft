@@ -34,6 +34,7 @@ pub const WARNING_DIALOG_KEYS: &[&str] = &[
     "symmetry.unsupportedTool",
     "toolPresets.new.brushPreset",
     "image.mode.grayscale.discard",
+    "type.convertToPointText.overflow",
     "batch.overrideOpenMessage",
 ];
 /// A restored warning starts with its checkbox checked the first time the dialog is shown.
