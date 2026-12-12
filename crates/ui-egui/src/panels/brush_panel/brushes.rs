@@ -222,8 +222,9 @@ pub(crate) fn panel(app: &mut PhotocraftApp, ui: &mut egui::Ui) {
     }
 }
 
-/// The preference key of the Brushes panel's remembered view.
-const VIEW_PREF: &str = "brushesPanel";
+/// The preference key of the Brushes panel's remembered view. It stays in the preferences: [`crate::dialogs`] does not
+/// move it into the framework's memory, where [`restore_view`] would not find it.
+pub(crate) const VIEW_PREF: &str = "brushesPanel";
 
 /// Remembers the Brushes panel's view across launches (#23603): list or grid, the zoom and the groups opened or closed.
 /// The search text is not kept.

@@ -59,4 +59,10 @@ fn groups_opened_and_closed_come_back_after_a_restart() {
     let again = launch(Some(saved));
     assert!(shown(&again, "Soft Round"), "the opened built-in group is still open after the restart");
     assert!(!shown(&again, "Pen"), "the closed group of the user's own is still closed after the restart");
+
+    // The second launch moved the dialogs' memories out of the preferences; with no view change since, a third launch
+    // still finds the remembered view there.
+    let saved = again.state().session.prefs().clone();
+    let third = launch(Some(saved));
+    assert!(shown(&third, "Soft Round") && !shown(&third, "Pen"), "the groups keep their state through a launch with no view change");
 }
