@@ -313,8 +313,12 @@ fn edit(s: &mut Session, p: &Value) -> Result<Value> {
             return Err(bad(CMD, format!("no preset \"{from}\"")));
         }
         let at = rename_index(&s.presets().tool_presets, from, &name, CMD)?;
-        let Some(preset) = s.presets_mut().tool_presets.get_mut(at) else { return Err(bad(CMD, "the tool preset no longer exists")) };
+        let st = &mut **s.presets_mut();
+        let Some(preset) = st.tool_presets.get_mut(at) else { return Err(bad(CMD, "the tool preset no longer exists")) };
         preset.name = name.clone();
+        if st.tool_presets_sorted {
+            sort(&mut st.tool_presets);
+        }
         presets_changed(s);
         return Ok(json!({"name": name}));
     }
@@ -329,7 +333,6 @@ fn edit(s: &mut Session, p: &Value) -> Result<Value> {
     let st = &mut **s.presets_mut();
     st.tool_presets = groups.pop().map(|g| g.items).unwrap_or_default();
     let r = r?;
-    // A renamed preset takes its sorted place while Sort by Tool is on.
     if st.tool_presets_sorted {
         sort(&mut st.tool_presets);
     }
@@ -493,7 +496,9 @@ fn convert_all(s: &mut Session, _: &Value) -> Result<Value> {
     let mut taken: std::collections::HashSet<String> = s.tools.presets.iter().map(|p| p.name.to_lowercase()).collect();
     let mut made = Vec::with_capacity(sources.len());
     for t in &sources {
-        let name = fitting_name(&t.name, |n| taken.contains(&n.to_lowercase()));
+        // Brush preset commands require a nonempty name. Use the tool name as when creating a preset without a name.
+        let base = if t.name.is_empty() { t.tool.trim() } else { &t.name };
+        let name = fitting_name(base, |n| taken.contains(&n.to_lowercase()));
         taken.insert(name.to_lowercase());
         made.push(converted(s, t, name, &group, CMD)?);
     }

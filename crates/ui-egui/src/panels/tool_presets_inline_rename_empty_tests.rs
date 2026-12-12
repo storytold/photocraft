@@ -135,3 +135,29 @@ fn a_second_empty_inline_rename_quietly_keeps_the_name_and_selection() {
     assert_eq!(app.ui.presets_ui.selected.get(TOOL_PRESETS.id).map(String::as_str), Some(SECOND));
     assert_eq!(app.session.presets().tool_presets.iter().map(|p| p.name.as_str()).collect::<Vec<_>>(), ["", SECOND]);
 }
+
+#[test]
+fn renaming_to_empty_respects_sort_by_tool() {
+    for sorted in [false, true] {
+        let mut app = app();
+        app.run("tool.presets.sortByTool", json!({"on": sorted})).unwrap();
+        rename(&mut app, SECOND, "", true).unwrap();
+        let names: Vec<_> = app.session.presets().tool_presets.iter().map(|preset| preset.name.as_str()).collect();
+        assert_eq!(names, if sorted { ["", FIRST] } else { [FIRST, ""] });
+    }
+}
+
+#[test]
+fn converting_an_unnamed_tool_preset_creates_an_addressable_brush() {
+    let mut app = app();
+    app.run("brush.presets.save", json!({"name": "BRUSH"})).unwrap();
+    rename(&mut app, FIRST, "", true).unwrap();
+    let result = app.run("tool.presets.convertAll", json!({})).unwrap();
+    assert_eq!(result["converted"][1], SECOND, "named presets keep their names");
+    let name = result["converted"][0].as_str().unwrap();
+    assert!(!name.trim().is_empty(), "a converted brush needs a name for editing");
+    assert!(!name.eq_ignore_ascii_case("BRUSH"), "conversion must not replace the existing brush");
+    app.run("brush.presets.rename", json!({"name": name, "newName": "Renamed converted brush"})).unwrap();
+    app.run("brush.presets.delete", json!({"name": "Renamed converted brush"})).unwrap();
+    assert_eq!(app.session.presets().tool_presets[0].name, "", "the source keeps its empty name");
+}
