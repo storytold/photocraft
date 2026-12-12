@@ -19,6 +19,7 @@ mod controls;
 mod defaults;
 mod editing;
 mod fonts;
+mod glyph_alternates;
 mod host;
 mod insertion_style;
 mod layout;
