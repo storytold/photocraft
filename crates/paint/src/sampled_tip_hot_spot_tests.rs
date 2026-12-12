@@ -188,6 +188,9 @@ fn direction_control_keeps_one_anchor_across_the_axis_aligned_transition() {
     let mut b = brush(10, 10, 40.0);
     b.shape_dynamics.enabled = true;
     b.shape_dynamics.angle.control = crate::Control::Direction;
+    // The test needs the exact polyline: a horizontal run, then a tilted one. With smoothing on,
+    // corner rounding bends the run into the turn and no dab is exactly horizontal.
+    b.smoothing.enabled = false;
     let points = [StrokePoint::new(60.5, 60.5, 1.0), StrokePoint::new(120.5, 60.5, 1.0), StrokePoint::new(180.5, 61.5, 1.0)];
     for format in [PixelFormat::RGBA8, PixelFormat::RGBA16] {
         let mut actual = StrokeRenderer::new(&b, Some(format), 1.0).record_dabs();

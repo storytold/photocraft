@@ -459,7 +459,10 @@ mod tests {
             tool_event(&mut app, ToolEvent::Down { x: 10.0, y: 60.0, pressure: 1.0 }, none);
             tool_event(&mut app, ToolEvent::Move { x: 100.0, y: 60.0, pressure: 1.0 }, none);
             tool_event(&mut app, ToolEvent::Up { x: 100.0, y: 60.0 }, none);
-            assert_eq!(px(&app, 100, 60), gray, "{tool:?}: a smoothed drag lags");
+            // The Background Eraser has no Smoothing (#2138): its drag doesn't lag.
+            if tool != Tool::BackgroundEraser {
+                assert_eq!(px(&app, 100, 60), gray, "{tool:?}: a smoothed drag lags");
+            }
             let shift = egui::Modifiers::SHIFT;
             tool_event(&mut app, ToolEvent::Down { x: 100.0, y: 110.0, pressure: 1.0 }, shift);
             tool_event(&mut app, ToolEvent::Up { x: 100.0, y: 110.0 }, shift);

@@ -1916,3 +1916,23 @@ fn enlarged_odd_tip_fringe_stays_clipped_while_shifted_even_tip_survives_live_an
         }
     }
 }
+
+#[test]
+fn color_replacement_and_background_eraser_keep_the_corners_of_a_fast_stroke() {
+    // Neither has Smoothing in the reference application: a fast zigzag keeps its corners even
+    // while the brush has Smoothing ticked at 0 %, which rounds them for the Brush (#2138).
+    let zigzag = json!([[10, 40], [30, 10], [50, 40], [70, 10], [90, 40]]);
+    let paint = |cmd: &str, smoothing: bool| {
+        let mut s = crate::session();
+        s.execute("file.new", json!({"width": 100, "height": 50, "background": "#33993f"})).unwrap();
+        s.execute("tools.setColors", json!({"foreground": "#ff0000"})).unwrap();
+        s.execute("tools.setBrush", json!({"brush": {"smoothing": {"enabled": smoothing, "amount": 0.0}}})).unwrap();
+        s.execute(cmd, json!({"points": zigzag, "size": 4, "hardness": 1.0, "spacing": 0.1})).unwrap();
+        surface(&s)
+    };
+    let all = Rect::new(0, 0, 100, 50);
+    for cmd in ["paint.colorReplacement", "paint.backgroundEraser"] {
+        assert!(same_pixels(&paint(cmd, true), &paint(cmd, false), all), "{cmd}: Smoothing at 0 % changed the stroke");
+    }
+    assert!(!same_pixels(&paint("paint.stroke", true), &paint("paint.stroke", false), all), "the Brush rounds the corners");
+}

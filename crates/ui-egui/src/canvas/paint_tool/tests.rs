@@ -150,9 +150,11 @@ fn spot_healing_trail_is_the_coverage_the_heal_uses() {
     for x in [40.0, 60.0, 80.0] {
         tool_event(&mut app, ToolEvent::Move { x, y: 30.0, pressure: 0.5 }, M);
     }
-    // The stroke the heal gets on release, and its coverage.
+    // The stroke the heal gets on release, and its coverage. The Spot Healing Brush has no
+    // Smoothing (#2138), so its stroke isn't smoothed.
     let points = stroke_points(&app);
-    let brush = photocraft_engine::retouch_cmds::stroke_brush(&app.session.tools.brush, &json!({}));
+    let mut brush = photocraft_engine::retouch_cmds::stroke_brush(&app.session.tools.brush, &json!({}));
+    brush.smoothing.enabled = false;
     let (b, cov) = photocraft_paint::retouch::stroke_coverage(&photocraft_paint::Stroke { brush, points });
     let shown = trail(&app).expect("the trail shows while dragging");
     let mut soft = 0;
@@ -310,7 +312,8 @@ fn mixer_background_window_keeps_and_commits_control_strokes() {
     assert_eq!(app.session.active().unwrap().history.past_len(), steps + 1);
     assert!(app.session.journal.iter().any(|(id, _)| id == "paint.mixerBrush"));
     let st = app.session.active().unwrap();
-    assert!(st.doc.layer(st.active_layer.unwrap()).unwrap().surface().unwrap().rgba(60, 30)[3] > 0.0);
+    // At the press: the tool's 10 % Smoothing leaves a quick three-sample stroke short of its end.
+    assert!(st.doc.layer(st.active_layer.unwrap()).unwrap().surface().unwrap().rgba(20, 30)[3] > 0.0);
 }
 
 /// A tip above the live preview's 1024 px paints on release, as main and Photoshop paint it
@@ -356,17 +359,19 @@ fn brush_drag_shows_the_real_stroke_and_commits_it() {
     }
     let (shown, key) = display_doc(&mut app, 0);
     assert_ne!(key, 0);
-    // A partial value two thirds of the way out: the soft tip, not a hard flat stand-in.
-    assert!(alpha(&shown, 40, 30) > 0.5 && (0.01..0.95).contains(&alpha(&shown, 40, 36)), "soft stroke while drawing");
-    assert_eq!(alpha(&app.session.documents()[0].doc, 40, 30), 0.0, "not committed yet");
+    // Near the start, which the brush has passed even with the tool's 10 % Smoothing lagging
+    // behind the quick moves. A partial value two thirds of the way out: the soft tip, not a
+    // hard flat stand-in.
+    assert!(alpha(&shown, 15, 30) > 0.5 && (0.01..0.95).contains(&alpha(&shown, 15, 36)), "soft stroke while drawing");
+    assert_eq!(alpha(&app.session.documents()[0].doc, 15, 30), 0.0, "not committed yet");
     // The canvas redraws only what the stroke touched.
     let dk = canvas_display(&app, &app.session.documents()[0].doc, None).1;
     let d = damage_since(&app, 0, (rev, dk), (rev, key), dk, (rev, None)).unwrap();
-    assert!(d.contains(40, 30) && !d.contains(40, 2) && d.height() < 60, "{d:?}");
+    assert!(d.contains(15, 30) && !d.contains(15, 2) && d.height() < 60, "{d:?}");
     tool_event(&mut app, ToolEvent::Up { x: 100.0, y: 30.0 }, M);
     let doc = app.session.documents()[0].doc.clone();
     assert!(app.live_stroke.is_none() && display_doc(&mut app, 0).1 == 0);
-    assert_eq!((alpha(&doc, 40, 30), alpha(&doc, 40, 38)), (alpha(&shown, 40, 30), alpha(&shown, 40, 38)), "commit matches the preview");
+    assert_eq!((alpha(&doc, 15, 30), alpha(&doc, 15, 38)), (alpha(&shown, 15, 30), alpha(&shown, 15, 38)), "commit matches the preview");
 }
 
 #[test]

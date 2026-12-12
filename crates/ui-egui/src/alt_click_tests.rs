@@ -220,7 +220,9 @@ fn mixer_raw_drag_commits_live_pixels_before_a_spring_tool_returns() {
         }
         let end = screen(&h, 80.0, 50.0);
         h.event(egui::Event::PointerMoved(end));
-        h.run_steps(2);
+        // Held long enough for the tool's 10 % Smoothing to catch up (a step every 50 ms), so the
+        // release adds nothing to what shows.
+        h.run_steps(12);
         assert_eq!(h.state().ui.tool, Tool::MixerBrush);
         let shown = crate::canvas::display_doc(h.state_mut(), 0).0;
         let id = h.state().session.active().unwrap().active_layer.unwrap();

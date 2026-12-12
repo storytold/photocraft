@@ -216,7 +216,14 @@ fn pointer_without_the_picker_open_still_drives_the_pencil_over_the_same_points(
     );
     assert_eq!(reply["ok"], true, "{reply}");
     crate::canvas::testing::frame(&mut app);
-    assert_eq!(crate::canvas::composite_color(&mut app, 28.0, 28.0), Some([1.0, 0.0, 0.0]), "the Pencil drew the same gesture");
+    // The Pencil painted at the press and was driven over the gesture's points (its 10 %
+    // Smoothing leaves a quick two-sample stroke short of its end).
+    assert_eq!(crate::canvas::composite_color(&mut app, 40.0, 40.0), Some([1.0, 0.0, 0.0]), "the Pencil drew the same gesture");
+    let (_, p) = app.session.journal.iter().rev().find(|(id, _)| id == "paint.pencil").cloned().expect("a committed Pencil stroke");
+    let ends: Vec<_> = p["points"].as_array().unwrap().iter().map(|q| (q[0].as_f64().unwrap(), q[1].as_f64().unwrap())).collect();
+    // The Pencil snaps to pixel centres.
+    let near = |x: f64, y: f64| ends.iter().any(|&(a, b)| (a - x).abs() <= 0.5 && (b - y).abs() <= 0.5);
+    assert!(near(40.0, 40.0) && near(16.0, 16.0), "{ends:?}");
     assert_eq!(crate::canvas::composite_color(&mut app, 3.0, 3.0), pixels_before[WATCHED.len() - 1], "pixels off the stroke keep their colour");
     assert_eq!(history_len(&app), history_before + 1, "the stroke is one history state");
 }
