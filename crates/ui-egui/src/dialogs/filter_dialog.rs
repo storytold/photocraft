@@ -513,7 +513,8 @@ pub(crate) fn params(app: &mut PhotocraftApp, command: &str, spec: &str) -> Vec<
         list = super::auto_align_ui::params(app);
     }
     if command == "edit.defineCustomShape" {
-        list.insert(0, custom_shape_preview_row(app, None));
+        // The preview shows what OK stores: the path targeted in the Paths panel, if any (#14285).
+        list.insert(0, custom_shape_preview_row(app, crate::menus::targeted_custom_shape_path(app).as_deref()));
     }
     rows::custom_rows(app, command, &mut list);
     if command == CONVERT_PROFILE && convert_profile_option_state(app).is_some() {
