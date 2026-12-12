@@ -246,11 +246,25 @@ fn the_document_overflow_menu_scrolls_to_a_hidden_document() {
 
     let popup = h.query_all_by_role(Role::Menu).next().expect("the document overflow menu").rect();
     assert!(h.ctx.content_rect().expand(1.0).contains_rect(popup), "popup {popup:?} extends outside the window");
+    // A row scrolled out of the popup's view keeps bounds of no height on the view's edge: shown is shown whole, as
+    // tall as the tallest row.
+    let row_height = h
+        .query_all_by_role(Role::MenuItemCheckBox)
+        .chain(h.query_all_by_role(Role::MenuItem))
+        .chain(h.query_all_by_role(Role::MenuItemRadio))
+        .map(|node| node.rect().height())
+        .fold(0.0, f32::max);
+    assert!(row_height > 0.0, "the menu shows a row");
+    let shown_last = |node: &egui_kittest::Node<'_>| {
+        node.accesskit_node().label().is_some_and(|label| label.starts_with("ch1-p60.png"))
+            && popup.contains_rect(node.rect())
+            && node.rect().height() >= row_height - 0.5
+    };
     let showing_last = |h: &Harness<'_, Box<PhotocraftApp>>| {
         h.query_all_by_role(Role::MenuItemCheckBox)
             .chain(h.query_all_by_role(Role::MenuItem))
             .chain(h.query_all_by_role(Role::MenuItemRadio))
-            .any(|node| node.accesskit_node().label().is_some_and(|label| label.starts_with("ch1-p60.png")) && popup.contains_rect(node.rect()))
+            .any(|node| shown_last(&node))
     };
     assert!(!showing_last(&h), "the last document starts below the popup's viewport");
     for _ in 0..90 {
@@ -271,7 +285,7 @@ fn the_document_overflow_menu_scrolls_to_a_hidden_document() {
         .query_all_by_role(Role::MenuItemCheckBox)
         .chain(h.query_all_by_role(Role::MenuItem))
         .chain(h.query_all_by_role(Role::MenuItemRadio))
-        .find(|node| node.accesskit_node().label().is_some_and(|label| label.starts_with("ch1-p60.png")) && popup.contains_rect(node.rect()))
+        .find(|node| shown_last(node))
         .expect("scrolling reaches the last document");
     last.click();
     h.run_steps(4);
