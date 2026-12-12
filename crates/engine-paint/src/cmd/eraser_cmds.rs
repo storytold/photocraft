@@ -18,7 +18,7 @@ use photocraft_doc::{Document, Layer, LayerContent, LayerId};
 use photocraft_geom::Rect;
 use photocraft_paint::Stroke;
 use photocraft_paint::bg_erase::{BgEraseSettings, apply_background_eraser, background_eraser_effect, background_eraser_stroke};
-use photocraft_paint::replace::{Limits, Sampling};
+use photocraft_paint::replace::{Limits, Sampling, ToleranceControl};
 use serde_json::{Value, json};
 
 use crate::commands::CommandSpec;
@@ -297,6 +297,7 @@ fn background_eraser_setup(s: &Session, p: &Value) -> Result<(Stroke, BgEraseSet
         sampling: enum_param(p, CMD, "sampling", Sampling::Continuous, "continuous|once|backgroundSwatch")?,
         limits: enum_param(p, CMD, "limits", Limits::Contiguous, "discontiguous|contiguous|findEdges")?,
         tolerance: number(p, CMD, "tolerance", 50.0, 1.0..=100.0)? as f32 / 100.0,
+        tolerance_control: enum_param(p, CMD, "toleranceControl", ToleranceControl::Off, "off|penPressure|stylusWheel")?,
         protect_foreground: flag(p, "protectForegroundColor", false),
         foreground: s.tools.foreground,
         background: s.tools.background,
@@ -343,7 +344,7 @@ fn background_eraser(s: &mut Session, p: &Value) -> Result<Value> {
         let surf = l.surface_mut().ok_or_else(|| bad(CMD, "not a pixel layer"))?;
         if let Some(colors) = colors {
             let effect = selected_background_effect(surf, &bs, colors, bg);
-            photocraft_paint::retouch::apply_dab_stroke(surf, &background_eraser_stroke(&stroke), selection.as_ref(), false, 0, effect)
+            photocraft_paint::retouch::apply_background_eraser_dab_stroke(surf, &background_eraser_stroke(&stroke), selection.as_ref(), bs.limits, effect)
                 .map_err(|e| bad(CMD, e.to_string()))
         } else {
             apply_background_eraser(surf, &stroke, &bs, selection.as_ref()).map_err(|e| bad(CMD, e.to_string()))
@@ -415,17 +416,20 @@ pub fn live_background_eraser(s: &Session, p: &Value) -> Result<crate::retouch_c
     // lock is off.
     let points = std::mem::take(&mut stroke.points);
     if let Some(colors) = colors {
-        let mut live = crate::retouch_cmds::LiveDab::with_effect_on(doc, CMD, &json!({"target":colors.params()}), stroke, Some(id), 0, |pre| {
-            selected_background_effect(pre, &bs, colors, bg)
-        })?
-        .unlocked();
+        let mut live =
+            crate::retouch_cmds::LiveDab::with_effect_on(doc, CMD, &json!({"target": colors.params(), "limits": bs.limits}), stroke, Some(id), 0, |pre| {
+                selected_background_effect(pre, &bs, colors, bg)
+            })?
+            .unlocked();
         live.push(&points)?;
         return live.with_tail_preview();
     }
-    let mut live = crate::retouch_cmds::LiveDab::with_effect_on(doc, CMD, &json!({}), stroke, Some(id), 0, |pre| match background_eraser_effect(pre, &bs) {
-        Some(effect) => Box::new(effect),
-        // No alpha: the commit erases nothing either.
-        None => Box::new(|_: &mut photocraft_paint::retouch::Region, _: &photocraft_paint::retouch::Footprint| {}),
+    let mut live = crate::retouch_cmds::LiveDab::with_effect_on(doc, CMD, &json!({"limits": bs.limits}), stroke, Some(id), 0, |pre| {
+        match background_eraser_effect(pre, &bs) {
+            Some(effect) => Box::new(effect),
+            // No alpha: the commit erases nothing either.
+            None => Box::new(|_: &mut photocraft_paint::retouch::Region, _: &photocraft_paint::retouch::Footprint| {}),
+        }
     })?
     .unlocked();
     live.push(&points)?;
@@ -450,7 +454,7 @@ pub fn specs() -> Vec<CommandSpec> {
             label: "Background Eraser",
             menu: &[],
             shortcut: None,
-            params: r##"{"points":[[x,y,pressure?],…],"size":px?,"hardness":0..1?,"brush":{…}?,"preset":name?,"sampling":"continuous|once|backgroundSwatch"="continuous","limits":"discontiguous|contiguous|findEdges"="contiguous","tolerance":1..100=50,"protectForegroundColor":bool=false,"seed":u64?,"mouseShiftClick":bool=false (a connected mouse click adds no dabs when checked spacing is below 50%)}"##,
+            params: r##"{"points":[[x,y,pressure?],…],"size":px?,"hardness":0..1?,"brush":{…}?,"preset":name?,"sampling":"continuous|once|backgroundSwatch"="continuous","limits":"discontiguous|contiguous|findEdges"="contiguous","tolerance":1..100=50,"toleranceControl":"off|penPressure|stylusWheel"="off","protectForegroundColor":bool=false,"seed":u64?,"mouseShiftClick":bool=false (a connected mouse click adds no dabs when checked spacing is below 50%)}"##,
             enabled: background_eraser_enabled,
             run: background_eraser,
             journal: true,

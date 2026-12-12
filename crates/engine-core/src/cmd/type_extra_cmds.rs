@@ -887,16 +887,17 @@ fn update_all(s: &mut Session) -> Result<Value> {
         // An identical render keeps its existing PSD block, including imported metadata.
         // A missing block can still be restored even if its pixels were already current.
         if text.cache != refreshed.cache || (text.psd_raw.is_none() && refreshed.psd_raw.is_some()) {
-            changes.push((id, refreshed.cache, refreshed.psd_raw));
+            changes.push((id, refreshed.cache, refreshed.cache_from_file, refreshed.psd_raw));
         }
         count += 1;
     }
     photocraft_raster::spill::check_since(generation).and_then(|()| doc.scratch_health()).map_err(EngineError::Other)?;
     if !changes.is_empty() {
         s.edit("Update All Text Layers", |doc, _| {
-            for (id, cache, psd_raw) in changes {
+            for (id, cache, cache_from_file, psd_raw) in changes {
                 if let Some(Layer { content: LayerContent::Text(text), .. }) = doc.layer_mut(id) {
                     text.cache = cache;
+                    text.cache_from_file = cache_from_file;
                     text.psd_raw = psd_raw;
                 }
             }

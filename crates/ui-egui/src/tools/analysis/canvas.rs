@@ -15,7 +15,7 @@ use craft::ui::fonts::FontRef;
 use craft::ui::primitives::{DocRun, DocText, Draw, PaintShape, StrokeWidth};
 use craft::ui::runtime::env::Label;
 use craft::ui::style::{ComponentStyle, DataColor, StyleColor, StyleCx};
-use egui::{Color32, CornerRadius, Pos2, Rect, Response, Vec2, vec2};
+use egui::{Color32, Pos2, Rect, Response, Vec2, vec2};
 use serde_json::json;
 
 use super::{create_note, show_note_options, status_on_err};
@@ -572,11 +572,12 @@ struct NotePass<'a> {
 impl CanvasTool for NotePass<'_> {
     fn press(&mut self, pointer: &ToolPointer, cx: &mut ToolContext<'_>) -> ToolAction {
         let (Some(at), Some(space)) = (doc_at(cx, pointer.pos), cx.space()) else { return ToolAction::Ignored };
-        // The icon is 16 by 20 screen points, with its top left at the note's position.
-        let (w, h) = (space.view.doc_len(16.0), space.view.doc_len(20.0));
+        // The hit test runs in screen space, on the icon as `NoteCards` draws it: flipped, rotated or stretched views
+        // keep it a screen square at the note's screen position (#11794).
+        let view = &space.view;
         let hit = self.scope.with_app(|app| {
             let notes = &app.session.active()?.doc.notes;
-            let i = notes.iter().rposition(|n| at[0] >= n.position[0] && at[0] <= n.position[0] + w && at[1] >= n.position[1] && at[1] <= n.position[1] + h)?;
+            let i = note_at(notes.iter().map(|n| view.to_screen(Point::new(n.position[0], n.position[1]))), pointer.pos)?;
             Some((i, [at[0] - notes[i].position[0], at[1] - notes[i].position[1]]))
         });
         match hit {
@@ -625,6 +626,11 @@ impl CanvasTool for NotePass<'_> {
 
     fn paint(&self, _: &Draw<'_>, _: &ToolContext<'_>) {}
 
+    /// The note sheet (#11794); the plain crosshair with Precise Other Cursors or Caps Lock (not measured).
+    fn cursor(&self, cx: &ToolContext<'_>) -> Cursor {
+        if cx.precise() { Cursor::Painted(PaintedCursor::Crosshair) } else { Cursor::Painted(PaintedCursor::strokes(note_sheet_strokes())) }
+    }
+
     fn autoscrolls(&self) -> bool {
         false
     }
@@ -632,6 +638,31 @@ impl CanvasTool for NotePass<'_> {
     fn command_form(&self) -> ToolPath {
         ToolPath::Command("the notes.add command")
     }
+}
+
+/// The side of a note's icon in screen points (#11794): the reference draws it about 20 × 20 at every zoom, its top
+/// left on the note's position.
+pub(crate) const NOTE_ICON: f32 = 20.0;
+
+/// The icon of a note whose position shows at `top_left` on screen.
+pub(crate) fn note_icon_rect(top_left: Pos2) -> Rect {
+    Rect::from_min_size(top_left, Vec2::splat(NOTE_ICON))
+}
+
+/// The topmost note whose icon, its top left at the note's screen position (`icons`, in note order), holds the screen
+/// point `at`, edges included, so a press anywhere on the drawn icon picks it (#11794).
+pub(crate) fn note_at(icons: impl Iterator<Item = Pos2>, at: Pos2) -> Option<usize> {
+    icons.enumerate().filter(|(_, p)| note_icon_rect(*p).contains(at)).map(|(i, _)| i).last()
+}
+
+/// The Note tool's pointer (#11794): a note sheet with its top-right corner folded and three text lines, in points
+/// right of and below the hotspot on its top-left corner, where a click puts the new note's icon. Our own drawing.
+pub(crate) fn note_sheet_strokes() -> Vec<Vec<Pos2>> {
+    let (w, h, fold) = (12.0, 15.0, 4.0);
+    let p = Pos2::new;
+    let mut strokes = vec![vec![p(0.0, 0.0), p(w - fold, 0.0), p(w, fold), p(w, h), p(0.0, h)], vec![p(w - fold, 0.0), p(w - fold, fold), p(w, fold)]];
+    strokes.extend([6.5, 9.5, 12.5].map(|y| vec![p(2.5, y), p(w - 2.5, y)]));
+    strokes
 }
 
 // ------------------------------------------------------------------ paint
@@ -734,7 +765,7 @@ struct NoteCard {
     color: Color32,
 }
 
-/// The note icons, the selected one outlined heavier. Paint only.
+/// The note icons, the one the Notes panel shows with text lines and a pencil. Paint only.
 #[derive(craft::ui::contract::Component, craft::ui::contract::Props)]
 #[component(canvas_control)]
 pub(crate) struct NoteCards {
@@ -774,19 +805,37 @@ impl Component for NoteCards {
         let Some(space) = canvas_space(&cx.env) else { return };
         let draw = ui.draw();
         let style = &cx.style;
-        let corner = CornerRadius::same(2);
+        // A sheet in the note colour with a drop shadow and its bottom-right corner folded over (#11794). The open
+        // note's icon also shows text lines and a pencil, as the reference's does. Our own drawing; the shadow's offset
+        // and the pencil's exact shape were not measured.
+        let fold = 6.0;
+        let sheet =
+            |r: Rect| vec![r.left_top(), r.right_top(), Pos2::new(r.right(), r.bottom() - fold), Pos2::new(r.right() - fold, r.bottom()), r.left_bottom()];
         for (i, card) in self.cards.iter().enumerate() {
-            let p = space.view.to_screen(Point::new(card.at[0], card.at[1]));
-            let r = Rect::from_min_size(p, vec2(16.0, 20.0));
-            draw.data_fill(&PaintShape::Rect(r, corner), DataColor::new(card.color));
-            let selected = self.selected == Some(i);
-            let (width, color) = if selected { (StrokeWidth::Medium, style.ink) } else { (StrokeWidth::Hairline, style.halo) };
-            draw.stroke(&PaintShape::Rect(r, corner), width, color);
-            // Folded corner and text lines.
-            draw.stroke(&PaintShape::Path(vec![r.right_top() + vec2(-5.0, 0.0), r.right_top() + vec2(0.0, 5.0)]), StrokeWidth::Hairline, style.halo);
-            for k in 0..3 {
-                let y = r.top() + 7.0 + 4.0 * k as f32;
-                draw.stroke(&PaintShape::Path(vec![Pos2::new(r.left() + 3.0, y), Pos2::new(r.right() - 3.0, y)]), StrokeWidth::Hairline, style.halo);
+            let r = note_icon_rect(space.view.to_screen(Point::new(card.at[0], card.at[1])));
+            draw.data_fill(&PaintShape::Polygon(sheet(r.translate(vec2(1.0, 2.0)))), DataColor::new(Color32::from_black_alpha(70)));
+            draw.data_fill(&PaintShape::Polygon(sheet(r)), DataColor::new(card.color));
+            draw.stroke(&PaintShape::Polygon(sheet(r)), StrokeWidth::Hairline, style.halo);
+            let shade = |c: u8| (u16::from(c) * 3 / 4) as u8;
+            let flap = vec![Pos2::new(r.right() - fold, r.bottom()), Pos2::new(r.right() - fold, r.bottom() - fold), Pos2::new(r.right(), r.bottom() - fold)];
+            draw.data_fill(
+                &PaintShape::Polygon(flap.clone()),
+                DataColor::new(Color32::from_rgb(shade(card.color.r()), shade(card.color.g()), shade(card.color.b()))),
+            );
+            draw.stroke(&PaintShape::Polygon(flap), StrokeWidth::Hairline, style.halo);
+            if self.selected == Some(i) {
+                for (k, len) in [9.0, 7.0, 5.0].into_iter().enumerate() {
+                    let y = r.top() + 6.0 + 3.5 * k as f32;
+                    draw.stroke(&PaintShape::Path(vec![Pos2::new(r.left() + 4.0, y), Pos2::new(r.left() + 4.0 + len, y)]), StrokeWidth::Hairline, style.halo);
+                }
+                // The pencil: its point inside the sheet, its end past the top-right corner.
+                let d = std::f32::consts::FRAC_1_SQRT_2;
+                let (along, side) = (vec2(d, -d), vec2(d, d) * 2.0);
+                let tip = r.left_top() + vec2(9.0, 14.0);
+                let (wood, end) = (tip + along * 4.5, tip + along * 20.0);
+                let pencil = PaintShape::Polygon(vec![tip, wood - side, end - side, end + side, wood + side]);
+                draw.fill(&pencil, style.halo);
+                draw.stroke(&pencil, StrokeWidth::Hairline, style.ink);
             }
         }
     }
@@ -800,6 +849,9 @@ impl Component for NoteCards {
     }
 }
 
+#[cfg(test)]
+#[path = "note_icon_cursor_tests.rs"]
+mod note_icon_cursor_tests;
 #[cfg(test)]
 #[path = "scale_ruler_while_open_tests.rs"]
 mod scale_ruler_while_open_tests;
