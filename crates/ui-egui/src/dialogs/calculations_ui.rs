@@ -13,13 +13,8 @@
 //! dialog stands, the document, its channels and its history stay untouched; OK runs the real
 //! command with the chosen Result and the preview drops.
 //!
-//! Alt+P toggles the box while the dialog is open, as in the reference application (its mnemonic P).
-//! The pinned framework draws the box but keys no shortcut to it, so the app binds the key here:
-//! [`preview_shortcut`] consumes it in the canvas pass that feeds the preview, before the pass
-//! reads the box, and writes the new value through the dialog host's own field channel.
+//! Alt+P toggles the box through the canvas preview's shared shortcut for hosted forms.
 
-use craft::ui::dialog::StackDialog as _;
-use craft::ui::patterns::form_dialogs::HostedParamDialog;
 use serde_json::{Map, Value, json};
 
 use crate::PhotocraftApp;
@@ -38,22 +33,4 @@ pub(crate) fn preview_request(app: &PhotocraftApp, fields: &Map<String, Value>) 
         object.insert("result".to_owned(), json!("newDocument"));
     }
     (COMMAND.to_owned(), app.with_mask_target(COMMAND, params))
-}
-
-/// Alt+P toggles the open Calculations form's Preview check box; whether it did. The pinned
-/// framework has no key bound to the box, so this is the app's half; consuming the event keeps the
-/// `P` away from any row. `canvas::ensure_filter_preview` calls it on every canvas pass, before it
-/// reads the box, so it works from either state and the very pass that toggled shows the result.
-pub(crate) fn preview_shortcut(app: &mut PhotocraftApp, ctx: &egui::Context) -> bool {
-    let Some((id, on)) =
-        app.framework.dialogs.get::<HostedParamDialog>().and_then(|dialog| (dialog.key() == Some(COMMAND)).then(|| (dialog.id(), !dialog.is_previewing())))
-    else {
-        return false;
-    };
-    if !ctx.input_mut(|i| i.consume_key(egui::Modifiers::ALT, egui::Key::P)) {
-        return false;
-    }
-    let _ = app.framework.dialogs.set_json_field(ctx, id, "preview", Value::Bool(on));
-    ctx.request_repaint();
-    true
 }

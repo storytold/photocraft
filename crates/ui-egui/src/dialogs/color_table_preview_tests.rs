@@ -75,6 +75,29 @@ fn the_color_table_dialog_has_a_preview_box_on_while_it_opens() {
     assert!(previewing(&app, id), "the Color Table dialog has a Preview box, on while it opens");
 }
 
+#[test]
+fn preview_sits_below_load_and_save_in_the_side_column() {
+    use egui::accesskit::Role;
+    use egui_kittest::Harness;
+    use egui_kittest::kittest::Queryable;
+
+    let app = bars_app();
+    let mut h = Harness::builder()
+        .with_context(app.ctx().clone())
+        .with_size(egui::vec2(1200.0, 900.0))
+        .build_ui_state(|ui, app: &mut Box<PhotocraftApp>| crate::dialogs::run(app, ui), app);
+    PhotocraftApp::setup_context(&h.ctx, Default::default());
+    let ctx = h.ctx.clone();
+    crate::menus::invoke(h.state_mut(), &ctx, COMMAND, json!({})).unwrap();
+    h.run_steps(5);
+
+    let ok = h.get_by_role_and_label(Role::Button, "OK").rect();
+    let load = h.get_by_role_and_label(Role::Button, "Load…").rect();
+    let save = h.get_by_role_and_label(Role::Button, "Save…").rect();
+    let preview = h.get_by_role_and_label(Role::CheckBox, "Preview").rect();
+    assert!(ok.max.y <= load.min.y && load.max.y <= save.min.y && save.max.y <= preview.min.y);
+}
+
 /// The measured reference: Black Body turns the four bars near-black at once, before OK.
 #[test]
 fn a_table_choice_shows_on_the_canvas_at_once() {
@@ -107,21 +130,22 @@ fn a_loaded_table_shows_on_the_canvas_at_once() {
     assert_eq!(bars(&shown), vec![[0, 255, 255], [255, 0, 255], [255, 255, 0], [0, 0, 255]], "every bar takes its loaded (inverted) entry");
 }
 
-/// Preview off: the canvas shows the document's own table; on again, the pending one.
+/// Alt+P switches the canvas between the current and pending tables.
 #[test]
-fn with_preview_off_the_canvas_shows_the_documents_table() {
+fn alt_p_toggles_color_table_preview_on_the_canvas() {
     let mut app = bars_app();
     let id = open(&mut app);
     set_field(&mut app, id, "table", json!("blackBody"));
     assert!(previewed(&mut app).is_some(), "the preview shows while the box is on");
-    set_field(&mut app, id, "preview", json!(false));
-    assert!(!previewing(&app, id), "the box is off");
+    crate::canvas::testing::key(&mut app, egui::Key::P, egui::Modifiers::ALT);
+    assert!(!previewing(&app, id), "Alt+P turns the box off");
     assert!(previewed(&mut app).is_none(), "with the box off the canvas shows the document");
     let (shown, key) = crate::canvas::display_doc(&mut app, 0);
     assert_eq!(key, 0, "the canvas draws the document, not a preview");
     assert_eq!(bars(&shown), vec![[255, 0, 0], [0, 255, 0], [0, 0, 255], [255, 255, 0]], "the document's own table");
-    set_field(&mut app, id, "preview", json!(true));
-    assert!(previewed(&mut app).is_some(), "on again, the pending table shows again");
+    crate::canvas::testing::key(&mut app, egui::Key::P, egui::Modifiers::ALT);
+    assert!(previewing(&app, id), "Alt+P turns the box back on");
+    assert!(previewed(&mut app).is_some(), "the pending table shows again");
 }
 
 /// Opening the dialog, computing a preview and Cancel leave the pixels, the table and the history as
