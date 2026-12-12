@@ -228,6 +228,10 @@ mod fit_image_sticky_tests;
 mod save_a_copy_name_tests;
 
 #[cfg(test)]
+#[path = "view_cmds/arrange_enabled_tests.rs"]
+mod arrange_enabled_tests;
+
+#[cfg(test)]
 #[path = "view_cmds/batch_source_options_tests.rs"]
 mod batch_source_options_tests;
 
