@@ -28,6 +28,7 @@ pub(crate) use bar::help_entries;
 pub use bar::menu_bar;
 pub use invoke::invoke;
 pub(crate) use invoke::{invoke_unguarded, panel_alias};
+pub(crate) use items::holdings;
 pub use items::{MenuModel, base_rows, is_live, menu_rows, model, row};
 #[cfg(test)]
 pub(crate) use items::{fresh_bar, model_id};
