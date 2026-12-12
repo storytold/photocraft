@@ -1190,6 +1190,68 @@ fn automation_save_passes_jpeg_options_without_asking() {
     assert_eq!(written.borrow().len(), 3, "a bad JPEG option writes nothing");
 }
 
+#[test]
+fn automation_save_applies_exact_jpeg_and_webp_quality_percent() {
+    use std::cell::RefCell;
+    use std::rc::Rc;
+
+    let asked = Rc::new(RefCell::new(Vec::new()));
+    let captured = asked.clone();
+    let services = crate::Services {
+        export: Some(Box::new(move |_: &photocraft_doc::Document, path: &str, settings: &crate::ExportSettings| {
+            let encode = settings.io_options().encode;
+            captured.borrow_mut().push((path.to_owned(), encode.jpeg_quality, encode.webp_quality, encode.webp_lossless));
+            Ok((b"out".to_vec(), Vec::new()))
+        })),
+        automation_write: Some(Box::new(|_: &str, _: &[u8]| Ok(()))),
+        ..Default::default()
+    };
+    let mut app = PhotocraftApp::new(photocraft_engine::Session::new(), services);
+    let ctx = app.ctx().clone();
+    app.run("file.new", json!({"width": 8, "height": 8})).unwrap();
+
+    for (path, quality) in [("out.jpg", 38), ("out.webp", 73)] {
+        let r = call(&mut app, &ctx, "app.save", json!({"path": path, "qualityPercent": quality}));
+        assert_eq!(r["result"]["path"], path, "{r}");
+        assert!(app.parked_save.is_none(), "automation saves never prompt");
+    }
+    assert_eq!(*asked.borrow(), [(String::from("out.jpg"), 38, 38, false), (String::from("out.webp"), 73, 73, false)]);
+
+    for bad in [json!(0), json!(101), json!(50.5), json!("38")] {
+        let r = call(&mut app, &ctx, "app.save", json!({"path": "refused.jpg", "qualityPercent": bad}));
+        assert!(r["error"].as_str().unwrap().contains("qualityPercent"), "{r}");
+    }
+    let r = call(&mut app, &ctx, "app.save", json!({"path": "refused.jpg", "quality": 10, "qualityPercent": 38}));
+    assert!(r["error"].as_str().unwrap().contains("either"), "{r}");
+    assert_eq!(asked.borrow().len(), 2, "invalid options never reach the exporter");
+}
+
+#[test]
+fn desktop_control_activates_and_discards_the_requested_document() {
+    let mut app = PhotocraftApp::new(photocraft_engine::Session::new(), crate::Services::default());
+    let ctx = app.ctx().clone();
+    app.run("file.new", json!({"width": 8, "height": 8})).unwrap();
+    let first = app.session.active().unwrap().doc.id;
+    app.run("file.new", json!({"width": 12, "height": 12})).unwrap();
+    let second = app.session.active().unwrap().doc.id;
+    assert_ne!(first, second);
+
+    let reply = call(&mut app, &ctx, "engine.execute", json!({"command": "document.activate", "params": {"document": 0}}));
+    assert_eq!(reply["result"]["document"], 0, "{reply}");
+    assert_eq!(app.session.active().unwrap().doc.id, first);
+    let reply = call(&mut app, &ctx, "engine.execute", json!({"command": "file.close", "params": {"document": 2, "save": "discard"}}));
+    assert_eq!(reply["ok"], false, "{reply}");
+    assert_eq!(app.session.documents().len(), 2);
+
+    let reply = call(&mut app, &ctx, "engine.execute", json!({"command": "file.close", "params": {"document": 1, "save": "discard"}}));
+    assert_eq!(reply["ok"], true, "{reply}");
+    assert_eq!(app.session.documents().len(), 1);
+    assert_eq!(app.session.active().unwrap().doc.id, first);
+    let reply = call(&mut app, &ctx, "engine.execute", json!({"command": "file.close", "params": {"document": null, "save": "discard"}}));
+    assert_eq!(reply["ok"], true, "{reply}");
+    assert!(app.session.documents().is_empty());
+}
+
 /// `app.save` takes the DDS options (`ddsCompression`, `ddsMipmaps`) and never stops at DDS
 /// Options.
 #[test]

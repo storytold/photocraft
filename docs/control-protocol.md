@@ -178,6 +178,8 @@ The transport is the framework's control server (`craft::automation::server` in 
   saving the wrong document
 - `ui.focus`: bring the main window to the front
 - `app.open {path}` / `app.save {path?, tgaBits?, ddsCompression?, ddsMipmaps?, quality?, jpegFormat?, tiffCompression?, tiffTransparency?, tiffPyramid?, tiffLayers?, maximizeCompatibility?}` (JPEG: `quality` on the 0–12 scale, `jpegFormat` `baseline`, `optimized` or `progressive`; TIFF: `tiffCompression` `none`, `lzw` or `zip`, `tiffTransparency` and `tiffPyramid` bools; automation never shows JPEG or TIFF Options; PSD/PSB: `maximizeCompatibility` false writes Photoshop's placeholder instead of the merged image (Bitmap, Indexed Color and Duotone documents still write the real image); unset or null follows Preferences › File Handling: Always and Ask When Saving write the real merged image, Never the placeholder, and `app.save` never opens a compatibility dialog): relative file I/O through the configured automation roots (`app.open` reads under the read root, `app.save` writes under the write root; absolute paths beneath the canonical or configured root are accepted, while `..` and paths escaping the root are refused, and both fail closed when no root was granted). Both reply with `warnings` (import/export notes such as "adjustment layer flattened"; `[]` when none), also shown to the user in the status bar and as a notice (`notices` in `ui.inspect`); `app.open` also returns the `path` and document `name` (directory `.pcraft` — the native on-disk form — loads through the read root's capability; the single-file (zip) form takes the bytes path), `app.save` the `path` written. `app.save` without `path` writes back only to the document's own PSD, PSB or `.pcraft` file, like File › Save. `tgaBits` (24 or 32) sets a TGA's bits per pixel: 32 writes the alpha channel (or else the transparency) as its alpha, 24 none; without it, 32 with an alpha channel or transparency, else 24. `ddsCompression` (`none`, `bc1`, `bc2` or `bc3`) and `ddsMipmaps` (bool) set a DDS texture's compression and mip chain; without them, uncompressed without mipmaps. Automation saves never show TGA, DDS, JPEG or TIFF options. Automation opens and saves never fire script events. Use these two rather than `file.open`, `file.save`, `file.saveAs` or `file.saveACopy`, which the control channel refuses (see [Engine commands](#engine-commands))
+  To set an exact JPEG or lossy WebP percentage, pass `qualityPercent` as an integer from 1 to
+  100. Pass either `quality` or `qualityPercent` for JPEG.
 - `app.quit`
 
 ## Engine commands
@@ -453,6 +455,8 @@ How each MCP tool maps onto control methods in bridge mode:
 | `jobs_list` / `jobs_cancel {job?}` | `jobs.list` / `jobs.cancel {job?}` |
 | `command_list {id?, compact?, filter?, enabled_only?}` | `engine.commands` (filtered by the MCP server, including exact `id` lookup). A bare array of full rows by default, or `{id, label, enabled}` rows with `compact: true`. See [Command list replies](#command-list-replies). |
 | `doc_new {…}` | `engine.execute {command: "file.new", params}` |
+| `doc_select {index}` | `engine.execute {command: "document.activate", params: {document: index}}` |
+| `doc_close {index?}` | `engine.execute {command: "file.close", params: {document: index, save: "discard"}}`, defaulting to the active document |
 | `doc_inspect` | `engine.execute {command: "document.inspect"}` |
 | `doc_open {path}` | `app.open {path}` |
 | `doc_place`, `doc_replace_smart_object`, `doc_import_data_sets`, `doc_export_layers`, `doc_export_data_sets` | Headless only. Bridge calls return a tool error. |
@@ -469,11 +473,16 @@ Bridge previews capture the app window. Passing `index` is an error. Headless `r
 supports `index` without changing the active document. MCP lists only `render_preview`, and
 direct calls using the older `doc_render_preview` name still work.
 
+Desktop saves use the active document and select the format from the output path.
+The MCP `quality` option reaches `app.save` as an exact JPEG or lossy WebP `qualityPercent`.
+The `tiffLayers`, `tiffCompression`, `tiffTransparency` and `tiffPyramid` options also reach the app.
+`format`, `index`, `pcraftFullComposite`, `dpxBits` and `pdfSpotPlates` require headless mode.
+
 The five headless file tools are omitted from bridge catalogs and from plain MCP discovery until
 it resolves to a headless session. Listing tools never starts the app or selects a session. Plain
 MCP sends `notifications/tools/list_changed` when session resolution changes which tools are listed.
 
-`doc_select` and `doc_close` work only in headless mode. The `ui_*` tools and `control_call`
+The `ui_*` tools and `control_call`
 need a connection to the desktop app. An explicit headless server omits them from discovery
 and returns an unknown-tool protocol error for direct calls. If a live session has fallen back
 to headless, its tool error asks the user to save any headless work they want to keep, open

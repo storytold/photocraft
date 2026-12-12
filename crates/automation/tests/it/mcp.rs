@@ -386,23 +386,38 @@ async fn preview_budget_failure_preserves_the_mcp_session() {
 
 #[tokio::test(flavor = "multi_thread")]
 async fn bridge_doc_save_rejects_headless_only_options_instead_of_saving_with_defaults() {
-    // Bridge mode forwards only the path to the running app: quality/format/tiffLayers/index
-    // must be refused up front (no bridge connection needed for that) rather than silently
-    // saving with the app's current settings.
+    // Options the desktop cannot apply must fail before the bridge sends a save.
     let server = PhotocraftMcp::bridge("127.0.0.1:1", &"a".repeat(64)).unwrap();
     let client = connect(server).await;
     for params in [
-        json!({"path": "out.jpg", "quality": 50}),
         json!({"path": "out.png", "format": "png"}),
-        json!({"path": "out.tif", "tiffLayers": true}),
         json!({"path": "out.pcraft", "pcraftFullComposite": true}),
         json!({"path": "out.pcraft", "pcraftFullComposite": false}),
+        json!({"path": "out.dpx", "dpxBits": 10}),
+        json!({"path": "out.pdf", "pdfSpotPlates": false}),
         json!({"path": "out.pcraft", "index": 0}),
     ] {
         let r = call(&client, "doc_save", params.clone()).await;
         assert_eq!(r.is_error, Some(true), "{params}: {:?}", text(&r));
         assert!(text(&r).contains("headless"), "{params}: {}", text(&r));
     }
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn bridge_doc_export_forwards_exact_quality_and_tiff_layers() {
+    let (addr, app) = fake_app().await;
+    let client = connect(PhotocraftMcp::bridge(&addr, CONTROL_TOKEN).unwrap()).await;
+    for (tool, path, quality) in [("doc_export", "out.jpg", 38), ("doc_save", "out.webp", 73)] {
+        let r = json_of(&call(&client, tool, json!({"path": path, "quality": quality})).await);
+        assert_eq!(r["saved"], json!({"path": path, "qualityPercent": quality}));
+    }
+    let saved = json_of(&call(&client, "doc_export", json!({"path": "out.tif", "tiffLayers": true})).await);
+    assert_eq!(saved["saved"], json!({"path": "out.tif", "tiffLayers": true}));
+    let refused = call(&client, "doc_export", json!({"path": "out.jpg", "quality": 101})).await;
+    assert_eq!(refused.is_error, Some(true));
+    client.cancel().await.unwrap();
+    let seen = tokio::time::timeout(std::time::Duration::from_secs(5), app).await.unwrap().unwrap();
+    assert_eq!(seen.iter().filter(|request| request["method"] == "app.save").count(), 3);
 }
 
 /// #946: like headless mode, a bridged `doc_save` without `path` reaches the app's `app.save`,
@@ -1198,8 +1213,14 @@ async fn bridge_forwards_to_control_protocol() {
     let e = call(&client, "control_call", json!({"method": "bogus.method"})).await;
     assert_eq!(e.is_error, Some(true));
     assert!(text(&e).contains("unknown tool"));
-    let r = call(&client, "doc_select", json!({"index": 0})).await;
-    assert_eq!(r.is_error, Some(true));
+    let selected = json_of(&call(&client, "doc_select", json!({"index": 2})).await);
+    assert_eq!(selected["ran"], "document.activate");
+    assert_eq!(selected["params"], json!({"document": 2}));
+    for (args, index) in [(json!({"index": 1}), json!(1)), (json!({}), Value::Null)] {
+        let closed = json_of(&call(&client, "doc_close", args).await);
+        assert_eq!(closed["ran"], "file.close");
+        assert_eq!(closed["params"], json!({"document": index, "save": "discard"}));
+    }
 
     client.cancel().await.unwrap();
     app.abort();

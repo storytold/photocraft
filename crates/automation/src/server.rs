@@ -963,12 +963,15 @@ impl PhotocraftMcp {
     }
 
     #[tool(description = "Save the document. `.pcraft` is the lossless native format (incremental); other extensions \
-        (psd, png, jpg, tif, webp, exr, …) export. Without `path` only a PSD, PSB or .pcraft document is written back to its own file. `pcraftFullComposite` requests `composite/full.png`, which may be omitted; check the manifest's `full_composite` member. Returns warnings about anything the format cannot hold.")]
+        (psd, png, jpg, tif, webp, exr, …) export. Without `path` only a PSD, PSB or .pcraft document is written back to its own file. \
+        The desktop app uses the path extension and the active document. `format`, `index`, `pcraftFullComposite`, `dpxBits` and `pdfSpotPlates` require headless mode. \
+        `pcraftFullComposite` requests `composite/full.png`, which may be omitted; check the manifest's `full_composite` member. Returns warnings about anything the format cannot hold.")]
     async fn doc_save(&self, Parameters(p): Parameters<SaveParams>) -> Result<CallToolResult, McpError> {
         self.save_impl(p).await
     }
 
-    #[tool(description = "Export the document to another format (same as doc_save with an explicit path/format).")]
+    #[tool(description = "Export the document to another format (same as doc_save with an explicit path). \
+        The desktop app uses the path extension and the active document. `format`, `index`, `pcraftFullComposite`, `dpxBits` and `pdfSpotPlates` require headless mode.")]
     async fn doc_export(&self, Parameters(p): Parameters<SaveParams>) -> Result<CallToolResult, McpError> {
         if p.path.is_none() {
             return Ok(fail("doc_export needs `path`"));
@@ -1027,18 +1030,20 @@ impl PhotocraftMcp {
 
     #[tool(description = "Make the document at `index` active.")]
     async fn doc_select(&self, Parameters(p): Parameters<SelectParams>) -> Result<CallToolResult, McpError> {
-        match self.headless_op(move |h| h.select(p.index)).await {
-            Some(r) => to_result(r),
-            None => bridge_only_headless("doc_select"),
+        if let Some(r) = self.headless_op(move |h| h.select(p.index)).await {
+            return to_result(r);
         }
+        let Some(b) = self.bridge_client() else { return Ok(no_backend()) };
+        to_result(b.call("engine.execute", json!({"command": "document.activate", "params": {"document": p.index}})).await)
     }
 
     #[tool(description = "Close a document (default: the active one) without saving.")]
     async fn doc_close(&self, Parameters(p): Parameters<DocIndex>) -> Result<CallToolResult, McpError> {
-        match self.headless_op(move |h| h.close(p.index)).await {
-            Some(r) => to_result(r),
-            None => bridge_only_headless("doc_close"),
+        if let Some(r) = self.headless_op(move |h| h.close(p.index)).await {
+            return to_result(r);
         }
+        let Some(b) = self.bridge_client() else { return Ok(no_backend()) };
+        to_result(b.call("engine.execute", json!({"command": "file.close", "params": {"document": p.index, "save": "discard"}})).await)
     }
 
     #[tool(description = "Discover engine commands with {\"compact\": true} for rows with id, label and enabled. \
@@ -1204,10 +1209,6 @@ fn same_target(a: Option<&Target>, b: Option<&Target>) -> bool {
     }
 }
 
-fn bridge_only_headless(name: &str) -> Result<CallToolResult, McpError> {
-    Ok(fail(format!("`{name}` is only available in headless mode (in the GUI use the window/tab UI or control_call)")))
-}
-
 impl PhotocraftMcp {
     async fn run_command(&self, id: String, params: Value, wait: bool) -> Result<CallToolResult, McpError> {
         to_result(self.step(id, params, wait, &mut Waiter::new(None), (0, 1)).await)
@@ -1312,16 +1313,10 @@ impl PhotocraftMcp {
             Some((c, None)) => return Ok(fail(format!("`ddsCompression` must be none, bc1, bc2 or bc3, got {c:?}"))),
         };
         if let Some(b) = self.bridge_client() {
-            // The bridge forwards to the running app's `app.save`, which takes only an optional
-            // path (without one it writes back to the document's own layered file, as headless
-            // does), the Targa bits, the DDS options, the TIFF compression, transparency and
-            // pyramid, and Maximize Compatibility, so the other options are headless-only. Saying
-            // so beats saving with defaults while the caller believes their quality or format was
-            // applied.
+            // The desktop save takes the active document and the format from the path. Refuse
+            // options it cannot apply instead of silently exporting a different result.
             let unsupported: Vec<&str> = [
                 p.format.is_some().then_some("format"),
-                p.quality.is_some().then_some("quality"),
-                p.tiff_layers.then_some("tiffLayers"),
                 p.pcraft_full_composite.is_some().then_some("pcraftFullComposite"),
                 dpx_bits.is_some().then_some("dpxBits"),
                 p.pdf_spot_plates.is_some().then_some("pdfSpotPlates"),
@@ -1336,6 +1331,9 @@ impl PhotocraftMcp {
             let mut params = json!({});
             if let Some(path) = p.path {
                 params["path"] = json!(path);
+            }
+            if let Some(quality) = p.quality {
+                params["qualityPercent"] = json!(quality);
             }
             if let Some(bits) = tga_bits {
                 params["tgaBits"] = json!(bits.bits());
@@ -1355,6 +1353,9 @@ impl PhotocraftMcp {
             }
             if p.tiff_pyramid {
                 params["tiffPyramid"] = json!(true);
+            }
+            if p.tiff_layers {
+                params["tiffLayers"] = json!(true);
             }
             if let Some(maximize) = p.maximize_compatibility {
                 params["maximizeCompatibility"] = json!(maximize);

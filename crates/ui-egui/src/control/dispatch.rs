@@ -1606,23 +1606,38 @@ fn app_methods(app: &mut PhotocraftApp, ctx: &egui::Context, req: &ControlReques
             },
             None => err("missing `path`"),
         },
-        "app.save" => match crate::FormatChoices::from_params(p, "app.save") {
-            Ok(choices) => {
-                let path = str_param(p, "path").map(str::to_string);
-                run_waiting(app, wait_param(p), move |app| {
-                    // Saving bypasses `menus::invoke`: a Type box drag in progress applies its box first.
-                    crate::type_box_preview::end_drag(app);
-                    app.save_automation_with(path, choices)
-                })
-            }
-            Err(e) => err(e),
-        },
+        "app.save" => app_save(app, p),
         "app.quit" => {
             app.allow_close = true;
             ctx.send_viewport_cmd(egui::ViewportCommand::Close);
             ok(Value::Null)
         }
         _ => return None,
+    })
+}
+
+fn app_save(app: &mut PhotocraftApp, params: &Value) -> Reply {
+    let quality_percent = match params.get("qualityPercent").filter(|value| !value.is_null()) {
+        None => None,
+        Some(value) => {
+            if params.get("quality").is_some_and(|quality| !quality.is_null()) {
+                return err("app.save: pass either `quality` or `qualityPercent`");
+            }
+            let Some(quality) = value.as_u64().filter(|quality| (1..=100).contains(quality)) else {
+                return err("app.save: `qualityPercent` must be a whole number from 1 to 100");
+            };
+            Some(quality as u8)
+        }
+    };
+    let choices = match crate::FormatChoices::from_params(params, "app.save") {
+        Ok(choices) => choices,
+        Err(error) => return err(error),
+    };
+    let path = str_param(params, "path").map(str::to_string);
+    run_waiting(app, wait_param(params), move |app| {
+        // Saving bypasses `menus::invoke`: a Type box drag in progress applies its box first.
+        crate::type_box_preview::end_drag(app);
+        app.save_automation_with_quality(path, choices, quality_percent)
     })
 }
 
