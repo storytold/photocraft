@@ -21,12 +21,14 @@ pub(super) fn define_brush_preset(s: &mut Session, p: &Value) -> Result<Value> {
     Ok(defined)
 }
 
-/// The path Define Custom Shape uses: `"work"`, a saved path name, else the work path, the
-/// active shape layer, the active layer's vector mask, or the last saved path.
+/// The path Define Custom Shape uses: `"work"`, `"layer"` (the active shape layer or vector
+/// mask), a saved path name, else the work path, the active shape layer, the active layer's
+/// vector mask, or the last saved path.
 pub(crate) fn current_path(doc: &Document, active: Option<LayerId>, spec: Option<&str>) -> Option<Path> {
     let ok = |p: &Path| !p.subpaths.is_empty();
     match spec {
         Some("work") => return doc.work_path.clone().filter(ok),
+        Some("layer") => return layer_path(doc, active).cloned(),
         Some(name) => return doc.paths.iter().find(|n| n.name == name).map(|n| n.path.clone()).filter(ok),
         None => {}
     }
@@ -92,8 +94,9 @@ pub(super) fn can_define_shape(s: &Session) -> std::result::Result<(), String> {
 /// targeted path combined with the active layer's shape or vector mask.
 pub fn custom_shape_path(doc: &Document, active: Option<LayerId>, spec: Option<&str>) -> Result<Path> {
     let path = current_path(doc, active, spec).ok_or_else(|| bad("edit.defineCustomShape", "no such path"))?;
-    // A targeted path is stored together with the active shape layer's path or vector mask.
-    Ok(match spec.and(layer_path(doc, active)) {
+    // A targeted work or saved path is stored together with the active shape layer's path or
+    // vector mask; `"layer"` already names that layer's own path.
+    Ok(match spec.filter(|s| *s != "layer").and(layer_path(doc, active)) {
         Some(layer) => with_layer_path(layer, path).ok_or_else(|| {
             bad(
                 "edit.defineCustomShape",
