@@ -2775,6 +2775,16 @@ fn export_mode_specific(doc: &Document, format: Format, opts: &ExportOptions, ct
             if opts.encode.embed_metadata && opts.xmp == XmpEmbed::All && !doc.metadata.text.is_empty() {
                 warnings.push("text metadata is not supported by the palette PNG exporter; it will be dropped".into());
             }
+            // The palette encoder writes no XMP packet: say so rather than drop the whole packet, or
+            // Copyright and Contact Info's part of it (#13729), without a word.
+            let xmp_kept = match opts.xmp {
+                XmpEmbed::None => false,
+                XmpEmbed::All => doc.metadata.xmp.is_some(),
+                XmpEmbed::Contact => doc.metadata.xmp.as_deref().and_then(contact_xmp).is_some(),
+            };
+            if opts.encode.embed_metadata && xmp_kept {
+                warnings.push("XMP metadata is not supported by the palette PNG exporter; it will be dropped".into());
+            }
             Ok(Some(ExportResult { bytes, warnings }))
         }
         ColorMode::Duotone => {
