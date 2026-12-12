@@ -47,6 +47,10 @@ pub mod values;
 #[cfg(test)]
 mod curves_preset_menu_tests;
 
+#[cfg(test)]
+#[path = "adjust_vibrance_field_input_tests.rs"]
+mod adjust_vibrance_field_input_tests;
+
 pub(crate) use session::PropertiesAdjust;
 pub use session::{layer_editor, layer_reset};
 
@@ -401,7 +405,12 @@ fn show(kind: &str, setup: &EditorSetup, ui: &mut Ui, value: &mut AdjustValue, c
                     .unit_kind(craft::ui::runtime::env::UnitKind::Percent),
                 AdjustField::new("tint", words.tint.clone(), -100.0..=100.0, 0.0).unit_kind(craft::ui::runtime::env::UnitKind::Percent),
             ];
-            fields.extend(AdjustField::vibrance(&words));
+            let vibrance_fields = AdjustField::vibrance(&words);
+            if context.is_dialog() {
+                fields.extend(vibrance_fields);
+            } else {
+                fields.extend(vibrance_fields.into_iter().map(AdjustField::live_whole_input));
+            }
             let out = AdjustSliders::new("Vibrance", &fields, Bind::bound(values)).context(context).show(ui);
             let legacy = *use_legacy;
             let mut out = lifted(out.events, |values| AdjustValue::Vibrance { values, use_legacy: legacy });
