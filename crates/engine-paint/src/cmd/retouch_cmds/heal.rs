@@ -223,12 +223,7 @@ fn history_source_indexed(s: &Session, id: Option<LayerId>, p: &Value, cmd: &str
     }
     let missing = || {
         EngineError::Other(
-            if measured {
-                HISTORY_BRUSH_LACKS_LAYER
-            } else {
-                "the target did not exist (as pixels, a mask or a channel) in that history state"
-            }
-            .into(),
+            if measured { HISTORY_BRUSH_LACKS_LAYER } else { "the target did not exist (as pixels, a mask or a channel) in that history state" }.into(),
         )
     };
     match crate::channel_cmds::read_target_surface(source_doc.as_ref(), id, p) {
