@@ -11,6 +11,7 @@ use craft::ui::patterns::form_dialogs::{
     CanvasExtension, CanvasSize, CanvasSizeResult, CanvasSizeValues, HostedCanvasSize, HostedImageSize, ImageSize, ImageSizeResult, ImageSizeValues, Resample,
 };
 use craft::ui::runtime::env::{ColumnSize, Label, UnitKind};
+use craft::ui::runtime::focus::Initial;
 use serde_json::{Value, json};
 
 use crate::PhotocraftApp;
@@ -141,11 +142,15 @@ fn flat_bytes_per_pixel(d: &photocraft_doc::Document) -> f64 {
 
 /// Opens Image Size or Canvas Size for the active document; `None` without one.
 pub(crate) fn open(app: &mut PhotocraftApp, command: &str) -> Option<DialogId> {
-    open_with(app, command, &Value::Null)
+    open_hosted(app, command, &Value::Null, Initial::Keep)
 }
 
-/// [`open`] with the size in pixels and any recorded Image Size options.
+/// Opens a recorded action's sizing dialog with its size in pixels and any Image Size options.
 pub(crate) fn open_with(app: &mut PhotocraftApp, command: &str, params: &Value) -> Option<DialogId> {
+    open_hosted(app, command, params, Initial::FirstField)
+}
+
+fn open_hosted(app: &mut PhotocraftApp, command: &str, params: &Value, image_focus: Initial) -> Option<DialogId> {
     let prefs = app.session.prefs();
     let ur = &prefs.units_and_rulers;
     let seeded = params.get("width").is_some() || params.get("height").is_some();
@@ -168,7 +173,7 @@ pub(crate) fn open_with(app: &mut PhotocraftApp, command: &str, params: &Value) 
         let methods = if indexed { vec![Resample::Automatic, Resample::NearestNeighbor] } else { Vec::new() };
         let values = ImageSizeValues::new(size).pixels_per_inch(dpi).points_per_inch(points).unit(unit).method(method).column_size(columns);
         app.framework.dialogs.open(HostedImageSize::new(values, move |values: Bind<'_, ImageSizeValues>| {
-            ImageSize::new(values).methods(methods.clone()).bytes_per_pixel(bytes_per_pixel)
+            ImageSize::new(values).methods(methods.clone()).bytes_per_pixel(bytes_per_pixel).initial_focus(image_focus)
         }))
     } else {
         let values =

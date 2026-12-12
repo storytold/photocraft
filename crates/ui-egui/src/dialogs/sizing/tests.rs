@@ -217,3 +217,55 @@ fn image_size_draws_width_and_height_with_values_and_unit() {
     assert!(value_of(&h, "Width").iter().any(|v| v == "800"), "Width: {:?}", value_of(&h, "Width"));
     assert!(value_of(&h, "Height").iter().any(|v| v == "500"), "Height follows: {:?}", value_of(&h, "Height"));
 }
+
+#[test]
+fn menu_image_size_leaves_fields_unfocused_until_tab() {
+    use egui::accesskit::Role;
+    use egui_kittest::Harness;
+    use egui_kittest::kittest::Queryable;
+
+    let mut h = Harness::builder().with_size(egui::vec2(1280.0, 800.0)).build_eframe(|cc| {
+        PhotocraftApp::setup_context(&cc.egui_ctx, Default::default());
+        let mut session = photocraft_engine::Session::new();
+        session.execute("file.new", json!({"width": 200, "height": 100, "resolution": 72})).unwrap();
+        PhotocraftApp::with_context(cc.egui_ctx.clone(), session, crate::Services::default())
+    });
+    h.run_steps(4);
+    let ctx = h.ctx.clone();
+    crate::menus::invoke(h.state_mut(), &ctx, "image.imageSize", json!({})).unwrap();
+    h.run_steps(4);
+    let id = h.state().framework.dialogs.stack().top().expect("Image Size opened");
+    for role in [Role::SpinButton, Role::TextInput] {
+        assert!(!h.query_all_by_role(role).any(|node| node.is_focused()), "no field starts focused");
+    }
+    h.event(egui::Event::Text("5".into()));
+    h.run_steps(2);
+    assert_eq!(image_fields(h.state(), id)["width"].as_f64(), Some(200.0));
+
+    h.key_press(egui::Key::Tab);
+    h.run_steps(2);
+    assert!(h.query_all_by_role(Role::Button).any(|node| node.is_focused()) || h.query_all_by_role(Role::SpinButton).any(|node| node.is_focused()));
+    set(h.state_mut(), id, "width", json!(150));
+    h.key_press(egui::Key::Escape);
+    h.run_steps(3);
+    assert!(h.state().framework.dialogs.get_by_id::<HostedImageSize>(id).is_none());
+    assert_eq!(doc_size(h.state()).width, 200);
+
+    crate::menus::invoke(h.state_mut(), &ctx, "image.imageSize", json!({})).unwrap();
+    h.run_steps(3);
+    set(h.state_mut(), id, "width", json!(160));
+    h.key_press(egui::Key::Enter);
+    h.run_steps(3);
+    assert!(h.state().framework.dialogs.get_by_id::<HostedImageSize>(id).is_none());
+    assert_eq!(doc_size(h.state()).width, 160);
+
+    open_with(h.state_mut(), "image.imageSize", &json!({"width": 200})).expect("the recorded action can show Image Size");
+    h.run_steps(4);
+    assert!(h.get_by_role_and_label(Role::SpinButton, "Width").is_focused(), "recorded actions open on Width");
+    h.key_press(egui::Key::Escape);
+    h.run_steps(3);
+
+    crate::menus::invoke(h.state_mut(), &ctx, "image.canvasSize", json!({})).unwrap();
+    h.run_steps(4);
+    assert!(h.get_by_role_and_label(Role::SpinButton, "Width").is_focused(), "Canvas Size keeps its initial Width focus");
+}
