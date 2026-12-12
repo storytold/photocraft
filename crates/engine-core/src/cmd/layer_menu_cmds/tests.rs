@@ -1000,6 +1000,69 @@ fn decontamination_alpha_keeps_missing_source_alpha_only_inside_bounds() {
     }
 }
 
+/// A layer on a canvas larger than one render (a storyboard over 2^30 px) exports from its own
+/// bounds: rendering the whole canvas came back empty, and Export As said the layer was empty.
+#[test]
+fn a_layer_on_a_canvas_over_one_render_exports_from_its_bounds() {
+    let mut d = Document::new("big", photocraft_doc::Size::new(40_000, 30_000), ColorMode::Rgb, photocraft_color::SampleType::U8);
+    let fmt = d.pixel_format();
+    let mut l = Layer::raster("Board", fmt);
+    l.surface_mut().unwrap().fill_rect(Rect::new(30_000, 20_000, 30_100, 20_050), &photocraft_raster::from_rgba(&fmt, [1.0, 0.0, 0.0, 1.0]));
+    let id = d.insert_above(None, l);
+    let one = layer_document(&d, id).unwrap();
+    assert_eq!((one.size.width, one.size.height), (100, 50));
+}
+
+/// A Solid Color fill with no opacity on a canvas over one render covers the canvas but draws nothing: it is an empty
+/// layer (Export As of several layers skips it), not one too large to export.
+#[test]
+fn a_fill_that_draws_nothing_on_a_canvas_over_one_render_is_empty() {
+    let mut d = Document::new("big", photocraft_doc::Size::new(40_000, 30_000), ColorMode::Rgb, photocraft_color::SampleType::U8);
+    let clear = Layer::new("Clear", LayerContent::Fill(photocraft_doc::Fill::Solid(photocraft_color::Color::rgba(1.0, 0.0, 0.0, 0.0))));
+    let id = d.insert_above(None, clear);
+    let err = layer_document(&d, id).unwrap_err();
+    assert!(is_empty_layer(&err), "{err}");
+}
+
+/// A converted Multichannel document's picture is in its channels and its Background row is transparent: Export As of
+/// that row still writes the printed inks across the canvas, as before the render was bounded to where layers draw.
+#[test]
+fn a_multichannel_documents_background_exports_its_inks() {
+    let mut s = crate::session();
+    s.execute("file.new", json!({"width": 16, "height": 12, "mode": "cmyk", "depth": 8, "background": "white"})).unwrap();
+    s.execute("image.mode.multichannel", json!({})).unwrap();
+    let d = doc(&s);
+    assert_eq!(d.mode, ColorMode::Multichannel);
+    let one = layer_document(d, d.layers[0].id).expect("the inks are exported, not refused as empty");
+    assert_eq!((one.size.width, one.size.height), (16, 12));
+}
+
+/// A Frame Tool frame's mitered corners are part of what Export As writes: the bounded render took the frame's
+/// rectangle grown by the stroke width, and a flat triangle's miters reach past it.
+#[test]
+fn a_frames_mitered_corners_are_exported() {
+    use photocraft_doc::vector::{Path, ShapeStroke, StrokeAlign, Subpath};
+    let mut d = Document::new("frame", photocraft_doc::Size::new(64, 64), ColorMode::Rgb, photocraft_color::SampleType::U8);
+    let mut frame = Layer::group("Frame 1", vec![]);
+    frame.frame = Some(Box::new(photocraft_doc::Frame {
+        path: Path::new(vec![Subpath::polygon(&[(0.0, 1.0), (1.0, 1.0), (0.5, 0.0)])]),
+        transform: photocraft_geom::Affine { m: [24.0, 0.0, 0.0, 3.0, 20.0, 29.0] },
+        stroke: Some(ShapeStroke {
+            width: 2.0,
+            align: StrokeAlign::Outside,
+            paint: photocraft_doc::Fill::Solid(photocraft_color::Color::rgb(0.0, 0.0, 1.0)),
+            ..Default::default()
+        }),
+    }));
+    let drawn = photocraft_compose::bounds::content_bounds(
+        &photocraft_compose::shape_split::frame_stroke(&frame, d.bounds(), photocraft_color::SampleType::U8).unwrap(),
+    );
+    let id = d.insert_above(None, frame);
+    let one = layer_document(&d, id).unwrap();
+    assert!(drawn.width() > 24 + 4, "the miters reach past the width: {drawn:?}");
+    assert!(one.size.width >= drawn.width() && one.size.height >= drawn.height(), "{:?} holds the whole stroke {drawn:?}", one.size);
+}
+
 #[test]
 fn layer_export_as_names_every_resample_method_in_the_presets_order() {
     crate::install().unwrap();

@@ -1739,6 +1739,25 @@ fn frame_stroke_bounds_hold_its_mitered_corners() {
 }
 
 #[test]
+fn a_frame_tool_frames_bounds_hold_its_mitered_corners() {
+    // The same flat triangle as a Frame Tool frame (its outline a unit path placed by the transform): the frame's
+    // rectangle grown by the width cut off the miters, so a bounded render (Layer Export As) lost them.
+    use photocraft_doc::vector::{Path, ShapeStroke, StrokeAlign, Subpath};
+    let canvas = Rect::new(0, 0, 64, 64);
+    let mut frame = Layer::group("Frame 1", vec![]);
+    frame.frame = Some(Box::new(photocraft_doc::Frame {
+        path: Path::new(vec![Subpath::polygon(&[(0.0, 1.0), (1.0, 1.0), (0.5, 0.0)])]),
+        transform: photocraft_geom::Affine { m: [24.0, 0.0, 0.0, 3.0, 20.0, 29.0] },
+        stroke: Some(ShapeStroke { width: 2.0, align: StrokeAlign::Outside, paint: Fill::Solid(Color::rgb(0.0, 0.0, 1.0)), ..Default::default() }),
+    }));
+    let drawn = crate::bounds::content_bounds(&shape_split::frame_stroke(&frame, canvas, SampleType::U8).unwrap());
+    assert!(drawn.x0 < 20 - 2 && drawn.x1 > 44 + 2, "the miters reach past the width: {drawn:?}");
+    for b in [layer_bounds(&frame, canvas), composite_bounds(&frame, canvas).unwrap()] {
+        assert_eq!(b.union(&drawn), b, "{b:?} holds the stroke {drawn:?}");
+    }
+}
+
+#[test]
 fn an_empty_frames_effects_follow_its_stroke() {
     // No children: the frame's drop shadow is shaped by its stroke alone.
     let mut d = doc_white(48, 48);
