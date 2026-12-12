@@ -20,9 +20,11 @@ fn bad(msg: impl Into<String>) -> EngineError {
     EngineError::BadParams { cmd: SET.into(), msg: msg.into() }
 }
 
-/// The pattern fill `p` asks for, each param optional and defaulting to `base`. Returns the new
+/// The pattern fill `p` asks for, each param optional and defaulting to `base`. A `phase` given is
+/// relative to the document origin and stored relative to the fill's anchor
+/// ([`crate::pattern_cmds::phase_anchor`] with `anchor` for a Link with Layer value). Returns the new
 /// fill and the pattern to copy into the document (when `pattern` was given).
-fn edited(s: &Session, base: &Fill, p: &Value) -> Result<(Fill, Option<Pattern>)> {
+fn edited(s: &Session, base: &Fill, p: &Value, anchor: impl Fn(bool) -> (i32, i32)) -> Result<(Fill, Option<Pattern>)> {
     let Fill::Pattern { name, scale, id, angle, link, phase } = base else { return Err(bad("the target must be a Pattern Fill layer")) };
     let num = |k: &str, (min, max): (f64, f64)| -> Result<Option<f32>> {
         match p.get(k) {
@@ -53,9 +55,14 @@ fn edited(s: &Session, base: &Fill, p: &Value) -> Result<(Fill, Option<Pattern>)
         None | Some(Value::Null) => {}
         Some(v) => {
             let a = v.as_array().filter(|a| a.len() == 2).ok_or_else(|| bad("`phase` is [x, y]"))?;
-            let c = |i: usize| a.get(i).and_then(Value::as_f64).filter(|v| v.is_finite() && v.abs() <= MAX_PHASE).map(|v| v as f32);
-            let (Some(x), Some(y)) = (c(0), c(1)) else { return Err(bad(format!("`phase` needs finite coordinates within ±{MAX_PHASE}"))) };
-            phase = (x, y);
+            // Within ±MAX_PHASE from the document origin or, so a phase this command reported can be
+            // sent back, from the anchor: a stored phase near the limit is reported past it.
+            let to = anchor(link);
+            let c = |i: usize, by: i32| {
+                a.get(i).and_then(Value::as_f64).filter(|v| v.is_finite() && (v.abs() <= MAX_PHASE || (v - f64::from(by)).abs() <= MAX_PHASE)).map(|v| v as f32)
+            };
+            let (Some(x), Some(y)) = (c(0, to.0), c(1, to.1)) else { return Err(bad(format!("`phase` needs finite coordinates within ±{MAX_PHASE}"))) };
+            phase = crate::pattern_cmds::shift_phase((x, y), to, -1);
         }
     }
     let (name, id) = match &pat {
@@ -79,12 +86,16 @@ fn target(s: &Session, p: &Value) -> Result<(photocraft_doc::LayerId, Fill, Fill
     let id = layer_param(s, p)?;
     let layer = st.doc.layer(id).ok_or(EngineError::NoLayer(id))?;
     let LayerContent::Fill(original @ Fill::Pattern { .. }) = &layer.content else { return Err(bad("the target must be a Pattern Fill layer")) };
-    let (fill, pat) = edited(s, original, p)?;
+    let (fill, pat) = edited(s, original, p, |link| crate::pattern_cmds::phase_anchor(&st.doc, layer, link))?;
     Ok((id, original.clone(), fill, pat))
 }
 
 fn set(s: &mut Session, p: &Value) -> Result<Value> {
     let (id, original, fill, pat) = target(s, p)?;
+    let anchor = match (&fill, s.active().and_then(|st| st.doc.layer(id).map(|l| (st, l)))) {
+        (Fill::Pattern { link, .. }, Some((st, l))) => crate::pattern_cmds::phase_anchor(&st.doc, l, *link),
+        _ => (0, 0),
+    };
     if fill != original {
         let st = s.active().ok_or(EngineError::NoDocument)?;
         check_pixels_unlocked(&st.doc, id)?;
@@ -96,12 +107,14 @@ fn set(s: &mut Session, p: &Value) -> Result<Value> {
             Ok(())
         })?;
     }
-    Ok(info(id, &fill))
+    Ok(info(id, &fill, anchor))
 }
 
-fn info(layer: photocraft_doc::LayerId, fill: &Fill) -> Value {
+/// The edited fill, its phase relative to the document origin (`anchor` is the fill's).
+fn info(layer: photocraft_doc::LayerId, fill: &Fill, anchor: (i32, i32)) -> Value {
     match fill {
         Fill::Pattern { scale, id, angle, link, phase, .. } => {
+            let phase = crate::pattern_cmds::shift_phase(*phase, anchor, 1);
             json!({"layer": layer.0, "pattern": id, "scale": scale * 100.0, "angle": angle, "link": link, "phase": [phase.0, phase.1]})
         }
         _ => json!({"layer": layer.0}),
@@ -365,6 +378,21 @@ mod tests {
         assert!(s.execute(SET, json!({"scale": 50})).is_err(), "a Solid Color Fill is not a Pattern Fill");
         assert_eq!(s.active().unwrap().doc.layer(id), before.layer(id));
         assert!(crate::session().execute(SET, json!({})).is_err(), "no document");
+    }
+
+    /// A phase the command reports for a stored phase at the limit (a fill made with a selection
+    /// reports it from the document origin, past the stored value) is accepted back unchanged.
+    #[test]
+    fn a_reported_phase_near_the_limit_can_be_sent_back() {
+        let (mut s, id) = session(8);
+        let doc = Arc::make_mut(s.active_mut().unwrap().doc_mut());
+        let LayerContent::Fill(Fill::Pattern { phase, .. }) = &mut doc.layer_mut(id).unwrap().content else { panic!() };
+        *phase = (MAX_PHASE as f32, 0.0);
+        let before = fill(&s, id);
+        let reported = s.execute(SET, json!({"layer": id.0})).unwrap()["phase"].clone();
+        assert!(reported[0].as_f64().unwrap() > MAX_PHASE, "the selection's corner is past the origin: {reported}");
+        s.execute(SET, json!({"layer": id.0, "phase": reported})).unwrap();
+        assert_eq!(fill(&s, id), before);
     }
 
     #[test]
