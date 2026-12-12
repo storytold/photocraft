@@ -43,6 +43,14 @@ impl Session {
         if id == "layer.setProps" {
             crate::cmd::table::model::layer_menu::refuse_locks_in_indexed(self, params)?;
         }
+        // The one place New Group and Group from Layers refuse a Mode the document greys (#18278): `execute` and
+        // `precheck` both come through here.
+        if id == "layer.new.group" || id == "layer.new.groupFromLayers" {
+            let opts = crate::group_options::GroupOptions::parse(id, params)?;
+            if let (Some(blend), Some(st)) = (opts.blend(), self.active()) {
+                crate::pixel_fill::check_group_mode_available(id, &st.doc, blend)?;
+            }
+        }
         Ok(())
     }
 
@@ -192,6 +200,11 @@ impl Session {
         // with several layers selected (#17306).
         if spec.id == crate::background_cmds::CMD && params.get("layer").is_some_and(|l| !l.is_null()) {
             return crate::background_cmds::can_convert_active(self);
+        }
+        // A warp that names its layer (an open warp session's commit) runs whatever else is
+        // selected; the menu (no params) is greyed with several layers selected.
+        if let Some(r) = crate::distort_cmds::named_layer_enabled(spec.id, self, params) {
+            return r;
         }
         // A named layer takes Paste Shape Attributes whatever else is selected: the check resolves
         // the named layer itself, so an enablement query (no temporary activation) sees the same
