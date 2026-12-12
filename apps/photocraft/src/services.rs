@@ -508,9 +508,11 @@ fn packed_windows_bitmap() -> Option<(u32, u32, Vec<u8>)> {
         return None;
     }
     let layout = PackedBgra::from_header(&header, length)?;
+    let logical_len = layout.byte_len();
     let mut bytes = Vec::new();
-    bytes.try_reserve_exact(length).ok()?;
-    if raw::get_vec(CF_DIBV5, &mut bytes).ok()? != length {
+    bytes.try_reserve_exact(logical_len).ok()?;
+    bytes.resize(logical_len, 0);
+    if raw::get(CF_DIBV5, &mut bytes).ok()? != logical_len {
         return None;
     }
     drop(clipboard);

@@ -6,6 +6,7 @@ pub(super) const HEADER_BYTES: usize = 124;
 const BITFIELDS: u32 = 3;
 const SRGB: u32 = 0x7352_4742;
 const BGRA_MASKS: [u32; 4] = [0x00FF_0000, 0x0000_FF00, 0x0000_00FF, 0xFF00_0000];
+const EXTRA_MASK_BYTES: usize = 3 * size_of::<u32>();
 
 pub(super) struct PackedBgra {
     width: u32,
@@ -17,7 +18,7 @@ pub(super) struct PackedBgra {
 
 impl PackedBgra {
     /// Recognize the exact packed layout before copying the clipboard payload.
-    pub(super) fn from_header(header: &[u8; HEADER_BYTES], data_bytes: usize) -> Option<Self> {
+    pub(super) fn from_header(header: &[u8; HEADER_BYTES], allocation_bytes: usize) -> Option<Self> {
         let word = |at| header.get(at..at + 4)?.try_into().ok().map(u32::from_le_bytes);
         if word(0)? != HEADER_BYTES as u32
             || header[12..16] != [1, 0, 32, 0]
@@ -37,15 +38,22 @@ impl PackedBgra {
         let row_bytes = usize::try_from(width).ok()?.checked_mul(4)?;
         let pixel_bytes = row_bytes.checked_mul(usize::try_from(height).ok()?)?;
         let reported_bytes = usize::try_from(word(20)?).ok()?;
-        if pixel_bytes == 0 || reported_bytes != 0 && reported_bytes != pixel_bytes || HEADER_BYTES.checked_add(pixel_bytes)? != data_bytes {
+        let allocation_tail = allocation_bytes.checked_sub(HEADER_BYTES.checked_add(pixel_bytes)?)?;
+        // GlobalSize can include slack. Leave allocations large enough for the alternate three-mask prefix to the normal decoder.
+        if pixel_bytes == 0 || reported_bytes != 0 && reported_bytes != pixel_bytes || allocation_tail >= EXTRA_MASK_BYTES {
             return None;
         }
         Some(Self { width, height, bottom_up: signed_height > 0, row_bytes, pixel_bytes })
     }
 
+    /// The header and pixels the reader copies, excluding the allocation tail.
+    pub(super) fn byte_len(&self) -> usize {
+        HEADER_BYTES + self.pixel_bytes
+    }
+
     /// Return top-down RGBA while retaining the original alpha bytes and reusing the data buffer.
     pub(super) fn decode(self, mut dib: Vec<u8>) -> Option<(u32, u32, Vec<u8>)> {
-        if dib.len() != HEADER_BYTES + self.pixel_bytes {
+        if dib.len() != self.byte_len() {
             return None;
         }
         dib.copy_within(HEADER_BYTES.., 0);
@@ -99,6 +107,27 @@ mod tests {
     #[test]
     fn packed_v5_top_down_bitmap_preserves_rows_and_alpha() {
         assert_eq!(pixels(&header(-2)), [33, 22, 11, 0, 66, 55, 44, 255, 99, 88, 77, 128, 122, 111, 100, 7]);
+    }
+
+    #[test]
+    fn packed_v5_accepts_only_an_unambiguous_allocation_tail() {
+        for height in [-2, 2] {
+            let h = header(height);
+            let original = [h.as_slice(), &BGRA].concat();
+            for trailing in [4, 11] {
+                let mut allocated = original.clone();
+                allocated.resize(allocated.len() + trailing, 0xa5);
+                let layout = PackedBgra::from_header(&h, allocated.len()).unwrap();
+                let logical_len = layout.byte_len();
+                assert_eq!(logical_len, original.len());
+                let (_, _, recovered) = layout.decode(allocated[..logical_len].to_vec()).unwrap();
+                assert_eq!(recovered, pixels(&h));
+            }
+
+            let masks: Vec<_> = BGRA_MASKS[..3].iter().flat_map(|mask| mask.to_le_bytes()).collect();
+            let prefixed = [h.as_slice(), &masks, &BGRA].concat();
+            assert!(PackedBgra::from_header(&h, prefixed.len()).is_none());
+        }
     }
 
     #[test]
