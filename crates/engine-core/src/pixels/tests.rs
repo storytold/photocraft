@@ -11,7 +11,7 @@ fn one_pass(s: &Surface, adj: &Adjustment, selection: Option<&Surface>, mode: Co
     let mut s = s.clone();
     let r = s.content_bounds();
     if !r.is_empty() {
-        let out = adjusted(&s, r, adj, selection, mode);
+        let out = adjusted(&s, r, adj, selection, mode, None);
         s.write_region(r, &out);
         photocraft_raster::scratch::give(out);
     }
@@ -589,4 +589,78 @@ fn remap_surface_of_distant_tiles_does_not_densify_the_gap() {
     let out = remap_surface(&s, |x, y| (-x - 1, y));
     assert_eq!(out.pixel(499_999, 3), from_rgba(&fmt, a));
     assert_eq!(out.pixel(-500_001, 9), from_rgba(&fmt, b));
+}
+
+fn legacy_bc(contrast: f32) -> Adjustment {
+    Adjustment::BrightnessContrast { brightness: 0.0, contrast, legacy: true }
+}
+
+#[test]
+fn legacy_pivot_weights_each_pixel_by_its_selection_coverage() {
+    // Left half white under a quarter-covered selection, right half black fully covered.
+    let mut s = Surface::new(PixelFormat::RGBA8);
+    s.fill_rect(Rect::new(0, 0, 10, 10), &[1.0, 1.0, 1.0, 1.0]);
+    s.fill_rect(Rect::new(10, 0, 20, 10), &[0.0, 0.0, 0.0, 1.0]);
+    let mut sel = Surface::new(PixelFormat::GRAY8);
+    sel.fill_rect(Rect::new(0, 0, 10, 10), &[0.25]);
+    sel.fill_rect(Rect::new(10, 0, 20, 10), &[1.0]);
+    let adj = legacy_bc(-100.0);
+    let weighted = legacy_contrast_pivot(&s, &adj, Some(&sel), ColorMode::Rgb).unwrap() * 255.0;
+    // 255 * 0.25 / 1.25 = 51; counting every covered pixel equally would give 128.
+    assert!((weighted - 51.0).abs() < 1.0, "{weighted}");
+}
+
+#[test]
+fn legacy_pivot_over_budget_uses_the_stored_tiles_it_adjusts() {
+    // Two stored tiles far apart: the grid between them is past the unstored budget, so only
+    // stored tiles are adjusted, and the pivot must come from the same tiles (not fall back).
+    let mut s = Surface::new(PixelFormat::RGBA8);
+    s.write_pixel(0, 0, &[1.0, 1.0, 1.0, 1.0]);
+    s.write_pixel(1, 0, &[1.0, 1.0, 1.0, 1.0]);
+    s.write_pixel(30000, 30000, &[0.0, 0.0, 0.0, 1.0]);
+    let adj = legacy_bc(-100.0);
+    let pivot = legacy_contrast_pivot(&s, &adj, None, ColorMode::Rgb).expect("pivot over the stored tiles");
+    assert!((pivot * 255.0 - 170.0).abs() < 1.0, "{pivot}");
+    let mut out = s.clone();
+    adjust_surface_pivoted(&mut out, &adj, None, ColorMode::Rgb, Some(pivot)).unwrap();
+    assert!((out.rgba(0, 0)[0] - pivot).abs() < 0.01, "{:?}", out.rgba(0, 0));
+}
+
+#[test]
+fn legacy_pivot_weights_each_pixel_by_its_alpha() {
+    // White opaque on the left, black at a quarter alpha on the right: the faint pixels barely
+    // count (255 * 255 / (255 + 64) = 204); coverage alone would give 128.
+    let mut s = Surface::new(PixelFormat::RGBA8);
+    s.fill_rect(Rect::new(0, 0, 10, 10), &[1.0, 1.0, 1.0, 1.0]);
+    s.fill_rect(Rect::new(10, 0, 20, 10), &[0.0, 0.0, 0.0, 64.0 / 255.0]);
+    let pivot = legacy_contrast_pivot(&s, &legacy_bc(-100.0), None, ColorMode::Rgb).unwrap() * 255.0;
+    assert!((pivot - 204.0).abs() < 1.0, "{pivot}");
+}
+
+#[test]
+fn legacy_pivot_is_exact_across_tiles_when_the_mean_is_a_half() {
+    // Columns alternate grey 100 and 101 over many tiles: the mean is exactly 100.5 and rounds up,
+    // the same for every tile order and thread count (no floating-point reduction).
+    let (w, h) = (700, 70);
+    let mut s = Surface::new(PixelFormat::RGBA8);
+    for y in 0..h {
+        for x in 0..w {
+            let g = (100 + x % 2) as f32 / 255.0;
+            s.write_pixel(x, y, &[g, g, g, 1.0]);
+        }
+    }
+    let adj = legacy_bc(-100.0);
+    // Serial reference in whole levels: 30 * 100 + 59 * 100 + 11 * 100 per pixel, summed in order.
+    let (mut sum, mut n) = (0u64, 0u64);
+    for _ in 0..h {
+        for x in 0..w {
+            sum += 100 * (100 + (x % 2) as u64);
+            n += 100;
+        }
+    }
+    let reference = ((2 * sum + n) / (2 * n)) as f32 / 255.0;
+    assert_eq!(reference, 101.0 / 255.0);
+    for _ in 0..20 {
+        assert_eq!(legacy_contrast_pivot(&s, &adj, None, ColorMode::Rgb), Some(reference));
+    }
 }

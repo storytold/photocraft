@@ -97,6 +97,97 @@ pub(crate) fn check_adjustment_tile_budget(area: Rect, stored: usize, format: &p
 /// Works tile by tile in parallel, so a large layer needs one tile's buffers per thread rather
 /// than four full-layer copies, and the result is the same as one pass over the whole region.
 pub fn adjust_surface(s: &mut Surface, adj: &Adjustment, selection: Option<&Surface>, mode: photocraft_color::ColorMode) -> Result<(), String> {
+    adjust_surface_pivoted(s, adj, selection, mode, None)
+}
+
+/// The pivot (0..1) the destructive legacy Brightness/Contrast scales contrast about on `s`
+/// (#14346): the mean luma 0.30 R + 0.59 G + 0.11 B, in whole 8-bit levels, of the pixels the
+/// adjustment changes, each weighted by its alpha times its selection coverage. `None` unless `adj` is
+/// legacy Brightness/Contrast on an 8-bit RGB layer of an RGB document (other modes and depths
+/// keep the fixed pivot) or when no pixel counts.
+pub fn legacy_contrast_pivot(s: &Surface, adj: &Adjustment, selection: Option<&Surface>, mode: photocraft_color::ColorMode) -> Option<f32> {
+    use photocraft_color::{ColorMode, SampleType};
+    let fmt = s.format();
+    if !matches!(adj, Adjustment::BrightnessContrast { legacy: true, .. })
+        || mode != ColorMode::Rgb
+        || fmt.mode != ColorMode::Rgb
+        || fmt.sample != SampleType::U8
+    {
+        return None;
+    }
+    use rayon::prelude::*;
+    let r = s.content_bounds();
+    if r.is_empty() {
+        return None;
+    }
+    // The tiles `adjust_surface_pivoted` adjusts: every tile of the span, or past the budget the
+    // stored ones only (a refused opaque default has no pivot to give).
+    let stored: Vec<_> = s.tiles().map(|(c, _)| *c).filter(|c| !c.rect().intersect(&r).is_empty()).collect();
+    let rects: Vec<Rect> = if unstored_bytes(r, stored.len() as u64, &fmt) > MAX_UNSTORED_BYTES {
+        if !(fmt.alpha && s.default_pixel().last().is_some_and(|a| *a <= 0.0)) {
+            return None;
+        }
+        stored.iter().map(|c| c.rect().intersect(&r)).collect()
+    } else {
+        tile_rects(r).filter(|t| !t.is_empty()).collect()
+    };
+    let n = fmt.channels();
+    // Each pixel counts by its alpha (0..=255 steps) times its selection coverage (0..=65535
+    // steps: document selections are 8-bit, whose coverage this scale holds exactly, and a finer
+    // selection surface loses nothing). Everything is summed as exact integers, so the parallel
+    // reduce gives the same pivot on every run, whatever order the tiles finish in.
+    //
+    // Bounds: a pixel adds at most weight * luma = (65535 * 255) * (255 * 100) < 2^39, and a tile
+    // holds at most TILE_SIZE^2 = 2^16 pixels (TILE_SIZE is 256), so a tile's u64 sums stay
+    // below 2^55. Only the cross-tile reduce widens to u128 and checks.
+    const _: () = assert!(TILE_SIZE <= 256);
+    let (sum, count) = rects
+        .into_par_iter()
+        .map(|tr| {
+            let w = tr.width() as usize;
+            let raw = s.read_region(tr);
+            let mut coverage = vec![1.0f32; w];
+            let (mut sum, mut count) = (0u64, 0u64);
+            for (j, row) in raw.chunks_exact(w.max(1) * n).enumerate() {
+                if let Some(sel) = selection {
+                    sel.sample_row_strided(tr.y0.saturating_add(j as i32), tr.x0, 1, 0, &mut coverage);
+                }
+                for (px, &k) in row.chunks_exact(n).zip(&coverage) {
+                    let c = to_rgba(&fmt, px);
+                    let step = |v: f32, max: f32| (v.clamp(0.0, 1.0) * max).round() as u64;
+                    let weight = step(k, 65535.0) * step(c[3], 255.0);
+                    if weight > 0 {
+                        sum += weight * (30 * step(c[0], 255.0) + 59 * step(c[1], 255.0) + 11 * step(c[2], 255.0));
+                        count += weight;
+                    }
+                }
+            }
+            photocraft_raster::scratch::give(raw);
+            Some((u128::from(sum), u128::from(count)))
+        })
+        .reduce(
+            || Some((0u128, 0u128)),
+            |a, b| {
+                let (a, b) = (a?, b?);
+                Some((a.0.checked_add(b.0)?, a.1.checked_add(b.1)?))
+            },
+        )?;
+    // The mean in whole levels, a half rounding up: one integer division, no float sum.
+    // Checked throughout: an overflow (not reachable by any real image) gives no pivot.
+    let d = count.checked_mul(100).filter(|d| *d > 0)?;
+    let level = sum.checked_mul(2)?.checked_add(d)? / d.checked_mul(2)?;
+    Some(level.min(255) as f32 / 255.0)
+}
+
+/// [`adjust_surface`] with legacy Brightness/Contrast's contrast about `pivot` (see
+/// [`legacy_contrast_pivot`]) instead of the fixed one when it is `Some`.
+pub fn adjust_surface_pivoted(
+    s: &mut Surface,
+    adj: &Adjustment,
+    selection: Option<&Surface>,
+    mode: photocraft_color::ColorMode,
+    pivot: Option<f32>,
+) -> Result<(), String> {
     use rayon::prelude::*;
     let r = s.content_bounds();
     if r.is_empty() {
@@ -138,7 +229,7 @@ pub fn adjust_surface(s: &mut Surface, adj: &Adjustment, selection: Option<&Surf
             let mut one = Surface::new(fmt);
             one.put_tiles([(tc, tile)]);
             let tr = tc.rect().intersect(&r);
-            let out = adjusted(&one, tr, adj, selection, mode);
+            let out = adjusted(&one, tr, adj, selection, mode, pivot);
             one.write_region(tr, &out);
             photocraft_raster::scratch::give(out);
             one.take_tiles(tc.rect())
@@ -239,7 +330,19 @@ pub(crate) fn adjust_mask_with_transfer(
 }
 
 /// `s`'s pixels over `r` (untouched ones included) with `adj` applied through the selection, encoded.
-fn adjusted(s: &Surface, r: Rect, adj: &Adjustment, selection: Option<&Surface>, mode: photocraft_color::ColorMode) -> Vec<f32> {
+fn adjusted(s: &Surface, r: Rect, adj: &Adjustment, selection: Option<&Surface>, mode: photocraft_color::ColorMode, pivot: Option<f32>) -> Vec<f32> {
+    if let (Some(pivot), Adjustment::BrightnessContrast { brightness, contrast, legacy: true }) = (pivot, adj) {
+        let fmt = s.format();
+        let n = fmt.channels();
+        let raw = s.read_region(r);
+        let mut px = photocraft_raster::scratch::take_cap(raw.len() / n.max(1));
+        px.extend(raw.chunks_exact(n).map(|p| to_rgba(&fmt, p)));
+        photocraft_raster::scratch::give(raw);
+        let mut buf = Buffer { rect: r, px };
+        let orig = buf.clone();
+        adjust::apply_legacy_brightness_contrast_pivoted(&mut buf, *brightness, *contrast, pivot);
+        return mix_through_selection(&fmt, r, &orig.px, &buf.px, selection);
+    }
     adjusted_with_transfer(s, r, adj, selection, mode, adjust::Transfer::for_document(mode, s.format().sample))
 }
 

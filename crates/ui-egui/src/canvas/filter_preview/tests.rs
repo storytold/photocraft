@@ -684,3 +684,113 @@ fn an_addressed_layer_or_mask_is_its_own_preview_session() {
         assert!(!same_target(&app, &other), "another {name} is another session");
     }
 }
+
+/// #14346: legacy Brightness/Contrast pivots at the mean luma of the pixels it adjusts, so its
+/// preview runs at full size, but only when the command edits the layer's pixels. An alpha channel
+/// (or the Quick Mask) keeps the fixed pivot and the document's proxy; a vector-mask target, which
+/// the engine routes to the pixels, gets the full-size mean-pivot preview.
+#[test]
+fn legacy_brightness_contrast_previews_at_full_size_only_where_it_pivots_at_the_mean() {
+    use photocraft_engine::channel_cmds::ChannelTarget;
+    let case = |legacy: bool, target: Option<ChannelTarget>, more: &[usize]| {
+        let mut app = PhotocraftApp::new(photocraft_engine::Session::new(), crate::Services::default());
+        app.background_jobs = false;
+        app.run("file.new", json!({"width": 2400, "height": 2200})).unwrap();
+        if let Some(target) = target {
+            if matches!(target, ChannelTarget::Alpha(_)) {
+                app.session.execute("select.all", json!({})).unwrap();
+                app.session.execute("select.saveSelection", json!({})).unwrap();
+            }
+            let view = &mut app.session.active_mut().expect("a document").channel_view;
+            view.target = target;
+            view.selected_colors = more.to_vec();
+        }
+        let id = crate::adjust_dialog::open(&mut app, "image.adjustments.brightnessContrast").unwrap();
+        let mut params = crate::adjust_dialog::open_params(&app).unwrap();
+        params.as_object_mut().unwrap().extend(json!({"legacy": legacy, "contrast": 40}).as_object().unwrap().clone());
+        assert!(crate::adjust_dialog::apply_params(&mut app, id, &params));
+        app.ui.views.get_mut(0).expect("the new document's view").zoom = 0.25;
+        let ctx = app.ctx().clone();
+        let st = app.session.active().unwrap();
+        let direct = direct_filter_preview_factor(&app, &st.doc, "image.adjustments.brightnessContrast", &params);
+        let (k, _, _) = ensure_filter_preview(&mut app, 0, &ctx).expect("a preview");
+        (k, direct)
+    };
+    let (k, direct) = case(true, None, &[]);
+    assert_eq!((k, direct > 1), (1, true), "legacy on the pixels: the mean pivot needs every pixel");
+    let (k, direct) = case(true, Some(ChannelTarget::VectorMask), &[]);
+    assert_eq!((k, direct > 1), (1, true), "a vector-mask target edits the pixels too");
+    let (k, direct) = case(true, Some(ChannelTarget::Alpha(0)), &[]);
+    assert!(direct > 1, "big enough for a proxy");
+    assert_eq!(k, direct, "an alpha channel keeps the fixed pivot and the proxy");
+    for more in [&[][..], &[1][..]] {
+        let (k, direct) = case(true, Some(ChannelTarget::Color(0)), more);
+        assert!(direct > 1);
+        assert_eq!(k, direct, "colour channels {more:?} keep the fixed pivot and the proxy");
+    }
+    let (k, direct) = case(false, None, &[]);
+    assert_eq!(k, direct, "the fixed pivot keeps the proxy");
+}
+
+#[test]
+fn legacy_mean_preview_uses_the_recorded_layer_when_another_layer_is_active() {
+    let mut app = PhotocraftApp::new(photocraft_engine::Session::new(), crate::Services::default());
+    app.background_jobs = false;
+    app.run("file.new", json!({"width": 2400, "height": 2200})).unwrap();
+    let raster = app.session.active().unwrap().active_layer.unwrap();
+    app.run("layer.duplicate", json!({})).unwrap();
+    app.run("layer.smartObjects.convertToSmartObject", json!({})).unwrap();
+    let st = app.session.active().unwrap();
+    let active = st.active_layer.unwrap();
+    assert_ne!(active, raster);
+    assert!(matches!(&st.doc.layer(active).unwrap().content, LayerContent::Smart(smart) if smart.cache.is_some()));
+    let command = "image.adjustments.brightnessContrast";
+    let params = json!({"layer": raster.0, "legacy": true, "contrast": 40});
+    crate::adjust_dialog::open_with_params(&mut app, command, &params).expect("the recorded raster layer can be adjusted");
+    app.ui.views.get_mut(0).unwrap().zoom = 0.25;
+    let ctx = app.ctx().clone();
+    assert!(direct_filter_preview_factor(&app, &app.session.active().unwrap().doc, command, &params) > 1);
+    let (k, _, _) = ensure_filter_preview(&mut app, 0, &ctx).expect("the named raster gets a preview");
+    assert_eq!(k, 1, "the named layer needs its exact mean");
+}
+
+#[cfg(not(target_arch = "wasm32"))]
+#[test]
+fn switching_to_the_layer_preview_releases_obsolete_worker_output() {
+    use crate::dialogs::filter_preview_worker::Computed;
+    use std::sync::mpsc;
+    use std::time::{Duration, Instant};
+
+    let mut app = PhotocraftApp::new(photocraft_engine::Session::new(), crate::Services::default());
+    app.background_jobs = false;
+    app.run("file.new", json!({"width": 4, "height": 4})).unwrap();
+    let command = "image.adjustments.brightnessContrast";
+    let params = json!({"legacy": true, "contrast": 40});
+    let id = crate::adjust_dialog::open_with_params(&mut app, command, &params).unwrap();
+    let ctx = app.ctx().clone();
+    ensure_filter_preview(&mut app, 0, &ctx).expect("legacy uses the proxy preview");
+    let key = app.filter_preview.as_ref().unwrap().key.clone();
+    let (started, job) = mpsc::channel();
+    let (release, wait) = mpsc::channel::<()>();
+    assert!(
+        app.filter_preview_worker
+            .start(key, ctx.clone(), move |control| {
+                started.send(control.clone()).unwrap();
+                let _ = wait.recv_timeout(Duration::from_secs(5));
+                Computed { result: None, ms: 0.0 }
+            })
+            .unwrap()
+    );
+    let job = job.recv_timeout(Duration::from_secs(5)).unwrap();
+
+    assert!(crate::adjust_dialog::apply_params(&mut app, id, &json!({"legacy": false, "contrast": 40})));
+    assert!(ensure_filter_preview(&mut app, 0, &ctx).is_none(), "the layer preview takes over");
+    assert!(job.cancelled());
+    release.send(()).unwrap();
+    let deadline = Instant::now() + Duration::from_secs(5);
+    while app.filter_preview_worker.busy() {
+        assert!(Instant::now() < deadline, "the obsolete result was not released");
+        ensure_filter_preview(&mut app, 0, &ctx);
+        std::thread::sleep(Duration::from_millis(1));
+    }
+}
