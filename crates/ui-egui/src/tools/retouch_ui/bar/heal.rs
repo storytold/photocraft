@@ -374,41 +374,41 @@ fn healing_brush_controls(ui: &mut egui::Ui, app: &mut PhotocraftApp) -> Option<
     alert
 }
 
-/// The Healing Brush's options: its Source pair (#12104), then the cells it shares with the
-/// Clone Stamp. The "Alt-click to set the source" hint stays away while Source reads Pattern.
+/// The Healing Brush's options: its Source pair and pattern swatch (#12104), then the cells it
+/// shares with the Clone Stamp.
 pub(super) fn healing(ui: &mut egui::Ui, app: &mut PhotocraftApp) -> Option<RangeAlert> {
-    healing_source(ui, app);
+    healing_source_cells(ui, app);
     clone(ui, app)
 }
 
 /// The Healing Brush's Source pair: the Sampled · Pattern segmented control and the pattern
-/// picker after it (#12104), the reference's measured cells. The picker greys while Source reads
-/// Sampled; the pattern is the tool's own option, which Reset Tool keeps while it puts Source
-/// back to Sampled.
-fn healing_source(ui: &mut egui::Ui, app: &mut PhotocraftApp) {
+/// swatch after it (#12104). The swatch is greyed and empty while Source reads Sampled, as
+/// measured. The pattern is the tool's own option, which Reset Tool keeps while it puts Source
+/// back to Sampled; a pick also makes it the library's current pattern, as the Patch's picker
+/// does, without touching a selected Pattern Fill layer.
+fn healing_source_cells(ui: &mut egui::Ui, app: &mut PhotocraftApp) {
     let sources = string_entries(&[("sampled", tl!("Sampled")), ("pattern", tl!("Pattern"))]);
-    Field::new(tl!("Source")).side(SideLabel::new().tooltip(tl!("Set a source to repair the area"))).sizing(Sizing::Content).show(ui, |ui, _| {
+    Field::new(tl!("Source")).side(SideLabel::new().tooltip(tl!("Choose where the healing texture comes from"))).sizing(Sizing::Content).show(ui, |ui, _| {
         Segmented::new(tl!("Source"), bind_tracked!(app.ui.tool_options => healing_source), &sources).show(ui);
     });
     let on_pattern = app.ui.tool_options.healing_source == "pattern";
-    let patterns: Vec<Entry<String>> = app.session.patterns.items.iter().map(|p| Entry::new(p.id.clone(), p.display_name().to_string())).collect();
     let held = photocraft_engine::presets::patterns::current(&app.session).or(app.session.patterns.items.first()).map(|p| p.id.clone()).unwrap_or_default();
-    // The option holds the pattern this tool last chose, which Reset Tool keeps (the measured row)
-    // and a stroke always names; the list's current pattern is what it starts from.
-    let mut shown = if app.ui.tool_options.healing_pattern.is_empty() { held.clone() } else { app.ui.tool_options.healing_pattern.clone() };
-    Field::new(tl!("Pattern")).side(SideLabel::new().scrub(true)).sizing(Sizing::Content).show(ui, |ui, _| {
-        let cell = Select::new(tl!("Pattern"), Bind::bound(&mut shown), &patterns).enabled(on_pattern && !patterns.is_empty());
-        let cell = if on_pattern { cell.tooltip(tl!("Use pattern as source for heal")) } else { cell };
-        cell.show(ui);
-    });
-    if !on_pattern || app.ui.tool_options.healing_pattern == shown {
+    // The tool's last pick while the library still has it; else the library's current pattern.
+    let own = &app.ui.tool_options.healing_pattern;
+    let shown = if app.session.patterns.items.iter().any(|p| &p.id == own) { own.clone() } else { held.clone() };
+    let face = if on_pattern { shown.clone() } else { String::new() };
+    let tip = on_pattern.then(|| tl!("Choose the pattern to heal with").to_owned());
+    let picked = ui.add_enabled_ui(on_pattern, |ui| crate::panels::preset_browser::pattern_picker_with_tip(app, ui, &face, tip)).inner;
+    if !on_pattern {
         return;
     }
-    // With Source on Pattern the choice also goes to the pattern list, as the Pattern Stamp's cell
-    // does, so the next tool that takes a pattern starts from it.
-    app.ui.tool_options.healing_pattern = shown.clone();
-    if shown != held {
-        let _ = app.run("pattern.presets.select", json!({"pattern": shown}));
+    let chosen = picked.unwrap_or(shown);
+    if chosen.is_empty() || app.ui.tool_options.healing_pattern == chosen {
+        return;
+    }
+    app.ui.tool_options.healing_pattern = chosen.clone();
+    if chosen != held {
+        let _ = app.run("pattern.presets.select", json!({"pattern": chosen, "applyToLayer": false}));
     }
 }
 

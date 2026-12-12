@@ -2,8 +2,8 @@
 //! control after Mode, with the pattern picker beside it - and the Clone Stamp's bar keeps the
 //! cells it had. Sampled by default with the picker greyed; Pattern enables it and the next stroke
 //! carries `sourceMode:"pattern"` plus the picker's pattern, with no "set the source" hint and no
-//! no-source message. An Alt-clicked clone source wins: it sets Source back to Sampled. Reset Tool
-//! returns Source to Sampled and keeps the chosen pattern.
+//! no-source message. An Alt-click sets Source back to Sampled; Pattern picked after it paints the
+//! pattern again. Reset Tool returns Source to Sampled and keeps the chosen pattern.
 
 use egui::accesskit::{Role, Toggled};
 use egui::vec2;
@@ -47,11 +47,9 @@ fn picked(h: &H, name: &str) -> bool {
         .is_some_and(|n| n.accesskit_node().toggled() == Some(Toggled::True))
 }
 
-/// Whether the bar shows the Pattern picker, and whether it is greyed.
+/// Whether the bar shows the pattern swatch (a picker named "Patterns"), and whether it is greyed.
 fn picker(h: &H) -> Option<bool> {
-    h.query_all_by_role(Role::ComboBox)
-        .find(|n| n.accesskit_node().label().is_some_and(|l| l.trim_end_matches(':') == "Pattern"))
-        .map(|n| n.accesskit_node().is_disabled())
+    h.query_all_by_label("Patterns").find(|n| n.accesskit_node().role() != Role::Label).map(|n| n.accesskit_node().is_disabled())
 }
 
 /// The params the next Healing Brush stroke would carry.
@@ -118,7 +116,7 @@ fn pattern_source_sends_the_pattern_and_silences_the_source_hint() {
 }
 
 #[test]
-fn an_alt_set_source_wins_and_returns_the_control_to_sampled() {
+fn an_alt_click_returns_the_control_to_sampled_and_pattern_picked_after_it_paints_the_pattern() {
     let mut a = app(Tool::Healing);
     a.ui.tool_options.healing_source = "pattern".into();
     a.ui.tool_options.healing_pattern = first_pattern(&a);
@@ -126,19 +124,20 @@ fn an_alt_set_source_wins_and_returns_the_control_to_sampled() {
     assert_eq!(a.ui.tool_options.healing_source, "sampled", "the Alt-click sets Source back to Sampled");
     let p = stroke_params(&a).expect("the sampled stroke");
     assert!(p.get("sourceMode").is_none() && p.get("pattern").is_none(), "the next stroke samples: {p}");
-    // And when a source is set by any route, leaving the control on Pattern still samples.
+    // Pattern picked again after the Alt-click: the control decides, so the stroke paints the
+    // pattern even though a clone source is still set.
     let mut b = app(Tool::Healing);
     b.ui.tool_options.healing_pattern = first_pattern(&b);
     crate::retouch_ui::set_source(&mut b, 8.0, 8.0);
     b.ui.tool_options.healing_source = "pattern".into();
-    let p = stroke_params(&b).expect("the sampled stroke");
-    assert!(p.get("sourceMode").is_none(), "a set clone source keeps the stroke sampled: {p}");
-    // A stroke with the source set paints sampled, not the pattern.
+    let p = stroke_params(&b).expect("the pattern stroke");
+    assert_eq!(p["sourceMode"], json!("pattern"), "Pattern picked after the Alt-click paints the pattern: {p}");
     let before = b.session.active().unwrap().history.past_len();
     crate::retouch_ui::finish_stroke(&mut b, Tool::Healing, &[[16.0, 16.0, 1.0]], Default::default(), false);
-    assert_eq!(b.session.active().unwrap().history.past_len(), before + 1, "the sampled stroke ran");
+    assert_eq!(b.session.active().unwrap().history.past_len(), before + 1, "the pattern stroke ran");
     let (_, params) = b.session.journal.iter().rev().find(|(id, _)| id == "paint.healingBrush").expect("the stroke ran");
-    assert!(params.get("sourceMode").is_none(), "{params}");
+    assert_eq!(params["sourceMode"], json!("pattern"), "{params}");
+    assert_eq!(params["pattern"], json!(first_pattern(&b)), "{params}");
 }
 
 #[test]

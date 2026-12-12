@@ -62,18 +62,20 @@ fn clone_params_for(app: &PhotocraftApp, stroke_tool: Tool) -> Option<Value> {
     if app.ui.tool == Tool::Healing && o.healing_replace {
         p["mode"] = json!("replace");
     }
-    // The Healing Brush's Source: Pattern (#12104). A clone source set by an Alt-click wins, as
-    // the reference's does: the pattern then paints no params of its own, and `set_source` puts
-    // the control back to Sampled.
+    // The Healing Brush's Source: Pattern (#12104). The control alone decides: an Alt-click puts
+    // it back to Sampled (`set_source`), and Pattern picked after that paints the pattern again.
     let mut pattern_source = false;
-    if app.ui.tool == Tool::Healing && o.healing_source == "pattern" && app.ui.clone_source.is_none() {
+    if app.ui.tool == Tool::Healing && o.healing_source == "pattern" {
         pattern_source = true;
         p["sourceMode"] = json!("pattern");
-        let id = if o.healing_pattern.is_empty() {
-            photocraft_engine::presets::patterns::current(&app.session).or(app.session.patterns.items.first()).map(|p| p.id.clone())
-        } else {
-            Some(o.healing_pattern.clone())
-        };
+        // The tool's last pick while the library still has it, as the bar's swatch shows.
+        let items = &app.session.patterns.items;
+        let id = items
+            .iter()
+            .find(|p| p.id == o.healing_pattern)
+            .or_else(|| photocraft_engine::presets::patterns::current(&app.session))
+            .or(items.first())
+            .map(|p| p.id.clone());
         if let Some(id) = id {
             p["pattern"] = json!(id);
         }
