@@ -547,6 +547,41 @@ fn apply_image_dialog_offers_source_layer_scale_and_offset() {
     assert!((p[0] - want).abs() < 0.003, "{p:?} vs {want}");
 }
 
+#[test]
+fn apply_image_dialog_edits_the_targeted_mask_of_an_adjustment_layer() {
+    let (mut app, ctx) = app_with(0);
+    let apply = "image.applyImage";
+    app.run("file.new", json!({"width": 8, "height": 8, "background": "#000000"})).unwrap();
+    app.run("select.rect", json!({"x": 4, "y": 0, "width": 4, "height": 8})).unwrap();
+    app.run("edit.fill", json!({"color": "#ffffff"})).unwrap();
+    app.run("select.deselect", json!({})).unwrap();
+    let state = app.session.active().unwrap();
+    let source = state.active_layer.unwrap();
+    let source_name = state.doc.layer(source).unwrap().name.clone();
+    app.run("layer.newAdjustmentLayer.levels", json!({})).unwrap();
+    app.run("layer.layerMask.revealAll", json!({})).unwrap();
+
+    assert!(!app.session.is_enabled_with(apply, &json!({"target": "pixels"})), "the adjustment still has no pixel target");
+    photocraft_engine::channel_cmds::target_layer_mask(&mut app.session);
+    assert!(crate::menus::is_enabled(&app, apply), "the targeted layer mask enables Apply Image");
+    let dialog = open_form(&mut app, &ctx, apply);
+    set(&mut app, &ctx, dialog, "sourceLayer", json!(source_name));
+    set(&mut app, &ctx, dialog, "blending", json!("normal"));
+    confirm(&mut app, &ctx, dialog).unwrap();
+
+    let mask_values = |app: &PhotocraftApp| {
+        let state = app.session.active().unwrap();
+        let adjustment = state.doc.layer(state.active_layer.unwrap()).unwrap();
+        assert!(matches!(&adjustment.content, photocraft_doc::LayerContent::Adjustment(_)));
+        let mask = &adjustment.mask.as_ref().unwrap().surface;
+        [mask.sample_channel(2, 3, 0), mask.sample_channel(6, 3, 0), mask.sample_channel(-10, -10, 0)]
+    };
+    assert_eq!(mask_values(&app), [0.0, 1.0, 1.0]);
+    assert_eq!(app.session.active().unwrap().history.undo_label(), Some("Apply Image"));
+    app.run("edit.undo", json!({})).unwrap();
+    assert_eq!(mask_values(&app), [1.0, 1.0, 1.0]);
+}
+
 /// The `columns` or `rows` value of the guide layout dialog with the count and gutter edited.
 fn guide_group(shown: &Value, key: &str, number: u64, gutter: f64) -> Value {
     let mut group = shown[key].clone();
