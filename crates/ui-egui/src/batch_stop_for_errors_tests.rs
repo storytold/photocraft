@@ -272,3 +272,44 @@ fn stop_for_errors_the_question_name_follows_the_platform_path_rules() {
     assert_eq!(crate::jobs_ui::batch_failure_name("/in/broken.png"), "broken.png", "Unix: the separator splits");
     assert_eq!(crate::jobs_ui::batch_failure_name(""), "", "no file name: the input itself stands");
 }
+
+/// A desktop Batch the engine refuses before any worker starts leaves no question opt-in
+/// behind: a Batch started later through `Session::start` (a control-channel wait, a script)
+/// keeps stopping at its first failure instead of parking where no one can answer (#13667).
+#[test]
+fn stop_for_errors_a_refused_desktop_batch_leaves_no_question_behind() {
+    let mut h = app_harness();
+    let refused = crate::jobs_ui::run(h.state_mut(), "file.automate.batch", json!({"source": "nowhere", "stopOnError": true}));
+    assert!(refused.is_err(), "the engine refuses the Batch before it starts: {refused:?}");
+    let Started::Job(id) = h
+        .state_mut()
+        .session
+        .start_job(
+            "file.automate.batch",
+            json!({}),
+            "Batch",
+            false,
+            |ctx| Ok(json!({"asked": ctx.batch_pause_for_error("broken.png", "boom")})),
+            |_, result| Ok(result),
+        )
+        .unwrap()
+    else {
+        panic!("batch did not start as a job")
+    };
+    let t = std::time::Instant::now();
+    while h.state().session.job(id).is_some() && !h.state().session.batch_interrupt_waiting(id) && t.elapsed() < Duration::from_secs(5) {
+        h.step();
+    }
+    let parked = h.state().session.batch_interrupt_waiting(id);
+    if parked {
+        // Release the parked worker so its thread ends before the failure reports.
+        h.state_mut().session.decide_batch_interrupt_job(id, false);
+    }
+    let t = std::time::Instant::now();
+    while h.state().session.job(id).is_some() && t.elapsed() < Duration::from_secs(30) {
+        h.step();
+    }
+    let result = h.state().session.jobs_with_recent().into_iter().find(|job| job.id == id).and_then(|job| job.result).expect("the batch reported");
+    assert!(!parked, "the refused Batch's opt-in leaked into the next one, which parked on a question no one answers");
+    assert_eq!(result["asked"], json!(null), "an un-armed Batch keeps the stop-at-first-failure answer");
+}

@@ -218,7 +218,11 @@ pub fn run(app: &mut PhotocraftApp, id: &str, params: Value) -> Result<Value, St
     if !app.background_jobs && !place {
         return app.session.execute(id, params).map_err(|e| e.to_string());
     }
-    match app.session.start(id, params).map_err(|e| e.to_string())? {
+    let started = app.session.start(id, params);
+    // A Batch the engine refused, or ran without a worker, never consumed the opt-in: drop it
+    // here so a later Batch from another route cannot park on a question no one answers.
+    app.session.set_batch_failure_questions(false);
+    match started.map_err(|e| e.to_string())? {
         Started::Done(v) => Ok(v),
         Started::Job(job) => {
             app.jobs.last_started = Some(job);
