@@ -89,8 +89,9 @@ fn cancel(app: &mut PhotocraftApp, id: DialogId) {
 }
 
 /// The measured case: OK with a built-in look, and the next opening shows no LUT again instead of
-/// that look. Dither and Interpolation are not the LUT and keep the remembering behaviour: they
-/// come back as they were OK'd.
+/// that look. Dither is not the LUT and keeps the remembering behaviour: it comes back as it was
+/// OK'd. Interpolation has no control in the dialog (#14420), so it is not remembered: it opens
+/// at its default.
 #[test]
 fn color_lookup_ok_with_a_builtin_look_reopens_with_no_lut() {
     let mut app = app_with_doc();
@@ -104,7 +105,7 @@ fn color_lookup_ok_with_a_builtin_look_reopens_with_no_lut() {
     let id = open(&mut app, COLOR_LOOKUP).unwrap();
     assert_no_lut(&app, id, "after OK with the built-in look warm");
     assert_eq!(field_json(&app, id, "dither"), json!(false), "Dither keeps its remembered value");
-    assert_eq!(field_json(&app, id, "interpolation"), json!("trilinear"), "Interpolation keeps its remembered value");
+    assert_eq!(field_json(&app, id, "interpolation"), json!("tetrahedral"), "Interpolation has no control, so it opens at its default");
     assert!(!app.session.prefs().dialogs.contains_key(COLOR_LOOKUP), "the LUT memory no longer lives in the preferences");
 }
 

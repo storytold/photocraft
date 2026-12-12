@@ -959,6 +959,8 @@ pub mod camera_raw_ui;
 pub(crate) mod canvas_input;
 pub mod channel_options_ui;
 #[cfg(test)]
+mod color_lookup_dialog_tests;
+#[cfg(test)]
 mod color_lookup_no_remember_tests;
 #[cfg(test)]
 mod color_lookup_order_ui_tests;
