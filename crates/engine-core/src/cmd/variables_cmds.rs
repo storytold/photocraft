@@ -382,9 +382,9 @@ pub fn import_data_sets_text(s: &mut Session, text: &str, p: &Value) -> Result<V
     }
     let named = header[0].trim().is_empty() || header[0].eq_ignore_ascii_case("dataset");
     // A variable names one column: a repeated name would leave the same variable with two values. Only a name that
-    // is a variable counts, and never an empty one: those and unknown columns are skipped on import.
+    // is a variable counts, and never an empty one (a space-only name is a name): empty and unknown columns are skipped on import.
     let columns = header.get(usize::from(named)..).unwrap_or_default();
-    if let Some((_, dup)) = columns.iter().enumerate().find(|(i, name)| !name.trim().is_empty() && vars.def(name).is_some() && columns[..*i].contains(name)) {
+    if let Some((_, dup)) = columns.iter().enumerate().find(|(i, name)| !name.is_empty() && vars.def(name).is_some() && columns[..*i].contains(name)) {
         return Err(bad(
             "file.import.variableDataSets",
             format!("Could not parse the file contents as a data set. The column `{dup}` appears more than once in the header line."),
