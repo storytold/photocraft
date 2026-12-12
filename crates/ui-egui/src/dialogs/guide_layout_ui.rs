@@ -53,10 +53,11 @@ pub(crate) fn preference_rgba(app: &PhotocraftApp) -> Rgba {
 /// The document's guides as the framework's, keyed by the canvas's guide key rule.
 pub(crate) fn document_guides(guides: &Guides) -> Vec<Guide> {
     let mut out = Vec::new();
+    let stored_color = guides.color_lookup();
     for (vertical, list) in [(false, &guides.horizontal), (true, &guides.vertical)] {
         for (index, &position) in list.iter().enumerate() {
             let mut guide = Guide::new(crate::guide_select::key(vertical, index), if vertical { Axis::Y } else { Axis::X }, position);
-            guide.color = guides.color(vertical, position).map(|[r, g, b]| Rgba::rgb(r, g, b));
+            guide.color = stored_color(vertical, position).map(|[r, g, b]| Rgba::rgb(r, g, b));
             out.push(guide);
         }
     }
@@ -264,14 +265,16 @@ fn apply(app: &mut PhotocraftApp, doc: photocraft_doc::DocId, result: &GuideLayo
         return Err("the guide layout belongs to another document".into());
     }
     let units = guide_units(app);
-    app.run(COMMAND, params(&result.options, &units))?;
+    let [r, g, b, _] = result.color.0;
+    let hex = format!("#{r:02x}{g:02x}{b:02x}");
+    let mut params = params(&result.options, &units);
+    params["color"] = json!(hex);
+    app.run(COMMAND, params)?;
     // The preview shows even when guides were hidden. Keep a committed layout visible too.
     app.ui.view.extras = true;
     app.ui.view.show.canvas_guides = true;
     app.ui.extras.guides = true;
-    // Colour is the existing global guide display preference, not document data.
-    let [r, g, b, _] = result.color.0;
-    let hex = format!("#{r:02x}{g:02x}{b:02x}");
+    // Keep the dialog colour as the default for guides created later.
     app.session.prefs.edit(|prefs| prefs.guides_grid_and_slices.guide_color = hex);
     app.ui.view.guide_layout = remembered_json(&result.options, &units);
     Ok(())
@@ -284,11 +287,13 @@ pub fn preview(app: &PhotocraftApp, doc: &Document) -> Option<(Guides, Color32)>
         return None;
     }
     let dialog = app.framework.dialogs.get_by_id::<HostedGuideLayoutDialog>(id)?;
-    // The colour is the dialog's own, drawn for the whole set; OK commits guides without colours of their own.
     let mut guides = Guides::default();
     for line in dialog.preview()? {
         let vertical = line.along == Axis::Y;
         if vertical { &mut guides.vertical } else { &mut guides.horizontal }.push(line.position);
+        if let Some(Rgba([r, g, b, _])) = line.color {
+            guides.colors.push(photocraft_doc::GuideColor { vertical, position: line.position, rgb: [r, g, b] });
+        }
     }
     let [r, g, b, _] = dialog.values().color.rgba().0;
     Some((guides, Color32::from_rgb(r, g, b)))

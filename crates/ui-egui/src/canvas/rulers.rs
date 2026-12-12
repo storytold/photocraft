@@ -69,9 +69,10 @@ fn round(v: f64) -> f64 {
 /// [`guide_select::key`], drawn in the preference style, in each guide's own colour or `color`.
 fn guides_of(list: &photocraft_doc::Guides, color: [u8; 3], line: GuideLine, locked: bool) -> Vec<Guide> {
     let mut out = Vec::with_capacity(list.vertical.len() + list.horizontal.len());
+    let stored_color = list.color_lookup();
     for (vertical, positions) in [(true, &list.vertical), (false, &list.horizontal)] {
         for (index, &position) in positions.iter().enumerate() {
-            let [r, g, b] = list.color(vertical, position).unwrap_or(color);
+            let [r, g, b] = stored_color(vertical, position).unwrap_or(color);
             let mut guide = Guide::new(guide_select::key(vertical, index), along(vertical), position);
             guide.color = Some(Rgba::rgb(r, g, b));
             guide.line = line;

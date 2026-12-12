@@ -26,7 +26,6 @@ fn toggling_grid_draws_it_without_restoring_hidden_extras() {
     let mut app = PhotocraftApp::new(photocraft_engine::Session::new(), Default::default());
     let ctx = app.ctx().clone();
     app.run("file.new", json!({"width": 400, "height": 300})).unwrap();
-    app.run("view.newGuide", json!({"orientation": "vertical", "position": 150})).unwrap();
     app.session.prefs.edit(|prefs| {
         let g = &mut prefs.guides_grid_and_slices;
         g.grid_color = "#39af42".into();
@@ -34,6 +33,7 @@ fn toggling_grid_draws_it_without_restoring_hidden_extras() {
         g.grid_style = LineStyle::Lines;
         g.guide_style = LineStyle::Lines;
     });
+    app.run("view.newGuide", json!({"orientation": "vertical", "position": 150})).unwrap();
     app.ui.extras.rulers = false;
     app.ui.extras.grid = false;
     app.ui.extras.guides = true;
