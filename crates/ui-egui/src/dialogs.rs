@@ -42,9 +42,12 @@ pub(crate) fn batch_result(app: &mut PhotocraftApp, result: &Value) {
     } else if result.get("errorLog").and_then(Value::as_str).is_some_and(|path| !path.trim().is_empty())
         && result.get("errors").and_then(Value::as_array).is_some_and(|errors| !errors.is_empty())
     {
+        // One authored message is translated once and shared by the alert and status.
+        let message = tl!("Batch completed with errors. See the error log for details.");
         app.ui.status_error = true;
-        app.ui.status = tl!("Batch finished with errors. Check the error log.").into();
-        alerts::show(app, Alert::new(tl!("PhotoCraft"), tl!("Batch finished with errors.")).tone(Tone::Bad, tl!("Check the error log for details.")));
+        app.ui.status = message.into();
+        // The tone line names the error icon's inline notice in the accessibility tree.
+        alerts::show(app, Alert::new(tl!("PhotoCraft"), message).tone(Tone::Bad, tl!("Error")));
     }
 }
 
@@ -65,7 +68,8 @@ pub(crate) mod params {
     use super::{
         PhotocraftApp, alerts, brush_preset_dialog, canvas_input, channel_options_ui, color_picker_ui, color_table_ui, contact_sheet_ui, count_group_name_ui,
         duplicate_layer_ui, equalize_ui, file_forms, fill_script_ui, fill_ui, filter_dialog, history_options_ui, image_processor_ui, layer_from_background_ui,
-        merge_channels_ui, new_group_ui, new_layer_ui, paragraph_text_size, raw_options_ui, smart_filter_dialog, snapshot_dialog, stack_dialog, stroke_ui,
+        merge_channels_ui, new_group_ui, new_layer_ui, paragraph_text_size, raw_options_ui, rename_layers_ui, smart_filter_dialog, snapshot_dialog,
+        stack_dialog, stroke_ui,
     };
     use crate::canvas::document_display::CanvasHost;
 
@@ -137,12 +141,18 @@ pub(crate) mod params {
         ParamFamily { cancel: Some(layer_from_background_ui::cancel), ..ParamFamily::new(layer_from_background_ui::owns, layer_from_background_ui::run) },
         ParamFamily::new(new_group_ui::owns, new_group_ui::run),
         ParamFamily { check: Some(count_group_name_ui::check), ..ParamFamily::new(count_group_name_ui::owns, count_group_name_ui::run) },
+        ParamFamily {
+            check: Some(rename_layers_ui::check),
+            document: Some(rename_layers_ui::document),
+            ..ParamFamily::new(rename_layers_ui::owns, rename_layers_ui::run)
+        },
         ParamFamily::new(crate::tools::symmetry_ui::owns_segments, crate::tools::symmetry_ui::run_segments),
         ParamFamily { check: Some(duplicate_layer_ui::check), ..ParamFamily::new(duplicate_layer_ui::owns, duplicate_layer_ui::run) },
         ParamFamily::new(snapshot_dialog::owns, snapshot_dialog::run),
         ParamFamily::new(raw_options_ui::owns, raw_options_ui::run),
         ParamFamily::new(history_options_ui::owns, history_options_ui::run),
         ParamFamily::new(brush_preset_dialog::owns, brush_preset_dialog::run),
+        ParamFamily::new(crate::panels::preset_panels::new_tool_preset::owns, crate::panels::preset_panels::new_tool_preset::run_ok),
         ParamFamily { check: Some(equalize_ui::check), ..ParamFamily::new(equalize_ui::owns, equalize_ui::run) },
         ParamFamily::new(paragraph_text_size::owns, paragraph_text_size::run),
         ParamFamily::new(channel_options_ui::owns, channel_options_ui::run),
@@ -404,7 +414,7 @@ pub(crate) mod params {
         for id in hosted(app) {
             let key = key_of(app, id);
             let Some(dialog) = dialog_mut(app, id) else { continue };
-            let (colour, path, dropper, listing, footer, range) = (
+            let (colour, path, dropper, listing, footer, mut range) = (
                 dialog.take_color_request(),
                 dialog.pick_path(),
                 dialog.take_eyedropper(),
@@ -412,6 +422,19 @@ pub(crate) mod params {
                 dialog.take_action(),
                 dialog.take_range_alert(),
             );
+            // Contact Sheet II words its range alerts as the reference does (#13691), from the rows edited in the pass.
+            if key.as_deref() == Some(contact_sheet_ui::COMMAND) {
+                let edited = dialog.take_edited();
+                if range.is_some()
+                    && let Some(message) = contact_sheet_ui::range_message(ctx, dialog.fields(), &edited)
+                {
+                    range = Some(craft::ui::dialog::Alert::new(tl!("Contact Sheet II"), message));
+                }
+                // The caption size row's own alerts (#13690).
+                if let Some(message) = contact_sheet_ui::take_font_size_alert(ctx) {
+                    range = Some(craft::ui::dialog::Alert::new(tl!("Contact Sheet II"), message));
+                }
+            }
             if let Some(alert) = range {
                 let _ = alerts::show(app, alert);
             }
@@ -424,7 +447,7 @@ pub(crate) mod params {
                 dialog.answer_color(&row, colour);
             }
             if let Some(request) = path {
-                start_pick(app, ctx, id, request);
+                start_pick(app, ctx, id, file_forms::with_pick_defaults(key.as_deref(), request));
             }
             if let Some(request) = dropper {
                 canvas_input::arm_dropper(app, id, request.key);
@@ -557,14 +580,17 @@ pub(crate) const PROMPTS: &[PromptRow] = &[
     live_shape_prompt::answer,
     video_transform_prompt::answer,
     crate::menus::invoke::answer_point_overflow,
+    move_background_prompt::answer,
     replace_layer_mask_prompt::answer,
     replace_vector_mask_prompt::answer,
     assign_profile_layers_alert::answer,
     convert_profile_adjustment_alert::answer,
+    convert_layers_filters_prompt::answer,
     mode_change_vibrance::answer,
     grayscale_mode_prompt::answer,
     preset_group_prompt::answer,
     crate::panels::preset_browser::answer_tool_preset_delete,
+    crate::panels::preset_panels::new_tool_preset::answer,
     open_prompt::answer_prompt,
     alerts::answer,
     crate::view_cmds::dialogs::data_sets_answer,
@@ -638,6 +664,8 @@ pub(crate) const TAKERS: &[fn(&mut PhotocraftApp, &egui::Context)] = &[
     crate::variables_ui::take,
     convert_profile_adjustment_alert::take_host_closes,
     crate::actions::dialogs::take_stops,
+    // Not a finished dialog's result: what the open Batch form's Source check boxes changed this pass.
+    crate::view_cmds::dialogs::batch_source_take,
 ];
 
 /// Runs the answers of every dialog that finished: parameter dialogs, prompts, then each family's own results. It runs
@@ -1001,6 +1029,7 @@ pub mod live_shape_prompt;
 pub mod mask_trash_prompt;
 pub mod merge_channels_ui;
 pub(crate) mod mode_change_vibrance;
+pub(crate) mod move_background_prompt;
 pub mod new_doc_ui;
 pub mod new_group_ui;
 pub mod new_guide_ui;
@@ -1016,6 +1045,9 @@ pub(crate) mod pattern_fill_ui;
 pub mod preset_group_prompt;
 pub mod rasterize_prompt;
 pub(crate) mod raw_options_ui;
+#[cfg(test)]
+mod rename_layers_tests;
+pub(crate) mod rename_layers_ui;
 pub(crate) mod replace_layer_mask_prompt;
 pub(crate) mod replace_vector_mask_prompt;
 #[cfg(test)]
@@ -1079,6 +1111,9 @@ pub(crate) mod testing {
     }
 }
 
+pub(crate) mod convert_layers_filters_prompt;
+#[cfg(test)]
+mod convert_layers_filters_prompt_tests;
 mod convert_profile_adjustment_alert;
 #[cfg(test)]
 mod convert_profile_adjustment_alert_tests;

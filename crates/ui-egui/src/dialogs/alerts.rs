@@ -47,12 +47,25 @@ pub fn alert(app: &mut PhotocraftApp, message: impl Into<String>) -> DialogId {
 ///
 /// Escape answers OK (the prompt has no Cancel), so a ticked box is kept on OK and on Escape.
 pub fn alert_once(app: &mut PhotocraftApp, message: impl Into<String>, pref: &'static str) -> Option<DialogId> {
+    alert_once_under(app, message, pref, None)
+}
+
+/// [`alert_once`] opened as a child of the dialog `parent`: the host waits for the child's answer
+/// before an OK aimed at the parent goes through, and closes the child when the parent is cancelled.
+/// The Batch Override message is a child of the form whose box was ticked (#13668).
+pub(crate) fn alert_once_in(app: &mut PhotocraftApp, message: impl Into<String>, pref: &'static str, parent: DialogId) -> Option<DialogId> {
+    alert_once_under(app, message, pref, Some(parent))
+}
+
+/// The body of [`alert_once`] and [`alert_once_in`]: the same prompt and the same "Don't show again"
+/// preference, opened plain or under `parent`.
+fn alert_once_under(app: &mut PhotocraftApp, message: impl Into<String>, pref: &'static str, parent: Option<DialogId>) -> Option<DialogId> {
     if dismissed(app, pref) {
         return None;
     }
     let prompt =
         StandardPrompt::custom(message.into()).title(TITLE).button(PromptChoice::Proceed, tl!("OK").to_owned()).dont_show_again().tag(AlertOnce { pref });
-    open_prompt(app, prompt).ok().or_else(|| prompt_tagged::<AlertOnce>(app))
+    open_prompt_under(app, prompt, parent).ok().or_else(|| prompt_tagged::<AlertOnce>(app))
 }
 
 /// [`alert_once`] with Continue (the default, Enter) and Cancel (Escape) instead of OK, as the
@@ -94,11 +107,16 @@ pub(crate) fn ask_reset_warning_dialogs(app: &mut PhotocraftApp) {
 }
 
 fn warning_pref(prompt: &StandardPrompt) -> Option<&'static str> {
-    use super::{assign_profile_layers_alert, delete_layer_prompt, live_shape_prompt, mask_trash_prompt, replace_layer_mask_prompt, video_transform_prompt};
+    use super::{
+        assign_profile_layers_alert, convert_layers_filters_prompt, delete_layer_prompt, live_shape_prompt, mask_trash_prompt, replace_layer_mask_prompt,
+        video_transform_prompt,
+    };
     use crate::analysis::note_alerts::{DELETE_NOTE_PREF, NoteQuestion};
 
     if let Some(once) = prompt.tag_as::<AlertOnce>() {
         Some(once.pref)
+    } else if prompt.tag_as::<crate::panels::preset_panels::new_tool_preset::BrushPresetFirst>().is_some() {
+        Some(crate::panels::preset_panels::new_tool_preset::PREF)
     } else if prompt.tag_as::<delete_layer_prompt::PendingDelete>().is_some() {
         Some(delete_layer_prompt::PREF)
     } else if prompt.tag_as::<live_shape_prompt::LiveShapeAsk>().is_some() {
@@ -107,6 +125,8 @@ fn warning_pref(prompt: &StandardPrompt) -> Option<&'static str> {
         Some(video_transform_prompt::PREF)
     } else if prompt.tag_as::<assign_profile_layers_alert::AssignProfileAsk>().is_some() {
         Some(assign_profile_layers_alert::PREF)
+    } else if prompt.tag_as::<convert_layers_filters_prompt::ConvertLayersFilters>().is_some() {
+        Some(convert_layers_filters_prompt::PREF)
     } else if matches!(prompt.tag_as::<NoteQuestion>(), Some(NoteQuestion::Delete { .. })) {
         Some(DELETE_NOTE_PREF)
     } else if prompt.tag_as::<replace_layer_mask_prompt::ReplaceMask>().is_some() {
@@ -208,10 +228,19 @@ pub(crate) fn answer(app: &mut PhotocraftApp, _ctx: &egui::Context, answer: &mut
 
 /// Opens `prompt` unless a `StandardPrompt` is already open. `Err` carries the open prompt's id.
 pub(crate) fn open_prompt(app: &mut PhotocraftApp, prompt: StandardPrompt) -> Result<DialogId, DialogId> {
+    open_prompt_under(app, prompt, None)
+}
+
+/// [`open_prompt`] with the prompt opened as a child of `parent` ([`DialogHost::open_child`]), so the
+/// host answers it before its parent and closes it with that parent.
+fn open_prompt_under(app: &mut PhotocraftApp, prompt: StandardPrompt, parent: Option<DialogId>) -> Result<DialogId, DialogId> {
     let host = &mut app.framework.dialogs;
     match host.get::<StandardPrompt>().map(StackDialog::id) {
         Some(open) => Err(open),
-        None => Ok(host.open(prompt)),
+        None => Ok(match parent {
+            Some(parent) => host.open_child(prompt, parent),
+            None => host.open(prompt),
+        }),
     }
 }
 

@@ -50,6 +50,11 @@ impl GroupOptions {
         Ok(Self { name, color, blend, opacity })
     }
 
+    /// The Mode the params asked for, if any (for greying checks before the edit).
+    pub(crate) fn blend(&self) -> Option<BlendMode> {
+        self.blend
+    }
+
     /// Sets the mode, opacity and colour of a new `group`. With `tag_layers` a colour also reaches
     /// every layer inside it, as Layer › Layer Color does on a group; without it only the group takes
     /// the colour and the layers keep their own tags, as Group from Layers does (#18279). "No Color"
