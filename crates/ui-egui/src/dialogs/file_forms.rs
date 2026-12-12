@@ -415,7 +415,7 @@ fn shown_naming_rows(fields: &DialogFields, kept: Option<Vec<NamingRow>>) -> Vec
 /// Batch could not name with holds OK, with the reason under the rows.
 fn naming_rows_param() -> Param {
     Param::custom("namingComponents", Label::from(tl!("File Naming")), |ui, fields, cx| {
-        let kept_id = ui.id().with("droplet-naming-rows");
+        let kept_id = ui.scope_id().with("droplet-naming-rows");
         let before = shown_naming_rows(fields, ui.data(|data| data.get_temp::<Vec<NamingRow>>(kept_id)));
         let mut rows = before.clone();
         let mut response = ui
