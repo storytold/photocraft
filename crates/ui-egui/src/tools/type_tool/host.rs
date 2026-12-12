@@ -142,6 +142,15 @@ impl TabKeys for LayerHost<'_> {
 }
 
 impl TextEditorHost for LayerHost<'_> {
+    fn plain_page_keys_move_caret(&self) -> bool {
+        // Only point type was measured; paragraph text keeps the shared editor's paging.
+        self.app
+            .session
+            .active()
+            .and_then(|st| text_layer(&st.doc, self.layer))
+            .is_none_or(|text| !matches!(text.shape, photocraft_doc::text::TextShape::Point))
+    }
+
     fn tab_keys(&mut self) -> Option<&mut dyn TabKeys> {
         Some(self)
     }
@@ -373,3 +382,7 @@ mod leading_baseline_step_tests;
 #[cfg(all(test, not(target_os = "macos")))]
 #[path = "ctrl_right_word_tests.rs"]
 mod ctrl_right_word_tests;
+
+#[cfg(test)]
+#[path = "page_keys_caret_tests.rs"]
+mod page_keys_caret_tests;
