@@ -146,7 +146,7 @@ fn plain_copy(e: &egui::Event, mods: Modifiers) -> bool {
 
 /// egui-winit turns ⌘C / ⌘X / ⌘V into `Event::Copy` / `Cut` / `Paste` and drops the key press, and
 /// drops ⌘V entirely when the clipboard holds no text (an image). Outside text fields, give the
-/// pixel commands their key presses back: Copy/Cut/Paste become ⌘C/⌘X/⌘V presses (with ⇧/⌥ as
+/// pixel commands their key presses back: Copy/Cut/Paste become ⌘C/⌘X/⌘V taps, a press and its release (with ⇧/⌥ as
 /// held, so ⇧⌘C is Copy Merged), and a ⌘V release without a ⌘V press (a paste event, or the Mac
 /// menu's key equivalent) becomes a ⌘V press.
 ///
@@ -440,3 +440,7 @@ mod tool_key_default_tests;
 #[cfg(test)]
 #[path = "brush_escape_keeps_selection_tests.rs"]
 mod brush_escape_keeps_selection_tests;
+
+#[cfg(test)]
+#[path = "repeat_clipboard_keys_tests.rs"]
+mod repeat_clipboard_keys_tests;
