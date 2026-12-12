@@ -301,6 +301,9 @@ impl<'a> PcEyedropper<'a> {
             if app.run("tools.setColors", params).is_ok() && shape_fill {
                 app.ui.tool_options.shape_fill = true;
                 app.ui.tool_options.shape_fill_gradient = None;
+                // The shape tools keep their own colours (#6695), so the sample is the tool's Fill colour too.
+                app.ui.tool_options.shape_fill_color = [c.r, c.g, c.b, 1.0];
+                app.ui.tool_options.shape_fill_cmyk = inks;
             }
         });
     }
