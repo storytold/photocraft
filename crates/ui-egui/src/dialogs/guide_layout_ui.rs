@@ -222,8 +222,8 @@ pub fn open(app: &mut PhotocraftApp) -> Option<DialogId> {
     // `options` above has them converted into the ruler unit, so with non-pixel
     // rulers it never equals the pixel-unit factory defaults and the preference
     // would be ignored on first use. The preference is in points (see
-    // UnitsAndRulers::gutter), so seed it as a points length: it is shown in the
-    // ruler unit on open and converted at the document's resolution, instead of a
+    // UnitsAndRulers::gutter), so seed it as a points length: it is shown as
+    // that length on open and converted at the document's resolution, instead of a
     // bare number silently meaning pixels.
     let pixel_units = GuideUnits::new(UnitKind::Pixels, units.width_px, units.height_px, 72.0);
     if !app.ui.view.guide_layout_saved && options_of(&app.ui.view.guide_layout, &pixel_units) == GuideLayoutOptions::default() {

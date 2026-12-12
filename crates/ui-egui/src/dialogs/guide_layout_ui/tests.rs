@@ -336,7 +336,8 @@ fn the_first_layout_seeds_the_gutter_with_non_pixel_rulers() {
     app.session.prefs.edit(|p| p.units_and_rulers.rulers = Unit::Inches);
     let mut h = harness(app);
     let id = open_dialog(&mut h);
-    let gutter = fields(&h, id)["columns"]["gutter"]["value"].as_f64().unwrap();
-    // The 12 pt preference shown in inches, not the 20 px factory gutter.
-    assert!((gutter - 12.0 / 72.0).abs() < 1e-3, "gutter {gutter} in, expected the seeded preference");
+    // The seeded preference as a points length, not the 20 px factory gutter
+    // the inch rulers would otherwise have left in place.
+    assert_eq!(fields(&h, id)["columns"]["gutter"]["value"], 12.0, "seeded from the preference");
+    assert_eq!(fields(&h, id)["columns"]["gutter"]["unit"], "points");
 }
