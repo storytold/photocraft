@@ -407,7 +407,51 @@ fn transform_menu_keeps_the_requested_mode_when_a_large_preview_finishes() {
     land_jobs(&mut app);
     let transform = open(&app);
     assert_eq!(transform.session.current_mode(), TransformMode::Skew);
+    assert!(transform.canvas_focus_pending, "preview completion leaves focus pending until the canvas is drawn");
     assert_eq!(transform.layer, app.session.active().unwrap().active_layer.unwrap().0);
+}
+
+#[test]
+fn free_transform_nudges_before_a_drag_when_started_from_layers() {
+    use craft::ui::runtime::focus;
+
+    let app = app_with_square(64, photocraft_geom::Rect::new(8, 8, 24, 24));
+    let doc = app.session.active().unwrap();
+    let layer = doc.active_layer.unwrap();
+    let name = doc.doc.layer(layer).unwrap().name.clone();
+    let idx = app.session.active_index().unwrap();
+    let canvas = crate::canvas::document_display::CanvasHost::primary(&app, idx).canvas_id();
+    let mut h = harness(app, egui::vec2(1400.0, 900.0));
+    h.run_steps(4);
+    let row = crate::layers_panel_nodes::row(&h, &name).center();
+    crate::layers_panel_nodes::click(&mut h, row, egui::Modifiers::NONE);
+    assert!(focus::focused_rec(&h.ctx).is_some() && !focus::has(&h.ctx, canvas), "the Layers click left focus outside the canvas");
+
+    h.ctx.data_mut(|data| data.insert_temp(crate::canvas::document_display::free_transform_focus_trace_id(), true));
+    crate::shortcut_dispatch::tests::tap(&mut h, egui::Key::T, egui::Modifiers::COMMAND);
+    let before = quad_of(open(h.state()));
+    let pending_before_arrow = open(h.state()).canvas_focus_pending;
+    let focused_before_arrow = focus::focused_rec(&h.ctx).map(|record| record.stop.id);
+    let canvas_had_focus = focus::has(&h.ctx, canvas);
+    crate::shortcut_dispatch::tests::tap(&mut h, egui::Key::ArrowDown, egui::Modifiers::NONE);
+    let after = h.state().ui.transform.as_ref().map(quad_of);
+    let pending_after_arrow = h.state().ui.transform.as_ref().map(|transform| transform.canvas_focus_pending);
+    let focused_after_arrow = focus::focused_rec(&h.ctx).map(|record| record.stop.id);
+    let active_after_arrow = h.state().session.active().unwrap().active_layer;
+    if after.is_some() {
+        crate::shortcut_dispatch::tests::tap(&mut h, egui::Key::Escape, egui::Modifiers::NONE);
+    }
+    let cancelled = after.is_some() && h.state().ui.transform.is_none();
+    eprintln!(
+        "canvas={canvas:?}, focus={focused_before_arrow:?} -> {focused_after_arrow:?}, pending={pending_before_arrow} -> {pending_after_arrow:?}, quad={before:?} -> {after:?}, active={layer:?} -> {active_after_arrow:?}, Escape cancelled={cancelled}"
+    );
+
+    assert!(canvas_had_focus, "opening the transform gives the canvas the keyboard");
+    for ([x, y], [moved_x, moved_y]) in before.into_iter().zip(after.expect("the arrow leaves the transform open")) {
+        assert!((moved_x - x).abs() < 1e-6 && (moved_y - y - 1.0).abs() < 1e-6, "the arrow nudges the box one pixel down");
+    }
+    assert_eq!(active_after_arrow, Some(layer));
+    assert!(cancelled, "Escape still cancels from the canvas");
 }
 
 // ---- Commit and cancel ----

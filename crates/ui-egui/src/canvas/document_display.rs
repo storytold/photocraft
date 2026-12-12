@@ -16,6 +16,8 @@ use craft::ui::canvas_controls::{GuidesOutput, path_runs};
 use craft::ui::contract::{Bind, Props, Show, ShowContainer};
 use craft::ui::primitives::Checker;
 use craft::ui::runtime::env::Label;
+use craft::ui::runtime::focus::{self, FocusTarget};
+use craft::ui::runtime::overlay::{self, Rank};
 use craft::ui::style::DataColor;
 use egui::{Color32, Pos2, Rect};
 
@@ -47,6 +49,25 @@ mod opening_zoom_ladder_tests;
 #[cfg(test)]
 #[path = "hand_scroll_all_windows_tests.rs"]
 mod hand_scroll_all_windows_tests;
+
+#[cfg(test)]
+pub(crate) fn free_transform_focus_trace_id() -> egui::Id {
+    egui::Id::unique("trace-free-transform-focus")
+}
+
+fn overlay_blocks_transform_focus(ctx: &egui::Context) -> bool {
+    let Some(top) = overlay::top(ctx) else { return false };
+    let Some(mut root) = overlay::entry(ctx, top) else { return true };
+    while let Some(parent) = root.parent.and_then(|id| overlay::entry(ctx, id)).filter(|entry| !entry.exiting) {
+        root = parent;
+    }
+    // A plain floating task bar or panel has a focus scope, but only takes keys inside it.
+    // The stack orders families by their highest rank, so a Window/Toast-only family at
+    // the top rules out a live popup or modal above the document.
+    overlay::family(ctx, root.id)
+        .into_iter()
+        .any(|id| overlay::entry(ctx, id).is_none_or(|entry| !entry.exiting && !matches!(entry.rank, Rank::Window | Rank::Toast)))
+}
 
 impl View {
     /// This view as the framework's canvas view of `rect` at `ppp` device pixels per point, mirrored by View › Flip
@@ -545,6 +566,47 @@ pub(crate) fn show(app: &mut PhotocraftApp, ui: &mut egui::Ui, view: &mut View, 
         super::rulers::run_rulers(app, rulers);
     }
     let canvas_output = shown.output;
+    // The active canvas now has a current keyboard stop. Take it once, after a layer box was shown.
+    #[cfg(test)]
+    let trace_focus = ctx.data(|data| data.get_temp::<bool>(free_transform_focus_trace_id()).unwrap_or(false));
+    #[cfg(test)]
+    if trace_focus && app.ui.transform.as_ref().is_some_and(|transform| transform.canvas_focus_pending) {
+        eprintln!(
+            "canvas={:?}, measuring={measuring}, primary={primary}, active={:?}, idx={idx}, dialog={}, popup={}, blocking_overlay={}, top={:?}, egui_focus={:?}",
+            canvas_output.response.id,
+            app.session.active_index(),
+            app.dialog_open(),
+            ctx.any_popup_open(),
+            overlay_blocks_transform_focus(ctx),
+            overlay::top(ctx).and_then(|id| overlay::entry(ctx, id)).map(|entry| (entry.id, entry.rank)),
+            ctx.memory(|memory| memory.focused()),
+        );
+    }
+    if !measuring
+        && primary
+        && app.session.active_index() == Some(idx)
+        && app.ui.transform.as_ref().is_some_and(|transform| transform.canvas_focus_pending)
+        && !app.dialog_open()
+        && !ctx.any_popup_open()
+        && !overlay_blocks_transform_focus(ctx)
+    {
+        let canvas = canvas_output.response.id;
+        let focused = focus::focused_rec(ctx);
+        #[cfg(test)]
+        if trace_focus {
+            eprintln!("canvas focus gate accepted: registered={:?}", focused.as_ref().map(|rec| (rec.stop.id, focus::takes_letters(&rec.stop.keys))));
+        }
+        if !ctx.text_edit_focused() && focused.is_some_and(|rec| rec.stop.id != canvas && !focus::takes_letters(&rec.stop.keys)) {
+            focus::request(ctx, FocusTarget::Id(canvas));
+            #[cfg(test)]
+            if trace_focus {
+                eprintln!("canvas focus immediately after request={:?}", ctx.memory(|memory| memory.focused()));
+            }
+        }
+        if let Some(transform) = app.ui.transform.as_mut() {
+            transform.canvas_focus_pending = false;
+        }
+    }
     let response = hosted.unwrap_or_default();
     // The host also echoes the canvas's view (for example when rulers inset its rect). Only an actual tool
     // edit takes precedence over the scroll bars or compass.
