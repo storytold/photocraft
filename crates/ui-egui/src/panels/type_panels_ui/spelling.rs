@@ -24,6 +24,9 @@ pub struct SpellDialog {
     /// Single-layer checks remain bound to their opening layer across relists and toggles.
     #[serde(skip)]
     pub layer: Option<LayerId>,
+    /// The layers selected when the dialog opened: with Check All Layers off, their type layers are checked (#14184).
+    #[serde(skip)]
+    pub selected: Vec<LayerId>,
     /// The live Type edit when the dialog opened, if it was opened from one.
     #[serde(skip)]
     type_edit: Option<(DocId, String)>,
@@ -33,16 +36,27 @@ pub struct SpellDialog {
     pub resume: Option<u64>,
 }
 
-/// The engine's misspellings, as the raw JSON items of `edit.checkSpelling`. A single-layer check without a layer
-/// lists nothing: an absent opening layer must not adopt the newly active one. Check All Layers starts at the opening
-/// layer, or top to bottom (null) without one (#14174).
-fn list(app: &mut PhotocraftApp, all_layers: bool, layer: Option<LayerId>, ignore: &[String]) -> Vec<Value> {
-    let mut p = json!({ "action": "list", "allLayers": all_layers, "ignore": ignore, "suggestions": 8 });
+/// The `edit.checkSpelling` scope params: Check All Layers starts at the opening layer, or top to bottom (null)
+/// without one (#14174); with it off, the selection the dialog opened with, in the same order (#14184). `None` for a
+/// check without all layers and without an opening layer: an absent opening layer must not adopt the newly active one.
+fn scope(all_layers: bool, layer: Option<LayerId>, selected: &[LayerId]) -> Option<Value> {
     if all_layers {
-        p["from"] = json!(layer.map(|l| l.0));
-    } else {
-        let Some(layer) = layer else { return Vec::new() };
-        p["layer"] = json!(layer.0);
+        return Some(json!({ "from": layer.map(|l| l.0) }));
+    }
+    let layer = layer?;
+    let mut layers: Vec<u64> = selected.iter().map(|l| l.0).collect();
+    if !layers.contains(&layer.0) {
+        layers.push(layer.0);
+    }
+    Some(json!({ "from": layer.0, "layers": layers }))
+}
+
+/// The engine's misspellings, as the raw JSON items of `edit.checkSpelling`, over [`scope`]'s layers.
+fn list(app: &mut PhotocraftApp, all_layers: bool, layer: Option<LayerId>, selected: &[LayerId], ignore: &[String]) -> Vec<Value> {
+    let mut p = json!({ "action": "list", "allLayers": all_layers, "ignore": ignore, "suggestions": 8 });
+    let Some(Value::Object(scope)) = scope(all_layers, layer, selected) else { return Vec::new() };
+    if let Some(params) = p.as_object_mut() {
+        params.extend(scope);
     }
     run(app, "edit.checkSpelling", p).and_then(|r| r["misspellings"].as_array().cloned()).unwrap_or_default()
 }
@@ -89,8 +103,8 @@ fn relist(app: &mut PhotocraftApp) -> Vec<SpellingItem> {
     let (checked, ignored) = (dialog.all_layers_checked(), dialog.ignored().to_vec());
     let Some(spell) = app.ui.type_panels.spell.as_mut() else { return Vec::new() };
     spell.all_layers = checked;
-    let layer = spell.layer;
-    let raw = list(app, checked, layer, &ignored);
+    let (layer, selected) = (spell.layer, spell.selected.clone());
+    let raw = list(app, checked, layer, &selected, &ignored);
     to_items(app, &raw)
 }
 
@@ -98,15 +112,21 @@ fn relist(app: &mut PhotocraftApp) -> Vec<SpellingItem> {
 /// at a Check Spelling step keeps that action's token, so Done still continues it.
 pub fn open_spelling(app: &mut PhotocraftApp, all_layers: bool) -> Result<Value, String> {
     let resume = app.ui.type_panels.spell.as_ref().and_then(|d| d.resume);
-    let layer = if resume.is_some() { app.ui.type_panels.spell.as_ref().and_then(|d| d.layer) } else { app.session.active().and_then(|st| st.active_layer) };
+    let (layer, selected) = match app.ui.type_panels.spell.as_ref().filter(|_| resume.is_some()) {
+        Some(d) => (d.layer, d.selected.clone()),
+        None => app.session.active().map_or((None, Vec::new()), |st| (st.active_layer, st.selected_layers().to_vec())),
+    };
     let mut params = json!({ "action": "list", "allLayers": all_layers });
     if !all_layers {
-        params["layer"] = json!(layer.ok_or("no layer was selected for this spelling check")?.0);
+        let scope = scope(all_layers, layer, &selected).ok_or("no layer was selected for this spelling check")?;
+        if let (Some(params), Value::Object(scope)) = (params.as_object_mut(), scope) {
+            params.extend(scope);
+        }
     }
     app.session.execute("edit.checkSpelling", params).map_err(|e| e.to_string())?;
-    let raw = list(app, all_layers, layer, &[]);
+    let raw = list(app, all_layers, layer, &selected, &[]);
     let type_edit = crate::type_tool::active_edit(app).zip(app.session.active()).map(|(ed, st)| (st.doc.id, ed.session.clone()));
-    app.ui.type_panels.spell = Some(SpellDialog { all_layers, layer, type_edit, resume });
+    app.ui.type_panels.spell = Some(SpellDialog { all_layers, layer, selected, type_edit, resume });
     let items = to_items(app, &raw);
     // Opening over an open dialog replaces it and leaves the replaced one's Cancel as a result; that Cancel is not
     // the new dialog's, so it is dropped.
@@ -326,3 +346,7 @@ mod spell_order_ui_tests;
 #[cfg(test)]
 #[path = "../type_spell_keys_tests.rs"]
 mod spell_keys_tests;
+
+#[cfg(test)]
+#[path = "../type_spell_selected_ui_tests.rs"]
+mod spell_selected_ui_tests;
