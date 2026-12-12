@@ -456,8 +456,7 @@ fn a_press_holding_shift_with_two_shape_layers_selected_makes_a_new_layer() {
     base_triangle(&mut app);
     drag(&mut app, [100.0, 100.0], [200.0, 200.0], Modifiers::NONE, Modifiers::NONE);
     let st = app.session.active().unwrap();
-    let shapes: Vec<u64> =
-        st.doc.layers.iter().filter(|l| matches!(l.content, LayerContent::Shape(_))).map(|l| l.id.0).collect();
+    let shapes: Vec<u64> = st.doc.layers.iter().filter(|l| matches!(l.content, LayerContent::Shape(_))).map(|l| l.id.0).collect();
     for (i, layer) in shapes.iter().enumerate() {
         app.run("layer.select", json!({"layer": layer, "mode": if i == 0 { "replace" } else { "add" }})).unwrap();
     }

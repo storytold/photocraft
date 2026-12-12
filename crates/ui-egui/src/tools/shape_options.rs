@@ -391,8 +391,7 @@ pub(crate) fn options_bar(app: &mut PhotocraftApp, ui: &mut egui::Ui, tool: Tool
     // colours, as in Photoshop; only solid paint uses the tool's own colours (#6695).
     let (session_fg, session_bg) = (app.session.tools.foreground, app.session.tools.background);
     let groups = ShapeGradients::groups_of(&app.session.presets().gradients, session_fg, session_bg);
-    let gradients =
-        ShapeGradients { groups, current: &app.session.presets().gradient, recent: &mut app.ui.recent_gradients, fg: session_fg, bg: session_bg };
+    let gradients = ShapeGradients { groups, current: &app.session.presets().gradient, recent: &mut app.ui.recent_gradients, fg: session_fg, bg: session_bg };
     let current = [fill.clone(), stroke.as_ref().map(|s| s.paint.clone())];
     let mut library =
         ChipLibrary::new(&recent_colors, &app.session.presets().swatches, &mut app.ui.paint_folders, gradients, &mut app.ui.shape_gradient_state, current);
@@ -554,8 +553,7 @@ pub(crate) fn pen_paint_swatches(app: &mut PhotocraftApp, ui: &mut egui::Ui) {
     // colours, as in Photoshop; only solid paint uses the tool's own colours (#6695).
     let (session_fg, session_bg) = (app.session.tools.foreground, app.session.tools.background);
     let groups = ShapeGradients::groups_of(&app.session.presets().gradients, session_fg, session_bg);
-    let gradients =
-        ShapeGradients { groups, current: &app.session.presets().gradient, recent: &mut app.ui.recent_gradients, fg: session_fg, bg: session_bg };
+    let gradients = ShapeGradients { groups, current: &app.session.presets().gradient, recent: &mut app.ui.recent_gradients, fg: session_fg, bg: session_bg };
     let current = [fill.clone(), stroke.as_ref().map(|s| s.paint.clone())];
     let mut library =
         ChipLibrary::new(&recent_colors, &app.session.presets().swatches, &mut app.ui.paint_folders, gradients, &mut app.ui.shape_gradient_state, current);
