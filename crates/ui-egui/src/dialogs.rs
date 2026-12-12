@@ -65,6 +65,7 @@ pub(crate) mod params {
     use photocraft_doc::DocId;
     use serde_json::Value;
 
+    use super::history_copy;
     use super::{
         PhotocraftApp, alerts, brush_preset_dialog, canvas_input, channel_options_ui, color_picker_ui, color_table_ui, contact_sheet_ui, count_group_name_ui,
         duplicate_layer_ui, equalize_ui, file_forms, fill_script_ui, fill_ui, filter_dialog, history_options_ui, image_processor_ui, layer_from_background_ui,
@@ -149,6 +150,7 @@ pub(crate) mod params {
         ParamFamily::new(crate::tools::symmetry_ui::owns_segments, crate::tools::symmetry_ui::run_segments),
         ParamFamily { check: Some(duplicate_layer_ui::check), ..ParamFamily::new(duplicate_layer_ui::owns, duplicate_layer_ui::run) },
         ParamFamily::new(snapshot_dialog::owns, snapshot_dialog::run),
+        ParamFamily { check: Some(history_copy::check), document: Some(history_copy::document), ..ParamFamily::new(history_copy::owns, history_copy::run) },
         ParamFamily::new(raw_options_ui::owns, raw_options_ui::run),
         ParamFamily::new(history_options_ui::owns, history_options_ui::run),
         ParamFamily::new(brush_preset_dialog::owns, brush_preset_dialog::run),
@@ -700,7 +702,9 @@ pub fn run(app: &mut PhotocraftApp, ui: &mut egui::Ui) {
     raw_options_ui::poll(app);
     alerts::feed_restored_warning(app, ui.ctx());
     find_replace_ui::show(app, ui.ctx());
-    app.framework.dialogs.run(ui);
+    if !(app.automation_input && history_copy::is_open(app)) {
+        app.framework.dialogs.run(ui);
+    }
     take_results(app, &ui.ctx().clone());
 }
 
@@ -1016,6 +1020,7 @@ pub(crate) mod guide_edit;
 pub mod guide_layout_ui;
 pub mod hdr_manual_ev;
 pub mod hdr_sources_dialog;
+pub(crate) mod history_copy;
 pub mod history_options_ui;
 pub(crate) mod image_processor_ui;
 pub mod jpeg_options_ui;

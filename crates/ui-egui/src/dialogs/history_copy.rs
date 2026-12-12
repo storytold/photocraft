@@ -1,0 +1,288 @@
+use craft::ui::contract::Bind;
+use craft::ui::dialog::DialogId;
+use craft::ui::patterns::form_dialogs::{DialogFields, Param, ParamDialog, ParamKind, ParamResult};
+use craft::ui::runtime::env::Label;
+use photocraft_doc::DocId;
+use serde_json::{Value, json};
+
+use super::{alerts, params};
+use crate::PhotocraftApp;
+
+const KEY: &str = "editor.historyCopy";
+const STATE: &str = "historyState";
+
+pub(crate) fn owns(key: &str) -> bool {
+    key == KEY
+}
+
+pub(super) fn is_open(app: &PhotocraftApp) -> bool {
+    app.framework.dialogs.open_dialogs().iter().any(|dialog| dialog.key.as_deref().is_some_and(owns))
+}
+
+pub(super) fn document(captured: &Value) -> Option<DocId> {
+    captured.get("document")?.as_u64().map(DocId)
+}
+
+pub(crate) fn open(app: &mut PhotocraftApp) -> Option<DialogId> {
+    if app.automation_input || app.programmatic_playback || app.session.authorize.is_some() || app.ui.transform.is_some() || !app.framework.dialogs.is_empty() {
+        return None;
+    }
+    if app.session.recording.target.is_some() {
+        return None;
+    }
+    let st = app.session.active()?;
+    let history = &st.history;
+    let past = history.past_len();
+    let default = history.row_id(past)?.to_string();
+    let labels = history.entries().into_iter().chain(history.redo_labels().map(str::to_owned));
+    let rows: Vec<_> = history
+        .row_ids()
+        .zip(labels)
+        .enumerate()
+        .map(|(index, (id, name))| {
+            let position = (index + 1).to_string();
+            let label = crate::i18n::fmt(
+                if index == past { tl!("{position}. {name} (Current)") } else { tl!("{position}. {name}") },
+                &[("position", &position), ("name", &name)],
+            );
+            (id.to_string(), Label::from(label))
+        })
+        .collect();
+    let captured = json!({
+        "document": st.doc.id.0,
+        "activeGeneration": app.session.active_generation(),
+        "historyGeneration": history.generation(),
+        "revision": st.revision,
+    });
+    Some(params::open_param_unsaved(app, KEY, DialogFields::new(), captured, move |fields| {
+        let state = Param::new(STATE, tl!("History state"), ParamKind::choice(rows.clone(), Some(default.clone())));
+        ParamDialog::command(KEY, tl!("Open an Unsaved History Copy"), vec![state]).ok_label(Label::from(tl!("Open Copy"))).values(Bind::bound(fields))
+    }))
+}
+
+fn selected_row(app: &PhotocraftApp, result: &ParamResult) -> Result<usize, Label> {
+    if app.automation_input || app.programmatic_playback || app.session.authorize.is_some() {
+        return Err(tl!("Confirm this history copy in the editor.").into());
+    }
+    if app.ui.transform.is_some() {
+        return Err(tl!("Finish the pending editor operation before opening a copy.").into());
+    }
+    if app.session.recording.target.is_some() {
+        return Err(tl!("Stop recording the action before opening a history copy.").into());
+    }
+    let captured = params::captured(app, KEY);
+    let changed = || Label::from(tl!("The source document or its history changed. Cancel and open the history copy again."));
+    let st = app.session.active().ok_or_else(changed)?;
+    if document(&captured) != Some(st.doc.id)
+        || captured["activeGeneration"].as_u64() != Some(app.session.active_generation())
+        || captured["historyGeneration"].as_u64() != Some(st.history.generation())
+        || captured["revision"].as_u64() != Some(st.revision)
+    {
+        return Err(changed());
+    }
+    let id = result.fields.text(STATE).and_then(|id| id.parse::<u64>().ok());
+    id.and_then(|id| st.history.row_of(id)).ok_or_else(changed)
+}
+
+pub(super) fn check(app: &mut PhotocraftApp, result: &ParamResult) -> Result<(), Label> {
+    selected_row(app, result).map(|_| ())
+}
+
+pub(super) fn run(app: &mut PhotocraftApp, _ctx: &egui::Context, result: ParamResult) {
+    let outcome = selected_row(app, &result).map_err(|e| e.as_str().to_owned()).and_then(|row| {
+        if app.session.active().is_some_and(|st| row == st.history.past_len()) {
+            // Dispatch settles any floating pixels before it resolves the current state.
+            app.run("history.newDocument", json!({}))
+        } else {
+            // Settling would change the source history and could discard the chosen redo row.
+            photocraft_engine::history_cmds::copy_row(&mut app.session, row, None).map_err(|e| e.to_string())
+        }
+    });
+    if outcome.is_ok() {
+        if let Some(copy) = app.session.active_mut() {
+            copy.saved_revision = 0;
+        }
+        app.sync_views();
+    }
+    alerts::report(app, outcome);
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use craft::ui::patterns::panels::HistoryEvent;
+    use photocraft_engine::actions_cmds::{ActionStep, ActionsExt};
+
+    fn app() -> Box<PhotocraftApp> {
+        let mut app = PhotocraftApp::new(photocraft_engine::Session::new(), Default::default());
+        app.run("file.new", json!({"width": 16, "height": 16})).unwrap();
+        app.run("layer.new.layer", json!({})).unwrap();
+        app.run("edit.fill", json!({"color": "#ff0000"})).unwrap();
+        app.run("edit.fill", json!({"color": "#0000ff"})).unwrap();
+        app.run("edit.undo", json!({})).unwrap();
+        app
+    }
+
+    fn choose_redo(app: &mut PhotocraftApp) -> DialogId {
+        let history = &app.session.active().unwrap().history;
+        let row = history.row_id(history.past_len() + 1).unwrap();
+        crate::panels::history::apply(app, HistoryEvent::NewDocument);
+        let id = app.framework.dialogs.stack().top().unwrap();
+        crate::new_layer_ui::testing::set(app, id, STATE, json!(row.to_string())).unwrap();
+        id
+    }
+
+    fn pixel(st: &photocraft_engine::DocState) -> [f32; 4] {
+        st.doc.layers.last().unwrap().surface().unwrap().rgba(1, 1)
+    }
+
+    #[test]
+    fn cancel_and_automation_do_not_open_a_copy_but_editor_confirmation_does() {
+        let mut app = app();
+        let ctx = app.ctx().clone();
+        let source = app.session.active().unwrap();
+        let source_id = source.doc.id;
+        let cursor = source.history.past_len();
+        let source_generation = source.history.generation();
+        let source_row_ids: Vec<_> = source.history.row_ids().collect();
+        let source_pixel = pixel(source);
+        let id = choose_redo(&mut app);
+        crate::dialogs::cancel(&mut app, &ctx, id).unwrap();
+        assert_eq!(app.session.documents().len(), 1);
+        app.automation_input = true;
+        assert!(open(&mut app).is_none());
+        app.automation_input = false;
+
+        let id = choose_redo(&mut app);
+        app.automation_input = true;
+        assert!(crate::dialogs::confirm(&mut app, &ctx, id).is_err());
+        assert_eq!(app.session.documents().len(), 1);
+        app.automation_input = false;
+        crate::dialogs::confirm(&mut app, &ctx, id).unwrap();
+
+        assert_eq!(app.session.documents().len(), 2);
+        let copy = app.session.active().unwrap();
+        assert_ne!(copy.doc.id, source_id);
+        assert!(copy.path.is_none());
+        assert!(copy.is_dirty());
+        assert_eq!(copy.history.past_len(), 0);
+        assert_eq!(pixel(copy), [0.0, 0.0, 1.0, 1.0]);
+        app.run("edit.fill", json!({"color": "#00ff00"})).unwrap();
+        assert_eq!(pixel(app.session.active().unwrap()), [0.0, 1.0, 0.0, 1.0]);
+
+        let original = &app.session.documents()[0];
+        assert_eq!(original.doc.id, source_id);
+        assert_eq!(original.history.past_len(), cursor);
+        assert_eq!(original.history.generation(), source_generation);
+        assert_eq!(original.history.row_ids().collect::<Vec<_>>(), source_row_ids);
+        assert_eq!(pixel(original), source_pixel);
+    }
+
+    #[test]
+    fn confirming_the_current_row_copies_the_shown_floating_move() {
+        let mut app = PhotocraftApp::new(photocraft_engine::Session::new(), Default::default());
+        app.run("file.new", json!({"width": 80, "height": 60, "background": "transparent"})).unwrap();
+        app.run("select.rect", json!({"x": 10, "y": 10, "width": 20, "height": 20})).unwrap();
+        app.run("edit.fill", json!({"color": "#ff0000"})).unwrap();
+        app.run("select.float", json!({"dx": 30, "dy": 0})).unwrap();
+        let ctx = app.ctx().clone();
+        let source = app.session.active().unwrap();
+        let cursor = source.history.past_len();
+        let sample = |doc: &photocraft_doc::Document| {
+            let image = doc.layers.last().unwrap().surface().unwrap();
+            [image.rgba(12, 12), image.rgba(42, 12)]
+        };
+        let shown = photocraft_engine::float_cmds::displayed(source, (0, 0)).expect("the moved selection is floating");
+        let shown_pixels = sample(&shown);
+        let original_pixels = sample(&source.doc);
+        assert_eq!(shown_pixels, [[0.0; 4], [1.0, 0.0, 0.0, 1.0]]);
+        assert_eq!(original_pixels, [[1.0, 0.0, 0.0, 1.0], [0.0; 4]]);
+
+        let open_current = |app: &mut PhotocraftApp| {
+            crate::panels::history::apply(app, HistoryEvent::NewDocument);
+            app.framework.dialogs.stack().top().unwrap()
+        };
+        let assert_pending = |app: &PhotocraftApp| {
+            assert_eq!(app.session.documents().len(), 1);
+            let source = app.session.active().unwrap();
+            assert_eq!(source.history.past_len(), cursor);
+            assert_eq!(sample(&source.doc), original_pixels);
+            assert_eq!(photocraft_engine::float_cmds::floating(source).unwrap().offset, (30, 0));
+        };
+
+        let id = open_current(&mut app);
+        crate::dialogs::cancel(&mut app, &ctx, id).unwrap();
+        assert_pending(&app);
+
+        let id = open_current(&mut app);
+        app.automation_input = true;
+        assert!(crate::dialogs::confirm(&mut app, &ctx, id).is_err());
+        app.automation_input = false;
+        assert_pending(&app);
+        crate::dialogs::confirm(&mut app, &ctx, id).unwrap();
+
+        assert_eq!(app.session.documents().len(), 2);
+        let copy = app.session.active().unwrap();
+        assert_eq!(sample(&copy.doc), shown_pixels);
+        assert!(copy.path.is_none() && copy.is_dirty());
+        assert_eq!(copy.history.past_len(), 0);
+        let source = &app.session.documents()[0];
+        assert!(photocraft_engine::float_cmds::floating(source).is_none());
+        assert_eq!(source.history.past_len(), cursor + 1);
+        assert_eq!(sample(&source.doc), shown_pixels);
+    }
+
+    #[cfg(not(target_arch = "wasm32"))]
+    #[test]
+    fn a_control_client_cannot_change_or_approve_the_editors_choice() {
+        use crate::control::{ControlRequest, Reply, handle};
+        let mut app = app();
+        let ctx = app.ctx().clone();
+        let id = choose_redo(&mut app);
+        let first = app.session.active().unwrap().history.row_id(0).unwrap().to_string();
+        for (method, params) in [
+            ("ui.dialog.set", json!({"dialog": id.value().to_string(), "field": STATE, "value": first})),
+            ("ui.dialog.confirm", json!({"dialog": id.value().to_string()})),
+        ] {
+            let (request, _receiver) = ControlRequest::new(method, params);
+            let Reply::Done(reply) = handle(&mut app, &ctx, &request) else { panic!("expected an immediate refusal") };
+            assert!(reply["error"].is_string(), "{reply}");
+            assert_eq!(app.session.documents().len(), 1);
+        }
+        crate::dialogs::confirm(&mut app, &ctx, id).unwrap();
+        assert_eq!(pixel(app.session.active().unwrap()), [0.0, 0.0, 1.0, 1.0]);
+    }
+
+    #[test]
+    fn recording_keeps_the_legacy_copy_and_guards_an_open_picker() {
+        let mut app = app();
+        let ctx = app.ctx().clone();
+        let source_pixel = pixel(app.session.active().unwrap());
+        let id = choose_redo(&mut app);
+        app.run("actions.record", json!({"name": "Copy current history state"})).unwrap();
+        let action = app.session.recording.target.unwrap().1;
+        assert!(crate::dialogs::confirm(&mut app, &ctx, id).is_err());
+        assert_eq!(app.session.documents().len(), 1);
+        crate::dialogs::cancel(&mut app, &ctx, id).unwrap();
+
+        crate::panels::history::apply(&mut app, HistoryEvent::NewDocument);
+        assert!(app.framework.dialogs.is_empty());
+        assert_eq!(app.session.documents().len(), 2);
+        assert_eq!(pixel(app.session.active().unwrap()), source_pixel);
+        app.run("actions.stop", json!({})).unwrap();
+        let steps = &app.session.actions().list.action(action).unwrap().steps;
+        assert_eq!(steps, &[ActionStep::new("history.newDocument", json!({}))]);
+    }
+
+    #[test]
+    fn changed_source_history_refuses_an_old_confirmation() {
+        let mut app = app();
+        let ctx = app.ctx().clone();
+        let id = choose_redo(&mut app);
+        app.run("edit.redo", json!({})).unwrap();
+        let changed = pixel(app.session.active().unwrap());
+        assert!(crate::dialogs::confirm(&mut app, &ctx, id).is_err());
+        assert_eq!(app.session.documents().len(), 1);
+        assert_eq!(pixel(app.session.active().unwrap()), changed);
+    }
+}

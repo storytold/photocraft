@@ -40,6 +40,15 @@ fn document_with(d: &DocState, detail: bool) -> Value {
     let doc = &d.doc;
     let selected = d.selected_layers();
     let instances = smart_instances(&doc.layers);
+    let history = d.history.entries();
+    let current_row = d.history.past_len();
+    let history_rows: Vec<_> = d
+        .history
+        .row_ids()
+        .zip(history.iter().map(String::as_str).chain(d.history.redo_labels()))
+        .enumerate()
+        .map(|(row, (id, label))| json!({"stateId": id.to_string(), "label": label, "current": row == current_row}))
+        .collect();
     json!({
         "name": doc.name,
         "path": &d.path,
@@ -54,7 +63,12 @@ fn document_with(d: &DocState, detail: bool) -> Value {
         "hasSelection": doc.selection.is_some(),
         "selectionBounds": doc.selection.as_ref().map(|s| { let r = s.content_bounds(); [r.x0, r.y0, r.width() as i32, r.height() as i32] }),
         "layers": doc.layers.iter().rev().map(|l| layer_sel(l, selected, &instances, Some(&doc.metadata), detail)).collect::<Vec<_>>(),
-        "history": d.history.entries(),
+        "history": history,
+        "historySelection": {
+            "documentId": doc.id.0.to_string(),
+            "generation": d.history.generation().to_string(),
+            "rows": history_rows,
+        },
         "historySource": crate::history_source_cmds::source_json(d),
         "snapshots": d.snapshots().iter().map(|snap| json!({"id": snap.id, "name": snap.name})).collect::<Vec<_>>(),
         "canUndo": d.history.can_undo(),
@@ -277,6 +291,32 @@ mod tests {
         assert_eq!(effects["items"][0]["kind"], "Drop Shadow");
         assert_eq!(effects["data"], serde_json::to_value(&lyr.effects.items).unwrap());
         assert!(effects["data"][0]["DropShadow"]["distance"].is_number(), "{effects}");
+    }
+
+    #[test]
+    fn document_inspect_preserves_stable_history_selection_without_editing() {
+        let mut s = crate::session();
+        s.execute("file.new", json!({"width": 4, "height": 4})).unwrap();
+        s.execute("layer.newAdjustmentLayer.levels", json!({"inBlack": 10})).unwrap();
+        let edited = s.execute("document.inspect", json!({})).unwrap();
+        let rows = edited["historySelection"]["rows"].as_array().unwrap();
+        assert_eq!(rows.len(), 2);
+        assert_eq!(rows[1]["current"], true);
+
+        s.execute("edit.undo", json!({})).unwrap();
+        let undone = s.execute("document.inspect", json!({})).unwrap();
+        let undo_rows = undone["historySelection"]["rows"].as_array().unwrap();
+        assert_eq!(undone["historySelection"]["documentId"], edited["historySelection"]["documentId"]);
+        assert_ne!(undone["historySelection"]["generation"], edited["historySelection"]["generation"]);
+        assert_eq!(undo_rows[0]["current"], true);
+        assert_eq!(undo_rows[1]["current"], false);
+        assert_eq!(undo_rows[0]["stateId"], rows[0]["stateId"]);
+        assert_eq!(undo_rows[1]["stateId"], rows[1]["stateId"]);
+        assert_eq!(undone["canRedo"], true);
+
+        let repeat = s.execute("document.inspect", json!({})).unwrap();
+        assert_eq!(repeat, undone);
+        assert_eq!(s.documents().len(), 1);
     }
 
     #[test]
