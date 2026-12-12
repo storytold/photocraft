@@ -154,14 +154,20 @@ fn begin_with(app: &mut PhotocraftApp, ctx: &egui::Context, entry: Entry) -> Res
         return Err("Adjustment layers have nothing to transform".into());
     }
     // With a selection the box is the selection's (#5297).
-    let b = photocraft_engine::transform_cmds::transform_frame(&doc, layer);
-    if b.is_empty() {
+    let ink = photocraft_engine::transform_cmds::transform_frame(&doc, layer);
+    if ink.is_empty() {
         return Err("Could not transform: the layer is empty".into());
     }
     if !frame_only {
         warn_smart_filters(app, ctx, &doc, &[id]);
     }
     crate::type_tool::commit(app);
+    // Use the same Free Transform frame as the multi-layer and rect-less engine routes.
+    // The ordinary ink check above still handles empty layers and the independent preview path.
+    let b = photocraft_engine::transform_cmds::transform_frame_of(&doc, &[id]);
+    // A paragraph's letters can draw outside its text box (descenders, accents): the preview image
+    // covers the box joined with them (`prepare_layer`), and the box's transform carries that area.
+    let texture = b.union(&ink);
     let rect = [b.x0 as f64, b.y0 as f64, b.x1 as f64, b.y1 as f64];
     // A smart object's box frames its own bounds, so it reopens on the object as placed. Its
     // pixels move whole, so no selection lifts any.
@@ -193,7 +199,7 @@ fn begin_with(app: &mut PhotocraftApp, ctx: &egui::Context, entry: Entry) -> Res
     // The layers of its clipping group are rendered too (#6700).
     let big = plan
         .as_ref()
-        .is_some_and(|p| p.area().saturating_add(b.size().area()).saturating_add(super::clip::ClipPreview::area(&doc, id)) >= PREPARE_IN_BACKGROUND_PX);
+        .is_some_and(|p| p.area().saturating_add(texture.size().area()).saturating_add(super::clip::ClipPreview::area(&doc, id)) >= PREPARE_IN_BACKGROUND_PX);
     let prepare = move |canceled: &dyn Fn() -> bool| {
         let plan = plan.unwrap_or_else(|| AbovePlan::new(&source, id));
         prepare_layer(&source, id, b, max_side, frame_only, plan, canceled)
@@ -361,7 +367,7 @@ fn begin_several(app: &mut PhotocraftApp, ctx: &egui::Context, doc: Arc<Document
 pub(crate) fn moving_texel(app: &PhotocraftApp, p: [i32; 2]) -> (Option<Color32>, [[f64; 2]; 4]) {
     let (Some(t), Some(pv)) = (&app.ui.transform, &app.transform_preview) else { return (None, [[0.0; 2]; 4]) };
     let a = t.rect_array();
-    let r = pv.several.as_ref().map_or(photocraft_geom::Rect::new(a[0] as i32, a[1] as i32, a[2] as i32, a[3] as i32), |sv| sv.rect);
+    let r = pv.several.as_ref().map(|sv| sv.rect).or(pv.texture_rect).unwrap_or(photocraft_geom::Rect::new(a[0] as i32, a[1] as i32, a[2] as i32, a[3] as i32));
     let texel = pv.textures.level_image(0).and_then(|(image, _)| {
         let (x, y) = (usize::try_from(p[0] - r.x0).ok()?, usize::try_from(p[1] - r.y0).ok()?);
         (x < image.size[0] && y < image.size[1]).then(|| image.pixels[y * image.size[0] + x])
@@ -887,7 +893,7 @@ fn preview_without_smart_warp(app: &mut PhotocraftApp, ctx: &egui::Context, r: [
     let Some(pv) = app.transform_preview.as_mut() else { return false };
     let (image, uv) = preview_image(&plain, id, None, b, max_side, pv.styled.is_some());
     let unwarped = PreviewTextures::new(&mut app.texture_serials, format!("transform-{session}-unwarped"), PreviewPixels::new(image, uv));
-    pv.other_texels = Some(OtherTexels { texture: std::mem::replace(&mut pv.textures, unwarped) });
+    pv.other_texels = Some(OtherTexels { texture: std::mem::replace(&mut pv.textures, unwarped), texture_rect: None });
     true
 }
 
@@ -930,15 +936,27 @@ fn enter_type_warp(app: &mut PhotocraftApp, ctx: &egui::Context) {
         tt.warp = None;
         photocraft_engine::type_cmds::refresh(&doc, tt);
     }
-    let Some(b) = plain.layer(id).map(|l| photocraft_engine::transform_cmds::transform_bounds(&plain, l)).filter(|b| !b.is_empty()) else { return };
+    // The same frame `begin` opened the session and read its preview image over (a paragraph's text
+    // box), so the warp mesh covers the image the preview stretches across it.
+    let b = photocraft_engine::transform_cmds::transform_frame_of(&plain, &[id]);
+    if b.is_empty() {
+        return;
+    }
     let rect = [b.x0 as f64, b.y0 as f64, b.x1 as f64, b.y1 as f64];
-    if current.is_some()
+    // The warp stretches the texels over its mesh, which covers `b`: texels read over a wider area
+    // (letters outside the box) are read again over `b`, and kept as the box mode's texels for
+    // leaving Warp ([`OtherTexels`]).
+    if (current.is_some() || app.transform_preview.as_ref().is_some_and(|pv| pv.texture_rect.is_some()))
         && let Some(pv) = app.transform_preview.as_mut()
     {
         let max_side = ctx.input(|i| i.max_texture_side).max(app.gpu.as_ref().map_or(1, |g| g.max_texture_side()));
         // Read as the session's texels were: without the style when the box draws it itself.
         let (image, uv) = preview_image(&plain, id, None, b, max_side, pv.styled.is_some());
-        pv.textures = PreviewTextures::new(&mut app.texture_serials, format!("transform-{session}"), PreviewPixels::new(image, uv));
+        let warped = PreviewTextures::new(&mut app.texture_serials, format!("transform-{session}"), PreviewPixels::new(image, uv));
+        let wide = std::mem::replace(&mut pv.textures, warped);
+        if let Some(texture_rect) = pv.texture_rect.take() {
+            pv.other_texels = Some(OtherTexels { texture: wide, texture_rect: Some(texture_rect) });
+        }
     }
     // Unwarped type opens as Arc at Bend 0, H 0, V 0, as the reference does (#12499).
     let unwarped = Warp { style: WarpStyle::Arc, ..Warp::none(rect) };
