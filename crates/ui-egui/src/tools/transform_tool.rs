@@ -23,6 +23,7 @@ use crate::PhotocraftApp;
 use crate::state::{FreeTransform, MadeLayer, SessionWarp, Tool};
 
 mod begin;
+mod clip;
 pub(crate) use begin::video_layer_to_convert;
 #[cfg(test)]
 pub(crate) use begin::{SMART_FILTERS_ONE, SMART_FILTERS_PREF, SMART_FILTERS_SEVERAL};
@@ -41,6 +42,7 @@ pub use begin::{
     warps_type,
 };
 pub(crate) use begin::{begin_content_aware, begin_from_controls};
+use clip::ClipSource;
 pub(crate) use commit::{SAVE_FOR_WEB, committing};
 pub use commit::{apply_click, auto_commit, cancel, commit, end_if_left, follow_edits, intercept, is_enabled, on_job_event};
 #[cfg(test)]
@@ -123,8 +125,8 @@ pub struct OpenPreview {
     preparation: preview::Preparation,
     /// The layers stacked over the moving one, drawn over its pixels ([`Above`]).
     above: Option<Above>,
-    /// A layer with a style: its pixels composited with the style as the box has them now,
-    /// drawn instead of the bare pixels (#3653).
+    /// A layer with a style (#3653) or in a clipping group (#6700): its pixels composited with the
+    /// style, or with the group, as the box has them now, drawn instead of the bare pixels.
     styled: Option<StyledPreview>,
     /// The armed split tool of the Warp phase, one-shot (#12498). Hover, placing and the quick split are the
     /// warp grid's.
@@ -152,6 +154,8 @@ pub struct OpenPreview {
     other_texels: Option<OtherTexels>,
     /// A box over several layers (#6501): their composite, which `textures` holds.
     several: Option<Several>,
+    /// The moving layer's clipping group (#6700), composited through `styled`.
+    clip: Option<clip::ClipPreview>,
 }
 
 /// Whether the open box can draw its moving pixels and the document underneath them.
@@ -184,6 +188,7 @@ impl OpenPreview {
             content_aware: None,
             other_texels: None,
             several: None,
+            clip: None,
         }
     }
 }
@@ -420,3 +425,9 @@ mod tests;
 
 #[cfg(test)]
 mod reference_point_pref_tests;
+
+#[cfg(test)]
+mod smart_object_bar_tests;
+
+#[cfg(test)]
+mod bar_mode_key_tests;

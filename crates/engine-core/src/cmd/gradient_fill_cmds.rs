@@ -31,6 +31,8 @@ pub const CREATE: &str = "gradient.fill.create";
 pub const SET: &str = "gradient.fill.set";
 pub const STOP: &str = "gradient.fill.stop";
 pub const GET: &str = "gradient.fill.get";
+/// A Gradient tool drag cannot create a fill from a selection with Lock All.
+pub const LOCK_ALL_REFUSAL: &str = "Could not use the gradient tool because the layer is locked.";
 
 /// The refusal shared by Gradient tool releases and direct Gradient Fill creation.
 pub fn create_mode_refusal(mode: ColorMode) -> Option<&'static str> {
@@ -384,6 +386,20 @@ fn with_default_method(f: Fill) -> Fill {
     source::rebake(edited, &f, &f)
 }
 
+/// A refused tool draw leaves a pending floating selection and its History untouched.
+pub(crate) fn admit_target_locks(s: &Session, id: &str, p: &Value) -> Result<()> {
+    if id != CREATE || p.get("respectTargetLocks").and_then(Value::as_bool) != Some(true) {
+        return Ok(());
+    }
+    let d = s.active().ok_or(EngineError::NoDocument)?;
+    let selected = d.selected_layers();
+    // Artboard targets were not part of the Gradient tool's measured refusal.
+    if selected.iter().all(|&id| d.doc.artboard_of(id).is_none()) && selected.iter().any(|&id| d.doc.effective_locks(id).all) {
+        return Err(EngineError::Other(LOCK_ALL_REFUSAL.into()));
+    }
+    Ok(())
+}
+
 fn create(s: &mut Session, p: &Value) -> Result<Value> {
     let layer = {
         let d = s.active().ok_or(EngineError::NoDocument)?;
@@ -404,7 +420,7 @@ fn create(s: &mut Session, p: &Value) -> Result<Value> {
 
 fn set(s: &mut Session, p: &Value) -> Result<Value> {
     let id = layer_param(s, p)?;
-    let gesture = Gesture::of(SET, p)?;
+    let gesture = Gesture::of(SET, p, &Gesture::SET_GESTURES)?;
     let (fill, _) = gradient_of(s, id, SET)?;
     let (fg, bg) = (s.tools.foreground, s.tools.background);
     let (layer, canvas) = {
@@ -434,16 +450,9 @@ pub enum Gesture {
 }
 
 impl Gesture {
-    /// Every gesture.
-    const ALL: [Self; 7] = [
-        Self::MoveEndpoint,
-        Self::MoveGradient,
-        Self::NewColorStop,
-        Self::MoveColorStop,
-        Self::DeleteColorStop,
-        Self::ChangeColorSpread,
-        Self::ChangeStopColor,
-    ];
+    /// The History gestures accepted by the gradient settings command.
+    const SET_GESTURES: [Self; 6] =
+        [Self::MoveEndpoint, Self::MoveGradient, Self::NewColorStop, Self::MoveColorStop, Self::DeleteColorStop, Self::ChangeColorSpread];
 
     /// The gesture's `gesture` param and the name of the History state it records (the reference application's),
     /// the one place that lists them.
@@ -470,11 +479,11 @@ impl Gesture {
     }
 
     /// The `gesture` param of `p`: `None` when the call names none.
-    fn of(cmd: &str, p: &Value) -> Result<Option<Self>> {
+    fn of(cmd: &str, p: &Value, allowed: &[Self]) -> Result<Option<Self>> {
         match p.get("gesture") {
             None | Some(Value::Null) => Ok(None),
-            Some(Value::String(g)) => Self::ALL.into_iter().find(|gesture| gesture.param() == g).map(Some).ok_or_else(|| {
-                let names = Self::ALL.map(Self::param).join("|");
+            Some(Value::String(g)) => allowed.iter().copied().find(|gesture| gesture.param() == g).map(Some).ok_or_else(|| {
+                let names = allowed.iter().copied().map(Self::param).collect::<Vec<_>>().join("|");
                 bad(cmd, format!("unknown `gesture` `{g}` ({names})"))
             }),
             Some(_) => Err(bad(cmd, "`gesture` is a string")),
@@ -658,7 +667,7 @@ fn ramp_color_alpha(f: &Fill, t: f32) -> f32 {
 
 fn stop(s: &mut Session, p: &Value) -> Result<Value> {
     let id = layer_param(s, p)?;
-    let gesture = Gesture::of(STOP, p)?;
+    let gesture = Gesture::of(STOP, p, &[Gesture::ChangeStopColor])?;
     let (fill, _) = gradient_of(s, id, STOP)?;
     let new = apply_stop(&fill, p, s.tools.foreground, s.tools.background)?;
     if new != fill {
@@ -717,7 +726,7 @@ pub fn specs() -> Vec<CommandSpec> {
             label: "Gradient (Live)",
             menu: &[],
             shortcut: None,
-            params: r##"{"from":[x,y],"to":[x,y],"style":"linear|radial|angle|reflected|diamond"="linear","gradient":preset name?,"stops":[[t,"#rrggbb"|"foreground"|"background"],…]?,"transparency":[[t,0..100],…]? (default: the current gradient),"reverse":bool=false,"dither":bool=true,"opacity":0..100=100,"mode":"normal|multiply|…"="normal"} → {"layer":id}; a Gradient Fill layer above the active layer, masked by the selection"##,
+            params: r##"{"from":[x,y],"to":[x,y],"style":"linear|radial|angle|reflected|diamond"="linear","gradient":preset name?,"stops":[[t,"#rrggbb"|"foreground"|"background"],…]?,"transparency":[[t,0..100],…]? (default: the current gradient),"reverse":bool=false,"dither":bool=true,"opacity":0..100=100,"mode":"normal|multiply|…"="normal","respectTargetLocks":bool=false (use the Gradient tool's Lock All refusal)} → {"layer":id}; a Gradient Fill layer above the active layer, masked by the selection"##,
             enabled: has_doc,
             run: create,
             journal: true,

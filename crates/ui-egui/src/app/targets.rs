@@ -1,5 +1,9 @@
 use super::{PhotocraftApp, Value, mask_thumbs_ui};
 
+#[cfg(test)]
+#[path = "quick_mask_undo_mask_target_tests.rs"]
+mod quick_mask_undo_mask_target_tests;
+
 /// The active layer is an adjustment layer. It has no pixels, so painting and filling it edit its
 /// mask even when its icon thumbnail, not the mask, is the Layers panel's target, as in
 /// Photoshop (#4298).
@@ -8,6 +12,19 @@ pub(crate) fn adjustment_layer_active(st: &photocraft_engine::DocState) -> bool 
 }
 
 impl PhotocraftApp {
+    /// The visible Quick Mask's document-space frame, using the live channel rather than the
+    /// selection that was transferred into it on entry.
+    pub(crate) fn quick_mask_transform_bounds(&self) -> Option<photocraft_geom::Rect> {
+        use photocraft_engine::channel_cmds::ChannelTarget;
+        let st = self.session.active()?;
+        if st.channel_view.quick_mask_hidden || st.channel_view.target != ChannelTarget::Composite {
+            return None;
+        }
+        let mask = st.doc.quick_mask.as_ref()?;
+        let bounds = if st.doc.quick_mask_unselected { st.doc.bounds() } else { photocraft_compose::bounds::content_bounds(&mask.surface) };
+        (!bounds.is_empty()).then_some(bounds)
+    }
+
     /// `params` aimed at the active layer's mask (`"target":"mask"`) when the Layers panel targets
     /// it and command `id` edits the target (adjustments, filters, fills) without naming one:
     /// ⌘I then inverts the mask, as in Photoshop (#780). A targeted alpha channel or Quick Mask

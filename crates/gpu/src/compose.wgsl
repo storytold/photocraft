@@ -662,6 +662,13 @@ fn tone_channel(row: i32, v: f32, identity: f32, extrapolate: f32) -> f32 {
     return lut(row, v);
 }
 
+// compose::adjust::temperature_tint::on_grid for its 33-level grid: 8 levels a step, the last
+// (248 to 255) 7.
+fn tt_grid(v: f32) -> f32 {
+    let x = clamp(v, 0.0, 1.0) * 255.0;
+    return select(31.0 + (x - 248.0) / 7.0, x / 8.0, x <= 248.0) / 32.0;
+}
+
 fn adjust(c: vec3<f32>) -> vec3<f32> {
     let hdr = (op.flags & F_HDR) != 0u;
     let p0 = op.p0;
@@ -746,7 +753,11 @@ fn adjust(c: vec3<f32>) -> vec3<f32> {
         case 9: {                                                              // Vibrance
             // compose::adjust::vibrance_px: linear light (transfer p0.z), Vibrance (p0.x, boost
             // fit p1, p2.xyz) then Saturation (p0.y) towards 0.288 R + 0.712 G; p0.w the ceiling.
-            var l = vec3(t_decode(c.r, p0.z), t_decode(c.g, p0.z), t_decode(c.b, p0.z));
+            // Temperature and Tint come first, on the encoded samples (#18836): with p3.x set, the
+            // LUT rows hold compose::adjust::temperature_tint's 33-level table.
+            var s = c;
+            if (p3.x != 0.0) { s = color_lookup(vec3(tt_grid(c.r), tt_grid(c.g), tt_grid(c.b)), 33, true); }
+            var l = vec3(t_decode(s.r, p0.z), t_decode(s.g, p0.z), t_decode(s.b, p0.z));
             if (p0.x != 0.0) { l = vibrance_lin(l, p0.x, p1, p2.xyz); }
             if (p0.y != 0.0) {
                 let g = 0.288 * l.r + 0.712 * l.g;
@@ -905,11 +916,12 @@ fn blend_px(p: vec2<i32>, b: vec4<f32>, src: vec4<f32>) -> vec4<f32> {
     if ((op.flags & F_SHAPELESS) != 0u) {
         // compose::blend_layer_into: `src` carries alpha × mask; split them again. Coverage is
         // opacity × mask, and the content's own alpha joins Fill inside the blend. An opaque
-        // texel gives exactly 1, as the CPU's m / m does (a shader's division may not).
-        let m = mask_value(doc_px(p));
-        if (s.a <= 0.0 || m <= 0.0) { return b; }
-        fill = op.fill * select(clamp(s.a / m, 0.0, 1.0), 1.0, s.a >= m);
-        s = vec4(s.rgb, m);
+        // texel gives exactly 1, as the CPU's m / m does (a shader's division may not). A
+        // Frame's stroke can carry more alpha than the mask: it covers there (#15600).
+        let cover = max(mask_value(doc_px(p)), s.a);
+        if (s.a <= 0.0) { return b; }
+        fill = op.fill * select(clamp(s.a / cover, 0.0, 1.0), 1.0, s.a >= cover);
+        s = vec4(s.rgb, cover);
     }
     if (s.a <= 0.0) { return b; }
     if (op.mode == M_DISSOLVE) {
@@ -1266,13 +1278,20 @@ fn pattern_sample(d: vec2<i32>) -> vec4<f32> {
     return vec4(acc.rgb / acc.a, min(acc.a, 1.0));
 }
 
-// Effect paint colour at `d`: p2.z = 0 solid (`color`), 1 gradient (stops in `lut_tex`),
-// 2 pattern (4, a glow's gradient, is resolved in `fs_fxpaint`).
+// Effect paint colour at `d`: p2.z = 0 solid (`color`), 1 gradient (stops in `lut_tex`,
+// dithered when p3.x is set, to p3.y levels), 2 pattern (4, a glow's gradient, is resolved in `fs_fxpaint`).
 fn fx_color(d: vec2<i32>) -> vec4<f32> {
     let kind = i32(op.p2.z);
     if (kind == 1) {
         let t = gradient_t(d);
-        return vec4(lut(0, t), lut(1, t), lut(2, t), lut(3, t));
+        let c = vec4(lut(0, t), lut(1, t), lut(2, t), lut(3, t));
+        if (op.p3.x > 0.5) {
+            // effects::paint_gradient: the Gradient Fill noise, rounded to p3.y levels on integer documents.
+            var rgb = clamp(c.rgb + (dither_noise(d) - 0.5) / 255.0, vec3(0.0), vec3(1.0));
+            if (op.p3.y > 0.0) { rgb = floor(rgb * op.p3.y + 0.5) / op.p3.y; }
+            return vec4(rgb, c.a);
+        }
+        return c;
     }
     if (kind == 2) {
         return pattern_sample(d);

@@ -1,5 +1,5 @@
 use super::paths::{file_name, read_file, stem, template_name};
-use super::{Arc, Document, EngineError, Layer, LayerContent, LayerId, PixelFormat, PlaceSteps, Result, Session, Value, json, str_param};
+use super::{Arc, ColorMode, Document, EngineError, Layer, LayerContent, LayerId, PixelFormat, PlaceSteps, Result, Session, Value, json, str_param};
 use crate::color_cmds::ColorExt;
 
 #[cfg(test)]
@@ -141,6 +141,31 @@ pub(super) fn revert(s: &mut Session) -> Result<Value> {
     Ok(json!({"path": path, "layers": st.doc.layers.len()}))
 }
 
+/// Open As with bytes of another format than the one chosen (#14048): the reference decodes with the chosen format
+/// only and refuses. Checked for flat formats whose signatures tell them apart; the layered formats are already decoded
+/// as chosen by the reader, and formats with weak or shared signatures (Targa, HEIF and AVIF…) keep today's behaviour.
+fn wrong_format(name: &str, as_ext: &str, bytes: &[u8]) -> Option<String> {
+    use photocraft_formats::Format;
+    let label = |f: Format| match f {
+        Format::Png => Some("PNG"),
+        Format::Jpeg => Some("JPEG"),
+        Format::Gif => Some("GIF"),
+        Format::Bmp => Some("BMP"),
+        Format::Tiff => Some("TIFF"),
+        Format::WebP => Some("WebP"),
+        Format::Qoi => Some("QOI"),
+        Format::OpenExr => Some("OpenEXR"),
+        _ => None,
+    };
+    let want = photocraft_formats::from_extension(as_ext)?;
+    let wanted = label(want)?;
+    // A name without an extension: only the bytes' signature counts. The detector knows QOI by its extension alone, so
+    // its `qoif` magic is checked here, as the flat decoder does.
+    let got = photocraft_formats::detect("bytes", bytes).or_else(|| bytes.starts_with(b"qoif").then_some(Format::Qoi))?;
+    label(got)?;
+    (got != want).then(|| format!("Could not open \"{name}\" because it is not a valid {wanted} file."))
+}
+
 /// Open a file's bytes, decoding them as the format `as_ext` (Open As) when given.
 /// EXR/HDR rarely states its colour space, so io tags it with the linear-sRGB default.
 /// With File Handling's ACEScg option on, such an EXR opens as ACEScg instead (AP1,
@@ -193,6 +218,9 @@ pub fn open_bytes_as_with_options(
     approve_high_memory: bool,
 ) -> Result<Value> {
     crate::allocation::checkpoint("importing document")?;
+    if let Some(why) = as_ext.and_then(|ext| wrong_format(&file_name(name), ext, bytes)) {
+        return Err(EngineError::Other(why));
+    }
     let decode_name = match as_ext {
         Some(ext) => format!("{}.{}", stem(name), ext.trim_start_matches('.')),
         None => name.to_string(),
@@ -480,6 +508,9 @@ impl PlaceInput {
     /// import settings taken from the session up front.
     fn with_file(s: &Session, name: &str, file: PlaceFile, linked: Option<String>, p: &Value) -> Result<Self> {
         let d = s.active().ok_or(EngineError::NoDocument)?;
+        if let Some(reason) = place_refusal(&d.doc) {
+            return Err(EngineError::Other(reason.into()));
+        }
         let prefs = s.prefs();
         let mut params = p.clone();
         let frame_id = match p.get("frame") {
@@ -558,6 +589,12 @@ impl PlaceInput {
     pub(crate) fn command(&self) -> &'static str {
         if self.linked.is_some() { "file.placeLinked" } else { "file.placeEmbedded" }
     }
+}
+
+/// Why nothing can be placed into `doc`, if it can't: an Indexed Color document refuses File ›
+/// Place Embedded, Place Linked and a file dropped on its canvas (#19764).
+pub fn place_refusal(doc: &Document) -> Option<&'static str> {
+    (doc.mode == ColorMode::Indexed).then_some("Placing is not available for Indexed Color documents.")
 }
 
 /// The centre of the selection a File › Place Embedded centres the placed image on (#14102):
