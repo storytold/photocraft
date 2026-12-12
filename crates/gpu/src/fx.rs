@@ -312,6 +312,8 @@ impl StrokeShape {
     pub(crate) fn of(layer: &Layer) -> Self {
         match &layer.content {
             LayerContent::Raster(_) => Self::Raster,
+            // A valid authoritative whole-shape cache supplies raster coverage until edited.
+            LayerContent::Shape(_) if !photocraft_compose::uses_vector_effects(layer) => Self::Raster,
             LayerContent::Shape(_) if photocraft_compose::effect_outline(layer).is_none() => Self::VectorOutline,
             _ => Self::Other,
         }
