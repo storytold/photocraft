@@ -310,6 +310,27 @@ fn deleting_an_action_does_not_rebind_named_calls_to_a_later_action() {
 }
 
 #[test]
+fn deleting_an_action_keeps_a_named_batch_source_on_its_embedded_targets() {
+    let layer = |name: &str| vec![ActionStep::new("layer.new.layer", json!({"name": name}))];
+    let source = Action::new("Source", vec![ActionStep::new("actions.play", json!({"action": 1})), ActionStep::new("actions.play", json!({"action": 0}))]);
+    let mut s = crate::session();
+    s.actions_mut().list = list_of(vec![Action::new("Removed", layer("removed")), Action::new("Live", layer("live")), source]);
+    s.execute("actions.delete", json!({"action": "Removed"})).unwrap();
+    s.execute("file.new", json!({"width": 4, "height": 4})).unwrap();
+    let embedded = json!([
+        {"name": "E0", "steps": [["layer.new.layer", {"name": "e0"}]]},
+        {"name": "E1", "steps": [["layer.new.layer", {"name": "e1"}]]},
+    ]);
+    let run = s.execute("file.automate.batch", json!({"source": "open", "action": "Source", "calledActions": embedded})).unwrap();
+    assert_eq!(run["errors"], json!([]), "the embedded list never lost a row: {run}");
+    let names: Vec<_> = s.active().unwrap().doc.layers.iter().map(|l| l.name.clone()).collect();
+    assert_eq!(names[names.len() - 2..], ["e1", "e0"], "authored indices still pick the embedded targets: {names:?}");
+    let played = s.execute("actions.play", json!({"action": "Source"})).unwrap();
+    assert!(played["failed"].to_string().contains("was deleted"), "the library call stays refused: {played}");
+    assert_eq!(s.active().unwrap().doc.layers.last().unwrap().name, "live", "the shifted library call still plays Live");
+}
+
+#[test]
 fn a_marked_conditional_refuses_only_its_selected_deleted_branch() {
     let mut s = crate::session();
     s.actions_mut().list = list_of(vec![Action::new("Target", Vec::new()), Action::new("Other", Vec::new())]);

@@ -392,6 +392,10 @@ fn use_embedded_index(id: &str, params: &mut Value, embedded: bool) {
     }
     if embedded && let Some(original) = embedded_index(params).cloned() {
         params["action"] = original;
+        // A deletion in the caller's library does not touch the embedded list.
+        if let Some(object) = params.as_object_mut() {
+            object.remove(&deleted_key("action"));
+        }
     }
     if let Some(object) = params.as_object_mut() {
         object.remove(EMBEDDED_INDEX);
@@ -1060,6 +1064,21 @@ fn update_calls_after_delete(list: &mut ActionList, deleted_index: usize, delete
                 continue;
             }
             let mut edited = original.clone();
+            // A named Batch with its own action list runs these same steps against that unchanged
+            // list: keep the authored index beside the repaired one, as startup attachment does.
+            visit_calls(step_calls(std::slice::from_mut(&mut edited)), &mut |id, params, _| {
+                let unqualified = id == "actions.play" || (id == "file.automate.batch" && params.get("set").is_none_or(Value::is_null));
+                if !unqualified || deleted_flag(params, "action") {
+                    return;
+                }
+                let Some(value) = params.get("action").cloned() else { return };
+                let Some(index) = num(&value).and_then(|index| usize::try_from(index).ok()).filter(|index| (deleted_index..old_len).contains(index)) else {
+                    return;
+                };
+                let repaired = if index == deleted_index { json!(deleted.name) } else { json!(index - 1) };
+                let authored = embedded_index(params).cloned().unwrap_or(value);
+                params[EMBEDDED_INDEX] = json!([repaired, authored]);
+            });
             let mut changed = false;
             visit_calls_with_droplets(step_calls(std::slice::from_mut(&mut edited)), true, &mut |id, params, _| {
                 let keys: &[&str] = match id {
