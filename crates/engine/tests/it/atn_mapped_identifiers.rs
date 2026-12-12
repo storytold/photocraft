@@ -323,6 +323,31 @@ fn a_flattening_grayscale_step_saves_and_replays_its_flatten() {
     assert_eq!(recorded_flatten.steps, action.steps);
 }
 
+/// A document that is already Grayscale still flattens for a flattening step, and keeps its layers
+/// for a step that does not flatten; the step must not report success while leaving the layers.
+#[test]
+fn a_flattening_grayscale_step_flattens_a_document_that_is_already_grayscale() {
+    let layered_grayscale = || {
+        let mut s = sized_document(4, 2, 72);
+        s.execute("image.mode.grayscale", json!({})).unwrap();
+        s.execute("layer.new.layer", json!({"name":"Second"})).unwrap();
+        assert!(s.active().unwrap().doc.layers.len() >= 2);
+        s
+    };
+    let flattening = Action::new("Recorded", vec![ActionStep::new("image.mode.grayscale", json!({"flatten": true}))]);
+    let mut s = layered_grayscale();
+    replay_saved(&mut s, &flattening);
+    let doc = &s.active().unwrap().doc;
+    assert_eq!(doc.mode, photocraft_doc::ColorMode::Grayscale);
+    assert!(doc.layers.len() < 2, "an already Grayscale document must still flatten");
+
+    let keeping = Action::new("Recorded", vec![ActionStep::new("image.mode.grayscale", json!({}))]);
+    let mut s = layered_grayscale();
+    let before = s.active().unwrap().doc.layers.len();
+    replay_saved(&mut s, &keeping);
+    assert_eq!(s.active().unwrap().doc.layers.len(), before, "without Flatten the same-mode step stays a no-op");
+}
+
 /// Unsupported dimension combinations and destructive mode choices must not become different edits.
 #[test]
 fn unrepresented_units_and_mode_choices_stay_verbatim() {

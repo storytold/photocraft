@@ -1361,6 +1361,11 @@ pub fn convert_mode(s: &mut Session, mode: ColorMode, p: &Value) -> Result<Value
         return crate::multichannel_cmds::convert_from(s, mode, p);
     }
     if doc.mode == mode && p.get("profile").is_none() {
+        // An already Grayscale document still flattens when the step asks for it; without
+        // Flatten the same-mode step stays a no-op (#23494).
+        if mode == ColorMode::Grayscale && crate::image_cmds::mode_change_flatten(p, "image.mode.grayscale")? {
+            s.edit("Mode Change", |doc, active| flatten_for_conversion(doc, active, "image.mode.grayscale"))?;
+        }
         return Ok(Value::Null);
     }
     let preserve_indexed_rgb = p.get("profile").and_then(Value::as_str).is_none()
