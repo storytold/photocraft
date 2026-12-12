@@ -15,7 +15,7 @@ use craft::ui::style::DataColor;
 
 use super::defaults::{default_style_params, mask_style_from_active_layer, type_style_from_active_layer};
 use super::editing::begin_edit;
-use super::layout::{hit_layer, offset_at};
+use super::layout::{HoverLayouts, hit_layer, hover_hit_layer, offset_at};
 
 use super::{LayerId, PARAGRAPH_PLACEHOLDER, PLACEHOLDER, PhotocraftApp, Point, TextEdit, active_doc_id, json, session_key, text_layer};
 use crate::canvas::document_display::CanvasHost;
@@ -52,7 +52,16 @@ pub(crate) struct TypeState {
     /// Where a secondary press on the text editor was released and the modifiers held then, taken once by the canvas
     /// body for the canvas menu (the editor's part takes the press, so the host never reports it).
     pub(super) context: Option<(egui::Pos2, Mods)>,
+    /// The last hover type hit test ([`hover_hit`]): its key and the layer it found. The cursor asks every frame, and
+    /// a miss lays out each type layer; this keeps a still pointer over an unchanged document from doing it again.
+    hover_hit: std::cell::Cell<Option<(HoverKey, Option<LayerId>)>>,
+    /// The layout of each type layer for the hover, so a moving pointer lays out no layer twice per revision.
+    hover_layouts: std::cell::RefCell<HoverLayouts>,
 }
+
+/// What a hover type hit depends on: the document and its revision, the document point, the zoom (the hit slop),
+/// whether the font scan is done (the hover lays out no text before), and the shared font generation.
+type HoverKey = (u64, u64, [u64; 2], u32, bool, u64);
 
 impl TypeState {
     pub(crate) fn take_context(&mut self) -> Option<(egui::Pos2, Mods)> {
@@ -165,8 +174,9 @@ pub(crate) fn path_target(app: &PhotocraftApp, x: f64, y: f64) -> Option<PathCli
 /// type), where Photoshop keeps the plain I-beam. The type hit is only tested over a path, so a
 /// hover elsewhere lays out nothing. Nothing while a type edit is open (a click then commits rather
 /// than starting new type). While the button is held (`press` is where it went down) it is what the
-/// release makes: nothing once the drag is a text box, else the path click at the press.
-pub(crate) fn hover_path_target(app: &mut PhotocraftApp, x: f64, y: f64, shift: bool, press: Option<[f64; 2]>) -> Option<PathClick> {
+/// release makes: nothing once the drag is a text box, else the path click at the press. The type hit is the
+/// remembered [`hover_hit`], so a still pointer over a path lays out nothing again.
+pub(crate) fn hover_path_target(app: &mut PhotocraftApp, state: &TypeState, x: f64, y: f64, shift: bool, press: Option<[f64; 2]>) -> Option<PathClick> {
     if app.ui.text_edit.is_some() {
         return None;
     }
@@ -175,7 +185,61 @@ pub(crate) fn hover_path_target(app: &mut PhotocraftApp, x: f64, y: f64, shift: 
         return if makes_box(app, start, [x, y]) { None } else { path_target(app, start[0], start[1]) };
     }
     let target = path_target(app, x, y)?;
-    (shift || hit_layer(app, x, y).is_none()).then_some(target)
+    (shift || hover_hit(app, state, x, y).is_none()).then_some(target)
+}
+
+/// The type layer a plain press at document `(x, y)` would edit ([`hit_layer`]), remembered in `state` for the same
+/// document revision, point, zoom and shared font generation.
+fn hover_hit(app: &mut PhotocraftApp, state: &TypeState, x: f64, y: f64) -> Option<LayerId> {
+    let fonts = photocraft_text::try_shared().is_some();
+    let generation = photocraft_text::fonts::shared_generation();
+    let key = app.session.active().map(|st| (st.doc.id.0, st.revision, [x.to_bits(), y.to_bits()], app.point_zoom().to_bits(), fonts, generation));
+    if let Some((k, hit)) = state.hover_hit.get()
+        && Some(k) == key
+    {
+        return hit;
+    }
+    let hit = hover_hit_layer(app, &mut state.hover_layouts.borrow_mut(), x, y);
+    if let Some(key) = key {
+        state.hover_hit.set(Some((key, hit)));
+    }
+    hit
+}
+
+/// Whether a Horizontal Type press at document `(x, y)` (or the running press) starts new text rather than editing
+/// the type under it (#12060): no edit open, and a running new-text press, ⇧ (it starts new text over old, as
+/// `press_at` does), or no type layer a plain press would edit.
+fn starts_new_text(app: &mut PhotocraftApp, state: &TypeState, x: f64, y: f64, shift: bool) -> bool {
+    app.ui.text_edit.is_none() && (state.press.is_some() || shift || hover_hit(app, state, x, y).is_none())
+}
+
+/// The Horizontal Type tool's new-text pointer (#12060): an upright I-beam with a tick across its stem at the
+/// baseline, inside a dotted box, as strokes around the hotspot, which sits on the I-beam's baseline point.
+pub(crate) fn new_text_rings() -> Vec<Vec<egui::Pos2>> {
+    use egui::pos2;
+    // The I-beam: 14 points tall, 3 above the hotspot's baseline below it, serifs 6 wide.
+    let mut rings = vec![
+        vec![pos2(-3.0, -10.0), pos2(3.0, -10.0)],
+        vec![pos2(0.0, -10.0), pos2(0.0, 4.0)],
+        vec![pos2(-3.0, 4.0), pos2(3.0, 4.0)],
+        vec![pos2(-2.0, 0.0), pos2(2.0, 0.0)],
+    ];
+    // The box, clear of the serifs, as dashes 2 points long with 1 point gaps.
+    let (x0, y0, x1, y1) = (-9.0f32, -13.0f32, 9.0f32, 7.0f32);
+    let mut dashes = |a: egui::Pos2, b: egui::Pos2| {
+        let len = (b - a).length();
+        let dir = (b - a) / len;
+        let mut t = 0.0;
+        while t < len {
+            rings.push(vec![a + dir * t, a + dir * (t + 2.0).min(len)]);
+            t += 3.0;
+        }
+    };
+    dashes(pos2(x0, y0), pos2(x1, y0));
+    dashes(pos2(x1, y0), pos2(x1, y1));
+    dashes(pos2(x1, y1), pos2(x0, y1));
+    dashes(pos2(x0, y1), pos2(x0, y0));
+    rings
 }
 
 /// Whether a press at `start` released at `end` drags out a paragraph box rather than clicking
@@ -492,21 +556,25 @@ impl CanvasTool for TypeTool<'_> {
         draw.dashed(&closed, draw.dashes(), StrokeWidth::Thin, StrokeColor::Data(DataColor::new(egui::Color32::BLACK)));
     }
 
-    /// The I-beam (turned in vertical type) and the path cursor over what a click would start text on or in. The type
-    /// transform's box (the move cursor in its move reach just outside the text being typed) and the text frame set
-    /// their own cursors over their parts. Type is not among the Other Cursors tools production swaps for the precise
-    /// cursor (cw.C9).
+    /// The I-beam (turned in vertical type) and the path cursor over what a click would start text on or in. The
+    /// Horizontal Type tool's I-beam sits in a dotted box where a click starts new text, and is plain over type a click
+    /// would edit (#12060). The type transform's box (the move cursor in its move reach just outside the text being
+    /// typed) and the text frame set their own cursors over their parts. Type is not among the Other Cursors tools
+    /// production swaps for the precise cursor (cw.C9).
     fn cursor(&self, cx: &ToolContext<'_>) -> Cursor {
         let (Some(pointer), Some(space)) = (cx.pointer, cx.space()) else { return Cursor::System(CursorIcon::Text) };
         let at = space.view.to_doc(pointer.pos);
         let press = self.state.press.map(|p| [p.x, p.y]);
-        self.scope.with_app(|app| match hover_path_target(app, at.x, at.y, cx.mods.shift, press) {
+        self.scope.with_app(|app| match hover_path_target(app, self.state, at.x, at.y, cx.mods.shift, press) {
             Some(PathClick::Area { .. }) => Cursor::from(PaintedCursor::type_on(false)),
             Some(PathClick::OnPath { .. }) => Cursor::from(PaintedCursor::type_on(true)),
             // The Vertical Type tool's I-beam lies on its side inside a dotted box, over text too; the
             // Vertical Type Mask tool's has no box (#12063).
             None if app.ui.tool == crate::state::Tool::VerticalType => Cursor::from(PaintedCursor::strokes(super::vertical_cursor::rings())),
             None if app.ui.tool.is_vertical_type() => Cursor::System(CursorIcon::VerticalText),
+            None if app.ui.tool == crate::state::Tool::Type && starts_new_text(app, self.state, at.x, at.y, cx.mods.shift) => {
+                Cursor::from(PaintedCursor::strokes(new_text_rings()))
+            }
             None => Cursor::System(CursorIcon::Text),
         })
     }
@@ -539,3 +607,7 @@ mod new_text_active_style_tests;
 #[cfg(test)]
 #[path = "new_text_topmost_selected_tests.rs"]
 mod new_text_topmost_selected_tests;
+
+#[cfg(test)]
+#[path = "../../canvas/type_cursor_tests.rs"]
+mod type_cursor_tests;
