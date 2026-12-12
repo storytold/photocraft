@@ -615,7 +615,15 @@ fn video_frames_to_layers_takes_every_gif_frame() {
     let path = format!("{dir}/anim.gif");
     write_gif(&path, 8, 8, &[([255, 0, 0], 5), ([0, 255, 0], 5), ([0, 0, 255], 5), ([9, 9, 9], 5)]);
     let mut s = session();
-    let r = s.execute("file.import.videoFramesToLayers", json!({"path": path})).unwrap();
+    let command = "file.import.videoFramesToLayers";
+    let before = s.active().unwrap();
+    let (doc, history) = (before.doc.clone(), before.history.past_len());
+    let err = s.execute(command, json!({"path": &path, "frameSkip": 2})).unwrap_err().to_string();
+    assert!(err.contains("unknown parameter `frameSkip`") && err.contains("expected: path"), "{err}");
+    let after = s.active().unwrap();
+    assert!(std::sync::Arc::ptr_eq(&after.doc, &doc), "the refused import leaves the document intact");
+    assert_eq!(after.history.past_len(), history);
+    let r = s.execute(command, json!({"path": path})).unwrap();
     assert_eq!(r["layers"], 4);
     assert_eq!(r["warnings"].as_array().unwrap().len(), 0, "a whole file stays quiet");
 }
