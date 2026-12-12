@@ -7,9 +7,12 @@ use serde_json::{Value, json};
 
 use craft::behavior::geometry::CropBox;
 use craft::behavior::kurbo::{Rect, Size};
-use craft::draw::ui::crop::{CropBarWords, CropCommit, CropDocKey, CropDocument, CropEvent, CropFill, CropInput, CropOutput, CropSettings, CropTool};
+use craft::draw::ui::crop::{
+    CropBarWords, CropCommit, CropDocKey, CropDocument, CropEvent, CropFill, CropInput, CropLength, CropOutput, CropRatio, CropSettings, CropSizeFields,
+    CropTool, ResolutionUnit,
+};
 use craft::ui::canvas::ShieldColor;
-use craft::ui::runtime::env::{Env, Units};
+use craft::ui::runtime::env::{Env, UnitKind, Units};
 
 use crate::PhotocraftApp;
 use crate::state::Tool;
@@ -18,6 +21,18 @@ pub(crate) mod bar;
 
 #[cfg(test)]
 mod bitmap_straighten_tests;
+
+/// The `dialog` that an action playback paused at a Crop step names.
+pub const ACTION_CROP: &str = "crop";
+
+/// An action playback paused at an interactive Crop step until the user commits or cancels.
+#[derive(Clone, Copy, Debug)]
+pub(crate) struct PausedActionCrop {
+    pub(crate) token: u64,
+    pub(crate) doc: photocraft_doc::DocId,
+    /// Recorded frame waiting for the tool's first pass to bind its document key.
+    pub(crate) initial_frame: Option<CropBox>,
+}
 
 /// The crop host kept at `app.canvas_tools.crop`: the framework tool and nothing else.
 #[derive(Default)]
@@ -112,11 +127,170 @@ pub(crate) fn upright(app: &PhotocraftApp) -> bool {
     app.session.active().is_some() && !app.session.is_enabled("image.rotation.arbitrary")
 }
 
+/// Outcome of committing one crop: whether `image.crop` ran, and the paused action to resume after `tool.applied`.
+struct ApplyOutcome {
+    accepted: bool,
+    resume: Option<u64>,
+}
+
+/// Validates and opens the interactive Crop tool with a recorded `image.crop` step's box and options so a dialog-toggled
+/// action pauses for user adjustment. Returns the target document and recorded box so the caller can bind the paused token.
+pub(crate) fn open_for_action(app: &mut PhotocraftApp, params: &Value) -> Result<(photocraft_doc::DocId, CropBox), String> {
+    if app.paused_playbacks.crop.is_some() {
+        return Err("Crop is already open for another action".into());
+    }
+    if pending(app) {
+        return Err("Crop is already open".into());
+    }
+    if let Some(Err(why)) = photocraft_engine::commands::find("image.crop").map(|c| (c.enabled)(&app.session)) {
+        return Err(why);
+    }
+    let st = app.session.active().ok_or("No active document")?;
+    let doc_id = st.doc.id;
+    let doc_crop = document(app).ok_or("No active document")?;
+    let delete = match params.get("deleteCroppedPixels") {
+        None | Some(Value::Null) => true,
+        Some(Value::Bool(v)) => *v,
+        Some(v) => return Err(format!("`deleteCroppedPixels` must be true or false, not {v}")),
+    };
+    let content_aware = match params.get("contentAware") {
+        None | Some(Value::Null) => false,
+        Some(Value::Bool(v)) => *v,
+        Some(v) => return Err(format!("`contentAware` must be true or false, not {v}")),
+    };
+    let rect = action_crop_rect(params, &doc_crop)?;
+    let angle = action_crop_angle(params, doc_crop.upright)?;
+    let (ratio, size) = action_crop_target(params)?;
+
+    let opts = &mut app.ui.tool_options.crop;
+    opts.delete_pixels = delete;
+    opts.fill = if content_aware { CropFill::ContentAware } else { CropFill::Background };
+    opts.ratio = ratio;
+    opts.ratio_fields = [0.0, 0.0];
+    opts.size = size;
+
+    crate::tool_memory::select(app, Tool::Crop);
+    app.canvas_tools.crop.tool = CropTool::new();
+    app.ctx().request_repaint();
+    Ok((doc_id, CropBox::new(rect, angle)))
+}
+
+fn action_crop_rect(params: &Value, doc: &CropDocument) -> Result<Rect, String> {
+    const MAX_SIDE: f64 = 300_000.0;
+    let given = ["x", "y", "width", "height"].into_iter().any(|k| params.get(k).is_some_and(|v| !v.is_null()));
+    let num = |k: &str| params.get(k).and_then(Value::as_f64).filter(|v| v.is_finite());
+    if !given {
+        return Ok(doc.selection.unwrap_or_else(|| doc.canvas()));
+    }
+    let (Some(x), Some(y), Some(w), Some(h)) = (num("x"), num("y"), num("width"), num("height")) else {
+        return Err("`x`, `y`, `width` and `height` go together: pass all four as numbers of pixels, with `width` and `height` rounding to at least 1".into());
+    };
+    if w.round() < 1.0 || h.round() < 1.0 || w > MAX_SIDE || h > MAX_SIDE {
+        return Err("`width` and `height` must be positive pixel lengths within the canvas limit".into());
+    }
+    Ok(Rect::new(x, y, x + w, y + h))
+}
+
+fn action_crop_angle(params: &Value, is_upright: bool) -> Result<f64, String> {
+    let Some(v) = params.get("angle").filter(|v| !v.is_null()) else { return Ok(0.0) };
+    let a = v.as_f64().filter(|a| a.is_finite() && a.abs() <= 360.0).ok_or("`angle` must be a finite number of degrees within ±360")?;
+    if is_upright {
+        return Ok(0.0);
+    }
+    let a = a.rem_euclid(360.0);
+    let a = if a > 180.0 { a - 360.0 } else { a };
+    Ok(if a.abs() >= 1e-9 { a } else { 0.0 })
+}
+
+fn action_crop_target(params: &Value) -> Result<(CropRatio, CropSizeFields), String> {
+    const MAX_SIDE: f64 = 300_000.0;
+    const MAX_RES: f64 = 10_000.0;
+    let side = |k: &str| -> Result<Option<f64>, String> {
+        match params.get(k) {
+            None | Some(Value::Null) => Ok(None),
+            Some(v) => v
+                .as_f64()
+                .filter(|n| n.is_finite() && n.fract() == 0.0 && (1.0..=MAX_SIDE).contains(n))
+                .map(Some)
+                .ok_or_else(|| format!("`{k}` = {v} must be a whole number of pixels from 1 to {MAX_SIDE}")),
+        }
+    };
+    let size_pair = match (side("targetWidth")?, side("targetHeight")?) {
+        (Some(w), Some(h)) => Some((w, h)),
+        (None, None) => None,
+        _ => return Err("`targetWidth` and `targetHeight` go together".into()),
+    };
+    let resolution = match params.get("resolution") {
+        None | Some(Value::Null) => None,
+        Some(v) => v
+            .as_f64()
+            .filter(|r| r.is_finite() && (1.0..=MAX_RES).contains(r))
+            .map(Some)
+            .ok_or_else(|| format!("`resolution` = {v} must be a number of pixels per inch from 1 to {MAX_RES}"))?,
+    };
+    if let Some((w, h)) = size_pair {
+        let mut fields = CropSizeFields::default();
+        fields.width = Some(CropLength::new(w, UnitKind::Pixels));
+        fields.height = Some(CropLength::new(h, UnitKind::Pixels));
+        if let Some(r) = resolution {
+            fields.resolution = format_resolution(r);
+            fields.resolution_unit = ResolutionUnit::PixelsPerInch;
+        }
+        Ok((CropRatio::Size, fields))
+    } else if let Some(r) = resolution {
+        let mut fields = CropSizeFields::default();
+        fields.resolution = format_resolution(r);
+        fields.resolution_unit = ResolutionUnit::PixelsPerInch;
+        Ok((CropRatio::Size, fields))
+    } else {
+        Ok((CropRatio::Free, CropSizeFields::default()))
+    }
+}
+
+fn format_resolution(r: f64) -> String {
+    let s = format!("{r:.3}");
+    s.trim_end_matches('0').trim_end_matches('.').to_owned()
+}
+
+/// Loads the recorded action crop frame into `tool` once the canvas pass (or an early call) is ready for it.
+fn load_initial_action_frame(app: &mut PhotocraftApp, tool: &mut CropTool) -> bool {
+    let active = app.session.active().map(|st| st.doc.id);
+    let Some(paused) = app.paused_playbacks.crop.as_mut() else { return false };
+    if active != Some(paused.doc) {
+        return false;
+    }
+    let Some(frame) = paused.initial_frame.take() else { return false };
+    tool.crop_to(frame).is_some()
+}
+
+fn ensure_action_frame_loaded(app: &mut PhotocraftApp) {
+    if app.paused_playbacks.crop.is_some_and(|c| c.initial_frame.is_some()) {
+        let mut tool = std::mem::take(&mut app.canvas_tools.crop.tool);
+        load_initial_action_frame(app, &mut tool);
+        app.canvas_tools.crop.tool = tool;
+    }
+}
+
+/// Resumes a paused action whose interactive Crop step committed inside `canvas::tools::run`, once `canvas_tools` is back.
+pub(crate) fn drain_action_resume(app: &mut PhotocraftApp) {
+    if let Some(token) = app.paused_playbacks.pending_crop_resume.take() {
+        let _ = crate::actions::resume(app, token);
+    }
+}
+
 /// Maps what a canvas pass reported and acknowledges the crop on the tool that emitted it.
 pub(crate) fn finish(app: &mut PhotocraftApp, tool: &mut CropTool, output: CropOutput) {
+    let discarded = output.events.iter().any(|e| matches!(e, CropEvent::Discard(_)));
+    if !discarded && load_initial_action_frame(app, tool) {
+        app.ctx().request_repaint();
+    }
     for event in output.events {
         if let CropEvent::Apply(commit) = event {
-            tool.applied(apply_commit(app, &commit));
+            let outcome = apply_commit(app, &commit);
+            tool.applied(outcome.accepted);
+            if let Some(token) = outcome.resume {
+                app.paused_playbacks.pending_crop_resume = Some(token);
+            }
         } else {
             handle_event(app, event);
         }
@@ -126,40 +300,77 @@ pub(crate) fn finish(app: &mut PhotocraftApp, tool: &mut CropTool, output: CropO
 /// Runs once per pass: while another tool is current, a drawn frame is cropped as leaving the tool does, and the view
 /// is upright after it.
 pub(crate) fn each_pass(app: &mut PhotocraftApp) {
+    if let Some(paused) = app.paused_playbacks.crop
+        && app.session.active().map(|st| st.doc.id) != Some(paused.doc)
+    {
+        app.paused_playbacks.crop = None;
+        app.canvas_tools.crop.tool = CropTool::new();
+        crate::actions::fail_crop_doc_changed(app, paused.token);
+        return;
+    }
     if app.ui.tool == Tool::Crop {
         return;
     }
     let Some(document) = document(app) else { return };
     let keeps_pending = app.stylus.tool_before_eraser == Some(Tool::Crop);
+    if !keeps_pending {
+        ensure_action_frame_loaded(app);
+    }
     let (settings, units) = (settings(app), units(app));
     let event = app.canvas_tools.crop.tool.leave(&settings, &document, &units, keeps_pending);
     // The tool drives the view only while it is picked: the view a default-mode crop turned goes upright with the
     // commit leaving the tool makes, accepted or refused, as Enter's does (#16330).
     let commits = matches!(event, Some(CropEvent::Apply(_)));
-    handle_event(app, event);
+    let accepted = handle_event(app, event);
     if commits {
         upright_view(app, document.key);
+        if !accepted && let Some(paused) = app.paused_playbacks.crop.take() {
+            crate::actions::abandoned(app, paused.token);
+        }
+    } else if !keeps_pending && let Some(paused) = app.paused_playbacks.crop.take() {
+        crate::actions::stopped(app, paused.token);
     }
 }
 
 /// The one commit: the menus, the bar, the task bar and the canvas menu call it. True when the document was cropped.
 pub(crate) fn apply(app: &mut PhotocraftApp) -> bool {
+    if let Some(paused) = app.paused_playbacks.crop
+        && app.session.active().map(|st| st.doc.id) != Some(paused.doc)
+    {
+        app.paused_playbacks.crop = None;
+        app.canvas_tools.crop.tool = CropTool::new();
+        crate::actions::fail_crop_doc_changed(app, paused.token);
+        return false;
+    }
     let Some(document) = document(app) else { return false };
+    ensure_action_frame_loaded(app);
     let (settings, units) = (settings(app), units(app));
     let event = app.canvas_tools.crop.tool.apply(&settings, &document, &units);
-    let event = event.or_else(|| default_trim_frame(app).map(|frame| CropEvent::Apply(CropCommit::new(frame, &settings, &document, &units))));
+    let event = event
+        .or_else(|| default_trim_frame(app).map(|frame| CropEvent::Apply(CropCommit::new(frame, &settings, &document, &units))))
+        .or_else(|| app.paused_playbacks.crop.and_then(|_| frame(app)).map(|frame| CropEvent::Apply(CropCommit::new(frame, &settings, &document, &units))));
     handle_event(app, event)
 }
 
 /// Drops the pending frame (Esc, the cancel button).
 pub(crate) fn discard(app: &mut PhotocraftApp) {
     let event = app.canvas_tools.crop.tool.discard();
-    handle_event(app, event);
+    if event.is_some() {
+        handle_event(app, event);
+    } else if let Some(paused) = app.paused_playbacks.crop.take() {
+        app.canvas_tools.crop.tool = CropTool::new();
+        if app.session.active().map(|st| st.doc.id) == Some(paused.doc) {
+            crate::actions::stopped(app, paused.token);
+        } else {
+            crate::actions::fail_crop_doc_changed(app, paused.token);
+        }
+    }
 }
 
 /// Reset: the default frame again.
 pub(crate) fn reset(app: &mut PhotocraftApp) {
     let Some(document) = document(app) else { return };
+    ensure_action_frame_loaded(app);
     let (settings, units) = (settings(app), units(app));
     let event = app.canvas_tools.crop.tool.reset_frame(&settings, &document, &units);
     handle_event(app, event);
@@ -168,6 +379,7 @@ pub(crate) fn reset(app: &mut PhotocraftApp) {
 /// Fits the frame to the options after the ratio or W × H × Resolution changed; `editing` while a ratio field is scrubbed.
 pub(crate) fn refit(app: &mut PhotocraftApp, editing: bool) {
     let Some(document) = document(app) else { return };
+    ensure_action_frame_loaded(app);
     let (settings, units) = (settings(app), units(app));
     let event = app.canvas_tools.crop.tool.refit(&settings, &document, &units, editing);
     handle_event(app, event);
@@ -185,12 +397,22 @@ pub(crate) fn toggle_straighten(app: &mut PhotocraftApp) {
 pub(super) fn handle_event(app: &mut PhotocraftApp, event: impl Into<Option<CropEvent>>) -> bool {
     match event.into() {
         Some(CropEvent::Apply(commit)) => {
-            let accepted = apply_commit(app, &commit);
-            app.canvas_tools.crop.tool.applied(accepted);
-            accepted
+            let outcome = apply_commit(app, &commit);
+            app.canvas_tools.crop.tool.applied(outcome.accepted);
+            if let Some(token) = outcome.resume {
+                let _ = crate::actions::resume(app, token);
+            }
+            outcome.accepted
         }
         Some(CropEvent::Discard(key)) => {
             upright_view(app, key);
+            if let Some(paused) = app.paused_playbacks.crop.take() {
+                if app.session.active().map(|st| st.doc.id) == Some(paused.doc) {
+                    crate::actions::stopped(app, paused.token);
+                } else {
+                    crate::actions::fail_crop_doc_changed(app, paused.token);
+                }
+            }
             false
         }
         Some(CropEvent::Settings(mut settings)) => {
@@ -207,8 +429,8 @@ pub(super) fn handle_event(app: &mut PhotocraftApp, event: impl Into<Option<Crop
     }
 }
 
-/// Runs `image.crop` for `commit` and returns whether the document accepted it.
-fn apply_commit(app: &mut PhotocraftApp, commit: &CropCommit) -> bool {
+/// Runs `image.crop` for `commit` and returns whether the document accepted it (plus any paused action to resume).
+fn apply_commit(app: &mut PhotocraftApp, commit: &CropCommit) -> ApplyOutcome {
     let rect = commit.frame.rect;
     let px = |v: f64| v.round().max(1.0) as u64;
     let mut params = json!({
@@ -229,17 +451,31 @@ fn apply_commit(app: &mut PhotocraftApp, commit: &CropCommit) -> bool {
             params["resolution"] = json!(resolution);
         }
     }
-    match app.run("image.crop", params) {
+    let (result, resume) = if let Some(paused) = app.paused_playbacks.crop {
+        if app.session.active().map(|st| st.doc.id) != Some(paused.doc) {
+            app.paused_playbacks.crop = None;
+            crate::actions::fail_crop_doc_changed(app, paused.token);
+            return ApplyOutcome { accepted: false, resume: None };
+        }
+        let r = crate::actions::run_crop_step(app, paused.token, params);
+        if r.is_ok() {
+            app.paused_playbacks.crop = None;
+        }
+        (r, Some(paused.token))
+    } else {
+        (app.run("image.crop", params), None)
+    };
+    match result {
         Ok(_) => {
             if let Some(view) = app.session.active_index().and_then(|i| app.ui.views.get_mut(i)) {
                 view.place(craft::ui::canvas::ViewCommands::FitOnScreen);
             }
-            true
+            ApplyOutcome { accepted: true, resume }
         }
         Err(error) => {
             app.ui.status = error;
             app.ui.status_error = true;
-            false
+            ApplyOutcome { accepted: false, resume: None }
         }
     }
 }
@@ -259,7 +495,7 @@ fn upright_view(app: &mut PhotocraftApp, key: CropDocKey) {
 
 /// A crop is pending: a frame was drawn, moved, resized, turned or keyed, not just the untouched default one.
 pub fn pending(app: &PhotocraftApp) -> bool {
-    app.ui.tool == Tool::Crop && app.canvas_tools.crop.tool.session().pending()
+    app.ui.tool == Tool::Crop && (app.canvas_tools.crop.tool.session().pending() || app.paused_playbacks.crop.is_some())
 }
 
 /// A pending crop in default mode: the document shows the Crop Preview layer in place of its layers, as Photoshop
@@ -365,9 +601,9 @@ fn frame_on_document(session: &craft::draw::ui::crop::CropSession, doc: photocra
     session.frame()
 }
 
-/// The frame after the last pass.
+/// The frame after the last pass (or the recorded frame waiting for the first pass of a paused action Crop step).
 pub fn frame(app: &PhotocraftApp) -> Option<CropBox> {
-    app.canvas_tools.crop.tool.frame()
+    app.paused_playbacks.crop.and_then(|c| c.initial_frame).or_else(|| app.canvas_tools.crop.tool.frame())
 }
 
 /// The canvas shows the pixels past its edges under the shield. Default mode only: in Classic Mode the frame lies over

@@ -872,6 +872,7 @@ pub(crate) fn run(app: &mut PhotocraftApp, ui: &egui::Ui, host: CanvasHost, out:
         tools.last_response = Some(response.clone());
     }
     app.canvas_tools = tools;
+    crate::crop_ui::drain_action_resume(app);
     response
 }
 
