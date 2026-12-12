@@ -981,6 +981,8 @@ pub(super) mod filter_preview_worker;
 pub(crate) mod find_replace_ui;
 pub(crate) mod format_prompts;
 pub mod gallery_ui;
+#[cfg(test)]
+mod gaussian_blur_fraction_tests;
 pub(crate) mod grayscale_mode_prompt;
 #[cfg(test)]
 mod grayscale_mode_prompt_tests;
