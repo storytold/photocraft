@@ -627,9 +627,10 @@ fn composite_layer_effects_with<A: BufferAlloc>(layer: &Layer, clipped: &[Layer]
 }
 
 /// The coverage-mixing gamma of a layer: the text blending gamma
-/// ([`psblend::set_text_gamma`], Photoshop's default 1.45) for type layers, else 1.
+/// ([`psblend::set_text_gamma`], Photoshop's default 1.45) for native-rendered type,
+/// else 1. Imported authoritative text pixels retain their source's raster blending.
 pub fn text_gamma(layer: &Layer) -> f32 {
-    if matches!(layer.content, LayerContent::Text(_)) { psblend::text_gamma() } else { 1.0 }
+    if matches!(&layer.content, LayerContent::Text(text) if !text.cache_uses_raster_blending) { psblend::text_gamma() } else { 1.0 }
 }
 
 /// Unmasked shape fill, vector stroke and shared mask values.
@@ -641,6 +642,8 @@ pub fn split_layer_fill(layer: &Layer) -> bool {
     layer.fill_opacity < 1.0
         && (layer.fill_opacity <= 0.0 || !psblend::fill_is_special(layer.blend))
         && matches!(&layer.content, LayerContent::Shape(s) if s.stroke.is_some())
+        // A saved whole-shape appearance has raster coverage, not a separately redrawable fill.
+        && crate::uses_vector_effects(layer)
 }
 
 fn merge_shape_stroke(content: &mut Buffer, stroke: &Buffer, mask: &Option<Vec<f32>>, fill: f32) {

@@ -46,7 +46,8 @@ pub fn read_file_limited(path: &Path, max: u64) -> io::Result<Vec<u8>> {
 /// reading the rest. It refuses what [`read_file`] refuses: anything but a regular file, and a file over
 /// [`MAX_OPEN_BYTES`].
 pub fn read_head(path: &Path, max: u64) -> io::Result<(Vec<u8>, u64)> {
-    let (f, len) = open_regular(path)?;
+    let (f, metadata) = open_regular_file(path)?;
+    let len = metadata.len();
     if len > MAX_OPEN_BYTES {
         return Err(too_large(MAX_OPEN_BYTES));
     }
@@ -57,12 +58,14 @@ pub fn read_head(path: &Path, max: u64) -> io::Result<(Vec<u8>, u64)> {
 
 /// [`read_file_with`] with a chosen total limit (tests use small ones).
 fn read_path(path: &Path, chunk: usize, max: u64) -> io::Result<Vec<u8>> {
-    let (mut f, len) = open_regular(path)?;
+    let (mut f, metadata) = open_regular_file(path)?;
+    let len = metadata.len();
     read_all_with(&mut f, len, chunk, max)
 }
 
-/// Opens the regular file at `path` without blocking on anything else, with its length.
-fn open_regular(path: &Path) -> io::Result<(std::fs::File, u64)> {
+/// Open a regular file without blocking on a Unix FIFO before its type can be checked.
+/// Callers can stream from the validated handle without allocating the whole source.
+pub fn open_regular_file(path: &Path) -> io::Result<(std::fs::File, std::fs::Metadata)> {
     #[cfg(unix)]
     let (f, metadata) = {
         use rustix::fs::{Mode, OFlags, open};
@@ -84,7 +87,7 @@ fn open_regular(path: &Path) -> io::Result<(std::fs::File, u64)> {
         }
         (f, metadata)
     };
-    Ok((f, metadata.len()))
+    Ok((f, metadata))
 }
 
 /// Read `reader` to its end in reads of at most [`READ_CHUNK`] bytes, for an already open file
