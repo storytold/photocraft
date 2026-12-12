@@ -413,7 +413,7 @@ fn detection_errors_keep_the_original_probe_and_its_backend_decision() {
         for filtered in [vec![INTEL], vec![NVIDIA], vec![]] {
             let calls = Cell::new(0);
             let selected = windows_auto_backends(&auto, Os::Windows, || {
-                dx12_vendors_after_scan(scan, || {
+                dx12_vendors_after_scan(scan.clone(), || {
                     calls.set(calls.get() + 1);
                     filtered.clone()
                 })
