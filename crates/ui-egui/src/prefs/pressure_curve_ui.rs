@@ -7,7 +7,7 @@ use std::cell::Cell;
 use craft::behavior::{EditEvent, EditEvents, Mixed};
 use craft::imaging::ui::curve::{Curve, CurveEditor};
 use craft::ui::buttons::Button;
-use craft::ui::contract::{Bind, BodyCx, Show as _, ShowContainer as _};
+use craft::ui::contract::{Bind, BodyCx, Props as _, Show as _, ShowContainer as _, Tooltip, TooltipSpec};
 use craft::ui::layout_components::Row;
 use photocraft_engine::prefs::PressureCurve;
 
@@ -33,6 +33,11 @@ fn unit_points(curve: &Curve) -> Vec<[f32; 2]> {
 /// editor proposed; the returned events are the pass's edit in unit points: a drag's begin, update and commit, and a
 /// preset click as one `Set`, so a caller files a curve drag under one history key.
 pub fn editor(ui: &mut egui::Ui, label: &str, points: &mut Vec<[f32; 2]>) -> EditEvents<Vec<[f32; 2]>> {
+    editor_with_tooltips(ui, label, points, [None, None, None, None])
+}
+
+/// Tools preferences add explanations to the graph and its presets; the other curve editors keep their own tips.
+pub(crate) fn editor_with_tooltips(ui: &mut egui::Ui, label: &str, points: &mut Vec<[f32; 2]>, tips: [Option<TooltipSpec>; 4]) -> EditEvents<Vec<[f32; 2]>> {
     let start: Vec<[f32; 2]> = if points.len() < 2 { PRESETS[0].1.to_vec() } else { points.clone() };
     let mut curve = Curve::smooth(start.iter().map(|p| [p[0] * LEVELS, p[1] * LEVELS]).collect());
     let preset = Cell::new(None);
@@ -43,13 +48,26 @@ pub fn editor(ui: &mut egui::Ui, label: &str, points: &mut Vec<[f32; 2]>) -> Edi
         .between(|ui: &mut egui::Ui, _: &mut BodyCx<'_>| {
             Row::new().show(ui, |ui, _| {
                 for (at, (name, _)) in PRESETS.iter().enumerate() {
-                    if Button::new(tl!(name)).show(ui).clicked() {
+                    let mut button = Button::new(tl!(name));
+                    if let Some(Some(tip)) = tips.get(at.saturating_add(1)) {
+                        button = button.tooltip(tip.clone());
+                    }
+                    if button.show(ui).clicked() {
                         preset.set(Some(at));
                     }
                 }
             });
         })
         .show(ui);
+    if let Some(Some(tip)) = tips.first() {
+        // CurveEditor reports the graph's response, excluding its host's preset row. The graph's
+        // parts own hover, so use the standard surface-tip seam rather than overlaying an input target.
+        let graph = &out.edit.response;
+        let at = ui.ctx().pointer_hover_pos().filter(|_| ui.rect_contains_pointer(graph.rect));
+        let pressed = ui.input(|input| input.pointer.any_down());
+        let tip: Tooltip = tip.clone().into();
+        craft::ui::contract::tooltip::at_pointer(ui, graph.id, Some(&tip), at, pressed);
+    }
     let mut events = out.edit.events.map(|curve| unit_points(&curve));
     if let Some(at) = preset.get() {
         events = EditEvents::new();
