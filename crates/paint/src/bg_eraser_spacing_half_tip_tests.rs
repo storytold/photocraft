@@ -12,6 +12,9 @@ use crate::{BrushSettings, Dab, Stroke, StrokePoint, dabs, dabs_with};
 fn brush(size: f32, spacing: f32, roundness: f32, angle: f32) -> BrushSettings {
     let mut brush = BrushSettings { size, spacing, roundness, angle, hardness: 1.0, ..BrushSettings::default() };
     brush.smoothing.amount = 0.0;
+    // The stamps follow the input's own corners: Smoothing's corner rounding would bend them (and
+    // overshoot a short leg), which these tests about the nominal grid do not measure.
+    brush.smoothing.enabled = false;
     brush
 }
 
