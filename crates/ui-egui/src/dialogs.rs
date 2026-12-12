@@ -575,6 +575,7 @@ pub(crate) const PROMPTS: &[PromptRow] = &[
     grayscale_mode_prompt::answer,
     preset_group_prompt::answer,
     crate::panels::preset_browser::answer_tool_preset_delete,
+    crate::panels::preset_browser::answer_tool_preset_conversion,
     crate::panels::preset_panels::new_tool_preset::answer,
     open_prompt::answer_prompt,
     alerts::answer,

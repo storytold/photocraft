@@ -905,6 +905,8 @@ pub fn finish_custom_shape(app: &mut PhotocraftApp, rect: [f64; 4], keep: bool, 
 
 // ------------------------------------------------------------------ Tool Presets
 
+const CONVERT_ALL_TOOL_PRESETS: &str = "tool.presets.convertAll";
+
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash, craft::ui::contract::CommandSet)]
 #[command(prefix = "toolPresetsPanel")]
 enum ToolPresetsMenu {
@@ -916,6 +918,10 @@ enum ToolPresetsMenu {
     ShowAll,
     #[command(label = "Show Current Tool Presets")]
     ShowCurrent,
+    #[command(label = "Sort by Tool")]
+    SortByTool,
+    #[command(label = "Convert All to Brush Presets…")]
+    ConvertAll,
     #[command(label = "Reset Tool")]
     ResetTool,
     #[command(label = "Reset All Tools")]
@@ -931,6 +937,9 @@ const TOOL_PRESETS_MENU: &[Option<ToolPresetsMenu>] = &[
     None,
     Some(ToolPresetsMenu::ShowAll),
     Some(ToolPresetsMenu::ShowCurrent),
+    Some(ToolPresetsMenu::SortByTool),
+    None,
+    Some(ToolPresetsMenu::ConvertAll),
     None,
     Some(ToolPresetsMenu::ResetTool),
     Some(ToolPresetsMenu::ResetAll),
@@ -957,8 +966,10 @@ fn has_selected_tool_preset(app: &PhotocraftApp) -> bool {
 pub(crate) fn tool_presets_source_states(app: &PhotocraftApp, name: &'static str) -> Arc<crate::app::framework::SourceStates> {
     let only = current_tool_only(app);
     let selected = has_selected_tool_preset(app);
+    let sorted = app.session.presets().tool_presets_sorted;
+    let convertible = app.session.is_enabled(CONVERT_ALL_TOOL_PRESETS);
     let lang = crate::i18n::current();
-    crate::app::framework::derived_states(app, name, &(only, selected, lang.code()), || {
+    crate::app::framework::derived_states(app, name, &(only, selected, sorted, convertible, lang.code()), || {
         TOOL_PRESETS_MENU
             .iter()
             .flatten()
@@ -968,6 +979,8 @@ pub(crate) fn tool_presets_source_states(app: &PhotocraftApp, name: &'static str
                     ToolPresetsMenu::Delete => CommandState::new().enabled(selected).title(tl!("Delete Tool Preset")),
                     ToolPresetsMenu::ShowAll => CommandState::new().checked(!only).title(tl!("Show All Tool Presets")),
                     ToolPresetsMenu::ShowCurrent => CommandState::new().checked(only).title(tl!("Show Current Tool Presets")),
+                    ToolPresetsMenu::SortByTool => CommandState::new().checked(sorted).title(tl!("Sort by Tool")),
+                    ToolPresetsMenu::ConvertAll => CommandState::new().enabled(convertible).title(tl!("Convert All to Brush Presets…")),
                     ToolPresetsMenu::ResetTool => CommandState::new().title(tl!("Reset Tool")),
                     ToolPresetsMenu::ResetAll => CommandState::new().title(tl!("Reset All Tools")),
                     ToolPresetsMenu::Manager => CommandState::new().title(tl!("Preset Manager…")),
@@ -990,6 +1003,10 @@ pub(crate) fn tool_presets_run(app: &mut PhotocraftApp, ctx: &egui::Context, com
             app.ui.status_error = true;
         }
         ToolPresetsMenu::ShowAll | ToolPresetsMenu::ShowCurrent => remember_current_tool_only(app, command == ToolPresetsMenu::ShowCurrent),
+        ToolPresetsMenu::SortByTool => {
+            let _ = run(app, "tool.presets.sortByTool", json!({}));
+        }
+        ToolPresetsMenu::ConvertAll => ask_convert_all_tool_presets(app),
         ToolPresetsMenu::ResetTool | ToolPresetsMenu::ResetAll | ToolPresetsMenu::Manager => {
             let id = match command {
                 ToolPresetsMenu::ResetTool => "tool.reset",
@@ -1054,6 +1071,37 @@ pub(super) fn tool_preset_rows(presets: &&[(String, String)], _: &Env) -> Vec<Pr
             .tooltip(name.clone())
         })
         .collect()
+}
+
+struct PendingToolPresetConversion;
+
+fn ask_convert_all_tool_presets(app: &mut PhotocraftApp) {
+    if !app.session.is_enabled(CONVERT_ALL_TOOL_PRESETS) {
+        crate::dialogs::alerts::report_error(app, tl!("There are no tool presets that can be converted to brush presets."));
+        return;
+    }
+    let prompt = StandardPrompt::custom(tl!("Convert the compatible tool presets to brush presets?").to_owned())
+        .title(tl!("Convert All to Brush Presets").to_owned())
+        .button(PromptChoice::Proceed, tl!("OK").to_owned())
+        .button(PromptChoice::Cancel, tl!("Cancel").to_owned())
+        .tag(PendingToolPresetConversion);
+    if crate::dialogs::alerts::open_prompt(app, prompt).is_err() {
+        crate::dialogs::alerts::report_error(app, tl!("Answer the open question first, then convert the tool presets again."));
+    }
+}
+
+/// Convert in the engine's current Tool Presets list order, then reveal the Brushes panel.
+pub(crate) fn answer_tool_preset_conversion(app: &mut PhotocraftApp, _ctx: &egui::Context, answer: &mut PromptAnswer) -> bool {
+    if answer.take_tag::<PendingToolPresetConversion>().is_none() {
+        return false;
+    }
+    if answer.choice == PromptChoice::Proceed
+        && run(app, CONVERT_ALL_TOOL_PRESETS, json!({})).is_some()
+        && let Err(error) = crate::panels::panel_docking::show_panel(app, "brushes", Some(true))
+    {
+        crate::dialogs::alerts::report_error(app, error);
+    }
+    true
 }
 
 struct PendingToolPresetDelete(ToolPreset);
