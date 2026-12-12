@@ -17,6 +17,24 @@ pub enum FillMode {
     Behind,
 }
 
+/// Dithering for the painted gradient's source colors.
+#[derive(Clone, Copy, PartialEq)]
+pub enum GradientDither {
+    Off,
+    On,
+    /// Dither between the original colour stops and keep the clamped areas exact.
+    RampOnly {
+        start: f32,
+        end: f32,
+    },
+}
+
+impl From<bool> for GradientDither {
+    fn from(enabled: bool) -> Self {
+        if enabled { Self::On } else { Self::Off }
+    }
+}
+
 /// Gradient tool shape.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize, Default)]
 #[serde(rename_all = "camelCase")]
@@ -212,7 +230,7 @@ pub fn paint_gradient(
     reverse: bool,
     opacity: f32,
     mode: FillMode,
-    dither: bool,
+    dither: impl Into<GradientDither>,
     selection: Option<&Surface>,
     lock_transparency: bool,
 ) {
@@ -222,11 +240,11 @@ pub fn paint_gradient(
     let fmt = s.format();
     let smooth_16 =
         fmt.sample == photocraft_color::SampleType::U16 && matches!(fmt.mode, photocraft_color::ColorMode::Rgb | photocraft_color::ColorMode::Grayscale);
-    let dither = dither && !smooth_16;
+    let dither = if smooth_16 { GradientDither::Off } else { dither.into() };
     let hard_mix_rgb8 = mode == FillMode::Blend(BlendMode::HardMix)
         && fmt.mode == photocraft_color::ColorMode::Rgb
         && fmt.sample == photocraft_color::SampleType::U8
-        && !dither;
+        && dither == GradientDither::Off;
     // 32-bit RGB keeps the blend's values outside 0..1 (#18661).
     let float_rgb = fmt.sample == photocraft_color::SampleType::F32 && fmt.mode == photocraft_color::ColorMode::Rgb;
     composite_area(
@@ -237,8 +255,14 @@ pub fn paint_gradient(
         |x, y| {
             // Sampled one pixel up and left of the pixel centre, where the reference application samples (#12018).
             let t = tool_gradient_t(shape, from, to, x as f32 - 0.5, y as f32 - 0.5);
-            let mut c = sample_stops(stops, if reverse { 1.0 - t } else { t });
-            if dither {
+            let t = if reverse { 1.0 - t } else { t };
+            let mut c = sample_stops(stops, t);
+            let dither_here = match dither {
+                GradientDither::Off => false,
+                GradientDither::On => true,
+                GradientDither::RampOnly { start, end } => t > start && t < end,
+            };
+            if dither_here {
                 // One quantisation step of monochromatic noise breaks 8-bit banding without speckle.
                 let n = (photocraft_color::dither_noise(x, y) - 0.5) / 255.0;
                 for ch in c.iter_mut().take(3) {
