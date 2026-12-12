@@ -366,6 +366,8 @@ mod fill_layer_mode_tests;
 #[cfg(test)]
 mod group_layers_starts_open_tests;
 #[cfg(test)]
+mod group_modes_gray_lab16_tests;
+#[cfg(test)]
 mod locked_group_child_message_tests;
 #[cfg(test)]
 mod new_layer_name_counter_tests;
