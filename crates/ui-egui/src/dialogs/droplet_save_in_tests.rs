@@ -58,7 +58,7 @@ fn choose_shows_the_saved_path_without_an_editable_field() {
     use egui::accesskit::Role;
     use egui::vec2;
     use egui_kittest::Harness;
-    use egui_kittest::kittest::{NodeT, Queryable};
+    use egui_kittest::kittest::Queryable;
 
     fn contains_text(shape: &egui::Shape, text: &str) -> bool {
         match shape {
