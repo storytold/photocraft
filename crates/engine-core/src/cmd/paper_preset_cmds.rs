@@ -206,6 +206,23 @@ mod tests {
         let mut after = crate::session();
         after.load_prefs_json(&restored.prefs_to_json()).unwrap();
         assert!(after.presets().paper_presets.is_empty(), "a deleted preset stays deleted after a relaunch");
+
+        // Restoring a settings file written before paper presets existed leaves none, rather than keeping the session's.
+        let mut older: Value = serde_json::from_str(&s.prefs_to_json()).unwrap();
+        fn drop_key(v: &mut Value, key: &str) {
+            match v {
+                Value::Object(m) => {
+                    m.remove(key);
+                    m.values_mut().for_each(|v| drop_key(v, key));
+                }
+                Value::Array(a) => a.iter_mut().for_each(|v| drop_key(v, key)),
+                _ => {}
+            }
+        }
+        drop_key(&mut older, "paper_presets");
+        assert!(!s.presets().paper_presets.is_empty());
+        s.load_prefs_json(&older.to_string()).unwrap();
+        assert!(s.presets().paper_presets.is_empty(), "a file without paper presets restores none");
     }
 
     #[test]

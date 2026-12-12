@@ -286,6 +286,8 @@ impl PresetsExt for Session {
         st.swatches = b.swatches.clone();
         // The file can't hold the null that selects the Default curve: no key selects it here.
         st.curves_preset = None;
+        // A settings file without paper presets (one written before they existed) has none.
+        st.paper_presets = Vec::new();
         self.load_presets_json(v);
     }
     fn load_presets_json(&mut self, v: Value) {
