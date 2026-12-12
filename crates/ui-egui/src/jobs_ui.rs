@@ -523,6 +523,7 @@ fn finish_save(app: &mut PhotocraftApp, ctx: &egui::Context, save: SaveJob, labe
         JobOutcome::Failed(err) => {
             // Don't close the window over the error.
             app.jobs.close_after_saves = false;
+            crate::dialogs::save_all::failed(app, save.doc, &err);
             notices::error(app, crate::i18n::fmt(tl!("Save failed: {error}"), &[("error", &err)]));
         }
         JobOutcome::Cancelled => {

@@ -83,6 +83,9 @@ pub fn take(app: &mut PhotocraftApp, ctx: &egui::Context) {
         DialogResult::Ok(FormatOptions::Dds(options)) if matches!(save.format, ParkedFormat::Dds) => dds_options_ui::finish(app, ctx, save, options),
         _ => canceled(app),
     }
+    // Save All's own turn came earlier in this pass: a save of its run that the answer just wrote
+    // leaves a recording now, before anything else can save.
+    crate::dialogs::save_all::note_current_save(app);
 }
 
 /// The save was canceled: nothing is written.
