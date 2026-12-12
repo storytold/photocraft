@@ -13,7 +13,7 @@
 //! - In Indexed Color, Remove background, Select Subject and Free Transform are greyed.
 //! - With two or more layers or a group selected, no bar is shown.
 //! - On the Background layer, Free Transform is greyed.
-//! - On a smart object or a locked layer, Remove background is greyed: it takes unlocked pixel layers.
+//! - On a locked layer, Remove background is greyed: it takes unlocked pixel or smart object layers.
 
 use craft::behavior::IconId;
 use craft::behavior::kurbo::Point;
@@ -80,8 +80,8 @@ pub fn eligible(app: &PhotocraftApp) -> bool {
     wanted(app)
 }
 
-/// Whether Remove background can run: not in Indexed Color, nor on a layer the command refuses (a smart
-/// object, a locked layer).
+/// Whether Remove background can run: not in Indexed Color, nor on a layer the command refuses (such as
+/// a locked layer or unsupported layer kind).
 fn can_remove_background(app: &PhotocraftApp) -> bool {
     app.session.active().is_some_and(|st| st.doc.mode != photocraft_doc::ColorMode::Indexed) && crate::menus::is_enabled(app, "layer.removeBackground")
 }
@@ -335,7 +335,7 @@ mod tests {
         assert!(eligible(&app), "indexed color image layer is eligible for task bar");
     }
 
-    /// Remove background is enabled only where the command runs: not on a smart object or a locked layer.
+    /// Remove background is enabled only where the command runs: unlocked pixel or smart object layers, not locked layers.
     #[test]
     fn remove_background_is_enabled_only_where_the_command_takes_the_layer() {
         let mut app = app_with_doc();
@@ -345,8 +345,11 @@ mod tests {
         assert!(!can_remove_background(&app), "a locked layer");
 
         let mut smart = app_with_image();
-        assert!(!can_remove_background(&smart), "a smart object");
-        assert!(smart.run("layer.removeBackground", json!({})).is_err(), "the command refuses it as well");
+        assert!(can_remove_background(&smart), "an unlocked smart object");
+        let smart_layer = smart.session.active().unwrap().active_layer.unwrap().0;
+        smart.session.execute("layer.setProps", json!({"layer": smart_layer, "locks": {"all": true}})).unwrap();
+        assert!(!can_remove_background(&smart), "a locked smart object");
+        assert!(smart.run("layer.removeBackground", json!({})).is_err(), "the command refuses a locked smart object");
     }
 
     #[test]
