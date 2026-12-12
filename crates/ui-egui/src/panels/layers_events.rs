@@ -370,7 +370,7 @@ fn map_event(app: &mut PhotocraftApp, ctx: &egui::Context, event: LayersEvent<La
                         }
                     }
                 }
-                LayersFooterButton::NewLayer if !layers.is_empty() => actions.push(("layer.duplicate".into(), layer_params())),
+                LayersFooterButton::NewLayer if !layers.is_empty() => new_layer_drop(&layers, selection, mods.alt, actions),
                 LayersFooterButton::NewGroup if !layers.is_empty() => actions.push(("layer.groupLayers".into(), layer_params())),
                 _ => {}
             }
@@ -382,6 +382,25 @@ fn map_event(app: &mut PhotocraftApp, ctx: &egui::Context, event: LayersEvent<La
         LayersEvent::Menu { target, command, .. } => menu_pick(app, ctx, &target, &command, actions),
         _ => {}
     }
+}
+
+/// Rows dropped on New Layer duplicate at once; with ⌥ they ask with the Duplicate Layer dialog, as Layer ›
+/// Duplicate Layer… does (#14614). A row outside the selection goes alone: with ⌥ it is selected first, so the dialog
+/// is for it, except outside a multi-selection, which is not measured and still duplicates at once.
+fn new_layer_drop(layers: &[LayerId], selection: &[LayerId], alt: bool, actions: &mut Vec<Action>) {
+    let alone = match layers {
+        [id] if !selection.contains(id) => Some(*id),
+        _ => None,
+    };
+    if !alt || (alone.is_some() && selection.len() > 1) {
+        let params = alone.map_or_else(|| json!({}), |id| json!({"layer": id.0}));
+        actions.push(("layer.duplicate".into(), params));
+        return;
+    }
+    if let Some(id) = alone {
+        actions.push(("layer.select".into(), json!({"layer": id.0})));
+    }
+    actions.push(("layer.duplicate".into(), Value::Null));
 }
 
 /// A click that selected `l` alone: the thumbnail it landed on becomes the target, as the old
@@ -859,6 +878,10 @@ pub(crate) fn run_actions(app: &mut PhotocraftApp, ctx: &egui::Context, actions:
         }
     }
 }
+
+#[cfg(test)]
+#[path = "layer_alt_drag_duplicate_tests.rs"]
+mod layer_alt_drag_duplicate_tests;
 
 #[cfg(test)]
 #[path = "layers_vector_mask_click_tests.rs"]

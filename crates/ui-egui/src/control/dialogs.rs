@@ -351,6 +351,15 @@ fn script_answer_refused(app: &PhotocraftApp, id: DialogId) -> Option<String> {
 /// engine command or a shell one such as `file.save`). Automation is judged for it when the dialog is confirmed.
 pub(crate) fn hosted_command(app: &PhotocraftApp, id: DialogId) -> Option<(String, Value)> {
     let key = key_of(app, id)?;
+    // Merge to HDR Pro's source dialog is no command, but its OK reads the files it lists (#14013): it is judged as
+    // the merge it collects the sources for, with those files as `paths`.
+    if key == crate::dialogs::hdr_sources_dialog::KEY {
+        use crate::dialogs::hdr_sources_dialog as sources;
+        let fields = fields_of(app, id);
+        let paths = fields.get(sources::FILES).cloned().unwrap_or_else(|| json!([]));
+        let align = fields.get(sources::ALIGN).cloned().unwrap_or(Value::Bool(true));
+        return Some((sources::COMMAND.to_owned(), json!({"paths": paths, "useOpenDocuments": false, "align": align})));
+    }
     (host(app).get_by_id::<craft::ui::patterns::form_dialogs::HostedParamDialog>(id).is_some() && crate::menus::is_live(&key)).then(|| {
         let params = crate::dialogs::filter_dialog::with_exr_parts_source(app, &key, fields_of(app, id));
         (key, params)
