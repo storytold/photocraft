@@ -55,3 +55,30 @@ fn a_mask_target_in_a_bitmap_document_keeps_painting_the_gradient() {
     result.unwrap_or_else(|e| panic!("a mask target is not refused: {e}"));
     assert_eq!(s.active().unwrap().history.past_len(), steps + 1, "the mask took the gradient as one History state");
 }
+
+/// The refusal runs as the command is admitted, before a moved floating selection drops: the piece
+/// still floats and no Move step is added.
+#[test]
+fn a_refused_bitmap_gradient_leaves_a_floating_selection_floating() {
+    let mut s = crate::session();
+    s.add_document(Document::with_background("t", Size::new(64, 32), ColorMode::Bitmap, SampleType::U8, Color::WHITE), None);
+    s.execute("select.rect", json!({"x": 4, "y": 4, "width": 8, "height": 8})).unwrap();
+    s.execute("select.float", json!({"dx": 4, "dy": 0})).unwrap();
+    let steps = s.active().unwrap().history.past_len();
+    let err = s.execute("paint.gradient", json!({"from": [0, 16], "to": [64, 16], "colors": ["#000000", "#ffffff"]})).unwrap_err().to_string();
+    assert_eq!(err, GRADIENT_BITMAP_ERROR);
+    assert!(s.active().unwrap().floating.is_some(), "the piece still floats");
+    assert_eq!(s.active().unwrap().history.past_len(), steps, "no Move step");
+}
+
+/// The Bitmap refusal is the Classic gradient's: Gradient mode (`"classic": false`) is not measured
+/// in a Bitmap document and keeps painting.
+#[test]
+fn a_gradient_mode_call_in_a_bitmap_document_keeps_painting() {
+    let mut s = crate::session();
+    s.add_document(Document::with_background("t", Size::new(64, 32), ColorMode::Bitmap, SampleType::U8, Color::WHITE), None);
+    let steps = s.active().unwrap().history.past_len();
+    let params = json!({"from": [0, 16], "to": [64, 16], "colors": ["#000000", "#ffffff"], "classic": false});
+    s.execute("paint.gradient", params).unwrap_or_else(|e| panic!("Gradient mode is not refused: {e}"));
+    assert_eq!(s.active().unwrap().history.past_len(), steps + 1, "painted one History state");
+}
