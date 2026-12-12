@@ -355,6 +355,26 @@ fn the_held_live_stroke_draws_what_its_command_replays() {
     assert_eq!(rgb_at(&replay, 30, 20), [committed; 3], "and so is a replay of the same command");
 }
 
+/// A mouse hold's points carry no pen pressure (the marker at index 8 is 0): the command reads them
+/// as the live stroke pushed them, so the commit still takes the preview's pixels.
+#[test]
+fn a_mouse_hold_without_pen_pressure_still_commits_the_preview() {
+    let mut s = grey();
+    airbrush(&mut s, true);
+    let mut live = LiveDab::begin(&s, "paint.dodge", &dodge(&held_points(0), 50.0)).unwrap();
+    for k in 1..=3u32 {
+        let mut p = StrokePoint::new(30.0, 20.0, 1.0);
+        p.time = f64::from(k) * 100.0;
+        p.pressure_present = false;
+        live.push(&[p]).unwrap();
+    }
+    s.offer_live_dab(live).unwrap();
+    let mut points = held_points(0);
+    points.extend((1..=3).map(|k| json!([30.0, 20.0, 1.0, 0.0, 0.0, 0.0, f64::from(k) * 100.0, 1.0, 0.0])));
+    let r = s.execute("paint.dodge", dodge(&points, 50.0)).unwrap();
+    assert_eq!(r.get("fromLive").and_then(Value::as_bool), Some(true), "the commit took the preview's pixels");
+}
+
 #[test]
 fn one_dodge_history_state_per_held_stroke() {
     for on in [true, false] {

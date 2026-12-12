@@ -184,6 +184,11 @@ fn parse_brush_timed(s: &Session, p: &Value, cmd: &str, timed: bool) -> Result<(
             if timed {
                 sp.time = a.get(6).and_then(Value::as_f64).unwrap_or(0.0);
             }
+            // The pressure-presence marker `dab_points` writes, as `paint.stroke` reads it: a mouse
+            // hold's repeats keep the Brush Pose pressure here as in the live stroke.
+            if let Some(present) = a.get(8).and_then(Value::as_f64) {
+                sp.pressure_present = present == 1.0;
+            }
             Some(sp)
         })
         .collect();
