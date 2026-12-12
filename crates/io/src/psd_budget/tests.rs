@@ -107,16 +107,34 @@ fn a_custom_limit_is_fatal_for_interactive_and_headless_imports() {
 
 #[test]
 fn accepted_off_canvas_pixels_and_depths_are_preserved() {
+    let rect = photocraft_geom::Rect::new(-8, -8, 32, 24);
+    // The fixture's Wide layer is hidden, so the composite cannot verify its off-canvas samples.
+    let wide_samples = |doc: &photocraft_doc::Document| {
+        let surface = doc.layers.iter().find(|layer| layer.name == "Wide").and_then(|layer| layer.surface()).expect("fixture's wide raster layer");
+        surface.read_region(photocraft_geom::Rect::new(-8, 5, 0, 7))
+    };
     for depth in [8, 16, 32] {
+        // The fixture generator uses the same layers and samples for every lossless compression.
+        let raw = testgen::layered(Version::Psd, ColorMode::Rgb, depth, Compression::Raw);
+        let (reference, _) = crate::psd_to_document(&raw);
+        assert_eq!(reference.depth, crate::pixels::sample_for_depth(depth));
+        let expected = photocraft_compose::render(&reference, rect);
+        let expected_wide = wide_samples(&reference);
+        assert!(expected_wide.chunks_exact(4).any(|pixel| pixel[3] > 0.0), "{depth}-bit reference must contain off-canvas pixels");
         for compression in Compression::ALL {
-            let file = testgen::layered(Version::Psd, ColorMode::Rgb, depth, compression);
-            assert!(check(&file, DEFAULT_PSD_IMPORT_PIXEL_BYTES).is_ok());
-            let (doc, _) = crate::psd_to_document(&file);
-            assert_eq!(doc.depth, crate::pixels::sample_for_depth(depth));
+            let compressed;
+            let file = if compression == Compression::Raw {
+                &raw
+            } else {
+                compressed = testgen::layered(Version::Psd, ColorMode::Rgb, depth, compression);
+                &compressed
+            };
+            assert!(check(file, DEFAULT_PSD_IMPORT_PIXEL_BYTES).is_ok(), "{depth}-bit {compression:?}");
             let bytes = file.to_bytes().unwrap();
             let opened = crate::import("small.psd", &bytes).unwrap().document;
-            let rect = photocraft_geom::Rect::new(-8, -8, 32, 24);
-            assert_eq!(photocraft_compose::render(&opened, rect), photocraft_compose::render(&doc, rect));
+            assert_eq!(opened.depth, reference.depth, "{depth}-bit {compression:?}");
+            assert_eq!(photocraft_compose::render(&opened, rect), expected, "{depth}-bit {compression:?}");
+            assert_eq!(wide_samples(&opened), expected_wide, "{depth}-bit {compression:?}: hidden off-canvas pixels");
         }
     }
 }
