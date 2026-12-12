@@ -102,6 +102,33 @@ fn several_layers_use_unfiltered_pixels_for_each_smart_object() {
     assert!(cached_alpha(&app, blue, [44, 20]) < 0.95);
 }
 
+/// A Frame press over several filtered Smart Objects renders every source unfiltered: with workers
+/// it waits for one, as the command does, rather than compositing them on the UI thread.
+#[cfg(not(target_arch = "wasm32"))]
+#[test]
+fn a_frame_press_over_several_filtered_layers_prepares_on_a_worker() {
+    let mut app = app_with_square(80, Rect::new(8, 12, 26, 36));
+    let red = convert_and_blur(&mut app);
+    app.session.execute("layer.new.layer", json!({})).unwrap();
+    app.session
+        .edit("paint", |doc, active| {
+            doc.layer_mut(active.unwrap()).unwrap().surface_mut().unwrap().fill_rect(Rect::new(44, 12, 62, 36), &[0.0, 0.0, 1.0, 1.0]);
+            Ok(())
+        })
+        .unwrap();
+    convert_and_blur(&mut app);
+    app.session.execute("layer.select", json!({"layer": red.0, "mode": "add"})).unwrap();
+    app.background_jobs = true;
+    app.ui.tool = crate::state::Tool::Frame;
+    let ctx = app.ctx().clone();
+    super::super::begin_from_frame(&mut app, &ctx).unwrap();
+    assert!(app.transform_preparing.is_some(), "the unfiltered sources are composited on a worker");
+    assert!(app.ui.transform.is_none() && !app.ui.frame_tool.auto_transform, "no box during the press, so none commits on release");
+    super::land_jobs(&mut app);
+    assert!(app.ui.transform.is_some(), "the box opens when the worker lands");
+    cancel(&mut app);
+}
+
 #[test]
 fn several_layers_with_empty_filtered_caches_open_on_their_sources() {
     let mut app = app_with_square(80, Rect::new(8, 12, 26, 36));

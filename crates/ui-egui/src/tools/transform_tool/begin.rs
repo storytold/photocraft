@@ -436,8 +436,11 @@ fn begin_several(app: &mut PhotocraftApp, ctx: &egui::Context, doc: Arc<Document
             prepare_several(&source, ids, top, b, session, max_side, canceled).map(|prepared| prepared.with_authorization(authorize))
         })
     };
-    // Filtered pixels can cover far less than the source, even no pixels at all.
-    if filtered && entry == Entry::Command && app.background_jobs {
+    // Filtered pixels can cover far less than the source, even no pixels at all. Every source
+    // renders unfiltered (`Several::shown`), so a Frame press waits for the worker too rather than
+    // compositing them on the UI thread; its box then needs an explicit commit (`begin_from_frame`).
+    // Handles keep their pending preview, unless there is no frame to open the box on yet.
+    if filtered && (entry != Entry::Controls || b.is_empty()) && app.background_jobs {
         return prepare_command(app, doc, transform, prepare);
     }
     if b.is_empty() {
