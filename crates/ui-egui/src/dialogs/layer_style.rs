@@ -69,6 +69,8 @@ mod picker_canvas_sample_tests;
 mod satin_canvas_drag_tests;
 #[cfg(test)]
 mod satin_ranges_tests;
+#[cfg(test)]
+mod saved_pattern_preview_tests;
 
 /// The Styles preset gallery page id.
 pub const STYLES_PAGE: &str = "styles";
@@ -1290,13 +1292,32 @@ pub(crate) fn canvas_key(app: &PhotocraftApp) -> Option<u64> {
     preview_source(app, app.session.active_index()?).map(|(_, _, key)| key)
 }
 
+/// `session`'s pattern library with every saved pattern `style` names read in full. The library holds a saved pattern
+/// as a small preview and reads its pixels from the preset store when it is used (`pattern_cmds::full`); a scratch
+/// session has no preset store, so it can't (#23536).
+fn scratch_patterns(session: &Session, style: &LayerStyle) -> PatternLibrary {
+    let mut library = session.patterns.clone();
+    let keys = style.effects.iter().flat_map(|effect| effect.params.0.values()).filter_map(|value| match value {
+        StyleValue::Text(key) => Some(key.as_str()),
+        _ => None,
+    });
+    for key in keys {
+        let Some(at) = library.items.iter().position(|p| library.stored.contains_key(&p.id) && (p.id == key || p.name == key)) else { continue };
+        if let Ok(full) = photocraft_engine::pattern_cmds::full(session, &library.items[at]) {
+            library.stored.remove(&full.id);
+            library.items[at] = full;
+        }
+    }
+    library
+}
+
 /// The active document with `style` applied, run on a scratch session (no history).
 fn build_preview(app: &PhotocraftApp, style: &LayerStyle, layer: LayerId) -> Result<Document, String> {
     let st = app.session.active().ok_or("no active document")?;
     let light = f64::from(st.doc.global_light.angle);
     let applied = pattern_anchor(&st.doc, layer).map(|anchor| relinked(style, anchor));
     let mut s = Session::new();
-    s.patterns = app.session.patterns.clone();
+    s.patterns = scratch_patterns(&app.session, applied.as_ref().unwrap_or(style));
     s.add_document((*st.doc).clone(), None);
     apply(applied.as_ref().unwrap_or(style), layer, Some(light), |id, p| s.execute(id, p).map_err(|e| e.to_string()))?;
     s.active().map(|d| (*d.doc).clone()).ok_or_else(|| "no preview document".into())
