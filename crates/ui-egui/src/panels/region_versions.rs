@@ -101,7 +101,8 @@ fn options_bar_of(app: &PhotocraftApp, transform: Option<u64>) -> u64 {
     // the workspace switcher's menu the workspaces and the current one (the New and Delete dialogs change them without
     // a command).
     let set = &app.workspaces.set;
-    let right_end = (app.ui.palette.open, &set.current, set.saved.iter().map(|w| (&w.id, &w.name)).collect::<Vec<_>>());
+    let right_end =
+        (app.ui.palette.open, super::panel_docking::learn::is_open(app.ctx()), &set.current, set.saved.iter().map(|w| (&w.id, &w.name)).collect::<Vec<_>>());
     version(app, (bar_view(app), sessions, shown, brush(app), colours(app), gesture, paths, right_end, app.session.prefs().workspace.narrow_options_bar()))
 }
 

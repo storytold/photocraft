@@ -105,6 +105,7 @@ pub fn options_bar(app: &mut PhotocraftApp, ui: &mut egui::Ui) {
     let ending = ending(app, tool);
     // The bar's right end stays for every tool. It reads only copies of the app's state: the body holds the app.
     let searching = app.ui.palette.open;
+    let learn_open = super::panel_docking::learn::is_open(app.ctx());
     let workspaces = crate::workspace_ui::switcher_entries(&app.workspaces.set);
     let mut ends = Vec::new();
     let mut bar = Bar::new(tl!("Options").to_owned(), BarKind::Options);
@@ -120,7 +121,7 @@ pub fn options_bar(app: &mut PhotocraftApp, ui: &mut egui::Ui) {
         if crate::export_dialog::share_supported() {
             share_button(ui, share_enabled, &mut share_clicked);
         }
-        right_end(ui, searching, &workspaces, &mut ends);
+        right_end(ui, searching, learn_open, &workspaces, &mut ends);
     });
     // The bar's dropdowns take the wheel without a click; its number fields only once clicked into, and then over the
     // bar's body (not its leading or trailing group, which lie outside the scope's area) but not over the canvas
@@ -136,6 +137,7 @@ pub fn options_bar(app: &mut PhotocraftApp, ui: &mut egui::Ui) {
     for end in ends {
         match end {
             RightEnd::Search => run_menu_command(app, ui.ctx(), "edit.search"),
+            RightEnd::Learn => super::panel_docking::learn::set_open(app.ctx(), !learn_open),
             RightEnd::Workspace(pick) => run_menu_command(app, ui.ctx(), &pick.command()),
         }
     }
@@ -146,13 +148,15 @@ pub fn options_bar(app: &mut PhotocraftApp, ui: &mut egui::Ui) {
 enum RightEnd {
     /// The Search button was clicked.
     Search,
+    /// The Learn button was clicked.
+    Learn,
     /// A row of the workspace switcher's menu was picked.
     Workspace(crate::workspace_ui::SwitcherPick),
 }
 
-/// The bar's right end: the Search button, which opens and closes the search Edit › Search opens, then the workspace
+/// The bar's right end: the Search button, which opens and closes the search Edit › Search opens, then Learn and the workspace
 /// switcher, whose menu runs the Window › Workspace commands (`workspaces` are its rows).
-fn right_end(ui: &mut egui::Ui, searching: bool, workspaces: &[Entry<crate::workspace_ui::SwitcherPick>], ends: &mut Vec<RightEnd>) {
+fn right_end(ui: &mut egui::Ui, searching: bool, learn_open: bool, workspaces: &[Entry<crate::workspace_ui::SwitcherPick>], ends: &mut Vec<RightEnd>) {
     let mut send = |end: RightEnd| {
         if !ends.contains(&end) {
             ends.push(end);
@@ -162,6 +166,11 @@ fn right_end(ui: &mut egui::Ui, searching: bool, workspaces: &[Entry<crate::work
     let search = IconButton::new(IconId::new("search")).label(tip.to_owned()).tooltip(tip).selected(searching).show(ui);
     if search.clicked() {
         send(RightEnd::Search);
+    }
+    let learn = super::panel_docking::learn::bulb();
+    let tip = tl!("Explore starter tutorials");
+    if ToggleButton::new(tip, Bind::given(learn_open)).icon(learn).icon_only().tooltip(tip.to_owned()).show(ui).value().is_some() {
+        send(RightEnd::Learn);
     }
     // One button with its arrow: a press on either opens the menu.
     let tip = tl!("Choose a Workspace");
