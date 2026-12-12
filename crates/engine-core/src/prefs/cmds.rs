@@ -15,6 +15,7 @@ pub const WARNING_DIALOG_KEYS: &[&str] = &[
     "edit.freeTransform.smartFilters",
     "notes.delete.confirmation",
     "contentAwareMove.noPixelsSelected",
+    "layer.blankVideo.noPixelsSelected",
     "contentAwareFill.customSampling",
     "quickMask.noPixelsSelected",
     "ellipseMarquee.noPixelsSelected",
@@ -28,7 +29,13 @@ pub const WARNING_DIALOG_KEYS: &[&str] = &[
     "layer.vectorMask.trash",
     "layer.vectorMask.replace",
     "smartObject.editContents.hint",
+    "layer.smartObjects.convertToLayers.smartFilters",
+    "findReplaceHidden",
+    "findReplaceLocked",
+    "findReplaceEnd",
     "symmetry.unsupportedTool",
+    "toolPresets.new.brushPreset",
+    "image.mode.grayscale.discard",
 ];
 /// A restored warning starts with its checkbox checked the first time the dialog is shown.
 pub const WARNING_DIALOG_RESTORED: &str = "checkByDefault";
@@ -428,7 +435,7 @@ pub fn specs() -> Vec<CommandSpec> {
             "Keyboard Shortcuts…",
             ["Edit"],
             Some("Cmd+Alt+Shift+K"),
-            r##"{"set":{"<command id>|tools.temporary.hand|zoomIn|zoomOut":"Cmd+Shift+X"|""(remove)|null(default)}?,"alternates":{"<command id>":["F3",…]|[](none)|null(default)}?,"reset":true|["<id>",…]?,"removeConflicts":bool=true,"allowUnknown":bool=false (bind ids that are not registered commands, such as actions.play:<name>),"filter":str?,"list":bool=false,"importKys":"<.kys XML>"|{"path":".kys"}?,"useSet":"<name>"|""(defaults)?,"saveSet":"<name>"?,"deleteSet":"<name>"?,"sets":{"<name>":{"shortcuts":{…},"alternateShortcuts":{…}}}?,"activeSet":"<name>"|""?,"exportKys":true|{"path":".kys"}?,"summarize":true|{"mac":bool,"path":".html"}?} (with a path the file is written and the reply has kysPath/htmlPath instead of kys/html)"##,
+            r##"{"set":{"<command id>|tools.temporary.hand|zoomIn|zoomOut":"Cmd+Shift+X"|""(remove)|null(default)}?,"alternates":{"<command id>":["F3",…]|[](none)|null(default)}?,"reset":true|["<id>",…]?,"removeConflicts":bool=true,"allowUnknown":bool=false (bind ids that are not registered commands, such as actions.play:<name>),"checkMenuKeys":bool=true (false skips the rule that a menu command's key in `set`, `alternates` or `sets` holds Ctrl/Cmd or an F-key; the Keyboard Shortcuts dialog checks each key as it is typed and sends false with its OK, so keys from an imported .kys keep their handling),"filter":str?,"list":bool=false,"importKys":"<.kys XML>"|{"path":".kys"}?,"useSet":"<name>"|""(defaults)?,"saveSet":"<name>"?,"deleteSet":"<name>"?,"sets":{"<name>":{"shortcuts":{…},"alternateShortcuts":{…}}}?,"activeSet":"<name>"|""?,"exportKys":true|{"path":".kys"}?,"summarize":true|{"mac":bool,"path":".html"}?} (with a path the file is written and the reply has kysPath/htmlPath instead of kys/html)"##,
             keyboard_shortcuts,
             true
         ),

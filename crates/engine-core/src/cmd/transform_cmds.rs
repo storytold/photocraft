@@ -1,6 +1,8 @@
 //! Edit › Free Transform / Transform: projective transforms of layers (and the selection).
 
-use photocraft_algo::transform::{Homography, Interp, WARP_REACH, warp_output_clipped, warp_output_size, warp_surface, warp_surface_with};
+use photocraft_algo::transform::{
+    Homography, Interp, WARP_REACH, warp_output_clipped, warp_output_size, warp_surface, warp_surface_in_canvas, warp_surface_in_canvas_with, warp_surface_with,
+};
 use photocraft_color::{ColorMode, PixelFormat, SampleType};
 use photocraft_doc::{Document, Layer, LayerContent, LayerId, Locks};
 use photocraft_geom::{Affine, Rect};
@@ -35,6 +37,12 @@ fn bad(msg: impl Into<String>) -> EngineError {
 /// selected pixels.
 pub fn moves_whole(layer: &Layer) -> bool {
     matches!(layer.content, LayerContent::Group(_) | LayerContent::Text(_) | LayerContent::Shape(_) | LayerContent::Smart(_))
+}
+
+/// Does a transform of `layer` move editable type: a type layer, or a group holding one at any
+/// depth? Type keeps its transform, which is affine, so Distort and Perspective refuse it (#6069).
+pub fn holds_type(layer: &Layer) -> bool {
+    matches!(layer.content, LayerContent::Text(_)) || layer.children().is_some_and(|children| children.iter().any(holds_type))
 }
 
 /// Does a transform of the layers `ids` take the selection outline along? Only when one of them
@@ -90,6 +98,12 @@ pub(crate) fn whole_layer_bounds(doc: &Document, layer: &Layer) -> Rect {
 /// Warp a surface whose pixels outside the content read as `default` (masks, selections):
 /// warp the content with alpha, then flatten back onto the default value.
 pub fn warp_gray(s: &Surface, h: &Homography, interp: Interp) -> Result<Surface> {
+    warp_gray_in(s, h, interp, None)
+}
+
+/// [`warp_gray`] whose downscale repeats `canvas`'s edge, when given, instead of fading to the
+/// default, as the pixels it masks do (Convert to Layers, #16932).
+fn warp_gray_in(s: &Surface, h: &Homography, interp: Interp, canvas: Option<Rect>) -> Result<Surface> {
     let default = s.default_pixel().first().copied().unwrap_or(0.0);
     let fmt = s.format();
     let src = s.content_bounds();
@@ -108,7 +122,10 @@ pub fn warp_gray(s: &Surface, h: &Homography, interp: Interp) -> Result<Surface>
         px.copy_from_slice(&[*g, 1.0]);
     }
     tmp.try_write_region(src, &lifted)?;
-    let w = warp_surface(&tmp, src, h, interp)?;
+    let w = match canvas {
+        Some(canvas) => warp_surface_in_canvas(&tmp, src, h, interp, canvas)?,
+        None => warp_surface(&tmp, src, h, interp)?,
+    };
     // Certify the actual bilinear output of an integral move of a proven rectangle.
     let preserve_proof = interp == Interp::Bilinear
         && matches!(h.0, [1.0, 0.0, dx, 0.0, 1.0, dy, 0.0, 0.0, 1.0] if dx.fract() == 0.0 && dy.fract() == 0.0)
@@ -457,6 +474,11 @@ fn check_layer_budget(doc_sel: Option<&Surface>, l: &Layer, h: &Homography) -> R
     while let Some((l, sel)) = stack.pop() {
         match &l.content {
             LayerContent::Group(g) => stack.extend(g.children.iter().map(|c| (c, None))),
+            LayerContent::Text(t) if crate::canvas_geom::keeps_own_pixels(t) => {
+                if let Some(c) = &t.cache {
+                    check_budget(c.content_bounds(), h, &format!("layer \"{}\"", l.name), c.format())?;
+                }
+            }
             LayerContent::Text(_) | LayerContent::Shape(_) => {}
             LayerContent::Smart(sm) => {
                 if let Some(c) = &sm.cache {
@@ -498,6 +520,13 @@ pub(crate) fn transform_layer(doc_sel: Option<&Surface>, group: Locks, l: &mut L
     transform_layer_with(doc_sel, group, l, h, affine, interp, &Interrupt::NONE)
 }
 
+/// [`transform_layer`] of a smart object's unpacked contents, whose canvas is `canvas`: a pixel
+/// layer that reaches the canvas edge keeps it when shrunk, as the smart object's render does.
+pub(crate) fn transform_layer_in_canvas(l: &mut Layer, h: &Homography, affine: Option<Affine>, interp: Interp, canvas: Rect) -> Result<()> {
+    check_layer_budget(None, l, h)?;
+    apply_transform(None, Locks::default(), l, h, affine, LayerInterpolation { canvas: Some(canvas), ..LayerInterpolation::uniform(interp) }, &Interrupt::NONE)
+}
+
 /// [`transform_layer`] with progress and cancellation for the pixel warp (the slow part on a
 /// large layer, #1015).
 fn transform_layer_with(
@@ -519,19 +548,21 @@ fn transform_layer_with(
 struct LayerInterpolation {
     pixels: Interp,
     other: Interp,
+    smart_placement: Option<Interp>,
+    /// The canvas whose edge a pixel layer's downscale, and its linked mask's, repeats instead of
+    /// fading (Convert to Layers).
+    canvas: Option<Rect>,
 }
 
 impl LayerInterpolation {
     fn uniform(interp: Interp) -> Self {
-        Self { pixels: interp, other: interp }
+        Self { pixels: interp, other: interp, smart_placement: None, canvas: None }
     }
 
-    fn free_transform(doc: &Document, requested: Interp) -> Self {
-        if doc.mode == ColorMode::Rgb && doc.depth == SampleType::F32 && requested != Interp::Nearest {
-            Self { pixels: Interp::Bilinear, other: requested }
-        } else {
-            Self::uniform(requested)
-        }
+    fn free_transform(doc: &Document, requested: Option<Interp>) -> Self {
+        let other = requested.unwrap_or_default();
+        let pixels = if doc.mode == ColorMode::Rgb && doc.depth == SampleType::F32 && other != Interp::Nearest { Interp::Bilinear } else { other };
+        Self { pixels, other, smart_placement: requested, canvas: None }
     }
 }
 
@@ -581,6 +612,18 @@ fn apply_transform(
                 return Err(EngineError::Other("Distort and Perspective need rasterized type (Type › Rasterize Type Layer)".into()));
             };
             t.transform = a.mul(&t.transform);
+            // Without its font, a type layer keeps its look: Photoshop transforms the pixels it has
+            // (warning they may look fuzzy) instead of setting the text in a substitute (#7278).
+            if crate::canvas_geom::keeps_own_pixels(t) {
+                // Its saved record takes the change, not `t.transform`: import may have folded the
+                // record's `Txt2` frame into `t.transform`, and reopening applies that frame again.
+                // A record too short to hold a transform is rebuilt by `refresh_text`.
+                t.psd_raw = t.psd_raw.as_deref().and_then(|r| photocraft_text::psd::transform_tysh(r, &a)).map(std::sync::Arc::new);
+                if let Some(c) = &mut t.cache {
+                    let src = c.content_bounds();
+                    *c = warp_surface_with(c, src, h, interp.other, ctl)?.ok_or(EngineError::Cancelled)?;
+                }
+            }
         }
         LayerContent::Shape(sh) => match affine {
             Some(a) => crate::vector_cmds::transform_shape(sh, &a),
@@ -595,10 +638,14 @@ fn apply_transform(
                 Some(a) => crate::smart_cmds::transform_placement(sm, &a),
                 None => crate::smart_cmds::set_placement(sm, h.mul(&crate::smart_cmds::placement(sm))),
             }
-            // Fallback appearance for sources that can't be re-rendered.
+            if let Some(sampling) = interp.smart_placement {
+                sm.interpolation = Some(sampling);
+            }
+            // Keep the placement sampler when the cached image has to stand in for the source.
+            let sampling = sm.sampling();
             if let Some(c) = &mut sm.cache {
                 let src = c.content_bounds();
-                *c = warp_surface(c, src, h, interp.other)?;
+                *c = warp_surface(c, src, h, sampling)?;
             }
             if let Some(m) = &mut sm.filter_mask {
                 m.surface = warp_gray(&m.surface, h, interp.other)?;
@@ -620,7 +667,11 @@ fn apply_transform(
                     }
                     None => {
                         let src = surf.content_bounds();
-                        warp_surface_with(surf, src, h, pixel_interp, ctl)?.ok_or(EngineError::Cancelled)?
+                        match interp.canvas {
+                            Some(canvas) => warp_surface_in_canvas_with(surf, src, h, pixel_interp, canvas, ctl)?,
+                            None => warp_surface_with(surf, src, h, pixel_interp, ctl)?,
+                        }
+                        .ok_or(EngineError::Cancelled)?
                     }
                 };
             }
@@ -631,7 +682,7 @@ fn apply_transform(
     {
         m.surface = match mask_sel {
             Some(sel) => warp_gray_selected(&m.surface, sel, h, interp.pixels)?,
-            None => warp_gray(&m.surface, h, interp.pixels)?,
+            None => warp_gray_in(&m.surface, h, interp.pixels, interp.canvas)?,
         };
     }
     if let Some(vm) = l.vector_mask.as_mut()
@@ -715,12 +766,14 @@ pub(crate) fn transform_by_map(doc: &mut Document, id: LayerId, h: &Homography, 
     if let Some(l) = doc.layer_mut(id) {
         refresh_text(&snapshot, l);
     }
-    crate::smart_cmds::restore_unrendered(doc, taken, |c| warp_surface(c, c.content_bounds(), h, interp))?;
+    crate::smart_cmds::restore_unrendered(doc, taken, |c, sampling| warp_surface(c, c.content_bounds(), h, sampling))?;
     Ok(())
 }
 
 pub(crate) fn refresh_text(doc: &Document, l: &mut Layer) {
     match &mut l.content {
+        // Its pixels were transformed with it: only the saved type record follows.
+        LayerContent::Text(t) if crate::canvas_geom::keeps_own_pixels(t) => crate::type_cmds::refresh_record(doc, t),
         LayerContent::Text(t) => crate::type_cmds::refresh(doc, t),
         LayerContent::Shape(sh) => crate::vector_cmds::refresh_shape(doc, sh),
         LayerContent::Smart(_) => {
@@ -1010,7 +1063,7 @@ fn transform(s: &mut Session, p: &Value) -> Result<Value> {
     let m = h.0;
     let affine =
         (m[6].abs() < 1e-12 && m[7].abs() < 1e-12).then(|| Affine { m: [m[0] / m[8], m[3] / m[8], m[1] / m[8], m[4] / m[8], m[2] / m[8], m[5] / m[8]] });
-    let interp = Interp::parse(p.get("interpolation").and_then(Value::as_str).unwrap_or("bicubic"));
+    let interp = p.get("interpolation").and_then(Value::as_str).map(Interp::parse);
     let lone = lone.is_some();
     let layers: Vec<u64> = ids.iter().map(|id| id.0).collect();
     let p = p.clone();
@@ -1035,7 +1088,7 @@ fn transform_doc(
     lone: bool,
     h: &Homography,
     affine: Option<Affine>,
-    interp: Interp,
+    interp: Option<Interp>,
     ctl: &Interrupt,
 ) -> Result<()> {
     let sampling = LayerInterpolation::free_transform(doc, interp);
@@ -1096,7 +1149,7 @@ fn transform_doc(
                 refresh_text(&snapshot, l);
             }
         }
-        crate::smart_cmds::restore_unrendered(doc, taken, |c| warp_surface(c, c.content_bounds(), h, interp))?;
+        crate::smart_cmds::restore_unrendered(doc, taken, |c, sampling| warp_surface(c, c.content_bounds(), h, sampling))?;
         // The selection outline moves with the pixels; layers that move whole leave it.
         if let Some(sel) = doc.selection.as_ref().filter(|_| carries) {
             doc.selection = Some(warp_gray(sel, h, Interp::Bilinear)?).filter(|s| !s.content_bounds().is_empty());

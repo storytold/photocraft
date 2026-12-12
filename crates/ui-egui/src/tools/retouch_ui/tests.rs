@@ -259,7 +259,7 @@ fn dab_tools_send_their_bar_values() {
         dab_row("Sponge flow 100", Tool::Sponge, |o| o.sponge_flow = 100.0, "flow", Some(json!(100.0))),
         dab_row("Sponge stored 33.7", Tool::Sponge, |o| o.sponge_flow = 33.7, "flow", Some(json!(34.0))),
         dab_row("Smudge mode", Tool::Smudge, |o| o.smudge_mode = BlendMode::Darken, "mode", Some(json!(BlendMode::Darken.label()))),
-        dab_row("Blur has no mode", Tool::Blur, |_| {}, "mode", None),
+        dab_row("Blur mode", Tool::Blur, |o| o.blur_mode = BlendMode::Darken, "mode", Some(json!(BlendMode::Darken.label()))),
         dab_row("Sharpen has no mode", Tool::Sharpen, |_| {}, "mode", None),
         dab_row("Color Replacement mode", Tool::ColorReplacement, |o| o.cr_mode = "luminosity".into(), "mode", Some(json!("luminosity"))),
         dab_row("Color Replacement limits", Tool::ColorReplacement, |o| o.cr_limits = "findEdges".into(), "limits", Some(json!("findEdges"))),
@@ -342,11 +342,10 @@ fn paint_bucket_mode_reaches_the_fill() {
     assert!(px[0] > 0.98 && px[3] > 0.98, "filled behind: {px:?}");
 }
 
-/// Behind is greyed on the Background (#12531): a bucket click there turns it off, as the
-/// Brush's Clear is turned off (#11897), so the fill is sent with the blend mode and the
-/// stored option no longer names a mode the Background cannot use.
+/// #17738: a bucket click uses displayed Normal on the RGB/8 Background and keeps Behind
+/// stored for the next pixel layer.
 #[test]
-fn paint_bucket_behind_turns_off_on_the_background() {
+fn paint_bucket_behind_stays_stored_on_the_background() {
     let mut app = app();
     let background = app.session.active().unwrap().active_layer.unwrap();
     app.run("layer.new.layer", json!({})).unwrap();
@@ -356,7 +355,7 @@ fn paint_bucket_behind_turns_off_on_the_background() {
     let m = egui::Modifiers::NONE;
     tool_event(&mut app, ToolEvent::Down { x: 20.0, y: 20.0, pressure: 1.0 }, m);
     tool_event(&mut app, ToolEvent::Up { x: 20.0, y: 20.0 }, m);
-    assert!(!app.ui.tool_options.bucket_behind, "Behind turns off on the Background");
+    assert!(app.ui.tool_options.bucket_behind, "Behind stays stored on the Background");
     assert_eq!(app.session.journal.last().unwrap().1["mode"], "Normal");
 }
 
