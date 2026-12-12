@@ -90,6 +90,14 @@ pub(crate) fn portable(s: &Session, id: &str, mut params: Value, before: &Before
     {
         return serde_json::json!({"offset": offset});
     }
+    // The Liquify workspace captures its target when it opens, "pixels" included. A step on plain
+    // pixels records no target, so replay follows what the Channels or Layers panel targets then.
+    if id == "filter.liquify"
+        && params.get("target").is_some_and(|t| t.as_str() == Some("pixels"))
+        && let Some(object) = params.as_object_mut()
+    {
+        object.remove("target");
+    }
     let Some(doc) = before.doc.as_deref() else { return params };
     if id == crate::perspective_crop_cmds::CMD
         && s.recording.target.is_some()

@@ -893,3 +893,53 @@ fn the_preview_on_a_smart_object_follows_its_filter_mask() {
     }
     assert!(masked > 0 && shown_changed > 0, "masked {masked}, changed inside the mask {shown_changed}");
 }
+
+#[test]
+fn liquify_opened_on_composite_pixels_ignores_a_later_single_colour_target() {
+    let apply = |switch_channel| {
+        let mut app = app_with_layer();
+        let before = layer_pixels(&app);
+        open_ws(&mut app).unwrap();
+        sweep(&mut app, 35.0);
+        if switch_channel {
+            app.run("channel.target", json!({"channel": {"color": 0}})).unwrap();
+        }
+        ctl(&mut app, json!({"commit": true})).unwrap();
+        assert!(!is_open(&app));
+        let after = layer_pixels(&app);
+        assert!(
+            after.as_chunks::<4>().0.iter().zip(before.as_chunks::<4>().0).any(|(after, before)| after[2] != before[2]),
+            "the warp changes blue even when red is the only channel selected at OK"
+        );
+        after
+    };
+    assert_eq!(apply(true), apply(false), "OK uses the full composite target that the workspace opened on");
+}
+
+/// Switching to another layer's mask before OK does not redirect the captured pixel edit.
+#[test]
+fn liquify_commits_to_original_pixels_after_switching_to_another_layers_mask() {
+    let mut app = app_with_layer();
+    let original = app.session.active().unwrap().active_layer.unwrap();
+    app.run("layer.layerMask.revealAll", json!({})).unwrap();
+    app.run("layer.new.layer", json!({"name": "Other"})).unwrap();
+    let other = app.session.active().unwrap().active_layer.unwrap();
+    app.run("layer.layerMask.revealAll", json!({})).unwrap();
+    app.run("layer.select", json!({"layer": original.0})).unwrap();
+    app.run("channel.target", json!({"channel": "composite"})).unwrap();
+    app.ui.mask_target = false;
+    let before = app.session.active().unwrap().doc.clone();
+
+    open_ws(&mut app).unwrap();
+    sweep(&mut app, 35.0);
+    app.run("layer.select", json!({"layer": other.0})).unwrap();
+    app.ui.mask_target = true;
+    ctl(&mut app, json!({"commit": true})).unwrap();
+
+    let after = &app.session.active().unwrap().doc;
+    assert_ne!(after.layer(original).unwrap().surface(), before.layer(original).unwrap().surface());
+    assert!(after.layer(original).unwrap().mask == before.layer(original).unwrap().mask);
+    assert!(after.layer(other) == before.layer(other));
+    assert_eq!(app.session.active().unwrap().active_layer, Some(other));
+    assert!(!is_open(&app));
+}
