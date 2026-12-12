@@ -23,6 +23,7 @@ pub mod app_dirs;
 pub mod args;
 pub mod bridge;
 pub mod budgets;
+mod error_code;
 pub mod files;
 pub mod headless;
 pub mod live;
@@ -33,6 +34,7 @@ pub mod workspace;
 
 pub use bridge::BridgeClient;
 pub use headless::Headless;
+pub use photocraft_engine::error::AutomationErrorCode;
 pub use server::{Backend, PhotocraftMcp};
 pub use workspace::AuthorizedWorkspace;
 
@@ -45,6 +47,16 @@ pub use gpu::GpuRenderer;
 pub enum AutomationError {
     #[error("{0}")]
     BadRequest(String),
+    #[error("{0}")]
+    PathNotAuthorized(String),
+    #[error("{message}")]
+    PathNotAuthorizedWithPartial { message: String, partial_result: serde_json::Value },
+    #[error("I/O: {0}")]
+    FileNotFound(String),
+    #[error("{0}")]
+    BudgetExceeded(String),
+    #[error("cancelled; partial result: {0}")]
+    CancelledWithPartial(serde_json::Value),
     #[error("I/O: {0}")]
     Io(String),
     #[error(transparent)]
@@ -57,6 +69,14 @@ pub enum AutomationError {
     Bridge(String),
     #[error("app: {0}")]
     App(String),
+    #[error("app: {message}")]
+    ReportedApp {
+        code: AutomationErrorCode,
+        message: String,
+        reason: Option<String>,
+        memory: Option<Box<photocraft_engine::error::AutomationMemoryError>>,
+        partial_result: Option<serde_json::Value>,
+    },
     #[error("{0}")]
     Other(String),
 }

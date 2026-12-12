@@ -6,9 +6,10 @@
 use std::sync::mpsc::Receiver;
 
 use craft::automation::control::{ControlChannel, ControlRequest, ControlResponse};
-use craft::automation::screenshot::{DocumentId, settle_ms};
+use craft::automation::screenshot::{DocumentId, Finished, screenshot_reply, settle_ms};
 use craft::ui::runtime::motion;
 use craft::ui::runtime::windows::WindowHost;
+use photocraft_engine::error::AutomationErrorCode;
 
 use super::PhotocraftApp;
 
@@ -28,7 +29,7 @@ impl PhotocraftApp {
         // before any completed callback is collected.
         channel.captures.note_windows(&WindowHost::of(ctx), document);
         let finished = channel.captures.drain(motion::now(), document);
-        self.finish_captures(&mut channel, finished);
+        self.finish_captures(finished, None);
         let settle = settle_ms(ctx.global_style().animation_time);
         while let Some(req) = channel.next_request() {
             let reply = crate::control::handle(self, ctx, &req);
@@ -58,7 +59,7 @@ impl PhotocraftApp {
         let document = self.document_identity();
         let Some(mut channel) = self.control.take() else { return };
         let finished = channel.captures.issue(&WindowHost::of(ctx), motion::now(), document);
-        self.finish_captures(&mut channel, finished);
+        self.finish_captures(finished, None);
         self.control = Some(channel);
     }
 
@@ -75,12 +76,40 @@ impl PhotocraftApp {
 
     /// Reply to finished screenshots; a PNG with a path goes through the automation write
     /// authority.
-    fn finish_captures(&mut self, channel: &mut ControlChannel, finished: Vec<craft::automation::screenshot::Finished>) {
-        let services = &mut self.services;
-        channel.finish_captures(finished, &mut |path: &str, bytes: &[u8]| match services.automation_write.as_mut() {
-            Some(write) => write(path, bytes),
-            None => Err("automation write authority is not configured".into()),
-        });
+    fn finish_captures(&mut self, finished: Vec<Finished>, failure_code: Option<AutomationErrorCode>) {
+        for capture in finished {
+            let mut write_error = None;
+            let mut reply = match capture.result {
+                Ok(image) => screenshot_reply(capture.token, image, capture.region, capture.geometry, capture.path.as_deref(), &mut |path, bytes| {
+                    self.services
+                        .automation_write
+                        .as_mut()
+                        .ok_or_else(|| photocraft_engine::EngineError::Automation {
+                            code: AutomationErrorCode::PathNotAuthorized,
+                            message: "automation write authority is not configured".into(),
+                        })
+                        .and_then(|write| write(path, bytes))
+                        .map_err(|error| {
+                            let message = error.to_string();
+                            write_error = Some(error);
+                            message
+                        })
+                }),
+                Err(error) => {
+                    let mut reply = serde_json::json!({"ok": false, "error": error});
+                    if let Some(code) = failure_code {
+                        reply["errorCode"] = serde_json::json!(code);
+                    }
+                    reply
+                }
+            };
+            if let Some(error) = write_error {
+                error.insert_automation_fields(&mut reply);
+            }
+            if let Some(tx) = capture.reply {
+                let _ = tx.send(reply);
+            }
+        }
     }
 
     /// Answers the replies waiting on injected input once the window host has run it, or fails
@@ -122,12 +151,36 @@ impl PhotocraftApp {
     pub(super) fn close_control(&mut self) {
         let Some(mut channel) = self.control.take() else { return };
         let finished = channel.captures.cancel_all("the application is closing");
-        self.finish_captures(&mut channel, finished);
+        self.finish_captures(finished, Some(AutomationErrorCode::Cancelled));
     }
 
     /// The active document's identity at admission: a queued capture never applies to another
     /// document, and the revision makes a saved image attributable to a known state.
     pub(crate) fn document_identity(&self) -> Option<DocumentId> {
         self.session.active().map(|st| DocumentId::new(self.session.active_generation(), st.revision))
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use craft::automation::screenshot::{CaptureGeometry, ScreenshotRequest};
+
+    #[test]
+    fn closing_control_replies_to_a_pending_capture_as_cancelled() {
+        let (_requests, rx) = std::sync::mpsc::channel();
+        let mut app = PhotocraftApp::new(photocraft_engine::Session::new(), crate::Services::default()).with_control(rx);
+        let captures = &mut app.control.as_mut().unwrap().captures;
+        let viewport = egui::ViewportId::ROOT;
+        captures.note_geometry(viewport, CaptureGeometry::new([320.0, 240.0], 8192));
+        let (tx, reply) = std::sync::mpsc::channel();
+        captures.admit(ScreenshotRequest::new(1, viewport, tx), motion::now()).unwrap();
+
+        app.close_control();
+        assert_eq!(
+            reply.try_recv().unwrap(),
+            serde_json::json!({"ok": false, "error": "screenshot 1 cancelled: the application is closing", "errorCode": "cancelled"})
+        );
+        assert!(app.control.is_none());
     }
 }

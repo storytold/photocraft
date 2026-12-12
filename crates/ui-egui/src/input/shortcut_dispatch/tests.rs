@@ -958,7 +958,7 @@ fn delete_key_with_several_layers_selected() {
 fn denied_shortcut_assignment_leaves_bindings_unmodified() {
     let mut h = harness();
     add_action(&mut h, "Action", &[]);
-    h.state_mut().services.automation_command = Some(Box::new(|_, _| Err("denied shortcut edit".into())));
+    h.state_mut().services.automation_command = Some(Box::new(|_, _| Err(photocraft_engine::EngineError::Other("denied shortcut edit".into()))));
     h.state_mut().automation_input = true;
     let prefs = h.state().session.prefs().shortcuts.clone();
     assert!(crate::actions::assign_shortcut(h.state_mut(), "Action", "F2").is_err());
@@ -1020,7 +1020,8 @@ fn action_function_key_checks_automation_authorization() {
     let mut h = harness();
     add_action(&mut h, "restricted", &[("layer.new.layer", json!({"name": "should not exist"}))]);
     crate::actions::assign_shortcut(h.state_mut(), "restricted", "F6").unwrap();
-    h.state_mut().services.automation_command = Some(Box::new(|id, _| if id == "actions.play" { Err("denied action playback".into()) } else { Ok(()) }));
+    h.state_mut().services.automation_command =
+        Some(Box::new(|id, _| if id == "actions.play" { Err(photocraft_engine::EngineError::Other("denied action playback".into())) } else { Ok(()) }));
     h.state_mut().automation_input = true;
     super::dispatch(h.state_mut(), &egui::Context::default(), "actions.play:restricted");
     assert_eq!(h.state().ui.status, "denied action playback");

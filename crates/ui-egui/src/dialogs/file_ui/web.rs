@@ -523,7 +523,7 @@ fn authorize_web(app: &PhotocraftApp, p: &Value) -> Result<(), String> {
     if app.automation_input
         && let Some(authorize) = app.services.automation_command.as_ref()
     {
-        authorize(WEB_COMMAND, p)?;
+        authorize(WEB_COMMAND, p).map_err(|error| error.to_string())?;
     }
     Ok(())
 }
