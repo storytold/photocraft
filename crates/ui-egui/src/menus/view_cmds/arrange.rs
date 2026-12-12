@@ -276,37 +276,33 @@ fn match_location_spaces(app: &PhotocraftApp) -> Vec<Option<CanvasSpace>> {
         .collect()
 }
 
-/// Match uses the usual no-overscroll edges even while manual overscroll is enabled. A screen
-/// axis that already contains the entire image keeps its requested position.
+/// Match uses the usual no-overscroll edges for a larger image. A fitting screen axis moves
+/// only far enough to put the entire image inside the canvas.
 fn clamp_matched_location(view: &mut View, size: Size, space: CanvasSpace, aspect: f32) {
     let room = space.view.rect;
     // As in the scroll clamp, a horizontal mirror only exchanges the two symmetric edges.
     let proposed = view.canvas_view(room, space.pixels_per_point, false, aspect);
     let document = DocRect::from_origin_size(Point::ZERO, size);
     let image = egui::Rect::from_points(&proposed.quad(document));
-    let keep_x = image.left() >= room.left() && image.right() <= room.right();
-    let keep_y = image.top() >= room.top() && image.bottom() <= room.bottom();
-    if keep_x && keep_y {
+    if room.contains_rect(image) {
         return;
     }
     let mut clamped = proposed;
-    if !CanvasScrollbars::clamp(&mut clamped, document) {
-        return;
+    CanvasScrollbars::clamp(&mut clamped, document);
+    let mut delta = proposed.map_vec(clamped.center - proposed.center);
+    // A fitting axis only needs to move by the distance its nearer edge overflows.
+    let fit = |image: egui::Rangef, room: egui::Rangef| (image.min - room.min).min(0.0) + (image.max - room.max).max(0.0);
+    if image.width() <= room.width() {
+        delta.x = fit(image.x_range(), room.x_range());
     }
-    let center = if keep_x || keep_y {
-        // Combine the two axis decisions in screen coordinates, even when the image is turned.
-        let mut delta = proposed.map_vec(clamped.center - proposed.center);
-        if keep_x {
-            delta.x = 0.0;
-        }
-        if keep_y {
-            delta.y = 0.0;
-        }
-        proposed.center + proposed.unmap_vec(delta)
-    } else {
-        clamped.center
-    };
-    view.center = [center.x as f32, center.y as f32];
+    if image.height() <= room.height() {
+        delta.y = fit(image.y_range(), room.y_range());
+    }
+    // Combine the axis decisions in screen space before updating even a rotated view.
+    if delta != egui::Vec2::ZERO {
+        let center = proposed.center + proposed.unmap_vec(delta);
+        view.center = [center.x as f32, center.y as f32];
+    }
 }
 
 #[cfg(test)]
