@@ -10,6 +10,7 @@ use crate::PhotocraftApp;
 use crate::canvas::testing;
 use crate::direct_select::edits::delete_anchor_targeted_path_tests::steps;
 use crate::state::Tool;
+use crate::vector_ui::overlay::overlay_paths;
 
 const ANCHOR: [f64; 2] = [300.0, 500.0];
 
@@ -30,7 +31,7 @@ fn escape(app: &mut PhotocraftApp) {
 
 fn shown(app: &PhotocraftApp, path: PathRef) -> Option<AnchorsShown> {
     let doc = app.session.active().unwrap().doc.id;
-    crate::vector_ui::overlay_paths(app, doc).into_iter().find(|(target, ..)| *target == path).map(|(_, _, anchors)| anchors)
+    overlay_paths(app, doc).into_iter().find(|(target, ..)| *target == path).map(|(_, _, anchors)| anchors)
 }
 
 fn saved(app: &PhotocraftApp) -> Path {
