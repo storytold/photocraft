@@ -1365,6 +1365,8 @@ mod control_ui_pointer_zoom_tests;
 
 #[cfg(test)]
 mod red_eye_context_menu_tests;
+#[cfg(test)]
+mod red_eye_cursor_tests;
 
 #[cfg(test)]
 mod clone_stamp_indexed_bar_tests;
