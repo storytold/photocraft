@@ -356,12 +356,9 @@ fn move_to_copy_places_a_duplicate_in_one_step() {
     s.execute("layer.moveTo", json!({"layer": a, "target": g, "position": "into", "copy": true})).unwrap();
     // `document.inspect` lists the top of the stack first; "A copy" is taken, so this is "A copy 2".
     assert_eq!(s.execute("document.inspect", json!({})).unwrap()["layers"][0]["children"][0]["name"], "A copy 2");
-    // A group can be copied beside itself, but not into itself.
+    // A group can be copied beside itself (and into itself: see below).
     s.execute("layer.moveTo", json!({"layer": g, "target": g, "position": "above", "copy": true})).unwrap();
     assert_eq!(names(&s).last().map(String::as_str), Some("G copy"));
-    let past = steps(&s);
-    assert!(s.execute("layer.moveTo", json!({"layer": g, "target": g, "position": "into", "copy": true})).is_err());
-    assert_eq!(steps(&s), past, "a refused copy records nothing");
     // A copy of the Background is an ordinary, unlocked layer.
     let bg = s.active().unwrap().doc.layers[0].id.0;
     s.execute("layer.moveTo", json!({"layer": bg, "target": b, "position": "above", "copy": true})).unwrap();
@@ -374,6 +371,96 @@ fn move_to_copy_places_a_duplicate_in_one_step() {
         s.execute("edit.undo", json!({})).unwrap();
     }
     assert_eq!(names(&s), ["Background", "A", "B", "G"]);
+}
+
+/// A copy is made before it is placed, so a group may be copied into itself, in one step; a
+/// move may not, and an artboard is copied only beside itself (boards stay at the top level).
+#[test]
+fn a_copy_may_land_inside_its_own_source() {
+    let mut s = session_with_doc();
+    let g = s.execute("layer.new.group", json!({"name": "G"})).unwrap()["layer"].as_u64().unwrap();
+    s.execute("layer.new.layer", json!({"name": "A", "group": g})).unwrap();
+    let steps = |s: &Session| s.active().unwrap().history.past_len();
+    let past = steps(&s);
+    let group = |s: &Session| s.active().unwrap().doc.layer(photocraft_doc::LayerId(g)).and_then(photocraft_doc::Layer::children).map(<[_]>::to_vec).unwrap();
+    let held = group(&s).len();
+    let into_g = json!({"layer": g, "target": g, "position": "into", "copy": true});
+    assert!(photocraft_engine::layer_multi_cmds::preview_move(&s.active().unwrap().doc, &into_g, true).is_some(), "the drop has a preview");
+    let inside = s.execute("layer.moveTo", into_g).unwrap()["layer"].as_u64().unwrap();
+    let children = group(&s);
+    assert_eq!(children.len(), held + 1, "the copy is inside the group");
+    let copy = children.iter().find(|l| l.id.0 == inside).expect("the copy is one of the group's layers");
+    assert_eq!(copy.children().map(<[_]>::len), Some(held), "the copy holds what the group held, not itself");
+    assert_eq!(steps(&s), past + 1, "one history step");
+    // Beside a layer inside it, too.
+    let child = children[0].id.0;
+    s.execute("layer.moveTo", json!({"layer": g, "target": child, "position": "above", "copy": true})).unwrap();
+    assert_eq!(group(&s).len(), held + 2);
+    // Moving a group beside a layer of its own is still refused.
+    let past = steps(&s);
+    assert!(s.execute("layer.moveTo", json!({"layer": g, "target": child, "position": "above"})).is_err());
+    assert_eq!(steps(&s), past, "a refused move records nothing");
+    // An artboard is copied beside itself, never into itself: boards stay at the top level.
+    let board = s.execute("layer.new.artboard", json!({"name": "Board", "rect": [0, 0, 8, 8]})).unwrap()["layer"].as_u64().unwrap();
+    let past = steps(&s);
+    let into_board = json!({"layer": board, "target": board, "position": "into", "copy": true});
+    assert!(photocraft_engine::layer_multi_cmds::preview_move(&s.active().unwrap().doc, &into_board, true).is_none());
+    assert!(s.execute("layer.moveTo", into_board).is_err());
+    assert_eq!(steps(&s), past, "a refused copy records nothing");
+    s.execute("layer.moveTo", json!({"layer": board, "target": board, "position": "above", "copy": true})).unwrap();
+}
+
+/// A frame holds one image: its copy goes beside the frame, never into it or beside its image,
+/// where it would be a second child.
+#[test]
+fn a_frame_is_copied_only_beside_itself() {
+    let mut s = session_with_doc();
+    let pixels = s.execute("layer.new.layer", json!({"name": "Photo"})).unwrap()["layer"].as_u64().unwrap();
+    s.execute("select.rect", json!({"x": 2, "y": 2, "width": 10, "height": 10})).unwrap();
+    s.execute("edit.fill", json!({"color": "#ff0000"})).unwrap();
+    s.execute("select.deselect", json!({})).unwrap();
+    let frame = s.execute("layer.new.frameFromLayers", json!({"layer": pixels})).unwrap()["layer"].as_u64().unwrap();
+    let held =
+        |s: &Session| s.active().unwrap().doc.layer(photocraft_doc::LayerId(frame)).and_then(photocraft_doc::Layer::children).map(<[_]>::to_vec).unwrap();
+    let image = held(&s).first().map(|l| l.id.0).expect("the frame holds its image");
+    let past = s.active().unwrap().history.past_len();
+    for (name, target, position) in [("into", frame, "into"), ("beside its image", image, "above")] {
+        let p = json!({"layer": frame, "target": target, "position": position, "copy": true});
+        assert!(photocraft_engine::layer_multi_cmds::preview_move(&s.active().unwrap().doc, &p, true).is_none(), "{name}: no preview");
+        assert!(s.execute("layer.moveTo", p).is_err(), "{name}");
+        assert_eq!(held(&s).len(), 1, "{name}: the frame still holds one layer");
+    }
+    // Nor does a copy of its image, beside that image.
+    let p = json!({"layer": image, "target": image, "position": "above", "copy": true});
+    assert!(s.execute("layer.moveTo", p).is_err(), "the image beside itself");
+    assert_eq!(held(&s).len(), 1, "the frame still holds one layer");
+    assert_eq!(s.active().unwrap().history.past_len(), past, "a refused copy records nothing");
+    s.execute("layer.moveTo", json!({"layer": frame, "target": frame, "position": "above", "copy": true})).unwrap();
+    // An empty frame takes one copied layer, which fills it; the source stays. A group is not
+    // an image a frame takes.
+    let empty = s.execute("layer.new.frame", json!({"x": 30, "y": 30, "width": 10, "height": 10})).unwrap()["layer"].as_u64().unwrap();
+    let group = s.execute("layer.new.group", json!({})).unwrap()["layer"].as_u64().unwrap();
+    assert!(s.execute("layer.moveTo", json!({"layer": group, "target": empty, "position": "into", "copy": true})).is_err(), "a group");
+    assert_eq!(s.active().unwrap().doc.layer(LayerId(empty)).and_then(photocraft_doc::Layer::children).map(<[_]>::len), Some(0), "the frame stays empty");
+    let source = s.execute("layer.new.layer", json!({"name": "Fill"})).unwrap()["layer"].as_u64().unwrap();
+    // Linked, so the copy (one layer copied alone) keeps the link through its conversion.
+    std::sync::Arc::make_mut(s.active_mut().unwrap().doc_mut()).layer_mut(LayerId(source)).unwrap().link_group = Some(7);
+    s.execute("layer.moveTo", json!({"layer": source, "target": empty, "position": "into", "copy": true})).unwrap();
+    let linked = s.active().unwrap().doc.layer(LayerId(empty)).and_then(photocraft_doc::Layer::children).map(|c| c[0].link_group);
+    assert_eq!(linked, Some(Some(7)), "the copy keeps its link group");
+    let image = |s: &Session, frame: u64| {
+        let children = s.active().unwrap().doc.layer(LayerId(frame)).and_then(photocraft_doc::Layer::children).map(<[_]>::to_vec).unwrap();
+        assert_eq!(children.len(), 1, "the empty frame took the copy");
+        assert!(matches!(children[0].content, photocraft_doc::LayerContent::Smart(_)), "a frame's image is a smart object");
+    };
+    image(&s, empty);
+    assert!(s.active().unwrap().doc.layer(LayerId(source)).is_some(), "the source stays");
+    // A copy leaves the Background where it is, so a copy of it may fill a frame too.
+    let background = s.active().unwrap().doc.background().map(|b| b.id.0).expect("a new document has a Background");
+    let another = s.execute("layer.new.frame", json!({"x": 40, "y": 0, "width": 10, "height": 10})).unwrap()["layer"].as_u64().unwrap();
+    s.execute("layer.moveTo", json!({"layer": background, "target": another, "position": "into", "copy": true})).unwrap();
+    image(&s, another);
+    assert!(s.active().unwrap().doc.is_background(LayerId(background)), "the Background stays");
 }
 
 /// #2259: the commands behind the arrow-key nudges take the `coalesce` key, so a run of them is

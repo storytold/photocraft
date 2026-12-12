@@ -239,6 +239,7 @@ impl PhotocraftApp {
             discard: None,
             close_request_active: None,
             parked_save: None,
+            scripts: Default::default(),
             save_dirs: HashMap::new(),
             disk_stamps: HashMap::new(),
             held_opens: Default::default(),
