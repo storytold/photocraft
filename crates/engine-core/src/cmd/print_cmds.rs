@@ -1387,6 +1387,26 @@ pub fn last_print(s: &Session) -> Option<Value> {
     s.file_menu.last_print.clone().or_else(|| s.prefs().dialogs.get(REMEMBERED).filter(|v| v.is_object()).cloned())
 }
 
+/// The printer profile the Print dialog offers first for PhotoCraft Manages Colors.
+pub const DEFAULT_PRINTER_PROFILE: &str = "coated-cmyk";
+
+/// Separations print only a CMYK document. Remembered settings that chose them fall back to
+/// PhotoCraft Manages Colors on any other document, for Print One Copy as for the Print dialog
+/// (#23552), with the dialog's default printer profile when none (or no usable name) was
+/// remembered: separations ignore the profile, so it may have been null or empty.
+pub fn fit_color_handling(settings: &mut Value, cmyk: bool) {
+    if cmyk || settings.get("colorHandling").and_then(Value::as_str) != Some("separations") {
+        return;
+    }
+    let named = settings.get("printerProfile").and_then(Value::as_str).is_some_and(|v| !v.trim().is_empty());
+    if let Some(o) = settings.as_object_mut() {
+        o.insert("colorHandling".into(), json!("photocraftManages"));
+        if !named {
+            o.insert("printerProfile".into(), json!(DEFAULT_PRINTER_PROFILE));
+        }
+    }
+}
+
 /// The `printer` parameter, or the system's default printer.
 fn printer_name(p: &Value) -> Result<String> {
     if let Some(name) = p.get("printer").and_then(Value::as_str).filter(|v| !v.trim().is_empty()) {
@@ -1604,6 +1624,8 @@ fn print_one_copy(s: &mut Session, p: &Value) -> Result<Value> {
         let names: Vec<&str> = listed["printers"].as_array().into_iter().flatten().filter_map(|p| p["name"].as_str()).collect();
         drop_vanished_printer(&mut q, &names);
     }
+    let cmyk = s.active().is_some_and(|d| d.doc.mode == ColorMode::Cmyk);
+    fit_color_handling(&mut q, cmyk);
     if let (Some(o), Some(extra)) = (q.as_object_mut(), p.as_object()) {
         for (k, v) in extra {
             o.insert(k.clone(), v.clone());

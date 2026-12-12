@@ -116,3 +116,17 @@ fn document_profile_falls_back_to_lab_color_for_an_untagged_lab_document() {
     assert!(h.query_all_by_label(PROFILE).next().is_some());
     assert!(text_y(&h, "Lab Color").is_some());
 }
+
+#[test]
+fn remembered_separations_open_as_managed_colors_only_on_a_non_cmyk_document() {
+    for (mode, handling) in [("rgb", "photocraftManages"), ("grayscale", "photocraftManages"), ("lab", "photocraftManages"), ("cmyk", "separations")] {
+        let mut app = PhotocraftApp::new(photocraft_engine::Session::new(), crate::Services::default());
+        *app.session.printer_source_mut() = Some(Arc::new(Vec::new));
+        photocraft_engine::print_cmds::remember_print(&mut app.session, &json!({"colorHandling": "separations"}));
+        app.run("file.new", json!({"width": 12, "height": 8, "mode": mode})).unwrap();
+        let id = photocraft_engine::print_cmds::with_spooler(|| super::open_print(&mut app));
+        let h = harness(app);
+        assert_eq!(fields(&h, id)["colorHandling"], handling, "{mode}");
+        assert_eq!(fields(&h, id)["printerProfile"], photocraft_engine::print_cmds::DEFAULT_PRINTER_PROFILE, "{mode}");
+    }
+}
