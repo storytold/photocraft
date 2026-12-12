@@ -4,6 +4,7 @@ use crate::dialogs::image_processor_ui;
 use craft::ui::choice::Checkbox;
 use craft::ui::contract::{Bind, Outcome as _, Props as _, Show as _};
 use craft::ui::dialog::DialogId;
+use craft::ui::patterns::blend_keys::BlendKeyEntry;
 use craft::ui::patterns::form_dialogs::{DialogFields, FieldValue, Param, ParamDialog, ParamKind, ParamResult};
 use craft::ui::runtime::env::{Label, UnitKind};
 use craft::ui::runtime::memory::{SaveKey, saved_value, set_saved_value};
@@ -159,45 +160,33 @@ fn artboard_formats() -> Vec<(String, Label)> {
     opts(&[("bmp", "BMP"), ("jpg", "JPEG"), ("pdf", "PDF"), ("psd", "PSD"), ("tga", "Targa"), ("tiff", "TIFF"), ("png8", "PNG-8"), ("png24", "PNG-24")])
 }
 
-/// The blending modes of the channel dialogs.
-fn blend_modes() -> Vec<(String, Label)> {
-    opts(&[
-        ("multiply", tl!("Multiply")),
-        ("screen", tl!("Screen")),
-        ("normal", tl!("Normal")),
-        ("overlay", tl!("Overlay")),
-        ("softLight", tl!("Soft Light")),
-        ("hardLight", tl!("Hard Light")),
-        ("darken", tl!("Darken")),
-        ("lighten", tl!("Lighten")),
-        ("colorDodge", tl!("Color Dodge")),
-        ("colorBurn", tl!("Color Burn")),
-        ("linearBurn", tl!("Linear Burn")),
-        ("linearDodge", tl!("Linear Dodge (Add)")),
-        ("difference", tl!("Difference")),
-        ("exclusion", tl!("Exclusion")),
-        ("add", tl!("Add")),
-        ("subtract", tl!("Subtract")),
-    ])
-}
-
-/// The Blending row of Image ▸ Calculations (#14523): the reference application's modes in its order, with a line
-/// after Normal, Linear Burn, Linear Dodge (Add), Hard Mix and Subtract. Darker Color and Lighter Color are left out
-/// until the engine accepts them for Calculations (#14513). Add and Subtract have no letter and head their own group.
-fn calculations_blending() -> Param {
-    use craft::ui::patterns::blend_keys::BlendKeyEntry;
+/// The reference application's Blending list of the channel dialogs, in its order, with a line after Normal, the Darken
+/// group, the Lighten group, Hard Mix and Subtract. Add and Subtract have no letter and head their own group.
+/// `whole_pixel` lists Darker Color and Lighter Color: the engine blends them for Image ▸ Apply Image (#14478) but
+/// not yet for Image ▸ Calculations (#14513).
+fn channel_blend_modes(whole_pixel: bool) -> Vec<(BlendKeyEntry<String>, Label)> {
     use photocraft_color::BlendMode;
     let mode = |key: &str, m: BlendMode, label: &'static str| (crate::panels::blend_entry(key.to_owned(), m), Label::from(label));
-    let modes = vec![
+    let mut modes = vec![
         mode("normal", BlendMode::Normal, tl!("Normal")),
         mode("darken", BlendMode::Darken, tl!("Darken")),
         mode("multiply", BlendMode::Multiply, tl!("Multiply")),
         mode("colorBurn", BlendMode::ColorBurn, tl!("Color Burn")),
         mode("linearBurn", BlendMode::LinearBurn, tl!("Linear Burn")),
+    ];
+    if whole_pixel {
+        modes.push(mode("darkerColor", BlendMode::DarkerColor, tl!("Darker Color")));
+    }
+    modes.extend([
         mode("lighten", BlendMode::Lighten, tl!("Lighten")),
         mode("screen", BlendMode::Screen, tl!("Screen")),
         mode("colorDodge", BlendMode::ColorDodge, tl!("Color Dodge")),
         mode("linearDodge", BlendMode::LinearDodge, tl!("Linear Dodge (Add)")),
+    ]);
+    if whole_pixel {
+        modes.push(mode("lighterColor", BlendMode::LighterColor, tl!("Lighter Color")));
+    }
+    modes.extend([
         mode("overlay", BlendMode::Overlay, tl!("Overlay")),
         mode("softLight", BlendMode::SoftLight, tl!("Soft Light")),
         mode("hardLight", BlendMode::HardLight, tl!("Hard Light")),
@@ -210,8 +199,19 @@ fn calculations_blending() -> Param {
         mode("difference", BlendMode::Difference, tl!("Difference")),
         mode("exclusion", BlendMode::Exclusion, tl!("Exclusion")),
         mode("divide", BlendMode::Divide, tl!("Divide")),
-    ];
-    Param::new("blending", tl!("Blending"), ParamKind::blend(modes, Some("multiply".to_owned())))
+    ]);
+    modes
+}
+
+/// The Blending row of Image ▸ Apply Image (#14479): the whole reference list, Darker Color and Lighter Color included.
+fn apply_image_blending() -> Param {
+    Param::new("blending", tl!("Blending"), ParamKind::blend(channel_blend_modes(true), Some("multiply".to_owned())))
+}
+
+/// The Blending row of Image ▸ Calculations (#14523): the reference list without Darker Color and Lighter Color until
+/// the engine accepts them for Calculations (#14513).
+fn calculations_blending() -> Param {
+    Param::new("blending", tl!("Blending"), ParamKind::blend(channel_blend_modes(false), Some("multiply".to_owned())))
 }
 
 /// A choice id read as words ("colorDodge" is "Color dodge"), translated when the catalog has the sentence.
@@ -912,7 +912,7 @@ fn channel_form(app: &PhotocraftApp, id: &str) -> Option<(Vec<Param>, DialogFiel
             rows.extend([
                 Param::new("sourceInvert", tl!("Invert"), ParamKind::bool(false)),
                 Param::read_only_text("__target", tl!("Target"), d.name.clone()),
-                choice("blending", tl!("Blending"), blend_modes(), "multiply"),
+                apply_image_blending(),
                 // A whole percent with "%" and an arrow that opens a 0-100 slider (#14488).
                 Param::new("opacity", tl!("Opacity"), ParamKind::range(0.0, 100.0, 100.0, SliderScale::Linear))
                     .decimals(0)
@@ -2052,6 +2052,9 @@ fn export_contents(app: &mut PhotocraftApp) -> Result<Value, String> {
     })
 }
 
+#[cfg(test)]
+#[path = "apply_image_blending_list_tests.rs"]
+mod apply_image_blending_list_tests;
 #[cfg(test)]
 #[path = "../../artboards_to_files_selected_tests.rs"]
 mod artboards_to_files_selected_tests;

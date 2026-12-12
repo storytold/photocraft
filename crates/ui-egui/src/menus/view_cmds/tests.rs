@@ -510,6 +510,78 @@ fn batch_menu_runs_the_action_chosen_in_the_form() {
     assert!(!cancelled.exists());
 }
 
+/// #14479 review: a literal "---" is a name like any other in the lists the user's own names fill, never a
+/// separator. An action and a set named "---" are offered in Batch and run when chosen; a layer and an alpha channel
+/// named "---" are offered in Apply Image and are its source when chosen.
+#[test]
+fn a_literal_triple_dash_is_kept_in_the_batch_and_apply_image_lists() {
+    let (mut app, ctx) = app_with(0);
+    let dir = tempfile::tempdir().unwrap();
+    let source = dir.path().join("in");
+    std::fs::create_dir(&source).unwrap();
+    let output = dir.path().join("out");
+    app.run("file.new", json!({"width": 2, "height": 1})).unwrap();
+    app.run("file.saveACopy", json!({"path": source.join("source.png").to_string_lossy()})).unwrap();
+    for (set, name, step) in [("A", "Invert", "image.adjustments.invert"), ("---", "---", "image.imageRotation.90cw")] {
+        let mut action = Action::new(name, vec![ActionStep::new(step, json!({}))]);
+        action.set = Some(set.into());
+        app.session.actions_mut().list.push(action).unwrap();
+    }
+    app.ui.actions.panel.selected = Some(ActionSelection::Action(0));
+    let id = open_form(&mut app, &ctx, "file.automate.batch");
+    assert_eq!(choice_ids(&mut app, "file.automate.batch", "action"), ["Invert", "---"]);
+    assert_eq!(choice_ids(&mut app, "file.automate.batch", "set"), ["A", "---"]);
+    set(&mut app, &ctx, id, "set", json!("---"));
+    set(&mut app, &ctx, id, "action", json!("---"));
+    let shown = fields(&app, id);
+    assert_eq!((&shown["action"], &shown["set"]), (&json!("---"), &json!("---")), "the literal rows are selected");
+    set(&mut app, &ctx, id, "input", json!(source.to_string_lossy()));
+    set(&mut app, &ctx, id, "output", json!(output.to_string_lossy()));
+    confirm(&mut app, &ctx, id).unwrap();
+    let written = names_in(&output);
+    assert_eq!(written.len(), 1);
+    let image = photocraft_io::import("source.png", &std::fs::read(output.join(&written[0])).unwrap()).unwrap().document;
+    assert_eq!((image.size.width, image.size.height), (1, 2), "the action named --- (a rotation) ran");
+
+    // Apply Image: a layer "---" under an opaque black target, and an alpha channel "---" of the whole canvas.
+    let (mut app, ctx) = app_with(0);
+    app.run("file.new", json!({"width": 8, "height": 8})).unwrap();
+    app.run("edit.fill", json!({"color": "#c08040"})).unwrap();
+    app.run("layer.new.layer", json!({"name": "---"})).unwrap();
+    app.run("edit.fill", json!({"color": "#406080"})).unwrap();
+    app.run("layer.new.layer", json!({"name": "Target"})).unwrap();
+    app.run("edit.fill", json!({"color": "#000000"})).unwrap();
+    app.run("select.all", json!({})).unwrap();
+    app.run("select.saveSelection", json!({"name": "---"})).unwrap();
+    app.run("select.deselect", json!({})).unwrap();
+    app.sync_views();
+    let pixel = |app: &PhotocraftApp| {
+        let st = app.session.active().unwrap();
+        st.doc.layer(st.active_layer.unwrap()).unwrap().surface().unwrap().pixel(3, 3)
+    };
+    let d = open_form(&mut app, &ctx, "image.applyImage");
+    assert!(choice_ids(&mut app, "image.applyImage", "sourceLayer").contains(&"---".to_owned()));
+    assert!(choice_ids(&mut app, "image.applyImage", "sourceChannel").contains(&"---".to_owned()));
+    set(&mut app, &ctx, d, "sourceLayer", json!("---"));
+    set(&mut app, &ctx, d, "blending", json!("normal"));
+    assert_eq!(fields(&app, d)["sourceLayer"], "---", "the literal layer row is selected");
+    confirm(&mut app, &ctx, d).unwrap();
+    let p = pixel(&app);
+    let want = [0x40_u8, 0x60, 0x80].map(|v| f32::from(v) / 255.0);
+    assert!(p[..3].iter().zip(want).all(|(v, w)| (v - w).abs() < 0.003), "the layer named --- is the source: {p:?}");
+    app.run("edit.undo", json!({})).unwrap();
+
+    // The dialog reopens on the layer chosen last; the Merged source's Channel row is `sourceChannel` (#14484).
+    let d = open_form(&mut app, &ctx, "image.applyImage");
+    set(&mut app, &ctx, d, "sourceLayer", json!("merged"));
+    set(&mut app, &ctx, d, "sourceChannel", json!("---"));
+    set(&mut app, &ctx, d, "blending", json!("normal"));
+    assert_eq!(fields(&app, d)["sourceChannel"], "---", "the literal channel row is selected");
+    confirm(&mut app, &ctx, d).unwrap();
+    let p = pixel(&app);
+    assert!(p[..3].iter().all(|v| (v - 1.0).abs() < 0.003), "the alpha channel named --- (all white) is the source, not the black merged image: {p:?}");
+}
+
 #[test]
 fn apply_image_dialog_offers_source_layer_scale_and_offset() {
     let (mut app, ctx) = app_with(0);
