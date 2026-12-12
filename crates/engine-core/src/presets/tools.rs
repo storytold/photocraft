@@ -114,6 +114,77 @@ pub fn builtin() -> Vec<ToolPreset> {
     ]
 }
 
+/// The id `tool.presets.loadSet` takes for [`print_size_set`].
+pub const PRINT_SIZE_SET: &str = "printSize";
+
+/// The resolution the print-size marquee presets are sized at: the marquee keeps its Fixed Size
+/// in pixels and shows it in the stored unit at the document's resolution.
+const PRINT_SIZE_PPI: f64 = 300.0;
+
+/// The bundled print-size set (#19810): Rectangular Marquee presets at 4 x 6 in, 5 x 7 in,
+/// 8 x 10 in, A3 and A4, then Crop presets at the same sizes in the same order (our own names).
+/// A marquee preset is a Fixed Size shown in inches or millimetres; a crop preset is a W x H
+/// with no resolution, so the document's resolution applies.
+pub fn print_size_set() -> Vec<ToolPreset> {
+    use crate::prefs::Unit;
+    // (name of the size, width, height, unit)
+    let sizes: [(&str, f64, f64, Unit); 5] = [
+        ("4 x 6 in", 4.0, 6.0, Unit::Inches),
+        ("5 x 7 in", 5.0, 7.0, Unit::Inches),
+        ("8 x 10 in", 8.0, 10.0, Unit::Inches),
+        ("A3 297 x 420 mm", 297.0, 420.0, Unit::Millimeters),
+        ("A4 210 x 297 mm", 210.0, 297.0, Unit::Millimeters),
+    ];
+    let px = |v: f64, unit: Unit| unit.to_px(v, PRINT_SIZE_PPI, 0.0, 72.0);
+    let text = |v: f64, unit: Unit| format!("{v} {}", unit.suffix());
+    let marquees = sizes.iter().map(|&(size, w, h, unit)| ToolPreset {
+        name: format!("Selection {size}"),
+        tool: "rectMarquee".into(),
+        options: json!({"toolOptions": {
+            "marquee_style": "fixedSize",
+            "marquee_width": px(w, unit),
+            "marquee_height": px(h, unit),
+            "marquee_unit": unit.name(),
+            "marquee_height_unit": unit.name(),
+        }}),
+    });
+    let crops = sizes.iter().map(|&(size, w, h, unit)| ToolPreset {
+        name: format!("Crop {size}"),
+        tool: "crop".into(),
+        options: json!({"toolOptions": {"crop_ratio": "whr", "crop_width": text(w, unit), "crop_height": text(h, unit)}}),
+    });
+    marquees.chain(crops).collect()
+}
+
+/// `tool.presets.loadSet`: replace the list with a bundled set, or append the set after the last
+/// row in its order. An appended preset whose name is taken gets " 2", " 3"… as
+/// `tool.presets.new` gives, because selecting and the saved list both key on the name.
+fn load_set(s: &mut Session, p: &Value) -> Result<Value> {
+    const CMD: &str = "tool.presets.loadSet";
+    let set = match req_str(p, "set", CMD)? {
+        PRINT_SIZE_SET => print_size_set(),
+        other => return Err(bad(CMD, format!("no bundled tool preset set \"{other}\" (sets: \"{PRINT_SIZE_SET}\")"))),
+    };
+    let added = set.len();
+    match req_str(p, "mode", CMD)? {
+        "replace" => s.presets_mut().tool_presets = set,
+        "append" => {
+            let mut presets = s.presets().tool_presets.clone();
+            if presets.len() + added > MAX_PRESETS {
+                return Err(bad(CMD, format!("at most {MAX_PRESETS} tool presets can be saved; delete some first")));
+            }
+            for mut preset in set {
+                preset.name = super::unique_name_by(&preset.name, |n| presets.iter().any(|t| t.name == n));
+                presets.push(preset);
+            }
+            s.presets_mut().tool_presets = presets;
+        }
+        other => return Err(bad(CMD, format!("`mode` is \"append\" or \"replace\", not \"{other}\""))),
+    }
+    presets_changed(s);
+    Ok(json!({"presets": s.presets().tool_presets.len(), "added": added}))
+}
+
 fn list(s: &mut Session, p: &Value) -> Result<Value> {
     let filter = str_param(p, "tool").map(norm);
     let items: Vec<Value> = s
@@ -281,6 +352,16 @@ pub fn specs() -> Vec<CommandSpec> {
             params: "{}",
             enabled: always,
             run: reset,
+            journal: true,
+        },
+        CommandSpec {
+            id: "tool.presets.loadSet",
+            label: "Load Tool Preset Set",
+            menu: &[],
+            shortcut: None,
+            params: r##"{"set":"printSize","mode":"append|replace"} → {presets,added} (append adds the set after the last row in its order; a taken name gets " 2", " 3"…)"##,
+            enabled: always,
+            run: load_set,
             journal: true,
         },
     ]
