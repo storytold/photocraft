@@ -289,6 +289,11 @@ pub fn inject_target(s: &Session, id: &str, params: Value) -> Value {
     if !routed(id) || params.get("target").is_some() {
         return params;
     }
+    // Edit › Transform's presets on a named layer turn that layer's pixels, as Free Transform does
+    // (`transform_cmds::with_panel_target`): the panel's target belongs to the active layer.
+    if follows_vector_mask_target(id) && !matches!(params.get("layer"), None | Some(Value::Null)) {
+        return params;
+    }
     let Some(st) = s.active() else { return params };
     let t = match st.channel_view.target {
         ChannelTarget::Alpha(i) if i < st.doc.channels.len() => json!({ "channel": i }),

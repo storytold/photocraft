@@ -190,6 +190,37 @@ fn a_transform_preset_flips_only_the_named_unlinked_raster_mask() {
     assert_eq!(st.history.past_len(), past + 1);
 }
 
+/// The Channels panel's mask target belongs to the active layer: a preset on a named layer turns
+/// that layer's pixels, not its mask, as Free Transform with a named layer does.
+#[test]
+fn a_transform_preset_on_a_named_layer_ignores_the_panels_mask_target() {
+    use photocraft_doc::LayerMask;
+
+    let (mut s, named, active) = two_layers();
+    let mut mask = LayerMask::hide_all();
+    mask.linked = false;
+    mask.surface.fill_rect(Rect::new(10, 10, 30, 20), &[1.0]);
+    mask.surface.fill_rect(Rect::new(12, 12, 15, 16), &[0.0]);
+    s.edit("Raster masks", |doc, _| {
+        let layer = doc.layer_mut(named).unwrap();
+        layer.mask = Some(mask.clone());
+        // A hole near the left edge, so a horizontal flip moves it.
+        layer.surface_mut().unwrap().fill_rect(Rect::new(12, 12, 15, 16), &[0.0, 0.0, 0.0, 0.0]);
+        doc.layer_mut(active).unwrap().mask = Some(mask);
+        Ok(())
+    })
+    .unwrap();
+    s.active_mut().unwrap().channel_view.target = crate::channel_cmds::ChannelTarget::LayerMask;
+    let before = s.active().unwrap().doc.clone();
+
+    s.execute("edit.transform.flipHorizontal", json!({"layer": named.0})).unwrap();
+    let st = s.active().unwrap();
+    assert_eq!(st.doc.layer(active), before.layer(active), "the active layer and its mask stay");
+    let layer = st.doc.layer(named).unwrap();
+    assert_eq!(layer.mask, before.layer(named).unwrap().mask, "the named layer's mask stays");
+    assert_ne!(layer.surface(), before.layer(named).unwrap().surface(), "the named layer's pixels turn");
+}
+
 #[test]
 fn several_layers_convert_the_background_for_transform() {
     let mut s = session();
