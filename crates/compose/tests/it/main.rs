@@ -3,6 +3,7 @@
 mod artboard;
 mod brightness_contrast_extreme_brightness;
 mod buffer_reuse;
+mod clipped_pass_through_group;
 mod darker_lighter_levels;
 mod hdr_pass_through;
 mod interrupt_surface;
