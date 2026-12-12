@@ -1337,14 +1337,11 @@ impl DabGenerator {
         if timed && !self.timed {
             self.timed = true;
             // Untimed points came first, so the curve ran on smoothed positions. Unless they are
-            // still the pointer's own (one point, or smoothing at 0), it draws what it holds as it
-            // is and starts again on the pointer's samples: passed through the smoother, its
-            // smoothed arc would be smoothed twice and turn back against the stroke.
-            let raw = match (curve.last, self.smoother.last_input) {
-                (Some(c), Some(i)) => c.x == i.x && c.y == i.y,
-                _ => true,
-            };
-            if !raw {
+            // still the pointer's own (only the first point, or smoothing at 0), it draws what it
+            // holds as it is and starts again on the pointer's samples: passed through the
+            // smoother, its smoothed arc would be smoothed twice (turning back against the
+            // stroke), or dropped by Pulled String Mode.
+            if self.smoother.active() && curve.prev.is_some() {
                 curve.finish(sm);
                 *curve = CornerCurve::new(curve.max_gap_ms);
             }
@@ -1875,5 +1872,25 @@ mod corner_curve_tests {
             let (dx, dy) = (w[1].x - w[0].x, w[1].y - w[0].y);
             assert!(dx > -0.5 && dy > -0.5, "the brush turns back from ({:.1}, {:.1}) to ({:.1}, {:.1})", w[0].x, w[0].y, w[1].x, w[1].y);
         }
+    }
+
+    #[test]
+    fn a_pulled_string_stroke_that_gains_timestamps_keeps_its_segment() {
+        // The curve held the smoothed segment to x = 150 when the pointer came back to 150, so its
+        // end looked like the pointer's own and went through the smoother again, where the string
+        // (already at 150) dropped it: the stroke kept only its first dab.
+        let reach = |times: [f64; 4]| {
+            let smoothing = Smoothing { amount: 0.5, pulled_string: true, ..Default::default() };
+            let mut g = DabGenerator::new(&BrushSettings { smoothing, ..Default::default() }, 1.0);
+            let mut drawn = Vec::new();
+            for ((x, y), time) in [(0.0, 0.0), (300.0, 0.0), (150.0, 0.0), (150.0, 0.0)].into_iter().zip(times) {
+                g.smooth(StrokePoint { time, ..StrokePoint::new(x, y, 1.0) }, &mut drawn);
+            }
+            g.finish_smoothing(&mut drawn);
+            drawn.iter().map(|d| d.x).fold(0.0, f64::max)
+        };
+        let (untimed, gained) = (reach([0.0; 4]), reach([0.0, 0.0, 0.0, 16.0]));
+        assert!(untimed > 100.0, "the untimed stroke reaches {untimed}");
+        assert!(gained >= untimed - 1.0, "with a timed last point the stroke reaches {gained}, untimed {untimed}");
     }
 }
