@@ -1226,3 +1226,144 @@ fn path_rows_dragged_onto_the_trash_are_deleted() {
     assert!(!PathKind::ShapePath.drags());
     assert!(PathKind::Saved.drags() && PathKind::Work.drags());
 }
+
+/// The Path Selection options bar's Path arrangement menu reorders the selected component
+/// through `path.arrange` (one history step per pick); a boundary direction shows greyed.
+#[test]
+fn path_arrangement_menu_reorders_the_selected_component() {
+    use egui_kittest::kittest::{NodeT, Queryable};
+    let mut app = app();
+    let layer = app.run("shape.create", json!({"kind": "rect", "rect": [20, 20, 40, 40], "fill": "#ff0000"})).unwrap()["layer"].as_u64().unwrap();
+    let k = |x: f64, y: f64| json!({"anchor": [x, y]});
+    app.run(
+        "shape.edit",
+        json!({"layer": layer, "path": {"subpaths": [
+            {"closed": true, "knots": [k(20.0, 20.0), k(60.0, 20.0), k(60.0, 60.0), k(20.0, 60.0)]},
+            {"closed": true, "knots": [k(100.0, 20.0), k(140.0, 20.0), k(140.0, 60.0), k(100.0, 60.0)]},
+        ]}}),
+    )
+    .unwrap();
+    app.ui.tool = Tool::PathSelection;
+    crate::path_components::press(&mut app, [120.0, 40.0], false);
+    let first_anchor = |app: &PhotocraftApp| {
+        let st = app.session.active().unwrap();
+        let l = st.doc.layer(photocraft_doc::LayerId(layer)).unwrap();
+        let LayerContent::Shape(sh) = &l.content else { panic!("not a shape") };
+        sh.path.subpaths[0].knots[0].anchor
+    };
+    let mut h = egui_kittest::Harness::builder().with_context(app.ctx().clone()).with_size(vec2(1100.0, 400.0)).build_ui_state(
+        |ui, app: &mut Box<PhotocraftApp>| {
+            if ui.ctx().fonts(|f| f.families().contains(&egui::FontFamily::Name("medium".into()))) {
+                ui.horizontal(|ui| options_bar(app, ui, Tool::PathSelection));
+            }
+        },
+        app,
+    );
+    PhotocraftApp::setup_context(&h.ctx, crate::theme::AppTheme::studio());
+    h.run_steps(4);
+    let open = |h: &mut egui_kittest::Harness<'_, Box<PhotocraftApp>>| {
+        h.get_by_label("Path arrangement").click();
+        h.run_steps(3);
+    };
+    // Component 1 is the front-most: Send Shape Backward swaps it with the one before it.
+    open(&mut h);
+    h.get_by_label("Send Shape Backward").click();
+    h.run_steps(3);
+    assert_eq!(first_anchor(h.state()), photocraft_geom::Point::new(100.0, 20.0), "Send Shape Backward swapped the selected component");
+    assert_eq!(h.state().session.active().unwrap().history.undo_label(), Some("Send Backward"));
+    // The reorder is a structural edit, so the component selection is gone; select the moved
+    // component again (it now sits at 100..140). Bring Shape Forward swaps it back.
+    crate::path_components::press(h.state_mut(), [120.0, 40.0], false);
+    h.run_steps(2);
+    open(&mut h);
+    h.get_by_label("Bring Shape Forward").click();
+    h.run_steps(3);
+    assert_eq!(first_anchor(h.state()), photocraft_geom::Point::new(20.0, 20.0), "Bring Shape Forward swapped it back");
+    assert_eq!(h.state().session.active().unwrap().history.undo_label(), Some("Bring Forward"));
+    // The moved component sits at the back again: Send Shape To Back is greyed, Bring Shape to
+    // Front is not.
+    crate::path_components::press(h.state_mut(), [40.0, 40.0], false);
+    h.run_steps(2);
+    open(&mut h);
+    assert!(h.get_by_label("Send Shape To Back").accesskit_node().is_disabled(), "the back-most component cannot go further back");
+    assert!(!h.get_by_label("Bring Shape To Front").accesskit_node().is_disabled());
+}
+
+/// The Path arrangement menu follows the engine's boundary state: a selection that is not
+/// contiguous still moves to an end, so those entries are not greyed — while the entries that
+/// would move the group past a neighbour stay greyed.
+#[test]
+fn path_arrangement_menu_enables_the_ends_for_a_disjoint_selection() {
+    use egui_kittest::kittest::{NodeT, Queryable};
+    let mut app = app();
+    let layer = app.run("shape.create", json!({"kind": "rect", "rect": [20, 20, 40, 40], "fill": "#ff0000"})).unwrap()["layer"].as_u64().unwrap();
+    let k = |x: f64, y: f64| json!({"anchor": [x, y]});
+    app.run(
+        "shape.edit",
+        json!({"layer": layer, "path": {"subpaths": [
+            {"closed": true, "knots": [k(20.0, 20.0), k(60.0, 20.0), k(60.0, 60.0), k(20.0, 60.0)]},
+            {"closed": true, "knots": [k(80.0, 20.0), k(120.0, 20.0), k(120.0, 60.0), k(80.0, 60.0)]},
+            {"closed": true, "knots": [k(140.0, 20.0), k(180.0, 20.0), k(180.0, 60.0), k(140.0, 60.0)]},
+        ]}}),
+    )
+    .unwrap();
+    app.ui.tool = Tool::PathSelection;
+    // The first and the last component, with the one between them unselected.
+    crate::path_components::press(&mut app, [40.0, 40.0], false);
+    crate::path_components::press(&mut app, [160.0, 40.0], true);
+    let mut h = egui_kittest::Harness::builder().with_context(app.ctx().clone()).with_size(vec2(1100.0, 400.0)).build_ui_state(
+        |ui, app: &mut Box<PhotocraftApp>| {
+            if ui.ctx().fonts(|f| f.families().contains(&egui::FontFamily::Name("medium".into()))) {
+                ui.horizontal(|ui| options_bar(app, ui, Tool::PathSelection));
+            }
+        },
+        app,
+    );
+    PhotocraftApp::setup_context(&h.ctx, crate::theme::AppTheme::studio());
+    h.run_steps(4);
+    h.get_by_label("Path arrangement").click();
+    h.run_steps(3);
+    assert!(!h.get_by_label("Bring Shape To Front").accesskit_node().is_disabled(), "the group can still move to the front");
+    assert!(!h.get_by_label("Send Shape To Back").accesskit_node().is_disabled(), "the group can still move to the back");
+    assert!(h.get_by_label("Bring Shape Forward").accesskit_node().is_disabled(), "the group already ends the path");
+    assert!(h.get_by_label("Send Shape Backward").accesskit_node().is_disabled(), "the group already begins the path");
+}
+
+/// An arrangement is a structural edit of the path: the component selection goes with it. Two
+/// components with the same geometry look the same to the selection, so a selection that stayed
+/// would address the other one after the reorder.
+#[test]
+fn path_arrangement_clears_the_component_selection() {
+    use egui_kittest::kittest::Queryable;
+    let mut app = app();
+    let layer = app.run("shape.create", json!({"kind": "rect", "rect": [20, 20, 40, 40], "fill": "#ff0000"})).unwrap()["layer"].as_u64().unwrap();
+    let k = |x: f64, y: f64| json!({"anchor": [x, y]});
+    let square = json!({"closed": true, "knots": [k(20.0, 20.0), k(60.0, 20.0), k(60.0, 60.0), k(20.0, 60.0)]});
+    // Two components with the same geometry but a different operation: only their order tells
+    // them apart.
+    app.run(
+        "shape.edit",
+        json!({"layer": layer, "path": {"subpaths": [square.clone(), {
+            "closed": true, "op": "subtract", "knots": [k(20.0, 20.0), k(60.0, 20.0), k(60.0, 60.0), k(20.0, 60.0)],
+        }]}}),
+    )
+    .unwrap();
+    app.ui.tool = Tool::PathSelection;
+    crate::path_components::press(&mut app, [40.0, 40.0], false);
+    assert!(crate::path_components::selected(&app).is_some(), "the press selected a component");
+    let mut h = egui_kittest::Harness::builder().with_context(app.ctx().clone()).with_size(vec2(1100.0, 400.0)).build_ui_state(
+        |ui, app: &mut Box<PhotocraftApp>| {
+            if ui.ctx().fonts(|f| f.families().contains(&egui::FontFamily::Name("medium".into()))) {
+                ui.horizontal(|ui| options_bar(app, ui, Tool::PathSelection));
+            }
+        },
+        app,
+    );
+    PhotocraftApp::setup_context(&h.ctx, crate::theme::AppTheme::studio());
+    h.run_steps(4);
+    h.get_by_label("Path arrangement").click();
+    h.run_steps(3);
+    h.get_by_label("Send Shape To Back").click();
+    h.run_steps(3);
+    assert!(crate::path_components::selected(h.state()).is_none(), "the selection went with the reorder");
+}
