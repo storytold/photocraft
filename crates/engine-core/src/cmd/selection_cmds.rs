@@ -846,6 +846,7 @@ pub(crate) fn polygon_selection(s: &mut Session, cmd: &str, label: &str, pts: &[
             Rect::EMPTY
         };
         let window = feather_window(bounds, area, feather);
+        check_edge_samples(cmd, pts, window, p)?;
         let mask = sel::polygon_window(pts, area, window, b(p, "antiAlias", true));
         let mask = sel::feather(&mask, window.width() as usize, window.height() as usize, feather);
         let selected = s.edit(label, |doc, _| {
@@ -858,18 +859,22 @@ pub(crate) fn polygon_selection(s: &mut Session, cmd: &str, label: &str, pts: &[
     // keep `polygon`'s coverage bit-identical (its x arithmetic is relative to the area's left
     // edge; its y samples are whole rows plus the same sub-row fractions). Points on the
     // pasteboard widen the area, so the part past the canvas edge stays selected (#18117).
-    let band = polygon_rows(pts, lasso_area(pts, area));
+    // And only the columns it spans: a narrow outline on a wide canvas must not allocate every
+    // row at the canvas's width. `polygon_window` keeps the whole-area arithmetic.
+    let wide = lasso_area(pts, area);
+    let band = polygon_window_rect(pts, wide);
+    check_edge_samples(cmd, pts, band, p)?;
     let anti_alias = b(p, "antiAlias", true);
-    let mut mask = sel::polygon(pts, band, anti_alias);
+    let mut mask = sel::polygon_window(pts, wide, band, anti_alias);
     // Past the left or top edge the wider area moves the rasteriser's origin, which can shift an
     // anti-aliased edge pixel by one level. The canvas part is rasterised over the canvas as
     // before, so Fill and Delete keep today's result there.
     if band.x0 < area.x0 || band.y0 < area.y0 {
-        let inner = polygon_rows(pts, area);
+        let inner = polygon_window_rect(pts, area);
         if !inner.is_empty() {
             let (w, iw) = (band.width() as usize, inner.width() as usize);
             let (dx, dy) = ((inner.x0 - band.x0) as usize, (inner.y0 - band.y0) as usize);
-            for (r, row) in sel::polygon(pts, inner, anti_alias).chunks_exact(iw).enumerate() {
+            for (r, row) in sel::polygon_window(pts, area, inner, anti_alias).chunks_exact(iw).enumerate() {
                 let at = (dy + r) * w + dx;
                 mask[at..at + iw].copy_from_slice(row);
             }
@@ -881,6 +886,16 @@ pub(crate) fn polygon_selection(s: &mut Session, cmd: &str, label: &str, pts: &[
         Ok(doc.selection.is_some())
     })?;
     Ok(json!({ "selected": selected }))
+}
+
+/// Refuses a polygon whose rasterization over `window` would visit more than [`sel::MAX_EDGE_SAMPLES`]
+/// edge samples (every edge on every sub-row it spans), as [`sel::polygon_surface`] does.
+fn check_edge_samples(cmd: &str, pts: &[(f32, f32)], window: Rect, p: &Value) -> Result<()> {
+    let sub = if b(p, "antiAlias", true) { 4 } else { 1 };
+    if sel::polygon_edge_samples(pts, window, sub) > sel::MAX_EDGE_SAMPLES {
+        return Err(EngineError::BadParams { cmd: cmd.into(), msg: "the outline has too many edges over too many rows to rasterize".into() });
+    }
+    Ok(())
 }
 
 /// How far past each canvas edge a lasso selection reaches, at least: the pasteboard around a small
@@ -923,6 +938,25 @@ fn polygon_rows(pts: &[(f32, f32)], area: Rect) -> Rect {
     let clamp = |v: f32| v.clamp(area.y0 as f32, area.y1 as f32) as i32;
     let (y0, y1) = (clamp(lo.floor()), clamp(hi.ceil() + 1.0));
     if y0 >= y1 { Rect::EMPTY } else { Rect::new(area.x0, y0, area.x1, y1) }
+}
+
+/// [`polygon_rows`] cut to the columns the polygon spans (two pixels either side for coverage).
+fn polygon_window_rect(pts: &[(f32, f32)], area: Rect) -> Rect {
+    let rows = polygon_rows(pts, area);
+    // A non-finite coordinate (JSON `1e40` is `inf` as f32), or one so large that `f32` rounding of an
+    // edge's crossing could land outside the vertices' columns, makes spans a narrow band would cut:
+    // such a polygon takes the full-width rows, as it did before bands.
+    const BOUNDED: f32 = 1_048_576.0;
+    if pts.iter().any(|p| !(p.0.abs() <= BOUNDED && p.1.abs() <= BOUNDED)) {
+        return rows;
+    }
+    let xs = pts.iter().map(|p| p.0).filter(|x| x.is_finite());
+    let (lo, hi) = xs.fold((f32::INFINITY, f32::NEG_INFINITY), |(lo, hi), x| (lo.min(x), hi.max(x)));
+    if lo > hi {
+        return Rect::EMPTY;
+    }
+    let clamp = |v: f32| v.clamp(area.x0 as f32, area.x1 as f32) as i32;
+    rows.intersect(&Rect::new(clamp(lo.floor() - 2.0), rows.y0, clamp(hi.ceil() + 2.0), rows.y1))
 }
 
 /// [`sel::combine`] of a mask covering only `band` (zero elsewhere), giving exactly what the

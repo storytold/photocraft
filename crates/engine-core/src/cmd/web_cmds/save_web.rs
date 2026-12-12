@@ -76,17 +76,33 @@ fn scale_rect(r: Rect, sx: f64, sy: f64) -> Rect {
     )
 }
 
-/// The HTML table for `cells` (rect, td body) over a `w`×`h` image: one column per distinct x
-/// edge, one row per y edge, colspan/rowspan per slice, and a spacer row fixing column widths.
-fn html_table(title: &str, w: u32, h: u32, cells: &[(Rect, String, String)], spacer: Option<&str>) -> String {
-    let mut xs: Vec<i32> = cells.iter().flat_map(|(r, _, _)| [r.x0, r.x1]).collect();
-    let mut ys: Vec<i32> = cells.iter().flat_map(|(r, _, _)| [r.y0, r.y1]).collect();
+/// Most grid cells (`columns × rows`) one HTML table may lay out (about 4M booleans in `taken`).
+const MAX_HTML_TABLE_CELLS: usize = 4_000_000;
+
+/// Sorted, deduplicated x and y edges of `rects`.
+fn html_table_edges(rects: impl Iterator<Item = Rect>) -> (Vec<i32>, Vec<i32>) {
+    let mut xs = Vec::new();
+    let mut ys = Vec::new();
+    for r in rects {
+        xs.push(r.x0);
+        xs.push(r.x1);
+        ys.push(r.y0);
+        ys.push(r.y1);
+    }
     xs.sort_unstable();
     xs.dedup();
     ys.sort_unstable();
     ys.dedup();
-    let col = |x: i32| xs.iter().position(|v| *v == x).unwrap_or(0);
-    let row = |y: i32| ys.iter().position(|v| *v == y).unwrap_or(0);
+    (xs, ys)
+}
+
+/// The HTML table for `cells` (rect, td body) over a `w`×`h` image: one column per distinct x
+/// edge, one row per y edge, colspan/rowspan per slice, and a spacer row fixing column widths.
+fn html_table(title: &str, w: u32, h: u32, cells: &[(Rect, String, String)], spacer: Option<&str>) -> String {
+    let (xs, ys) = html_table_edges(cells.iter().map(|(r, _, _)| *r));
+    // Sorted and deduplicated: bisect, so a document of many slices is laid out in n log n.
+    let col = |x: i32| xs.binary_search(&x).unwrap_or(0);
+    let row = |y: i32| ys.binary_search(&y).unwrap_or(0);
     let (nc, nr) = (xs.len().saturating_sub(1), ys.len().saturating_sub(1));
     let mut taken = vec![false; nc * nr];
     let mut by_row: Vec<Vec<(usize, String)>> = vec![Vec::new(); nr];
@@ -229,6 +245,18 @@ fn save_for_web_impl(s: &mut Session, p: &Value, write: &mut dyn FnMut(&str, &[u
     let st = WebSettings::from_params(p, cmd)?;
     // So are the slices: committing a floating move doesn't change them.
     let pick = slice_pick(p, cmd, &s.active().ok_or(EngineError::NoDocument)?.doc)?;
+    // So is the HTML table's size, which depends on the slices alone: an oversized one is refused
+    // before the floating move is committed, so the refusal changes nothing.
+    let given = |k: &str| p.get(k).and_then(Value::as_str).is_some_and(|v| !v.is_empty());
+    // (Only the exports that lay out the slices: `dir`, or `path` with `slices`.)
+    if p.get("html").and_then(Value::as_bool).unwrap_or(false) && (given("dir") || (given("path") && p.get("slices").is_some())) {
+        let doc = &s.active().ok_or(EngineError::NoDocument)?.doc;
+        let (xs, ys) = html_table_edges(slices::resolve(doc).into_iter().map(|r| r.rect));
+        let cells = xs.len().saturating_sub(1).saturating_mul(ys.len().saturating_sub(1));
+        if cells > MAX_HTML_TABLE_CELLS {
+            return Err(bad(cmd, format!("HTML table of {cells} cells exceeds the {MAX_HTML_TABLE_CELLS}-cell limit")));
+        }
+    }
     // A refused implicit profile read must also leave a directly called platform export's move floating.
     let working_profile = {
         let doc = &s.active().ok_or(EngineError::NoDocument)?.doc;
@@ -238,9 +266,11 @@ fn save_for_web_impl(s: &mut Session, p: &Value, write: &mut dyn FnMut(&str, &[u
             None
         }
     };
-    // Direct platform calls must export the moved selection as it appears on the canvas,
-    // just as Session::execute does before dispatching the native command.
+    // The export shows the moved selection as it appears on the canvas. `Session::execute` leaves
+    // it floating for this command (`keeps_floating`) so the checks above refuse without changing
+    // anything; it is dropped here, for direct platform calls too.
     crate::float_cmds::before_command(s, cmd)?;
+    crate::float_cmds::drop_floating(s)?;
     let mut doc = s.active().ok_or(EngineError::NoDocument)?.doc.clone();
     if let Some(profile) = working_profile {
         // Tag the post-move copy, never the open document.
