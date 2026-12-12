@@ -60,16 +60,17 @@ fn batch_structured_names_keep_image_format_and_refuse_unsupported_save_routing(
     let path = result["files"][0].as_str().unwrap();
     assert!(path.ends_with("a.jpg"));
     assert!(std::fs::read(path).unwrap().starts_with(b"\x89PNG\r\n\x1a\n"), "typed extension must not change the encoded image format");
-    for (steps, override_save) in [(json!([]), true), (json!([["file.saveAs", {}]]), false)] {
-        assert!(
-            s.execute(
-                "file.automate.batch",
-                json!({"steps":steps,"input":[input.clone()],"output":output,
-            "namingComponents":[{"component":"name"}],"overrideSaveAs":override_save})
-            )
-            .is_err()
-        );
-    }
+    // Override on with no Save step now plays the action and saves nothing (#23111), so it is no
+    // longer a refusal; batch_override_no_save_tests.rs covers that behaviour. A recorded Save
+    // without Override Save As is still a refusal.
+    assert!(
+        s.execute(
+            "file.automate.batch",
+            json!({"steps":[["file.saveAs", {}]],"input":[input.clone()],"output":output,
+        "namingComponents":[{"component":"name"}],"overrideSaveAs":false})
+        )
+        .is_err()
+    );
     let saved = s
         .execute(
             "file.automate.batch",

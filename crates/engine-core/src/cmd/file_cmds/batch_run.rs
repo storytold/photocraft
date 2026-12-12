@@ -632,9 +632,12 @@ pub(super) fn process_batch_outputs(
     ctx: &crate::jobs::JobCtx,
     f: &dyn Fn(&mut Session, &str) -> Result<bool>,
 ) -> Result<Value> {
-    process_batch_outputs_with(BatchRun { raw_ppi, format, save, policy, input: None, check_duplicates: false }, outputs, ctx, &|scratch, out| {
-        f(scratch, out).map_err(FileFailure::from)
-    })
+    process_batch_outputs_with(
+        BatchRun { raw_ppi, format, save, policy, input: None, check_duplicates: false, skip_write: false },
+        outputs,
+        ctx,
+        &|scratch, out| f(scratch, out).map_err(FileFailure::from),
+    )
 }
 
 struct BatchRun<'a> {
@@ -644,6 +647,10 @@ struct BatchRun<'a> {
     policy: &'a BatchPolicy,
     input: Option<&'a InputPolicy<'a>>,
     check_duplicates: bool,
+    /// Override Save As on with an action that holds no Save step: each input plays the action
+    /// and closes unwritten, so the run writes no output, claims no output name and lists none
+    /// (#23111).
+    skip_write: bool,
 }
 
 /// Share background progress, interruption and write ordering across native and recorded inputs.
@@ -654,7 +661,7 @@ fn process_batch_outputs_with(
     ctx: &crate::jobs::JobCtx,
     f: &dyn Fn(&mut Session, &str) -> std::result::Result<bool, FileFailure>,
 ) -> Result<Value> {
-    let BatchRun { raw_ppi, format, save, policy, input, check_duplicates } = config;
+    let BatchRun { raw_ppi, format, save, policy, input, check_duplicates, skip_write } = config;
     let mut written = OutputClaims::default();
     let total = outputs.len();
     let mut files = Vec::new();
@@ -680,7 +687,10 @@ fn process_batch_outputs_with(
             ProcessOptions { format: Some(format), written: check_duplicates.then_some(&written), ctx: Some(ctx), input, unique: false },
             f,
         );
-        if result.is_ok() {
+        // A run whose Override Save As found no Save step writes nothing per file (#23111): its
+        // results list no output and claim no output name.
+        let wrote = result.is_ok() && !skip_write;
+        if wrote {
             written.record(out, path);
         }
         // An input that failed on its own (not because it was stopped) stays a failure with its
@@ -689,7 +699,7 @@ fn process_batch_outputs_with(
         if ctx.cancelled() {
             ctx.publish_batch_preview(path, None);
             // A cancel that lands while the result is written still leaves that file written.
-            if result.is_ok() {
+            if wrote {
                 files.push(out.clone());
                 done = index + 1;
             } else if let Some(failure) = failure {
@@ -724,9 +734,12 @@ fn process_batch_outputs_with(
         ctx.publish_batch_preview(path, None);
         done = index + 1;
         match result {
-            Ok(_) => {
+            // A file Override Save As saved nothing for played the action and closed unwritten
+            // (#23111): the run lists no output for it.
+            Ok(_) if wrote => {
                 files.push(out.clone());
             }
+            Ok(_) => {}
             Err(error) => {
                 errors.push(error.value("file", path));
                 if policy.stop_on_error {
@@ -930,13 +943,18 @@ pub(super) fn batch(s: &mut Session, p: &Value) -> Result<Value> {
         .unwrap_or_else(|| "Batch".into());
     // Preserve the current Save snapshots and view-step policy while adding named actions.
     steps.retain(|(id, _)| batch_keeps_step(id) && id != "file.export.quickExport");
+    let mut override_save = false;
     if let Some(value) = p.get("overrideSaveAs").filter(|v| !v.is_null()) {
-        let override_save = value.as_bool().ok_or_else(|| EngineError::BadParams { cmd: cmd.into(), msg: "overrideSaveAs must be a boolean".into() })?;
+        override_save = value.as_bool().ok_or_else(|| EngineError::BadParams { cmd: cmd.into(), msg: "overrideSaveAs must be a boolean".into() })?;
         let has_save = steps.iter().any(|(id, _)| batch_save_point(id));
         if save_and_close && override_save {
             return Err(EngineError::BadParams { cmd: cmd.into(), msg: "Save and Close does not represent Override Save As".into() });
         }
-        if !save_and_close && override_save != has_save {
+        // Override on with no Save step: a folder Batch plays the action on every file and saves
+        // nothing (#23111). Opened Files keeps refusing it: the reference measurement covers the
+        // folder source only.
+        let folder_saves_nothing = override_save && !has_save && source == "folder";
+        if !save_and_close && override_save != has_save && !folder_saves_nothing {
             return Err(EngineError::BadParams {
                 cmd: cmd.into(),
                 msg: if override_save {
@@ -947,6 +965,9 @@ pub(super) fn batch(s: &mut Session, p: &Value) -> Result<Value> {
             });
         }
     }
+    // The folder run's per-file close: Override Save As on with an action that holds no Save step
+    // plays the action and writes nothing (#23111).
+    let override_saves_nothing = override_save && source == "folder" && !steps.iter().any(|(id, _)| batch_save_point(id));
     if let Some((id, _)) = steps.iter().find(|(id, _)| !batch_save_point(id) && crate::commands::find(id).is_none()) {
         return Err(EngineError::BadParams { cmd: cmd.into(), msg: format!("unknown command `{id}` in the action") });
     }
@@ -1257,7 +1278,16 @@ pub(super) fn batch(s: &mut Session, p: &Value) -> Result<Value> {
                         }
                         _ => {
                             validate_result(scratch, &scratch.active().ok_or(EngineError::NoDocument)?.doc)?;
-                            Ok(false)
+                            if override_saves_nothing {
+                                // Override Save As is on and the action holds no Save step: the
+                                // action played and the document closes unwritten with the scratch
+                                // session, so nothing reaches the output (#23111). `true` keeps
+                                // process_one from writing the document; the run's skip_write flag
+                                // keeps the result from listing an output nobody wrote.
+                                Ok(true)
+                            } else {
+                                Ok(false)
+                            }
                         }
                     }
                 })();
@@ -1273,7 +1303,7 @@ pub(super) fn batch(s: &mut Session, p: &Value) -> Result<Value> {
                 result
             };
             let mut result = process_batch_outputs_with(
-                BatchRun { raw_ppi, format: &format, save, policy: &policy, input: Some(&input), check_duplicates },
+                BatchRun { raw_ppi, format: &format, save, policy: &policy, input: Some(&input), check_duplicates, skip_write: override_saves_nothing },
                 outputs,
                 ctx,
                 &run,
@@ -1498,6 +1528,10 @@ fn preserve_exr(bytes: &[u8]) -> Result<()> {
     }
     Ok(())
 }
+
+#[cfg(test)]
+#[path = "batch_override_no_save_tests.rs"]
+mod batch_override_no_save_tests;
 
 #[cfg(test)]
 mod action_history_tests {
