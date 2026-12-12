@@ -12,7 +12,11 @@ use crate::PhotocraftApp;
 /// The full paths of the menu items the Menus tab lists for `text`.
 fn found(app: &PhotocraftApp, text: &str, match_case: bool) -> Vec<String> {
     let search = MenusSearch { text: text.into(), match_case };
-    crate::menus::base_rows(app).iter().filter(|row| row.label != "---" && search.finds(row)).map(|row| format!("{} › {}", row.path.join(" › "), row.label)).collect()
+    crate::menus::base_rows(app)
+        .iter()
+        .filter(|row| row.label != "---" && search.finds(row))
+        .map(|row| format!("{} › {}", row.path.join(" › "), row.label))
+        .collect()
 }
 
 fn has(found: &[String], item: &str) -> bool {
