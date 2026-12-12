@@ -376,11 +376,24 @@ fn create_droplet(s: &mut Session, p: &Value) -> Result<Value> {
     if p.get("overrideSaveAs").and_then(Value::as_bool) == Some(true) {
         options.insert("overrideSaveAs".into(), json!(true));
     }
-    for k in ["output", "format", "quality", "suffix"] {
+    // The File Naming rows, the starting serial and the compatibility flags are stored as the
+    // batch command takes them (#13712), and only with a folder droplet: the reference greys them
+    // unless Destination is Folder, and neither a none nor a saveAndClose run names its outputs.
+    let folder = !matches!(dest_choice, Some("none" | "saveAndClose"));
+    if let Some(rows) = p.get("namingComponents").filter(|value| folder && !value.is_null()) {
+        // Batch checks these rows when the droplet runs; checking them here keeps a droplet that
+        // could never name an output from being saved at all. The refusal names this command.
+        crate::file_cmds::check_batch_naming_components(&json!({ "namingComponents": rows })).map_err(|err| match err {
+            EngineError::BadParams { msg, .. } => bad(cmd, msg),
+            other => other,
+        })?;
+    }
+    for k in ["output", "format", "quality", "suffix", "namingComponents", "startingSerial", "compatibility"] {
         // "output" rides only with a folder droplet (#13711 review): neither a none nor a
         // saveAndClose run ever reads a folder, and a stored destination of none or saveAndClose
         // only exists in droplets written by this code, so leaving the key out keeps behaviour.
-        if k == "output" && matches!(dest_choice, Some("none" | "saveAndClose")) {
+        // The naming keys follow the same rule (#13712).
+        if matches!(k, "output" | "namingComponents" | "startingSerial" | "compatibility") && !folder {
             continue;
         }
         if let Some(v) = p.get(k) {
@@ -537,6 +550,22 @@ fn run_droplet(s: &mut Session, p: &Value) -> Result<Value> {
     for key in ["quality", "overrideOpen", "suppressOpenOptions", "suppressWarnings"] {
         if let Some(value) = opts.get(key) {
             bp[key] = value.clone();
+        }
+    }
+    // The File Naming rows, the starting serial and the compatibility flags (#13712) name a folder
+    // run's outputs only; droplets written before them store none and keep each input's name, and
+    // a key stored as null counts as not stored. Batch validates the starting serial and refuses a
+    // `compatibility` without `namingComponents` before it settles for keeping input names, so both
+    // ride along only when the droplet stores naming rows: all-None rows store none, and the run
+    // then keeps each input's name whatever serial the form sent.
+    let has_naming = destination == "folder" && opts.get("namingComponents").is_some_and(|value| !value.is_null());
+    if has_naming {
+        bp["namingComponents"] = opts["namingComponents"].clone();
+        if let Some(value) = opts.get("startingSerial").filter(|value| !value.is_null()) {
+            bp["startingSerial"] = value.clone();
+        }
+        if let Some(value) = opts.get("compatibility").filter(|value| !value.is_null()) {
+            bp["compatibility"] = value.clone();
         }
     }
     if let Some(called) = v.get("calledActions") {
@@ -891,6 +920,9 @@ pub fn specs() -> Vec<CommandSpec> {
 #[cfg(test)]
 #[path = "droplet_destination_tests.rs"]
 mod droplet_destination_tests;
+#[cfg(test)]
+#[path = "droplet_file_naming_tests.rs"]
+mod droplet_file_naming_tests;
 #[cfg(test)]
 #[path = "droplet_play_options_tests.rs"]
 mod droplet_play_options_tests;
