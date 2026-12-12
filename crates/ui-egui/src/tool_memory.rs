@@ -48,8 +48,9 @@ pub(crate) fn select(app: &mut PhotocraftApp, tool: Tool) {
     // PLAN: R95 puts the end of a Type on a Path proposal (`type_path_placement::propose(app, None)`) in `tools::tool_changed` (canvas/tools/mod.rs), not here.
     if app.ui.tool != tool {
         crate::move_hover::tool_switched(app);
-        switch_stands(app, tool);
     }
+    // Also when `tool` is a held letter's tool already: choosing it makes that switch stand.
+    switch_stands(app, tool);
     app.ui.tool = tool;
     ended_by_tool(app);
     crate::dialogs::canvas_input::tool_chosen(app);

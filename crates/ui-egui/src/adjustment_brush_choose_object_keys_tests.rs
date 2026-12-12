@@ -203,6 +203,9 @@ fn alt_click_with_the_mask_targeted_samples_the_mask_value() {
     assert_eq!(app.session.tools.foreground, [0.0, 0.0, 0.0, 1.0], "and its black outside the object");
     assert_eq!(steps(&app), past, "neither sample costs a history state");
     assert!(app.ui.tool_options.adjustment_brush_choose_object, "and the button stays on");
+    click(&mut app, [100.0, 80.0], ALT);
+    click(&mut app, [-20.0, 80.0], ALT);
+    assert_eq!(app.session.tools.foreground, [1.0, 1.0, 1.0, 1.0], "off the image the colour stays");
 }
 
 // --- Ctrl: the Move pointer and no tint --------------------------------------------------------

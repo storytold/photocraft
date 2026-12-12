@@ -102,8 +102,13 @@ fn alt_pick(app: &mut PhotocraftApp, at: [f64; 2]) -> Option<[f32; 3]> {
     }
     let value = {
         let st = app.session.active()?;
+        let (x, y) = (at[0].floor() as i32, at[1].floor() as i32);
+        // The mask surface answers its default value anywhere, also on the pasteboard.
+        if !st.doc.bounds().contains(x, y) {
+            return None;
+        }
         let mask = st.doc.layer(st.active_layer?)?.mask.as_ref()?;
-        mask.surface.sample_channel(at[0].floor() as i32, at[1].floor() as i32, 0)
+        mask.surface.sample_channel(x, y, 0)
     };
     value.is_finite().then_some([value, value, value])
 }
