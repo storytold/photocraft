@@ -53,7 +53,8 @@ fn a_click_on_a_transparency_locked_layer_erases_as_on_an_unlocked_one() {
 fn a_drag_and_the_live_preview_erase_a_transparency_locked_layer_too() {
     let mut s = session(8);
     s.execute("layer.setProps", json!({"locks": {"transparency": true}})).unwrap();
-    let opts = |pts: &[[f64; 2]]| json!({"points": pts, "size": 12, "hardness": 1});
+    // No smoothing lag, so the stroke reaches its last point with its half-tip dab spacing (#18099).
+    let opts = |pts: &[[f64; 2]]| json!({"points": pts, "size": 12, "hardness": 1, "smoothing": 0});
     let all = [[8.0, 20.0], [32.0, 20.0], [56.0, 20.0]];
     let mut live = live_background_eraser(&s, &opts(&all[..1])).unwrap();
     for q in &all[1..] {

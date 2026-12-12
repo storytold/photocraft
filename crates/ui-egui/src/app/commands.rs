@@ -97,15 +97,44 @@ impl PhotocraftApp {
         result
     }
 
+    /// An explicit color command that ends the Pencil's Auto Erase chain when it succeeds.
+    pub(crate) fn color_command_resets_pencil_chain(id: &str, params: &Value) -> bool {
+        matches!(id, "tools.swapColors" | "tools.defaultColors" | "swatches.use")
+            || (id == "tools.setColors"
+                && ["foreground", "background", "foregroundCmyk", "backgroundCmyk"].into_iter().any(|role| params.get(role).is_some_and(|v| !v.is_null())))
+    }
+
+    /// A command that ends the Pencil's Auto Erase chain when it succeeds: an explicit color
+    /// command, or an added sampler (view state, so it does not advance document History).
+    pub(crate) fn command_resets_pencil_chain(id: &str, params: &Value) -> bool {
+        id == "view.colorSamplers.add" || Self::color_command_resets_pencil_chain(id, params)
+    }
+
+    /// Whether a script's reply holds a successful step that ends the chain: a script runs its
+    /// steps on the session, past [`Self::run_command`]. The reply has no step parameters, so a
+    /// `tools.setColors` step counts only through the colors the endpoint captures.
+    pub(crate) fn script_resets_pencil_chain(reply: &Value) -> bool {
+        reply["results"].as_array().is_some_and(|steps| {
+            steps.iter().filter(|step| step.get("error").is_none()).any(|step| {
+                let id = step["command"].as_str().unwrap_or_default();
+                Self::command_resets_pencil_chain(id, &Value::Null) || (id == "file.scripts.browse" && Self::script_resets_pencil_chain(&step["result"]))
+            })
+        })
+    }
+
     pub(crate) fn run_command(&mut self, id: &str, params: Value) -> Result<Value, String> {
         self.run_command_typed(id, params).map_err(|error| error.to_string())
     }
 
     fn run_command_typed(&mut self, id: &str, params: Value) -> EngineResult<Value> {
+        let resets_pencil_chain = Self::command_resets_pencil_chain(id, &params);
         let selected = crate::tool_feedback::has_selection(self);
         self.run_depth += 1;
         let r = self.run_command_at_depth(id, params);
         self.run_depth -= 1;
+        if r.as_ref().is_ok_and(|reply| resets_pencil_chain || (id == "file.scripts.browse" && Self::script_resets_pencil_chain(reply))) {
+            self.last_pencil_auto_erase = None;
+        }
         // A new symmetry ends the sessions that frame the one it replaced, so their move can't land
         // on it: the handles and a Transform Symmetry box. A command that fails keeps them.
         if r.is_ok() && matches!(id, "paint.setSymmetry" | "paint.symmetryFromPath" | "paint.symmetryDisable" | "paint.symmetryLastUsed") {

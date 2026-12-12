@@ -211,7 +211,10 @@ impl Dab {
 
 /// All primary dabs of a stroke (smoothing, pose, spacing, build-up and dynamics applied).
 pub fn dabs(stroke: &Stroke) -> Vec<Dab> {
-    let mut g = dynamics::DabGenerator::new(&stroke.brush, 1.0);
+    dabs_with(stroke, dynamics::DabGenerator::new(&stroke.brush, 1.0))
+}
+
+fn dabs_with(stroke: &Stroke, mut g: dynamics::DabGenerator) -> Vec<Dab> {
     let (mut out, mut dual) = (Vec::new(), Vec::new());
     g.push(&stroke.points, &mut out, &mut dual);
     g.finish(&mut out, &mut dual);
@@ -504,6 +507,8 @@ mod tests {
 #[cfg(test)]
 mod airbrush_rate_tests;
 
+#[cfg(test)]
+mod bg_eraser_spacing_half_tip_tests;
 #[cfg(test)]
 mod brush_tests;
 #[cfg(test)]

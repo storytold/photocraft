@@ -11,7 +11,7 @@ use serde::{Deserialize, Serialize};
 
 use crate::Stroke;
 use crate::replace::{Limits, Sampling};
-use crate::retouch::{Footprint, Region, StrokeTooLarge, alpha_index, apply_dab_stroke};
+use crate::retouch::{Footprint, Region, StrokeTooLarge, alpha_index, apply_background_eraser_dab_stroke};
 
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
 #[serde(default, rename_all = "camelCase")]
@@ -26,6 +26,8 @@ pub struct BgEraseSettings {
     /// match is erased fully, then less the further a colour is, and colours at or beyond the
     /// Tolerance are kept (`graded_weight`).
     pub tolerance: f32,
+    /// Optionally scale each dab's Tolerance by its pen pressure.
+    pub tolerance_control: crate::replace::ToleranceControl,
     /// Keep the foreground colour: the erase narrows to the colours between the sampled colour and
     /// the foreground colour (see [`protected_tolerance`]).
     pub protect_foreground: bool,
@@ -50,6 +52,7 @@ impl Default for BgEraseSettings {
             sampling: Sampling::Continuous,
             limits: Limits::Contiguous,
             tolerance: 0.5,
+            tolerance_control: crate::replace::ToleranceControl::Off,
             protect_foreground: false,
             foreground: [0.0, 0.0, 0.0, 1.0],
             background: [1.0; 4],
@@ -119,7 +122,7 @@ fn graded_weight(d: f32, tol: f32) -> f32 {
 /// alpha channel, an error when the stroke is too large to run.
 pub fn apply_background_eraser(target: &mut Surface, stroke: &Stroke, bs: &BgEraseSettings, selection: Option<&Surface>) -> Result<Rect, StrokeTooLarge> {
     let Some(effect) = background_eraser_effect(target, bs) else { return Ok(Rect::EMPTY) };
-    apply_dab_stroke(target, &background_eraser_stroke(stroke), selection, false, 0, effect)
+    apply_background_eraser_dab_stroke(target, &background_eraser_stroke(stroke), selection, bs.limits, effect)
 }
 
 /// The stroke [`apply_background_eraser`] runs its dabs along: full opacity (the tool has none),
@@ -154,7 +157,10 @@ pub fn background_eraser_effect(pre: &Surface, bs: &BgEraseSettings) -> Option<i
     let fmt = pre.format();
     let a = alpha_index(&fmt)?;
     let nc = a;
-    let tol = if bs.tolerance.is_finite() { bs.tolerance.clamp(0.0, 1.0) } else { 0.0 };
+    let full_tolerance = if bs.tolerance.is_finite() { bs.tolerance.clamp(0.0, 1.0) } else { 0.0 };
+    use crate::replace::ToleranceControl;
+
+    let tolerance_control = bs.tolerance_control;
     // A colour picked as CMYK is compared by its inks in a CMYK target (#12352), at the precision
     // the document stores them.
     let native = |c: [f32; 4], picked: Option<([f32; 3], [f32; 4])>| -> Vec<f32> {
@@ -203,6 +209,10 @@ pub fn background_eraser_effect(pre: &Surface, bs: &BgEraseSettings) -> Option<i
         // The issue measured 8/16-bit without Protect Foreground Color only (#18092); elsewhere the
         // sample counts as opaque, which leaves the colour distance alone as before.
         let sampled_alpha = if protect_foreground || float { 1.0 } else { sampled_alpha };
+        let tol = match tolerance_control {
+            ToleranceControl::PenPressure => full_tolerance * fp.dab.pressure.clamp(0.0, 1.0),
+            ToleranceControl::Off | ToleranceControl::StylusWheel => full_tolerance,
+        };
         // Protect Foreground Color narrows the Tolerance to the foreground colour (#11903), by the
         // same distance as the sample match: the reference application measures a foreground that
         // is off in two channels that way too.
@@ -390,6 +400,10 @@ fn path_strength(strength: &[f32], w: usize, h: usize, i: usize) -> f32 {
 mod protect_foreground_tests;
 
 #[cfg(test)]
+#[path = "bg_erase_tolerance_pressure_tests.rs"]
+mod tolerance_pressure_tests;
+
+#[cfg(test)]
 #[path = "bg_erase_graded_alpha_tests.rs"]
 mod graded_alpha_tests;
 
@@ -561,8 +575,9 @@ mod tests {
             let mut t = s.clone();
             let bs = BgEraseSettings { sampling, limits: Limits::Contiguous, ..Default::default() };
             apply_background_eraser(&mut t, &st, &bs, None).unwrap();
-            // Everything within radius − 1 of the line.
-            for y in 6..24 {
+            // Everything within radius − 2.5 of the line: Contiguous dabs keep half a tip apart, so
+            // the rows 8-9 px off the line keep a scalloped edge, as measured in #18099.
+            for y in 7..23 {
                 for x in 10..51 {
                     assert_eq!(alpha(&t, x, y), 0.0, "{sampling:?} ({x}, {y}) left behind");
                 }
