@@ -301,6 +301,7 @@ impl SavedPrefsExt for Session {
         // or by a 64-bit build; a hand-edited 0) loads as the nearest value it does. Otherwise
         // Apply from another Preferences tab, which validates every value, would reject it.
         prefs.performance.effect_cache_mb = accepted_effect_cache_mb(prefs.performance.effect_cache_mb, SMALL_ADDRESS_SPACE);
+        prefs.global_light = super::normalize_global_light(prefs.global_light);
         self.color_mut().settings = color_settings;
         // A number outside 0..MAX reads, but `validate_settings` would then refuse every later
         // Color Settings edit: reset it like an unreadable value.
@@ -364,7 +365,8 @@ pub(super) fn set_pref(s: &mut Session, path: &str, value: Value, validate_color
     }
     let mut next = s.prefs().clone();
     let mut color_changed = false;
-    if path.is_empty() || SECTIONS.iter().any(|(id, _)| *id == path) || matches!(path, "shortcuts" | "alternateShortcuts" | "menus" | "toolbar") {
+    if path.is_empty() || SECTIONS.iter().any(|(id, _)| *id == path) || matches!(path, "shortcuts" | "alternateShortcuts" | "menus" | "toolbar" | "globalLight")
+    {
         // Whole section (or everything): merge the object key by key so each value is checked.
         let obj = value.as_object().ok_or_else(|| format!("`{path}` needs an object"))?;
         let current = s.prefs().interface.clone();

@@ -96,8 +96,11 @@ pub struct ExportSettings {
     /// JPEG quality 1–100 (None = codec default).
     pub jpeg_quality: Option<u8>,
     /// JPEG chroma sampling: `true` is 4:2:0, `false` keeps full 4:4:4 colour detail.
-    /// Export As keeps full chroma above quality 50 so saturated text and graphics stay sharp.
+    /// Export As keeps full chroma at Quality steps 5 to 7 so saturated text and graphics stay sharp.
     pub jpeg_chroma_subsampling: bool,
+    /// The JPEG quantisation tables to write in place of the ones [`Self::jpeg_quality`] scales
+    /// (None = the quality-scaled tables). Export As names them for its Quality step 6.
+    pub jpeg_quantisation_tables: Option<photocraft_codecs::JpegQuantisationTables>,
     /// JPEG Options › Format Options: baseline, baseline optimized or progressive.
     pub jpeg_format: photocraft_codecs::JpegFormat,
     /// WebP: lossless (VP8L) rather than lossy (VP8 at [`Self::webp_quality`]).
@@ -153,6 +156,7 @@ impl Default for ExportSettings {
         ExportSettings {
             jpeg_quality: None,
             jpeg_chroma_subsampling: true,
+            jpeg_quantisation_tables: None,
             jpeg_format: photocraft_codecs::JpegFormat::Baseline,
             webp_lossless: true,
             webp_quality: None,
@@ -184,6 +188,7 @@ impl ExportSettings {
             opts.encode.jpeg_quality = q;
         }
         opts.encode.jpeg_chroma_subsampling = self.jpeg_chroma_subsampling;
+        opts.encode.jpeg_quantisation_tables = self.jpeg_quantisation_tables;
         opts.encode.jpeg_format = self.jpeg_format;
         opts.encode.webp_lossless = self.webp_lossless;
         if let Some(q) = self.webp_quality {
@@ -284,6 +289,10 @@ pub(crate) fn plain_raster(doc: &Document) -> Option<&photocraft_doc::Layer> {
 pub type ExportFn = Box<dyn Fn(&Document, &str, &ExportSettings) -> Result<(Vec<u8>, Vec<String>), String>>;
 
 pub type WriteFn = Box<dyn FnMut(&str, &[u8]) -> Result<(), String>>;
+
+/// Move the file at a path to the system's trash, where the user can put it back; an error leaves
+/// it where it is. Never deletes a file for good.
+pub type TrashFn = Box<dyn FnMut(&str) -> Result<(), String>>;
 
 /// What a file on disk looked like when a document last read or wrote it: File › Save asks
 /// before replacing a file another app changed since (#6596).
@@ -504,6 +513,8 @@ pub type PrimaryDownFn = Box<dyn Fn() -> bool + Send + Sync>;
 
 /// Physical right mouse button or stylus barrel button down (Windows; read for brush resize).
 pub type RightButtonDownFn = Box<dyn Fn() -> bool + Send + Sync>;
+/// What the pen's barrel button did since the last frame (Windows; see `pen_barrel`).
+pub type PenBarrelFn = Box<dyn FnMut() -> crate::pen_barrel::BarrelInput>;
 
 /// Which end of the pen is in use, `Some(true)` = eraser, `None` = no pen ([`Services::pen_end`]).
 pub type PenEndFn = Box<dyn Fn() -> Option<bool> + Send + Sync>;
@@ -548,6 +559,9 @@ pub struct Services {
     pub write: Option<WriteFn>,
     /// Publish a new file on the desktop, leaving any occupied destination intact.
     pub write_new: Option<WriteFn>,
+    /// Move a file to the system's trash (RAW Develop's Done, for raws marked for deletion);
+    /// `None` on the web and in tests that install none, where no file moves.
+    pub trash: Option<TrashFn>,
     /// Size and modification time of a file (native); `None` on the web, where Save never
     /// writes back to a file.
     pub file_stamp: Option<FileStampFn>,
@@ -663,13 +677,16 @@ pub struct Services {
     pub save_window: Option<SaveWindowFn>,
     /// Physical right mouse button or pen barrel button currently down.
     pub right_button_down: Option<RightButtonDownFn>,
+    /// The pen's barrel button, read once a frame to turn pen presses made with it into
+    /// right-clicks (Windows, where winit drops it; `pen_barrel`). `None` elsewhere.
+    pub pen_barrel: Option<PenBarrelFn>,
     /// Physical primary mouse button currently down (Windows): ends an OS move of a floating document window.
     pub primary_down: Option<PrimaryDownFn>,
     /// Which end of the pen is in use, where the platform reports it outside the stylus feed
     /// (Windows: the feed carries no pen samples there). Read for the eraser-end tool switch.
     pub pen_end: Option<PenEndFn>,
     /// Tablet poll: WinTab packets (Windows with Windows Ink disabled; see
-    /// `photocraft_tablet::wintab`) or the Wayland tablet reader (`photocraft_tablet::wayland`).
+    /// `craft_tablet::wintab`) or the Wayland pointer reader (`craft_tablet::spawn_wayland_pointer`).
     pub tablet_poll: Option<TabletPollFn>,
     /// The persistent brush preset store, loading in the background (desktop; see
     /// `photocraft_engine::preset_store`). Attached to the session once it arrives; without

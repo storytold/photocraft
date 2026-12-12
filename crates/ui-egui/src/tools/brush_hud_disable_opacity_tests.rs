@@ -69,6 +69,8 @@ fn cancelling_the_hud_restores_exact_opacity_after_the_preference_turns_on() {
         let mut app = app(false, disabled_at_start);
         let chord = egui::Modifiers { alt: true, ctrl: true, ..Default::default() };
         testing::press(&mut app, [100.0, 50.0], chord);
+        // A movement right, then one down: the Brush judges each movement on its own (#17614).
+        testing::move_to(&mut app, [125.0, 50.0], chord);
         testing::move_to(&mut app, [125.0, 75.0], chord);
         assert!(app.session.tools.brush.size > 40.0);
         if disabled_at_start {

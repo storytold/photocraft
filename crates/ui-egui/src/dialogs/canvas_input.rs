@@ -34,6 +34,8 @@ use crate::state::Tool;
 pub(crate) enum DialogPick {
     /// A Levels or Curves point picker, or the Properties panel's armed one.
     TonePicker(TonePicker),
+    /// The Vibrance Properties' White balance eyedropper (#18838).
+    WhiteBalance,
     /// A ⌘-click on the image with Curves open adds a point.
     CurvesPoint,
     /// The Color Picker's eyedropper.
@@ -63,7 +65,9 @@ const PIPETTE_HOTSPOT: egui::Vec2 = egui::vec2(2.0, 22.0);
 pub(crate) fn armed(app: &PhotocraftApp) -> Option<DialogPick> {
     let dialogs = &app.framework.dialogs;
     let Some(top) = dialogs.stack().top() else {
-        return super::layer_picker::armed(app).map(|(_, picker)| DialogPick::TonePicker(picker));
+        return super::layer_picker::armed(app)
+            .map(|(_, picker)| DialogPick::TonePicker(picker))
+            .or_else(|| super::layer_picker::white_balance_armed(app).map(|_| DialogPick::WhiteBalance));
     };
     if let Some(open) = super::adjust_dialog::open_value(app).filter(|open| open.id == top) {
         let dialog = super::adjust_dialog::hosted(app, top)?;
@@ -433,7 +437,7 @@ fn held(app: &PhotocraftApp) -> Mods {
 pub(crate) fn cursor(app: &PhotocraftApp, pick: DialogPick) -> Cursor {
     let pipette = |badge| Cursor::Painted(PaintedCursor::tool(IconId::new("eyedropper"), PIPETTE_HOTSPOT, badge));
     match pick {
-        DialogPick::TonePicker(_) | DialogPick::Color | DialogPick::ParamDropper => pipette(None),
+        DialogPick::TonePicker(_) | DialogPick::WhiteBalance | DialogPick::Color | DialogPick::ParamDropper => pipette(None),
         DialogPick::ColorRange => {
             let badge = app.framework.dialogs.get::<HostedColorRange>().and_then(|dialog| dialog.tool().with_mods(held(app)).badge());
             pipette(badge)
