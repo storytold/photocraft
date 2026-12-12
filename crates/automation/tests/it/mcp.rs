@@ -997,6 +997,13 @@ async fn doc_exports_and_data_set_import_are_capability_scoped() {
     let imported = call(&client, "doc_import_data_sets", json!({"path": "sets.csv"})).await;
     assert_ne!(imported.is_error, Some(true), "{}", text(&imported));
     assert_eq!(json_of(&imported)["imported"], 1, "{}", text(&imported));
+    // The tool forwards `encoding` (#13935): a Latin-1 name imports as `latin1` and is refused as `utf8`.
+    std::fs::write(root.join("latin1.csv"), b"Data Set,show\nM\xFCller,true\n").unwrap();
+    let latin1 = call(&client, "doc_import_data_sets", json!({"path": "latin1.csv", "encoding": "latin1"})).await;
+    assert_ne!(latin1.is_error, Some(true), "{}", text(&latin1));
+    let not_utf8 = call(&client, "doc_import_data_sets", json!({"path": "latin1.csv", "encoding": "utf8"})).await;
+    assert_eq!(not_utf8.is_error, Some(true), "{}", text(&not_utf8));
+    assert!(text(&not_utf8).contains("UTF-8"), "{}", text(&not_utf8));
 
     // Outside the roots nothing happens at all.
     let escaped = call(&client, "doc_export_layers", json!({"dir": base.join("escaped").to_string_lossy()})).await;

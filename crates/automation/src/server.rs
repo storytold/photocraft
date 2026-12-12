@@ -162,6 +162,9 @@ pub struct ImportDataSetsParams {
     /// Field delimiter (default `,`).
     #[serde(default)]
     pub delimiter: Option<String>,
+    /// Text encoding: `auto` (default), `latin1`, `macRoman`, `utf8` or `utf16` (little-endian).
+    #[serde(default)]
+    pub encoding: Option<String>,
 }
 
 #[derive(Debug, Default, Deserialize, JsonSchema)]
@@ -932,6 +935,9 @@ impl PhotocraftMcp {
         let mut opts = serde_json::Map::new();
         if let Some(v) = p.delimiter {
             opts.insert("delimiter".into(), json!(v));
+        }
+        if let Some(v) = p.encoding {
+            opts.insert("encoding".into(), json!(v));
         }
         let opts = Value::Object(opts);
         let (path, index) = (p.path, p.index);

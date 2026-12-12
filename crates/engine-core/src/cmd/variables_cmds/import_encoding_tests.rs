@@ -103,6 +103,17 @@ fn utf16_little_endian_reads_with_and_without_a_byte_order_mark() {
     }
 }
 
+/// A UTF-16 byte order mark is never valid UTF-8; `auto` must not read the file as Latin 1, which
+/// gives a header that names no variable and replaces the data sets with empty ones.
+#[test]
+fn auto_reads_a_file_with_a_utf16_byte_order_mark_as_utf16() {
+    for encoding in [None, Some("auto")] {
+        let mut s = session();
+        import(&mut s, &utf16le(&format!("Title\n{VALUE}\n"), true), encoding).unwrap();
+        assert_eq!(title(&s).as_deref(), Some(VALUE), "{encoding:?}");
+    }
+}
+
 #[test]
 fn text_the_chosen_encoding_cannot_read_is_refused_and_keeps_the_data_sets() {
     let mut odd = utf16le("Title\nx\n", true);
