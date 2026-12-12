@@ -46,6 +46,8 @@ pub mod channel_cmds;
 #[cfg(test)]
 mod channel_mixer_refusals_tests;
 pub mod color_cmds;
+#[cfg(test)]
+mod color_lookup_refusals_tests;
 pub mod color_to_alpha_cmds;
 pub mod contour_lib_cmds;
 #[cfg(test)]
