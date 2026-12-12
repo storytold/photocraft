@@ -190,9 +190,10 @@ fn execute_command(app: &mut PhotocraftApp, ctx: &egui::Context, req: &ControlRe
             "ok": false, "error": "command is unavailable while a modal dialog is open", "errorCode": "command_disabled", "reason": reason,
         }));
     }
-    // Keep Snap To setters independent of the menu rows' current availability.
-    if req.method == "ui.menu.invoke" && id.starts_with("view.snapTo.") && crate::view_cmds::is_enabled(app, id) == Some(false) {
-        return err(format!("{id} is not available now"));
+    // A Snap To row the menu greys, or any of them while the submenu is greyed with no document open, refuses a
+    // control-channel click before it changes a saved flag: the menu's own availability check (#19605).
+    if req.method == "ui.menu.invoke" && id.starts_with("view.snapTo.") && (app.session.active().is_none() || !crate::menus::is_enabled(app, id)) {
+        return control_error(EngineError::Automation { code: AutomationErrorCode::CommandDisabled, message: format!("{id} is not available now") });
     }
     if req.method == "ui.menu.invoke" && id == "view.zoomOut" && crate::menus::zoom_out_at_minimum(app) {
         return control_error(EngineError::Automation {

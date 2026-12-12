@@ -56,6 +56,10 @@ fn snap_to_submenu_disables_without_a_document_and_reenables_when_one_opens() {
     assert_eq!(refused["ok"], false, "{refused}");
     assert_eq!(app.ui.view.snap_to, stored);
     assert!(!app.active_snap(), "the refused click leaves View > Snap off");
+    // The greyed submenu refuses every row, also None, which would clear every saved flag.
+    let refused = invoke_snap_to(&mut app, "none", json!({}));
+    assert_eq!(refused["ok"], false, "{refused}");
+    assert_eq!(app.ui.view.snap_to, stored);
 
     app.run("file.new", json!({"width": 48, "height": 32})).unwrap();
     assert!(snap_to_parent_enabled(&app));
