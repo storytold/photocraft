@@ -233,7 +233,8 @@ fn copy_css_puts_the_layers_css_on_the_clipboard() {
 fn window_workspace_keyboard_shortcuts_and_menus_has_no_key() {
     let mut session = photocraft_engine::Session::new();
     session.prefs.edit(|p| {
-        p.shortcuts.insert("edit.keyboardShortcuts".into(), "F12".into());
+        // A key no other command has: F12 is File › Revert's, and a key another command wins is left off the row.
+        p.shortcuts.insert("edit.keyboardShortcuts".into(), "Cmd+Alt+Shift+J".into());
     });
     let h = crate::shortcut_dispatch::tests::app_harness(PhotocraftApp::new(session, Default::default()));
     let rows = crate::menus::menu_rows(h.state());

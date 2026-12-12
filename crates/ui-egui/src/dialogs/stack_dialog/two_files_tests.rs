@@ -138,7 +138,8 @@ fn the_window_is_load_layers_with_the_hint_and_statistics_keeps_its_title() {
     let mut h = harness();
     open(h.state_mut());
     h.run_steps(3);
-    assert!(h.query_by_label("Load Layers").is_some(), "the window is titled Load Layers");
+    // The dialog node and its title both carry the label.
+    assert!(h.query_all_by_label("Load Layers").next().is_some(), "the window is titled Load Layers");
     assert!(h.query_by_label(HINT).is_some(), "the hint is shown");
     let mut h = harness();
     open_statistics(h.state_mut());
