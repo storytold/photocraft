@@ -32,6 +32,11 @@ pub mod pick_cmds;
 pub mod redeye_cmds;
 pub mod retouch_cmds;
 pub mod sampler_cmds;
+#[cfg(test)]
+mod selection_brush_closed_fill_tests;
+pub mod selection_brush_cmds;
+#[cfg(test)]
+mod selection_brush_cmds_tests;
 pub mod stamp_cmds;
 pub mod table;
 

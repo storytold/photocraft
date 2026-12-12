@@ -1,6 +1,6 @@
 use std::sync::PoisonError;
 
-use photocraft_geom::TILE_SIZE;
+use photocraft_geom::{Interpolation, TILE_SIZE};
 
 use super::{
     Arc, ColorMode, Document, Layer, LayerContent, LayerId, Metadata, Mutex, PixelFormat, Rect, Result, SampleType, Session, SmartObject, SmartSource, Surface,
@@ -57,7 +57,7 @@ pub(super) fn authorized_source_bytes(s: &Session, cmd: &str, meta: &Metadata, s
 
 /// Recheck a source's actual path before an untrusted command reads it: the path lives in the
 /// document, not in the command's params. Embedded PSD UUIDs never reach the filesystem.
-pub(super) fn authorize_source(s: &Session, cmd: &str, doc: &Document, src: &SmartSource) -> Result<()> {
+pub(crate) fn authorize_source(s: &Session, cmd: &str, doc: &Document, src: &SmartSource) -> Result<()> {
     if let (Some(gate), SmartSource::Linked { path }) = (s.authorize, src)
         && embedded_source_bytes(&doc.metadata, src).is_none()
     {
@@ -187,13 +187,13 @@ pub(crate) fn take_caches(layers: &mut [Layer]) -> Vec<(LayerId, Surface)> {
 pub(crate) fn restore_unrendered<E>(
     doc: &mut Document,
     taken: Vec<(LayerId, Surface)>,
-    mut fallback: impl FnMut(&Surface) -> std::result::Result<Surface, E>,
+    mut fallback: impl FnMut(&Surface, Interpolation) -> std::result::Result<Surface, E>,
 ) -> std::result::Result<(), E> {
     for (id, cache) in taken {
         if let Some(LayerContent::Smart(sm)) = doc.layer_mut(id).map(|l| &mut l.content)
             && sm.cache.is_none()
         {
-            sm.cache = Some(fallback(&cache)?);
+            sm.cache = Some(fallback(&cache, sm.sampling())?);
         }
     }
     Ok(())
