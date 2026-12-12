@@ -696,7 +696,16 @@ fn settings_at_the_value_the_event_plays_still_export() {
 /// Each mapped command retains its parameters through its corresponding ATN descriptor.
 fn every_mapped_command_exports_and_imports_back() {
     crate::install().unwrap();
+    // The Layer Style dialog's OK as a loaded step has it: each effect as its snapshot (#17071).
+    let style_fx = {
+        let fx = crate::layer_style::effect_from_params("colorOverlay", &json!({"color": "#ff8000", "opacity": 50})).unwrap();
+        let (_, back) = photocraft_io::effects_map::effects_from_descriptor(&photocraft_io::effects_map::effects_descriptor(true, &[fx]));
+        let mut v = serde_json::to_value(&back[0]).unwrap();
+        normalise(&mut v);
+        v
+    };
     let cases: Vec<(&str, Value)> = vec![
+        ("layer.layerStyle.replace", json!({"effects": [{"kind": "colorOverlay", "fx": style_fx, "params": {}}]})),
         ("image.perspectiveCrop", json!({"corners":[[4,4],[16,4],[16,20],[4,20]],"center":[10,12]})),
         (
             "edit.perspectiveWarp",
@@ -3328,7 +3337,8 @@ fn transform_with_mask_or_channel_target_is_not_exported_as_layer_transform() {
         let imported = import(&bytes).unwrap();
         assert_eq!(imported.actions[0].steps, vec![ActionStep::new("edit.transform", json!({"dx": 3, "dy": 2, "scaleX": 50, "interpolation": "nearest"}))]);
     }
-    for form in [json!({"quad": [[0, 0], [1, 0], [1, 1], [0, 1]]}), json!({"matrix": [1, 0, 0, 1, 0, 0]}), json!({"rect": [0, 0, 1, 1]})] {
+    // A box with no frame to measure from (#17071: a plain move needs none).
+    for form in [json!({"quad": [[0, 0], [1, 0], [1, 1], [0, 1]]}), json!({"matrix": [2, 0, 0, 2, 0, 0]}), json!({"rect": [0, 0, 1, 1]})] {
         assert!(transform_to("edit.transform", &form).is_none());
     }
 }

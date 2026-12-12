@@ -944,6 +944,7 @@ pub(super) const EVENTS: &[Event] = &[
             "gradient.fill.set",
             "layer.new.layerFromBackground",
             "layer.layerStyle.blendingOptions",
+            "layer.layerStyle.replace",
             "layer.smartFilter.blendingOptions",
             "path.set",
         ],

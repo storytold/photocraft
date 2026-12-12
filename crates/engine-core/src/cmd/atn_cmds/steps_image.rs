@@ -99,6 +99,11 @@ pub(super) fn transform_from(d: &Descriptor) -> Mapped {
 /// Export relative transforms with frame anchors, refusing unsupported geometry and targets.
 pub(super) fn transform_to(id: &str, p: &Value) -> Option<Descriptor> {
     let given = |k: &str| p.get(k).is_some_and(|v| !v.is_null());
+    // The Free Transform box records where the frame's corners went (#17071): a box that only
+    // scaled, turned, flipped or moved is the relative form Photoshop records.
+    if id == "edit.transform" && (given("quad") || given("matrix")) {
+        return transform_to(id, &relative_box(p)?);
+    }
     if ["quad", "corners", "matrix", "rect"].iter().any(|k| given(k)) {
         return None;
     }
@@ -133,6 +138,90 @@ pub(super) fn transform_to(id: &str, p: &Value) -> Option<Descriptor> {
         d = d.with("Intr", enm("Intp", i));
     }
     Some(d)
+}
+
+/// `edit.transform`'s box forms (`rect` with `quad`, or `matrix` with or without `rect`) as its
+/// relative form, when the box was only scaled, rotated, flipped or moved about the frame:
+/// `scaleX`/`scaleY` in percent, `rotate` in degrees clockwise and `dx`/`dy` the move of the
+/// frame's centre, which is how Photoshop records a Free Transform and how
+/// `edit.transform` plays one back. `None` for a skew, distortion or perspective, several
+/// `layers` (an `.atn` transform names one target), a box with no frame to measure the move
+/// from, or an anchor already given as `reference`.
+fn relative_box(p: &Value) -> Option<Value> {
+    let mut out = p.as_object()?.clone();
+    for key in ["layers", "reference", "corners"] {
+        if out.get(key).is_some_and(|v| !v.is_null()) {
+            return None;
+        }
+    }
+    let finite = |v: &Value| v.as_f64().filter(|f| f.is_finite());
+    let rect = match out.remove("rect").filter(|v| !v.is_null()) {
+        Some(r) => {
+            let r = r.as_array().filter(|r| r.len() == 4)?.iter().map(finite).collect::<Option<Vec<f64>>>()?;
+            let (w, h) = (r.get(2)? - r.first()?, r.get(3)? - r.get(1)?);
+            if !(w > 0.0 && h > 0.0) {
+                return None;
+            }
+            Some([*r.first()?, *r.get(1)?, w, h])
+        }
+        None => None,
+    };
+    let quad = out.remove("quad").filter(|v| !v.is_null());
+    let matrix = out.remove("matrix").filter(|v| !v.is_null());
+    // [a, b, c, d, e, f]: (x, y) → (a·x + c·y + e, b·x + d·y + f).
+    let [a, b, c, d, e, f] = match (quad, matrix) {
+        (Some(q), None) => {
+            let [x0, y0, w, h] = rect?;
+            let q = q.as_array().filter(|q| q.len() == 4)?;
+            let mut corners = [[0.0; 2]; 4];
+            for (corner, v) in corners.iter_mut().zip(q) {
+                let v = v.as_array().filter(|v| v.len() == 2)?;
+                *corner = [finite(v.first()?)?, finite(v.get(1)?)?];
+            }
+            // Clockwise from the top left: a parallelogram, or the box was distorted.
+            let [tl, tr, br, bl] = corners;
+            // Measured where the corners land: a large frame drawn small must not hide a distortion.
+            let extent = (tr[0] - tl[0]).hypot(tr[1] - tl[1]) + (bl[0] - tl[0]).hypot(bl[1] - tl[1]);
+            let tolerance = 1e-6 * extent.max(1.0);
+            if (tl[0] + br[0] - tr[0] - bl[0]).abs() > tolerance || (tl[1] + br[1] - tr[1] - bl[1]).abs() > tolerance {
+                return None;
+            }
+            let (a, b) = ((tr[0] - tl[0]) / w, (tr[1] - tl[1]) / w);
+            let (c, d) = ((bl[0] - tl[0]) / h, (bl[1] - tl[1]) / h);
+            [a, b, c, d, tl[0] - a * x0 - c * y0, tl[1] - b * x0 - d * y0]
+        }
+        (None, Some(m)) => {
+            let m = m.as_array().filter(|m| m.len() == 6)?.iter().map(finite).collect::<Option<Vec<f64>>>()?;
+            [*m.first()?, *m.get(1)?, *m.get(2)?, *m.get(3)?, *m.get(4)?, *m.get(5)?]
+        }
+        _ => return None,
+    };
+    let sx = a.hypot(b);
+    let col2 = c.hypot(d);
+    // No skew: the frame's sides stay at right angles.
+    if !(sx > 1e-9 && col2 > 1e-9) || (a * c + b * d).abs() > 1e-6 * sx * col2 {
+        return None;
+    }
+    let angle = b.atan2(a);
+    let (sin, cos) = angle.sin_cos();
+    let sy = d * cos - c * sin;
+    // The move of the frame's centre; without a frame only a plain move is known.
+    let (dx, dy) = match rect {
+        Some([x0, y0, w, h]) => {
+            let (cx, cy) = (x0 + w / 2.0, y0 + h / 2.0);
+            (a * cx + c * cy + e - cx, b * cx + d * cy + f - cy)
+        }
+        None if (sx - 1.0).abs() < 1e-9 && (sy - 1.0).abs() < 1e-9 && angle.abs() < 1e-9 => (e, f),
+        None => return None,
+    };
+    let values = [("dx", dx), ("dy", dy), ("scaleX", sx * 100.0), ("scaleY", sy * 100.0), ("rotate", angle.to_degrees())];
+    if values.iter().any(|(_, v)| !v.is_finite()) {
+        return None;
+    }
+    for (key, v) in values {
+        out.insert(key.into(), v.into());
+    }
+    Some(Value::Object(out))
 }
 
 /// `Clcn` (Apply Image / Calculations blending) ↔ `image.applyImage`'s `blending`.

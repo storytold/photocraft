@@ -1189,6 +1189,8 @@ pub(super) fn set_from(d: &Descriptor) -> Mapped {
     match (ref_class(r).as_deref(), target(r)) {
         (Some("Path"), Target::Property(p)) if p == "WrPt" => super::steps_path::from(d),
         (Some("Chnl"), Target::Property(p)) if p == "fsel" => selection_from(d),
+        // The Layer Style dialog's OK: a Set of the layer's effects (#17071).
+        (Some("Prpr"), Target::Property(p)) if p == "Lefx" => super::steps_layer_style::replace_from(d),
         // Quick Mask mode on (`set` of the document's quick-mask property); `clearEvent` turns it off.
         (Some("Prpr"), Target::Property(p)) if p == "QucM" => step("select.editInQuickMaskMode", json!({"on": true})),
         // Image › Analysis › Set Measurement Scale › Custom (#10723).
@@ -1392,6 +1394,7 @@ pub(super) fn set_to(id: &str, p: &Value) -> Option<Descriptor> {
             desc("null").with("null", target_ref("contentLayer")).with("T   ", D::Descriptor(gradient_desc(p, true)?))
         }
         "layer.layerStyle.blendingOptions" => blending_options_to(p)?,
+        super::steps_layer_style::REPLACE => return super::steps_layer_style::replace_to(p),
         "layer.smartFilter.blendingOptions" => {
             if p.get("layer").is_some() {
                 return None;

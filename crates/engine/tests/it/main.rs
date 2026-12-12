@@ -23,6 +23,7 @@ mod atn_layer_style;
 mod atn_mapped_identifiers;
 mod atn_newer_events;
 mod atn_perspective_warp;
+mod atn_recorded_dialog_steps;
 mod atn_reference_forms;
 mod atn_review_regressions;
 mod atn_ripple_amount;
