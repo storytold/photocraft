@@ -31,6 +31,8 @@ pub mod brush_preview;
 pub mod brush_sections;
 mod brush_settings;
 mod brush_settings_events;
+#[cfg(test)]
+mod canvas_preview_keys_tests;
 pub mod channels_panel;
 pub mod chrome_ui;
 pub mod clip_line_ui;
@@ -50,6 +52,8 @@ pub(super) mod layer_reveal;
 pub mod layer_row_ui;
 pub(super) mod layer_transfer;
 mod layers;
+#[cfg(test)]
+mod stale_panel_keys_tests;
 pub(crate) use layers::{HeldArrows as LayersHeldArrows, arrows_to_tool as layers_arrows_to_tool};
 pub(crate) mod layers_events;
 #[cfg(test)]

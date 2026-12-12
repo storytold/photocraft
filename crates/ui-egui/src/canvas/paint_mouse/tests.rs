@@ -505,7 +505,7 @@ fn shift_right_menu_lists_each_tools_own_rows_in_order() {
     for (tool, want) in [
         (Tool::Brush, edit(with(&["Behind", "Clear"]))),
         (Tool::Pencil, edit(with(&["Behind", "Clear"]))),
-        (Tool::CloneStamp, edit(with(&[]))),
+        (Tool::CloneStamp, edit(with(&["Behind"]))),
         (Tool::Eraser, vec!["Brush", "Pencil", "Block"]),
         (Tool::Dodge, edit(vec!["Shadows", "Midtones", "Highlights"])),
         (Tool::Sponge, edit(vec!["Desaturate", "Saturate"])),

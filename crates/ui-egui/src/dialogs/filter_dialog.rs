@@ -214,6 +214,8 @@ pub const PREVIEWED: &[&str] = &[
     MATCH_COLOR,
     "image.adjustments.hdrToning",
     "image.mode.indexedColor",
+    // The pending table shows on the canvas, as Photoshop's Preview does (#14368).
+    "image.mode.colorTable",
     "image.mode.bitmap",
     "image.mode.duotone",
     "layer.matting.defringe",
@@ -231,7 +233,7 @@ pub const PREVIEWED: &[&str] = &[
 
 /// Whether the dialog of `command` offers the Preview box and a live preview.
 pub(crate) fn previews(command: &str) -> bool {
-    command.starts_with("filter.") || PREVIEWED.contains(&command)
+    command.starts_with("filter.") || command == "plugin.run" || PREVIEWED.contains(&command)
 }
 
 /// Whether the open Convert to Profile dialog currently asks to preview the active document.
@@ -256,7 +258,6 @@ pub fn has_dialog(command: &str) -> bool {
                 | "image.rotation.arbitrary"
                 | "view.proofSetup"
                 | "layer.layerStyle.globalLight"
-                | "image.mode.colorTable"
                 | "edit.definePattern"
                 | "select.convertToShape"
                 | "layer.new.artboardFromLayers"
@@ -1317,11 +1318,18 @@ fn warp_defaults(app: &PhotocraftApp, fields: &mut Map<String, Value>) {
     fields.insert("orientation".into(), json!(if w.horizontal { "horizontal" } else { "vertical" }));
 }
 
-/// Global Light reflects the active document's current shared lighting, never remembered values.
+/// Global Light reflects the active document's current shared lighting, or the new-document default when none is open.
 fn global_light_defaults(app: &PhotocraftApp, fields: &mut Map<String, Value>) {
-    let Some(st) = app.session.active() else { return };
-    fields.insert("angle".into(), json!(st.doc.global_light.angle));
-    fields.insert("altitude".into(), json!(st.doc.global_light.altitude));
+    let light = match app.session.active() {
+        Some(st) => st.doc.global_light,
+        None => {
+            // Without an open document, Photoshop shows the smaller default-setting variant without Preview.
+            fields.remove("__preview");
+            app.session.prefs().global_light
+        }
+    };
+    fields.insert("angle".into(), json!(light.angle));
+    fields.insert("altitude".into(), json!(light.altitude));
 }
 
 /// Proof Setup reflects the active document's current proofing condition, never remembered values.
@@ -1490,7 +1498,8 @@ pub(super) fn finish(
             return Err(error);
         }
     };
-    // Calculations keeps its values for the document it ran on, which a New Document result is not (#14531).
+    // Calculations keeps its values for the document it ran on, which a New Document result is not (#14531); Apply
+    // Image its Source document (#14487).
     let opened_on = app.session.active().map(|st| st.doc.id);
     let previous_brush = if cmd == "edit.defineBrushPreset" && token.is_none() { crate::paint_mouse::brush_before_define(app) } else { None };
     let held_flatten = (cmd == CONVERT_PROFILE && result.fields.bool(CONVERT_FLATTEN_ENABLED) == Some(false))
@@ -1506,6 +1515,7 @@ pub(super) fn finish(
             crate::paint_mouse::select_defined_brush(app, previous);
         }
         report_file_errors(app, command, r);
+        crate::view_cmds::dialogs::photomerge_landed(app, &cmd, r);
         if command == "file.openExrParts"
             && let Some(path) = params["path"].as_str()
         {
@@ -1520,6 +1530,13 @@ pub(super) fn finish(
     {
         crate::view_cmds::dialogs::calculations_confirmed(app, doc, &result.fields);
     }
+    // Apply Image keeps the Source document of the last OK on the target it ran on (#14487).
+    if outcome.is_ok()
+        && cmd == "image.applyImage"
+        && let Some(doc) = opened_on
+    {
+        crate::view_cmds::dialogs::apply_image_confirmed(app, doc, &result.fields);
+    }
     // A filter that runs as a background job keeps its preview on screen until the job
     // lands (`canvas::committed_filter_preview`) instead of flashing the unfiltered image.
     let running =
@@ -1530,6 +1547,7 @@ pub(super) fn finish(
     }
     // A finished Layer Comps to Files says so (#13953); scripts get the reply and no alert.
     if outcome.is_ok() && cmd == "file.export.layerCompsToFiles" {
+        crate::view_cmds::dialogs::keep_comps_quality(app, &result.fields);
         crate::dialogs::alerts::alert(app, tl!("Layer Comps To Files was successful."));
     }
     if outcome.is_ok() && cmd == "view.newGuideLayout" {
@@ -1592,7 +1610,17 @@ fn report_file_errors(app: &mut PhotocraftApp, command: &str, r: &Value) {
         .collect();
     let label = photocraft_engine::commands::find(command).map_or("Command", |c| c.label);
     let what = crate::i18n::t(label).trim_end_matches('…').to_string();
+    // app.run already dispatched Batch completion. Retain its summary (or log-write error) while
+    // keeping the per-file detail notice; dispatching completion again would duplicate error notices.
+    let completion_status = (command == "file.automate.batch"
+        && r.get("pending").and_then(Value::as_bool) != Some(true)
+        && r.get("cancelled").and_then(Value::as_bool) != Some(true)
+        && (r.get("errorLogError").and_then(Value::as_str).is_some() || r.get("errorLog").and_then(Value::as_str).is_some_and(|path| !path.trim().is_empty())))
+    .then(|| app.ui.status.clone());
     crate::notices::file_failures(app, &what, &lines);
+    if let Some(status) = completion_status {
+        app.ui.status = status;
+    }
 }
 
 /// Filter › Distort › Displace confirmed with no map: no open document picked and no path typed
@@ -1854,6 +1882,10 @@ pub(crate) fn preview_source_revisions(session: &photocraft_engine::Session, com
 pub struct FilterPreview {
     pub key: FilterPreviewKey,
     pub result: Option<Arc<Document>>,
+    /// The canvas composite, handed to the dialog pane once on its next paint.
+    pub(crate) pane_composite: Option<photocraft_compose::Buffer>,
+    /// The first frame has full pixel detail and uses an approximate low-frequency component.
+    pub fast: bool,
     /// OK was pressed and the filter runs as a background job: the preview stays on screen until
     /// the job lands, so the canvas doesn't flash the unfiltered image in between.
     pub committing: bool,
@@ -1897,6 +1929,8 @@ mod fade_layout_tests;
 mod global_light_angle_range_tests;
 #[cfg(test)]
 mod global_light_preview_tests;
+#[cfg(test)]
+mod hdr_toning_methods_tests;
 #[cfg(test)]
 mod hdr_toning_range_tests;
 #[cfg(test)]

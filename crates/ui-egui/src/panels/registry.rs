@@ -131,6 +131,9 @@ pub(crate) static PANELS: &[PanelEntry] = &[
     panel("adjustments", || tl!("Adjustments").to_string(), "contrast", LEAST, |app, ui| scrolled(app, ui, super::properties::adjustments::panel)),
     PanelEntry {
         heights: Some(CHARACTER_HEIGHTS),
+        rows: crate::type_tool::character_menu_ui::panel_rows,
+        states: crate::type_tool::character_menu_ui::source_states,
+        run: crate::type_tool::character_menu_ui::run_fired,
         ..panel(
             "character",
             || tl!("Character").to_string(),
@@ -206,7 +209,12 @@ pub(crate) static PANELS: &[PanelEntry] = &[
         ..floating("styles", || tl!("Styles").to_string(), "sparkles", [300.0, 420.0], |app, ui| scrolled(app, ui, super::preset_panels::styles_panel))
     },
     floating("shapes", || tl!("Shapes").to_string(), "square", [300.0, 420.0], super::preset_panels::shapes_panel),
-    floating("toolPresets", || tl!("Tool Presets").to_string(), "target", [TOOL_PRESETS_FLOAT_WIDTH, 380.0], super::preset_panels::tool_presets_panel),
+    PanelEntry {
+        rows: super::preset_browser::tool_presets_rows,
+        states: super::preset_browser::tool_presets_source_states,
+        run: super::preset_browser::tool_presets_run,
+        ..floating("toolPresets", || tl!("Tool Presets").to_string(), "target", [TOOL_PRESETS_FLOAT_WIDTH, 380.0], super::preset_panels::tool_presets_panel)
+    },
     floating("cloneSource", || tl!("Clone Source").to_string(), "stamp", [300.0, 360.0], |app, ui| scrolled(app, ui, super::preset_panels::clone_source_panel)),
     PanelEntry {
         rows: super::type_panels_ui::styles::panel_rows,
