@@ -296,6 +296,14 @@ impl EngineStroke {
             Self::Mixer(s) => s.bounds(),
         }
     }
+    /// Include live gradient relayout in the first update; other live tools use their bounds.
+    fn initial_damage(&self) -> DRect {
+        match self {
+            Self::Brush(stroke) => stroke.initial_damage(),
+            Self::Retouch(stroke) => stroke.initial_damage(),
+            _ => self.bounds(),
+        }
+    }
     pub(super) fn push(&mut self, pts: &[photocraft_engine::paint::StrokePoint]) -> photocraft_engine::Result<DRect> {
         match self {
             Self::Brush(s) => s.push(pts),
@@ -552,7 +560,7 @@ pub(super) fn begin_live_stroke(app: &PhotocraftApp, d: &PaintStroke) -> Option<
         EngineStroke::Brush(Box::new(photocraft_engine::brush_cmds::LiveStroke::begin_with(&app.session, stroke_command(app, d.tool), &p).ok()?))
     };
     let n = STROKES.fetch_add(1, std::sync::atomic::Ordering::Relaxed) & 0xff_ffff;
-    let damage = vec![stroke.bounds()];
+    let damage = vec![stroke.initial_damage()];
     Some(LiveStroke {
         seed: stroke.seed(),
         auto_erase_background: stroke.auto_erase_background(),
@@ -940,3 +948,6 @@ mod eraser_shift_click_mode_change_tests;
 #[cfg(test)]
 #[path = "eraser_block_anchor_tests.rs"]
 mod eraser_block_anchor_tests;
+
+#[cfg(test)]
+mod live_gradient_tests;
