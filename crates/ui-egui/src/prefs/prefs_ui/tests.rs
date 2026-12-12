@@ -455,6 +455,53 @@ fn system_theme_menu_choice_stays_checked_as_the_appearance_changes() {
 }
 
 #[test]
+fn preferences_backdrop_updates_the_workspace_after_apply() {
+    use std::cell::Cell;
+    use std::rc::Rc;
+
+    use craft::ui::runtime::env::Env;
+    use craft::ui::style::ModalBackdrop;
+
+    use crate::app::framework::BuildApp as _;
+
+    let (app, store) = app_with_json(&json!({"interface": {"showTooltips": false}}));
+    let backdrop = Rc::new(Cell::new(None));
+    let observed = Rc::clone(&backdrop);
+    let mut h =
+        egui_kittest::Harness::builder().with_size(vec2(1200.0, 900.0)).build_app(move |ui, _| observed.set(Some(Env::of(ui).get::<ModalBackdrop>())), app);
+    h.run_steps(4);
+    assert_eq!(backdrop.get(), Some(ModalBackdrop::Dim), "older settings keep the dim backdrop");
+
+    open_prefs(h.state_mut(), "interface");
+    edit(h.state_mut(), "interface.dimBackgroundBehindDialogs", PrefValue::Bool(false));
+    h.run_steps(2);
+    assert_eq!(backdrop.get(), Some(ModalBackdrop::Dim), "the draft has not been applied");
+
+    apply_window(h.state_mut()).unwrap();
+    h.run_steps(4);
+    assert_eq!(backdrop.get(), Some(ModalBackdrop::Clear));
+    assert!(!app_on(&store).session.prefs().interface.dim_background_behind_dialogs, "restarting keeps the saved choice");
+}
+
+#[test]
+fn the_dialog_backdrop_checkbox_saves_its_choice() {
+    use egui_kittest::kittest::Queryable;
+
+    let (_, store) = app_with_json(&json!({"interface": {"language": "en"}}));
+    let mut h = prefs_harness(&store, "interface", vec2(1280.0, 900.0), |_| {});
+    let checkbox = "Dim Background Behind Dialogs";
+    h.get_by_label(checkbox).click();
+    h.run_steps(2);
+    assert!(h.state().session.prefs().interface.dim_background_behind_dialogs, "the checkbox changes only the draft");
+
+    h.get_by_label("OK").click();
+    h.run_steps(4);
+    assert!(!window_open(h.state()), "OK closes Preferences");
+    assert!(!h.state().session.prefs().interface.dim_background_behind_dialogs);
+    assert_eq!(stored(&store)["interface"]["dimBackgroundBehindDialogs"], json!(false));
+}
+
+#[test]
 fn preferences_interface_offers_and_applies_sync_with_system() {
     let (mut app, store) = app_with_store();
     app.run(
