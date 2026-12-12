@@ -437,8 +437,14 @@ impl ShortcutSet {
     /// A set of these bindings, without the actions' function keys (they belong to the
     /// actions, as in an `.atn` file, not to a set).
     pub fn from_bindings(shortcuts: &BTreeMap<String, String>, alternates: &BTreeMap<String, Vec<String>>) -> Self {
-        let shortcuts = shortcuts.iter().filter(|(id, _)| !is_action_key(id)).map(|(id, k)| (id.clone(), k.clone())).collect();
-        let alternate_shortcuts = alternates.iter().filter(|(id, _)| !is_action_key(id)).map(|(id, k)| (id.clone(), k.clone())).collect();
+        let shortcuts = shortcuts.iter()
+            .filter(|(id, _)| !is_action_key(id))
+            .filter_map(|(id, k)| normalize_shortcut(k).map(|n| (id.clone(), n)))
+            .collect();
+        let alternate_shortcuts = alternates.iter()
+            .filter(|(id, _)| !is_action_key(id))
+            .map(|(id, k)| (id.clone(), k.clone()))
+            .collect();
         Self { shortcuts, alternate_shortcuts }
     }
 
