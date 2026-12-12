@@ -106,8 +106,8 @@ with the remembered dialog settings.
 
 What is stored is `file.print`'s settings — printer and driver settings, paper and orientation,
 position and scale, marks, colour handling, Emulsion Down — and not what only said how one job went
-out: `output`, `send`, `dryRun` and the driver's printable area are dropped, as they are after a
-print. The values are checked the way `file.print` checks them on its way to the spooler, so a step
+out: `output`, `send`, `dryRun`, the driver's printable area and the document title the label
+prints (`labelText`) are dropped, as they are after a print. Separations is kept for a CMYK document. The values are checked the way `file.print` checks them on its way to the spooler, so a step
 recorded today replays with the settings it was set up with rather than failing at the printer
 later. Nothing is asked and nothing is written: no printer, driver, file or profile, so the command
 also works headless (CLI, tests, Batch, `PHOTOCRAFT_NO_PRINT`), and the document is untouched — the

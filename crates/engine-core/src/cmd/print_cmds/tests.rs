@@ -1694,6 +1694,24 @@ fn recording_print_settings_refuses_hostile_params() {
     assert!(!empty.is_enabled("file.printSettings"));
 }
 
+/// Done keeps what a print would print with: Separations on a CMYK document, as `file.print` takes
+/// it, while the document title the desktop passes as `labelText` is neither stored nor recorded,
+/// so a later print or a replay on another image labels its own title.
+#[test]
+fn done_keeps_separations_on_cmyk_and_drops_the_label_title() {
+    let mut s = session("cmyk", 8);
+    s.execute("actions.record", json!({"name": "Inks"})).unwrap();
+    s.execute("file.printSettings", json!({"colorHandling": "separations", "labels": true, "labelText": "Print Me.psd"})).unwrap();
+    let stopped = s.execute("actions.stop", json!({})).unwrap();
+    assert_eq!(stopped["steps"], json!(1), "{stopped}");
+    let kept = s.file_menu.last_print.clone().unwrap();
+    assert_eq!(kept["colorHandling"], json!("separations"));
+    assert!(kept.get("labelText").is_none(), "the title is not a setting: {kept}");
+    let got = s.execute("actions.get", json!({"action": "Inks"})).unwrap();
+    assert!(got["steps"][0][1].get("labelText").is_none(), "the step drops the title: {}", got["steps"][0][1]);
+    assert_eq!(got["steps"][0][1]["labels"], json!(true), "the Labels checkbox stays");
+}
+
 /// What the reporter does: record, choose the settings, Done. One step holds them, and playing the
 /// action stores them again without printing.
 #[test]

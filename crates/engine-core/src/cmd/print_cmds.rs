@@ -1354,11 +1354,12 @@ pub const REMEMBERED: &str = "file.print";
 /// The settings of a print as they are kept. Output and dry-run choices are not remembered, so a
 /// send override must not survive them; the driver's printable area belongs to the printer and
 /// paper chosen now: the dialog reads it again, and a later print to PDF or another printer must
-/// not inherit it.
+/// not inherit it. The label text is the title of the document printed then, not a setting: the
+/// next print of another document labels its own title.
 fn kept_print_settings(p: &Value) -> Value {
     let mut kept = p.clone();
     if let Some(o) = kept.as_object_mut() {
-        for key in ["output", "dryRun", "send", "printable"] {
+        for key in ["output", "dryRun", "send", "printable", "labelText"] {
             o.remove(key);
         }
     }
@@ -1455,7 +1456,7 @@ fn check_print_settings(doc: &Document, p: &Value, cmd: &str) -> Result<(PrintLa
     let handling = match p.get("colorHandling") {
         None | Some(Value::Null) => "printerManages",
         Some(Value::String(h)) => h.as_str(),
-        Some(_) => return Err(bad(cmd, "colorHandling is a name (printerManages|photocraftManages|noColorManagement)")),
+        Some(_) => return Err(bad(cmd, "colorHandling is a name (printerManages|photocraftManages|noColorManagement|separations)")),
     };
     match handling {
         "photocraftManages" | "photoshopManages" => {
@@ -1468,8 +1469,10 @@ fn check_print_settings(doc: &Document, p: &Value, cmd: &str) -> Result<(PrintLa
             }
         }
         "printerManages" | "noColorManagement" => {}
-        "separations" => return Err(bad(cmd, "Separations printing is not supported; use photocraftManages with a CMYK printer profile")),
-        h => return Err(bad(cmd, format!("unknown colorHandling `{h}` (printerManages|photocraftManages|noColorManagement)"))),
+        // As `file.print`: one page per process ink, so only a CMYK document has them.
+        "separations" if doc.mode == ColorMode::Cmyk => {}
+        "separations" => return Err(bad(cmd, "separations needs a CMYK document")),
+        h => return Err(bad(cmd, format!("unknown colorHandling `{h}` (printerManages|photocraftManages|noColorManagement|separations)"))),
     }
     Ok((layout(doc, p, cmd)?, copies))
 }
@@ -2005,7 +2008,7 @@ pub fn specs() -> Vec<CommandSpec> {
         };
     }
     const PRINT_PARAMS: &str = r##"{"printerSettings":hex? (Windows driver settings),"printer":name? (default printer),"copies":1..999=1,"duplex":"off|longEdge|shortEdge"? (absent keeps the printer's default),"grayscale":bool=false,"paper":"letter|legal|tabloid|a3|a4|a5|4x6|5x7"|[w,h] pt="letter","orientation":"portrait|landscape"="portrait","center":bool=true,"top":in?,"left":in?,"scale":%=100,"scaleToFit":bool=false,"printable":[x,y,w,h] pt? (the driver's printable area from the paper's top-left, as file.print.page reports it; Scale to Fit Media fits it, else the paper minus 18 pt; a native Windows print reads the driver's own instead),"colorHandling":"printerManages|photocraftManages|noColorManagement|separations"="printerManages" (separations writes one grayscale page per CMYK process ink),"printerProfile":profile? (photocraftManages),"intent":"perceptual|relative|saturation|absolute"="relative","bpc":bool=true,"cornerCropMarks":bool,"centerCropMarks":bool,"registrationMarks":bool,"bleed":in=0 (Functions › Bleed: corner crop marks this far inside the image edge, on the trim line),"description":bool,"labels":bool,"labelText":string? (the label's text, the document's tab title; without it name, active layer and mode/depth; " *" is added when unsaved),"emulsionDown":bool=false (mirror the page left to right, for sublimation and other transfer printing),"output":pdf path? (print to PDF; then "send" defaults to false),"send":bool?,"printServer":"host[:port]|socket path"? (default: the system's CUPS; a named server is always printed to over IPP),"dryRun":bool=false (render the PDF, report the backend command, don't spool; write a PDF only at an explicit output path)} → {pdf:path|null (null without explicit output), imageRect, command:diagnostic array|null, sent, spooler:where the job went|null, backend:"lp|windows|ipp|portal"|null}"##;
-    const PRINT_SETTINGS_PARAMS: &str = r##"{"printer":name? (default printer),"printerSettings":hex? (Windows driver settings),"printServer":"host[:port]|socket path"? (the server the stored settings print to),"copies":1..999=1,"duplex":"off|longEdge|shortEdge"? (absent keeps the printer's default),"grayscale":bool=false,"paper":"letter|legal|tabloid|a3|a4|a5|4x6|5x7"|[w,h] pt="letter","orientation":"portrait|landscape"="portrait","center":bool=true,"top":in?,"left":in?,"scale":%=100,"scaleToFit":bool=false,"colorHandling":"printerManages|photocraftManages|noColorManagement"="printerManages","printerProfile":profile? (photocraftManages),"intent":"perceptual|relative|saturation|absolute"="relative","bpc":bool=true,"cornerCropMarks":bool,"centerCropMarks":bool,"registrationMarks":bool,"bleed":in=0,"description":bool,"labels":bool,"emulsionDown":bool=false,"units":"cm|mm|in"="cm" (the dialog's display units)} → {settings:object (what is stored: the keys here, as Print opens with them and Print One Copy repeats them), paper:[w,h] pt, imageRect:[x,y,w,h] pt, scale:%, copies, sent:false} (Photoshop's Print-dialog Done while an action records: stores the settings as a step, and prints nothing. No printer, driver, file or document is touched, so the step replays headless. `output`, `send`, `dryRun` and the driver's `printable` area are not stored: they say how one job went out, not how the page looks.)"##;
+    const PRINT_SETTINGS_PARAMS: &str = r##"{"printer":name? (default printer),"printerSettings":hex? (Windows driver settings),"printServer":"host[:port]|socket path"? (the server the stored settings print to),"copies":1..999=1,"duplex":"off|longEdge|shortEdge"? (absent keeps the printer's default),"grayscale":bool=false,"paper":"letter|legal|tabloid|a3|a4|a5|4x6|5x7"|[w,h] pt="letter","orientation":"portrait|landscape"="portrait","center":bool=true,"top":in?,"left":in?,"scale":%=100,"scaleToFit":bool=false,"colorHandling":"printerManages|photocraftManages|noColorManagement|separations"="printerManages" (separations: CMYK documents only),"printerProfile":profile? (photocraftManages),"intent":"perceptual|relative|saturation|absolute"="relative","bpc":bool=true,"cornerCropMarks":bool,"centerCropMarks":bool,"registrationMarks":bool,"bleed":in=0,"description":bool,"labels":bool,"emulsionDown":bool=false,"units":"cm|mm|in"="cm" (the dialog's display units)} → {settings:object (what is stored: the keys here, as Print opens with them and Print One Copy repeats them), paper:[w,h] pt, imageRect:[x,y,w,h] pt, scale:%, copies, sent:false} (Photoshop's Print-dialog Done while an action records: stores the settings as a step, and prints nothing. No printer, driver, file or document is touched, so the step replays headless. `output`, `send`, `dryRun`, `labelText` and the driver's `printable` area are not stored: they say how one job went out, not how the page looks.)"##;
 
     vec![
         spec!("file.print", "Print…", &["File"], Some("Cmd+P"), PRINT_PARAMS, native_doc, print),
