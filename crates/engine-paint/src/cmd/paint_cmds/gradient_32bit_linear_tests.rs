@@ -102,4 +102,12 @@ fn smoothness_below_100_is_not_given_the_smoothness_100_table() {
     within(measured, SMOOTH, "rgb 32, smooth at 100");
     let lower = tenths(&surface("rgb", 32, json!({"method": "smooth", "smoothness": 0})));
     assert!(lower.iter().zip(measured).any(|(a, b)| (a - b).abs() > 0.02), "Smoothness 0 does not repeat the Smoothness 100 ramp: {lower:?}");
+    // And it is the baked ramp the 8-bit document holds, not a straight or unbaked one.
+    for smoothness in [0, 50, 99] {
+        let params = json!({"method": "smooth", "smoothness": smoothness});
+        let (deep, encoded) = (tenths(&surface("rgb", 32, params.clone())), tenths(&surface("rgb", 8, params)));
+        for (i, (d, e)) in deep.iter().zip(encoded).enumerate() {
+            assert!((d - e).abs() <= 0.01, "Smoothness {smoothness}, tenth {i}: {d} at 32 bits, {e} at 8 bits");
+        }
+    }
 }
