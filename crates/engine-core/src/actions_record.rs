@@ -51,6 +51,11 @@ pub struct ActionRecording {
     pub script_depth: u8,
     /// Steps run by the current top-level script and everything it calls.
     pub script_steps: u64,
+    /// The journal entries of each script file run through File › Scripts › Browse… while recording (#13849), from
+    /// where it began to where it ended (`None` while it runs): never steps of the recorded action, which records the
+    /// run as one Browse… step naming the file. A flush the file's commands cause (an `actions.play`, or `actions.move`
+    /// of a recorded step) so commits only what was recorded before it. Emptied when a recording starts or stops.
+    pub script_files: Vec<(usize, Option<usize>)>,
 }
 
 /// The active document as it was before a command ran, captured by the dispatcher.

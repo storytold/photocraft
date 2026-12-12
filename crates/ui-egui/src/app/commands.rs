@@ -40,6 +40,8 @@ impl PhotocraftApp {
             self.session.authorize = gate;
         }
         let hint = crate::smart_objects_edit_contents_hint::before(self, id);
+        // Canvas Size opens on the extension colour of the last run, with or without its dialog (#14581).
+        let extension = (id == "image.canvasSize").then(|| crate::sizing::canvas_extension_of_params(&params));
         let result = self.run_command(id, params);
         if let (Some(documents), Ok(reply)) = (hint, &result) {
             crate::smart_objects_edit_contents_hint::after(self, documents, reply);
@@ -54,6 +56,9 @@ impl PhotocraftApp {
             && let Ok(reply) = &result
         {
             notices::io_result_warnings(self, reply, tl!("Embedded the linked Smart Object"));
+        }
+        if let Some(color) = extension.filter(|_| result.is_ok()) {
+            crate::sizing::note_canvas_extension(self, color);
         }
         // An explicit channel target (⌘2, ⌘\, ⌘3…) decides what the Layers panel targets too:
         // ⌘2 after the mask was targeted goes back to the layer's pixels.
@@ -159,7 +164,7 @@ impl PhotocraftApp {
         {
             return Err(tl!("Commit or cancel the transform first").into());
         }
-        if let Some(r) = transform_tool::intercept(self, id) {
+        if let Some(r) = transform_tool::intercept(self, id, &params) {
             return r;
         }
         if let Some(r) = crate::crop_ui::intercept(self, id) {

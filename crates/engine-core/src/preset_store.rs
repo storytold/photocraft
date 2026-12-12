@@ -57,7 +57,7 @@ use photocraft_paint::{BrushPreset, BrushSettings, GrayTile, Pattern, PresetCapt
 use serde::{Deserialize, Serialize};
 
 use crate::Session;
-use crate::actions_cmds::{ActionList, ActionsFile, name_id_shortcuts};
+use crate::actions_cmds::{ActionList, ActionsFile, name_id_shortcuts, relocate_action_indices};
 use craft::automation::actions::ActionsFileError;
 
 mod patterns;
@@ -1153,6 +1153,19 @@ impl PresetStore {
     }
 }
 
+/// Drops the remembered folder state (`collapsedActionSets`) of sets the Actions list no longer has, once both the
+/// preferences and the stored list are loaded: at attach, and again by frontends that load the preferences after
+/// attaching the store. A list that failed to load is not the library, so nothing is dropped then.
+pub fn prune_missing_action_set_preferences(s: &mut Session) {
+    if s.preset_store().is_none_or(PresetStore::actions_load_failed) {
+        return;
+    }
+    let names = crate::actions_edit_cmds::set_names(s);
+    if s.prefs().collapsed_action_sets.keys().any(|name| !names.contains(name)) {
+        s.prefs.edit(|prefs| prefs.collapsed_action_sets.retain(|name, _| names.contains(name)));
+    }
+}
+
 fn builtin_names() -> &'static [String] {
     static NAMES: std::sync::OnceLock<Vec<String>> = std::sync::OnceLock::new();
     NAMES.get_or_init(|| photocraft_paint::presets::builtin_shared().iter().map(|p| p.name.clone()).collect())
@@ -1243,16 +1256,22 @@ impl PresetStoreExt for Session {
         } else {
             name_id_shortcuts(self, &action_ids);
             let ActionsFile { actions, sets, .. } = disk.to_file();
-            for action in actions {
-                // A name the session already has is refused: the session's wins.
-                let _ = self.actions_mut().list.push(action);
+            let list = &mut self.actions_mut().list;
+            let live_count = list.actions().len();
+            // A name the session already has is refused: the session's wins.
+            let disk_rows: Vec<_> = actions.into_iter().map(|action| list.push(action).ok()).collect();
+            if list.actions().len() > live_count {
+                let live_rows: Vec<_> = (0..live_count).map(Some).collect();
+                relocate_action_indices(list, &live_rows);
+                relocate_action_indices(list, &disk_rows);
             }
             for set in sets {
-                let _ = self.actions_mut().list.new_set(&set);
+                let _ = list.new_set(&set);
             }
             // The merged list differs from the file even when nothing was added.
-            self.actions_mut().list.touch();
+            list.touch();
         }
+        prune_missing_action_set_preferences(self);
         self.brush_presets_changed();
         self.sync_preset_store();
         // A brush remembered from the previous run (or picked before the store loaded) may be
