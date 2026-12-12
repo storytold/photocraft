@@ -220,7 +220,9 @@ mod hardness_snap_tests;
 #[cfg(test)]
 #[path = "brush_preset_keys_no_current_tests.rs"]
 mod brush_preset_keys_no_current_tests;
-#[cfg(test)]#[path = "brush_size_keys_fractional_tests.rs"]
+
+#[cfg(test)]
+#[path = "brush_size_keys_fractional_tests.rs"]
 mod brush_size_keys_fractional_tests;
 
 #[cfg(test)]
