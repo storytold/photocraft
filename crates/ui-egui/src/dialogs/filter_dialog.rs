@@ -985,6 +985,21 @@ pub fn open_smart_edit(app: &mut PhotocraftApp, command: &str, recorded: &Map<St
     Ok(crate::dialogs::params::open_param_unsaved(app, command, opening, target, build))
 }
 
+/// [`open_smart_edit`] for a dialog generated from `spec` rather than `command`'s engine spec (a plug-in's own
+/// parameters): the `recorded` parameters overlay the spec's defaults. Alt+Cancel restores the defaults and keeps
+/// the recorded keys the dialog does not show (a plug-in's `id`).
+pub fn open_smart_edit_with_spec(app: &mut PhotocraftApp, command: &str, label: &str, spec: &str, recorded: &Map<String, Value>, target: Value) -> DialogId {
+    let params = params(app, command, spec);
+    let hidden: Map<String, Value> = recorded.iter().filter(|(k, _)| !params.iter().any(|p| p.key == **k)).map(|(k, v)| (k.clone(), v.clone())).collect();
+    let mut fixed = DialogFields::new();
+    overlay(&params, &hidden, &mut fixed);
+    let reset = reset_values(&params, &fixed);
+    let mut opening = DialogFields::new();
+    overlay(&params, recorded, &mut opening);
+    let build = builder(app, command, title_of(label), params, reset, previews(command));
+    crate::dialogs::params::open_param_unsaved(app, command, opening, target, build)
+}
+
 /// The command parameters of the dialog values `fields`: the plain map, colours as `#rrggbb`,
 /// document choices as indices, and Radial Blur's centre as `centerX` / `centerY`. The preview and
 /// OK both build their parameters here, so they cannot differ.

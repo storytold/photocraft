@@ -7242,6 +7242,7 @@ dependencies = [
  "tempfile",
  "toml",
  "unicode-normalization",
+ "wat",
  "web-time",
  "winsafe",
  "x11rb",
