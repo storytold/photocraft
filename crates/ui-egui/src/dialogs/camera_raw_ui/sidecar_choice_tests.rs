@@ -65,7 +65,7 @@ fn ignore_sidecar_choice_skips_open_routes_but_keeps_explicit_file_import() {
     app.run("prefs.set", json!({"path": "rawDefaults.ignoreXmpSidecars", "value": true})).unwrap();
     filmstrip::open_held(&mut app, &ctx, 0).unwrap();
     assert_eq!(shown(&app).exposure, 0.0, "the ignored sidecar does not fill RAW Develop");
-    let opened = menu(&mut app, &ctx, "filter.cameraRaw", &json!({"ui": {"set": {"contrast": 15}, "commit": true}})).unwrap().unwrap();
+    let opened = menu(&mut app, &ctx, "filter.cameraRaw", &json!({"ui": {"set": {"contrast": 15, "selectAll": true}, "commit": true}})).unwrap().unwrap();
     assert_eq!(opened["opened"].as_array().map(Vec::len), Some(2));
     let sizes: Vec<_> = app.session.documents().iter().map(|st| (st.doc.size.width, st.doc.size.height)).collect();
     assert_eq!(sizes, [(48, 32); 2], "the shown and never-shown raws both ignore cached sidecar crops");
@@ -113,6 +113,42 @@ fn ignore_sidecar_choice_skips_open_routes_but_keeps_explicit_file_import() {
     let _ = std::fs::remove_dir_all(&dir);
 }
 
+/// An edit made with an unshown raw selected keeps the crop of the sidecar it started from: once the raw keeps
+/// settings, Open no longer reads its sidecar.
+#[test]
+fn a_synced_edit_keeps_the_sidecar_crop_of_an_unshown_raw() {
+    use photocraft_io::camera_raw_xmp::{Crop, save_with_crop};
+
+    let crop = Crop { top: 0.25, left: 0.125, bottom: 0.75, right: 0.625 };
+    let mut settings = CameraRaw::default();
+    settings.exposure = 1.0;
+    let (mut app, dng, dir, first_path, _written) = raw_with_sidecar("synced-crop", None);
+    let ctx = app.ctx().clone();
+    let second_path = dir.join("IMG_0101.cr2").to_string_lossy().into_owned();
+    std::fs::write(&second_path, &dng).unwrap();
+    std::fs::write(sidecar_path(&second_path), save_with_crop(&settings, Some(crop))).unwrap();
+    app.run("prefs.set", json!({"path": "rawDefaults.ignoreXmpSidecars", "value": true})).unwrap();
+    app.open_file(&first_path, &dng).unwrap();
+    app.open_file(&second_path, &dng).unwrap();
+    assert!(app.raw_shelf[1].raw.crop.is_none(), "Ignore omits the queued crop");
+    filmstrip::open_held(&mut app, &ctx, 0).unwrap();
+    app.run("prefs.set", json!({"path": "rawDefaults.ignoreXmpSidecars", "value": false})).unwrap();
+
+    menu(&mut app, &ctx, "filter.cameraRaw", &json!({"ui": {"set": {"select": [1]}}})).unwrap().unwrap();
+    menu(&mut app, &ctx, "filter.cameraRaw", &json!({"ui": {"set": {"contrast": 10}}})).unwrap().unwrap();
+    for _ in 0..3 {
+        crate::canvas::testing::frame(&mut app);
+    }
+    // The tile took its settings while Ignore was on: the edit starts from the defaults, as the dialog showed them.
+    assert_eq!(app.raw_shelf[1].kept.as_ref().map(|(p, _)| p.contrast), Some(10.0), "the raw keeps the edit");
+    assert_eq!(app.raw_shelf[1].raw.crop, Some(crop), "and keeps its crop");
+    let opened = menu(&mut app, &ctx, "filter.cameraRaw", &json!({"ui": {"commit": true}})).unwrap().unwrap();
+    assert_eq!(opened["opened"].as_array().map(Vec::len), Some(2), "{opened}");
+    let sizes: Vec<_> = app.session.documents().iter().map(|s| (s.doc.size.width, s.doc.size.height)).collect();
+    assert_eq!(sizes, [(48, 32), (24, 16)], "Open crops the synced raw");
+    let _ = std::fs::remove_dir_all(&dir);
+}
+
 #[test]
 fn enabling_sidecars_after_queueing_applies_and_preserves_the_unshown_crop() {
     use photocraft_io::camera_raw_xmp::{Crop, load, save_with_crop};
@@ -146,7 +182,7 @@ fn enabling_sidecars_after_queueing_applies_and_preserves_the_unshown_crop() {
             assert_eq!(load(&mut saved, bytes).unwrap().crop, Some(crop));
             assert_eq!(saved.exposure, settings.exposure);
         } else {
-            let opened = menu(&mut app, &ctx, "filter.cameraRaw", &json!({"ui": {"commit": true}})).unwrap().unwrap();
+            let opened = menu(&mut app, &ctx, "filter.cameraRaw", &json!({"ui": {"set": {"selectAll": true}, "commit": true}})).unwrap().unwrap();
             assert_eq!(opened["opened"].as_array().map(Vec::len), Some(2));
             let sizes: Vec<_> = app.session.documents().iter().map(|s| (s.doc.size.width, s.doc.size.height)).collect();
             assert_eq!(sizes, [(48, 32), (24, 16)], "Open All applies the crop to the unshown raw");
