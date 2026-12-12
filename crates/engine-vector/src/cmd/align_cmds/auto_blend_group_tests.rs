@@ -101,15 +101,13 @@ fn a_group_and_a_pixel_layer_blend_together() {
     // Only the two layers that took part are masked: nothing else in the document gained a mask.
     let masked: Vec<LayerId> = doc.walk().into_iter().filter(|(_, _, l)| l.mask.is_some()).map(|(_, _, l)| l.id).collect();
     assert_eq!(masked, vec![left, right], "Left and Right are the masked layers");
-    // One merged layer, above the group rather than inside it.
-    assert_eq!(layer_count(&s), states + 1, "one new layer, the merged one ({r})");
-    let blended = LayerId(r["blended"].as_u64().expect("Seamless Tones is on by default"));
-    assert!(doc.layer(blended).unwrap().name.starts_with("Blended"), "{blended:?}");
-    assert_eq!(doc.layers.index().parent(blended), None, "the merged layer sits beside the group");
+    // Seamless Tones adjusts the layers' own pixels (#14210): no merged layer is added.
+    assert_eq!(layer_count(&s), states, "no layer is added ({r})");
+    assert!(r["blended"].is_null(), "the result names no merged layer");
     s.undo();
     let doc = &s.active().unwrap().doc;
     assert!(doc.layer(left).unwrap().mask.is_none() && doc.layer(right).unwrap().mask.is_none(), "undo removes both masks");
-    assert_eq!(layer_count(&s), states, "undo drops the merged layer");
+    assert_eq!(layer_count(&s), states, "undo leaves the same layers");
 }
 
 /// The group's run and the plain run of the same two pixel layers give the same seam: the group
@@ -138,27 +136,26 @@ fn a_group_selection_blends_like_the_same_two_pixel_layers() {
             assert_eq!((ml.value(x, y), mr.value(x, y)), (gl.value(x, y), gr.value(x, y)), "x {x} y {y}");
         }
     }
-    assert_eq!(rf["blended"].is_null(), rg["blended"].is_null(), "the same merged layer");
-    assert_eq!(layer_count(&flat), flat_states + 1, "one new layer in the plain run");
-    assert_eq!(layer_count(&grouped), grouped_states + 1, "one new layer in the group run");
-    // The merged layer holds the same pixels in both runs, not just the same shape of result.
-    let (fb, gb) = {
-        let (a, b) = (flat.active().unwrap(), grouped.active().unwrap());
-        (
-            a.doc.layer(LayerId(rf["blended"].as_u64().unwrap())).unwrap().surface().unwrap().clone(),
-            b.doc.layer(LayerId(rg["blended"].as_u64().unwrap())).unwrap().surface().unwrap().clone(),
-        )
-    };
-    assert_eq!(fb.content_bounds(), gb.content_bounds(), "the merged layer covers the same area");
-    for y in (0..H).step_by(11) {
-        for x in 0..W {
-            assert_eq!(fb.pixel(x, y), gb.pixel(x, y), "merged pixel x {x} y {y}");
+    assert!(rf["blended"].is_null() && rg["blended"].is_null(), "neither run adds a merged layer");
+    assert_eq!(layer_count(&flat), flat_states, "no new layer in the plain run");
+    assert_eq!(layer_count(&grouped), grouped_states, "no new layer in the group run");
+    // Seamless Tones corrects the layers' own pixels (#14210): they match in both runs, not just the masks.
+    for (flat_id, group_id) in [(left, g_left), (right, g_right)] {
+        let (fs, gs) = {
+            let (a, b) = (flat.active().unwrap(), grouped.active().unwrap());
+            (a.doc.layer(flat_id).unwrap().surface().unwrap().clone(), b.doc.layer(group_id).unwrap().surface().unwrap().clone())
+        };
+        assert_eq!(fs.content_bounds(), gs.content_bounds(), "the layer covers the same area");
+        for y in (0..H).step_by(11) {
+            for x in 0..W {
+                assert_eq!(fs.pixel(x, y), gs.pixel(x, y), "pixel x {x} y {y}");
+            }
         }
     }
 }
 
 /// The group and the pixel layer inside it selected together: the branch takes part once, not
-/// twice, and the merged layer still lands beside the group rather than inside it.
+/// twice, and nothing is added to the group.
 #[test]
 fn a_group_and_its_own_layer_selected_together_blend_once() {
     let (mut s, left, right) = issue_document();
@@ -172,27 +169,26 @@ fn a_group_and_its_own_layer_selected_together_blend_once() {
     assert_eq!(st.history.past_len(), before + 1, "one history state");
     let masked: Vec<LayerId> = st.doc.walk().into_iter().filter(|(_, _, l)| l.mask.is_some()).map(|(_, _, l)| l.id).collect();
     assert_eq!(masked, vec![left, right], "one mask for each layer of the pair");
-    let blended = LayerId(r["blended"].as_u64().unwrap());
-    assert_eq!(st.doc.layers.index().parent(blended), None, "the merged layer sits beside the group");
+    assert!(r["blended"].is_null(), "no merged layer");
     assert_eq!(st.doc.layer(group).unwrap().children().map_or(0, <[Layer]>::len), 1, "the group keeps its one layer");
-    assert_eq!(layer_count(&s), states + 1, "one new layer, the merged one");
+    assert_eq!(layer_count(&s), states, "no layer is added");
 }
 
-/// A merged layer never lands inside a group that only lent its pixels: the group is the anchor.
+/// The Depth layer never lands inside a group that only lent its pixels: the group is the anchor.
 #[test]
-fn the_merged_layer_sits_above_a_group_that_lent_its_pixels() {
+fn the_depth_layer_sits_above_a_group_that_lent_its_pixels() {
     let (mut s, left, right) = issue_document();
     let group = group_of(&mut s, right, "G");
     select(&mut s, &[left, group]);
-    let r = s.execute("edit.autoBlendLayers", json!({"method": "panorama"})).unwrap();
-    let blended = LayerId(r["blended"].as_u64().unwrap());
+    let r = s.execute("edit.autoBlendLayers", json!({"method": "stack", "seamlessTones": false, "depthMap": true})).unwrap();
+    let depth = LayerId(r["depth"].as_u64().expect("Depth Map adds the Depth layer"));
     let st = s.active().unwrap();
-    assert_eq!(st.doc.layers.index().parent(blended), None, "beside the group, at the top level");
+    assert_eq!(st.doc.layers.index().parent(depth), None, "beside the group, at the top level");
     let root = |id: LayerId| st.doc.layers.iter().position(|l| l.id == id).expect("a top-level layer");
-    assert!(root(blended) > root(group) && root(blended) > root(left), "above both entries of the selection");
+    assert!(root(depth) > root(group) && root(depth) > root(left), "above both entries of the selection");
 }
 
-/// A pixel layer above the group: the group still lends its layer, and the merged layer goes above
+/// A pixel layer above the group: the group still lends its layer, and the Depth layer goes above
 /// the top entry of the selection, at the top level.
 #[test]
 fn a_pixel_layer_above_the_group_stays_the_anchor() {
@@ -207,13 +203,13 @@ fn a_pixel_layer_above_the_group_stays_the_anchor() {
     let group = group_of(&mut s, right, "G");
     assert_eq!(s.active().unwrap().doc.layers.index().parent(above), None, "Above sits over the group");
     select(&mut s, &[group, above]);
-    let r = s.execute("edit.autoBlendLayers", json!({"method": "panorama"})).unwrap();
+    let r = s.execute("edit.autoBlendLayers", json!({"method": "stack", "seamlessTones": false, "depthMap": true})).unwrap();
     assert_eq!(r["layers"], json!([right.0, above.0]), "the group's layer and the layer above it ({r})");
     let st = s.active().unwrap();
-    let blended = LayerId(r["blended"].as_u64().unwrap());
-    assert_eq!(st.doc.layers.index().parent(blended), None, "at the top level");
+    let depth = LayerId(r["depth"].as_u64().expect("Depth Map adds the Depth layer"));
+    assert_eq!(st.doc.layers.index().parent(depth), None, "at the top level");
     let root = |id: LayerId| st.doc.layers.iter().position(|l| l.id == id).expect("a top-level layer");
-    assert_eq!(root(blended), root(above) + 1, "directly above the top entry of the selection");
+    assert_eq!(root(depth), root(above) + 1, "directly above the top entry of the selection");
     let masked: Vec<LayerId> = st.doc.walk().into_iter().filter(|(_, _, l)| l.mask.is_some()).map(|(_, _, l)| l.id).collect();
     assert_eq!(masked, vec![right, above], "both layers that took part are masked");
     assert!(st.doc.layer(left).unwrap().mask.is_none(), "an unselected layer keeps no mask");

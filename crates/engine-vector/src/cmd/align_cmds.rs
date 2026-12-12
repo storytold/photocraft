@@ -14,11 +14,11 @@
 //!
 //! Auto-Blend gives each selected layer a mask so the composite shows, per pixel, the sharpest
 //! layer (Stack Images, for focus stacking) or one layer per region with seams routed where the
-//! layers agree (Panorama). With Seamless Tones and Colors it also adds a merged layer: the
-//! panorama blended with Laplacian pyramids so transitions are invisible, the stack fused on the
-//! Laplacian pyramid, each coefficient from the layer sharpest at that scale
-//! ([`pyramid::fuse_stack`]; `haloControl` keeps a bright object's defocused glow out of the
-//! coarse levels).
+//! layers agree (Panorama). With Seamless Tones and Colors the layers' own pixels take the
+//! tones of a merged picture (no layer is added): the panorama blended with Laplacian
+//! pyramids so transitions are invisible, the stack fused on the Laplacian pyramid, each
+//! coefficient from the layer sharpest at that scale ([`pyramid::fuse_stack`]; `haloControl`
+//! keeps a bright object's defocused glow out of the coarse levels).
 //! Stack Images can also add a hidden Depth layer, the layer each pixel is sharpest in by depth
 //! from focus ([`photocraft_algo::dff`]): black = the bottom layer, white = the top, so that once
 //! on a layer mask it drives Lens Blur's depth map.
@@ -363,6 +363,54 @@ fn blend_bytes_per_pixel(layers: u64, channels: u64, fuse: bool) -> u64 {
     layers.saturating_mul(channels.saturating_add(3)).saturating_add(channels.saturating_mul(2)).saturating_add(pyramids).saturating_mul(4)
 }
 
+/// The share of the shift toward the merged picture's mean that `pull_toward_blend` applies: each
+/// layer moves half of the way. Two exposures are meant to be pulled toward each other, not made
+/// equal: a layer's own mean is also the true brightness of its part of the scene (a sky is
+/// brighter than a shaded floor), so closing the whole gap would flatten that tonal difference.
+/// Half leaves the seam's correction to the mask blend, narrows the gap visibly, and keeps a gap
+/// that the two layers' different content can justify.
+const BLEND_PULL_SHARE: f64 = 0.5;
+
+/// (#14210): each colour channel is shifted by a share (`BLEND_PULL_SHARE`) of the difference
+/// between the merged picture's mean and the layer's mean, over the pixels where the layer is the
+/// one shown (mask weight over a half). That is the exposure and colour correction the merged
+/// picture already carries, kept on the layer itself and applied in part, so that two layers end
+/// closer to each other and not equal. It is an offset, not a gain: a gain would scale the
+/// layer's noise (its standard deviation) with its mean, while a shift moves the levels and leaves
+/// the spread as it was. Pixels the layer does not cover keep their samples, and so does every
+/// alpha. Returns whether anything changed.
+fn pull_toward_blend(fmt: &photocraft_color::PixelFormat, layer: &mut [f32], alpha: &[f32], weight: &[f32], blended: &[f32]) -> bool {
+    let n = fmt.channels();
+    let (mut own, mut merged, mut shown) = ([0.0f64; 3], [0.0f64; 3], 0u64);
+    for (i, (a, w)) in alpha.iter().zip(weight).enumerate() {
+        if *a > 0.5 && *w >= 0.5 {
+            let (l, b) = (to_rgba(fmt, &layer[i * n..(i + 1) * n]), to_rgba(fmt, &blended[i * n..(i + 1) * n]));
+            for c in 0..3 {
+                own[c] += f64::from(l[c]);
+                merged[c] += f64::from(b[c]);
+            }
+            shown += 1;
+        }
+    }
+    // The shift of each channel's mean, held to half the range so one odd region cannot throw a layer.
+    let shift: [f32; 3] =
+        std::array::from_fn(|c| if shown > 0 { (BLEND_PULL_SHARE * (merged[c] - own[c]) / shown as f64).clamp(-0.5, 0.5) as f32 } else { 0.0 });
+    if shift.iter().all(|d| d.abs() < 1e-4) {
+        return false;
+    }
+    let top = if fmt.sample == photocraft_color::SampleType::F32 { f32::MAX } else { 1.0 };
+    for (i, a) in alpha.iter().enumerate() {
+        if *a > 0.0 {
+            let c = to_rgba(fmt, &layer[i * n..(i + 1) * n]);
+            // Integer samples end at 1; a 32-bit sample above 1 is a highlight the layer holds and keeps.
+            let moved = |k: usize| (c[k] + shift[k]).clamp(0.0, top);
+            let shifted = [moved(0), moved(1), moved(2), c[3]];
+            photocraft_raster::from_rgba_into(fmt, shifted, &mut layer[i * n..(i + 1) * n]);
+        }
+    }
+    true
+}
+
 /// Auto-Blend's buffers, for allocation errors.
 const BLEND_BUFFERS: &str = "Auto-Blend Layers";
 
@@ -435,6 +483,11 @@ fn auto_blend(s: &mut Session, p: &Value) -> Result<Value> {
             area.height()
         )));
     }
+    // Fill Transparent Areas loads the merged layer's transparency over the whole canvas (an RGBA f32 read and its alpha
+    // plane, 20 bytes a pixel) after the blend has changed the document: refuse a canvas that cannot hold it up front.
+    if fill_transparent {
+        crate::allocation::check_dense(canvas, 20, "Auto-Blend's Fill Transparent Areas")?;
+    }
     let (w, h) = (area.width() as usize, area.height() as usize);
     let mut imgs: Vec<Vec<f32>> = Vec::new();
     let mut luma: Vec<Vec<f32>> = Vec::new();
@@ -481,6 +534,45 @@ fn auto_blend(s: &mut Session, p: &Value) -> Result<Value> {
         let blended = seamless.then(|| b.composite.read_region(area));
         (weights, blended)
     };
+    // The Background can't have a mask. In a two-layer panorama Photoshop leaves it the
+    // Background, unmasked under the other layer (#14214); otherwise (not measured yet) it
+    // becomes a normal layer first, as when adding a mask to it (#5745).
+    let keep_background = method == "panorama" && ids.len() == 2;
+    // The kept Background shows wherever it has pixels, so the other layer shows only where it
+    // doesn't: hidden over the canvas the Background fills, as measured; past the canvas its
+    // seam weights stay as they were. Done before the tones are
+    // pulled, so a layer the Background hides is not toned from pixels that are not shown.
+    let mut weights = weights;
+    let bg_alpha = ids.iter().zip(&alpha).find(|(id, _)| keep_background && doc.is_background(**id)).map(|(_, a)| a);
+    if let Some(bg_alpha) = bg_alpha {
+        for (id, wt) in ids.iter().zip(weights.iter_mut()) {
+            if !doc.is_background(*id) {
+                for (v, a) in wt.iter_mut().zip(bg_alpha) {
+                    *v *= 1.0 - a;
+                }
+            }
+        }
+    }
+    // Seamless Tones and Colors changes the layers' own pixels (#14210), toward the merged picture.
+    // A pixel-locked layer keeps its pixels: it still takes part in the blend and gets its mask, but
+    // its tones are left as they were, and the reply says so.
+    let locked: Vec<bool> = ids.iter().map(|id| doc.effective_locks(*id)).map(|l| l.all || l.pixels).collect();
+    let toned: Vec<bool> = match &blended {
+        Some(merged) => imgs
+            .iter_mut()
+            .zip(&alpha)
+            .zip(&weights)
+            .zip(&locked)
+            .map(|(((img, a), w), locked)| !locked && pull_toward_blend(&fmt, img, a, w, merged))
+            .collect(),
+        None => vec![false; ids.len()],
+    };
+    let warnings: Vec<String> = ids
+        .iter()
+        .zip(&locked)
+        .filter(|(_, locked)| **locked && blended.is_some())
+        .map(|(id, _)| format!("Seamless Tones left the pixel-locked layer \"{}\" as it was", doc.layer(*id).map_or("", |l| l.name.as_str())))
+        .collect();
     // The depth map: the layer each pixel is sharpest in, from the focus volume guided by the
     // merged picture (or, without one, by the per-pixel pick), as a hidden gray layer, black =
     // the bottom layer, white = the top, ready for Lens Blur's depth map once on a mask.
@@ -509,32 +601,23 @@ fn auto_blend(s: &mut Session, p: &Value) -> Result<Value> {
     // rather than inside it (#14206); with pixel layers only, that entry is the top blended layer.
     let top = entries.last().copied().ok_or_else(|| EngineError::Other("Auto-Blend needs two or more layers".into()))?;
     let label = "Auto-Blend Layers";
-    // The Background can't have a mask. In a two-layer panorama Photoshop leaves it the
-    // Background, unmasked under the other layer (#14214); otherwise (not measured yet) it
-    // becomes a normal layer first, as when adding a mask to it (#5745).
-    let keep_background = method == "panorama" && ids.len() == 2;
-    // The kept Background shows wherever it has pixels, so the other layer shows only where it
-    // doesn't: hidden over the canvas the Background fills, as measured; past the canvas its
-    // seam weights stay as they were.
-    let mut weights = weights;
-    let bg_alpha = ids.iter().zip(&alpha).find(|(id, _)| keep_background && doc.is_background(**id)).map(|(_, a)| a);
-    if let Some(bg_alpha) = bg_alpha {
-        for (id, wt) in ids.iter().zip(weights.iter_mut()) {
-            if !doc.is_background(*id) {
-                for (v, a) in wt.iter_mut().zip(bg_alpha) {
-                    *v *= 1.0 - a;
-                }
-            }
-        }
-    }
     // Stack Images leaves the bottom layer showing everywhere, under the sharp parts of the
     // layers above (#14212). Measured with two layers, Seamless Tones off and no masks before;
     // the other runs keep complementary masks. Within that case the mask is white whatever the
     // layers hold (#16725): a soft or styled top, a group, effects or Advanced Blending on the
     // bottom, or bottom pixels past the blended area, even where that changes the composite.
     let reveal_bottom = method == "stack" && !seamless && ids.len() == 2 && ids.iter().all(|id| doc.layer(*id).is_some_and(|l| l.mask.is_none()));
-    let (new_layer, depth_layer) = s.edit(label, |doc, active| {
+    // Where the history stood, so a Fill Transparent Areas that fails takes the blend back with it.
+    let current = |s: &Session| s.active().and_then(|st| st.history.row_id(st.history.past_len()));
+    let state_before = current(s);
+    let depth_layer = s.edit(label, |doc, active| {
         for (i, (id, wt)) in ids.iter().zip(&weights).enumerate() {
+            if toned[i]
+                && let Some(surf) = doc.layer_mut(*id).and_then(Layer::surface_mut)
+            {
+                surf.write_region(area, &imgs[i]);
+                surf.prune();
+            }
             if doc.is_background(*id) {
                 if keep_background {
                     continue;
@@ -552,7 +635,6 @@ fn auto_blend(s: &mut Session, p: &Value) -> Result<Value> {
             };
             l.mask = Some(mask);
         }
-        let mut below = top;
         let depth_id = depth_px.as_ref().map(|px| {
             let mut l = Layer::raster(doc.next_layer_name("Depth"), fmt);
             l.visible = false;
@@ -560,31 +642,34 @@ fn auto_blend(s: &mut Session, p: &Value) -> Result<Value> {
                 surf.write_region(area, px);
                 surf.prune();
             }
-            below = crate::layer_place::insert_new(doc, Some(below), l, crate::layer_place::Place::Above);
-            below
+            crate::layer_place::insert_new(doc, Some(top), l, crate::layer_place::Place::Above)
         });
-        let Some(px) = &blended else {
-            if depth_id.is_some() {
-                *active = depth_id;
-            }
-            return Ok((None, depth_id));
-        };
-        let mut l = Layer::raster(doc.next_layer_name("Blended"), fmt);
-        if let Some(surf) = l.surface_mut() {
-            surf.write_region(area, px);
-            surf.prune();
+        if depth_id.is_some() {
+            *active = depth_id;
         }
-        let nid = crate::layer_place::insert_new(doc, Some(below), l, crate::layer_place::Place::Above);
-        *active = Some(nid);
-        Ok((Some(nid), depth_id))
+        Ok(depth_id)
     })?;
-    let merged = if fill_transparent { Some(fill_transparent_areas(s, &entries)?) } else { None };
+    let merged = if fill_transparent {
+        match fill_transparent_areas(s, &entries) {
+            Ok(merged) => Some(merged),
+            Err(e) => {
+                // The blend, the stamp and the selection are already recorded: the command fails as a whole.
+                let mut guard = 0;
+                while current(s) != state_before && guard < 16 && s.rollback() {
+                    guard += 1;
+                }
+                return Err(e);
+            }
+        }
+    } else {
+        None
+    };
     Ok(json!({
         "method": method,
         "layers": ids.iter().map(|i| i.0).collect::<Vec<_>>(),
-        "blended": new_layer.map(|l| l.0),
         "depth": depth_layer.map(|l| l.0),
         "merged": merged.map(|l| l.0),
+        "warnings": warnings,
     }))
 }
 
@@ -672,3 +757,5 @@ mod auto_align_vignette_tests;
 
 #[cfg(test)]
 mod auto_align_reference_tests;
+#[cfg(test)]
+mod auto_blend_seamless_tones_tests;
