@@ -131,18 +131,14 @@ pub fn specs() -> Vec<CommandSpec> {
                 "blackWhite" => Some("Cmd+Alt+Shift+B"),
                 _ => None,
             },
-            // Color Lookup edits the layer its `layer` param names (the active one by default), so
-            // its precondition is checked on that layer (#14429). A step whose own params name a
-            // channel or Quick Mask target edits that instead and is admitted on the real active
-            // layer (#14485).
-            params: if kind == "colorLookup" { Box::leak(format!(r#"{params} + {{"layer":id?=the active layer}}"#).into_boxed_str()) } else { params },
+            params,
             // Brightness/Contrast also refuses a hidden pixel layer (#14359); Channel Mixer refuses
-            // some modes, a hidden or fill layer and a layer mask (#14406); Color Lookup has its
-            // own target checks (#14429).
+            // some modes, a hidden or fill layer and a layer mask (#14406); Color Lookup some
+            // modes, a hidden pixel layer and a layer mask (#14429).
             enabled: match kind {
                 "brightnessContrast" => crate::adjust_cmds::brightness_contrast_enabled,
                 "channelMixer" => crate::adjust_cmds::channel_mixer_target_enabled,
-                "colorLookup" => crate::adjust_cmds::has_color_lookup_target,
+                "colorLookup" => crate::adjust_cmds::color_lookup_enabled,
                 _ => crate::adjust_cmds::has_adjustable,
             },
             run: |s, p| {
@@ -196,11 +192,11 @@ pub fn specs() -> Vec<CommandSpec> {
                 };
                 let adj = crate::adjust_params::image_adjustment(adj);
                 let label = adj.label().to_string();
-                // Color Lookup's target refusals (#14429) come after params parsing, so a
-                // wrong-typed param still reports BadParams first, and before any write -
-                // for the smart filter path included.
+                // Color Lookup's refusals (#14429) come after params parsing, so a wrong-typed
+                // param still reports BadParams first, and before any write - the smart filter
+                // path included.
                 if kind == "colorLookup" {
-                    crate::adjust_cmds::color_lookup_applicable(s, p).map_err(crate::error::EngineError::Other)?;
+                    crate::adjust_cmds::color_lookup_refusal(s, p)?;
                 }
                 let warnings = crate::adjust_params::warnings(&kind, p);
                 // A smart object records the adjustment as a smart filter (Photoshop), which

@@ -1,15 +1,12 @@
 //! #14429: Image > Adjustments > Color Lookup is unavailable in Grayscale, Indexed, Multichannel
-//! and Bitmap documents and on a hidden pixel layer (the menu entry greyed and the command
-//! answering `The command "Color Lookup" is not currently available.`), the same for a step
-//! targeting a layer mask; CMYK and Lab stay enabled but fail at apply; an empty pixel layer
-//! answers its own message. No refusal adds a history state or touches a pixel. RGB at 8, 16 and
-//! 32 bit and a smart object (a smart filter) keep working, and the other adjustments keep today's
-//! checks - Brightness/Contrast still runs on a targeted layer mask, and a step naming an alpha
-//! channel or the Quick Mask in its own params edits that channel instead of the apply-time layer
-//! refusals; the enabled check knows only the active layer and the Channels panel, and admission
-//! agrees with it: a hidden layer merely NAMED in the params of such a step does not refuse it
-//! (owner decision #14485, restoring main's path), while a hidden ACTIVE layer still greys the
-//! entry and refuses the step.
+//! and Bitmap documents, on a hidden pixel layer and on a targeted layer mask (the menu entry
+//! greyed and the command answering `The command "Color Lookup" is not currently available.`);
+//! CMYK and Lab stay enabled but fail at apply; an empty pixel layer answers its own message. No
+//! refusal adds a history state or touches a pixel. RGB at 8, 16 and 32 bit and a smart object (a
+//! smart filter) keep working, the layer a step names is the one checked, and the other
+//! adjustments keep today's checks - Brightness/Contrast still runs on a targeted layer mask. An
+//! alpha channel or Quick Mask target (not measured) keeps today's behaviour: the layer refusals
+//! do not apply to it, whether the Channels panel or the step's params name it.
 
 use super::*;
 use photocraft_color::ColorMode;
@@ -99,8 +96,10 @@ fn a_step_targeting_a_layer_mask_is_unavailable() {
     // A real layer mask, so the generic mask plumbing is happy and Color Lookup's own
     // refusal is what answers.
     s.execute("layer.layerMask.fromTransparency", json!({})).unwrap();
+    let step = json!({"lut": "warm", "target": "mask"});
+    assert!(!s.is_enabled_with("image.adjustments.colorLookup", &step), "a targeted layer mask greys the entry");
     let before = snapshot(&s);
-    let got = match s.execute("image.adjustments.colorLookup", json!({"lut": "warm", "target": "mask"})) {
+    let got = match s.execute("image.adjustments.colorLookup", step) {
         Ok(v) => panic!("the mask step ran anyway: {v}"),
         Err(EngineError::Disabled(_, why)) | Err(EngineError::Other(why)) => why,
         Err(e) => panic!("wrong error kind: {e}"),
@@ -177,34 +176,32 @@ fn an_explicit_alpha_channel_target_ignores_an_empty_active_layer() {
 }
 
 #[test]
-fn a_hidden_active_layer_greys_the_entry_even_for_an_explicit_channel_target() {
-    // Pinned for review #14485, the other half of the same input: the enabled check takes no
-    // params, so it only knows the Channels panel. A step naming its channel target in its params
-    // still meets the measured hidden-layer refusal, because the entry is greyed for the hidden
-    // active layer. Both halves are asserted: the availability query is false and the executed step
-    // answers the same text (wrapped as `Disabled`, from the precondition, not from the apply check).
-    // Letting the params exempt it would mean changing `Session::precondition`,
-    // outside the files #14429 names.
+fn a_hidden_active_layer_does_not_refuse_a_step_naming_an_alpha_channel() {
+    // Not measured, so a step naming its alpha channel in its params keeps today's behaviour over
+    // a hidden active layer, as one the Channels panel targets does: it edits the channel, which
+    // the hidden layer does not stand in for.
     let mut s = session(ColorMode::Rgb);
     let bg = s.active().unwrap().active_layer.unwrap();
     s.execute("channel.new", json!({"name": "A", "fill": "white"})).unwrap();
     s.execute("channel.target", json!({"channel": "composite"})).unwrap();
     s.execute("layer.hideLayers", json!({"layer": bg.0})).unwrap();
+    assert!(!s.is_enabled("image.adjustments.colorLookup"), "the menu entry greys for the hidden layer");
     let step = json!({"lut": "warm", "target": {"channel": 0}});
-    assert!(!s.is_enabled_with("image.adjustments.colorLookup", &step), "the enable check follows the hidden active layer");
-    refused(&mut s, "hidden active layer, channel in the params", NOT_AVAILABLE, step);
+    assert!(s.is_enabled_with("image.adjustments.colorLookup", &step), "the channel step stays available");
+    let (before_layer, before_channel) = (pixel(&s, bg.0), s.active().unwrap().doc.channels[0].surface.sample_channel(16, 12, 0));
+    s.execute("image.adjustments.colorLookup", step).expect("the channel step runs over a hidden layer");
+    assert_eq!(pixel(&s, bg.0), before_layer, "the hidden layer stays untouched");
+    assert_ne!(s.active().unwrap().doc.channels[0].surface.sample_channel(16, 12, 0), before_channel, "the channel is what the step wrote");
 }
 
 #[test]
 fn a_channel_step_naming_a_hidden_layer_reaches_the_channel_edit() {
-    // Owner decision on #14485 (option A): main's path is restored. A visible filled "top" layer
-    // is active, the Background is hidden, the step names the alpha channel at index 0 as its
-    // target and the Background as its `layer`, and the Channels panel shows the composite. The
-    // step edits the channel and never touches the layer it names, so the hidden Background must
-    // not refuse it: `Session::explicit_layer_enabled` steps aside for a Color Lookup step whose
-    // own params name a channel target, admission agrees with `is_enabled_with` (which only knows
-    // the active layer), and the step runs as it did on main. The named hidden layer and the
-    // visible active layer both stay untouched; the channel is what the edit writes.
+    // A visible filled "top" layer is active, the Background is hidden, the step names the alpha
+    // channel at index 0 as its target and the Background as its `layer`, and the Channels panel
+    // shows the composite. The step edits the channel and never touches the layer it names, so
+    // the hidden Background must not refuse it (#14485): admission agrees with `is_enabled_with`
+    // and the step runs as it did before #14429. The named hidden layer and the visible active
+    // layer both stay untouched; the channel is what the edit writes.
     let (mut s, bg, top) = bg_and_top(true);
     s.execute("layer.hideLayers", json!({"layer": bg})).unwrap();
     s.execute("channel.new", json!({"name": "A", "fill": "white"})).unwrap();
@@ -224,7 +221,7 @@ fn a_channel_step_naming_a_hidden_layer_reaches_the_channel_edit() {
 
 #[test]
 fn a_quick_mask_step_naming_a_hidden_layer_reaches_the_channel_path() {
-    // The Quick Mask half of the owner's decision on #14485: the same shape, with
+    // The Quick Mask half of the same rule (#14485): the same shape, with
     // `"target": "quickMask"` naming the channel target in the params and the hidden Background
     // as `layer`, is admitted and reaches the channel path, which answers its own text because
     // no Quick Mask is active - as on main. The hidden-layer refusal is not what answers here,
@@ -267,12 +264,9 @@ fn a_step_naming_a_hidden_layer_edits_a_real_quick_mask() {
 
 #[test]
 fn a_channel_step_naming_a_missing_group_or_malformed_layer_runs_as_on_main() {
-    // Shape honesty for the owner's decision (#14485): the admission hook ignores the
-    // `"layer"` param for a channel-target step, and upstream/main did the same for ALL of
-    // those shapes (independent review checked at c1f1b4290) - a name no document has, a
-    // group, or a value that is not a layer selector at all: the step edits the channel and
-    // nothing on its path resolves the named value. Pin the three shapes: each runs, writes
-    // the channel, and touches no layer.
+    // A channel-target step does not resolve its `"layer"` param, as before #14429 (#14485): a
+    // name no document has, a group, or a value that is not a layer selector at all. Each runs,
+    // writes the channel, and touches no layer.
     let (mut s, bg, top) = bg_and_top(true);
     s.execute("layer.hideLayers", json!({"layer": bg})).unwrap();
     s.execute("channel.new", json!({"name": "A", "fill": "white"})).unwrap();
@@ -294,11 +288,9 @@ fn a_channel_step_naming_a_missing_group_or_malformed_layer_runs_as_on_main() {
 
 #[test]
 fn precheck_agrees_with_execute_for_a_channel_step_naming_any_layer() {
-    // Shape honesty for the owner's decision (#14485), second half: `Session::precheck`'s
-    // named-layer existence check (what the Actions panel and other precheck callers see)
-    // refused shapes `execute` accepts - a Color Lookup step whose params name a channel
-    // ignores its `"layer"` param at admission, so precheck must ignore it too. Pin the
-    // agreement: all three shapes pass precheck, the availability query and execute alike.
+    // `Session::precheck` (what the Actions panel and other precheck callers see) must not
+    // refuse a shape `execute` accepts: all three shapes pass precheck, the availability query
+    // and execute alike (#14485).
     let (mut s, _bg, top) = bg_and_top(true);
     s.execute("channel.new", json!({"name": "A", "fill": "white"})).unwrap();
     s.execute("channel.target", json!({"channel": "composite"})).unwrap();
@@ -316,11 +308,7 @@ fn precheck_agrees_with_execute_for_a_channel_step_naming_any_layer() {
 fn an_explicit_quick_mask_target_over_a_visible_layer_answers_its_own_message() {
     // The other half of the same rule, with a VISIBLE active layer: `"target": "quickMask"` names
     // the Quick Mask, so Color Lookup's own layer refusals step aside and the channel path answers
-    // with its text. Over a hidden ACTIVE layer the enabled check answers first (see
-    // a_hidden_active_layer_refuses_an_explicit_quick_mask_target_too and
-    // a_hidden_active_layer_greys_the_entry_even_for_an_explicit_channel_target); a hidden layer
-    // merely NAMED in the params does not stop the step
-    // (a_quick_mask_step_naming_a_hidden_layer_reaches_the_channel_path).
+    // with its text.
     let mut s = session(ColorMode::Rgb);
     s.execute("layer.new.layer", json!({"name": "empty"})).unwrap();
     let got = match s.execute("image.adjustments.colorLookup", json!({"lut": "warm", "target": "quickMask"})) {
@@ -332,30 +320,20 @@ fn an_explicit_quick_mask_target_over_a_visible_layer_answers_its_own_message() 
 }
 
 #[test]
-fn a_hidden_active_layer_refuses_an_explicit_quick_mask_target_too() {
-    // The hidden-layer half of the Quick Mask shape: over a hidden active layer the enabled check
-    // answers the unavailable text, so the step never reaches the channel path. Pinned as today's
-    // behaviour, not measured by #14429 (its Quick Mask case is listed as not measured).
+fn a_hidden_active_layer_does_not_refuse_a_step_naming_the_quick_mask() {
+    // The Quick Mask half of the same rule: over a hidden active layer the step reaches the channel
+    // path, which answers its own text because no Quick Mask is active - not the hidden-layer text.
     let mut s = session(ColorMode::Rgb);
     let bg = s.active().unwrap().active_layer.unwrap();
     s.execute("layer.hideLayers", json!({"layer": bg.0})).unwrap();
     let step = json!({"lut": "warm", "target": "quickMask"});
-    assert!(!s.is_enabled_with("image.adjustments.colorLookup", &step), "the enabled check answers first");
-    refused(&mut s, "hidden active layer, Quick Mask in the params", NOT_AVAILABLE, step);
-}
-
-#[test]
-fn a_step_targeting_a_layer_mask_stays_available_and_answers_at_apply() {
-    // Measured (#14429): with a layer mask targeted the reference runs the command and answers the
-    // unavailable text, so the entry is NOT greyed for the mask; the refusal comes from
-    // `color_lookup_applicable` at apply. Pinned so the two checks cannot drift apart silently:
-    // the enable half for a mask target lives in `channel_cmds::mask_target_enabled`, outside the
-    // files #14429 names.
-    let mut s = session(ColorMode::Rgb);
-    s.execute("layer.layerMask.revealAll", json!({})).unwrap();
-    let mask_step = json!({"lut": "warm", "target": "mask"});
-    assert!(s.is_enabled_with("image.adjustments.colorLookup", &mask_step), "a mask-targeted step stays available, as the reference runs it");
-    refused(&mut s, "mask target through the enable check", NOT_AVAILABLE, mask_step);
+    assert!(s.is_enabled_with("image.adjustments.colorLookup", &step), "the Quick Mask step stays available");
+    let got = match s.execute("image.adjustments.colorLookup", step) {
+        Ok(v) => panic!("the Quick Mask step reported success without a Quick Mask: {v}"),
+        Err(EngineError::Other(why)) => why,
+        Err(e) => panic!("wrong error kind: {e}"),
+    };
+    assert_eq!(got, "not in Quick Mask mode", "the channel path answers, not the hidden-layer refusal");
 }
 
 #[test]
