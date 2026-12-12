@@ -4795,7 +4795,7 @@ fn reused_render_matches_previous_allocating_stack() {
             doc.layers.push(layer);
         }
         let mut previous = Buffer::transparent(rect);
-        in_blend_space(false, depth == SampleType::F32, || {
+        in_blend_space(false, depth == SampleType::F32, depth == SampleType::U8, || {
             for layer in &doc.layers {
                 if let LayerContent::Adjustment(adj) = &layer.content {
                     let mut adjusted = previous.clone();
