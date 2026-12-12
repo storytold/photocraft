@@ -101,8 +101,8 @@ pub(super) fn text_gamma_rows(list: &mut Vec<Param>) {
     let field = Param::custom(GAMMA, Label::Empty, move |ui, fields, _| {
         let value = fields.number(GAMMA).filter(|v| v.is_finite()).unwrap_or(default);
         let shown = NumberField::new(label.clone(), Bind::given(Some(value))).fixed_decimals(2).range(min..=max).step(0.01).show(ui);
-        if let Some(alert) = shown.out_of_range.clone() {
-            ui.ctx().data_mut(|d| d.insert_temp(gamma_alert_id(), Some((alert, Env::of(ui)))));
+        if let Some(alert) = shown.out_of_range {
+            queue_range_alert(ui, alert);
         }
         if let Some(v) = shown.edit.value().copied().flatten().filter(|v| v.is_finite()) {
             fields.set(GAMMA, FieldValue::Number(((v * 100.0).round() / 100.0).clamp(min, max)));
@@ -114,14 +114,18 @@ pub(super) fn text_gamma_rows(list: &mut Vec<Param>) {
     list.splice(at..=at, [on, field]);
 }
 
-/// Where the gamma field leaves its range alert for [`reconcile`], which can open it.
-fn gamma_alert_id() -> egui::Id {
-    egui::Id::unique("pc-color-settings-gamma-alert")
+fn range_alert_id() -> egui::Id {
+    egui::Id::unique("pc-color-settings-range-alert")
 }
 
-/// Opens the gamma field's range alert, titled as the dialog.
-fn show_gamma_alert(app: &mut PhotocraftApp, ctx: &egui::Context) {
-    let Some((alert, env)) = ctx.data_mut(|d| d.remove_temp::<Option<(RangeAlert, Env)>>(gamma_alert_id())).flatten() else { return };
+/// Queues a range alert for [`reconcile`] to open after the field's pass.
+pub(super) fn queue_range_alert(ui: &egui::Ui, alert: RangeAlert) {
+    ui.ctx().data_mut(|d| d.insert_temp(range_alert_id(), Some((alert, Env::of(ui)))));
+}
+
+/// Opens a range alert with the Color Settings dialog's title.
+fn show_range_alert(app: &mut PhotocraftApp, ctx: &egui::Context) {
+    let Some((alert, env)) = ctx.data_mut(|d| d.remove_temp::<Option<(RangeAlert, Env)>>(range_alert_id())).flatten() else { return };
     let _ = crate::dialogs::alerts::show(app, Alert::range(tl!("Color Settings"), &alert, &env));
 }
 
@@ -129,7 +133,7 @@ fn show_gamma_alert(app: &mut PhotocraftApp, ctx: &egui::Context) {
 /// (from the menu or `ui.dialog.set`), or shows Custom once a control differs from the values the
 /// shown setup gave.
 pub(crate) fn reconcile(app: &mut PhotocraftApp, ctx: &egui::Context) {
-    show_gamma_alert(app, ctx);
+    show_range_alert(app, ctx);
     let Some(dialog) = app.framework.dialogs.get_by_id::<HostedParamDialog>(dialog_id(COMMAND)) else { return };
     let f = fields_map(dialog.fields());
     let shown = entry_of(f.get(KEY).and_then(Value::as_str));

@@ -313,6 +313,9 @@ fn spot_dot_gain_row(label: Label) -> Param {
                 .max_decimals(12)
                 .select_on_focus()
                 .show(ui);
+            if let Some(alert) = number.out_of_range {
+                super::color_settings_presets::queue_range_alert(ui, alert);
+            }
             if let Some(value) = number.edit.value().copied().flatten().filter(|g| (0.0..=49.0).contains(g)) {
                 fields.set(SPOT_GAIN, value);
                 fields.set(SPOT_CUSTOM_EDIT, value);
@@ -826,6 +829,18 @@ mod color_settings_gray_spot_list_tests {
 
     #[test]
     fn spot_custom_editor_commits_a_new_gain_and_reopens_it() {
+        // Confirming the dialog changes the compositor's process-wide gain. Keep that change
+        // isolated from channel-preview tests, including under the plain Cargo test runner.
+        const CHILD: &str = "PHOTOCRAFT_CUSTOM_SPOT_TEST_CHILD";
+        if std::env::var_os(CHILD).is_none() {
+            let module = module_path!().split_once("::").unwrap().1;
+            let test = format!("{module}::spot_custom_editor_commits_a_new_gain_and_reopens_it");
+            let result = std::process::Command::new(std::env::current_exe().unwrap()).args(["--exact", &test, "--nocapture"]).env(CHILD, "1").output().unwrap();
+            let stdout = String::from_utf8_lossy(&result.stdout);
+            assert!(result.status.success() && stdout.contains("1 passed"), "{stdout}\n{}", String::from_utf8_lossy(&result.stderr));
+            return;
+        }
+
         use egui::accesskit::Role;
         use egui_kittest::Harness;
         use egui_kittest::kittest::{NodeT, Queryable};
@@ -869,6 +884,22 @@ mod color_settings_gray_spot_list_tests {
         crate::menus::invoke(h.state_mut(), &ctx, command, json!({})).unwrap();
         h.run_steps(4);
         assert_eq!(h.get_by_role_and_label(Role::SpinButton, editor).accesskit_node().numeric_value(), Some(12.5));
+
+        h.get_by_role_and_label(Role::SpinButton, editor).click();
+        h.run_steps(2);
+        h.key_press_modifiers(egui::Modifiers::COMMAND, egui::Key::A);
+        h.run_steps(1);
+        h.event(egui::Event::Text("60".into()));
+        h.run_steps(1);
+        h.key_press(egui::Key::Tab);
+        h.run_steps(4);
+        let alert = h.get_by_role_and_label(Role::AlertDialog, "Color Settings");
+        let description = alert.accesskit_node().description().unwrap_or_default();
+        assert!(description.contains("Closest value inserted"), "{description}");
+        assert!(description.contains("49"), "{description}");
+        alert.get_by_role_and_label(Role::Button, "OK").click();
+        h.run_steps(4);
+        assert_eq!(h.get_by_role_and_label(Role::SpinButton, editor).accesskit_node().numeric_value(), Some(49.0));
     }
 
     #[test]
