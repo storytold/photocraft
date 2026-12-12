@@ -379,10 +379,11 @@ pub struct ToolOptions {
     pub pen_path_op: String,
     /// The Path-mode half of the Pen family's Path Operations (#12905): the operation a subpath is
     /// added to a document path or vector mask with, one value shared by the Pen, the Freeform Pen,
-    /// the Curvature Pen, Path Selection and Direct Selection. `None` means no Path-mode pick has
-    /// been made, so `pen_path_op` - the only value a settings file from an older build wrote -
-    /// counts for both modes; with that still at its "newLayer" default, Path mode reads Exclude
-    /// Overlapping Shapes, where the older build combined.
+    /// the Curvature Pen, Path Selection and Direct Selection. `None` means Path mode has no value of
+    /// its own yet and falls back to `pen_path_op` - the only value a settings file from an older
+    /// build wrote; with that at its "newLayer" default, Path mode reads Exclude Overlapping Shapes,
+    /// where the older build combined. Any pick that would move that fallback (a Path-mode pick,
+    /// or a Shape-mode one) first pins the resolved value here.
     #[serde(default)]
     pub pen_path_mode_op: Option<String>,
     /// Shape tools › Path operations (#13235): how a drag combines with the active shape layer
