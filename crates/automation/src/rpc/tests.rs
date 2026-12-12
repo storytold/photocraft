@@ -708,6 +708,35 @@ fn doc_export_layers_writes_only_beneath_the_write_root() {
     std::fs::remove_dir_all(base).unwrap();
 }
 
+/// #13934: under a workspace a relative image name in the data file becomes a path in the file's
+/// folder below the read root; an absolute path is kept, and a file outside the root is still refused.
+#[test]
+fn doc_import_data_sets_resolves_relative_images_beside_the_file_inside_the_root() {
+    let base = std::env::temp_dir().join(format!("pc-doc-data-sets-rel-{}", std::process::id()));
+    let root = base.join("workspace");
+    std::fs::create_dir_all(root.join("sub")).unwrap();
+    let mut h = Headless::with_workspace(crate::AuthorizedWorkspace::new(Some(&root), Some(&root)).unwrap());
+    h.handle("doc.new", json!({"width": 8, "height": 8, "background": "white", "name": "card"})).unwrap();
+    let layer = h.handle("doc.inspect", json!({})).unwrap()["layers"][0]["id"].as_u64().expect("the layer id");
+    h.handle(
+        "engine.execute",
+        json!({"command": "image.variables.define", "params": {"defs": [{"name": "photo", "layer": layer, "type": "pixelReplacement", "method": "conform"}]}}),
+    )
+    .unwrap();
+    std::fs::write(root.join("sub").join("sets.csv"), "photo\nimg-b.png\n").unwrap();
+    h.handle("doc.importDataSets", json!({"path": "sub/sets.csv"})).unwrap();
+    let listed = h.handle("engine.execute", json!({"command": "variables.list", "params": {}})).unwrap();
+    let stored = listed.to_string();
+    let value = listed["dataSets"][0]["values"][0]["value"].as_str().unwrap_or_else(|| panic!("{stored}"));
+    let expected = root.join("sub").join("img-b.png");
+    assert_eq!(std::path::Path::new(value), expected.as_path(), "{stored}");
+    // The file itself must still lie inside the read root.
+    std::fs::write(base.join("outside.csv"), "photo\nimg-b.png\n").unwrap();
+    assert!(h.handle("doc.importDataSets", json!({"path": base.join("outside.csv").to_string_lossy()})).is_err());
+    drop(h);
+    std::fs::remove_dir_all(base).unwrap();
+}
+
 #[test]
 fn doc_export_data_sets_refuse_collisions_and_import_reads_the_root() {
     let base = std::env::temp_dir().join(format!("pc-doc-data-sets-{}", std::process::id()));

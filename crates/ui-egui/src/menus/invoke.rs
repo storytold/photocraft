@@ -406,10 +406,22 @@ fn invoke_file_commands(app: &mut PhotocraftApp, ctx: &egui::Context, id: &str, 
         "file.import.variableDataSets" if params.get("path").and_then(Value::as_str).is_none() => {
             let doc = app.active_doc_id()?;
             let params = params.clone();
-            app.pick_file_bytes_filtered(&["csv", "txt"], move |app, _name, bytes| {
+            app.pick_file_bytes_filtered(&["csv", "txt"], move |app, name, bytes| {
                 app.refocus(doc)?;
                 let text = data_sets_text(bytes)?;
-                let r = photocraft_engine::import_data_sets_text(&mut app.session, &text, &params).map_err(|e| e.to_string());
+                // A file that does not fit the document's variables is refused with an alert
+                // that says why, and nothing changes (#13923).
+                if let Some(problem) = photocraft_engine::data_sets_problem(&app.session, &text, &params) {
+                    let reason = problem_text(&problem);
+                    let message = format!("{} {reason}", tl!("This file can't be imported as data sets."));
+                    crate::dialogs::alerts::alert(app, message.clone());
+                    return Err(message);
+                }
+                // The desktop picker names the file by its path: relative image names in it are
+                // that folder's neighbours. The web gives a bare name and no folder (#13934).
+                let file = std::path::Path::new(&name);
+                let folder = file.is_absolute().then(|| file.parent()).flatten();
+                let r = photocraft_engine::import_data_sets_text_in(&mut app.session, &text, folder, &params).map_err(|e| e.to_string());
                 app.sync_views();
                 r
             })
@@ -784,6 +796,19 @@ pub(crate) fn invoke_unguarded(app: &mut PhotocraftApp, ctx: &egui::Context, id:
             }
             app.run(id, params)
         }
+    }
+}
+
+/// `problem` in the UI language, its row or name filled in.
+fn problem_text(problem: &photocraft_engine::ImportProblem) -> String {
+    use photocraft_engine::ImportProblem as P;
+    match problem {
+        P::TooManyNames => tl!("The first line lists more names than the document has variables.").to_owned(),
+        P::TooFewNames => tl!("The first line lists fewer names than the document has variables.").to_owned(),
+        P::UnknownName(name) => crate::i18n::fmt(tl!("'{name}' in the first line is not a variable in this document."), &[("name", name)]),
+        P::RepeatedName(name) => crate::i18n::fmt(tl!("The first line names '{name}' more than once."), &[("name", name)]),
+        P::MissingValue(row) => crate::i18n::fmt(tl!("Row {row} is missing a value."), &[("row", &row.to_string())]),
+        P::ExtraValues(row) => crate::i18n::fmt(tl!("Row {row} has more values than the first line has names."), &[("row", &row.to_string())]),
     }
 }
 

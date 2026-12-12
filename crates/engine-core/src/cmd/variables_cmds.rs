@@ -359,56 +359,234 @@ fn resolve_set(s: &Session, p: &Value, cmd: &str) -> Result<(DataSet, usize)> {
     }
 }
 
-/// Import data sets from a CSV: the header row holds variable names, each later row is a data set.
-/// A value is a boolean (true/false) for a Visibility variable, a path for a Pixel Replacement
-/// variable, else text. The first column may be a data-set name (header empty or `DataSet`).
+/// Import data sets from a CSV or tab-separated file: the header row holds variable names, each
+/// later row is a data set. A value is a boolean (true/false) for a Visibility variable, a path for
+/// a Pixel Replacement variable, else text. Sets are named "Data Set N" (N = the set's place in the
+/// document's list after the import), or after their first column with `useFirstColumnForNames`.
 fn import_data_sets(s: &mut Session, p: &Value) -> Result<Value> {
     let path = p.get("path").and_then(Value::as_str).ok_or_else(|| bad("file.import.variableDataSets", "need `path`"))?;
     let text = std::fs::read_to_string(path).map_err(|e| EngineError::Other(format!("read `{path}`: {e}")))?;
-    import_data_sets_text(s, &text, p)
+    // Relative image names are the file's neighbours, wherever the app runs (#13934).
+    let folder = std::path::absolute(path).ok().and_then(|file| file.parent().map(std::path::Path::to_path_buf));
+    import_data_sets_text_in(s, &text, folder.as_deref(), p)
+}
+
+/// A boolean parameter that is `default` when absent; any other type is an error (#13927).
+fn bool_param(p: &Value, key: &str, default: bool) -> Result<bool> {
+    match p.get(key) {
+        None | Some(Value::Null) => Ok(default),
+        Some(Value::Bool(b)) => Ok(*b),
+        Some(_) => Err(bad("file.import.variableDataSets", format!("`{key}` must be a boolean"))),
+    }
 }
 
 /// The body of `file.import.variableDataSets` over CSV text already read: automation reads the
 /// file beneath its read root and hands the text over (#3216).
+///
+/// The delimiter is the `delimiter` parameter; without it a tab in the header line means
+/// tab-separated and anything else comma-separated (#13932). `replace` (default true) swaps the
+/// document's data sets for the file's, false appends them (#13927). `useFirstColumnForNames`
+/// (default false) names each set after its first column, which still feeds its variable; a name
+/// the document already has falls back to "Data Set N" (#13928).
 pub fn import_data_sets_text(s: &mut Session, text: &str, p: &Value) -> Result<Value> {
-    let delim = p.get("delimiter").and_then(Value::as_str).and_then(|d| d.bytes().next()).unwrap_or(b',');
+    import_data_sets_text_in(s, text, None, p)
+}
+
+/// [`import_data_sets_text`] for a file that lies in `folder`: a relative Pixel Replacement value
+/// is stored as a path in that folder (a relative `folder` is made absolute first), so it names
+/// the same image wherever the app runs; an
+/// absolute one is stored as written. Without a folder (text with no file behind it) a relative
+/// value stays as written (#13934).
+pub fn import_data_sets_text_in(s: &mut Session, text: &str, folder: Option<&std::path::Path>, p: &Value) -> Result<Value> {
+    let replace = bool_param(p, "replace", true)?;
+    let vars = s.active().ok_or(EngineError::NoDocument)?.doc.variables.clone();
+    let sets = read_data_sets(&vars, text, folder, p)?;
+    let n = sets.len();
+    // Appending nothing changes nothing, so it adds no history state.
+    if replace || n > 0 {
+        s.edit("Import Data Sets", |doc, _| {
+            if replace {
+                doc.variables.data_sets = sets;
+            } else {
+                doc.variables.data_sets.extend(sets);
+            }
+            Ok(())
+        })?;
+    }
+    Ok(json!({"imported": n}))
+}
+
+/// What is wrong with `text` as a data file for the active document, if anything: the check
+/// [`import_data_sets_text`] makes, without importing. The menu uses it to word its alert (#13923).
+pub fn data_sets_problem(s: &Session, text: &str, p: &Value) -> Option<ImportProblem> {
+    let vars = &s.active()?.doc.variables;
+    match read_data_sets(vars, text, None, p) {
+        Err(ReadError::Problem(problem)) => Some(problem),
+        _ => None,
+    }
+}
+
+/// A failed read of a data file: a file that does not fit, or a bad parameter.
+enum ReadError {
+    Problem(ImportProblem),
+    Engine(EngineError),
+}
+
+impl From<ReadError> for EngineError {
+    fn from(e: ReadError) -> Self {
+        match e {
+            ReadError::Problem(p) => EngineError::Other(format!("{DATA_SET_PARSE_FAILED} {p}")),
+            ReadError::Engine(e) => e,
+        }
+    }
+}
+
+impl From<ImportProblem> for ReadError {
+    fn from(p: ImportProblem) -> Self {
+        Self::Problem(p)
+    }
+}
+
+impl From<EngineError> for ReadError {
+    fn from(e: EngineError) -> Self {
+        Self::Engine(e)
+    }
+}
+
+/// Whether a first header cell that is no variable labels the column of set names, as `DataSet`
+/// (any case, spaces ignored) or nothing does.
+fn labels_name_column(cell: &str) -> bool {
+    let squeezed: String = cell.chars().filter(|c| !c.is_whitespace()).collect();
+    squeezed.is_empty() || squeezed.eq_ignore_ascii_case("dataset")
+}
+
+/// The data sets `text` holds, checked against `vars` as a whole before anything is built on
+/// them: a file that does not fit is refused and nothing of it is used (#13923).
+fn read_data_sets(vars: &Variables, text: &str, folder: Option<&std::path::Path>, p: &Value) -> std::result::Result<Vec<DataSet>, ReadError> {
+    let replace = bool_param(p, "replace", true)?;
+    let first_column_names = bool_param(p, "useFirstColumnForNames", false)?;
     // Excel's "CSV UTF-8" starts with a byte order mark that is not part of the first header cell.
     let text = text.strip_prefix('\u{feff}').unwrap_or(text);
-    let vars = s.active().ok_or(EngineError::NoDocument)?.doc.variables.clone();
     let mut records = csv_records(text).filter(|r| !r.trim().is_empty());
-    let header: Vec<String> = records.next().map(|h| split_csv(h, delim)).unwrap_or_default();
-    if header.is_empty() {
-        return Err(bad("file.import.variableDataSets", "empty CSV"));
+    let Some(header_line) = records.next() else {
+        return Err(bad("file.import.variableDataSets", "empty CSV").into());
+    };
+    let delim = p.get("delimiter").and_then(Value::as_str).and_then(|d| d.bytes().next()).unwrap_or(if header_line.contains('\t') { b'\t' } else { b',' });
+    let header = split_csv(header_line, delim);
+    // A first column that is no variable only holds the sets' names: with `useFirstColumnForNames`
+    // whatever its header, else when the header labels it as such. One that is a variable feeds it.
+    let first_is_variable = header.first().is_some_and(|h| vars.def(h).is_some());
+    let name_only = !first_is_variable && header.first().is_some_and(|h| first_column_names || labels_name_column(h));
+    let start = usize::from(name_only);
+    let named = header.get(start..).unwrap_or(&[]);
+    if named.len() > vars.defs.len() {
+        return Err(ImportProblem::TooManyNames.into());
     }
-    let named = header[0].trim().is_empty() || header[0].eq_ignore_ascii_case("dataset");
+    if named.len() < vars.defs.len() {
+        return Err(ImportProblem::TooFewNames.into());
+    }
+    for (i, name) in named.iter().enumerate() {
+        // Names match case-sensitively; a name used twice leaves a variable without a column.
+        if vars.def(name).is_none() {
+            return Err(ImportProblem::UnknownName(name.clone()).into());
+        }
+        if named.iter().take(i).any(|seen| seen == name) {
+            return Err(ImportProblem::RepeatedName(name.clone()).into());
+        }
+    }
+    let kept: &[DataSet] = if replace { &[] } else { &vars.data_sets };
     let mut sets = Vec::new();
     for (row, record) in records.enumerate() {
         let cells = split_csv(record, delim);
-        let name = if named {
-            cells.first().cloned().filter(|c| !c.trim().is_empty()).unwrap_or_else(|| format!("Data Set {}", row + 1))
+        let place = row + 1;
+        if cells.len() > header.len() {
+            return Err(ImportProblem::ExtraValues(place).into());
+        }
+        if cells.len() < header.len() || cells.iter().skip(start).any(String::is_empty) {
+            return Err(ImportProblem::MissingValue(place).into());
+        }
+        // "Data Set N" counts places in the list after the import, so appended sets continue it.
+        let numbered = || format!("Data Set {}", kept.len() + place);
+        let name = if first_column_names {
+            cells.first().filter(|c| !c.trim().is_empty() && !kept.iter().any(|d| d.name == **c)).cloned().unwrap_or_else(numbered)
         } else {
-            format!("Data Set {}", row + 1)
+            numbered()
         };
-        let start = if named { 1 } else { 0 };
         let mut values = Vec::new();
-        for (ci, var) in header.iter().enumerate().skip(start) {
-            let Some(cell) = cells.get(ci) else { continue };
+        for (var, cell) in named.iter().zip(cells.iter().skip(start)) {
             let Some(def) = vars.def(var) else { continue };
             let value = match def.kind {
                 VarKind::Visibility => VarValue::Visibility(cell.trim().eq_ignore_ascii_case("true")),
-                VarKind::PixelReplacement { .. } => VarValue::Pixels(cell.clone()),
+                VarKind::PixelReplacement { .. } => VarValue::Pixels(beside_file(cell, folder)),
                 VarKind::TextReplacement => VarValue::Text(cell.clone()),
             };
             values.push(DataValue { variable: var.clone(), value });
         }
         sets.push(DataSet { name, values });
     }
-    let n = sets.len();
-    s.edit("Import Data Sets", |doc, _| {
-        doc.variables.data_sets = sets;
-        Ok(())
-    })?;
-    Ok(json!({"imported": n}))
+    Ok(sets)
+}
+
+/// What every refusal of a data file starts with; the rest says what is wrong (#13923). The UI
+/// shows the whole message as an alert.
+pub const DATA_SET_PARSE_FAILED: &str = "This file can't be imported as data sets.";
+
+/// Why a data file does not fit the document's variables.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum ImportProblem {
+    /// The first line has more names than the document has variables.
+    TooManyNames,
+    /// The first line has fewer names than the document has variables.
+    TooFewNames,
+    /// A name in the first line is not a variable of the document.
+    UnknownName(String),
+    /// A name appears twice in the first line.
+    RepeatedName(String),
+    /// A data row (counted from 1, the first line not counted) lacks a value or has an empty one.
+    MissingValue(usize),
+    /// A data row has more values than the first line has names.
+    ExtraValues(usize),
+}
+
+impl ImportProblem {
+    /// The English message with `{name}` / `{row}` placeholders, and what fills them, so the UI
+    /// can translate the template and fill it in.
+    pub fn template(&self) -> (&'static str, Vec<(&'static str, String)>) {
+        match self {
+            Self::TooManyNames => ("The first line lists more names than the document has variables.", vec![]),
+            Self::TooFewNames => ("The first line lists fewer names than the document has variables.", vec![]),
+            Self::UnknownName(name) => ("'{name}' in the first line is not a variable in this document.", vec![("name", name.clone())]),
+            Self::RepeatedName(name) => ("The first line names '{name}' more than once.", vec![("name", name.clone())]),
+            Self::MissingValue(row) => ("Row {row} is missing a value.", vec![("row", row.to_string())]),
+            Self::ExtraValues(row) => ("Row {row} has more values than the first line has names.", vec![("row", row.to_string())]),
+        }
+    }
+}
+
+impl std::fmt::Display for ImportProblem {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        let (mut text, args) = {
+            let (t, a) = self.template();
+            (t.to_owned(), a)
+        };
+        for (key, value) in args {
+            text = text.replace(&format!("{{{key}}}"), &value);
+        }
+        f.write_str(&text)
+    }
+}
+
+/// A Pixel Replacement value of a data file in `folder`: a relative path is joined onto the
+/// folder (itself made absolute first, so the stored path never depends on the working
+/// directory); an absolute one, an empty one or one with no folder to join is kept as written.
+fn beside_file(value: &str, folder: Option<&std::path::Path>) -> String {
+    match folder {
+        Some(folder) if !value.is_empty() && !std::path::Path::new(value).is_absolute() => {
+            let folder = std::path::absolute(folder).unwrap_or_else(|_| folder.to_path_buf());
+            folder.join(value).to_string_lossy().into_owned()
+        }
+        _ => value.to_owned(),
+    }
 }
 
 /// Split logical CSV records without changing line endings inside quoted fields.
@@ -825,7 +1003,7 @@ pub fn specs() -> Vec<CommandSpec> {
             "file.import.variableDataSets",
             "Variable Data Sets…",
             &["File", "Import"],
-            "{path, delimiter?} → {imported}: CSV header = variable names, each row a data set (first column may be the data-set name)",
+            "{path, delimiter?, replace?:true, useFirstColumnForNames?:false} → {imported}: CSV or tab-separated header = variable names, each row a data set; delimiter defaults to a tab if the header has one, else a comma; replace false appends after the existing sets; sets are named \"Data Set N\" by position, or after the first column when useFirstColumnForNames (a name already in use falls back to \"Data Set N\")",
             has_variables,
             |s, p| import_data_sets(s, p)
         ),
@@ -865,6 +1043,21 @@ mod import_trim_tests;
 
 #[cfg(test)]
 mod import_enabled_tests;
+
+#[cfg(test)]
+mod import_validation_tests;
+
+#[cfg(test)]
+mod import_relative_path_tests;
+
+#[cfg(test)]
+mod import_tab_tests;
+
+#[cfg(test)]
+mod import_first_column_tests;
+
+#[cfg(test)]
+mod import_append_tests;
 
 #[cfg(test)]
 mod locked_text_layer_tests;
