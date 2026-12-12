@@ -579,6 +579,7 @@ pub(crate) const PROMPTS: &[PromptRow] = &[
     crate::tools::perspective_crop_ui::answer,
     live_shape_prompt::answer,
     video_transform_prompt::answer,
+    move_background_prompt::answer,
     replace_layer_mask_prompt::answer,
     replace_vector_mask_prompt::answer,
     assign_profile_layers_alert::answer,
@@ -662,6 +663,8 @@ pub(crate) const TAKERS: &[fn(&mut PhotocraftApp, &egui::Context)] = &[
     crate::variables_ui::take,
     convert_profile_adjustment_alert::take_host_closes,
     crate::actions::dialogs::take_stops,
+    // Not a finished dialog's result: what the open Batch form's Source check boxes changed this pass.
+    crate::view_cmds::dialogs::batch_source_take,
 ];
 
 /// Runs the answers of every dialog that finished: parameter dialogs, prompts, then each family's own results. It runs
@@ -1028,6 +1031,7 @@ pub mod live_shape_prompt;
 pub mod mask_trash_prompt;
 pub mod merge_channels_ui;
 pub(crate) mod mode_change_vibrance;
+pub(crate) mod move_background_prompt;
 pub mod new_doc_ui;
 pub mod new_group_ui;
 pub mod new_guide_ui;

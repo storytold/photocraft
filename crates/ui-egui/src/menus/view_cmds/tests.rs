@@ -504,6 +504,9 @@ fn batch_menu_runs_the_action_chosen_in_the_form() {
     assert!(!cancelled.exists());
 
     let id = open_form(&mut app, &ctx, "file.automate.batch");
+    // The Source folder is a Choose… row now (#13668): a reopened form starts with no path, so this
+    // run names its folder again rather than leaning on the first form's remembered one.
+    set(&mut app, &ctx, id, "input", json!(source.to_string_lossy()));
     set(&mut app, &ctx, id, "action", json!("RotateRGB"));
     set(&mut app, &ctx, id, "destination", json!("folder"));
     set(&mut app, &ctx, id, "output", json!(cancelled.to_string_lossy()));
@@ -637,8 +640,11 @@ fn batch_dialogs_include_all_subfolders() {
     for (command, out) in [("file.automate.batch", "batch"), ("file.scripts.imageProcessor", "processed")] {
         let d = open_form(&mut app, &ctx, command);
         let shown = fields(&app, d);
-        assert_eq!(shown["includeSubfolders"], json!(false), "{command}");
-        assert_eq!(label_of(&mut app, command, "includeSubfolders"), "Include All Subfolders", "{command}");
+        // Batch keeps its check box inside the Source options row (#13668), so only Image Processor has a row of its own.
+        if command == "file.scripts.imageProcessor" {
+            assert_eq!(shown["includeSubfolders"], json!(false), "{command}");
+            assert_eq!(label_of(&mut app, command, "includeSubfolders"), "Include All Subfolders", "{command}");
+        }
         if command == "file.automate.batch" {
             assert_eq!(shown["source"], json!("folder"));
             assert_eq!(shown["destination"], json!("none"), "the Batch form opens on Destination None (#13659)");
@@ -845,11 +851,10 @@ fn batch_dialog_greys_the_folder_fields_until_folder_is_picked() {
     for (role, label) in rows {
         assert!(greyed(&h, role, label), "{label} is greyed with Destination None");
     }
-    assert_eq!(
-        h.query_all_by_label("Browse…").map(|node| node.accesskit_node().is_disabled()).collect::<Vec<bool>>(),
-        vec![false, true],
-        "the Source folder keeps its Choose..., the destination's is greyed"
-    );
+    // The Source folder's Choose… (#13668) stays live; the destination's Browse… is greyed.
+    let live = |h: &Harness<'_, Box<PhotocraftApp>>, label: &str| !h.get_by_label(label).accesskit_node().is_disabled();
+    assert!(live(&h, "Choose…"), "the Source folder keeps its Choose…");
+    assert!(!live(&h, "Browse…"), "the destination's Browse… is greyed with None");
     h.get_by_role_and_label(egui::accesskit::Role::ComboBox, "Destination").click();
     h.run_steps(2);
     h.get_by_label("Folder").click();
@@ -857,11 +862,7 @@ fn batch_dialog_greys_the_folder_fields_until_folder_is_picked() {
     for (role, label) in rows {
         assert!(!greyed(&h, role, label), "{label} is live again with Folder");
     }
-    assert_eq!(
-        h.query_all_by_label("Browse…").map(|node| node.accesskit_node().is_disabled()).collect::<Vec<bool>>(),
-        vec![false, false],
-        "with Folder both Choose... buttons are live"
-    );
+    assert!(live(&h, "Choose…") && live(&h, "Browse…"), "with Folder both folder buttons are live");
 }
 
 /// #13659: ticking Override Action "Save As" Commands explains what it does, with OK; the note
