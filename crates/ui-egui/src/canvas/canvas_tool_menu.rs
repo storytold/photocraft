@@ -1924,6 +1924,13 @@ pub fn open_at(app: &mut PhotocraftApp, tool: Tool, mods: Mods, at: Pos2, doc: [
 
 fn open_at_from(app: &mut PhotocraftApp, tool: Tool, mods: Mods, at: Pos2, doc: [f64; 2], point: Option<(PathRef, BezierHit)>, source: ContextSource) -> bool {
     use crate::paint_mouse::ContextPopup;
+    // The Custom Shape tool's right-click opens its Shape picker at the pointer, never a menu (#13463).
+    // Command / Ctrl keep the layer picker, as for every tool. Outside the image it was not measured,
+    // so it keeps the pasteboard colour menu.
+    if tool == Tool::CustomShape && !mods.cmd && at.x.is_finite() && at.y.is_finite() && !pasteboard_at(app, tool, doc) {
+        crate::panels::preset_browser::open_shape_popover(app, [at.x, at.y]);
+        return true;
+    }
     match crate::paint_mouse::context_popup(app, tool, mods, doc, source) {
         Some(ContextPopup::Menu(kind)) => {
             let opened = open(app, tool, kind, at, doc, point);
@@ -2521,6 +2528,7 @@ pub(crate) fn run(
         }
     }
     crate::brush_picker::show_at(ui, app);
+    crate::panels::preset_browser::show_shape_popover(ui, app);
 }
 
 #[cfg(test)]
@@ -2577,6 +2585,9 @@ mod vertical_mask_idle_menu_tests;
 
 #[cfg(test)]
 mod mask_edit_menu_tests;
+
+#[cfg(test)]
+mod custom_shape_picker_tests;
 
 #[cfg(test)]
 mod add_anchor_menu_tests;
