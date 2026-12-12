@@ -649,16 +649,39 @@ fn stop(s: &mut Session, _p: &Value) -> Result<Value> {
 /// A step Photoshop plays as a silent no-op although its menu item is greyed: Deselect with an
 /// open document and nothing selected (actions often start with it to clear any selection, #6744),
 /// and an Arrange that can't move the layer, such as Bring to Front on a new adjustment layer that
-/// is already on top (#8453). The CLI's `run` and `batch` scripts skip these too (#8802).
+/// is already on top (#8453), and Stack Mode ▸ None on a smart object without a stack mode (#18291). The CLI's `run` and `batch` scripts skip these too (#8802).
 pub fn noop_step(s: &Session, id: &str, params: &Value) -> bool {
     let Some(d) = s.active() else { return false };
     let dir = match id {
         "select.deselect" => return d.doc.selection.is_none(),
+        // Stack Mode ▸ None on a smart object that has no stack mode: #18291 greys the menu item, but a saved action
+        // that has the step still plays on, as it did before.
+        "layer.smartObjects.stackMode.none" => {
+            return crate::commands::layer_param(s, params)
+                .ok()
+                .and_then(|layer| d.doc.layer(layer))
+                .is_some_and(|l| matches!(&l.content, photocraft_doc::LayerContent::Smart(sm) if sm.stack_mode.is_none()));
+        }
         "layer.arrange.bringForward" | "layer.arrange.bringToFront" => 1,
         "layer.arrange.sendBackward" | "layer.arrange.sendToBack" => -1,
         _ => return false,
     };
     crate::commands::layer_param(s, params).is_ok_and(|layer| super::ops::arrange_at_end(&d.doc, layer, dir))
+}
+
+/// Skipping a [`noop_step`]: a Stack Mode ▸ None step still drops a floating selection first, as running it did
+/// before #18291 greyed it (`float_cmds::before_command` runs before every command but the floating ones).
+pub fn skip_noop_step(s: &mut Session, id: &str) -> Result<()> {
+    if skipping_changes_the_document(s, id) {
+        crate::float_cmds::before_command(s, id)?;
+    }
+    Ok(())
+}
+
+/// Whether [`skip_noop_step`] has something to do for `id`: a player that can only skip a step without touching the
+/// session runs it through `skip_noop_step` instead.
+pub fn skipping_changes_the_document(s: &Session, id: &str) -> bool {
+    id == "layer.smartObjects.stackMode.none" && crate::float_cmds::drops_for(s, id)
 }
 
 pub const SAVE_CONTENTS: &str = "layer.smartObjects.saveContents";
@@ -684,6 +707,10 @@ fn run_recorded(s: &mut Session, action: &Action, from: usize) -> (u64, Option<V
             break;
         }
         if noop_step(s, id, params) {
+            if let Err(e) = skip_noop_step(s, id) {
+                failed = Some(json!({"step": i, "id": id, "error": e.to_string()}));
+                break;
+            }
             ran += 1;
             continue;
         }

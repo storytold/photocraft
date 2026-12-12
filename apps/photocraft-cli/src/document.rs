@@ -135,6 +135,7 @@ pub(crate) fn run_cmds(a: &RunArgs, out: &mut dyn Write, err: &mut dyn Write) ->
     for (id, params) in cmds {
         // A step that is a silent no-op in action playback (Deselect with nothing selected, an Arrange that cannot move the layer) is one in a script too (#8802).
         if photocraft_engine::actions_cmds::noop_step(&h.session, &id, &params) {
+            photocraft_engine::actions_cmds::skip_noop_step(&mut h.session, &id).map_err(|e| CliError::Command { id: id.clone(), source: e.into() })?;
             print_json(out, &json!({"command": id, "result": null}), JsonStyle::Compact)?;
             continue;
         }
