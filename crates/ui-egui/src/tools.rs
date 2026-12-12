@@ -32,6 +32,8 @@ pub mod perspective_crop_ui;
 pub mod perspective_ui;
 pub mod place_action_bar;
 pub mod puppet_ui;
+#[cfg(test)]
+mod remove_size_field_tests;
 pub mod retouch_ui;
 pub mod selection_brush_preview;
 pub mod shape_controls;
