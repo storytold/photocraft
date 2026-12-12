@@ -1208,6 +1208,9 @@ mod type_options_style_wheel_tests;
 mod gradient_behind_mode_bar_tests;
 
 #[cfg(test)]
+mod gradient_behind_greyed_per_layer_tests;
+
+#[cfg(test)]
 mod options_bar_percent_arrow_repeat_tests;
 #[cfg(test)]
 mod options_bar_percent_slider_popup_tests;

@@ -164,7 +164,8 @@ pub(crate) fn allowed_on_layer_mask(item: Item) -> bool {
 
 /// Is a row available? A Brush on a layer mask loses the modes that need colour or transparency. Behind and Clear
 /// need transparency: greyed on the Background layer. The Brush's and Pencil's modes also follow the document
-/// ([`painting_enabled`]).
+/// ([`painting_enabled`]). The Classic gradient also greys Behind on Lock All, locked transparent/image pixels, and a
+/// solid colour fill (#18633).
 pub(crate) fn enabled(app: &PhotocraftApp, item: Item) -> bool {
     if app.ui.tool == Tool::HistoryBrush
         && let Some(st) = app.session.active()
@@ -181,6 +182,7 @@ pub(crate) fn enabled(app: &PhotocraftApp, item: Item) -> bool {
     let painting = matches!(app.ui.tool, Tool::Brush | Tool::Pencil);
     match item {
         Item::Separator => false,
+        Item::Behind if app.ui.tool == Tool::Gradient => gradient_behind_enabled(app),
         Item::Behind | Item::Clear | Item::Blend(_) if painting => painting_enabled(app, item),
         Item::Behind | Item::Clear => !on_background(app),
         _ => true,
@@ -207,13 +209,35 @@ fn gradient_context_layer(app: &PhotocraftApp, tool: Tool) -> Option<(&Document,
     Some((doc, doc.layer(st.active_layer?)?))
 }
 
+/// Whether the Classic gradient's Behind mode can paint into the active layer's transparent areas.
+pub(crate) fn gradient_behind_enabled(app: &PhotocraftApp) -> bool {
+    let Some(st) = app.session.active() else {
+        return true;
+    };
+    let Some(id) = st.active_layer else {
+        return true;
+    };
+    let Some(l) = st.doc.layer(id) else {
+        return true;
+    };
+    if crate::doc_props_ui::is_background(&st.doc, l) {
+        return false;
+    }
+    // A lock on an enclosing group counts too, as in the canvas menu's rule (`context_enabled`).
+    let locks = st.doc.effective_locks(id);
+    if locks.all || locks.transparency || locks.pixels {
+        return false;
+    }
+    !matches!(l.content, photocraft_doc::LayerContent::Fill(photocraft_doc::Fill::Solid(_)))
+}
+
 fn context_enabled(app: &PhotocraftApp, item: Item) -> bool {
     if app.ui.tool != Tool::Gradient || item != Item::Behind {
         return enabled(app, item);
     }
     let Some((doc, layer)) = gradient_context_layer(app, app.ui.tool) else { return false };
     let locks = doc.effective_locks(layer.id);
-    !locks.all && !locks.transparency && !doc.is_background(layer.id) && !matches!(layer.content, LayerContent::Fill(Fill::Solid(_)))
+    !locks.all && !locks.transparency && !locks.pixels && !doc.is_background(layer.id) && !matches!(layer.content, LayerContent::Fill(Fill::Solid(_)))
 }
 
 fn on_background(app: &PhotocraftApp) -> bool {
