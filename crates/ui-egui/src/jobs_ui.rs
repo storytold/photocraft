@@ -839,7 +839,7 @@ fn on_event(app: &mut PhotocraftApp, ctx: &egui::Context, e: JobEvent) {
         }
         JobOutcome::Done(result) => {
             app.sync_views();
-            crate::view_cmds::dialogs::photomerge_landed(app, &e.command, result);
+            crate::view_cmds::dialogs::photomerge_landed(app, &e.command, &result);
             app.ui.status = e.label;
             app.ui.status_error = false;
             if e.command == "layer.smartObjects.replaceContents" {
