@@ -134,13 +134,14 @@ pub const HISTORY_BRUSH_LACKS_LAYER: &str = "Could not use the history brush bec
 pub const HISTORY_BRUSH_CANVAS_SIZE: &str = "Could not use the history brush because the current canvas size does not match that of the history state.";
 pub const HISTORY_BRUSH_NO_SOURCE: &str = "Could not use the history brush because no history state has been designated as the source for painting.";
 
-/// The History Brush's precondition: a pixel layer, with the measured group alert when a group
-/// without a mask is active. A group's targeted mask still paints.
+/// The History Brush's precondition: a pixel layer. A group passes in a measured mode so the
+/// command can word its group or Erase to History refusal; a group's targeted mask still paints.
 pub(super) fn history_brush_enabled(s: &Session) -> std::result::Result<(), String> {
-    super::has_pixel_layer(s).map_err(|why| match crate::active_layer_of(s) {
-        Ok(l) if l.is_group() => HISTORY_BRUSH_GROUP.into(),
-        _ => why,
-    })
+    let measured = s.active().is_some_and(|st| !matches!(st.doc.mode, photocraft_color::ColorMode::Indexed | photocraft_color::ColorMode::Bitmap));
+    match crate::active_layer_of(s) {
+        Ok(l) if measured && l.is_group() => Ok(()),
+        _ => super::has_pixel_layer(s),
+    }
 }
 
 /// The History Brush's refusal on a layer's pixels, if any, for the canvas's press preflight: its
@@ -181,9 +182,18 @@ pub(super) fn history_source(s: &Session, id: Option<LayerId>, p: &Value, cmd: &
     let st = s.active().ok_or(EngineError::NoDocument)?;
     let target = target_of(p);
     let erase = flag(p, "eraseToHistory", false);
+    let measured_mode = cmd == "paint.historyBrush" && !matches!(st.doc.mode, photocraft_color::ColorMode::Indexed | photocraft_color::ColorMode::Bitmap);
+    if measured_mode
+        && target == Target::Pixels
+        && let Some(layer) = id.and_then(|id| st.doc.layer(id))
+        && layer.is_group()
+    {
+        let why = if erase { super::not_a_pixel_layer(layer) } else { HISTORY_BRUSH_GROUP.to_owned() };
+        return Err(EngineError::Other(why));
+    }
     let source_doc = match checked_source(st, p, cmd)? {
         Ok(doc) => doc,
-        Err(why) if cmd == "paint.historyBrush" && !erase && target == Target::Pixels => {
+        Err(why) if measured_mode && !erase && target == Target::Pixels => {
             // The History Brush's own text for its source refusals (#12850); the Art History
             // Brush and Fill › History word them themselves.
             let why = match why {
@@ -206,7 +216,7 @@ pub(super) fn history_source(s: &Session, id: Option<LayerId>, p: &Value, cmd: &
     }
     let missing = || {
         EngineError::Other(
-            if cmd == "paint.historyBrush" && !erase && target == Target::Pixels {
+            if measured_mode && !erase && target == Target::Pixels {
                 HISTORY_BRUSH_LACKS_LAYER
             } else {
                 "the target did not exist (as pixels, a mask or a channel) in that history state"
@@ -253,7 +263,7 @@ pub(super) fn history_source(s: &Session, id: Option<LayerId>, p: &Value, cmd: &
             let only = only.surface().ok_or_else(missing)?;
             Ok(if only.format() == fmt { only.clone() } else { only.convert(fmt) })
         }
-        Err(_) if cmd == "paint.historyBrush" && !erase => {
+        Err(_) if measured_mode && !erase => {
             let message = match target {
                 Target::Mask if id.is_some_and(|id| st.doc.layer(id).is_some_and(|layer| layer.mask.is_some())) => {
                     if id.is_some_and(|id| source_doc.layer(id).is_none()) { HISTORY_BRUSH_MISSING_LAYER } else { HISTORY_BRUSH_MISSING_CHANNEL }
@@ -295,8 +305,8 @@ pub fn history_mode(s: &Session, p: &Value) -> Result<BlendMode> {
     Ok(mode)
 }
 
-/// The History Brush's group and locks on a layer's pixels, with the reference application's alert
-/// texts (#12850). A mask or channel target keeps the shared refusals (not measured).
+/// The History Brush's locks on a layer's pixels, with the reference application's alert text
+/// (#12850). A mask or channel target keeps the shared refusals (not measured).
 fn refuse_history_brush_layer(s: &Session, id: Option<LayerId>, p: &Value) -> Result<()> {
     use crate::channel_cmds::{Target, target_of};
     // Erase to History keeps the shared refusals; the measured texts are the History Brush's alone (#12850).
@@ -304,9 +314,8 @@ fn refuse_history_brush_layer(s: &Session, id: Option<LayerId>, p: &Value) -> Re
         return Ok(());
     }
     let (Some(id), Some(st)) = (id, s.active()) else { return Ok(()) };
-    let Some(layer) = st.doc.layer(id) else { return Ok(()) };
-    if layer.is_group() {
-        return Err(EngineError::Other(HISTORY_BRUSH_GROUP.into()));
+    if matches!(st.doc.mode, photocraft_color::ColorMode::Indexed | photocraft_color::ColorMode::Bitmap) {
+        return Ok(());
     }
     let locks = st.doc.effective_locks(id);
     if locks.all || locks.pixels {

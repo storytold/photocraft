@@ -3,6 +3,8 @@
 //! another canvas size and no source. Each adds no history state and changes no pixel, and the
 //! History Brush has its own texts too (#12850).
 
+use photocraft_color::{Color, ColorMode, SampleType};
+use photocraft_doc::{Document, Size};
 use serde_json::{Value, json};
 
 use super::{CANVAS_SIZE, GROUP, LACKS_LAYER, LOCKED, NO_SOURCE};
@@ -18,6 +20,14 @@ fn session() -> (Session, u64) {
     let id = s.execute("layer.new.layer", json!({})).unwrap()["layer"].as_u64().unwrap();
     s.execute("edit.fill", json!({"color": "#ff0000"})).unwrap();
     (s, id)
+}
+
+/// An Indexed Color or Bitmap document, the mode conversions the History Brush's measured texts
+/// must not follow.
+fn mode_session(mode: ColorMode) -> Session {
+    let mut s = crate::session();
+    s.add_document(Document::with_background("mode", Size::new(48, 32), mode, SampleType::U8, Color::WHITE), None);
+    s
 }
 
 fn stroke(cmd: &str) -> Value {
@@ -88,6 +98,17 @@ fn a_group_is_active() {
     assert!(e.contains(HISTORY_BRUSH_GROUP) && !e.contains("art history"), "{e}");
 }
 
+/// Erase to History keeps the generic pixel-layer error on a group: the History Brush's group
+/// text is only for its own strokes.
+#[test]
+fn erase_to_history_on_a_group_keeps_the_generic_layer_error() {
+    let (mut s, _) = session();
+    s.execute("layer.groupLayers", json!({})).unwrap();
+    let e = refused(&mut s, "paint.historyBrush", json!({"eraseToHistory": true}));
+    assert!(e.contains("not a pixel layer"), "{e}");
+    assert!(!e.contains(HISTORY_BRUSH_GROUP), "{e}");
+}
+
 /// Row 1 (New Layer) holds the Background and Layer 1; a second layer added after it is missing.
 #[test]
 fn the_source_state_lacks_the_target_layer() {
@@ -120,6 +141,33 @@ fn no_source_is_set() {
     assert_eq!(refused(&mut s, "paint.artHistoryBrush", json!({})), NO_SOURCE);
     let e = refused(&mut s, "paint.historyBrush", json!({}));
     assert_eq!(e, HISTORY_BRUSH_NO_SOURCE);
+}
+
+/// The History Brush's measured source and layer texts are for RGB-family documents: Indexed
+/// Color and Bitmap keep the generic source refusal they had before.
+#[test]
+fn indexed_and_bitmap_keep_the_generic_no_source_refusal() {
+    for mode in [ColorMode::Indexed, ColorMode::Bitmap] {
+        let mut s = mode_session(mode);
+        let snap = s.execute("history.newSnapshot", json!({})).unwrap()["snapshot"].clone();
+        s.execute("history.setSource", json!({"snapshot": snap})).unwrap();
+        s.execute("history.deleteSnapshot", json!({"snapshot": snap})).unwrap();
+        let e = refused(&mut s, "paint.historyBrush", json!({}));
+        assert_eq!(e, "the History Brush source was deleted: set a new source in the History panel", "{mode:?}");
+        assert!(!e.contains(HISTORY_BRUSH_NO_SOURCE), "{mode:?}: {e}");
+    }
+}
+
+/// The same for a layer the source state lacks.
+#[test]
+fn indexed_keeps_the_generic_missing_layer_refusal() {
+    let mut s = mode_session(ColorMode::Indexed);
+    s.execute("layer.new.layer", json!({})).unwrap();
+    s.execute("history.setSource", json!({"state": 1})).unwrap();
+    s.execute("layer.new.layer", json!({})).unwrap();
+    let e = refused(&mut s, "paint.historyBrush", json!({}));
+    assert_eq!(e, "the target did not exist (as pixels, a mask or a channel) in that history state");
+    assert!(!e.contains(HISTORY_BRUSH_LACKS_LAYER), "{e}");
 }
 
 /// No source and another canvas size: the missing source is reported, as before.
