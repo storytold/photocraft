@@ -249,3 +249,31 @@ fn warp_started_from_controls_uses_the_unfiltered_texture_frame() {
     assert_eq!(super::session_warp(&app).warp.bounds, [frame.x0, frame.y0, frame.x1, frame.y1]);
     assert_eq!(preview_color(&app, [20, 26]), egui::Color32::RED);
 }
+
+#[test]
+fn an_empty_filtered_warped_object_uses_its_visible_source_as_the_box() {
+    for background in [false, true] {
+        let mut app = app_with_square(80, Rect::new(16, 16, 36, 36));
+        app.run("layer.smartObjects.convertToSmartObject", json!({})).unwrap();
+        app.run("layer.smartObjects.warp", json!({"style":"cylinder", "values":[16,36,36,16,0.3,0.3,0.5], "rect":[16,16,36,36]})).unwrap();
+        app.run("filter.other.offset", json!({"horizontal":80, "undefinedAreas":"transparent"})).unwrap();
+        let id = app.session.active().unwrap().active_layer.unwrap();
+        assert!(smart(&app, id).cache.as_ref().unwrap().content_bounds().is_empty());
+        app.background_jobs = background;
+        let ctx = app.ctx().clone();
+        begin(&mut app, &ctx).unwrap();
+        if background {
+            super::land_jobs(&mut app);
+        }
+        let t = open(&app);
+        assert!(t.placed.is_none());
+        assert!(t.session.homography().is_some(), "the box must be usable");
+        let rect = t.session.rect();
+        assert!(rect.width() > 0.0 && rect.height() > 0.0);
+        let preview = app.transform_preview.as_ref().unwrap();
+        assert_eq!(Some(rect), preview.texture_frame);
+        let quad = super::super::draw::texture_quad(t, preview);
+        assert_eq!(quad, t.session.quad());
+        cancel(&mut app);
+    }
+}

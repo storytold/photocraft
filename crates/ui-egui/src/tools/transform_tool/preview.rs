@@ -52,6 +52,7 @@ impl Prepared {
             if let Some(placed) = app.ui.transform.as_mut().and_then(|t| t.placed.as_mut()) {
                 placed.frame = frame;
             } else {
+                super::begin::frame_empty_box(app, frame);
                 preview.texture_frame = Some(frame);
             }
         }

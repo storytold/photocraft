@@ -37,6 +37,19 @@ fn configured(app: &PhotocraftApp, session: TransformSession<SessionWarp>, allow
     session.allow(allow.with_warp(warp_ok)).settings(&settings(app), default_interpolation(app)).nudge_pause(crate::nudge_bundle::pause(app))
 }
 
+/// A warped Smart Object has no placed quad. When filtering empties its cache,
+/// the prepared source supplies the first usable frame, including after a worker job.
+pub(super) fn frame_empty_box(app: &mut PhotocraftApp, frame: Rect) {
+    let Some(t) = app.ui.transform.as_ref() else { return };
+    let old = t.session.rect();
+    if t.layers.is_empty() && (old.width() <= 0.0 || old.height() <= 0.0) {
+        let session = configured(app, TransformSession::new(frame), BoxAllow::default(), true);
+        if let Some(t) = app.ui.transform.as_mut() {
+            t.session = session;
+        }
+    }
+}
+
 /// A smart object's box over its own bounds: the source rect (the session's frame, in source
 /// pixels) and what the box needs to map document points ([`Placed`]), when `layer` has one
 /// (`smart_cmds::placed_box`). `b` is the document-space rect the preview texture covers.
