@@ -340,36 +340,16 @@ impl TextEditorHost for LayerHost<'_> {
     }
 
     fn caret_stop(&mut self, offset: usize, stop: CaretStop, forward: bool) -> Option<usize> {
-        if !forward || stop != CaretStop::Word || self.vertical() || self.app.ctx().os() == egui::os::OperatingSystem::Mac {
-            return None;
-        }
-        next_word_start(self.text(), offset)
-    }
-
-    fn paragraph_caret_stop(&mut self, offset: usize, forward: bool, extend: bool) -> Option<usize> {
-        if extend || self.vertical() || self.app.ctx().os() == egui::os::OperatingSystem::Mac {
-            return None;
-        }
-        let (layout, _, text) = layout(self.app, self.layer)?;
-        let byte = byte_of(&text, offset);
-        let index = photocraft_text::line_index(&layout, byte);
-        let current = layout.lines.get(index)?;
-        if byte < current.range.start || byte > current.range.end || !whole_paragraph_line(&text, &current.range) {
-            return None;
-        }
-        let target = if forward {
-            let next = layout.lines.get(index + 1)?;
-            if next.paragraph != current.paragraph + 1 || !whole_paragraph_line(&text, &next.range) {
-                return None;
+        match stop {
+            CaretStop::Paragraph => {
+                // The shared editor's paragraph hook does not say whether the key extends the selection, so read Shift
+                // from the frame's input: Ctrl+Shift+Up/Down keep their line selection.
+                let extend = self.app.ctx().input(|i| i.modifiers.shift);
+                self.paragraph_stop(offset, forward, extend)
             }
-            next.range.start
-        } else {
-            if byte == current.range.start {
-                return None;
-            }
-            current.range.start
-        };
-        Some(chars_before(&text, target))
+            CaretStop::Word if forward && !self.vertical() && self.app.ctx().os() != egui::os::OperatingSystem::Mac => next_word_start(self.text(), offset),
+            _ => None,
+        }
     }
 
     fn style_key(&mut self, key: StyleKey, selection: TextSelection) -> bool {
@@ -394,6 +374,36 @@ impl TextEditorHost for LayerHost<'_> {
             _ => return false,
         }
         true
+    }
+}
+
+impl LayerHost<'_> {
+    /// Ctrl+Up to the current paragraph's start and Ctrl+Down to the next one's, on the measured horizontal Type path
+    /// off the Mac. `None` keeps the shared line move: with Shift, in wrapped paragraphs and at unmeasured endpoints.
+    fn paragraph_stop(&mut self, offset: usize, forward: bool, extend: bool) -> Option<usize> {
+        if extend || self.vertical() || self.app.ctx().os() == egui::os::OperatingSystem::Mac {
+            return None;
+        }
+        let (layout, _, text) = layout(self.app, self.layer)?;
+        let byte = byte_of(&text, offset);
+        let index = photocraft_text::line_index(&layout, byte);
+        let current = layout.lines.get(index)?;
+        if byte < current.range.start || byte > current.range.end || !whole_paragraph_line(&text, &current.range) {
+            return None;
+        }
+        let target = if forward {
+            let next = layout.lines.get(index + 1)?;
+            if next.paragraph != current.paragraph + 1 || !whole_paragraph_line(&text, &next.range) {
+                return None;
+            }
+            next.range.start
+        } else {
+            if byte == current.range.start {
+                return None;
+            }
+            current.range.start
+        };
+        Some(chars_before(&text, target))
     }
 }
 
