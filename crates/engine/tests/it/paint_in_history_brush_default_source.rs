@@ -75,6 +75,8 @@ fn deleting_the_open_snapshot_leaves_the_default_without_a_source() {
     let before = rgba(&s, 3, 3);
     let e = paint(&mut s, json!({})).unwrap_err().to_string();
     assert_eq!(e, HISTORY_BRUSH_NO_SOURCE);
+    // The reference wording itself, so a typo in the shared constant can't pass.
+    assert_eq!(e, "Could not use the history brush because no history state has been designated as the source for painting.");
     assert_eq!(rgba(&s, 3, 3), before, "nothing painted");
     // Setting a source makes it paint again: a snapshot of the red document, taken before the
     // canvas turns blue so a paint that did nothing cannot pass by leaving the red in place.
