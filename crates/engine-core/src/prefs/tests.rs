@@ -1387,3 +1387,78 @@ fn history_budget_bytes_uses_this_machine() {
         assert!(p.history_budget_bytes() as u64 <= ram / 100 * 70);
     }
 }
+
+/// The menu-key rule (#14307) reads modifiers glued to the key as glyphs, as the setter did before the rule: `⌘A` holds
+/// Cmd and `⇧F5` is an F-key, so a menu command takes both. `⇧A` still has neither.
+#[test]
+fn a_menu_command_takes_glued_modifier_glyphs() {
+    assert!(menu_key_allowed("⌘A"));
+    assert!(menu_key_allowed("⇧F5"));
+    assert!(!menu_key_allowed("⇧A"));
+    // A default key keeps its exception in any spelling the parser reads: Fill's Shift+Backspace as ⇧Backspace.
+    assert!(is_default_key("edit.fill", "⇧Backspace"));
+    assert!(!is_default_key("edit.fill", "⇧Tab"));
+    let mut s = session();
+    for key in ["⌘A", "⇧F5"] {
+        s.execute("edit.keyboardShortcuts", json!({"set": {"file.open": key}})).unwrap_or_else(|e| panic!("{key}: {e}"));
+    }
+    let e = s.execute("edit.keyboardShortcuts", json!({"set": {"file.open": "⇧A"}})).unwrap_err().to_string();
+    assert!(e.contains("is an invalid shortcut"), "{e}");
+}
+
+/// Commands the menus list but whose engine definition has no menu path are menu commands too, so `set` refuses them a
+/// bare key as the dialog does.
+#[test]
+fn a_menu_command_without_an_engine_menu_path_refuses_a_bare_key() {
+    for id in [
+        "layer.vectorMask.revealAll",
+        "layer.vectorMask.hideAll",
+        "layer.vectorMask.currentPath",
+        "layer.vectorMask.enabled",
+        "layer.vectorMask.linked",
+        "layer.rasterize.vectorMask",
+        "layer.rasterize.shape",
+        "layer.combineShapes.unite",
+        "layer.combineShapes.subtractFrontShape",
+        "layer.combineShapes.intersectShapeAreas",
+        "layer.combineShapes.excludeOverlappingShapes",
+        "layer.combineShapes.mergeShapeComponents",
+        "select.convertToShape",
+    ] {
+        assert!(is_menu_command(id), "{id}");
+        let mut s = session();
+        let e = s.execute("edit.keyboardShortcuts", json!({"set": {id: "A"}})).unwrap_err().to_string();
+        assert!(e.contains("A is an invalid shortcut"), "{id}: {e}");
+        s.execute("edit.keyboardShortcuts", json!({"set": {id: "Cmd+Shift+F11"}})).unwrap_or_else(|e| panic!("{id}: {e}"));
+    }
+}
+
+/// `alternates` refuses a menu command a further key with neither Ctrl nor an F-key, as `set` does (#14307), and
+/// changes nothing. Ctrl and F-keys, a command's own default further key, tools and `checkMenuKeys: false` keep today's
+/// handling.
+#[test]
+fn alternates_refuse_a_menu_command_a_bare_key() {
+    let mut s = session();
+    for alternates in [json!({"file.open": ["A"]}), json!({"file.open": ["F9", "Shift+A"]}), json!({"file.open": "Alt+A"})] {
+        let e = s.execute("edit.keyboardShortcuts", json!({ "alternates": alternates })).unwrap_err().to_string();
+        assert!(e.contains("is an invalid shortcut.  Menu commands must include Ctrl"), "{alternates}: {e}");
+        assert!(s.prefs().alternate_shortcuts.is_empty(), "{alternates}: nothing changed");
+    }
+    s.execute("edit.keyboardShortcuts", json!({"alternates": {"file.open": ["F9", "Cmd+Shift+F11"]}})).unwrap();
+    s.execute("edit.keyboardShortcuts", json!({"alternates": {"tools.select.move": ["K"]}, "removeConflicts": false})).unwrap();
+    s.execute("edit.keyboardShortcuts", json!({"alternates": {"file.open": ["A"]}, "checkMenuKeys": false})).unwrap();
+}
+
+/// A set given inline in `sets` refuses a menu command a bare main or further key, as `set` does (#14307): otherwise
+/// making that set active would bind the key. Nothing is stored.
+#[test]
+fn an_inline_set_refuses_a_menu_command_a_bare_key() {
+    let mut s = session();
+    for set in [json!({"shortcuts": {"file.open": "A"}}), json!({"alternateShortcuts": {"file.open": ["Shift+A"]}})] {
+        let e = s.execute("edit.keyboardShortcuts", json!({"sets": {"Mine": set}, "activeSet": "Mine"})).unwrap_err().to_string();
+        assert!(e.contains("is an invalid shortcut.  Menu commands must include Ctrl"), "{set}: {e}");
+        assert!(s.prefs().shortcut_sets.is_empty(), "{set}: no set stored");
+    }
+    s.execute("edit.keyboardShortcuts", json!({"sets": {"Mine": {"shortcuts": {"file.open": "F9", "tools.select.move": "K"}}}})).unwrap();
+    s.execute("edit.keyboardShortcuts", json!({"sets": {"Mine": {"shortcuts": {"file.open": "A"}}}, "checkMenuKeys": false})).unwrap();
+}

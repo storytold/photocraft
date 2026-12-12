@@ -31,9 +31,9 @@ pub(crate) fn info_hint(mods: Mods) -> [Option<&'static str>; 2] {
     }
 }
 
-/// How far, in screen pixels, the pointer must move from the press before the drag starts, as in the reference
-/// application (#17520): a press, a smaller move and a release change nothing. At 100 % zoom that is 4 document
-/// pixels on any display.
+/// How far, in screen points, the pointer must move from the press before the drag starts, as in the reference
+/// application (#17520): a press, a smaller move and a release change nothing. At 100 % zoom on a 1x display that is
+/// 4 document pixels; on other displays and at other zooms it stays 4 points (#17858).
 const MIN_DRAG: f32 = 4.0;
 
 /// The drag in progress, kept in `CanvasTools::gradient`. Points are document pixels.
@@ -51,7 +51,7 @@ pub(crate) struct GradientDraw {
     live: bool,
     /// The previous unsnapped pointer sample, for translating both endpoints by the same delta.
     last_pointer: [f32; 2],
-    /// Whether the pointer has moved `MIN_DRAG` screen pixels from the press: only then does the release draw (unless
+    /// Whether the pointer has moved `MIN_DRAG` screen points from the press: only then does the release draw (unless
     /// it ends back on the press point).
     pub(crate) started: bool,
     /// Whether the drag has started and is not back on its press point, so a right press that ends it makes the
@@ -138,13 +138,20 @@ fn commit(app: &mut PhotocraftApp, from: [f32; 2], to: [f32; 2], redraw: Option<
             let _ = crate::dialogs::alerts::alert(app, tl!(message));
             return;
         }
+        let status = (app.ui.status.clone(), app.ui.status_error);
         let result = match redraw {
             Some(id) => app.run(cmds::SET, json!({"layer": id.0, "from": from, "to": to})),
             None => {
-                let p = create_params(app, from, to);
+                let mut p = create_params(app, from, to);
+                p["respectTargetLocks"] = json!(true);
                 app.run(cmds::CREATE, p)
             }
         };
+        if matches!(&result, Err(message) if message == cmds::LOCK_ALL_REFUSAL) {
+            (app.ui.status, app.ui.status_error) = status;
+            crate::dialogs::alerts::alert(app, tl!(cmds::LOCK_ALL_REFUSAL));
+            return;
+        }
         report(app, result);
         return;
     }
@@ -173,6 +180,14 @@ fn commit(app: &mut PhotocraftApp, from: [f32; 2], to: [f32; 2], redraw: Option<
     }
     report(app, result);
 }
+
+#[cfg(test)]
+#[path = "../gradient_live_lock_all_tests.rs"]
+mod gradient_live_lock_all_tests;
+
+#[cfg(test)]
+#[path = "../gradient_live_multi_lock_all_tests.rs"]
+mod gradient_live_multi_lock_all_tests;
 
 /// Says in the status line why a drag changed nothing (a locked layer, no pixels to paint).
 fn report<T, E: std::fmt::Display>(app: &mut PhotocraftApp, result: Result<T, E>) {
@@ -206,10 +221,8 @@ impl CanvasTool for GradientTool<'_> {
         if !self.state.started {
             let Some(space) = cx.space() else { return };
             let press = space.view.to_screen(Point::new(f64::from(from[0]), f64::from(from[1])));
-            // Screen points to pixels: the view's 100 % is one document pixel per screen pixel.
-            let ppp = self.scope.with_app(|app| app.ctx().pixels_per_point());
-            let ppp = if ppp.is_finite() && ppp > 0.0 { ppp } else { 1.0 };
-            if press.distance(pointer.pos) * ppp < MIN_DRAG {
+            // Both are screen points: the threshold does not scale with the display's pixels per point (#17858).
+            if press.distance(pointer.pos) < MIN_DRAG {
                 return;
             }
             self.state.started = true;

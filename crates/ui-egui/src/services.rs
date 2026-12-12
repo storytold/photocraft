@@ -96,8 +96,11 @@ pub struct ExportSettings {
     /// JPEG quality 1–100 (None = codec default).
     pub jpeg_quality: Option<u8>,
     /// JPEG chroma sampling: `true` is 4:2:0, `false` keeps full 4:4:4 colour detail.
-    /// Export As keeps full chroma above quality 50 so saturated text and graphics stay sharp.
+    /// Export As keeps full chroma at Quality steps 5 to 7 so saturated text and graphics stay sharp.
     pub jpeg_chroma_subsampling: bool,
+    /// The JPEG quantisation tables to write in place of the ones [`Self::jpeg_quality`] scales
+    /// (None = the quality-scaled tables). Export As names them for its Quality step 6.
+    pub jpeg_quantisation_tables: Option<photocraft_codecs::JpegQuantisationTables>,
     /// JPEG Options › Format Options: baseline, baseline optimized or progressive.
     pub jpeg_format: photocraft_codecs::JpegFormat,
     /// WebP: lossless (VP8L) rather than lossy (VP8 at [`Self::webp_quality`]).
@@ -153,6 +156,7 @@ impl Default for ExportSettings {
         ExportSettings {
             jpeg_quality: None,
             jpeg_chroma_subsampling: true,
+            jpeg_quantisation_tables: None,
             jpeg_format: photocraft_codecs::JpegFormat::Baseline,
             webp_lossless: true,
             webp_quality: None,
@@ -184,6 +188,7 @@ impl ExportSettings {
             opts.encode.jpeg_quality = q;
         }
         opts.encode.jpeg_chroma_subsampling = self.jpeg_chroma_subsampling;
+        opts.encode.jpeg_quantisation_tables = self.jpeg_quantisation_tables;
         opts.encode.jpeg_format = self.jpeg_format;
         opts.encode.webp_lossless = self.webp_lossless;
         if let Some(q) = self.webp_quality {
@@ -511,6 +516,8 @@ pub type PrimaryDownFn = Box<dyn Fn() -> bool + Send + Sync>;
 
 /// Physical right mouse button or stylus barrel button down (Windows; read for brush resize).
 pub type RightButtonDownFn = Box<dyn Fn() -> bool + Send + Sync>;
+/// What the pen's barrel button did since the last frame (Windows; see `pen_barrel`).
+pub type PenBarrelFn = Box<dyn FnMut() -> crate::pen_barrel::BarrelInput>;
 
 /// Which end of the pen is in use, `Some(true)` = eraser, `None` = no pen ([`Services::pen_end`]).
 pub type PenEndFn = Box<dyn Fn() -> Option<bool> + Send + Sync>;
@@ -681,6 +688,9 @@ pub struct Services {
     pub save_window: Option<SaveWindowFn>,
     /// Physical right mouse button or pen barrel button currently down.
     pub right_button_down: Option<RightButtonDownFn>,
+    /// The pen's barrel button, read once a frame to turn pen presses made with it into
+    /// right-clicks (Windows, where winit drops it; `pen_barrel`). `None` elsewhere.
+    pub pen_barrel: Option<PenBarrelFn>,
     /// Physical primary mouse button currently down (Windows): ends an OS move of a floating document window.
     pub primary_down: Option<PrimaryDownFn>,
     /// Which end of the pen is in use, where the platform reports it outside the stylus feed

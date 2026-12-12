@@ -218,6 +218,9 @@ pub fn is_enabled(app: &PhotocraftApp, id: &str) -> bool {
             None => app.session.clipboard.is_none(),
         },
         "edit.pasteSpecial.pasteInPlace" | "edit.pasteSpecial.pasteInto" | "edit.pasteSpecial.pasteOutside" if app.ui.text_edit.is_some() => false,
+        // Path components selected or copied last (#7321): Copy and Paste act on them.
+        "edit.copy" if crate::path_components::copies(app) => true,
+        "edit.paste" if crate::path_components::pastes(app) => true,
         // An image copied in another app can only be seen by reading the OS clipboard, which happens
         // on an explicit paste. The two Edit commands require an open document; New from Clipboard
         // does not. Text-only OS content greys these; unmeasured image kinds keep today's enablement (#18253).
