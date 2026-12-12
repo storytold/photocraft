@@ -607,6 +607,9 @@ impl BrushContext {
         // sampling only the pixel centre made a tiny dab's total coverage swing with its sub-pixel
         // position, and thin lines beaded.
         let small = mips.is_none() && !aliased && rm < SMALL_TIP_RADIUS;
+        // Only ordinary hard ellipses use the geometric edge. Small tips retain their measured
+        // supersampling, and sampled, aliased, projected and dual tips keep their own coverage.
+        let hard_ellipse = !dual && hardness >= 1.0 && ro < 1.0 && mips.is_none() && !aliased && !small && proj.is_none();
         let small_reach2 = (reach + 0.75) * (reach + 0.75);
         // Keep ordinary computed tips separate from the feature loop, so their dense rows
         // can be vectorised without the per-pixel sampled-mask and stroke-depth branches.
@@ -625,7 +628,7 @@ impl BrushContext {
             && d.alpha.is_finite()
             && w > 0
         {
-            rasterize_round(d, rect, out, profile, aliased, rm, (cx, cy));
+            rasterize_round(d.alpha, rect, out, profile, (ro, rm), (cx, cy), (aliased, hard_ellipse));
             return;
         }
         if w == 0 {
@@ -639,6 +642,7 @@ impl BrushContext {
             y0: rect.y0,
             aliased,
             small,
+            hard_ellipse,
             noise,
             tex_tip,
             wet,
@@ -1814,15 +1818,15 @@ fn dab_axes(d: &Dab, aliased: bool, sampled: bool) -> (f32, f32) {
 // With zero angle, the transform only changes signs. For circles, any rotation preserves
 // radial distance. Both cases can omit the transform (projection is excluded by the caller).
 #[inline(never)]
-fn rasterize_round(d: &Dab, rect: Rect, out: &mut [f32], profile: TipProfile, aliased: bool, rm: f32, center: (f32, f32)) {
+fn rasterize_round(alpha: f32, rect: Rect, out: &mut [f32], profile: TipProfile, axes: (f32, f32), center: (f32, f32), (aliased, hard_ellipse): (bool, bool)) {
     let (cx, cy) = center;
-    let (ro, _) = dab_axes(d, aliased, false);
+    let (ro, rm) = axes;
     let w = rect.width() as usize;
     if w == 0 {
         return;
     }
     let reach = if aliased { rm } else { profile.reach().max(rm) };
-    let tip = RoundTip { cx, cy, ro, rm, reach2: (reach + 0.5) * (reach + 0.5), profile, alpha: d.alpha, aliased, x0: rect.x0, y0: rect.y0 };
+    let tip = RoundTip { cx, cy, ro, rm, reach2: (reach + 0.5) * (reach + 0.5), profile, alpha, aliased, hard_ellipse, x0: rect.x0, y0: rect.y0 };
     // Rows are independent: a large tip's rows run in parallel, to the same values. The serial
     // path stays a plain loop over an inlined row: the same code as before the threads (a closure
     // passed to a helper cost a small tip half its rasterization time).
@@ -1848,6 +1852,7 @@ struct RoundTip {
     profile: TipProfile,
     alpha: f32,
     aliased: bool,
+    hard_ellipse: bool,
     x0: i32,
     y0: i32,
 }
@@ -1867,7 +1872,13 @@ impl RoundTip {
             for (xx, dst) in row.iter_mut().enumerate() {
                 let dx = (self.x0 + xx as i32) as f32 + 0.5 - self.cx;
                 let d2 = (dx * self.ro).powi(2) + dy * dy;
-                let val = if d2 >= self.reach2 { 0.0 } else { self.profile.falloff(d2.sqrt()) };
+                let val = if d2 >= self.reach2 {
+                    0.0
+                } else if self.hard_ellipse {
+                    hard_ellipse_coverage(dx, dy, self.ro, self.rm, d2.sqrt())
+                } else {
+                    self.profile.falloff(d2.sqrt())
+                };
                 *dst = if val <= 0.0 { 0.0 } else { val * self.alpha };
             }
         }
@@ -1895,6 +1906,7 @@ struct GeneralTip<'a> {
     y0: i32,
     aliased: bool,
     small: bool,
+    hard_ellipse: bool,
     noise: bool,
     tex_tip: bool,
     wet: bool,
@@ -1997,6 +2009,7 @@ impl GeneralTip<'_> {
             y0,
             aliased,
             small,
+            hard_ellipse,
             noise,
             tex_tip,
             wet,
@@ -2070,7 +2083,13 @@ impl GeneralTip<'_> {
                         continue;
                     }
                     let dd = d2.sqrt();
-                    let val = if aliased { if dd <= rm { 1.0 } else { 0.0 } } else { profile.coverage(dd) };
+                    let val = if aliased {
+                        if dd <= rm { 1.0 } else { 0.0 }
+                    } else if hard_ellipse {
+                        hard_ellipse_coverage(u, v, ro, rm, dd)
+                    } else {
+                        profile.coverage(dd)
+                    };
                     // A 32-bit aliased tip can have radius 0 (one pixel or none).
                     (val, dd / rm.max(0.5))
                 }
@@ -2106,6 +2125,29 @@ impl GeneralTip<'_> {
         }
     }
 }
+
+/// First-order signed distance to the ellipse, in document pixels. Using the compressed radial
+/// distance as the edge width stretches a 1 px shoulder along the long axis (#18101).
+#[inline]
+fn hard_ellipse_coverage(u: f32, v: f32, roundness: f32, minor_radius: f32, distance: f32) -> f32 {
+    // A non-finite transform must not take the finite centre's zero-gradient fallback.
+    if !distance.is_finite() {
+        return 0.0;
+    }
+    // Only the narrow edge needs a normal; the compressed distance bounds the physical one.
+    if distance < minor_radius - 1.0 {
+        return 1.0;
+    }
+    if distance > minor_radius + 1.0 {
+        return 0.0;
+    }
+    let gradient = (u * roundness * roundness).hypot(v);
+    if gradient > 0.0 { (0.5 + (minor_radius - distance) * distance / gradient).clamp(0.0, 1.0) } else { 1.0 }
+}
+
+#[cfg(test)]
+#[path = "elliptic_tip_hard_edge_tests.rs"]
+mod elliptic_tip_hard_edge_tests;
 
 #[cfg(test)]
 mod reference;
