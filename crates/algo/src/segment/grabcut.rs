@@ -144,6 +144,14 @@ pub const OBJECT_AT_WORK_PX: usize = 60_000;
 
 const OBJECT_ALPHA_THRESHOLD: f32 = 0.5;
 
+/// [`object_at`]'s largest CIELAB step between neighbours its growth crosses, on the smoothed copy.
+const EDGE_STEP: f32 = 10.0;
+
+/// The same for the fine pass ([`object_at_tuned`]) on the unsmoothed copy: a flat-coloured edge of
+/// 15 units of lightness (grey squares in a Grayscale document) still stops it where its working
+/// pixel straddles the edge and splits the step in two.
+const FINE_EDGE_STEP: f32 = 5.0;
+
 /// Whether the pixel at `(x, y)` in the selected sampler can seed Object Finder.
 /// Read at full resolution: a coarse pixel can hide a small transparent gap (#13070).
 pub fn can_seed_object(sampler: &dyn Sampler, canvas: Rect, x: i32, y: i32) -> bool {
@@ -165,6 +173,13 @@ pub fn can_seed_object(sampler: &dyn Sampler, canvas: Rect, x: i32, y: i32) -> b
 /// pixels wide blurs into its surroundings), the search is repeated at finer steps in windows of
 /// the same working size around the point, down to full resolution.
 pub fn object_at(sampler: &dyn Sampler, canvas: Rect, x: f32, y: f32, work_px: usize) -> Option<Region> {
+    object_at_tuned(sampler, canvas, x, y, work_px, false)
+}
+
+/// [`object_at`], or with `fine` its growth on the unsmoothed working copy with a smaller edge step,
+/// so it also stops at edges of low contrast between flat areas ("Choose an object"'s retry, never
+/// Object Selection's).
+fn object_at_tuned(sampler: &dyn Sampler, canvas: Rect, x: f32, y: f32, work_px: usize, fine: bool) -> Option<Region> {
     if canvas.width() < 4 || canvas.height() < 4 || !x.is_finite() || !y.is_finite() {
         return None;
     }
@@ -174,7 +189,7 @@ pub fn object_at(sampler: &dyn Sampler, canvas: Rect, x: f32, y: f32, work_px: u
     }
     let work_px = work_px.max(1024);
     let mut step = super::scale_for(canvas, work_px);
-    if let Some(r) = object_in(sampler, canvas, px, py, step) {
+    if let Some(r) = object_in(sampler, canvas, px, py, step, fine) {
         return Some(r);
     }
     // Side (working pixels) of the square windows of the finer passes.
@@ -186,7 +201,7 @@ pub fn object_at(sampler: &dyn Sampler, canvas: Rect, x: f32, y: f32, work_px: u
         if window.width() < 4 || window.height() < 4 {
             continue;
         }
-        if let Some(r) = object_in(sampler, window, px, py, step) {
+        if let Some(r) = object_in(sampler, window, px, py, step, fine) {
             return Some(r);
         }
     }
@@ -194,8 +209,8 @@ pub fn object_at(sampler: &dyn Sampler, canvas: Rect, x: f32, y: f32, work_px: u
 }
 
 /// One [`object_at`] pass over `canvas` (the document or a window of it) at working step `step`;
-/// `(px, py)` lies inside `canvas`.
-fn object_in(sampler: &dyn Sampler, canvas: Rect, px: i32, py: i32, step: usize) -> Option<Region> {
+/// `(px, py)` lies inside `canvas`; `fine` as in [`object_at_tuned`].
+fn object_in(sampler: &dyn Sampler, canvas: Rect, px: i32, py: i32, step: usize, fine: bool) -> Option<Region> {
     // Alpha is kept, so a transparent pixel is a boundary rather than the mid grey `from_rgba`
     // would composite it to: a mid-grey object on a transparent layer stays an object (#12852).
     let rgba = sampler.rgba_scaled(canvas, step);
@@ -205,18 +220,23 @@ fn object_in(sampler: &dyn Sampler, canvas: Rect, px: i32, py: i32, step: usize)
     }
     let opaque: Vec<bool> = rgba.iter().take(w * h).map(|p| p[3] >= OBJECT_ALPHA_THRESHOLD).collect();
     let img = RgbImage::from_rgba(&rgba, w, h);
-    // Lightly smoothed, so noise and texture don't stop the growth; edges survive.
-    let lab: Vec<[f32; 3]> = box3(&box3(&img.px, w, h), w, h).iter().map(|c| super::slic::rgb_to_lab(*c)).collect();
+    // Lightly smoothed, so noise and texture don't stop the growth; edges survive. The fine pass
+    // keeps every edge at full height, so a small step stops at it.
+    let lab: Vec<[f32; 3]> = if fine { img.px.clone() } else { box3(&box3(&img.px, w, h), w, h) }.iter().map(|c| super::slic::rgb_to_lab(*c)).collect();
     let sx = (((px - canvas.x0) as usize) / step).min(w - 1);
     let sy = (((py - canvas.y0) as usize) / step).min(h - 1);
     if !opaque[sy * w + sx] {
         return None;
     }
-    let grown = grow_similar(&lab, w, h, sx, sy, &opaque);
+    let grown = grow_similar(&lab, w, h, sx, sy, &opaque, if fine { FINE_EDGE_STEP } else { EDGE_STEP });
     let count = grown.iter().filter(|g| **g).count();
     let boundary = grown.iter().enumerate().filter(|(i, on)| **on && (i % w == 0 || i % w + 1 == w || i / w == 0 || i / w + 1 == h)).count();
     // shortcut: cropped objects covering most of the frame need a semantic segmenter (#2788).
     if boundary * 2 >= 2 * w + 2 * h - 4 || count < 4 {
+        return None;
+    }
+    // The fine pass is for flat-coloured areas: a gradient it crept along keeps today's nothing.
+    if fine && !mostly_one_colour(&lab, &grown, lab[sy * w + sx]) {
         return None;
     }
     let (mut x0, mut y0, mut x1, mut y1) = (w, h, 0usize, 0usize);
@@ -279,6 +299,9 @@ const CHOOSE_NEST_DEPTH: usize = 3;
 /// The share of an object a probed one must cover, holes filled, to enclose it.
 const CHOOSE_ENCLOSES: f32 = 0.9;
 
+/// Per channel, how close a probe's colour must be to one that found nothing to be skipped.
+const PROBE_MATCH: f32 = 2.0 / 255.0;
+
 /// CIELAB distance under which an enclosed hole looks like the backdrop around the object.
 const CHOOSE_HOLE_BACKDROP_DE: f32 = 12.0;
 
@@ -289,12 +312,15 @@ const CHOOSE_HOLE_BACKDROP_DE: f32 = 12.0;
 /// * An object inside another is part of it: an object around the one found (probed just past its
 ///   edge, straight left, right, up and down from the point) that covers it once its holes are
 ///   filled is added, up to [`CHOOSE_NEST_DEPTH`] levels. An enclosed hole fills unless it shows
-///   the colour around the object (backdrop seen through it, as before).
+///   the colour around the object (backdrop seen through it, as before) or is transparent.
 /// * Where the plain finder finds nothing and the point is on a texture, the area of the same
 ///   texture around it ([`texture_at`]).
 /// * A flat canvas, every pixel opaque and of one colour, is one object covering all of it at 255.
+/// * Where the plain finder found nothing on a flat area, its growth leaked across an edge of low
+///   contrast (grey squares of a Grayscale document): a fine pass that keeps every edge, taken only
+///   when the area it finds is one flat colour.
 ///
-/// Elsewhere (a smooth backdrop) nothing, as before.
+/// Elsewhere (a smooth backdrop, a gradient) nothing, as before.
 pub fn choose_object_at(sampler: &dyn Sampler, canvas: Rect, x: f32, y: f32, work_px: usize) -> Option<Region> {
     if canvas.width() < 4 || canvas.height() < 4 || !x.is_finite() || !y.is_finite() {
         return None;
@@ -304,32 +330,73 @@ pub fn choose_object_at(sampler: &dyn Sampler, canvas: Rect, x: f32, y: f32, wor
         return None;
     }
     let work_px = work_px.max(1024);
-    if let Some(found) = object_at(sampler, canvas, x, y, work_px) {
+    let nested = |found: Region| {
         let mut r = fill_holes_but_backdrop(sampler, canvas, found, work_px);
         for _ in 0..CHOOSE_NEST_DEPTH {
             let Some(outer) = enclosing(sampler, canvas, px, py, &r, work_px) else { break };
             r = fill_holes_but_backdrop(sampler, canvas, union(&outer, &r), work_px);
         }
-        return Some(r);
+        r
+    };
+    if let Some(found) = object_at(sampler, canvas, x, y, work_px) {
+        return Some(nested(found));
     }
-    let step = super::scale_for(canvas, work_px);
-    if is_flat(&sampler.rgba_scaled(canvas, step)) {
+    if is_flat(sampler, canvas, super::scale_for(canvas, work_px)) {
         let n = canvas.width() as usize * canvas.height() as usize;
         return Some(Region { bbox: canvas, mask: vec![255; n] });
     }
-    texture_at(sampler, canvas, px, py, work_px)
+    if let Some(r) = texture_at(sampler, canvas, px, py, work_px) {
+        return Some(r);
+    }
+    // A flat area the smoothed growth leaked out of across a low-contrast edge (grey squares of
+    // a Grayscale document): once more with every edge kept. Not on a texture, where the fine
+    // growth would stop at the grain.
+    let half = 2 * super::scale_for(canvas, work_px).max(3) as i32;
+    let around = Rect::new(px - half, py - half, px + half + 1, py + half + 1).intersect(&canvas);
+    let local: Vec<f32> = sampler.rgba(around).iter().filter(|p| p[3] >= OBJECT_ALPHA_THRESHOLD).map(lightness).collect();
+    if local.len() < 4 || spread(&local) >= FLAT_POINT_SPREAD {
+        return None;
+    }
+    object_at_tuned(sampler, canvas, x, y, work_px, true).map(nested)
 }
 
-/// Every pixel opaque and within a small CIELAB distance of their mean: a flat image.
-fn is_flat(rgba: &[[f32; 4]]) -> bool {
+/// Lightness spread under which the point of [`choose_object_at`]'s fine retry is on a flat area.
+const FLAT_POINT_SPREAD: f32 = 2.0;
+
+/// Every pixel of `canvas` opaque and within a small CIELAB distance of the mean colour: a flat
+/// image. The working copy at `step` rejects most images cheaply and gives the mean; a flat one is
+/// then read at full resolution in strips, so a speck or fine grain its blocks average away counts.
+fn is_flat(sampler: &dyn Sampler, canvas: Rect, step: usize) -> bool {
     const FLAT_DE: f32 = 3.0;
+    let to_lab = |p: &[f32; 4]| super::slic::rgb_to_lab([p[0], p[1], p[2]].map(|v| v.clamp(0.0, 1.0)));
+    let rgba = sampler.rgba_scaled(canvas, step);
     if rgba.is_empty() || rgba.iter().any(|p| p[3] < 0.999) {
         return false;
     }
-    let lab: Vec<[f32; 3]> = rgba.iter().map(|p| super::slic::rgb_to_lab([p[0], p[1], p[2]].map(|v| v.clamp(0.0, 1.0)))).collect();
+    let lab: Vec<[f32; 3]> = rgba.iter().map(to_lab).collect();
     let n = lab.len() as f64;
     let mean = [0, 1, 2].map(|c| (lab.iter().map(|l| f64::from(l[c])).sum::<f64>() / n) as f32);
-    lab.iter().all(|l| lab_dist(*l, mean) <= FLAT_DE)
+    if lab.iter().any(|l| lab_dist(*l, mean) > FLAT_DE) {
+        return false;
+    }
+    const STRIP_ROWS: i32 = 64;
+    let mut last: Option<[f32; 4]> = None;
+    let mut y = canvas.y0;
+    while y < canvas.y1 {
+        let strip = sampler.rgba(Rect::new(canvas.x0, y, canvas.x1, (y + STRIP_ROWS).min(canvas.y1)));
+        for p in &strip {
+            // A flat image repeats one colour: only a new one is converted.
+            if last == Some(*p) {
+                continue;
+            }
+            if p[3] < 0.999 || lab_dist(to_lab(p), mean) > FLAT_DE {
+                return false;
+            }
+            last = Some(*p);
+        }
+        y += STRIP_ROWS;
+    }
+    true
 }
 
 fn lab_dist(a: [f32; 3], b: [f32; 3]) -> f32 {
@@ -393,8 +460,8 @@ fn fill_all_holes(r: &Region) -> Region {
 }
 
 /// `r` with its enclosed holes filled at 255, except a hole whose mean colour is within
-/// [`CHOOSE_HOLE_BACKDROP_DE`] of the colour around the object: that is backdrop seen through it
-/// and stays open. Colours are read from a working copy of the box and a margin around it.
+/// [`CHOOSE_HOLE_BACKDROP_DE`] of the colour around the object (backdrop seen through it) or that
+/// is mostly transparent: those stay open. Colours are read from a working copy of the box and a margin around it.
 fn fill_holes_but_backdrop(sampler: &dyn Sampler, canvas: Rect, r: Region, work_px: usize) -> Region {
     let (lab, n) = holes(&r);
     if n == 0 || lab.iter().all(|l| *l == 0) {
@@ -407,8 +474,10 @@ fn fill_holes_but_backdrop(sampler: &dyn Sampler, canvas: Rect, r: Region, work_
     let step = super::scale_for(window, work_px);
     let px = sampler.rgba_scaled(window, step);
     let (ww, wh) = ((window.width() as usize).div_ceil(step), (window.height() as usize).div_ceil(step));
-    // Lab sums and counts per hole label; index 0 gathers the outside of the object.
+    // Lab sums and counts per hole label, and its transparent samples; index 0 gathers the
+    // outside of the object.
     let mut sums = vec![([0.0f64; 3], 0usize); n];
+    let mut clear = vec![0usize; n];
     for oy in 0..wh {
         for ox in 0..ww {
             let Some(p) = px.get(oy * ww + ox) else { continue };
@@ -424,6 +493,7 @@ fn fill_holes_but_backdrop(sampler: &dyn Sampler, canvas: Rect, r: Region, work_
                 0
             };
             if p[3] < OBJECT_ALPHA_THRESHOLD {
+                clear[slot] += 1;
                 continue;
             }
             let c = super::slic::rgb_to_lab([p[0], p[1], p[2]].map(|v| v.clamp(0.0, 1.0)));
@@ -437,7 +507,10 @@ fn fill_holes_but_backdrop(sampler: &dyn Sampler, canvas: Rect, r: Region, work_
     let fill: Vec<bool> = sums
         .iter()
         .enumerate()
-        .map(|(l, s)| l != 0 && !matches!((mean(s), outside), (Some(hole), Some(out)) if lab_dist(hole, out) <= CHOOSE_HOLE_BACKDROP_DE))
+        // A hole mostly transparent shows nothing to choose (a click there finds nothing either).
+        .map(|(l, s)| {
+            l != 0 && clear[l] < s.1.max(1) && !matches!((mean(s), outside), (Some(hole), Some(out)) if lab_dist(hole, out) <= CHOOSE_HOLE_BACKDROP_DE)
+        })
         .collect();
     let mask = r.mask.iter().zip(&lab).map(|(m, l)| if fill[*l as usize] { 255 } else { *m }).collect();
     Region { bbox: b, mask }
@@ -455,6 +528,9 @@ fn enclosing(sampler: &dyn Sampler, canvas: Rect, px: i32, py: i32, r: &Region, 
         return None;
     }
     let mut seen: Vec<Region> = Vec::new();
+    // Colours of probes that found nothing: the backdrop around an object on its own is probed
+    // once, not in all four directions.
+    let mut misses: Vec<[f32; 4]> = Vec::new();
     for (dx, dy) in [(1, 0), (-1, 0), (0, 1), (0, -1)] {
         let (mut x, mut y) = (px, py);
         while r.at(x, y) >= 0.5 && canvas.contains(x, y) {
@@ -464,7 +540,14 @@ fn enclosing(sampler: &dyn Sampler, canvas: Rect, px: i32, py: i32, r: &Region, 
         if !canvas.contains(x, y) || seen.iter().any(|s| s.at(x, y) >= 0.5) {
             continue;
         }
-        let Some(g) = object_at(sampler, canvas, x as f32 + 0.5, y as f32 + 0.5, work_px) else { continue };
+        let Some(colour) = sampler.rgba(Rect::from_xywh(x, y, 1, 1)).first().copied() else { continue };
+        if misses.iter().any(|m| m.iter().zip(&colour).all(|(a, b)| (a - b).abs() <= PROBE_MATCH)) {
+            continue;
+        }
+        let Some(g) = object_at(sampler, canvas, x as f32 + 0.5, y as f32 + 0.5, work_px) else {
+            misses.push(colour);
+            continue;
+        };
         let filled = fill_all_holes(&g);
         let mut inside = 0usize;
         let rw = r.bbox.width() as usize;
@@ -583,7 +666,7 @@ fn spread(v: &[f32]) -> f32 {
 }
 
 /// For each block of `step` × `step` document pixels of `canvas` (`w` × `h` of them), the standard
-/// deviation of full-resolution CIELAB lightness inside it. Read in strips of block rows, in
+/// deviation of full-resolution CIELAB lightness of its opaque samples. Read in strips of block rows, in
 /// parallel on native targets.
 fn block_spreads(sampler: &dyn Sampler, canvas: Rect, step: usize, w: usize, h: usize) -> Vec<f32> {
     let rows_per = (64usize.div_ceil(step)).max(1);
@@ -598,6 +681,10 @@ fn block_spreads(sampler: &dyn Sampler, canvas: Rect, step: usize, w: usize, h: 
         let mut acc = vec![(0.0f64, 0.0f64, 0.0f64); w * (oy1 - oy0)];
         for (i, p) in strip.iter().enumerate() {
             let (x, y) = (i % cw, i / cw);
+            // Transparent samples have no texture, whatever colour they store (as the growth).
+            if p[3] < OBJECT_ALPHA_THRESHOLD {
+                continue;
+            }
             let Some(a) = acc.get_mut((y / step) * w + x / step) else { continue };
             let l = f64::from(lightness(p));
             *a = (a.0 + l, a.1 + l * l, a.2 + 1.0);
@@ -660,13 +747,25 @@ fn morph(m: &[bool], w: usize, h: usize, erode: bool) -> Vec<bool> {
     out
 }
 
+/// Whether nearly every `grown` pixel's colour is within a few CIELAB units of `seed`'s.
+fn mostly_one_colour(lab: &[[f32; 3]], grown: &[bool], seed: [f32; 3]) -> bool {
+    const SAME_DE: f32 = 4.0;
+    let (mut n, mut same) = (0usize, 0usize);
+    for (c, g) in lab.iter().zip(grown) {
+        if *g {
+            n += 1;
+            same += usize::from(lab_dist(*c, seed) <= SAME_DE);
+        }
+    }
+    same * 10 >= n * 9
+}
+
 /// Region growing (4-connected) from `(sx, sy)` over pixels whose CIELAB colour is within a
 /// distance of the seed area's running mean and whose step from the neighbour it was reached
-/// from is small, so it stops at edges. A pixel that is not `opaque` is never entered, so
-/// transparency stops the growth too.
-fn grow_similar(lab: &[[f32; 3]], w: usize, h: usize, sx: usize, sy: usize, opaque: &[bool]) -> Vec<bool> {
+/// from is at most `edge_step`, so it stops at edges. A pixel that is not `opaque` is never
+/// entered, so transparency stops the growth too.
+fn grow_similar(lab: &[[f32; 3]], w: usize, h: usize, sx: usize, sy: usize, opaque: &[bool], edge_step: f32) -> Vec<bool> {
     const MEAN_DIST: f32 = 32.0;
-    const EDGE_STEP: f32 = 10.0;
     let d = |a: [f32; 3], b: [f32; 3]| ((a[0] - b[0]).powi(2) + (a[1] - b[1]).powi(2) + (a[2] - b[2]).powi(2)).sqrt();
     let mut out = vec![false; w * h];
     let Some(&seed) = lab.get(sy * w + sx) else { return out };
@@ -689,7 +788,7 @@ fn grow_similar(lab: &[[f32; 3]], w: usize, h: usize, sx: usize, sy: usize, opaq
                 continue;
             }
             let q = lab[i];
-            if d(q, c) <= EDGE_STEP && d(q, mean) <= MEAN_DIST {
+            if d(q, c) <= edge_step && d(q, mean) <= MEAN_DIST {
                 out[i] = true;
                 sum = [sum[0] + q[0] as f64, sum[1] + q[1] as f64, sum[2] + q[2] as f64];
                 n += 1.0;

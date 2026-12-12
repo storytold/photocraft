@@ -55,7 +55,9 @@ fn scene() -> RgbImage {
     })
 }
 
-/// The scene in grey (R = G = B), as a Grayscale composite reads.
+/// The scene in grey (R = G = B), each colour at its Rec.601 luma. The app's Grayscale mode
+/// converts through its grey profile and gives other greys (the app fixture in ui-egui covers
+/// those); what matters here is that the squares are flat greys of low contrast to each other.
 fn grey_scene() -> RgbImage {
     let mut img = scene();
     for p in &mut img.px {
@@ -167,11 +169,69 @@ fn a_grey_scene_gives_the_same_objects() {
     assert_whole_disc(&disc, "the grey square");
     let strip = choose(&img, 400.5, 540.5).expect("the strip");
     assert!(near(strip.bbox, Rect::new(0, STRIP_TOP as i32, W as i32, H as i32), 16), "the strip's box, got {:?}", strip.bbox);
-    // Neither square is nested or textured: whatever the plain finder makes of them in grey stays.
-    for (x, y) in [(720.5, 430.5), (550.5, 250.5)] {
-        let (c, p) = (choose(&img, x, y), plain(&img, x, y));
-        assert_eq!(c.map(|r| (r.bbox, r.mask)), p.map(|r| (r.bbox, r.mask)), "({x}, {y}): as Object Selection finds it");
+    // The orange square is only a little darker than the backdrop: the plain finder's smoothed
+    // growth runs out over it, "Choose an object" still finds it.
+    assert!(plain(&img, 550.5, 250.5).is_none(), "Object Selection's finder misses the grey orange square");
+    let red = choose(&img, 720.5, 430.5).expect("the grey red square");
+    assert!(near(red.bbox, Rect::new(650, 350, 750, 450), 4), "the red square's box, got {:?}", red.bbox);
+    assert!(!on(&red, 550, 250), "the red square alone");
+    let orange = choose(&img, 550.5, 250.5).expect("the grey orange square");
+    assert!(near(orange.bbox, Rect::new(500, 200, 700, 400), 4), "the orange square's box, got {:?}", orange.bbox);
+    assert!(on(&orange, 510, 390) && on(&orange, 690, 210) && !on(&orange, 680, 380), "its visible part, without the red square");
+}
+
+#[test]
+fn a_gradient_still_finds_nothing() {
+    // Not measured, so as before: a smooth ramp has no flat area for the fine pass to take.
+    let img = RgbImage::from_fn(W, H, |x, _| [0.1 + 0.8 * x as f32 / W as f32, 0.4, 0.5]);
+    for (x, y) in [(400.5, 300.5), (100.5, 500.5)] {
+        assert!(plain(&img, x, y).is_none(), "the plain finder finds nothing at ({x}, {y})");
+        assert!(choose(&img, x, y).is_none(), "nor does Choose an object at ({x}, {y})");
     }
+}
+
+#[test]
+fn a_transparent_hole_stays_open() {
+    // A ring on its own layer, transparent inside, over an opaque backdrop: nothing shows in the
+    // hole, so it is not part of the object (a click there finds nothing).
+    let img = RgbImage::from_fn(W, H, |_, _| LIGHT_GREY);
+    let smp = Holed { img: &img };
+    let r = choose_object_at(&smp, canvas(), 300.5, 300.5, OBJECT_AT_WORK_PX).expect("the ring");
+    assert!(on(&r, 300, 300) && !on(&r, 400, 300), "the transparent centre is left out");
+    assert!(choose_object_at(&smp, canvas(), 400.5, 300.5, OBJECT_AT_WORK_PX).is_none(), "and a click in it finds nothing");
+}
+
+/// A blue ring (radius 60..140 around 400, 300) with a transparent centre, on `img` elsewhere.
+struct Holed<'a> {
+    img: &'a RgbImage,
+}
+
+impl crate::segment::Sampler for Holed<'_> {
+    fn rgba(&self, r: Rect) -> Vec<[f32; 4]> {
+        let mut out = Vec::with_capacity(r.width() as usize * r.height() as usize);
+        for y in r.y0..r.y1 {
+            for x in r.x0..r.x1 {
+                let (dx, dy) = (x as f32 + 0.5 - 400.0, y as f32 + 0.5 - 300.0);
+                let d2 = dx * dx + dy * dy;
+                out.push(if d2 < 60.0 * 60.0 {
+                    [0.0, 0.0, 0.0, 0.0]
+                } else if d2 <= 140.0 * 140.0 {
+                    [BLUE[0], BLUE[1], BLUE[2], 1.0]
+                } else {
+                    let p = self.img.px[y as usize * W + x as usize];
+                    [p[0], p[1], p[2], 1.0]
+                });
+            }
+        }
+        out
+    }
+}
+
+#[test]
+fn one_speck_makes_an_image_not_flat() {
+    // The working copy averages blocks of pixels; a single off-colour pixel still counts.
+    let img = RgbImage::from_fn(W, H, |x, y| if (x, y) == (601, 437) { [0.0; 3] } else { LIGHT_GREY });
+    assert!(choose(&img, 100.5, 100.5).is_none_or(|r| r.bbox != canvas()), "not the whole canvas");
 }
 
 #[test]
