@@ -7,15 +7,19 @@
 //!
 //! The Crop tool's options-bar presets (New / Delete Crop Preset…) are tool presets of the
 //! `"crop"` tool, as in Photoshop, so they also show in the Tool Presets panel.
+//!
+//! Convert All turns the painting tools' presets into brush presets in a new brush group.
 
+use crate::preset_store::PresetStoreExt;
 use crate::presets::PresetsExt;
 use crate::presets::presets_changed;
+use photocraft_paint::{BrushPreset, BrushSettings};
 use serde::{Deserialize, Serialize};
 use serde_json::{Value, json};
 
 use super::{Group, Named, always, bad, edit_groups, req_str, str_param};
 use crate::commands::CommandSpec;
-use crate::{Result, Session};
+use crate::{EngineError, Result, Session};
 
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize, craft_ui_macros::PlainData)]
 pub struct ToolPreset {
@@ -231,6 +235,134 @@ fn reset(s: &mut Session, _: &Value) -> Result<Value> {
     Ok(json!({"presets": s.presets().tool_presets.len()}))
 }
 
+/// The tools (as [`norm`] spells them) whose presets become brush presets: Brush, Pencil,
+/// Eraser, Mixer Brush, Clone Stamp, History Brush, Blur and Dodge.
+pub(crate) const CONVERTIBLE: &[&str] = &["brush", "pencil", "eraser", "mixerbrush", "clonestamp", "historybrush", "blur", "dodge"];
+
+/// Whether a preset of `tool` can become a brush preset.
+pub(crate) fn converts(tool: &str) -> bool {
+    CONVERTIBLE.contains(&norm(tool).as_str())
+}
+
+/// The brush group Convert All fills; a further run numbers it (`… 2`, `… 3`).
+pub(crate) const CONVERTED_GROUP: &str = "Converted Tool Presets";
+
+const NOTHING_TO_CONVERT: &str = "no tool preset of a painting tool to convert";
+
+/// Deep-merge `patch` into `base`: objects merge key by key, anything else replaces. A different
+/// variant of an externally tagged enum (`{"tile":…}` over `{"procedural":…}`) replaces the old
+/// one, as `tools.setBrush` merges a brush.
+fn merge_json(base: &mut Value, patch: &Value) {
+    match (base, patch) {
+        (Value::Object(b), Value::Object(p)) if b.len() == 1 && p.len() == 1 && b.keys().next() != p.keys().next() => *b = p.clone(),
+        (Value::Object(b), Value::Object(p)) => {
+            for (k, v) in p {
+                match b.get_mut(k) {
+                    Some(bv) if bv.is_object() && v.is_object() => merge_json(bv, v),
+                    _ => {
+                        b.insert(k.clone(), v.clone());
+                    }
+                }
+            }
+        }
+        (b, p) => *b = p.clone(),
+    }
+}
+
+/// A stored brush laid over `current`, the way picking the tool preset applies it.
+fn brush_over(current: &BrushSettings, patch: &Value, cmd: &str) -> Result<BrushSettings> {
+    let touches = |path: &[&str]| {
+        let mut v = patch;
+        for k in path {
+            match v.get(k) {
+                Some(x) => v = x,
+                None => return !v.is_object(),
+            }
+        }
+        true
+    };
+    // Tips and pattern tiles the stored brush doesn't set stay as they are, without a JSON round
+    // trip (a tip still on disk stays there).
+    let mut light = current.clone();
+    let tip = (!touches(&["tip"])).then(|| std::mem::take(&mut light.tip));
+    let dual_tip = (!touches(&["dualBrush", "tip"])).then(|| std::mem::take(&mut light.dual_brush.tip));
+    let pattern = (!touches(&["texture", "pattern"])).then(|| std::mem::take(&mut light.texture.pattern));
+    let mut v = serde_json::to_value(&light).map_err(|e| bad(cmd, e.to_string()))?;
+    merge_json(&mut v, patch);
+    let mut out: BrushSettings = serde_json::from_value(v).map_err(|e| bad(cmd, format!("invalid brush: {e}")))?;
+    if let Some(t) = tip {
+        out.tip = t;
+    }
+    if let Some(t) = dual_tip {
+        out.dual_brush.tip = t;
+    }
+    if let Some(p) = pattern {
+        out.texture.pattern = p;
+    }
+    // A stored size alone scales the Dual Brush with it.
+    if patch.get("size").is_some() && !touches(&["dualBrush", "size"]) {
+        let size = out.size;
+        out.size = current.size;
+        out.resize_with_dual_brush(size);
+    }
+    Ok(out)
+}
+
+/// The brush preset a tool preset converts to: its stored brush over the current brush (the
+/// current brush as it is when it stores none) and, when it includes a colour, that colour. It
+/// has the tool preset's name and no group; the caller places it.
+pub(crate) fn brush_preset_of(s: &Session, t: &ToolPreset, cmd: &str) -> Result<BrushPreset> {
+    let named = |e: EngineError| match e {
+        EngineError::BadParams { cmd, msg } => EngineError::BadParams { cmd, msg: format!("tool preset \"{}\": {msg}", t.name) },
+        e => e,
+    };
+    let mut brush = match t.options.get("brush").filter(|b| b.is_object()) {
+        Some(stored) => brush_over(&s.tools.brush, stored, cmd).map_err(named)?,
+        None => (*s.tools.brush).clone(),
+    };
+    crate::brush_defs::validate_brush(&brush, cmd).map_err(named)?;
+    let mut captures = photocraft_paint::PresetCaptures::default();
+    if let Some(value) = t.options.get("foreground") {
+        let valid = value.as_array().is_some_and(|channels| matches!(channels.len(), 3 | 4) && channels.iter().all(Value::is_number));
+        if !valid {
+            return Err(named(bad(cmd, "`foreground` must be [r, g, b] or [r, g, b, a] numbers")));
+        }
+        brush.color = crate::commands::color_param(cmd, &t.options, "foreground", s.tools.foreground).map_err(named)?;
+        captures.color = true;
+    }
+    Ok(BrushPreset { name: t.name.clone(), brush, builtin: false, group: String::new(), folder: Vec::new(), captures })
+}
+
+fn convert_all_enabled(s: &Session) -> std::result::Result<(), String> {
+    if s.presets().tool_presets.iter().any(|t| converts(&t.tool)) { Ok(()) } else { Err(NOTHING_TO_CONVERT.to_string()) }
+}
+
+/// Every painting-tool preset, in the Tool Presets order, becomes a brush preset in a new group at
+/// the end of the brush library. The tool presets, the current brush and the documents stay.
+fn convert_all(s: &mut Session, _: &Value) -> Result<Value> {
+    const CMD: &str = "tool.presets.convertAll";
+    let sources: Vec<ToolPreset> = s.presets().tool_presets.iter().filter(|t| converts(&t.tool)).cloned().collect();
+    if sources.is_empty() {
+        return Err(bad(CMD, NOTHING_TO_CONVERT));
+    }
+    // All of them first: one invalid stored brush or colour leaves the library as it was.
+    let mut converted = sources.iter().map(|t| brush_preset_of(s, t, CMD)).collect::<Result<Vec<_>>>()?;
+    let group = {
+        let groups: std::collections::HashSet<&str> = s.tools.presets.iter().map(|x| x.group.as_str()).collect();
+        super::unique_name_by(CONVERTED_GROUP, |g| groups.contains(g))
+    };
+    // The library finds presets by name, ignoring case: a taken name gets a number, as imports do.
+    let mut taken = crate::preset_import_cmds::UniqueNames::new(s.tools.presets.iter().map(|x| x.name.as_str()));
+    for preset in &mut converted {
+        preset.group.clone_from(&group);
+        preset.name = taken.unique(&preset.name);
+    }
+    let count = converted.len();
+    std::sync::Arc::make_mut(&mut *s.tools.presets).extend(converted);
+    s.brush_presets_changed();
+    Ok(json!({"group": group, "count": count}))
+}
+
 pub fn specs() -> Vec<CommandSpec> {
     vec![
         CommandSpec {
@@ -283,6 +415,16 @@ pub fn specs() -> Vec<CommandSpec> {
             run: reset,
             journal: true,
         },
+        CommandSpec {
+            id: "tool.presets.convertAll",
+            label: "Convert All to Brush Presets",
+            menu: &[],
+            shortcut: None,
+            params: r##"{} → {group, count} (Brush, Pencil, Eraser, Mixer Brush, Clone Stamp, History Brush, Blur and Dodge presets, in list order, become brush presets in a new group "Converted Tool Presets" (then " 2", " 3"…) at the end of the brush list; a taken name gets " 2", " 3"…; the tool presets stay)"##,
+            enabled: convert_all_enabled,
+            run: convert_all,
+            journal: true,
+        },
     ]
 }
 
@@ -293,3 +435,6 @@ mod background_eraser_tool_preset_brush_tests;
 #[cfg(test)]
 #[path = "tool_presets_default_set_tests.rs"]
 mod tool_presets_default_set_tests;
+
+#[path = "tool_presets_convert_all_group_tests.rs"]
+mod tool_presets_convert_all_group_tests;
