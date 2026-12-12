@@ -655,6 +655,10 @@ pub fn refresh_layer(doc: &Document, l: &mut Layer) -> Result<bool> {
     refresh_layer_in(doc, l, &JobCtx::new())
 }
 
+pub(super) fn unapplied_filter_warning(name: &str) -> String {
+    format!("the {name} smart filter is not supported, so it was not applied")
+}
+
 pub(super) fn unapplied_filters(sm: &SmartObject) -> Vec<String> {
     sm.smart_filters
         .iter()

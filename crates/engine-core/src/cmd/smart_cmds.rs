@@ -160,15 +160,18 @@ fn embed_all_linked(s: &mut Session, _p: &Value) -> Result<Value> {
     }
     let parent = doc.id;
     let contents: Vec<SmartContentsId> = ids.iter().map(|id| smart(doc, *id).map(|sm| sm.contents_id)).collect::<Result<_>>()?;
-    s.edit("Embed All Linked Smart Objects", |doc, _| {
+    let warnings = s.edit("Embed All Linked Smart Objects", |doc, _| {
+        let mut warnings = std::collections::BTreeSet::new();
         for (id, src) in ids.iter().zip(sources) {
             smart_mut(doc, *id)?.source = src;
+            warnings.extend(rendering::unapplied_filters(smart(doc, *id)?));
             refresh_or_fail(doc, *id)?;
         }
-        Ok(())
+        Ok(warnings)
     })?;
     s.smart_links.retain(|l| l.parent != parent || !contents.contains(&l.contents_id));
-    Ok(json!({"embedded": ids.iter().map(|l| l.0).collect::<Vec<_>>()}))
+    let warnings: Vec<_> = warnings.iter().map(|name| rendering::unapplied_filter_warning(name)).collect();
+    Ok(json!({"embedded": ids.iter().map(|l| l.0).collect::<Vec<_>>(), "warnings": warnings}))
 }
 fn has_doc(s: &Session) -> std::result::Result<(), String> {
     s.active().map(|_| ()).ok_or_else(|| "no document open".into())
@@ -336,7 +339,7 @@ pub fn specs() -> Vec<CommandSpec> {
             "layer.smartObjects.embedAllLinked",
             "Embed All Linked",
             SO,
-            "{} (every linked smart object of the active document becomes embedded in one history step; a linked file that can't be read refuses the whole step and the error names it) -> {embedded: [layer ids]}",
+            "{} (every linked smart object of the active document becomes embedded in one history step; a linked file that can't be read refuses the whole step and the error names it) -> {embedded: [layer ids], warnings: [str]}",
             has_any_linked,
             embed_all_linked
         ),
