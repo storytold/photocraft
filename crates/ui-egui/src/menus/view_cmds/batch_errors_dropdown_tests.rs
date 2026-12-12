@@ -479,3 +479,71 @@ fn record_again_represents_an_unloaded_set_alongside_loaded_sets_until_intention
         }
     }
 }
+
+/// Record Again on `stored`, owned by a "Batch owner" action, confirmed without any edit.
+fn record_again_unedited(stored: &Value) -> H {
+    use craft::automation::ui::actions::ActionsPanelCommands;
+    use craft::ui::runtime::commands::CommandRef;
+    let mut h = harness(None);
+    h.state_mut().background_jobs = false;
+    h.state_mut().session.actions_mut().list.push(Action::new("Batch owner", vec![ActionStep::new(BATCH, stored.clone())])).unwrap();
+    h.state_mut().ui.actions.panel.selected = Some(ActionSelection::Step(1, 0));
+    let ctx = h.ctx.clone();
+    assert!(crate::actions::menu::run_fired(h.state_mut(), &ctx, &CommandRef::from(ActionsPanelCommands::RecordAgain)));
+    h.run_steps(4);
+    let id = h.state().framework.dialogs.stack().top().expect("the actual Record Again editor");
+    crate::dialogs::confirm(h.state_mut(), &ctx, id).unwrap();
+    h.run_steps(4);
+    h
+}
+
+#[test]
+fn record_again_keeps_an_action_index_input_list_and_file_type_its_rows_cannot_hold() {
+    let (_temp, input, output) = source(false);
+    let list = std::path::Path::new(&input).join("a.png").to_string_lossy().into_owned();
+    // Action 0 is Invert; the rows offer neither an index, a list of files nor EXR.
+    let stored = json!({"input":[list],"output":output,"action":0,"format":"exr","stopOnError":true});
+    let h = record_again_unedited(&stored);
+    assert!(!h.state().ui.status_error, "{}", h.state().ui.status);
+    // The re-recorded step also takes the form's other rows; these three must be as they were recorded.
+    let step = &h.state().session.actions().list.action(1).unwrap().steps[0].params;
+    for key in ["action", "input", "format"] {
+        assert_eq!(step.get(key), stored.get(key), "stored {key}");
+    }
+    let out = std::path::Path::new(&output);
+    assert!(out.join("a.exr").exists(), "the recorded file type is written");
+    assert!(!out.join("a.png").exists());
+}
+
+#[test]
+fn record_again_keeps_an_unloaded_action_instead_of_the_selected_one() {
+    let (_temp, input, output) = source(false);
+    let stored = json!({"input":input,"output":output,"action":"Gone","format":"png","stopOnError":true});
+    let h = record_again_unedited(&stored);
+    assert!(h.state().ui.status_error);
+    assert!(h.state().ui.status.contains("Gone"), "{}", h.state().ui.status);
+    assert_eq!(h.state().session.actions().list.action(1).unwrap().steps[0].params, stored);
+    assert!(!std::path::Path::new(&output).join("a.png").exists(), "no other action runs in its place");
+}
+
+#[test]
+fn an_edited_row_replaces_the_recorded_value_it_could_not_hold() {
+    let mut h = harness(None);
+    let id = recorded_editor(&mut h, &json!({"input":["a.png"],"output":"out","action":"Invert","format":"exr"}));
+    assert_eq!(params(&h, id)["format"], "exr");
+    assert_eq!(params(&h, id)["input"], json!(["a.png"]));
+    set(&mut h, id, "format", json!("png"));
+    set(&mut h, id, "input", json!("elsewhere"));
+    assert_eq!(params(&h, id)["format"], "png");
+    assert_eq!(params(&h, id)["input"], "elsewhere");
+}
+
+#[test]
+fn a_row_changed_back_to_its_opening_value_sends_that_value_not_the_recorded_one() {
+    let mut h = harness(None);
+    let id = recorded_editor(&mut h, &json!({"input":["a.png"],"output":"out","action":"Invert","format":"exr"}));
+    set(&mut h, id, "format", json!("png"));
+    set(&mut h, id, "format", json!("same"));
+    assert_eq!(params(&h, id)["format"], "same", "the user's final Same as Source stands");
+    assert_eq!(params(&h, id)["input"], json!(["a.png"]), "an unchanged row still keeps its recorded value");
+}
