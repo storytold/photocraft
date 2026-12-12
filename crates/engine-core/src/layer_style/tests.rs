@@ -265,8 +265,9 @@ fn clear_one_effect_by_index() {
     s.execute("layer.layerStyle.dropShadow", json!({})).unwrap();
     s.execute("layer.layerStyle.colorOverlay", json!({"color": "#ff0000"})).unwrap();
     let layer = s.active().unwrap().active_layer.unwrap().0;
+    // Stored in the canonical list order, so the overlay is row 0 and the shadow row 1.
     s.execute("layer.layerStyle.clear", json!({"layer": layer, "effect": 0})).unwrap();
-    assert!(matches!(effects(&s)[..], [Effect::ColorOverlay { .. }]));
+    assert!(matches!(effects(&s)[..], [Effect::DropShadow(_)]));
     for bad in [json!({"effect": 5}), json!({"effect": -1}), json!({"effect": "x"}), json!({"effect": 0, "layer": u64::MAX})] {
         assert!(s.execute("layer.layerStyle.clear", bad).is_err());
     }
@@ -499,11 +500,14 @@ fn gradient_overlay_takes_explicit_stops() {
         let e = s.execute("layer.layerStyle.gradientOverlay", bad.clone()).unwrap_err();
         assert!(matches!(e, EngineError::BadParams { .. }), "{bad}: {e}");
     }
-    let Effect::GradientOverlay { gradient, .. } = &effects(&s)[0] else { panic!() };
+    // The gradient overlay sits below the stroke in the canonical list, so it is the last row.
+    let items = effects(&s);
+    let Some(Effect::GradientOverlay { gradient, .. }) = items.last() else { panic!() };
     assert_eq!(gradient.stops.len(), 3, "a refused edit keeps the gradient");
     // Positions outside 0..1 are clamped.
     s.execute("layer.layerStyle.gradientOverlay", json!({"stops": [[-1, "#000000"], [2, "#ffffff"]]})).unwrap();
-    let Effect::GradientOverlay { gradient, .. } = &effects(&s)[0] else { panic!() };
+    let items = effects(&s);
+    let Some(Effect::GradientOverlay { gradient, .. }) = items.last() else { panic!() };
     assert_eq!(gradient.stops.iter().map(|s| s.0).collect::<Vec<_>>(), vec![0.0, 1.0]);
 }
 
@@ -684,4 +688,52 @@ fn stroke_gradient_style_takes_shape_burst_and_refuses_unknown_names() {
     assert_eq!(effects(&s), before, "a refused command changes nothing");
     // The gradient overlay keeps reading an unknown name as Linear.
     s.execute("layer.layerStyle.gradientOverlay", json!({"style": "shapeburst"})).unwrap();
+}
+
+/// The stored order is Photoshop's canonical list order: each kind's rank is its place in
+/// `CANONICAL_KINDS` (the dialog's list), so the two tables cannot drift apart.
+#[test]
+fn canonical_ranks_match_the_kind_list() {
+    for (i, kind) in photocraft_doc::CANONICAL_KINDS.iter().enumerate() {
+        let fx = effect_from_params(kind, &Value::Null).unwrap_or_else(|| panic!("no default for {kind}"));
+        assert_eq!(fx.canonical_rank(), i, "{kind} sits at place {i}");
+    }
+}
+
+/// Effects are stored in Photoshop's canonical list order — drop shadow last — whatever order
+/// they were added in, so the Layers panel's rows and the Layer Style dialog always agree.
+#[test]
+fn effects_are_stored_in_canonical_order_not_add_order() {
+    let mut s = session();
+    // Added shadow-first, overlay-last: the reverse of Photoshop's list.
+    s.execute("layer.layerStyle.dropShadow", json!({})).unwrap();
+    s.execute("layer.layerStyle.colorOverlay", json!({"color": "#ff8000"})).unwrap();
+    s.execute("layer.layerStyle.stroke", json!({"size": 2})).unwrap();
+    assert_eq!(effects(&s).iter().map(Effect::label).collect::<Vec<_>>(), ["Stroke", "Color Overlay", "Drop Shadow"]);
+
+    // Several instances of one kind keep their add order within the kind (strokes share coverage
+    // in that order, as in Photoshop).
+    s.execute("layer.layerStyle.stroke", json!({"size": 3, "add": true})).unwrap();
+    s.execute("layer.layerStyle.stroke", json!({"size": 4, "add": true})).unwrap();
+    let sizes: Vec<f32> = effects(&s)
+        .iter()
+        .filter_map(|e| match e {
+            Effect::Stroke(st) => Some(st.size),
+            _ => None,
+        })
+        .collect();
+    assert_eq!(sizes, [2.0, 3.0, 4.0]);
+
+    // A `replace` payload in any order is stored canonically too — opening the dialog and
+    // pressing OK puts an older file's list back in order.
+    s.execute(
+        "layer.layerStyle.replace",
+        json!({"effects": [
+            {"kind": "dropShadow", "params": {}},
+            {"kind": "satin", "params": {}},
+            {"kind": "stroke", "params": {"size": 2}},
+        ]}),
+    )
+    .unwrap();
+    assert_eq!(effects(&s).iter().map(Effect::label).collect::<Vec<_>>(), ["Stroke", "Satin", "Drop Shadow"]);
 }

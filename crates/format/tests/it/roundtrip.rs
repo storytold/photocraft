@@ -1549,3 +1549,70 @@ fn file_encoding_source_images_roundtrips_and_defaults_when_absent() {
         assert_eq!(old.file_encoding, photocraft_doc::FileEncoding { jpeg_quality: Some(80), ..Default::default() });
     }
 }
+
+/// A bundle holding effects in add order (what a pre-fix save wrote) opens in Photoshop's canonical
+/// list order, as an imported PSD does — layer, group child and comp snapshot alike, and same-kind
+/// instances keep their relative order.
+#[test]
+fn effects_saved_in_add_order_open_in_canonical_order() {
+    use photocraft_color::{BlendMode, Color};
+    use photocraft_doc::{CompAppearance, CompLayerState, Effect, FxCommon, LayerComp};
+
+    let overlay = |n: u8| Effect::ColorOverlay { common: FxCommon::new(BlendMode::Normal, f32::from(n) / 10.0), color: Color::rgb(0.2, 0.4, 0.9) };
+    let ranks = |items: &[Effect]| items.iter().map(Effect::canonical_rank).collect::<Vec<_>>();
+    let mut doc = Document::new("Legacy order", photocraft_doc::Size::new(4, 3), ColorMode::Rgb, SampleType::U8);
+    // Shadow-first, overlays-last: the reverse of the canonical list.
+    let mut raster = Layer::raster("Sticker", doc.pixel_format());
+    raster.effects.items = vec![Effect::default_drop_shadow(), overlay(1), overlay(2)];
+    raster.effects.enabled = true;
+    let raster_id = raster.id;
+    let mut group = Layer::group("Stack", vec![raster]);
+    group.effects.items = vec![overlay(3), Effect::default_drop_shadow()];
+    doc.layers.push(group);
+    doc.layer_comps = vec![LayerComp {
+        id: 1,
+        name: "Comp".into(),
+        comment: String::new(),
+        apply_visibility: false,
+        apply_position: false,
+        apply_appearance: true,
+        states: vec![CompLayerState {
+            layer: raster_id,
+            visible: Some(true),
+            position: None,
+            appearance: Some(CompAppearance {
+                blend: BlendMode::Normal,
+                opacity: 1.0,
+                fill_opacity: 1.0,
+                effects: photocraft_doc::Effects { enabled: true, items: vec![Effect::default_drop_shadow(), overlay(4)], psd_raw: None, reference: None },
+            }),
+        }],
+    }];
+
+    let bytes = save_to_bytes(&doc, &SaveOptions::default()).unwrap();
+    let loaded = load_from_bytes(&bytes).unwrap();
+    let group = loaded.layers.first().unwrap();
+    assert!(ranks(&group.effects.items).is_sorted(), "{:?}", group.effects.items);
+    let child = match &group.content {
+        LayerContent::Group(g) => g.children.first().unwrap(),
+        other => panic!("expected a group, got {other:?}"),
+    };
+    assert!(ranks(&child.effects.items).is_sorted(), "{:?}", child.effects.items);
+    // Cross-kind normalisation put the shadows last, and the overlays kept their given order.
+    assert!(matches!(group.effects.items.last(), Some(Effect::DropShadow(_))));
+    assert!(matches!(child.effects.items.last(), Some(Effect::DropShadow(_))));
+    let opacities = |items: &[Effect]| {
+        items
+            .iter()
+            .filter_map(|e| match e {
+                Effect::ColorOverlay { common, .. } => Some(common.opacity),
+                _ => None,
+            })
+            .collect::<Vec<_>>()
+    };
+    assert_eq!(opacities(&child.effects.items), [0.1, 0.2]);
+    let comp = loaded.layer_comps.first().unwrap();
+    let state = comp.states.first().unwrap().appearance.as_ref().unwrap();
+    assert!(ranks(&state.effects.items).is_sorted(), "{:?}", state.effects.items);
+    assert!(matches!(state.effects.items.last(), Some(Effect::DropShadow(_))));
+}

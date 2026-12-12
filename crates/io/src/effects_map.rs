@@ -392,6 +392,11 @@ pub fn effects_from_descriptor(d: &Descriptor) -> (bool, Vec<Effect>) {
             }
         }
     }
+    // The layer stores its effects in Photoshop's canonical dialog list order (drop shadow last),
+    // not the descriptor's key order — the Layers panel's rows then match the Layer Style dialog.
+    // Export groups by kind whatever the order, and the unchanged-effects verbatim path compares
+    // two parses, so re-saving a file Photoshop wrote still passes through byte-identically.
+    photocraft_doc::sort_effects_canonical(&mut out);
     (master, out)
 }
 
@@ -697,6 +702,8 @@ pub fn parse_lrfx(data: &[u8]) -> Option<(bool, Vec<Effect>)> {
         }
         at = b + size;
     }
+    // Canonical dialog list order, as `effects_from_descriptor` does.
+    photocraft_doc::sort_effects_canonical(&mut out);
     Some((true, out))
 }
 

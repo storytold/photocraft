@@ -455,17 +455,17 @@ impl Loader<'_> {
         let mut states = Vec::with_capacity(m.states.len());
         for s in &m.states {
             let appearance = match &s.appearance {
-                Some(a) => Some(CompAppearance {
-                    blend: a.blend,
-                    opacity: a.opacity,
-                    fill_opacity: a.fill_opacity,
-                    effects: Effects {
-                        enabled: a.effects.enabled,
-                        items: a.effects.items.clone(),
-                        psd_raw: self.opt_blob(&a.effects.psd_raw)?,
-                        reference: a.effects.reference,
-                    },
-                }),
+                Some(a) => {
+                    // Same normalisation as a live layer's effects on load (see `layer_with`).
+                    let mut items = a.effects.items.clone();
+                    photocraft_doc::sort_effects_canonical(&mut items);
+                    Some(CompAppearance {
+                        blend: a.blend,
+                        opacity: a.opacity,
+                        fill_opacity: a.fill_opacity,
+                        effects: Effects { enabled: a.effects.enabled, items, psd_raw: self.opt_blob(&a.effects.psd_raw)?, reference: a.effects.reference },
+                    })
+                }
                 None => None,
             };
             // States of layers deleted before the save keep their (now dangling) id, which
@@ -623,11 +623,12 @@ impl Loader<'_> {
             mask,
             vector_mask: m.vector_mask.clone(),
             frame: frame.map(Box::new),
-            effects: Effects {
-                enabled: m.effects.enabled,
-                items: m.effects.items.clone(),
-                psd_raw: self.opt_blob(&m.effects.psd_raw)?,
-                reference: m.effects.reference,
+            effects: {
+                // A bundle saved before effects became canonical can hold them in add order; the
+                // open normalises to Photoshop's canonical list order, as the PSD import does.
+                let mut items = m.effects.items.clone();
+                photocraft_doc::sort_effects_canonical(&mut items);
+                Effects { enabled: m.effects.enabled, items, psd_raw: self.opt_blob(&m.effects.psd_raw)?, reference: m.effects.reference }
             },
             label: m.label,
             content,
