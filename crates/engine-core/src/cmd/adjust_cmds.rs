@@ -437,6 +437,14 @@ fn has_pixels(s: &Session) -> std::result::Result<(), String> {
 /// Image › Adjustments targets: a pixel layer, a smart object (the adjustment is recorded as a
 /// smart filter, as in Photoshop), or a targeted alpha channel / Quick Mask.
 pub(crate) fn has_adjustable(s: &Session) -> std::result::Result<(), String> {
+    adjustable_layer_ok(s, None)
+}
+
+/// The layer-content half of [`has_adjustable`] for one layer: `None` is the active layer (what
+/// the menu and every other Image > Adjustments command checks), an id is the layer a step's
+/// params resolve to. A command that edits a layer it names must be checked on that layer: the
+/// active layer can be a group or an adjustment layer, which is never adjustable (#14429).
+fn adjustable_layer_ok(s: &Session, layer: Option<photocraft_doc::LayerId>) -> std::result::Result<(), String> {
     if crate::channel_cmds::edits_channel(s) {
         return Ok(());
     }
@@ -444,10 +452,11 @@ pub(crate) fn has_adjustable(s: &Session) -> std::result::Result<(), String> {
         return Err(why.into());
     }
     let d = s.active().ok_or("no document open")?;
-    let l = d.active_layer.and_then(|id| d.doc.layer(id)).ok_or("no active layer")?;
+    let l = layer.or(d.active_layer).and_then(|id| d.doc.layer(id)).ok_or("no active layer")?;
     match &l.content {
         LayerContent::Raster(_) => Ok(()),
         LayerContent::Smart(sm) if sm.cache.is_some() => Ok(()),
+        // "active layer" in the text, as every Image > Adjustments check says it.
         other => Err(format!("active layer is {} {} layer, not a pixel layer", other.article(), other.kind_name())),
     }
 }
@@ -559,6 +568,72 @@ pub(crate) fn channel_mixer_refusal(s: &Session, p: &Value) -> Result<()> {
         && !has_visible_pixels(surface, d.doc.bounds())?
     {
         return Err(EngineError::Other(CHANNEL_MIXER_EMPTY.into()));
+    }
+    Ok(())
+}
+
+/// Image › Adjustments › Color Lookup's id.
+pub(crate) const COLOR_LOOKUP_ID: &str = "image.adjustments.colorLookup";
+/// The reference application's alert for Color Lookup on a document or target it refuses.
+pub(crate) const COLOR_LOOKUP_UNAVAILABLE: &str = "The command \"Color Lookup\" is not currently available.";
+/// The reference application's alert for Color Lookup on an empty pixel layer.
+pub(crate) const COLOR_LOOKUP_EMPTY: &str = "Could not complete the Color Lookup command because the active layer is empty.";
+
+/// Color Lookup's precondition with no params: the Channels panel's target, as
+/// [`color_lookup_enabled_with`] checks it, else [`has_adjustable`].
+pub(crate) fn color_lookup_enabled(s: &Session) -> std::result::Result<(), String> {
+    let p = crate::channel_cmds::inject_target(s, COLOR_LOOKUP_ID, Value::Null);
+    color_lookup_enabled_with(s, &p).unwrap_or_else(|| has_adjustable(s))
+}
+
+/// Color Lookup's precondition for a call with `p`, its target filled in from the Channels panel,
+/// as the reference application has it (#14429): greyed in Grayscale, Indexed, Multichannel and
+/// Bitmap documents, on a layer mask and on a hidden pixel layer (the active one or the one
+/// `"layer"` names); otherwise the adjustability check on the layer the call edits, so a group or
+/// adjustment layer being active does not refuse a step naming a pixel layer. CMYK and Lab stay
+/// enabled (the dialog opens) and fail at apply, in [`color_lookup_refusal`]. An alpha channel or
+/// Quick Mask target keeps [`has_adjustable`] alone, as before. `None` for a smart object's filter
+/// mask, which keeps its own check. A layer inside a hidden group and a hidden smart object keep
+/// today's behaviour (not measured).
+pub(crate) fn color_lookup_enabled_with(s: &Session, p: &Value) -> Option<std::result::Result<(), String>> {
+    use crate::channel_cmds::Target;
+    use photocraft_color::ColorMode;
+    let d = s.active()?;
+    if matches!(d.doc.mode, ColorMode::Grayscale | ColorMode::Indexed | ColorMode::Multichannel | ColorMode::Bitmap) {
+        return Some(Err(COLOR_LOOKUP_UNAVAILABLE.into()));
+    }
+    match crate::channel_cmds::target_of(p) {
+        Target::Mask => Some(Err(COLOR_LOOKUP_UNAVAILABLE.into())),
+        Target::FilterMask => None,
+        Target::Alpha(_) | Target::QuickMask => Some(has_adjustable(s)),
+        Target::Pixels => {
+            let layer = crate::commands::layer_param(s, p).ok();
+            let hidden = layer.and_then(|id| d.doc.layer(id)).is_some_and(|l| !l.visible && matches!(l.content, LayerContent::Raster(_)));
+            Some(if hidden { Err(COLOR_LOOKUP_UNAVAILABLE.into()) } else { adjustable_layer_ok(s, layer) })
+        }
+    }
+}
+
+/// Why Color Lookup with `p` (its target filled in) must stop before it edits anything (#14429):
+/// [`color_lookup_enabled_with`]'s refusals, a CMYK or Lab document, or an empty pixel layer. `Ok`
+/// for every target Color Lookup works on.
+pub(crate) fn color_lookup_refusal(s: &Session, p: &Value) -> Result<()> {
+    if let Some(Err(why)) = color_lookup_enabled_with(s, p) {
+        return Err(EngineError::Disabled(COLOR_LOOKUP_ID.into(), why));
+    }
+    let d = s.active().ok_or(EngineError::NoDocument)?;
+    if matches!(d.doc.mode, photocraft_color::ColorMode::Cmyk | photocraft_color::ColorMode::Lab) {
+        return Err(EngineError::Other(COLOR_LOOKUP_UNAVAILABLE.into()));
+    }
+    if crate::channel_cmds::target_of(p) != crate::channel_cmds::Target::Pixels {
+        return Ok(());
+    }
+    let id = crate::commands::layer_param(s, p)?;
+    let layer = d.doc.layer(id).ok_or(EngineError::NoLayer(id))?;
+    if let LayerContent::Raster(surface) = &layer.content
+        && !has_visible_pixels(surface, d.doc.bounds())?
+    {
+        return Err(EngineError::Other(COLOR_LOOKUP_EMPTY.into()));
     }
     Ok(())
 }

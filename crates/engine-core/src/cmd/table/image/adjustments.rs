@@ -133,10 +133,12 @@ pub fn specs() -> Vec<CommandSpec> {
             },
             params,
             // Brightness/Contrast also refuses a hidden pixel layer (#14359); Channel Mixer refuses
-            // some modes, a hidden or fill layer and a layer mask (#14406).
+            // some modes, a hidden or fill layer and a layer mask (#14406); Color Lookup some
+            // modes, a hidden pixel layer and a layer mask (#14429).
             enabled: match kind {
                 "brightnessContrast" => crate::adjust_cmds::brightness_contrast_enabled,
                 "channelMixer" => crate::adjust_cmds::channel_mixer_target_enabled,
+                "colorLookup" => crate::adjust_cmds::color_lookup_enabled,
                 _ => crate::adjust_cmds::has_adjustable,
             },
             run: |s, p| {
@@ -190,6 +192,12 @@ pub fn specs() -> Vec<CommandSpec> {
                 };
                 let adj = crate::adjust_params::image_adjustment(adj);
                 let label = adj.label().to_string();
+                // Color Lookup's refusals (#14429) come after params parsing, so a wrong-typed
+                // param still reports BadParams first, and before any write - the smart filter
+                // path included.
+                if kind == "colorLookup" {
+                    crate::adjust_cmds::color_lookup_refusal(s, p)?;
+                }
                 let warnings = crate::adjust_params::warnings(&kind, p);
                 // A smart object records the adjustment as a smart filter (Photoshop), which
                 // re-runs from the source instead of baking into a copy of the pixels.
