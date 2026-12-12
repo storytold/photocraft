@@ -90,6 +90,8 @@ mod agents_tests;
 #[cfg(test)]
 mod cursors_tooltips_tests;
 #[cfg(test)]
+mod menus_search_tests;
+#[cfg(test)]
 mod recovery_tests;
 
 #[cfg(test)]
@@ -102,7 +104,6 @@ mod shortcut_match_case_tests;
 mod shortcut_menu_key_rules_tests;
 #[cfg(test)]
 mod shortcut_set_save_tests;
-
 #[cfg(test)]
 mod shortcut_set_tests;
 #[cfg(test)]
