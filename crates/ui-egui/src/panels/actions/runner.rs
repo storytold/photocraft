@@ -80,6 +80,7 @@ pub(crate) fn token_of(app: &PhotocraftApp, dialog: DialogId) -> Option<u64> {
 /// Replay edits synchronously, with view steps handled by the shell in the same order.
 /// Engine steps keep the headless action semantics (no dialogs or background jobs).
 pub(crate) fn play(app: &mut PhotocraftApp, params: &Value) -> Result<Value, String> {
+    actions_cmds::check_playback_params(params).map_err(|e| e.to_string())?;
     // A new Play ends a Step by Step or Pause For playback that is waiting for its next step (none
     // waits while a playback runs its steps, so a Play Action step never ends its own).
     playback::stop(app);
@@ -242,6 +243,7 @@ fn play_owned(
     inner: &[(String, usize)],
     budget: &mut PlaybackBudget,
 ) -> Result<Value, String> {
+    actions_cmds::check_playback_params(params).map_err(|e| e.to_string())?;
     // An action automation wrote plays under automation's gate even when the user starts it (its
     // key, the panel, Button Mode); nested calls, a paused step's dialog and the steps' own
     // commands see that gate too.
