@@ -2,6 +2,7 @@
 //! notes?" (#11791), as `StandardPrompt`s tagged with the question they ask.
 
 use craft::ui::dialog::{PromptAnswer, PromptChoice, StandardPrompt};
+use photocraft_doc::{DocId, Note};
 use serde_json::{Value, json};
 
 use crate::PhotocraftApp;
@@ -10,14 +11,14 @@ use crate::state::Tool;
 /// The "Don't show again" choice of the delete question, kept with the other dialog preferences.
 pub(crate) const DELETE_NOTE_PREF: &str = "notes.delete.confirmation";
 
-/// Which question a prompt asks. `document` is the id of the document the question was asked in, so
-/// an answer after the document changed deletes nothing.
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+/// Which question a prompt asks and which document it applies to.
 pub(crate) enum NoteQuestion {
-    /// Delete note `index` of `document`.
+    /// Delete the note at `index` in the original note list.
     Delete {
         /// The document's id.
-        document: u64,
+        document: DocId,
+        /// The ordered notes when the confirmation opened.
+        notes: Vec<Note>,
         /// The note's index.
         index: usize,
     },
@@ -58,7 +59,7 @@ pub(crate) fn ask_clear_notes(app: &mut PhotocraftApp) {
 /// "Don't show again" was ticked before. Nothing is selected afterwards.
 pub(crate) fn ask_delete_note(app: &mut PhotocraftApp, index: usize) {
     let skip = app.session.prefs().dialogs.get(DELETE_NOTE_PREF).and_then(|v| v.get("skip")).and_then(Value::as_bool) == Some(true);
-    let Some(document) = app.session.active().map(|s| s.doc.id.0) else { return };
+    let Some(state) = app.session.active() else { return };
     if skip {
         match app.run("notes.delete", json!({"index": index})) {
             Ok(_) => app.ui.analysis.note_selected = None,
@@ -66,13 +67,14 @@ pub(crate) fn ask_delete_note(app: &mut PhotocraftApp, index: usize) {
         }
         return;
     }
+    let question = NoteQuestion::Delete { document: state.doc.id, notes: state.doc.notes.clone(), index };
     app.framework.dialogs.open(
         StandardPrompt::custom(tl!("Delete this note?"))
             .title(tl!("Delete Note"))
             .button(PromptChoice::Proceed, tl!("Yes"))
             .button(PromptChoice::Cancel, tl!("No"))
             .dont_show_again()
-            .tag(NoteQuestion::Delete { document, index }),
+            .tag(question),
     );
 }
 
@@ -83,7 +85,7 @@ pub(crate) fn answer(app: &mut PhotocraftApp, _ctx: &egui::Context, answer: &mut
         return true;
     }
     let done = match question {
-        NoteQuestion::Delete { document, index } => delete_confirmed(app, document, index, answer.skip),
+        NoteQuestion::Delete { document, notes, index } => delete_confirmed(app, document, &notes, index, answer.skip),
         NoteQuestion::ClearAll { document } => clear_confirmed(app, document),
     };
     if let Err(message) = done {
@@ -93,9 +95,9 @@ pub(crate) fn answer(app: &mut PhotocraftApp, _ctx: &egui::Context, answer: &mut
 }
 
 /// OK of the delete question: the note goes (one "Delete Note" step) and "Don't show again" is kept.
-fn delete_confirmed(app: &mut PhotocraftApp, document: u64, index: usize, skip: bool) -> Result<(), String> {
-    let current = app.session.active().map(|s| (s.doc.id.0, s.doc.notes.len()));
-    if current.is_none_or(|(id, len)| id != document || index >= len) {
+fn delete_confirmed(app: &mut PhotocraftApp, document: DocId, notes: &[Note], index: usize, skip: bool) -> Result<(), String> {
+    // Notes have positional indices. A still-valid index can point to a different note after an edit.
+    if app.session.active().is_none_or(|s| s.doc.id != document || index >= s.doc.notes.len() || s.doc.notes.as_slice() != notes) {
         return Err(tl!("The document or its notes changed. Please delete the note again.").into());
     }
     app.run("notes.delete", json!({"index": index}))?;

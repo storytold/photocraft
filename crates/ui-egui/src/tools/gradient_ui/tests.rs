@@ -1,5 +1,6 @@
 use super::*;
 use crate::canvas::ToolEvent;
+use photocraft_engine::presets::PresetsExt;
 
 fn app_with_gradient(style: &str) -> Box<PhotocraftApp> {
     let mut app = PhotocraftApp::new(photocraft_engine::Session::new(), crate::Services::default());
@@ -148,11 +149,11 @@ fn preview_shows_the_drag_before_commit() {
 #[test]
 fn the_editor_edits_the_current_gradient_without_a_layer() {
     let mut h = super::editor_tests::editor(false);
-    let before = h.state().session.presets.gradient.stops.len();
+    let before = h.state().session.presets().gradient.stops.len();
     let doc = h.state().session.active().unwrap().doc.clone();
     let history = h.state().session.active().unwrap().history.past_len();
     super::editor_tests::add_stop(&mut h);
-    assert_eq!(h.state().session.presets.gradient.stops.len(), before + 1, "the stop went into the current gradient");
+    assert_eq!(h.state().session.presets().gradient.stops.len(), before + 1, "the stop went into the current gradient");
     assert_eq!(h.state().session.active().unwrap().doc, doc, "the document is untouched");
     assert_eq!(h.state().session.active().unwrap().history.past_len(), history, "no history step");
 }
@@ -191,4 +192,17 @@ fn the_preview_of_a_new_gradient_goes_inside_the_selected_artboard() {
     crate::canvas::tool_event(&mut app, ToolEvent::Up { x: 190.0, y: 60.0 }, mods());
     let committed = app.session.active().unwrap().active_layer;
     assert_eq!(top(&app.session.active().unwrap().doc), committed, "and so does the committed layer");
+}
+
+/// The canvas is memoized: a stop dragged in Properties previews on it while no input reaches the canvas.
+#[test]
+fn a_stop_dragged_in_a_panel_changes_the_canvas_version() {
+    let mut app = app_with_gradient("linear");
+    let layer = app.session.active().unwrap().doc.layers.first().map_or(LayerId(0), |l| l.id);
+    let before = crate::panels::region_versions::canvas(&app);
+    app.gradient.panel = Some((layer, json!({"angle": 30})));
+    let first = crate::panels::region_versions::canvas(&app);
+    assert_ne!(first, before);
+    app.gradient.panel = Some((layer, json!({"angle": 60})));
+    assert_ne!(crate::panels::region_versions::canvas(&app), first);
 }

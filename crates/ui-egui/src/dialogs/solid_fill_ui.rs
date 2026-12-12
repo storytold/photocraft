@@ -46,7 +46,7 @@ pub(crate) fn open_new(app: &mut PhotocraftApp) -> Option<DialogId> {
     let rgb = [foreground[0], foreground[1], foreground[2]];
     // A foreground picked as CMYK opens showing those inks, as its own picker does, so OK keeps
     // them even when the foreground is finer than the picker's hex (#8568).
-    let kept = app.session.tools.picked_cmyk(rgb).map(inks_model);
+    let kept = app.session.tools.picked_role_cmyk(0).map(inks_model);
     Some(color_picker_ui::open_for(app, "Color Picker (Solid Color)", Srgba::from_rgb_array(rgb), kept, PickTarget::NewSolidFill { document }))
 }
 
@@ -110,6 +110,12 @@ pub(crate) fn confirm(app: &mut PhotocraftApp, document: DocId, layer: LayerId, 
         params["cmyk"] = json!(inks);
     }
     app.run(cmds::SET, params)
+}
+
+/// What the canvas shows of the preview, for its version (`region_versions::canvas`): the open picker's colour.
+pub(crate) fn canvas_key(app: &PhotocraftApp) -> Option<color_picker_ui::ShownKey> {
+    let (dialog, _) = color_picker_ui::find(app, |t| matches!(t, PickTarget::SolidFill { .. }))?;
+    color_picker_ui::shown_key(app, dialog)
 }
 
 pub(crate) fn display_doc(app: &mut PhotocraftApp, idx: usize) -> Option<(Arc<Document>, u64)> {
