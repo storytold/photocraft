@@ -869,11 +869,13 @@ pub(crate) fn check_export_working_profile(s: &Session, id: &str, p: &Value) -> 
             let prefs = s.prefs().export.clone();
             let path =
                 p.get("path").and_then(Value::as_str).filter(|path| !path.is_empty()).map(str::to_owned).or_else(|| crate::web_cmds::quick_export_target(s));
-            let format = path.map(|path| {
-                crate::file_cmds::extension(&path).unwrap_or_else(|| {
-                    serde_json::to_value(prefs.quick_export_format).ok().and_then(|value| value.as_str().map(str::to_owned)).unwrap_or_default()
-                })
-            });
+            let preferred = || serde_json::to_value(prefs.quick_export_format).ok().and_then(|value| value.as_str().map(str::to_owned)).unwrap_or_default();
+            // A `dir` alone writes in Export Preferences' format.
+            let dir = p.get("dir").and_then(Value::as_str).is_some_and(|dir| !dir.is_empty());
+            let format = match path {
+                Some(path) => Some(crate::file_cmds::extension(&path).unwrap_or_else(preferred)),
+                None => dir.then(preferred),
+            };
             !prefs.convert_to_srgb && format.as_deref() == Some("webp")
         }
         _ => false,

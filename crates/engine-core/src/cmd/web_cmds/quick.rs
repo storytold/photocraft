@@ -39,26 +39,105 @@ fn quick_export_ext(s: &Session) -> String {
 pub fn quick_export_target(s: &Session) -> Option<String> {
     let same = s.prefs().export.quick_export_location == crate::prefs::ExportLocation::SameFolder;
     let dp = s.active()?.path.as_deref().filter(|_| same)?;
-    let dir = std::path::Path::new(dp).parent().map(|d| d.to_string_lossy().into_owned()).unwrap_or_default();
-    Some(join(&dir, &format!("{}.{}", stem(dp), quick_export_ext(s))))
+    Some(join(&parent_dir(dp), &format!("{}.{}", stem(dp), quick_export_ext(s))))
 }
 
-/// Whether [`quick_export_target`] is the active document's own file (a document opened from
-/// `photo.png` and exported as PNG), which Quick Export must not replace without asking (#6599).
+/// Whether Quick Export with no `path` would write over the active document's own file (a
+/// document opened from `photo.png` and exported as PNG), which it must not do without asking
+/// (#6599). With artboards, whether any board's file would.
 pub fn quick_export_target_is_own_file(s: &Session) -> bool {
-    let own = s.active().and_then(|d| d.path.as_deref());
-    quick_export_target(s).zip(own).is_some_and(|(target, own)| crate::file_cmds::same_file(&target, own))
+    let Some((d, target)) = s.active().zip(quick_export_target(s)) else { return false };
+    let Some(own) = d.path.as_deref() else { return false };
+    if !d.doc.has_artboards() {
+        return crate::file_cmds::same_file(&target, own);
+    }
+    let dir = parent_dir(&target);
+    board_file_names(&d.doc, &quick_export_ext(s)).iter().any(|name| crate::file_cmds::same_file(join(&dir, name), own))
+}
+
+/// The folder part of `path` ("" for a bare file name).
+fn parent_dir(path: &str) -> String {
+    std::path::Path::new(path).parent().map(|d| d.to_string_lossy().into_owned()).unwrap_or_default()
+}
+
+/// The artboards Quick Export writes, top of the Layers panel first, as Artboards to Files does.
+fn quick_boards(doc: &photocraft_doc::Document) -> Vec<photocraft_doc::LayerId> {
+    doc.artboards().into_iter().rev().map(|b| b.0).collect()
+}
+
+/// One `<artboard name>.<ext>` per board of [`quick_boards`]: the reference application names
+/// each Quick Export file after its artboard. Characters a file name can't hold become `_`; a
+/// name an earlier board already took, ignoring case, gets the first free `-2`, `-3`…
+fn board_file_names(doc: &photocraft_doc::Document, ext: &str) -> Vec<String> {
+    let key = |stem: &str| stem.to_lowercase().to_uppercase();
+    let stems: Vec<String> = quick_boards(doc).iter().map(|id| crate::file_cmds::sanitize(doc.layer(*id).map_or("", |l| l.name.as_str()))).collect();
+    let mut taken: std::collections::HashSet<String> = stems.iter().map(|s| key(s)).collect();
+    let mut seen = std::collections::HashSet::new();
+    stems
+        .into_iter()
+        .map(|stem| {
+            if seen.insert(key(&stem)) {
+                return format!("{stem}.{ext}");
+            }
+            let mut n = 2u64;
+            loop {
+                let candidate = format!("{stem}-{n}");
+                if taken.insert(key(&candidate)) {
+                    break format!("{candidate}.{ext}");
+                }
+                n = n.saturating_add(1);
+            }
+        })
+        .collect()
+}
+
+/// The format a Quick Export file at `path` is written in: its extension when it has one (the
+/// name typed in the save dialog wins over Export Preferences' format, #8519), else `fmt`.
+fn format_of(path: &str, fmt: String, cmd: &str) -> Result<String> {
+    // Quick Export as PNG renamed to `photo.jpeg` must write a JPEG, not PNG bytes upload checks refuse.
+    match crate::file_cmds::extension(path).as_deref() {
+        None => Ok(fmt),
+        Some("jpg" | "jpeg") => Ok("jpg".into()),
+        Some(e @ ("png" | "gif" | "webp" | "exr")) => Ok(e.into()),
+        Some(e) => Err(bad(cmd, format!("Quick Export writes PNG, JPEG, GIF, WebP or EXR, not .{e}; use Export As"))),
+    }
+}
+
+/// A non-empty string parameter, or an error when `key` is there but not a string.
+fn opt_str(p: &Value, key: &str, cmd: &str) -> Result<Option<String>> {
+    match p.get(key) {
+        None | Some(Value::Null) => Ok(None),
+        Some(Value::String(v)) => Ok(Some(v.clone()).filter(|v| !v.is_empty())),
+        Some(v) => Err(bad(cmd, format!("`{key}` must be a string, not {v}"))),
+    }
 }
 
 /// File › Export › Quick Export as <format>: the format, quality, metadata, colour space and
-/// location from Export Preferences. `path` overrides the location ("ask" needs one).
+/// location from Export Preferences. `path` overrides the location ("ask" needs one), `dir`
+/// writes `<document name>.<format>` into a folder. A document with artboards is written as one
+/// file per artboard (#12902), each at its board's size and named after it, into `dir`, else
+/// the folder of `path` (whose extension picks the format), else the document's folder.
 pub(super) fn quick_export(s: &mut Session, p: &Value) -> Result<Value> {
     let cmd = "file.export.quickExport";
-    let prefs = s.prefs().export.clone();
     let fmt = quick_export_ext(s);
-    let path = match p.get("path").and_then(Value::as_str).filter(|v| !v.is_empty()) {
-        Some(v) => v.to_string(),
-        None => {
+    let (path, dir) = (opt_str(p, "path", cmd)?, opt_str(p, "dir", cmd)?);
+    let d = s.active().ok_or(EngineError::NoDocument)?;
+    if d.doc.has_artboards() {
+        return quick_export_artboards(s, path, dir, fmt);
+    }
+    // A name Quick Export derived (from `dir` or the document's location) isn't one the user typed.
+    let derived = path.is_none();
+    let path = match (path, dir) {
+        (Some(v), _) => v,
+        (None, Some(dir)) => {
+            let target = join(&dir, &format!("{}.{fmt}", stem(&d.doc.name)));
+            // A name the user didn't type never replaces the document's own file (#6599).
+            if d.path.as_deref().is_some_and(|own| crate::file_cmds::same_file(&target, own)) {
+                return Err(bad(cmd, format!("the export would replace the document's own file {target}; give a `path`")));
+            }
+            target
+        }
+        (None, None) => {
             let Some(target) = quick_export_target(s) else {
                 return Err(bad(cmd, "missing `path` (Export Preferences › Location is \"ask\", or the document was never saved)"));
             };
@@ -69,23 +148,104 @@ pub(super) fn quick_export(s: &mut Session, p: &Value) -> Result<Value> {
             target
         }
     };
-    // The name typed in the save dialog wins over Export Preferences' format: Quick Export as PNG
-    // renamed to `photo.jpeg` must write a JPEG, not PNG bytes upload checks refuse (#8519).
-    let fmt = match crate::file_cmds::extension(&path).as_deref() {
-        None => fmt,
-        Some("jpg" | "jpeg") => "jpg".into(),
-        Some(e @ ("png" | "gif" | "webp" | "exr")) => e.into(),
-        Some(e) => return Err(bad(cmd, format!("Quick Export writes PNG, JPEG, GIF, WebP or EXR, not .{e}; use Export As"))),
+    let fmt = format_of(&path, fmt, cmd)?;
+    let doc = d.doc.clone();
+    // A link planted at a derived name is replaced, never written through, as for a board's file.
+    let r = write_quick(s, &doc, &fmt, &path, derived)?;
+    crate::automate_cmds::fire_event(s, "export");
+    Ok(r)
+}
+
+/// [`quick_export`] of a document with artboards: one file per board, every board built before
+/// the first file is written.
+fn quick_export_artboards(s: &mut Session, path: Option<String>, dir: Option<String>, fmt: String) -> Result<Value> {
+    let cmd = "file.export.quickExport";
+    let (dir, fmt) = match (dir, path) {
+        (Some(dir), path) => {
+            let fmt = match path {
+                Some(path) => format_of(&path, fmt, cmd)?,
+                None => fmt,
+            };
+            (dir, fmt)
+        }
+        (None, Some(path)) => (parent_dir(&path), format_of(&path, fmt, cmd)?),
+        (None, None) => {
+            let Some(target) = quick_export_target(s) else {
+                return Err(bad(cmd, "missing `dir` (Export Preferences › Location is \"ask\", or the document was never saved)"));
+            };
+            (parent_dir(&target), fmt)
+        }
     };
     let d = s.active().ok_or(EngineError::NoDocument)?;
     let doc = d.doc.clone();
+    let own = d.path.clone();
+    let names = board_file_names(&doc, &fmt);
+    // Every name is checked before anything is written, as Layers to Files does.
+    if let Some(name) = names.iter().find(|name| name.len() > MAX_FILE_NAME_BYTES) {
+        return Err(bad(
+            cmd,
+            format!("the file name \"{name}\" is {} bytes, more than the {MAX_FILE_NAME_BYTES} a file name can hold; rename the artboard", name.len()),
+        ));
+    }
+    let guard = crate::artboard_cmds::ScratchGuard::new(&doc)?;
+    let mut boards = Vec::new();
+    for (id, name) in quick_boards(&doc).into_iter().zip(names) {
+        let Some(one) = crate::artboard_cmds::artboard_document(&doc, id)? else { continue };
+        let path = join(&dir, &name);
+        // The board names are not names the user typed: a board's file never replaces the
+        // document's own file (#6599).
+        if own.as_deref().is_some_and(|own| crate::file_cmds::same_file(&path, own)) {
+            return Err(bad(cmd, format!("the export would replace the document's own file {path}; give a `dir`")));
+        }
+        boards.push((one, path));
+    }
+    guard.check()?;
+    let mut files = Vec::new();
+    let mut bytes = 0u64;
+    let mut warnings = Vec::new();
+    for (one, path) in &boards {
+        // A board that can't be written ends the export; the error names the files already
+        // written, so a partial export is never reported as nothing.
+        let r = write_quick(s, one, &fmt, path, true).map_err(|e| {
+            let written = if files.is_empty() { "none".to_string() } else { files.join(", ") };
+            other(format!("{e}; already written: {written}"))
+        })?;
+        bytes = bytes.saturating_add(r["bytes"].as_u64().unwrap_or(0));
+        let file = crate::file_cmds::file_name(path);
+        warnings.extend(r["warnings"].as_array().into_iter().flatten().filter_map(Value::as_str).map(|w| format!("{file}: {w}")));
+        files.push(path.clone());
+    }
+    crate::automate_cmds::fire_event(s, "export");
+    Ok(json!({"path": files.first(), "dir": dir, "files": files, "format": fmt, "bytes": bytes, "warnings": warnings}))
+}
+
+/// The longest file name, in bytes, that common file systems (ext4, APFS, NTFS) take.
+const MAX_FILE_NAME_BYTES: usize = 255;
+
+/// Writes `bytes` to `path`. With `no_follow` a link at `path` is replaced by the file, never
+/// written through (the plain writer follows links), so a generated name can't carry the export
+/// out of the chosen folder; a write that fails leaves the link as it was.
+fn write_out(path: &str, bytes: &[u8], no_follow: bool) -> Result<()> {
+    #[cfg(not(target_arch = "wasm32"))]
+    if no_follow {
+        return photocraft_format::atomic_write_no_follow(std::path::Path::new(path), bytes).map_err(|e| other(format!("{path}: {e}")));
+    }
+    #[cfg(target_arch = "wasm32")]
+    let _ = no_follow;
+    write_file(path, bytes)
+}
+
+/// Writes `doc` to `path` as Quick Export's `fmt` with Export Preferences' settings; `no_follow`
+/// as for [`write_out`].
+fn write_quick(s: &Session, doc: &photocraft_doc::Document, fmt: &str, path: &str, no_follow: bool) -> Result<Value> {
+    let cmd = "file.export.quickExport";
+    let prefs = s.prefs().export.clone();
     if fmt == "exr" {
         // EXR keeps floating-point scene values. The ordinary exporter converts to linear
         // light; the web/sRGB pipeline would instead clamp HDR and negative values.
         let opts = photocraft_io::ExportOptions { xmp: photocraft_io::XmpEmbed::None, ..Default::default() };
-        let out = photocraft_io::export(&doc, "exr", &opts).map_err(other)?;
-        write_file(&path, &out.bytes)?;
-        crate::automate_cmds::fire_event(s, "export");
+        let out = photocraft_io::export(doc, "exr", &opts).map_err(other)?;
+        write_out(path, &out.bytes, no_follow)?;
         return Ok(json!({"path": path, "format": fmt, "bytes": out.bytes.len(), "warnings": out.warnings}));
     }
     let metadata = serde_json::to_value(prefs.metadata).ok().and_then(|v| v.as_str().map(str::to_string)).unwrap_or_default();
@@ -104,7 +264,7 @@ pub(super) fn quick_export(s: &mut Session, p: &Value) -> Result<Value> {
     // PNG › Transparency off writes an opaque PNG over the white matte; JPG and GIF keep theirs.
     o.insert("transparency".into(), json!(fmt != "png" || prefs.png_transparency));
     o.insert("matte".into(), json!("#ffffff"));
-    match fmt.as_str() {
+    match fmt {
         "jpg" => {
             o.insert("format".into(), json!("jpeg"));
             o.insert("quality".into(), json!(prefs.jpeg_quality.min(100)));
@@ -120,19 +280,19 @@ pub(super) fn quick_export(s: &mut Session, p: &Value) -> Result<Value> {
             // 0–12 save scale: invert that mapping so the codec receives the chosen 1–100.
             // Keeping quality absent preserves the historical lossless Quick Export behavior.
             let st = WebSettings::from_params(&Value::Object(o.clone()), cmd)?;
-            let (mut wdoc, _, _) = web_document(&doc, &json!({}), &st)?;
+            let (mut wdoc, _, _) = web_document(doc, &json!({}), &st)?;
             if !st.convert_to_srgb && doc.icc_profile.is_none() && doc.mode == photocraft_doc::ColorMode::Rgb {
                 // The regular WebP writer embeds ICC by default; do not let it guess sRGB.
                 wdoc.icc_profile = Some(crate::color_cmds::export_working_profile(s, doc.mode)?.to_bytes());
             }
             // The regular exporter embeds the document's XMP and EXIF as they are: give it only
             // what the metadata choice keeps, as the Save for Web formats get.
-            wdoc.metadata.xmp = web_xmp(&doc, st.metadata).map(std::sync::Arc::from);
-            wdoc.metadata.exif = web_exif(&doc, st.metadata).map(|e| std::sync::Arc::new(e.to_vec()));
+            wdoc.metadata.xmp = web_xmp(doc, st.metadata).map(std::sync::Arc::from);
+            wdoc.metadata.exif = web_exif(doc, st.metadata).map(|e| std::sync::Arc::new(e.to_vec()));
             let quality = if prefs.webp_lossless { None } else { Some((f64::from(prefs.webp_quality.clamp(1, 100)) - 1.0) * 12.0 / 99.0) };
-            let warnings = crate::file_cmds::save_doc(&wdoc, &path, quality)?;
-            crate::automate_cmds::fire_event(s, "export");
-            return Ok(json!({"path": path, "format": fmt, "warnings": warnings}));
+            let (bytes, warnings) = crate::file_cmds::encode(&wdoc, path, quality)?;
+            write_out(path, &bytes, no_follow)?;
+            return Ok(json!({"path": path, "format": fmt, "bytes": bytes.len(), "warnings": warnings}));
         }
         _ => {
             o.insert("format".into(), json!("png24"));
@@ -140,7 +300,7 @@ pub(super) fn quick_export(s: &mut Session, p: &Value) -> Result<Value> {
     }
     let q = Value::Object(o);
     let st = WebSettings::from_params(&q, cmd)?;
-    let (wdoc, _, _) = web_document(&doc, &json!({}), &st)?;
+    let (wdoc, _, _) = web_document(doc, &json!({}), &st)?;
     let mut buf = photocraft_compose::flatten(&wdoc);
     // Tagged documents use web_document's ICC conversion. For untagged linear RGB,
     // PNG encodes straight channels and JPEG applies its matte before encoding.
@@ -163,8 +323,8 @@ pub(super) fn quick_export(s: &mut Session, p: &Value) -> Result<Value> {
             *b = photocraft_color::convert::linear_to_srgb(*b);
         }
     }
-    let xmp = web_xmp(&doc, st.metadata);
-    let exif = web_exif(&doc, st.metadata);
+    let xmp = web_xmp(doc, st.metadata);
+    let exif = web_exif(doc, st.metadata);
     let opt = optimize_for_output(
         &buf.px,
         wdoc.size.width as usize,
@@ -177,14 +337,17 @@ pub(super) fn quick_export(s: &mut Session, p: &Value) -> Result<Value> {
         false,
         WebOutput::QuickExport { linear_jpeg_input: encode_linear_rgb },
     )?;
-    write_file(&path, &opt.bytes)?;
-    crate::automate_cmds::fire_event(s, "export");
+    write_out(path, &opt.bytes, no_follow)?;
     Ok(json!({"path": path, "format": fmt, "bytes": opt.bytes.len(), "warnings": web_warnings(&st, exif, wdoc.resolution_dpi)}))
 }
 
 #[cfg(test)]
 #[path = "quick_export_32bit_tests.rs"]
 mod quick_export_32bit_tests;
+
+#[cfg(test)]
+#[path = "quick_export_artboards_tests.rs"]
+mod quick_export_artboards_tests;
 
 #[cfg(test)]
 #[path = "quick_png_phys_tests.rs"]

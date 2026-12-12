@@ -1478,6 +1478,16 @@ pub fn quick_export_png(app: &mut PhotocraftApp) -> Result<Value, String> {
             return quick_export(app, json!({}));
         }
         let st = app.session.active().ok_or("no document")?;
+        // A document with artboards is written one file per board, named after it: ask for a
+        // folder, as the reference application does (#12902).
+        #[cfg(not(target_arch = "wasm32"))]
+        if st.doc.has_artboards() {
+            let doc = st.doc.id;
+            return app.pick_export_folder(move |app, dir| {
+                app.refocus(doc)?;
+                quick_export(app, json!({"dir": dir}))
+            });
+        }
         let stem = st.doc.name.rsplit_once('.').map_or(st.doc.name.as_str(), |(a, _)| a);
         let (suggested, doc) = (format!("{stem}.{fmt}"), st.doc.id);
         return app.pick_export(&suggested, move |app, path| {
@@ -1495,6 +1505,12 @@ pub fn quick_export_png(app: &mut PhotocraftApp) -> Result<Value, String> {
 /// Runs Quick Export with `p` (an explicit `path`, or none for the document's folder).
 fn quick_export(app: &mut PhotocraftApp, p: Value) -> Result<Value, String> {
     let r = app.run("file.export.quickExport", p)?;
+    if let Some(files) = r["files"].as_array() {
+        // One file per artboard.
+        let n = u64::try_from(files.len()).unwrap_or(u64::MAX);
+        app.ui.status = crate::i18n::trn(crate::i18n::current(), n, "Exported {n} file", "Exported {n} files");
+        return Ok(r);
+    }
     let template = "Exported {path}";
     app.ui.status = crate::i18n::fmt(tl!(template), &[("path", r["path"].as_str().unwrap_or_default())]);
     Ok(r)
@@ -1545,6 +1561,8 @@ mod jpg_quality_tests;
 mod jpg_quality_ui_tests;
 #[cfg(test)]
 mod layer_name_sanitise_tests;
+#[cfg(test)]
+mod quick_export_artboards_tests;
 
 #[cfg(all(test, unix))]
 mod batch_name_tests {
