@@ -2677,6 +2677,23 @@ fn a_paragraphs_preview_keeps_letters_outside_its_text_box() {
     assert_eq!(pv.texture_rect, Some(texture), "back in the box, the letters outside it are shown again");
 }
 
+/// An emptied paragraph keeps its text box but has nothing Free Transform can move: the Move
+/// tool shows no controls for it, as `begin` refuses it.
+#[test]
+fn an_emptied_paragraph_shows_no_transform_controls() {
+    let mut app = PhotocraftApp::new(photocraft_engine::Session::new(), crate::Services::default());
+    app.session.execute("file.new", json!({"width": 600, "height": 400})).unwrap();
+    app.sync_views();
+    let id = app.run("type.create", json!({"text": "gjpqy", "size": 60, "x": 100, "y": 150, "box": [100, 100, 500, 60]})).unwrap()["layer"].as_u64().unwrap();
+    app.ui.tool = crate::state::Tool::Move;
+    app.ui.tool_options.move_show_transform = true;
+    assert!(crate::canvas::transform_controls::frame(&app).is_some(), "the paragraph shows its box");
+    app.run("type.edit", json!({"layer": id, "text": ""})).unwrap();
+    let ctx = app.ctx().clone();
+    assert!(begin(&mut app, &ctx).is_err(), "Free Transform refuses the emptied paragraph");
+    assert!(crate::canvas::transform_controls::frame(&app).is_none(), "so the Move tool shows no controls for it");
+}
+
 #[cfg(test)]
 #[path = "warp_type_defaults_tests.rs"]
 mod warp_type_defaults_tests;

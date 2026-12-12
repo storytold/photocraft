@@ -104,6 +104,12 @@ fn framed(app: &PhotocraftApp, pressed: bool) -> Option<kurbo::Rect> {
     let st = app.session.active()?;
     let layers = framed_layers(app, pressed);
     // The frame the session opens on (`transform_tool::begin`), so a paragraph's controls start on its text box.
+    // A lone layer with nothing to move (an emptied paragraph keeps its text box) shows none: `begin` refuses it.
+    if let [l] = layers.as_slice()
+        && photocraft_engine::transform_cmds::transform_frame(&st.doc, l).is_empty()
+    {
+        return None;
+    }
     let ids: Vec<_> = layers.iter().map(|l| l.id).collect();
     let b = photocraft_engine::transform_cmds::transform_frame_of(&st.doc, &ids);
     if b.is_empty() {
