@@ -613,6 +613,16 @@ fn tool_hint(app: &PhotocraftApp, ui: &mut egui::Ui, has_document: bool) {
             [Some(hint), None]
         }
         crate::state::Tool::Gradient => crate::gradient_ui::tool::info_hint(pointer::mods(ui.ctx())),
+        crate::state::Tool::RotateView if hover_pixel(app).is_some() => {
+            let hint = if mods.alt || mods.ctrl || mods.cmd {
+                None
+            } else if cfg!(target_os = "macos") {
+                Some(tl!("Drag to turn the view in the direction you move.  Hold Option or Command for more options."))
+            } else {
+                Some(tl!("Drag to turn the view in the direction you move.  Hold Alt or Ctrl for more options."))
+            };
+            [hint, None]
+        }
         crate::state::Tool::Brush if !mods.shift && crate::canvas::cursor_policy::alt_samples(crate::state::Tool::Brush, mods) && !mods.cmd => {
             [Some(temporary_eyedropper_hint()), None]
         }
@@ -672,6 +682,10 @@ fn polygon_lasso_hint() -> &'static str {
         tl!("Click to place the selection's points; Shift, Alt and Ctrl add options.")
     }
 }
+
+#[cfg(test)]
+#[path = "../info_rotate_view_hint_tests.rs"]
+mod info_rotate_view_hint_tests;
 
 #[cfg(test)]
 #[path = "../info_tool_hint_tests.rs"]
