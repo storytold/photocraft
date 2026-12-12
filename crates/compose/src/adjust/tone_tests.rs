@@ -699,6 +699,130 @@ fn near(got: [f32; 3], want: [f32; 3], tol: f32) -> bool {
     got.iter().zip(want).all(|(g, w)| (g - w).abs() <= tol)
 }
 
+/// Hue/Saturation in a Lab document works on the stored L, a and b (#9186): pixels of the
+/// photoshop corpus's lab8 hue-saturation.psd (Hue +40, Saturation +25, Lightness -10), as
+/// (L, a, b) before and in the reference application's merged image, several outside the display
+/// gamut. Screen RGB Hue/Saturation misses them by tens of units.
+#[test]
+fn lab_hue_saturation_follows_the_reference_on_stored_values() {
+    let adj = Adjustment::HueSaturation { hue: 40.0, saturation: 25.0, lightness: -10.0, colorize: false, ranges: HueRange::defaults(), inactive: None };
+    let op = lab_stored_op(&adj, Some(SampleType::U8)).expect("a Lab document evaluates Hue/Saturation on L, a and b");
+    for (before, want) in [
+        ([67.8, 46.0, 75.0], [61.2, -26.0, 100.0]),
+        ([92.2, -6.0, 90.0], [83.1, -113.0, 120.0]),
+        ([88.6, -70.0, 37.0], [80.0, -93.0, -32.0]),
+        ([53.3, 8.0, -72.0], [48.2, 94.0, -96.0]),
+        ([55.7, 84.0, 6.0], [50.2, 112.0, 106.0]),
+    ] {
+        let mut ch = [before[0] / 100.0, (before[1] + 128.0) / 255.0, (before[2] + 128.0) / 255.0];
+        op(&mut ch);
+        let got = [ch[0] * 100.0, ch[1] * 255.0 - 128.0, ch[2] * 255.0 - 128.0];
+        // Within a level of L and two and a half of a and b (the file holds 8-bit values).
+        assert!((got[0] - want[0]).abs() <= 0.4 && near([0.0, got[1], got[2]], [0.0, want[1], want[2]], 2.5), "{before:?}: {got:?} vs {want:?}");
+    }
+}
+
+/// Hue alone in a Lab document keeps a colour's L, on the display path too (#9186).
+#[test]
+fn lab_hue_keeps_lightness() {
+    let adj = Adjustment::HueSaturation { hue: 40.0, saturation: 0.0, lightness: 0.0, colorize: false, ranges: HueRange::defaults(), inactive: None };
+    for c in [lab(60.0, 30.0, 20.0), lab(45.0, -25.0, 30.0), lab(70.0, 10.0, -35.0)] {
+        let before = srgb_to_lab(c);
+        let after = in_lab(&adj, c);
+        let turn = (after[2].atan2(after[1]) - before[2].atan2(before[1])).to_degrees().rem_euclid(360.0);
+        assert!((after[0] - before[0]).abs() < 0.5, "{before:?} -> {after:?}: L moved");
+        assert!((20.0..60.0).contains(&turn), "{before:?} -> {after:?}: the hue turned {turn} degrees");
+    }
+}
+
+/// Hue/Saturation in a 32-bit Lab document keeps highlights above 1 (an earlier Exposure's).
+#[test]
+fn lab_hue_saturation_keeps_32_bit_highlights() {
+    let run_l = |hue: f32, lightness: f32, c: [f32; 3]| {
+        let adj = Adjustment::HueSaturation { hue, saturation: 0.0, lightness, colorize: false, ranges: HueRange::defaults(), inactive: None };
+        let mut b = Buffer::filled(crate::Rect::new(0, 0, 1, 1), [c[0], c[1], c[2], 1.0]);
+        apply_in(&adj, &mut b, Transfer::Srgb, Some(SampleType::F32), ColorMode::Lab);
+        [b.px[0][0], b.px[0][1], b.px[0][2]]
+    };
+    let run = |hue: f32, c: [f32; 3]| run_l(hue, 0.0, c);
+    let grey = [2.0; 3];
+    assert!(near(run(0.0, grey), grey, 1e-4), "neutral settings moved {grey:?} to {:?}", run(0.0, grey));
+    let warm = [2.0, 1.6, 1.4];
+    assert!(near(run(0.0, warm), warm, 1e-3), "neutral settings moved {warm:?} to {:?}", run(0.0, warm));
+    let turned = run(40.0, warm);
+    assert!(turned.iter().any(|v| *v > 1.0), "a hue turn cut {warm:?} to {turned:?}");
+    assert!(!near(turned, warm, 0.05), "a hue turn left {warm:?} at {turned:?}");
+    // Lightness -100 takes L to 0, so a highlight above 1 goes black like one below it.
+    let dark = run_l(0.0, -100.0, grey);
+    assert!(dark.iter().all(|v| v.abs() < 0.01), "Lightness -100 left {grey:?} at {dark:?}");
+}
+
+#[test]
+fn lab_hue_saturation_lightness_keeps_32_bit_l_above_1() {
+    let run = |l: f32, lightness: f32| {
+        let mut ch = [l, 0.5, 0.5];
+        lab_hue_saturation(&mut ch, 0.0, 0.0, lightness, None);
+        ch[0]
+    };
+    // Lowering scales L, so a small cut keeps most of the range above 1.
+    assert!(run(1.5, -0.01) > 1.4, "Lightness -1 took L 1.5 to {}", run(1.5, -0.01));
+    assert!(run(1.5, -0.5) < 1.5, "Lightness -50 left L 1.5 at {}", run(1.5, -0.5));
+    // Raising moves L towards 100, never back down from above it.
+    assert!(run(1.5, 0.5) >= 1.5, "Lightness +50 took L 1.5 to {}", run(1.5, 0.5));
+    assert!(run(0.5, 0.5) > 0.5);
+}
+
+#[test]
+fn lab_hue_saturation_range_lightness_leaves_greys_alone() {
+    // Every range at Lightness -50: a colour without chroma has no hue, so none applies.
+    let mut ranges = HueRange::defaults();
+    for r in &mut ranges {
+        r.lightness = -50.0;
+    }
+    let table = hue_range_tables(&ranges);
+    let neutral = 128.0 / 255.0;
+    // Exactly neutral and with the float noise a round trip through RGB leaves behind.
+    for (da, db) in [(0.0, 0.0), (-0.0002, 0.00005), (0.0002, -0.0002)] {
+        let mut ch = [0.5, neutral + da / 255.0, neutral + db / 255.0];
+        lab_hue_saturation(&mut ch, 0.0, 0.0, 0.0, Some(&table));
+        assert_eq!(ch[0], 0.5, "a grey with a, b = {da}, {db} changed L");
+    }
+    // A coloured pixel still follows its range.
+    let mut red = [0.5, (60.0 + 128.0) / 255.0, (30.0 + 128.0) / 255.0];
+    lab_hue_saturation(&mut red, 0.0, 0.0, 0.0, Some(&table));
+    assert!(red[0] < 0.5, "a red kept L at {}", red[0]);
+}
+
+/// A colour range in a Lab document is looked up where the colour sits on the RGB hue wheel: the
+/// display primaries and secondaries are each darkened by their own range alone (#9186).
+#[test]
+fn lab_hue_saturation_ranges_hit_the_colours_they_are_named_for() {
+    // Reds, yellows, greens, cyans, blues, magentas.
+    let colours = [[1.0, 0.0, 0.0], [1.0, 1.0, 0.0], [0.0, 1.0, 0.0], [0.0, 1.0, 1.0], [0.0, 0.0, 1.0], [1.0, 0.0, 1.0]];
+    for (named, colour) in colours.into_iter().enumerate() {
+        let [l, a, b] = srgb_to_lab(colour);
+        for edited in 0..6 {
+            let mut ranges = HueRange::defaults();
+            ranges[edited].lightness = -50.0;
+            let table = hue_range_tables(&ranges);
+            let mut ch = [l / 100.0, (a + 128.0) / 255.0, (b + 128.0) / 255.0];
+            lab_hue_saturation(&mut ch, 0.0, 0.0, 0.0, Some(&table));
+            let darkened = ch[0] < l / 100.0 - 0.01;
+            assert_eq!(darkened, edited == named, "range {edited} on colour {named} ({colour:?}): L {} -> {}", l / 100.0, ch[0]);
+        }
+    }
+}
+
+#[test]
+fn lab_hue_saturation_lightness_alone_keeps_out_of_range_chroma() {
+    // a = 200, beyond the stored -128..127 range a 32-bit document can still hold.
+    let ab = [(200.0 + 128.0) / 255.0, (-150.0 + 128.0) / 255.0];
+    let mut ch = [0.5, ab[0], ab[1]];
+    lab_hue_saturation(&mut ch, 0.0, 0.0, -0.1, None);
+    assert!(ch[0] < 0.5, "Lightness -10 left L at {}", ch[0]);
+    assert_eq!([ch[1], ch[2]], ab, "a Lightness-only edit moved a and b");
+}
+
 #[test]
 fn lab_invert_flips_l_a_and_b() {
     let got = in_lab(&Adjustment::Invert, lab(30.0, 12.0, -18.0));
