@@ -65,6 +65,14 @@ fn an_unselected_saved_path_is_no_target() {
 }
 
 #[test]
+fn vertical_type_keeps_point_text_on_a_selected_saved_path() {
+    let mut app = app_with_saved_path();
+    app.ui.tool = crate::state::Tool::VerticalType;
+    assert_eq!(path_target(&app, 400.0, 300.0), None);
+    assert_eq!(click(&mut app, 400.0, 300.0), TextShape::Point);
+}
+
+#[test]
 fn a_hidden_work_paths_outline_makes_point_text() {
     let mut app = app_with_saved_path();
     app.ui.selected_path = None;

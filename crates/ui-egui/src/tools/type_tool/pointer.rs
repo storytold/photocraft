@@ -145,8 +145,14 @@ pub(crate) fn path_target(app: &PhotocraftApp, x: f64, y: f64) -> Option<PathCli
     }
     let shape_path = crate::vector_ui::active_shape_path(app);
     let doc = &app.session.active()?.doc;
+    // Only the horizontal Type tool starts type on a path: vertical type on a path is not laid
+    // out yet.
+    let vertical = app.ui.tool.is_vertical_type();
     let selected = match app.ui.selected_path.as_deref() {
         Some("work") => doc.work_path.as_ref().map(|w| (w, PathSource::Work)),
+        // The vertical type tools on a saved path are not measured yet (#12704): they keep
+        // making point text there.
+        Some(_) if vertical => None,
         Some(name) => doc.paths.iter().find(|n| n.name == name).map(|n| (&n.path, PathSource::Saved(name.to_owned()))),
         None => None,
     };
@@ -157,9 +163,6 @@ pub(crate) fn path_target(app: &PhotocraftApp, x: f64, y: f64) -> Option<PathCli
     const MAX_TARGET_KNOTS: usize = photocraft_text::area::MAX_AREA_KNOTS;
     let small = |path: &photocraft_doc::vector::Path| path.subpaths.iter().map(|s| s.knots.len()).fold(0usize, usize::saturating_add) <= MAX_TARGET_KNOTS;
     let tol = 6.0 / app.point_zoom().max(0.01) as f64;
-    // Only the horizontal Type tool starts type on a path: vertical type on a path is not laid
-    // out yet.
-    let vertical = app.ui.tool.is_vertical_type();
     let outline = |path: &photocraft_doc::vector::Path, source: &PathSource| {
         let on_path = |sp: usize, k: usize, t: f64| {
             // Type on a path needs a segment to run along (`type.attachToPath` rejects one anchor).
