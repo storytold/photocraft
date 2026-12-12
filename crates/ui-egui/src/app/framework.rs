@@ -752,7 +752,11 @@ fn run_tool(app: &mut PhotocraftApp, _ctx: &egui::Context, command: &CommandRef)
     let Some(command) = crate::panels::tool_commands::ToolCommand::from_ref(command) else {
         return false;
     };
-    crate::tool_memory::select(app, crate::panels::tool_commands::tool_of(command));
+    let tool = crate::panels::tool_commands::tool_of(command);
+    // The toolbar click that asked "Crop the image?" (#11969) queued this command: the answer switches.
+    if !crate::perspective_crop_ui::holds(app, tool) {
+        crate::tool_memory::select(app, tool);
+    }
     true
 }
 

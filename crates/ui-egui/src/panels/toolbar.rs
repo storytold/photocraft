@@ -443,6 +443,15 @@ fn measure_now(app: &mut PhotocraftApp, ui: &egui::Ui, width: f32) -> f32 {
     rail(&slots, &extras, &current, &remembered, opens, show_more).measure_rail(ui, width, |ui, at| footer(app, ui, at, true)).y
 }
 
+/// Whether `tool` is the one its slot's button shows: the current tool when the slot holds it, else the slot's
+/// remembered tool, else its first. A click on the button selects it; a flyout row can pick any other tool of the slot.
+fn is_shown(slots: &[ToolSlot<Tool>], extras: &ToolSlot<Tool>, current: &Tool, remembered: &LastUsed<Tool>, tool: Tool) -> bool {
+    let Some(slot) = slots.iter().chain(std::iter::once(extras)).find(|slot| slot.tools.iter().any(|held| held.id == tool)) else { return false };
+    let held = |tool: &Tool| slot.tools.iter().any(|held| held.id == *tool);
+    let shown = if held(current) { Some(*current) } else { remembered.get(slot.id).copied().filter(held).or_else(|| slot.tools.first().map(|held| held.id)) };
+    shown == Some(tool)
+}
+
 /// The tool palette: a `ToolRail` over the slots, with the colour chips and then the Quick Mask, Screen Mode and
 /// Add or generate images buttons in its footer. The Toolbar panel's group view shows it in the group's full rect; the
 /// rail takes as many tool columns as the rect's width holds.
@@ -459,12 +468,16 @@ pub fn toolbar(app: &mut PhotocraftApp, ui: &mut egui::Ui) {
     let (show_more, ..) = shown(app);
     let out = rail(&slots, &extras, &current, &remembered, opens, show_more).show_rail(ui, |ui, at| footer(app, ui, at, false));
 
-    if let Some(tool) = out.select {
+    // A click on another tool with a Perspective Crop quad pending asks "Crop the image?" first (#11969): the tool and the
+    // double click wait for the answer.
+    // Only a click on a slot's shown tool asks: a flyout's other rows keep switching at once (not measured).
+    let asked = out.select.is_some_and(|tool| is_shown(&slots, &extras, &current, &remembered, tool) && crate::perspective_crop_ui::ask_before_switch(app, tool));
+    if let Some(tool) = out.select.filter(|_| !asked) {
         crate::tool_memory::select(app, tool);
     }
     // A double click on Hand fits the image on screen, Rotate View resets its angle, and Zoom shows it at 100%; with no document open there
     // is nothing to do. The framework reports no double click after a modified click.
-    match out.double_clicked {
+    match out.double_clicked.filter(|_| !asked) {
         Some(Tool::Hand) => {
             let _ = crate::menus::invoke(app, &ctx, "view.fitOnScreen", json!({}));
         }
