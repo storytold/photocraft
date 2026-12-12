@@ -343,6 +343,34 @@ impl PhotocraftApp {
         self.pick_file_bytes_titled(extensions, None, None, then)
     }
 
+    /// [`Self::pick_file_bytes_filtered`] for a file that is never larger than `max` bytes (a preset): a larger one fails
+    /// with "<file name>: <why>" before its contents are read.
+    pub(crate) fn pick_file_bytes_limited(
+        &mut self,
+        extensions: &[&str],
+        max: u64,
+        then: impl FnOnce(&mut Self, String, Vec<u8>) -> Result<Value, String> + 'static,
+    ) -> Result<Value, String> {
+        let mut request = open_filters(PickRequest::new(PickKind::Open, "file"), extensions);
+        if let Some(dir) = last_used_dir(&self.ui.recent_files) {
+            request = request.directory(dir);
+        }
+        self.ask_file(request, move |app, picked| {
+            let (name, bytes) = match picked {
+                Picked::Paths(paths) => {
+                    let path = path_string(paths.first().ok_or(CANCELLED)?);
+                    let bytes = photocraft_format::read_file_limited(Path::new(&path), max).map_err(|e| format!("{}: {e}", display_name(&path)))?;
+                    (path, bytes)
+                }
+                picked => read_picked(picked)?,
+            };
+            if bytes.len() as u64 > max {
+                return Err(format!("{}: the file is larger than {max} bytes", display_name(&name)));
+            }
+            then(app, name, bytes)
+        })
+    }
+
     /// [`Self::pick_file_bytes_filtered`] with the picker's `title` and the filter's name (#13846).
     /// `None` keeps the system's own title and "Supported Files".
     pub(crate) fn pick_file_bytes_titled(

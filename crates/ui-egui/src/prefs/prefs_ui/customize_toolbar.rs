@@ -1056,7 +1056,7 @@ pub(crate) fn take(app: &mut PhotocraftApp, _ctx: &egui::Context) {
         Some(PresetAsk::Save) => app.pick_save(PRESET_NAME, |app, path| save_preset(app, &path)),
         // The file usually comes after this pump returns, when an error would only reach the status bar: a refused
         // file waits as the dialog's alert instead.
-        Some(PresetAsk::Load) => app.pick_file_bytes_filtered(&["tbr"], |app, _name, bytes| {
+        Some(PresetAsk::Load) => app.pick_file_bytes_limited(&["tbr"], craft_psd::tbr::MAX_BYTES as u64, |app, _name, bytes| {
             load_preset(app, &bytes).or_else(|error| match app.framework.dialogs.get_mut_by_id::<CustomizeToolbarDialog>(dialog_key()) {
                 Some(dialog) => {
                     dialog.alert = Some(error);
@@ -1133,6 +1133,10 @@ pub(super) fn save_preset(app: &mut PhotocraftApp, path: &str) -> Result<Value, 
 /// (`apply: false`). A file `edit.toolbar` refuses changes nothing in the dialog. An open letter edit ends without
 /// committing; letters edited in the dialog on tools the preset sets no letter for stay.
 pub(super) fn load_preset(app: &mut PhotocraftApp, bytes: &[u8]) -> Result<Value, String> {
+    // Refused before it is copied into base64; the command refuses the same size.
+    if bytes.len() > craft_psd::tbr::MAX_BYTES {
+        return Err(format!("could not read the toolbar preset: it is larger than {} bytes", craft_psd::tbr::MAX_BYTES));
+    }
     let data = photocraft_engine::paint::tile::b64_encode(bytes);
     let reply = app.run("edit.toolbar", json!({"loadPreset": {"data": data}, "apply": false}))?;
     let groups = |key: &str| serde_json::from_value::<Vec<Vec<String>>>(reply[key].clone()).map_err(|e| e.to_string());
