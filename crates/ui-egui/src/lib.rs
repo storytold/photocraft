@@ -980,6 +980,8 @@ mod home_chrome_tests;
 #[cfg(test)]
 mod pen_variants_tests;
 
+#[cfg(all(test, not(target_arch = "wasm32")))]
+mod adjustment_icon_define_tests;
 #[cfg(test)]
 mod color_replacement_digit_keys_tests;
 #[cfg(test)]

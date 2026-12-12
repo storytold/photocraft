@@ -2155,6 +2155,9 @@ mod brush_indexed_command_modes_tests;
 mod define_brush_mask_target_tests;
 
 #[cfg(test)]
+mod define_brush_adjustment_icon_tests;
+
+#[cfg(test)]
 #[path = "brush_indexed_threshold_opacity_tests.rs"]
 mod brush_indexed_threshold_opacity_tests;
 

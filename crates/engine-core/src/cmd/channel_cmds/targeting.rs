@@ -440,9 +440,11 @@ pub(super) fn target(s: &mut Session, t: ChannelTarget) {
     if let Some(st) = s.active_mut() {
         let colors = color_count(&st.doc);
         let n = st.doc.channels.len();
+        let icon = if t == ChannelTarget::Composite { st.active_layer } else { None };
         let v = &mut st.channel_view;
         v.target = t;
         v.selected_colors.clear();
+        v.adjustment_icon = icon;
         match t {
             // Like clicking RGB in Photoshop: the alpha overlays go away with their eyes.
             ChannelTarget::Composite => {

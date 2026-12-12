@@ -241,11 +241,13 @@ impl DocState {
     pub fn active_layer(&self) -> Option<LayerId> {
         self.inputs.active_layer
     }
-    /// Set the active layer and invalidate the held ordered selection.
+    /// Set the active layer and invalidate the held ordered selection. Another layer starts on its mask, not on an
+    /// adjustment layer's icon (#18822).
     pub fn set_active_layer(&mut self, active: Option<LayerId>) {
         if self.inputs.active_layer != active {
             self.selected_cache.0.take();
             self.inputs.active_layer = active;
+            self.channel_view.adjustment_icon = None;
         }
     }
     /// The raw selection in selection order.

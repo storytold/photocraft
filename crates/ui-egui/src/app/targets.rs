@@ -216,6 +216,14 @@ impl PhotocraftApp {
         if untarget_mask && let Some(st) = self.session.active_mut() {
             st.channel_view.target = photocraft_engine::channel_cmds::ChannelTarget::Composite;
         }
+        // Tell the engine when the adjustment layer's own icon, not its mask, is the thumbnail
+        // target: Define Brush Preset and Define Pattern read it (#18822). Written only on change.
+        let icon = self.session.active().and_then(|st| st.active_layer.filter(|_| !self.ui.mask_target && adjustment_layer_active(st)));
+        if self.session.active().is_some_and(|st| st.channel_view.adjustment_icon != icon)
+            && let Some(st) = self.session.active_mut()
+        {
+            st.channel_view.adjustment_icon = icon;
+        }
         if self.ui.filter_mask_target.is_some() && !self.filter_mask_targeted() {
             self.ui.filter_mask_target = None;
         }

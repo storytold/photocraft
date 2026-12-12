@@ -254,6 +254,8 @@ impl Session {
             return Ok(None);
         }
         let active = d.active_layer;
+        // Swapping the active layer clears the adjustment icon target; a temporary check puts it back.
+        let icon = d.channel_view.adjustment_icon;
         d.set_active_layer(Some(target));
         // The checks see the resolved id: a relative ordinal (`Frwr`, `Bckw`) would otherwise
         // resolve again from the swapped-in active layer and land one layer further.
@@ -264,6 +266,7 @@ impl Session {
         let r = self.precondition(spec, &resolved);
         if let Some(d) = self.active_mut() {
             d.set_active_layer(active);
+            d.channel_view.adjustment_icon = icon;
         }
         Ok(Some(r))
     }
