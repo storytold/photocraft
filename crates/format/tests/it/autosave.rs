@@ -34,7 +34,10 @@ fn autosave_then_recover() {
 #[test]
 fn recovery_keeps_the_source_image_count() {
     let dir = temp_dir("recovery-source-images");
-    let mut doc = rich_doc(ColorMode::Rgb, SampleType::U8);
+    let mut doc = Document::new("Animation recovery", photocraft_geom::Size::new(8, 8), ColorMode::Rgb, SampleType::U8);
+    let mut layer = photocraft_doc::Layer::raster("Pixels", doc.pixel_format());
+    layer.surface_mut().unwrap().write_pixel(3, 4, &[1.0, 0.0, 0.0, 1.0]);
+    doc.layers.push(layer);
     doc.file_encoding.source_images = Some(4);
     let saver = Autosaver::new(&dir, "gif-1");
     saver.request(Arc::new(doc), 1, Some("/work/anim.gif".into()), SaveOptions::default());
@@ -84,13 +87,16 @@ fn background_save_outcomes_report_failure_then_recovery() {
     // Not dropped on a failure: dropping joins the worker, which waits for a write in progress,
     // so a stuck write would hold the test past its own bound until nextest kills it.
     let saver = std::mem::ManuallyDrop::new(Autosaver::new(&blocked, "doc"));
-    let doc = Arc::new(rich_doc(ColorMode::Rgb, SampleType::U8));
+    let mut doc = Document::new("Autosave retry", photocraft_geom::Size::new(8, 8), ColorMode::Rgb, SampleType::U8);
+    let mut layer = photocraft_doc::Layer::raster("Pixels", doc.pixel_format());
+    layer.surface_mut().unwrap().write_pixel(3, 4, &[1.0, 0.0, 0.0, 1.0]);
+    doc.layers.push(layer);
+    let doc = Arc::new(doc);
     saver.request_checked(doc.clone(), 7, None, SaveOptions::default()).unwrap();
 
-    // The bound only turns a worker that never reports into a failure instead of a hang. A real
-    // write flushes every tile to disk and took over 30 s on a busy Windows CI runner (normally
-    // 2-3 s), so it is generous, and still under the 10 minutes after which nextest's `ci`
-    // profile kills a test.
+    // The bound turns a worker that never reports into a failure instead of a hang. Writes still
+    // flush to disk. The old rich fixture took over 30 s on a busy Windows runner, so keep the
+    // generous deadline below the nextest CI profile's 10-minute limit.
     const PATIENCE: std::time::Duration = std::time::Duration::from_secs(5 * 60);
     let receive = |saver: &Autosaver| {
         let deadline = std::time::Instant::now() + PATIENCE;
@@ -112,8 +118,9 @@ fn background_save_outcomes_report_failure_then_recovery() {
     let (revision, result) = receive(&saver);
     assert_eq!(revision, 7);
     result.unwrap();
-    assert_eq!(list_recovery(&blocked).len(), 1);
-    assert_eq!(recover(&list_recovery(&blocked)[0]).unwrap(), *doc);
+    let entries = list_recovery(&blocked);
+    assert_eq!(entries.len(), 1);
+    assert_eq!(recover(&entries[0]).unwrap(), *doc);
     drop(std::mem::ManuallyDrop::into_inner(saver));
     std::fs::remove_dir_all(root).unwrap();
 }
@@ -122,10 +129,15 @@ fn background_save_outcomes_report_failure_then_recovery() {
 fn repeated_autosaves_are_incremental_and_coalesced() {
     let dir = temp_dir("coalesce");
     let saver = Autosaver::new(&dir, "k");
-    let mut doc = rich_doc(ColorMode::Rgb, SampleType::U8);
+    let mut doc = Document::new("Coalesced autosave", photocraft_geom::Size::new(12, 8), ColorMode::Rgb, SampleType::U8);
+    let mut background = photocraft_doc::Layer::raster("Unchanged", doc.pixel_format());
+    background.surface_mut().unwrap().write_pixel(6, 3, &[0.0, 1.0, 0.0, 1.0]);
+    doc.layers.push(background);
+    let edits = photocraft_doc::Layer::raster("Edits", doc.pixel_format());
+    let edits_id = edits.id;
+    doc.layers.push(edits);
     for i in 0..5 {
-        let id = doc.layers[1].id;
-        doc.layer_mut(id).unwrap().surface_mut().unwrap().write_pixel(i, 0, &[1.0, 0.0, 0.0, 1.0]);
+        doc.layer_mut(edits_id).unwrap().surface_mut().unwrap().write_pixel(i, 0, &[1.0, 0.0, 0.0, 1.0]);
         saver.request(Arc::new(doc.clone()), i as u64, None, SaveOptions::default());
     }
     saver.flush().unwrap().unwrap();
@@ -247,7 +259,15 @@ fn recovered_entries_survive_a_second_crash_until_saved_or_closed() {
 #[test]
 fn flush_writes_every_queued_autosave_before_returning() {
     let dir = temp_dir("flush");
-    let (a, b) = (version(1, 3, ColorMode::Rgb), version(2, 5, ColorMode::Grayscale));
+    let snapshot = |id, x, mode| {
+        let mut doc = Document::new("Queued autosave", photocraft_geom::Size::new(8, 8), mode, SampleType::U8);
+        doc.id = DocId(id);
+        let mut layer = photocraft_doc::Layer::raster("Pixels", doc.pixel_format());
+        layer.surface_mut().unwrap().write_pixel(x, 0, &[1.0; 4]);
+        doc.layers.push(layer);
+        doc
+    };
+    let (a, b) = (snapshot(1, 3, ColorMode::Rgb), snapshot(2, 5, ColorMode::Grayscale));
     let mut store = RecoveryStore::new(&dir);
     store.autosave_checked(&Arc::new(a.clone()), 4, None).unwrap();
     store.autosave_checked(&Arc::new(b.clone()), 6, Some("/work/b.pcraft".into())).unwrap();
@@ -259,7 +279,7 @@ fn flush_writes_every_queued_autosave_before_returning() {
     assert_eq!(docs.len(), 2);
     assert!(docs.values().any(|d| *d == same(a.clone())) && docs.values().any(|d| *d == same(b.clone())));
     // A later autosave (trying a failed write again) starts a new worker on the same entry.
-    let newer = version(1, 4, ColorMode::Rgb);
+    let newer = snapshot(1, 4, ColorMode::Rgb);
     store.autosave_checked(&Arc::new(newer.clone()), 5, None).unwrap();
     assert_eq!(store.flush(), vec![(1, 5, Ok(()))]);
     let docs = recovered(&RecoveryStore::new(&dir));
@@ -364,13 +384,23 @@ fn sidecars_cannot_point_at_other_bundles() {
 fn failed_cleanup_after_commit_does_not_fail_the_save() {
     let dir = temp_dir("cleanup-best-effort").join("doc.pcraft");
     std::fs::create_dir_all(&dir).unwrap();
-    let doc = rich_doc(ColorMode::Rgb, SampleType::U8);
+    let mut doc = Document::new("Cleanup", photocraft_geom::Size::new(8, 8), ColorMode::Rgb, SampleType::U8);
+    let mut layer = photocraft_doc::Layer::raster("Pixels", doc.pixel_format());
+    layer.surface_mut().unwrap().write_pixel(3, 4, &[1.0, 0.0, 0.0, 1.0]);
+    doc.layers.push(layer);
     let mut w = PcraftWriter::new();
-    w.save_dir(&doc, &dir, &SaveOptions::default()).unwrap();
-    let stuck = dir.join("tiles").join("0000000000000000000000000000000000000000000000000000000000000000.zst");
-    std::fs::create_dir_all(stuck.join("inner")).unwrap();
+    let first = w.save_dir(&doc, &dir, &SaveOptions::default()).unwrap();
+    assert_eq!(first.tiles_written, 1);
+    let tiles = dir.join("tiles");
+    let stale = std::fs::read_dir(&tiles).unwrap().next().unwrap().unwrap().path();
+    let stuck = tiles.join("0000000000000000000000000000000000000000000000000000000000000000.zst").join("inner");
+    std::fs::create_dir_all(&stuck).unwrap();
+
+    doc.layers[0].surface_mut().unwrap().write_pixel(3, 4, &[0.0, 1.0, 0.0, 1.0]);
     let stats = w.save_dir(&doc, &dir, &SaveOptions::default()).expect("the committed save reports success");
-    assert_eq!(stats.objects_removed, 0, "nothing was actually removed");
+    assert_eq!(stats.objects_removed, 1, "the obsolete tile was collected");
+    assert!(!stale.exists());
+    assert!(stuck.is_dir(), "the non-file entry was left intact");
     assert_eq!(load_path(&dir).unwrap(), doc);
     std::fs::remove_dir_all(dir.parent().unwrap()).unwrap();
 }

@@ -213,8 +213,11 @@ pub(crate) struct PhotoLayers {
     working_text: Option<u64>,
     /// The empty layers, while the filter is Attribute Empty or Not Empty.
     empty: Option<Arc<HashSet<LayerId>>>,
-    /// The missing linked files, while the filter is Smart Object.
+    /// The missing linked files of the active document.
     missing: HashSet<String>,
+    /// The files embedded in an opened PSD: PSD import keeps
+    /// their uuids as `Linked` paths ([`photocraft_io::linked::embedded_uuids`]).
+    psd_embedded: HashSet<String>,
     /// The type layers that use a font that is not installed; none while the installed-font scan runs.
     missing_fonts: HashSet<LayerId>,
     /// A layer drag from another document (a transfer) is under way: rows take no drop.
@@ -231,7 +234,10 @@ impl PhotoLayers {
             (FilterBy::Attribute, LayerAttribute::Empty | LayerAttribute::NotEmpty) => crate::layer_filter_ui::attribute::empty_layers(app),
             _ => None,
         };
-        let missing = if filter.by == FilterBy::SmartObject { app.session.missing_links() } else { HashSet::new() };
+        // Read both whatever the filter is: the model outlives a switch from Kind to Smart Object, and
+        // would otherwise hide the PSD-embedded and missing rows (and clear their selection) until a rebuild.
+        let missing = app.session.missing_links();
+        let psd_embedded = photocraft_io::linked::embedded_uuids(&st.doc.metadata);
         let missing_fonts = photocraft_engine::type_extra_cmds::try_layers_with_missing_fonts(&st.doc).unwrap_or_default().into_iter().collect();
         let ui = &app.ui;
         let target = edit_target(app, st);
@@ -256,6 +262,7 @@ impl PhotoLayers {
             working_text: working_text(app),
             empty,
             missing,
+            psd_embedded,
             missing_fonts,
             foreign_drag,
             picked,
@@ -453,6 +460,8 @@ impl LayerTree for PhotoLayers {
             }
             FilterBy::SmartObject => match &l.content {
                 LayerContent::Smart(sm) => filter.smart.iter().any(|k| match (k, &sm.source) {
+                    (SmartKind::Embedded, photocraft_doc::SmartSource::Linked { path }) => self.psd_embedded.contains(path),
+                    (_, photocraft_doc::SmartSource::Linked { path }) if self.psd_embedded.contains(path) => false,
                     (SmartKind::Linked, photocraft_doc::SmartSource::Linked { path }) => !self.missing.contains(path),
                     (SmartKind::Missing, photocraft_doc::SmartSource::Linked { path }) => self.missing.contains(path),
                     (SmartKind::Embedded, photocraft_doc::SmartSource::Embedded { .. }) => true,
@@ -1506,6 +1515,10 @@ mod layers_row_menu_copy_css_svg_tests;
 #[cfg(test)]
 #[path = "layers_row_menu_type_entries_tests.rs"]
 mod layers_row_menu_type_entries_tests;
+
+#[cfg(test)]
+#[path = "layers_row_menu_fits_tests.rs"]
+mod layers_row_menu_fits_tests;
 
 #[cfg(test)]
 #[path = "../layers_thumbnail_display_colours_tests.rs"]

@@ -27,11 +27,14 @@ pub const WARNING_DIALOG_KEYS: &[&str] = &[
     "layer.vectorMask.trash",
     "layer.vectorMask.replace",
     "smartObject.editContents.hint",
+    "layer.smartObjects.convertToLayers.smartFilters",
     "findReplaceHidden",
     "findReplaceLocked",
     "findReplaceEnd",
     "symmetry.unsupportedTool",
+    "toolPresets.new.brushPreset",
     "image.mode.grayscale.discard",
+    "batch.overrideOpenMessage",
 ];
 /// A restored warning starts with its checkbox checked the first time the dialog is shown.
 pub const WARNING_DIALOG_RESTORED: &str = "checkByDefault";
