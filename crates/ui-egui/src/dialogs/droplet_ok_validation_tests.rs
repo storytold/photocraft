@@ -1,10 +1,9 @@
 //! #13715: OK in Create Droplet says what is missing and keeps the dialog open. The reference
 //! application checks, in this order, the droplet file, the destination folder and, with Errors on
 //! Log Errors to File, the log file, and stops at the first that fails: one alert with its words, the
-//! dialog still open with every value as typed, and nothing written. On this base (the stack of
-//! #13713) the destination is the form's own Output folder row, so the folder check reads that row;
-//! once #13711's Destination dropdown lands, the same words cover "Destination is Folder and no
-//! folder chosen". An empty File Naming row (#13712) is not measured here and keeps today's answer.
+//! dialog still open with every value as typed, and nothing written. The folder is asked for only with
+//! Destination on Folder (#13711). An empty File Naming row (#13712) is not measured here and keeps
+//! today's answer.
 
 use craft::automation::actions::{Action, ActionStep};
 use craft::automation::ui::actions::ActionSelection;
@@ -41,7 +40,7 @@ fn set(app: &mut PhotocraftApp, ctx: &egui::Context, id: DialogId, field: &str, 
 /// The form's values, as the open dialog shows them.
 fn values(app: &PhotocraftApp, id: DialogId) -> Vec<(String, Option<String>)> {
     let dialog = app.framework.dialogs.get_by_id::<HostedParamDialog>(id).expect("the Create Droplet form is open");
-    ["path", "name", "action", "output", "format", "errors", "errorLog"]
+    ["path", "name", "action", "destination", "output", "format", "errors", "errorLog"]
         .iter()
         .map(|key| ((*key).to_owned(), dialog.fields().text(key).map(str::to_owned)))
         .collect()
@@ -88,8 +87,8 @@ fn written(dir: &std::path::Path) -> Vec<String> {
 }
 
 /// #13715: with no droplet file OK is refused with the reference's alert. The dialog stays open with
-/// its values, and nothing is written: neither in the chosen output folder nor at the path the form
-/// opened with, so neither a `.pcdroplet` nor a launcher appears.
+/// its values, and nothing is written in the chosen folder, so neither a `.pcdroplet` nor a launcher
+/// appears.
 #[test]
 fn ok_without_a_droplet_file_alerts_and_writes_nothing() {
     let mut app = app();
@@ -97,7 +96,7 @@ fn ok_without_a_droplet_file_alerts_and_writes_nothing() {
     let dir = tempfile::tempdir().unwrap();
     let output = dir.path().join("out").to_string_lossy().into_owned();
     let id = open(&mut app);
-    let opened_at = value(&app, id, "path").expect("the form opens with a droplet path");
+    set(&mut app, &ctx, id, "destination", json!("folder"));
     set(&mut app, &ctx, id, "output", json!(output));
     set(&mut app, &ctx, id, "path", json!(""));
     assert_eq!(crate::dialogs::confirm(&mut app, &ctx, id), Err(NO_DROPLET_FILE.to_string()), "OK is refused with the reference's words");
@@ -106,17 +105,17 @@ fn ok_without_a_droplet_file_alerts_and_writes_nothing() {
     assert_eq!(value(&app, id, "output").as_deref(), Some(output.as_str()), "the folder stays as typed");
     assert_eq!(value(&app, id, "name").as_deref(), Some("Invert"), "and the other values are untouched");
     assert!(written(dir.path()).is_empty(), "nothing was written: {:?}", written(dir.path()));
-    assert!(!std::path::Path::new(&opened_at).exists(), "nor at the path the form opened with: {opened_at}");
 }
 
-/// #13715: with neither a droplet file nor a destination folder only the droplet-file alert shows:
-/// the checks run in the measured order.
+/// #13715: with neither a droplet file nor a destination folder (Destination on Folder) only the
+/// droplet-file alert shows: the checks run in the measured order.
 #[test]
 fn the_droplet_file_is_checked_before_the_destination_folder() {
     let mut app = app();
     let ctx = app.ctx().clone();
     let dir = tempfile::tempdir().unwrap();
     let id = open(&mut app);
+    set(&mut app, &ctx, id, "destination", json!("folder"));
     set(&mut app, &ctx, id, "path", json!(""));
     set(&mut app, &ctx, id, "output", json!(""));
     assert_eq!(crate::dialogs::confirm(&mut app, &ctx, id), Err(NO_DROPLET_FILE.to_string()));
@@ -124,8 +123,8 @@ fn the_droplet_file_is_checked_before_the_destination_folder() {
     assert!(written(dir.path()).is_empty(), "nothing was written: {:?}", written(dir.path()));
 }
 
-/// #13715: a chosen droplet file and no destination folder gives the folder's alert and writes
-/// neither the droplet nor its output folder.
+/// #13715: a chosen droplet file, Destination on Folder and no folder gives the folder's alert and
+/// writes neither the droplet nor its output folder.
 #[test]
 fn ok_without_a_destination_folder_alerts_and_writes_nothing() {
     let mut app = app();
@@ -134,10 +133,31 @@ fn ok_without_a_destination_folder_alerts_and_writes_nothing() {
     let droplet = dir.path().join("Invert").to_string_lossy().into_owned();
     let id = open(&mut app);
     set(&mut app, &ctx, id, "path", json!(droplet));
+    set(&mut app, &ctx, id, "destination", json!("folder"));
     set(&mut app, &ctx, id, "output", json!(""));
     assert_eq!(crate::dialogs::confirm(&mut app, &ctx, id), Err(NO_DESTINATION_FOLDER.to_string()));
     assert_eq!(alerts(&app), [NO_DESTINATION_FOLDER]);
     assert!(written(dir.path()).is_empty(), "nothing was written: {:?}", written(dir.path()));
+}
+
+/// The folder check belongs to Destination Folder alone (#13711): None and Save and Close take no
+/// folder and grey the Output row, so an empty row there is no missing choice and OK writes the
+/// droplet.
+#[test]
+fn only_the_folder_destination_asks_for_a_folder() {
+    for destination in ["none", "saveAndClose"] {
+        let mut app = app();
+        let ctx = app.ctx().clone();
+        let dir = tempfile::tempdir().unwrap();
+        let droplet = dir.path().join("Invert.pcdroplet").to_string_lossy().into_owned();
+        let id = open(&mut app);
+        set(&mut app, &ctx, id, "path", json!(droplet.clone()));
+        set(&mut app, &ctx, id, "destination", json!(destination));
+        set(&mut app, &ctx, id, "output", json!(""));
+        crate::dialogs::confirm(&mut app, &ctx, id).unwrap_or_else(|e| panic!("{destination}: {e}"));
+        assert!(alerts(&app).is_empty(), "{destination}: {:?}", alerts(&app));
+        assert!(std::path::Path::new(&droplet).exists(), "{destination}: the droplet is written");
+    }
 }
 
 /// #13715 on #13713's Errors dropdown: Log Errors to File with no log file chosen gives the log's
@@ -149,6 +169,7 @@ fn ok_with_log_errors_to_file_and_no_log_file_alerts() {
     let dir = tempfile::tempdir().unwrap();
     let id = open(&mut app);
     set(&mut app, &ctx, id, "path", json!(dir.path().join("Invert.pcdroplet").to_string_lossy()));
+    set(&mut app, &ctx, id, "destination", json!("folder"));
     set(&mut app, &ctx, id, "output", json!(dir.path().join("out").to_string_lossy()));
     set(&mut app, &ctx, id, "errors", json!("log"));
     assert_eq!(crate::dialogs::confirm(&mut app, &ctx, id), Err(NO_ERROR_LOG.to_string()));
@@ -168,6 +189,7 @@ fn ok_with_a_whitespace_only_log_path_alerts() {
     let dir = tempfile::tempdir().unwrap();
     let id = open(&mut app);
     set(&mut app, &ctx, id, "path", json!(dir.path().join("Invert.pcdroplet").to_string_lossy()));
+    set(&mut app, &ctx, id, "destination", json!("folder"));
     set(&mut app, &ctx, id, "output", json!(dir.path().join("out").to_string_lossy()));
     set(&mut app, &ctx, id, "errors", json!("log"));
     set(&mut app, &ctx, id, "errorLog", json!("   "));
@@ -189,6 +211,7 @@ fn a_spaced_or_padded_log_path_is_still_accepted() {
     let log = format!("{} ", dir.path().join("drop log.txt").to_string_lossy());
     let id = open(&mut app);
     set(&mut app, &ctx, id, "path", json!(droplet.clone()));
+    set(&mut app, &ctx, id, "destination", json!("folder"));
     set(&mut app, &ctx, id, "output", json!(dir.path().join("out").to_string_lossy()));
     set(&mut app, &ctx, id, "errors", json!("log"));
     set(&mut app, &ctx, id, "errorLog", json!(log.clone()));
@@ -208,6 +231,7 @@ fn stop_for_errors_needs_no_log_file() {
     let droplet = dir.path().join("Invert.pcdroplet").to_string_lossy().into_owned();
     let id = open(&mut app);
     set(&mut app, &ctx, id, "path", json!(droplet));
+    set(&mut app, &ctx, id, "destination", json!("folder"));
     set(&mut app, &ctx, id, "output", json!(dir.path().join("out").to_string_lossy()));
     set(&mut app, &ctx, id, "errors", json!("stop"));
     assert_eq!(value(&app, id, "errorLog").as_deref(), Some(""), "Stop for Errors leaves the log field empty, greyed (#13713)");
@@ -226,6 +250,7 @@ fn ok_with_everything_filled_in_writes_the_droplet() {
     let log = dir.path().join("logs").join("droplog.txt").to_string_lossy().into_owned();
     let id = open(&mut app);
     set(&mut app, &ctx, id, "path", json!(droplet));
+    set(&mut app, &ctx, id, "destination", json!("folder"));
     set(&mut app, &ctx, id, "output", json!(dir.path().join("out").to_string_lossy()));
     set(&mut app, &ctx, id, "errors", json!("log"));
     set(&mut app, &ctx, id, "errorLog", json!(log));
@@ -246,6 +271,7 @@ fn the_alerts_ok_leaves_the_dialog_open_with_its_values() {
     let droplet = dir.path().join("Invert.pcdroplet").to_string_lossy().into_owned();
     let id = open(&mut app);
     set(&mut app, &ctx, id, "path", json!(droplet));
+    set(&mut app, &ctx, id, "destination", json!("folder"));
     set(&mut app, &ctx, id, "output", json!(""));
     let before = values(&app, id);
     assert!(crate::dialogs::confirm(&mut app, &ctx, id).is_err(), "OK is refused");
@@ -254,6 +280,7 @@ fn the_alerts_ok_leaves_the_dialog_open_with_its_values() {
     crate::dialogs::confirm(&mut app, &ctx, alert).expect("the alert answers OK");
     assert!(alerts(&app).is_empty(), "OK closed the alert");
     assert_eq!(values(&app, id), before, "the dialog is still open with every value as it was");
+    set(&mut app, &ctx, id, "destination", json!("folder"));
     set(&mut app, &ctx, id, "output", json!(dir.path().join("out").to_string_lossy()));
     crate::dialogs::confirm(&mut app, &ctx, id).expect("the corrected OK is accepted");
     assert!(std::path::Path::new(&droplet).exists(), "the droplet is written once the folder is chosen");
@@ -268,6 +295,7 @@ fn a_repeated_ok_keeps_one_alert() {
     let dir = tempfile::tempdir().unwrap();
     let id = open(&mut app);
     set(&mut app, &ctx, id, "path", json!(""));
+    set(&mut app, &ctx, id, "destination", json!("folder"));
     set(&mut app, &ctx, id, "output", json!(dir.path().join("out").to_string_lossy()));
     for at in 0..3 {
         assert_eq!(crate::dialogs::confirm(&mut app, &ctx, id), Err(NO_DROPLET_FILE.to_string()), "OK {at} is refused");
@@ -279,14 +307,14 @@ fn a_repeated_ok_keeps_one_alert() {
 }
 
 /// The check is Create Droplet's alone: another form of the same family keeps today's answer, an OK
-/// that closes and runs the command. Contact Sheet II with an emptied Input row is not measured, so
-/// it stays as it is.
+/// that closes and runs the command. Package with an emptied folder row is not measured, so it stays
+/// as it is (Contact Sheet II has a family and a check of its own).
 #[test]
 fn the_other_forms_of_the_family_are_not_checked() {
     let mut app = app();
     let ctx = app.ctx().clone();
-    let id = super::file_forms::open_contact_sheet(&mut app);
-    set(&mut app, &ctx, id, "input", json!(""));
+    let id = super::file_forms::open_package(&mut app);
+    set(&mut app, &ctx, id, "dir", json!(""));
     crate::dialogs::confirm(&mut app, &ctx, id).expect("Create Droplet's check does not answer for another form");
     assert!(alerts(&app).is_empty(), "no alert on another form: {:?}", alerts(&app));
     assert!(app.framework.dialogs.get_by_id::<HostedParamDialog>(id).is_none(), "the dialog closed as today");
@@ -302,6 +330,7 @@ fn a_path_without_an_extension_is_a_chosen_file() {
     let droplet = dir.path().join("Invert").to_string_lossy().into_owned();
     let id = open(&mut app);
     set(&mut app, &ctx, id, "path", json!(droplet));
+    set(&mut app, &ctx, id, "destination", json!("folder"));
     set(&mut app, &ctx, id, "output", json!(dir.path().join("out").to_string_lossy()));
     crate::dialogs::confirm(&mut app, &ctx, id).expect("OK accepts the chosen path");
     assert!(std::path::Path::new(&format!("{droplet}.pcdroplet")).exists(), "the engine adds the extension, as today");

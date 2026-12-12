@@ -164,8 +164,8 @@ const NO_ERROR_LOG: &str = "You must specify a file to log errors to.";
 /// that is missing. The reference shows each as one alert titled "Create Droplet" with OK, and the
 /// dialog stays open with every value as typed: the `Err` is the framework's held-OK refusal, so OK
 /// never runs the command and nothing is written. Only Create Droplet is measured, so the other forms
-/// of this family answer `Ok` and close as they do today. The destination is read from the form's own
-/// Output folder row; when #13711's Destination dropdown lands, the same words cover its Folder choice.
+/// of this family answer `Ok` and close as they do today. The folder is asked for only with Destination
+/// on Folder (#13711): None and Save and Close take no folder, and their Output row is greyed.
 pub(crate) fn check(app: &mut PhotocraftApp, result: &ParamResult) -> Result<(), Label> {
     if result.key != CREATE_DROPLET {
         return Ok(());
@@ -174,10 +174,11 @@ pub(crate) fn check(app: &mut PhotocraftApp, result: &ParamResult) -> Result<(),
     // treats a missing or empty `path` the same way. The log row goes one step further and counts
     // spaces as missing, because that is what the run does with it: `run_droplet` reads the saved
     // `errorLog` through `filter(|path| !path.trim().is_empty())`, so a blank path is stored and then
-    // ignored and the droplet silently writes no log at all (#15869 review).
+    // ignored and the droplet silently writes no log at all (#15869 review). An absent Destination is
+    // a folder droplet, as `create_droplet` stores and runs one.
     let missing = if result.fields.text("path").is_none_or(str::is_empty) {
         NO_DROPLET_FILE
-    } else if result.fields.text("output").is_none_or(str::is_empty) {
+    } else if matches!(result.fields.text("destination"), None | Some("folder")) && result.fields.text("output").is_none_or(str::is_empty) {
         NO_DESTINATION_FOLDER
     } else if result.fields.text("errors") == Some("log") && result.fields.text("errorLog").is_none_or(|path| path.trim().is_empty()) {
         NO_ERROR_LOG
