@@ -573,8 +573,12 @@ fn interpret_footage(s: &mut Session, p: &Value) -> Result<Value> {
     })
 }
 
+/// Layer › Video Layers › Reload Frame: re-read the frame at the playhead from the layer's file
+/// source, after the footage changed on disk. As in Photoshop, only that frame is reloaded: its
+/// footage becomes the file's frame, and so does the frame shown unless it was painted on (only
+/// Restore Frame and Restore All Frames discard paint). Every other frame keeps its footage and
+/// its edits. A file that no longer reaches the frame is an error and changes nothing.
 fn reload_frame(s: &mut Session, _p: &Value) -> Result<Value> {
-    // Reload the whole stack from its file source (what a frame reload needs for a sequence).
     let (src, fmt) = {
         let st = s.active().ok_or(EngineError::NoDocument)?;
         let id = st.active_layer.ok_or(EngineError::NoDocument)?;
@@ -590,10 +594,33 @@ fn reload_frame(s: &mut Session, _p: &Value) -> Result<Value> {
     };
     // The footage path is stored in the document.
     let file = crate::doc_path::resolve(&path).map_err(|why| crate::doc_path::refusal("the footage", &path, why))?;
-    let Footage { frames, warnings, .. } = load_frames(&file.to_string_lossy(), fmt, &footage_import_options(s))?;
-    let mut out = edit_video(s, "Reload Frame", move |v, _| {
-        v.original_frames = Some(frames.clone());
-        v.frames = frames;
+    let Footage { mut frames, warnings, .. } = load_frames(&file.to_string_lossy(), fmt, &footage_import_options(s))?;
+    let mut out = edit_video(s, "Reload Frame", move |v, cur| {
+        // The frame the layer shows at the playhead, as `sync` picks it.
+        let at = cur.min(v.frames.len().saturating_sub(1));
+        if at >= frames.len() {
+            return Err(EngineError::BadParams {
+                cmd: "layer.videoLayers.reloadFrame".into(),
+                msg: format!("the footage now has {} frames, so it has no frame {} to reload", frames.len(), at + 1),
+            });
+        }
+        // A layer saved before footage frames were stored has no footage stack, and what it shows
+        // may be painted. Its footage is the file's frames, not its painted ones, so Restore Frame
+        // can still discard paint on the other frames. Nothing says what its frame at the
+        // playhead was before, so that one is taken as unpainted.
+        let legacy = v.original_frames.is_none();
+        let n = v.frames.len();
+        let original = v.original_frames.get_or_insert_with(|| (0..n).map(|i| frames.get(i).cloned().unwrap_or_else(|| blank_of(fmt))).collect());
+        let fresh = frames.swap_remove(at);
+        // Paint on the frame stays: the shown frame follows the file only while it is still the
+        // footage. Restore Frame and Show Altered Video off then show the new file frame.
+        let unpainted = legacy || original.get(at).is_none_or(|footage| v.frames.get(at) == Some(footage));
+        if let Some(footage) = original.get_mut(at) {
+            *footage = fresh.clone();
+        }
+        if unpainted && let Some(shown) = v.frames.get_mut(at) {
+            *shown = fresh;
+        }
         Ok(())
     })?;
     if !warnings.is_empty() {
