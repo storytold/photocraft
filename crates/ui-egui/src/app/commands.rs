@@ -541,6 +541,8 @@ impl PhotocraftApp {
     /// Reconciles canvas view state with open documents in the session.
     pub fn sync_views(&mut self) {
         self.sync_document_snap();
+        // The Layers panel filter belongs to the active document (#10877).
+        crate::layer_filter_ui::per_document::follow_document(self);
         // The Paths panel selection and canvas context menu belong to the active document.
         // Ordinary edits replace the snapshot and advance its revision; a replaced snapshot
         // without a newer revision is a reopened document, even with the same ID.

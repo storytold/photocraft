@@ -467,11 +467,17 @@ impl UiSet {
         Ok(Self { tools, crop, panels, view, theme, brush, selection_brush, workspace })
     }
 
-    /// Apply (nothing but the frame selection and the final `brushSize` command can fail; the workspace list was checked).
+    /// Apply (nothing but the frame selection, the layer filter's deselection and the final `brushSize` command can fail;
+    /// the workspace list was checked).
     fn apply(mut self, app: &mut PhotocraftApp, ctx: &egui::Context) -> std::result::Result<Value, String> {
         // All fields are validated and the workspace list is checked. Select the requested frame
         // thumbnail before applying anything else, so a denied selection leaves every field intact.
         self.tools.select_frame_target(app)?;
+        // Then the layer filter, whose deselection an automation policy can refuse: a refusal puts the filter back
+        // and refuses the request before any other field changes (#10877).
+        if let Some(filter) = self.tools.layer_filter.take() {
+            crate::layer_filter_ui::apply(app, filter)?;
+        }
         if !self.workspace.is_empty() {
             crate::panel_docking::apply(app, std::mem::take(&mut self.workspace))?;
         }
@@ -550,7 +556,12 @@ impl ToolSet {
             object_show_all_objects: bool_field(p, "objectShowAllObjects")?,
             // Developer overlay of the active layer's storage tiles (tile_overlay.rs).
             tile_grid: bool_field(p, "tileGrid")?,
-            layer_filter: p.get("layerFilter").map(|v| crate::layer_filter_ui::patched(&app.ui.layer_filter, v)).transpose()?,
+            // The active document's filter (#10877): without a document there is none to set.
+            layer_filter: match p.get("layerFilter") {
+                Some(_) if app.session.active().is_none() => return Err("layerFilter needs an open document".into()),
+                Some(v) => Some(crate::layer_filter_ui::patched(&app.ui.layer_filter, v)?),
+                None => None,
+            },
             pen_mode: pen_mode_param(p)?,
             pen_path_op: pen_path_op_param(p)?,
             marquee_style,
@@ -625,9 +636,6 @@ impl ToolSet {
         }
         if let Some(on) = self.tile_grid {
             app.ui.view.tile_grid = on;
-        }
-        if let Some(f) = self.layer_filter {
-            crate::layer_filter_ui::apply(app, f);
         }
         if let Some(m) = self.pen_mode {
             app.ui.tool_options.vector_mode = m;
