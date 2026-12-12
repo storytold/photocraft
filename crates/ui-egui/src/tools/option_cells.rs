@@ -13,7 +13,7 @@ use craft::ui::form::Field;
 use craft::ui::primitives::IconSpec;
 use craft::ui::runtime::env::{Env, Label};
 use craft::ui::runtime::focus::{self, FocusTarget};
-use craft::ui::text::{NumberField, RangeAlert};
+use craft::ui::text::{NumberField, RangeAlert, TextWords};
 
 use crate::PhotocraftApp;
 
@@ -186,6 +186,18 @@ pub(crate) struct NumberCellOutput {
 /// is open per message (the helper's rule).
 pub(crate) fn range_alert(app: &mut PhotocraftApp, ui: &egui::Ui, alert: &RangeAlert) {
     let _ = crate::dialogs::alerts::show(app, Alert::range(tl!("PhotoCraft"), alert, &Env::of(ui)));
+}
+
+/// Opens the range alert for a field whose committed text held no number: the reference keeps the
+/// value but still states the range, as it does for a number it had to clamp. `range` is the
+/// field's range and `unit` its painted unit.
+pub(crate) fn blank_range_alert(app: &mut PhotocraftApp, ui: &egui::Ui, range: RangeInclusive<f64>, unit: &str) {
+    let env = Env::of(ui);
+    let words = env.words::<TextWords>();
+    let units = env.units();
+    let end = |number: f64| words.range_end.fill(&[("n", units.number(number, 0..=0).as_str()), ("unit", unit)]);
+    let message = words.range_integer.fill(&[("low", end(*range.start()).as_str()), ("high", end(*range.end()).as_str())]);
+    crate::dialogs::alerts::alert(app, message.as_str());
 }
 
 /// A faint one-line hint after a bar's members.

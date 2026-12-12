@@ -127,6 +127,8 @@ pub(crate) fn bar(app: &mut PhotocraftApp, ui: &mut egui::Ui) {
                     o.gradient_blend_mode = mode.unwrap_or(BlendMode::Normal);
                 }
             }
+            let mut out_of_range = None;
+            let mut blank = false;
             labelled(ui, tl!("Opacity"), |ui| {
                 let reader = Env::of(ui).units().reader(None);
                 // The codec displays existing fractional values; the field rounds typed commits.
@@ -137,10 +139,22 @@ pub(crate) fn bar(app: &mut PhotocraftApp, ui: &mut egui::Ui) {
                     .unit("%")
                     .scrub_by_label()
                     .codec(codec);
-                if let Some(next) = field.show(ui).value().copied().flatten() {
-                    app.ui.tool_options.fill_opacity = next as f32;
+                let shown = field.show(ui);
+                match shown.value().copied() {
+                    Some(Some(next)) => app.ui.tool_options.fill_opacity = next as f32,
+                    // Empty text commits no number: the value stays, as the reference keeps it.
+                    Some(None) => blank = true,
+                    None => {}
                 }
+                // A value typed out of range is clamped, and the reference says so (#18640).
+                out_of_range = shown.out_of_range.clone();
             });
+            if let Some(out_of_range) = out_of_range {
+                crate::tools::option_cells::range_alert(app, ui, &out_of_range);
+            } else if blank {
+                // The reference reports the range for an empty field too (#18640).
+                crate::tools::option_cells::blank_range_alert(app, ui, 1.0..=100.0, "%");
+            }
         }
         if let Some(on) = Checkbox::new(Bind::given(app.ui.tool_options.gradient_reverse)).label(tl!("Reverse").to_owned()).show(ui).value().copied() {
             app.ui.tool_options.gradient_reverse = on;
@@ -165,6 +179,10 @@ pub(crate) fn bar(app: &mut PhotocraftApp, ui: &mut egui::Ui) {
 #[cfg(test)]
 #[path = "../../gradient_preview_swatch_opacity_tests.rs"]
 mod gradient_preview_swatch_opacity_tests;
+
+#[cfg(test)]
+#[path = "../../gradient_opacity_range_alert_tests.rs"]
+mod gradient_opacity_range_alert_tests;
 
 /// The gradient preset picker's open state between passes, kept in egui's memory: it is the bar's popup, not a setting.
 #[derive(Clone, Copy, Default)]
