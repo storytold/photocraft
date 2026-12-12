@@ -48,7 +48,7 @@ fn surface_damage(a: &photocraft_raster::Surface, b: &photocraft_raster::Surface
 }
 
 /// Whether two surfaces hold identical pixels (see [`surface_damage`]).
-fn surfaces_equal(a: &photocraft_raster::Surface, b: &photocraft_raster::Surface) -> bool {
+pub(crate) fn surfaces_equal(a: &photocraft_raster::Surface, b: &photocraft_raster::Surface) -> bool {
     surface_damage(a, b) == Some(Rect::EMPTY)
 }
 
@@ -384,6 +384,32 @@ fn video_frames_equal(a: &VideoData, b: &VideoData) -> bool {
             (None, None) => true,
             _ => false,
         }
+}
+
+/// Whether every video layer of `a` holds the same frames as the one of `b` at the same place
+/// (painted and original, by tile pointer). `VideoData`'s own equality only compares the shape of
+/// the stacks, so a step that changes frames behind an unchanged display needs this on top of
+/// `Document`'s equality. Conservative (`false`) when the layer trees differ or past a nesting
+/// depth no real document reaches.
+pub(crate) fn same_video_frames(a: &Document, b: &Document) -> bool {
+    fn walk(xs: &[Layer], ys: &[Layer], depth: usize) -> bool {
+        depth < 256
+            && xs.len() == ys.len()
+            && xs.iter().zip(ys).all(|(x, y)| {
+                let video = match (&x.video, &y.video) {
+                    (None, None) => true,
+                    (Some(vx), Some(vy)) => video_frames_equal(vx, vy),
+                    _ => false,
+                };
+                video
+                    && match (x.children(), y.children()) {
+                        (Some(xc), Some(yc)) => walk(xc, yc, depth + 1),
+                        (None, None) => true,
+                        _ => false,
+                    }
+            })
+    }
+    walk(&a.layers, &b.layers, 0)
 }
 
 /// Whether `a` and `b` differ at most in their selection (#6865): a selection step, which must

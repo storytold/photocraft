@@ -745,6 +745,35 @@ fn a_truncated_gif_import_is_reported_as_salvaged() {
     assert_eq!(r["warnings"].as_array().unwrap().len(), 1, "{r}");
 }
 
+#[test]
+fn reload_frame_keeps_the_edited_frames_when_the_frame_count_matches() {
+    let dir = tmpdir("reload-keeps");
+    let path = format!("{dir}/anim.gif");
+    write_gif(&path, 8, 8, &[([0, 255, 0], 5), ([0, 0, 255], 5)]);
+    let mut s = session();
+    s.execute("layer.videoLayers.newVideoLayerFromFile", json!({"path": path})).unwrap();
+    // Paint the displayed first frame blue.
+    {
+        let st = s.active_mut().unwrap();
+        let id = st.active_layer.unwrap();
+        let doc = std::sync::Arc::make_mut(st.doc_mut());
+        let LayerContent::Raster(display) = &mut doc.layer_mut(id).unwrap().content else { panic!("video display") };
+        display.write_pixel(0, 0, &[0.0, 0.0, 1.0, 1.0]);
+    }
+    let red_of = |s: &Session, original: bool| {
+        let st = s.active().unwrap();
+        let v = st.doc.layer(st.active_layer.unwrap()).unwrap().video.clone().unwrap();
+        let frames = if original { v.original_frames.unwrap() } else { v.frames };
+        frames.iter().map(|f| f.pixel(0, 0)[0].round()).collect::<Vec<_>>()
+    };
+    // Only the frame at the playhead is reloaded: its footage is the file's new frame and the
+    // paint on it stays; the other frame keeps its footage and edits.
+    write_gif(&path, 8, 8, &[([255, 255, 255], 5), ([255, 255, 255], 5)]);
+    s.execute("layer.videoLayers.reloadFrame", json!({})).unwrap();
+    assert_eq!(red_of(&s, false), [0.0, 0.0], "the painted frame (blue, no red) stays; the other frame is untouched");
+    assert_eq!(red_of(&s, true), [1.0, 0.0], "only the footage of the frame at the playhead is the file's new frame");
+}
+
 // ------------------------------------------------------------------ animated WebP footage (#1198)
 
 /// An animated WebP of solid `w`x`h` frames: one `(colour, duration in ms)` each, every frame a
