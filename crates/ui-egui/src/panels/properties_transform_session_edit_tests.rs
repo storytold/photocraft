@@ -328,6 +328,22 @@ fn the_transform_headers_toggle_keeps_focus_under_the_box() {
     assert!(is_open(&h), "the box stays open");
 }
 
+/// On a live shape only the fields grey while the box is open: the section's header toggle stays enabled and still
+/// closes the section (CodeRabbit on #18639).
+#[test]
+fn a_live_shapes_transform_header_still_toggles_under_the_box() {
+    let mut h = harness(Kind::Shape);
+    open(&mut h);
+    assert!(panel(&h).iter().all(|(_, greyed)| *greyed), "the fields are greyed");
+    let toggle = h.query_all_by_role_and_label(Role::Button, "Transform").find(|node| node.rect().min.y > 100.0).expect("the Transform section's toggle");
+    assert!(!toggle.accesskit_node().is_disabled(), "the header toggle stays enabled");
+    toggle.click();
+    h.run_steps(4);
+    let fields = h.query_all_by_role_and_label(Role::SpinButton, "Width").filter(|node| node.rect().min.y > 100.0).count();
+    assert_eq!(fields, 0, "the toggle closed the section");
+    assert!(is_open(&h), "the box stays open");
+}
+
 /// A Transform section the user closed stays closed while a box is open and after it closes: the section is the same
 /// one with or without a box.
 #[test]

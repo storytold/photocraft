@@ -212,32 +212,32 @@ fn transform_body(body: &mut TransformBody<'_>, ui: &mut egui::Ui) {
     let row = TransformRow::new(BoxState::new(corners, corners[0]), 0.0);
     let boxed = app.ui.transform.is_some();
     let greyed = boxed && matches!(layer.content, LayerContent::Shape(_));
-    // One nesting with or without a box, so the section and its header keep their ids when a box opens or closes: a
-    // closed section stays closed and a focused header toggle keeps its focus.
+    // Only the fields go greyed or read-only: the section's header (its open and close toggle) stays usable while a
+    // box is open. One nesting with or without a box, so the fields keep their ids when a box opens or closes.
     let mut body = None;
-    let shown = craft::ui::runtime::env::with_env(
-        ui,
-        |set| {
-            if greyed {
-                set.enabled = Some(false);
-            } else if boxed {
-                set.read_only = Some(true);
-            }
-        },
-        |ui| {
-            Section::new(tl!("Transform")).show(ui, |ui, _| {
-                let fields = TransformFields::new(tl!("Transform"), Bind::given(row), rect, Bind::bound(&mut app.ui.properties_linked))
+    let shown = Section::new(tl!("Transform")).show(ui, |ui, _| {
+        let fields = craft::ui::runtime::env::with_env(
+            ui,
+            |set| {
+                if greyed {
+                    set.enabled = Some(false);
+                } else if boxed {
+                    set.read_only = Some(true);
+                }
+            },
+            |ui| {
+                TransformFields::new(tl!("Transform"), Bind::given(row), rect, Bind::bound(&mut app.ui.properties_linked))
                     .groups(groups)
                     .document(Size::new(dw, dh))
                     .rulers(CanvasRulers::new(x_text, y_text, Point::ZERO))
                     .size_unit(SizeUnit::length(x_text, y_text))
-                    .show(ui);
-                // Where the section's body (the fields, not the header) stands; a closed section shows none.
-                body = Some(ui.min_rect());
-                fields
-            })
-        },
-    );
+                    .show(ui)
+            },
+        );
+        // Where the section's body (the fields, not the header) stands; a closed section shows none.
+        body = Some(ui.min_rect());
+        fields
+    });
     if boxed {
         // A click puts no caret in the fields, and a caret they held when the box opened goes: with one, Enter and
         // Escape would be the field's and not the transform's. Only the body's fields: the section's header (its open
