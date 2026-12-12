@@ -464,7 +464,7 @@ fn matches_auto_erase_foreground(brush: &BrushSettings, surf: &Surface, p0: &Str
 fn pencil_brush(s: &Session, p: &Value) -> Result<BrushSettings> {
     use photocraft_color::{ColorMode, SampleType, convert::rgb_to_gray};
 
-    let mut brush = pencil_shape(with_blend_mode(resolve_brush(s, p, "paint.pencil")?, p), p)?;
+    let mut brush = pencil_shape(with_blend_mode(s, resolve_brush(s, p, "paint.pencil")?, p, true), p)?;
     let block = flag(p, "block", false);
     if block {
         brush.smoothing.enabled = false;
@@ -642,29 +642,58 @@ fn clear_mode(p: &Value) -> bool {
 /// Applies the options-bar blend `mode` to a brush. `"mode"` accepts any blend-mode name
 /// (normal|multiply|screen|…), or `behind` to paint beneath existing pixels, or `clear` to erase with the brush. The Eraser has no blend mode in
 /// Photoshop, so it is forced to Normal.
-fn with_blend_mode(mut b: BrushSettings, p: &Value) -> BrushSettings {
-    b.erase |= clear_mode(p);
-    if b.erase {
+fn with_blend_mode(s: &Session, mut b: BrushSettings, p: &Value, target_fallback: bool) -> BrushSettings {
+    let mode = p.get("mode").and_then(Value::as_str);
+    let clear = clear_mode(p);
+    let explicit_behind = mode.is_some_and(|m| m.eq_ignore_ascii_case("behind"));
+    let blend = mode.and_then(crate::commands::parse_blend);
+    let behind = explicit_behind || (b.behind && blend.is_none() && !clear);
+    // An explicit Erase still takes precedence. The canvas uses it for held Clear and the Eraser;
+    // a stored Pencil Clear arrives as a mode only. Filled polygons keep their separate contract.
+    let fallback = target_fallback && !b.erase && (clear || behind) && !flag(p, "fill", false) && refuses_stroke_mode(s, p, behind);
+    b.erase |= clear && !fallback;
+    if b.erase || fallback {
         b.mode = photocraft_color::BlendMode::Normal;
         b.behind = false;
-    } else if p.get("mode").and_then(Value::as_str).is_some_and(|m| m.eq_ignore_ascii_case("behind")) {
+    } else if explicit_behind {
         b.mode = photocraft_color::BlendMode::Normal;
         b.behind = true;
-    } else if let Some(m) = p.get("mode").and_then(Value::as_str).and_then(crate::commands::parse_blend) {
+    } else if let Some(m) = blend {
         b.mode = m;
         b.behind = false;
     }
     b
 }
 
+/// A layer mask and transparency-protected pixels refuse the stored mode. RGB/32 Behind and
+/// separate channel targets retain their existing rendering.
+fn refuses_stroke_mode(s: &Session, p: &Value, behind: bool) -> bool {
+    use crate::channel_cmds::{Target, target_of};
+    use photocraft_color::{ColorMode, SampleType};
+
+    let Some(st) = s.active() else { return false };
+    if behind && st.doc.mode == ColorMode::Rgb && st.doc.depth == SampleType::F32 {
+        return false;
+    }
+    match target_of(p) {
+        Target::Mask => true,
+        Target::Pixels if crate::color_channels::target(s, p).is_ok_and(|channels| channels.is_none()) => {
+            layer_id(s, p).is_ok_and(|id| st.doc.effective_locks(id).transparency)
+        }
+        _ => false,
+    }
+}
+
 /// [`with_blend_mode`] for the Brush: in Indexed Color, Multiply / Darken / Behind (greyed in the
 /// Mode list but still settable by command, a stored brush or a preset) paint as Threshold; in
 /// Bitmap, Multiply does the same (#17604). Dissolve keeps its mode, also with `behind` set.
-/// `threshold` is [`threshold_mode`]. The Pencil is not measured and keeps its mode.
-fn with_brush_blend_mode(b: BrushSettings, p: &Value, threshold: Option<photocraft_color::ColorMode>) -> BrushSettings {
+/// The remap applies only to the pixel targets selected by [`threshold_mode`].
+fn with_brush_blend_mode(s: &Session, b: BrushSettings, p: &Value) -> BrushSettings {
     use photocraft_color::{BlendMode, ColorMode};
 
-    let mut b = with_blend_mode(b, p);
+    let threshold = threshold_mode(s, p);
+    // Keep Main's existing mode behavior for whole Indexed and Bitmap Brush pixel targets.
+    let mut b = with_blend_mode(s, b, p, threshold.is_none());
     let as_threshold = !b.erase
         && match threshold {
             Some(ColorMode::Indexed) => b.mode != BlendMode::Dissolve && (b.behind || matches!(b.mode, BlendMode::Multiply | BlendMode::Darken)),
@@ -721,7 +750,7 @@ fn spacing_warning(brush: &BrushSettings, pts: &[StrokePoint]) -> Option<(f64, S
 /// dab only, the result also has the dab `pitch` in pixels and `warnings` saying so (#8389).
 pub fn paint_stroke(s: &mut Session, p: &Value) -> Result<Value> {
     let pts = parse_points(p, "paint.stroke")?;
-    let brush = mask_gray_in_doc(s, p, with_brush_blend_mode(resolve_brush(s, p, "paint.stroke")?, p, threshold_mode(s, p)));
+    let brush = mask_gray_in_doc(s, p, with_brush_blend_mode(s, resolve_brush(s, p, "paint.stroke")?, p));
     let label = if brush.erase && !clear_mode(p) { "Eraser" } else { "Brush Tool" };
     if flag(p, "fill", false) {
         return fill_region(s, p, label, brush, pts);
@@ -915,8 +944,7 @@ impl LiveStroke {
             "paint.pencil" => true,
             other => return Err(bad(other, "live strokes are `paint.stroke` or `paint.pencil`")),
         };
-        let brush =
-            if pencil { pencil_brush(s, p)? } else { mask_gray_in_doc(s, p, with_brush_blend_mode(resolve_brush(s, p, cmd)?, p, threshold_mode(s, p))) };
+        let brush = if pencil { pencil_brush(s, p)? } else { mask_gray_in_doc(s, p, with_brush_blend_mode(s, resolve_brush(s, p, cmd)?, p)) };
         let (seed, fg) = (brush.seed, brush.color);
         let (layer, mut brush, zoom) = stroke_target(s, p, brush)?;
         let st = s.active().ok_or(EngineError::NoDocument)?;
@@ -2082,6 +2110,10 @@ pub(crate) fn keep_in_color_table(table: &photocraft_doc::ColorTable, pre: &Surf
 
 #[cfg(test)]
 mod tests;
+
+#[cfg(test)]
+#[path = "../pencil_behind_clear_refused_stroke_tests.rs"]
+mod pencil_behind_clear_refused_stroke_tests;
 
 #[cfg(test)]
 #[path = "brush_indexed_transparent_slot_tests.rs"]
