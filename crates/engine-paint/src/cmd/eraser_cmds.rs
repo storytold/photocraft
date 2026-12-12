@@ -416,17 +416,20 @@ pub fn live_background_eraser(s: &Session, p: &Value) -> Result<crate::retouch_c
     // lock is off.
     let points = std::mem::take(&mut stroke.points);
     if let Some(colors) = colors {
-        let mut live = crate::retouch_cmds::LiveDab::with_effect_on(doc, CMD, &json!({"target": colors.params(), "limits": bs.limits}), stroke, Some(id), 0, |pre| {
-            selected_background_effect(pre, &bs, colors, bg)
-        })?
-        .unlocked();
+        let mut live =
+            crate::retouch_cmds::LiveDab::with_effect_on(doc, CMD, &json!({"target": colors.params(), "limits": bs.limits}), stroke, Some(id), 0, |pre| {
+                selected_background_effect(pre, &bs, colors, bg)
+            })?
+            .unlocked();
         live.push(&points)?;
         return live.with_tail_preview();
     }
-    let mut live = crate::retouch_cmds::LiveDab::with_effect_on(doc, CMD, &json!({"limits": bs.limits}), stroke, Some(id), 0, |pre| match background_eraser_effect(pre, &bs) {
-        Some(effect) => Box::new(effect),
-        // No alpha: the commit erases nothing either.
-        None => Box::new(|_: &mut photocraft_paint::retouch::Region, _: &photocraft_paint::retouch::Footprint| {}),
+    let mut live = crate::retouch_cmds::LiveDab::with_effect_on(doc, CMD, &json!({"limits": bs.limits}), stroke, Some(id), 0, |pre| {
+        match background_eraser_effect(pre, &bs) {
+            Some(effect) => Box::new(effect),
+            // No alpha: the commit erases nothing either.
+            None => Box::new(|_: &mut photocraft_paint::retouch::Region, _: &photocraft_paint::retouch::Footprint| {}),
+        }
     })?
     .unlocked();
     live.push(&points)?;
