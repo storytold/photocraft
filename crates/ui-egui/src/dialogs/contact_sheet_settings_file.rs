@@ -124,7 +124,8 @@ pub(super) fn write(f: &Map<String, Value>, stamp: &Stamp) -> String {
         ("horz", spacing("horizontal")),
         ("vert", spacing("vertical")),
     ];
-    let font = [("name", postscript_name(&text(f, "font", ""))), ("size", num(number(f, "fontSize", 0.0)))];
+    let style = f.get("fontStyle").and_then(Value::as_str);
+    let font = [("name", postscript_name(&text(f, "font", ""), style)), ("size", num(number(f, "fontSize", 0.0)))];
     let caption = flag(f, "caption", true);
     format!(
         "<?xml version=\"1.0\" encoding=\"utf-8\"?>\n<{ROOT}>\n  <source{}/>\n  <document{}/>\n  <thumbnail{}/>\n  <caption enabled=\"{caption}\">\n    <font{}/>\n  </caption>\n  <date>{}</date>\n  <version>{}</version>\n  <locale>{}</locale>\n</{ROOT}>\n",
@@ -193,7 +194,9 @@ pub(super) fn read(xml: &str, current: &Map<String, Value>) -> Result<Map<String
     for (key, at) in [("columns", "cols"), ("rows", "rows")] {
         put(&mut f, key, attr("thumbnail", at).and_then(parse).and_then(finite));
     }
-    put(&mut f, "font", font.and_then(|n| n.attribute("name")).and_then(family_of).map(|family| json!(family)));
+    let face = font.and_then(|n| n.attribute("name")).and_then(|name| face_of(name, current.get("font").and_then(Value::as_str)));
+    put(&mut f, "font", face.as_ref().map(|(family, _)| json!(family)));
+    put(&mut f, "fontStyle", face.and_then(|(_, style)| style).map(|style| json!(style)));
     put(&mut f, "fontSize", font.and_then(|n| n.attribute("size")).and_then(parse).and_then(finite));
     // The spacing in the sheet's units, the engine's `horizontal` and `vertical`, which Load…
     // shows in the Vertical and Horizontal rows (#13689). Only at a resolution the dialog takes:
@@ -266,27 +269,44 @@ fn profile(mode: &str) -> &'static str {
     }
 }
 
-/// The PostScript name of `family`'s upright face nearest regular weight; the family itself when
-/// none is installed.
-fn postscript_name(family: &str) -> String {
+/// The PostScript name of `family`'s face `style` (#13690), or with no such face (or no style) of its upright face
+/// nearest regular weight; the family itself when none is installed.
+fn postscript_name(family: &str, style: Option<&str>) -> String {
     let mut text = photocraft_text::shared().lock().unwrap_or_else(|e| e.into_inner());
+    if let Some(name) = style.and_then(|style| text.fonts.named_face(family, style)).and_then(|face| face.postscript_name) {
+        return name;
+    }
     let faces = text.fonts.faces(family);
     let regular = faces.iter().filter(|f| f.postscript_name.is_some()).min_by_key(|f| (f.italic, (f.weight - 400.0).abs() as u32));
     regular.and_then(|f| f.postscript_name.clone()).unwrap_or_else(|| family.to_string())
 }
 
-/// The family a stored font name stands for: an installed family of that name, or the family of
-/// the face with that PostScript name. `None` when neither is installed.
-fn family_of(name: &str) -> Option<String> {
+/// The family a stored font name stands for, with the style of its face: an installed family of that name (no
+/// style), or the family and style of the face with that PostScript name, looked for first in the family the dialog
+/// shows (`shown`). `None` when neither is installed.
+fn face_of(name: &str, shown: Option<&str>) -> Option<(String, Option<String>)> {
     let mut text = photocraft_text::shared().lock().unwrap_or_else(|e| e.into_inner());
+    let style_in = |text: &mut photocraft_text::TextEngine, family: &str| {
+        text.fonts.faces(family).into_iter().find(|face| face.postscript_name.as_deref() == Some(name)).map(|face| face.style)
+    };
+    // A face whose PostScript name is its family's name still names that face's style.
     if text.fonts.has_family(name) {
-        return Some(name.to_string());
+        return Some((name.to_string(), style_in(&mut text, name)));
+    }
+    if let Some(family) = shown
+        && let Some(style) = style_in(&mut text, family)
+    {
+        return Some((family.to_string(), Some(style)));
     }
     // Only the families the name's guessed family starts with: `resolve_postscript` would read
     // every installed family on an unknown name, on the UI thread.
     let guess = photocraft_text::fonts::guess_from_postscript(name).family.replace(' ', "").to_lowercase();
-    let mut candidates = text.fonts.families().into_iter().filter(|f| !guess.is_empty() && f.replace(' ', "").to_lowercase().starts_with(&guess));
-    candidates.find(|family| text.fonts.faces(family).iter().any(|face| face.postscript_name.as_deref() == Some(name)))
+    let candidates: Vec<String> =
+        text.fonts.families().into_iter().filter(|f| !guess.is_empty() && f.replace(' ', "").to_lowercase().starts_with(&guess)).collect();
+    candidates.into_iter().find_map(|family| {
+        let style = style_in(&mut text, &family)?;
+        Some((family, Some(style)))
+    })
 }
 
 fn attrs(pairs: &[(&str, String)]) -> String {

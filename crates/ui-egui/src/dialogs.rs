@@ -152,6 +152,7 @@ pub(crate) mod params {
         ParamFamily::new(raw_options_ui::owns, raw_options_ui::run),
         ParamFamily::new(history_options_ui::owns, history_options_ui::run),
         ParamFamily::new(brush_preset_dialog::owns, brush_preset_dialog::run),
+        ParamFamily::new(crate::panels::preset_panels::new_tool_preset::owns, crate::panels::preset_panels::new_tool_preset::run_ok),
         ParamFamily { check: Some(equalize_ui::check), ..ParamFamily::new(equalize_ui::owns, equalize_ui::run) },
         ParamFamily::new(paragraph_text_size::owns, paragraph_text_size::run),
         ParamFamily::new(channel_options_ui::owns, channel_options_ui::run),
@@ -413,7 +414,7 @@ pub(crate) mod params {
         for id in hosted(app) {
             let key = key_of(app, id);
             let Some(dialog) = dialog_mut(app, id) else { continue };
-            let (colour, path, dropper, listing, footer, range) = (
+            let (colour, path, dropper, listing, footer, mut range) = (
                 dialog.take_color_request(),
                 dialog.pick_path(),
                 dialog.take_eyedropper(),
@@ -421,6 +422,19 @@ pub(crate) mod params {
                 dialog.take_action(),
                 dialog.take_range_alert(),
             );
+            // Contact Sheet II words its range alerts as the reference does (#13691), from the rows edited in the pass.
+            if key.as_deref() == Some(contact_sheet_ui::COMMAND) {
+                let edited = dialog.take_edited();
+                if range.is_some()
+                    && let Some(message) = contact_sheet_ui::range_message(ctx, dialog.fields(), &edited)
+                {
+                    range = Some(craft::ui::dialog::Alert::new(tl!("Contact Sheet II"), message));
+                }
+                // The caption size row's own alerts (#13690).
+                if let Some(message) = contact_sheet_ui::take_font_size_alert(ctx) {
+                    range = Some(craft::ui::dialog::Alert::new(tl!("Contact Sheet II"), message));
+                }
+            }
             if let Some(alert) = range {
                 let _ = alerts::show(app, alert);
             }
@@ -565,6 +579,7 @@ pub(crate) const PROMPTS: &[PromptRow] = &[
     crate::tools::perspective_crop_ui::answer,
     live_shape_prompt::answer,
     video_transform_prompt::answer,
+    move_background_prompt::answer,
     replace_layer_mask_prompt::answer,
     replace_vector_mask_prompt::answer,
     assign_profile_layers_alert::answer,
@@ -574,6 +589,7 @@ pub(crate) const PROMPTS: &[PromptRow] = &[
     grayscale_mode_prompt::answer,
     preset_group_prompt::answer,
     crate::panels::preset_browser::answer_tool_preset_delete,
+    crate::panels::preset_panels::new_tool_preset::answer,
     open_prompt::answer_prompt,
     alerts::answer,
     crate::view_cmds::dialogs::data_sets_answer,
@@ -647,6 +663,8 @@ pub(crate) const TAKERS: &[fn(&mut PhotocraftApp, &egui::Context)] = &[
     crate::variables_ui::take,
     convert_profile_adjustment_alert::take_host_closes,
     crate::actions::dialogs::take_stops,
+    // Not a finished dialog's result: what the open Batch form's Source check boxes changed this pass.
+    crate::view_cmds::dialogs::batch_source_take,
 ];
 
 /// Runs the answers of every dialog that finished: parameter dialogs, prompts, then each family's own results. It runs
@@ -1010,6 +1028,7 @@ pub mod live_shape_prompt;
 pub mod mask_trash_prompt;
 pub mod merge_channels_ui;
 pub(crate) mod mode_change_vibrance;
+pub(crate) mod move_background_prompt;
 pub mod new_doc_ui;
 pub mod new_group_ui;
 pub mod new_guide_ui;
