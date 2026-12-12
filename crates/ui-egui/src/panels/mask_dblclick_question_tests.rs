@@ -75,7 +75,8 @@ fn choosing_properties_is_remembered_when_the_setting_is_reenabled_after_restart
 
 #[test]
 fn escape_dismisses_the_question_and_enter_opens_the_workspace() {
-    let (mut h, layer) = harness(&Arc::new(MemoryFiles::new()));
+    let files = Arc::new(MemoryFiles::new());
+    let (mut h, layer) = harness(&files);
     let history = h.state().session.active().unwrap().history.past_len();
     double_click(&mut h, layer, LayerPart::LayerMask);
     assert!(h.query_by_role_and_label(Role::Button, ENTER).is_some());
@@ -90,6 +91,14 @@ fn escape_dismisses_the_question_and_enter_opens_the_workspace() {
     assert!(workspace(&h));
     assert!(h.state().session.prefs().tools.double_click_layer_mask_launches_select_and_mask);
     assert_eq!(h.state().session.active().unwrap().history.past_len(), history);
+    drop(h);
+
+    // Enter leaves the preference at its default. The answer still has to persist
+    // even though only the answered flag changed.
+    let (mut h, layer) = harness(&files);
+    double_click(&mut h, layer, LayerPart::LayerMask);
+    assert!(workspace(&h), "an explicit Enter choice survives restart");
+    assert!(h.query_by_role_and_label(Role::Button, ENTER).is_none());
 }
 
 #[cfg(not(target_arch = "wasm32"))]
