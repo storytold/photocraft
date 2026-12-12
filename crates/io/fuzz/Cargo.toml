@@ -1,0 +1,65 @@
+[package]
+name = "photocraft-io-fuzz"
+version = "0.0.0"
+publish = false
+edition = "2024"
+license = "MIT OR Apache-2.0"
+
+# Separate cargo-fuzz workspace. Native smoke tests use the existing IO it binary.
+[workspace]
+
+[workspace.lints.rust]
+unsafe_code = "forbid"
+
+[workspace.lints.clippy]
+cognitive_complexity = "deny"
+too_many_arguments = "deny"
+wildcard_imports = "deny"
+dbg_macro = "warn"
+todo = "warn"
+
+[lints]
+workspace = true
+
+[package.metadata]
+cargo-fuzz = true
+
+[dependencies]
+libfuzzer-sys = "0.4"
+photocraft-io = { path = ".." }
+
+[[bin]]
+name = "xcf_import"
+path = "../tests/it/xcf_fuzz_smoke.rs"
+test = false
+doc = false
+bench = false
+
+# A standalone fuzz workspace must repeat the host's actual reviewed overrides.
+# Keep these source IDs aligned with the root Cargo.toml, not an older app branch.
+[patch.crates-io]
+krilla = { git = "https://github.com/storytold/craft-libs", rev = "47247bbaf541891a071a6dcb385aef8038c15ea4" }
+hayro = { git = "https://github.com/storytold/craft-libs", rev = "47247bbaf541891a071a6dcb385aef8038c15ea4" }
+hayro-interpret = { git = "https://github.com/storytold/craft-libs", rev = "47247bbaf541891a071a6dcb385aef8038c15ea4" }
+hayro-syntax = { git = "https://github.com/storytold/craft-libs", rev = "47247bbaf541891a071a6dcb385aef8038c15ea4" }
+hayro-jbig2 = { git = "https://github.com/storytold/craft-libs", rev = "47247bbaf541891a071a6dcb385aef8038c15ea4" }
+hayro-cmap = { git = "https://github.com/storytold/craft-libs", rev = "47247bbaf541891a071a6dcb385aef8038c15ea4" }
+hayro-postscript = { git = "https://github.com/storytold/craft-libs", rev = "47247bbaf541891a071a6dcb385aef8038c15ea4" }
+linesweeper = { git = "https://github.com/storytold/craft-libs", rev = "47247bbaf541891a071a6dcb385aef8038c15ea4" }
+vello_common = { git = "https://github.com/storytold/craft-libs", rev = "47247bbaf541891a071a6dcb385aef8038c15ea4" }
+vello_cpu = { git = "https://github.com/storytold/craft-libs", rev = "47247bbaf541891a071a6dcb385aef8038c15ea4" }
+ecolor = { git = "https://github.com/storytold/egui.git", rev = "c4550042e06a4bb43b2c453464b21e247e295dff" }
+emath = { git = "https://github.com/storytold/egui.git", rev = "c4550042e06a4bb43b2c453464b21e247e295dff" }
+epaint = { git = "https://github.com/storytold/egui.git", rev = "c4550042e06a4bb43b2c453464b21e247e295dff" }
+epaint_default_fonts = { git = "https://github.com/storytold/egui.git", rev = "c4550042e06a4bb43b2c453464b21e247e295dff" }
+egui = { git = "https://github.com/storytold/egui.git", rev = "c4550042e06a4bb43b2c453464b21e247e295dff" }
+egui-winit = { git = "https://github.com/storytold/egui.git", rev = "c4550042e06a4bb43b2c453464b21e247e295dff" }
+egui-wgpu = { git = "https://github.com/storytold/egui.git", rev = "c4550042e06a4bb43b2c453464b21e247e295dff" }
+egui_glow = { git = "https://github.com/storytold/egui.git", rev = "c4550042e06a4bb43b2c453464b21e247e295dff" }
+egui_extras = { git = "https://github.com/storytold/egui.git", rev = "c4550042e06a4bb43b2c453464b21e247e295dff" }
+egui_kittest = { git = "https://github.com/storytold/egui.git", rev = "c4550042e06a4bb43b2c453464b21e247e295dff" }
+egui_system_font_provider = { git = "https://github.com/storytold/egui.git", rev = "c4550042e06a4bb43b2c453464b21e247e295dff" }
+eframe = { git = "https://github.com/storytold/egui.git", rev = "c4550042e06a4bb43b2c453464b21e247e295dff" }
+egui_demo_lib = { git = "https://github.com/storytold/egui.git", rev = "c4550042e06a4bb43b2c453464b21e247e295dff" }
+egui_inspection = { git = "https://github.com/storytold/egui.git", rev = "c4550042e06a4bb43b2c453464b21e247e295dff" }
+winit = { git = "https://github.com/storytold/winit.git", rev = "3fd7ae64762f82a73b78bd24f453f82c4291067d" }
