@@ -512,6 +512,210 @@ fn svg_clipboard_source(text: Option<String>) -> Result<Option<Vec<u8>>, String>
     Ok(Some(text.into_bytes()))
 }
 
+#[cfg(any(target_os = "windows", test))]
+const DIB_FILE_HEADER: usize = 14;
+#[cfg(any(target_os = "windows", test))]
+const DIB_INFO_HEADER_SIZE: usize = 40;
+#[cfg(any(target_os = "windows", test))]
+const BI_RGB: u32 = 0;
+#[cfg(any(target_os = "windows", test))]
+const BI_BITFIELDS: u32 = 3;
+
+/// Where the parts of a CF_DIB / CF_DIBV5 payload sit.
+#[cfg(any(target_os = "windows", test))]
+struct DibLayout {
+    header_size: usize,
+    bit_count: u16,
+    compression: u32,
+    /// Bytes of BI_BITFIELDS masks stored after a plain BITMAPINFOHEADER.
+    external_masks: usize,
+    color_table_bytes: usize,
+    row_bytes: usize,
+    stride: usize,
+    pixel_offset: usize,
+    pixel_end: usize,
+}
+
+/// The largest CF_DIB payload read from the clipboard.
+#[cfg(any(target_os = "windows", test))]
+const MAX_DIB_BYTES: usize = 256 * 1024 * 1024;
+
+/// The header of `dib` checked and bounded: 16, 24 or 32 bits, BI_RGB or BI_BITFIELDS, pixel
+/// data inside the payload. `None` for anything else.
+#[cfg(any(target_os = "windows", test))]
+fn dib_layout(dib: &[u8]) -> Option<DibLayout> {
+    if dib.len() < DIB_INFO_HEADER_SIZE || dib.len() > MAX_DIB_BYTES {
+        return None;
+    }
+    let read_u16 = |offset: usize| -> Option<u16> { Some(u16::from_le_bytes(dib.get(offset..offset.checked_add(2)?)?.try_into().ok()?)) };
+    let read_u32 = |offset: usize| -> Option<u32> { Some(u32::from_le_bytes(dib.get(offset..offset.checked_add(4)?)?.try_into().ok()?)) };
+    let header_size = usize::try_from(read_u32(0)?).ok()?;
+    let width = i32::from_le_bytes(dib.get(4..8)?.try_into().ok()?);
+    let height = i32::from_le_bytes(dib.get(8..12)?.try_into().ok()?);
+    let planes = read_u16(12)?;
+    let bit_count = read_u16(14)?;
+    let compression = read_u32(16)?;
+    if !matches!(header_size, 40 | 52 | 56 | 108 | 124)
+        || header_size > dib.len()
+        || width <= 0
+        || height == 0
+        || planes != 1
+        || !matches!(bit_count, 16 | 24 | 32)
+        || !matches!(compression, BI_RGB | BI_BITFIELDS)
+        || (compression == BI_BITFIELDS && !matches!(bit_count, 16 | 32))
+    {
+        return None;
+    }
+    let rows = height.unsigned_abs();
+    let row_bytes = usize::try_from(width).ok()?.checked_mul(usize::from(bit_count / 8))?;
+    let stride = row_bytes.checked_add(3)? & !3;
+    let pixel_bytes = stride.checked_mul(usize::try_from(rows).ok()?)?;
+    let external_masks = if compression == BI_BITFIELDS && header_size == DIB_INFO_HEADER_SIZE { 12 } else { 0 };
+    let color_table_bytes = usize::try_from(read_u32(32)?).ok()?.checked_mul(4)?;
+    let pixel_offset = header_size.checked_add(external_masks)?.checked_add(color_table_bytes)?;
+    let pixel_end = pixel_offset.checked_add(pixel_bytes)?;
+    (pixel_end <= dib.len()).then_some(DibLayout {
+        header_size,
+        bit_count,
+        compression,
+        external_masks,
+        color_table_bytes,
+        row_bytes,
+        stride,
+        pixel_offset,
+        pixel_end,
+    })
+}
+
+/// Whether a plain 32-bit BI_RGB payload uses its reserved high byte as alpha: only when the
+/// bytes hold some alpha above zero and some below full.
+#[cfg(any(target_os = "windows", test))]
+fn dib_reserved_byte_is_alpha(dib: &[u8], layout: &DibLayout) -> Option<bool> {
+    let pixels = dib.get(layout.pixel_offset..layout.pixel_end)?;
+    let (mut saw_nonzero, mut saw_transparent) = (false, false);
+    for row in pixels.chunks_exact(layout.stride) {
+        for pixel in row.get(..layout.row_bytes)?.as_chunks::<4>().0 {
+            let alpha = pixel[3];
+            saw_nonzero |= alpha > 0;
+            saw_transparent |= alpha < 255;
+        }
+    }
+    Some(saw_nonzero && saw_transparent)
+}
+
+/// Decode a Windows CF_DIB or CF_DIBV5 clipboard image. DIB has no BMP file header, so add one
+/// before passing the bytes through our bounded image decoder. BITMAPV4/V5 headers carry masks
+/// inline; BITMAPINFOHEADER BI_BITFIELDS masks and optional color tables follow the header.
+/// Some 32-bit BI_RGB producers use the reserved high byte for alpha, so promote it only when
+/// the bytes contain non-trivial alpha.
+#[cfg(any(target_os = "windows", test))]
+fn image_from_cf_dib(dib: &[u8]) -> Option<(u32, u32, Vec<u8>)> {
+    const V3_HEADER_SIZE: usize = 56;
+    let layout = dib_layout(dib)?;
+    let DibLayout { header_size, bit_count, compression, external_masks, color_table_bytes, .. } = layout;
+    let read_u32 = |offset: usize| -> Option<u32> { Some(u32::from_le_bytes(dib.get(offset..offset.checked_add(4)?)?.try_into().ok()?)) };
+
+    // V4 and V5 headers both hold the masks inline, the alpha mask at offset 52.
+    let has_v5_alpha = matches!(header_size, 108 | 124) && bit_count == 32 && read_u32(52)? != 0;
+    let plain_32_bit = bit_count == 32 && compression == BI_RGB && header_size == DIB_INFO_HEADER_SIZE;
+    let has_alpha = has_v5_alpha || (plain_32_bit && dib_reserved_byte_is_alpha(dib, &layout)?);
+
+    // CF_DIBV5 can set an explicit alpha mask while still declaring BI_RGB. Normalize that
+    // combination for the BMP decoder and supply the conventional RGB masks when they are absent.
+    let v5_rgb_masks_missing = matches!(header_size, 108 | 124) && read_u32(40)? == 0 && read_u32(44)? == 0 && read_u32(48)? == 0;
+    let promoted_header = plain_32_bit && has_alpha;
+    let bitmap_header_size = if promoted_header { V3_HEADER_SIZE } else { header_size };
+    let promoted_mask_bytes = if promoted_header { 16 } else { 0 };
+    let bmp_size = DIB_FILE_HEADER.checked_add(dib.len())?.checked_add(promoted_mask_bytes)?;
+    let file_size = u32::try_from(bmp_size).ok()?;
+    let bmp_pixel_offset = u32::try_from(DIB_FILE_HEADER.checked_add(bitmap_header_size)?.checked_add(external_masks)?.checked_add(color_table_bytes)?).ok()?;
+
+    let mut bmp = Vec::with_capacity(bmp_size);
+    bmp.extend_from_slice(b"BM");
+    bmp.extend_from_slice(&file_size.to_le_bytes());
+    bmp.extend_from_slice(&[0; 4]);
+    bmp.extend_from_slice(&bmp_pixel_offset.to_le_bytes());
+    bmp.extend_from_slice(dib.get(..header_size)?);
+    if promoted_header {
+        bmp.get_mut(DIB_FILE_HEADER..DIB_FILE_HEADER + 4)?.copy_from_slice(&56u32.to_le_bytes());
+        bmp.get_mut(DIB_FILE_HEADER + 16..DIB_FILE_HEADER + 20)?.copy_from_slice(&BI_BITFIELDS.to_le_bytes());
+        for mask in [0x00ff_0000u32, 0x0000_ff00, 0x0000_00ff, 0xff00_0000] {
+            bmp.extend_from_slice(&mask.to_le_bytes());
+        }
+    } else if has_v5_alpha {
+        bmp.get_mut(DIB_FILE_HEADER + 16..DIB_FILE_HEADER + 20)?.copy_from_slice(&BI_BITFIELDS.to_le_bytes());
+        if v5_rgb_masks_missing {
+            for (at, mask) in [(40, 0x00ff_0000u32), (44, 0x0000_ff00), (48, 0x0000_00ff)] {
+                bmp.get_mut(DIB_FILE_HEADER + at..DIB_FILE_HEADER + at + 4)?.copy_from_slice(&mask.to_le_bytes());
+            }
+        }
+    }
+    bmp.extend_from_slice(dib.get(header_size..)?);
+
+    let image = photocraft_codecs::decode(&bmp).ok()?;
+    Some((image.width(), image.height(), image.to_rgba8()))
+}
+
+/// The clipboard image of an image read that may have lost transparency: `dib` runs only when
+/// the primary read found no image or an opaque one, and its image wins when it has transparency
+/// the primary lacks, or when the primary found nothing. A primary read that failed and a DIB
+/// read that found nothing stay the primary's error.
+#[cfg(any(target_os = "windows", test))]
+fn prefer_image_with_transparency(
+    primary: Result<Option<(u32, u32, Vec<u8>)>, String>,
+    dib: impl FnOnce() -> Option<(u32, u32, Vec<u8>)>,
+) -> Result<Option<(u32, u32, Vec<u8>)>, String> {
+    if let Ok(Some(image)) = &primary
+        && image_has_alpha(image)
+    {
+        return primary;
+    }
+    match (primary, dib()) {
+        (_, Some(fallback)) if image_has_alpha(&fallback) => Ok(Some(fallback)),
+        (Ok(Some(image)), _) => Ok(Some(image)),
+        (primary, None) => primary,
+        (_, Some(fallback)) => Ok(Some(fallback)),
+    }
+}
+
+/// Whether any pixel of an RGBA8 image is not fully opaque.
+#[cfg(any(target_os = "windows", test))]
+fn image_has_alpha(image: &(u32, u32, Vec<u8>)) -> bool {
+    image.2.as_chunks::<4>().0.iter().any(|pixel| pixel[3] < 255)
+}
+
+/// The first image of `images` that has transparency, else the first one that decoded. The
+/// iterator is read lazily, so a later format is only read while no earlier one had transparency:
+/// CF_DIBV5 can hold an opaque copy of an image whose alpha only the 32-bit CF_DIB carries.
+#[cfg(any(target_os = "windows", test))]
+fn first_image_with_transparency(images: impl IntoIterator<Item = Option<(u32, u32, Vec<u8>)>>) -> Option<(u32, u32, Vec<u8>)> {
+    let mut opaque = None;
+    for image in images.into_iter().flatten() {
+        if image_has_alpha(&image) {
+            return Some(image);
+        }
+        opaque.get_or_insert(image);
+    }
+    opaque
+}
+
+#[cfg(target_os = "windows")]
+fn image_from_windows_cf_dib() -> Option<(u32, u32, Vec<u8>)> {
+    let _clipboard = clipboard_win::Clipboard::new().ok()?;
+    first_image_with_transparency([clipboard_win::formats::CF_DIBV5, clipboard_win::formats::CF_DIB].into_iter().map(|format| {
+        if !clipboard_win::raw::is_format_avail(format) {
+            return None;
+        }
+        // `get_vec` reserves and copies the whole allocation: refuse an oversized one before it is copied.
+        if clipboard_win::raw::size(format).is_none_or(|size| size.get() > MAX_DIB_BYTES) {
+            return None;
+        }
+        let mut dib = Vec::new();
+        clipboard_win::raw::get_vec(format, &mut dib).ok()?;
+        image_from_cf_dib(&dib)
+    }))
+}
+
 /// The shell command that starts this install under XWayland, where winit delivers file drops
 /// (winit 0.30 has none on Wayland, #386). A Flatpak gets the X11 socket only without the Wayland
 /// one, an AppImage relaunches by its own path, and anything else is `photocraft` on the PATH.
@@ -660,15 +864,23 @@ pub fn native(
                 clipboard_image(
                     cb,
                     |cb| read_file_list(file_list, || cb.get().file_list()),
-                    |cb| match cb.get_image() {
-                        Ok(img) => Ok(Some((img.width as u32, img.height as u32, img.bytes.into_owned()))),
-                        Err(error) => {
-                            #[cfg(target_os = "linux")]
-                            if let Some(image) = wayland_clipboard_image() {
-                                return Ok(Some(image));
+                    |cb| {
+                        let read = match cb.get_image() {
+                            Ok(img) => Ok(Some((img.width as u32, img.height as u32, img.bytes.into_owned()))),
+                            Err(error) => {
+                                #[cfg(target_os = "linux")]
+                                if let Some(image) = wayland_clipboard_image() {
+                                    return Ok(Some(image));
+                                }
+                                clipboard_read::<(u32, u32, Vec<u8>)>(Err(error))
                             }
-                            clipboard_read::<(u32, u32, Vec<u8>)>(Err(error))
-                        }
+                        };
+                        // Windows apps that copy pixels with transparency often leave only CF_DIB /
+                        // CF_DIBV5, which arboard can't read or reads without the alpha (#2629).
+                        #[cfg(target_os = "windows")]
+                        return prefer_image_with_transparency(read, image_from_windows_cf_dib);
+                        #[cfg(not(target_os = "windows"))]
+                        read
                     },
                     |cb| clipboard_text(cb.get_text()),
                 )
