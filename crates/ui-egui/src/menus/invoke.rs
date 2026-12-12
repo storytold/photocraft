@@ -696,10 +696,19 @@ pub(crate) fn invoke_unguarded(app: &mut PhotocraftApp, ctx: &egui::Context, id:
         "select.transformSelection" if params.as_object().is_none_or(|o| o.is_empty()) => {
             crate::transform_tool::begin_selection(app, ctx).map(|_| transform_reply(app))
         }
+        // With path components selected, Copy copies them, not the layer (#7321).
+        "edit.copy" if params.as_object().is_none_or(|o| o.is_empty()) && crate::path_components::copies(app) => crate::path_components::copy(app),
         "edit.paste" if app.session.active().is_some() && params.as_object().is_none_or(|o| o.is_empty()) => {
+            // An image copied in another app since the path components is newer: it is read first.
+            let read = app.import_os_clipboard();
+            // While a Copy job still runs, the pixels it makes are the newer copy: Paste waits for
+            // it (the busy error from the read) rather than pasting the older components.
+            if app.session.clipboard_busy().is_none() && crate::path_components::pastes(app) {
+                return crate::path_components::paste(app);
+            }
+            read?;
             // The engine centres on an active selection first. Without one, a visible in-app
             // copy keeps its origin and anything else is centred in the view.
-            app.import_os_clipboard()?;
             app.clip_read_for_paste = true;
             let external = app.clip_external;
             let visible = !external
@@ -716,6 +725,17 @@ pub(crate) fn invoke_unguarded(app: &mut PhotocraftApp, ctx: &egui::Context, id:
                 _ => json!({}),
             };
             app.run("edit.paste", p)
+        }
+        // Components copied after any pixels paste in place here too (they always paste in place);
+        // otherwise the engine's Paste in Place runs as before.
+        "edit.pasteSpecial.pasteInPlace" if app.session.active().is_some() && params.as_object().is_none_or(|o| o.is_empty()) => {
+            let read = app.import_os_clipboard();
+            if app.session.clipboard_busy().is_none() && crate::path_components::pastes(app) {
+                return crate::path_components::paste(app);
+            }
+            read?;
+            app.clip_read_for_paste = true;
+            app.run("edit.pasteSpecial.pasteInPlace", json!({}))
         }
         // Layer › New › Layer… (⇧⌘N) asks first, as in Photoshop; with params it runs as is.
         crate::new_layer_ui::COMMAND if params.as_object().is_none_or(|o| o.is_empty()) || crate::new_layer_ui::from_footer_request(&params) => {
