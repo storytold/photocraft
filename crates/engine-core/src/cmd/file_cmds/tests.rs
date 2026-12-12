@@ -4670,3 +4670,81 @@ fn batch_raw_open_as_reports_decode_and_preview_refusals() {
         assert!(!error.contains("recorded-but-missing"), "{result}");
     }
 }
+
+/// #21953: without a packet, the preview is the empty starting packet OK writes; a malformed stored
+/// packet is still previewed as it is.
+#[test]
+fn file_info_preview_without_xmp_is_the_packet_ok_writes() {
+    let unchanged = read_file_info(None);
+    let written = write_file_info(None, &unchanged);
+    assert!(written.contains("<rdf:RDF") && written.contains("</x:xmpmeta>"), "{written}");
+    assert_eq!(file_info_preview(None, &unchanged), written);
+    assert_eq!(file_info_preview(None, &json!({})), written);
+    assert_eq!(file_info_preview(Some(""), &json!({})), written, "an empty stored packet is no packet");
+    assert_eq!(file_info_preview(Some("<x:xmpmeta>broken"), &json!({})), "<x:xmpmeta>broken");
+}
+
+/// #21942 review: an edit on a malformed stored packet is previewed as OK writes it, even when that is
+/// the empty starting packet; an unedited one still shows as stored.
+#[test]
+fn file_info_preview_of_an_edited_malformed_packet_is_what_ok_writes() {
+    let stored = r#"<x:xmpmeta><rdf:RDF><rdf:Description><dc:title><rdf:Alt><rdf:li xml:lang="x-default">Old</rdf:li></rdf:Alt></dc:title></rdf:Description>"#;
+    let unchanged = read_file_info(Some(stored));
+    assert_eq!(unchanged["title"], "Old", "{unchanged}");
+    assert_eq!(file_info_preview(Some(stored), &unchanged), stored);
+    // As the dialog submits the unchanged fields: keywords as one text.
+    let mut submitted = unchanged.clone();
+    submitted["keywords"] = json!("");
+    assert_eq!(file_info_preview(Some(stored), &submitted), stored);
+    let mut cleared = unchanged.clone();
+    cleared["title"] = json!("");
+    let written = write_file_info(Some(stored), &cleared);
+    assert!(!written.contains("Old"), "{written}");
+    assert_eq!(file_info_preview(Some(stored), &cleared), written);
+}
+
+/// #21942 review: the RDF end tag scan resolves each closing tag in time that does not grow with the
+/// nesting depth, so a deeply nested malformed packet (about 1.1 MB) previews at once.
+#[test]
+fn file_info_preview_of_a_deeply_nested_packet_is_quick() {
+    let deep = "<RDF>".repeat(100_000) + &"</RDF>".repeat(100_000);
+    let start = std::time::Instant::now();
+    assert_eq!(file_info_preview(Some(&deep), &json!({})), deep);
+    assert!(start.elapsed() < std::time::Duration::from_secs(5), "took {:?}", start.elapsed());
+    // Shadowing still holds at depth: an inner rebinding of the default namespace ends with its element.
+    let ns = "http://www.w3.org/1999/02/22-rdf-syntax-ns#";
+    let nested = format!(
+        "<x:xmpmeta xmlns:x=\"adobe:ns:meta/\"><RDF xmlns=\"{ns}\">{}{}</RDF></x:xmpmeta>",
+        "<g xmlns=\"urn:other\"><RDF>".repeat(1000),
+        "</RDF></g>".repeat(1000)
+    );
+    let out = write_file_info(Some(&nested), &json!({"authorTitle": "Artist"}));
+    assert!(out.find("AuthorsPosition").unwrap() > out.rfind("</g>").unwrap(), "the edit sits in the outer RDF element: {out}");
+}
+
+#[test]
+fn file_info_preview_keeps_an_unchanged_keyword_with_a_comma() {
+    let stored = r#"<x:xmpmeta><rdf:RDF><rdf:Description><dc:subject><rdf:Bag><rdf:li>Washington, D.C.</rdf:li><rdf:li>dusk</rdf:li></rdf:Bag></dc:subject></rdf:Description>"#;
+    let mut submitted = read_file_info(Some(stored));
+    assert_eq!(submitted["keywords"], json!(["Washington, D.C.", "dusk"]), "{submitted}");
+    // As the dialog shows the stored keywords: joined by "; ".
+    submitted["keywords"] = json!("Washington, D.C.; dusk");
+    assert_eq!(file_info_preview(Some(stored), &submitted), stored);
+    submitted["keywords"] = json!("Washington; D.C.; dusk");
+    assert_eq!(file_info_preview(Some(stored), &submitted), write_file_info(Some(stored), &submitted));
+}
+
+#[test]
+fn file_info_preview_shows_an_author_edit_that_splits_into_the_same_names() {
+    // One creator "Ada, Grace"; the dialog's "Ada; Grace" splits into the same two names, but OK
+    // sees a changed text and writes two creators.
+    let stored = r#"<x:xmpmeta><rdf:RDF><rdf:Description><dc:creator><rdf:Seq><rdf:li>Ada, Grace</rdf:li></rdf:Seq></dc:creator></rdf:Description>"#;
+    let mut edited = read_file_info(Some(stored));
+    assert_eq!(edited["author"], "Ada, Grace", "{edited}");
+    edited["keywords"] = json!("");
+    assert_eq!(file_info_preview(Some(stored), &edited), stored);
+    edited["author"] = json!("Ada; Grace");
+    let written = write_file_info(Some(stored), &edited);
+    assert!(written.contains("<rdf:li>Ada</rdf:li><rdf:li>Grace</rdf:li>"), "{written}");
+    assert_eq!(file_info_preview(Some(stored), &edited), written);
+}
