@@ -66,6 +66,16 @@ fn an_empty_or_null_curve_is_the_straight_line() {
 }
 
 #[test]
+fn hdr_curve_points_are_smooth_unless_marked_corner() {
+    let mut s = session_with_exposures();
+    let smooth = merged_mean(&mut s, json!({"curve": [[0, 0], [25, 25], [50, 78], [100, 100]]}));
+    let explicit_smooth = merged_mean(&mut s, json!({"curve": [[0, 0, false], [25, 25, false], [50, 78, false], [100, 100, false]]}));
+    let corners = merged_mean(&mut s, json!({"curve": [[0, 0, true], [25, 25, true], [50, 78, true], [100, 100, true]]}));
+    assert_eq!(smooth, explicit_smooth);
+    assert_ne!(smooth, corners);
+}
+
+#[test]
 fn malformed_points_are_an_error_and_merge_nothing() {
     let mut s = session_with_exposures();
     let before = s.documents().len();
@@ -75,6 +85,9 @@ fn malformed_points_are_an_error_and_merge_nothing() {
         json!({"in": 0}),
         json!([[0, 0], [50]]),
         json!([[0, 0], [50, 60, 70]]),
+        json!([[0, 0], [50, 60, null]]),
+        json!([[0, 0], [50, 60, "true"]]),
+        json!([[0, 0], [50, 60, true, false]]),
         json!([[0, 0], ["50", 60]]),
         json!([[0, 0], [101, 100]]),
         json!([[-1, 0], [100, 100]]),
