@@ -3,7 +3,7 @@
 //! a gradient).
 
 use craft::color_ui::ui::{ColorPickerDialog, ColorPickerResult};
-use craft::imaging::layer_style::{EffectId, EffectSpec, FieldKind, LayerStyle, LayerStyleDraft, StyleValue};
+use craft::imaging::layer_style::{EffectId, EffectKind, EffectSpec, FieldKind, LayerStyle, LayerStyleDraft, StyleValue};
 use craft::imaging::ui::layer_style::{HostedLayerStyle, LayerStyleDialog};
 use craft::theme::Srgba;
 use craft::ui::dialog::{DialogId, DialogResult};
@@ -11,6 +11,8 @@ use craft::ui::runtime::requests::ColorRequest;
 
 use super::{Child, child_of, take_child};
 use crate::PhotocraftApp;
+use crate::canvas::document_display::CanvasHost;
+use crate::dialogs::canvas_input;
 
 /// The effect, field and colour stop a request key names.
 fn parse(key: &str) -> Result<(&str, &str, Option<usize>), String> {
@@ -23,9 +25,9 @@ fn parse(key: &str) -> Result<(&str, &str, Option<usize>), String> {
     Ok((effect, field, stop))
 }
 
-/// The colour the draft of the dialog `parent` holds at `key`; refuses a stale dialog or effect, an
-/// unknown field and a field that is not a colour (or, with a stop, not a gradient).
-fn color_at(app: &PhotocraftApp, parent: DialogId, key: &str) -> Result<Srgba, String> {
+/// The colour the draft of the dialog `parent` holds at `key`, with the kind of its effect; refuses a stale dialog or
+/// effect, an unknown field and a field that is not a colour (or, with a stop, not a gradient).
+fn color_at(app: &PhotocraftApp, parent: DialogId, key: &str) -> Result<(Srgba, EffectKind), String> {
     let (effect, field, stop) = parse(key)?;
     let dialog = app.framework.dialogs.get_by_id::<HostedLayerStyle>(parent).ok_or("no Layer Style dialog")?;
     let id = EffectId::from_key(effect).ok_or("Layer Style effect no longer exists")?;
@@ -33,11 +35,21 @@ fn color_at(app: &PhotocraftApp, parent: DialogId, key: &str) -> Result<Srgba, S
     let spec = EffectSpec::photoshop(instance.kind);
     let kind = &spec.field(field).ok_or("unknown Layer Style field")?.kind;
     let shown = instance.params.over(&spec.defaults);
-    match (stop, kind, shown.get(field)) {
+    let color: Result<Srgba, String> = match (stop, kind, shown.get(field)) {
         (None, FieldKind::Color, Some(StyleValue::Color(c))) => Ok(*c),
         (None, ..) => Err("not a Layer Style color parameter".into()),
         (Some(i), FieldKind::Gradient, Some(StyleValue::Gradient(g))) => g.color.get(i).map(|s| s.color).ok_or_else(|| "no such gradient stop".into()),
         (Some(_), ..) => Err("not a Layer Style gradient parameter".into()),
+    };
+    Ok((color?, instance.kind))
+}
+
+/// The picker's title for a colour of an effect of `kind`, where the reference application names the effect: the
+/// Satin's swatch opens "Color Picker (Satin Color)" (#14987). `None` keeps the dialog's shared title.
+fn effect_title(kind: EffectKind) -> Option<&'static str> {
+    match kind {
+        EffectKind::Satin => Some(tl!("Color Picker (Satin Color)")),
+        _ => None,
     }
 }
 
@@ -46,14 +58,39 @@ pub(super) fn open_request(app: &mut PhotocraftApp, parent: DialogId, request: C
     if child_of(app, parent).is_some() {
         return Err("a Layer Style child dialog is already open".into());
     }
-    let opening = color_at(app, parent, &request.key)?;
+    let (opening, kind) = color_at(app, parent, &request.key)?;
+    let request = match effect_title(kind) {
+        Some(title) => request.title(title.to_string()),
+        None => request,
+    };
     let key = request.key.clone();
     // An instance keeps the picker's result apart from the other pickers' (`take_by_id` only). No screen eyedropper
     // button, as in the reference application (#17017).
-    let picker = ColorPickerDialog::from_request(request).eyedropper(false).instance(parent);
-    let id = app.framework.dialogs.open_child(picker, parent);
+    let mut picker = canvas_sampling(app, ColorPickerDialog::from_request(request).eyedropper(false).instance(parent));
+    // In a Lab document every Color Picker opens on `L:` and keeps the Lab values it shows (#19716, #19720).
+    if crate::color_picker_ui::lab_document(app) {
+        picker = picker.focus_lab_lightness().lab_values_as_shown();
+    }
+    let id = crate::dialogs::system_color_picker::open(app, picker, Some(parent));
     app.layer_style_child = Some((parent, Child::Picker { id, key, opening }));
     Ok(id)
+}
+
+/// `picker` taking a click on the active document as a sample, as the app's other pickers do (#21597): the picker asks
+/// for the canvas eyedropper while it is the top dialog, and [`answered`] arms it.
+fn canvas_sampling(app: &PhotocraftApp, picker: ColorPickerDialog) -> ColorPickerDialog {
+    let picker = picker.canvas_samples(true);
+    match app.session.active_index() {
+        Some(idx) => picker.canvas(CanvasHost::primary(app, idx).canvas_id()),
+        None => picker,
+    }
+}
+
+/// The picker `id` is gone: the canvas eyedropper it armed goes with it. Another dialog's armed eyedropper stays.
+pub(super) fn release_dropper(app: &mut PhotocraftApp, id: DialogId) {
+    if app.dialog_dropper.as_ref().is_some_and(|(dialog, _)| *dialog == id) {
+        canvas_input::disarm_dropper(app);
+    }
 }
 
 /// Opens the picker on `effect`'s `field` (and colour `stop` of a gradient) for the open Layer Style
@@ -64,7 +101,7 @@ pub(crate) fn open(app: &mut PhotocraftApp, parent: u64, effect: &str, field: &s
         Some(i) => format!("{effect}/{field}/{i}"),
         None => format!("{effect}/{field}"),
     };
-    let color = color_at(app, id, &key)?;
+    let (color, _) = color_at(app, id, &key)?;
     open_request(app, id, ColorRequest::new(key, color).title(tl!("Color Picker (Layer Style Color)").to_string()))
 }
 
@@ -83,15 +120,19 @@ pub(super) fn preview_style(app: &PhotocraftApp) -> Option<LayerStyle> {
     Some(draft.style)
 }
 
-/// Once per pass: while the picker is open nothing is written (the preview reads it); when it is
-/// gone, OK sets the draft's colour and Cancel leaves it.
+/// Once per pass: while the picker is open nothing is written (the preview reads it) and its canvas eyedropper request
+/// arms the dropper, so a click on the image answers it; when it is gone, OK sets the draft's colour and Cancel leaves it.
 pub(super) fn answered(app: &mut PhotocraftApp, parent: DialogId) {
     let Some(Child::Picker { id, opening, .. }) = child_of(app, parent) else { return };
     let (id, opening) = (*id, *opening);
-    if app.framework.dialogs.get_by_id::<ColorPickerDialog>(id).is_some() {
+    if let Some(picker) = app.framework.dialogs.get_mut_by_id::<ColorPickerDialog>(id) {
+        if let Some(request) = picker.requests().take_eyedropper() {
+            canvas_input::arm_dropper(app, id, request.key);
+        }
         return;
     }
     take_child(app, parent);
+    release_dropper(app, id);
     // An OK with the colour it opened with writes nothing: a parameter the effect lacks stays missing.
     if let Some(DialogResult::Ok(ColorPickerResult { key, picked, .. })) = app.framework.dialogs.take_by_id::<ColorPickerDialog>(id)
         && picked.color != opening

@@ -151,6 +151,121 @@ pub const ALTERNATE_SHORTCUTS: &[(&str, &str)] = &[
     ("file.close", "Cmd+F4"),
 ];
 
+/// Use Legacy Undo Shortcuts (#14319): the undo keys of a run started with it on, as the
+/// reference application documents them. ⌘Z toggles Undo/Redo (Toggle Last State), ⌥⌘Z is Step
+/// Backward and ⇧⌘Z Step Forward; Undo and Redo themselves have no key then. `Cmd` is Ctrl off
+/// the Mac, as everywhere.
+pub const LEGACY_UNDO_SHORTCUTS: &[(&str, Option<&str>)] = &[
+    ("edit.undo", None),
+    ("edit.redo", None),
+    ("edit.toggleLastState", Some("Cmd+Z")),
+    ("history.stepBackward", Some("Cmd+Alt+Z")),
+    ("history.stepForward", Some("Cmd+Shift+Z")),
+];
+
+/// The default key of `id` in this run: [`LEGACY_UNDO_SHORTCUTS`] when the run started with Use
+/// Legacy Undo Shortcuts on and `id` is one of them, else `default`.
+pub fn undo_key<'a>(id: &str, default: Option<&'a str>, legacy: bool) -> Option<&'a str> {
+    match LEGACY_UNDO_SHORTCUTS.iter().find(|(c, _)| legacy && *c == id) {
+        Some((_, key)) => *key,
+        None => default,
+    }
+}
+
+/// The channel slots the ⌘-digit keys reach, slot 2 being the composite: `channel.target.slot3`…`slot11` target the
+/// colour channels and then the alpha channels, `channel.load.slot3`…`slot11` load the same channels as a selection.
+/// Slots 10 and 11 have no default key; only the legacy keys reach them.
+pub const TARGET_SLOTS: [&str; 9] = [
+    "channel.target.slot3",
+    "channel.target.slot4",
+    "channel.target.slot5",
+    "channel.target.slot6",
+    "channel.target.slot7",
+    "channel.target.slot8",
+    "channel.target.slot9",
+    "channel.target.slot10",
+    "channel.target.slot11",
+];
+
+/// [`TARGET_SLOTS`]' Load Selection twins.
+pub const LOAD_SLOTS: [&str; 9] = [
+    "channel.load.slot3",
+    "channel.load.slot4",
+    "channel.load.slot5",
+    "channel.load.slot6",
+    "channel.load.slot7",
+    "channel.load.slot8",
+    "channel.load.slot9",
+    "channel.load.slot10",
+    "channel.load.slot11",
+];
+
+/// How Use Legacy Channel Shortcuts lays out a document's channel keys (#14325, #18436).
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
+pub enum LegacyChannelLayout {
+    /// RGB, CMYK and Lab: ⌘` the composite, ⌘1 the first colour channel, then the next channels, colour then alpha.
+    Color,
+    /// Grayscale: ⌘` and ⌘1 the Gray channel (the composite), ⌘2 the first alpha channel.
+    Gray,
+}
+
+/// The layout the legacy channel keys take in a `mode` document; `None` for the modes the reference application
+/// wasn't measured in (Bitmap, Indexed, Multichannel, Duotone), which keep the default keys.
+pub fn legacy_channel_layout(mode: photocraft_color::ColorMode) -> Option<LegacyChannelLayout> {
+    use photocraft_color::ColorMode;
+    match mode {
+        ColorMode::Rgb | ColorMode::Cmyk | ColorMode::Lab => Some(LegacyChannelLayout::Color),
+        ColorMode::Grayscale => Some(LegacyChannelLayout::Gray),
+        _ => None,
+    }
+}
+
+/// The slot (2 the composite, 3… the channels) the legacy key ⌘`digit` reaches in `layout`; `digit` 0 stands for ⌘`.
+/// ⌘1 is the composite in Grayscale, where the composite is the one colour channel. `None` past ⌘9.
+pub fn legacy_channel_slot(layout: LegacyChannelLayout, digit: usize) -> Option<usize> {
+    let slot = match (layout, digit) {
+        (_, 0) | (LegacyChannelLayout::Gray, 1) => 2,
+        (LegacyChannelLayout::Color, n) => n + 2,
+        (LegacyChannelLayout::Gray, n) => n + 1,
+    };
+    (digit <= 9).then_some(slot)
+}
+
+/// The legacy key of `slot` in `layout`, as an error or the Channels panel names it: the digit, or `` ` `` for a
+/// composite no digit reaches; `None` for a slot no legacy key reaches.
+pub fn legacy_channel_key(layout: LegacyChannelLayout, slot: usize) -> Option<String> {
+    let digit = (1..=9).chain([0]).find(|&digit| legacy_channel_slot(layout, digit) == Some(slot))?;
+    Some(if digit == 0 { "`".to_string() } else { digit.to_string() })
+}
+
+/// The keys Use Legacy Channel Shortcuts binds in `layout` (#14325, #18436), in our notation: ⌘` and ⌘1…⌘9 target the
+/// channels ([`legacy_channel_slot`]), and the same keys with ⌥ load them as a selection (⌥⌘` the composite's
+/// luminosity). They take the default ⌘-digit and ⌥⌘-digit keys of 100%, the composite, Load Luminosity and the
+/// channel slots: ⌘1 no longer zooms to 100%, though the View menu and Edit › Keyboard Shortcuts still show ⌘1
+/// beside 100% (measured). Dispatch only: the commands keep their keys everywhere they are shown.
+pub fn legacy_channel_shortcuts(layout: LegacyChannelLayout) -> Vec<(String, &'static str)> {
+    let mut keys = Vec::new();
+    for digit in 0..=9 {
+        let Some(slot) = legacy_channel_slot(layout, digit) else { continue };
+        let key = if digit == 0 { "`".to_string() } else { digit.to_string() };
+        let (target, load) = match slot {
+            2 => ("channel.target.composite", "select.loadLuminosity"),
+            n => (TARGET_SLOTS[n - 3], LOAD_SLOTS[n - 3]),
+        };
+        keys.push((format!("Cmd+{key}"), target));
+        keys.push((format!("Cmd+Alt+{key}"), load));
+    }
+    keys
+}
+
+/// Commands whose default ⌘-digit and ⌥⌘-digit keys the legacy channel keys take over: View › 100% (⌘1), the
+/// composite (⌘2), Load Luminosity (⌥⌘2) and the channel slots (⌘3…⌘9) with their loads.
+pub fn replaced_by_legacy_channel_keys(id: &str) -> bool {
+    matches!(id, "view.actualPixels" | "channel.target.composite" | "select.loadLuminosity")
+        || id.starts_with("channel.target.slot")
+        || id.starts_with("channel.load.slot")
+}
+
 /// A command's default alternate keys ([`ALTERNATE_SHORTCUTS`]).
 pub fn default_alternates(id: &str) -> impl Iterator<Item = &'static str> + '_ {
     ALTERNATE_SHORTCUTS.iter().filter(move |(c, _)| *c == id).map(|(_, sc)| *sc)
@@ -187,6 +302,76 @@ pub fn reserved_shortcut(sc: &str) -> bool {
         ]
     };
     reserved.iter().filter_map(|r| normalize_shortcut(r)).any(|r| r == n)
+}
+
+/// The reference application's refusal of a menu command's key with neither Ctrl nor an F-key (#14307), `{key}` the
+/// key pressed. Two spaces after the first sentence, as measured.
+pub const INVALID_MENU_KEY: &str = "{key} is an invalid shortcut.  Menu commands must include Ctrl and/or an F-key in their shortcuts.";
+
+/// Whether `sc` (our notation) may be a menu command's key: it holds Ctrl (`Cmd`, or the Mac's own `Ctrl`) or its key
+/// is an F-key, with or without modifiers (#14307). Text that is no key at all is left to the other checks.
+pub fn menu_key_allowed(sc: &str) -> bool {
+    // The shared chord parser also reads modifiers glued to the key as glyphs (`⌘A`, `⇧F5`), which
+    // `normalize_shortcut` keeps as one key name.
+    if craft::keymap::Chord::parse(sc).is_ok_and(|c| c.mods.cmd || c.mods.ctrl || c.is_function_key()) {
+        return true;
+    }
+    let Some(n) = normalize_shortcut(sc) else { return true };
+    let mut key = n.as_str();
+    let mut ctrl = false;
+    // `normalize_shortcut` writes the modifiers first, in this order; a "+" key is spelled "Cmd++".
+    for (prefix, is_ctrl) in [("Cmd+", true), ("Ctrl+", true), ("Alt+", false), ("Shift+", false)] {
+        if let Some(rest) = key.strip_prefix(prefix)
+            && !rest.is_empty()
+        {
+            key = rest;
+            ctrl |= is_ctrl;
+        }
+    }
+    ctrl || is_function_key(key)
+}
+
+/// `F1` to `F35`.
+fn is_function_key(key: &str) -> bool {
+    key.strip_prefix('F').and_then(|n| n.parse::<u8>().ok()).is_some_and(|n| (1..=35).contains(&n)) && !key.starts_with("F0")
+}
+
+/// Whether `id` is a command in PhotoCraft's menus, whose keys must hold Ctrl or an F-key (#14307). Tools, held tools
+/// and commands outside the menus (Tab, D, X, the bracket keys) keep any key.
+pub fn is_menu_command(id: &str) -> bool {
+    MENU_ONLY_COMMANDS.contains(&id)
+        || bindable_items().any(|(b, _, menu, _, kind)| b == id && kind == BindKind::Command && menu.first().is_some_and(|top| *top != "Tools"))
+}
+
+/// Commands the menu bar lists (Layer › Vector Mask, Layer › Rasterize › Vector Mask and Shape, Layer › Combine Shapes,
+/// Select › Convert to Shape) whose engine definition has no menu path, so the path alone doesn't show them as menu
+/// commands.
+const MENU_ONLY_COMMANDS: [&str; 13] = [
+    "layer.vectorMask.revealAll",
+    "layer.vectorMask.hideAll",
+    "layer.vectorMask.currentPath",
+    "layer.vectorMask.enabled",
+    "layer.vectorMask.linked",
+    "layer.rasterize.vectorMask",
+    "layer.rasterize.shape",
+    "layer.combineShapes.unite",
+    "layer.combineShapes.subtractFrontShape",
+    "layer.combineShapes.intersectShapeAreas",
+    "layer.combineShapes.excludeOverlappingShapes",
+    "layer.combineShapes.mergeShapeComponents",
+    "select.convertToShape",
+];
+
+/// Whether `sc` is one of `id`'s own default keys (main or further). A menu command keeps the keys it ships with
+/// (Quick Mask's Q, Fill's Shift+Backspace) even where the rule would refuse them.
+pub fn is_default_key(id: &str, sc: &str) -> bool {
+    let Some(n) = normalize_shortcut(sc) else { return false };
+    // The chord parser also matches spellings with glued glyphs (`⇧Backspace` for `Shift+Backspace`).
+    let chord = craft::keymap::Chord::parse(sc).ok();
+    let main = bindable_items().find(|item| item.0 == id).and_then(|item| item.3);
+    main.into_iter()
+        .chain(default_alternates(id))
+        .any(|k| normalize_shortcut(k).is_some_and(|k| k == n) || chord.is_some_and(|c| craft::keymap::Chord::parse(k).ok() == Some(c)))
 }
 
 /// What a bindable id is: a command (the engine's or the shell's), a tool, or a held tool.
