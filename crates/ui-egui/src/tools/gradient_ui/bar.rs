@@ -71,7 +71,12 @@ pub(crate) fn mode_entries(app: &PhotocraftApp) -> Vec<Entry<Option<BlendMode>>>
     let target = crate::canvas::paint_target(app);
     let pixels = target == serde_json::json!("pixels");
     let indexed = app.session.active().is_some_and(|st| st.doc.mode == photocraft_doc::ColorMode::Indexed);
-    blend_modes(pixels && crate::brush_mode_menu::enabled(app, crate::brush_mode_menu::Item::Behind), target == serde_json::json!("mask"), indexed, document_greyed(app))
+    blend_modes(
+        pixels && crate::brush_mode_menu::enabled(app, crate::brush_mode_menu::Item::Behind),
+        target == serde_json::json!("mask"),
+        indexed,
+        document_greyed(app),
+    )
 }
 
 /// The modes the active document's colour mode and depth can't use: greyed in the Classic Mode list (#17543).
