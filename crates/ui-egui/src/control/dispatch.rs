@@ -204,7 +204,15 @@ fn execute_command(app: &mut PhotocraftApp, ctx: &egui::Context, req: &ControlRe
             result
         });
     }
-    run_waiting(app, wait, |app| crate::menus::invoke(app, ctx, id, params))
+    // A control-channel menu click is an automation client, not the person at the desktop:
+    // while it runs, its Batch keeps Stop For Errors ending at the first failure instead of
+    // parking on a question the waiting control reply cannot answer (#13667).
+    run_waiting(app, wait, |app| {
+        let previous = std::mem::replace(&mut app.control_invoked, true);
+        let result = crate::menus::invoke(app, ctx, id, params);
+        app.control_invoked = previous;
+        result
+    })
 }
 
 fn jobs_cancel(app: &mut PhotocraftApp, p: &Value) -> Reply {
@@ -366,6 +374,16 @@ fn ui_set(app: &mut PhotocraftApp, ctx: &egui::Context, p: &Value) -> Reply {
     if let Some(field) = p.as_object().and_then(|o| o.keys().find(|k| !UI_SET_FIELDS.contains(&k.as_str()))) {
         return err(format!("unknown field `{field}` (fields: {})", UI_SET_FIELDS.join(", ")));
     }
+    // The tool preset picker hangs from the options bar's tool icon: with the bar off or the Home screen up nothing
+    // would open, so `true` is refused rather than reported as done.
+    if p.get("toolPresetPicker").and_then(Value::as_bool) == Some(true) {
+        if !app.ui.panels.options_bar {
+            return err("toolPresetPicker needs the options bar: turn it on first");
+        }
+        if app.home_screen_up() {
+            return err("toolPresetPicker needs the options bar, which the Home screen hides: leave Home first");
+        }
+    }
     // Everything is validated and materialized before the first field is applied, so a
     // rejected call applies none of its fields (#412's guarantee, down to the values
     // and nested keys).
@@ -399,6 +417,14 @@ impl UiSet {
         let theme = theme_param(app, p)?;
         let brush = BrushSet::parse(app, p)?;
         let selection_brush = SelectionBrushSet::parse(app, p)?;
+        // The filter applies first and deselects the layers it hides: a `filterMaskTarget` it would leave
+        // without its smart object refuses the whole request (#13157).
+        if panels.filter_mask_target == Some(true)
+            && let Some(filter) = &tools.layer_filter
+            && !crate::layer_filter_ui::keeps_active(app, filter)
+        {
+            return Err("filterMaskTarget needs the active smart object, which layerFilter hides".into());
+        }
         // A refused `dock.order` or `dock.heights` refuses the whole request.
         let mut workspace = crate::panel_docking::legacy_actions(app, panels.panels_legacy.as_ref(), panels.dock_tabs.as_ref(), p.get("dock"))?;
         if let Some(total) = panels.dock_width {
@@ -467,6 +493,8 @@ struct ToolSet {
     pen_path_op: Option<String>,
     marquee_style: Option<String>,
     marquee_size: Option<[f32; 2]>,
+    /// Path Selection's Select: `"all"` (All Layers) or `"active"` (Active Layers), #13272.
+    path_select_all_layers: Option<bool>,
 }
 
 impl ToolSet {
@@ -499,6 +527,14 @@ impl ToolSet {
             pen_path_op: pen_path_op_param(p)?,
             marquee_style,
             marquee_size,
+            path_select_all_layers: match p.get("pathSelectLayers") {
+                None => None,
+                Some(v) => match v.as_str() {
+                    Some("all") => Some(true),
+                    Some("active") => Some(false),
+                    _ => return Err("pathSelectLayers must be active or all".into()),
+                },
+            },
         })
     }
 
@@ -577,6 +613,9 @@ impl ToolSet {
         }
         if let Some([w, h]) = self.marquee_size {
             (o.marquee_width, o.marquee_height) = (w, h);
+        }
+        if let Some(all) = self.path_select_all_layers {
+            o.path_select_all_layers = all;
         }
     }
 
@@ -867,6 +906,10 @@ impl PanelSet {
             writes.push(Box::new(move |app| app.ui.actions.panel.settings = settings));
         }
         writes.extend(preset_browsers_param(app, p)?);
+        // The options bar's tool preset picker (#16796): true opens it under the tool icon, false closes it.
+        if let Some(open) = bool_field(p, "toolPresetPicker")? {
+            writes.push(Box::new(move |app| app.ui.tool_preset_picker = open));
+        }
         // The toolbar's width in tool columns: its dock column's steps, from one to the cells of its grid.
         if let Some(columns) = uint_field(p, "toolbarColumns")? {
             // With the "…" slot hidden and every tool in the extras the grid has no cell of its own

@@ -29,7 +29,7 @@
 
 use crate::color_cmds::ColorExt;
 use std::any::Any;
-use std::sync::atomic::{AtomicU8, AtomicU32, Ordering};
+use std::sync::atomic::{AtomicBool, AtomicU8, AtomicU32, Ordering};
 use std::sync::{Arc, Condvar, Mutex, PoisonError, Weak};
 
 use photocraft_doc::{DocId, Document, LayerId};
@@ -92,6 +92,7 @@ pub struct JobId(pub u64);
 #[derive(Clone, Default)]
 pub struct JobCtx {
     shared: Arc<Shared>,
+    fast_filter_preview: bool,
 }
 
 #[derive(Default)]
@@ -105,8 +106,15 @@ struct Shared {
     message: Mutex<String>,
     batch: Mutex<BatchInterrupt>,
     batch_decision: Condvar,
+    /// A desktop started this Batch worker and will answer its Stop For Errors question.
+    batch_questions: AtomicBool,
+    /// A Batch parked on a failed input with Stop For Errors: the failing file and its
+    /// error, read by the desktop to word the Continue/Stop question (#13667).
+    batch_failure: Mutex<Option<(String, String)>>,
     batch_preview: Mutex<Option<BatchPreview>>,
     batch_preview_generation: std::sync::atomic::AtomicU64,
+    /// The work checks its pixels per item ([`JobCtx::checks_items`]): a failure fails that item, not the job.
+    item_checks: std::sync::atomic::AtomicBool,
 }
 
 /// The current folder Batch input, published as an immutable snapshot for the desktop canvas.
@@ -119,7 +127,8 @@ pub struct BatchPreview {
 }
 
 /// The desktop Batch Esc handshake. The worker alone enters `Waiting` at a pre-save
-/// checkpoint; only the UI supplies a decision. Programmatic cancellation uses the separate
+/// checkpoint or, for a Stop For Errors failure, at a failed input ([`JobCtx::batch_pause_for_error`]);
+/// only the UI supplies a decision. Programmatic cancellation uses the separate
 /// atomic flag above and wakes a waiting worker without asking a question.
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
 enum BatchInterrupt {
@@ -132,6 +141,14 @@ enum BatchInterrupt {
     Saving,
     /// Every input has been handled; Esc is no longer accepted.
     Closed,
+}
+
+/// The question a parked Batch worker waits on the desktop to answer (#13667): the plain Esc
+/// pause, or a Stop For Errors failure with the failing file and the step's error.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub enum BatchQuestion {
+    Esc,
+    Failure { input: String, message: String },
 }
 
 /// Cancelled before it committed.
@@ -152,6 +169,16 @@ impl JobCtx {
         Self::default()
     }
 
+    /// A context for an interactive filter's first frame. It shares cancellation with
+    /// the caller. Normal command jobs and the full preview use the default context.
+    pub fn for_fast_filter_preview(&self) -> Self {
+        Self { shared: self.shared.clone(), fast_filter_preview: true }
+    }
+
+    pub(crate) fn fast_filter_preview(&self) -> bool {
+        self.fast_filter_preview
+    }
+
     /// Report progress in `0.0..=1.0` with a short status (empty keeps the previous one).
     /// Progress never goes backwards: a lower value than already reported is ignored.
     pub fn progress(&self, fraction: f32, message: &str) {
@@ -164,6 +191,12 @@ impl JobCtx {
                 message.clone_into(&mut m);
             }
         }
+    }
+
+    /// Says that the work checks the scratch pixels of each item it writes and reports a failed one with the others
+    /// (Save Images): the job then keeps its report instead of failing as a whole on an unreadable scratch read.
+    pub fn checks_items(&self) {
+        self.shared.item_checks.store(true, Ordering::Relaxed);
     }
 
     /// Has the job been cancelled? Long loops check this and stop early.
@@ -260,6 +293,59 @@ impl JobCtx {
     /// Whether an action should stop before its next step because Esc was requested.
     pub fn batch_interrupt_requested(&self) -> bool {
         *self.shared.batch.lock().unwrap_or_else(PoisonError::into_inner) == BatchInterrupt::Requested
+    }
+
+    /// The desktop started this worker and watches its questions; only a Batch worker marked
+    /// this way may pause on a failed input (see [`Self::batch_pause_for_error`], #13667).
+    pub fn enable_batch_questions(&self) {
+        self.shared.batch_questions.store(true, Ordering::Release);
+    }
+
+    /// A Stop For Errors Batch reached an input that failed on its own: park the worker like
+    /// an Esc interruption does and let the desktop answer Continue (go on with the next
+    /// input) or Stop (end with the partial result). The question text — the failing file and
+    /// the error — is readable with [`Self::batch_failure_question`] until the answer lands.
+    /// `None` when no desktop can answer this run (inline, scripted, the web build), so the
+    /// caller keeps its stop-at-first-failure policy; `Some(true)` answered Continue and
+    /// `Some(false)` answered Stop or cancelled the run while it waited.
+    pub fn batch_pause_for_error(&self, input: &str, message: &str) -> Option<bool> {
+        if !self.shared.batch_questions.load(Ordering::Acquire) {
+            return None;
+        }
+        let mut phase = self.shared.batch.lock().unwrap_or_else(PoisonError::into_inner);
+        // Only a worker between inputs can ask; a save past its checkpoint or a parked Esc stands.
+        if *phase != BatchInterrupt::Processing {
+            return None;
+        }
+        *self.shared.batch_failure.lock().unwrap_or_else(PoisonError::into_inner) = Some((input.to_string(), message.to_string()));
+        *phase = BatchInterrupt::Waiting;
+        while *phase == BatchInterrupt::Waiting && !self.cancelled() {
+            phase = self.shared.batch_decision.wait(phase).unwrap_or_else(PoisonError::into_inner);
+        }
+        let continue_next = *phase == BatchInterrupt::Continue && !self.cancelled();
+        *phase = BatchInterrupt::Processing;
+        *self.shared.batch_failure.lock().unwrap_or_else(PoisonError::into_inner) = None;
+        Some(continue_next)
+    }
+
+    /// The Stop For Errors question this parked worker shows, if it is parked on one.
+    pub fn batch_failure_question(&self) -> Option<(String, String)> {
+        self.shared.batch_failure.lock().unwrap_or_else(PoisonError::into_inner).clone()
+    }
+
+    /// What a parked Batch worker is asking, in one locked look: `None` when the worker is not
+    /// parked, the failing file and its error for a Stop For Errors failure, the plain Esc
+    /// question otherwise. Reading the pause and the payload separately could disagree when a
+    /// `jobs.cancel` wakes the worker in between (#13667).
+    pub fn batch_question(&self) -> Option<BatchQuestion> {
+        let phase = self.shared.batch.lock().unwrap_or_else(PoisonError::into_inner);
+        if *phase != BatchInterrupt::Waiting {
+            return None;
+        }
+        match self.shared.batch_failure.lock().unwrap_or_else(PoisonError::into_inner).as_ref() {
+            Some((input, message)) => Some(BatchQuestion::Failure { input: input.clone(), message: message.clone() }),
+            None => Some(BatchQuestion::Esc),
+        }
     }
 
     /// Move an accepted Esc request to the question at a worker checkpoint.
@@ -625,6 +711,9 @@ pub struct Jobs {
     draining: Vec<Draining>,
     /// The context inline job work runs under (see [`Session::set_inline_job_ctx`]).
     inline: Option<JobCtx>,
+    /// The next spawned Batch worker may pause on a Stop For Errors failure and ask the
+    /// desktop ([`Session::set_batch_failure_questions`], #13667).
+    batch_failure_questions: bool,
     /// No worker threads: [`StepWork`] jobs are stepped by [`Session::poll_jobs`], everything else
     /// runs inline. On for wasm; see [`Session::set_cooperative_jobs`].
     cooperative: bool,
@@ -647,6 +736,7 @@ impl Default for Jobs {
             #[cfg(not(target_arch = "wasm32"))]
             draining: Vec::new(),
             inline: None,
+            batch_failure_questions: false,
             cooperative: cfg!(target_arch = "wasm32"),
             step_budget: STEP_BUDGET,
         }
@@ -730,6 +820,12 @@ fn import_path(
     Err(photocraft_io::IoError::Read(format!("cannot open paths on the web: {path}")))
 }
 
+/// Jobs whose worker stops after the item it is on when cancelled and reports what it finished: Batch and RAW
+/// Develop's Save Images. Their cancel waits for that report, which ends the job as `Done` marked `cancelled`.
+pub(crate) fn reports_partial(command: &str) -> bool {
+    matches!(command, "file.automate.batch" | crate::file_cmds::RAW_SAVE_IMAGES)
+}
+
 /// Run a job-capable command's heavy part. `work` runs on a worker thread when the command was
 /// started with [`Session::start`] (inline otherwise, and always on wasm); `apply` then runs on
 /// the calling thread with its output and returns the command's result. With `lock_document`,
@@ -753,7 +849,9 @@ pub fn run<T: Send + 'static>(
         health()?;
         let generation = photocraft_raster::spill::read_error_generation();
         let value = work(ctx)?;
-        photocraft_raster::spill::check_since(generation).map_err(EngineError::Other)?;
+        if !ctx.shared.item_checks.load(Ordering::Relaxed) {
+            photocraft_raster::spill::check_since(generation).map_err(EngineError::Other)?;
+        }
         health()?;
         Ok(value)
     };
@@ -767,6 +865,13 @@ pub fn run<T: Send + 'static>(
         return apply(s, t);
     }
     let mut job = new_job(s, label, lock_document, authorization, document.clone(), apply)?;
+    // A desktop that watches its jobs can answer this worker's Stop For Errors question;
+    // an inline or scripted run never parks (#13667). The opt-in belongs to the dispatch
+    // that armed it: the spawn consumes it, so a later [`Session::start`] (a control-channel
+    // wait, a test) never inherits a question channel its caller cannot answer.
+    if std::mem::take(&mut s.jobs.batch_failure_questions) {
+        job.ctx.enable_batch_questions();
+    }
     let (tx, rx) = std::sync::mpsc::channel::<Result<Payload>>();
     #[cfg(not(target_arch = "wasm32"))]
     {
@@ -1069,6 +1174,15 @@ impl Session {
     /// default, a context nothing can cancel.
     pub fn set_inline_job_ctx(&mut self, ctx: Option<JobCtx>) {
         self.jobs.inline = ctx;
+    }
+
+    /// Let the next spawned Batch worker pause on a failed input under Stop For Errors and ask
+    /// the desktop Continue or Stop (see [`JobCtx::batch_pause_for_error`], #13667). The desktop
+    /// turns this on for runs the user started, where its frame loop can show the question;
+    /// scripted, control-channel, MCP and inline runs leave it off and keep stopping at the
+    /// first failure.
+    pub fn set_batch_failure_questions(&mut self, on: bool) {
+        self.jobs.batch_failure_questions = on;
     }
 
     /// Run a command, in the background when it supports it (see [`jobs`](crate::jobs)). Errors
@@ -1594,7 +1708,7 @@ impl Session {
         let Some(i) = self.jobs.running.iter().position(|r| r.id == id) else { return Err(CancelRefused::NotRunning) };
         // Earlier batch outputs are already on disk. Let the worker stop after its current
         // input and return the completed and skipped lists.
-        if self.jobs.running[i].command == "file.automate.batch" {
+        if reports_partial(&self.jobs.running[i].command) {
             return if self.jobs.running[i].ctx.cancel_if_running() { Ok(()) } else { Err(CancelRefused::Finishing) };
         }
         // A print worker can already have handed the job to the OS. Discarding its result
@@ -1625,6 +1739,14 @@ impl Session {
     /// Whether a Batch worker has acknowledged Esc and is waiting for the desktop decision.
     pub fn batch_interrupt_waiting(&self, id: JobId) -> bool {
         self.jobs.running.iter().find(|job| job.id == id && job.command == "file.automate.batch").is_some_and(|job| job.ctx.batch_waiting_for_decision())
+    }
+
+    /// The question this session's parked Batch waits on: its pause and its payload in one
+    /// locked look, so a `jobs.cancel` waking the worker in between cannot make the desktop
+    /// word the next pass of its dialog from a stale pair of reads (#13667). `None` when no
+    /// such job is parked.
+    pub fn batch_question(&self, id: JobId) -> Option<BatchQuestion> {
+        self.jobs.running.iter().find(|job| job.id == id && job.command == "file.automate.batch").and_then(|job| job.ctx.batch_question())
     }
 
     /// Continue with the next input or stop a Batch paused by the desktop Esc key.
@@ -1684,9 +1806,22 @@ impl Session {
         self.jobs.running.iter().find(|r| r.doc == Some(doc)).map(Running::info)
     }
 
+    /// Whether a running job locks document `doc` ([`Self::job_on`] without building its info).
+    pub(crate) fn job_locks(&self, doc: DocId) -> bool {
+        self.jobs.running.iter().any(|r| r.doc == Some(doc))
+    }
+
     /// The running job that locks the active document, if any.
     pub fn active_job(&self) -> Option<JobInfo> {
         self.active().and_then(|st| self.job_on(st.doc.id))
+    }
+
+    /// Why the session clipboard can't be read now: a Copy or Copy Merged job is still reading
+    /// its pixels, so the clip there is the one it replaces (None = it can be read). Paste in any
+    /// document and New from Clipboard wait for it instead of taking that older clip.
+    pub fn clipboard_busy(&self) -> Option<String> {
+        let job = self.jobs.running.iter().find(|r| matches!(r.command.as_str(), "edit.copy" | "edit.copyMerged"))?;
+        Some(format!("“{}” is still running; wait for it to finish or cancel it (Esc)", job.label))
     }
 
     /// Wait for background workers of cancelled jobs to exit (tests and benchmarks measure
@@ -1733,6 +1868,7 @@ impl Session {
         // authorization, validation, floating-selection and admission failures.
         let live_commit = self.live_commit.take();
         self.sync_scratch_state();
+        self.sync_mask_overlays();
         // A refused Exact conversion must also undo its automatic floating-selection drop.
         let checkpoint = if id == "image.mode.indexedColor" && params.get("palette").and_then(Value::as_str) == Some("exact") {
             self.active.and_then(|index| {
@@ -1752,6 +1888,7 @@ impl Session {
             self.docs[index] = state;
             self.action_history = action_history;
         }
+        self.sync_mask_overlays();
         result
     }
 
@@ -1775,6 +1912,9 @@ impl Session {
         let automation = self.authorize.is_some();
         let _authorization = AuthorizationScope::enter(self.authorize);
         let _document = crate::doc_path::scope(self.active().and_then(|d| d.path.as_deref()).map(std::path::Path::new));
+        if let Some(started) = crate::filters::rasterize_then_filter(self, id, &params, background) {
+            return started;
+        }
         if let Some((other, p)) = hooks.redirect.iter().find_map(|f| f(self, id, &params)) {
             return self.dispatch(&other, p, background);
         }
@@ -1895,11 +2035,13 @@ impl Session {
             }
         };
         // A closed document's freed buffers went to the scratch pool (`before` and the action
-        // recording snapshot kept it alive until here). Drop both before handing the pool back
-        // to the OS (#10479). Compare ids since Split/Merge Channels open replacement documents.
+        // recording snapshot kept it alive until here). They go to the release thread with the
+        // document (`Session::close_and_release`), which may already have dropped its own
+        // reference: dropped here, the last of them would free the document on this thread.
+        // Then the pool goes back to the OS (#10479). Compare ids since Split/Merge Channels open
+        // replacement documents.
         if docs_before.iter().any(|id| !self.docs.iter().any(|st| st.doc.id == *id)) {
-            drop(before);
-            drop(record_before);
+            Self::release_off_thread((before, record_before));
             photocraft_raster::scratch::release();
         }
         out
@@ -2042,12 +2184,12 @@ impl Session {
         let (outcome, error) = match r {
             Err(EngineError::Cancelled) => (JobOutcome::Cancelled, None),
             Err(e) => (JobOutcome::Failed(e.to_string()), Some(e)),
-            Ok(_) if job.ctx.cancelled() && job.command != "file.automate.batch" => (JobOutcome::Cancelled, None),
+            Ok(_) if job.ctx.cancelled() && !reports_partial(&job.command) => (JobOutcome::Cancelled, None),
             Ok(payload) => match self.apply_job(&job, apply, payload) {
                 Ok(mut v) => {
                     // A batch may take its final cancellation snapshot before the worker
                     // finishes. A cancellation accepted during that interval still counts.
-                    if job.command == "file.automate.batch"
+                    if reports_partial(&job.command)
                         && job.ctx.cancelled()
                         && let Some(result) = v.as_object_mut()
                     {
@@ -2060,6 +2202,8 @@ impl Session {
             },
         };
         self.end_job_with_error(&job, outcome, error);
+        // Its document was left out while it ran.
+        self.sync_mask_overlays();
     }
 
     /// Apply a finished job's `payload` on this thread and do the command's bookkeeping, journaling
@@ -2185,7 +2329,7 @@ impl Session {
         // and discarded results whose document was closed or changed.
         self.live_commit = None;
         let (state, result, error) = match &outcome {
-            JobOutcome::Done(v) if job.command == "file.automate.batch" && v.get("cancelled").and_then(Value::as_bool) == Some(true) => {
+            JobOutcome::Done(v) if reports_partial(&job.command) && v.get("cancelled").and_then(Value::as_bool) == Some(true) => {
                 ("cancelled", Some(v.clone()), None)
             }
             JobOutcome::Done(v) => ("done", Some(v.clone()), None),
