@@ -275,6 +275,9 @@ fn import_image(s: &mut Session, p: &Value) -> Result<Value> {
     });
     s.brush_presets_changed();
     if p.get("select").and_then(Value::as_bool).unwrap_or(true) {
+        // Selected at once, the new tip keeps the options bar's tool settings, as a later pick does (#23118).
+        let mut brush = brush;
+        brush.keep_tool_settings(&s.tools.brush);
         *s.tools.brush = brush;
         s.tools.current_preset = Some(name.clone());
         s.tools.brush_changed();
@@ -750,6 +753,28 @@ mod tests {
         assert!(r["name"].as_str().unwrap().starts_with("pc-brush-tip-"), "{r}");
         let (w, h) = (r["width"].as_u64().unwrap(), r["height"].as_u64().unwrap());
         assert!((8..=10).contains(&w) && (16..=18).contains(&h), "JPEG ringing aside, the bar: {r}");
+    }
+
+    #[test]
+    fn importing_an_image_brush_and_selecting_it_keeps_tool_options() {
+        // photocraft#23118: an image import selected at once (the default) changes the tip, not the
+        // options bar's Mode, Opacity, Flow and pressure toggles.
+        let mut s = crate::session();
+        let mut current = (*s.tools.brush).clone();
+        current.mode = photocraft_color::BlendMode::Multiply;
+        current.opacity = 0.5;
+        current.flow = 0.6;
+        current.pressure_size = !current.pressure_size;
+        *s.tools.brush = current.clone();
+        let data = photocraft_paint::tile::b64_encode(&stamp_png16());
+        s.execute("brush.presets.importImage", json!({"data": data, "fileName": "Stamp.png"})).unwrap();
+        let b = &s.tools.brush;
+        assert!(matches!(&*b.tip, photocraft_paint::TipShape::Sampled(_)), "the imported tip is the current brush");
+        assert_eq!(
+            (b.mode, b.opacity, b.flow, b.pressure_size, b.pressure_opacity),
+            (current.mode, current.opacity, current.flow, current.pressure_size, current.pressure_opacity),
+            "the options bar keeps its tool settings"
+        );
     }
 
     #[test]
