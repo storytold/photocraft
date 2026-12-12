@@ -676,48 +676,61 @@ fn gray_image(d: &Document, r: Rect) -> (Vec<f32>, Option<Vec<Vec<u8>>>) {
 /// Pixels converted per task in [`channel_levels`] (each task sets the document's CMYK profile).
 const LEVEL_CHUNK: usize = 1 << 16;
 
-/// The composite's colour channels over `r` as 0–255 levels, one plane per channel in document
-/// order, read as the merged image of a saved PSD stores them: CMYK inverted (255 = no ink), Lab's
-/// a and b centred on 128 (#16501). `rendered` is the RGB composite of `r`; a CMYK document mixed
-/// on its inks reads its inks instead. `None` for documents that are not RGB, CMYK or Lab.
+/// The composite's colour channels over `r` as 0-255 levels, one plane per channel in document
+/// order, read as the merged image of a saved PSD stores them: matted against the model's white
+/// where translucent, CMYK inverted (255 = no ink), Lab's a and b centred on 128 (#16501).
+/// `rendered` is the RGB composite of `r`; a CMYK document mixed on its inks reads its inks
+/// instead. `None` for documents that are not RGB, CMYK or Lab.
 fn channel_levels(d: &Document, r: Rect, rendered: &[[f32; 4]]) -> Option<Vec<Vec<u8>>> {
+    let level = |x: f32| (x.clamp(0.0, 1.0) * 255.0).round() as u8;
+    if d.mode == ColorMode::Cmyk
+        && let Some(inks) = photocraft_compose::cmyk::render_cmyk(d, r)
+    {
+        // Inks matted against white paper (no ink), as the merged image of a PSD stores them.
+        let planes = (0..4).map(|c| inks.px.iter().map(|p| level(1.0 - photocraft_io::pixels::matte(p[c], p[4], 0.0))).collect()).collect();
+        return Some(planes);
+    }
+    channel_levels_in(d, rendered, LEVEL_CHUNK)
+}
+
+/// [`channel_levels`] of the composite `rendered`, converted `chunk` pixels per task straight into
+/// the output planes, so no per-pixel intermediate outlives its task (a 6000x4000 selection would
+/// otherwise hold 20 bytes per pixel on top of the planes).
+fn channel_levels_in(d: &Document, rendered: &[[f32; 4]], chunk: usize) -> Option<Vec<Vec<u8>>> {
     let level = |x: f32| (x.clamp(0.0, 1.0) * 255.0).round() as u8;
     let channels = match d.mode {
         ColorMode::Rgb | ColorMode::Lab => 3,
         ColorMode::Cmyk => 4,
         _ => return None,
     };
-    let mut planes = vec![Vec::with_capacity(rendered.len()); channels];
-    if d.mode == ColorMode::Cmyk
-        && let Some(inks) = photocraft_compose::cmyk::render_cmyk(d, r)
-    {
-        for (c, plane) in planes.iter_mut().enumerate() {
-            plane.extend(inks.px.iter().map(|p| level(1.0 - p[c])));
-        }
-        return Some(planes);
-    }
+    let chunk = chunk.max(1);
     let fmt = d.pixel_format();
     let space = photocraft_compose::cmyk_space(d);
-    let parts: Vec<Vec<[f32; 5]>> = rendered
-        .par_chunks(LEVEL_CHUNK)
-        .map(|part| {
-            photocraft_color::convert::with_cmyk_space(space.as_ref(), || {
-                part.iter()
-                    .map(|p| {
-                        let mut v = [0.0f32; 5];
-                        photocraft_raster::from_rgba_into(&fmt, *p, &mut v);
-                        v
-                    })
-                    .collect()
-            })
-        })
-        .collect();
+    // The model's white, which the merged image of a PSD mattes translucent pixels against.
+    let white = photocraft_raster::from_rgba(&fmt, [1.0, 1.0, 1.0, 1.0]);
     let invert = d.mode == ColorMode::Cmyk;
-    for v in parts.iter().flatten() {
-        for (c, plane) in planes.iter_mut().enumerate() {
-            plane.push(level(if invert { 1.0 - v[c] } else { v[c] }));
+    let mut planes = vec![vec![0u8; rendered.len()]; channels];
+    // Each task's slice of every plane.
+    let mut slots: Vec<Vec<&mut [u8]>> = rendered.chunks(chunk).map(|_| Vec::with_capacity(channels)).collect();
+    for plane in &mut planes {
+        for (slot, part) in slots.iter_mut().zip(plane.chunks_mut(chunk)) {
+            slot.push(part);
         }
     }
+    rendered.par_chunks(chunk).zip(slots).for_each(|(part, mut out)| {
+        photocraft_color::convert::with_cmyk_space(space.as_ref(), || {
+            let mut v = [0.0f32; 5];
+            for (i, p) in part.iter().enumerate() {
+                photocraft_raster::from_rgba_into(&fmt, *p, &mut v);
+                for (c, plane) in out.iter_mut().enumerate() {
+                    let m = photocraft_io::pixels::matte(v[c], v[channels], white.get(c).copied().unwrap_or(1.0));
+                    if let Some(b) = plane.get_mut(i) {
+                        *b = level(if invert { 1.0 - m } else { m });
+                    }
+                }
+            }
+        });
+    });
     Some(planes)
 }
 

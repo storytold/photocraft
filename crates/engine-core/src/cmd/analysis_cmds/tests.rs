@@ -625,3 +625,78 @@ fn geometric_features_match_full_measurements_without_gray() {
         assert!(b.histograms.is_empty());
     }
 }
+
+/// A 4 x 4 transparent RGB document whose one layer is red at alpha 0.5, with nothing selected (so all of it is measured).
+fn half_transparent_red() -> Session {
+    let mut s = crate::session();
+    s.execute("file.new", json!({"width": 4, "height": 4, "background": "transparent"})).unwrap();
+    let layer = d(&s).layers[0].id;
+    s.edit("paint", |doc, _| {
+        doc.layer_mut(layer).unwrap().surface_mut().unwrap().fill_rect(Rect::new(0, 0, 4, 4), &[1.0, 0.0, 0.0, 0.5]);
+        Ok(())
+    })
+    .unwrap();
+    s
+}
+
+/// The levels a merged PSD stores for red at alpha 0.5: matted against white, so green and blue read about half.
+#[test]
+fn channel_levels_matte_translucent_pixels_like_the_merged_psd() {
+    let s = half_transparent_red();
+    let doc = d(&s);
+    let r = doc.bounds();
+    let buf = photocraft_compose::render(&doc, r);
+    let rendered = &buf.px;
+    assert!(rendered.iter().all(|p| p[3] < 1.0), "the fixture is translucent");
+    let planes = channel_levels(&doc, r, rendered).unwrap();
+    // What the merged PSD export stores for each pixel: `pixels::matte` against white, encoded as it does.
+    for plane in &planes[1..] {
+        for (&l, p) in plane.iter().zip(rendered) {
+            assert_eq!(l, (photocraft_io::pixels::matte(0.0, p[3], 1.0) * 255.0 + 0.5) as u8, "{plane:?}");
+        }
+        assert!(plane.iter().all(|&l| l > 100), "half transparent over white is mid-level, not black: {plane:?}");
+    }
+    assert!(planes[0][0] >= planes[1][0], "red stays at least as high as the matted green");
+}
+
+#[test]
+fn recorded_histogram_of_a_translucent_selection_is_matted() {
+    let mut s = half_transparent_red();
+    let r = s.execute("image.analysis.recordMeasurements", json!({"source": "selection"})).unwrap();
+    let hists: Vec<Vec<u64>> = serde_json::from_value(r["rows"][0]["values"]["histogram"].clone()).unwrap();
+    for (c, h) in hists.iter().enumerate().skip(1) {
+        let at: Vec<usize> = h.iter().enumerate().filter(|(_, n)| **n > 0).map(|(l, _)| l).collect();
+        assert_eq!(at.len(), 1, "channel {c}: one level");
+        assert!(at[0] > 0, "channel {c} is not recorded as unmatted black");
+    }
+}
+
+#[test]
+fn channel_levels_do_not_depend_on_the_chunk_size() {
+    let mut s = crate::session();
+    s.execute("file.new", json!({"width": 37, "height": 11, "background": "white"})).unwrap();
+    let layer = d(&s).layers[0].id;
+    s.edit("paint", |doc, _| {
+        let surf = doc.layer_mut(layer).unwrap().surface_mut().unwrap();
+        for (x, color) in [(2, [1.0, 0.0, 0.0, 1.0]), (12, [0.07, 0.63, 0.78, 0.6]), (25, [0.0, 0.0, 1.0, 1.0])] {
+            surf.fill_rect(Rect::new(x, 1, x + 8, 10), &color);
+        }
+        Ok(())
+    })
+    .unwrap();
+    for mode in [None, Some(("image.mode.cmyk", json!({"profile": "coated-cmyk"}))), Some(("image.mode.lab", json!({"profile": "lab-d50"})))] {
+        if let Some((command, params)) = mode {
+            s.execute(command, params).unwrap();
+        }
+        let doc = d(&s);
+        let buf = photocraft_compose::render(&doc, doc.bounds());
+        let rendered = &buf.px;
+        let whole = channel_levels_in(&doc, rendered, rendered.len()).unwrap();
+        for chunk in [1, 7, 64] {
+            assert_eq!(channel_levels_in(&doc, rendered, chunk).unwrap(), whole, "mode {:?}, chunk {chunk}", doc.mode);
+        }
+        assert_eq!(whole.len(), if doc.mode == ColorMode::Cmyk { 4 } else { 3 });
+        assert!(whole.iter().all(|p| p.len() == rendered.len()));
+        assert!(whole.iter().any(|p| p.iter().any(|&l| l != p[0])), "{:?} is not flat", doc.mode);
+    }
+}
