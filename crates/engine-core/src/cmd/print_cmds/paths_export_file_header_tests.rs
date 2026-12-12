@@ -101,7 +101,12 @@ fn the_title_is_the_written_files_name_and_cannot_break_the_line() {
 fn path_blocks_sit_after_the_note_with_unchanged_coordinates() {
     let mut s = session(300, 200, 72.0);
     s.edit("paths", |d, _| {
-        d.paths.push(NamedPath { name: "Tri".into(), path: Path::new(vec![Subpath::polygon(&[(10.0, 10.0), (100.0, 10.0), (50.0, 90.0)])]), psd_raw: None, symmetry: None });
+        d.paths.push(NamedPath {
+            name: "Tri".into(),
+            path: Path::new(vec![Subpath::polygon(&[(10.0, 10.0), (100.0, 10.0), (50.0, 90.0)])]),
+            psd_raw: None,
+            symmetry: None,
+        });
         Ok(())
     })
     .unwrap();
