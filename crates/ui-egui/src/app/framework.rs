@@ -312,6 +312,9 @@ fn base_root() -> RootEnv {
     // The reference application's pointers are black and white in every theme: no accent tint on the painted ones
     // (#21093).
     root.values.set(craft::ui::primitives::DrawingCursorLook::Monochrome);
+    // Dialogs head with a flat title strip: the title centred on an unframed close x in the top corner, which turns
+    // red under the pointer (#23779).
+    root.values.set(craft::ui::dialog::DialogHeaderLook::Flat);
     root
 }
 
