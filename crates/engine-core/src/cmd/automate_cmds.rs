@@ -448,6 +448,14 @@ fn write_shim(_: &str) -> Result<String> {
     Err(EngineError::Other("no file system on the web".into()))
 }
 
+#[derive(Default)]
+struct DropletExportNoticeSources(bool);
+
+/// The Batch invocation made by a Folder droplet can add source paths to its export notices.
+pub(crate) fn take_droplet_export_notice_sources(s: &mut Session) -> bool {
+    s.slot_mut::<DropletExportNoticeSources>().is_ok_and(|slot| std::mem::take(&mut slot.0))
+}
+
 /// Runs a droplet file on inputs (files and/or folders).
 fn run_droplet(s: &mut Session, p: &Value) -> Result<Value> {
     let cmd = "file.automate.runDroplet";
@@ -540,8 +548,15 @@ fn run_droplet(s: &mut Session, p: &Value) -> Result<Value> {
     if let Some(called) = v.get("calledActions") {
         bp["calledActions"] = called.clone();
     }
-    let r = s.execute("file.automate.batch", bp)?;
-    Ok(json!({"droplet": path, "output": output, "files": r["files"], "errors": r["errors"]}))
+    let prior = std::mem::replace(&mut s.slot_or_default_mut::<DropletExportNoticeSources>().0, destination == "folder");
+    let batch = s.execute("file.automate.batch", bp);
+    s.slot_or_default_mut::<DropletExportNoticeSources>().0 = prior;
+    let r = batch?;
+    let mut result = json!({"droplet": path, "output": output, "files": r["files"], "errors": r["errors"]});
+    if let Some(notices) = r.get("notices") {
+        result["notices"] = notices.clone();
+    }
+    Ok(result)
 }
 
 /// Destination None of the Create Droplet dialog (#13711), run in the app: each input opens as a
@@ -831,7 +846,7 @@ pub fn specs() -> Vec<CommandSpec> {
             "file.automate.runDroplet",
             "Run Droplet",
             &[],
-            r##"{"droplet":path,"input":[files or folders],"output":folder? (default: droplet's, else <input folder>/droplet-output)} → {files, errors} (an input whose output name was already written in the run goes to errors; the droplet's stored "destination" (#13711): folder and a stored or absent output write copies there as before, saveAndClose overwrites each input in its own format and takes no output, none opens each input in the running app, keeps it changed and writes nothing - refused in a headless session, where no app stays open; a folder gives its own images, or with the droplet's includeSubfolders also its subfolders' depth first, written flat into output, a later one replacing an earlier one of the same name)"##,
+            r##"{"droplet":path,"input":[files or folders],"output":folder? (default: droplet's, else <input folder>/droplet-output)} → {files, errors, notices?} (an input whose output name was already written in the run goes to errors; the droplet's stored "destination" (#13711): folder and a stored or absent output write copies there as before, saveAndClose overwrites each input in its own format and takes no output, none opens each input in the running app, keeps it changed and writes nothing - refused in a headless session, where no app stays open; a folder gives its own images, or with the droplet's includeSubfolders also its subfolders' depth first, written flat into output, a later one replacing an earlier one of the same name)"##,
             native,
             run_droplet
         ),

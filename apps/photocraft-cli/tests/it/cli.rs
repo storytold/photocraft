@@ -1428,6 +1428,84 @@ fn batch_later_input_replaces_a_same_named_output() {
 }
 
 #[test]
+fn droplet_reports_per_file_export_warnings_without_failing() {
+    let dir = tempfile::tempdir().unwrap();
+    let input = dir.path().join("alpha.png");
+    write_png(&input, 8, 4, 3);
+    let droplet = dir.path().join("rotate.pcdroplet");
+    let output = dir.path().join("copies");
+    std::fs::write(
+        &droplet,
+        json!({"photocraftDroplet": 1, "action": {"steps": [["image.imageRotation.90cw", {}]]}, "options": {"destination": "folder", "format": "jpg"}})
+            .to_string(),
+    )
+    .unwrap();
+    let result = ok(bin().arg("droplet").arg(droplet).arg(input).arg("--out").arg(&output));
+    let jpeg = output.join("alpha.jpg");
+    assert!(result.stdout.lines().any(|line| line.starts_with("ok")), "{}", result.stdout);
+    assert_eq!(photocraft_codecs::decode(&std::fs::read(&jpeg).unwrap()).unwrap().dimensions(), (4, 8));
+    let warned_output = result.stderr.lines().find_map(|line| {
+        let (path, _) = line.strip_prefix("warning: ")?.split_once(": transparency composited over white")?;
+        Some(Path::new(path))
+    });
+    assert_eq!(warned_output, Some(jpeg.as_path()), "{}", result.stderr);
+}
+
+#[test]
+fn droplet_reports_export_warnings_for_each_same_named_input() {
+    let dir = tempfile::tempdir().unwrap();
+    let opaque = dir.path().join("opaque/frame.png");
+    std::fs::create_dir(opaque.parent().unwrap()).unwrap();
+    let opaque_pixels = photocraft_codecs::Image::from_u8(4, 4, photocraft_codecs::ChannelLayout::Rgb, vec![0; 4 * 4 * 3]).unwrap();
+    std::fs::write(&opaque, photocraft_codecs::encode(&opaque_pixels, photocraft_codecs::Format::Png, &Default::default()).unwrap()).unwrap();
+    let sources = [dir.path().join("a/frame.png"), dir.path().join("b/frame.png")];
+    for (source, width) in sources.iter().zip([8, 6]) {
+        std::fs::create_dir(source.parent().unwrap()).unwrap();
+        write_png(source, width, 4, 3);
+    }
+    let droplet = dir.path().join("flatten.pcdroplet");
+    let output = dir.path().join("copies");
+    std::fs::write(&droplet, json!({"photocraftDroplet": 1, "action": {"steps": []}, "options": {"destination": "folder", "format": "jpg"}}).to_string())
+        .unwrap();
+    let result = ok(bin().arg("droplet").arg(droplet).arg(&opaque).args(&sources).arg("--out").arg(&output));
+    let jpeg = output.join("frame.jpg");
+    let warned: Vec<_> = result
+        .stderr
+        .lines()
+        .filter_map(|line| {
+            let (file, source) = line.strip_prefix("warning: ")?.split_once(": transparency composited over white for Jpeg (source: ")?;
+            Some((Path::new(file), Path::new(source.strip_suffix(')')?)))
+        })
+        .collect();
+    assert_eq!(warned, sources.each_ref().map(|source| (jpeg.as_path(), source.as_path())), "{}", result.stderr);
+    assert_eq!(result.stdout.lines().filter(|line| line.starts_with("ok")).count(), 3, "{}", result.stdout);
+    assert_eq!(photocraft_codecs::decode(&std::fs::read(&jpeg).unwrap()).unwrap().dimensions(), (6, 4));
+}
+
+#[test]
+fn droplet_reports_import_warnings_for_same_named_files_by_path() {
+    let dir = tempfile::tempdir().unwrap();
+    let sources = [dir.path().join("a/frame.gif"), dir.path().join("b/frame.gif")];
+    let gif = three_frame_gif();
+    for source in &sources {
+        std::fs::create_dir(source.parent().unwrap()).unwrap();
+        std::fs::write(source, &gif).unwrap();
+    }
+    let droplet = dir.path().join("quiet.pcdroplet");
+    std::fs::write(
+        &droplet,
+        json!({"photocraftDroplet": 1, "action": {"steps": []}, "options": {"destination": "folder", "format": "png", "suppressWarnings": true}}).to_string(),
+    )
+    .unwrap();
+    let result = ok(bin().arg("droplet").arg(droplet).args(&sources).arg("--out").arg(dir.path().join("copies")));
+    let warning = "only the first of 3 frames was imported";
+    let actual: Vec<_> = result.stderr.lines().filter(|line| line.contains(warning)).collect();
+    let expected = sources.map(|source| format!("warning: {}: {warning}", source.display()));
+    assert_eq!(actual, expected.each_ref().map(String::as_str));
+    assert_eq!(result.stdout.lines().filter(|line| line.starts_with("ok")).count(), 2, "{}", result.stdout);
+}
+
+#[test]
 fn droplet_runs_an_action_on_files() {
     let d = tmp("droplet");
     write_png(&d.join("a.png"), 8, 4, 3);
