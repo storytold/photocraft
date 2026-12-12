@@ -61,11 +61,10 @@ fn gamma_stops_at_the_limit_of_the_method_that_is_chosen() {
     set_param_field(&rows, &mut fields, "gamma", json!(9.0)).expect("Gamma reaches 9 in Exposure and Gamma");
     assert!(set_param_field(&rows, &mut fields, "gamma", json!(9.5)).is_err(), "Gamma above 9 is rejected in Exposure and Gamma");
 
-    // Hosted dialog automation (`ui.dialog.set` / `set_json_field`) also keeps Gamma editable across methods.
+    // Hosted dialog automation (`ui.dialog.set` / `set_json_field`) also keeps Gamma editable across methods. The menu
+    // item opens the source dialog first (#14010), so the settings form is opened as its OK does.
     let ctx = app.ctx().clone();
-    let reply = crate::menus::invoke(&mut app, &ctx, "file.automate.mergeToHdrPro", json!({})).unwrap();
-    let want = reply["dialog"].as_str().unwrap();
-    let dialog = app.framework.dialogs.open_dialogs().into_iter().map(|d| d.id).find(|id| id.value().to_string() == want).unwrap();
+    let dialog = super::open_merge_hdr_settings(&mut app, &[], true, None).expect("the settings form opens");
     crate::dialogs::testing::show(&mut app);
     app.framework.dialogs.set_json_field(&ctx, dialog, "gamma", json!(9.5)).unwrap();
     app.framework.dialogs.set_json_field(&ctx, dialog, "method", json!("exposureGamma")).unwrap();
