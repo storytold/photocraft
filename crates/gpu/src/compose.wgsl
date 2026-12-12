@@ -1592,14 +1592,32 @@ fn fs_mblur(in: VOut) -> @location(0) vec4<f32> {
     return mout(acc);
 }
 
-// Precise glow from a distance map (`effects::glow_map`): p0 = (solid, soft). Coverage is 0.5 at
-// the edge falling to 0 at `size + 1` px centre to centre (the field is 0.5 px short of that),
-// solid within the spread / choke.
+// Precise glow from a distance map (`effects::glow_map`): p0 = (solid, soft, alpha distance scale, contour).
+// Coverage is 0.5 at the edge falling to 0 at `size + 1` px centre to centre (the field is
+// 0.5 px short of that), solid within the spread / choke. For #14955, tex_b is the shape alpha.
 @fragment
 fn fs_mglow(in: VOut) -> @location(0) vec4<f32> {
-    let d = textureLoad(tex_a, local(in.pos), 0).r + 0.5;
+    let p = local(in.pos);
+    var d = textureLoad(tex_a, p, 0).r + 0.5;
+    if (op.p0.z > 0.0 && d == 0.0) {
+        let a = textureLoad(tex_b, p, 0).r;
+        if (a > 0.0 && a < 1.0) {
+            // The 3x3 neighbourhood clamped at the map edge (`paint::glow_alpha_weight`): the
+            // adjustment fades out as the most opaque neighbour exceeds `a` by 0.125 (GLOW_ALPHA_RANGE).
+            var hi = a;
+            for (var j = -1; j <= 1; j++) {
+                for (var i = -1; i <= 1; i++) {
+                    let q = clamp(p + vec2(i, j), vec2(0), chunk.size - vec2(1));
+                    let n = textureLoad(tex_b, q, 0).r;
+                    hi = max(hi, n);
+                }
+            }
+            d = (1.0 - a) * op.p0.z * (1.0 - smoothstep(0.0, 0.125, hi - a));
+        }
+    }
     var m = 0.5 * clamp(1.0 - (d - op.p0.x) / op.p0.y, 0.0, 1.0);
     if (d <= op.p0.x) { m = 1.0; }
+    if (op.p0.w > 0.5) { m = lut(0, m); }
     return mout(m);
 }
 
