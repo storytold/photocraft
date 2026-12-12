@@ -346,8 +346,8 @@ fn transform_preset(s: &mut Session, p: &Value, kind: &str) -> Result<Value> {
     }
     let d = s.active().ok_or(EngineError::NoDocument)?;
     // A targeted alpha channel, the Quick Mask or an unlinked layer mask turns by itself (#2835).
-    let (b, mut params) = match crate::transform_cmds::lone_target(&d.doc, d.active_layer, p)? {
-        Some(surf) => (crate::transform_cmds::target_frame(&d.doc, surf), json!({"target": p.get("target")})),
+    let (b, mut params, centre) = match crate::transform_cmds::lone_target(&d.doc, d.active_layer, p)? {
+        Some(surf) => (crate::transform_cmds::target_frame(&d.doc, surf), json!({"target": p.get("target")}), None),
         None => {
             let explicit = crate::commands::explicit_layer(s, p)?;
             let ids = explicit.map_or_else(|| crate::transform_cmds::selection_targets(d), |id| vec![id]);
@@ -356,19 +356,23 @@ fn transform_preset(s: &mut Session, p: &Value, kind: &str) -> Result<Value> {
                 Some(id) => json!({"layer": id.0}),
                 None => json!({"layers": ids.iter().map(|id| id.0).collect::<Vec<_>>()}),
             };
-            (bounds, params)
+            // A lone point type layer moves by its matrix, not by pixels: it turns about the exact
+            // centre of its text box, so a preset repeated on it comes back to where it began (#20036).
+            let centre = crate::transform_cmds::lone_point_type_centre(&d.doc, &ids);
+            (bounds, params, centre)
         }
     };
     if b.is_empty() {
         return Err(EngineError::Other("nothing to transform".into()));
     }
     // Integer offsets keep these exact pixel permutations on the grid (nearest sampling).
-    let (sx, sy) = ((b.x0 + b.x1) as f64, (b.y0 + b.y1) as f64);
-    let (cx, cy) = (sx / 2.0, sy / 2.0);
+    let (cx, cy) = centre.unwrap_or(((b.x0 + b.x1) as f64 / 2.0, (b.y0 + b.y1) as f64 / 2.0));
+    let (sx, sy) = (cx * 2.0, cy * 2.0);
+    let snap = |v: f64| if centre.is_none() { v.round() } else { v };
     let m: [f64; 6] = match kind {
         "rotate180" => [-1.0, 0.0, 0.0, -1.0, sx, sy],
-        "rotate90Cw" => [0.0, 1.0, -1.0, 0.0, (cx + cy).round(), (cy - cx).round()],
-        "rotate90Ccw" => [0.0, -1.0, 1.0, 0.0, (cx - cy).round(), (cx + cy).round()],
+        "rotate90Cw" => [0.0, 1.0, -1.0, 0.0, snap(cx + cy), snap(cy - cx)],
+        "rotate90Ccw" => [0.0, -1.0, 1.0, 0.0, snap(cx - cy), snap(cx + cy)],
         "flipHorizontal" => [-1.0, 0.0, 0.0, 1.0, sx, 0.0],
         _ => [1.0, 0.0, 0.0, -1.0, 0.0, sy],
     };

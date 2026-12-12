@@ -64,6 +64,17 @@ pub fn content_frame(doc: &Document, layer: &Layer) -> Rect {
 /// the same box. `None` (the content's frame) for what was not measured: several lines, vertical,
 /// warped, rotated or skewed type, and a layer with a frame.
 fn point_type_frame(doc: &Document, layer: &Layer) -> Option<Rect> {
+    let [x0, y0, x1, y1] = point_type_box(doc, layer)?;
+    let r = [x0.floor(), y0.floor(), x1.ceil(), y1.ceil()];
+    if !r.iter().all(|v| v.is_finite() && v.abs() < f64::from(i32::MAX / 2)) {
+        return None;
+    }
+    let r = Rect::new(r[0] as i32, r[1] as i32, r[2] as i32, r[3] as i32);
+    (!r.is_empty()).then_some(r)
+}
+
+/// [`point_type_frame`] before it is rounded out to whole pixels: `[x0, y0, x1, y1]`.
+fn point_type_box(doc: &Document, layer: &Layer) -> Option<[f64; 4]> {
     let LayerContent::Text(t) = &layer.content else { return None };
     let [a, b, c, d, e, f] = t.transform.m;
     let upright = b == 0.0 && c == 0.0 && a != 0.0 && d != 0.0;
@@ -84,12 +95,16 @@ fn point_type_frame(doc: &Document, layer: &Layer) -> Option<Rect> {
     // Two opposite corners fix the box: the matrix keeps its sides on the axes.
     let map = |x: f64, y: f64| (a * x + c * y + e, b * x + d * y + f);
     let ((px, py), (qx, qy)) = (map(x0, y0), map(x1, y1));
-    let r = [px.min(qx).floor(), py.min(qy).floor(), px.max(qx).ceil(), py.max(qy).ceil()];
-    if !r.iter().all(|v| v.is_finite() && v.abs() < f64::from(i32::MAX / 2)) {
-        return None;
-    }
-    let r = Rect::new(r[0] as i32, r[1] as i32, r[2] as i32, r[3] as i32);
-    (!r.is_empty()).then_some(r)
+    Some([px.min(qx), py.min(qy), px.max(qx), py.max(qy)])
+}
+
+/// The centre of the text box of a lone point type layer ([`point_type_frame`]), not rounded to
+/// pixels: a turn about it leaves it where it is, so a preset repeated on the layer turns about
+/// the same point each time, which the rounded frame's centre (it moves with the rounding) doesn't.
+pub fn lone_point_type_centre(doc: &Document, ids: &[LayerId]) -> Option<(f64, f64)> {
+    let [id] = ids else { return None };
+    let [x0, y0, x1, y1] = point_type_box(doc, doc.layer(*id)?)?;
+    Some(((x0 + x1) / 2.0, (y0 + y1) / 2.0))
 }
 
 /// The text box ([`point_type_frame`]) when `ids` is a lone point type layer.
