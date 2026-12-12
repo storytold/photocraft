@@ -8,6 +8,8 @@ use craft::ui::dialog::DialogId;
 use craft::ui::patterns::form_dialogs::FieldValue;
 use egui::vec2;
 use egui_kittest::{Harness, kittest::Queryable};
+use photocraft_engine::actions_cmds::ActionsExt;
+use photocraft_engine::print_cmds::PrintExt;
 use serde_json::{Map, Value, json};
 
 use super::open_print;
@@ -29,7 +31,7 @@ fn set_fields(app: &mut PhotocraftApp, id: DialogId, values: Value) {
 fn app() -> (Box<PhotocraftApp>, DialogId) {
     let mut app = PhotocraftApp::new(photocraft_engine::Session::new(), crate::Services::default());
     // Print lists this printer and does not ask the spooler; a recorded Done must not ask either.
-    app.session.printer_source =
+    *app.session.printer_source_mut() =
         Some(std::sync::Arc::new(|| vec![craft::print::Printer { name: "Test printer".into(), default: true, two_sided: None, description: String::new() }]));
     app.run("file.new", json!({"width": 120, "height": 80, "name": "Done recording"})).unwrap();
     let id = photocraft_engine::print_cmds::with_spooler(|| open_print(&mut app));
@@ -170,7 +172,7 @@ fn done_keeps_the_settings_as_a_step_and_prints_nothing() {
 #[test]
 fn done_without_recording_keeps_the_settings_and_prints_nothing() {
     let (mut app, id) = app();
-    assert!(app.session.actions.recording.is_none(), "nothing is recording");
+    assert!(app.session.recording.target.is_none(), "nothing is recording");
     set_fields(&mut app, id, json!({"paper": "a4", "scale": 150}));
     let ctx = app.ctx().clone();
     app.framework.dialogs.set_json_field(&ctx, id, "copies", json!(2)).expect("the panel takes copies 2");
@@ -183,7 +185,7 @@ fn done_without_recording_keeps_the_settings_and_prints_nothing() {
     assert!(h.state().session.jobs().is_empty(), "nothing was spooled");
     assert_eq!(h.state().session.active().unwrap().revision, revision, "the document is unchanged");
     assert_eq!(h.state().session.active().unwrap().history.past_len(), steps, "and Done adds no history step");
-    assert!(h.state().session.actions.list.actions().is_empty(), "no action was created");
+    assert!(h.state().session.actions().list.actions().is_empty(), "no action was created");
     let doc = h.state().session.active().unwrap().doc.clone();
     let want = photocraft_engine::print_cmds::layout(&doc, &kept, "file.print").expect("the kept settings lay out a page");
     assert_eq!(want.scale, 1.5, "Print One Copy sends them at the kept scale");

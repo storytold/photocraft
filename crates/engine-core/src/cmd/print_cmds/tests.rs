@@ -1613,7 +1613,7 @@ fn recording_print_settings_stores_them_and_prints_nothing() {
     // A stand-in print server that counts its calls: nothing here may ask it.
     let asked = std::sync::Arc::new(std::sync::atomic::AtomicUsize::new(0));
     let counted = asked.clone();
-    s.printer_source = Some(std::sync::Arc::new(move || {
+    *s.printer_source_mut() = Some(std::sync::Arc::new(move || {
         counted.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
         Vec::new()
     }));
