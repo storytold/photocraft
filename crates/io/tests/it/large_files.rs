@@ -58,18 +58,20 @@ fn grid_roundtrip(g: Grid, what: &str) {
     let t = std::time::Instant::now();
     let bytes = g.build(Version::Psd).and_then(|f| f.to_bytes()).unwrap();
     let gen_s = t.elapsed().as_secs_f64();
+    let input_mb = bytes.len() as f64 / 1e6;
     let t = std::time::Instant::now();
     let res = photocraft_io::import("fixture.psd", &bytes).unwrap();
     let open_s = t.elapsed().as_secs_f64();
+    drop(bytes);
     check_grid(&g, &res.document, what);
+
     let out = photocraft_io::export(&res.document, "fixture.psd", &Default::default()).unwrap();
+    drop(res);
+    let output_mb = out.bytes.len() as f64 / 1e6;
     let again = photocraft_io::import("fixture.psd", &out.bytes).unwrap();
+    drop(out);
     check_grid(&g, &again.document, &format!("{what}, saved and re-opened"));
-    eprintln!(
-        "{what}: {:.1} MB, generated in {gen_s:.2} s, opened in {open_s:.2} s, saved as {:.1} MB",
-        bytes.len() as f64 / 1e6,
-        out.bytes.len() as f64 / 1e6
-    );
+    eprintln!("{what}: {input_mb:.1} MB, generated in {gen_s:.2} s, opened in {open_s:.2} s, saved as {output_mb:.1} MB");
 }
 
 /// 150 layers in 15 groups on A4 at 300 ppi, with masks, hidden layers, closed groups and drop
