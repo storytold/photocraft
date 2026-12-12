@@ -121,6 +121,7 @@ impl Default for AnalysisUi {
 const PANELS: [&str; 2] = ["window.panel.measurementLog", "window.panel.notes"];
 pub(crate) const SET_SCALE: &str = "image.analysis.setMeasurementScale";
 pub(crate) const DEFAULT_SCALE: &str = "image.analysis.setMeasurementScale.default";
+const RECORD: &str = "image.analysis.recordMeasurements";
 
 /// Menu ids implemented by this module rather than engine command specs.
 pub fn handles(id: &str) -> bool {
@@ -133,6 +134,16 @@ pub(crate) fn enabled(app: &PhotocraftApp, id: &str) -> Option<bool> {
         // These menu items choose a tool; their engine counterparts read or edit a document.
         "image.analysis.rulerTool" | "image.analysis.countTool" => Some(true),
         "image.analysis.selectDataPoints" => Some(app.session.active().is_some()),
+        // The Ruler and Count tools record their own data: with none stored there is nothing to record (#16543).
+        RECORD => {
+            let measurement = &app.session.active()?.doc.measurement;
+            let empty = match app.ui.tool {
+                Tool::Ruler => measurement.ruler.is_none(),
+                Tool::Count => measurement.count_total() == 0,
+                _ => return None,
+            };
+            empty.then_some(false)
+        }
         DEFAULT_SCALE => Some(app.session.is_enabled(SET_SCALE)),
         _ if handles(id) => Some(true),
         _ => None,
@@ -332,6 +343,8 @@ pub(super) fn status_on_err(app: &mut PhotocraftApp, r: Result<Value, String>) {
     }
 }
 
+#[cfg(test)]
+mod record_empty_source_tests;
 #[cfg(test)]
 #[path = "record_no_data_points_alert_tests.rs"]
 mod record_no_data_points_alert_tests;
