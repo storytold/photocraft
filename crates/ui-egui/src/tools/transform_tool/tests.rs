@@ -2700,3 +2700,6 @@ fn an_emptied_paragraph_shows_no_transform_controls() {
 #[cfg(test)]
 #[path = "warp_type_defaults_tests.rs"]
 mod warp_type_defaults_tests;
+
+#[path = "../../free_transform_smart_filter_preview_tests.rs"]
+mod free_transform_smart_filter_preview_tests;
