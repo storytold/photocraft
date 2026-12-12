@@ -132,7 +132,13 @@ fn the_pair_ends_the_bar_with_reset_before_apply() {
     let (reset, apply) = (button_left(&h, RESET), button_left(&h, APPLY));
     assert!(reset > last_box, "the answer cells come after the bar's boxes ({reset} vs {last_box})");
     assert!(reset < apply, "{RESET} stands before {APPLY}");
-    let mut named: Vec<(f32, String)> = h.query_all_by_role(Role::Button).map(|n| (n.rect().left(), n.accesskit_node().label().unwrap_or_default())).collect();
+    // The bar's own members: the search and the workspace switcher stand at the window's right end, past the tool's bar.
+    let right_end = ["Search for tools, help, and more", "Choose a Workspace"];
+    let mut named: Vec<(f32, String)> = h
+        .query_all_by_role(Role::Button)
+        .map(|n| (n.rect().left(), n.accesskit_node().label().unwrap_or_default()))
+        .filter(|(_, label)| !right_end.contains(&label.as_str()))
+        .collect();
     named.sort_by(|a, b| a.0.total_cmp(&b.0));
     let mut ends: Vec<&str> = named.iter().rev().take(2).map(|(_, l)| l.as_str()).collect();
     ends.reverse();

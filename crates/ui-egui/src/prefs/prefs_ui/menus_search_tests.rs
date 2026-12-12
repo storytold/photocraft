@@ -49,8 +49,12 @@ fn match_case_needs_the_exact_case() {
 }
 
 /// The Menus tab's Search field.
+///
+/// The framework names the field twice (its own node and the editor's, which carries the placeholder): the one with the
+/// placeholder is the field.
 fn search_field<'h>(h: &'h Harness<'_, Box<PhotocraftApp>>) -> Node<'h> {
-    h.query_all_by_label("Search").find(|n| matches!(n.accesskit_node().role(), Role::TextInput | Role::SearchInput)).expect("the Search field")
+    let inputs = move || h.query_all_by_label("Search").filter(|n| matches!(n.accesskit_node().role(), Role::TextInput | Role::SearchInput));
+    inputs().find(|n| n.accesskit_node().placeholder().is_some()).or_else(|| inputs().next()).expect("the Search field")
 }
 
 #[test]
