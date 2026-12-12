@@ -239,12 +239,39 @@ pub(super) fn patch(ui: &mut egui::Ui, app: &mut PhotocraftApp) -> Option<RangeA
         ];
         Segmented::new(tl!("Patch"), bind_tracked!(app.ui.tool_options => patch_mode), &modes).show(ui);
         check(ui, tl!("Transparent"), bind_tracked!(app.ui.tool_options => patch_transparent), true, Some(tl!("Use transparency when blending patch")));
+        use_pattern(ui, app);
         let diffusion = bind_tracked!(app.ui.tool_options => patch_diffusion);
         number(tl!("Diffusion"), diffusion, 1.0..=7.0).whole().popup_slider().tooltip(tl!("Adjust the degree of diffusion")).show(ui).out_of_range
     };
     Divider::vertical().show(ui);
     hint(ui, tl!("Lasso around an area, then drag the selection"));
     alert
+}
+
+/// Normal Patch's Use Pattern button and pattern picker (#12126), after Transparent and before
+/// Diffusion; Content-Aware hides both with the rest of Normal. Both are greyed without a
+/// selection (the picker's swatch is then empty). Picking sets the shared current pattern
+/// (`pattern.presets.select`, as Pattern Stamp's bar does — app state, no History step); the
+/// button runs `paint.patch` with that pattern on the active layer.
+fn use_pattern(ui: &mut egui::Ui, app: &mut PhotocraftApp) {
+    let has_selection = crate::tool_feedback::has_selection(app);
+    let current = photocraft_engine::presets::patterns::current(&app.session).or(app.session.patterns.items.first()).map(|p| p.id.clone());
+    let pressed = Button::new(tl!("Use Pattern"))
+        .tooltip(tl!("Use pattern to fill the selected area and patch it").to_owned())
+        .enabled(has_selection && current.is_some())
+        .show(ui)
+        .clicked();
+    let picked = ui
+        .add_enabled_ui(has_selection, |ui| crate::panels::preset_browser::pattern_picker(app, ui, current.as_deref().filter(|_| has_selection).unwrap_or("")))
+        .inner;
+    if let Some(id) = picked.filter(|_| has_selection) {
+        let _ = app.run("pattern.presets.select", serde_json::json!({ "pattern": id }));
+    } else if pressed
+        && has_selection
+        && let Some(id) = current
+    {
+        let _ = app.run("paint.patch", serde_json::json!({ "pattern": id }));
+    }
 }
 
 /// Content-Aware Move's options; every cell is disabled while the Transform On Drop box is up.
