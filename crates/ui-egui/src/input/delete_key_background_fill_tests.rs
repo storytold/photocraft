@@ -198,6 +198,7 @@ fn delete_under_a_held_path_tool_does_not_open_fill() {
         previous: Tool::Brush,
         tool: Tool::Pen,
         keys: vec!['P'],
+        commands: vec![],
         since: 0.0,
         up: None,
         used: false,

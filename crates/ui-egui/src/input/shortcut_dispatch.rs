@@ -266,10 +266,21 @@ pub(crate) fn command_rows(app: &PhotocraftApp) -> Vec<CommandDef> {
         push_row(&mut rows, &mut index, def);
     }
     for (letter, first) in crate::tool_shortcuts::group_letters() {
-        let label = format!("Next {}", first.label());
+        // A letter the user gave tools of another group names the tools it cycles now (#14208).
+        let label = match crate::tool_shortcuts::first_with_letter(app, letter).unwrap_or(first) {
+            now if now.key() != letter => format!("Next {} ({letter})", now.label()),
+            now => format!("Next {}", now.label()),
+        };
         let mut def = app_row(&next_in_group_id(letter), &label).with_path(vec!["Tools".into(), label.clone()]);
         def.defaults.extend(binding(&format!("Shift+{}", letter.to_ascii_uppercase())));
         push_row(&mut rows, &mut index, def);
+    }
+    // A letter the user gave several tools steps them with Shift+letter too (#14208). The key is set once every row
+    // is in, as only a Shift+letter no other command holds is the row's default.
+    let shared_letters = crate::tool_shortcuts::shared_letters(app);
+    for &(letter, first) in &shared_letters {
+        let label = format!("Next {} ({letter})", first.label());
+        push_row(&mut rows, &mut index, app_row(&next_in_group_id(letter), &label).with_path(vec!["Tools".into(), label.clone()]));
     }
     // The held erase key is momentary; the hand and zoom keys are the runtime's.
     for &(id, label, key) in photocraft_engine::prefs::TEMPORARY_TOOLS {
@@ -362,7 +373,38 @@ pub(crate) fn command_rows(app: &PhotocraftApp) -> Vec<CommandDef> {
     if let Some(&at) = index.get("layer.smartObjects.revealInFinder") {
         rows[at].label = crate::menus::reveal_label().into();
     }
+    // A shared letter's Shift+letter is its row's default only while no other command has that key in the shortcuts
+    // in effect: Shift+F stays Cycle Screen Mode Backward when the user gives F to tools.
+    if !shared_letters.is_empty() {
+        let bridged = bridged_rows();
+        for (letter, _) in shared_letters {
+            let id = next_in_group_id(letter);
+            let Some(key) = binding(&format!("Shift+{letter}")) else { continue };
+            if !key_held_elsewhere(app, rows.iter().chain(&bridged), &id, &key)
+                && let Some(&at) = index.get(&id)
+            {
+                rows[at].defaults.push(key);
+            }
+        }
+    }
     rows
+}
+
+/// Whether a command other than `own` has `key` in the shortcuts in effect: a key the user gave it (the active
+/// shortcut set's bindings), else one of its defaults among `rows`.
+fn key_held_elsewhere<'a>(app: &PhotocraftApp, rows: impl Iterator<Item = &'a CommandDef>, own: &str, key: &Binding) -> bool {
+    let prefs = app.session.prefs();
+    let is_key = |text: &str| binding(text).as_ref() == Some(key);
+    let assigned = prefs.shortcuts.iter().any(|(id, text)| id != own && is_key(text))
+        || prefs.alternate_shortcuts.iter().any(|(id, list)| id != own && list.iter().any(|text| is_key(text)));
+    assigned
+        || rows.filter(|row| row.command.id != own).any(|row| {
+            let id = row.command.id.as_str();
+            // A changed main key leaves only the default alternates; changed alternates leave only the default main key.
+            let main = usize::from(prefs.shortcuts.contains_key(id));
+            let alternates = !prefs.alternate_shortcuts.contains_key(id);
+            row.defaults.iter().enumerate().any(|(at, default)| default == key && at >= main && (at == 0 || alternates))
+        })
 }
 
 /// The command of the runtime's keymap that menu row `id` runs: the framework command a row of [`RUNTIME_COMMANDS`]
@@ -813,13 +855,17 @@ pub(crate) fn run_fired(app: &mut PhotocraftApp, ctx: &egui::Context, fired: &[F
         let keyed_tool = || (f.source == FireSource::Key).then(|| crate::panels::tool_commands::ToolCommand::from_ref(&f.command)).flatten();
         if let Some(tool) = crate::tool_shortcuts::tool(id).or_else(|| keyed_tool().map(crate::panels::tool_commands::tool_of)) {
             match f.phase {
-                // A key the user gave this tool selects exactly it (#4086); its letter belongs to the group.
-                FirePhase::Press if !crate::tool_shortcuts::uses_default(app, tool) => crate::tool_memory::select(app, tool),
-                FirePhase::Press => {
-                    let step = tool_step(app, f);
-                    pick_tool(app, tool.key(), step, true, f.time);
-                }
-                FirePhase::Release => crate::spring_tools::released(app, tool.key(), f.time),
+                // A key the user gave this tool alone selects exactly it (#4086); a letter tools share picks
+                // within them (#14208).
+                FirePhase::Press => match crate::tool_shortcuts::letter(app, tool) {
+                    Some(letter) => {
+                        let step = tool_step(app, f);
+                        pick_tool(app, letter, step, true, f.time);
+                        crate::spring_tools::held_by(app, id, letter);
+                    }
+                    None => crate::tool_memory::select(app, tool),
+                },
+                FirePhase::Release => crate::spring_tools::command_released(app, id, crate::tool_shortcuts::letter(app, tool).unwrap_or(tool.key()), f.time),
                 FirePhase::Repeat => {}
             }
             continue;
@@ -936,11 +982,11 @@ fn held_by_perspective_crop(app: &PhotocraftApp, f: &Fired) -> bool {
     crate::tool_shortcuts::tool(id).or(keyed).is_some_and(|tool| crate::tool_shortcuts::uses_default(app, tool))
 }
 
-/// Selects the tool the key `letter` picks. The group is the tools of that letter the user has not remapped, in the
+/// Selects the tool the key `letter` picks. The group is the tools [`crate::tool_shortcuts::letter`] gives that letter, in the
 /// toolbar layout's order across slots (Edit › Toolbar); the rail's last-used memory is `app.ui.group_tools`, with the group's index among the letters as
 /// the slot. `plain` is a letter press with no Shift step: only those spring (#2672). `at` is the press's input time.
 fn pick_tool(app: &mut PhotocraftApp, letter: char, step: PickStep, plain: bool, at: f64) {
-    let mut group: Vec<Tool> = Tool::ALL.iter().copied().filter(|t| t.key() == letter && crate::tool_shortcuts::uses_default(app, *t)).collect();
+    let mut group: Vec<Tool> = Tool::ALL.iter().copied().filter(|t| crate::tool_shortcuts::letter(app, *t) == Some(letter)).collect();
     let order = crate::panels::toolbar::layout_order(&app.session.prefs().toolbar);
     group.sort_by_key(|t| order.iter().position(|x| x == t).unwrap_or(usize::MAX));
     let tools: Vec<RailTool<Tool>> = group.iter().map(|t| RailTool::new(*t, crate::panels::tool_commands::command_of(*t))).collect();
