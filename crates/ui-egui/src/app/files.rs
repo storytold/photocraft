@@ -594,6 +594,10 @@ impl PhotocraftApp {
             // `start_save` checks the memory itself: other callers reach it directly.
             return jobs_ui::start_save(self, path, settings.clone(), copy, save, false);
         }
+        // The file keeps the Layer Mask Display Options the document shows, also inherited ones.
+        if let Some(index) = self.session.active_index() {
+            self.session.own_mask_overlay(index);
+        }
         let st = self.session.active().ok_or("no document")?;
         ensure_memory_to_save(&st.doc, &path)?;
         let (doc, written, previous) = (st.doc.id, st.revision, st.saved_revision);
