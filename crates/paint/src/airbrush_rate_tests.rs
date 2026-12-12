@@ -93,3 +93,27 @@ fn timed_airbrush_dabs_advance_fade_after_the_two_initial_dabs() {
     let end = StrokePoint { time: 200.0, ..StrokePoint::new(10.0, 10.0, 1.0) };
     assert_eq!(fade_dabs(true, end), [(10.0, 1.0), (10.0, 1.0), (10.0, 0.5), (10.0, 0.0)]);
 }
+
+/// Smoothing that holds the brush still while the pointer pauses (no Stroke Catch-Up) must not stop
+/// Build-up: the brush stays put and the held time still builds paint there.
+#[test]
+fn a_held_press_builds_up_through_smoothing_without_catch_up() {
+    let smoothed = BrushSettings { smoothing: crate::Smoothing { enabled: true, amount: 0.9, catch_up: false, ..Default::default() }, ..brush(true) };
+    let click = centre_after_hold(&smoothed, 0.0);
+    let held = centre_after_hold(&smoothed, 2000.0);
+    assert!(held < click - 50.0, "a 2 s hold is darker than the click: {held} against {click}");
+}
+
+/// A sample the smoother rejects (non-finite position) is dropped, not turned into held time at the
+/// brush position.
+#[test]
+fn a_rejected_sample_does_not_build_up_through_smoothing() {
+    let smoothed = BrushSettings { smoothing: crate::Smoothing { enabled: true, amount: 0.9, catch_up: false, ..Default::default() }, ..brush(true) };
+    let click = centre_after_hold(&smoothed, 0.0);
+    let a = StrokePoint { time: 0.0, ..StrokePoint::new(30.0, 30.0, 1.0) };
+    let bad = StrokePoint { time: 2000.0, ..StrokePoint::new(f32::NAN, 30.0, 1.0) };
+    let mut s = Surface::new(PixelFormat::RGBA32F);
+    render_stroke(&mut s, &smoothed, &[a, bad], None, false, 1.0);
+    let after = 255.0 * (1.0 - s.rgba(30, 30)[3]);
+    assert!(after > click - 5.0, "the rejected sample adds no build-up: {after} against {click}");
+}

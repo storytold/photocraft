@@ -156,6 +156,9 @@ pub struct OpenPreview {
     several: Option<Several>,
     /// The moving layer's clipping group (#6700), composited through `styled`.
     clip: Option<clip::ClipPreview>,
+    /// The document area `textures` cover when it is more than the box's frame: a paragraph's
+    /// letters that draw outside its text box. They are mapped through the frame's transform.
+    texture_rect: Option<photocraft_geom::Rect>,
 }
 
 /// Whether the open box can draw its moving pixels and the document underneath them.
@@ -189,6 +192,7 @@ impl OpenPreview {
             other_texels: None,
             several: None,
             clip: None,
+            texture_rect: None,
         }
     }
 }
@@ -245,7 +249,16 @@ impl Several {
     }
 
     fn pixels(&mut self) -> PreviewPixels {
-        self.rect = self.frame.inflate(style_reach(&self.moving, &self.ids));
+        // A paragraph's frame is its text box, but its letters can draw outside it: the texture keeps them.
+        let ink = self
+            .ids
+            .iter()
+            .filter_map(|id| self.moving.layer(*id))
+            .filter(|l| matches!(l.content, LayerContent::Text(_)))
+            .map(|l| photocraft_engine::transform_cmds::transform_bounds(&self.moving, l))
+            .filter(|b| !b.is_empty())
+            .fold(self.frame, |a, b| a.union(&b));
+        self.rect = ink.inflate(style_reach(&self.moving, &self.ids));
         let (image, uv) = composite_image(&self.moving, self.rect, self.max_side);
         PreviewPixels::new(image, uv)
     }
@@ -277,6 +290,8 @@ fn style_reach(doc: &Document, ids: &[LayerId]) -> i32 {
 /// The box each covers is the session's own: its undo steps bring the box with the warp.
 struct OtherTexels {
     texture: PreviewTextures,
+    /// The document area `texture` covers when it is more than the frame ([`OpenPreview::texture_rect`]).
+    texture_rect: Option<photocraft_geom::Rect>,
 }
 
 /// Swaps the session's texels with the other mode's, when there are any: the stored warp's edit
@@ -284,6 +299,7 @@ struct OtherTexels {
 fn swap_mode_texels(pv: &mut OpenPreview) {
     if let Some(o) = pv.other_texels.as_mut() {
         std::mem::swap(&mut pv.textures, &mut o.texture);
+        std::mem::swap(&mut pv.texture_rect, &mut o.texture_rect);
     }
 }
 
