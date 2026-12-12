@@ -1412,7 +1412,7 @@ struct PointerStep {
     y: f64,
     pressure: f32,
     tilt: [f32; 2],
-    rotation: f32,
+    rotation: Option<f32>,
     /// Seconds the pointer rests at this point after the event (or as the whole `wait` event).
     wait: f64,
 }
@@ -1552,9 +1552,8 @@ fn tool_input(view: &CanvasView, step: &PointerStep, button: PointerButton, mods
 
 /// The simulated pen's reading of one step: pressure, and tilt and rotation in radians.
 fn pen_sample(step: &PointerStep) -> PointerSample {
-    let mut sample = PointerSample::new(step.pressure);
+    let mut sample = PointerSample::new(step.pressure).with_rotation(step.rotation.map(f32::to_radians));
     sample.tilt = step.tilt.map(f32::to_radians);
-    sample.rotation = step.rotation.to_radians();
     sample
 }
 
@@ -1595,7 +1594,7 @@ fn parse_pointer_event(i: usize, e: &Value) -> std::result::Result<PointerStep, 
     };
     let degrees = |k: &str, range| num(k, Some(range)).map(|v| v.map_or(0.0, |v| v as f32));
     let tilt = [degrees("tiltX", (-90.0, 90.0))?, degrees("tiltY", (-90.0, 90.0))?];
-    let rotation = degrees("rotation", (0.0, 360.0))?;
+    let rotation = num("rotation", Some((0.0, 360.0)))?.map(|value| value as f32);
     let wait = num("wait", Some((0.0, POINTER_WAIT_MAX)))?.unwrap_or(0.0);
     Ok(PointerStep { kind, x, y, pressure, tilt, rotation, wait })
 }
@@ -1691,5 +1690,34 @@ fn open_pcraft_directory(app: &mut PhotocraftApp, path: &str) -> Option<Reply> {
         }
         Ok(None) => None, // a regular file: the bytes path reads the zip form
         Err(e) => Some(err(e)),
+    }
+}
+
+#[cfg(test)]
+mod pointer_rotation_tests {
+    use super::*;
+
+    #[test]
+    fn simulated_pointer_distinguishes_omitted_rotation_from_explicit_zero() {
+        let view = CanvasView::new(egui::Rect::from_min_size(egui::Pos2::ZERO, egui::vec2(64.0, 64.0)), Point::ZERO, 1.0);
+        for (event, expected) in [(json!({"pressure": 0.6}), Some(false)), (json!({"pressure": 0.6, "rotation": 0}), Some(true))] {
+            let step = parse_pointer_event(0, &event).unwrap();
+            let ToolInput::Move { sample: Some(sample), .. } = tool_input(&view, &step, PointerButton::Primary, Mods::NONE) else {
+                panic!("expected a simulated pointer move");
+            };
+            assert_eq!(sample.rotation, 0.0);
+            assert_eq!(sample.rotation_available, expected);
+            assert_eq!(sample.pressure, 0.6);
+        }
+    }
+
+    #[test]
+    fn simulated_pointer_wait_keeps_rotation_availability_and_duration() {
+        for (rotation, expected) in [(Value::Null, Some(false)), (json!(0.0), Some(true)), (json!(90.0), Some(true))] {
+            let step = parse_pointer_event(0, &json!({"kind":"wait", "wait":0.25, "pressure":0.6, "rotation":rotation})).unwrap();
+            assert!(matches!(step.kind, PointerKind::Wait));
+            assert_eq!(step.wait, 0.25);
+            assert_eq!(pen_sample(&step).rotation_available, expected);
+        }
     }
 }

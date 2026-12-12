@@ -58,18 +58,26 @@ fn always(_: &Session) -> std::result::Result<(), String> {
 /// Largest stroke coordinate accepted (a few times the largest document side, 300 000 px).
 pub(crate) const MAX_COORD: f64 = 1_000_000.0;
 
-/// Parse `points`: arrays `[x, y, pressure?, tiltX?, tiltY?, rotation?, timeMs?, wheel?, pressurePresent?]` or
+/// Parse `points`: arrays `[x, y, pressure?, tiltX?, tiltY?, rotation?, timeMs?, wheel?, pressurePresent?, rotationPresent?]` or
 /// objects `{"x":…, "y":…, "pressure":…, "tiltX":…, …, "time":…}`.
-/// The optional presence marker is 0/1 in arrays or `pressurePresent: false/true` in objects.
+/// Presence markers are 0/1 in arrays or booleans in objects; rotation also accepts -1 (array) or null (object) for unknown.
 pub fn parse_points(p: &Value, cmd: &str) -> Result<Vec<StrokePoint>> {
     let arr = p.get("points").and_then(Value::as_array).ok_or_else(|| bad(cmd, "missing `points`"))?;
     // Invalid pressure or provenance must not silently become a mouse sample or be discarded.
     if arr.iter().any(|v| match v {
-        Value::Array(a) => a.get(2).is_some_and(|v| v.as_f64().is_none()) || a.get(8).is_some_and(|v| !matches!(v.as_f64(), Some(0.0 | 1.0))),
-        Value::Object(o) => o.get("pressure").is_some_and(|v| v.as_f64().is_none()) || o.get("pressurePresent").is_some_and(|v| v.as_bool().is_none()),
+        Value::Array(a) => {
+            [2, 5].iter().any(|&i| a.get(i).is_some_and(|v| v.as_f64().is_none()))
+                || a.get(8).is_some_and(|v| !matches!(v.as_f64(), Some(0.0 | 1.0)))
+                || a.get(9).is_some_and(|v| !matches!(v.as_f64(), Some(-1.0 | 0.0 | 1.0)))
+        }
+        Value::Object(o) => {
+            ["pressure", "rotation"].iter().any(|k| o.get(*k).is_some_and(|v| v.as_f64().is_none()))
+                || o.get("pressurePresent").is_some_and(|v| v.as_bool().is_none())
+                || o.get("rotationPresent").is_some_and(|v| !v.is_null() && v.as_bool().is_none())
+        }
         _ => false,
     }) {
-        return Err(bad(cmd, "point pressure must be numeric and its presence marker must be 0 or 1 in arrays or boolean in objects"));
+        return Err(bad(cmd, "point axes must be numeric; presence is 0/1 (array) or boolean (object), with rotation -1/null for unknown"));
     }
     let pts: Vec<StrokePoint> = arr
         .iter()
@@ -86,6 +94,12 @@ pub fn parse_points(p: &Value, cmd: &str) -> Result<Vec<StrokePoint>> {
                 sp.tilt_x = g(3).unwrap_or(0.0) as f32;
                 sp.tilt_y = g(4).unwrap_or(0.0) as f32;
                 sp.rotation = g(5).unwrap_or(0.0) as f32;
+                // Legacy mouse arrays padded rotation with zero to reach pressurePresent.
+                sp.rotation_present = match a.get(9) {
+                    Some(_) if g(9) == Some(-1.0) => None,
+                    Some(_) => g(9).map(|v| v == 1.0),
+                    None => Some(g(5).is_some() && !(g(8) == Some(0.0) && sp.rotation == 0.0)),
+                };
                 sp.time = g(6).unwrap_or(0.0);
                 sp.wheel = g(7).unwrap_or(1.0) as f32;
                 Some(sp)
