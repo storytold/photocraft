@@ -136,7 +136,7 @@ pub(crate) fn tool<'a>(scope: &'a ToolScope<'a>, state: &'a mut VectorTools, hos
     let which = scope.with_app(|app| configure(app, state));
     // `&mut T` is a `CanvasTool` where `T` is (R92): the selected tool runs as it is.
     match which {
-        Which::Pen => Box::new(PenPass { scope, pen: &mut state.pen }),
+        Which::Pen => Box::new(PenPass { scope, pen: &mut state.pen, pressed: false }),
         Which::Anchors(tool) => Box::new(AnchorTool::new(tool).draft(&mut state.pen)),
         Which::Shapes => Box::new(&mut state.shapes),
         Which::Freeform => {
@@ -151,6 +151,8 @@ pub(crate) fn tool<'a>(scope: &'a ToolScope<'a>, state: &'a mut VectorTools, hos
 struct PenPass<'a> {
     scope: &'a ToolScope<'a>,
     pen: &'a mut PenTool,
+    /// The Pen took a press in this pass: drawing may have begun though `app.ui.pen` hears of it only at `drain`.
+    pressed: bool,
 }
 
 /// #17301: the Pen's bare ↩ with nothing being drawn and the Work Path selected (after Esc ended the path) deselects
@@ -172,6 +174,7 @@ impl CanvasTool for PenPass<'_> {
         self.pen.each_pass(cx);
     }
     fn press(&mut self, pointer: &ToolPointer, cx: &mut ToolContext<'_>) -> ToolAction {
+        self.pressed = true;
         self.pen.press(pointer, cx)
     }
     fn drag(&mut self, pointer: &ToolPointer, cx: &mut ToolContext<'_>) {
@@ -196,7 +199,7 @@ impl CanvasTool for PenPass<'_> {
         if self.pen.key(key, cx) {
             return true;
         }
-        matches!(key, ToolKey::Submit) && cx.mods == Mods::NONE && self.scope.with_app(deselect_idle_work_path)
+        !self.pressed && matches!(key, ToolKey::Submit) && cx.mods == Mods::NONE && self.scope.with_app(deselect_idle_work_path)
     }
     fn paint(&self, draw: &Draw<'_>, cx: &ToolContext<'_>) {
         self.pen.paint(draw, cx);
