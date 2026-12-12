@@ -95,7 +95,7 @@ pub(crate) fn profiles_of(prefs: &Preferences) -> Profiles {
 pub(crate) fn draft_keymap(app: &PhotocraftApp) -> Keymap {
     let platform = windows::os_of(app.ctx());
     // The runtime catalog's held rows while they are current; built here before the first frame holds them.
-    let rows = match app.framework.catalog_rows_at(app.session.actions().list.revision()) {
+    let rows = match app.framework.catalog_rows_at(app.session.actions().list.revision(), app.session.prefs.catalog_rev()) {
         Some(rows) => rows.to_vec(),
         None => crate::shortcut_dispatch::command_rows(app),
     };
