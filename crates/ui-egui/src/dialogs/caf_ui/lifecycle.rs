@@ -211,6 +211,10 @@ pub(crate) const CUSTOM_SAMPLING_PREF: &str = "contentAwareFill.customSampling";
 /// The alert choosing Custom sampling shows, as in Photoshop (#14249).
 pub(crate) const CUSTOM_SAMPLING_ALERT: &str = "Use the Sampling Brush Tool to add to the sampling area in order to fill the selected region.";
 
+#[cfg(test)]
+#[path = "overlay_controls_tests.rs"]
+mod overlay_controls_tests;
+
 /// Acts on what the workspace reported since the last call: the host's answer to OK, the events of its passes and
 /// the colour the picker child returned. Every pass may call it: what it drains is gone for the next call, so a
 /// second pass in one frame finds nothing to apply twice.
@@ -291,7 +295,8 @@ pub(crate) fn take(app: &mut PhotocraftApp, ctx: &egui::Context) {
         c.error = Some(e);
     }
 
-    for request in picks {
+    for mut request in picks {
+        request.title = None;
         crate::color_picker_ui::open_for_request(app, id, request);
     }
     if let Some((key, color)) = crate::color_picker_ui::answer_for(app, id)
