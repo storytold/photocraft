@@ -269,7 +269,8 @@ fn rgb(c: [f32; 4]) -> [f32; 3] {
 
 /// The 32-bit RGB gradient's blend (#18661): the plain formulas on the stored floats, nothing clamped. Divide by a source of
 /// exactly 0 gives `b × 2^39` (a base of 0 stays 0); Hue, Saturation, Color and Luminosity are SetLum / SetSat without
-/// ClipColor. `None` for the modes that weren't measured, which keep [`blend::composite`].
+/// ClipColor. Results are bounded to `±f32::MAX`, so repeated draws cannot reach `inf`. `None` for the modes that weren't
+/// measured, which keep [`blend::composite`].
 fn blend_unclamped(mode: BlendMode, cb: [f32; 3], cs: [f32; 3]) -> Option<[f32; 3]> {
     fn lum(c: [f32; 3]) -> f32 {
         0.3 * c[0] + 0.59 * c[1] + 0.11 * c[2]
@@ -293,7 +294,7 @@ fn blend_unclamped(mode: BlendMode, cb: [f32; 3], cs: [f32; 3]) -> Option<[f32; 
         out
     }
     let each = |f: fn(f32, f32) -> f32| Some(std::array::from_fn(|i| f(cb[i], cs[i])));
-    match mode {
+    let out = match mode {
         BlendMode::Darken => each(f32::min),
         BlendMode::Lighten => each(f32::max),
         BlendMode::Multiply => each(|b, s| b * s),
@@ -314,7 +315,10 @@ fn blend_unclamped(mode: BlendMode, cb: [f32; 3], cs: [f32; 3]) -> Option<[f32; 
         BlendMode::Color => Some(set_lum(cs, lum(cb))),
         BlendMode::Luminosity => Some(set_lum(cb, lum(cs))),
         _ => None,
-    }
+    };
+    // Like the HDR helpers in `photocraft_color::blend`, keep the result finite: an `inf` stored in a pixel turns into
+    // NaN as soon as a later gradient composites over it (`0 × inf`).
+    out.map(|c| c.map(|v| v.clamp(-f32::MAX, f32::MAX)))
 }
 
 /// [`blend::composite`] (or [`blend::composite_atop`] when `locked`) with the blend result `b` already worked out.
