@@ -30,6 +30,7 @@ mod artboard_from_layers_preset;
 mod color_settings_presets;
 pub(crate) use artboard_from_layers_preset::reconcile as reconcile_artboard_preset;
 pub(crate) mod rows;
+mod warp_text_styles;
 pub(crate) use color_settings_presets::reconcile as reconcile_color_settings;
 pub(crate) use rows::{REPLACE_COLOR, replace_color_sample};
 
@@ -418,6 +419,10 @@ pub(crate) fn params(app: &mut PhotocraftApp, command: &str, spec: &str) -> Vec<
                 {
                     options.retain(|(id, _)| allowed.contains(id));
                 }
+            }
+            // Warp Text's Style menu: an icon beside each style, in the reference's groups (#3656).
+            if command == warp_text_styles::COMMAND && p.key == warp_text_styles::KEY {
+                p = warp_text_styles::style_row(p);
             }
             // Find What / Change To stop at 255 characters (#18269).
             if command == "edit.findAndReplaceText" && matches!(p.key.as_str(), "find" | "replace") {
@@ -2043,3 +2048,7 @@ mod multi_channel_dialog_tests {
 #[cfg(test)]
 #[path = "../define_custom_shape_thumbnail_tests.rs"]
 mod define_custom_shape_thumbnail_tests;
+
+#[cfg(test)]
+#[path = "filter_dialog/warp_text_styles_tests.rs"]
+mod warp_text_styles_tests;
