@@ -134,6 +134,11 @@ fn outline_color(color: &str) -> Srgba {
     hex(color, Srgba::rgb(f32::from(0x38_u8) / 255.0, f32::from(0xb5_u8) / 255.0, 1.0))
 }
 
+/// The inverse of a slice colour, (255-r, 255-g, 255-b); the selected user slice's frame is drawn in it.
+fn inverse(c: Srgba) -> Srgba {
+    Srgba::rgb(1.0 - c.r, 1.0 - c.g, 1.0 - c.b)
+}
+
 fn hex(s: &str, fallback: Srgba) -> Srgba {
     let s = s.trim_start_matches('#');
     let b = |i: usize| s.get(i..i + 2).and_then(|h| u8::from_str_radix(h, 16).ok()).map(|v| f32::from(v) / 255.0);
@@ -182,11 +187,14 @@ pub(crate) fn canvas_controls(ui: &mut egui::Ui, app: &mut PhotocraftApp, at: eg
     let items = items(app);
     let preview = crate::prefs_ui::overlay_preview(app);
     let settings = preview.as_ref().unwrap_or(&app.session.prefs().guides_grid_and_slices);
+    let color = outline_color(&settings.slice_color);
     let mut overlay = SliceOverlay::new("Slices", &items)
         .pick(tool == Tool::SliceSelect)
         .hide_auto(!tool_on || app.ui.slices.hide_auto)
         .numbers(settings.show_slice_numbers)
-        .color(outline_color(&settings.slice_color))
+        .color(color)
+        .dotted_user_lines(true)
+        .selected_user_color(inverse(color))
         .locked(app.session.file_menu.slices_locked)
         .rules(SliceRules::PHOTOSHOP);
     if let Some(n) = app.ui.slices.selected.filter(|_| tool_on) {
