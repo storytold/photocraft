@@ -45,6 +45,9 @@ const MATCH_COLOR: &str = "image.adjustments.matchColor";
 const COLOR_LOOKUP: &str = "image.adjustments.colorLookup";
 pub(crate) const REPLACE_COLOR: &str = "image.adjustments.replaceColor";
 const RADIAL_BLUR: &str = "filter.blur.radialBlur";
+const HDR_TONING: &str = "image.adjustments.hdrToning";
+/// The note HDR Toning shows in place of options for Highlight Compression and Equalize Histogram (#14725).
+const HDR_NO_OPTIONS: &str = "__hdrNoOptions";
 
 /// Where Indexed Color's custom matte colour is kept; `matte` is `custom` while it applies.
 pub(crate) const MATTE_COLOR: &str = "matteColor";
@@ -70,6 +73,7 @@ pub(crate) fn custom_rows(app: &mut PhotocraftApp, command: &str, params: &mut V
         COLOR_LOOKUP => color_lookup(app, params),
         REPLACE_COLOR => replace_color(app, params),
         RADIAL_BLUR => radial_blur(params),
+        HDR_TONING => hdr_toning(params),
         _ if crate::blur_pins::handles(command) => {
             if let Some((kind, bounds, start)) = crate::blur_pins::initial(app, command) {
                 let canvas = crate::blur_pins::canvas_bounds(app).unwrap_or(bounds);
@@ -83,7 +87,6 @@ pub(crate) fn custom_rows(app: &mut PhotocraftApp, command: &str, params: &mut V
     if photocraft_engine::smart_cmds::is_blur_gallery(command) {
         params.retain(|p| p.key != photocraft_engine::smart_cmds::PIN_SPACE);
     }
-    installed_profiles(command, params);
 }
 
 /// The row `key` of `params`, mutably.
@@ -145,7 +148,7 @@ fn indexed_color(app: &PhotocraftApp, params: &mut Vec<Param>) {
 /// working-RGB coordinates, so only the named tool choices need this conversion here.
 fn indexed_matte_document_color(app: &PhotocraftApp, doc: &Document, color: [f32; 4]) -> Result<[f32; 3], String> {
     let destination = match photocraft_engine::color_cmds::mode_space(doc.mode) {
-        ColorSpace::Rgb | ColorSpace::Gray => photocraft_engine::color_cmds::document_profile(doc),
+        ColorSpace::Rgb | ColorSpace::Gray => app.session.color().document_profile(doc),
         _ => photocraft_engine::color_cmds::composite_profile(doc),
     };
     let source = app.session.color().working(ColorMode::Rgb);
@@ -275,22 +278,15 @@ pub(super) fn installed_choices(cmd: &str, key: &str, installed: &[InstalledProf
     installed.iter().filter(|i| i.is_destination() && fits(i)).map(|i| (i.path.clone(), i.description.clone())).collect()
 }
 
-/// Like Photoshop, the profile menus also list the profiles installed in the system (printer and paper
-/// profiles, press conditions), by description. Assign Profile's restriction to what the document's colour
-/// mode can take (#4951) is dialogs-w24's `assign_profile_defaults`.
 /// A choice id that names an installed file rather than a built-in profile id.
 fn is_installed_id(id: &str) -> bool {
     let lower = id.to_ascii_lowercase();
     lower.ends_with(".icc") || lower.ends_with(".icm") || id.contains('/') || id.contains('\\')
 }
 
-/// Rebuilds the installed-profile entries of `params`. Safe to call again: the previous paths are
-/// dropped first, so a profile imported while the dialog is open appears on the next frame.
+/// Rebuilds the installed-profile entries of `params` (listed at open). Safe to call again: the
+/// previous paths are dropped first, so a profile imported while the dialog is open appears on the next frame.
 pub(super) fn refresh_installed(command: &str, params: &mut [Param]) {
-    installed_profiles(command, params);
-}
-
-fn installed_profiles(command: &str, params: &mut [Param]) {
     if !params.iter().any(|p| installed_filter(command, &p.key).is_some()) {
         return;
     }
@@ -636,6 +632,34 @@ pub(crate) fn replace_color_sample(app: &mut PhotocraftApp, id: DialogId, at: [f
         dialog.answer_eyedropper("color", Srgba::from_rgb_array(rgb));
     }
     true
+}
+
+// --- HDR Toning ------------------------------------------------------------------------------------------------
+
+/// HDR Toning's Method menu, in the reference application's order with Local Adaptation the default, and the rows
+/// each method shows (#14725): Local Adaptation all of them, Exposure and Gamma only those two, the other two a note.
+fn hdr_toning(params: &mut Vec<Param>) {
+    const LOCAL: &str = "localAdaptation";
+    const EXPOSURE_GAMMA: &str = "exposureGamma";
+    let options = vec![
+        (EXPOSURE_GAMMA.to_owned(), Label::from(tl!("Exposure and Gamma"))),
+        ("highlightCompression".to_owned(), Label::from(tl!("Highlight Compression"))),
+        ("equalizeHistogram".to_owned(), Label::from(tl!("Equalize Histogram"))),
+        (LOCAL.to_owned(), Label::from(tl!("Local Adaptation"))),
+    ];
+    let method = Param::new("method", Label::from(tl!("Method")), ParamKind::choice(options, Some(LOCAL.into())));
+    params.retain(|p| p.key != "method");
+    for p in params.iter_mut() {
+        *p = match p.key.as_str() {
+            "exposure" | "gamma" => p.clone().visible_when_in("method", [LOCAL, EXPOSURE_GAMMA]),
+            _ => p.clone().visible_when("method", LOCAL),
+        };
+    }
+    params.insert(0, method);
+    let note = Param::custom(HDR_NO_OPTIONS, Label::Empty, |ui, _, _| ui.label(tl!("There are no options for this HDR Toning method")))
+        .visible_when_in("method", ["highlightCompression", "equalizeHistogram"])
+        .not_remembered();
+    params.insert(1, note);
 }
 
 // --- Radial Blur -----------------------------------------------------------------------------------------------

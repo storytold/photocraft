@@ -332,7 +332,7 @@ fn gradient_overlay_interpolation_roundtrips_in_native_documents() {
 
     for mode in MODES {
         for depth in [SampleType::U8, SampleType::U16, SampleType::F32] {
-            let mut doc = rich_doc(mode, depth);
+            let mut doc = Document::with_background("Gradient overlay", photocraft_geom::Size::new(4, 3), mode, depth, photocraft_doc::Color::WHITE);
             // Midpoints and Photoshop's own opacity stops too (#13557).
             let source = GradientInterpolation {
                 method: "smooth".into(),
@@ -433,7 +433,7 @@ fn old_effect_snapshots_need_no_interpolation_record() {
 fn custom_shape_stroke_roundtrip_keeps_every_style_field() {
     for mode in MODES {
         for depth in [SampleType::U8, SampleType::U16, SampleType::F32] {
-            let mut d = rich_doc(mode, depth);
+            let mut d = Document::new("Custom stroke", photocraft_geom::Size::new(64, 64), mode, depth);
             let stroke = photocraft_doc::ShapeStroke {
                 width: 5.5,
                 opacity: 0.35,
@@ -922,7 +922,8 @@ fn bundles_without_the_full_composite_still_open() {
     }
     let other = z.finish().unwrap();
     assert!(read_full_composite(&other).is_err());
-    assert!(matches!(load_from_bytes(&other), Err(FormatError::Corrupt(_))));
+    let e = load_from_bytes(&other).unwrap_err();
+    assert!(matches!(&e, FormatError::Corrupt(m) if m.contains("full_composite")), "{e}");
     assert_eq!(load_from_bytes(&older).unwrap(), load_from_bytes(&bytes).unwrap());
     assert_eq!(load_from_bytes(&older).unwrap(), doc);
     // A save without it writes no member at all, as older writers did.
@@ -958,12 +959,17 @@ fn save_is_deterministic() {
 fn save_load_save_gives_the_same_bytes() {
     let mut preview = Rgba8Image::new(4, 3);
     preview.pixels.iter_mut().enumerate().for_each(|(i, p)| *p = i as u8);
-    for opts in [SaveOptions::default(), SaveOptions { thumbnail: Some(preview.clone()), composite: Some(preview.clone()), ..Default::default() }] {
-        for mode in MODES {
-            for depth in SampleType::ALL {
-                let first = save_to_bytes(&rich_doc(mode, depth), &opts).unwrap();
-                let again = save_to_bytes(&load_from_bytes(&first).unwrap(), &opts).unwrap();
-                assert!(first == again, "{mode:?} {depth:?}: the second save differs");
+    let options = [
+        ("without previews", SaveOptions::default()),
+        ("with previews", SaveOptions { thumbnail: Some(preview.clone()), composite: Some(preview), ..Default::default() }),
+    ];
+    for mode in MODES {
+        for depth in SampleType::ALL {
+            let doc = rich_doc(mode, depth);
+            for (case, opts) in &options {
+                let first = save_to_bytes(&doc, opts).unwrap();
+                let again = save_to_bytes(&load_from_bytes(&first).unwrap(), opts).unwrap();
+                assert!(first == again, "{mode:?} {depth:?} {case}: the second save differs");
             }
         }
     }
