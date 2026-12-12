@@ -100,7 +100,8 @@ pub(super) fn convert_to_embedded(s: &mut Session, p: &Value) -> Result<Value> {
     })?;
     s.smart_links.retain(|l| l.parent != parent || !contents.contains(&l.contents_id));
     Ok(json!({"layer": id.0, "instances": changed.iter().map(|l| l.0).collect::<Vec<_>>(), "warnings": warnings}))
-=======
+}
+
 /// How much a replacement's shape may differ from the frame's before the stretch is reported:
 /// a tenth of a percent of the aspect ratio.
 const SHAPE_SLACK: f64 = 1e-3;
