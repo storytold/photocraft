@@ -149,7 +149,7 @@ fn command_density_applies_alpha_before_gray_and_selection_once() {
         let brush = (*transparent.tools.brush).clone();
         let presets = (*transparent.tools.presets).clone();
         let err = transparent.execute(command, json!({"name": "Transparent colour"})).unwrap_err();
-        assert!(err.to_string().contains("contain no paint"), "{err}");
+        assert_eq!(err.to_string(), EMPTY_BRUSH_AREA);
         assert_eq!(*transparent.tools.brush, brush);
         assert_eq!(*transparent.tools.presets, presets);
     }
