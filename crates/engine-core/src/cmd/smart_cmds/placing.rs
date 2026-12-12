@@ -211,6 +211,13 @@ pub(super) fn shift_layer(l: &mut Layer, dx: i32, dy: i32) {
     }
 }
 
+/// The area [`layers_to_smart`] renders for `layers`: the canvas and their content, with room for
+/// their effects.
+pub(crate) fn smart_region<'a>(canvas: Rect, layers: impl Iterator<Item = &'a Layer> + Clone) -> Rect {
+    let has_fx = layers.clone().any(|l| any_layer(l, &|x| x.effects.enabled && !x.effects.items.is_empty()));
+    layers.map(|l| subtree_bounds(l, canvas)).fold(canvas, |a, b| a.union(&b)).inflate(if has_fx { 256 } else { 0 })
+}
+
 fn subtree_bounds(l: &Layer, canvas: Rect) -> Rect {
     match &l.content {
         LayerContent::Group(g) => g.children.iter().map(|c| subtree_bounds(c, canvas)).fold(Rect::EMPTY, |a, b| a.union(&b)),
@@ -293,8 +300,7 @@ pub fn layers_to_smart(doc: &Document, name: &str, layers: Vec<Layer>) -> Result
         // Nested PSD placed layers find their embedded files here.
         sub.metadata.psd_global_blocks = doc.metadata.psd_global_blocks.clone();
     }
-    let has_fx = layers.iter().any(|l| any_layer(l, &|x| x.effects.enabled && !x.effects.items.is_empty()));
-    let region = layers.iter().map(|l| subtree_bounds(l, canvas)).fold(canvas, |a, b| a.union(&b)).inflate(if has_fx { 256 } else { 0 });
+    let region = smart_region(canvas, layers.iter());
     sub.layers = layers.into();
 
     let buf = photocraft_compose::render(&sub, region);

@@ -80,3 +80,29 @@ fn a_recording_replays_on_a_document_with_other_layer_ids() {
     assert_eq!(text.as_deref(), Some("Hi"), "the typed text replayed as one step");
     assert!(s.documents()[0].doc.layer(LayerId(bg)).is_some());
 }
+
+/// Type into the active empty layer converts that layer: the recorded step converts whichever
+/// layer is active when it replays (the one the recorded New Layer made), not a layer found by a
+/// default name another layer may have.
+#[test]
+fn typing_into_the_active_empty_layer_replays_into_the_active_layer() {
+    let mut s = session();
+    s.execute("actions.record", json!({"name": "Caption"})).unwrap();
+    let blank = s.execute("layer.new.layer", json!({})).unwrap()["layer"].as_u64().unwrap();
+    s.execute("type.create", json!({"x": 2, "y": 20, "text": "Hi", "size": 12, "layer": blank})).unwrap();
+    s.execute("actions.stop", json!({})).unwrap();
+    let steps = s.execute("actions.get", json!({"action": "Caption"})).unwrap()["steps"].clone();
+    assert_eq!(steps[1][1]["intoActive"], true, "{steps}");
+
+    // Another document, with a painted layer of the default name the recording's layer had.
+    s.execute("file.new", json!({"width": 32, "height": 32, "background": "white"})).unwrap();
+    let painted = s.execute("layer.new.layer", json!({})).unwrap()["layer"].as_u64().unwrap();
+    s.execute("edit.fill", json!({"color": "#ff0000"})).unwrap();
+    let layers = s.active().unwrap().doc.walk().len();
+    let played = s.execute("actions.play", json!({"action": "Caption"})).unwrap();
+    assert!(played.get("failed").is_none(), "{played}");
+    let d = &s.active().unwrap().doc;
+    assert_eq!(d.walk().len(), layers + 1, "one layer, made and typed into");
+    assert!(matches!(d.layer(LayerId(painted)).map(|l| &l.content), Some(photocraft_doc::LayerContent::Raster(_))), "the painted layer is untouched");
+    assert!(d.walk().iter().any(|(_, _, l)| matches!(&l.content, photocraft_doc::LayerContent::Text(_))), "the text was typed");
+}

@@ -1911,7 +1911,9 @@ impl Session {
                 job.command = id.to_string();
                 job.params = params;
                 job.journal = spec.journal;
-                job.started_in_take = self.recording.target.map(|_| self.recording.take);
+                // A job a held script starts is the script's: applied after the hold ends, it
+                // counts as started outside the recording and stays out of it.
+                job.started_in_take = self.recording.target.filter(|_| self.recording.held_from.is_none()).map(|_| self.recording.take);
                 job.recorded_by = job.started_in_take.filter(|_| self.recording.record_tools || !crate::actions_record::tool_stroke(id));
                 job.automation = automation;
                 job.pre_selected = pre_selected.clone();
@@ -2018,6 +2020,40 @@ impl Session {
             }
             (e, _) => e,
         }
+    }
+
+    /// Keep what the app journals from now on out of the action being recorded: a script's own
+    /// commands, whose run is recorded as one step. The recording itself goes on as it is, still
+    /// guarded as a recording is. [`Session::release_recording`] ends the hold.
+    pub fn hold_recording(&mut self) {
+        if self.recording.target.is_some() && self.recording.held_from.is_none() {
+            self.recording.held_from = Some(self.journal.len());
+        }
+    }
+
+    /// End [`Session::hold_recording`]: what was recorded before the hold is committed to the
+    /// action, what was journaled during it is left out, and recording goes on from the next
+    /// command.
+    pub fn release_recording(&mut self) {
+        let Some(held) = self.recording.held_from else { return };
+        if self.journal.len() > held && self.recording.target.is_some() {
+            // Committed while the hold still leaves the script's entries out.
+            let _ = crate::actions_cmds::flush_recording(self);
+            if let Some((from, _)) = self.recording.target.as_mut() {
+                *from = self.journal.len();
+            }
+        }
+        self.recording.held_from = None;
+    }
+
+    /// Journal `id` with `params` as a command that ran, for one the app ran itself rather than
+    /// through [`Session::execute`]: `file.scripts.run`, whose run needs the app's script host. An
+    /// action being recorded keeps it as a step, as it keeps an executed command (with the
+    /// command's own recorded form, see [`crate::hooks::Hooks::recorded_steps`]).
+    pub fn journal_app_command(&mut self, id: &str, params: Value) {
+        let before = crate::actions_record::Before::capture(self);
+        let automation = self.authorize.is_some();
+        self.after_command(id, params, true, automation, None, None, &before);
     }
 
     /// Bookkeeping after a command (or a job's apply) succeeded.

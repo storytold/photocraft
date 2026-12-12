@@ -102,6 +102,31 @@ fn recording_browse_script_captures_each_effect_once() {
     assert_eq!((s.active().unwrap().doc.size.width, s.active().unwrap().doc.size.height), (8, 12));
 }
 
+/// A recorded New Layer or New Group inside a group keeps the group by name: its id is the
+/// document's own, and on another document it names another layer or none.
+#[test]
+fn a_recorded_new_layer_inside_a_group_finds_the_group_by_name_on_replay() {
+    let mut s = crate::session();
+    s.execute("file.new", json!({"width": 8, "height": 8})).unwrap();
+    let g = s.execute("layer.new.group", json!({"name": "Inside"})).unwrap()["layer"].as_u64().unwrap();
+    s.execute("actions.record", json!({"name": "Into group"})).unwrap();
+    s.execute("layer.new.layer", json!({"name": "A", "group": g})).unwrap();
+    s.execute("layer.new.group", json!({"name": "B", "group": g})).unwrap();
+    s.execute("actions.stop", json!({})).unwrap();
+    let recorded = s.execute("actions.get", json!({"action": "Into group"})).unwrap();
+    assert_eq!(recorded["steps"][0][1]["group"], "Inside", "{recorded}");
+    assert_eq!(recorded["steps"][1][1]["group"], "Inside", "{recorded}");
+    // Another document, where the group has another id.
+    s.execute("file.new", json!({"width": 8, "height": 8})).unwrap();
+    s.execute("layer.new.layer", json!({"name": "first"})).unwrap();
+    let inside = s.execute("layer.new.group", json!({"name": "Inside"})).unwrap()["layer"].as_u64().unwrap();
+    assert_ne!(inside, g);
+    s.execute("actions.play", json!({"action": "Into group"})).unwrap();
+    let doc = &s.active().unwrap().doc;
+    let held: Vec<_> = doc.layer(photocraft_doc::LayerId(inside)).and_then(photocraft_doc::Layer::children).unwrap().iter().map(|l| l.name.clone()).collect();
+    assert!(held.contains(&"A".to_owned()) && held.contains(&"B".to_owned()), "{held:?}");
+}
+
 #[test]
 fn standalone_browse_script_still_runs_and_journals_concrete_commands() {
     let mut s = crate::session();

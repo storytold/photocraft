@@ -34,7 +34,7 @@ pub(crate) mod runner;
 pub(crate) use runner::play_targets;
 pub(crate) use runner::{
     Gate, PausedPlaybacks, abandoned, authorize_owned, authorize_panel_preview, check_editor, is_editor, journal_view, open_recorded_editor, play, report_play,
-    resume, resume_spelling, run_step_dialog, spelling_change, stopped, suspended_guard, token_of,
+    resume, resume_spelling, run_step_dialog, script_step_finished, spelling_change, stopped, suspended_guard, token_of,
 };
 
 #[cfg(test)]
@@ -302,7 +302,8 @@ fn rename_action(app: &mut PhotocraftApp, index: usize, name: String) {
 /// Draws the Actions panel and runs what the user did in it.
 pub fn panel(app: &mut PhotocraftApp, ui: &mut egui::Ui) {
     let rename = app.ui.actions.rename.take();
-    let paced = playback::pending(app);
+    // A playback waiting at a script step can be stopped as a paced one can.
+    let paced = playback::pending(app) || app.scripts.resume_token().is_some();
     let host = PhotoActions::new(&app.session, paced);
     let mut widget = ActionsPanel::new(&mut app.ui.actions.panel, &app.session.actions().list).host(&host);
     if let Some(action) = rename {
@@ -358,7 +359,7 @@ fn apply_event(app: &mut PhotocraftApp, event: ActionsEvent) -> Result<(), Strin
         ActionsEvent::BeginRecording { into, .. } => begin_recording(app, into),
         ActionsEvent::NewAction => begin_recording(app, None),
         ActionsEvent::StopRecording => {
-            if !playback::stop(app) && app.session.recording.target.is_some() {
+            if !playback::stop(app) && !playback::stop_script_step(app) && app.session.recording.target.is_some() {
                 app.run("actions.stop", json!({}))?;
             }
         }

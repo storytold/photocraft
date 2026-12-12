@@ -87,6 +87,15 @@ fn shader_compiler_identity() -> String {
     }
 }
 
+/// The folder File › Scripts lists its scripts from: `Scripts` in [`config_dir`], made at
+/// launch so it is there to drop scripts into.
+pub fn scripts_dir() -> Option<PathBuf> {
+    let dir = config_dir()?.join("Scripts");
+    // A folder that can't be made just lists no scripts.
+    let _ = std::fs::create_dir_all(&dir);
+    Some(dir)
+}
+
 /// The brush preset store (one file per preset group plus tip bitmaps; see
 /// `photocraft_engine::preset_store`).
 pub fn presets_dir() -> Option<PathBuf> {
@@ -606,6 +615,8 @@ pub fn native(
         files: Some(Arc::new(files)),
         file_panels: Some(file_panels),
         settings: Some(settings),
+        scripts: Some(crate::scripts::service()),
+        scripts_folder: scripts_dir(),
         write: Some(Box::new(|path: &str, bytes: &[u8]| write_atomic(Path::new(path), bytes))),
         write_new: Some(Box::new(|path, bytes| photocraft_format::write_export_noreplace(Path::new(path), bytes).map_err(|e| format!("{path}: {e}")))),
         trash: Some(Box::new(|path: &str| craft::platform::trash::move_to_trash(Path::new(path)))),

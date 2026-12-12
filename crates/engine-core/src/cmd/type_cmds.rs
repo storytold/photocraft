@@ -888,6 +888,11 @@ fn copy_root(name: &str) -> Option<&str> {
     (rest.is_empty() || rest.strip_prefix(' ').is_some_and(|n| !n.is_empty() && n.bytes().all(|b| b.is_ascii_digit()))).then_some(root)
 }
 
+/// A name the app gives a new layer itself: "Layer" and a number.
+fn is_default_layer_name(name: &str) -> bool {
+    name.strip_prefix("Layer ").is_some_and(|n| !n.is_empty() && n.bytes().all(|b| b.is_ascii_digit()))
+}
+
 /// The name a type layer gets from its text: its first non-empty line, at most 40 characters.
 /// The Type tool names new layers with this too, so `is_auto_named` recognises them.
 pub fn layer_name(text: &str) -> String {
@@ -1074,6 +1079,51 @@ pub fn name_selection_commit(s: &mut Session) {
     }
 }
 
+/// Why layer `into` can't become a text layer in place: it must be an empty pixel layer, not the
+/// background or a video layer, whose pixels may change (not under Lock All or locked pixels, as
+/// a paint).
+fn can_become_text(doc: &photocraft_doc::Document, into: LayerId) -> Result<()> {
+    let locks = doc.effective_locks(into);
+    if locks.all || locks.pixels {
+        let name = doc.layer(into).map_or_else(String::new, |l| l.name.clone());
+        return Err(EngineError::Other(format!("Could not complete your request because the layer \"{name}\" is locked")));
+    }
+    let layer = doc.layer(into).ok_or(EngineError::NoLayer(into))?;
+    let empty = matches!(&layer.content, LayerContent::Raster(surface) if crate::layer_place::shows_no_pixels(surface));
+    if doc.is_background(into) || !empty {
+        return Err(bad("type.create", "only an empty pixel layer that is not the background can become a text layer"));
+    }
+    // A video layer's current frame can be empty while its other frames hold footage, which the
+    // text would hide on the timeline and in a video export.
+    if layer.video.is_some() {
+        return Err(bad("type.create", "a video layer can't become a text layer"));
+    }
+    Ok(())
+}
+
+/// Checks `type.create`'s `layer` before a floating selection drops (dispatch's admission), so a
+/// layer that can't become text refuses with nothing changed. The edit checks it again.
+pub(crate) fn admit(s: &Session, id: &str, p: &Value) -> Result<()> {
+    if id != "type.create" {
+        return Ok(());
+    }
+    let (Some(into), Some(d)) = (into_layer(s, p)?, s.active()) else { return Ok(()) };
+    can_become_text(&d.doc, into)
+}
+
+/// The layer `type.create` turns into text in place: its `layer` (an id, or the name a recorded
+/// step keeps), or the active layer with `intoActive` (what a step recorded on the active layer
+/// keeps, so a replay converts the layer active then). `None` makes a new layer.
+fn into_layer(s: &Session, p: &Value) -> Result<Option<LayerId>> {
+    match p.get("layer") {
+        None | Some(Value::Null) if p.get("intoActive").and_then(Value::as_bool) == Some(true) => {
+            s.active().and_then(|d| d.active_layer).map(Some).ok_or_else(|| bad("type.create", "`intoActive` needs an active layer"))
+        }
+        None | Some(Value::Null) => Ok(None),
+        Some(_) => Ok(Some(super::explicit_layer(s, p)?.ok_or_else(|| bad("type.create", "`layer` must name a layer"))?)),
+    }
+}
+
 const CHAR_PARAMS: &str = r##""font":str,"fontStyle":str,"weight":100..900,"italic":bool,"size":0.1..=1296 pt,"color":"#rrggbb"|[r,g,b,a],"tracking":-1000..=10000 (1/1000 em),"leading":pt|"auto","baselineShift":pt,"horizontalScale":%,"verticalScale":%,"underline":bool,"strikethrough":bool,"fauxBold":bool,"fauxItalic":bool,"kerning":1/1000em (manual, after each character)|"metrics"|"optical"|"off","caps":"normal|small|all","baseline":"normal|superscript|subscript","ligatures":bool,"discretionaryLigatures":bool,"features":{"ss01":1},"variations":{"wght":650},"language":str,"digits":"asTyped|western|contextual|devanagari|bengali|gurmukhi|gujarati|odia|tamil|telugu|kannada|malayalam""##;
 
 /// The Type commands: create and edit type layers, set styles, fill paths, and the queries about them.
@@ -1084,13 +1134,18 @@ pub fn specs() -> Vec<CommandSpec> {
             label: "New Type Layer",
             menu: &["Layer", "New"],
             shortcut: None,
-            params: r##"{"x":px,"y":px (baseline anchor of point text),"text":str,"box":[x,y,w,h]? (paragraph text),"name":str?,"align":"left|center|right|justify…"?,"orientation":"horizontal|vertical"="horizontal","aboveSelected":bool? (point text above several selected ungrouped layers), …character keys: "font","size":pt=12,"color",…}"##,
+            params: r##"{"x":px,"y":px (baseline anchor of point text),"text":str,"box":[x,y,w,h]? (paragraph text),"name":str?,"layer":id? (an id or name: an empty pixel layer that becomes this text layer in place, keeping its id and settings),"intoActive":bool? (without "layer": the active layer becomes the text, as with "layer"; a recorded step keeps this),"align":"left|center|right|justify…"?,"orientation":"horizontal|vertical"="horizontal","aboveSelected":bool? (point text above several selected ungrouped layers), …character keys: "font","size":pt=12,"color",…}"##,
             enabled: type_create_enabled,
             journal: true,
             run: |s, p| {
                 let mut t = new_text_layer(s, p, "type.create")?;
                 let given = p.get("name").and_then(Value::as_str).map(str::to_string);
                 let name = given.clone().unwrap_or_else(|| layer_name(&t.text));
+                // An id, or the name a recorded step keeps; one that names no layer fails rather
+                // than making a new layer.
+                let into = into_layer(s, p)?;
+                // A name the user gave the layer, even one that reads like "Layer 3", stays.
+                let typed = into.and_then(|id| typed_name(s, id));
                 // The reference application names new vertical text after its tool (#12058).
                 let label = if t.orientation == Orientation::Vertical { "New Vertical Type Layer" } else { NEW_TYPE_LAYER_LABEL };
                 let top = if p.get("aboveSelected").and_then(Value::as_bool) == Some(true) && matches!(&t.shape, TextShape::Point) {
@@ -1100,10 +1155,23 @@ pub fn specs() -> Vec<CommandSpec> {
                 };
                 let id = s.edit(label, |doc, active| {
                     refresh(doc, &mut t);
-                    let anchor = top.or(*active);
-                    let id = crate::layer_place::insert_new(doc, anchor, Layer::new(name, LayerContent::Text(t)), crate::layer_place::Place::AutoEditable);
-                    *active = Some(id);
-                    Ok(id)
+                    let Some(into) = into else {
+                        let anchor = top.or(*active);
+                        let id = crate::layer_place::insert_new(doc, anchor, Layer::new(name, LayerContent::Text(t)), crate::layer_place::Place::AutoEditable);
+                        *active = Some(id);
+                        return Ok(id);
+                    };
+                    // In place, in this one edit: the layer keeps its id, place and settings, so
+                    // nothing is left half done if the caller stops after it.
+                    can_become_text(doc, into)?;
+                    let layer = doc.layer_mut(into).ok_or(EngineError::NoLayer(into))?;
+                    layer.content = LayerContent::Text(t);
+                    // A name the app gave it ("Layer 3") goes; one the user gave it stays.
+                    if given.is_some() || (is_default_layer_name(&layer.name) && typed.as_deref() != Some(layer.name.as_str())) {
+                        layer.name = name;
+                    }
+                    *active = Some(into);
+                    Ok(into)
                 })?;
                 if let Some(given) = given {
                     note_typed_name(s, id, &given);

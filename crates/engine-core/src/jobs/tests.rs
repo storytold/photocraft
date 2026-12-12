@@ -1126,6 +1126,27 @@ fn a_job_lands_in_the_recording_it_was_started_in_only() {
     assert_eq!(action_steps(&mut s, "A"), ["filter.blur.gaussianBlur"]);
 }
 
+/// What a held recording keeps out stays out: a job the app's script started during the hold
+/// (applied after it ends) is not recorded, and a gated script's commands don't mark the action
+/// they aren't recorded into as automation's. The user's steps around the hold are recorded.
+#[test]
+fn a_held_recording_keeps_out_a_job_started_in_the_hold() {
+    let mut s = session(40, 30);
+    s.execute("actions.record", json!({"name": "Mine"})).unwrap();
+    s.execute("image.adjustments.desaturate", json!({})).unwrap();
+    s.hold_recording();
+    s.authorize = Some(admit);
+    s.execute("image.adjustments.desaturate", json!({})).unwrap();
+    let id = job(s.start("filter.blur.gaussianBlur", json!({"radius": 1})).unwrap());
+    s.authorize = None;
+    s.release_recording();
+    s.wait_job(id).unwrap();
+    s.execute("image.adjustments.invert", json!({})).unwrap();
+    s.execute("actions.stop", json!({})).unwrap();
+    assert_eq!(action_steps(&mut s, "Mine"), ["image.adjustments.desaturate", "image.adjustments.invert"]);
+    assert!(!marked(&s, "Mine"), "the held commands don't mark the action");
+}
+
 /// The automation policy the next tests stand in for: Gaussian Blur is refused.
 fn deny_blur(id: &str, _: &Value) -> Result<()> {
     if id == "filter.blur.gaussianBlur" { Err(EngineError::Other(format!("automation command `{id}` is disabled"))) } else { Ok(()) }

@@ -332,6 +332,10 @@ fn command_of(app: &PhotocraftApp, id: DialogId, choice: &str) -> Option<(String
     if is_unsaved(app, id) {
         return if choice == "cancel" { None } else { crate::discard_ui::pending_command(app) };
     }
+    // Answering a script's dialog lets the script go on: it is judged as running one.
+    if crate::scripts::waits_at(app) == Some(id) {
+        return Some(("file.scripts.run".into(), json!({})));
+    }
     let key = key_of(app, id)?;
     let fields = fields_of(app, id);
     match key.as_str() {
@@ -339,6 +343,13 @@ fn command_of(app: &PhotocraftApp, id: DialogId, choice: &str) -> Option<(String
         "workspace.delete" => Some(("window.workspace.deleteWorkspace".into(), json!({"name": fields.get("name")}))),
         _ => hosted_command(app, id),
     }
+}
+
+/// The automation policy's refusal of answering a script's dialog `id`, judged as running a
+/// script: `None` when `id` is no script's dialog or the policy allows it.
+fn script_answer_refused(app: &PhotocraftApp, id: DialogId) -> Option<String> {
+    let authorize = app.services.automation_command.as_ref()?;
+    (crate::scripts::waits_at(app) == Some(id)).then(|| authorize("file.scripts.run", &json!({})).err()).flatten()
 }
 
 /// The command a hosted parameter dialog stands for, with its values: the dialog's key, when the key is a command (an
@@ -408,8 +419,12 @@ pub(crate) fn method(app: &mut PhotocraftApp, ctx: &egui::Context, req: &Control
         }
     };
     Some(match req.method.as_str() {
+        // A script window's set may click one of its buttons, which lets the script go on.
+        "ui.dialog.set" if let Some(error) = script_answer_refused(app, id) => err(error),
         "ui.dialog.set" => set(app, ctx, id, p),
         "ui.dialog.confirm" => confirm(app, ctx, id, p),
+        // Cancelling a script's dialog answers it too (`null`, `false`): judged as confirming is.
+        "ui.dialog.cancel" if let Some(error) = script_answer_refused(app, id) => err(error),
         "ui.dialog.cancel" => Reply::from_result(crate::dialogs::cancel(app, ctx, id).map(|()| Value::Null)),
         _ => apply(app, id),
     })
@@ -485,6 +500,10 @@ fn confirm(app: &mut PhotocraftApp, ctx: &egui::Context, id: DialogId, p: &Value
         && let Err(error) = authorize(&command, &params)
     {
         return err(error);
+    }
+    // A script window stays open when its default button is clicked: the click answers the run.
+    if let Some(clicked) = crate::scripts::confirm_window(app, id) {
+        return Reply::from_result(clicked.map(|()| Value::Null));
     }
     // The unsaved-changes prompt answers with what is left to answer: whether another prompt or a file dialog is open.
     let unsaved = is_unsaved(app, id);
