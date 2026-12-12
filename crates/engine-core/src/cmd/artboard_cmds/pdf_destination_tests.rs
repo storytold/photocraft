@@ -44,3 +44,15 @@ fn a_backslash_in_a_multipage_file_name_is_not_a_folder() {
     s.execute(CMD, json!({"path": path})).unwrap();
     assert!(path.is_file(), "the PDF is written under its own name");
 }
+
+/// Off Windows a `dir` ending in a backslash is not a folder: each per-artboard file name starts with it, in its parent.
+#[cfg(unix)]
+#[test]
+fn a_trailing_backslash_in_a_per_artboard_dir_is_part_of_the_file_names() {
+    let parent = tempfile::tempdir().unwrap();
+    let dir = format!("{}/out\\", parent.path().display());
+    let mut s = session();
+    let out = s.execute(CMD, json!({"dir": dir, "mode": "perArtboard"})).unwrap();
+    let files = out["files"].as_array().unwrap();
+    assert!(!files.is_empty() && files.iter().all(|f| std::path::Path::new(f.as_str().unwrap()).is_file()), "{out}");
+}
