@@ -11,6 +11,7 @@ pub(super) fn export_preferences(s: &mut Session, p: &Value) -> Result<Value> {
     let mut values = serde_json::Map::new();
     for (k, key) in [
         ("quickExportFormat", "export.quickExportFormat"),
+        ("pngTransparency", "export.pngTransparency"),
         ("quickExportLocation", "export.quickExportLocation"),
         ("jpegQuality", "export.jpegQuality"),
         ("webpLossless", "export.webpLossless"),
@@ -100,7 +101,8 @@ pub(super) fn quick_export(s: &mut Session, p: &Value) -> Result<Value> {
         }),
     );
     o.insert("convertToSrgb".into(), json!(prefs.convert_to_srgb));
-    o.insert("transparency".into(), json!(true));
+    // PNG › Transparency off writes an opaque PNG over the white matte; JPG and GIF keep theirs.
+    o.insert("transparency".into(), json!(fmt != "png" || prefs.png_transparency));
     o.insert("matte".into(), json!("#ffffff"));
     match fmt.as_str() {
         "jpg" => {
@@ -145,7 +147,17 @@ pub(super) fn quick_export(s: &mut Session, p: &Value) -> Result<Value> {
     let encode_linear_rgb =
         st.convert_to_srgb && doc.mode == photocraft_color::ColorMode::Rgb && doc.depth == photocraft_color::SampleType::F32 && doc.icc_profile.is_none();
     if fmt == "png" && encode_linear_rgb {
-        for [r, g, b, _] in &mut buf.px {
+        // An opaque PNG blends over the matte in linear light, then takes the sRGB transfer, as the
+        // JPG branch does; blending after the transfer would darken translucent pixels.
+        let matte = (!st.transparency).then(|| st.matte.unwrap_or([1.0, 1.0, 1.0]));
+        for [r, g, b, a] in &mut buf.px {
+            if let Some(m) = matte {
+                let a0 = *a;
+                *r = *r * a0 + m[0] * (1.0 - a0);
+                *g = *g * a0 + m[1] * (1.0 - a0);
+                *b = *b * a0 + m[2] * (1.0 - a0);
+                *a = 1.0;
+            }
             *r = photocraft_color::convert::linear_to_srgb(*r);
             *g = photocraft_color::convert::linear_to_srgb(*g);
             *b = photocraft_color::convert::linear_to_srgb(*b);
@@ -177,3 +189,7 @@ mod quick_export_32bit_tests;
 #[cfg(test)]
 #[path = "quick_png_phys_tests.rs"]
 mod quick_png_phys_tests;
+
+#[cfg(test)]
+#[path = "quick_png_transparency_tests.rs"]
+mod quick_png_transparency_tests;
