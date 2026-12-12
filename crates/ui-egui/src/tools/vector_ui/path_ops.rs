@@ -1081,15 +1081,22 @@ pub(super) fn duplicates(mods: craft::keymap::Mods) -> bool {
 }
 
 /// Whether an Alt-drag pressed at `start` copies components when released, as [`path_selection_preview`] shows: the
-/// selected components, or with no path targeted the component of the shape under the press.
+/// selected components, or with no path targeted the component of the shape under the press. A locked shape, or a press
+/// on the shape off every component (an open subpath's inside, a rounded corner), copies nothing: the release moves it,
+/// or leaves it, instead.
 fn duplicates_on_release(app: &PhotocraftApp, start: [f64; 2], offset: [f64; 2]) -> bool {
     if crate::path_components::duplicated_selected(app, offset).is_some() {
         return true;
     }
     let Some(st) = app.session.active() else { return false };
+    let tol = crate::path_components::press_tolerance(app);
     target_path(app).is_none()
-        && path_selection_pick(app, start, crate::path_components::press_tolerance(app))
-            .is_some_and(|id| matches!(st.doc.layer(id).map(|layer| &layer.content), Some(LayerContent::Shape(_))))
+        && path_selection_pick(app, start, tol).is_some_and(|id| match st.doc.layer(id).map(|layer| &layer.content) {
+            Some(LayerContent::Shape(shape)) => {
+                crate::direct_select::writable(app, &PathRef::Layer(id.0)) && crate::path_components::duplicated_at(&shape.path, start, tol, offset).is_some()
+            }
+            _ => false,
+        })
 }
 
 /// [`path_selection_finish`] for a drag View › Snap To pulled `snap` further than the pointer went (#19817), and for a
