@@ -1,5 +1,5 @@
 //! Checked replay of PhotoCraft's native local HDR adaptation. No format-specific controls.
-use super::{HdrToning, curve_eval, luma};
+use super::{HdrCurvePoint, HdrToning, curve_eval, luma};
 use crate::fxutil::gauss_box_radii;
 use photocraft_geom::Rect;
 use photocraft_raster::{Interrupt, Surface, from_rgba_into, to_rgba};
@@ -74,7 +74,7 @@ pub fn validate(p: &HdrToning) -> Result<(), Error> {
             return Err(Error::InvalidParameter);
         }
     }
-    if p.curve.len() > MAX_CURVE || p.curve.iter().any(|(x, y)| !x.is_finite() || !y.is_finite() || !(0. ..=1.).contains(x) || !(0. ..=1.).contains(y)) {
+    if p.curve.len() > MAX_CURVE || p.curve.iter().any(|p| !(0. ..=1.).contains(&p.input) || !(0. ..=1.).contains(&p.output)) {
         return Err(Error::InvalidParameter);
     }
     Ok(())
@@ -137,7 +137,12 @@ pub fn process_with(px: &mut [[f32; 4]], w: usize, h: usize, p: &HdrToning, ctl:
     if count != px.len() {
         return Err(Error::InvalidGeometry);
     }
-    if count.checked_mul(24).and_then(|v| v.checked_add(w.max(h) * 4)).and_then(|v| v.checked_add(p.curve.len() * 8)).is_none_or(|v| v > MAX_WORKSPACE_BYTES) {
+    if count
+        .checked_mul(24)
+        .and_then(|v| v.checked_add(w.max(h) * 4))
+        .and_then(|v| v.checked_add(std::mem::size_of_val(p.curve.as_slice())))
+        .is_none_or(|v| v > MAX_WORKSPACE_BYTES)
+    {
         return Err(Error::WorkspaceLimit);
     }
     let mut logl = zeroes(count, 0f32, ctl)?;
@@ -176,13 +181,13 @@ pub fn process_with(px: &mut [[f32; 4]], w: usize, h: usize, p: &HdrToning, ctl:
             }
         }
     }
-    let mut curve = zeroes(p.curve.len(), (0f32, 0f32), ctl)?;
+    let mut curve = zeroes(p.curve.len(), HdrCurvePoint::default(), ctl)?;
     curve.copy_from_slice(&p.curve);
     // Stable bounded in-place insertion avoids slice::sort's infallible temporary allocation.
     for i in 1..curve.len() {
         check(ctl)?;
         let mut j = i;
-        while j > 0 && curve.get(j - 1).zip(curve.get(j)).is_some_and(|(a, b)| a.0.total_cmp(&b.0).is_gt()) {
+        while j > 0 && curve.get(j - 1).zip(curve.get(j)).is_some_and(|(a, b)| a.input.total_cmp(&b.input).is_gt()) {
             curve.swap(j - 1, j);
             j -= 1;
         }
@@ -279,7 +284,7 @@ pub fn apply_with(surface: &Surface, p: &HdrToning, area: Rect, domain: Rect, se
         .and_then(|n| n.checked_add(output))
         .and_then(|n| n.checked_add(surface.tile_count().checked_mul(128)?))
         .and_then(|n| n.checked_add(64 * 64 * 4 * (surface.channels() * 3 + selection.map_or(0, Surface::channels))))
-        .and_then(|n| n.checked_add(MAX_CURVE * 8))
+        .and_then(|n| n.checked_add(MAX_CURVE * size_of::<HdrCurvePoint>()))
         .ok_or(Error::WorkspaceLimit)?;
     if bytes > MAX_WORKSPACE_BYTES {
         return Err(Error::WorkspaceLimit);
@@ -410,7 +415,11 @@ mod tests {
             })
             .collect();
         let mut expected = input.clone();
-        let p = HdrToning { radius: 7., curve: vec![(0., 0.02), (0.6, 0.8), (1., 1.)], ..Default::default() };
+        let p = HdrToning {
+            radius: 7.,
+            curve: [(0., 0.02), (0.6, 0.8), (1., 1.)].map(|(input, output)| HdrCurvePoint { input, output, corner: false }).to_vec(),
+            ..Default::default()
+        };
         super::super::hdr_toning(&mut expected, 9, 8, &p);
         process_with(&mut input, 9, 8, &p, &Interrupt::NONE).unwrap();
         for (a, b) in input.iter().zip(&expected) {
