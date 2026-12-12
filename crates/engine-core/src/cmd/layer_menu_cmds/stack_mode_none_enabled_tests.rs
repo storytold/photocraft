@@ -154,3 +154,14 @@ fn a_recorded_none_step_plays_on_a_smart_object_without_a_stack_mode() {
     assert_eq!(played["ran"], 2, "{played}");
     assert!(s.active().unwrap().doc.walk().iter().any(|(_, _, l)| l.name == "After"), "the step after it ran");
 }
+
+/// Batch plays the same saved step on its open documents without failing the document, as Play does.
+#[test]
+fn a_batch_none_step_plays_on_a_smart_object_without_a_stack_mode() {
+    let (mut s, id) = one_layer_smart();
+    assert_eq!(stack_mode_of(&s, id), None);
+    let r = s.execute("file.automate.batch", json!({"source": "open", "steps": [[NONE, {}], ["layer.new.layer", {"name": "After"}]]})).unwrap();
+    assert_eq!(r["errors"], json!([]), "{r}");
+    assert!(s.active().unwrap().doc.walk().iter().any(|(_, _, l)| l.name == "After"), "the step after it ran: {r}");
+    assert_eq!(stack_mode_of(&s, id), None);
+}

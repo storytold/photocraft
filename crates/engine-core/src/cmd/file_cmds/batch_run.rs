@@ -1220,6 +1220,11 @@ pub(super) fn batch(s: &mut Session, p: &Value) -> Result<Value> {
                             }
                             continue;
                         }
+                        // A step Play skips as a silent no-op (Deselect with nothing selected, Stack Mode None
+                        // without a stack mode, ...) is skipped here too, instead of failing the file.
+                        if crate::actions_cmds::noop_step(scratch, id, params) {
+                            continue;
+                        }
                         let params = crate::actions_cmds::playback_params(scratch, id, params)?;
                         let r = scratch.execute(id, params)?;
                         // A nested batch, droplet or played action that hit the nesting or shared playback
@@ -1375,6 +1380,10 @@ fn batch_open_documents(
                         }
                         state.saved_revision = state.revision;
                     }
+                    continue;
+                }
+                // The silent no-op steps Play skips (see `noop_step`) don't fail the document either.
+                if crate::actions_cmds::noop_step(s, command, params) {
                     continue;
                 }
                 let params = crate::actions_cmds::playback_params(s, command, params)?;
