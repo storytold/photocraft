@@ -222,7 +222,7 @@ fn image_size_draws_width_and_height_with_values_and_unit() {
 fn menu_image_size_leaves_fields_unfocused_until_tab() {
     use egui::accesskit::Role;
     use egui_kittest::Harness;
-    use egui_kittest::kittest::{NodeT, Queryable};
+    use egui_kittest::kittest::Queryable;
 
     let mut h = Harness::builder().with_size(egui::vec2(1280.0, 800.0)).build_eframe(|cc| {
         PhotocraftApp::setup_context(&cc.egui_ctx, Default::default());
