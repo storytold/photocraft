@@ -13,7 +13,7 @@ use photocraft_raster::{Surface, TranslateSteps};
 use web_time::Instant;
 
 use super::open::{PLACE_EMBEDDED, PlaceFile, PlaceInput, Prepared};
-use super::paths::{file_name, read_file, stem};
+use super::paths::{absolute_path, file_name, read_file, stem};
 use super::{
     Affine, Arc, Document, EngineError, LayerContent, Resample, Result, SmartObject, SmartSource, Value, check_flattenable, f64_param, flattened_checked,
     resize_surface, translate_surface,
@@ -291,6 +291,10 @@ impl PlaceSteps {
             smart,
             frame: input.frame.as_ref().map(|(id, _)| *id),
             deselect: input.on_selection.is_some(),
+            origin: match (&input.file, &input.linked) {
+                (PlaceFile::Path(path), None) => Some(absolute_path(path)),
+                _ => None,
+            },
         })
     }
 }

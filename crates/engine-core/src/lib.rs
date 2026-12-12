@@ -265,6 +265,10 @@ pub struct Session {
     pub shape_attributes_clipboard: Option<CopiedShapeAttributes>,
     /// Open Edit Contents documents and the smart objects they update.
     pub smart_links: Vec<state::SmartLink>,
+    /// The file each embedded smart object's contents were placed from (File › Place Embedded,
+    /// Open as Smart Object), by document and contents (ids can repeat across documents): the folder Edit Contents resolves their relative
+    /// links against (#12239). Session state only; Replace Contents drops the entry.
+    pub smart_origins: Vec<(photocraft_doc::DocId, photocraft_doc::SmartContentsId, String)>,
     /// Type › Save Default Type Styles: character and paragraph style new type layers start from.
     pub type_defaults: Option<(photocraft_doc::text::CharStyle, photocraft_doc::text::ParagraphStyle)>,
     /// Quick Mask Options (colour, opacity, colour indicates) used when entering Quick Mask.
