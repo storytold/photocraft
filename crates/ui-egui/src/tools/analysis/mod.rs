@@ -36,6 +36,9 @@ mod sampler_menu_tests;
 mod sampler_ctrl_tests;
 
 #[cfg(test)]
+mod sampler_shift_tests;
+
+#[cfg(test)]
 mod data_points_submenu_tests;
 
 #[cfg(test)]
@@ -60,6 +63,10 @@ mod count_group_name_tests;
 #[cfg(test)]
 #[path = "../count_size_alert_tests.rs"]
 mod count_size_alert_tests;
+
+#[cfg(test)]
+#[path = "../analysis_ruler_ctrl_move_tests.rs"]
+mod analysis_ruler_ctrl_move_tests;
 
 #[cfg(test)]
 #[path = "../count_pixel_centre_tests.rs"]

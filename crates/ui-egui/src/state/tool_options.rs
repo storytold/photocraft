@@ -394,10 +394,17 @@ pub struct ToolOptions {
     /// Shape tools: a shape layer or the work path, as Photoshop's tool mode (#9453). Shape by
     /// default, where the Pen's own mode defaults to Path.
     pub shape_mode: VectorMode,
-    /// Shape tools: fill with the foreground colour, stroke width (0 = none), rectangle corner
-    /// radius, polygon sides, line weight.
+    /// Shape tools: fill on/off and colour, stroke width (0 = none) and colour, rectangle corner
+    /// radius, polygon sides, line weight. The colours are the tool's own, independent of the
+    /// foreground and background colours, as in Photoshop (#6695).
     pub shape_fill: bool,
+    pub shape_fill_color: [f32; 4],
     pub stroke_width: f32,
+    pub shape_stroke_color: [f32; 4],
+    /// The inks the tool's Fill / Stroke colour was picked as in a CMYK document's Color Picker,
+    /// so a CMYK document's next shape keeps them exactly; `None` when picked as RGB.
+    pub shape_fill_cmyk: Option<[f32; 4]>,
+    pub shape_stroke_cmyk: Option<[f32; 4]>,
     #[serde(default)]
     pub shape_stroke: crate::shape_stroke_ui::StrokeOptions,
     /// Shape tools: the gradient the next shape's fill / stroke takes (the swatches' Gradient
@@ -900,7 +907,11 @@ impl Default for ToolOptions {
             shape_path_op: default_shape_path_op(),
             shape_mode: VectorMode::Shape,
             shape_fill: true,
+            shape_fill_color: [0.0, 0.0, 0.0, 1.0],
             stroke_width: 0.0,
+            shape_stroke_color: [1.0, 1.0, 1.0, 1.0],
+            shape_fill_cmyk: None,
+            shape_stroke_cmyk: None,
             shape_stroke: Default::default(),
             shape_fill_gradient: None,
             shape_stroke_gradient: None,

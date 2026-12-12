@@ -705,20 +705,30 @@ pub(super) fn path_to_shape(s: &mut Session, p: &Value) -> Result<Value> {
 /// The History name of a `shape.edit` of layer `id`: an edit of one arrowhead setting of a line
 /// is named after it, "Change Arrowhead End" (#13267). The reference application was measured for
 /// End and Width; Start, Length and Concavity follow the same pattern. Rounding a live triangle
-/// alone is "Change Rounded Triangle" (#13354); a three-sided Polygon is not a Triangle and keeps
-/// "Edit Shape" until the Polygon naming issue lands. Any other edit, several keys at once, or
-/// these keys sent to another shape stay "Edit Shape". A lone `transform` of a line that only scales
-/// it along and across itself (the options bar's W and H, [`line_frame_scale`]) is "Scale Paths"
-/// (#13250).
+/// alone is "Change Rounded Triangle" (#13354). A live polygon's sides or corner-radius change
+/// alone is "Change Polygon Sides" or "Change Rounded Polygon" (#13300); stars are separate.
+/// A lone `transform` of a line that only scales it along and across itself (the options bar's W
+/// and H, [`line_frame_scale`]) is "Scale Paths" (#13250).
+/// Other edits, several keys at once and unchanged polygon parameters stay "Edit Shape".
 fn edit_history_name(s: &Session, id: LayerId, p: &Value) -> &'static str {
     const EDIT: &str = "Edit Shape";
+    // The canvas corner widget keeps its unmeasured label; headless/property edits use the inferred name.
+    if p.get("historyName").and_then(Value::as_str) == Some(EDIT) {
+        return EDIT;
+    }
     let live = s.active().and_then(|st| st.doc.layer(id)).and_then(|l| match &l.content {
         LayerContent::Shape(sh) => sh.live.as_ref(),
         _ => None,
     });
     let Some(o) = p.as_object() else { return EDIT };
-    let mut changed = o.keys().map(String::as_str).filter(|k| !matches!(*k, "layer" | "coalesce" | "stepName") && !k.starts_with("__"));
+    let mut changed = o.keys().map(String::as_str).filter(|k| !matches!(*k, "layer" | "coalesce" | "historyName" | "stepName") && !k.starts_with("__"));
     let line = matches!(live, Some(LiveShape::Line { .. } | LiveShape::ArrowLine { .. }));
+    let polygon_changed = || {
+        live.is_some_and(|l| {
+            matches!(l, LiveShape::Polygon { star_ratio, .. } if *star_ratio >= 1.0)
+                && live_from_params("shape.edit", "polygon", p, Some(l)).is_ok_and(|next| &next != l)
+        })
+    };
     match (changed.next(), changed.next()) {
         (Some("arrowStart"), None) if line => "Change Arrowhead Start",
         (Some("arrowEnd"), None) if line => "Change Arrowhead End",
@@ -728,12 +738,53 @@ fn edit_history_name(s: &Session, id: LayerId, p: &Value) -> &'static str {
         (Some("cornerRadius"), None) if matches!(live, Some(LiveShape::Triangle { .. })) => "Change Rounded Triangle",
         // The options bar's W and H of a line (#13250): a resize in the line's own frame.
         (Some("transform"), None) if live.zip(nums::<6>(p, "transform")).is_some_and(|(l, m)| is_line_frame_scale(l, &m)) => "Scale Paths",
+        (Some("sides"), None) if polygon_changed() => "Change Polygon Sides",
+        (Some("cornerRadius"), None) if polygon_changed() => "Change Rounded Polygon",
         _ => EDIT,
     }
 }
 
+/// Replaces one colour in the editable ramp without round-tripping the shape's paint.
+fn edit_gradient_stop(sh: &mut ShapeLayer, p: &Value, cmd: &str) -> Result<()> {
+    let fill = match p.get("paint").and_then(Value::as_str) {
+        Some("fill") => sh.fill.as_mut(),
+        Some("stroke") => sh.stroke.as_mut().map(|stroke| &mut stroke.paint),
+        _ => return Err(bad(cmd, "`gradientStop.paint` must be fill or stroke")),
+    };
+    let Some(Fill::Gradient { stops, interpolation, .. }) = fill else {
+        return Err(bad(cmd, "the requested paint is not a gradient"));
+    };
+    let index = p.get("index").and_then(Value::as_u64).and_then(|i| usize::try_from(i).ok()).ok_or_else(|| bad(cmd, "invalid gradient stop index"))?;
+    let [r, g, b] = nums::<3>(p, "color")
+        .filter(|rgb| rgb.iter().all(|c| (0.0..=1.0).contains(c)))
+        .ok_or_else(|| bad(cmd, "`gradientStop.color` must contain three channels in 0..=1"))?
+        .map(|c| c as f32);
+    let editable = match interpolation.as_mut() {
+        Some(source) => &mut source.stops,
+        None => &mut *stops,
+    };
+    // The Properties editor shows the stops in stable location order. Keep their storage order.
+    let mut order: Vec<_> = (0..editable.len()).collect();
+    order.sort_by(|&a, &b| editable[a].0.total_cmp(&editable[b].0));
+    let index = *order.get(index).ok_or_else(|| bad(cmd, "no such gradient stop"))?;
+    let original = &mut editable[index].1;
+    if [r, g, b] == original.to_rgb() {
+        return Ok(());
+    }
+    let mode = original.mode;
+    let converted = Color::rgba(r, g, b, original.alpha).in_mode(mode);
+    *original = Color { mode, ..converted };
+    if let Some(source) = interpolation {
+        *stops = photocraft_io::gradient_bake::bake_interpolation(source);
+    }
+    Ok(())
+}
+
 pub(super) fn shape_edit(s: &mut Session, p: &Value) -> Result<Value> {
     const CMD: &str = "shape.edit";
+    if p.get("historyName").is_some_and(|v| !v.is_null() && v.as_str() != Some("Edit Shape")) {
+        return Err(bad(CMD, "`historyName` must be \"Edit Shape\""));
+    }
     let id = layer_id(s, p)?;
     let fg = s.tools.foreground;
     let fgc = Color::rgba(fg[0], fg[1], fg[2], fg[3]);
@@ -806,6 +857,9 @@ pub(super) fn shape_edit(s: &mut Session, p: &Value) -> Result<Value> {
         if let Some(v) = p.get("stroke") {
             sh.stroke = parse_stroke(v, sh.stroke.clone(), fgc).map_err(|e| bad(CMD, e))?;
         }
+        if let Some(v) = p.get("gradientStop") {
+            edit_gradient_stop(sh, v, CMD)?;
+        }
         if let Some(enabled) = aligned_param(CMD, p)? {
             sh.use_aligned_rendering = enabled;
         }
@@ -815,6 +869,15 @@ pub(super) fn shape_edit(s: &mut Session, p: &Value) -> Result<Value> {
         vector::flatten::validate_shape(&sh.path, sh.stroke.as_ref()).map_err(|e| bad(CMD, e))?;
         Ok(())
     })?;
+    // A coalesced run that began with an unchanged value recorded "Edit Shape"; its first real change
+    // names the step, as the same change would have from the start (#18375 review).
+    if label != "Edit Shape"
+        && p.get("coalesce").is_some_and(|k| !k.is_null())
+        && let Some(st) = s.active_mut()
+        && st.history.undo_label() == Some("Edit Shape")
+    {
+        st.history.set_current_label(label);
+    }
     shape_info(s, id)
 }
 

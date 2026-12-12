@@ -1103,7 +1103,8 @@ fn live_rectangle_corner_radius_edit_preserves_other_corners_and_history() {
 /// The options bar of `tool` edits the selected shape's fill and stroke, one history step per edit.
 fn shape_bar_harness(tool: Tool) -> egui_kittest::Harness<'static, Box<PhotocraftApp>> {
     let mut app = app();
-    app.run("tools.setColors", json!({"foreground": "#ff0000", "background": "#0000ff"})).unwrap();
+    app.ui.tool_options.shape_fill_color = [1.0, 0.0, 0.0, 1.0];
+    app.ui.tool_options.shape_stroke_color = [0.0, 0.0, 1.0, 1.0];
     shape_drag(&mut app, Tool::Rectangle, [20.0, 20.0], [120.0, 100.0]);
     let mut h = egui_kittest::Harness::builder().with_context(app.ctx().clone()).with_size(vec2(1100.0, 48.0)).build_ui_state(
         move |ui, app: &mut Box<PhotocraftApp>| {
