@@ -46,7 +46,8 @@ use blur::{blur, box_line, dilate, tent, tent_direct};
 pub use blur::{size_one_kernel, tent_kernel};
 pub(crate) use composite::{VectorStroke, build_maps_prepared, composite_with_effects_prepared_with, map_count};
 pub use composite::{
-    build_maps, composite_with_effects, groups_interior, outline_share, premerges_layer, shadow_see_through, stroke_under_interior, stroke_widths,
+    build_maps, composite_with_effects, fill_in_blend, groups_interior, outline_share, premerges_layer, shadow_see_through, stroke_under_interior,
+    stroke_widths,
 };
 pub use distance::{FieldKind, STROKE_CHAMFER_MAX, bevel_distance_fields, distance_field, stroke_outside_exact};
 #[cfg(test)]

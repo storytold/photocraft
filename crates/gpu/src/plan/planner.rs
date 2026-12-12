@@ -1488,7 +1488,9 @@ impl<'a> Planner<'a> {
         // relative to the shape (coverage within it), then the shape's alpha applies.
         // Blend Interior Effects as Group builds it at full fill; `effect_paints` applies the fill
         // once the interior effects are on.
-        let fill = if photocraft_compose::effects::groups_interior(layer) { 1.0 } else { layer.fill_opacity };
+        // A premerged special-eight layer takes Fill inside its blend below (`effects::fill_in_blend`).
+        let in_blend = photocraft_compose::effects::fill_in_blend(layer);
+        let fill = if photocraft_compose::effects::groups_interior(layer) || in_blend { 1.0 } else { layer.fill_opacity };
         let mut l = if relative {
             let c = self.retain(content);
             self.fx_init(clip, lay_src, Some(c), INIT_RELATIVE, fill)
@@ -1502,6 +1504,9 @@ impl<'a> Planner<'a> {
             p.a = Some(self.retain(w));
             p.b = Some(l);
             p.mode = layer.blend;
+            if in_blend {
+                p.fill = layer.fill_opacity;
+            }
             p.flags = gamma_flag(layer);
             p.extra[3] = photocraft_compose::text_gamma(layer);
             p.clip = Some(clip);
@@ -1578,6 +1583,10 @@ impl<'a> Planner<'a> {
                 p.a = Some(self.retain(work.w));
                 p.b = Some(opaque);
                 p.mode = layer.blend;
+                // At Fill 0 the stroke keeps its whole blend, as without effects (`split_layer_fill`).
+                if photocraft_compose::effects::fill_in_blend(layer) && !photocraft_compose::split_layer_fill(layer) {
+                    p.fill = layer.fill_opacity;
+                }
                 p.flags = gamma_flag(layer);
                 p.extra[3] = photocraft_compose::text_gamma(layer);
                 p.clip = Some(clip);
@@ -1589,7 +1598,8 @@ impl<'a> Planner<'a> {
             p.b = Some(self.retain(content));
             p.c = Some(s);
             p.adjust_kind = INIT_VSTROKE;
-            p.opacity = if photocraft_compose::split_layer_fill(layer) { 1.0 } else { layer.fill_opacity };
+            let whole = photocraft_compose::split_layer_fill(layer) || (work.premerge && photocraft_compose::effects::fill_in_blend(layer));
+            p.opacity = if whole { 1.0 } else { layer.fill_opacity };
             p.clip = Some(clip);
             l = self.emit(p);
         }
