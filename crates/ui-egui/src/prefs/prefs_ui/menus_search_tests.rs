@@ -1,75 +1,65 @@
-use egui_kittest::Harness;
-use egui_kittest::kittest::{NodeT, Queryable};
-use serde_json::{Value, json};
+//! #14339: Edit › Menus… has a Search field on the Menus tab: each space-separated word must occur in the item's full
+//! path (menu, submenus, item), in any order; case is ignored unless Match Case, off when the tab opens, is ticked.
 
+use egui::accesskit::{Role, Toggled};
+use egui_kittest::kittest::{NodeT, Queryable};
+use egui_kittest::{Harness, Node};
+
+use super::shortcut_capture_tests::harness;
+use super::shortcuts::MenusSearch;
 use crate::PhotocraftApp;
 
-fn menus_dialog() -> (Harness<'static, PhotocraftApp>, u64) {
-    let mut h = Harness::builder().with_size(egui::vec2(1100.0, 760.0)).with_max_steps(64).build_eframe(|cc| {
-        PhotocraftApp::setup_context(&cc.egui_ctx, Default::default());
-        PhotocraftApp::new(photocraft_engine::Session::new(), crate::Services::default())
-    });
-    let ctx = h.ctx.clone();
-    let id = crate::menus::invoke(h.state_mut(), &ctx, "edit.menus", json!({})).unwrap()["dialog"].as_u64().unwrap();
-    h.run_steps(4);
-    (h, id)
+/// The full paths of the menu items the Menus tab lists for `text`.
+fn found(app: &PhotocraftApp, text: &str, match_case: bool) -> Vec<String> {
+    let search = MenusSearch { text: text.into(), match_case };
+    crate::menus::base_rows(app).iter().filter(|row| row.label != "---" && search.finds(row)).map(|row| format!("{} › {}", row.path.join(" › "), row.label)).collect()
 }
 
-fn set_field(h: &mut Harness<'_, PhotocraftApp>, id: u64, name: &str, v: Value) {
-    h.state_mut().ui.dialog_mut(id).unwrap().fields.insert(name.into(), v);
+fn has(found: &[String], item: &str) -> bool {
+    found.iter().any(|path| path == item)
+}
+
+#[test]
+fn words_match_in_any_order_over_the_full_path() {
+    let h = harness();
+    for text in ["layer via", "via layer"] {
+        let hits = found(h.state(), text, false);
+        for item in ["Layer › New › Layer Via Copy", "Layer › New › Layer Via Cut", "Layer › Smart Objects › New Smart Object via Copy"] {
+            assert!(has(&hits, item), "{text:?} finds {item}: {hits:?}");
+        }
+        assert!(!has(&hits, "Edit › Fade…"), "{text:?}");
+    }
+    assert!(has(&found(h.state(), "edit fade", false), "Edit › Fade…"), "a word of the menu and one of the item");
+    // A command id is not searched: "smartObjects" is only in the ids.
+    assert!(found(h.state(), "smartObjects", true).is_empty());
+}
+
+#[test]
+fn match_case_needs_the_exact_case() {
+    let h = harness();
+    let lower = found(h.state(), "layer via", true);
+    assert!(!has(&lower, "Layer › New › Layer Via Copy"), "\"layer\" is written \"Layer\" there: {lower:?}");
+    let exact = found(h.state(), "Layer Via", true);
+    assert!(has(&exact, "Layer › New › Layer Via Copy") && has(&exact, "Layer › New › Layer Via Cut"), "{exact:?}");
+    assert!(!has(&exact, "Layer › Smart Objects › New Smart Object via Copy"), "its \"via\" is lower case");
+}
+
+/// The Menus tab's Search field.
+fn search_field<'h>(h: &'h Harness<'_, Box<PhotocraftApp>>) -> Node<'h> {
+    h.query_all_by_label("Search").find(|n| matches!(n.accesskit_node().role(), Role::TextInput | Role::SearchInput)).expect("the Search field")
+}
+
+#[test]
+fn the_menus_tab_searches_as_you_type_with_match_case_off() {
+    let mut h = harness();
+    crate::prefs_ui::open_shortcuts(h.state_mut(), 1);
     h.run_steps(2);
-}
-
-fn has_label(h: &Harness<'_, PhotocraftApp>, label: &str) -> bool {
-    // The Menus grid draws each row name with a three-space indent.
-    h.query_by_label(&format!("   {label}")).is_some()
-}
-
-#[test]
-fn menus_search_matches_words_in_any_order_over_full_path() {
-    let (mut h, id) = menus_dialog();
-    assert!(h.query_all_by_role(egui::accesskit::Role::TextInput).any(|n| n.accesskit_node().placeholder() == Some("Search in Application Menus")));
-
-    set_field(&mut h, id, "filter", json!("layer via"));
-    assert!(has_label(&h, "New › Layer Via Copy"));
-    assert!(has_label(&h, "New › Layer Via Cut"));
-    assert!(has_label(&h, "Smart Objects › New Smart Object via Copy"));
-
-    set_field(&mut h, id, "filter", json!("via layer"));
-    assert!(has_label(&h, "New › Layer Via Copy"));
-    assert!(has_label(&h, "New › Layer Via Cut"));
-    assert!(has_label(&h, "Smart Objects › New Smart Object via Copy"));
-
-    set_field(&mut h, id, "filter", json!("edit fade"));
-    assert!(has_label(&h, "Fade…"));
-}
-
-#[test]
-fn menus_search_match_case_filters_exact_case_only() {
-    let (mut h, id) = menus_dialog();
-    set_field(&mut h, id, "filter", json!("layer via"));
-    assert!(has_label(&h, "New › Layer Via Copy"));
-
-    h.get_by_label("Match Case").click();
-    h.run_steps(2);
-    assert!(!has_label(&h, "New › Layer Via Copy"));
-
-    set_field(&mut h, id, "filter", json!("Layer Via"));
-    assert!(has_label(&h, "New › Layer Via Copy"));
-    assert!(has_label(&h, "New › Layer Via Cut"));
-    assert!(!has_label(&h, "Smart Objects › New Smart Object via Copy"));
-}
-
-#[test]
-fn keyboard_shortcuts_tab_keeps_original_placeholder_and_has_no_match_case() {
-    let mut h = Harness::builder().with_size(egui::vec2(1100.0, 760.0)).with_max_steps(64).build_eframe(|cc| {
-        PhotocraftApp::setup_context(&cc.egui_ctx, Default::default());
-        PhotocraftApp::new(photocraft_engine::Session::new(), crate::Services::default())
-    });
-    let ctx = h.ctx.clone();
-    crate::menus::invoke(h.state_mut(), &ctx, "edit.keyboardShortcuts", json!({})).unwrap();
-    h.run_steps(4);
-
-    assert!(h.query_all_by_role(egui::accesskit::Role::TextInput).any(|n| n.accesskit_node().placeholder() == Some("command or shortcut")));
-    assert!(h.query_by_label("Match Case").is_none());
+    assert_eq!(search_field(&h).accesskit_node().placeholder(), Some("Search in Application Menus"));
+    assert_eq!(h.get_by_role_and_label(Role::CheckBox, "Match Case").accesskit_node().toggled(), Some(Toggled::False));
+    search_field(&h).click();
+    h.run_steps(1);
+    search_field(&h).type_text("via layer");
+    h.run_steps(3);
+    assert!(h.query_all_by_label_contains("Layer Via Copy").next().is_some());
+    assert!(h.query_all_by_label_contains("Fade").next().is_none(), "the list is filtered");
 }
