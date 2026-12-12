@@ -196,23 +196,24 @@ fn inactive_floating_click_uses_its_own_document_layer_and_zoom_for_all_options(
     let before = saved(desktop.h.state());
     for source in SampleSource::ALL {
         for size in SampleSize::ALL {
+            // Alt picks the destination swatch for the same document sample.
+            let state = &desktop.h.state().session.documents()[1];
+            let expected = photocraft_engine::sample_cmds::sample_color_at(
+                &state.doc,
+                state.active_layer,
+                150.0,
+                150.0,
+                size.pixels(),
+                Some(0.5),
+                photocraft_engine::sample_cmds::SampleLayers::parse(source.id()).unwrap(),
+            );
+            assert!(expected[3] > 0.0);
             for alt in [false, true] {
                 let app = desktop.h.state_mut();
                 app.ui.tool_options.eyedropper.source = source;
                 app.ui.tool_options.eyedropper.size = size;
                 app.run("tools.setColors", json!({"foreground":"#112233","background":"#334455"})).unwrap();
                 let untouched = if alt { app.session.tools.foreground } else { app.session.tools.background };
-                let state = &app.session.documents()[1];
-                let expected = photocraft_engine::sample_cmds::sample_color_at(
-                    &state.doc,
-                    state.active_layer,
-                    150.0,
-                    150.0,
-                    size.pixels(),
-                    Some(0.5),
-                    photocraft_engine::sample_cmds::SampleLayers::parse(source.id()).unwrap(),
-                );
-                assert!(expected[3] > 0.0);
                 desktop.click(true, [150.0, 150.0], if alt { Modifiers::ALT } else { Modifiers::NONE });
                 let app = desktop.h.state();
                 let actual = if alt { app.session.tools.background } else { app.session.tools.foreground };
