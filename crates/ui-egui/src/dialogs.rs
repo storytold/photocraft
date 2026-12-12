@@ -414,7 +414,7 @@ pub(crate) mod params {
         for id in hosted(app) {
             let key = key_of(app, id);
             let Some(dialog) = dialog_mut(app, id) else { continue };
-            let (colour, path, dropper, listing, footer, range) = (
+            let (colour, path, dropper, listing, footer, mut range) = (
                 dialog.take_color_request(),
                 dialog.pick_path(),
                 dialog.take_eyedropper(),
@@ -422,6 +422,19 @@ pub(crate) mod params {
                 dialog.take_action(),
                 dialog.take_range_alert(),
             );
+            // Contact Sheet II words its range alerts as the reference does (#13691), from the rows edited in the pass.
+            if key.as_deref() == Some(contact_sheet_ui::COMMAND) {
+                let edited = dialog.take_edited();
+                if range.is_some()
+                    && let Some(message) = contact_sheet_ui::range_message(ctx, dialog.fields(), &edited)
+                {
+                    range = Some(craft::ui::dialog::Alert::new(tl!("Contact Sheet II"), message));
+                }
+                // The caption size row's own alerts (#13690).
+                if let Some(message) = contact_sheet_ui::take_font_size_alert(ctx) {
+                    range = Some(craft::ui::dialog::Alert::new(tl!("Contact Sheet II"), message));
+                }
+            }
             if let Some(alert) = range {
                 let _ = alerts::show(app, alert);
             }

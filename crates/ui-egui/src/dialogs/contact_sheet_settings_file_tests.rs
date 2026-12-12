@@ -410,3 +410,23 @@ fn a_load_answered_after_the_dialog_reopened_changes_nothing() {
     h.run_steps(3);
     assert_eq!(shown(&h), before);
 }
+
+/// A face whose PostScript name is its family's name loads with its own style, not the style shown before (#13690).
+#[test]
+fn a_face_named_like_its_family_loads_with_its_style() {
+    let found = crate::type_tool::families().iter().find_map(|family| {
+        let mut text = photocraft_text::shared().lock().unwrap_or_else(|e| e.into_inner());
+        let face = text.fonts.faces(family).into_iter().find(|face| face.postscript_name.as_deref() == Some(family.as_str()))?;
+        Some((family.clone(), face.style))
+    });
+    let Some((family, style)) = found else {
+        eprintln!("no installed family has a face of its own name; nothing to check");
+        return;
+    };
+    let xml = format!(r#"<ContactSheetIISettings><caption enabled="true"><font name="{family}" size="12"/></caption></ContactSheetIISettings>"#);
+    let mut current = fresh();
+    current.insert("fontStyle".into(), json!("No Such Style"));
+    let read = read(&xml, &current).expect("a settings file");
+    assert_eq!(read.get("font"), Some(&json!(family)));
+    assert_eq!(read.get("fontStyle"), Some(&json!(style)));
+}
