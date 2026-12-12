@@ -32,12 +32,19 @@ impl Drop for OutDir {
     }
 }
 
+/// A new, empty directory. `create_dir` fails on a name that exists (one left by an interrupted run whose PID came
+/// back), so the next name is tried and a directory this run didn't make is never written to or removed.
 fn out_dir() -> OutDir {
     static NEXT: std::sync::atomic::AtomicUsize = std::sync::atomic::AtomicUsize::new(0);
-    let n = NEXT.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
-    let dir = std::env::temp_dir().join(format!("photocraft-comp-options-{}-{n}", std::process::id()));
-    std::fs::create_dir_all(&dir).unwrap();
-    OutDir(dir)
+    loop {
+        let n = NEXT.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
+        let dir = std::env::temp_dir().join(format!("photocraft-comp-options-{}-{n}", std::process::id()));
+        match std::fs::create_dir(&dir) {
+            Ok(()) => return OutDir(dir),
+            Err(e) if e.kind() == std::io::ErrorKind::AlreadyExists => continue,
+            Err(e) => panic!("{}: {e}", dir.display()),
+        }
+    }
 }
 
 /// The run's result and the bytes of its one file, exported with `format` and the extra `options`.

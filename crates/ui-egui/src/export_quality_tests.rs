@@ -85,6 +85,21 @@ fn tmp() -> tempfile::TempDir {
     tempfile::tempdir().unwrap()
 }
 
+/// Whether two JPEG files hold the same image: the same encoded data (the quantisation tables through the end of the
+/// image, which the quality decides) and the same ICC profile or none. The XMP dates before the image data differ
+/// from run to run.
+fn same_jpeg(a: &[u8], b: &[u8]) -> bool {
+    fn data(bytes: &[u8]) -> &[u8] {
+        let start = bytes.windows(2).position(|w| w == [0xFF, 0xDB]).expect("a quantisation table");
+        let end = bytes.windows(2).rposition(|w| w == [0xFF, 0xD9]).expect("an end of image");
+        &bytes[start..end]
+    }
+    fn icc(bytes: &[u8]) -> bool {
+        bytes.windows(11).any(|w| w == b"ICC_PROFILE")
+    }
+    data(a) == data(b) && icc(a) == icc(b)
+}
+
 #[test]
 fn layer_comps_to_files_sends_a_custom_jpeg_quality() {
     let (mut app, ctx) = app();
@@ -96,7 +111,7 @@ fn layer_comps_to_files_sends_a_custom_jpeg_quality() {
     set(&mut app, &ctx, dialog, "format", json!("jpg"));
     assert_eq!(fields(&app, dialog)["jpg.quality"].as_f64(), Some(8.0), "the JPEG quality starts at 8");
     let bytes = exported(&mut app, &ctx, dialog, via_dialog.path());
-    assert!(bytes == direct(&mut app, via_command.path(), "jpg", Some(8)), "the untouched dialog writes quality 8");
+    assert!(same_jpeg(&bytes, &direct(&mut app, via_command.path(), "jpg", Some(8))), "the untouched dialog writes quality 8");
 
     // The typed quality reaches the command.
     let mut sizes = Vec::new();
@@ -106,7 +121,7 @@ fn layer_comps_to_files_sends_a_custom_jpeg_quality() {
         set(&mut app, &ctx, dialog, "jpg.quality", json!(quality));
         assert_eq!(fields(&app, dialog)["jpg.quality"].as_f64(), Some(quality as f64), "the typed quality is the field's value");
         let bytes = exported(&mut app, &ctx, dialog, a.path());
-        assert!(bytes == direct(&mut app, b.path(), "jpg", Some(quality)), "quality {quality}: the file the command writes at that quality");
+        assert!(same_jpeg(&bytes, &direct(&mut app, b.path(), "jpg", Some(quality))), "quality {quality}: the file the command writes at that quality");
         sizes.push(bytes.len());
     }
     assert!(sizes[0] < sizes[1] && sizes[1] < sizes[2], "a higher quality writes a bigger JPEG: {sizes:?}");
