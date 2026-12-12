@@ -778,8 +778,11 @@ pub fn shape_may_draw(shape: &ShapeLayer, sample: photocraft_color::SampleType) 
         .as_ref()
         .filter(|s| s.width > 0.0 && s.opacity > 0.0)
         .map_or(0.0, |s| Paint::from_fill(&s.paint, none, none).max_alpha() * s.opacity.clamp(0.0, 1.0));
-    // The stroke composites over the fill, so a pixel holds at most both together.
-    let alpha = fill.clamp(0.0, 1.0) + stroke.clamp(0.0, 1.0) * (1.0 - fill.clamp(0.0, 1.0));
+    // The stroke composites over the fill (in the renderer's order), so a pixel holds at most both
+    // together. The margin keeps the bound above float rounding the render adds (a blurred feather's
+    // coverage can pass 1 by an ulp): a bound too high only renders a probe that finds nothing.
+    let (fill, stroke) = (fill.clamp(0.0, 1.0), stroke.clamp(0.0, 1.0));
+    let alpha = (stroke + fill * (1.0 - stroke)) * 1.001;
     let format = PixelFormat::new(ColorMode::Grayscale, sample, true);
     let mut px = vec![0u8; format.bytes_per_pixel()];
     photocraft_raster::encode_pixel(&format, &[0.0, alpha], &mut px);
