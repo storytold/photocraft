@@ -164,6 +164,14 @@ pub(super) fn read(xml: &str, current: &Map<String, Value>) -> Result<Map<String
     let element = |name: &str| root.children().find(|n| n.has_tag_name(name));
     let attr = |name: &str, key: &str| element(name).and_then(|n| n.attribute(key));
     let font = element("caption").and_then(|c| c.children().find(|n| n.has_tag_name("font")));
+    // The spacing the dialog has now, in pixels: the units and resolution it is counted in may change below, and a
+    // spacing the file leaves out keeps its pixels (#13689).
+    let kept_px = |key: &str| {
+        let ppi = current.get("resolution").and_then(Value::as_f64).filter(|r| (RES_MIN..=RES_MAX).contains(r))?;
+        let v = current.get(key).and_then(Value::as_f64).filter(|v| v.is_finite())?;
+        Some(unit_of(&text(current, "units", "")).to_px(v, ppi, 0.0, SPACING_PPI))
+    };
+    let kept = [kept_px("horizontal"), kept_px("vertical")];
     let mut f = current.clone();
     // The Files list is not stored, and the dialog has only the folder (#13686).
     if attr("source", "imageSource") == Some("Folder") {
@@ -203,8 +211,9 @@ pub(super) fn read(xml: &str, current: &Map<String, Value>) -> Result<Map<String
     // a broken one would give a broken spacing.
     let units = unit_of(&text(&f, "units", ""));
     if let Some(ppi) = f.get("resolution").and_then(Value::as_f64).filter(|r| (RES_MIN..=RES_MAX).contains(r)) {
-        for (key, at) in [("horizontal", "horz"), ("vertical", "vert")] {
-            put(&mut f, key, attr("thumbnail", at).and_then(spacing_px).and_then(|px| finite(units.from_px(px, ppi, 0.0, SPACING_PPI))));
+        for ((key, at), kept) in [("horizontal", "horz"), ("vertical", "vert")].into_iter().zip(kept) {
+            let px = attr("thumbnail", at).and_then(spacing_px).or(kept);
+            put(&mut f, key, px.and_then(|px| finite(units.from_px(px, ppi, 0.0, SPACING_PPI))));
         }
     }
     Ok(f)

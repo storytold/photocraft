@@ -92,3 +92,28 @@ fn load_shows_the_file_spacing_in_the_rows() {
         assert_eq!((p["vertical"].as_f64(), p["horizontal"].as_f64()), (Some(8.0), Some(2.0)), "and OK sends them as pixels: {p}");
     });
 }
+
+/// A settings file without spacing keeps the rows' pixels, also when it changes the resolution they were counted at.
+#[test]
+fn load_keeps_the_spacing_pixels_a_file_leaves_out() {
+    crate::i18n::with_language(crate::i18n::Lang::EN, || {
+        let (mut h, id) = opened();
+        set(&mut h, id, "autoSpacing", json!(false));
+        set(&mut h, id, "resolution", json!(300.0));
+        // 8 px at 72 px/in.
+        set(&mut h, id, "vertical", json!(8.0 / 72.0));
+        let xml = r#"<?xml version="1.0" encoding="utf-8"?>
+<ContactSheetIISettings>
+  <document units="inches" width="8" height="10" resolution="600" resUnits="pixels/inch" mode="RGB Color" bitDepth="8-bit" flattenLayers="true"/>
+  <thumbnail place="across first" cols="5" rows="6" bestFit="false" useAutospacing="false"/>
+</ContactSheetIISettings>
+"#;
+        let ctx = h.ctx.clone();
+        super::load(h.state_mut(), &ctx, id, "s.xml", xml.as_bytes());
+        h.run_steps(3);
+        assert_eq!(field(&h, id, "resolution").as_f64(), Some(600.0), "the file's resolution is in");
+        assert_eq!((num(&h, id, "vertical") * 72.0).round(), 8.0, "still 8 px");
+        let p = params(&h, id);
+        assert!((p["vertical"].as_f64().unwrap() * 600.0 - 8.0).abs() < 1e-9, "and OK sends 8 px at the new resolution: {p}");
+    });
+}
