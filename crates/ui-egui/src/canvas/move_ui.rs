@@ -491,7 +491,14 @@ pub(crate) fn display_doc(app: &mut PhotocraftApp, idx: usize) -> Option<(Arc<Do
         let too_big = exceeds(&doc, &ids, LIVE_LIMIT, mask_target) || costly_to_redraw(&doc, bounds);
         // The drag's snapshot: the layers' area as they paint it, wherever it reaches. Pattern
         // Preview tiles the canvas, which one picture can't follow: those drags keep the outline.
-        let snapshot = if too_big && !mask_target && !pattern { bounds.and_then(|b| start_snapshot(&doc, &moving, b)) } else { None };
+        // A picture of the layers alone, drawn over the canvas with plain alpha, can't show them
+        // blending with what lies under them or under an adjustment above them: those drags keep
+        // the outline too (#16770).
+        let snapshot = if too_big && !mask_target && !pattern && snapshot_composites_alike(&doc, &ids, &moving) {
+            bounds.and_then(|b| start_snapshot(&doc, &moving, b))
+        } else {
+            None
+        };
         if too_big {
             let shown = if snapshot.is_some() { "as a snapshot of the layers" } else { "as an outline" };
             log::info!("move: dragging {} layer(s) {shown} (too costly to redraw live), the release redraws once", ids.len());
@@ -573,6 +580,91 @@ fn costly_to_redraw(doc: &Document, bounds: Option<Rect>) -> bool {
     let b = bounds.unwrap_or_else(|| doc.bounds()).intersect(&doc.bounds());
     let area = if b.is_empty() { 0 } else { u64::from(b.width()) * u64::from(b.height()) };
     area >= LARGE_AREA_PX && doc.walk().len() >= MANY_LAYERS
+}
+
+/// Whether a snapshot of the layers `moving` (the move targets `ids` and what they hold) of `doc`,
+/// rendered alone and drawn over the canvas with plain alpha, looks as they will after the drop
+/// (#16770). Not when a target, a group holding it or a layer blending through a pass-through
+/// target blends other than Normal (Multiply over grey darkens the grey; the snapshot can't); when
+/// a target or a group holding it is clipped to a base that stays put, or is the base of visible
+/// clipped layers that stay put; or when a visible adjustment layer, or a layer blending other
+/// than Normal, that stays put applies to a target from above.
+fn snapshot_composites_alike(doc: &Document, ids: &[LayerId], moving: &[LayerId]) -> bool {
+    use photocraft_doc::BlendMode;
+    fn blends_normally(l: &photocraft_doc::Layer) -> bool {
+        !l.visible
+            || match l.blend {
+                BlendMode::Normal => true,
+                BlendMode::PassThrough => l.children().is_none_or(|c| {
+                    c.iter().all(|c| {
+                        // A visible adjustment inside the group composites onto the layers below it.
+                        (!c.visible || !matches!(c.content, photocraft_doc::LayerContent::Adjustment(_))) && blends_normally(c)
+                    })
+                }),
+                _ => false,
+            }
+    }
+    let walk = doc.walk();
+    let moving: std::collections::HashSet<LayerId> = moving.iter().copied().collect();
+    let index: std::collections::HashMap<&[usize], usize> = walk.iter().enumerate().map(|(i, (p, _, _))| (p.as_slice(), i)).collect();
+    let at = |path: &[usize]| index.get(path).map(|&i| walk[i].2);
+    // Each clipped layer's clipping base (the nearest unclipped sibling below it), and whether a
+    // base has a visible clipped layer above it that stays put. The walk lists a layer's lower
+    // siblings before it, so one pass settles both.
+    let mut base_of: Vec<Option<usize>> = vec![None; walk.len()];
+    let mut stationary_clipped: Vec<bool> = vec![false; walk.len()];
+    for (i, (path, _, l)) in walk.iter().enumerate() {
+        let Some((&k, parent)) = path.split_last() else { continue };
+        if !l.clipped || k == 0 {
+            continue;
+        }
+        let Some(&below) = index.get([parent, &[k - 1]].concat().as_slice()) else { continue };
+        base_of[i] = if walk[below].2.clipped { base_of[below] } else { Some(below) };
+        if let Some(b) = base_of[i].filter(|_| l.visible && !moving.contains(&l.id)) {
+            stationary_clipped[b] = true;
+        }
+    }
+    for (i, (path, _, l)) in walk.iter().enumerate().filter(|(_, (_, _, l))| ids.contains(&l.id)) {
+        if !blends_normally(l) {
+            return false;
+        }
+        // The groups holding it: one blending other than Normal blends the picture against nothing.
+        if (1..path.len()).filter_map(|n| at(&path[..n])).any(|g| !matches!(g.blend, BlendMode::Normal | BlendMode::PassThrough)) {
+            return false;
+        }
+        // It and the groups holding it: clipped to a base that stays put (the snapshot hides the
+        // base, so the compositor skips its clipping group), or the base of clipped layers that
+        // stay put (the snapshot leaves them out, and hiding the base hides them on the canvas).
+        for n in 1..=path.len() {
+            let Some(&g) = index.get(&path[..n]) else { continue };
+            if walk[g].2.clipped {
+                if base_of[g].is_some_and(|b| !moving.contains(&walk[b].2.id)) {
+                    return false;
+                }
+            } else if stationary_clipped[g] {
+                return false;
+            }
+        }
+        // Above it in the stack (later in the walk) and outside it, an adjustment or a layer
+        // blending other than Normal applies to it when it sits beside it or beside a group
+        // holding it, or inside pass-through groups there.
+        let applies = |a_path: &[usize]| {
+            let parent = &a_path[..a_path.len().saturating_sub(1)];
+            let common = parent.iter().zip(path.iter()).take_while(|(x, y)| x == y).count();
+            (common + 1..=parent.len()).filter_map(|n| at(&parent[..n])).all(|g| g.blend == BlendMode::PassThrough)
+        };
+        let affected = walk[i + 1..].iter().any(|(p, _, a)| {
+            a.visible
+                && (matches!(a.content, photocraft_doc::LayerContent::Adjustment(_)) || !blends_normally(a))
+                && !moving.contains(&a.id)
+                && !p.starts_with(path)
+                && applies(p)
+        });
+        if affected {
+            return false;
+        }
+    }
+    true
 }
 
 /// Where shape layer `l` paints, effects included, not cut at the canvas as its rendered pixels

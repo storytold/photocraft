@@ -685,6 +685,147 @@ fn start_costly_drag(app: &mut PhotocraftApp) {
     let _ = super::display_doc(app, 0);
 }
 
+/// A setup step of a costly-drag case.
+type Setup = fn(&mut PhotocraftApp);
+
+/// A new layer above the band, grey over the canvas's lower half (over the bottom band, away from
+/// where the drag starts), set up by `f`, the band selected again.
+fn layer_above_band(app: &mut PhotocraftApp, f: fn(&mut photocraft_doc::Layer)) {
+    let band = app.session.active().unwrap().active_layer.unwrap();
+    app.session.execute("layer.new.layer", json!({})).unwrap();
+    app.session
+        .edit("above", |doc, a| {
+            let l = doc.layer_mut(a.unwrap()).unwrap();
+            l.surface_mut().unwrap().fill_rect(Rect::new(0, 2048, 4096, 4096), &[0.5, 0.5, 0.5, 1.0]);
+            f(l);
+            Ok(())
+        })
+        .unwrap();
+    app.session.execute("layer.select", json!({"layer": band.0})).unwrap();
+}
+
+/// A snapshot is the layers rendered alone and drawn over the canvas with plain alpha, so it can't
+/// show a Multiply layer darkening what lies under it, a clipped layer cut by its base, an
+/// adjustment or a Multiply layer above it applying to it, or layers clipped to it (#16770): such
+/// costly drags keep their outline and arrow rather than show the layers as they won't look once
+/// dropped.
+#[test]
+fn a_costly_drag_of_a_layer_blending_with_the_layers_around_it_keeps_its_outline() {
+    let cases: [(&str, Setup); 6] = [
+        ("in Multiply", |app| {
+            app.session
+                .edit("blend", |doc, a| {
+                    doc.layer_mut(a.unwrap()).unwrap().blend = photocraft_doc::BlendMode::Multiply;
+                    Ok(())
+                })
+                .unwrap();
+        }),
+        ("clipped to the layer below", |app| {
+            app.session
+                .edit("clip", |doc, a| {
+                    doc.layer_mut(a.unwrap()).unwrap().clipped = true;
+                    Ok(())
+                })
+                .unwrap();
+        }),
+        ("under an adjustment layer", |app| {
+            let band = app.session.active().unwrap().active_layer.unwrap();
+            app.session.execute("layer.newAdjustmentLayer.invert", json!({})).unwrap();
+            app.session.execute("layer.select", json!({"layer": band.0})).unwrap();
+        }),
+        ("under a Multiply layer", |app| layer_above_band(app, |l| l.blend = photocraft_doc::BlendMode::Multiply)),
+        ("the base of a layer clipped to it", |app| layer_above_band(app, |l| l.clipped = true)),
+        ("in a group clipped to the layer below", |app| {
+            let band = app.session.active().unwrap().active_layer.unwrap();
+            app.session.execute("layer.groupLayers", json!({})).unwrap();
+            app.session
+                .edit("clip", |doc, _| {
+                    let group = doc.walk().iter().find(|(_, _, l)| l.children().is_some_and(|c| c.iter().any(|c| c.id == band))).map(|(_, _, l)| l.id);
+                    doc.layer_mut(group.unwrap()).unwrap().clipped = true;
+                    Ok(())
+                })
+                .unwrap();
+            app.session.execute("layer.select", json!({"layer": band.0})).unwrap();
+        }),
+    ];
+    for (case, setup) in cases {
+        let mut app = banded();
+        setup(&mut app);
+        start_costly_drag(&mut app);
+        assert!(app.move_preview.as_ref().is_some_and(|p| p.too_big), "{case}: too costly to follow live");
+        assert!(!super::snapshot_drag(&app), "{case}: no snapshot that would show the layer as it won't look once dropped");
+    }
+}
+
+/// A pass-through group composites its children straight onto the layers below it, so a visible
+/// adjustment inside it changes layers that stay put: a snapshot of the group alone can't show that.
+#[test]
+fn a_snapshot_of_a_pass_through_group_holding_an_adjustment_is_refused() {
+    let mut app = PhotocraftApp::new(photocraft_engine::Session::new(), crate::Services::default());
+    app.session.execute("file.new", json!({"width": 16, "height": 16})).unwrap();
+    app.session.execute("layer.new.layer", json!({})).unwrap();
+    app.session.execute("layer.groupLayers", json!({})).unwrap();
+    let group = app.session.active().unwrap().doc.walk().iter().find(|(_, _, l)| l.children().is_some()).map(|(_, _, l)| l.id).unwrap();
+    let alike = |app: &PhotocraftApp| super::snapshot_composites_alike(&app.session.active().unwrap().doc, &[group], &[group]);
+    assert!(alike(&app), "a group of plain layers blends normally");
+    let mut adjustment_id = None;
+    app.session
+        .edit("adjust", |doc, _| {
+            let adjustment = photocraft_doc::Layer::new("invert", photocraft_doc::LayerContent::Adjustment(photocraft_doc::Adjustment::Invert));
+            adjustment_id = Some(adjustment.id);
+            doc.layer_mut(group).unwrap().children_mut().unwrap().push(adjustment);
+            Ok(())
+        })
+        .unwrap();
+    assert!(!alike(&app), "the adjustment inside the group applies to the layers that stay put");
+    app.session
+        .edit("hide", |doc, _| {
+            doc.layer_mut(adjustment_id.unwrap()).unwrap().visible = false;
+            Ok(())
+        })
+        .unwrap();
+    assert!(alike(&app), "a hidden adjustment applies to nothing");
+}
+
+/// A base with a run of clipped layers above it: a snapshot shows them as they'll look only when
+/// every visible layer of the clipping group moves along, however deep in the run a stationary
+/// clipped layer sits, and a layer just above the run isn't part of it.
+#[test]
+fn a_snapshot_needs_the_whole_clipping_group_to_move() {
+    let mut app = PhotocraftApp::new(photocraft_engine::Session::new(), crate::Services::default());
+    app.session.execute("file.new", json!({"width": 16, "height": 16})).unwrap();
+    for _ in 0..5 {
+        app.session.execute("layer.new.layer", json!({})).unwrap();
+    }
+    app.session
+        .edit("clip", |doc, _| {
+            // Background, base, three clipped layers, then an unclipped layer on top.
+            let ids: Vec<_> = doc.walk().iter().map(|(_, _, l)| l.id).collect();
+            for &id in &ids[2..5] {
+                doc.layer_mut(id).unwrap().clipped = true;
+            }
+            Ok(())
+        })
+        .unwrap();
+    let ids: Vec<_> = app.session.active().unwrap().doc.walk().iter().map(|(_, _, l)| l.id).collect();
+    let alike = |app: &PhotocraftApp, moving: &[usize]| {
+        let moving: Vec<_> = moving.iter().map(|&i| ids[i]).collect();
+        super::snapshot_composites_alike(&app.session.active().unwrap().doc, &moving, &moving)
+    };
+    assert!(alike(&app, &[1, 2, 3, 4]), "the whole clipping group moves");
+    assert!(!alike(&app, &[1, 2, 3]), "the top clipped layer stays put");
+    assert!(!alike(&app, &[4]), "the top clipped layer's base, below two clipped layers, stays put");
+    assert!(alike(&app, &[5]), "the layer above the run isn't clipped");
+    assert!(alike(&app, &[0]), "the background isn't a base: the layer above it isn't clipped");
+    app.session
+        .edit("hide", |doc, _| {
+            doc.layer_mut(ids[4]).unwrap().visible = false;
+            Ok(())
+        })
+        .unwrap();
+    assert!(alike(&app, &[1, 2, 3]), "the stationary clipped layer is hidden");
+}
+
 /// Pattern Preview tiles the canvas, which one picture can't follow: a costly drag there keeps its
 /// outline and arrow, and the layers stay in every copy.
 #[test]
