@@ -78,12 +78,15 @@ pub(crate) struct Folder {
     pub(crate) items: Vec<(String, String)>,
 }
 
-/// What a panel's presets are built from: its folders, their display order (library indices) and what its
-/// thumbnails paint from.
+/// What a panel's presets are built from: its folders, their display order (library indices), the presets that stand
+/// at the top level after the last folder, and what its thumbnails paint from.
 #[derive(MemoProps)]
 struct PanelInputs<T> {
     folders: Vec<Folder>,
     order: Vec<usize>,
+    /// Presets at the top level after the last folder, as (key, name): the Shapes panel's Define Custom Shape results
+    /// (#22432), where the Shape picker lists them (#14296). Empty for the other panels.
+    top: Vec<(String, String)>,
     thumbs: T,
 }
 
@@ -91,17 +94,24 @@ impl<T: MemoProps> PanelInputs<T> {
     /// `panel`'s `folders` in the panel's folder order, with `thumbs`.
     fn new(presets: &PresetUi, panel: PresetPanel, folders: Vec<Folder>, thumbs: T) -> Self {
         let order = presets.display_order(panel.id, &names_of(&folders));
-        PanelInputs { folders, order, thumbs }
+        PanelInputs { folders, order, top: Vec::new(), thumbs }
+    }
+
+    /// The presets that stand at the top level after the last folder.
+    fn top(mut self, top: Vec<(String, String)>) -> Self {
+        self.top = top;
+        self
     }
 }
 
-/// The browser's rows: the folders in their order, each followed by its presets.
+/// The browser's rows: the folders in their order, each followed by its presets, then the top-level presets.
 fn panel_rows<T>(inputs: &PanelInputs<T>, _: &Env) -> Vec<PresetRow<PresetKey>> {
     let mut rows = Vec::new();
     for folder in inputs.order.iter().filter_map(|&at| inputs.folders.get(at)) {
         rows.push(PresetRow::group(PresetKey::Group(folder.name.clone()), folder.name.clone(), 0));
         rows.extend(folder.items.iter().map(|(key, name)| PresetRow::item(PresetKey::Item(key.clone()), name.clone(), 1)));
     }
+    rows.extend(inputs.top.iter().map(|(key, name)| PresetRow::item(PresetKey::Item(key.clone()), name.clone(), 0)));
     rows
 }
 
@@ -786,17 +796,27 @@ fn shape_thumb(inputs: &PanelInputs<Vec<Swatch>>, cx: &ContentPainterCx, rect: R
 /// Window › Shapes: a click picks the shape for the Custom Shape tool, a double click places it, and a drop on the
 /// canvas places it where it lands.
 pub fn shapes_panel(app: &mut PhotocraftApp, ui: &mut egui::Ui) {
-    let groups = photocraft_engine::presets::shapes::all_groups(&app.session);
+    let (folders, top, swatches) = shapes_panel_data(&app.session);
+    let names = names_of(&folders);
+    let source = panel_source(PanelInputs::new(&app.ui.presets_ui, SHAPES, folders, swatches).top(top), shape_thumb);
+    let zone = canvas_zone(app);
+    let (events, keys) = show(&mut app.ui.presets_ui, zone, ui, SHAPES, &source, Look::default());
+    apply(app, ui.ctx(), SHAPES, &names, &keys, events);
+}
+
+/// What the Shapes panel lists: the library's groups with their swatches, and the Define Custom Shape results at the
+/// top level after the last group, as the Shape picker lists them (#14296, #22432). They come from their own list,
+/// not from a group's name, so a library group named like their old group keeps its folder.
+fn shapes_panel_data(session: &photocraft_engine::Session) -> (Vec<Folder>, Vec<(String, String)>, Vec<Swatch>) {
+    let groups = &session.presets().shapes;
     let folders: Vec<Folder> = groups
         .iter()
         .map(|group| Folder { name: group.name.clone(), items: group.items.iter().map(|shape| (shape.name.clone(), shape.name.clone())).collect() })
         .collect();
-    let names = names_of(&folders);
-    let swatches: Vec<Swatch> = groups.into_iter().flat_map(|group| group.items).map(shape_swatch).collect();
-    let source = panel_source(PanelInputs::new(&app.ui.presets_ui, SHAPES, folders, swatches), shape_thumb);
-    let zone = canvas_zone(app);
-    let (events, keys) = show(&mut app.ui.presets_ui, zone, ui, SHAPES, &source, Look::default());
-    apply(app, ui.ctx(), SHAPES, &names, &keys, events);
+    let defined = photocraft_engine::presets::shapes::custom_shapes(session);
+    let top: Vec<(String, String)> = defined.iter().map(|shape| (shape.name.clone(), shape.name.clone())).collect();
+    let swatches: Vec<Swatch> = groups.iter().flat_map(|group| group.items.iter().cloned()).chain(defined).map(shape_swatch).collect();
+    (folders, top, swatches)
 }
 
 fn shape_fill(app: &PhotocraftApp) -> Value {
@@ -1414,6 +1434,10 @@ mod tests;
 #[cfg(test)]
 #[path = "shape_picker_groups_tests.rs"]
 mod shape_picker_groups_tests;
+
+#[cfg(test)]
+#[path = "shape_panel_groups_tests.rs"]
+mod shape_panel_groups_tests;
 
 #[cfg(test)]
 #[path = "tool_presets_delete_confirm_tests.rs"]

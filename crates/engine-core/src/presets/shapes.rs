@@ -4,7 +4,7 @@
 //! Built-in shapes were drawn from scratch for PhotoCraft in a 100 × 100 box with a small path
 //! language ([`parse`]): `M x y`, `L x y…`, `C x1 y1 x2 y2 x y…`, `Q x1 y1 x y…`, `Z`, plus `O cx cy r`
 //! (a circle) and `!` before `M`/`O` to subtract that subpath (holes). Shapes defined with Edit ›
-//! Define Custom Shape appear in a trailing "Custom Shapes" group.
+//! Define Custom Shape are listed at the top level after the last group in the Shapes panel and the Shape picker.
 
 use crate::presets::PresetsExt;
 use crate::presets::presets_changed;
@@ -29,8 +29,9 @@ mod custom_shape_layer_name_tests;
 mod define_custom_shape_picker_tests;
 
 /// Group holding Edit › Define Custom Shape results (`EditState::custom_shapes`) in [`all_groups`], so lookups by name
-/// find them. `shape.presets.list` and the Shape picker show them at the top level instead, after the last group, as
-/// in Photoshop (#14296); the Shapes panel keeps this group.
+/// find them. `shape.presets.list`, the Shape picker and the Shapes panel show them at the top level instead, after
+/// the last group, as in Photoshop (#14296, #22432); this group is only the name lookups and `shape.presets.edit`
+/// know them by.
 pub const CUSTOM_GROUP: &str = "Custom Shapes";
 
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize, craft_ui_macros::PlainData)]
@@ -296,7 +297,8 @@ pub fn custom_shapes(s: &Session) -> Vec<ShapePreset> {
     s.edit_state.custom_shapes.iter().map(|c| ShapePreset { name: c.name.clone(), path: c.path.clone(), id: None }).collect()
 }
 
-/// Every shape the panel shows: the preset groups plus Define Custom Shape results.
+/// Every shape a name lookup finds: the preset groups plus the Define Custom Shape results as a trailing
+/// [`CUSTOM_GROUP`] group.
 pub fn all_groups(s: &Session) -> Vec<Group<ShapePreset>> {
     let mut g = s.presets().shapes.clone();
     let custom = custom_shapes(s);
