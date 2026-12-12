@@ -4640,6 +4640,62 @@ fn mapped_recording(event: &str, descriptor: Descriptor) -> Imported {
     import(&atn::write(&one_action(vec![item(event, event, Some(descriptor))])).unwrap()).unwrap()
 }
 
+/// #15185, measured in the reference application: a Make aimed at a document is NOT a
+/// document duplicate there. `Mk  ` with a single `Dcmn` reference to the target ordinal,
+/// with or without `Nm  ` and `Mrgd`, the same document referenced by its recorded title,
+/// and the `Dcmn` class with `Usng` = the target document all answer "The command Make is
+/// not currently available" and make no copy. They stay kept Photoshop steps here, as they
+/// do for every other Make shape: the whole descriptor is kept and reported as unsupported,
+/// and it saves back unchanged.
+#[test]
+fn make_document_duplicate_forms_stay_kept_steps() {
+    let by_name = || D::Reference(vec![ReferenceItem::Name { class: class("Dcmn"), name: UnicodeString::new_nul("Mattifier.tif") }]);
+    for d in [
+        // The target document by ordinal, with and without the optional keys.
+        desc("null").with("null", target_ref("Dcmn")),
+        desc("null").with("null", target_ref("Dcmn")).with("Nm  ", text("Mattifier copy")),
+        desc("null").with("null", target_ref("Dcmn")).with("Mrgd", D::Boolean(true)),
+        desc("null").with("null", target_ref("Dcmn")).with("Nm  ", text("Mattifier copy")).with("Mrgd", D::Boolean(true)),
+        // The document referenced by its recorded title.
+        desc("null").with("null", by_name()),
+        desc("null").with("null", by_name()).with("Nm  ", text("Mattifier copy")).with("Mrgd", D::Boolean(false)),
+        // The class form naming the target document in `Usng`.
+        desc("null").with("null", class_ref("Dcmn")).with("Usng", target_ref("Dcmn")),
+    ] {
+        let loaded = mapped_recording("Mk  ", d.clone());
+        assert_eq!(loaded.actions[0].steps.len(), 1, "{:?}", d.items);
+        assert_eq!(loaded.actions[0].steps[0].command, PHOTOSHOP_STEP, "no duplicate command for {:?}", d.items);
+        assert_eq!(loaded.unsupported.iter().map(|u| u.step).collect::<Vec<_>>(), [0], "{:?}", d.items);
+        let (saved, skipped) = export("Mk", &[&loaded.actions[0]], &[], false).unwrap();
+        assert!(skipped.is_empty(), "{skipped:?}");
+        assert_eq!(atn::parse(&saved).unwrap().actions[0].items[0].descriptor.as_ref(), Some(&d), "saves back unchanged: {:?}", d.items);
+    }
+}
+
+/// What that means at playback, the point of the change: the Mattifier shape of #15185 stops
+/// at the Make, as it does in the reference application, instead of making a copy and
+/// running Flatten Image and Convert Mode on it.
+#[test]
+fn make_document_duplicate_stops_the_action() {
+    let items = vec![
+        item("Mk  ", "Make", Some(desc("null").with("null", target_ref("Dcmn")).with("Nm  ", text("Mattifier copy")))),
+        item("FltI", "Flatten Image", None),
+        item("CnvM", "Convert Mode", Some(desc("null").with("T   ", D::Class(class("CMYM"))))),
+    ];
+    let mut s = crate::session();
+    s.execute("file.new", json!({"width": 8, "height": 6})).unwrap();
+    s.execute("layer.new.layer", json!({"name": "Ink"})).unwrap();
+    let r = s.execute("actions.load", json!({"data": set_of("Mattifier", vec![("A", items)])})).unwrap();
+    assert_eq!(r["unsupported"].as_array().unwrap().len(), 1, "{r}");
+    assert_eq!(s.actions().list.actions()[0].steps[0].command, PHOTOSHOP_STEP, "{r}");
+    let r = s.execute("actions.play", json!({"action": "A"})).unwrap();
+    assert_eq!(r["failed"]["id"], PHOTOSHOP_STEP, "{r}");
+    assert_eq!(s.documents().len(), 1, "the kept Make step made no copy");
+    let st = s.active().unwrap();
+    assert_eq!(st.doc.mode, photocraft_color::ColorMode::Rgb, "Convert Mode never ran after the stopped step");
+    assert_eq!(st.doc.layers.len(), 2, "Flatten Image never ran after the stopped step");
+}
+
 /// Every frame anchor survives import/export; unknown anchors stay available verbatim.
 #[test]
 fn mapped_transform_reference_points_round_trip() {
