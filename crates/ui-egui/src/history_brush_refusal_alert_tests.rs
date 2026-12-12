@@ -97,6 +97,58 @@ fn the_source_state_lacks_the_target_layer() {
 }
 
 #[test]
+fn the_canvas_size_refusal_outranks_lock_all() {
+    // The command resolves the source before the layer's locks, so the press refuses the same way.
+    let mut app = app(Tool::HistoryBrush);
+    app.run("layer.lockLayers", json!({ "all": true })).unwrap();
+    app.run("image.canvasSize", json!({"width": 80, "height": 64, "anchor": "topLeft"})).unwrap();
+    assert_alert(&mut app, HISTORY_BRUSH_CANVAS_SIZE);
+    refused_by_command(&mut app, HISTORY_BRUSH_CANVAS_SIZE);
+}
+
+#[test]
+fn a_hidden_target_in_an_indexed_document_keeps_the_generic_refusal() {
+    // Indexed documents were not measured (#12850): the generic hidden refusal stands, in the command too.
+    let mut app = app(Tool::HistoryBrush);
+    app.run("image.mode.indexedColor", json!({})).unwrap();
+    let id = active(&app);
+    app.run("layer.setProps", json!({"layer": id, "visible": false})).unwrap();
+    stroke(&mut app);
+    assert!(alerts(&app).is_empty(), "no modal in an Indexed document: {:?}", alerts(&app));
+    assert!(app.ui.status_error, "the status bar carries the generic refusal: {:?}", app.ui.status);
+    assert_eq!(app.ui.status, photocraft_engine::hidden_target::HIDDEN, "not the measured History Brush text");
+    let e = app.session.execute("paint.historyBrush", json!({"points": [[20, 32]], "size": 12, "hardness": 100})).unwrap_err().to_string();
+    assert!(e.contains(photocraft_engine::hidden_target::HIDDEN), "{e}");
+    assert!(!e.contains(HISTORY_BRUSH_HIDDEN), "{e}");
+}
+
+#[test]
+fn a_solid_fill_layer_offers_rasterizing_before_source_refusals() {
+    // The fill has no pixels in the source state, but the press must offer to rasterize it first.
+    let mut app = app(Tool::HistoryBrush);
+    app.run("layer.newFillLayer.solidColor", json!({"color": "#00ff00"})).unwrap();
+    app.ui.mask_target = false;
+    app.sync_mask_targets();
+    let before = steps(&app);
+    stroke(&mut app);
+    assert!(crate::dialogs::alerts::prompt_tagged::<crate::dialogs::rasterize_prompt::Rasterize>(&app).is_some(), "the rasterize question opens");
+    let shown = alerts(&app);
+    assert!(!shown.iter().any(|m| m == HISTORY_BRUSH_LACKS_LAYER), "no source refusal before the prompt: {shown:?}");
+    assert_eq!(steps(&app), before, "nothing painted");
+}
+
+#[test]
+fn a_bit_depth_change_keeps_the_status_bar_path() {
+    // The source is 8-bit, the document now 16-bit: a format refusal, not one of the measured alerts,
+    // so the press shows no modal and the status bar carries the error as before.
+    let mut app = app(Tool::HistoryBrush);
+    app.run("image.mode.bits16", json!({})).unwrap();
+    stroke(&mut app);
+    assert!(alerts(&app).is_empty(), "no modal for a format refusal: {:?}", alerts(&app));
+    assert!(app.ui.status_error, "the status bar carries it: {:?}", app.ui.status);
+}
+
+#[test]
 fn a_stroke_from_a_valid_source_paints() {
     let mut app = app(Tool::HistoryBrush);
     app.run("edit.fill", json!({"color": "#0000dc"})).unwrap();

@@ -154,7 +154,15 @@ pub fn refusal(s: &Session, id: &str, params: &Value) -> Option<&'static str> {
                 ART_HISTORY_HIDDEN
             }
         }
-        "paint.historyBrush" if target == Target::Pixels => HISTORY_BRUSH_HIDDEN,
+        // Indexed and Bitmap documents and Erase to History were not measured (#12850): they keep the
+        // generic hidden refusal.
+        "paint.historyBrush"
+            if target == Target::Pixels
+                && !matches!(st.doc.mode, photocraft_doc::ColorMode::Indexed | photocraft_doc::ColorMode::Bitmap)
+                && params.get("eraseToHistory").and_then(Value::as_bool) != Some(true) =>
+        {
+            HISTORY_BRUSH_HIDDEN
+        }
         "paint.backgroundEraser" if background_eraser_hidden_is_measured(&st.doc, layer, target) => BACKGROUND_ERASER_HIDDEN,
         _ => HIDDEN,
     })

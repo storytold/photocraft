@@ -126,22 +126,31 @@ pub fn alert(app: &PhotocraftApp, tool: Tool, hidden: bool) -> Option<String> {
         };
     }
     // The History Brush's measured alerts (#12850), on a layer's pixels only: a mask or channel
-    // target keeps today's messages.
-    if tool == Tool::HistoryBrush && pixels_target(&crate::canvas::paint_target(app)) {
+    // target, and Indexed or Bitmap documents (not measured), keep today's messages.
+    let history_brush_measured_mode =
+        !matches!(app.session.active().map(|st| st.doc.mode), Some(photocraft_doc::ColorMode::Indexed | photocraft_doc::ColorMode::Bitmap));
+    if tool == Tool::HistoryBrush && history_brush_measured_mode && pixels_target(&crate::canvas::paint_target(app)) {
         use photocraft_engine::hidden_target::HISTORY_BRUSH_HIDDEN;
         use photocraft_engine::retouch_cmds::{HISTORY_BRUSH_GROUP, HISTORY_BRUSH_LOCKED, history_brush_refusal};
         if hidden {
             return Some(tl!(HISTORY_BRUSH_HIDDEN).to_owned());
         }
-        match layer_refusal(app, tool) {
-            Some(GROUP) => return Some(tl!(HISTORY_BRUSH_GROUP).to_owned()),
-            Some(LOCKED) => return Some(tl!(HISTORY_BRUSH_LOCKED).to_owned()),
-            _ => {}
+        // The command's order (`paint.historyBrush`): a group is refused by its precondition, then the
+        // source is resolved, then the layer's locks. The press refuses in the same order, except that
+        // a layer that must be rasterized first keeps the prompt: its source lookup would only report
+        // the missing pixels.
+        if layer_refusal(app, tool) == Some(GROUP) {
+            return Some(tl!(HISTORY_BRUSH_GROUP).to_owned());
         }
-        let mut p = crate::retouch_ui::history_brush_params(app);
-        p["target"] = crate::canvas::paint_target(app);
-        if let Some(why) = history_brush_refusal(&app.session, &p) {
-            return Some(tl!(&why).to_owned());
+        if crate::dialogs::rasterize_prompt::needed(app).is_none() {
+            let mut p = crate::retouch_ui::history_brush_params(app);
+            p["target"] = crate::canvas::paint_target(app);
+            if let Some(why) = history_brush_refusal(&app.session, &p) {
+                return Some(tl!(&why).to_owned());
+            }
+        }
+        if layer_refusal(app, tool) == Some(LOCKED) {
+            return Some(tl!(HISTORY_BRUSH_LOCKED).to_owned());
         }
     }
     let name = tool_name(app, tool)?;

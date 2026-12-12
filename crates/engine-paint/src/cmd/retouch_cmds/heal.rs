@@ -152,7 +152,12 @@ pub fn history_brush_refusal(s: &Session, p: &Value) -> Option<String> {
         return None;
     }
     let id = crate::commands::layer_param(s, p).ok()?;
-    history_source(s, Some(id), p, "paint.historyBrush").err().map(|e| e.to_string())
+    let why = history_source(s, Some(id), p, "paint.historyBrush").err()?.to_string();
+    // Only the measured refusals (#12850) become press alerts; format and bit-depth errors from the
+    // source keep the status-bar path they had before.
+    const MEASURED: [&str; 5] =
+        [HISTORY_BRUSH_NO_SOURCE, HISTORY_BRUSH_CANVAS_SIZE, HISTORY_BRUSH_LACKS_LAYER, HISTORY_BRUSH_MISSING_LAYER, HISTORY_BRUSH_MISSING_CHANNEL];
+    MEASURED.contains(&why.as_str()).then_some(why)
 }
 
 /// The History Brush's source: the targeted surface (pixels, mask, channel) as it was in History
@@ -178,7 +183,7 @@ pub(super) fn history_source(s: &Session, id: Option<LayerId>, p: &Value, cmd: &
     let erase = flag(p, "eraseToHistory", false);
     let source_doc = match checked_source(st, p, cmd)? {
         Ok(doc) => doc,
-        Err(why) if cmd == "paint.historyBrush" && target == Target::Pixels => {
+        Err(why) if cmd == "paint.historyBrush" && !erase && target == Target::Pixels => {
             // The History Brush's own text for its source refusals (#12850); the Art History
             // Brush and Fill › History word them themselves.
             let why = match why {
@@ -288,7 +293,8 @@ pub(super) fn history_mode(s: &Session, p: &Value) -> Result<BlendMode> {
 /// texts (#12850). A mask or channel target keeps the shared refusals (not measured).
 fn refuse_history_brush_layer(s: &Session, id: Option<LayerId>, p: &Value) -> Result<()> {
     use crate::channel_cmds::{Target, target_of};
-    if target_of(p) != Target::Pixels {
+    // Erase to History keeps the shared refusals; the measured texts are the History Brush's alone (#12850).
+    if target_of(p) != Target::Pixels || flag(p, "eraseToHistory", false) {
         return Ok(());
     }
     let (Some(id), Some(st)) = (id, s.active()) else { return Ok(()) };
