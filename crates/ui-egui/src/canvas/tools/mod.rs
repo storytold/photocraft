@@ -25,7 +25,7 @@ use craft::behavior::{CancelReason, Cursor, GesturePhase, PointerButton};
 use craft::draw::ui::{CropShown, CropToolPass};
 use craft::keymap::{Key, Mods};
 use craft::ui::canvas::{
-    Autoscroll, CanvasTool, HandTool, Momentary, MomentaryCommands, NavigationOptions, NoTool, RotateViewTool, Snap, StandInKey, ToolAccess, ToolAction,
+    CanvasTool, CoveredEdges, HandTool, Momentary, MomentaryCommands, NavigationOptions, NoTool, RotateViewTool, Snap, StandInKey, ToolAccess, ToolAction,
     ToolClaims, ToolContext, ToolHost, ToolHostResponse, ToolKey, ToolPass, ToolPath, ToolPointer, ToolRegion, ZoomTool,
 };
 use craft::ui::primitives::Draw;
@@ -792,7 +792,7 @@ fn with_rig<R>(
 /// (`shown` is what they reported) and before its picture, and applies what it reports: the view a tool or the
 /// autoscroll moved (in the response's `view`), the Scroll All Windows follow, and each family's drain, which feeds
 /// the picture of the same pass. Tools are active only on the document's own canvas (`CanvasHost::primary`).
-pub(crate) fn run(app: &mut PhotocraftApp, ui: &egui::Ui, host: CanvasHost, out: &ToolPass, shown: BodyShown) -> ToolHostResponse {
+pub(crate) fn run(app: &mut PhotocraftApp, ui: &egui::Ui, host: CanvasHost, out: &ToolPass, shown: BodyShown, covered: CoveredEdges) -> ToolHostResponse {
     let ctx = ui.ctx().clone();
     let scoped_eyedropper = super::sampling::has_inactive_source(app);
     if app.ui.tool == Tool::Eyedropper && app.session.active_index() != Some(host.idx) && !scoped_eyedropper {
@@ -849,7 +849,7 @@ pub(crate) fn run(app: &mut PhotocraftApp, ui: &egui::Ui, host: CanvasHost, out:
         let size = app.session.documents().get(host.idx).map(|state| Size::new(f64::from(state.doc.size.width), f64::from(state.doc.size.height)));
         if let Some(size) = size {
             let mut view = response.view.unwrap_or(space.view);
-            if Autoscroll::scroll(&mut view, scroll, size).is_some() {
+            if document_display::autoscroll_view(&mut view, scroll, size, covered) {
                 response.view = Some(view);
             }
         }
