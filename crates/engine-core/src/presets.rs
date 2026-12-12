@@ -654,11 +654,33 @@ pub(crate) fn edit_groups<T: Named>(groups: &mut Vec<Group<T>>, action: &str, p:
         "move" => {
             let name = req_str(p, "preset", cmd)?;
             let to = req_str(p, "to", cmd)?;
+            let parent = str_param(p, "parent");
             let loc = find_loc(groups, name, group).ok_or_else(|| bad(cmd, format!("no preset \"{name}\"")))?;
             let item = loc.take(groups);
-            let ti = group_index(groups, Some(to));
-            let at = p.get("index").and_then(Value::as_u64).map_or(groups[ti].items.len(), |i| (i as usize).min(groups[ti].items.len()));
-            groups[ti].items.insert(at, item);
+            let at = p.get("index").and_then(Value::as_u64).map(|i| i as usize);
+            // The destination is a top group, a subgroup (named by `to` alone when no top group bears the name,
+            // or by `parent` + `to`), or a new top group the missing-group fallback creates.
+            if let Some(parent_name) = parent {
+                let (gi, si) = groups
+                    .iter()
+                    .enumerate()
+                    .find_map(|(gi, g)| if g.name == parent_name { g.subgroups.iter().position(|sg| sg.name == to).map(|si| (gi, si)) } else { None })
+                    .ok_or_else(|| bad(cmd, format!("no subgroup \"{to}\" in \"{parent_name}\"")))?;
+                let items = &mut groups[gi].subgroups[si].items;
+                let at = at.map_or(items.len(), |i| i.min(items.len()));
+                items.insert(at, item);
+            } else if let Some(ti) = groups.iter().position(|g| g.name == to) {
+                let at = at.map_or(groups[ti].items.len(), |i| i.min(groups[ti].items.len()));
+                groups[ti].items.insert(at, item);
+            } else if let Some((gi, si)) = groups.iter().enumerate().find_map(|(gi, g)| g.subgroups.iter().position(|sg| sg.name == to).map(|si| (gi, si))) {
+                let items = &mut groups[gi].subgroups[si].items;
+                let at = at.map_or(items.len(), |i| i.min(items.len()));
+                items.insert(at, item);
+            } else {
+                let ti = group_index(groups, Some(to));
+                let at = at.map_or(groups[ti].items.len(), |i| i.min(groups[ti].items.len()));
+                groups[ti].items.insert(at, item);
+            }
             Ok(json!({"group": to}))
         }
         "newGroup" => {
@@ -671,6 +693,16 @@ pub(crate) fn edit_groups<T: Named>(groups: &mut Vec<Group<T>>, action: &str, p:
         "renameGroup" => {
             let g = req_str(p, "group", cmd)?;
             let to = req_str(p, "name", cmd)?.to_string();
+            // With `"parent"`, the group is a subgroup of that top group (#17550 review).
+            if let Some(parent_name) = str_param(p, "parent") {
+                let gi = groups.iter().position(|x| x.name == parent_name).ok_or_else(|| bad(cmd, format!("no group \"{parent_name}\"")))?;
+                let si = groups[gi].subgroups.iter().position(|x| x.name == g).ok_or_else(|| bad(cmd, format!("no subgroup \"{g}\" in \"{parent_name}\"")))?;
+                if g != to && groups[gi].subgroups.iter().any(|x| x.name == to) {
+                    return Err(bad(cmd, format!("a subgroup named \"{to}\" already exists in \"{parent_name}\"")));
+                }
+                groups[gi].subgroups[si].name = to.clone();
+                return Ok(json!({"group": to}));
+            }
             let i = groups.iter().position(|x| x.name == g).ok_or_else(|| bad(cmd, format!("no group \"{g}\"")))?;
             if g != to && groups.iter().any(|x| x.name == to) {
                 return Err(bad(cmd, format!("a group named \"{to}\" already exists")));
@@ -680,6 +712,12 @@ pub(crate) fn edit_groups<T: Named>(groups: &mut Vec<Group<T>>, action: &str, p:
         }
         "deleteGroup" => {
             let g = req_str(p, "group", cmd)?;
+            if let Some(parent_name) = str_param(p, "parent") {
+                let gi = groups.iter().position(|x| x.name == parent_name).ok_or_else(|| bad(cmd, format!("no group \"{parent_name}\"")))?;
+                let si = groups[gi].subgroups.iter().position(|x| x.name == g).ok_or_else(|| bad(cmd, format!("no subgroup \"{g}\" in \"{parent_name}\"")))?;
+                let removed = groups[gi].subgroups.remove(si);
+                return Ok(json!({"group": g, "deleted": removed.item_count()}));
+            }
             let i = groups.iter().position(|x| x.name == g).ok_or_else(|| bad(cmd, format!("no group \"{g}\"")))?;
             let removed = groups.remove(i);
             Ok(json!({"group": g, "deleted": removed.item_count()}))
@@ -689,7 +727,7 @@ pub(crate) fn edit_groups<T: Named>(groups: &mut Vec<Group<T>>, action: &str, p:
 }
 
 /// Params doc for the generic group commands.
-pub(crate) const GROUP_EDIT_PARAMS: &str = r##"{"action":"rename|delete|move|newGroup|renameGroup|deleteGroup","preset":name|[names] (rename/delete/move),"group":name? (narrows the lookup; the group for renameGroup/deleteGroup),"name":str (rename: new name; newGroup/renameGroup: group name),"to":group (move),"index":n? (move)}"##;
+pub(crate) const GROUP_EDIT_PARAMS: &str = r##"{"action":"rename|delete|move|newGroup|renameGroup|deleteGroup","preset":name|[names] (rename/delete/move),"group":name? (narrows the lookup; the group for renameGroup/deleteGroup),"parent":name? (the top group holding a subgroup destination/target: move/renameGroup/deleteGroup),"name":str (rename: new name; newGroup/renameGroup: group name),"to":group (move),"index":n? (move)}"##;
 
 /// Every preset-panel command.
 pub fn specs() -> Vec<CommandSpec> {

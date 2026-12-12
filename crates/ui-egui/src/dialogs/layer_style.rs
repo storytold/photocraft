@@ -720,6 +720,7 @@ pub(crate) fn pattern_presets(app: &PhotocraftApp, ctx: &egui::Context) -> Patte
         .iter()
         .map(|group| Folder {
             name: group.name.clone(),
+            key: group.name.clone(),
             items: group.items.iter().filter_map(|id| patterns.iter().find(|pattern| &pattern.id == id)).map(shown).collect(),
             subgroups: Vec::new(),
         })

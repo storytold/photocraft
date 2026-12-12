@@ -117,6 +117,46 @@ fn select_and_edits_find_gradients_in_subgroups() {
 }
 
 #[test]
+fn subgroup_destinations_resolve_without_creating_top_groups() {
+    let mut s = crate::session();
+    s.execute("gradient.presets.appendLegacy", json!({})).unwrap();
+    let listed = |s: &mut crate::Session| s.execute("gradient.presets.list", json!({})).unwrap()["groups"].as_array().unwrap().clone();
+    let subgroup_len = |groups: &[serde_json::Value], parent: &str, sub: &str| {
+        groups
+            .iter()
+            .find(|g| g["name"] == parent)
+            .and_then(|g| g["subgroups"].as_array())
+            .and_then(|subs| subs.iter().find(|sg| sg["name"] == sub))
+            .map(|sg| sg["presets"].as_array().unwrap().len())
+    };
+
+    // Move Gold by its subgroup name alone: no top-level "Photographic Toning" group is created.
+    s.execute("gradient.presets.edit", json!({"action": "move", "preset": "Gold", "group": "Metals", "to": "Photographic Toning"})).unwrap();
+    let groups = listed(&mut s);
+    assert_eq!(subgroup_len(&groups, "Legacy Gradients", "Metals"), Some(4));
+    assert_eq!(subgroup_len(&groups, "Legacy Gradients", "Photographic Toning"), Some(39));
+    assert!(!groups.iter().any(|g| g["name"] == "Photographic Toning"), "no top group was created");
+    assert_eq!(total(&groups), 329, "the move kept every preset");
+
+    // With "parent", the subgroup inside that parent wins over the like-named top-level group.
+    s.execute("gradient.presets.edit", json!({"action": "move", "preset": "Chrome", "group": "Metals", "to": "Pastels", "parent": "Legacy Gradients"}))
+        .unwrap();
+    let groups = listed(&mut s);
+    assert_eq!(subgroup_len(&groups, "Legacy Gradients", "Pastels"), Some(9), "the nested Pastels subgroup gained it");
+    assert_eq!(groups.iter().find(|g| g["name"] == "Pastels").unwrap()["presets"].as_array().unwrap().len(), 9, "the top-level Pastels group is unchanged");
+
+    // renameGroup/deleteGroup with "parent" act on the subgroup, not the like-named top group.
+    s.execute("gradient.presets.edit", json!({"action": "renameGroup", "group": "Metals", "parent": "Legacy Gradients", "name": "Shiny Metals"})).unwrap();
+    let groups = listed(&mut s);
+    assert_eq!(subgroup_len(&groups, "Legacy Gradients", "Shiny Metals"), Some(3));
+    let out = s.execute("gradient.presets.edit", json!({"action": "deleteGroup", "group": "Pastels", "parent": "Legacy Gradients"})).unwrap();
+    assert_eq!(out["deleted"], 9);
+    let groups = listed(&mut s);
+    assert_eq!(subgroup_len(&groups, "Legacy Gradients", "Pastels"), None, "the nested Pastels subgroup is gone");
+    assert!(groups.iter().any(|g| g["name"] == "Pastels"), "the top-level Pastels group remains");
+}
+
+#[test]
 fn groups_saved_without_subgroups_still_load() {
     // The pre-#17550 saved shape: no "subgroups" key.
     let old: Group<GradientPreset> = serde_json::from_value(json!({"name": "Basics", "items": []})).unwrap();
