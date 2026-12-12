@@ -374,9 +374,10 @@ fn within_a_level(a: [f32; 4], b: [f32; 4]) -> bool {
     a.iter().zip(b).all(|(x, y)| (x - y).abs() <= 1.0 / 255.0 + 1e-4)
 }
 
-/// The two edges of the special-eight Fill rule with an effect that premerges the layer: an unfilled stroked shape at
-/// Fill 50 % over transparency keeps its partial cover, and at Fill 0 the stroke keeps its whole blend, each as
-/// without the effect (#23394).
+/// The edges of the special-eight Fill rule with an effect that premerges the layer: a stroked shape at Fill 50 % over
+/// transparency keeps its partial cover, unfilled or over its own fill (the stroke replaces the premerged pixel, whose
+/// backdrop its blend already holds), and at Fill 0 the stroke keeps its whole blend, each as without the effect
+/// (#23394).
 #[test]
 fn a_special_eight_stroke_keeps_its_cover_over_transparency_and_at_fill_zero() {
     let shadow = Effect::DropShadow(Shadow {
@@ -394,7 +395,7 @@ fn a_special_eight_stroke_keeps_its_cover_over_transparency_and_at_fill_zero() {
     });
     let vs = ShapeStroke { width: 4.0, align: StrokeAlign::Inside, paint: Fill::Solid(Color::rgb(0.8, 0.3, 0.6)), ..ShapeStroke::default() };
     // (over transparency, unfilled, Fill)
-    for (transparent, unfilled, fill) in [(true, true, 0.5), (false, false, 0.0), (false, true, 0.0)] {
+    for (transparent, unfilled, fill) in [(true, true, 0.5), (true, false, 0.5), (false, false, 0.0), (false, true, 0.0)] {
         let mut d = if transparent {
             Document::new("t", Size::new(40, 40), ColorMode::Rgb, SampleType::U8)
         } else {

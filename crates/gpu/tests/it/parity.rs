@@ -3077,6 +3077,14 @@ fn premerged_special_eight_fill_stays_in_the_blend() {
             l.fill_opacity = 0.0;
         }
         check(&mut g, &d, &format!("premerged {mode:?} at Fill 0"));
+        // Over a partly transparent backdrop the stroke's Fill-aware blend replaces the premerged pixel by its coverage.
+        let mut over = Document::new("t", Size::new(64, 64), ColorMode::Rgb, SampleType::U8);
+        over.layers.push(noise_layer("back", over.pixel_format(), over.bounds(), 7, 0.2));
+        if let Some(mut l) = d.layers.last().cloned() {
+            l.fill_opacity = 0.5;
+            over.layers.push(l);
+        }
+        check(&mut g, &over, &format!("premerged {mode:?} at Fill 50 % over a partly transparent backdrop"));
     }
 }
 

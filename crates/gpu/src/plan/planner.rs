@@ -214,6 +214,10 @@ pub const INIT_COVER: i32 = 6;
 /// A with its alpha joined with the effect shape (the map).
 pub const INIT_OUTLINE: i32 = 7;
 
+/// A replaced by D (premultiplied) by the vector stroke C's coverage relative to the shape B: a premerged special-eight
+/// stroke, whose Fill-aware blend D already holds the backdrop A holds (`effects::paint_vector_stroke`).
+pub const INIT_VSTROKE_REPLACE: i32 = 8;
+
 /// `MapRef::item` of the layer's effect shape (`compose::layer_shape`) instead of an effect map.
 pub const SHAPE_MAP: usize = usize::MAX;
 
@@ -1573,6 +1577,9 @@ impl<'a> Planner<'a> {
         let vstroke = work.vstroke;
         let clip = work.clip;
         if let Some(mut s) = vstroke {
+            // A premerged special-eight stroke below 100 % Fill (not at Fill 0, `split_layer_fill`) takes Fill inside
+            // its blend, and that blend replaces the premerged pixel by the stroke's coverage.
+            let in_blend = work.premerge && photocraft_compose::effects::fill_in_blend(layer) && !photocraft_compose::split_layer_fill(layer);
             // A premerged layer's stroke takes the layer's mode against the backdrop and covers
             // the interior effects by its coverage (`effects::paint_vector_stroke`): the opaque
             // stroke blended onto the backdrop, with the stroke's alpha again.
@@ -1583,14 +1590,24 @@ impl<'a> Planner<'a> {
                 p.a = Some(self.retain(work.w));
                 p.b = Some(opaque);
                 p.mode = layer.blend;
-                // At Fill 0 the stroke keeps its whole blend, as without effects (`split_layer_fill`).
-                if photocraft_compose::effects::fill_in_blend(layer) && !photocraft_compose::split_layer_fill(layer) {
+                if in_blend {
                     p.fill = layer.fill_opacity;
                 }
                 p.flags = gamma_flag(layer);
                 p.extra[3] = photocraft_compose::text_gamma(layer);
                 p.clip = Some(clip);
                 let blended = self.emit(p);
+                if in_blend {
+                    let mut p = Pass::new(Kernel::FxInit, 0);
+                    p.a = Some(l);
+                    p.b = Some(self.retain(content));
+                    p.c = Some(s);
+                    p.d = Some(blended);
+                    p.adjust_kind = INIT_VSTROKE_REPLACE;
+                    p.clip = Some(clip);
+                    work.l = self.emit(p);
+                    return;
+                }
                 s = self.fx_init(clip, blended, Some(s), INIT_ALPHA, 1.0);
             }
             let mut p = Pass::new(Kernel::FxInit, 0);
@@ -1598,8 +1615,7 @@ impl<'a> Planner<'a> {
             p.b = Some(self.retain(content));
             p.c = Some(s);
             p.adjust_kind = INIT_VSTROKE;
-            let whole = photocraft_compose::split_layer_fill(layer) || (work.premerge && photocraft_compose::effects::fill_in_blend(layer));
-            p.opacity = if whole { 1.0 } else { layer.fill_opacity };
+            p.opacity = if photocraft_compose::split_layer_fill(layer) { 1.0 } else { layer.fill_opacity };
             p.clip = Some(clip);
             l = self.emit(p);
         }

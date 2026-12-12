@@ -612,9 +612,10 @@ impl<'a> EffectPass<'a> {
                     Some((w, gamma)) => psblend::composite_fill(self.layer.blend, *w, [s[0], s[1], s[2], 1.0], 1.0, fill, gamma),
                     None => *s,
                 };
-                // Over transparency the Fill-aware blend covers only part of the pixel: its alpha scales the coverage.
-                let cover = if in_blend { rgb[3] } else { 1.0 };
-                *p = psblend::composite(BlendMode::Normal, *p, [rgb[0], rgb[1], rgb[2], opacity * cover * (self.kmask(i) * s[3] / a).min(1.0)], 1.0);
+                let k = (self.kmask(i) * s[3] / a).min(1.0);
+                // The Fill-aware blend already holds the backdrop, as the premerged pixel under it does: the stroke
+                // replaces that pixel by its coverage, so the backdrop's alpha does not count twice.
+                *p = if in_blend { mix_premul(*p, rgb, k) } else { psblend::composite(BlendMode::Normal, *p, [rgb[0], rgb[1], rgb[2], opacity * k], 1.0) };
             }
         }
     }
