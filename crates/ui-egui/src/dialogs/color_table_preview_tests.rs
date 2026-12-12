@@ -79,7 +79,7 @@ fn the_color_table_dialog_has_a_preview_box_on_while_it_opens() {
 fn preview_sits_below_load_and_save_in_the_side_column() {
     use egui::accesskit::Role;
     use egui_kittest::Harness;
-    use egui_kittest::kittest::{NodeT, Queryable};
+    use egui_kittest::kittest::Queryable;
 
     let app = bars_app();
     let mut h = Harness::builder()
