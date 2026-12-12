@@ -6,7 +6,7 @@ use std::sync::Arc;
 
 use craft::behavior::{DocKey, EditEvent, EditEvents, IconId, Mixed, NumberCodec};
 use craft::ui::buttons::{Button, ButtonOutput, IconButton};
-use craft::ui::contract::{Bind, FieldLayout, Props as _, Show as _, ShowContainer as _, SideLabel, Sizing};
+use craft::ui::contract::{Bind, FieldLayout, GlyphLabel, LabelKind, Props as _, Show as _, ShowContainer as _, SideLabel, Sizing};
 use craft::ui::dialog::Alert;
 use craft::ui::display::{Elide, Shade, Text};
 use craft::ui::form::Field;
@@ -127,7 +127,10 @@ impl<'a> NumberCell<'a> {
         let Self { caption, mut value, range, unit, whole, alert_fractions, popup_slider, tooltip, enabled, icon, take_focus } = self;
         let mut side = SideLabel::new().scrub(true);
         if let Some(icon) = icon {
-            side = side.icon(icon).layout(FieldLayout::Inside);
+            // An inside label draws a glyph and nothing else: `SideLabel::icon` decorates a text
+            // leaf, which `FieldLayout::Inside` never shows, so the field would reserve no slot and
+            // paint nothing (#18226).
+            side = side.kind(LabelKind::Glyph(GlyphLabel::icon(icon))).layout(FieldLayout::Inside);
         }
         let mut out = NumberCellOutput { events: EditEvents::default(), out_of_range: None, rounded: false, focused: false };
         Field::new(caption.clone()).enabled(enabled).side(side).sizing(Sizing::Content).show(ui, |ui, _| {

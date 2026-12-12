@@ -47,15 +47,23 @@ pub fn alert(app: &mut PhotocraftApp, message: impl Into<String>) -> DialogId {
 ///
 /// Escape answers OK (the prompt has no Cancel), so a ticked box is kept on OK and on Escape.
 pub fn alert_once(app: &mut PhotocraftApp, message: impl Into<String>, pref: &'static str) -> Option<DialogId> {
-    alert_once_with_title(app, TITLE, message, pref)
+    alert_once_under(app, TITLE, message, pref, None)
 }
 
 /// The dismissible alert for callers whose prompt is explicitly titled Warning.
 pub(crate) fn warning_once(app: &mut PhotocraftApp, message: impl Into<String>, pref: &'static str) -> Option<DialogId> {
-    alert_once_with_title(app, tl!("Warning"), message, pref)
+    alert_once_under(app, tl!("Warning"), message, pref, None)
 }
 
-fn alert_once_with_title(app: &mut PhotocraftApp, title: &str, message: impl Into<String>, pref: &'static str) -> Option<DialogId> {
+/// [`alert_once`] opened as a child of the dialog `parent`: the host waits for the child's answer
+/// before an OK aimed at the parent goes through, and closes the child when the parent is cancelled.
+/// The Batch Override message is a child of the form whose box was ticked (#13668).
+pub(crate) fn alert_once_in(app: &mut PhotocraftApp, message: impl Into<String>, pref: &'static str, parent: DialogId) -> Option<DialogId> {
+    alert_once_under(app, TITLE, message, pref, Some(parent))
+}
+
+/// Builds the dismissible prompt with the requested title and opens it plain or under `parent`.
+fn alert_once_under(app: &mut PhotocraftApp, title: &str, message: impl Into<String>, pref: &'static str, parent: Option<DialogId>) -> Option<DialogId> {
     if dismissed(app, pref) {
         return None;
     }
@@ -64,7 +72,7 @@ fn alert_once_with_title(app: &mut PhotocraftApp, title: &str, message: impl Int
         .button(PromptChoice::Proceed, tl!("OK").to_owned())
         .dont_show_again()
         .tag(AlertOnce { pref });
-    open_prompt(app, prompt).ok().or_else(|| prompt_tagged::<AlertOnce>(app))
+    open_prompt_under(app, prompt, parent).ok().or_else(|| prompt_tagged::<AlertOnce>(app))
 }
 
 /// [`alert_once`] with Continue (the default, Enter) and Cancel (Escape) instead of OK, as the
@@ -114,6 +122,8 @@ fn warning_pref(prompt: &StandardPrompt) -> Option<&'static str> {
 
     if let Some(once) = prompt.tag_as::<AlertOnce>() {
         Some(once.pref)
+    } else if prompt.tag_as::<crate::panels::preset_panels::new_tool_preset::BrushPresetFirst>().is_some() {
+        Some(crate::panels::preset_panels::new_tool_preset::PREF)
     } else if prompt.tag_as::<delete_layer_prompt::PendingDelete>().is_some() {
         Some(delete_layer_prompt::PREF)
     } else if prompt.tag_as::<live_shape_prompt::LiveShapeAsk>().is_some() {
@@ -223,10 +233,19 @@ pub(crate) fn answer(app: &mut PhotocraftApp, _ctx: &egui::Context, answer: &mut
 
 /// Opens `prompt` unless a `StandardPrompt` is already open. `Err` carries the open prompt's id.
 pub(crate) fn open_prompt(app: &mut PhotocraftApp, prompt: StandardPrompt) -> Result<DialogId, DialogId> {
+    open_prompt_under(app, prompt, None)
+}
+
+/// [`open_prompt`] with the prompt opened as a child of `parent` ([`DialogHost::open_child`]), so the
+/// host answers it before its parent and closes it with that parent.
+fn open_prompt_under(app: &mut PhotocraftApp, prompt: StandardPrompt, parent: Option<DialogId>) -> Result<DialogId, DialogId> {
     let host = &mut app.framework.dialogs;
     match host.get::<StandardPrompt>().map(StackDialog::id) {
         Some(open) => Err(open),
-        None => Ok(host.open(prompt)),
+        None => Ok(match parent {
+            Some(parent) => host.open_child(prompt, parent),
+            None => host.open(prompt),
+        }),
     }
 }
 
