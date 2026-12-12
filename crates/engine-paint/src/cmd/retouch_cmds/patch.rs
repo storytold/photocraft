@@ -24,8 +24,8 @@ use photocraft_compose::pattern::{Placement, Tile};
 use photocraft_doc::Pattern;
 
 use super::{
-    BlendMode, Document, EngineError, LayerId, PixelFormat, Rect, Region, Result, Session, Surface, Value, apply_coverage, bad, clamp_samples, damage_json,
-    flag, has_pixel_layer, heal_region, json, point, poisson, run_stroke, string, targets_pixels,
+    BlendMode, Document, EngineError, LayerContent, LayerId, PixelFormat, Rect, Region, Result, Session, Surface, Value, apply_coverage, bad, clamp_samples,
+    damage_json, flag, has_pixel_layer, heal_region, json, point, poisson, run_stroke, string, targets_pixels,
 };
 
 const CMD: &str = "paint.patch";
@@ -184,7 +184,86 @@ struct Plan {
     texture: Option<PatternTexture>,
 }
 
+/// The reference's alerts for a Patch it refuses (#12120); a hidden target is [`crate::hidden_target::PATCH_HIDDEN`].
+pub const EMPTY_AREA: &str = "Could not use the patch tool because the selected area is empty.";
+pub const LOCKED: &str = "Could not use the patch tool because the layer is locked.";
+pub const INDEXED: &str = "Could not use the patch tool because it does not work with Indexed Color images (convert image to RGB Color mode to edit).";
+
+/// The Patch refusals measured in the reference (#12120), before anything changes: an Indexed Color image, a layer
+/// with Lock All or Lock Image Pixels, and a layer with no pixels where the patch would repair. They concern the
+/// layer's own pixels: a mask or channel target keeps today's checks (not measured). Content-Aware fills an empty
+/// area, as the reference does, so the empty check is the normal patch's only. `area` is the selection's bounds and
+/// `dst_shift` how far the repaired pixels lie from them. `rendered` stands in for the layer's own pixels (see [`check`]).
+fn refuse(s: &Session, p: &Value, id: Option<LayerId>, sel: &Surface, area: Rect, dst_shift: (i32, i32), rendered: Option<&Surface>) -> Result<()> {
+    let Some(st) = s.active() else { return Ok(()) };
+    // Only the layer's own pixels: a mask or channel target keeps today's checks, an Indexed Color image included
+    // (CodeRabbit on #16178).
+    if crate::channel_cmds::target_of(p) != crate::channel_cmds::Target::Pixels {
+        return Ok(());
+    }
+    if st.doc.mode == photocraft_color::ColorMode::Indexed {
+        return Err(EngineError::Other(INDEXED.into()));
+    }
+    let Some(layer) = id.and_then(|id| st.doc.layer(id)) else { return Ok(()) };
+    let locks = st.doc.effective_locks(layer.id);
+    if locks.all || locks.pixels {
+        return Err(EngineError::Other(LOCKED.into()));
+    }
+    if flag(p, "contentAware", false) {
+        return Ok(());
+    }
+    let Some(surf) = rendered.or_else(|| layer.surface()) else { return Ok(()) };
+    let Some(a) = photocraft_paint::retouch::alpha_index(&surf.format()) else { return Ok(()) };
+    // The pixels the patch would change: selected ones, moved to where they repair. Read from the surface itself,
+    // its default pixel included (an opaque default has no tiles and an empty `content_bounds`), and not from the
+    // bounding rectangle, whose unselected pixels the patch leaves alone (CodeRabbit on #16178).
+    let repaired = area.translate(dst_shift.0, dst_shift.1).intersect(&st.doc.bounds());
+    let empty = !changes_a_pixel(surf, sel, repaired, dst_shift, a, EMPTY_CHECK_BAND_ROWS);
+    if empty { Err(EngineError::Other(EMPTY_AREA.into())) } else { Ok(()) }
+}
+
+/// Rows read per band by [`changes_a_pixel`], so a large selection on an empty layer does not materialize its whole
+/// coverage and pixels (CodeRabbit on #16178).
+const EMPTY_CHECK_BAND_ROWS: i32 = 128;
+
+/// Whether the patch would change a non-transparent pixel of `surf` (alpha channel `a`): one in `repaired` that the
+/// selection covers, `dst_shift` away from the pixel the coverage is read at. The surface's default pixel counts.
+/// Reads `band_rows` rows at a time and stops at the first hit.
+fn changes_a_pixel(surf: &Surface, sel: &Surface, repaired: Rect, dst_shift: (i32, i32), a: usize, band_rows: i32) -> bool {
+    let n = surf.channels();
+    let mut y = repaired.y0;
+    while y < repaired.y1 {
+        let band = Rect::new(repaired.x0, y, repaired.x1, y.saturating_add(band_rows.max(1)).min(repaired.y1));
+        let cov = coverage(sel, band.translate(-dst_shift.0, -dst_shift.1));
+        if surf.read_region(band).chunks_exact(n).zip(&cov).any(|(px, c)| *c > 0.0 && px.get(a).is_some_and(|v| *v > 0.0)) {
+            return true;
+        }
+        y = band.y1;
+    }
+    false
+}
+
+/// The refusals of [`refuse`] that need no geometry, for `Session::admit`: checked before a floating selection drops,
+/// so a refused Patch leaves the piece floating and changes nothing (CodeRabbit on #16178). The empty-area check
+/// stays in [`plan`]: what the area holds can depend on the piece that drops first.
+pub(crate) fn admit_refusal(s: &Session, p: &Value) -> Option<&'static str> {
+    let st = s.active()?;
+    if crate::channel_cmds::target_of(p) != crate::channel_cmds::Target::Pixels {
+        return None;
+    }
+    if st.doc.mode == photocraft_color::ColorMode::Indexed {
+        return Some(INDEXED);
+    }
+    let id = target_layer(s, p).ok().flatten()?;
+    let locks = st.doc.effective_locks(id);
+    (locks.all || locks.pixels).then_some(LOCKED)
+}
+
 fn plan(s: &Session, p: &Value) -> Result<Plan> {
+    plan_with(s, p, None)
+}
+
+fn plan_with(s: &Session, p: &Value, rendered: Option<&Surface>) -> Result<Plan> {
     // Normal Diffusion defaults to 5. All accepted levels use the existing solve until their effects are measured.
     if let Some(diffusion) = p.get("diffusion")
         && !diffusion.as_f64().is_some_and(|level| (1.0..=7.0).contains(&level) && level.fract() == 0.0)
@@ -226,6 +305,7 @@ fn plan(s: &Session, p: &Value) -> Result<Plan> {
             PatchMode::Destination => ((dx, dy), (-dx, -dy), true),
         }
     };
+    refuse(s, p, id, sel, area, dst_shift, rendered)?;
     Ok(Plan { id, canvas, area, dst_shift, src_shift, destination, offset: (dx, dy), texture })
 }
 
@@ -285,6 +365,25 @@ fn is_hard_rect_within(sel: &Surface, bounds: Rect, limit: u64) -> bool {
         y = y1;
     }
     true
+}
+
+/// The refusal `paint.patch` with `p` would answer on the active layer, decided without changing anything: `Ok` when
+/// the patch is not refused. A Type layer is read through the pixels that rasterizing it gives (rendered here into a
+/// temporary surface when its cache is empty), so a caller that must rasterize it first can learn the refusal before
+/// it commits anything.
+pub fn check(s: &Session, p: &Value) -> Result<()> {
+    let rendered = match (s.active(), target_layer(s, p)) {
+        (Some(st), Ok(Some(id))) => match st.doc.layer(id).map(|l| &l.content) {
+            Some(LayerContent::Text(t)) if t.cache.is_none() => {
+                let mut t = t.clone();
+                photocraft_engine_core::type_cmds::refresh_at(st.doc.resolution_dpi, st.doc.pixel_format(), &mut t);
+                t.cache
+            }
+            _ => None,
+        },
+        _ => None,
+    };
+    plan_with(s, p, rendered.as_ref()).map(|_| ())
 }
 
 pub(super) fn patch(s: &mut Session, p: &Value) -> Result<Value> {
@@ -439,6 +538,10 @@ mod patch_content_aware_fill_tests;
 #[cfg(test)]
 #[path = "patch_destination_selection_tests.rs"]
 mod patch_destination_selection_tests;
+
+#[cfg(test)]
+#[path = "patch_refusal_tests.rs"]
+mod patch_refusal_tests;
 
 #[cfg(test)]
 #[path = "patch_transparent_tests.rs"]
