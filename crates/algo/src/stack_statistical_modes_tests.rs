@@ -99,6 +99,18 @@ fn one_sample_or_zero_spread_gives_zero() {
 }
 
 #[test]
+fn equal_colours_at_different_alphas_give_zero() {
+    // Compositing multiplies a colour by its alpha and divides it out again, so the same colour
+    // comes back off by a rounding error that must not become a full-scale skewness or kurtosis.
+    let noisy = [0.5_f32, 0.5 + 3.0e-8, 0.5 - 3.0e-8, 0.5 + 6.0e-8, 0.5 - 1.2e-7];
+    let layers: Vec<Vec<[f32; 4]>> = noisy.iter().enumerate().map(|(i, &c)| vec![[c, c, c, (i as f32 + 1.0) / 5.0]]).collect();
+    for mode in [Stat::Variance, Stat::StandardDeviation, Stat::Skewness, Stat::Kurtosis] {
+        let px = combine(&layers, mode, Depth::Integer)[0];
+        assert_eq!(&px[..3], &[0.0, 0.0, 0.0], "{mode:?}");
+    }
+}
+
+#[test]
 fn the_direct_modes_and_32_bit_documents_are_unchanged() {
     let mut columns = first_document();
     columns.extend(second_document());

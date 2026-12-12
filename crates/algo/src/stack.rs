@@ -209,13 +209,22 @@ fn stat(v: &mut [f32], s: Stat, scratch: &mut EntropyScratch) -> f32 {
     }
 }
 
+/// Largest spread (max − min) of samples that still counts as no spread: a quarter of a 16-bit level.
+const NO_SPREAD: f32 = 0.25 / 65535.0;
+
 /// Variance, Standard Deviation, Skewness or Kurtosis of `v` for an 8- or 16-bit document,
-/// encoded. Fewer than two samples, or samples that are all equal, give 0.
+/// encoded. Fewer than two samples, or samples with no spread, give 0.
 fn sample_moment(v: &[f32], s: Stat) -> f32 {
     let Some(&first) = v.first() else { return 0.0 };
-    // Exact equality, not a variance threshold: the mean of equal floats can round, which
-    // would turn zero spread into a tiny variance and an arbitrary skewness.
-    if v.len() < 2 || v.iter().all(|&x| x == first) {
+    if v.len() < 2 {
+        return 0.0;
+    }
+    // A spread well below one 16-bit level counts as none: the same colour at different alphas
+    // differs by compositing rounding, and a tiny variance would turn that noise into a
+    // full-scale skewness or kurtosis. A threshold on the spread (max − min), not on the
+    // variance, because the mean of equal floats can also round.
+    let (lo, hi) = v.iter().fold((first, first), |(lo, hi), &x| (lo.min(x), hi.max(x)));
+    if hi - lo < NO_SPREAD {
         return 0.0;
     }
     let n = v.len() as f32;
