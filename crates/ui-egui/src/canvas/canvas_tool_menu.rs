@@ -1804,8 +1804,7 @@ pub fn entry_enabled(app: &PhotocraftApp, menu: &CanvasToolMenu, command: &str) 
         MenuKind::Layers { .. } | MenuKind::BrushMode { .. } => return true,
         MenuKind::Tool => {}
     }
-    // #19572: these selection-menu rows stay visible in Indexed and Bitmap documents.
-    if menu.has_selection
+    let selection_menu = menu.has_selection
         && matches!(
             menu.tool,
             Tool::RectMarquee
@@ -1816,25 +1815,37 @@ pub fn entry_enabled(app: &PhotocraftApp, menu: &CanvasToolMenu, command: &str) 
                 | Tool::PolygonLasso
                 | Tool::MagneticLasso
         )
-        && app.session.active().is_some_and(|st| {
-            st.doc.selection.is_some()
-                && match st.doc.mode {
-                    ColorMode::Indexed | ColorMode::Bitmap => {
-                        matches!(
-                            command,
-                            "select.selectAndMask"
-                                | "layer.new.layerViaCopy"
-                                | "layer.new.layerViaCut"
-                                | "layer.new.layer"
-                                | "edit.contentAwareFill"
-                                | "filter.lastFilter"
-                        ) || (st.doc.mode == ColorMode::Bitmap && command == "edit.freeTransform")
-                    }
-                    _ => false,
-                }
+        && app.session.active().is_some_and(|st| st.doc.selection.is_some());
+    // #19572: these selection-menu rows stay visible in Indexed and Bitmap documents.
+    if selection_menu
+        && app.session.active().is_some_and(|st| match st.doc.mode {
+            ColorMode::Indexed | ColorMode::Bitmap => {
+                matches!(
+                    command,
+                    "select.selectAndMask"
+                        | "layer.new.layerViaCopy"
+                        | "layer.new.layerViaCut"
+                        | "layer.new.layer"
+                        | "edit.contentAwareFill"
+                        | "filter.lastFilter"
+                ) || (st.doc.mode == ColorMode::Bitmap && command == "edit.freeTransform")
+            }
+            _ => false,
         })
     {
         return false;
+    }
+    // #19571: the selection menu greys rows by the active layer's state; Last Filter follows the
+    // rule of the filter it repeats, which is what it runs.
+    if selection_menu {
+        if command == "filter.lastFilter"
+            && let Some((filter, _)) = photocraft_engine::filters::last_filter(&app.session)
+        {
+            return crate::menus::is_enabled(app, &filter) && !crate::enable_rules::selection_menu_layer_blocks(app, &filter);
+        }
+        if crate::enable_rules::selection_menu_layer_blocks(app, command) {
+            return false;
+        }
     }
     if is_eyedropper(menu) {
         return eyedropper_size(command).is_some() || (matches!(command, EYEDROPPER_COPY_HTML | EYEDROPPER_COPY_HEX) && menu.color.is_some());
