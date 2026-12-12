@@ -117,6 +117,10 @@ fn parse_value(v: &Value) -> Option<VarValue> {
 }
 
 /// Mutate the document's variables without a history step (config, not a canvas edit).
+///
+/// Like `with_timeline`, this replaces the document directly instead of going through
+/// `Session::edit_with`, so no edit observer sees it. The live-session adapter's v1 excludes
+/// variable configuration for that reason; wiring it in needs its own seam.
 fn set_vars(s: &mut Session, f: impl FnOnce(&mut Variables)) -> Result<()> {
     let st = s.active_mut().ok_or(EngineError::NoDocument)?;
     let mut doc = (*st.doc).clone();

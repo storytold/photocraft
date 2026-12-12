@@ -6802,6 +6802,23 @@ dependencies = [
 ]
 
 [[package]]
+name = "photocraft-collab-adapter"
+version = "0.23.1"
+dependencies = [
+ "js-sys",
+ "photocraft-color",
+ "photocraft-doc",
+ "photocraft-geom",
+ "photocraft-raster",
+ "ruzstd",
+ "serde",
+ "serde_json",
+ "wasm-bindgen",
+ "wasm-bindgen-futures",
+ "web-sys",
+]
+
+[[package]]
 name = "photocraft-color"
 version = "0.24.6"
 dependencies = [
@@ -7057,6 +7074,7 @@ dependencies = [
  "lopdf",
  "miniz_oxide 0.9.1",
  "photocraft-algo",
+ "photocraft-collab-adapter",
  "photocraft-color",
  "photocraft-compose",
  "photocraft-doc",

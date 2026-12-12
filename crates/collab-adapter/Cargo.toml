@@ -1,0 +1,37 @@
+[package]
+name = "photocraft-collab-adapter"
+description = "Tile, property and structural deltas and per-actor inverse undo between a PhotoCraft document and the RFC-0020 live-session contract"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+
+[lints]
+workspace = true
+
+[dependencies]
+photocraft-color = { workspace = true }
+photocraft-doc = { workspace = true }
+photocraft-geom = { workspace = true }
+photocraft-raster = { workspace = true }
+# Pure-Rust zstd (the `.pcraft` tile codec's dependency family): encodes a stroke's patch and
+# builds for wasm32 without a C toolchain.
+ruzstd = "0.9.1"
+# The transport envelope. The document half already carries serde on `LayerId`, `Locks` and the
+# colour enums; the wire reuses those and keeps the tile payload in the zstd frame.
+serde = { workspace = true }
+serde_json = { workspace = true }
+
+[dev-dependencies]
+ruzstd = "0.9.1"
+
+# The browser profile's data plane is the same crate on wasm32: `web-sys` owns the socket, and
+# the callbacks feed the `BrowserSocket` the replica reads. Target-gated, so a native build and
+# the test run never see them; `cargo xtask wasm` compiles this half.
+[target.'cfg(target_arch = "wasm32")'.dependencies]
+js-sys = "0.3"
+wasm-bindgen = "0.2"
+web-sys = { version = "0.3", features = ["BinaryType", "CloseEvent", "Document", "Element", "Event", "HtmlElement", "Location", "MessageEvent", "WebSocket", "Window"] }
+
+# The example drives the frame loop from a browser task; the library itself never spawns one.
+[target.'cfg(target_arch = "wasm32")'.dev-dependencies]
+wasm-bindgen-futures = "0.4"
