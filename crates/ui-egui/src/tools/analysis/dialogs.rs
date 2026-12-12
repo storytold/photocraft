@@ -63,6 +63,7 @@ pub(crate) fn open(app: &mut PhotocraftApp, kind: Kind) -> Result<DialogId, Stri
     let no_document = || tl!("No document is open.").to_owned();
     let mut fields = DialogFields::new();
     let mut captured = Value::Null;
+    let mut scale_pixel_limit = MAX_PIXEL_LENGTH;
     match kind {
         Kind::Scale => {
             let id = scale_id();
@@ -71,7 +72,8 @@ pub(crate) fn open(app: &mut PhotocraftApp, kind: Kind) -> Result<DialogId, Stri
             }
             let doc = app.session.active().ok_or_else(no_document)?.doc.clone();
             let previous = crate::tool_memory::selected(app);
-            captured = json!({"document": doc.id.0, "previousTool": previous});
+            captured = json!({"document": doc.id.0, "previousTool": previous, "logicalLength": doc.measurement.scale.logical_length});
+            scale_pixel_limit = pixel_length_limit(doc.size.width, doc.size.height);
             let ctx = app.ctx().clone();
             crate::canvas::tools::cancel_document_gesture(app, &ctx, doc.id);
             app.ui.spring = None;
@@ -99,7 +101,7 @@ pub(crate) fn open(app: &mut PhotocraftApp, kind: Kind) -> Result<DialogId, Stri
         }
     }
     let scale_canvas = app.session.active_index().filter(|_| kind == Kind::Scale).map(|index| CanvasHost::primary(app, index).canvas_id());
-    Ok(params::open_param(app, kind.command(), fields, captured, move |f: &mut DialogFields| form(kind, f, scale_canvas)))
+    Ok(params::open_param(app, kind.command(), fields, captured, move |f: &mut DialogFields| form(kind, f, scale_canvas, scale_pixel_limit)))
 }
 
 fn scale_id() -> DialogId {
@@ -174,9 +176,14 @@ pub(crate) fn command(kind: Kind, f: &DialogFields) -> Option<(&'static str, Val
 /// OK: runs the dialog's command; an engine refusal goes to the status line.
 pub(crate) fn run(app: &mut PhotocraftApp, ctx: &egui::Context, result: ParamResult) {
     let Some(kind) = Kind::of(&result.key) else { return };
-    let Some((id, values)) = command(kind, &result.fields) else { return };
+    let Some((id, mut values)) = command(kind, &result.fields) else { return };
     let outcome = if kind == Kind::Scale {
         let captured = params::captured(app, id);
+        // Formatting already shows four places. Normalize only a changed dialog value at OK; opening an older,
+        // more precise scale must not rewrite it, and direct engine commands retain their existing precision.
+        if let Some(length) = result.fields.number("logicalLength") {
+            values["logicalLength"] = json!(committed_logical_length(length, captured.get("logicalLength").and_then(Value::as_f64)));
+        }
         finish_scale(app, ctx, &captured);
         match document(&captured) {
             Some(doc) => app.with_document(doc, |app| app.run(id, values)),
@@ -197,6 +204,21 @@ pub(crate) fn run(app: &mut PhotocraftApp, ctx: &egui::Context, result: ParamRes
 const READOUT_CHARS: usize = 46;
 
 pub(super) const MAX_PIXEL_LENGTH: f64 = 1e7;
+
+/// Widen before squaring so even the largest document dimensions have an exact, non-overflowing diagonal floor.
+fn pixel_length_limit(width: u32, height: u32) -> f64 {
+    let (width, height) = (u128::from(width), u128::from(height));
+    (width * width + height * height).isqrt().max(1) as f64
+}
+
+fn committed_logical_length(length: f64, previous: Option<f64>) -> f64 {
+    if previous == Some(length) || !(0.0001..=10000.0).contains(&length) {
+        length
+    } else {
+        // Commit the same four-place spelling as the readout, including half-even ties (0.03125 → 0.0312).
+        format!("{length:.4}").parse().unwrap_or(length)
+    }
+}
 
 /// The Measurement Scale readout: `<px> pixel(s) = <length, 4 decimals> <units>`, with `decimal` as the decimal mark,
 /// as the reference shows it while the values are typed (#17414). The Default preset reads 1 pixel(s) = 1 pixels.
@@ -230,16 +252,23 @@ fn options(pairs: &[(&str, &str)]) -> Vec<(String, Label)> {
 }
 
 /// The dialog of `kind` over `fields`.
-fn form(kind: Kind, fields: &mut DialogFields, scale_canvas: Option<egui::Id>) -> ParamDialog<'_> {
+fn form(kind: Kind, fields: &mut DialogFields, scale_canvas: Option<egui::Id>, scale_pixel_limit: f64) -> ParamDialog<'_> {
     let key = kind.command();
     let dialog = match kind {
         Kind::Scale => {
             let rows = vec![
                 Param::new("preset", tl!("Presets:"), ParamKind::choice(options(&[("custom", tl!("Custom"))]), Some("custom".into()))).not_remembered(),
                 // The dialog opens on its first text-entry field and selects its value.
-                Param::new("pixelLength", tl!("Pixel Length:"), ParamKind::number(Some(0.001), Some(MAX_PIXEL_LENGTH), 1.0, 1.0, 4)).not_remembered(),
-                Param::new("logicalLength", tl!("Logical Length:"), ParamKind::number(Some(0.0001), Some(1e7), 1.0, 1.0, 4)).not_remembered(),
-                Param::new("units", tl!("Logical Units:"), ParamKind::text("pixels")).not_remembered(),
+                Param::new("pixelLength", tl!("Pixel Length:"), ParamKind::number(Some(1.0), Some(scale_pixel_limit), 1.0, 1.0, 0))
+                    .whole_only()
+                    .numeric_only()
+                    .clamp_display()
+                    .not_remembered(),
+                Param::new("logicalLength", tl!("Logical Length:"), ParamKind::number(Some(0.0001), Some(10000.0), 1.0, 1.0, 4))
+                    .numeric_only()
+                    .alert_decimals(4)
+                    .not_remembered(),
+                Param::new("units", tl!("Logical Units:"), ParamKind::text("pixels")).max_chars(64).not_remembered(),
             ];
             // Blank units leave OK off, so the dialog stays open with the values typed so far (#17413).
             let has_units = fields.text("units").is_some_and(|units| !units.trim().is_empty());
@@ -333,3 +362,11 @@ mod scale_dialog_open_tests;
 #[cfg(test)]
 #[path = "scale_empty_units_tests.rs"]
 mod scale_empty_units_tests;
+
+#[cfg(test)]
+#[path = "scale_field_ranges_tests.rs"]
+mod scale_field_ranges_tests;
+
+#[cfg(test)]
+#[path = "scale_numeric_followup_tests.rs"]
+mod scale_numeric_followup_tests;
