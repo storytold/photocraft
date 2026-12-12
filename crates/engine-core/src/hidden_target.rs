@@ -21,6 +21,9 @@ pub const ART_HISTORY_HIDDEN: &str = "Could not use the art history brush becaus
 pub const ART_HISTORY_BITS16: &str =
     "Could not use the art history brush because it does not work with 16 bit per channel images (convert image to 8 bit per channel to edit).";
 
+/// The Patch tool's own alert text (#12120).
+pub const PATCH_HIDDEN: &str = "Could not use the patch tool because the target layer is hidden.";
+
 /// The Background Eraser's layer alert (#18095).
 pub const BACKGROUND_ERASER_HIDDEN: &str = "Could not use the background eraser because the target layer is hidden.";
 
@@ -153,6 +156,8 @@ pub fn refusal(s: &Session, id: &str, params: &Value) -> Option<&'static str> {
             }
         }
         "paint.backgroundEraser" if background_eraser_hidden_is_measured(&st.doc, layer, target) => BACKGROUND_ERASER_HIDDEN,
+        // Measured on a layer's pixels.
+        "paint.patch" if target == Target::Pixels => PATCH_HIDDEN,
         _ => HIDDEN,
     })
 }
