@@ -400,8 +400,14 @@ pub(crate) fn params(app: &mut PhotocraftApp, command: &str, spec: &str) -> Vec<
             if command == SCALE_EFFECTS && p.key == "scale" {
                 return scale_effects_row(p);
             }
+            // Unsharp Mask uses tenths of a pixel, including the 0.1 px minimum. A plain "px" label instead of
+            // the pixel unit kind keeps the field at the default precision, so it shows what the preview and
+            // Apply use: the pixel kind would show whole pixels.
+            let tenths = command == "filter.sharpen.unsharpMask" && p.key == "radius";
             if let ParamKind::Range { max, .. } = p.kind {
-                if is_pixel_param_of(command, &p.key) {
+                if tenths {
+                    p = p.decimals(1).unit_label(Label::from(tl!("px")));
+                } else if is_pixel_param_of(command, &p.key) {
                     p = p.unit(UnitKind::Pixels);
                 } else if p.key == "angle" {
                     p = p.unit(UnitKind::Degrees);
