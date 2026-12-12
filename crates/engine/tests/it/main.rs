@@ -235,6 +235,7 @@ mod vector_in_type_vertical_history_name;
 mod vector_paste_options;
 mod video_blank_layer_history_name;
 mod wand_transparent_copy;
+mod whole_canvas_limits;
 mod working_rgb_profile;
 mod xmp_charref;
 
