@@ -131,6 +131,10 @@ pub fn placed_puppet_params<'a>(command: &str, params: &'a Value, sm: &photocraf
     std::borrow::Cow::Owned(p)
 }
 
+/// Most planes one Perspective Warp takes: the count PSD smart-filter import and recorded
+/// actions accept, so a stored filter that opened keeps rendering.
+pub const MAX_PLANES: usize = photocraft_io::smart_map::MAX_PERSPECTIVE_WARP_PLANES;
+
 /// Perspective Warp params (planes, after the optional straighten).
 pub fn perspective_params(cmd: &str, p: &Value) -> Result<Vec<Plane>> {
     let mut planes: Vec<Plane> = match p.get("planes") {
@@ -139,6 +143,11 @@ pub fn perspective_params(cmd: &str, p: &Value) -> Result<Vec<Plane>> {
     };
     if planes.is_empty() {
         return Err(bad(cmd, "`planes` is empty"));
+    }
+    // Before the map is built: corner grouping and shared-edge discovery compare every plane
+    // with every other, so a long list stalls the command thread before any pixel work.
+    if planes.len() > MAX_PLANES {
+        return Err(bad(cmd, format!("too many planes (max {MAX_PLANES})")));
     }
     if planes.iter().any(|q| q.src.iter().chain(&q.dst).flatten().any(|v| !v.is_finite())) {
         return Err(bad(cmd, "plane corners must be finite"));
