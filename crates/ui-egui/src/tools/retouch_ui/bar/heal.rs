@@ -79,6 +79,9 @@ fn first(a: Option<RangeAlert>, b: Option<RangeAlert>) -> Option<RangeAlert> {
 /// Remove's options. The apply and cancel pair belongs to the bar's pending strip.
 pub(super) fn remove(ui: &mut egui::Ui, app: &mut PhotocraftApp) -> Option<RangeAlert> {
     let composite = crate::canvas::paint_target(app).as_str() == Some("pixels");
+    // While strokes wait for the bar's answer the box cannot be switched (#12545); the other two
+    // boxes keep today's behaviour.
+    let waiting = super::strokes_wait(app);
     // Add to / Subtract from brushed area first, right after the tool preset picker, as the
     // reference's pair of brush icons (#12543). The segment's words are its hover tooltip and its
     // accessible name; Add is picked by default and after Reset Tool.
@@ -92,7 +95,7 @@ pub(super) fn remove(ui: &mut egui::Ui, app: &mut PhotocraftApp) -> Option<Range
     let (sample_all, after_each, new_layer) = bind_tracked!(app.ui.tool_options => sample_all.remove, remove_after_each_stroke, remove_new_layer);
     // The reference's options bar, in its order and words (#12546).
     check(ui, tl!("Sample all layers"), sample_all, true, Some(tl!("Sample content from all visible layers")));
-    check(ui, tl!("Remove after each stroke"), after_each, true, Some(tl!("Remove area after a single stroke")));
+    check(ui, tl!("Remove after each stroke"), after_each, !waiting, Some(tl!("Remove area after a single stroke")));
     check(ui, tl!("Create new layer"), new_layer, composite, Some(tl!("Create new layer with results")));
     Divider::vertical().show(ui);
     overlay_gear(app, ui)

@@ -1168,3 +1168,7 @@ mod history_brush_mask_channel_alert_tests;
 #[cfg(test)]
 #[path = "remove_generative_mode_tests.rs"]
 mod remove_generative_mode_tests;
+
+#[cfg(test)]
+#[path = "remove_pending_controls_tests.rs"]
+mod remove_pending_controls_tests;

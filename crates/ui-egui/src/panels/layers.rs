@@ -78,7 +78,12 @@ pub(super) fn layers(app: &mut PhotocraftApp, ui: &mut egui::Ui) {
     if let Some(id) = app.layers_rename {
         panel = panel.start_rename(id);
     }
-    let out = panel.show(ui);
+    // Waiting Remove strokes hold the tool in their own state: the panel runs in a disabled scope,
+    // so it is drawn greyed and takes no pick of the active layer until the bar's Apply or Reset
+    // all strokes answers them (#12545). `panel`'s version in `region_versions` holds this state,
+    // or the memoized body would replay the other look.
+    let waiting = crate::retouch_ui::bar::strokes_wait(app);
+    let out = with_env(ui, |set| set.enabled = Some(!waiting), |ui| panel.show(ui));
     // A press in the panel marks the key focus it gives the rows as a click's; the mark lasts while the rows keep the
     // focus, and goes once they lose it with the pointer at rest (Tab elsewhere, a click on another panel).
     let panel = ui.max_rect();
