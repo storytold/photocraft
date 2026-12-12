@@ -350,8 +350,8 @@ fn saving_a_psd_that_keeps_its_manifest_store_says_it_could_not_be_updated() {
     assert!(r.warnings.iter().any(|w| w == photocraft_io::CONTENT_CREDENTIALS_NOT_ATTACHED), "{:?}", r.warnings);
 }
 
-/// A `CAI ` block in the form Photoshop writes it, as craft-psd's TIFF transcoder and ag-psd read it: a 32-bit version
-/// (3), then a versioned descriptor, here holding the manifest store as raw data (`tdta`), then 8 zero bytes.
+/// A `CAI ` block in the descriptor form, the layout craft-psd's TIFF transcoder and ag-psd read: a 32-bit version (3),
+/// then a versioned descriptor, here holding the manifest store as raw data (`tdta`), then 8 zero bytes.
 fn descriptor_block() -> Vec<u8> {
     use craft_psd::descriptor::{Descriptor, Value, VersionedDescriptor};
     let descriptor = Descriptor::new("null").with("enab", Value::Boolean(true)).with("c2pa", Value::RawData(manifest_store(64)));

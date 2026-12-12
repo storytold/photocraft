@@ -46,9 +46,14 @@ pub(crate) fn layer_data_order() -> ByteOrder {
 }
 
 /// Whether the global block `(signature, key, data)` of a document stays in a layered TIFF's layer data written in
-/// `order`. The block goes through the same craft-psd transcoder as the whole section does: it converts a block whose
-/// layout it reads, keeps one kept as stored from a little-endian TIFF as it was, and drops one it can't read.
+/// `order`. Big-endian layer data is the model's own order, which the craft-psd writer keeps as it is, so every block
+/// stays. For little-endian data the block goes through the same craft-psd transcoder as the whole section does: it
+/// converts a block whose layout it reads, keeps one kept as stored from a little-endian TIFF as it was, and drops one
+/// it can't read.
 pub(crate) fn global_block_survives(signature: [u8; 4], key: [u8; 4], data: &[u8], order: ByteOrder) -> bool {
+    if order == ByteOrder::Big {
+        return true;
+    }
     let Ok(len) = u32::try_from(data.len()) else { return false };
     let mut block = Vec::new();
     if block.try_reserve_exact(data.len().saturating_add(12)).is_err() {
@@ -1422,5 +1427,16 @@ mod tests {
         }
         assert!(!decoded.load(Ordering::SeqCst), "the composite must not be decoded after the post-gate refusal");
         handle.join().expect("worker thread");
+    }
+
+    /// Big-endian layer data is the model's own order, which the craft-psd writer keeps as it is without parsing a
+    /// block: any `CAI ` block stays, even one the transcoder can't read (here the store after an 8-byte header), which
+    /// little-endian layer data drops.
+    #[test]
+    fn a_global_block_stays_as_it_is_in_big_endian_layer_data() {
+        use craft_psd::tiff::ByteOrder;
+        let unreadable = [vec![0, 0, 0, 3, 0, 0, 0, 0], b"c2pa manifest store".to_vec()].concat();
+        assert!(super::global_block_survives(*b"8BIM", *b"CAI ", &unreadable, ByteOrder::Big));
+        assert!(!super::global_block_survives(*b"8BIM", *b"CAI ", &unreadable, ByteOrder::Little));
     }
 }
