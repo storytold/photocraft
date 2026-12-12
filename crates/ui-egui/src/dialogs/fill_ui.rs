@@ -52,6 +52,21 @@ fn opening_contents(app: &PhotocraftApp) -> &'static str {
     if has_selection(app) { DEFAULT_CONTENTS } else { NO_SELECTION_CONTENTS }
 }
 
+/// Marks the Fill that Delete / Backspace opens with a selection on the Background (#18438).
+fn delete_key_id() -> egui::Id {
+    egui::Id::unique("photocraft.fill.deleteKeyBackground")
+}
+
+/// Runs `f`, which opens Fill for Delete / Backspace with a selection on the Background (#18438): that Fill starts on
+/// Content-Aware, Color Adaptation on, Normal, 100 % and Preserve Transparency off, whatever an earlier Fill
+/// remembered, and doesn't remember its own values. Edit › Fill and its other keys are unchanged.
+pub(crate) fn opened_by_delete_key<R>(ctx: &egui::Context, f: impl FnOnce() -> R) -> R {
+    ctx.data_mut(|d| d.insert_temp(delete_key_id(), true));
+    let r = f();
+    ctx.data_mut(|d| d.remove::<bool>(delete_key_id()));
+    r
+}
+
 /// `#rrggbb` of an sRGB colour: the form the engine's colour params take.
 pub(crate) fn hex(c: [f32; 3]) -> String {
     let b = |v: f32| (v.clamp(0.0, 1.0) * 255.0).round() as u8;
@@ -83,7 +98,10 @@ fn quick_mask_greyed_keys() -> impl Iterator<Item = String> {
 fn rows(app: &PhotocraftApp, first_pattern: Option<String>, preserve: Option<bool>) -> Vec<Param> {
     let quick_mask = quick_mask(app);
     let contents = CONTENTS.iter().map(|(k, l)| (k.to_string(), Label::from(tl!(l)))).collect();
-    let mut contents = Param::new("contents", tl!("Contents:"), ParamKind::choice(contents, Some(opening_contents(app).into())));
+    // Three groups, as in the reference: the colours, then Content-Aware, Pattern and History, then Black, 50% Gray and
+    // White, each below a separator (#14643). The indexes are positions in `CONTENTS`.
+    let mut contents =
+        Param::new("contents", tl!("Contents:"), ParamKind::choice(contents, Some(opening_contents(app).into()))).separated_at(3).separated_at(6);
     // Content-Aware fills a selection from around it: without one it is listed greyed, as in the reference (#17462).
     // History is greyed whenever `edit.fill` would refuse its source, by the engine's own check (#17464). On the Quick
     // Mask channel the fill from surroundings and History are greyed too (#17488). Indexed Color and Bitmap documents
@@ -166,6 +184,7 @@ pub fn open(app: &mut PhotocraftApp) -> DialogId {
     let inks = crate::color_picker_ui::ink_value(craft::theme::Srgba::rgb(r, g, b), app.session.tools.picked_role_cmyk(0));
     let mut reset = defaults([r, g, b], first, app.session.tools.picked_role_cmyk(0), preserve);
     reset.set("contents", opening_contents(app));
+    let delete_key = app.ctx().data(|d| d.get_temp::<bool>(delete_key_id())).unwrap_or(false);
     let mut fields = opening_fields(app.ctx(), COMMAND);
     // The picker starts on the remembered fill colour, which the dialog keeps over this one; the foreground until then.
     fields.set("color", FieldValue::Color([r, g, b]));
@@ -174,6 +193,19 @@ pub fn open(app: &mut PhotocraftApp) -> DialogId {
     fields.set(crate::color_picker_ui::ink_field("color"), remembered_inks.unwrap_or(inks));
     remembered_color(app, &mut fields);
     let title = Label::from(tl!("Fill"));
+    if delete_key {
+        fields.set("contents", "contentAware");
+        fields.set("colorAdaptation", true);
+        fields.set("mode", BlendMode::Normal.key().to_string());
+        fields.set("opacity", 100.0);
+        fields.set("preserveTransparency", preserve.unwrap_or(false));
+        return crate::dialogs::params::open_param_unsaved(app, COMMAND, fields, held, move |fields| {
+            ParamDialog::new(COMMAND, title.clone(), rows.clone())
+                .values(Bind::bound(fields))
+                .reset_to(reset.clone())
+                .patterns(crate::panels::preset_browser::pattern_source(patterns.clone()))
+        });
+    }
     open_param(app, COMMAND, fields, held, move |fields| {
         ParamDialog::new(COMMAND, title.clone(), rows.clone())
             .values(Bind::bound(fields))
@@ -332,6 +364,8 @@ mod fill_history_greyed_tests;
 mod fill_quick_mask_greyed_tests;
 #[cfg(test)]
 mod fill_threshold_mode_tests;
+#[cfg(test)]
+mod list_separators_tests;
 #[cfg(test)]
 mod no_selection_fallback_tests;
 #[cfg(test)]
