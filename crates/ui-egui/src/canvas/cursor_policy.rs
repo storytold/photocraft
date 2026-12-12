@@ -156,16 +156,17 @@ pub(crate) fn alt_eyedropper(tool: Tool) -> bool {
 
 /// Shape tools whose Alt Eyedropper also updates the tool's Fill.
 pub(super) fn shape_alt_sets_fill(tool: Tool) -> bool {
-    matches!(tool, Tool::Triangle | Tool::CustomShape | Tool::Rectangle | Tool::EllipseShape | Tool::Polygon | Tool::Star)
+    matches!(tool, Tool::Triangle | Tool::CustomShape | Tool::Rectangle | Tool::EllipseShape | Tool::Polygon | Tool::Star | Tool::Line)
 }
 
 /// Whether an Alt press samples the foreground and Fill for a shape tool. Sampling requires Shape
 /// mode, no active shape layer, and a sampleable pixel. The Star keeps Shift+Alt for drawing a
-/// constrained shape from the centre. Control+Alt is excluded, as in [`alt_samples`].
+/// constrained shape from the centre; the Line tool's Shift+Alt was not measured and keeps drawing (#13245).
+/// Control+Alt is excluded, as in [`alt_samples`].
 pub(crate) fn shape_alt_samples(app: &mut PhotocraftApp, mods: Mods, x: f64, y: f64) -> bool {
     mods.alt
         && !mods.ctrl
-        && (!mods.shift || app.ui.tool != Tool::Star)
+        && (!mods.shift || !matches!(app.ui.tool, Tool::Star | Tool::Line))
         && shape_alt_sets_fill(app.ui.tool)
         && app.ui.tool_options.shape_mode == craft::draw::ui::VectorMode::Shape
         && crate::vector_ui::active_shape_path(app).is_none()
@@ -470,3 +471,7 @@ mod history_brush_source_cursor_tests;
 #[cfg(test)]
 #[path = "caps_lock_other_cursors_tests.rs"]
 mod caps_lock_other_cursors_tests;
+
+#[cfg(test)]
+#[path = "line_alt_eyedropper_tests.rs"]
+mod line_alt_eyedropper_tests;
