@@ -1128,6 +1128,26 @@ fn resize_to_fit_applies_when_a_raw_opens_with_or_without_the_dialog() {
     assert_eq!(long_side(&app), (48, true));
 }
 
+/// A Resize to Fit size the resize refuses (past the resample budget) is reported, and the bit depth and
+/// Open as Smart Object still apply: they do not depend on the size.
+#[test]
+fn a_refused_resize_to_fit_still_converts_the_bit_depth_and_smart_object() {
+    let (mut app, dng) = raw_app();
+    app.run(
+        "prefs.set",
+        json!({"values": {"rawDefaults.resizeToFit": true, "rawDefaults.resizeMode": "longSide", "rawDefaults.resizeHeight": 65000.0,
+            "rawDefaults.bitDepth": "8", "rawDefaults.openAsSmartObject": true, "rawDefaults.openInCameraRaw": false}}),
+    )
+    .unwrap();
+    app.open_bytes("IMG_0030.dng", &dng).unwrap();
+    let st = app.session.active().unwrap();
+    assert!(st.doc.size.width.max(st.doc.size.height) < 65000, "the refused resize leaves the size alone");
+    assert_eq!(st.doc.depth, photocraft_color::SampleType::U8, "Bit depth 8 still applies");
+    let layer = st.doc.layer(st.active_layer.unwrap()).unwrap();
+    assert!(matches!(layer.content, photocraft_doc::LayerContent::Smart(_)), "Open as Smart Object still applies");
+    assert!(app.ui.notices.iter().any(|n| n.tone == craft::theme::variant::Tone::Bad && n.title.contains("IMG_0030")), "the refusal is reported");
+}
+
 type Written = std::sync::Arc<std::sync::Mutex<Vec<(String, Vec<u8>)>>>;
 
 /// A sidecar as Lightroom Classic leaves one beside a raw: its own toolkit, a crop, a rating

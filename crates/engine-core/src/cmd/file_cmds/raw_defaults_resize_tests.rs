@@ -108,3 +108,20 @@ fn saved_settings_without_resize_to_fit_load_with_it_off() {
     assert!(!defaults.resize_to_fit);
     assert_eq!(defaults.resized(6000, 4000), None);
 }
+
+#[test]
+fn a_refused_resize_still_converts_the_bit_depth_and_smart_object_and_is_reported() {
+    let mut s: Session = crate::session();
+    s.execute("edit.colorSettings", json!({"askOnMismatch": false, "askOnMissing": false})).unwrap();
+    let mut defaults = fit(RawResize::LongSide, 0.0, 65000.0);
+    defaults.bit_depth = crate::prefs::RawDepth::Eight;
+    defaults.open_as_smart_object = true;
+    s.batch_raw_open = Some(defaults);
+    let error = file_cmds::open_bytes_as(&mut s, "IMG_0001.dng", &raw(), None, None).unwrap_err();
+    assert!(error.to_string().contains("megapixels"), "the resize refusal is still the error: {error}");
+    let st = s.active().unwrap();
+    assert!(st.doc.size.width.max(st.doc.size.height) < 65000, "the refused resize leaves the size alone");
+    assert_eq!(st.doc.depth, photocraft_color::SampleType::U8, "Bit depth 8 still applies");
+    let layer = st.doc.layer(st.active_layer.unwrap()).unwrap();
+    assert!(matches!(layer.content, photocraft_doc::LayerContent::Smart(_)), "Open as Smart Object still applies");
+}

@@ -188,13 +188,16 @@ pub(super) fn finish(s: &mut Session, settings: CameraRaw) -> Result<Option<&'st
         s.execute("filter.cameraRaw", Value::Object(params))?;
     }
     let notice = apply_raw_color_space(s, &defaults.color_space)?;
-    apply_raw_resize(s, &defaults)?;
+    // A refused resize is the error of the open, but the bit depth and Smart Object do not depend on the
+    // size, so they still apply, as in the interactive open.
+    let resized = apply_raw_resize(s, &defaults);
     if defaults.bit_depth == crate::prefs::RawDepth::Eight {
         s.execute("image.mode.bits8", json!({}))?;
     }
     if defaults.open_as_smart_object {
         s.execute("layer.smartObjects.convertToSmartObject", json!({}))?;
     }
+    resized?;
     Ok(notice)
 }
 
