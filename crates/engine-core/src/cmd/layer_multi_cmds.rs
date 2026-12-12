@@ -49,7 +49,10 @@ fn two_plus(s: &Session) -> std::result::Result<(), String> {
 }
 fn can_align(s: &Session) -> std::result::Result<(), String> {
     let d = doc_state(s)?;
-    match d.selected_layers().len() {
+    let sel = d.selected_layers();
+    // One layer plus a linked partner counts as two layers (#18445).
+    let effective = moves::with_links(d.doc.as_ref(), sel).len();
+    match effective {
         0 => Err("no layer selected".into()),
         // Photoshop aligns to an active selection however many layers are selected; without one,
         // a single layer aligns to the canvas and 2+ align to each other. A selected layer with
