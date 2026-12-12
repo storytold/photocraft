@@ -257,7 +257,10 @@ fn quick_export_of_several_layers_writes_one_rgba_png_each() {
     app.run("select.allLayers", json!({})).unwrap();
     let ctx = egui::Context::default();
     menus::invoke(&mut app, &ctx, "layer.quickExportAsPng", Value::Null).unwrap();
-    answer(&files, "layers.png");
+    // Several layers ask for a folder and write one new file per layer into it.
+    app.services.write_new = app.services.write.take();
+    let dir = tempfile::tempdir().unwrap();
+    answer(&files, &dir.path().to_string_lossy());
     app.poll_file_dialog();
     assert_eq!(written.borrow().len(), 2, "one file per selected layer");
     for (path, bytes) in written.borrow().iter() {
