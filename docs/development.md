@@ -183,6 +183,8 @@ On Windows and Linux the first PhotoCraft holds an exclusive lock on `instance.l
 
 On Linux, on a machine with several GPUs (say an eGPU, a discrete laptop GPU and an iGPU), `auto` takes the first discrete adapter the driver lists; choose another in Preferences › Performance › Advanced › GPU adapter (`performance.gpuAdapter`, Linux; a case-insensitive piece of the adapter's name, empty is automatic), or for one launch with `PHOTOCRAFT_GPU_ADAPTER=nvidia`. An adapter that is missing or can't present to the window falls back to the automatic choice, with a note in System Info.
 
+For automatic Linux launches, startup first checks Vulkan adapter metadata for the NVIDIA NVK/GM108 combination associated with UI corruption. Only when that exact adapter is present does PhotoCraft ensure OpenGL is included in the backend set and take over adapter selection. Other Linux systems keep wgpu's native automatic selection and backend set. If NVK/GM108 is the preferred adapter, the fallback must be surface-compatible and a different physical GPU; the same NVIDIA device exposed through another backend is not considered safe. The configured high-performance, low-power or no-preference ordering is preserved. Explicit backend, adapter and `WGPU_BACKEND` choices are not overridden.
+
 On DX12 the shader compiler is FXC (`d3dcompiler_47.dll`, part of Windows), or a `dxcompiler.dll` placed beside `photocraft.exe`, loaded by its full path. wgpu's default looks `dxcompiler.dll` up by name, which reaches the current directory and `PATH` and loaded other programs' incompatible builds (#712).
 
 Handled windowing and app initialization errors clear this launch's startup marker, restoring any
