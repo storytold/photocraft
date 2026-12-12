@@ -30,7 +30,7 @@ pub fn faux_bold_radius(size_px: f32) -> f32 {
 /// Largest raster we produce (pixels), as a guard against absurd sizes.
 const MAX_PIXELS: u64 = 256 * 1024 * 1024;
 /// Cumulative coverage-pixel work budget across the colour passes of one render.
-const MAX_PASS_PIXELS: u64 = MAX_PIXELS * 4;
+pub(crate) const MAX_PASS_PIXELS: u64 = MAX_PIXELS * 4;
 /// Peak working bytes one rasterization may keep live. [`MAX_PIXELS`] does not bound them: the
 /// accumulator and the output surface are both `stride` deep, so a CMYK render reserves several
 /// times what a plain grey one does for the same pixels.
@@ -63,6 +63,71 @@ fn fits_tile_budget(rect: Rect, format: PixelFormat, held: u64, max_bytes: u64) 
         .and_then(|px| px.checked_mul(format.bytes_per_pixel() as u64))
         .and_then(|b| b.checked_add(held))
         .is_some_and(|b| b <= max_bytes)
+}
+
+/// Bounds the whole raster before either pass preparation or allocation.
+fn fits_pixel_budget(rect: Rect) -> bool {
+    rect.width() as u64 * rect.height() as u64 <= MAX_PIXELS
+}
+
+/// The byte budget left after the row flags, if the accumulator, coverage and output tiles fit.
+fn raster_budget(rect: Rect, format: PixelFormat, any_bold: bool) -> Option<u64> {
+    let (w, h) = (rect.width() as usize, rect.height() as usize);
+    let stride = format.channels();
+    let acc_bytes = (w as u64).checked_mul(h as u64)?.checked_mul((stride * size_of::<f32>()) as u64)?;
+    let budget = MAX_RASTER_BYTES.saturating_sub(h as u64);
+    (fits_raster_budget(w, h, stride, format.sample, any_bold, budget) && fits_tile_budget(rect, format, acc_bytes, budget)).then_some(budget)
+}
+
+/// Builds the clipped bounds of each coverage pass before allocation, charging only the
+/// area that pass draws. The renderer and redraw preflight use this same work limit.
+fn plan_color_passes(
+    layout: &TextLayout,
+    transform: &Affine,
+    warp: Option<&Warp>,
+    rect: Rect,
+    colors: &[(Color, bool, Pass)],
+    per_colour: bool,
+) -> Option<(Xform, Vec<Rect>, u64)> {
+    let xf = Xform([1.0, 0.0, 0.0, 1.0, -f64::from(rect.x0), -f64::from(rect.y0)]).mul(&Xform(transform.m));
+    let whole = Rect::new(0, 0, rect.width() as i32, rect.height() as i32);
+    let mut rects = Vec::new();
+    rects.try_reserve_exact(colors.len()).ok()?;
+    let mut pixels = 0u64;
+    for (_, _, pass) in colors {
+        let sub = if per_colour {
+            let mut bounds = Bounds::default();
+            draw(layout, &xf, &mut bounds, Some(pass), warp);
+            bounds.rect.map_or(Ok(Rect::EMPTY), rect_from_bounds).ok()?.intersect(&whole)
+        } else {
+            whole
+        };
+        if !sub.is_empty() {
+            let cost = u64::from(sub.width()).checked_mul(u64::from(sub.height()))?;
+            pixels = pixels.checked_add(cost).filter(|&total| total <= MAX_PASS_PIXELS)?;
+        }
+        rects.push(sub);
+    }
+    Some((xf, rects, pixels))
+}
+
+/// Refuses an ink rectangle or coverage plan that exceeds the renderer's limits.
+pub(crate) fn check_raster_limits(layout: &TextLayout, transform: &Affine, format: PixelFormat, warp: Option<&Warp>) -> Result<(), Rect> {
+    let rect = checked_ink_rect(layout, transform, warp)?;
+    if !fits_pixel_budget(rect) {
+        return Err(rect);
+    }
+    if !rect.is_empty() {
+        let colors = visible_color_passes(layout, warp);
+        let format = PixelFormat { alpha: true, ..format };
+        if !colors.is_empty()
+            && (raster_budget(rect, format, colors.iter().any(|(_, bold, _)| *bold)).is_none()
+                || plan_color_passes(layout, transform, warp, rect, &colors, true).is_none())
+        {
+            return Err(rect);
+        }
+    }
+    Ok(())
 }
 
 /// A zeroed buffer, or `None` when its bytes cannot be reserved.
@@ -547,20 +612,20 @@ pub fn ink_rect(layout: &TextLayout, transform: &Affine) -> Rect {
     ink_rect_warped(layout, transform, None)
 }
 
-fn rect_from_bounds([x0, y0, x1, y1]: [f64; 4]) -> Rect {
+fn rect_from_bounds([x0, y0, x1, y1]: [f64; 4]) -> Result<Rect, Rect> {
     if ![x0, y0, x1, y1].into_iter().all(f64::is_finite) {
-        return Rect::EMPTY;
+        return Err(Rect::EMPTY);
     }
 
     let min = f64::from(i32::MIN);
     let max = f64::from(i32::MAX);
     let (x0, y0, x1, y1) =
         ((x0.floor() - 1.0).clamp(min, max), (y0.floor() - 1.0).clamp(min, max), (x1.ceil() + 1.0).clamp(min, max), (y1.ceil() + 1.0).clamp(min, max));
-    if x1 <= x0 || y1 <= y0 || x1 - x0 > MAX_PIXELS as f64 || y1 - y0 > MAX_PIXELS as f64 {
-        return Rect::EMPTY;
+    let rect = Rect::new(x0 as i32, y0 as i32, x1 as i32, y1 as i32);
+    if rect.is_empty() || u64::from(rect.width()) > MAX_PIXELS || u64::from(rect.height()) > MAX_PIXELS {
+        return Err(rect);
     }
-
-    Rect::new(x0 as i32, y0 as i32, x1 as i32, y1 as i32)
+    Ok(rect)
 }
 
 /// Text-space bounds of the drawn glyph outlines and decorations, unrounded (`[x0, y0, x1, y1]`),
@@ -573,9 +638,14 @@ pub fn ink_bounds(layout: &TextLayout) -> Option<[f64; 4]> {
 
 /// [`ink_rect`] of warped text.
 pub fn ink_rect_warped(layout: &TextLayout, transform: &Affine, warp: Option<&Warp>) -> Rect {
+    checked_ink_rect(layout, transform, warp).unwrap_or(Rect::EMPTY)
+}
+
+/// Missing ink has an empty rectangle. Ink outside the supported span is a refusal.
+fn checked_ink_rect(layout: &TextLayout, transform: &Affine, warp: Option<&Warp>) -> Result<Rect, Rect> {
     let mut b = Bounds::default();
     draw(layout, &Xform(transform.m), &mut b, None, warp);
-    b.rect.map(rect_from_bounds).unwrap_or(Rect::EMPTY)
+    b.rect.map_or(Ok(Rect::EMPTY), rect_from_bounds)
 }
 
 /// Rasterizes `layout` through `transform` (text space → document pixels). The result always
@@ -586,7 +656,17 @@ pub fn rasterize(layout: &TextLayout, transform: &Affine, format: PixelFormat, a
 
 /// [`rasterize`] with the glyph outlines bent by `warp` (Type › Warp Text).
 pub fn rasterize_warped(layout: &TextLayout, transform: &Affine, format: PixelFormat, antialias: AntiAlias, warp: Option<&Warp>) -> Rendered {
-    rasterize_passes(layout, transform, format, antialias, warp, true)
+    rasterize_checked(layout, transform, format, antialias, warp).unwrap_or_else(|_| nothing(PixelFormat { alpha: true, ..format }))
+}
+
+pub(crate) fn rasterize_checked(
+    layout: &TextLayout,
+    transform: &Affine,
+    format: PixelFormat,
+    antialias: AntiAlias,
+    warp: Option<&Warp>,
+) -> Result<Rendered, Rect> {
+    rasterize_passes(layout, transform, format, antialias, warp, true, MAX_PASS_PIXELS)
 }
 
 /// [`rasterize_warped`] with every colour's coverage either confined to that colour's own ink
@@ -598,73 +678,38 @@ pub(crate) fn rasterize_passes(
     antialias: AntiAlias,
     warp: Option<&Warp>,
     per_colour: bool,
-) -> Rendered {
+    max_pass_pixels: u64,
+) -> Result<Rendered, Rect> {
     let format = PixelFormat { alpha: true, ..format };
-    let rect = ink_rect_warped(layout, transform, warp);
+    let rect = checked_ink_rect(layout, transform, warp)?;
     let (w, h) = (rect.width() as usize, rect.height() as usize);
-    let mut surface = Surface::new(format);
-    if w == 0 || h == 0 || (w as u64) * (h as u64) > MAX_PIXELS {
-        return Rendered { surface, rect: Rect::new(0, 0, 0, 0) };
+    if !fits_pixel_budget(rect) {
+        return Err(rect);
     }
     let colors = visible_color_passes(layout, warp);
-    if colors.is_empty() {
-        return Rendered { surface, rect: Rect::new(0, 0, 0, 0) };
+    if rect.is_empty() || colors.is_empty() {
+        return Ok(nothing(format));
     }
     let n = format.mode.color_channels();
     let stride = n + 1;
     let any_bold = colors.iter().any(|(_, b, _)| *b);
-    // The accumulator (f32 per sample) is live while the output tiles are allocated.
-    // u64 arithmetic: on a 32-bit target the usize product overflows before the budget check.
-    let Some(acc_bytes) = (w as u64).checked_mul(h as u64).and_then(|n| n.checked_mul((stride * size_of::<f32>()) as u64)) else {
-        return nothing(format);
-    };
-    let budget = MAX_RASTER_BYTES.saturating_sub(h as u64);
-    if !fits_raster_budget(w, h, stride, format.sample, any_bold, budget) || !fits_tile_budget(rect, format, acc_bytes, budget) {
-        return nothing(format);
-    }
+    let budget = raster_budget(rect, format, any_bold).ok_or(rect)?;
+    let (xf, pass_rects, pass_pixels) = plan_color_passes(layout, transform, warp, rect, &colors, per_colour).ok_or(rect)?;
+    let work = max_pass_pixels.checked_sub(pass_pixels).ok_or(rect)?;
     // Premultiplied accumulation.
-    let Some(mut acc) = zeroed(w * h * stride) else {
-        return nothing(format);
-    };
-    let xf = Xform([1.0, 0.0, 0.0, 1.0, -rect.x0 as f64, -rect.y0 as f64]).mul(&Xform(transform.m));
-    let whole = Rect::new(0, 0, w as i32, h as i32);
-    let mut pass_pixels = 0u64;
+    let mut acc = zeroed(w * h * stride).ok_or(rect)?;
     let mut dirty_rows = Vec::new();
-    if dirty_rows.try_reserve_exact(h).is_err() {
-        return nothing(format);
-    }
+    dirty_rows.try_reserve_exact(h).map_err(|_| rect)?;
     dirty_rows.resize(h, false);
-    for (c, _, pass) in &colors {
-        // Rasterise each colour only over its own glyphs (faux bold's thickened outlines included):
-        // a full-size pass per colour made text with many coloured runs cost colours x area
-        // (#8602). Outside its ink a colour's coverage is zero, so the result is the same.
-        let sub = if per_colour {
-            let mut b = Bounds::default();
-            draw(layout, &xf, &mut b, Some(pass), warp);
-            b.rect.map(rect_from_bounds).unwrap_or(Rect::EMPTY).intersect(&whole)
-        } else {
-            whole
-        };
+    for ((c, _, pass), sub) in colors.iter().zip(pass_rects) {
         if sub.is_empty() {
             continue;
         }
         let (sw, sh) = (sub.width() as usize, sub.height() as usize);
-        // One pass per colour: faux bold draws thickened outlines in it (`draw`).
-        let Some(cost) = (sw as u64).checked_mul(sh as u64) else {
-            return nothing(format);
-        };
-        let Some(total) = pass_pixels.checked_add(cost).filter(|&t| t <= MAX_PASS_PIXELS) else {
-            return nothing(format);
-        };
-        pass_pixels = total;
         let xf = Xform([1.0, 0.0, 0.0, 1.0, -sub.x0 as f64, -sub.y0 as f64]).mul(&xf);
-        let Some(mut cov) = Coverage::try_new(sw, sh) else {
-            return nothing(format);
-        };
+        let mut cov = Coverage::try_new(sw, sh).ok_or(rect)?;
         draw(layout, &xf, &mut cov, Some(pass), warp);
-        let Some(cov) = cov.finish() else {
-            return nothing(format);
-        };
+        let cov = cov.finish().ok_or(rect)?;
         let comps = color_in(&format, c);
         let a = c.alpha.clamp(0.0, 1.0);
         for (y, row) in cov.chunks(sw).enumerate() {
@@ -679,15 +724,14 @@ pub(crate) fn rasterize_passes(
     // Colour glyphs get what the plain passes left of both budgets: the bytes beside the
     // accumulator and the output surface ([`fits_raster_budget`]), and the pixel work.
     let deep = (w as u64).saturating_mul(h as u64).saturating_mul(stride as u64).saturating_mul(size_of::<f32>() as u64 + format.sample.bytes() as u64);
-    let limits = Limits { bytes: budget.saturating_sub(deep), work: MAX_PASS_PIXELS.saturating_sub(pass_pixels) };
-    if paint_color_glyphs(layout, &xf, warp, &format, antialias, &mut acc, (w, h), limits, &mut dirty_rows).is_none() {
-        return nothing(format);
-    }
+    let limits = Limits { bytes: budget.saturating_sub(deep), work };
+    paint_color_glyphs(layout, &xf, warp, &format, antialias, &mut acc, (w, h), limits, &mut dirty_rows).ok_or(rect)?;
     // Unpremultiply.
     unpremultiply(&mut acc, w, n, stride, format.sample, &dirty_rows);
+    let mut surface = Surface::new(format);
     surface.write_region_par(rect, &acc);
     surface.prune();
-    Rendered { surface, rect }
+    Ok(Rendered { surface, rect })
 }
 
 /// Composites one colour's coverage, covering `sub` of a `width`-pixel-wide premultiplied
@@ -883,6 +927,37 @@ mod tests {
     }
 
     #[test]
+    fn redraw_preflight_charges_clipped_color_passes() {
+        use super::{DecorationRect, MAX_PASS_PIXELS, TextLayout, check_raster_limits, ink_rect, raster_budget};
+        use photocraft_color::Color;
+        use photocraft_doc::text::CharStyle;
+        use photocraft_geom::Affine;
+
+        let styles = (0..64).map(|i| CharStyle { color: Color::rgb(i as f32 / 64.0, 0.0, 0.0), ..Default::default() }).collect();
+        let decoration = |style, x0, y0, x1, y1| DecorationRect { x0, y0, x1, y1, style };
+        let mut layout = TextLayout {
+            decorations: (0..64).flat_map(|i| [decoration(i, 0.0, 0.0, 3.0, 3.0), decoration(i, 4497.0, 4197.0, 4500.0, 4200.0)]).collect(),
+            styles,
+            ..Default::default()
+        };
+        let format = PixelFormat::RGBA8;
+        let transform = Affine::translate(250.0, -285.0);
+        let rect = ink_rect(&layout, &transform);
+        assert!(raster_budget(rect, format, false).is_some(), "only the cumulative pass budget is exceeded");
+        assert_eq!(check_raster_limits(&layout, &transform, format, None), Err(rect));
+
+        layout.decorations = (0..64)
+            .map(|i| {
+                let x = i as f32 * 71.0;
+                decoration(i, x, 0.0, x + 64.0, 4200.0)
+            })
+            .collect();
+        let rect = ink_rect(&layout, &transform);
+        assert!(u64::from(rect.width()) * u64::from(rect.height()) * 64 > MAX_PASS_PIXELS);
+        assert!(check_raster_limits(&layout, &transform, format, None).is_ok(), "disjoint colors only pay for the bands they occupy");
+    }
+
+    #[test]
     fn a_thin_rectangle_is_charged_for_the_tiles_it_crosses() {
         let format = PixelFormat::RGBA8;
         // One pixel high, 2^24 wide: 16 Mi pixels, but 65536 tiles of 256 KiB (16 GiB).
@@ -900,11 +975,11 @@ mod tests {
         let min = f64::from(i32::MIN);
         let max = f64::from(i32::MAX);
         let cases = [
-            ([min, 0.0, min + 8.0, 8.0], Rect::new(i32::MIN, -1, i32::MIN + 9, 9)),
-            ([max - 8.0, 0.0, max, 8.0], Rect::new(i32::MAX - 9, -1, i32::MAX, 9)),
-            ([-f64::MAX, 0.0, f64::MAX, 8.0], Rect::EMPTY),
-            ([0.0, 0.0, MAX_PIXELS as f64, 8.0], Rect::EMPTY),
-            ([0.25, -3.25, 10.1, 8.8], Rect::new(-1, -5, 12, 10)),
+            ([min, 0.0, min + 8.0, 8.0], Ok(Rect::new(i32::MIN, -1, i32::MIN + 9, 9))),
+            ([max - 8.0, 0.0, max, 8.0], Ok(Rect::new(i32::MAX - 9, -1, i32::MAX, 9))),
+            ([-f64::MAX, 0.0, f64::MAX, 8.0], Err(Rect::new(i32::MIN, -1, i32::MAX, 9))),
+            ([0.0, 0.0, MAX_PIXELS as f64, 8.0], Err(Rect::new(-1, -1, MAX_PIXELS as i32 + 1, 9))),
+            ([0.25, -3.25, 10.1, 8.8], Ok(Rect::new(-1, -5, 12, 10))),
         ];
 
         for (bounds, expected) in cases {
@@ -912,6 +987,29 @@ mod tests {
             assert_eq!(first, expected, "bounds: {bounds:?}");
             assert_eq!(rect_from_bounds(bounds), first, "bounds: {bounds:?}");
         }
+    }
+
+    #[test]
+    fn checked_redraw_rejects_oversized_ink_and_accepts_blank_text() {
+        use super::{DecorationRect, TextLayout, check_raster_limits, rasterize_checked};
+        use photocraft_doc::text::{AntiAlias, CharStyle};
+        use photocraft_geom::Affine;
+
+        let mut layout = TextLayout {
+            decorations: vec![DecorationRect { x0: 0.0, y0: 0.0, x1: 4.0, y1: 1.0, style: 0 }],
+            styles: vec![CharStyle::default()],
+            ..Default::default()
+        };
+        let format = PixelFormat::RGBA8;
+        let transform = Affine { m: [MAX_PIXELS as f64, 0.0, 0.0, 1.0, 0.0, 0.0] };
+        let result = check_raster_limits(&layout, &transform, format, None);
+        let refused = Rect::new(-1, -1, MAX_PIXELS as i32 * 4 + 1, 2);
+        assert_eq!(result, Err(refused));
+        assert_eq!(rasterize_checked(&layout, &transform, format, AntiAlias::Sharp, None).err(), Some(refused));
+
+        layout.decorations.clear();
+        assert_eq!(check_raster_limits(&layout, &transform, format, None), Ok(()));
+        assert!(rasterize_checked(&layout, &transform, format, AntiAlias::Sharp, None).unwrap().rect.is_empty());
     }
 
     /// #4979: the pixel cap says nothing about bytes, so the peak is admitted from the channel
