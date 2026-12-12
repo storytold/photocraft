@@ -242,3 +242,7 @@ mod actual_size_tests;
 #[cfg(test)]
 #[path = "view_show_artboard_names_tests.rs"]
 mod view_show_artboard_names_tests;
+
+#[cfg(test)]
+#[path = "view_cmds/arrange_n_up_window_count_tests.rs"]
+mod arrange_n_up_window_count_tests;
