@@ -51,6 +51,36 @@ fn strip_shell_steps(action: &mut Action) {
     (action.steps, action.disabled, action.dialogs) = (steps, disabled, dialogs);
 }
 
+/// The warnings for inputs whose result takes the output name of an earlier input's (`pic.png` and
+/// `pic.tif` saved as JPEG, `Logo.png` and `logo.tif` where the disk ignores case, or a `--naming`
+/// template without a distinguishing part). Batch keeps Photoshop's measured behaviour, the later
+/// result replaces the earlier one (docs/batch-naming.md), but says so before it starts instead of
+/// losing a result silently (#17289). Names are grouped by their lowercased file name, a cheap
+/// superset of the clashes, and each candidate pair is confirmed with the engine's
+/// `same_destination`, so case folding follows the disk the results go to.
+fn shared_target_warnings(inputs: &[photocraft_engine::file_cmds::BatchInput], targets: &[PathBuf]) -> Vec<String> {
+    let mut seen = std::collections::HashMap::<String, Vec<usize>>::new();
+    let mut warnings = Vec::new();
+    for (index, target) in targets.iter().enumerate() {
+        let key = target.file_name().map(|name| name.to_string_lossy().to_lowercase()).unwrap_or_default();
+        let earlier = seen.entry(key).or_default();
+        // The latest earlier input with the same destination is the one this result replaces.
+        let replaced =
+            earlier.iter().rev().find(|&&first| targets.get(first).is_some_and(|other| photocraft_engine::file_cmds::same_destination(other, target)));
+        if let Some(&first) = replaced {
+            let input = |i: usize| inputs.get(i).map(|input| input.path.as_str()).unwrap_or_default();
+            warnings.push(format!(
+                "{} and {} are both saved as {}: the later result replaces the earlier one; pass --naming \"{{name}}_{{serial}}.{{ext}}\" to keep both",
+                input(first),
+                input(index),
+                target.display()
+            ));
+        }
+        earlier.push(index);
+    }
+    warnings
+}
+
 pub(crate) fn batch(a: &BatchArgs, out: &mut dyn Write, err: &mut dyn Write) -> Result {
     let (in_dir, out_dir) = (a.in_dir.as_path(), a.out.as_path());
     let (actions, mut set, warnings) = load_actions_file(&a.actions, a.action.as_deref())?;
@@ -116,6 +146,7 @@ pub(crate) fn batch(a: &BatchArgs, out: &mut dyn Write, err: &mut dyn Write) -> 
             return Err(CliError::BatchOption("--error-log must not replace an input or batch output".into()));
         }
     }
+    warn_all(err, &shared_target_warnings(&inputs, &targets));
     std::fs::create_dir_all(out_dir)?;
     let mut failures = Vec::new();
     let policy = crate::gpu::GpuPolicy::from_args(&a.gpu)?;
@@ -222,6 +253,10 @@ pub(crate) fn droplet(a: &DropletArgs, out: &mut dyn Write, err: &mut dyn Write)
     }
     if errors.is_empty() { Ok(()) } else { Err(CliError::FilesFailed(errors.len())) }
 }
+
+#[cfg(test)]
+#[path = "batch_collision_tests.rs"]
+mod collision_tests;
 
 #[cfg(test)]
 mod batch_action_set_tests {
