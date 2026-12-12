@@ -174,7 +174,19 @@ fn browse(s: &mut Session, p: &Value) -> Result<Value> {
         s.recording.script_steps = 0;
     }
     s.recording.script_depth += 1;
+    // A script file run while an action records is one Browse… step naming the file (#13849): what its commands
+    // journal is no step of the action, so playback runs the file once. Recording itself stays on, so an action the
+    // script moves is still the one recorded into. A script given as text or steps keeps recording the commands it
+    // runs (#3057).
+    let file_run = (p.get("path").and_then(Value::as_str).is_some() && s.recording.target.is_some()).then(|| {
+        s.recording.script_files.push((s.journal.len(), None));
+        s.recording.script_files.len() - 1
+    });
     let results = run_steps(s, &steps);
+    // A recording the script stopped (or started over) has emptied the list.
+    if let Some(range) = file_run.and_then(|at| s.recording.script_files.get_mut(at)) {
+        range.1 = Some(s.journal.len());
+    }
     s.recording.script_depth -= 1;
     let ok = results.iter().all(|r| r.get("error").is_none());
     Ok(json!({"steps": steps.len(), "ok": ok, "results": results}))
@@ -916,3 +928,7 @@ mod contact_sheet_ranges_tests;
 #[cfg(test)]
 #[path = "automate_cmds/contact_sheet_caption_font_tests.rs"]
 mod contact_sheet_caption_font_tests;
+
+#[cfg(test)]
+#[path = "automate_cmds/browse_record_step_tests.rs"]
+mod browse_record_step_tests;
