@@ -1137,14 +1137,28 @@ fn hue_saturation_roundtrips_and_desaturates() {
     }
     let mut buf = Buffer::filled(Rect::new(0, 0, 1, 1), [0.8, 0.3, 0.1, 1.0]);
     adjust::apply(
-        &Adjustment::HueSaturation { hue: 0.0, saturation: -100.0, lightness: 0.0, colorize: false, ranges: photocraft_doc::adjust::HueRange::defaults() },
+        &Adjustment::HueSaturation {
+            hue: 0.0,
+            saturation: -100.0,
+            lightness: 0.0,
+            colorize: false,
+            ranges: photocraft_doc::adjust::HueRange::defaults(),
+            inactive: None,
+        },
         &mut buf,
     );
     let p = buf.px[0];
     assert!((p[0] - p[1]).abs() < 1e-5 && (p[1] - p[2]).abs() < 1e-5);
     let mut buf = Buffer::filled(Rect::new(0, 0, 1, 1), [1.0, 0.0, 0.0, 1.0]);
     adjust::apply(
-        &Adjustment::HueSaturation { hue: 120.0, saturation: 0.0, lightness: 0.0, colorize: false, ranges: photocraft_doc::adjust::HueRange::defaults() },
+        &Adjustment::HueSaturation {
+            hue: 120.0,
+            saturation: 0.0,
+            lightness: 0.0,
+            colorize: false,
+            ranges: photocraft_doc::adjust::HueRange::defaults(),
+            inactive: None,
+        },
         &mut buf,
     );
     assert!(close4(buf.px[0], [0.0, 1.0, 0.0, 1.0]));
@@ -1386,7 +1400,7 @@ fn only_cmyk_stacks_with_ink_adjustments_render_on_their_inks() {
 fn cmyk_hue_saturation_and_color_balance_keep_the_black_ink() {
     use photocraft_color::convert::cmyk_to_rgb;
     let ranges = photocraft_doc::adjust::HueRange::defaults();
-    let hue = Adjustment::HueSaturation { hue: 40.0, saturation: 25.0, lightness: -10.0, colorize: false, ranges: ranges.clone() };
+    let hue = Adjustment::HueSaturation { hue: 40.0, saturation: 25.0, lightness: -10.0, colorize: false, ranges: ranges.clone(), inactive: None };
     let balance =
         Adjustment::ColorBalance { shadows: [20.0, -10.0, 0.0], midtones: [-15.0, 10.0, 30.0], highlights: [0.0, 0.0, -20.0], preserve_luminosity: true };
     for adj in [hue, balance] {
@@ -1407,7 +1421,7 @@ fn cmyk_hue_saturation_and_color_balance_keep_the_black_ink() {
         assert!((0..3).all(|i| (got[i] - want[i]).abs() < 1e-3), "{}: {got:?} vs {want:?}", adj.label());
     }
     // Colorize separates its colour again (black included), so it stays on the screen colour.
-    let colorize = Adjustment::HueSaturation { hue: -160.0, saturation: 40.0, lightness: 5.0, colorize: true, ranges };
+    let colorize = Adjustment::HueSaturation { hue: -160.0, saturation: 40.0, lightness: 5.0, colorize: true, ranges, inactive: None };
     assert!(!adjust::cmy_adjustment(&colorize) && !adjust::cmyk_channel_adjustment(&colorize));
 }
 
@@ -4222,8 +4236,8 @@ fn lab_flatten_keeps_the_stored_values() {
 fn lab_stacks_with_other_layers_keep_the_rgb_compositor() {
     let lab = [0.6, 0.5, 0.5];
     assert!(native_lab::LabStack::new(&lab_stack(lab, SampleType::U8, vec![Adjustment::Invert])).is_some_and(|s| s.adjusts()));
-    let hue = Adjustment::HueSaturation { hue: 30.0, saturation: 0.0, lightness: 0.0, colorize: false, ranges: photocraft_doc::adjust::HueRange::defaults() };
-    assert!(native_lab::LabStack::new(&lab_stack(lab, SampleType::U8, vec![hue])).is_none());
+    let balance = Adjustment::ColorBalance { shadows: [0.0; 3], midtones: [20.0, 0.0, 0.0], highlights: [0.0; 3], preserve_luminosity: true };
+    assert!(native_lab::LabStack::new(&lab_stack(lab, SampleType::U8, vec![balance])).is_none());
     let mut multiply = lab_stack(lab, SampleType::U8, vec![Adjustment::Invert]);
     if let Some(l) = multiply.layers.last_mut() {
         l.blend = photocraft_color::blend::BlendMode::Multiply;

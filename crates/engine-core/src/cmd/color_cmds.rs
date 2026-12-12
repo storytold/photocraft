@@ -1397,13 +1397,13 @@ pub fn convert_mode(s: &mut Session, mode: ColorMode, p: &Value) -> Result<Value
             Ok(())
         })?;
     } else {
+        // Grayscale flattens first when asked, as the menu's Flatten answer does for a layered document (#23482).
+        let flatten = mode == ColorMode::Grayscale && crate::image_cmds::mode_change_flatten(p, "image.mode.grayscale")?;
         s.edit("Mode Change", |doc, active| {
-            if matches!(mode, ColorMode::Grayscale | ColorMode::Cmyk | ColorMode::Lab) && crate::image_cmds::has_rgb8_vibrance(doc) {
-                if mode == ColorMode::Grayscale && crate::image_cmds::mode_change_flatten(p, "image.mode.grayscale")? {
-                    flatten_for_conversion(doc, active, "image.mode.grayscale")?;
-                } else {
-                    crate::image_cmds::discard_mode_vibrance(doc, active);
-                }
+            if flatten {
+                flatten_for_conversion(doc, active, "image.mode.grayscale")?;
+            } else if matches!(mode, ColorMode::Grayscale | ColorMode::Cmyk | ColorMode::Lab) && crate::image_cmds::has_rgb8_vibrance(doc) {
+                crate::image_cmds::discard_mode_vibrance(doc, active);
             }
             convert_document_from(doc, &untagged, &dst, intent, bpc)
         })?;
