@@ -12,6 +12,8 @@ use crate::presets::PresetsExt;
 use crate::presets::presets_changed;
 use serde::{Deserialize, Serialize};
 use serde_json::{Value, json};
+use std::collections::HashMap;
+use std::sync::LazyLock;
 
 use super::{Group, Named, always, bad, edit_groups, req_str, str_param};
 use crate::commands::CommandSpec;
@@ -78,6 +80,63 @@ fn norm(t: &str) -> String {
     t.to_ascii_lowercase().replace([' ', '_', '-'], "").trim_end_matches("tool").to_string()
 }
 
+/// The order of tools measured for Sort by Tool in the reference application, which is not the
+/// toolbar's, spelled as [`norm`] spells the shell's tool ids.
+const MEASURED: &[&str] = &[
+    "healing",
+    "rectmarquee",
+    "magneticlasso",
+    "crop",
+    "paintbucket",
+    "pen",
+    "type",
+    "verticaltype",
+    "rectangle",
+    "ellipseshape",
+    "polygon",
+    "line",
+    "customshape",
+    "gradient",
+    "brush",
+    "backgrounderaser",
+];
+
+/// Where Sort by Tool puts `tool`: the measured tools first, in their order, then the rest in
+/// toolbar order ([`DEFAULT_TOOLBAR`](crate::prefs::DEFAULT_TOOLBAR)), then a tool the toolbar
+/// doesn't have.
+fn rank(tool: &str) -> usize {
+    static RANKS: LazyLock<HashMap<String, usize>> = LazyLock::new(|| {
+        let mut ranks: HashMap<String, usize> = MEASURED.iter().enumerate().map(|(at, t)| (t.to_string(), at)).collect();
+        let rest = crate::prefs::DEFAULT_TOOLBAR.iter().flat_map(|group| group.iter()).map(|t| norm(t)).filter(|t| !MEASURED.contains(&t.as_str()));
+        for (at, t) in rest.enumerate() {
+            ranks.entry(t).or_insert(MEASURED.len() + at);
+        }
+        ranks
+    });
+    RANKS.get(&norm(tool)).copied().unwrap_or(usize::MAX)
+}
+
+/// Where Sort by Tool puts a preset: by tool ([`rank`]), then by name.
+fn sort_key(p: &ToolPreset) -> (usize, String, String) {
+    (rank(&p.tool), p.name.to_lowercase(), p.name.clone())
+}
+
+/// Sorts `presets` by tool, then by name, as Sort by Tool does.
+pub(crate) fn sort(presets: &mut [ToolPreset]) {
+    presets.sort_by_cached_key(sort_key);
+}
+
+/// Add `preset` to `presets`: at its sorted place while Sort by Tool is on (`sorted`), else at the end.
+pub(crate) fn insert(presets: &mut Vec<ToolPreset>, preset: ToolPreset, sorted: bool) {
+    let at = if sorted {
+        let key = sort_key(&preset);
+        presets.partition_point(|p| sort_key(p) <= key)
+    } else {
+        presets.len()
+    };
+    presets.insert(at, preset);
+}
+
 /// The starting presets (our own names and values), for the tools the reference application's
 /// default set covers, in its order. The Brush, Eraser and Clone Stamp have none (#17812). The
 /// Crop preset stores no ratio, so the Crop options bar's saved-preset list stays empty.
@@ -123,7 +182,7 @@ fn list(s: &mut Session, p: &Value) -> Result<Value> {
         .filter(|t| filter.as_ref().is_none_or(|f| norm(&t.tool) == *f))
         .map(|t| json!({"name": t.name, "tool": t.tool}))
         .collect();
-    Ok(json!({"presets": items}))
+    Ok(json!({"presets": items, "sortByTool": s.presets().tool_presets_sorted}))
 }
 
 fn new_preset(s: &mut Session, p: &Value) -> Result<Value> {
@@ -171,7 +230,8 @@ fn new_preset(s: &mut Session, p: &Value) -> Result<Value> {
     };
     let groups = [Group::new("", s.presets().tool_presets.clone())];
     let name = super::unique_name(&groups, &base);
-    s.presets_mut().tool_presets.push(ToolPreset { name: name.clone(), tool: tool.clone(), options });
+    let st = &mut **s.presets_mut();
+    insert(&mut st.tool_presets, ToolPreset { name: name.clone(), tool: tool.clone(), options }, st.tool_presets_sorted);
     presets_changed(s);
     Ok(json!({"name": name, "tool": tool}))
 }
@@ -219,16 +279,43 @@ fn edit(s: &mut Session, p: &Value) -> Result<Value> {
     }
     let mut groups = vec![Group::new("", std::mem::take(&mut s.presets_mut().tool_presets))];
     let r = edit_groups(&mut groups, &action, p, CMD);
-    s.presets_mut().tool_presets = groups.pop().map(|g| g.items).unwrap_or_default();
+    let st = &mut **s.presets_mut();
+    st.tool_presets = groups.pop().map(|g| g.items).unwrap_or_default();
     let r = r?;
+    // A renamed preset takes its sorted place while Sort by Tool is on.
+    if st.tool_presets_sorted {
+        sort(&mut st.tool_presets);
+    }
     presets_changed(s);
     Ok(r)
 }
 
 fn reset(s: &mut Session, _: &Value) -> Result<Value> {
-    s.presets_mut().tool_presets = builtin();
+    let st = &mut **s.presets_mut();
+    st.tool_presets = builtin();
+    if st.tool_presets_sorted {
+        sort(&mut st.tool_presets);
+    }
     presets_changed(s);
     Ok(json!({"presets": s.presets().tool_presets.len()}))
+}
+
+/// Sort by Tool: on, it sorts the list by tool, then by name, and later presets go to their sorted
+/// place; off, the list keeps its current order and later presets go to the end.
+fn sort_by_tool(s: &mut Session, p: &Value) -> Result<Value> {
+    const CMD: &str = "tool.presets.sortByTool";
+    let on = match p.get("on") {
+        None | Some(Value::Null) => !s.presets().tool_presets_sorted,
+        Some(Value::Bool(on)) => *on,
+        Some(_) => return Err(bad(CMD, "`on` must be true or false")),
+    };
+    let st = &mut **s.presets_mut();
+    st.tool_presets_sorted = on;
+    if on {
+        sort(&mut st.tool_presets);
+    }
+    presets_changed(s);
+    Ok(json!({"on": on}))
 }
 
 pub fn specs() -> Vec<CommandSpec> {
@@ -238,7 +325,7 @@ pub fn specs() -> Vec<CommandSpec> {
             label: "Tool Presets",
             menu: &[],
             shortcut: None,
-            params: r##"{"tool":name? (Current Tool Only)} → {presets:[{name,tool}]}"##,
+            params: r##"{"tool":name? (Current Tool Only)} → {presets:[{name,tool}],sortByTool}"##,
             enabled: always,
             run: list,
             journal: false,
@@ -283,12 +370,26 @@ pub fn specs() -> Vec<CommandSpec> {
             run: reset,
             journal: true,
         },
+        CommandSpec {
+            id: "tool.presets.sortByTool",
+            label: "Sort by Tool",
+            menu: &[],
+            shortcut: None,
+            params: r##"{"on":bool? (default: toggle)} → {on} (on sorts by tool, then by name, and later presets go to their sorted place; off keeps the current order; saved with the presets)"##,
+            enabled: always,
+            run: sort_by_tool,
+            journal: true,
+        },
     ]
 }
 
 #[cfg(test)]
 #[path = "background_eraser_tool_preset_brush_tests.rs"]
 mod background_eraser_tool_preset_brush_tests;
+
+#[cfg(test)]
+#[path = "tool_presets_sort_by_tool_tests.rs"]
+mod tool_presets_sort_by_tool_tests;
 
 #[cfg(test)]
 #[path = "tool_presets_default_set_tests.rs"]
