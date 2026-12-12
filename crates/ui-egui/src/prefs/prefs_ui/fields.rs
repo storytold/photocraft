@@ -190,6 +190,11 @@ pub(super) fn rules(ctx: &egui::Context) -> Vec<SettingRule> {
         r.label("Use Paintbrush Tip to Erase While Using a Stylus Eraser")
             .help("With a pen tablet, use the active paintbrush tip when erasing with the stylus eraser end.")
     });
+    // The window shows a rule's help as the control's hover text (`setting.<path>.help`), hidden while tooltips are
+    // off. The rows the app draws itself (Tablet Input, Pressure Curve) put their tips on their own controls.
+    for (key, text) in TOOLS_HELP {
+        tweak(&mut rules, &format!("tools.{key}"), |r| r.help(text));
+    }
     // WinTab is a Windows-only opt-in, drawn with its note; the row labels itself.
     if cfg!(target_os = "windows") {
         tweak(&mut rules, "tools.tabletInput", |r| r.custom_rows());
@@ -247,6 +252,26 @@ pub(super) fn rules(ctx: &egui::Context) -> Vec<SettingRule> {
     tweak(&mut rules, RESET_WARNING_DIALOGS_ROW, |r| r.label("Reset All Warning Dialogs").custom_rows());
     rules.into_values().collect()
 }
+
+/// The English hover text of the Tools rows the window draws, by key.
+const TOOLS_HELP: [(&str, &str); 16] = [
+    ("showTooltips", "Shows a short explanation when the pointer rests on a control."),
+    ("useShiftKeyForToolSwitch", "Pressing a tool's shortcut again moves to the next tool of its group only while Shift is held."),
+    ("zoomClickedPointToCenter", "A click with the Zoom tool also moves the clicked point to the middle of the view."),
+    ("enableFlickPanning", "A quick throw with the Hand tool keeps the document gliding after you let go."),
+    ("varyRoundBrushHardnessOnHud", "Dragging up or down while resizing a round brush on the canvas changes its hardness; off, it changes opacity."),
+    ("disableBrushOpacityOnHud", "Dragging up or down while resizing a brush on the canvas leaves its opacity as it is."),
+    ("snapVectorToolsAndTransformsToPixelGrid", "Points placed by vector tools and transforms land on whole pixels."),
+    ("showTransformationValues", "Shows the size and angle beside the pointer while you draw, resize or turn a marquee or crop frame."),
+    ("showReferencePoint", "Shows the point a transform turns and scales around."),
+    ("showHighlightOnRollover", "With the Move tool's Auto-Select on, outlines the layer a click would pick."),
+    ("overscroll", "Lets the document scroll past the edges of the window."),
+    ("doubleClickLayerMaskLaunchesSelectAndMask", "Double-clicking a layer mask thumbnail opens Select and Mask; off, it opens the mask's Properties."),
+    ("rightClickWithPaintingTools", "Whether a right-click on the canvas opens the brush picker or erases with the Brush and Eraser."),
+    ("useTabletPressure", "A pen's pressure, tilt and rotation shape the stroke; off, a pen paints like a mouse."),
+    ("bundleNudges", "Arrow-key nudges made in quick succession become one History step."),
+    ("nudgeBundlePauseMs", "The longest pause between two nudges that still joins them into one History step."),
+];
 
 /// The Interface group of `key`: Appearance (the mode, its themes and the canvas), Presentation (language, font size,
 /// scale) and Options for the rest, as in Photoshop. Groups show in the order of their first row, so
