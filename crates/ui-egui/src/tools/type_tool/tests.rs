@@ -317,8 +317,13 @@ fn empty_new_layer_is_deleted_on_commit() {
 fn double_click_from_move_tool_restores_move_tool_on_commit_and_cancel() {
     let (mut app, _) = variants();
     let ctx = app.ctx().clone();
+    let pick = crate::canvas::document_display::CanvasPick {
+        at: craft::behavior::kurbo::Point::new(ON_TEXT.0, ON_TEXT.1),
+        zoom: f64::from(app.point_zoom()),
+        sampling: crate::canvas::document_display::PictureSampling::Exact,
+    };
     app.ui.tool = crate::state::Tool::Move;
-    assert!(edit_at(&mut app, &ctx, ON_TEXT.0, ON_TEXT.1));
+    assert!(edit_at(&mut app, &ctx, &pick));
     assert_eq!(app.ui.tool, crate::state::Tool::Type);
     assert_eq!(app.ui.text_edit_return_tool, Some(crate::state::Tool::Move));
     commit(&mut app);
@@ -327,7 +332,7 @@ fn double_click_from_move_tool_restores_move_tool_on_commit_and_cancel() {
 
     // Also test cancel
     app.ui.tool = crate::state::Tool::Move;
-    assert!(edit_at(&mut app, &ctx, ON_TEXT.0, ON_TEXT.1));
+    assert!(edit_at(&mut app, &ctx, &pick));
     assert_eq!(app.ui.tool, crate::state::Tool::Type);
     cancel(&mut app);
     assert_eq!(app.ui.tool, crate::state::Tool::Move, "cancel restores the Move tool");
@@ -335,7 +340,7 @@ fn double_click_from_move_tool_restores_move_tool_on_commit_and_cancel() {
 
     // Switching tools mid-edit commits without overriding the newly chosen tool
     app.ui.tool = crate::state::Tool::Move;
-    assert!(edit_at(&mut app, &ctx, ON_TEXT.0, ON_TEXT.1));
+    assert!(edit_at(&mut app, &ctx, &pick));
     assert_eq!(app.ui.tool, crate::state::Tool::Type);
     assert_eq!(app.ui.text_edit_return_tool, Some(crate::state::Tool::Move));
     app.ui.tool = crate::state::Tool::Brush;

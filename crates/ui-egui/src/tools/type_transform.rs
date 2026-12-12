@@ -18,6 +18,7 @@ use photocraft_geom::{Affine, Point, Rect};
 use serde_json::json;
 
 use crate::PhotocraftApp;
+use crate::canvas::document_display::CanvasHost;
 use crate::state::TypeTransform;
 
 const PREVIEW_BASE: u64 = 1 << 37;
@@ -299,7 +300,7 @@ pub(crate) fn finish(app: &mut PhotocraftApp) {
 /// Called twice per pass: with `drawn` false before the text editor (the move reach sits under it, so a press on the
 /// text is the editor's) and with `drawn` true after it (the whole box is above the editor). Each call does its own
 /// half; both show the one box, under one id, so a press it holds carries over.
-pub(crate) fn show(app: &mut PhotocraftApp, ui: &mut egui::Ui, canvas: egui::Rect, drawn: bool) {
+pub(crate) fn show(app: &mut PhotocraftApp, ui: &mut egui::Ui, canvas: egui::Rect, host: CanvasHost, drawn: bool) {
     cancel_stale(app);
     if !app.ui.tool.is_type() || app.ui.text_edit.is_none() {
         return;
@@ -335,8 +336,8 @@ pub(crate) fn show(app: &mut PhotocraftApp, ui: &mut egui::Ui, canvas: egui::Rec
         && let Some(press) = press.filter(|press| press.button == craft::behavior::PointerButton::Primary)
         && let Some(view) = view_of(ui)
     {
-        let at = crate::canvas::document_display::painted_doc_point(app, press.origin).unwrap_or_else(|| view.to_doc(press.origin));
-        if crate::type_tool::hit_layer(app, at.x, at.y).is_some_and(|id| id != frame.layer) {
+        let pick = host.pick(app, press.origin, view.to_doc(press.origin), view.zoom);
+        if crate::type_tool::hit_pick(app, &pick).is_some_and(|id| id != frame.layer) {
             app.canvas_tools.type_tool.ended_edit_on_press();
             let mods = egui::Modifiers { alt: mods.alt, ctrl: mods.ctrl, shift: mods.shift, mac_cmd: false, command: mods.cmd };
             crate::type_tool::commit_with(app, mods);

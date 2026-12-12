@@ -1,7 +1,7 @@
 use craft::text::ui::editor::CharToggle;
 use craft::ui::runtime::focus::{self, FocusTarget};
 
-use super::layout::{hit_layer, is_vertical, offset_at, shows_own_layout};
+use super::layout::{hit_pick, is_vertical, offset_at, shows_own_layout};
 use super::{LayerId, PhotocraftApp, TextEdit, TextLayer, active_doc_id, byte_range, current_text, json, session_key, text_layer};
 
 /// Marks the session's editor to take the keyboard in the pass that first shows it: the framework knows an editor's
@@ -63,11 +63,9 @@ pub fn edit_active(app: &mut PhotocraftApp, ctx: &egui::Context) -> Result<(), S
     Ok(())
 }
 
-/// Double-click with the Move tool (Photoshop CC 2019+): edit the type layer under document
-/// point (`x`, `y`) with the caret on the glyph there, switching to the Type tool. False when no
-/// type is there.
-pub fn edit_at(app: &mut PhotocraftApp, ctx: &egui::Context, x: f64, y: f64) -> bool {
-    let Some(id) = hit_layer(app, x, y) else { return false };
+/// Move double-click: switch to Type and edit the glyph under the pointer in the receiving canvas.
+pub(crate) fn edit_at(app: &mut PhotocraftApp, ctx: &egui::Context, pick: &crate::canvas::document_display::CanvasPick) -> bool {
+    let Some(id) = hit_pick(app, pick) else { return false };
     let previous_tool = app.ui.tool;
     commit(app);
     if app.session.select_layer(id).is_err() {
@@ -77,7 +75,7 @@ pub fn edit_at(app: &mut PhotocraftApp, ctx: &egui::Context, x: f64, y: f64) -> 
     if begin_edit(app, ctx, id, &key).is_err() {
         return false;
     }
-    let off = offset_at(app, id, x, y);
+    let off = offset_at(app, id, pick.at.x, pick.at.y);
     app.ui.text_edit = Some(TextEdit { layer: id.0, document: active_doc_id(app), caret: off, anchor: off, session: key, created: false, mask: false });
     let vertical = is_vertical(app, id);
     if !previous_tool.is_type() {

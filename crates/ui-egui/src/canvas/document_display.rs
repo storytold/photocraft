@@ -168,22 +168,35 @@ struct PaintedPicture {
     sampling: PictureSampling,
 }
 
-fn painted_picture(app: &PhotocraftApp) -> Option<PaintedPicture> {
-    let idx = app.session.active_index()?;
-    let document = app.session.documents().get(idx)?.doc.id;
-    app.ctx()
-        .data(|data| data.get_temp::<PaintedPicture>(CanvasHost::primary(app, idx).canvas_id().with("sampling")))
-        .filter(|picture| picture.document == document)
+/// A pointer's position, hit tolerance scale and texture footprint must come from one picture.
+pub(crate) struct CanvasPick {
+    pub at: Point,
+    pub zoom: f64,
+    pub sampling: PictureSampling,
 }
 
-/// The original screen point in the picture the user actually saw, not the next animated camera pass.
+impl CanvasHost {
+    pub(crate) fn pick(self, app: &PhotocraftApp, screen: Pos2, fallback: Point, zoom: f64) -> CanvasPick {
+        match painted_picture(app, self) {
+            Some(picture) => CanvasPick { at: picture.view.to_doc(screen), zoom: picture.view.zoom, sampling: picture.sampling },
+            None => CanvasPick { at: fallback, zoom, sampling: PictureSampling::Exact },
+        }
+    }
+}
+
+fn painted_picture(app: &PhotocraftApp, host: CanvasHost) -> Option<PaintedPicture> {
+    let document = app.session.documents().get(host.idx)?.doc.id;
+    app.ctx().data(|data| data.get_temp::<PaintedPicture>(host.canvas_id().with("sampling"))).filter(|picture| picture.document == document)
+}
+
+/// The primary canvas's context menu has a screen position but no tool pass.
 pub(crate) fn painted_doc_point(app: &PhotocraftApp, screen: Pos2) -> Option<Point> {
-    painted_picture(app).map(|picture| picture.view.to_doc(screen))
+    painted_picture(app, CanvasHost::primary(app, app.session.active_index()?)).map(|picture| picture.view.to_doc(screen))
 }
 
 /// Source sampling paired with that same painted camera; before the first picture, document picks stay exact.
 pub(crate) fn picture_sampling(app: &PhotocraftApp) -> PictureSampling {
-    painted_picture(app).map_or(PictureSampling::Exact, |picture| picture.sampling)
+    app.session.active_index().and_then(|idx| painted_picture(app, CanvasHost::primary(app, idx))).map_or(PictureSampling::Exact, |picture| picture.sampling)
 }
 
 /// Follow the existing document-area visibility policy so hidden tabs cannot retain old image-sized metadata.
@@ -805,7 +818,7 @@ fn canvas_controls(
         let pointer = crate::direct_select::edits::PassPointer::of(&frame, &space.view);
         crate::direct_select::edits::apply(app, &shown.output, &shown.refs, app.ui.tool, frame.mods, pointer);
     }
-    crate::type_tool::canvas_controls(app, ui, rect);
+    crate::type_tool::canvas_controls(app, ui, rect, host);
     crate::type_path_placement::show(app, ui, rect);
     // Only the document's own canvas shows and drives the open Free Transform (production's `paint_primary_overlays`):
     // a New Window copy of the document shows no box, and its tool keeps its presses.

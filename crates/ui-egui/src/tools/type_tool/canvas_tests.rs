@@ -931,6 +931,115 @@ fn type_click_uses_painted_camera_when_zoom_changes_on_press() {
     }
 }
 
+#[test]
+fn zoom_on_press_does_not_turn_a_click_into_a_drag() {
+    use photocraft_doc::text::TextShape;
+
+    for (shift, drag) in [(false, false), (true, false), (false, true)] {
+        let mut app = new_app();
+        let mods = if shift {
+            app.run("type.create", json!({"text": "Old", "size": 32, "x": 450, "y": 350})).unwrap();
+            begin_edit(&mut app).unwrap();
+            Modifiers::SHIFT
+        } else {
+            Modifiers::NONE
+        };
+        let mut h = harness(1.0, app);
+        set_view(&mut h, 1.0, [800.0, 450.0]);
+        hold(&mut h, mods);
+        let p = canvas_at(h.state(), 840.0, 490.0);
+        h.hover_at(p);
+        h.run_steps(1);
+        let ctx = h.ctx.clone();
+        let (request, _) = crate::control::ControlRequest::new("ui.set", json!({"zoom":1.25,"center":[800.0,450.0]}));
+        assert!(matches!(crate::control::handle(h.state_mut(), &ctx, &request), crate::control::Reply::Done(_)));
+        transform_press(&mut h, p, true, mods);
+        let end = if drag { p + vec2(100.0, 80.0) } else { p };
+        if drag {
+            h.hover_at(end);
+            h.run_steps(1);
+        }
+        transform_press(&mut h, end, false, mods);
+        let edit = h.state().ui.text_edit.as_ref().expect("new text at the press");
+        assert!(edit.created);
+        let layer = text(h.state(), LayerId(edit.layer));
+        if drag {
+            assert!(matches!(layer.shape, TextShape::Box { .. }));
+        } else {
+            assert_eq!(layer.shape, TextShape::Point, "shift={shift}");
+            assert_affine(layer.transform, Affine::translate(840.0, 490.0));
+        }
+    }
+}
+
+/// Keep the primary picture, then deliver events to a second view of the same document.
+/// The same screen coordinates address different text in the two views.
+#[test]
+fn second_view_owns_type_presses_caret_path_preview_and_move_double_click() {
+    use crate::canvas::CanvasHost;
+    use crate::state::Tool;
+    use craft::behavior::kurbo;
+    use craft::ui::canvas::ToolHost;
+
+    for tool in [Tool::Type, Tool::Move] {
+        let mut app = new_app();
+        app.run("type.create", json!({"text":"MMMMMMMM", "size":72, "x":940, "y":370})).unwrap();
+        let id = LayerId(app.run("type.create", json!({"text":"HHHH", "size":48, "x":330, "y":370})).unwrap()["layer"].as_u64().unwrap());
+        ellipse_layer(&mut app);
+        app.ui.tool = tool;
+        let main = &mut app.ui.views[0];
+        main.clear_pending();
+        main.zoom = 1.0;
+        main.center = [1100.0, 350.0];
+        let rect = egui::Rect::from_min_size(Pos2::ZERO, vec2(700.0, 500.0));
+        let window = app.ui.document_windows.new_window_for(&app.session.documents()[0].doc.id, rect);
+        let host = CanvasHost { idx: 0, window: Some(window) };
+        let mut h = Harness::builder().with_context(app.ctx().clone()).with_step_dt(1.0 / 60.0).with_size(rect.size()).build_app(
+            move |ui, app: &mut PhotocraftApp| {
+                if let Some(view) = app.ui.window_views.get(&window).cloned() {
+                    let (shown, _) = crate::canvas::canvas_view(app, ui, host, rect, view, false);
+                    app.ui.window_views.insert(window, shown);
+                } else {
+                    crate::canvas::canvas_view(app, ui, CanvasHost::main(0), rect, app.ui.views[0].clone(), true);
+                }
+            },
+            app,
+        );
+        h.run_steps(3);
+        let mut second = h.state().ui.views[0].clone();
+        second.zoom = 1.5;
+        second.center = [400.0, 350.0];
+        h.state_mut().ui.window_views.insert(window, second);
+        h.run_steps(3);
+        let view = ToolHost::shown_space(&h.ctx, host.canvas_id()).unwrap().view;
+        let (layout, aff, _) = layout(h.state_mut(), id).unwrap();
+        let glyph = |i: usize| {
+            let c = &layout.clusters[i];
+            let line = &layout.lines[c.line];
+            let at = aff.apply(Point::new(f64::from(c.x + c.advance * 0.2), f64::from(line.baseline - line.ascent * 0.35)));
+            view.to_screen(kurbo::Point::new(at.x, at.y))
+        };
+        if tool == Tool::Move {
+            double_click(&mut h, glyph(1));
+        } else {
+            h.hover_at(view.to_screen(kurbo::Point::new(400.0, 250.0)));
+            h.run_steps(2);
+            assert_ne!(h.output().platform_output.cursor_icon, egui::CursorIcon::Text, "area type inside the second view's ellipse");
+            click(&mut h, glyph(1));
+        }
+        assert_eq!(h.state().ui.text_edit.as_ref().map(|e| e.layer), Some(id.0), "{tool:?}");
+        assert_eq!(selection(&h), (1, 1));
+        click(&mut h, glyph(3));
+        assert_eq!(selection(&h), (3, 3), "caret follows the second view");
+        let frame = frame_of(h.state_mut()).unwrap();
+        let edge = view.to_screen(kurbo::Point::new(frame.quad[1][0], (frame.quad[1][1] + frame.quad[2][1]) / 2.0));
+        let before = text(h.state(), id).transform;
+        transform_drag(&mut h, edge + vec2(20.0, 0.0), edge + vec2(80.0, 30.0), Modifiers::NONE, false);
+        assert_ne!(text(h.state(), id).transform, before, "other text in the primary picture cannot steal the move");
+        assert_eq!(h.state().ui.text_edit.as_ref().map(|e| e.layer), Some(id.0));
+    }
+}
+
 /// Imported ink inside the edit's caret or move reach commits that edit, while transparent cache padding leaves
 /// the caret alone. These presses go through the native arena's next-pass regions, not a headless hit helper.
 #[test]
@@ -939,8 +1048,9 @@ fn imported_cache_presses_preserve_editor_and_move_reach_ownership() {
     use photocraft_geom::Rect;
     use photocraft_raster::Surface;
 
-    for in_reach in [false, true] {
+    for (in_reach, escape) in [(false, false), (true, false), (false, true)] {
         let mut app = new_app();
+        app.run("prefs.set", json!({"path": "type.useEscToCommit", "value": false})).unwrap();
         let lower = LayerId(app.run("type.create", json!({"text": "MMMM", "size": 96, "x": 700, "y": 480})).unwrap()["layer"].as_u64().unwrap());
         let upper = LayerId(app.run("type.create", json!({"text": "IMPORTED", "size": 32, "x": 100, "y": 100})).unwrap()["layer"].as_u64().unwrap());
         let (l, aff, _) = layout(&mut app, lower).unwrap();
@@ -974,8 +1084,23 @@ fn imported_cache_presses_preserve_editor_and_move_reach_ownership() {
         click(&mut h, empty);
         assert_eq!(h.state().ui.text_edit.as_ref().map(|ed| ed.layer), Some(lower.0), "empty imported padding does not commit the caret");
         let target = canvas_at(h.state(), target.x, target.y);
-        click(&mut h, target);
-        assert!(h.state().ui.text_edit.is_none(), "imported ink commits, rather than taking the edited caret or move reach; reach {in_reach}");
+        if escape {
+            type_text(h.state_mut(), "M");
+            assert_ne!(text(h.state(), lower).text, "MMMM");
+            h.hover_at(target);
+            h.run_steps(1);
+            // A press ends the input pass. Escape must precede it to reach the editor in the same pass.
+            h.input_mut().events.extend([
+                egui::Event::Key { key: egui::Key::Escape, physical_key: None, pressed: true, repeat: false, modifiers: Modifiers::NONE },
+                egui::Event::PointerButton { pos: target, button: PointerButton::Primary, pressed: true, modifiers: Modifiers::NONE },
+            ]);
+            h.run_steps(1);
+            press(&mut h, target, false);
+            assert_eq!(text(h.state(), lower).text, "MMMM", "Escape rolls back despite the simultaneous imported ink press");
+        } else {
+            click(&mut h, target);
+        }
+        assert!(h.state().ui.text_edit.is_none(), "imported ink ends the edit rather than taking the caret or move reach; reach {in_reach}");
         assert_affine(text(h.state(), lower).transform, before);
         click(&mut h, target);
         assert_eq!(h.state().ui.text_edit.as_ref().map(|ed| ed.layer), Some(upper.0));

@@ -2,6 +2,7 @@ use craft::behavior::kurbo;
 use photocraft_text::warp::Warp;
 
 use super::{Affine, Arc, Document, LayerContent, LayerId, PhotocraftApp, Point, PoisonError, TextLayer, TextLayout, text_layer};
+use crate::canvas::document_display::CanvasPick;
 
 /// Layout of a type layer (cached per document revision) and its text → document transform.
 pub fn layout(app: &mut PhotocraftApp, id: LayerId) -> Option<(Arc<TextLayout>, Affine, String)> {
@@ -30,8 +31,14 @@ pub(super) fn to_text(aff: &Affine, x: f64, y: f64) -> (f32, f32) {
 /// contains the document point. The press and the canvas hover (`hover_path_target`) share it, so
 /// the pointer never promises a path click that the press would turn into editing this layer.
 pub(crate) fn hit_layer(app: &mut PhotocraftApp, x: f64, y: f64) -> Option<LayerId> {
-    let slop = hit_slop(app);
-    let sampling = crate::canvas::document_display::picture_sampling(app);
+    let pick = CanvasPick { at: kurbo::Point::new(x, y), zoom: f64::from(app.point_zoom()), sampling: crate::canvas::document_display::picture_sampling(app) };
+    hit_pick(app, &pick)
+}
+
+pub(crate) fn hit_pick(app: &mut PhotocraftApp, pick: &CanvasPick) -> Option<LayerId> {
+    let kurbo::Point { x, y } = pick.at;
+    let slop = hit_slop(pick.zoom);
+    let sampling = &pick.sampling;
     hit_candidates(app)?.into_iter().find(|id| {
         // Retained PSD pixels can sit off our layout when fonts are substituted (#123).
         let shown =
@@ -46,8 +53,8 @@ pub(crate) fn hit_layer(app: &mut PhotocraftApp, x: f64, y: f64) -> Option<Layer
 }
 
 /// How far from a type layer's text a press still lands on it, in document units: 6 screen points.
-fn hit_slop(app: &PhotocraftApp) -> f32 {
-    6.0 / app.point_zoom().max(0.01)
+fn hit_slop(zoom: f64) -> f32 {
+    (6.0 / zoom.max(0.01)) as f32
 }
 
 /// The type layers a press can land on, topmost first: the shown ones, and a Type Mask session's text, a hidden layer
@@ -83,9 +90,9 @@ fn hit_quads(app: &mut PhotocraftApp, id: LayerId, slop: f32) -> Vec<[kurbo::Poi
 /// move reach. Keep this next-pass geometry independent of the pointer: other layers' transformed layout bounds,
 /// less the edited layer's layout where it lies above them, less the edited paragraph box and handle squares.
 /// Imported cache alpha cannot be represented by its bounds; the editor and transform check their own actual
-/// presses against `hit_layer` before accepting a caret or move. Regions stay within the edited frame's move reach;
+/// presses against `hit_pick` before accepting a caret or move. Regions stay within the edited frame's move reach;
 /// further out the background press is the tool's already.
-pub(crate) fn claimed_regions(app: &mut PhotocraftApp) -> Vec<Vec<kurbo::Point>> {
+pub(super) fn claimed_regions(app: &mut PhotocraftApp, host: crate::canvas::CanvasHost) -> Vec<Vec<kurbo::Point>> {
     let Some(ed) = app.ui.text_edit.clone() else { return Vec::new() };
     if super::editing::edit_home(app, &ed) != app.session.active_index() {
         return Vec::new();
@@ -93,9 +100,10 @@ pub(crate) fn claimed_regions(app: &mut PhotocraftApp) -> Vec<Vec<kurbo::Point>>
     let id = LayerId(ed.layer);
     let Some((frame, aff)) = crate::type_transform::source_rect(app, id) else { return Vec::new() };
     let Some(edited_frame) = crate::type_transform::quad_of(frame, &aff) else { return Vec::new() };
-    let zoom = f64::from(app.point_zoom().max(0.01));
+    let Some(space) = craft::ui::canvas::ToolHost::shown_space(app.ctx(), host.canvas_id()) else { return Vec::new() };
+    let zoom = space.view.zoom.max(0.01);
     let reach_out = crate::type_transform::MOVE_REACH_PT / zoom;
-    let slop = hit_slop(app);
+    let slop = hit_slop(zoom);
     let Some(ids) = hit_candidates(app) else { return Vec::new() };
     // Where the edited layer stacks among them; a hidden one is no hit.
     let edited_at = ids.iter().position(|&other| other == id);
