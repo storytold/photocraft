@@ -1,6 +1,7 @@
 //! The Recently Used Colors of the shape Fill and Stroke chips (the options bar's and the Properties
 //! panel's `PaintChip::recent`). They live in `Preferences::recent_colors`, so they survive a
-//! restart.
+//! restart. The Eyedropper adds what it samples too: one history of the colours used lately
+//! (#11524).
 
 use crate::PhotocraftApp;
 

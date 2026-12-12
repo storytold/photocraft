@@ -2454,7 +2454,10 @@ fn eyedropper_inactive_tile(app: &mut PhotocraftApp, canvas: &CanvasOutput, requ
     if let Some(inks) = inks {
         params["foregroundCmyk"] = json!(inks);
     }
-    let _ = app.run("tools.setColors", params);
+    if app.run("tools.setColors", params).is_ok() {
+        // Like a sample in the active tile, it joins the Recently Used Colors (#11524).
+        crate::paint_picker::remember(app, [r, g, b]);
+    }
     true
 }
 
