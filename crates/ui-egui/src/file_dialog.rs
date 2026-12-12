@@ -91,11 +91,23 @@ pub(crate) struct Pending {
     /// The service's ticket for the pick.
     #[cfg(not(target_arch = "wasm32"))]
     id: PickId,
+    /// When the pick was asked, to tell a dialog nobody can answer from one still being used.
+    #[cfg(not(target_arch = "wasm32"))]
+    since: std::time::Instant,
+    /// Whether forgetting the pick closes its dialog: true of a Linux or BSD portal Save only.
+    #[cfg(not(target_arch = "wasm32"))]
+    closable: bool,
     /// The web dialog's answer.
     #[cfg(target_arch = "wasm32")]
     answer: std::sync::mpsc::Receiver<Option<FileDialogAnswer>>,
     then: Then,
 }
+
+/// How long a portal Save may wait for its answer before asking again replaces it (#20435). A
+/// system file dialog that never shows (a missing or stuck desktop portal) never answers, and
+/// without this the "already open" refusal would last until the app restarts.
+#[cfg(not(target_arch = "wasm32"))]
+const STALE_AFTER: std::time::Duration = std::time::Duration::from_secs(10);
 
 /// The error of a cancelled dialog: not reported, since backing out is the user's choice.
 pub(crate) const CANCELLED: &str = "cancelled";
@@ -130,8 +142,8 @@ impl PhotocraftApp {
     /// [`Picked::Contents`]; Cancel ends the action with [`CANCELLED`] and an unavailable dialog
     /// with its reason, neither reaching `then`.
     pub(crate) fn ask_file(&mut self, request: PickRequest, then: impl FnOnce(&mut Self, Picked) -> Result<Value, String> + 'static) -> Result<Value, String> {
-        if self.file_dialog.is_some() {
-            return Err("a file dialog is already open".into());
+        if self.file_dialog.is_some() && !self.drop_stale_file_dialog() {
+            return Err(self.already_open().to_string());
         }
         let kind = match request.kind {
             PickKind::Open | PickKind::OpenMany => "open",
@@ -159,12 +171,44 @@ impl PhotocraftApp {
         Ok(json!({ "fileDialog": kind }))
     }
 
+    /// Drops the file dialog in progress when it is one the file service can close and it has
+    /// waited [`STALE_AFTER`] for an answer. `true` when it dropped one. The action that asked ends
+    /// as for Cancel: its cleanup (an `after_file_dialog` observer that resumes a paused playback,
+    /// say) runs, its own work does not.
+    ///
+    /// The file service shows one native dialog at a time and can close only a portal Save. A
+    /// forgotten Open or Folder dialog would stay, with the replacement queued unseen behind it.
+    #[cfg(not(target_arch = "wasm32"))]
+    fn drop_stale_file_dialog(&mut self) -> bool {
+        let Some(pending) = self.file_dialog.as_ref().filter(|p| p.closable && p.since.elapsed() >= STALE_AFTER) else { return false };
+        self.framework.files().forget(pending.id);
+        let _ = self.finish_file_dialog(Picked::Cancelled);
+        true
+    }
+
+    /// The web's dialog has its own reply channel and no ticket to forget; it is never replaced.
+    #[cfg(target_arch = "wasm32")]
+    fn drop_stale_file_dialog(&mut self) -> bool {
+        false
+    }
+
+    /// The refusal while a dialog is open.
+    fn already_open(&self) -> &'static str {
+        #[cfg(not(target_arch = "wasm32"))]
+        if self.file_dialog.as_ref().is_some_and(|p| p.closable) {
+            return tl!("A file dialog is already open. If you can't see it, ask again in a few seconds and PhotoCraft will replace it.");
+        }
+        tl!("A file dialog is already open.")
+    }
+
     /// Hands `request` to the host's file service.
     #[cfg(not(target_arch = "wasm32"))]
     fn start_pick(&mut self, request: PickRequest, then: Then) -> Result<Pending, String> {
         // PLAN: hub-w1's `Framework` has no accessor for the host's `Files`; `Framework::files(&self) -> &dyn Files` (the host's) is assumed.
+        let portal = cfg!(any(target_os = "linux", target_os = "freebsd", target_os = "dragonfly", target_os = "netbsd", target_os = "openbsd"));
+        let closable = portal && request.kind == PickKind::Save;
         let id = self.framework.files().pick(request);
-        Ok(Pending { id, then })
+        Ok(Pending { id, since: std::time::Instant::now(), closable, then })
     }
 
     /// Shows the web dialog of [`Services::file_dialog`](crate::Services::file_dialog) for
