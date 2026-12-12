@@ -828,7 +828,9 @@ pub fn open_command_dialog(app: &mut PhotocraftApp, command: &str, label: &str) 
 
 /// Preference entries the engine reads itself, by key: the engine has no settings store, so they cannot move.
 /// Contact Sheet II keeps its folder and font there (#13695); every Color fill keeps the Fill dialog's colour (#17471).
-/// Layer Comps to Files keeps its JPEG quality there, a row the dialog's own memory skips (#13954).
+/// Layer Comps to Files keeps its JPEG quality there, a row the dialog's own memory skips (#13954), and Layers to Files
+/// its last quality (#13976), under the key the dialog's own memory would move to; the rest of that entry moves by
+/// itself ([`move_layers_to_files`]).
 const ENGINE_READ: &[&str] = &[
     "ui.layersPanelOptions",
     "file.print",
@@ -836,6 +838,7 @@ const ENGINE_READ: &[&str] = &[
     contact_sheet_ui::COMMAND,
     photocraft_engine::fill_cmds::REMEMBERED_COLOR,
     crate::view_cmds::dialogs::LAYER_COMPS_TO_FILES,
+    crate::view_cmds::dialogs::LAYERS_TO_FILES,
 ];
 
 /// Preference entries the engine reads that a workspace also remembers in the framework's store: they stay, and are
@@ -889,6 +892,10 @@ fn convert_blend_mode(key: &str, value: &mut Value) {
 pub(crate) fn move_memories(prefs: &mut Preferences, host: &Host) {
     let keys: Vec<String> = prefs.dialogs.keys().cloned().collect();
     for key in keys {
+        if key == crate::view_cmds::dialogs::LAYERS_TO_FILES {
+            move_layers_to_files(prefs, host);
+            continue;
+        }
         let Some(scope) = memory_destination(&key) else { continue };
         let Some(old) = prefs.dialogs.get(&key) else { continue };
         let mut value = without_nulls(old.clone());
@@ -909,6 +916,22 @@ pub(crate) fn move_memories(prefs: &mut Preferences, host: &Host) {
         prefs.dialogs.remove(&key);
     }
     carry_forward_shared(prefs, host);
+}
+
+/// Layers to Files' preference entry: the engine's copy keeps only the quality (#13976), the rest of what a profile
+/// from before the move holds there (File Type, Visible Layers Only, Include ICC Profile, Trim Layers) goes to the
+/// dialog's own memory, as for every other dialog. An entry holding just the quality has nothing left to move.
+fn move_layers_to_files(prefs: &mut Preferences, host: &Host) {
+    let key = crate::view_cmds::dialogs::LAYERS_TO_FILES;
+    let Some(Value::Object(old)) = prefs.dialogs.get(key) else { return };
+    let mut rest = old.clone();
+    let quality = rest.remove("quality").filter(Value::is_number);
+    if !rest.is_empty() {
+        let Ok(table) = toml::Table::try_from(without_nulls(Value::Object(rest))) else { return };
+        Remembered::<toml::Table>::new(params::memory_scope(key)).store(host, &table);
+        let kept = quality.map_or_else(serde_json::Map::new, |quality| serde_json::Map::from_iter([("quality".to_owned(), quality)]));
+        prefs.dialogs.insert(key.into(), Value::Object(kept));
+    }
 }
 
 /// Gives a profile without the engine's copy of a shared entry one, once (#14254). An earlier version moved the
