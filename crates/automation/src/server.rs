@@ -163,8 +163,14 @@ pub struct ImportDataSetsParams {
     #[serde(default)]
     pub delimiter: Option<String>,
     /// Text encoding: `auto` (default), `latin1`, `macRoman`, `utf8` or `utf16` (little-endian).
-    #[serde(default)]
+    #[serde(default, deserialize_with = "present_string")]
     pub encoding: Option<String>,
+}
+
+/// An optional string that, once given, is a string: an explicit `null` is refused, as `file.import.variableDataSets`
+/// refuses it, instead of reading as left out.
+fn present_string<'de, D: serde::Deserializer<'de>>(d: D) -> Result<Option<String>, D::Error> {
+    <String as serde::Deserialize>::deserialize(d).map(Some)
 }
 
 #[derive(Debug, Default, Deserialize, JsonSchema)]

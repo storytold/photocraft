@@ -1004,6 +1004,10 @@ async fn doc_exports_and_data_set_import_are_capability_scoped() {
     let not_utf8 = call(&client, "doc_import_data_sets", json!({"path": "latin1.csv", "encoding": "utf8"})).await;
     assert_eq!(not_utf8.is_error, Some(true), "{}", text(&not_utf8));
     assert!(text(&not_utf8).contains("UTF-8"), "{}", text(&not_utf8));
+    // An explicit null is refused, as the command refuses it, and is not read as the default `auto`.
+    let args = json!({"path": "latin1.csv", "encoding": null}).as_object().unwrap().clone();
+    let null = client.call_tool(CallToolRequestParams::new("doc_import_data_sets").with_arguments(args)).await;
+    assert!(null.as_ref().map_or(true, |r| r.is_error == Some(true)), "{null:?}");
 
     // Outside the roots nothing happens at all.
     let escaped = call(&client, "doc_export_layers", json!({"dir": base.join("escaped").to_string_lossy()})).await;
