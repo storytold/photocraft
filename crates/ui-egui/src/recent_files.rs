@@ -1,0 +1,218 @@
+//! Remove confirmed missing recent files without doing filesystem work on the UI thread.
+
+use std::collections::HashMap;
+use std::sync::mpsc::{self, Receiver, TryRecvError};
+use std::time::{Duration, Instant};
+
+use crate::PhotocraftApp;
+
+/// The filesystem a path was last seen on (`None` where the platform does not report one).
+type Volumes = HashMap<String, Option<u64>>;
+
+#[derive(Default)]
+pub(crate) struct Runtime {
+    pending: Option<(Vec<String>, Receiver<Sweep>)>,
+    checked: Vec<String>,
+    next_check: Option<Instant>,
+    /// Filesystem each recent file was on when a sweep in this session last found it.
+    volumes: Volumes,
+}
+
+/// One background check of the recent list.
+struct Sweep {
+    /// Paths confirmed deleted.
+    missing: Vec<String>,
+    /// Filesystem of each listed path that was found, or its earlier record.
+    volumes: Volumes,
+}
+
+#[cfg(unix)]
+fn volume(meta: &std::fs::Metadata) -> Option<u64> {
+    use std::os::unix::fs::MetadataExt;
+    Some(meta.dev())
+}
+
+#[cfg(not(unix))]
+fn volume(_meta: &std::fs::Metadata) -> Option<u64> {
+    None
+}
+
+fn sweep(paths: &[String], known: &Volumes) -> Sweep {
+    let mut missing = Vec::new();
+    let mut volumes = Volumes::new();
+    for path in paths {
+        let p = std::path::Path::new(path.as_str());
+        match std::fs::metadata(p) {
+            Ok(meta) => {
+                volumes.insert(path.clone(), volume(&meta));
+            }
+            Err(err) => {
+                let recorded = known.get(path).copied();
+                if let Some(recorded) = recorded {
+                    volumes.insert(path.clone(), recorded);
+                }
+                // Permission and transient I/O errors do not prove a file was deleted. NotFound
+                // proves it only when the file's volume is still there: its parent directory exists
+                // on the filesystem the file was last seen on. A parent that is gone is an unplugged
+                // drive or share; a parent on another filesystem is a mount-point directory exposed
+                // after unmounting. A file not seen in this session has no volume to confirm.
+                let deleted = err.kind() == std::io::ErrorKind::NotFound
+                    && recorded
+                        .is_some_and(|recorded| p.parent().and_then(|parent| std::fs::metadata(parent).ok()).is_some_and(|meta| volume(&meta) == recorded));
+                if deleted {
+                    missing.push(path.clone());
+                }
+            }
+        }
+    }
+    Sweep { missing, volumes }
+}
+
+fn apply(app: &mut PhotocraftApp, checked: &[String], missing: &[String]) {
+    if *app.ui.recent_files != checked {
+        return;
+    }
+    for path in missing {
+        app.remove_recent(path);
+    }
+}
+
+fn finish(app: &mut PhotocraftApp, checked: &[String], sweep: Sweep) {
+    app.prefs_rt.recent_files.volumes = sweep.volumes;
+    apply(app, checked, &sweep.missing);
+}
+
+pub(crate) fn tick(app: &mut PhotocraftApp, ctx: &egui::Context) {
+    let rt = &mut app.prefs_rt.recent_files;
+    if let Some((_, rx)) = &rt.pending {
+        match rx.try_recv() {
+            Ok(result) => {
+                let Some((checked, _)) = rt.pending.take() else { return };
+                finish(app, &checked, result);
+            }
+            Err(TryRecvError::Disconnected) => rt.pending = None,
+            Err(TryRecvError::Empty) => return,
+        }
+    }
+    let rt = &mut app.prefs_rt.recent_files;
+    let now = Instant::now();
+    if rt.checked == *app.ui.recent_files && rt.next_check.is_some_and(|next| now < next) {
+        ctx.request_repaint_after(Duration::from_secs(30));
+        return;
+    }
+    rt.checked = (*app.ui.recent_files).clone();
+    rt.next_check = Some(now + Duration::from_secs(30));
+    if rt.checked.is_empty() {
+        return;
+    }
+    ctx.request_repaint_after(Duration::from_secs(30));
+    let paths = rt.checked.clone();
+    let known = rt.volumes.clone();
+    let (tx, rx) = mpsc::channel();
+    let ctx = ctx.clone();
+    match std::thread::Builder::new().name("recent-files".into()).spawn(move || {
+        let _ = tx.send(sweep(&paths, &known));
+        ctx.request_repaint();
+    }) {
+        Ok(_) => rt.pending = Some((rt.checked.clone(), rx)),
+        Err(err) => log::warn!("Could not check recent files: {err}"),
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn temp_dir(tag: &str) -> std::path::PathBuf {
+        let dir = std::env::temp_dir().join(format!(
+            "photocraft-recents-{tag}-{}-{}",
+            std::process::id(),
+            std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).unwrap().as_nanos()
+        ));
+        std::fs::create_dir(&dir).unwrap();
+        dir
+    }
+
+    /// Start a sweep of the current list, wait for the worker and apply its result; returns the
+    /// list it checked and the paths it found missing.
+    fn sweep_now(app: &mut PhotocraftApp) -> (Vec<String>, Vec<String>) {
+        app.prefs_rt.recent_files.next_check = None;
+        tick(app, &egui::Context::default());
+        let (checked, rx) = app.prefs_rt.recent_files.pending.take().unwrap();
+        let result = rx.recv_timeout(Duration::from_secs(5)).unwrap();
+        let missing = result.missing.clone();
+        finish(app, &checked, result);
+        (checked, missing)
+    }
+
+    #[test]
+    fn missing_recent_files_leave_both_lists_and_preferences() {
+        let dir = temp_dir("deleted");
+        let kept = dir.join("kept.png");
+        let deleted = dir.join("deleted.psd");
+        std::fs::write(&kept, b"present").unwrap();
+        std::fs::write(&deleted, b"present").unwrap();
+        let mut app = PhotocraftApp::new(photocraft_engine::Session::new(), crate::Services::default());
+        app.push_recent(kept.to_str().unwrap());
+        app.push_recent(deleted.to_str().unwrap());
+        let listed = (*app.ui.recent_files).clone();
+        let (_, missing) = sweep_now(&mut app);
+        assert!(missing.is_empty(), "present files are not missing: {missing:?}");
+        assert_eq!(*app.ui.recent_files, listed);
+        std::fs::remove_file(&deleted).unwrap();
+        let (checked, missing) = sweep_now(&mut app);
+        assert_eq!(checked, listed);
+        assert_eq!(missing, vec![deleted.to_string_lossy().to_string()]);
+        assert_eq!(*app.ui.recent_files, vec![kept.to_string_lossy().to_string()]);
+        assert_eq!(app.session.prefs().file_handling.recent_files, *app.ui.recent_files);
+        std::fs::remove_file(kept).unwrap();
+        std::fs::remove_dir(dir).unwrap();
+    }
+
+    #[test]
+    fn stale_recent_check_does_not_remove_a_newer_list() {
+        let mut app = PhotocraftApp::new(photocraft_engine::Session::new(), crate::Services::default());
+        app.push_recent("missing.psd");
+        let checked = (*app.ui.recent_files).clone();
+        app.push_recent("new.png");
+        let before = (*app.ui.recent_files).clone();
+        apply(&mut app, &checked, &checked);
+        assert_eq!(*app.ui.recent_files, before);
+    }
+
+    #[test]
+    fn a_missing_parent_directory_does_not_count_as_a_deleted_file() {
+        let dir = temp_dir("gone");
+        let gone = dir.join("unplugged").join("share.psd").to_string_lossy().to_string();
+        let dir_volume = volume(&std::fs::metadata(&dir).unwrap());
+        let known = Volumes::from([(gone.clone(), dir_volume)]);
+        let missing = sweep(std::slice::from_ref(&gone), &known).missing;
+        assert!(missing.is_empty(), "parent gone is an unmounted volume, not a deleted file: {missing:?}");
+        std::fs::remove_dir(dir).unwrap();
+    }
+
+    #[test]
+    fn an_offline_volume_with_an_exposed_mount_point_keeps_its_recent_entry() {
+        let dir = temp_dir("mount");
+        let file = dir.join("on-volume.psd");
+        std::fs::write(&file, b"present").unwrap();
+        let path = file.to_string_lossy().to_string();
+        let mut app = PhotocraftApp::new(photocraft_engine::Session::new(), crate::Services::default());
+        app.push_recent(&path);
+        sweep_now(&mut app);
+        let listed = (*app.ui.recent_files).clone();
+        assert_eq!(listed, vec![path.clone()]);
+        // The file was seen on a mounted filesystem that is now gone; the mount-point directory
+        // left behind is on another filesystem, so the file's volume is not confirmed present.
+        let dir_volume = volume(&std::fs::metadata(&dir).unwrap());
+        let mounted = Some(dir_volume.map_or(1, |v| v.wrapping_add(1)));
+        app.prefs_rt.recent_files.volumes.insert(path.clone(), mounted);
+        std::fs::remove_file(&file).unwrap();
+        let (_, missing) = sweep_now(&mut app);
+        assert!(missing.is_empty(), "an offline volume is not a deleted file: {missing:?}");
+        assert_eq!(*app.ui.recent_files, listed);
+        assert_eq!(app.session.prefs().file_handling.recent_files, listed);
+        assert_eq!(app.prefs_rt.recent_files.volumes.get(&path), Some(&mounted), "the record waits for the volume to return");
+        std::fs::remove_dir(dir).unwrap();
+    }
+}
