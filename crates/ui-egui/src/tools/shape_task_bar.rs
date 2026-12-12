@@ -173,6 +173,7 @@ pub fn show(app: &mut PhotocraftApp, ui: &mut egui::Ui, area: egui::Rect) -> boo
     let groups = crate::shape_gradient_ui::ShapeGradients::groups_of(&app.session.presets().gradients, fg, bg);
     let gradients = crate::shape_gradient_ui::ShapeGradients { groups, current: &app.session.presets().gradient, recent: &mut app.ui.recent_gradients, fg, bg };
     let current = [t.shape.fill.clone(), t.shape.stroke.as_ref().map(|s| s.paint.clone())];
+    let cmyk_document = app.session.active().is_some_and(|st| st.doc.mode == photocraft_doc::ColorMode::Cmyk);
     let mut library =
         ChipLibrary::new(&recent_colors, &app.session.presets().swatches, &mut app.ui.paint_folders, gradients, &mut app.ui.shape_gradient_state, current);
     let mut place = app.ui.panels.task_bar;
@@ -217,6 +218,7 @@ pub fn show(app: &mut PhotocraftApp, ui: &mut egui::Ui, area: egui::Rect) -> boo
             cx.more_menu(ui);
             run
         });
+    let inks = library.inks(cmyk_document);
     let gradients = [library.gradient(ShapePaint::Fill), library.gradient(ShapePaint::Stroke)];
     app.ui.panels.task_bar = place;
     if shown.output.hide {
@@ -225,7 +227,7 @@ pub fn show(app: &mut PhotocraftApp, ui: &mut egui::Ui, area: egui::Rect) -> boo
     let r = shown.output.rect;
     ctx.data_mut(|data| data.insert_temp(shown_id(), ShownRect { layer: t.layer.0, rect: [r.min.x, r.min.y, r.max.x, r.max.y] }));
     let Some(run) = shown.inner else { return true };
-    apply(app, &ctx, &t, radii, &gradients, run.changes);
+    apply(app, &ctx, &t, radii, &gradients, inks, run.changes);
     if let Some(which) = run.pick_color {
         // The Color Picker starts from the layer's own paint.
         let which = match which {
@@ -272,7 +274,15 @@ fn corner_radius(ui: &mut egui::Ui, words: &ShapeWords, radii: [f64; 4], open: &
 }
 
 /// Runs each change the bar asked for on the target layer, one history step per change.
-fn apply(app: &mut PhotocraftApp, ctx: &egui::Context, t: &Target, radii: [f64; 4], gradients: &[photocraft_doc::Fill; 2], changes: Vec<Change>) {
+fn apply(
+    app: &mut PhotocraftApp,
+    ctx: &egui::Context,
+    t: &Target,
+    radii: [f64; 4],
+    gradients: &[photocraft_doc::Fill; 2],
+    inks: [Option<[f32; 4]>; 2],
+    changes: Vec<Change>,
+) {
     let mut recent = None;
     let mut remembered = Vec::new();
     for change in changes {
@@ -294,7 +304,7 @@ fn apply(app: &mut PhotocraftApp, ctx: &egui::Context, t: &Target, radii: [f64; 
                     recent = solid_rgb(paint).or(recent);
                     remembered.extend(picked_gradient(paint, &gradients[0]));
                 }
-                (json!({"fill": fill_param(paint, &gradients[0])}), coalesce(t, "fill", event))
+                (json!({"fill": fill_param(paint, &gradients[0], inks[0].filter(|_| committed(event)))}), coalesce(t, "fill", event))
             }
             Change::Stroke(event) => {
                 let Some(paint) = event.value() else { continue };
@@ -302,7 +312,7 @@ fn apply(app: &mut PhotocraftApp, ctx: &egui::Context, t: &Target, radii: [f64; 
                     recent = solid_rgb(paint).or(recent);
                     remembered.extend(picked_gradient(paint, &gradients[1]));
                 }
-                let color = fill_param(paint, &gradients[1]);
+                let color = fill_param(paint, &gradients[1], inks[1].filter(|_| committed(event)));
                 let width = t.shape.stroke.as_ref().map_or(0.0, |s| s.width);
                 let stroke = if color.is_null() { Value::Null } else { json!({"color": color, "width": crate::vector_ui::enabled_stroke_width(width)}) };
                 (json!({"stroke": stroke}), coalesce(t, "stroke", event))
