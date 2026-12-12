@@ -220,7 +220,7 @@ fn render_tiled_with_alloc<A: BufferAlloc + Sync>(
 
 /// Whether `doc` is an 8-bit RGB document ([`psblend::EIGHT_BIT`]); other depths and modes were
 /// not measured (#17533).
-fn eight_bit_rgb(doc: &Document) -> bool {
+pub(crate) fn eight_bit_rgb(doc: &Document) -> bool {
     doc.depth == photocraft_color::SampleType::U8 && doc.mode == photocraft_color::ColorMode::Rgb
 }
 
