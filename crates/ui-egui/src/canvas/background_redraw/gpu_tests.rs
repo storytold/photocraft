@@ -159,6 +159,63 @@ fn a_full_cpu_refresh_draws_in_the_background_with_the_synchronous_pixels() {
     assert_matches_synchronous(&mut g, doc);
 }
 
+/// Free Transform replaces the source pixels even while the GPU texture is still updating.
+#[test]
+fn artboard_free_transform_uses_current_pixels_during_a_deferred_redraw() {
+    let _gpu = photocraft_testkit::gpu_lock();
+    let Some(mut g) = gpu_app() else { return };
+    let doc = cpu_only_document(g.harness.state_mut(), 720, 320);
+    let app = g.harness.state_mut();
+    app.run("layer.new.artboard", json!({"rect": [0, 0, 380, 320], "background": "white"})).unwrap();
+    let board = app.session.active().unwrap().active_layer.unwrap();
+    app.run("layer.new.layer", json!({})).unwrap();
+    app.run("select.rect", json!({"x": 60, "y": 60, "width": 120, "height": 80})).unwrap();
+    app.run("edit.fill", json!({"color": "#ff0000"})).unwrap();
+    app.run("select.deselect", json!({})).unwrap();
+    app.run("layer.smartObjects.convertToSmartObject", json!({})).unwrap();
+    let layer = app.session.active().unwrap().active_layer.unwrap();
+    assert_eq!(app.session.active().unwrap().doc.artboard_of(layer), Some(board));
+    app.ui.tool = crate::state::Tool::Move;
+    app.ui.extras.snap = false;
+    app.ui.view.show.smart_guides = false;
+    app.ui.panels.context_task_bar = false;
+    let gpu = app.gpu.clone().expect("the app's GPU canvas");
+    gpu.set_defer_px(1);
+    settle(&mut g);
+
+    let screen = |g: &Gpu, p| crate::canvas::testing::to_screen(g.harness.state(), p);
+    let pixels = |g: &mut Gpu| {
+        let points = [[100.0, 88.0], [270.0, 196.0]].map(|p| screen(g, p));
+        let image = g.harness.render().unwrap();
+        points.map(|p| image.get_pixel(p.x as u32, p.y as u32).0)
+    };
+    let [original, paper] = pixels(&mut g);
+    assert_ne!(original, paper, "the image is visible at its original position");
+
+    let ctx = g.harness.ctx.clone();
+    crate::menus::invoke(g.harness.state_mut(), &ctx, "edit.freeTransform", json!({})).unwrap();
+    let held = start_held_redraw(&mut g, doc);
+    let from = screen(&g, [120.0, 100.0]);
+    let to = screen(&g, [290.0, 208.0]);
+    g.harness.hover_at(from);
+    g.harness.step();
+    g.harness.event(egui::Event::PointerButton { pos: from, button: egui::PointerButton::Primary, pressed: true, modifiers: egui::Modifiers::NONE });
+    g.harness.step();
+    g.harness.hover_at(to);
+    g.harness.run_steps(2);
+
+    assert_eq!(pixels(&mut g), [paper, original], "the canvas must show the image once, at the new position");
+    g.harness.event(egui::Event::PointerButton { pos: to, button: egui::PointerButton::Primary, pressed: false, modifiers: egui::Modifiers::NONE });
+    g.harness.run_steps(2);
+    assert!(crate::menus::is_enabled(g.harness.state(), "edit.undo"));
+    g.harness.key_press_modifiers(egui::Modifiers::COMMAND, egui::Key::Z);
+    g.harness.run_steps(2);
+    assert_eq!(pixels(&mut g), [original, paper], "Ctrl+Z restores the preview position");
+    drop(held);
+    settle(&mut g);
+    assert_eq!(pixels(&mut g), [original, paper], "the finished GPU redraw matches the preview");
+}
+
 #[test]
 fn an_edit_during_a_redraw_is_not_overwritten_by_blocks_drawn_before_it() {
     let _gpu = photocraft_testkit::gpu_lock();

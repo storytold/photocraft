@@ -162,6 +162,11 @@ impl Redraw {
         }
     }
 
+    /// Whether the GPU texture still has unfinished blocks in this part of the document.
+    pub(super) fn pending_in(&self, area: Rect) -> bool {
+        self.blocks.iter().zip(&self.pending).any(|(block, pending)| *pending && !block.intersect(&area).is_empty())
+    }
+
     /// Share of the document drawn, 0..=1.
     pub fn fraction(&self) -> f32 {
         if self.blocks.is_empty() { 1.0 } else { 1.0 - self.left as f32 / self.blocks.len() as f32 }
