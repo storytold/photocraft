@@ -347,6 +347,19 @@ impl Paint {
             }
         }
     }
+    /// The most alpha the paint has anywhere (an upper bound; dither moves only the colour).
+    fn max_alpha(&self) -> f32 {
+        match self {
+            Paint::None => 0.0,
+            Paint::Solid(c) => c[3],
+            Paint::Cmyk(_, alpha) => *alpha,
+            Paint::Gradient { stops, opacity_stops, .. } => {
+                let colour = stops.iter().map(|s| s.1[3]).fold(0.0, f32::max);
+                let opacity = if opacity_stops.is_empty() { 1.0 } else { opacity_stops.iter().map(|s| s.1).fold(0.0, f32::max) };
+                colour * opacity
+            }
+        }
+    }
     fn cmyka_at(&self, x: f64, y: f64) -> [f32; 5] {
         if let Self::Cmyk([c, m, y, k], alpha) = *self {
             return [c, m, y, k, alpha];
@@ -751,6 +764,26 @@ impl CompiledShape {
         render_bands(&mut s, area, &|band| photocraft_color::convert::with_cmyk_space(space.as_ref(), || render(band)));
         s
     }
+}
+
+/// Whether `shape` can draw anything a document of sample type `sample` stores: false when its fill and
+/// stroke paints are clear, or together so faint that every pixel's alpha rounds to zero there (the
+/// alpha [`Surface::covered_bounds`] reads). Decided from the paints alone, without building the
+/// shape's coverage or blurring its feather.
+pub fn shape_may_draw(shape: &ShapeLayer, sample: photocraft_color::SampleType) -> bool {
+    let none = (0.0, 0.0, 0.0, 0.0);
+    let fill = shape.fill.as_ref().map_or(0.0, |f| Paint::from_fill(f, none, none).max_alpha());
+    let stroke = shape
+        .stroke
+        .as_ref()
+        .filter(|s| s.width > 0.0 && s.opacity > 0.0)
+        .map_or(0.0, |s| Paint::from_fill(&s.paint, none, none).max_alpha() * s.opacity.clamp(0.0, 1.0));
+    // The stroke composites over the fill, so a pixel holds at most both together.
+    let alpha = fill.clamp(0.0, 1.0) + stroke.clamp(0.0, 1.0) * (1.0 - fill.clamp(0.0, 1.0));
+    let format = PixelFormat::new(ColorMode::Grayscale, sample, true);
+    let mut px = vec![0u8; format.bytes_per_pixel()];
+    photocraft_raster::encode_pixel(&format, &[0.0, alpha], &mut px);
+    px.get(format.bytes_per_pixel() - sample.bytes()..).is_some_and(|a| a.iter().any(|&b| b != 0))
 }
 
 /// Renders a shape layer's appearance (fill, then stroke over it) in `format`, clipped to

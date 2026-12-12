@@ -264,7 +264,7 @@ fn layers_in_rect_with_locks(doc: &Document, r: Rect, group: bool, skip_position
                 let draws = px(probe) > crate::layer_multi_cmds::SHAPE_BOUNDS_MAX_PX || {
                     // A feather blurred over more than its working budget renders hard-edged, so the probe goes in
                     // tiles whose blur fits it, until one draws. Drawn means alpha the document stores: a colour
-                    // under alpha that rounds to zero draws nothing.
+                    // under alpha that rounds to zero draws nothing, and paints that faint skip the render.
                     let sigma = photocraft_vector::feather::feather_sigma(part.feather);
                     let fits = |side: u32| {
                         let g = photocraft_vector::feather::grow(Rect::from_xywh(0, 0, side, side), sigma);
@@ -280,11 +280,12 @@ fn layers_in_rect_with_locks(doc: &Document, r: Rect, group: bool, skip_position
                             .step_by(side as usize)
                             .map(move |x| Rect::new(x, y, x.saturating_add(step), y.saturating_add(step)).intersect(&probe))
                     });
-                    tiles.any(|tile| {
-                        let coverage = photocraft_vector::feather::grow(tile, sigma);
-                        let shape = photocraft_vector::CompiledShape::with_frames(&part, photocraft_vector::DEFAULT_TOLERANCE, coverage, canvas);
-                        !shape.render(doc.pixel_format(), tile).covered_bounds().is_empty()
-                    })
+                    photocraft_vector::shape_may_draw(&part, doc.pixel_format().sample)
+                        && tiles.any(|tile| {
+                            let coverage = photocraft_vector::feather::grow(tile, sigma);
+                            let shape = photocraft_vector::CompiledShape::with_frames(&part, photocraft_vector::DEFAULT_TOLERANCE, coverage, canvas);
+                            !shape.render(doc.pixel_format(), tile).covered_bounds().is_empty()
+                        })
                 };
                 draws.then_some(probe)
             } else {
