@@ -74,3 +74,18 @@ fn a_finished_run_says_so_with_the_destination_on_a_second_line() {
     assert_eq!(lines.first(), Some(&"Artboards To PDF was successful."), "{message}");
     assert_eq!(lines.get(1), Some(&dir.path().to_string_lossy().as_ref()), "{message}");
 }
+
+/// Off Windows a Destination ending in a backslash is part of each file name, so the dialog checks the folder the
+/// files go to, as the engine does, and runs.
+#[cfg(unix)]
+#[test]
+fn a_trailing_backslash_destination_is_checked_by_the_folder_the_files_go_to() {
+    let (mut app, ctx) = app();
+    let parent = tempfile::tempdir().unwrap();
+    let dialog = open(&mut app, &ctx);
+    set(&mut app, &ctx, dialog, "mode", json!("perArtboard"));
+    set(&mut app, &ctx, dialog, "dir", json!(format!("{}/out\\", parent.path().display())));
+    press_run(&mut app, &ctx, dialog);
+    assert!(!is_open(&app, dialog), "{}", alert_message(&app));
+    assert!(std::fs::read_dir(parent.path()).unwrap().count() > 0, "the files are written");
+}
