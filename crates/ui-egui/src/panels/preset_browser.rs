@@ -1297,10 +1297,37 @@ pub(crate) fn pattern_picker_with_tip(app: &mut PhotocraftApp, ui: &mut egui::Ui
 
 /// The gradient picker's key in `PresetUi::browsers`, where its view and zoom are kept apart from the panel's.
 const GRADIENT_PICKER: &str = "gradientPicker";
+/// The key of the gradient fill task bar's picker in `PresetUi::browsers`: its own view, zoom and renames.
+const GRADIENT_FILL_PICKER: &str = "gradientFillPicker";
 
-/// The id of the gradient picker's browser, which its renames name.
-fn gradient_picker_browser() -> egui::Id {
-    egui::Id::unique(("preset-picker", GRADIENT_PICKER))
+/// The id of a gradient picker's browser (`key`: its key in `PresetUi::browsers`), which its renames name.
+fn gradient_picker_browser(key: &str) -> egui::Id {
+    egui::Id::unique(("preset-picker", key))
+}
+
+/// What a gradient picker picks for.
+#[derive(Clone, Debug, PartialEq)]
+pub(crate) enum GradientPickerFor {
+    /// The Gradient tool: a pick selects the gradient (`gradient.presets.select`) and the Gradients panel's selection
+    /// follows.
+    Tool,
+    /// A gradient fill layer's task bar: a pick goes back to the caller and rings the picked preset, apart from the
+    /// Gradients panel's selection, which it leaves alone.
+    Fill(FillPicker),
+}
+
+/// The gradient fill layer a [`GradientPickerFor::Fill`] picker is for.
+#[derive(Clone, Debug, PartialEq)]
+pub(crate) struct FillPicker {
+    /// The layer.
+    pub layer: u64,
+    /// The `gradient.presets.new` stops of its gradient (`stops`, `transparency`): New makes a preset of them.
+    pub stops: Value,
+}
+
+/// Where a fill picker keeps the preset it rings for `layer`.
+fn fill_ring_id(layer: u64) -> egui::Id {
+    egui::Id::unique(("gradient-fill-picker-ring", layer))
 }
 
 /// A row of the gradient picker's gear menu, or its New button.
@@ -1336,15 +1363,38 @@ fn gradient_gear(ui: &mut egui::Ui, view: PresetView, selected: bool) -> Option<
 
 /// The gradient preset picker, open at screen point `at` while `open` holds; every close writes `false`. It shows the
 /// Gradients panel's presets in the panel's folders and order, Basics open, with a gear menu and a New button. A
-/// click selects a gradient for the Gradient tool and keeps the picker open; a double click or Enter selects it and
-/// closes (`gradient.presets.select`: no history state, and the panel's selection follows). Escape or a press outside
-/// closes it and selects nothing. Renames, deletes and new presets run as the panel's do.
-pub(crate) fn gradient_picker_at(app: &mut PhotocraftApp, ui: &mut egui::Ui, at: Pos2, open: &mut bool) {
+/// click picks a gradient and keeps the picker open; a double click or Enter picks it and closes. Escape or a press
+/// outside closes it and picks nothing. Renames, deletes and new presets run as the panel's do.
+///
+/// For the Gradient tool (`GradientPickerFor::Tool`) a pick selects the gradient (`gradient.presets.select`: no
+/// history state, and the panel's selection follows). For a gradient fill layer's task bar (`GradientPickerFor::Fill`)
+/// the picked preset's name is returned for the caller to apply, the picker rings it apart from the panel's selection,
+/// and New makes a preset of the layer's gradient. Returns the name picked in this pass.
+pub(crate) fn gradient_picker_at(app: &mut PhotocraftApp, ui: &mut egui::Ui, at: Pos2, open: &mut bool, target: &GradientPickerFor) -> Option<String> {
+    let fill = match target {
+        GradientPickerFor::Tool => None,
+        GradientPickerFor::Fill(fill) => Some(fill),
+    };
+    let key = if fill.is_some() { GRADIENT_FILL_PICKER } else { GRADIENT_PICKER };
+    let browser = gradient_picker_browser(key);
+    let ring = fill.map(|fill| fill_ring_id(fill.layer));
+    let current = |app: &PhotocraftApp, ui: &egui::Ui| match ring {
+        Some(ring) => ui.data(|data| data.get_temp::<String>(ring)).map(PresetKey::Item),
+        None => app.ui.presets_ui.selected.get(GRADIENTS.id).cloned().map(PresetKey::Item),
+    };
+    let set_current = |app: &mut PhotocraftApp, ui: &egui::Ui, name: String| match ring {
+        Some(ring) => {
+            ui.data_mut(|data| data.insert_temp(ring, name));
+        }
+        None => {
+            app.ui.presets_ui.selected.insert(GRADIENTS.id.into(), name);
+        }
+    };
     let (names, inputs) = gradient_inputs(app);
     let source = panel_source(inputs, gradient_thumb);
-    let selected = app.ui.presets_ui.selected.get(GRADIENTS.id).cloned().map(PresetKey::Item);
+    let selected = current(app, ui);
     let mut value = selected.clone();
-    let mut state = app.ui.presets_ui.browsers.get(GRADIENT_PICKER).cloned().unwrap_or_else(|| {
+    let mut state = app.ui.presets_ui.browsers.get(key).cloned().unwrap_or_else(|| {
         let mut state = PresetState::new();
         state.zoom = THUMB_RANGE.default_value();
         state
@@ -1359,39 +1409,78 @@ pub(crate) fn gradient_picker_at(app: &mut PhotocraftApp, ui: &mut egui::Ui, at:
         .toolbar(true)
         .search(false)
         .tools(|ui: &mut egui::Ui| gear = gradient_gear(ui, view, selected.is_some()).or(gear))
-        .browser_id(gradient_picker_browser())
+        .browser_id(browser)
         .keep_open()
         .open_at(at, Bind::bound(open))
         .show(ui);
-    app.ui.presets_ui.browsers.insert(GRADIENT_PICKER.to_string(), state);
+    app.ui.presets_ui.browsers.insert(key.to_string(), state);
     let ctx = ui.ctx().clone();
-    if let Some(PresetKey::Item(name)) = out.picked
-        && run(app, "gradient.presets.select", json!({"preset": name, "applyToLayer": false})).is_some()
-    {
-        app.ui.presets_ui.selected.insert(GRADIENTS.id.into(), name);
+    let mut picked = None;
+    if let Some(PresetKey::Item(name)) = out.picked {
+        if fill.is_some() {
+            set_current(app, ui, name.clone());
+            picked = Some(name);
+        } else if run(app, "gradient.presets.select", json!({"preset": name, "applyToLayer": false})).is_some() {
+            set_current(app, ui, name);
+        }
     }
     if !out.events.is_empty() {
+        // A rename of the ringed preset keeps its ring.
+        if ring.is_some() {
+            for event in &out.events {
+                if let PresetEvent::Rename { key: PresetKey::Item(from), text, .. } = event
+                    && current(app, ui) == Some(PresetKey::Item(from.clone()))
+                {
+                    set_current(app, ui, text.clone());
+                }
+            }
+        }
         let keys: Vec<PresetKey> = source.rows(&ctx, &Env::of(ui)).iter().map(|row| row.key.clone()).collect();
         apply(app, &ctx, GRADIENTS, &names, &keys, out.events);
     }
-    let selected = app.ui.presets_ui.selected.get(GRADIENTS.id).cloned().map(PresetKey::Item);
+    let selected = current(app, ui);
     match gear {
         // The new gradient opens its rename in the picker, not in the Gradients panel.
         Some(GradientGear::New) => {
-            if let Some(reply) = run(app, &format!("{}.new", GRADIENTS.prefix), (GRADIENTS.new_params)())
+            let params = match fill {
+                // The layer's gradient, under the ringed preset's name.
+                Some(fill) => {
+                    let mut params = fill.stops.clone();
+                    let name = match &selected {
+                        Some(PresetKey::Item(name)) => name.clone(),
+                        _ => "Custom".to_string(),
+                    };
+                    params["name"] = json!(name);
+                    params
+                }
+                None => (GRADIENTS.new_params)(),
+            };
+            if let Some(reply) = run(app, &format!("{}.new", GRADIENTS.prefix), params)
                 && let Some(name) = reply.get("name").and_then(Value::as_str)
             {
-                app.ui.presets_ui.selected.insert(GRADIENTS.id.into(), name.to_string());
-                PresetBrowser::request_rename(&ctx, gradient_picker_browser(), &PresetKey::Item(name.to_string()));
+                set_current(app, ui, name.to_string());
+                PresetBrowser::request_rename(&ctx, browser, &PresetKey::Item(name.to_string()));
             }
         }
         Some(GradientGear::Rename) => {
             if let Some(key) = selected {
-                PresetBrowser::request_rename(&ctx, gradient_picker_browser(), &key);
+                PresetBrowser::request_rename(&ctx, browser, &key);
             }
         }
-        Some(GradientGear::Delete) => apply(app, &ctx, GRADIENTS, &names, &[], vec![PresetEvent::Footer(PresetFooterEvent::Delete)]),
-        Some(GradientGear::View(view)) => app.ui.presets_ui.browsers.entry(GRADIENT_PICKER.to_string()).or_default().view = view,
+        Some(GradientGear::Delete) => match (ring, selected) {
+            // The ringed preset, leaving the panel's selection alone unless it was that preset.
+            (Some(ring), Some(PresetKey::Item(name))) => {
+                if run(app, &format!("{}.edit", GRADIENTS.prefix), json!({"action": "delete", "preset": name})).is_some() {
+                    ui.data_mut(|data| data.remove::<String>(ring));
+                    if app.ui.presets_ui.selected.get(GRADIENTS.id) == Some(&name) {
+                        app.ui.presets_ui.selected.remove(GRADIENTS.id);
+                    }
+                }
+            }
+            (Some(_), _) => {}
+            (None, _) => apply(app, &ctx, GRADIENTS, &names, &[], vec![PresetEvent::Footer(PresetFooterEvent::Delete)]),
+        },
+        Some(GradientGear::View(view)) => app.ui.presets_ui.browsers.entry(key.to_string()).or_default().view = view,
         Some(GradientGear::Load) => {
             let loaded = app.pick_file_bytes_filtered(&["grd"], |app, name, bytes| match crate::preset_files_ui::open(app, &name, &bytes) {
                 Some(result) => result.map(|()| Value::Null),
@@ -1406,6 +1495,7 @@ pub(crate) fn gradient_picker_at(app: &mut PhotocraftApp, ui: &mut egui::Ui, at:
         }
         None => {}
     }
+    picked
 }
 
 #[cfg(test)]
