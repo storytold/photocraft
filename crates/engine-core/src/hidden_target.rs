@@ -147,10 +147,16 @@ pub fn refusal(s: &Session, id: &str, params: &Value) -> Option<&'static str> {
     // alpha channels and the Quick Mask keep the shared text (not measured).
     Some(match id {
         "paint.artHistoryBrush" if target == Target::Pixels && art_history_bits16_first(&st.doc, layer.id) => ART_HISTORY_BITS16,
-        "paint.artHistoryBrush" if matches!(target, Target::Pixels | Target::Mask) => ART_HISTORY_HIDDEN,
+        "paint.artHistoryBrush" if target == Target::Pixels || (target == Target::Mask && art_history_mask_measured(layer)) => ART_HISTORY_HIDDEN,
         "paint.backgroundEraser" if background_eraser_hidden_is_measured(&st.doc, layer, target) => BACKGROUND_ERASER_HIDDEN,
         _ => HIDDEN,
     })
+}
+
+/// Whether the Art History Brush's measured mask texts (#18337) apply to `layer`'s raster mask: an enabled mask on a
+/// layer that is not a group. A group's mask and a disabled mask keep the shared texts (not measured).
+pub fn art_history_mask_measured(layer: &photocraft_doc::Layer) -> bool {
+    !layer.is_group() && layer.mask.as_ref().is_some_and(|mask| mask.enabled)
 }
 
 /// A filter mask and the unmeasured colour modes keep the ordinary hidden-layer error.

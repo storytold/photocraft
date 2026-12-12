@@ -84,3 +84,34 @@ fn a_pixels_target_still_lacks_a_layer() {
     let e = refused(&mut s, json!({"target": "pixels", "state": 1}));
     assert_eq!(e, LACKS_LAYER);
 }
+
+/// The measured texts are for an enabled mask on a layer: a disabled mask keeps the shared refusals, hidden, locked or
+/// missing from the source (#18337 left it as it was).
+#[test]
+fn a_disabled_mask_keeps_the_shared_refusals() {
+    let (mut s, id) = session();
+    s.execute("layer.layerMask.revealAll", json!({})).unwrap();
+    s.execute("layer.layerMask.enabled", json!({"layer": id, "enabled": false})).unwrap();
+    let lacking = refused(&mut s, json!({}));
+    assert_ne!(lacking, LACKS_CHANNEL);
+    s.execute("history.setSource", json!({"state": s.active().unwrap().history.entries().len() - 1})).unwrap();
+    s.execute("layer.setProps", json!({"layer": id, "locks": {"all": true}})).unwrap();
+    assert_ne!(refused(&mut s, json!({})), LOCKED);
+    s.execute("layer.setProps", json!({"layer": id, "locks": {"all": false}, "visible": false})).unwrap();
+    assert_ne!(refused(&mut s, json!({})), ART_HISTORY_HIDDEN);
+}
+
+/// A group's mask keeps the shared refusals too: hidden, locked or missing from the source.
+#[test]
+fn a_group_mask_keeps_the_shared_refusals() {
+    let (mut s, _) = session();
+    let group = s.execute("layer.new.group", json!({})).unwrap()["layer"].as_u64().unwrap();
+    s.execute("layer.layerMask.revealAll", json!({"layer": group})).unwrap();
+    let p = json!({"layer": group});
+    assert_ne!(refused(&mut s, p.clone()), LACKS_CHANNEL);
+    s.execute("history.setSource", json!({"state": s.active().unwrap().history.entries().len() - 1})).unwrap();
+    s.execute("layer.setProps", json!({"layer": group, "locks": {"all": true}})).unwrap();
+    assert_ne!(refused(&mut s, p.clone()), LOCKED);
+    s.execute("layer.setProps", json!({"layer": group, "locks": {"all": false}, "visible": false})).unwrap();
+    assert_ne!(refused(&mut s, p), ART_HISTORY_HIDDEN);
+}

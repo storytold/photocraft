@@ -204,7 +204,8 @@ fn refuse_layer(s: &Session, id: Option<photocraft_doc::LayerId>, p: &Value) -> 
     match crate::channel_cmds::target_of(p) {
         crate::channel_cmds::Target::Pixels => {}
         crate::channel_cmds::Target::Mask => {
-            return if st.doc.effective_locks(id).all { Err(EngineError::Other(LOCKED.into())) } else { Ok(()) };
+            let measured = photocraft_engine_core::hidden_target::art_history_mask_measured(layer);
+            return if measured && st.doc.effective_locks(id).all { Err(EngineError::Other(LOCKED.into())) } else { Ok(()) };
         }
         _ => return Ok(()),
     }
@@ -271,7 +272,8 @@ fn source_surface(s: &Session, id: Option<photocraft_doc::LayerId>, p: &Value) -
     use crate::history_source::{SourceRefusal, checked_source, paint_source};
     let st = s.active().ok_or(EngineError::NoDocument)?;
     let pixels = pixel_target(p);
-    let mask = mask_target(p);
+    // Only an enabled mask on a layer that is not a group takes the measured text (#18337).
+    let mask = mask_target(p) && id.and_then(|id| st.doc.layer(id)).is_some_and(photocraft_engine_core::hidden_target::art_history_mask_measured);
     let doc = if pixels {
         match checked_source(st, p, CMD)? {
             Ok(doc) => doc,
