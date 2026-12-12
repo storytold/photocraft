@@ -110,3 +110,7 @@ toml = "1"
 [[example]]
 name = "flat_open_bench"
 test = true
+
+[[example]]
+name = "fx_bench"
+test = true

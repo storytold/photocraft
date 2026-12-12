@@ -325,6 +325,30 @@ pub(super) fn edit_home(app: &PhotocraftApp, ed: &TextEdit) -> Option<usize> {
     }
 }
 
+/// The live Type edit in this document, on the layer still being worked on.
+pub(crate) fn active_edit(app: &PhotocraftApp) -> Option<&TextEdit> {
+    let ed = app.ui.text_edit.as_ref()?;
+    let active = app.session.active_index()?;
+    (edit_home(app, ed) == Some(active) && user_ends_the_edit(app) && worked_on_layer(app, ed)).then_some(ed)
+}
+
+/// A menu edit can open the history step before any typing does. Name the current step
+/// only when it belongs to this edit of an existing layer.
+pub(crate) fn name_edit_history(app: &mut PhotocraftApp) {
+    const LABEL: &str = "Edit Type Layer";
+    let Some(ed) = active_edit(app).filter(|ed| !ed.created) else { return };
+    if app.session.active().is_some_and(|st| st.coalesce.as_deref() == Some(ed.session.as_str()) && st.history.undo_label() != Some(LABEL))
+        && let Some(st) = app.session.active_mut()
+    {
+        st.history.set_current_label(LABEL);
+    }
+}
+
+/// A context menu pick returns key focus to the Type field before asking for clipboard text.
+pub(crate) fn paste_from_menu(ctx: &egui::Context) -> bool {
+    focus::request(ctx, FocusTarget::Doc(super::controls::TYPE_EDITOR)) && crate::shortcut_dispatch::fire_bridged(ctx, "edit.paste") == Some(true)
+}
+
 /// A horizontal point edit in a mode that uses the Type Mask look for ordinary Type.
 pub(crate) fn special_mode_mask_layer(app: &PhotocraftApp, document: usize) -> Option<LayerId> {
     let ed = app.ui.text_edit.as_ref()?;
