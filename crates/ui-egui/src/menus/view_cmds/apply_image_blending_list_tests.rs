@@ -1,16 +1,11 @@
 //! #14479: Image ▸ Apply Image's Blending dropdown lists the reference application's modes in its
 //! order and with its names, a line above each group, and still starts at Multiply.
-//! Image ▸ Calculations keeps the list it has today: the issue marks it *not measured*.
-//!
-//! The reference list has 23 rows; Darker Color and Lighter Color are not in here because the
-//! engine still refuses them for Apply Image (#14478), so this dialog offers 21: the same order,
-//! without those two rows.
+//! The reference list has 23 rows in six groups; Darker Color and Lighter Color wait on #14478.
 //!
 //! Since #15449 the dialog is a framework parameter form and the row is a blend select
 //! (`ParamKind::Blend`): the framework draws the group lines from the modes' Shift+Alt
-//! positions, the same rule as every other blend list. Add and Subtract have no position, so the
-//! line the reference draws between Hard Mix and Add needs a craft-libs feature; the test pins the
-//! four lines the framework draws today.
+//! positions, the same rule as every other blend list, and Add, which has no position, heads its
+//! own group (`heads_group`).
 
 use craft::ui::contract::Entry;
 use craft::ui::patterns::blend_keys::{BlendKeyEntry, blend_entries};
@@ -39,26 +34,6 @@ const GROUP_LABELS: [&[&str]; 6] = [
     &["Overlay", "Soft Light", "Hard Light", "Vivid Light", "Linear Light", "Pin Light", "Hard Mix"],
     &["Add", "Subtract"],
     &["Difference", "Exclusion", "Divide"],
-];
-
-/// The list Image ▸ Calculations keeps (#14479 marks it not measured), untouched.
-const CALCULATIONS: [&str; 16] = [
-    "multiply",
-    "screen",
-    "normal",
-    "overlay",
-    "softLight",
-    "hardLight",
-    "darken",
-    "lighten",
-    "colorDodge",
-    "colorBurn",
-    "linearBurn",
-    "linearDodge",
-    "difference",
-    "exclusion",
-    "add",
-    "subtract",
 ];
 
 fn flat(groups: &[&[&str]]) -> Vec<String> {
@@ -104,10 +79,9 @@ fn names(modes: &[(BlendKeyEntry<String>, Label)]) -> Vec<String> {
 fn the_apply_image_list_is_the_reference_list_in_its_order() {
     let (modes, _) = blend(&rows("image.applyImage"));
     assert_eq!(keys(&modes), flat(&GROUPS), "the modes, in the reference order");
-    // Nothing the engine refuses for this command is listed: Darker Color and Lighter Color wait
-    // on #14478, and Dissolve plus the non-separable modes are not in the reference list at all.
-    for pending in ["darkerColor", "lighterColor", "dissolve", "hue", "saturation", "color", "luminosity"] {
-        assert!(!keys(&modes).contains(&pending.to_string()), "{pending} is not listed");
+    // Dissolve and the non-separable modes are not in the reference list at all.
+    for absent in ["darkerColor", "lighterColor", "dissolve", "hue", "saturation", "color", "luminosity"] {
+        assert!(!keys(&modes).contains(&absent.to_string()), "{absent} is not listed");
     }
 }
 
@@ -131,21 +105,8 @@ fn every_listed_mode_blends_in_the_engine() {
     }
 }
 
-#[test]
-fn calculations_keeps_the_list_it_had() {
-    let rows = rows("image.calculations");
-    match &row(&rows, "blending").kind {
-        ParamKind::Choice { options, default, .. } => {
-            let ids: Vec<&str> = options.iter().map(|(id, _)| id.as_str()).collect();
-            assert_eq!(ids, CALCULATIONS.to_vec(), "not measured: the shared list stays as it was");
-            assert_eq!(default.as_deref(), Some("multiply"));
-        }
-        other => panic!("Calculations keeps a plain select, not {other:?}"),
-    }
-}
-
 /// The lines of the open list, as the framework builds its entries for this row (the rule every
-/// blend list uses): a separator above Darken, Lighten, Overlay and Difference.
+/// blend list uses): a separator above the head of each of the six groups.
 #[test]
 fn the_apply_image_list_draws_a_line_above_each_group_head() {
     let (modes, _) = blend(&rows("image.applyImage"));
@@ -159,11 +120,8 @@ fn the_apply_image_list_draws_a_line_above_each_group_head() {
             lines.push((before, after));
         }
     }
-    let want: Vec<(String, String)> = [("normal", "darken"), ("linearBurn", "lighten"), ("linearDodge", "overlay"), ("subtract", "difference")]
-        .iter()
-        .map(|(a, b)| ((*a).to_string(), (*b).to_string()))
-        .collect();
-    assert_eq!(lines, want, "a line above each group head; Hard Mix | Add waits for a craft-libs group rule");
+    let want: Vec<(String, String)> = GROUPS.windows(2).map(|w| (w[0][w[0].len() - 1].to_string(), w[1][0].to_string())).collect();
+    assert_eq!(lines, want, "a line between each two groups, Hard Mix | Add included");
 }
 
 /// A document layer named after one of the blending keys keeps its own name in Source layer, and

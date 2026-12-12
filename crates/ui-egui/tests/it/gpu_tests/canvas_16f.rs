@@ -3,6 +3,7 @@
 //! documents keep their `Rgba8Unorm` texture byte for byte. Skips when there is no GPU adapter or
 //! it can't render to `Rgba16Float`.
 
+use photocraft_engine::color_cmds::ColorExt;
 use std::collections::HashSet;
 use std::sync::Arc;
 use std::sync::atomic::{AtomicBool, Ordering};
@@ -226,9 +227,10 @@ fn screens(cases: Vec<ScreenCase<'_>>) -> Option<Vec<Screen>> {
         }
         harness.run_steps(6);
         let img = harness.render().expect("render");
-        let out = std::env::temp_dir().join(name);
-        let _ = img.save(&out);
-        eprintln!("screen: {}", out.display());
+        if let Some(dir) = std::env::var_os("PHOTOCRAFT_CANVAS_16F_EVIDENCE_DIR") {
+            std::fs::create_dir_all(&dir).expect("evidence directory");
+            img.save(std::path::Path::new(&dir).join(name)).expect("save UI frame");
+        }
         shown.push(Screen { w: img.width(), h: img.height(), px: img.into_raw() });
         if let Some((doc, setup, name)) = cases.next() {
             harness.state_mut().session.open_document(doc, None);
@@ -251,7 +253,9 @@ fn screen_levels(img: &Screen, y: u32, x0: u32, x1: u32) -> (usize, i32) {
 fn sixteen_bit_gradient_on_screen() {
     let _gpu = gpu_lock();
     // A 16-bit ramp drawn by the app's canvas: smooth, monotonic, no visible steps.
-    let doc = gradient(SampleType::U16, 2048, 1024, 0.0, 1.0);
+    // The document still fits down to the same viewport and has more source levels than
+    // the screen can display. The extra source pixels aren't needed to spot banding.
+    let doc = gradient(SampleType::U16, 1024, 512, 0.0, 1.0);
     let Some(img) = screen(doc, &[], "photocraft-canvas-16f-gradient.png") else { return };
     let (n, step) = screen_levels(&img, img.h / 2, 150, 600);
     assert!(n > 100 && step <= 3, "{n} levels, max step {step}");
@@ -262,7 +266,7 @@ fn thirty_two_bit_preview_exposes_values_above_one() {
     let _gpu = gpu_lock();
     // A dark 32-bit ramp brightened +4 stops by View › 32-bit Preview Options: with an 8-bit
     // canvas texture its 0..1/16 range has 16 codes (banding); the float texture keeps it smooth.
-    let doc = gradient(SampleType::F32, 2048, 1024, 0.0, 1.0 / 16.0);
+    let doc = gradient(SampleType::F32, 1024, 512, 0.0, 1.0 / 16.0);
     // Values above 1.0 are brought into range by a negative exposure instead of clipped: 2.0
     // at −3 stops shows as sRGB(lin(2.0) / 8) rather than sRGB(lin(1.0) / 8).
     let mut flat = Document::new("hdr", Size::new(512, 512), ColorMode::Rgb, SampleType::F32);
