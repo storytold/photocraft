@@ -32,9 +32,9 @@ pub(crate) fn info_hint(mods: Mods) -> [Option<&'static str>; 2] {
     }
 }
 
-/// How far, in screen pixels, the pointer must move from the press before the drag starts, as in the reference
-/// application (#17520): a press, a smaller move and a release change nothing. At 100 % zoom that is 4 document
-/// pixels on any display.
+/// How far, in screen points, the pointer must move from the press before the drag starts, as in the reference
+/// application (#17520): a press, a smaller move and a release change nothing. At 100 % zoom on a 1x display that is
+/// 4 document pixels; on other displays and at other zooms it stays 4 points (#17858).
 const MIN_DRAG: f32 = 4.0;
 
 /// The drag in progress, kept in `CanvasTools::gradient`. Points are document pixels.
@@ -52,7 +52,7 @@ pub(crate) struct GradientDraw {
     live: bool,
     /// The previous unsnapped pointer sample, for translating both endpoints by the same delta.
     last_pointer: [f32; 2],
-    /// Whether the pointer has moved `MIN_DRAG` screen pixels from the press: only then does the release draw (unless
+    /// Whether the pointer has moved `MIN_DRAG` screen points from the press: only then does the release draw (unless
     /// it ends back on the press point).
     pub(crate) started: bool,
     /// The first qualifying line, before any Space translation: a new fill keeps it on Escape (#17522).
@@ -102,7 +102,7 @@ pub(crate) fn secondary_press(app: &mut PhotocraftApp, state: &mut GradientDraw,
         state.clear();
         state.consumed_secondary = true;
         let start = space.view.to_screen(Point::new(f64::from(from[0]), f64::from(from[1])));
-        if started || start.distance(pos) * screen_scale(ctx) >= MIN_DRAG {
+        if started || start.distance(pos) >= MIN_DRAG {
             let end = space.view.to_doc(pos);
             let to = [end.x as f32, end.y as f32];
             // A drag back on its press point has no direction, as at a release.
@@ -116,12 +116,6 @@ pub(crate) fn secondary_press(app: &mut PhotocraftApp, state: &mut GradientDraw,
         state.consumed_secondary = false;
     }
     consumed
-}
-
-/// Screen points to pixels, for [`MIN_DRAG`]: the view's 100 % is one document pixel per screen pixel.
-fn screen_scale(ctx: &egui::Context) -> f32 {
-    let ppp = ctx.pixels_per_point();
-    if ppp.is_finite() && ppp > 0.0 { ppp } else { 1.0 }
 }
 
 /// Discards a gesture the host ended without calling release or cancel on the tool.
@@ -229,8 +223,8 @@ impl CanvasTool for GradientTool<'_> {
         if !self.state.started {
             let Some(space) = cx.space() else { return };
             let press = space.view.to_screen(Point::new(f64::from(from[0]), f64::from(from[1])));
-            let ppp = self.scope.with_app(|app| screen_scale(app.ctx()));
-            if press.distance(pointer.pos) * ppp < MIN_DRAG {
+            // Both are screen points: the threshold does not scale with the display's pixels per point (#17858).
+            if press.distance(pointer.pos) < MIN_DRAG {
                 return;
             }
             self.state.started = true;
