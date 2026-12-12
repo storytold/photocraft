@@ -136,7 +136,7 @@ pub(crate) fn model(
     // The font scan ends on its own thread and wakes nobody: look again soon, so an idle window shows the
     // missing-font warnings once it can tell (#18326).
     if fonts.is_none() && photocraft_engine::type_extra_cmds::has_type_layers(&st.doc) {
-        app.ctx().request_repaint_after(std::time::Duration::from_millis(500));
+        craft::ui::runtime::frame::request_repaint_after(app.ctx(), 0.5);
     }
     let facts = LayersFacts {
         doc: st,

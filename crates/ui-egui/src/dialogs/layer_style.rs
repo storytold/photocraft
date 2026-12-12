@@ -1276,6 +1276,12 @@ fn preview_source(app: &PhotocraftApp, idx: usize) -> Option<(LayerStyle, LayerI
     Some((style, layer, key))
 }
 
+/// What the canvas shows of the dialog's preview, for its version (`region_versions::canvas`): the draft's key while it
+/// previews on the active document. Edits in the dialog change the draft with no command and no input to the canvas.
+pub(crate) fn canvas_key(app: &PhotocraftApp) -> Option<u64> {
+    preview_source(app, app.session.active_index()?).map(|(_, _, key)| key)
+}
+
 /// The active document with `style` applied, run on a scratch session (no history).
 fn build_preview(app: &PhotocraftApp, style: &LayerStyle, layer: LayerId) -> Result<Document, String> {
     let st = app.session.active().ok_or("no active document")?;
