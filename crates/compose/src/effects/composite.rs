@@ -786,13 +786,18 @@ impl<'a> EffectPass<'a> {
         // coverage; every other layer strokes its shape. The width then picks the field.
         let vector_outline = self.vector_outline();
         // Shape layers: Photoshop strokes the vector outline (estimated from local coverage
-        // for unfilled shapes); the stroke never shows through the shape's pixels. Along a
-        // filled shape's outline it covers the part of each edge pixel outside the path.
+        // for unfilled shapes); beneath an unfilled shape's edge pixels it fills the part they
+        // leave uncovered. Along a filled shape's outline it covers the part of each edge pixel
+        // outside the path.
         let d = outside_field(fields, out_w, vector_outline);
         let mut share = alloc.scalar_filled(self.big, 0.0)?;
         for (i, sh) in share.iter_mut().enumerate() {
             let band = (out_w + 0.5 - d[i]).clamp(0.0, 1.0);
-            let k = if inside(shape.v[i]) { if vector_outline { 0.0 } else { band * outline_share(shape.v[i], lay.px[i][3]) } } else { band };
+            // An unfilled shape's own edge pixels are part covered: the stroke beneath fills what
+            // they leave, so the outline has no gaps along the antialiased fringe. Its coverage
+            // is geometric: a see-through fill or stroke leaves no room for the stroke inside.
+            let (cov, l) = if vector_outline { (edge_coverage(&shape.v, w, i), shape.v[i]) } else { (shape.v[i], lay.px[i][3]) };
+            let k = if inside(shape.v[i]) { band * outline_share(cov, l) } else { band };
             let mut k = k * st.common.opacity;
             if st.common.blend == BlendMode::Dissolve {
                 let (x, y) = (i64::from(big.x0) + (i % w) as i64, i64::from(big.y0) + (i / w) as i64);
@@ -824,6 +829,20 @@ impl<'a> EffectPass<'a> {
             }
         }
     }
+}
+
+/// The share of pixel `i` of the `w`-wide row-major alpha `v` the shape's outline covers: its
+/// alpha over the largest alpha around it, so a see-through shape's own transparency (a 50 %
+/// fill, a translucent stroke) is not read as a partly covered edge.
+fn edge_coverage(v: &[f32], w: usize, i: usize) -> f32 {
+    let (x, y, h) = (i % w, i / w, v.len() / w);
+    let mut f = 0.0f32;
+    for yy in y.saturating_sub(1)..(y + 2).min(h) {
+        for xx in x.saturating_sub(1)..(x + 2).min(w) {
+            f = f.max(v[yy * w + xx]);
+        }
+    }
+    if f > 0.0 { (v[i] / f).min(1.0) } else { 0.0 }
 }
 
 /// Coverage of an outside stroke beneath a filled shape's edge pixel, for a pixel the outline
