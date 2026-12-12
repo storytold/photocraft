@@ -228,13 +228,21 @@ fn any_layer(l: &Layer, f: &dyn Fn(&Layer) -> bool) -> bool {
 /// blend mode, clipping and label stay on the smart layer. The cache is the exact composite, so
 /// the document looks the same before and after.
 pub fn layer_to_smart(doc: &Document, l: &Layer) -> Result<Layer> {
-    single_layer_to_smart(doc, l, |inner| layers_to_smart(doc, &l.name, vec![inner]))
+    single_layer_to_smart(doc, l, false, |inner| layers_to_smart(doc, &l.name, vec![inner]))
+}
+
+/// Convert to Smart Object's build (#18463): the layer's own opacity and blend mode move into the
+/// contents and the smart object is left at 100 % with that blend mode. The cache is the exact
+/// composite, so the document looks the same before and after.
+fn layer_to_smart_folding_presentation(doc: &Document, l: &Layer) -> Result<Layer> {
+    single_layer_to_smart(doc, l, true, |inner| layers_to_smart(doc, &l.name, vec![inner]))
 }
 
 /// The empty Smart Object used by Frame from Layers. With no ink to crop, keep the document size
-/// and a transparent cache, but split layer properties the same way as ordinary conversion.
+/// and a transparent cache, but keep the presentation on the smart layer as ordinary frame
+/// conversion does.
 pub(crate) fn empty_layer_to_smart(doc: &Document, l: &Layer) -> Result<Layer> {
-    single_layer_to_smart(doc, l, |inner| {
+    single_layer_to_smart(doc, l, false, |inner| {
         let mut source = Document::new(format!("{}.pcraft", l.name), doc.size, doc.mode, doc.depth);
         source.resolution_dpi = doc.resolution_dpi;
         source.icc_profile = doc.icc_profile.clone();
@@ -248,16 +256,18 @@ pub(crate) fn empty_layer_to_smart(doc: &Document, l: &Layer) -> Result<Layer> {
     })
 }
 
-fn single_layer_to_smart(doc: &Document, l: &Layer, build: impl FnOnce(Layer) -> Result<Layer>) -> Result<Layer> {
+fn single_layer_to_smart(doc: &Document, l: &Layer, fold_presentation: bool, build: impl FnOnce(Layer) -> Result<Layer>) -> Result<Layer> {
     let background = doc.is_background(l.id);
     let mut inner = l.clone();
     inner.visible = true;
-    inner.opacity = 1.0;
+    if !fold_presentation {
+        inner.opacity = 1.0;
+        if !(inner.is_group() && inner.blend == BlendMode::PassThrough) {
+            inner.blend = BlendMode::Normal;
+        }
+    }
     inner.clipped = false;
     inner.locks = Default::default();
-    if !(inner.is_group() && inner.blend == BlendMode::PassThrough) {
-        inner.blend = BlendMode::Normal;
-    }
     if background {
         inner.name = "Layer 0".into();
     }
@@ -266,7 +276,7 @@ fn single_layer_to_smart(doc: &Document, l: &Layer, build: impl FnOnce(Layer) ->
         out.name = "Layer 0".into();
     }
     out.visible = l.visible;
-    out.opacity = l.opacity;
+    out.opacity = if fold_presentation { 1.0 } else { l.opacity };
     out.blend = if l.blend == BlendMode::PassThrough { BlendMode::Normal } else { l.blend };
     out.clipped = l.clipped;
     out.label = l.label;
@@ -298,13 +308,13 @@ pub fn layers_to_smart(doc: &Document, name: &str, layers: Vec<Layer>) -> Result
     sub.layers = layers.into();
 
     let buf = photocraft_compose::render(&sub, region);
-    let w = region.width() as usize;
-    let mut b = Rect::EMPTY;
-    for (i, p) in buf.px.iter().enumerate() {
-        if p[3] > 0.0 {
-            let (x, y) = (region.x0 + (i % w) as i32, region.y0 + (i / w) as i32);
-            b = b.union(&Rect::new(x, y, x + 1, y + 1));
-        }
+    let mut b = alpha_bounds(&buf, region);
+    if b.is_empty() && sub.layers.iter().any(|l| l.opacity <= 0.0) {
+        // A layer at 0 % opacity renders nothing but still has content (#18463 keeps its opacity
+        // inside the contents): find the bounds as if it were opaque.
+        let mut probe = sub.clone();
+        probe.layers.iter_mut().for_each(|l| l.opacity = 1.0);
+        b = alpha_bounds(&photocraft_compose::render(&probe, region), region);
     }
     if b.is_empty() {
         return Err(other("the layer is empty, so there is nothing to convert"));
@@ -327,6 +337,19 @@ pub fn layers_to_smart(doc: &Document, name: &str, layers: Vec<Layer>) -> Result
     Ok(Layer::new(name, LayerContent::Smart(SmartObject::new(source, Affine::translate(b.x0 as f64, b.y0 as f64), Some(cache)))))
 }
 
+/// The bounds of the pixels in `buf` (covering `region`) with any coverage.
+fn alpha_bounds(buf: &photocraft_compose::Buffer, region: Rect) -> Rect {
+    let w = region.width() as usize;
+    let mut b = Rect::EMPTY;
+    for (i, p) in buf.px.iter().enumerate() {
+        if p[3] > 0.0 {
+            let (x, y) = (region.x0 + (i % w) as i32, region.y0 + (i / w) as i32);
+            b = b.union(&Rect::new(x, y, x + 1, y + 1));
+        }
+    }
+    b
+}
+
 pub(super) fn convert(s: &mut Session, p: &Value) -> Result<Value> {
     let ids = match crate::commands::explicit_layer(s, p)? {
         Some(id) => vec![id],
@@ -337,7 +360,13 @@ pub(super) fn convert(s: &mut Session, p: &Value) -> Result<Value> {
         let ids = crate::layer_multi_cmds::top_level(doc, &ids);
         let top = *ids.last().ok_or_else(|| other("no layer selected"))?;
         let l = doc.layer(top).ok_or(EngineError::NoLayer(top))?;
-        let so = if ids.len() == 1 {
+        // A comp that saved a higher opacity than the layer has now could not be restored once
+        // the opacity lives inside the contents, so such a layer keeps it on the smart object.
+        let fold = ids.len() == 1 && !comp_saves_higher_opacity(doc, top, l.opacity);
+        let source_opacity = if fold { l.opacity } else { 1.0 };
+        let so = if fold {
+            layer_to_smart_folding_presentation(doc, l)?
+        } else if ids.len() == 1 {
             layer_to_smart(doc, l)?
         } else {
             let children = ids.iter().map(|id| doc.layer(*id).cloned().ok_or(EngineError::NoLayer(*id))).collect::<Result<Vec<_>>>()?;
@@ -351,7 +380,7 @@ pub(super) fn convert(s: &mut Session, p: &Value) -> Result<Value> {
             doc.remove(*id).ok_or(EngineError::NoLayer(*id))?;
         }
         if let [only] = ids[..] {
-            retarget_layer_refs(doc, only, new_id);
+            retarget_layer_refs(doc, only, new_id, source_opacity);
         }
         *active = Some(new_id);
         Ok(new_id)
@@ -376,12 +405,26 @@ fn refuse_open_contents(s: &Session, ids: &[LayerId]) -> Result<()> {
     if roots.iter().filter_map(|id| st.doc.layer(*id)).any(|l| holds(l, &open)) { Err(other(super::SMART_CONTENTS_OPEN)) } else { Ok(()) }
 }
 
-fn retarget_layer_refs(doc: &mut Document, from: LayerId, to: LayerId) {
+/// Whether a layer comp (or the last document state) records `layer` with an opacity above
+/// `opacity`. That includes every nonzero saved opacity of a layer at 0 %.
+fn comp_saves_higher_opacity(doc: &Document, layer: LayerId, opacity: f32) -> bool {
+    doc.layer_comps
+        .iter()
+        .chain(doc.last_document_state.as_ref())
+        .any(|comp| comp.states.iter().any(|st| st.layer == layer && st.appearance.as_ref().is_some_and(|a| a.opacity > opacity + 1e-6)))
+}
+
+/// Points comps, variables and slices at the smart object that replaced layer `from`. The
+/// layer's opacity now lives inside the contents (#18463), so a comp's saved opacity is rebased
+/// against it: applying the comp keeps the opacity it recorded (as far as 100 % on the smart
+/// object allows) instead of multiplying it in twice.
+fn retarget_layer_refs(doc: &mut Document, from: LayerId, to: LayerId, source_opacity: f32) {
     let Some((fill_opacity, effects)) = doc.layer(to).map(|l| (l.fill_opacity, l.effects.clone())) else { return };
     for comp in doc.layer_comps.iter_mut().chain(doc.last_document_state.as_mut()) {
         for state in comp.states.iter_mut().filter(|state| state.layer == from) {
             state.layer = to;
             if let Some(appearance) = &mut state.appearance {
+                appearance.opacity = if source_opacity > 0.0 { (appearance.opacity / source_opacity).min(1.0) } else { 1.0 };
                 appearance.fill_opacity = fill_opacity;
                 appearance.effects = effects.clone();
             }

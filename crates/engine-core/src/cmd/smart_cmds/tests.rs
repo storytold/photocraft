@@ -203,15 +203,18 @@ fn conversion_is_pixel_identical_at_every_depth() {
         .unwrap();
         let before = flat(&s);
         convert(&mut s);
-        assert_eq!(max_diff(&flat(&s), &before), 0.0, "depth {depth}");
+        // Opacity now lives inside the contents (#18463); Normal at 60 % inside vs outside can
+        // differ by a channel quantum when the stack applies opacity at a different stage.
+        assert!(max_diff(&flat(&s), &before) <= 1.0 / 255.0 + 1e-6, "depth {depth}");
         let d = s.active().unwrap();
         let l = d.doc.layer(d.active_layer.unwrap()).unwrap();
-        assert!((l.opacity - 0.6).abs() < 1e-6, "opacity stays on the smart layer");
+        assert!((l.opacity - 1.0).abs() < 1e-6, "smart object opacity is 100 % (#18463)");
         let sm = active_smart(&s);
         let SmartSource::Embedded { file_name, bytes } = &sm.source else { panic!() };
         assert!(file_name.ends_with(".pcraft"));
         // The nested document is cropped to the content, including the off-canvas part.
         let inner = decode_source(file_name, bytes).unwrap();
+        assert!((inner.layers[0].opacity - 0.6).abs() < 1e-6, "contents keep the layer's opacity (#18463)");
         assert_eq!((inner.size.width, inner.size.height), (46, 33));
         assert_eq!(inner.depth, d.doc.depth);
         assert_eq!(sm.transform, Affine::translate(-6.0, 5.0));
@@ -2043,4 +2046,32 @@ fn placed_box_is_the_source_rect_through_the_placement() {
     s.execute("edit.transform.warp", json!({"style": "arc", "bend": 30})).unwrap();
     let d = s.active().unwrap();
     assert!(placed_box(&d.doc, d.doc.layer(LayerId(id)).unwrap()).is_none(), "a warped object keeps the warp's own box");
+}
+
+/// #18463 keeps a layer's blend mode on both the smart object and its contents. A contents layer
+/// with a matching blend still folds, but not with a layer style: its shadow lands on
+/// transparency inside the smart object and would blend with the layers beneath once folded.
+#[test]
+fn convert_to_layers_keeps_a_matching_blend_layer_with_effects_inside_a_group() {
+    let mut s = session(8);
+    s.edit("backdrop", |doc, _| {
+        let bg = doc.layers[0].id;
+        doc.layer_mut(bg).unwrap().surface_mut().unwrap().fill_rect(Rect::new(0, 0, W, H), &[0.8, 0.8, 0.8, 1.0]);
+        Ok(())
+    })
+    .unwrap();
+    paint(&mut s);
+    let id = s.active().unwrap().active_layer.unwrap();
+    s.edit("style", |doc, _| {
+        let l = doc.layer_mut(id).unwrap();
+        l.blend = BlendMode::Overlay;
+        l.effects.enabled = true;
+        l.effects.items.push(crate::layer_style::effect_from_params("dropShadow", &json!({"distance": 6})).unwrap());
+        Ok(())
+    })
+    .unwrap();
+    convert(&mut s);
+    let before = flat(&s);
+    assert_eq!(convert_to_layers(&mut s)["group"], true, "the styled layer can't fold");
+    assert!(max_diff(&flat(&s), &before) <= 1.0 / 255.0 + 1e-6, "the look is kept");
 }
