@@ -1019,7 +1019,10 @@ fn gradient_drop_target(doc: &photocraft_doc::Document, x: i32, y: i32) -> Optio
             return Some(layer.id);
         }
         let hit = match &layer.content {
-            LayerContent::Group(_) | LayerContent::Adjustment(_) => false,
+            LayerContent::Group(_) => false,
+            // Not measured (#17723): an adjustment under the pointer stops the search, so `apply`
+            // keeps the earlier insert above the active layer instead of editing a layer below.
+            LayerContent::Adjustment(_) => true,
             LayerContent::Text(text) => text.cache.as_ref().is_some_and(|surface| photocraft_compose::bounds::content_bounds(surface).contains(x, y)),
             LayerContent::Fill(fill @ Fill::Gradient { .. }) => {
                 let frame = photocraft_compose::fill_frame(layer, canvas);

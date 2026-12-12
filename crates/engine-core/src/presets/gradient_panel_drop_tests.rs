@@ -480,3 +480,25 @@ fn a_coordinate_drop_skips_a_visible_child_while_its_ancestor_mask_hides_it() {
     assert!(Arc::ptr_eq(&s.active().unwrap().doc, &unmasked_doc));
     assert_eq!(s.active().unwrap().active_layer, Some(background));
 }
+
+/// Adjustment layers under the pointer were not measured (#17723): the drop keeps the earlier
+/// behaviour, a new unclipped fill above the active layer, instead of reaching the pixels below.
+#[test]
+fn a_drop_on_an_adjustment_keeps_the_earlier_insert_above_the_active_layer() {
+    let mut s = session();
+    s.execute("layer.new.layer", json!({})).unwrap();
+    let pixels = s.active().unwrap().active_layer.unwrap();
+    s.edit("raster fixture", |doc, _| {
+        let surface = doc.layer_mut(pixels).unwrap().surface_mut().unwrap();
+        surface.fill_rect(photocraft_geom::Rect::from_xywh(0, 90, 20, 20), &[1.0, 0.0, 0.0, 1.0]);
+        Ok(())
+    })
+    .unwrap();
+    let adjustment = LayerId(s.execute("layer.newAdjustmentLayer.invert", json!({})).unwrap()["layer"].as_u64().unwrap());
+    let fill = apply_at(&mut s, 5, 100);
+    history(&s, "New Gradient Fill Layer");
+    let doc = &s.active().unwrap().doc;
+    let index = |id: LayerId| doc.layers.iter().position(|layer| layer.id == id).unwrap();
+    assert!(index(fill) > index(adjustment), "the fill goes above the active adjustment, not onto the pixels below it");
+    assert!(!doc.layer(fill).unwrap().clipped);
+}
