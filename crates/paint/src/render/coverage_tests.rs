@@ -3,6 +3,26 @@ use super::*;
 use std::collections::{HashMap, HashSet};
 
 #[test]
+fn coverage_only_keeps_the_formatted_pencil_tip_without_color_tiles() {
+    let mut brush = BrushSettings { aliased: true, hardness: 1.0, size: 9.0, pressure_size: false, ..Default::default() };
+    brush.color_dynamics.enabled = true;
+    let format = Some(PixelFormat::RGBA32F);
+    let mut paint = StrokeRenderer::new(&brush, format, 1.0);
+    let mut coverage = StrokeRenderer::for_coverage(&brush, format, 1.0);
+    let points = [StrokePoint::new(12.4, 8.4, 1.0)];
+    for renderer in [&mut paint, &mut coverage] {
+        renderer.push(&points);
+        renderer.finish();
+    }
+
+    let area = Rect::new(0, 0, 24, 24);
+    assert_eq!(coverage.coverage_in(area), paint.coverage_in(area));
+    assert_eq!((area.x0..area.x1).filter(|&x| coverage.coverage_at(x, 8) > 0.0).count(), 5, "the 32-bit Pencil tip stays narrow");
+    assert!(paint.cov.tiles.values().any(|tile| !tile.col.is_empty()), "ordinary paint still stores dab colour");
+    assert!(coverage.cov.tiles.values().all(|tile| tile.col.is_empty()), "coverage needs no dab colours");
+}
+
+#[test]
 fn packed_tile_coordinates_round_trip_without_collisions() {
     let values = [i32::MIN, i32::MIN + 1, -1_000_003, -1, 0, 1, 1_000_003, i32::MAX - 1, i32::MAX];
     let coords: Vec<_> = values.iter().flat_map(|&x| values.iter().map(move |&y| (x, y))).collect();

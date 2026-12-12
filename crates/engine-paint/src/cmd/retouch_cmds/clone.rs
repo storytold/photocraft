@@ -1,5 +1,5 @@
 use super::clone_sampling::{self, CloneFrom};
-use super::heal::history_source;
+use super::heal::{history_eraser_renderer, history_source};
 use super::sampling::{SampleLayers, sample_layers};
 use super::{
     BlendMode, BrushSettings, Document, EngineError, LayerId, PixelFormat, Rect, Region, Result, SampleType, Session, Stroke, StrokePoint, Surface, Value,
@@ -373,10 +373,10 @@ impl LiveRetouch {
         let (surf, lock) = crate::channel_cmds::target_surface(&mut doc, id, p)?;
         let pre_surf = surf.clone();
         // Use the same coverage policy as the command's replay path.
-        let renderer = if cmd == "paint.historyBrush" && !flag(p, "eraseToHistory", false) {
-            photocraft_paint::StrokeRenderer::for_history_brush(&stroke.brush)
-        } else {
-            photocraft_paint::StrokeRenderer::new(&stroke.brush, None, 1.0)
+        let renderer = match cmd {
+            "paint.historyBrush" if flag(p, "eraseToHistory", false) => history_eraser_renderer(&stroke, p, surf.format()),
+            "paint.historyBrush" => photocraft_paint::StrokeRenderer::for_history_brush(&stroke.brush),
+            _ => photocraft_paint::StrokeRenderer::new(&stroke.brush, None, 1.0),
         };
         let opacity = stroke.brush.opacity;
         let brush = Box::new(stroke.brush.clone());

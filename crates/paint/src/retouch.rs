@@ -169,7 +169,9 @@ pub fn history_brush_coverage_within(stroke: &Stroke, max_pixels: u64) -> Option
     coverage_with_renderer(stroke, max_pixels, crate::StrokeRenderer::for_history_brush(&stroke.brush))
 }
 
-fn coverage_with_renderer(stroke: &Stroke, max_pixels: u64, mut r: crate::StrokeRenderer) -> Option<(Rect, Vec<f32>)> {
+/// Admits the rendered extent before making a dense coverage buffer. A caller can supply the
+/// same renderer it uses for live previews so the replay uses the same brush policy.
+pub fn coverage_with_renderer(stroke: &Stroke, max_pixels: u64, mut r: crate::StrokeRenderer) -> Option<(Rect, Vec<f32>)> {
     // Rendering is what the budget is for, so it cannot be the first thing that happens: the
     // tiles are built by `push` and held until the dense buffer is made, and a two-point stroke
     // spanning the accepted coordinate range fills 93,754 of them (1.5 GB) before the check
