@@ -35,6 +35,10 @@ pub(crate) const KINDS: &[(&str, Opener)] = &[
     }),
     ("newSnapshot", |app, _, _| crate::snapshot_dialog::open(app).ok_or_else(|| "no document is open".to_string())),
     ("newBrushPreset", |app, _, _| Ok(crate::brush_preset_dialog::open(app, None))),
+    ("newToolPreset", |app, _, _| {
+        let tool = app.ui.tool;
+        crate::panels::preset_panels::new_tool_preset::open(app, tool)
+    }),
     ("channelOptions", |app, _, p| match p.get("channel") {
         Some(channel) => crate::channel_options_ui::open(app, channel).ok_or_else(|| "no channel to show options for".to_string()),
         None => crate::channel_options_ui::open_new_channel(app),
@@ -251,6 +255,7 @@ pub(crate) const FIELD_KEYS: &[FieldKey] = &[
     prompt!(crate::dialogs::preset_group_prompt::PresetClash, &[("new", "proceed"), ("replace", "alternate"), CANCEL]),
     prompt!(crate::dialogs::live_shape_prompt::LiveShapeAsk, &[("yes", "proceed"), ("no", "cancel"), CANCEL]),
     prompt!(crate::dialogs::assign_profile_layers_alert::AssignProfileAsk, &[("ok", "proceed"), CANCEL]),
+    prompt!(crate::dialogs::convert_layers_filters_prompt::ConvertLayersFilters, &[("yes", "proceed"), ("no", "alternate")]),
     prompt!(crate::dialogs::delete_group_alert::PendingGroupDelete, &[("groupAndContents", "proceed"), ("groupOnly", "alternate"), CANCEL]),
     prompt!(crate::dialogs::delete_layer_prompt::PendingDelete, &[("delete", "proceed"), CANCEL]),
     prompt!(crate::dialogs::open_prompt::DamageTag, &[("continue", "proceed"), ("open", "proceed"), CANCEL]),

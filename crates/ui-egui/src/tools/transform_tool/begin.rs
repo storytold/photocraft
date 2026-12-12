@@ -3,7 +3,7 @@ use craft::behavior::kurbo::Rect;
 use craft::draw::ui::transform::{TransformEdit, TransformSession};
 use craft::imaging::ui::transform_preview::{PreviewPixels, PreviewTextures};
 
-use super::commit::{DEGENERATE_BOX, cancel, commit};
+use super::commit::{DEGENERATE_BOX, cancel, commit, committing};
 #[cfg(test)]
 use super::draw::texture_quad;
 use super::preview::{Above, AbovePlan, Prepared, finish_preview, open_preview, prepare_layer, prepare_lone, prepare_several, preview_image};
@@ -61,7 +61,7 @@ pub(crate) const SMART_FILTERS_SEVERAL: &str =
 /// Tells, with OK and "Don't show again", that the smart filters of the smart objects the box over
 /// `ids` moves are applied again on commit, when one of them has any (#17909). A group counts the
 /// layers in it. The notice adds no History step. A box opened by a press that is still held (a drag on
-/// the Move tool's transform controls, the Frame tool) gets it when the button is let go
+/// the Move tool's transform controls) gets it when the button is let go
 /// ([`show_held_notice`]), so the modal does not open in the middle of the drag.
 fn warn_smart_filters(app: &mut PhotocraftApp, ctx: &egui::Context, doc: &Document, ids: &[LayerId]) {
     if !photocraft_engine::transform_cmds::smart_filtered_among(doc, ids) {
@@ -76,10 +76,10 @@ fn warn_smart_filters(app: &mut PhotocraftApp, ctx: &egui::Context, doc: &Docume
     }
 }
 
-/// Shows the smart-filter notice [`warn_smart_filters`] held back while the press that opened the box was down, once
-/// no button is down, if the box is still open or still preparing; a box the drag already closed drops it.
+/// Shows the deferred smart-filter notice after release if the box still awaits an explicit commit.
+/// Wait for a Frame drag's automatic commit: a refusal can leave the box open.
 pub(crate) fn show_held_notice(app: &mut PhotocraftApp, ctx: &egui::Context) {
-    if app.held_notice.is_none() || ctx.input(|i| i.pointer.any_down()) {
+    if app.held_notice.is_none() || ctx.input(|i| i.pointer.any_down()) || app.ui.frame_tool.auto_transform || committing(app).is_some() {
         return;
     }
     let Some(message) = app.held_notice.take() else { return };
@@ -91,7 +91,8 @@ pub(crate) fn show_held_notice(app: &mut PhotocraftApp, ctx: &egui::Context) {
 /// The Frame tool's entry: [`begin`] with the session marked to commit when the press that opened it is released.
 pub fn begin_from_frame(app: &mut PhotocraftApp, ctx: &egui::Context) -> Result<(), String> {
     begin(app, ctx)?;
-    app.ui.frame_tool.auto_transform = true;
+    // Only a box open during the press commits on release. A box still preparing needs an explicit commit.
+    app.ui.frame_tool.auto_transform = app.ui.transform.is_some();
     Ok(())
 }
 
@@ -189,7 +190,10 @@ fn begin_with(app: &mut PhotocraftApp, ctx: &egui::Context, entry: Entry) -> Res
     // Keyboard entry keeps the large-layer job and its progress window. A handle already owns
     // a gesture, so it opens the session immediately and prepares the pixels independently.
     let plan = (entry == Entry::Command).then(|| AbovePlan::new(&doc, id));
-    let big = plan.as_ref().is_some_and(|p| p.area().saturating_add(b.size().area()) >= PREPARE_IN_BACKGROUND_PX);
+    // The layers of its clipping group are rendered too (#6700).
+    let big = plan
+        .as_ref()
+        .is_some_and(|p| p.area().saturating_add(b.size().area()).saturating_add(super::clip::ClipPreview::area(&doc, id)) >= PREPARE_IN_BACKGROUND_PX);
     let prepare = move |canceled: &dyn Fn() -> bool| {
         let plan = plan.unwrap_or_else(|| AbovePlan::new(&source, id));
         prepare_layer(&source, id, b, max_side, frame_only, plan, canceled)
@@ -288,6 +292,9 @@ pub(crate) fn on_prepared(app: &mut PhotocraftApp, e: &photocraft_engine::jobs::
         }
         None => false,
     };
+    if !opened {
+        app.ui.frame_tool.auto_transform = false;
+    }
     // As `mark_made` would have done at once, had the box opened inline.
     if let Some(made) = made {
         if opened && let Some(t) = app.ui.transform.as_mut() {
@@ -969,3 +976,49 @@ pub fn leave_warp(app: &mut PhotocraftApp) {
 #[cfg(test)]
 #[path = "warp_smart_style_tests.rs"]
 mod warp_smart_style_tests;
+
+#[cfg(test)]
+#[test]
+fn cancelled_frame_preparation_does_not_suppress_the_next_move_notice() {
+    use crate::dialogs::alerts::{AlertOnce, prompt_tagged};
+    use photocraft_engine::jobs::{JobEvent, JobId, JobOutcome};
+
+    let mut app = PhotocraftApp::new(photocraft_engine::Session::new(), crate::Services::default());
+    app.run("file.new", json!({"width": 8, "height": 8})).unwrap();
+    let state = app.session.active().unwrap();
+    let (document, layer) = (state.doc.id, state.active_layer.unwrap());
+    let preparing = |job| super::Preparing {
+        job,
+        out: Arc::new(std::sync::Mutex::new(None)),
+        finish: Box::new(|_, _| panic!("a cancelled preparation cannot open a transform")),
+        layer: (document, layer),
+        made: None,
+    };
+
+    let job = JobId(1);
+    app.transform_preparing = Some(preparing(job));
+    app.ui.frame_tool.auto_transform = true;
+    let mut event = JobEvent {
+        id: JobId(2),
+        command: "edit.freeTransform".into(),
+        label: String::new(),
+        document: Some(document),
+        outcome: JobOutcome::Cancelled,
+        error: None,
+    };
+    assert!(!on_prepared(&mut app, &event));
+    assert!(app.ui.frame_tool.auto_transform, "another job must not end the Frame drag");
+
+    event.id = job;
+    assert!(on_prepared(&mut app, &event));
+    assert!(app.transform_preparing.is_none());
+    assert!(app.ui.transform.is_none());
+
+    // A later Move drag held this warning while its own transform was preparing.
+    app.ui.tool = crate::state::Tool::Move;
+    app.transform_preparing = Some(preparing(JobId(3)));
+    app.held_notice = Some(SMART_FILTERS_ONE);
+    let ctx = app.ctx().clone();
+    show_held_notice(&mut app, &ctx);
+    assert!(prompt_tagged::<AlertOnce>(&app).is_some(), "the Move warning opens on release");
+}

@@ -64,8 +64,10 @@ fn has_smart(s: &Session) -> Enabled {
 }
 
 fn has_linked_smart(s: &Session) -> Enabled {
+    let meta = &s.active().ok_or("no document open")?.doc.metadata;
     match &active_layer(s)?.content {
-        LayerContent::Smart(sm) if matches!(sm.source, SmartSource::Linked { .. }) => Ok(()),
+        // A file embedded in an opened PSD is kept as a `Linked` uuid, but has no file to show.
+        LayerContent::Smart(sm) if !photocraft_io::linked::is_embedded(meta, &sm.source) => Ok(()),
         _ => Err("the active layer is not a linked smart object".into()),
     }
 }
