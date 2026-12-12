@@ -80,6 +80,123 @@ fn user_mask_bounds_count_even_when_the_layer_is_small() {
     assert!(matches!(check(&file, before), Err(IoError::PsdImportBudget { .. })));
 }
 
+/// One layer of `w` x `h` 8-bit RGBA, every channel stored with `compression`.
+fn one_layer(w: u32, h: u32, compression: Compression) -> PsdMemoryEstimate {
+    let mut file = testgen::small(Version::Psd, compression);
+    let record = file.layers()[0].clone();
+    file.layer_info.as_mut().unwrap().layers = vec![record];
+    file.layers_mut()[0].rect = Rect::from_xywh(0, 0, w, h);
+    for channel in &mut file.layers_mut()[0].channels {
+        channel.compression = Some(compression);
+    }
+    super::estimate(&file).unwrap()
+}
+
+/// The workspace `estimate` should charge an 8-bit RGBA layer: one band of `band_height` rows
+/// (planes + interleave + float pixels), the inflate scratch of its `zip_planes` ZIP channels,
+/// their whole planes and the RLE row indexes.
+fn expected_layer_workspace(w: u64, h: u64, zip_planes: u64) -> u64 {
+    let rows = (crate::psd_import::band_height((w * 4) as usize) as u64).min(h);
+    let plane = w * h;
+    let scratch = if zip_planes == 0 { 0 } else { inflate_scratch(plane, zip_planes).unwrap() };
+    w * rows * 4 * 7 + scratch + zip_planes * plane + (h + 1) * 4 * 8
+}
+
+#[test]
+fn a_layer_decoded_in_bands_is_not_charged_for_whole_layer_buffers() {
+    // #11465: a 7750x10963 8-bit layer was charged 2.4 GB of workspace the band decoder never uses.
+    let rle = one_layer(7750, 10963, Compression::Rle);
+    assert_eq!(rle.workspace_bytes, expected_layer_workspace(7750, 10963, 0), "{rle:?}");
+    assert!(rle.total_bytes < 1 << 30, "{rle:?}");
+    // A ZIP channel is inflated whole, so it still pays for its planes.
+    let zip = one_layer(7750, 10963, Compression::Zip);
+    assert_eq!(zip.workspace_bytes, expected_layer_workspace(7750, 10963, 4), "{zip:?}");
+}
+
+#[test]
+fn a_layer_shorter_than_a_band_is_charged_for_its_own_rows() {
+    let short = one_layer(7750, 300, Compression::Rle);
+    assert_eq!(short.workspace_bytes, expected_layer_workspace(7750, 300, 0), "{short:?}");
+}
+
+#[test]
+fn only_zip_channels_pay_for_a_whole_plane() {
+    let source = |len: u64| Some(craft_psd::Stored { source: craft_psd::Source::new(vec![0; 4]), offset: 0, len });
+    let channel = |compression, stored| craft_psd::layer::ChannelData { stored, ..craft_psd::layer::ChannelData::new(0, compression, Vec::new()) };
+    for (compression, expected) in
+        [(Some(Compression::Zip), 1000), (Some(Compression::ZipPrediction), 1000), (Some(Compression::Rle), 0), (Some(Compression::Raw), 0), (None, 0)]
+    {
+        assert_eq!(whole_plane_bytes(Some(&channel(compression, None)), 1000), expected, "{compression:?}");
+        // Left in the source, a ZIP channel also reads its encoded bytes in; others are banded.
+        assert_eq!(whole_plane_bytes(Some(&channel(compression, source(77))), 1000), if expected > 0 { 1077 } else { 0 }, "{compression:?}");
+    }
+    assert_eq!(whole_plane_bytes(None, 1000), 0, "a missing channel pays nothing");
+}
+
+#[test]
+fn a_band_read_from_the_source_pays_for_its_encoded_bytes() {
+    let source = |len: u64| Some(craft_psd::Stored { source: craft_psd::Source::new(vec![0; 4]), offset: 0, len });
+    let channel = |compression, stored| craft_psd::layer::ChannelData { stored, ..craft_psd::layer::ChannelData::new(0, compression, Vec::new()) };
+    let input = |compression, stored, psb| band_input_bytes(Some(&channel(Some(compression), stored)), 256, 4000, psb);
+    assert_eq!(input(Compression::Rle, None, false), 0, "a band in memory is borrowed");
+    assert_eq!(input(Compression::Rle, source(10_000_000), false), 10_000_000, "the channel's length bounds the span");
+    // Rows padded to the largest byte count a PSD row can declare.
+    assert_eq!(input(Compression::Rle, source(1 << 30), false), 256 * u64::from(u16::MAX));
+    assert_eq!(input(Compression::Rle, source(1 << 30), true), 1 << 30, "a PSB row count is a u32");
+    assert_eq!(input(Compression::Raw, source(1 << 30), false), 256 * 4000);
+    assert_eq!(input(Compression::Zip, source(1 << 30), false), 0, "a ZIP channel pays its whole plane instead");
+    assert_eq!(input(Compression::Unknown(9), source(1 << 30), false), 1 << 30, "read in whole before it is refused");
+    assert_eq!(input(Compression::Unknown(9), None, false), 0);
+    assert_eq!(band_input_bytes(None, 256, 4000, false), 0);
+}
+
+#[test]
+fn a_mask_left_in_the_source_pays_for_its_encoded_band() {
+    let bytes = testgen::small(Version::Psd, Compression::Rle).to_bytes().unwrap();
+    let mut file = PsdFile::from_source(craft_psd::Source::new(bytes)).unwrap();
+    let craft_psd::layer::MaskData::Mask(mask) = &mut file.layers_mut()[0].mask else { panic!("fixture needs a parsed mask") };
+    mask.rect = Rect::from_xywh(0, 0, 4000, 4000);
+    let stored = file.layers()[0].channel(CHANNEL_USER_MASK).and_then(|c| c.stored.as_ref()).expect("the mask is left in the source").len;
+    let band = 4000 * TILE_SIZE as u64 * 7 + 4001 * 8;
+    assert_eq!(super::estimate(&file).unwrap().workspace_bytes, band + stored.min(TILE_SIZE as u64 * u64::from(u16::MAX)));
+}
+
+#[test]
+fn a_zip_mask_pays_for_its_whole_plane() {
+    let mask = |compression| {
+        let mut file = testgen::small(Version::Psd, compression);
+        let craft_psd::layer::MaskData::Mask(mask) = &mut file.layers_mut()[0].mask else { panic!("fixture needs a parsed mask") };
+        mask.rect = Rect::from_xywh(0, 0, 4000, 4000);
+        for channel in &mut file.layers_mut()[0].channels {
+            channel.compression = Some(compression);
+        }
+        super::estimate(&file).unwrap().workspace_bytes
+    };
+    // One tile row of planes + interleave + float pixels; an RLE mask adds its row index, a ZIP
+    // one its whole plane and the inflate scratch.
+    let band = 4000 * TILE_SIZE as u64 * 7;
+    assert_eq!(mask(Compression::Rle), band + 4001 * 8);
+    assert_eq!(mask(Compression::Zip), band + 4000 * 4000 + inflate_scratch(4000 * 4000, 1).unwrap());
+}
+
+#[test]
+fn zip_channels_left_in_the_source_pay_for_their_encoded_bytes() {
+    // The exact per-channel charge is `only_zip_channels_pay_for_a_whole_plane`; this checks a real
+    // lazily parsed file reaches it.
+    let bytes = testgen::small(Version::Psd, Compression::Zip).to_bytes().unwrap();
+    let in_memory = PsdFile::from_bytes(&bytes).unwrap();
+    let from_source = PsdFile::from_source(craft_psd::Source::new(bytes)).unwrap();
+    assert!(super::estimate(&from_source).unwrap().workspace_bytes > super::estimate(&in_memory).unwrap().workspace_bytes);
+}
+
+#[test]
+fn a_huge_layer_with_tiny_data_is_still_charged_for_its_tiles() {
+    // Banding cuts the workspace, not the tiles the layer will keep.
+    let huge = one_layer(100_000, 100_000, Compression::Rle);
+    assert!(huge.retained_bytes >= 100_000 * 100_000 * 4, "{huge:?}");
+    assert!(huge.total_bytes > 10 * huge.workspace_bytes, "{huge:?}");
+}
+
 #[test]
 fn merged_bitmap_and_multichannel_expansion_are_budgeted() {
     for (mode, depth) in [(ColorMode::Bitmap, 1), (ColorMode::Multichannel, 8), (ColorMode::Rgb, 32)] {
@@ -331,7 +448,7 @@ fn preflight_rejection_and_approval_files_release_gate() {
 
     // Set RAM such that file falls in confirmation range
     let est = estimate(&file);
-    let snap_mid = crate::memory::MemorySnapshot { available_ram: Some(est * 2), swap_free: None, commit_headroom: None };
+    let snap_mid = crate::memory::MemorySnapshot { available_ram: Some(est / 2 * 3), swap_free: None, commit_headroom: None };
     crate::memory::with_mock_memory(snap_mid, || {
         assert!(!crate::psd_gate::is_holding_admission());
         let res = crate::import_with_options("mid.psd", &bytes, &crate::ImportOptions::default());
