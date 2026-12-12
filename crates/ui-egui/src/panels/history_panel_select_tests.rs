@@ -142,6 +142,8 @@ fn the_kept_source_state_stays_the_last_dimmed_row_and_keeps_painting() {
     let last = listed.last().expect("a last row");
     assert_eq!(last.key, HistoryKey::State(kept), "the source state is still listed, as the last row");
     assert!(last.redo, "and drawn dimmed like the other later rows");
+    assert!(last.italic, "with its name in italics");
+    assert!(listed.iter().filter(|row| row.key != last.key).all(|row| !row.italic), "the only row in italics");
     assert_eq!(last.label.as_str(), "Fill");
     let st = app.session.active().unwrap();
     assert_eq!(photocraft_engine::history_source_cmds::source(st), Some(HistorySource::State(last_row(st))), "and still the source");

@@ -213,6 +213,9 @@ impl History {
                 self.undo.push_back(state);
                 moved += 1;
             }
+            // A state kept as the source (#12844) is now an ordinary earlier state: left marked, it
+            // would be skipped by Step Forward once an Undo puts it back on the redo side.
+            self.kept_source = None;
         } else {
             self.discard_later_states();
         }
@@ -254,6 +257,12 @@ impl History {
             merge_ids(&mut state.visibility, &spanned);
         }
         self.kept_source = kept;
+    }
+
+    /// Whether the state with id `id` is the source a step kept past its time (#12844): the History
+    /// panel draws that row's name in italics.
+    pub fn is_kept_source(&self, id: u64) -> bool {
+        self.kept_source == Some(id)
     }
 
     pub fn can_undo(&self) -> bool {

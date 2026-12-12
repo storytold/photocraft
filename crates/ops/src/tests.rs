@@ -1275,6 +1275,32 @@ fn an_action_preserves_an_accepted_clear_over_an_empty_capture() {
 }
 
 #[test]
+/// Non-linear history moves every later state, the kept source too, to the earlier side: it is an
+/// ordinary state from then on, so an Undo that puts it back on the later side can step forward
+/// to it again, and the panel no longer marks it (#12844).
+fn a_non_linear_step_releases_the_kept_source_mark() {
+    let mut h = History::new(50);
+    let mut cur = Arc::new(base());
+    edit(&mut h, &mut cur, "A", |d| d.name = "a".into());
+    edit(&mut h, &mut cur, "B", |d| d.name = "b".into());
+    cur = h.undo(cur).unwrap().0;
+    assert!(h.set_brush_source(2), "the later B row as the source");
+    let kept = h.row_id(2).unwrap();
+    edit(&mut h, &mut cur, "C", |d| d.name = "c".into());
+    assert!(h.is_kept_source(kept), "the linear step kept B as the source");
+    h.non_linear = true;
+    edit(&mut h, &mut cur, "D", |d| d.name = "d".into());
+    assert!(!h.is_kept_source(kept), "B is an earlier state now, not a kept one");
+    // Back to C: B is the next later state and D the farthest; with D deleted, B is the only one.
+    cur = h.undo(cur).unwrap().0;
+    cur = h.undo(cur).unwrap().0;
+    assert_eq!(cur.name, "c");
+    assert!(h.remove_later(1), "delete D");
+    assert_eq!(h.redo_label(), Some("B"));
+    assert!(h.can_redo(), "Step Forward reaches B again");
+}
+
+#[test]
 /// A grouped action may move the source to another row; the fold then releases the state the
 /// previous step kept only as a source, as choosing another source does (#12844 review).
 fn consolidating_a_group_that_moved_the_source_releases_the_kept_state() {
