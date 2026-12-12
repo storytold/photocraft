@@ -80,7 +80,7 @@ pub(super) fn convert_to_embedded(s: &mut Session, p: &Value) -> Result<Value> {
         })
         .collect();
     let contents: Vec<SmartContentsId> = changed.iter().map(|layer| smart(doc, *layer).map(|sm| sm.contents_id)).collect::<Result<_>>()?;
-    let (parent, warnings) = s.edit("Convert to Embedded", |doc, _| {
+    let (parent, warnings) = s.edit("Embed Linked Smart Object", |doc, _| {
         let mut warnings = std::collections::BTreeSet::new();
         for &instance in &changed {
             smart_mut(doc, instance)?.source = new.clone();
@@ -255,7 +255,7 @@ pub(super) fn update_all(s: &mut Session) -> Result<Value> {
         .map(|(_, _, l)| l.id)
         .collect();
     let mut updated = Vec::new();
-    s.edit("Update All Modified Content", |doc, _| {
+    s.edit("Update All Modified Smart Objects", |doc, _| {
         for id in &ids {
             if refresh(doc, *id)? {
                 updated.push(id.0);
