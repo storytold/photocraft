@@ -59,6 +59,10 @@ fn the_edit_menu_groups_follow_the_reference_order() {
         let clip = &groups[position(EDIT_CLEAR)];
         assert_eq!(clip.iter().position(|id| *id == EDIT_CLEAR), Some(clip.len() - 1), "{tool:?}: Clear ends the clipboard group: {clip:?}");
         assert!(["edit.cut", "edit.copy", "edit.paste"].iter().all(|id| clip.contains(id)), "{tool:?}: the clipboard rows share Clear's group: {clip:?}");
+        assert!(
+            clip.windows(2).any(|pair| pair == ["edit.paste", crate::type_tool::insertion_style::PASTE_PLAIN]),
+            "{tool:?}: Paste without Formatting immediately follows Paste: {clip:?}"
+        );
         let listed = ids(&menu);
         for gone in
             ["edit.undo", "type.rasterizeTypeLayer", "type.createWorkPath", "type.convertToShape", "type.orientation.horizontal", "type.orientation.vertical"]
