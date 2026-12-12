@@ -1,4 +1,4 @@
-use craft::ui::dialog::DialogId;
+use craft::ui::dialog::{DialogId, HostedAlert, StackDialog};
 use photocraft_engine::paint::TipShape;
 use serde_json::json;
 
@@ -55,8 +55,9 @@ fn cancellation_and_a_refused_sample_leave_block_mode_and_tip_unchanged() {
             crate::dialogs::cancel(&mut app, &ctx, id).unwrap();
         } else {
             crate::dialogs::confirm(&mut app, &ctx, id).unwrap();
-            assert!(app.ui.status_error);
-            assert!(app.ui.status.contains("the pixels contain no paint"), "{}", app.ui.status);
+            crate::dialogs::testing::show(&mut app);
+            let alert = app.framework.dialogs.get::<HostedAlert>().expect("the empty sample opens an alert");
+            assert_eq!(alert.json_fields().unwrap()["message"], photocraft_engine::brush_cmds::EMPTY_BRUSH_AREA);
         }
 
         assert_eq!(app.ui.tool, Tool::Eraser);
