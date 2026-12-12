@@ -628,7 +628,7 @@ fn estimate_photomerge_memory(
 }
 
 /// Splits a surface region into colour channels and coverage.
-fn roi_of(surf: &Surface, area: Rect) -> Result<RoiImage> {
+fn roi_of(surf: &Surface, area: Rect, mask: Option<&Surface>) -> Result<RoiImage> {
     let fmt = surf.format();
     let n = fmt.channels();
     let cc = fmt.mode.color_channels();
@@ -639,12 +639,17 @@ fn roi_of(surf: &Surface, area: Rect) -> Result<RoiImage> {
     let mut alpha = crate::allocation::capacity(total_alpha, "Photomerge alpha")?;
     if w > 0 && h > 0 {
         let mut row = vec![0.0f32; w * n];
+        let mut coverage = Vec::new();
         for y in 0..h {
             let row_rect = Rect::new(area.x0, area.y0 + y as i32, area.x1, area.y0 + y as i32 + 1);
             surf.read_region_into(row_rect, &mut row);
-            for q in row.chunks_exact(n) {
+            if let Some(mask) = mask {
+                mask.read_region_into(row_rect, &mut coverage);
+            }
+            for (x, q) in row.chunks_exact(n).enumerate() {
                 px.extend_from_slice(&q[..cc]);
-                alpha.push(if fmt.alpha { q[n - 1] } else { 1.0 });
+                let a = if fmt.alpha { q[n - 1] } else { 1.0 };
+                alpha.push(a * coverage.get(x).copied().unwrap_or(1.0));
             }
         }
     }
@@ -671,6 +676,8 @@ pub struct BlendOptions<'a> {
     pub seamless: bool,
     pub gains: bool,
     pub geometry: Option<BlendGeometry<'a>>,
+    /// Per-source coverage retained after the blend. Photomerge has no existing layer masks.
+    pub masks: &'a [Option<Surface>],
     pub budget: Option<usize>,
 }
 
@@ -889,7 +896,7 @@ fn brighten_lab(q: &mut [f32], f: f32, fmt: PixelFormat) {
 }
 
 /// Per-image seam weights (1 inside an image's seam region, else 0) over each ROI.
-fn compute_seam_weights(rois: &[RoiImage], canvas: Rect, order: &[usize]) -> Vec<Vec<f32>> {
+fn compute_seam_weights(rois: &[RoiImage], canvas: Rect, order: &[usize], keep_partial: bool) -> Vec<Vec<f32>> {
     let n = rois.len();
     // Seams on a ≤ 1000 px grid.
     let (cw, chh) = (canvas.width().max(1) as usize, canvas.height().max(1) as usize);
@@ -921,13 +928,6 @@ fn compute_seam_weights(rois: &[RoiImage], canvas: Rect, order: &[usize]) -> Vec
     let labels = panorama::seam_labels(gw, gh, &luma, &cover, order);
     // Full-resolution weights: the seam label, falling back to the earliest covering image in
     // `order` where the label's image doesn't cover the pixel.
-    let rank: Vec<usize> = {
-        let mut r = vec![usize::MAX; n];
-        for (k, &i) in order.iter().enumerate() {
-            r[i] = k;
-        }
-        r
-    };
     let alpha_at = |j: usize, x: i32, y: i32| -> f32 {
         let r = &rois[j];
         let (lx, ly) = (x - r.x0, y - r.y0);
@@ -939,19 +939,26 @@ fn compute_seam_weights(rois: &[RoiImage], canvas: Rect, order: &[usize]) -> Vec
             (0..roi.w * roi.h)
                 .map(|k| {
                     let (x, y) = (roi.x0 + (k % roi.w) as i32, roi.y0 + (k / roi.w) as i32);
-                    if roi.alpha[k] < 0.5 {
+                    let coverage = roi.alpha[k];
+                    if coverage.is_nan() || coverage <= 0.0 || (!keep_partial && coverage < 0.5) {
                         return 0.0;
                     }
                     let (u, v) = ((x - canvas.x0) as usize, (y - canvas.y0) as usize);
                     let lab = labels[(v / s).min(gh - 1) * gw + (u / s).min(gw - 1)];
-                    if lab == i as i32 {
+                    if lab == i as i32 && coverage >= 0.5 {
                         return 1.0;
                     }
                     if lab >= 0 && alpha_at(lab as usize, x, y) >= 0.5 {
                         return 0.0;
                     }
-                    // Fallback: the earliest covering image wins.
-                    let first = (0..n).filter(|&j| alpha_at(j, x, y) >= 0.5).min_by_key(|&j| rank[j]);
+                    let first = order.iter().copied().find(|&j| alpha_at(j, x, y) >= 0.5).or_else(|| {
+                        // A vector mask's feather may leave only partial coverage here.
+                        if keep_partial {
+                            order.iter().rev().copied().filter(|&j| alpha_at(j, x, y) > 0.0).max_by(|&a, &b| alpha_at(a, x, y).total_cmp(&alpha_at(b, x, y)))
+                        } else {
+                            None
+                        }
+                    });
                     if first == Some(i) { 1.0 } else { 0.0 }
                 })
                 .collect()
@@ -1045,7 +1052,7 @@ pub fn seam_blend(
     let n = warped.len();
     let fmt = warped.first().map_or(PixelFormat::RGBA8, Surface::format);
     let mut rois: Vec<RoiImage> = Vec::with_capacity(n);
-    for s in warped {
+    for (i, s) in warped.into_iter().enumerate() {
         if let Some(check) = check_cancel {
             check()?;
         }
@@ -1053,11 +1060,11 @@ pub fn seam_blend(
         if b.is_empty() {
             rois.push(RoiImage { x0: 0, y0: 0, w: 0, h: 0, ch: fmt.mode.color_channels(), px: Vec::new(), alpha: Vec::new() });
         } else {
-            rois.push(roi_of(&s, b)?);
+            rois.push(roi_of(&s, b, opt.masks.get(i).and_then(Option::as_ref))?);
         }
     }
     let (gains, vignette) = apply_photometric(&mut rois, fmt, opt.geometry, opt.seamless, opt.gains);
-    let weights = compute_seam_weights(&rois, canvas, order);
+    let weights = compute_seam_weights(&rois, canvas, order, opt.masks.iter().any(Option::is_some));
     // Shift ROIs to canvas-relative coordinates for the blend, and back after: a shifted copy
     // would hold every source's pixels twice (#7758).
     for r in &mut rois {
@@ -1268,7 +1275,7 @@ fn photomerge(s: &mut Session, p: &Value) -> Result<Value> {
                 let check_cancel = || ctx.check();
                 // Shares the tiles: the cost is the `kept` bytes charged above.
                 let aligned = keep_aligned.then(|| warped.clone());
-                let opt = BlendOptions { seamless: true, gains: true, geometry: geo, budget: Some(remaining_band_budget) };
+                let opt = BlendOptions { seamless: true, gains: true, geometry: geo, masks: &[], budget: Some(remaining_band_budget) };
                 let b = seam_blend(warped, canvas, &order, opt, Some(&check_cancel))?;
                 for (k, (px, mask)) in b.layers.into_iter().enumerate() {
                     let mut l = Layer::new(srcs[placed[k]].name.clone(), LayerContent::Raster(px));
