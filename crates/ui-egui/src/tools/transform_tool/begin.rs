@@ -156,6 +156,14 @@ fn begin_with(app: &mut PhotocraftApp, ctx: &egui::Context, entry: Entry) -> Res
     // With a selection the box is the selection's (#5297).
     let b = photocraft_engine::transform_cmds::transform_frame(&doc, layer);
     if b.is_empty() {
+        // A Solid Color or Pattern fill layer has no pixels of its own, so with nothing selected
+        // its box comes from the mask: none for a reveal-all mask, which the reference answers
+        // with an alert rather than nothing visible (#19711).
+        let solid_or_pattern = matches!(layer.content, LayerContent::Fill(photocraft_doc::Fill::Solid(_) | photocraft_doc::Fill::Pattern { .. }));
+        if solid_or_pattern && doc.selection.is_none() {
+            crate::dialogs::alerts::alert(app, tl!("Could not use Free Transform because the layer has no bounds to transform."));
+            return Err("Could not use Free Transform because the layer has no bounds to transform.".into());
+        }
         return Err("Could not transform: the layer is empty".into());
     }
     if !frame_only {
