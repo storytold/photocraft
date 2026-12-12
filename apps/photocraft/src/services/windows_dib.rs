@@ -57,7 +57,7 @@ impl PackedBgra {
                 first[row * self.row_bytes..(row + 1) * self.row_bytes].swap_with_slice(&mut last[..self.row_bytes]);
             }
         }
-        for pixel in dib.chunks_exact_mut(4) {
+        for pixel in dib.as_chunks_mut::<4>().0 {
             pixel.swap(0, 2);
         }
         Some((self.width, self.height, dib))
