@@ -71,11 +71,20 @@ pub(crate) const SHAPES: PresetPanel =
 pub(crate) const TOOL_PRESETS: PresetPanel =
     PresetPanel { id: "toolPresets", label: "Tool Presets", prefix: "tool.presets", new_params: || json!({}), rename_new: true };
 
-/// A folder of a panel: its name and its presets as (key, name).
+/// Separator between a subgroup folder's parent path and its name, and between a subgroup preset's folder path
+/// and its name, in panel row keys (#23542 review): Legacy Gradients holds a Pastels subgroup and Harmony_01
+/// presets whose bare names collide with top-level ones, so a subgroup row's identity cannot be the bare name.
+pub(crate) const SUBGROUP_SEP: char = '\u{1f}';
+
+/// A folder of a panel: its name, its row key (the name, or the qualified subgroup path), its presets as
+/// (key, name), with any subgroups (the Gradients panel's Legacy Gradients subgroups, #17550; every other panel
+/// leaves it empty and keys rows by name).
 #[derive(MemoProps)]
 pub(crate) struct Folder {
     pub(crate) name: String,
+    pub(crate) key: String,
     pub(crate) items: Vec<(String, String)>,
+    pub(crate) subgroups: Vec<Folder>,
 }
 
 /// What a panel's presets are built from: its folders, their display order (library indices) and what its
@@ -95,12 +104,19 @@ impl<T: MemoProps> PanelInputs<T> {
     }
 }
 
-/// The browser's rows: the folders in their order, each followed by its presets.
+/// The browser's rows: the folders in their order, each followed by its presets. A folder's subgroups are drawn
+/// under it first, each as a nested group with its presets one level deeper (#17550).
 fn panel_rows<T>(inputs: &PanelInputs<T>, _: &Env) -> Vec<PresetRow<PresetKey>> {
+    fn folder_rows(folder: &Folder, depth: usize, rows: &mut Vec<PresetRow<PresetKey>>) {
+        rows.push(PresetRow::group(PresetKey::Group(folder.key.clone()), folder.name.clone(), depth));
+        for subgroup in &folder.subgroups {
+            folder_rows(subgroup, depth + 1, rows);
+        }
+        rows.extend(folder.items.iter().map(|(key, name)| PresetRow::item(PresetKey::Item(key.clone()), name.clone(), depth + 1)));
+    }
     let mut rows = Vec::new();
     for folder in inputs.order.iter().filter_map(|&at| inputs.folders.get(at)) {
-        rows.push(PresetRow::group(PresetKey::Group(folder.name.clone()), folder.name.clone(), 0));
-        rows.extend(folder.items.iter().map(|(key, name)| PresetRow::item(PresetKey::Item(key.clone()), name.clone(), 1)));
+        folder_rows(folder, 0, &mut rows);
     }
     rows
 }
@@ -466,16 +482,49 @@ pub fn gradients_panel(app: &mut PhotocraftApp, ui: &mut egui::Ui) {
 fn gradient_inputs(app: &PhotocraftApp) -> (Vec<String>, PanelInputs<Vec<ResolvedGradient>>) {
     let (fg, bg) = (app.session.tools.foreground, app.session.tools.background);
     let groups = &app.session.presets().gradients;
-    let folders: Vec<Folder> = groups
-        .iter()
-        .map(|group| Folder { name: group.name.clone(), items: group.items.iter().map(|preset| (preset.name.clone(), preset.name.clone())).collect() })
-        .collect();
+    fn folder(group: &photocraft_engine::presets::Group<photocraft_engine::presets::gradients::GradientPreset>, prefix: &str) -> Folder {
+        let key = if prefix.is_empty() { group.name.clone() } else { format!("{prefix}{SUBGROUP_SEP}{}", group.name) };
+        Folder {
+            name: group.name.clone(),
+            items: group
+                .items
+                .iter()
+                .map(|preset| {
+                    let item_key = if prefix.is_empty() { preset.name.clone() } else { format!("{key}{SUBGROUP_SEP}{}", preset.name) };
+                    (item_key, preset.name.clone())
+                })
+                .collect(),
+            subgroups: group.subgroups.iter().map(|sg| folder(sg, &key)).collect(),
+            key,
+        }
+    }
+    fn collect_stops(
+        group: &photocraft_engine::presets::Group<photocraft_engine::presets::gradients::GradientPreset>,
+        prefix: &str,
+        fg: [f32; 4],
+        bg: [f32; 4],
+        out: &mut Vec<ResolvedGradient>,
+    ) {
+        let key = if prefix.is_empty() { group.name.clone() } else { format!("{prefix}{SUBGROUP_SEP}{}", group.name) };
+        for preset in &group.items {
+            let item_key = if prefix.is_empty() { preset.name.clone() } else { format!("{key}{SUBGROUP_SEP}{}", preset.name) };
+            out.push((item_key, preset.resolve(fg, bg)));
+        }
+        for sg in &group.subgroups {
+            collect_stops(sg, &key, fg, bg, out);
+        }
+    }
+    let folders: Vec<Folder> = groups.iter().map(|g| folder(g, "")).collect();
     let names = names_of(&folders);
-    let stops: Vec<ResolvedGradient> = groups.iter().flat_map(|group| &group.items).map(|preset| (preset.name.clone(), preset.resolve(fg, bg))).collect();
+    let mut stops: Vec<ResolvedGradient> = Vec::new();
+    for group in groups {
+        collect_stops(group, "", fg, bg, &mut stops);
+    }
     (names, PanelInputs::new(&app.ui.presets_ui, GRADIENTS, folders, stops))
 }
 
-/// A gradient preset's name and its stops (offset, RGBA), resolved against the current colours.
+/// A gradient preset's row key (its name, or its qualified subgroup key) and its stops (offset, RGBA),
+/// resolved against the current colours.
 type ResolvedGradient = (String, Vec<(f32, [f32; 4])>);
 
 /// A gradient panel thumbnail: the preset's stops, resolved against the current colours.
@@ -513,12 +562,14 @@ pub fn patterns_panel(app: &mut PhotocraftApp, ui: &mut egui::Ui) {
         .iter()
         .map(|group| Folder {
             name: group.name.clone(),
+            key: group.name.clone(),
             items: group
                 .items
                 .iter()
                 .filter_map(|id| library.iter().find(|pattern| &pattern.id == id))
                 .map(|pattern| (pattern.id.clone(), pattern.display_name().to_string()))
                 .collect(),
+            subgroups: Vec::new(),
         })
         .collect();
     let names = names_of(&folders);
@@ -617,7 +668,12 @@ fn style_folders(app: &PhotocraftApp) -> Vec<Folder> {
     let groups = &app.session.presets().styles;
     groups
         .iter()
-        .map(|group| Folder { name: group.name.clone(), items: group.items.iter().map(|style| (style.name.clone(), style.name.clone())).collect() })
+        .map(|group| Folder {
+            name: group.name.clone(),
+            key: group.name.clone(),
+            items: group.items.iter().map(|style| (style.name.clone(), style.name.clone())).collect(),
+            subgroups: Vec::new(),
+        })
         .collect()
 }
 
@@ -789,7 +845,12 @@ pub fn shapes_panel(app: &mut PhotocraftApp, ui: &mut egui::Ui) {
     let groups = photocraft_engine::presets::shapes::all_groups(&app.session);
     let folders: Vec<Folder> = groups
         .iter()
-        .map(|group| Folder { name: group.name.clone(), items: group.items.iter().map(|shape| (shape.name.clone(), shape.name.clone())).collect() })
+        .map(|group| Folder {
+            name: group.name.clone(),
+            key: group.name.clone(),
+            items: group.items.iter().map(|shape| (shape.name.clone(), shape.name.clone())).collect(),
+            subgroups: Vec::new(),
+        })
         .collect();
     let names = names_of(&folders);
     let swatches: Vec<Swatch> = groups.into_iter().flat_map(|group| group.items).map(shape_swatch).collect();
@@ -1108,6 +1169,34 @@ pub(crate) enum Act {
     NewToolPreset,
 }
 
+/// A subgroup item's row key split apart: `(preset name, subgroup name, top group name)`. An unqualified key
+/// (every other panel, and top-level presets) comes back whole with `None`s.
+fn item_key_parts(key: &str) -> (String, Option<String>, Option<String>) {
+    let parts: Vec<&str> = key.split(SUBGROUP_SEP).collect();
+    if parts.len() >= 3 {
+        (parts[parts.len() - 1].to_string(), Some(parts[parts.len() - 2].to_string()), Some(parts[0].to_string()))
+    } else {
+        (key.to_string(), None, None)
+    }
+}
+
+/// A subgroup folder's row key split apart: `(subgroup name, top group name)`.
+fn group_key_parts(key: &str) -> (String, Option<String>) {
+    let parts: Vec<&str> = key.split(SUBGROUP_SEP).collect();
+    if parts.len() >= 2 { (parts[parts.len() - 1].to_string(), Some(parts[0].to_string())) } else { (key.to_string(), None) }
+}
+
+/// `params` with `"group"` set when the row key named a subgroup (the engine's lookup qualifier).
+fn with_qualifier(mut params: Value, group: Option<String>, parent: Option<String>) -> Value {
+    if let Some(group) = group {
+        params["group"] = json!(group);
+    }
+    if let Some(parent) = parent {
+        params["parent"] = json!(parent);
+    }
+    params
+}
+
 /// The command `panel` runs for `event`, `None` for the events the browser keeps (open state) or that change nothing.
 /// `rows` is the browser's rows in display order, `selected` the panel's selected preset. Shared by every preset panel;
 /// a panel's own Select, Activate and DropAt come first in `panel_act`.
@@ -1115,14 +1204,32 @@ pub(crate) fn act(panel: PresetPanel, event: &PresetEvent<PresetKey>, rows: &[Pr
     let edit = format!("{}.edit", panel.prefix);
     let run = |params: Value| Some(Act::Run(edit.clone(), params));
     let delete = |key: &str| {
-        if panel.id == TOOL_PRESETS.id { Some(Act::ConfirmToolPresetDelete(key.to_owned())) } else { run(json!({"action": "delete", "preset": key})) }
+        if panel.id == TOOL_PRESETS.id {
+            Some(Act::ConfirmToolPresetDelete(key.to_owned()))
+        } else {
+            let (preset, subgroup, _) = item_key_parts(key);
+            run(with_qualifier(json!({"action": "delete", "preset": preset}), subgroup, None))
+        }
     };
     match event {
-        PresetEvent::Rename { key: PresetKey::Item(key), text, .. } => run(json!({"action": "rename", "preset": key, "name": text})),
-        PresetEvent::Rename { key: PresetKey::Group(group), text, .. } => run(json!({"action": "renameGroup", "group": group, "name": text})),
+        PresetEvent::Rename { key: PresetKey::Item(key), text, .. } => {
+            let (preset, subgroup, _) = item_key_parts(key);
+            run(with_qualifier(json!({"action": "rename", "preset": preset, "name": text}), subgroup, None))
+        }
+        PresetEvent::Rename { key: PresetKey::Group(group), text, .. } => {
+            let (name, parent) = group_key_parts(group);
+            run(with_qualifier(json!({"action": "renameGroup", "group": name, "name": text}), None, parent))
+        }
         PresetEvent::Delete(PresetKey::Item(key)) => delete(key),
-        PresetEvent::Delete(PresetKey::Group(group)) => run(json!({"action": "deleteGroup", "group": group})),
-        PresetEvent::MoveTo { key: PresetKey::Item(key), group: PresetKey::Group(group), .. } => run(json!({"action": "move", "preset": key, "to": group})),
+        PresetEvent::Delete(PresetKey::Group(group)) => {
+            let (name, parent) = group_key_parts(group);
+            run(with_qualifier(json!({"action": "deleteGroup", "group": name}), None, parent))
+        }
+        PresetEvent::MoveTo { key: PresetKey::Item(key), group: PresetKey::Group(group), .. } => {
+            let (preset, subgroup, _) = item_key_parts(key);
+            let (to, parent) = group_key_parts(group);
+            run(with_qualifier(json!({"action": "move", "preset": preset, "to": to}), subgroup, parent))
+        }
         PresetEvent::Footer(PresetFooterEvent::NewGroup) => run(json!({"action": "newGroup", "name": "Group"})),
         PresetEvent::Footer(PresetFooterEvent::New) => Some(Act::Run(format!("{}.new", panel.prefix), (panel.new_params)())),
         PresetEvent::Footer(PresetFooterEvent::Delete) => selected.and_then(delete),
@@ -1142,10 +1249,14 @@ pub(crate) fn act(panel: PresetPanel, event: &PresetEvent<PresetKey>, rows: &[Pr
                 .collect();
             match &mv.key {
                 PresetKey::Group(from) => {
-                    // The next folder after the landing place, in the order without the moved one.
+                    // Subgroup folders have no place in the top-level folder order; their drags do nothing.
+                    if from.contains(SUBGROUP_SEP) {
+                        return None;
+                    }
+                    // The next top-level folder after the landing place, in the order without the moved one.
                     let before = remaining[mv.to.min(remaining.len())..].iter().find_map(|key| match key {
-                        PresetKey::Group(name) => Some(name.clone()),
-                        PresetKey::Item(_) => None,
+                        PresetKey::Group(name) if !name.contains(SUBGROUP_SEP) => Some(name.clone()),
+                        _ => None,
                     });
                     Some(Act::MoveFolder { from: from.clone(), before })
                 }
@@ -1153,7 +1264,9 @@ pub(crate) fn act(panel: PresetPanel, event: &PresetEvent<PresetKey>, rows: &[Pr
                     let head = &remaining[..mv.to.min(remaining.len())];
                     let folder = head.iter().rposition(|key| matches!(key, PresetKey::Group(_)))?;
                     let PresetKey::Group(group) = head[folder] else { return None };
-                    run(json!({"action": "move", "preset": key, "to": group, "index": head.len() - folder - 1}))
+                    let (preset, subgroup, _) = item_key_parts(key);
+                    let (to, parent) = group_key_parts(group);
+                    run(with_qualifier(json!({"action": "move", "preset": preset, "to": to, "index": head.len() - folder - 1}), subgroup, parent))
                 }
             }
         }
@@ -1177,10 +1290,16 @@ fn panel_act(app: &PhotocraftApp, panel: PresetPanel, event: &PresetEvent<Preset
     Some(match panel.id {
         "patterns" if select => Act::Run("pattern.presets.select".into(), json!({"pattern": key})),
         "patterns" => Act::Run("pattern.presets.apply".into(), json!({"pattern": key})),
-        "gradients" if select => Act::Run("gradient.presets.select".into(), json!({"preset": key})),
+        "gradients" if select => {
+            let (preset, subgroup, _) = item_key_parts(key);
+            Act::Run("gradient.presets.select".into(), with_qualifier(json!({"preset": preset}), subgroup, None))
+        }
         // A double click's first click has selected the gradient; the second opens its rename (#17724).
         "gradients" if at.is_none() => Act::Rename(key.clone()),
-        "gradients" => Act::Run("gradient.presets.apply".into(), json!({"preset": key})),
+        "gradients" => {
+            let (preset, subgroup, _) = item_key_parts(key);
+            Act::Run("gradient.presets.apply".into(), with_qualifier(json!({"preset": preset}), subgroup, None))
+        }
         "shapes" if select => Act::CustomShapeTool,
         "shapes" => Act::Run("shape.presets.place".into(), shape_place(app, key, at)),
         "toolPresets" if at.is_some() => return None,
@@ -1230,7 +1349,12 @@ fn after(app: &mut PhotocraftApp, ctx: &egui::Context, panel: PresetPanel, event
     let ui = &mut app.ui.presets_ui;
     match event {
         PresetEvent::Rename { key: PresetKey::Item(key), text, .. } if ui.selected.get(panel.id) == Some(key) => {
-            ui.selected.insert(panel.id.into(), text.clone());
+            // A subgroup preset keeps its qualified key, with the new name in the last segment.
+            let renamed = match key.rfind(SUBGROUP_SEP) {
+                Some(at) => format!("{}{SUBGROUP_SEP}{}", &key[..at], text),
+                None => text.clone(),
+            };
+            ui.selected.insert(panel.id.into(), renamed);
         }
         PresetEvent::Delete(PresetKey::Item(_)) | PresetEvent::Footer(PresetFooterEvent::Delete) => {
             ui.selected.remove(panel.id);
