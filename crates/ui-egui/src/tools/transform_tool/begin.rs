@@ -190,7 +190,10 @@ fn begin_with(app: &mut PhotocraftApp, ctx: &egui::Context, entry: Entry) -> Res
     // Keyboard entry keeps the large-layer job and its progress window. A handle already owns
     // a gesture, so it opens the session immediately and prepares the pixels independently.
     let plan = (entry == Entry::Command).then(|| AbovePlan::new(&doc, id));
-    let big = plan.as_ref().is_some_and(|p| p.area().saturating_add(b.size().area()) >= PREPARE_IN_BACKGROUND_PX);
+    // The layers of its clipping group are rendered too (#6700).
+    let big = plan
+        .as_ref()
+        .is_some_and(|p| p.area().saturating_add(b.size().area()).saturating_add(super::clip::ClipPreview::area(&doc, id)) >= PREPARE_IN_BACKGROUND_PX);
     let prepare = move |canceled: &dyn Fn() -> bool| {
         let plan = plan.unwrap_or_else(|| AbovePlan::new(&source, id));
         prepare_layer(&source, id, b, max_side, frame_only, plan, canceled)
