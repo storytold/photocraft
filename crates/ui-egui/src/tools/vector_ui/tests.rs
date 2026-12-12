@@ -1226,3 +1226,27 @@ fn path_rows_dragged_onto_the_trash_are_deleted() {
     assert!(!PathKind::ShapePath.drags());
     assert!(PathKind::Saved.drags() && PathKind::Work.drags());
 }
+
+/// #12745: with Convert Point, the first Escape only hides the targeted saved path's anchors. Targeting
+/// another path in the Paths panel and coming back starts at that first Escape again.
+#[test]
+fn convert_point_escape_stage_resets_when_the_panel_target_changes() {
+    let mut app = app();
+    let square = json!({"subpaths": [{"closed": true, "knots": [[20, 20], [120, 20], [120, 120], [20, 120]]}]});
+    app.run("path.set", json!({"name": "A", "path": square.clone()})).unwrap();
+    app.run("path.set", json!({"name": "B", "path": square})).unwrap();
+    app.ui.tool = Tool::ConvertPoint;
+    apply(&mut app, PathsEvent::Select(Some(PathRef::Saved(0))));
+    assert_eq!(app.ui.selected_path.as_deref(), Some("A"));
+
+    testing::key(&mut app, egui::Key::Escape, Modifiers::NONE);
+    assert_eq!(app.ui.selected_path.as_deref(), Some("A"), "the first Escape keeps A targeted");
+
+    apply(&mut app, PathsEvent::Select(Some(PathRef::Saved(1))));
+    apply(&mut app, PathsEvent::Select(Some(PathRef::Saved(0))));
+    testing::key(&mut app, egui::Key::Escape, Modifiers::NONE);
+    assert_eq!(app.ui.selected_path.as_deref(), Some("A"), "after B, the next Escape is a first one again");
+
+    testing::key(&mut app, egui::Key::Escape, Modifiers::NONE);
+    assert_eq!(app.ui.selected_path, None, "two Escapes on an unchanged target untarget it");
+}
