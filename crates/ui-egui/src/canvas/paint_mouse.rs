@@ -98,9 +98,9 @@ pub fn sync_tool_brush(app: &mut PhotocraftApp) {
             };
             // The Remove tool starts at its measured 19 px; the rest is the current brush (#12548).
             let size = if tool == Tool::Remove { REMOVE_TOOL_SIZE } else { current.size };
-            // Blur's Pressure for Size is its own bar control, off at first use whatever the outgoing brush has
+            // Blur's and Sharpen's (#12947) Pressure for Size is its own bar control, off at first use whatever the outgoing brush has
             // (CodeRabbit on #16117).
-            let pressure_size = if tool == Tool::Blur { false } else { current.pressure_size };
+            let pressure_size = if matches!(tool, Tool::Blur | Tool::Sharpen) { false } else { current.pressure_size };
             // The Brush preset's pressure-controlled size is the Brush's own (#17626): a tool first picked
             // after a Brush whose preset dynamics are untouched gets the generic ones, as before the preset.
             let shape_dynamics = if outgoing_tool == Tool::Brush && current.shape_dynamics == brush_preset_dynamics() {
@@ -111,6 +111,9 @@ pub fn sync_tool_brush(app: &mut PhotocraftApp) {
             let mut b = BrushSettings {
                 smoothing: first_smoothing(),
                 mode: photocraft_color::BlendMode::Normal,
+                // Behind is a Mode too: a Behind Brush doesn't make the first History Brush or
+                // Pattern Stamp paint behind (CodeRabbit on #22020).
+                behind: false,
                 opacity,
                 flow,
                 size,
@@ -118,8 +121,14 @@ pub fn sync_tool_brush(app: &mut PhotocraftApp) {
                 shape_dynamics,
                 ..current
             };
-            // Color Replacement's size follows pen pressure from its first use, as after Reset Tool (#17785).
-            if tool == Tool::ColorReplacement {
+            // Color Replacement's size follows pen pressure from its first use, as after Reset Tool (#17785),
+            // and so does the History Brush's (#17824).
+            if matches!(tool, Tool::ColorReplacement | Tool::HistoryBrush) {
+                // Switching the History Brush's dynamics on must not bring back the jitter the outgoing
+                // brush keeps while its dynamics are off: start from Reset Tool's dynamics instead.
+                if tool == Tool::HistoryBrush && !b.shape_dynamics.enabled {
+                    b.shape_dynamics = BrushSettings::default().shape_dynamics;
+                }
                 crate::bg_eraser_popup::set_size_control(&mut b, crate::bg_eraser_popup::PEN_PRESSURE);
             }
             b
@@ -278,7 +287,8 @@ pub(crate) fn first_quick_selection_brush(current: &BrushSettings) -> BrushSetti
 /// smoothing, the Remove tool's size [`REMOVE_TOOL_SIZE`], the Smudge tool's [`SMUDGE_TOOL_TIP`],
 /// the Color Replacement tool's [`COLOR_REPLACEMENT_TIP`] and the Pencil's [`PENCIL_TOOL_TIP`].
 /// Quick Selection gets [`QUICK_SELECTION_SIZE`] but keeps its hardness, spacing and angle
-/// (#12929); the other tools keep the default tip.
+/// (#12929); the History Brush keeps the default tip, with its size following pen pressure
+/// (#17824); the other tools keep the default tip.
 pub(crate) fn fresh_brush(tool: Tool, current: &BrushSettings) -> BrushSettings {
     let mut brush = BrushSettings { smoothing: first_smoothing(), ..BrushSettings::default() };
     match tool {
@@ -342,6 +352,11 @@ pub(crate) fn fresh_brush(tool: Tool, current: &BrushSettings) -> BrushSettings 
             brush.angle = current.angle;
         }
         _ => {}
+    }
+    // The History Brush's tip follows pen pressure from its Shape Dynamics, not from the options bar's
+    // Pressure for Size (#17824).
+    if tool == Tool::HistoryBrush {
+        crate::bg_eraser_popup::set_size_control(&mut brush, crate::bg_eraser_popup::PEN_PRESSURE);
     }
     session_fields(current, &brush)
 }
@@ -589,9 +604,14 @@ mod pencil_reset_defaults_tests;
 mod remove_right_click_tests;
 
 #[cfg(test)]
+#[cfg(test)]
 #[path = "../tools/brush_default_pressure_tests.rs"]
 mod brush_default_pressure_tests;
 
 #[cfg(test)]
 #[path = "../tools/eraser_default_pressure_size_tests.rs"]
 mod eraser_default_pressure_size_tests;
+
+#[cfg(test)]
+#[path = "history_brush_default_pressure_size_tests.rs"]
+mod history_brush_default_pressure_size_tests;

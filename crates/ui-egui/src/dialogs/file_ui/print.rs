@@ -153,6 +153,10 @@ pub fn open_print(app: &mut PhotocraftApp) -> DialogId {
             fields.set(k, v);
         }
     }
+    let cmyk = app.session.active().is_some_and(|state| state.doc.mode == photocraft_doc::ColorMode::Cmyk);
+    if !cmyk && fields.text("colorHandling") == Some("separations") {
+        fields.set("colorHandling", FieldValue::Text("photocraftManages".into()));
+    }
     write_settings(&mut fields, &state.settings);
     let document_profile = app.session.active().map(|state| {
         let doc = &state.doc;
@@ -164,7 +168,7 @@ pub fn open_print(app: &mut PhotocraftApp) -> DialogId {
             Label::from(tl!(crate::canvas::mode_label(doc)))
         }
     });
-    let sections = sections(&fields, document_profile);
+    let sections = sections(&fields, document_profile, cmyk);
     // Properties… opens the printer driver's own settings where craft-print can show them (Windows, #21486).
     let driver = if craft_print::HAS_DRIVER_SETTINGS_DIALOG { DriverControls::Properties } else { DriverControls::None };
     // The size the rows open with is the baseline the first edit is told apart from, so a size set before the first
@@ -224,7 +228,7 @@ pub(super) fn driver_properties(app: &mut PhotocraftApp, run: impl FnOnce(&mut c
 /// The dialog's sections under the printer panel, as rows over today's `file.print` keys.
 /// Lengths are shown in the unit `file.print` keeps them in: positions in inches, the custom paper
 /// in points.
-fn sections(fields: &DialogFields, document_profile: Option<Label>) -> Vec<PrintSection> {
+fn sections(fields: &DialogFields, document_profile: Option<Label>, cmyk: bool) -> Vec<PrintSection> {
     let choice = |options: &[(&str, &'static str)], default: &str| {
         ParamKind::choice(options.iter().map(|(k, l)| ((*k).to_string(), (*l).into())).collect(), Some(default.to_string()))
     };
@@ -279,8 +283,9 @@ fn sections(fields: &DialogFields, document_profile: Option<Label>) -> Vec<Print
     };
     let printer_manages = "printerManages";
     let photocraft_manages = "photocraftManages";
-    let managed = |row: Param| row.visible_when_in("colorHandling", [printer_manages, photocraft_manages]);
-    let warning = |key, text: Label, handling| Param::read_only_text(key, text.clone(), text).full_width().visible_when("colorHandling", handling);
+    let separations = "separations";
+    let managed = |row: Param| row.visible_when_in("colorHandling", [printer_manages, photocraft_manages, separations]);
+    let warning = |key, text: Label| Param::read_only_text(key, text.clone(), text).full_width();
     let has_document = document_profile.is_some();
     let mark = |key: &str, label: &'static str| Param::new(key, label, ParamKind::bool(false));
     // The printed size, kept in inches, follows Scale; Scale to Fit Media decides it.
@@ -330,16 +335,10 @@ fn sections(fields: &DialogFields, document_profile: Option<Label>) -> Vec<Print
         PrintSection::new(
             tl!("Color Management"),
             vec![
-                warning(
-                    "enablePrinterColorManagement",
-                    tl!("Remember to enable the printer's color management in the print settings dialog box.").into(),
-                    printer_manages,
-                ),
-                warning(
-                    "disablePrinterColorManagement",
-                    tl!("Remember to disable the printer's color management in the print settings dialog box.").into(),
-                    photocraft_manages,
-                ),
+                warning("enablePrinterColorManagement", tl!("Remember to enable the printer's color management in the print settings dialog box.").into())
+                    .visible_when("colorHandling", printer_manages),
+                warning("disablePrinterColorManagement", tl!("Remember to disable the printer's color management in the print settings dialog box.").into())
+                    .visible_when_in("colorHandling", [photocraft_manages, separations]),
                 managed(Param::read_only_text("documentProfile", tl!("Document Profile"), document_profile.unwrap_or_default()).shown(has_document)),
                 Param::new(
                     "colorHandling",
@@ -348,11 +347,13 @@ fn sections(fields: &DialogFields, document_profile: Option<Label>) -> Vec<Print
                         &[
                             (printer_manages, tl!("Printer Manages Colors")),
                             (photocraft_manages, tl!("PhotoCraft Manages Colors")),
+                            (separations, tl!("Separations")),
                             ("noColorManagement", tl!("No Color Management")),
                         ],
                         printer_manages,
                     ),
-                ),
+                )
+                .disabled_options((!cmyk).then_some(separations)),
                 managed(
                     Param::new("printerProfile", tl!("Printer Profile"), ParamKind::choice(profiles, Some("coated-cmyk".into())))
                         .enabled_when("colorHandling", photocraft_manages),
@@ -373,13 +374,13 @@ fn sections(fields: &DialogFields, document_profile: Option<Label>) -> Vec<Print
                     )
                     .enabled_when("colorHandling", photocraft_manages),
                 ),
-                // Printer-managed color always displays an unchecked box without touching the stored setting.
+                // Printer-managed color and separations display an unchecked box without changing the saved BPC.
                 Param::custom("printerManagedBpc", Label::Empty, |ui, _, _| {
                     Checkbox::new(Bind::given(false)).label(tl!("Black Point Compensation")).enabled(false).show(ui).response().clone()
                 })
                 .full_width()
                 .disabled()
-                .visible_when("colorHandling", printer_manages),
+                .visible_when_in("colorHandling", [printer_manages, separations]),
                 Param::new("bpc", tl!("Black Point Compensation"), ParamKind::bool(true)).visible_when("colorHandling", photocraft_manages),
             ],
         )

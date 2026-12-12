@@ -35,6 +35,27 @@ pub(super) fn resolve_path(s: &Session, name: Option<&str>) -> Result<Path> {
     d.doc.paths.iter().find(|p| p.name == n).map(|p| p.path.clone()).ok_or_else(|| EngineError::Other(format!("no path named \"{n}\"")))
 }
 
+/// `path` cut down to the subpaths `p["subpaths"]` lists (Path Selection's Fill Subpath… and Stroke Subpath…, #13289),
+/// in the path's order; the whole path without the key. An empty list, an index that is not a whole number or is past
+/// the path's last subpath is an error naming `cmd`.
+pub(super) fn chosen_subpaths(path: Path, p: &Value, cmd: &str) -> Result<Path> {
+    let Some(list) = p.get("subpaths").filter(|v| !v.is_null()) else { return Ok(path) };
+    let list = list.as_array().ok_or_else(|| bad(cmd, "`subpaths` must be a list of subpath indices"))?;
+    if list.is_empty() {
+        return Err(bad(cmd, "`subpaths` lists no subpath"));
+    }
+    let count = path.subpaths.len();
+    let mut keep = vec![false; count];
+    for v in list {
+        let i = v.as_u64().and_then(|i| usize::try_from(i).ok()).ok_or_else(|| bad(cmd, "`subpaths` must be a list of subpath indices"))?;
+        let slot = keep.get_mut(i).ok_or_else(|| bad(cmd, format!("subpath {i} is past the path's {count} subpaths")))?;
+        *slot = true;
+    }
+    let subpaths = path.subpaths.into_iter().zip(keep).filter_map(|(sp, k)| k.then_some(sp)).collect();
+    // The listed subpaths are filled or stroked as they are: the whole path's inversion would fill their complement.
+    Ok(Path { subpaths, inverted: false, ..path })
+}
+
 /// The path an edit targets, except a shape layer's (edit those with [`with_shape`], which
 /// re-renders them): `layer`'s vector mask when given, else the work path or a saved path.
 pub fn path_mut<'a>(doc: &'a mut Document, name: &str, layer: Option<LayerId>) -> Result<&'a mut Path> {
@@ -82,6 +103,10 @@ const TOOL_HISTORY_NAMES: [&str; 4] = ["Freeform Pen", "Line Tool", "Triangle To
 /// tool names above; any other `path.set` keeps the normal Work Path or Save Path label.
 pub const PEN_STEP_NAMES: [&str; 6] = ["New Work Path", "New Anchor Point", "Close Path", "New Path Component", "Pick-up Path", "Drag Anchor Point"];
 
+/// The step Path Selection's drag of a whole saved path or shape layer records (#13290), as the
+/// reference application names it. Only `path.set` and `shape.edit` accept it.
+pub const DRAG_PATHS: &str = "Drag Paths";
+
 /// Validate before editing so malformed automation input cannot change the document.
 pub(super) fn pen_history_name<'a>(p: &Value, cmd: &str, default: &'a str) -> Result<&'a str> {
     match p.get("historyName") {
@@ -103,7 +128,10 @@ pub(super) fn path_set(s: &mut Session, p: &Value) -> Result<Value> {
     let path = parse_path(p.get("path").ok_or_else(|| bad(CMD, "missing `path`"))?).map_err(|e| bad(CMD, e))?;
     let name = p.get("name").and_then(Value::as_str).map(str::to_string);
     let append = p.get("op").and_then(Value::as_str).map(|o| op_from(o).ok_or_else(|| bad(CMD, format!("unknown op `{o}`")))).transpose()?;
-    let label = pen_history_name(p, CMD, if is_work(name.as_deref()) { "Work Path" } else { "Save Path" })?;
+    let label = match p.get("historyName").and_then(Value::as_str) {
+        Some(DRAG_PATHS) => DRAG_PATHS,
+        _ => pen_history_name(p, CMD, if is_work(name.as_deref()) { "Work Path" } else { "Save Path" })?,
+    };
     // Editing the path the painting symmetry is taken from moves the symmetry with it.
     let source = if is_work(name.as_deref()) { "work".to_owned() } else { name.clone().unwrap_or_default() };
     let follows = crate::symmetry_cmds::follows_path(s, &source);
@@ -580,7 +608,7 @@ pub(super) fn select_to_work_path(s: &mut Session, p: &Value) -> Result<Value> {
 }
 
 pub(super) fn path_fill(s: &mut Session, p: &Value) -> Result<Value> {
-    let path = resolve_path(s, p.get("name").and_then(Value::as_str))?;
+    let path = chosen_subpaths(resolve_path(s, p.get("name").and_then(Value::as_str))?, p, "path.fill")?;
     let fg = s.tools.foreground;
     let c = p.get("color").and_then(color).unwrap_or(Color::rgba(fg[0], fg[1], fg[2], fg[3]));
     let rgb = c.to_rgb();
@@ -709,7 +737,7 @@ fn stroke_points(pts: &[(f64, f64)], closed: bool, simulate: bool) -> Vec<photoc
 /// history step. Only `path.stroke` itself is journalled, so a recorded action replays it once.
 fn stroke_with_command(s: &mut Session, p: &Value, cmd: &str, lines: &[vector::Polyline], simulate: bool) -> Result<Value> {
     let mut params = p.as_object().cloned().unwrap_or_default();
-    for k in ["name", "tool", "simulatePressure", "coalesce"] {
+    for k in ["name", "subpaths", "tool", "simulatePressure", "coalesce"] {
         params.remove(k);
     }
     let journal = s.journal.len();
@@ -735,7 +763,7 @@ fn stroke_with_command(s: &mut Session, p: &Value, cmd: &str, lines: &[vector::P
 }
 
 pub(super) fn path_stroke(s: &mut Session, p: &Value) -> Result<Value> {
-    let path = resolve_path(s, p.get("name").and_then(Value::as_str))?;
+    let path = chosen_subpaths(resolve_path(s, p.get("name").and_then(Value::as_str))?, p, "path.stroke")?;
     let tool = p.get("tool").and_then(Value::as_str).unwrap_or("brush");
     let simulate = match p.get("simulatePressure") {
         None | Some(Value::Null) => false,
