@@ -236,9 +236,9 @@ mod tests {
         let a = app.run("layerComp.new", json!({})).unwrap()["comp"].as_u64().unwrap() as u32;
         let b = app.run("layerComp.new", json!({})).unwrap()["comp"].as_u64().unwrap() as u32;
         assert_eq!(crate::comps_ui::target(&app), Some(b));
-        app.ui.layer_comp_selected = Some(a);
+        crate::comps_ui::select(&mut app, Some(a));
         assert_eq!(crate::comps_ui::target(&app), Some(a));
-        app.ui.layer_comp_selected = Some(999);
+        crate::comps_ui::select(&mut app, Some(999));
         assert_eq!(crate::comps_ui::target(&app), Some(b));
     }
 }

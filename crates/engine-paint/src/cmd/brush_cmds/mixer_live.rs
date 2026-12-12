@@ -6,12 +6,16 @@ use super::{
 };
 use photocraft_color::{PixelFormat, SampleType};
 use photocraft_doc::{Document, LayerContent, LayerId};
-use photocraft_paint::dynamics::{DabGenerator, apply_pose};
+use photocraft_paint::dynamics::{DabGenerator, resolve_no_pen};
 use photocraft_paint::mixer::{MixerState, apply_mixer_dab_region};
 use photocraft_paint::retouch::{Region, mix_back};
 use photocraft_paint::{BrushContext, Dab};
 use std::collections::BTreeSet;
 use std::sync::Arc;
+
+#[cfg(test)]
+#[path = "../../mixer_alt_click_empty_tests.rs"]
+mod mixer_alt_click_empty_tests;
 
 const CMD: &str = "paint.mixerBrush";
 const MAX_TILES: usize = 256;
@@ -274,10 +278,8 @@ impl LiveMixer {
                 // Bound each temporary dab batch without rejecting sparse mouse events or
                 // long Shift-click lines. Live and recorded replay use identical interpolation.
                 let mut point = *point;
-                if !self.core.ctx.brush.pose.override_pressure && !point.pressure_present {
-                    let posed = apply_pose(&self.core.ctx.brush, point);
-                    point.pressure = posed.pressure;
-                    point.pressure_present = posed.pressure_present;
+                if !point.pressure_present {
+                    point = resolve_no_pen(&self.core.ctx.brush, point);
                 }
                 let start = self.core.last.unwrap_or(point);
                 let steps = ((point.x - start.x).hypot(point.y - start.y) / 2048.0).ceil().max(1.0) as usize;
@@ -479,7 +481,17 @@ pub(super) fn sample(s: &mut Session, p: &Value) -> Result<Value> {
         average[3] += c[3];
     }
     if average[3] <= 0.0 {
-        return Err(bad("brush.mixer.sample", "the sampled area contains no paint; the previous brush load is unchanged"));
+        // With Load after each stroke off an empty Alt+click is not measured: keep the refusal.
+        if !brush.mixer.load_after_stroke {
+            return Err(bad("brush.mixer.sample", "the sampled area contains no paint; the previous brush load is unchanged"));
+        }
+        // An empty sample empties the brush like Clean Brush. Its transparent tip image stays
+        // as the spatial load, so the automatic Load reloads it (painting nothing) until a new
+        // foreground colour or Load Brush.
+        s.tools.mixer.clean();
+        s.tools.mixer.spatial = Some(load);
+        s.tools.mixer.color = Some(s.tools.foreground);
+        return Ok(json!({"width":64,"height":64,"color":null}));
     }
     for k in 0..3 {
         average[k] /= average[3];

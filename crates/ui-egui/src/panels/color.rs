@@ -4,7 +4,7 @@
 use craft::behavior::EditEvent;
 use craft::color_ui::ui::{ColorPanel, ColorPanelAction, ColorPanelCommand, ColorPanelMenu, ColorPanelState, PanelTarget, PickedColor};
 use craft::theme::Srgba;
-use craft::ui::contract::{Bind, MemoProps, MemoView, Outbox};
+use craft::ui::contract::{Bind, MemoKey, MemoProps, MemoView, Outbox};
 use serde_json::json;
 
 use super::PhotocraftApp;
@@ -105,6 +105,12 @@ fn set_color(app: &mut PhotocraftApp, target: PanelTarget, event: &EditEvent<Pic
     if target == PanelTarget::Foreground {
         crate::apply_color::foreground_changed(app, key);
     }
+}
+
+/// What the Color tab shows of the app besides the preferences and the colours: whether an alpha channel is targeted
+/// and the panel's settings in that view, which its panel menu and the control channel change without running it.
+pub(crate) fn panel_key(app: &PhotocraftApp) -> u128 {
+    MemoKey::of(&app.ui.color_panel.shown(alpha_target(app)))
 }
 
 /// Whether an alpha channel is the editing target: the panel then shows one K slider (#17645). A spot channel, a

@@ -207,6 +207,21 @@ fn single_channel_response_is_monotone_bounded_and_moves_the_right_way() {
 }
 
 #[test]
+fn a_grayscale_drag_changes_the_grey_alike_at_any_dab_spacing() {
+    let change = |spacing: u32| -> f32 {
+        let mut s = doc("gray", 8);
+        s.tools.brush.smoothing.enabled = false;
+        let (x, y) = (SIDE / 2, SIDE / 2);
+        s.execute("paint.sponge", json!({"points": [[x - 20, y], [x + 20, y]], "size": 20, "hardness": 100, "flow": 50, "spacing": spacing})).unwrap();
+        let d = s.active().unwrap();
+        d.doc.layer(d.active_layer.unwrap()).unwrap().surface().unwrap().rgba(x, y)[0] * 255.0 - f32::from(GREYS[0])
+    };
+    let (close, wide) = (change(10), change(40));
+    assert!(close > 2.0 && wide > 2.0, "the drag lightens the grey ({close}, {wide})");
+    assert!((close - wide).abs() <= 0.35 * close.max(wide), "spacing 10 % moved it {close}, spacing 40 % moved it {wide}");
+}
+
+#[test]
 fn sponge_on_an_explicit_colour_channel_keeps_the_grey_where_pixels_change() {
     // Same stroke, Vibrance on, Flow 50 %: the pixels target takes the single-channel response, an
     // explicit colour-channel target keeps the colour path and leaves the grey alone.
