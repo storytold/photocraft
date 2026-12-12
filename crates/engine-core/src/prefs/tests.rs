@@ -342,6 +342,72 @@ fn get_set_reset_by_path() {
 }
 
 #[test]
+fn reset_schema_accepts_section_names_and_dotted_keys() {
+    crate::install().unwrap();
+    let spec = crate::commands::find("prefs.reset").unwrap();
+    let schema = crate::param_schema::of(spec).unwrap();
+    for key in ["path", "section"] {
+        let selector = schema.param(key).unwrap();
+        for value in [json!("performance"), json!("performance.historyStates"), Value::Null] {
+            assert!(selector.accepts(&value), "{key}: {value}");
+        }
+        assert!(!selector.accepts(&json!(7)), "{key} must reject numbers");
+    }
+}
+
+#[test]
+fn reset_rejects_bad_parameters_before_changing_preferences() {
+    let mut s = session();
+    s.execute("prefs.set", json!({"values": {"performance.historyStates": 17, "general.beepWhenDone": true, "colorSettings.bpc": false}})).unwrap();
+    let prefs = s.prefs().clone();
+    let color = s.color().settings.clone();
+    let revision = s.prefs.rev();
+
+    for (params, expected) in [
+        (json!({"paht": "performance"}), "unknown parameter `paht`"),
+        (json!({"path": 12}), "`path` or `section` must be a string"),
+        (json!({"section": ["performance"]}), "`path` or `section` must be a string"),
+        (json!({"path": null, "section": ["performance"]}), "`path` or `section` must be a string"),
+        (json!({"path": "performance", "section": true}), "`path` or `section` must be a string"),
+        (json!({"path": "", "section": "performance"}), "the selected preference path must not be empty"),
+        (json!({"section": ""}), "the selected preference path must not be empty"),
+        (json!({"path": null, "section": ""}), "the selected preference path must not be empty"),
+    ] {
+        let err = s.execute("prefs.reset", params).unwrap_err().to_string();
+        assert!(err.contains(expected), "{err}");
+        assert_eq!(s.prefs(), &prefs);
+        assert_eq!(s.color().settings, color);
+        assert_eq!(s.prefs.rev(), revision);
+    }
+
+    for section in ["colorSettings", ""] {
+        s.execute("prefs.set", json!({"path": "performance.historyStates", "value": 17})).unwrap();
+        s.execute("prefs.reset", json!({"path": "performance", "section": section})).unwrap();
+        assert_eq!(s.prefs().performance.history_states, 50);
+        assert_eq!(s.color().settings, color);
+    }
+
+    s.execute("prefs.set", json!({"path": "performance.historyStates", "value": 17})).unwrap();
+    s.execute("prefs.reset", json!({"section": "performance"})).unwrap();
+    assert_eq!(s.prefs().performance.history_states, 50);
+    assert_eq!(s.color().settings, color);
+
+    s.execute("prefs.set", json!({"path": "performance.historyStates", "value": 17})).unwrap();
+    let mut expected = s.prefs().clone();
+    expected.performance = Default::default();
+    s.execute("prefs.reset", json!({"path": null, "section": "performance"})).unwrap();
+    assert_eq!(s.prefs(), &expected);
+    assert!(s.prefs().general.beep_when_done);
+    assert_eq!(s.color().settings, color);
+
+    s.execute("prefs.set", json!({"path": "performance.historyStates", "value": 17})).unwrap();
+    s.execute("prefs.reset", json!({"path": null})).unwrap();
+    assert_eq!(s.prefs().performance.history_states, 50);
+    assert!(!s.prefs().general.beep_when_done);
+    assert_eq!(s.color().settings, crate::color_cmds::ColorSettings::default());
+}
+
+#[test]
 fn reset_one_colour_setting() {
     let mut s = session();
     s.execute("prefs.set", json!({"values": {"colorSettings.bpc": false, "colorSettings.workingRgb": "display-p3"}})).unwrap();

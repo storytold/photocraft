@@ -142,7 +142,15 @@ fn validate_grid_edit(changes: &[(String, Value)], previous_unit: super::Unit, g
 
 /// Validate policy-changing resets before mutating either preferences or color settings.
 fn prefs_reset(s: &mut Session, p: &Value) -> Result<Value> {
-    let path = p.get("path").or_else(|| p.get("section")).and_then(Value::as_str);
+    let path = p.get("path");
+    let section = p.get("section");
+    if [path, section].into_iter().flatten().any(|value| !value.is_null() && !value.is_string()) {
+        return Err(bad("prefs.reset", "`path` or `section` must be a string"));
+    }
+    let path = path.and_then(Value::as_str).or_else(|| section.and_then(Value::as_str));
+    if path == Some("") {
+        return Err(bad("prefs.reset", "the selected preference path must not be empty"));
+    }
     if !path.is_some_and(|path| path == "colorSettings" || path.starts_with("colorSettings.")) {
         let mut candidate = s.prefs().clone();
         candidate.reset(path).map_err(|e| bad("prefs.reset", e))?;
@@ -318,7 +326,15 @@ pub fn specs() -> Vec<CommandSpec> {
             prefs_set,
             false
         ),
-        spec!("prefs.reset", "Reset Preferences", [], None, r##"{"path":"section|section.key"?=everything}"##, prefs_reset, false),
+        spec!(
+            "prefs.reset",
+            "Reset Preferences",
+            [],
+            None,
+            r##"{"path":str? (section or dotted key),"section":str? (same selector, used when path is omitted or null)}. Reset everything when both selectors are omitted or null."##,
+            prefs_reset,
+            false
+        ),
         CommandSpec {
             id: RESET_WARNING_DIALOGS,
             label: "Reset All Warning Dialogs",
