@@ -13,6 +13,7 @@ use craft::behavior::{Cursor, CursorIcon, OutlineWeight, PaintedCursor, PointerS
 use craft::keymap::Mods;
 use craft::ui::canvas::ToolContext;
 use craft::ui::canvas_controls::brush::{BrushCursor, BrushCursorOptions, BrushTip, BrushTipOutline, PaintingCursor, TipPose, TipRings};
+use photocraft_engine::display_color::CanvasDisplay;
 use photocraft_engine::prefs::{BrushTipOutlineWeight, PaintingCursor as PaintingPref};
 use photocraft_paint::brush::{BrushSettings, Control, TipShape};
 use photocraft_paint::dynamics::{StepInput, apply_pose, control_angle};
@@ -91,10 +92,11 @@ fn build(brush: &BrushSettings) -> BrushTip {
     }
     // The reference application's rings for a round tip of radius r and hardness h, fitted to its measured widths
     // (#16831): Normal at r (0.68 + 0.30 h), a little inside the nominal edge; Full Size at r (1 + 0.5 (1 - h)),
-    // out to most of the soft falloff. Full Size may cut through the dab's faint outer tail.
+    // out to most of the soft falloff. Full Size may cut through the dab's faint outer tail. Normal is not clamped: a tip
+    // under 3 points across shows at its own size inside the framework's small-tip arms (#13602).
     let radius = size / 2.0;
     let hardness = f64::from(brush.hardness).clamp(0.0, 1.0);
-    let normal = (radius * (0.68 + 0.30 * hardness)).max(1.0);
+    let normal = radius * (0.68 + 0.30 * hardness);
     let full = (radius * (1.0 + 0.5 * (1.0 - hardness))).max(normal);
     BrushTip::new(size, BrushTipOutline::round(normal, full))
 }
@@ -158,6 +160,7 @@ pub(crate) struct BackdropKey {
     pixel: [i64; 2],
     reach: i32,
     clear: u32,
+    display: u64,
 }
 
 /// What [`ring_tone`] keeps between passes: the last answer with the key it was read for, and the read still
@@ -194,18 +197,21 @@ fn luma([r, g, b]: [f32; 3]) -> f32 {
 /// The ring's look for the `side` by `side` pixel square at `shown` of `doc`: black when more than half of its
 /// pixels are light. Composites the square, which on a layer with effects can take seconds (their maps are built over
 /// the whole layer), so it never runs on the UI thread.
-fn read_tone(doc: &photocraft_doc::Document, shown: photocraft_geom::Rect, side: i64, clear: f32) -> RingTone {
+fn read_tone(doc: &photocraft_doc::Document, shown: photocraft_geom::Rect, side: i64, clear: f32, display: Option<&CanvasDisplay>) -> RingTone {
     let light = if shown.is_empty() {
         0
     } else {
-        photocraft_compose::render(doc, shown)
-            .px
-            .iter()
-            .filter(|[r, g, b, a]| {
-                let alpha = a.clamp(0.0, 1.0);
-                luma([*r, *g, *b]) * alpha + clear * (1.0 - alpha) >= DARK_RING_LUMA
-            })
-            .count()
+        let composite = photocraft_compose::render(doc, shown);
+        let is_light = |[r, g, b, a]: [f32; 4]| {
+            let alpha = a.clamp(0.0, 1.0);
+            luma([r, g, b]) * alpha + clear * (1.0 - alpha) >= DARK_RING_LUMA
+        };
+        if let Some(display) = display.filter(|d| !d.is_identity()) {
+            let shown = display.to_rgba8(&composite);
+            shown.pixels.as_chunks::<4>().0.iter().filter(|&&rgba| is_light(rgba.map(|v| f32::from(v) / 255.0))).count()
+        } else {
+            composite.px.iter().filter(|&&rgba| is_light(rgba)).count()
+        }
     };
     if (light as i64) * 2 > side * side { RingTone::Dark } else { RingTone::Light }
 }
@@ -250,7 +256,9 @@ pub(crate) fn ring_tone(app: &mut PhotocraftApp, cx: &ToolContext<'_>, stroking:
     };
     // Saturating float-to-int casts: a point far off the canvas still names a pixel, which then reads only pasteboard.
     let pixel = [at.x.floor() as i64, at.y.floor() as i64];
-    let key = BackdropKey { doc: st.doc.id.0, revision: st.revision, pixel, reach, clear: clear.to_bits() };
+    let output = crate::monitor_status::view_display(app, app.ctx());
+    let (display, display_key) = crate::canvas::canvas_display(app, &st.doc, output);
+    let key = BackdropKey { doc: st.doc.id.0, revision: st.revision, pixel, reach, clear: clear.to_bits(), display: display_key };
     if let Some((seen, tone)) = app.ring_backdrop.seen
         && seen == key
     {
@@ -272,20 +280,22 @@ pub(crate) fn ring_tone(app: &mut PhotocraftApp, cx: &ToolContext<'_>, stroking:
     let shown = area.intersect(&st.doc.bounds());
     #[cfg(test)]
     if !app.ring_backdrop.on_worker {
-        let tone = read_tone(&st.doc, shown, side, clear);
+        let tone = read_tone(&st.doc, shown, side, clear, display.as_deref());
         app.ring_backdrop.seen = Some((key, tone));
         return tone;
     }
     let doc = st.doc.clone();
     let result = std::sync::Arc::new(std::sync::Mutex::new(None));
     let shared = result.clone();
+    let worker_display = display.clone();
     let started = std::thread::Builder::new().name("brush-ring-backdrop".into()).spawn(move || {
-        let tone = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| read_tone(&doc, shown, side, clear))).unwrap_or(RingTone::Light);
+        let read = || read_tone(&doc, shown, side, clear, worker_display.as_deref());
+        let tone = std::panic::catch_unwind(std::panic::AssertUnwindSafe(read)).unwrap_or(RingTone::Light);
         *shared.lock().unwrap_or_else(std::sync::PoisonError::into_inner) = Some(tone);
     });
     if started.is_err() {
         // No thread to read on (the web build): read here.
-        let tone = read_tone(&st.doc, shown, side, clear);
+        let tone = read_tone(&st.doc, shown, side, clear, display.as_deref());
         app.ring_backdrop.seen = Some((key, tone));
         return tone;
     }
@@ -321,7 +331,8 @@ pub(crate) fn cursor(app: &mut PhotocraftApp, cx: &ToolContext<'_>, painting: bo
         .outline_weight(outline_weight(prefs.brush_tip_outline))
         .caps_lock_precise(true);
     let option = cx.mods.alt || app.ui.shell.latched.alt;
-    if crate::canvas::cursor_policy::source_target(tool, option, prefs.painting, cx.caps_lock) {
+    let resize = super::brush_resize::PaintResize::chord(tool, craft::behavior::PointerButton::Primary, cx.mods);
+    if crate::canvas::cursor_policy::source_target(tool, option, resize, prefs.painting, cx.caps_lock) {
         return crate::canvas::cursor_policy::sample_target();
     }
     if painting && prefs.no_cursor_while_painting && !prefs.show_only_crosshair_while_painting && !cx.caps_lock {
@@ -341,11 +352,22 @@ pub(crate) fn cursor(app: &mut PhotocraftApp, cx: &ToolContext<'_>, painting: bo
         let round = !block && crate::canvas::cursor_policy::pencil_tip_is_round(size);
         let tip = BrushTip::new(f64::from(size), BrushTipOutline::pixels(Rect::new(x0, y0, x1, y1), round));
         // The Eraser's Block square stays as it is with Caps Lock on; Brush and Pencil mode and the Pencil keep
-        // the precise crosshair (#17697). Under Precise, Caps Lock would swap to the Normal Brush Tip, which hides
-        // the pointer for a pixel tip as wide as the crosshair and leaves the outline to the app, which does not draw
-        // it; so the Pencil and the Eraser's Pencil mode keep Precise's crosshair.
+        // the precise crosshair (#17697). Under Precise, Caps Lock would swap to the Normal Brush Tip; the Pencil and
+        // the Eraser's Pencil mode keep Precise's crosshair.
         let options = if block || prefs.painting == PaintingPref::Precise { options.caps_lock_precise(false) } else { options };
-        return BrushCursor::new(&tip).centre(centre).painting(painting).icon(icon).cursor(cx, &options, &space.view);
+        // A cell small enough for the framework's small tip draws it in the backdrop's tone, like the round ring.
+        let tone = ring_tone(app, cx, painting);
+        let brush = BrushCursor::new(&tip).centre(centre).painting(painting).icon(icon).tone(tone);
+        let cursor = brush.cursor(cx, &options, &space.view);
+        // The framework hides the pointer for a cell as wide as the crosshair and leaves the cell to the tool: the
+        // canvas shows it after the tools run (`brush_feedback::show_tip_cell`).
+        if cursor == Cursor::Painted(PaintedCursor::Hidden) {
+            let cell = Rect::new(x0, y0, x1, y1);
+            let square_pixels = (space.view.aspect - 1.0).abs() <= f64::EPSILON;
+            let boxed = space.view.axis_aligned() && (!round || square_pixels);
+            app.tip_cell = Some(crate::tools::brush_feedback::TipCellOutline { cell, round, boxed });
+        }
+        return cursor;
     }
     if app.brush_tip.is_none() {
         return arrow;
@@ -377,6 +399,10 @@ mod eraser_block_caps_lock_cursor_tests;
 #[cfg(test)]
 #[path = "../canvas/brush_tip_outline_tests.rs"]
 mod brush_tip_outline_tests;
+
+#[cfg(test)]
+#[path = "../canvas/pencil_tip_cell_tests.rs"]
+mod pencil_tip_cell_tests;
 
 #[cfg(test)]
 #[path = "../canvas/no_cursor_while_painting_tests.rs"]

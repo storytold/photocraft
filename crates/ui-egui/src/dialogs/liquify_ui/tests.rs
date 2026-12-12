@@ -211,6 +211,70 @@ fn backdrop_use_and_mode() {
     assert!(matches!(s.backdrop_mode, BackdropMode::Blend), "the mode is kept");
 }
 
+/// #18359: Show Backdrop keeps the document's detail. A full-resolution read shows every pixel, and a coarser one
+/// averages the pixels each texel covers instead of picking one of them.
+#[test]
+fn backdrop_keeps_document_detail() {
+    // A document of one-pixel white and black columns, wider than the preview proxy and of odd width.
+    let (w, h) = (PROXY_SIDE as i32 * 2 + 101, 16);
+    let mut app = PhotocraftApp::new(photocraft_engine::Session::new(), Default::default());
+    app.session.execute("file.new", json!({"width": w, "height": h, "depth": 8})).unwrap();
+    app.session.execute("layer.new.layer", json!({})).unwrap();
+    app.session
+        .edit("paint", |doc, active| {
+            let s = doc.layer_mut(active.unwrap()).unwrap().surface_mut().unwrap();
+            for y in 0..h {
+                for x in 0..w {
+                    let v = ((x + 1) % 2) as f32;
+                    s.write_pixel(x, y, &[v, v, v, 1.0]);
+                }
+            }
+            Ok(())
+        })
+        .unwrap();
+    let canvas = Rect::new(0, 0, w, h);
+    let image = load_backdrop(&app, None, canvas);
+    let view = BackdropView(Arc::new(Mutex::new(Backdrop { image, canvas, revision: 0 })));
+    // `n` texels at `factor` from document column `x` (canvas-relative), over the full height.
+    let read = |x: i32, factor: u32, n: usize| {
+        let x0 = canvas.x0 + x;
+        let mut out = ColorImage::filled([n, 1], Color32::TRANSPARENT);
+        view.read(PixelRect::new(x0, canvas.y0, x0 + n as i32 * factor as i32, canvas.y0 + factor as i32), factor, &mut out);
+        out.pixels
+    };
+    assert!(read(1000, 1, 8).windows(2).all(|p| p[0] != p[1]), "neighbouring texels differ as the document's columns do");
+    // On a level's grid, off it, at a factor that isn't a power of two, and up to the last column.
+    for (x, factor) in [(1000, 2), (1000, 4), (1000, 8), (1001, 4), (1000, 3), (w - 64, 8)] {
+        let texels = read(x, factor, 8);
+        assert!(texels.iter().all(|c| c.r() > 0 && c.r() < 255 && c.a() == 255), "x {x}, factor {factor}: each texel mixes the columns it covers");
+    }
+}
+
+/// `n` texels of `px` (`w` columns) at `factor` from column `x`, one texel high.
+fn backdrop_row(px: &[[f32; 4]], w: usize, x: i32, factor: u32, n: usize) -> Vec<Color32> {
+    let b = BackdropPixels::new(px, w, px.len() / w).expect("a backdrop");
+    let mut out = ColorImage::filled([n, 1], Color32::TRANSPARENT);
+    b.read(PixelRect::new(x, 0, x + n as i32 * factor as i32, factor as i32), factor, &mut out);
+    out.pixels
+}
+
+/// A texel past the canvas's edge covers transparent pixels, at a power-of-two factor as at any other.
+#[test]
+fn backdrop_edge_texel_keeps_partial_coverage() {
+    let white = vec![[1.0; 4]; 5 * 4];
+    let edge = backdrop_row(&white, 5, 4, 4, 1)[0];
+    assert!(edge.a() > 0 && edge.a() < 255, "a texel with one of its four columns on the canvas is part transparent: {edge:?}");
+    assert_eq!(backdrop_row(&white, 5, 0, 4, 1)[0].a(), 255, "a texel inside the canvas stays opaque");
+}
+
+/// A read off a level's grid takes in only the pixels of each texel's own footprint.
+#[test]
+fn backdrop_off_grid_read_excludes_neighbours() {
+    let px: Vec<[f32; 4]> = (0..8 * 2).map(|i| if i % 8 == 0 { [1.0; 4] } else { [0.0, 0.0, 0.0, 1.0] }).collect();
+    let texels = backdrop_row(&px, 8, 1, 2, 3);
+    assert!(texels.iter().all(|c| c.r() == 0 && c.a() == 255), "columns 1.. are black: {texels:?}");
+}
+
 /// #418: the brush settings survive Cancel, OK and Esc, and come back the next time Liquify opens.
 #[test]
 fn brush_settings_are_remembered_between_uses() {
@@ -628,6 +692,85 @@ fn ok_with_preview_off_applies_the_warp() {
     let (before, unpreviewed) = commit_with(false);
     assert_ne!(unpreviewed, before, "OK with Preview off warps the layer");
     assert_eq!(unpreviewed, commit_with(true).1, "the same warp as with Preview on");
+}
+
+/// Enter in the workspace applies the warp as one Liquify step (#16664). It goes through the held
+/// OK the app opens the workspace with, as the control channel's commit does; a refused apply keeps
+/// the workspace open with its strokes.
+#[test]
+fn enter_in_the_workspace_applies_the_warp() {
+    let mut app = app_with_layer();
+    let before = layer_pixels(&app);
+    let past = app.session.active().unwrap().history.past_len();
+    open_ws(&mut app).unwrap();
+    warp_stroke(&mut app, 40.0);
+    crate::canvas::testing::key(&mut app, egui::Key::Enter, egui::Modifiers::NONE);
+    crate::canvas::testing::frame(&mut app);
+    assert!(!is_open(&app) && app.liquify.is_none(), "the app's answer closes the workspace");
+    assert_ne!(layer_pixels(&app), before, "Enter warps the layer");
+    assert_eq!(app.session.active().unwrap().history.past_len(), past + 1, "one Liquify step");
+
+    // The layer is gone by the time Enter is pressed: the workspace stays open with the stroke.
+    let layer = app.session.active().unwrap().active_layer.unwrap();
+    open_ws(&mut app).unwrap();
+    warp_stroke(&mut app, 40.0);
+    app.session.execute("layer.delete", json!({"layer": layer.0})).unwrap();
+    let past = app.session.active().unwrap().history.past_len();
+    crate::canvas::testing::key(&mut app, egui::Key::Enter, egui::Modifiers::NONE);
+    crate::canvas::testing::frame(&mut app);
+    assert!(is_open(&app), "a refused Enter leaves the workspace open");
+    assert_eq!(strokes(&app), 1, "with its stroke");
+    assert_eq!(app.session.active().unwrap().history.past_len(), past);
+}
+
+/// With background jobs (the desktop app) Enter keeps the workspace open until the apply job ends: a job that
+/// fails or is cancelled leaves the workspace open with its stroke, as a refused apply does.
+#[test]
+fn enter_with_a_background_apply_waits_for_the_job() {
+    let mut app = app_with_layer();
+    app.background_jobs = true;
+    let before = layer_pixels(&app);
+    let past = app.session.active().unwrap().history.past_len();
+    open_ws(&mut app).unwrap();
+    warp_stroke(&mut app, 40.0);
+    crate::canvas::testing::key(&mut app, egui::Key::Enter, egui::Modifiers::NONE);
+    // A frame polls the jobs before the dialogs run, so the job started by Enter has not been reported yet.
+    assert!(is_open(&app) && la(&app).applying.is_some(), "the workspace waits for the background job");
+    finish_jobs(&mut app);
+    crate::canvas::testing::frame(&mut app);
+    assert!(!is_open(&app) && app.liquify.is_none(), "the applied job closes the workspace");
+    assert_ne!(layer_pixels(&app), before, "Enter warps the layer");
+    assert_eq!(app.session.active().unwrap().history.past_len(), past + 1, "one Liquify step");
+
+    for outcome in [JobOutcome::Failed("refused".into()), JobOutcome::Cancelled] {
+        open_ws(&mut app).unwrap();
+        warp_stroke(&mut app, 40.0);
+        crate::canvas::testing::key(&mut app, egui::Key::Enter, egui::Modifiers::NONE);
+        let job = la(&app).applying.expect("the warp runs as a background job");
+        let event = JobEvent { id: job, command: "filter.liquify".into(), label: String::new(), document: None, outcome: outcome.clone(), error: None };
+        on_job_event(&mut app, &event);
+        crate::canvas::testing::frame(&mut app);
+        assert!(is_open(&app), "{outcome:?} leaves the workspace open");
+        assert_eq!(strokes(&app), 1, "{outcome:?} keeps the stroke");
+        assert_eq!(la(&app).applying, None, "{outcome:?} ends the wait");
+        // The real job's end no longer answers the workspace.
+        finish_jobs(&mut app);
+        assert!(is_open(&app), "{outcome:?}: the workspace stays open");
+        crate::canvas::testing::key(&mut app, egui::Key::Escape, egui::Modifiers::NONE);
+        crate::canvas::testing::frame(&mut app);
+        assert!(!is_open(&app), "Esc closes it");
+    }
+}
+
+/// Runs frames until the background jobs have ended, polling them before each frame as the app's frame does (the
+/// test frame does not). No deadline of its own: the test runner's timeout catches a job that never ends.
+fn finish_jobs(app: &mut PhotocraftApp) {
+    let ctx = crate::canvas::testing::ctx(app);
+    while app.session.has_jobs() {
+        crate::jobs_ui::tick(app, &ctx);
+        crate::canvas::testing::frame(app);
+        std::thread::sleep(std::time::Duration::from_millis(1));
+    }
 }
 
 /// Counts the proxy pixels outside the selection (document x >= 60) that differ from `original`, and those inside
