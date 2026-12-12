@@ -685,6 +685,23 @@ fn start_costly_drag(app: &mut PhotocraftApp) {
     let _ = super::display_doc(app, 0);
 }
 
+#[test]
+fn a_costly_document_keeps_its_isolated_alpha_move_preview() {
+    let mut app = banded();
+    assert!(costly(&app, None));
+    app.run("select.rect", json!({"x": 2048, "y": 64, "width": 16, "height": 16})).unwrap();
+    app.run("channel.new", json!({"name": "Move target", "fill": "selection"})).unwrap();
+    app.run("select.deselect", json!({})).unwrap();
+    let before = app.session.active().unwrap().doc.clone();
+
+    start_costly_drag(&mut app);
+    assert!(!super::snapshot_drag(&app));
+    let (shown, _) = super::display_doc(&mut app, 0).unwrap();
+    assert_eq!(shown.layers, before.layers);
+    assert_eq!(shown.channels[0].surface.sample_channel(2150, 96, 0), 1.0);
+    assert_eq!(shown.channels[0].surface.sample_channel(2050, 66, 0), 0.0);
+}
+
 /// Pattern Preview tiles the canvas, which one picture can't follow: a costly drag there keeps its
 /// outline and arrow, and the layers stay in every copy.
 #[test]
@@ -892,6 +909,9 @@ fn pattern_preview_drag_wraps_pixels_across_the_canvas_edge() {
     let committed = &app.session.active().unwrap().doc;
     assert!(blue(committed, 2) && !blue(committed, 30), "release commits the wrap");
 }
+
+#[path = "channel_merge_tests.rs"]
+mod channel_merge_tests;
 
 /// Two views on monitors with different profiles each show the snapshot in their own colours,
 /// and a profile changed mid-drag converts it again: the picture is kept, and each display gets a

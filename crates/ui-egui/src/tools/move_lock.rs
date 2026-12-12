@@ -21,6 +21,9 @@ pub const NUDGE_MESSAGE: &str = "Could not nudge the layer because it is locked.
 /// locked. The selection family's ⌘-drag of pixels asks this.
 pub fn pixels_locked(app: &PhotocraftApp) -> bool {
     let Some(st) = app.session.active() else { return false };
+    if let Some(target) = crate::move_ui::channel_target(app) {
+        return target.lock_reason(&st.doc).is_some();
+    }
     photocraft_engine::float_cmds::floating(st).is_none()
         && st.active_layer.and_then(|id| st.doc.layer(id)).is_some_and(|l| photocraft_engine::float_cmds::locked_for_float(&st.doc, l))
 }
@@ -96,6 +99,10 @@ pub fn prompt_nudge(app: &mut PhotocraftApp) {
 /// `standing_in` is true when the Move tool stands in for another tool's ⌘ press.
 pub fn blocked(app: &PhotocraftApp, standing_in: bool) -> bool {
     let Some(st) = app.session.active() else { return false };
+
+    if let Some(target) = crate::move_ui::channel_target(app) {
+        return target.lock_reason(&st.doc).is_some();
+    }
     if standing_in {
         return layers_locked(app);
     }

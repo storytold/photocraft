@@ -209,6 +209,11 @@ fn tile_side(preferred: Option<u32>, max: u32) -> u32 {
 }
 
 impl GpuCanvas {
+    /// Share the healthy renderer with transient display previews; document edits stay in the engine.
+    pub(crate) fn render_state(&self) -> &RenderState {
+        &self.rs
+    }
+
     /// Create pipelines and register resources with the egui renderer.
     pub fn new(rs: &RenderState) -> Self {
         Self::with_tile(rs, None)

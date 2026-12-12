@@ -127,6 +127,21 @@ fn the_drag_start_position_is_no_neighbour_for_equal_spacing() {
 }
 
 #[test]
+fn moving_colour_components_keeps_their_offset_near_equal_layer_gaps() {
+    for colors in [&[2][..], &[0, 2][..]] {
+        let mut app = row();
+        app.run("channel.target", json!({"colors": colors})).unwrap();
+        app.run("tools.setColors", json!({"background": "#000000"})).unwrap();
+        // A whole-layer drag from here would snap the moving edge from x=608 to x=600.
+        drag(&mut app, [675.0, 660.0], [8.0, -480.0]);
+        let st = app.session.active().unwrap();
+        let surface = st.doc.layer(st.active_layer.unwrap()).unwrap().surface().unwrap();
+        assert_eq!(surface.sample_channel(607, 150, 2), 0.0, "{colors:?}: no pull to the equal gap");
+        assert_eq!(surface.sample_channel(608, 150, 2), 1.0, "{colors:?}: moved to the requested offset");
+    }
+}
+
+#[test]
 fn stationary_point_type_layers_are_neighbours_for_equal_spacing() {
     // Two upright point-type layers in a row, B (60 x 40) beside them: B is pulled to where it makes the gap between
     // their glyph boxes again, as it is beside two raster layers.

@@ -6,7 +6,7 @@ use craft::imaging::ui::transform_preview::{PreviewPixels, PreviewTextures};
 use super::commit::{DEGENERATE_BOX, cancel, commit, committing};
 #[cfg(test)]
 use super::draw::texture_quad;
-use super::preview::{Above, AbovePlan, Prepared, finish_preview, open_preview, prepare_layer, prepare_lone, prepare_several, preview_image};
+use super::preview::{Above, AbovePlan, Prepared, finish_preview, open_preview, prepare_layer, prepare_several, preview_image};
 use super::{
     Arc, BezierMesh, CAS_ONLY_SCALES, Color32, DocId, Document, Follow, Homography, LOCKED, LayerContent, LayerId, MadeLayer, OpenPreview, OtherTexels,
     PhotocraftApp, Warp, WarpStyle, default_interpolation, json, settings, swap_mode_texels,
@@ -24,7 +24,7 @@ fn type_allow(typed: bool) -> BoxAllow {
 }
 
 /// The session over the source frame `rect`: the stored settings, the interpolation default and the nudge pause.
-/// `warp_ok` is false where the content cannot warp (a lone mask or channel, several layers, a group, Content-Aware Scale).
+/// `warp_ok` is false for frames, groups, several whole layers and Content-Aware Scale.
 fn open_session(app: &PhotocraftApp, rect: [f64; 4], allow: BoxAllow, warp_ok: bool) -> TransformSession<SessionWarp> {
     configured(app, TransformSession::new(frame_of(rect)), allow, warp_ok)
 }
@@ -96,14 +96,22 @@ pub fn begin_from_frame(app: &mut PhotocraftApp, ctx: &egui::Context) -> Result<
     Ok(())
 }
 
-/// Start Free Transform on the active layer (or its selected pixels), or on the targeted unlinked
-/// layer mask, alpha channel or Quick Mask.
+/// Start Free Transform on the active layer or selection, or on the targeted colour channels,
+/// raster layer mask, alpha channel or Quick Mask.
 pub fn begin(app: &mut PhotocraftApp, ctx: &egui::Context) -> Result<(), String> {
-    begin_with(app, ctx, Entry::Command)
+    begin_with_params(app, ctx, json!({}), Entry::Command)
+}
+
+pub(crate) fn resolved_params(app: &PhotocraftApp, params: &serde_json::Value) -> Result<serde_json::Value, String> {
+    let mut params = photocraft_engine::channel_transform::params(&app.session, params).map_err(|e| e.to_string())?;
+    if params.get("layer").is_none() && params["target"] == "pixels" && crate::canvas::paint_target(app) == "mask" {
+        params["target"] = json!("mask");
+    }
+    Ok(params)
 }
 
 pub(crate) fn begin_from_controls(app: &mut PhotocraftApp, ctx: &egui::Context) -> Result<(), String> {
-    begin_with(app, ctx, Entry::Controls)
+    begin_with_params(app, ctx, json!({}), Entry::Controls)
 }
 
 #[derive(Clone, Copy, PartialEq, Eq)]
@@ -112,25 +120,34 @@ pub(super) enum Entry {
     Controls,
 }
 
-fn begin_with(app: &mut PhotocraftApp, ctx: &egui::Context, entry: Entry) -> Result<(), String> {
+fn begin_with_params(app: &mut PhotocraftApp, ctx: &egui::Context, params: serde_json::Value, entry: Entry) -> Result<(), String> {
     if app.transform_preparing.is_some() {
         return Err("Free Transform is still preparing the layer".into());
     }
-    if let Some((params, path)) = crate::vector_ui::free_transform_path(app) {
-        return begin_path(app, params, path);
+    if app.session.active().is_some_and(|st| st.channel_transform.is_some()) {
+        return Err(photocraft_engine::channel_transform::LOCKED.into());
     }
-    if crate::canvas::multiple_color_target(app) {
-        return Err("Move and transforms on several colour channels are not implemented yet".into());
+    if app.session.active_job().is_some() {
+        return Err("Wait for the document operation to finish before starting a transform".into());
+    }
+    if params.get("layer").is_none()
+        && let Some((params, path)) = crate::vector_ui::free_transform_path(app)
+    {
+        return begin_path(app, params, path);
     }
     if app.session.active().is_some_and(|st| photocraft_engine::float_cmds::floating(st).is_some()) {
         app.run("select.drop", json!({}))?;
     }
-    let target = crate::canvas::paint_target(app);
+    let params = resolved_params(app, &params)?;
+    let target = params["target"].clone();
     let st = app.session.active().ok_or("no document")?;
     let doc = st.doc.clone();
-    let lone = photocraft_engine::transform_cmds::lone_target(&doc, st.active_layer, &json!({ "target": target })).map_err(|e| e.to_string())?.cloned();
-    if let Some(surf) = lone {
-        return begin_lone(app, ctx, doc, surf, target, entry);
+    let lone = photocraft_engine::channel_transform::source_bounds(&doc, st.active_layer, &params).map_err(|e| e.to_string())?;
+    if let Some(bounds) = lone {
+        if !photocraft_engine::channel_transform::visible(&app.session, &params).map_err(|e| e.to_string())? {
+            return Err(photocraft_engine::channel_transform::HIDDEN.into());
+        }
+        return begin_lone(app, bounds, target);
     }
     let id = st.active_layer.ok_or("no active layer")?;
     // Several layers selected: one box moves them all, as in Photoshop (#6501).
@@ -143,8 +160,7 @@ fn begin_with(app: &mut PhotocraftApp, ctx: &egui::Context, entry: Entry) -> Res
         return begin_several(app, ctx, doc, id, targets, entry);
     }
     let layer = doc.layer(id).ok_or("no layer")?;
-    let frame_only =
-        app.ui.tool == crate::state::Tool::Frame && layer.frame.is_some() && crate::frame_tool::target(app, layer) == crate::frame_tool::Target::Frame;
+    let frame_only = targets_frame_clip(app, layer);
     if photocraft_engine::transform_cmds::locked_for_transform(&doc, id) {
         // Photoshop refuses before the box opens rather than when it is committed (#2585).
         crate::dialogs::alerts::alert(app, tl!(LOCKED));
@@ -300,7 +316,7 @@ pub(crate) fn on_prepared(app: &mut PhotocraftApp, e: &photocraft_engine::jobs::
         if opened && let Some(t) = app.ui.transform.as_mut() {
             t.made = Some(made);
         } else {
-            take_back_made(app, document, layer);
+            take_back_made(app, document, layer, made == MadeLayer::Copy);
         }
     }
     true
@@ -397,50 +413,76 @@ pub const WARP_ONE_LAYER: &str = "Warp works on one layer at a time: select a si
 /// Why Warp refuses on a group (#16731).
 pub const WARP_GROUP: &str = "Warp doesn't work on a group";
 
-/// Why the open box can't warp: several layers (#6501) or a group (#16731).
-fn warp_refusal(app: &PhotocraftApp) -> Option<&'static str> {
-    let t = app.ui.transform.as_ref()?;
-    if !t.layers.is_empty() { Some(WARP_ONE_LAYER) } else { moves_group(app, t).then_some(WARP_GROUP) }
+const WARP_FRAME: &str = "A frame supports affine transforms; select its image to warp it";
+
+fn targets_frame_clip(app: &PhotocraftApp, layer: &photocraft_doc::Layer) -> bool {
+    app.ui.tool == crate::state::Tool::Frame && layer.frame.is_some() && crate::frame_tool::target(app, layer) == crate::frame_tool::Target::Frame
 }
 
-/// Would [`begin`] box the active group as one layer? Asked before it runs: a large layer's box
-/// opens only when its preparing job lands, too late for [`warp_refusal`].
-fn opens_group_box(app: &PhotocraftApp) -> bool {
-    if crate::vector_ui::free_transform_path(app).is_some() {
-        return false;
+/// Why the open box can't warp.
+fn warp_refusal(app: &PhotocraftApp) -> Option<&'static str> {
+    let t = app.ui.transform.as_ref()?;
+    if crate::frame_tool::frame_transform(t) {
+        Some(WARP_FRAME)
+    } else if !t.layers.is_empty() {
+        Some(WARP_ONE_LAYER)
+    } else {
+        moves_group(app, t).then_some(WARP_GROUP)
     }
-    let target = crate::canvas::paint_target(app);
-    let Some(st) = app.session.active() else { return false };
-    let Some(id) = st.active_layer else { return false };
+}
+
+/// Refuse frame clips and whole groups before preparing a transform box, which can run as a job.
+fn warp_refusal_before_box(app: &PhotocraftApp) -> Option<&'static str> {
+    if crate::vector_ui::free_transform_path(app).is_some() {
+        return None;
+    }
+    let st = app.session.active()?;
+    let id = st.active_layer?;
+    let layer = st.doc.layer(id)?;
     let targets = photocraft_engine::transform_cmds::box_targets(&st.doc, &photocraft_engine::transform_cmds::selection_targets(st));
-    targets == [id]
-        && photocraft_engine::transform_cmds::lone_target(&st.doc, Some(id), &json!({ "target": target })).is_ok_and(|t| t.is_none())
-        && st.doc.layer(id).is_some_and(|l| matches!(l.content, LayerContent::Group(_)))
+    let target = crate::canvas::paint_target(app);
+    if targets != [id] || !photocraft_engine::transform_cmds::lone_target(&st.doc, Some(id), &json!({ "target": target })).is_ok_and(|t| t.is_none()) {
+        return None;
+    }
+    if targets_frame_clip(app, layer) { Some(WARP_FRAME) } else { matches!(layer.content, LayerContent::Group(_)).then_some(WARP_GROUP) }
 }
 
 /// Free Transform on a copy (⌥⌘T, no menu item): duplicates the active layer (with a selection,
 /// its selected pixels, as Layer via Copy) and transforms the copy (#352).
 pub fn begin_copy(app: &mut PhotocraftApp, ctx: &egui::Context) -> Result<(), String> {
-    let selection = app.session.active().is_some_and(|d| d.doc.selection.is_some());
-    // A linked layer without a selection: the reference application makes no copy and frames the
-    // whole link group, as Free Transform does (measured, #11217). Unlinked layers get the copy,
-    // and so does a targeted mask (a lone target).
-    let target = crate::canvas::paint_target(app);
-    let linked = !selection
+    let path_target = crate::vector_ui::free_transform_path(app).is_some();
+    if crate::canvas::multiple_color_target(app) && !path_target {
+        return Err("Free Transform a Copy requires the composite or one colour channel".into());
+    }
+    let params = resolved_params(app, &json!({}))?;
+    if !path_target && !photocraft_engine::channel_transform::visible(&app.session, &params).map_err(|e| e.to_string())? {
+        return Err(photocraft_engine::channel_transform::HIDDEN.into());
+    }
+    let viewed = app.session.active().and_then(photocraft_engine::mask_view_cmds::current);
+    let selected = app.session.active().is_some_and(|d| d.doc.selection.is_some());
+    // Composite pixels without a selection frame their link group without making a copy
+    // (#11217). A captured colour, channel or mask remains an isolated target and still copies.
+    let linked = !selected
+        && params["target"] == "pixels"
         && app.session.active().is_some_and(|st| {
-            let lone = photocraft_engine::transform_cmds::lone_target(&st.doc, st.active_layer, &json!({ "target": target }));
             let targets = photocraft_engine::transform_cmds::selection_targets(st);
-            matches!(lone, Ok(None)) && photocraft_engine::transform_cmds::box_targets(&st.doc, &targets) != targets
+            photocraft_engine::transform_cmds::box_targets(&st.doc, &targets) != targets
         });
     if linked {
-        return begin(app, ctx);
+        return begin_with_params(app, ctx, params, Entry::Command);
     }
-    let params = if selection { json!({}) } else { json!({"inPlace": true}) };
-    app.run(if selection { "layer.new.layerViaCopy" } else { "layer.duplicate" }, params)?;
+    let selection = selected && params["target"] != "mask" && viewed.is_none();
+    if viewed.is_some() || params["target"] == "mask" {
+        // A selected mask copies its host unchanged, then transforms only the copied mask.
+        // Pixel Layer via Copy would crop/rasterize the host and lose the captured target.
+        crate::move_ui::duplicate_for_geometry(app, false)?;
+    } else {
+        app.run(if selection { "layer.new.layerViaCopy" } else { "layer.duplicate" }, if selection { json!({}) } else { json!({"inPlace": true}) })?;
+    }
     let made = app.session.active().and_then(|st| st.active_layer.map(|layer| (st.doc.id, layer)));
-    if let Err(e) = begin(app, ctx) {
+    if let Err(e) = begin_with_params(app, ctx, params, Entry::Command) {
         if let Some((document, layer)) = made {
-            take_back_made(app, document, layer);
+            take_back_made(app, document, layer, true);
         }
         return Err(e);
     }
@@ -455,7 +497,8 @@ pub fn begin_placed(app: &mut PhotocraftApp, ctx: &egui::Context) -> Result<(), 
     if app.session.prefs().general.skip_transform_when_placing {
         return Ok(());
     }
-    begin(app, ctx)?;
+    let layer = app.session.active().and_then(|st| st.active_layer).ok_or("no active layer")?;
+    begin_with_params(app, ctx, json!({"layer":layer.0}), Entry::Command)?;
     mark_made(app, MadeLayer::Place);
     Ok(())
 }
@@ -529,7 +572,7 @@ pub(crate) fn begin_content_aware(
 
 /// Undoes the layer a cancelled or failed session made (⌥⌘T's copy, a placed file), leaving
 /// nothing to redo.
-pub(super) fn take_back_made(app: &mut PhotocraftApp, document: DocId, layer: LayerId) {
+pub(super) fn take_back_made(app: &mut PhotocraftApp, document: DocId, layer: LayerId, restore_mask_view: bool) {
     // Tabs can move or close while transforming. Only undo the creation in its own document,
     // and only while it is still the latest step (it may already have been undone).
     let Some(index) = app.session.documents().iter().position(|st| {
@@ -544,9 +587,30 @@ pub(super) fn take_back_made(app: &mut PhotocraftApp, document: DocId, layer: La
         return;
     };
     let active = app.session.active_index();
+    let viewed = app
+        .session
+        .documents()
+        .get(index)
+        .filter(|_| restore_mask_view)
+        .and_then(|st| photocraft_engine::mask_view_cmds::current(st))
+        .filter(|v| v.layer == layer);
     app.session.set_active(index);
     // Exactly, also in non-linear history (where an undo would land on a later state).
     app.session.rollback();
+    if let Some(viewed) = viewed
+        && app.session.active().is_some_and(|st| {
+            st.active_layer.and_then(|id| st.doc.layer(id)).is_some_and(|l| photocraft_engine::mask_view_cmds::viewed_mask(l, viewed.filter).is_some())
+        })
+    {
+        let mode = match viewed.mode {
+            photocraft_engine::mask_view_cmds::MaskViewMode::Gray => "gray",
+            photocraft_engine::mask_view_cmds::MaskViewMode::Overlay => "overlay",
+        };
+        if let Err(e) = app.session.execute("view.layerMask", json!({"mask": if viewed.filter { "filter" } else { "layer" }, "mode": mode})) {
+            app.ui.status = e.to_string();
+            app.ui.status_error = true;
+        }
+    }
     if let Some(active) = active {
         app.session.set_active(active);
     }
@@ -575,32 +639,37 @@ pub(super) fn fold_made(app: &mut PhotocraftApp, document: DocId, layer: LayerId
     }
 }
 
-/// Free Transform of a targeted unlinked layer mask, alpha channel or Quick Mask by itself: the
-/// box frames its content (or the selection) and previews the moving values in grey over the
-/// document with them vacated.
-fn begin_lone(
-    app: &mut PhotocraftApp,
-    ctx: &egui::Context,
-    doc: Arc<Document>,
-    surf: photocraft_raster::Surface,
-    target: serde_json::Value,
-    entry: Entry,
-) -> Result<(), String> {
-    use photocraft_engine::transform_cmds as tc;
-    let b = tc::target_frame(&doc, &surf);
+/// Free Transform of native colour components, a raster mask, alpha channel or Quick Mask:
+/// capture its samples once and render the current channel visibility over that immutable source.
+fn begin_lone(app: &mut PhotocraftApp, b: photocraft_geom::Rect, target: serde_json::Value) -> Result<(), String> {
     if b.is_empty() {
         return Err("Could not transform: nothing is selected".into());
     }
-    if surf.format().alpha || surf.channels() != 1 {
-        return Err("this channel can't be transformed".into());
-    }
     crate::type_tool::commit(app);
-    let layer = app.session.active().and_then(|st| st.active_layer).map_or(0, |l| l.0);
+    // Type Mask may remove its working layer and create a selection. Capture that committed state.
+    let st = app.session.active().ok_or("no document")?;
+    let doc = st.doc.clone();
+    let active = st.active_layer;
+    let generation = photocraft_raster::spill::read_error_generation();
+    let b = photocraft_engine::channel_transform::source_bounds(&doc, active, &json!({"target":target}))
+        .map_err(|e| e.to_string())?
+        .ok_or("no isolated transform target")?;
+    if b.is_empty() {
+        return Err("Could not transform: nothing is selected".into());
+    }
+    let layer = active.map_or(0, |l| l.0);
+    let channel = crate::channel_transform_preview::Preview::new(&doc, active, app.session.tools.background, crate::proxy::reduced_previews(app))?;
+    photocraft_engine::channel_transform::check_capture(&doc, generation).map_err(|e| e.to_string())?;
     let rect = [b.x0 as f64, b.y0 as f64, b.x1 as f64, b.y1 as f64];
     let session = app.ui.alloc_id();
-    // A lone mask or channel keeps the box: it does not warp.
-    let transform = FreeTransform {
-        session: open_session(app, rect, BoxAllow::default(), false),
+    let textures = PreviewTextures::new(
+        &mut app.texture_serials,
+        format!("transform-{session}"),
+        PreviewPixels::new(egui::ColorImage::new([1, 1], vec![Color32::TRANSPARENT]), [1.0; 2]),
+    );
+    app.transform_preview = Some(OpenPreview { channel: Some(Box::new(channel)), opacity: 0.0, ..OpenPreview::new(session, doc, textures, app.ui.tool) });
+    app.ui.transform = Some(FreeTransform {
+        session: open_session(app, rect, BoxAllow::default(), true),
         id: session,
         layer,
         layers: Vec::new(),
@@ -611,10 +680,11 @@ fn begin_lone(
         content_aware: None,
         placed: None,
         free_transform_warp: false,
-    };
-    let max_side = texture_limit(app, ctx);
-    let source = doc.clone();
-    open_preview(app, ctx, entry, transform, doc, move |canceled| prepare_lone(&source, &surf, &target, LayerId(layer), b, max_side, canceled))
+    });
+    if let Some(st) = app.session.active_mut() {
+        st.channel_transform = Some(photocraft_engine::channel_transform::Guard { layer: active, target });
+    }
+    Ok(())
 }
 
 /// Edit › Free Transform Path: the box frames the path's anchors and handles and draws the
@@ -756,17 +826,15 @@ pub fn begin_warp(app: &mut PhotocraftApp, ctx: &egui::Context) -> Result<(), St
     if app.ui.transform.as_ref().is_some_and(|t| t.content_aware.is_some()) {
         return Err(CAS_ONLY_SCALES.into());
     }
-    if let Some(why) = warp_refusal(app) {
-        return Err(why.into());
+    let refusal = if app.ui.transform.is_some() { warp_refusal(app) } else { warp_refusal_before_box(app) };
+    if let Some(why) = refusal {
+        return Err(tl!(why).into());
     }
     if app.ui.transform.is_none() {
-        if opens_group_box(app) {
-            return Err(WARP_GROUP.into());
-        }
         begin(app, ctx)?;
         if let Some(why) = warp_refusal(app) {
             cancel(app);
-            return Err(why.into());
+            return Err(tl!(why).into());
         }
     }
     enter_warp(app, ctx);
@@ -784,16 +852,20 @@ pub fn begin_warp(app: &mut PhotocraftApp, ctx: &egui::Context) -> Result<(), St
 /// `TransformRequest::NeedWarp` of the session's `WarpRequested`.
 pub fn enter_warp(app: &mut PhotocraftApp, ctx: &egui::Context) {
     let Some(t) = app.ui.transform.as_ref() else { return };
-    // Warp moves layers and paths (#3027): a lone mask or channel keeps the box, and so do
-    // several layers (#6501) and Content-Aware Scale; their content allows no warp.
+    // Native samples and paths use the same shared Warp phase. Frames, several whole layers
+    // (#6501) and Content-Aware Scale keep their affine box.
     if !t.session.allows().warp || t.session.warp().is_some() {
         return;
     }
     let (layer, untouched) = (t.layer, t.untouched() && !t.selection && t.path.is_none());
-    if warps_type(app) {
+    if t.target.is_none() && warps_type(app) {
         return enter_type_warp(app, ctx);
     }
-    let existing = app.session.active().and_then(|d| d.doc.layer(LayerId(layer)).and_then(photocraft_engine::warp_cmds::smart_warp_doc_space));
+    let existing = t
+        .target
+        .is_none()
+        .then(|| app.session.active().and_then(|d| d.doc.layer(LayerId(layer)).and_then(photocraft_engine::warp_cmds::smart_warp_doc_space)))
+        .flatten();
     if untouched && existing.is_some() {
         finish_preview(app, ctx, true);
     }

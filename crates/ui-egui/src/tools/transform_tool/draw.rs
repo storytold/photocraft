@@ -221,7 +221,8 @@ pub struct SessionShown {
 /// The moving pixels as the session maps them (warped, skewed or styled), then the layers above
 /// them, both in the canvas's picture, under the grid, guides and controls. Nothing is shown for the Frame tool's transform.
 fn show_preview(app: &PhotocraftApp, t: &FreeTransform, pv: &OpenPreview, ui: &mut egui::Ui, rect: egui::Rect) -> Vec<egui::Shape> {
-    if !pv.ready() || crate::frame_tool::frame_transform(t) {
+    // The canvas draws the isolated channel preview as its document picture.
+    if pv.channel.is_some() || !pv.ready() || crate::frame_tool::frame_transform(t) {
         return Vec::new();
     }
     // Painted in place after this mark, then taken out for the picture slot.

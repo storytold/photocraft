@@ -47,19 +47,24 @@ fn past_len(app: &PhotocraftApp) -> Option<usize> {
 
 /// A Move drag of layers or selected pixels starts; `alt` is ⌥ at the press.
 pub fn begin(app: &mut PhotocraftApp, alt: bool) {
-    let pixels = crate::move_ui::moves_selected_pixels_with(app, Tool::Move);
+    let pixels = app.channel_drag.is_some() || crate::move_ui::moves_selected_pixels_with(app, Tool::Move);
     app.move_mods = MoveDrag { active: true, alt, pixels, dup_from: None };
 }
 
 /// The drag has moved `screen_len` screen points from the press: the first time past
 /// [`DUPLICATE_THRESHOLD`] of an ⌥-drag of layers duplicates them. Once per drag, even if
 /// duplicating failed.
-pub fn moved(app: &mut PhotocraftApp, screen_len: f64) {
+pub fn moved(app: &mut PhotocraftApp, screen_len: f64) -> bool {
     let m = &app.move_mods;
     if m.active && m.alt && !m.pixels && m.dup_from.is_none() && screen_len >= DUPLICATE_THRESHOLD {
         app.move_mods.dup_from = duplicate(app);
         app.move_mods.alt = false;
+        if app.move_mods.dup_from.is_none() {
+            app.ui.status_error = true;
+            return false;
+        }
     }
+    true
 }
 
 /// The pointer reflects the pending copy, then the latched duplication for the whole drag.
@@ -73,8 +78,8 @@ fn duplicate(app: &mut PhotocraftApp) -> Option<usize> {
     let before = past_len(app)?;
     // In place: the copy follows the pointer from the original, artboards too (#1531). Linked
     // partners are copied too and the copies are not linked with the originals, so the move takes
-    // only the copies along (#18137).
-    match app.run("layer.duplicate", json!({"inPlace": true, "withLinks": true})) {
+    // only the copies along (#18137). Isolated edits need only the host copies.
+    match crate::move_ui::duplicate_for_geometry(app, true) {
         // The state just before the copy's: in non-linear history the copy's step also moved
         // the later states in front of it (`History::record`), and those must stay.
         Ok(_) => Some(past_len(app).and_then(|n| n.checked_sub(1)).unwrap_or(before).max(before)),
@@ -178,23 +183,54 @@ fn brush_arrow_keys(app: &mut PhotocraftApp, direction: egui::Vec2, mods: Mods) 
     true
 }
 
+fn nudge_channel(app: &mut PhotocraftApp, target: photocraft_engine::channel_transform::channel_move::MoveTarget, dx: f64, dy: f64, copy: bool) {
+    let params = crate::move_ui::channel_params(app, target, dx, dy, copy);
+    if copy {
+        app.nudge_bundle.reset();
+        if let Err(error) = app.run("layer.translate", params) {
+            app.ui.status = error;
+            app.ui.status_error = true;
+        }
+    } else {
+        let revision = app.session.active().map(|st| st.revision);
+        if crate::nudge_bundle::run(app, "layers", "layer.translate", params).is_ok()
+            && let Some(st) = app.session.active_mut().filter(|st| Some(st.revision) != revision)
+        {
+            st.history.set_current_label(tl!("Nudge"));
+        }
+    }
+}
+
 /// Moves the selected layers (or the selected pixels) by `(dx, dy)` pixels, as the Move tool
 /// (also when ⌘ makes it the temporary Move tool). Nudges that follow each other are one History
 /// state (`nudge_bundle`); the selected pixels float until dropped, which is one state already.
 pub fn nudge(app: &mut PhotocraftApp, dx: f64, dy: f64, duplicate_first: bool) {
-    if crate::move_ui::moves_selected_pixels_with(app, Tool::Move) {
+    if crate::move_ui::floats_selected_pixels_with(app, Tool::Move) {
         crate::move_ui::float_selected(app, duplicate_first, dx, dy);
         return;
     }
-    // A group holding a locked layer: nothing moves, the alert says why (#18138).
-    if crate::move_lock::refused_for_group_child(app) {
-        crate::move_lock::prompt(app);
+    if duplicate_first && crate::move_ui::native_copy_unsupported(app) {
+        app.ui.status = "Copy-nudging selected colour channels is not supported; use Copy and Paste into the selected channels".into();
+        app.ui.status_error = true;
         return;
     }
-    // One locked layer and no selection: nothing moves, the nudge's own alert says why (#18130).
-    if !duplicate_first && crate::move_lock::nudge_locked(app) {
-        crate::move_lock::prompt_nudge(app);
+    if let Some(target) = crate::move_ui::channel_target(app)
+        && (app.session.active().is_some_and(|st| st.doc.selection.is_some()) || target.layer().is_none())
+    {
+        nudge_channel(app, target, dx, dy, duplicate_first);
         return;
+    }
+    if !crate::move_ui::moves_isolated_samples(app) {
+        // A group holding a locked layer: nothing moves, the alert says why (#18138).
+        if crate::move_lock::refused_for_group_child(app) {
+            crate::move_lock::prompt(app);
+            return;
+        }
+        // One locked layer and no selection: nothing moves, the nudge's own alert says why (#18130).
+        if !duplicate_first && crate::move_lock::nudge_locked(app) {
+            crate::move_lock::prompt_nudge(app);
+            return;
+        }
     }
     let from = if duplicate_first { duplicate(app) } else { None };
     // The copy failed (its alert is in the status line): the originals stay where they are.

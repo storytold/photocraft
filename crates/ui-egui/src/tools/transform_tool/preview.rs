@@ -6,7 +6,7 @@ use craft::ui::canvas::{PixelRect, RasterSource};
 use craft::ui::primitives::Revision;
 
 use super::begin::{Entry, selected_now};
-use super::{Arc, Color32, Document, Follow, LayerContent, LayerId, OpenPreview, PhotocraftApp, Several, cancel, json};
+use super::{Arc, Color32, Document, Follow, LayerContent, LayerId, OpenPreview, PhotocraftApp, Several, cancel};
 use crate::state::FreeTransform;
 
 /// The two halves of the same snapshot: display the document without the moving pixels only
@@ -282,46 +282,6 @@ pub(super) fn prepare_several(
     check_cancel(canceled)?;
     let pixels = several.pixels();
     Ok(Prepared { doc: Arc::new(under), pixels, above: Some(above), hidden, area: None, styled: false, opacity: 1.0, several: Some(several), clip: None })
-}
-
-pub(super) fn prepare_lone(
-    doc: &Document,
-    surf: &photocraft_raster::Surface,
-    target: &serde_json::Value,
-    layer: LayerId,
-    b: photocraft_geom::Rect,
-    max_side: usize,
-    canceled: &dyn Fn() -> bool,
-) -> PreviewResult {
-    use photocraft_engine::transform_cmds as tc;
-    let whole;
-    let sel = match &doc.selection {
-        Some(s) => s,
-        None => {
-            let mut s = photocraft_raster::Surface::new(photocraft_color::PixelFormat::GRAY8);
-            s.fill_rect(b, &[1.0]);
-            whole = s;
-            &whole
-        }
-    };
-    let (lifted, rest) = tc::split_gray_selected(surf, sel).map_err(|e| e.to_string())?.ok_or("this channel can't be transformed")?;
-    check_cancel(canceled)?;
-    let mut pd = doc.clone();
-    let tp = json!({ "target": target });
-    if let Ok(Some(s)) = tc::lone_target_mut(&mut pd, Some(layer), &tp) {
-        *s = rest;
-    }
-    Ok(Prepared {
-        doc: Arc::new(pd),
-        pixels: read_surface(&lifted, b, max_side),
-        above: None,
-        hidden: Vec::new(),
-        area: None,
-        styled: false,
-        opacity: 0.6,
-        several: None,
-        clip: None,
-    })
 }
 
 /// How a source rectangle is read into texels: the integer factor `k` that brings its long side

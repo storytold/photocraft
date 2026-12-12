@@ -35,8 +35,11 @@ fn active(app: &PhotocraftApp) -> LayerId {
 
 fn begin_on(app: &mut PhotocraftApp, id: LayerId) {
     app.run("layer.select", json!({ "layer": id.0 })).unwrap();
+    // A fill made from a selection can start with its mask targeted.
+    app.run("channel.target.composite", json!({})).unwrap();
     let ctx = app.ctx().clone();
     crate::transform_tool::begin(app, &ctx).unwrap();
+    assert!(app.ui.transform.as_ref().unwrap().target.is_none(), "the box moves the whole layer");
 }
 
 /// Move the box by `(dx, dy)`.

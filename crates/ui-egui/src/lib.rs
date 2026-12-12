@@ -128,6 +128,7 @@ pub use canvas::scroll_all_windows;
 pub use canvas::select_mask_view;
 pub use canvas::snap_ui;
 pub use canvas::tool_feedback;
+pub(crate) use canvas::{channel_transform_gpu, channel_transform_preview};
 pub use dialogs::adjust_dialog;
 pub use dialogs::adjust_editors;
 pub use dialogs::adjust_preview;
@@ -385,8 +386,12 @@ pub struct PhotocraftApp {
     pub(crate) dock_model: panels::panel_docking::DockModel,
     /// The patterns and styles the preset views draw from, held while unchanged (`preset_browser::PresetArt`).
     pub(crate) preset_art: panels::preset_browser::PresetArt,
+    /// Captured receiver and copy mode for dragging selected channel samples.
+    pub(crate) channel_drag: Option<move_ui::ChannelDrag>,
     /// Move tool drag shown live (`move_ui`).
     pub(crate) move_preview: Option<move_ui::MovePreview>,
+    // Keep native captures off the large app/event-handler stack; allocate once per drag.
+    pub(crate) move_gpu_preview: Option<Box<move_ui::MoveGpuPreview>>,
     /// The last Move drag's release, to redraw only what differs from its previews (`move_ui::MoveDrop`).
     pub(crate) move_drop: Option<move_ui::MoveDrop>,
     /// Move tool › Show Highlight on Rollover: the last hover answer (`move_hover`).
