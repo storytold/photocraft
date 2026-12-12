@@ -261,8 +261,12 @@ pub(super) fn apply(app: &mut PhotocraftApp, props: serde_json::Value, coalesce:
 
 /// Open the shared Color Picker with a snapshot of the text target. Sampling or cancelling
 /// the dialog never changes the text selection, tool colours, or document history.
+/// While a Type Mask is edited a colour applies to nothing: the picker still opens, and its OK changes nothing (#12081).
 pub fn open_color_picker(app: &mut PhotocraftApp, rgb: [f32; 3]) -> craft::ui::dialog::DialogId {
-    if let Some(params) = formatting_params(app) {
+    if !super::options_bar::colour_applies(app) {
+        let target = crate::color_picker_ui::PickTarget::Inapplicable;
+        crate::color_picker_ui::open_for(app, "Color Picker (Text Color)", craft::theme::Srgba::from_rgb_array(rgb), None, target)
+    } else if let Some(params) = formatting_params(app) {
         crate::color_picker_ui::open_for_command(app, "Color Picker (Text Color)", rgb, "type.setStyle", params)
     } else {
         crate::color_picker_ui::open(app, "foreground")
@@ -270,8 +274,12 @@ pub fn open_color_picker(app: &mut PhotocraftApp, rgb: [f32; 3]) -> craft::ui::d
 }
 
 /// While characters are selected in a type layer, a new foreground colour (Color and Swatches
-/// panels, the Color Picker) recolours them, in the editing session's history step.
+/// panels, the Color Picker) recolours them, in the editing session's history step. A Type Mask
+/// edit has no colour: the foreground changes and its characters do not (#12081).
 pub fn foreground_changed(app: &mut PhotocraftApp) {
+    if !super::options_bar::colour_applies(app) {
+        return;
+    }
     let Some((layer, Some(range))) = target(app) else { return };
     let Some(ed) = app.ui.text_edit.as_ref() else { return };
     let p = json!({"layer": layer, "range": range, "color": hex(app.session.tools.foreground), "coalesce": ed.session});
