@@ -927,7 +927,7 @@ fn dds_converts_both_ways_with_the_compression_asked_for() {
         ok(bin().arg("convert").arg(&out).arg(&back));
         assert!(back.exists(), "{args:?}");
     }
-    for bad in ["bc7", "dxt2", ""] {
+    for bad in ["bc7", "dxt2", "bc4", "ati2", ""] {
         let out = d.join("bad.dds");
         let o = bin().arg("convert").arg(&a).arg(&out).args(["--dds-compression", bad]).output().unwrap();
         assert_eq!(o.status.code(), Some(2), "--dds-compression {bad}");
@@ -1334,7 +1334,7 @@ fn mcp_stdio_handshake_and_tool_call() {
     send(json!({"jsonrpc":"2.0","id":2,"method":"tools/list","params":{}}));
     let tools = recv(2);
     let names: Vec<&str> = tools["result"]["tools"].as_array().unwrap().iter().filter_map(|t| t["name"].as_str()).collect();
-    assert!(names.contains(&"command_run") && names.contains(&"doc_render_preview"), "{names:?}");
+    assert!(names.contains(&"command_run") && names.contains(&"render_preview") && !names.contains(&"doc_render_preview"), "{names:?}");
     send(json!({"jsonrpc":"2.0","id":3,"method":"tools/call","params":{"name":"doc_new","arguments":{"width":8,"height":8}}}));
     let r = recv(3);
     assert_ne!(r["result"]["isError"], true, "{r}");
