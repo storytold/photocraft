@@ -43,6 +43,14 @@ impl Session {
         if id == "layer.setProps" {
             crate::cmd::table::model::layer_menu::refuse_locks_in_indexed(self, params)?;
         }
+        // The one place New Group and Group from Layers refuse a Mode the document greys (#18278): `execute` and
+        // `precheck` both come through here.
+        if id == "layer.new.group" || id == "layer.new.groupFromLayers" {
+            let opts = crate::group_options::GroupOptions::parse(id, params)?;
+            if let (Some(blend), Some(st)) = (opts.blend(), self.active()) {
+                crate::pixel_fill::check_group_mode_available(id, &st.doc, blend)?;
+            }
+        }
         Ok(())
     }
 
