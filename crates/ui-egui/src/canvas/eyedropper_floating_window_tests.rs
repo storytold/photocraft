@@ -426,3 +426,34 @@ fn first_brush_stroke_follows_focus_between_floating_documents() {
         assert_eq!(after[index].2, before[index].2 + 1, "one stroke in the clicked window's History");
     }
 }
+
+#[test]
+fn first_right_erase_follows_focus_between_floating_documents() {
+    let mut desktop = Desktop::new();
+    desktop.h.state_mut().ui.tool = Tool::Eraser;
+    desktop.h.state_mut().run("prefs.set", json!({"path": "tools.rightClickWithPaintingTools", "value": "erase"})).unwrap();
+    desktop.steps(2);
+
+    for b in [true, false] {
+        let index = usize::from(b);
+        let before = saved(desktop.h.state());
+        let from = desktop.at(b, [160.0, 180.0]);
+        let to = desktop.at(b, [230.0, 180.0]);
+        desktop.event(b, Event::PointerMoved(from));
+        assert_eq!(desktop.h.state().session.active_index(), Some(1 - index), "hover leaves the previous window active");
+
+        let viewport = desktop.viewport(b);
+        desktop.host.borrow_mut().focused = Some(viewport);
+        desktop.event(b, Event::PointerButton { pos: from, button: PointerButton::Secondary, pressed: true, modifiers: Modifiers::NONE });
+        let live_target = desktop.h.state().live_stroke.as_ref().map(|stroke| stroke.doc);
+        desktop.event(b, Event::PointerMoved(to));
+        desktop.event(b, Event::PointerButton { pos: to, button: PointerButton::Secondary, pressed: false, modifiers: Modifiers::NONE });
+        desktop.steps(2);
+
+        let after = saved(desktop.h.state());
+        assert_eq!(desktop.h.state().session.active_index(), Some(index));
+        assert_eq!(live_target, Some(before[index].0), "the right press erases in the clicked window; A/B state before {before:?}, after release {after:?}");
+        assert_eq!(after[1 - index], before[1 - index], "the previous window stays untouched");
+        assert_eq!(after[index].2, before[index].2 + 1, "one erase in the clicked window's History");
+    }
+}
