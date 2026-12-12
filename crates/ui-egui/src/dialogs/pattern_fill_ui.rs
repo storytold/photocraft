@@ -44,6 +44,9 @@ pub(crate) struct Session {
     target: Target,
     opened: PatternFillOptions,
     preview: Option<Preview>,
+    /// The swatches' textures. The picker paints them by id and doesn't ask the texture cache again, so the dialog
+    /// owns them until it closes: a cached texture would be freed once the cache is full (#16252).
+    _swatch_textures: Vec<egui::TextureHandle>,
 }
 
 impl Session {
@@ -72,19 +75,19 @@ fn start(app: &mut PhotocraftApp, idx: usize, document: DocId, target: Target, o
     app.pattern_fill.opens += 1;
     let serial = app.pattern_fill.opens;
     let ctx = app.ctx().clone();
-    let swatches: Vec<PatternSwatch> = app.session.patterns.items.iter().map(|p| PatternSwatch::new(p.id.clone(), p.display_name())).collect();
-    // The painter outlives this call, so it holds the textures made now.
-    let tiles: Vec<(String, egui::TextureId)> =
-        app.session.patterns.items.iter().map(|p| (p.id.clone(), crate::panels::preset_browser::pattern_texture(&ctx, p))).collect();
-    let dialog = PatternFillDialog::new(options.clone(), swatches)
-        .thumbnails(move |cx, rect, swatch| {
-            if let Some((_, texture)) = tiles.iter().find(|(id, _)| *id == swatch.id) {
-                cx.picture(*texture, rect, egui::Rect::from_min_max(egui::Pos2::ZERO, egui::pos2(1.0, 1.0)), 0.0);
-            }
-        })
-        .canvas(CanvasHost::primary(app, idx).canvas_id());
+    let swatch_textures: Vec<egui::TextureHandle> =
+        app.session.patterns.items.iter().map(|p| crate::panels::preset_browser::pattern_texture_handle(&ctx, p)).collect();
+    let swatches: Vec<PatternSwatch> = app
+        .session
+        .patterns
+        .items
+        .iter()
+        .zip(&swatch_textures)
+        .map(|(p, texture)| PatternSwatch::new(p.id.clone(), p.display_name()).with_picture(texture.id()))
+        .collect();
+    let dialog = PatternFillDialog::new(options.clone(), swatches).canvas(CanvasHost::primary(app, idx).canvas_id());
     let id = app.framework.dialogs.open(dialog);
-    app.pattern_fill.session = Some(Session { serial, document, target, opened: options, preview: None });
+    app.pattern_fill.session = Some(Session { serial, document, target, opened: options, preview: None, _swatch_textures: swatch_textures });
     id
 }
 
@@ -289,6 +292,17 @@ fn commit(app: &mut PhotocraftApp, session: &Session, options: &PatternFillOptio
     }
     let (cmd, params) = command(app, session, options).ok_or("invalid Pattern Fill dialog")?;
     app.run(cmd, params).map(|_| ())
+}
+
+/// What the canvas shows of the preview, for its version (`region_versions::canvas`): the command OK would run, while
+/// it previews. The dialog's fields change with no command and no input to the canvas.
+pub(crate) fn canvas_key(app: &PhotocraftApp) -> Option<(u64, String)> {
+    let options = app.framework.dialogs.get::<PatternFillDialog>()?.current();
+    let session = app.pattern_fill.session.as_ref()?;
+    if !context_ok(app, session) || unchanged(session, options) {
+        return None;
+    }
+    command(app, session, options).map(|(_, params)| (session.serial, params.to_string()))
 }
 
 /// The canvas preview while the dialog is open: the document as OK would leave it.
