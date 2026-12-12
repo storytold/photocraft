@@ -239,3 +239,22 @@ fn save_preset_offers_only_the_toolbar_preset_type_and_inspect_shows_a_loaded_pr
     load_preset(&mut app, &preset()).unwrap();
     assert_eq!(fields(&app)["presetLoaded"], true, "an agent sees the preset Done would keep");
 }
+
+#[test]
+fn a_second_preset_keeps_the_letters_of_the_first_on_tools_it_does_not_name() {
+    use craft_psd::tbr::{self, Shortcut, ToolbarPreset};
+    let only = |key: &[u8; 4], letter: &str| {
+        let tool = tbr::Tool { key: *key, shortcut: Shortcut::Text(letter.into()) };
+        tbr::write(&ToolbarPreset { toolbar: vec![vec![tool]], ..ToolbarPreset::default() }).unwrap()
+    };
+    let mut app = app();
+    let id = open(&mut app);
+    load_preset(&mut app, &only(b"arwT", "J")).unwrap();
+    load_preset(&mut app, &only(b"zoom", "K")).unwrap();
+    assert_eq!(row_letter(&app, id, Tool::Move), "J", "the first preset's letter still shows");
+    let ctx = app.ctx().clone();
+    crate::dialogs::confirm(&mut app, &ctx, id).unwrap();
+    let prefs = app.session.prefs();
+    assert_eq!(prefs.shortcut(MOVE, Some("V")), Some("J"), "Done keeps the first preset's letter");
+    assert_eq!(prefs.shortcut("tools.select.zoom", Some("Z")), Some("K"), "and the second's");
+}

@@ -38,7 +38,7 @@
 //! them over the control channel.
 
 use std::borrow::Cow;
-use std::collections::HashMap;
+use std::collections::{BTreeMap, HashMap};
 use std::sync::Arc;
 
 use craft::behavior::{DisplayOrder, EditEvent, IconId, ItemSource};
@@ -105,8 +105,8 @@ fn label(text: &str) -> Label {
     Label::from(text.to_string())
 }
 
-/// The two lists the dialog edits, each a list of groups of tool names, the Show row's four toggles, and a preset Load
-/// Preset… read (base64), whose letters Done keeps too.
+/// The two lists the dialog edits, each a list of groups of tool names, the Show row's four toggles, and the last preset
+/// Load Preset… read (base64), whose letters Done keeps too, with the letters every preset loaded since the open set.
 #[derive(Clone, Debug, Default, PartialEq, Eq)]
 pub struct ToolLists {
     pub toolbar: Vec<Vec<String>>,
@@ -114,6 +114,10 @@ pub struct ToolLists {
     /// The Show toggles as set in the dialog, in [`SHOW`] order; while `restored`, they all show on.
     pub show: [bool; 4],
     pub preset: Option<String>,
+    /// The letters the presets loaded since the open set, by tool name (`""`: none), a later preset's over an earlier
+    /// one's: Done keeps them all, unchecked as a preset's letters are, so loading a preset that doesn't name a tool keeps
+    /// the letter an earlier one gave it.
+    pub preset_letters: BTreeMap<String, String>,
     /// Restore Defaults was pressed: Done also turns the toolbar's Show flags back on, as the reference application's
     /// Restore Defaults does.
     pub restored: bool,
@@ -123,7 +127,7 @@ impl ToolLists {
     fn of(toolbar: &ToolbarCustomization) -> Self {
         let ToolbarLayout { toolbar: groups, extras } = toolbar.layout();
         let show = [toolbar.show_more, toolbar.show_colors, toolbar.show_quick_mask, toolbar.show_screen_mode];
-        ToolLists { toolbar: groups, extras, show, preset: None, restored: false }
+        ToolLists { toolbar: groups, extras, show, preset: None, preset_letters: BTreeMap::new(), restored: false }
     }
 
     /// The `edit.toolbar` params that make these lists, the Show toggles as the row shows them (all on after Restore
@@ -133,6 +137,9 @@ impl ToolLists {
         let mut params = json!({"toolbar": self.toolbar, "extras": self.extras, "hidden": []});
         if let Some(data) = &self.preset {
             params["loadPreset"] = json!({ "data": data });
+        }
+        if !self.preset_letters.is_empty() {
+            params["letters"] = json!(self.preset_letters);
         }
         for ((flag, ..), on) in SHOW.iter().zip(self.shown()) {
             params[*flag] = json!(on);
@@ -1131,8 +1138,10 @@ pub(super) fn load_preset(app: &mut PhotocraftApp, bytes: &[u8]) -> Result<Value
     let groups = |key: &str| serde_json::from_value::<Vec<Vec<String>>>(reply[key].clone()).map_err(|e| e.to_string());
     // The preset's Show flags show in the Show row, so Done keeps them.
     let show = SHOW.map(|(flag, ..)| reply[flag].as_bool().unwrap_or(true));
-    let lists = ToolLists { toolbar: groups("toolbar")?, extras: groups("extras")?, show, preset: Some(data), restored: false };
     let dialog = app.framework.dialogs.get_mut_by_id::<CustomizeToolbarDialog>(dialog_key()).ok_or("the Customize Toolbar dialog closed")?;
+    let mut preset_letters = std::mem::take(&mut dialog.lists.preset_letters);
+    preset_letters.extend(reply["letters"].as_object().into_iter().flatten().filter_map(|(name, l)| Some((name.clone(), l.as_str()?.to_string()))));
+    let lists = ToolLists { toolbar: groups("toolbar")?, extras: groups("extras")?, show, preset: Some(data), preset_letters, restored: false };
     // Done stores the preset's letters with the lists, so they are the letters its own letter edits compare with.
     for (name, loaded) in reply["letters"].as_object().into_iter().flatten() {
         let (Some(tool), Some(loaded)) = (Tool::from_name(name), loaded.as_str()) else { continue };
