@@ -640,8 +640,8 @@ fn unused_export_path(dir: &std::path::Path, stem: &str, ext: &str, reserved: im
 }
 
 /// The document a dialog exports: the whole image, or one layer (`__layer`); a whole-image
-/// export with artboards first crops to the boards' union (`__area`, #15291), so the empty
-/// ground the grown canvas keeps outside them never reaches the file.
+/// export with artboards is the composite cut to the boards' union (`__area`, #15291), so the
+/// empty ground the grown canvas keeps outside them never reaches the file.
 fn source_document_from(doc: Arc<Document>, f: &Map<String, Value>) -> Result<Arc<Document>, String> {
     match f.get("__layer").and_then(Value::as_u64) {
         Some(id) => photocraft_engine::layer_menu_cmds::layer_document(&doc, photocraft_doc::LayerId(id)).map(Arc::new).map_err(|e| e.to_string()),
@@ -667,18 +667,24 @@ fn area_of(f: &Map<String, Value>, canvas: Size) -> Result<Option<Rect>, String>
     Ok(Some(Rect::new(*x as i32, *y as i32, (x + w) as i32, (y + h) as i32)))
 }
 
-/// The document cropped to `area`, on a private session: the copy an export writes, never the
-/// user's document. Cropped pixels are kept (`deleteCroppedPixels: false`): a filled shape or
-/// a pixel layer outside the area carries its bleeding effect across the edge into the file.
-/// A stroke-only shape wholly outside it loses that effect there, because the crop re-renders
-/// shape caches clipped to the cropped canvas - the same clipping that already cuts effect
-/// sources at today's canvas edge - and gradient fills re-lay out over the cropped canvas
-/// instead of the original one. Pinned by three tests in `artboard_export_area_tests`.
+/// The document as the canvas shows it inside `area`, as a one-layer copy of that size: the copy
+/// an export writes, never the user's document. The visible layers are composited first, over the
+/// whole canvas, and only then cut to `area`, so the file holds exactly what the canvas shows
+/// there: a gradient fill keeps the layout it has on the canvas, and an effect whose source lies
+/// outside the area (a stroke-only shape's glow too) still reaches into it. The crop of that one
+/// pixel layer, on a private session, then brings everything else the document holds (channels,
+/// paths, guides) to the area as Image > Crop does.
 fn crop_to(doc: &Document, area: Rect) -> Result<Document, String> {
+    let fmt = doc.pixel_format();
+    let fmt = photocraft_color::PixelFormat::new(fmt.mode, fmt.sample, true);
+    let composite = photocraft_compose::composite_to_surface(doc, area, fmt, None);
+    let mut flat = doc.clone();
+    flat.layers = vec![photocraft_doc::Layer::new(doc.name.clone(), photocraft_doc::LayerContent::Raster(composite))].into();
+    flat.selection = None;
     let mut session = photocraft_engine::Session::new();
-    session.add_document(doc.clone(), None);
+    session.add_document(flat, None);
     session
-        .execute("image.crop", json!({"x": area.x0, "y": area.y0, "width": area.width(), "height": area.height(), "deleteCroppedPixels": false}))
+        .execute("image.crop", json!({"x": area.x0, "y": area.y0, "width": area.width(), "height": area.height(), "deleteCroppedPixels": true}))
         .map_err(|e| e.to_string())?;
     session.active().map(|st| (*st.doc).clone()).ok_or_else(|| "crop failed".into())
 }

@@ -14,9 +14,10 @@
 //!   exactly as today (guard tests: they pass before and after);
 //! - the boards define the exported area, so real content that lies outside every board is not in
 //!   the file (same rule as exporting artboards only), while content that only crosses into the
-//!   area still travels; which of an effect's sources survive the crop follows the canvas's own
-//!   edge clipping (three pins at the end); a hidden board counts toward the area as much as a
-//!   visible one;
+//!   area still travels; the file shows inside the area exactly what the canvas shows there,
+//!   because the export composites before it crops: a glow from a source outside the area and a
+//!   gradient fill laid out on the canvas both arrive as on screen (pins at the end); a hidden
+//!   board counts toward the area as much as a visible one;
 //! - Scale All exports every row from that area, not from the grown canvas;
 //! - the engine's canvas rule (#14565 owns any change there) and the Layer > Export As path
 //!   (#11479 and #13736 own picking a board or one file per board) are untouched.
@@ -347,15 +348,18 @@ fn scale_all_exports_the_boards_area_at_every_row_size() {
     assert_eq!(sizes, vec![(100, 100), (200, 200)], "one file per row, each at the board area scaled by that row");
 }
 
-/// Pins measured behaviour, green on purpose: an Outer Glow whose source layer lies wholly
-/// outside the boards' union but reaches back inside it. A stroke-only shape's glow is visible
-/// on the canvas inside the area but absent from the file: the crop re-renders shape caches
-/// clipped to the cropped canvas, and the SAME clipping already cuts effect sources at the
-/// canvas edge today (a shape wholly outside the canvas shows no glow on the canvas itself).
-/// This pins canvas-edge semantics moved with the area; revisit only if compose ever renders
-/// the region before cropping.
+/// Whether two composited pixels agree to within one 8-bit step.
+fn same_pixel(a: [f32; 4], b: [f32; 4]) -> bool {
+    a.iter().zip(b).all(|(x, y)| (x - y).abs() <= 1.0 / 255.0 + 1e-6)
+}
+
+/// An Outer Glow whose source layer lies wholly outside the boards' union but reaches back
+/// inside it. A stroke-only shape's glow shows on the canvas inside the area, so it is in the
+/// file too: the export composites the whole canvas before it cuts the area out. Red when the
+/// document is cropped first, which re-renders the shape clipped to the smaller canvas and
+/// loses the glow's source.
 #[test]
-fn a_stroke_only_shape_outside_the_area_loses_its_glow_in_the_file() {
+fn a_stroke_only_shape_outside_the_area_carries_its_glow_into_the_file() {
     let (mut app, sent) = artboard_app(300, 200);
     app.run("layer.new.artboard", json!({"rect": [0, 0, 100, 100], "background": "white"})).unwrap();
     app.run("shape.create", json!({"kind": "rect", "rect": [110, 40, 20, 20], "fill": null, "stroke": {"width": 4, "color": "#00ff00"}})).unwrap();
@@ -372,11 +376,36 @@ fn a_stroke_only_shape_outside_the_area_loses_its_glow_in_the_file() {
     let png = exported(&sent);
     assert_eq!((png.size.width, png.size.height), (100, 100), "the board area, as always here");
     let p = at(&png, 90, 50);
-    assert_eq!(p, [1.0, 1.0, 1.0, 1.0], "the glow the canvas shows there is absent from the file: {p:?}");
+    assert!(same_pixel(p, c), "the file shows the glow the canvas shows there: canvas {c:?} file {p:?}");
 }
 
-/// The other side of that pin: a FILLED shape outside the area carries its glow into the file,
-/// because fill pixels are kept by the crop rather than re-rendered from a clipped cache.
+/// A Gradient Fill layer is laid out over the canvas ("Align with layer" with no mask), so the
+/// file shows it as the canvas does inside the area, not laid out again over the area alone.
+/// Red when the document is cropped first: the gradient then spans the 100 px area instead of
+/// the 300 px canvas, and every pixel of it changes.
+#[test]
+fn a_gradient_fill_exports_as_the_canvas_shows_it() {
+    let (mut app, sent) = artboard_app(300, 200);
+    app.run("layer.new.artboard", json!({"rect": [0, 0, 100, 100], "background": "white"})).unwrap();
+    app.run("layer.newFillLayer.gradient", json!({"from": "#000000", "to": "#ffffff", "angle": 0})).unwrap();
+    let on_canvas = app.session.active().unwrap().doc.clone();
+    let (left, right) = (at(&on_canvas, 10, 50), at(&on_canvas, 90, 50));
+    assert!(!same_pixel(left, right), "the canvas shows the gradient across the board area: {left:?} {right:?}");
+
+    let mut h = harness(app);
+    let id = open_and_settle(&mut h);
+    sent.borrow_mut().clear();
+    export_with(&mut h, id, &png_options());
+    assert!(!h.state().ui.status_error, "{}", h.state().ui.status);
+    let png = exported(&sent);
+    assert_eq!((png.size.width, png.size.height), (100, 100));
+    for (x, c) in [(10, left), (90, right)] {
+        let p = at(&png, x, 50);
+        assert!(same_pixel(p, c), "x = {x}: the file shows the gradient as the canvas does: canvas {c:?} file {p:?}");
+    }
+}
+
+/// The same for a FILLED shape outside the area: its glow is in the file.
 #[test]
 fn a_filled_shape_outside_the_area_carries_its_glow_into_the_file() {
     let (mut app, sent) = artboard_app(300, 200);
@@ -398,7 +427,7 @@ fn a_filled_shape_outside_the_area_carries_its_glow_into_the_file() {
 }
 
 /// The third source kind: a rasterised (pixel) layer outside the area carries its glow into
-/// the file too, like the filled shape and unlike the stroke-only one.
+/// the file too, like both shapes.
 #[test]
 fn a_rasterised_layer_outside_the_area_carries_its_glow_into_the_file() {
     let (mut app, sent) = artboard_app(300, 200);
