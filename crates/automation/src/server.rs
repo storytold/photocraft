@@ -245,7 +245,8 @@ pub struct SaveParams {
     pub maximize_compatibility: Option<bool>,
     /// The document metadata a flat export embeds: "all" (the default) keeps the document's XMP
     /// packet and free-form text where the format holds them; "none" leaves them out. Nothing
-    /// else changes: the ICC profile, EXIF and resolution are still written. PSD, PSB and
+    /// else changes: each format keeps its own ICC profile, EXIF and resolution handling (an
+    /// Indexed Color PNG, for one, writes neither ICC nor EXIF either way). PSD, PSB and
     /// .pcraft always keep the XMP. Headless mode only.
     #[serde(default)]
     pub metadata: Option<String>,
