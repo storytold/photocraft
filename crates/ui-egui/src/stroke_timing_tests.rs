@@ -70,8 +70,11 @@ fn moves_before_the_drag_threshold_reach_the_stroke() {
     button(&mut h, 60.0, 50.0, false);
     h.run_steps(2);
     let xs: Vec<f64> = committed_points(&h).iter().map(|p| p[0]).collect();
-    for x in [21.0, 22.0, 23.0] {
-        assert!(xs.iter().any(|v| (v - x).abs() < 0.01), "the move to {x} is part of the stroke: {xs:?}");
+    let press = *xs.first().expect("the stroke starts at its press");
+    // Native mouse dabs use screen-pixel centres. Travel from the press, including every
+    // pre-threshold move, is independent of that shared placement offset (#18236).
+    for travel in [1.0, 2.0, 3.0] {
+        assert!(xs.iter().any(|v| (v - press - travel).abs() < 0.01), "the move {travel} pixels from the press is part of the stroke: {xs:?}");
     }
 }
 
