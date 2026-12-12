@@ -79,6 +79,7 @@ impl<'a> PickerInput<'a> {
     pub(crate) fn picker<'p>(&'p mut self, state: Bind<'p, BrushPickerState<BrushKey>>) -> BrushPresetPicker<'p, BrushKey> {
         BrushPresetPicker::new(tl!("Brush Preset"), Bind::bound(&mut self.current), &self.source, state, self.values)
             .max_diameter(f64::from(MAX_BRUSH_SIZE))
+            .close_on_enter(true)
             .import()
             .gear_rows(gear_rows)
             .resizable(SaveKey::new("photocraft.brush_picker"))
@@ -135,6 +136,11 @@ impl CompactRows {
                 let out = crate::bg_eraser_popup::quick_selection_rows(ui, &mut self.brush);
                 (self.key, self.out_of_range) = (out.key, out.out_of_range);
             }
+        }
+        if self.out_of_range.is_some() {
+            // The picker closes on Enter; the range alert opens after this pass, so keep the Submit from closing the
+            // picker first (the head's own fields get the same from the picker).
+            let _ = craft::ui::runtime::keys::take_submit(ui.ctx());
         }
     }
 
