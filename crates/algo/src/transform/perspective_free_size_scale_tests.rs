@@ -32,3 +32,13 @@ fn winding_and_start_corner_swap_the_axes_without_shrinking_the_crop() {
         assert!((width.round() - 588.0).abs() <= 1.0 && (height.round() - 732.0).abs() <= 1.0, "{width} x {height}");
     }
 }
+
+/// Measured on a 4000 by 4000 document: the reference application keeps the aspect 1.0575 and
+/// grows the crop far past the longest edges (1237 x 1473) and the horizontal-only 3711 x 3510.
+#[test]
+fn a_very_strong_perspective_keeps_its_proportions_and_does_not_shrink() {
+    let quad = [[2000.0, 2000.0], [2256.0, 2000.0], [3716.0, 2192.0], [2540.0, 2576.0]];
+    let (width, height) = quad_free_size(&quad, [2000.0, 2000.0]);
+    assert!(((width / height) / 1.0575 - 1.0).abs() <= 0.01, "{width} x {height}");
+    assert!(width > 3711.0 && height > 3510.0, "{width} x {height}");
+}

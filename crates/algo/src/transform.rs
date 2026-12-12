@@ -268,30 +268,31 @@ const MAX_ESTIMATE_RATIO: f64 = 4.0;
 
 /// The free output size of a Perspective Crop of `q` (TL, TR, BR, BL) in an image centred on
 /// `center`: the rectangle the quad shows in perspective, or its longest edges when the sides
-/// are effectively parallel or the estimate has no real, plausible solution.
+/// are effectively parallel or the estimate has no real, plausible solution. Plausibility is
+/// judged on the horizontal-only scale; a both-axis size past [`MAX_ESTIMATE_RATIO`] times the
+/// longest edges is scaled down to that limit with its proportions kept, so a strongly
+/// foreshortened quad still grows instead of dropping back to its edges.
 pub fn quad_free_size(q: &[[f64; 2]; 4], center: [f64; 2]) -> (f64, f64) {
     let len = |a: [f64; 2], b: [f64; 2]| (b[0] - a[0]).hypot(b[1] - a[1]);
     let [tl, tr, br, bl] = *q;
     let (edge_w, edge_h) = (len(tl, tr).max(len(bl, br)), len(tl, bl).max(len(tr, br)));
     let near = |v: f64, edge: f64| v.is_finite() && v >= edge / MAX_ESTIMATE_RATIO && v <= edge * MAX_ESTIMATE_RATIO;
-    match perspective_size(q, center) {
-        Some((w, h)) if near(w, edge_w) && near(h, edge_h) => (w, h),
+    match perspective_estimate(q, center) {
+        Some((width, horizontal, aspect)) if near(horizontal, edge_w) && near(horizontal / aspect, edge_h) => {
+            let width = width.min(edge_w * MAX_ESTIMATE_RATIO).min(edge_h * MAX_ESTIMATE_RATIO * aspect);
+            (width, width / aspect)
+        }
         _ => (edge_w, edge_h),
     }
 }
 
-/// The projected size, when the quad has a real perspective estimate.
-fn perspective_size(q: &[[f64; 2]; 4], center: [f64; 2]) -> Option<(f64, f64)> {
-    let (width, aspect) = perspective_estimate(q, center)?;
-    Some((width, width / aspect))
-}
-
-/// The width and the aspect ratio of the rectangle `q` shows. At each corner the output keeps
-/// enough samples for both axes of the unit-square-to-quad map. The aspect ratio is recovered
+/// The width, the horizontal-only width and the aspect ratio of the rectangle `q` shows. At each
+/// corner the width keeps enough samples for both axes of the unit-square-to-quad map; the
+/// horizontal-only width looks at the horizontal axis alone. The aspect ratio is recovered
 /// with the principal point at `center` (Zhang and He,
 /// "Whiteboard scanning and image enhancement", 2007). `None` when two sides are nearly parallel,
 /// which leaves the focal length undefined.
-fn perspective_estimate(q: &[[f64; 2]; 4], [cx, cy]: [f64; 2]) -> Option<(f64, f64)> {
+fn perspective_estimate(q: &[[f64; 2]; 4], [cx, cy]: [f64; 2]) -> Option<(f64, f64, f64)> {
     let Homography([a, b, _, d, e, _, g, h, _]) = Homography::rect_to_quad([0.0, 0.0, 1.0, 1.0], *q)?;
     if g.abs().min(h.abs()) < MIN_FORESHORTENING {
         return None;
@@ -303,14 +304,16 @@ fn perspective_estimate(q: &[[f64; 2]; 4], [cx, cy]: [f64; 2]) -> Option<(f64, f
     }
     let focal = focal2.sqrt();
     let aspect = ux.hypot(uy).hypot(g * focal) / vx.hypot(vy).hypot(h * focal);
-    let width_at = |[s, t]: [f64; 2], [x, y]: [f64; 2]| {
-        let horizontal = (a - x * g).hypot(d - y * g);
-        let vertical = (b - x * h).hypot(e - y * h);
-        horizontal.max(vertical * aspect) / (1.0 + g * s + h * t)
+    let widths_at = |[s, t]: [f64; 2], [x, y]: [f64; 2]| {
+        let depth = 1.0 + g * s + h * t;
+        let horizontal = (a - x * g).hypot(d - y * g) / depth;
+        let vertical = (b - x * h).hypot(e - y * h) / depth;
+        (horizontal.max(vertical * aspect), horizontal)
     };
     let [tl, tr, br, bl] = *q;
-    let width = [width_at([0.0, 0.0], tl), width_at([1.0, 0.0], tr), width_at([1.0, 1.0], br), width_at([0.0, 1.0], bl)].into_iter().fold(0.0, f64::max);
-    Some((width, aspect))
+    let corners = [widths_at([0.0, 0.0], tl), widths_at([1.0, 0.0], tr), widths_at([1.0, 1.0], br), widths_at([0.0, 1.0], bl)];
+    let (width, horizontal) = corners.into_iter().fold((0.0, 0.0), |(w, hw), (cw, chw)| (f64::max(w, cw), f64::max(hw, chw)));
+    Some((width, horizontal, aspect))
 }
 
 /// The homography taking the quad `q` (TL, TR, BR, BL) onto the rectangle (0, 0)–(`w`, `h`), corner
