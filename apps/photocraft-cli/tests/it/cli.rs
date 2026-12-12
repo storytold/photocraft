@@ -609,6 +609,42 @@ fn batch_recursive_naming_stop_and_error_log() {
     assert!(!collision.join("a.png").exists());
 }
 
+#[cfg(target_os = "linux")]
+#[test]
+fn batch_recursive_rejects_non_utf8_input_before_processing_its_alias() {
+    use std::os::unix::ffi::OsStrExt;
+
+    let root = tempfile::tempdir().unwrap();
+    let actions = root.path().join("actions.json");
+    std::fs::write(&actions, "[]").unwrap();
+    for (case, native, alias) in
+        [("filename", &b"sub/photo-\xff.png"[..], "sub/photo-\u{fffd}.png"), ("folder", &b"sub-\xff/photo.png"[..], "sub-\u{fffd}/photo.png")]
+    {
+        let input = root.path().join(case);
+        let output = root.path().join(format!("{case}-out"));
+        let original = input.join(std::ffi::OsStr::from_bytes(native));
+        let alias = input.join(alias);
+        std::fs::create_dir_all(original.parent().unwrap()).unwrap();
+        std::fs::create_dir_all(alias.parent().unwrap()).unwrap();
+        write_png(&original, 8, 6, 1);
+        write_png(&alias, 12, 6, 2);
+
+        let run = || bin().args(["batch", "--recursive", "--actions"]).arg(&actions).arg("--in").arg(&input).arg("--out").arg(&output).output().unwrap();
+        let result = run();
+        let stderr = String::from_utf8_lossy(&result.stderr);
+        assert_eq!(result.status.code(), Some(1), "{case}: {stderr}");
+        assert!(stderr.contains("batch input path must be valid UTF-8") && stderr.contains(&format!("{original:?}")), "{case}: {stderr}");
+        assert!(result.stdout.is_empty(), "{case}: processing began before discovery failed");
+        assert!(!output.exists(), "{case}: discovery failure created the output directory");
+
+        std::fs::remove_file(original).unwrap();
+        let result = run();
+        assert!(result.status.success(), "{case}: {}", String::from_utf8_lossy(&result.stderr));
+        assert!(String::from_utf8_lossy(&result.stdout).contains("1 succeeded, 0 failed"), "{case}: {:?}", result.stdout);
+        assert!(output.join(alias.file_name().unwrap()).is_file(), "{case}: valid Unicode input should be exported");
+    }
+}
+
 /// `{serial}` numbers a recursive batch in the engine's order (a folder's files before its
 /// subfolders), `--format` encodes the bytes whatever extension `--naming` writes, and an
 /// `--error-log` that can't be written still leaves the summary printed.
