@@ -3,24 +3,29 @@
 //! * Layer comps: image resource 1065 holds a `CompList` descriptor (`list` of `Comp` objects
 //!   with `Nm  `, `compID`, `capturedInfo` bit flags and an optional `comment`, plus
 //!   `lastAppliedComp`). Each layer's state per comp lives in its `shmd` block under the `cmls`
-//!   key: `layerSettings`, one object per comp id list with `enab` (visibility) and `Ofst`
-//!   (offset from the layer's saved position). Comp id 0 is the Last Document State.
+//!   key: `layerSettings`, one object per comp id list with `enab` (visibility), `Ofst`
+//!   (offset from the layer's saved position) and, for comps that capture Appearance,
+//!   `blendOptions` (`Opct`, `Md  `, `fillOpacity`) and `Lefx` (the layer style). Photoshop
+//!   leaves out keys whose value is the default (visible, Normal, 100 %, no style): an empty
+//!   entry restores all of those. Comp id 0 is the Last Document State.
 //! * Artboards: the per-layer `artb` block (older files: `artd`/`abdd`) is an `artboard`
 //!   descriptor with `artboardRect`, `guideIndeces`, `artboardPresetName`, `Clr ` and
 //!   `artboardBackgroundType` (1 white, 2 black, 3 transparent, 4 other).
 //!
 //! Both are re-emitted verbatim while they still decode to the document's state, and are
-//! regenerated otherwise (comp appearance is not written to PSD; `.pcraft` keeps it).
+//! regenerated otherwise.
 
 use std::collections::HashMap;
 
 use craft_psd::descriptor::{Descriptor, UnicodeString, Value, VersionedDescriptor};
 use craft_psd::metadata::{MetadataItem, parse_shmd, write_shmd};
+use photocraft_color::BlendMode;
 use photocraft_doc::comps::layer_position;
-use photocraft_doc::{Artboard, ArtboardBackground, CompLayerState, Document, Guides, Layer, LayerComp};
+use photocraft_doc::{Artboard, ArtboardBackground, CompAppearance, CompLayerState, Document, Effect, Effects, Guides, Layer, LayerComp, LayerContent};
 use photocraft_geom::Rect;
 
-use crate::blocks::{color_from_desc, color_to_desc, num};
+use crate::blocks::{color_from_desc, color_to_desc, enum_of, num};
+use crate::effects_map::{blend_from_id, blend_value, effects_descriptor, effects_from_descriptor};
 
 /// Image resource id of the layer comp list.
 pub const LAYER_COMPS: u16 = 1065;
@@ -132,12 +137,46 @@ pub(crate) fn artboard_block(guides: &Guides, l: &Layer, raw: &mut Vec<([u8; 4],
 // ---------------------------------------------------------------- layer comps
 
 /// One `layerSettings` entry of a `cmls` descriptor.
-#[derive(Debug, Clone, PartialEq)]
+#[derive(Debug, Clone, Default, PartialEq)]
 struct Setting {
     comps: Vec<u32>,
     visible: Option<bool>,
     /// Kept at the file's width: whether origin + offset fits an `i32` is decided per layer (#1017).
     offset: Option<(i64, i64)>,
+    /// `blendOptions` `Md  `, `Opct` and `fillOpacity` (0..=100) as recorded; None = left out.
+    blend: Option<BlendMode>,
+    opacity: Option<f64>,
+    fill_opacity: Option<f64>,
+    /// `Lefx`: (master switch, effects).
+    effects: Option<(bool, Vec<Effect>)>,
+}
+
+impl Setting {
+    /// Whether the entry holds any appearance key.
+    fn records_appearance(&self) -> bool {
+        self.blend.is_some() || self.opacity.is_some() || self.fill_opacity.is_some() || self.effects.is_some()
+    }
+
+    /// The appearance this entry records for `l`: keys Photoshop left out are the defaults
+    /// (Normal, or Pass Through for a group; 100 %; no layer style).
+    fn appearance(&self, l: &Layer) -> CompAppearance {
+        let pct = |v: Option<f64>| v.map_or(1.0, |v| (v / 100.0).clamp(0.0, 1.0) as f32);
+        let default_blend = if matches!(l.content, LayerContent::Group(_)) { BlendMode::PassThrough } else { BlendMode::Normal };
+        CompAppearance {
+            blend: self.blend.unwrap_or(default_blend),
+            opacity: pct(self.opacity),
+            fill_opacity: pct(self.fill_opacity),
+            // No `Lefx`: no layer style, with the effects switch on as on a new layer.
+            effects: self.effects.clone().map_or(Effects { enabled: true, ..Effects::default() }, |(enabled, items)| Effects {
+                enabled,
+                items,
+                psd_raw: None,
+                // `Lefx` has no reference key (`fxrp` is a layer block of its own): the comp records the layer's own
+                // anchor, so applying it leaves the anchor where the file put it and a captured top-left stays distinct.
+                reference: l.effects.reference,
+            }),
+        }
+    }
 }
 
 fn parse_cmls(data: &[u8]) -> Option<Vec<Setting>> {
@@ -155,7 +194,16 @@ fn parse_cmls(data: &[u8]) -> Option<Vec<Setting>> {
             _ => None,
         };
         let offset = desc(s, "Ofst").and_then(|o| Some((int(o, "Hrzn")?, int(o, "Vrtc")?)));
-        out.push(Setting { comps, visible, offset });
+        let looks = desc(s, "blendOptions");
+        out.push(Setting {
+            comps,
+            visible,
+            offset,
+            blend: looks.and_then(|b| enum_of(b, "Md  ")).and_then(blend_from_id),
+            opacity: looks.and_then(|b| num(b.get("Opct"))),
+            fill_opacity: looks.and_then(|b| num(b.get("fillOpacity"))),
+            effects: desc(s, "Lefx").map(effects_from_descriptor),
+        });
     }
     Some(out)
 }
@@ -252,10 +300,15 @@ pub(crate) fn decode_comps(resource: Option<&[u8]>, doc: &Document) -> (Vec<Laye
                 let target = if *id == 0 { Some(&mut last) } else { id_to_index.get(id).map(|&i| &mut comps[i]) };
                 let Some(c) = target else { continue };
                 let visible = if *id != 0 && c.apply_visibility { Some(resolved) } else { s.visible };
-                if visible.is_none() && s.offset.is_none() {
+                // A comp's entry holds only what differs from the defaults: what the comp captures
+                // and the entry leaves out is the default (a plain look).
+                // The Last Document State entry (comp 0) holds an appearance only when one was recorded: restoring it
+                // must not reset a layer to a default look it never had.
+                let appearance = if *id == 0 { s.records_appearance().then(|| s.appearance(l)) } else { c.apply_appearance.then(|| s.appearance(l)) };
+                if visible.is_none() && s.offset.is_none() && appearance.is_none() {
                     continue;
                 }
-                c.states.push(CompLayerState { layer: l.id, visible, position, appearance: None });
+                c.states.push(CompLayerState { layer: l.id, visible, position, appearance });
             }
         }
     }
@@ -299,6 +352,17 @@ fn setting_value(ids: &[u32], st: Option<&CompLayerState>, here: Option<(i32, i3
         {
             s = s.with("Ofst", Value::Descriptor(obj("null").with("Hrzn", Value::Integer(dx)).with("Vrtc", Value::Integer(dy))));
         }
+        if let Some(a) = &st.appearance {
+            // A master switch that is off is a state of its own even with no effects listed.
+            if !a.effects.items.is_empty() || !a.effects.enabled {
+                s = s.with("Lefx", Value::Descriptor(effects_descriptor(a.effects.enabled, &a.effects.items)));
+            }
+            let pct = |v: f32| Value::UnitFloat { unit: *b"#Prc", value: f64::from(v) * 100.0 };
+            s = s.with(
+                "blendOptions",
+                Value::Descriptor(obj("null").with("Opct", pct(a.opacity)).with("Md  ", blend_value(a.blend)).with("fillOpacity", pct(a.fill_opacity))),
+            );
+        }
     }
     Value::Descriptor(s.with("compList", Value::List(ids.iter().map(|i| Value::Integer(*i as i32)).collect())))
 }
@@ -309,7 +373,9 @@ pub fn write_cmls(comps: &[LayerComp], last: Option<&LayerComp>, l: &Layer, psd_
         return None;
     }
     let here = layer_position(l);
-    let mut settings: Vec<Value> = comps.iter().map(|c| setting_value(&[c.id], c.state(l.id), here)).collect();
+    // A layer a comp doesn't record gets no entry: an empty entry would read back as "visible,
+    // default look" (Photoshop leaves default values out).
+    let mut settings: Vec<Value> = comps.iter().filter_map(|c| Some(setting_value(&[c.id], Some(c.state(l.id)?), here))).collect();
     settings.push(setting_value(&[0], last.and_then(|c| c.state(l.id)), here));
     let origin = obj("null").with("Hrzn", Value::Double(0.0)).with("Vrtc", Value::Double(0.0));
     let d = Descriptor::new("null")
@@ -550,7 +616,7 @@ mod tests {
         for p in [(i32::MIN, 0), (0, i32::MIN)] {
             let cm = write_cmls(&[comp(Some(p))], None, &l, 1).unwrap();
             let s = parse_cmls(&cm).unwrap();
-            assert_eq!(s[0], Setting { comps: vec![1], visible: Some(false), offset: None }, "{p:?}");
+            assert_eq!(s[0], Setting { comps: vec![1], visible: Some(false), ..Default::default() }, "{p:?}");
         }
         // Control: an ordinary position is written as its offset from the layer origin.
         let cm = write_cmls(&[comp(Some((10, 1)))], None, &l, 1).unwrap();

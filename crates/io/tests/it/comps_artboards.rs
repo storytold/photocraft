@@ -7,7 +7,7 @@ use std::path::PathBuf;
 use craft_psd::PsdFile;
 use photocraft_color::{BlendMode, Color, ColorMode, PixelFormat, SampleType};
 use photocraft_doc::comps::capture_states;
-use photocraft_doc::{Artboard, ArtboardBackground, Document, Layer, LayerComp, LayerContent};
+use photocraft_doc::{Artboard, ArtboardBackground, Document, Effect, Effects, FxCommon, Layer, LayerComp, LayerContent};
 use photocraft_geom::{Rect, Size};
 use photocraft_io::comps_map::LAYER_COMPS;
 use photocraft_io::{ExportOptions, export, import};
@@ -148,6 +148,14 @@ fn synthetic(depth: SampleType) -> Document {
     d.layers[1].visible = false;
     if let Some(ch) = d.layers[0].children_mut() {
         ch[0].blend = BlendMode::Multiply;
+        ch[0].opacity = 0.4;
+        ch[0].fill_opacity = 0.7;
+        ch[0].effects = Effects {
+            enabled: true,
+            items: vec![Effect::ColorOverlay { common: FxCommon::new(BlendMode::Screen, 0.5), color: Color::rgb(0.0, 0.5, 1.0) }],
+            psd_raw: None,
+            reference: None,
+        };
     }
     let mut states = capture_states(&d);
     states.retain(|s| s.layer != d.layers[0].id);
@@ -182,15 +190,28 @@ fn synthetic_psd_roundtrip_all_depths() {
                 v.sort_by(|x, y| x.0.cmp(&y.0));
                 v
             };
-            let mut want = named(&d, a);
-            if a.name == "One" {
-                // "One" records nothing for Board 1. A PSD can't say "leaves it alone": its entry
-                // has no `enab`, which Photoshop reads as the previous comp's visibility (Both:
-                // shown), and so does the import now (#8093).
-                want.push(("Board 1".to_string(), Some(true), None));
-                want.sort_by(|x, y| x.0.cmp(&y.0));
+            assert_eq!(named(&d, a), named(&back, b), "{depth:?} comp {}", a.name);
+            // Appearance (blend mode, opacity, fill opacity, layer style) survives for the comp
+            // that captures it (#4685).
+            let looks = |doc: &Document, c: &LayerComp| {
+                let mut v: Vec<_> = c
+                    .states
+                    .iter()
+                    .map(|s| {
+                        (
+                            doc.layer(s.layer).unwrap().name.clone(),
+                            s.appearance.as_ref().map(|a| (a.blend, a.opacity, a.fill_opacity, a.effects.enabled, a.effects.items.clone())),
+                        )
+                    })
+                    .collect();
+                v.sort_by(|x, y| x.0.cmp(&y.0));
+                v
+            };
+            if a.apply_appearance {
+                assert_eq!(looks(&d, a), looks(&back, b), "{depth:?} comp {} appearance", a.name);
+            } else {
+                assert!(b.states.iter().all(|s| s.appearance.is_none()), "{depth:?} comp {}", a.name);
             }
-            assert_eq!(want, named(&back, b), "{depth:?} comp {}", a.name);
         }
         // Re-exporting the imported document is byte-stable for comps and artboards.
         let f1 = PsdFile::from_bytes(&to_psd(&back)).unwrap();
@@ -318,4 +339,73 @@ fn out_of_range_comp_offsets_import_and_export_without_panic() {
     let imported = import("x.psd", &to_psd(&ok)).unwrap();
     assert!(!imported.warnings.iter().any(|w| w.contains("layer comp")), "{:?}", imported.warnings);
     assert_eq!(imported.document.layer_comps[0].states[0].position, Some((10, 4)));
+}
+
+/// The comp state the document holds for the layer called `name`.
+fn state_of<'a>(doc: &'a Document, comp: &'a LayerComp, name: &str) -> &'a photocraft_doc::CompLayerState {
+    comp.states.iter().find(|s| doc.layer(s.layer).is_some_and(|l| l.name == name)).unwrap_or_else(|| panic!("no state for {name}"))
+}
+
+#[test]
+fn a_disabled_effects_switch_without_effects_survives_a_comp_round_trip() {
+    let mut d = synthetic(SampleType::U8);
+    if let Some(ch) = d.layers[0].children_mut() {
+        ch[0].effects = Effects { enabled: false, items: Vec::new(), psd_raw: None, reference: None };
+    }
+    let states = capture_states(&d);
+    d.layer_comps[1].states = states.into_iter().filter(|s| s.layer != d.layers[0].id).collect();
+    let back = import("x.psd", &to_psd(&d)).unwrap().document;
+    let a = state_of(&back, &back.layer_comps[1], "A").appearance.as_ref().expect("appearance recorded");
+    assert!(!a.effects.enabled, "the master effects switch stays off");
+    assert!(a.effects.items.is_empty());
+}
+
+#[test]
+fn last_document_state_keeps_the_appearance_it_recorded() {
+    let mut d = synthetic(SampleType::U8);
+    // Live look differs from what the comp records: applying the comp backs the live look up here.
+    let states = capture_states(&d);
+    d.last_document_state = Some(LayerComp {
+        id: 0,
+        name: "Last Document State".into(),
+        comment: String::new(),
+        apply_visibility: true,
+        apply_position: true,
+        apply_appearance: false,
+        states,
+    });
+    let back = import("x.psd", &to_psd(&d)).unwrap().document;
+    let last = back.last_document_state.as_ref().expect("last document state");
+    let a = state_of(&back, last, "A").appearance.as_ref().expect("the backup's appearance is read back");
+    assert_eq!((a.blend, a.opacity > 0.39 && a.opacity < 0.41), (BlendMode::Multiply, true));
+    // A comp that records no backup appearance gets none made up.
+    let mut plain = synthetic(SampleType::U8);
+    plain.last_document_state = Some(LayerComp {
+        states: capture_states(&plain)
+            .into_iter()
+            .map(|mut s| {
+                s.appearance = None;
+                s
+            })
+            .collect(),
+        ..last.clone()
+    });
+    let back = import("x.psd", &to_psd(&plain)).unwrap().document;
+    let last = back.last_document_state.as_ref().expect("last document state");
+    assert!(last.states.iter().all(|s| s.appearance.is_none()));
+}
+
+#[test]
+fn an_imported_comp_records_the_layers_effects_reference_point() {
+    let mut d = synthetic(SampleType::U8);
+    if let Some(ch) = d.layers[0].children_mut() {
+        ch[0].effects.reference = Some((12.0, 7.0));
+    }
+    let states = capture_states(&d);
+    d.layer_comps[1].states = states.into_iter().filter(|s| s.layer != d.layers[0].id).collect();
+    let back = import("x.psd", &to_psd(&d)).unwrap().document;
+    let a = state_of(&back, &back.layer_comps[1], "A");
+    let layer_reference = back.layer(a.layer).unwrap().effects.reference;
+    assert!(layer_reference.is_some(), "the file's anchor is on the layer");
+    assert_eq!(a.appearance.as_ref().unwrap().effects.reference, layer_reference, "the comp records the same anchor, so applying it moves nothing");
 }
