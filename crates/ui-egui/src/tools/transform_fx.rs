@@ -83,7 +83,7 @@ impl<'a> LayerStyleSource<'a> {
 }
 
 /// The document's `revision` mixed with what the preview shows beyond the document's pixels.
-fn revision_of(revision: u64, layer: &Layer) -> u64 {
+pub(crate) fn revision_of(revision: u64, layer: &Layer) -> u64 {
     use std::hash::{Hash, Hasher};
     let mut hasher = std::collections::hash_map::DefaultHasher::new();
     (revision, layer.id.0, layer.opacity.to_bits(), layer.fill_opacity.to_bits()).hash(&mut hasher);
@@ -117,7 +117,7 @@ fn rect(r: PixelRect) -> Rect {
 /// Composite the resampled `content` with `work`'s style over `plan.shown`, on transparency.
 /// `work` is [`work_layer`] at `plan.scale`; `doc` gives the global light and the patterns. `None`
 /// when `content` does not fill its rectangle.
-fn compose(doc: &Document, work: &Layer, plan: &StylePlan, content: &StyledContent) -> Option<Buffer> {
+pub(crate) fn compose(doc: &Document, work: &Layer, plan: &StylePlan, content: &StyledContent) -> Option<Buffer> {
     let content_rect = rect(content.rect);
     if content.texels.len() != content_rect.width() as usize * content_rect.height() as usize {
         return None;
@@ -130,13 +130,14 @@ fn compose(doc: &Document, work: &Layer, plan: &StylePlan, content: &StyledConte
     // The maps hold what every pixel needs of its surroundings, so the style is laid over the
     // content band by band, in parallel, as the compositor does tile by tile.
     let shown = rect(plan.shown);
+    let quantum = photocraft_compose::adjustment_quantum(doc.depth);
     let width = shown.width() as usize;
     let mut out = Buffer::transparent(shown);
     bands(&mut out.px, width * BAND_ROWS, |i, px| {
         let y0 = shown.y0.saturating_add((i * BAND_ROWS) as i32);
         let band = Rect::new(shown.x0, y0, shown.x1, y0.saturating_add((px.len() / width.max(1)) as i32));
         let mut over = Buffer::transparent(band);
-        effects::composite_with_effects(work, &crop(&content, band), &mut over, &maps, bounds, &doc.patterns);
+        effects::composite_with_effects(work, &crop(&content, band), &mut over, &maps, bounds, &doc.patterns, quantum);
         // Copied, not moved out, so `over` hands its band back to the scratch pool on drop.
         for (o, p) in px.iter_mut().zip(over.px.iter().copied()) {
             *o = p;
@@ -180,7 +181,7 @@ fn bands<T: Send>(out: &mut [T], len: usize, band: impl Fn(usize, &mut [T]) + Sy
 }
 
 /// `buf` as premultiplied texels.
-fn image(buf: &Buffer) -> ColorImage {
+pub(crate) fn image(buf: &Buffer) -> ColorImage {
     let (w, h) = (buf.rect.width() as usize, buf.rect.height() as usize);
     let mut px = vec![Color32::TRANSPARENT; w * h];
     bands(&mut px, w, |y, row| {
@@ -350,7 +351,15 @@ mod tests {
         let anchor = (f64::from(bounds.x0), f64::from(bounds.y0));
         let maps = effects::build_maps(&work, shape, content_rect, &doc.global_light, &TextureCtx { rect: content_rect, patterns: &doc.patterns, anchor });
         let mut whole = Buffer::transparent(shown);
-        effects::composite_with_effects(&work, &crop(&content, shown), &mut whole, &maps, bounds, &doc.patterns);
+        effects::composite_with_effects(
+            &work,
+            &crop(&content, shown),
+            &mut whole,
+            &maps,
+            bounds,
+            &doc.patterns,
+            photocraft_compose::adjustment_quantum(doc.depth),
+        );
         assert!(banded.pixels == image(&whole).pixels, "banded and whole composites differ");
         assert!(banded.pixels.iter().any(|p| is(*p, RED)) && banded.pixels.iter().any(|p| is(*p, GREEN)) && banded.pixels.iter().any(|p| is(*p, FILL)));
     }

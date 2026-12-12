@@ -131,7 +131,7 @@ fn starting_values_are_read_back_from_the_new_layer() {
         if e.kind != "colorVibrance" {
             assert_eq!(adj.label(), e.label, "{}", e.kind);
         } else {
-            assert_eq!(*adj, Adjustment::Vibrance { vibrance: 100.0, saturation: 0.0 }, "{}", e.kind);
+            assert_eq!(*adj, Adjustment::Vibrance { vibrance: 100.0, saturation: 0.0, temperature: 0.0, tint: 0.0, use_legacy: false }, "{}", e.kind);
         }
     }
 }

@@ -5,8 +5,8 @@ use super::{
     from_rgba_into, has_pixel_layer, json, local_sharpen, num, parse_blend, parse_brush, run_stroke, sponge, string, to_rgba,
 };
 use photocraft_algo::retouch::{
-    SPONGE_SINGLE_CHANNEL_FLOW, local_blur3x3, luma, single_channel_midtones, sponge_chroma_gain, sponge_oklab_chroma, sponge_rgb, sponge_single_channel,
-    tone_curve,
+    SPONGE_SINGLE_CHANNEL_FLOW, local_blur3x3, local_sharpen3x3, luma, single_channel_midtones, sponge_chroma_gain, sponge_oklab_chroma, sponge_rgb,
+    sponge_single_channel, tone_curve,
 };
 use photocraft_color::{ColorMode, SampleType};
 
@@ -318,12 +318,13 @@ fn tone_range(p: &Value, cmd: &str) -> Result<ToneRange> {
 pub(super) enum DabTool {
     Tone { burn: bool, range: ToneRange, exposure: f32, protect: bool, single: bool },
     Sponge { saturate: bool, vibrance: bool, flow: f32, single: bool },
-    Focus { sharpen: bool, strength: f32, protect: bool, sigma: f32, canvas: Rect },
+    Focus { sharpen: bool, strength: f32, protect: bool, canvas: Rect, mode: BlendMode },
     Smudge { strength: f32, finger: Option<[f32; 4]>, max_size: f32, mode: BlendMode },
 }
 
-/// `paint.smudge`'s `mode` (#12959): the options bar's seven Painting Modes, Normal when absent.
-fn smudge_mode(p: &Value, cmd: &str) -> Result<BlendMode> {
+/// `paint.blur`'s and `paint.smudge`'s `mode` (#12642, #12959): the options bar's seven Painting
+/// Modes, Normal when absent.
+fn painting_mode(p: &Value, cmd: &str) -> Result<BlendMode> {
     use BlendMode::{Color, Darken, Hue, Lighten, Luminosity, Normal, Saturation};
     let Some(v) = p.get("mode") else { return Ok(Normal) };
     let named = v.as_str().and_then(parse_blend).filter(|m| matches!(m, Normal | Darken | Lighten | Hue | Saturation | Color | Luminosity));
@@ -407,16 +408,17 @@ impl DabTool {
                     sharpen,
                     strength: num(p, "strength", 50.0).clamp(1.0, 100.0) / 100.0,
                     protect: flag(p, "protectDetail", true),
-                    sigma: (stroke.brush.size * 0.03).clamp(1.0, 4.0),
                     // Where Blur reads its neighbours; beyond it the edge pixel repeats (#12640).
                     canvas: s.active().map_or(Rect::EMPTY, |st| st.doc.bounds()),
+                    // Blur's Mode (#12642); Sharpen's Mode is its own item and stays Normal.
+                    mode: if sharpen { BlendMode::Normal } else { painting_mode(p, cmd)? },
                 };
                 (tool, if sharpen { "Sharpen Tool" } else { "Blur Tool" })
             }
             "paint.smudge" => {
                 let finger = flag(p, "fingerPainting", false).then_some(s.tools.foreground);
                 let strength = num(p, "strength", 50.0).clamp(1.0, 100.0) / 100.0;
-                (Self::Smudge { strength, finger, max_size: stroke.brush.size, mode: smudge_mode(p, cmd)? }, "Smudge Tool")
+                (Self::Smudge { strength, finger, max_size: stroke.brush.size, mode: painting_mode(p, cmd)? }, "Smudge Tool")
             }
             o => return Err(bad(o, "not a sequential-dab tool")),
         })
@@ -427,9 +429,9 @@ impl DabTool {
         match self {
             // Protect Detail sharpens against its own, wider Gaussian (#12938).
             Self::Focus { sharpen: true, protect: true, .. } => DabNeighborhood::Halo((photocraft_algo::retouch::PROTECT_DETAIL_SIGMA * 3.0).ceil() as i32 + 1),
-            // Blur's 3x3 step reads one pixel around the dab (#12640).
-            Self::Focus { sharpen: false, .. } => DabNeighborhood::Halo(1),
-            Self::Focus { sigma, .. } => DabNeighborhood::Halo((sigma * 3.0).ceil() as i32 + 1),
+            // Blur's 3x3 step (#12640) and Sharpen's without Protect Detail (#12939) read one pixel
+            // around the dab.
+            Self::Focus { .. } => DabNeighborhood::Halo(1),
             Self::Smudge { max_size, .. } => DabNeighborhood::Smudge(Smudge::sampling_radius(*max_size)),
             _ => DabNeighborhood::Halo(0),
         }
@@ -493,7 +495,8 @@ impl DabTool {
             Self::Sponge { saturate, vibrance, .. } => {
                 Box::new(move |work, fp| color_dab(&fmt, work, fp, |k| per_dab(k * 0.5, sp), |c, k| sponge(c, k, saturate, vibrance)))
             }
-            Self::Focus { sharpen: false, strength, canvas, .. } => blur_effect(&fmt, strength, canvas),
+            Self::Focus { sharpen: false, strength, canvas, mode, .. } => blur_effect(&fmt, strength, canvas, mode),
+            Self::Focus { protect: false, strength, canvas, .. } => sharpen_effect(&fmt, strength, canvas),
             Self::Focus { sharpen, strength, protect, .. } => {
                 let a = alpha_index(&fmt);
                 // Sharpen sharpens alpha too (#12940), measured at 8 bits only: 16- and 32-bit
@@ -552,13 +555,40 @@ impl DabTool {
     }
 }
 
+fn blur_mode_pixel(mode: BlendMode, d: [f32; 4], s: [f32; 4], k: f32, hdr: bool, eps: f32) -> [f32; 4] {
+    let (da, sa) = (d[3], s[3]);
+    let oa = da * (1.0 - k) + sa * k;
+    let cb = [d[0], d[1], d[2]];
+    let cs = [s[0], s[1], s[2]];
+    let blended =
+        if da > 0.0 { if hdr { photocraft_color::blend::blend_rgb_hdr(mode, cb, cs) } else { photocraft_color::blend::blend_rgb(mode, cb, cs) } } else { cs };
+    let b: [f32; 3] = std::array::from_fn(|i| blended[i] * da + cs[i] * (1.0 - da));
+    if b.iter().zip(cb).all(|(b, c)| (b - c).abs() <= eps) {
+        return [cb[0], cb[1], cb[2], oa];
+    }
+    let mut out = [0.0; 4];
+    if oa > 0.0 {
+        for i in 0..3 {
+            out[i] = (cb[i] * da * (1.0 - k) + b[i] * sa * k) / oa;
+        }
+    } else {
+        for i in 0..3 {
+            out[i] = cb[i] * (1.0 - k) + cs[i] * k;
+        }
+    }
+    out[3] = oa;
+    out
+}
+
 /// The Blur tool's dab (#12640): each pixel under the tip moves by `strength × tipAlpha` towards
 /// the 3x3 binomial blur of the working copy, read inside `canvas` with the edge pixel repeated
 /// beyond it. Every dab applies in full to the result of the one before, so a drag compounds the
 /// step (four dabs over each point at 25 % spacing) and a click at 50 % does half of 100 %.
-/// Only pixels inside the canvas change.
-fn blur_effect(fmt: &PixelFormat, strength: f32, canvas: Rect) -> DabEffect {
-    let a = alpha_index(fmt);
+/// Mode (#12642) combines the blurred colour with the pixel as a paint colour would; alpha blurs
+/// as in Normal. Only pixels inside the canvas change.
+fn blur_effect(fmt: &PixelFormat, strength: f32, canvas: Rect, mode: BlendMode) -> DabEffect {
+    let fmt = *fmt;
+    let a = alpha_index(&fmt);
     Box::new(move |work, fp| {
         let r = fp.rect.intersect(&work.rect).intersect(&canvas);
         let read = work.rect.intersect(&canvas);
@@ -587,15 +617,87 @@ fn blur_effect(fmt: &PixelFormat, strength: f32, canvas: Rect) -> DabEffect {
                 let o = ((y - r.y0) as usize * rw + (x - r.x0) as usize) * n;
                 let i = (x - wx0) as usize * n;
                 if let (Some(px), Some(b)) = (line.get_mut(i..i + n), out.get(o..o + n)) {
-                    match a {
-                        // Mixed premultiplied, so a partial step next to transparency doesn't
-                        // show the colour stored under transparent pixels.
-                        Some(a) => photocraft_paint::retouch::mix_premultiplied(px, b, a, k),
-                        None => {
-                            for (p, b) in px.iter_mut().zip(b) {
-                                *p += (b - *p) * k;
+                    if mode == BlendMode::Normal {
+                        match a {
+                            // Mixed premultiplied, so a partial step next to transparency doesn't
+                            // show the colour stored under transparent pixels.
+                            Some(a) => photocraft_paint::retouch::mix_premultiplied(px, b, a, k),
+                            None => {
+                                for (p, b) in px.iter_mut().zip(b) {
+                                    *p += (b - *p) * k;
+                                }
                             }
                         }
+                        continue;
+                    }
+                    let d = to_rgba(&fmt, px);
+                    let s = to_rgba(&fmt, b);
+                    let eps = if matches!(fmt.mode, ColorMode::Cmyk | ColorMode::Lab | ColorMode::Grayscale | ColorMode::Bitmap | ColorMode::Duotone) {
+                        1e-6
+                    } else {
+                        0.0
+                    };
+                    let c = blur_mode_pixel(mode, d, s, k, fmt.sample == SampleType::F32, eps);
+                    if c[..3] == d[..3] {
+                        if let Some(a) = a {
+                            px[a] = c[3];
+                        }
+                    } else {
+                        let mut enc = [0.0f32; 8];
+                        from_rgba_into(&fmt, c, &mut enc);
+                        px.copy_from_slice(&enc[..n]);
+                    }
+                }
+            }
+        });
+    })
+}
+
+/// The Sharpen tool's dab with Protect Detail off (#12939): each pixel under the tip moves by
+/// `strength × tipAlpha` towards its 3x3 sharpen ([`local_sharpen3x3`], `v + ½ × (v − mean8)`),
+/// read inside `canvas` with the edge pixel repeated beyond it, as Blur's dab does. Every dab
+/// applies in full to the result of the one before, so a click at 50 % does half of 100 % and a
+/// drag builds dab on dab. Colour is clamped to 0..1 after this mix except in 32-bit documents,
+/// and alpha is sharpened at 8 bits only and clamped the same way (#12940). Only pixels inside the
+/// canvas change.
+fn sharpen_effect(fmt: &PixelFormat, strength: f32, canvas: Rect) -> DabEffect {
+    let a = alpha_index(fmt);
+    // 16- and 32-bit layers keep their alpha (#12940 measured 8 bits only).
+    let keep_alpha = if fmt.sample != SampleType::U8 { a } else { None };
+    let clamp = fmt.sample != SampleType::F32;
+    Box::new(move |work, fp| {
+        let r = fp.rect.intersect(&work.rect).intersect(&canvas);
+        let read = work.rect.intersect(&canvas);
+        if r.is_empty() || read.is_empty() {
+            return;
+        }
+        let (w, h, n) = (work.width(), work.height(), work.ch);
+        let (wx0, wy0) = (work.rect.x0, work.rect.y0);
+        let local = |q: Rect| ((q.x0 - wx0) as usize, (q.y0 - wy0) as usize, (q.x1 - wx0) as usize, (q.y1 - wy0) as usize);
+        let out = local_sharpen3x3(&work.data, w, h, n, a, local(r), local(read));
+        let rw = r.width() as usize;
+        if out.len() < rw * r.height() as usize * n {
+            return;
+        }
+        work.data.par_chunks_mut(w * n).enumerate().for_each(|(row, line)| {
+            let y = wy0 + row as i32;
+            if y < r.y0 || y >= r.y1 {
+                return;
+            }
+            for x in r.x0..r.x1 {
+                let k = fp.at(x, y) * strength;
+                if k <= 0.0 {
+                    continue;
+                }
+                let o = ((y - r.y0) as usize * rw + (x - r.x0) as usize) * n;
+                let i = (x - wx0) as usize * n;
+                if let (Some(px), Some(s)) = (line.get_mut(i..i + n), out.get(o..o + n)) {
+                    for (c, (p, s)) in px.iter_mut().zip(s).enumerate() {
+                        if Some(c) == keep_alpha {
+                            continue;
+                        }
+                        let v = *p + (s - *p) * k;
+                        *p = if clamp { v.clamp(0.0, 1.0) } else { v };
                     }
                 }
             }
@@ -1118,3 +1220,15 @@ mod burn_32bit_linear_tests;
 #[cfg(test)]
 #[path = "blur_dab_kernel_tests.rs"]
 mod blur_dab_kernel_tests;
+
+#[cfg(test)]
+#[path = "blur_mode_tests.rs"]
+mod blur_mode_tests;
+
+#[cfg(test)]
+#[path = "sharpen_dab_kernel_tests.rs"]
+mod sharpen_dab_kernel_tests;
+
+#[cfg(test)]
+#[path = "blur_32bit_linear_tests.rs"]
+mod blur_32bit_linear_tests;

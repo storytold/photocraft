@@ -1,6 +1,7 @@
 //! The Brush, Pencil, Eraser and Mixer Brush members of the options bar: the host's preset picker
 //! and settings toggle, the framework's `PaintBar`, and the symmetry menu.
 
+use craft::behavior::DocKey;
 use craft::draw::ui::symmetry::SymmetryCommand;
 use craft::draw::ui::{EraserMode, MixerLoad, MixerValues, PaintBar, PaintTool, PaintValues, Smoothing};
 use craft::theme::Srgba;
@@ -9,6 +10,7 @@ use craft::ui::contract::{Entry, MemoProps, MemoView, Outbox};
 use craft::ui::dialog::{Alert, HostedAlert};
 use craft::ui::patterns::blend_keys::{BlendKeyEntry, blend_entries};
 use craft::ui::runtime::env::{Env, Label};
+use craft::ui::runtime::focus::{self, FocusTarget};
 use craft::ui::text::RangeAlert;
 use photocraft_doc::BlendMode;
 use photocraft_paint::BrushSettings;
@@ -43,6 +45,21 @@ impl PaintMode {
             PaintMode::HealingReplace => "Replace",
         }
     }
+}
+
+/// The Brush's Opacity field, which Enter on the canvas puts the keyboard in (#17611).
+const BRUSH_OPACITY: DocKey = DocKey::new("photocraft.brush-opacity");
+
+/// Where the bar keeps the egui widget of the Brush's Opacity text once the Brush's Enter has put the
+/// keyboard there (#17611).
+fn brush_opacity_widget() -> egui::Id {
+    egui::Id::unique("photocraft.brush-opacity-widget")
+}
+
+/// Whether Enter without a modifier went down in this pass, whether or not a field took it.
+fn plain_enter_pressed(ui: &egui::Ui) -> bool {
+    let enter = |event: &egui::Event| matches!(event, egui::Event::Key { key: egui::Key::Enter, pressed: true, modifiers, .. } if modifiers.is_none());
+    ui.input(|input| input.events.iter().any(enter) || input.raw.events.iter().any(enter))
 }
 
 /// The framework's tool for `tool`; `None` for a tool without a paint bar.
@@ -161,6 +178,7 @@ fn paint_values(app: &PhotocraftApp, tool: Tool, b: &BrushSettings) -> PaintValu
     v.build_up = b.build_up;
     v.erase_to_history = o.erase_to_history;
     v.auto_erase = o.pencil_auto_erase;
+    v.angle = f64::from(b.angle);
     let mut mixer = MixerValues::default();
     mixer.load_after_stroke = b.mixer.load_after_stroke;
     mixer.clean_after_stroke = b.mixer.clean_after_stroke;
@@ -229,6 +247,10 @@ fn apply_values(app: &mut PhotocraftApp, tool: Tool, brush: &mut BrushSettings, 
     brush.pressure_opacity = after.pressure_opacity;
     brush.pressure_size = after.pressure_size;
     brush.build_up = after.build_up;
+    // The Brush's and Pencil's Angle field edits the tip angle the Brush Settings panel shows (#11811, #11964).
+    if after.angle != before.angle {
+        brush.angle = after.angle as f32;
+    }
     let m = &mut brush.mixer;
     m.load_after_stroke = after.mixer.load_after_stroke;
     m.clean_after_stroke = after.mixer.clean_after_stroke;
@@ -279,6 +301,24 @@ fn open_range_alert(app: &mut PhotocraftApp, ui: &egui::Ui, range: &RangeAlert) 
     let _ = app.framework.dialogs.open_unless_open(HostedAlert::new(alert));
 }
 
+/// The alert for text the Brush's Angle does not take (#17613): a fraction or no number. The
+/// field shows its last valid value again; the alert names its range as the range alert does.
+fn open_invalid_entry_alert(app: &mut PhotocraftApp, ui: &egui::Ui, range: &RangeAlert) {
+    let env = Env::of(ui);
+    let units = env.units();
+    let end = |n: f64| match range.unit_kind {
+        Some(kind) => units.text(kind, n, range.decimals.clone()),
+        None => units.number(n, range.decimals.clone()),
+    };
+    let message = crate::i18n::fmt(
+        tl!("Invalid numeric entry. An integer between {low} and {high} is required. Restored last valid value."),
+        &[("low", end(*range.range.start()).as_str()), ("high", end(*range.range.end()).as_str())],
+    );
+    let alert = Alert::new(tl!("PhotoCraft").to_owned(), message);
+    // An `Err` is the alert that was not opened because one is already up.
+    let _ = app.framework.dialogs.open_unless_open(HostedAlert::new(alert));
+}
+
 /// Every input of the paint members' view: what `PaintBar` and the symmetry menu show.
 #[derive(MemoProps)]
 struct PaintProps<'a> {
@@ -292,6 +332,8 @@ struct PaintProps<'a> {
     disabled_modes: Vec<PaintMode>,
     /// Whether the Brush's and Pencil's Normal reads Threshold (an Indexed or Bitmap document).
     threshold: bool,
+    /// The Brush's Enter asked for the keyboard in Opacity and no pass has moved it there yet (#17611).
+    focus_opacity: bool,
     out: Outbox<'a, PaintEvent>,
 }
 
@@ -307,8 +349,12 @@ enum PaintEvent {
     MixerClean,
     /// A value was typed out of range.
     OutOfRange(RangeAlert),
+    /// Text the field does not take was entered.
+    InvalidEntry(RangeAlert),
     /// The symmetry menu picked a command.
     Symmetry(SymmetryCommand),
+    /// The keyboard moved into Opacity, as the Brush's Enter asked.
+    OpacityFocused,
 }
 
 /// Shows the members of `tool`'s bar; false for a tool without a paint bar. The picker field, the settings toggle and
@@ -334,6 +380,7 @@ pub(super) fn members(app: &mut PhotocraftApp, ui: &mut egui::Ui, tool: Tool) ->
         symmetry: matches!(tool, Tool::Brush | Tool::Pencil | Tool::Eraser).then(|| crate::symmetry_ui::menu_input(app, ui)),
         disabled_modes: disabled_modes(&modes, brush_mode_menu::limits_layer_mask_modes(app, tool)),
         threshold: modes.threshold,
+        focus_opacity: tool == Tool::Brush && app.ui.focus_brush_opacity,
         out: Outbox::new(&mut sent),
     };
     let _ = MemoView::new("paint-members", props, paint_view).show(ui);
@@ -361,7 +408,9 @@ pub(super) fn members(app: &mut PhotocraftApp, ui: &mut egui::Ui, tool: Tool) ->
                     open_range_alert(app, ui, &range);
                 }
             }
+            PaintEvent::InvalidEntry(range) => open_invalid_entry_alert(app, ui, &range),
             PaintEvent::Symmetry(command) => crate::symmetry_ui::pick(app, ui.ctx(), command),
+            PaintEvent::OpacityFocused => app.ui.focus_brush_opacity = false,
         }
     }
     true
@@ -372,15 +421,39 @@ fn paint_view(props: &mut PaintProps<'_>, ui: &mut egui::Ui) {
     let before = props.values.clone();
     let modes = if matches!(props.tool, PaintTool::Brush | PaintTool::Pencil) { mode_entries(&props.disabled_modes, props.threshold) } else { Vec::new() };
     let mut bar = PaintBar::new(props.tool, &mut props.values).modes(&modes);
+    // The Brush's Opacity and Flow take only digits, `-` and `%` as typed (#17610), and its Opacity
+    // is where Enter on the canvas puts the keyboard (#17611).
+    let brush = props.tool == PaintTool::Brush;
+    if brush {
+        bar = bar.whole_percent_typing(true).opacity_key(BRUSH_OPACITY);
+    }
     if let Some(eraser) = props.eraser.as_mut() {
         bar = bar.eraser_mode(eraser);
     }
+    // A plain Enter in the Opacity field the Brush's Enter put the keyboard in commits the value and
+    // gives the keyboard back (#17611). Read before the bar runs, while the field still holds the focus.
+    let opacity_widget = ui.data(|data| data.get_temp::<egui::Id>(brush_opacity_widget()));
+    let leave_opacity = opacity_widget.filter(|id| brush && ui.memory(|memory| memory.has_focus(*id)) && plain_enter_pressed(ui));
     let out = bar.show(ui);
+    // A measuring run moves no focus: the request is made again until a run takes it.
+    if brush && props.focus_opacity && focus::request(ui.ctx(), FocusTarget::Doc(BRUSH_OPACITY)) {
+        // The request moved egui's focus in this pass: the widget holding it is Opacity's text.
+        if let Some(widget) = ui.memory(|memory| memory.focused()) {
+            ui.data_mut(|data| data.insert_temp(brush_opacity_widget(), widget));
+        }
+        props.out.send(PaintEvent::OpacityFocused);
+    }
+    if let Some(widget) = leave_opacity {
+        ui.memory_mut(|memory| memory.surrender_focus(widget));
+    }
     if let (Some(_), Some(mode)) = (out.eraser_mode, props.eraser) {
         props.out.send(PaintEvent::EraserMode(mode));
     }
     // One run is one `tools.setBrush`, keyed by the run's last edit event, so one gesture is one history step.
-    if let Some(last) = out.edits.iter().next_back() {
+    // The Brush applies a keystroke only while the text it leaves is in range (#17612): one that leaves
+    // it out of range keeps the value the last in-range keystroke set, until the commit clamps it.
+    let held_back = brush && out.live_out_of_range.is_some();
+    if let Some(last) = out.edits.iter().next_back().filter(|_| !held_back) {
         let key = crate::history_keys::coalesce("brush", last);
         props.out.send(PaintEvent::Edited { key, before: Box::new(before), after: Box::new(props.values.clone()) });
     }
@@ -392,6 +465,9 @@ fn paint_view(props: &mut PaintProps<'_>, ui: &mut egui::Ui) {
     }
     if let Some(range) = out.out_of_range {
         props.out.send(PaintEvent::OutOfRange(range));
+    }
+    if let Some(range) = out.invalid_entry {
+        props.out.send(PaintEvent::InvalidEntry(range));
     }
     if let Some(input) = &props.symmetry
         && let Some(command) = crate::symmetry_ui::show_menu(input, ui)
@@ -423,6 +499,30 @@ mod mixer_load_solid_colors_tests;
 #[cfg(test)]
 #[path = "../../brush_options_bar_range_alert_tests.rs"]
 mod brush_options_bar_range_alert_tests;
+
+#[cfg(test)]
+#[path = "../../brush_options_bar_live_apply_tests.rs"]
+mod brush_options_bar_live_apply_tests;
+
+#[cfg(test)]
+#[path = "../../brush_options_bar_typing_filter_tests.rs"]
+mod brush_options_bar_typing_filter_tests;
+
+#[cfg(test)]
+#[path = "brush_enter_focus_tests.rs"]
+mod brush_enter_focus_tests;
+
+#[cfg(test)]
+#[path = "../../brush_angle_field_tests.rs"]
+mod brush_angle_field_tests;
+
+#[cfg(test)]
+#[path = "../../brush_options_bar_angle_alerts_tests.rs"]
+mod brush_options_bar_angle_alerts_tests;
+
+#[cfg(test)]
+#[path = "../../pencil_angle_field_tests.rs"]
+mod pencil_angle_field_tests;
 
 #[cfg(test)]
 mod apply_values_tests {

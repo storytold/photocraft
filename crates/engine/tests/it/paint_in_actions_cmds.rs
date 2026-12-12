@@ -154,6 +154,8 @@ fn recorded_layer_drag_replays_on_another_document() {
         s.execute("layer.new.layer", json!({"name": "Twin"})).unwrap();
         s.execute("layer.groupLayers", json!({})).unwrap();
         let group = s.active().unwrap().active_layer.unwrap();
+        // Group Layers opens a one-layer group; close it so the next Twin lands at the root.
+        s.execute("layer.setExpanded", json!({"layer": group.0, "expanded": false})).unwrap();
         s.execute("layer.new.layer", json!({"name": "Twin"})).unwrap();
         let top = s.active().unwrap().active_layer.unwrap();
         s.execute("layer.select", json!({"layer": group.0, "mode": "replace"})).unwrap();
@@ -206,6 +208,8 @@ fn recorded_layer_drag_replays_on_another_document() {
         s.execute("layer.new.layer", json!({"name": "Twin"})).unwrap();
         s.execute("layer.groupLayers", json!({})).unwrap();
         let group = s.active().unwrap().active_layer.unwrap();
+        // Group Layers opens a one-layer group; close it so the two Twins land beside it at the root.
+        s.execute("layer.setExpanded", json!({"layer": group.0, "expanded": false})).unwrap();
         let a = photocraft_doc::LayerId(s.execute("layer.new.layer", json!({"name": "Twin"})).unwrap()["layer"].as_u64().unwrap());
         let b = photocraft_doc::LayerId(s.execute("layer.new.layer", json!({"name": "Twin"})).unwrap()["layer"].as_u64().unwrap());
         s.execute("layer.select", json!({"layer": group.0, "mode": "replace"})).unwrap();
