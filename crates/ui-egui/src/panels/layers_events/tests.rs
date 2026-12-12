@@ -143,7 +143,7 @@ fn mask_view(app: &PhotocraftApp) -> Value {
 
 pub(crate) fn canvas_px(app: &PhotocraftApp) -> Option<Vec<egui::Color32>> {
     let st = app.session.active().unwrap();
-    let look = crate::channel_view::Look::of(&app.session);
+    let look = crate::channel_view::Look::of(&app.session, st);
     crate::channel_view::render(&st.doc, &st.channel_view, photocraft_geom::Rect::new(0, 0, 200, 100), 1, look, st.active_layer)
 }
 
@@ -532,7 +532,7 @@ fn menu_pick_values_run_their_rules() {
     let on = Some(LayerRowKey::Layer(LayerId(masked)));
     let pick = |app: &mut PhotocraftApp, row: &Option<LayerRowKey<LayerId>>, command: &str| {
         let mut actions = Vec::new();
-        menu_pick(app, &ctx, row, command, &mut actions);
+        menu_pick(app, &ctx, &MenuTarget::new(row.clone()), command, &mut actions);
         actions
     };
 
@@ -568,6 +568,31 @@ fn menu_pick_values_run_their_rules() {
     assert!(app.session.active().unwrap().doc.selection.is_none());
     send(&mut app, vec![LayersEvent::menu(MenuTarget::new(on), layers_tree::SELECT_PIXELS)]);
     assert!(app.session.active().unwrap().doc.selection.is_some());
+}
+
+/// Lock Layers… in a layer row's menu opens the Lock Layers dialog, as the panel menu's entry does, and locks nothing
+/// until OK; a lone group's Lock Group still locks at once.
+#[test]
+fn row_lock_layers_opens_the_dialog() {
+    let (s, masked, shape) = session();
+    let mut app = app_of(s);
+    let on = MenuTarget::new(Some(LayerRowKey::Layer(LayerId(masked))));
+    let steps = app.session.active().unwrap().history.past_len();
+    send(&mut app, vec![LayersEvent::menu(on, "layer.lockLayers")]);
+    let dialog = app.framework.dialogs.open_dialogs().pop().expect("a dialog opened");
+    assert!(crate::layers_panel_ui::owns(dialog.key.as_deref().unwrap_or_default()), "the Lock Layers dialog");
+    assert!(!layer(&app, masked).locks.any(), "nothing is locked before OK");
+    assert_eq!(app.session.active().unwrap().history.past_len(), steps, "no history step yet");
+    crate::dialogs::testing::confirm(&mut app, dialog.id).unwrap();
+    assert!(layer(&app, masked).locks.all, "OK locks the clicked layer with All ticked");
+
+    app.run("layer.select", json!({"layer": shape})).unwrap();
+    app.run("layer.groupLayers", json!({"name": "G"})).unwrap();
+    let group = active(&app).unwrap().0;
+    let dialogs = app.framework.dialogs.open_dialogs().len();
+    send(&mut app, vec![LayersEvent::menu(MenuTarget::new(Some(LayerRowKey::Layer(LayerId(group)))), "layer.lockLayers")]);
+    assert_eq!(app.framework.dialogs.open_dialogs().len(), dialogs, "Lock Group opens no dialog");
+    assert!(layer(&app, group).locks.any(), "Lock Group locks the group at once");
 }
 
 // ------------------------------------------------------------------------------------ activation

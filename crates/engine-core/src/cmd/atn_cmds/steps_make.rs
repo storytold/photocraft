@@ -183,8 +183,9 @@ fn gradient_step(t: &Descriptor) -> Option<Value> {
 /// The `gradientLayer` descriptor for a Gradient Fill step: the recorded one while the params are
 /// still what it imports as, else one written from the params. That needs every stop as
 /// `#rrggbb` on a 1/4096 location, whole-percent midpoints and, for a Set (`set`), the
-/// transparency stops: Photoshop's Set replaces the whole gradient, where the command keeps the
-/// layer's own transparency.
+/// transparency stops and the midpoints: Photoshop's Set replaces the whole gradient, where the
+/// command keeps the layer's own transparency, and its own midpoints when the stop count stays
+/// (#20004).
 fn gradient_desc(p: &Value, set: bool) -> Option<Descriptor> {
     if let Some(t) = jstr(p, GRADIENT_DESCRIPTOR).and_then(photocraft_paint::tile::b64_decode).and_then(|b| Descriptor::from_bytes(&b).ok()) {
         let (mut a, mut b) = (Value::Object(gradient_params(&t)?), p.clone());
@@ -196,7 +197,9 @@ fn gradient_desc(p: &Value, set: bool) -> Option<Descriptor> {
         }
     }
     const KEYS: &[&str] = &["style", "angle", "reverse", "dither", "align", "scale", "offset", "stops", "transparency", "midpoints", GRADIENT_DESCRIPTOR];
-    if p.as_object()?.iter().any(|(k, v)| !v.is_null() && !KEYS.contains(&k.as_str())) || (set && p.get("transparency").is_none()) {
+    if p.as_object()?.iter().any(|(k, v)| !v.is_null() && !KEYS.contains(&k.as_str()))
+        || (set && (p.get("transparency").is_none() || p.get("midpoints").is_none_or(Value::is_null)))
+    {
         return None;
     }
     let location = |v: &Value| {

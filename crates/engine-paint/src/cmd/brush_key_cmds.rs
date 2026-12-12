@@ -10,6 +10,8 @@
 //! other things with other tools, so the shell gives them to it only for the painting tools
 //! (the tool host's `ToolKey::Nudge` route, `move_mods::arrow_key`).
 
+use std::collections::HashMap;
+
 use serde_json::{Value, json};
 
 use crate::commands::{CommandSpec, always};
@@ -58,30 +60,42 @@ pub fn panel_layout(presets: &[photocraft_paint::BrushPreset]) -> Vec<usize> {
         p.folder.get(..p.folder.len().min(crate::brush_preset_cmds::MAX_FOLDER_DEPTH)).unwrap_or_default()
     }
     fn flatten(presets: &[photocraft_paint::BrushPreset], items: &[usize], depth: usize, out: &mut Vec<usize>) {
-        let mut seen: Vec<&str> = Vec::new();
+        let mut folders: HashMap<&str, Vec<usize>> = HashMap::new();
         for &i in items {
-            let Some(p) = presets.get(i) else { continue };
-            match path(p).get(depth) {
+            if let Some(name) = path(&presets[i]).get(depth) {
+                folders.entry(name).or_default().push(i);
+            }
+        }
+        if folders.is_empty() {
+            out.extend_from_slice(items);
+            return;
+        }
+        // Emit each folder at its first preset, preserving the leaves between folders.
+        for &i in items {
+            match path(&presets[i]).get(depth) {
                 None => out.push(i),
-                Some(name) if !seen.contains(&name.as_str()) => {
-                    seen.push(name);
-                    let inside: Vec<usize> = items.iter().copied().filter(|&j| presets.get(j).is_some_and(|q| path(q).get(depth) == Some(name))).collect();
-                    flatten(presets, &inside, depth + 1, out);
+                Some(name) => {
+                    if let Some(inside) = folders.remove(name.as_str()) {
+                        flatten(presets, &inside, depth + 1, out);
+                    }
                 }
-                Some(_) => {}
             }
         }
     }
-    let mut groups: Vec<(&str, Vec<usize>)> = Vec::new();
+
+    let mut group_slots = HashMap::new();
+    let mut groups = Vec::new();
     for (i, p) in presets.iter().enumerate() {
         let group = if p.group.is_empty() { UNGROUPED } else { p.group.as_str() };
-        match groups.iter_mut().find(|(g, _)| *g == group) {
-            Some((_, v)) => v.push(i),
-            None => groups.push((group, vec![i])),
-        }
+        let slot = *group_slots.entry(group).or_insert_with(|| {
+            let next = groups.len();
+            groups.push(Vec::new());
+            next
+        });
+        groups[slot].push(i);
     }
     let mut out = Vec::with_capacity(presets.len());
-    for (_, items) in &groups {
+    for items in &groups {
         flatten(presets, items, 0, &mut out);
     }
     out
@@ -285,6 +299,26 @@ mod tests {
         assert_eq!(names, ["Foo", "Baz", "Bar"]);
         // The panel lists the skipped duplicate; stepping does not.
         assert_eq!(panel_layout(&presets).len(), panel_order(&presets).len() + 1);
+    }
+
+    #[test]
+    fn panel_layout_keeps_first_folder_positions_with_interleaved_groups() {
+        let presets = [
+            preset("alpha nested", "Alpha", &["Shared", "Inner"], 1.0),
+            preset("beta folder", "Beta", &["Shared"], 1.0),
+            preset("alpha top", "Alpha", &[], 1.0),
+            preset("alpha folder", "Alpha", &["Shared"], 1.0),
+            preset("ungrouped folder", "", &["Shared"], 1.0),
+            preset("alpha other folder", "Alpha", &["Other"], 1.0),
+            preset("my brushes nested", UNGROUPED, &["Shared", "Inner"], 1.0),
+            preset("alpha nested later", "Alpha", &["Shared", "Inner"], 1.0),
+            preset("beta top", "Beta", &[], 1.0),
+            preset("alpha other nested", "Alpha", &["Other", "Inner"], 1.0),
+            preset("ungrouped top", "", &[], 1.0),
+            preset("my brushes folder", UNGROUPED, &["Shared"], 1.0),
+            preset("alpha top later", "Alpha", &[], 1.0),
+        ];
+        assert_eq!(panel_layout(&presets), [0, 7, 3, 2, 5, 9, 12, 1, 8, 4, 6, 11, 10]);
     }
 
     #[test]

@@ -55,7 +55,7 @@ mod prefix;
 mod reduced;
 mod render;
 
-pub use composite::{adjustment_quantum, blend_if_active, occludes_below, split_layer_fill, text_gamma};
+pub use composite::{adjustment_quantum, blend_if_active, clipped_group_passes_through, occludes_below, split_layer_fill, text_gamma};
 #[cfg(test)]
 use composite::{blend_into_fill, blend_into_g, branchless_floor, composite_layer_plain, composite_pixel_layer, pixel_surface, quantize};
 use composite::{composite_stack_at, dissolve_noise};
@@ -67,7 +67,7 @@ use content::render_fill;
 pub use content::{RENDER_TILE, channel_weights, fill_frame, layer_shape, render_fill_content, render_fill_content_in, stroke_frame, surface_to_buffer};
 use ctx::{Ctx, prepare_effects};
 #[cfg(test)]
-use ctx::{LayerKeys, PREPARE_DEPTH, effect_layers, prepare_tones};
+use ctx::{PREPARE_DEPTH, effect_layers, prepare_tones};
 use extents::mask_vals;
 pub use extents::{
     Ancestors, Placement, adjustment_reach, change_bounds, change_bounds_in, composite_bounds, effect_outline, effect_source_bounds, effects_frame,
@@ -243,6 +243,9 @@ mod tests;
 
 #[cfg(test)]
 mod adjust_vibrance_temperature_tint_tests;
+
+#[cfg(test)]
+mod adjust_vibrance_modern_tests;
 
 #[cfg(test)]
 mod advanced_tests;

@@ -121,12 +121,13 @@ fn pen_undo_after_a_close_drag_gives_back_the_first_anchor_unchanged() {
     let mut app = app();
     app.ui.tool = Tool::Pen;
     three_anchors(&mut app);
-    // Dragging from the first anchor pulls out its handles in the closed path only.
+    // Dragging from the first anchor pulls out its in handle, which shapes the closing segment, in the closed path only
+    // (craft-libs#7447: the first segment keeps its shape).
     testing::press(&mut app, [20.0, 20.0], egui::Modifiers::NONE);
     testing::move_to(&mut app, [20.0, 60.0], egui::Modifiers::NONE);
     testing::release(&mut app, [20.0, 60.0], egui::Modifiers::NONE);
     let first = app.session.active().unwrap().doc.work_path.as_ref().unwrap().subpaths[0].knots[0];
-    assert!(first.smooth && first.out_ctrl.y > 20.0, "the close-drag shaped the closed path: {first:?}");
+    assert!(first.in_ctrl != first.anchor, "the close-drag shaped the closing segment: {first:?}");
 
     // Undo takes the "Close Path" step back: the path is open again with its first anchor untouched (#12890).
     menu(&mut app, "edit.undo");

@@ -265,6 +265,12 @@ pub fn hash_noise(x: i64, y: i64) -> f32 {
 /// drop shadow's interior) keeps today's multiplicative jitter: the issues measure falloff
 /// bands only, and jittering the interior is a behaviour they do not ask to change.
 pub(super) fn noise(m: &mut Map, amount: f32, x0: i32, y0: i32) {
+    scatter(m, amount, x0, y0, |v, n| v * (1.0 + 2.0 * amount * n));
+}
+
+/// The `noise` law with `keep(v, n)` as the coverage of a falloff pixel `v` that survives the
+/// dropout at hash `n`.
+fn scatter(m: &mut Map, amount: f32, x0: i32, y0: i32, keep: impl Fn(f32, f32) -> f32) {
     if !amount.is_finite() || amount <= 0.0 {
         return;
     }
@@ -283,7 +289,7 @@ pub(super) fn noise(m: &mut Map, amount: f32, x0: i32, y0: i32) {
             if n < kill {
                 *v = 0.0;
             } else {
-                *v = (*v * (1.0 + 2.0 * amount * n)).clamp(0.0, 1.0);
+                *v = keep(*v, n).clamp(0.0, 1.0);
             }
         }
     }
@@ -474,15 +480,14 @@ pub fn shape_burst_t(e: f32, width: f32, center: bool) -> f32 {
     (t / 255.0).clamp(0.0, 1.0)
 }
 
-/// Paints gradient `g` through coverage `m` with per-pixel positions `t` (row-major over `m`),
-/// reversed if the gradient is.
-pub(super) fn paint_burst(dst: &mut Buffer, m: &Map, g: &Gradient, t: &[f32], blend: BlendMode, opacity: f32) {
+/// Paints gradient `g` through coverage `m`, sampling the position only at covered pixels.
+pub(super) fn paint_burst(dst: &mut Buffer, m: &Map, g: &Gradient, position: impl Fn(usize) -> f32, blend: BlendMode, opacity: f32) {
     let prepared = PreparedGradient::new(g);
     paint(
         dst,
         m,
         |i| {
-            let t = t.get(i).copied().unwrap_or(0.0);
+            let t = position(i);
             prepared.sample(if g.reverse { 1.0 - t } else { t })
         },
         blend,
@@ -673,14 +678,32 @@ pub(super) fn glow_map(shape: &Map, g: &Glow, inner: bool, origin: (i32, i32)) -
     // Noise 0 and Noise 100 where they are and lifts Noise 50 to the law's 0.71 (about 340 px).
     // Only the measured Softer, Edge-sourced case; Centre and Precise keep the shared law.
     let measured = inner && g.technique == GlowTechnique::Softer && g.source == GlowSource::Edge;
-    let amount = if measured && g.noise > 0.0 { g.noise.sqrt() } else { g.noise };
-    noise(&mut m, amount, origin.0, origin.1);
+    if measured {
+        inner_glow_noise(&mut m, g.noise, origin);
+    } else {
+        noise(&mut m, g.noise, origin.0, origin.1);
+    }
     if inner {
         for (v, a) in m.v.iter_mut().zip(&shape.v) {
             *v *= a;
         }
     }
     m
+}
+
+/// The Inner Glow's noise: the shared dropout at `sqrt(noise)` (#14926), and a surviving falloff
+/// pixel `v` scaled by `1 + a x (2n - v)` instead of only deepened. #17438: at the edge row
+/// (v about 0.9) that both deepens and lightens, so the reference application's Noise 50 row
+/// y 75 is a mix of full glow (8 of 20 measured pixels at G 0) and partial glow down to G 77,
+/// where deepening alone put almost the whole row at G 0. Towards v 0 it is the shared law's
+/// `1 + 2a x n`, so the band keeps its measured counts (343 px without glow, 8 equal to the
+/// noiseless result).
+fn inner_glow_noise(m: &mut Map, noise: f32, origin: (i32, i32)) {
+    if !noise.is_finite() || noise <= 0.0 {
+        return;
+    }
+    let a = noise.sqrt();
+    scatter(m, a, origin.0, origin.1, |v, n| v * (1.0 + a * (2.0 * n - v)));
 }
 
 /// Paints a pattern (looked up in `patterns`) through coverage `m`; missing patterns paint nothing.
@@ -724,25 +747,35 @@ pub(super) fn paint_fx(
 ) {
     match p {
         FxPaint::Color(c) => paint_color(dst, m, rgb(c), blend, opacity),
-        FxPaint::Gradient(g) => {
-            let prepared = PreparedGradient::new(g);
-            let (angle, scale, offset) = crate::fill_layout::gradient_layout(g.style, g.angle, g.scale, g.offset, shape_bounds);
-            let w = big.width() as usize;
-            paint(
-                dst,
-                m,
-                |i| {
-                    let (x, y) = ((big.x0 + (i % w) as i32) as f32 + 0.5, (big.y0 + (i / w) as i32) as f32 + 0.5);
-                    prepared.sample(gradient_t(g.style, angle, scale, g.reverse, offset, shape_bounds, x, y))
-                },
-                blend,
-                opacity,
-            )
-        }
+        FxPaint::Gradient(g) => paint_gradient(dst, m, g, None, shape_bounds, blend, opacity),
         FxPaint::Pattern { name, id, scale } => {
             paint_pattern(dst, m, patterns, name, id, Placement::anchored(anchor, true, (0.0, 0.0), *scale, 0.0), big, blend, opacity)
         }
     }
+}
+
+/// A gradient's paint over its map `m`, laid out in `shape_bounds`. `dither` adds the Gradient Fill
+/// layers' noise (`gradient_fill::dither_to`, at each document pixel), as Gradient Overlay's Dither
+/// does (#14901), rounded to the document depth's levels it holds (`None` inside: a float document).
+pub(super) fn paint_gradient(dst: &mut Buffer, m: &Map, g: &Gradient, dither: Option<Option<f32>>, shape_bounds: Rect, blend: BlendMode, opacity: f32) {
+    let prepared = PreparedGradient::new(g);
+    let (angle, scale, offset) = crate::fill_layout::gradient_layout(g.style, g.angle, g.scale, g.offset, shape_bounds);
+    let big = dst.rect;
+    let w = big.width() as usize;
+    paint(
+        dst,
+        m,
+        |i| {
+            let (px, py) = (big.x0 + (i % w) as i32, big.y0 + (i / w) as i32);
+            let mut c = prepared.sample(gradient_t(g.style, angle, scale, g.reverse, offset, shape_bounds, px as f32 + 0.5, py as f32 + 0.5));
+            if let Some(quantum) = dither {
+                crate::gradient_fill::dither_to(&mut c, px, py, quantum);
+            }
+            c
+        },
+        blend,
+        opacity,
+    )
 }
 
 /// The opacity gain of a gradient glow: it is opaque from strength `range²` on (see [`paint_glow`]).

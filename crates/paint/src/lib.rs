@@ -550,6 +550,9 @@ mod brush_noise_strength_tests;
 mod brush_size_fade_end_tests;
 
 #[cfg(test)]
+mod pencil_pressure_min_width_tests;
+
+#[cfg(test)]
 mod brush_wet_edges_profile_tests;
 
 #[cfg(test)]
@@ -557,6 +560,9 @@ mod pressure_toggle_override_tests;
 
 #[cfg(test)]
 mod symmetry_diagonal_angle_tests;
+
+#[cfg(test)]
+mod pencil_thin_tip_mask_tests;
 
 #[cfg(test)]
 mod pencil_small_tip_square_tests;

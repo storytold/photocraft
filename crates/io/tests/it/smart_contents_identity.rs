@@ -166,6 +166,93 @@ fn shared_filter_mask_cache_keeps_each_layers_switches_in_both_orders() {
     }
 }
 
+/// A placed source with a generated black-to-white edge exposes which sampler produced its cache.
+#[test]
+fn psd_smart_filter_cache_rebuilds_for_a_changed_sampler_when_source_exists() {
+    use craft_psd::descriptor::{Descriptor, Id, Value};
+    use craft_psd::filter_effects::FilterEffects;
+    use photocraft_geom::{Interpolation, Rect};
+
+    fn descriptor_mut<'a>(desc: &'a mut Descriptor, key: &str) -> &'a mut Descriptor {
+        let Value::Descriptor(value) = &mut desc.items.iter_mut().find(|(id, _)| id.is(key)).unwrap().1 else {
+            panic!("{key} was not a descriptor");
+        };
+        value
+    }
+
+    let mut source = Document::new("contents", Size::new(8, 8), ColorMode::Rgb, SampleType::U8);
+    let mut pixels = Surface::new(source.pixel_format());
+    pixels.fill_rect(source.bounds(), &[0.0, 0.0, 0.0, 1.0]);
+    pixels.fill_rect(Rect::new(4, 0, 8, 8), &[1.0, 1.0, 1.0, 1.0]);
+    source.layers.push(Layer::new("edge", LayerContent::Raster(pixels.clone())));
+    let bytes = photocraft_format::save_to_bytes(&source, &Default::default()).unwrap();
+    let placement = Affine { m: [4.0, 0.0, 0.0, 4.0, 0.0, 0.0] };
+    let mut object = SmartObject::new(SmartSource::Embedded { file_name: "contents.pcraft".into(), bytes: Arc::new(bytes) }, placement, Some(pixels));
+    object.smart_filters.push(gaussian(1.0));
+    let mut doc = Document::new("instance", Size::new(32, 32), ColorMode::Rgb, SampleType::U8);
+    doc.layers.push(Layer::new("original", LayerContent::Smart(object)));
+
+    let read_item = |file: &PsdFile| {
+        let block = file.global_blocks.iter().find(|block| &block.key == b"FEid").unwrap();
+        FilterEffects::parse(&block.data).unwrap().items.remove(0)
+    };
+    let edge = |item: &craft_psd::filter_effects::FilterEffectsItem| {
+        let pixels = smart_map::unfiltered_from_item(item, photocraft_color::PixelFormat::RGBA8).unwrap();
+        [14, 15, 16, 17].map(|x| pixels.rgba(x, 16)[0])
+    };
+    let (file, mut imported) = round_trip(&doc, "psd");
+    let initial = read_item(&file);
+    let smooth = edge(&initial);
+    assert!(smooth[1] > 0.0 && smooth[2] < 1.0, "{smooth:?}");
+
+    smart_mut(&mut imported.layers[0]).interpolation = Some(Interpolation::Nearest);
+    let (mut resaved, _) = round_trip(&imported, "psd");
+    assert_eq!(edge(&read_item(&resaved)), [0.0, 0.0, 1.0, 1.0]);
+
+    // Add a parameter the typed Gaussian filter does not expose to the hard-edged PSD.
+    let mut placed = sold(&resaved, "original");
+    let fx = descriptor_mut(&mut placed.descriptor, "filterFX");
+    let Value::List(items) = &mut fx.items.iter_mut().find(|(id, _)| id.is("filterFXList")).unwrap().1 else {
+        panic!("expected a filter list");
+    };
+    let Value::Descriptor(item) = &mut items[0] else { panic!("expected a filter") };
+    descriptor_mut(item, "Fltr").items.push((Id::Str(b"futureGaussianSetting".to_vec()), Value::Integer(42)));
+    let spec = smart_map::PlacedSpec {
+        idnt: &placed.idnt,
+        placed: &placed.placed,
+        transform: placement,
+        perspective: None,
+        size: (8.0, 8.0),
+        dpi: 72.0,
+        warp: None,
+        filter_fx: Some(fx.clone()),
+    };
+    let block = resaved.layers_mut()[0].blocks.iter_mut().find(|block| &block.key == b"SoLd").unwrap();
+    block.data = smart_map::sold_bytes(Some(&placed.descriptor), &spec, &mut Vec::new());
+
+    let mut imported = import("psd", &resaved.to_bytes().unwrap()).unwrap().document;
+    assert_eq!(smart(&imported, "original").interpolation, None);
+    let (untouched, _) = round_trip(&imported, "psd");
+    assert_eq!(read_item(&untouched), read_item(&resaved), "the original PSD cache is retained without a selection");
+    smart_mut(&mut imported.layers[0]).interpolation = Some(Interpolation::Bicubic);
+    let native = photocraft_format::save_to_bytes(&imported, &Default::default()).unwrap();
+    let reopened = photocraft_format::load_from_bytes(&native).unwrap();
+    let (bicubic, _) = round_trip(&reopened, "psd");
+    assert_eq!(edge(&read_item(&bicubic)), smooth, "explicit Bicubic rebuilds a Nearest cache after reopening the native file");
+    assert_eq!(
+        sold(&bicubic, "original").descriptor.get("filterFX"),
+        spec.filter_fx.as_ref().map(|fx| Value::Descriptor(fx.clone())).as_ref(),
+        "the original filter descriptor survives the cache rebuild"
+    );
+
+    let mut missing = file;
+    missing.global_blocks.retain(|block| !matches!(&block.key, b"lnk2" | b"lnk3" | b"lnkD" | b"lnkE"));
+    let mut imported = import("psd", &missing.to_bytes().unwrap()).unwrap().document;
+    smart_mut(&mut imported.layers[0]).interpolation = Some(Interpolation::Nearest);
+    let (resaved, _) = round_trip(&imported, "psd");
+    assert_eq!(read_item(&resaved), initial, "a missing embedded source retains the stored cache");
+}
+
 /// Depth changes rebuild both the original and re-keyed cache; same-depth missing sources keep their bytes.
 #[test]
 fn shared_filter_caches_follow_export_depth_without_rebuilding_same_depth_items() {
