@@ -10,7 +10,7 @@
 //! result through the selection like the other Image › Adjustments commands.
 
 use photocraft_algo::hdr::ToneMethod;
-use photocraft_algo::tone::{self, HdrToning, MatchColor, ShadowsHighlights};
+use photocraft_algo::tone::{self, HdrCurvePoint, HdrToning, MatchColor, ShadowsHighlights};
 use photocraft_doc::adjust::{LutFormat, LutSource};
 use photocraft_doc::{Adjustment, Document, Layer, LayerContent, Rect};
 use photocraft_raster::{Surface, to_rgba};
@@ -914,10 +914,18 @@ fn match_color(s: &mut Session, p: &Value) -> Result<Value> {
 
 fn hdr_toning(s: &mut Session, p: &Value) -> Result<Value> {
     let d = HdrToning::default();
-    let curve: Vec<(f32, f32)> = p
+    // HDR Toning's separate 0–255 curve parameter retains its existing straight-line interpolation.
+    let curve = p
         .get("curve")
         .and_then(Value::as_array)
-        .map(|a| a.iter().filter_map(|v| Some((v.get(0)?.as_f64()? as f32 / 255.0, v.get(1)?.as_f64()? as f32 / 255.0))).collect())
+        .map(|points| {
+            points
+                .iter()
+                .filter_map(|point| {
+                    Some(HdrCurvePoint { input: point.get(0)?.as_f64()? as f32 / 255.0, output: point.get(1)?.as_f64()? as f32 / 255.0, corner: true })
+                })
+                .collect()
+        })
         .unwrap_or_default();
     let h = HdrToning {
         radius: num(p, "radius", d.radius).clamp(1.0, 500.0),
