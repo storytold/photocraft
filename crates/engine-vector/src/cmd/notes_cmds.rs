@@ -281,7 +281,7 @@ pub fn specs() -> Vec<CommandSpec> {
             label: "Delete Note",
             menu: &[],
             shortcut: None,
-            params: r##"{"index":n}|{"all":true}"##,
+            params: r##"{"index":n?,"all":bool=false} (pass an index or set all to true to delete every note)"##,
             enabled: has_notes,
             run: delete,
             journal: true,
@@ -345,6 +345,13 @@ mod tests {
         let before = s.active().unwrap().history.past_len();
         assert_eq!(s.execute("notes.set", json!({"index": 0, "text": "fixed"})).unwrap()["changed"], false);
         assert_eq!(s.active().unwrap().history.past_len(), before);
+        for (params, key) in [(json!({"index": 1, "noteIndex": 0}), "noteIndex"), (json!({"all": true, "allNotes": false}), "allNotes")] {
+            let err = s.execute("notes.delete", params).unwrap_err().to_string();
+            assert!(err.contains(&format!("unknown parameter `{key}`")), "{err}");
+            let active = s.active().unwrap();
+            assert_eq!(active.doc.notes, d.notes);
+            assert_eq!(active.history.past_len(), before);
+        }
         s.execute("notes.delete", json!({"index": 1})).unwrap();
         assert_eq!(s.execute("notes.list", json!({})).unwrap()["notes"].as_array().unwrap().len(), 1);
         assert!(s.undo());
