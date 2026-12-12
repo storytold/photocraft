@@ -12,11 +12,63 @@ pub const MAX_PARAMS: usize = 64;
 /// Largest neighbourhood (`overlap`) a plug-in may ask for, in pixels.
 pub const MAX_OVERLAP: u32 = 256;
 
-/// What a plug-in is. ABI v1 has filters only.
+/// What a plug-in declares. The ABI v1 runtime executes filters only.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub enum Kind {
     Filter,
+    Document,
+}
+
+/// Operations declared by a whole-document plug-in.
+#[derive(Clone, Debug, Default, PartialEq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase", deny_unknown_fields)]
+pub struct DocumentSpec {
+    /// Width and height multipliers relative to the source document.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub resize: Option<ResizeSpec>,
+    /// Choice parameter whose positive numeric label supplies both resize multipliers.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub scale_parameter: Option<String>,
+    /// Optional tool that processes a rendered copy of the document.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub external_tool: Option<ExternalToolSpec>,
+    /// Optional result layer name with placeholders for the selected parameter values.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub layer_name: Option<String>,
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct ResizeSpec {
+    pub width: f64,
+    pub height: f64,
+}
+
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase", deny_unknown_fields)]
+pub struct ExternalToolSpec {
+    /// Executable or interpreter to launch.
+    pub program: String,
+    /// Argument templates passed as individual arguments.
+    pub args: Vec<String>,
+    /// Paths the tool needs before it can run.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub requires: Vec<String>,
+    /// A choice label can stand for a scalar, several arguments, or named values.
+    #[serde(default, skip_serializing_if = "Map::is_empty")]
+    pub bindings: Map<String, Value>,
+    #[serde(default)]
+    pub progress: ToolProgress,
+}
+
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "kebab-case")]
+pub enum ToolProgress {
+    #[default]
+    None,
+    Percent,
+    SdCli,
 }
 
 /// Which pixels a filter is given.
@@ -125,6 +177,8 @@ pub struct Manifest {
     pub overlap: u32,
     #[serde(default)]
     pub area: Area,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub document: Option<DocumentSpec>,
 }
 
 impl Manifest {
@@ -155,6 +209,33 @@ impl Manifest {
         if self.overlap > MAX_OVERLAP {
             return Err(Error::Manifest(format!("`overlap` {} exceeds {MAX_OVERLAP}", self.overlap)));
         }
+        match (self.kind, &self.document) {
+            (Kind::Document, Some(document)) if document.resize.is_some() || document.scale_parameter.is_some() || document.external_tool.is_some() => {
+                if let Some(parameter) = &document.scale_parameter {
+                    let numeric_choices = self.params.iter().any(|(name, spec)| {
+                        name == parameter && matches!(spec, ParamSpec::Choice { options, .. } if options.iter().all(|option| document_scale(option).is_some()))
+                    });
+                    if document.resize.is_some() || !numeric_choices {
+                        return Err(Error::Manifest("scaleParameter requires a choice of positive multipliers and replaces resize".into()));
+                    }
+                }
+                if document.resize.is_some_and(|size| ![size.width, size.height].into_iter().all(positive_factor)) {
+                    return Err(Error::Manifest("resize factors must be finite and positive".into()));
+                }
+                if let Some(tool) = &document.external_tool
+                    && (tool.program.trim().is_empty()
+                        || tool.program.contains('\0')
+                        || tool.args.iter().any(|arg| arg.contains('\0'))
+                        || !["{input}", "{output}"].iter().all(|placeholder| tool.args.iter().any(|arg| arg.contains(placeholder))))
+                {
+                    return Err(Error::Manifest("externalTool requires a program and arguments containing {input} and {output}".into()));
+                }
+                self.validate_document_templates(document)?;
+            }
+            (Kind::Document, _) => return Err(Error::Manifest("document plug-ins must declare resize or externalTool".into())),
+            (Kind::Filter, Some(_)) => return Err(Error::Manifest("document operations require kind \"document\"".into())),
+            (Kind::Filter, None) => {}
+        }
         for (k, spec) in &self.params {
             if !valid_key(k) {
                 return Err(Error::Manifest(format!("invalid parameter name {k:?}")));
@@ -178,8 +259,58 @@ impl Manifest {
         Ok(())
     }
 
-    /// The parameter notation the command registry and the generated dialogs use
-    /// (`{"amount":0..100=50,"mode":"a|b","mono":bool=false}`).
+    fn validate_document_templates(&self, document: &DocumentSpec) -> Result<()> {
+        if let Some(name) = &document.layer_name {
+            if name.trim().is_empty() || name.chars().any(char::is_control) {
+                return Err(Error::Manifest("layerName must be a non-empty printable name".into()));
+            }
+            validate_template("layerName", name, |key, _| self.params.iter().any(|(param, _)| param == key))?;
+        }
+        let Some(tool) = &document.external_tool else { return Ok(()) };
+        for (param, choices) in &tool.bindings {
+            let choices = choices.as_object().ok_or_else(|| Error::Manifest(format!("externalTool.bindings.{param} must be an object")))?;
+            for (option, binding) in choices {
+                if let Some(scales) = binding.get("scales")
+                    && !scales.as_array().is_some_and(|values| values.iter().all(|value| value.as_f64().is_some_and(positive_factor)))
+                {
+                    return Err(Error::Manifest(format!("externalTool.bindings.{param}.{option}.scales must be an array of finite positive numbers")));
+                }
+            }
+        }
+        for (field, templates) in [("externalTool.args", &tool.args), ("externalTool.requires", &tool.requires)] {
+            for template in templates {
+                if field == "externalTool.requires" && template.trim().is_empty() {
+                    return Err(Error::Manifest(format!("{field} contains an empty path")));
+                }
+                validate_template(field, template, |key, whole| {
+                    if matches!(key, "input" | "output" | "command_dir" | "filter_dir") {
+                        return true;
+                    }
+                    let (name, member) = key.split_once('.').map_or((key, None), |(name, member)| (name, Some(member)));
+                    self.params.iter().find(|(param, _)| param == name).is_some_and(|(_, spec)| {
+                        let choices = tool.bindings.get(name).and_then(Value::as_object);
+                        let valid_binding = |binding: Option<&Value>| match (binding, member) {
+                            (None, None) => true,
+                            (Some(binding), Some(member)) => binding.get(member).is_some_and(is_template_scalar),
+                            (Some(binding), None) => {
+                                let value = binding.get("value").unwrap_or(binding);
+                                is_template_scalar(value)
+                                    || (field == "externalTool.args" && whole && binding.as_array().is_some_and(|args| args.iter().all(is_template_scalar)))
+                            }
+                            (None, Some(_)) => false,
+                        };
+                        match spec {
+                            ParamSpec::Choice { options, .. } => options.iter().all(|option| valid_binding(choices.and_then(|map| map.get(option)))),
+                            _ => member.is_none() && choices.is_none_or(|map| map.values().all(|binding| valid_binding(Some(binding)))),
+                        }
+                    })
+                })?;
+            }
+        }
+        Ok(())
+    }
+
+    /// Parameter notation used by the command registry and generated dialogs.
     pub fn params_notation(&self) -> String {
         let parts: Vec<String> = self
             .params
@@ -301,6 +432,52 @@ impl Manifest {
             let x = (v / k).max(min).min(max);
             params.insert(key.to_string(), if int { json!(x.round().max(min).min(max) as i64) } else { json!(x) });
         }
+    }
+}
+
+/// A positive scale from a choice label such as `2` or `2x`.
+pub fn document_scale(label: &str) -> Option<f64> {
+    label.strip_suffix('x').unwrap_or(label).parse::<f64>().ok().filter(|value| positive_factor(*value))
+}
+
+fn positive_factor(value: f64) -> bool {
+    value.is_finite() && value > 0.0
+}
+
+fn is_template_scalar(value: &Value) -> bool {
+    value.is_string() || value.is_number() || value.is_boolean()
+}
+
+fn validate_template(field: &str, template: &str, mut accepts: impl FnMut(&str, bool) -> bool) -> Result<()> {
+    expand_document_template(template, |key, whole| accepts(key, whole).then(String::new))
+        .map(|_| ())
+        .map_err(|error| Error::Manifest(format!("{field}: {error}")))
+}
+
+/// Expand document template placeholders using the caller's variable scope.
+pub fn expand_document_template(template: &str, mut resolve: impl FnMut(&str, bool) -> Option<String>) -> std::result::Result<String, String> {
+    let mut result = String::new();
+    let mut rest = template;
+    loop {
+        let Some((prefix, placeholder)) = rest.split_once('{') else {
+            if rest.contains(['}', '\0']) {
+                return Err("Unexpected closing brace or null in template".into());
+            }
+            result.push_str(rest);
+            return Ok(result);
+        };
+        if prefix.contains(['}', '\0']) {
+            return Err("Unexpected closing brace or null in template".into());
+        }
+        let (key, tail) = placeholder.split_once('}').ok_or("Unclosed template placeholder")?;
+        if key.is_empty() || key.contains(['{', '\0']) {
+            return Err(format!("Invalid template placeholder {{{key}}}"));
+        }
+        let whole = rest.len() == template.len() && prefix.is_empty() && tail.is_empty();
+        let value = resolve(key, whole).ok_or_else(|| format!("Invalid template placeholder {{{key}}}"))?;
+        result.push_str(prefix);
+        result.push_str(&value);
+        rest = tail;
     }
 }
 
@@ -552,6 +729,69 @@ mod tests {
     }
 
     #[test]
+    fn document_declaration_preserves_resize_and_tool_settings() {
+        let declaration = json!({
+            "id": "org.example.upscale",
+            "name": "Upscale",
+            "kind": "document",
+            "params": {"model": {"type": "choice", "options": ["Standard"], "default": "Standard"}},
+            "document": {
+                "resize": {"width": 2, "height": 3},
+                "externalTool": {
+                    "program": "python",
+                    "args": ["upscale.py", "{input}", "{output}", "{model.path}"],
+                    "bindings": {"model": {"Standard": {"path": "models/standard"}}},
+                    "progress": "percent"
+                }
+            }
+        });
+        let manifest = Manifest::parse(declaration.to_string().as_bytes()).unwrap();
+        assert_eq!(manifest.kind, Kind::Document);
+        assert_eq!(manifest.resolve_params(&Value::Null).unwrap()["model"], "Standard");
+        let serialized = serde_json::to_vec(&manifest).unwrap();
+        assert_eq!(Manifest::parse(&serialized).unwrap(), manifest);
+    }
+
+    #[test]
+    fn document_scale_is_a_positive_choice_parameter() {
+        let data = r#"{
+            "id":"example.scale","name":"Resize","kind":"document",
+            "params":{"scale":{"type":"choice","options":["2x","3x"]}},
+            "document":{"scaleParameter":"scale"}
+        }"#;
+        let manifest = Manifest::parse(data.as_bytes()).unwrap();
+        let selected = manifest.resolve_params(&json!({"scale":"3x"})).unwrap();
+        assert_eq!(selected["scale"].as_str().and_then(document_scale), Some(3.0));
+        assert!(Manifest::parse(data.replace("3x", "0x").as_bytes()).is_err());
+    }
+
+    #[test]
+    fn rejects_invalid_document_templates_and_scale_restrictions() {
+        let manifest = json!({
+            "id":"example.tool","name":"Tool","kind":"document",
+            "params":{"model":{"type":"choice","options":["A"]}},
+            "document":{"layerName":"Cutout {model}","externalTool":{
+                "program":"python","args":["{input}","{output}","{model.path}"],
+                "requires":["{command_dir}/{model.path}"],
+                "bindings":{"model":{"A":{"path":"model.pth","scales":[2,4]}}}
+            }}
+        });
+        assert!(Manifest::parse(manifest.to_string().as_bytes()).is_ok());
+        for (path, invalid) in [
+            ("/document/externalTool/bindings/model/A/scales", json!("2,4")),
+            ("/document/externalTool/bindings/model/A/scales", json!([2, "4"])),
+            ("/document/externalTool/bindings/model/A/scales", json!([0])),
+            ("/document/layerName", json!("{command_dir}")),
+            ("/document/externalTool/args/2", json!("{model.unknown}")),
+            ("/document/externalTool/requires/0", json!("{command_dir")),
+        ] {
+            let mut malformed = manifest.clone();
+            *malformed.pointer_mut(path).unwrap() = invalid;
+            assert!(Manifest::parse(malformed.to_string().as_bytes()).is_err(), "{path}");
+        }
+    }
+
+    #[test]
     fn rejects_bad_manifests() {
         for bad in [
             "",
@@ -561,6 +801,9 @@ mod tests {
             r#"{"id":"a b","name":"x","kind":"filter"}"#,
             r#"{"id":"a","name":"","kind":"filter"}"#,
             r#"{"id":"a","name":"x","kind":"panel"}"#,
+            r#"{"id":"a","name":"x","kind":"document"}"#,
+            r#"{"id":"a","name":"x","kind":"document","document":{"resize":{"width":0,"height":2}}}"#,
+            r#"{"id":"a","name":"x","kind":"document","document":{"externalTool":{"program":"tool","args":["{input}"]}}}"#,
             r#"{"id":"a","name":"x"}"#,
             r#"{"id":"a","name":"x","kind":"filter","overlap":100000}"#,
             r#"{"id":"a","name":"x","kind":"filter","params":{"r":{"type":"number","min":5,"max":1,"default":1}}}"#,
