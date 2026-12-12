@@ -111,9 +111,83 @@ fn flip_and_rotate_turn_every_selected_layer_around_the_shared_box() {
     assert_eq!(bounds_of(&s, a), Rect::new(60, 60, 80, 70));
     assert_eq!(bounds_of(&s, b), Rect::new(10, 10, 30, 30));
     s.execute("edit.undo", json!({})).unwrap();
+    let before = s.active().unwrap().doc.clone();
+    let past = s.active().unwrap().history.past_len();
+    let err = s.execute("edit.transform.flipVertical", json!({"layre": a.0})).unwrap_err().to_string();
+    assert!(err.contains("unknown parameter `layre`"), "{err}");
+    assert!(s.active().unwrap().doc == before);
+    assert_eq!(s.active().unwrap().history.past_len(), past);
     // A named layer still turns alone, around its own box.
     s.execute("edit.transform.flipVertical", json!({"layer": a.0})).unwrap();
     assert_eq!((bounds_of(&s, a), bounds_of(&s, b)), (Rect::new(10, 10, 30, 20), Rect::new(60, 50, 80, 70)));
+}
+
+#[test]
+fn a_transform_preset_targets_the_named_vector_mask_and_its_own_pivot() {
+    use photocraft_doc::{Path, Subpath, VectorMask};
+
+    let (mut s, named, active) = two_layers();
+    let unmasked = s.execute("layer.new.layer", json!({})).unwrap()["layer"].as_u64().unwrap();
+    s.execute("layer.select", json!({"layer": active.0})).unwrap();
+    let named_path = Path::new(vec![Subpath::polygon(&[(10.0, 20.0), (35.0, 25.0), (20.0, 40.0)])]);
+    let active_path = Path::new(vec![Subpath::polygon(&[(60.0, 61.0), (79.0, 63.0), (65.0, 70.0)])]);
+    s.edit("Vector masks", |doc, _| {
+        let layer = doc.layer_mut(named).unwrap();
+        layer.name = "Named mask".into();
+        layer.vector_mask = Some(VectorMask::new(named_path.clone()));
+        doc.layer_mut(active).unwrap().vector_mask = Some(VectorMask::new(active_path));
+        Ok(())
+    })
+    .unwrap();
+    let before = s.active().unwrap().doc.clone();
+    let past = s.active().unwrap().history.past_len();
+
+    s.execute("edit.transform.flipHorizontal", json!({"layer": "Named mask", "target": "vectorMask"})).unwrap();
+    let st = s.active().unwrap();
+    assert_eq!(st.active_layer, Some(active));
+    assert_eq!(st.doc.layer(active), before.layer(active));
+    let after = &st.doc.layer(named).unwrap().vector_mask.as_ref().unwrap().path;
+    assert_eq!(*after, named_path.transform(&photocraft_geom::Affine { m: [-1.0, 0.0, 0.0, 1.0, 45.0, 0.0] }));
+    assert_eq!(st.history.past_len(), past + 1);
+
+    let flipped = st.doc.clone();
+    let err = s.execute("edit.transform.flipHorizontal", json!({"layer": unmasked, "target": "vectorMask"})).unwrap_err().to_string();
+    assert!(err.contains("has no vector mask"), "{err}");
+    assert!(s.active().unwrap().doc == flipped);
+    assert_eq!(s.active().unwrap().history.past_len(), past + 1);
+}
+
+#[test]
+fn a_transform_preset_flips_only_the_named_unlinked_raster_mask() {
+    use photocraft_doc::LayerMask;
+
+    let (mut s, named, active) = two_layers();
+    let mut named_mask = LayerMask::hide_all();
+    named_mask.linked = false;
+    named_mask.surface.fill_rect(Rect::new(10, 10, 30, 20), &[1.0]);
+    named_mask.surface.fill_rect(Rect::new(12, 12, 15, 16), &[0.0]);
+    let mut active_mask = LayerMask::hide_all();
+    active_mask.linked = false;
+    active_mask.surface.fill_rect(Rect::new(60, 50, 80, 70), &[1.0]);
+    s.edit("Raster masks", |doc, _| {
+        doc.layer_mut(named).unwrap().mask = Some(named_mask);
+        doc.layer_mut(active).unwrap().mask = Some(active_mask);
+        Ok(())
+    })
+    .unwrap();
+    let before = s.active().unwrap().doc.clone();
+    let past = s.active().unwrap().history.past_len();
+
+    s.execute("edit.transform.flipHorizontal", json!({"layer": named.0, "target": "mask"})).unwrap();
+    let st = s.active().unwrap();
+    assert_eq!(st.active_layer, Some(active));
+    assert_eq!(st.doc.layer(active), before.layer(active));
+    let layer = st.doc.layer(named).unwrap();
+    assert_eq!(layer.surface(), before.layer(named).unwrap().surface());
+    let mask = &layer.mask.as_ref().unwrap().surface;
+    assert_eq!(mask.content_bounds(), Rect::new(10, 10, 30, 20));
+    assert_eq!((mask.sample_channel(13, 13, 0), mask.sample_channel(26, 13, 0)), (1.0, 0.0));
+    assert_eq!(st.history.past_len(), past + 1);
 }
 
 #[test]
