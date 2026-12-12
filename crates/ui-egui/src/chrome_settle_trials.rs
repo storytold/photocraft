@@ -477,3 +477,73 @@ fn an_opacity_change_replays_the_align_bar() {
     h.run_steps(1);
     assert!(views_ran(&h, "align_bar::BarKey") > 0, "three selected layers enable the distribute actions and run the bar");
 }
+
+/// The runs of the title bar and of the menu bar in it in each of the next `steps` frames, summed.
+fn title_runs_over(h: &mut H, steps: usize) -> usize {
+    ran_over(h, steps, |h| slot_views(h, ShellSlot::Title).0 + views_ran(h, "menu::bar::BarProps<"))
+}
+
+/// A click at `at` as a hand makes it (hover, press, release, over separate frames), and the title bar's runs in its
+/// frames, summed.
+fn click_counting_title_runs(h: &mut H, at: egui::Pos2) -> usize {
+    h.event(Event::PointerMoved(at));
+    let mut runs = title_runs_over(h, 1);
+    for pressed in [true, false] {
+        h.event(Event::PointerButton { pos: at, button: egui::PointerButton::Primary, pressed, modifiers: Modifiers::NONE });
+        runs += title_runs_over(h, 1);
+    }
+    runs + title_runs_over(h, 3)
+}
+
+/// A tool switch, a layer click and one step of an opacity scrub run none of the panels that show a library (Color,
+/// Swatches, Gradients, Patterns) and no title bar with its menus closed: none of them shows the tool, the active
+/// layer or what a command changed in the document. Before, each of these ran them all. What each shows still runs
+/// it: the colours or the library for a panel, the unsaved mark for the title bar.
+#[test]
+fn a_tool_switch_a_layer_click_and_an_opacity_step_replay_the_library_panels_and_the_title_bar() {
+    use photocraft_engine::presets::PresetsExt;
+    let mut h = harness();
+    for name in ["A", "B"] {
+        h.state_mut().run("layer.new.layer", json!({"name": name})).unwrap();
+    }
+    // The Brush tool's first showing in a session stores the brush picker's view in the preferences, which runs every
+    // region once; the trials measure the switches after it.
+    for key in [Key::B, Key::V] {
+        h.key_press(key);
+        h.run_steps(4);
+    }
+    let ctx = h.ctx.clone();
+    let tools = [(Key::B, crate::state::Tool::Brush), (Key::V, crate::state::Tool::Move)];
+    for (at, panel) in ["color", "swatches", "gradients", "patterns"].into_iter().enumerate() {
+        crate::panel_docking::show_panel(h.state_mut(), panel, Some(true)).unwrap();
+        h.run_steps(6);
+        let _ = crate::panels::region_versions::take_panel_runs();
+
+        let (key, tool) = tools[at % 2];
+        h.key_press(key);
+        let mut title = title_runs_over(&mut h, 4);
+        assert_eq!(h.state().ui.tool, tool, "{panel}: the key switched the tool");
+        let row = crate::layers_panel_nodes::name_point(&h, ["A", "B"][at % 2]);
+        title += click_counting_title_runs(&mut h, row);
+        let params = json!({"command": "layer.setProps", "params": {"opacity": 0.9 - 0.1 * at as f64}});
+        let (request, _reply) = crate::control::ControlRequest::new("engine.execute", params);
+        let _ = crate::control::handle(h.state_mut(), &ctx, &request);
+        title += title_runs_over(&mut h, 2);
+        let ran = crate::panels::region_versions::take_panel_runs();
+        assert!(!ran.iter().any(|id| id == panel), "{panel}: the panel replays through the tool switch, the click and the step: {ran:?}");
+        assert!(ran.iter().any(|id| id == "layers"), "{panel}: the Layers panel shows the click and runs: {ran:?}");
+        assert_eq!(title, 0, "{panel}: the title bar and its menu bar replay");
+
+        if panel == "color" {
+            h.state_mut().session.tools.foreground = [0.2, 0.4, 0.6, 1.0];
+        } else {
+            h.state_mut().session.presets_mut().edit(|_| ());
+        }
+        h.run_steps(2);
+        let ran = crate::panels::region_versions::take_panel_runs();
+        assert!(ran.iter().any(|id| id == panel), "{panel}: a change of what it shows runs the panel: {ran:?}");
+    }
+    let st = h.state_mut().session.active_mut().unwrap();
+    st.saved_revision = st.revision;
+    assert!(title_runs_over(&mut h, 2) > 0, "the document saved: the title bar drops the unsaved mark");
+}
