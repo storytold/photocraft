@@ -190,6 +190,10 @@ fn execute_command(app: &mut PhotocraftApp, ctx: &egui::Context, req: &ControlRe
             "ok": false, "error": "command is unavailable while a modal dialog is open", "errorCode": "command_disabled", "reason": reason,
         }));
     }
+    // Keep Snap To setters independent of the menu rows' current availability.
+    if req.method == "ui.menu.invoke" && id.starts_with("view.snapTo.") && crate::view_cmds::is_enabled(app, id) == Some(false) {
+        return err(format!("{id} is not available now"));
+    }
     if req.method == "ui.menu.invoke" && id == "view.zoomOut" && crate::menus::zoom_out_at_minimum(app) {
         return control_error(EngineError::Automation {
             code: AutomationErrorCode::CommandDisabled,
