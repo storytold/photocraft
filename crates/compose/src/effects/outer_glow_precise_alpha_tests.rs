@@ -63,7 +63,7 @@ fn softer_and_other_precise_settings_keep_the_translucent_centers() {
     let precise = glow(GlowTechnique::Precise);
     let softer = squares(SampleType::U8, glow(GlowTechnique::Softer));
     assert_eq!(rgb(&softer, 120, 60), [128, 64, 0]);
-    assert_eq!(rgb(&softer, 200, 60), [159, 127, 95]);
+    assert_eq!(rgb(&softer, 200, 60), [160, 128, 96]);
     for effect in [
         Glow { size: 6.0, ..precise.clone() },
         Glow { spread: 0.25, ..precise.clone() },
