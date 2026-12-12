@@ -1,10 +1,14 @@
 //! Streamed native allocation controls; fixtures never allocate a whole source image.
 use super::*;
-use craft_xcf::samples::{SampleOrder, SourceDrawable, SourcePrecision, SourceTile, Transfer};
+use craft_xcf::samples::{SampleOrder, SourceDrawable, SourcePrecision, SourceTile, TileOrigin, Transfer};
 
 /// Direct, specification-framed solid RLE runs. Only the small pointer table and
 /// compressed records are stored, including for the opt-in 8192-square case.
 pub(super) fn solid_fixture(width: u32, height: u32, samples: &[u8], layers: usize) -> Vec<u8> {
+    level_fixture(width, height, samples, layers, TileOrigin::Stored)
+}
+
+fn level_fixture(width: u32, height: u32, samples: &[u8], layers: usize, origin: TileOrigin) -> Vec<u8> {
     assert!(matches!(samples.len(), 3 | 4));
     let mut w = W::new(26);
     for word in [width, height, 0, 150] {
@@ -38,6 +42,10 @@ pub(super) fn solid_fixture(width: u32, height: u32, samples: &[u8], layers: usi
         w.patch(level, at);
         w.u32(width);
         w.u32(height);
+        if origin == TileOrigin::SynthesizedZero {
+            w.ptr(0);
+            continue;
+        }
         let across = width.div_ceil(TILE) as usize;
         let down = height.div_ceil(TILE) as usize;
         let tiles: Vec<_> = (0..across * down).map(|_| w.slot()).collect();
@@ -60,6 +68,22 @@ pub(super) fn solid_fixture(width: u32, height: u32, samples: &[u8], layers: usi
         }
     }
     w.out
+}
+
+#[test]
+fn only_empty_levels_disclose_synthesized_zeros_even_when_stored_samples_are_zero() {
+    for samples in [&[0, 0, 0][..], &[0, 0, 0, 0][..]] {
+        let stored = open(&solid_fixture(65, 1, samples, 2)).unwrap();
+        let empty = open(&level_fixture(65, 1, samples, 2, TileOrigin::SynthesizedZero)).unwrap();
+        let notes = |imported: &ImportResult| imported.warnings.iter().filter(|warning| warning.contains("no stored tiles")).count();
+        assert_eq!(notes(&stored), 0);
+        assert_eq!(notes(&empty), 1);
+        assert_eq!(empty.document.layers.len(), stored.document.layers.len());
+        for (original, filled) in stored.document.layers.iter().zip(empty.document.layers.iter()) {
+            assert_eq!(filled.surface(), original.surface());
+            assert_eq!(pixel(filled, 64, 0)[3], if samples.len() == 3 { 1. } else { 0. });
+        }
+    }
 }
 
 #[test]
@@ -89,6 +113,7 @@ fn first_tile(data: &[u8]) -> SourceTile<'_> {
             transfer_is_assumed: false,
             sample_order: SampleOrder::BigEndian,
         },
+        origin: TileOrigin::Stored,
         data,
     }
 }

@@ -20,13 +20,13 @@ and document policies. A signature match also opens XCF files with a different e
 | Blend modes | the 2.10 set and the legacy set, mapped to Photoshop's (table below) |
 | Locks (alpha, content, position), colour tags | yes |
 | Precision | 8-bit and 16-bit integers retain their depth. 32-bit integers and 16-bit, 32-bit, and 64-bit floats open as 32-bit floats. |
-| Linear and perceptual encodings | PhotoCraft preserves usable assigned colorants while adapting the native ICC transfer curve for the stored samples |
+| Color encoding | PhotoCraft adapts the ICC transfer curve for recognized linear and perceptual encodings when the assigned colorants are usable. |
 | Colour profile (`icc-profile` parasite), resolution, guides, comment | yes |
 | Raw EXIF | Complete TIFF packets within the metadata allowance |
 | Grayscale, RGB | as such; indexed images open as RGB |
 | Extra channels, the saved selection | yes (alpha channels, the selection) |
 | Saved paths | Supported Bézier strokes open as editable named paths |
-| Text layers | Supported text configurations open as editable text with their saved appearance. Native typography applies after editing. Other text keeps its saved pixels. |
+| Text layers, including legacy files | Saved pixels only. Text cannot be edited as type. |
 | Vector and link layers | Their saved pixels |
 | Saved view | Supported layer, mask, channel, path, and sampler hints accompany the first native admission |
 | Compression | none, RLE, zlib |
@@ -44,10 +44,23 @@ blend settings keep the saved layer pixels. The
 report can retain the original source records for inspection within its storage limits. Floating
 selection attachment and item-set behavior remain outside the native mapping.
 
+For perceptual sample encoding, the reader supports 32-bit float samples with precision code
+675 in XCF version 12, as recorded in the [reader's fixture provenance](https://github.com/storytold/craft-libs/blob/be34168ef1bca7582d9bbc4e9161b4a77534ba8a/crates/xcf/PROVENANCE.md).
+Other unrecognized combinations of precision and version stop import with an error.
+
+When the transfer curve for a mask, alpha channel or selection is unknown, PhotoCraft uses the
+sample values directly as coverage and reports that assumption on open. The image color profile
+does not change those values. If an image level contains no stored tiles, PhotoCraft supplies
+zero samples and warns on open. Stored tiles whose samples happen to be zero do not trigger that warning.
+
 Open As accepts an explicit sample order for unmarked multi-byte XCF 4–11 files. PhotoCraft records
-the order used in the native document's conversion report. Text color blobs have a separate source
-encoding. Text that needs a float color with an unknown byte order keeps the saved raster, and the
-report can retain the original configuration for inspection. Portable numeric colors remain editable.
+the order used in the native document's conversion report.
+
+PhotoCraft keeps each available `gimp-text-layer` payload as opaque data in the conversion report,
+including duplicate records, with its byte offset in the uncompressed XCF. The report can retain
+up to 1 MiB per record and 8 MiB in total across text and effects, subject to the reader's scan
+limits and the report's attachment limit. A warning identifies incomplete retention. Saving as
+`.pcraft` preserves the report and the raster layer, including any changes painted over the text.
 
 ## Blend modes
 
@@ -107,7 +120,7 @@ channels, the colour map, parasites, limits and malformed input.
 The `gimp/` directory of [photocraft-corpus](https://github.com/storytold/photocraft-corpus) stores
 authored GIMP files from several releases, merged PNG oracles, and wrapped samples. Run
 `cargo xtask corpus --gimp` to fetch the 112 checksum-pinned assets into `corpus/gimp/`.
-`crates/io/tests/it/xcf_source_evidence.rs` verifies native text and path handling and effect inventory
+`crates/io/tests/it/xcf_source_evidence.rs` verifies saved text pixels and payloads, editable paths and effect inventory
 against the archived source. `crates/io/tests/it/xcf.rs` checks procedural layer samples and compares
 the PhotoCraft composite with GIMP's. Run both through `cargo xtask test-corpus -p io`.
 

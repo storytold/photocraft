@@ -33,6 +33,8 @@ fn one_masked_exposure_keeps_independent_opacity_coverage_and_source_provenance(
     assert_eq!(entry.disposition, ConversionDisposition::NativeApproximation);
     assert_eq!(entry.reason, ConversionReason::NativePolicy);
     assert!(!entry.attachments.is_empty());
+    assert!(entry.native_description.contains("transfer curve is unknown"));
+    assert!(imported.warnings.iter().any(|warning| warning.contains("effect mask's transfer curve is unknown")));
     let native = photocraft_format::save_to_bytes(&imported.document, &Default::default()).unwrap();
     let reopened = photocraft_format::load_from_bytes(&native).unwrap();
     assert_eq!(reopened.metadata.import_conversion, imported.document.metadata.import_conversion);
@@ -40,6 +42,23 @@ fn one_masked_exposure_keeps_independent_opacity_coverage_and_source_provenance(
     assert_eq!(again.smart_filters, smart.smart_filters);
     assert_eq!(again.filter_mask, smart.filter_mask);
     assert_eq!(again.cache, smart.cache);
+}
+
+#[test]
+fn synthesized_effect_mask_is_disclosed_separately_from_stored_coverage() {
+    let _scope = enter_import(allow);
+    let mut fixture = masked_exposure(Default::default());
+    // The fixture ends with a wide tile pointer, its terminator and eight U8 samples.
+    let first = fixture.bytes.len() - 3 * 8;
+    fixture.bytes[first..first + 8].fill(0);
+    let imported = crate::import("empty-mask.xcf", &fixture.bytes).unwrap();
+    let LayerContent::Smart(smart) = &imported.document.layers[0].content else { panic!("empty mask lost its native effect") };
+    let mask = smart.filter_mask.as_ref().unwrap();
+    assert_eq!(mask.surface.sample_channel(2, 0, 0), 0.);
+    let Some(ImportConversion::Report(report)) = imported.document.metadata.import_conversion.as_deref() else { panic!("mask evidence missing") };
+    let entry = report.entries.iter().find(|entry| entry.feature_code == "xcf.effect_mask").unwrap();
+    assert!(entry.native_description.contains("no stored tiles"));
+    assert!(imported.warnings.iter().any(|warning| warning.contains("effect mask had no stored tiles")));
 }
 
 #[test]
@@ -66,6 +85,7 @@ fn unknown_policy_invalid_mask_and_unproven_layouts_keep_original_raster() {
         assert!(report.entries.iter().all(|entry| entry.disposition != ConversionDisposition::NativeApproximation));
         assert!(report.entries.iter().any(|entry| entry.reason == reason));
         assert!(imported.warnings.iter().any(|warning| warning.contains("not applied")));
+        assert!(imported.warnings.iter().all(|warning| !warning.contains("used its sample values directly as coverage")));
     }
 }
 

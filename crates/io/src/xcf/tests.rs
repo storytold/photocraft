@@ -230,7 +230,7 @@ impl TestImage {
         let bytes = match self.precision {
             100 | 150 => 1,
             200 | 250 | 500 | 550 => 2,
-            300 | 350 | 600 | 650 => 4,
+            300 | 350 | 600 | 650 | 675 => 4,
             _ => 8,
         };
         for (layer, slot) in self.layers.iter().zip(layer_slots) {
@@ -535,6 +535,53 @@ fn indexed_images_use_the_colormap() {
 }
 
 #[test]
+fn mask_and_channel_coverage_ignore_the_image_curve_and_disclose_the_assumption_once() {
+    for precision in [100, 150] {
+        let mut image = TestImage::rgb8(1, 1);
+        image.precision = precision;
+        image.layers.push(TestLayer::rgba("Plain", 1, 1, vec![96, 96, 96, 96]));
+        let plain = open(&image.write()).unwrap();
+        let notes = |imported: &ImportResult| imported.warnings.iter().filter(|warning| warning.contains("directly as coverage")).count();
+        assert_eq!(notes(&plain), 0, "ordinary layer alpha has no separate transfer assumption");
+
+        image.layers[0].mask = Some(vec![96]);
+        let masked = open(&image.write()).unwrap();
+        assert_eq!(notes(&masked), 1);
+        let expected = pixel(&plain.document.layers[0], 0, 0)[3];
+        assert_eq!(masked.document.layers[0].mask.as_ref().unwrap().surface.sample_channel(0, 0, 0), expected);
+
+        image.channels.push(("Extra", vec![96], false));
+        image.channels.push(("Selection", vec![96], true));
+        let combined = open(&image.write()).unwrap();
+        assert_eq!(notes(&combined), 1);
+        assert_eq!(combined.document.channels[0].surface.sample_channel(0, 0, 0), expected);
+        assert_eq!(combined.document.selection.as_ref().unwrap().sample_channel(0, 0, 0), expected);
+        image.layers[0].mask = None;
+        assert_eq!(notes(&open(&image.write()).unwrap()), 1, "channels alone also need disclosure");
+    }
+}
+
+#[test]
+fn perceptual_float_support_does_not_silently_extend_to_unverified_versions() {
+    let mut image = TestImage::rgb8(1, 1);
+    // The original RGB and gray perceptual fixtures in craft-xcf's PROVENANCE.md
+    // establish this header for version 12. The synthetic pixel is our own.
+    image.version = 12;
+    image.precision = 675;
+    let color = [0.125f32, 0.375, 0.75, 1.0];
+    image.layers.push(TestLayer::rgba("Perceptual", 1, 1, color.into_iter().flat_map(f32::to_be_bytes).collect()));
+    let options = crate::ImportOptions { historical_xcf_order: crate::HistoricalXcfOrder::RequireExplicit, ..Default::default() };
+    let imported = crate::import_with_options("supported.xcf", &image.write(), &options).unwrap();
+    assert_eq!(imported.document.depth, SampleType::F32);
+    assert_eq!(pixel(&imported.document.layers[0], 0, 0), color);
+    for version in [11, 26] {
+        image.version = version;
+        let result = crate::import_with_options("unsupported.xcf", &image.write(), &options);
+        assert!(matches!(result, Err(IoError::Xcf(message)) if message.contains("precision")));
+    }
+}
+
+#[test]
 fn channels_become_alpha_channels_and_the_selection() {
     let mut img = TestImage::rgb8(4, 4);
     img.layers.push(TestLayer::rgba("L", 4, 4, rgba(4, 4, |_, _| [0, 0, 0, 255])));
@@ -710,7 +757,7 @@ fn linked_layers_open_cached_pixels_with_short_or_correct_property_lengths() {
 }
 
 #[test]
-fn a_link_record_conflicting_with_editable_text_keeps_the_saved_raster() {
+fn text_with_or_without_a_link_keeps_the_saved_raster_and_source() {
     let markup = br#"(text "Editable source") (font-size 12) (box-mode fixed) (box-width 16) (box-height 16)"#;
     for linked in [false, true] {
         let mut img = TestImage::rgb8(1, 1);
@@ -733,16 +780,14 @@ fn a_link_record_conflicting_with_editable_text_keeps_the_saved_raster() {
         img.layers.push(layer);
         let imported = open(&img.write()).unwrap();
         let layer = &imported.document.layers[0];
-        if linked {
-            assert!(matches!(layer.content, LayerContent::Raster(_)));
-            assert_eq!(layer.surface().unwrap().pixel(0, 0), [17. / 255., 31. / 255., 57. / 255., 1.]);
-            let Some(photocraft_doc::import_conversion::ImportConversion::Report(report)) = imported.document.metadata.import_conversion.as_deref() else {
-                panic!("retained link evidence")
-            };
-            assert!(report.attachments.iter().any(|attachment| attachment.bytes.as_slice() == markup));
-        } else {
-            assert!(matches!(layer.content, LayerContent::Text(_)));
-        }
+        assert!(matches!(layer.content, LayerContent::Raster(_)));
+        assert_eq!(layer.surface().unwrap().pixel(0, 0), [17. / 255., 31. / 255., 57. / 255., 1.]);
+        let Some(photocraft_doc::import_conversion::ImportConversion::Report(report)) = imported.document.metadata.import_conversion.as_deref() else {
+            panic!("retained text evidence")
+        };
+        assert!(report.attachments.iter().any(|attachment| attachment.bytes.as_slice() == markup));
+        assert_eq!(imported.warnings.iter().any(|message| message.contains("link layer")), linked);
+        assert!(imported.warnings.iter().any(|message| message.contains("without editable text")));
     }
 }
 
