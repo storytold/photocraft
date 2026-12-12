@@ -34,14 +34,24 @@ pub struct DocState {
     /// The channel views undo brings back, by the step they belong to: the ids of the history
     /// states New Channel or Calculations started from and made (#14683), and the view a step left when redo brings it back. View state, not history.
     pub(crate) undo_channel_views: Vec<(u64, u64, channel_cmds::ChannelView, Option<channel_cmds::ChannelView>)>,
-    /// The painting symmetry undo brings back, by the step it belongs to: the ids of the history
-    /// states Delete Path started from and made, when the path deleted was its source (#17384).
-    /// Tool state, not history.
-    pub(crate) undo_symmetry: Vec<(u64, u64, symmetry_cmds::PaintingSymmetry)>,
+    /// The painting symmetry of the history states a step that changed it started from or made:
+    /// Delete Path of the symmetry's source (#17384), New Symmetry Path and Transform Path of the
+    /// symmetry (#17381), a canvas or artboard edit that moved it, and an action's single state.
+    /// Undo, Redo and History panel jumps bring a reached state's back. Tool state, not history.
+    pub(crate) state_symmetry: Vec<symmetry_cmds::StateSymmetry>,
+    /// The history state the latest [`crate::Session::edit`] started from (the current one when it
+    /// coalesced or recorded no state), for [`symmetry_cmds::edit_moved`].
+    pub(crate) edit_from: Option<u64>,
     /// Select › Isolate Layers: the Layers panel lists only these layers (empty = off; view state).
     pub isolated_layers: Vec<LayerId>,
     /// Painting symmetry preset or sampled path (tool state, not document pixels).
     pub symmetry: Option<symmetry_cmds::PaintingSymmetry>,
+    /// The symmetry Symmetry Off last turned off, which Last Used Symmetry brings back (#17379).
+    /// Tool state, like `symmetry`.
+    pub last_symmetry: Option<symmetry_cmds::PaintingSymmetry>,
+    /// Hide Symmetry: the canvas leaves the axis out; strokes still mirror (#17380). View state, no
+    /// history; Last Used Symmetry shows the axis again.
+    pub symmetry_hidden: bool,
     /// Layers panel: layers whose effects list is collapsed under their row (the fx triangle;
     /// view state, not history). Effects lists start open.
     pub fx_collapsed: Vec<LayerId>,
@@ -55,6 +65,13 @@ pub struct DocState {
     /// pixel coordinates. Per-document view state: discarded when the document closes, never saved
     /// to `.pcraft` or PSD, and not a history step.
     pub color_samplers: Vec<[f64; 2]>,
+    /// Layer Mask Display Options (`channel.options {"channel":"mask"}`): this document's rubylith
+    /// colour and opacity, for all its layer masks. Not history: undo leaves it.
+    pub mask_overlay: photocraft_doc::MaskOverlay,
+    /// Whether the document holds [`Self::mask_overlay`] itself: its file had it, or a value was
+    /// confirmed in it or in another document since it opened. `Session::sync_mask_overlays` then
+    /// writes it into the document, so a save keeps it. Until then the document is left as opened.
+    pub mask_overlay_own: bool,
     /// History panel snapshots, oldest first (`history.newSnapshot`, #2966): the first (id 0) is
     /// the document as opened (unless History Options › Automatically Create First Snapshot is
     /// off). Kept for the session only, as in Photoshop: not history states,
@@ -142,11 +159,15 @@ impl DocState {
             alpha_visible: (0..doc.channels.len()).map(|i| photocraft_compose::multichannel::is_overprint_spot(&doc, i)).collect(),
             ..Default::default()
         };
+        let mask_overlay = doc.mask_overlay.unwrap_or_default();
+        let mask_overlay_own = doc.mask_overlay.is_some();
         let doc = Arc::new(doc);
         // Photoshop's first snapshot: the document as opened, named after it, so the History
         // panel's top row can always bring it back (#2966). It is also the History Brush's default
         // source (#12845).
         let first = history_cmds::Snapshot { id: 0, name: doc.name.clone(), doc: doc.clone(), layers: target };
+        // A document whose active symmetry path came with it mirrors across it from the start (#17376).
+        let symmetry = symmetry_cmds::active_in(&doc);
         Self {
             inputs: DocStateInputs { doc, active_layer, selected_layers: active_layer.into_iter().collect() },
             selected_cache: SelectedOrder::default(),
@@ -163,13 +184,18 @@ impl DocState {
             coalesce: None,
             channel_view,
             undo_channel_views: Vec::new(),
-            undo_symmetry: Vec::new(),
+            state_symmetry: Vec::new(),
+            edit_from: None,
             isolated_layers: Vec::new(),
-            symmetry: None,
+            symmetry,
+            last_symmetry: None,
+            symmetry_hidden: false,
             fx_collapsed: Vec::new(),
             show_only: None,
             floating: None,
             color_samplers: Vec::new(),
+            mask_overlay,
+            mask_overlay_own,
             snapshots: vec![first],
             snapshots_generation: next_snapshots_generation(),
             next_snapshot: 1,
@@ -409,6 +435,10 @@ pub struct ToolState {
     /// and the alternate pair used while targeting masks.
     /// Each association also records its RGB stand-in.
     pub cmyk_roles: CmykRoles,
+    /// The model values the current foreground (0) and background (1) were picked as, with their RGB: black keeps its
+    /// hue and saturation across a reopen of the picker while its RGB is unchanged (#19690), and a colour picked in a
+    /// Lab document keeps its L, a and b (#19720).
+    pub model_roles: [Option<RoleValues>; 2],
     /// The active document is in Quick Mask ([`ToolState::quick_mask`]).
     pub quick_mask_on: bool,
     /// The pair Quick Mask put aside, with its CMYK roles: the Quick Mask pair outside Quick
@@ -418,6 +448,18 @@ pub struct ToolState {
     /// or renaming those presets doesn't lower it, and is not saved to settings (#18228).
     pub sampled_brushes: u32,
 }
+
+/// The colour model a role's kept values ([`ToolState::model_roles`]) are in.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum RoleModel {
+    /// H 0..360, S and B 0..100.
+    Hsb,
+    /// L 0..100, a and b -128..127.
+    Lab,
+}
+
+/// A role's RGB, and the model and values it was picked as ([`ToolState::model_roles`]).
+pub type RoleValues = ([f32; 3], RoleModel, [f32; 3]);
 
 /// Native CMYK inks associated with each color role.
 pub type CmykRoles = [CmykPair; 2];
@@ -456,6 +498,18 @@ impl ToolState {
     /// Clear an association when its colour is explicitly replaced.
     pub fn clear_role_cmyk(&mut self, role: usize) {
         self.cmyk_roles[0][role] = None;
+    }
+
+    /// Store the `model` values the current foreground (0) or background (1) was picked as.
+    pub fn remember_role_model(&mut self, role: usize, model: RoleModel, values: [f32; 3]) {
+        let color = if role == 0 { self.foreground } else { self.background };
+        self.model_roles[role] = Some(([color[0], color[1], color[2]], model, values));
+    }
+
+    /// The model and values a role was picked as, only while its RGB still matches.
+    pub fn picked_role_model(&self, role: usize) -> Option<(RoleModel, [f32; 3])> {
+        let color = if role == 0 { self.foreground } else { self.background };
+        self.model_roles[role].filter(|(rgb, ..)| *rgb == [color[0], color[1], color[2]]).map(|(_, model, values)| (model, values))
     }
 
     /// Resolve an explicitly supplied RGB colour only when its native inks
@@ -520,13 +574,14 @@ impl ToolState {
         if self.mask_swatches_active() == was_mask_swatches {
             return;
         }
-        // In Quick Mask the pixel or mask pair is the one Quick Mask put aside.
+        // In Quick Mask the pixel or mask pair is the one Quick Mask put aside; the current pair stays, with its values.
         if self.quick_mask_on {
             let (pair, roles) = &mut self.quick_mask_aside;
             std::mem::swap(&mut self.other_colors, pair);
             std::mem::swap(&mut self.cmyk_roles[1], roles);
             return;
         }
+        self.model_roles = [None; 2];
         self.cmyk_roles.swap(0, 1);
         let [fg, bg] = std::mem::replace(&mut self.other_colors, [self.foreground, self.background]);
         self.foreground = fg;
@@ -542,6 +597,7 @@ impl ToolState {
             return false;
         }
         self.quick_mask_on = on;
+        self.model_roles = [None; 2];
         let (pair, roles) = &mut self.quick_mask_aside;
         std::mem::swap(&mut self.foreground, &mut pair[0]);
         std::mem::swap(&mut self.background, &mut pair[1]);
@@ -578,6 +634,7 @@ impl Default for ToolState {
             other_colors: Self::MASK_COLORS,
             cmyk_picks: Vec::new(),
             cmyk_roles: [[None; 2]; 2],
+            model_roles: [None; 2],
             quick_mask_on: false,
             quick_mask_aside: (Self::MASK_COLORS, [None; 2]),
             sampled_brushes: 0,
@@ -600,6 +657,15 @@ pub struct CopiedStyle {
     /// The colour mode it was copied in: Blend If's channel ranges and the channel restrictions
     /// only carry over to a document in the same mode.
     pub mode: photocraft_color::ColorMode,
+}
+
+/// Copy Shape Attributes (#18487): a shape layer's fill and stroke, each `None` when it had none (pasting that
+/// clears the target's), and the document patterns they refer to, which a paste into another document brings along.
+#[derive(Clone, Debug)]
+pub struct CopiedShapeAttributes {
+    pub fill: Option<photocraft_doc::Fill>,
+    pub stroke: Option<photocraft_doc::ShapeStroke>,
+    pub patterns: Vec<photocraft_doc::Pattern>,
 }
 
 /// The commands whose [`Session::precheck`] is complete: it accepts what `execute` does (Free
@@ -752,6 +818,32 @@ mod cmyk_same_rgb_diagnostic_tests {
 
         assert_eq!(s.tools.picked_role_cmyk(0), None);
         assert_eq!(s.tools.picked_role_cmyk(1), None);
+    }
+
+    #[test]
+    fn a_colour_picked_as_hsb_replaces_the_inks_it_was_picked_as() {
+        let mut s = crate::session();
+        s.execute("tools.setColors", json!({"foreground": "#000000", "foregroundCmyk": [0.0, 0.0, 0.0, 1.0]})).unwrap();
+        s.execute("tools.setColors", json!({"backgroundCmyk": [0.0, 0.0, 0.0, 1.0], "background": "#000000"})).unwrap();
+        s.execute("tools.setColors", json!({"foregroundHsb": [220.0, 100.0, 0.0], "backgroundLab": [0.0, 0.0, 0.0]})).unwrap();
+        assert_eq!(s.tools.picked_role_cmyk(0), None, "the HSB pick replaces the foreground's inks");
+        assert_eq!(s.tools.picked_role_cmyk(1), None, "the Lab pick replaces the background's inks");
+        assert!(s.tools.picked_role_model(0).is_some());
+    }
+
+    #[test]
+    fn a_mask_target_change_in_quick_mask_keeps_the_current_pairs_model() {
+        let mut s = crate::session();
+        // Each command syncs Quick Mask with the active document, so it is entered on one.
+        s.execute("file.new", json!({"width": 8, "height": 8})).unwrap();
+        s.execute("select.editInQuickMaskMode", json!({"on": true})).unwrap();
+        assert!(s.tools.quick_mask_on);
+        s.execute("tools.setColors", json!({"foreground": "#000000", "foregroundHsb": [220.0, 100.0, 0.0]})).unwrap();
+        let before = s.tools.picked_role_model(0);
+        assert!(before.is_some());
+        assert!(s.tools.target_mask(true));
+        assert_eq!(s.tools.foreground, [0.0, 0.0, 0.0, 1.0], "Quick Mask keeps the current pair");
+        assert_eq!(s.tools.picked_role_model(0), before, "and the model it was picked in");
     }
 
     #[test]

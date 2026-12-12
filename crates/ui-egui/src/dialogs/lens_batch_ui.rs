@@ -98,12 +98,14 @@ pub(crate) fn check(_app: &mut PhotocraftApp, result: &ParamResult) -> Result<()
 }
 
 /// Source Files as the command's `input`: the listed paths in list order, in both modes. What Use, the selection and
-/// [`derive`] keep is not sent.
+/// [`derive`] keep is not sent. A non-empty folder string, which only a recorded step can hold (the row stores a list),
+/// reaches the command as before.
 pub(crate) fn command_params(map: &mut Map<String, Value>) {
     map.remove(HAD_SOURCES);
     map.remove(lens_batch_sources::USE);
     map.remove(lens_batch_sources::SELECTED);
-    if !map.get(lens_batch_sources::INPUT).is_some_and(Value::is_array) {
+    let kept = map.get(lens_batch_sources::INPUT).is_some_and(|input| input.is_array() || input.as_str().is_some_and(|folder| !folder.is_empty()));
+    if !kept {
         map.insert(lens_batch_sources::INPUT.into(), json!([]));
     }
 }
