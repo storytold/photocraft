@@ -49,6 +49,16 @@ fn precise_outer_glow_attenuates_under_translucent_squares() {
 }
 
 #[test]
+fn precise_outer_glow_opacity_just_below_full_stays_close_to_full_opacity() {
+    let full = squares(SampleType::U8, glow(GlowTechnique::Precise));
+    let almost = squares(SampleType::U8, Glow { common: FxCommon::new(BlendMode::Normal, 0.99), ..glow(GlowTechnique::Precise) });
+    for x in [120, 200] {
+        let (a, b) = (rgb(&full, x, 60), rgb(&almost, x, 60));
+        assert!(a.iter().zip(b).all(|(a, b)| a.abs_diff(b) <= 3), "x={x}: {a:?} vs {b:?}");
+    }
+}
+
+#[test]
 fn precise_outer_glow_keeps_the_opaque_square_and_exterior_ramps() {
     let image = squares(SampleType::U8, glow(GlowTechnique::Precise));
     assert_eq!(rgb(&image, 40, 60), [255, 128, 0]);

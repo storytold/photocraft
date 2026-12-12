@@ -629,7 +629,6 @@ pub fn precise_outer_glow_alpha_distance_scale(g: &Glow, inner: bool) -> f32 {
         && g.noise == 0.0
         && matches!(g.paint, FxPaint::Color(_))
         && g.common.blend == BlendMode::Normal
-        && g.common.opacity == 1.0
     {
         // Fit the interior ramp to Photoshop's 11 and 25 blue-channel levels through the
         // 50% and 25% orange squares. The exterior ramp uses the original distances.
