@@ -106,7 +106,7 @@ fn fade_is_available_after_undoing_a_fade_that_followed_a_visibility_change() {
     assert!(s.is_enabled("edit.fade"), "still available after hiding another layer");
     s.execute("edit.fade", json!({"opacity": 40})).unwrap();
     s.execute("edit.undo", json!({})).unwrap();
-    assert_eq!(s.active().unwrap().history.entries().last().map(String::as_str), Some("Hide Layer"), "the Undo returned to the hide's row");
+    assert_eq!(s.active().unwrap().history.entries().last().map(String::as_str), Some("Layer Visibility"), "the Undo returned to the hide's row");
     assert!(s.is_enabled("edit.fade"), "Fade is available again after undoing the Fade");
     s.execute("edit.fade", json!({"opacity": 40})).unwrap();
     assert_eq!(s.active().unwrap().history.entries().iter().filter(|e| e.starts_with("Fade")).count(), 1);

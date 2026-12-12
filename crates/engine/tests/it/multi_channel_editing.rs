@@ -111,11 +111,11 @@ fn adjustments_filters_and_drawing_preserve_other_encoded_components() {
         subset(&mut s);
         let before = surface(&s);
         // Color Replacement refuses 32-bit RGB (#11923), the Art History Brush every depth
-        // but 8 bits (#12637), the Background Eraser 32 bits (#11912), as the reference
-        // application does.
+        // but 8 bits (#12637), the Background Eraser 32 bits (#11912) and a partial colour-channel
+        // target in RGB (#18096), as the reference application does.
         if (*cmd == "paint.colorReplacement" && mode == "rgb" && depth == 32)
             || (*cmd == "paint.artHistoryBrush" && depth != 8)
-            || (*cmd == "paint.backgroundEraser" && depth == 32)
+            || (*cmd == "paint.backgroundEraser" && (depth == 32 || mode == "rgb"))
         {
             assert!(s.execute(cmd, p.clone()).is_err(), "{mode} {depth} {cmd} is refused");
             assert_eq!(surface(&s), before, "{mode} {depth} {cmd}: nothing changed");
@@ -350,7 +350,9 @@ fn background_eraser_refuses_a_partial_channel_target_on_an_opaque_background() 
         let p = json!({"points":[[12,12]],"size":12,"hardness":1,"tolerance":100});
         assert!(photocraft_engine::eraser_cmds::live_background_eraser(&s, &p).is_err(), "preview depth {depth}");
         let err = s.execute("paint.backgroundEraser", p).unwrap_err().to_string();
-        assert!(err.contains("target channels do not cover the composite"), "depth {depth}: {err}");
+        // A 32-bit document is refused for its depth (#11912) before its target is looked at.
+        let expected = if depth == 32 { photocraft_engine::eraser_cmds::BACKGROUND_ERASER_32BIT_ERROR } else { "target channels do not cover the composite" };
+        assert!(err.contains(expected), "depth {depth}: {err}");
         assert!(before == surface(&s), "depth {depth}: nothing erased");
         assert_eq!(s.active().unwrap().history.past_len(), steps, "depth {depth}: no History step");
         assert_eq!(before.format(), surface(&s).format());
@@ -1067,7 +1069,8 @@ fn named_layers_resolve_identically_for_painting_and_component_restoration() {
 
 #[test]
 fn the_background_eraser_resolves_a_named_layer_on_the_composite() {
-    let mut s = setup("rgb", 32);
+    // A 32-bit document refuses the Background Eraser (#11912): it is checked at 16 bits.
+    let mut s = setup("rgb", 16);
     let id = s.active().unwrap().active_layer.unwrap();
     let name = s.active().unwrap().doc.layer(id).unwrap().name.clone();
     let before = surface(&s);
