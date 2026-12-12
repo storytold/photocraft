@@ -522,6 +522,19 @@ impl Writer<'_> {
         if layer.vector_mask.as_ref().is_some_and(|m| m.enabled) {
             self.warnings.layer(&layer.name, "vector masks are not saved to OpenRaster");
         }
+        // Nor these (#23399).
+        if layer.label != photocraft_doc::LabelColor::None {
+            self.warnings.layer(&layer.name, "colour labels are not saved to OpenRaster");
+        }
+        if layer.link_group.is_some() {
+            self.warnings.layer(&layer.name, "layer links are not saved to OpenRaster");
+        }
+        if layer.xmp.is_some() {
+            self.warnings.layer(&layer.name, "layer metadata (XMP) is not saved to OpenRaster");
+        }
+        if layer.video.is_some() {
+            self.warnings.layer(&layer.name, "video layers are saved to OpenRaster as their current frame");
+        }
         if layer.fill_opacity < 1.0 {
             if matches!(&layer.content, LayerContent::Group(_)) {
                 self.warnings.layer(&layer.name, "fill opacity was combined into the layer opacity");
@@ -690,6 +703,16 @@ fn document_warnings(doc: &Document, warnings: &mut Warnings) {
     }
     if doc.mode == ColorMode::Grayscale {
         warnings.note("grayscale layers are saved as RGB");
+    }
+    // OpenRaster has no place for these; without a warning the save would count as holding the document (#23399).
+    if !doc.guides.horizontal.is_empty() || !doc.guides.vertical.is_empty() {
+        warnings.note("guides are not saved to OpenRaster");
+    }
+    if !doc.slices.is_empty() {
+        warnings.note("slices are not saved to OpenRaster");
+    }
+    if !doc.notes.is_empty() {
+        warnings.note("notes are not saved to OpenRaster");
     }
 }
 

@@ -549,6 +549,19 @@ fn lossy_documents() -> Vec<(&'static str, Document)> {
         ("float", doc(SampleType::F32)),
         ("profile", with(&|d| d.icc_profile = Some(craft_cms::Builtin::DisplayP3.profile().to_bytes()))),
         ("metadata", with(&|d| d.metadata.xmp = Some("<x/>".into()))),
+        // #23399: what the writer has no place for.
+        ("guides", with(&|d| d.guides.horizontal.push(10.0))),
+        ("slices", with(&|d| d.slices.list.push(photocraft_doc::Slice { id: 1, rect: Rect::from_xywh(0, 0, 10, 10), ..Default::default() }))),
+        ("notes", with(&|d| d.notes.push(photocraft_doc::Note::default()))),
+        ("colour label", with(&|d| d.layers[1].label = photocraft_doc::LabelColor::Red)),
+        ("layer links", with(&|d| d.layers[1].link_group = Some(1))),
+        ("layer XMP", with(&|d| d.layers[1].xmp = Some("<x/>".into()))),
+        ("video frames", {
+            let mut l = block("Video", fmt, 0, 0, 20, 20, 9);
+            let frame = l.surface().unwrap().clone();
+            l.video = Some(photocraft_doc::VideoData::new(vec![frame.clone(), frame], 30.0));
+            with(&move |d| d.layers.push(l.clone()))
+        }),
     ]
 }
 
