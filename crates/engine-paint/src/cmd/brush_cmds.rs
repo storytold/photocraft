@@ -1449,6 +1449,9 @@ fn tip_source(d: &crate::DocState) -> TipSource<'_> {
     }
 }
 
+/// The empty sampled area error shared by Define Brush Preset and its script command.
+pub const EMPTY_BRUSH_AREA: &str = "Could not complete the command because the selected area is empty.";
+
 fn define_from_selection(s: &mut Session, p: &Value) -> Result<Value> {
     define_from_selection_with_renderer(s, p, |doc, area, sink| photocraft_compose::try_render_bands(doc, area, 0, sink))
 }
@@ -1601,7 +1604,12 @@ fn define_from_selection_with_renderer(
             return Err(crate::allocation::error("defining a brush from the selection", &error.to_string()));
         }
     }
-    let (brush, tw, th) = sampled_brush(cmd, &v, w, h)?;
+    let (brush, tw, th) = sampled_brush(cmd, &v, w, h).map_err(|error| match error {
+        EngineError::BadParams { ref msg, .. } if msg == "the pixels contain no paint (all white or transparent)" => {
+            EngineError::Other(EMPTY_BRUSH_AREA.into())
+        }
+        other => other,
+    })?;
     upsert(
         s,
         BrushPreset {
@@ -2136,6 +2144,9 @@ mod color_replacement_history_name_tests;
 #[path = "color_replacement_channel_target_tests.rs"]
 mod color_replacement_channel_target_tests;
 
+#[cfg(test)]
+#[path = "brush_cmds/define_brush_empty_area_tests.rs"]
+mod define_brush_empty_area_tests;
 #[cfg(test)]
 mod define_brush_merged_source_tests;
 
