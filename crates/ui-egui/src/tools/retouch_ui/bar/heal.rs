@@ -59,12 +59,13 @@ pub(super) fn string_entries(items: &[(&str, &str)]) -> Vec<Entry<String>> {
     items.iter().map(|(value, label)| Entry::new((*value).to_owned(), (*label).to_owned())).collect()
 }
 
-/// A radio group over a string option, laid out on one line so the options bar does not clip the choices (#16337).
-fn radios(ui: &mut egui::Ui, label: &str, value: Bind<'_, String>, items: &[(&str, &str)]) {
+/// A radio group over a string option, laid out on one line so the options bar does not clip the choices (#16337);
+/// only the items `enabled` keeps are available.
+fn radios(ui: &mut egui::Ui, label: &str, value: Bind<'_, String>, items: &[(&str, &str)], enabled: impl Fn(&str) -> bool) {
     RadioGroup::new(label.to_owned(), value).show(ui, |ui, _| {
         Row::new().show(ui, |ui, _| {
             for (v, l) in items {
-                Radio::new((*v).to_owned()).label((*l).to_owned()).show(ui);
+                Radio::new((*v).to_owned()).label((*l).to_owned()).enabled(enabled(v)).show(ui);
             }
         });
     });
@@ -294,16 +295,25 @@ pub(super) fn content_aware_move(ui: &mut egui::Ui, app: &mut PhotocraftApp) -> 
     first(structure, color)
 }
 
-/// Spot Healing's options.
+/// Spot Healing's options. In an Indexed Color document, which the tool refuses, only Create Texture is offered (and
+/// shown chosen) and Sample All Layers greys, as the reference's bar does; the stored choices stay for other documents
+/// (#12582).
 pub(super) fn spot_healing(ui: &mut egui::Ui, app: &mut PhotocraftApp) -> Option<RangeAlert> {
+    const TEXTURE: &str = "createTexture";
+    let indexed = crate::retouch_ui::spot_healing_indexed(app);
+    let types = [("contentAware", tl!("Content-Aware")), (TEXTURE, tl!("Create Texture")), ("proximityMatch", tl!("Proximity Match"))];
+    if indexed {
+        let (mut shown, mut sample_all) = (TEXTURE.to_owned(), false);
+        Field::new(tl!("Type")).show(ui, |ui, _| {
+            radios(ui, tl!("Type"), Bind::bound(&mut shown), &types, |v| v == TEXTURE);
+        });
+        Divider::vertical().show(ui);
+        check(ui, tl!("Sample All Layers"), Bind::bound(&mut sample_all), false, None);
+        return None;
+    }
     let (mut spot_type, sample_all) = bind_tracked!(app.ui.tool_options => spot_type, sample_all.spot_healing);
     Field::new(tl!("Type")).show(ui, |ui, _| {
-        radios(
-            ui,
-            tl!("Type"),
-            spot_type.reborrowed(),
-            &[("contentAware", tl!("Content-Aware")), ("createTexture", tl!("Create Texture")), ("proximityMatch", tl!("Proximity Match"))],
-        );
+        radios(ui, tl!("Type"), spot_type.reborrowed(), &types, |_| true);
     });
     Divider::vertical().show(ui);
     check(ui, tl!("Sample All Layers"), sample_all, true, None);
