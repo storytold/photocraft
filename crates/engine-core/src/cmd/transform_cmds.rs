@@ -59,19 +59,20 @@ pub fn content_frame(doc: &Document, layer: &Layer) -> Rect {
 
 /// The text box Free Transform frames on a lone point type layer, as in Photoshop (#20036): from
 /// the origin's x to the end of the advance width and from the line's top to its bottom, through
-/// the layer's matrix. `None` (the content's frame) for what was not measured: several lines,
-/// vertical, warped, rotated or skewed type, and a layer with a frame.
+/// the layer's matrix. A matrix that keeps the box axis-aligned counts: a scale or mirror, and the
+/// half and quarter turns the flip and rotate presets leave, so repeating a preset turns about
+/// the same box. `None` (the content's frame) for what was not measured: several lines, vertical,
+/// warped, rotated or skewed type, and a layer with a frame.
 fn point_type_frame(doc: &Document, layer: &Layer) -> Option<Rect> {
     let LayerContent::Text(t) = &layer.content else { return None };
     let [a, b, c, d, e, f] = t.transform.m;
+    let upright = b == 0.0 && c == 0.0 && a != 0.0 && d != 0.0;
+    let quarter_turn = a == 0.0 && d == 0.0 && b != 0.0 && c != 0.0;
     let plain = matches!(t.shape, photocraft_doc::text::TextShape::Point)
         && t.orientation == photocraft_doc::text::Orientation::Horizontal
         && t.warp.is_none()
         && layer.frame.is_none()
-        && b == 0.0
-        && c == 0.0
-        && a > 0.0
-        && d > 0.0;
+        && (upright || quarter_turn);
     if !plain || t.text.is_empty() {
         return None;
     }
@@ -80,7 +81,10 @@ fn point_type_frame(doc: &Document, layer: &Layer) -> Option<Rect> {
         return None;
     }
     let [x0, y0, x1, y1] = layout.bounds()?.map(f64::from);
-    let r = [(a * x0 + e).floor(), (d * y0 + f).floor(), (a * x1 + e).ceil(), (d * y1 + f).ceil()];
+    // Two opposite corners fix the box: the matrix keeps its sides on the axes.
+    let map = |x: f64, y: f64| (a * x + c * y + e, b * x + d * y + f);
+    let ((px, py), (qx, qy)) = (map(x0, y0), map(x1, y1));
+    let r = [px.min(qx).floor(), py.min(qy).floor(), px.max(qx).ceil(), py.max(qy).ceil()];
     if !r.iter().all(|v| v.is_finite() && v.abs() < f64::from(i32::MAX / 2)) {
         return None;
     }

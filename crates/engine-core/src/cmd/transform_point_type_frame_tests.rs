@@ -8,9 +8,13 @@ use crate::Session;
 const ORIGIN_X: i32 = 20;
 
 fn point_text() -> (Session, LayerId) {
+    point_text_sized(36)
+}
+
+fn point_text_sized(size: u32) -> (Session, LayerId) {
     let mut s = crate::session();
     s.execute("file.new", json!({"width": 300, "height": 120})).unwrap();
-    s.execute("type.create", json!({"x": ORIGIN_X, "y": 60, "text": "Hello", "size": 36})).unwrap();
+    s.execute("type.create", json!({"x": ORIGIN_X, "y": 60, "text": "Hello", "size": size})).unwrap();
     let id = s.active().unwrap().active_layer.unwrap();
     (s, id)
 }
@@ -50,4 +54,33 @@ fn pixel_layers_and_several_layers_keep_their_frame() {
     assert_eq!(transform_frame(&st.doc, st.doc.layer(pixels).unwrap()), painted, "a pixel layer frames its pixels");
     let both = transform_frame_of(&st.doc, &[text, pixels]);
     assert_eq!(both, ink(&s, text).union(&painted), "several layers frame their content");
+}
+
+/// #20036: the flip and rotate presets turn about the text box, and what they leave of the matrix
+/// still frames it, so repeating one turns about the same centre and the text comes back in place.
+/// A quarter turn about a centre off the pixel grid rounds its pivot (a box whose width and height
+/// differ by an odd number), which moves any layer, so the type is sized to avoid that.
+#[test]
+fn repeating_a_preset_on_point_type_returns_it_to_place() {
+    let size = (30..48)
+        .find(|size| {
+            let (s, id) = point_text_sized(*size);
+            let st = s.active().unwrap();
+            let b = transform_frame(&st.doc, st.doc.layer(id).unwrap());
+            b.width().abs_diff(b.height()).is_multiple_of(2)
+        })
+        .expect("some size gives a box on the grid");
+    for (preset, times) in [("flipHorizontal", 2), ("flipVertical", 2), ("rotate180", 2), ("rotate90Cw", 4), ("rotate90Ccw", 4)] {
+        let (mut s, id) = point_text_sized(size);
+        let (frame, before) = {
+            let st = s.active().unwrap();
+            (transform_frame(&st.doc, st.doc.layer(id).unwrap()), ink(&s, id))
+        };
+        for _ in 0..times {
+            s.execute(&format!("edit.transform.{preset}"), json!({})).unwrap();
+        }
+        let st = s.active().unwrap();
+        assert_eq!(transform_frame(&st.doc, st.doc.layer(id).unwrap()), frame, "{preset} {times} times keeps the frame");
+        assert_eq!(ink(&s, id), before, "{preset} {times} times leaves the ink where it was");
+    }
 }
