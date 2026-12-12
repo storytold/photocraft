@@ -51,6 +51,9 @@ pub struct ActionRecording {
     pub script_depth: u8,
     /// Steps run by the current top-level script and everything it calls.
     pub script_steps: u64,
+    /// Set while the Image Processor plays an action: it writes the files itself, so a Save step of any action
+    /// played inside is skipped.
+    pub skip_saves: bool,
 }
 
 /// The active document as it was before a command ran, captured by the dispatcher.

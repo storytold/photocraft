@@ -675,6 +675,12 @@ fn run_recorded(s: &mut Session, action: &Action, from: usize) -> (u64, Option<V
             failed = Some(json!({"step": i, "id": id, "error": format!("action playback exceeded the {}-step limit", MAX_PLAYBACK_STEPS), "limit": true}));
             break;
         }
+        // A Save in a smart object's contents document commits the contents (`saves_smart_contents`), so it
+        // still runs; the file saves are the processor's to make.
+        if s.recording.skip_saves && crate::file_cmds::batch_save_point(id) && !saves_smart_contents(s, id) {
+            ran += 1;
+            continue;
+        }
         let effective = crate::file_cmds::batch_open_params(s, id, params);
         let params = effective.as_ref().unwrap_or(params);
         if let Some(auth) = s.authorize

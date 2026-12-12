@@ -1,6 +1,6 @@
 use std::cell::Cell;
 
-use super::batch_run::{BatchInput, TreeNaming, batch_inputs_tree, process_document_copies, process_tree};
+use super::batch_run::{BatchInput, TreeNaming, batch_action, batch_inputs_tree, batch_keeps_step, batch_save_point, process_document_copies, process_tree};
 use super::open::import_opened;
 use super::paths::{file_name, list_images, read_file, untitled_name};
 use super::save::SaveOpts;
@@ -8,7 +8,11 @@ use super::{
     ColorMode, Document, EngineError, Layer, LayerContent, LayerId, Result, Session, Surface, Value, buffer_surface, flattened_checked, json, size_param,
     str_param,
 };
+use crate::actions_cmds::ActionsExt;
 
+#[cfg(all(test, not(target_arch = "wasm32")))]
+#[path = "image_processor_action_tests.rs"]
+mod image_processor_action_tests;
 #[cfg(all(test, not(target_arch = "wasm32")))]
 #[path = "image_processor_empty_source_tests.rs"]
 mod image_processor_empty_source_tests;
@@ -110,14 +114,20 @@ pub(super) fn parse_steps(v: &Value) -> Result<Vec<(String, Value)>> {
 /// output-name collisions appear in per-file errors.
 pub(super) fn image_processor(s: &mut Session, p: &Value) -> Result<Value> {
     let cmd = IMAGE_PROCESSOR;
+    super::batch_run::check_batch_depth(s, cmd)?;
     let source = match p.get("source") {
         None | Some(Value::Null) => "folder",
         Some(Value::String(source)) if matches!(source.as_str(), "folder" | "current" | "open") => source.as_str(),
         _ => return Err(EngineError::BadParams { cmd: cmd.into(), msg: "source must be folder, current or open".into() }),
     };
     let output = str_param(p, "output", cmd)?.to_string();
+    let action = processor_action(s, p)?;
     if p.get("format").is_none() && ["jpeg", "psd", "tiff"].iter().any(|key| p.get(key).is_some()) {
-        return image_processor_formats(s, p, source, &output);
+        let result = image_processor_formats(s, p, source, &output, action.as_ref());
+        if let Some(action) = &action {
+            action.hand_back(s);
+        }
+        return result;
     }
     let format = p.get("format").and_then(Value::as_str).unwrap_or("jpg");
     // The format becomes a filename extension, never a path supplied by a caller.
@@ -130,7 +140,9 @@ pub(super) fn image_processor(s: &mut Session, p: &Value) -> Result<Value> {
     };
     let to_srgb = p.get("convertToSrgb").and_then(Value::as_bool).unwrap_or(false);
     let save = SaveOpts::from_params(s, p, cmd)?.or_quality(8.0);
+    let flat_format = flattens_for(format);
     let process = |scratch: &mut Session, _: &str| {
+        run_processor_action(scratch, action.as_ref(), flat_format)?;
         if to_srgb && scratch.active().is_some_and(|d| d.doc.mode != ColorMode::Rgb) {
             scratch.execute("image.mode.rgb", json!({}))?;
         }
@@ -143,6 +155,9 @@ pub(super) fn image_processor(s: &mut Session, p: &Value) -> Result<Value> {
         let inputs = image_processor_folder_inputs(p, &output)?;
         let opened = Cell::new(false);
         let result = process_image_processor_folder(s, &inputs, &output, format, save, &opened, &process);
+        if let Some(action) = &action {
+            action.hand_back(s);
+        }
         require_opened_source(&opened)?;
         result
     } else {
@@ -152,6 +167,9 @@ pub(super) fn image_processor(s: &mut Session, p: &Value) -> Result<Value> {
         }
         process_document_copies(s, &documents, &output, format, save, &process)
     };
+    if let Some(action) = &action {
+        action.hand_back(s);
+    }
     Ok(r)
 }
 
@@ -246,12 +264,160 @@ fn processor_format(s: &Session, key: &str, extension: &'static str, options: &V
     Ok(Some(ProcessorFormat { extension, save, fit, srgb }))
 }
 
+/// The action of Run Action, resolved on the calling session before any file is touched, with the action
+/// library its steps may call.
+struct ProcessorAction {
+    steps: Vec<(String, Value)>,
+    library: crate::actions_cmds::ActionState,
+    /// The gate an action automation wrote keeps when the user plays it ([`crate::actions_cmds::kept_gate`]).
+    gate: Option<fn(&str, &Value) -> Result<()>>,
+    /// The recording state each working copy starts with: the enclosing session's depth, playback stack (with this
+    /// action's name) and shared step budget, so an action that runs the Image Processor with itself is refused.
+    recording: crate::ActionRecording,
+    /// Steps charged to the playback tree so far, across every image and format of the run.
+    spent: Cell<u64>,
+    /// Steps charged to the enclosing script so far, across every image and format of the run.
+    script_spent: Cell<u64>,
+    /// The caller's automation gate, which an action automation wrote keeps for the actions it calls.
+    automation_gate: Option<fn(&str, &Value) -> Result<()>>,
+    /// Whether the run is inside a played action, a batch or another processor: it hands its charges back.
+    nested: bool,
+}
+
+impl ProcessorAction {
+    /// Hands the steps the run charged back to the calling session, as Batch does, so the budget of the action or
+    /// script it is inside covers the work of every image.
+    fn hand_back(&self, s: &mut Session) {
+        if self.nested {
+            s.recording.playback_steps = self.spent.get();
+        }
+        s.recording.script_steps = self.script_spent.get();
+    }
+}
+
+/// `"action"` (a name or an index) and `"set"`, resolved as Batch resolves them. Without `"action"` nothing runs.
+/// A missing action or set, or a step naming a command that does not exist, is a parameter error. Save steps are
+/// left out when played: the Image Processor writes the files itself, as Batch does for a recorded Save. A Save inside
+/// a smart object's contents document is not one: it commits the contents.
+fn processor_action(s: &Session, p: &Value) -> Result<Option<ProcessorAction>> {
+    if p.get("action").is_none_or(Value::is_null) {
+        return Ok(None);
+    }
+    let rebrand = |error: EngineError| match error {
+        EngineError::BadParams { msg, .. } => image_processor_param(msg),
+        other => other,
+    };
+    let index = batch_action(s.actions().playable().actions(), p).map_err(rebrand)?;
+    let (_, action, _) = crate::actions_cmds::playback_plan(s, &json!({"action": index})).map_err(rebrand)?;
+    let nested = s.recording.playing > 0 || s.recording.batch_depth > 0;
+    let mut playback_stack = s.recording.playback_stack.clone();
+    playback_stack.push(action.name.clone());
+    let recording = crate::ActionRecording {
+        playing: s.recording.playing.saturating_add(1),
+        playback_stack,
+        script_depth: s.recording.script_depth,
+        script_steps: s.recording.script_steps,
+        budget_shared: nested,
+        batch_depth: s.recording.batch_depth.saturating_add(1),
+        ..Default::default()
+    };
+    let spent = Cell::new(if nested { s.recording.playback_steps } else { 0 });
+    let steps: Vec<(String, Value)> = action
+        .enabled_steps()
+        .map(|(_, step)| (step.command.clone(), step.params.clone()))
+        // A plain Save stays: inside a smart object's contents it commits them, and elsewhere it is skipped when played.
+        .filter(|(id, _)| batch_keeps_step(id) && id != "file.export.quickExport" && (id == "file.save" || !batch_save_point(id)))
+        .collect();
+    if let Some((id, _)) = steps.iter().find(|(id, _)| !batch_save_point(id) && crate::commands::find(id).is_none()) {
+        return Err(image_processor_param(format!("unknown command `{id}` in the action")));
+    }
+    let library = crate::actions_cmds::ActionState { list: s.actions().list.clone(), called: s.actions().called.clone(), ..Default::default() };
+    let gate = crate::actions_cmds::kept_gate(s, &action);
+    Ok(Some(ProcessorAction {
+        steps,
+        library,
+        gate,
+        recording,
+        spent,
+        script_spent: Cell::new(s.recording.script_steps),
+        automation_gate: s.automation_gate,
+        nested,
+    }))
+}
+
+/// Formats that hold one layer: the action sees the flattened image, as the saved file will be.
+fn flattens_for(extension: &str) -> bool {
+    matches!(extension.trim_start_matches('.').to_ascii_lowercase().as_str(), "jpg" | "jpeg")
+}
+
+/// Plays the action's steps on one image's working copy, before it is resized, converted and saved. A failed step
+/// fails that image, not the run.
+fn run_processor_action(scratch: &mut Session, action: Option<&ProcessorAction>, flatten: bool) -> Result<()> {
+    let Some(action) = action else { return Ok(()) };
+    // One root layer is not a flattened image unless it is the Background: an action may select `Background` by name.
+    let flat = scratch.active().is_some_and(|state| state.doc.layers.len() == 1 && state.doc.background().is_some_and(|b| b.id == state.doc.layers[0].id));
+    if flatten && !flat {
+        scratch.execute("layer.flattenImage", json!({}))?;
+    }
+    *scratch.actions_mut() =
+        crate::actions_cmds::ActionState { list: action.library.list.clone(), called: action.library.called.clone(), ..Default::default() };
+    // The working copy carries the enclosing session's nesting, so a step that runs the Image Processor, a batch or
+    // another action sees the depth, the playback stack and the step budget it is inside. Every image charges its
+    // steps (at least one) to the shared budget.
+    let charged = action.spent.get().saturating_add(action.steps.len().max(1) as u64);
+    if charged > crate::actions_cmds::MAX_PLAYBACK_STEPS {
+        return Err(EngineError::BatchLimit(format!("invalid parameters for `{IMAGE_PROCESSOR}`: this run would exceed the action playback step limit")));
+    }
+    action.spent.set(charged);
+    scratch.recording = action.recording.clone();
+    scratch.recording.playback_steps = charged;
+    scratch.recording.script_steps = action.script_spent.get();
+    // An action automation wrote, called from this one, keeps the gate the caller's session holds.
+    scratch.automation_gate = action.automation_gate;
+    // The steps, and the actions they call, run under the gate of the caller or, with none, the one the action keeps.
+    let caller_gate = scratch.authorize;
+    scratch.authorize = caller_gate.or(action.gate);
+    // The Image Processor writes the files itself: a Save step of a called action is left out as well.
+    scratch.recording.skip_saves = true;
+    let played = (|| {
+        for (id, params) in &action.steps {
+            // A Save in a smart object's contents document commits the contents, as in a played action; any other
+            // Save is the processor's to make.
+            let contents = crate::actions_cmds::saves_smart_contents(scratch, id);
+            if batch_save_point(id) && !contents {
+                continue;
+            }
+            let params = crate::actions_cmds::playback_params(scratch, id, params)?;
+            if let Some(gate) = scratch.authorize {
+                gate(id, &params)?;
+            }
+            // A step Photoshop plays as a silent no-op (Deselect with nothing selected) is one here too.
+            if crate::actions_cmds::noop_step(scratch, id, &params) {
+                continue;
+            }
+            let result = if contents { scratch.execute(crate::actions_cmds::SAVE_CONTENTS, json!({}))? } else { scratch.execute(id, params)? };
+            if let Some(limit) = crate::actions_cmds::limit_stop(&result) {
+                return Err(EngineError::BatchLimit(limit));
+            }
+            if let Some(error) = crate::actions_cmds::nested_failure(id, &result) {
+                return Err(EngineError::Other(error));
+            }
+        }
+        Ok(())
+    })();
+    scratch.recording.skip_saves = false;
+    action.spent.set(scratch.recording.playback_steps);
+    action.script_spent.set(scratch.recording.script_steps);
+    scratch.authorize = caller_gate;
+    played
+}
+
 enum ProcessorInputs<'a> {
     Folder(Vec<BatchInput>),
     Documents(Vec<&'a crate::DocState>),
 }
 
-fn image_processor_formats(s: &Session, p: &Value, source: &str, output: &str) -> Result<Value> {
+fn image_processor_formats(s: &Session, p: &Value, source: &str, output: &str, action: Option<&ProcessorAction>) -> Result<Value> {
     // Resolve all settings and collect inputs before a format can write any files.
     let mut formats = Vec::new();
     for (key, extension) in [("jpeg", "jpg"), ("psd", "psd"), ("tiff", "tif")] {
@@ -270,10 +436,21 @@ fn image_processor_formats(s: &Session, p: &Value, source: &str, output: &str) -
         _ if s.documents().is_empty() => return Err(EngineError::NoDocument),
         _ => ProcessorInputs::Documents(s.documents().iter().map(|st| &**st).collect()),
     };
-    run_processor_formats(s, &inputs, output, formats)
+    run_processor_formats_with(s, &inputs, output, formats, action)
 }
 
+#[cfg(test)]
 fn run_processor_formats(s: &Session, inputs: &ProcessorInputs<'_>, output: &str, formats: impl IntoIterator<Item = ProcessorFormat>) -> Result<Value> {
+    run_processor_formats_with(s, inputs, output, formats, None)
+}
+
+fn run_processor_formats_with(
+    s: &Session,
+    inputs: &ProcessorInputs<'_>,
+    output: &str,
+    formats: impl IntoIterator<Item = ProcessorFormat>,
+    action: Option<&ProcessorAction>,
+) -> Result<Value> {
     let mut files = Vec::new();
     let mut errors = Vec::new();
     let opened = Cell::new(false);
@@ -286,6 +463,7 @@ fn run_processor_formats(s: &Session, inputs: &ProcessorInputs<'_>, output: &str
             {
                 return Err(EngineError::Other(format!("output would replace a source file: {out}")));
             }
+            run_processor_action(scratch, action, flattens_for(format.extension))?;
             if let Some(fit) = &format.fit {
                 fit_image(scratch, fit)?;
             }
