@@ -2594,12 +2594,14 @@ fn a_placed_smart_object_can_transform_back_to_its_source_rectangle() {
     let before = active_smart(&app);
     let steps = app.session.active().unwrap().history.past_len();
     begin(&mut app, &ctx).unwrap();
+    assert!(super::unsaved_transform(&app).is_none(), "opening a placed box alone does not prompt for a save");
     let rect = open(&app).session.rect();
     let target = BoxState::from_rect(rect);
     box_events(&mut app, 1, &[target]);
     settle(&mut app);
     assert!(!open(&app).untouched());
     assert!(open(&app).session.is_untouched(), "the framework sees its source rectangle");
+    assert_eq!(super::unsaved_transform(&app), Some(app.session.active().unwrap().doc.id), "restoring source placement is an edit");
     commit(&mut app);
     assert!(!app.ui.status_error, "{}", app.ui.status);
     assert!(app.ui.transform.is_none());
