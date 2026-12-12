@@ -30,7 +30,6 @@ pub(crate) const INCOMPLETE: &[&str] = &[
     "file.export.renderVideo",
     "file.import.videoFramesToLayers",
     "file.printOneCopy",
-    "file.printers",
     "file.scripts.browse",
     "image.adjustments.colorLookup",
     "image.adjustments.curves",
