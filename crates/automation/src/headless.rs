@@ -369,7 +369,7 @@ impl Headless {
             let text = match &this.filesystem {
                 Filesystem::Workspace(workspace) => {
                     let bytes = workspace.read(path)?;
-                    String::from_utf8(bytes).map_err(|e| AutomationError::BadRequest(format!("automation read `{path}` is not valid UTF-8: {e}")))?
+                    photocraft_engine::decode_data_sets(&bytes, params)?
                 }
                 _ => return Err(AutomationError::BadRequest("automation filesystem access is not granted: read authority is absent".into())),
             };

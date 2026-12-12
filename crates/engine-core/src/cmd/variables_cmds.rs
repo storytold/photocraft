@@ -364,8 +364,51 @@ fn resolve_set(s: &Session, p: &Value, cmd: &str) -> Result<(DataSet, usize)> {
 /// variable, else text. The first column may be a data-set name (header empty or `DataSet`).
 fn import_data_sets(s: &mut Session, p: &Value) -> Result<Value> {
     let path = p.get("path").and_then(Value::as_str).ok_or_else(|| bad("file.import.variableDataSets", "need `path`"))?;
-    let text = std::fs::read_to_string(path).map_err(|e| EngineError::Other(format!("read `{path}`: {e}")))?;
+    let bytes = std::fs::read(path).map_err(|e| EngineError::Other(format!("read `{path}`: {e}")))?;
+    let text = decode_data_sets(&bytes, p)?;
     import_data_sets_text(s, &text, p)
+}
+
+/// The `encoding` ids `file.import.variableDataSets` takes, in the order of the Import Data Set
+/// dialog's Encoding menu (#13935).
+pub const DATA_SET_ENCODINGS: [&str; 6] = ["auto", "latin1", "macRoman", "utf8", "utf16", "cjk"];
+
+/// Decode a data set file's bytes with the command's `encoding` param (default `auto`). The
+/// engine, the menu's picked file and automation all decode through this, so the same bytes and
+/// encoding give the same text, or the same refusal, on every path (#13935).
+///
+/// `auto` keeps reading valid UTF-8 (with or without a byte order mark) as UTF-8, as before, and
+/// reads anything else as ISO Latin 1, as the reference application reads a Latin-1 file.
+pub fn decode_data_sets(bytes: &[u8], p: &Value) -> Result<String> {
+    const CMD: &str = "file.import.variableDataSets";
+    let encoding = match p.get("encoding") {
+        None => "auto",
+        Some(Value::String(e)) => e.as_str(),
+        Some(_) => return Err(bad(CMD, "`encoding` must be a string")),
+    };
+    let utf8 = |bytes: &[u8]| std::str::from_utf8(bytes.strip_prefix(b"\xEF\xBB\xBF").unwrap_or(bytes)).map(str::to_owned);
+    let latin1 = |bytes: &[u8]| bytes.iter().map(|&b| char::from(b)).collect::<String>();
+    match encoding {
+        "auto" => Ok(utf8(bytes).unwrap_or_else(|_| latin1(bytes))),
+        "latin1" => Ok(latin1(bytes)),
+        "macRoman" => encoding_rs::MACINTOSH
+            .decode_without_bom_handling_and_without_replacement(bytes)
+            .map(|text| text.into_owned())
+            .ok_or_else(|| bad(CMD, "the data set file is not valid Mac OS Roman")),
+        "utf8" => utf8(bytes).map_err(|e| bad(CMD, format!("the data set file is not valid UTF-8: {e}"))),
+        "utf16" => {
+            let bytes = bytes.strip_prefix(b"\xFF\xFE").unwrap_or(bytes);
+            let (pairs, rest) = bytes.as_chunks::<2>();
+            if !rest.is_empty() {
+                return Err(bad(CMD, "the data set file is not valid UTF-16: it has an odd number of bytes"));
+            }
+            char::decode_utf16(pairs.iter().map(|&pair| u16::from_le_bytes(pair)))
+                .collect::<std::result::Result<String, _>>()
+                .map_err(|e| bad(CMD, format!("the data set file is not valid UTF-16: {e}")))
+        }
+        "cjk" => Err(bad(CMD, "the Native (CJK) data set encoding is not supported yet")),
+        other => Err(bad(CMD, format!("unknown `encoding` `{other}`; expected one of {}", DATA_SET_ENCODINGS.join(", ")))),
+    }
 }
 
 /// The body of `file.import.variableDataSets` over CSV text already read: automation reads the
@@ -825,7 +868,7 @@ pub fn specs() -> Vec<CommandSpec> {
             "file.import.variableDataSets",
             "Variable Data Sets…",
             &["File", "Import"],
-            "{path, delimiter?} → {imported}: CSV header = variable names, each row a data set (first column may be the data-set name)",
+            "{path, delimiter?, encoding?:auto|latin1|macRoman|utf8|utf16|cjk=auto} → {imported}: auto reads valid UTF-8 as UTF-8 and anything else as ISO Latin 1; utf8 and utf16 (little-endian) skip a byte order mark and refuse invalid text; cjk is not supported yet. CSV header = variable names, each row a data set (first column may be the data-set name)",
             has_variables,
             |s, p| import_data_sets(s, p)
         ),
@@ -865,6 +908,9 @@ mod import_trim_tests;
 
 #[cfg(test)]
 mod import_enabled_tests;
+
+#[cfg(test)]
+mod import_encoding_tests;
 
 #[cfg(test)]
 mod locked_text_layer_tests;

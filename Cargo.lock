@@ -6893,6 +6893,7 @@ dependencies = [
  "craft-tracked",
  "craft-ui-macros",
  "craft-xml",
+ "encoding_rs",
  "exr",
  "flate2",
  "photocraft-algo",
