@@ -127,25 +127,25 @@ struct Reduced {
     pixels: Vec<u8>,
     w: usize,
     h: usize,
-    inks: Option<Vec<[f32; 4]>>,
+    native: Option<Vec<[f32; 4]>>,
 }
 
 impl Reduced {
     fn of(doc: &Document) -> Reduced {
-        // `thumbnail(&doc, 56)` with its proxy kept, so the ink thumbnails sample the same proxy instead of building another.
+        // `thumbnail(&doc, 56)` with its proxy kept, so native channel thumbnails sample the same proxy instead of building another.
         let proxy = photocraft_compose::thumbnail_proxy(doc, 56);
         let src = proxy.as_ref().unwrap_or(doc);
         let (tw, th) = photocraft_compose::thumbnail_size(doc, 56);
         let comp = photocraft_compose::render_reduced(src, tw, th).to_rgba8();
         let (w, h) = (comp.width as usize, comp.height as usize);
-        let inks = (doc.pixel_format().mode == photocraft_doc::ColorMode::Cmyk).then(|| match &proxy {
-            Some(proxy) => ink_thumbnail(proxy, w, h),
-            None => match ink_proxy(doc, 56) {
-                Some(proxy) => ink_thumbnail(&proxy, w, h),
-                None => ink_thumbnail(doc, w, h),
+        let native = matches!(doc.pixel_format().mode, photocraft_doc::ColorMode::Cmyk | photocraft_doc::ColorMode::Lab).then(|| match &proxy {
+            Some(proxy) => native_thumbnail(proxy, w, h),
+            None => match native_proxy(doc, 56) {
+                Some(proxy) => native_thumbnail(&proxy, w, h),
+                None => native_thumbnail(doc, w, h),
             },
         });
-        Reduced { pixels: comp.pixels, w, h, inks }
+        Reduced { pixels: comp.pixels, w, h, native }
     }
 
     /// The index of the reduced pixel under document pixel `(x, y)` of a `dw`×`dh` document.
@@ -226,9 +226,12 @@ impl ThumbSource<Row> for ChannelThumbs<'_> {
                 let fmt = doc.pixel_format();
                 frame_image(frame, request.side, |x, y| {
                     let i = r.at(x0 + x, y0 + y, dw, dh);
-                    let g = match &r.inks {
-                        // Ink channels read dark where there is ink.
-                        Some(inks) => 1.0 - inks[i][k],
+                    let g = match &r.native {
+                        // CMYK ink channels read dark where there is ink; Lab channels read directly.
+                        Some(samples) => {
+                            let x = samples[i][k];
+                            if fmt.mode == photocraft_doc::ColorMode::Cmyk { 1.0 - x } else { x }
+                        }
                         None => {
                             let p = &r.pixels[i * 4..i * 4 + 4];
                             photocraft_raster::from_rgba(&fmt, [p[0], p[1], p[2], 255].map(|v| f32::from(v) / 255.0))[k]
@@ -262,24 +265,24 @@ fn is_multichannel_ink(doc: &Document, i: usize) -> bool {
     doc.mode == photocraft_doc::ColorMode::Multichannel && doc.channels.get(i).is_some_and(|c| c.spot.is_some())
 }
 
-/// The inks of a CMYK document's `w`×`h` channel thumbnails, row by row: the document's own
-/// inks, not the RGB thumbnail separated again (#8359). Sampled at the thumbnail's pixel centres
-/// from `src`: the document, or on large documents the proxy its composite thumbnail is reduced
-/// from ([`photocraft_compose::thumbnail_proxy`]).
-fn ink_thumbnail(src: &Document, w: usize, h: usize) -> Vec<[f32; 4]> {
+/// The native channels of a CMYK or Lab document's `w`×`h` channel thumbnails, row by row: the
+/// document's own channels, not the RGB thumbnail converted back (#8359, #13373). Sampled at the
+/// thumbnail's pixel centres from `src`: the document, or on large documents the proxy its
+/// composite thumbnail is reduced from ([`photocraft_compose::thumbnail_proxy`]).
+fn native_thumbnail(src: &Document, w: usize, h: usize) -> Vec<[f32; 4]> {
     let (sw, sh) = (src.size.width.max(1) as f32, src.size.height.max(1) as f32);
     let xs: Vec<i32> = (0..w).map(|x| ((x as f32 + 0.5) * sw / w as f32) as i32).collect();
     let ys: Vec<i32> = (0..h).map(|y| ((y as f32 + 0.5) * sh / h as f32) as i32).collect();
-    crate::canvas::channel_view::ink_samples(src, &xs, &ys)
+    crate::canvas::channel_view::native_samples(src, &xs, &ys)
 }
 
-/// A proxy the ink thumbnails can sample when the composite thumbnail has none: up to
+/// A proxy the native channel thumbnails can sample when the composite thumbnail has none: up to
 /// `PROXY_THUMBNAIL_PIXELS` the composite reduces the document itself, which its one-colour
-/// areas keep cheap, but compositing the inks of the whole document in bands costs ~170 ms at
+/// areas keep cheap, but compositing the channels of the whole document in bands costs ~170 ms at
 /// 16 MP on every refresh. `None` when the proxy wouldn't composite the same (layer effects,
 /// vector or feathered masks, uncached pattern fills: [`crate::canvas::channel_view::proxy_matches`])
 /// or the document is too small to need one.
-fn ink_proxy(doc: &Document, max_side: u32) -> Option<Document> {
+fn native_proxy(doc: &Document, max_side: u32) -> Option<Document> {
     let b = doc.bounds();
     let k = b.width().max(b.height()).max(1) / max_side.max(1).saturating_mul(2);
     (k >= 2 && crate::canvas::channel_view::proxy_matches(doc)).then(|| photocraft_compose::proxy::proxy_document(doc, k))
@@ -287,12 +290,14 @@ fn ink_proxy(doc: &Document, max_side: u32) -> Option<Document> {
 
 /// A channel thumbnail pixel whose lightness is `byte` (255 = white: full light, no ink).
 /// Preferences ▸ Interface ▸ Show Channels in Color tints RGB channels from black to their
-/// primary and CMYK channels from white to their ink, as Photoshop does; otherwise grey.
+/// primary, CMYK channels from white to their ink, and Lab a/b channels over mid Lightness
+/// (Lightness stays gray), as Photoshop does; otherwise grey.
 fn channel_tint(mode: photocraft_doc::ColorMode, k: usize, byte: u8, in_color: bool) -> egui::Color32 {
-    use photocraft_doc::ColorMode::{Cmyk, Rgb};
+    use photocraft_doc::ColorMode::{Cmyk, Lab, Rgb};
     if !in_color {
         return egui::Color32::from_gray(byte);
     }
+    let q = |v: f32| (v.clamp(0.0, 1.0) * 255.0 + 0.5) as u8;
     match (mode, k) {
         (Rgb, 0) => egui::Color32::from_rgb(byte, 0, 0),
         (Rgb, 1) => egui::Color32::from_rgb(0, byte, 0),
@@ -300,6 +305,14 @@ fn channel_tint(mode: photocraft_doc::ColorMode, k: usize, byte: u8, in_color: b
         (Cmyk, 0) => egui::Color32::from_rgb(byte, 255, 255),
         (Cmyk, 1) => egui::Color32::from_rgb(255, byte, 255),
         (Cmyk, 2) => egui::Color32::from_rgb(255, 255, byte),
+        (Lab, 1) => {
+            let [r, g, b] = photocraft_color::convert::lab_to_srgb([50.0, f32::from(byte) - 128.0, 0.0]);
+            egui::Color32::from_rgb(q(r), q(g), q(b))
+        }
+        (Lab, 2) => {
+            let [r, g, b] = photocraft_color::convert::lab_to_srgb([50.0, 0.0, f32::from(byte) - 128.0]);
+            egui::Color32::from_rgb(q(r), q(g), q(b))
+        }
         _ => egui::Color32::from_gray(byte),
     }
 }
@@ -327,7 +340,7 @@ mod channel_tint_tests {
 
 #[cfg(test)]
 mod ink_thumbnail_tests {
-    use super::ink_thumbnail;
+    use super::native_thumbnail;
     use photocraft_engine::Session;
     use serde_json::json;
 
@@ -340,7 +353,7 @@ mod ink_thumbnail_tests {
         s.execute("edit.fillForeground", json!({})).unwrap();
         let doc = &s.active().unwrap().doc;
         let (w, h) = photocraft_compose::thumbnail_size(doc, 56);
-        let inks = ink_thumbnail(doc, w as usize, h as usize);
+        let inks = native_thumbnail(doc, w as usize, h as usize);
         assert_eq!(inks.len(), (w * h) as usize);
         assert!(inks.iter().all(|p| p.iter().zip([1.0, 1.0, 1.0, 0.0]).all(|(a, b)| (a - b).abs() < 0.01)), "{:?}", inks[0]);
     }
@@ -359,18 +372,18 @@ mod ink_thumbnail_tests {
         s.execute("select.deselect", json!({})).unwrap();
         let doc = s.active().unwrap().doc.clone();
         assert!(photocraft_compose::thumbnail_proxy(&doc, 56).is_none(), "3.8 MP: the composite reduces the document");
-        let proxy = super::ink_proxy(&doc, 56).expect("plain layers: the inks sample a proxy");
+        let proxy = super::native_proxy(&doc, 56).expect("plain layers: the inks sample a proxy");
         let (w, h) = photocraft_compose::thumbnail_size(&doc, 56);
         let (w, h) = (w as usize, h as usize);
-        assert_eq!(ink_thumbnail(&proxy, w, h), ink_thumbnail(&doc, w, h));
+        assert_eq!(native_thumbnail(&proxy, w, h), native_thumbnail(&doc, w, h));
         // A feather is in document pixels, which the proxy doesn't scale.
         s.execute("layer.layerMask.revealAll", json!({})).unwrap();
         s.execute("layer.layerMask.edit", json!({"feather": 4})).unwrap();
-        assert!(super::ink_proxy(&s.active().unwrap().doc, 56).is_none(), "a feathered mask: no proxy");
+        assert!(super::native_proxy(&s.active().unwrap().doc, 56).is_none(), "a feathered mask: no proxy");
         s.execute("layer.layerMask.edit", json!({"feather": 0})).unwrap();
-        assert!(super::ink_proxy(&s.active().unwrap().doc, 56).is_some(), "the feather gone: the proxy again");
+        assert!(super::native_proxy(&s.active().unwrap().doc, 56).is_some(), "the feather gone: the proxy again");
         s.execute("layer.layerStyle.dropShadow", json!({})).unwrap();
-        assert!(super::ink_proxy(&s.active().unwrap().doc, 56).is_none(), "a layer effect: no proxy");
+        assert!(super::native_proxy(&s.active().unwrap().doc, 56).is_none(), "a layer effect: no proxy");
     }
 
     /// Above `PROXY_THUMBNAIL_PIXELS` the inks come from the thumbnail's proxy and still land on
@@ -385,10 +398,74 @@ mod ink_thumbnail_tests {
         let doc = &s.active().unwrap().doc;
         let proxy = photocraft_compose::thumbnail_proxy(doc, 56).expect("a 17.6 MP document thumbnails from a proxy");
         let (w, h) = photocraft_compose::thumbnail_size(doc, 56);
-        let inks = ink_thumbnail(&proxy, w as usize, h as usize);
+        let inks = native_thumbnail(&proxy, w as usize, h as usize);
         let at = |x: u32, y: u32| inks[(y * w + x) as usize];
         let near = |p: [f32; 4], q: [f32; 4]| p.iter().zip(q).all(|(a, b)| (a - b).abs() < 0.01);
         assert!(near(at(5, h / 2), [1.0, 1.0, 1.0, 0.0]), "{:?}", at(5, h / 2));
         assert!(near(at(w - 5, h / 2), [0.0; 4]), "{:?}", at(w - 5, h / 2));
+    }
+
+    /// Lab channel thumbnails read the document's native L, a and b channels directly (#13373):
+    /// out-of-gamut a/b values at L=100 or L=0 are preserved in grayscale and tinted under Show
+    /// Channels in Color, while Lightness stays gray.
+    #[test]
+    fn lab_channel_thumbnails_show_the_document_channels() {
+        use super::{ChannelThumbs, PhotocraftApp, Row};
+        use craft::ui::primitives::{ThumbRender, ThumbRequest, ThumbSource as _};
+
+        let neutral = 128.0 / 255.0;
+        let mut app = PhotocraftApp::new(Session::new(), crate::Services::default());
+        app.run("file.new", json!({"width": 80, "height": 40, "mode": "lab"})).unwrap();
+        {
+            let st = app.session.active_mut().unwrap();
+            let doc = std::sync::Arc::make_mut(st.doc_mut());
+            let surf = doc.layers[0].surface_mut().unwrap();
+            let alpha = surf.format().alpha;
+            for y in 0..40 {
+                for x in 0..80 {
+                    // Left half: L=100, a=+127, b=0 (clamps to white in sRGB).
+                    // Right half: L=0, a=0, b=-128 (clamps to black in sRGB).
+                    let lab = if x < 40 { [1.0, 1.0, neutral] } else { [0.0, neutral, 0.0] };
+                    if alpha {
+                        surf.write_pixel(x, y, &[lab[0], lab[1], lab[2], 1.0]);
+                    } else {
+                        surf.write_pixel(x, y, &lab);
+                    }
+                }
+            }
+        }
+
+        let render_row = |app: &PhotocraftApp, k: usize| {
+            let st = app.session.active().unwrap();
+            let thumbs = ChannelThumbs::new(app, st);
+            match thumbs.render(&Row::Color(k), &ThumbRequest::for_cell(40.0, 1.0)) {
+                ThumbRender::Ready(img) => img,
+                _ => panic!("expected Ready thumbnail for channel {k}"),
+            }
+        };
+        let px_at = |img: &egui::ColorImage, x: usize, y: usize| img.pixels[y * img.size[0] + x];
+
+        // Grayscale (Show Channels in Color = off).
+        let l_img = render_row(&app, 0);
+        let a_img = render_row(&app, 1);
+        let b_img = render_row(&app, 2);
+        let (lx, rx, my) = (l_img.size[0] / 4, (l_img.size[0] * 3) / 4, l_img.size[1] / 2);
+        assert_eq!(px_at(&l_img, lx, my), egui::Color32::WHITE, "L left=100");
+        assert_eq!(px_at(&l_img, rx, my), egui::Color32::BLACK, "L right=0");
+        assert_eq!(px_at(&a_img, lx, my), egui::Color32::WHITE, "a left=+127 (not wiped to 128)");
+        assert_eq!(px_at(&a_img, rx, my), egui::Color32::from_gray(128), "a right=0");
+        assert_eq!(px_at(&b_img, lx, my), egui::Color32::from_gray(128), "b left=0");
+        assert_eq!(px_at(&b_img, rx, my), egui::Color32::BLACK, "b right=-128 (not wiped to 128)");
+
+        // Show Channels in Color = on: Lightness stays gray, a tints magenta, b tints blue.
+        app.session.execute("prefs.set", json!({"values": {"interface.showChannelsInColor": true}})).unwrap();
+        let l_col = render_row(&app, 0);
+        let a_col = render_row(&app, 1);
+        let b_col = render_row(&app, 2);
+        assert_eq!(px_at(&l_col, lx, my), egui::Color32::WHITE, "L in_color stays gray");
+        let a_left = px_at(&a_col, lx, my);
+        assert!(a_left.r() > 200 && a_left.g() < 60, "a left in_color is magenta: {a_left:?}");
+        let b_right = px_at(&b_col, rx, my);
+        assert!(b_right.b() > 200 && b_right.r() < 60, "b right in_color is blue: {b_right:?}");
     }
 }

@@ -362,8 +362,8 @@ fn cmyk_inks_from_the_proxy_match_the_document() {
     s.execute("edit.fillForeground", json!({})).unwrap();
     let doc = &s.active().unwrap().doc;
     assert!(proxy(doc, doc.bounds(), 2).is_some());
-    let full = ink_samples(doc, &(0..9).step_by(2).collect::<Vec<_>>(), &(0..7).step_by(2).collect::<Vec<_>>());
-    assert_eq!(inks(doc, doc.bounds(), 2), full);
+    let full = native_samples(doc, &(0..9).step_by(2).collect::<Vec<_>>(), &(0..7).step_by(2).collect::<Vec<_>>());
+    assert_eq!(native_channels(doc, doc.bounds(), 2), full);
     assert_eq!(full[0], [1.0, 1.0, 1.0, 0.0]);
     assert_eq!(full[4], [0.0; 4]);
 }
@@ -724,5 +724,76 @@ fn solo_spot_wins_over_an_unrelated_layer_mask() {
         // A revealed layer mask is all white; the spot has ink on the left half only.
         assert_eq!(px[0], Color32::WHITE, "{mode}: inked half");
         assert_eq!(px[7], Color32::BLACK, "{mode}: uninked half shows the spot, not the mask");
+    }
+}
+
+/// Lab channel views read the document's native L, a and b channels directly rather than
+/// round-tripping the sRGB composite back into Lab (#13373): out-of-gamut chromaticity at
+/// L=100, L=50 or L=0 keeps its exact values without clamping or bleeding across channels.
+#[test]
+fn lab_channels_show_the_document_channels() {
+    let neutral = 128.0 / 255.0;
+    for depth in [8u32, 16] {
+        let mut s = Session::new();
+        s.execute("file.new", json!({"width": 8, "height": 4, "mode": "lab", "depth": depth})).unwrap();
+        {
+            let st = s.active_mut().unwrap();
+            let doc = std::sync::Arc::make_mut(st.doc_mut());
+            let surf = doc.layers[0].surface_mut().unwrap();
+            let alpha = surf.format().alpha;
+            let write_block = |surf: &mut Surface, x0: i32, lab: [f32; 3]| {
+                for y in 0..4 {
+                    for x in x0..x0 + 2 {
+                        if alpha {
+                            surf.write_pixel(x, y, &[lab[0], lab[1], lab[2], 1.0]);
+                        } else {
+                            surf.write_pixel(x, y, &lab);
+                        }
+                    }
+                }
+            };
+            // x 0..2: L=100, a=+127, b=0 (clamps to white in sRGB, wiping `a` if round-tripped).
+            write_block(surf, 0, [1.0, 1.0, neutral]);
+            // x 2..4: L=50, a=+127, b=0 (out of sRGB gamut: shifts L and bleeds into b if round-tripped).
+            write_block(surf, 2, [0.5, 1.0, neutral]);
+            // x 4..6: L=0, a=0, b=-128 (clamps to black in sRGB, wiping `b` if round-tripped).
+            write_block(surf, 4, [0.0, neutral, 0.0]);
+            // x 6..8: L=50, a=0, b=+127 (out of sRGB gamut: bleeds into L and a if round-tripped).
+            write_block(surf, 6, [0.5, neutral, 1.0]);
+        }
+        let b = s.active().unwrap().doc.bounds();
+
+        // Solo grayscale views for Lightness, a and b at factor 1 and factor 2 (proxy path).
+        for factor in [1u32, 2] {
+            let at = |px: &[Color32], col: usize| px[col / factor as usize];
+            for (channel, expected) in [("lightness", [255u8, 128, 0, 128]), ("a", [255, 255, 128, 128]), ("b", [128, 128, 0, 255])] {
+                s.execute("channel.target", json!({"channel": channel})).unwrap();
+                let st = s.active().unwrap();
+                let px = render(&st.doc, &st.channel_view, b, factor, Look::default(), st.active_layer).unwrap();
+                for (i, want) in expected.into_iter().enumerate() {
+                    let got = at(&px, i * 2);
+                    assert_eq!(got.r(), got.g(), "{depth}-bit f={factor} {channel} region {i}: grayscale");
+                    assert_eq!(got.g(), got.b(), "{depth}-bit f={factor} {channel} region {i}: grayscale");
+                    assert!((i32::from(got.r()) - i32::from(want)).abs() <= 1, "{depth}-bit f={factor} {channel} region {i}: got {:?}, want gray {want}", got);
+                }
+            }
+        }
+
+        // Show Channels in Color: solo `a` at L=100, a=+127 must tint vivid magenta (not neutral gray),
+        // and solo `b` at L=0, b=-128 must tint vivid blue (not neutral gray).
+        s.execute("channel.target", json!({"channel": "a"})).unwrap();
+        let st = s.active().unwrap();
+        let a_col = render(&st.doc, &st.channel_view, b, 1, Look { in_color: true, ..Look::default() }, st.active_layer).unwrap();
+        assert!(a_col[0].r() > 200 && a_col[0].g() < 60, "{depth}-bit a in_color at L=100,a=+127: {:?}", a_col[0]);
+        assert!(
+            (i32::from(a_col[4].r()) - i32::from(a_col[4].g())).abs() <= 1 && (i32::from(a_col[4].g()) - i32::from(a_col[4].b())).abs() <= 1,
+            "{depth}-bit neutral a stays neutral gray: {:?}",
+            a_col[4]
+        );
+
+        s.execute("channel.target", json!({"channel": "b"})).unwrap();
+        let st = s.active().unwrap();
+        let b_col = render(&st.doc, &st.channel_view, b, 1, Look { in_color: true, ..Look::default() }, st.active_layer).unwrap();
+        assert!(b_col[4].b() > 200 && b_col[4].r() < 60, "{depth}-bit b in_color at L=0,b=-128: {:?}", b_col[4]);
     }
 }
