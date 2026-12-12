@@ -29,7 +29,11 @@ fn run_commands(command: &mut Command, steps: &[(&str, Value)]) -> TestResult<Ve
 }
 
 fn measure_pressure_strokes() -> TestResult<()> {
-    let cli = runner_path("CRAFT_REGRESSION_BUNDLE")?.join("Contents/MacOS/photocraft-cli");
+    let bundle = runner_path("CRAFT_REGRESSION_BUNDLE")?.canonicalize()?;
+    let cli = bundle.join("Contents/MacOS/photocraft-cli").canonicalize()?;
+    if !cli.starts_with(&bundle) || !cli.is_file() {
+        return Err("PhotoCraft CLI must be a file inside the staged app bundle".into());
+    }
     let evidence = runner_path("CRAFT_REGRESSION_EVIDENCE")?;
     let fixture: Value = serde_json::from_slice(&fs::read(runner_path("CRAFT_REGRESSION_FIXTURE")?)?)?;
     let document = json!({"width": 84, "height": 64, "background": "transparent"});
