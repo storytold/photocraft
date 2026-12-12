@@ -844,9 +844,7 @@ fn shown_style_params<'a>(t: &TextLayer, p: &'a Value) -> Result<std::borrow::Co
     if p.get("metricsAsShown").and_then(Value::as_bool) != Some(true) {
         return Ok(std::borrow::Cow::Borrowed(p));
     }
-    let m = t.transform.m;
-    let scale = (m[0] * m[3] - m[1] * m[2]).abs().sqrt() as f32;
-    let scale = if scale.is_finite() && scale > 1e-3 { f64::from(scale) } else { 1.0 };
+    let scale = f64::from(t.shown_scale());
     let mut params = p.clone();
     for key in ["size", "leading", "leadingBy"] {
         if let Some(value) = p.get(key).and_then(Value::as_f64) {
@@ -1432,10 +1430,7 @@ fn step_size(s: &mut Session, p: &Value, up: bool, default_by: f32) -> Result<Va
     let id = layer_id(s, p)?;
     let by = f32p(p, "by").filter(|v| v.is_finite()).unwrap_or(default_by).abs().min(TYPE_SIZE_MAX_PT as f32);
     with_text_layer(s, p, "Change Type Size", |t, _, _| {
-        let m = t.transform.m;
-        let scale = (m[0] * m[3] - m[1] * m[2]).abs().sqrt() as f32;
-        let scale = if scale.is_finite() && scale > 1e-3 { scale } else { 1.0 };
-        let delta = if up { by } else { -by } / scale;
+        let delta = if up { by } else { -by } / t.shown_scale();
         let (a, b) = range_param(&t.text, p);
         style_range(t, a, b, &|st| st.size_pt = (st.size_pt + delta).clamp(TYPE_SIZE_MIN_PT as f32, TYPE_SIZE_MAX_PT as f32));
         Ok(())

@@ -291,6 +291,8 @@ path.deleteSegment
 path.mergeShapeComponents
 path.deleteComponents
 path.setOperation
+path.copyComponents
+path.pasteComponents
 select.quick
 select.object
 select.subject
@@ -793,6 +795,7 @@ layer.quickExportAsPng
 layer.exportAs
 layer.setLabelColor
 layer.copyCSS
+layer.copySvg
 layer.copyShapeAttributes
 layer.pasteShapeAttributes
 layer.xmpMetadata
