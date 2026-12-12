@@ -4,10 +4,11 @@
 //! on them before it reaches this tool.
 
 use craft::behavior::kurbo::Point;
-use craft::behavior::{CancelReason, Cursor, CursorIcon, GesturePhase, PointerButton};
+use craft::behavior::{Buttons, CancelReason, Cursor, CursorIcon, GesturePhase, PointerButton, PointerEvent};
 use craft::keymap::{Key, Mods};
-use craft::ui::canvas::{CanvasTool, ContextSource, ToolAccess, ToolAction, ToolContext, ToolHostResponse, ToolPath, ToolPointer};
+use craft::ui::canvas::{CanvasTool, ToolAccess, ToolAction, ToolContext, ToolHostResponse, ToolPass, ToolPath, ToolPointer};
 use craft::ui::primitives::{DataWidth, Draw, PaintShape};
+use craft::ui::runtime::pointer;
 use craft::ui::style::DataColor;
 use egui::{Color32, Pos2};
 use photocraft_doc::LayerId;
@@ -54,23 +55,15 @@ pub(crate) struct GradientDraw {
     /// Whether the pointer has moved `MIN_DRAG` screen points from the press: only then does the release draw (unless
     /// it ends back on the press point).
     pub(crate) started: bool,
-    /// Whether the drag has started and is not back on its press point, so a right press that ends it makes the
-    /// gradient, as a release there would.
-    far: bool,
     /// The first qualifying line, before any Space translation: a new fill keeps it on Escape (#17522).
     first: Option<([f32; 2], [f32; 2])>,
-    /// Whether this pass's right press ended the drag, so the canvas menu stays closed for it.
-    ended_by_right_press: bool,
+    /// Whether the secondary button still belongs to the drag that it ended.
+    consumed_secondary: bool,
 }
 
 impl GradientDraw {
     fn clear(&mut self) {
-        *self = GradientDraw::default();
-    }
-
-    /// Whether this pass's right press ended the drag: the canvas menu does not open for it.
-    pub(crate) fn ended_by_right_press(&self) -> bool {
-        self.ended_by_right_press
+        *self = GradientDraw { consumed_secondary: self.consumed_secondary, ..GradientDraw::default() };
     }
 }
 
@@ -79,32 +72,64 @@ pub(crate) fn tool<'a>(scope: &'a ToolScope<'a>, state: &'a mut GradientDraw, _h
     Box::new(GradientTool { scope, state })
 }
 
-/// Ends the drag when the host reports its end. The tool clears it at release and cancel itself; this covers a gesture
-/// the host ended without a call, so none is left behind.
+/// Ends a Gradient drag at the secondary press (#18703, #19050), before the host handles any later drag movement or
+/// release: the gradient is what a release at the press point would make, and the rest of both buttons changes nothing.
+/// With a modifier or the reposition key held (`reposition`, read from the pass's live tool state) the press is left
+/// to the host.
 ///
-/// A right press during the drag reaches the app as the host's context request while the left press goes on. With no
-/// modifier held it ends the drag there (#18703): the gradient is made at once, as a release would make it, and the
-/// rest of the left press changes nothing. A drag that has not started (see [`MIN_DRAG`]) or is back on its press
-/// point makes nothing, as such a release.
-pub(crate) fn drain(app: &mut PhotocraftApp, state: &mut GradientDraw, response: &ToolHostResponse) {
-    state.ended_by_right_press = false;
-    if let Some(request) = response.context
-        && request.source == ContextSource::Pointer
-        && request.momentary.is_none()
-        && request.mods.is_none()
-        && let Some(from) = state.from
+/// `after_press` is for the check run once the host handled this pass's primary press, which is what started the drag
+/// when both buttons went down in one pass: only the secondary presses after that primary press count.
+pub(crate) fn secondary_press(
+    app: &mut PhotocraftApp,
+    state: &mut GradientDraw,
+    ctx: &egui::Context,
+    pass: &ToolPass,
+    after_press: bool,
+    reposition: bool,
+) -> bool {
+    if let (Some(from), Some(space)) = (state.from, &pass.space)
+        && !reposition
+        && let Some(pos) = pointer::with_pass_pointer(ctx, |input| {
+            let frame = input.frame.as_ref()?;
+            if input.focus_lost || !frame.press_mods.unwrap_or(frame.mods).is_none() {
+                return None;
+            }
+            let mut events = input.events.iter();
+            if after_press {
+                events.find(|event| matches!(event, PointerEvent::Pressed { button: PointerButton::Primary, .. }))?;
+            }
+            events.take_while(|event| !matches!(event, PointerEvent::Released { button: PointerButton::Primary, .. } | PointerEvent::Gone)).find_map(|event| {
+                match event {
+                    PointerEvent::Pressed { button: PointerButton::Secondary, pos, .. } => Some(*pos),
+                    _ => None,
+                }
+            })
+        })
     {
-        let (to, redraw, far) = (state.to, state.redraw, state.far);
+        let (redraw, started) = (state.redraw, state.started);
         state.clear();
-        state.ended_by_right_press = true;
-        if far {
-            commit(app, from, to, redraw);
+        state.consumed_secondary = true;
+        let start = space.view.to_screen(Point::new(f64::from(from[0]), f64::from(from[1])));
+        if started || start.distance(pos) >= MIN_DRAG {
+            let end = space.view.to_doc(pos);
+            let to = [end.x as f32, end.y as f32];
+            // A drag back on its press point has no direction, as at a release.
+            if from != to {
+                commit(app, from, to, redraw);
+            }
         }
     }
+    let consumed = state.consumed_secondary;
+    if consumed && !pointer::press_state(ctx).buttons.contains(Buttons::SECONDARY) {
+        state.consumed_secondary = false;
+    }
+    consumed
+}
+
+/// Discards a gesture the host ended without calling release or cancel on the tool.
+pub(crate) fn drain(state: &mut GradientDraw, response: &ToolHostResponse) {
     if matches!(response.gesture, Some(GesturePhase::Commit | GesturePhase::Cancel)) {
-        let ended = state.ended_by_right_press;
         state.clear();
-        state.ended_by_right_press = ended;
     }
 }
 
@@ -222,7 +247,6 @@ impl CanvasTool for GradientTool<'_> {
             self.state.shift = pointer.mods.shift;
             self.state.to = snapped(from, at, pointer.mods.shift);
         }
-        self.state.far = from != self.state.to;
         self.state.first.get_or_insert((from, self.state.to));
     }
 
@@ -244,6 +268,7 @@ impl CanvasTool for GradientTool<'_> {
     /// nothing.
     fn cancel(&mut self, reason: CancelReason, _cx: &mut ToolContext<'_>) {
         let state = std::mem::take(&mut *self.state);
+        self.state.consumed_secondary = state.consumed_secondary;
         let (CancelReason::Escape, Some(from), Some(first)) = (reason, state.from, state.first) else { return };
         let (from, to) = if state.redraw.is_some() { (from, state.to) } else { first };
         if from != to {

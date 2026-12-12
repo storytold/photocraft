@@ -25,8 +25,8 @@ use craft::behavior::{CancelReason, Cursor, GesturePhase, PointerButton};
 use craft::draw::ui::{CropShown, CropToolPass};
 use craft::keymap::{Key, Mods};
 use craft::ui::canvas::{
-    Autoscroll, CanvasTool, HandTool, Momentary, MomentaryCommands, NavigationOptions, NoTool, RotateViewTool, Snap, StandInKey, ToolAccess, ToolAction,
-    ToolClaims, ToolContext, ToolHost, ToolHostResponse, ToolKey, ToolPass, ToolPath, ToolPointer, ToolRegion, ZoomTool,
+    Autoscroll, CanvasTool, ContextSource, HandTool, Momentary, MomentaryCommands, NavigationOptions, NoTool, RotateViewTool, Snap, StandInKey, ToolAccess,
+    ToolAction, ToolClaims, ToolContext, ToolHost, ToolHostResponse, ToolKey, ToolPass, ToolPath, ToolPointer, ToolRegion, ZoomTool,
 };
 use craft::ui::primitives::Draw;
 use craft::ui::runtime::{keys, pointer};
@@ -841,9 +841,24 @@ pub(crate) fn run(app: &mut PhotocraftApp, ui: &egui::Ui, host: CanvasHost, out:
     let smart = super::snap_ui::smart_guide_color(app);
     // A Zoom tool held by its key (spring-loaded) zooms only its own view: Zoom All Windows is the selected tool's.
     let temporary = crate::spring_tools::holds(app, tool);
+    let dragging = tools.gradient.from.is_some();
+    // The reposition key as the live state holds it: `app.canvas_tools` was taken for this pass.
+    let reposition = app.ui.text_edit.is_none() && tools.momentary.held() == Some(MomentaryCommands::Hand);
+    // The drag belongs to the canvas whose host holds its gesture: another tile (drawn first, and also its document's
+    // own canvas) would read the press through its own view.
+    let mut consumed_secondary = primary
+        && ToolHost::in_gesture(&ctx, host.canvas_id())
+        && crate::gradient_ui::tool::secondary_press(app, &mut tools.gradient, &ctx, out, false, reposition);
     let mut response = with_rig(app, &ctx, host, &mut tools, primary, shown, |selected, tool_host| {
         tool_host.smart_guide_color(smart).temporary_tool(temporary).run(ui, out, selected)
     });
+    // A secondary press in the pass of the primary press that began the drag comes after the host started it.
+    if primary && !dragging && !consumed_secondary && tools.gradient.from.is_some() {
+        consumed_secondary = crate::gradient_ui::tool::secondary_press(app, &mut tools.gradient, &ctx, out, true, reposition);
+    }
+    if consumed_secondary && response.context.is_some_and(|request| matches!(request.source, ContextSource::Pointer)) {
+        response.context = None;
+    }
     // The autoscroll moves the view the pass ended with; the caller copies the response's view into its own.
     if let (Some(scroll), Some(space)) = (response.scroll, out.space.as_ref()) {
         let size = app.session.documents().get(host.idx).map(|state| Size::new(f64::from(state.doc.size.width), f64::from(state.doc.size.height)));
@@ -925,7 +940,7 @@ pub(crate) fn after_run(app: &mut PhotocraftApp, tools: &mut CanvasTools, host: 
     super::eyedropper_tool::drain(app, &mut tools.eyedropper, response);
     crate::vector_ui::host::drain(app, &mut tools.vector, response);
     crate::type_tool::drain(app, &mut tools.type_tool, response);
-    crate::gradient_ui::tool::drain(app, &mut tools.gradient, response);
+    crate::gradient_ui::tool::drain(&mut tools.gradient, response);
     crate::analysis::canvas::drain(app, &mut tools.analysis, response);
     crate::artboard_tool::drain(app, &mut tools.artboard, &mut tools.mover, response);
     crate::frame_tool::drain(app, &mut tools.frame, response);
