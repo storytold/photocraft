@@ -764,11 +764,13 @@ fn take_bleed(app: &mut PhotocraftApp) {
     let Some(print) = app.framework.dialogs.get::<HostedPrint>() else { return };
     let mut fields = print.fields().clone();
     fields.set("bleed", FieldValue::Number(width.clamp(0.0, MAX_BLEED_INCHES)));
-    // A bleed that leaves no image inside the trim is the engine's to refuse: its reason shows and the bleed stays.
+    // A bleed that leaves no image inside the trim is the engine's to refuse: the alert names the widest one it takes,
+    // in the unit the Bleed dialog shows, and the bleed stays.
     let refused = app.session.active().and_then(|state| photocraft_engine::print_cmds::layout(&state.doc, &print_params(&fields), COMMAND).err());
     match refused {
-        Some(error) => {
-            crate::dialogs::alerts::alert(app, error.to_string());
+        Some(_) => {
+            let widest = app.session.active().and_then(|state| widest_bleed(&state.doc, &fields));
+            crate::dialogs::alerts::alert(app, bleed_refusal(widest, result.fields.text("width.unit")));
         }
         None => {
             if let (Some(print), Some(bleed)) = (app.framework.dialogs.get_mut::<HostedPrint>(), fields.get("bleed")) {
@@ -776,6 +778,28 @@ fn take_bleed(app: &mut PhotocraftApp) {
             }
         }
     }
+}
+
+/// The widest bleed, in inches, that `fields` lays out with: the engine takes a bleed less than half the printed
+/// image's shorter side. `None` when the layout fails without any bleed, so the bleed is not what it refuses.
+fn widest_bleed(doc: &photocraft_doc::Document, fields: &DialogFields) -> Option<f64> {
+    let mut fields = fields.clone();
+    fields.set("bleed", FieldValue::Number(0.0));
+    let layout = photocraft_engine::print_cmds::layout(doc, &print_params(&fields), COMMAND).ok()?;
+    Some(layout.rect.2.min(layout.rect.3) / 72.0 / 2.0)
+}
+
+/// The alert for a bleed the engine refuses, in the Bleed dialog's own unit (`unit`, its Width's unit id: Millimeters
+/// when it names none) and not the engine's inches. The limit is the widest width of two decimals under the engine's, which refuses a bleed equal to it.
+fn bleed_refusal(widest_inches: Option<f64>, unit: Option<&str>) -> String {
+    let Some(widest) = widest_inches else { return tl!("This bleed does not fit the print layout.").to_string() };
+    let (per_inch, name) = match unit {
+        Some("in") => (1.0, tl!("in")),
+        Some("pt") => (72.0, tl!("pt")),
+        _ => (25.4, tl!("mm")),
+    };
+    let limit = format!("{:.2}", ((widest * per_inch * 100.0).ceil() - 1.0).max(0.0) / 100.0);
+    crate::i18n::fmt(tl!("A bleed this wide leaves no image inside the trim. Use a width less than {limit} {unit}."), &[("limit", &limit), ("unit", name)])
 }
 
 #[cfg(test)]

@@ -62,7 +62,12 @@ fn open_bleed(h: &mut H) -> Value {
 
 /// Opens the Bleed dialog, picks `unit`, types `width` and presses OK; returns the print's bleed.
 fn bleed_after_ok(unit: &str, width: &str) -> f64 {
-    let (mut h, id) = print_dialog();
+    bleed_after_ok_on(unit, width, 3000, 2000)
+}
+
+/// [`bleed_after_ok`] over a document of `pixels` x `pixels_high`.
+fn bleed_after_ok_on(unit: &str, width: &str, pixels: u32, pixels_high: u32) -> f64 {
+    let (mut h, id) = print_dialog_of(pixels, pixels_high);
     open_bleed(&mut h);
     let ctx = h.ctx.clone();
     let dialog = h.state_mut().framework.dialogs.get_mut::<BleedDialog>().expect("the Bleed dialog");
@@ -110,17 +115,52 @@ fn a_width_past_the_range_names_the_range() {
     assert!(h.query_all(By::new().predicate(names)).next().is_some(), "a clamped width opens the range alert with the millimetre range");
 }
 
-#[test]
-fn a_bleed_the_engine_refuses_shows_its_reason_and_keeps_the_bleed() {
-    // The widest bleed on each side of a small image leaves nothing inside the trim.
+/// Opens the Bleed dialog over a small image, picks `unit`, types `width` (which leaves no image inside the trim) and
+/// presses OK. Returns the refusal alert's text and checks the print kept its bleed.
+fn refusal_in(unit: &str, width: &str) -> String {
     let (mut h, id) = print_dialog_of(300, 200);
     let before = fields(&h, id)["bleed"].clone();
     open_bleed(&mut h);
-    enter_width(&mut h, "76.2");
-    click(&mut h, "OK");
+    let ctx = h.ctx.clone();
+    let dialog = h.state_mut().framework.dialogs.get_mut::<BleedDialog>().expect("the Bleed dialog");
+    dialog.set_json_field(&ctx, "width.unit", json!(unit)).expect("the unit is one of the menu's");
+    h.run_steps(3);
+    enter_width(&mut h, width);
+    press_ok(&mut h);
     let reason = |node: &egui_kittest::kittest::AccessKitNode<'_>| node.label().is_some_and(|text| text.contains("leaves no image inside the trim"));
-    assert!(h.query_all(By::new().predicate(reason)).next().is_some(), "the engine's reason shows");
-    assert_eq!(fields(&h, id)["bleed"], before);
+    let text = h.query_all(By::new().predicate(reason)).next().expect("the refusal shows").accesskit_node().label().expect("a label").to_string();
+    assert_eq!(fields(&h, id)["bleed"], before, "the refused bleed is not kept");
+    text
+}
+
+/// The number the alert gives as its limit: the text after "less than ", before the unit.
+fn stated_limit(alert: &str) -> f64 {
+    let after = alert.split("less than ").nth(1).unwrap_or_else(|| panic!("{alert}"));
+    after.split_whitespace().next().and_then(|n| n.parse().ok()).unwrap_or_else(|| panic!("{alert}"))
+}
+
+/// The refusal speaks in the Bleed dialog's unit, without the engine's command id or its inches, and the limit it
+/// gives is a width that dialog takes.
+#[test]
+fn a_bleed_the_engine_refuses_names_its_limit_in_the_dialogs_unit_and_keeps_the_bleed() {
+    for (unit, name, width) in [("mm", "mm", "76.2"), ("pt", "pt", "216"), ("in", "in", "3")] {
+        let alert = refusal_in(unit, width);
+        assert!(!alert.contains("file.print"), "{unit}: no command id: {alert}");
+        assert!(!alert.contains("3.000"), "{unit}: not the engine's inches: {alert}");
+        assert!(alert.contains(&format!(" {name}.")), "{unit}: the limit is in {name}: {alert}");
+        let limit = stated_limit(&alert);
+        let typed: f64 = width.parse().unwrap();
+        assert!(limit > 0.0 && limit < typed, "{unit}: the limit {limit} is under the {typed} that was refused: {alert}");
+        // Typing the limit is taken: the print's bleed becomes its width in inches.
+        let taken = bleed_after_ok_on(unit, &limit.to_string(), 300, 200);
+        let inches = limit
+            / match unit {
+                "mm" => 25.4,
+                "pt" => 72.0,
+                _ => 1.0,
+            };
+        assert!((taken - inches).abs() < 1e-6, "{unit}: the stated limit {limit} is taken as {inches} in, not {taken}");
+    }
 }
 
 #[test]
