@@ -18,7 +18,7 @@ pub fn parse(s: &str) -> Option<KeyboardShortcut> {
 }
 
 /// Human-readable form for menus, tooltips and inline hints (`Cmd+Shift+N` → `⌘⇧N` on
-/// macOS, `Ctrl+Shift+N` elsewhere). Works for lone keys too: `pretty("Alt")` is `⌥`/`Alt`,
+/// macOS, `Shift+Ctrl+N` elsewhere). Works for lone keys too: `pretty("Alt")` is `⌥`/`Alt`,
 /// `pretty("Enter")` is `↩`/`Enter`.
 pub fn pretty(s: &str) -> String {
     match Chord::parse(s) {
@@ -28,33 +28,37 @@ pub fn pretty(s: &str) -> String {
                 return display;
             }
             let mut parts = display.split('+').collect::<Vec<_>>();
-            if parts.len() > 1 {
-                let modifier_count = parts.len() - 1;
-                parts[..modifier_count].sort_by_key(|part| match *part {
-                    "Alt" => 0,
-                    "Shift" => 1,
-                    "Ctrl" => 2,
-                    _ => 3,
-                });
-            }
+            sort_modifiers(&mut parts);
             parts.join("+")
         }
         Err(_) => lone_key(s),
     }
 }
 
+/// The rank of a modifier in the displayed order outside macOS (Alt, Shift, Ctrl), `None` for a key.
+fn modifier_rank(part: &str) -> Option<u8> {
+    match part {
+        "Alt" => Some(0),
+        "Shift" => Some(1),
+        "Cmd" | "Ctrl" => Some(2),
+        _ => None,
+    }
+}
+
+/// Puts the modifiers of `parts` in the displayed order: all but the last part, which is the key,
+/// or every part when the last is a modifier too (a modifier-only hint like `Shift+Alt`).
+fn sort_modifiers(parts: &mut [&str]) {
+    let Some(last) = parts.last() else { return };
+    let modifier_count = if modifier_rank(last).is_some() { parts.len() } else { parts.len() - 1 };
+    parts[..modifier_count].sort_by_key(|part| modifier_rank(part).unwrap_or(u8::MAX));
+}
+
 /// A key text that is no chord (`Alt`, `Enter` as the options bar writes them), in the platform's symbols.
 fn lone_key(s: &str) -> String {
     let mac = cfg!(target_os = "macos");
     let mut parts = s.split('+').collect::<Vec<_>>();
-    if !mac && parts.len() > 1 {
-        let modifier_count = parts.len() - 1;
-        parts[..modifier_count].sort_by_key(|part| match *part {
-            "Alt" => 0,
-            "Shift" => 1,
-            "Cmd" | "Ctrl" => 2,
-            _ => 3,
-        });
+    if !mac {
+        sort_modifiers(&mut parts);
     }
     parts
         .into_iter()
