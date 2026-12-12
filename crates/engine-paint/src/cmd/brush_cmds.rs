@@ -820,7 +820,7 @@ fn spacing_warning(brush: &BrushSettings, pts: &[StrokePoint]) -> Option<(f64, S
     }
     let first = apply_pose(&brush, *first);
     let pitch = DabBuilder::new(&brush).step_len(&first);
-    let step = StepInput { point: first, direction: 0.0, initial_direction: 0.0, step: 0 };
+    let step = StepInput { point: first, direction: 0.0, initial_direction: 0.0, step: 0, timed: false };
     let diameter = base_diameter(&brush, &step).max(1.0);
     let length: f64 = pts.windows(2).map(|w| (w[1].x - w[0].x).hypot(w[1].y - w[0].y)).filter(|d| d.is_finite()).sum();
     (length > f64::from(diameter) / 2.0 && pitch > length).then(|| {
@@ -1012,6 +1012,8 @@ pub struct LiveStroke {
     points: Vec<StrokePoint>,
     /// The document and revision the stroke started on.
     base: (photocraft_doc::DocId, u64),
+    gradient_damage: Option<live_damage::Tracker>,
+    initial_damage: Rect,
 }
 
 pub use photocraft_engine_core::LiveCommit;
@@ -1097,6 +1099,7 @@ impl LiveStroke {
             .collect();
         let mirror_distinct = vec![false; mirrors.len()];
         let pre = surf.clone();
+        let gradient_damage = live_damage::Tracker::new(&doc, layer);
         let mut live = Self {
             doc: std::sync::Arc::new(doc),
             seed,
@@ -1118,8 +1121,10 @@ impl LiveStroke {
             cmyk: doc_cmyk_space(s),
             points: Vec::new(),
             base,
+            gradient_damage,
+            initial_damage: Rect::EMPTY,
         };
-        live.push(&pts)?;
+        live.initial_damage = live.push(&pts)?;
         Ok(live)
     }
 
@@ -1143,6 +1148,12 @@ impl LiveStroke {
     pub fn bounds(&self) -> Rect {
         let bounds = self.renderer.bounds().union(&self.tail);
         self.mirrors.iter().zip(&self.mirror_distinct).filter(|(_, distinct)| **distinct).fold(bounds, |b, (r, _)| b.union(&r.bounds()))
+    }
+
+    /// Composite damage of the points rendered by begin, including a changed gradient frame.
+    /// Kept separate from bounds(), which describes the painted pixels taken by the commit.
+    pub fn initial_damage(&self) -> Rect {
+        self.initial_damage
     }
 
     /// `(brush, pointer)` document positions while smoothing holds the brush back from the
@@ -1171,7 +1182,7 @@ impl LiveStroke {
         check_coords(pts, &self.cmd)?;
         self.points.extend_from_slice(pts);
         let cmyk = self.cmyk.clone();
-        let dmg = photocraft_color::convert::with_cmyk_space(cmyk.as_ref(), || -> Result<Rect> {
+        let mut dmg = photocraft_color::convert::with_cmyk_space(cmyk.as_ref(), || -> Result<Rect> {
             self.renderer.push(pts);
             if let Some(symmetry) = &self.symmetry {
                 for ((mirror, distinct), reflected) in self.mirrors.iter_mut().zip(&mut self.mirror_distinct).zip(symmetry.reflected_passes(pts)) {
@@ -1220,6 +1231,9 @@ impl LiveStroke {
             let (surf, _) = crate::channel_cmds::target_surface(std::sync::Arc::make_mut(&mut self.doc), self.layer, &self.params)?;
             keep_in_color_table(&table, &self.pre, surf, dmg);
         }
+        if let Some(tracker) = &mut self.gradient_damage {
+            dmg = dmg.union(&tracker.damage(&self.doc, dmg));
+        }
         Ok(dmg)
     }
 }
@@ -1257,6 +1271,7 @@ fn pct(p: &Value, k: &str, d: f32) -> f32 {
     num(p, k).unwrap_or(d).clamp(0.0, 100.0) / 100.0
 }
 
+pub(in crate::cmd) mod live_damage;
 pub mod mixer_live;
 fn mixer_brush(s: &mut Session, p: &Value) -> Result<Value> {
     mixer_live::run(s, p)

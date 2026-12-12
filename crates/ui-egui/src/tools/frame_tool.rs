@@ -171,9 +171,10 @@ fn snapped(snaps: Option<KRect>, delta: craft::behavior::kurbo::Vec2, mods: Mods
 }
 
 /// A press inside a frame that holds an image (#13878): a drag moves the image alone, one "Move" step on release,
-/// and leaves it the active layer; a click keeps frame and image selected.
+/// and leaves it the active layer; a click keeps frame and image selected. Without a frame, a shape lying above an
+/// empty frame under the press (#13882): a drag moves the shape and the frame stays.
 struct ImageMove {
-    frame: LayerId,
+    frame: Option<LayerId>,
     image: LayerId,
     gesture: MoveGesture,
     /// The host called `drag` in this press: the pointer went past the click distance.
@@ -382,6 +383,44 @@ fn inside(f: &Frame, p: [f64; 2]) -> bool {
     let (Some(x1), Some(y1)) = (x.checked_add(1), y.checked_add(1)) else { return false };
     photocraft_vector::path_coverage(&f.outline(), Rect::new(x, y, x1, y1)).first().is_some_and(|v| *v > 0.0)
 }
+/// Whether a group above the layer at `path` clips it away at `p`: a frame group clips its children to its
+/// outline, and a group's enabled vector mask to its path. A shape visible there only outside that outline
+/// is not what the press is on.
+fn clipped_by_ancestor(doc: &photocraft_doc::Document, path: &[usize], pixel: Rect, p: [f64; 2]) -> bool {
+    (1..path.len()).filter_map(|n| doc.layer_at(path.get(..n)?)).any(|group| {
+        group.frame.as_ref().is_some_and(|f| !inside(f, p))
+            || group.vector_mask.as_ref().is_some_and(|m| m.enabled && !photocraft_vector::path_coverage(&m.path, pixel).first().is_some_and(|v| *v > 0.0))
+    })
+}
+/// The shape layer drawn above the empty frame `frame` whose fill covers `p` (#13882): visible,
+/// not position-locked, the topmost one. Other kinds of layers above a frame, and frames that hold
+/// an image, weren't measured and keep today's press.
+fn shape_above(app: &PhotocraftApp, frame: LayerId, p: [f64; 2]) -> Option<LayerId> {
+    let st = app.session.active()?;
+    if !st.doc.layer(frame)?.children().is_none_or(<[Layer]>::is_empty) {
+        return None;
+    }
+    let (x, y) = (p[0].floor() as i32, p[1].floor() as i32);
+    let pixel = Rect::new(x, y, x.checked_add(1)?, y.checked_add(1)?);
+    for (path, _, l) in st.doc.walk().into_iter().rev() {
+        if l.id == frame {
+            return None;
+        }
+        let LayerContent::Shape(sh) = &l.content else { continue };
+        let locks = st.doc.effective_locks(l.id);
+        if path_visible(&st.doc, &path)
+            && !(locks.all || locks.position)
+            && sh.fill.is_some()
+            && photocraft_vector::path_coverage(&sh.path, pixel).first().is_some_and(|v| *v > 0.0)
+            && !clipped_by_ancestor(&st.doc, &path, pixel, p)
+        {
+            return Some(l.id);
+        }
+    }
+    None
+}
+#[cfg(test)]
+mod hit_order_tests;
 pub(crate) fn frame_at(app: &PhotocraftApp, p: [f64; 2]) -> Option<LayerId> {
     let st = app.session.active()?;
     let zoom = f64::from(app.point_zoom());
@@ -522,6 +561,11 @@ fn press_rule(app: &mut PhotocraftApp, at: KPoint, clicks: u32, reach: f64, styl
             && child_box(app, id).is_some_and(|b| matches!(content_part(&b, at, reach, reference_point), BoxPart::Corner(_) | BoxPart::Edge(_)))
     });
     let Some(id) = content_control.then(|| active.map(|(id, _)| id)).flatten().or_else(|| frame_at(app, p)) else { return Pressed::Draw };
+    // A shape lying above an empty frame where the press is: the drag moves the shape, one "Move" step, and the
+    // frame stays (#13882). The frame's bounds are no gesture for it, so it does not snap them.
+    if !content_control && let Some(shape) = shape_above(app, id, p) {
+        return Pressed::Image(ImageMove { frame: None, image: shape, gesture: MoveGesture::press(style, at, mods, Directions::Eight), dragged: false });
+    }
     let (frame, t, image) = {
         let Some(st) = app.session.active() else { return Pressed::Done };
         let Some(l) = st.doc.layer(id) else { return Pressed::Done };
@@ -548,7 +592,7 @@ fn press_rule(app: &mut PhotocraftApp, at: KPoint, clicks: u32, reach: f64, styl
     if t == Target::Both
         && let Some(image) = image
     {
-        return Pressed::Image(ImageMove { frame: id, image, gesture: MoveGesture::press(style, at, mods, Directions::Eight), dragged: false });
+        return Pressed::Image(ImageMove { frame: Some(id), image, gesture: MoveGesture::press(style, at, mods, Directions::Eight), dragged: false });
     }
     if t != Target::Frame {
         let ctx = app.ctx().clone();
@@ -675,7 +719,9 @@ fn release_image(app: &mut PhotocraftApp, m: ImageMove, at: KPoint, mods: Mods, 
     if !dragged || (dx, dy) == (0, 0) {
         return;
     }
-    select(app, frame, Target::Content);
+    if let Some(frame) = frame {
+        select(app, frame, Target::Content);
+    }
     let r = app.run("layer.translate", json!({"layer":image.0,"dx":dx,"dy":dy}));
     report(app, r);
 }

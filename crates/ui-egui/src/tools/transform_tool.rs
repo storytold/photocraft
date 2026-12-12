@@ -71,6 +71,8 @@ pub(crate) struct Preparing {
     /// The layer was made for this box (⌥⌘T's copy, a placed file): the opened session gets the
     /// marker, and a box that never opens takes the layer back, as Esc would.
     made: Option<MadeLayer>,
+    /// The Edit ▸ Transform ▸ Warp entry point should enter Warp as soon as the box opens.
+    warp: bool,
 }
 
 /// The canvas key of an open box's preview document (`display_doc`).
@@ -122,6 +124,10 @@ pub struct OpenPreview {
     pub doc: Arc<Document>,
     pub textures: PreviewTextures,
     pub opacity: f32,
+    /// The moving texture's original document bounds when different from the box's frame.
+    texture_frame: Option<craft::behavior::kurbo::Rect>,
+    /// The file policy of the request that opened the preview, including across later frames.
+    source_authorize: Option<crate::services::AutomationAuthorizeFn>,
     preparation: preview::Preparation,
     /// The layers stacked over the moving one, drawn over its pixels ([`Above`]).
     above: Option<Above>,
@@ -178,6 +184,8 @@ impl OpenPreview {
             doc,
             textures,
             opacity: 1.0,
+            texture_frame: None,
+            source_authorize: None,
             preparation: preview::Preparation::Ready,
             above: None,
             styled: None,
@@ -217,6 +225,12 @@ struct Several {
     rect: photocraft_geom::Rect,
 }
 
+/// Preview preparation can outlive the automation request that opened the box. Respect the
+/// session's file access policy whenever a preview needs to read a linked source.
+fn preview_authorization(app: &PhotocraftApp) -> Option<crate::services::AutomationAuthorizeFn> {
+    app.session.authorize.or_else(|| if app.automation_input { app.session.automation_gate.or(app.services.automation_authorize) } else { None })
+}
+
 impl Several {
     /// `live` showing only the layers `ids`, with the `lifted` pixels in place of their layers'.
     /// Unclipped: a clipping base that isn't moving would clip them away (#5239).
@@ -233,6 +247,9 @@ impl Several {
             }
             if let Some(l) = d.layer_mut(*id) {
                 l.clipped = false;
+                if l.visible {
+                    let _ = preview::use_unfiltered_smart_pixels(live, l);
+                }
             }
         }
         for (id, surf) in lifted {
@@ -243,12 +260,30 @@ impl Several {
         d
     }
 
+    /// The bounds of the visible Smart Objects previewed without their filters.
+    fn unfiltered_bounds(moving: &Document, ids: &[LayerId]) -> photocraft_geom::Rect {
+        ids.iter()
+            .filter_map(|&id| {
+                let layer = moving.layer(id)?;
+                match &layer.content {
+                    LayerContent::Smart(smart) if layer.visible && !smart.filters_enabled && !smart.smart_filters.is_empty() => {
+                        smart.cache.as_ref().map(photocraft_raster::Surface::content_bounds)
+                    }
+                    _ => None,
+                }
+            })
+            .filter(|bounds| !bounds.is_empty())
+            .fold(photocraft_geom::Rect::EMPTY, |rect, bounds| rect.union(&bounds))
+    }
+
     /// Composite the moving layers over their frame and their styles' reach.
     fn render(&mut self, serials: &mut craft::ui::primitives::Serials) -> PreviewTextures {
         PreviewTextures::new(serials, self.name.clone(), self.pixels())
     }
 
     fn pixels(&mut self) -> PreviewPixels {
+        // An unfiltered source can extend past the live layer bounds, for example after Offset.
+        let extent = self.frame.union(&Self::unfiltered_bounds(&self.moving, &self.ids));
         // A paragraph's frame is its text box, but its letters can draw outside it: the texture keeps them.
         let ink = self
             .ids
@@ -257,7 +292,7 @@ impl Several {
             .filter(|l| matches!(l.content, LayerContent::Text(_)))
             .map(|l| photocraft_engine::transform_cmds::transform_bounds(&self.moving, l))
             .filter(|b| !b.is_empty())
-            .fold(self.frame, |a, b| a.union(&b));
+            .fold(extent, |a, b| a.union(&b));
         self.rect = ink.inflate(style_reach(&self.moving, &self.ids));
         let (image, uv) = composite_image(&self.moving, self.rect, self.max_side);
         PreviewPixels::new(image, uv)
