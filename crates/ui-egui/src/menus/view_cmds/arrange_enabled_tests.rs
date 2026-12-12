@@ -33,7 +33,7 @@ fn menu_rows(app: &mut PhotocraftApp, ctx: &egui::Context) -> Vec<(String, bool)
         .collect()
 }
 
-/// Whether the row `id` of Window › Arrange is greyed out.
+/// Whether the menu row `id` is enabled; panics when the menu has no such row.
 fn on(rows: &[(String, bool)], id: &str) -> bool {
     rows.iter().find(|(row_id, _)| row_id == id).unwrap_or_else(|| panic!("the menu has no {id} row")).1
 }
@@ -159,7 +159,7 @@ fn only_the_arrange_rows_react_to_the_window_state() {
     }
     // The other direction: a row the tabbed menu had must not vanish while the documents float.
     for (id, _) in &tabbed {
-        floating.iter().find(|(row_id, _)| row_id == id).unwrap_or_else(|| panic!("{id} disappears from the menu when the documents float"));
+        assert!(floating.iter().any(|(row_id, _)| row_id == id), "{id} disappears from the menu when the documents float");
     }
     crate::menus::invoke(&mut app, &ctx, "window.arrange.consolidateAllToTabs", json!({})).unwrap();
     let back = menu_rows(&mut app, &ctx);
