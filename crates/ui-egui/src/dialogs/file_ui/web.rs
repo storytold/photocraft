@@ -255,9 +255,18 @@ pub(super) fn pane_key(doc_id: u64, index: usize) -> egui::Id {
     egui::Id::unique(("web-pane", doc_id, index))
 }
 
+/// How a pane's picture is filtered. A picture at the export's full size magnifies without
+/// smoothing, so zooming in shows each exported pixel as a hard square, not a blur (#23168); a
+/// reduced proxy stands in for several pixels per texel and keeps smoothing.
+fn pane_filter(pixels: [usize; 2], shown: egui::Vec2) -> egui::TextureOptions {
+    let full = pixels[0] as f32 >= shown.x && pixels[1] as f32 >= shown.y;
+    if full { egui::TextureOptions { magnification: egui::TextureFilter::Nearest, ..egui::TextureOptions::LINEAR } } else { egui::TextureOptions::LINEAR }
+}
+
 /// Keeps the picture alive for the context (a texture handle frees it on drop) and names it for the dialog.
 fn texture(ctx: &egui::Context, key: egui::Id, image: egui::ColorImage, shown: egui::Vec2) -> SizedTexture {
-    let handle = Arc::new(ctx.load_texture("web-pane", image, egui::TextureOptions::LINEAR));
+    let filter = pane_filter(image.size, shown);
+    let handle = Arc::new(ctx.load_texture("web-pane", image, filter));
     let sized = SizedTexture::new(handle.id(), shown);
     ctx.data_mut(|d| d.insert_temp(key, handle));
     sized
@@ -597,6 +606,15 @@ pub(super) fn download_for_web(app: &mut PhotocraftApp, mut p: Value) -> Result<
 #[cfg(test)]
 mod table_tests {
     use super::*;
+
+    /// A full-size pane picture zooms in to hard pixels; a reduced proxy keeps smoothing (#23168).
+    #[test]
+    fn full_size_pane_zooms_to_hard_pixels() {
+        let full = pane_filter([512, 512], egui::vec2(512.0, 512.0));
+        assert_eq!(full.magnification, egui::TextureFilter::Nearest);
+        let proxy = pane_filter([2048, 1024], egui::vec2(4096.0, 2048.0));
+        assert_ne!(proxy.magnification, full.magnification);
+    }
 
     fn event(edit: ColorTableEdit, colors: &[[u8; 3]]) -> (ColorTableEdit, Vec<[u8; 3]>) {
         (edit, colors.to_vec())

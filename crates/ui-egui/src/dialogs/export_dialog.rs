@@ -816,14 +816,17 @@ struct PreviewPixels {
     rgba: Vec<u8>,
 }
 
-fn preview_pixels(proxy: &Document, estimate: Option<u64>) -> PreviewPixels {
-    let img = photocraft_compose::thumbnail(proxy, 360);
+/// The preview picture of `proxy`. Nearest Neighbor shows the proxy's own pixels: area-averaging
+/// them down would grey the hard edges the method keeps (#23168).
+fn preview_pixels(proxy: &Document, f: &Map<String, Value>, estimate: Option<u64>) -> PreviewPixels {
+    let side = if nearest(f) { proxy.size.width.max(proxy.size.height) } else { 360 };
+    let img = photocraft_compose::thumbnail(proxy, side);
     PreviewPixels { estimate, width: img.width as usize, height: img.height as usize, rgba: img.pixels }
 }
 
 fn preview_sync(app: &PhotocraftApp, doc: &Document, f: &Map<String, Value>, source_profile: &Profile) -> Result<PreviewPixels, String> {
     let proxy = preview_proxy(doc, f, source_profile)?;
-    Ok(preview_pixels(&proxy, estimate(app, doc, &proxy, f)))
+    Ok(preview_pixels(&proxy, f, estimate(app, doc, &proxy, f)))
 }
 
 #[cfg(not(target_arch = "wasm32"))]
@@ -869,7 +872,7 @@ fn poll_or_start_preview(
             let source = source_document_from(doc.clone(), &fields).unwrap_or(doc);
             let proxy = preview_proxy(&source, &fields, &source_profile)?;
             let estimate = estimate_native(&source, &proxy, &fields);
-            Ok::<_, String>(preview_pixels(&proxy, estimate))
+            Ok::<_, String>(preview_pixels(&proxy, &fields, estimate))
         }))
         .unwrap_or_else(|_| Err("preview worker panicked".into()));
         *shared.lock().unwrap_or_else(std::sync::PoisonError::into_inner) = Some(prepared);
