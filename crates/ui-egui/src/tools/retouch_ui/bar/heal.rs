@@ -2,9 +2,9 @@
 //! Healing Brush. Also holds the cells the toning and selection families share.
 
 use craft::behavior::{IconId, NumberCodec, Value};
-use craft::ui::buttons::{Button, ToggleButton};
-use craft::ui::choice::{Checkbox, Radio, RadioGroup, Segmented};
-use craft::ui::contract::{Bind, Entry, FieldLayout, Props as _, Show as _, ShowContainer as _, SideLabel, Sizing, bind_tracked};
+use craft::ui::buttons::{Button, IconButton, PopupMark, ToggleButton};
+use craft::ui::choice::{Checkbox, Radio, RadioGroup, Segmented, Swatch};
+use craft::ui::contract::{Bind, Entry, FieldLayout, Props as _, Show as _, ShowContainer as _, SideLabel, Sizing, bind_tracked, clicked};
 use craft::ui::display::{Divider, Shade, Text};
 use craft::ui::form::Field;
 use craft::ui::layout_components::Row;
@@ -93,7 +93,60 @@ pub(super) fn remove(ui: &mut egui::Ui, app: &mut PhotocraftApp) -> Option<Range
     check(ui, tl!("Sample all layers"), sample_all, true, Some(tl!("Sample content from all visible layers")));
     check(ui, tl!("Remove after each stroke"), after_each, true, Some(tl!("Remove area after a single stroke")));
     check(ui, tl!("Create new layer"), new_layer, composite, Some(tl!("Create new layer with results")));
-    None
+    Divider::vertical().show(ui);
+    overlay_gear(app, ui)
+}
+
+/// Whether the Remove tool's Overlay options popup is open, kept by the framework per viewer.
+#[derive(Clone, Copy, Default)]
+struct OverlayGearOpen(bool);
+
+/// The colour the Remove tool's overlay shows now and its Color Picker opens on: the person's choice,
+/// or the theme's own overlay colour while none is set (#12549).
+fn overlay_colour(app: &PhotocraftApp, ui: &egui::Ui) -> [f32; 3] {
+    app.ui.tool_options.remove_overlay_color.unwrap_or_else(|| {
+        let bad = craft::ui::runtime::env::Env::of(ui).tokens.tokens().color.status.bad.solid;
+        craft::theme::Srgba::from(bad).to_rgb_array()
+    })
+}
+
+/// The gear button of Remove's options bar and its "Overlay options" popup (#12549): a Color well that
+/// opens the Color Picker and an Opacity field with a slider arrow. Neither value is set until the
+/// person sets one, which keeps the overlay the tool draws today.
+fn overlay_gear(app: &mut PhotocraftApp, ui: &mut egui::Ui) -> Option<RangeAlert> {
+    Row::new()
+        .show(ui, |ui, cx| {
+            let open = &mut cx.memory.shown::<OverlayGearOpen>(cx.id).0;
+            let button = IconButton::new(IconId::new("settings"))
+                .label(tl!("Set additional options").to_string())
+                .tooltip(tl!("Set additional options"))
+                .popup(PopupKind::Dialog)
+                .popup_mark(PopupMark::Menu)
+                .expanded(*open)
+                .show(ui)
+                .response;
+            if clicked(&button) {
+                *open = !*open;
+            }
+            let mut alert = None;
+            Popover::new(tl!("Overlay options"), Bind::bound(open)).opened_by(&button).show(ui, |ui, _| {
+                // The framework names the popup with its label; the heading is what the person reads.
+                Text::new(tl!("Overlay options")).show(ui);
+                let rgb = overlay_colour(app, ui);
+                let well = Field::new(tl!("Color")).show(ui, |ui, _| Swatch::new(tl!("Color"), craft::theme::Srgba::from_rgb_array(rgb)).show(ui).clicked);
+                if well.inner == Some(true)
+                    && let Err(message) = crate::color_picker_ui::open_for_target(app, "removeOverlayColor", tl!("Color Picker"), rgb)
+                {
+                    crate::notices::error(app, message);
+                }
+                let opacity = bind_tracked!(app.ui.tool_options => remove_overlay_opacity);
+                let out = number(tl!("Opacity"), opacity, 1.0..=100.0).whole().popup_slider().show(ui);
+                alert = out.out_of_range;
+            });
+            alert
+        })
+        .inner
+        .flatten()
 }
 
 /// Whether the Remove tool's Generative AI mode popup is open, kept by the framework per viewer.
@@ -161,15 +214,30 @@ pub(super) fn patch(ui: &mut egui::Ui, app: &mut PhotocraftApp) -> Option<RangeA
     crate::panels::options_bar::selection::operation_segments(app, ui, true);
     Divider::vertical().show(ui);
     let kinds = [Entry::new(false, tl!("Normal")), Entry::new(true, tl!("Content-Aware"))];
-    choose(ui, tl!("Patch"), bind_tracked!(app.ui.tool_options => patch_content_aware), &kinds, true, None);
+    choose(ui, tl!("Patch"), bind_tracked!(app.ui.tool_options => patch_content_aware), &kinds, true, Some(tl!("Choose how the Patch tool fills a selection")));
     let alert = if app.ui.tool_options.patch_content_aware {
         let (structure, color, sample_all) = bind_tracked!(app.ui.tool_options => patch_structure, patch_color, sample_all.patch);
-        let structure = number(tl!("Structure"), structure, 1.0..=7.0).whole().show(ui).out_of_range;
-        let color = number(tl!("Color"), color, 0.0..=10.0).whole().show(ui).out_of_range;
+        let structure = number(tl!("Structure"), structure, 1.0..=7.0)
+            .whole()
+            .popup_slider()
+            .tooltip(tl!("Control how closely the patch preserves edges and texture"))
+            .show(ui)
+            .out_of_range;
+        let color = number(tl!("Color"), color, 0.0..=10.0)
+            .whole()
+            .popup_slider()
+            .tooltip(tl!("Control how much the patch color adapts to its surroundings"))
+            .show(ui)
+            .out_of_range;
         check(ui, tl!("Sample All Layers"), sample_all, true, None);
         first(structure, color)
     } else {
-        radios(ui, tl!("Patch"), bind_tracked!(app.ui.tool_options => patch_mode), &[("source", tl!("Source")), ("destination", tl!("Destination"))]);
+        // One segmented control, as measured (#12128): each segment's description is its tooltip.
+        let modes = [
+            Entry::new("source".to_owned(), tl!("Source")).description(tl!("Patch source from destination")),
+            Entry::new("destination".to_owned(), tl!("Destination")).description(tl!("Patch destination from source")),
+        ];
+        Segmented::new(tl!("Patch"), bind_tracked!(app.ui.tool_options => patch_mode), &modes).show(ui);
         check(ui, tl!("Transparent"), bind_tracked!(app.ui.tool_options => patch_transparent), true, Some(tl!("Use transparency when blending patch")));
         let diffusion = bind_tracked!(app.ui.tool_options => patch_diffusion);
         number(tl!("Diffusion"), diffusion, 1.0..=7.0).whole().popup_slider().tooltip(tl!("Adjust the degree of diffusion")).show(ui).out_of_range

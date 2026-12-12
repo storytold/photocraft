@@ -572,8 +572,11 @@ fn gaussian_reach(sigma: f32) -> usize {
 
 /// Select › Modify › Feather: Gaussian blur of the mask, normalized and truncated at `⌈3σ⌉`,
 /// with zero coverage beyond the canvas. Use the requested radius as σ from 1 px onward.
+/// Up to the largest measured radius, 20 px, the newly spread fringe below one stored level
+/// is trimmed at every radius, so the bounds grow with the radius. Larger radii are not measured
+/// and keep the untrimmed Gaussian.
 pub(crate) fn feather(m: &[f32], w: usize, h: usize, radius: f32) -> Vec<f32> {
-    gaussian_feather(m, w, h, feather_sigma(radius), (2.0..=20.0).contains(&radius))
+    gaussian_feather(m, w, h, feather_sigma(radius), radius <= 20.0)
 }
 
 fn paint_feather_sigma(radius: f32) -> f32 {
