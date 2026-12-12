@@ -84,7 +84,8 @@ pub fn invoke(app: &mut PhotocraftApp, ctx: &egui::Context, id: &str, params: &V
                 && photocraft_engine::edit_menu_cmds::define_custom_shape_refusal(&app.session, crate::menus::targeted_custom_shape_path(app).as_deref())
                     .is_some() =>
         {
-            let refusal = photocraft_engine::edit_menu_cmds::define_custom_shape_refusal(&app.session, crate::menus::targeted_custom_shape_path(app).as_deref());
+            let refusal =
+                photocraft_engine::edit_menu_cmds::define_custom_shape_refusal(&app.session, crate::menus::targeted_custom_shape_path(app).as_deref());
             if refusal == Some(photocraft_engine::edit_menu_cmds::ShapeRefusal::Empty) {
                 let _ = crate::dialogs::alerts::alert(app, tl!("Could not define the custom shape because the current path is empty."));
             }
