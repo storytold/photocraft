@@ -2,6 +2,37 @@
 
 Раздел 5 — хронология (новое сверху). Один датированный раздел на проход, ≤30 строк.
 
+## 5.38 — 2026-12-12 — инкремент 16: 400 МП в комнате — join снапшотом, 14 штрихов, undo, хвост, лимиты
+
+- `crates/collab-adapter/tests/it/big_doc.rs` (+`main.rs`): headless-кейс
+  TASK «Тесты» для большого документа — 4×10 000² (100 МП на слой, 400 МП в
+  комнате). Env-gate `CRAFT_BIG_DOC=1`; без переменной тест печатает skipped
+  и возвращается, обычный `cargo test`/`xtask ci` не дорожает (не `#[ignore]`).
+- Два пира входят join'ом из авторитетного документа релея; общий тайл
+  проверен `Arc::ptr_eq` (снапшот не копирует пиксели). 14 штрихов по всем
+  слоям, две пары — в одном тайле (`0,0`, `1,1`); документы пиров и релея
+  сходятся, оба пикселя в общем тайле читаются.
+- Owner откатывает всю историю 10 шагов; штрихи editor'а в тех же тайлах
+  остаются. Reconnect bob'а по `lastVersion` догоняет ровно 2 операции,
+  поздний viewer входит в сжатую комнату из документа.
+- Лимиты: каждый оператор через `encode_batch`/`decode_batch` под
+  `DEFAULT_FRAME_LIMIT` (512 КиБ) / `DEFAULT_DECODED_LIMIT` (8 МиБ), декод
+  совпадает по тайлам; снапшот (образ хранимых тайлов, L2 без `.pcraft`)
+  92 538 B, журнал после него пуст.
+- Замер (`agents`, один поток, `CRAFT_BIG_DOC=1 ... --nocapture`): join
+  0.32 мс, 14 submit 18.49 мс, undo 10 шагов 1.81 мс, replay 0.05 мс,
+  снапшот 39.86 мс, пик RSS 19.2 МиБ при baseline 4.1. Разбор и команда —
+  `.craft/artifacts/20261212/photocraft-big-doc-20261212.md`.
+- Truth `collab/integration` `745e2a2a89` (+ветка `collab/big-doc`),
+  `.github` и пин craft-libs не менялись. Гейт `cargo xtask ci` на `agents`
+  (umask 022, `CARGO_BUILD_JOBS=4`): lint-шаги (fmt, egui-fork, clippy,
+  layers, panel-commands, test-binaries, script-hosts, scorecard) зелёные;
+  nextest **23342/23366**, 24 падения, 0 skipped — host/env в файлах,
+  побайтно равных `origin/main` (8 `camera_raw_scope` — `/tmp` 99% и spilling
+  paused; 12 i18n/palette/file_open/display_names — craft-i18n новее пина;
+  1 text-direction — шрифты; 1 `mcp_wait` — память). Адаптер 103/103. Первый
+  прогон упал на диске (снят `target/debug/incremental`).
+
 ## 5.37 — 2026-12-12 — инкремент 15: серверный commit по проводу, байты owner'а — transferred ArrayBuffer
 
 - `wire`: `ClientMsg::Commit { id }` и `ServerMsg::Committed { id, version,
