@@ -36,7 +36,27 @@ fn photoshop_step(item: &AtnItem, label: String) -> (String, Value) {
         AtnEvent::Code(_) => "code",
         AtnEvent::Name(_) => "name",
     };
-    (PHOTOSHOP_STEP.into(), json!({"event": item.event.id(), "eventKind": event_kind, "name": label, "descriptor": descriptor}))
+    let mut params = json!({"event": item.event.id(), "eventKind": event_kind, "name": label, "descriptor": descriptor});
+    // The panel name is kept as text in `name`, so a legacy code page's bytes would be written
+    // back as UTF-8. Keep the stored bytes, tied to the label they read as, when they differ.
+    if item.dictionary != label.as_bytes() {
+        params["nameBytes"] = json!(photocraft_paint::tile::b64_encode(&item.dictionary));
+        params["nameBytesLabel"] = json!(label);
+    }
+    (PHOTOSHOP_STEP.into(), params)
+}
+
+/// The panel name bytes a retained step is saved with: the ones it was imported with while its
+/// `name` is still the label they read as, else the UTF-8 of the (renamed) `name`.
+fn dictionary_bytes(params: &Value) -> Vec<u8> {
+    let name = jstr(params, "name").unwrap_or("");
+    if let (Some(bytes), Some(label)) = (jstr(params, "nameBytes"), jstr(params, "nameBytesLabel"))
+        && label == name
+        && let Some(bytes) = photocraft_paint::tile::b64_decode(bytes)
+    {
+        return bytes;
+    }
+    name.as_bytes().to_vec()
 }
 
 /// Integral floats become integers (`2.0` → `2`), as the commands' own docs and recordings
@@ -234,7 +254,7 @@ pub(super) fn export_item(id: &str, params: &Value, set: &str) -> Option<AtnItem
             Some(b64) => Some(Descriptor::from_bytes(&photocraft_paint::tile::b64_decode(b64)?).ok()?),
             None => None,
         };
-        return Some(AtnItem { event, dictionary: jstr(params, "name").unwrap_or("").as_bytes().to_vec(), descriptor, ..Default::default() });
+        return Some(AtnItem { event, dictionary: dictionary_bytes(params), descriptor, ..Default::default() });
     }
     let mut params = params.clone();
     if (id == "actions.play" || id == "actions.conditional") && params.get("set").is_none_or(Value::is_null) {
