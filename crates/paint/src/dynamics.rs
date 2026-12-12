@@ -875,8 +875,11 @@ impl DabBuilder {
             }
             // Transfer.
             let tr = &b.transfer;
+            // Pressure for Opacity turns Transfer on, as Brush Settings shows it (#20502), so its
+            // jitters and other controls apply with the stored check off too (#23682).
+            let transfer_on = tr.enabled || b.pressure_opacity;
             let (mut opacity, mut flow) = (1.0, b.flow);
-            if tr.enabled {
+            if transfer_on {
                 // Pressure for Opacity overrides the preset's Opacity Control and its Minimum
                 // (#17766), also with the control Off; the Opacity Jitter still applies.
                 opacity = if b.pressure_opacity {
@@ -886,7 +889,7 @@ impl DabBuilder {
                 };
                 flow *= scalar(&tr.flow, s, r(stream::FLOW));
             }
-            let (wet, mix) = if tr.enabled { (scalar(&tr.wetness, s, r(stream::WET)), scalar(&tr.mix, s, r(stream::MIX))) } else { (1.0, 1.0) };
+            let (wet, mix) = if transfer_on { (scalar(&tr.wetness, s, r(stream::WET)), scalar(&tr.mix, s, r(stream::MIX))) } else { (1.0, 1.0) };
             if b.pressure_opacity {
                 opacity *= s.point.pressure.clamp(0.0, 1.0);
             }

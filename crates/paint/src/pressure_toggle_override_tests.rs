@@ -107,3 +107,21 @@ fn opacity_jitter_still_varies_the_overridden_opacity() {
         assert!(opacities.iter().any(|o| *o < 0.45), "{control:?}: the jitter varies them: {:?}", &opacities[..opacities.len().min(8)]);
     }
 }
+
+/// #23682: Pressure for Opacity shows Transfer as on in Brush Settings, so its Opacity Jitter
+/// varies the dabs even while the stored Transfer check is off.
+#[test]
+fn pressure_for_opacity_applies_the_opacity_jitter_with_transfer_unchecked() {
+    let mut b = pencil();
+    b.transfer = Transfer { enabled: false, opacity: Dynamic { jitter: 1.0, ..Dynamic::default() }, ..Default::default() };
+    b.pressure_opacity = true;
+    let points = [StrokePoint::new(50.0, 100.0, 0.8), StrokePoint::new(450.0, 100.0, 0.8)];
+    let opacities: Vec<f32> = dabs(&Stroke { brush: b.clone(), points: points.to_vec() }).iter().map(|d| d.opacity).collect();
+    assert!(opacities.len() > 10, "a stroke of many dabs");
+    let (lo, hi) = opacities.iter().fold((f32::MAX, f32::MIN), |(lo, hi), &o| (lo.min(o), hi.max(o)));
+    assert!(hi - lo > 0.1, "the jitter varies the dabs at a constant pressure: {lo}..{hi}");
+    // Off, the stored check decides: no jitter at a constant pressure.
+    b.pressure_opacity = false;
+    let plain: Vec<f32> = dabs(&Stroke { brush: b, points: points.to_vec() }).iter().map(|d| d.opacity).collect();
+    assert!(plain.windows(2).all(|w| w[0] == w[1]), "toggle off and Transfer off: every dab alike");
+}
