@@ -675,6 +675,12 @@ fn command_defaults(app: &PhotocraftApp, command: &str, params: &[Param]) -> Map
         map.insert("width".into(), json!(if fits { w } else { 0 }));
         map.insert("height".into(), json!(if fits { h } else { 0 }));
     }
+    // Define Custom Shape defines the path targeted in the Paths panel; the dialog has no row for it.
+    if command == "edit.defineCustomShape"
+        && let Some(path) = crate::menus::targeted_custom_shape_path(app)
+    {
+        map.insert("path".into(), json!(path));
+    }
     if command == "layer.layerStyle.globalLight" {
         global_light_defaults(app, &mut map);
     }

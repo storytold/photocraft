@@ -57,7 +57,7 @@ pub(super) fn define_brush_preset(s: &mut Session, p: &Value) -> Result<Value> {
 }
 
 /// The path Define Custom Shape uses: `"work"`, a saved path name, else the work path, the
-/// active shape layer, the active layer's vector mask, or the last saved path.
+/// active shape layer or the active layer's vector mask. Never the last saved path (#14285).
 pub(crate) fn current_path(doc: &Document, active: Option<LayerId>, spec: Option<&str>) -> Option<Path> {
     let ok = |p: &Path| !p.subpaths.is_empty();
     match spec {
@@ -68,10 +68,8 @@ pub(crate) fn current_path(doc: &Document, active: Option<LayerId>, spec: Option
     if let Some(p) = doc.work_path.clone().filter(ok) {
         return Some(p);
     }
-    if let Some(p) = layer_path(doc, active) {
-        return Some(p.clone());
-    }
-    doc.paths.last().map(|n| n.path.clone()).filter(ok)
+    // Never "the last saved path": with nothing targeted the reference application greys the item (#14285).
+    layer_path(doc, active).cloned()
 }
 
 /// The active layer's shape path, else its vector mask's path, when not empty.
