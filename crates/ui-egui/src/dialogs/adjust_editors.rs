@@ -41,6 +41,7 @@ use serde_json::{Value, json};
 use crate::PhotocraftApp;
 
 pub(crate) mod black_white_presets;
+pub(crate) mod exposure_presets;
 mod session;
 pub mod values;
 
@@ -105,6 +106,9 @@ pub enum AdjustValue {
     Exposure {
         /// The three rows.
         values: Vec<f64>,
+        /// The editor's label, kept in undoable UI state and omitted from engine parameters.
+        #[serde(skip)]
+        manual: bool,
     },
     /// Vibrance: Temperature, Tint, Vibrance, Saturation and Use Legacy.
     Vibrance {
@@ -387,10 +391,8 @@ fn show(kind: &str, setup: &EditorSetup, ui: &mut Ui, value: &mut AdjustValue, c
             }
             AdjustOut { ask: preset.map(AdjustAsk::CurvesPreset), edit, tone: None }
         }
-        ("exposure", AdjustValue::Exposure { values }) => {
-            let fields = AdjustField::exposure(&Env::of(ui).words::<AdjustWords>());
-            let out = AdjustSliders::new("Exposure", &fields, Bind::bound(values)).context(context).show(ui);
-            lifted(out.events, |values| AdjustValue::Exposure { values })
+        ("exposure", AdjustValue::Exposure { values, manual }) => {
+            AdjustOut { ask: None, edit: exposure_presets::show(ui, values, manual, context), tone: None }
         }
         ("vibrance", AdjustValue::Vibrance { values, use_legacy }) => {
             // The reference app's "Color and vibrance" Properties order (#18836): Temperature,
@@ -511,14 +513,14 @@ pub fn dialog_editor(kind: &str, setup: EditorSetup) -> impl Fn(&mut Ui, &mut Ad
 
 /// The modal Exposure controls use the same field definitions as Properties.
 pub(crate) fn exposure_dialog_rows(ui: &mut Ui, value: &mut AdjustValue) -> bool {
-    let AdjustValue::Exposure { values } = value else { return false };
+    let AdjustValue::Exposure { values, manual } = value else { return false };
     let fields = AdjustField::exposure(&Env::of(ui).words::<AdjustWords>());
     let mut submitted = false;
     with_env(
         ui,
         |scope| scope.wheel = Some(WheelScope::Free),
         |ui| {
-            for (field, value) in fields.into_iter().zip(values) {
+            for (field, value) in fields.into_iter().zip(values.iter_mut()) {
                 let step = field.step.unwrap_or(0.01);
                 let slider = SliderField::new(field.label, Bind::bound(value).reset(field.default), field.range)
                     .id_salt(field.key)
@@ -526,10 +528,13 @@ pub(crate) fn exposure_dialog_rows(ui: &mut Ui, value: &mut AdjustValue) -> bool
                     .wheel_step(step.max(0.01));
                 let slider = if field.key == "exposure" { slider.select_on_focus() } else { slider };
                 let edit = slider.show(ui).edit;
+                *manual |= edit.events.committed().is_some();
                 submitted |= edit.submitted && !edit.unparsed;
             }
         },
     );
+    // Keep the Exposure number first in the dialog's focus order.
+    let _ = exposure_presets::show_menu(ui, values, manual);
     submitted
 }
 
