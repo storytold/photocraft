@@ -30,8 +30,8 @@ pub use panel_state::{CurvesEditorState, PointCurveDrag, PointCurveState};
 pub use text_edit::{StyledTextClipboard, TextEdit, TypeInsertionStyle, TypeTransform};
 pub use tool::Tool;
 pub use tool_options::{
-    GenerativeMode, GenerativeProcessing, ObjectFinderMode, OverlayShow, QuickSelectionMode, RemoveGenerative, SampleAllLayers, SelectionOverlayColor,
-    ToolOptions,
+    GenerativeMode, GenerativeProcessing, ObjectFinderMode, OverlayShow, QuickSelectionMode, REMOVE_OVERLAY_COLOR, REMOVE_OVERLAY_OPACITY, RemoveGenerative,
+    SampleAllLayers, SelectionOverlayColor, ToolOptions,
 };
 use tool_options::{default_brush_tool, yes};
 pub use transform::{CamTransform, ContentAwareOptions, DocMap, Extras, FreeTransform, MadeLayer, Placed, SessionWarp, placed_state};

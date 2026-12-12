@@ -111,8 +111,7 @@ fn overlay_colour(app: &PhotocraftApp, ui: &egui::Ui) -> [f32; 3] {
 }
 
 /// The gear button of Remove's options bar and its "Overlay options" popup (#12549): a Color well that
-/// opens the Color Picker and an Opacity field with a slider arrow. Neither value is set until the
-/// person sets one, which keeps the overlay the tool draws today.
+/// opens the Color Picker and an Opacity field with a slider arrow. A fresh start shows #EC5AAA at 50 % (#17078).
 fn overlay_gear(app: &mut PhotocraftApp, ui: &mut egui::Ui) -> Option<RangeAlert> {
     Row::new()
         .show(ui, |ui, cx| {
