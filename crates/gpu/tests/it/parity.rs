@@ -570,10 +570,12 @@ fn disjoint_partial_damages_admit_whole_chunks_not_damage_rects() {
     doc.layers[2].opacity = 0.6;
     strokes(&mut g, &doc, 1);
     assert_eq!(g.comp.composite_cache_bytes(), bytes, "partial damages must not add entries");
-    // A full-canvas render still populates the whole chunks, and the top edit afterwards hits.
-    check(&mut g, &doc, "full refresh after strokes");
-    doc.layers[2].opacity = 0.6;
-    let stats = diff_rect(&mut g, &doc, doc.bounds(), "top edit after strokes").unwrap();
+    // A full refresh keeps the chunks resident. A visible top-layer edit must still reuse them.
+    let before_edit = check_full(&mut g, &doc, "full refresh after strokes");
+    doc.layers[2].opacity = 0.9;
+    let after_edit = check_full(&mut g, &doc, "top edit after strokes");
+    assert!(worst_diff(&before_edit.whole, &after_edit.whole).0 > 2.0 * TOL, "the opacity edit must visibly change the render");
+    let stats = after_edit.whole_stats;
     assert!(stats.prefix_hits > 0, "{stats:?}");
     // A repeated partial rectangle keeps hitting its whole chunk.
     let at = Rect::new(40, 30, 80, 60);

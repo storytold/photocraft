@@ -226,7 +226,7 @@ pub const PREVIEWED: &[&str] = &[
 
 /// Whether the dialog of `command` offers the Preview box and a live preview.
 pub(crate) fn previews(command: &str) -> bool {
-    command.starts_with("filter.") || PREVIEWED.contains(&command)
+    command.starts_with("filter.") || command == "plugin.run" || PREVIEWED.contains(&command)
 }
 
 /// Whether the open Convert to Profile dialog currently asks to preview the active document.
@@ -1603,7 +1603,17 @@ fn report_file_errors(app: &mut PhotocraftApp, command: &str, r: &Value) {
         .collect();
     let label = photocraft_engine::commands::find(command).map_or("Command", |c| c.label);
     let what = crate::i18n::t(label).trim_end_matches('…').to_string();
+    // app.run already dispatched Batch completion. Retain its summary (or log-write error) while
+    // keeping the per-file detail notice; dispatching completion again would duplicate error notices.
+    let completion_status = (command == "file.automate.batch"
+        && r.get("pending").and_then(Value::as_bool) != Some(true)
+        && r.get("cancelled").and_then(Value::as_bool) != Some(true)
+        && (r.get("errorLogError").and_then(Value::as_str).is_some() || r.get("errorLog").and_then(Value::as_str).is_some_and(|path| !path.trim().is_empty())))
+    .then(|| app.ui.status.clone());
     crate::notices::file_failures(app, &what, &lines);
+    if let Some(status) = completion_status {
+        app.ui.status = status;
+    }
 }
 
 /// Filter › Distort › Displace confirmed with no map: no open document picked and no path typed
@@ -1865,6 +1875,10 @@ pub(crate) fn preview_source_revisions(session: &photocraft_engine::Session, com
 pub struct FilterPreview {
     pub key: FilterPreviewKey,
     pub result: Option<Arc<Document>>,
+    /// The canvas composite, handed to the dialog pane once on its next paint.
+    pub(crate) pane_composite: Option<photocraft_compose::Buffer>,
+    /// The first frame has full pixel detail and uses an approximate low-frequency component.
+    pub fast: bool,
     /// OK was pressed and the filter runs as a background job: the preview stays on screen until
     /// the job lands, so the canvas doesn't flash the unfiltered image in between.
     pub committing: bool,
