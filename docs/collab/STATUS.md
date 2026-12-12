@@ -2,6 +2,31 @@
 
 Раздел 5 — хронология (новое сверху). Один датированный раздел на проход, ≤30 строк.
 
+## 5.28 — 2026-12-12 — дрейф `origin/main` 291245c491 (90 коммитов) сведён в truth 1fd7dac78d
+
+- Truth `collab/integration` `9b5aec6a56` → merge `origin/main` `291245c491`
+  (90 коммитов, 69 файлов: Pencil/brush response curves, type paste-style и
+  Shift-commit, Crop W/H алерты, Frame auto-commit, Droplet Browse/uppercase,
+  PSD-embedded и linked files в панели слоёв, Save a Copy alphaChannels,
+  grid live preview; версия 0.24.6) merge-коммитом `1fd7dac78d`;
+  `merge-tree --write-tree` rc=0, конфликтов нет. `origin/main` ушёл на 2
+  коммита после `1f35789a3d` — сведён актуальный `291245c491`.
+- `.github` merge не тронул: merged tree ↔ truth по `.github` пуст, truth
+  пинован на `fork/main` побайтно; main в диапазоне `945140dcd..291245c491`
+  `.github` не менял. `Cargo.lock` после merge не изменился.
+- Гейт `agents` `cargo xtask ci` (umask 022, `CRAFT_FONTS_DIR`,
+  `CRAFT_I18N_DIR`): fmt, egui-fork, clippy, layers, panel-commands,
+  test-binaries, script-hosts, scorecard зелёные; nextest **22950/22959**
+  (9 падений, 95 skipped). Все — host/env в файлах, побайтно равных
+  `origin/main`: 8 `camera_raw_scope` — `/tmp` хоста занят на 98% (scratch
+  spilling paused), 1 `mcp_wait` — память. Адаптер 105/105, io collab 112/112.
+- Push truth → `fork/collab/integration` (`9b5aec6a56..1fd7dac78d`),
+  `ls-remote` совпал. `collab/docs` получила эту запись; PR #16984/#16985/
+  #21782 не трогались.
+- Дальше — документный кодекс на конверте (structural + join из компактного
+  журнала) на `craft-crdt`/`craft-libs#160`; per-user undo на клавишу и
+  host-bridge §6 в web-проводке.
+
 ## 5.27 — 2026-12-12 — дрейф `origin/main` 945140dcd (148 коммитов) сведён в truth 9b5aec6a56
 
 - Truth `collab/integration` `97c51fee76` → merge `origin/main` `945140dcd`
@@ -711,9 +736,9 @@
 
 ## Next session
 
-Truth `collab/integration` `9b5aec6a56` = `97c51fee76` + merge `origin/main`
-`945140dcd` (148 коммитов, 5.27); `.github` = `fork/main` побайтно, гейт —
-lint зелёные, `test` падает только на host/env.
+Truth `collab/integration` `1fd7dac78d` = `9b5aec6a56` + merge `origin/main`
+`291245c491` (90 коммитов, 5.28); `.github` = `fork/main` побайтно, гейт —
+lint зелёные, `test` падает только на host/env (9/22959).
 
 0. Документный кодекс на конверте: structural-дельта (`Create` везёт `Layer`)
    и join из компактного журнала (`Document`) — нужен
