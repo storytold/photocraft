@@ -21,6 +21,8 @@ mod color_range_window_tests;
 #[cfg(test)]
 mod wand_color_mode_tests;
 #[cfg(test)]
+mod wand_group_target_tests;
+#[cfg(test)]
 mod wand_sample_size_tests;
 #[cfg(test)]
 mod wand_seed_outside_tests;
@@ -126,7 +128,11 @@ fn shown_gray(s: &Session) -> Option<(Rect, Vec<[u8; 4]>)> {
     Some((area, sel::rgba8_image(surf, area)))
 }
 
-/// 8-bit RGBA of the active layer (or the composite with `all_layers`) over the canvas.
+/// 8-bit RGBA of the active layer (or the composite with `all_layers`) over the canvas. A layer
+/// with no surface of its own -- a group, an adjustment -- reads as the composite whatever
+/// `all_layers` says; the Magic Wand refuses its group case itself ([`WAND_GROUP_TARGET_ERROR`]),
+/// and only when `sampleAllLayers` is off and no gray plane is shown, because the Paint Bucket and
+/// the Background Eraser rely on this fallback (#11784).
 pub fn sample_rgba8(s: &Session, all_layers: bool) -> Result<(Rect, Vec<[u8; 4]>)> {
     let d = s.active().ok_or(EngineError::NoDocument)?;
     let area = d.doc.bounds();
@@ -244,6 +250,20 @@ fn wand_average(px: &sel::WandPixels, (x, y): (i32, i32), size: u32) -> Option<[
     })
 }
 
+/// The reference's refusal of a Magic Wand click whose target is a layer group with Sample All
+/// Layers off (#11784). The UI shows it in an error dialog with an OK button.
+pub const WAND_GROUP_TARGET_ERROR: &str = "Could not use the magic wand because the target is a group.";
+
+/// Is the targeted layer the group the reference case measured: a group with layers in it, not
+/// inside another group and with no group inside it? An empty group and nested groups were not
+/// measured and keep reading the composite, as before (#11784).
+fn group_target(s: &Session) -> bool {
+    s.active().is_some_and(|d| {
+        let top = d.active_layer.and_then(|id| d.doc.layers.iter().find(|l| l.id == id));
+        top.and_then(|l| l.children()).is_some_and(|c| !c.is_empty() && !c.iter().any(|l| l.is_group()))
+    })
+}
+
 fn magic_wand(s: &mut Session, p: &Value) -> Result<Value> {
     let (x, y) = (f(p, "x", 0.0).floor() as i32, f(p, "y", 0.0).floor() as i32);
     let size = wand_sample_size(p)?;
@@ -252,14 +272,25 @@ fn magic_wand(s: &mut Session, p: &Value) -> Result<Value> {
     // document's own channels where the reference measures them there (#11785), else the 8-bit
     // RGBA `sample_rgba8` also hands the Paint Bucket and the Magic Eraser.
     let picture = match shown_gray(s) {
+        // A gray plane on show (a shown alpha, the Quick Mask or a layer mask) is the picture the
+        // canvas is showing and the picture the wand reads. That is unchanged for a group target,
+        // which the reference case did not measure.
         Some((area, img)) => WandPicture::Rgba(area, img),
-        None => match wand_document_channels(s, all_layers) {
-            Some(d) => WandPicture::Channels(d),
-            None => {
-                let (area, img) = sample_rgba8(s, all_layers)?;
-                WandPicture::Rgba(area, img)
+        None => {
+            // Check first, before anything is sampled: a refused click changes neither the
+            // selection nor the history. `sample_rgba8`'s composite fallback stays as it is for
+            // the Paint Bucket and the Background Eraser, which share it (#11784).
+            if !all_layers && group_target(s) {
+                return Err(EngineError::Other(WAND_GROUP_TARGET_ERROR.into()));
             }
-        },
+            match wand_document_channels(s, all_layers) {
+                Some(d) => WandPicture::Channels(d),
+                None => {
+                    let (area, img) = sample_rgba8(s, all_layers)?;
+                    WandPicture::Rgba(area, img)
+                }
+            }
+        }
     };
     let (pixels, bound) = match &picture {
         WandPicture::Rgba(area, img) => (sel::WandPixels::rgba(*area, img.as_flattened()), sel::WandBound::AtMost),
@@ -760,8 +791,9 @@ fn lasso(s: &mut Session, p: &Value) -> Result<Value> {
         .and_then(Value::as_array)
         .map(|a| a.iter().filter_map(|q| Some((q.get(0)?.as_f64()? as f32, q.get(1)?.as_f64()? as f32))).collect())
         .unwrap_or_default();
-    if pts.len() < 3 {
-        return Err(EngineError::BadParams { cmd: "select.lasso".into(), msg: "needs at least 3 points".into() });
+    // The Polygonal Lasso closes two points into a line that selects nothing (#18113); other outlines need an area.
+    if pts.len() < 3 && !(pts.len() == 2 && b(p, "polygonal", false)) {
+        return Err(EngineError::BadParams { cmd: "select.lasso".into(), msg: "needs at least 3 points (2 with polygonal)".into() });
     }
     // The History step is named after the tool: the Polygonal Lasso sends `polygonal` (Photoshop).
     // The Patch and Content-Aware Move tools draw with this command and send their own name as
@@ -924,7 +956,7 @@ pub fn specs() -> Vec<CommandSpec> {
             "select.magicWand",
             "Magic Wand",
             [],
-            r##"{"x":px,"y":px,"tolerance":0..255=32,"contiguous":bool=true,"antiAlias":bool=true,"sampleAllLayers":bool=false,"sampleSize":1|3|5|11|31|51|101=1,"mode":"replace|add|subtract|intersect"="replace"} (samples the visible alpha, Quick Mask, or layer mask when that is the picture; an 8-bit Lab or CMYK document with sampleAllLayers off measures it on the active layer's own stored channels: Lightness/a/b, or the four inks with the largest difference counting; sampleAllLayers samples the RGB composite; sampleSize 1 is Point Sample, else the side of the averaged square)"##,
+            r##"{"x":px,"y":px,"tolerance":0..255=32,"contiguous":bool=true,"antiAlias":bool=true,"sampleAllLayers":bool=false,"sampleSize":1|3|5|11|31|51|101=1,"mode":"replace|add|subtract|intersect"="replace"} (samples the visible alpha, Quick Mask, or layer mask when that is the picture; an 8-bit Lab or CMYK document with sampleAllLayers off measures it on the active layer's own stored channels: Lightness/a/b, or the four inks with the largest difference counting; sampleAllLayers samples the RGB composite; a top-level group target that holds layers and no nested group, with sampleAllLayers false and no alpha, Quick Mask or layer mask shown as the picture, is refused, and the selection and history stay as they are (an empty or nested group still selects, not measured); sampleSize 1 is Point Sample, else the side of the averaged square)"##,
             has_doc,
             magic_wand
         ),

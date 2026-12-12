@@ -245,7 +245,8 @@ pub(super) fn clone_stamp(s: &mut Session, p: &Value) -> Result<Value> {
     reject_huge_stroke(CMD, &stroke)?;
     let which = sample_layers(p, CMD)?;
     let source = clone_sampling::resolve(s, p, CMD)?;
-    let mode = blend_param(p, CMD)?;
+    let behind = p.get("mode").and_then(Value::as_str).is_some_and(|m| m.eq_ignore_ascii_case("behind"));
+    let mode = if behind { BlendMode::Normal } else { blend_param(p, CMD)? };
     let aligned = flag(p, "aligned", true);
     // The live stroke the canvas already drew for exactly this commit: take its pixels instead of
     // rendering the stroke again (the hitch on release).
@@ -260,14 +261,18 @@ pub(super) fn clone_stamp(s: &mut Session, p: &Value) -> Result<Value> {
         }
         if flag(p, "wrap", false) {
             let fmt = source.sample_format(surf);
-            return periodic::stroke(pre, surf, &stroke, sel, lock, mode, CMD, fmt, |before, r| {
+            return periodic::stroke(pre, surf, &stroke, sel, lock, mode, behind, CMD, fmt, |before, r| {
                 clone_sample(pre, id, before, which, &source, r, &map, true, CMD)
             });
         }
         let (bounds, cov) = coverage(CMD, &stroke)?;
         // Samples come from the pre-stroke state, so pixels painted earlier in the stroke are never re-cloned.
         let paint = clone_sample(pre, id, surf, which, &source, bounds, &map, flag(p, "wrap", false), CMD)?;
-        Ok(apply_clone_coverage(surf, bounds, &cov, stroke.brush.opacity, sel, lock, &paint, mode))
+        if behind {
+            Ok(pattern_stamp::lay_coverage(surf, bounds, &cov, stroke.brush.opacity, sel, lock, &paint, mode, true))
+        } else {
+            Ok(apply_clone_coverage(surf, bounds, &cov, stroke.brush.opacity, sel, lock, &paint, mode))
+        }
     })?;
     crate::presets::clone_source::remember_mapping(s, p, &map);
     let mut r = clone_result(dmg, off, aligned, p, &stroke);
@@ -281,7 +286,7 @@ pub(super) fn clone_stamp(s: &mut Session, p: &Value) -> Result<Value> {
 enum LivePaint {
     /// The clone source (Clone Stamp; the Healing Brush shows its texture while drawing and
     /// blends it on release).
-    Clone { which: SampleLayers, source: CloneFrom, map: crate::presets::clone_source::Mapping, cmd: &'static str },
+    Clone { which: SampleLayers, source: CloneFrom, map: crate::presets::clone_source::Mapping, cmd: &'static str, behind: bool },
     /// The History Brush's history state.
     History(Surface),
     /// The Pattern Stamp's pattern, tiled from its aligned placement (Impressionist strokes are
@@ -332,7 +337,14 @@ impl LiveRetouch {
             return Self::with_paint(s, cmd, p, st.stroke, st.id, paint, st.mode);
         }
         let (stroke, id) = parse_brush(s, p, cmd)?;
-        let mode = if cmd == "paint.historyBrush" { super::heal::history_mode(s, p)? } else { blend_param(p, cmd)? };
+        let behind = cmd == "paint.cloneStamp" && p.get("mode").and_then(Value::as_str).is_some_and(|m| m.eq_ignore_ascii_case("behind"));
+        let mode = if cmd == "paint.historyBrush" {
+            super::heal::history_mode(s, p)?
+        } else if behind {
+            BlendMode::Normal
+        } else {
+            blend_param(p, cmd)?
+        };
         let paint = match cmd {
             "paint.cloneStamp" | "paint.healingBrush" => {
                 let f = *stroke.points.first().ok_or_else(|| bad(cmd, "`points` is empty"))?;
@@ -341,6 +353,7 @@ impl LiveRetouch {
                     source: clone_sampling::resolve(s, &crate::channel_cmds::inject_target(s, cmd, p.clone()), cmd)?,
                     map: crate::presets::clone_source::resolve(s, p, (f.x, f.y), cmd)?.0,
                     cmd: if cmd == "paint.healingBrush" { "paint.healingBrush" } else { "paint.cloneStamp" },
+                    behind,
                 }
             }
             "paint.historyBrush" => LivePaint::History(history_source(s, id, &crate::channel_cmds::inject_target(s, cmd, p.clone()), cmd)?),
@@ -515,7 +528,7 @@ impl LiveRetouch {
         let mut tail = self.renderer.tail_preview();
         self.tail = tail.as_mut().map_or(Rect::EMPTY, |t| t.take_dirty_rect());
         dirty = dirty.union(&self.tail);
-        let LivePaint::Clone { which, source, map, cmd } = &self.paint else {
+        let LivePaint::Clone { which, source, map, cmd, behind } = &self.paint else {
             return Err(bad(&self.cmd, "periodic painting requires a clone source"));
         };
         let (pre, id, pre_surf, live_cmd) = (&self.pre, self.id, &self.pre_surf, self.cmd.as_str());
@@ -529,6 +542,7 @@ impl LiveRetouch {
             selection: self.sel.as_ref(),
             lock: self.lock,
             mode: self.mode,
+            behind: *behind,
             cmd: live_cmd,
             paint_format: source.sample_format(pre_surf),
         }
@@ -541,21 +555,26 @@ impl LiveRetouch {
             return Ok(r);
         }
         let paint = match &self.paint {
-            LivePaint::Clone { which, source, map, cmd } => {
+            LivePaint::Clone { which, source, map, cmd, .. } => {
                 clone_sample(&self.pre, self.id, &self.pre_surf, *which, source, r, map, *cmd == "paint.cloneStamp" && flag(&self.params, "wrap", false), cmd)?
             }
             LivePaint::History(src) => Region::read(src, r),
             LivePaint::Pattern { tile, place, .. } => pattern_stamp::paint_region(tile, place, &self.pre_surf.format(), r),
         };
-        // The Pattern Stamp's Behind goes beneath the pixels, as its commit lays it.
-        let behind = matches!(self.paint, LivePaint::Pattern { behind: true, .. });
         let clone = matches!(self.paint, LivePaint::Clone { .. });
         let history = matches!(self.paint, LivePaint::History(_));
+        // The stamps' and History Brush's Behind go beneath the pixels, as their commits lay them.
+        let behind = match &self.paint {
+            LivePaint::Clone { behind, .. } | LivePaint::Pattern { behind, .. } => *behind,
+            LivePaint::History(_) => history && !flag(&self.params, "eraseToHistory", false) && super::heal::history_behind(&self.params),
+        };
         let (surf, _) = crate::channel_cmds::target_surface(std::sync::Arc::make_mut(&mut self.doc), self.id, &self.params)?;
         surf.write_region(r, &self.pre_surf.read_region(r));
-        let damage = if clone {
+        let damage = if clone && behind {
+            pattern_stamp::lay_coverage(surf, r, cov, self.opacity, self.sel.as_ref(), self.lock, &paint, self.mode, true)
+        } else if clone {
             apply_clone_coverage(surf, r, cov, self.opacity, self.sel.as_ref(), self.lock, &paint, self.mode)
-        } else if history {
+        } else if history && !behind {
             // As the commit paints it (`heal::history_brush`): the source state replaces the pixels.
             restore_coverage(surf, r, cov, self.opacity, self.sel.as_ref(), self.lock, &paint, self.mode)
         } else {
@@ -564,3 +583,7 @@ impl LiveRetouch {
         Ok(damage.union(&r))
     }
 }
+
+#[cfg(test)]
+#[path = "clone_behind_tests.rs"]
+mod clone_behind_tests;
