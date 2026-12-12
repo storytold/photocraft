@@ -497,6 +497,7 @@ impl PhotocraftApp {
         if matches!(to, DropTo::Canvas { .. })
             && self.ui.transform.is_some()
             && !photocraft_engine::channel_transform::locked(&self.session)
+            && !self.place_refused()
             && files.iter().any(|f| to.route(&dropped_name(f)) == DropRoute::Place)
         {
             crate::transform_tool::commit(self);
@@ -514,6 +515,9 @@ impl PhotocraftApp {
                 continue;
             }
             if route == DropRoute::Place {
+                if self.refuse_place().is_some() {
+                    continue;
+                }
                 if let Some((doc, frame)) = destination {
                     self.queue_drop(doc, DropPlace::At { source: Box::new(DropPlace::File(f)), frame });
                 }
@@ -547,10 +551,24 @@ impl PhotocraftApp {
         let to = self.drop_to(ctx, at);
         let canvas = matches!(to, DropTo::Canvas { .. });
         let places: Vec<bool> = names.iter().map(|n| canvas && to.route(n) == DropRoute::Place).collect();
-        if places.contains(&true) && self.ui.transform.is_some() && !photocraft_engine::channel_transform::locked(&self.session) {
+        if places.contains(&true) && self.ui.transform.is_some() && !photocraft_engine::channel_transform::locked(&self.session) && !self.place_refused() {
             crate::transform_tool::commit(self);
         }
         places
+    }
+
+    /// Whether the active document takes no placed files (#19764).
+    fn place_refused(&self) -> bool {
+        self.session.active().is_some_and(|st| photocraft_engine::file_cmds::place_refusal(&st.doc).is_some())
+    }
+
+    /// When the active document takes no placed files (#19764), says why in an OK alert and
+    /// returns that message.
+    pub(crate) fn refuse_place(&mut self) -> Option<String> {
+        self.session.active().and_then(|st| photocraft_engine::file_cmds::place_refusal(&st.doc))?;
+        let why = tl!("Placing is not available for Indexed Color documents.");
+        crate::dialogs::alerts::alert(self, why);
+        Some(why.to_owned())
     }
 
     /// Where a web-build or window-wide drop at `at` lands (`canvas::window_drop`). Over a
@@ -611,6 +629,17 @@ impl PhotocraftApp {
         if self.discard_drops_of_closed_documents() {
             if !self.drop_places.is_empty() {
                 ctx.request_repaint();
+            }
+            return;
+        }
+        // The web build's drops arrive here without passing `open_dropped`. Refused before the
+        // wait for an open transform, so the alert comes when they land.
+        if let Some(active) = self.session.active().map(|st| st.doc.id)
+            && self.place_refused()
+        {
+            if self.drop_places.iter().any(|(doc, _)| *doc == active) {
+                self.drop_places.retain(|(doc, _)| *doc != active);
+                self.refuse_place();
             }
             return;
         }

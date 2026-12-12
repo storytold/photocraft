@@ -197,6 +197,7 @@ use input::blend_keys;
 pub use input::hold_keys;
 pub use input::nudge_bundle;
 use input::opacity_keys;
+pub use input::pen_barrel;
 pub use input::shortcut_dispatch;
 pub use input::shortcuts;
 pub use input::spring_tools;
@@ -256,7 +257,7 @@ pub use services::{
     AdoptAutosaveFn, AppendTextFn, AutomationAuthorizeFn, AutomationCommandFn, AutomationLocateFn, AutomationOpenPcraftFn, AutomationReadFn,
     AutomationServices, AutomationWriteFn, AutosaveFn, AutosaveResultsFn, CapsLockFn, ClipboardGetFn, ClipboardGetSvgFn, ClipboardSetFn, ClipboardUnreadableFn,
     CursorPosFn, DiscardAutosaveFn, ExportFn, ExportSettings, ExternalSvgEditor, ExternalSvgSession, ExternalVectorSave, ExternalVectorSource, FileStamp,
-    FileStampFn, FormatChoices, ImportFn, Inbox, LoadTextFn, OpenExternalSvgFn, OpenUrlFn, OsEventsFn, PenEndFn, PhotoshopShortcutsFn, PlaceInbox,
+    FileStampFn, FormatChoices, ImportFn, Inbox, LoadTextFn, OpenExternalSvgFn, OpenUrlFn, OsEventsFn, PenBarrelFn, PenEndFn, PhotoshopShortcutsFn, PlaceInbox,
     PrimaryDownFn, RecoverFn, Recoverable, RightButtonDownFn, SameFileFn, SaveFileFn, SaveTextFn, SaveWindowFn, Services, SystemThemeFn, TabletPollFn, TrashFn,
     WindowFrameFn, WriteFn,
 };
@@ -853,6 +854,8 @@ mod menu_automate_groups_tests;
 #[cfg(test)]
 mod paint_bucket_options_fields_tests;
 #[cfg(test)]
+mod paint_bucket_pattern_picker_tests;
+#[cfg(test)]
 mod panel_layers_missing_font_badge_tests;
 #[cfg(test)]
 mod patch_click_deselects_tests;
@@ -866,6 +869,8 @@ mod paths_scroll_tests;
 mod pattern_stamp_bar_controls_tests;
 #[cfg(test)]
 mod pencil_pressure_toggles_tests;
+#[cfg(test)]
+mod sharpen_bar_pressure_size_tests;
 #[cfg(test)]
 mod smart_objects_edit_contents_hint_tests;
 #[cfg(test)]
@@ -1052,6 +1057,8 @@ mod free_transform_video_layer_tests;
 mod layer_props_ui_tests;
 #[cfg(test)]
 mod notice_text_tests;
+#[cfg(test)]
+mod transform_reference_pointer_lost_tests;
 #[cfg(test)]
 mod transform_rotate90_bounds_tests;
 #[cfg(test)]

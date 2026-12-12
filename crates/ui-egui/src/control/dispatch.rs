@@ -409,6 +409,14 @@ impl UiSet {
         let theme = theme_param(app, p)?;
         let brush = BrushSet::parse(app, p)?;
         let selection_brush = SelectionBrushSet::parse(app, p)?;
+        // The filter applies first and deselects the layers it hides: a `filterMaskTarget` it would leave
+        // without its smart object refuses the whole request (#13157).
+        if panels.filter_mask_target == Some(true)
+            && let Some(filter) = &tools.layer_filter
+            && !crate::layer_filter_ui::keeps_active(app, filter)
+        {
+            return Err("filterMaskTarget needs the active smart object, which layerFilter hides".into());
+        }
         // A refused `dock.order` or `dock.heights` refuses the whole request.
         let mut workspace = crate::panel_docking::legacy_actions(app, panels.panels_legacy.as_ref(), panels.dock_tabs.as_ref(), p.get("dock"))?;
         if let Some(total) = panels.dock_width {

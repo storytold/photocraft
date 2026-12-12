@@ -1,6 +1,8 @@
 //! Edit › Free Transform / Transform: projective transforms of layers (and the selection).
 
-use photocraft_algo::transform::{Homography, Interp, WARP_REACH, warp_output_clipped, warp_output_size, warp_surface, warp_surface_with};
+use photocraft_algo::transform::{
+    Homography, Interp, WARP_REACH, warp_output_clipped, warp_output_size, warp_surface, warp_surface_in_canvas_with, warp_surface_with,
+};
 use photocraft_color::{ColorMode, PixelFormat, SampleType};
 use photocraft_doc::{Document, Layer, LayerContent, LayerId, Locks};
 use photocraft_geom::{Affine, Rect};
@@ -35,6 +37,12 @@ fn bad(msg: impl Into<String>) -> EngineError {
 /// selected pixels.
 pub fn moves_whole(layer: &Layer) -> bool {
     matches!(layer.content, LayerContent::Group(_) | LayerContent::Text(_) | LayerContent::Shape(_) | LayerContent::Smart(_))
+}
+
+/// Does a transform of `layer` move editable type: a type layer, or a group holding one at any
+/// depth? Type keeps its transform, which is affine, so Distort and Perspective refuse it (#6069).
+pub fn holds_type(layer: &Layer) -> bool {
+    matches!(layer.content, LayerContent::Text(_)) || layer.children().is_some_and(|children| children.iter().any(holds_type))
 }
 
 /// Does a transform of the layers `ids` take the selection outline along? Only when one of them
@@ -98,6 +106,12 @@ fn check_cancelled(ctl: &Interrupt) -> Result<()> {
 }
 
 pub(crate) fn warp_gray_with(s: &Surface, h: &Homography, interp: Interp, ctl: &Interrupt) -> Result<Surface> {
+    warp_gray_in(s, h, interp, None, ctl)
+}
+
+/// [`warp_gray`] whose downscale repeats `canvas`'s edge, when given, instead of fading to the
+/// default, as the pixels it masks do (Convert to Layers, #16932).
+fn warp_gray_in(s: &Surface, h: &Homography, interp: Interp, canvas: Option<Rect>, ctl: &Interrupt) -> Result<Surface> {
     check_cancelled(ctl)?;
     let default = s.default_pixel().first().copied().unwrap_or(0.0);
     let fmt = s.format();
@@ -118,7 +132,11 @@ pub(crate) fn warp_gray_with(s: &Surface, h: &Homography, interp: Interp, ctl: &
     }
     tmp.try_write_region(src, &lifted)?;
     check_cancelled(ctl)?;
-    let w = warp_surface_with(&tmp, src, h, interp, ctl)?.ok_or(EngineError::Cancelled)?;
+    let w = match canvas {
+        Some(canvas) => warp_surface_in_canvas_with(&tmp, src, h, interp, canvas, ctl)?,
+        None => warp_surface_with(&tmp, src, h, interp, ctl)?,
+    }
+    .ok_or(EngineError::Cancelled)?;
     // Certify the actual bilinear output of an integral move of a proven rectangle.
     let preserve_proof = interp == Interp::Bilinear
         && matches!(h.0, [1.0, 0.0, dx, 0.0, 1.0, dy, 0.0, 0.0, 1.0] if dx.fract() == 0.0 && dy.fract() == 0.0)
@@ -596,6 +614,13 @@ pub(crate) fn transform_layer(doc_sel: Option<&Surface>, group: Locks, l: &mut L
     transform_layer_with(doc_sel, group, l, h, affine, interp, &Interrupt::NONE)
 }
 
+/// [`transform_layer`] of a smart object's unpacked contents, whose canvas is `canvas`: a pixel
+/// layer that reaches the canvas edge keeps it when shrunk, as the smart object's render does.
+pub(crate) fn transform_layer_in_canvas(l: &mut Layer, h: &Homography, affine: Option<Affine>, interp: Interp, canvas: Rect) -> Result<()> {
+    check_layer_budget(None, l, h)?;
+    apply_transform(None, Locks::default(), l, h, affine, LayerInterpolation { canvas: Some(canvas), ..LayerInterpolation::uniform(interp) }, &Interrupt::NONE)
+}
+
 /// [`transform_layer`] with progress and cancellation for the pixel warp (the slow part on a
 /// large layer, #1015).
 fn transform_layer_with(
@@ -618,17 +643,20 @@ struct LayerInterpolation {
     pixels: Interp,
     other: Interp,
     smart_placement: Option<Interp>,
+    /// The canvas whose edge a pixel layer's downscale, and its linked mask's, repeats instead of
+    /// fading (Convert to Layers).
+    canvas: Option<Rect>,
 }
 
 impl LayerInterpolation {
     fn uniform(interp: Interp) -> Self {
-        Self { pixels: interp, other: interp, smart_placement: None }
+        Self { pixels: interp, other: interp, smart_placement: None, canvas: None }
     }
 
     fn free_transform(doc: &Document, requested: Option<Interp>) -> Self {
         let other = requested.unwrap_or_default();
         let pixels = if doc.mode == ColorMode::Rgb && doc.depth == SampleType::F32 && other != Interp::Nearest { Interp::Bilinear } else { other };
-        Self { pixels, other, smart_placement: requested }
+        Self { pixels, other, smart_placement: requested, canvas: None }
     }
 }
 
@@ -733,7 +761,11 @@ fn apply_transform(
                     }
                     None => {
                         let src = surf.content_bounds();
-                        warp_surface_with(surf, src, h, pixel_interp, ctl)?.ok_or(EngineError::Cancelled)?
+                        match interp.canvas {
+                            Some(canvas) => warp_surface_in_canvas_with(surf, src, h, pixel_interp, canvas, ctl)?,
+                            None => warp_surface_with(surf, src, h, pixel_interp, ctl)?,
+                        }
+                        .ok_or(EngineError::Cancelled)?
                     }
                 };
             }
@@ -744,7 +776,7 @@ fn apply_transform(
     {
         m.surface = match mask_sel {
             Some(sel) => warp_gray_selected_with(&m.surface, sel, h, interp.pixels, ctl)?,
-            None => warp_gray_with(&m.surface, h, interp.pixels, ctl)?,
+            None => warp_gray_in(&m.surface, h, interp.pixels, interp.canvas, ctl)?,
         };
     }
     if let Some(vm) = l.vector_mask.as_mut()
