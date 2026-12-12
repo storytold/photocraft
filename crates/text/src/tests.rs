@@ -1363,6 +1363,23 @@ fn legacy_file_with_both_object_lists_repairs_the_stale_one() {
     assert_eq!(before.path(&["1", "1"]).and_then(E::as_array).and_then(|s| s.first()), slots.first(), "the numbered object changes not at all");
 }
 
+/// #23443: a block holding only the older Photoshop's objects (no numbered `/1 /1` list) is
+/// written back byte for byte by an unedited save: it isn't given a numbered stub per layer.
+#[test]
+fn unedited_photoshop_era_block_is_byte_identical() {
+    use photocraft_doc::text::Kerning;
+    let prev = photoshop_era_txt2(&["One", "Two\rLines"]);
+    let style = CharStyle { kerning: Kerning::Metrics, ..Default::default() };
+    let (t0, t1) = (styled("One", style.clone()), styled("Two\nLines", style));
+    let out = crate::psd::build_txt2(&[(0, &t0), (1, &t1)], Some(&prev));
+    assert!(out == prev, "the block changed:\n{}", String::from_utf8_lossy(&out));
+    // A layer the older list has no entry for still gets its numbered object.
+    let t2 = styled("Three", CharStyle::default());
+    let out = crate::psd::parse_txt2(&crate::psd::build_txt2(&[(0, &t0), (1, &t1), (2, &t2)], Some(&prev))).unwrap();
+    let slots = out.path(&["1", "1"]).and_then(crate::engine_data::Value::as_array).expect("the numbered objects");
+    assert_eq!(slots.len(), 3);
+}
+
 /// When both lists hold the layer's text, the block is written back byte for byte — #2374 holds
 /// for the older objects too: re-encoding them would only risk Photoshop refusing the file.
 #[test]
