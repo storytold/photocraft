@@ -2,15 +2,18 @@
 
 Раздел 5 — хронология (новое сверху). Один датированный раздел на проход, ≤30 строк.
 
-## 5.31 — 2026-12-12 — дрейф `origin/main` a72d0250 (36 коммитов) сведён в truth eec5ba5788
+## 5.31 — 2026-12-12 — дрейф `origin/main` a72d0250…aea842220f сведён в truth cfa8aed72a
 
 - Truth `collab/integration` `cb9ac912e7` + merge `origin/main` `a72d0250`
   (36 коммитов: tool presets — `presets/tools.rs`, `new_tool_preset.rs`;
   artboard-from-layers в `engine-core/src/cmd/artboard_cmds.rs`; Contact Sheet
   II в `ui-egui/src/dialogs/*`; patch-use-pattern в `engine-paint`) →
   `eec5ba5788`; конфликтов нет, merge прошёл автоматически.
+- Пока шёл гейт, main ушёл ещё на 6 коммитов — `aea842220f` (HDR sources
+  dialog): сведён тем же проходом → `cfa8aed72a`, тоже без конфликтов;
+  затронуты только `ui-egui/src/dialogs/hdr_sources_dialog*`.
 - `.github` origin с прошлого дрейфа не менял: дерево `415d7d33` = `fork/main`
-  побайтно на HEAD (и на родителе), `git merge-tree` дал тот же tree, что и
+  побайтно на обоих merge-коммитах, `git merge-tree` дал тот же tree, что и
   git merge.
 - Наши поверхности merge не тронул: `crates/collab-adapter`,
   `apps/photocraft-web/src`, `engine-core/src/session` без изменений; hook
@@ -22,7 +25,8 @@
   `engine-core/Cargo.toml`); `cargo test -j 12` по тем же пакетам —
   адаптер 105/105 (15 unit + 90 it), engine-core все бинарники зелёные
   (4846 passed/0 failed/10 ignored в крупнейшем, 4856 collected).
-- Push truth в форк (`cb9ac912e7..eec5ba5788`); форк-CI по-прежнему 422
+  Для `cfa8aed72a` — инкрементальный повтор тех же шагов, тоже зелёный.
+- Push truth в форк (`cb9ac912e7..cfa8aed72a`); форк-CI по-прежнему 422
   (Actions выключены), прогон вспомогательный (house rule 33).
 - Дальше — инкремент 12 (`adapters.md` §0): документный кодекс на конверте
   для structural-дельты и join из компактного журнала
@@ -823,11 +827,11 @@
 
 ## Next session
 
-Truth `collab/integration` `eec5ba5788` = `cb9ac912e7` + merge `origin/main`
-`a72d0250` (36 коммитов, 5.31); `.github` = `fork/main` побайтно, гейт fmt/
-clippy зелёные, `test` по adapter+engine-core exit 0 (105/105 и 4846/4846).
-Инкремент 11 (`undo-hostbridge` `8e89dfbc9f`) в truth не влит — пункт
-интегратору.
+Truth `collab/integration` `cfa8aed72a` = `cb9ac912e7` + merges `origin/main`
+`a72d0250` (36 коммитов) и `aea842220f` (6 коммитов, 5.31); `.github` =
+`fork/main` побайтно, гейт fmt/clippy зелёные, `test` по adapter+engine-core
+exit 0 (105/105 и 4846/4846). Инкремент 11 (`undo-hostbridge` `8e89dfbc9f`)
+в truth не влит — пункт интегратору.
 
 0. Документный кодекс на конверте: structural-дельта (`Create` везёт `Layer`)
    и join из компактного журнала (`Document`) — нужен
