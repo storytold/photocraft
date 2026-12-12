@@ -3,7 +3,7 @@
 use photocraft_raw::testgen::{DngSpec, mosaic};
 use serde_json::json;
 
-use crate::prefs::{RawDefaults, RawResize, SavedPrefsExt};
+use crate::prefs::{Interpolation, RawDefaults, RawResize, SavedPrefsExt};
 use crate::{Session, file_cmds};
 
 /// A 60 x 40 raw: the 6000 x 4000 of the issue at a hundredth.
@@ -22,6 +22,17 @@ fn opened(defaults: RawDefaults) -> (u32, u32) {
     (size.width, size.height)
 }
 
+/// The developed pixels of the raw opened with `defaults`, with Preferences › General › Image Interpolation set to `interpolation`.
+fn opened_pixels(defaults: RawDefaults, interpolation: Interpolation) -> Vec<[f32; 4]> {
+    let mut s: Session = crate::session();
+    s.execute("edit.colorSettings", json!({"askOnMismatch": false, "askOnMissing": false})).unwrap();
+    s.edit_prefs(|p| p.general.image_interpolation = interpolation);
+    s.batch_raw_open = Some(defaults);
+    file_cmds::open_bytes_as(&mut s, "IMG_0001.dng", &raw(), None, None).unwrap();
+    let doc = &s.active().unwrap().doc;
+    photocraft_compose::render(doc, doc.bounds()).px.to_vec()
+}
+
 fn fit(mode: RawResize, width: f64, height: f64) -> RawDefaults {
     RawDefaults { resize_to_fit: true, resize_mode: mode, resize_width: width, resize_height: height, ..RawDefaults::default() }
 }
@@ -30,6 +41,15 @@ fn fit(mode: RawResize, width: f64, height: f64) -> RawDefaults {
 fn a_raw_opens_at_its_long_side_and_off_keeps_its_size() {
     assert_eq!(opened(RawDefaults::default()), (60, 40), "Resize to Fit is off by default");
     assert_eq!(opened(fit(RawResize::LongSide, 0.0, 10.0)), (10, 7), "Long Side 10 on 60 x 40, as 1000 on 6000 x 4000 gives 1000 x 667");
+}
+
+#[test]
+fn the_resize_uses_the_image_interpolation_preference() {
+    let shrink = fit(RawResize::LongSide, 0.0, 10.0);
+    let smooth = opened_pixels(shrink.clone(), Interpolation::BicubicAutomatic);
+    let nearest = opened_pixels(shrink, Interpolation::Nearest);
+    assert_eq!(smooth.len(), nearest.len(), "both open at the size set");
+    assert!(smooth != nearest, "Nearest Neighbor resamples differently from Bicubic Automatic");
 }
 
 #[test]

@@ -34,16 +34,7 @@ pub(crate) fn pref_unit(u: photocraft_engine::prefs::Unit) -> UnitKind {
 
 /// Image Size resampling for Preferences › General › Image Interpolation.
 pub(crate) fn pref_resample(i: photocraft_engine::prefs::Interpolation) -> &'static str {
-    use photocraft_engine::prefs::Interpolation;
-    match i {
-        Interpolation::BicubicAutomatic => "automatic",
-        Interpolation::Nearest => "nearest",
-        Interpolation::Bilinear => "bilinear",
-        Interpolation::Bicubic => "bicubic",
-        Interpolation::BicubicSmoother => "bicubicSmoother",
-        Interpolation::BicubicSharper => "bicubicSharper",
-        Interpolation::PreserveDetails => "preserveDetails",
-    }
+    i.resample_name()
 }
 
 /// The name `image.imageSize` reads a method by.

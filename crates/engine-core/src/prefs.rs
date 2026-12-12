@@ -57,6 +57,20 @@ choice!(
 choice!(TypeUnit { Points = "points", Pixels = "pixels", Millimeters = "mm" } default Points);
 choice!(PointSize { PostScript = "postScript", Traditional = "traditional" } default PostScript);
 choice!(Interpolation { BicubicAutomatic = "bicubicAutomatic", Nearest = "nearestNeighbor", Bilinear = "bilinear", Bicubic = "bicubic", BicubicSmoother = "bicubicSmoother", BicubicSharper = "bicubicSharper", PreserveDetails = "preserveDetails" } default BicubicAutomatic);
+impl Interpolation {
+    /// The `resample` name `image.imageSize` reads for this preference, as the Image Size dialog sends it.
+    pub fn resample_name(self) -> &'static str {
+        match self {
+            Self::BicubicAutomatic => "automatic",
+            Self::Nearest => "nearest",
+            Self::Bilinear => "bilinear",
+            Self::Bicubic => "bicubic",
+            Self::BicubicSmoother => "bicubicSmoother",
+            Self::BicubicSharper => "bicubicSharper",
+            Self::PreserveDetails => "preserveDetails",
+        }
+    }
+}
 choice!(ColorPicker { Adobe = "adobe", System = "system" } default Adobe);
 choice!(AppearanceMode { Auto = "auto", Dark = "dark", Light = "light" } default Dark);
 choice!(
