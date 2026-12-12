@@ -721,8 +721,10 @@ fn contact_sheet(s: &mut Session, p: &Value) -> Result<Value> {
     let rows = finite("rows", 6.0).round().clamp(grid_lo, grid_hi) as u32;
     let auto = p.get("autoSpacing").and_then(Value::as_bool).unwrap_or(true);
     let gap = (f64::from(pw.min(ph)) * 0.014).max(2.0);
-    let hs = if auto { gap } else { p.get("horizontal").and_then(Value::as_f64).map_or(gap, |v| units_px(v, unit, res)) };
-    let vs = if auto { gap } else { p.get("vertical").and_then(Value::as_f64).map_or(gap, |v| units_px(v, unit, res)) };
+    // Typed spacing is whole pixels within 0..29000, as the reference keeps it (#13689).
+    let typed = |key: &str| p.get(key).and_then(Value::as_f64).filter(|v| v.is_finite()).map_or(gap, |v| units_px(v, unit, res).round().clamp(0.0, 29_000.0));
+    let hs = if auto { gap } else { typed("horizontal") };
+    let vs = if auto { gap } else { typed("vertical") };
     let across = p.get("placeAcrossFirst").and_then(Value::as_bool).unwrap_or(true);
     let rotate = p.get("rotateForBestFit").and_then(Value::as_bool).unwrap_or(false);
     let caption = p.get("caption").and_then(Value::as_bool).unwrap_or(true);
@@ -841,7 +843,7 @@ pub fn specs() -> Vec<CommandSpec> {
             "file.automate.contactSheetII",
             "Contact Sheet II…",
             &["File", "Automate"],
-            r##"{"input":folder|[paths],"units":"inches|cm|mm|pixels"="inches","width":8,"height":10,"resolution":ppi=300,"mode":"rgb|gray|cmyk|lab"="rgb","depth":8|16=8,"columns":5,"rows":6,"placeAcrossFirst":bool=true,"autoSpacing":bool=true,"horizontal":units?,"vertical":units?,"rotateForBestFit":bool=false,"caption":bool=true (file name as caption),"font":family?,"fontStyle":style? (the family's face for the captions; none: the style type.create starts with, the regular face unless Save Default Type Styles saved another),"fontSize":4..72 pt=12,"flatten":bool=false,"includeSubfolders":bool=true (a folder input also takes its subfolders' images, depth first after its own),"groupByFolder":bool=false (with includeSubfolders: each folder starts a new sheet)} → {documents, pages, images}"##,
+            r##"{"input":folder|[paths],"units":"inches|cm|mm|pixels"="inches","width":8,"height":10,"resolution":ppi=300,"mode":"rgb|gray|cmyk|lab"="rgb","depth":8|16=8,"columns":5,"rows":6,"placeAcrossFirst":bool=true,"autoSpacing":bool=true,"horizontal":units? (whole pixels, 0..29000),"vertical":units?,"rotateForBestFit":bool=false,"caption":bool=true (file name as caption),"font":family?,"fontStyle":style? (the family's face for the captions; none: the style type.create starts with, the regular face unless Save Default Type Styles saved another),"fontSize":4..72 pt=12,"flatten":bool=false,"includeSubfolders":bool=true (a folder input also takes its subfolders' images, depth first after its own),"groupByFolder":bool=false (with includeSubfolders: each folder starts a new sheet)} → {documents, pages, images}"##,
             native,
             contact_sheet
         ),

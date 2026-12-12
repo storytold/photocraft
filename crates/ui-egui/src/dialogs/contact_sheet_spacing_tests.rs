@@ -1,0 +1,94 @@
+//! #13689: Contact Sheet II's Vertical and Horizontal rows: after Use Auto-Spacing, greyed while it is on, shown in
+//! Units counted at 72 px/in, and with Auto-Spacing off they set the gaps between thumbnails.
+
+use craft::ui::dialog::DialogId;
+use egui::accesskit::Role;
+use egui_kittest::kittest::{NodeT, Queryable};
+use serde_json::{Value, json};
+
+use super::contact_sheet_layout_tests::{H, field, opened, set};
+use craft::ui::patterns::form_dialogs::HostedParamDialog;
+
+fn num(h: &H, id: DialogId, key: &str) -> f64 {
+    field(h, id, key).as_f64().unwrap_or(f64::NAN)
+}
+
+fn greyed(h: &H, label: &str) -> bool {
+    h.get_all_by_role_and_label(Role::SpinButton, label).next().unwrap_or_else(|| panic!("no {label}")).accesskit_node().is_disabled()
+}
+
+fn params(h: &H, id: DialogId) -> Value {
+    let fields = h.state().framework.dialogs.get_by_id::<HostedParamDialog>(id).unwrap().fields().clone();
+    crate::filter_dialog::command_params(super::COMMAND, &fields)
+}
+
+#[test]
+fn the_spacing_rows_follow_auto_spacing_and_greyed_while_it_is_on() {
+    crate::i18n::with_language(crate::i18n::Lang::EN, || {
+        let (mut h, id) = opened();
+        let top = |h: &H, label: &str| h.query_all_by_label(label).map(|n| n.rect().top()).reduce(f32::min).unwrap_or_else(|| panic!("no {label}"));
+        for pair in ["Use Auto-Spacing", "Vertical", "Horizontal", "Use Filename as Caption"].windows(2) {
+            assert!(top(&h, pair[0]) < top(&h, pair[1]), "order: {pair:?}");
+        }
+        assert!(greyed(&h, "Vertical") && greyed(&h, "Horizontal"), "greyed while Use Auto-Spacing is on");
+        set(&mut h, id, "autoSpacing", json!(false));
+        assert!(!greyed(&h, "Vertical") && !greyed(&h, "Horizontal"), "editable once it is off");
+    });
+}
+
+#[test]
+fn switching_units_converts_the_spacing_at_72_px_per_inch() {
+    crate::i18n::with_language(crate::i18n::Lang::EN, || {
+        let (mut h, id) = opened();
+        set(&mut h, id, "autoSpacing", json!(false));
+        set(&mut h, id, "resolution", json!(600.0));
+        let inches = num(&h, id, "vertical");
+        set(&mut h, id, "units", json!("pixels"));
+        // One pixel at 72 px/in, whatever the sheet's resolution.
+        assert_eq!(num(&h, id, "vertical"), (inches * 72.0).round(), "the default reads one pixel");
+        set(&mut h, id, "vertical", json!(8.0));
+        set(&mut h, id, "units", json!("cm"));
+        let cm = num(&h, id, "vertical");
+        assert!((cm - 8.0 * 2.54 / 72.0).abs() < 1e-9, "8 px read in cm at 72 px/in: {cm}");
+        set(&mut h, id, "units", json!("pixels"));
+        assert_eq!(num(&h, id, "vertical"), 8.0, "and back");
+    });
+}
+
+#[test]
+fn ok_sends_the_spacing_in_units_at_the_sheet_resolution_in_whole_pixels() {
+    crate::i18n::with_language(crate::i18n::Lang::EN, || {
+        let (mut h, id) = opened();
+        set(&mut h, id, "autoSpacing", json!(false));
+        // 0.111 in counts 8 px at 72 px/in; the command reads inches at the sheet's 300 px/in.
+        set(&mut h, id, "vertical", json!(0.111));
+        set(&mut h, id, "horizontal", json!(1000.0));
+        let p = params(&h, id);
+        let px = |key: &str| p[key].as_f64().unwrap() * 300.0;
+        assert!((px("vertical") - 8.0).abs() < 1e-9, "{p}");
+        assert!(px("horizontal") <= 29_000.0 + 1e-9 && px("horizontal") > px("vertical"), "kept within the largest gap: {p}");
+    });
+}
+
+#[test]
+fn load_shows_the_file_spacing_in_the_rows() {
+    crate::i18n::with_language(crate::i18n::Lang::EN, || {
+        let (mut h, id) = opened();
+        let xml = r#"<?xml version="1.0" encoding="utf-8"?>
+<ContactSheetIISettings>
+  <source imageSource="Folder" path="" includeSubfolders="true" groupImages="false"/>
+  <document units="pixels" width="2400" height="3000" resolution="300" resUnits="pixels/inch" mode="RGB Color" bitDepth="8-bit" colorProfile="sRGB IEC61966-2.1" flattenLayers="true"/>
+  <thumbnail place="across first" cols="5" rows="6" bestFit="false" useAutospacing="true" horz="0.028 in" vert="0.111 in"/>
+  <caption enabled="true">
+    <font name="" size="12"/>
+  </caption>
+</ContactSheetIISettings>
+"#;
+        let ctx = h.ctx.clone();
+        super::load(h.state_mut(), &ctx, id, "s.xml", xml.as_bytes());
+        h.run_steps(3);
+        assert_eq!((num(&h, id, "vertical"), num(&h, id, "horizontal")), (8.0, 2.0), "the file's pixels at 72 px/in, also while the rows are greyed");
+        let p = params(&h, id);
+        assert_eq!((p["vertical"].as_f64(), p["horizontal"].as_f64()), (Some(8.0), Some(2.0)), "and OK sends them as pixels: {p}");
+    });
+}

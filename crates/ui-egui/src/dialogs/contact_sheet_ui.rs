@@ -77,6 +77,10 @@ fn build(saved: &Value) -> Vec<Param> {
         Param::new("rows", tl!("Rows"), ParamKind::int(Some(1), Some(100), 6)),
         Param::new("rotateForBestFit", tl!("Rotate For Best Fit"), ParamKind::bool(false)),
         Param::new("autoSpacing", tl!("Use Auto-Spacing"), ParamKind::bool(true)),
+        // The gaps between thumbnails (#13689), greyed while Use Auto-Spacing is on: in Units, counted at
+        // [`SPACING_PPI`]. 1 px (0.014 in) at first.
+        Param::new("vertical", tl!("Vertical"), ParamKind::number(Some(0.0), None, 1.0 / SPACING_PPI, 0.001, 3)).enabled_when("autoSpacing", false),
+        Param::new("horizontal", tl!("Horizontal"), ParamKind::number(Some(0.0), None, 1.0 / SPACING_PPI, 0.001, 3)).enabled_when("autoSpacing", false),
         Param::section(tl!("Use Filename as Caption")),
         Param::new("caption", tl!("Use Filename as Caption"), ParamKind::bool(true)),
         Param::new("font", tl!("Font"), ParamKind::choice(font_options(&font), Some(font.clone()))).searchable().enabled_when("caption", true),
@@ -117,6 +121,16 @@ pub(crate) fn run(app: &mut PhotocraftApp, ctx: &egui::Context, result: ParamRes
         Err(error) => crate::notices::error(app, error),
     }
 }
+
+/// The Vertical and Horizontal rows count inches and centimetres at 72 px/in, whatever the sheet's resolution, as the
+/// reference shows them (1 px reads 0.014 in) and its settings files store them.
+const SPACING_PPI: f64 = 72.0;
+
+/// The largest gap between thumbnails, in pixels, as the reference keeps it.
+const SPACING_MAX_PX: f64 = 29_000.0;
+
+/// The spacing rows' keys, which are the command's.
+const SPACING: [&str; 2] = ["vertical", "horizontal"];
 
 /// The resolution's range in pixels/inch (#13691), the command's.
 const PPI: std::ops::RangeInclusive<f64> = photocraft_engine::automate_cmds::CONTACT_SHEET_PPI;
@@ -406,6 +420,13 @@ pub(crate) fn follow_units(fields: &mut DialogFields) {
             // 0 in. Pixels are whole.
             fields.set(key, if to == Unit::Pixels { v.round() } else { v });
         }
+        // The spacing converts at [`SPACING_PPI`]: 1 px is 0.014 in and 0.035 cm.
+        for key in SPACING {
+            if let Some(shown) = fields.number(key).filter(|v| v.is_finite()) {
+                let v = to.from_px(from.to_px(shown, SPACING_PPI, 0.0, 72.0), SPACING_PPI, 0.0, 72.0);
+                fields.set(key, if to == Unit::Pixels { v.round() } else { v });
+            }
+        }
     }
     if fields.text(UNITS_SHOWN) != Some(units.as_str()) {
         fields.set(UNITS_SHOWN, units);
@@ -432,6 +453,15 @@ pub(crate) fn command_params(map: &mut Map<String, Value>) {
     }
     if let Some(place) = map.remove("place") {
         map.insert("placeAcrossFirst".into(), json!(place.as_str() != Some("down")));
+    }
+    // The spacing rows count at [`SPACING_PPI`]; the command reads its units at the sheet's resolution (#13689).
+    let unit = unit_of(map.get("units").and_then(Value::as_str).unwrap_or("inches"));
+    let ppi = map.get("resolution").and_then(Value::as_f64).filter(|r| r.is_finite() && *r > 0.0).unwrap_or(300.0);
+    for key in SPACING {
+        if let Some(shown) = map.get(key).and_then(Value::as_f64) {
+            let px = unit.to_px(shown, SPACING_PPI, 0.0, 72.0).round().clamp(0.0, SPACING_MAX_PX);
+            map.insert(key.into(), json!(unit.from_px(px, ppi, 0.0, 72.0)));
+        }
     }
 }
 
@@ -543,6 +573,13 @@ fn load(app: &mut PhotocraftApp, ctx: &egui::Context, id: DialogId, name: &str, 
 /// one. Width and Height come in the file's units, so they are not converted: the units go first and are taken as
 /// shown, as each write below runs [`follow_units`].
 fn apply(app: &mut PhotocraftApp, ctx: &egui::Context, id: DialogId, mut read: Map<String, Value>) {
+    // The spacing comes in the command's shape (in Units at the sheet's resolution); the rows count at [`SPACING_PPI`].
+    let unit = unit_of(read.get("units").and_then(Value::as_str).unwrap_or("inches"));
+    let ppi = read.get("resolution").and_then(Value::as_f64).filter(|r| r.is_finite() && *r > 0.0).unwrap_or(300.0);
+    let spacing: Vec<(&str, f64)> = SPACING
+        .into_iter()
+        .filter_map(|key| read.get(key).and_then(Value::as_f64).map(|v| (key, unit.from_px(unit.to_px(v, ppi, 0.0, 72.0).round(), SPACING_PPI, 0.0, 72.0))))
+        .collect();
     if let Some(units) = read.remove("units") {
         let _ = app.framework.dialogs.set_json_field(ctx, id, "units", units);
         if let Some(d) = app.framework.dialogs.get_mut_by_id::<HostedParamDialog>(id)
@@ -557,11 +594,17 @@ fn apply(app: &mut PhotocraftApp, ctx: &egui::Context, id: DialogId, mut read: M
             // The file's numbers read as reals; the grid rows hold whole numbers.
             "columns" | "rows" => (key, value.as_f64().filter(|n| n.fract() == 0.0).map_or(value, |n| json!(n as i64))),
             "placeAcrossFirst" => ("place".to_owned(), json!(if value.as_bool() == Some(false) { "down" } else { "across" })),
-            // No control yet (#13689).
+            // Converted above, set after the loop once Units is in (#13689).
             "horizontal" | "vertical" => continue,
             _ => (key, value),
         };
         let _ = app.framework.dialogs.set_json_field(ctx, id, &key, value);
+    }
+    // Set on the fields, as the rows are greyed when the file turns Use Auto-Spacing on.
+    if let Some(d) = app.framework.dialogs.get_mut_by_id::<HostedParamDialog>(id) {
+        for (key, v) in spacing {
+            d.set_field(key.to_owned(), FieldValue::Number(v));
+        }
     }
 }
 
@@ -610,6 +653,10 @@ mod contact_sheet_ok_validation_tests;
 #[cfg(test)]
 #[path = "contact_sheet_sticky_tests.rs"]
 mod contact_sheet_sticky_tests;
+
+#[cfg(test)]
+#[path = "contact_sheet_spacing_tests.rs"]
+mod contact_sheet_spacing_tests;
 
 #[cfg(test)]
 #[path = "contact_sheet_ranges_tests.rs"]
