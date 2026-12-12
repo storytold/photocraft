@@ -153,6 +153,37 @@ fn shape_mask_params(rec: &LayerRecord) -> (f32, f32) {
     (density, feather)
 }
 
+/// Multiplies a shape layer's stored alpha by the mask rendered from its path when the pixels are
+/// opaque all over the layer's `bounds`, the fill alone. Pixels that already hold the shape are left
+/// as they are.
+fn clip_to_rendered_mask(cache: &mut Surface, bounds: Rect, mask: &Surface) -> Result<(), photocraft_raster::AllocationError> {
+    // Transparent pixels fall outside the content bounds, so an opaque layer fills them; this also
+    // skips a declared rect that holds no data before any of it is read.
+    if bounds.is_empty() || !cache.content_bounds().contains_rect(&bounds) {
+        return Ok(());
+    }
+    let channels = cache.channels();
+    let bands = || {
+        let next = |top: i32| top.saturating_add(TILE_SIZE - top.rem_euclid(TILE_SIZE));
+        std::iter::successors(Some(bounds.y0), move |&top| Some(next(top)).filter(|&t| t < bounds.y1))
+            .map(move |top| Rect::new(bounds.x0, top, bounds.x1, next(top).min(bounds.y1)))
+    };
+    for band in bands() {
+        if cache.try_read_region(band)?.chunks_exact(channels).any(|px| px[channels - 1] < 1.0) {
+            return Ok(());
+        }
+    }
+    for band in bands() {
+        let (mut pixels, coverage) = (cache.try_read_region(band)?, mask.try_read_region(band)?);
+        for (px, &m) in pixels.chunks_exact_mut(channels).zip(&coverage) {
+            px[channels - 1] *= m.clamp(0.0, 1.0);
+        }
+        cache.try_write_region(band, &pixels)?;
+    }
+    cache.prune();
+    Ok(())
+}
+
 /// The fill of a plain shape layer (fill block + vector path, no stroke) to import as a fill layer
 /// with a vector mask: when it fills with a pattern, which the shape renderer can't draw (`.1`
 /// true when its vector mask is also soft: a density below 100 % or a feather). Other soft
@@ -517,6 +548,7 @@ impl Ctx<'_> {
         // `psd_raw` shares the Arc of the matching `psd_blocks` entry.
         let principal = |k: &[u8; 4]| blocks.iter().find(|(bk, _)| bk == k).map(|(_, d)| d.clone());
         let mut fill_cache = None;
+        let mut stored_shape = false;
 
         let content = if let Some(k) = adj_key {
             let data = rec.block(k).map(|b| b.data.clone()).unwrap_or_default();
@@ -617,6 +649,8 @@ impl Ctx<'_> {
             {
                 let canvas = Rect::new(0, 0, self.file.header.width as i32, self.file.header.height as i32);
                 sh.cache = Some(photocraft_vector::render_shape(&sh, self.fmt, canvas));
+            } else {
+                stored_shape = true;
             }
             LayerContent::Shape(sh)
         } else if let Some(k) = fill_key {
@@ -651,10 +685,17 @@ impl Ctx<'_> {
         l.fill_cache = fill_cache;
         self.apply_common(&mut l, rec, None);
         // Mask flag bit 3: the user mask was rendered from vector data. For
-        // shape/text/smart layers the cached pixels already include that
+        // shape/text/smart layers the cached pixels usually include that
         // coverage, so applying it again would double-mask.
         if rendered && selected_real_mask(rec).is_none() && rec.layer_mask().is_some_and(|m| m.flags & 8 != 0) {
-            l.mask = None;
+            let mask = l.mask.take();
+            // Photoshop 7-era shape layers store their fill over the whole layer: the shape is only in that mask (#21673).
+            let bounds = Rect::new(rec.rect.left, rec.rect.top, rec.rect.right, rec.rect.bottom);
+            if let (LayerContent::Shape(ShapeLayer { cache: Some(cache), .. }), Some(mask)) = (&mut l.content, mask.filter(|m| m.enabled && stored_shape))
+                && let Err(error) = clip_to_rendered_mask(cache, bounds, &mask.surface)
+            {
+                self.allocation_failed(format!("layer \"{}\": {error}", l.name));
+            }
         }
         if !matches!(l.content, LayerContent::Shape(_)) {
             self.apply_vector_mask(&mut l, rec);

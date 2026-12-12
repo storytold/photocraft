@@ -530,3 +530,53 @@ fn corpus_vector_blocks_survive_roundtrip() {
     eprintln!("vector corpus: {checked} vector blocks byte-identical after round trip");
     assert!(checked > 0, "no vector blocks in the corpus files of this run");
 }
+
+/// A shape layer "Shape" (red rectangle 16..144 x 16..112) whose record is rewritten to hold
+/// `alpha` as its transparency and the rectangle as a user mask rendered from its path (flag bit 3).
+fn open_with_rendered_mask(alpha: impl Fn(usize, usize) -> u8) -> Layer {
+    use craft_psd::{ChannelData, Compression, LayerMask, MaskData};
+    let mut d = doc();
+    let sh =
+        ShapeLayer { path: photocraft_vector::shapes::rect(16.0, 16.0, 128.0, 96.0), fill: Some(Fill::Solid(Color::rgb(1.0, 0.0, 0.0))), ..Default::default() };
+    d.layers.push(shape_layer(sh));
+    let r = export(&d, "x.psd", &ExportOptions::default()).unwrap();
+    let mut f = craft_psd::PsdFile::from_bytes(&r.bytes).unwrap();
+    let rec = f.layers_mut().iter_mut().find(|r| r.name() == "Shape").unwrap();
+    let full = craft_psd::Rect { top: 0, left: 0, bottom: 256, right: 256 };
+    let plane = |v: &dyn Fn(usize, usize) -> u8| (0..256 * 256).map(|i| v(i % 256, i / 256)).collect::<Vec<u8>>();
+    let inside = |x: usize, y: usize| if (16..144).contains(&x) && (16..112).contains(&y) { 255 } else { 0 };
+    rec.rect = full;
+    // Colour only where the pixels show, as a writer that clears transparent pixels leaves it.
+    let red = |x, y| if alpha(x, y) > 0 { 255 } else { 0 };
+    rec.channels = [(0, plane(&red)), (1, plane(&|_, _| 0)), (2, plane(&|_, _| 0)), (-1, plane(&alpha)), (-2, plane(&inside))]
+        .into_iter()
+        .map(|(id, data)| ChannelData::new(id, Some(Compression::Raw), data))
+        .collect();
+    rec.mask = MaskData::Mask(LayerMask::new(full, 0, 8));
+    let b = import("x.psd", &f.to_bytes().unwrap()).unwrap().document;
+    let l = b.layers.into_iter().find(|l| l.name == "Shape").unwrap();
+    assert!(l.mask.is_none(), "the rendered mask is not kept as a user mask");
+    l
+}
+
+fn alpha_at(l: &Layer, x: i32, y: i32) -> f32 {
+    let LayerContent::Shape(s) = &l.content else { panic!("not a shape") };
+    *s.cache.as_ref().unwrap().pixel(x, y).last().unwrap()
+}
+
+/// Photoshop 7-era files store a shape layer's fill over the whole layer, opaque, and keep the
+/// shape only in the user mask rendered from its path (#21673).
+#[test]
+fn shape_whose_pixels_fill_the_layer_is_clipped_by_its_rendered_mask() {
+    let l = open_with_rendered_mask(|_, _| 255);
+    assert!(alpha_at(&l, 60, 60) > 0.99, "inside the shape stays opaque");
+    assert_eq!(alpha_at(&l, 200, 200), 0.0, "outside the shape is clear");
+}
+
+/// Pixels that already hold the shape keep what they show beyond the rendered mask (a stroke).
+#[test]
+fn shape_pixels_that_hold_the_shape_are_not_clipped_again() {
+    let l = open_with_rendered_mask(|x, y| if (12..148).contains(&x) && (12..116).contains(&y) { 255 } else { 0 });
+    assert!(alpha_at(&l, 13, 60) > 0.99, "the edge beyond the mask stays");
+    assert_eq!(alpha_at(&l, 200, 200), 0.0);
+}
