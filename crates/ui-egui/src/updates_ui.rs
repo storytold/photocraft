@@ -51,7 +51,8 @@ pub(crate) fn check(app: &mut PhotocraftApp, _ctx: &egui::Context, _params: Valu
 /// `status` (camelCase): `idle`, `checking`, `upToDate`, `available` (with `release`:
 /// `{version, url}`) or `failed` (with `message`). The command takes no parameters.
 pub(crate) fn status(app: &PhotocraftApp, params: &Value) -> Result<Value, String> {
-    if params.as_object().is_some_and(|o| !o.is_empty()) {
+    // No parameters: null (Help ▸ Check for Updates) or an empty object, nothing else.
+    if !(params.is_null() || params.as_object().is_some_and(serde_json::Map::is_empty)) {
         return Err("updates.status takes no parameters".into());
     }
     Ok(serde_json::json!({
@@ -333,6 +334,11 @@ mod tests {
     fn updates_status_takes_no_parameters_and_without_a_checker_is_unsupported() {
         let mut app = app();
         assert!(status(&app, &serde_json::json!({"x": 1})).is_err());
+        // Only no parameters (null, as Help ▸ Check for Updates sends) or an empty object pass.
+        for wrong in [serde_json::json!([]), serde_json::json!("x"), serde_json::json!(1), serde_json::json!(true)] {
+            assert!(status(&app, &wrong).is_err(), "{wrong} is refused");
+        }
+        assert!(status(&app, &Value::Null).is_ok());
         // The command id a CLI or MCP client calls reaches it, and `help.checkForUpdates` answers with the same object.
         let ctx = app.ctx().clone();
         let by_id = menus::invoke(&mut app, &ctx, "updates.status", serde_json::json!({})).unwrap();
