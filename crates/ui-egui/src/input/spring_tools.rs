@@ -128,6 +128,7 @@ pub fn tick(app: &mut PhotocraftApp, ctx: &egui::Context) {
         };
         if !s.used && up - s.since < SPRING_HOLD_SECS {
             // A tap: the switch stands.
+            crate::tool_memory::switch_stands(app, s.tool);
             return;
         }
         s.released = true;
