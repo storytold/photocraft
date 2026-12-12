@@ -31,6 +31,9 @@ pub enum Kernel {
     FxStroke,
     /// Outside strokes: resolve the accumulated strokes over the exterior result.
     FxStrokeEnd,
+    /// The cached stack above a boundary applied to its backdrop (never planned: the executor
+    /// draws it in place of those passes, see `suffix`).
+    Suffix,
     /// Copy slot A into `dst` (an existing slot) over the pass clip (no draw).
     CopyRect,
     /// Copy all of slot A into the fresh slot `dst` (no draw).
@@ -67,6 +70,7 @@ impl Kernel {
             Kernel::FxMerge => "fs_fxmerge",
             Kernel::FxStroke => "fs_fxstroke",
             Kernel::FxStrokeEnd => "fs_fxstrokeend",
+            Kernel::Suffix => "fs_suffix",
             Kernel::MShift => "fs_mshift",
             Kernel::MDilate => "fs_mdilate",
             Kernel::MBlur => "fs_mblur",
@@ -96,7 +100,7 @@ impl Kernel {
     }
 
     /// Every kernel with a pipeline.
-    pub const DRAWN: [Kernel; 24] = [
+    pub const DRAWN: [Kernel; 25] = [
         Kernel::Content,
         Kernel::Mask,
         Kernel::Blend,
@@ -112,6 +116,7 @@ impl Kernel {
         Kernel::FxMerge,
         Kernel::FxStroke,
         Kernel::FxStrokeEnd,
+        Kernel::Suffix,
         Kernel::MShift,
         Kernel::MDilate,
         Kernel::MBlur,
@@ -129,10 +134,16 @@ impl Kernel {
 pub enum Role {
     Content,
     Mask,
+    /// The layer's masks that still shape it, under Layer / Vector Mask Hides Effects.
+    VisibleMask,
+    /// The layer's masks that hide its effects, under Layer / Vector Mask Hides Effects.
+    HidingMask,
     /// A stroked shape's interior, separate from the combined content used by Blend If.
     ShapeFill,
     /// A stroked shape's stroke alone.
     Stroke,
+    /// A 32-bit base's pixels at full precision, read only by its `F_COVER` record.
+    Coverage,
 }
 
 /// A surface the pass needs on the GPU.
@@ -210,6 +221,8 @@ impl SurfaceRef<'_> {
 #[derive(Clone, Debug)]
 pub struct MaskUse<'a> {
     pub layer: LayerId,
+    /// `Mask`, `VisibleMask` or `HidingMask`: which of the layer's masks this surface combines.
+    pub role: Role,
     pub surface: SurfaceRef<'a>,
     pub density: f32,
     pub default: f32,
@@ -256,9 +269,11 @@ impl std::fmt::Display for Unsupported {
 impl std::error::Error for Unsupported {}
 
 /// A layer whose effects the plan renders: its maps are built (or reused) before the chunks run.
-#[derive(Clone, Copy, Debug)]
+#[derive(Clone, Debug)]
 pub struct FxLayer<'a> {
-    pub layer: &'a Layer,
+    /// The layer the maps are built from: the plan's layer, or (when a mask hides its effects) a
+    /// copy without that mask (`compose::advanced::effects_source`).
+    pub layer: std::borrow::Cow<'a, Layer>,
     /// Region the maps cover (`compose::effect_maps`).
     pub region: Rect,
     /// Layer bounds (gradients and linked patterns are laid out in them).

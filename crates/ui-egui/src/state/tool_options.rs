@@ -4,6 +4,7 @@ use craft::color_ui::ui::EyedropperOptions;
 use craft::draw::ui::crop::{CropSettings, CropSizeFields};
 use craft::draw::ui::{PathOptionsSettings, TransformSettings, VectorMode};
 use craft::imaging::ui::select::MagneticSettings;
+use craft::ui::canvas_controls::brush::TrailTone;
 
 use craft::ui::contract::PlainData;
 
@@ -18,6 +19,41 @@ pub enum ObjectFinderMode {
     Auto,
     /// Manual Refresh: the finder re-analyses only when Refresh is clicked.
     Manual,
+}
+
+/// Remove tool › the options bar's Generative AI mode (#12558). Off, the default and what Reset Tool
+/// restores, is today's fill. Auto and On would reach a generative fill through craft-ai-integrations;
+/// none is wired yet, so the bar offers them disabled and they fill as Off does.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize, Deserialize, PlainData)]
+pub enum GenerativeMode {
+    /// Auto: may use generative AI, depending on the scene.
+    Auto,
+    /// Generative AI on.
+    On,
+    /// Generative AI off: the Remove tool's own fill.
+    #[default]
+    Off,
+}
+
+/// Remove tool › Generative AI mode › Generative AI processing (#12558): where a generative fill
+/// would run. Greyed while the mode is Off; not measured, so it changes nothing yet.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize, Deserialize, PlainData)]
+pub enum GenerativeProcessing {
+    /// Cloud.
+    #[default]
+    Cloud,
+    /// Device.
+    Device,
+}
+
+/// Remove tool › the Generative AI mode button and its popup (#12558).
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize, Deserialize, PlainData)]
+#[serde(default)]
+pub struct RemoveGenerative {
+    /// The Mode radios: Auto, Generative AI on, Generative AI off (the default).
+    pub mode: GenerativeMode,
+    /// The Generative AI processing radios: Cloud or Device.
+    pub processing: GenerativeProcessing,
 }
 
 /// Object Selection › gear › Overlay Options › the Show Overlay radios (#12860). Only Never is
@@ -197,11 +233,20 @@ pub struct ToolOptions {
     /// Remove tool: each stroke is filled when released (Photoshop's default). Off, the strokes
     /// collect as a tint on the canvas and ↩ applies them together (Esc drops them).
     pub remove_after_each_stroke: bool,
+    /// Remove tool › Overlay options: the colour of the overlay over the brushed area, channels 0..=1,
+    /// as the person set it in the gear popup. `None` shows it in the theme's own overlay colour (#12549).
+    pub remove_overlay_color: Option<[f32; 3]>,
+    /// Remove tool › Overlay options: the overlay's opacity in percent, 1..=100. Its default is the
+    /// share the tool's own trail tone shows, so a fresh start looks as the tool always did (#12549).
+    pub remove_overlay_opacity: f32,
     /// Remove tool (#12543): the options bar's Subtract from brushed area is picked instead of Add to
     /// brushed area. Off (the default, and what Reset Tool restores) a waiting stroke adds its
     /// footprint to the pending area; on, or with Alt held during the drag, it takes its footprint out.
     #[serde(default)]
     pub remove_subtract: bool,
+    /// Remove tool (#12558): the options bar's Generative AI mode, Off by default. Settings written
+    /// before #12558 load as Off.
+    pub remove_generative: RemoveGenerative,
     /// Selection Brush (#16848): the options bar's Subtract is chosen instead of Add. It only
     /// counts while the document has a selection, and the bar goes back to Add once the selection
     /// is gone (`retouch_ui::selection_brush_subtracts`). Its Size, Hardness and Opacity are the
@@ -316,7 +361,9 @@ pub struct ToolOptions {
     pub strength: f32,
     pub protect_detail: bool,
     pub finger_painting: bool,
-    /// Smudge › Mode (#12959): Normal, Darken, Lighten, Hue, Saturation, Color or Luminosity.
+    /// Blur �?� Mode (#12642): Normal, Darken, Lighten, Hue, Saturation, Color or Luminosity.
+    pub blur_mode: photocraft_color::BlendMode,
+    /// Smudge �?� Mode (#12959): Normal, Darken, Lighten, Hue, Saturation, Color or Luminosity.
     pub smudge_mode: photocraft_color::BlendMode,
     /// Quick Selection enhance edge.
     pub enhance_edge: bool,
@@ -433,6 +480,9 @@ pub struct ToolOptions {
     pub move_target: String,
     #[serde(default)]
     pub move_show_transform: bool,
+    /// Path Selection's Select: All Layers (true, today's picking) or Active Layers (#13272). Reset Tool keeps it.
+    #[serde(default = "yes")]
+    pub path_select_all_layers: bool,
     /// Move tool options bar, gear menu (#11381), all on by default: outline the layer under the
     /// pointer, open the closed groups of a layer picked by a canvas click, and outline the layer
     /// whose Layers panel row is hovered. Preferences > Show Highlight on Rollover still gates
@@ -771,7 +821,11 @@ impl Default for ToolOptions {
             object_show_all_objects: false,
             remove_new_layer: false,
             remove_after_each_stroke: true,
+            remove_overlay_color: None,
+            // The opacity Remove's overlay shows untouched: the share its own trail tone paints (#12549).
+            remove_overlay_opacity: TrailTone::Danger.share() * 100.0,
             remove_subtract: false,
+            remove_generative: RemoveGenerative::default(),
             selection_brush_subtract: false,
             selection_brush_overlay: SelectionOverlayColor::Magenta,
             adjustment_brush_kind: photocraft_engine::adjustment_brush_cmds::DEFAULT_KIND.into(),
@@ -826,6 +880,7 @@ impl Default for ToolOptions {
             strength: 50.0,
             protect_detail: true,
             finger_painting: false,
+            blur_mode: photocraft_color::BlendMode::Normal,
             smudge_mode: photocraft_color::BlendMode::Normal,
             enhance_edge: false,
             quick_selection_mode: QuickSelectionMode::New,
@@ -872,6 +927,7 @@ impl Default for ToolOptions {
             move_auto_select: true,
             move_target: default_move_target(),
             move_show_transform: false,
+            path_select_all_layers: true,
             move_show_hover_bounds: true,
             move_expand_group_on_click: true,
             move_show_layers_hover_bounds: true,
@@ -910,6 +966,15 @@ impl Default for ToolOptions {
             art_history_area: 50.0,
             art_history_tolerance: 0.0,
         }
+    }
+}
+
+impl ToolOptions {
+    /// Commit Paint Bucket's displayed Normal after a measured Background tool/document close.
+    pub(crate) fn set_bucket_normal(&mut self) {
+        self.bucket_clear = false;
+        self.bucket_behind = false;
+        self.bucket_blend_mode = photocraft_color::BlendMode::Normal;
     }
 }
 
