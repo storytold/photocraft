@@ -137,6 +137,7 @@ pub fn specs() -> Vec<CommandSpec> {
             enabled: match kind {
                 "brightnessContrast" => crate::adjust_cmds::brightness_contrast_enabled,
                 "channelMixer" => crate::adjust_cmds::channel_mixer_target_enabled,
+                "gradientMap" => crate::adjust_cmds::has_gradient_map_target,
                 _ => crate::adjust_cmds::has_adjustable,
             },
             run: |s, p| {
@@ -146,6 +147,9 @@ pub fn specs() -> Vec<CommandSpec> {
                 }
                 if kind == "channelMixer" {
                     crate::adjust_cmds::channel_mixer_refusal(s, p)?;
+                }
+                if kind == "gradientMap" {
+                    crate::adjust_cmds::gradient_map_empty_refusal(s, p)?;
                 }
                 let filled;
                 let p = if kind == "colorLookup" {
