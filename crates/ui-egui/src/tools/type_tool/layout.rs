@@ -192,6 +192,78 @@ fn line_quads(app: &mut PhotocraftApp, id: LayerId) -> Vec<[kurbo::Point; 4]> {
         .collect()
 }
 
+/// Where layer `id` shows ink inside `within`, as document rectangles to cut an area by (`photocraft_text::warp::covers`
+/// is `hit_layer`'s hit of deformed text). Cells of `cell` document units, from the corner of the ink's bounds, that
+/// hold a covered pixel or touch one that does, their runs along a row joined down the rows where they repeat. So the
+/// cut is no finer than the pointer (`cell` is its reach): an area left beside it keeps a pixel of ink a reach away, as
+/// the canvas grows a part thinner than its target to it. And the rectangles stay few.
+fn glyph_quads(app: &PhotocraftApp, id: LayerId, within: kurbo::Rect, cell: i32) -> Vec<[kurbo::Point; 4]> {
+    let Some(t) = app.session.active().and_then(|st| text_layer(&st.doc, id)) else { return Vec::new() };
+    let Some(c) = &t.cache else { return Vec::new() };
+    let r = c.content_bounds();
+    if r.is_empty() || !within.is_finite() {
+        return Vec::new();
+    }
+    let cell = cell.max(1);
+    let clamp = |v: f64| v.clamp(-1e9, 1e9) as i32;
+    let (x0, x1) = (r.x0.max(clamp(within.x0.floor())), r.x1.min(clamp(within.x1.ceil())));
+    let (y0, y1) = (r.y0.max(clamp(within.y0.floor())), r.y1.min(clamp(within.y1.ceil())));
+    if x0 >= x1 || y0 >= y1 {
+        return Vec::new();
+    }
+    let alpha = c.format().alpha;
+    let last = c.channels() - 1;
+    // The cells of ink, with a ring of empty ones around for the dilation below.
+    let (cols, rows) = (((x1 - x0 + cell - 1) / cell + 2) as usize, ((y1 - y0 + cell - 1) / cell + 2) as usize);
+    let mut ink = vec![false; cols * rows];
+    for y in y0..y1 {
+        for x in x0..x1 {
+            let (col, row) = (((x - x0) / cell + 1) as usize, ((y - y0) / cell + 1) as usize);
+            if !ink[row * cols + col] && (!alpha || c.sample_channel(x, y, last) > 0.0) {
+                ink[row * cols + col] = true;
+            }
+        }
+    }
+    let near = |col: usize, row: usize| {
+        (row.saturating_sub(1)..=(row + 1).min(rows - 1)).any(|r| (col.saturating_sub(1)..=(col + 1).min(cols - 1)).any(|c| ink[r * cols + c]))
+    };
+    let cut: Vec<bool> = (0..cols * rows).map(|k| near(k % cols, k / cols)).collect();
+    let (ox, oy) = (x0 - cell, y0 - cell);
+    let quad = |(a, b, top): (usize, usize, usize), bottom: usize| {
+        let (a, b) = (f64::from(ox) + (a * cell as usize) as f64, f64::from(ox) + (b * cell as usize) as f64);
+        let (top, bottom) = (f64::from(oy) + (top * cell as usize) as f64, f64::from(oy) + (bottom * cell as usize) as f64);
+        [kurbo::Point::new(a, top), kurbo::Point::new(b, top), kurbo::Point::new(b, bottom), kurbo::Point::new(a, bottom)]
+    };
+    let mut quads = Vec::new();
+    // The runs of the row of cells above, each with the row it began on.
+    let mut open: Vec<(usize, usize, usize)> = Vec::new();
+    for row in 0..=rows {
+        let mut runs: Vec<(usize, usize)> = Vec::new();
+        let mut start = None;
+        for col in 0..=cols {
+            let on = row < rows && col < cols && cut[row * cols + col];
+            match (on, start) {
+                (true, None) => start = Some(col),
+                (false, Some(s)) => {
+                    runs.push((s, col));
+                    start = None;
+                }
+                _ => {}
+            }
+        }
+        let mut next = Vec::with_capacity(runs.len());
+        for &(a, b) in &runs {
+            match open.iter().position(|&(oa, ob, _)| (oa, ob) == (a, b)) {
+                Some(k) => next.push(open.swap_remove(k)),
+                None => next.push((a, b, row)),
+            }
+        }
+        quads.extend(open.drain(..).map(|run| quad(run, row)));
+        open = next;
+    }
+    quads
+}
+
 /// The areas where a plain press, with an edit open, is the Type tool's press that commits the edit rather than the
 /// edit's (its move reach, its caret, its box), in document units. Production's order of checks for that press
 /// (pc-prod-e76 tools/type_tool/pointer.rs:117-150, tools/type_transform.rs:185-196, 303-330): a handle of the
@@ -231,6 +303,33 @@ pub(crate) fn claimed_regions(app: &mut PhotocraftApp) -> Vec<Vec<kurbo::Point>>
     let (edited, edited_grown, edited_lines) =
         if edited_at.is_some() { (hit_quads(app, id, 0.0), hit_quads(app, id, slop), line_quads(app, id)) } else { Default::default() };
     let edited_deformed = app.session.active().and_then(|st| text_layer(&st.doc, id)).is_some_and(photocraft_text::warp::deforms);
+    // What `hit_layer` finds the edited text on: its lines, or for deformed text the pixels its glyphs cover (kept to the
+    // frame's reach, which is all the areas are kept to). Only a layer above it is cut by them.
+    let mut edited_cover = edited_lines.clone();
+    if edited_deformed && edited_at.is_some_and(|at| at > 0) {
+        let xs = edited_frame.map(|p| p.x);
+        let ys = edited_frame.map(|p| p.y);
+        let fold = |v: [f64; 4], f: fn(f64, f64) -> f64, init: f64| v.into_iter().fold(init, f);
+        let window = kurbo::Rect::new(
+            fold(xs, f64::min, f64::INFINITY) - reach_out,
+            fold(ys, f64::min, f64::INFINITY) - reach_out,
+            fold(xs, f64::max, f64::NEG_INFINITY) + reach_out,
+            fold(ys, f64::max, f64::NEG_INFINITY) + reach_out,
+        );
+        // Only where a layer above has its areas do they cut anything.
+        let above = ids[..edited_at.unwrap_or(0)].to_vec();
+        let reached = above
+            .iter()
+            .flat_map(|&other| hit_quads(app, other, 0.0))
+            .flatten()
+            .fold(kurbo::Rect::new(f64::INFINITY, f64::INFINITY, f64::NEG_INFINITY, f64::NEG_INFINITY), |r, p| {
+                kurbo::Rect::new(r.x0.min(p.x), r.y0.min(p.y), r.x1.max(p.x), r.y1.max(p.y))
+            });
+        let window = window.intersect(reached);
+        if window.x0 < window.x1 && window.y0 < window.y1 {
+            edited_cover.extend(glyph_quads(app, id, window, app.tool_reach().ceil() as i32));
+        }
+    }
     let mut regions = Vec::new();
     for (at, &other) in ids.iter().enumerate() {
         if other == id {
@@ -250,8 +349,9 @@ pub(crate) fn claimed_regions(app: &mut PhotocraftApp) -> Vec<Vec<kurbo::Point>>
             pieces.extend(near);
         }
         // Its bounds beat the edited slop. Against the edited bounds a tie goes to the layer above, and the edited lines
-        // beat them. A deformed layer has no lines: there its bounds are all a Bounds hit, wherever its glyphs are not.
-        let over = if above_edited { &edited_lines } else { &edited };
+        // beat them. A deformed layer has no lines: there its glyphs' pixels are its hit, and the rest of its bounds a
+        // Bounds hit.
+        let over = if above_edited { &edited_cover } else { &edited };
         for area in &bounds {
             pieces.extend(over.iter().fold(vec![area.to_vec()], |kept, cut| kept.iter().flat_map(|piece| minus(piece, cut)).collect()));
         }
@@ -268,7 +368,8 @@ pub(crate) fn claimed_regions(app: &mut PhotocraftApp) -> Vec<Vec<kurbo::Point>>
         for cut in &cuts {
             pieces = pieces.iter().flat_map(|piece| minus(piece, cut)).collect();
         }
-        regions.extend(pieces.into_iter().filter(|piece| piece.len() >= 3));
+        // A cut that runs along another's edge leaves a piece without area, which the canvas would grow to the pointer's size.
+        regions.extend(pieces.into_iter().filter(|piece| piece.len() >= 3 && area(piece) > 1e-6));
     }
     regions
 }
@@ -302,6 +403,11 @@ fn closest(a: &[kurbo::Point; 4], b: &[kurbo::Point; 4]) -> Option<(kurbo::Point
     let on = |p: kurbo::Point, q: [kurbo::Point; 4]| (0..4).map(move |k| nearest_on_segment(p, q[k], q[(k + 1) % 4]));
     let pairs = a.iter().flat_map(|&p| on(p, *b).map(move |q| (p, q))).chain(b.iter().flat_map(|&q| on(q, *a).map(move |p| (p, q))));
     pairs.min_by(|x, y| x.0.distance(x.1).total_cmp(&y.0.distance(y.1))).filter(|(p, q)| p.distance(*q) > 1e-9)
+}
+
+/// The area of the polygon `poly`.
+fn area(poly: &[kurbo::Point]) -> f64 {
+    (0..poly.len()).map(|i| poly[i].to_vec2().cross(poly[(i + 1) % poly.len()].to_vec2())).sum::<f64>().abs() / 2.0
 }
 
 /// The document square of half side `half` around `at`.

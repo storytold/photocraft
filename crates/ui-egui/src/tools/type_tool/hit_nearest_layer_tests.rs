@@ -301,6 +301,45 @@ fn with_the_lower_text_open_a_press_on_it_between_warped_glyphs_keeps_the_edit()
     assert_eq!(app.ui.text_edit.as_ref().map(|ed| LayerId(ed.layer)), Some(lower), "the edit stays open");
 }
 
+/// With warped text open for editing under a layer whose bounds are empty at the point, a press on one of its glyphs,
+/// off its unbent line, is the edit's caret: it is that text's hit with no edit open, so it does not commit the edit.
+#[test]
+fn with_warped_text_open_a_press_on_its_glyph_inside_an_upper_layers_empty_bounds_keeps_the_edit() {
+    let mut app = app();
+    let lower = text(&mut app, "Bent along an arc", 60.0, 200.0);
+    let [_, top, _, bottom] = line_box(&mut app, lower, 0);
+    app.run("type.warpText", json!({"style": "arc", "bend": 100})).unwrap();
+    // The inked pixel nearest the unbent line, a few pixels off it.
+    let (x, y) = {
+        let cache = super::text_layer(&app.session.active().unwrap().doc, lower).unwrap().cache.clone().unwrap();
+        let r = cache.content_bounds();
+        let off = |y: i32| (top - f64::from(y) - 1.0).max(f64::from(y) - bottom - 1.0);
+        (r.y0..r.y1)
+            .flat_map(|y| (r.x0..r.x1).map(move |x| (x, y)))
+            .filter(|&(x, y)| cache.rgba(x, y)[3] > 0.0 && off(y) >= 2.0)
+            .min_by(|a, b| off(a.1).total_cmp(&off(b.1)))
+            .map(|(x, y)| (f64::from(x) + 0.5, f64::from(y) + 0.5))
+            .expect("the arc draws glyphs off its unbent line")
+    };
+    // A two-line layer above, its short second line beside the point.
+    let upper = text(&mut app, "Wide upper first line\ni", 0.0, 0.0);
+    let [wx0, _, wx1, _] = line_box(&mut app, upper, 0);
+    let [sx0, sy0, sx1, sy1] = line_box(&mut app, upper, 1);
+    let (dx, dy) = (x - (wx0 + 0.6 * (wx1 - wx0)), y - (sy0 + sy1) / 2.0);
+    app.run("edit.transform", json!({"layer": upper.0, "dx": dx, "dy": dy})).unwrap();
+    let [sx0, sy0, sx1, sy1] = [sx0 + dx, sy0 + dy, sx1 + dx, sy1 + dy];
+    assert!(x > sx1 && y > sy0 && y < sy1 && x > sx0, "the point is beside the short second line");
+    assert_eq!(hit_layer(&mut app, x, y), Some(lower), "the glyph under the pointer, not the bounds above it");
+
+    click(&mut app, x, y, Modifiers::NONE);
+    assert_eq!(app.ui.text_edit.as_ref().map(|ed| LayerId(ed.layer)), Some(lower));
+    assert_eq!(hit_layer(&mut app, x, y), Some(lower), "still the edited text with the edit open");
+    let regions = super::layout::claimed_regions(&mut app);
+    assert!(!regions.iter().any(|r| inside(r, x, y)), "the press does not commit the edit");
+    click(&mut app, x, y, Modifiers::NONE);
+    assert_eq!(app.ui.text_edit.as_ref().map(|ed| LayerId(ed.layer)), Some(lower), "the edit stays open");
+}
+
 /// Whether `(x, y)` lies inside the polygon `poly` (even-odd).
 fn inside(poly: &[craft::behavior::kurbo::Point], x: f64, y: f64) -> bool {
     let mut odd = false;
