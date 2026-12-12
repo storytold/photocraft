@@ -192,8 +192,9 @@ pub(crate) fn title_bar(app: &PhotocraftApp) -> u64 {
 pub(crate) fn panel(app: &PhotocraftApp, id: &str) -> u64 {
     match id {
         // The thumbnail composites the same display document as the canvas, so it follows the previews of `previews`: the
-        // dialogs' and panels' (a canvas drag's preview is not in them).
-        "navigator" => version(app, (view(app), previews(app))),
+        // dialogs' and panels' (a canvas drag's preview is not in them). The open Free Transform box too: its drag moves
+        // the pixels the Navigator draws over its picture (#17186).
+        "navigator" => version(app, (view(app), previews(app), serialized(&app.ui.transform))),
         "layers" => {
             let filter_pick = app.session.active().and_then(|st| app.smart_filter_picks.get(&st.doc.id).copied());
             let requests = (app.layers_rename, app.find_layers_focus, app.pending_reveal.as_ref().map(|(layer, _)| *layer), app.move_pick, filter_pick);
