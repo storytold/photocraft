@@ -166,6 +166,9 @@ pub struct Sensor {
     pub gain_maps: Vec<crate::opcodes::GainMap>,
     /// DNG MapPolynomial opcodes applied in the develop pipeline.
     pub polynomials: Vec<crate::opcodes::MapPolynomial>,
+    /// DNG OpcodeList3 WarpRectilinear opcodes (lens distortion), applied in list order to the
+    /// developed frame, before orientation.
+    pub warps: Vec<crate::opcodes::WarpRectilinear>,
     /// The camera profile's default tone curve (like DNG ProfileToneCurve): increasing `[input,
     /// output]` pairs in linear ProPhoto, applied per channel after the colour conversion and
     /// exposure. Below the first point the curve is a line through 0; empty: no curve.

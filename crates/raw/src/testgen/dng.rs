@@ -542,3 +542,18 @@ pub fn map_polynomial_opcode_list(area: [u32; 4], planes: &[(u32, Vec<f64>)]) ->
     }
     b
 }
+
+/// An OpcodeList3 with one WarpRectilinear opcode (ID 1, DNG 1.7 chapter 7): `planes` coefficient
+/// sets `[kr0, kr1, kr2, kr3, kt0, kt1]` and the optical centre `[cx, cy]` relative to the image.
+pub fn warp_rectilinear_opcode_list(planes: &[[f64; 6]], center: [f64; 2]) -> Vec<u8> {
+    let mut p = (planes.len() as u32).to_be_bytes().to_vec();
+    for v in planes.iter().flatten().chain(&center) {
+        p.extend_from_slice(&v.to_be_bytes());
+    }
+    let mut b = 1u32.to_be_bytes().to_vec();
+    for v in [1u32, 0x0103_0000, 0, p.len() as u32] {
+        b.extend_from_slice(&v.to_be_bytes());
+    }
+    b.extend_from_slice(&p);
+    b
+}

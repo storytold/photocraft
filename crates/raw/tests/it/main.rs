@@ -11,3 +11,4 @@ mod raf;
 mod raw_corpus;
 mod vendor_codecs;
 mod vendors;
+mod warp;
