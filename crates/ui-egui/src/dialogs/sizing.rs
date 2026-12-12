@@ -155,8 +155,9 @@ fn keep_canvas(app: &PhotocraftApp, r: &CanvasSizeResult) {
 }
 
 /// Canvas Size's opening values with what was kept applied: Relative, the unit unless the ruler units changed since,
-/// and the last run's extension colour. The anchor always opens at the centre.
-fn kept_canvas(app: &PhotocraftApp, mut values: CanvasSizeValues) -> CanvasSizeValues {
+/// and the last run's extension colour, except Transparent on a document with a Background (the dialog lists it only
+/// for documents without one). The anchor always opens at the centre.
+fn kept_canvas(app: &PhotocraftApp, mut values: CanvasSizeValues, has_background: bool) -> CanvasSizeValues {
     let ctx = app.ctx();
     if let Some(kept) = saved_value::<Option<Value>>(ctx, &SaveKey::named(CANVAS_KEPT)) {
         if let Some(on) = kept["relative"].as_bool() {
@@ -169,7 +170,9 @@ fn kept_canvas(app: &PhotocraftApp, mut values: CanvasSizeValues) -> CanvasSizeV
             values = values.unit(unit);
         }
     }
-    if let Some(extension) = saved_value::<Option<Value>>(ctx, &SaveKey::named(CANVAS_EXTENSION)).as_ref().and_then(extension_of) {
+    if let Some(extension) = saved_value::<Option<Value>>(ctx, &SaveKey::named(CANVAS_EXTENSION)).as_ref().and_then(extension_of)
+        && !(has_background && matches!(extension, CanvasExtension::Transparent))
+    {
         values = values.extension(extension);
     }
     values
@@ -240,11 +243,12 @@ pub(crate) fn open_with(app: &mut PhotocraftApp, command: &str, params: &Value) 
             ImageSize::new(values).methods(methods.clone()).bytes_per_pixel(bytes_per_pixel)
         }))
     } else {
+        let has_background = d.background().is_some();
         let mut values =
-            CanvasSizeValues::new(size).pixels_per_inch(dpi).points_per_inch(points).unit(unit).has_background(d.background().is_some()).column_size(columns);
+            CanvasSizeValues::new(size).pixels_per_inch(dpi).points_per_inch(points).unit(unit).has_background(has_background).column_size(columns);
         // A recorded step opens on its own values; the menu on what the last OK and run kept (#14581).
         if !seeded {
-            values = kept_canvas(app, values);
+            values = kept_canvas(app, values, has_background);
         }
         app.framework
             .dialogs

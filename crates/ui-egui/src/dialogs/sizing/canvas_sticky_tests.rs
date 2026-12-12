@@ -148,6 +148,17 @@ fn a_canvas_size_action_step_sets_the_colour_the_dialog_opens_on() {
     assert_eq!(shown(&app, id)["extension"], json!(CanvasExtension::Black));
 }
 
+/// Transparent kept from a run opens only on a document without a Background; one with a Background opens on the
+/// Background.
+#[test]
+fn a_kept_transparent_is_not_offered_on_a_document_with_a_background() {
+    let mut app = app();
+    app.run("image.canvasSize", json!({"width": 420, "height": 320, "anchor": "center", "extensionColor": "transparent"})).unwrap();
+    app.run("file.new", json!({"width": 400, "height": 300, "resolution": 72})).unwrap();
+    let id = open(&mut app);
+    assert_eq!(shown(&app, id)["extension"], json!(CanvasExtension::Background));
+}
+
 #[test]
 fn fresh_settings_keep_todays_defaults() {
     let mut app = app();
