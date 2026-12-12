@@ -166,6 +166,28 @@ fn platform_writer_receives_slices_spacer_and_html_with_sibling_references() {
     assert_eq!(s.file_menu.last_web.as_ref(), Some(&params));
 }
 
+/// The platform writer receives logical paths and owns them: a slice tree export through it
+/// creates no folder on disk. The web build's file system answers Unsupported, and #6606's
+/// folder creation belongs to the file system writer only.
+#[test]
+fn the_platform_writer_creates_no_folder_on_disk() {
+    let mut s = session(8);
+    s.execute("slice.new", json!({"rect": [8, 8, 24, 24], "name": "logo", "alt": "Logo"})).unwrap();
+    s.execute("slice.new", json!({"rect": [40, 0, 24, 20], "kind": "noImage", "cellText": "Hi"})).unwrap();
+    let dir = std::env::temp_dir().join(format!("photocraft-web-{}-writer-tree", std::process::id()));
+    let _ = std::fs::remove_dir_all(&dir);
+    let params = json!({"format": "png24", "dir": dir.to_string_lossy(), "imagesFolder": "images", "html": true});
+    let mut files = Vec::new();
+    let r = save_for_web_with_writer(&mut s, &params, &mut |path, bytes| {
+        files.push(path.to_string());
+        assert!(!bytes.is_empty());
+        Ok(())
+    })
+    .unwrap();
+    assert_eq!(files.len(), r["files"].as_array().unwrap().len() + 2, "image slices, spacer and HTML all reach the writer");
+    assert!(!dir.exists(), "the writer path creates no folder tree on disk");
+}
+
 #[test]
 fn reserved_document_and_slice_names_export_with_portable_names() {
     let dir = tmp("reserved-slice-names");

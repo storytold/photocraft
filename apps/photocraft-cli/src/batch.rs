@@ -200,6 +200,11 @@ pub(crate) fn batch(a: &BatchArgs, out: &mut dyn Write, err: &mut dyn Write) -> 
     // After the summary, so a log that can't be written doesn't hide the counts.
     if let Some(path) = &a.error_log {
         let bytes = photocraft_engine::file_cmds::encode_batch_error_log(failures.iter().map(|(file, error)| (file.as_str(), error.as_str())));
+        // The log is batch bookkeeping: its folder is created on purpose, as --out's is
+        // (#6606 keeps atomic_write from creating a folder tree).
+        if let Some(parent) = Path::new(path).parent().filter(|p| !p.as_os_str().is_empty()) {
+            std::fs::create_dir_all(parent)?;
+        }
         photocraft_format::atomic_write(path, &bytes)?;
     }
     if failed > 0 { Err(CliError::FilesFailed(failed)) } else { Ok(()) }
