@@ -1438,3 +1438,8 @@ fn bk_and_default_grid_cut_reach_the_same_minimum_energy() {
     assert_eq!(a, b, "same labelling, not just the same energy");
     assert!(grid_cut_bk_cancellable(&img, &cf, &cb, &fixed, weight, &|| true).is_none(), "BK honours cancel");
 }
+
+// ---------- "Choose an object" regions (#20044) ----------
+
+#[path = "choose_object_regions_tests.rs"]
+mod choose_object_regions_tests;
