@@ -181,37 +181,39 @@ fn bucket(s: &mut Session, p: &Value) -> Result<Value> {
         return Ok(json!({ "filled": false }));
     }
     let doc_mode = s.active().map(|d| d.doc.mode);
-    let filled = photocraft_algo::paint::in_document_mode(doc_mode, || s.edit("Paint Bucket", |doc, _| {
-        let area = doc.bounds();
-        let sel = doc.selection.clone();
-        let (surf, lock) = crate::channel_cmds::target_surface(doc, layer, p)?;
-        let pre = table.as_ref().map(|_| surf.clone());
-        let ok = if all && region.is_none() {
-            false
-        } else if let Some((tile, scale, angle, phase)) = &pattern {
-            // Render the pattern over the canvas once, then sample it at each filled pixel.
-            let place = photocraft_compose::pattern::Placement::new(photocraft_geom::Rect::EMPTY, false, *phase, *scale, *angle);
-            let rendered = photocraft_compose::pattern::render(tile, &place, area);
-            let w = area.width() as usize;
-            let src = |px: i32, py: i32| rendered[(py - area.y0) as usize * w + (px - area.x0) as usize];
-            if let Some(region) = &region {
-                bucket_fill_region_inks(surf, region, opacity, sel.as_ref(), lock, src, None, mode);
+    let filled = photocraft_algo::paint::in_document_mode(doc_mode, || {
+        s.edit("Paint Bucket", |doc, _| {
+            let area = doc.bounds();
+            let sel = doc.selection.clone();
+            let (surf, lock) = crate::channel_cmds::target_surface(doc, layer, p)?;
+            let pre = table.as_ref().map(|_| surf.clone());
+            let ok = if all && region.is_none() {
+                false
+            } else if let Some((tile, scale, angle, phase)) = &pattern {
+                // Render the pattern over the canvas once, then sample it at each filled pixel.
+                let place = photocraft_compose::pattern::Placement::new(photocraft_geom::Rect::EMPTY, false, *phase, *scale, *angle);
+                let rendered = photocraft_compose::pattern::render(tile, &place, area);
+                let w = area.width() as usize;
+                let src = |px: i32, py: i32| rendered[(py - area.y0) as usize * w + (px - area.x0) as usize];
+                if let Some(region) = &region {
+                    bucket_fill_region_inks(surf, region, opacity, sel.as_ref(), lock, src, None, mode);
+                    true
+                } else {
+                    bucket_fill_inks(surf, area, (x, y), tol, contiguous, aa, opacity, sel.as_ref(), lock, src, None, mode)
+                }
+            } else if let Some(region) = &region {
+                bucket_fill_region_inks(surf, region, opacity, sel.as_ref(), lock, |_, _| c, inks, mode);
                 true
             } else {
-                bucket_fill_inks(surf, area, (x, y), tol, contiguous, aa, opacity, sel.as_ref(), lock, src, None, mode)
+                bucket_fill_inks(surf, area, (x, y), tol, contiguous, aa, opacity, sel.as_ref(), lock, |_, _| c, inks, mode)
+            };
+            if let (Some(t), Some(pre)) = (&table, &pre) {
+                crate::brush_cmds::keep_in_color_table(t, pre, surf, area);
             }
-        } else if let Some(region) = &region {
-            bucket_fill_region_inks(surf, region, opacity, sel.as_ref(), lock, |_, _| c, inks, mode);
-            true
-        } else {
-            bucket_fill_inks(surf, area, (x, y), tol, contiguous, aa, opacity, sel.as_ref(), lock, |_, _| c, inks, mode)
-        };
-        if let (Some(t), Some(pre)) = (&table, &pre) {
-            crate::brush_cmds::keep_in_color_table(t, pre, surf, area);
-        }
-        surf.prune();
-        Ok(ok)
-    }))?;
+            surf.prune();
+            Ok(ok)
+        })
+    })?;
     Ok(json!({ "filled": filled }))
 }
 
