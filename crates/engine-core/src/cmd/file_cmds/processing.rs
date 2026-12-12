@@ -114,6 +114,7 @@ pub(super) fn parse_steps(v: &Value) -> Result<Vec<(String, Value)>> {
 /// output-name collisions appear in per-file errors.
 pub(super) fn image_processor(s: &mut Session, p: &Value) -> Result<Value> {
     let cmd = IMAGE_PROCESSOR;
+    super::batch_run::check_batch_depth(s, cmd)?;
     let source = match p.get("source") {
         None | Some(Value::Null) => "folder",
         Some(Value::String(source)) if matches!(source.as_str(), "folder" | "current" | "open") => source.as_str(),
@@ -260,6 +261,11 @@ struct ProcessorAction {
     library: crate::actions_cmds::ActionState,
     /// The gate an action automation wrote keeps when the user plays it ([`crate::actions_cmds::kept_gate`]).
     gate: Option<fn(&str, &Value) -> Result<()>>,
+    /// The recording state each working copy starts with: the enclosing session's depth, playback stack (with this
+    /// action's name) and shared step budget, so an action that runs the Image Processor with itself is refused.
+    recording: crate::ActionRecording,
+    /// Steps charged to the playback tree so far, across every image and format of the run.
+    spent: Cell<u64>,
 }
 
 /// `"action"` (a name or an index) and `"set"`, resolved as Batch resolves them. Without `"action"` nothing runs.
@@ -275,6 +281,19 @@ fn processor_action(s: &Session, p: &Value) -> Result<Option<ProcessorAction>> {
     };
     let index = batch_action(s.actions().playable().actions(), p).map_err(rebrand)?;
     let (_, action, _) = crate::actions_cmds::playback_plan(s, &json!({"action": index})).map_err(rebrand)?;
+    let nested = s.recording.playing > 0 || s.recording.batch_depth > 0;
+    let mut playback_stack = s.recording.playback_stack.clone();
+    playback_stack.push(action.name.clone());
+    let recording = crate::ActionRecording {
+        playing: s.recording.playing.saturating_add(1),
+        playback_stack,
+        script_depth: s.recording.script_depth,
+        script_steps: s.recording.script_steps,
+        budget_shared: nested,
+        batch_depth: s.recording.batch_depth.saturating_add(1),
+        ..Default::default()
+    };
+    let spent = Cell::new(if nested { s.recording.playback_steps } else { 0 });
     let steps: Vec<(String, Value)> = action
         .enabled_steps()
         .map(|(_, step)| (step.command.clone(), step.params.clone()))
@@ -285,7 +304,7 @@ fn processor_action(s: &Session, p: &Value) -> Result<Option<ProcessorAction>> {
     }
     let library = crate::actions_cmds::ActionState { list: s.actions().list.clone(), called: s.actions().called.clone(), ..Default::default() };
     let gate = crate::actions_cmds::kept_gate(s, &action);
-    Ok(Some(ProcessorAction { steps, library, gate }))
+    Ok(Some(ProcessorAction { steps, library, gate, recording, spent }))
 }
 
 /// Formats that hold one layer: the action sees the flattened image, as the saved file will be.
@@ -304,6 +323,16 @@ fn run_processor_action(scratch: &mut Session, action: Option<&ProcessorAction>,
     }
     *scratch.actions_mut() =
         crate::actions_cmds::ActionState { list: action.library.list.clone(), called: action.library.called.clone(), ..Default::default() };
+    // The working copy carries the enclosing session's nesting, so a step that runs the Image Processor, a batch or
+    // another action sees the depth, the playback stack and the step budget it is inside. Every image charges its
+    // steps (at least one) to the shared budget.
+    let charged = action.spent.get().saturating_add(action.steps.len().max(1) as u64);
+    if charged > crate::actions_cmds::MAX_PLAYBACK_STEPS {
+        return Err(EngineError::BatchLimit(format!("invalid parameters for `{IMAGE_PROCESSOR}`: this run would exceed the action playback step limit")));
+    }
+    action.spent.set(charged);
+    scratch.recording = action.recording.clone();
+    scratch.recording.playback_steps = charged;
     // The steps, and the actions they call, run under the gate of the caller or, with none, the one the action keeps.
     let caller_gate = scratch.authorize;
     scratch.authorize = caller_gate.or(action.gate);
@@ -330,6 +359,7 @@ fn run_processor_action(scratch: &mut Session, action: Option<&ProcessorAction>,
         Ok(())
     })();
     scratch.recording.skip_saves = false;
+    action.spent.set(scratch.recording.playback_steps);
     scratch.authorize = caller_gate;
     played
 }

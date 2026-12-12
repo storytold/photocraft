@@ -166,6 +166,24 @@ fn a_save_step_of_a_called_action_is_skipped() {
     assert!(!leak.exists(), "the called action's Save wrote a file of its own");
 }
 
+/// An action that runs the Image Processor with itself, directly or through another action, is refused for the image
+/// instead of starting another level of working copies without end.
+#[test]
+fn an_action_that_runs_the_image_processor_with_itself_fails_the_image() {
+    let dir = tempfile::tempdir().unwrap();
+    let mut s = crate::session();
+    layered_red(&mut s, "Source").unwrap();
+    let again = |name: &str| ActionStep::new(COMMAND, json!({"source": "current", "output": "unused", "format": "jpg", "action": name}));
+    s.actions_mut().list.push(Action::new("Loop", vec![again("Loop")])).unwrap();
+    s.actions_mut().list.push(Action::new("Ping", vec![again("Pong")])).unwrap();
+    s.actions_mut().list.push(Action::new("Pong", vec![again("Ping")])).unwrap();
+    let result = s.execute(COMMAND, json!({"source": "current", "output": dir.path().join("Loop"), "format": "jpg", "action": "Loop"})).unwrap();
+    assert_eq!(result["files"], json!([]), "{result}");
+    assert_eq!(result["errors"].as_array().map(Vec::len), Some(1), "{result}");
+    // Two actions that call each other end too: the run returns, with the inner level's refusal in its own report.
+    s.execute(COMMAND, json!({"source": "current", "output": dir.path().join("Ping"), "format": "jpg", "action": "Ping"})).unwrap();
+}
+
 fn deny_invert(id: &str, _: &Value) -> crate::Result<()> {
     if id == "image.adjustments.invert" { Err(crate::EngineError::Other(format!("automation command `{id}` is disabled"))) } else { Ok(()) }
 }
