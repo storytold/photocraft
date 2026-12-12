@@ -131,15 +131,59 @@ pub(crate) fn bar(app: &mut PhotocraftApp, ui: &mut egui::Ui) {
                 let reader = Env::of(ui).units().reader(None);
                 // The codec displays existing fractional values; the field rounds typed commits.
                 let codec = NumberCodec::new(reader, 3).filtered_decimal();
-                let field = NumberField::new(tl!("Opacity").to_owned(), Bind::given(Some(f64::from(fill_opacity))))
+                // The overlay layer takes Escape and a press outside out of the input, so a close with no Enter, no pointer
+                // release and no press outside the popup is the Escape (the press is read from the pointer's own record,
+                // not egui's).
+                // The value to restore is the one shown while no keys popup was open: the value at the moment it opened (#18643).
+                let escape_key = ui.make_persistent_id("classic_gradient_opacity_escape");
+                let keys_filter = craft::ui::runtime::overlay::OpenFilter::Keys;
+                let enter = ui.input(|i| i.raw.events.iter().any(|e| matches!(e, egui::Event::Key { key: egui::Key::Enter, pressed: true, .. })));
+                let mut held = ui.data(|d| d.get_temp::<OpacityBeforePopup>(escape_key)).unwrap_or_default();
+                if !craft::ui::runtime::overlay::any_open(ui.ctx(), keys_filter) && !held.ours {
+                    held.at_open = fill_opacity;
+                }
+                let shown = NumberField::new(tl!("Opacity").to_owned(), Bind::given(Some(f64::from(fill_opacity))))
                     .range(1.0..=100.0)
                     .commit_decimals(0)
                     .unit("%")
                     .scrub_by_label()
-                    .codec(codec);
-                if let Some(next) = field.show(ui).value().copied().flatten() {
+                    .popup_slider(1.0..=100.0)
+                    .codec(codec)
+                    .show(ui);
+                let open_after = craft::ui::runtime::overlay::any_open(ui.ctx(), keys_filter);
+                // A drag from the arrow closes the popup with its release, which is not an Escape.
+                let released = ui.input(|i| i.pointer.primary_released());
+                if let Some(next) = shown.value().copied().flatten() {
                     app.ui.tool_options.fill_opacity = next as f32;
                 }
+                if open_after && !held.was_open {
+                    held.ours = true;
+                    held.popup = craft::ui::runtime::overlay::top(ui.ctx());
+                    held.clicked_away = false;
+                }
+                // A press outside the popup closes it a pass later, with the press already out of egui's input.
+                if held.ours && open_after && pressed_outside(ui.ctx(), held.popup) {
+                    held.clicked_away = true;
+                }
+                // An edit after Enter is a new one: Escape restores the value at popup open again.
+                if held.ours && !enter && shown.value().copied().flatten().is_some() {
+                    held.accepted = false;
+                }
+                // Enter accepts the slider value. The popup may close a pass after the key that asked for it.
+                held.accepted |= held.ours && enter;
+                if held.ours && !open_after {
+                    // A click away, Enter or the release of a drag keeps the slider value; only Escape restores. The popup
+                    // may close a pass after the release.
+                    if !held.clicked_away && !held.accepted && !released && !held.released {
+                        app.ui.tool_options.fill_opacity = held.at_open;
+                    }
+                    held.ours = false;
+                    held.accepted = false;
+                    held.clicked_away = false;
+                }
+                held.was_open = open_after;
+                held.released = released;
+                ui.data_mut(|d| d.insert_temp(escape_key, held));
             });
         }
         if let Some(on) = Checkbox::new(Bind::given(app.ui.tool_options.gradient_reverse)).label(tl!("Reverse").to_owned()).show(ui).value().copied() {
@@ -162,6 +206,36 @@ pub(crate) fn bar(app: &mut PhotocraftApp, ui: &mut egui::Ui) {
     options_changed(app, &before);
 }
 
+/// The classic gradient Opacity popup slider's Escape restore state (#18643).
+#[derive(Clone, Copy, Debug, Default)]
+struct OpacityBeforePopup {
+    /// The primary button was released on the last pass.
+    released: bool,
+    /// Opacity as of the last pass with no keys popup open: the value when the popup opened.
+    at_open: f32,
+    /// The open keys popup is this field's slider.
+    ours: bool,
+    /// Enter was pressed while the popup was open.
+    accepted: bool,
+    /// A keys popup was open at the end of the last pass.
+    was_open: bool,
+    /// The slider popup's layer, to find where a press landed against it.
+    popup: Option<egui::Id>,
+    /// A primary press landed outside the popup while it was open.
+    clicked_away: bool,
+}
+
+/// Whether this pass brought a primary press outside the layer `popup`.
+fn pressed_outside(ctx: &egui::Context, popup: Option<egui::Id>) -> bool {
+    let Some(rect) = popup.and_then(|id| craft::ui::runtime::overlay::entry(ctx, id)).map(|entry| entry.rect) else { return false };
+    craft::ui::runtime::pointer::press_state(ctx)
+        .press
+        .is_some_and(|press| press.button == craft::behavior::PointerButton::Primary && !rect.contains(press.origin))
+}
+
+#[cfg(test)]
+#[path = "../../gradient_opacity_slider_popup_tests.rs"]
+mod gradient_opacity_slider_popup_tests;
 #[cfg(test)]
 #[path = "../../gradient_preview_swatch_opacity_tests.rs"]
 mod gradient_preview_swatch_opacity_tests;
