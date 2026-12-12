@@ -17,7 +17,7 @@ use photocraft_geom::Rect;
 use photocraft_raster::{Surface, from_rgba_into, to_rgba};
 
 use crate::brush::{BrushSettings, MaskMode, Pattern, TipShape};
-use crate::dynamics::{DabGenerator, grid_cell};
+use crate::dynamics::{DabGenerator, grid_cell, pencil_pressure_floor_applies, pencil_pressure_minimum};
 use crate::retouch::{Footprint, alpha_index, over_native};
 use crate::rng::hash2;
 use crate::tile::{Mips, PatternImage};
@@ -119,6 +119,28 @@ pub fn grid_center(x: f64, y: f64, diameter: f32) -> (f32, f32) {
     let n = if diameter.is_finite() { diameter.round().max(1.0) as i64 } else { 1 };
     let snap = |v: f64| if n % 2 == 1 { grid_cell(v, 0.5) } else { v.round() };
     (snap(x) as f32, snap(y) as f32)
+}
+
+/// An enlarged thin ellipse can have an even major diameter but an odd minor one. Snap each
+/// rotated extent independently so the old circular anchoring cannot leave every pixel outside.
+/// Brush Projection retains its existing center: these extents do not include its compression.
+fn aliased_dab_center(d: &Dab, enlarged: bool) -> (f32, f32) {
+    if !enlarged || d.roundness >= 1.0 || d.radius <= 0.0 || d.proj_scale < 0.999 {
+        return grid_center(d.center.x, d.center.y, 2.0 * d.radius);
+    }
+    let ro = d.roundness.max(0.5 / d.radius).min(1.0);
+    let (sn, cs) = d.angle.sin_cos();
+    let width = 2.0 * d.radius * cs.hypot(ro * sn);
+    let height = 2.0 * d.radius * sn.hypot(ro * cs);
+    (grid_center(d.center.x, d.center.y, width).0, grid_center(d.center.x, d.center.y, height).1)
+}
+
+/// The measured F32 shrink must not remove a qualifying low-pressure minimum at or just
+/// above the floor. Half/full pressure retains the existing measured float-tip behavior.
+fn float_radius_with_pencil_minimum(b: &BrushSettings, d: &Dab) -> Option<f32> {
+    let adjusted = float_aliased_radius(d.radius)?;
+    let loses_minimum = d.pressure < 0.5 && pencil_pressure_minimum(b).is_some_and(|minimum| d.radius >= minimum * 0.5 && adjusted < minimum * 0.5);
+    (!loses_minimum).then_some(adjusted)
 }
 
 /// The whole-pixel square `[x0, y0, x1, y1]` an aliased dab of `diameter` pixels at (`x`, `y`)
@@ -543,7 +565,7 @@ impl BrushContext {
         let wet = b.wet_edges && !dual && depth.is_none();
         let noise = b.noise && !dual;
         let tex_tip = !dual && b.texture.enabled && b.texture.each_tip && self.texture.is_some();
-        let (cx, cy) = if aliased { grid_center(d.center.x, d.center.y, 2.0 * d.radius) } else { (d.center.x as f32, d.center.y as f32) };
+        let (cx, cy) = if aliased { aliased_dab_center(d, pencil_pressure_floor_applies(b, d.pressure)) } else { (d.center.x as f32, d.center.y as f32) };
         // The Block's square is anchored on the pointer, not centred on the grid (#17667).
         let block = if aliased && b.square { block_square(d.center.x, d.center.y, 2.0 * d.radius).map(|v| v as i32) } else { [0; 4] };
         let (sn, cs) = d.angle.sin_cos();
@@ -555,9 +577,15 @@ impl BrushContext {
             (pc, ps, 1.0 / d.proj_scale.max(0.05) - 1.0)
         });
         let r = d.radius;
-        let ro = d.roundness.max(0.5 / r).min(1.0);
-        let float_round = aliased && self.float_target && mips.is_none() && !b.square && ro >= 1.0 && d.angle == 0.0;
-        let rm = float_round.then(|| float_aliased_radius(r)).flatten().unwrap_or_else(|| (r * ro).max(0.5));
+        let (ro, axis_rm) = dab_axes(d, aliased, mips.is_some());
+        let float_round = aliased
+            && self.float_target
+            && mips.is_none()
+            && !b.square
+            && d.roundness.max(0.5 / r).min(1.0) >= 1.0
+            && d.angle == 0.0
+            && !pencil_pressure_floor_applies(b, d.pressure);
+        let rm = float_round.then(|| float_radius_with_pencil_minimum(b, d)).flatten().unwrap_or(axis_rm);
         let profile = if b.erase && b.build_up && !dual && self.u8_target {
             TipProfile::eraser_build_up(rm.max(0.5), hardness)
         } else {
@@ -597,7 +625,7 @@ impl BrushContext {
             && d.alpha.is_finite()
             && w > 0
         {
-            rasterize_round(d, rect, out, profile, aliased, rm);
+            rasterize_round(d, rect, out, profile, aliased, rm, (cx, cy));
             return;
         }
         if w == 0 {
@@ -1048,6 +1076,9 @@ pub struct StrokeRenderer {
     dual_area_left: u64,
     /// A dab was left out for want of budget.
     refused: bool,
+    /// Bitmap-mode 50 % `opacity × selection` switch: every pixel covered by the stroke turns
+    /// fully painted when `opacity × selection >= 0.5` and stays untouched otherwise (#17703).
+    bitmap_threshold: bool,
 }
 
 /// Most dab-rectangle pixels one stroke rasterizes: past it the stroke stops painting, so a very
@@ -1189,6 +1220,7 @@ impl StrokeRenderer {
                         area_left: p.area_left,
                         dual_area_left: p.dual_area_left,
                         refused: p.refused,
+                        bitmap_threshold: p.bitmap_threshold,
                     })
                 }
                 Some(m) => {
@@ -1245,6 +1277,7 @@ impl StrokeRenderer {
             area_left: MAX_STROKE_DAB_AREA,
             dual_area_left: MAX_STROKE_DAB_AREA,
             refused: false,
+            bitmap_threshold: false,
         }
     }
 
@@ -1262,6 +1295,13 @@ impl StrokeRenderer {
     /// inside `clip` come out exactly as without it.
     pub fn with_clip(mut self, clip: Rect) -> Self {
         self.clip = Some(clip);
+        self
+    }
+
+    /// Enable the Bitmap 50 % `opacity × selection` switch for this stroke: every covered pixel
+    /// is painted in full when `opacity × selection >= 0.5`, otherwise left unchanged (#17703).
+    pub fn with_bitmap_threshold(mut self, enabled: bool) -> Self {
+        self.bitmap_threshold = enabled;
         self
     }
 
@@ -1349,6 +1389,12 @@ impl StrokeRenderer {
         self.generator.smoothing_string()
     }
 
+    /// Pulled String Mode's brush end and string length (see
+    /// [`Smoother::pulled_string`](crate::dynamics::Smoother::pulled_string)).
+    pub fn pulled_string(&self) -> Option<([f64; 2], f64)> {
+        self.generator.pulled_string()
+    }
+
     /// Feed input points (any chunking gives the same result).
     pub fn push(&mut self, pts: &[StrokePoint]) {
         self.generator.push(pts, &mut self.dab_buf, &mut self.dual_buf);
@@ -1416,6 +1462,7 @@ impl StrokeRenderer {
             area_left: self.area_left,
             dual_area_left: self.dual_area_left,
             refused: self.refused,
+            bitmap_threshold: self.bitmap_threshold,
         };
         t.raster_pending();
         // Tiles whose coverage the tail doesn't change still composite the same: redraw them all.
@@ -1630,6 +1677,12 @@ impl StrokeRenderer {
                         let m = self.ctx.stroke_mask_wet(c, tile.depth.get(ti).copied(), dual.map(|t| t.map_or(0.0, |t| t.cov[ti])), x, y);
                         let s = sel.as_ref().map_or(1.0, |(sc, v)| v[i * sc]);
                         let mut k = (m * opacity * s).min(1.0);
+                        if self.bitmap_threshold {
+                            if m <= 0.0 || opacity * s < 0.5 {
+                                continue;
+                            }
+                            k = 1.0;
+                        }
                         if k <= 0.0 {
                             continue;
                         }
@@ -1744,12 +1797,20 @@ pub fn render_stroke_clipped(
     r.composite(&pre, target, selection, lock_transparency, true)
 }
 
+/// Effective roundness and minor semi-axis of `d` (#17758: a 2 or 3 px computed Pencil tip is always the full square).
+fn dab_axes(d: &Dab, aliased: bool, sampled: bool) -> (f32, f32) {
+    let small_pencil = aliased && !sampled && (2.0..=3.0).contains(&(2.0 * d.radius).round());
+    let ro = if small_pencil { 1.0 } else { d.roundness.max(0.5 / d.radius).min(1.0) };
+    let rm = if small_pencil { d.radius.max(0.5) } else { (d.radius * ro).max(0.5) };
+    (ro, rm)
+}
+
 // With zero angle, the transform only changes signs. For circles, any rotation preserves
 // radial distance. Both cases can omit the transform (projection is excluded by the caller).
 #[inline(never)]
-fn rasterize_round(d: &Dab, rect: Rect, out: &mut [f32], profile: TipProfile, aliased: bool, rm: f32) {
-    let (cx, cy) = if aliased { grid_center(d.center.x, d.center.y, 2.0 * d.radius) } else { (d.center.x as f32, d.center.y as f32) };
-    let ro = d.roundness.max(0.5 / d.radius).min(1.0);
+fn rasterize_round(d: &Dab, rect: Rect, out: &mut [f32], profile: TipProfile, aliased: bool, rm: f32, center: (f32, f32)) {
+    let (cx, cy) = center;
+    let (ro, _) = dab_axes(d, aliased, false);
     let w = rect.width() as usize;
     if w == 0 {
         return;
@@ -1805,6 +1866,17 @@ impl RoundTip {
             }
         }
     }
+}
+
+/// The six Pencil tips measured in the reference for #17759: (size, angle in degrees, roundness) =
+/// 4, 5, 6, 7 and 9 px at 30° / 25 %, and 5 px at 45° / 50 %. Other thin rotated tips were not
+/// measured and keep the plain ellipse test.
+fn measured_thin_tip(r: f32, ro: f32, angle: f32) -> bool {
+    const SIZES_30_25: [f32; 5] = [4.0, 5.0, 6.0, 7.0, 9.0];
+    let near = |a: f32, b: f32| (a - b).abs() < 1e-3;
+    let size = r * 2.0;
+    let deg = angle.to_degrees();
+    (near(deg, 30.0) && near(ro, 0.25) && SIZES_30_25.iter().any(|&n| near(size, n))) || (near(deg, 45.0) && near(ro, 0.5) && near(size, 5.0))
 }
 
 /// The general rasterizer's per-dab state, one row at a time (see [`BrushContext::rasterize_into`]).
@@ -1972,6 +2044,19 @@ impl GeneralTip<'_> {
                         }
                     }
                     (sum / (SUBPIXEL.len() * SUBPIXEL.len()) as f32, d2.sqrt() / rm)
+                }
+                // The reference's Pencil keeps a squashed tip at least 3 px across its short axis
+                // (the long axis stays the tip's size), so a thin rotated tip isn't a broken line
+                // (#17759). Only the six tips measured there take this; every other tip (sizes 2
+                // and 3, tips already 3 px across, angle 0, and unmeasured thin tips) keeps the
+                // test below. The tip is picked by its own roundness: `ro` is raised to 0.5 / radius,
+                // which turns a 10 % tip of size 4 into 25 %.
+                None if aliased && ro < 1.0 && d.angle != 0.0 && d.radius > 1.5 && d.radius * ro < 1.5 && measured_thin_tip(d.radius, d.roundness, d.angle) => {
+                    let e2 = (u / d.radius).powi(2) + (v / 1.5).powi(2);
+                    if e2.is_nan() || e2 > 1.0 {
+                        continue;
+                    }
+                    (1.0, e2.sqrt())
                 }
                 None => {
                     let d2 = (u * ro).powi(2) + v * v;
