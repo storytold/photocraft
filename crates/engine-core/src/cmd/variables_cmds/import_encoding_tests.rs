@@ -119,7 +119,7 @@ fn text_the_chosen_encoding_cannot_read_is_refused_and_keeps_the_data_sets() {
 
 #[test]
 fn cjk_unknown_and_non_string_encodings_are_errors_that_keep_the_data_sets() {
-    for encoding in [json!("cjk"), json!("ebcdic"), json!(7)] {
+    for encoding in [json!("cjk"), json!("ebcdic"), json!(7), json!(null)] {
         let mut s = session();
         let dir = tempfile::tempdir().unwrap();
         let path = dir.path().join("sets.csv");

@@ -382,7 +382,7 @@ pub const DATA_SET_ENCODINGS: [&str; 6] = ["auto", "latin1", "macRoman", "utf8",
 pub fn decode_data_sets(bytes: &[u8], p: &Value) -> Result<String> {
     const CMD: &str = "file.import.variableDataSets";
     let encoding = match p.get("encoding") {
-        None | Some(Value::Null) => "auto",
+        None => "auto",
         Some(Value::String(e)) => e.as_str(),
         Some(_) => return Err(bad(CMD, "`encoding` must be a string")),
     };
