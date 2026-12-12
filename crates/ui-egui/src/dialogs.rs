@@ -579,6 +579,7 @@ pub(crate) const PROMPTS: &[PromptRow] = &[
     crate::tools::perspective_crop_ui::answer,
     live_shape_prompt::answer,
     video_transform_prompt::answer,
+    crate::tools::type_tool::missing_font_alert::answer,
     move_background_prompt::answer,
     replace_layer_mask_prompt::answer,
     replace_vector_mask_prompt::answer,
