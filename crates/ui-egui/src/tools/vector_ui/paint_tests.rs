@@ -243,7 +243,8 @@ fn zero_width_style_can_be_inspected_removed_or_reenabled_explicitly() {
 fn a_pasted_hex_colour_updates_the_selected_shape_and_undoes_once() {
     for label in ["Fill color", "Stroke"] {
         let mut app = app("rgb", 32);
-        app.run("tools.setColors", json!({"foreground": [0.2, 0.3, 0.4, 0.6], "background": [0.5, 0.6, 0.7, 0.8]})).unwrap();
+        app.ui.tool_options.shape_fill_color = [0.2, 0.3, 0.4, 0.6];
+        app.ui.tool_options.shape_stroke_color = [0.5, 0.6, 0.7, 0.8];
         app.ui.tool_options.stroke_width = 3.0;
         draw(&mut app, Tool::Rectangle, [20.0, 20.0], [100.0, 80.0]);
         let original = shape(&app).clone();
@@ -333,14 +334,10 @@ fn cmyk_shape_keeps_native_fill_and_stroke_inks() {
     let mut app = app("cmyk", 8);
     let cyan = [1.0, 0.0, 0.0, 0.0];
     let magenta = [0.0, 1.0, 0.0, 0.0];
-    app.run(
-        "tools.setColors",
-        json!({
-            "foreground": [0.0, 0.6, 0.9, 1.0], "foregroundCmyk": cyan,
-            "background": [0.9, 0.0, 0.5, 1.0], "backgroundCmyk": magenta,
-        }),
-    )
-    .unwrap();
+    // The shape tools' own colours, as picked in a CMYK document's Color Picker (#6695).
+    let o = &mut app.ui.tool_options;
+    (o.shape_fill_color, o.shape_fill_cmyk) = ([0.0, 0.6, 0.9, 1.0], Some(cyan));
+    (o.shape_stroke_color, o.shape_stroke_cmyk) = ([0.9, 0.0, 0.5, 1.0], Some(magenta));
     app.ui.tool_options.shape_fill = true;
     app.ui.tool_options.stroke_width = 8.0;
     draw(&mut app, Tool::Rectangle, [20.0, 20.0], [100.0, 80.0]);
@@ -933,4 +930,37 @@ fn properties_fill_eyedropper_applies_the_sampled_colour() {
     h.run_steps(6);
     let [r, g, b, _] = shape(h.state()).fill.as_ref().and_then(color_of).expect("a solid fill");
     assert!((r - 1.0).abs() < 0.01 && (g - 136.0 / 255.0).abs() < 0.01 && b < 0.01, "the sampled orange is the fill, got {r} {g} {b}");
+}
+
+/// #6695: the shape tools' Fill and Stroke colours are their own, as in Photoshop: picking one
+/// leaves the foreground and background alone, and a new foreground leaves the tool's fill alone.
+#[test]
+fn shape_tool_paint_is_independent_of_foreground_and_background() {
+    let mut app = app("rgb", 8);
+    app.run("tools.setColors", json!({"foreground": "#204060", "background": "#c0d0e0"})).unwrap();
+    let fill = [0.75, 0.25, 0.5, 1.0];
+    let stroke = [0.125, 0.875, 0.375, 1.0];
+    set_tool_paint(&mut app, false, PaintChange::Color(fill)).unwrap();
+    set_tool_paint(&mut app, true, PaintChange::Color(stroke)).unwrap();
+    let colors = |app: &PhotocraftApp| (app.session.tools.foreground, app.session.tools.background);
+    assert_eq!(colors(&app), ([32.0 / 255.0, 64.0 / 255.0, 96.0 / 255.0, 1.0], [192.0 / 255.0, 208.0 / 255.0, 224.0 / 255.0, 1.0]));
+    app.run("tools.setColors", json!({"foreground": "#a0b0c0", "background": "#102030"})).unwrap();
+    draw(&mut app, Tool::Rectangle, [20.0, 20.0], [100.0, 80.0]);
+    assert_eq!(shape(&app).fill, Some(solid_paint(fill)), "a new foreground leaves the tool fill alone");
+    assert_eq!(shape(&app).stroke.as_ref().unwrap().paint, solid_paint(stroke));
+}
+
+/// #6695: the tool's own Fill colour is for solid paint; the Gradient tab's "Foreground to
+/// Background" still runs from the foreground to the background colour, as in Photoshop.
+#[test]
+fn a_gradient_fill_runs_from_the_foreground_to_the_background_colour() {
+    let mut app = app("rgb", 8);
+    app.run("tools.setColors", json!({"foreground": "#ff0000", "background": "#0000ff"})).unwrap();
+    assert_eq!(app.ui.tool_options.shape_fill_color, [0.0, 0.0, 0.0, 1.0], "the tool's own fill stays black");
+    let mut h = harness(app, false);
+    pick_kind(&mut h, "Fill color", "Gradient");
+    let Some(Fill::Gradient { stops, .. }) = h.state().ui.tool_options.shape_fill_gradient.clone() else { panic!("the next shape's fill is a gradient") };
+    let ends: Vec<[f32; 3]> = [stops.first(), stops.last()].iter().flatten().map(|(_, c)| [c.c[0], c.c[1], c.c[2]]).collect();
+    assert_eq!(ends, [[1.0, 0.0, 0.0], [0.0, 0.0, 1.0]], "red to blue, not the tool's black to white");
+    assert_eq!(h.state().ui.tool_options.shape_fill_color, [0.0, 0.0, 0.0, 1.0], "the solid fill colour is unchanged");
 }

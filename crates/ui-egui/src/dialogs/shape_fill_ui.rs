@@ -167,7 +167,10 @@ pub(crate) fn open_paint(app: &mut PhotocraftApp, which: Paint, layer: Option<La
     let kept = if start.mode == ColorMode::Cmyk {
         Some(inks_model(start.c))
     } else if layer.is_none() {
-        app.session.tools.picked_role_cmyk(usize::from(which == Paint::Stroke)).map(inks_model)
+        // The tool's own colour's inks (#6695), not the foreground's or background's.
+        let o = &app.ui.tool_options;
+        let inks = if which == Paint::Stroke { o.shape_stroke_cmyk } else { o.shape_fill_cmyk };
+        inks.map(inks_model)
     } else {
         None
     };

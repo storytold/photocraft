@@ -69,7 +69,7 @@ fn a_rectangle_click_opens_create_rectangle_and_ok_draws_it_at_the_click() {
     assert!(app.framework.dialogs.is_empty());
     assert_eq!(layers(&app), before + 1);
     assert_eq!(live(&app), LiveShape::Rect { rect: [20.0, 30.0, 120.0, 45.5], radii: [4.0; 4] });
-    // The options bar's fill (foreground colour) is used, as for a drag.
+    // The options bar's fill (the tool's own colour, #6695) is used, as for a drag.
     let st = app.session.active().unwrap();
     let LayerContent::Shape(sh) = &st.doc.layer(st.active_layer.unwrap()).unwrap().content else { panic!() };
     assert!(sh.fill.is_some());

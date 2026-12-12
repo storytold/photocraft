@@ -231,7 +231,8 @@ fn a_pen_bar_pick_leaves_the_active_shape_layer_alone() {
     let app = h.state();
     assert_eq!(color_of(the_shape(&h).fill.as_ref().expect("a fill")), [0.2, 0.4, 0.6, 1.0], "the active layer keeps its own fill");
     assert_eq!(app.session.active().unwrap().history.past_len(), before, "no document edit");
-    assert_eq!(app.session.tools.foreground, [0.0, 1.0, 0.0, 1.0], "the pick reached the tool, as the shape tools' bar does");
+    assert_eq!(app.ui.tool_options.shape_fill_color, [0.0, 1.0, 0.0, 1.0], "the pick reached the tool, as the shape tools' bar does");
+    assert_eq!(app.session.tools.foreground, [0.0, 0.0, 0.0, 1.0], "the foreground is left alone (#6695)");
 }
 
 // ---------------------------------------------------------------------------------------------
