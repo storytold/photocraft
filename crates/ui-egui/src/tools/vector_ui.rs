@@ -45,7 +45,7 @@ pub(crate) use path_ops::{
 pub use paths_panel::{PathEntry, PathRow, path_rows, paths_panel};
 #[cfg(test)]
 use pen::pen_path_op;
-pub(crate) use pen::{PATH_OPS, pen_path, set_path_op};
+pub(crate) use pen::{PATH_OPS, pen_path, pen_path_mode_op, set_path_op};
 pub use pen::{cancel_stale, pen_commit};
 pub use shapes::is_shape_tool;
 pub(crate) use shapes::{create_geometry, kind_of, tool_history_name};

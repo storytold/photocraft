@@ -327,7 +327,7 @@ pub fn option_keys(tool: Tool) -> &'static [&'static str] {
         Tool::Slice => reset!(slice_style, slice_width, slice_height),
         Tool::Pen => reset!(vector_mode, align_edges, pen_path_op, pen_path_mode_op, pen_auto_add_delete, path_options),
         Tool::CurvaturePen => reset!(vector_mode, align_edges, pen_path_op, pen_path_mode_op),
-        Tool::FreeformPen => reset!(vector_mode, align_edges, pen_path_op, curve_fit),
+        Tool::FreeformPen => reset!(vector_mode, align_edges, pen_path_op, pen_path_mode_op, curve_fit),
         Tool::Line => reset!(
             shape_mode,
             shape_path_op,

@@ -310,18 +310,17 @@ fn the_pick_up_step_follows_the_same_two_operations() {
     assert_eq!(&names(&subtract)[before..], ["Work Path"], "Subtract: one step at the finish, and the endpoint press is no step of its own");
 }
 
-/// Reset Tool and a tool preset carry the shared Path-mode value for the Pen and the Curvature Pen,
-/// so after Reset Tool on either of them all three Pens read Exclude again. The Freeform Pen's line
-/// of `option_keys` is #17087's to change (it rewrites that exact row), so the key is not in it yet.
+/// Reset Tool and a tool preset carry the shared Path-mode value for each of the three Pens, so
+/// after Reset Tool on any of them all three read Exclude again, as measured on the issue.
 #[test]
-fn the_path_mode_value_resets_for_the_pen_and_the_curvature_pen() {
-    for tool in [Tool::Pen, Tool::CurvaturePen] {
+fn the_path_mode_value_resets_for_every_pen() {
+    for tool in [Tool::Pen, Tool::FreeformPen, Tool::CurvaturePen] {
         assert!(crate::tool_reset::option_keys(tool).contains(&"pen_path_mode_op"), "{tool:?} resets and stores the Path-mode value");
     }
     let mut app = app();
-    app.ui.tool = Tool::FreeformPen;
-    crate::path_components::set_op(&mut app, "combine").unwrap();
-    for reset_on in [Tool::Pen, Tool::CurvaturePen] {
+    for reset_on in [Tool::Pen, Tool::FreeformPen, Tool::CurvaturePen] {
+        app.ui.tool = Tool::FreeformPen;
+        crate::path_components::set_op(&mut app, "combine").unwrap();
         crate::tool_reset::reset_options(&mut app.ui.tool_options, reset_on);
         for tool in [Tool::Pen, Tool::FreeformPen, Tool::CurvaturePen] {
             app.ui.tool = tool;
@@ -398,6 +397,15 @@ fn the_control_channel_picks_the_same_path_mode_value() {
     assert_eq!(app.ui.tool_options.pen_path_op, "combine", "the Shape tool route writes the Pens' Shape-mode value");
     assert_eq!(app.ui.tool_options.shape_path_op, "newLayer", "the Shape tools' own value stays at New Layer");
     assert_eq!(app.ui.tool_options.pen_path_mode_op.as_deref(), Some("subtract"), "the Path-mode pick is untouched");
+    // With no Path-mode pick yet, that Shape-tool route leaves Path mode at its default too.
+    let mut fresh = self::app();
+    let fresh_ctx = fresh.ctx().clone();
+    fresh.ui.tool = Tool::Rectangle;
+    let (req, _rx) = ControlRequest::new("ui.set", json!({"penPathOp": "combine"}));
+    assert!(matches!(handle(&mut fresh, &fresh_ctx, &req), Reply::Done(_)), "{}", fresh.ui.status);
+    assert_eq!(fresh.ui.tool_options.pen_path_op, "combine");
+    fresh.ui.tool = Tool::Pen;
+    assert_eq!(tool_path_op(&fresh), Some("exclude"), "Path mode does not follow the Shape-mode write");
     // The control channel accepts "newLayer", which the bar greys out in Path mode: it is stored as
     // given and read as the Path-mode default, so nothing here decides that case on its own.
     app.ui.tool = Tool::Pen;
