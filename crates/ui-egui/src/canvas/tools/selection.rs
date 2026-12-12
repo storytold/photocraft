@@ -1068,7 +1068,7 @@ fn wand_click(app: &mut PhotocraftApp, click: &WandClick) {
     match app.run("select.magicWand", params) {
         // A click that leaves nothing selected says so, as the reference does (#11781); the command itself only reports it.
         Ok(r) if r["selected"] == json!(false) => {
-            let _ = crate::dialogs::alerts::alert_once(app, tl!("No pixels are selected."), WAND_NO_PIXELS_PREF);
+            let _ = crate::dialogs::alerts::warning_once(app, tl!("No pixels are selected."), WAND_NO_PIXELS_PREF);
         }
         Ok(_) => {}
         Err(e) if e == photocraft_engine::selection_cmds::WAND_GROUP_TARGET_ERROR => {

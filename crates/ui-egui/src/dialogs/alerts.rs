@@ -20,7 +20,7 @@ pub(crate) struct AlertOnce {
 
 struct ResetWarningDialogs;
 
-/// The title every alert of the app carries.
+/// The default title for app alerts.
 const TITLE: &str = "PhotoCraft";
 
 /// Shows `alert` on the host. One alert is open at a time, and the same message opened again while it
@@ -47,11 +47,23 @@ pub fn alert(app: &mut PhotocraftApp, message: impl Into<String>) -> DialogId {
 ///
 /// Escape answers OK (the prompt has no Cancel), so a ticked box is kept on OK and on Escape.
 pub fn alert_once(app: &mut PhotocraftApp, message: impl Into<String>, pref: &'static str) -> Option<DialogId> {
+    alert_once_with_title(app, TITLE, message, pref)
+}
+
+/// The dismissible alert for callers whose prompt is explicitly titled Warning.
+pub(crate) fn warning_once(app: &mut PhotocraftApp, message: impl Into<String>, pref: &'static str) -> Option<DialogId> {
+    alert_once_with_title(app, tl!("Warning"), message, pref)
+}
+
+fn alert_once_with_title(app: &mut PhotocraftApp, title: &str, message: impl Into<String>, pref: &'static str) -> Option<DialogId> {
     if dismissed(app, pref) {
         return None;
     }
-    let prompt =
-        StandardPrompt::custom(message.into()).title(TITLE).button(PromptChoice::Proceed, tl!("OK").to_owned()).dont_show_again().tag(AlertOnce { pref });
+    let prompt = StandardPrompt::custom(message.into())
+        .title(title.to_owned())
+        .button(PromptChoice::Proceed, tl!("OK").to_owned())
+        .dont_show_again()
+        .tag(AlertOnce { pref });
     open_prompt(app, prompt).ok().or_else(|| prompt_tagged::<AlertOnce>(app))
 }
 
