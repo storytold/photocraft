@@ -6,10 +6,11 @@ use std::cell::RefCell;
 use craft::behavior::PointerButton;
 use craft::behavior::cursor::{Cursor, CursorIcon, PaintedCursor, PointerGlyph};
 use craft::behavior::geometry::SelectionOperation;
-use craft::behavior::kurbo::Point;
+use craft::behavior::geometry::{Constraint, MarqueeGesture, MarqueeRect, marquee_pixels};
+use craft::behavior::kurbo::{Point, Rect, Vec2};
 use craft::behavior::value::CancelReason;
 use craft::imaging::ui::select::{DragKind, LassoTool, PressRule, SelectEvent, SelectionProbe, SelectionShape, drag_kind};
-use craft::keymap::Mods;
+use craft::keymap::{Key, Mods};
 use craft::ui::canvas::{CanvasTool, ToolAction, ToolContext, ToolHostResponse, ToolPath, ToolPointer};
 use craft::ui::primitives::Draw;
 use craft::ui::runtime::env::Label;
@@ -39,6 +40,8 @@ pub(crate) struct RetouchTools {
     lasso: LassoTool,
     /// The outline drag of an Object Selection press inside the selection (see `RetouchTool::drags_outline`).
     drag: InsideSelectionDrag,
+    /// The Red Eye correction box being dragged (see `RedEyeBox`).
+    red_eye: Option<RedEyeBox>,
 }
 
 impl RetouchTools {
@@ -69,6 +72,64 @@ impl RetouchTools {
     pub(crate) fn drag_offset(&self) -> Option<(i32, i32)> {
         drag_delta(self.drag.phase()).or_else(|| self.press.as_ref().and(self.offset).map(|o| (o[0], o[1])))
     }
+
+    /// The pixel rectangle of the Red Eye box being dragged, `None` while there is no box or it has
+    /// no area. The marquee's own rounding, as `MarqueeTool::pixels`.
+    pub(crate) fn red_eye_box(&self) -> Option<Rect> {
+        self.red_eye.as_ref().and_then(red_eye_pixels)
+    }
+}
+
+/// The Red Eye box in progress (#12569): the framework marquee's drag rules, run by the retouch
+/// tool - `MarqueeGesture` for ⇧/⌥/Space, `marquee_pixels` for the rectangle (squared on its shorter side),
+/// the marching-ants paint (craft-libs `crates/imaging/src/ui/select/marquee.rs`, wired up for the
+/// Marquees by `selection.rs` and hosted here like this family's `LassoTool`) - with the release
+/// running `paint.redEye` over the box.
+#[derive(Clone, Copy, Debug)]
+struct RedEyeBox {
+    /// ⇧ squares and ⌥ centres the drag, Space moves it; the press mods choose neither.
+    gesture: MarqueeGesture,
+    /// The press point in document units: a drag too short to be a box is the tool's click here.
+    start: [f64; 2],
+    /// The corners the gesture has given, once the drag has begun.
+    corners: Option<MarqueeRect>,
+    /// The pointer has been 3 px or more from the press point at some time in the drag: the release
+    /// applies the box even when Space moved it back near the press point.
+    dragged: bool,
+}
+
+/// The box's pixel rectangle: `marquee_pixels` of its corners, squared by ⇧ while held. Unlike the
+/// marquee's square (`square_pixels`, the longer side), the reference squares this box on the
+/// shorter side (#12569, measured); with ⌥ the square keeps the press point as its centre.
+fn red_eye_pixels(box_: &RedEyeBox) -> Option<Rect> {
+    let corners = box_.corners?;
+    let (a, b) = (corners.a, corners.b);
+    let mut rect = marquee_pixels(a, b);
+    let (square, centre) = box_.gesture.square_and_centre();
+    if square {
+        rect = shorter_square(rect, a, b, centre);
+    }
+    (rect.width() > 0.0 && rect.height() > 0.0).then_some(rect)
+}
+
+/// `r` cut to a square of its shorter side: kept at the corner the drag started from (`from`), or
+/// trimmed evenly on both sides when the box grows from its centre. `r` is whole pixels; the corners
+/// are already 1 : 1 (`red_eye_follow`), so this only evens out the rounding to whole pixels.
+fn shorter_square(r: Rect, from: Point, to: Point, centre: bool) -> Rect {
+    let n = r.width().min(r.height());
+    let cut = |lo: f64, hi: f64, from: f64, to: f64| {
+        if centre {
+            let lo = lo + ((hi - lo - n) / 2.0).floor();
+            (lo, lo + n)
+        } else if to < from {
+            (hi - n, hi)
+        } else {
+            (lo, lo + n)
+        }
+    };
+    let (x0, x1) = cut(r.x0, r.x1, from.x, to.x);
+    let (y0, y1) = cut(r.y0, r.y1, from.y, to.y);
+    Rect::new(x0, y0, x1, y1)
 }
 
 /// The retouch tool for the selected tool (Patch, Content-Aware Move, Red Eye or Object Selection).
@@ -88,10 +149,9 @@ pub(crate) fn tool<'a>(scope: &'a ToolScope<'a>, state: &'a mut RetouchTools, _h
 /// A Red Eye click. CMYK, Grayscale and Indexed Color documents get the reference's alert (#12575); the alert host
 /// shows one alert per message, so more clicks while it is open add nothing.
 fn red_eye_click(app: &mut PhotocraftApp, at: [f64; 2]) {
-    use photocraft_engine::redeye_cmds::MODE_REFUSAL;
     let o = app.ui.tool_options.clone();
-    let result = app.run(
-        "paint.redEye",
+    run_red_eye(
+        app,
         serde_json::json!({
             "x": at[0].floor(),
             "y": at[1].floor(),
@@ -100,11 +160,58 @@ fn red_eye_click(app: &mut PhotocraftApp, at: [f64; 2]) {
             "target": crate::canvas::strokes::paint_target(app),
         }),
     );
+}
+
+/// A Red Eye box release (#12569): the correction inside the dragged rectangle, as one command and
+/// one History state. The rectangle is whole document pixels, as the marquee commits its own.
+fn red_eye_box(app: &mut PhotocraftApp, rect: Rect) {
+    let o = app.ui.tool_options.clone();
+    let (x0, y0) = (rect.x0.floor() as i64, rect.y0.floor() as i64);
+    let (w, h) = ((rect.x1 - rect.x0).floor() as i64, (rect.y1 - rect.y0).floor() as i64);
+    run_red_eye(
+        app,
+        serde_json::json!({
+            "rect": [x0, y0, w, h],
+            "pupilSize": o.red_eye_pupil_size.clamp(1.0, 100.0),
+            "darken": o.red_eye_darken.clamp(0.0, 100.0),
+            "target": crate::canvas::strokes::paint_target(app),
+        }),
+    );
+}
+
+/// Runs `paint.redEye`; a mode refusal takes the status line back and shows the alert (#12575).
+fn run_red_eye(app: &mut PhotocraftApp, params: serde_json::Value) {
+    use photocraft_engine::redeye_cmds::MODE_REFUSAL;
+    let result = app.run("paint.redEye", params);
     if result.is_err_and(|e| e == MODE_REFUSAL) {
         app.ui.status.clear();
         app.ui.status_error = false;
         let _ = crate::dialogs::alerts::alert(app, tl!(MODE_REFUSAL).to_string());
     }
+}
+
+/// Follows the pointer for the Red Eye box the way `MarqueeTool::follow` does: the gesture records
+/// ⇧ and ⌥, the box sizes to the snapped pointer, and with Space held the whole box moves by the
+/// pointer's step and then onto what the box snaps to.
+fn red_eye_follow(box_: &mut RedEyeBox, pointer: &ToolPointer, cx: &mut ToolContext<'_>) {
+    box_.gesture.begin();
+    box_.gesture.follow(Some(pointer.pos), pointer.mods);
+    let raw = doc_point(pointer, cx);
+    box_.dragged |= (raw[0] - box_.start[0]).hypot(raw[1] - box_.start[1]) >= 3.0;
+    let space = cx.held(Key::Space);
+    let at = if space { Point::new(raw[0], raw[1]) } else { cx.snap(Point::new(raw[0], raw[1])) };
+    // ⇧ squares on the shorter side (#12569, measured): the 1 : 1 ratio, where the gesture's own
+    // square takes the longer one.
+    let constraint = if box_.gesture.square_and_centre().0 { Constraint::Ratio(1.0, 1.0) } else { Constraint::Free };
+    let mut corners = box_.gesture.size_to(at, space, constraint);
+    if space {
+        let by = cx.snap_rect(corners.rect());
+        if by != Vec2::ZERO {
+            // A second Space step by the snap offset moves both corners, as the marquee's does.
+            corners = box_.gesture.size_to(at + by, true, constraint);
+        }
+    }
+    box_.corners = Some(corners);
 }
 
 /// The Alt-click source of Clone Stamp and Healing: the stand-in `tools::run` installs for `StandInKey::Alt`.
@@ -194,8 +301,12 @@ impl CanvasTool for RetouchTool<'_> {
         let (tool, mods) = (self.tool, pointer.mods);
         let mut state = self.state.borrow_mut();
         if tool == Tool::RedEye {
-            self.scope.with_app(|app| red_eye_click(app, at));
-            return ToolAction::Done;
+            // The box drag (#12569): the press is claimed and the release runs the tool. Like the
+            // marquee with nothing selected, ⇧ squares and ⌥ centres from the first move; the press
+            // mods pick nothing here.
+            state.red_eye =
+                Some(RedEyeBox { gesture: MarqueeGesture::press(pointer.pos, Point::new(at[0], at[1]), Mods::NONE), start: at, corners: None, dragged: false });
+            return ToolAction::Claimed;
         }
         if self.drags_outline(at, mods) {
             return state.drag.press(&self.probe, pointer, cx);
@@ -230,7 +341,9 @@ impl CanvasTool for RetouchTool<'_> {
 
     fn drag(&mut self, pointer: &ToolPointer, cx: &mut ToolContext<'_>) {
         let mut state = self.state.borrow_mut();
-        if state.drag.active() {
+        if let Some(box_) = state.red_eye.as_mut() {
+            red_eye_follow(box_, pointer, cx);
+        } else if state.drag.active() {
             state.drag.drag(&self.probe, pointer, cx);
         } else if let Some(press) = state.press.as_ref() {
             let (start, at, shift) = (press.start, doc_point(pointer, cx), pointer.mods.shift);
@@ -247,6 +360,17 @@ impl CanvasTool for RetouchTool<'_> {
 
     fn release(&mut self, pointer: &ToolPointer, cx: &mut ToolContext<'_>) {
         let mut state = self.state.borrow_mut();
+        if let Some(mut box_) = state.red_eye.take() {
+            // The release follows the pointer once, as the marquee's does, then applies: under 3 px of
+            // travel it is the tool's one-click correction at the press point, over it the box (#12569).
+            red_eye_follow(&mut box_, pointer, cx);
+            let rect = red_eye_pixels(&box_).filter(|_| box_.dragged);
+            self.scope.with_app(|app| match rect {
+                Some(rect) => red_eye_box(app, rect),
+                None => red_eye_click(app, box_.start),
+            });
+            return;
+        }
         if state.drag.active() {
             state.drag.release(&self.probe, pointer, cx);
             return;
@@ -287,6 +411,7 @@ impl CanvasTool for RetouchTool<'_> {
     fn cancel(&mut self, reason: CancelReason, cx: &mut ToolContext<'_>) {
         let mut state = self.state.borrow_mut();
         state.press = None;
+        state.red_eye = None;
         state.offset = None;
         state.drag.cancel(&self.probe, reason, cx);
         if self.lassos() {
@@ -295,6 +420,18 @@ impl CanvasTool for RetouchTool<'_> {
     }
 
     fn paint(&self, draw: &Draw<'_>, cx: &ToolContext<'_>) {
+        if let Some(rect) = self.state.borrow().red_eye_box() {
+            // The dotted box, drawn the marquee's way: built in document space and mapped point by
+            // point through the view, so a rotated view draws it where the release corrects.
+            if let Some(space) = cx.space() {
+                let points: Vec<_> = [(rect.x0, rect.y0), (rect.x1, rect.y0), (rect.x1, rect.y1), (rect.x0, rect.y1)]
+                    .map(|(x, y)| space.view.to_screen(Point::new(x, y)))
+                    .into_iter()
+                    .collect();
+                cx.marching_ants(&points, true);
+            }
+            return;
+        }
         if self.lassos() {
             self.state.borrow_mut().lasso.pass(&self.probe).paint(draw, cx);
         }
@@ -345,11 +482,12 @@ impl CanvasTool for RetouchTool<'_> {
         }
     }
 
-    /// Object Selection's outline drag takes every move from the press, as the marquee's own does; the Patch and
-    /// Content-Aware Move lasso takes them as the lasso says.
+    /// Object Selection's outline drag and the Red Eye box take every move from the press, as the marquee's own does
+    /// (the box's click-or-box choice sees every excursion of the pointer); the Patch and Content-Aware Move lasso
+    /// takes them as the lasso says.
     fn takes_every_move(&self) -> bool {
         let mut state = self.state.borrow_mut();
-        state.drag.active() || (self.lassos() && state.lasso.pass(&self.probe).takes_every_move())
+        state.drag.active() || state.red_eye.is_some() || (self.lassos() && state.lasso.pass(&self.probe).takes_every_move())
     }
 
     fn command_form(&self) -> ToolPath {
