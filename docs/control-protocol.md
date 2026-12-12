@@ -424,6 +424,8 @@ guides and their intersections, using the actual corner even when its handle is 
 Guide targets are excluded when Guides, Canvas Guides or Extras is hidden, for all snapping gestures.
 Ctrl/Cmd corner distortion in Free Transform does the same with its enabled snap targets. Holding
 Ctrl disables snapping for other gestures; Ctrl used for an allowed corner distortion keeps snapping.
+When dragging a new Horizontal Type paragraph box, only the moving corner snaps. The tool reads Ctrl
+at the initial press and uses the raw drag distance to distinguish paragraph boxes from point text.
 With View › Show › Smart Guides on, the Move tool also snaps to other layers and draws
 magenta alignment lines. `ui.pointer` drives the same code, so agents get identical results.
 
