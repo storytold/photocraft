@@ -151,6 +151,10 @@ fn bucket(s: &mut Session, p: &Value) -> Result<Value> {
 pub const GRADIENT_INDEXED_ERROR: &str =
     "Could not use the gradient tool because it does not work with Indexed Color images (convert image to RGB Color mode to edit).";
 
+/// The reference's alert for a Classic gradient in a Bitmap document (#17540).
+pub const GRADIENT_BITMAP_ERROR: &str =
+    "Could not use the gradient tool because it does not work with Bitmap images (convert image to Grayscale mode to edit).";
+
 /// RGB 32-bit can't draw the 12 modes its dropdown greys (#17531). Lab and Grayscale draw every
 /// mode, also the ones greyed there, so only RGB 32-bit is checked.
 fn check_gradient_mode(s: &Session, mode: FillMode) -> Result<()> {
@@ -164,15 +168,21 @@ fn check_gradient_mode(s: &Session, mode: FillMode) -> Result<()> {
     Ok(())
 }
 
-/// A Classic gradient on pixels in an Indexed Color document is refused (#17536). Measured on pixels
-/// only: a mask, alpha channel or Quick Mask keeps today's behaviour.
+/// A Classic gradient on pixels in an Indexed Color (#17536) or Bitmap (#17540) document is refused.
+/// Measured on pixels only: a mask, alpha channel or Quick Mask keeps today's behaviour. The Bitmap
+/// refusal is the Classic gradient's: a `"classic": false` call (Gradient mode, not measured there)
+/// keeps painting.
 fn check_gradient_indexed(s: &Session, p: &Value) -> Result<()> {
-    if crate::channel_cmds::target_of(p) == crate::channel_cmds::Target::Pixels
-        && s.active().is_some_and(|st| st.doc.mode == photocraft_color::ColorMode::Indexed)
-    {
-        return Err(EngineError::Other(GRADIENT_INDEXED_ERROR.into()));
+    if crate::channel_cmds::target_of(p) != crate::channel_cmds::Target::Pixels {
+        return Ok(());
     }
-    Ok(())
+    match s.active().map(|st| st.doc.mode) {
+        Some(photocraft_color::ColorMode::Indexed) => Err(EngineError::Other(GRADIENT_INDEXED_ERROR.into())),
+        Some(photocraft_color::ColorMode::Bitmap) if p.get("classic").and_then(Value::as_bool) != Some(false) => {
+            Err(EngineError::Other(GRADIENT_BITMAP_ERROR.into()))
+        }
+        _ => Ok(()),
+    }
 }
 
 /// [`check_gradient_indexed`] and [`check_gradient_mode`] for `paint.gradient`'s params, checked as
@@ -435,3 +445,7 @@ mod bucket_behind_tests;
 #[cfg(test)]
 #[path = "gradient_opacity_step_tests.rs"]
 mod gradient_opacity_step_tests;
+
+#[cfg(test)]
+#[path = "gradient_classic_bitmap_tests.rs"]
+mod gradient_classic_bitmap_tests;
