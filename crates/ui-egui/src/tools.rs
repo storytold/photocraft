@@ -126,3 +126,5 @@ mod object_selection_not_found_tests;
 mod options_bar_field_labels_tests;
 #[cfg(test)]
 mod remove_overlay_options_tests;
+#[cfg(test)]
+mod retouch_angle_scrub_icon_tests;

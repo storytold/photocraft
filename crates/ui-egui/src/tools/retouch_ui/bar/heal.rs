@@ -4,13 +4,14 @@
 use craft::behavior::{IconId, NumberCodec, Value};
 use craft::ui::buttons::{Button, IconButton, PopupMark, ToggleButton};
 use craft::ui::choice::{Checkbox, Radio, RadioGroup, Segmented, Swatch};
-use craft::ui::contract::{Bind, Entry, FieldLayout, Props as _, Show as _, ShowContainer as _, SideLabel, Sizing, bind_tracked, clicked};
+use craft::ui::contract::{
+    Bind, Entry, FieldLayout, GlyphLabel, LabelKind, Props as _, Show as _, ShowContainer as _, SideLabel, Sizing, bind_tracked, clicked,
+};
 use craft::ui::display::{Divider, Shade, Text};
 use craft::ui::form::Field;
 use craft::ui::layout_components::Row;
 use craft::ui::pickers::Select;
 use craft::ui::popover::Popover;
-use craft::ui::primitives::IconSpec;
 use craft::ui::runtime::access::PopupKind;
 use craft::ui::runtime::env::Env;
 use craft::ui::style::TypeRole;
@@ -313,7 +314,7 @@ fn healing_brush_controls(ui: &mut egui::Ui, app: &mut PhotocraftApp) -> Option<
     let mut brush = before.clone();
     let mut angle = HealingAngle(brush.angle);
     let shown = Field::new(tl!("Angle"))
-        .side(SideLabel::new().scrub(true).icon(IconSpec::svg(IconId::new("rotate_cw"))).layout(FieldLayout::Inside))
+        .side(SideLabel::new().kind(LabelKind::Glyph(GlyphLabel::icon(IconId::new("rotate_cw")))).scrub(true).layout(FieldLayout::Inside))
         .sizing(Sizing::Content)
         .show(ui, |ui, _| {
             NumberField::named(tl!("Angle"), Bind::bound(&mut angle))
