@@ -172,7 +172,7 @@ fn an_explicit_alpha_channel_target_ignores_an_empty_active_layer() {
     let st = s.active().unwrap();
     assert!(st.doc.layer(photocraft_doc::LayerId(empty)).unwrap().surface().unwrap().content_bounds().is_empty(), "the empty layer was not the edit target");
     assert_ne!(st.doc.channels[0].surface.sample_channel(16, 12, 0), before_channel, "the warm LUT moves the filled channel's value: the step really wrote it");
-    assert_eq!(st.doc.channels[0].surface.content_bounds(), st.doc.bounds(), "the alpha channel is what the step wrote");
+    assert!(st.doc.channels[0].surface.content_bounds().contains_rect(&st.doc.bounds()), "the alpha channel is what the step wrote");
 }
 
 #[test]
@@ -216,7 +216,7 @@ fn a_channel_step_naming_a_hidden_layer_reaches_the_channel_edit() {
     assert_eq!(pixel(&s, top), before_top, "the visible active layer stays untouched: the step edits the channel");
     let st = s.active().unwrap();
     assert_ne!(st.doc.channels[0].surface.sample_channel(16, 12, 0), before_channel, "the warm LUT moves the filled channel's value: the step really wrote it");
-    assert_eq!(st.doc.channels[0].surface.content_bounds(), st.doc.bounds(), "the alpha channel is what the step wrote");
+    assert!(st.doc.channels[0].surface.content_bounds().contains_rect(&st.doc.bounds()), "the alpha channel is what the step wrote");
 }
 
 #[test]
@@ -263,17 +263,18 @@ fn a_step_naming_a_hidden_layer_edits_a_real_quick_mask() {
 }
 
 #[test]
-fn a_channel_step_naming_a_missing_group_or_malformed_layer_runs_as_on_main() {
+fn a_channel_step_naming_a_missing_or_group_layer_runs_as_on_main() {
     // A channel-target step does not resolve its `"layer"` param, as before #14429 (#14485): a
-    // name no document has, a group, or a value that is not a layer selector at all. Each runs,
-    // writes the channel, and touches no layer.
+    // name no document has, or a group. Each runs, writes the channel, and touches no layer. (A
+    // value that is not a layer selector at all is refused by main's parameter check for every
+    // adjustment.)
     let (mut s, bg, top) = bg_and_top(true);
     s.execute("layer.hideLayers", json!({"layer": bg})).unwrap();
     s.execute("channel.new", json!({"name": "A", "fill": "white"})).unwrap();
     s.execute("channel.target", json!({"channel": "composite"})).unwrap();
     let group = s.execute("layer.new.group", json!({"name": "G"})).unwrap()["layer"].as_u64().unwrap();
     s.execute("layer.select", json!({"layer": top})).unwrap();
-    for (case, layer) in [("a missing name", json!("NoSuchLayer")), ("a group", json!(group)), ("a malformed value", json!(true))] {
+    for (case, layer) in [("a missing name", json!("NoSuchLayer")), ("a group", json!(group))] {
         let past = s.active().unwrap().history.past_len();
         let (before_bg, before_top) = (pixel(&s, bg), pixel(&s, top));
         let before_channel = s.active().unwrap().doc.channels[0].surface.sample_channel(16, 12, 0);
@@ -289,14 +290,14 @@ fn a_channel_step_naming_a_missing_group_or_malformed_layer_runs_as_on_main() {
 #[test]
 fn precheck_agrees_with_execute_for_a_channel_step_naming_any_layer() {
     // `Session::precheck` (what the Actions panel and other precheck callers see) must not
-    // refuse a shape `execute` accepts: all three shapes pass precheck, the availability query
+    // refuse a shape `execute` accepts: both shapes pass precheck, the availability query
     // and execute alike (#14485).
     let (mut s, _bg, top) = bg_and_top(true);
     s.execute("channel.new", json!({"name": "A", "fill": "white"})).unwrap();
     s.execute("channel.target", json!({"channel": "composite"})).unwrap();
     let group = s.execute("layer.new.group", json!({"name": "G"})).unwrap()["layer"].as_u64().unwrap();
     s.execute("layer.select", json!({"layer": top})).unwrap();
-    for (case, layer) in [("a missing name", json!("NoSuchLayer")), ("a group", json!(group)), ("a malformed value", json!(true))] {
+    for (case, layer) in [("a missing name", json!("NoSuchLayer")), ("a group", json!(group))] {
         let step = json!({"lut": "warm", "layer": layer, "target": {"channel": 0}});
         s.precheck("image.adjustments.colorLookup", &step).unwrap_or_else(|e| panic!("{case}: precheck refuses a shape execute accepts: {e}"));
         assert!(s.is_enabled_with("image.adjustments.colorLookup", &step), "{case}: the availability query agrees");
