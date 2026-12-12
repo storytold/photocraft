@@ -884,13 +884,21 @@ impl BrushPreset {
         // Copy the locked Dual Brush after scaling the preset's own tip.
         let mut b = b.picked_over(current);
         if !self.captures.tool_settings {
-            b.mode = current.mode;
-            b.opacity = current.opacity;
-            b.flow = current.flow;
-            b.pressure_size = current.pressure_size;
-            b.pressure_opacity = current.pressure_opacity;
+            b.keep_tool_settings(current);
         }
         b
+    }
+}
+
+impl BrushSettings {
+    /// Takes the options bar's tool settings from `current`: Mode, Opacity, Flow and the two
+    /// pressure toggles. A preset that doesn't capture tool settings leaves these as they were.
+    pub fn keep_tool_settings(&mut self, current: &BrushSettings) {
+        self.mode = current.mode;
+        self.opacity = current.opacity;
+        self.flow = current.flow;
+        self.pressure_size = current.pressure_size;
+        self.pressure_opacity = current.pressure_opacity;
     }
 }
 
