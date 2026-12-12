@@ -30,6 +30,9 @@ pub struct Runtime {
     pub(super) saved_colors: Option<Value>,
     /// The open Keyboard Shortcuts and Menus window.
     pub(crate) shortcuts: Option<shortcuts::ShortcutsSession>,
+    /// The Shortcuts For category the keyboard shortcuts dialog last showed; the next opening
+    /// starts on it, Cancel and OK alike (#14315).
+    pub(crate) shortcuts_area: Option<String>,
     /// Style last sent to the GPU canvas.
     pub(crate) gpu_style: Option<crate::gpu_canvas::CanvasStyle>,
     /// `unitsAndRulers.showRulers` as last applied to View › Rulers.
@@ -91,6 +94,8 @@ mod recovery_tests;
 
 #[cfg(test)]
 mod shortcut_capture_tests;
+#[cfg(test)]
+mod shortcut_categories_tests;
 #[cfg(test)]
 mod shortcut_match_case_tests;
 #[cfg(test)]
