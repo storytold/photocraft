@@ -150,13 +150,20 @@ pub(super) fn rules(ctx: &egui::Context) -> Vec<SettingRule> {
         }
     }
 
-    // The artboard controls share two rows, with the inactive row gated by the checkbox in between.
-    use super::custom_rows::artboard_guides;
-    for key in ["guidesGridAndSlices.guideColor", "guidesGridAndSlices.guideStyle"] {
-        tweak(&mut rules, key, |r| r.group("Guides"));
-    }
-    tweak(&mut rules, artboard_guides::SHOW_INACTIVE, |r| r.group("Guides").custom_rows());
-    for key in [artboard_guides::ACTIVE_COLOR, artboard_guides::INACTIVE_COLOR, artboard_guides::ACTIVE_STYLE, artboard_guides::INACTIVE_STYLE] {
+    // Guides, Grid and Slices, in the order of `prefs::GuidesGridAndSlices`'s fields. Each colour row draws its named
+    // colours, its style select and its swatch; the artboard controls share two rows, with the inactive row gated by
+    // the checkbox in between.
+    use super::custom_rows::artboard_guides as guides;
+    tweak(&mut rules, guides::GUIDE_COLOR, |r| r.label("Canvas").group("Guides").custom_rows());
+    tweak(&mut rules, guides::SHOW_INACTIVE, |r| r.group("Guides").custom_rows());
+    tweak(&mut rules, guides::SMART_GUIDE_COLOR, |r| r.label("Smart Guides").group("Guides").custom_rows());
+    tweak(&mut rules, guides::GRID_COLOR, |r| r.label("Color").group("Grid").custom_rows());
+    tweak(&mut rules, "guidesGridAndSlices.gridlineEvery", |r| r.label("Gridline Every").group("Grid"));
+    tweak(&mut rules, "guidesGridAndSlices.gridUnit", |r| r.group("Grid"));
+    tweak(&mut rules, "guidesGridAndSlices.subdivisions", |r| r.label("Subdivisions").group("Grid"));
+    tweak(&mut rules, guides::SLICE_COLOR, |r| r.label("Line Color").group("Slices").custom_rows());
+    tweak(&mut rules, "guidesGridAndSlices.showSliceNumbers", |r| r.label("Show Slice Numbers").group("Slices"));
+    for key in [guides::GUIDE_STYLE, guides::ACTIVE_COLOR, guides::INACTIVE_COLOR, guides::ACTIVE_STYLE, guides::INACTIVE_STYLE, guides::GRID_STYLE] {
         tweak(&mut rules, key, |r| r.hidden());
     }
 
@@ -310,6 +317,7 @@ pub(super) fn choice_label(v: &str) -> String {
         "exr" => "EXR".into(),
         "cm" => "Centimeters".into(),
         "mm" => "Millimeters".into(),
+        "dashedLines" => "Dashed Lines".into(),
         "75" | "80" | "85" | "90" | "95" | "100" | "105" | "110" | "115" | "120" | "125" | "150" | "175" | "200" | "250" | "300" => format!("{v}%"),
         "8" => "8 Bits/Channel".into(),
         "16" => "16 Bits/Channel".into(),

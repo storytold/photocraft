@@ -10,6 +10,7 @@ use std::sync::Arc;
 
 use craft::host::Host;
 use craft::i18n::Lang;
+use craft::theme::Rgba;
 use craft::theme::variant::Tone;
 use craft::ui::contract::Bind;
 use craft::ui::dialog::{Alert, DialogId, DialogResult, DialogStack, StackDialog, dialog_id};
@@ -399,7 +400,10 @@ pub(crate) fn take(app: &mut PhotocraftApp, ctx: &egui::Context) {
     if let Some((key, color)) = crate::color_picker_ui::answer_for_window(app, PickWindow::Preferences)
         && let Some(doc) = app.framework.dialogs.get_mut::<PrefsDialog>().and_then(|d| d.doc.as_mut())
     {
-        doc.set_color(&key, color);
+        // The Guides, Grid & Slices colour rows draw themselves, so the window's own colour rule does not cover them: the
+        // answer goes to the draft as the row's `#rrggbb`, as the window writes its colour rows.
+        let [r, g, b, _] = Rgba::from(color).0;
+        doc.draft_mut().set(&key, &Rgba::rgb(r, g, b).to_hex());
         ctx.request_repaint();
     }
     if let Err(error) = write_all(app, batches)
