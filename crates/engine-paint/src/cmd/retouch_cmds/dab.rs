@@ -2,12 +2,15 @@ use super::sampling::{AllLayers, sample_all_layers};
 use super::{
     BlendMode, BrushSettings, Document, EngineError, Footprint, IndexedParallelIterator, LayerId, ParallelIterator, ParallelSliceMut, PixelFormat, Rect,
     Region, Result, Session, Smudge, Stroke, StrokePoint, Surface, ToneRange, Value, alpha_index, apply_dab_stroke, bad, damage_json, dodge_burn, flag,
-    from_rgba_into, has_pixel_layer, json, local_blur, local_sharpen, num, parse_blend, parse_brush_timed, run_stroke, sponge, string, to_rgba,
+    from_rgba_into, has_pixel_layer, json, local_sharpen, num, parse_blend, parse_brush_timed, run_stroke, sponge, string, to_rgba,
 };
 // `smudge_mode_tests` builds a stroke through the entry point that takes no times.
 #[cfg(test)]
 use super::parse_brush;
-use photocraft_algo::retouch::sponge_rgb;
+use photocraft_algo::retouch::{
+    SPONGE_SINGLE_CHANNEL_FLOW, local_blur3x3, local_sharpen3x3, luma, single_channel_midtones, sponge_chroma_gain, sponge_oklab_chroma, sponge_rgb,
+    sponge_single_channel, tone_curve,
+};
 use photocraft_color::{ColorMode, SampleType};
 
 // ---------------------------------------------------------------------------------------------
@@ -19,6 +22,15 @@ use photocraft_color::{ColorMode, SampleType};
 #[inline]
 fn per_dab(e: f32, spacing: f32) -> f32 {
     1.0 - (1.0 - e.clamp(0.0, 1.0)).powf(spacing.clamp(0.01, 1.0))
+}
+
+/// The strength of a dab's coverage `k` for a response measured on a single click: the first dab of
+/// a stroke applies `k` itself, so a click gives the measured result, and each later dab applies
+/// the share of it that [`per_dab`] gives, so a drag adds up to about one pass over a point whatever
+/// the dab spacing.
+fn drag_strength(fp: &Footprint, spacing: f32) -> impl Fn(f32) -> f32 {
+    let first = fp.index == 0;
+    move |k| if first { k } else { per_dab(k, spacing) }
 }
 
 /// The dab spacing, as a share of the tip's diameter, at which the reference's Sharpen drags
@@ -111,6 +123,41 @@ fn color_dab(fmt: &PixelFormat, work: &mut Region, fp: &Footprint, strength: imp
             for c in 0..n {
                 if Some(c) != a {
                     px[c] = enc[c];
+                }
+            }
+        }
+    }
+}
+
+/// Apply `f(value, strength)` to the first channel of each covered pixel of a dab on a one-channel
+/// surface (Grayscale, a layer mask), leaving any alpha channel as it is.
+fn grey_dab(work: &mut Region, fp: &Footprint, spacing: f32, f: impl Fn(f32, f32) -> f32) {
+    let r = fp.rect.intersect(&work.rect);
+    let strength = drag_strength(fp, spacing);
+    for y in r.y0..r.y1 {
+        for x in r.x0..r.x1 {
+            let k = strength(fp.at(x, y));
+            if k > 0.0 {
+                let px = work.px_mut(x, y);
+                px[0] = f(px[0], k);
+            }
+        }
+    }
+}
+
+/// Scale the stored a and b of each covered pixel of a Lab dab by [`sponge_chroma_gain`], keeping
+/// L and any alpha (#13036). The channels hold `(a + 128) / 255`.
+fn lab_chroma_dab(work: &mut Region, fp: &Footprint, spacing: f32) {
+    let r = fp.rect.intersect(&work.rect);
+    let strength = drag_strength(fp, spacing);
+    for y in r.y0..r.y1 {
+        for x in r.x0..r.x1 {
+            let k = strength(fp.at(x, y));
+            if k > 0.0 {
+                let g = sponge_chroma_gain(k);
+                let px = work.px_mut(x, y);
+                for v in &mut px[1..3] {
+                    *v = ((*v * 255.0 - 128.0) * g + 128.0) / 255.0;
                 }
             }
         }
@@ -219,6 +266,77 @@ fn tone_stroke(fmt: PixelFormat, airbrush: bool, toned: impl Fn([f32; 3]) -> [f3
     })
 }
 
+/// Strength of [`linear_midtones`] per unit of Exposure.
+const LINEAR_MIDTONES_STRENGTH: f32 = 1.34;
+
+/// The Midtones Dodge (`burn = false`) or Burn curve for one linear value of a 32-bit document at
+/// exposure `e` (0..1): `v ± 1.34·e·v²·(1 − v)^1.5`, each channel on its own. It is fitted to the
+/// reference's 32-bit results (#12687, #12674), which tone the stored linear values: much gentler on the
+/// mid tones than the 8-bit curve on gamma-encoded values, and the shadows are left alone. Black
+/// and white stay put, values outside 0..1 (light above white) are kept as they are, and tones
+/// stay in order at every exposure.
+#[inline]
+fn linear_midtones(v: f32, e: f32, burn: bool) -> f32 {
+    if !(v > 0.0 && v < 1.0) {
+        return v;
+    }
+    let d = LINEAR_MIDTONES_STRENGTH * e.clamp(0.0, 1.0) * v * v * (1.0 - v).powf(1.5);
+    if burn { v - d } else { v + d }
+}
+
+/// The Grayscale and layer-mask reference was measured at Exposure 50 % only (#12675, #12689);
+/// other exposures keep the RGB curve.
+const MEASURED_SINGLE_CHANNEL_EXPOSURE: f32 = 0.5;
+
+/// The 32-bit reference was measured at Exposure 50 % only (#12687, #12674); other exposures keep the
+/// gamma curve.
+const MEASURED_LINEAR_EXPOSURE: f32 = 0.5;
+
+/// Dodge or Burn of a 32-bit colour with the curve the other bit depths use, except that light above
+/// white isn't clipped: Protect Tones scales such a colour to its new luma without gamut
+/// compression, which would pull it back to 1.0 (#12687, #12674). Such a colour whose luma isn't
+/// positive (a negative channel outweighs it) can't be scaled by luma, so it takes the per-channel
+/// curve, as with Protect Tones off, which keeps light above white too. Other colours get today's
+/// result.
+#[inline]
+fn dodge_burn_float(c: [f32; 3], e: f32, range: ToneRange, burn: bool, protect: bool) -> [f32; 3] {
+    if protect && c.iter().any(|&v| v > 1.0) {
+        let l = luma(c);
+        if l > 1e-6 {
+            let nl = tone_curve(l, e, range, burn);
+            return c.map(|v| v * nl / l);
+        }
+        return dodge_burn(c, e, range, burn, false);
+    }
+    dodge_burn(c, e, range, burn, protect)
+}
+
+/// [`sponge`] for a float colour: one with a channel above white keeps it above white (the gamut
+/// compression would pull it back to 1) and is pulled back only where a channel goes negative.
+/// Other colours get [`sponge`]'s result.
+#[inline]
+fn sponge_float(c: [f32; 3], amount: f32, saturate: bool, vibrance: bool) -> [f32; 3] {
+    let a = amount.clamp(0.0, 1.0);
+    if a <= 0.0 || c.iter().all(|&v| v <= 1.0) {
+        return sponge(c, amount, saturate, vibrance);
+    }
+    let a = if vibrance {
+        let s = photocraft_algo::retouch::saturation(c);
+        a * if saturate { 1.0 - s } else { 0.25 + 0.75 * s }
+    } else {
+        a
+    };
+    let l = luma(c);
+    let k = if saturate { 1.0 + a } else { 1.0 - a };
+    let out = c.map(|v| l + (v - l) * k);
+    let lo = out[0].min(out[1]).min(out[2]);
+    if lo < 0.0 && l - lo > 1e-9 {
+        let t = l / (l - lo);
+        return out.map(|v| l + (v - l) * t);
+    }
+    out
+}
+
 fn tone_range(p: &Value, cmd: &str) -> Result<ToneRange> {
     match string(p, "range", "midtones") {
         "shadows" => Ok(ToneRange::Shadows),
@@ -232,14 +350,15 @@ fn tone_range(p: &Value, cmd: &str) -> Result<ToneRange> {
 /// turned into its per-dab effect, for the commit and the live preview alike.
 #[derive(Clone, Debug, PartialEq)]
 pub(super) enum DabTool {
-    Tone { burn: bool, range: ToneRange, exposure: f32, protect: bool },
-    Sponge { saturate: bool, vibrance: bool },
-    Focus { sharpen: bool, strength: f32, protect: bool, sigma: f32 },
+    Tone { burn: bool, range: ToneRange, exposure: f32, protect: bool, single: bool },
+    Sponge { saturate: bool, vibrance: bool, flow: f32, single: bool },
+    Focus { sharpen: bool, strength: f32, protect: bool, canvas: Rect, mode: BlendMode },
     Smudge { strength: f32, finger: Option<[f32; 4]>, max_size: f32, mode: BlendMode },
 }
 
-/// `paint.smudge`'s `mode` (#12959): the options bar's seven Painting Modes, Normal when absent.
-fn smudge_mode(p: &Value, cmd: &str) -> Result<BlendMode> {
+/// `paint.blur`'s and `paint.smudge`'s `mode` (#12642, #12959): the options bar's seven Painting
+/// Modes, Normal when absent.
+fn painting_mode(p: &Value, cmd: &str) -> Result<BlendMode> {
     use BlendMode::{Color, Darken, Hue, Lighten, Luminosity, Normal, Saturation};
     let Some(v) = p.get("mode") else { return Ok(Normal) };
     let named = v.as_str().and_then(parse_blend).filter(|m| matches!(m, Normal | Darken | Lighten | Hue | Saturation | Color | Luminosity));
@@ -294,6 +413,10 @@ impl DabTool {
                     range: tone_range(p, cmd)?,
                     exposure: num(p, "exposure", 50.0).clamp(1.0, 100.0) / 100.0,
                     protect: flag(p, "protectTones", true),
+                    // The layer's pixels or its layer mask: there a Grayscale surface takes the
+                    // reference's single-channel curve. An alpha channel, the Quick Mask and a
+                    // filter mask weren't measured.
+                    single: matches!(crate::channel_cmds::target_of(p), crate::channel_cmds::Target::Pixels | crate::channel_cmds::Target::Mask),
                 };
                 (tool, if burn { "Burn Tool" } else { "Dodge Tool" })
             }
@@ -303,7 +426,15 @@ impl DabTool {
                     "saturate" => true,
                     o => return Err(bad(cmd, format!("unknown mode `{o}` (desaturate|saturate)"))),
                 };
-                (Self::Sponge { saturate, vibrance: flag(p, "vibrance", true) }, "Sponge Tool")
+                // The layer's pixels or its layer mask: there a Grayscale surface takes the
+                // reference's single-channel response (#13034). An alpha channel, the Quick Mask
+                // and a filter mask weren't measured.
+                // An explicit colour-channel target (`color`/`colors`) is reported as Pixels but keeps
+                // the colour path.
+                let colour_target = p.get("target").and_then(|t| t.get("color").or_else(|| t.get("colors"))).is_some();
+                let single =
+                    !colour_target && matches!(crate::channel_cmds::target_of(p), crate::channel_cmds::Target::Pixels | crate::channel_cmds::Target::Mask);
+                (Self::Sponge { saturate, vibrance: flag(p, "vibrance", true), flow: stroke.brush.flow, single }, "Sponge Tool")
             }
             "paint.blur" | "paint.sharpen" => {
                 let sharpen = cmd == "paint.sharpen";
@@ -311,14 +442,17 @@ impl DabTool {
                     sharpen,
                     strength: num(p, "strength", 50.0).clamp(1.0, 100.0) / 100.0,
                     protect: flag(p, "protectDetail", true),
-                    sigma: (stroke.brush.size * 0.03).clamp(1.0, 4.0),
+                    // Where Blur reads its neighbours; beyond it the edge pixel repeats (#12640).
+                    canvas: s.active().map_or(Rect::EMPTY, |st| st.doc.bounds()),
+                    // Blur's Mode (#12642); Sharpen's Mode is its own item and stays Normal.
+                    mode: if sharpen { BlendMode::Normal } else { painting_mode(p, cmd)? },
                 };
                 (tool, if sharpen { "Sharpen Tool" } else { "Blur Tool" })
             }
             "paint.smudge" => {
                 let finger = flag(p, "fingerPainting", false).then_some(s.tools.foreground);
                 let strength = num(p, "strength", 50.0).clamp(1.0, 100.0) / 100.0;
-                (Self::Smudge { strength, finger, max_size: stroke.brush.size, mode: smudge_mode(p, cmd)? }, "Smudge Tool")
+                (Self::Smudge { strength, finger, max_size: stroke.brush.size, mode: painting_mode(p, cmd)? }, "Smudge Tool")
             }
             o => return Err(bad(o, "not a sequential-dab tool")),
         })
@@ -329,7 +463,9 @@ impl DabTool {
         match self {
             // Protect Detail sharpens against its own, wider Gaussian (#12938).
             Self::Focus { sharpen: true, protect: true, .. } => DabNeighborhood::Halo((photocraft_algo::retouch::PROTECT_DETAIL_SIGMA * 3.0).ceil() as i32 + 1),
-            Self::Focus { sigma, .. } => DabNeighborhood::Halo((sigma * 3.0).ceil() as i32 + 1),
+            // Blur's 3x3 step (#12640) and Sharpen's without Protect Detail (#12939) read one pixel
+            // around the dab.
+            Self::Focus { .. } => DabNeighborhood::Halo(1),
             Self::Smudge { max_size, .. } => DabNeighborhood::Smudge(Smudge::sampling_radius(*max_size)),
             _ => DabNeighborhood::Halo(0),
         }
@@ -341,17 +477,67 @@ impl DabTool {
     pub(super) fn effect(&self, fmt: PixelFormat, spacing: f32, airbrush: bool) -> DabEffect {
         let sp = spacing;
         match self.clone() {
-            Self::Tone { burn, range, exposure, protect } => tone_stroke(fmt, airbrush, move |c| dodge_burn(c, exposure, range, burn, protect)),
+            // An 8-bit Grayscale document or layer mask has its own default curve in the reference
+            // (#12675, #12689). Other depths, ranges, exposures, Protect Tones off and the other
+            // single-channel targets weren't measured and keep the RGB curve.
+            Self::Tone { burn, range: ToneRange::Midtones, exposure, protect: true, single: true }
+                if fmt.mode == ColorMode::Grayscale && fmt.sample == SampleType::U8 && (exposure - MEASURED_SINGLE_CHANNEL_EXPOSURE).abs() < 1e-4 =>
+            {
+                tone_stroke(fmt, airbrush, move |c| c.map(|v| single_channel_midtones(v, burn)))
+            }
+            // A 32-bit RGB document holds linear values, which the reference's default Dodge and Burn
+            // tone with their own curve. Grayscale, the other ranges, Protect Tones off and the other
+            // exposures weren't measured there and keep the gamma curve, without clipping light
+            // above white.
+            Self::Tone { burn, range: ToneRange::Midtones, exposure, protect: true, .. }
+                if fmt.sample == SampleType::F32 && fmt.mode == ColorMode::Rgb && (exposure - MEASURED_LINEAR_EXPOSURE).abs() < 1e-4 =>
+            {
+                tone_stroke(fmt, airbrush, move |c| c.map(|v| linear_midtones(v, exposure, burn)))
+            }
+            Self::Tone { burn, range, exposure, protect, .. } if fmt.sample == SampleType::F32 => {
+                tone_stroke(fmt, airbrush, move |c| dodge_burn_float(c, exposure, range, burn, protect))
+            }
+            Self::Tone { burn, range, exposure, protect, .. } => tone_stroke(fmt, airbrush, move |c| dodge_burn(c, exposure, range, burn, protect)),
+            // A grey has no saturation, so an 8-bit Grayscale document or layer mask has its own
+            // response in the reference (#13034), measured at Flow 50 % with Vibrance on. Other
+            // depths, flows, Vibrance off and the other single-channel targets weren't measured
+            // and keep the colour path, which leaves a grey as it is.
+            Self::Sponge { saturate, vibrance: true, flow, single: true }
+                if fmt.mode == ColorMode::Grayscale && fmt.sample == SampleType::U8 && (flow - SPONGE_SINGLE_CHANNEL_FLOW).abs() < 1e-4 =>
+            {
+                Box::new(move |work, fp| grey_dab(work, fp, sp, |v, k| sponge_single_channel(v, k, saturate)))
+            }
+            // The reference's 32-bit RGB Desaturate scales the chroma of the linear values in Oklab,
+            // and Lab's scales the stored a and b (#13036), measured at Flow 50 % with Vibrance on.
+            // Saturate, Vibrance off, other flows and the other models weren't measured and keep
+            // the legacy curve below.
+            Self::Sponge { saturate: false, vibrance: true, flow, .. }
+                if fmt.mode == ColorMode::Rgb && fmt.sample == SampleType::F32 && (flow - SPONGE_SINGLE_CHANNEL_FLOW).abs() < 1e-4 =>
+            {
+                Box::new(move |work, fp| color_dab(&fmt, work, fp, drag_strength(fp, sp), sponge_oklab_chroma))
+            }
+            Self::Sponge { saturate: false, vibrance: true, flow, .. } if fmt.mode == ColorMode::Lab && (flow - SPONGE_SINGLE_CHANNEL_FLOW).abs() < 1e-4 => {
+                Box::new(move |work, fp| lab_chroma_dab(work, fp, sp))
+            }
             // Flow is already in the dab's coverage. The reference RGB response applies to integer
             // RGB surfaces, including 16-bit. Float RGB and the other models use the legacy curve.
-            Self::Sponge { saturate, vibrance } if fmt.mode == ColorMode::Rgb && fmt.sample != SampleType::F32 => {
+            Self::Sponge { saturate, vibrance, .. } if fmt.mode == ColorMode::Rgb && fmt.sample != SampleType::F32 => {
                 Box::new(move |work, fp| color_dab(&fmt, work, fp, |k| k, |c, k| sponge_rgb(c, k, sp, saturate, vibrance)))
             }
-            Self::Sponge { saturate, vibrance } => {
+            // A float document keeps light above white, which the gamut compression would pull back.
+            Self::Sponge { saturate, vibrance, .. } if fmt.sample == SampleType::F32 => {
+                Box::new(move |work, fp| color_dab(&fmt, work, fp, |k| per_dab(k * 0.5, sp), |c, k| sponge_float(c, k, saturate, vibrance)))
+            }
+            Self::Sponge { saturate, vibrance, .. } => {
                 Box::new(move |work, fp| color_dab(&fmt, work, fp, |k| per_dab(k * 0.5, sp), |c, k| sponge(c, k, saturate, vibrance)))
             }
-            Self::Focus { sharpen, strength, protect, sigma } => {
+            Self::Focus { sharpen: false, strength, canvas, mode, .. } => blur_effect(&fmt, strength, canvas, mode),
+            Self::Focus { protect: false, strength, canvas, .. } => sharpen_effect(&fmt, strength, canvas),
+            Self::Focus { sharpen, strength, protect, .. } => {
                 let a = alpha_index(&fmt);
+                // Sharpen sharpens alpha too (#12940), measured at 8 bits only: 16- and 32-bit
+                // layers keep their alpha as before.
+                let keep_alpha = if sharpen && fmt.sample != SampleType::U8 { a } else { None };
                 let mut shares = ProtectDetailShares::default();
                 Box::new(move |work, fp| {
                     let r = fp.rect.intersect(&work.rect);
@@ -362,7 +548,7 @@ impl DabTool {
                     let fresh_at = |x: i32, y: i32| fresh[(y - fp.rect.y0) as usize * fp.rect.width() as usize + (x - fp.rect.x0) as usize];
                     let (w, h, n) = (work.width(), work.height(), work.ch);
                     let win = ((r.x0 - work.rect.x0) as usize, (r.y0 - work.rect.y0) as usize, (r.x1 - work.rect.x0) as usize, (r.y1 - work.rect.y0) as usize);
-                    let out = if sharpen { local_sharpen(&work.data, w, h, n, a, win, 1.0, protect) } else { local_blur(&work.data, w, h, n, a, win, sigma) };
+                    let out = local_sharpen(&work.data, w, h, n, a, win, 1.0, protect);
                     let rw = r.width() as usize;
                     // Row-parallel, like the blur itself (#5426).
                     let (wx0, wy0) = (work.rect.x0, work.rect.y0);
@@ -384,7 +570,9 @@ impl DabTool {
                             let i = (x - wx0) as usize * n;
                             let px = &mut line[i..i + n];
                             for c in 0..n {
-                                px[c] += (out[o + c] - px[c]) * k;
+                                if Some(c) != keep_alpha {
+                                    px[c] += (out[o + c] - px[c]) * k;
+                                }
                             }
                         }
                     });
@@ -401,6 +589,156 @@ impl DabTool {
             }
         }
     }
+}
+
+fn blur_mode_pixel(mode: BlendMode, d: [f32; 4], s: [f32; 4], k: f32, hdr: bool, eps: f32) -> [f32; 4] {
+    let (da, sa) = (d[3], s[3]);
+    let oa = da * (1.0 - k) + sa * k;
+    let cb = [d[0], d[1], d[2]];
+    let cs = [s[0], s[1], s[2]];
+    let blended =
+        if da > 0.0 { if hdr { photocraft_color::blend::blend_rgb_hdr(mode, cb, cs) } else { photocraft_color::blend::blend_rgb(mode, cb, cs) } } else { cs };
+    let b: [f32; 3] = std::array::from_fn(|i| blended[i] * da + cs[i] * (1.0 - da));
+    if b.iter().zip(cb).all(|(b, c)| (b - c).abs() <= eps) {
+        return [cb[0], cb[1], cb[2], oa];
+    }
+    let mut out = [0.0; 4];
+    if oa > 0.0 {
+        for i in 0..3 {
+            out[i] = (cb[i] * da * (1.0 - k) + b[i] * sa * k) / oa;
+        }
+    } else {
+        for i in 0..3 {
+            out[i] = cb[i] * (1.0 - k) + cs[i] * k;
+        }
+    }
+    out[3] = oa;
+    out
+}
+
+/// The Blur tool's dab (#12640): each pixel under the tip moves by `strength × tipAlpha` towards
+/// the 3x3 binomial blur of the working copy, read inside `canvas` with the edge pixel repeated
+/// beyond it. Every dab applies in full to the result of the one before, so a drag compounds the
+/// step (four dabs over each point at 25 % spacing) and a click at 50 % does half of 100 %.
+/// Mode (#12642) combines the blurred colour with the pixel as a paint colour would; alpha blurs
+/// as in Normal. Only pixels inside the canvas change.
+fn blur_effect(fmt: &PixelFormat, strength: f32, canvas: Rect, mode: BlendMode) -> DabEffect {
+    let fmt = *fmt;
+    let a = alpha_index(&fmt);
+    Box::new(move |work, fp| {
+        let r = fp.rect.intersect(&work.rect).intersect(&canvas);
+        let read = work.rect.intersect(&canvas);
+        if r.is_empty() || read.is_empty() {
+            return;
+        }
+        let (w, h, n) = (work.width(), work.height(), work.ch);
+        let (wx0, wy0) = (work.rect.x0, work.rect.y0);
+        let local = |q: Rect| ((q.x0 - wx0) as usize, (q.y0 - wy0) as usize, (q.x1 - wx0) as usize, (q.y1 - wy0) as usize);
+        let out = local_blur3x3(&work.data, w, h, n, a, local(r), local(read));
+        let rw = r.width() as usize;
+        if out.len() < rw * r.height() as usize * n {
+            return;
+        }
+        // Row-parallel, like the Sharpen dab.
+        work.data.par_chunks_mut(w * n).enumerate().for_each(|(row, line)| {
+            let y = wy0 + row as i32;
+            if y < r.y0 || y >= r.y1 {
+                return;
+            }
+            for x in r.x0..r.x1 {
+                let k = fp.at(x, y) * strength;
+                if k <= 0.0 {
+                    continue;
+                }
+                let o = ((y - r.y0) as usize * rw + (x - r.x0) as usize) * n;
+                let i = (x - wx0) as usize * n;
+                if let (Some(px), Some(b)) = (line.get_mut(i..i + n), out.get(o..o + n)) {
+                    if mode == BlendMode::Normal {
+                        match a {
+                            // Mixed premultiplied, so a partial step next to transparency doesn't
+                            // show the colour stored under transparent pixels.
+                            Some(a) => photocraft_paint::retouch::mix_premultiplied(px, b, a, k),
+                            None => {
+                                for (p, b) in px.iter_mut().zip(b) {
+                                    *p += (b - *p) * k;
+                                }
+                            }
+                        }
+                        continue;
+                    }
+                    let d = to_rgba(&fmt, px);
+                    let s = to_rgba(&fmt, b);
+                    let eps = if matches!(fmt.mode, ColorMode::Cmyk | ColorMode::Lab | ColorMode::Grayscale | ColorMode::Bitmap | ColorMode::Duotone) {
+                        1e-6
+                    } else {
+                        0.0
+                    };
+                    let c = blur_mode_pixel(mode, d, s, k, fmt.sample == SampleType::F32, eps);
+                    if c[..3] == d[..3] {
+                        if let Some(a) = a {
+                            px[a] = c[3];
+                        }
+                    } else {
+                        let mut enc = [0.0f32; 8];
+                        from_rgba_into(&fmt, c, &mut enc);
+                        px.copy_from_slice(&enc[..n]);
+                    }
+                }
+            }
+        });
+    })
+}
+
+/// The Sharpen tool's dab with Protect Detail off (#12939): each pixel under the tip moves by
+/// `strength × tipAlpha` towards its 3x3 sharpen ([`local_sharpen3x3`], `v + ½ × (v − mean8)`),
+/// read inside `canvas` with the edge pixel repeated beyond it, as Blur's dab does. Every dab
+/// applies in full to the result of the one before, so a click at 50 % does half of 100 % and a
+/// drag builds dab on dab. Colour is clamped to 0..1 after this mix except in 32-bit documents,
+/// and alpha is sharpened at 8 bits only and clamped the same way (#12940). Only pixels inside the
+/// canvas change.
+fn sharpen_effect(fmt: &PixelFormat, strength: f32, canvas: Rect) -> DabEffect {
+    let a = alpha_index(fmt);
+    // 16- and 32-bit layers keep their alpha (#12940 measured 8 bits only).
+    let keep_alpha = if fmt.sample != SampleType::U8 { a } else { None };
+    let clamp = fmt.sample != SampleType::F32;
+    Box::new(move |work, fp| {
+        let r = fp.rect.intersect(&work.rect).intersect(&canvas);
+        let read = work.rect.intersect(&canvas);
+        if r.is_empty() || read.is_empty() {
+            return;
+        }
+        let (w, h, n) = (work.width(), work.height(), work.ch);
+        let (wx0, wy0) = (work.rect.x0, work.rect.y0);
+        let local = |q: Rect| ((q.x0 - wx0) as usize, (q.y0 - wy0) as usize, (q.x1 - wx0) as usize, (q.y1 - wy0) as usize);
+        let out = local_sharpen3x3(&work.data, w, h, n, a, local(r), local(read));
+        let rw = r.width() as usize;
+        if out.len() < rw * r.height() as usize * n {
+            return;
+        }
+        work.data.par_chunks_mut(w * n).enumerate().for_each(|(row, line)| {
+            let y = wy0 + row as i32;
+            if y < r.y0 || y >= r.y1 {
+                return;
+            }
+            for x in r.x0..r.x1 {
+                let k = fp.at(x, y) * strength;
+                if k <= 0.0 {
+                    continue;
+                }
+                let o = ((y - r.y0) as usize * rw + (x - r.x0) as usize) * n;
+                let i = (x - wx0) as usize * n;
+                if let (Some(px), Some(s)) = (line.get_mut(i..i + n), out.get(o..o + n)) {
+                    for (c, (p, s)) in px.iter_mut().zip(s).enumerate() {
+                        if Some(c) == keep_alpha {
+                            continue;
+                        }
+                        let v = *p + (s - *p) * k;
+                        *p = if clamp { v.clamp(0.0, 1.0) } else { v };
+                    }
+                }
+            }
+        });
+    })
 }
 
 /// The reference application refuses a Dodge, Burn, Sponge, Blur, Sharpen or Smudge stroke in
@@ -583,6 +921,10 @@ pub struct LiveDab {
     /// The document and revision the stroke started on, for strokes started from the session's
     /// active document ([`Self::with_effect`]); `None` for strokes on a prepared copy.
     base: Option<(photocraft_doc::DocId, u64)>,
+    /// Whether each footprint is built with the dab's modulation map
+    /// ([`photocraft_paint::retouch::Footprint::mods`], #13160) — only Color Replacement with
+    /// Anti-alias off reads it; the second rasterising pass is not paid by the other tools.
+    footprint_mods: bool,
     /// Every point rendered so far, in order.
     points: Vec<StrokePoint>,
     /// The stroke keeps laying dabs while the pointer is held still (Dodge with Airbrush on,
@@ -598,6 +940,9 @@ impl LiveDab {
         if sample_all_layers(p) {
             return Err(bad(cmd, "Sample All Layers strokes aren't previewed live"));
         }
+        // The stroke's target when the params name none: the tool is chosen by it, as in the command.
+        let captured = crate::channel_cmds::inject_target(s, cmd, p.clone());
+        let p = &captured;
         let airbrush = airbrush_build_up(cmd, &s.tools.brush);
         let (stroke, id) = parse_brush_timed(s, p, cmd, airbrush)?;
         let (tool, _) = DabTool::parse(s, cmd, p, &stroke)?;
@@ -701,6 +1046,7 @@ impl LiveDab {
             tail: Rect::EMPTY,
             tool: None,
             base: None,
+            footprint_mods: false,
             points: Vec::new(),
             airbrush: airbrush_build_up(cmd, &stroke.brush),
         };
@@ -721,6 +1067,14 @@ impl LiveDab {
     /// because points pushed before it were already mixed back with the lock.
     pub(crate) fn unlocked(mut self) -> Self {
         self.lock = false;
+        self
+    }
+
+    /// Build each footprint of this stroke with the dab's modulation map (see
+    /// [`photocraft_paint::retouch::Footprint::mods`], #13160). Call it before pushing any points:
+    /// the flag decides how the footprints are rasterised, per dab.
+    pub(crate) fn with_footprint_mods(mut self) -> Self {
+        self.footprint_mods = true;
         self
     }
 
@@ -751,7 +1105,8 @@ impl LiveDab {
                 continue;
             }
             let mut region = self.work.read(&self.pre_surf, self.neighborhood.read_rect(r, d));
-            (self.effect)(&mut region, &ctx.footprint(d, self.done.saturating_add(k)));
+            let fp = if self.footprint_mods { ctx.footprint_with_mods(d, self.done.saturating_add(k)) } else { ctx.footprint(d, self.done.saturating_add(k)) };
+            (self.effect)(&mut region, &fp);
             self.work.write(&self.pre_surf, &region.crop(r));
             dmg = dmg.union(&r);
         }
@@ -788,10 +1143,10 @@ impl LiveDab {
         // takes these pixels matches the stroke it re-paints (#12682).
         let pts: Vec<_> = pts
             .iter()
-            .map(|q| {
-                let mut sp = StrokePoint::new(q.x, q.y, q.pressure);
-                sp.time = if self.airbrush { q.time } else { 0.0 };
-                sp
+            .map(|q| StrokePoint {
+                pressure_present: q.pressure_present,
+                time: if self.airbrush { q.time } else { 0.0 },
+                ..StrokePoint::new(q.x, q.y, q.pressure)
             })
             .collect();
         self.points.extend_from_slice(&pts);
@@ -808,7 +1163,12 @@ impl LiveDab {
             if !r.is_empty() {
                 let mut region = self.work.read(&self.pre_surf, r.inflate(self.neighborhood.halo()));
                 for (k, d) in ds.iter().enumerate() {
-                    (self.effect)(&mut region, &ctx.footprint(d, self.done.saturating_add(k)));
+                    let fp = if self.footprint_mods {
+                        ctx.footprint_with_mods(d, self.done.saturating_add(k))
+                    } else {
+                        ctx.footprint(d, self.done.saturating_add(k))
+                    };
+                    (self.effect)(&mut region, &fp);
                 }
                 tail = Some((r, region.crop(r)));
             }
@@ -898,3 +1258,47 @@ mod smudge_refuses_indexed_tests;
 #[cfg(test)]
 #[path = "smudge_mode_tests.rs"]
 mod smudge_mode_tests;
+
+#[cfg(test)]
+#[path = "sharpen_alpha_tests.rs"]
+mod sharpen_alpha_tests;
+
+#[cfg(test)]
+#[path = "burn_grayscale_tests.rs"]
+mod burn_grayscale_tests;
+
+#[cfg(test)]
+#[path = "sponge_grayscale_tests.rs"]
+mod sponge_grayscale_tests;
+
+#[cfg(test)]
+#[path = "sponge_32bit_lab_tests.rs"]
+mod sponge_32bit_lab_tests;
+
+#[cfg(test)]
+#[path = "dodge_grayscale_tests.rs"]
+mod dodge_grayscale_tests;
+
+#[cfg(test)]
+#[path = "dodge_32bit_linear_tests.rs"]
+mod dodge_32bit_linear_tests;
+
+#[cfg(test)]
+#[path = "burn_32bit_linear_tests.rs"]
+mod burn_32bit_linear_tests;
+
+#[cfg(test)]
+#[path = "blur_dab_kernel_tests.rs"]
+mod blur_dab_kernel_tests;
+
+#[cfg(test)]
+#[path = "blur_mode_tests.rs"]
+mod blur_mode_tests;
+
+#[cfg(test)]
+#[path = "sharpen_dab_kernel_tests.rs"]
+mod sharpen_dab_kernel_tests;
+
+#[cfg(test)]
+#[path = "blur_32bit_linear_tests.rs"]
+mod blur_32bit_linear_tests;
