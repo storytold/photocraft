@@ -1019,6 +1019,16 @@ fn invoke_view_command(app: &mut PhotocraftApp, ctx: &egui::Context, id: &str, p
         "edit.assignProfile" if params.as_object().is_none_or(|object| object.is_empty()) && crate::dialogs::assign_profile_layers_alert::asks(app) => {
             Some(Ok(dialog_reply(crate::dialogs::assign_profile_layers_alert::open(app))))
         }
+        // Convert to Layers on a smart object with smart filters asks whether to keep them (#18469).
+        "layer.smartObjects.convertToLayers" if params.as_object().is_none_or(|object| object.is_empty()) => {
+            use crate::dialogs::convert_layers_filters_prompt::{Before, before};
+            before(app).map(|r| {
+                r.map(|b| match b {
+                    Before::Asked(id) => dialog_reply(id),
+                    Before::Ran(reply) => reply,
+                })
+            })
+        }
         fl if crate::filter_dialog::has_dialog(fl) && params.as_object().is_none_or(|object| object.is_empty()) => {
             Some(crate::filter_dialog::open(app, fl).map(dialog_reply))
         }
