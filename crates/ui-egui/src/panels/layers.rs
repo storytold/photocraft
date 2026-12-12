@@ -83,7 +83,9 @@ pub(super) fn layers(app: &mut PhotocraftApp, ui: &mut egui::Ui) {
     // all strokes answers them (#12545). `panel`'s version in `region_versions` holds this state,
     // or the memoized body would replay the other look.
     let waiting = crate::retouch_ui::bar::strokes_wait(app);
-    let out = with_env(ui, |set| set.enabled = Some(!waiting), |ui| panel.show(ui));
+    // The scope only stands while strokes wait: a child scope renames the rows' widget ids, and a press that commits a
+    // pending crop (#17660) lands on rows whose ids the pass before it (the crop's own rows) did not have to match.
+    let out = if waiting { with_env(ui, |set| set.enabled = Some(false), |ui| panel.show(ui)) } else { panel.show(ui) };
     // A press in the panel marks the key focus it gives the rows as a click's; the mark lasts while the rows keep the
     // focus, and goes once they lose it with the pointer at rest (Tab elsewhere, a click on another panel).
     let panel = ui.max_rect();
