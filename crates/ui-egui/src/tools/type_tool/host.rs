@@ -134,6 +134,13 @@ fn next_word_start(text: &str, offset: usize) -> Option<usize> {
     Some(offset + suffix.chars().count() + 1)
 }
 
+/// Whether this line contains a complete nonempty paragraph, including in clipped or wrapped text.
+fn whole_paragraph_line(text: &str, range: &Range<usize>) -> bool {
+    !range.is_empty()
+        && (range.start == 0 || matches!(text.as_bytes().get(range.start - 1), Some(b'\r' | b'\n')))
+        && matches!(text.as_bytes().get(range.end), None | Some(b'\r' | b'\n'))
+}
+
 impl TabKeys for LayerHost<'_> {
     fn tab(&mut self, _: TextSelection, _: bool) -> Option<TextSelection> {
         // Use the editor's default text actions: Tab inserts a character and Shift+Tab does nothing.
@@ -330,6 +337,32 @@ impl TextEditorHost for LayerHost<'_> {
         next_word_start(self.text(), offset)
     }
 
+    fn paragraph_caret_stop(&mut self, offset: usize, forward: bool, extend: bool) -> Option<usize> {
+        if extend || self.vertical() || self.app.ctx().os() == egui::os::OperatingSystem::Mac {
+            return None;
+        }
+        let (layout, _, text) = layout(self.app, self.layer)?;
+        let byte = byte_of(&text, offset);
+        let index = photocraft_text::line_index(&layout, byte);
+        let current = layout.lines.get(index)?;
+        if byte < current.range.start || byte > current.range.end || !whole_paragraph_line(&text, &current.range) {
+            return None;
+        }
+        let target = if forward {
+            let next = layout.lines.get(index + 1)?;
+            if next.paragraph != current.paragraph + 1 || !whole_paragraph_line(&text, &next.range) {
+                return None;
+            }
+            next.range.start
+        } else {
+            if byte == current.range.start {
+                return None;
+            }
+            current.range.start
+        };
+        Some(chars_before(&text, target))
+    }
+
     fn style_key(&mut self, key: StyleKey, selection: TextSelection) -> bool {
         // The formatting functions read their range from the session's selection.
         if let Some(ed) = self.app.ui.text_edit.as_mut() {
@@ -373,3 +406,7 @@ mod leading_baseline_step_tests;
 #[cfg(all(test, not(target_os = "macos")))]
 #[path = "ctrl_right_word_tests.rs"]
 mod ctrl_right_word_tests;
+
+#[cfg(all(test, not(target_os = "macos")))]
+#[path = "ctrl_up_down_paragraph_tests.rs"]
+mod ctrl_up_down_paragraph_tests;
