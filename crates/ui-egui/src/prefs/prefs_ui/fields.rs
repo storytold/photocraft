@@ -246,6 +246,7 @@ pub(super) fn rules(ctx: &egui::Context) -> Vec<SettingRule> {
     tweak(&mut rules, "type.favoriteFonts", |r| r.keep_on_reset());
 
     // JPEG, PNG and WebP have independent settings; unrelated format controls stay out of view.
+    tweak(&mut rules, "export.pngSmallerFile", |r| r.shown_when("export.quickExportFormat", "png"));
     tweak(&mut rules, "export.jpegQuality", |r| r.shown_when("export.quickExportFormat", "jpg"));
     tweak(&mut rules, "export.pngTransparency", |r| r.shown_when("export.quickExportFormat", "png"));
     tweak(&mut rules, "export.webpLossless", |r| r.shown_when("export.quickExportFormat", "webp"));
@@ -256,6 +257,7 @@ pub(super) fn rules(ctx: &egui::Context) -> Vec<SettingRule> {
     // last folder is not a control. Settings added later come after the groups.
     for (key, group) in [
         ("quickExportFormat", "Quick Export Format"),
+        ("pngSmallerFile", "Quick Export Format"),
         ("jpegQuality", "Quick Export Format"),
         ("pngTransparency", "Quick Export Format"),
         ("webpLossless", "Quick Export Format"),
@@ -318,6 +320,8 @@ fn label_override(key: &str) -> Option<&'static str> {
         "columnWidth" => "Column width",
         // Export › Quick Export Color Space, as the reference application writes it (#13783).
         "convertToSrgb" => "Convert to sRGB",
+        // Export › PNG's option, as the reference application labels it (#13785).
+        "pngSmallerFile" => "Smaller File (8-bit)",
         // These controls appear only for WebP, so they reuse the translated labels.
         "webpLossless" => "Lossless",
         "webpQuality" => "Quality",
@@ -356,6 +360,8 @@ pub(super) fn choice_label(v: &str) -> String {
         "jpg" => "JPG".into(),
         "gif" => "GIF".into(),
         "webp" => "WebP".into(),
+        // Export › Quick Export Metadata's choice, as the reference application names it (#13788).
+        "copyright" => "Copyright and Contact Info".into(),
         "cm" => "Centimeters".into(),
         "mm" => "Millimeters".into(),
         "75" | "80" | "85" | "90" | "95" | "100" | "105" | "110" | "115" | "120" | "125" | "150" | "175" | "200" | "250" | "300" => format!("{v}%"),
