@@ -2117,7 +2117,37 @@ fn linked_mask_target_transforms_the_layer() {
     let ctx = app.ctx().clone();
     begin(&mut app, &ctx).unwrap();
     assert_eq!(open(&app).target, None);
-    assert_eq!(rect_of(open(&app)), [8.0, 8.0, 24.0, 24.0]);
+    // The box frames what the mask shows, not the hidden left half of the square (#12724).
+    assert_eq!(rect_of(open(&app)), [16.0, 8.0, 24.0, 24.0]);
+    // Moved 10 px right, the hidden pixels go along with the shown ones.
+    set_quad(&mut app, [[26.0, 8.0], [34.0, 8.0], [34.0, 24.0], [26.0, 24.0]]);
+    commit(&mut app);
+    let st = app.session.active().unwrap();
+    let pixels = st.doc.layer(st.active_layer.unwrap()).unwrap().surface().unwrap().content_bounds();
+    assert_eq!(pixels, photocraft_geom::Rect::new(18, 8, 34, 24), "the whole square moved");
+}
+
+/// Warp moves only what its frame holds, so over a layer its mask partly hides it frames all of
+/// the pixels, not just the shown part the Free Transform box frames (#12724).
+#[test]
+fn warp_over_a_masked_layer_takes_its_hidden_pixels_along() {
+    let mut app = masked_app(true);
+    let ctx = app.ctx().clone();
+    begin_warp(&mut app, &ctx).unwrap();
+    let w = open(&app).session.warp().unwrap().warp.clone();
+    assert_eq!(w.bounds, [8.0, 8.0, 24.0, 24.0], "Edit > Transform > Warp frames the whole square");
+    cancel(&mut app);
+
+    // A box moved 10 px right, then switched into Warp: the hidden half goes along.
+    begin(&mut app, &ctx).unwrap();
+    set_quad(&mut app, [[26.0, 8.0], [34.0, 8.0], [34.0, 24.0], [26.0, 24.0]]);
+    enter_warp(&mut app, &ctx);
+    assert!(open(&app).session.warp().is_some(), "Warp mode");
+    commit(&mut app);
+    assert!(!app.ui.status_error, "{}", app.ui.status);
+    let st = app.session.active().unwrap();
+    let pixels = st.doc.layer(st.active_layer.unwrap()).unwrap().surface().unwrap().content_bounds();
+    assert_eq!(pixels, photocraft_geom::Rect::new(18, 8, 34, 24), "the whole square moved");
 }
 
 /// ⌘T with Path Selection and a path transforms the path, not the layer's pixels, as one

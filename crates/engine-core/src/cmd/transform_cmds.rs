@@ -68,8 +68,30 @@ pub fn transform_bounds(doc: &Document, layer: &Layer) -> Rect {
 /// the box and the marching ants are one rectangle, however little of the selection the layer
 /// fills. Empty, like [`transform_bounds`], when the selection holds none of the layer.
 pub fn transform_frame(doc: &Document, layer: &Layer) -> Rect {
-    let b = transform_bounds(doc, layer);
+    let b = shown_through_mask(layer, transform_bounds(doc, layer));
     if moves_whole(layer) { b } else { framed_by_selection(doc, b) }
+}
+
+/// `bounds` cut to where the layer's own mask shows it, so the box frames what is visible rather
+/// than the pixels the mask hides (#12724). Only a linked mask, which moves with what it masks,
+/// and only an enabled one at full density (below it the hidden pixels show through). A smart
+/// object's box stays its placed bounds and a frame's its geometry. Unchanged when the mask hides
+/// all of `bounds`, so the layer still gets a box.
+fn shown_through_mask(layer: &Layer, bounds: Rect) -> Rect {
+    if layer.frame.is_some() || matches!(layer.content, LayerContent::Smart(_)) || bounds.is_empty() {
+        return bounds;
+    }
+    let Some(m) = layer.mask.as_ref().filter(|m| m.enabled && m.linked && m.density >= 1.0) else { return bounds };
+    // A feathered mask shows its layer up to the blur's reach past its painted pixels.
+    let sigma = photocraft_vector::feather::feather_sigma(m.feather);
+    let grow = |r: Rect| if sigma > 0.0 { photocraft_vector::feather::grow(r, sigma) } else { r };
+    match photocraft_compose::bounds::nonzero_bounds(&m.surface, grow(bounds)) {
+        Some(shown) => match grow(shown).intersect(&bounds) {
+            r if r.is_empty() => bounds,
+            r => r,
+        },
+        None => bounds,
+    }
 }
 
 /// `bounds` (what a selection left of a transform's content), or the selection's own bounds.
