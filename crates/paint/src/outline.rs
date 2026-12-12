@@ -50,6 +50,44 @@ pub fn tip_outline(b: &BrushSettings, full: bool) -> Option<Vec<Vec<[f32; 2]>>> 
     }
 }
 
+/// Translation from the legacy source-index contour to the renderer's supported nominal hotspot,
+/// in radius units. Only mixed-parity binary, static tips on U8/U16 native/enlarged paint paths
+/// need a change: even/even contours already carry the same half-texel registration. None keeps
+/// the legacy outline, including dynamic/retouch/downscaled and other unmeasured paths.
+/// The caller caches this with the outline; a cache miss can classify the source once, but never
+/// prepares a full mip pyramid merely to display a cursor.
+pub fn sampled_cursor_offset(b: &BrushSettings, format: Option<photocraft_color::PixelFormat>) -> Option<[f32; 2]> {
+    let t = b.tip.bitmap()?;
+    if !t.is_valid() || t.width % 2 == t.height % 2 || !b.size.is_finite() || b.size <= 0.0 {
+        return None;
+    }
+    let pixel_hotspot = format.is_some_and(|f| matches!(f.sample, photocraft_color::SampleType::U8 | photocraft_color::SampleType::U16));
+    if !pixel_hotspot {
+        return None;
+    }
+    let b = b.bounded_for_render();
+    let mut d = crate::Dab::round(photocraft_geom::Point::new(0.0, 0.0), b.size / 2.0, 1.0);
+    d.angle = b.angle.to_radians();
+    d.roundness = b.roundness.clamp(0.01, 1.0);
+    d.flip_x = b.flip_x;
+    d.flip_y = b.flip_y;
+    // Check inexpensive eligibility before classifying source pixels. This preserves the other
+    // paths without a scan, and reuses an existing mip classification when one is already cached.
+    if !crate::render::sampled_pixel_hotspot_applies(&b, true, Some((t.width as usize, t.height as usize)), &d, false, pixel_hotspot) {
+        return None;
+    }
+    let binary = crate::mip_cache::cached_tip_binary(t).unwrap_or_else(|| t.data.iter().all(|value| *value == 0 || *value == u16::MAX));
+    if !binary {
+        return None;
+    }
+    let (w, h) = (t.width as f32, t.height as f32);
+    let (hx, hy) = crate::render::sampled_pixel_hotspot(w, h);
+    // trace() uses texel INDEX centres. Convert them to the sampler's EDGE-space before
+    // subtracting its exact hotspot; do not shift the already-correct even axis a second time.
+    let scale = 2.0 / w.max(h);
+    Some([(w * 0.5 + 0.5 - hx) * scale, (h * 0.5 + 0.5 - hy) * scale])
+}
+
 /// Trace the contour(s) above `thr` (resampled ~2x, capped at 160 px a side) and map them with
 /// the same tip transform as `render::BrushContext::rasterize`.
 fn trace(t: &GrayTile, thr: f32, xf: (f32, f32, f32, f32, f32)) -> Option<Vec<Vec<[f32; 2]>>> {
