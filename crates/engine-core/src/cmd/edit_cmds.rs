@@ -50,7 +50,7 @@ fn scratch_doc(doc: &Document) -> Document {
 
 /// Scope linked records to the copied layer tree: a PSD block can also hold files belonging
 /// to unselected or hidden layers, which must not follow this copy into a native save.
-fn copy_linked_sources(source: &Document, copies: &mut Document) -> Result<()> {
+pub(crate) fn copy_linked_sources(source: &Document, copies: &mut Document) -> Result<()> {
     fn collect<'a>(layers: &'a [Layer], depth: usize, paths: &mut std::collections::HashSet<&'a str>) -> Result<()> {
         if depth > photocraft_doc::MAX_GROUP_DEPTH {
             return Err(EngineError::Other("can't copy linked smart objects from layers nested too deeply".into()));
@@ -78,7 +78,7 @@ fn copy_linked_sources(source: &Document, copies: &mut Document) -> Result<()> {
             continue;
         }
         let selected = photocraft_io::linked::select_items(data, &|uuid, _| paths.contains(uuid))
-            .map_err(|e| EngineError::Other(format!("Could not copy smart-object contents: {e}; the clipboard was not changed")))?;
+            .map_err(|e| EngineError::Other(format!("Could not copy smart-object contents: {e}")))?;
         let selected = selected.map(std::sync::Arc::new).unwrap_or_else(|| data.clone());
         if !selected.is_empty() {
             copies.metadata.psd_global_blocks.try_reserve(1).map_err(|_| EngineError::Other("not enough memory to copy smart-object source records".into()))?;
@@ -732,6 +732,29 @@ fn paste(s: &mut Session, p: &Value, in_place: bool) -> Result<Value> {
     Ok(json!({"layer": id.0, "offset": [dx, dy]}))
 }
 
+/// The `lnk` records of `copies` that `dest` doesn't hold yet: what landing copied smart objects
+/// there must add so the ones naming a PSD-embedded linked file keep their contents (#3584, #16933).
+pub(crate) fn linked_to_land(dest: &Document, copies: &Document, verb: &str) -> Result<Vec<photocraft_doc::PsdGlobalBlock>> {
+    let mut linked = Vec::new();
+    for (signature, key, data) in copies.metadata.psd_global_blocks.iter().filter(|(_, k, _)| matches!(k, b"lnk2" | b"lnk3" | b"lnkD" | b"lnkE")) {
+        if dest.metadata.psd_global_blocks.iter().any(|(_, dk, dd)| dk == key && std::sync::Arc::ptr_eq(dd, data)) {
+            continue;
+        }
+        // The clipboard may contain a subset of a destination block. Compare complete records,
+        // so copying one layer in the same document does not duplicate large embedded files.
+        let missing = photocraft_io::linked::select_items(data, &|_, raw| {
+            !dest.metadata.psd_global_blocks.iter().any(|(_, dk, dd)| dk == key && photocraft_io::linked::contains_item(dd, raw))
+        })
+        .map_err(|e| EngineError::Other(format!("Could not {verb} smart-object contents: {e}; the document was not changed")))?;
+        let missing = missing.map(std::sync::Arc::new).unwrap_or_else(|| data.clone());
+        if !missing.is_empty() {
+            linked.try_reserve(1).map_err(|_| EngineError::Other(format!("not enough memory to {verb} smart-object source records")))?;
+            linked.push((*signature, *key, missing));
+        }
+    }
+    Ok(linked)
+}
+
 /// Paste of a whole copied layer ([`whole_layer`]): fresh copies (a group's children too),
 /// converted to the document's colour, moved as the pixels would be, above the active layer. A pasted smart object gets its
 /// own contents, independent of the copied one (as across documents). Moved onto `board` (see
@@ -746,23 +769,7 @@ fn paste_layers(s: &mut Session, layers: &Document, dx: i32, dy: i32, board: Opt
     crate::layer_copy_cmds::translate_copies(&mut copies, &d.doc, dx, dy);
     let patterns: Vec<_> = copies.patterns.iter().filter(|pat| !d.doc.patterns.iter().any(|q| q.id == pat.id)).cloned().collect();
     // A copied smart object may name a PSD-embedded linked file; land its `lnk` block too (#3584).
-    let mut linked = Vec::new();
-    for (signature, key, data) in copies.metadata.psd_global_blocks.iter().filter(|(_, k, _)| matches!(k, b"lnk2" | b"lnk3" | b"lnkD" | b"lnkE")) {
-        if d.doc.metadata.psd_global_blocks.iter().any(|(_, dk, dd)| dk == key && std::sync::Arc::ptr_eq(dd, data)) {
-            continue;
-        }
-        // The clipboard may contain a subset of a destination block. Compare complete records,
-        // so copying one layer in the same document does not duplicate large embedded files.
-        let missing = photocraft_io::linked::select_items(data, &|_, raw| {
-            !d.doc.metadata.psd_global_blocks.iter().any(|(_, dk, dd)| dk == key && photocraft_io::linked::contains_item(dd, raw))
-        })
-        .map_err(|e| EngineError::Other(format!("Could not paste smart-object contents: {e}; the document was not changed")))?;
-        let missing = missing.map(std::sync::Arc::new).unwrap_or_else(|| data.clone());
-        if !missing.is_empty() {
-            linked.try_reserve(1).map_err(|_| EngineError::Other("not enough memory to paste smart-object source records".into()))?;
-            linked.push((*signature, *key, missing));
-        }
-    }
+    let linked = linked_to_land(&d.doc, &copies, "paste")?;
     let styles = std::mem::take(&mut copies.text_styles);
     let (id, pasted) = s.edit("Paste", |doc, active| {
         doc.patterns.extend(patterns);
@@ -1157,9 +1164,7 @@ fn can_transform_again(s: &Session) -> std::result::Result<(), String> {
         && (h.0[6].abs() >= 1e-12 || h.0[7].abs() >= 1e-12)
         && s.active().is_some_and(|st| {
             let selected = crate::transform_cmds::selection_targets(st);
-            crate::transform_cmds::box_targets(&st.doc, &selected)
-                .into_iter()
-                .any(|id| st.doc.layer(id).is_some_and(|layer| matches!(layer.content, LayerContent::Text(_))))
+            crate::transform_cmds::box_targets(&st.doc, &selected).into_iter().any(|id| st.doc.layer(id).is_some_and(crate::transform_cmds::holds_type))
         })
     {
         return Err("Distort and Perspective need rasterized type (Type › Rasterize Type Layer)".into());
