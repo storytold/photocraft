@@ -99,3 +99,25 @@ fn a_changed_pixel_layer_box_leaves_the_fields_enabled() {
     let now = fields(&h);
     assert!(now.iter().all(|f| f.1), "a pixel layer's fields stay enabled: {now:?}");
 }
+
+/// The panel's memoized body runs again when a drag on the box ends: the drag changes the box without a command or a
+/// new document revision. A running drag leaves the version as it was.
+#[test]
+fn the_properties_version_follows_a_finished_drag_on_the_type_box() {
+    let mut h = harness(true);
+    open_box(&mut h);
+    let version = |h: &H| crate::panels::region_versions::panel(h.state(), "properties");
+    let open = version(&h);
+    let t = h.state_mut().ui.transform.as_mut().unwrap();
+    let before: BoxState = *t.session.state();
+    let after = before.scaled_about_pivot(1.5, 1.5);
+    let id = GestureId::new(9_002);
+    t.session.apply(TransformEdit::Box(EditEvent::begin(id, Mixed::Same(before), "Scale".into(), None)), 0.0);
+    t.session.apply(TransformEdit::Box(EditEvent::update(id, after)), 0.0);
+    h.run_steps(4);
+    assert_eq!(version(&h), open, "a running drag keeps the version");
+    let t = h.state_mut().ui.transform.as_mut().unwrap();
+    t.session.apply(TransformEdit::Box(EditEvent::commit(id, Mixed::Same(before), after)), 0.0);
+    h.run_steps(4);
+    assert_ne!(version(&h), open, "the finished drag changes what the Transform section shows");
+}

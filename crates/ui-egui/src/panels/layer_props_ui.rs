@@ -243,6 +243,15 @@ fn changed_type_box(app: &PhotocraftApp, layer: &Layer) -> Option<[f64; 4]> {
     Some([lo(xs), lo(ys), hi(xs), hi(ys)])
 }
 
+/// [`changed_type_box`] of the active layer, for the Properties panel's version: releasing a drag on the box changes
+/// what the Transform section shows without running a command or changing the document. A running drag leaves it as it
+/// was.
+pub(crate) fn changed_type_box_key(app: &PhotocraftApp) -> Option<[u64; 4]> {
+    let st = app.session.active()?;
+    let layer = st.doc.layer(st.active_layer?)?;
+    changed_type_box(app, layer).map(|bb| bb.map(f64::to_bits))
+}
+
 /// Properties body for a non-adjustment layer: Transform, Align and Distribute, the kind's own
 /// sections (Character/Paragraph/Type Options for type, Appearance/Shape for shapes), then Quick
 /// Actions, all with the same collapsible headers (#155). `components`: the Transform of selected path components is

@@ -234,6 +234,8 @@ pub(crate) fn panel(app: &PhotocraftApp, id: &str) -> u64 {
                 text_target(app),
                 crate::type_tool::families_key(),
                 app.session.active_job().is_some(),
+                // A type layer's changed Free Transform box greys the Transform fields and shows its bounds (#20037).
+                crate::layer_props_ui::changed_type_box_key(app),
             ),
         ),
         // Brush Settings' Transfer section follows the tool, and its Texture section picks from the library's patterns.
