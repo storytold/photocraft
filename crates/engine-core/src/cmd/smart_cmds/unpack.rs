@@ -113,7 +113,7 @@ fn place(s: &Session, doc: &Document, sm: &SmartObject, layers: &mut [Layer], ca
     }
     for l in layers {
         released(l, |l| crate::transform_cmds::transform_layer_in_canvas(l, &h, affine, Interp::Bicubic, canvas))?;
-        crate::transform_cmds::refresh_text(doc, l);
+        crate::transform_cmds::refresh_transformed_content(doc, l, affine);
     }
     Ok(())
 }

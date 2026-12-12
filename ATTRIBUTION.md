@@ -104,7 +104,7 @@ next to the files:
 | Path (fetched) | Title | Author | Source | License |
 |---|---|---|---|---|
 | `corpus/photoshop/` (258 PSDs) | Photoshop oracle corpus: smart filters, layer-style effects, type, adjustments in every mode and depth | PhotoCraft contributors (authored with Adobe Photoshop 2026 by a script) | [https://github.com/storytold/photocraft-corpus](https://github.com/storytold/photocraft-corpus) (`photoshop/`, with its generator and README) | MIT OR Apache-2.0 |
-| `corpus/gimp/` (28 files, 251 KB) | GIMP XCF oracles: 40×30 procedural layers written by GIMP 3.2.6 through the corpus generator `tools/gimp-xcf/xcf_fixtures.py`, each with GIMP's merged rendering as a PNG | PhotoCraft contributors (authored with GIMP 3.2.6 by a script) | [https://github.com/storytold/photocraft-corpus](https://github.com/storytold/photocraft-corpus) (`gimp/`, with its generator and README) | MIT OR Apache-2.0 |
+| `corpus/gimp/` (112 files, 955,195 bytes) | Independent XCF source oracles: 54 XCFs, 55 PNG previews/resources and three gzip/bzip2/XZ wrappers; procedural pixels, text, paths, effects, graphs and historical precision samples, with generators and recorded source facts in `tools/gimp-xcf/` | PhotoCraft contributors (authored with the recorded GIMP versions; provenance accompanies each fixture family) | [https://github.com/storytold/photocraft-corpus](https://github.com/storytold/photocraft-corpus) (`gimp/`, with its generator, provenance and README) | MIT OR Apache-2.0 |
 | `corpus/psd-tools/` (309 files) | psd-tools test set | Kota Yamaguchi and contributors | [psd-tools `tests/psd_files`](https://github.com/psd-tools/psd-tools/tree/main/tests/psd_files) | MIT, Copyright (c) 2019 Kota Yamaguchi |
 | `corpus/psd/` (170 files) | Small selection of the psd-tools and ag-psd test files | Kota Yamaguchi; Agamnentzar | psd-tools (above) and [ag-psd `test/`](https://github.com/Agamnentzar/ag-psd/tree/master/test) | MIT (both) |
 | `corpus/heif/` (9 files, 0.1 MB) | HEIC/HEIF test files: `heic-rs/` checkerboards, RGB strips and a grid-tiled photo with EXIF and XMP (synthetic pixels encoded by macOS `sips`, each `.ref.png` Apple's decode); `pillow-heif/` the 10-bit RGBA `RGBA_10__29x100.heif` and its source `RGBA_16__29x100.png` | Thomas Braun (heic-rs); Pillow-Heif contributors | [heic-rs `tests/fixtures`](https://github.com/tbraun96/heic-rs/tree/main/tests/fixtures), [pillow-heif `tests/images`](https://github.com/bigcat88/pillow_heif/tree/master/tests/images) | MIT OR Apache-2.0 (heic-rs); BSD-3-Clause (pillow-heif) |
@@ -120,6 +120,8 @@ Files copied into `corpus/` by hand (tiff, exr, raw) must be MIT, BSD or CC0.
 
 | Path | Title | Author | Source | License |
 |---|---|---|---|---|
+| `crates/io/src/xcf/report/text.rs` | XCF text evidence with duplicate and oversized records | PhotoCraft contributors | Generated in memory from original RGBA samples and opaque byte strings with the [XCF test writer](crates/io/src/xcf/tests.rs), using the published [XCF specification](https://developer.gimp.org/core/standards/xcf/) and [parasite registry](https://developer.gimp.org/core/specifications/parasites/) | MIT OR Apache-2.0 |
+| `crates/io/src/xcf/tests.rs`, `crates/io/src/xcf/tests/streamed_raster.rs` | XCF coverage, perceptual float and empty-level cases | PhotoCraft contributors | Generated in memory by the test writers from original color and coverage samples, with the version 12 perceptual header documented in [craft-xcf's fixture provenance](https://github.com/storytold/craft-libs/blob/be34168ef1bca7582d9bbc4e9161b4a77534ba8a/crates/xcf/PROVENANCE.md) | MIT OR Apache-2.0 |
 | `crates/engine/tests/fixtures/atn/v12-commands.atn` | Independently encoded ATN version-12 parser fixture (Gaussian Blur, Levels, Select All, Make Layer; 404 bytes, sha256 `451958b686da9aab45e65ae902c86333b7149d72021c21904e3aae8e39eb77cb`), copied from the PSD crate's fixtures, which now live in craft-libs' `craft-psd` | PhotoCraft contributors (@yoriswind) | Original synthetic test data | MIT OR Apache-2.0 |
 
 ## Embedded-vector editor source
@@ -153,3 +155,10 @@ longer used or shipped.
 Mac Nightly metadata tests (`packaging/macos/nightly_plist_tests.py`) generate plist dictionaries and owned sentinel bytes from this repository's app-owned Info.plist template. They use no native binaries, signing credentials, external products or archives; @skylartaylor.
 
 Windows nightly signing-policy tests generate dummy environment values, signature-status objects and owned sentinel bytes. They never contain signing material or invoke a compiler, signing tool or network; @skylartaylor.
+
+## XCF reader dependency notices
+
+| Dependency | Author | Source | Licence |
+|---|---|---|---|
+| `craft-xcf` dependency `crabz2` 0.7.0 (unmodified) | John Murray | [crates.io release](https://crates.io/crates/crabz2/0.7.0), [upstream](https://github.com/jwmurray/crabz2); package `LICENSE-MIT` checked | MIT; copyright notice in `NOTICE`, terms in `LICENSE-MIT` |
+| `craft-xcf` dependency `lzma-rust2` 0.23.0 (unmodified) | lzma-rust2 contributors | [crates.io release](https://crates.io/crates/lzma-rust2/0.23.0), [upstream](https://github.com/hasenbanck/lzma-rust2); package `LICENSE` checked | Apache-2.0; terms in `LICENSE-APACHE` |

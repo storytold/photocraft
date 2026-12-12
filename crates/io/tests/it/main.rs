@@ -96,4 +96,7 @@ mod tiff_type_geometry;
 mod tx_texture;
 mod vector;
 mod xcf;
+mod xcf_fuzz_smoke;
+mod xcf_native_text;
+mod xcf_source_evidence;
 mod xmp_export;
