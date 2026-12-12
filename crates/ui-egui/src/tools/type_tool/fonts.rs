@@ -183,6 +183,10 @@ pub(crate) fn font_state(app: &PhotocraftApp) -> FontSourceState {
     FontSourceState { before: settings.clone(), settings, filters: app.ui.font_filters.clone(), preview_text: preview_text(app), served }
 }
 
+#[cfg(test)]
+#[path = "localized_font_order_tests.rs"]
+mod localized_font_order_tests;
+
 impl FontSourceState {
     /// The picker's source over this state.
     pub(crate) fn source(&mut self) -> FontPickerSource<'_> {
