@@ -95,13 +95,14 @@ pub(crate) fn info(a: &InfoArgs, out: &mut dyn Write) -> Result {
     print_json(out, &doc, if a.compact { JsonStyle::Compact } else { JsonStyle::Pretty })
 }
 
-/// `(id, params)` pairs from repeated `--cmd`/`--params` flags.
+/// `(id, params)` pairs from repeated `--cmd`/`--params` flags and the `--commands` file, in order.
 fn command_list(a: &RunArgs) -> Result<Vec<(String, Value)>> {
     let mut cmds: Vec<(String, Value)> = Vec::new();
     for step in &a.steps {
         match step {
             Step::Cmd(id) => cmds.push((id.clone(), json!({}))),
             Step::Params(p) => cmds.last_mut().ok_or(CliError::ParamsBeforeCmd)?.1 = p.clone(),
+            Step::Commands(file) => cmds.extend(crate::actions::read_commands(file)?),
         }
     }
     Ok(cmds)
