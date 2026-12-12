@@ -200,6 +200,10 @@ fn select(s: &mut Session, p: &Value) -> Result<Value> {
     if let Some(b) = t.options.get("brush").filter(|b| b.is_object()) {
         super::call(s, "tools.setBrush", json!({"brush": b}))?;
     }
+    if t.options.get("foreground").is_some() {
+        // The preset's colour is a new pick: the model a former foreground was picked in goes with it.
+        s.tools.model_roles[0] = None;
+    }
     s.tools.foreground = foreground;
     Ok(json!({"name": t.name, "tool": t.tool, "options": t.options}))
 }

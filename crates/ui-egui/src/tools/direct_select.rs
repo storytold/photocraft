@@ -516,6 +516,9 @@ mod convert_point_history_tests;
 mod convert_point_shift_tests;
 
 #[cfg(test)]
+mod handle_shift_lock_tests;
+
+#[cfg(test)]
 mod convert_point_targeted_path_tests;
 
 #[cfg(test)]
@@ -538,6 +541,9 @@ mod convert_point_delete_key_tests;
 
 #[cfg(test)]
 mod free_transform_points_tests;
+
+#[cfg(test)]
+mod anchor_snap_guides_only_tests;
 
 #[cfg(test)]
 mod freeform_command_tests {
