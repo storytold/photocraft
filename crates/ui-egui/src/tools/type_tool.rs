@@ -17,6 +17,7 @@ use crate::state::TextEdit;
 pub(crate) mod character_menu_ui;
 mod controls;
 mod defaults;
+pub mod edit_steps;
 mod editing;
 mod fonts;
 mod host;

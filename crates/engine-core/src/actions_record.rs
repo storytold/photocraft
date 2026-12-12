@@ -210,6 +210,10 @@ pub(crate) fn fold_keystroke(s: &mut Session, id: &str, params: &Value, previous
     }
     let Some(lo) = lp.as_object_mut() else { return Keystroke::None };
     lo.insert("text".into(), Value::String(text));
+    let at = s.journal.len().saturating_sub(1);
+    if let Some(st) = s.active_mut() {
+        st.type_steps.folded_into(at);
+    }
     Keystroke::Folded
 }
 

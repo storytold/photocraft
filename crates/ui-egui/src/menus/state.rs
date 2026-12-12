@@ -115,6 +115,9 @@ pub fn is_enabled(app: &PhotocraftApp, id: &str) -> bool {
     if let Some(e) = crate::crop_ui::is_enabled(app, id) {
         return e;
     }
+    if let Some(e) = crate::type_tool::edit_steps::is_enabled(app, id) {
+        return e;
+    }
     match id {
         "window.panel.activate" | "window.panel.layout" | "ui.dock" => true,
         "window.panel.group"

@@ -161,6 +161,7 @@ mod transform_preset_history_name_tests;
 pub mod type_cmds;
 #[cfg(test)]
 mod type_create_special_modes_refused_tests;
+pub mod type_edit_steps;
 pub mod type_extra_cmds;
 #[cfg(test)]
 mod type_indexed_mode_tests;

@@ -29,6 +29,9 @@ pub struct DocState {
     damage_log: std::collections::VecDeque<(u64, u64, Option<photocraft_geom::Rect>)>,
     /// Coalescing key of the latest history step (see [`Session::execute`]'s `coalesce` param).
     pub coalesce: Option<String>,
+    /// The open type editing session's changes inside its one history state, for Undo and Redo
+    /// while it is open (`type.editStep`, #16374). Not history.
+    pub type_steps: crate::type_edit_steps::TypeSteps,
     /// Channels panel: targeted channel and eye toggles (view state, not history).
     pub channel_view: channel_cmds::ChannelView,
     /// The channel views undo brings back, by the step they belong to: the ids of the history
@@ -138,14 +141,15 @@ impl DocState {
     /// Trim the history to its budget, counting the tiles only History panel snapshots hold
     /// against it too (#4530). Returns how many states were dropped.
     pub fn trim_history(&mut self) -> usize {
-        let snaps: Vec<&Document> = self.snapshots.iter().map(|s| &*s.doc).collect();
+        let snaps: Vec<&Document> = self.snapshots.iter().map(|s| &*s.doc).chain(self.type_steps.documents()).collect();
         self.history.trim_with(&self.inputs.doc, &snaps)
     }
 
     /// Pixel bytes of the document, the tiles only its history holds and the tiles only its
-    /// History panel snapshots hold; embedded smart object contents count too.
+    /// History panel snapshots and open type edit's steps hold; embedded smart object contents
+    /// count too.
     pub fn memory_bytes(&self) -> usize {
-        let snaps: Vec<&Document> = self.snapshots.iter().map(|s| &*s.doc).collect();
+        let snaps: Vec<&Document> = self.snapshots.iter().map(|s| &*s.doc).chain(self.type_steps.documents()).collect();
         self.history.pixel_bytes(&self.inputs.doc).saturating_add(self.history.extra_bytes(&self.inputs.doc, &snaps))
     }
 
@@ -182,6 +186,7 @@ impl DocState {
             damage_span: None,
             damage_log: Default::default(),
             coalesce: None,
+            type_steps: Default::default(),
             channel_view,
             undo_channel_views: Vec::new(),
             state_symmetry: Vec::new(),
