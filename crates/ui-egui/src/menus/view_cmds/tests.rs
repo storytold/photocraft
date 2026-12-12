@@ -571,7 +571,9 @@ fn a_literal_triple_dash_is_kept_in_the_batch_and_apply_image_lists() {
     assert!(p[..3].iter().zip(want).all(|(v, w)| (v - w).abs() < 0.003), "the layer named --- is the source: {p:?}");
     app.run("edit.undo", json!({})).unwrap();
 
+    // The dialog reopens on the layer chosen last; the Merged source's Channel row is `sourceChannel` (#14484).
     let d = open_form(&mut app, &ctx, "image.applyImage");
+    set(&mut app, &ctx, d, "sourceLayer", json!("merged"));
     set(&mut app, &ctx, d, "sourceChannel", json!("---"));
     set(&mut app, &ctx, d, "blending", json!("normal"));
     assert_eq!(fields(&app, d)["sourceChannel"], "---", "the literal channel row is selected");
