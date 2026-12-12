@@ -78,6 +78,41 @@ fn no_document_reads_convert_to_paragraph_greyed() {
     assert_eq!((id.as_str(), label.as_str(), enabled), ("type.convertTextShape", "Convert to Paragraph Text", false));
 }
 
+/// The Keyboard Shortcuts dialog lists `command_rows`: one convert entry, the toggle.
+#[test]
+fn the_keyboard_shortcuts_dialog_lists_one_convert_entry() {
+    let a = app(true);
+    let ids: Vec<String> = crate::shortcut_dispatch::command_rows(&a)
+        .into_iter()
+        .map(|def| def.command.id)
+        .filter(|id| matches!(id.as_str(), "type.convertTextShape" | "type.convertToParagraphText" | "type.convertToPointText"))
+        .collect();
+    assert_eq!(ids, ["type.convertTextShape"]);
+}
+
+/// A pending Crop greys the slot, as it greys the Type menu; cancelling frees it again.
+#[test]
+fn a_pending_crop_greys_the_convert_slot() {
+    use crate::canvas::{ToolEvent, tool_event};
+    let mut a = app(true);
+    a.run("type.create", json!({"x": 10, "y": 30, "text": "Hi", "size": 20})).unwrap();
+    assert!(convert_slot(&a).2 && is_enabled(&a, "type.convertTextShape"));
+    a.ui.tool = crate::state::Tool::Crop;
+    a.ui.extras.snap = false;
+    crate::canvas::testing::frame(&mut a);
+    for e in [
+        ToolEvent::Move { x: 5.0, y: 5.0, pressure: 1.0 },
+        ToolEvent::Down { x: 5.0, y: 5.0, pressure: 1.0 },
+        ToolEvent::Move { x: 40.0, y: 30.0, pressure: 1.0 },
+        ToolEvent::Up { x: 40.0, y: 30.0 },
+    ] {
+        tool_event(&mut a, e, egui::Modifiers::NONE);
+    }
+    assert!(crate::crop_ui::pending(&a), "the drag left a pending crop");
+    assert!(!convert_slot(&a).2, "the menu row is greyed");
+    assert!(!is_enabled(&a, "type.convertTextShape"), "and so is its shortcut");
+}
+
 #[test]
 fn the_keyboard_shortcuts_catalog_has_one_toggle_entry() {
     let catalog: Vec<_> = crate::menu_catalog::CATALOG

@@ -295,6 +295,11 @@ pub(crate) fn command_rows(app: &PhotocraftApp) -> Vec<CommandDef> {
     // The engine's and the shell's commands, with the menu paths the shell knows.
     // PLAN: `keymap_defs::command_defs` is top-w20's tp.PT25 row, assumed as `command_defs() -> Vec<CommandDef>`.
     for mut def in photocraft_engine::keymap_defs::command_defs() {
+        // The two convert commands stay registered for automation, but the list shows only the Type menu's one
+        // toggle, `type.convertTextShape` (#18338).
+        if matches!(def.command.id.as_str(), "type.convertToParagraphText" | "type.convertToPointText") {
+            continue;
+        }
         if def.paths.is_empty() {
             def.paths.extend(menu_path(&def.command.id));
         }

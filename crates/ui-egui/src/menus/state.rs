@@ -50,9 +50,10 @@ thread_local! {
 }
 
 /// The Type menu convert slot's (label, enabled) and the engine command it should run.
+/// A pending Crop greys the slot like the menus it greys, until it is committed or cancelled.
 pub(crate) fn type_convert_slot(app: &PhotocraftApp) -> (String, bool) {
     let (label, enabled) = type_convert_slot_state(app);
-    (label.to_string(), enabled)
+    (label.to_string(), enabled && !crate::crop_ui::blocks(app, "type.convertTextShape"))
 }
 
 /// Which convert command the Type menu slot runs now (`type.convertToParagraphText` or
@@ -95,7 +96,7 @@ pub fn is_enabled(app: &PhotocraftApp, id: &str) -> bool {
         return false;
     }
     if id == "type.convertTextShape" {
-        return type_convert_slot_state(app).1;
+        return type_convert_slot(app).1;
     }
     // Shortcut-only: the tool host owns presses during a gesture.
     if id == "layer.selectUnderCursor" {
