@@ -341,6 +341,12 @@ impl eframe::App for PhotocraftApp {
         shortcuts::clipboard_keys(ctx, typing, raw_input, &mut shortcuts::services_text_reader(&mut self.services));
         #[cfg(not(target_arch = "wasm32"))]
         self.withdraw_stale_input(ctx);
+        // The pen's barrel button is the right button (Windows Ink drops it; pen_barrel.rs).
+        if let Some(read) = self.services.pen_barrel.as_mut() {
+            let input = read();
+            let modifiers = crate::pen_barrel::batch_modifiers(raw_input, ctx.input(|i| i.modifiers));
+            self.stylus.barrel.apply(input, &mut raw_input.events, modifiers);
+        }
         // A pen held still is no touch screen's press-and-hold right click (stylus.rs).
         let pen_down = self.stylus.pen_contacts.observe(&raw_input.events);
         stylus::pen_hold_is_no_right_click(ctx, pen_down);
