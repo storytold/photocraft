@@ -445,6 +445,27 @@ fn the_hover_tints_what_the_click_applies() {
     }
 }
 
+/// #23794 review: the disc's object covers a small transparent puncture in its inner square (the
+/// hole is mostly opaque, so it is filled). Moving onto the puncture drops the tint, as entering
+/// it fresh shows nothing and a click there finds nothing.
+#[test]
+fn moving_onto_a_transparent_puncture_inside_the_tint_drops_it() {
+    let mut app = scene_app();
+    let bg = app.session.active().unwrap().doc.layers.iter().find(|l| l.name != "Scene").expect("Background").id;
+    app.run("layer.setProps", json!({"layer": bg.0, "visible": false})).unwrap();
+    app.session
+        .edit("paint", |d, a| {
+            d.layer_mut(a.unwrap()).unwrap().surface_mut().unwrap().fill_rect(photocraft_geom::Rect::new(240, 280, 244, 284), &[0.0, 0.0, 0.0, 0.0]);
+            Ok(())
+        })
+        .unwrap();
+    pick(&mut app);
+    app.ui.tool_options.adjustment_brush_choose_object = true;
+    let shown = hover(&mut app, [160.5, 300.5]).shown.expect("the ring tints the disc");
+    assert!(shown.at(241, 281) >= 0.5, "the tint covers the puncture {:?}", shown.bbox);
+    assert!(hover(&mut app, [241.5, 281.5]).shown.is_none(), "on the puncture the tint goes");
+}
+
 #[test]
 fn a_flat_composite_is_the_whole_canvas_and_hidden_layers_play_no_part() {
     let mut app = scene_app();

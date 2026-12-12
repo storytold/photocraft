@@ -306,7 +306,8 @@ pub(crate) fn update(app: &mut PhotocraftApp, at: Option<[f64; 2]>, pressed: boo
             ..Update::default()
         };
     }
-    if f.at != px {
+    let moved = f.at != px;
+    if moved {
         f.at = px;
         f.since = now;
     }
@@ -340,10 +341,14 @@ pub(crate) fn update(app: &mut PhotocraftApp, at: Option<[f64; 2]>, pressed: boo
         }
     }
     let inside = |r: &Region| r.at(px[0], px[1]) >= 0.5;
-    if !f.shown.as_deref().is_some_and(inside) {
+    let seeds = || choose_object_can_seed(&doc_arc, at[0] as f32, at[1] as f32);
+    // A shown brush highlight is kept only while a click on the new pixel would find it: the
+    // object may cover a transparent hole the click cannot start from.
+    let keep = f.shown.as_deref().is_some_and(inside) && !(f.brush && moved && !seeds());
+    if !keep {
         f.shown = if f.brush {
             // As Object Selection's cache lookup: not where a click would find nothing.
-            f.found.iter().rev().find(|r| inside(r)).filter(|_| choose_object_can_seed(&doc_arc, at[0] as f32, at[1] as f32)).cloned()
+            f.found.iter().rev().find(|r| inside(r)).filter(|_| seeds()).cloned()
         } else {
             app.session.object_finder().lookup(&doc_arc, target, at[0] as f32, at[1] as f32)
         };
