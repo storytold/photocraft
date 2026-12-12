@@ -5,6 +5,7 @@
 //! are Kind, Name, Effect (#10880), Mode, Attribute (#10881), Color (#5898), Smart Object,
 //! Artboard and Group (#10883).
 
+use craft::behavior::SelectionChange;
 use craft::layers::ui::filter::{EffectKind, FilterBy, FilterKind, LayerAttribute, LayerFilter, SmartKind};
 use photocraft_color::BlendMode;
 use photocraft_doc::LabelColor;
@@ -101,6 +102,20 @@ pub fn apply(app: &mut PhotocraftApp, filter: LayerFilter) {
     deselect_hidden(app, &before);
 }
 
+/// Whether [`apply`]ing `filter` keeps the active layer active: a filter that hides it hands the
+/// selection to a listed layer, or clears it (#13157).
+pub(crate) fn keeps_active(app: &PhotocraftApp, filter: &LayerFilter) -> bool {
+    if *filter == app.ui.layer_filter {
+        return true;
+    }
+    let Some(st) = app.session.active() else { return true };
+    let Some(active) = st.active_layer else { return true };
+    match filter.deselect_hidden(&super::layers_tree::PhotoLayers::new(app, st, filter, false, None)) {
+        None => true,
+        Some(select) => matches!(select.change, SelectionChange::Set(layers) if layers.last() == Some(&active)),
+    }
+}
+
 /// When the panel's filter is no longer `before`, deselect the layers it hides, as the panel's
 /// own filter row does (#10879): the listed ones stay selected, one of them active, and a Smart
 /// Filter row selected on its own stays so only while it is listed. Like any layer selection this
@@ -142,6 +157,8 @@ mod tests;
 
 #[cfg(test)]
 mod kind_mode_tests;
+#[cfg(test)]
+mod psd_embedded_smart_tests;
 
 #[cfg(test)]
 mod smart_linked_excludes_missing_tests;

@@ -193,3 +193,16 @@ fn the_preview_of_a_new_gradient_goes_inside_the_selected_artboard() {
     let committed = app.session.active().unwrap().active_layer;
     assert_eq!(top(&app.session.active().unwrap().doc), committed, "and so does the committed layer");
 }
+
+/// The canvas is memoized: a stop dragged in Properties previews on it while no input reaches the canvas.
+#[test]
+fn a_stop_dragged_in_a_panel_changes_the_canvas_version() {
+    let mut app = app_with_gradient("linear");
+    let layer = app.session.active().unwrap().doc.layers.first().map_or(LayerId(0), |l| l.id);
+    let before = crate::panels::region_versions::canvas(&app);
+    app.gradient.panel = Some((layer, json!({"angle": 30})));
+    let first = crate::panels::region_versions::canvas(&app);
+    assert_ne!(first, before);
+    app.gradient.panel = Some((layer, json!({"angle": 60})));
+    assert_ne!(crate::panels::region_versions::canvas(&app), first);
+}

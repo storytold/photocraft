@@ -1,14 +1,18 @@
 //! The brush feedback the Canvas body shows after the displays: the stroke's footprint trail, the
 //! Clone Source crosshair and overlay, the smoothing string, the Object Finder highlight, the ⇧
-//! line preview and the brush-resize preview. Each part reads its own state and shows nothing when
-//! its input is absent, so a pass without a stroke, marker, finder, ⇧ or resize costs only the
-//! checks. The module is `brush_feedback` because `crate::tool_feedback` is the canvas's own.
+//! line preview and the brush-resize preview. It also shows the tip cell outline of the Pencil, or
+//! the Eraser in Pencil or Block mode, in place of a pointer the tool's cursor hid: not after the
+//! displays but right after the tools run, before the picture ([`show_tip_cell`]). Each part reads
+//! its own state and shows nothing when its input is absent, so a pass without a stroke, marker,
+//! finder, ⇧, resize or hidden pointer costs only the checks. The module is `brush_feedback`
+//! because `crate::tool_feedback` is the canvas's own.
 
 use craft::behavior::geometry::Homography;
-use craft::behavior::kurbo::Point;
+use craft::behavior::kurbo::{self, Point, Shape as _};
+use craft::behavior::{Cursor, PaintedCursor};
 use craft::ui::canvas::RasterDisplay;
-use craft::ui::canvas_controls::StraightLinePreview;
-use craft::ui::canvas_controls::brush::SourceMarker;
+use craft::ui::canvas_controls::brush::{SourceMarker, TipCell};
+use craft::ui::canvas_controls::{HoverOutline, HoverShape, StraightLinePreview};
 use craft::ui::contract::Show as _;
 use craft::ui::style::DataColor;
 
@@ -19,7 +23,8 @@ use crate::state::Tool;
 /// hover position this pass; the parts that follow the pointer show only on the active document's
 /// main canvas. `active` is whether this canvas shows the active document: the Object Finder's
 /// preview and the live stroke's string are that document's, so only its canvases show them.
-/// Called once per pass after the displays, in the order the parts stack.
+/// Called once per pass after the displays, in the order the parts stack. The tip cell is not one
+/// of them: the canvas shows it with [`show_tip_cell`] right after the tools run.
 pub(crate) fn show(ui: &mut egui::Ui, app: &mut PhotocraftApp, rect: egui::Rect, pointer: Option<egui::Pos2>, active: bool) {
     crate::stroke_trail::show(ui, app, rect);
     show_source_marker(ui, app, rect);
@@ -91,4 +96,35 @@ fn show_smoothing_string(ui: &mut egui::Ui, app: &PhotocraftApp, rect: egui::Rec
         line = line.ring(reach);
     }
     line.show_at(ui, rect);
+}
+
+/// The pixel cell of the Pencil, or the Eraser in Pencil or Block mode, under a pointer the tool's cursor hid.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub(crate) struct TipCellOutline {
+    /// The cell, in document units.
+    pub(crate) cell: kurbo::Rect,
+    /// A disc rather than a square.
+    pub(crate) round: bool,
+    /// The cell's screen bounding box is its outline: the view is turned a multiple of 90°, so a square's edges lie
+    /// along the screen's axes, and a disc's pixels are square, so it stays a circle.
+    pub(crate) boxed: bool,
+}
+
+/// The pixel cell of the Pencil, or the Eraser in Pencil or Block mode, in the place of the pointer the tool's cursor
+/// hid this pass (`brush_cursor::cursor`): without it nothing shows where the pointer is (#21130). Called after the
+/// tools run, with the cursor they asked for; `app.tip_cell` is cleared before they run.
+pub(crate) fn show_tip_cell(ui: &mut egui::Ui, app: &mut PhotocraftApp, rect: egui::Rect, cursor: Option<&Cursor>) {
+    let Some(tip) = app.tip_cell.take() else { return };
+    if cursor != Some(&Cursor::Painted(PaintedCursor::Hidden)) {
+        return;
+    }
+    if tip.boxed {
+        TipCell::new(tip.cell, tip.round).show_at(ui, rect);
+        return;
+    }
+    // `TipCell` outlines the cell's screen bounding box, as a circle for a disc: in a turned view that box is upright
+    // and wider than the cell, and with non-square pixels a disc is an ellipse. The same halo-and-line outline along
+    // the cell's own path through the view instead.
+    let path = if tip.round { kurbo::Circle::new(tip.cell.center(), tip.cell.width() / 2.0).to_path(1e-3) } else { tip.cell.to_path(0.0) };
+    HoverOutline::new(tl!("Tip cell"), Some(HoverShape::Path(path))).show_at(ui, rect);
 }
