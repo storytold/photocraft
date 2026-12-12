@@ -134,3 +134,38 @@ fn floating_document_windows_give_way_to_a_dialog_in_the_main_window() {
     }
     assert!(hidden.is_empty(), "a filter dialog previews on the document, so its window stays shown: {hidden:?}");
 }
+
+/// The options bar's workspace switcher, a button that opens a menu in the main window.
+const SWITCHER: &str = "Choose a Workspace";
+
+#[test]
+fn floating_document_windows_stay_shown_under_a_menu_of_the_main_window() {
+    use egui::accesskit::Role;
+    use egui_kittest::Harness;
+    use egui_kittest::kittest::Queryable;
+
+    let (levels, hidden) = native_windows();
+    let mut h = Harness::builder().with_size(egui::vec2(1000.0, 720.0)).with_max_steps(64).build_eframe(|cc| {
+        PhotocraftApp::setup_context(&cc.egui_ctx, Default::default());
+        cc.egui_ctx.set_embed_viewports(false);
+        let mut app = PhotocraftApp::with_context(cc.egui_ctx.clone(), photocraft_engine::Session::new(), crate::Services::default());
+        app.background_jobs = false;
+        app.run("file.new", json!({ "width": 300, "height": 220, "name": "doc" })).unwrap();
+        app.sync_views();
+        let document = app.session.documents()[0].doc.id;
+        let rect = Rect::from_min_size(Pos2::new(300.0, 200.0), egui::vec2(500.0, 400.0));
+        assert!(app.ui.document_windows.float(&document, rect).is_some(), "the document floats");
+        app
+    });
+    h.run_steps(8);
+    assert_eq!(levels.borrow().len(), 1, "the document is an OS window of its own");
+    assert!(hidden.borrow().is_empty(), "nothing hides it before the menu opens");
+    h.get_by_role_and_label(Role::Button, SWITCHER).click();
+    h.run_steps(8);
+    assert!(!craft::ui::runtime::overlay::open_popups(&h.ctx).is_empty(), "the switcher's menu is open in the main window");
+    let hidden = hidden.borrow().clone();
+    assert!(hidden.is_empty(), "a menu of the main window does not hide the document window: {hidden:?}");
+    for (title, level) in levels.borrow().iter() {
+        assert_eq!(*level, Some(WindowLevel::Normal), "{title} is an ordinary window, raised, while the menu is open");
+    }
+}

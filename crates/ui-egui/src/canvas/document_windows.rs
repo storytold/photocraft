@@ -356,20 +356,28 @@ pub(crate) fn invert_resize_for_ctrl_alt_zoom(input: &egui::InputState) -> bool 
     })
 }
 
-/// The level the floating window `id` stands at: a palette, in front of the main window, while no dialog is open in the
-/// main window, and an ordinary window while one is. A framework palette hides under such a dialog, and a document
-/// window must stay shown, as a filter dialog previews its result on the document's canvas. A window already open
-/// is told its new level: the framework reads the level a window opens with only once.
+/// The level the floating window `id` stands at: a palette, in front of the main window, while nothing is open over the
+/// main window, and an ordinary window while a dialog or a popup (a menu, a flyout, a list) is. A framework palette
+/// hides under such a layer, and a document window must stay shown: a filter dialog previews its result on the
+/// document's canvas, and a menu is covered by the window as by any palette-level window. Under a popup the window is
+/// also raised, so the main window the menu belongs to does not come in front of it. A window already open is told
+/// its new level: the framework reads the level a window opens with only once.
 fn document_window_level(ctx: &egui::Context, id: u64, dialog: bool) -> WindowLevel {
-    let level = if dialog { WindowLevel::Normal } else { WindowLevel::Palette };
+    let popup = !craft::ui::runtime::overlay::open_popups(ctx).is_empty();
+    let lowered = dialog || popup;
+    let level = if lowered { WindowLevel::Normal } else { WindowLevel::Palette };
     let key = egui::Id::unique(("floating document level", id));
     let before = ctx.data(|d| d.get_temp::<bool>(key)).unwrap_or(false);
-    if before != dialog {
+    if before != lowered {
         let viewport = ctx.data(|d| d.get_temp::<egui::ViewportId>(egui::Id::unique(("floating document viewport", id))));
         if let Some(viewport) = viewport {
-            WindowHost::of(ctx).act(viewport, WindowAction::SetLevel(level));
+            let host = WindowHost::of(ctx);
+            host.act(viewport, WindowAction::SetLevel(level));
+            if lowered && !dialog {
+                host.act(viewport, WindowAction::Raise);
+            }
         }
-        ctx.data_mut(|d| d.insert_temp(key, dialog));
+        ctx.data_mut(|d| d.insert_temp(key, lowered));
     }
     level
 }
@@ -566,8 +574,9 @@ pub fn extra_windows(app: &mut PhotocraftApp, ui: &mut egui::Ui) {
         let mut sampling_viewport = egui::ViewportId::ROOT;
         // A palette stays in front of the main window while the app is active, so a click on the toolbar or a panel
         // no longer sends the document behind it (#10893), and behind other apps' windows while the app is inactive.
-        // The framework hides a palette while a dialog shows in the main window, which would hide the document a
-        // filter dialog previews on; under a dialog the window is an ordinary one instead, so it stays visible.
+        // The framework hides a palette while a dialog or a popup shows in the main window, which would hide the
+        // document a filter dialog previews on; under either the window is an ordinary one instead, so it stays
+        // visible.
         let level = document_window_level(ui.ctx(), id, app.dialog_open());
         let window = DocumentWindow::new(title).first_placed(rect).level(level);
         let inner = window.overlay(|o| o.size_limits(SizeLimits::at_least(MIN_SIZE))).show(ui, |ui, cx| {
