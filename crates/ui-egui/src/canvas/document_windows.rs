@@ -356,6 +356,24 @@ pub(crate) fn invert_resize_for_ctrl_alt_zoom(input: &egui::InputState) -> bool 
     })
 }
 
+/// The level the floating window `id` stands at: a palette, in front of the main window, while no dialog is open in the
+/// main window, and an ordinary window while one is. A framework palette hides under such a dialog, and a document
+/// window must stay shown, as a filter dialog previews its result on the document's canvas. A window already open
+/// is told its new level: the framework reads the level a window opens with only once.
+fn document_window_level(ctx: &egui::Context, id: u64, dialog: bool) -> WindowLevel {
+    let level = if dialog { WindowLevel::Normal } else { WindowLevel::Palette };
+    let key = egui::Id::unique(("floating document level", id));
+    let before = ctx.data(|d| d.get_temp::<bool>(key)).unwrap_or(false);
+    if before != dialog {
+        let viewport = ctx.data(|d| d.get_temp::<egui::ViewportId>(egui::Id::unique(("floating document viewport", id))));
+        if let Some(viewport) = viewport {
+            WindowHost::of(ctx).act(viewport, WindowAction::SetLevel(level));
+        }
+        ctx.data_mut(|d| d.insert_temp(key, dialog));
+    }
+    level
+}
+
 /// Closes the floating window `id`: its own view goes, and its documents return to the docked tabs.
 fn close_window(app: &mut PhotocraftApp, id: u64) {
     app.ui.window_views.remove(&id);
@@ -547,9 +565,11 @@ pub fn extra_windows(app: &mut PhotocraftApp, ui: &mut egui::Ui) {
         let mut sampling_press = false;
         let mut sampling_viewport = egui::ViewportId::ROOT;
         // A palette stays in front of the main window while the app is active, so a click on the toolbar or a panel
-        // no longer sends the document behind it (#10893); it drops below a dialog the main window opens, and behind
-        // other apps' windows while the app is inactive.
-        let window = DocumentWindow::new(title).first_placed(rect).level(WindowLevel::Palette);
+        // no longer sends the document behind it (#10893), and behind other apps' windows while the app is inactive.
+        // The framework hides a palette while a dialog shows in the main window, which would hide the document a
+        // filter dialog previews on; under a dialog the window is an ordinary one instead, so it stays visible.
+        let level = document_window_level(ui.ctx(), id, app.dialog_open());
+        let window = DocumentWindow::new(title).first_placed(rect).level(level);
         let inner = window.overlay(|o| o.size_limits(SizeLimits::at_least(MIN_SIZE))).show(ui, |ui, cx| {
             clicked |= ui.rect_contains_pointer(ui.max_rect()) && ui.input(|i| i.pointer.any_pressed());
             // Ctrl+Alt++ / Ctrl+Alt+- invert Resize Windows to Fit for this zoom only; the preference stays (#18196).
