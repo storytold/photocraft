@@ -280,7 +280,14 @@ mod tests {
             html_url: "https://example.invalid/release".into(),
             ..Default::default()
         };
-        let updater = |source| craft::update::updater::Updater::new(&crate::UPDATE_APP, photocraft_engine::build_info::VERSION).with_source(source);
+        // An empty pins file, so the developer's launcher pins can't stand in for the injected source.
+        let pins = tempfile::tempdir().unwrap();
+        let pins_path = pins.path().join("pins.json");
+        let updater = |source| {
+            craft::update::updater::Updater::new(&crate::UPDATE_APP, photocraft_engine::build_info::VERSION)
+                .with_source(source)
+                .with_pins_path(pins_path.clone())
+        };
         let wait_for = |app: &mut PhotocraftApp, want: &str| {
             let deadline = std::time::Instant::now() + Duration::from_secs(10);
             loop {
@@ -360,7 +367,12 @@ mod tests {
         let mut app = app();
         let ctx = app.ctx().clone();
         let source: craft::update::updater::CheckSource = Arc::new(|| Ok(None));
-        app.updates_rt.updater = Some(craft::update::updater::Updater::new(&crate::UPDATE_APP, photocraft_engine::build_info::VERSION).with_source(source));
+        let pins = tempfile::tempdir().unwrap();
+        app.updates_rt.updater = Some(
+            craft::update::updater::Updater::new(&crate::UPDATE_APP, photocraft_engine::build_info::VERSION)
+                .with_source(source)
+                .with_pins_path(pins.path().join("pins.json")),
+        );
         let call = |app: &mut PhotocraftApp, method: &str, params: Value| {
             let (req, _) = crate::control::ControlRequest::new(method, params);
             match crate::control::handle(app, &ctx, &req) {
