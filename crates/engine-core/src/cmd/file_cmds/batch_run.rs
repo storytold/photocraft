@@ -1466,8 +1466,10 @@ fn batch_open_documents(
         if !still_written {
             continue;
         }
+        // Freed off the calling thread, as File > Close does: a run over many large documents
+        // would otherwise drop every one of them where the command ran.
         if let Some(position) = s.documents().iter().position(|state| state.doc.id.0 == id) {
-            s.close(position);
+            s.close_and_release(position);
         }
     }
     if let Some(id) = previous
