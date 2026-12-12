@@ -344,9 +344,9 @@ pub fn is_menu_command(id: &str) -> bool {
 }
 
 /// Commands the menu bar lists (Layer › Vector Mask, Layer › Rasterize › Vector Mask and Shape, Layer › Combine Shapes,
-/// Select › Convert to Shape) whose engine definition has no menu path, so the path alone doesn't show them as menu
-/// commands.
-const MENU_ONLY_COMMANDS: [&str; 13] = [
+/// Select › Convert to Shape, Window › Workspace) whose engine definition has no menu path, or that are not bindable
+/// items at all, so the path alone doesn't show them as menu commands.
+const MENU_ONLY_COMMANDS: [&str; 17] = [
     "layer.vectorMask.revealAll",
     "layer.vectorMask.hideAll",
     "layer.vectorMask.currentPath",
@@ -360,6 +360,10 @@ const MENU_ONLY_COMMANDS: [&str; 13] = [
     "layer.combineShapes.excludeOverlappingShapes",
     "layer.combineShapes.mergeShapeComponents",
     "select.convertToShape",
+    "workspace.reset",
+    "workspace.new",
+    "workspace.delete",
+    "workspace.lock",
 ];
 
 /// Whether `sc` is one of `id`'s own default keys (main or further). A menu command keeps the keys it ships with
