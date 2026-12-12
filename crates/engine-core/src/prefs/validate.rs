@@ -9,6 +9,7 @@ use super::{
 /// Preferences dialog sections in Photoshop's order: (id, title).
 pub const SECTIONS: [(&str, &str); 18] = [
     ("general", "General"),
+    ("integrations", "AI Integrations"),
     ("interface", "Interface"),
     ("workspace", "Workspace"),
     ("tools", "Tools"),
@@ -25,7 +26,6 @@ pub const SECTIONS: [(&str, &str); 18] = [
     ("type", "Type"),
     ("enhancedControls", "Enhanced Controls"),
     ("rawDefaults", "RAW Defaults"),
-    ("integrations", "Integrations"),
 ];
 
 /// Preferences that nothing reads yet, so Edit › Preferences doesn't show them: a control that

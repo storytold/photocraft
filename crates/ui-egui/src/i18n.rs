@@ -61,7 +61,16 @@ static I18N: LazyLock<I18n> = LazyLock::new(|| {
 pub(crate) fn framework_i18n() -> &'static std::sync::Arc<craft::i18n::I18n> {
     static FRAMEWORK: LazyLock<std::sync::Arc<craft::i18n::I18n>> = LazyLock::new(|| {
         let offered: Vec<&str> = LANGUAGES.iter().map(|l| l.code).collect();
-        std::sync::Arc::new(craft::i18n::I18n::new(CRAFT_I18N, &offered).0)
+        let catalogs = CRAFT_I18N.iter().map(|&(code, shared, app)| {
+            // SettingsDocument looks up settingsPage.<id>. Reuse the existing menu translation under that key.
+            let lang = Lang::from_code(code).unwrap_or(Lang::EN);
+            let title = tr_id(lang, "edit.preferences.integrations", "AI Integrations…").trim_end_matches('…');
+            let alias = format!("@id\tsettingsPage.integrations\t{}", craft::i18n::catalog::escape(title));
+            let app = app.trim_start_matches('\u{feff}').lines().filter(|line| !line.starts_with("@id\tsettingsPage.integrations\t"));
+            let app = std::iter::once(alias.as_str()).chain(app).collect::<Vec<_>>().join("\n");
+            (code.to_owned(), shared.to_owned(), app)
+        });
+        std::sync::Arc::new(craft::i18n::I18n::from_owned(catalogs, &offered).0)
     });
     &FRAMEWORK
 }

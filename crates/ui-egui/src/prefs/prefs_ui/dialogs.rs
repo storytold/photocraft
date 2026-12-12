@@ -298,8 +298,7 @@ pub fn open_preferences(app: &mut PhotocraftApp, section: &str) {
             return;
         }
     };
-    let pages: Vec<PageInfo> = StandardPage::ALL.into_iter().map(StandardPage::info).collect();
-    let doc = doc.pages(pages).rules(rules(app.ctx())).custom_page("cursors");
+    let doc = doc.pages(preference_pages()).rules(rules(app.ctx())).custom_page("cursors");
     // Agents reach the desktop app only; the web build shows the settings it had before as rows.
     #[cfg(not(target_arch = "wasm32"))]
     let doc = doc.custom_page(super::custom_rows::AGENTS_PAGE);
@@ -313,6 +312,18 @@ pub fn open_preferences(app: &mut PhotocraftApp, section: &str) {
     let words = Arc::new(Words::from_i18n(Arc::clone(crate::i18n::framework_i18n()), host.lang()));
     let dialog = PrefsDialog { doc: Some(doc), state, saved_rev, labels: host.lang(), words, custom, pick: None, range_alert: None, edits: Vec::new() };
     app.framework.dialogs.open(dialog);
+}
+
+pub(crate) fn preference_pages() -> Vec<PageInfo> {
+    let mut pages: Vec<_> = StandardPage::ALL
+        .into_iter()
+        .map(|page| match page {
+            StandardPage::Integrations => PageInfo::new("integrations", "AI Integrations"),
+            _ => page.info(),
+        })
+        .collect();
+    pages.sort_by_key(|page| SECTIONS.iter().position(|(id, _)| *id == page.id).unwrap_or(SECTIONS.len()));
+    pages
 }
 
 /// The language the draft's `interface.language` names, as the code stored in the draft.
@@ -483,3 +494,45 @@ mod find_replace_empty_tests {
 #[cfg(test)]
 #[path = "grid_live_preview_tests.rs"]
 mod grid_live_preview_tests;
+
+#[cfg(test)]
+mod language_preview_tests {
+    use super::*;
+
+    #[test]
+    fn changing_language_preserves_the_draft_rebase_and_custom_pages() {
+        if !crate::i18n::needs_catalogs() {
+            return;
+        }
+        let mut app = PhotocraftApp::new(photocraft_engine::Session::new(), crate::Services::default());
+        app.run("prefs.set", json!({"path": "interface.language", "value": "en"})).unwrap();
+        app.run("prefs.set", json!({"path": "general.autoShowHomeScreen", "value": true})).unwrap();
+        app.run("prefs.set", json!({"path": "interface.showTooltips", "value": true})).unwrap();
+        open_preferences(&mut app, "cursors");
+        assert!(set_draft(&mut app, "general.autoShowHomeScreen", PrefValue::Bool(false)));
+        assert!(set_draft(&mut app, "interface.language", PrefValue::Choice("zh-hans".into())));
+        app.run("prefs.set", json!({"path": "interface.showTooltips", "value": false})).unwrap();
+
+        feed(&mut app);
+
+        let dialog = app.framework.dialogs.get::<PrefsDialog>().unwrap();
+        let doc = dialog.doc.as_ref().unwrap();
+        let pages = doc.pages();
+        assert_eq!(dialog.state.selected, "cursors");
+        assert_eq!(pages[0].id, "general");
+        assert_eq!(pages[1].id, "integrations");
+        assert!(pages.iter().any(|page| page.id == "cursors" && page.custom));
+        #[cfg(not(target_arch = "wasm32"))]
+        assert!(pages[1].custom);
+
+        let lang = crate::i18n::Lang::from_code("zh-hans").unwrap();
+        let menu = crate::i18n::tr_id(lang, "edit.preferences.integrations", "AI Integrations…");
+        assert_eq!(crate::i18n::framework_i18n().code(dialog.labels), "zh-hans");
+        assert_eq!(pages[1].title, menu.trim_end_matches('…'));
+        assert_eq!(draft_language(doc).as_deref(), Some("zh-hans"));
+        assert_eq!(doc.draft().get::<bool>("general.autoShowHomeScreen"), Some(false));
+        assert_eq!(doc.draft().get::<bool>("interface.showTooltips"), Some(false));
+        assert_eq!(app.session.prefs().interface.language, "en");
+        assert!(app.session.prefs().general.auto_show_home_screen);
+    }
+}
