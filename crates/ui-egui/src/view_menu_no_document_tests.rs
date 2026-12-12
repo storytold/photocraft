@@ -17,7 +17,7 @@ const NEEDS_DOCUMENT: [&str; 7] = [
 ];
 
 /// Reachable with no document open, as today.
-const KEPT: [&str; 4] = ["view.show.grid", "view.snap", "view.snapTo.guides", "view.lockGuides"];
+const KEPT: [&str; 3] = ["view.show.grid", "view.snap", "view.lockGuides"];
 
 fn app_without_document() -> Box<PhotocraftApp> {
     PhotocraftApp::new(photocraft_engine::Session::new(), crate::Services::default())
@@ -39,6 +39,7 @@ fn view_items_that_need_a_document_are_greyed_until_one_opens() {
     for id in NEEDS_DOCUMENT {
         assert!(!enabled(&app, id), "{id} is greyed with no document");
     }
+    assert!(!enabled(&app, "view.snapTo.guides"), "Snap To needs an open document (#19605)");
     let kept: Vec<bool> = KEPT.iter().map(|id| enabled(&app, id)).collect();
     let extras_without_document = checked(&app, "view.extras");
     app.run("file.new", json!({"width": 40, "height": 30})).unwrap();
@@ -46,7 +47,8 @@ fn view_items_that_need_a_document_are_greyed_until_one_opens() {
     for id in NEEDS_DOCUMENT {
         assert!(enabled(&app, id), "{id} is live with a document");
     }
-    // Nothing else moved: the other items keep their state and Extras keeps its check mark.
+    assert!(enabled(&app, "view.snapTo.guides"), "Snap To Guides is live with a document and Extras");
+    // The other items keep their state and Extras keeps its check mark.
     assert_eq!(KEPT.iter().map(|id| enabled(&app, id)).collect::<Vec<_>>(), kept);
     assert_eq!(checked(&app, "view.extras"), extras_without_document);
 }
