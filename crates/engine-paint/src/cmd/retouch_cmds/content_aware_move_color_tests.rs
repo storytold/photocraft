@@ -78,8 +78,11 @@ fn ramp_doc() -> Session {
     s
 }
 
+// Keep the two 400-pixel-wide sampling windows disjoint. Cropping much closer to the
+// 100×100 patch makes the six-pixel edge band eligible for exhaustive onion peeling
+// (inpaint's peel_affordable), which takes longer than processing the extra rows.
 fn flat_doc() -> Session {
-    let mut s = session(800, 600);
+    let mut s = session(800, 336);
     paint(&mut s, |x, _| if x < 400 { [204, 204, 204] } else { [51, 51, 51] });
     s
 }
@@ -220,18 +223,18 @@ fn a_brightness_change_dropped_straight_down_darkens_the_middle() {
 // instead of two), and Color 10 runs in both modes, whose landings are compared pixel by pixel.
 fn flat_moved(color: u64, mode: &str) -> Session {
     let mut s = flat_doc();
-    select_and_move(&mut s, [150, 250, 100, 100], [400, 0], color, mode);
+    select_and_move(&mut s, [150, 118, 100, 100], [400, 0], color, mode);
     s
 }
 
 #[test]
 fn a_flat_patch_keeps_its_level_at_color_zero() {
-    assert_eq!(levels(&flat_moved(0, "extend"), 600, 300), [204, 204, 204], "color 0 keeps 204");
+    assert_eq!(levels(&flat_moved(0, "extend"), 600, 168), [204, 204, 204], "color 0 keeps 204");
 }
 
 #[test]
 fn a_flat_patch_keeps_its_level_at_color_three() {
-    assert_eq!(levels(&flat_moved(3, "extend"), 600, 300), [204, 204, 204], "color 3 leaves the middle");
+    assert_eq!(levels(&flat_moved(3, "extend"), 600, 168), [204, 204, 204], "color 3 leaves the middle");
 }
 
 #[test]
@@ -239,10 +242,10 @@ fn a_flat_patch_matches_the_new_surroundings_at_color_ten() {
     let moved = flat_moved(10, "move");
     let extended = flat_moved(10, "extend");
     for (mode, s) in [("move", &moved), ("extend", &extended)] {
-        assert_eq!(levels(s, 600, 300), [51, 51, 51], "{mode} color 10 becomes 51");
+        assert_eq!(levels(s, 600, 168), [51, 51, 51], "{mode} color 10 becomes 51");
     }
     // The landing itself agrees; the old place is the part Move refills and Extend keeps.
-    for y in [256, 300, 340] {
+    for y in [124, 168, 208] {
         for x in [556, 600, 640] {
             assert_eq!(levels(&moved, x, y), levels(&extended, x, y), "move and extend agree at {x},{y}");
         }
