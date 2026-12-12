@@ -1756,7 +1756,7 @@ fn ok_at_clouds_seed_0_drops_the_earlier_seed_preview() {
         ("layer.smartFilter.setParams", json!({"layer": 1, "index": 0, "params": {"seed": 0}, "replace": false}), true),
     ];
     for (cmd, params, kept) in cases {
-        app.filter_preview = Some(FilterPreview { key: key.clone(), result: None, committing: false });
+        app.filter_preview = Some(FilterPreview { key: key.clone(), result: None, pane_composite: None, fast: false, committing: false });
         settle_preview(&mut app, cmd, &params, true);
         assert_eq!(app.filter_preview.as_ref().map(|p| p.committing), kept.then_some(true), "{cmd} {params}");
     }
