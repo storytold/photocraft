@@ -153,3 +153,10 @@ longer used or shipped.
 Mac Nightly metadata tests (`packaging/macos/nightly_plist_tests.py`) generate plist dictionaries and owned sentinel bytes from this repository's app-owned Info.plist template. They use no native binaries, signing credentials, external products or archives; @skylartaylor.
 
 Windows nightly signing-policy tests generate dummy environment values, signature-status objects and owned sentinel bytes. They never contain signing material or invoke a compiler, signing tool or network; @skylartaylor.
+
+## XCF reader dependency notices
+
+| Dependency | Author | Source | Licence |
+|---|---|---|---|
+| `craft-xcf` dependency `crabz2` 0.7.0 (unmodified) | John Murray | [crates.io release](https://crates.io/crates/crabz2/0.7.0), [upstream](https://github.com/jwmurray/crabz2); package `LICENSE-MIT` checked | MIT; copyright notice in `NOTICE`, terms in `LICENSE-MIT` |
+| `craft-xcf` dependency `lzma-rust2` 0.23.0 (unmodified) | lzma-rust2 contributors | [crates.io release](https://crates.io/crates/lzma-rust2/0.23.0), [upstream](https://github.com/hasenbanck/lzma-rust2); package `LICENSE` checked | Apache-2.0; terms in `LICENSE-APACHE` |
