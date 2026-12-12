@@ -288,6 +288,15 @@ set, or accept `"target":{"colors":[0,2]}` explicitly. Invalid or empty sets fai
 without a document edit. Move/transform on partial sets and Camera Raw on a partial
 set return an unsupported error. See [selected colour editing](multi-channel-editing.md).
 
+### Tool colours as Lab
+
+`session.inspect` (also `ui.inspect` › `session`) reports the foreground and background colours
+as `foreground` and `background`, RGBA 0..1 in Color Settings' working RGB, and as
+`colorsLab {foreground, background}`: the same two converted by colour management to CIE Lab
+D50, `[l, a, b]` with L 0..100 and a and b −128..127 (`null` if the conversion can't be built),
+so a script can compare colours without converting them itself. These are not `tools.setColors`'
+`foregroundLab` and `backgroundLab`, which record the model a colour was picked as.
+
 ### Command list replies
 
 `engine.commands` (control channel and `serve`), the engine command `command.list` and the MCP
