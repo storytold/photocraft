@@ -470,7 +470,7 @@ fn copy_to_document(s: &mut Session, p: &Value) -> Result<Value> {
         return Err(bad("artboards can't be copied into an artboard"));
     }
     let center_outside = p.get("centerOutside").and_then(Value::as_bool).unwrap_or(false);
-    let (placed, outside) = if center_outside || board.is_some() {
+    let (placed, measured, outside) = if center_outside || board.is_some() {
         let sample = sdoc.pixel_format().sample;
         let each: Vec<Rect> = copies.layers.iter().filter_map(|l| crate::damage::align_bounds(l, sdoc.bounds(), sample)).collect();
         let joint = each.iter().fold(Rect::EMPTY, |a, b| a.union(b));
@@ -480,9 +480,9 @@ fn copy_to_document(s: &mut Session, p: &Value) -> Result<Value> {
         // origin, so a board far out never pushes a source rectangle past the coordinates a layer can have.
         let dest = board.map_or_else(|| ddoc.bounds(), |(_, b)| Rect::new(0, 0, b.x1.saturating_sub(b.x0), b.y1.saturating_sub(b.y0)));
         let all_off = if each.is_empty() { placed.intersect(&dest).is_empty() } else { each.iter().all(|r| r.intersect(&dest).is_empty()) };
-        (placed, all_off)
+        (placed, joint, all_off)
     } else {
-        (content, false)
+        (content, content, false)
     };
     let (dx, dy) = if let Some((_, b)) = board {
         let (c, d) = (center(placed), center(Rect::new(0, 0, b.x1.saturating_sub(b.x0), b.y1.saturating_sub(b.y0))));
@@ -504,8 +504,9 @@ fn copy_to_document(s: &mut Session, p: &Value) -> Result<Value> {
     };
     let (dx, dy) = (dx.round() as i32, dy.round() as i32);
     // A board far out can put the copies past the coordinates a layer can have: refuse before anything moves.
-    // Linked masks move with their layers, also where they reach past the layer's pixels.
-    let moved = copies.layers.iter().fold(placed, |r, l| r.union(&linked_mask_bounds(l)));
+    // What moves: the copies' measured pixels (not the source canvas `placed` falls back to) and their linked masks,
+    // which move with them also where they reach past the layer's pixels.
+    let moved = copies.layers.iter().fold(measured, |r, l| r.union(&linked_mask_bounds(l)));
     let fits = |v: i32, d: i32| i32::try_from(i64::from(v) + i64::from(d)).is_ok();
     if board.is_some() && !(fits(moved.x0, dx) && fits(moved.x1, dx) && fits(moved.y0, dy) && fits(moved.y1, dy)) {
         return Err(bad("the copies would land outside the coordinates a layer can have on that artboard"));

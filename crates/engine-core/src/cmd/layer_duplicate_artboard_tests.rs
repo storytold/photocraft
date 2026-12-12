@@ -196,3 +196,27 @@ fn a_linked_mask_past_the_coordinate_limit_refuses_the_copy() {
     assert!(s.execute("layer.copyToDocument", json!({"document": 1, "layers": [top.0], "artboard": "Far"})).is_err());
     assert_eq!(ab(&s).layer_count(), count, "nothing is copied");
 }
+
+/// A copy with no pixel bounds measures nothing that could pass the coordinate limit: the source canvas it is placed by
+/// does not move with it, so a board near the limit still takes it.
+#[test]
+fn a_copy_without_pixel_bounds_goes_into_a_board_near_the_coordinate_limit() {
+    let (mut s, _) = session();
+    s.set_active(0);
+    let blank = s
+        .edit("blank type", |doc, _| {
+            let text = photocraft_doc::TextLayer { text: " ".into(), transform: photocraft_geom::Affine::translate(30.0, 20.0), ..Default::default() };
+            let layer = photocraft_doc::Layer::new("Blank", photocraft_doc::LayerContent::Text(text));
+            let id = layer.id;
+            doc.layers.push(layer);
+            Ok(id)
+        })
+        .unwrap();
+    s.set_active(1);
+    s.execute("layer.new.artboard", json!({"name": "Far", "rect": [2_147_483_500_i64, 0, 100, 100], "exactFit": true})).unwrap();
+    let id = copy(&mut s, blank, json!({"artboard": "Far"}));
+    let (board_id, rect) = board(&s, "Far");
+    assert_eq!(ab(&s).artboard_of(id), Some(board_id));
+    let photocraft_doc::LayerContent::Text(t) = &ab(&s).layer(id).unwrap().content else { panic!("a type copy") };
+    assert_eq!(t.transform.m[4], 30.0 + f64::from(rect.x0), "offset by the board's origin");
+}
