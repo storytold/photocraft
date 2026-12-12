@@ -415,8 +415,9 @@ impl LayerTree for PhotoLayers {
         info.effect_kinds = l.effects.items.iter().filter(|e| e.enabled()).filter_map(effect_kind).collect();
         info.advanced_blending = l.excluded_channels != 0 || l.advanced != Default::default() || !l.blend_if.is_default();
         if let LayerContent::Smart(sm) = &l.content {
-            info.smart = Some(match sm.source {
-                photocraft_doc::SmartSource::Linked { .. } => SmartSource::Linked,
+            // A file embedded in an opened PSD keeps its uuid as a `Linked` path: it reads as embedded (#23667).
+            info.smart = Some(match &sm.source {
+                photocraft_doc::SmartSource::Linked { path } if !self.psd_embedded.contains(path) => SmartSource::Linked,
                 _ => SmartSource::Embedded,
             });
             info.has_smart_filters = !sm.smart_filters.is_empty();
