@@ -1702,6 +1702,16 @@ fn bevel(style: BevelStyle, up: bool, size: f32, soften: f32) -> Bevel {
     }
 }
 
+/// Inner Bevel, Smooth, Soften 0, no Contour, textured with "checker": the case that takes the
+/// texture gain of #14841.
+fn own_slope_texture(depth: f32, scale: f32) -> Bevel {
+    Bevel {
+        depth: 1.0,
+        texture: Some(photocraft_doc::BevelTexture { name: "checker".into(), id: String::new(), scale, depth, invert: false, link: true, phase: (0.0, 0.0) }),
+        ..bevel(BevelStyle::InnerBevel, true, 7.0, 0.0)
+    }
+}
+
 fn stroke(size: f32, position: StrokePosition, paint: FxPaint) -> StrokeFx {
     StrokeFx { common: FxCommon::new(BlendMode::Normal, 0.9), size, position, paint, overprint: false }
 }
@@ -1849,6 +1859,12 @@ fn effect_cases() -> Vec<(&'static str, Vec<Effect>)> {
                 ..bevel(BevelStyle::InnerBevel, true, 7.0, 1.0)
             })],
         ),
+        // #14841: an Inner Smooth bevel with no Soften and no Contour shades its texture at the
+        // bevel's own slope; the four settings the issue lists (Depth +1, -1, +10, Scale 2).
+        ("bevel texture own slope", vec![Effect::BevelEmboss(own_slope_texture(1.0, 1.0))]),
+        ("bevel texture own slope negative depth", vec![Effect::BevelEmboss(own_slope_texture(-1.0, 1.0))]),
+        ("bevel texture own slope deep", vec![Effect::BevelEmboss(own_slope_texture(10.0, 1.0))]),
+        ("bevel texture own slope scale 2", vec![Effect::BevelEmboss(own_slope_texture(1.0, 2.0))]),
         (
             "bevel contour",
             vec![Effect::BevelEmboss(Bevel {
