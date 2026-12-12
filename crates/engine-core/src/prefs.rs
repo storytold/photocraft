@@ -57,6 +57,20 @@ choice!(
 choice!(TypeUnit { Points = "points", Pixels = "pixels", Millimeters = "mm" } default Points);
 choice!(PointSize { PostScript = "postScript", Traditional = "traditional" } default PostScript);
 choice!(Interpolation { BicubicAutomatic = "bicubicAutomatic", Nearest = "nearestNeighbor", Bilinear = "bilinear", Bicubic = "bicubic", BicubicSmoother = "bicubicSmoother", BicubicSharper = "bicubicSharper", PreserveDetails = "preserveDetails" } default BicubicAutomatic);
+impl Interpolation {
+    /// The `resample` name `image.imageSize` reads for this preference, as the Image Size dialog sends it.
+    pub fn resample_name(self) -> &'static str {
+        match self {
+            Self::BicubicAutomatic => "automatic",
+            Self::Nearest => "nearest",
+            Self::Bilinear => "bilinear",
+            Self::Bicubic => "bicubic",
+            Self::BicubicSmoother => "bicubicSmoother",
+            Self::BicubicSharper => "bicubicSharper",
+            Self::PreserveDetails => "preserveDetails",
+        }
+    }
+}
 choice!(ColorPicker { Adobe = "adobe", System = "system" } default Adobe);
 choice!(AppearanceMode { Auto = "auto", Dark = "dark", Light = "light" } default Dark);
 choice!(
@@ -123,6 +137,23 @@ choice!(FontPreview { Off = "off", Small = "small", Medium = "medium", Large = "
 choice!(RawDepth { Eight = "8", Sixteen = "16" } default Sixteen);
 choice!(RawSharpen { None = "none", Screen = "screen", Glossy = "glossy", Matte = "matte" } default None);
 choice!(RawSharpenAmount { Low = "low", Standard = "standard", High = "high" } default Standard);
+choice!(
+    /// RAW Defaults › Image Sizing › Resize to Fit: what the numbers bound (#17775). Width & Height and Dimensions
+    /// fit inside a box (Dimensions whichever way round the raw is), Long Side and Short Side set that side,
+    /// Megapixels the pixel count and Percentage the scale.
+    RawResize {
+        WidthHeight = "widthHeight",
+        Dimensions = "dimensions",
+        LongSide = "longSide",
+        ShortSide = "shortSide",
+        Megapixels = "megapixels",
+        Percentage = "percentage"
+    } default WidthHeight
+);
+choice!(
+    /// The unit the Resize to Fit sizes are shown in; they are kept in pixels, so a change of unit converts them.
+    RawResizeUnit { Pixels = "pixels", Inches = "inches", Centimeters = "cm" } default Pixels
+);
 choice!(
     /// How a raw file's colour filter array is filled in when it is developed: AHD
     /// (Hirakawa–Parks) keeps edges cleanest, Malvar–He–Cutler is sharp and fast, bilinear is the
@@ -1270,6 +1301,31 @@ pub struct RawDefaults {
     pub sharpen_for: RawSharpen,
     pub sharpen_amount: RawSharpenAmount,
     pub open_as_smart_object: bool,
+    /// Image Sizing › Resize to Fit (#17775): off opens a raw at its developed size.
+    #[serde(default)]
+    pub resize_to_fit: bool,
+    /// What Resize to Fit bounds; it applies only while `resize_to_fit` is on.
+    #[serde(default)]
+    pub resize_mode: RawResize,
+    /// Width & Height's W and Dimensions' first number, in pixels, within [`Self::RESIZE_PIXELS`].
+    #[serde(default = "raw_resize_side")]
+    pub resize_width: f64,
+    /// Width & Height's H, Dimensions' second number and Long Side's and Short Side's number, in pixels: the modes
+    /// share their numbers, as in the reference application.
+    #[serde(default = "raw_resize_side")]
+    pub resize_height: f64,
+    /// The unit the sizes are shown in.
+    #[serde(default)]
+    pub resize_unit: RawResizeUnit,
+    /// Megapixels' number, within [`Self::RESIZE_MEGAPIXELS`].
+    #[serde(default = "raw_resize_megapixels")]
+    pub resize_megapixels: f64,
+    /// Percentage's number, within [`Self::RESIZE_PERCENT`].
+    #[serde(default = "raw_resize_percent")]
+    pub resize_percent: f64,
+    /// Don't Enlarge: a raw smaller than the size set opens at its own size.
+    #[serde(default)]
+    pub dont_enlarge: bool,
     pub apply_auto_tone: bool,
     /// Opening a raw file interactively shows the Camera Raw dialog first (Open / Cancel), as
     /// Photoshop does; off develops it with the defaults straight away. Automation opens never
@@ -1287,9 +1343,54 @@ pub struct RawDefaults {
     pub ignore_xmp_sidecars: bool,
 }
 
+fn raw_resize_side() -> f64 {
+    1000.0
+}
+
+fn raw_resize_megapixels() -> f64 {
+    5.0
+}
+
+fn raw_resize_percent() -> f64 {
+    100.0
+}
+
 impl RawDefaults {
     /// What Resolution takes, as the reference application's field does.
     pub const RESOLUTION: std::ops::RangeInclusive<u32> = 1..=999;
+    /// What the Resize to Fit sizes take, in pixels. The smallest is the reference's 0.001 in at 1 ppi; in pixels
+    /// the field takes 1 and up.
+    pub const RESIZE_PIXELS: std::ops::RangeInclusive<f64> = 0.001..=65000.0;
+    /// What Megapixels takes.
+    pub const RESIZE_MEGAPIXELS: std::ops::RangeInclusive<f64> = 0.1..=536.9;
+    /// What Percentage takes.
+    pub const RESIZE_PERCENT: std::ops::RangeInclusive<f64> = 1.0..=999.99;
+
+    /// The size a developed raw of `width` x `height` pixels opens at, or `None` to keep its size: Resize to Fit is
+    /// off, the size is the raw's own, or Don't Enlarge holds a smaller raw at its size. Each side is at least 1.
+    pub fn resized(&self, width: u32, height: u32) -> Option<(u32, u32)> {
+        if !self.resize_to_fit || width == 0 || height == 0 {
+            return None;
+        }
+        let (w, h) = (f64::from(width), f64::from(height));
+        // A hand-edited settings file can hold anything: read it within the ranges `prefs.set` keeps.
+        let within = |x: f64, range: std::ops::RangeInclusive<f64>| if x.is_nan() { *range.start() } else { x.clamp(*range.start(), *range.end()) };
+        let (bw, bh) = (within(self.resize_width, Self::RESIZE_PIXELS), within(self.resize_height, Self::RESIZE_PIXELS));
+        let scale = match self.resize_mode {
+            RawResize::WidthHeight => (bw / w).min(bh / h),
+            RawResize::Dimensions => (bw.max(bh) / w.max(h)).min(bw.min(bh) / w.min(h)),
+            RawResize::LongSide => bh / w.max(h),
+            RawResize::ShortSide => bh / w.min(h),
+            RawResize::Megapixels => (within(self.resize_megapixels, Self::RESIZE_MEGAPIXELS) * 1_000_000.0 / (w * h)).sqrt(),
+            RawResize::Percentage => within(self.resize_percent, Self::RESIZE_PERCENT) / 100.0,
+        };
+        if !scale.is_finite() || scale <= 0.0 || (self.dont_enlarge && scale > 1.0) {
+            return None;
+        }
+        let side = |n: f64| (n * scale).round().clamp(1.0, f64::from(u32::MAX)) as u32;
+        let size = (side(w), side(h));
+        (size != (width, height)).then_some(size)
+    }
 
     /// Apply output sharpening if a medium is selected and the raw has no Detail sharpening.
     pub fn apply_output_sharpening(&self, settings: &mut photocraft_algo::camera_raw::CameraRaw) -> bool {
@@ -1429,6 +1530,14 @@ impl Default for RawDefaults {
             sharpen_for: RawSharpen::None,
             sharpen_amount: RawSharpenAmount::Standard,
             open_as_smart_object: false,
+            resize_to_fit: false,
+            resize_mode: RawResize::WidthHeight,
+            resize_width: raw_resize_side(),
+            resize_height: raw_resize_side(),
+            resize_unit: RawResizeUnit::Pixels,
+            resize_megapixels: raw_resize_megapixels(),
+            resize_percent: raw_resize_percent(),
+            dont_enlarge: false,
             apply_auto_tone: false,
             open_in_camera_raw: true,
             demosaic: RawDemosaic::Ahd,

@@ -1,0 +1,110 @@
+//! RAW Defaults › Image Sizing › Resize to Fit (#17775).
+
+use photocraft_raw::testgen::{DngSpec, mosaic};
+use serde_json::json;
+
+use crate::prefs::{Interpolation, RawDefaults, RawResize, SavedPrefsExt};
+use crate::{Session, file_cmds};
+
+/// A 60 x 40 raw: the 6000 x 4000 of the issue at a hundredth.
+fn raw() -> Vec<u8> {
+    let (w, h) = (60, 40);
+    let scene: Vec<_> = (0..w * h).map(|i| if i % w < w / 2 { [0.2; 3] } else { [0.4; 3] }).collect();
+    DngSpec::cfa(w, h, mosaic(&scene, w, [0, 1, 1, 2], 0, 65535)).build()
+}
+
+fn opened(defaults: RawDefaults) -> (u32, u32) {
+    let mut s: Session = crate::session();
+    s.execute("edit.colorSettings", json!({"askOnMismatch": false, "askOnMissing": false})).unwrap();
+    s.batch_raw_open = Some(defaults);
+    file_cmds::open_bytes_as(&mut s, "IMG_0001.dng", &raw(), None, None).unwrap();
+    let size = s.active().unwrap().doc.size;
+    (size.width, size.height)
+}
+
+/// The developed pixels of the raw opened with `defaults`, with Preferences › General › Image Interpolation set to `interpolation`.
+fn opened_pixels(defaults: RawDefaults, interpolation: Interpolation) -> Vec<[f32; 4]> {
+    let mut s: Session = crate::session();
+    s.execute("edit.colorSettings", json!({"askOnMismatch": false, "askOnMissing": false})).unwrap();
+    s.edit_prefs(|p| p.general.image_interpolation = interpolation);
+    s.batch_raw_open = Some(defaults);
+    file_cmds::open_bytes_as(&mut s, "IMG_0001.dng", &raw(), None, None).unwrap();
+    let doc = &s.active().unwrap().doc;
+    photocraft_compose::render(doc, doc.bounds()).px.to_vec()
+}
+
+fn fit(mode: RawResize, width: f64, height: f64) -> RawDefaults {
+    RawDefaults { resize_to_fit: true, resize_mode: mode, resize_width: width, resize_height: height, ..RawDefaults::default() }
+}
+
+#[test]
+fn a_raw_opens_at_its_long_side_and_off_keeps_its_size() {
+    assert_eq!(opened(RawDefaults::default()), (60, 40), "Resize to Fit is off by default");
+    assert_eq!(opened(fit(RawResize::LongSide, 0.0, 10.0)), (10, 7), "Long Side 10 on 60 x 40, as 1000 on 6000 x 4000 gives 1000 x 667");
+}
+
+#[test]
+fn the_resize_uses_the_image_interpolation_preference() {
+    let shrink = fit(RawResize::LongSide, 0.0, 10.0);
+    let smooth = opened_pixels(shrink.clone(), Interpolation::BicubicAutomatic);
+    let nearest = opened_pixels(shrink, Interpolation::Nearest);
+    assert_eq!(smooth.len(), nearest.len(), "both open at the size set");
+    assert!(smooth != nearest, "Nearest Neighbor resamples differently from Bicubic Automatic");
+}
+
+#[test]
+fn dont_enlarge_keeps_a_smaller_raw_at_its_size() {
+    let mut bigger = fit(RawResize::LongSide, 0.0, 120.0);
+    assert_eq!(opened(bigger.clone()), (120, 80), "without Don't Enlarge the raw grows");
+    bigger.dont_enlarge = true;
+    assert_eq!(opened(bigger.clone()), (60, 40));
+    bigger.resize_height = 30.0;
+    assert_eq!(opened(bigger), (30, 20), "Don't Enlarge still lets a raw shrink");
+}
+
+#[test]
+fn each_mode_bounds_what_it_names() {
+    let inside = |(w, h): (u32, u32), (bw, bh): (u32, u32)| w <= bw && h <= bh && (w == bw || h == bh);
+    let size = |d: RawDefaults, w, h| d.resized(w, h).unwrap();
+    // Width & Height fits the raw inside the box as it is; Dimensions turns the box to the raw.
+    assert!(inside(size(fit(RawResize::WidthHeight, 20.0, 50.0), 60, 40), (20, 50)));
+    assert!(inside(size(fit(RawResize::Dimensions, 20.0, 50.0), 60, 40), (50, 20)));
+    assert!(inside(size(fit(RawResize::Dimensions, 20.0, 50.0), 40, 60), (20, 50)));
+    let (w, h) = size(fit(RawResize::ShortSide, 0.0, 10.0), 60, 40);
+    assert_eq!(w.min(h), 10, "Short Side sets the shorter side");
+    assert!(w > h, "the raw keeps its shape");
+    let megapixels = RawDefaults { resize_megapixels: 0.1, ..fit(RawResize::Megapixels, 0.0, 0.0) };
+    let (w, h) = size(megapixels, 600, 400);
+    assert!((f64::from(w * h) - 100_000.0).abs() < f64::from(w + h), "about 0.1 MP: {w} x {h}");
+    let percent = RawDefaults { resize_percent: 50.0, ..fit(RawResize::Percentage, 0.0, 0.0) };
+    assert_eq!(size(percent, 60, 40), (30, 20));
+}
+
+#[test]
+fn prefs_set_refuses_sizes_outside_the_ranges_and_keeps_the_last_one() {
+    let mut s = crate::session();
+    let cases = [
+        ("rawDefaults.resizeWidth", json!(2000.0), [json!(0.0), json!(65001.0), json!("wide")]),
+        ("rawDefaults.resizeHeight", json!(65000.0), [json!(-1.0), json!(70000.0), json!(null)]),
+        ("rawDefaults.resizeMegapixels", json!(0.1), [json!(0.05), json!(537.0), json!("5")]),
+        ("rawDefaults.resizePercent", json!(999.99), [json!(0.0), json!(1000.0), json!(true)]),
+        ("rawDefaults.resizeMode", json!("shortSide"), [json!("fit"), json!(1), json!("")]),
+    ];
+    for (path, valid, invalid) in cases {
+        s.execute("prefs.set", json!({"path": path, "value": valid})).unwrap();
+        for value in invalid {
+            assert!(s.execute("prefs.set", json!({"path": path, "value": value})).is_err(), "{path} = {value}");
+            assert_eq!(s.execute("prefs.get", json!({"path": path})).unwrap(), valid, "{path} keeps its value");
+        }
+    }
+}
+
+#[test]
+fn saved_settings_without_resize_to_fit_load_with_it_off() {
+    let mut s = crate::session();
+    let saved = json!({"rawDefaults": {"resolution": 240, "sharpenFor": "screen"}});
+    assert!(s.load_prefs_json(&saved.to_string()).unwrap().is_empty());
+    let defaults = &s.prefs().raw_defaults;
+    assert!(!defaults.resize_to_fit);
+    assert_eq!(defaults.resized(6000, 4000), None);
+}

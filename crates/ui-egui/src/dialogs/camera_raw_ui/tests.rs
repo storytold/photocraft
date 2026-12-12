@@ -1097,6 +1097,37 @@ fn camera_raw_defaults_apply_when_a_raw_opens() {
     assert_eq!(st.saved_revision, st.revision);
 }
 
+#[test]
+fn resize_to_fit_applies_when_a_raw_opens_with_or_without_the_dialog() {
+    let (mut app, dng) = raw_app();
+    app.run("prefs.set", json!({"values": {"rawDefaults.resizeToFit": true, "rawDefaults.resizeMode": "longSide", "rawDefaults.resizeHeight": 24.0, "rawDefaults.openInCameraRaw": false}}))
+        .unwrap();
+    let long_side = |app: &PhotocraftApp| {
+        let size = app.session.active().unwrap().doc.size;
+        (size.width.max(size.height), size.width > size.height)
+    };
+    app.open_bytes("IMG_0020.dng", &dng).unwrap();
+    assert!(app.raw_shelf.is_empty());
+    assert_eq!(long_side(&app), (24, true), "opened without the dialog: the long side is the size set, the raw keeps its shape");
+    let st = app.session.active().unwrap();
+    assert_eq!(st.saved_revision, st.revision, "resizing is part of opening: unmodified");
+
+    // The dialog's Open resizes too, and reports what it applied.
+    app.run("prefs.set", json!({"path": "rawDefaults.openInCameraRaw", "value": true})).unwrap();
+    let ctx = app.ctx().clone();
+    app.open_bytes("IMG_0021.dng", &dng).unwrap();
+    let raw = take_queued(&mut app).unwrap();
+    open_raw(&mut app, &ctx, raw).unwrap();
+    let r = menu(&mut app, &ctx, "filter.cameraRaw", &json!({"ui": {"commit": true}})).unwrap().unwrap();
+    assert!(r["defaults"].as_array().is_some_and(|d| d.iter().any(|step| step == "resizeToFit")), "{r}");
+    assert_eq!(long_side(&app), (24, true), "opened through the dialog");
+
+    // Off, a raw keeps its developed size.
+    app.run("prefs.set", json!({"values": {"rawDefaults.resizeToFit": false, "rawDefaults.openInCameraRaw": false}})).unwrap();
+    app.open_bytes("IMG_0022.dng", &dng).unwrap();
+    assert_eq!(long_side(&app), (48, true));
+}
+
 type Written = std::sync::Arc<std::sync::Mutex<Vec<(String, Vec<u8>)>>>;
 
 /// A sidecar as Lightroom Classic leaves one beside a raw: its own toolkit, a crop, a rating

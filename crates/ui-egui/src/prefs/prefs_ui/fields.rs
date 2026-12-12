@@ -50,6 +50,9 @@ pub(super) const RECENT_FONTS: &str = "type.recentFonts";
 #[path = "raw_workflow_presets.rs"]
 pub(super) mod raw_workflow_presets;
 
+#[path = "raw_resize_to_fit.rs"]
+pub(super) mod raw_resize_to_fit;
+
 impl PrefPages {
     /// The pages of `prefs`.
     pub(super) fn of(prefs: &prefs::Preferences) -> Self {
@@ -227,6 +230,11 @@ pub(super) fn rules(ctx: &egui::Context) -> Vec<SettingRule> {
         tweak(&mut rules, "performance.gpuBackend", |r| r.hidden());
     }
     tweak(&mut rules, "rawDefaults.writeXmpSidecars", |r| r.custom_rows());
+    // RAW Defaults › Resize to Fit draws its mode, numbers, unit and Don't Enlarge (#17775).
+    tweak(&mut rules, raw_resize_to_fit::RESIZE_TO_FIT, |r| r.custom_rows());
+    for path in raw_resize_to_fit::DRAWN_HERE {
+        tweak(&mut rules, path, |r| r.hidden());
+    }
     // RAW Defaults › Preset draws its select and the New Workflow Preset prompt; the saved presets have no row of their
     // own, and are the user's library rather than a setting, so a reset keeps them.
     tweak(&mut rules, raw_workflow_presets::WORKFLOW_PRESET, |r| r.custom_rows());

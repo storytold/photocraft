@@ -159,6 +159,18 @@ pub fn apply_raw_color_space(s: &mut Session, space: &RawColorSpace) -> Result<O
     Ok(None)
 }
 
+/// Image Sizing › Resize to Fit (#17775): resize the active document as the RAW defaults say, with the resampling that
+/// Preferences › General › Image Interpolation names, as the Image Size dialog does. A no-op while Resize to Fit is off.
+/// The conversion to the workflow space comes first and a Smart Object would wrap the result.
+pub fn apply_raw_resize(s: &mut Session, defaults: &crate::prefs::RawDefaults) -> Result<()> {
+    let size = s.active().ok_or(EngineError::NoDocument)?.doc.size;
+    if let Some((width, height)) = defaults.resized(size.width, size.height) {
+        let resample = s.prefs().general.image_interpolation.resample_name();
+        s.execute("image.imageSize", json!({"width": width, "height": height, "resample": resample}))?;
+    }
+    Ok(())
+}
+
 /// Finish the same RGB filter and workflow conversions used by interactive Camera Raw opening.
 pub(super) fn finish(s: &mut Session, settings: CameraRaw) -> Result<Option<&'static str>> {
     let defaults = s.batch_raw_open.clone().ok_or_else(|| EngineError::Other("RAW opening settings are missing".into()))?;
@@ -176,6 +188,7 @@ pub(super) fn finish(s: &mut Session, settings: CameraRaw) -> Result<Option<&'st
         s.execute("filter.cameraRaw", Value::Object(params))?;
     }
     let notice = apply_raw_color_space(s, &defaults.color_space)?;
+    apply_raw_resize(s, &defaults)?;
     if defaults.bit_depth == crate::prefs::RawDepth::Eight {
         s.execute("image.mode.bits8", json!({}))?;
     }
@@ -184,6 +197,10 @@ pub(super) fn finish(s: &mut Session, settings: CameraRaw) -> Result<Option<&'st
     }
     Ok(notice)
 }
+
+#[cfg(test)]
+#[path = "raw_defaults_resize_tests.rs"]
+mod raw_defaults_resize_tests;
 
 #[cfg(test)]
 #[path = "raw_defaults_sharpen_tests.rs"]
