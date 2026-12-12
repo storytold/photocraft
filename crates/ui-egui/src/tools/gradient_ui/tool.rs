@@ -138,13 +138,20 @@ fn commit(app: &mut PhotocraftApp, from: [f32; 2], to: [f32; 2], redraw: Option<
             let _ = crate::dialogs::alerts::alert(app, tl!(message));
             return;
         }
+        let status = (app.ui.status.clone(), app.ui.status_error);
         let result = match redraw {
             Some(id) => app.run(cmds::SET, json!({"layer": id.0, "from": from, "to": to})),
             None => {
-                let p = create_params(app, from, to);
+                let mut p = create_params(app, from, to);
+                p["respectTargetLocks"] = json!(true);
                 app.run(cmds::CREATE, p)
             }
         };
+        if matches!(&result, Err(message) if message == cmds::LOCK_ALL_REFUSAL) {
+            (app.ui.status, app.ui.status_error) = status;
+            crate::dialogs::alerts::alert(app, tl!(cmds::LOCK_ALL_REFUSAL));
+            return;
+        }
         report(app, result);
         return;
     }
@@ -173,6 +180,14 @@ fn commit(app: &mut PhotocraftApp, from: [f32; 2], to: [f32; 2], redraw: Option<
     }
     report(app, result);
 }
+
+#[cfg(test)]
+#[path = "../gradient_live_lock_all_tests.rs"]
+mod gradient_live_lock_all_tests;
+
+#[cfg(test)]
+#[path = "../gradient_live_multi_lock_all_tests.rs"]
+mod gradient_live_multi_lock_all_tests;
 
 /// Says in the status line why a drag changed nothing (a locked layer, no pixels to paint).
 fn report<T, E: std::fmt::Display>(app: &mut PhotocraftApp, result: Result<T, E>) {
