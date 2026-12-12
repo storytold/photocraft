@@ -104,6 +104,10 @@ fn a_changed_pixel_layer_box_leaves_the_fields_enabled() {
 /// new document revision. A running drag leaves the version as it was.
 #[test]
 fn the_properties_version_follows_a_finished_drag_on_the_type_box() {
+    // The version holds the font families too: wait for the font scan and hold off tests that serve families while
+    // the versions are compared.
+    let _ = photocraft_text::shared();
+    let _catalog = crate::served_fonts::steady_catalog();
     let mut h = harness(true);
     open_box(&mut h);
     let version = |h: &H| crate::panels::region_versions::panel(h.state(), "properties");
