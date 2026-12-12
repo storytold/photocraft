@@ -232,3 +232,28 @@ fn svg_stack_and_source_caches_refuse_omitted_images() {
     }
     assert!(stack_image("Complete.svg", SVG, PixelFormat::RGBA32F, photocraft_doc::StackMode::Mean).is_ok());
 }
+
+/// Photoshop reads an untagged SVG's colours in its RGB working space, not sRGB: the session's
+/// Color Settings reach its documents (`Document::svg_working_rgb`), and #78E9DE read as Adobe RGB
+/// lands in an sRGB document as (0, 234, 222), as Photoshop places it. With sRGB as the working
+/// space the SVG keeps its own value.
+#[test]
+fn svg_colours_are_read_in_the_documents_rgb_working_space() {
+    let svg = br##"<svg xmlns="http://www.w3.org/2000/svg" width="4" height="4"><rect width="4" height="4" fill="#78E9DE"/></svg>"##;
+    let px = |s: &Session| {
+        let doc = &s.active().unwrap().doc;
+        let img = svg_source_image_in(svg, doc, 1.0).unwrap();
+        let v = img.surface.read_region(Rect::new(1, 1, 2, 2));
+        [v[0], v[1], v[2]].map(|c| (c.clamp(0.0, 1.0) * 255.0).round() as u8)
+    };
+    let mut s = session(8);
+    assert_eq!(s.active().unwrap().doc.svg_working_rgb, None);
+    assert_eq!(px(&s), [0x78, 0xE9, 0xDE]);
+    s.execute("edit.colorSettings", serde_json::json!({"workingRgb": "adobe-rgb-compat"})).unwrap();
+    assert!(s.active().unwrap().doc.svg_working_rgb.is_some(), "open documents follow Color Settings");
+    let [r, g, b] = px(&s);
+    assert!(r <= 2 && g.abs_diff(234) <= 1 && b.abs_diff(222) <= 1, "read as Adobe RGB: {r}, {g}, {b}");
+    s.execute("edit.colorSettings", serde_json::json!({"workingRgb": "srgb"})).unwrap();
+    assert_eq!(s.active().unwrap().doc.svg_working_rgb, None);
+    assert_eq!(px(&s), [0x78, 0xE9, 0xDE]);
+}
