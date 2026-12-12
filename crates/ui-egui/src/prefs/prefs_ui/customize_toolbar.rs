@@ -1055,9 +1055,11 @@ pub(crate) fn take(app: &mut PhotocraftApp, _ctx: &egui::Context) {
     let asked = match ask {
         Some(PresetAsk::Save) => app.pick_save(PRESET_NAME, |app, path| save_preset(app, &path)),
         // The file usually comes after this pump returns, when an error would only reach the status bar: a file that
-        // can't be read (too large, say) or that the command refuses waits as the dialog's alert instead.
+        // can't be read (too large, say) or that the command refuses waits as the dialog's alert instead. The file
+        // arrives after the frame's dialog pass, so a repaint shows the loaded lists or the alert without waiting for
+        // input.
         Some(PresetAsk::Load) => app.pick_file_bytes_limited(&["tbr"], craft_psd::tbr::MAX_BYTES as u64, |app, file| {
-            file.and_then(|(_, bytes)| load_preset(app, &bytes)).or_else(|error| {
+            let loaded = file.and_then(|(_, bytes)| load_preset(app, &bytes)).or_else(|error| {
                 match app.framework.dialogs.get_mut_by_id::<CustomizeToolbarDialog>(dialog_key()) {
                     Some(dialog) => {
                         dialog.alert = Some(error);
@@ -1065,7 +1067,9 @@ pub(crate) fn take(app: &mut PhotocraftApp, _ctx: &egui::Context) {
                     }
                     None => Err(error),
                 }
-            })
+            });
+            app.ctx().request_repaint();
+            loaded
         }),
         None => Ok(Value::Null),
     };
