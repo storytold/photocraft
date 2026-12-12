@@ -104,14 +104,19 @@ fn adjustments_filters_and_drawing_preserve_other_encoded_components() {
     let mut cases: Vec<_> = commands.iter().enumerate().map(|(c, (cmd, p))| (modes[c % 3], depths[(c + c / 3) % 3], *cmd, p.clone())).collect();
     cases.push(("rgb", 32, "paint.colorReplacement", commands[17].1.clone()));
     cases.push(("cmyk", 8, "paint.artHistoryBrush", commands[20].1.clone()));
+    cases.push(("rgb", 8, "paint.backgroundEraser", commands.iter().find(|(c, _)| *c == "paint.backgroundEraser").unwrap().1.clone()));
     for (mode, depth, cmd, p) in &cases {
         let (mode, depth) = (*mode, *depth);
         let mut s = setup(mode, depth);
         subset(&mut s);
         let before = surface(&s);
         // Color Replacement refuses 32-bit RGB (#11923), the Art History Brush every depth
-        // but 8 bits (#12637), as the reference application does.
-        if (*cmd == "paint.colorReplacement" && mode == "rgb" && depth == 32) || (*cmd == "paint.artHistoryBrush" && depth != 8) {
+        // but 8 bits (#12637), the Background Eraser 32 bits (#11912), as the reference
+        // application does.
+        if (*cmd == "paint.colorReplacement" && mode == "rgb" && depth == 32)
+            || (*cmd == "paint.artHistoryBrush" && depth != 8)
+            || (*cmd == "paint.backgroundEraser" && depth == 32)
+        {
             assert!(s.execute(cmd, p.clone()).is_err(), "{mode} {depth} {cmd} is refused");
             assert_eq!(surface(&s), before, "{mode} {depth} {cmd}: nothing changed");
             continue;
@@ -1041,7 +1046,8 @@ fn named_layers_resolve_identically_for_painting_and_component_restoration() {
         ("path.fill", json!({"color":"#ffffff"})),
         ("path.stroke", json!({"size":9,"color":"#ffffff"})),
     ] {
-        let mut s = setup("rgb", 32);
+        // A 32-bit document refuses the Background Eraser (#11912): it is checked at 16 bits.
+        let mut s = setup("rgb", if command == "paint.backgroundEraser" { 16 } else { 32 });
         let id = s.active().unwrap().active_layer.unwrap();
         let name = s.active().unwrap().doc.layer(id).unwrap().name.clone();
         let before = surface(&s);
