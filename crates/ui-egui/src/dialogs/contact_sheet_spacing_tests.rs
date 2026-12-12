@@ -134,3 +134,43 @@ fn a_recorded_step_keeps_its_spacing_through_the_editor() {
         assert!((gap("vertical") - 0.5).abs() < 1e-9 && (gap("horizontal") - 1.0).abs() < 1e-9, "{p}");
     });
 }
+
+/// Record Again opens Contact Sheet II's own form on a recorded step, and OK without an edit records the step's values
+/// again: the spacing (in Units at the sheet's resolution) is not read as the rows' 72 px/in and converted twice.
+#[test]
+fn record_again_keeps_a_recorded_spacing_without_an_edit() {
+    use craft::automation::actions::{Action, ActionStep};
+    use craft::automation::ui::actions::{ActionSelection, ActionsPanelCommands};
+    use craft::ui::runtime::commands::CommandRef;
+    use photocraft_engine::actions_cmds::ActionsExt;
+    crate::i18n::with_language(crate::i18n::Lang::EN, || {
+        let dir = super::contact_sheet_layout_tests::image_folder();
+        let input = dir.path().to_string_lossy().into_owned();
+        // 300 px and 150 px at 300 ppi, across 3 columns placed down first.
+        let stored = json!({"input": input, "units": "inches", "width": 4.0, "height": 5.0, "resolution": 300.0, "columns": 3, "rows": 2,
+            "placeAcrossFirst": false, "autoSpacing": false, "horizontal": 1.0, "vertical": 0.5});
+        let mut app = crate::PhotocraftApp::new(photocraft_engine::Session::new(), crate::Services::default());
+        app.background_jobs = false;
+        let list = &mut app.session.actions_mut().list;
+        list.push(Action::new("Sheet", vec![ActionStep::new(super::COMMAND, stored.clone())])).unwrap();
+        let action = list.actions().len() - 1;
+        app.ui.actions.panel.selected = Some(ActionSelection::Step(action, 0));
+        let mut h = super::contact_sheet_layout_tests::harness(app);
+        let ctx = h.ctx.clone();
+        assert!(crate::actions::menu::run_fired(h.state_mut(), &ctx, &CommandRef::from(ActionsPanelCommands::RecordAgain)));
+        h.run_steps(4);
+        let id = h.state().framework.dialogs.stack().top().expect("the Record Again editor");
+        crate::dialogs::confirm(h.state_mut(), &ctx, id).unwrap();
+        h.run_steps(4);
+        assert!(!h.state().framework.dialogs.stack().contains(id), "OK took the answer");
+        assert!(!h.state().session.documents().is_empty(), "and made the sheet");
+        let recorded = h.state().session.actions().list.action(action).unwrap().steps[0].params.clone();
+        for key in ["horizontal", "vertical", "width", "resolution", "columns"] {
+            let (now, was) = (recorded[key].as_f64(), stored[key].as_f64());
+            assert!(now.zip(was).is_some_and(|(a, b)| (a - b).abs() < 1e-9), "{key} kept: {recorded}");
+        }
+        for key in ["input", "units", "placeAcrossFirst", "autoSpacing"] {
+            assert_eq!(recorded[key], stored[key], "{key} kept: {recorded}");
+        }
+    });
+}

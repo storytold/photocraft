@@ -162,6 +162,9 @@ fn open_step_editor(app: &mut PhotocraftApp, command: &str, values: &Value) -> R
         crate::menus::view_cmds::dialogs::batch_recorded_editor(app, &label_of(command), values)
     } else if crate::sizing::is_sizing(command) {
         crate::sizing::open_with(app, command, values).ok_or_else(|| tl!("No document.").into())
+    } else if command == crate::dialogs::contact_sheet_ui::COMMAND {
+        // Contact Sheet II's own form: the schema form cannot hold its folder, sizes or spacing.
+        Ok(crate::dialogs::file_forms::open_contact_sheet(app))
     } else if crate::filter_dialog::has_dialog(command)
         || crate::adjust_dialog::has_dialog(command)
         || (command == crate::equalize_ui::COMMAND && crate::equalize_ui::asks(app))
@@ -196,11 +199,11 @@ pub(crate) fn open_recorded_editor(app: &mut PhotocraftApp, id: &str, params: &V
         crate::menus::view_cmds::dialogs::batch_recorded_values(&mut values);
     }
     let dialog = open_step_editor(app, id, &values)?;
-    if !crate::sizing::is_sizing(id) {
-        fill_editor(app, dialog, &values);
-    }
     if id == crate::dialogs::contact_sheet_ui::COMMAND {
-        crate::dialogs::contact_sheet_ui::recorded_spacing(app, dialog, &values);
+        // The step is in the command's shape; the form shows its spacing at 72 px/in and its own Place (#13689).
+        crate::dialogs::contact_sheet_ui::fill_recorded(app, dialog, &values);
+    } else if !crate::sizing::is_sizing(id) {
+        fill_editor(app, dialog, &values);
     }
     Ok(dialog)
 }
