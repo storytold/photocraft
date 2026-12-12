@@ -352,6 +352,8 @@ mod baseline_shift_caret_tests;
 #[cfg(test)]
 mod color_tests;
 #[cfg(test)]
+mod hyphen_tests;
+#[cfg(test)]
 mod tests;
 #[cfg(test)]
 mod vertical_tests;

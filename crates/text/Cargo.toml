@@ -22,6 +22,8 @@ craft-font-catalog = { workspace = true }
 craft-font-manager = { workspace = true }
 parley = { version = "0.11", default-features = false, features = ["std"] }
 skrifa = "0.47"
+# Hyphenation points per language (Paragraph › Hyphenate).
+craft = { workspace = true, features = ["proof"] }
 flate2 = { workspace = true }
 # Subresource Integrity values for served fonts.
 base64 = "0.23"
