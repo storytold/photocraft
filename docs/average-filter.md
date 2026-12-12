@@ -72,3 +72,130 @@ This test discards the imported layer cache and the smart-filter stage cache,
 then rebuilds from the embedded source. Merely importing or flattening the PSD
 would reuse Photoshop's saved pixels and would not prove execution. The local
 PSD is not committed and the opt-in test does not raise a corpus floor.
+
+## Bounded scratch memory
+
+Average reduces the source in row-major segments of at most 4,096 pixels, then
+mixes and writes the output in segments of the same size. Both passes report
+progress and check cancellation between segments. The reduction preserves the
+existing order of floating-point additions.
+
+At five channels, decoded pixel scratch is at most 80 KiB in either pass. Selection
+coverage is read per pixel. Source, output and history tiles remain separate and
+scale with the image; the checked implementation retains upstream's 64 × 1024²
+pixel limit, output workspace admission, finite-sample checks, saturated selection
+coverage and native alpha preservation. The transient admission estimate uses the
+same segment size instead of charging a full-image float buffer.
+
+The start/cancel regression uses an admitted 64 MP input. Other regressions check
+cancellation during both passes and compare exact sample bits across color modes,
+depths, masks, negative coordinates and tile/segment boundaries. These are
+preservation tests, not new Photoshop parity claims. The earlier 196 MP claim no
+longer applies to the current checked implementation.
+
+The release example runs a 6,000 × 4,000 RGBA8 case and hashes every output
+sample. Run each mode in a fresh process and collect peak working set externally:
+
+```sh
+cargo run -p photocraft-algo --release --example average_memory -- dense
+cargo run -p photocraft-algo --release --example average_memory -- stream
+cargo run -p photocraft-algo --release --example average_memory -- dense selected
+cargo run -p photocraft-algo --release --example average_memory -- stream selected
+```
+
+`dense` reproduces the original `map_pixels` workspace with the transparency
+correction: raw samples, original RGBA, processed RGBA and coverage, about
+52 bytes/pixel for RGBA. `stream` calls the current public algorithm dispatcher.
+The timer covers filtering; peak working set covers the complete process,
+including source construction and output hashing. This measures CPU algorithms,
+not document history, UI, GPU or Photoshop performance.
+
+### Repeated measurements (2026-10-24)
+
+These historical measurements describe the earlier eight-tile parallel output
+implementation, not the current segmented implementation or a comparison against
+current upstream main.
+
+Measured on an Intel Core i7-11370H (4 cores / 8 threads), Windows x64/MSVC,
+Rust 1.99.1, with the normal release profile. The executable was rebuilt from
+`1c38945f8ba94c989c609ec142964367df33835e`, whose tested upstream base is
+`1c3db2e5c35a4f8c544011e57c8026ccb9741926`. These measurements supersede the
+earlier single-run observations from before that rebase.
+
+Each case ran five dense/stream pairs, alternating modes in fresh processes
+after the compiler and other benchmark processes had exited. The table reports
+median filtering time and median per-process peak working set; MB is decimal.
+Peak working set was read through Windows' process high-water mark at 25 ms
+intervals. It includes source construction and output hashing as described above.
+
+| 24 MP RGBA8 case | Dense median time | Streaming median time | Dense median peak working set | Streaming median peak working set |
+|---|---:|---:|---:|---:|
+| No selection | 1.914 s | 1.098 s | 1,453.8 MB | 213.2 MB |
+| Partial selection | 2.626 s | 1.169 s | 1,459.5 MB | 218.9 MB |
+
+All 20 processes exited successfully. All ten full-output hashes in each case
+match: `9d843acc1e6106bf` without a selection and `f8e0e6427433728c` with a partial
+selection. Filtering times ranged from 1.772–1.977 s dense and 0.948–1.188 s
+streaming without a selection, and 2.455–2.745 s dense and 1.095–1.311 s streaming
+with the partial selection. Five runs on one Windows machine establish these
+observations, not a cross-platform performance guarantee.
+
+[Historical measurements and executable SHA-256](https://github.com/storytold/photocraft/pull/9200)
+retain the raw timings, peak-memory readings, hashes and source commit.
+
+### Windows peak-working-set collector
+
+For a reproducible collection, build first, then launch the executable directly
+so Cargo and the compiler are excluded from the measured process:
+
+```powershell
+cargo build -p photocraft-algo --release --example average_memory --locked
+$exe = (Resolve-Path 'target/release/examples/average_memory.exe').Path
+$results = foreach ($selected in $false, $true) {
+    foreach ($run in 1..5) {
+        foreach ($mode in 'dense', 'stream') {
+            $arguments = @($mode)
+            if ($selected) { $arguments += 'selected' }
+            $stdout = [IO.Path]::GetTempFileName()
+            $stderr = [IO.Path]::GetTempFileName()
+            $process = Start-Process -FilePath $exe -ArgumentList $arguments `
+                -PassThru -WindowStyle Hidden `
+                -RedirectStandardOutput $stdout -RedirectStandardError $stderr
+            $null = $process.Handle # Retain the handle so ExitCode remains available after exit.
+            $peak = 0L
+            do {
+                $process.Refresh()
+                $peak = [Math]::Max($peak, $process.PeakWorkingSet64)
+            } while (-not $process.WaitForExit(25))
+            $process.WaitForExit()
+            if ($process.ExitCode -ne 0 -or $peak -le 0) {
+                throw "Benchmark failed or no peak was observed: $(Get-Content $stderr -Raw)"
+            }
+            [pscustomobject]@{
+                mode = $mode
+                selected = $selected
+                run = $run
+                peak_working_set_bytes = $peak
+                output = (Get-Content $stdout -Raw).Trim()
+            }
+            $process.Dispose()
+            Remove-Item -LiteralPath $stdout, $stderr
+        }
+    }
+}
+$results | ConvertTo-Json | Set-Content -Encoding utf8 average-memory-runs.json
+```
+
+`System.Diagnostics.Process.PeakWorkingSet64` is the Windows process peak
+working-set counter, in bytes, rather than the instantaneous `WorkingSet64` or
+private-byte count. The collector retains the largest high-water mark observed
+at 25 ms intervals. A peak first reached after the last successful sample may
+be missed; this is sampled process evidence, not allocator instrumentation.
+Redirects keep each process's reported filtering time and full-output hash
+alongside its memory reading. Adjust the executable path if using
+`CARGO_TARGET_DIR` or an explicit target triple.
+
+This is a reproduction command for the documented counter and sampling method.
+The original 2026-10-24 collection script was not retained with the artifact;
+these instructions do not establish its exact implementation or constitute new
+measurements on the current branch.
