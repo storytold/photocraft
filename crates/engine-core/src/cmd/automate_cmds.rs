@@ -533,10 +533,19 @@ fn run_droplet(s: &mut Session, p: &Value) -> Result<Value> {
     if inputs.is_empty() {
         return Err(bad(cmd, "no input images"));
     }
+    // A droplet that logs errors writes the log itself, so its frame lines say Droplet (#13713).
+    // Batch is deliberately not given `errorLog`: its own log rules (#13665) stay untouched.
+    let error_log = opts.get("errorLog").and_then(Value::as_str).filter(|path| !path.trim().is_empty()).map(str::to_string);
     // Destination None never reaches Batch (#13711): it keeps the opened documents here and writes
-    // nothing, and a headless run of it is refused - see `run_droplet_open`.
+    // nothing but the error log, and a headless run of it is refused - see `run_droplet_open`. The
+    // Errors choice applies to it as to the other destinations.
     if destination == "none" {
-        return run_droplet_open(s, cmd, path, &steps, &inputs, v.get("calledActions"));
+        let stop_on_error = opts.get("stopOnError").and_then(Value::as_bool).unwrap_or(false);
+        let mut result = run_droplet_open(s, cmd, path, &steps, &inputs, v.get("calledActions"), stop_on_error)?;
+        if let Some(log) = error_log {
+            write_droplet_log(&mut result, &log, &inputs, &[], path);
+        }
+        return Ok(result);
     }
     let mut bp = json!({"steps": steps, "input": inputs, "format": opts.get("format").cloned().unwrap_or(json!("same"))});
     let output = if destination == "saveAndClose" {
@@ -565,9 +574,6 @@ fn run_droplet(s: &mut Session, p: &Value) -> Result<Value> {
             bp[key] = value.clone();
         }
     }
-    // A droplet that logs errors writes the log itself, so its frame lines say Droplet (#13713).
-    // Batch is deliberately not given `errorLog`: its own log rules (#13665) stay untouched.
-    let error_log = opts.get("errorLog").and_then(Value::as_str).filter(|path| !path.trim().is_empty()).map(str::to_string);
     if let Some(called) = v.get("calledActions") {
         bp["calledActions"] = called.clone();
     }
@@ -579,37 +585,35 @@ fn run_droplet(s: &mut Session, p: &Value) -> Result<Value> {
         }
     }
     if let Some(log) = error_log {
-        let none = Vec::new();
-        let entries = crate::file_cmds::error_log_entries(r.get("errors").and_then(Value::as_array).unwrap_or(&none));
-        let bytes = crate::file_cmds::encode_droplet_error_log(entries.iter().map(|(file, error)| (file.as_str(), error.as_str())));
-        // The log may never replace a file of its own run: the same rule Batch applies to its log
-        // (#13665), checked here against the dropped inputs, every destination the run planned, and
-        // the droplet being run. The droplet file is in neither of the first two lists: a dropped folder
-        // only contributes images and Batch never writes a result under the droplet's name, so a
-        // droplet saved with its log aimed at its own file replaced its definition and the next run
-        // of it could no longer be read (#13713 review). The results the run returned in `files` are
-        // not enough either: an entry that failed has a planned output Batch still protected its log
-        // against, and Batch reports that plan in `plannedOutputs` so the guard here can use it too
-        // (#13713 review).
         let names = |key: &str| -> Vec<String> {
             r.get(key).and_then(Value::as_array).map(|list| list.iter().filter_map(Value::as_str).map(str::to_string).collect()).unwrap_or_default()
         };
-        let written: Vec<String> = names("files");
-        let planned: Vec<String> = names("plannedOutputs");
-        let protected: Vec<&str> = inputs
-            .iter()
-            .map(String::as_str)
-            .chain(written.iter().map(String::as_str))
-            .chain(planned.iter().map(String::as_str))
-            .chain(std::iter::once(path))
-            .collect();
-        if protected.iter().any(|file| crate::file_cmds::same_destination(&log, file)) {
-            result["errorLogError"] = json!(crate::file_cmds::ERROR_LOG_CONFLICT);
-        } else if let Err(error) = write_file(&log, &bytes) {
-            result["errorLogError"] = json!(error.to_string());
-        }
+        // The results the run returned in `files` are not enough: an entry that failed has a
+        // planned output Batch still protected its log against, and Batch reports that plan in
+        // `plannedOutputs` so the guard can use it too (#13713 review).
+        let outputs: Vec<String> = names("files").into_iter().chain(names("plannedOutputs")).collect();
+        write_droplet_log(&mut result, &log, &inputs, &outputs, path);
     }
     Ok(result)
+}
+
+/// Writes a droplet's own error log (#13713) from the run's `errors`, or says in `errorLogError` why
+/// it could not. The log may never replace a file of its own run: the same rule Batch applies to its
+/// log (#13665), checked against the dropped inputs, the run's outputs (written or planned) and the
+/// droplet being run. The droplet file is in neither of the first two lists: a dropped folder only
+/// contributes images and Batch never writes a result under the droplet's name, so a droplet saved
+/// with its log aimed at its own file replaced its definition and the next run of it could no
+/// longer be read (#13713 review).
+fn write_droplet_log(result: &mut Value, log: &str, inputs: &[String], outputs: &[String], droplet: &str) {
+    let none = Vec::new();
+    let entries = crate::file_cmds::error_log_entries(result.get("errors").and_then(Value::as_array).unwrap_or(&none));
+    let bytes = crate::file_cmds::encode_droplet_error_log(entries.iter().map(|(file, error)| (file.as_str(), error.as_str())));
+    let mut protected = inputs.iter().chain(outputs).map(String::as_str).chain(std::iter::once(droplet));
+    if protected.any(|file| crate::file_cmds::same_destination(log, file)) {
+        result["errorLogError"] = json!(crate::file_cmds::ERROR_LOG_CONFLICT);
+    } else if let Err(error) = write_file(log, &bytes) {
+        result["errorLogError"] = json!(error.to_string());
+    }
 }
 
 /// Destination None of the Create Droplet dialog (#13711), run in the app: each input opens as a
@@ -620,7 +624,7 @@ fn run_droplet(s: &mut Session, p: &Value) -> Result<Value> {
 /// and there the run is refused with an error naming the app instead of opening documents nobody
 /// will see. (The shells attach the store a few frames into startup; a droplet drop or a menu run
 /// is a user action after that, and an early refusal says so rather than guessing.)
-fn run_droplet_open(s: &mut Session, cmd: &str, path: &str, steps: &Value, inputs: &[String], called: Option<&Value>) -> Result<Value> {
+fn run_droplet_open(s: &mut Session, cmd: &str, path: &str, steps: &Value, inputs: &[String], called: Option<&Value>, stop_on_error: bool) -> Result<Value> {
     if s.preset_store().is_none() {
         return Err(EngineError::Other(format!(
             "{cmd}: this droplet's Destination is None, which leaves the opened documents in the app: run it in the app, or give the droplet a Folder or Save and Close"
@@ -646,7 +650,8 @@ fn run_droplet_open(s: &mut Session, cmd: &str, path: &str, steps: &Value, input
     let previous_depth = s.recording.batch_depth;
     s.recording.batch_depth = previous_depth.saturating_add(1);
     let mut errors = Vec::new();
-    for input in inputs {
+    let mut stopped = None;
+    for (index, input) in inputs.iter().enumerate() {
         let ran = (|| -> Result<()> {
             // The shared open core, as File > Open and Batch's scratch run use it: import options,
             // Raw Defaults resolution, the Color Settings policy and the read-only source mark -
@@ -678,18 +683,34 @@ fn run_droplet_open(s: &mut Session, cmd: &str, path: &str, steps: &Value, input
             Ok(())
         })();
         if let Err(error) = ran {
-            let mut entry = json!({"file": input, "error": error.to_string()});
-            // The mark Batch's FileFailure puts on a limit stop, so the next enclosing run (and
-            // its parent through `limit_stop`) promotes it instead of swallowing it.
-            if matches!(error, EngineError::BatchLimit(_)) {
-                entry["limit"] = json!(true);
+            errors.push(open_run_failure(input, &error));
+            // Stop for Errors (#13713): the run ends at the first failing input, and the inputs
+            // not reached are reported as Batch reports them.
+            if stop_on_error {
+                stopped = Some((input.clone(), inputs.get(index + 1..).unwrap_or_default().to_vec()));
+                break;
             }
-            errors.push(entry);
         }
     }
     s.recording.batch_depth = previous_depth;
     s.actions_mut().called = previous_called;
-    Ok(json!({"droplet": path, "output": null, "files": [], "errors": errors}))
+    let mut result = json!({"droplet": path, "output": null, "files": [], "errors": errors});
+    if let Some((at, skipped)) = stopped {
+        result["stopped"] = json!(at);
+        result["skipped"] = json!(skipped);
+    }
+    Ok(result)
+}
+
+/// The `errors` entry of a Destination None input that failed. A limit stop carries the mark
+/// Batch's FileFailure puts on it, so the next enclosing run (and its parent through `limit_stop`)
+/// promotes it instead of swallowing it.
+fn open_run_failure(input: &str, error: &EngineError) -> Value {
+    let mut entry = json!({"file": input, "error": error.to_string()});
+    if matches!(error, EngineError::BatchLimit(_)) {
+        entry["limit"] = json!(true);
+    }
+    entry
 }
 
 /// The images a dropped folder contributes: its own, sorted by name, or with Include All
