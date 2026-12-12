@@ -386,13 +386,11 @@ fn handle_escape_and_view_keys(app: &mut PhotocraftApp, ctx: &egui::Context) {
         }
         return;
     }
-    // Add (#12728) and Delete Anchor Point (#12773): Esc first hides the anchors of the saved path
-    // targeted in the Paths panel, then deselects that path, so clicks edit nothing. The first Esc
-    // leaves the path targeted whether or not an anchor was selected (#13072), and clears only
-    // anchors selected on that path, never another path's. The overlay keeps no Esc under these two
-    // tools, so it reaches this step.
+    // Add (#12728), Delete (#12773) and Convert Point (#12745): Esc first hides the targeted saved
+    // path's anchors while keeping it selected, then deselects the path. The first Esc clears
+    // the selection only on that path (#13072).
     if !esc_taken
-        && matches!(app.ui.tool, Tool::AddAnchorPoint | Tool::DeleteAnchorPoint)
+        && matches!(app.ui.tool, Tool::AddAnchorPoint | Tool::DeleteAnchorPoint | Tool::ConvertPoint)
         && let Some((index, _)) = crate::vector_ui::selected_saved_path_index(app)
     {
         let ds = &app.ui.direct_selection;
