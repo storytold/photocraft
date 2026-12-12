@@ -6,7 +6,7 @@
 
 use craft::behavior::{Anchor9, PixelSize};
 use craft::ui::contract::Bind;
-use craft::ui::dialog::{DialogId, DialogResult, dialog_id};
+use craft::ui::dialog::{DialogId, DialogResult, StackDialog, dialog_id};
 use craft::ui::patterns::form_dialogs::{
     CanvasExtension, CanvasSize, CanvasSizeResult, CanvasSizeValues, HostedCanvasSize, HostedImageSize, ImageSize, ImageSizeResult, ImageSizeValues, Resample,
 };
@@ -148,9 +148,15 @@ pub(crate) fn open(app: &mut PhotocraftApp, command: &str) -> Option<DialogId> {
 pub(crate) fn open_with(app: &mut PhotocraftApp, command: &str, params: &Value) -> Option<DialogId> {
     let prefs = app.session.prefs();
     let ur = &prefs.units_and_rulers;
-    let seeded = params.get("width").is_some() || params.get("height").is_some();
-    // A recorded size is in pixels, whatever the ruler unit.
-    let unit = if seeded { UnitKind::Pixels } else { pref_unit(ur.rulers) };
+    let seeded = params.get("width").is_some() || params.get("height").is_some() || params.get("units").is_some();
+    let percent = command == CANVAS_COMMAND && params.get("units").and_then(Value::as_str) == Some("percent");
+    let unit = if percent {
+        UnitKind::Percent
+    } else if seeded {
+        UnitKind::Pixels
+    } else {
+        pref_unit(ur.rulers)
+    };
     let points = ur.point_size.per_inch();
     let columns = ColumnSize::new(ur.column_width, ur.gutter);
     let interpolation = prefs.general.image_interpolation;
@@ -173,9 +179,10 @@ pub(crate) fn open_with(app: &mut PhotocraftApp, command: &str, params: &Value) 
     } else {
         let values =
             CanvasSizeValues::new(size).pixels_per_inch(dpi).points_per_inch(points).unit(unit).has_background(d.background().is_some()).column_size(columns);
+        app.canvas_size_percent = None;
         app.framework
             .dialogs
-            .open(HostedCanvasSize::new(values, move |values: Bind<'_, CanvasSizeValues>| CanvasSize::new(values).bytes_per_pixel(bytes_per_pixel)))
+            .open(HostedCanvasSize::new(values, move |values: Bind<'_, CanvasSizeValues>| CanvasSize::new(values).bytes_per_pixel(bytes_per_pixel)).held_ok())
     };
     seed(app, id, command == IMAGE_COMMAND, params);
     Some(id)
@@ -187,18 +194,67 @@ fn seed(app: &mut PhotocraftApp, id: DialogId, image: bool, params: &Value) {
     // Resample first: it decides which fields take input.
     let keys: &[&str] = if image { &["resample", "resolution", "width", "height", "scaleStyles"] } else { &["width", "height"] };
     for key in keys {
-        let Some(value) = params.get(*key) else { continue };
+        let Some(value) = params.get(*key).filter(|value| !value.is_null() || *key == "resample") else { continue };
         let value = match (*key, value.as_str()) {
             ("resample", Some("none")) => Value::Null,
             ("resample", Some(name)) => resample_from_key(name).and_then(|m| serde_json::to_value(m).ok()).unwrap_or_else(|| value.clone()),
             _ => value.clone(),
         };
-        let _ = app.framework.dialogs.set_json_field(&ctx, id, key, value);
+        if app.framework.dialogs.set_json_field(&ctx, id, key, value).is_ok() && !image {
+            remember_canvas_fields(app, id, Some(key));
+        }
     }
 }
 
-/// Judges the held OK of the sizing editor of Record Again or of a paused menu step (the only sizing dialogs that hold
-/// their OK): a stale step, a changed document or a denied size refuses it and the editor stays open.
+/// The form keeps only the last typed value. On editing the other row it displays
+/// the first as a percentage of rounded pixels. Keep the original input while it
+/// still explains that readout, including a zero or negative input clamped to 1 px.
+pub(crate) fn remember_canvas_fields(app: &mut PhotocraftApp, id: DialogId, edited: Option<&str>) {
+    let Some(dialog) = app.framework.dialogs.get_by_id::<HostedCanvasSize>(id) else { return };
+    app.canvas_size_percent = dialog.json_fields().and_then(|fields| {
+        for name in ["widthUnit", "unit"] {
+            if serde_json::from_value::<UnitKind>(fields[name].clone()).ok()? != UnitKind::Percent {
+                return None;
+            }
+        }
+        if fields["relative"].as_bool()? {
+            return None;
+        }
+        let size = app.session.active()?.doc.size;
+        let shown = [fields["width"].as_f64()?, fields["height"].as_f64()?];
+        let axis = |name: &str, index: usize, extent: u32| {
+            let extent = f64::from(extent);
+            let value = shown[index];
+            if let Some(previous) = app.canvas_size_percent
+                && value != previous[index]
+            {
+                let pixels = (previous[index] * extent / 100.0).round().clamp(1.0, f64::from(photocraft_format::MAX_CANVAS_SIDE));
+                if value == pixels / extent * 100.0 {
+                    // Both readouts can change together. The form remembers which row was
+                    // typed last. Reapplying that input to a copy leaves its values identical,
+                    // whereas editing the rounded row changes the form's typed row.
+                    let typed_here = edited.map_or_else(
+                        || {
+                            let mut copy = HostedCanvasSize::new(dialog.values().clone(), |values: Bind<'_, CanvasSizeValues>| CanvasSize::new(values));
+                            copy.set_json_field(app.ctx(), name, fields[name].clone()).is_ok() && copy.values() == dialog.values()
+                        },
+                        |field| field == name,
+                    );
+                    if !typed_here {
+                        return previous[index];
+                    }
+                }
+            }
+            // The command requires positive percentages. This produces one pixel even
+            // at the maximum supported size and clamps to one on every smaller canvas.
+            if value > 0.0 { value } else { 100.0 / f64::from(photocraft_format::MAX_CANVAS_SIDE) }
+        };
+        Some([axis("width", 0, size.width), axis("height", 1, size.height)])
+    });
+}
+
+/// Read the Canvas Size fields before the hosted dialog closes. During action editing,
+/// a stale step, changed document or denied size leaves the editor open.
 fn answer_held(app: &mut PhotocraftApp) {
     let id = dialog_id(HostedImageSize::KEY);
     if let Some(result) = app.framework.dialogs.get_mut_by_id::<HostedImageSize>(id).and_then(HostedImageSize::take_ok) {
@@ -209,7 +265,7 @@ fn answer_held(app: &mut PhotocraftApp) {
     }
     let id = dialog_id(HostedCanvasSize::KEY);
     if let Some(result) = app.framework.dialogs.get_mut_by_id::<HostedCanvasSize>(id).and_then(HostedCanvasSize::take_ok) {
-        let answer = crate::actions::check_editor(app, id, CANVAS_COMMAND, &canvas_params(&result));
+        let answer = crate::actions::check_editor(app, id, CANVAS_COMMAND, &canvas_params(&result, app.canvas_size_percent));
         if let Some(dialog) = app.framework.dialogs.get_mut_by_id::<HostedCanvasSize>(id) {
             dialog.answer_ok(answer.map_err(Label::from));
         }
@@ -218,6 +274,7 @@ fn answer_held(app: &mut PhotocraftApp) {
 
 /// Runs the answer of Image Size or Canvas Size, when one finished this pass.
 pub(crate) fn take(app: &mut PhotocraftApp, _ctx: &egui::Context) {
+    remember_canvas_fields(app, dialog_id(HostedCanvasSize::KEY), None);
     answer_held(app);
     if let Some(result) = app.framework.dialogs.take::<HostedImageSize>() {
         let params = match result {
@@ -229,9 +286,10 @@ pub(crate) fn take(app: &mut PhotocraftApp, _ctx: &egui::Context) {
     }
     if let Some(result) = app.framework.dialogs.take::<HostedCanvasSize>() {
         let params = match result {
-            DialogResult::Ok(r) => Some(canvas_params(&r)),
+            DialogResult::Ok(r) => Some(canvas_params(&r, app.canvas_size_percent)),
             _ => None,
         };
+        app.canvas_size_percent = None;
         finish(app, dialog_id(HostedCanvasSize::KEY), CANVAS_COMMAND, params);
     }
 }
@@ -251,14 +309,20 @@ fn image_params(app: &PhotocraftApp, r: &ImageSizeResult) -> Value {
 }
 
 /// The `image.canvasSize` parameters of a result: the size is absolute.
-fn canvas_params(r: &CanvasSizeResult) -> Value {
-    json!({
+fn canvas_params(r: &CanvasSizeResult, percent: Option<[f64; 2]>) -> Value {
+    let mut params = json!({
         "width": r.size.width,
         "height": r.size.height,
         "relative": false,
         "anchor": anchor_key(r.anchor),
         "extensionColor": extension_param(&r.extension),
-    })
+    });
+    if let Some([width, height]) = percent {
+        params["units"] = json!("percent");
+        params["width"] = json!(width);
+        params["height"] = json!(height);
+    }
+    params
 }
 
 /// Runs `command` with `params` (`None`: the dialog was cancelled), then continues or abandons the

@@ -1,6 +1,7 @@
-use craft::ui::dialog::{DialogId, StackDialog as _};
+use craft::ui::dialog::DialogId;
 use craft::ui::patterns::form_dialogs::HostedImageSize;
 use craft::ui::runtime::env::UnitKind;
+use photocraft_engine::actions_cmds::ActionsExt;
 use serde_json::{Value, json};
 
 use super::*;
@@ -216,4 +217,115 @@ fn image_size_draws_width_and_height_with_values_and_unit() {
     h.run_steps(4);
     assert!(value_of(&h, "Width").iter().any(|v| v == "800"), "Width: {:?}", value_of(&h, "Width"));
     assert!(value_of(&h, "Height").iter().any(|v| v == "500"), "Height follows: {:?}", value_of(&h, "Height"));
+}
+
+#[test]
+fn canvas_size_reopens_a_percent_step_against_the_current_canvas() {
+    let mut app = app_with(22, 12, 72);
+    let id = open_with(&mut app, CANVAS_COMMAND, &json!({"units":"percent", "height":150})).unwrap();
+    let fields = app.framework.dialogs.get_by_id::<HostedCanvasSize>(id).unwrap().json_fields().unwrap();
+    assert_eq!(fields["unit"], unit(UnitKind::Percent));
+    assert_eq!(fields["height"].as_f64(), Some(150.0));
+    confirm_by_id(&mut app, id);
+    assert_eq!(doc_size(&app), photocraft_doc::Size::new(22, 18));
+}
+
+#[test]
+fn canvas_size_records_percent_units() {
+    let mut app = app_with(30, 20, 72);
+    app.run("actions.record", json!({"name":"Resize"})).unwrap();
+    let id = open_with(&mut app, CANVAS_COMMAND, &json!({"units":"percent", "height":150})).unwrap();
+    confirm_by_id(&mut app, id);
+    app.run("actions.stop", json!({})).unwrap();
+    let action = app.session.actions().list.action(0).unwrap();
+    assert_eq!(action.name, "Resize");
+    let step = action.steps.iter().find(|step| step.command == CANVAS_COMMAND).unwrap();
+    assert_eq!(step.params["units"], "percent");
+    assert_eq!(step.params["height"].as_f64(), Some(150.0));
+}
+
+#[test]
+fn canvas_size_replays_the_other_percentage_when_an_axis_clamps() {
+    for (width, height, expected) in [(0, 200, (1, 80)), (150, -1, (90, 1))] {
+        let mut app = app_with(30, 20, 72);
+        app.run("actions.record", json!({"name":"Resize"})).unwrap();
+        let id = open_with(&mut app, CANVAS_COMMAND, &json!({"units":"percent", "width":width, "height":height})).unwrap();
+        confirm_by_id(&mut app, id);
+        app.run("actions.stop", json!({})).unwrap();
+        let action = app.session.actions().list.action(0).unwrap();
+        let step = action.steps.iter().find(|step| step.command == CANVAS_COMMAND).unwrap();
+        let mut other = app_with(60, 40, 72);
+        other.run(CANVAS_COMMAND, step.params.clone()).unwrap();
+        assert_eq!(doc_size(&other), photocraft_doc::Size::new(expected.0, expected.1));
+    }
+}
+
+#[test]
+fn canvas_size_automation_retains_the_first_field_across_edits_to_the_other_row() {
+    use crate::control::{ControlRequest, Reply, handle};
+    for fields in [[("height", 0), ("width", 125)], [("width", 125), ("height", 0)]] {
+        let mut app = app_with(30, 20, 72);
+        app.run("actions.record", json!({"name":"Resize"})).unwrap();
+        let id = open_with(&mut app, CANVAS_COMMAND, &json!({"units":"percent"})).unwrap();
+        let ctx = app.ctx().clone();
+        for (field, value) in fields {
+            let (req, _rx) = ControlRequest::new("ui.dialog.set", json!({"dialog":id.value().to_string(), "field":field, "value":value}));
+            assert!(matches!(handle(&mut app, &ctx, &req), Reply::Done(_)));
+        }
+        confirm_by_id(&mut app, id);
+        app.run("actions.stop", json!({})).unwrap();
+        let action = app.session.actions().list.action(0).unwrap();
+        let step = action.steps.iter().find(|step| step.command == CANVAS_COMMAND).unwrap();
+        let mut other = app_with(60, 40, 72);
+        other.run(CANVAS_COMMAND, step.params.clone()).unwrap();
+        assert_eq!(doc_size(&other), photocraft_doc::Size::new(75, 1));
+    }
+}
+
+#[test]
+fn canvas_size_accepts_an_explicit_edit_equal_to_the_previous_rounded_readout() {
+    let mut app = app_with(2, 20, 72);
+    app.run("actions.record", json!({"name":"Resize"})).unwrap();
+    let id = open_with(&mut app, CANVAS_COMMAND, &json!({"units":"percent"})).unwrap();
+    let ctx = app.ctx().clone();
+    for value in [125, 150] {
+        set(&mut app, id, "width", json!(value));
+        take(&mut app, &ctx);
+    }
+    confirm_by_id(&mut app, id);
+    app.run("actions.stop", json!({})).unwrap();
+    let action = app.session.actions().list.action(0).unwrap();
+    let step = action.steps.iter().find(|step| step.command == CANVAS_COMMAND).unwrap();
+    let mut other = app_with(400, 20, 72);
+    other.run(CANVAS_COMMAND, step.params.clone()).unwrap();
+    assert_eq!(doc_size(&other), photocraft_doc::Size::new(600, 20));
+}
+
+#[test]
+fn canvas_size_percent_confirm_rounds_half_pixels_as_the_dialog_does() {
+    let mut app = app_with(29, 29, 72);
+    let id = open_with(&mut app, CANVAS_COMMAND, &json!({"units":"percent","width":50,"height":50})).unwrap();
+    confirm_by_id(&mut app, id);
+    assert_eq!(doc_size(&app), photocraft_doc::Size::new(15, 15));
+}
+
+#[test]
+fn canvas_size_keeps_the_typed_row_when_both_readouts_round_to_the_same_percent() {
+    for (first, second, expected) in [("width", "height", (600, 500)), ("height", "width", (500, 600))] {
+        let mut app = app_with(2, 2, 72);
+        app.run("actions.record", json!({"name":"Resize"})).unwrap();
+        let id = open_with(&mut app, CANVAS_COMMAND, &json!({"units":"percent"})).unwrap();
+        let ctx = app.ctx().clone();
+        for (field, value) in [(first, 125), (second, 125), (first, 150)] {
+            set(&mut app, id, field, json!(value));
+            take(&mut app, &ctx);
+        }
+        confirm_by_id(&mut app, id);
+        app.run("actions.stop", json!({})).unwrap();
+        let action = app.session.actions().list.action(0).unwrap();
+        let step = action.steps.iter().find(|step| step.command == CANVAS_COMMAND).unwrap();
+        let mut other = app_with(400, 400, 72);
+        other.run(CANVAS_COMMAND, step.params.clone()).unwrap();
+        assert_eq!(doc_size(&other), photocraft_doc::Size::new(expected.0, expected.1));
+    }
 }

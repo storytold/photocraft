@@ -786,10 +786,10 @@ fn canvas_size(s: &mut Session, p: &Value) -> Result<Value> {
             };
             (delta("width", ow)?, delta("height", oh)?)
         } else {
-            (
-                scaled_dimension(p, "width", ow / 100.0, "image.canvasSize")?.unwrap_or(ow),
-                scaled_dimension(p, "height", oh / 100.0, "image.canvasSize")?.unwrap_or(oh),
-            )
+            // Match the form's multiplication before division. Dividing the extent
+            // first can put a half-pixel just below the rounding boundary.
+            let side = |key, extent| scaled_dimension(p, key, extent, "image.canvasSize").map(|product| product.map_or(extent, |value| value / 100.0));
+            (side("width", ow)?, side("height", oh)?)
         }
     } else {
         (
