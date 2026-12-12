@@ -141,7 +141,9 @@ fn reset_all(app: &mut PhotocraftApp) {
             // Quick Selection keeps its own hardness, spacing and angle; never used, it gets its
             // first-use tip (#12929).
             let brush = match (*t, &quick_selection) {
-                (Tool::QuickSelection, Some(old)) => crate::paint_mouse::fresh_brush(*t, old),
+                // The colours, the erase flag and the stroke seed belong to the session: every
+                // tool's reset brush takes them from the live brush, not from a remembered one.
+                (Tool::QuickSelection, Some(old)) => crate::paint_mouse::session_fields(&current, &crate::paint_mouse::fresh_brush(*t, old)),
                 (Tool::QuickSelection, None) => crate::paint_mouse::first_quick_selection_brush(&current),
                 _ => crate::paint_mouse::fresh_brush(*t, &current),
             };
