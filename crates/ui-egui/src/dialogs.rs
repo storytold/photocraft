@@ -555,6 +555,7 @@ pub(crate) const PROMPTS: &[PromptRow] = &[
     rasterize_prompt::answer,
     crate::tools::perspective_crop_ui::answer,
     live_shape_prompt::answer,
+    subject_model_prompt::answer,
     video_transform_prompt::answer,
     replace_layer_mask_prompt::answer,
     replace_vector_mask_prompt::answer,
@@ -1038,6 +1039,7 @@ pub mod snapshot_dialog;
 pub(crate) mod solid_fill_ui;
 pub mod stack_dialog;
 pub mod stroke_ui;
+pub mod subject_model_prompt;
 pub(crate) mod system_color_picker;
 pub mod targa_options_ui;
 #[cfg(test)]
