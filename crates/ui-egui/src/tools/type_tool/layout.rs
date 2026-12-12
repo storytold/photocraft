@@ -62,7 +62,11 @@ enum Hit {
 fn hit_of(app: &mut PhotocraftApp, id: LayerId, x: f64, y: f64, slop: f32) -> Option<Hit> {
     // The pixels shown count too: a PSD's type keeps Photoshop's rendering until edited,
     // which can sit off our layout when fonts are substituted (#123).
-    let shown = shown_bounds(app, id, 0.0).map(|r| rect_distance(r, x, y));
+    let shown_area = shown_bounds(app, id, 0.0);
+    let shown = shown_area.map(|r| rect_distance(r, x, y));
+    // In reach within the slop around each area, square at its corners: the areas `hit_quads` draws.
+    let s = f64::from(slop);
+    let mut reached = shown_area.is_some_and(|r| x >= r.x0 - s && x <= r.x1 + s && y >= r.y0 - s && y <= r.y1 + s);
     // Text on a path or warped is drawn off its laid-out lines: there the pixels its glyphs cover stand for them,
     // and the empty rest of their bounds is a `Bounds` hit.
     let (deformed, covered) = app.session.active().and_then(|st| text_layer(&st.doc, id)).map_or((false, false), |t| {
@@ -80,6 +84,9 @@ fn hit_of(app: &mut PhotocraftApp, id: LayerId, x: f64, y: f64, slop: f32) -> Op
         }
         // A corrupt size lays out non-finite lines, which `max` would read as a hit.
         laid = l.bounds().filter(|b| b.iter().all(|v| v.is_finite())).and_then(|b| {
+            let (sx, sy) = text_slop(&aff, slop);
+            let (px, py) = (f64::from(tx), f64::from(ty));
+            reached |= px >= f64::from(b[0]) - sx && px <= f64::from(b[2]) + sx && py >= f64::from(b[1]) - sy && py <= f64::from(b[3]) + sy;
             if tx >= b[0] && tx <= b[2] && ty >= b[1] && ty <= b[3] {
                 return Some(0.0);
             }
@@ -92,7 +99,16 @@ fn hit_of(app: &mut PhotocraftApp, id: LayerId, x: f64, y: f64, slop: f32) -> Op
         });
     }
     let d = [shown, laid].into_iter().flatten().fold(f64::INFINITY, f64::min);
-    if d == 0.0 { Some(Hit::Bounds) } else { (d <= f64::from(slop)).then_some(Hit::Near(d)) }
+    if d == 0.0 { Some(Hit::Bounds) } else { reached.then_some(Hit::Near(d)) }
+}
+
+/// The slop in text units along each axis of `aff`: a side of the text box moved this far moves `slop` away from the
+/// opposite one in the document, as `hit_of` measures it, whatever the layer's scale or skew.
+fn text_slop(aff: &Affine, slop: f32) -> (f64, f64) {
+    let [xx, xy, yx, yy, _, _] = aff.m;
+    let det = aff.determinant().abs();
+    let s = f64::from(slop);
+    if det > 0.0 { (s * yx.hypot(yy) / det, s * xx.hypot(xy) / det) } else { (s, s) }
 }
 
 /// How far from a type layer's text a press still lands on it, in document units: 6 screen points.
@@ -131,10 +147,15 @@ fn rect_distance(r: kurbo::Rect, x: f64, y: f64) -> f64 {
 
 /// How far `p` lies from the segment `a`-`b`.
 fn segment_distance(p: kurbo::Point, a: kurbo::Point, b: kurbo::Point) -> f64 {
+    p.distance(nearest_on_segment(p, a, b))
+}
+
+/// The point of the segment `a`-`b` nearest `p`.
+fn nearest_on_segment(p: kurbo::Point, a: kurbo::Point, b: kurbo::Point) -> kurbo::Point {
     let ab = b - a;
     let len2 = ab.hypot2();
     let t = if len2 > 0.0 { ((p - a).dot(ab) / len2).clamp(0.0, 1.0) } else { 0.0 };
-    p.distance(a + ab * t)
+    a + ab * t
 }
 
 /// The two areas [`hit_layer`] finds `id` in, as document quads: its shown pixels' bounds and its layout's bounds
@@ -146,12 +167,7 @@ fn hit_quads(app: &mut PhotocraftApp, id: LayerId, slop: f32) -> Vec<[kurbo::Poi
     }
     let laid = layout(app, id).and_then(|(l, aff, _)| Some((l.bounds()?, aff)));
     if let Some((b, aff)) = laid {
-        // The slop in text units along each axis: a side moves `slop` away from the opposite one in the document,
-        // as `hit_of` measures it, whatever the layer's scale or skew.
-        let [xx, xy, yx, yy, _, _] = aff.m;
-        let det = aff.determinant().abs();
-        let s = f64::from(slop);
-        let (sx, sy) = if det > 0.0 { (s * yx.hypot(yy) / det, s * xx.hypot(xy) / det) } else { (s, s) };
+        let (sx, sy) = text_slop(&aff, slop);
         let text = kurbo::Rect::new(f64::from(b[0]) - sx, f64::from(b[1]) - sy, f64::from(b[2]) + sx, f64::from(b[3]) + sy);
         quads.extend(crate::type_transform::quad_of(text, &aff));
     }
@@ -181,8 +197,9 @@ fn line_quads(app: &mut PhotocraftApp, id: LayerId) -> Vec<[kurbo::Point; 4]> {
 /// (pc-prod-e76 tools/type_tool/pointer.rs:117-150, tools/type_transform.rs:185-196, 303-330): a handle of the
 /// edited paragraph box first (`box_handle_at`, pointer.rs:31-52), then a type layer other than the edited one that
 /// [`hit_layer`] finds there (it commits, and is never the move reach), then the edited text or the inside of
-/// its box (the caret). So the areas are each other layer's hit areas, less the edited layer's text bounds where it lies above
-/// that layer (that layer's own lines stay, off the edited lines), less the edited layer's lines where it lies below that layer (the other's own lines stay), less the edited box and its handle squares. They are kept to the edited frame grown by the move reach:
+/// its box (the caret). So the areas are where `hit_layer` ranks another layer over the edited one (its lines, its
+/// bounds, its slop where it is nearer), less the edited box and its handle squares. They are kept to the edited frame
+/// grown by the move reach:
 /// further out nothing of the edit takes a press, which is the tool's anyway.
 pub(crate) fn claimed_regions(app: &mut PhotocraftApp) -> Vec<Vec<kurbo::Point>> {
     let Some(ed) = app.ui.text_edit.clone() else { return Vec::new() };
@@ -210,56 +227,81 @@ pub(crate) fn claimed_regions(app: &mut PhotocraftApp) -> Vec<Vec<kurbo::Point>>
             cuts.push(square(edited_frame[2], 11.0 / 2.0 * std::f64::consts::SQRT_2 / zoom));
         }
     }
-    // Only the edited text itself covers a layer below: in its slop that layer's own text wins (`hit_layer`).
-    let edited = if edited_at.is_some() { hit_quads(app, id, 0.0) } else { Vec::new() };
-    // The edited text's own lines win over the slop and the empty bounds of a layer above it, as `hit_layer` ranks them.
-    let edited_lines = if edited_at.is_some() { line_quads(app, id) } else { Vec::new() };
+    // The edited text's areas, bare and grown by the slop, and its lines; a hidden one has none.
+    let (edited, edited_grown, edited_lines) =
+        if edited_at.is_some() { (hit_quads(app, id, 0.0), hit_quads(app, id, slop), line_quads(app, id)) } else { Default::default() };
     let edited_deformed = app.session.active().and_then(|st| text_layer(&st.doc, id)).is_some_and(photocraft_text::warp::deforms);
     let mut regions = Vec::new();
     for (at, &other) in ids.iter().enumerate() {
         if other == id {
             continue;
         }
-        let clipped = |q: &[kurbo::Point; 4]| clip_outset(q, &edited_frame, reach_out);
-        let mut pieces: Vec<Vec<kurbo::Point>> = hit_quads(app, other, slop).iter().map(clipped).collect();
         let above_edited = edited_at.is_some_and(|edited_at| at < edited_at);
-        let other_lines = line_quads(app, other);
-        // Above the edit, the other layer's own bounds beat the edited text's bounds (a tie goes to the layer above) but
-        // not its lines, and only its slop band beyond them gives way to the edited bounds (`hit_layer`'s ranking).
-        // Its own lines it keeps. A deformed layer has none: there its bounds are all a Bounds hit, which the edited
-        // lines win, wherever its glyphs are not.
-        if above_edited {
-            for cut in &edited {
-                pieces = pieces.iter().flat_map(|piece| minus(piece, cut)).collect();
-            }
-            let mut bounds: Vec<Vec<kurbo::Point>> = hit_quads(app, other, 0.0).iter().map(clipped).collect();
-            for line in &edited_lines {
-                bounds = bounds.iter().flat_map(|piece| minus(piece, line)).collect();
-            }
-            pieces.extend(bounds);
-            pieces.extend(other_lines.iter().map(clipped));
-        }
         let below_edited = edited_at.is_some_and(|edited_at| edited_at < at);
-        for cut in edited.iter().filter(|_| below_edited) {
-            pieces = pieces.iter().flat_map(|piece| minus(piece, cut)).collect();
+        let bounds = hit_quads(app, other, 0.0);
+        let other_lines = line_quads(app, other);
+        // `hit_layer`'s ranking against the edited text. In the slop band of both, the nearer text wins.
+        let mut pieces: Vec<Vec<kurbo::Point>> = Vec::new();
+        for (area, grown) in bounds.iter().zip(hit_quads(app, other, slop)) {
+            let mut near = vec![grown.to_vec()];
+            for (cut, cut_grown) in edited.iter().zip(&edited_grown) {
+                near = near.iter().flat_map(|piece| nearer(piece, area, cut, cut_grown, above_edited)).collect();
+            }
+            pieces.extend(near);
         }
-        // Its own lines it keeps in the edited text's bounds, off the edited lines; deformed edited glyphs leave
-        // their lines, so there nothing is kept.
-        if below_edited && !edited_deformed {
+        // Its bounds beat the edited slop. Against the edited bounds a tie goes to the layer above, and the edited lines
+        // beat them. A deformed layer has no lines: there its bounds are all a Bounds hit, wherever its glyphs are not.
+        let over = if above_edited { &edited_lines } else { &edited };
+        for area in &bounds {
+            pieces.extend(over.iter().fold(vec![area.to_vec()], |kept, cut| kept.iter().flat_map(|piece| minus(piece, cut)).collect()));
+        }
+        // Its own lines it keeps, off the lines of edited text above it. Deformed edited glyphs leave their lines, so
+        // below such text nothing is kept.
+        if !below_edited {
+            pieces.extend(other_lines.iter().map(|line| line.to_vec()));
+        } else if !edited_deformed {
             for line in &other_lines {
-                let mut kept = vec![clipped(line)];
-                for edited_line in &edited_lines {
-                    kept = kept.iter().flat_map(|piece| minus(piece, edited_line)).collect();
-                }
-                pieces.extend(kept);
+                pieces.extend(edited_lines.iter().fold(vec![line.to_vec()], |kept, cut| kept.iter().flat_map(|piece| minus(piece, cut)).collect()));
             }
         }
+        let mut pieces: Vec<Vec<kurbo::Point>> = pieces.iter().map(|piece| clip_outset(piece, &edited_frame, reach_out)).collect();
         for cut in &cuts {
             pieces = pieces.iter().flat_map(|piece| minus(piece, cut)).collect();
         }
         regions.extend(pieces.into_iter().filter(|piece| piece.len() >= 3));
     }
     regions
+}
+
+/// The part of the convex `piece`, in the slop band of `area`, where `area` is nearer than the edited text's area
+/// `edited` (`edited_grown` with its slop): on `area`'s side of the two areas' bisector (exact between facing parallel
+/// sides) all of it, whole, so no thin piece is left that the canvas would grow to the pointer's size; beyond, what
+/// lies outside `edited_grown`. Areas that touch tie: `area` above the edited text keeps the band off `edited`, below
+/// it the band outside `edited_grown`.
+fn nearer(
+    piece: &[kurbo::Point],
+    area: &[kurbo::Point; 4],
+    edited: &[kurbo::Point; 4],
+    edited_grown: &[kurbo::Point; 4],
+    above: bool,
+) -> Vec<Vec<kurbo::Point>> {
+    let Some((a, e)) = closest(area, edited) else { return minus(piece, if above { edited } else { edited_grown }) };
+    let (mid, n) = (a.midpoint(e), e - a);
+    let mut out: Vec<Vec<kurbo::Point>> = vec![clip(piece, |p| -(p - mid).dot(n))];
+    out.extend(minus(&clip(piece, |p| (p - mid).dot(n)), edited_grown));
+    out.retain(|piece| piece.len() >= 3);
+    out
+}
+
+/// The nearest points of the convex quads `a` and `b`, `None` where they touch or overlap.
+fn closest(a: &[kurbo::Point; 4], b: &[kurbo::Point; 4]) -> Option<(kurbo::Point, kurbo::Point)> {
+    let apart = |p: &[kurbo::Point; 4], q: &[kurbo::Point; 4]| (0..4).any(|k| q.iter().all(|&v| inside_side(p, k, v) < 0.0));
+    if !apart(a, b) && !apart(b, a) {
+        return None;
+    }
+    let on = |p: kurbo::Point, q: [kurbo::Point; 4]| (0..4).map(move |k| nearest_on_segment(p, q[k], q[(k + 1) % 4]));
+    let pairs = a.iter().flat_map(|&p| on(p, *b).map(move |q| (p, q))).chain(b.iter().flat_map(|&q| on(q, *a).map(move |p| (p, q))));
+    pairs.min_by(|x, y| x.0.distance(x.1).total_cmp(&y.0.distance(y.1))).filter(|(p, q)| p.distance(*q) > 1e-9)
 }
 
 /// The document square of half side `half` around `at`.

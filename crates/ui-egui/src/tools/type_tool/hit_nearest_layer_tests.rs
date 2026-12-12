@@ -341,3 +341,64 @@ fn with_an_edit_open_a_press_near_scaled_down_text_still_reaches_it() {
     let regions = super::layout::claimed_regions(&mut app);
     assert!(regions.iter().any(|r| inside(r, x, y)), "the press commits the edit for the scaled text, not the edit's move");
 }
+
+/// Diagonally past a corner of a text box, inside its slop square but further than the slop from the corner, the
+/// press `hit_layer` finds and the area claimed from an open edit agree: the layer takes it.
+#[test]
+fn with_an_edit_open_a_press_past_a_text_box_corner_goes_where_hit_layer_finds() {
+    let mut app = app();
+    // Empty last lines keep the box's corner far from the ink.
+    let near = text(&mut app, "Near\n\n\n", 100.0, 100.0);
+    let (l, aff, _) = layout(&mut app, near).unwrap();
+    let [_, _, x1, y1] = l.bounds().unwrap().map(f64::from);
+    let corner = aff.apply(Point::new(x1, y1));
+    // Another text below and right of the corner, within the edit's move reach of it, opened for editing.
+    let edited = text(&mut app, "Edited", corner.x + 20.0, corner.y + 40.0);
+    let [ex0, ey0, ex1, ey1] = line_box(&mut app, edited, 0);
+    click(&mut app, (ex0 + ex1) / 2.0, (ey0 + ey1) / 2.0, Modifiers::NONE);
+    assert_eq!(app.ui.text_edit.as_ref().map(|ed| LayerId(ed.layer)), Some(edited));
+
+    // The slop of the view the edit is open in.
+    let slop = 6.0 / f64::from(app.point_zoom());
+    let (x, y) = (corner.x + 0.9 * slop, corner.y + 0.9 * slop);
+    let ink = super::text_layer(&app.session.active().unwrap().doc, near).unwrap().cache.as_ref().unwrap().content_bounds();
+    assert!(f64::from(ink.y1) + slop < y, "the ink is out of reach");
+    assert!((x - corner.x).hypot(y - corner.y) > slop, "the point is further than the slop from the corner");
+    assert!(ey0 - y > slop, "the point is off the edited text");
+
+    assert_eq!(hit_layer(&mut app, x, y), Some(near), "the slop reaches the box's corner square");
+    let regions = super::layout::claimed_regions(&mut app);
+    assert!(regions.iter().any(|r| inside(r, x, y)), "the press commits the edit for that text");
+}
+
+/// With the upper text open for editing and a lower text a little over a slop below it, in the gap the nearer text
+/// takes the press: near the edited text it stays the edit's, near the lower text it commits the edit.
+#[test]
+fn with_the_upper_text_open_the_nearer_text_takes_a_press_between_them() {
+    let mut app = app();
+    let lower = text(&mut app, "Lower words", 60.0, 200.0);
+    let upper = text(&mut app, "Upper words", 60.0, 100.0);
+    let [ux0, uy0, ux1, uy1] = line_box(&mut app, upper, 0);
+    // A first edit settles the view, and with it the slop.
+    assert_eq!(clicked(&mut app, (ux0 + ux1) / 2.0, (uy0 + uy1) / 2.0), Some(upper));
+    let slop = 6.0 / f64::from(app.point_zoom());
+    // The upper text's box 1.3 slops above the lower one's.
+    let dy = hit_box(&mut app, lower).y0 - 1.3 * slop - hit_box(&mut app, upper).y1;
+    app.run("edit.transform", json!({"layer": upper.0, "dx": 0, "dy": dy})).unwrap();
+    let [ux0, uy0, ux1, uy1] = line_box(&mut app, upper, 0);
+    click(&mut app, (ux0 + ux1) / 2.0, (uy0 + uy1) / 2.0, Modifiers::NONE);
+    assert_eq!(app.ui.text_edit.as_ref().map(|ed| LayerId(ed.layer)), Some(upper));
+    assert_eq!(6.0 / f64::from(app.point_zoom()), slop, "the view stayed");
+
+    let (lower_box, upper_box) = (hit_box(&mut app, lower), hit_box(&mut app, upper));
+    let gap = lower_box.y0 - upper_box.y1;
+    assert!(gap > slop && 0.7 * gap < slop, "a point a third into the gap is in both slops");
+    let x = (lower_box.x0.max(upper_box.x0) + lower_box.x1.min(upper_box.x1)) / 2.0;
+    let (near_upper, near_lower) = (upper_box.y1 + 0.3 * gap, lower_box.y0 - 0.3 * gap);
+    assert_eq!(hit_layer(&mut app, x, near_upper), Some(upper));
+    assert_eq!(hit_layer(&mut app, x, near_lower), Some(lower));
+
+    let regions = super::layout::claimed_regions(&mut app);
+    assert!(!regions.iter().any(|r| inside(r, x, near_upper)), "nearer the edited text the press stays the edit's");
+    assert!(regions.iter().any(|r| inside(r, x, near_lower)), "nearer the lower text it commits the edit");
+}
