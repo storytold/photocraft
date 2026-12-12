@@ -61,7 +61,7 @@ fn lab_channel_adjustments_defer_to_the_cpu_in_lab_documents() {
     }
     // CMYK Hue/Saturation works on the inks (on the CPU); Colorize stays on the screen colour.
     let ranges = photocraft_doc::adjust::HueRange::defaults();
-    let hue = |colorize| Adjustment::HueSaturation { hue: 30.0, saturation: 10.0, lightness: 0.0, colorize, ranges: ranges.clone() };
+    let hue = |colorize| Adjustment::HueSaturation { hue: 30.0, saturation: 10.0, lightness: 0.0, colorize, ranges: ranges.clone(), inactive: None };
     assert!(!adjustment_on_gpu(&hue(false), ColorMode::Cmyk) && adjustment_on_gpu(&hue(true), ColorMode::Cmyk));
     assert!(adjustment_on_gpu(&hue(false), ColorMode::Rgb));
     // Screen-colour adjustments stay on the GPU in Lab documents.
@@ -639,7 +639,7 @@ fn row_cached_adjustments() -> Vec<Adjustment> {
     vec![
         Adjustment::Levels { master: ch(1.3), per_channel: [ch(0.8), ch(1.0), ch(1.6)], space: ToneSpace::Rgb, black: Default::default() },
         Adjustment::Curves { master: pts.clone(), per_channel: [pts.clone(), vec![], pts], space: ToneSpace::Rgb, black: vec![], pencil: false },
-        Adjustment::HueSaturation { hue: 0.0, saturation: 10.0, lightness: 0.0, colorize: false, ranges },
+        Adjustment::HueSaturation { hue: 0.0, saturation: 10.0, lightness: 0.0, colorize: false, ranges, inactive: None },
         Adjustment::ColorBalance { shadows: [10.0, 0.0, -5.0], midtones: [0.0, 5.0, 0.0], highlights: [0.0, 0.0, 10.0], preserve_luminosity: true },
     ]
 }
@@ -690,11 +690,11 @@ fn row_keys_cover_exactly_what_the_rows_are_built_from() {
     assert_eq!(key(&balance, SampleType::U8), key(&balance, SampleType::U16));
     // Dragging the master Hue/Saturation sliders leaves the range tables (and their entry) alone.
     let Adjustment::HueSaturation { ranges, .. } = &hue_sat else { panic!("Hue/Saturation") };
-    let master = Adjustment::HueSaturation { hue: 40.0, saturation: -30.0, lightness: 12.0, colorize: false, ranges: ranges.clone() };
+    let master = Adjustment::HueSaturation { hue: 40.0, saturation: -30.0, lightness: 12.0, colorize: false, ranges: ranges.clone(), inactive: None };
     assert_eq!(key(&hue_sat, SampleType::U8), key(&master, SampleType::U8));
     let mut moved = ranges.clone();
     moved[4].bounds[2] += 1.0;
-    let moved = Adjustment::HueSaturation { hue: 0.0, saturation: 10.0, lightness: 0.0, colorize: false, ranges: moved };
+    let moved = Adjustment::HueSaturation { hue: 0.0, saturation: 10.0, lightness: 0.0, colorize: false, ranges: moved, inactive: None };
     assert_ne!(key(&hue_sat, SampleType::U8), key(&moved, SampleType::U8));
     // Values `==` can't tell apart still get their own rows.
     let black = |out_black: f32| {
@@ -743,7 +743,7 @@ fn planning_reads_cached_rows_instead_of_rebuilding_them() {
             black: vec![],
             pencil: false,
         },
-        Adjustment::HueSaturation { hue: 0.0, saturation: 0.0, lightness: 0.0, colorize: false, ranges },
+        Adjustment::HueSaturation { hue: 0.0, saturation: 0.0, lightness: 0.0, colorize: false, ranges, inactive: None },
         Adjustment::ColorBalance { shadows: [17.0, 0.0, 0.0], midtones: [0.0; 3], highlights: [0.0; 3], preserve_luminosity: true },
     ];
     for (i, a) in adjustments.iter().enumerate() {

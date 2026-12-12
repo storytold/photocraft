@@ -9,7 +9,7 @@ use super::startup::{load, presets_store, recovery, sync_rulers};
 use super::{PhotocraftApp, prefs};
 
 /// The notice a failed preferences write posts; a later successful write removes it.
-const SAVE_FAILED_TITLE: &str = "Preferences can't be saved";
+pub(crate) const SAVE_FAILED_TITLE: &str = "Preferences can't be saved";
 
 /// Per-frame upkeep: theme sync, persistence, autosave and the history log. `now` is the
 /// caller's monotonic clock (logic also runs on hidden ticks, where egui's input time is that of

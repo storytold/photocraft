@@ -27,7 +27,7 @@ use crate::panels::brush_panel::brushes::BrushKey;
 
 pub use color_panel::ColorPanelState;
 pub use panel_state::{CurvesEditorState, PointCurveDrag, PointCurveState};
-pub use text_edit::{TextEdit, TypeInsertionStyle, TypeTransform};
+pub use text_edit::{StyledTextClipboard, TextEdit, TypeInsertionStyle, TypeTransform};
 pub use tool::Tool;
 pub use tool_options::{
     GenerativeMode, GenerativeProcessing, ObjectFinderMode, OverlayShow, QuickSelectionMode, RemoveGenerative, SampleAllLayers, SelectionOverlayColor,
@@ -133,6 +133,9 @@ pub struct View {
     /// A discrete zoom command asks the canvas to ease to the camera above; never persisted.
     #[serde(skip)]
     pub(crate) zoom_animating: bool,
+    /// A Navigator gesture moved the camera directly, or froze it, and takes over from any ease in progress.
+    #[serde(skip)]
+    pub(crate) zoom_jumping: bool,
     /// Optional document/screen anchor for a pointer-centred Zoom-tool transition.
     #[serde(skip)]
     pub(crate) zoom_anchor: Option<([f64; 2], [f32; 2])>,
@@ -173,8 +176,15 @@ impl View {
     /// Animated Zoom is enabled; otherwise the zoom jumps. Called before the zoom or centre changes.
     pub(crate) fn request_zoom_animation(&mut self, enabled: bool) {
         self.zoom_animating = enabled;
+        self.zoom_jumping = false;
         self.zoom_anchor = None;
         self.zoom_from = enabled.then_some((self.zoom, self.center));
+    }
+
+    /// Asks the next canvas pass to stop its ease and show the direct zoom.
+    pub(crate) fn request_zoom_jump(&mut self) {
+        self.request_zoom_animation(false);
+        self.zoom_jumping = true;
     }
 }
 
@@ -187,6 +197,7 @@ impl Default for View {
             doc_size: [0, 0],
             rotation: 0.0,
             zoom_animating: false,
+            zoom_jumping: false,
             zoom_anchor: None,
             zoom_from: None,
         }
@@ -255,6 +266,10 @@ pub struct UiState {
     /// Inline type editing session, if any.
     #[serde(default)]
     pub text_edit: Option<TextEdit>,
+    /// Character runs of the last type-edit Copy or Cut, so a paste of the same text keeps its styles (#18251).
+    /// Per app, never written to settings.
+    #[serde(skip)]
+    pub styled_text_clipboard: Option<StyledTextClipboard>,
     /// Whether the text being edited overflows its paragraph box (the box's lower-right handle
     /// shows the overflow "+").
     /// Read by automation while a session edits that box; never written to settings.
@@ -605,6 +620,7 @@ impl Default for UiState {
             focus_selection_brush_opacity: false,
             focus_brush_opacity: false,
             type_insertion_style: None,
+            styled_text_clipboard: None,
             text_edit_return_tool: None,
             type_transform: None,
             type_transform_pivot: None,

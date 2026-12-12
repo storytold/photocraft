@@ -58,9 +58,11 @@ struct LinkedLayers {
 
 fn linked_files_by_path(d: &Document) -> BTreeMap<String, LinkedLayers> {
     let mut by_file: BTreeMap<String, LinkedLayers> = BTreeMap::new();
+    let embedded = photocraft_io::linked::embedded_uuids(&d.metadata);
     for (_, _, l) in d.walk() {
         if let LayerContent::Smart(sm) = &l.content
             && let SmartSource::Linked { path } = &sm.source
+            && !embedded.contains(path)
         {
             let layers = by_file.entry(path.clone()).or_default();
             layers.ids.push(l.id.0);
