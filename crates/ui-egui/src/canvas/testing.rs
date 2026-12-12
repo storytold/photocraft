@@ -213,6 +213,12 @@ pub(crate) fn press(app: &mut PhotocraftApp, at: [f64; 2], mods: Modifiers) {
 /// Moves the pointer to `at`; a drag while the button is down.
 pub(crate) fn move_to(app: &mut PhotocraftApp, at: [f64; 2], mods: Modifiers) {
     shown(app);
+    move_to_in_shown_view(app, at, mods);
+}
+
+/// Drives one move and waits for its delivery. The caller must already have a settled view and
+/// verify that it stays fixed throughout the gesture.
+pub(crate) fn move_to_in_shown_view(app: &mut PhotocraftApp, at: [f64; 2], mods: Modifiers) {
     let pos = to_screen(app, at);
     WindowHost::of(&ctx(app)).inject_move(egui::ViewportId::ROOT, pos, held(mods), 0.0);
     settle(app);
@@ -295,6 +301,15 @@ pub(crate) fn open_fitted(app: &mut PhotocraftApp) {
 /// pointer.
 pub(crate) fn lose_focus(app: &mut PhotocraftApp) {
     ctx(app).data_mut(|d| d.get_temp_mut_or_default::<Vec<egui::Event>>(egui::Id::unique(OS_IME_RESETS)).push(egui::Event::WindowFocused(false)));
+    run_frame(app);
+}
+
+/// The pointer moves through the document points `points` within the next pass, as moves that pile up during a slow
+/// frame reach the app; the window host's injected moves come on a pass each.
+pub(crate) fn moves_in_one_pass(app: &mut PhotocraftApp, points: &[[f64; 2]]) {
+    shown(app);
+    let moves: Vec<egui::Event> = points.iter().map(|at| egui::Event::PointerMoved(to_screen(app, *at))).collect();
+    ctx(app).data_mut(|d| d.get_temp_mut_or_default::<Vec<egui::Event>>(egui::Id::unique(OS_IME_RESETS)).extend(moves));
     run_frame(app);
 }
 

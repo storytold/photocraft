@@ -269,6 +269,107 @@ pub(crate) fn has_filterable_layer(s: &Session) -> std::result::Result<(), Strin
     }
 }
 
+/// A filter's `"rasterize"` param (#8490): with `true`, a shape, type or fill layer the filter can't
+/// run on is rasterized first (its `layer.rasterize.*` command), then filtered, as the reference
+/// application's Rasterize answer does. Both are their own history steps and journal entries, so a
+/// recorded action replays them as two steps. A filter refused right after the rasterize step
+/// (inline) leaves the layer as it was; one that runs as a background job and then fails or is
+/// cancelled keeps the rasterize step, which `edit.undo` takes back. A locked layer is refused
+/// before anything is rasterized.
+/// Without the flag, or with `false`, the filter runs as it would, refused on such a layer. `None`
+/// when the call has no `rasterize` param.
+pub(crate) fn rasterize_then_filter(s: &mut Session, id: &str, params: &Value, background: bool) -> Option<Result<crate::jobs::Started>> {
+    if !id.starts_with("filter.") {
+        return None;
+    }
+    let flag = params.get("rasterize")?;
+    let Some(rasterize) = flag.as_bool() else {
+        return Some(Err(EngineError::BadParams { cmd: id.to_string(), msg: "`rasterize` must be true or false".into() }));
+    };
+    let mut params = params.clone();
+    if let Value::Object(m) = &mut params {
+        m.remove("rasterize");
+    }
+    // Last Filter decides on the filter it repeats, with the same target: one that runs on the
+    // layer's mask needs no rasterized layer.
+    let (id, params) = repeat_last_filter(s, id, &params).unwrap_or((id.to_string(), params));
+    let id = id.as_str();
+    // A call that is wrong whatever the layer fails before anything is rasterized.
+    if let Err(e) = crate::registry::spec(id).and_then(|spec| s.validate_params(id, spec, &params)) {
+        return Some(Err(e));
+    }
+    // A read-only catalogue query has nothing to rasterize for.
+    let lists = id == "filter.filterGallery" && params.get("list").and_then(Value::as_bool) == Some(true);
+    let command = if rasterize && !lists { rasterize_command(s, &params) } else { None };
+    // Whether the filter can run on the target layer as it is: the precondition is checked on the
+    // layer the call names, not the active one, as the filter itself resolves it.
+    let command = command.filter(|&(_, layer)| !runs_on_layer(s, id, &params, layer));
+    let Some((command, layer)) = command else { return Some(s.dispatch(id, params, background)) };
+    // The filter would refuse a locked layer after the rasterize step, which a background job can't
+    // take back: refuse it before anything changes.
+    if let Some(d) = s.active() {
+        let locks = d.doc.effective_locks(layer);
+        if (locks.pixels || locks.all)
+            && let Some(l) = d.doc.layer(layer)
+        {
+            return Some(Err(EngineError::Other(format!("Could not complete your request because the layer \"{}\" is locked", l.name))));
+        }
+    }
+    let checkpoint = s.active.and_then(|index| s.docs.get(index).map(|state| (index, state.clone())));
+    let journal = s.journal.len();
+    let typed_layer = s.typed_layer;
+    // The rasterize step marks a recording automation's (`note_step_origin`); a rollback drops that step.
+    let provenance = s.recording.target.and_then(|(_, idx)| crate::actions_cmds::ActionsExt::actions(s).list.action(idx).map(|a| (idx, a.automation)));
+    if let Err(e) = s.dispatch(command, json!({ "layer": layer.0 }), false) {
+        return Some(Err(e));
+    }
+    let result = s.dispatch(id, params, background);
+    if result.is_err()
+        && let Some((index, state)) = checkpoint
+        && s.docs.get(index).is_some_and(|current| current.doc.id == state.doc.id)
+    {
+        s.docs[index] = state;
+        s.journal.truncate(journal);
+        s.typed_layer = typed_layer;
+        if let Some((idx, automation)) = provenance {
+            let _ = crate::actions_cmds::ActionsExt::actions_mut(s).list.set_automation(idx, automation);
+        }
+    }
+    Some(result)
+}
+
+/// Whether the filter's precondition holds with `layer` as the active layer (the active layer is
+/// restored), so it can run on that layer without rasterizing it.
+fn runs_on_layer(s: &mut Session, id: &str, params: &Value, layer: photocraft_doc::LayerId) -> bool {
+    let active = s.active().and_then(|d| d.active_layer);
+    if let Some(d) = s.active_mut() {
+        d.set_active_layer(Some(layer));
+    }
+    // The check sees the resolved id: a relative ordinal (`Frwr`, `Bckw`) would otherwise resolve
+    // again from the swapped-in active layer and land one layer further.
+    let mut resolved = params.clone();
+    if let Some(fields) = resolved.as_object_mut() {
+        fields.insert("layer".into(), Value::from(layer.0));
+    }
+    let ok = s.precheck(id, &resolved).is_ok();
+    if let Some(d) = s.active_mut() {
+        d.set_active_layer(active);
+    }
+    ok
+}
+
+/// The command that rasterizes the layer a filter call targets, when it is a shape, type or fill layer.
+fn rasterize_command(s: &Session, params: &Value) -> Option<(&'static str, photocraft_doc::LayerId)> {
+    let layer = crate::commands::layer_param(s, params).ok()?;
+    let command = match &s.active()?.doc.layer(layer)?.content {
+        LayerContent::Shape(_) => "layer.rasterize.shape",
+        LayerContent::Text(_) => "layer.rasterize.type",
+        LayerContent::Fill(_) => "layer.rasterize.fillContent",
+        _ => return None,
+    };
+    Some((command, layer))
+}
+
 /// Channel-selective controls describe native samples; their last entry is alpha only on alpha-capable surfaces.
 fn edits_transparency(filter: &FilterParams, layer: &Layer) -> bool {
     filter.makes_transparency()
@@ -311,7 +412,8 @@ pub(crate) fn run_filter(s: &mut Session, id: &str, p: &Value) -> Result<Value> 
             let filter = |surf: &photocraft_raster::Surface, fp: &FilterParams, area, bounds, sel: Option<&photocraft_raster::Surface>, extent| {
                 let _working = photocraft_raster::memory::try_reserve_operation(algo::working_bytes(fp, area, bounds, surf.format().channels()))
                     .map_err(EngineError::Other)?;
-                ctx.stage(0.1, 1.0, &msg, |ctl| algo::try_apply_in_with(surf, fp, area, bounds, sel, extent, ctl)).map_err(filter_error)
+                let apply = if ctx.fast_filter_preview() { algo::try_apply_preview_in_with } else { algo::try_apply_in_with };
+                ctx.stage(0.1, 1.0, &msg, |ctl| apply(surf, fp, area, bounds, sel, extent, ctl)).map_err(filter_error)
             };
             let selection = doc.selection.clone();
             let sel_bounds = selection.as_ref().map(photocraft_raster::Surface::content_bounds);

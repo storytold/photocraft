@@ -297,7 +297,7 @@ pub fn option_keys(tool: Tool) -> &'static [&'static str] {
         Tool::Brush => reset!(brush_clear),
         Tool::Pencil => reset!(pencil_auto_erase, pencil_clear),
         Tool::Eraser => reset!(eraser_mode, erase_to_history),
-        Tool::Remove => reset!(remove_new_layer, remove_after_each_stroke, remove_subtract, remove_generative),
+        Tool::Remove => reset!(remove_new_layer, remove_after_each_stroke, remove_overlay_color, remove_overlay_opacity, remove_subtract, remove_generative),
         // Add and the Magenta overlay again; Size, Hardness and Opacity come back with its brush (#16848, #16849).
         Tool::SelectionBrush => reset!(selection_brush_subtract, selection_brush_overlay),
         Tool::AdjustmentBrush => reset!(adjustment_brush_kind, adjustment_brush_subtract, adjustment_brush_overlay, adjustment_brush_choose_object),
@@ -319,7 +319,8 @@ pub fn option_keys(tool: Tool) -> &'static [&'static str] {
         Tool::CloneStamp => reset!(clone_aligned, clone_sample),
         Tool::ArtHistoryBrush => reset!(art_history_style, art_history_area, art_history_tolerance),
         Tool::PatternStamp => reset!(pattern_stamp_aligned, pattern_stamp_impressionist, pattern_stamp_scale, pattern_stamp_angle),
-        Tool::Blur | Tool::Sharpen => reset!(strength, protect_detail),
+        Tool::Blur => reset!(strength, protect_detail, blur_mode),
+        Tool::Sharpen => reset!(strength, protect_detail),
         Tool::Smudge => reset!(strength, finger_painting, smudge_mode),
         Tool::Dodge | Tool::Burn => reset!(tone_range, exposure, protect_tones),
         Tool::Sponge => reset!(sponge_mode, sponge_flow, vibrance),
@@ -543,6 +544,18 @@ mod tests {
         let mut old = serde_json::to_value(ToolOptions::default()).unwrap();
         old.as_object_mut().unwrap().remove("object_hard_edge");
         assert!(serde_json::from_value::<ToolOptions>(old).unwrap().object_hard_edge);
+    }
+
+    /// Blur's Mode (#12642) is its own option: Sharpen does not have it.
+    #[test]
+    fn reset_tool_restores_blur_mode_not_smudges() {
+        let mut o = ToolOptions { blur_mode: photocraft_color::BlendMode::Darken, smudge_mode: photocraft_color::BlendMode::Hue, ..ToolOptions::default() };
+        reset_options(&mut o, Tool::Blur);
+        assert_eq!(o.blur_mode, photocraft_color::BlendMode::Normal);
+        assert_eq!(o.smudge_mode, photocraft_color::BlendMode::Hue);
+        o.blur_mode = photocraft_color::BlendMode::Darken;
+        reset_options(&mut o, Tool::Sharpen);
+        assert_eq!(o.blur_mode, photocraft_color::BlendMode::Darken, "Sharpen's Mode is its own item");
     }
 
     /// Sample All Layers is per tool (#5524): resetting Blur turns off only Blur's.

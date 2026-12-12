@@ -223,3 +223,14 @@ fn percent_is_of_the_selected_artboard_and_stays_percent() {
     let id = open_dialog(&mut h);
     assert_eq!(fields(&h, id)["columns"]["size"]["value"], 50.0);
 }
+
+/// The canvas is memoized: the preview's guides move with the dialog's values, with no input reaching the canvas.
+#[test]
+fn changing_the_columns_changes_the_canvas_version() {
+    let mut h = harness(app());
+    let id = open_dialog(&mut h);
+    set_group(&mut h, id, "columns", |c| c["number"] = json!(3));
+    let first = crate::panels::region_versions::canvas(h.state());
+    set_group(&mut h, id, "columns", |c| c["number"] = json!(5));
+    assert_ne!(crate::panels::region_versions::canvas(h.state()), first);
+}

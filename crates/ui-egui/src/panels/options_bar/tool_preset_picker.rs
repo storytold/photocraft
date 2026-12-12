@@ -72,7 +72,7 @@ pub(super) fn show(ui: &mut egui::Ui, opener: &egui::Response, props: &PickerPro
     }
     if open && !props.open {
         // The props list no presets while the picker is closed: report the opening and draw it once they are listed.
-        ui.ctx().request_repaint();
+        craft::ui::runtime::frame::request_repaint(ui.ctx());
     } else if open {
         let mut only = props.only;
         let source = PresetSource::new(props.presets.as_slice(), PresetFns::new(tool_preset_rows));
