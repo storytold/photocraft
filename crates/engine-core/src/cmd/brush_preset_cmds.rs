@@ -266,9 +266,12 @@ type Dest = Option<(String, Vec<String>)>;
 fn into_param(s: &Session, p: &Value, cmd: &str) -> Result<Option<Dest>> {
     let into = match p.get("into") {
         None | Some(Value::Null) => return Ok(None),
-        Some(v @ Value::Object(_)) => v,
-        Some(_) => return Err(bad(cmd, "`into` must be an object {group?, folder?}")),
+        Some(v) => v,
     };
+    let fields = into.as_object().ok_or_else(|| bad(cmd, "`into` must be an object {group?, folder?}"))?;
+    if let Some(key) = fields.keys().find(|key| !matches!(key.as_str(), "group" | "folder")) {
+        return Err(bad(cmd, format!("unknown parameter `into.{key}` (expected: group, folder)")));
+    }
     let Some(g) = group_param(into, "group", cmd)? else {
         if folder_param(into, cmd)?.is_some_and(|f| !f.is_empty()) {
             return Err(bad(cmd, "`into.folder` needs `into.group`"));
@@ -462,13 +465,13 @@ pub fn specs() -> Vec<CommandSpec> {
         spec!(
             "brush.presets.move",
             "Move Brush",
-            r##"{"name":string,"group":string?=its group ("" = ungrouped),"folder":[name]? (nested folder names in the group, outermost first; [] = the group itself)=before's folder, else its own if it stays in its group, else [],"before":name? (preset to land before, in that folder) | "index":n? (position in the group)=end of the folder} → {name, group, folder, index}"##,
+            r##"{"name":string,"group":string?=its group ("" = ungrouped),"folder":[name]? (nested folder names in the group, outermost first; [] = the group itself)=before's folder, else its own if it stays in its group, else [],"before":name? (preset to land before, in that folder, taking precedence over index),"index":n? (position in the group)=end of the folder} → {name, group, folder, index}"##,
             move_preset
         ),
         spec!(
             "brush.presets.moveGroup",
             "Move Brush Group",
-            r##"{"group":string,"folder":[name]? (move this nested folder instead),"into":{"group":string?,"folder":[name]?}? (move it inside that folder of that group, [] = directly in the group; no group = out to the top level as a group of its own; the folder keeps its content),"before":group? (or sibling folder name, in its new place with `into`) | "index":n? (group or sibling folder position, without `into`)=end} → {group, folder?, index}"##,
+            r##"{"group":string,"folder":[name]? (move this nested folder instead),"into":{"group":string?,"folder":[name]?}? (move it inside that folder of that group, [] = directly in the group; no group = out to the top level as a group of its own; the folder keeps its content),"before":group? (or sibling folder name, in its new place with `into`; takes precedence over index without `into`),"index":n? (group or sibling folder position, without `into`)=end} → {group, folder?, index}"##,
             move_group
         ),
         spec!(
