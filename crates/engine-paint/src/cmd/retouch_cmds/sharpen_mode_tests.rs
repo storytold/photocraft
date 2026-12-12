@@ -301,19 +301,11 @@ fn the_live_stroke_previews_the_mode() {
 }
 
 #[test]
-fn blur_and_sponge_keep_their_own_params() {
-    // Neighbour cases: #12642 owns the Blur tool's Mode, and Sponge already has its own `mode`.
-    for cmd in ["paint.blur", "paint.sponge"] {
-        let mut plain = two_tone(8, "rgb", RED, BLUE);
-        plain.execute(cmd, stroke(None)).unwrap_or_else(|e| panic!("{cmd}: {e}"));
-        let mut with = two_tone(8, "rgb", RED, BLUE);
-        let got = with.execute(cmd, stroke(Some("darken")));
-        if cmd == "paint.blur" {
-            assert_eq!(image(&with), image(&plain), "{cmd} keeps ignoring a mode until #12642 lands");
-        } else {
-            assert!(got.is_err(), "{cmd} keeps refusing a Painting Mode: {got:?}");
-        }
-    }
+fn sponge_keeps_its_own_mode_param() {
+    // Neighbour case: Sponge's `mode` is Desaturate or Saturate, never a Painting Mode.
+    let mut s = two_tone(8, "rgb", RED, BLUE);
+    let got = s.execute("paint.sponge", stroke(Some("darken")));
+    assert!(got.is_err(), "paint.sponge keeps refusing a Painting Mode: {got:?}");
 }
 
 #[test]

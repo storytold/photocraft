@@ -1,7 +1,7 @@
 //! #12943: the Sharpen tool's options bar has its own Mode dropdown - Normal, Darken, Lighten,
 //! Hue, Saturation, Color, Luminosity, with a line between the groups - tooltip "Painting Mode",
 //! default Normal, sent with the stroke and set back to Normal by Reset Tool. Blur and Smudge
-//! share the bar's branch: Blur still has no Mode (#12642) and each tool keeps its own value.
+//! share the bar's branch and have Modes of their own (#12642, #12959): each tool keeps its value.
 
 use egui::accesskit::Role;
 use egui::vec2;
@@ -104,10 +104,11 @@ fn hovering_the_dropdown_shows_painting_mode() {
 }
 
 #[test]
-fn blur_has_no_mode_and_smudge_keeps_its_own_dropdown() {
-    // #12642 owns the Blur tool's Mode; #12959 gave Smudge its own.
+fn blur_and_smudge_keep_their_own_dropdowns() {
+    // #12642 gave Blur its own Mode, #12959 Smudge; Sharpen's is a third value.
     let blur = bar(Tool::Blur);
-    assert!(mode(&blur).is_none(), "Blur has no Mode dropdown yet");
+    assert!(mode(&blur).is_some(), "Blur keeps its Mode dropdown");
+    assert_eq!(blur.state().ui.tool_options.blur_mode, BlendMode::Normal);
     let smudge = bar(Tool::Smudge);
     assert!(mode(&smudge).is_some(), "Smudge keeps its Mode dropdown");
     assert_eq!(smudge.state().ui.tool_options.smudge_mode, BlendMode::Normal);
@@ -131,8 +132,11 @@ fn the_stroke_sends_the_tools_own_mode_and_the_engine_takes_every_row() {
     assert_eq!(p["mode"], json!(NAMES[6]), "Sharpen sends its own Mode");
     let (_, p) = crate::tools::retouch_ui::dab_params(&app, Tool::Smudge).unwrap();
     assert_eq!(p["mode"], json!("Hue"), "Smudge sends its own Mode");
+    app.ui.tool_options.blur_mode = BlendMode::Darken;
     let (_, p) = crate::tools::retouch_ui::dab_params(&app, Tool::Blur).unwrap();
-    assert!(p.get("mode").is_none(), "Blur sends no Mode");
+    assert_eq!(p["mode"], json!("Darken"), "Blur sends its own Mode");
+    let (_, p) = crate::tools::retouch_ui::dab_params(&app, Tool::Sharpen).unwrap();
+    assert_eq!(p["mode"], json!(NAMES[6]), "Blur's Mode does not ride along with Sharpen");
 }
 
 #[test]
@@ -141,9 +145,11 @@ fn reset_tool_sets_normal_and_leaves_the_other_tools_alone() {
     let ctx = app.ctx().clone();
     app.ui.tool_options.sharpen_mode = BlendMode::Lighten;
     app.ui.tool_options.smudge_mode = BlendMode::Color;
+    app.ui.tool_options.blur_mode = BlendMode::Hue;
     crate::menus::invoke(&mut app, &ctx, crate::tools::tool_reset::RESET, json!({})).unwrap();
     assert_eq!(app.ui.tool_options.sharpen_mode, BlendMode::Normal, "Reset Tool sets Sharpen's Mode back to Normal");
     assert_eq!(app.ui.tool_options.smudge_mode, BlendMode::Color, "the Smudge tool's Mode is not Sharpen's to reset");
+    assert_eq!(app.ui.tool_options.blur_mode, BlendMode::Hue, "nor is the Blur tool's");
     assert!(crate::tools::tool_reset::option_keys(Tool::Sharpen).contains(&"sharpen_mode"), "a Sharpen tool preset stores the Mode");
     assert!(!crate::tools::tool_reset::option_keys(Tool::Blur).contains(&"sharpen_mode"), "it is not a Blur option");
 }
