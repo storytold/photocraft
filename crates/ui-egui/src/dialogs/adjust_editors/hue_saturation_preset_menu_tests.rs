@@ -32,12 +32,12 @@ fn dir(name: &str) -> std::path::PathBuf {
     d
 }
 
-/// Values away from the defaults: a master shift and an edited range. The dialog holds the active
-/// set only (keeping the Colorize set apart is #14747), so no hidden set is given.
+/// Values away from every default: a master shift, a hidden Colorize set and an edited range.
 fn values() -> Value {
     json!({
         "colorize": false,
         "masterValues": {"hue": -35, "saturation": 40, "lightness": 10},
+        "colorizeValues": {"hue": 200, "saturation": 60, "lightness": -15},
         "greens": {"hue": 12, "saturation": -30, "lightness": 20, "range": [65, 95, 135, 165]},
     })
 }
@@ -131,7 +131,7 @@ fn save_preset_writes_the_dialog_values_to_a_preset_file() {
     let bytes = std::fs::read(&path).expect("the preset file was written");
     assert_eq!(bytes.len(), 100, "the file has the 100-byte layout");
     let read = hue_saturation::from_bytes("test", &bytes).expect("the file is a Hue/Saturation preset");
-    assert_eq!(parsed(&read), parsed(&values()), "every value of the dialog is in the file, ranges included");
+    assert_eq!(parsed(&read), parsed(&values()), "every value of the dialog is in the file, ranges and the hidden Colorize set included");
     assert!(!h.state().ui.status_error, "the save is reported as done");
 }
 
@@ -141,7 +141,10 @@ fn load_preset_writes_the_file_values_into_the_dialog() {
     let bytes = hue_saturation::to_bytes("test", &values()).expect("a preset writes");
     std::fs::write(&path, &bytes).expect("the test can write");
     let files = Arc::new(ScriptedFiles::held());
-    let (mut h, _id) = hue_saturation_dialog(files.clone());
+    let (mut h, id) = hue_saturation_dialog(files.clone());
+    // The dialog already holds another hidden Colorize set, which the preset's must replace.
+    adjust_dialog::apply_params(h.state_mut(), id, &json!({"colorizeValues": {"hue": 90, "saturation": 30, "lightness": 5}}));
+    h.run_steps(2);
     assert_ne!(shown(&h), parsed(&values()), "the dialog starts elsewhere");
 
     open_gear(&mut h);
@@ -151,7 +154,7 @@ fn load_preset_writes_the_file_values_into_the_dialog() {
     assert_eq!(asked.filters, [FileFilter::new("Supported Files", &[hue_saturation::EXT])], "the picker offers Hue/Saturation preset files");
     answer(&mut h, &files, Picked::Contents(vec![(path.to_string_lossy().to_string(), bytes)]));
 
-    assert_eq!(shown(&h), parsed(&values()), "the file's values are the dialog's now, ranges included");
+    assert_eq!(shown(&h), parsed(&values()), "the file's values are the dialog's now, ranges and the hidden Colorize set included");
     assert!(!h.state().ui.status_error, "the load is reported as done");
 }
 

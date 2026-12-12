@@ -366,6 +366,19 @@ fn set_params(app: &mut PhotocraftApp, id: DialogId, params: &Value, change: Cha
             base.remove("source");
         }
     }
+    // The Hue/Saturation editor holds the active set only; the hidden one goes out through the
+    // base (#14747). Named sets the parameters give (a loaded preset, #14756) replace the ones the
+    // dialog opened with, so a stale hidden set does not come back with them.
+    if taken
+        && open.kind == "hueSaturation"
+        && let Some(base) = shown.cx.base.as_object_mut()
+    {
+        for key in ["masterValues", "colorizeValues"] {
+            if let Some(set) = params.get(key) {
+                base.insert(key.into(), set.clone());
+            }
+        }
+    }
     match read {
         Some(value) if change == Change::Edit => *dialog.value_mut() = DialogValue { value, ..shown },
         Some(value) => dialog.seed(DialogValue { value, ..shown }),
