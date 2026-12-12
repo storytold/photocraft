@@ -70,18 +70,43 @@ impl PhotocraftApp {
     /// (and again for a replacement Context) before the first `run_ui` so the very first frame
     /// renders; otherwise `logic` does it and the first frame is skipped.
     pub fn setup_context(ctx: &egui::Context, theme: theme::AppTheme) {
-        Self::setup(ctx, theme, None, None);
+        Self::setup(ctx, theme, None, None, None);
     }
 
     /// [`setup_context`](Self::setup_context) for a window whose frame the platform decided
     /// (`decision`): the runtime installs the frame's look with the fonts, and the dialogs that
     /// open their own window keep their size and place in the settings folder `settings`.
     pub fn setup_window(ctx: &egui::Context, theme: theme::AppTheme, decision: craft::window::policy::Decision, settings: Option<&std::path::Path>) {
-        Self::setup(ctx, theme, Some(decision), settings);
+        Self::setup(ctx, theme, Some(decision), settings, None);
+    }
+
+    /// Like [`setup_window`](Self::setup_window), with the saved language, font size and scale
+    /// applied before the first pass.
+    pub fn setup_window_with_preferences(
+        ctx: &egui::Context,
+        theme: theme::AppTheme,
+        decision: craft::window::policy::Decision,
+        settings: Option<&std::path::Path>,
+        interface: &photocraft_engine::prefs::Interface,
+    ) {
+        Self::setup(ctx, theme, Some(decision), settings, Some(interface));
     }
 
     /// The one setup both entry points run.
-    fn setup(ctx: &egui::Context, theme: theme::AppTheme, frame: Option<craft::window::policy::Decision>, settings: Option<&std::path::Path>) {
+    fn setup(
+        ctx: &egui::Context,
+        theme: theme::AppTheme,
+        frame: Option<craft::window::policy::Decision>,
+        settings: Option<&std::path::Path>,
+        interface: Option<&photocraft_engine::prefs::Interface>,
+    ) {
+        if let Some(interface) = interface {
+            crate::i18n::set_context_language(ctx, &interface.language);
+            theme::set_ui_font_size(ctx, interface.ui_font_size);
+            let zoom = crate::prefs_ui::interface_zoom(interface.ui_scale, ctx);
+            // Before the first pass, the viewport needs the saved zoom immediately.
+            ctx.options_mut(|options| options.zoom_factor = zoom);
+        }
         crate::icons::register();
         theme::install_runtime(ctx, frame, settings);
         egui_extras::install_image_loaders(ctx);
@@ -89,5 +114,37 @@ impl PhotocraftApp {
         // egui's own ⌘+ / ⌘- / ⌘0 scale the whole interface; PhotoCraft zooms the canvas instead
         // (shortcuts.rs), like Photoshop.
         ctx.options_mut(|o| o.zoom_with_keyboard = false);
+        // A pointer move that changes nothing under the pointer runs no frame (#17148).
+        craft::ui::runtime::pointer::gate_pointer_moves(ctx);
+        // Moving a window changes nothing it shows, so a move runs no frame (#18000).
+        ctx.set_window_move_needs_pass(false);
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use photocraft_engine::prefs::{Interface, UiFontSize, UiScale};
+
+    #[test]
+    fn saved_interface_preferences_apply_to_first_pass_fonts() {
+        let _language = crate::i18n::language_scope(crate::i18n::Lang::EN);
+        let ctx = egui::Context::default();
+        let mut input = egui::RawInput::default();
+        input.viewports.entry(egui::ViewportId::ROOT).or_default().native_pixels_per_point = Some(2.0);
+        ctx.input_mut(|state| state.raw = input.clone());
+        let interface = Interface { language: "ja".into(), ui_font_size: UiFontSize::Large, ui_scale: UiScale::P100, ..Default::default() };
+        PhotocraftApp::setup(&ctx, theme::AppTheme::default(), None, None, Some(&interface));
+        ctx.run_ui(input, |ui| {
+            assert_eq!(crate::i18n::current(), crate::i18n::Lang::from_pref("ja"));
+            assert_eq!(ui.ctx().pixels_per_point(), 1.0);
+            ui.ctx().fonts(|fonts| {
+                let definitions = fonts.definitions();
+                assert!(definitions.families.contains_key(&egui::FontFamily::Name("medium".into())));
+                assert!((definitions.font_data["Inter"].tweak.scale - 16.0 / 12.0).abs() < 0.001);
+            });
+        })
+        .textures_delta
+        .clear();
     }
 }
