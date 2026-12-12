@@ -40,6 +40,28 @@ pub(crate) enum Command {
     Serve(ServeArgs),
 }
 
+impl Command {
+    /// The explicit scratch folder for local commands that open documents.
+    pub(crate) fn scratch_directory(&self) -> Option<&std::path::Path> {
+        match self {
+            Self::Convert(args) => args.scratch.directory.as_deref(),
+            Self::Info(args) => args.scratch.directory.as_deref(),
+            Self::Run(args) => args.scratch.directory.as_deref(),
+            Self::Batch(args) => args.scratch.directory.as_deref(),
+            Self::Serve(args) => args.scratch.directory.as_deref(),
+            Self::Mcp(args) => args.scratch_dir.as_deref(),
+            Self::Droplet(_) | Self::Commands(_) => None,
+        }
+    }
+}
+
+#[derive(Args)]
+pub(crate) struct ScratchArgs {
+    /// Use this local directory to spill pixel tiles for the lifetime of the command
+    #[arg(long = "scratch-dir", value_name = "DIR")]
+    directory: Option<PathBuf>,
+}
+
 // How an image is written: shared by `convert`, `run` and `batch`.
 #[derive(Args)]
 pub(crate) struct ExportArgs {
@@ -132,6 +154,8 @@ pub(crate) struct ConvertArgs {
     pub(crate) gpu: GpuArgs,
     #[command(flatten)]
     pub(crate) export: ExportArgs,
+    #[command(flatten)]
+    pub(crate) scratch: ScratchArgs,
 }
 
 /// Print the document as JSON (size, mode, depth, layer tree)
@@ -147,6 +171,8 @@ pub(crate) struct InfoArgs {
     /// Also list every text run and paragraph run, anti-aliasing and full layer-effect settings
     #[arg(long)]
     pub(crate) detail: bool,
+    #[command(flatten)]
+    pub(crate) scratch: ScratchArgs,
 }
 
 /// Open a file (or start a new document), run engine commands in order, save the result
@@ -185,6 +211,8 @@ pub(crate) struct RunArgs {
     /// `--cmd` and `--params` values in command-line order, set by [`parse`].
     #[arg(skip)]
     pub(crate) steps: Vec<Step>,
+    #[command(flatten)]
+    pub(crate) scratch: ScratchArgs,
 }
 
 /// One `--cmd` or `--params` of `run`, in command-line order.
@@ -250,6 +278,8 @@ pub(crate) struct BatchArgs {
     pub(crate) gpu: GpuArgs,
     #[command(flatten)]
     pub(crate) export: ExportArgs,
+    #[command(flatten)]
+    pub(crate) scratch: ScratchArgs,
 }
 
 /// Run a droplet (File › Automate › Create Droplet) on images and folders
@@ -294,6 +324,9 @@ pub(crate) struct McpArgs {
     /// Always work headless, without the open window
     #[arg(long, conflicts_with = "when_closed")]
     pub(crate) headless: bool,
+    /// Use this local directory to spill pixel tiles while running with --headless
+    #[arg(long, value_name = "DIR", requires = "headless")]
+    pub(crate) scratch_dir: Option<PathBuf>,
     /// While agents may use PhotoCraft but it is closed: start it, serve a headless session, or
     /// fail (default: the app's When PhotoCraft Is Closed setting)
     #[arg(long, value_name = "launch|headless|error", value_parser = when_closed)]
@@ -335,6 +368,8 @@ pub(crate) struct ServeArgs {
     pub(crate) control: ControlArgs,
     #[command(flatten)]
     pub(crate) automation: AutomationArgs,
+    #[command(flatten)]
+    pub(crate) scratch: ScratchArgs,
 }
 
 /// Why a value was refused: clap prints it after the flag and its value (exit 2).
