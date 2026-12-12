@@ -661,12 +661,12 @@ pub fn extra_windows(app: &mut PhotocraftApp, ui: &mut egui::Ui) {
             continue;
         }
         follow_os_window(app, ui.ctx(), id, output.response.id);
-        fit_tab_row(app, ui.ctx(), id, row_height);
         if follow_minimized(ui.ctx(), id, output.response.id) && app.session.active_index() == Some(doc) {
             // By identity: a later window's close in this pass may shift the document's index.
             minimized_active = Some((id, app.session.documents()[doc].doc.id));
         }
         sync_inline_floating_rect(app, ui.ctx(), id, output.response.id, output.response.rect);
+        fit_tab_row(app, ui.ctx(), id, row_height);
         if output.close_requested.is_some() {
             if own {
                 // A New Window for Document is a second view: closing it leaves the document open.
