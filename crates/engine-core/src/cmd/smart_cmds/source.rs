@@ -1,5 +1,6 @@
 use std::sync::PoisonError;
 
+use craft_cms::{Profile, Transform};
 use photocraft_geom::{Interpolation, TILE_SIZE};
 
 use super::{
@@ -119,6 +120,19 @@ pub(super) fn source_cache_key(file_name: &str, bytes: &[u8], fmt: PixelFormat, 
     key
 }
 
+/// A decoded source may be shared between documents only when its output encoding agrees.
+/// Keep the byte hash intact for source_decode_count and the import context for classification.
+pub(super) fn in_profile(mut key: CacheKey, profile: &Profile) -> CacheKey {
+    let mut context = blake3::Hasher::new();
+    context.update(b"raster-icc\0");
+    if let Some(decode) = key.2 {
+        context.update(&decode);
+    }
+    context.update(&profile.to_bytes());
+    key.2 = Some(*context.finalize().as_bytes());
+    key
+}
+
 pub(super) fn cache_get(key: &CacheKey) -> Option<SourceImage> {
     let mut c = cache();
     let i = c.iter().position(|e| e.key == *key)?;
@@ -210,6 +224,57 @@ pub(super) fn buffer_to_surface(buf: &photocraft_compose::Buffer, fmt: PixelForm
     s
 }
 
+/// Untagged float RGB and gray sources, like documents widened by Image › Mode, hold linear light.
+pub(crate) fn raster_profile(doc: &Document) -> Arc<Profile> {
+    crate::color_cmds::embedded_profile(doc).unwrap_or_else(|| match (doc.pixel_format().mode, doc.depth) {
+        (ColorMode::Rgb, SampleType::F32) => Arc::new(craft_cms::Builtin::LinearSrgb.profile().clone()),
+        (ColorMode::Grayscale, SampleType::F32) => Arc::new(craft_cms::builtin::linear_gray().clone()),
+        _ => crate::color_cmds::working_profile(doc.mode),
+    })
+}
+
+/// Convert the composite before resampling, using the same transform for every band of a
+/// File › Place job and every block of a later refresh. Matching profiles need no round trip.
+pub(crate) struct RasterConversion {
+    input: PixelFormat,
+    output: PixelFormat,
+    transform: Transform,
+}
+
+impl RasterConversion {
+    pub(crate) fn new(src: &Document, output: PixelFormat, destination: &Profile) -> Result<Option<Self>> {
+        let source = raster_profile(src);
+        if source.same_bytes(destination) {
+            return Ok(None);
+        }
+        let transform = Transform::new(&source, destination, craft_cms::Intent::RelativeColorimetric, true)
+            .map_err(|e| other(format!("can't convert the smart object's colours: {e}")))?;
+        // convert_surface keeps its input precision. Widen first, but narrow only after the transform.
+        let mut input = src.pixel_format();
+        if output.sample.bits() > input.sample.bits() {
+            input.sample = output.sample;
+        }
+        Ok(Some(Self { input, output, transform }))
+    }
+
+    pub(crate) fn flatten(&self, src: &Document) -> Surface {
+        composite_in_blocks(src, self.output, Some(self))
+    }
+
+    pub(crate) fn composite(&self, src: &Document, rect: Rect) -> Surface {
+        self.convert(&photocraft_compose::composite_to_surface(src, rect, self.input, None))
+    }
+
+    fn convert(&self, surface: &Surface) -> Surface {
+        let converted = crate::color_cmds::convert_surface(surface, self.input.mode, self.output, &self.transform);
+        if converted.format() == self.output { converted } else { converted.convert(self.output) }
+    }
+
+    pub(super) fn stack(&self, buf: &photocraft_compose::Buffer) -> Surface {
+        self.convert(&buffer_to_surface(buf, self.input))
+    }
+}
+
 /// A source's pixels in `fmt` from a flattened `buf` (the stack-mode combine, which has no
 /// document to composite).
 pub(super) fn source_surface_from_buffer(src: &Document, buf: &photocraft_compose::Buffer, fmt: PixelFormat) -> Result<Surface> {
@@ -219,18 +284,22 @@ pub(super) fn source_surface_from_buffer(src: &Document, buf: &photocraft_compos
 
 /// `src` composited straight into `fmt` in blocks, without the full-size RGBA buffer
 /// [`photocraft_compose::flatten`] allocates (16 bytes a pixel on top of the surface).
-pub(super) fn flattened_source(src: &Document, fmt: PixelFormat) -> Result<Surface> {
+pub(super) fn flattened_source(src: &Document, fmt: PixelFormat, destination: Option<&Profile>) -> Result<Surface> {
     let b = src.bounds();
     if u64::from(b.width()) * u64::from(b.height()) > photocraft_compose::MAX_RENDER_PIXELS {
         return Err(other(format!("the smart object's {}×{} contents are too large to render", b.width(), b.height())));
     }
-    // The banded compositor composites CMYK in inks and Lab in L, a and b: not the same pixels as
-    // the RGBA buffer, so those modes keep the buffer path.
+    if let Some(profile) = destination {
+        let conversion = RasterConversion::new(src, fmt, profile)?;
+        return Ok(composite_in_blocks(src, fmt, conversion.as_ref()));
+    }
+    // Format-only callers keep the RGBA buffer path for CMYK and Lab. The banded compositor
+    // composites in inks or L, a and b, which gives different pixels.
     let native = |m| matches!(m, ColorMode::Cmyk | ColorMode::Lab);
     if native(src.mode) || native(fmt.mode) {
         return source_surface_from_buffer(src, &photocraft_compose::flatten(src), fmt);
     }
-    convert_source(src, fmt, |f| composite_in_blocks(src, f))
+    convert_source(src, fmt, |f| composite_in_blocks(src, f, None))
 }
 
 /// Pixels per block of [`composite_in_blocks`]: the compositor's own bands are 8 Mpx, which for
@@ -241,7 +310,7 @@ const BLOCK_PIXELS: u64 = 1 << 20;
 /// composite and its conversion never cover more than [`BLOCK_PIXELS`]. Blocks are whole tiles,
 /// so each block's tiles move into the result as they are: nothing is allocated outside the
 /// block, and nothing is copied.
-fn composite_in_blocks(src: &Document, fmt: PixelFormat) -> Surface {
+fn composite_in_blocks(src: &Document, fmt: PixelFormat, conversion: Option<&RasterConversion>) -> Surface {
     let b = src.bounds();
     let (bw, bh) = block_size(b.width());
     let mut out = Surface::new(fmt);
@@ -254,7 +323,10 @@ fn composite_in_blocks(src: &Document, fmt: PixelFormat) -> Surface {
             let x1 = x.saturating_add(bw);
             let block = Rect::new(x, y, x1, y1).intersect(&b);
             if !block.is_empty() {
-                let mut part = photocraft_compose::composite_to_surface(src, block, fmt, None);
+                let mut part = match conversion {
+                    Some(c) => c.composite(src, block),
+                    None => photocraft_compose::composite_to_surface(src, block, fmt, None),
+                };
                 out.put_tiles(part.take_tiles(block));
             }
             x = x1;
@@ -347,7 +419,7 @@ pub(super) fn svg_source_image_in(bytes: &[u8], doc: &Document, scale: f64) -> R
 /// Convert an sRGB SVG rendering into the document's profile and pixel format (relative
 /// colorimetric, black-point compensation), keeping its bounds.
 pub(super) fn convert_svg_source(source: SourceImage, doc: &Document) -> Result<SourceImage> {
-    use craft_cms::{Builtin, Intent, Transform};
+    use craft_cms::{Builtin, Intent};
     let fmt = doc.pixel_format();
     let profile = crate::color_cmds::document_profile(doc);
     let transform = Transform::new(Builtin::Srgb.profile(), &profile, Intent::RelativeColorimetric, true)
@@ -369,15 +441,18 @@ pub fn vector_scale(sm: &SmartObject) -> f64 {
 
 /// The composited source image of `bytes` in pixel format `fmt` (decoded once, then cached).
 pub fn source_image(file_name: &str, bytes: &[u8], fmt: PixelFormat) -> Result<SourceImage> {
-    source_image_inner(file_name, bytes, fmt, None)
+    source_image_inner(file_name, bytes, fmt, None, None)
 }
 
-pub(super) fn source_image_classified(file_name: &str, bytes: &[u8], fmt: PixelFormat, svg: bool) -> Result<SourceImage> {
-    source_image_inner(file_name, bytes, fmt, Some(svg))
+pub(super) fn source_image_classified(file_name: &str, bytes: &[u8], fmt: PixelFormat, svg: bool, destination: &Profile) -> Result<SourceImage> {
+    source_image_inner(file_name, bytes, fmt, Some(svg), Some(destination))
 }
 
-fn source_image_inner(file_name: &str, bytes: &[u8], fmt: PixelFormat, svg: Option<bool>) -> Result<SourceImage> {
-    let key = source_cache_key(file_name, bytes, fmt, svg);
+fn source_image_inner(file_name: &str, bytes: &[u8], fmt: PixelFormat, svg: Option<bool>, destination: Option<&Profile>) -> Result<SourceImage> {
+    let mut key = source_cache_key(file_name, bytes, fmt, svg);
+    if let Some(profile) = destination {
+        key = in_profile(key, profile);
+    }
     if let Some(img) = cache_get(&key) {
         return Ok(img);
     }
@@ -386,7 +461,7 @@ fn source_image_inner(file_name: &str, bytes: &[u8], fmt: PixelFormat, svg: Opti
         Some(svg) => super::decode_source_classified(file_name, bytes, svg)?,
         None => decode_source(file_name, bytes)?,
     };
-    let img = SourceImage { surface: Arc::new(flattened_source(&doc, fmt)?), bounds: doc.bounds() };
+    let img = SourceImage { surface: Arc::new(flattened_source(&doc, fmt, destination)?), bounds: doc.bounds() };
     cache_put(key, img.clone());
     Ok(img)
 }
@@ -420,9 +495,12 @@ mod tests {
         let raster = photocraft_codecs::Image::from_u8(1, 1, photocraft_codecs::ChannelLayout::Rgb, vec![13, 47, 91]).unwrap();
         let png = photocraft_codecs::encode(&raster, photocraft_codecs::Format::Png, &Default::default()).unwrap();
         let name = "source-classification-regression.png";
-        let first = source_image_classified(name, &png, PixelFormat::RGBA8, false).unwrap();
+        let first = source_image_classified(name, &png, PixelFormat::RGBA8, false, craft_cms::Builtin::Srgb.profile()).unwrap();
         assert_eq!(first.bounds, Rect::new(0, 0, 1, 1));
-        assert!(source_image_classified(name, &png, PixelFormat::RGBA8, true).is_err(), "a warm raster hit must not skip strict SVG decoding");
+        assert!(
+            source_image_classified(name, &png, PixelFormat::RGBA8, true, craft_cms::Builtin::Srgb.profile()).is_err(),
+            "a warm raster hit must not skip strict SVG decoding"
+        );
         assert!(source_image(name, &png, PixelFormat::RGBA8).is_ok());
     }
     fn image(side: i32) -> SourceImage {

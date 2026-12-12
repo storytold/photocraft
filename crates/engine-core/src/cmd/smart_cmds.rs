@@ -250,8 +250,8 @@ use source::authorized_source_bytes;
 #[cfg(test)]
 use source::svg_source_image_in;
 pub use source::vector_scale;
+pub(crate) use source::{RasterConversion, raster_profile, restore_unrendered, take_caches};
 pub use source::{SourceImage, purge_source_cache, source_bytes, source_cache_bytes, source_decode_count, source_image, svg_source_image};
-pub(crate) use source::{restore_unrendered, take_caches};
 
 const SO: &[&str] = &["Layer", "Smart Objects"];
 const SF: &[&str] = &["Layer", "Smart Filter"];

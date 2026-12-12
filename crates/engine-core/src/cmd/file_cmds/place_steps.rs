@@ -204,7 +204,12 @@ impl PlaceSteps {
             return Ok(());
         }
         ctx.progress(0.6, "Flattening");
-        self.stage = Stage::Flatten(Box::new(Flatten::new(src, banded && self.fine, self.input.fmt, self.input.command())?));
+        let mut flatten = Flatten::new(src, banded && self.fine, self.input.fmt, self.input.command())?;
+        // Frames and vector sources render through the smart object itself in finish().
+        if self.input.smart && self.input.doc.is_none() {
+            flatten.conversion = crate::smart_cmds::RasterConversion::new(&flatten.doc, self.input.fmt, &self.input.profile)?;
+        }
+        self.stage = Stage::Flatten(Box::new(flatten));
         Ok(())
     }
 
@@ -321,6 +326,7 @@ impl StepWork<Prepared> for PlaceSteps {
 pub(super) struct Flatten {
     doc: Document,
     fmt: photocraft_color::PixelFormat,
+    conversion: Option<crate::smart_cmds::RasterConversion>,
     /// The place command, for the size error.
     command: &'static str,
     /// Flatten band by band; otherwise in one go.
@@ -343,7 +349,7 @@ impl Flatten {
         // document that does not start on the tile grid (none does) flattens in one go.
         let banded = banded && bounds.x0.rem_euclid(TILE_SIZE) == 0 && bounds.y0.rem_euclid(TILE_SIZE) == 0;
         let cols = i32::try_from(BAND_PIXELS / i64::from(TILE_SIZE) / i64::from(TILE_SIZE)).unwrap_or(1).max(1) * TILE_SIZE;
-        Ok(Self { doc, fmt, command, banded, bounds, at: (bounds.x0, bounds.y0), cols, out: None })
+        Ok(Self { doc, fmt, conversion: None, command, banded, bounds, at: (bounds.x0, bounds.y0), cols, out: None })
     }
 
     /// How much of the flatten is done, `0.0..=1.0`.
@@ -356,13 +362,20 @@ impl Flatten {
     /// the last one is in.
     pub(super) fn advance(&mut self) -> Result<Option<Surface>> {
         if !self.banded {
+            if let Some(conversion) = &self.conversion {
+                return Ok(Some(conversion.flatten(&self.doc)));
+            }
             return flattened_checked(&self.doc, self.fmt, self.command).map(Some);
         }
         let (x, y) = self.at;
         // A band is part of one tile row, at most `cols` wide.
         let y1 = (y.div_euclid(TILE_SIZE).saturating_add(1).saturating_mul(TILE_SIZE)).min(self.bounds.y1);
         let x1 = x.saturating_add(self.cols).min(self.bounds.x1);
-        let band = photocraft_compose::composite_to_surface(&self.doc, Rect::new(x, y, x1, y1), self.fmt, None);
+        let rect = Rect::new(x, y, x1, y1);
+        let band = match &self.conversion {
+            Some(conversion) => conversion.composite(&self.doc, rect),
+            None => photocraft_compose::composite_to_surface(&self.doc, rect, self.fmt, None),
+        };
         // The band's tiles move into the result as they are, with no copy of their pixels.
         let out = self.out.get_or_insert_with(|| Surface::with_default(self.fmt, &band.default_pixel()));
         out.put_tiles(band.tiles().map(|(c, t)| (*c, Arc::clone(t))));
