@@ -862,7 +862,7 @@ fn import_psd(
     }
     *damaged = psd_damaged;
     document.name = name.to_string();
-    text_import::prepare(&mut document, txt2.as_ref());
+    text_import::prepare(&mut document, txt2.as_ref(), ctl).map_err(|_| IoError::Cancelled)?;
     Ok(ImportResult { initial_view: None, document, warnings, source_read_only: false, preview_only: false })
 }
 
