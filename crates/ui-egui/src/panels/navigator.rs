@@ -2,8 +2,9 @@
 //! with the document's picture in its preview box.
 
 use craft::behavior::kurbo::Size;
+use craft::behavior::{CanvasView, GesturePhase};
 use craft::theme::variant::Tone;
-use craft::ui::canvas::{AppPaint, NavigatorPreview};
+use craft::ui::canvas::{AppPaint, NavigatorPreview, easing_view};
 use craft::ui::contract::{Bind, Show as _};
 use craft::ui::notices::{Notice, NoticeLayout};
 use craft::ui::patterns::canvas::NavigatorPanel;
@@ -20,7 +21,16 @@ pub(super) fn navigator(app: &mut PhotocraftApp, ui: &mut egui::Ui) {
         return;
     };
     // The canvas as its last pass showed it, the eased camera of an Animated Zoom included.
-    let Some(mut view) = document_display::active_view(app) else { return };
+    let Some(mut displayed) = document_display::active_view(app) else { return };
+    let ppp = app.canvas_ppp();
+    let easing = easing_view(&ctx, document_display::CanvasHost::primary(app, idx).canvas_id()).is_some();
+    if easing {
+        // An ease interpolates in f64, but View stores device zoom in f32. The Navigator compares
+        // zoom exactly during a drag, so give it the zoom the canvas can return after the press.
+        let device_zoom = (displayed.zoom * f64::from(ppp)) as f32;
+        displayed.zoom = CanvasView::points_per_unit(f64::from(device_zoom), ppp);
+    }
+    let mut view = displayed;
     let size = app.session.documents()[idx].doc.size;
     let document = Size::new(f64::from(size.width), f64::from(size.height));
     let navigation = document_display::navigation(app);
@@ -29,19 +39,29 @@ pub(super) fn navigator(app: &mut PhotocraftApp, ui: &mut egui::Ui) {
         let paint = AppPaint::new(|painter: &ContentPainterCx<'_>, rect: Rect| picture(app, &ctx, idx, painter, rect));
         NavigatorPanel::new(tl!("Navigator"), Bind::bound(&mut view), document).navigation(navigation).preview(NavigatorPreview::Paint(paint)).show(ui)
     };
-    // The panel edits the bound view in place and reports an edit of this pass; a pass with no input
-    // writes nothing back.
-    if !out.view.is_empty() {
-        let ppp = app.canvas_ppp();
+    // A landed edit takes precedence over freezing a gesture that opened without a value.
+    if let Some(edit) = out.view.iter().rfind(|edit| edit.landed().is_some()) {
         let target = app.ui.views.get_mut(idx);
         if let Some(target) = target {
-            // The ease starts from the zoom the view has now, so it is requested before the zoom changes.
             let zoom = (view.zoom * f64::from(ppp)) as f32;
             if (zoom - target.zoom).abs() > target.zoom.abs() * 1e-5 {
-                target.request_zoom_animation(animated_zoom);
+                // A gesture reads the displayed zoom each pass. Feeding an eased intermediate value
+                // back instead of its last proposal would cancel it, so every gesture event jumps.
+                if edit.id().is_some() {
+                    target.request_zoom_jump();
+                } else {
+                    target.request_zoom_animation(animated_zoom);
+                }
             }
             target.set_from(&view, ppp);
             target.clear_pending();
+        }
+    } else if easing && out.view.iter().any(|edit| edit.phase() == Some(GesturePhase::Begin)) {
+        // The preview drag keeps the camera from its press. Stop the ease at that camera so the
+        // first movement only pans it. A Begin with no proposal supplies no new slider value.
+        if let Some(target) = app.ui.views.get_mut(idx) {
+            target.set_from(&displayed, ppp);
+            target.request_zoom_jump();
         }
     }
     crate::chrome_ui::zoom_alert(app, out.invalid_zoom);
