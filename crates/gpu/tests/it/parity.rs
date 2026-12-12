@@ -2055,6 +2055,23 @@ fn fx_check(g: &mut Gpu, doc: &Document, what: &str) -> photocraft_gpu::Stats {
 }
 
 #[test]
+fn precise_outer_glow_matches_the_cpu_on_translucent_interiors_and_edges() {
+    let Some(mut g) = gpu() else { return };
+    let mut doc = Document::with_background("Glow", Size::new(320, 80), ColorMode::Rgb, SampleType::U8, Color::WHITE);
+    let mut layer = Layer::raster("Coverage", doc.pixel_format());
+    let surface = layer.surface_mut().unwrap();
+    // Adjacent opacities exercise the edge rule. The last span crosses a page boundary.
+    for (x, alpha) in [(32, 1.0), (112, 0.5), (192, 0.25)] {
+        surface.fill_rect(Rect::new(x, 16, x + 80, 64), &[1.0, 0.5, 0.0, alpha]);
+    }
+    let mut effect = glow(FxPaint::Color(Color::BLACK), GlowTechnique::Precise, 5.0, 0.0, GlowSource::Edge);
+    effect.common = FxCommon::new(BlendMode::Normal, 1.0);
+    layer.effects.items.push(Effect::OuterGlow(effect));
+    doc.layers.push(layer);
+    fx_check(&mut g, &doc, "precise outer glow over partial alpha");
+}
+
+#[test]
 fn layer_effects_every_kind() {
     let Some(mut g) = gpu() else { return };
     let mut failures = Vec::new();
