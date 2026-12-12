@@ -466,7 +466,8 @@ pub(crate) fn params(app: &mut PhotocraftApp, command: &str, spec: &str) -> Vec<
         list = super::auto_align_ui::params(app);
     }
     if command == "edit.defineCustomShape" {
-        list.insert(0, custom_shape_preview_row(app, None));
+        let target = crate::vector_ui::selected_document_path(app);
+        list.insert(0, custom_shape_preview_row(app, target.as_deref()));
     }
     rows::custom_rows(app, command, &mut list);
     if command == CONVERT_PROFILE && convert_profile_option_state(app).is_some() {
@@ -918,6 +919,8 @@ fn open_as(app: &mut PhotocraftApp, command: &str, preview: bool) -> Result<Dial
     } else if command == rows::LENS_BLUR {
         // The Depth Map Source lists this document's alpha channels by index.
         json!({ LENS_BLUR_DOCUMENT: app.session.active().map(|st| st.doc.id) })
+    } else if command == "edit.defineCustomShape" {
+        crate::vector_ui::selected_document_path(app).map_or(Value::Null, |path| json!({"path": path}))
     } else {
         Value::Null
     };
@@ -2029,3 +2032,7 @@ mod multi_channel_dialog_tests {
 #[cfg(test)]
 #[path = "../define_custom_shape_thumbnail_tests.rs"]
 mod define_custom_shape_thumbnail_tests;
+
+#[cfg(test)]
+#[path = "../define_custom_shape_path_tests.rs"]
+mod define_custom_shape_path_tests;
