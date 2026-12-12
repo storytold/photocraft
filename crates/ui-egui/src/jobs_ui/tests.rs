@@ -735,6 +735,40 @@ fn a_cancelled_save_still_counts_until_its_worker_returns() {
 }
 
 #[test]
+fn jobs_that_only_keep_the_window_drawing_finish_without_beeping() {
+    static BEEPS: AtomicUsize = AtomicUsize::new(0);
+    fn count_beep() {
+        BEEPS.fetch_add(1, Ordering::Relaxed);
+    }
+    BEEPS.store(0, Ordering::Relaxed);
+    let mut h = app_harness_with(crate::Services { beep: Some(count_beep), ..Default::default() });
+    h.state_mut().run("prefs.set", json!({"path": "general.beepWhenDone", "value": true})).unwrap();
+    let mut finish = |command: &str| {
+        let Started::Job(id) = h.state_mut().session.start_job(command, json!({}), "Job", false, |_| Ok(json!({})), |_, result| Ok(result)).unwrap() else {
+            panic!("{command} did not start as a job")
+        };
+        let started = Instant::now();
+        let event = loop {
+            if let Some(event) = h.state_mut().session.poll_jobs().into_iter().find(|event| event.id == id) {
+                break event;
+            }
+            assert!(started.elapsed() < Duration::from_secs(10), "{command} did not finish");
+            std::thread::sleep(Duration::from_millis(1));
+        };
+        let ctx = h.ctx.clone();
+        crate::jobs_ui::on_event(h.state_mut(), &ctx, event);
+    };
+    // They ran on the UI thread before, silently: a beep on every Copy or thumbnail Ctrl+click
+    // is new noise.
+    for command in ["edit.copy", "edit.copyMerged", "select.loadSelection", "select.loadLuminosity"] {
+        finish(command);
+    }
+    assert_eq!(BEEPS.load(Ordering::Relaxed), 0, "no beep for a copy or a selection load");
+    finish("filter.blur.gaussianBlur");
+    assert_eq!(BEEPS.load(Ordering::Relaxed), 1, "other jobs still beep");
+}
+
+#[test]
 fn cancelled_batch_with_partial_results_reports_cancellation_without_beeping() {
     static BEEPS: AtomicUsize = AtomicUsize::new(0);
     fn count_beep() {
@@ -1040,7 +1074,7 @@ fn background_open_warns_about_missing_fonts() {
     // What the open job leaves behind: the decoded document in the session, then its result.
     let (index, _) = app.session.open_document(doc, None);
     let id = app.session.documents()[index].doc.id;
-    super::finish_open(&mut app, "poster.psd", None, &json!({"document": index, "docId": id.0, "warnings": []}), None, None).unwrap();
+    super::finish_open(&mut app, "poster.psd", None, None, &json!({"document": index, "docId": id.0, "warnings": []}), None, None).unwrap();
     let want = vec!["font 'NoSuchFamily4559' is not installed; text may render using a fallback face".to_string()];
     assert!(app.ui.notices.last().is_some_and(|n| n.title.contains("poster.psd") && n.lines == want), "{:?}", app.ui.notices);
 }
@@ -1122,7 +1156,7 @@ fn open_identity_survives_tab_reordering() {
     let old_index = result["document"].as_u64().unwrap() as usize;
     app.session.move_document(old_index, 0).unwrap();
     assert_eq!(app.session.documents()[old_index].doc.id, control.doc.id);
-    super::finish_open(&mut app, "imported.png", Some("imported.png"), &result, None, None).unwrap();
+    super::finish_open(&mut app, "imported.png", Some("imported.png"), None, &result, None, None).unwrap();
     control.assert_untouched(&app);
     assert_eq!(app.session.active().unwrap().doc.id, imported);
     assert_eq!(app.session.active().unwrap().path.as_deref(), Some("imported.png"));
@@ -1137,7 +1171,7 @@ fn open_identity_survives_an_earlier_tab_closing() {
     let (result, imported) = identified_result(&app, result);
     app.session.close(1).unwrap();
     app.session.set_active(0);
-    super::finish_open(&mut app, "imported.png", Some("imported.png"), &result, Some(0), None).unwrap();
+    super::finish_open(&mut app, "imported.png", Some("imported.png"), None, &result, Some(0), None).unwrap();
     control.assert_untouched(&app);
     assert_eq!(app.session.active().unwrap().doc.id, imported);
     assert_eq!(app.session.documents()[0].doc.id, imported, "the requested destination slot applies to the correct document");
@@ -1159,13 +1193,16 @@ fn open_identity_rejects_closed_missing_and_invalid_identities() {
             }
             Some(value) => result["docId"] = value,
         }
-        assert!(super::finish_open(&mut app, "closed.png", Some("closed.png"), &result, Some(0), None).is_err(), "invalid identity was accepted: {result}");
+        assert!(
+            super::finish_open(&mut app, "closed.png", Some("closed.png"), None, &result, Some(0), None).is_err(),
+            "invalid identity was accepted: {result}"
+        );
         control.assert_untouched(&app);
         assert_eq!(app.session.active().unwrap().doc.id, control.doc.id);
         assert_eq!(app.session.documents().len(), 1);
         result["docId"] = json!(imported.0);
         assert!(
-            super::finish_open(&mut app, "closed.png", Some("closed.png"), &result, None, None).is_err(),
+            super::finish_open(&mut app, "closed.png", Some("closed.png"), None, &result, None, None).is_err(),
             "a closed identity must not fall back to the old tab index"
         );
         control.assert_untouched(&app);
@@ -1186,9 +1223,9 @@ fn open_identity_keeps_same_poll_results_in_the_profile_queue() {
     let (second, second_id) = identified_result(&app, second);
     // All engine applies have finished. Handling the first ordinary result removes its tab,
     // shifting the second result before its UI callback runs.
-    super::finish_open(&mut app, "profile.png", Some("profile.png"), &prompt, None, None).unwrap();
-    super::finish_open(&mut app, "first.png", Some("first.png"), &first, None, None).unwrap();
-    super::finish_open(&mut app, "second.png", Some("second.png"), &second, None, None).unwrap();
+    super::finish_open(&mut app, "profile.png", Some("profile.png"), None, &prompt, None, None).unwrap();
+    super::finish_open(&mut app, "first.png", Some("first.png"), None, &first, None, None).unwrap();
+    super::finish_open(&mut app, "second.png", Some("second.png"), None, &second, None, None).unwrap();
     assert_eq!(app.held_opens.iter().map(|held| held.name.as_str()).collect::<Vec<_>>(), ["profile.png", "first.png", "second.png"]);
     assert_eq!(app.held_opens.iter().skip(1).map(|held| held.doc.id).collect::<Vec<_>>(), [first_id, second_id]);
     assert_eq!(app.session.documents().len(), 1, "both completed imports wait behind the profile prompt");
