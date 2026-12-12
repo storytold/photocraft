@@ -522,6 +522,9 @@ mod handle_shift_lock_tests;
 mod convert_point_targeted_path_tests;
 
 #[cfg(test)]
+mod convert_point_escape_tests;
+
+#[cfg(test)]
 mod convert_point_drag_segment_tests;
 
 #[cfg(test)]
