@@ -1,9 +1,9 @@
 use super::shortcuts::normalize_shortcut;
 use super::{
-    AppearanceMode, Ask, CanvasBorder, CanvasColor, CheckerColors, CheckerSize, ColorPicker, ExportLocation, ExportMetadata, FontPreview, GpuBackend,
-    GuideLineStyle, Interpolation, LineStyle, LinuxDisplayServer, LogDestination, LogDetail, OtherCursor, PaintingCursor, PlaybackPerformance, PointSize,
-    PressureCurve, QuickExportFormat, RawColorSpace, RawDemosaic, RawDepth, RawSharpen, RawSharpenAmount, RenderingMode, RightClickPaint, TabletInput,
-    TextEngine, TypeUnit, UiDensity, UiFontSize, UiScale, Unit, Value, WhenAppClosed,
+    AppearanceMode, Ask, BrushTipOutlineWeight, CanvasBorder, CanvasColor, CheckerColors, CheckerSize, ColorPicker, ExportLocation, ExportMetadata,
+    FontPreview, GpuBackend, GuideLineStyle, Interpolation, LineStyle, LinuxDisplayServer, LogDestination, LogDetail, OtherCursor, PaintingCursor,
+    PlaybackPerformance, PointSize, PressureCurve, QuickExportFormat, RawColorSpace, RawDemosaic, RawDepth, RawSharpen, RawSharpenAmount, RenderingMode,
+    RightClickPaint, TabletInput, TextEngine, TypeUnit, UiDensity, UiFontSize, UiScale, Unit, Value, WhenAppClosed,
 };
 
 /// Preferences dialog sections in Photoshop's order: (id, title).
@@ -36,8 +36,6 @@ pub const SECTIONS: [(&str, &str); 18] = [
 /// preference is read anywhere outside the prefs model (`prefs.rs` except its `impl Session`
 /// blocks), and while an unlisted one is read nowhere.
 pub const HIDDEN_UNTIL_IMPLEMENTED: &[&str] = &[
-    "general.colorPicker",
-    "workspace.autoShowHiddenPanels",
     "workspace.enableFloatingDocumentWindowDocking",
     "performance.legacyCompositing",
     "plugIns.showExtensionPanels",
@@ -78,6 +76,37 @@ pub(super) fn check_gridline_range(grid: &super::GuidesGridAndSlices) -> std::re
     Ok(())
 }
 
+/// Normalize Global Light to finite bounds matching `layer.layerStyle.globalLight`:
+/// `angle` in `-180..=180` (wrapping 180 as 180) and `altitude` in `0..=90`, falling back
+/// to defaults for non-finite numbers.
+pub fn normalize_global_light(light: photocraft_doc::GlobalLight) -> photocraft_doc::GlobalLight {
+    let def = photocraft_doc::GlobalLight::default();
+    let angle = if !light.angle.is_finite() {
+        def.angle
+    } else if (-180.0..=180.0).contains(&light.angle) {
+        light.angle
+    } else {
+        let raw = f64::from(light.angle);
+        let mut wrapped = (raw + 180.0).rem_euclid(360.0) - 180.0;
+        if wrapped == -180.0 && raw > 0.0 {
+            wrapped = 180.0;
+        }
+        wrapped as f32
+    };
+    let altitude = if light.altitude.is_finite() { light.altitude.clamp(0.0, 90.0) } else { def.altitude };
+    photocraft_doc::GlobalLight { angle, altitude }
+}
+
+/// The Preset row tells workflow presets apart by name, so a list may hold each name once (#17777).
+pub(super) fn check_workflow_presets(presets: &[super::RawWorkflowPreset]) -> std::result::Result<(), String> {
+    for (i, preset) in presets.iter().enumerate() {
+        if presets[..i].iter().any(|p| p.name == preset.name) {
+            return Err(format!("`rawDefaults.workflowPresets` names `{}` more than once; give each preset its own name", preset.name));
+        }
+    }
+    Ok(())
+}
+
 /// Whether a graphics adapter called `name` is the one `performance.gpuAdapter` (`wanted`) asks
 /// for: every whitespace-separated word of `wanted` appears in the name, ignoring case ("nvidia",
 /// "arc a370m"). An empty `wanted` matches nothing. Startup and Preferences share this.
@@ -105,6 +134,7 @@ pub fn choices(path: &str) -> Option<&'static [&'static str]> {
         "export.quickExportLocation" => ExportLocation::NAMES,
         "export.metadata" => ExportMetadata::NAMES,
         "cursors.painting" => PaintingCursor::NAMES,
+        "cursors.brushTipOutline" => BrushTipOutlineWeight::NAMES,
         "cursors.other" => OtherCursor::NAMES,
         "tools.rightClickWithPaintingTools" => RightClickPaint::NAMES,
         "tools.tabletInput" => TabletInput::NAMES,
@@ -154,6 +184,8 @@ pub fn range(path: &str) -> Option<(f64, f64)> {
         "guidesGridAndSlices.subdivisions" => (1.0, 100.0),
         "layerMaskOverlay.opacity" => (0.0, 100.0),
         "type.recentFonts" => (0.0, 100.0),
+        "globalLight.angle" => (-180.0, 180.0),
+        "globalLight.altitude" => (0.0, 90.0),
         "integrations.controlPort" => (0.0, 65535.0),
         _ => return None,
     })
@@ -178,6 +210,7 @@ pub fn is_color(path: &str) -> bool {
             | "sliceColor"
             | "canvasCustomColor"
             | "brushPreviewColor"
+            | "brushLeashColor"
             | "gamutWarningColor"
             | "customLight"
             | "customDark"
@@ -185,8 +218,9 @@ pub fn is_color(path: &str) -> bool {
 }
 
 pub fn parse_hex(s: &str) -> Option<[u8; 3]> {
-    let s = s.trim().trim_start_matches('#');
-    if s.len() != 6 {
+    let s = s.trim();
+    let s = s.strip_prefix('#').unwrap_or(s);
+    if s.len() != 6 || !s.bytes().all(|c| c.is_ascii_hexdigit()) {
         return None;
     }
     let b = |i: usize| s.get(i..i + 2).and_then(|s| u8::from_str_radix(s, 16).ok());
@@ -263,6 +297,13 @@ pub(super) fn check_value(path: &str, v: &Value) -> std::result::Result<(), Stri
     if matches!(path, "performance.renderingMode" | "performance.memoryUsagePercent") && v.is_null() {
         return Ok(()); // Legacy policy, resolved from useGpu and gpuBackend.
     }
+    if path == "rawDefaults.colorSpace" {
+        return v
+            .as_str()
+            .and_then(RawColorSpace::parse)
+            .map(|_| ())
+            .ok_or_else(|| format!("`{path}` must be a built-in space ({}) or installed:<profile path>", RawColorSpace::NAMES.join("|")));
+    }
     if let Some(c) = choices(path) {
         let s = v.as_str().ok_or_else(|| format!("`{path}` must be one of {}", c.join("|")))?;
         if !c.contains(&s) {
@@ -307,6 +348,16 @@ pub(super) fn check_value(path: &str, v: &Value) -> std::result::Result<(), Stri
             }
         }
     }
+    if path == "globalLight" {
+        let obj = v.as_object().ok_or("`globalLight` must be an object")?;
+        for (k, val) in obj {
+            match k.as_str() {
+                "angle" => check_value("globalLight.angle", val)?,
+                "altitude" => check_value("globalLight.altitude", val)?,
+                _ => return Err(format!("unknown preference `globalLight.{k}`")),
+            }
+        }
+    }
     if let Some(sc) = path.strip_prefix("shortcuts.") {
         let s = v.as_str().ok_or_else(|| format!("shortcut for `{sc}` must be a string"))?;
         if !s.is_empty() && normalize_shortcut(s).is_none() {
@@ -314,4 +365,16 @@ pub(super) fn check_value(path: &str, v: &Value) -> std::result::Result<(), Stri
         }
     }
     Ok(())
+}
+
+#[cfg(test)]
+mod tests {
+    use super::parse_hex;
+
+    #[test]
+    fn plus_sign_is_not_hex() {
+        assert_eq!(parse_hex("#+f+f+f"), None);
+        assert_eq!(parse_hex("##ffffff"), None);
+        assert_eq!(parse_hex("#ffffff"), Some([255, 255, 255]));
+    }
 }

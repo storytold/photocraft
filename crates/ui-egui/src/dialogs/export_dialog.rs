@@ -21,6 +21,7 @@ use craft::ui::patterns::presets::{GroupPath, NamedPresetEvent, PresetLibrary};
 use craft::ui::runtime::requests::PathKind;
 use photocraft_doc::{ColorMode, Document, LayerId};
 use serde_json::{Map, Value, json};
+use unicode_normalization::UnicodeNormalization;
 
 use photocraft_engine::export_preset_cmds::{DEFAULT_RESAMPLE, export_resample};
 
@@ -79,6 +80,72 @@ fn valid_setting(key: &str, v: &Value) -> bool {
     }
 }
 
+/// What the dialog's JPG Quality scale holds (#13722): seven integer steps, Low to High, default 6.
+pub(crate) const JPG_QUALITY_MIN: u8 = 1;
+pub(crate) const JPG_QUALITY_MAX: u8 = 7;
+pub(crate) const JPG_QUALITY_DEFAULT: u8 = 6;
+
+/// The encoder quality (1 to 100) of each JPG Quality step, index 0 is step 1 (#13722). Only step 6
+/// is measured against the reference application: 93 is the encoder quality whose quantisation
+/// tables come closest to its step-6 tables. The other six are the fixed, monotonic values the
+/// issue asks for (steps 1-5 and 7 are not measured), spaced so the Export preferences' shipped
+/// default 85 is nearest to step 6, which is the default the reference application opens with.
+const JPG_STEP_QUALITY: [u8; 7] = [20, 35, 50, 65, 75, 93, 100];
+
+/// The first row of each quantisation table the reference application writes at JPG Quality step 6,
+/// measured (#13722): luma, then chroma, lowest frequency first.
+const STEP_SIX_FIRST_ROWS: [[u8; 8]; 2] = [[2, 2, 2, 2, 3, 4, 5, 6], [3, 3, 5, 9, 13, 15, 15, 15]];
+
+/// The quantisation tables Quality step 6 writes. The encoder quality scales the Annex-K tables,
+/// whose entries climb towards the high frequencies, and none of its 100 qualities comes within one
+/// level of the measured first rows (93 is the closest, three levels off). So step 6 names its own
+/// tables: the measured first row, and every other entry the row's value at the higher of the
+/// entry's two frequencies (`row[max(x, y)]`), which keeps the first row and column as measured and
+/// the high frequencies as flat as the measured row ends. Only the first rows are measured; the
+/// rest is this rule, not a measurement.
+fn step_six_tables() -> photocraft_codecs::JpegQuantisationTables {
+    let table = |row: [u8; 8]| std::array::from_fn(|at| row[(at / 8).max(at % 8)]);
+    photocraft_codecs::JpegQuantisationTables::new(table(STEP_SIX_FIRST_ROWS[0]), table(STEP_SIX_FIRST_ROWS[1]))
+}
+
+/// The JPG Quality step a quality in the dialog's settings carries: a value inside the scale is the
+/// step itself, and an old 1..100 quality (a saved preset or a recorded Export As step) is the step
+/// whose encoder quality is nearest, a tie going to the lower step. The Export preference is read
+/// with [`jpg_step_of_preference`] instead. Nothing here
+/// is an error: #13722 asks that an old value still load.
+pub(crate) fn jpg_quality_step(quality: u8) -> u8 {
+    if quality <= JPG_QUALITY_MAX {
+        return quality.max(JPG_QUALITY_MIN);
+    }
+    let mut nearest = 0usize;
+    let mut gap = i32::MAX;
+    for (at, step_quality) in JPG_STEP_QUALITY.iter().enumerate() {
+        let this = (i32::from(*step_quality) - i32::from(quality)).abs();
+        if this < gap {
+            gap = this;
+            nearest = at;
+        }
+    }
+    // Seven steps: the index plus the scale's start is at most `JPG_QUALITY_MAX`.
+    (nearest + usize::from(JPG_QUALITY_MIN)) as u8
+}
+
+/// The JPG Quality step the engine's Export preference opens on. Unlike a value the dialog stored,
+/// the preference is always a 1..100 quality and never a step, so every value, 1..7 included, is
+/// the step whose encoder quality is nearest, a tie going to the lower step: a preference of 5
+/// opens on step 1 (encoder 20), not step 5 (encoder 75).
+pub(crate) fn jpg_step_of_preference(quality: u8) -> u8 {
+    jpg_quality_step(quality.max(JPG_QUALITY_MAX + 1))
+}
+
+/// The encoder quality a JPG Quality `step` writes; a step outside the scale takes the nearest end
+/// of it.
+pub(crate) fn jpg_encoder_quality(step: u8) -> u8 {
+    // The clamp is the whole index bound: `at` stays inside the seven steps.
+    let at = usize::from(step.clamp(JPG_QUALITY_MIN, JPG_QUALITY_MAX)) - usize::from(JPG_QUALITY_MIN);
+    JPG_STEP_QUALITY[at]
+}
+
 /// The dialog's [`ExportOptions`] for the settings map `f`. A key that is missing or not a value
 /// [`valid_setting`] accepts keeps the dialog's default, so a damaged saved preset opens as the
 /// default does.
@@ -90,6 +157,11 @@ pub(crate) fn options_of(f: &Map<String, Value>) -> ExportOptions {
     }
     if let Some(quality) = f.get("quality").and_then(Value::as_f64) {
         o.quality = quality.round().clamp(1.0, 100.0) as u8;
+    }
+    if o.format == "jpg" {
+        // A saved preset, a remembered session or a recorded Export As step that still carries the
+        // old 1..100 quality loads as the nearest scale step (#13722), never as an error.
+        o.quality = jpg_quality_step(o.quality);
     }
     if let Some(v) = f.get("lossless").and_then(Value::as_bool) {
         o.lossless = v;
@@ -225,7 +297,11 @@ struct PreviewWork {
 
 /// The export formats the dialog offers: the framework's list and JPEG XL, which has no quality.
 fn dialog_formats() -> Vec<ExportFormat> {
-    let mut formats = ExportFormat::standard();
+    // JPG's Quality is the seven steps, Low to High (#13722); WebP keeps the framework's 1 to 100.
+    let mut formats: Vec<ExportFormat> = ExportFormat::standard()
+        .into_iter()
+        .map(|format| if format.id == "jpg" { format.quality_scale(JPG_QUALITY_MIN..=JPG_QUALITY_MAX) } else { format })
+        .collect();
     formats.push(ExportFormat::new("jxl", "JPEG XL").transparency(true));
     formats
 }
@@ -267,16 +343,31 @@ pub fn open(app: &mut PhotocraftApp) -> Result<DialogId, String> {
     open_sized(app, stem, None, PixelSize::new(size.width, size.height), Vec::new())
 }
 
+/// Settings remembered before JPG's Quality became the 1..7 scale (#13722) still carry a 1..100
+/// quality, and the dialog would fit 8..100 onto its top step. Put such a value on its nearest step
+/// first, as `options_of` does for presets; a remembered step stays as it is.
+fn migrate_remembered_jpg_quality(ctx: &egui::Context) {
+    let remembered = craft::ui::runtime::memory::saved_value::<Option<ExportOptions>>(ctx, &REMEMBER);
+    if let Some(mut last) = remembered.filter(|last| last.format == "jpg" && last.quality > JPG_QUALITY_MAX) {
+        last.quality = jpg_quality_step(last.quality);
+        craft::ui::runtime::memory::set_saved_value(ctx, &REMEMBER, Some(last));
+    }
+}
+
 /// The dialog fitted to a `source`-sized document or layer. Fitting the document first would
 /// replace a remembered pixel size the document can't take with the percent, even when the layer
 /// can take it.
 fn open_sized(app: &mut PhotocraftApp, stem: String, title: Option<String>, source: PixelSize, layers: Vec<LayerId>) -> Result<DialogId, String> {
+    migrate_remembered_jpg_quality(app.ctx());
     let prefs = app.session.prefs().export.clone();
     let mut options = ExportOptions::default();
-    options.quality = u8::try_from(prefs.jpeg_quality.clamp(1, 100)).unwrap_or(85);
+    // JPG's Quality is the 1..7 scale (#13722); the Export preference still carries the old 1..100
+    // quality, so it opens as the nearest step, and with the shipped default 85 that is step 6.
+    let jpeg_quality = jpg_step_of_preference(u8::try_from(prefs.jpeg_quality.clamp(1, 100)).unwrap_or(85));
+    options.quality = jpeg_quality;
     options.lossless = prefs.webp_lossless;
     let mut defaults = ExportFormatDefaults::default();
-    defaults.jpeg_quality = u8::try_from(prefs.jpeg_quality.clamp(1, 100)).unwrap_or(85);
+    defaults.jpeg_quality = jpeg_quality;
     defaults.webp_quality = u8::try_from(prefs.webp_quality.clamp(1, 100)).unwrap_or(85);
     defaults.webp_lossless = prefs.webp_lossless;
     // One file per exportable layer of a selection: a single one is named after its layer, several go into a folder
@@ -410,10 +501,10 @@ pub fn quick_export_selected_layers_png(app: &mut PhotocraftApp) -> Result<Value
         // When a file already exists, a numbered alternative must also leave every other
         // selected layer's name available. Resolve each path just before writing it so names
         // the file system treats as aliases also get distinct destinations.
-        let reserved: std::collections::HashSet<_> = names.iter().flat_map(|name| [name.to_uppercase(), name.to_lowercase()]).collect();
+        let reserved: std::collections::HashSet<_> = names.iter().flat_map(|name| export_name_keys(name)).collect();
         let paths = names.iter().map(|name| {
             let stem = name.strip_suffix(".png").unwrap_or(name);
-            unused_export_path(dir, stem, "png", |candidate| reserved.contains(&candidate.to_uppercase()) || reserved.contains(&candidate.to_lowercase()))
+            unused_export_path(dir, stem, "png", |candidate| export_name_keys(candidate).iter().any(|key| reserved.contains(key)))
                 .to_string_lossy()
                 .into_owned()
         });
@@ -671,12 +762,16 @@ fn tga_bits(f: &Map<String, Value>) -> Option<photocraft_io::TgaBits> {
 fn settings(f: &Map<String, Value>) -> ExportSettings {
     let fmt = s_fmt(f);
     let quality = n(f, "quality", 85.0).clamp(1.0, 100.0) as u8;
+    // JPG's Quality is the 1..7 scale (#13722); WebP keeps its own 1..100 quality.
+    let jpg_step = jpg_quality_step(quality);
     let metadata = s(f, "metadata");
     ExportSettings {
-        jpeg_quality: (fmt == "jpg").then_some(quality),
-        // Photoshop's 1-7 Export As presets measured 4:2:0 at 1-4 and 4:4:4 at 5-7.
-        // An exact mapping to 1-100 is unestablished; reuse PhotoCraft's Save for Web cutoff.
-        jpeg_chroma_subsampling: fmt == "jpg" && quality <= 50,
+        jpeg_quality: (fmt == "jpg").then_some(jpg_encoder_quality(jpg_step)),
+        // #7985 measured the reference application's steps 1-4 at 4:2:0 and steps 5-7 at 4:4:4;
+        // since #13722 Quality is those steps, so the split follows the step and not the percent.
+        jpeg_chroma_subsampling: fmt == "jpg" && jpg_step <= 4,
+        // Step 6 is measured: it writes its own tables, which no encoder quality comes close to.
+        jpeg_quantisation_tables: (fmt == "jpg" && jpg_step == JPG_QUALITY_DEFAULT).then(step_six_tables),
         webp_lossless: fmt != "webp" || lossless(f),
         webp_quality: (fmt == "webp" && !lossless(f)).then_some(quality),
         xmp_all: metadata == "all",
@@ -1314,6 +1409,12 @@ fn layer_file_stem(name: &str) -> String {
     if stem.chars().all(|c| c.is_whitespace() || c == '.') { "layer".into() } else { photocraft_engine::file_cmds::portable_device_name(stem) }
 }
 
+/// Compare names on case- and normalization-insensitive destinations without changing the output spelling.
+fn export_name_keys(name: &str) -> [String; 2] {
+    let normalized: String = name.nfc().collect();
+    [normalized.to_uppercase().nfc().collect(), normalized.to_lowercase().nfc().collect()]
+}
+
 /// The names several layers' files get, for `docs` in document order (bottom to top). Equal
 /// names are numbered in Layers panel order: the upper layer keeps the name, the next ones down
 /// get `-1`, `-2`, … (skipping a name another layer already has). Names are compared upper-cased and lower-cased
@@ -1324,7 +1425,7 @@ fn layer_file_names(docs: &[Document], ext: &str) -> Vec<String> {
     // A name is taken when its upper-cased or its lower-cased form is: upper-casing joins `σ` and `ς`
     // (Windows folds that way), lower-casing joins `K` and the Kelvin sign `K` (which APFS treats as
     // one name). Neither folding alone catches both.
-    let taken = |used: &std::collections::HashSet<String>, name: &str| used.contains(&name.to_uppercase()) || used.contains(&name.to_lowercase());
+    let taken = |used: &std::collections::HashSet<String>, name: &str| export_name_keys(name).iter().any(|key| used.contains(key));
     let mut used = std::collections::HashSet::new();
     let mut names = vec![String::new(); docs.len()];
     for (i, doc) in docs.iter().enumerate().rev() {
@@ -1335,8 +1436,7 @@ fn layer_file_names(docs: &[Document], ext: &str) -> Vec<String> {
             name = generated_export_name(&stem, ext, Some(n));
             n = n.saturating_add(1);
         }
-        used.insert(name.to_uppercase());
-        used.insert(name.to_lowercase());
+        used.extend(export_name_keys(&name));
         names[i] = name;
     }
     names
@@ -1431,6 +1531,10 @@ mod working_profile_tests;
 
 #[cfg(test)]
 mod jpg_progressive_tests;
+#[cfg(test)]
+mod jpg_quality_tests;
+#[cfg(test)]
+mod jpg_quality_ui_tests;
 #[cfg(test)]
 mod layer_name_sanitise_tests;
 

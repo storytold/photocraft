@@ -122,6 +122,11 @@ pub(super) fn healing_brush(s: &mut Session, p: &Value) -> Result<Value> {
     Ok(clone_result(dmg, off, aligned, p, &stroke))
 }
 
+/// The regular History Brush cannot find the masked layer in its selected history state.
+pub const HISTORY_BRUSH_MISSING_LAYER: &str = "The selected history state has no matching layer for the History Brush.";
+/// The regular History Brush cannot find the targeted mask or channel in its selected history state.
+pub const HISTORY_BRUSH_MISSING_CHANNEL: &str = "The selected history state has no matching channel for the History Brush.";
+
 /// The History Brush's source: the targeted surface (pixels, mask, channel) as it was in History
 /// panel row `state` or snapshot `snapshot` (default: the source set in the History panel,
 /// `history.setSource`, else the oldest state still held, the "Open" state unless trimmed).
@@ -137,11 +142,15 @@ pub(super) fn healing_brush(s: &mut Session, p: &Value) -> Result<Value> {
 /// or bit depth (Image › Mode › Indexed Color flattens into a new layer), wasn't measured and is
 /// refused as before.
 pub(super) fn history_source(s: &Session, id: Option<LayerId>, p: &Value, cmd: &str) -> Result<Surface> {
+    use crate::channel_cmds::{Target, target_of};
+
     let st = s.active().ok_or(EngineError::NoDocument)?;
     let source_doc = crate::history_source::paint_source(st, p, cmd)?;
+    let target = target_of(p);
+    let erase = flag(p, "eraseToHistory", false);
     // Check before looking up the layer: an Indexed conversion can replace it.
     if cmd == "paint.historyBrush" {
-        if flag(p, "eraseToHistory", false) {
+        if erase {
             if source_doc.mode != st.doc.mode {
                 return Err(EngineError::Other(crate::history_source::ERASER_MODE_MISMATCH.into()));
             }
@@ -154,18 +163,18 @@ pub(super) fn history_source(s: &Session, id: Option<LayerId>, p: &Value, cmd: &
         Ok(surf) => Ok(surf.clone()),
         Err(_)
             if cmd == "paint.historyBrush"
-                && flag(p, "eraseToHistory", false)
-                && crate::channel_cmds::target_of(p) == crate::channel_cmds::Target::Mask
+                && erase
+                && target == Target::Mask
                 && id.is_some_and(|id| source_doc.layer(id).is_none() && st.doc.layer(id).is_some_and(|layer| layer.mask.is_some())) =>
         {
             // A missing layer is distinct from an existing layer without a mask. Only the former
-            // was measured for the History Eraser; channels and the brushes keep their refusals.
+            // was measured for the History Eraser.
             Err(EngineError::Other("Cannot erase to history because the source history state has no matching layer.".into()))
         }
         Err(_)
-            if crate::channel_cmds::target_of(p) == crate::channel_cmds::Target::Pixels
+            if target == Target::Pixels
                 && source_doc.layers.len() == 1
-                && (flag(p, "eraseToHistory", false)
+                && (erase
                     || (matches!(cmd, "paint.historyBrush" | "paint.artHistoryBrush")
                         && (source_doc.mode, source_doc.depth) == (st.doc.mode, st.doc.depth)
                         && source_doc.layers.first().is_some_and(|l| matches!(l.content, photocraft_doc::LayerContent::Raster(_))))) =>
@@ -189,6 +198,17 @@ pub(super) fn history_source(s: &Session, id: Option<LayerId>, p: &Value, cmd: &
             let only = only.surface().ok_or_else(missing)?;
             Ok(if only.format() == fmt { only.clone() } else { only.convert(fmt) })
         }
+        Err(_) if cmd == "paint.historyBrush" && !erase => {
+            let message = match target {
+                Target::Mask if id.is_some_and(|id| st.doc.layer(id).is_some_and(|layer| layer.mask.is_some())) => {
+                    if id.is_some_and(|id| source_doc.layer(id).is_none()) { HISTORY_BRUSH_MISSING_LAYER } else { HISTORY_BRUSH_MISSING_CHANNEL }
+                }
+                Target::Alpha(i) if st.doc.channels.get(i).is_some_and(|channel| channel.spot.is_none()) => HISTORY_BRUSH_MISSING_CHANNEL,
+                Target::QuickMask if st.doc.quick_mask.is_some() => HISTORY_BRUSH_MISSING_CHANNEL,
+                _ => return Err(missing()),
+            };
+            Err(EngineError::Other(message.into()))
+        }
         Err(_) => Err(missing()),
     }
 }
@@ -202,16 +222,28 @@ pub fn history_brush_greyed_modes(mode: photocraft_color::ColorMode) -> &'static
     }
 }
 
-pub(super) fn history_mode(s: &Session, p: &Value) -> Result<BlendMode> {
+/// Check the mode of a History Brush stroke, including the Eraser's Erase to History exception.
+pub fn history_mode(s: &Session, p: &Value) -> Result<BlendMode> {
     const CMD: &str = "paint.historyBrush";
-    let mode = blend_param(p, CMD)?;
+    let mode = if history_behind(p) { BlendMode::Normal } else { blend_param(p, CMD)? };
     if !flag(p, "eraseToHistory", false)
         && let Some(st) = s.active()
         && history_brush_greyed_modes(st.doc.mode).contains(&mode)
     {
         return Err(bad(CMD, format!("{} is unavailable for the History Brush in this color mode", mode.label())));
     }
+    // Behind is greyed with the restricted Indexed and Bitmap lists (#12849): refused rather than
+    // laid as a Threshold restore.
+    if history_behind(p) && !flag(p, "eraseToHistory", false) && s.active().is_some_and(|st| !history_brush_greyed_modes(st.doc.mode).is_empty()) {
+        return Err(bad(CMD, "Behind is unavailable for the History Brush in this color mode"));
+    }
     Ok(mode)
+}
+
+/// Behind (#12849), as the Pattern Stamp's: a painting mode, not a blend mode. The source goes
+/// beneath the layer's pixels in Normal, so it shows only where the layer is transparent.
+pub(super) fn history_behind(p: &Value) -> bool {
+    p.get("mode").and_then(Value::as_str).is_some_and(|m| m.eq_ignore_ascii_case("behind"))
 }
 
 /// `paint.historyBrush`: paints the stroke from the `history_source` surface. With `eraseToHistory`
@@ -225,6 +257,7 @@ pub(super) fn history_brush(s: &mut Session, p: &Value) -> Result<Value> {
     // points and brush size, before the source surface is cloned or anything is rendered (#4961).
     reject_huge_stroke(CMD, &stroke)?;
     let erase = flag(p, "eraseToHistory", false);
+    let behind = !erase && history_behind(p);
     // #17837: in Indexed Color and Bitmap documents, History Brush works as Threshold: a hard
     // aliased disc regardless of hardness, opacity < 50 % changes nothing while still recording
     // "History Brush", >= 50 % copies full source pixels, and a single click ignores low Flow.
@@ -294,6 +327,8 @@ pub(super) fn history_brush(s: &mut Session, p: &Value) -> Result<Value> {
                 set_alpha(surf, dmg, Some(kept));
             }
             Ok(dmg)
+        } else if behind {
+            Ok(super::pattern_stamp::lay_coverage(surf, bounds, &cov, stroke.brush.opacity, sel, lock, &paint, mode, true))
         } else {
             Ok(restore_coverage(surf, bounds, &cov, stroke.brush.opacity, sel, lock, &paint, mode))
         }
@@ -481,3 +516,11 @@ mod history_brush_single_layer_source_tests;
 #[cfg(test)]
 #[path = "history_brush_indexed_threshold_tests.rs"]
 mod history_brush_indexed_threshold_tests;
+
+#[cfg(test)]
+#[path = "history_brush_mask_channel_refusal_tests.rs"]
+mod history_brush_mask_channel_refusal_tests;
+
+#[cfg(test)]
+#[path = "history_brush_behind_tests.rs"]
+mod history_brush_behind_tests;

@@ -94,6 +94,10 @@ fn new_rename_and_delete_keep_their_selection_behavior() {
         event(&mut app, PresetEvent::rename(PresetKey::Item(name), "Renamed highlight test"));
         assert_eq!(app.ui.presets_ui.selected.get(TOOL_PRESETS.id).map(String::as_str), Some("Renamed highlight test"));
         event(&mut app, PresetEvent::Delete(PresetKey::Item("Renamed highlight test".into())));
+        let question = crate::dialogs::alerts::prompt_tagged::<PendingToolPresetDelete>(&app).expect("delete asks first");
+        assert!(app.ui.presets_ui.selected.contains_key(TOOL_PRESETS.id), "the highlight stays while the question is open");
+        let ctx = app.ctx().clone();
+        crate::dialogs::confirm(&mut app, &ctx, question).unwrap();
         assert!(!app.ui.presets_ui.selected.contains_key(TOOL_PRESETS.id));
     }
 }
