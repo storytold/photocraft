@@ -1182,8 +1182,35 @@ pub fn specs() -> Vec<CommandSpec> {
             let id = layer_param(s, p)?;
             let d = s.active().ok_or(EngineError::NoDocument)?;
             let l = d.doc.layer(id).ok_or(EngineError::NoLayer(id))?;
+            let mut effects = l.effects.clone();
+            let mut patterns = Vec::new();
+            let mut capture_pattern = |name: &mut String, pattern_id: &mut String| {
+                if let Ok(pattern) = crate::pattern_cmds::resolve_or_named(s, pattern_id, &json!({"pattern": pattern_id, "patternName": name})) {
+                    *name = pattern.name.clone();
+                    *pattern_id = pattern.id.clone();
+                    if !patterns.iter().any(|existing: &photocraft_doc::Pattern| existing.id == pattern.id) {
+                        patterns.push(pattern);
+                    }
+                }
+            };
+            for effect in &mut effects.items {
+                match effect {
+                    photocraft_doc::Effect::PatternOverlay { name, id, .. } => capture_pattern(name, id),
+                    photocraft_doc::Effect::Stroke(stroke) => {
+                        if let photocraft_doc::FxPaint::Pattern { name, id, .. } = &mut stroke.paint {
+                            capture_pattern(name, id);
+                        }
+                    }
+                    photocraft_doc::Effect::BevelEmboss(bevel) => {
+                        if let Some(texture) = &mut bevel.texture {
+                            capture_pattern(&mut texture.name, &mut texture.id);
+                        }
+                    }
+                    _ => {}
+                }
+            }
             let style = crate::CopiedStyle {
-                effects: l.effects.clone(),
+                effects,
                 blend: l.blend,
                 opacity: l.opacity,
                 fill: l.fill_opacity,
@@ -1191,6 +1218,7 @@ pub fn specs() -> Vec<CommandSpec> {
                 blend_if: l.blend_if.clone(),
                 excluded_channels: l.excluded_channels,
                 mode: d.doc.mode,
+                patterns,
             };
             *s.style_clipboard = Some(style);
             Ok(Value::Null)
@@ -1249,6 +1277,9 @@ pub fn specs() -> Vec<CommandSpec> {
                         gray.set(0, style.blend_if.get(0));
                         gray
                     };
+                    for pat in &style.patterns {
+                        crate::pattern_cmds::ensure_in_doc(doc, pat);
+                    }
                     for id in ids {
                         background_to_layer(doc, id);
                         let l = doc.layer_mut(id).ok_or(EngineError::NoLayer(id))?;
