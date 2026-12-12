@@ -38,7 +38,7 @@ pub(crate) use batch_run::check_batch_depth;
 pub use batch_run::same_format as batch_same_format;
 use batch_run::same_format;
 #[cfg(not(target_arch = "wasm32"))]
-pub use batch_run::validate_flat_outputs;
+pub use batch_run::{list_images_tree_filtered, validate_flat_outputs};
 pub use batch_run::{BatchInput, OutputClaims, encode_batch_error_log, encode_droplet_error_log, error_log_entries, list_images_tree};
 pub(crate) use batch_run::{ERROR_LOG_CONFLICT, batch_action, batch_inputs, batch_keeps_step, batch_save_point, process_files};
 #[cfg(test)]
