@@ -248,3 +248,15 @@ fn given_letters_apply_after_a_presets_and_a_bad_one_changes_nothing() {
         assert_eq!(*t.prefs(), before, "{letters} changes nothing");
     }
 }
+
+#[test]
+fn the_reply_gives_only_the_letters_the_call_set() {
+    // A hand-made preset that names Move (on Q) and nothing else.
+    let bytes = tbr::write(&ToolbarPreset { toolbar: vec![vec![tool(b"arwT", Some("Q"))]], extras: Vec::new(), ..ToolbarPreset::default() }).unwrap();
+    let mut s = crate::session();
+    let r = s.execute("edit.toolbar", json!({"loadPreset": {"data": b64_encode(&bytes)}, "letters": {"hand": "K"}, "apply": false})).unwrap();
+    let letters = r["letters"].as_object().unwrap();
+    assert_eq!(letters.get("Move"), Some(&json!("Q")), "the preset's letter");
+    assert_eq!(letters.get("Hand"), Some(&json!("K")), "and the given one");
+    assert!(!letters.contains_key("Zoom"), "a tool the call set no letter for is left out: {letters:?}");
+}

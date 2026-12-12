@@ -225,7 +225,8 @@ fn preferences_section(s: &mut Session, p: &Value) -> Result<Value> {
 /// toolbar preset into them first (its lists, where `toolbar` / `extras` aren't given too, its Show
 /// flags, where they aren't given too, and its tool letters, taken with no conflict check);
 /// `letters` sets tool letters the same way, after a preset's; `savePreset` writes the result as
-/// one. A preset that can't be read or written changes nothing.
+/// one. A `hidden` list given with lists or a preset moves its tools to Extra Tools after them.
+/// A preset that can't be read or written changes nothing; `apply: false` keeps no setting.
 /// Returns the resulting layout and the flags in force.
 fn toolbar(s: &mut Session, p: &Value) -> Result<Value> {
     let cmd = "edit.toolbar";
@@ -349,8 +350,11 @@ fn toolbar(s: &mut Session, p: &Value) -> Result<Value> {
             }
         }
     }
+    // The letters the call set (a preset's, then the given ones), as they are now: a caller showing
+    // the result leaves every other tool's letter alone.
+    let set: Vec<&str> = preset.iter().flat_map(|p| &p.letters).chain(letters.iter().flatten()).map(|(tool, _)| tool.as_str()).collect();
     if preset.is_some() || letters.is_some() {
-        out["letters"] = toolbar_presets::letters(&next);
+        out["letters"] = toolbar_presets::letters(&next, &set);
     }
     // `apply: false` previews: the reply (and a preset written) say what the call would leave, and
     // nothing is kept. The Customize Toolbar dialog shows a loaded preset this way until Done.
@@ -463,7 +467,7 @@ pub fn specs() -> Vec<CommandSpec> {
             "Toolbar…",
             ["Edit"],
             None,
-            r##"{"toolbar":[["<tool>",…],…]?,"extras":[["<tool>",…],…]?,"hidden":["<tool>",…]?,"showMore":bool?,"showColors":bool?,"showQuickMask":bool?,"showScreenMode":bool?,"reset":bool=false,"apply":bool=true,"loadPreset":{"path":".tbr"}|{"data":base64}?,"letters":{"<tool>":"<A-Z>"|""}?,"savePreset":true|{"path":".tbr"}?} (a .tbr toolbar preset: loading takes its lists, Show flags and tool letters, then the other params apply; `letters` sets tool letters as a preset does, with no conflict check; saving writes the result to the path, given back as `presetPath`, or without one returns it as base64 `preset`; with a preset loaded or `letters` given, `letters` gives each tool's letter; `apply: false` only reports, and keeps nothing)"##,
+            r##"{"toolbar":[["<tool>",…],…]?,"extras":[["<tool>",…],…]?,"hidden":["<tool>",…]?,"showMore":bool?,"showColors":bool?,"showQuickMask":bool?,"showScreenMode":bool?,"reset":bool=false,"apply":bool=true,"loadPreset":{"path":".tbr"}|{"data":base64}?,"letters":{"<tool>":"<A-Z>"|""}?,"savePreset":true|{"path":".tbr"}?} (a .tbr toolbar preset: loading takes its lists, Show flags and tool letters, then the other params apply; `letters` sets tool letters as a preset does, with no conflict check; saving writes the result to the path, given back as `presetPath`, or without one returns it as base64 `preset`; with a preset loaded or `letters` given, `letters` gives the letter of each tool they set; a `hidden` list given with lists or a preset moves its tools to Extra Tools after them; `apply: false` keeps no setting, but still writes a `savePreset` path)"##,
             toolbar,
             true
         ),

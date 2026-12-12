@@ -204,3 +204,38 @@ fn the_preset_buttons_are_shown_and_stay_on_screen_in_a_short_window() {
         assert!(bottom <= 600.0, "{label} ends at {bottom}, inside the 600-point window");
     }
 }
+
+#[test]
+fn a_preset_leaves_letters_edited_on_tools_it_does_not_name() {
+    use craft_psd::tbr::{self, Shortcut, ToolbarPreset};
+    // A hand-made preset that names Move (on Q) and nothing else.
+    let only_move = tbr::Tool { key: *b"arwT", shortcut: Shortcut::Text("Q".into()) };
+    let bytes = tbr::write(&ToolbarPreset { toolbar: vec![vec![only_move]], ..ToolbarPreset::default() }).unwrap();
+    let mut app = app();
+    let id = open(&mut app);
+    app.framework.dialogs.get_mut_by_id::<CustomizeToolbarDialog>(id).unwrap().set_letter(Tool::Zoom, "K").unwrap();
+    load_preset(&mut app, &bytes).unwrap();
+    assert_eq!(row_letter(&app, id, Tool::Move), "Q", "the preset's letter");
+    assert_eq!(row_letter(&app, id, Tool::Zoom), "K", "the edit on a tool the preset doesn't name stays");
+    let ctx = app.ctx().clone();
+    crate::dialogs::confirm(&mut app, &ctx, id).unwrap();
+    assert_eq!(app.session.prefs().shortcut("tools.select.zoom", Some("Z")), Some("K"), "and Done keeps it");
+}
+
+#[test]
+fn save_preset_offers_only_the_toolbar_preset_type_and_inspect_shows_a_loaded_preset() {
+    let files = Arc::new(ScriptedFiles::held());
+    let mut app = PhotocraftApp::new(photocraft_engine::Session::new(), Services { files: Some(files.clone()), ..Default::default() });
+    let id = open(&mut app);
+    app.framework.dialogs.get_mut_by_id::<CustomizeToolbarDialog>(id).unwrap().ask = Some(PresetAsk::Save);
+    let ctx = app.ctx().clone();
+    super::take(&mut app, &ctx);
+    let asked = files.requests().pop().expect("the Save dialog is up");
+    let types: Vec<Vec<String>> = asked.filters.iter().map(|f| f.extensions.clone()).collect();
+    assert_eq!(types, [vec!["tbr".to_string()]], "no document type to pick instead");
+
+    let fields = |app: &PhotocraftApp| craft::ui::dialog::StackDialog::json_fields(dialog(app, id)).unwrap();
+    assert_eq!(fields(&app)["presetLoaded"], false);
+    load_preset(&mut app, &preset()).unwrap();
+    assert_eq!(fields(&app)["presetLoaded"], true, "an agent sees the preset Done would keep");
+}

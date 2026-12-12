@@ -10,8 +10,9 @@
 //! with its letters and Show flags, Cancel drops it. A file that can't be read gives an alert and changes nothing.
 //! Save Preset… writes the letters the dialog shows, edits included.
 //!
-//! The dialog's state is its `toolbar` and `extras` fields (lists of groups of tool names) and `restored` (Restore
-//! Defaults was pressed, so Done also turns every Show flag on), so `ui.inspect` reads it and `ui.dialog.set` changes it. The rail's "…" button and the Edit Toolbar row of its flyout open this dialog too.
+//! The dialog's state is its `toolbar` and `extras` fields (lists of groups of tool names), `restored` (Restore
+//! Defaults was pressed, so Done also turns every Show flag on) and the read-only `presetLoaded` (Load Preset… read a
+//! preset that Done keeps), so `ui.inspect` reads it and `ui.dialog.set` changes it. The rail's "…" button and the Edit Toolbar row of its flyout open this dialog too.
 //!
 //! Drag and drop (#14618): the lists are the framework's `List`s. A tool row dropped on the line between two rows of a
 //! group joins that group there; dropped on any other line it becomes a one-tool group there; within a list or across
@@ -959,7 +960,7 @@ impl StackDialog for CustomizeToolbarDialog {
         let letters: serde_json::Map<String, Value> =
             Tool::ALL.into_iter().map(|tool| (format!("{tool:?}"), json!(self.letters.get(&tool).map_or("", String::as_str)))).collect();
         Some(
-            json!({"__command": "edit.toolbar", "toolbar": self.lists.toolbar, "extras": self.lists.extras, "restored": self.lists.restored, "letters": letters}),
+            json!({"__command": "edit.toolbar", "toolbar": self.lists.toolbar, "extras": self.lists.extras, "restored": self.lists.restored, "presetLoaded": self.lists.preset.is_some(), "letters": letters}),
         )
         .map(|mut fields| {
             for ((flag, ..), on) in SHOW.iter().zip(self.lists.shown()) {
@@ -975,6 +976,7 @@ impl StackDialog for CustomizeToolbarDialog {
             "toolbar" => self.lists.toolbar = parse_groups(field, value)?,
             "extras" => self.lists.extras = parse_groups(field, value)?,
             "restored" => self.lists.restored = value.as_bool().ok_or("`restored` is true or false")?,
+            "presetLoaded" => return Err("`presetLoaded` is read only: Load Preset… sets it, Restore Defaults clears it".to_string()),
             // Each tool's letter as the editor commits it; one refused letter changes none of them.
             "letters" => {
                 let Value::Object(letters) = value else { return Err("`letters` maps tool names to a letter, or \"\" for none".to_string()) };
@@ -1122,7 +1124,7 @@ pub(super) fn save_preset(app: &mut PhotocraftApp, path: &str) -> Result<Value, 
 
 /// Load Preset…: reads a `.tbr` into the open dialog (both lists and its tools' letters), keeping nothing until Done
 /// (`apply: false`). A file `edit.toolbar` refuses changes nothing in the dialog. An open letter edit ends without
-/// committing; letters edited in the dialog on tools the preset doesn't name stay.
+/// committing; letters edited in the dialog on tools the preset sets no letter for stay.
 pub(super) fn load_preset(app: &mut PhotocraftApp, bytes: &[u8]) -> Result<Value, String> {
     let data = photocraft_engine::paint::tile::b64_encode(bytes);
     let reply = app.run("edit.toolbar", json!({"loadPreset": {"data": data}, "apply": false}))?;

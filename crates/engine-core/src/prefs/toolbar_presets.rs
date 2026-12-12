@@ -106,8 +106,9 @@ pub(super) fn letter(s: &str) -> Option<char> {
     }
 }
 
-/// A preset as read: the two lists of groups (canonical tool names), each listed tool's letter
-/// (`None`: no letter) in first-listed order, and the four Show flags PhotoCraft has.
+/// A preset as read: the two lists of groups (canonical tool names), the letters it sets in
+/// first-listed order (`None`: no letter; a listed tool whose shortcut is not a letter has no entry
+/// and keeps the letter it has), and the four Show flags PhotoCraft has.
 #[derive(Debug, PartialEq)]
 pub(super) struct Preset {
     pub toolbar: Vec<Vec<String>>,
@@ -205,11 +206,12 @@ pub(super) fn read(bytes: &[u8]) -> Result<Preset, String> {
     Ok(preset)
 }
 
-/// Each tool's letter in effect in `prefs`, by canonical name (`""`: none), for showing a preset
-/// before it is kept.
-pub(super) fn letters(prefs: &Preferences) -> serde_json::Value {
+/// The letter in effect in `prefs` of each of `tools`, by canonical name (`""`: none), for showing
+/// a preset before it is kept.
+pub(super) fn letters(prefs: &Preferences, tools: &[&str]) -> serde_json::Value {
     let letters: serde_json::Map<String, serde_json::Value> = TOOL_KEYS
         .iter()
+        .filter(|(tool, _)| tools.contains(tool))
         .map(|(tool, _)| {
             let id = command_id(tool);
             ((*tool).to_string(), serde_json::Value::from(prefs.shortcut(&id, default_letter(&id)).unwrap_or_default()))
