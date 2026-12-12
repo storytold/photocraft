@@ -110,3 +110,28 @@ fn precise_outer_glow_handles_empty_and_single_pixel_shapes() {
     assert_eq!(single.get(4, 4), 1.0);
     assert!((single.get(5, 4) - 0.75).abs() < 1e-6);
 }
+
+#[test]
+fn precise_outer_glow_has_no_stripes_under_a_smooth_alpha_ramp() {
+    // An 8-bit gradient: every alpha level is a plateau a few pixels wide.
+    let mut shape = super::Map::new(96, 7, 0.0);
+    for row in shape.v.chunks_exact_mut(shape.w) {
+        for (x, a) in row.iter_mut().enumerate() {
+            *a = ((0.8 - x as f32 * 0.006) * 255.0).round() / 255.0;
+        }
+    }
+    let map = super::glow_map(&shape, &glow(GlowTechnique::Precise), false, (0, 0));
+    for x in 1..shape.w - 1 {
+        let step = (map.get(x as i64 + 1, 3) - map.get(x as i64, 3)).abs();
+        assert!(step < 2.0 / 255.0, "glow jumps by {step} at x={x}");
+    }
+}
+
+#[test]
+fn precise_outer_glow_treats_the_canvas_edge_of_a_flat_translucent_layer_like_its_interior() {
+    let shape = super::Map::new(12, 12, 0.25);
+    let map = super::glow_map(&shape, &glow(GlowTechnique::Precise), false, (0, 0));
+    for (x, y) in [(0, 6), (6, 0), (11, 6), (6, 11), (0, 0), (11, 11)] {
+        assert_eq!(map.get(x, y), map.get(5, 5), "edge pixel ({x}, {y})");
+    }
+}

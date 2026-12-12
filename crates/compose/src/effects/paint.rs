@@ -639,15 +639,25 @@ pub fn precise_outer_glow_alpha_distance_scale(g: &Glow, inner: bool) -> f32 {
     }
 }
 
-/// A flat partial-alpha neighbourhood identifies the measured translucent interior.
-fn flat_glow_alpha(shape: &Map, x: usize, y: usize, alpha: f32) -> bool {
-    if x == 0 || y == 0 || x + 1 >= shape.w || y + 1 >= shape.h {
-        return false;
+/// The spread of alpha in a pixel's 3×3 neighbourhood at which the translucent-interior
+/// adjustment has faded out completely. The GPU's `fs_mglow` uses the same value.
+const GLOW_ALPHA_RANGE: f32 = 0.25;
+
+/// How much of the translucent-interior adjustment a pixel gets: 1 where its 3×3 neighbourhood
+/// (clamped at the map edge) has one alpha, falling linearly to 0 as the neighbours' alpha spreads
+/// by [`GLOW_ALPHA_RANGE`]. A smooth gradient or soft brush therefore changes the glow smoothly,
+/// while an antialiased edge of an opaque shape keeps full coverage.
+fn glow_alpha_weight(shape: &Map, x: usize, y: usize) -> f32 {
+    let (mut lo, mut hi) = (f32::MAX, f32::MIN);
+    for ny in y.saturating_sub(1)..=(y + 1).min(shape.h.saturating_sub(1)) {
+        for nx in x.saturating_sub(1)..=(x + 1).min(shape.w.saturating_sub(1)) {
+            if let Some(&a) = shape.v.get(ny * shape.w + nx) {
+                lo = lo.min(a);
+                hi = hi.max(a);
+            }
+        }
     }
-    (y - 1..=y + 1).all(|y| {
-        let start = y * shape.w + x - 1;
-        shape.v.get(start..start + 3).is_some_and(|row| row.iter().all(|&a| a == alpha))
-    })
+    (1.0 - (hi - lo) / GLOW_ALPHA_RANGE).clamp(0.0, 1.0)
 }
 
 pub(super) fn glow_map(shape: &Map, g: &Glow, inner: bool, origin: (i32, i32)) -> Map {
@@ -687,14 +697,14 @@ pub(super) fn glow_map(shape: &Map, g: &Glow, inner: bool, origin: (i32, i32)) -
                         let start = y * shape.w;
                         for (x, value) in row.iter_mut().enumerate() {
                             let mut d = *value + 0.5;
-                            // Missing alpha shifts the flat interior onto the existing falloff ramp.
+                            // Missing alpha shifts a smooth translucent interior onto the existing
+                            // falloff ramp, fading out where the neighbouring alpha varies.
                             if d == 0.0
                                 && let Some(&alpha) = shape.v.get(start + x)
                                 && alpha > 0.0
                                 && alpha < 1.0
-                                && flat_glow_alpha(shape, x, y, alpha)
                             {
-                                d = (1.0 - alpha) * alpha_distance_scale;
+                                d = (1.0 - alpha) * alpha_distance_scale * glow_alpha_weight(shape, x, y);
                             }
                             let v = coverage(d);
                             *value = lut.as_deref().map_or(v, |lut| lut_at(lut, v));

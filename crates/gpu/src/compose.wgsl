@@ -1599,16 +1599,22 @@ fn fs_mblur(in: VOut) -> @location(0) vec4<f32> {
 fn fs_mglow(in: VOut) -> @location(0) vec4<f32> {
     let p = local(in.pos);
     var d = textureLoad(tex_a, p, 0).r + 0.5;
-    if (op.p0.z > 0.0 && d == 0.0 && all(p > vec2(0)) && all(p + vec2(1) < chunk.size)) {
+    if (op.p0.z > 0.0 && d == 0.0) {
         let a = textureLoad(tex_b, p, 0).r;
         if (a > 0.0 && a < 1.0) {
-            let axes = vec4(textureLoad(tex_b, p + vec2(-1, 0), 0).r, textureLoad(tex_b, p + vec2(1, 0), 0).r,
-                            textureLoad(tex_b, p + vec2(0, -1), 0).r, textureLoad(tex_b, p + vec2(0, 1), 0).r);
-            if (all(axes == vec4(a))) {
-                let corners = vec4(textureLoad(tex_b, p + vec2(-1, -1), 0).r, textureLoad(tex_b, p + vec2(1, -1), 0).r,
-                                   textureLoad(tex_b, p + vec2(-1, 1), 0).r, textureLoad(tex_b, p + vec2(1, 1), 0).r);
-                if (all(corners == vec4(a))) { d = (1.0 - a) * op.p0.z; }
+            // The 3x3 neighbourhood clamped at the map edge (`paint::glow_alpha_weight`): the
+            // adjustment fades out as the neighbouring alpha spreads by 0.25 (GLOW_ALPHA_RANGE).
+            var lo = a;
+            var hi = a;
+            for (var j = -1; j <= 1; j++) {
+                for (var i = -1; i <= 1; i++) {
+                    let q = clamp(p + vec2(i, j), vec2(0), chunk.size - vec2(1));
+                    let n = textureLoad(tex_b, q, 0).r;
+                    lo = min(lo, n);
+                    hi = max(hi, n);
+                }
             }
+            d = (1.0 - a) * op.p0.z * clamp(1.0 - (hi - lo) / 0.25, 0.0, 1.0);
         }
     }
     var m = 0.5 * clamp(1.0 - (d - op.p0.x) / op.p0.y, 0.0, 1.0);
