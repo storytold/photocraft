@@ -905,8 +905,8 @@ fn every_mapped_command_exports_and_imports_back() {
         ("layer.videoLayers.reloadFrame", json!({})),
         ("layer.videoLayers.showAlteredVideo", json!({"show": true})),
         ("layer.videoLayers.showAlteredVideo", json!({"show": false})),
-        ("layer.videoLayers.newVideoLayerFromFile", json!({"path": "/v/clip.mp4"})),
-        ("layer.videoLayers.replaceFootage", json!({"path": "/v/other.mp4"})),
+        ("layer.videoLayers.newVideoLayerFromFile", json!({"path": LOCAL_FOOTAGE})),
+        ("layer.videoLayers.replaceFootage", json!({"path": LOCAL_FOOTAGE_OTHER})),
         ("file.automate.cropAndStraightenPhotos", json!({})),
         ("file.automate.cropAndStraightenPhotos", json!({"_atnNoTarget": true})),
         ("file.automate.fitImage", json!({"width": 800, "height": 600, "dontEnlarge": true})),
@@ -5548,6 +5548,15 @@ fn custom_outside_the_commands_range_is_kept_and_refused() {
 const LOCAL_MAP: &str = r"C:\máp.psd";
 #[cfg(not(windows))]
 const LOCAL_MAP: &str = "/máp.psd";
+/// Local absolute footage paths on this platform: only such a path maps to a footage step.
+#[cfg(windows)]
+const LOCAL_FOOTAGE: &str = r"C:\v\clip.mp4";
+#[cfg(not(windows))]
+const LOCAL_FOOTAGE: &str = "/v/clip.mp4";
+#[cfg(windows)]
+const LOCAL_FOOTAGE_OTHER: &str = r"C:\v\other.mp4";
+#[cfg(not(windows))]
+const LOCAL_FOOTAGE_OTHER: &str = "/v/other.mp4";
 /// [`LOCAL_MAP`] as a `txtu` path, encoded independently of the production path writer.
 #[cfg(windows)]
 const LOCAL_MAP_WIRE: &[u8] = b"txtu\x22\0\0\0\x0b\0\0\0C\0:\0\\\0m\0\xe1\0p\0.\0p\0s\0d\0\0\0";
