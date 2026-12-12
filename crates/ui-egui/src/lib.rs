@@ -1329,6 +1329,8 @@ mod layer_comps_to_files_remember_tests;
 #[cfg(test)]
 mod layer_comps_to_files_selected_tests;
 #[cfg(test)]
+mod layers_to_files_labels_tests;
+#[cfg(test)]
 mod select_and_mask_button_tests;
 #[cfg(test)]
 mod select_mask_wheel_zoom_tests;
