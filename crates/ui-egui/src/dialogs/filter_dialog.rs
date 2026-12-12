@@ -30,8 +30,11 @@ mod artboard_from_layers_preset;
 mod color_settings_presets;
 pub(crate) use artboard_from_layers_preset::reconcile as reconcile_artboard_preset;
 pub(crate) mod rows;
-pub(crate) use color_settings_presets::reconcile as reconcile_color_settings;
-pub(crate) use rows::{REPLACE_COLOR, replace_color_sample};
+pub(crate) use color_settings_presets::{
+    COMMAND as COLOR_SETTINGS_COMMAND, reconcile as reconcile_color_settings, row as color_settings_preset_row,
+    text_gamma_rows as color_settings_text_gamma_rows,
+};
+pub(crate) use rows::{REPLACE_COLOR, installed_choices as installed_profile_choices, replace_color_sample};
 
 const MATCH_COLOR: &str = "image.adjustments.matchColor";
 pub(crate) const SCALE_EFFECTS: &str = "layer.layerStyle.scaleEffects";
@@ -465,6 +468,10 @@ pub(crate) fn params(app: &mut PhotocraftApp, command: &str, spec: &str) -> Vec<
     if command == super::auto_align_ui::COMMAND {
         list = super::auto_align_ui::params(app);
     }
+    // Color Settings: the reference dialog's four groups with its captions and profile names (#14227).
+    if command == color_settings_presets::COMMAND {
+        list = super::color_settings_dialog::rows(app);
+    }
     if command == "edit.defineCustomShape" {
         list.insert(0, custom_shape_preview_row(app, None));
     }
@@ -480,19 +487,6 @@ pub(crate) fn params(app: &mut PhotocraftApp, command: &str, spec: &str) -> Vec<
                 *param = param.clone().enabled_when(CONVERT_FLATTEN_ENABLED, true).disabled_value(false);
             }
         }
-    }
-    if command == color_settings_presets::COMMAND {
-        // The Settings menu: Custom, a greyed group label and the named setups in groups (#14229).
-        if let Some(p) = list.iter_mut().find(|p| p.key == "preset") {
-            *p = color_settings_presets::row(Label::from(tl!("Settings")));
-        }
-        color_settings_presets::text_gamma_rows(&mut list);
-        // The monitor line under the rows: the cell holds the text each frame refreshes, which the build closure cannot read from the app.
-        let note = crate::monitor_status::note_cell(app);
-        list.push(craft::ui::patterns::form_dialogs::Param::custom("monitorNote", craft::ui::runtime::env::Label::Empty, move |ui, _, _| {
-            let text = note.lock().unwrap_or_else(|poisoned| poisoned.into_inner()).clone();
-            ui.label(text)
-        }));
     }
     list
 }
@@ -879,7 +873,14 @@ fn usable_working_rgb(app: &PhotocraftApp, id: DialogId, path: &str) -> bool {
 /// How `command`'s dialog lays out: Edit › Fade has its buttons in a column right of its rows, OK above Cancel and the
 /// Preview box under them, as in the reference application (#13815); every other dialog stacks its rows over the buttons.
 fn layout_of(command: &str) -> ParamLayout {
-    if command == super::fade_modes::COMMAND { ParamLayout::Below } else { ParamLayout::Stacked }
+    if command == super::fade_modes::COMMAND {
+        ParamLayout::Below
+    } else if command == color_settings_presets::COMMAND {
+        // Color Settings' option groups as groups, captions before their controls (#14227).
+        ParamLayout::Document
+    } else {
+        ParamLayout::Stacked
+    }
 }
 
 /// Color Settings with the RGB, CMYK and Gray policies all Off: "Ask When Pasting" and "Missing Profiles" are greyed,
