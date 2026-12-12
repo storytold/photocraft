@@ -136,6 +136,22 @@ fn a_fill_right_after_the_conversion_changes_every_ink_plate() {
     }
 }
 
+/// The Fill dialog sends the canvas's target, which names the first ink while every ink is targeted (as the brushes
+/// send it): Fill still writes every plate.
+#[test]
+fn a_fill_sent_with_the_first_ink_target_changes_every_ink_plate() {
+    let mut s = document("rgb", 8);
+    convert(&mut s);
+    let first = json!({"channel": 0});
+    s.execute("edit.fill", json!({"color": "#ffffff", "target": first})).unwrap();
+    let white = plates(&s, 50, 50);
+    s.execute("edit.fill", json!({"color": "#000000", "target": first})).unwrap();
+    let black = plates(&s, 50, 50);
+    for (i, (w, b)) in white.iter().zip(&black).enumerate() {
+        assert_ne!(w, b, "ink plate {i} follows the fill");
+    }
+}
+
 #[test]
 fn a_fill_after_the_conversion_is_one_undo_step() {
     let mut s = document("rgb", 8);

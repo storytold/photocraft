@@ -285,7 +285,15 @@ pub(crate) fn routed(id: &str) -> bool {
 }
 
 /// Fill in `"target"` from the targeted channel (or Quick Mask mode) when the caller gave none.
-pub fn inject_target(s: &Session, id: &str, params: Value) -> Value {
+pub fn inject_target(s: &Session, id: &str, mut params: Value) -> Value {
+    // Every ink targeted: the canvas and the Fill dialog send the first ink's target, as for the brushes
+    // (`ink_fan_out`). Fill writes every ink through the composite, so that target is the composite for it.
+    if id == "edit.fill" && names_first_ink_while_all_are_targeted(s, &params) {
+        if let Value::Object(m) = &mut params {
+            m.remove("target");
+        }
+        return params;
+    }
     if !routed(id) || params.get("target").is_some() {
         return params;
     }
@@ -340,6 +348,16 @@ pub fn inject_target(s: &Session, id: &str, params: Value) -> Value {
 fn fans_out_over_inks(id: &str) -> bool {
     // The Art History Brush paints only into one channel or all default channels and answers with its own alert while every ink is targeted (#18510).
     PAINT_IDS.contains(&id) && id != "paint.artHistoryBrush"
+}
+
+/// Whether `params` name the first ink as their target while every ink of a Multichannel document is targeted: the
+/// target the panels and canvas send then.
+fn names_first_ink_while_all_are_targeted(s: &Session, params: &Value) -> bool {
+    let Some(st) = s.active() else { return false };
+    let ChannelTarget::Alpha(first) = st.channel_view.target else { return false };
+    st.channel_view.all_inks
+        && st.doc.mode == ColorMode::Multichannel
+        && params.get("target").and_then(|t| t.get("channel")).and_then(Value::as_u64) == Some(first as u64)
 }
 
 /// The ink plates a pixel command runs on, one after the other, when every ink of a Multichannel
