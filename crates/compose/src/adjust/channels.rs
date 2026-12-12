@@ -150,7 +150,7 @@ pub fn lab_hue_saturation(ch: &mut [f32; 3], hue: f32, saturation: f32, lightnes
 
 /// [`lab_hue_saturation`] for a Hue/Saturation adjustment's settings, its range tables built once.
 fn lab_hue_saturation_op(adj: &Adjustment) -> Option<impl Fn(&mut [f32; 3]) + Send + Sync + use<>> {
-    let Adjustment::HueSaturation { hue, saturation, lightness, colorize: false, ranges } = adj else {
+    let Adjustment::HueSaturation { hue, saturation, lightness, colorize: false, ranges, .. } = adj else {
         return None;
     };
     let table = ranges.iter().any(|r| !r.is_neutral()).then(|| hue_range_tables(ranges));
