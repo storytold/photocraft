@@ -47,7 +47,7 @@ pub(crate) use export::bare_format;
 pub use export::{LayerExportReport, SkippedExportLayer, bake_cube, export_layers_report_with, export_layers_with, layers_to_files_needs_more_layers};
 use export::{color_lookup_tables, layers_to_files, push_unique};
 use info::file_info;
-pub use info::{CAMERA_FIELDS, camera_data, copyright_marked, read_file_info, starting_xmp, write_file_info};
+pub use info::{CAMERA_FIELDS, camera_data, copyright_marked, normalize_date_created, read_file_info, starting_xmp, write_file_info};
 #[cfg(test)]
 use info::{exposure_text, find_element};
 pub use open::{PLACE_EMBEDDED, RAW_LAYOUT_KEYS, open_bytes_as, open_bytes_as_with_options, place_bytes, place_refusal, raw_defaults, raw_layout_param};
@@ -370,7 +370,7 @@ pub fn specs() -> Vec<CommandSpec> {
             "File Info…",
             &["File"],
             Some("Cmd+Alt+Shift+I"),
-            r##"{"title":str?,"author":str?,"authorTitle":str?,"description":str?,"keywords":[str]|"a; b"?,"copyright":str?,"copyrightStatus":"unknown|copyrighted|publicDomain"?,"copyrightUrl":str?,"camera":json? (read-only; ignored on resubmission),"history":str? (read-only; ignored on resubmission)} (read when no editable keys are provided; the result also has read-only "history":str and "camera":{"make","model","dateTaken","exposure","fNumber","iso","focalLength","focalLength35mm","lens"}, present camera keys only)"##,
+            r##"{"title":str?,"author":str?,"authorTitle":str?,"description":str?,"keywords":[str]|"a; b"?,"copyright":str?,"copyrightStatus":"unknown|copyrighted|publicDomain"?,"copyrightUrl":str?,"dateCreated":"YYYY/MM/DD HH:MM:SS"|"YYYY-MM-DDTHH:MM:SS"|year|""? (Origin page: stored, and read back, as YYYY-MM-DDTHH:MM:SS with no time zone, which can be sent again; `-` or `/` between the date parts and `T` or a space before the time are all accepted; a year is kept as typed; anything else is an error and writes nothing),"city":str?,"state":str?,"country":str?,"creditLine":str?,"source":str?,"headline":str?,"instructions":str?,"transmissionReference":str?,"urgency":1..8|""? (the Origin fields; 1 is high, 5 normal, 8 low, empty is no value),"camera":json? (read-only; ignored on resubmission),"history":str? (read-only; ignored on resubmission)} (read when no editable keys are provided; the result also has read-only "history":str and "camera":{"make","model","dateTaken","exposure","fNumber","iso","focalLength","focalLength35mm","lens"}, present camera keys only)"##,
             has_doc,
             file_info
         ),
@@ -503,6 +503,9 @@ mod new_document_xmp_tests;
 #[cfg(test)]
 #[path = "file_cmds/file_info_history_page_tests.rs"]
 mod file_info_history_page_tests;
+#[cfg(test)]
+#[path = "file_cmds/file_info_origin_tests.rs"]
+mod file_info_origin_tests;
 
 #[cfg(test)]
 #[path = "file_cmds/tests.rs"]
