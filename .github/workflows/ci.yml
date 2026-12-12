@@ -221,7 +221,9 @@ jobs:
       # missing-translations report (`cargo xtask ci lint`, xtask/src/main.rs), and the CI scripts'
       # own tests.
       lint-command: python3 scripts/test-ci-gpu-lavapipe.py && python3 scripts/test-ci-windows-gpu-tests.py && python3 scripts/test-ci-test-times.py && python3 scripts/test-ci-toolchain-bump.py && python3 scripts/test-ci-clear-rolling-cache.py && cargo xtask ci lint
-      archive-command: cargo xtask-gate archive --gpu-shard
+      archive-command: >-
+        cargo run --locked -p xtask --no-default-features -- corpus --ci-stage-gimp &&
+        cargo xtask-gate archive --gpu-shard
       after-archive-command: cargo xtask-gate doctest
       test-shards: 4
       shard-archives: true

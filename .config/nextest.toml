@@ -67,6 +67,7 @@ archive.include = [
     { path = "debug/xtask", relative-to = "target", depth = 0, on-missing = "ignore" },
     { path = "debug/xtask.exe", relative-to = "target", depth = 0, on-missing = "ignore" },
     { path = "gate-shards.json", relative-to = "target", depth = 0, on-missing = "ignore" },
+    { path = "gate-gimp-fixtures", relative-to = "target", depth = 1, on-missing = "ignore" },
 ]
 
 # panic_hunt drives every command with adversarial parameters and exists to find hangs, so a hang

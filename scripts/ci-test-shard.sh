@@ -23,8 +23,12 @@ xtask=("$archive/target/debug/xtask" ci tests --from "$archive" --shard "$GATE_S
 case "$(uname -s)" in MINGW* | MSYS* | CYGWIN*) xtask=("$archive/target/debug/xtask.exe" ci tests --from "$archive" --shard "$GATE_SHARD") ;; esac
 
 # The gate builds the real-file corpus tests in (PHOTOCRAFT_CORPUS_TESTS=1, xtask's CORPUS_FEATURES):
-# they fail when the corpus is missing, so a shard fetches it first (pinned commits, sha256-verified).
+# They fail when the corpus is missing. Restore the verified GIMP fixtures from the build job,
+# then use the existing checks and fetch the remaining pinned corpora.
 if [[ "${PHOTOCRAFT_CORPUS_TESTS:-}" = 1 ]]; then
+  if [ "${1:-}" = --gpu-shard ]; then
+    "${xtask[0]}" corpus --ci-restore-gimp "$archive/target/gate-gimp-fixtures"
+  fi
   "${xtask[0]}" corpus --all
 fi
 
