@@ -3,7 +3,9 @@
 use craft::behavior::{IconId, NumberCodec};
 use craft::ui::buttons::ToggleButton;
 use craft::ui::choice::{Checkbox, Segmented};
-use craft::ui::contract::{Bind, EditResponse, Entry, FieldLayout, Props as _, Show as _, ShowContainer as _, SideLabel, Sizing, bind_tracked};
+use craft::ui::contract::{
+    Bind, EditResponse, Entry, FieldLayout, GlyphLabel, LabelKind, Props as _, Show as _, ShowContainer as _, SideLabel, Sizing, bind_tracked,
+};
 use craft::ui::display::Divider;
 use craft::ui::form::Field;
 use craft::ui::primitives::IconSpec;
@@ -111,7 +113,7 @@ fn truncated_angle(ui: &mut egui::Ui, app: &mut PhotocraftApp, invalid_alert: bo
     let mut brush = before.clone();
     let mut angle = TruncatedAngle(brush.angle);
     let shown = Field::new(tl!("Angle"))
-        .side(SideLabel::new().scrub(true).icon(IconSpec::svg(IconId::new("rotate_cw"))).layout(FieldLayout::Inside))
+        .side(SideLabel::new().kind(LabelKind::Glyph(GlyphLabel::icon(IconId::new("rotate_cw")))).scrub(true).layout(FieldLayout::Inside))
         .sizing(Sizing::Content)
         .show(ui, |ui, _| {
             NumberField::named(tl!("Angle"), Bind::bound(&mut angle))
