@@ -31,6 +31,8 @@ pub use selection::top_level;
 use selection::{doc_state, find_layers, select_all_layers, select_linked};
 pub(crate) use selection::{mask_targets, recorded_step, reselect};
 pub use selection::{select, selected, set_selection};
+pub use structure::layers_top_down;
+pub(crate) use structure::rename_name_index;
 pub(crate) use structure::{can_group_layers, check_group_depth, relink_copies};
 pub use structure::{delete_selected, duplicate_selected, duplicate_selected_with_links, group_layers, set_visible_selected};
 pub use structure::{deletion_neighbours, merges_clipping_mask};
@@ -177,7 +179,7 @@ pub fn specs() -> Vec<CommandSpec> {
             "Rename Layer",
             &["Layer"],
             None,
-            r##"{"layer":id?,"layers":[id]?,"name":str,"number":bool=false,"start":0..999999999=1,"digits":1..9=3} (layers: rename each listed layer; number: append a space and a zero-padded count in list order)"##,
+            r##"{"layer":id?,"layers":json?,"name":str,"number":bool=false,"start":0..999999999=1,"digits":1..9=3} (layers: a list of ids, unique names, or {name, occurrence} references; use "selected" for the selection top to bottom; occurrence is zero-based in document order; number appends a zero-padded count)"##,
             has_layer,
             rename_layer
         ),
