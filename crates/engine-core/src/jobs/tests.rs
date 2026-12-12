@@ -800,6 +800,10 @@ fn cancelled_batch_job_returns_its_partial_result() {
     let info = s.jobs_with_recent().into_iter().find(|info| info.id == id).unwrap();
     assert_eq!(info.state, "cancelled");
     assert_eq!(info.result.unwrap()["files"], json!(["done.png"]));
+    let listed = s.execute("jobs.list", json!({})).unwrap();
+    let entry = listed["jobs"].as_array().unwrap().iter().find(|entry| entry["id"] == id.0).unwrap();
+    assert_eq!(entry["errorCode"], "cancelled");
+    assert_eq!(entry["result"], *result);
     assert!(matches!(s.wait_job(id), Err(EngineError::Cancelled)));
 }
 

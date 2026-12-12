@@ -62,10 +62,16 @@ pub use params::UI_SET_FIELDS;
 #[cfg(test)]
 use params::screen_point;
 
+fn control_error(error: photocraft_engine::EngineError) -> Reply {
+    let mut reply = json!({"ok": false, "error": error.to_string()});
+    error.insert_automation_fields(&mut reply);
+    Reply::Done(reply)
+}
+
 /// Run a command the way automation does (script events off). Long commands may run as
 /// background jobs: by default the reply waits for the job's result (backward compatible); with
 /// `wait` false it is `{job, pending: true}` at once.
-fn run_waiting(app: &mut PhotocraftApp, wait: bool, run: impl FnOnce(&mut PhotocraftApp) -> Result<Value, String>) -> Reply {
+fn run_waiting_command(app: &mut PhotocraftApp, wait: bool, run: impl FnOnce(&mut PhotocraftApp) -> photocraft_engine::Result<Value>) -> Reply {
     let events_enabled = app.session.prefs().script_events.enabled;
     if events_enabled {
         app.session.edit_prefs(|prefs| prefs.script_events.enabled = false);
@@ -79,7 +85,8 @@ fn run_waiting(app: &mut PhotocraftApp, wait: bool, run: impl FnOnce(&mut Photoc
         (Ok(_), Some(job)) if wait => Reply::AfterJob(job.0),
         // A dialog's confirm has no value of its own: the job it started is its reply.
         (Ok(Value::Null), Some(job)) => Reply::from_result(Ok(json!({"job": job.0, "pending": true}))),
-        (result, _) => Reply::from_result(result),
+        (Ok(result), _) => Reply::from_result(Ok(result)),
+        (Err(error), _) => control_error(error),
     }
 }
 

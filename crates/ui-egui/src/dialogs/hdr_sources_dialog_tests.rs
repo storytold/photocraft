@@ -10,6 +10,7 @@ use craft::ui::dialog::{HostedAlert, StackDialog};
 use egui::vec2;
 use egui_kittest::Harness;
 use egui_kittest::kittest::{NodeT, Queryable};
+use photocraft_engine::{EngineError, error::AutomationErrorCode};
 use serde_json::json;
 
 use super::*;
@@ -302,7 +303,11 @@ fn automation_confirming_the_sources_is_judged_as_the_merge_command() {
     let log = seen.clone();
     app.services.automation_command = Some(Box::new(move |command, params| {
         log.lock().unwrap().push((command.to_owned(), params.clone()));
-        if command == COMMAND { Err("file commands are denied".into()) } else { Ok(()) }
+        if command == COMMAND {
+            Err(EngineError::Automation { code: AutomationErrorCode::PathNotAuthorized, message: "file commands are denied".into() })
+        } else {
+            Ok(())
+        }
     }));
     let id = open_from_menu(&mut app);
     let dialog = id.value().to_string();
@@ -310,6 +315,7 @@ fn automation_confirming_the_sources_is_judged_as_the_merge_command() {
     assert_eq!(set["ok"], true, "{set}");
     let reply = control(&mut app, "ui.dialog.confirm", json!({"dialog": dialog}));
     assert_eq!(reply["ok"], false, "{reply}");
+    assert_eq!(reply["errorCode"], "path_not_authorized", "{reply}");
     let judged = seen.lock().unwrap().iter().find(|(command, _)| command == COMMAND).cloned();
     let (_, params) = judged.expect("the confirm is judged as the merge");
     assert_eq!(params["paths"], json!(p));
@@ -328,7 +334,11 @@ fn automation_pressing_the_rendered_ok_is_judged_as_the_merge_command() {
     let log = seen.clone();
     app.services.automation_command = Some(Box::new(move |command, params| {
         log.lock().unwrap().push((command.to_owned(), params.clone()));
-        if command == COMMAND { Err("file commands are denied".into()) } else { Ok(()) }
+        if command == COMMAND {
+            Err(EngineError::Automation { code: AutomationErrorCode::PathNotAuthorized, message: "file commands are denied".into() })
+        } else {
+            Ok(())
+        }
     }));
     let id = open_from_menu(&mut app);
     set(&mut app, id, FILES, json!(p));

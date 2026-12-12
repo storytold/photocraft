@@ -2258,7 +2258,24 @@ pub fn specs() -> Vec<crate::commands::CommandSpec> {
             shortcut: None,
             params: "{}",
             enabled: |_| Ok(()),
-            run: |s, _| Ok(json!({"jobs": s.jobs_with_recent()})),
+            run: |s, _| {
+                let jobs: Vec<_> = s
+                    .jobs_with_recent()
+                    .into_iter()
+                    .map(|job| {
+                        let mut value = json!(job);
+                        if let Some(error) = job.error_kind {
+                            error.insert_automation_fields(&mut value);
+                        } else if job.state == "cancelled" {
+                            value["errorCode"] = json!(crate::error::AutomationErrorCode::Cancelled);
+                        } else if job.state == "failed" {
+                            value["errorCode"] = json!(crate::error::AutomationErrorCode::InternalError);
+                        }
+                        value
+                    })
+                    .collect();
+                Ok(json!({"jobs": jobs}))
+            },
             journal: false,
         },
         CommandSpec {
