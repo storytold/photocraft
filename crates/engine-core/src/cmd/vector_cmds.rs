@@ -90,7 +90,9 @@ use shape::{
 };
 pub use shape::{line_frame_scale, line_frame_size, preview_shape_stroke, refresh_shape, shape_path, transform_shape, translate_vectors};
 pub(crate) use shape::{map_path, map_shape, shift_shape, translate_vectors_wrapped};
-use vector_mask::{toggle_vector_mask, vector_mask_add, vector_mask_delete, vector_mask_edit, vector_mask_info, vector_mask_rasterize, with};
+pub use shape::{shape_attributes_paste_refusal, shape_look_locked};
+pub use vector_mask::{VectorMaskDropTarget, vector_mask_drop_target};
+use vector_mask::{toggle_vector_mask, vector_mask_add, vector_mask_delete, vector_mask_edit, vector_mask_info, vector_mask_move, vector_mask_rasterize, with};
 
 pub fn leak(s: String) -> &'static str {
     Box::leak(s.into_boxed_str())
@@ -115,7 +117,7 @@ pub fn specs() -> Vec<CommandSpec> {
             "Edit Shape",
             [],
             leak(format!(
-                r##"{{"layer":id?,"path":{{…}}? (replaces; drops live shape),"kind":str?,"rect":[x,y,w,h]?,"radii":[tl,tr,br,bl]|r?,"sides":n?,"starRatio":r?,"cornerRadius":px?,"from":[x,y]?,"to":[x,y]?,"weight":px? (live-shape params regenerate the path),"arrowStart":bool?,"arrowEnd":bool?,"arrowWidth":px?,"arrowLength":px?,"arrowConcavity":-50..50? (line arrows),"move":[dx,dy]?,"transform":[a,b,c,d,e,f]?,"op":"combine|…"? + "subpath":index? (default all but the first),"fillRule":"nonzero|evenodd"?,{fill}?,{stroke}? (merged into the current stroke),"useAlignedRendering":bool?,"name":str?}} → shape.info"##
+                r##"{{"layer":id?,"path":{{…}}? (replaces; drops live shape),"kind":str?,"rect":[x,y,w,h]?,"radii":[tl,tr,br,bl]|r?,"sides":n?,"starRatio":r?,"cornerRadius":px?,"from":[x,y]?,"to":[x,y]?,"weight":px? (live-shape params regenerate the path),"arrowStart":bool?,"arrowEnd":bool?,"arrowWidth":px?,"arrowLength":px?,"arrowConcavity":-50..50? (line arrows),"move":[dx,dy]?,"transform":[a,b,c,d,e,f]?,"op":"combine|…"? + "subpath":index? (default all but the first),"fillRule":"nonzero|evenodd"?,{fill}?,{stroke}? (merged into the current stroke),"useAlignedRendering":bool?,"name":str?,"stepName":"Drag Paths"? (History step name; Path Selection sends it when it drags the whole shape; default "Edit Shape" or the edit's own name; any other value is refused)}} → shape.info"##
             )),
             has_layer,
             shape_edit
@@ -163,7 +165,7 @@ pub fn specs() -> Vec<CommandSpec> {
             "Set Path",
             [],
             leak(format!(
-                r##"{{"name":str|"work"="work","path":{{…}},"op":"combine|subtract|intersect|exclude"? (append to the existing path with this op instead of replacing)}}. {PATH_FORM}"##
+                r##"{{"name":str|"work"="work","path":{{…}},"op":"combine|subtract|intersect|exclude"? (append to the existing path with this op instead of replacing),"historyName":str? (a Pen step or drawing tool label, or "Drag Paths", which Path Selection sends when it drags a whole saved path)}}. {PATH_FORM}"##
             )),
             has_doc,
             path_set
@@ -222,7 +224,7 @@ pub fn specs() -> Vec<CommandSpec> {
             label: "Add Path to Selection",
             menu: &[],
             shortcut: Some("Cmd+Shift+Enter"),
-            params: r##"{"name":str|"work"|"layer"="work","feather":px=0,"antiAlias":bool=true} (path.toSelection with mode "add")"##,
+            params: r##"{"name":str|"work"|"layer"="work","feather":px=0,"antiAlias":bool=true,"mode":json?} (uses "add" and ignores any supplied mode)"##,
             enabled: has_doc,
             run: |s, p| path_to_selection_with_mode(s, p, "add"),
             journal: true,
@@ -232,7 +234,7 @@ pub fn specs() -> Vec<CommandSpec> {
             label: "Subtract Path from Selection",
             menu: &[],
             shortcut: Some("Cmd+Alt+Enter"),
-            params: r##"{"name":str|"work"|"layer"="work","feather":px=0,"antiAlias":bool=true} (path.toSelection with mode "subtract")"##,
+            params: r##"{"name":str|"work"|"layer"="work","feather":px=0,"antiAlias":bool=true,"mode":json?} (uses "subtract" and ignores any supplied mode)"##,
             enabled: has_doc,
             run: |s, p| path_to_selection_with_mode(s, p, "subtract"),
             journal: true,
@@ -243,7 +245,7 @@ pub fn specs() -> Vec<CommandSpec> {
             label: "Intersect Path with Selection",
             menu: &[],
             shortcut: Some("Cmd+Alt+Shift+Enter"),
-            params: r##"{"name":str|"work"|"layer"="work","feather":px=0,"antiAlias":bool=true} (path.toSelection with mode "intersect")"##,
+            params: r##"{"name":str|"work"|"layer"="work","feather":px=0,"antiAlias":bool=true,"mode":json?} (uses "intersect" and ignores any supplied mode)"##,
             enabled: has_doc,
             run: |s, p| path_to_selection_with_mode(s, p, "intersect"),
             journal: true,
@@ -253,7 +255,7 @@ pub fn specs() -> Vec<CommandSpec> {
             "Make Shape from Path",
             [],
             leak(format!(
-                r##"{{"name":str|"work"|"layer"="work" (the Work Path becomes the shape's path; a saved path stays) | "path":{{subpaths}} (inline; not with name),"consumeWorkPath":bool=false (with path: it was drawn into the Work Path, which goes),{fill}=foreground,{stroke}=none,"useAlignedRendering":bool=false,"layerName":str?}} → shape.info"##
+                r##"{{"name":str|"work"|"layer"="work" (the Work Path becomes the shape's path; a saved path stays),"path":{{…}}? (inline; not with name),"consumeWorkPath":bool=false (with path: it was drawn into the Work Path, which goes),{fill}=foreground,{stroke}=none,"useAlignedRendering":bool=false,"layerName":str?}} → shape.info"##
             )),
             has_doc,
             path_to_shape
@@ -263,7 +265,7 @@ pub fn specs() -> Vec<CommandSpec> {
             "path.fill",
             "Fill Path",
             [],
-            r##"{"name":str|"work"|"layer"="work","layer":id? (pixel layer, default active),"color":"#rrggbb"=foreground,"opacity":0..100=100,"mode":"normal|multiply|…"="normal","feather":px=0,"antiAlias":bool=true}"##,
+            r##"{"name":str|"work"|"layer"="work","subpaths":[int]? (fill only these subpaths of the path, by index; default all),"layer":id? (pixel layer, default active),"color":"#rrggbb"=foreground,"opacity":0..100=100,"mode":"normal|multiply|…"="normal","feather":px=0,"antiAlias":bool=true}"##,
             has_layer,
             path_fill
         ),
@@ -271,7 +273,7 @@ pub fn specs() -> Vec<CommandSpec> {
             "path.stroke",
             "Stroke Path",
             [],
-            r##"{"name":str|"work"|"layer"="work","layer":id? (pixel layer),"tool":"brush|pencil|eraser|backgroundEraser|cloneStamp|patternStamp|healingBrush|spotHealingBrush|historyBrush|blur|sharpen|smudge|dodge|burn|sponge|colorReplacement|mixerBrush"="brush","simulatePressure":bool=false (taper both ends when the brush follows pen pressure),"size":0.5..5000 px?,"hardness":0..1?,"opacity":0..100?,"color":"#rrggbb"=foreground} (current brush settings otherwise; tools past the Eraser run their paint.* command along the path and take its params)"##,
+            r##"{"name":str|"work"|"layer"="work","subpaths":[int]? (stroke only these subpaths of the path, by index; default all),"layer":id? (pixel layer),"tool":"brush|pencil|eraser|backgroundEraser|cloneStamp|patternStamp|healingBrush|spotHealingBrush|historyBrush|blur|sharpen|smudge|dodge|burn|sponge|colorReplacement|mixerBrush"="brush","simulatePressure":bool=false (taper both ends when the brush follows pen pressure),"size":0.5..5000 px?,"hardness":0..1?,"opacity":0..100?,"color":"#rrggbb"=foreground} (current brush settings otherwise; tools past the Eraser run their paint.* command along the path and take its params)"##,
             has_layer,
             path_stroke
         ),
@@ -300,6 +302,14 @@ pub fn specs() -> Vec<CommandSpec> {
             )),
             has_layer,
             vector_mask_edit
+        ),
+        spec!(
+            "layer.vectorMask.moveTo",
+            "Move Vector Mask",
+            [],
+            r##"{"layer":id?, "to":id|str, "toOccurrence":int?, "copy":bool=false, "replace":bool=false} (a pixel, text or shape layer; existing masks and shape paths require replace) → {layer,to,copy}"##,
+            has_layer,
+            vector_mask_move
         ),
         spec!("layer.vectorMask.delete", "Delete Vector Mask", ["Layer", "Vector Mask"], r##"{"layer":id?}"##, has_layer, vector_mask_delete),
         spec!(
@@ -365,7 +375,16 @@ pub fn specs() -> Vec<CommandSpec> {
             has_layer,
             merge_components
         ),
-        spec!("select.convertToShape", "Convert to Shape", [], r##"{"tolerance":0.5..10 px=2} → shape.info"##, has_selection, selection_to_shape),
+        spec!(
+            "select.convertToShape",
+            "Convert to Shape",
+            [],
+            leak(format!(
+                r##"{{"tolerance":0.5..10 px=2,"simplifyTolerance":px? (alias when tolerance is omitted),{fill}?,{stroke}?,"name":str?}} → shape.info"##
+            )),
+            has_selection,
+            selection_to_shape
+        ),
         CommandSpec {
             id: "layer.vectorMask.info",
             label: "Vector Mask Info",
@@ -387,6 +406,9 @@ mod tests;
 
 #[cfg(test)]
 mod line_tool_history_name_tests;
+
+#[cfg(test)]
+mod fill_stroke_subpaths_tests;
 
 #[cfg(test)]
 mod triangle_history_names_tests;

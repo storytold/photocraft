@@ -141,6 +141,8 @@ fn frame_content_and_both_selection_follow_clicks_and_double_clicks() {
     drag(&mut app, [20., 30.], [120., 110.]);
     let frame = selected(&app).unwrap().id;
     let original = selected(&app).unwrap().frame.clone();
+    // This click cycle starts at the frame thumbnail, independently of creation.
+    select(&mut app, frame, Target::Frame);
     click(&mut app, [65., 65.]);
     assert_eq!(app.ui.frame_tool.target, Target::Both);
     assert_eq!(app.session.active().unwrap().active_layer, Some(frame));
@@ -171,6 +173,7 @@ fn free_transform_on_the_frame_thumbnail_previews_and_commits_only_the_clip() {
     let source = add_photo(&mut app, 200, 200);
     drag(&mut app, [20., 30.], [120., 110.]);
     let frame = selected(&app).unwrap().id;
+    select(&mut app, frame, Target::Frame);
     let original = app.session.active().unwrap().doc.layer(source).unwrap().clone();
     let ctx = app.ctx().clone();
     let set_box = |app: &mut PhotocraftApp, to: KRect| {
@@ -205,6 +208,7 @@ fn frame_keyboard_nudges_change_only_the_selected_thumbnail() {
     add_photo(&mut app, 200, 200);
     drag(&mut app, [20., 30.], [120., 110.]);
     let frame = selected(&app).unwrap().id;
+    select(&mut app, frame, Target::Frame);
     let child = selected(&app).unwrap().children().unwrap()[0].clone();
     // A unit test cannot build a `ToolContext`, so the test calls the function `FramePass::key` runs.
     let shift = Mods { shift: true, ..Mods::default() };
@@ -287,6 +291,8 @@ fn cancelling_a_frame_content_drag_clears_its_auto_commit() {
     let mut app = app();
     add_photo(&mut app, 200, 200);
     drag(&mut app, [20., 30.], [120., 110.]);
+    let frame = selected(&app).unwrap().id;
+    select(&mut app, frame, Target::Frame);
     double_click(&mut app, [65., 65.]);
     tool_event(&mut app, ToolEvent::Down { x: 70., y: 75., pressure: 1.0 }, egui::Modifiers::NONE);
     assert!(app.ui.frame_tool.auto_transform, "a content drag transforms automatically");
@@ -300,6 +306,8 @@ fn filled_frame_closing_border_selects_frame() {
     let mut app = app();
     add_photo(&mut app, 200, 200);
     drag(&mut app, [20., 30.], [120., 110.]);
+    let frame = selected(&app).unwrap().id;
+    select(&mut app, frame, Target::Frame);
     double_click(&mut app, [65., 65.]);
     tool_event(&mut app, ToolEvent::Down { x: 20., y: 50., pressure: 1. }, egui::Modifiers::NONE);
     assert_eq!(app.ui.frame_tool.target, Target::Frame);
@@ -312,6 +320,8 @@ fn overhanging_content_handles_start_transform_and_cancel() {
     let mut app = app();
     add_photo(&mut app, 200, 100);
     drag(&mut app, [20., 30.], [120., 110.]);
+    let frame = selected(&app).unwrap().id;
+    select(&mut app, frame, Target::Frame);
     double_click(&mut app, [65., 65.]);
     let st = app.session.active().unwrap();
     let frame = selected(&app).unwrap();
@@ -331,4 +341,45 @@ fn overhanging_content_handles_start_transform_and_cancel() {
         tool_event(&mut app, ToolEvent::Up { x: x - 15., y: y - 15. }, egui::Modifiers::NONE);
     }
     assert_eq!(app.session.active().unwrap().history.entries(), entries);
+}
+
+/// #13864 + #13883: draw through the real canvas, then hover the new frame's handle.
+#[test]
+fn drawn_filled_and_empty_frames_keep_their_target_and_current_main_hover_cursor() {
+    for filled in [true, false] {
+        let mut app = app();
+        let photo = filled.then(|| add_photo(&mut app, 200, 200));
+        let mut h = harness(app);
+        let (from, to) = (screen_at(&h, 20., 30.), screen_at(&h, 120., 110.));
+        press_drag(&mut h, from, to);
+        let frame = selected(h.state()).unwrap().id;
+        let expected_target = if filled { Target::Content } else { Target::Frame };
+        let expected_active = photo.unwrap_or(frame);
+        assert_eq!(h.state().ui.frame_tool.target, expected_target);
+        assert_eq!(h.state().session.active().unwrap().active_layer, Some(expected_active));
+        assert_eq!(h.state().session.active().unwrap().selected_layers(), vec![expected_active]);
+        let corner = screen_at(&h, 120., 110.);
+        h.event(egui::Event::PointerMoved(corner));
+        h.run_steps(3);
+        assert_eq!(h.state().ui.frame_tool.target, expected_target, "hover preserves the creation target");
+        assert_eq!(h.state().session.active().unwrap().active_layer, Some(expected_active));
+        assert_eq!(
+            h.output().platform_output.cursor_icon,
+            if filled { egui::CursorIcon::Default } else { egui::CursorIcon::ResizeNwSe },
+            "filled={filled}: the actual canvas output at the frame corner"
+        );
+        if filled {
+            assert_eq!(selected(h.state()).unwrap().children().unwrap()[0].id, photo.unwrap());
+        } else {
+            assert!(selected(h.state()).unwrap().children().unwrap().is_empty());
+            let count = h.state().session.active().unwrap().doc.layer_count();
+            let resized_corner = screen_at(&h, 145., 130.);
+            press_drag(&mut h, corner, resized_corner);
+            assert_eq!(selected(h.state()).unwrap().id, frame);
+            assert_eq!(h.state().session.active().unwrap().doc.layer_count(), count);
+            let transform = selected(h.state()).unwrap().frame.as_ref().unwrap().transform.m;
+            assert_eq!(transform, [125., 0., 0., 100., 20., 30.]);
+            assert_eq!(h.state().ui.frame_tool.target, Target::Frame, "the frame handles remain functional");
+        }
+    }
 }

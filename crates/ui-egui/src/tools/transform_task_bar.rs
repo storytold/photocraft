@@ -68,14 +68,14 @@ pub(crate) fn shown_rect(app: &PhotocraftApp, ctx: &egui::Context) -> Option<[f3
 }
 
 /// Called on the document's primary canvas, where the framework shows its transform.
-pub fn show(app: &mut PhotocraftApp, ui: &mut egui::Ui, area: egui::Rect) {
+pub fn show(app: &mut PhotocraftApp, ui: &mut egui::Ui, area: egui::Rect) -> bool {
     // The shell publishes its stored state after the body. While drawing, read the same pass as the dock.
     let shell = Env::of(ui).get::<ShellEntry>().0;
     let hidden = shell.map_or_else(|| chrome_hides_bar(app), |shell| shell.chrome_hidden() || shell.panels_hidden());
     // The canvas run that shows the bar records where; a replay of that run shows it there still.
     let Some(transform) = open_box(app, hidden) else {
         ui.ctx().data_mut(|data| data.remove::<ShownRect>(shown_id()));
-        return;
+        return false;
     };
     let (session, corners) = (transform.id, transform.session.quad());
     if let Some(doc) = app.session.active().map(|d| d.doc.id.0) {
@@ -128,6 +128,7 @@ pub fn show(app: &mut PhotocraftApp, ui: &mut egui::Ui, area: egui::Rect) {
     } else {
         ctx.data_mut(|data| data.remove::<ShownRect>(shown_id()));
     }
+    true
 }
 
 #[cfg(test)]
