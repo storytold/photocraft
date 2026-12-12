@@ -295,8 +295,9 @@ pub(super) fn effects_unchanged(l: &Layer) -> Option<bool> {
 
 /// Whether a preserved legacy `lrFX` may be written back: the layer's effects are still the ones
 /// read with it, judged by the preserved `lmfx`/`lfx2` when there is one, else by the `lrFX` itself.
-/// A layer without one has nothing to keep.
+/// A layer without one has nothing to keep, and an `lrFX` that can't be decoded gave the layer no
+/// effects, so it is kept as it was (CodeRabbit on #23858).
 pub(super) fn legacy_effects_current(l: &Layer) -> bool {
     let Some((_, legacy)) = l.psd_blocks.iter().find(|(k, _)| k == b"lrFX") else { return true };
-    effects_unchanged(l).unwrap_or_else(|| crate::effects_map::parse_lrfx(legacy).is_some_and(|(m, items)| m == l.effects.enabled && items == l.effects.items))
+    effects_unchanged(l).unwrap_or_else(|| crate::effects_map::parse_lrfx(legacy).is_none_or(|(m, items)| m == l.effects.enabled && items == l.effects.items))
 }

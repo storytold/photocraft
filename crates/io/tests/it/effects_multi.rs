@@ -126,3 +126,19 @@ fn a_cleared_style_does_not_come_back_from_the_legacy_effects_block() {
     assert_eq!(back.layers[1].effects.items, Vec::<Effect>::new(), "no effects after Clear Layer Style");
     assert!(!legacy(&back), "the stale legacy block is not written back");
 }
+
+/// CodeRabbit on #23858: a legacy `lrFX` that can't be decoded gave the layer no effects, so an
+/// unchanged save keeps it as it was.
+#[test]
+fn an_undecodable_legacy_effects_block_survives_an_unchanged_save() {
+    let mut d = Document::with_background("t", Size::new(32, 24), ColorMode::Rgb, SampleType::U8, Color::WHITE);
+    let mut l = Layer::raster("art", PixelFormat::RGBA8);
+    l.surface_mut().unwrap().fill_rect(Rect::new(4, 4, 20, 16), &[0.2, 0.4, 0.8, 1.0]);
+    let garbage = vec![0, 0, 0, 1, b'X', b'Y'];
+    l.psd_blocks.push((*b"lrFX", std::sync::Arc::new(garbage.clone())));
+    d.layers.push(l);
+    let back = roundtrip(&d);
+    let kept = back.layers[1].psd_blocks.iter().find(|(k, _)| k == b"lrFX").map(|(_, b)| b.to_vec());
+    assert_eq!(kept, Some(garbage), "the block is written back unchanged");
+    assert!(back.layers[1].effects.items.is_empty());
+}
