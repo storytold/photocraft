@@ -150,8 +150,8 @@ fn rt(a: Adjustment) {
     assert_eq!(back, a);
 }
 
-/// Photoshop keeps the colorize triplet at byte 4 and the master triplet at byte 10, and fills
-/// the inactive one with its defaults: colorize (30, 25, 0), master (0, 0, 0). The colorize hue
+/// Photoshop keeps the colorize triplet at byte 4 and the master triplet at byte 10; a set that
+/// was never given gets its defaults: colorize (30, 25, 0), master (0, 0, 0). The colorize hue
 /// is stored signed (200 -> -160).
 #[test]
 fn hue2_writes_each_triplet_in_its_own_slot() {
@@ -159,9 +159,9 @@ fn hue2_writes_each_triplet_in_its_own_slot() {
         let blocks = write(a);
         (0..6).map(|i| bei16(&blocks[0].1, 4 + 2 * i).unwrap_or(i16::MIN)).collect()
     };
-    let on = Adjustment::HueSaturation { hue: 200.0, saturation: 40.0, lightness: 10.0, colorize: true, ranges: HueRange::defaults() };
+    let on = Adjustment::HueSaturation { hue: 200.0, saturation: 40.0, lightness: 10.0, colorize: true, ranges: HueRange::defaults(), inactive: None };
     assert_eq!(triplets(&on), [-160, 40, 10, 0, 0, 0]);
-    let off = Adjustment::HueSaturation { hue: -30.0, saturation: 20.0, lightness: 5.0, colorize: false, ranges: HueRange::defaults() };
+    let off = Adjustment::HueSaturation { hue: -30.0, saturation: 20.0, lightness: 5.0, colorize: false, ranges: HueRange::defaults(), inactive: None };
     assert_eq!(triplets(&off), [30, 25, 0, -30, 20, 5]);
 }
 
@@ -172,12 +172,12 @@ fn roundtrips() {
     rt(Adjustment::Posterize { levels: 4 });
     rt(Adjustment::BrightnessContrast { brightness: 20.0, contrast: -10.0, legacy: false });
     rt(Adjustment::BrightnessContrast { brightness: -150.0, contrast: 100.0, legacy: true });
-    rt(Adjustment::HueSaturation { hue: 30.0, saturation: -20.0, lightness: 5.0, colorize: false, ranges: HueRange::defaults() });
-    rt(Adjustment::HueSaturation { hue: 200.0, saturation: 50.0, lightness: 0.0, colorize: true, ranges: HueRange::defaults() });
+    rt(Adjustment::HueSaturation { hue: 30.0, saturation: -20.0, lightness: 5.0, colorize: false, ranges: HueRange::defaults(), inactive: None });
+    rt(Adjustment::HueSaturation { hue: 200.0, saturation: 50.0, lightness: 0.0, colorize: true, ranges: HueRange::defaults(), inactive: None });
     let mut ranges = HueRange::defaults();
     ranges[0] = HueRange { hue: 15.0, saturation: -40.0, lightness: 10.0, bounds: [-60.0, -20.0, 10.0, 30.0] };
     ranges[4].saturation = 25.0;
-    rt(Adjustment::HueSaturation { hue: -10.0, saturation: 0.0, lightness: 0.0, colorize: false, ranges });
+    rt(Adjustment::HueSaturation { hue: -10.0, saturation: 0.0, lightness: 0.0, colorize: false, ranges, inactive: None });
     rt(Adjustment::Exposure { exposure: 1.5, offset: -0.01, gamma: 0.9 });
     let lc = |a: u16, b: u16| LevelsChannel { in_black: f32::from(a) / 255.0, in_white: f32::from(b) / 255.0, gamma: 1.2, out_black: 0.0, out_white: 1.0 };
     rt(Adjustment::Levels { master: lc(10, 240), per_channel: [lc(0, 255), lc(5, 250), lc(20, 200)], space: ToneSpace::Rgb, black: LevelsChannel::default() });
@@ -958,4 +958,45 @@ fn gradient_map_keeps_photoshops_stops_midpoints_and_smoothness() {
     assert_eq!(back, a);
     let Adjustment::GradientMap { source: Some(again), .. } = &back else { panic!() };
     assert_eq!(again.stops.len(), 2, "two stops in the file, not the baked ones");
+}
+
+/// Both `hue2` triplets survive a read and write (#14747): the hidden set is kept, with its
+/// colorize hue signed in the file and 0..360 in the model, and a set at its defaults reads as
+/// none.
+#[test]
+fn hue2_keeps_the_hidden_set() {
+    let triplets = |a: &Adjustment| -> Vec<i16> {
+        let blocks = write(a);
+        (0..6).map(|i| bei16(&blocks[0].1, 4 + 2 * i).unwrap_or(i16::MIN)).collect()
+    };
+    let off = Adjustment::HueSaturation {
+        hue: 20.0,
+        saturation: 10.0,
+        lightness: -5.0,
+        colorize: false,
+        ranges: HueRange::defaults(),
+        inactive: Some([200.0, 40.0, -10.0]),
+    };
+    assert_eq!(triplets(&off), [-160, 40, -10, 20, 10, -5]);
+    rt(off);
+    let on = Adjustment::HueSaturation {
+        hue: 100.0,
+        saturation: 50.0,
+        lightness: 0.0,
+        colorize: true,
+        ranges: HueRange::defaults(),
+        inactive: Some([20.0, 10.0, -5.0]),
+    };
+    assert_eq!(triplets(&on), [100, 50, 0, 20, 10, -5]);
+    // A block cut after the active colorize triplet still reads, without a hidden set.
+    let cut = write(&on)[0].1.get(..10).map(|b| parse(b"hue2", b, None, Channels::Rgb));
+    assert!(matches!(cut, Some(Adjustment::HueSaturation { hue: 100.0, colorize: true, inactive: None, .. })), "{cut:?}");
+    rt(on);
+    // A Photoshop block with Colorize off and its colorize slot at the defaults reads as `None`
+    // and writes the same bytes back.
+    let defaults = Adjustment::HueSaturation { hue: 20.0, saturation: 10.0, lightness: -5.0, colorize: false, ranges: HueRange::defaults(), inactive: None };
+    let bytes = write(&defaults)[0].1.clone();
+    let back = parse(b"hue2", &bytes, None, Channels::Rgb);
+    assert_eq!(back, defaults);
+    assert_eq!(write(&back)[0].1, bytes);
 }

@@ -84,13 +84,16 @@ fn background_save_outcomes_report_failure_then_recovery() {
     // Not dropped on a failure: dropping joins the worker, which waits for a write in progress,
     // so a stuck write would hold the test past its own bound until nextest kills it.
     let saver = std::mem::ManuallyDrop::new(Autosaver::new(&blocked, "doc"));
-    let doc = Arc::new(rich_doc(ColorMode::Rgb, SampleType::U8));
+    let mut doc = Document::new("Autosave retry", photocraft_geom::Size::new(8, 8), ColorMode::Rgb, SampleType::U8);
+    let mut layer = photocraft_doc::Layer::raster("Pixels", doc.pixel_format());
+    layer.surface_mut().unwrap().write_pixel(3, 4, &[1.0, 0.0, 0.0, 1.0]);
+    doc.layers.push(layer);
+    let doc = Arc::new(doc);
     saver.request_checked(doc.clone(), 7, None, SaveOptions::default()).unwrap();
 
-    // The bound only turns a worker that never reports into a failure instead of a hang. A real
-    // write flushes every tile to disk and took over 30 s on a busy Windows CI runner (normally
-    // 2-3 s), so it is generous, and still under the 10 minutes after which nextest's `ci`
-    // profile kills a test.
+    // The bound turns a worker that never reports into a failure instead of a hang. Writes still
+    // flush to disk. The old rich fixture took over 30 s on a busy Windows runner, so keep the
+    // generous deadline below the nextest CI profile's 10-minute limit.
     const PATIENCE: std::time::Duration = std::time::Duration::from_secs(5 * 60);
     let receive = |saver: &Autosaver| {
         let deadline = std::time::Instant::now() + PATIENCE;
@@ -112,8 +115,9 @@ fn background_save_outcomes_report_failure_then_recovery() {
     let (revision, result) = receive(&saver);
     assert_eq!(revision, 7);
     result.unwrap();
-    assert_eq!(list_recovery(&blocked).len(), 1);
-    assert_eq!(recover(&list_recovery(&blocked)[0]).unwrap(), *doc);
+    let entries = list_recovery(&blocked);
+    assert_eq!(entries.len(), 1);
+    assert_eq!(recover(&entries[0]).unwrap(), *doc);
     drop(std::mem::ManuallyDrop::into_inner(saver));
     std::fs::remove_dir_all(root).unwrap();
 }
@@ -247,7 +251,15 @@ fn recovered_entries_survive_a_second_crash_until_saved_or_closed() {
 #[test]
 fn flush_writes_every_queued_autosave_before_returning() {
     let dir = temp_dir("flush");
-    let (a, b) = (version(1, 3, ColorMode::Rgb), version(2, 5, ColorMode::Grayscale));
+    let snapshot = |id, x, mode| {
+        let mut doc = Document::new("Queued autosave", photocraft_geom::Size::new(8, 8), mode, SampleType::U8);
+        doc.id = DocId(id);
+        let mut layer = photocraft_doc::Layer::raster("Pixels", doc.pixel_format());
+        layer.surface_mut().unwrap().write_pixel(x, 0, &[1.0; 4]);
+        doc.layers.push(layer);
+        doc
+    };
+    let (a, b) = (snapshot(1, 3, ColorMode::Rgb), snapshot(2, 5, ColorMode::Grayscale));
     let mut store = RecoveryStore::new(&dir);
     store.autosave_checked(&Arc::new(a.clone()), 4, None).unwrap();
     store.autosave_checked(&Arc::new(b.clone()), 6, Some("/work/b.pcraft".into())).unwrap();
@@ -259,7 +271,7 @@ fn flush_writes_every_queued_autosave_before_returning() {
     assert_eq!(docs.len(), 2);
     assert!(docs.values().any(|d| *d == same(a.clone())) && docs.values().any(|d| *d == same(b.clone())));
     // A later autosave (trying a failed write again) starts a new worker on the same entry.
-    let newer = version(1, 4, ColorMode::Rgb);
+    let newer = snapshot(1, 4, ColorMode::Rgb);
     store.autosave_checked(&Arc::new(newer.clone()), 5, None).unwrap();
     assert_eq!(store.flush(), vec![(1, 5, Ok(()))]);
     let docs = recovered(&RecoveryStore::new(&dir));
@@ -273,18 +285,26 @@ fn flush_writes_every_queued_autosave_before_returning() {
 /// write failed) still has its entry removed, so it doesn't come back at the next launch.
 #[test]
 fn discard_after_flush_removes_the_entry() {
+    let snapshot = |id, x| {
+        let mut doc = Document::new("Discard after flush", photocraft_geom::Size::new(8, 8), ColorMode::Rgb, SampleType::U8);
+        doc.id = DocId(id);
+        let mut layer = photocraft_doc::Layer::raster("Pixels", doc.pixel_format());
+        layer.surface_mut().unwrap().write_pixel(x, 0, &[1.0, 0.0, 0.0, 1.0]);
+        doc.layers.push(layer);
+        Arc::new(doc)
+    };
     let dir = temp_dir("discard-after-flush");
     let mut store = RecoveryStore::new(&dir);
-    store.autosave_checked(&Arc::new(version(1, 3, ColorMode::Rgb)), 4, None).unwrap();
+    store.autosave_checked(&snapshot(1, 3), 4, None).unwrap();
     assert_eq!(store.flush(), vec![(1, 4, Ok(()))]);
     assert_eq!(list_recovery(&dir).len(), 1);
     store.discard(1).unwrap();
     assert!(list_recovery(&dir).is_empty(), "the flushed document's entry is gone");
     // And after a retry wrote the entry again through a new worker.
-    store.autosave_checked(&Arc::new(version(2, 5, ColorMode::Rgb)), 6, None).unwrap();
-    store.flush();
-    store.autosave_checked(&Arc::new(version(2, 6, ColorMode::Rgb)), 7, None).unwrap();
-    store.flush();
+    store.autosave_checked(&snapshot(2, 5), 6, None).unwrap();
+    assert_eq!(store.flush(), vec![(2, 6, Ok(()))]);
+    store.autosave_checked(&snapshot(2, 6), 7, None).unwrap();
+    assert_eq!(store.flush(), vec![(2, 7, Ok(()))]);
     assert_eq!(list_recovery(&dir).len(), 1, "one entry per document");
     store.discard(2).unwrap();
     assert!(list_recovery(&dir).is_empty());
@@ -294,16 +314,24 @@ fn discard_after_flush_removes_the_entry() {
 
 #[test]
 fn new_documents_never_overwrite_surviving_entries() {
+    let snapshot = |x, mode| {
+        let mut doc = Document::new("Recovery collision", photocraft_geom::Size::new(12, 8), mode, SampleType::U8);
+        doc.id = DocId(1);
+        let mut layer = photocraft_doc::Layer::raster("Pixels", doc.pixel_format());
+        layer.surface_mut().unwrap().write_pixel(x, 0, &[1.0; 4]);
+        doc.layers.push(layer);
+        doc
+    };
     let dir = temp_dir("collision");
     // An earlier launch (including builds that keyed entries by bare document id) left `doc-1`.
-    let old = version(1, 3, ColorMode::Rgb);
+    let old = snapshot(3, ColorMode::Rgb);
     save_once(&dir, "doc-1", old.clone());
     // A store from another launch left an entry for its own document 1 too.
-    let other = version(1, 6, ColorMode::Grayscale);
+    let other = snapshot(6, ColorMode::Grayscale);
     RecoveryStore::new(&dir).autosave(&Arc::new(other.clone()), 2, None);
     assert_eq!(list_recovery(&dir).len(), 2);
     // This launch adopts `doc-1` for its document 5, and its own new document 1 autosaves.
-    let fresh = version(1, 8, ColorMode::Rgb);
+    let fresh = snapshot(8, ColorMode::Rgb);
     {
         let mut launch = RecoveryStore::new(&dir);
         launch.adopt(5, "doc-1");
