@@ -36,24 +36,36 @@ pub fn text_point_inside(layout: &TextLayout, x: f32, y: f32, slop: f32) -> bool
     layout.bounds().is_some_and(|b| x >= b[0] - slop && x <= b[2] + slop && y >= b[1] - slop && y <= b[3] + slop)
 }
 
+/// A mark drawn on the character before it: combining diacritics, and the Thai vowels and tone
+/// marks written above and below a letter (U+0E31, U+0E34–0E3A, U+0E47–0E4E).
+fn joins_previous(c: char) -> bool {
+    matches!(u32::from(c), 0x0300..=0x036F | 0x0E31 | 0x0E34..=0x0E3A | 0x0E47..=0x0E4E | 0x1AB0..=0x1AFF | 0x1DC0..=0x1DFF | 0x20D0..=0x20FF | 0xFE20..=0xFE2F)
+}
+
 /// Character index of the word boundary before (`forward` is false) or after `idx`.
 ///
-/// A word is a run of alphanumeric characters, the rule the Type tool has always used.
+/// A word is a run of alphanumeric characters, the rule the Type tool has always used, with the
+/// marks drawn on them: a Thai tone mark doesn't end its word.
 pub fn word_boundary(text: &str, idx: usize, forward: bool) -> usize {
     let chars: Vec<char> = text.chars().collect();
+    let mut word: Vec<bool> = Vec::with_capacity(chars.len());
+    for c in &chars {
+        let w = c.is_alphanumeric() || (joins_previous(*c) && word.last().copied().unwrap_or(false));
+        word.push(w);
+    }
     let mut i = idx.min(chars.len());
     if forward {
-        while i < chars.len() && !chars[i].is_alphanumeric() {
+        while i < chars.len() && !word[i] {
             i += 1;
         }
-        while i < chars.len() && chars[i].is_alphanumeric() {
+        while i < chars.len() && word[i] {
             i += 1;
         }
     } else {
-        while i > 0 && !chars[i - 1].is_alphanumeric() {
+        while i > 0 && !word[i - 1] {
             i -= 1;
         }
-        while i > 0 && chars[i - 1].is_alphanumeric() {
+        while i > 0 && word[i - 1] {
             i -= 1;
         }
     }
