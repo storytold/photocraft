@@ -207,32 +207,47 @@ fn an_action_automation_wrote_keeps_its_gate() {
     assert!(s.authorize.is_none(), "the caller's session keeps no gate");
 }
 
+/// An action automation wrote, called by the chosen action through `actions.play`, keeps automation's gate too.
+#[test]
+fn a_called_action_automation_wrote_keeps_its_gate() {
+    let dir = tempfile::tempdir().unwrap();
+    let mut s = crate::session();
+    layered_red(&mut s, "Source").unwrap();
+    s.automation_gate = Some(deny_invert);
+    let steps = vec![ActionStep::new("image.adjustments.invert", json!({}))];
+    s.actions_mut().list.push(Action { automation: true, ..Action::new("Planted", steps) }).unwrap();
+    s.actions_mut().list.push(Action::new("Mine", vec![ActionStep::new("actions.play", json!({"action": "Planted"}))])).unwrap();
+    let result = s.execute(COMMAND, json!({"source": "current", "output": dir.path().join("o"), "format": "jpg", "action": "Mine"})).unwrap();
+    assert_eq!(result["files"], json!([]), "{result}");
+    assert_eq!(result["errors"].as_array().map(Vec::len), Some(1), "{result}");
+}
+
+/// The steps the working copies play are charged back to the playback tree and script the run is inside.
+#[test]
+fn the_steps_of_every_image_are_charged_back_to_the_enclosing_budget() {
+    let dir = tempfile::tempdir().unwrap();
+    let mut s = crate::session();
+    layered_red(&mut s, "Source").unwrap();
+    invert_action(&mut s, "Invert", None).unwrap();
+    s.actions_mut().list.push(Action::new("Wrap", vec![ActionStep::new("actions.play", json!({"action": "Invert"}))])).unwrap();
+    s.recording.playing = 1;
+    s.recording.playback_stack = vec!["Outer".into()];
+    s.recording.playback_steps = 10;
+    s.recording.script_depth = 1;
+    s.recording.script_steps = 5;
+    let result = s.execute(COMMAND, json!({"source": "current", "output": dir.path().join("o"), "format": "jpg", "action": "Wrap"})).unwrap();
+    assert_eq!(result["errors"], json!([]), "{result}");
+    assert!(s.recording.playback_steps > 10, "{}", s.recording.playback_steps);
+    assert!(s.recording.script_steps > 5, "{}", s.recording.script_steps);
+}
+
 /// A called action that edits a smart object's contents and saves them commits those edits into the working copy: the
 /// Save inside the contents document is the contents commit, not a file save the processor makes itself.
 #[test]
 fn a_smart_object_contents_save_in_the_action_commits_the_edit() {
     let dir = tempfile::tempdir().unwrap();
     let mut s = crate::session();
-    s.execute("file.new", json!({"name": "Source", "width": 40, "height": 20, "depth": 8, "background": "#ffffff"})).unwrap();
-    s.execute("layer.new.layer", json!({"name": "Artwork"})).unwrap();
-    // engine-core has no `edit.fill`: paint the layer red directly.
-    s.edit("Red", |doc, active| {
-        let rect = doc.bounds();
-        let surface = doc.layer_mut(active.unwrap()).unwrap().surface_mut().unwrap();
-        let format = surface.format();
-        let pixels: Vec<_> = (0..rect.width() * rect.height()).flat_map(|_| photocraft_raster::from_rgba(&format, [1.0, 0.0, 0.0, 1.0])).collect();
-        surface.write_region(rect, &pixels);
-        Ok(())
-    })
-    .unwrap();
-    s.execute("layer.smartObjects.convertToSmartObject", json!({})).unwrap();
-    let steps = vec![
-        ActionStep::new("layer.smartObjects.editContents", json!({})),
-        ActionStep::new("image.adjustments.invert", json!({})),
-        ActionStep::new("file.save", json!({})),
-        ActionStep::new("file.close", json!({})),
-    ];
-    s.actions_mut().list.push(Action::new("Edit contents", steps)).unwrap();
+    red_smart_object(&mut s).unwrap();
     // A called action plays through `run_recorded`, where the Save steps the processor leaves out are skipped.
     s.actions_mut().list.push(Action::new("Outer", vec![ActionStep::new("actions.play", json!({"action": "Edit contents"}))])).unwrap();
     let before = s.active().unwrap().doc.clone();
@@ -241,4 +256,40 @@ fn a_smart_object_contents_save_in_the_action_commits_the_edit() {
     assert_eq!(r["errors"], json!([]), "{r}");
     assert!(red(&reopen(&r, 0).unwrap()) < 0.2, "the inverted contents reach the saved copy: {r}");
     assert!(std::sync::Arc::ptr_eq(&s.active().unwrap().doc, &before), "the source document is untouched");
+}
+
+/// The same action chosen directly commits the contents edit too, instead of dropping its Save.
+#[test]
+fn a_smart_object_contents_save_in_the_chosen_action_commits_the_edit() {
+    let dir = tempfile::tempdir().unwrap();
+    let mut s = crate::session();
+    red_smart_object(&mut s).unwrap();
+    let r = s.execute(COMMAND, json!({"source": "current", "output": dir.path().join("o"), "format": "psd", "action": "Edit contents"})).unwrap();
+    assert_eq!(r["errors"], json!([]), "{r}");
+    assert!(red(&reopen(&r, 0).unwrap()) < 0.2, "the inverted contents reach the saved copy: {r}");
+}
+
+/// A red smart object on a white page, and the action "Edit contents" (edit, invert, save, close) in the list.
+fn red_smart_object(s: &mut Session) -> Fallible {
+    s.execute("file.new", json!({"name": "Source", "width": 40, "height": 20, "depth": 8, "background": "#ffffff"}))?;
+    s.execute("layer.new.layer", json!({"name": "Artwork"}))?;
+    // engine-core has no `edit.fill`: paint the layer red directly.
+    s.edit("Red", |doc, active| {
+        let rect = doc.bounds();
+        let layer = active.and_then(|id| doc.layer_mut(id)).ok_or(crate::EngineError::NoDocument)?;
+        let surface = layer.surface_mut().ok_or(crate::EngineError::NoDocument)?;
+        let format = surface.format();
+        let pixels: Vec<_> = (0..rect.width() * rect.height()).flat_map(|_| photocraft_raster::from_rgba(&format, [1.0, 0.0, 0.0, 1.0])).collect();
+        surface.write_region(rect, &pixels);
+        Ok(())
+    })?;
+    s.execute("layer.smartObjects.convertToSmartObject", json!({}))?;
+    let steps = vec![
+        ActionStep::new("layer.smartObjects.editContents", json!({})),
+        ActionStep::new("image.adjustments.invert", json!({})),
+        ActionStep::new("file.save", json!({})),
+        ActionStep::new("file.close", json!({})),
+    ];
+    s.actions_mut().list.push(Action::new("Edit contents", steps)).map_err(|error| format!("{error:?}"))?;
+    Ok(())
 }
