@@ -572,8 +572,11 @@ fn gaussian_reach(sigma: f32) -> usize {
 
 /// Select › Modify › Feather: Gaussian blur of the mask, normalized and truncated at `⌈3σ⌉`,
 /// with zero coverage beyond the canvas. Use the requested radius as σ from 1 px onward.
+/// Up to the largest measured radius, 20 px, the newly spread fringe below one stored level
+/// is trimmed at every radius, so the bounds grow with the radius. Larger radii are not measured
+/// and keep the untrimmed Gaussian.
 pub(crate) fn feather(m: &[f32], w: usize, h: usize, radius: f32) -> Vec<f32> {
-    gaussian_feather(m, w, h, feather_sigma(radius), (2.0..=20.0).contains(&radius))
+    gaussian_feather(m, w, h, feather_sigma(radius), radius <= 20.0)
 }
 
 fn paint_feather_sigma(radius: f32) -> f32 {
@@ -689,28 +692,31 @@ mod tests {
             let k: Vec<f32> = (-r..=r).map(|i| (-(i * i) as f32 / (2.0 * sigma * sigma)).exp()).collect();
             let s: f32 = k.iter().sum();
             let k: Vec<f32> = k.iter().map(|v| v / s).collect();
+            // Keep the full kernel's normalization and visit only the taps inside the canvas.
+            let reach = r as usize;
             let mut tmp = vec![0.0f32; m.len()];
             for y in 0..h {
+                let row = &m[y * w..(y + 1) * w];
                 for x in 0..w {
+                    let left = x.saturating_sub(reach);
+                    let right = x.saturating_add(reach + 1).min(w);
+                    let first_weight = reach - (x - left);
                     let mut a = 0.0;
-                    for (i, kv) in k.iter().enumerate() {
-                        let xx = x as i64 + i as i64 - r;
-                        if xx >= 0 && xx < w as i64 {
-                            a += m[y * w + xx as usize] * kv;
-                        }
+                    for (&value, &weight) in row[left..right].iter().zip(&k[first_weight..]) {
+                        a += value * weight;
                     }
                     tmp[y * w + x] = a;
                 }
             }
             let mut out = vec![0.0f32; m.len()];
             for y in 0..h {
+                let top = y.saturating_sub(reach);
+                let bottom = y.saturating_add(reach + 1).min(h);
+                let first_weight = reach - (y - top);
                 for x in 0..w {
                     let mut a = 0.0;
-                    for (i, kv) in k.iter().enumerate() {
-                        let yy = y as i64 + i as i64 - r;
-                        if yy >= 0 && yy < h as i64 {
-                            a += tmp[yy as usize * w + x] * kv;
-                        }
+                    for (yy, &weight) in (top..bottom).zip(&k[first_weight..]) {
+                        a += tmp[yy * w + x] * weight;
                     }
                     out[y * w + x] = a;
                 }
