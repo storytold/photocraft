@@ -151,9 +151,10 @@ pub fn checked(app: &PhotocraftApp, id: &str) -> Option<bool> {
         return Some(!app.session.prefs().artboard_names_hidden);
     }
     let o = &app.ui.view;
-    // Guides is checked when any guide kind's Show flag is on (#18533).
+    // A dormant Artboard Guides flag does not tick Guides in a document with guides: they are drawn by Canvas Guides
+    // alone, so with it off none shows (#18903).
     if id == "view.show.guides" {
-        return Some(o.show.canvas_guides || o.show.artboard_guides);
+        return Some(o.show.canvas_guides || (o.show.artboard_guides && !super::document_has_guides(app)));
     }
     if let Some(k) = id.strip_prefix("view.show.") {
         let mut s = o.show;
