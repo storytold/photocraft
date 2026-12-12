@@ -384,7 +384,7 @@ fn commit_here(app: &mut PhotocraftApp, by_user: bool) {
     // #12041 / #17918: ordinary horizontal point text in Indexed Color or Bitmap projects
     // into the glyph selection and paints only if the image permits it. Keep the editor
     // available until that atomic command succeeds, so a refusal cannot strand a Type layer.
-    let projects_glyphs = !pending.mask
+    let mut projects_glyphs = !pending.mask
         && pending.created
         && text.as_ref().is_some_and(|text| !text.trim().is_empty())
         && app
@@ -399,7 +399,14 @@ fn commit_here(app: &mut PhotocraftApp, by_user: bool) {
     {
         app.ui.status = error;
         app.ui.status_error = true;
-        return;
+        // Only a commit the user makes in place keeps the editor for an explicit retry. After a
+        // tool, layer or document switch the frame would resubmit the same commit every pass and
+        // the kept editor would hold other tools' keys: that edit ends with its Type layer kept,
+        // as a refused Multichannel commit does.
+        if ends_an_edit && app.ui.text_edit.as_ref().is_some_and(|ed| worked_on_layer(app, ed)) {
+            return;
+        }
+        projects_glyphs = false;
     }
     let Some(ed) = app.ui.text_edit.take() else { return };
     if let Some(tool) = app.ui.text_edit_return_tool.take()
