@@ -26,6 +26,9 @@ use photocraft_doc::LayerId;
 use photocraft_geom::Rect as DRect;
 
 #[cfg(test)]
+#[path = "checkerboard_screen_pixels_tests.rs"]
+mod checkerboard_screen_pixels_tests;
+#[cfg(test)]
 #[path = "image_scroll_bounds_tests.rs"]
 mod image_scroll_bounds_tests;
 #[cfg(test)]
@@ -332,7 +335,11 @@ pub(crate) fn show(app: &mut PhotocraftApp, ui: &mut egui::Ui, view: &mut View, 
     let label = super::tabs::tab_title_at(app, idx, view.zoom * 100.0);
     let navigation = navigation(app);
     let follows_pointer = view_follows_pointer(app, idx);
-    let checker = checkerboard(app);
+    // The document grid uses device pixels, just like 100% zoom. Checker paints in this viewport's points.
+    let checker = checkerboard(app).map(|mut checker| {
+        checker.size = checker.size.map(|size| size / ppp);
+        checker
+    });
     let snap = super::snap_ui::snap(app, idx);
     let target = view_target(app, idx, ppp, scroll_bar_thickness(app, ui));
     let state = &app.session.documents()[idx];
