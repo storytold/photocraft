@@ -1385,13 +1385,20 @@ fn smart_object_curves_preview_keeps_its_size_on_a_reduced_proxy() {
     let shown = preview_document(&doc, Some(layer), "image.adjustments.curves", &params, k).unwrap();
     let full = preview_document(&doc, Some(layer), "image.adjustments.curves", &params, 1).unwrap();
     let photocraft_doc::LayerContent::Smart(full_sm) = &full.layer(layer).unwrap().content else { panic!("a smart object") };
-    let reference = photocraft_algo::resample::resize_surface(full_sm.cache.as_ref().unwrap(), 0.25, 0.25, photocraft_algo::resample::Resample::Bicubic);
+    // The source is the 16 px square, so the reduction repeats its edge (#16932).
+    let reference = photocraft_algo::resample::resize_surface_in_canvas(
+        full_sm.cache.as_ref().unwrap(),
+        0.25,
+        0.25,
+        photocraft_algo::resample::Resample::Bicubic,
+        photocraft_geom::Rect::new(16, 16, 16, 16),
+    );
     let photocraft_doc::LayerContent::Smart(sm) = &shown.layer(layer).unwrap().content else { panic!("a smart object") };
     assert_eq!(sm.smart_filters.len(), 1, "the preview adds the Curves smart filter");
     assert_eq!(shown.size, crate::proxy::proxy_document(&doc, k).size);
     // The 16 px square at (16, 16) is a 4 px square at (4, 4) on the proxy, not 16 px at (16, 16).
-    // Bicubic reduction blends the square's boundary with transparency; compare all alpha
-    // values with a reduced full-size result, and require opacity only in the interior.
+    // Compare all alpha values with a reduced full-size result, and require opacity only in
+    // the interior.
     for y in 0..shown.size.height as i32 {
         for x in 0..shown.size.width as i32 {
             let expected = reference.pixel(x, y).last().copied().unwrap();
@@ -2127,3 +2134,25 @@ fn lens_blur_refuses_a_depth_channel_after_the_document_changed() {
 
 #[path = "lens_correction_defaults_tests.rs"]
 mod lens_correction_defaults_tests;
+
+#[test]
+fn trim_checkbox_drag_clears_then_checks_without_touching_the_fourth_side() {
+    use crate::dialogs::tests::{checkbox_centers, fast_checkbox_drag};
+
+    let mut app = new_app();
+    app.run("file.new", serde_json::json!({"width": 32, "height": 32})).unwrap();
+    let id = open(&mut app, "image.trim").unwrap();
+    let mut h = harness(app, egui::vec2(1500.0, 1000.0));
+    h.run_steps(4);
+    let [top, bottom, left] = checkbox_centers(&h, ["Top", "Bottom", "Left"]);
+    let states = |app: &PhotocraftApp| {
+        let fields = app.framework.dialogs.get_by_id::<HostedParamDialog>(id).unwrap().fields();
+        ["top", "bottom", "left", "right"].map(|key| fields.bool(key).unwrap())
+    };
+
+    assert_eq!(states(h.state()), [true; 4]);
+    fast_checkbox_drag(&mut h, [top, bottom, left]);
+    assert_eq!(states(h.state()), [false, false, false, true]);
+    fast_checkbox_drag(&mut h, [left, bottom, top]);
+    assert_eq!(states(h.state()), [true; 4]);
+}
