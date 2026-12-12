@@ -308,3 +308,24 @@ fn canvas_size_percent_confirm_rounds_half_pixels_as_the_dialog_does() {
     confirm_by_id(&mut app, id);
     assert_eq!(doc_size(&app), photocraft_doc::Size::new(15, 15));
 }
+
+#[test]
+fn canvas_size_keeps_the_typed_row_when_both_readouts_round_to_the_same_percent() {
+    for (first, second, expected) in [("width", "height", (600, 500)), ("height", "width", (500, 600))] {
+        let mut app = app_with(2, 2, 72);
+        app.run("actions.record", json!({"name":"Resize"})).unwrap();
+        let id = open_with(&mut app, CANVAS_COMMAND, &json!({"units":"percent"})).unwrap();
+        let ctx = app.ctx().clone();
+        for (field, value) in [(first, 125), (second, 125), (first, 150)] {
+            set(&mut app, id, field, json!(value));
+            take(&mut app, &ctx);
+        }
+        confirm_by_id(&mut app, id);
+        app.run("actions.stop", json!({})).unwrap();
+        let action = app.session.actions().list.action(0).unwrap();
+        let step = action.steps.iter().find(|step| step.command == CANVAS_COMMAND).unwrap();
+        let mut other = app_with(400, 400, 72);
+        other.run(CANVAS_COMMAND, step.params.clone()).unwrap();
+        assert_eq!(doc_size(&other), photocraft_doc::Size::new(expected.0, expected.1));
+    }
+}
