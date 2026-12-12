@@ -33,6 +33,11 @@ pub(crate) fn open(app: &mut PhotocraftApp, kind: ShapeKind, at: Point) -> Optio
     if kind == ShapeKind::Ellipse {
         options = ellipse_prefill(app, options);
     }
+    // Create Rectangle opens at 100 × 100 px with From Center off every time, whatever the last OK was, and its Width
+    // takes 0, which creates nothing (#13339). Its radii still start from the options bar's Radius (not measured).
+    if kind == ShapeKind::Rectangle {
+        options = options.recalled().zero_width();
+    }
     let dialog = CreateShapeDialog::new(options);
     // Create Ellipse's range alert carries the dialog's own title, "Create Ellipse", as the reference's does (#13230).
     // The other kinds' alerts weren't measured and keep the app's name.
@@ -90,12 +95,19 @@ pub(crate) fn take(app: &mut PhotocraftApp, _ctx: &egui::Context) {
         let _ = super::alerts::show(app, alert);
     }
     let Some(DialogResult::Ok(shape)) = app.framework.dialogs.take::<CreateShapeDialog>() else { return };
+    // Create Rectangle's Width 0: OK closes the dialog and creates nothing (#13339).
+    if shape.empty {
+        return;
+    }
 
     if let Err(e) = crate::vector_ui::create_geometry(app, &shape.geometry, shape.kind, crate::vector_ui::tool_history_name(shape.kind)) {
         app.ui.status = e;
         app.ui.status_error = true;
     }
 }
+
+#[cfg(test)]
+mod create_rectangle_defaults_tests;
 
 #[cfg(test)]
 mod tests;
