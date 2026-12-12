@@ -61,3 +61,24 @@ fn an_explicit_step_and_sizes_below_one_point_keep_the_smallest_size() {
     assert_eq!(pressed(0.5, "type.decreaseSize", 1, json!({})), floor);
     assert_eq!(pressed(0.5, "type.increaseSize", 1, json!({})), 1.5);
 }
+
+/// The size after pressing `key` `times` times on a 200 % layer whose stored size is `from` pt.
+fn pressed_at_200(from: f64, key: &str, times: usize) -> f32 {
+    let (mut s, id) = layer(from);
+    s.execute("type.edit", json!({"layer": id, "transform": [2.0, 0.0, 0.0, 2.0, 0.0, 100.0]})).unwrap();
+    for _ in 0..times {
+        s.execute(key, json!({})).unwrap_or_else(|e| panic!("{key}: {e}"));
+    }
+    size(&s, id)
+}
+
+#[test]
+fn the_key_limits_apply_to_the_shown_size_of_a_scaled_layer() {
+    // Stored 1 pt shows 2 pt: one more step down reaches the shown 1 pt floor (stored 0.5).
+    assert_eq!(pressed_at_200(1.0, "type.decreaseSize", 3), 0.5);
+    // Stored 3 pt shows 6 pt: a 5 pt step lands exactly on the shown 1 pt floor.
+    assert_eq!(pressed_at_200(3.0, "type.decreaseSizeMore", 1), 0.5);
+    // Stored 647 pt shows 1294 pt: a 5 pt step would pass the shown 1296 pt and is ignored.
+    assert_eq!(pressed_at_200(647.0, "type.increaseSizeMore", 1), 647.0);
+    assert_eq!(pressed_at_200(647.0, "type.increaseSize", 4), 648.0);
+}

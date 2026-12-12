@@ -1464,16 +1464,20 @@ fn step_size(s: &mut Session, p: &Value, up: bool, step: SizeStep) -> Result<Val
     let by = explicit.unwrap_or(default_by).abs().min(TYPE_SIZE_MAX_PT as f32);
     let (min, max) = (TYPE_SIZE_MIN_PT as f32, TYPE_SIZE_MAX_PT as f32);
     with_text_layer(s, p, "Change Type Size", |t, _, _| {
-        let delta = if up { by } else { -by } / t.shown_scale();
+        let k = t.shown_scale();
+        let signed = if up { by } else { -by };
         let (a, b) = range_param(&t.text, p);
         style_range(t, a, b, &|st| {
-            let next = st.size_pt + delta;
-            st.size_pt = if explicit.is_some() || st.size_pt < SIZE_KEY_MIN_PT {
-                next.clamp(min, max)
+            // The keys' own limits apply to the size the field shows (stored size times the
+            // layer's scale), so a scaled layer stops at a shown 1 and 1296 pt.
+            let shown = st.size_pt * k;
+            let next = shown + signed;
+            st.size_pt = if explicit.is_some() || shown < SIZE_KEY_MIN_PT {
+                (st.size_pt + signed / k).clamp(min, max)
             } else if step == SizeStep::Five && !(SIZE_KEY_MIN_PT..=max).contains(&next) {
                 st.size_pt
             } else {
-                next.clamp(SIZE_KEY_MIN_PT, max)
+                (next.clamp(SIZE_KEY_MIN_PT, max) / k).clamp(min, max)
             };
         });
         Ok(())
