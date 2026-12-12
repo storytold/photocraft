@@ -164,7 +164,7 @@ fn a_replayed_export_needs_a_path_and_a_known_format() {
     // A setting of the wrong type or out of the dialog's range is an error, not its default.
     for (key, v) in [
         ("scale", json!("50")),
-        ("scale", json!(5000)),
+        ("scale", json!(9000)),
         ("quality", json!(0)),
         ("transparency", json!("yes")),
         ("metadata", json!("some")),

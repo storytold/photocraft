@@ -68,7 +68,7 @@ fn valid_setting(key: &str, v: &Value) -> bool {
     match key {
         "format" => v.as_str().is_some_and(|s| FORMATS.iter().any(|(k, _)| *k == s)),
         "quality" => num(1.0, 100.0),
-        "scale" => num(1.0, 1000.0),
+        "scale" => num(1.0, MAX_SCALE),
         "width" | "height" => num(1.0, MAX_PX),
         "lossless" | "transparency" | "lockAspect" | "embedProfile" => v.is_boolean(),
         "resample" => v.as_str().is_some_and(|s| export_resample(s).is_ok()),
