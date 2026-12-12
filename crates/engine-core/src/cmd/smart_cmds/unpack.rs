@@ -183,6 +183,26 @@ fn unpacked(so: &Layer, mut layers: Vec<Layer>) -> Layer {
     g
 }
 
+/// Gives the links among `layers` (one smart object's contents) groups no layer in `used` has, keeping the layers
+/// of one group together, and adds them to `used`. The contents number their groups as their own document did, so
+/// kept as they are they would join the document's links, or another copy's.
+fn remap_link_groups(layers: &mut [Layer], used: &mut std::collections::HashSet<u64>) -> Result<()> {
+    let mut remapped = std::collections::HashMap::<u64, u64>::new();
+    let mut exhausted = false;
+    crate::image_cmds::for_each_layer(layers, &mut |l| {
+        let Some(group) = l.link_group else { return };
+        let next = remapped.get(&group).copied().or_else(|| {
+            let free = (1..=u64::MAX).find(|g| !used.contains(g))?;
+            used.insert(free);
+            remapped.insert(group, free);
+            Some(free)
+        });
+        exhausted |= next.is_none();
+        l.link_group = next;
+    });
+    if exhausted { Err(other("no free linked-layer group id")) } else { Ok(()) }
+}
+
 pub(super) fn convert_to_layers(s: &mut Session, p: &Value) -> Result<Value> {
     let explicit = p.get("layer").is_some_and(|v| !v.is_null());
     let (intent, bpc) = (s.color().settings.intent(), s.color().settings.bpc);
@@ -209,6 +229,8 @@ pub(super) fn convert_to_layers(s: &mut Session, p: &Value) -> Result<Value> {
     // Contents keep their stored layer ids, and copies of one smart object hold the same contents: an unpacked
     // layer whose id the document or an earlier result already uses gets a new one.
     let mut used: std::collections::HashSet<LayerId> = doc.walk().into_iter().map(|(_, _, l)| l.id).collect();
+    // Link groups are numbered per document too: each converted object's links get groups of their own.
+    let mut used_groups: std::collections::HashSet<u64> = doc.walk().into_iter().filter_map(|(_, _, l)| l.link_group).collect();
     for &id in &ids {
         let so = doc.layer(id).ok_or(EngineError::NoLayer(id))?;
         let sm = smart(doc, id)?;
@@ -220,6 +242,7 @@ pub(super) fn convert_to_layers(s: &mut Session, p: &Value) -> Result<Value> {
         }
         place(s, doc, sm, &mut layers, canvas)?;
         discarded += sm.smart_filters.len();
+        remap_link_groups(&mut layers, &mut used_groups)?;
         let mut out = unpacked(so, layers);
         crate::image_cmds::for_each_layer(std::slice::from_mut(&mut out), &mut |l| {
             while !used.insert(l.id) {

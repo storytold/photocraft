@@ -171,3 +171,63 @@ fn copies_of_one_smart_object_unpack_to_layers_with_their_own_ids() {
         assert_distinct(&layer_ids(&s), &format!("{case}, one at a time"));
     }
 }
+
+/// Selects `ids` and links them.
+fn link(s: &mut Session, ids: Vec<LayerId>) {
+    let active = ids.last().copied();
+    crate::layer_multi_cmds::set_selection(s, ids, active, None).unwrap();
+    s.execute("layer.linkLayers", json!({"linked": true})).unwrap();
+}
+
+/// Linked layers inside a smart object stay linked to each other once it is converted, but each converted copy gets
+/// links of its own, none shared with the other copy or with layers already linked in the document: otherwise moving
+/// a layer of one tree would move the matching layer of the other, or an unrelated layer.
+#[test]
+fn converted_copies_keep_their_inner_links_apart() {
+    for together in [true, false] {
+        let case = if together { "converted together" } else { "converted one at a time" };
+        let mut s = crate::session();
+        s.execute("file.new", json!({"width": 40, "height": 30})).unwrap();
+        s.execute("layer.new.layer", json!({"name": "inner-a"})).unwrap();
+        let a = s.active().unwrap().active_layer.unwrap();
+        paint_active(&mut s, Rect::new(2, 2, 12, 12), [1.0, 0.0, 0.0, 1.0]);
+        s.execute("layer.new.layer", json!({"name": "inner-b"})).unwrap();
+        let b = s.active().unwrap().active_layer.unwrap();
+        paint_active(&mut s, Rect::new(4, 4, 14, 14), [0.0, 0.0, 1.0, 1.0]);
+        link(&mut s, vec![a, b]);
+        let so = LayerId(s.execute("layer.smartObjects.convertToSmartObject", json!({})).unwrap()["layer"].as_u64().unwrap());
+        s.execute("layer.setProps", json!({"layer": so.0, "name": "SO"})).unwrap();
+        // A pair linked in the document once the smart object holds the other link.
+        s.execute("layer.new.layer", json!({"name": "outer-a"})).unwrap();
+        let outer_a = s.active().unwrap().active_layer.unwrap();
+        s.execute("layer.new.layer", json!({"name": "outer-b"})).unwrap();
+        let outer_b = s.active().unwrap().active_layer.unwrap();
+        link(&mut s, vec![outer_a, outer_b]);
+        crate::layer_multi_cmds::set_selection(&mut s, vec![so], Some(so), None).unwrap();
+        s.execute("layer.duplicate", json!({})).unwrap();
+        let copy = s.active().unwrap().active_layer.unwrap();
+        if together {
+            crate::layer_multi_cmds::set_selection(&mut s, vec![so, copy], Some(copy), None).unwrap();
+            s.execute(CONVERT, json!({})).unwrap();
+        } else {
+            s.execute(CONVERT, json!({"layer": so.0})).unwrap();
+            s.execute(CONVERT, json!({"layer": copy.0})).unwrap();
+        }
+
+        let doc = &s.active().unwrap().doc;
+        let outer = doc.layer(outer_a).unwrap().link_group;
+        assert!(outer.is_some() && doc.layer(outer_b).unwrap().link_group == outer, "{case}: the document's pair stays linked");
+        let trees: Vec<Vec<Option<u64>>> = doc
+            .layers
+            .iter()
+            .filter(|l| l.name.starts_with("SO"))
+            .map(|g| g.children().expect("two layers unpack to a group").iter().map(|c| c.link_group).collect())
+            .collect();
+        assert_eq!(trees.len(), 2, "{case}: both copies are unpacked");
+        for tree in &trees {
+            assert!(tree[0].is_some() && tree.iter().all(|g| *g == tree[0]), "{case}: the layers inside stay linked together, {trees:?}");
+            assert_ne!(tree[0], outer, "{case}: no link with the document's pair, {trees:?} vs {outer:?}");
+        }
+        assert_ne!(trees[0][0], trees[1][0], "{case}: each copy has its own link, {trees:?}");
+    }
+}
