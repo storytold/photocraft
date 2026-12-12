@@ -103,7 +103,12 @@ pub(super) fn save_to(id: &str, p: &Value) -> Option<Descriptor> {
         if id == "file.saveACopy" && p.as_object().is_some_and(|o| o.keys().any(|k| k != "folder" && k != "extension")) {
             return None;
         }
-        let (class, _) = SAVE_FORMATS.iter().find(|(_, exts)| exts.contains(&ext.as_str()))?;
+        let (class, exts) = SAVE_FORMATS.iter().find(|(_, exts)| exts.contains(&ext.as_str()))?;
+        // The folder form's descriptor holds the format, not the suffix: it plays back with the format's first
+        // extension, so a copy recorded with another (`tiff`, `JPG`) is not exported to come back changed.
+        if id == "file.saveACopy" && jstr(p, "extension") != exts.first().copied() {
+            return None;
+        }
         let d = desc("null").with("As  ", D::Descriptor(desc(class))).with("In  ", path_value(folder)).with("DIDr", D::Boolean(true));
         return Some(if id == "file.saveACopy" { d.with("Cpy ", D::Boolean(true)) } else { d });
     };

@@ -3906,8 +3906,12 @@ fn save_as_into_a_folder_recorded_without_didr_imports_as_a_folder_step() {
 #[test]
 fn a_folder_copy_with_save_options_is_not_exported_without_them() {
     use super::steps_doc::save_to;
-    assert!(save_to("file.saveACopy", &json!({"folder": "/out", "extension": "tiff", "tiffLayers": true})).is_none());
-    assert!(save_to("file.saveACopy", &json!({"folder": "/out", "extension": "tiff"})).is_some(), "the option-free copy still round-trips");
+    assert!(save_to("file.saveACopy", &json!({"folder": "/out", "extension": "tif", "tiffLayers": true})).is_none());
+    assert!(save_to("file.saveACopy", &json!({"folder": "/out", "extension": "tif"})).is_some(), "the option-free copy still round-trips");
+    // The descriptor plays back with the format's first extension: a copy with another suffix would come back changed.
+    for ext in ["tiff", "jpeg", "PNG"] {
+        assert!(save_to("file.saveACopy", &json!({"folder": "/out", "extension": ext})).is_none(), "{ext}");
+    }
     // A recorded Save As into a folder carries its format options and still exports, as it did before (#17197).
     assert!(save_to("file.saveAs", &json!({"folder": "/out", "extension": "png", "interlaced": true})).is_some());
 }
