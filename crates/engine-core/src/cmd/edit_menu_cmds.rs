@@ -288,9 +288,24 @@ fn export_import(s: &mut Session, p: &Value) -> Result<Value> {
                 s.brush_presets_changed();
             }
             if want("customShapes") {
+                // Shapes may share a name, so each imported shape replaces a same-named shape of the
+                // library as it was before the import, each of those at most once: the nth "TriS" of
+                // the file replaces the nth "TriS" there, and the rest are added.
+                let before = s.edit_state.custom_shapes.len();
+                let mut replaced = vec![false; before];
                 for c in file.custom_shapes {
-                    match s.edit_state.custom_shapes.iter_mut().find(|x| x.name == c.name) {
-                        Some(x) => *x = c,
+                    let slot = s
+                        .edit_state
+                        .custom_shapes
+                        .iter()
+                        .take(before)
+                        .enumerate()
+                        .position(|(i, x)| x.name == c.name && !replaced.get(i).copied().unwrap_or(true));
+                    match slot.and_then(|i| s.edit_state.custom_shapes.get_mut(i).zip(replaced.get_mut(i))) {
+                        Some((x, done)) => {
+                            *x = c;
+                            *done = true;
+                        }
                         None => s.edit_state.custom_shapes.push(c),
                     }
                     ns += 1;
@@ -335,7 +350,7 @@ pub use find_replace::{
 };
 use find_replace::{can_find_replace, find_replace};
 pub(crate) use presets::current_path;
-pub use presets::{PRESET_FORMAT, PresetFile, custom_shape_path};
+pub use presets::{MAX_SHAPE_NAME, PRESET_FORMAT, PresetFile, SHAPE_NAME_REQUIRED, custom_shape_name, custom_shape_path};
 use presets::{can_define_shape, define_brush_preset, define_custom_shape, preset_manager};
 use purge::{can_purge_all, can_purge_clipboard, can_purge_histories, can_purge_undo, purge};
 
