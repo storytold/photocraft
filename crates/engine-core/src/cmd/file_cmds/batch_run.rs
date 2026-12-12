@@ -1021,7 +1021,8 @@ pub(super) fn batch(s: &mut Session, p: &Value) -> Result<Value> {
             history: None,
             document_path: crate::doc_path::current(),
         };
-        let progress = started.drive(s, questions)?;
+        let owns_history = started.begin(s)?;
+        let progress = started.drive(s, questions, owns_history);
         return Ok(s.keep_opened_batch(progress));
     }
     let check_duplicates = recorded_output_guard(p);
@@ -1317,19 +1318,24 @@ enum OpenedBatchProgress {
 }
 
 impl OpenedBatchRun {
-    fn drive(self, s: &mut Session, questions: bool) -> Result<OpenedBatchProgress> {
-        let Self { mut batch, steps, action_name, mut playback, mut called, named, history, document_path } = self;
-        let _document = crate::doc_path::scope(document_path.as_deref());
+    fn begin(&self, s: &mut Session) -> Result<bool> {
         // Flush against the caller's library, before installing Batch's called-action namespace.
-        if named {
+        if self.named {
             crate::actions_cmds::flush_recording(s)?;
         }
-        let owns_history = history.is_some() || (s.action_history.is_none() && s.prefs().actions.create_single_history_state);
-        if let Some(history) = history {
+        let owns_history = self.history.is_some() || (s.action_history.is_none() && s.prefs().actions.create_single_history_state);
+        if let Some(history) = &self.history {
             history.resume(s)?;
         } else if owns_history {
-            crate::actions_cmds::begin_document_history(s, &action_name);
+            crate::actions_cmds::begin_document_history(s, &self.action_name);
         }
+        Ok(owns_history)
+    }
+
+    fn drive(self, s: &mut Session, questions: bool, owns_history: bool) -> OpenedBatchProgress {
+        let Self { mut batch, steps, action_name, mut playback, mut called, named, history, document_path } = self;
+        let _document = crate::doc_path::scope(document_path.as_deref());
+        drop(history);
         let previous_recording = if named { s.recording.target.take() } else { None };
         let previous_playing = std::mem::replace(&mut s.recording.playing, playback.playing);
         std::mem::swap(&mut s.recording.playback_stack, &mut playback.playback_stack);
@@ -1368,13 +1374,13 @@ impl OpenedBatchRun {
         if named {
             s.recording.target = previous_recording;
         }
-        Ok(match progress {
+        match progress {
             Ok(result) => OpenedBatchProgress::Done(result),
             Err((batch, input, message, history)) => {
                 let run = Self { batch, steps, action_name, playback, called, named, history, document_path };
                 OpenedBatchProgress::Paused(Box::new(PausedOpenedBatch { run, input, message }))
             }
-        })
+        }
     }
 }
 
@@ -1399,11 +1405,43 @@ impl Session {
     pub fn answer_opened_batch(&mut self, continue_next: bool) -> Option<Result<Value>> {
         let paused = self.jobs.opened_batch.take()?;
         let before = self.active_layer_stamp();
-        let PausedOpenedBatch { run, input, .. } = *paused;
-        let result =
-            if continue_next { run.drive(self, true).map(|progress| self.keep_opened_batch(progress)) } else { Ok(run.batch.finish(self, Some(input))) };
+        let result = if continue_next {
+            self.resume_opened_batch(paused)
+        } else {
+            let PausedOpenedBatch { run, input, .. } = *paused;
+            Ok(run.batch.finish(self, Some(input)))
+        };
         self.note_layer_change(before);
         Some(result)
+    }
+
+    fn resume_opened_batch(&mut self, mut paused: Box<PausedOpenedBatch>) -> Result<Value> {
+        // Command dispatch recorded the original Batch invocation. Its remaining steps run within
+        // the same recording boundary while preserving anything the caller recorded in the meantime.
+        let recording = self.recording.target.take();
+        let result = match paused.run.begin(self) {
+            Ok(owns_history) => {
+                let journal_end = self.journal.len();
+                // A child can coalesce with the tail entry before appending anything of its own.
+                let journal_tail = self.journal.last().cloned();
+                let typed_layer = self.typed_layer.take();
+                let progress = paused.run.drive(self, true, owns_history);
+                self.journal.truncate(journal_end);
+                if let Some((last, original)) = self.journal.last_mut().zip(journal_tail) {
+                    *last = original;
+                }
+                self.typed_layer = typed_layer;
+                Ok(self.keep_opened_batch(progress))
+            }
+            Err(error) => {
+                // The completed prefix can still be finalized by Stop after a refused resume.
+                paused.message = error.to_string();
+                self.jobs.opened_batch = Some(paused);
+                Err(error)
+            }
+        };
+        self.recording.target = recording;
+        result
     }
 }
 

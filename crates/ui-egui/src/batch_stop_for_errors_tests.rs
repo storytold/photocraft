@@ -392,6 +392,56 @@ fn opened_files_can_stop_and_keeps_the_synchronous_automation_route() {
 }
 
 #[test]
+fn opened_files_refused_continue_keeps_partial_outputs_and_the_error_log_available_to_stop() {
+    let mut h = app_harness();
+    let mut params = opened_files_fixture(&mut h, false);
+    let dir = tempfile::tempdir().unwrap();
+    let output = dir.path().join("out");
+    let log = dir.path().join("errors.txt");
+    std::fs::create_dir(&output).unwrap();
+    params["output"] = json!(output);
+    params["format"] = json!("png");
+    params["errorLog"] = json!(log);
+    assert_eq!(h.state_mut().run("file.automate.batch", params).unwrap()["pending"], true);
+    assert_eq!(h.state_mut().session.answer_opened_batch(true).unwrap().unwrap()["pending"], true);
+    assert!(output.join("First good input.png").is_file(), "the completed output is already saved");
+    assert!(!log.exists(), "the error log is finalized with the Batch result");
+
+    let s = &mut h.state_mut().session;
+    assert!(s.set_active(3), "a different document can become active while the prompt waits");
+    let refused = s.answer_opened_batch(true).expect("a retained run").unwrap_err();
+    assert!(refused.to_string().contains("document is no longer current"), "{refused}");
+    assert!(s.opened_batch_question().is_some(), "Stop can still finalize the retained run");
+    assert_eq!(s.active().unwrap().doc.name, "Last good input");
+    let stopped = s.answer_opened_batch(false).expect("the same retained run").unwrap();
+    assert_eq!(stopped["stopped"], "Second failed input");
+    assert_eq!(stopped["skipped"], json!(["Last good input"]));
+    assert_eq!(stopped["files"].as_array().map(Vec::len), Some(1));
+    assert_eq!(stopped["errors"].as_array().map(Vec::len), Some(2));
+    assert!(!output.join("Last good input.png").exists());
+    let logged = std::fs::read_to_string(log).unwrap();
+    assert!(logged.contains("First failed input") && logged.contains("Second failed input"), "{logged}");
+}
+
+#[test]
+fn opened_files_resumes_without_recording_the_batch_children() {
+    let mut h = app_harness();
+    let params = opened_files_fixture(&mut h, false);
+    h.state_mut().session.execute("actions.record", json!({"name": "Opened Files Recording"})).unwrap();
+    assert_eq!(h.state_mut().run("file.automate.batch", params).unwrap()["pending"], true);
+    let s = &mut h.state_mut().session;
+    s.execute("tools.setBrush", json!({"brush": {"size": 37}})).unwrap();
+    assert_eq!(s.answer_opened_batch(true).unwrap().unwrap()["pending"], true);
+    assert!(s.answer_opened_batch(true).unwrap().unwrap().get("pending").is_none());
+    assert_eq!(s.execute("actions.stop", json!({})).unwrap()["steps"], 2);
+    let recorded = s.execute("actions.get", json!({"action": "Opened Files Recording"})).unwrap();
+    let steps = recorded["steps"].as_array().unwrap();
+    assert_eq!(steps[0][0], "file.automate.batch");
+    assert_eq!(steps[1][0], "tools.setBrush");
+    assert_eq!(steps[1][1]["brush"]["size"].as_f64(), Some(37.0), "the separate during-prompt edit survives");
+}
+
+#[test]
 fn opened_files_without_a_failure_never_waits_for_a_prompt() {
     let mut h = app_harness();
     let params = opened_files_fixture(&mut h, true);
