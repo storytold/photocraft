@@ -74,7 +74,7 @@ pub(super) fn command(ctx: &Context, id: &str, params: &Value) -> Result<Value, 
             switch_tab(&mut view, tab);
             save(ctx, view);
         }
-        _ => unreachable!("checked by the shell dispatcher"),
+        _ => return Err(format!("unknown command `{id}`")),
     }
     let view = state(ctx);
     Ok(json!({"open": view.open, "tab": if view.tab == Tab::Skills { "skills" } else { "forYou" }}))
