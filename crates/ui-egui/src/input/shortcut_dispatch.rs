@@ -952,7 +952,9 @@ fn pick_tool(app: &mut PhotocraftApp, letter: char, step: PickStep, plain: bool,
     }
     let before = app.ui.tool;
     let Some(picked) = tool_pick(&refs, slot, &before, &last, step, |_| true).map(|t| t.id) else { return };
-    if before != picked {
+    // A tool switch forgets the Shift-click stroke anchor, as `tool_memory::select` does (#17669).
+    if picked != before {
+        app.last_stroke_end = None;
         crate::panels::options_bar::fill::commit_bucket_mode(app);
     }
     app.ui.tool = picked;
