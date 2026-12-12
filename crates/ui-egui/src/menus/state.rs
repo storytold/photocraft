@@ -89,6 +89,10 @@ pub fn is_enabled(app: &PhotocraftApp, id: &str) -> bool {
     if crate::rasterize_prompt::filter_needs(app, id).is_some() {
         return true;
     }
+    // Rulers, Flip Horizontal, Pattern Preview, Extras and Pixel Aspect Ratio are greyed with no document open (#19551).
+    if crate::view_cmds::needs_document(id) {
+        return app.session.active().is_some();
+    }
     if let Some(e) = crate::workspace_ui::is_enabled(app, id) {
         return e;
     }
@@ -149,6 +153,9 @@ pub fn is_enabled(app: &PhotocraftApp, id: &str) -> bool {
         "view.editSelectedGuides" | "view.clearSelectedGuides" => crate::guide_select::selected(app).is_some(),
         "edit.cut" | "edit.copy" if app.ui.text_edit.is_some() => crate::type_tool::selected_range(app).is_some(),
         "edit.paste" | "select.all" if app.ui.text_edit.is_some() => true,
+        // Path components selected or copied last (#7321): Copy and Paste act on them.
+        "edit.copy" if crate::path_components::copies(app) => true,
+        "edit.paste" if crate::path_components::pastes(app) => true,
         // An image copied in another app can only be seen by reading the OS clipboard, which happens
         // on an explicit paste. The two Edit commands require an open document.
         "edit.paste" | "edit.pasteSpecial.pasteInPlace" => {

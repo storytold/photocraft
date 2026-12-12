@@ -13,6 +13,7 @@ fn one_pass(s: &Surface, adj: &Adjustment, selection: Option<&Surface>, mode: Co
     if !r.is_empty() {
         let out = adjusted(&s, r, adj, selection, mode);
         s.write_region(r, &out);
+        photocraft_raster::scratch::give(out);
     }
     s
 }
@@ -120,28 +121,33 @@ fn tiled_adjustment_matches_one_pass_over_the_content() {
         ("gradientMap", json!({"stops": [[0, "#102030"], [1, "#f0e0a0"]], "dither": true})),
         ("colorLookup", json!({"lut": "warm", "dither": true})),
     ];
-    let mut formats = Vec::new();
-    for mode in [ColorMode::Rgb, ColorMode::Cmyk, ColorMode::Lab, ColorMode::Grayscale] {
-        for sample in [SampleType::U8, SampleType::U16, SampleType::F32] {
-            formats.push(PixelFormat { mode, sample, alpha: true });
-        }
-    }
-    formats.push(PixelFormat { mode: ColorMode::Rgb, sample: SampleType::U8, alpha: false });
-    formats.push(PixelFormat { mode: ColorMode::Grayscale, sample: SampleType::U16, alpha: false });
     // A soft selection that ends inside the content.
     let mut soft = Surface::new(PixelFormat::GRAY8);
     let sr = Rect::new(0, 0, 500, 400);
     soft.write_region(sr, &(0..sr.height()).flat_map(|_| (0..sr.width()).map(|x| x as f32 / 500.0)).collect::<Vec<_>>());
-    for fmt in formats {
-        let s = layer(fmt);
-        for (kind, p) in &adjustments {
-            let adj = crate::adjust_params::from_params(kind, p, None, fmt.mode).unwrap_or_else(|e| panic!("{kind}: {e}"));
-            for sel in [None, Some(&soft)] {
-                let want = one_pass(&s, &adj, sel, fmt.mode);
-                let mut got = s.clone();
-                adjust_surface(&mut got, &adj, sel, fmt.mode).unwrap();
-                assert!(want != s, "{kind} {fmt:?}: the adjustment changes the layer");
-                assert!(got == want, "{kind} {fmt:?} selection {}: tiled result differs", sel.is_some());
+
+    for (mode, opaque_sample) in
+        [(ColorMode::Rgb, Some(SampleType::U8)), (ColorMode::Cmyk, None), (ColorMode::Lab, None), (ColorMode::Grayscale, Some(SampleType::U16))]
+    {
+        // Parameter defaults depend on the color mode. Depth and alpha are covered by each surface.
+        let parsed: Vec<_> = adjustments
+            .iter()
+            .map(|(kind, params)| (*kind, crate::adjust_params::from_params(kind, params, None, mode).unwrap_or_else(|e| panic!("{kind}: {e}"))))
+            .collect();
+        let formats = [SampleType::U8, SampleType::U16, SampleType::F32]
+            .into_iter()
+            .map(|sample| PixelFormat { mode, sample, alpha: true })
+            .chain(opaque_sample.map(|sample| PixelFormat { mode, sample, alpha: false }));
+        for fmt in formats {
+            let s = layer(fmt);
+            for (kind, adj) in &parsed {
+                for sel in [None, Some(&soft)] {
+                    let want = one_pass(&s, adj, sel, mode);
+                    let mut got = s.clone();
+                    adjust_surface(&mut got, adj, sel, mode).unwrap();
+                    assert!(want != s, "{kind} {fmt:?}: the adjustment changes the layer");
+                    assert!(got == want, "{kind} {fmt:?} selection {}: tiled result differs", sel.is_some());
+                }
             }
         }
     }
@@ -155,17 +161,16 @@ fn an_empty_layer_is_left_alone() {
 }
 
 /// The whole-region float pass that the tiled Clear and background Fill replaced (#3463).
-fn reference_fill_or_clear(s: &Surface, area: Rect, selection: Option<&Surface>, fill: Option<([f32; 4], bool)>) -> Surface {
+fn reference_fill_or_clear(s: &Surface, area: Rect, coverage: Option<&[f32]>, fill: Option<([f32; 4], bool)>) -> Surface {
     let mut s = s.clone();
     let fmt = s.format();
     let n = fmt.channels();
     if fill.is_none() && !fmt.alpha {
         return s;
     }
-    let w = area.width() as usize;
     let mut region = s.read_region(area);
     for (i, px) in region.chunks_exact_mut(n).enumerate() {
-        let k = selection.map_or(1.0, |sel| sel.sample_channel(area.x0 + (i % w) as i32, area.y0 + (i / w) as i32, 0));
+        let k = coverage.map_or(1.0, |samples| samples[i]);
         match fill {
             Some((color, lock)) => {
                 if k > 0.0 {
@@ -212,6 +217,12 @@ fn tiled_clear_and_fill_match_one_pass_over_the_area() {
     let sr = Rect::new(0, 0, 600, 400);
     soft.write_region(sr, &(0..sr.height()).flat_map(|_| (0..sr.width()).map(|x| (1.0 - (x as f32 - 256.0).max(0.0) / 300.0).max(0.0))).collect::<Vec<_>>());
     let canvas = Rect::new(0, 0, 700, 600);
+    // Each reference pass uses the same decoded selection, in row-major order.
+    let soft_area = soft.content_bounds();
+    let mut soft_coverage = Vec::with_capacity(soft_area.width() as usize * soft_area.height() as usize);
+    for y in soft_area.y0..soft_area.y1 {
+        soft_coverage.extend((soft_area.x0..soft_area.x1).map(|x| soft.sample_channel(x, y, 0)));
+    }
     // Pixel formats and fill settings are independent: a run takes a quarter of their combinations,
     // a different quarter each day.
     let sweep = photocraft_testkit::Sweep::new(4);
@@ -223,12 +234,13 @@ fn tiled_clear_and_fill_match_one_pass_over_the_area() {
     for fmt in formats {
         let s = clear_layer(fmt);
         for sel in [None, Some(&soft)] {
-            let area = sel.map_or(canvas, |m| m.content_bounds());
+            let area = sel.map_or(canvas, |_| soft_area);
+            let coverage = sel.map(|_| soft_coverage.as_slice());
             let what = format!("{fmt:?} selection {}", sel.is_some());
             if runs() {
                 let mut got = s.clone();
                 try_clear_surface(&mut got, area, sel).unwrap();
-                assert!(same_pixels(&got, &reference_fill_or_clear(&s, area, sel, None)), "clear {what}");
+                assert!(same_pixels(&got, &reference_fill_or_clear(&s, area, coverage, None)), "clear {what}");
                 if fmt.alpha {
                     assert!(!same_pixels(&got, &s), "clear {what} changes the layer");
                 }
@@ -237,7 +249,7 @@ fn tiled_clear_and_fill_match_one_pass_over_the_area() {
                 for lock in [true, false].into_iter().filter(|_| runs()) {
                     let mut got = s.clone();
                     try_fill_surface(&mut got, area, color, sel, lock).unwrap();
-                    assert!(same_pixels(&got, &reference_fill_or_clear(&s, area, sel, Some((color, lock)))), "fill {color:?} lock {lock} {what}");
+                    assert!(same_pixels(&got, &reference_fill_or_clear(&s, area, coverage, Some((color, lock)))), "fill {color:?} lock {lock} {what}");
                 }
             }
         }
@@ -418,8 +430,14 @@ fn brightness_contrast_curves_cmyk_inks_as_stored() {
 fn hue_saturation_and_color_balance_keep_a_cmyk_layers_black() {
     let cmyk = PixelFormat::new(ColorMode::Cmyk, SampleType::U16, true);
     let ink = [0.2, 0.7, 0.1, 0.3, 1.0];
-    let hue =
-        Adjustment::HueSaturation { hue: 40.0, saturation: 25.0, lightness: -10.0, colorize: false, ranges: photocraft_doc::adjust::HueRange::defaults() };
+    let hue = Adjustment::HueSaturation {
+        hue: 40.0,
+        saturation: 25.0,
+        lightness: -10.0,
+        colorize: false,
+        ranges: photocraft_doc::adjust::HueRange::defaults(),
+        inactive: None,
+    };
     let balance =
         Adjustment::ColorBalance { shadows: [20.0, -10.0, 0.0], midtones: [-15.0, 10.0, 30.0], highlights: [0.0, 0.0, -20.0], preserve_luminosity: true };
     for adj in [hue, balance] {
