@@ -93,6 +93,16 @@ pub fn alert(app: &PhotocraftApp, tool: Tool, hidden: bool) -> Option<String> {
     {
         return Some(crate::i18n::fmt(tl!(template), &[("tool", name)]));
     }
+    // Classic gradient on pixels in a Bitmap document (#17540): alert before starting a drag, nothing drawn. A mask or
+    // channel target is not measured and keeps today's behaviour.
+    if tool == Tool::Gradient
+        && app.ui.tool_options.gradient_classic
+        && !crate::tools::gradient_ui::live_mode(app)
+        && pixels_target(&crate::canvas::paint_target(app))
+        && app.session.active().is_some_and(|st| st.doc.mode == photocraft_doc::ColorMode::Bitmap)
+    {
+        return Some(crate::i18n::fmt(tl!(BITMAP), &[("tool", tl!("gradient tool"))]));
+    }
     if tool == Tool::Remove {
         // Measured on a pixel layer only: a hidden target, a group, a type, shape, Smart Object or
         // fill layer keep today's behaviour.
@@ -456,3 +466,39 @@ mod background_eraser_target_alert_tests {
 #[cfg(test)]
 #[path = "background_eraser_refusal_alerts_tests.rs"]
 mod background_eraser_refusal_alerts_tests;
+
+#[cfg(test)]
+mod gradient_classic_bitmap_alert_tests {
+    use serde_json::json;
+
+    use super::brush_refusal_alert_tests::{alerts, refused, steps};
+    use super::*;
+
+    const ALERT: &str = "Could not use the gradient tool because it does not work with Bitmap images (convert image to Grayscale mode to edit).";
+
+    #[test]
+    fn classic_gradient_drag_in_bitmap_opens_bitmap_alert() {
+        let mut app = PhotocraftApp::new(photocraft_engine::Session::new(), crate::Services::default());
+        app.run("file.new", json!({"width": 64, "height": 64, "mode": "bitmap", "background": "white"})).unwrap();
+        app.ui.tool = Tool::Gradient;
+        app.ui.tool_options.gradient_classic = true;
+        app.sync_views();
+        refused(&mut app, ALERT);
+        assert!(alerts(&app).is_empty());
+        assert_eq!(steps(&app), 0, "no History state added");
+    }
+
+    #[test]
+    fn classic_gradient_on_a_targeted_mask_in_bitmap_gets_no_alert() {
+        let mut app = PhotocraftApp::new(photocraft_engine::Session::new(), crate::Services::default());
+        app.run("file.new", json!({"width": 64, "height": 64, "mode": "bitmap", "background": "white"})).unwrap();
+        app.run("layer.new.layer", json!({})).unwrap();
+        app.ui.tool = Tool::Gradient;
+        app.ui.tool_options.gradient_classic = true;
+        app.sync_views();
+        assert_eq!(alert(&app, Tool::Gradient, false).as_deref(), Some(ALERT), "pixels are refused");
+        app.run("layer.layerMask.revealAll", json!({})).unwrap();
+        app.session.active_mut().unwrap().channel_view.target = photocraft_engine::channel_cmds::ChannelTarget::LayerMask;
+        assert_eq!(alert(&app, Tool::Gradient, false), None, "a mask target keeps today's behaviour");
+    }
+}
