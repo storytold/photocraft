@@ -146,28 +146,31 @@ pub(crate) const ART_HISTORY_AREA_ALERT: &str = "An integer between 0 pixel and 
 /// The reference's alert for an Art History Brush Tolerance typed past 0..100 (#12630).
 pub(crate) const ART_HISTORY_TOLERANCE_ALERT: &str = "An integer between 0 and 100 is required. Closest value inserted.";
 
-/// Pattern Stamp: Aligned, Impressionist, Pattern, Scale, Angle.
+/// Pattern Stamp: the pattern swatch, Aligned, Impressionist, Scale, Angle.
 pub(super) fn pattern_stamp(ui: &mut egui::Ui, app: &mut PhotocraftApp) -> Option<RangeAlert> {
-    let patterns: Vec<Entry<String>> = app.session.patterns.items.iter().map(|p| Entry::new(p.id.clone(), p.display_name().to_string())).collect();
-    let held = photocraft_engine::presets::patterns::current(&app.session).or(app.session.patterns.items.first()).map(|p| p.id.clone());
-    let mut picked = held.clone().unwrap_or_default();
+    // The current pattern as a swatch that opens the pattern picker, before Aligned, as in the reference (#12872).
+    let held = photocraft_engine::presets::patterns::current(&app.session).or(app.session.patterns.items.first());
+    let id = held.map(|p| p.id.clone());
+    let tip = held.map(crate::panels::options_bar::fill::pattern_tip);
+    let picked = match &id {
+        Some(id) => crate::panels::preset_browser::pattern_picker_with_tip(app, ui, id, tip),
+        None => {
+            Text::new(tl!("No patterns")).shade(Shade::Faint).show(ui);
+            None
+        }
+    };
     let (aligned, impressionist) = bind_tracked!(app.ui.tool_options => pattern_stamp_aligned, pattern_stamp_impressionist);
-    Checkbox::new(aligned).label(tl!("Aligned")).show(ui);
-    Checkbox::new(impressionist).label(tl!("Impressionist")).show(ui);
+    Checkbox::new(aligned).label(tl!("Aligned")).tooltip(tl!("Use same offset for each stroke").to_owned()).show(ui);
+    Checkbox::new(impressionist).label(tl!("Impressionist")).tooltip(tl!("Render the pattern as paint dabs for an impressionist effect").to_owned()).show(ui);
     Divider::vertical().show(ui);
-    if patterns.is_empty() {
-        Text::new(tl!("No patterns")).shade(Shade::Faint).show(ui);
-    } else {
-        Field::new(tl!("Pattern")).side(SideLabel::new().scrub(true)).sizing(Sizing::Content).show(ui, |ui, _| {
-            Select::new(tl!("Pattern"), Bind::bound(&mut picked), &patterns).show(ui);
-        });
-    }
     let scale = number(tl!("Scale"), bind_tracked!(app.ui.tool_options => pattern_stamp_scale), 1.0..=1000.0).unit("%").show(ui).out_of_range;
     let angle = number(tl!("Pattern Angle"), bind_tracked!(app.ui.tool_options => pattern_stamp_angle), -180.0..=180.0).unit("°").show(ui).out_of_range;
     // Pressure for Size closes the bar (#12878).
     brush_toggle(ui, app, BrushToggle::PressureSize);
-    if !patterns.is_empty() && held.as_deref() != Some(picked.as_str()) {
-        let _ = app.run("pattern.presets.select", json!({"pattern": picked}));
+    // A pick chooses the pattern the next stroke paints; it is a tool option, so an active Pattern Fill layer keeps
+    // its own pattern (as the Paint Bucket's swatch, #12532).
+    if let Some(pattern) = picked {
+        let _ = app.run("pattern.presets.select", json!({"pattern": pattern, "applyToLayer": false}));
     }
     scale.or(angle)
 }
