@@ -82,7 +82,7 @@ fn recorded_batch_rename_retains_explicit_name_occurrences_and_list_order() {
 
 #[test]
 fn legacy_numeric_batch_rename_fails_in_an_action_and_still_works_as_a_direct_command() {
-    use crate::actions_cmds::{Action, ActionStep};
+    use crate::actions_cmds::{Action, ActionStep, ActionsExt};
 
     let mut s = session();
     let first = new_layer(&mut s, "Unrelated first");
