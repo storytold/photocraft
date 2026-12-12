@@ -1013,6 +1013,11 @@ pub(crate) fn command_params(command: &str, fields: &DialogFields) -> Value {
     if command == "layer.frame.convert" && map.get("name").and_then(Value::as_str) == Some("") {
         map.remove("name");
     }
+    // The Batch and Create Droplet forms' "Ungrouped Actions" entry (#13672) is no set: its actions run by their
+    // name alone.
+    if matches!(command, "file.automate.batch" | "file.automate.createDroplet") && map.get("set").and_then(Value::as_str) == Some("") {
+        map.remove("set");
+    }
     // The exports to files take the JPEG quality only for a JPEG (a quality would make a WebP lossy).
     if matches!(command, "file.export.layersToFiles" | "file.export.layerCompsToFiles") && map.get("format").and_then(Value::as_str) != Some("jpg") {
         map.remove("quality");
@@ -1380,11 +1385,12 @@ pub(crate) fn run_command(app: &mut PhotocraftApp, ctx: &egui::Context, command:
     if crate::actions::record_again::owns_dialog(app, dialog) {
         let key = &result.key;
         let params = with_exr_parts_source(app, key, command_params(key, &result.fields));
-        return crate::actions::record_again::confirm(app, dialog, key, params);
+        return crate::actions::record_again::confirm(app, dialog, key, crate::actions::playback_params(app, key, &result.fields, params));
     }
     // PLAN: `token_of`, `abandoned`, `resume`, `run_step_dialog` and `authorize_panel_preview` are assumed re-exported at `crate::actions` (panels-w32).
     let token = crate::actions::token_of(app, dialog);
     let params = with_exr_parts_source(app, command, command_params(command, &result.fields));
+    let params = crate::actions::playback_params(app, command, &result.fields, params);
     let captured = crate::dialogs::params::captured(app, command);
     if let Err(error) = crate::actions::authorize_panel_preview(app, dialog, command, &params) {
         app.filter_preview = None;
