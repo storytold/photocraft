@@ -77,6 +77,75 @@ fn last_request(files: &ScriptedFiles) -> PickRequest {
     files.requests().pop().expect("a request")
 }
 
+#[cfg(not(target_arch = "wasm32"))]
+fn retry_with_system_picker_pending(app: &mut PhotocraftApp) -> DialogId {
+    // Keep the scripted file service, but make the same in-app chooser available as on desktop.
+    app.services.file_panels.get_or_insert_with(|| craft::dialogs::service::FileService::new(craft::host::Wake::none()).1);
+    let ctx = app.ctx().clone();
+    assert!(menus::invoke(app, &ctx, "file.saveAs", json!({})).is_err(), "the repeated command must not start another Save As");
+    if !cfg!(target_os = "linux") {
+        // Run the same recovery flow on other hosts without enabling it in their desktop UI.
+        app.offer_file_dialog_recovery();
+    }
+    app.file_dialog.as_ref().unwrap().recovery.expect("a recovery prompt for the pending picker")
+}
+
+#[test]
+#[cfg(not(target_arch = "wasm32"))]
+fn hidden_system_picker_recovers_the_original_save_once() {
+    let (mut app, files, written) = app();
+    let ctx = app.ctx().clone();
+    let original_doc = app.active_doc_id().unwrap();
+    menus::invoke(&mut app, &ctx, "file.saveAs", json!({})).unwrap();
+    let original_request = last_request(&files);
+    let native = app.file_dialog.as_ref().unwrap().id;
+    app.run("file.new", json!({"width": 8, "height": 8})).unwrap();
+    let other_doc = app.active_doc_id().unwrap();
+    assert_ne!(original_doc, other_doc);
+
+    let dialog = retry_with_system_picker_pending(&mut app);
+    assert_eq!(retry_with_system_picker_pending(&mut app), dialog);
+    assert_eq!(files.requests().len(), 1);
+    assert!(app.framework.dialogs.confirm_by_id(&ctx, dialog));
+    app.poll_file_dialog();
+
+    assert_eq!(files.open(), 1);
+    assert_eq!(last_request(&files), original_request.fallback(true));
+    assert!(!files.answer_to(native, chose("/pics/stale.pcraft")));
+    assert!(written.borrow().is_empty());
+    answer(&files, chose("/pics/recovered.pcraft"));
+    app.poll_file_dialog();
+    app.poll_file_dialog();
+
+    assert!(!app.file_dialog_open());
+    assert_eq!(*written.borrow(), ["/pics/recovered.pcraft"]);
+    let documents = app.session.documents();
+    assert_eq!(documents.iter().find(|doc| doc.doc.id == original_doc).unwrap().path.as_deref(), Some("/pics/recovered.pcraft"));
+    assert!(documents.iter().find(|doc| doc.doc.id == other_doc).unwrap().path.is_none());
+}
+
+#[test]
+#[cfg(not(target_arch = "wasm32"))]
+fn hidden_system_picker_can_keep_waiting_and_accept_a_native_answer() {
+    let (mut app, files, written) = app();
+    let ctx = app.ctx().clone();
+    menus::invoke(&mut app, &ctx, "file.saveAs", json!({})).unwrap();
+    let dialog = retry_with_system_picker_pending(&mut app);
+    assert!(app.framework.dialogs.cancel_by_id(&ctx, dialog));
+    app.poll_file_dialog();
+    assert_eq!(files.open(), 1);
+    assert_eq!(files.requests().len(), 1);
+
+    let dialog = retry_with_system_picker_pending(&mut app);
+    assert!(app.framework.dialogs.confirm_by_id(&ctx, dialog));
+    answer(&files, chose("/pics/native.pcraft"));
+    app.poll_file_dialog();
+
+    assert!(!app.file_dialog_open());
+    assert_eq!(files.requests().len(), 1, "an answer already received wins over switching pickers");
+    assert_eq!(*written.borrow(), ["/pics/native.pcraft"]);
+}
+
 #[test]
 fn pdn_save_requests_a_native_copy_without_overwriting_the_source() {
     let (mut app, files, written) = app();
