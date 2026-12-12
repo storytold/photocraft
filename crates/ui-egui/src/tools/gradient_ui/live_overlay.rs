@@ -1,20 +1,71 @@
 //! The live gradient overlay: `GradientOverlay` over the selected Gradient Fill layer while the Gradient tool is in
 //! live mode. A drag of a handle, stop or midpoint proposes a fill for the picture of the same pass; its release (and
 //! a click that adds a stop, or a key) runs one `gradient.fill.set`, which names its gesture for the History state.
+//!
+//! The selected stop is shared with the Properties ramp ([`shared_selection`]): a click on the canvas selects the same
+//! stop there, and the other way round.
+
+use std::cell::RefCell;
 
 use craft::behavior::kurbo::Point;
 use craft::behavior::{EditEvent, Mixed};
 use craft::color_ui::gradient::{StopRows, StopRules};
+use craft::color_ui::ui::gradient::{GradientStops, StopRef, StopRow};
 use craft::draw::ui::gradient::{GradientLine, GradientOverlay, GradientStyle as OverlayStyle, LineGradient, LinePart};
 use craft::ui::contract::{Bind, Show as _};
 use egui::{Rect, Ui};
-use photocraft_doc::{Fill, GradientStyle, Layer, LayerContent, LayerId};
+use photocraft_doc::{DocId, Fill, GradientStyle, Layer, LayerContent, LayerId};
 use photocraft_engine::gradient_fill_cmds as cmds;
 use serde_json::{Value, json};
 
 use super::{active_gradient, edit_canvas_stop_color, edited_fill, live_mode, stops};
 use crate::PhotocraftApp;
 use crate::state::Tool;
+
+thread_local! {
+    // The stop the canvas overlay and the Properties ramp share for the active Gradient Fill layer.
+    static SHARED_SELECTION: RefCell<(Option<LayerId>, Option<StopRef>)> = const { RefCell::new((None, None)) };
+    // The document that slot belongs to: layer ids repeat across open documents.
+    static SHARED_DOCUMENT: RefCell<Option<DocId>> = const { RefCell::new(None) };
+}
+
+/// Names the document the shared selection is read for: another document drops the slot.
+pub(super) fn bind_document(document: Option<DocId>) {
+    SHARED_DOCUMENT.with(|cell| {
+        let mut bound = cell.borrow_mut();
+        if *bound != document {
+            *bound = document;
+            SHARED_SELECTION.with(|slot| *slot.borrow_mut() = (None, None));
+        }
+    });
+}
+
+/// The stop selected for `layer` on the canvas and in Properties, if any.
+pub(super) fn shared_selection(layer: LayerId) -> Option<StopRef> {
+    SHARED_SELECTION.with(|cell| {
+        let (id, sel) = *cell.borrow();
+        (id == Some(layer)).then_some(sel).flatten()
+    })
+}
+
+/// The shared stop for `layer` as long as it is still one of `stops`: undo, redo or another edit of the fill can
+/// remove the stop the index named, and the editors would then show or edit nothing, or a stop that took its place.
+pub(super) fn held_selection(layer: LayerId, stops: &GradientStops) -> Option<StopRef> {
+    let colours = stops.color.len();
+    // An empty opacity row is drawn as its two end stops.
+    let opacities = stops.opacity.len().max(2);
+    shared_selection(layer).filter(|sel| match *sel {
+        StopRef::Color(i) => i < colours,
+        StopRef::Opacity(i) => i < opacities,
+        StopRef::Midpoint(row, i) => i + 1 < if row == StopRow::Opacity { opacities } else { colours },
+        _ => true,
+    })
+}
+
+/// Keeps `selection` as the stop shared for `layer` (or none).
+pub(super) fn set_shared_selection(layer: LayerId, selection: Option<StopRef>) {
+    SHARED_SELECTION.with(|cell| *cell.borrow_mut() = (Some(layer), selection));
+}
 
 /// The overlay's style for a document fill style: Radial and Angle share the circle the overlay draws.
 fn style_of(style: GradientStyle) -> OverlayStyle {
@@ -113,16 +164,20 @@ pub(crate) fn show(app: &mut PhotocraftApp, ui: &mut Ui, at: Rect) -> Option<(La
     let Fill::Gradient { style, reverse, .. } = &fill else { return None };
     let value = LineGradient::new(GradientLine::new(point(start), point(end)), stops::of_fill(&fill));
     let sampler = stops::sampler(app.session.tools.foreground, app.session.tools.background);
+    bind_document(app.session.active().map(|s| s.doc.id));
+    let mut selection = held_selection(layer.id, &value.stops);
     let mut overlay = GradientOverlay::new("Gradient", Bind::given(value.clone()))
         .style(style_of(*style))
         .midpoints(true)
         .rules(StopRules::new(StopRows::Split))
-        .sampler(&sampler);
+        .sampler(&sampler)
+        .shared_selection(Bind::bound(&mut selection));
     if *reverse {
         overlay = overlay.reverse();
     }
     let clicked = ui.input(|i| i.pointer.any_pressed() || i.pointer.any_released());
     let out = overlay.show_at(ui, at);
+    set_shared_selection(layer.id, selection);
     if let Some(requested) = &out.color_requested {
         edit_canvas_stop_color(app, layer.id, requested.index);
     }
@@ -149,3 +204,7 @@ pub(crate) fn show(app: &mut PhotocraftApp, ui: &mut Ui, at: Rect) -> Option<(La
         }
     }
 }
+
+#[cfg(test)]
+#[path = "canvas_shared_selection_tests.rs"]
+mod canvas_shared_selection_tests;
