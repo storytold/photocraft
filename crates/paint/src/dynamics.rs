@@ -1333,7 +1333,22 @@ impl DabGenerator {
             self.smoother.push(p, sm);
             return;
         };
-        self.timed |= curve.last.is_some_and(|q| p.time - q.time > 0.0 && (p.time - q.time).is_finite());
+        let timed = curve.last.is_some_and(|q| p.time - q.time > 0.0 && (p.time - q.time).is_finite());
+        if timed && !self.timed {
+            self.timed = true;
+            // Untimed points came first, so the curve ran on smoothed positions. Unless they are
+            // still the pointer's own (one point, or smoothing at 0), it draws what it holds as it
+            // is and starts again on the pointer's samples: passed through the smoother, its
+            // smoothed arc would be smoothed twice and turn back against the stroke.
+            let raw = match (curve.last, self.smoother.last_input) {
+                (Some(c), Some(i)) => c.x == i.x && c.y == i.y,
+                _ => true,
+            };
+            if !raw {
+                curve.finish(sm);
+                *curve = CornerCurve::new(curve.max_gap_ms);
+            }
+        }
         let mut cv = std::mem::take(&mut self.curve_buf);
         cv.clear();
         if self.timed {
@@ -1841,6 +1856,24 @@ mod corner_curve_tests {
             if wants {
                 assert!(g.wants_time(), "the brush still trails the held pointer, so catch-up goes on");
             }
+        }
+    }
+
+    #[test]
+    fn a_stroke_that_gains_timestamps_keeps_going_forward() {
+        // Untimed points first, then a timed one: the curve had run on smoothed positions, and
+        // passing its waiting arc through the smoother again turned the brush back from (63, 25)
+        // to (58, 14) while the pointer went on down.
+        let brush = BrushSettings { smoothing: Smoothing { amount: 0.5, ..Default::default() }, ..Default::default() };
+        let mut g = DabGenerator::new(&brush, 1.0);
+        let mut drawn = Vec::new();
+        for (x, y, time) in [(0.0, 0.0, 0.0), (100.0, 0.0, 0.0), (100.0, 100.0, 0.0), (100.0, 200.0, 16.0), (100.0, 300.0, 32.0)] {
+            g.smooth(StrokePoint { time, ..StrokePoint::new(x, y, 1.0) }, &mut drawn);
+        }
+        g.finish_smoothing(&mut drawn);
+        for w in drawn.windows(2) {
+            let (dx, dy) = (w[1].x - w[0].x, w[1].y - w[0].y);
+            assert!(dx > -0.5 && dy > -0.5, "the brush turns back from ({:.1}, {:.1}) to ({:.1}, {:.1})", w[0].x, w[0].y, w[1].x, w[1].y);
         }
     }
 }
