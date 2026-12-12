@@ -62,6 +62,10 @@ mod count_size_alert_tests;
 #[path = "../count_pixel_centre_tests.rs"]
 mod count_pixel_centre_tests;
 
+#[cfg(test)]
+#[path = "../note_options_edit_tests.rs"]
+mod note_options_edit_tests;
+
 /// The registry ids of the two panels the menu items toggle.
 pub(crate) const MEASUREMENT_LOG: &str = "measurementLog";
 pub(crate) const NOTES: &str = "notes";
@@ -93,10 +97,23 @@ pub struct AnalysisUi {
     /// A note was just made with a click: the panel's text field takes the keyboard when it next shows the note.
     #[serde(skip)]
     pub focus_note_text: bool,
-    /// Note tool options: author of new notes.
+    /// Note tool options as the bar shows them: the selected note's author while a note is selected, else the tool
+    /// default. New notes take it (#11790).
     pub note_author: String,
-    /// Note tool options: colour of new notes.
+    /// Note tool options as the bar shows them: the selected note's colour, else the tool default (#11790).
     pub note_color: [f32; 3],
+    /// The Note tool's own default author for new notes, which a selected note's never overwrites (#11790).
+    pub note_default_author: String,
+    /// The Note tool's own default colour for new notes, which a selected note's never overwrites (#11790).
+    pub note_default_color: [f32; 3],
+    /// The (document, note) whose author and colour the bar shows. When the active document or the selection has
+    /// moved on, the bar loads the note now selected (#11790).
+    #[serde(skip)]
+    pub note_shown: Option<(u64, usize)>,
+    /// The author and colour the shown note had when the bar last read them, so a change made elsewhere (undo, redo, a
+    /// recorded action) is noticed and shown (#11790).
+    #[serde(skip)]
+    pub note_loaded: Option<(String, [f32; 3])>,
     /// Ruler options bar: show values in the measurement scale's units.
     pub use_measurement_scale: bool,
     /// The Info panel and canvas hide sampler readouts and marks for this app session.
@@ -112,6 +129,10 @@ impl Default for AnalysisUi {
             focus_note_text: false,
             note_author: String::new(),
             note_color: photocraft_engine::notes_cmds::DEFAULT_NOTE_COLOR,
+            note_default_author: String::new(),
+            note_default_color: photocraft_engine::notes_cmds::DEFAULT_NOTE_COLOR,
+            note_shown: None,
+            note_loaded: None,
             use_measurement_scale: false,
             hide_color_samplers: false,
         }
@@ -305,13 +326,40 @@ pub(crate) fn create_note(app: &mut PhotocraftApp, x: f64, y: f64) -> Result<Val
     Ok(result)
 }
 
+/// The note selected in the Notes panel, if it still exists in the active document.
+pub(crate) fn selected_note(app: &PhotocraftApp) -> Option<usize> {
+    let n = app.session.active().map_or(0, |d| d.doc.notes.len());
+    app.ui.analysis.note_selected.filter(|&i| i < n)
+}
+
 /// Selecting note `i` shows its author and colour in the Note tool's options bar, as Photoshop
-/// does (#7940); a new note then takes them unless they are changed.
+/// does (#7940); a new note then takes them unless they are changed. The tool's defaults stay
+/// as they were (#11790).
 pub(crate) fn show_note_options(app: &mut PhotocraftApp, i: usize) {
     let Some(note) = app.session.active().and_then(|d| d.doc.notes.get(i)) else { return };
     let (author, color) = (note.author.clone(), note.color.to_rgb());
+    app.ui.analysis.note_loaded = Some((author.clone(), color));
     app.ui.analysis.note_author = author;
     app.ui.analysis.note_color = color;
+    app.ui.analysis.note_shown = app.session.active().map(|d| (d.doc.id.0, i));
+}
+
+/// Brings the bar up to date with note `i` when its author or colour changed since the bar read them (undo, redo, a
+/// recorded action). An Author that differs from the one the bar loaded is a draft being typed and stays; an unchanged
+/// one takes the note's author.
+pub(crate) fn refresh_note_options(app: &mut PhotocraftApp, i: usize) {
+    let Some(note) = app.session.active().and_then(|d| d.doc.notes.get(i)) else { return };
+    let committed = (note.author.clone(), note.color.to_rgb());
+    let a = &mut app.ui.analysis;
+    if a.note_loaded.as_ref() == Some(&committed) {
+        return;
+    }
+    let draft = a.note_loaded.as_ref().is_some_and(|(loaded, _)| *loaded != a.note_author);
+    a.note_color = committed.1;
+    if !draft {
+        a.note_author.clone_from(&committed.0);
+    }
+    a.note_loaded = Some(committed);
 }
 
 /// The Color Sampler point under document point `at` on the active document, by the hit test a click uses (the

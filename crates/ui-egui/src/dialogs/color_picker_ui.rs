@@ -521,9 +521,20 @@ fn commit(app: &mut PhotocraftApp, _id: DialogId, target: PickTarget, picked: &P
             crate::frame_tool::confirm_stroke_color(app, picked.color);
             Ok(json!({ "color": color }))
         }
-        // The Note tool's colour for new notes (#2144).
+        // The Note tool's colour (#2144): with a note selected it recolours that note, one "Note Color" step; with none it
+        // is the default for new notes (#11790).
         PickTarget::NoteColor => {
-            app.ui.analysis.note_color = picked.color.to_rgb_array();
+            let rgb = picked.color.to_rgb_array();
+            if let Some(i) = crate::analysis::selected_note(app) {
+                // OK on the colour the bar shows leaves the note's own (possibly finer) colour alone.
+                if hex(app.ui.analysis.note_color) == hex(rgb) {
+                    return Ok(json!({ "color": color }));
+                }
+                app.run("notes.set", json!({"index": i, "color": hex(rgb)}))?;
+            } else {
+                app.ui.analysis.note_default_color = rgb;
+            }
+            app.ui.analysis.note_color = rgb;
             Ok(json!({ "color": color }))
         }
         // The pasteboard menu's Select Custom Color…: the custom colour, and use it.
