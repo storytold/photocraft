@@ -246,6 +246,7 @@ pub(super) fn rules(ctx: &egui::Context) -> Vec<SettingRule> {
     tweak(&mut rules, "export.metadata", |r| r.shown_unless("export.quickExportFormat", "exr"));
     // The pause that bundles arrow-key nudges means nothing with Bundle Arrow-Key Nudges off.
     tweak(&mut rules, "tools.nudgeBundlePauseMs", |r| r.shown_when("tools.bundleNudges", "true"));
+    tweak(&mut rules, "tools.layerMaskDoubleClickAnswered", |r| r.hidden());
 
     tweak(&mut rules, RESET_WARNING_DIALOGS_ROW, |r| r.label("Reset All Warning Dialogs").custom_rows());
     rules.into_values().collect()

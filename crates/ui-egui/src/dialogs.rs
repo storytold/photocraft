@@ -622,6 +622,7 @@ pub(crate) const TAKERS: &[fn(&mut PhotocraftApp, &egui::Context)] = &[
     // First: a system colour dialog's answer confirms or cancels its picker, which the takers below then take.
     system_color_picker::pump,
     alerts::take,
+    crate::mask_thumbs_ui::take_double_click_answer,
     crate::file_open::take_open_alerts,
     discard_ui::take,
     open_prompt::take,
@@ -890,6 +891,10 @@ fn convert_blend_mode(key: &str, value: &mut Value) {
 /// ([`ENGINE_READ_SHARED`]) never replaces what the framework already remembers; a profile without one gets it from
 /// what the framework remembers ([`carry_forward_shared`]).
 pub(crate) fn move_memories(prefs: &mut Preferences, host: &Host) {
+    // Preserve answers saved by versions that used a dialog memory.
+    if let Some(answer) = prefs.dialogs.remove("layer.layerMask.doubleClick") {
+        prefs.tools.layer_mask_double_click_answered |= answer["skip"].as_bool() == Some(true);
+    }
     let keys: Vec<String> = prefs.dialogs.keys().cloned().collect();
     for key in keys {
         let Some(scope) = memory_destination(&key) else { continue };

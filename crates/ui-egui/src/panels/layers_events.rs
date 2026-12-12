@@ -481,9 +481,10 @@ fn activate(
                     if kind == MaskKind::Pixel || !ctx.input(|i| i.modifiers.is_none()) {
                         actions.push((if kind == MaskKind::Vector { "ui.vectorMaskTarget" } else { "ui.maskTarget" }.into(), json!(true)));
                     }
-                    match crate::mask_thumbs_ui::double_click_command(app, kind) {
-                        Some((cmd, val)) => actions.push((cmd.into(), val)),
-                        None => actions.push(("ui.properties".into(), json!(true))),
+                    if kind == MaskKind::Pixel {
+                        actions.push(("ui.pixelMaskDoubleClick".into(), json!(id.0)));
+                    } else {
+                        actions.push(("ui.properties".into(), json!(true)));
                     }
                     return;
                 }
@@ -837,6 +838,12 @@ pub(crate) fn run_actions(app: &mut PhotocraftApp, ctx: &egui::Context, actions:
             app.select_filter_mask_target(p.as_u64());
             continue;
         }
+        if id == "ui.pixelMaskDoubleClick" {
+            if let Some(layer) = p.as_u64() {
+                crate::mask_thumbs_ui::activate_pixel(app, ctx, LayerId(layer));
+            }
+            continue;
+        }
         // Double-clicking a mask thumbnail opens its settings: show Properties.
         if id == "ui.properties" {
             if let Err(e) = crate::panel_docking::show_panel(app, "properties", Some(true)) {
@@ -898,6 +905,10 @@ mod vector_mask_alt_click_tests;
 #[cfg(test)]
 #[path = "layers_mask_menu_tests.rs"]
 mod layers_mask_menu_tests;
+
+#[cfg(test)]
+#[path = "mask_dblclick_question_tests.rs"]
+mod mask_dblclick_question_tests;
 
 #[cfg(test)]
 #[path = "../layers_frame_content_click_tests.rs"]
