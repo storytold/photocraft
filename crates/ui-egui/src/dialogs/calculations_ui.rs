@@ -36,35 +36,41 @@ use crate::PhotocraftApp;
 pub(crate) const COMMAND: &str = "image.calculations";
 
 /// The rows of the Calculations form, in the reference application's order (#14526): a Source 1 group
-/// (Channel, Invert), a Source 2 group, then Blending, Opacity, Scale and Offset, and Result last.
-/// The Source and Layer dropdowns of the two groups come with #14520 and the Mask group with its own
-/// item; the section heads hold their places meanwhile, and no row here gains a control those items
-/// own. `channels` and `channel_default` are the Channel options of the source the form reads
-/// (#14521); `blends` are the form's Blending options, whose list is #14523's.
+/// (Channel, Invert), a Source 2 group, then Blending, Opacity, Scale and Offset, the Mask group and
+/// Result last. The Source and Layer dropdowns of the two groups come with #14520; the section heads
+/// hold their places meanwhile, and no row here gains a control that item owns. `channels` and
+/// `channel_default` are the Channel options of the source the form reads (#14521); `blending` is the
+/// form's Blending row (#14523) and `mask` its Mask group (#14528).
 ///
 /// Every row is one of the pinned framework's own row kinds, no drawn layout of the app's: Opacity is
 /// a `Range` row over 0..100 at whole numbers with a percent unit and a
 /// [`popup_slider`](Param::popup_slider), which is the reference's number field with the arrow that
 /// opens the slider; Scale and Offset are `Range` rows over the reference's bounds that show only
-/// while Blending names Add or Subtract. A change of Blending [`resets`](Param::resets) those two
-/// keys, so a value typed for Add never reaches OK under another mode; what every other Blending
-/// sends is the command's own defaults, Scale 1 and Offset 0.
-pub(crate) fn rows(channels: Vec<(String, Label)>, channel_default: &str, blends: Vec<(String, Label)>) -> Vec<Param> {
+/// while Blending names Add or Subtract. With any other Blending the form's derive step puts them back
+/// at the command's own defaults, Scale 1 and Offset 0, so a value typed for Add, or one kept from an
+/// earlier OK, never reaches OK under another mode.
+///
+/// Blending is remembered for every document; every other row comes back only on the document the
+/// last OK ran on (#14531), so they are left out of the dialog's own memory.
+pub(crate) fn rows(channels: Vec<(String, Label)>, channel_default: &str, blending: Param, mask: Vec<Param>) -> Vec<Param> {
     let channel = |key: &str| Param::new(key, tl!("Channel"), ParamKind::choice(channels.clone(), Some(channel_default.to_owned())));
     let percent =
         Param::new("opacity", tl!("Opacity"), ParamKind::range(0.0, 100.0, 100.0, SliderScale::Linear)).decimals(0).unit(UnitKind::Percent).popup_slider();
     let for_add_and_subtract = |row: Param| row.visible_when_in("blending", ["add", "subtract"]);
-    vec![
+    let mut rows = vec![
         Param::section(tl!("Source 1")),
-        channel("source1Channel"),
-        Param::new("source1Invert", tl!("Invert"), ParamKind::bool(false)),
+        channel("source1Channel").not_remembered(),
+        Param::new("source1Invert", tl!("Invert"), ParamKind::bool(false)).not_remembered(),
         Param::section(tl!("Source 2")),
-        channel("source2Channel"),
-        Param::new("source2Invert", tl!("Invert"), ParamKind::bool(false)),
-        Param::new("blending", tl!("Blending"), ParamKind::choice(blends, Some("multiply".to_owned()))).resets(["scale", "offset"]),
-        percent,
-        for_add_and_subtract(Param::new("scale", tl!("Scale"), ParamKind::range(1.0, 2.0, 1.0, SliderScale::Linear)).decimals(3)),
-        for_add_and_subtract(Param::new("offset", tl!("Offset"), ParamKind::range(-255.0, 255.0, 0.0, SliderScale::Linear)).decimals(0)),
+        channel("source2Channel").not_remembered(),
+        Param::new("source2Invert", tl!("Invert"), ParamKind::bool(false)).not_remembered(),
+        blending,
+        percent.not_remembered(),
+        for_add_and_subtract(Param::new("scale", tl!("Scale"), ParamKind::range(1.0, 2.0, 1.0, SliderScale::Linear)).decimals(3)).not_remembered(),
+        for_add_and_subtract(Param::new("offset", tl!("Offset"), ParamKind::range(-255.0, 255.0, 0.0, SliderScale::Linear)).decimals(0)).not_remembered(),
+    ];
+    rows.extend(mask.into_iter().map(Param::not_remembered));
+    rows.push(
         Param::new(
             "result",
             tl!("Result"),
@@ -75,8 +81,10 @@ pub(crate) fn rows(channels: Vec<(String, Label)>, channel_default: &str, blends
                     .collect(),
                 Some("newChannel".to_owned()),
             ),
-        ),
-    ]
+        )
+        .not_remembered(),
+    );
+    rows
 }
 
 /// The command and parameters the open Calculations form's canvas preview runs: the form's own

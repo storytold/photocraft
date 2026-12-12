@@ -817,7 +817,12 @@ pub(super) fn merge_target(app: &PhotocraftApp) -> Option<(&'static str, Value, 
     if matches!(app.ui.tool, Tool::PathSelection | Tool::DirectSelection) {
         let anchored = crate::path_components::selected(app).filter(|_| app.ui.tool == Tool::DirectSelection).map(|(r, p, _)| (r, p));
         let (r, p) = anchored.or_else(|| crate::direct_select::active_paths(app).into_iter().next())?;
-        return Some(("path.mergeShapeComponents", r.params(app), p.components().len()));
+        let mut params = r.params(app);
+        // Path Selection's merge is the reference's "Combine Path Components" step (#13290).
+        if app.ui.tool == Tool::PathSelection {
+            params["stepName"] = json!("Combine Path Components");
+        }
+        return Some(("path.mergeShapeComponents", params, p.components().len()));
     }
     let st = app.session.active()?;
     if tool_in_shape_mode(app) {
@@ -968,7 +973,7 @@ fn commit_path_named(app: &mut PhotocraftApp, pen: &PenPath, closed: bool, freef
 /// the draft's `owner` captured when drawing began, then put the current ones back (the Paths
 /// panel selection stays as `f` left it).
 fn as_owner<R>(app: &mut PhotocraftApp, owner: &PenOwner, f: impl FnOnce(&mut PhotocraftApp) -> R) -> R {
-    let options = std::mem::replace(&mut app.ui.tool_options, owner.options.clone());
+    let options = std::mem::replace(&mut *app.ui.tool_options, owner.options.clone());
     let vector_mask = std::mem::replace(&mut app.ui.vector_mask_target, owner.vector_mask);
     app.ui.selected_path = match &owner.target {
         super::PenTarget::Path { name, append } => append.then(|| name.clone()),
@@ -991,7 +996,7 @@ fn as_owner<R>(app: &mut PhotocraftApp, owner: &PenOwner, f: impl FnOnce(&mut Ph
     }
     app.session.tools.foreground = foreground;
     app.session.tools.background = background;
-    app.ui.tool_options = options;
+    *app.ui.tool_options = options;
     app.ui.vector_mask_target = vector_mask;
     result
 }
