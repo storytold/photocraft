@@ -199,3 +199,19 @@ fn old_settings_keep_their_pair_as_the_standard_slot_and_the_new_slots_are_valid
     assert!(session.execute("prefs.set", json!({"values": {"interface.artboardsCanvasCustomColor": "nope"}})).is_err(), "a custom colour must be #rrggbb");
     assert!(session.execute("prefs.set", json!({"values": {"interface.artboardsCanvasCustomColor": "#102030"}})).is_ok());
 }
+
+/// Space+F steps the colour of the slot the pasteboard menu writes, not the Standard one (a sibling path of the menu).
+#[test]
+fn space_f_steps_only_the_current_slots_colour() {
+    let mut h = harness(app(ScreenMode::FullScreen));
+    let before = slots(&h);
+    crate::canvas_tool_menu::cycle_canvas_color(h.state_mut(), false).unwrap();
+    let after = slots(&h);
+    for (i, s) in SLOTS.iter().enumerate() {
+        if *s == PasteboardSlot::FullScreen {
+            assert_ne!(after[i].0, before[i].0, "Space+F changes the Full Screen slot");
+        } else {
+            assert_eq!(after[i], before[i], "Space+F leaves the {s:?} slot alone");
+        }
+    }
+}

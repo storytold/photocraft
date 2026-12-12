@@ -665,14 +665,16 @@ pub(crate) fn run_canvas_color(app: &mut PhotocraftApp, _ctx: &Context, command:
     true
 }
 
-/// The next pasteboard colour, round and round (`backward`: the previous). Saved like a choice in the pasteboard menu
-/// (`interface.canvasColor`).
+/// The next pasteboard colour, round and round (`backward`: the previous). Saved like a choice in the pasteboard menu,
+/// in the active document's slot (the screen mode's, or Artboards, #16879).
 pub fn cycle_canvas_color(app: &mut PhotocraftApp, backward: bool) -> Result<(), String> {
+    let slot = crate::prefs_ui::active_pasteboard_slot(app);
     let n = CANVAS_COLORS.len();
-    let at = CANVAS_COLORS.iter().position(|c| *c == app.session.prefs().interface.canvas_color).unwrap_or(0);
+    let current = app.session.prefs().interface.pasteboard(slot).0;
+    let at = CANVAS_COLORS.iter().position(|c| *c == current).unwrap_or(0);
     let next = if backward { (at + n - 1) % n } else { (at + 1) % n };
     let name = CANVAS_COLORS.get(next).map_or("default", |c| c.name());
-    app.run("prefs.set", json!({"values": {"interface.canvasColor": name}})).map(|_| ())
+    app.run("prefs.set", json!({"values": {slot.color_key(): name}})).map(|_| ())
 }
 
 /// The Zoom tool's context menu: the fixed zooms of the View menu, then the zoom steps last, in
