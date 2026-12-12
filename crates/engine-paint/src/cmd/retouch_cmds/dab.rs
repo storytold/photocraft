@@ -717,8 +717,7 @@ fn painted_target(fmt: &PixelFormat, mode: BlendMode, px: &[f32], s: &[f32]) -> 
     let mut t = [0.0f32; 8];
     let n = s.len().min(t.len());
     t[..n].copy_from_slice(&s[..n]);
-    // The Mode was measured in 8-bit RGB (#12943); other colour models and depths sharpen as Normal.
-    if mode == BlendMode::Normal || fmt.mode != ColorMode::Rgb || fmt.sample != SampleType::U8 {
+    if mode == BlendMode::Normal {
         return t;
     }
     let (d, src) = (to_rgba(fmt, px), to_rgba(fmt, s));

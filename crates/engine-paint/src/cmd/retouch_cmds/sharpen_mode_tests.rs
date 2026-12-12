@@ -2,11 +2,10 @@
 //! Color, Luminosity) and combines the sharpened value with the pixel under it the way a paint
 //! colour would be.
 //!
-//! Every check here is relative: per-channel order against the same stroke in Normal, against the
-//! pixel the stroke started from, and the identity a neutral step has under the component modes. The
-//! reference application's measured pixel values are deliberately not in this file: a number read
-//! off another app's output needs its own decision (standards/clean-room.md, "Observing a
-//! proprietary app", point 3), so the exact rows stay a follow-up on #12943.
+//! The issue's measured click (8-bit RGB, one 40 px hard click at Strength 100 %, Protect Detail
+//! off) is pinned row by row; the cases it did not measure (other colour modes and depths, drags,
+//! Protect Detail on) keep today's sharpening and apply the chosen Mode, checked by per-channel order
+//! against the same stroke in Normal and against the pixel the stroke started from.
 
 use serde_json::json;
 
@@ -223,13 +222,63 @@ fn the_component_modes_take_that_component_from_the_sharpened_value() {
     assert_ne!(image(&sharpened(8, "rgb", RED, BLUE, Some("hue"))), image(&normal), "Hue is not Normal");
 }
 
+/// The reference application's pixels at x 398-401 (`XS`) after the issue's click on its grey step
+/// and red|blue edge (#12943), one row per Mode.
 #[test]
-fn unmeasured_colour_modes_and_depths_keep_todays_sharpen() {
-    for (depth, colour) in [(16, "rgb"), (32, "rgb"), (8, "gray"), (8, "cmyk"), (8, "lab"), (16, "lab")] {
-        let plain = image(&sharpened(depth, colour, RED, BLUE, None));
-        assert_ne!(plain, image(&two_tone(depth, colour, RED, BLUE)), "{depth}-bit {colour}: sharpened");
-        for mode in ["darken", "hue", "luminosity"] {
-            assert_eq!(image(&sharpened(depth, colour, RED, BLUE, Some(mode))), plain, "{depth}-bit {colour} {mode}: today's sharpening");
+fn one_click_matches_the_measured_rows() {
+    const GREY: [(&str, [i32; 4]); 7] = [
+        ("normal", [96, 84, 172, 160]),
+        ("darken", [96, 84, 160, 160]),
+        ("lighten", [96, 96, 172, 160]),
+        ("hue", [96, 96, 160, 160]),
+        ("saturation", [96, 96, 160, 160]),
+        ("color", [96, 96, 160, 160]),
+        ("luminosity", [96, 84, 172, 160]),
+    ];
+    const RED_BLUE: [(&str, [[i32; 3]; 4]); 7] = [
+        ("normal", [[200, 40, 40], [230, 40, 10], [10, 40, 230], [40, 40, 200]]),
+        ("darken", [[200, 40, 40], [200, 40, 10], [10, 40, 200], [40, 40, 200]]),
+        ("lighten", [[200, 40, 40], [230, 40, 40], [40, 40, 230], [40, 40, 200]]),
+        ("hue", [[200, 40, 40], [187, 49, 27], [27, 49, 187], [40, 40, 200]]),
+        ("saturation", [[200, 40, 40], [242, 22, 22], [34, 34, 254], [40, 40, 200]]),
+        ("color", [[200, 40, 40], [224, 34, 4], [16, 46, 236], [40, 40, 200]]),
+        ("luminosity", [[200, 40, 40], [206, 46, 46], [34, 34, 194], [40, 40, 200]]),
+    ];
+    for (mode, want) in GREY {
+        let s = sharpened(8, "rgb", GREY_LOW, GREY_HIGH, Some(mode));
+        let got = XS.map(|x| rgb(&s, x, Y));
+        assert!(got.iter().zip(want).all(|(g, w)| near(*g, [w; 3], 1)), "{mode} on the grey step: {got:?}, measured {want:?}");
+    }
+    for (mode, want) in RED_BLUE {
+        let s = sharpened(8, "rgb", RED, BLUE, Some(mode));
+        let got = XS.map(|x| rgb(&s, x, Y));
+        assert!(got.iter().zip(want).all(|(g, w)| near(*g, w, 1)), "{mode} on the red|blue edge: {got:?}, measured {want:?}");
+    }
+}
+
+#[test]
+fn the_mode_applies_in_every_colour_mode_and_depth() {
+    // Not measured beyond 8-bit RGB: those documents keep today's sharpening and apply the chosen
+    // Mode, as the Blur tool's Mode does (#12642). The colour round trip allows 2 levels.
+    for (depth, colour) in [(16, "rgb"), (32, "rgb"), (8, "gray"), (16, "gray"), (8, "cmyk"), (8, "lab"), (16, "lab")] {
+        let before = image(&two_tone(depth, colour, RED, BLUE));
+        let normal = image(&sharpened(depth, colour, RED, BLUE, None));
+        assert_ne!(normal, before, "{depth}-bit {colour}: sharpened");
+        assert_eq!(image(&sharpened(depth, colour, RED, BLUE, Some("normal"))), normal, "{depth}-bit {colour}: Normal is today's stroke");
+        let darken = image(&sharpened(depth, colour, RED, BLUE, Some("darken")));
+        let lighten = image(&sharpened(depth, colour, RED, BLUE, Some("lighten")));
+        assert_ne!(darken, normal, "{depth}-bit {colour}: Darken applies");
+        assert_ne!(lighten, normal, "{depth}-bit {colour}: Lighten applies");
+        for ((d, l), o) in darken.iter().zip(&lighten).zip(&before) {
+            assert!(darker_or_equal(*d, o.map(|v| v + 2)), "{depth}-bit {colour}: Darken lightens {o:?} to {d:?}");
+            assert!(lighter_or_equal(*l, o.map(|v| v - 2)), "{depth}-bit {colour}: Lighten darkens {o:?} to {l:?}");
+        }
+    }
+    // A Grayscale pixel has no hue or saturation, so those Modes leave it as it was.
+    for depth in [8, 16] {
+        let before = image(&two_tone(depth, "gray", GREY_LOW, GREY_HIGH));
+        for mode in ["hue", "saturation", "color"] {
+            assert_eq!(image(&sharpened(depth, "gray", GREY_LOW, GREY_HIGH, Some(mode))), before, "{depth}-bit gray {mode}");
         }
     }
 }
