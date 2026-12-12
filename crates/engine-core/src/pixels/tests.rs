@@ -332,7 +332,7 @@ fn mixing_through_a_selection_matches_sampling_it_per_pixel() {
                 let m = photocraft_raster::from_rgba_into(&fmt, mixed, &mut enc);
                 expected.extend_from_slice(&enc[..m]);
             }
-            assert_eq!(mix_through_selection(&fmt, r, &orig, &edited, Some(&sel)), expected, "{sel_fmt:?} over {fmt:?}");
+            assert_eq!(mix_through_selection(&fmt, r, &orig, &edited, Some(&sel), None), expected, "{sel_fmt:?} over {fmt:?}");
         }
     }
     // Without a selection the edit is taken whole; an empty rectangle mixes nothing.
@@ -340,8 +340,8 @@ fn mixing_through_a_selection_matches_sampling_it_per_pixel() {
     let fmt = PixelFormat::RGBA8;
     let mut enc = [0.0f32; 8];
     let m = photocraft_raster::from_rgba_into(&fmt, px[0], &mut enc);
-    assert_eq!(mix_through_selection(&fmt, Rect::new(0, 0, 1, 1), &[[0.0; 4]], &px, None), enc[..m].to_vec());
-    assert!(mix_through_selection(&fmt, Rect::EMPTY, &[], &[], None).is_empty());
+    assert_eq!(mix_through_selection(&fmt, Rect::new(0, 0, 1, 1), &[[0.0; 4]], &px, None, None), enc[..m].to_vec());
+    assert!(mix_through_selection(&fmt, Rect::EMPTY, &[], &[], None, None).is_empty());
 }
 
 /// One `fmt` pixel holding `ch`, after `adj` through an optional `k`-strength selection.
@@ -554,7 +554,7 @@ fn a_selection_with_a_nonzero_default_over_distant_blocks_visits_only_stored_til
 fn full_coverage_keeps_the_edit_over_huge_hdr_values() {
     let fmt = PixelFormat::RGBA32F;
     for (o, a) in [(1.0e8_f32, 0.5_f32), (1.0e6, 0.1), (-1.0e6, 0.9)] {
-        let out = mix_through_selection(&fmt, Rect::new(0, 0, 1, 1), &[[o, o, o, 1.0]], &[[a, a, a, 1.0]], None);
+        let out = mix_through_selection(&fmt, Rect::new(0, 0, 1, 1), &[[o, o, o, 1.0]], &[[a, a, a, 1.0]], None, None);
         assert_eq!(out[..3], [a, a, a], "{a} over {o}");
     }
 }
@@ -583,4 +583,165 @@ fn remap_surface_of_distant_tiles_does_not_densify_the_gap() {
     let out = remap_surface(&s, |x, y| (-x - 1, y));
     assert_eq!(out.pixel(499_999, 3), from_rgba(&fmt, a));
     assert_eq!(out.pixel(-500_001, 9), from_rgba(&fmt, b));
+}
+
+/// A layer whose untouched pixels read as an opaque colour (an Affinity Background, a KRA layer)
+/// is adjusted everywhere: the default pixel changes too, and an adjustment through a selection
+/// reaches the selected default pixels outside the stored ones.
+#[test]
+fn an_opaque_default_is_adjusted_too() {
+    let white = Surface::with_default(PixelFormat::RGBA8, &[1.0, 1.0, 1.0, 1.0]);
+    let mut s = white.clone();
+    adjust_surface(&mut s, &Adjustment::Invert, None, ColorMode::Rgb).unwrap();
+    assert_eq!(s.rgba(5, 5), [0.0, 0.0, 0.0, 1.0], "no stored pixels");
+    assert_eq!(s.rgba(-9000, 70_000), [0.0, 0.0, 0.0, 1.0], "far away");
+
+    // A stroke: the pixels around it are inverted too, not only its bounds.
+    let mut s = white.clone();
+    s.fill_rect(Rect::new(300, 300, 310, 310), &[1.0, 0.0, 0.0, 1.0]);
+    adjust_surface(&mut s, &Adjustment::Invert, None, ColorMode::Rgb).unwrap();
+    assert_eq!(s.rgba(305, 305), [0.0, 1.0, 1.0, 1.0]);
+    assert_eq!(s.rgba(311, 305), [0.0, 0.0, 0.0, 1.0], "beside the stroke, in its tile");
+    assert_eq!(s.rgba(5, 5), [0.0, 0.0, 0.0, 1.0], "outside its tile");
+
+    // Through a selection: only the selected pixels change.
+    let mut s = white.clone();
+    let mut sel = Surface::new(PixelFormat::GRAY8);
+    sel.fill_rect(Rect::new(1000, 1000, 1010, 1010), &[1.0]);
+    adjust_surface(&mut s, &Adjustment::Invert, Some(&sel), ColorMode::Rgb).unwrap();
+    assert_eq!(s.rgba(1005, 1005), [0.0, 0.0, 0.0, 1.0], "selected");
+    assert_eq!(s.rgba(5, 5), [1.0, 1.0, 1.0, 1.0], "not selected");
+}
+
+/// Through a selection that leaves the default unselected, an opaque default keeps its stored
+/// values, even a colour the trip through RGB can't hold (this Lab one is far outside sRGB): only
+/// the selected pixels change.
+#[test]
+fn an_unselected_opaque_default_keeps_its_stored_values() {
+    let lab8 = PixelFormat::new(ColorMode::Lab, SampleType::U8, true);
+    let mut s = Surface::with_default(lab8, &[128.0 / 255.0, 1.0, 1.0, 1.0]);
+    let before = s.pixel(-5000, 5000);
+    let mut sel = Surface::new(PixelFormat::GRAY8);
+    sel.fill_rect(Rect::new(1000, 1000, 1010, 1010), &[1.0]);
+    let brighter = Adjustment::Exposure { exposure: 1.0, offset: 0.0, gamma: 1.0 };
+    adjust_surface(&mut s, &brighter, Some(&sel), ColorMode::Lab).unwrap();
+    assert_eq!(s.pixel(-5000, 5000), before, "not selected");
+    assert_eq!(s.pixel(5, 5), before, "not selected, near the selection's tiles");
+    assert_ne!(s.pixel(1005, 1005), before, "selected");
+}
+
+/// Selected islands far apart on an opaque default: only their tiles are adjusted, so the rect
+/// between them neither counts against the tile budget nor stays behind as tiles of the default.
+#[test]
+fn distant_selected_islands_on_an_opaque_default_take_only_their_tiles() {
+    let grey = PixelFormat::new(ColorMode::Rgb, SampleType::F32, true);
+    let mut s = Surface::with_default(grey, &[0.25, 0.25, 0.25, 1.0]);
+    s.fill_rect(Rect::new(0, 0, 4, 4), &[1.0, 0.0, 0.0, 1.0]);
+    let mut sel = Surface::new(PixelFormat::GRAY8);
+    sel.fill_rect(Rect::new(0, 0, 10, 10), &[1.0]);
+    sel.fill_rect(Rect::new(20_000, 20_000, 20_010, 20_010), &[1.0]);
+    adjust_surface(&mut s, &Adjustment::Invert, Some(&sel), ColorMode::Rgb).unwrap();
+    assert_eq!(s.rgba(1, 1), [0.0, 1.0, 1.0, 1.0], "the stroke, selected");
+    assert_eq!(s.rgba(20_005, 20_005), [0.75, 0.75, 0.75, 1.0], "the far island");
+
+    let mut s = Surface::with_default(PixelFormat::RGBA8, &[1.0, 1.0, 1.0, 1.0]);
+    let mut sel = Surface::new(PixelFormat::GRAY8);
+    sel.fill_rect(Rect::new(0, 0, 10, 10), &[1.0]);
+    sel.fill_rect(Rect::new(8000, 8000, 8010, 8010), &[1.0]);
+    adjust_surface(&mut s, &Adjustment::Invert, Some(&sel), ColorMode::Rgb).unwrap();
+    assert_eq!(s.rgba(8005, 8005), [0.0, 0.0, 0.0, 1.0], "selected");
+    assert_eq!(s.rgba(4000, 4000), [1.0, 1.0, 1.0, 1.0], "between the islands");
+    assert_eq!(s.tiles().count(), 2, "only the islands' tiles are stored");
+}
+
+/// A dithered Gradient Map depends on where a pixel is, so no single default pixel holds its
+/// result: the default keeps its values, and the stored pixels are mapped where they are.
+#[test]
+fn a_dithered_adjustment_leaves_an_opaque_default_as_it_is() {
+    let fmt = PixelFormat::new(ColorMode::Rgb, SampleType::F32, true);
+    let mut s = Surface::with_default(fmt, &[1.0, 1.0, 1.0, 1.0]);
+    s.fill_rect(Rect::new(300, 300, 310, 310), &[1.0, 0.0, 0.0, 1.0]);
+    let map = Adjustment::GradientMap { stops: vec![(0.0, [0.5; 3]), (1.0, [0.5; 3])], reverse: false, dither: true, source: None };
+    adjust_surface(&mut s, &map, None, ColorMode::Rgb).unwrap();
+    assert_eq!(s.default_pixel(), vec![1.0, 1.0, 1.0, 1.0], "the default is not dithered at one place for all");
+    assert_ne!(s.rgba(305, 305), [1.0, 0.0, 0.0, 1.0], "the stroke is mapped");
+}
+
+/// A stored tile that holds only the default, beside a selection that is selected everywhere but
+/// a hole: it reads as the new default like every other unstored pixel.
+#[test]
+fn a_stored_tile_of_the_old_default_takes_the_new_one() {
+    let white = [1.0, 1.0, 1.0, 1.0];
+    let mut s = Surface::with_default(PixelFormat::RGBA8, &white);
+    s.fill_rect(Rect::new(0, 0, 4, 4), &[1.0, 0.0, 0.0, 1.0]);
+    s.fill_rect(Rect::new(1000, 1000, 1010, 1010), &white);
+    let mut sel = Surface::with_default(PixelFormat::GRAY8, &[1.0]);
+    sel.fill_rect(Rect::new(2000, 2000, 2010, 2010), &[0.0]);
+    adjust_surface(&mut s, &Adjustment::Invert, Some(&sel), ColorMode::Rgb).unwrap();
+    assert_eq!(s.rgba(1005, 1005), [0.0, 0.0, 0.0, 1.0], "the stored default tile is inverted too");
+    assert_eq!(s.rgba(2005, 2005), [1.0, 1.0, 1.0, 1.0], "the hole");
+    assert_eq!(s.rgba(1, 1), [0.0, 1.0, 1.0, 1.0], "the stroke");
+}
+
+/// Select All on a sparse opaque layer, with an adjustment that leaves the default as it is: the
+/// selected tiles beyond the layer's pixels change nothing, so none of them is stored.
+#[test]
+fn select_all_under_an_adjustment_that_keeps_the_default_stores_no_default_tiles() {
+    let mut s = Surface::with_default(PixelFormat::RGBA8, &[1.0, 1.0, 1.0, 1.0]);
+    s.fill_rect(Rect::new(0, 0, 4, 4), &[0.25, 0.25, 0.25, 1.0]);
+    let mut sel = Surface::new(PixelFormat::GRAY8);
+    sel.fill_rect(Rect::new(0, 0, 2000, 2000), &[1.0]);
+    let brighter = Adjustment::Exposure { exposure: 1.0, offset: 0.0, gamma: 1.0 };
+    adjust_surface(&mut s, &brighter, Some(&sel), ColorMode::Rgb).unwrap();
+    assert_ne!(s.rgba(1, 1), [0.25, 0.25, 0.25, 1.0], "the stroke is brighter");
+    assert_eq!(s.rgba(1500, 1500), [1.0, 1.0, 1.0, 1.0], "white stays white");
+    assert_eq!(s.tiles().count(), 1, "only the stroke's tile is stored");
+}
+
+/// A dithered adjustment through a selection whose default is selected (Select › Inverse) leaves
+/// the default as it is everywhere, not in square pieces around the selection's holes.
+#[test]
+fn a_dithered_adjustment_through_a_selected_default_changes_no_piece_of_it() {
+    let fmt = PixelFormat::new(ColorMode::Rgb, SampleType::F32, true);
+    let mut s = Surface::with_default(fmt, &[1.0, 1.0, 1.0, 1.0]);
+    s.fill_rect(Rect::new(0, 0, 4, 4), &[1.0, 0.0, 0.0, 1.0]);
+    let mut sel = Surface::with_default(PixelFormat::GRAY8, &[1.0]);
+    sel.fill_rect(Rect::new(2000, 2000, 2010, 2010), &[0.0]);
+    let map = Adjustment::GradientMap { stops: vec![(0.0, [0.5; 3]), (1.0, [0.5; 3])], reverse: false, dither: true, source: None };
+    adjust_surface(&mut s, &map, Some(&sel), ColorMode::Rgb).unwrap();
+    assert_eq!(s.rgba(100, 100), [1.0, 1.0, 1.0, 1.0], "the default beside the stroke");
+    assert_eq!(s.rgba(1900, 1900), [1.0, 1.0, 1.0, 1.0], "the default beside the hole");
+    assert_ne!(s.rgba(1, 1), [1.0, 0.0, 0.0, 1.0], "the stroke is mapped");
+}
+
+/// Unselected pixels in the tiles an adjustment visits keep their stored values bit for bit, even
+/// a Lab colour far outside sRGB that the trip through RGB would change.
+#[test]
+fn unselected_pixels_beside_the_selection_keep_their_stored_values() {
+    let lab8 = PixelFormat::new(ColorMode::Lab, SampleType::U8, true);
+    let mut s = Surface::with_default(lab8, &[128.0 / 255.0, 1.0, 1.0, 1.0]);
+    let before = s.pixel(-5000, 5000);
+    let mut sel = Surface::new(PixelFormat::GRAY8);
+    sel.fill_rect(Rect::new(1000, 1000, 1010, 1010), &[1.0]);
+    sel.fill_rect(Rect::new(5000, 5000, 5010, 5010), &[1.0]);
+    let brighter = Adjustment::Exposure { exposure: 1.0, offset: 0.0, gamma: 1.0 };
+    adjust_surface(&mut s, &brighter, Some(&sel), ColorMode::Lab).unwrap();
+    assert_ne!(s.pixel(1005, 1005), before, "selected");
+    assert_eq!(s.pixel(1020, 1020), before, "not selected, in a selected tile");
+    assert_eq!(s.pixel(4900, 4900), before, "not selected, in the other selected tile");
+}
+
+/// A selection whose default is selected only faintly (a luminosity selection): an adjustment
+/// too small to change the default at that weight still changes the fully selected pixels the
+/// selection stores beyond the layer's.
+#[test]
+fn a_faint_selected_default_still_adjusts_the_selection_s_own_tiles() {
+    let mut s = Surface::with_default(PixelFormat::RGBA8, &[0.5, 0.5, 0.5, 1.0]);
+    let before = s.rgba(5005, 5005);
+    let mut sel = Surface::with_default(PixelFormat::GRAY8, &[1.0 / 255.0]);
+    sel.fill_rect(Rect::new(5000, 5000, 5010, 5010), &[1.0]);
+    let brighter = Adjustment::Exposure { exposure: 1.0, offset: 0.0, gamma: 1.0 };
+    adjust_surface(&mut s, &brighter, Some(&sel), ColorMode::Rgb).unwrap();
+    assert_eq!(s.default_pixel(), Surface::with_default(PixelFormat::RGBA8, &[0.5, 0.5, 0.5, 1.0]).default_pixel(), "the default rounds to itself");
+    assert_ne!(s.rgba(5005, 5005), before, "the fully selected pixels are brighter");
 }

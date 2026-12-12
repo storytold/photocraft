@@ -98,22 +98,72 @@ pub(crate) fn check_adjustment_tile_budget(area: Rect, stored: usize, format: &p
 /// than four full-layer copies, and the result is the same as one pass over the whole region.
 pub fn adjust_surface(s: &mut Surface, adj: &Adjustment, selection: Option<&Surface>, mode: photocraft_color::ColorMode) -> Result<(), String> {
     use rayon::prelude::*;
-    let r = s.content_bounds();
+    let fmt = s.format();
+    let transparent = fmt.alpha && s.default_pixel().last().is_some_and(|a| *a <= 0.0);
+    let mut r = s.content_bounds();
+    // An opaque default (an imported Background, a KRA layer) is a pixel too: the selected
+    // pixels the selection stores are adjusted as well as the layer's, and the default takes the
+    // adjustment through the selection's default, as `adjust_mask` does. When that changes it,
+    // whole tiles are adjusted (their default pixels included), and the result reads as the
+    // adjusted default everywhere else.
+    let opaque = fmt.alpha && !transparent;
+    // A default the selection leaves unselected keeps its stored values, as `adjust_mask` leaves
+    // it: the trip through RGB would change a colour RGB can't hold (a Lab one outside sRGB).
+    let unselected = selection.is_some_and(|sel| sel.default_pixel().first().is_none_or(|v| *v <= 0.0));
+    // A dither depends on where a pixel is, so one default pixel can't hold the result: the
+    // default keeps its values, as before, and the pixels the layer and the selection store change.
+    let dithered = matches!(adj, Adjustment::GradientMap { dither: true, .. } | Adjustment::ColorLookup { dither: true, .. });
+    let new_default = if !opaque || unselected || dithered {
+        None
+    } else {
+        let blank = Surface::with_default(fmt, &s.default_pixel());
+        let sel_default = selection.map(|sel| Surface::with_default(sel.format(), &sel.default_pixel()));
+        let unit = Rect::from_xywh(0, 0, 1, 1);
+        let out = Surface::with_default(fmt, &adjusted(&blank, unit, adj, sel_default.as_ref(), mode));
+        (out.default_bytes() != s.default_bytes()).then_some(out)
+    };
+    // The tiles the selection stores beyond the layer's content bounds, one by one: the rect
+    // between distant islands holds nothing to adjust, so it is neither taken nor counted. Only
+    // when the adjustment changes a selected default pixel (Select All under Levels that keep
+    // white white leaves them as they are). A dither through a selected default doesn't take
+    // them: the default keeps its values there, and the selection's holes with it.
+    let grid = r;
+    let mut islands = Vec::new();
+    let changes_default = || {
+        let blank = Surface::with_default(fmt, &s.default_pixel());
+        let unit = Rect::from_xywh(0, 0, 1, 1);
+        Surface::with_default(fmt, &adjusted(&blank, unit, adj, None, mode)).default_bytes() != s.default_bytes()
+    };
+    if opaque
+        && let Some(sel) = selection
+        && (new_default.is_some() || (!dithered && changes_default()) || (unselected && dithered))
+        && let b = sel.content_bounds()
+        && !b.is_empty()
+    {
+        r = if r.is_empty() { b } else { r.union(&b) };
+        islands = sel.tiles().map(|(c, _)| *c).filter(|c| !c.rect().intersect(&b).is_empty() && c.rect().intersect(&grid).is_empty()).collect();
+    }
     if r.is_empty() {
+        if let Some(out) = new_default {
+            *s = out;
+        }
         return Ok(());
     }
-    let fmt = s.format();
     // Two distant tiles make the content bounds a grid of millions of tiles that hold nothing.
     // Past a budget a transparent default needs only the stored tiles adjusted (the gaps stay
     // transparent); an opaque default would change under the adjustment everywhere in that grid,
     // so the adjustment is refused rather than left half applied.
-    let stored: Vec<_> = s.tiles().map(|(c, _)| *c).filter(|c| !c.rect().intersect(&r).is_empty()).collect();
-    let transparent = fmt.alpha && s.default_pixel().last().is_some_and(|a| *a <= 0.0);
-    let over = unstored_bytes(r, stored.len() as u64, &fmt) > MAX_UNSTORED_BYTES;
+    let stored: Vec<_> = s.tiles().map(|(c, _)| *c).filter(|c| !c.rect().intersect(&grid).is_empty()).collect();
+    let whole_tiles = new_default.is_some();
+    let tile_bytes = (TILE_SIZE as u64).pow(2) * fmt.bytes_per_pixel() as u64;
+    let unstored = if grid.is_empty() { 0 } else { unstored_bytes(grid, stored.len() as u64, &fmt) };
+    let over = unstored.saturating_add(islands.iter().filter(|c| s.tile(**c).is_none()).count() as u64 * tile_bytes) > MAX_UNSTORED_BYTES;
     if over && !transparent {
         return Err(TOO_SPARSE.into());
     }
-    let mut taken = if over { stored.into_iter().flat_map(|c| s.take_tiles(c.rect())).collect() } else { s.take_tiles(r) };
+    let mut taken = if over || grid.is_empty() { stored.into_iter().flat_map(|c| s.take_tiles(c.rect())).collect() } else { s.take_tiles(grid) };
+    taken.extend(islands.into_iter().flat_map(|c| s.take_tiles(c.rect())));
+    let adjusted_tiles: Vec<_> = taken.iter().map(|(c, _)| *c).collect();
     // Curves depend only on the stored pixel. With no selection, a complete tile shared by
     // several coordinates can be adjusted once and shared again, as it was before the edit.
     let mut copies = Vec::new();
@@ -137,7 +187,7 @@ pub fn adjust_surface(s: &mut Surface, adj: &Adjustment, selection: Option<&Surf
             // A one-tile surface, so `adjusted` reads and writes this tile only.
             let mut one = Surface::new(fmt);
             one.put_tiles([(tc, tile)]);
-            let tr = tc.rect().intersect(&r);
+            let tr = if whole_tiles { tc.rect() } else { tc.rect().intersect(&r) };
             let out = adjusted(&one, tr, adj, selection, mode);
             one.write_region(tr, &out);
             photocraft_raster::scratch::give(out);
@@ -149,6 +199,13 @@ pub fn adjust_surface(s: &mut Surface, adj: &Adjustment, selection: Option<&Surf
         if let Some(tile) = s.tile(source).cloned() {
             s.put_tiles([(coord, tile)]);
         }
+    }
+    if let Some(mut out) = new_default {
+        // Only the tiles adjusted here: any other stored tile is outside the content bounds, so it
+        // holds only the old default, which reads as the new one now.
+        out.put_tiles(adjusted_tiles.into_iter().flat_map(|c| s.take_tiles(c.rect())));
+        out.prune();
+        *s = out;
     }
     Ok(())
 }
@@ -270,7 +327,6 @@ fn adjusted_with_transfer(
     let raw = s.read_region(r);
     let mut px = photocraft_raster::scratch::take_cap(raw.len() / n.max(1));
     px.extend(raw.chunks_exact(n).map(|p| to_rgba(&fmt, p)));
-    photocraft_raster::scratch::give(raw);
     let mut buf = Buffer { rect: r, px };
     let orig = buf.clone();
     // 32-bit documents get the float behaviour of an adjustment layer there (Levels doesn't clip);
@@ -283,7 +339,9 @@ fn adjusted_with_transfer(
         _ => None,
     };
     adjust::apply_in(adj, &mut buf, transfer, depth, mode);
-    mix_through_selection(&fmt, r, &orig.px, &buf.px, selection)
+    let out = mix_through_selection(&fmt, r, &orig.px, &buf.px, selection, Some(&raw));
+    photocraft_raster::scratch::give(raw);
+    out
 }
 
 /// [`adjusted`] for an adjustment Photoshop applies to a Lab or CMYK layer's own channels: `op`
@@ -342,14 +400,19 @@ fn adjusted_cmy(s: &Surface, r: Rect, adj: &Adjustment, selection: Option<&Surfa
 }
 
 /// `edited` mixed back over `orig` (straight RGBA over `r`, row-major) by the selection's
-/// coverage, encoded in `fmt`: what a destructive edit writes back through a selection.
+/// coverage, encoded in `fmt`: what a destructive edit writes back through a selection. With
+/// `stored` (`orig` as `fmt` encodes it), an unselected pixel, or one the edit left as it was,
+/// keeps those values exactly: the trip through RGB would change a colour RGB can't hold (a Lab
+/// one outside sRGB, a CMYK black of K alone).
 pub(crate) fn mix_through_selection(
     fmt: &photocraft_color::PixelFormat,
     r: Rect,
     orig: &[[f32; 4]],
     edited: &[[f32; 4]],
     selection: Option<&Surface>,
+    stored: Option<&[f32]>,
 ) -> Vec<f32> {
+    let n = fmt.channels();
     let w = (r.width() as usize).max(1);
     let mut out = photocraft_raster::scratch::take_cap(orig.len() * fmt.channels());
     // The selection's coverage (channel 0) one row at a time, each of its tiles looked up once
@@ -359,7 +422,13 @@ pub(crate) fn mix_through_selection(
         if let Some(sel) = selection {
             sel.sample_row_strided(r.y0.saturating_add(j as i32), r.x0, 1, 0, &mut coverage);
         }
-        for ((a, o), k) in edited_row.iter().zip(orig_row).zip(&coverage) {
+        for (i, ((a, o), k)) in edited_row.iter().zip(orig_row).zip(&coverage).enumerate() {
+            if photocraft_raster::keeps_stored(*k, o, a)
+                && let Some(p) = stored.and_then(|s| s.get((j * w + i) * n..(j * w + i + 1) * n))
+            {
+                out.extend_from_slice(p);
+                continue;
+            }
             // `o·(1−k) + a·k` keeps the edit exact at full coverage, even over huge 32-bit
             // values whose difference from it would round the edit away (#9483).
             let mixed: [f32; 4] = std::array::from_fn(|c| o[c] * (1.0 - k) + a[c] * k);

@@ -376,11 +376,19 @@ pub fn update_adjustment(existing: &Adjustment, p: &Value) -> Option<Result<Adju
 
 // ---------- destructive helpers ----------
 
-/// Runs `f` on the target surface's content as straight RGBA (`w × h` = content bounds), blending
-/// the result through the selection. Refused before reading when the dense buffers over the
-/// content bounds (which span the gaps between distant tiles) would pass the working budget.
-fn process_surface(surf: &mut Surface, selection: Option<&Surface>, f: &mut dyn FnMut(&mut Vec<[f32; 4]>, Rect)) -> Result<()> {
-    let r = surf.content_bounds();
+/// Runs `f` on the target surface's content as straight RGBA (`w × h` = content bounds, with
+/// `extent` too), blending the result through the selection. Refused before reading when the
+/// dense buffers over the content bounds (which span the gaps between distant tiles) would pass
+/// the working budget.
+fn process_surface(surf: &mut Surface, selection: Option<&Surface>, extent: Rect, f: &mut dyn FnMut(&mut Vec<[f32; 4]>, Rect)) -> Result<()> {
+    let content = surf.content_bounds();
+    let r = if extent.is_empty() {
+        content
+    } else if content.is_empty() {
+        extent
+    } else {
+        content.union(&extent)
+    };
     if r.is_empty() {
         return Ok(());
     }
@@ -392,7 +400,21 @@ fn process_surface(surf: &mut Surface, selection: Option<&Surface>, f: &mut dyn 
     let mut px: Vec<[f32; 4]> = raw.chunks_exact(n).map(|q| to_rgba(&fmt, q)).collect();
     let orig = px.clone();
     f(&mut px, r);
-    surf.write_region(r, &crate::pixels::mix_through_selection(&fmt, r, &orig, &px, selection));
+    // Unselected pixels keep their stored values exactly (no trip through RGB).
+    let mut out = crate::pixels::mix_through_selection(&fmt, r, &orig, &px, selection, Some(&raw));
+    // The rect around the content and `extent` can span pixels in neither (content off the
+    // canvas): they keep their stored values.
+    if !extent.is_empty() && !content.is_empty() {
+        let w = r.width() as usize;
+        let inside = |b: &Rect, x: i32, y: i32| x >= b.x0 && x < b.x1 && y >= b.y0 && y < b.y1;
+        for (i, (o, q)) in out.chunks_exact_mut(n).zip(raw.chunks_exact(n)).enumerate() {
+            let (x, y) = (r.x0 + (i % w) as i32, r.y0 + (i / w) as i32);
+            if !inside(&content, x, y) && !inside(&extent, x, y) {
+                o.copy_from_slice(q);
+            }
+        }
+    }
+    surf.write_region(r, &out);
     Ok(())
 }
 
@@ -403,7 +425,7 @@ fn rgba_edit(s: &mut Session, label: &str, p: &Value, mut f: impl FnMut(&mut Vec
         return s.edit(label, |doc, _| {
             let sel = doc.selection.clone();
             if let Some(surf) = crate::channel_cmds::channel_surface_for_filter(doc, id, p)? {
-                process_surface(surf, sel.as_ref(), &mut f)?;
+                process_surface(surf, sel.as_ref(), Rect::EMPTY, &mut f)?;
                 surf.prune();
             }
             Ok(Value::Null)
@@ -412,10 +434,30 @@ fn rgba_edit(s: &mut Session, label: &str, p: &Value, mut f: impl FnMut(&mut Vec
     let id = id.ok_or_else(|| EngineError::Other("no active layer".into()))?;
     s.edit(label, |doc, _| {
         let sel = doc.selection.clone();
+        let canvas = doc.bounds();
         let surf = crate::commands::paint_surface(doc, id, &Value::Null)?;
-        process_surface(surf, sel.as_ref(), &mut f)?;
+        let extent = opaque_extent(surf, sel.as_ref(), canvas);
+        process_surface(surf, sel.as_ref(), extent, &mut f)?;
+        // The canvas's default pixels the edit left as they were stay untiled.
+        if !extent.is_empty() {
+            surf.prune();
+        }
         Ok(Value::Null)
     })
+}
+
+/// Where a pixel layer's untouched pixels are an opaque colour (an imported Background, a KRA
+/// layer), they are pixels too: the canvas, or the part of it the selection stores when it leaves
+/// the rest unselected, as `pixels::adjust_surface` reaches them. Empty for a transparent default.
+fn opaque_extent(surf: &Surface, selection: Option<&Surface>, canvas: Rect) -> Rect {
+    let fmt = surf.format();
+    if !fmt.alpha || surf.default_pixel().last().is_none_or(|a| *a <= 0.0) {
+        return Rect::EMPTY;
+    }
+    match selection {
+        Some(sel) if sel.default_pixel().first().is_none_or(|v| *v <= 0.0) => sel.content_bounds().intersect(&canvas),
+        _ => canvas,
+    }
 }
 
 fn has_pixels(s: &Session) -> std::result::Result<(), String> {
@@ -690,7 +732,7 @@ pub(crate) fn adjust_as_filter(kind: &str, p: &Value, surf: &Surface, histogram_
     let mut out = surf.clone();
     if kind == "replaceColor" {
         let Ok((c, fuzz, h, sat, l)) = replace_color_params("image.adjustments.replaceColor", p, [0.0, 0.0, 0.0, 1.0]) else { return Ok(None) };
-        process_surface(&mut out, None, &mut |px, _| {
+        process_surface(&mut out, None, Rect::EMPTY, &mut |px, _| {
             tone::replace_color(px, [c[0], c[1], c[2]], fuzz, h, sat, l);
         })?;
     } else if kind == "desaturate" {
@@ -699,7 +741,7 @@ pub(crate) fn adjust_as_filter(kind: &str, p: &Value, surf: &Surface, histogram_
             return Ok(None);
         }
     } else if kind == "equalize" {
-        process_surface(&mut out, None, &mut |px, area| {
+        process_surface(&mut out, None, Rect::EMPTY, &mut |px, area| {
             let width = area.width() as usize;
             let cover =
                 (0..px.len()).map(|i| histogram_mask.map_or(1.0, |m| m.value(area.x0 + (i % width) as i32, area.y0 + (i / width) as i32))).collect::<Vec<_>>();
@@ -707,7 +749,7 @@ pub(crate) fn adjust_as_filter(kind: &str, p: &Value, surf: &Surface, histogram_
         })?;
     } else if kind == "shadowsHighlights" {
         let sh = shadows_highlights_params(p);
-        process_surface(&mut out, None, &mut |px, r| tone::shadows_highlights(px, r.width() as usize, r.height() as usize, &sh))?;
+        process_surface(&mut out, None, Rect::EMPTY, &mut |px, r| tone::shadows_highlights(px, r.width() as usize, r.height() as usize, &sh))?;
     } else {
         let mode = surf.format().mode;
         let Ok(adj) = crate::adjust_params::from_params(kind, p, None, mode).map(crate::adjust_params::image_adjustment) else { return Ok(None) };

@@ -1392,3 +1392,90 @@ fn black_white_auto_reads_the_whole_input() {
     let id = s.execute("layer.newAdjustmentLayer.blackWhite", json!({})).unwrap()["layer"].as_u64().unwrap();
     assert!(s.execute("image.adjustments.blackWhite.auto", json!({"layer": id})).is_err());
 }
+
+/// Replace Color (which runs on straight RGBA, as Shadows/Highlights and Match Color do) on a
+/// layer whose untouched pixels are an opaque colour (an imported Background with no tiles)
+/// changes those pixels too, as the other Image > Adjustments do; through a selection only the
+/// selected ones.
+#[test]
+fn rgba_adjustments_change_an_opaque_default() {
+    let opaque_white = |s: &mut Session| {
+        s.edit("opaque default", |doc, active| {
+            let surf = doc.layer_mut(active.unwrap()).unwrap().surface_mut().unwrap();
+            let fmt = surf.format();
+            *surf = photocraft_raster::Surface::with_default(fmt, &photocraft_raster::from_rgba(&fmt, [1.0, 1.0, 1.0, 1.0]));
+            Ok(())
+        })
+        .unwrap();
+    };
+    let mut s = session(8, "rgb");
+    opaque_white(&mut s);
+    s.execute("image.adjustments.replaceColor", json!({"color": "#ffffff", "fuzziness": 40, "lightness": -100})).unwrap();
+    assert_eq!(rgba(&s, 10, 10), [0.0, 0.0, 0.0, 1.0], "white replaced by black");
+
+    let mut s = session(8, "rgb");
+    opaque_white(&mut s);
+    s.execute("select.rect", json!({"x": 0, "y": 0, "width": 8, "height": 8})).unwrap();
+    s.execute("image.adjustments.replaceColor", json!({"color": "#ffffff", "fuzziness": 40, "lightness": -100})).unwrap();
+    assert_eq!(rgba(&s, 4, 4), [0.0, 0.0, 0.0, 1.0], "selected");
+    assert_eq!(rgba(&s, 20, 20), [1.0, 1.0, 1.0, 1.0], "not selected");
+}
+
+/// Unselected pixels between the selected ones keep their stored values bit for bit: a CMYK black
+/// of K alone doesn't become a four-colour black through the trip to RGB.
+#[test]
+fn rgba_adjustments_keep_unselected_pixels_of_an_opaque_default() {
+    let mut s = session(8, "cmyk");
+    let k_only = [0.0, 0.0, 0.0, 1.0, 1.0];
+    s.edit("K-only default, two selected squares", |doc, active| {
+        let surf = doc.layer_mut(active.unwrap()).unwrap().surface_mut().unwrap();
+        *surf = photocraft_raster::Surface::with_default(surf.format(), &k_only);
+        let mut sel = Surface::new(photocraft_color::PixelFormat::GRAY8);
+        sel.fill_rect(Rect::new(2, 2, 6, 6), &[1.0]);
+        sel.fill_rect(Rect::new(20, 20, 24, 24), &[1.0]);
+        doc.selection = Some(sel);
+        Ok(())
+    })
+    .unwrap();
+    s.execute("image.adjustments.replaceColor", json!({"color": "#ffffff", "fuzziness": 40, "lightness": 50})).unwrap();
+    let d = s.active().unwrap();
+    let surf = d.doc.layer(d.active_layer.unwrap()).unwrap().surface().unwrap();
+    assert_eq!(surf.pixel(12, 12), k_only.to_vec(), "not selected, between the selected squares");
+}
+
+/// Pixels the edit leaves as they were keep their stored values bit for bit, selected or not: a
+/// Replace Color that matches nothing leaves a CMYK black of K alone as it was, and untiled.
+#[test]
+fn rgba_adjustments_keep_pixels_they_do_not_change() {
+    let mut s = session(8, "cmyk");
+    let k_only = [0.0, 0.0, 0.0, 1.0, 1.0];
+    s.edit("K-only default", |doc, active| {
+        let surf = doc.layer_mut(active.unwrap()).unwrap().surface_mut().unwrap();
+        *surf = photocraft_raster::Surface::with_default(surf.format(), &k_only);
+        Ok(())
+    })
+    .unwrap();
+    s.execute("image.adjustments.replaceColor", json!({"color": "#ffffff", "fuzziness": 40, "lightness": 50})).unwrap();
+    let d = s.active().unwrap();
+    let surf = d.doc.layer(d.active_layer.unwrap()).unwrap().surface().unwrap();
+    assert_eq!(surf.pixel(12, 12), k_only.to_vec(), "black doesn't match white");
+    assert_eq!(surf.tiles().count(), 0, "nothing changed, nothing stored");
+}
+
+/// Content beyond the canvas (a KRA layer can hold it) widens the region to the rect around both,
+/// but the opaque default between them, off the canvas and outside the content, stays as it was.
+#[test]
+fn rgba_adjustments_leave_the_off_canvas_gap_alone() {
+    let mut s = session(8, "rgb");
+    s.edit("opaque white, a black pixel off the canvas", |doc, active| {
+        let surf = doc.layer_mut(active.unwrap()).unwrap().surface_mut().unwrap();
+        let fmt = surf.format();
+        *surf = photocraft_raster::Surface::with_default(fmt, &photocraft_raster::from_rgba(&fmt, [1.0, 1.0, 1.0, 1.0]));
+        surf.fill_rect(Rect::new(1024, 0, 1025, 1), &photocraft_raster::from_rgba(&fmt, [0.0, 0.0, 0.0, 1.0]));
+        Ok(())
+    })
+    .unwrap();
+    s.execute("image.adjustments.replaceColor", json!({"color": "#ffffff", "fuzziness": 40, "lightness": -100})).unwrap();
+    assert_eq!(rgba(&s, 10, 10), [0.0, 0.0, 0.0, 1.0], "the canvas");
+    assert_eq!(rgba(&s, 500, 0), [1.0, 1.0, 1.0, 1.0], "off the canvas, between it and the content");
+}
