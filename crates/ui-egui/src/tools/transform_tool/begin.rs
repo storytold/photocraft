@@ -917,7 +917,7 @@ fn preview_without_smart_warp(app: &mut PhotocraftApp, ctx: &egui::Context, r: [
     let Some(pv) = app.transform_preview.as_mut() else { return false };
     let (image, uv) = preview_image(&plain, id, None, b, max_side, pv.styled.is_some());
     let unwarped = PreviewTextures::new(&mut app.texture_serials, format!("transform-{session}-unwarped"), PreviewPixels::new(image, uv));
-    pv.other_texels = Some(OtherTexels { texture: std::mem::replace(&mut pv.textures, unwarped) });
+    pv.other_texels = Some(OtherTexels { texture: std::mem::replace(&mut pv.textures, unwarped), texture_rect: None });
     true
 }
 
@@ -965,15 +965,19 @@ fn enter_type_warp(app: &mut PhotocraftApp, ctx: &egui::Context) {
     }
     let rect = [b.x0 as f64, b.y0 as f64, b.x1 as f64, b.y1 as f64];
     // The warp stretches the texels over its mesh, which covers `b`: texels read over a wider area
-    // (letters outside the box) are read again over `b`.
+    // (letters outside the box) are read again over `b`, and kept as the box mode's texels for
+    // leaving Warp ([`OtherTexels`]).
     if (current.is_some() || app.transform_preview.as_ref().is_some_and(|pv| pv.texture_rect.is_some()))
         && let Some(pv) = app.transform_preview.as_mut()
     {
         let max_side = ctx.input(|i| i.max_texture_side).max(app.gpu.as_ref().map_or(1, |g| g.max_texture_side()));
         // Read as the session's texels were: without the style when the box draws it itself.
         let (image, uv) = preview_image(&plain, id, None, b, max_side, pv.styled.is_some());
-        pv.textures = PreviewTextures::new(&mut app.texture_serials, format!("transform-{session}"), PreviewPixels::new(image, uv));
-        pv.texture_rect = None;
+        let warped = PreviewTextures::new(&mut app.texture_serials, format!("transform-{session}"), PreviewPixels::new(image, uv));
+        let wide = std::mem::replace(&mut pv.textures, warped);
+        if let Some(texture_rect) = pv.texture_rect.take() {
+            pv.other_texels = Some(OtherTexels { texture: wide, texture_rect: Some(texture_rect) });
+        }
     }
     // Unwarped type opens as Arc at Bend 0, H 0, V 0, as the reference does (#12499).
     let unwarped = Warp { style: WarpStyle::Arc, ..Warp::none(rect) };

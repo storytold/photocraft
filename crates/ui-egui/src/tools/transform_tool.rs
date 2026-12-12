@@ -266,6 +266,8 @@ fn style_reach(doc: &Document, ids: &[LayerId]) -> i32 {
 /// The box each covers is the session's own: its undo steps bring the box with the warp.
 struct OtherTexels {
     texture: PreviewTextures,
+    /// The document area `texture` covers when it is more than the frame ([`OpenPreview::texture_rect`]).
+    texture_rect: Option<photocraft_geom::Rect>,
 }
 
 /// Swaps the session's texels with the other mode's, when there are any: the stored warp's edit
@@ -273,6 +275,7 @@ struct OtherTexels {
 fn swap_mode_texels(pv: &mut OpenPreview) {
     if let Some(o) = pv.other_texels.as_mut() {
         std::mem::swap(&mut pv.textures, &mut o.texture);
+        std::mem::swap(&mut pv.texture_rect, &mut o.texture_rect);
     }
 }
 
