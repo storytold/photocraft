@@ -684,8 +684,10 @@ fn with_blend_mode(s: &Session, mut b: BrushSettings, p: &Value, target_fallback
 }
 
 /// A layer mask and transparency-protected pixels refuse the stored mode. RGB/32 Behind and
-/// separate channel targets retain their existing rendering.
-fn refuses_stroke_mode(s: &Session, p: &Value, behind: bool) -> bool {
+/// separate channel targets retain their existing rendering. `behind` is Behind, otherwise Clear.
+/// The canvas asks this at a Pencil press: a refused mode paints as Normal, so the stroke takes
+/// Normal's Auto Erase ⇧-click chain.
+pub fn refuses_stroke_mode(s: &Session, p: &Value, behind: bool) -> bool {
     use crate::channel_cmds::{Target, target_of};
     use photocraft_color::{ColorMode, SampleType};
 
