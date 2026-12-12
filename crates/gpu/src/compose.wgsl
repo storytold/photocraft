@@ -56,6 +56,7 @@ const F_FIRST: u32 = 2048u;      // outside strokes: nothing accumulated yet
 const F_CHANNELS: u32 = 4096u;   // lerp: per-channel weights in p0 (channel restrictions)
 const F_LAB: u32 = 65536u;      // Lab document: Normal mixes in CIELAB
 const F_HDR: u32 = 262144u;     // 32-bit float document: HDR blends and Exposure retain values above 1
+const F_EIGHT_BIT: u32 = 33554432u; // 8-bit RGB document: Darker / Lighter Color compare whole levels
 const F_QUANT: u32 = 32768u;    // lerp: A rounded to p0.x steps (adjustment results, integer docs)
 const F_ADD_DIFF: u32 = 16384u;  // lerp: A + opacity * (B - C) premultiplied (clips on pass-through groups, knockout); p0.x: gate on the shape in layer_tex (knockout)
 const F_MIX_C: u32 = 4194304u;   // lerp: A mixed towards B by C's alpha * opacity (knockout); p0.y: keep A's alpha at most; p0.z: individually blended clipped layers and masks hiding effects (B where C >= 1, else the clamped mix even at 0; with p0.x, C is an F_COVER record, its opacity already applied; with p0.w, A untouched where C covers nothing: masks hiding effects); p0.x without p0.z: knockout over an F_COVER record, mixing wherever the coverage is not empty
@@ -268,6 +269,15 @@ fn set_sat(c: vec3<f32>, s: f32) -> vec3<f32> {
     return vec3(0.0);
 }
 
+// What Darker Color and Lighter Color compare: `lum`, or on 8-bit documents
+// photocraft_color::blend::level_lum (the 8-bit pixel's whole level, a half rounding down; integer
+// arithmetic, as float division is not exact).
+fn color_lum(c: vec3<f32>) -> f32 {
+    if ((op.flags & F_EIGHT_BIT) == 0u) { return lum(c); }
+    let q = vec3<u32>(floor(clamp(c, vec3(0.0), vec3(1.0)) * 255.0 + 0.5));
+    return f32((30u * q.r + 59u * q.g + 11u * q.b + 49u) / 100u);
+}
+
 fn blend_rgb(mode: i32, cb: vec3<f32>, cs: vec3<f32>) -> vec3<f32> {
     // blend_rgb_within: 32-bit documents keep values above 1 (f32::MAX).
     let top = select(1.0, F32_MAX, (op.flags & F_HDR) != 0u);
@@ -276,8 +286,8 @@ fn blend_rgb(mode: i32, cb: vec3<f32>, cs: vec3<f32>) -> vec3<f32> {
         case 25: { return set_lum(set_sat(cb, sat(cs)), lum(cb), top); } // Saturation
         case 26: { return set_lum(cs, lum(cb), top); }                  // Color
         case 27: { return set_lum(cb, lum(cs), top); }                  // Luminosity
-        case 7: { return select(cb, cs, lum(cs) < lum(cb)); }      // DarkerColor
-        case 12: { return select(cb, cs, lum(cs) > lum(cb)); }     // LighterColor
+        case 7: { return select(cb, cs, color_lum(cs) < color_lum(cb)); }  // DarkerColor
+        case 12: { return select(cb, cs, color_lum(cs) > color_lum(cb)); } // LighterColor
         default: {
             return vec3(blend_channel(mode, cb.r, cs.r), blend_channel(mode, cb.g, cs.g), blend_channel(mode, cb.b, cs.b));
         }
