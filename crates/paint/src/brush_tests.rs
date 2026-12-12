@@ -1045,6 +1045,26 @@ fn smoothing_steps_once_per_pen_sample_and_merges_fast_mouse_samples() {
 }
 
 #[test]
+fn pen_samples_that_share_a_frames_time_each_take_their_step() {
+    // The canvas stamps the samples of one frame with the frame's time, and a tablet reports
+    // several per frame. The reference application steps per pen sample, so they lag no more
+    // than the same samples with times of their own.
+    let cfg = Smoothing { amount: 0.25, catch_up: true, catch_up_on_end: false, ..Default::default() };
+    let run = |time: &dyn Fn(u32) -> f64| {
+        let mut s = Smoother::new(&cfg, 1.0);
+        let mut out = Vec::new();
+        for i in 0..=12 {
+            s.push(StrokePoint { time: time(i), ..StrokePoint::new(f64::from(i) * 10.0, 0.0, 1.0) }, &mut out);
+        }
+        out.last().map_or(0.0, |p| p.x)
+    };
+    // After the press: samples in the press's own frame, all at time 0, read as a stroke without
+    // timestamps until time passes.
+    let (own, framed) = (run(&|i| f64::from(i) * 5.0), run(&|i| f64::from(i.div_ceil(3)) * 16.0));
+    assert!((own - framed).abs() < 1e-9, "own times {own}, three per frame {framed}");
+}
+
+#[test]
 fn smoothing_without_catch_up_stops_while_the_pointer_pauses() {
     let cfg = Smoothing { amount: 0.8, catch_up: false, catch_up_on_end: false, ..Default::default() };
     let mut s = Smoother::new(&cfg, 1.0);

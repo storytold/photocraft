@@ -233,11 +233,13 @@ impl Smoother {
             out.push(cur);
             return;
         }
-        // A move is a new sample once time has passed since the last move. The canvas repeats a
+        // Every pen sample is a sample of its own: the canvas stamps the samples of one frame with
+        // the frame's time, and a tablet reports several per frame. A mouse move is a new sample
+        // once time has passed since the last move (and see MOUSE_SAMPLE_MS); the canvas repeats a
         // held position every frame while the brush catches up, and the next move can carry that
-        // repeat's time: it is still a sample of its own.
+        // repeat's time.
         let since_move = p.time - self.moved_at;
-        if !(if still { has_time } else { since_move > 0.0 && since_move.is_finite() }) {
+        if !(if still { has_time } else { pen || (since_move > 0.0 && since_move.is_finite()) }) {
             // No time passed: the same report as the last one, so its position is the newest
             // sample without a step of its own.
             if !still {
@@ -1318,7 +1320,9 @@ impl DabGenerator {
         }
         let smoother = Smoother::new(&brush.smoothing, zoom);
         Self {
-            curve: brush.smoothing.enabled.then(|| CornerCurve::new(interval.map(|iv| iv * MAX_AIRBRUSH_DABS_PER_SEGMENT as f64), smoother.active())),
+            // Not in Pulled String Mode, whose rounding wasn't measured: its strokes stay as they were.
+            curve: (brush.smoothing.enabled && !(smoother.active() && brush.smoothing.pulled_string))
+                .then(|| CornerCurve::new(interval.map(|iv| iv * MAX_AIRBRUSH_DABS_PER_SEGMENT as f64), smoother.active())),
             curve_buf: Vec::new(),
             last_input: None,
             smoother,
