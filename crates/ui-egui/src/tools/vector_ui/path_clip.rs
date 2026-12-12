@@ -73,11 +73,19 @@ fn stands_for(target: PathRef, reserved: Reserved) -> bool {
 /// The saved row the Paths panel has selected, when its name stands for another path: the canvas
 /// edits the path the name stands for, so a command on it would work on that path while the
 /// panel shows the saved row.
+///
+/// The row must still be there: a deleted row leaves the selection's identity behind, and
+/// refusing on that stale identity would refuse a copy of components that have nothing to do
+/// with the row that is gone (review on #10482).
 fn reserved_selected_row(app: &PhotocraftApp) -> Option<(String, Reserved)> {
     if !matches!(app.ui.selected_path_ref, Some(PathRef::Saved(_))) {
         return None;
     }
     let name = app.ui.selected_path.as_deref()?;
+    let doc = &app.session.active()?.doc;
+    if selection_is_gone(doc, Some(name), app.ui.selected_path_ref) {
+        return None;
+    }
     Some((name.to_owned(), reserved_name(name)?))
 }
 
@@ -958,6 +966,50 @@ mod tests {
         let err = app.run("edit.copy", json!({})).unwrap_err();
         assert!(err.contains("cannot be addressed"), "{err}");
         assert!(app.session.path_clipboard.is_none(), "nothing was copied");
+        assert_eq!(shape(&app).1.path.subpaths.len(), 1, "the layer's path is untouched");
+    }
+
+    /// A saved row that was deleted leaves the identity behind, but there is no row any more:
+    /// the copy of the layer's own component must not be refused because of a row that is gone
+    /// (review on #10482).
+    #[test]
+    fn a_copy_after_the_reserved_saved_row_was_deleted_is_not_refused() {
+        let mut app = app();
+        // A shape layer, whose path the name "layer" stands for.
+        square(&mut app, 20.0, 20.0, 40.0);
+        // A saved path named "layer", as a PSD can carry.
+        app.session
+            .edit("Add path", |doc, _| {
+                doc.paths.push(photocraft_doc::NamedPath {
+                    name: "layer".into(),
+                    path: photocraft_doc::Path::new(vec![photocraft_doc::vector::Subpath::polygon(&[
+                        (120.0, 120.0),
+                        (160.0, 120.0),
+                        (160.0, 160.0),
+                        (120.0, 160.0),
+                    ])]),
+                    psd_raw: None,
+                    symmetry: None,
+                });
+                Ok(())
+            })
+            .unwrap();
+        // The panel selects the saved row…
+        app.ui.selected_path = Some("layer".into());
+        app.ui.selected_path_ref = Some(PathRef::Saved(saved_index(&app, "layer")));
+        // …and the row is deleted: the name it carried is left behind.
+        app.session
+            .edit("Delete path", |doc, _| {
+                doc.paths.retain(|p| p.name != "layer");
+                Ok(())
+            })
+            .unwrap();
+        // The Path Selection now takes a component of the active shape.
+        app.ui.tool = Tool::PathSelection;
+        crate::path_components::press(&mut app, [40.0, 40.0], false);
+        // The copy goes through: the row the panel showed is gone, so it stands for nothing.
+        app.run("edit.copy", json!({})).unwrap();
+        assert!(app.session.path_clipboard.is_some(), "the layer's component is on the clipboard");
         assert_eq!(shape(&app).1.path.subpaths.len(), 1, "the layer's path is untouched");
     }
 }

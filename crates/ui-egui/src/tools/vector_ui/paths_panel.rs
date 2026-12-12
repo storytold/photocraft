@@ -360,36 +360,48 @@ pub(crate) fn apply(app: &mut PhotocraftApp, event: PathsEvent<PathRef>) {
             }
         }
         PathsEvent::Footer { button, rows, mods, .. } => {
+            // A saved row that is gone leaves the name behind: the panel marks no row. The
+            // buttons that act on a path must not fall back to the work path then — they would
+            // fill, stroke or delete an unrelated path (review on #10482).
+            let gone = selection_is_gone(&doc, app.ui.selected_path.as_deref(), app.ui.selected_path_ref);
             let selected = rows
                 .first()
                 .cloned()
                 .or_else(|| selected_key(&doc, active, app.ui.selected_path.as_deref(), app.ui.selected_path_ref))
-                .unwrap_or(PathRef::Work);
-            let name = name_of(&doc, &selected).unwrap_or_else(|| "work".into());
+                // The work path is the fallback when no row is selected — but a saved row that
+                // is gone is not a selection: it must not fall back to the work path.
+                .or_else(|| (!gone).then_some(PathRef::Work));
+            let name = selected.as_ref().and_then(|s| name_of(&doc, s));
             match button {
                 PathsFooterButton::Fill => {
+                    let Some(name) = name else { return };
                     run(app, "path.fill", json!({"name": name, "color": hex(app.session.tools.foreground)}));
                 }
                 PathsFooterButton::Stroke if mods.alt => {
                     // Alt-click opens the Stroke Path dialog, as in Photoshop (#2978).
+                    let Some(name) = name else { return };
                     crate::canvas_tool_menu::pen_dialogs::open(app, "path.stroke", &name);
                 }
                 PathsFooterButton::Stroke => {
+                    let Some(name) = name else { return };
                     run(app, "path.stroke", json!({"name": name, "tool": "brush"}));
                 }
                 PathsFooterButton::Load => {
+                    let Some(name) = name else { return };
                     run(app, "path.toSelection", json!({"name": name}));
                 }
                 PathsFooterButton::WorkPath => {
                     run(app, "select.toWorkPath", json!({"tolerance": 2.0}));
                 }
                 PathsFooterButton::VectorMask => {
+                    let Some(name) = name else { return };
                     run(app, "layer.vectorMask.fromPath", json!({"name": name}));
                 }
                 PathsFooterButton::New => {
                     run(app, "path.set", json!({"name": free_path_name(&doc), "path": {"subpaths": []}}));
                 }
                 PathsFooterButton::Delete => {
+                    let Some(selected) = selected else { return };
                     let targets = if rows.is_empty() { vec![selected] } else { rows };
                     delete_rows(app, &targets);
                 }

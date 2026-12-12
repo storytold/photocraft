@@ -1226,3 +1226,31 @@ fn path_rows_dragged_onto_the_trash_are_deleted() {
     assert!(!PathKind::ShapePath.drags());
     assert!(PathKind::Saved.drags() && PathKind::Work.drags());
 }
+
+/// A saved row that was deleted leaves the name behind, but the panel marks no row: the footer's
+/// Delete must not fall back to the work path then and delete an unrelated path (review on
+/// #10482).
+#[test]
+fn a_footer_delete_after_the_selected_row_was_deleted_keeps_the_work_path() {
+    let mut app = app();
+    let path = json!({"subpaths": [{"closed": true, "knots": [
+        {"anchor": [10, 10], "in": [10, 10], "out": [10, 10]},
+        {"anchor": [80, 10], "in": [80, 10], "out": [80, 10]},
+        {"anchor": [80, 80], "in": [80, 80], "out": [80, 80]}
+    ]}]});
+    app.run("path.set", json!({"name": "Path 1", "path": path})).unwrap();
+    app.run("path.set", json!({"name": "work", "path": path})).unwrap();
+    // The panel selects the saved row…
+    app.ui.selected_path = Some("Path 1".into());
+    app.ui.selected_path_ref = Some(PathRef::Saved(0));
+    // …and the row is deleted: the name it carried is left behind.
+    app.session
+        .edit("Delete path", |doc, _| {
+            doc.paths.retain(|p| p.name != "Path 1");
+            Ok(())
+        })
+        .unwrap();
+    // The footer's Delete runs with no row selected: there is nothing to delete.
+    apply(&mut app, PathsEvent::footer(PathsFooterButton::Delete, vec![], Mods::NONE));
+    assert!(app.session.active().unwrap().doc.work_path.is_some(), "the work path is kept");
+}
