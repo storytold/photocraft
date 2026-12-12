@@ -65,6 +65,22 @@ fn wait_until(what: &str, done: impl Fn() -> bool) {
 
 /// Pen-up while the thread is still painting: the release waits for the steps it was given, and
 /// the commit has every point and replays to the same document.
+/// A preview restarted under a held drag (after a control-channel edit) renders no more than the drag's first
+/// point on the calling thread; the others reach the paint thread through the next feed (#17592).
+#[test]
+fn a_restarted_preview_queues_the_held_points_instead_of_rendering_them() {
+    let mut app = app_for(Tool::Brush);
+    tool_event(&mut app, ToolEvent::Down { x: 20.0, y: 30.0, pressure: 1.0 }, M);
+    move_along(&mut app);
+    let state = std::mem::take(&mut app.canvas_tools.paint);
+    let stroke = state.stroke.as_ref().expect("a stroke is held");
+    let held = stroke.points.len();
+    assert!(held > 2, "the drag holds several points");
+    let live = super::strokes::begin_live_stroke(&app, stroke).expect("the preview restarts");
+    assert!(live.fed() < held, "{} of {held} held points were rendered at the restart", live.fed());
+    app.canvas_tools.paint = state;
+}
+
 #[test]
 fn pen_up_while_the_thread_is_busy_commits_the_whole_stroke() {
     for tool in [Tool::Brush, Tool::MixerBrush] {
