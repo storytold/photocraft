@@ -515,8 +515,10 @@ fn whole_metric_lengths_land_on_whole_pixels() {
         let px = u.to_px(v, dpi, 0.0, 72.0);
         assert_eq!(px, px.round(), "{v} {u:?} at {dpi} ppi");
     }
-    let fractional = Unit::Millimeters.to_px(1.0, 96.0, 0.0, 72.0);
-    assert_ne!(fractional, fractional.round());
+    for (u, v, dpi) in [(Unit::Millimeters, 1.0, 96.0), (Unit::Millimeters, 12.69999999, 96.0), (Unit::Pixels, 1e9 + 0.25, 96.0)] {
+        let px = u.to_px(v, dpi, 0.0, 72.0);
+        assert_ne!(px, px.round(), "{v} {u:?} at {dpi} ppi");
+    }
 }
 
 #[test]
