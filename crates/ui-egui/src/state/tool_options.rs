@@ -546,6 +546,9 @@ pub struct ToolOptions {
     /// one dragged in (`scroll_all_windows.rs`). Shift held while dragging does the same.
     #[serde(default)]
     pub hand_scroll_all: bool,
+    /// Rotate View, Rotate All Windows synchronizes absolute tool-drag angles across open document views.
+    #[serde(default)]
+    pub rotate_all_windows: bool,
     /// Pencil › Auto Erase: a stroke that starts on the foreground colour paints the background colour.
     #[serde(default)]
     pub pencil_auto_erase: bool,
@@ -951,6 +954,7 @@ impl Default for ToolOptions {
             zoom_in: true,
             zoom_all_windows: false,
             hand_scroll_all: false,
+            rotate_all_windows: false,
             pencil_auto_erase: false,
             brush_clear: false,
             pencil_clear: false,

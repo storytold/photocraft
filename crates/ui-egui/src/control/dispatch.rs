@@ -478,6 +478,7 @@ struct ToolSet {
     eyedropper_ring: Option<bool>,
     cam_transform_on_drop: Option<bool>,
     move_show_transform: Option<bool>,
+    rotate_all_windows: Option<bool>,
     object_show_all_objects: Option<bool>,
     tile_grid: Option<bool>,
     layer_filter: Option<craft::layers::ui::filter::LayerFilter>,
@@ -510,6 +511,7 @@ impl ToolSet {
             // Content-Aware Move's Transform On Drop checkbox.
             cam_transform_on_drop: bool_field(p, "camTransformOnDrop")?,
             move_show_transform: bool_field(p, "moveShowTransform")?,
+            rotate_all_windows: bool_field(p, "rotateAllWindows")?,
             // Object Selection's Show all objects toggle (#18430).
             object_show_all_objects: bool_field(p, "objectShowAllObjects")?,
             // Developer overlay of the active layer's storage tiles (tile_overlay.rs).
@@ -583,6 +585,9 @@ impl ToolSet {
         }
         if let Some(on) = self.move_show_transform {
             app.ui.tool_options.move_show_transform = on;
+        }
+        if let Some(on) = self.rotate_all_windows {
+            app.ui.tool_options.rotate_all_windows = on;
         }
         if let Some(on) = self.object_show_all_objects {
             app.ui.tool_options.object_show_all_objects = on;
