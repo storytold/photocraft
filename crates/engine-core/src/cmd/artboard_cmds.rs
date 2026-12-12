@@ -76,7 +76,12 @@ fn has_active_artboard(s: &Session) -> std::result::Result<(), String> {
 fn has_plain_group(s: &Session) -> std::result::Result<(), String> {
     let d = s.active().ok_or("no document open")?;
     let id = d.active_layer.ok_or("no active layer")?;
-    group_source(&d.doc, id).map(|_| ()).map_err(str::to_string)
+    group_source(&d.doc, id).map_err(str::to_string)?;
+    // More than one group selected greys it, as in the reference application (#14560).
+    if d.selected_layers().iter().filter(|s| d.doc.layer(**s).is_some_and(Layer::is_group)).count() > 1 {
+        return Err("select only one layer group".into());
+    }
+    Ok(())
 }
 
 /// Where Artboard from Group takes group `id` from: `None` for a top-level group, or the index of
@@ -477,6 +482,17 @@ fn artboard_from_group(s: &mut Session, p: &Value) -> Result<Value> {
     }
     let canvas = d.doc.bounds();
     let background = if apply_background { background_param(p, cmd)?.unwrap_or_default() } else { ArtboardBackground::White };
+    // A layer that is not there is an error, as for other layer commands.
+    if d.doc.layer(id).is_none() {
+        return Err(EngineError::NoLayer(id));
+    }
+    // Run directly (a script, a recorded action) on a layer that is not a group, or on an artboard,
+    // it does nothing: no history step and no error, so playback goes on (#14560). A nested group
+    // moves out to the top level (#14559), or is refused when hidden or fully locked.
+    if !is_plain_group(&d.doc, id) {
+        return Ok(json!({}));
+    }
+    let others = selected_with_group(s, &d.doc, id);
     let (rect, shift) = s.edit("Artboard From Layer Group", |doc, active| {
         // A nested group moves out to the top level, directly above its top-level ancestor. Clip
         // groups follow it as they follow `layer.moveTo`: layers clipped to the group stay behind,
@@ -489,23 +505,51 @@ fn artboard_from_group(s: &mut Session, p: &Value) -> Result<Value> {
             doc.layers.insert((top + 1 + clipped).min(doc.layers.len()), g);
             crate::clip_group::settle(doc, &[id], &before, false);
         }
-        let topmost = doc.artboards().last().map(|b| b.2.rect);
-        let l = doc.layer_mut(id).ok_or(EngineError::NoLayer(id))?;
+        let l = doc.layer(id).ok_or(EngineError::NoLayer(id))?;
+        let visible = l.visible;
         // A hidden group keeps today's measure (not measured in the reference).
-        let bounds = if l.visible { shown_children_bounds(l) } else { crate::layer_multi_cmds::layer_bounds(l) };
-        // A group without bounds covers the canvas, or once there are boards, takes the slot
+        let own = if visible { shown_children_bounds(l) } else { crate::layer_multi_cmds::layer_bounds(l) };
+        // The board covers the visible bounds of every selected layer it takes in (#14560, #14553).
+        let bounds = others
+            .iter()
+            .filter_map(|o| doc.layer(*o).filter(|l| l.visible).and_then(shown_children_bounds))
+            .fold(own, |acc, r| Some(acc.map_or(r, |a| a.union(&r))));
+        let topmost = doc.artboards().last().map(|b| b.2.rect);
+        // Nothing to cover: the board covers the canvas, or once there are boards, takes the slot
         // right of the topmost one (#14558). A hidden group keeps the canvas (not measured).
         let rect = match (bounds, topmost) {
             (Some(r), _) => r,
-            (None, Some(board)) if l.visible => {
+            (None, Some(board)) if visible => {
                 right_of(board).ok_or_else(|| bad(cmd, format!("no room for an artboard right of the topmost one (its right edge is x = {})", board.x1)))?
             }
             (None, _) => canvas,
         };
+        // The other selected layers move in, those above the group over its layers and those below
+        // under them, keeping their order.
+        // Positions are read before any removal shifts them.
+        let root_at = |o: LayerId| doc.path_of(o).and_then(|path| path.first().copied()).ok_or(EngineError::NoLayer(o));
+        let group_at = root_at(id)?;
+        let at: Vec<usize> = others.iter().map(|o| root_at(*o)).collect::<Result<_>>()?;
+        // Their clip groups, read before they leave the root, so a moved clipped layer that lands on
+        // the group's own layers is released (as `layer.moveTo` releases it).
+        let clips = crate::clip_group::Before::read(doc, &others);
+        let (mut below, mut above) = (Vec::new(), Vec::new());
+        for (o, at) in others.iter().zip(at) {
+            let layer = doc.remove(*o).ok_or(EngineError::NoLayer(*o))?;
+            if at < group_at { below.push(layer) } else { above.push(layer) }
+        }
+        let l = doc.layer_mut(id).ok_or(EngineError::NoLayer(id))?;
+        if let Some(children) = l.children_mut() {
+            children.splice(0..0, below);
+            children.extend(above);
+        }
         set_artboard(l, Artboard { rect, background, preset });
         // As in the reference application, the new artboard is Normal at 100 % whatever the group had.
         l.blend = photocraft_color::BlendMode::Normal;
         l.opacity = 1.0;
+        if !others.is_empty() {
+            crate::clip_group::settle(doc, &others, &clips, false);
+        }
         let shift = fit_canvas_for_new_board(doc);
         *active = Some(id);
         Ok((rect, shift))
@@ -513,6 +557,41 @@ fn artboard_from_group(s: &mut Session, p: &Value) -> Result<Value> {
     follow_shift(s, shift);
     crate::layer_multi_cmds::set_selection(s, vec![id], Some(id), Some(id))?;
     Ok(json!({"layer": id.0, "rect": [rect.x0, rect.y0, rect.width(), rect.height()]}))
+}
+
+/// Is `id` a layer group that is not an artboard, at the top level or nested (#14559): the layer
+/// Artboard from Group converts?
+fn is_plain_group(doc: &Document, id: LayerId) -> bool {
+    doc.layer(id).is_some_and(|l| l.is_group() && l.artboard().is_none())
+}
+
+/// Does Artboard from Group, called directly with `p`, leave the document alone (its layer is not
+/// a group it can convert: a no-op, an error when no layer has that id, or a hidden or fully locked
+/// nested group it refuses)? `Session::dispatch`
+/// then leaves a floating selection floating: no drop and no History step (#14560).
+pub(crate) fn from_group_does_nothing(s: &Session, p: &Value) -> bool {
+    p.is_object() && s.active().is_some_and(|d| crate::commands::layer_param(s, p).is_ok_and(|id| group_source(&d.doc, id).is_err()))
+}
+
+/// The selected layers Artboard from Group takes in with the group `id` (#14560), bottom to top:
+/// the other selections at the document root when `id` is selected, leaving out the Background.
+/// A selected layer inside an unselected group stays in it. With another group selected, an
+/// artboard included (not measured in the reference), it takes none in, as before.
+fn selected_with_group(s: &Session, doc: &Document, id: LayerId) -> Vec<LayerId> {
+    let sel = crate::layer_multi_cmds::selected(s);
+    // A hidden group keeps today's behaviour: it takes none in (they would vanish with it).
+    if !sel.contains(&id) || !doc.layer(id).is_some_and(|l| l.visible) {
+        return Vec::new();
+    }
+    // Checked on the whole selection, before `top_level` drops a subgroup inside a selected layer.
+    if sel.iter().any(|o| *o != id && doc.layer(*o).is_some_and(Layer::is_group)) {
+        return Vec::new();
+    }
+    let others: Vec<LayerId> = crate::layer_multi_cmds::top_level(doc, &sel).into_iter().filter(|o| *o != id).collect();
+    let others: Vec<LayerId> = others.into_iter().filter(|o| doc.layers.iter().any(|t| t.id == *o) && !doc.is_background(*o)).collect();
+    let mut ordered: Vec<(Vec<usize>, LayerId)> = others.into_iter().filter_map(|o| Some((doc.path_of(o)?, o))).collect();
+    ordered.sort();
+    ordered.into_iter().map(|(_, o)| o).collect()
 }
 
 /// A board the size of `board`, [`GAP`] right of it at the same top; `None` past the 32-bit range
@@ -1732,6 +1811,10 @@ mod from_layers_size_range_tests;
 #[cfg(test)]
 #[path = "artboard_cmds/from_group_hidden_bounds_tests.rs"]
 mod from_group_hidden_bounds_tests;
+
+#[cfg(test)]
+#[path = "artboard_cmds/from_group_selection_tests.rs"]
+mod from_group_selection_tests;
 
 #[cfg(test)]
 #[path = "artboard_cmds/from_group_nested_tests.rs"]
