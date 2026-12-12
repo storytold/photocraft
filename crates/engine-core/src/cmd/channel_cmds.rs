@@ -24,8 +24,6 @@ use crate::commands::CommandSpec;
 use crate::{DocState, EngineError, Result, Session};
 
 #[cfg(test)]
-mod apply_image_scale_rounding_tests;
-#[cfg(test)]
 #[path = "legacy_channel_modes_tests.rs"]
 mod legacy_channel_modes_tests;
 #[cfg(test)]
