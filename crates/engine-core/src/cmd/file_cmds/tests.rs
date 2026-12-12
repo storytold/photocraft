@@ -911,6 +911,9 @@ fn batch_cancel_after_a_saved_snapshot_is_written_keeps_that_file() {
     let policy = super::batch_run::BatchPolicy { stop_on_error: false, error_log: None };
     let outputs = vec![(first, first_out.clone()), (second.clone(), join(&dir, "out/second.png"))];
     let result = super::batch_run::process_batch_outputs(72.0, outputs, "png", SaveOpts::default(), &policy, &ctx, &|s, out| {
+        // The batch's own writer creates the destination folder; this stand-in for the action's
+        // save writes directly, so it creates the folder too (#6606).
+        std::fs::create_dir_all(std::path::Path::new(out).parent().unwrap()).unwrap();
         save_doc(&s.active().unwrap().doc, out, None).unwrap();
         ctx.cancel();
         Ok(true)
@@ -2836,6 +2839,31 @@ fn layers_to_files_writes_each_visible_layer() {
     assert!(files.iter().all(|f| std::path::Path::new(f).is_file()));
     let r = s.execute("file.export.layersToFiles", json!({"dir": dir, "visibleOnly": false, "format": "psd"})).unwrap();
     assert_eq!(r["files"].as_array().unwrap().len(), 3);
+}
+
+/// #6606: a scripted save into a folder that doesn't exist fails with a clear error and leaves
+/// no folder tree behind; only batch output creates directories, explicitly.
+#[test]
+fn save_into_a_missing_folder_fails_without_creating_it() {
+    let d = tmp("missing-folder");
+    let mut s = session(8, 8, 8);
+    let missing = join(&d, "typo/does/not/exist/a.psd");
+    let e = s.execute("file.saveACopy", json!({"path": missing})).unwrap_err();
+    assert!(e.to_string().contains("does not exist"), "{e}");
+    assert!(!std::path::Path::new(&d).join("typo").exists(), "no folder tree was created");
+}
+
+/// Batch output still creates its destination: Layers to Files into a fresh folder.
+#[test]
+fn layers_to_files_creates_a_missing_output_folder() {
+    let d = tmp("layers-mkdir");
+    let mut s = session(8, 8, 8);
+    s.execute("layer.new.layer", json!({"name": "Ink"})).unwrap();
+    let dir = join(&d, "out/sub");
+    let r = s.execute("file.export.layersToFiles", json!({"dir": dir, "format": "png"})).unwrap();
+    let files: Vec<String> = r["files"].as_array().unwrap().iter().map(|v| v.as_str().unwrap().to_string()).collect();
+    assert!(!files.is_empty());
+    assert!(files.iter().all(|f| std::path::Path::new(f).is_file()), "{files:?}");
 }
 
 #[test]

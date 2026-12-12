@@ -16,6 +16,8 @@ pub fn layers_to_files_needs_more_layers(doc: &Document) -> bool {
 pub(super) fn layers_to_files(s: &mut Session, p: &Value) -> Result<Value> {
     let cmd = "file.export.layersToFiles";
     let dir = str_param(p, "dir", cmd).or_else(|_| str_param(p, "output", cmd))?.to_string();
+    // Folder export: the destination tree is created on purpose (#6606 keeps atomic_write from doing it).
+    std::fs::create_dir_all(&dir).map_err(|e| EngineError::Other(format!("mkdir `{dir}`: {e}")))?;
     let report = export_layers_report_with(s, p, |name, bytes| write_file(&join(&dir, name), bytes))?;
     let files: Vec<String> = report.files.iter().map(|name| join(&dir, name)).collect();
     Ok(json!({"files": files, "skipped": report.skipped}))
