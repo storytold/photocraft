@@ -403,6 +403,9 @@ impl Pane<'_> {
         if let Some(name) = self.tip_grid(ui, "brush-tip-grid", selected)
             && let Some((tip, size, hardness, angle, roundness, spacing)) = self.preset_tip(&name)
         {
+            // A preset saved without Capture Brush Size in Preset keeps the working size, as picking it anywhere else does.
+            let captures_size = self.app.session.tools.presets.iter().find(|p| p.name == name).is_none_or(|p| p.captures.size);
+            let size = if captures_size { size } else { b.size };
             (b.tip, b.size, b.hardness, b.angle, b.roundness, b.spacing) = (tip.into(), size, hardness, angle, roundness, spacing);
             self.out.picked = Some(name);
             return;

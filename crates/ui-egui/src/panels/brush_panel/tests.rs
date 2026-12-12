@@ -923,3 +923,31 @@ fn panel_events_map_to_their_commands() {
     apply_action(&mut app, &mut brush, BrushPanelAction::Reset);
     assert_eq!((brush.size, brush.locks.texture, brush.smoothing.amount), (BrushSettings::default().size, true, 0.65));
 }
+
+/// Picking a tip in Brush Tip Shape's grid follows the preset's Capture Brush Size in Preset box, as
+/// picking the preset in the Brushes panel or the picker does: without it the working size stays.
+#[test]
+fn tip_grid_pick_keeps_the_working_size_for_a_preset_saved_without_its_size() {
+    for captures_size in [false, true] {
+        let mut h = harness("brushSettings", 0);
+        {
+            let tools = &mut h.state_mut().session.tools;
+            let mut preset = kit("Big tip", "", &[]);
+            preset.brush.size = 80.0;
+            preset.brush.hardness = 0.2;
+            preset.captures.size = captures_size;
+            let presets = std::sync::Arc::make_mut(&mut *tools.presets);
+            presets.clear();
+            presets.push(preset);
+            tools.brush.size = 23.0;
+            tools.brush.hardness = 1.0;
+        }
+        h.run_steps(3);
+        h.get_all_by_label("Big tip, 80 px").next().expect("the preset's tip in the grid").click();
+        h.run_steps(4);
+        let b = &h.state().session.tools.brush;
+        assert!((b.hardness - 0.2).abs() < 1e-6, "the pick took the tip (Capture Brush Size {captures_size})");
+        let want = if captures_size { 80.0 } else { 23.0 };
+        assert!((b.size - want).abs() < 1e-6, "Capture Brush Size {captures_size}: size {} instead of {want}", b.size);
+    }
+}
