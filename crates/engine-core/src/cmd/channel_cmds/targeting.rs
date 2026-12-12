@@ -184,6 +184,13 @@ pub(crate) fn mask_target_enabled(s: &Session, id: &str, p: &Value) -> Option<st
     {
         return Some(r);
     }
+    // Color Lookup greys some modes, a layer mask and a hidden pixel layer, a named one included
+    // (#14429).
+    if id == crate::adjust_cmds::COLOR_LOOKUP_ID
+        && let Some(r) = crate::adjust_cmds::color_lookup_enabled_with(s, p)
+    {
+        return Some(r);
+    }
     match target_of(p) {
         // Photoshop greys these out on a targeted mask or channel, so a target named in the params
         // is refused as one from the Channels panel is (#10457).
