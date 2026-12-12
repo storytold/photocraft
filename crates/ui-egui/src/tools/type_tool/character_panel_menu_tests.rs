@@ -183,7 +183,7 @@ fn the_menu_lists_the_reference_entries_in_order() {
         Shown::Separator,
         greyed("Middle Eastern Features"),
         Shown::Separator,
-        greyed("Reset Character"),
+        row("Reset Character"),
     ];
     let labels = |rows: &[Shown]| rows.iter().map(|r| if let Shown::Row { label, .. } = r { label.clone() } else { "―".into() }).collect::<Vec<_>>();
     // The menu's own rows, then the dock's, Close and Close Tab Group among them.
@@ -295,16 +295,9 @@ fn change_text_orientation_turns_the_selected_layers_and_back() {
 #[test]
 fn entries_without_a_command_are_greyed_and_change_nothing() {
     let (mut app, _) = app();
-    for label in [
-        C::StandardVerticalRomanAlignment,
-        C::TateChuYoko,
-        C::CharacterAlignment,
-        C::FractionalWidths,
-        C::SystemLayout,
-        C::NoBreak,
-        C::MiddleEasternFeatures,
-        C::ResetCharacter,
-    ] {
+    for label in
+        [C::StandardVerticalRomanAlignment, C::TateChuYoko, C::CharacterAlignment, C::FractionalWidths, C::SystemLayout, C::NoBreak, C::MiddleEasternFeatures]
+    {
         assert_eq!(state(&app, label), state(&app, label).enabled(false), "{label:?} is greyed");
         let revision = app.session.active().unwrap().revision;
         fire(&mut app, label);
@@ -313,10 +306,39 @@ fn entries_without_a_command_are_greyed_and_change_nothing() {
 }
 
 #[test]
-fn without_a_type_layer_change_text_orientation_is_greyed() {
+fn reset_character_uses_the_type_tool_size_for_both_selected_layers() {
+    let (mut app, ids) = app();
+    app.ui.tool_options.type_size = 50.0;
+    fire(&mut app, C::FauxBold);
+    assert!(ids.iter().all(|&id| style(&app, id).faux_bold));
+
+    fire(&mut app, C::ResetCharacter);
+
+    for id in ids {
+        let reset = style(&app, id);
+        assert_eq!(reset.size_pt, 50.0);
+        assert!(!reset.faux_bold);
+    }
+}
+
+#[test]
+fn reset_character_is_greyed_during_an_inline_type_edit() {
+    let (mut app, ids) = app();
+    let ctx = app.ctx().clone();
+    super::super::edit_active(&mut app, &ctx).unwrap();
+    assert!(app.ui.text_edit.is_some());
+    assert_eq!(state(&app, C::ResetCharacter), state(&app, C::ResetCharacter).enabled(false));
+    fire(&mut app, C::ResetCharacter);
+    assert!(ids.iter().all(|&id| style(&app, id).size_pt == 24.0));
+}
+
+#[test]
+fn without_a_type_layer_whole_layer_commands_are_greyed() {
     let mut app = PhotocraftApp::new(photocraft_engine::Session::new(), Services::default());
     app.run("file.new", json!({"width": 64, "height": 48})).unwrap();
-    assert_eq!(state(&app, C::ChangeTextOrientation), state(&app, C::ChangeTextOrientation).enabled(false));
+    for command in [C::ChangeTextOrientation, C::ResetCharacter] {
+        assert_eq!(state(&app, command), state(&app, command).enabled(false));
+    }
     assert_eq!(state(&app, C::FauxBold), state(&app, C::FauxBold).enabled(true), "the toggles set the next type's style, as the panel's buttons do");
 }
 
