@@ -27,6 +27,7 @@ use serde_json::{Map, Value, json};
 use crate::PhotocraftApp;
 
 mod artboard_from_layers_preset;
+mod color_labels;
 mod color_settings_presets;
 pub(crate) use artboard_from_layers_preset::reconcile as reconcile_artboard_preset;
 pub(crate) mod rows;
@@ -469,6 +470,7 @@ pub(crate) fn params(app: &mut PhotocraftApp, command: &str, spec: &str) -> Vec<
         list.insert(0, custom_shape_preview_row(app, None));
     }
     rows::custom_rows(app, command, &mut list);
+    color_labels::translate(command, &mut list);
     if command == CONVERT_PROFILE && convert_profile_option_state(app).is_some() {
         for param in &mut list {
             if param.key == "dither" {
@@ -1898,6 +1900,8 @@ pub struct FilterPreviewKey {
 mod artboard_from_layers_fields_tests;
 #[cfg(test)]
 mod artboard_from_layers_size_range_tests;
+#[cfg(test)]
+mod color_labels_tests;
 #[cfg(test)]
 #[path = "convert_profile_options_tests.rs"]
 mod convert_profile_options_tests;
