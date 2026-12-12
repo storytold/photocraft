@@ -78,6 +78,142 @@ fn norm(t: &str) -> String {
     t.to_ascii_lowercase().replace([' ', '_', '-'], "").trim_end_matches("tool").to_string()
 }
 
+/// Sort by Tool's tool order, as the reference application sorts (not the toolbar order).
+const SORT_ORDER: &[&str] = &[
+    "healing",
+    "rectMarquee",
+    "magneticLasso",
+    "crop",
+    "paintBucket",
+    "pen",
+    "type",
+    "verticalType",
+    "rectangle",
+    "ellipseShape",
+    "polygon",
+    "line",
+    "customShape",
+    "gradient",
+    "brush",
+    "backgroundEraser",
+];
+
+/// The toolbar order of the shell's tool ids, which Sort by Tool puts after [`SORT_ORDER`]. It
+/// mirrors the shell's `Tool::ALL` (ui-egui `state/tool.rs`), which the engine cannot see.
+const TOOLBAR_ORDER: &[&str] = &[
+    "move",
+    "artboard",
+    "rectMarquee",
+    "ellipseMarquee",
+    "singleRowMarquee",
+    "singleColumnMarquee",
+    "selectionBrush",
+    "lasso",
+    "polygonLasso",
+    "magneticLasso",
+    "magicWand",
+    "crop",
+    "perspectiveCrop",
+    "eyedropper",
+    "colorSampler",
+    "ruler",
+    "note",
+    "count",
+    "brush",
+    "pencil",
+    "colorReplacement",
+    "mixerBrush",
+    "eraser",
+    "backgroundEraser",
+    "magicEraser",
+    "gradient",
+    "paintBucket",
+    "type",
+    "verticalType",
+    "horizontalTypeMask",
+    "verticalTypeMask",
+    "hand",
+    "rotateView",
+    "zoom",
+    "spotHealing",
+    "remove",
+    "healing",
+    "patch",
+    "contentAwareMove",
+    "redEye",
+    "cloneStamp",
+    "patternStamp",
+    "historyBrush",
+    "artHistoryBrush",
+    "blur",
+    "sharpen",
+    "smudge",
+    "adjustmentBrush",
+    "dodge",
+    "burn",
+    "sponge",
+    "quickSelection",
+    "objectSelection",
+    "pen",
+    "freeformPen",
+    "curvaturePen",
+    "addAnchorPoint",
+    "deleteAnchorPoint",
+    "convertPoint",
+    "pathSelection",
+    "directSelection",
+    "rectangle",
+    "ellipseShape",
+    "triangle",
+    "polygon",
+    "star",
+    "line",
+    "customShape",
+    "slice",
+    "sliceSelect",
+    "frame",
+];
+
+/// Where a tool sorts: its place in [`SORT_ORDER`], then in [`TOOLBAR_ORDER`] after those, then
+/// last, by name, for a tool neither lists. A spelling without "marquee" (`"rect"`) names the
+/// marquee as it does in the shell.
+fn tool_rank(tool: &str) -> (usize, String) {
+    let t = norm(tool);
+    let tables = [SORT_ORDER, TOOLBAR_ORDER];
+    let offsets = [0, SORT_ORDER.len()];
+    let spellings: [fn(&str) -> String; 2] = [norm, |id| norm(id).replace("marquee", "")];
+    for spelling in spellings {
+        for (table, offset) in tables.iter().zip(offsets) {
+            if let Some(i) = table.iter().position(|id| spelling(id) == t) {
+                return (offset + i, String::new());
+            }
+        }
+    }
+    (SORT_ORDER.len() + TOOLBAR_ORDER.len(), t)
+}
+
+/// Sort by Tool's order: the tool ([`tool_rank`]), then the name ignoring case, then the exact name.
+fn sort_key(p: &ToolPreset) -> ((usize, String), String, String) {
+    (tool_rank(&p.tool), p.name.to_lowercase(), p.name.clone())
+}
+
+/// Sort the presets by tool, then by name (Sort by Tool).
+pub(crate) fn sort(presets: &mut [ToolPreset]) {
+    presets.sort_by_cached_key(sort_key);
+}
+
+/// Add a preset to the list: at the end, or while Sort by Tool is on, after the last preset that
+/// sorts before it or with it (its sorted place in a sorted list).
+pub(crate) fn insert(presets: &mut Vec<ToolPreset>, sort_by_tool: bool, preset: ToolPreset) {
+    if !sort_by_tool {
+        presets.push(preset);
+        return;
+    }
+    let key = sort_key(&preset);
+    let at = presets.iter().rposition(|p| sort_key(p) <= key).map_or(0, |i| i + 1);
+    presets.insert(at, preset);
+}
+
 /// The starting presets (our own names and values), for the tools the reference application's
 /// default set covers, in its order. The Brush, Eraser and Clone Stamp have none (#17812). The
 /// Crop preset stores no ratio, so the Crop options bar's saved-preset list stays empty.
@@ -123,7 +259,7 @@ fn list(s: &mut Session, p: &Value) -> Result<Value> {
         .filter(|t| filter.as_ref().is_none_or(|f| norm(&t.tool) == *f))
         .map(|t| json!({"name": t.name, "tool": t.tool}))
         .collect();
-    Ok(json!({"presets": items}))
+    Ok(json!({"presets": items, "sortByTool": s.presets().tool_presets_sort_by_tool}))
 }
 
 fn new_preset(s: &mut Session, p: &Value) -> Result<Value> {
@@ -171,7 +307,8 @@ fn new_preset(s: &mut Session, p: &Value) -> Result<Value> {
     };
     let groups = [Group::new("", s.presets().tool_presets.clone())];
     let name = super::unique_name(&groups, &base);
-    s.presets_mut().tool_presets.push(ToolPreset { name: name.clone(), tool: tool.clone(), options });
+    let st = &mut **s.presets_mut();
+    insert(&mut st.tool_presets, st.tool_presets_sort_by_tool, ToolPreset { name: name.clone(), tool: tool.clone(), options });
     presets_changed(s);
     Ok(json!({"name": name, "tool": tool}))
 }
@@ -231,6 +368,25 @@ fn reset(s: &mut Session, _: &Value) -> Result<Value> {
     Ok(json!({"presets": s.presets().tool_presets.len()}))
 }
 
+/// Sort by Tool: turning it on sorts the list by tool, then name, and keeps later presets in
+/// sorted place; turning it off keeps the current order.
+fn sort_by_tool(s: &mut Session, p: &Value) -> Result<Value> {
+    const CMD: &str = "tool.presets.sortByTool";
+    let on = match p.get("on") {
+        None | Some(Value::Null) => !s.presets().tool_presets_sort_by_tool,
+        Some(Value::Bool(on)) => *on,
+        Some(_) => return Err(bad(CMD, "`on` must be true or false")),
+    };
+    let st = &mut **s.presets_mut();
+    st.tool_presets_sort_by_tool = on;
+    if on {
+        sort(&mut st.tool_presets);
+    }
+    presets_changed(s);
+    let items: Vec<Value> = s.presets().tool_presets.iter().map(|t| json!({"name": t.name, "tool": t.tool})).collect();
+    Ok(json!({"on": on, "presets": items}))
+}
+
 pub fn specs() -> Vec<CommandSpec> {
     vec![
         CommandSpec {
@@ -238,7 +394,7 @@ pub fn specs() -> Vec<CommandSpec> {
             label: "Tool Presets",
             menu: &[],
             shortcut: None,
-            params: r##"{"tool":name? (Current Tool Only)} → {presets:[{name,tool}]}"##,
+            params: r##"{"tool":name? (Current Tool Only)} → {presets:[{name,tool}],sortByTool:bool}"##,
             enabled: always,
             run: list,
             journal: false,
@@ -281,6 +437,16 @@ pub fn specs() -> Vec<CommandSpec> {
             params: "{}",
             enabled: always,
             run: reset,
+            journal: true,
+        },
+        CommandSpec {
+            id: "tool.presets.sortByTool",
+            label: "Sort by Tool",
+            menu: &[],
+            shortcut: None,
+            params: r##"{"on":bool?=toggle} → {on,presets:[{name,tool}]} (on: sort by tool, then name, and add later presets in sorted place; off: keep the order)"##,
+            enabled: always,
+            run: sort_by_tool,
             journal: true,
         },
     ]

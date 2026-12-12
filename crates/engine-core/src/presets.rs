@@ -88,6 +88,9 @@ pub struct PresetState {
     /// The pattern the Patterns panel selected (Fill, Pattern fill layers default to it).
     pub pattern: Option<String>,
     pub tool_presets: Vec<tools::ToolPreset>,
+    /// Tool Presets panel › Sort by Tool: while on, presets added to the list go to their sorted
+    /// place ([`tools::insert`]).
+    pub tool_presets_sort_by_tool: bool,
     /// File › New: named snapshots, separate from the name of the document being created.
     pub documents: Vec<crate::document_preset_cmds::DocumentPreset>,
     /// File › New › Recent: the settings of documents recently created there, newest first.
@@ -120,6 +123,7 @@ impl Default for PresetState {
             pattern_groups: patterns::builtin_groups(),
             pattern: None,
             tool_presets: tools::builtin(),
+            tool_presets_sort_by_tool: false,
             documents: Vec::new(),
             recent_documents: Vec::new(),
             export_presets: Vec::new(),
@@ -151,6 +155,8 @@ struct Persisted {
     // Read entry by entry (`tools::load`): a bad entry must not discard the rest.
     #[serde(default)]
     tool_presets: Option<Value>,
+    #[serde(default)]
+    tool_presets_sort_by_tool: Option<bool>,
     // Read this set independently: a bad entry must not discard the other preset kinds.
     #[serde(default)]
     documents: Option<Value>,
@@ -230,6 +236,7 @@ impl PresetState {
             pattern_groups: keep(&self.pattern_groups, builtin.map(|b| &b.pattern_groups)),
             pattern: self.pattern.clone(),
             tool_presets: keep(&self.tool_presets, builtin.map(|b| &b.tool_presets)).map(|t| json!(t)),
+            tool_presets_sort_by_tool: Some(self.tool_presets_sort_by_tool),
             documents: Some(json!(self.documents)),
             recent_documents: Some(json!(self.recent_documents)),
             export_presets: Some(json!(self.export_presets)),
@@ -277,6 +284,7 @@ impl PresetsExt for Session {
         st.shapes = b.shapes.clone();
         st.pattern_groups = b.pattern_groups.clone();
         st.tool_presets = b.tool_presets.clone();
+        st.tool_presets_sort_by_tool = false;
         st.swatches = b.swatches.clone();
         // The file can't hold the null that selects the Default curve: no key selects it here.
         st.curves_preset = None;
@@ -295,6 +303,7 @@ impl PresetsExt for Session {
             pattern_groups: take(&mut m, "pattern_groups"),
             pattern: take(&mut m, "pattern"),
             tool_presets: take(&mut m, "tool_presets"),
+            tool_presets_sort_by_tool: take(&mut m, "tool_presets_sort_by_tool"),
             documents: take(&mut m, "documents"),
             recent_documents: take(&mut m, "recent_documents"),
             export_presets: take(&mut m, "export_presets"),
@@ -363,6 +372,9 @@ impl PresetsExt for Session {
         }
         if let Some(t) = p.tool_presets {
             st.tool_presets = tools::load(t);
+        }
+        if let Some(on) = p.tool_presets_sort_by_tool {
+            st.tool_presets_sort_by_tool = on;
         }
         if let Some(d) = p.documents {
             st.documents = crate::document_preset_cmds::load(d);

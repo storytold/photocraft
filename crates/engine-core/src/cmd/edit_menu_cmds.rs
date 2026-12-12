@@ -251,6 +251,7 @@ fn export_import(s: &mut Session, p: &Value) -> Result<Value> {
             }
             // Validate the whole tool import before changing any preset library.
             let mut tools = s.presets().tool_presets.clone();
+            let sort_by_tool = s.presets().tool_presets_sort_by_tool;
             let nt = if want("tools") { file.tool_presets.len() } else { 0 };
             if nt > crate::presets::tools::MAX_PRESETS {
                 return Err(bad(cmd, "too many tool presets"));
@@ -266,7 +267,8 @@ fn export_import(s: &mut Session, p: &Value) -> Result<Value> {
                     } else if tools.iter().any(|old| old.name == preset.name) {
                         return Err(bad(cmd, "a preset of that name belongs to another tool; rename it before importing"));
                     } else if tools.len() < crate::presets::tools::MAX_PRESETS {
-                        tools.push(preset);
+                        // A replaced preset keeps its slot: same tool and name, so already its sorted place.
+                        crate::presets::tools::insert(&mut tools, sort_by_tool, preset);
                     } else {
                         return Err(bad(cmd, "too many tool presets"));
                     }
