@@ -7,7 +7,7 @@ use craft::ui::layout_components::Stack;
 use craft::ui::primitives::Revision;
 use photocraft_engine::BrushSettings;
 
-use super::brush_panel::{CHECKBOX_ONLY_START, SECTIONS, section_flag, section_lock};
+use super::brush_panel::{CHECKBOX_ONLY_START, SECTIONS, section_flag, section_lock, usable_section_events};
 use super::brush_sections::SectionOut;
 use super::brush_settings_events::{apply_action, apply_section_events};
 use super::{brush_preview, brush_sections};
@@ -72,7 +72,7 @@ pub(super) fn brush_settings(app: &mut PhotocraftApp, ui: &mut egui::Ui) {
         super::brush_panel::run_or_status(app, "brush.presets.setCurrent", serde_json::json!({ "name": name }));
     }
     if let Some(out) = out.inner {
-        if apply_section_events(&mut brush, &mut app.ui.brush_section, out.sections) {
+        if apply_section_events(&mut brush, &mut app.ui.brush_section, usable_section_events(tool, out.sections)) {
             let _ = crate::menus::invoke(app, &ctx, "window.panel.brushes", serde_json::json!({}));
         }
         if let Some(action) = out.action {
