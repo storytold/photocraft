@@ -6911,6 +6911,7 @@ dependencies = [
  "photocraft-text",
  "photocraft-vector",
  "png 0.18.1",
+ "process-wrap",
  "rayon",
  "same-file",
  "semver",
@@ -6921,6 +6922,7 @@ dependencies = [
  "unicode-normalization",
  "wat",
  "web-time",
+ "windows 0.62.2",
  "winsafe",
 ]
 
