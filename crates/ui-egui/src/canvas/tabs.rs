@@ -57,7 +57,7 @@ pub(super) fn tabs(app: &PhotocraftApp, ui: &mut egui::Ui) -> DocumentTabsOutput
         .filter_map(|i| {
             let st = docs.get(i)?;
             let zoom = app.ui.views.get(i).map_or(100.0, |v| v.zoom * 100.0);
-            Some(DocumentTab::new(DocTab::Doc(st.doc.id), tab_title_at(app, i, zoom)).modified(st.is_dirty()))
+            Some(DocumentTab::new(DocTab::Doc(st.doc.id), tab_title_at(app, i, zoom)).modified(st.is_dirty()).spaced_mark(true))
         })
         .collect();
     tabs.extend(
@@ -300,8 +300,12 @@ pub(crate) fn tab_title_at(app: &PhotocraftApp, i: usize, zoom: f32) -> String {
 /// The document's name as its tab and window title show it: "© name" when File Info marks it
 /// Copyrighted, as Photoshop does (#13821).
 pub(crate) fn titled_name(app: &PhotocraftApp, st: &photocraft_engine::DocState) -> String {
-    let copyrighted = app.doc_queries.copyrighted(&app.session, st);
-    format!("{}{}", if copyrighted { "\u{a9} " } else { "" }, st.doc.name)
+    format!("{}{}", copyright_prefix(app, st), st.doc.name)
+}
+
+/// "© " when File Info marks the document Copyrighted, otherwise nothing.
+pub(crate) fn copyright_prefix(app: &PhotocraftApp, st: &photocraft_engine::DocState) -> &'static str {
+    if app.doc_queries.copyrighted(&app.session, st) { "\u{a9} " } else { "" }
 }
 
 /// The documents with a tab in the main window, in document order: every one not floating in its own window.
@@ -361,3 +365,7 @@ mod convert_profile_preview_title_tests;
 #[cfg(test)]
 #[path = "tab_title_multichannel_tests.rs"]
 mod tab_title_multichannel_tests;
+
+#[cfg(test)]
+#[path = "tab_unsaved_mark_spacing_tests.rs"]
+mod tab_unsaved_mark_spacing_tests;

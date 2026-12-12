@@ -19,6 +19,42 @@ fn layer_count(s: &Session) -> usize {
     s.active().unwrap().doc.layers.len()
 }
 
+#[test]
+fn gradient_set_rejects_the_stop_color_gesture() {
+    let mut s = session(8, "white");
+    s.execute(CREATE, json!({"from": [0, 0], "to": [48, 0]})).unwrap();
+    let original = active_fill(&s);
+    let history = s.active().unwrap().history.past_len();
+
+    let result = s.execute(SET, json!({"to": [40, 4], "gesture": "changeStopColor"}));
+    assert!(matches!(&result, Err(EngineError::BadParams { cmd, .. }) if cmd == SET), "{result:?}");
+    assert_eq!(active_fill(&s), original);
+    assert_eq!(s.active().unwrap().history.past_len(), history);
+
+    s.execute(SET, json!({"to": [40, 4], "gesture": "moveEndpoint"})).unwrap();
+    assert_ne!(active_fill(&s), original);
+    assert_eq!(s.active().unwrap().history.past_len(), history + 1);
+}
+
+#[test]
+fn gradient_stop_rejects_the_six_set_gestures() {
+    let mut s = session(8, "white");
+    s.execute(CREATE, json!({"from": [0, 0], "to": [48, 0], "stops": [[0, "#000000"], [1, "#ffffff"]]})).unwrap();
+    let original = active_fill(&s);
+    let history = s.active().unwrap().history.past_len();
+
+    for gesture in ["moveEndpoint", "moveGradient", "newColorStop", "moveColorStop", "deleteColorStop", "changeColorSpread"] {
+        let result = s.execute(STOP, json!({"action": "color", "index": 0, "color": "#ff0000", "gesture": gesture}));
+        assert!(matches!(&result, Err(EngineError::BadParams { cmd, .. }) if cmd == STOP), "{gesture}: {result:?}");
+        assert_eq!(active_fill(&s), original, "{gesture} changed the fill");
+        assert_eq!(s.active().unwrap().history.past_len(), history, "{gesture} added a History step");
+    }
+
+    s.execute(STOP, json!({"action": "color", "index": 0, "color": "#ff0000", "gesture": "changeStopColor"})).unwrap();
+    assert_ne!(active_fill(&s), original);
+    assert_eq!(s.active().unwrap().history.past_len(), history + 1);
+}
+
 const STYLES: [&str; 5] = ["linear", "radial", "angle", "reflected", "diamond"];
 
 #[test]
@@ -478,4 +514,20 @@ fn an_edit_in_a_cmyk_document_keeps_the_record_matching() {
     let Fill::Gradient { stops, opacity_stops, interpolation: Some(src), .. } = active_fill(&s) else { panic!() };
     assert!(src.stops.iter().all(|(_, c)| c.mode == photocraft_color::ColorMode::Cmyk), "{:?}", src.stops);
     assert!(photocraft_io::gradient_bake::interpolation_matches(&src, &stops, &opacity_stops), "a save would drop the record");
+}
+
+/// Shape Burst belongs to strokes: a fill that carries it (a PSD can) is reported as Linear, a
+/// style `gradient.fill.set` takes back unchanged.
+#[test]
+fn a_shape_burst_fill_is_reported_as_linear_and_can_be_edited() {
+    let mut s = session(8, "white");
+    s.execute(CREATE, json!({"from": [0, 0], "to": [40, 0]})).unwrap();
+    let Fill::Gradient { stops, angle, scale, reverse, opacity_stops, midpoints, offset, dither, align, interpolation, .. } = active_fill(&s) else { panic!() };
+    let burst =
+        Fill::Gradient { stops, angle, scale, style: GradientStyle::ShapeBurst, reverse, opacity_stops, midpoints, offset, dither, align, interpolation };
+    set_active_fill(&mut s, burst);
+    let g = s.execute(GET, json!({})).unwrap();
+    assert_eq!(g["style"], "linear", "{g}");
+    let style = g["style"].clone();
+    s.execute(SET, json!({"style": style, "reverse": true})).expect("the reported style is accepted back");
 }

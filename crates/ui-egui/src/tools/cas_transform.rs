@@ -6,18 +6,28 @@
 //! history step) and Esc cancels.
 //!
 //! With params (actions, the CLI, MCP, the control channel) the command runs directly.
+//!
+//! The box's right-click menu is the Free Transform list with every entry greyed (#16733): the
+//! shared session still enables Free Transform, Scale and the rotate/flip presets, so this module
+//! greys them when the overlay is shown.
 
 use std::sync::mpsc::{Receiver, TryRecvError};
 
+use craft::behavior::geometry::SnapLine;
+use craft::draw::ui::transform::{
+    ApplyBy, TransformBox, TransformChoice, TransformEdit, TransformMenuWords, TransformPhase, TransformReach, TransformSession, TransformSettings,
+    TransformWarp,
+};
 use craft::imaging::ui::transform_preview::{PreviewPixels, PreviewTextures};
 use craft::ui::choice::Checkbox;
 use craft::ui::contract::{Bind, Entry, FieldLayout, Props as _, Show as _, ShowContainer as _, Sizing};
 use craft::ui::display::Divider;
 use craft::ui::form::Field;
+use craft::ui::menu::Menu;
 use craft::ui::pickers::Select;
-use craft::ui::runtime::env::UnitKind;
+use craft::ui::runtime::env::{Env, UnitKind};
 use craft::ui::text::NumberField;
-use egui::ColorImage;
+use egui::{ColorImage, Ui};
 use photocraft_engine::edit_menu_cmds::ContentAwareScalePreview;
 use photocraft_engine::jobs::JobCtx;
 use serde_json::{Value, json};
@@ -26,6 +36,34 @@ use crate::PhotocraftApp;
 use crate::state::{ContentAwareOptions, FreeTransform};
 
 pub const COMMAND: &str = "edit.contentAwareScale";
+
+/// UI-only restrictions aren't visible to the engine's disabled-reason lookup (#7107).
+pub(crate) fn disabled_reason(app: &PhotocraftApp) -> Option<String> {
+    let layer_refusal = crate::enable_rules::refusal(app, COMMAND, &Value::Null);
+    let background_needs_selection = layer_refusal.is_none()
+        && app.session.active().is_some_and(|st| st.doc.selection.is_none() && st.active_layer.is_some_and(|id| st.doc.is_background(id)))
+        && app.session.is_enabled(COMMAND);
+    if crate::crop_ui::blocks(app, COMMAND) {
+        // Resolve the pending edit before selecting pixels or converting the Background.
+        let reason = if background_needs_selection {
+            "commit or cancel the current crop, then choose Select > All or Layer > New > Layer from Background"
+        } else {
+            "commit or cancel the current crop first"
+        };
+        return Some(reason.into());
+    }
+    if crate::transform_tool::is_enabled(app, COMMAND) == Some(false) {
+        let reason = if crate::transform_tool::committing(app).is_some() {
+            "wait for the transform to finish"
+        } else if background_needs_selection {
+            "commit or cancel the current transform, then choose Select > All or Layer > New > Layer from Background"
+        } else {
+            "commit or cancel the current transform first"
+        };
+        return Some(reason.into());
+    }
+    layer_refusal.or_else(|| background_needs_selection.then(|| "choose Select > All or Layer > New > Layer from Background".into()))
+}
 
 /// Long side of the live preview's reduced copy, px: carving it takes milliseconds, so the
 /// preview follows a drag.
@@ -96,6 +134,56 @@ pub fn begin(app: &mut PhotocraftApp, ctx: &egui::Context) -> Result<Value, Stri
     Ok(json!({"transform": app.ui.transform}))
 }
 
+/// The box's right-click menu (#16733): the Free Transform entries, every one greyed. The shared
+/// session greys only the modes the content refuses; Free Transform, Scale and the rotate/flip
+/// presets stay enabled there, so this list turns them off for Content-Aware Scale.
+pub(crate) fn context_menu<W: TransformWarp>(session: &TransformSession<W>, words: &TransformMenuWords) -> Vec<Entry<TransformChoice>> {
+    session.menu(words).into_iter().map(|entry| if entry.is_item() { entry.enabled(false) } else { entry }).collect()
+}
+
+/// What [`show_overlay`] reported: the same fields Free Transform's overlay hands the canvas.
+pub(crate) struct OverlayShown<W> {
+    pub edits: Vec<TransformEdit<W>>,
+    pub snapped: Vec<SnapLine>,
+    pub apply: Option<ApplyBy>,
+    pub discard: bool,
+}
+
+/// The Content-Aware Scale box on the canvas: the same overlay as Free Transform, with
+/// [`context_menu`] on the right click so every entry is greyed.
+pub(crate) fn show_overlay<W: TransformWarp>(session: &TransformSession<W>, settings: &TransformSettings, ui: &mut Ui, rect: egui::Rect) -> OverlayShown<W> {
+    let mut out = OverlayShown { edits: Vec::new(), snapped: Vec::new(), apply: None, discard: false };
+    if session.phase() == TransformPhase::Warp {
+        return out;
+    }
+    let mut rules = session.box_rules(settings);
+    rules.mode = session.current_mode();
+    rules.allow = session.allows();
+    let shown = TransformBox::new("Free Transform", Bind::given(*session.state()), session.rect(), session.skew_v())
+        .rules(rules)
+        .reference_point(session.reference_point())
+        .reach(TransformReach::Box)
+        .own_context_menu(true)
+        .id(crate::transform_tool::box_id(ui))
+        .show_at(ui, rect);
+    out.edits.extend(shown.edit.events.iter().cloned().map(TransformEdit::Box));
+    out.apply = shown.apply;
+    out.discard = shown.discard;
+    out.snapped = shown.snapped;
+    let words = Env::of(ui).words::<TransformMenuWords>();
+    let entries = context_menu(session, &words);
+    // Every row is greyed: a pick should not land, and if one did it would still be refused.
+    if let Some(choice) = Menu::context("Free Transform", &shown.edit.response).pick(ui, &entries).picked {
+        match choice {
+            TransformChoice::Mode(mode) => out.edits.push(TransformEdit::Mode(mode)),
+            TransformChoice::Warp => out.edits.push(TransformEdit::WarpRequested),
+            TransformChoice::Preset(preset) => out.edits.push(TransformEdit::Preset(preset)),
+            TransformChoice::Row(_) | _ => {}
+        }
+    }
+    out
+}
+
 /// The box's size, document px (its bounding box: the box only scales and moves).
 fn box_size(t: &FreeTransform) -> [f64; 2] {
     let (x0, y0, x1, y1) = bounds(t);
@@ -114,11 +202,13 @@ fn bounds(t: &FreeTransform) -> (f64, f64, f64, f64) {
         .fold((f64::INFINITY, f64::INFINITY, f64::NEG_INFINITY, f64::NEG_INFINITY), |(x0, y0, x1, y1), q| (x0.min(q.x), y0.min(q.y), x1.max(q.x), y1.max(q.y)))
 }
 
-/// `edit.contentAwareScale`'s params for the box: its size and options, and with `place` its
+/// `edit.contentAwareScale`'s params for the box: its layer (so a selection that grew to several
+/// layers since it opened does not refuse the commit), its size and options, and with `place` its
 /// position.
 pub(crate) fn params(t: &FreeTransform, o: &ContentAwareOptions, place: bool) -> Value {
     let [w, h] = box_size(t);
     let mut p = json!({
+        "layer": t.layer,
         "width": w,
         "height": h,
         "amount": o.amount.clamp(0.0, 100.0),
@@ -261,6 +351,10 @@ pub fn fields(app: &mut PhotocraftApp, ui: &mut egui::Ui, t: &FreeTransform) {
 }
 
 #[cfg(test)]
+#[path = "cas_context_menu_tests.rs"]
+mod cas_context_menu_tests;
+
+#[cfg(test)]
 mod tests {
     use craft::behavior::kurbo::{Point, Rect};
 
@@ -327,6 +421,34 @@ mod tests {
         assert_eq!(st.history.undo_label(), Some("Content-Aware Scale"));
         let b = st.doc.layer(st.active_layer.unwrap()).unwrap().surface().unwrap().content_bounds();
         assert_eq!([b.x0, b.y0, b.width() as i32, b.height() as i32], [8, 8, 24, 24]);
+    }
+
+    /// A selection that grows to several layers while the box is open does not lose the scale: the
+    /// commit names the layer the box was opened on.
+    #[test]
+    fn commit_scales_the_boxs_layer_after_the_selection_grew() {
+        let mut app = PhotocraftApp::new(photocraft_engine::Session::new(), crate::Services::default());
+        let ctx = app.ctx().clone();
+        app.run("file.new", json!({"width": 64, "height": 48})).unwrap();
+        app.run("layer.new.layer", json!({})).unwrap();
+        let a = app.session.active().unwrap().active_layer.unwrap();
+        app.run("layer.new.layer", json!({})).unwrap();
+        let b = app.session.active().unwrap().active_layer.unwrap();
+        app.run("select.rect", json!({"x": 8, "y": 8, "width": 40, "height": 24})).unwrap();
+        app.run("edit.fill", json!({"color": "#c03020"})).unwrap();
+        app.run("select.deselect", json!({})).unwrap();
+        app.sync_views();
+        crate::menus::invoke(&mut app, &ctx, COMMAND, json!({})).unwrap();
+        app.ui.transform.as_mut().unwrap().edit_box(|b| b.quad = [Point::new(8.0, 8.0), Point::new(32.0, 8.0), Point::new(32.0, 32.0), Point::new(8.0, 32.0)]);
+        app.session.restore_layer_selection(Some(b), &[a, b], Some(a)).unwrap();
+        assert_eq!(app.session.active().unwrap().selected_layers().len(), 2);
+        let past = app.session.active().unwrap().history.past_len();
+        crate::transform_tool::commit(&mut app);
+        assert!(app.ui.transform.is_none());
+        let st = app.session.active().unwrap();
+        assert_eq!(st.history.past_len(), past + 1, "{}", app.ui.status);
+        let bounds = st.doc.layer(b).unwrap().surface().unwrap().content_bounds();
+        assert_eq!(bounds.width(), 24);
     }
 
     /// On the Background the box's preview shows the vacated area in the background colour, as

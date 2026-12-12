@@ -335,6 +335,43 @@ fn gradient_strokes_survive_the_dialog() {
 }
 
 #[test]
+fn the_preview_cache_follows_the_document_and_layer() {
+    let mut app = app_with_layer(16);
+    let revision = app.session.active().unwrap().revision;
+    let first_dialog = open(&mut app, Some("colorOverlay")).unwrap();
+    let style_hash = draft(&app, first_dialog).style.render_hash();
+    let (first, first_key) = display_doc(&mut app, 0).unwrap();
+    assert_eq!(first.size.width, 16);
+    let (reused, _) = display_doc(&mut app, 0).unwrap();
+    assert!(Arc::ptr_eq(&first, &reused), "an unchanged target reuses its preview");
+
+    app.run("file.new", json!({"width": 24, "height": 24})).unwrap();
+    app.run("layer.new.layer", json!({})).unwrap();
+    assert_eq!(app.session.active().unwrap().revision, revision);
+    let second_dialog = open(&mut app, Some("colorOverlay")).unwrap();
+    assert_eq!(draft(&app, second_dialog).style.render_hash(), style_hash);
+    let (second, second_key) = display_doc(&mut app, 1).unwrap();
+    assert_ne!(second_key, first_key);
+    assert_ne!(second.id, first.id);
+    assert_eq!(second.size.width, 24);
+
+    let lower = app.session.active().unwrap().active_layer.unwrap();
+    app.run("layer.new.layer", json!({})).unwrap();
+    let upper = app.session.active().unwrap().active_layer.unwrap();
+    let upper_dialog = open(&mut app, Some("colorOverlay")).unwrap();
+    let style_hash = draft(&app, upper_dialog).style.render_hash();
+    let (shown_upper, upper_key) = display_doc(&mut app, 1).unwrap();
+    assert_eq!(shown_upper.layer(upper).unwrap().effects.items.len(), 1);
+
+    let lower_dialog = open_for_layer(&mut app, lower, Some("colorOverlay")).unwrap();
+    assert_eq!(draft(&app, lower_dialog).style.render_hash(), style_hash);
+    let (shown_lower, lower_key) = display_doc(&mut app, 1).unwrap();
+    assert_ne!(lower_key, upper_key);
+    assert!(shown_lower.layer(upper).unwrap().effects.items.is_empty());
+    assert_eq!(shown_lower.layer(lower).unwrap().effects.items.len(), 1);
+}
+
+#[test]
 fn preview_applies_the_style_without_touching_the_document() {
     let mut app = app_with_layer(32);
     let layer = app.session.active().unwrap().active_layer.unwrap();
@@ -871,4 +908,27 @@ fn the_preview_swatch_follows_a_scratch_read_error_transition() {
     crate::scratch_reads::tests::simulate_read_error_transition();
     assert_eq!(draft(&app, id).render_hash(), key.1, "the draft is unchanged");
     assert_ne!(swatch_key(draft(&app, id)), key, "the swatch draws again");
+}
+
+#[test]
+fn layer_style_checkbox_drag_clears_then_checks_without_touching_the_next_effect() {
+    use crate::dialogs::tests::{checkbox_centers, fast_checkbox_drag};
+
+    let mut app = app_with_layer(32);
+    let id = open(&mut app, None).unwrap();
+    let kinds = [EffectKind::BevelEmboss, EffectKind::Stroke, EffectKind::InnerShadow, EffectKind::InnerGlow];
+    edit(&mut app, id, |d| {
+        for kind in kinds {
+            d.add_instance(kind, &defaults(kind));
+        }
+    });
+    let mut h = harness(app);
+    let [bevel, stroke, shadow] = checkbox_centers(&h, ["Bevel & Emboss", "Stroke", "Inner Shadow"]);
+    let states = |app: &PhotocraftApp| kinds.map(|kind| draft(app, id).style.effect(first_of(app, id, kind)).unwrap().on);
+
+    assert_eq!(states(h.state()), [true; 4]);
+    fast_checkbox_drag(&mut h, [bevel, stroke, shadow]);
+    assert_eq!(states(h.state()), [false, false, false, true]);
+    fast_checkbox_drag(&mut h, [shadow, stroke, bevel]);
+    assert_eq!(states(h.state()), [true; 4]);
 }

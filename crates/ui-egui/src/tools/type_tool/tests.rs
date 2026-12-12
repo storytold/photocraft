@@ -343,13 +343,14 @@ fn double_click_from_move_tool_restores_move_tool_on_commit_and_cancel() {
     assert_eq!(app.ui.tool, crate::state::Tool::Brush, "switching tools keeps the chosen tool");
     assert_eq!(app.ui.text_edit_return_tool, None);
 
-    // Layers-thumbnail edit stays on Type tool (matches Photoshop)
+    // Editing from a Layers thumbnail returns to the tool used before the edit as well.
     app.ui.tool = crate::state::Tool::Move;
     edit_active(&mut app, &ctx).unwrap();
     assert_eq!(app.ui.tool, crate::state::Tool::Type);
-    assert_eq!(app.ui.text_edit_return_tool, None);
+    assert_eq!(app.ui.text_edit_return_tool, Some(crate::state::Tool::Move));
     commit(&mut app);
-    assert_eq!(app.ui.tool, crate::state::Tool::Type, "Layers-thumbnail edit stays on Type tool");
+    assert_eq!(app.ui.tool, crate::state::Tool::Move, "Layers-thumbnail edit restores the Move tool");
+    assert_eq!(app.ui.text_edit_return_tool, None);
 }
 
 /// On an aligned closed path, text reaches negative text coordinates and every cluster still
