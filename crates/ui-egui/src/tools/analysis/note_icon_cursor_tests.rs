@@ -98,7 +98,7 @@ fn the_pointer_is_a_note_sheet_with_its_hotspot_top_left_and_precise_keeps_the_c
         let at = on_icon(app, vec2(60.0, 60.0));
         testing::tool_event_response(app, ToolEvent::Move { x: at[0], y: at[1], pressure: 1.0 }, Modifiers::NONE).cursor
     };
-    assert_eq!(hover(&mut app), Some(Cursor::Painted(PaintedCursor::strokes(strokes))));
+    assert_eq!(hover(&mut *app), Some(Cursor::Painted(PaintedCursor::strokes(strokes))));
     app.run("prefs.set", json!({"path": "cursors.other", "value": "precise"})).unwrap();
-    assert_eq!(hover(&mut app), Some(Cursor::Painted(PaintedCursor::Crosshair)), "Precise Other Cursors");
+    assert_eq!(hover(&mut *app), Some(Cursor::Painted(PaintedCursor::Crosshair)), "Precise Other Cursors");
 }
