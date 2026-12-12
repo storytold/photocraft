@@ -522,5 +522,9 @@ mod history_brush_indexed_threshold_tests;
 mod history_brush_mask_channel_refusal_tests;
 
 #[cfg(test)]
+#[path = "history_brush_airbrush_hold_tests.rs"]
+mod history_brush_airbrush_hold_tests;
+
+#[cfg(test)]
 #[path = "history_brush_behind_tests.rs"]
 mod history_brush_behind_tests;

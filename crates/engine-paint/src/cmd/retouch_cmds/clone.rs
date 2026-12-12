@@ -407,6 +407,13 @@ impl LiveRetouch {
         Ok(live)
     }
 
+    /// Whether the stroke changes with time while the pointer is held still, so the canvas keeps
+    /// feeding it the held point. Only the History Brush's Airbrush (`build_up`) does; the other
+    /// retouching strokes lay one dab however long the press is held.
+    pub fn wants_time(&self) -> bool {
+        self.cmd == "paint.historyBrush" && self.renderer.build_up_wants_time()
+    }
+
     /// Everything the stroke has touched so far.
     pub fn bounds(&self) -> Rect {
         let bounds = self.renderer.bounds().union(&self.tail);
@@ -446,7 +453,16 @@ impl LiveRetouch {
         let bounds = self.bounds();
         let (surf, _) = crate::channel_cmds::target_surface(std::sync::Arc::make_mut(&mut self.doc), self.id, &self.params)?;
         let surface = surf.clone();
-        Ok(crate::brush_cmds::LiveCommit { mixer: None, cmd: self.cmd, base: self.base, params: self.params, seed: None, points: self.points, surface, bounds })
+        Ok(crate::brush_cmds::LiveCommit {
+            mixer: None,
+            cmd: self.cmd,
+            base: self.base,
+            params: self.params,
+            seed: None,
+            points: self.points.iter().map(|q| StrokePoint { time: 0.0, ..*q }).collect(),
+            surface,
+            bounds,
+        })
     }
 
     /// Render more points; returns the rectangle that changed. Each changed area is redrawn from
@@ -455,7 +471,8 @@ impl LiveRetouch {
     /// the stroke now would add is drawn too (a lone first dab shows on the press), and redrawn on
     /// every step.
     /// Invalid coordinates reject the whole batch without changing the preview.
-    /// Only the position and pressure of `pts` are used: the commands take no tilt or times.
+    /// Only the position and pressure of `pts` are used (and the time, for the History Brush's
+    /// Airbrush): the commands take no tilt.
     pub fn push(&mut self, pts: &[StrokePoint]) -> Result<Rect> {
         let damage = self.push_inner(pts)?;
         if let Some(colors) = self.colors {
@@ -467,7 +484,19 @@ impl LiveRetouch {
 
     fn push_inner(&mut self, pts: &[StrokePoint]) -> Result<Rect> {
         crate::brush_cmds::check_coords(pts, &self.cmd)?;
-        let pts: Vec<_> = pts.iter().map(|q| StrokePoint::new(q.x, q.y, q.pressure)).collect();
+        // The commands take no tilt; only the History Brush's Airbrush takes the clock, for its
+        // timed dabs (`wants_time`).
+        let timed = self.wants_time();
+        let pts: Vec<_> = pts
+            .iter()
+            .map(|q| {
+                let mut point = StrokePoint::new(q.x, q.y, q.pressure);
+                if timed {
+                    point.time = q.time;
+                }
+                point
+            })
+            .collect();
         self.points.extend_from_slice(&pts);
         self.renderer.push(&pts);
         if self.wraps() {
