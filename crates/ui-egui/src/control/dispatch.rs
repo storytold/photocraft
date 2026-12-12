@@ -1370,6 +1370,20 @@ fn input_methods(app: &mut PhotocraftApp, ctx: &egui::Context, req: &ControlRequ
     if req.method == "ui.pointer" {
         return Some(pointer(app, ctx, &req.params));
     }
+    // Paste while editing type (#18254): the runtime would ask the window for the clipboard text, which nothing answers
+    // under automation, so the key pastes the text itself when it can read it; else the key goes on as input.
+    if req.method == "ui.key"
+        && is_paste_chord(&req.params)
+        && app.ui.text_edit.is_some()
+        // Another text field holding the keyboard (the task bar's Size) takes its own paste, not the type layer.
+        && !ctx.text_edit_focused()
+        && let Some(pasted) = crate::menus::paste_clipboard_text_into_type_edit(app, ctx)
+    {
+        return Some(match pasted {
+            Ok(result) => ok(result),
+            Err(e) => err(e),
+        });
+    }
     let view = crate::canvas::document_display::active_view(app);
     let map = move |_page: usize, at: egui::Pos2| view.as_ref().map(|view| view.to_screen(Point::new(f64::from(at.x), f64::from(at.y))));
     let host = WindowHost::of(ctx);
@@ -1381,6 +1395,14 @@ fn input_methods(app: &mut PhotocraftApp, ctx: &egui::Context, req: &ControlRequ
         }
         Err(e) => err(e),
     })
+}
+
+/// Whether a `ui.key` is the plain paste chord: V with Command (or Ctrl off the Mac), not held, with no other modifier.
+fn is_paste_chord(params: &Value) -> bool {
+    let flag = |name: &str| params.get(name).and_then(Value::as_bool).unwrap_or(false);
+    let v = params.get("key").and_then(Value::as_str).is_some_and(|key| key.eq_ignore_ascii_case("v"));
+    let command = flag("command") || (flag("ctrl") && !cfg!(target_os = "macos"));
+    v && command && !flag("shift") && !flag("alt") && !flag("hold") && params.get("modifiers").is_none()
 }
 
 /// What one `ui.pointer` event does.
