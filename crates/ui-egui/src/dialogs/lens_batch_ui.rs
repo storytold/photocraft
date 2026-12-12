@@ -5,7 +5,7 @@
 //! The rows are the command's params, so OK, `ui.dialog.set` and `ui.dialog.confirm` work as for every form. Source
 //! Files (#13979) is the row of [`lens_batch_sources`](super::lens_batch_sources): its list is the command's `input`.
 
-use std::path::{Path, PathBuf};
+use std::path::Path;
 
 use craft::host::{PickRequest, Picked};
 use craft::ui::buttons::Button;
@@ -32,8 +32,8 @@ fn opts(list: &[(&'static str, &'static str)]) -> Vec<(String, Label)> {
     list.iter().map(|(id, label)| ((*id).to_owned(), Label::from(tl!(label)))).collect()
 }
 
-/// Whether Source Files listed a file when [`derive`] last looked.
-const HAD_SOURCES: &str = "hadSources";
+/// The first file Source Files listed when [`derive`] last looked, `""` for none.
+const FIRST_SOURCE: &str = "firstSource";
 
 /// The rows of the dialog. The destination starts empty (#13982). They open with the reference defaults (#13980): Chromatic
 /// Aberration and Vignette off, File Type PSD; the command's own defaults for scripts and the CLI are unchanged. Correction Options lists the corrections, then scaling and
@@ -57,26 +57,30 @@ pub(crate) fn rows(app: &PhotocraftApp) -> Vec<Param> {
     ]
 }
 
-/// Before each pass, OK and automation write: the first file added to an empty Source Files list (Browse…, Folder,
-/// Add Open Files, a list set through `ui.dialog.set`) sets an empty destination to `results` in that file's folder, as
-/// in the reference dialog, so an OK right after a script set the list sends it. A destination already set (Choose…,
-/// typed, or set through `ui.dialog.set`) is kept.
+/// Before each pass, OK and automation write: when the first listed file changes (the first file added to an empty
+/// Source Files list by Browse…, Folder, Add Open Files or `ui.dialog.set`, or a new list), an empty destination becomes
+/// `results` in that file's folder, as in the reference dialog, so an OK right after a script set the list sends it. A
+/// destination already set (Choose…, typed, or set through `ui.dialog.set`) is kept, and clearing it while the first
+/// file stays does not fill it again.
 pub(crate) fn derive(fields: &mut DialogFields) {
-    let first = fields.list("input").and_then(|list| {
-        list.iter().find_map(|v| match v {
-            FieldValue::Text(path) => Some(PathBuf::from(path)),
-            _ => None,
+    let first = fields
+        .list(lens_batch_sources::INPUT)
+        .and_then(|list| {
+            list.iter().find_map(|v| match v {
+                FieldValue::Text(path) => Some(path.clone()),
+                _ => None,
+            })
         })
-    });
-    if fields.bool(HAD_SOURCES) != Some(true)
-        && fields.text("output").is_none_or(str::is_empty)
-        && let Some(results) = first.as_deref().and_then(Path::parent).map(|dir| dir.join("results"))
+        .unwrap_or_default();
+    if fields.text(FIRST_SOURCE).unwrap_or("") == first {
+        return;
+    }
+    if fields.text("output").is_none_or(str::is_empty)
+        && let Some(results) = Path::new(&first).parent().filter(|_| !first.is_empty()).map(|dir| dir.join("results"))
     {
         fields.set("output", results.to_string_lossy().into_owned());
     }
-    if fields.bool(HAD_SOURCES) != Some(first.is_some()) {
-        fields.set(HAD_SOURCES, first.is_some());
-    }
+    fields.set(FIRST_SOURCE, first);
 }
 
 /// Why OK is greyed, as in the reference application (#13986): no source file, or no profile (Match Best Profile off
@@ -101,7 +105,7 @@ pub(crate) fn check(_app: &mut PhotocraftApp, result: &ParamResult) -> Result<()
 /// [`derive`] keep is not sent. A non-empty folder string, which only a recorded step can hold (the row stores a list),
 /// reaches the command as before.
 pub(crate) fn command_params(map: &mut Map<String, Value>) {
-    map.remove(HAD_SOURCES);
+    map.remove(FIRST_SOURCE);
     map.remove(lens_batch_sources::USE);
     map.remove(lens_batch_sources::SELECTED);
     let kept = map.get(lens_batch_sources::INPUT).is_some_and(|input| input.is_array() || input.as_str().is_some_and(|folder| !folder.is_empty()));
