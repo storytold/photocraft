@@ -43,6 +43,7 @@ mod param_check;
 pub use param_check::is_incomplete;
 pub mod param_schema;
 pub mod pixel_fill;
+pub mod pixel_read;
 mod pixels;
 pub mod prefs;
 pub mod preset_store;
