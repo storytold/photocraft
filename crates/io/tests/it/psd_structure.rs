@@ -784,6 +784,58 @@ fn merged_composite_unmattes_photoshop_white() {
 }
 
 #[test]
+fn merged_grayscale_alpha_is_unmatted_only_once() {
+    // The two stored gray samples are matted on white at half alpha.
+    for version in [Version::Psd, Version::Psb] {
+        let mut file = testgen::merged_only(version, ColorMode::Grayscale, 8, Compression::Raw, 2, 1);
+        file.header.channels = 2;
+        file.image_data = craft_psd::ImageData::new(Compression::Raw, vec![192, 160, 128, 128]);
+        assert!(file.merged_has_alpha());
+        let decoded = file.composite_rgba8().unwrap();
+        let actual = merged_composite(&file).unwrap();
+        assert_eq!(actual.len(), 2);
+        assert_eq!(decoded.data.len(), 8);
+        for (pixel, expected) in actual.iter().zip(decoded.data.as_chunks::<4>().0) {
+            for channel in 0..4 {
+                assert!((pixel[channel] - f32::from(expected[channel]) / 255.0).abs() < 1e-6, "{version:?}: {pixel:?} vs {expected:?}");
+            }
+        }
+
+        file.header.channels = 1;
+        file.image_data = craft_psd::ImageData::new(Compression::Raw, vec![64, 192]);
+        assert!(!file.merged_has_alpha());
+        let opaque = merged_composite(&file).unwrap();
+        assert_eq!(opaque, vec![[64.0 / 255.0, 64.0 / 255.0, 64.0 / 255.0, 1.0], [192.0 / 255.0, 192.0 / 255.0, 192.0 / 255.0, 1.0]]);
+    }
+}
+
+#[test]
+fn merged_grayscale16_alpha_is_unmatted_only_once() {
+    // Gray 0xE000 at alpha 0x8000 and 0xD000 at 0x4000, matted on white: straight 191 and 64 at
+    // alpha 128 and 64. Unmatting those again would give about 128 and 0.
+    for version in [Version::Psd, Version::Psb] {
+        let mut file = testgen::merged_only(version, ColorMode::Grayscale, 16, Compression::Raw, 2, 1);
+        file.header.channels = 2;
+        file.image_data = craft_psd::ImageData::new(Compression::Raw, [0xE000_u16, 0xD000, 0x8000, 0x4000].into_iter().flat_map(u16::to_be_bytes).collect());
+        assert!(file.merged_has_alpha());
+        assert_eq!(
+            merged_composite(&file).unwrap(),
+            vec![[191.0 / 255.0, 191.0 / 255.0, 191.0 / 255.0, 128.0 / 255.0], [64.0 / 255.0, 64.0 / 255.0, 64.0 / 255.0, 64.0 / 255.0]],
+            "{version:?}"
+        );
+
+        file.header.channels = 1;
+        file.image_data = craft_psd::ImageData::new(Compression::Raw, [0xE000_u16, 0xD000].into_iter().flat_map(u16::to_be_bytes).collect());
+        assert!(!file.merged_has_alpha());
+        assert_eq!(
+            merged_composite(&file).unwrap(),
+            vec![[223.0 / 255.0, 223.0 / 255.0, 223.0 / 255.0, 1.0], [207.0 / 255.0, 207.0 / 255.0, 207.0 / 255.0, 1.0]],
+            "{version:?}"
+        );
+    }
+}
+
+#[test]
 fn vector_rendered_mask_not_doubled_on_shapes() {
     use craft_psd::{LayerRecord, TaggedBlock};
     let mut f = testgen::small(Version::Psd, Compression::Raw);
