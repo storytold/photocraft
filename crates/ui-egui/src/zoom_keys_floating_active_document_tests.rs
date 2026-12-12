@@ -32,6 +32,9 @@ fn assert_shortcuts_match_menu(h: &mut AppHarness, active: usize) {
         let expected = zooms(h);
         assert_ne!(expected[active], before[active], "{command} must exercise a change");
         for (index, zoom) in before.iter().copied().enumerate() {
+            if index != active {
+                assert_eq!(expected[index], zoom, "{command} changed inactive document {index}");
+            }
             h.state_mut().ui.views[index].zoom = zoom;
         }
         h.run_steps(3);
@@ -45,8 +48,9 @@ fn assert_shortcuts_match_menu(h: &mut AppHarness, active: usize) {
 fn documents() -> photocraft_engine::Session {
     let mut session = photocraft_engine::Session::new();
     session.execute("prefs.set", json!({"path": "general.animatedZoom", "value": false})).unwrap();
+    // The routing test needs distinct canvas sizes, but no painted background.
     for (name, width, height) in [("A", 1800, 1200), ("B", 1490, 1030), ("C", 1300, 850)] {
-        session.execute("file.new", json!({"name": name, "width": width, "height": height})).unwrap();
+        session.execute("file.new", json!({"name": name, "width": width, "height": height, "background": "transparent"})).unwrap();
     }
     session
 }
@@ -62,7 +66,7 @@ fn zoom_shortcuts_follow_the_active_document_when_all_documents_float() {
     invoke(&mut h, "window.document.1");
     assert_shortcuts_match_menu(&mut h, 1);
 
-    h.state_mut().run("file.new", json!({"name": "D", "width": 1400, "height": 925})).unwrap();
+    h.state_mut().run("file.new", json!({"name": "D", "width": 1400, "height": 925, "background": "transparent"})).unwrap();
     h.run_steps(4);
     assert_eq!(h.state().ui.document_windows.floating.len(), 3);
     assert_shortcuts_match_menu(&mut h, 3);

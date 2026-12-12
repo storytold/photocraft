@@ -1,7 +1,7 @@
 //! Float mask inputs meet stored GRAY8 selections at the tile boundary. No dense copy of
 //! the previous selection or of the combined result is needed.
 
-use super::{SelectionMode, combine, coverage8};
+use super::{SelectionMode, combine, combine_scaled, coverage8};
 use crate::photo_util::par_map;
 use photocraft_color::PixelFormat;
 use photocraft_geom::{Rect, TILE_SIZE, TileCoord};
@@ -12,6 +12,21 @@ use std::sync::Arc;
 /// selection outside it, including pixels sharing a tile with the band's edges. Replace
 /// and Intersect return only the selection inside the band. Missing mask samples read zero.
 pub fn combine_band(old: Option<&Surface>, mask: &[f32], band: Rect, mode: SelectionMode) -> Option<Surface> {
+    band_with(old, mask, band, mode, Arithmetic::Extremes)
+}
+
+/// [`combine_band`] with the channel arithmetic of [`combine_scaled`]: inside `band` it gives
+/// what [`combine_scaled`] gives there, and a zero mask leaves the old coverage unchanged under
+/// both arithmetics, so Add and Subtract keep it outside the band as before.
+pub fn combine_band_scaled(old: Option<&Surface>, mask: &[f32], band: Rect, mode: SelectionMode) -> Option<Surface> {
+    band_with(old, mask, band, mode, Arithmetic::Scaled)
+}
+
+fn band_with(old: Option<&Surface>, mask: &[f32], band: Rect, mode: SelectionMode, arithmetic: Arithmetic) -> Option<Surface> {
+    let combine: fn(Option<&Surface>, &[f32], Rect, SelectionMode) -> Option<Surface> = match arithmetic {
+        Arithmetic::Extremes => combine,
+        Arithmetic::Scaled => combine_scaled,
+    };
     let keep = matches!(mode, SelectionMode::Add | SelectionMode::Subtract);
     if !keep || old.is_none() {
         return combine(old, mask, band, mode);
@@ -20,7 +35,7 @@ pub fn combine_band(old: Option<&Surface>, mask: &[f32], band: Rect, mode: Selec
         return old.cloned();
     }
     if old.is_none_or(|s| s.format() == PixelFormat::GRAY8) {
-        return gray8(old, mask, band, mode, true);
+        return gray8_with(old, mask, band, mode, true, arithmetic);
     }
     // Preserve the format and conversion behavior of unusual selection surfaces. The normal
     // GRAY8 path above never materializes these band-sized buffers.

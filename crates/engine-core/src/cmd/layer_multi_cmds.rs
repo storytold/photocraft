@@ -18,7 +18,7 @@ mod moves;
 mod selection;
 mod structure;
 
-pub use crate::damage::{layer_bounds, same_pixels, selection_only_change, step_damage};
+pub use crate::damage::{SHAPE_BOUNDS_MAX_PX, layer_bounds, same_pixels, selection_only_change, shape_pixel_bounds, step_damage};
 use align::{align, distribute, position_locked};
 use moves::link_groups;
 pub use moves::shift_surface;
