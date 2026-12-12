@@ -295,6 +295,23 @@ fn a_hidden_layer_keeps_the_button_and_the_click_shows_the_alert() {
     assert!(ruler(st).is_some(), "the ruler line is still there");
 }
 
+/// #11989: the Ruler bar writes its readouts in the Preferences › Units & Rulers unit, as the canvas's rulers do, not
+/// always in pixels: in percent X is a share of the width.
+#[test]
+fn the_ruler_readouts_follow_the_units_preference() {
+    use egui_kittest::kittest::{NodeT, Queryable};
+    let x_in = |unit: &str| {
+        let (mut app, _) = app();
+        app.run("image.analysis.rulerTool", json!({"start": [50, 10], "end": [150, 10]})).unwrap();
+        app.run("prefs.set", json!({"path": "unitsAndRulers.rulers", "value": unit})).unwrap();
+        let h = ruler_bar(app);
+        h.get_by_label("X").accesskit_node().value().unwrap_or_default().to_string()
+    };
+    let (pixels, percent) = (x_in("pixels"), x_in("percent"));
+    assert!(!pixels.is_empty() && !pixels.contains('%'), "pixels: {pixels:?}");
+    assert!(percent.contains('%') && percent != pixels, "percent of the width: {percent:?} (pixels {pixels:?})");
+}
+
 /// The messages of the alerts open on the host.
 fn alerts(app: &PhotocraftApp) -> Vec<String> {
     app.framework

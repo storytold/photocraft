@@ -6,6 +6,7 @@ use craft::color_ui::ui::SamplerOptions;
 use craft::draw::ui::measure::{RulerBar, RulerLine};
 use craft::theme::Srgba;
 use craft::ui::buttons::{IconButton, ToggleButton};
+use craft::ui::canvas::CanvasRulers;
 use craft::ui::choice::Swatch;
 use craft::ui::contract::{Bind, Entry, Props as _, Show as _, ShowContainer as _, bind_tracked};
 use craft::ui::display::{Divider, Text};
@@ -85,8 +86,15 @@ fn ruler(app: &mut PhotocraftApp, ui: &mut egui::Ui, doc: &photocraft_doc::Docum
     let factor = doc.measurement.scale.factor();
     let can_straighten = app.session.is_enabled("image.analysis.straightenLayer");
     let line = doc.measurement.ruler.as_ref().map(ruler_line);
+    // The readouts are in the Units & Rulers unit, as the canvas's rulers are (#11989); pixels without a document.
+    let rulers = app
+        .session
+        .active_index()
+        .and_then(|idx| crate::canvas::rulers::texts(app, idx))
+        .map_or_else(CanvasRulers::default, |(x, y)| CanvasRulers::new(x, y, Point::ZERO));
     // PLAN: assumed `RulerBar::show(ui)` returns an output with `straighten_layer: bool` and `clear: bool`.
-    let out = RulerBar::new(line, Bind::bound(&mut app.ui.analysis.use_measurement_scale)).factor(factor).can_straighten(can_straighten).show(ui);
+    let out =
+        RulerBar::new(line, Bind::bound(&mut app.ui.analysis.use_measurement_scale)).factor(factor).rulers(rulers).can_straighten(can_straighten).show(ui);
     if out.straighten_layer
         && let Err(why) = app.run("image.analysis.straightenLayer", json!({}))
     {
