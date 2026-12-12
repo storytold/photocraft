@@ -24,7 +24,7 @@ fn fill_halves(s: &mut Session, left: &str, right: &str) {
 /// The issue's pair of documents at `depth` bit: target (document 0, filled with `target_left` /
 /// `target_right`) and source (document 1, 128 on the left half, 255 on the right half).
 fn pair(depth: u32, target_left: &str, target_right: &str) -> Session {
-    let mut s = Session::new();
+    let mut s = crate::session();
     s.execute("file.new", json!({"width": 6, "height": 4, "depth": depth})).unwrap();
     fill_halves(&mut s, target_left, target_right);
     s.execute("file.new", json!({"width": 6, "height": 4, "depth": depth})).unwrap();
@@ -122,7 +122,7 @@ fn a_blend_mode_is_not_truncated() {
     // and truncates to the same levels. Multiply a source of 200 onto a target of 200/100/50:
     // red is 200 * 200 / 255 = 156.86, which today rounds to 157 while a truncation would store
     // 156. Green (100 * 200 / 255 = 78.43) and blue (50 * 200 / 255 = 39.22) pin the values too.
-    let mut s = Session::new();
+    let mut s = crate::session();
     s.execute("file.new", json!({"width": 6, "height": 4})).unwrap();
     s.execute("edit.fill", json!({"color": "#c86432"})).unwrap();
     s.execute("file.new", json!({"width": 6, "height": 4})).unwrap();
@@ -158,7 +158,7 @@ fn calculations_keeps_todays_rounding() {
     // Image > Calculations shares `Blending::apply` and is not measured (#14490): Add, Scale 1.6
     // of a white source onto 100% gray gives (100 + 255) / 1.6 = 221.875, which today lands on 222
     // in the new channel. Apply Image at 8 bit gives 221 for the same numbers.
-    let mut s = Session::new();
+    let mut s = crate::session();
     s.execute("file.new", json!({"width": 6, "height": 4})).unwrap();
     s.execute("edit.fill", json!({"color": "#646464"})).unwrap();
     s.execute("file.new", json!({"width": 6, "height": 4})).unwrap();
@@ -226,7 +226,7 @@ fn an_eight_bit_grayscale_source_keeps_todays_rounding() {
     // Only an RGB source document is measured (#14490). Since #14480 Apply Image refuses a source
     // of another bit depth, so the source half of the gate now decides between modes at 8 bit: a
     // Grayscale source onto an RGB target keeps rounding, (50 + 255) / 2 = 152.5 lands on 153.
-    let mut s = Session::new();
+    let mut s = crate::session();
     s.execute("file.new", json!({"width": 6, "height": 4})).unwrap();
     s.execute("edit.fill", json!({"color": "#323232"})).unwrap();
     s.execute("file.new", json!({"width": 6, "height": 4, "mode": "grayscale"})).unwrap();
@@ -243,7 +243,7 @@ fn a_half_transparent_source_layer_keeps_todays_rounding() {
     // layer at 50 % over white reaches the loop as top = 127.5/255 inside a perfectly 8-bit RGB
     // document. #14490 measured the reference dividing whole levels, so this fractional sample
     // keeps Blending::apply: 0 + 127.5 -> 128 today, not 127.
-    let mut s = Session::new();
+    let mut s = crate::session();
     s.execute("file.new", json!({"width": 6, "height": 4})).unwrap();
     s.execute("edit.fill", json!({"color": "#000000"})).unwrap();
     s.execute("file.new", json!({"width": 6, "height": 4})).unwrap();
@@ -261,7 +261,7 @@ fn a_vector_mask_coverage_float_keeps_todays_rounding() {
     // as coverage values of the shape, not as whole 8-bit levels (`ChanRef::VectorMask`). A path
     // edge at x=1.5 puts 0.5 coverage on pixel column 1; Apply Image of that channel onto a
     // black 8-bit RGB target must keep today's rounding: 0.5 * 255 = 127.5 -> 128, not 127.
-    let mut s = Session::new();
+    let mut s = crate::session();
     s.execute("file.new", json!({"width": 6, "height": 4})).unwrap();
     s.execute("edit.fill", json!({"color": "#000000"})).unwrap();
     s.execute("file.new", json!({"width": 6, "height": 4})).unwrap();
@@ -296,7 +296,7 @@ fn add_scale_one_point_six_also_truncates() {
     // pinned at 222 by `calculations_keeps_todays_rounding`. This test PASSES on 7e69ac000: it
     // pins the deliberate generalisation "every Scale in 1..=2 truncates at 8 bit" rather than a
     // measured value (the issue measured Scale 1 and 2 only).
-    let mut s = Session::new();
+    let mut s = crate::session();
     s.execute("file.new", json!({"width": 6, "height": 4})).unwrap();
     s.execute("edit.fill", json!({"color": "#646464"})).unwrap();
     s.execute("file.new", json!({"width": 6, "height": 4})).unwrap();
@@ -310,7 +310,7 @@ fn add_scale_one_point_six_also_truncates() {
 fn an_eight_bit_grayscale_target_keeps_todays_rounding() {
     // Only RGB is measured (#14490), so another colour mode keeps rounding to the nearest level:
     // (50 + 255) / 2 = 152.5 lands on 153 in a Grayscale target.
-    let mut s = Session::new();
+    let mut s = crate::session();
     s.execute("file.new", json!({"width": 6, "height": 4, "mode": "grayscale"})).unwrap();
     s.execute("edit.fill", json!({"color": "#323232"})).unwrap();
     s.execute("file.new", json!({"width": 6, "height": 4, "mode": "grayscale"})).unwrap();

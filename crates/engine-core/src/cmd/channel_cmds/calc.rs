@@ -2,7 +2,7 @@ use photocraft_color::SampleType;
 
 use super::manage::gray_document;
 use super::planes::{channel_format, next_alpha_name, plane_surface, read_plane, tone};
-use super::refs::{Blending, bad, doc_index, mask_plane, source, source_spec};
+use super::refs::{Blending, bad, doc_index, mask_plane, names_missing_layer, resolve_source, source, source_spec};
 use super::targeting::{Target, is_channel_target, is_spot_target, target_of, target_surface};
 use super::view::{keep_view_for_undo, view_before_step};
 use super::{AlphaChannel, ColorMode, EngineError, Result, SelectionMode, Session, Value, json, sel};
@@ -29,9 +29,24 @@ pub(super) fn apply_image(s: &mut Session, p: &Value) -> Result<Value> {
     let (src_fmt, src_doc_mode) =
         s.documents().get(doc_index(s, &src_spec, "document")?).map(|d| (d.doc.pixel_format(), d.doc.mode)).ok_or(EngineError::NoDocument)?;
     let src_mode = src_fmt.mode;
+    // A source layer name the document lacks: one step that changes nothing, as the reference
+    // records it (#14506). The rest of the source is still checked.
+    if names_missing_layer(s, &src_spec)? {
+        let mut rest = src_spec.clone();
+        if let Some(fields) = rest.as_object_mut() {
+            fields.remove("layer");
+        }
+        resolve_source(s, &rest, cmd, false)?.check_channel()?;
+        // The mask is checked as on the normal path, so a bad mask selector is still refused.
+        mask_plane(s, p, cmd)?;
+        s.edit("Apply Image", |_, _| Ok(()))?;
+        return Ok(Value::Null);
+    }
     // A CMYK composite reaches a channel or a layer mask as its luminosity, as Calculations reads
     // it: its planes are ink, and an average of their tones would leave Black alone light gray.
-    let src = source(s, &src_spec, cmd, src_mode == ColorMode::Cmyk && (is_channel_target(p) || target_of(p) == Target::Mask))?;
+    let src = resolve_source(s, &src_spec, cmd, src_mode == ColorMode::Cmyk && (is_channel_target(p) || target_of(p) == Target::Mask))?;
+    src.refuse_merged_transparency_on_background(cmd)?;
+    let src = src.planes(cmd)?;
     let mask = mask_plane(s, p, cmd)?;
     let layer = s.active().and_then(|d| d.active_layer);
     // With only some colour channels targeted each one is a plane of its own.
@@ -222,3 +237,7 @@ pub(super) fn calculations(s: &mut Session, p: &Value) -> Result<Value> {
         other => Err(bad(cmd, format!("unknown result `{other}` (newChannel|newDocument|selection)"))),
     }
 }
+
+#[cfg(test)]
+#[path = "apply_image_reference_fallbacks_tests.rs"]
+mod apply_image_reference_fallbacks_tests;

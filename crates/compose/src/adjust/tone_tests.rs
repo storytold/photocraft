@@ -21,7 +21,7 @@ fn hdr(adj: &Adjustment, c: [f32; 3]) -> [f32; 3] {
 /// 1 / (1 - 63/255), so red becomes (1.0477, 0.649, -0.1477), where 8 bits clip to (0.9, 0.6, 0).
 #[test]
 fn thirty_two_bit_hue_saturation_is_unclipped() {
-    let adj = Adjustment::HueSaturation { hue: 40.0, saturation: 25.0, lightness: -10.0, colorize: false, ranges: HueRange::defaults() };
+    let adj = Adjustment::HueSaturation { hue: 40.0, saturation: 25.0, lightness: -10.0, colorize: false, ranges: HueRange::defaults(), inactive: None };
     let near = |got: [f32; 3], want: [f32; 3]| got.iter().zip(want).all(|(g, w)| (g - w).abs() < 1e-3);
     for (c, want) in
         [([1.0, 0.0, 0.0], [1.0477, 0.649, -0.1477]), ([0.9301, 0.6105, 0.2541], [0.7804, 0.9369, 0.1289]), ([0.0, 0.3864, 1.0], [0.1871, -0.1477, 1.0477])]
@@ -38,7 +38,7 @@ fn thirty_two_bit_hue_saturation_is_unclipped() {
 /// 8-bit Colorize gives at the same lightness, (0.335, 0.5883, 0.715).
 #[test]
 fn thirty_two_bit_colorize_scales_the_saturation() {
-    let adj = Adjustment::HueSaturation { hue: -160.0, saturation: 40.0, lightness: 5.0, colorize: true, ranges: HueRange::defaults() };
+    let adj = Adjustment::HueSaturation { hue: -160.0, saturation: 40.0, lightness: 5.0, colorize: true, ranges: HueRange::defaults(), inactive: None };
     let near = |got: [f32; 3], want: [f32; 3]| got.iter().zip(want).all(|(g, w)| (g - w).abs() < 2e-3);
     let red = hdr(&adj, [1.0, 0.0, 0.0]);
     assert!(near(red, [0.3445, 0.5852, 0.7055]), "{red:?}");
@@ -62,7 +62,7 @@ fn thirty_two_bit_saturation_steps_match_photoshop() {
         (-50.0, 0.75),
         (-100.0, 0.5),
     ] {
-        let adj = Adjustment::HueSaturation { hue: 0.0, saturation: sat, lightness: 0.0, colorize: false, ranges: HueRange::defaults() };
+        let adj = Adjustment::HueSaturation { hue: 0.0, saturation: sat, lightness: 0.0, colorize: false, ranges: HueRange::defaults(), inactive: None };
         let got = hdr(&adj, [1.0, 0.0, 0.0])[0];
         assert!((got - want).abs() < 1e-4, "saturation {sat}: {got}, Photoshop {want}");
     }
@@ -83,14 +83,14 @@ fn thirty_two_bit_hue_saturation_keeps_bright_colours() {
         (0.0, 100.0, [140.0 / 255.0, 115.0 / 255.0, 128.0 / 255.0], [6.77432, -5.77432, 0.750976]),
         (0.0, 100.0, [2.0, 0.0, 0.0], [128.996, -126.996, -126.996]),
     ] {
-        let adj = Adjustment::HueSaturation { hue, saturation: sat, lightness: 0.0, colorize: false, ranges: HueRange::defaults() };
+        let adj = Adjustment::HueSaturation { hue, saturation: sat, lightness: 0.0, colorize: false, ranges: HueRange::defaults(), inactive: None };
         let got = hdr(&adj, c);
         assert!(near(got, want), "hue {hue}, saturation {sat}, {c:?}: {got:?}, Photoshop {want:?}");
     }
     // A value a rounding error under a step stays on it: 0.49999997 is +50 %.
     assert_eq!(hdr_saturation_factor(0.49999997), hdr_saturation_factor(0.5));
     // Lightness 0 with a negative channel divides by zero the same way.
-    let adj = Adjustment::HueSaturation { hue: 40.0, saturation: 25.0, lightness: 0.0, colorize: false, ranges: HueRange::defaults() };
+    let adj = Adjustment::HueSaturation { hue: 40.0, saturation: 25.0, lightness: 0.0, colorize: false, ranges: HueRange::defaults(), inactive: None };
     assert!(hdr(&adj, [0.25, -0.25, 0.0]).iter().all(|v| v.is_finite()));
 }
 
@@ -499,7 +499,7 @@ fn cmyk_black_curve_darkens_and_lab_lightness_lifts() {
 fn hue_ranges_only_touch_their_colours() {
     let mut ranges = HueRange::defaults();
     ranges[0].saturation = -100.0; // desaturate reds
-    let a = Adjustment::HueSaturation { hue: 0.0, saturation: 0.0, lightness: 0.0, colorize: false, ranges };
+    let a = Adjustment::HueSaturation { hue: 0.0, saturation: 0.0, lightness: 0.0, colorize: false, ranges, inactive: None };
     let mut b = Buffer { rect: Rect::new(0, 0, 3, 1), px: vec![[0.9, 0.1, 0.1, 1.0], [0.1, 0.1, 0.9, 1.0], [0.5, 0.5, 0.5, 1.0]] };
     apply(&a, &mut b);
     let red = b.px[0];
@@ -514,7 +514,7 @@ fn colorize_at_zero_saturation_is_grey() {
     let px = vec![[0.9, 0.2, 0.1, 1.0], [0.1, 0.6, 0.8, 1.0], [0.5, 0.5, 0.5, 1.0]];
     for depth in [None, Some(SampleType::U8), Some(SampleType::U16), Some(SampleType::F32)] {
         for lightness in [0.0, 30.0, -30.0] {
-            let a = Adjustment::HueSaturation { hue: 200.0, saturation: 0.0, lightness, colorize: true, ranges: HueRange::defaults() };
+            let a = Adjustment::HueSaturation { hue: 200.0, saturation: 0.0, lightness, colorize: true, ranges: HueRange::defaults(), inactive: None };
             let mut b = Buffer { rect: Rect::new(0, 0, 3, 1), px: px.clone() };
             apply_depth(&a, &mut b, Transfer::Srgb, depth);
             for p in &b.px {
@@ -523,7 +523,7 @@ fn colorize_at_zero_saturation_is_grey() {
         }
         // Low saturations still tint: the old 25% floor no longer hides them.
         let tint = |saturation: f32| {
-            let a = Adjustment::HueSaturation { hue: 0.0, saturation, lightness: 0.0, colorize: true, ranges: HueRange::defaults() };
+            let a = Adjustment::HueSaturation { hue: 0.0, saturation, lightness: 0.0, colorize: true, ranges: HueRange::defaults(), inactive: None };
             let mut b = Buffer { rect: Rect::new(0, 0, 1, 1), px: vec![[0.5, 0.5, 0.5, 1.0]] };
             apply_depth(&a, &mut b, Transfer::Srgb, depth);
             b.px[0][0] - b.px[0][2]
@@ -548,7 +548,7 @@ fn hue_saturation_matches_photoshop() {
         ([255, 143, 0], 30.0, 25.0, -40.0, true, [95, 76, 58]),
     ];
     for (input, hue, saturation, lightness, colorize, want) in measured {
-        let a = Adjustment::HueSaturation { hue, saturation, lightness, colorize, ranges: HueRange::defaults() };
+        let a = Adjustment::HueSaturation { hue, saturation, lightness, colorize, ranges: HueRange::defaults(), inactive: None };
         let c = input.map(|v| v as f32 / 255.0);
         let mut b = Buffer { rect: Rect::new(0, 0, 1, 1), px: vec![[c[0], c[1], c[2], 1.0]] };
         apply(&a, &mut b);
@@ -590,7 +590,7 @@ fn hue_ranges_apply_in_full_to_dull_colours() {
         HueRange::neutral(4),
         range(100.0, [-117.0, -50.0, 39.0, 104.0]),
     ];
-    let a = Adjustment::HueSaturation { hue: 0.0, saturation: 0.0, lightness: 17.0, colorize: false, ranges };
+    let a = Adjustment::HueSaturation { hue: 0.0, saturation: 0.0, lightness: 17.0, colorize: false, ranges, inactive: None };
     let measured = [([126u8, 97, 120], [148u8, 148, 148]), ([131, 103, 125], [152, 152, 152]), ([95, 69, 90], [122, 122, 122])];
     for (input, want) in measured {
         let c = input.map(|v| v as f32 / 255.0);
@@ -934,8 +934,14 @@ fn cmyk_channel_mixer_matches_photoshop_pixels() {
 fn other_modes_and_adjustments_keep_the_screen_colour_path() {
     let c = [0.2, 0.5, 0.7, 1.0];
     let lab_only = [Adjustment::Invert, Adjustment::Threshold { level: 0.47 }, Adjustment::Posterize { levels: 4 }];
-    for adj in lab_only.iter().chain([&Adjustment::HueSaturation { hue: 30.0, saturation: 0.0, lightness: 0.0, colorize: false, ranges: HueRange::defaults() }])
-    {
+    for adj in lab_only.iter().chain([&Adjustment::HueSaturation {
+        hue: 30.0,
+        saturation: 0.0,
+        lightness: 0.0,
+        colorize: false,
+        ranges: HueRange::defaults(),
+        inactive: None,
+    }]) {
         for mode in [ColorMode::Rgb, ColorMode::Cmyk, ColorMode::Grayscale, ColorMode::Lab] {
             let (mut a, mut b) = (Buffer::filled(crate::Rect::new(0, 0, 1, 1), c), Buffer::filled(crate::Rect::new(0, 0, 1, 1), c));
             apply_in(adj, &mut a, Transfer::Srgb, None, mode);

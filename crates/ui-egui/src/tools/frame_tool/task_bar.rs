@@ -1,13 +1,14 @@
-//! The frame's contextual task bar: Import or Replace Image, Fit Content to Frame, and the selected frame's stroke
+//! The frame's contextual task bar: Import or Replace Image, fitting actions, and the selected frame's stroke
 //! swatch, width and alignment (#19676). It shares the crop bar's place, pin and Hide setting.
 
 use super::{Target, report, select, selected, stroke, visible};
 use crate::PhotocraftApp;
 use crate::state::{TaskBarContext, Tool};
-use craft::behavior::kurbo::Point;
-use craft::ui::buttons::Button;
+use craft::behavior::{IconId, kurbo::Point};
+use craft::ui::buttons::{Button, IconButton, PopupMark};
 use craft::ui::canvas_controls::{CanvasControlWords, TaskBar};
-use craft::ui::contract::{Bind, Show as _};
+use craft::ui::contract::{Bind, Entry, PopupKind, Props as _, Show as _, Trigger};
+use craft::ui::menu::Menu;
 use craft::ui::runtime::{access, env::Env};
 use photocraft_doc::{Frame, Layer, LayerId};
 use serde_json::json;
@@ -69,6 +70,7 @@ pub(crate) fn show(ui: &mut egui::Ui, app: &mut PhotocraftApp, at: egui::Rect) -
         return false;
     };
     let (id, empty) = (layer.id, empty(layer));
+    let image_fit = app.session.active().is_some_and(|st| st.doc.selection.is_none()) && photocraft_engine::frame_cmds::has_image_fit_menu(layer);
     let frame_stroke = f.stroke.clone();
     let locked = app.session.active().is_some_and(|st| {
         let locks = st.doc.effective_locks(id);
@@ -80,16 +82,23 @@ pub(crate) fn show(ui: &mut egui::Ui, app: &mut PhotocraftApp, at: egui::Rect) -
 
     app.ui.enter_task_bar_context(TaskBarContext::Frame { doc, layer: id.0 });
     let place_image = if empty { tl!("Import Image…") } else { tl!("Replace Image…") };
-    let fit_content = (!empty).then(|| tl!("Fit Content to Frame"));
+    let fit_content =
+        (!empty).then(|| if image_fit { tl!("Decide how the frame and its content fit in relation to each other") } else { tl!("Fit Content to Frame") });
     let mut import = false;
-    let mut fit = false;
+    let mut fit = None;
     let mut edit = None;
     let mut place = app.ui.panels.task_bar;
     let key = format!("frame-task-bar:{}:stroke", id.0);
     let shown = TaskBar::new(tl!("Frame"), &anchor, Bind::bound(&mut place)).show(ui, at, |ui, _| {
         import |= Button::new(place_image).show(ui).clicks > 0;
         if let Some(label) = fit_content {
-            fit |= Button::new(label).show(ui).clicks > 0;
+            if image_fit {
+                if let Some(mode) = fit_menu(ui, doc, id.0, label) {
+                    fit = Some(mode);
+                }
+            } else if Button::new(label).show(ui).clicks > 0 {
+                fit = Some("contentToFrame");
+            }
         }
         edit = stroke::bar_cells(app, ui, frame_stroke.as_ref(), locked, &key);
     });
@@ -115,8 +124,8 @@ pub(crate) fn show(ui: &mut egui::Ui, app: &mut PhotocraftApp, at: egui::Rect) -
         let r = crate::menus::invoke(app, &ctx, "file.placeEmbedded", json!({}));
         report(app, r);
     }
-    if fit {
-        let r = app.run("layer.frame.fit", json!({"layer":id.0,"mode":"contentToFrame"}));
+    if let Some(mode) = fit {
+        let r = app.run("layer.frame.fit", json!({"layer":id.0,"mode":mode}));
         report(app, r);
     }
     // Only the selected frame's stroke changes, not the Frame tool's options, one "Set Frame Stroke" step a change.
@@ -131,6 +140,22 @@ pub(crate) fn show(ui: &mut egui::Ui, app: &mut PhotocraftApp, at: egui::Rect) -
     true
 }
 
+fn fit_menu(ui: &mut egui::Ui, doc: u64, layer: u64, tip: &'static str) -> Option<&'static str> {
+    let opener = IconButton::new(IconId::new("scale_horizontal"))
+        .id_salt(("frame-fit", doc, layer))
+        .label(tip)
+        .tooltip(tip)
+        .popup(PopupKind::Menu)
+        .popup_mark(PopupMark::Menu)
+        .show(ui);
+    let entries = [
+        Entry::new("contentToFrame", tl!("Fill Frame Proportionally")),
+        Entry::new("frameToContent", tl!("Fit Frame to Content")),
+        Entry::new("centerContent", tl!("Center Content in Frame")),
+    ];
+    Menu::new(tip).opened_by(&opener.response, Trigger::Click).pick(ui, &entries).picked
+}
+
 /// The frame the bar is for (#19677). A rectangle frame at the top of the layer stack, as measured in the reference,
 /// has its bar with every tool but Crop (which has its own bar), also while it is hidden, but only while it alone is
 /// selected (not its content, not with other layers) and no selection is active. Other frames (other shapes, inside
@@ -138,7 +163,7 @@ pub(crate) fn show(ui: &mut egui::Ui, app: &mut PhotocraftApp, at: egui::Rect) -
 pub(crate) fn wanted(app: &PhotocraftApp) -> Option<&Layer> {
     let l = selected(app)?;
     let st = app.session.active()?;
-    let measured = st.doc.path_of(l.id).is_some_and(|p| p.len() == 1) && l.frame.as_ref().is_some_and(|f| f.path == unit_rect());
+    let measured = st.doc.path_of(l.id).is_some_and(|p| p.len() == 1) && l.frame.as_ref().is_some_and(|f| photocraft_engine::frame_cmds::is_rectangle(f));
     let shows = if measured {
         app.ui.tool != Tool::Crop && st.selected_layers() == [l.id] && st.doc.selection.is_none()
     } else {
@@ -147,11 +172,10 @@ pub(crate) fn wanted(app: &PhotocraftApp) -> Option<&Layer> {
     shows.then_some(l)
 }
 
-/// The outline a rectangle frame keeps: the unit square its transform scales to the frame.
-fn unit_rect() -> photocraft_doc::Path {
-    photocraft_engine::vector_cmds::shape_path(&json!({"kind":"rect","rect":[0, 0, 1, 1]})).unwrap_or_default()
-}
-
 #[cfg(test)]
 #[path = "task_bar_visibility_tests.rs"]
 mod task_bar_visibility_tests;
+
+#[cfg(test)]
+#[path = "frame_fit_popup_tests.rs"]
+mod frame_fit_popup_tests;
