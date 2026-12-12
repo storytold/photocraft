@@ -16,6 +16,9 @@
 //! use DX12. A complete DXGI scan without Intel skips the temporary DX12 probe; finding Intel
 //! or a scan error retains wgpu's capability-filtered probe. When that probe lists Intel, the
 //! instance leaves Vulkan out, so the first start doesn't load the Intel Vulkan driver either.
+//! On Windows `auto` also leaves OpenGL out whenever DXGI lists an adapter: wgpu's OpenGL backend
+//! hides a window on a thread that pumps no messages, and a keyboard-layout hotkey then freezes
+//! the app (#9219, #15304).
 //! `WGPU_BACKEND` still overrides everything, and `--safe-gpu` forces the CPU path for one launch.
 //!
 //! "CPU" composites on the CPU and draws the window with a software adapter where the platform
@@ -211,24 +214,38 @@ pub fn backends(plan: &Plan, os: Os) -> Option<wgpu::Backends> {
     })
 }
 
-/// Instance backends for `auto` on Windows (no `WGPU_BACKEND`) when `dx12_vendors`, the PCI vendor
-/// ids of the DX12 adapters, includes Intel: DX12, with GL as the last resort (see [`rank`]). An
-/// instance with Vulkan loads the Intel Vulkan driver before the adapter selector runs, and #4's
-/// crash is in that driver. `dx12_vendors` is called only for that plan; `None` keeps [`backends`]'
-/// choice.
+/// Instance backends for `auto` on Windows (no `WGPU_BACKEND`) from `dx12_vendors`, the PCI vendor
+/// ids of the DX12 adapters: Direct3D 12 always, Vulkan unless an Intel adapter makes its driver
+/// unsafe (#4), and OpenGL only when DX12 lists no adapter at all, which on Windows means no
+/// Direct3D 12 runtime at all (#5191, #1788): Windows 10 and later list WARP even on old GPUs
+/// and in VMs, and WARP already ranks ahead of GL there (see [`rank`]). With any DX12 adapter
+/// listed, OpenGL stays out: wgpu's OpenGL backend keeps a hidden window on a thread that
+/// pumps no messages (gfx-rs/wgpu#10504), and a keyboard-layout switch through its system
+/// hotkey (Ctrl+Shift+<n>) activates the layout inside this process and blocks notifying that
+/// window forever, freezing the app (#9219, #15304; vectorcraft closed its same hang, #4150, by not
+/// starting OpenGL). `dx12_vendors` is called only for that plan; `None` keeps
+/// [`backends`]' choice.
 pub fn windows_auto_backends(plan: &Plan, os: Os, dx12_vendors: impl FnOnce() -> Vec<u32>) -> Option<wgpu::Backends> {
     let auto = plan.env.is_none() && plan.backend == GpuBackend::Auto && os == Os::Windows;
-    (auto && dx12_vendors().contains(&INTEL)).then_some(wgpu::Backends::DX12 | wgpu::Backends::GL)
+    if !auto {
+        return None;
+    }
+    let vendors = dx12_vendors();
+    if vendors.is_empty() {
+        return None;
+    }
+    if vendors.contains(&INTEL) { Some(wgpu::Backends::DX12) } else { Some(wgpu::Backends::DX12 | wgpu::Backends::VULKAN) }
 }
 
-/// Vendor evidence for [`windows_auto_backends`], which only needs to know whether Intel is
-/// present. A complete DXGI scan without Intel can skip the expensive D3D12 capability probe.
-/// When Intel is present or the scan fails, keep wgpu's filtering (including legacy Intel GPUs)
-/// and the original compiler/flags: raw DXGI presence does not imply a usable DX12 adapter.
+/// Vendor evidence for [`windows_auto_backends`], which needs to know whether Intel is present
+/// and whether any adapter is listed. A complete DXGI scan without Intel is the answer as it
+/// stands and skips the expensive D3D12 capability probe. When Intel is present or the scan
+/// fails, keep wgpu's filtering (including legacy Intel GPUs) and the original compiler/flags:
+/// raw DXGI presence does not imply a usable DX12 adapter.
 fn dx12_vendors(desc: &wgpu::InstanceDescriptor) -> Vec<u32> {
     #[cfg(windows)]
     {
-        dx12_vendors_after_scan(dxgi_has_intel(), || wgpu_dx12_vendors(desc))
+        dx12_vendors_after_scan(dxgi_vendors(), || wgpu_dx12_vendors(desc))
     }
     #[cfg(not(windows))]
     {
@@ -238,30 +255,34 @@ fn dx12_vendors(desc: &wgpu::InstanceDescriptor) -> Vec<u32> {
 
 /// Skip `probe` only when the DXGI scan successfully rules Intel out.
 ///
-/// The empty result is evidence that Intel is absent, not a complete adapter list. Intel or
-/// an inconclusive scan calls `probe` exactly once and returns its capability-filtered list
-/// unchanged, so legacy Intel adapters keep the original backend decision.
+/// A complete scan without Intel returns the vendors it read (empty when DXGI lists no adapter,
+/// which leaves OpenGL in). Intel or an inconclusive scan calls `probe` exactly once and returns
+/// its capability-filtered list unchanged, so legacy Intel adapters keep the original decision.
 #[cfg(any(windows, test))]
-fn dx12_vendors_after_scan<E>(intel: Result<bool, E>, probe: impl FnOnce() -> Vec<u32>) -> Vec<u32> {
-    match intel {
-        Ok(false) => Vec::new(),
-        Ok(true) | Err(_) => probe(),
+fn dx12_vendors_after_scan<E>(scan: Result<Vec<u32>, E>, probe: impl FnOnce() -> Vec<u32>) -> Vec<u32> {
+    match scan {
+        Ok(vendors) if !vendors.contains(&INTEL) => vendors,
+        Ok(_) | Err(_) => probe(),
     }
 }
 
-/// Read vendor IDs until Intel is found, the first error occurs, or the scan completes.
+/// Read vendor IDs until Intel is found (the list then ends with it), the first error occurs,
+/// or the scan completes.
 ///
-/// `Ok(false)` requires successful exhaustion, including an empty scan. `Ok(true)` and `Err`
-/// both retain the original probe, so neither needs to inspect later adapters. Errors after
-/// earlier non-Intel entries must not become a partial list that re-enables Vulkan.
+/// A list without Intel requires successful exhaustion, including an empty scan. An Intel entry
+/// and `Err` both retain the original probe, so neither needs to inspect later adapters. Errors
+/// after earlier non-Intel entries must not become a partial list that re-enables Vulkan.
 #[cfg(any(windows, test))]
-fn has_intel_vendor<E>(vendors: impl IntoIterator<Item = Result<u32, E>>) -> Result<bool, E> {
+fn scan_vendors<E>(vendors: impl IntoIterator<Item = Result<u32, E>>) -> Result<Vec<u32>, E> {
+    let mut read = Vec::new();
     for vendor in vendors {
-        if vendor? == INTEL {
-            return Ok(true);
+        let vendor = vendor?;
+        read.push(vendor);
+        if vendor == INTEL {
+            break;
         }
     }
-    Ok(false)
+    Ok(read)
 }
 
 /// Query DXGI vendor IDs without creating a D3D12 device or loading a Vulkan driver.
@@ -270,10 +291,10 @@ fn has_intel_vendor<E>(vendors: impl IntoIterator<Item = Result<u32, E>>) -> Res
 /// winsafe iterator treats only `DXGI_ERROR_NOT_FOUND` as successful end-of-enumeration; its
 /// other failures remain errors. COM handles are released when the scan returns.
 #[cfg(windows)]
-fn dxgi_has_intel() -> Result<bool, winsafe::co::HRESULT> {
+fn dxgi_vendors() -> Result<Vec<u32>, winsafe::co::HRESULT> {
     use winsafe::prelude::{dxgi_IDXGIAdapter1, dxgi_IDXGIFactory1};
     let factory = winsafe::CreateDXGIFactory1()?;
-    has_intel_vendor(factory.EnumAdapters1().map(|adapter| Ok(adapter?.GetDesc1()?.VendorId)))
+    scan_vendors(factory.EnumAdapters1().map(|adapter| Ok(adapter?.GetDesc1()?.VendorId)))
 }
 
 /// Run the original capability-filtered DX12 probe with the caller's flags and compiler.
@@ -442,11 +463,11 @@ pub fn configure(setup: &mut egui_wgpu::WgpuSetup, plan: &Plan, os: Os, wanted: 
             let env = std::env::var("WGPU_DX12_COMPILER").ok();
             create.instance_descriptor.backend_options.dx12.shader_compiler = dx12_compiler(env.as_deref(), exe.as_deref().and_then(Path::parent));
         }
-        let without_vulkan = windows_auto_backends(plan, os, || dx12_vendors(&create.instance_descriptor));
-        if let Some(b) = without_vulkan {
+        let auto_backends = windows_auto_backends(plan, os, || dx12_vendors(&create.instance_descriptor));
+        if let Some(b) = auto_backends {
             create.instance_descriptor.backends = b;
         }
-        let vulkan_left_out = without_vulkan.is_some();
+        let vulkan_left_out = auto_backends.is_some_and(|b| !b.contains(wgpu::Backends::VULKAN));
         let wanted = applicable_adapter(wanted, plan.backend, ADAPTER_CHOICE);
         let select = wanted.is_some() || (plan.env.is_none() && (plan.backend == GpuBackend::Cpu || (plan.backend == GpuBackend::Auto && os == Os::Windows)));
         if select {
