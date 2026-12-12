@@ -235,7 +235,7 @@ fn gradient(s: &mut Session, p: &Value) -> Result<Value> {
             _ => stops,
         };
         // Flat / straight stops only — Classic already matches RGB32 display-referred levels.
-        if gray32_mask_linear && bake_method.is_none() { gray32_mask_flat_stops(stops) } else { stops }
+        if gray32_mask_linear && bake_method.is_none() { gray32_mask_flat_stops(s, p, fg, bg)? } else { stops }
     };
     let reverse = b(p, "reverse", false);
     let opacity = opacity(p, "paint.gradient")?;
@@ -306,15 +306,32 @@ fn gray32_mask_stop_y(rgb: [f32; 3]) -> f32 {
     SRGB_TO_XYZ_D50[1][0] * lin[0] + SRGB_TO_XYZ_D50[1][1] * lin[1] + SRGB_TO_XYZ_D50[1][2] * lin[2]
 }
 
-/// Flat / straight stops: store CIE Y, keep stop alpha as given (#18672).
-fn gray32_mask_flat_stops(stops: Vec<(f32, [f32; 4])>) -> Vec<(f32, [f32; 4])> {
-    stops
-        .into_iter()
-        .map(|(t, c)| {
-            let y = gray32_mask_stop_y([c[0], c[1], c[2]]);
-            (t, [y, y, y, c[3]])
-        })
-        .collect()
+/// Flat / straight stops: store CIE Y, keep stop alpha as given (#18672). The authored colour stops
+/// become Y before the opacity stops merge in, so the samples that merge adds between them are
+/// interpolated in Y too, and the same coverage gives the same colour curve however it is written.
+fn gray32_mask_flat_stops(s: &Session, p: &Value, fg: [f32; 4], bg: [f32; 4]) -> Result<Vec<(f32, [f32; 4])>> {
+    let y = |c: [f32; 4]| {
+        let y = gray32_mask_stop_y([c[0], c[1], c[2]]);
+        [y, y, y, c[3]]
+    };
+    Ok(match gradients::tool_fill_stops(s, p)? {
+        Some((cs, os)) => gradients::apply_opacity(
+            cs.into_iter()
+                .map(|(t, c)| {
+                    let rgb = c.to_rgb();
+                    (t, y([rgb[0], rgb[1], rgb[2], c.alpha]))
+                })
+                .collect(),
+            &os,
+        ),
+        None => {
+            let colors: Vec<[f32; 4]> =
+                p.get("colors").and_then(Value::as_array).map(|a| a.iter().map(|v| color(Some(v), fg)).collect()).unwrap_or_else(|| vec![fg, bg]);
+            let n = colors.len();
+            let cs = colors.into_iter().enumerate().map(|(i, c)| (if n > 1 { i as f32 / (n - 1) as f32 } else { 0.0 }, y(c))).collect();
+            gradients::apply_opacity(cs, &gradients::transparency_param(p, "paint.gradient")?.unwrap_or_default())
+        }
+    })
 }
 
 /// Smooth / Perceptual on a Gray32 mask: endpoint CIE Y densified with a measured Y ease; opacity

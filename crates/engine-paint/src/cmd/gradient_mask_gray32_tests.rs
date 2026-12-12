@@ -253,3 +253,19 @@ fn close_endpoint_stops_reach_their_final_value() {
         assert!((before - 1.0).abs() <= TOL && end <= TOL, "{method} close colour endpoint: before={before}, end={end}");
     }
 }
+
+/// Without a `method`, colour alpha and an explicit `transparency` of the same coverage keep the same colour curve:
+/// opacity stops must not turn the samples they add between the authored colours into colour stops of their own.
+#[test]
+fn without_a_method_colour_alpha_and_transparency_keep_the_same_colour_curve() {
+    let mut alpha = mask_doc("gray", 32);
+    let alpha_p = paint(&mut alpha, json!({"colors": [[0.0, 0.0, 0.0, 0.5], [1.0, 1.0, 1.0, 0.5]]}));
+    let mut transparency = mask_doc("gray", 32);
+    let transparency_p = paint(&mut transparency, json!({"colors": ["#000000", "#ffffff"], "transparency": [[0, 50], [1, 50]]}));
+    assert_row(&sample(&transparency, &transparency_p), &sample(&alpha, &alpha_p), "colours");
+
+    // The same through explicit stops, which take the preset path.
+    let mut stops = mask_doc("gray", 32);
+    let stops_p = paint(&mut stops, json!({"colors": Value::Null, "stops": [[0, "#000000"], [1, "#ffffff"]], "transparency": [[0, 50], [1, 50]]}));
+    assert_row(&sample(&stops, &stops_p), &sample(&alpha, &alpha_p), "stops");
+}
