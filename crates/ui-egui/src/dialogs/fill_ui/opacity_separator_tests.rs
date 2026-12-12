@@ -86,8 +86,9 @@ fn dismiss(h: &mut H, command: &str) {
     h.run_steps(3);
 }
 
-fn check(open: fn(&mut PhotocraftApp), command: &str, title: &str) {
+fn check(open: fn(&mut PhotocraftApp), command: &str, title: &str, locale: &str) {
     let (d, o) = symbols();
+    let title = &format!("{title} ({locale})");
     let mut h = dialog(open);
     // (typed, kept, alerts)
     let rows = [
@@ -116,14 +117,26 @@ fn check(open: fn(&mut PhotocraftApp), command: &str, title: &str) {
     assert_eq!((value(&h), alert(&h)), (Some(40.0), None), "{title}: letters alone bring the value back");
 }
 
-#[test]
-fn fill_opacity_ignores_the_other_separator() {
-    check(fill, super::COMMAND, "Fill");
+/// Puts the app's number format back to the machine's when a test ends, also by panic.
+struct ResetFormat;
+
+impl Drop for ResetFormat {
+    fn drop(&mut self) {
+        crate::i18n::framework_i18n().reset_format();
+    }
 }
 
+/// One test for both dialogs and both regions: the number format is the app's shared one, set before each dialog opens
+/// (its codec takes the decimal symbol then) with the other symbol as the thousands mark.
 #[test]
-fn stroke_opacity_ignores_the_other_separator() {
-    check(stroke, crate::dialogs::stroke_ui::COMMAND, "Stroke");
+fn fill_and_stroke_opacity_ignore_the_other_separator_in_both_regions() {
+    let _reset = ResetFormat;
+    for locale in ["en-US", "de-DE"] {
+        crate::i18n::framework_i18n().set_format(craft::i18n::Format::from_tag(locale));
+        assert_eq!(symbols().0, if locale == "de-DE" { ',' } else { '.' }, "{locale}");
+        check(fill, super::COMMAND, "Fill", locale);
+        check(stroke, crate::dialogs::stroke_ui::COMMAND, "Stroke", locale);
+    }
 }
 
 #[test]
