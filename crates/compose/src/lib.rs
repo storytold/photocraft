@@ -249,3 +249,6 @@ mod adjust_vibrance_modern_tests;
 
 #[cfg(test)]
 mod advanced_tests;
+
+#[cfg(test)]
+mod exposure_dark_toe_tests;
