@@ -71,3 +71,22 @@ fn print_separations_dry_run_accepts_only_cmyk_without_spooling() {
         }
     }
 }
+
+/// Separations write one grayscale page per process ink. A coloured background has no plates, so it is refused rather
+/// than drawn as the same RGB fill on every page; white, the paper, still separates.
+#[test]
+fn separations_refuse_a_coloured_background() {
+    let dir = tempfile::tempdir().unwrap();
+    let mut session = crate::session();
+    session.execute("file.new", json!({"width": 5, "height": 4, "mode": "cmyk"})).unwrap();
+    let red = dir.path().join("red.pdf");
+    let refused =
+        session.execute("file.print", json!({"colorHandling": "separations", "backgroundColor": "#ff0000", "output": red, "send": false, "dryRun": true}));
+    assert!(refused.unwrap_err().to_string().contains("backgroundColor"));
+    assert!(!red.exists());
+    let white = dir.path().join("white.pdf");
+    session
+        .execute("file.print", json!({"colorHandling": "separations", "backgroundColor": "#ffffff", "output": white, "send": false, "dryRun": true}))
+        .unwrap();
+    assert!(String::from_utf8_lossy(&std::fs::read(white).unwrap()).contains("/Count 4"));
+}
