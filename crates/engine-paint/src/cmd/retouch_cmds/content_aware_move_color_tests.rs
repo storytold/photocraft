@@ -293,3 +293,14 @@ fn the_band_colour_keeps_float_values_above_one_like_the_plain_resample() {
     assert!(band.data[..3].iter().zip(&plain.data[..3]).all(|(a, b)| (a - b).abs() < 1e-5), "{:?} vs {:?}", band.data, plain.data);
     assert!(band.data[0] > 1.0, "{:?}", band.data);
 }
+
+#[test]
+fn the_band_colour_keeps_negative_float_values_like_the_plain_resample() {
+    // A 32-bit float document can hold colour below 0.0: the band keeps it signed until the blend, as the core does.
+    let rect = Rect::new(0, 0, 2, 1);
+    let src = Region { rect, ch: 4, data: vec![-0.5, -0.25, 0.5, 1.0, -0.5, -0.25, 0.5, 0.5] };
+    let halfway = shift(0.5, 0.0);
+    let one = Rect::new(0, 0, 1, 1);
+    let band = resample_straight(&src, &halfway, one, Some(3));
+    assert!((band.data[0] + 0.5).abs() < 1e-5 && (band.data[1] + 0.25).abs() < 1e-5, "{:?}", band.data);
+}
