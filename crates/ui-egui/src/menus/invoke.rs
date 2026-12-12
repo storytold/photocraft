@@ -90,6 +90,7 @@ pub fn invoke(app: &mut PhotocraftApp, ctx: &egui::Context, id: &str, params: Va
     if matches!(id, "image.mode.grayscale" | "image.mode.bits32")
         && (params.is_null() || params.as_object().is_some_and(|object| object.is_empty()))
         && let Some(prompt) = crate::dialogs::mode_change_vibrance::ask(app, id)
+            .or_else(|| (id == "image.mode.grayscale").then(|| crate::dialogs::grayscale_mode_prompt::ask(app)).flatten())
     {
         return prompt.map(dialog_reply);
     }
@@ -210,6 +211,14 @@ fn invoke_early_commands(app: &mut PhotocraftApp, ctx: &egui::Context, id: &str,
         return Some(app.run(id, params.clone()).inspect(|r| {
             if let Some(css) = r.get("css").and_then(Value::as_str) {
                 ctx.copy_text(css.to_string());
+            }
+        }));
+    }
+    // Layer › Copy SVG, likewise, as plain text (#18300).
+    if id == photocraft_engine::layer_svg_cmds::ID {
+        return Some(app.run(id, params.clone()).inspect(|r| {
+            if let Some(svg) = r.get("svg").and_then(Value::as_str) {
+                ctx.copy_text(svg.to_string());
             }
         }));
     }
@@ -394,6 +403,19 @@ fn invoke_file_commands(app: &mut PhotocraftApp, ctx: &egui::Context, id: &str, 
                 r
             })
         }
+        // File > Import > WIA Support… (#13938): with no WIA device, the reference application
+        // answers the menu item with the "WIA Support" error alert instead of nothing. A result
+        // that reports devices stays as silent as it is today, and off Windows the item keeps
+        // today's path whole (the reference was not measured there).
+        #[cfg(target_os = "windows")]
+        "file.import.wiaSupport" => {
+            let r = app.run("file.import.wiaSupport", params.clone())?;
+            if let Some((message, hint)) = wia_no_device_text(&r) {
+                let alert = craft::ui::dialog::Alert::new(tl!("WIA Support"), message).tone(craft::theme::variant::Tone::Bad, hint);
+                crate::dialogs::alerts::show(app, alert);
+            }
+            Ok(r)
+        }
         "file.save" => {
             // Writes back only to a layered file that holds the whole document; anything else
             // goes through Save As, so the original is never overwritten with less (#3806).
@@ -473,6 +495,28 @@ fn invoke_file_commands(app: &mut PhotocraftApp, ctx: &egui::Context, id: &str, 
         _ => return Ok(None),
     };
     result.map(Some)
+}
+
+/// The no-device alert's message and hint for a `file.import.wiaSupport` result, or `None` when
+/// it opens nothing: a list that names devices, or a result without one. An empty list from a
+/// real enumeration (`enumerated: true`) gets the "connect and switch it on" advice; today's
+/// Windows builds report `enumerated: false`, where a connected scanner would be missed too, so
+/// the alert says the search is not available yet instead of blaming the device. Only the
+/// Windows arm uses it; off Windows that arm is not built.
+#[cfg(target_os = "windows")]
+pub(crate) fn wia_no_device_text(result: &Value) -> Option<(&'static str, &'static str)> {
+    let devices = result.get("devices").and_then(Value::as_array)?;
+    if !devices.is_empty() {
+        return None;
+    }
+    if result.get("enumerated").and_then(Value::as_bool) == Some(true) {
+        Some((tl!("No WIA-compatible device was found."), tl!("Check that the device is connected to the computer and switched on.")))
+    } else {
+        Some((
+            tl!("PhotoCraft cannot search for WIA devices yet."),
+            tl!("A connected scanner or camera is not found either; importing through WIA is not available in this version."),
+        ))
+    }
 }
 
 /// Dispatch UI actions and dialogs, falling back to the engine for other commands.
@@ -810,8 +854,28 @@ fn invoke_type_command(app: &mut PhotocraftApp, ctx: &egui::Context, id: &str, p
             fire(ctx, CommandRef::new(EditCommands::SelectAll.id()), FireSource::Menu);
             Some(Ok(Value::Null))
         }
+        // Copy/Cut/Paste while the type editor holds the keyboard: the editor takes the framework's `EditCommands` itself
+        // (its copy hook keeps the character runs, #18251). Without the editor's focus (an options-bar combo, a panel) the
+        // engine paths below stay in charge, so an image or a copied layer still pastes.
+        "edit.copy" | "edit.cut" if app.ui.text_edit.is_some() && type_editor_has_focus(ctx) => {
+            use craft::ui::runtime::commands::{CommandSet, EditCommands, FireSource, fire};
+            let command = if id == "edit.cut" { EditCommands::Cut } else { EditCommands::Copy };
+            fire(ctx, CommandRef::new(command.id()), FireSource::Menu);
+            Some(Ok(Value::Null))
+        }
+        // Only a bare Paste: one with parameters (such as `as`) stays on the engine path.
+        "edit.paste" if app.ui.text_edit.is_some() && type_editor_has_focus(ctx) && params.as_object().is_none_or(|object| object.is_empty()) => {
+            use craft::ui::runtime::commands::{CommandSet, EditCommands, FireSource, fire};
+            fire(ctx, CommandRef::new(EditCommands::Paste.id()), FireSource::Menu);
+            Some(Ok(Value::Null))
+        }
         _ => None,
     }
+}
+
+/// Whether keyboard focus is on a framework text editor (the type editor is the one open while `text_edit` is set).
+fn type_editor_has_focus(ctx: &egui::Context) -> bool {
+    craft::ui::runtime::focus::focused_rec(ctx).is_some_and(|rec| rec.stop.text && !rec.stop.host)
 }
 
 fn type_command_target(app: &PhotocraftApp) -> Option<Value> {
