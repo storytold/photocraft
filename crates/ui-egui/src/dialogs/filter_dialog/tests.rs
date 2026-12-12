@@ -2,6 +2,7 @@ use craft::ui::dialog::DialogId;
 use craft::ui::patterns::form_dialogs::{DialogFields, HostedParamDialog, Param, ParamKind};
 use egui_kittest::Harness;
 use egui_kittest::kittest::Queryable;
+use photocraft_compose::Buffer;
 use photocraft_engine::color_cmds::ColorExt;
 
 use super::*;
@@ -154,6 +155,45 @@ fn load_selects_a_working_space_only_when_photoshop_would() {
     assert_eq!(imported_profile_field("edit.colorSettings", "gray", "output"), Some("workingGray"));
     assert_eq!(imported_profile_field("view.proofSetup", "rgb", "input"), Some("profile"));
     assert_eq!(imported_profile_field("edit.convertToProfile", "cmyk", "output"), None);
+}
+
+#[test]
+fn color_settings_reports_profiles_it_installed_without_selecting() {
+    let mut app = new_app();
+    let id = open(&mut app, "edit.colorSettings").unwrap();
+    let previous = field_json(&app, id, "workingRgb");
+
+    for (class, path, description) in [
+        ("input", "scanner.icc", "Scanner RGB"),
+        ("output", "printer.icc", "Printer RGB"),
+        // Classified as RGB by the import result, but it cannot satisfy working RGB validation.
+        ("display", "gray-gamma-2.2", "Unusable display profile"),
+    ] {
+        app.ui.status_error = true;
+        finish_profile_load(&mut app, id, "edit.colorSettings", &json!({"class": class, "colorSpace": "rgb", "path": path, "description": description}));
+        assert_eq!(field_json(&app, id, "workingRgb"), previous);
+        assert!(!app.ui.status_error, "the file was successfully copied");
+        assert_eq!(app.ui.status, format!("Imported {description}. It cannot be selected as a working space in Color Settings."));
+    }
+
+    finish_profile_load(
+        &mut app,
+        id,
+        "edit.colorSettings",
+        &json!({"class": "display", "colorSpace": "rgb", "path": "display-p3", "description": "Display P3"}),
+    );
+    assert_eq!(field_json(&app, id, "workingRgb"), json!("display-p3"));
+    assert_eq!(app.ui.status, "Display P3");
+}
+
+#[test]
+fn proof_setup_still_selects_the_installed_profile() {
+    let mut app = new_app();
+    app.run("file.new", json!({"width": 16, "height": 16})).unwrap();
+    let id = open(&mut app, "view.proofSetup").unwrap();
+    finish_profile_load(&mut app, id, "view.proofSetup", &json!({"class": "input", "colorSpace": "rgb", "path": "scanner.icc", "description": "Scanner RGB"}));
+    assert_eq!(field_json(&app, id, "profile"), json!("scanner.icc"));
+    assert_eq!(app.ui.status, "Scanner RGB");
 }
 
 #[test]
@@ -1345,13 +1385,20 @@ fn smart_object_curves_preview_keeps_its_size_on_a_reduced_proxy() {
     let shown = preview_document(&doc, Some(layer), "image.adjustments.curves", &params, k).unwrap();
     let full = preview_document(&doc, Some(layer), "image.adjustments.curves", &params, 1).unwrap();
     let photocraft_doc::LayerContent::Smart(full_sm) = &full.layer(layer).unwrap().content else { panic!("a smart object") };
-    let reference = photocraft_algo::resample::resize_surface(full_sm.cache.as_ref().unwrap(), 0.25, 0.25, photocraft_algo::resample::Resample::Bicubic);
+    // The source is the 16 px square, so the reduction repeats its edge (#16932).
+    let reference = photocraft_algo::resample::resize_surface_in_canvas(
+        full_sm.cache.as_ref().unwrap(),
+        0.25,
+        0.25,
+        photocraft_algo::resample::Resample::Bicubic,
+        photocraft_geom::Rect::new(16, 16, 16, 16),
+    );
     let photocraft_doc::LayerContent::Smart(sm) = &shown.layer(layer).unwrap().content else { panic!("a smart object") };
     assert_eq!(sm.smart_filters.len(), 1, "the preview adds the Curves smart filter");
     assert_eq!(shown.size, crate::proxy::proxy_document(&doc, k).size);
     // The 16 px square at (16, 16) is a 4 px square at (4, 4) on the proxy, not 16 px at (16, 16).
-    // Bicubic reduction blends the square's boundary with transparency; compare all alpha
-    // values with a reduced full-size result, and require opacity only in the interior.
+    // Compare all alpha values with a reduced full-size result, and require opacity only in
+    // the interior.
     for y in 0..shown.size.height as i32 {
         for x in 0..shown.size.width as i32 {
             let expected = reference.pixel(x, y).last().copied().unwrap();
@@ -1459,9 +1506,8 @@ struct PreviewError {
     change: f32,
 }
 
-/// Mean absolute difference of neighbouring pixels at the document's own resolution.
-fn detail(d: &Document) -> f32 {
-    let b = photocraft_compose::flatten(d);
+/// Mean absolute difference of neighbouring pixels in a rendered image.
+fn detail(b: &Buffer) -> f32 {
     let w = b.rect.width() as usize;
     let mut sum = 0.0;
     for (i, p) in b.px.iter().enumerate() {
@@ -1475,7 +1521,10 @@ fn detail(d: &Document) -> f32 {
 /// Pixels of `d` at every `k`-th row and column: the document pixels a factor-`k` proxy
 /// samples, so a preview at `k` compares with them one to one.
 fn every_kth(d: &Document, k: u32) -> Vec<[f32; 4]> {
-    let b = photocraft_compose::flatten(d);
+    sample_every_kth(&photocraft_compose::flatten(d), k)
+}
+
+fn sample_every_kth(b: &Buffer, k: u32) -> Vec<[f32; 4]> {
     let w = b.rect.width() as usize;
     let k = k as usize;
     let h = b.px.len() / w.max(1);
@@ -1494,7 +1543,8 @@ fn preview_error(doc: &Document, command: &str, p: &Value, k: u32) -> Option<Pre
     let bg = doc.layers[0].id;
     let applied = preview_document(doc, Some(bg), command, p, 1)?;
     let shown = preview_document(doc, Some(bg), command, p, k).unwrap_or_else(|| panic!("{command} {p}: the k = {k} preview failed"));
-    let (a, s) = (every_kth(&applied, k), every_kth(&shown, 1));
+    let (applied, shown) = (photocraft_compose::flatten(&applied), photocraft_compose::flatten(&shown));
+    let (a, s) = (sample_every_kth(&applied, k), sample_every_kth(&shown, 1));
     let (src, src_k) = (every_kth(doc, k), every_kth(&crate::proxy::proxy_document(doc, k), 1));
     let applied_change = mean_abs(&a, &src);
     Some(PreviewError {
@@ -1799,10 +1849,15 @@ fn replace_color_localized_color_clusters() {
     set(&mut app, id, "localized", json!(true));
     set(&mut app, id, "range", json!(10));
     set(&mut app, id, "hue", json!(120));
-    let f = params_json(&fields_of(&app, id));
-    assert_eq!((f["localized"].clone(), f["points"].clone()), (json!(true), json!([[2.0, 5.0]])));
-    // The command with the dialog's fields, small range and a hue shift: only near (2, 5).
-    app.run(REPLACE_COLOR, f).unwrap();
+    let fields = fields_of(&app, id);
+    assert_eq!(fields.text(rows::SAMPLE_TOOL), Some("sample"));
+    let params = command_params(REPLACE_COLOR, &fields);
+    assert!(params.get(rows::SAMPLE_TOOL).is_none(), "the armed eyedropper is dialog state");
+    assert_eq!((params["localized"].clone(), params["points"].clone()), (json!(true), json!([[2.0, 5.0]])));
+    // OK applies the localized hue shift only near (2, 5).
+    let before = history(&app);
+    assert!(ok(&mut app, id));
+    assert_eq!(history(&app), before + 1);
     let doc = &app.session.active().unwrap().doc;
     let px = |x: i32| doc.layers[0].surface().unwrap().read_region(photocraft_geom::Rect::new(x, 5, x + 1, 6));
     assert!(px(2)[1] > 0.5, "near the point: shifted to green {:?}", px(2));
@@ -2079,3 +2134,25 @@ fn lens_blur_refuses_a_depth_channel_after_the_document_changed() {
 
 #[path = "lens_correction_defaults_tests.rs"]
 mod lens_correction_defaults_tests;
+
+#[test]
+fn trim_checkbox_drag_clears_then_checks_without_touching_the_fourth_side() {
+    use crate::dialogs::tests::{checkbox_centers, fast_checkbox_drag};
+
+    let mut app = new_app();
+    app.run("file.new", serde_json::json!({"width": 32, "height": 32})).unwrap();
+    let id = open(&mut app, "image.trim").unwrap();
+    let mut h = harness(app, egui::vec2(1500.0, 1000.0));
+    h.run_steps(4);
+    let [top, bottom, left] = checkbox_centers(&h, ["Top", "Bottom", "Left"]);
+    let states = |app: &PhotocraftApp| {
+        let fields = app.framework.dialogs.get_by_id::<HostedParamDialog>(id).unwrap().fields();
+        ["top", "bottom", "left", "right"].map(|key| fields.bool(key).unwrap())
+    };
+
+    assert_eq!(states(h.state()), [true; 4]);
+    fast_checkbox_drag(&mut h, [top, bottom, left]);
+    assert_eq!(states(h.state()), [false, false, false, true]);
+    fast_checkbox_drag(&mut h, [left, bottom, top]);
+    assert_eq!(states(h.state()), [true; 4]);
+}

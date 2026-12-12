@@ -50,6 +50,11 @@ impl PhotocraftApp {
         if library_change && result.is_ok() {
             actions::library_changed(self);
         }
+        if id == "layer.smartObjects.convertToEmbedded"
+            && let Ok(reply) = &result
+        {
+            notices::io_result_warnings(self, reply, tl!("Embedded the linked Smart Object"));
+        }
         // An explicit channel target (⌘2, ⌘\, ⌘3…) decides what the Layers panel targets too:
         // ⌘2 after the mask was targeted goes back to the layer's pixels.
         if result.is_ok() && id.starts_with("channel.target") {
@@ -384,6 +389,15 @@ impl PhotocraftApp {
                     | "select.object"
                     | "select.loadSelection"
                     | "select.loadLuminosity"
+                    | "channel.load.slot3"
+                    | "channel.load.slot4"
+                    | "channel.load.slot5"
+                    | "channel.load.slot6"
+                    | "channel.load.slot7"
+                    | "channel.load.slot8"
+                    | "channel.load.slot9"
+                    | "channel.load.slot10"
+                    | "channel.load.slot11"
                     | "path.toSelection"
                     | "path.addToSelection"
                     | "path.subtractFromSelection"
@@ -392,6 +406,10 @@ impl PhotocraftApp {
             && self.session.active().is_some_and(|st| st.doc.selection.is_some())
         {
             self.ui.view.extras = true;
+        }
+        // A legacy ⌥⌘ channel key that loaded nothing more than half selected warns (#18436); as a job, `jobs_ui` does.
+        if let Ok(result) = result {
+            crate::shortcut_dispatch::warn_weak_channel_load(self, id, result);
         }
         self.select_attached_type_path(id, result);
         if result.is_ok() && id == "select.toWorkPath" {
@@ -418,7 +436,8 @@ impl PhotocraftApp {
                 self.ui.selected_path = Some("layer".into());
             }
         }
-        if result.is_ok() && matches!(id, "edit.copy" | "edit.cut" | "edit.copyMerged") {
+        // A copy that runs as a background job is mirrored when it lands (`jobs_ui`).
+        if result.as_ref().is_ok_and(|v| v.get("pending") != Some(&Value::Bool(true))) && matches!(id, "edit.copy" | "edit.cut" | "edit.copyMerged") {
             self.clip_external = false;
             self.export_os_clipboard();
         }
@@ -542,6 +561,17 @@ impl PhotocraftApp {
                 }
             }
         }
+        // A new document opens on a zoom stop below its fit only in a docked tab (#17927); one that opens in a floating
+        // window keeps the exact fit it had.
+        for (i, id) in ids.iter().enumerate() {
+            if !self.view_docs.contains(id)
+                && crate::view_cmds::document_is_floating(self, *id)
+                && self.ui.views[i].pending == [craft::ui::canvas::ViewRequest::Open]
+            {
+                self.ui.views[i].clear_pending();
+                self.ui.views[i].place(craft::ui::canvas::ViewCommands::FitOnScreen);
+            }
+        }
         self.canvases.retain(|(doc, _), _| ids.contains(doc));
         self.raster_logs.retain(|(doc, _), _| ids.contains(doc));
         self.navigator_textures.retain(|doc, _| ids.contains(doc));
@@ -586,10 +616,13 @@ fn without_wrapper(before: &str) -> &str {
     before.strip_suffix("` is not available right now: ").and_then(|head| head.rfind("command `")).and_then(|at| before.get(..at)).unwrap_or(before)
 }
 
+const COLOR_BALANCE_BITMAP_ALERT: &str = "The command \"Color Balance\" is not currently available.";
+
 /// The engine refusal in `error` that the status bar shows in the interface language: Brightness/
 /// Contrast's hidden and empty layer alerts (#14359), Global Light's Background-only reason (#14681), a
 /// filter greyed on a locked layer, Content-Aware Fill's output into a locked layer (#20560), an edit
-/// refused by a locked group around the layer (#20890),
+/// refused by a locked group around the layer (#20890), Convert to Smart Object refused while a smart object's contents are
+/// open for editing,
 /// alone or at the end of a longer message after a `: ` (a greyed command's reason, a failed action
 /// step, a batch's first failure). What comes before the refusal is kept as it was, except the engine's
 /// "command `id` is not available right now: " wrapper; only the refusal is translated. The command's own error keeps the English text for automation. Global Light's and the
@@ -601,20 +634,54 @@ pub(crate) fn translated_refusal(error: &str) -> Option<String> {
     use photocraft_engine::commands::GROUP_LOCKED;
     use photocraft_engine::edit_menu_cmds::{CAF_LOCKED_GROUP, CAF_LOCKED_OUTPUT};
     use photocraft_engine::layer_menu_cmds::GLOBAL_LIGHT_BACKGROUND_ONLY;
-    [BRIGHTNESS_CONTRAST_UNAVAILABLE, BRIGHTNESS_CONTRAST_EMPTY, GLOBAL_LIGHT_BACKGROUND_ONLY, LAYER_LOCKED, CAF_LOCKED_OUTPUT, CAF_LOCKED_GROUP, GROUP_LOCKED]
-        .into_iter()
-        .find_map(|reason| {
-            let before = error.strip_suffix(reason).filter(|before| before.is_empty() || before.ends_with(": "))?;
-            let text = match reason {
-                GLOBAL_LIGHT_BACKGROUND_ONLY => tl!("the document has only the Background layer"),
-                LAYER_LOCKED => tl!("the layer is locked"),
-                CAF_LOCKED_OUTPUT => tl!("the layer is locked, so Content-Aware Fill cannot fill it"),
-                CAF_LOCKED_GROUP => tl!("the layer's group is locked, so Content-Aware Fill cannot add a layer to it"),
-                GROUP_LOCKED => tl!("Could not complete your request because its group is locked"),
-                _ => tl!(reason),
-            };
-            Some(format!("{}{text}", without_wrapper(before)))
-        })
+    use photocraft_engine::smart_cmds::SMART_CONTENTS_OPEN;
+    [
+        BRIGHTNESS_CONTRAST_UNAVAILABLE,
+        BRIGHTNESS_CONTRAST_EMPTY,
+        GLOBAL_LIGHT_BACKGROUND_ONLY,
+        LAYER_LOCKED,
+        CAF_LOCKED_OUTPUT,
+        CAF_LOCKED_GROUP,
+        GROUP_LOCKED,
+        SMART_CONTENTS_OPEN,
+        COLOR_BALANCE_BITMAP_ALERT,
+    ]
+    .into_iter()
+    .find_map(|reason| {
+        let before = error.strip_suffix(reason).filter(|before| before.is_empty() || before.ends_with(": "))?;
+        let text = match reason {
+            GLOBAL_LIGHT_BACKGROUND_ONLY => tl!("the document has only the Background layer"),
+            LAYER_LOCKED => tl!("the layer is locked"),
+            CAF_LOCKED_OUTPUT => tl!("the layer is locked, so Content-Aware Fill cannot fill it"),
+            CAF_LOCKED_GROUP => tl!("the layer's group is locked, so Content-Aware Fill cannot add a layer to it"),
+            GROUP_LOCKED => tl!("Could not complete your request because its group is locked"),
+            COLOR_BALANCE_BITMAP_ALERT => tl!("The command \"Color Balance\" is not currently available."),
+            SMART_CONTENTS_OPEN => {
+                tl!("a smart object's contents are open for editing; close the contents document (save it first to keep its edits) before converting it")
+            }
+            _ => tl!(reason),
+        };
+        Some(format!("{}{text}", without_wrapper(before)))
+    })
+}
+
+#[cfg(test)]
+mod color_balance_bitmap_alert_tests {
+    use super::*;
+
+    #[test]
+    fn bitmap_color_balance_shows_the_translated_alert_without_the_command_wrapper() {
+        let mut session = photocraft_engine::Session::new();
+        session.execute("file.new", json!({"width": 16, "height": 16, "mode": "grayscale", "background": "white"})).unwrap();
+        session.execute("image.mode.bitmap", json!({"method": "threshold"})).unwrap();
+        let mut app = PhotocraftApp::new(session, crate::Services::default());
+        let catalog: &'static str = format!("\t{COLOR_BALANCE_BITMAP_ALERT}\tCommande Balance des couleurs indisponible\n").leak();
+        let language = crate::i18n::fixture_lang("fr", catalog);
+        let error = crate::i18n::with_language(language, || app.run("image.adjustments.colorBalance", json!({"midtones": [8, 0, 0]}))).unwrap_err();
+
+        assert!(error.ends_with(COLOR_BALANCE_BITMAP_ALERT));
+        assert_eq!(app.ui.status, "Commande Balance des couleurs indisponible");
+    }
 }
 
 #[cfg(all(test, not(target_arch = "wasm32")))]
