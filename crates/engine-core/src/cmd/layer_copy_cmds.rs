@@ -354,7 +354,10 @@ fn copy_placement_bounds(layer: &Layer, canvas: Rect, sample: SampleType) -> Opt
     // A stationary mask can clip the translated content even when its own bounds
     // are not finite. Keep the canvas fallback in the joint placement decision.
     if matches!(&layer.content, LayerContent::Fill(_) | LayerContent::Adjustment(_) | LayerContent::Group(_))
-        && (layer.mask.as_ref().is_some_and(|m| m.enabled && !m.linked) || layer.vector_mask.as_ref().is_some_and(|m| m.enabled && !m.linked))
+        && (layer.mask.as_ref().is_some_and(|m| {
+            // An unpainted Reveal All mask cannot clip anything, even when unlinked.
+            m.enabled && !m.linked && m.density > 0.0 && (m.surface.default_pixel().first() != Some(&1.0) || !m.surface.content_bounds().is_empty())
+        }) || layer.vector_mask.as_ref().is_some_and(|m| m.enabled && !m.linked && m.density > 0.0))
     {
         return Some(canvas);
     }

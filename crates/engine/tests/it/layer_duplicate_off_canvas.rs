@@ -200,3 +200,16 @@ fn stationary_masks_keep_a_mixed_selection_together() {
     .unwrap();
     assert_eq!(copy(&mut s, &[fixed, movable], true)["offset"], json!([0, 0]));
 }
+
+#[test]
+fn stationary_reveal_all_does_not_strand_a_group_off_canvas() {
+    let (mut s, ids) = docs(&[("Off canvas", 250, 150, 40, 20)]);
+    let group = LayerId(s.execute("layer.groupLayers", json!({"layer":ids[0].0})).unwrap()["layer"].as_u64().unwrap());
+    s.edit("Unlink Reveal All", |doc, _| {
+        doc.layer_mut(group).unwrap().mask = Some(photocraft_doc::LayerMask { linked: false, ..photocraft_doc::LayerMask::reveal_all() });
+        Ok(())
+    })
+    .unwrap();
+    let result = copy(&mut s, &[group], true);
+    assert_eq!(result["offset"], json!([-170, -110]));
+}
