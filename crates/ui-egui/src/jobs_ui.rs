@@ -156,6 +156,9 @@ pub struct SaveJob {
     pub copy: bool,
     /// An automation save records without firing user-configured hooks.
     pub automation: bool,
+    /// Where an automation save's file is on disk, recorded instead of `path` (its request path,
+    /// relative to the write root as it was when the save started; #21863).
+    pub location: Option<String>,
     pub state: Arc<SaveState>,
     /// The job has ended (cancelled, say) but its worker may still be running: kept until it
     /// returns, so quitting and another save to the same file wait for it.
@@ -421,11 +424,13 @@ fn finish_open_tab_with(app: &mut PhotocraftApp, tab: &OpenTab, v: &Value, kept:
 
 /// Save the active document to `path` in the background: `save` encodes and writes it on a
 /// worker while the window keeps drawing and shows the progress dialog. The document is locked
-/// until the job ends, which [`tick`] records like a synchronous save. `Ok(None)`: started;
-/// `Ok(Some(..))`: it ran inline (wasm) and is already recorded.
+/// until the job ends, which [`tick`] records like a synchronous save. `location`: an automation
+/// save's file on disk ([`SaveJob::location`]). `Ok(None)`: started; `Ok(Some(..))`: it ran
+/// inline (wasm) and is already recorded.
 pub fn start_save(
     app: &mut PhotocraftApp,
     path: String,
+    location: Option<String>,
     settings: ExportSettings,
     copy: bool,
     save: SaveFileFn,
@@ -438,8 +443,10 @@ pub fn start_save(
     }
     crate::app::ensure_memory_to_save(&st.doc, &path)?;
     let name = crate::file_open::display_name(&path);
-    // One writer per file: an older snapshot must not land after a newer one.
-    if app.jobs.saves.iter().any(|s| s.path == path) {
+    // One writer per file: an older snapshot must not land after a newer one. An automation save's
+    // file goes by its request path and by its location, which a document it saved records (#21863).
+    let names = |s: &SaveJob| [Some(s.path.as_str()), s.location.as_deref()].into_iter().flatten().any(|n| n == path || location.as_deref() == Some(n));
+    if app.jobs.saves.iter().any(names) {
         return Err(crate::i18n::fmt(tl!("A save to {name} is still running; try again when it finishes"), &[("name", &name)]));
     }
     // The file keeps the Layer Mask Display Options the document shows, also inherited ones.
@@ -470,7 +477,11 @@ pub fn start_save(
         Started::Done(v) => {
             let warnings = warnings_of(&v);
             if automation {
-                app.saved_automation(doc, revision, &path, &warnings, copy);
+                if location.is_some() {
+                    // A tab an automation open bound to the request path names this same file (#6597).
+                    app.detach_others_from_file(&path, doc);
+                }
+                app.saved_automation(doc, revision, location.as_deref().unwrap_or(&path), &warnings, copy);
             } else {
                 app.saved(doc, revision, &path, &warnings, copy);
             }
@@ -479,7 +490,7 @@ pub fn start_save(
         Started::Job(job) => {
             // Preferences › File Handling › Save in Background, read when the save starts.
             let foreground = !app.session.prefs().file_handling.save_in_background;
-            app.jobs.saves.push(SaveJob { job, doc, revision, path, copy, automation, state, ended: false, foreground });
+            app.jobs.saves.push(SaveJob { job, doc, revision, path, copy, automation, location, state, ended: false, foreground });
             // Control and MCP requests wait on it, as for other jobs.
             app.jobs.last_started = Some(job);
             // The status bar's progress readout names the save; clear any old message.
@@ -500,7 +511,11 @@ fn finish_save(app: &mut PhotocraftApp, ctx: &egui::Context, save: SaveJob, labe
     match outcome {
         JobOutcome::Done(v) => {
             if save.automation {
-                app.saved_automation(save.doc, save.revision, &save.path, &warnings_of(&v), save.copy);
+                if save.location.is_some() {
+                    // A tab an automation open bound to the request path names this same file (#6597).
+                    app.detach_others_from_file(&save.path, save.doc);
+                }
+                app.saved_automation(save.doc, save.revision, save.location.as_deref().unwrap_or(&save.path), &warnings_of(&v), save.copy);
             } else {
                 app.saved(save.doc, save.revision, &save.path, &warnings_of(&v), save.copy);
             }

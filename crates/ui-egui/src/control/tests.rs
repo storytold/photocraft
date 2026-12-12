@@ -1591,7 +1591,7 @@ fn app_save_runs_as_a_background_job_and_the_final_reply_carries_the_path() {
         let _ = path;
         Ok(Vec::new())
     }) as crate::SaveFileFn;
-    crate::jobs_ui::start_save(&mut app, "user.psd".into(), crate::ExportSettings::default(), false, save, false).unwrap();
+    crate::jobs_ui::start_save(&mut app, "user.psd".into(), None, crate::ExportSettings::default(), false, save, false).unwrap();
     for _ in 0..100 {
         crate::jobs_ui::tick(&mut app, &ctx);
         if !app.saving() {
